@@ -163,11 +163,24 @@ class BrowserHost:
             timeout=timeout,
             check=False,
         )
-        return {
+        outcome = {
             "returncode": completed.returncode,
             "stdout": completed.stdout,
             "stderr": completed.stderr,
         }
+        cli_error = f"{completed.stdout}\n{completed.stderr}".casefold()
+        if (
+            action == "upload"
+            and completed.returncode != 0
+            and "browser_file_upload" in cli_error
+            and "related modal state" in cli_error
+        ):
+            outcome["stdout"] = ""
+            outcome["stderr"] = (
+                "No pending file chooser is active in the current tab. "
+                "Click a page upload control before running kc browser upload."
+            )
+        return outcome
 
     def close(self) -> None:
         """关闭本次会话；异常退出时由浏览器的空闲超时继续兜底回收。"""

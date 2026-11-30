@@ -214,3 +214,33 @@ def test_browser_upload_resolves_all_files_and_keeps_cli_options_isolated(
         "PATH": "/bin",
         "PWTEST_CLI_GLOBAL_CONFIG": str(browser_host.runtime),
     }
+
+
+def test_browser_upload_reports_missing_file_chooser_clearly(tmp_path: Path, monkeypatch):
+    """把 Playwright CLI 的模态状态拒绝转换为可操作的上传错误。"""
+    upload_path = tmp_path / "upload.txt"
+    upload_path.write_text("upload", encoding="utf-8")
+    browser_host = BrowserHost(tmp_path)
+    browser_host.runtime = tmp_path / ".browser-runtime"
+
+    def run_browser(command, **kwargs):
+        return subprocess.CompletedProcess(
+            command,
+            1,
+            "",
+            'Error: The tool "browser_file_upload" can only be used when there '
+            "is related modal state present.",
+        )
+
+    monkeypatch.setattr(
+        "backend.infrastructure.browser_host.shutil.which", lambda _: "/bin/playwright-cli"
+    )
+    monkeypatch.setattr("backend.infrastructure.browser_host.subprocess.run", run_browser)
+    monkeypatch.setattr(
+        "backend.infrastructure.browser_host.build_e2e_child_env", lambda: {"PATH": "/bin"}
+    )
+
+    outcome = browser_host.execute(["upload", "upload.txt"])
+
+    assert outcome["returncode"] == 1
+    assert "No pending file chooser is active in the current tab" in outcome["stderr"]

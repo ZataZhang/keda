@@ -37,7 +37,7 @@ kc browser close
 其他动作包括 `goto`、`find`、`dblclick`、`type`、`hover`、`check`、`uncheck`、`select`、`resize`、`reload`、`go-back`、`go-forward`、`tab-list`、`tab-new`、`tab-select`、`tab-close`、`dialog-accept` 与 `dialog-dismiss`。完整入口使用 `kc browser --help` 查询。动作结果沿用 Playwright CLI 文本，动作失败返回非零退出码。
 
 自定义上传按钮使用两个独立命令：先从快照中取得按钮引用并执行 `kc browser click <ref>`，再执行
-`kc browser upload <工作树内文件>...`。支持多个普通文件。宿主会先解析真实路径，拒绝缺失文件、目录、工作树外路径及逃逸工作树的符号链接。当前标签页没有待处理文件选择请求（例如已切换标签页或发生导航），或单选控件收到多个文件时，命令会失败并返回 Playwright CLI 错误。
+`kc browser upload <工作树内文件>...`。支持多个普通文件。宿主会先解析真实路径，拒绝缺失文件、目录、工作树外路径及逃逸工作树的符号链接。当前标签页没有待处理文件选择请求（例如已切换标签页或发生导航）时，命令会提示先点击页面上传控件；单选控件收到多个文件时会返回明确错误。
 
 ## 生命周期与隔离
 
