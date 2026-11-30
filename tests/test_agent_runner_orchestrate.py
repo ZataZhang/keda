@@ -5,6 +5,7 @@ from __future__ import annotations
 from tests.support.agent_runner import confirm_legacy_workspace
 
 import logging
+import sqlite3
 import subprocess
 import threading
 from pathlib import Path
@@ -1735,13 +1736,21 @@ def _run_issue_that_crashes_on_missing_pnpm(
     )
 
 
+@pytest.mark.parametrize("recovery_store_unavailable", [False, True])
 def test_run_once_preserves_permission_handoff_when_notification_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, recovery_store_unavailable: bool
 ) -> None:
     """权限拒绝须停止执行并保留本地报告，即使 GitHub 评论失败。"""
     from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
-    recovery_store = SqliteRunnerRecoveryStore(tmp_path / "runner.db")
+    recovery_store_path = tmp_path / "runner.db"
+    recovery_store = SqliteRunnerRecoveryStore(recovery_store_path)
+    if recovery_store_unavailable:
+        with sqlite3.connect(recovery_store_path) as database:
+            database.execute(
+                "CREATE TRIGGER reject_recovery_run BEFORE INSERT ON runner_recovery_runs "
+                "BEGIN SELECT RAISE(ABORT, 'recovery store unavailable'); END"
+            )
     fake_client = FakeGitHubClient()
     monkeypatch.setattr(fake_client, "recovery_store", recovery_store, raising=False)
     issue = _make_ready_issue(123, "Example", "", ("agent/ready", "agent/codex"))
@@ -1774,11 +1783,19 @@ def test_run_once_preserves_permission_handoff_when_notification_fails(
     assert exit_code == 1
     assert attempt_count == 1
     recovery_run = recovery_store.get_run("repo:owner/repo:issue:123")
-    assert recovery_run is not None
-    assert recovery_run.recovery_state == "needs_human"
-    assert recovery_run.failure_category.value == "auth"
     report_path = tmp_path / ".agent-runner" / "recovery" / "issue-123.md"
-    assert notification_bodies == [report_path.read_text(encoding="utf-8")]
+    report_text = report_path.read_text(encoding="utf-8")
+    if recovery_store_unavailable:
+        assert recovery_run is None
+        assert notification_bodies == []
+        assert "未决写入状态未知" in report_text
+        assert "无未决操作记录" not in report_text
+        assert "再使用 `kc run --issue 123` 继续。" in report_text
+    else:
+        assert recovery_run is not None
+        assert recovery_run.recovery_state == "needs_human"
+        assert recovery_run.failure_category.value == "auth"
+        assert notification_bodies == [report_text]
     assert all("agent/failed" not in labels for labels in _label_transitions(fake_client))
 
 

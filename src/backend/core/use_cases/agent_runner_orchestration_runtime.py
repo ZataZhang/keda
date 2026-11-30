@@ -208,9 +208,9 @@ def _write_recovery_report(
     if storage_error is not None:
         status_line = "⏸️ 本地恢复账本不可用；已停止后续外部写入。"
         next_step = (
-            "修复本机存储空间或 SQLite 文件后，先核对 GitHub 上的现存对象，再使用 `kc run --issue "
+            "修复本机存储空间或 SQLite 文件后，先核对 GitHub 上的现存对象，"
+            f"再使用 `kc run --issue {issue.number}` 继续。"
         )
-        f"{issue.number}` 继续。"
     elif recovery_run.recovery_state == "needs_human":
         status_line = "⏸️ 自动恢复预算耗尽或需要人工处理；业务写入已停止。"
         next_step = _recovery_next_step(recovery_run.failure_category, issue.number)
@@ -221,13 +221,17 @@ def _write_recovery_report(
             else "下次 daemon 调度"
         )
         status_line = f"⏳ 暂停至 {resume_at_utc} UTC；现有成果与操作账本已保留。"
-        next_step = "daemon 到期后会从失败阶段继续；显式运行 `kc run --issue "
-        f"{issue.number}` 也会先对账未决写入。"
+        next_step = (
+            "daemon 到期后会从失败阶段继续；"
+            f"显式运行 `kc run --issue {issue.number}` 也会先对账未决写入。"
+        )
     operation_lines = [
         f"- `{record.intent.operation_kind}` `{_sanitize_recovery_diagnostic(record.intent.target)}`："
         f"`{record.state.value}`，操作键 `{record.intent.operation_key}`"
         for record in unresolved_operations
     ] or ["- 无未决操作记录；仍需先确认远端目标状态。"]
+    if storage_error is not None:
+        operation_lines = ["- 恢复账本不可用，未决写入状态未知；请先核对远端。"]
     diagnostic = _sanitize_recovery_diagnostic(storage_error or recovery_run.error_summary)
     report_text = "\n".join(
         [
