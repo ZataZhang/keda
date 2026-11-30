@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -31,6 +32,7 @@ from backend.core.use_cases.workflow_execution import (
 )
 from backend.engines.agent_runner.workflow_capabilities import workflow_capability_catalog
 from backend.engines.agent_runner.workflow_capability_executors import (
+    WorkflowCapabilityAdapter,
     _agent_result,
 )
 from backend.engines.agent_runner.workflow_content_output import (
@@ -38,6 +40,68 @@ from backend.engines.agent_runner.workflow_content_output import (
 )
 from backend.infrastructure.config.workflow_definitions import JsonWorkflowDefinitionRepository
 from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+
+def test_lifecycle_node_uses_its_explicit_preset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """生命周期角色实例的显式预设决定实际调用配置。"""
+    from backend.core.shared.models.agent_model_preset import ModelSelection
+    from backend.engines.agent_runner import workflow_capability_executors
+
+    monkeypatch.setattr(
+        workflow_capability_executors,
+        "resolve_model_selection",
+        lambda name, config: ModelSelection("custom", "model-one", "high", name),
+    )
+    node = WorkflowNode(
+        id="review",
+        name="审核",
+        kind=WorkflowNodeKind.AGENT,
+        capability="agent.lifecycle",
+        parameters={"role": "review", "preset": "strict"},
+    )
+    adapter = WorkflowCapabilityAdapter("agent.lifecycle", SimpleNamespace(issue=None))
+    effective = adapter._effective_agent_config(
+        SimpleNamespace(node=node), SimpleNamespace(agents={"custom": object()})
+    )
+    assert effective["agent"] == "custom"
+    assert effective["model"] == "model-one"
+    assert effective["source"] == "preset:strict"
+
+
+def test_daemon_dispatches_pending_successor_but_not_interrupted_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """后台接续已提交的后继待办，保留结果未知的在途调用。"""
+    from backend.core.shared.models.workflow import WorkflowNodeState
+    from backend.core.use_cases import agent_runner_factory, run_agent_repositories_once
+
+    active_run = SimpleNamespace(run_id="run-1", issue_number=1, state=WorkflowRunState.RUNNING)
+    execution = SimpleNamespace(state=WorkflowNodeState.PENDING)
+    store = SimpleNamespace(
+        list_active_runs=lambda repo_id: [active_run],
+        list_executions=lambda run_id: [execution],
+    )
+    dispatched: list[str] = []
+    service = SimpleNamespace(
+        process_run=lambda run_id, repository_root, max_nodes: dispatched.append(run_id)
+    )
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    monkeypatch.setattr(
+        agent_runner_factory, "create_workflow_execution_service", lambda runtime: service
+    )
+    monkeypatch.setattr(agent_runner_factory, "WorkflowRuntimeContext", lambda **kwargs: kwargs)
+    repository = SimpleNamespace(repo_id="repo", repo_path=tmp_path, config=object())
+    github = SimpleNamespace(get_issue=lambda issue_number: object())
+
+    run_agent_repositories_once._process_resumable_workflows(
+        context=repository, github_client=github, process_runner=object(), content_generator=None
+    )
+    assert dispatched == ["run-1"]
+    execution.state = WorkflowNodeState.RUNNING
+    run_agent_repositories_once._process_resumable_workflows(
+        context=repository, github_client=github, process_runner=object(), content_generator=None
+    )
+    assert dispatched == ["run-1"]
 
 
 def test_builtin_templates_allow_added_business_role_and_detect_revision_conflict(

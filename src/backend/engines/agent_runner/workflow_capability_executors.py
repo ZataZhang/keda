@@ -113,7 +113,11 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             raise ValueError(f"Agent 节点 {context.node.id} 必须设置 role。")
         explicit_agent = context.node.parameters.get("agent")
         preset_name = context.node.parameters.get("preset")
-        if role_value in LIFECYCLE_AGENT_KEYS:
+        if isinstance(preset_name, str) and preset_name:
+            model_selection = resolve_model_selection(preset_name, current_config)
+            agent_name = model_selection.agent
+            configuration_source = f"preset:{preset_name}"
+        elif role_value in LIFECYCLE_AGENT_KEYS:
             agent_name = resolve_lifecycle_agent(
                 role_value, current_config, issue=self._runtime.issue
             )
@@ -122,20 +126,13 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             )
             configuration_source = "lifecycle_resolution"
         else:
-            if isinstance(preset_name, str) and preset_name:
-                model_selection = resolve_model_selection(preset_name, current_config)
-                agent_name = model_selection.agent
-                configuration_source = f"preset:{preset_name}"
-            else:
-                model_selection = None
-                agent_name = (
-                    explicit_agent
-                    if isinstance(explicit_agent, str) and explicit_agent
-                    else _select_default_agent(self._runtime.issue, current_config)
-                )
-                configuration_source = (
-                    "node_parameter" if explicit_agent else "runner.default_agent"
-                )
+            model_selection = None
+            agent_name = (
+                explicit_agent
+                if isinstance(explicit_agent, str) and explicit_agent
+                else _select_default_agent(self._runtime.issue, current_config)
+            )
+            configuration_source = "node_parameter" if explicit_agent else "runner.default_agent"
         if isinstance(explicit_agent, str) and explicit_agent:
             agent_name = explicit_agent
             if model_selection is not None and model_selection.agent != agent_name:

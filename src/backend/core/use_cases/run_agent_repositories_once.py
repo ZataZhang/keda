@@ -209,7 +209,7 @@ def _process_resumable_workflows(
     content_generator: IContentGenerator | None,
 ) -> None:
     """Dispatch due persisted workflow nodes as part of each runner polling pass."""
-    from backend.core.shared.models.workflow import WorkflowRunState
+    from backend.core.shared.models.workflow import WorkflowNodeState, WorkflowRunState
     from backend.core.use_cases.agent_runner_factory import (
         WorkflowRuntimeContext,
         create_workflow_execution_service,
@@ -218,9 +218,11 @@ def _process_resumable_workflows(
 
     workflow_store = create_workflow_run_store()
     for active_run in workflow_store.list_active_runs(context.repo_id):
-        # A process killed during an active call cannot be reclaimed by time alone.
-        # Keep it visible for explicit reconciliation/resume instead of duplicating effects.
-        if active_run.state is WorkflowRunState.RUNNING:
+        # 在途调用的结果未知，不能只凭进程退出重新执行；已提交的后继待办可接续。
+        if active_run.state is WorkflowRunState.RUNNING and any(
+            execution.state is WorkflowNodeState.RUNNING
+            for execution in workflow_store.list_executions(active_run.run_id)
+        ):
             continue
         workflow_runtime = WorkflowRuntimeContext(
             repository_id=context.repo_id,
