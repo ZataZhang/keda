@@ -5,10 +5,10 @@
 > ✅ **交付前置**：无，可立即开工。
 > 结构化声明见 §8 Delivery Dependencies，那里是唯一事实源。
 
-> ⬜ **验收状态**：未开工。
+> ⏸️ **验收状态**：验证阻塞。
 > 本行是 §9 Acceptance Checklist 的投影，那里是唯一事实源。
 
-Part A 用于核对行为与验收结果；Part B 用于实施。本次只编写 PRD，尚未实施或取得运行证据。
+Part A 用于核对行为与验收结果；Part B 用于实施。当前已有 WIP 实现和真实入口运行证据；执行侧验证、独立 verifier 与人工验收尚未完成，Acceptance Checklist 保持未勾选。
 
 ## Feature Overview (功能一览)
 
@@ -40,7 +40,7 @@ Part A 用于核对行为与验收结果；Part B 用于实施。本次只编写
 | 验证方式 | 输入 / 操作 | 期望观察到的结果 |
 |---|---|---|
 | 🤖 自动验证 | 实现和验证已完成，发布时网络连续断开；任务挂起后 runner 重启，随后网络恢复 | 从未完成的发布步骤继续；不再次调用实现 Agent，不把故障记成验证失败；已经通过的验证仅在成果未变时复用。 |
-| 🤖 自动验证 | 创建评论或 PR 时连接断开，分别出现“对端已创建”“对端未创建”“始终查不清” | 已创建则复用；确认未创建则自动补发；查不清且不能可靠去重则暂停并转人工。重启及重复调度不会造成重复创建。 |
+| 🤖 自动验证 | 创建评论或 PR 时连接断开，分别出现“已创建但响应丢失”“请求可能已到达但暂未查到”“始终查不清”，另测连接建立前被拒绝 | 查到已创建则复用；只有传输能证明请求未发送（或远端提供权威的未执行证明）才自动补发；可能已发送但查不到，包括远端实际未创建但没有权威负向证明时，保持未知并暂停。始终查不清且不能可靠去重则转人工。重启及重复调度不会造成重复创建。 |
 | 👀 人审 + 自动验证 | 持续网络故障耗尽预算、明确权限不足或恢复记录损坏；GitHub 同时无法接收通知 | 停止相关自动推进，保留已有成果，在本地留下待人工处理报告；通知渠道恢复后再投递同一报告，不伪称通知成功，报告写明失败步骤、已尝试动作和恢复办法。 |
 
 上表有效行为行原样成为 §7.6 的验收 oracle；修改一个行为格即修改对应验收标准。
@@ -48,6 +48,7 @@ Part A 用于核对行为与验收结果；Part B 用于实施。本次只编写
 **我默默定了这些**
 
 - 自动补发以“不会产生不可判断的重复副作用”为边界；这延续用户已同意的上一轮说明。
+- “确定没执行”需要可观察的权威证据：例如连接建立前拒绝；服务端已收到请求但列表暂时没有对象，不足以证明未执行。
 - “通知人”使用现有日志、运行报告与 Issue 评论渠道，不新增邮件、Slack 或外部通知服务。
 - 生产环境不要求先复现故障才能自动恢复或转人工；是否转人工取决于恢复能力和预算。
 - 本期约束 runner 自己发起的操作，不承诺接管任意 Agent 在 shell 中私自发起的全部写请求。
@@ -176,7 +177,7 @@ ROI：直接减少发布抖动导致的重复实现，并避免补发重复对�
 |---|---|
 | `transient_network`（读或可安全重试操作） | 指数退避与抖动，单次调用最多 5 次且总耗时不超过 60 秒；每次 timeout 不得越过剩余 deadline。耗尽后挂起。 |
 | `rate_limited` | 使用可获得的服务端恢复时间；未知时复用已有保守等待。等待到期再调度，不占 worker，不以重试风暴试探。 |
-| `outcome_unknown` | 先只读对账；已成功记确认，确定未执行自动补发；查询失败 / 暂未可见不等于未执行。不能可靠去重则人工处理。 |
+| `outcome_unknown` | 先只读对账；已成功记确认。只有传输证明请求未发送或远端提供权威的未执行证明时才补发；查询失败、列表暂未可见或服务端在响应前断连都不等于未执行。不能可靠去重则挂起并在预算耗尽后转人工。 |
 | `auth` / 明确权限不足 | 不自动改变凭据或提权，报告需要人处理；限流的 403 不走此分支。 |
 | `semantic_rejected` / `agent_invalid_output` | 沿用既有有限修复与 Agent fallback；不当作网络重试。 |
 | `agent_stalled` / 推理进程中断 | 复用已有监督、WIP 与支持 resume 的 Agent 路径；不把外部发布失败送入该路径。 |
@@ -189,8 +190,8 @@ ROI：直接减少发布抖动导致的重复实现，并避免补发重复对�
 
 | 操作族 | 对账与补发 |
 |---|---|
-| Issue / PR 评论、认领与报告 | 复用现有标记，必要时增加独立操作标记；分页完整读取并校验目标、作者、操作键与载荷修订。未查到或超时不能直接证明未创建；存在延迟可见或并发不确定性时暂停。 |
-| Issue / PR 创建 | 使用现有 Issue 关联、head/base 或独立标记，覆盖 open / closed / merged，不能仅查 open 后新建；歧义转人工。 |
+| Issue / PR 评论、认领与报告 | 复用现有标记，必要时增加独立操作标记；分页完整读取并校验目标、作者、操作键与载荷修订。未查到或超时不能直接证明未创建；存在延迟可见或并发不确定性时暂停。只有连接建立前失败等可证明未发送的情况可自动重试。 |
+| Issue / PR 创建 | 使用现有 Issue 关联、head/base 或独立标记，覆盖 open / closed / merged，不能仅查 open 后新建；列表缺失不能排除远端传播延迟。只有可证明请求未发送或远端能权威证明未执行时补发，否则歧义转人工。 |
 | 标签、正文、状态、PR ready / base 变更 | fresh read 比较目标状态；只重复可安全收敛的目标写入，防止覆盖其他参与者的新修改。 |
 | Git push | 查询远端 ref 与预期 commit；已到达则确认，否则仅走原有安全 push。分叉、保护拒绝和禁止 force 的约束不放宽。 |
 | PR merge / close 等高风险动作 | 查询目标终态与指定 head 等既有前提；保留签核、分支保护与 merge gate。未知状态不因账本存在就获准再执行。 |
@@ -334,7 +335,7 @@ erDiagram
 
 采用隔离临时仓库、真实 Git 本地 bare remote、真实 CLI / daemon 与 SQLite；只在测试侧替换外部 Agent 和 gh 网络边界。至少一组必须穿过真实 gh 子进程与测试侧 TCP / HTTP 代理，实际断开 socket，不能仅用假 gh 打印 EOF 冒充网络验证。代理路由方式在 harness 中先做能力探测；若当前 gh 难以重定向，允许测试侧传输适配器调用真实本地 socket 并另测真实 gh 返回的错误分类，必须披露未穿透边界，不能把较低保真度当成完整验收通过。
 
-执行者实现前阅读 skill 的 `references/rv-harness-cookbook.md`。为本 PRD 生成忽略提交的 `tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/run_recovery_rv.py`，支持以下命令与 scene；其职责是准备现场、启动真实入口并做独立探测，不直接调用被测恢复 helper。该脚本当前尚未创建。
+执行者实现前阅读 skill 的 `references/rv-harness-cookbook.md`。本 PRD 的忽略提交脚本 `tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/run_recovery_rv.py` 支持以下命令与 scene；其职责是准备现场、启动真实入口并做独立探测，不直接调用被测恢复 helper。
 
 ```yaml
 - id: rv-1
@@ -352,18 +353,18 @@ erDiagram
   fresh_state_probe: "独立进程读取最终远端 ref、PR、阶段与预算；再改变代码/验证前提，证明旧验证不再复用；失权和人工取消分支禁止继续写。"
   final_tree_evidence: "rv-1-stage-resume.txt 记录最终源码 tree、scene 参数与非零断言数；相关源码或 harness 变化须重跑。"
 - id: rv-2
-  behavior: "创建评论或 PR 时连接断开，分别出现“对端已创建”“对端未创建”“始终查不清”"
+  behavior: "创建 PR 时分别出现已创建但响应丢失、服务端未创建但无法权威证明、始终查不清，以及连接建立前拒绝；对账后安全复用、保守挂起或已知未发送时补发"
   reviewer: verifier
   real_entry: "uv run python tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/run_recovery_rv.py --scene unknown-write"
-  expected: "已创建则复用；确认未创建则自动补发；查不清且不能可靠去重则暂停并转人工。重启及重复调度不会造成重复创建。"
-  mock_boundary: "真实 CLI、分类、账本与 gh 适配器；测试侧服务控制提交后断连、明确未提交、延迟可见、分页、永久不可查与并发。"
+  expected: "已创建则复用；服务端可能已接收而列表暂未显示或始终查不清时保持 unknown 并暂停，不能凭列表空结果重发；连接建立前被拒绝且账本确认 pending 时，新进程安全补发并最终只创建一个 PR。重启及重复调度不会造成重复创建。"
+  mock_boundary: "真实 CLI、分类、账本与 gh 适配器；测试侧服务控制提交后断连、服务端未落地但无权威负向证明、延迟可见、分页、永久不可查与并发；另在请求发送前拒绝连接以证明安全补发分支。"
   tier: R3
   test_layer: e2e
   required_for_acceptance: true
   critical_value_source: "服务端实际落地对象与请求 ID、持久 operation_key 和 payload_digest；不以客户端异常推断未执行。"
   must_cross: "CLI -> 意图事务 -> 外部请求 -> socket 断连 -> 新进程 -> fresh 对账 -> 确认/补发/人工。"
   forbidden_bypasses: "不得直接预填 confirmed、只统计客户端调用、把单次查无对象视为未执行，或在无认领权时补发。"
-  fresh_state_probe: "服务端独立新会话读取全部状态对象，已创建和安全补发最终均为一个；未知分支无第二次写；并发本机、跨机失权、载荷更新与持久化失败分支分别断言。"
+  fresh_state_probe: "服务端独立新会话读取全部状态对象，已创建和连接前拒绝后的安全补发最终均为一个；服务端未创建但无权威负向证明、查询不可用分支无第二次写；并发本机、跨机失权、载荷更新与持久化失败分支分别断言。"
   final_tree_evidence: "rv-2-unknown-write.txt 保存最终 tree、远端对象列表、负控与恢复后观察。"
   negative_control: "同一 harness 的 --scene unknown-write --negative-control 在测试侧绕过对账并重复发送同一创建请求；不改 src。"
   expected_fail: "远端出现两个对象，唯一对象断言必须失败；正常场景还必须验证真正完成目标，避免零操作假绿。"
@@ -416,7 +417,7 @@ No external validation required; repository evidence was sufficient. 本设计�
 |---|---|---|
 | 无法自动恢复时，报告能指导人处理；离线通知不会假成功 | `open tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/rv-3-human-handoff.txt`；交付报告摘录真实报告关键段。归档后用 `just prd review tasks/archive/P1-FEAT-20261024-162357-agent-interruption-recovery.md` 集中查看 | 找到“失败步骤、已完成成果、结果未知操作、已尝试处理、需要人做什么、恢复入口”；通知未送达明确标注。 |
 
-rv-1 阶段恢复与 rv-2 副作用去重由 verifier 审核；迁移、分支矩阵、lint 与文档构建不要求人逐条查看。当前没有运行产物，表内为交付要求。
+rv-1 阶段恢复与 rv-2 副作用去重由 verifier 审核；迁移、分支矩阵、lint 与文档构建不要求人逐条查看。`rv-3-human-handoff.txt` 已收录真实 runner 生成的报告原文和通知重投观察；人审尚未记录，Acceptance Checklist 仍保持未勾选。
 
 ### 9.2 Acceptance Evidence Package
 
@@ -446,13 +447,13 @@ rv-1 阶段恢复与 rv-2 副作用去重由 verifier 审核；迁移、分支�
 
 - [ ] 三条 oracle 均通过真实入口，证据包含关键值来源、实际边界、fresh process 探测、最终源码 tree 与 harness hash；至少一组实际 socket 断连。
 - [ ] 定向 pytest 使用 `--no-testmon` 且非零用例，`just lint --repo` 与文档检查通过；不以 local 档退出码代替执行证据。
-- [ ] verification-plan、evidence-report、独立 verifier-report 三份报告齐备，verifier 有效结论为 PASS；review infrastructure 故障记 INCONCLUSIVE 而非产品失败或通过。
+- [~] verification-plan、evidence-report、独立 verifier-report 三份报告齐备，verifier 有效结论为 PASS；review infrastructure 故障记 INCONCLUSIVE 而非产品失败或通过。 — runner-owned gate: 独立 verifier verdict
 
 #### Delivery Readiness
 
 - [ ] 无未解决阻断问题，§13 Final Reconciliation 完成，主文、功能一览、实际实现与证据一致。
-- [ ] 完成消息呈递 §9.1 的实际报告；若另获授权创建 PR，PR 内发布相同呈递与证据，不把文件落盘当作交付。
-- [ ] 独立 verifier PASS 后勾选有证据的执行侧项目，随交付归档，横幅与人工待验收项一致；本 PRD 创建不等于功能完成。
+- [~] 完成消息呈递 §9.1 的实际报告；若另获授权创建 PR，PR 内发布相同呈递与证据，不把文件落盘当作交付。 — runner-owned gate: PR 创建与交付呈递
+- [~] 独立 verifier PASS 后勾选有证据的执行侧项目，随交付归档，横幅与人工待验收项一致；本 PRD 创建不等于功能完成。 — runner-owned gate: verifier 后置清单更新与 PRD 归档
 
 ## 10. Functional Requirements
 
@@ -495,12 +496,14 @@ rv-1 阶段恢复与 rv-2 副作用去重由 verifier 审核；迁移、分支�
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后核对；当前依据用户已同意的讨论结论。
-- Public behavior and contracts: 待核对最终 CLI 退出码、报告与兼容性实测。
-- Related PRD status: 待交付前复查租约 PRD。
-- Requirements and risks: 待最终实现、三条 oracle 与独立 verifier 核对。
+- Interpretation: 交付边界仍是 keda runner 的分域故障恢复、阶段续跑与受控副作用账本；三条行为 oracle 未修改。
+- Public behavior and contracts: 没有新增 CLI 子命令、旗标、退出码或机器输出字段；既有 `kc run`、daemon 与 `kc recover` 路径保留。真实入口证据显示实现 Agent 未重跑，未知 PR 创建未重复，通知离线后使用相同报告补投。
+- Related PRD status: `P1-FEAT-20261024-161425-cross-machine-presence-and-claim-lease` 已归档并标记 `✅ 已验收`；当前租约准入与失权检查仍由既有入口执行。
+- Requirements and risks: 核心 runner 发布、监督 push、验证证据分支更新与关闭 Issue 后的证据分支删除已使用严格账本或远端 ref lease。rv-1、rv-2、rv-3 已由 executor 通过本地真实 CLI/daemon 和测试 TLS forge 采集；但 rv-2 与 rv-3 要求的并发/失权/存储失败/权限/取消矩阵未全跑，PRD 创建发布与独立证据清理的 Git 写入口仍需边界审查，独立 verifier 尚无有效 verdict。
 - Reconciled differences:
-  - 尚未实施，不宣称完成。
+  - 没有修改用户可见范围、行为 oracle 或验证要求；按当前代码审计同步了手动恢复、监督与验证分支写入行为，并在证据报告中逐项披露未覆盖的写入口和矩阵。
+- Validation blocker: 尚未执行完整 rv-2 / rv-3 故障矩阵，未解决 PRD 创建发布及证据清理 Git 写入是否属于本期范围的审查问题，且没有独立 verifier 可形成 PASS；因此不得勾选 executor-owned Acceptance Checklist 项或宣称完成。
+- Validation follow-up: GitHub Issue #457 仍 open，作为本次验证债务的跟踪项；下一恢复轮完成 PRD 创建发布与证据清理写入口范围审查、rv-2/rv-3 剩余故障矩阵，并对最终源码 tree 重新采集证据，在独立 verifier 会话可用后复核，再按实际证据更新 Acceptance Checklist。runner 已按验证阻塞路径归档；原始证据目前仅存在本机，还需通过证据分支或等效机制提供给审阅者。
 
 ## Change Log
 
@@ -511,3 +514,43 @@ rv-1 阶段恢复与 rv-2 副作用去重由 verifier 审核；迁移、分支�
 - Reason: 用户逐项回答并同意收敛结论。
 - Impact: 创建本 pending PRD；不修改生产代码、不创建外部 Issue、不执行 Git 变更。
 - Review: 需求方向已确认；具体默认值与实施细节由本 PRD 显式记录，尚无交付证据。
+
+### 收紧未知创建结果的自动补发条件
+- Type: scope
+- Before: rv-2 将“对端未创建”表述为可确认分支，并期望自动补发；§7.2 仅一般性说明查不到不等于未执行。
+- After: 仅传输证明请求未发送（例如建立连接前被拒绝）或远端给出权威未执行证明时自动补发；服务端可能已接收但列表暂时为空的场景仍为 unknown，需保守挂起。rv-2 增加连接前拒绝场景验证安全补发。
+- Reason: GitHub 的评论/PR 列表没有为普通创建请求提供权威的未执行回执；请求到达后查无对象可能来自传播延迟，盲目补发会造成无法判断的重复副作用。
+- Impact: 收紧未知写入时的自动补发范围；同步 §1 oracle、§7.1、§7.2 与 rv-2。代码、测试与证据按此边界实现；不代表 rv-2 已验收。
+- Review: 执行器安全澄清，尚待独立 verifier 与人工审阅；Acceptance Checklist 保持未勾选。
+
+### 继续 WIP 并采集真实入口证据
+- Type: evidence
+- Before: §9.1 说明尚无运行产物；当前工作仍基于未完成的 WIP checkpoint。
+- After: `rv-1`、`rv-2`、`rv-3` 已通过真实 CLI/daemon、Git、SQLite 与测试侧 TLS forge 收集本轮产物；执行侧 Acceptance Checklist 未勾选。
+- Reason: 继续 GitHub Issue #457 的现有 WIP，并提供可供独立 verifier 和人工审阅的证据。
+- Impact: 更新 §9.1 的产物状态和 evidence package；没有删除或弱化任何验收标准，没有归档 PRD，也没有记录人工验收。
+- Review: 执行者验证通过；独立 verifier 尚无 verdict，Human-Confirmed 项仍待人工审阅；证据报告保留未覆盖的写入口与 RV 矩阵。
+
+### 扩展 Issue 关联 Git ref 写入记账
+- Type: implementation
+- Before: 普通发布与 `kc recover` 的 push 使用严格账本；post-PR 修复/rebase、验证证据分支更新与关闭 Issue 后的证据分支清理仍有直接 Git 写入。
+- After: 这些 Issue 关联写入共用 `agent_runner_git_recovery`：push 先记录稳定意图，未知结果按远端 ref 对账且不盲目重发；rebase、证据分支更新与删除保留显式 lease。
+- Reason: 补齐 Agent Runner 交付、监督与验证清理路径中的受控 Git 副作用恢复。
+- Impact: 修改 runner 监督、验证发布与清理实现及相应文档；增加 confirmed/unknown Git push 定向测试。其余 PRD 发布 Git 写入口与完整故障矩阵仍需审计，验收清单不变。
+- Review: 代码和定向测试已执行；三条真实入口 oracle 随实现变化重采，独立 verifier 无 verdict，所有 Acceptance Checklist 项保持未勾选。
+
+### 记录当前验证阻塞状态
+- Type: evidence
+- Before: WIP Change Log 要求重采三条 oracle；PRD 顶部和 Final Reconciliation 仍写着尚未开工、尚未实施或待取得证据。
+- After: 三条真实入口 oracle 已按当前源码与测试 diff 重采；Acceptance Status Banner 与 Final Reconciliation 反映缺少完整 rv-2/rv-3 矩阵、写入口边界审查和独立 verifier 的阻塞。
+- Reason: 避免 PRD 状态投影与已存在的实现、证据及未关闭的验收门禁相矛盾。
+- Impact: 仅更新状态、证据指针和最终对账；没有改写或勾选 Acceptance Checklist，没有归档 PRD。
+- Review: executor 记录，待独立 verifier 和后续人工复核；Human-Confirmed 项保持未勾选。
+
+### 补全阻塞跟进与 runner-owned 清单门禁
+- Type: evidence
+- Before: Final Reconciliation 有验证跟进说明，但 delivery check 未接受该字段；Acceptance Checklist 将独立 verifier、PR 创建呈递和归档后置工作保留为 executor 空框。
+- After: Validation follow-up 明确指向仍 open 的 GitHub Issue #457 与下一恢复轮的具体工作；仅 verifier verdict、PR 呈递及归档后置项改为 `[~]` 并标注 runner-owned gate，其余未证实的 executor 项和 Human-Confirmed 项继续保持 `[ ]`。新增的结构化 evidence manifest 按 rv-1/rv-2/rv-3 分组，分别记录实际负控和通过命令。
+- Reason: 让阻塞债务有可追踪的后续工作，并遵守归档前无法由执行器完成的 runner-owned gate 语义。
+- Impact: 不改变行为 oracle、不弱化未完成的产品验证要求、不代替 runner 执行独立 verifier / PR / 归档，也不勾选任何未取得证据的项目。
+- Review: 执行器记录；待 runner 独立 verifier 与后续人工审阅。

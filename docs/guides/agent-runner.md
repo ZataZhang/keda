@@ -2847,7 +2847,7 @@ agent/blocked ── 人工处理 + blocked-continue ──→ agent/running ─
 
 ### 与 pre-PR review 和 post-PR supervisor 的关系
 
-`kc recover` 只做发布收尾：校验 worktree 干净、校验分支、push、创建或复用 Draft PR、更新 Issue label 和 comment。它不会运行 pre-PR review（因为恢复路径要求本地 commit 已经由正常 runner 路径完成过 pre-PR review）。
+`kc recover` 只做发布收尾：校验 worktree 干净、校验分支、push、创建或复用 Draft PR、更新 Issue label 和 comment。push 与普通 runner 发布共用严格恢复账本：发送前记录操作意图，结果不确定时查询远端 ref；只有确认目标 commit 尚未到达且可安全快进时才补发。它不会运行 pre-PR review（因为恢复路径要求本地 commit 已经由正常 runner 路径完成过 pre-PR review）。
 
 新建 Draft PR 时，正文复用正常发布路径的 `create_draft_pr` 用例，因此和正常发布一致：内容生成（LLM 正文）+ contract anchors + validation checklist + contract block。内容生成需要内容生成器（`run_recover_command` 装配），生成失败时按 `generated_content` 配置退回 template / fallback。仅当 `get_issue` 失败、拿不到 Issue 标题与正文上下文时才退回确定性极简正文（`Recovered by issue-agent-runner.`）。复用已存在的 PR 时不会改写其正文。
 
@@ -2910,7 +2910,7 @@ uv run kc recover --issue 42 --branch issue-421
 2. 校验工作区干净（无未提交变更）
 3. 校验分支安全（非 base branch、分支名精确引用 issue 编号或显式 `--branch` 确认）
 4. 校验配置的 remote 存在
-5. Push 当前分支到配置 remote
+5. 通过严格恢复账本 Push 当前分支到配置 remote；未知结果先查询远端 ref，不能安全确认或补发时停止并交由人工处理
 6. 检查是否已有 open PR，有则复用，无则创建 draft PR（正文复用正常发布路径生成；见上文）
 7. 发布成功 comment，记录分支、HEAD SHA、PR URL 和是否复用已有 PR
 8. 更新 Issue labels：
@@ -6390,6 +6390,32 @@ GitHub API 的瞬时连接故障（包括 `unexpected EOF`）会有限重试；�
 Issue 状态与本地时间，并明确标注快照已过期。下一次完整同步成功会覆盖诊断元数据。Runner
 释放本机锁后，daemon 的既有僵尸 attempt 对账会按 claim 租约、worktree 与 attempt 证据恢复或
 重新入队；它不会把 GitHub 中断当成 Agent 失败。
+
+### 分域故障恢复与阶段续跑
+
+Runner 把 GitHub 断连、限流、明确权限拒绝、Agent 输出错误和本地恢复状态损坏分开处理。普通
+网络错误有界重试；耗尽后保存恢复时间并释放 worker，由后续 daemon 调度继续。恢复预算跨进程
+保留，首次故障起默认最多 30 分钟或 6 次调度恢复，以先到者为准。限流优先遵从服务端等待时间；
+GitHub 明确拒绝写入权限时，Runner 停止自动重试，将此次写入记为已拒绝，并在本地留下人工交接报告。
+人工重试仍先读取未决写入的远端状态。
+
+阶段记录绑定 Issue、工作轮次、代码 tree、base 和验证前提。发布失败从未完成的发布步骤继续；
+代码或验证前提变化后重新执行受影响的验证，不把外部故障记成验证失败。严格恢复记录位于
+Console SQLite 的独立表，与可丢失的 best-effort 审计分开。若写账本失败，runner 停止后续副作用。
+只有干净工作树才能把验证结果绑定到 HEAD；旧格式的阶段记录不会被复用，避免把未提交内容的验证结果误用于旧提交。
+
+Runner 管理的 GitHub 写入先保存稳定操作身份、目标与载荷摘要，再执行并确认。崩溃遗留的
+`in_flight` 状态按未知处理：runner 先只读对账，确认远端已完成时复用；只有 fresh read 与操作
+语义都证明安全时才补发。查询失败、分页不完整或对象暂不可见时不据此判断“未创建”，而是挂起
+并交给人。该账本不覆盖任意 Agent shell 写请求，也不声称提供 GitHub exactly-once 保证。
+Issue 关联的 post-PR 修复分支推送和已关闭 Issue 的证据分支删除也记录在同一账本；删除使用
+观测到的远端 SHA 作为 lease，避免清理过程中删掉其他参与者刚更新的分支。未知 push 结果只
+查询远端 ref，不会仅凭失败输出重发。验证证据分支更新和 post-PR rebase 使用显式
+`--force-with-lease`；rebase lease 固定为处理前已知的 PR head。
+
+需要人工处理或通知暂不可达时，runner 在本地保留包含失败步骤、已有成果、未决写入、尝试动作和
+恢复入口的报告。通知恢复后投递同一报告，不把失败通知记为成功，也不递归创建通知失败报告。
+常用入口保持不变：`kc run --issue <N>`、daemon 后续调度以及发布恢复 `kc recover --issue <N>`。
 
 运行看板与桌面小窗的阶段徽章只显示生命周期矩阵中的六个流水线节点：实现、修复、收尾、校验、审核、监督。节点来自最近一次实际 Agent 调用的阶段映射；粗粒度的「执行中」等生命周期状态不当作节点展示。调用阶段缺失或不属于这六项时，不显示阶段徽章，也不猜测下一步。
 PRD 归档只说明代码已落地，不会自动把当前节点改成「校验」；只有最近调用进入独立 verifier 阶段时才显示「校验」。运行状态徽章仍单独呈现任务状态，节点只说明最近调用属于哪个环节，不证明进程此刻仍存活。
