@@ -1,0 +1,69 @@
+Using CPython 3.13.15
+Creating virtual environment at: /tmp/keda-rv-venv
+Installed 110 packages in 13.07s
+{
+  "before": [
+    {
+      "operation_key": "5cd52096c7a10f3dd809bd65100c8434efcce96fa9e27ffd219edeb1f5d35111",
+      "payload_digest": "84389446b04bca85a37dec7c969c4a65d0dce5f79bc578e19fa9fe8d4f2d69b0",
+      "payload_revision": 1,
+      "state": "pending",
+      "remote_reference": null,
+      "last_error": "Post \"https://api.github.com/graphql\": connect: connection refused"
+    }
+  ],
+  "after": [
+    {
+      "operation_key": "5cd52096c7a10f3dd809bd65100c8434efcce96fa9e27ffd219edeb1f5d35111",
+      "payload_digest": "84389446b04bca85a37dec7c969c4a65d0dce5f79bc578e19fa9fe8d4f2d69b0",
+      "payload_revision": 1,
+      "state": "confirmed",
+      "remote_reference": "https://github.com/owner/repo/pull/1",
+      "last_error": null
+    }
+  ],
+  "refusal_events": [
+    {
+      "at_utc": "2026-11-30T17:21:53.549039+00:00",
+      "method": "CONNECT",
+      "outcome": "origin-connect-refused-before-tls-and-api-request",
+      "path": "api.github.com:443"
+    },
+    {
+      "at_utc": "2026-11-30T17:21:55.632022+00:00",
+      "method": "CONNECT",
+      "outcome": "origin-connect-refused-before-tls-and-api-request",
+      "path": "api.github.com:443"
+    },
+    {
+      "at_utc": "2026-11-30T17:21:57.922104+00:00",
+      "method": "CONNECT",
+      "outcome": "origin-connect-refused-before-tls-and-api-request",
+      "path": "api.github.com:443"
+    },
+    {
+      "at_utc": "2026-11-30T17:22:01.354179+00:00",
+      "method": "CONNECT",
+      "outcome": "origin-connect-refused-before-tls-and-api-request",
+      "path": "api.github.com:443"
+    },
+    {
+      "at_utc": "2026-11-30T17:22:07.477943+00:00",
+      "method": "CONNECT",
+      "outcome": "origin-connect-refused-before-tls-and-api-request",
+      "path": "api.github.com:443"
+    }
+  ],
+  "pull_count": 1,
+  "pull_create_request_count": 1,
+  "agent_invocations": 1,
+  "budget_deadline_before_resume": "2026-11-30T17:52:10.143266+00:00",
+  "source_identity": {
+    "head_tree": "b5fe164949a12fe8826f437d8f232a832f2e2f5f",
+    "source_diff_sha256": "a3fecfa0ba09be54d8d267832a615608c926351ec53e83ac04a665738b9902b2",
+    "runner_harness_sha256": "ac1953aca684b6514eaf88a5f51d44dbd19ef4e386f89fe26ff27be1bbeb9cca",
+    "fixture_server_sha256": "4c37fa76929b15a6e4d68693a1c6fb7e85addd1c20c0550840484ff11ce9f2ba",
+    "fixture_setup_sha256": "c435626d5dff55614be31811859ecb89d33e925dcb3d9aa65038ac58255e3ed2",
+    "fault_matrix_sha256": "bc1d4fe73469b7ba01262256dec9d816ccb3cb5b77004dcfe2af6d2df2131432"
+  }
+}
