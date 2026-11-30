@@ -291,3 +291,34 @@ def test_browser_upload_reports_stale_chooser_and_preserves_single_file_error(
 
     assert outcome["returncode"] == 1
     assert expected_message in outcome["stderr"]
+
+
+def test_browser_single_process_flag_is_opt_in(tmp_path: Path, monkeypatch) -> None:
+    """仅在显式开启时才把 --single-process 写入 Chromium 启动参数。"""
+    browser_host = BrowserHost(tmp_path)
+    browser_host.runtime = tmp_path / ".browser-runtime"
+    captured: dict[str, dict] = {}
+    config_path = browser_host.runtime / "browser.json"
+
+    def run_browser(command, **kwargs):
+        captured["config"] = json.loads(config_path.read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(
+        "backend.infrastructure.browser_host.shutil.which", lambda _: "/bin/playwright-cli"
+    )
+    monkeypatch.setattr("backend.infrastructure.browser_host.subprocess.run", run_browser)
+    monkeypatch.setattr(
+        "backend.infrastructure.browser_host.build_e2e_child_env", lambda: {"PATH": "/bin"}
+    )
+    monkeypatch.delenv("KC_BROWSER_SINGLE_PROCESS", raising=False)
+
+    browser_host.execute(["open", "http://127.0.0.1/"])
+    assert captured["config"]["browser"]["launchOptions"] == {"headless": True}
+
+    monkeypatch.setenv("KC_BROWSER_SINGLE_PROCESS", "1")
+    browser_host.execute(["open", "http://127.0.0.1/"])
+    assert captured["config"]["browser"]["launchOptions"] == {
+        "headless": True,
+        "args": ["--single-process"],
+    }

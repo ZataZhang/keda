@@ -45,7 +45,7 @@ runner 在每次可写 Agent 调用期间创建一个仅监听 `127.0.0.1` 随�
 
 本机进程执行器通过 `IProcessRunner.supports_browser_host` 声明通道能力，协议路由适配器和 Issue 日志分流包装器均转发该声明。远端执行器和未声明此能力的自定义适配器沿用原有 prompt 与调用行为。
 
-浏览器命令由 runner 宿主执行，Chromium 在 Agent shell 沙箱外创建。该通道是调用期内部能力，每次调用使用独立的随机会话身份和内存浏览器上下文，并行任务、恢复调用及独立 verifier 分别建立会话。
+浏览器命令由 runner 宿主执行，Chromium 在 Agent shell 沙箱外创建。该通道是调用期内部能力，每次调用使用独立的随机会话身份和内存浏览器上下文，并行任务、恢复调用及独立 verifier 分别建立会话。默认使用 Chromium 多进程模式；在独立 verifier 的 macOS seatbelt 等受限环境中，可设置 `KC_BROWSER_SINGLE_PROCESS=1` 让宿主以 `--single-process` 启动 Chromium，避免 MachPort rendezvous 被拒绝。该开关只用于隔离的无头验证会话。
 
 调用结束或抛错时关闭会话。headless 会话空闲五分钟后由 Playwright CLI 自动关闭，runner 意外退出时同样适用。命令墙钟上限为 75 秒，页面导航上限为 30 秒。宿主临时配置位于 `~/.kedacode/browser-host/`，正常收尾会清理。
 

@@ -20,6 +20,9 @@ from backend.infrastructure.child_env import AGENT_BROWSER_ENV, build_e2e_child_
 
 _URL_ENV = "KC_BROWSER_URL"
 _TOKEN_ENV = "KC_BROWSER_TOKEN"
+# 受限沙箱（如 verifier 的 macOS seatbelt）会拒绝 Chromium 的 MachPort rendezvous
+# 注册；单进程模式不创建该 rendezvous，便于在沙箱内复现真实浏览器验证。
+_SINGLE_PROCESS_ENV = "KC_BROWSER_SINGLE_PROCESS"
 _COMMAND_TIMEOUT = 75
 _NO_PENDING_FILE_CHOOSER = (
     "No pending file chooser is active in the current tab. "
@@ -135,13 +138,16 @@ class BrowserHost:
             )
         self.runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
         browser_config = self.runtime / "browser.json"
+        launch_options: dict[str, object] = {"headless": True}
+        if os.environ.get(_SINGLE_PROCESS_ENV) == "1":
+            launch_options["args"] = ["--single-process"]
         browser_config.write_text(
             json.dumps(
                 {
                     "browser": {
                         "browserName": "chromium",
                         "isolated": True,
-                        "launchOptions": {"headless": True},
+                        "launchOptions": launch_options,
                     },
                     "timeouts": {"navigation": 30000, "action": 10000},
                 }
