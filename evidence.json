@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "真实入口验收 kc browser 文件上传与跨仓聊天页场景",
+      "command": "env -u KC_BROWSER_URL -u KC_BROWSER_TOKEN KC_BROWSER_SINGLE_PROCESS=1 uv run --frozen python tasks/evidence/issue-466/scripts/rv-1-browser-file-upload.py",
+      "evidence_files": [
+        "rv-1-browser-file-upload.txt"
+      ],
+      "output_summary": "在 PR #470 源码 a75700e6 上，本地 BrowserHost 通过真实 kc CLI 和 Chromium 验证两次独立命令 click → upload，收到预期单文件、多文件和前导连字符文件名与内容。所有本地负控按预期退出。",
+      "explanation": "剧本启动本地 HTTP 页面和真实 BrowserHost。浏览器独立执行选择和上传，HTTP 回读验证文件名及字节内容。另用同一会话验证路径边界、缺失选择请求、单选限制、切换标签和导航后请求失效。",
+      "risks": "跨仓 ai-assistant#157 的聊天流程未运行，本地测试环境端口 3070 和 8240 均拒绝连接，保留复验项。脚本以单进程 Chromium 运行。",
+      "negative_control": "未点击时上传、缺失路径、目录、工作树外路径、逃逸符号链接、单选控件接收两个文件、切换标签后上传、导航后上传。",
+      "expected_fail": "各条负控返回退出码 1 并输出相应错误；无待处理选择请求时 HTTP 回读为空。"
+    }
+  ]
+}

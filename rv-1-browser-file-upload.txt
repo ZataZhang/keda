@@ -1,0 +1,412 @@
+RUN_MODE: STANDALONE_REEXEC_WITH_LOCAL_BROWSER_HOST
+[Item 1] kc browser upload via real Runner and Chromium; local test page
+VALIDATION_LEVEL: BrowserHost session -> real kc CLI -> playwright-cli 0.1.20 -> Chromium -> local HTTP page
+COMMAND: kc browser --help
+EXIT_CODE: 0
+
+ Usage: kc browser [OPTIONS] ARGUMENTS...
+
+ 按需操作当前调用的浏览器。支持 open、goto、snapshot、find、click、fill、type、
+ press、hover、check、uncheck、select、upload、resize、reload、go-back、go-forw
+ ard、tab-list、
+ tab-new、tab-select、tab-close、dialog-accept、dialog-dismiss、screenshot、sta
+ tus、close。 screenshot 支持 --filename <工作树内路径> 与 --full-page。仅 kc
+ 管理的可写 Agent 调用拥有宿主通道；首次 open
+ 启动浏览器，调用结束自动回收。upload 在自定义文件选择
+ 按钮被点击后运行，可接收一个或多个工作树内的普通文件路径。
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────╮
+│ *    arguments      ARGUMENTS...  Browser action and its arguments.          │
+│                                   [required]                                 │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ --filename           TEXT          Screenshot output inside this worktree.   │
+│ --full-page                        Capture the full scrollable page.         │
+│ --output             [table|json]  Output format: table|json.                │
+│                                    [default: table]                          │
+│ --json                             Alias of --output json (stdout carries    │
+│                                    data only).                               │
+│ --help       -h                    Show this message and exit.               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+LOCAL_PAGE: http://127.0.0.1:56387/
+COMMAND: kc browser open http://127.0.0.1:56387/
+EXIT_CODE: 0
+STDOUT:
+### Browser `kc-92305167d5fa4cc59db6c9f0a922751a` opened with pid 62318.
+### Ran Playwright code
+```js
+await page.goto('http://127.0.0.1:56387/');
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-11-19-593Z.yml)
+COMMAND: kc browser snapshot
+EXIT_CODE: 0
+STDOUT:
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+```yaml
+- generic [active] [ref=e1]:
+  - heading "kc browser upload validation" [level=1] [ref=e2]
+  - button "Select single file" [ref=e3]
+  - button "Select multiple files" [ref=e4]
+  - generic [ref=e5]: Waiting for a file.
+```
+SNAPSHOT_BUTTON_REF_SINGLE: e3
+SNAPSHOT_BUTTON_REF_MULTIPLE: e4
+NEGATIVE_CONTROL: upload without clicking a file picker
+COMMAND: kc browser upload tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/single.txt
+EXIT_CODE: 1
+STDERR:
+error: No pending file chooser is active in the current tab. Click a page upload control before running kc browser upload.
+FRESH_HTTP_PROBE: []
+NEGATIVE_CONTROL: reject missing file before Playwright CLI dispatch
+COMMAND: kc browser upload tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/missing.txt
+EXIT_CODE: 1
+STDERR:
+error: Upload file does not exist or cannot be resolved: tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/missing.txt
+NEGATIVE_CONTROL: reject directory before Playwright CLI dispatch
+COMMAND: kc browser upload /private/tmp/keda-470-verify.Ka46tY/tasks/evidence/issue-466/scripts
+EXIT_CODE: 1
+STDERR:
+error: Upload path must be a regular file: /private/tmp/keda-470-verify.Ka46tY/tasks/evidence/issue-466/scripts
+NEGATIVE_CONTROL: reject absolute outside path before Playwright CLI dispatch
+COMMAND: kc browser upload /dev/null
+EXIT_CODE: 1
+STDERR:
+error: Upload files must stay inside this worktree, including symlink targets.
+NEGATIVE_CONTROL: reject symlink escape before Playwright CLI dispatch
+COMMAND: kc browser upload /private/tmp/keda-470-verify.Ka46tY/tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/escape.txt
+EXIT_CODE: 1
+STDERR:
+error: Upload files must stay inside this worktree, including symlink targets.
+GREEN: independent click command followed by single-file upload command
+COMMAND: kc browser click e3
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.getByRole('button', { name: 'Select single file' }).click();
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+### Modal state
+- [File chooser]: can be handled by upload
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-11-27-404Z.yml)
+COMMAND: kc browser upload tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/single.txt
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await fileChooser.setFiles(["/private/tmp/keda-470-verify.Ka46tY/tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/single.txt"])
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-11-34-613Z.yml)
+FRESH_HTTP_PROBE: [{"name": "single.txt", "content": "ISSUE-466-SINGLE-CONTENT"}]
+GREEN: leading-dash path is isolated from CLI options
+COMMAND: kc browser goto http://127.0.0.1:56387/
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.goto('http://127.0.0.1:56387/');
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-11-35-622Z.yml)
+COMMAND: kc browser snapshot
+EXIT_CODE: 0
+STDOUT:
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+```yaml
+- generic [active] [ref=f1e1]:
+  - heading "kc browser upload validation" [level=1] [ref=f1e2]
+  - button "Select single file" [ref=f1e3]
+  - button "Select multiple files" [ref=f1e4]
+  - generic [ref=f1e5]: Waiting for a file.
+```
+COMMAND: kc browser click f1e3
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.getByRole('button', { name: 'Select single file' }).click();
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+### Modal state
+- [File chooser]: can be handled by upload
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-11-38-095Z.yml)
+COMMAND: kc browser upload --issue-466-option-0nvg5knl/--literal-name.txt
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await fileChooser.setFiles(["/private/tmp/keda-470-verify.Ka46tY/--issue-466-option-0nvg5knl/--literal-name.txt"])
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-11-45-310Z.yml)
+FRESH_HTTP_PROBE: [{"name": "--literal-name.txt", "content": "ISSUE-466-OPTION-SAFE"}]
+NEGATIVE_CONTROL: reject multiple files for the single-file chooser
+COMMAND: kc browser goto http://127.0.0.1:56387/
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.goto('http://127.0.0.1:56387/');
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-11-46-311Z.yml)
+COMMAND: kc browser snapshot
+EXIT_CODE: 0
+STDOUT:
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+```yaml
+- generic [active] [ref=f2e1]:
+  - heading "kc browser upload validation" [level=1] [ref=f2e2]
+  - button "Select single file" [ref=f2e3]
+  - button "Select multiple files" [ref=f2e4]
+  - generic [ref=f2e5]: Waiting for a file.
+```
+COMMAND: kc browser click f2e3
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.getByRole('button', { name: 'Select single file' }).click();
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+### Modal state
+- [File chooser]: can be handled by upload
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-11-48-251Z.yml)
+COMMAND: kc browser upload tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/multi-a.txt tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/multi-b.txt
+EXIT_CODE: 1
+STDERR:
+error: ### Error
+Error: fileChooser.setFiles: Error: Non-multiple file input can only accept single file
+FRESH_HTTP_PROBE: []
+GREEN: independent click command followed by multi-file upload command
+COMMAND: kc browser goto http://127.0.0.1:56387/
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.goto('http://127.0.0.1:56387/');
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-11-51-940Z.yml)
+COMMAND: kc browser snapshot
+EXIT_CODE: 0
+STDOUT:
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+```yaml
+- generic [active] [ref=f3e1]:
+  - heading "kc browser upload validation" [level=1] [ref=f3e2]
+  - button "Select single file" [ref=f3e3]
+  - button "Select multiple files" [ref=f3e4]
+  - generic [ref=f3e5]: Waiting for a file.
+```
+COMMAND: kc browser click f3e4
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.getByRole('button', { name: 'Select multiple files' }).click();
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+### Modal state
+- [File chooser]: can be handled by upload
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-11-55-121Z.yml)
+COMMAND: kc browser upload tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/multi-a.txt tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/multi-b.txt
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await fileChooser.setFiles(["/private/tmp/keda-470-verify.Ka46tY/tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/multi-a.txt","/private/tmp/keda-470-verify.Ka46tY/tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/multi-b.txt"])
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-12-02-951Z.yml)
+FRESH_HTTP_PROBE: [{"name": "multi-a.txt", "content": "ISSUE-466-MULTI-CONTENT-A"}, {"name": "multi-b.txt", "content": "ISSUE-466-MULTI-CONTENT-B"}]
+NEGATIVE_CONTROL: upload from a different selected tab
+COMMAND: kc browser goto http://127.0.0.1:56387/
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.goto('http://127.0.0.1:56387/');
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-12-04-282Z.yml)
+COMMAND: kc browser snapshot
+EXIT_CODE: 0
+STDOUT:
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+```yaml
+- generic [active] [ref=f4e1]:
+  - heading "kc browser upload validation" [level=1] [ref=f4e2]
+  - button "Select single file" [ref=f4e3]
+  - button "Select multiple files" [ref=f4e4]
+  - generic [ref=f4e5]: Waiting for a file.
+```
+COMMAND: kc browser click f4e4
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.getByRole('button', { name: 'Select multiple files' }).click();
+```
+### Page
+- Page URL: http://127.0.0.1:56387/
+### Modal state
+- [File chooser]: can be handled by upload
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-12-06-793Z.yml)
+COMMAND: kc browser tab-new http://127.0.0.1:56387/
+EXIT_CODE: 0
+STDOUT:
+### Result
+- 0: [](http://127.0.0.1:56387/)
+- 1: (current) [kc upload validation](http://127.0.0.1:56387/)
+### Ran Playwright code
+```js
+await page.goto('http://127.0.0.1:56387/');
+```
+### Open tabs
+- 0: [](http://127.0.0.1:56387/)
+- 1: (current) [kc upload validation](http://127.0.0.1:56387/)
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-12-08-157Z.yml)
+COMMAND: kc browser upload tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/single.txt
+EXIT_CODE: 1
+STDERR:
+error: No pending file chooser is active in the current tab. Click a page upload control before running kc browser upload.
+FRESH_HTTP_PROBE: []
+NEGATIVE_CONTROL: upload after navigation invalidates the old chooser
+COMMAND: kc browser tab-new http://127.0.0.1:56387/
+EXIT_CODE: 0
+STDOUT:
+### Result
+- 0: [](http://127.0.0.1:56387/)
+- 1: [kc upload validation](http://127.0.0.1:56387/)
+- 2: (current) [kc upload validation](http://127.0.0.1:56387/)
+### Ran Playwright code
+```js
+await page.goto('http://127.0.0.1:56387/');
+```
+### Open tabs
+- 0: [](http://127.0.0.1:56387/)
+- 1: [kc upload validation](http://127.0.0.1:56387/)
+- 2: (current) [kc upload validation](http://127.0.0.1:56387/)
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-12-10-656Z.yml)
+COMMAND: kc browser snapshot
+EXIT_CODE: 0
+STDOUT:
+### Open tabs
+- 0: [](http://127.0.0.1:56387/)
+- 1: [kc upload validation](http://127.0.0.1:56387/)
+- 2: (current) [kc upload validation](http://127.0.0.1:56387/)
+### Page
+- Page URL: http://127.0.0.1:56387/
+- Page Title: kc upload validation
+### Snapshot
+```yaml
+- generic [active] [ref=e1]:
+  - heading "kc browser upload validation" [level=1] [ref=e2]
+  - button "Select single file" [ref=e3]
+  - button "Select multiple files" [ref=e4]
+  - generic [ref=e5]: Waiting for a file.
+```
+COMMAND: kc browser click e3
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.getByRole('button', { name: 'Select single file' }).click();
+```
+### Open tabs
+- 0: [](http://127.0.0.1:56387/)
+- 1: [kc upload validation](http://127.0.0.1:56387/)
+- 2: (current) [](http://127.0.0.1:56387/)
+### Page
+- Page URL: http://127.0.0.1:56387/
+### Modal state
+- [File chooser]: can be handled by upload
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-12-13-429Z.yml)
+COMMAND: kc browser goto http://127.0.0.1:56387/after-navigation
+EXIT_CODE: 0
+STDOUT:
+### Ran Playwright code
+```js
+await page.goto('http://127.0.0.1:56387/after-navigation');
+```
+### Open tabs
+- 0: [](http://127.0.0.1:56387/)
+- 1: [kc upload validation](http://127.0.0.1:56387/)
+- 2: (current) [](http://127.0.0.1:56387/after-navigation)
+### Page
+- Page URL: http://127.0.0.1:56387/after-navigation
+### Modal state
+- [File chooser]: can be handled by upload
+### Snapshot
+- [Snapshot](.playwright-cli/page-2026-11-30T18-12-14-778Z.yml)
+COMMAND: kc browser upload tasks/evidence/issue-466/scripts/issue-466-rm66rp6s/single.txt
+EXIT_CODE: 1
+STDERR:
+error: No pending file chooser is active in the current tab. Click a page upload control before running kc browser upload.
+FRESH_HTTP_PROBE: []
+RESULT: PASS — separate kc click/upload commands, single/multiple files, path boundaries, stale chooser and tab isolation
+COMMAND: kc browser close
+EXIT_CODE: 0
+STDOUT:
+Browser 'kc-92305167d5fa4cc59db6c9f0a922751a' closed
+LOCAL_SERVER: stopped
