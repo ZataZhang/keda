@@ -244,3 +244,46 @@ def test_browser_upload_reports_missing_file_chooser_clearly(tmp_path: Path, mon
 
     assert outcome["returncode"] == 1
     assert "No pending file chooser is active in the current tab" in outcome["stderr"]
+
+
+@pytest.mark.parametrize(
+    ("cli_error", "expected_message"),
+    [
+        (
+            "Error: fileChooser.setFiles: Error: Element is not attached to the DOM",
+            "No pending file chooser is active in the current tab",
+        ),
+        (
+            "Error: fileChooser.setFiles: Error: Non-multiple file input can only accept single file",
+            "Non-multiple file input can only accept single file",
+        ),
+    ],
+)
+def test_browser_upload_reports_stale_chooser_and_preserves_single_file_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_error: str,
+    expected_message: str,
+) -> None:
+    """过期 chooser 提示可操作，同时保留单选控件的明确多文件错误。"""
+    upload_paths = [tmp_path / "first.txt", tmp_path / "second.txt"]
+    for upload_path in upload_paths:
+        upload_path.write_text("upload", encoding="utf-8")
+    browser_host = BrowserHost(tmp_path)
+    browser_host.runtime = tmp_path / ".browser-runtime"
+
+    def run_browser(command, **kwargs):
+        return subprocess.CompletedProcess(command, 1, "", cli_error)
+
+    monkeypatch.setattr(
+        "backend.infrastructure.browser_host.shutil.which", lambda _: "/bin/playwright-cli"
+    )
+    monkeypatch.setattr("backend.infrastructure.browser_host.subprocess.run", run_browser)
+    monkeypatch.setattr(
+        "backend.infrastructure.browser_host.build_e2e_child_env", lambda: {"PATH": "/bin"}
+    )
+
+    outcome = browser_host.execute(["upload", "first.txt", "second.txt"])
+
+    assert outcome["returncode"] == 1
+    assert expected_message in outcome["stderr"]

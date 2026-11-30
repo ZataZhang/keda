@@ -21,6 +21,18 @@ from backend.infrastructure.child_env import AGENT_BROWSER_ENV, build_e2e_child_
 _URL_ENV = "KC_BROWSER_URL"
 _TOKEN_ENV = "KC_BROWSER_TOKEN"
 _COMMAND_TIMEOUT = 75
+_NO_PENDING_FILE_CHOOSER = (
+    "No pending file chooser is active in the current tab. "
+    "Click a page upload control before running kc browser upload."
+)
+_STALE_FILE_CHOOSER_ERRORS = (
+    "not attached to the dom",
+    "detached from the dom",
+    "detached from document",
+    "execution context was destroyed",
+    "frame was detached",
+    "target closed",
+)
 
 
 def request_browser_command(arguments: list[str]) -> dict:
@@ -169,17 +181,22 @@ class BrowserHost:
             "stderr": completed.stderr,
         }
         cli_error = f"{completed.stdout}\n{completed.stderr}".casefold()
-        if (
+        has_no_pending_chooser = (
             action == "upload"
             and completed.returncode != 0
             and "browser_file_upload" in cli_error
-            and "related modal state" in cli_error
-        ):
+            and ("related modal state" in cli_error or "no file chooser visible" in cli_error)
+        )
+        has_stale_chooser = (
+            action == "upload"
+            and completed.returncode != 0
+            and "filechooser.setfiles" in cli_error
+            and "non-multiple file input" not in cli_error
+            and any(error_fragment in cli_error for error_fragment in _STALE_FILE_CHOOSER_ERRORS)
+        )
+        if has_no_pending_chooser or has_stale_chooser:
             outcome["stdout"] = ""
-            outcome["stderr"] = (
-                "No pending file chooser is active in the current tab. "
-                "Click a page upload control before running kc browser upload."
-            )
+            outcome["stderr"] = _NO_PENDING_FILE_CHOOSER
         return outcome
 
     def close(self) -> None:
