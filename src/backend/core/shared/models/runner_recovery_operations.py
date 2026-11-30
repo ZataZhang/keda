@@ -37,6 +37,7 @@ def execute_journaled_write(
     safe_to_retry_after_confirmed_absence: bool = False,
     can_retry_after_absence: Callable[[], bool] | None = None,
     reconcile_after_absence: Callable[[], str | None] | None = None,
+    reverify_confirmed: bool = False,
 ) -> str | None:
     """严格记账、争抢本机发送权，并在未知结果时只做只读对账。
 
@@ -48,6 +49,9 @@ def execute_journaled_write(
         safe_to_retry_after_confirmed_absence: 目标可收敛且新鲜读取证明未执行时是否允许补发。
         can_retry_after_absence: 可选的额外补发安全检查；失败时保留未知。
         reconcile_after_absence: 可选的二次只读核验，发现迟到对象时直接确认。
+        reverify_confirmed: 可重复状态收敛操作（如工作流标签增删）在命中历史
+            ``CONFIRMED`` 记录时，先通过 ``reconcile`` 复核远端当前状态；若远端已离开
+            该状态则重置为 ``PENDING`` 重新写入，避免重跑同一 Issue 时静默跳过切标。
 
     Returns:
         写请求的远端引用，或操作本身没有可返回引用时为 ``None``。
@@ -67,6 +71,19 @@ def execute_journaled_write(
     for attempt_number in range(1, _MAX_WRITE_ATTEMPTS + 1):
         operation_record = recovery_store.get_operation(intent.operation_key) or operation_record
         if operation_record.state is OperationState.CONFIRMED:
+            if not reverify_confirmed:
+                return operation_record.remote_reference
+            verified_reference = reconcile()
+            if verified_reference:
+                return verified_reference
+            reset_confirmed = recovery_store.transition_operation(
+                intent.operation_key,
+                [OperationState.CONFIRMED],
+                OperationState.PENDING,
+                last_error="Confirmed remote state changed; re-applying repeatable transition.",
+            )
+            if reset_confirmed:
+                continue
             return operation_record.remote_reference
         if operation_record.state is OperationState.REJECTED:
             if (

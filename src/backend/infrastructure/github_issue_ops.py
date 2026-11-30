@@ -253,6 +253,7 @@ def edit_issue_labels(
                     send=send_label_addition,
                     reconcile=reconcile_label_addition,
                     safe_to_retry_after_confirmed_absence=True,
+                    reverify_confirmed=True,
                 )
         except subprocess.CalledProcessError as exc:
             if not _is_missing_label_error(exc):
@@ -297,6 +298,7 @@ def edit_issue_labels(
                 send=send_label_removal,
                 reconcile=reconcile_label_removal,
                 safe_to_retry_after_confirmed_absence=True,
+                reverify_confirmed=True,
             )
 
 

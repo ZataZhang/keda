@@ -479,6 +479,68 @@ def test_sqlite_transition_failure_is_not_swallowed(tmp_path: Path) -> None:
         )
 
 
+def test_repeatable_label_transitions_reapply_after_prior_confirmation(
+    tmp_path: Path,
+) -> None:
+    """同一 Issue 多次进入 ready -> running 时，历史 CONFIRMED 账本记录不得静默跳过切标。"""
+    from backend.infrastructure.github_issue_ops import edit_issue_labels
+
+    store = SqliteRunnerRecoveryStore(tmp_path / "console.db")
+    remote_labels: set[str] = {"agent/ready"}
+    sent_commands: list[list[str]] = []
+
+    class StubLabelClient:
+        recovery_store = store
+        repo_path = tmp_path
+
+        def _get_owner_repo(self) -> str:
+            return "example/repo"
+
+        def _list_issue_label_names(self, issue_number: int) -> set[str]:
+            assert issue_number == 148
+            return set(remote_labels)
+
+        def _run_with_retry(
+            self,
+            command: list[str],
+            *,
+            cwd: Path,
+            attempts: int = 1,
+            **kwargs: object,
+        ) -> CommandResult:
+            del cwd, attempts, kwargs
+            sent_commands.append(list(command))
+            if "-X" in command and "POST" in command:
+                for token in command:
+                    if token.startswith("labels[]="):
+                        remote_labels.add(token.split("=", 1)[1])
+            elif "-X" in command and "DELETE" in command:
+                target_label = command[-1].rsplit("/", 1)[-1].replace("%2F", "/")
+                remote_labels.discard(target_label)
+            return CommandResult(command=tuple(command), return_code=0, stdout="", stderr="")
+
+    client = StubLabelClient()
+
+    # 第一轮：ready -> running
+    edit_issue_labels(client, 148, add=("agent/running",), remove=("agent/ready",))
+    assert remote_labels == {"agent/running"}
+    first_round_calls = len(sent_commands)
+    assert first_round_calls == 2
+
+    # 幂等复调：标签已在目标态，不应重发
+    edit_issue_labels(client, 148, add=("agent/running",), remove=("agent/ready",))
+    assert len(sent_commands) == first_round_calls
+
+    # 模拟失败并重新入队：running -> failed -> ready
+    remote_labels.clear()
+    remote_labels.add("agent/ready")
+
+    # 第二轮：ready -> running 必须再次真实写入，不能被第一轮的 CONFIRMED 吞掉
+    edit_issue_labels(client, 148, add=("agent/running",), remove=("agent/ready",))
+    assert remote_labels == {"agent/running"}
+    assert len(sent_commands) == 4
+
+
 def _unexpected_send() -> str:
     """一旦状态分支错误地发送请求就令测试失败。"""
     raise AssertionError("operation must not be sent")
