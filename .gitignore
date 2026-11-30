@@ -88,6 +88,11 @@ Thumbs.db
 tasks/evidence/**
 !tasks/evidence/**/
 !tasks/evidence/**/*.md
+# Issue #464: sanitized, replayable recovery validation evidence.
+!tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/evidence.json
+!tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/rv-*.txt
+!tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/recovery-regression-tests.txt
+!tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/*.py
 
 # pytest-testmon SQLite cache
 .testmondata*

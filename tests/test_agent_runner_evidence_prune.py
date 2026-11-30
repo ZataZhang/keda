@@ -7,15 +7,21 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+from backend.api.cli_exit_codes import ExitCode
+from backend.api.cli_output import OutputFormat
+from backend.api.cli_typer_evidence import evidence_prune_command
 from backend.core.use_cases.agent_runner_evidence_prune import (
     _merged_at_from_output,
     parse_github_slug,
     parse_retention_days,
     plan_evidence_prune,
 )
+from backend.infrastructure.config.registry_editor import RegistryRepositoryEntry
 
 NOW = datetime(2026, 11, 13, 12, 0, tzinfo=timezone.utc)
 
@@ -111,3 +117,68 @@ def test_merged_at_from_output_returns_none_without_merge() -> None:
     assert _merged_at_from_output('[{"state": "OPEN", "mergedAt": null}]') is None
     assert _merged_at_from_output("not json") is None
     assert _merged_at_from_output(None) is None
+
+
+@pytest.mark.parametrize(
+    ("apply", "expected_exit_code", "expected_delete_calls"),
+    [
+        (False, ExitCode.DRY_RUN_OK, 0),
+        (True, ExitCode.SUCCESS, 1),
+    ],
+    ids=["default-dry-run", "explicit-apply"],
+)
+def test_evidence_prune_deletes_only_with_explicit_apply(
+    tmp_path: Path,
+    apply: bool,
+    expected_exit_code: ExitCode,
+    expected_delete_calls: int,
+) -> None:
+    """证据分支删除只由显式 --apply 边界触发。"""
+    registry_editor = MagicMock()
+    registry_editor.list_repositories.return_value = [
+        RegistryRepositoryEntry(
+            repo_id="owner-repo",
+            path=str(tmp_path),
+            enabled=True,
+            display_name="Owner Repo",
+            path_exists=True,
+        )
+    ]
+    delete_remote_branch = MagicMock(return_value=True)
+
+    with (
+        patch(
+            "backend.api.cli_typer_evidence.create_registry_editor", return_value=registry_editor
+        ),
+        patch(
+            "backend.api.cli_typer_evidence.find_github_remote",
+            return_value=("origin", "owner/repo"),
+        ),
+        patch(
+            "backend.api.cli_typer_evidence.list_evidence_branches",
+            return_value={55: "kc/evidence/issue-55"},
+        ),
+        patch(
+            "backend.api.cli_typer_evidence.read_merge_dates",
+            return_value={55: NOW - timedelta(days=40)},
+        ),
+        patch("backend.api.cli_typer_evidence.delete_remote_branch", new=delete_remote_branch),
+        patch("backend.api.cli_typer_evidence.emit"),
+    ):
+        exit_code = evidence_prune_command(
+            repo_id="owner-repo",
+            all_repos=False,
+            older_than="30d",
+            apply=apply,
+            output=OutputFormat.table,
+            as_json=False,
+        )
+
+    assert exit_code == int(expected_exit_code)
+    assert delete_remote_branch.call_count == expected_delete_calls
+    if apply:
+        delete_remote_branch.assert_called_once_with(
+            tmp_path,
+            "origin",
+            "kc/evidence/issue-55",
+        )
