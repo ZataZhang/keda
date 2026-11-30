@@ -3,19 +3,19 @@
 **需要的决定：** 请确认下面两项现有 Human-Confirmed 内容。若报告没有清楚交代未知写入或待投递通知，错误地确认会让人工处理者误以为业务写入安全完成；如有差异，请指出具体内容。
 
 - Issue: [#464](https://github.com/ZataZhang/keda/issues/464)
-- 当前状态：Issue #464 在本轮查询时为 open / `agent/running`；本地分支 `issue-464`；未找到该分支对应的 PR。Issue #457 已关闭，标签中没有 `agent/failed`。
+- 当前状态：Issue #464 在本轮查询时为 open / `agent/running`；本地分支 `issue-464`；[PR #469](https://github.com/ZataZhang/keda/pull/469) 为 open，查询时 head 为 `579552aaa8542275129aed9710c11e5c2a264734`。Issue #457 已关闭，标签中没有 `agent/failed`。
 - 本轮改动：补全 rv-2/rv-3 故障矩阵与独立 verifier 复核；明确 PRD 发布属于建单/发布边界、证据 prune 属于显式维护边界；增加存储兼容、429 分类及 prune 默认 dry-run 测试。没有改生产实现。
-- 证据入口：查看本地原始 [rv-3 报告](../P1-FEAT-20261024-162357-agent-interruption-recovery/rv-3-human-handoff.txt)；总结与写入口审计见 [evidence report](../P1-FEAT-20261024-162357-agent-interruption-recovery/P1-FEAT-20261024-162357-agent-interruption-recovery.evidence-report.md)，独立判定见 [verifier report](../P1-FEAT-20261024-162357-agent-interruption-recovery/P1-FEAT-20261024-162357-agent-interruption-recovery.verifier-report.md)。原始 `.txt` 与 harness 按仓库规则为本地忽略文件；完整命令与指纹记录在报告中。
+- 证据入口：查看完整原始 [rv-3 报告](../P1-FEAT-20261024-162357-agent-interruption-recovery/rv-3-human-handoff.txt)；总结与写入口审计见 [evidence report](../P1-FEAT-20261024-162357-agent-interruption-recovery/P1-FEAT-20261024-162357-agent-interruption-recovery.evidence-report.md)，独立判定见 [verifier report](../P1-FEAT-20261024-162357-agent-interruption-recovery/P1-FEAT-20261024-162357-agent-interruption-recovery.verifier-report.md)。原始 `.txt`、manifest 和 harness 随本次变更提供；完整命令与指纹记录在报告中。
 
 **已运行的检查：**
 
-- `uv run kc evidence check --evidence tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery`：执行侧 3/3 通过；独立 verifier 再跑 3/3 通过。
+- `uv run kc evidence check --evidence tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery`：此前执行侧与独立 verifier 各 3/3 通过；本次证据发布修复后重跑 3/3 通过。独立 verifier 未对本次文档修复重新审查。
 - `uv run pytest tests/test_github_client.py tests/test_agent_runner_recovery.py tests/test_agent_runner_publish.py tests/test_recover_publish.py tests/test_runner_recovery_store.py tests/test_issue_prd_publication.py tests/test_create_issue_from_prd.py tests/test_agent_runner_evidence_prune.py -q --no-testmon`：214 passed；独立 verifier 重跑也是 214 passed。
 - `JUST_LOCAL_TEST_TARGET=tests/test_runner_recovery_store.py just test`：17 passed。
 - `just lint --repo`：通过。
-- `just test` 完整套件曾报告 5,781 passed、3 skipped、2 failed。一个 BrowserHost 节点因沙箱 `EPERM` 写入主目录，临时可写目录下单独重跑通过；另一项是缺少 `repo_id` 的旧测试 fixture，已修复，相关测试及定向套件通过。完整套件未重跑；[完整日志](../../../logs/test-failures/failures-20261130-191352-32095.log)。
+- `just test` 完整套件曾报告 5,781 passed、3 skipped、2 failed。一个 BrowserHost 节点因沙箱 `EPERM` 写入主目录，临时可写目录下单独重跑通过；另一项是缺少 `repo_id` 的旧测试 fixture，已修复，相关测试及定向套件通过。完整套件未重跑；该历史完整日志未发布。
 
-**仍未验证：** 本地 TLS forge 不代表 GitHub 服务端传播、真实公网 DNS/TLS 或运营商链路；尚无 PR / CI 结果。完整 `just test` 未在 fixture 修复后重跑。
+**仍未验证：** 本地 TLS forge 不代表 GitHub 服务端传播、真实公网 DNS/TLS 或运营商链路；PR #469 对上述 head 的已完成 CI 检查通过；macOS install smoke 查询时仍在排队，跳过的检查不计为通过。新提交尚无 CI 结果。完整 `just test` 未在 fixture 修复后重跑。
 
 ## 1. 确认人工交接报告是否可操作
 
