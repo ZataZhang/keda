@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.support.agent_runner import confirm_legacy_workspace
+
 import logging
 import subprocess
 import threading
@@ -9,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.core.shared.interfaces.agent_runner import GitHubApiPermissionError
 from backend.core.shared.models.agent_runner import (
     AgentFallbackCandidate,
     AppConfig,
@@ -52,6 +55,7 @@ from backend.core.use_cases.worktree_dependency_context import (
     FrontendProjectRecord,
     write_dependency_preparation_report,
 )
+from backend.infrastructure.persistence.runner_recovery_store import SqliteRunnerRecoveryStore
 from backend.infrastructure.process_runner import SubprocessRunner
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
 
@@ -886,6 +890,7 @@ def test_process_prd_rework_issues_lands_pr_in_worktree(tmp_path: Path) -> None:
     worktree_path = tmp_path / "worktrees" / "issue-87"
     worktree_path.parent.mkdir(parents=True)
     _git(["worktree", "add", "-b", "issue-87", str(worktree_path), "main"], repo_path)
+    confirm_legacy_workspace(repo_path, worktree_path, 87)
 
     issue = _make_ready_issue(87, "Generate PRD", "Need a feature.", ("agent/rework-prd",))
     fake_client = FakeGitHubClient()
@@ -1680,6 +1685,7 @@ def _record_missing_pnpm_worktree(worktree_path: Path) -> None:
             ),
         ),
     )
+    confirm_legacy_workspace(worktree_path.parent, worktree_path, 123)
 
 
 def _missing_tool_error() -> FileNotFoundError:
@@ -1727,6 +1733,53 @@ def _run_issue_that_crashes_on_missing_pnpm(
         github_client=fake_client,
         process_runner=process_runner,
     )
+
+
+def test_run_once_preserves_permission_handoff_when_notification_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """权限拒绝须停止执行并保留本地报告，即使 GitHub 评论失败。"""
+    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
+
+    recovery_store = SqliteRunnerRecoveryStore(tmp_path / "runner.db")
+    fake_client = FakeGitHubClient()
+    monkeypatch.setattr(fake_client, "recovery_store", recovery_store, raising=False)
+    issue = _make_ready_issue(123, "Example", "", ("agent/ready", "agent/codex"))
+    fake_client.list_ready_issues = lambda ready_label, limit: [issue]
+    attempt_count = 0
+    notification_bodies: list[str] = []
+
+    def reject_publication(**_kwargs: object) -> None:
+        nonlocal attempt_count
+        attempt_count += 1
+        raise GitHubApiPermissionError("GitHub API permission denied")
+
+    def reject_notification(_issue_number: int, body: str) -> None:
+        notification_bodies.append(body)
+        raise OSError("GitHub notification unavailable")
+
+    monkeypatch.setattr(orchestrate, "_process_ready_issue", reject_publication)
+    monkeypatch.setattr(fake_client, "comment_issue", reject_notification)
+    exit_code = run_once(
+        repo_path=tmp_path,
+        config=AppConfig(runner=RunnerConfig(agent_fallback_order=("codex",))),
+        dry_run=False,
+        agent="auto",
+        max_issues=1,
+        github_client=fake_client,
+        process_runner=_preflight_ok_runner(),
+        repo_id="owner/repo",
+    )
+
+    assert exit_code == 1
+    assert attempt_count == 1
+    recovery_run = recovery_store.get_run("repo:owner/repo:issue:123")
+    assert recovery_run is not None
+    assert recovery_run.recovery_state == "needs_human"
+    assert recovery_run.failure_category.value == "auth"
+    report_path = tmp_path / ".agent-runner" / "recovery" / "issue-123.md"
+    assert notification_bodies == [report_path.read_text(encoding="utf-8")]
+    assert all("agent/failed" not in labels for labels in _label_transitions(fake_client))
 
 
 def _label_transitions(fake_client: FakeGitHubClient) -> list[set[str]]:

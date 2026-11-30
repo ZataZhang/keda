@@ -686,12 +686,14 @@ path_command = "kc worktree path --branch issue-{issue_number}"
 # daemon 在 Agent 运行前为 worktree 配置独立 PostgreSQL/MySQL 数据库；
 # 需要 worktree 的 .env.local 包含 DATABASE_URL。
 provision_database = true
+# 可选：在独立库创建后，在 worktree 目录执行 argv 数组。支持 {database_identifier}。
+# migration_command = ["uv", "run", "python", "-m", "scripts.migrate_worktree", "{database_identifier}"]
 
 # Runner 行为配置：并行上限、默认 agent、提交前验证命令
 [agent_runner.runner]
-# 并行上限：该仓库最多同时运行几个自动领取的 Issue（默认 1 = 串行）。
+# 并行上限：该仓库最多同时运行几个自动领取的 Issue（默认 3，设为 1 时串行）。
 # 优先级：kc daemon run --concurrency > Backlog 页面设置 > 本值。daemon 执行期间按轮询间隔补位。
-max_concurrent_issues = 1
+max_concurrent_issues = 3
 # 默认使用的 AI agent：auto / 任意已注册 agent 名（内置 codex / claude / kimi / pi / codebuddy / qoder / opencode / mcode / dsh）
 default_agent = "auto"
 # Agent 失败后的最大重试次数
@@ -781,7 +783,7 @@ Agent command failed for Issue #19; asking agent to recover (1/5).
 
 这一分层修复的目的是把大量常见的 lint/类型错误（如 agent 遗漏 import、简单单测失败）用更短的超时和更聚焦的 prompt 解决，避免动辄调用一次完整的 recovery agent。
 
-默认 Fix/Recovery prompt 先要求定位失败命令与受影响范围，以证据区分环境问题、既有失败和本次回归；先跑最小相关检查修复根因，再执行现有最终门禁。分类不会自动豁免失败或修改测试缓存策略。默认 pre-PR review 要求完整收集 findings 后集中修复；共享 review/supervisor 修复 prompt 要求逐项说明修复或有证据的异议。后续审查聚焦修复与受影响边界，仍核对最终代码树所需的验证与独立证据。自定义 `pre_pr_review.review_prompt_template` 会覆盖默认审查规则，维护方需同步这些约定。
+默认 Fix/Recovery prompt 先要求定位失败命令与受影响范围，以证据区分环境问题、既有失败和本次回归；先跑最小相关检查修复根因，再执行现有最终门禁。分类不会自动豁免失败或修改测试缓存策略。默认 pre-PR review 要求完整收集问题后，在同一会话逐项修复、自验并报告实际结果；共享 review/supervisor 修复 prompt 要求逐项说明修复或有证据的异议。后续审查聚焦修复与受影响边界，仍核对最终代码树所需的验证与独立证据。自定义 `pre_pr_review.review_prompt_template` 会覆盖默认审查规则，维护方需同步这些约定。
 
 Fix Agent 的每次启动、修复成功、修复失败以及被配置关闭跳过都会写入 runner 日志（`Starting Fix Agent` / `Fix Agent repaired` / `Fix Agent failed` / `Fix Agent disabled`），可以据此统计这一层的实际触发率与成功率，评估是否值得为仓库保留或关闭。
 
@@ -848,6 +850,8 @@ runner 在 commit proxy 固定实现提交后复跑 RV，并确认 PRD 执行侧
 日志关键字：`cancelled by a human takeover` / `timed out after` / `Could not save verifier response to` / `Verifier GREEN for issue`。等待循环的代码因单文件 1000 行上限拆到了 `agent_runner_verifier_response_log.py`（响应落盘、超时、人工接管取消）与 `agent_runner_verdict_pr_effects.py`（verdict 的 PR 侧副作用），但**这些行仍记在 logger `backend.core.use_cases.run_verifier_agent` 名下**——模块文件变了名字没变，按 `grep run_verifier_agent` 依旧能一次看到「被人工接管取消」与「超时」两类关键行，不必按新文件名分别搜。
 
 接管与发布的竞态还有两条行：`takeover race or external change`（verdict 已不适用于当前 HEAD，作废不发）与 `PR merged or HEAD drifted during verdict side effects`（副作用中途 PR 被外部合并/HEAD 漂移，旧 verdict 作废并落保持位）。它们出自 `agent_runner_verifier_publication.py`，同样**记在拆分前的 `backend.core.use_cases.agent_runner_publication` 名下**，按发布流程 `grep agent_runner_publication` 即可与其余发布告警一并看到，不必按新文件名搜。
+
+队列发现和单轮派发由 `agent_runner_orchestration_queue_pass.py` 负责，单个 Issue 的执行、认领和故障收尾由 `agent_runner_orchestration_runtime.py` 负责。发布阶段调用 `agent_runner_local_commit_reuse.py` 检查并复用已有本地提交，复用日志仍记在 `backend.core.use_cases.agent_runner_publication` 名下。
 
 > 边界与保真度：接管是「单 Issue、精确 run_id+HEAD」的可控停止，作用域由共享 SQLite 控制面而非进程内状态界定，因此跨 runner/daemon 进程同样成立。它**不**等价于停止整个 runner，也**不**是任何「验证通过」的记录——把它当作「把这轮交回给人」的信号。
 
@@ -930,7 +934,7 @@ forbidden_path_exceptions = [
 enabled = true
 # 仅支持 "squash"。非法值在配置加载期直接拒绝。
 merge_method = "squash"
-# 当 Issue 需要 validation 时，是否要求 validation/verifier-passed 标签先存在；
+# 当 Issue 需要 validation 时，是否要求关联 PR 的 validation/verifier-passed 标签先存在；
 # 缺失则本轮跳过，留给 verifier / repair 流程。
 require_verifier_pass = true
 # verifier 绿灯后自动替人工勾选 PR body 的 Realistic Validation sign-off 清单
@@ -1192,6 +1196,8 @@ uv run kc workflow install preview --force
 
 ## 浏览器 E2E 验证命令形态（browser_e2e）
 
+Agent 临场操作网页和采集截图使用 [按需浏览器操作](browser-validation.md) 中的 `kc browser`。runner 在第一次 `open` 时于宿主启动 Chromium，各执行器通过同一入口操作当前调用的隔离会话。
+
 UI 类 Issue 的验证不能只看"测试绿了"——需要真实启动应用、真实操作页面、产出可门禁的浏览器产物。为此 `[agent_runner.runner].verification_commands` 在纯 shell 字符串之外支持**结构化 E2E 条目**（PRD：`tasks/archive/P1-FEAT-20260930-225500-browser-e2e-verification.md`，交付后归档于 `tasks/archive/`）。两类条目在同一队列按序执行，任一失败短路进入既有 `VERIFICATION_FAILED` recovery 通道；**纯字符串条目的解析与执行行为逐字段不变**，未配置 E2E 条目的仓库零变化。
 
 ### 配置形态
@@ -1278,6 +1284,9 @@ CI 容器镜像预装浏览器运行时是后续工作；首版只保证本地 r
 > 守护进程路径（`kc worktree create` / `kc run`）不读 `WORKTREE_FRONTEND_STRATEGY` 环境变量——该变量只对手动 `just worktree`（`scripts/shared/worktree/create.sh`）生效。daemon 路径固定采用上面的"可恢复准备 + 诊断"策略。
 
 ## worktree 分支安全与自动修复
+
+任务分支与工作区现在按完整 GitHub 仓库身份隔离，详见 [Issue 分支与工作区归属](issue-workspaces.md)。
+下文的 `issue-<number>` 表示兼容的旧分支；新任务使用 `kc/<owner>/<repo>/issue-<number>`。
 
 `kc run` 在把 agent 放入 worktree 前会执行两项准备：
 
@@ -1387,7 +1396,7 @@ kc pr aggregate --issue 101 --issue 102
 
   手动入口仅接受同仓库、仍符合门禁（见下节「批次聚合的资格门与两次调用」）且每个 Issue 唯一的来源 PR；自动入口和手动入口都至少需要两个 Issue。系统不跨调用猜测批次、不自动合并总 PR。真实 GitHub PR 创建、checks、关闭评论及远端分支保留状态需在真实服务上确认，不能由本地测试代替。
 - 定向 run 只处理目标 Issue（仍走依赖门禁与 claim）；队列里其他 ready Issue 原封不动。
-- `run` 没有 `--autopilot`，也没有 `--concurrency`：手动调度用 `kc backlog advance`。并行有两个来源——**进程内**归 daemon 的 `--concurrency`（未指定时各仓库使用合并配置中的 `max_concurrent_issues`，默认 `1` 即串行），**进程间**就是给每个 Issue 各发一条 `kc run --issue <N>`。显式 run（定向与 `--all-ready`）**不受 Backlog「并发」策略约束**：统一并发上限只闸门自动执行路径。
+- `run` 没有 `--autopilot`，也没有 `--concurrency`：手动调度用 `kc backlog advance`。并行有两个来源——**进程内**归 daemon 的 `--concurrency`（未指定时各仓库使用合并配置中的 `max_concurrent_issues`，默认 `3`），**进程间**就是给每个 Issue 各发一条 `kc run --issue <N>`。显式 run（定向与 `--all-ready`）**不受 Backlog「并发」策略约束**：统一并发上限只闸门自动执行路径。
 
 **迁移**：旧脚本/文档里"无目标的 `kc run`"改为 `kc run --all-ready`（行为等价）；想精确跑某条 Issue 用 `--issue`。Console「开始此 PRD」已随本变更改为传 `--issue`，仓库级 run_once 动作改为传 `--all-ready`。
 
@@ -2009,7 +2018,7 @@ agent/ready
 2. Draft PR 创建成功后，runner 尽力把人审材料上传到证据分支。看板按 PR 仓库刷新证据分支索引，同一仓库的远端查询至少间隔 30 秒，因此 `Review` 按钮通常可在 verifier 运行期间出现；材料发布失败只记录告警，不阻断 verifier。该入口表示可以提前查看材料，不表示验证通过或已经进入待人工评审状态
 3. 独立 verifier 对已提交工作树进行验证；失败时进入原有修复循环，后续合格提交更新同一个 Draft PR
 4. verifier 通过后，runner 写 Issue comment `Implementation Complete` 并构建 review packet（Issue、PRD、提交 diff、工作区状态、验证结果、AI standards、review workflow）
-5. **Reviewer 必须通过 Skill 工具调用 `code-reviewer` skill** 并把 skill 输出的 findings 写进响应的 `findings` JSON 数组；review packet 默认模板（`agent_review.DEFAULT_REVIEW_PROMPT_TEMPLATE`）会显式提示 reviewer 这一行为，并提供 findings schema（`category` / `severity` / `file` / `line` / `title` / `description` / `recommendation`）。仓库可在 `[agent_runner.pre_pr_review].review_prompt_template` 覆盖该模板，未配置时回退到代码默认。
+5. **Reviewer 必须通过 Skill 工具调用 `code-reviewer` skill**，完整收集已确认的问题，在同一会话逐项修复并验证。默认自修节点最终交付 `summary` 和 `repairs` JSON 报告，记录发现的问题、实际修改和验证结果。仓库可在 `[agent_runner.pre_pr_review].review_prompt_template` 覆盖公共审查规则，节点仍会追加对应模式的执行与输出约定。
 6. 若 reviewer 在当前 worktree / Issue 下已有可续传 session id，就接着该会话执行 review；没有记录时创建新会话。调用使用 `[agent_runner.pre_pr_review].timeout_seconds` 限制最长运行时间
 7. Reviewer 可直接修改 worktree；修改后写入 `.agent-runner/commit-request.json`
 8. Runner 通过 commit proxy 提交 reviewer 修改、重新运行 `verification_commands` 并 push 修复；更新 PR head 前先移除已有的 `validation/verifier-passed`，最终复核通过后再加回
@@ -2029,7 +2038,22 @@ Review packet 单独标明未提交的工作区状态。提交 diff 超过 8,000
 
 Pre-PR review 默认由 reviewer 在工作树里修复确认的缺陷，再通过 `commit-request.json` 请求提交。目标平台暂时不可用时，仍先写可做的补丁，运行当前环境能跑的检查，并如实记录待验证项。能否提交由 Issue 和仓库规则决定，Runner 按原有提交与验证流程处理补丁。
 
-审核发现问题后，缺少提交请求或提交请求没有实际补丁都会触发同轮修复提醒。`[agent_runner.pre_pr_review].commit_request_reminder_attempts` 控制提醒次数，默认 1 次。`max_attempts` 控制审核轮数，默认 2 轮。最后一轮若仍未 `approved`，通过提交检查的最终补丁仍可进入后续验证与发布流程。若未产出补丁，Runner 记录 findings 并标记 `agent/failed`。Reviewer 解析器根据 findings 重新统计各级问题，且会把带有 findings 的 `approved` 降级为 `changes_requested`。
+自修节点的最终 JSON 使用 `summary` 和 `repairs`，每项保留问题字段（`category` / `severity` / `file` / `line` / `title` / `description`），并填写实际结果。
+
+| 字段 | 含义 |
+|---|---|
+| `status` | `fixed` 表示已修并验证，`blocked` 表示尝试可行方案后仍受具体障碍阻塞 |
+| `fix` | 实际修改及涉及文件，阻塞时写已尝试的方案和部分修复 |
+| `verification` | 最终代码树上的检查命令与实际结果 |
+| `blocker` | 无法继续的障碍及继续所需条件，已修项留空 |
+
+没有发现问题时返回空 `repairs`。Reviewer 应持续处理所有已确认问题，失败命令需要继续诊断修复；外部依赖阻塞时继续完成其他能做的代码修改。全部修复并通过检查后，Runner 提交补丁并结束这轮审查，随后执行最终 HEAD 的既有验证。报告仍有阻塞项时，Runner 保存可提交的部分补丁、发布逐项修复记录，并以 `pre_pr_review_repair` 转入 `agent/blocked`，待解除障碍后继续。
+
+解析器兼容旧版 `verdict` / `findings` 报告，并在内部将修复结果转换为既有编排信号。自修节点无需输出 `approved` 或 `changes_requested`。旧报告中的未解决 findings 仍会阻止正常发布，通过提交检查的部分补丁也不能覆盖这个结果。只读审核节点继续使用原有 verdict 与 findings 契约。
+
+旧版报告缺少提交请求或没有实际补丁时，仍按 `commit_request_reminder_attempts`（默认 1 次）提醒。新版报告明确记录的阻塞直接交接。`max_attempts`（默认 2 轮）继续限制提交失败等恢复轮数。
+
+解除阻塞后的续跑会携带 Issue 需求、最近的修复报告和具体阻塞原因，从已有提交继续处理剩余问题。有禁改路径时仍保留路径处理要求。通过 `kc blocked-continue` 直接续跑再次遇到修复阻塞时，恢复 `agent/blocked` 并发布新的阻塞说明，避免停留在 `agent/running`。
 
 > **执行事故的换人回退**：reviewer **进程层面**的失败不是「review 未通过」，也不会把 Issue 判死。墙钟或静默期超时（`pre_pr_review.timeout_seconds`，默认 1800s）会先按 `timeout_resume_attempts` 尝试在同一 session 增加执行窗口；没有可续传的 session 或预算耗尽后，才与 agent 进程非零退出、启动 I/O 错误及 provider 容量失败（429/529）一样，升级为可换人错误 `AgentExecutionError`，交由跨 agent fallback 链换下一个候选 agent 重试。只有 `UnrecoverableError`（安全/分支违规）与 `ForbiddenBlockedError`（禁改路径）这类每个 agent 都会撞同一堵墙的失败才直接冒泡，不换人。此前 `subprocess.TimeoutExpired` 等异常会一路冒到顶层 `except Exception` 直接落 `agent/failed`；现在超时优先尝试续跑。
 
@@ -2041,7 +2065,7 @@ Pre-PR review 默认由 reviewer 在工作树里修复确认的缺陷，再通�
 
 | 取值 | 含义 |
 |---|---|
-| `self`（默认） | 审核者既出 findings 又自己打补丁，与历史行为逐字节一致 |
+| `self`（默认） | 审核者在同一会话逐项修复并自验，返回修复结果报告 |
 | `executor` | 审核者只出 findings；改代码交回本次实现者（拿不到时按 Issue 标签回落并写日志） |
 | `<agent 名>` | 审核者只出 findings，改代码交给这个名字；未注册则在该阶段开始前 fail-fast |
 
@@ -2051,7 +2075,7 @@ Pre-PR review 默认由 reviewer 在工作树里修复确认的缺陷，再通�
 2. 审核者若仍写出 `commit-request.json`，该文件被**直接删除、不触发任何提交**，Issue 评论里会写明这件事；它已经改掉的**文件**不回滚（回滚是破坏性的），而是并入修复者本轮的提交。
 3. verdict 为 `changes_requested` 且有 findings 时，runner 用共享构建器 `build_repair_prompt` 生成修复提示词（Issue 上下文 + 本轮 findings 清单 + 既有的提交请求约束），以解析出的修复者、`run` 用途启动。
 4. 修复者缺少实际补丁或提交请求时，沿用 `commit_request_reminder_attempts` 的同轮提醒重试。
-5. 后续提交代理、验证重跑、push callback、轮数上限、收敛与软失败语义全部不变：最后一轮仍未通过但本轮已产生可提交修复 → 接受并继续发布；否则软失败进入失败标签。
+5. 后续仍由提交代理验证并推送补丁。只读审核的 findings 需要在后续审核轮次确认已解决；轮次用尽仍要求修改时保留补丁并停止正常发布。
 
 Issue 评论结构随之增加 `- Repairer: <agent>` 一行（仅非 `self` 模式），便于在 GitHub 上直接看出这一轮谁审、谁修。
 
@@ -2605,14 +2629,14 @@ Issue 执行失败后会被标记为 `agent/failed`，runner 不会再自动处�
 
 ### 并行处理 Issue（`kc daemon --concurrency`）
 
-默认 `kc daemon` 同一时刻只跑一个 Issue。机器空闲、队列较多时，可以提高**并行上限**，让同一仓库同时跑多个 Issue：
+默认 `kc daemon` 每个仓库最多同时跑三个 Issue。机器空闲、队列较多时，可以提高**并行上限**，让同一仓库同时跑多个 Issue：
 
 ```bash
 # 本次 daemon 每个仓库最多同时运行 3 个 Issue
 kc daemon --concurrency 3
 ```
 
-- **只有一个数字**：每个仓库只有一个生效并行上限，按优先级取第一个给出的值：`kc daemon run --concurrency` > Backlog 页面保存的并行上限 > 配置文件 `[agent_runner.runner].max_concurrent_issues` > `1`。页面设置覆盖配置文件，不再与之取较小值。旧配置项 `max_issues` 已退役：读到时只告警，不参与任何计算，`kc config migrate` 会删除它；daemon 也不再接受 `--max-issues`（传入即报用法错误并提示改用 `--concurrency`）。
+- **只有一个数字**：每个仓库只有一个生效并行上限，按优先级取第一个给出的值：`kc daemon run --concurrency` > Backlog 页面保存的并行上限 > 配置文件 `[agent_runner.runner].max_concurrent_issues` > `3`。页面设置覆盖配置文件，不再与之取较小值。旧配置项 `max_issues` 已退役：读到时只告警，不参与任何计算，`kc config migrate` 会删除它；daemon 也不再接受 `--max-issues`（传入即报用法错误并提示改用 `--concurrency`）。
 - **执行期间持续补位**：daemon 不再等一轮里的 Issue 全部跑完才看队列。领到的 Issue 在后台线程里执行，主循环照常按轮询间隔运行：每次先清理已结束的任务，再按空位补领新的就绪 Issue。所以长任务执行期间新进入就绪队列的 Issue，会在出现空位后的下一次轮询被领取。对账、审议、PRD 返工、Backlog 推进等阶段在执行期间也照常运行；有 Issue 在执行时 daemon 不进入空闲退避，始终按基础间隔轮询。
 - **空位怎么算**：本轮可新领取数 = `max(0, 上限 − max(本机在执行数, 仓库内 open agent/running 标签数))`，取两者较大值是因为本机刚提交的 Issue 可能还没带上 running 标签。计数查询最多取到上限 + 1，超出时日志标为「至少 上限 + 1」；计数失败按 fail-closed 处理，本次不领新 Issue，已在执行的不受影响。running / blocked 恢复及 `direct_pr_cleanup` 收尾不受这个上限压低，但同样占用本机执行名额。
 - **资源准入**：daemon 可在处理前使用可选资源检查暂停新任务。检查拒绝时 Issue 保持排队，不创建 claim 或 worktree；已在执行的任务不受影响。
@@ -2825,7 +2849,7 @@ agent/blocked ── 人工处理 + blocked-continue ──→ agent/running ─
 
 ### 与 pre-PR review 和 post-PR supervisor 的关系
 
-`kc recover` 只做发布收尾：校验 worktree 干净、校验分支、push、创建或复用 Draft PR、更新 Issue label 和 comment。它不会运行 pre-PR review（因为恢复路径要求本地 commit 已经由正常 runner 路径完成过 pre-PR review）。
+`kc recover` 只做发布收尾：校验 worktree 干净、校验分支、push、创建或复用 Draft PR、更新 Issue label 和 comment。push 与普通 runner 发布共用严格恢复账本：发送前记录操作意图，结果不确定时查询远端 ref；只有确认目标 commit 尚未到达且可安全快进时才补发。它不会运行 pre-PR review（因为恢复路径要求本地 commit 已经由正常 runner 路径完成过 pre-PR review）。
 
 新建 Draft PR 时，正文复用正常发布路径的 `create_draft_pr` 用例，因此和正常发布一致：内容生成（LLM 正文）+ contract anchors + validation checklist + contract block。内容生成需要内容生成器（`run_recover_command` 装配），生成失败时按 `generated_content` 配置退回 template / fallback。仅当 `get_issue` 失败、拿不到 Issue 标题与正文上下文时才退回确定性极简正文（`Recovered by issue-agent-runner.`）。复用已存在的 PR 时不会改写其正文。
 
@@ -2888,7 +2912,7 @@ uv run kc recover --issue 42 --branch issue-421
 2. 校验工作区干净（无未提交变更）
 3. 校验分支安全（非 base branch、分支名精确引用 issue 编号或显式 `--branch` 确认）
 4. 校验配置的 remote 存在
-5. Push 当前分支到配置 remote
+5. 通过严格恢复账本 Push 当前分支到配置 remote；未知结果先查询远端 ref，不能安全确认或补发时停止并交由人工处理
 6. 检查是否已有 open PR，有则复用，无则创建 draft PR（正文复用正常发布路径生成；见上文）
 7. 发布成功 comment，记录分支、HEAD SHA、PR URL 和是否复用已有 PR
 8. 更新 Issue labels：
@@ -3878,6 +3902,10 @@ verifier 能跑的就是 builder 写进 manifest 的那些 capture 脚本，而�
 - `command` 必须是可独立复现、自终止的检查命令。如果命令涉及多行 Python 或复杂 setup，应将其落到 `<证据目录>/scripts/` 下的独立脚本并在 `command` 中引用；避免把内联 `python -c "..."` 写进 manifest，否则 runner 复跑时难以维护，也容易被 keda 判定为不可复现。**所有 RV 脚本一律放 `<证据目录>/scripts/`，不存在可提交到代码树的例外**；每次复跑覆盖的是证据目录下的证据产物，不是脚本本身。
 - 证据分支会连同 `<证据目录>/scripts/` 下的 oracle 源码一起上传（树形因此可含 `scripts/` 子目录，PR 评论中的条目名带相对路径前缀），审阅者能读到产出证据的断言本身。也因此 **oracle 脚本同样不得含密钥**。
 - 复跑缓存键并入 oracle 目录的内容摘要：命令字符串不变但脚本被改写时，缓存必然失效并真实重跑，不会用旧 oracle 的结论蒙混。
+
+复跑失败时，KC 将失败条目、命令和退出结果交给恢复 Agent，并列出 manifest 中对应的工作树内证据文件。文件会标明本次检查是否观察到更新，便于从被重定向的日志继续诊断。Agent 应先读取这些文件，再决定排查运行环境还是修改实现。GitHub 失败记录只引用路径，证据文件内容由接手 Agent 在工作树内读取。
+
+PR 前审阅修改 HEAD 后，最终提交的 RV 命令失败也会进入恢复交接。启用了恢复预算时，KC 从该提交调用一次恢复 Agent；需要提交的改动仍经提交代理。恢复后复跑最终验证，重复失败时保留本地工作与失败日志并结束本轮。独立 verifier 的人工接管和 GitHub 发布恢复继续使用各自的流程。
 - runner 在渲染 PR comment 时重新计算每个证据文件的 SHA-256，展示短 hash 与完整 hash。
 
 ### Reviewer 验收流程
@@ -4352,13 +4380,41 @@ job 约每 5 秒查一次，同时最多轮询 3 个 job；这个限制只约束
 
 ### 值守看板与桌面小窗 {#runtime-dashboard-status}
 
+任务详情区分**当前 Issue 状态**与**历史运行记录**。当前为 `agent/ready` 时，显示「等待 Runner 认领，本轮尚未开始」，
+历史错误、运行时间、结构化调用与日志默认折叠，不自动读取历史调用或日志。展开后明确标注「上次运行失败原因」与「历史输出」；
+历史输出只读取该 Issue 最近保存的日志文件一次，不轮询或自动跟随新尝试。失败、阻塞与暂缓任务默认展开最近运行，便于排查。
+只有当前运行窗口尚未结束时，详情才展示实时输出并轮询调用。仓库、Issue、运行标识、开始/结束时间或状态变化时，
+运行面板重新建立；日志缓冲不会沿用上一任务或上一运行窗口的内容。
+待执行任务在列表、详情当前区域和桌面小窗中均不展示旧运行的阶段、结果、执行器、Preset、模型、耗时和开始时间；
+旧阶段及其说明与这些运行信息一起保留在展开的历史记录中，不推测新一轮将从哪个阶段开始。
+历史记录折叠时只保留查看入口，不展示上次运行结果；结果摘要和错误、阶段、耗时、日志一起在展开后显示。
+账本关联先核对完整远端 Issue 身份（托管主机、owner/仓库路径、Issue 编号），再选择最近运行。
+本机别名 `freshai` 与编号 `141` 相同，不代表 `owner-a/freshai#141` 和 `owner-b/freshai#141` 是同一任务。
+已知别名复用时，其他仓库的运行、PRD 生命周期及无法确认归属的旧行不会补入当前任务；没有可信运行窗口时，
+也不再按别名和编号补回旧 attempt、调用或本地证据。新执行的开始事件保存 Issue 完整地址，未结束的会话同样可确认归属。
+旧记录保留在原账本中；缺少远端地址且未发现身份冲突的历史格式继续兼容，已知冲突时则不推测归属。
+
 `/app/dashboard/` 的**默认视图**是任务值守看板（「仓库监控」仍保留原有的仓库卡片视图，
 仓库级「跑一轮 / 复核一轮」和同步设置都在那一侧）。看板以 Issue 运行为单位列出
 生命周期分桶（运行中 / 等待处理 / 阻塞 / 失败 / 已完成 / 已关闭 / 状态未知）、仓库与 Issue 身份、
 阶段及其简明说明、执行者与耗时，可按状态筛选、按仓库 / 编号 / 标题搜索，选中项复用既有的 Issue 增量日志与
-调用账本端点（结构化调用默认展开；收起只改变展示，原始日志不做截断）。
+调用账本端点。结构化调用默认展开，运行中每隔约 5 秒刷新，收起后停止查询。有生命周期或运行汇总提供该轮会话 ID 时，汇总落库前后都按同一个 ID 读取调用。旧记录仍支持按时间窗口查询。原始日志继续独立更新。
 详情页顶部在阶段旁显示尚未记录结束事件的调用执行器和请求模型，或显示最近一次选择的执行器。
 未结束调用标记来自调用账本，进程存活状态需另行确认。
+结构化调用逐条显示执行器与模型。执行器自报和 KC 下发的模型分别标注来源。仅有工具默认配置快照时标注为配置，缺少模型记录时提示无法确认。
+
+### 刷新单个 Issue
+
+终端或外部 Agent 修改标签、PR 草稿状态或完成合并后，可以只刷新对应的看板卡片。
+
+```bash
+kc monitor refresh --repo-id keda --issue 448 --pr 451
+```
+
+`--pr` 可省略。命令优先复用本机快照中已知的 PR，首次关联时可显式提供编号。命令对 GitHub 读取一次 Issue，并在 PR 已知时读取一次 PR 的状态，不查询 checks、评论或其他仓库。同一机器上同时请求相同 Issue 会共享已完成的观察。快照只在查询成功后更新。
+
+看板可见时每 3 秒检查一次本地刷新版本，有变化才重读快照。这一步不访问 GitHub。Console 自己修改标签后直接复用现有的读回结果，更新本地卡片无需额外调用。全仓同步周期和全仓「上次同步」时间保持独立。扫描中到达的单 Issue 更新优先于该轮扫描的结果。
+
 
 任务行的 **Review** 按钮打开证据目录中的 `human-review-checklist.md` 等人审页。点击正文中的
 Issue、PR 等网页外链时，桌面端使用系统默认浏览器，网页端打开新标签页。**Video** 只播放
@@ -4424,7 +4480,7 @@ macOS 菜单栏版需要从 `~/Applications/KedaCode.app` 启动，点击顶部�
 
 Overview 还会按 severity 汇总 `anomaly_count` 和 `anomaly_summary`（`warning` / `error`），并把 `has_anomaly` 标在对应 Issue 行上。
 
-Runner 可以在独立校验和审核前创建 Draft PR。值守看板在链接旁显示「草稿」，草稿或草稿状态未知时不触发 `label_pr_mismatch`。
+Runner 可以在独立校验和审核前创建 Draft PR。值守看板在链接旁显示「draft」，草稿或草稿状态未知时不触发 `label_pr_mismatch`。
 Runner 完成发布交接后切换到监督，GitHub 的 PR 可以在等待合并队列期间继续保持草稿。
 确认 PR 已转为 Ready 后若仍有标签不一致，告警会写明 PR 编号和当前 Issue 标签。
 
@@ -4457,7 +4513,9 @@ Runner 完成发布交接后切换到监督，GitHub 的 PR 可以在等待合�
 | Backlog | `/app/backlog` | **首屏落点**。左侧受管理仓库栏 + 右侧当前仓库的 PRD 队列（依赖图 / 时间轴 / 列表三视图） |
 | 总览 | `/app/dashboard` | 队列监控 + 每仓库完成度摘要 + failed Issue 的普通重试或执行器切换续跑、blocked Issue 继续按钮 |
 | 进程 | `/app/processes` | 启停每个仓库的 runner 进程，实时查看进程日志（offset 轮询） |
-| 统计 | `/app/stats` | 实时完成度、运行趋势、Agent / 预设 attempt 表现、整项任务耗时、PRD 生命周期与 Token 用量 |
+| 统计 | `/app/stats` | 默认按 Issue 查看期间执行、Token 与当前价格估算；另有仓库状态、用量趋势、模型计价视图，并保留 Agent 表现与 PRD 生命周期分析 |
+
+统计页将无法关联到期间执行的调用单独披露，不分摊到 Issue；有已记录 Token 的未关联调用仍计入模型计价覆盖率。价格缺失或 usage 不完整时，估价保留未知或部分计价状态。
 | 项目 | `/app/repositories` | 仓库 registry 列表 / 添加 / 启停（写回 `config.toml`）+ 审计日志 |
 | 想法 | `/app/ideas` | 跨项目想法采集、AI 总结、PRD 草稿人审 |
 
@@ -4526,6 +4584,8 @@ kc console --api-only --no-browser
   该选项仍按默认行为挂载面板。库模式（直接 `import backend.api.app` 或自行起
   uvicorn）不走强校验，只在 import 时记一条 warning。
   前后端并行开发仍可沿用 `just run` / `pnpm --filter frontend-public dev`。
+- `frontend-public/next.config.ts` 将 Turbopack 根目录固定到当前仓库根目录；在嵌套 worktree
+  中启动前端时，避免自动发现外层主仓库并扫描无关文件。
 - 面板与 API 同源，开发代理仅在 `frontend-public dev` 模式生效。
 - 改后端路由后必须**重启** `kc console` 才生效；`just console-sync` 只替换
   静态前端产物，不重载后端代码。注意复用逻辑发生在这次重启之前——旧版本进程
@@ -4662,25 +4722,42 @@ daemon 进程**即获得多项目并发——不同仓库的 Issue 同时执行�
 - 进程 stdout/stderr 写入 `logs/agent-runner/processes/<repo_id>/`，
   面板通过 offset 轮询续读，无 WebSocket/SSE。
 
-### 运行历史与完成度统计
+### 运行历史与按 Issue 成本统计
 
-- **区块导航**：Stats 页在标题与筛选区下方提供顶部 Tab 导航「总览 / Token 成本 /
-  Agent 表现 / PRD 执行分析」；点击 Tab 定位到对应区块，页面滚动时同步高亮并吸顶，
-  窄屏可横向浏览，方向键 / Home / End 键盘可操作。仅重组页面信息组织，
-  不改变任何统计 API 与计算口径；总览包含指标卡片、仓库完成度、运行趋势与最近运行记录。
-- **实时口径（GitHub）**：`GET /api/v1/agent-runner/console/stats/overview`
-  以 `state=all` 查询全部 workflow label 的 Issue 并去重。closed 且不含
-  failed/blocked label 计为 `completed`；单 label 查询命中 200 上限时
-  响应标记 `truncated: true`。
+- **Stats 页面视图**：`/app/stats` 默认打开「按 Issue」。页面提供「仓库状态」「用量趋势」和
+  「模型与计价」独立视图，并保留 Agent 表现、PRD 执行分析入口。账本可按 Issue 标题或编号搜索，
+  按仓库、日期和 GitHub 当前状态筛选，按最近执行、估价、Token 或执行次数排序。展开行内详情可在
+  「执行记录」和「模型用量」之间切换。
+- **GitHub 当前状态**：`GET .../console/stats/issues` 读取仓库当前 workflow Issue 标签与开放/关闭状态，
+  与所选日期范围无关。阻塞、失败标签优先于 GitHub closed 状态；closed 且无失败或阻塞标签的 Issue
+  显示为已完成；其余已跟踪的开放 Issue 显示为进行中。GitHub 读取失败时状态显示为未知。仓库状态视图
+  的状态数量可跳回该仓库和状态的 Issue 集合，期间没有运行的 Issue 仍会显示并标注「无期间数据」。
+- **本机运行与调用账本**：同一接口从 Console SQLite 读取运行和 `invocation_finished` 调用记录，以
+  `repo_id + issue_number` 汇总。页面先用 `include_github=false` 展示本机账本，再补齐 GitHub 状态及无期间数据的 Issue。
+  期间按 UTC 日历日选择执行开始时间，开始时间落在范围内的失败尝试也计入；
+  同一执行时间窗内的每次调用只计一次。没有可关联执行的调用不会摊到 Issue，并在账本中披露；有运行但
+  没有有效 usage 的行仍保留。日期范围最多 365 天，运行历史最多读取 10,000 条；单个 Issue 最多读取
+  500 条调用事件，达到上限时明细和估价会提示可能不完整。
+- **期间切片和趋势**：开始、结束日期均为包含端点的 UTC 日期。用量趋势按执行开始日汇总，并与 Issue
+  账本使用相同日期范围；点击趋势图中的日期可查看下方当天有执行的 Issue，顶部日期筛选可选择多日区间。Agent 表现和 PRD 生命周期分析也接收同一仓库与日期范围，
+  不再仅用相对 `days` 推算边界。
+- **费用估算**：调用模型身份沿用已有解析规则——执行器上报模型优先，其次请求模型，再使用可信的具体配置
+  快照；无法确认时显示未识别模型。费用使用本机当前价格配置，不代表供应商账单，也不保留历史价格快照。
+  有些模型已计价时显示已知金额并标注部分计价；Token 尚无可用价格时显示「暂无估价」；已保存的零单价
+  仍按确认的 $0 显示。模型计价视图的覆盖率分母为账本中全部已记录 Token（包括未识别模型），缺少 usage
+  的调用（包括未关联执行的调用）另行披露，不会被当作零 Token。跨 UTC 午夜完成的调用随其执行开始日
+  计入，不在次日再次作为未关联用量统计。
+- **历史趋势接口**：`GET .../console/stats/history` 仍提供按天聚合的本机运行趋势。运行记录仍保存执行时的
+  Issue 标题和 URL；升级前的历史记录没有这两项快照。
 - **历史口径（本地 SQLite）**：`run_once` 编排在每个 Issue 处理收尾时
   写入一条运行记录（outcome：completed / failed / blocked / deferred）。`deferred`
   表示 GitHub API 暂不可用，任务会等待恢复后重试，不计为代码失败。CLI 直跑
   与面板托管共用 `~/.kedacode/console.db`（`history_db_path` 可配）。
   `GET .../console/stats/history` 返回按天聚合趋势。
-- **最近运行记录**：Stats 页将最近 30 条运行按仓库与 Issue 分组，组按最近一次运行时间排序；
-  分组标题显示任务名，点击任务名会在新标签页打开对应 GitHub Issue；每条运行仍是一次独立 runner 调用。
-  展开分组可查看该 Issue 的运行时间、结果、触发方式、Agent 与耗时，并打开单次 failed / blocked
-  运行的失败详情。运行记录会保存执行时的 Issue 标题和 URL；升级前的历史记录没有这两项快照。
+- **执行器与调用归属**：运行详情可查看该 Issue 的运行时间、结果、触发方式、Agent、执行器与耗时，并打开单次 failed / blocked
+  运行的失败详情。执行器列和调用时间线共用已持久化的调用会话，按实际调用开始顺序展示；
+  执行器列折叠连续重复，保留切换后回切，自定义执行器显示保存时的名称。批量查询只读取当前展示
+  的会话及旧记录的候选会话，其他轮次的大量事件不会挤掉当前运行的调用记录。旧记录没有会话 ID 时，仅在候选会话能唯一归属时展示。只发生在交接秒、又缺少归属证据的调用显示「未记录」。
 - **运行详情**：结果、失败阶段与面向人的失败解释优先展示；原始错误日志收在可展开区域。
   例如 GitHub 因远端分支更新而拒绝推送时，详情会说明这是推送阶段失败，并建议先整合远端提交，
   并明确区分「Agent 进程正常退出」与「整次运行失败」：前者只描述单次 Agent 调用，后者包含
@@ -4688,19 +4765,23 @@ daemon 进程**即获得多项目并发——不同仓库的 Issue 同时执行�
   执行器、调用结果、开始/结束时间与耗时；模型名称会说明是 KC 实际下发还是执行器上报。
   未保存的模型或生命周期数据会明确标记为未知，不用总耗时推算。重试与阶段统计作为技术明细折叠展示。
   详情顶部也显示任务标题与 GitHub Issue 链接；没有快照的旧记录会明确显示标题或链接未记录。
-  尝试详情来自同一 SQLite 的 `attempt_records`，调用详情来自 `agent_invocation_events`；两者都按
-  本次运行的仓库、Issue 与起止时间筛选，不会混入同一 Issue 的其他运行。新数据库升级后会为 attempt
-  增加阶段耗时列，v13 为运行记录追加可空的 Issue 标题和 URL，升级前的运行记录保持为空。
+  尝试详情按运行窗口读取 SQLite 的 `attempt_records`。v18 起运行记录保存
+  `agent_invocation_events` 的调用会话 ID；同一秒交接的运行也能独立查询。旧记录按整次会话核对
+  时间范围。只有能确定已在边界前创建的会话，才会把结束所在秒内开始的调用归入旧记录。
+  没有调用数据或旧数据无法确定唯一归属时显示「未记录」。
   既有尝试的阶段耗时保持为空。没有 Agent 尝试汇总记录时，仍可单独展示已记录的
   Agent 进程调用；两种记录的含义和覆盖范围不同。
-  前端通过 `GET .../console/runs/attempts?repo_id=&issue_number=&started_at=&finished_at=`
-  读取尝试与调用详情，其中时间参数必须为带时区的 ISO-8601。
+  前端通过 `GET .../console/runs/attempts?repo_id=&issue_number=&started_at=&finished_at=&record_id=`
+  读取尝试与调用详情。时间参数必须为带时区的 ISO-8601，`record_id` 用于区分起止时间相同的运行。
+  值守看板查询运行中的调用时省略 `finished_at`，由服务端使用当前时间作为查询上界。
 
 新增的 Agent 执行表现区与趋势、PRD 生命周期和 Token 汇总共用仓库及时间筛选，
 通过独立只读端点读取：
 
 ```text
 GET .../console/stats/agent-performance?repo_id=&days=30
+GET .../console/stats/agent-performance?repo_id=&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD
+GET .../console/stats/prd-lifecycle?repo_id=&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD
 ```
 
 - **Agent / 预设成功率按 attempt 计算**：只有 `failure_type=success` 计为成功；
@@ -4998,7 +5079,7 @@ GET    /api/v1/agent-runner/console/stats/history?repo_id=&days=30
 GET    /api/v1/agent-runner/console/stats/prd-lifecycle?repo_id=&days=30
 GET    /api/v1/agent-runner/console/stats/agent-performance?repo_id=&days=30
 GET    /api/v1/agent-runner/console/runs?repo_id=&limit=100
-GET    /api/v1/agent-runner/console/runs/attempts?repo_id=&issue_number=&started_at=&finished_at=
+GET    /api/v1/agent-runner/console/runs/attempts?repo_id=&issue_number=&started_at=&finished_at=&record_id=
 GET    /api/v1/agent-runner/console/runtime/tasks                      值守看板任务摘要（只读）
 GET    /api/v1/agent-runner/console/desktop-companion/status            桌面小窗状态探针（只读，不要求 Origin）
 POST   /api/v1/agent-runner/console/desktop-companion/window            开启/聚焦桌面小窗（要求同源 Origin）
@@ -5235,7 +5316,7 @@ enabled = true               # 默认开启；关闭后合并队列 no-op
 
 每条进入合并队列的 PR 都按下列顺序执行；门禁未满足时不合并，并按情况进入既有修复/阻塞路径或等待下一轮，不阻塞队列中其余 PR：
 
-1. **verifier 门禁**：普通 Issue 若需要 validation（`validation_required`）且 `autopilot.require_verifier_pass = true`，要求 Issue 已带 `validation/verifier-passed` 标签；缺失则本轮跳过。带 `prd-auto-merge` 的单 PRD 按显式授权跳过独立 verifier，不伪造该标签。
+1. **verifier 门禁**：普通 Issue 若需要 validation（`validation_required`）且 `autopilot.require_verifier_pass = true`，要求关联 PR 已带发布阶段写入的 `validation/verifier-passed` 标签；按 PR 编号回读，缺失或不可读则本轮跳过。Issue 上的同名标签不作为通过依据。带 `prd-auto-merge` 的单 PRD 按显式授权跳过独立 verifier，不伪造该标签。
 2. **签收清单**：若 `autopilot.auto_sign_off = true`，普通队列在 verifier 通过后签收；单 PRD 自动合并路径在仓库验证命令通过后签收并写审计评论。GitHub check 只检查 PR body 清单是否完成；清单必须对应已经实际完成的验证。这个 PR body 清单不等于 PRD 的 `Human-Confirmed` 清单。
 3. **rebase**：复用 `pr_supervisor.execute_rebase` 把 PR 分支 rebase 到最新 remote base；冲突走既有 conflict-resolution agent 路径。失败→转 `agent/supervising`，本 PR 跳过。
 4. **全量验证**：在该 Issue 的 worktree 内调用 `agent_runner_git.run_verification(...)` 重跑 `runner.verification_commands`；红→转验证修复路径，本 PR 跳过不合并。
@@ -5469,7 +5550,7 @@ Backlog 顶部的「并行上限」是仓库级页面设置（1–10，可以从
 并行上限 = kc daemon run --concurrency（仅该 daemon 进程）
         > Backlog 页面设置
         > 配置文件 max_concurrent_issues
-        > 1
+        > 内置默认 3
 ```
 
 - 页面从未保存 = 使用配置文件值（存储层就是「没有设置行」，不落一行伪造默认值）；页面设置高于或低于配置文件都直接生效；「恢复为配置文件值」= 删除该仓设置行（副作用：默认视图一并回到「列表」，且在该行重新建立之前视图偏好无法再持久，见上文「视图说明」）。
@@ -5487,7 +5568,7 @@ Backlog 顶部的「并行上限」是仓库级页面设置（1–10，可以从
    - FAILED → `failed` 并写入 `error_detail`（**失败泊车**），槽位释放；泊车条目不会被重试，需要人工在 `/backlog` 页面处理后再回到调度。
    - BLOCKED → 保留为 `running`，但**不占槽也不晋升**，等人工解除阻塞。
    - WAITING → 不动，依赖未满足的 PRD 继续等待。
-2. **槽位核算**：`free_slots = max(0, ceiling - open agent/running 标签数)`。计数覆盖整个仓库，不要求 Issue 有 Backlog PRD 锚点；查询最多读到 ceiling + 1，用于显示超额下限。计数失败时保留对账、跳过本轮新补位，并把失败原因单独放在报告的 `running_count_error` 字段（`kc backlog advance` 输出为 `running count failed ...`）；`skipped` 只装被拒绝的 PRD 路径，错误句不会伪装成「某个 PRD 被跳过」。`ceiling` 走统一解析函数 `resolve_execution_ceiling`，优先级为 `kc daemon run --concurrency` > Backlog 页面设置的并行上限 > 配置文件 `max_concurrent_issues` > 1，页面设置直接覆盖配置文件、不再与之取较小值；daemon 同一轮把同一个结果分发给补位闸门与 Phase 2 认领闸门。这里的命令行覆盖来自显式 `--concurrency`（若提供），否则来自页面设置与仓库配置；控制台显示与「全局开始」读页面设置与仓库配置，所以使用旗标覆盖时它们可能显示更高的 ceiling。「全局开始」与不带显式上限的 `kc backlog advance` 按仓库配置容量自解析。
+2. **槽位核算**：`free_slots = max(0, ceiling - open agent/running 标签数)`。计数覆盖整个仓库，不要求 Issue 有 Backlog PRD 锚点；查询最多读到 ceiling + 1，用于显示超额下限。计数失败时保留对账、跳过本轮新补位，并把失败原因单独放在报告的 `running_count_error` 字段（`kc backlog advance` 输出为 `running count failed ...`）；`skipped` 只装被拒绝的 PRD 路径，错误句不会伪装成「某个 PRD 被跳过」。`ceiling` 走统一解析函数 `resolve_execution_ceiling`，优先级为 `kc daemon run --concurrency` > Backlog 页面设置的并行上限 > 配置文件 `max_concurrent_issues` > 内置默认 3，页面设置直接覆盖配置文件、不再与之取较小值；daemon 同一轮把同一个结果分发给补位闸门与 Phase 2 认领闸门。这里的命令行覆盖来自显式 `--concurrency`（若提供），否则来自页面设置与仓库配置；控制台显示与「全局开始」读页面设置与仓库配置，所以使用旗标覆盖时它们可能显示更高的 ceiling。「全局开始」与不带显式上限的 `kc backlog advance` 按仓库配置容量自解析。
 3. **晋升（promote）**：候选集 = 队列中 `queued` 的条目 ∪ 新发现的未入队 pending PRD（**发现式入队**）。候选经依赖重算后过滤出 `NOT_STARTED` 且无 `block_reason` 的 PRD，按 `P0 > P1 > P2 > P3`、再按 `updated_at` 升序排序，最多晋升 `free_slots` 个。
 
 排序与过滤复用 `_select_eligible_prds` 这一个共享 helper，手动「全局开始」与自动调度走的是同一段代码，两条路径不会漂移。
@@ -6274,14 +6355,14 @@ pi · run
 手动全量或单仓库扫描完成后，同时重读仓库快照与任务摘要，再结束刷新状态；
 任务列表不必等待下一次 15 秒轮询才反映已关闭等变化。
 
-等待处理按当前标签与最近监督动作细分为「待执行」「待人工评审」「待再次检查」。
+等待处理按当前标签与最近监督动作细分为「待执行」「待人工评审」「等待 CI」「待再次检查」。
 `wait_for_checks` 表示上次检查正在等待 CI，不代表 CI 现在仍未完成；需再次监督确认。
 旧版 `agent/review` 单独存在不能证明人工评审已就绪，保守显示待再次检查。
 PR 值守状态独立探测本机托管及手动启动的监督进程，失败时显示未知。
 值守运行中不代表当前正在执行任务，也不授予自动合并权限。
 已结束运行的 Agent 与耗时标注为上次运行，耗时不因残留运行标签继续累加。
 监控仍标记运行、但最近运行已经结束且没有更新的未收口运行窗口时，显示「状态未知」并说明冲突；
-若 `agent/supervising` 的最近动作是 `wait_for_checks`，则显示「待再次检查」。发现更新的未收口
+若 `agent/supervising` 的最近动作是 `wait_for_checks`，则显示「等待 CI」。发现更新的未收口
 生命周期会话时仍显示「运行中」，不会被旧的等待动作覆盖。
 队列外历史 Issue 的当前状态靠每轮扫描补读；单条补读失败（例如 Issue 已删除、转移后永久 404）
 只让对应卡片缺少当前状态，不会把整仓快照判为不完整而停止刷新。
@@ -6290,7 +6371,16 @@ PR 值守状态独立探测本机托管及手动启动的监督进程，失败�
 同一会话已有终态事件时，后续 Token 观测事件不能使它重新显示为执行中。
 运行标签和未收口账本都是观测依据，不证明执行进程此刻存活；卡片直接披露这一限制。
 
+### 运行看板的已关闭任务
+
+监控快照同时确认 Issue 已关闭、关联 PR 已合并时，运行看板显示「已完成」。
+本机若仍有未收口的生命周期记录，任务详情的状态来源会提示这一点，原始事件与运行结束时间保持原样。
+仅确认 Issue 关闭时，显示「已关闭」。如需立即同步远端状态，可单独刷新该卡片。
+
 ### 运行看板证据加载降级
+
+看板「查看证据」优先打开人工验收清单。清单尚未生成时，入口会列出已有的报告、截图和日志，
+并提示「已有证据 · 验证待确认」。文件可单独打开，查看证据不会改变任务的验证或验收状态。
 
 任务摘要会先检查本地证据；本地没有人审页时，再查询仓库的 GitHub 证据分支。查询失败或超过 8 秒
 都会按“暂时没有远端证据”处理，只影响证据入口是否显示，不会阻断任务列表或改变任务状态。远端查询
@@ -6302,6 +6392,32 @@ GitHub API 的瞬时连接故障（包括 `unexpected EOF`）会有限重试；�
 Issue 状态与本地时间，并明确标注快照已过期。下一次完整同步成功会覆盖诊断元数据。Runner
 释放本机锁后，daemon 的既有僵尸 attempt 对账会按 claim 租约、worktree 与 attempt 证据恢复或
 重新入队；它不会把 GitHub 中断当成 Agent 失败。
+
+### 分域故障恢复与阶段续跑
+
+Runner 把 GitHub 断连、限流、明确权限拒绝、Agent 输出错误和本地恢复状态损坏分开处理。普通
+网络错误有界重试；耗尽后保存恢复时间并释放 worker，由后续 daemon 调度继续。恢复预算跨进程
+保留，首次故障起默认最多 30 分钟或 6 次调度恢复，以先到者为准。限流优先遵从服务端等待时间；
+GitHub 明确拒绝写入权限时，Runner 停止自动重试，将此次写入记为已拒绝，并在本地留下人工交接报告。
+人工重试仍先读取未决写入的远端状态。
+
+阶段记录绑定 Issue、工作轮次、代码 tree、base 和验证前提。发布失败从未完成的发布步骤继续；
+代码或验证前提变化后重新执行受影响的验证，不把外部故障记成验证失败。严格恢复记录位于
+Console SQLite 的独立表，与可丢失的 best-effort 审计分开。若写账本失败，runner 停止后续副作用。
+只有干净工作树才能把验证结果绑定到 HEAD；旧格式的阶段记录不会被复用，避免把未提交内容的验证结果误用于旧提交。
+
+Runner 管理的 GitHub 写入先保存稳定操作身份、目标与载荷摘要，再执行并确认。崩溃遗留的
+`in_flight` 状态按未知处理：runner 先只读对账，确认远端已完成时复用；只有 fresh read 与操作
+语义都证明安全时才补发。查询失败、分页不完整或对象暂不可见时不据此判断“未创建”，而是挂起
+并交给人。该账本不覆盖任意 Agent shell 写请求，也不声称提供 GitHub exactly-once 保证。
+Issue 关联的 post-PR 修复分支推送和已关闭 Issue 的证据分支删除也记录在同一账本；删除使用
+观测到的远端 SHA 作为 lease，避免清理过程中删掉其他参与者刚更新的分支。未知 push 结果只
+查询远端 ref，不会仅凭失败输出重发。验证证据分支更新和 post-PR rebase 使用显式
+`--force-with-lease`；rebase lease 固定为处理前已知的 PR head。
+
+需要人工处理或通知暂不可达时，runner 在本地保留包含失败步骤、已有成果、未决写入、尝试动作和
+恢复入口的报告。通知恢复后投递同一报告，不把失败通知记为成功，也不递归创建通知失败报告。
+常用入口保持不变：`kc run --issue <N>`、daemon 后续调度以及发布恢复 `kc recover --issue <N>`。
 
 运行看板与桌面小窗的阶段徽章只显示生命周期矩阵中的六个流水线节点：实现、修复、收尾、校验、审核、监督。节点来自最近一次实际 Agent 调用的阶段映射；粗粒度的「执行中」等生命周期状态不当作节点展示。调用阶段缺失或不属于这六项时，不显示阶段徽章，也不猜测下一步。
 PRD 归档只说明代码已落地，不会自动把当前节点改成「校验」；只有最近调用进入独立 verifier 阶段时才显示「校验」。运行状态徽章仍单独呈现任务状态，节点只说明最近调用属于哪个环节，不证明进程此刻仍存活。

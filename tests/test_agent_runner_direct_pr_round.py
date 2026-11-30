@@ -145,7 +145,15 @@ class _DurableGitHub(FakeGitHubClient):
         super().edit_issue_comment(comment_id, body)
         self._persist()
 
-    def create_draft_pr(self, *, title: str, body: str, base_branch: str, cwd: Path) -> str:
+    def create_draft_pr(
+        self,
+        *,
+        title: str,
+        body: str,
+        base_branch: str,
+        cwd: Path,
+        issue_number: int = 0,
+    ) -> str:
         """先提交 PR，再可选丢失创建响应，模拟最危险的崩溃窗口。"""
         self.create_count += 1
         self.install_pr(
@@ -333,6 +341,9 @@ def test_completed_round_never_authorizes_cleanup(tmp_path: Path) -> None:
 
 def _published_storage(storage: Path, *, label_present: bool = True) -> _DurableGitHub:
     """提交一个发布成功、交接尚未完成的轮次，再改变当前正文。"""
+    from tests.support.agent_runner import confirm_legacy_workspace
+
+    confirm_legacy_workspace(storage.parent, storage.parent, _NUMBER)
     client = _DurableGitHub(storage)
     client.set_issue_labels(_NUMBER, _ISSUE.labels)
     client.set_issue_body(_NUMBER, _ISSUE.body)

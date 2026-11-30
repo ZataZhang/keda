@@ -24,6 +24,8 @@ PR 状态 + marker 查重"即可。
 
 from __future__ import annotations
 
+from backend.core.use_cases.issue_workspace import issue_branch_candidates
+
 import logging
 import os
 import re
@@ -418,7 +420,11 @@ def _process_one(
     if declaration is not None and declaration.sequence == "stack" and declaration.issue_numbers:
         upstream_branch = f"issue-{declaration.issue_numbers[0]}"
         try:
-            upstream_merged = bool(github_client.find_merged_pr_by_head(upstream_branch))
+            upstream_issue = github_client.get_issue(declaration.issue_numbers[0])
+            upstream_merged = any(
+                github_client.find_merged_pr_by_head(branch)
+                for branch in issue_branch_candidates(upstream_issue)
+            )
         except Exception as exc:  # noqa: BLE001 - treat unknown as not merged (skip).
             _logger.warning("Merge queue could not check upstream '%s': %s", upstream_branch, exc)
             upstream_merged = False
@@ -463,10 +469,16 @@ def _process_one(
         and config.autopilot.require_verifier_pass
         and validation_required(issue.body, config)
     ):
-        if config.labels.verifier_passed not in issue.labels:
+        try:
+            verified_pr = github_client.get_issue(pr_number)
+        except Exception as exc:  # noqa: BLE001 - 验证标签不可读时保留队列项等待重试。
+            _logger.warning("Could not read verifier label on PR #%d: %s", pr_number, exc)
+            return MergeQueueOutcome(issue_number=issue.number, action="skipped_verifier_missing")
+        if config.labels.verifier_passed not in verified_pr.labels:
             _logger.info(
-                "Issue #%d requires validation but is missing %s label; skipping.",
+                "Issue #%d requires validation but PR #%d is missing %s; skipping.",
                 issue.number,
+                pr_number,
                 config.labels.verifier_passed,
             )
             return MergeQueueOutcome(issue_number=issue.number, action="skipped_verifier_missing")
@@ -539,6 +551,7 @@ def _process_one(
             pr_branch=pr_branch,
             expected_head=head_before or pr_context.head_sha,
             supervisor_agent=supervisor_agent,
+            github_client=github_client,
         )
     except Exception as exc:  # noqa: BLE001 - rebase failures route through supervising.
         _logger.warning(

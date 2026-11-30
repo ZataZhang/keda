@@ -65,8 +65,8 @@ _STATUS_DISPLAY_ORDER: dict["RuntimeTaskStatus", int] = {
 class RuntimeTask:
     """一个 Issue Agent 任务的只读摘要行。
 
-    身份固定为 ``repo_id + issue_number``，与 Console 现有 Issue 日志、
-    invocation ledger 的读取键一致，前端据此续读详情而不必再猜。
+    展示键为 ``repo_id + issue_number``，但账本关联还必须校验完整远端 Issue URL。
+    本机别名可能复用，不能据此把不同 owner 下同名仓库的同号记录视为同一任务。
 
     Attributes:
         repo_id: 注册仓库标识。
@@ -85,7 +85,7 @@ class RuntimeTask:
         last_observed_status: 最近一次成功同步观察到的状态；当前同步失败时保留。
         last_observed_at: 最近一次成功同步时间；故障时与 ``last_observed_status`` 一起表示过期状态。
         anomaly_types: 监控快照发现的异常类型；异常与任务状态分开记录。
-        waiting_reason: 等待原因：queued、human_review 或 recheck；非等待时为空。
+        waiting_reason: 等待原因：queued、human_review、ci 或 recheck；非等待时为空。
         review_daemon_running: 本机 PR 值守进程是否存活；未探测或读取失败时为空。
         phase: 最近一次观测到的生命周期阶段名。
         pipeline_stage: 最近一次 Agent 调用映射到的六个流水线节点之一；无法映射时为空。
@@ -96,6 +96,7 @@ class RuntimeTask:
         model: 最近一次 attempt 上报的模型名；旧记录为 ``None``。
         attempt_number: 最近一次 attempt 序号。
         prd_path: 该 Issue 关联的 PRD 相对路径；未关联时为 ``None``。
+        invocation_run_id: 生命周期或运行汇总确认的调用会话 ID。
         started_at: 最近一次运行开始时间（ISO-8601 UTC）。
         finished_at: 最近一次运行结束时间；仍在运行时为 ``None``。
         duration_seconds: 最近一次运行耗时；无法计算时为 ``None``。
@@ -134,6 +135,7 @@ class RuntimeTask:
     model: str | None = None
     attempt_number: int | None = None
     prd_path: str | None = None
+    invocation_run_id: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
     duration_seconds: float | None = None

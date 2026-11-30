@@ -19,6 +19,9 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
+from backend.core.shared.models.browser_session import BROWSER_GUIDANCE
+from backend.core.use_cases.browser_runtime_composition import browser_host_session
+
 from backend.core.shared.interfaces.agent_runner import (
     AGENT_SESSION_ID_ATTR_NAME,
     IGitHubClient,
@@ -271,28 +274,47 @@ def build_blocked_continuation_prompt(
     issue: IssueSummary,
     worktree_path: Path,
     blocked_paths: tuple[str, ...],
+    issue_comments: list[str] | None = None,
 ) -> str:
-    """Build a continuation prompt for a blocked Issue that has been resolved.
+    """携带原始需求和最近修复记录，继续处理已解除阻塞的 Issue。
 
     Args:
-        issue: Issue being processed.
-        worktree_path: Path to the agent worktree.
-        blocked_paths: The forbidden paths that were previously blocked.
+        issue: 当前 Issue。
+        worktree_path: 保留已有进度的工作树。
+        blocked_paths: 已由操作员处理的禁改路径。
+        issue_comments: Issue 评论中的审查修复报告和阻塞原因。
 
     Returns:
-        A prompt instructing the agent to continue the remaining work.
+        包含需求、修复上下文和继续执行指令的提示词。
     """
     lines = [
         f"Continue working on Issue #{issue.number}: {issue.title}",
         f"Issue URL: {issue.url}",
         f"Worktree: {worktree_path}",
         "",
-        "The following files were previously blocked by forbidden-path rules and have now been resolved by a human operator.",
-        "Please continue to complete the remaining tasks without modifying these files again unless explicitly required:",
+        "Issue body:",
+        issue.body,
         "",
+        "An operator has requested continuation after addressing the recorded blocker. "
+        "Inspect the existing commits and the reports below, recheck the blocker, and "
+        "complete all remaining repairs and verification from the preserved progress.",
     ]
-    for path in blocked_paths:
-        lines.append(f"- {path}")
+    if blocked_paths:
+        lines.extend(
+            [
+                "",
+                "These files were blocked by forbidden-path rules and have been resolved. "
+                "Preserve that resolution while completing the remaining work:",
+                *(f"- {path}" for path in blocked_paths),
+            ]
+        )
+    repair_comments = [
+        comment
+        for comment in issue_comments or []
+        if "## Agent Runner Pre-PR Review" in comment or "## Agent Runner Blocked" in comment
+    ]
+    if repair_comments:
+        lines.extend(["", "Recent repair and blocker reports:", *repair_comments[-2:]])
     lines.extend(
         [
             "",
@@ -484,6 +506,12 @@ def run_agent_with_prompt(
         )
     label = f"Issue #{issue.number}: {issue.url}" if issue is not None else None
     effective_config = config or AppConfig()
+    browser_enabled = (
+        getattr(process_runner, "supports_browser_host", False)
+        and not resolve_profile_spec(agent_name, profile, effective_config).read_only
+    )
+    if browser_enabled:
+        prompt = f"{prompt}\n\n{BROWSER_GUIDANCE}"
 
     def _run_stall_diagnosis(diagnosis: StallDiagnosisRequest) -> str:
         """跑一次只读诊断：走被诊断 agent 声明的 generate profile，取回作答文本。
@@ -699,7 +727,8 @@ def run_agent_with_prompt(
 
         def _run_attempt() -> CommandResult:
             try:
-                return process_runner.run(**run_kwargs)
+                with browser_host_session(worktree_path, enabled=browser_enabled):
+                    return process_runner.run(**run_kwargs)
             except FileNotFoundError as exc:
                 # 进程边界兜底：PATH 的判定权留给 claim 之前的门禁与用户可见的
                 # ``kc agent setup``，这里只在真实起跑失败时把阶段、用途与可执行文件名

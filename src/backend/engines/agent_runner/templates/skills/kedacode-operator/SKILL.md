@@ -1,6 +1,6 @@
 ---
 name: kedacode-operator
-description: Use KedaCode (kc) for CLI and hosted Runner operation: 装环境、升级迁移、查 Agent 配置、建 issue、查 issue、查生命周期、看其他机器 (`kc peers`)、跑一次、看进度、谁该接手、卡住了、后台跑、托管 Runner/hosted runner、定时任务、CI 交付. Hosted routes cover credentials, maintenance, and Linux desktop. Read-only requests never start execution.
+description: Use KedaCode (kc) for CLI and hosted Runner operation: 装环境、升级迁移、查 Agent 配置、建 issue、查 issue、查生命周期、看其他机器 (`kc peers`)、跑一次、看进度、谁该接手、卡住了、后台跑、托管 Runner/hosted runner、定时任务、CI 交付、浏览器. Read-only requests never start execution.
 ---
 
 # KedaCode Operator
@@ -11,6 +11,7 @@ Use this skill when the user asks to operate the KedaCode CLI or its managed run
 
 | Route | The user may say | Read first |
 |---|---|---|
+| 浏览器 | 页面操作 / 截图 | `${CODEBUDDY_SKILL_DIR}/references/browser.md` |
 | 建 issue | 建个 issue / 把 tasks/pending/xxx.md 建成 issue / 开个 Issue / issue create / main 受保护时发布 PRD / 恢复已创建 Issue 的 PRD / `--publish-to-issue-branch` / `--recover-issue <N>` | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |
 | 查 issue | 查 issue / issue list / 看看有哪些 Issue / 这个 PRD 有 issue 吗 | `${CODEBUDDY_SKILL_DIR}/references/issue-inspect.md` |
 | 查生命周期 | 当前到哪个 lifecycle / 哪些 Issue 已通过某个阶段 / 看 Issue 的生命周期时间线 | `${CODEBUDDY_SKILL_DIR}/references/lifecycle.md` |
@@ -26,6 +27,10 @@ Use this skill when the user asks to operate the KedaCode CLI or its managed run
 | 装环境与查 Agent 配置 | kc eval / 本地评测 / 升级旧版本 / 迁移配置或标记 / 停机迁移 / kc config migrate / 装环境 / 初始化仓库 / kc init / 重装 skill / 刷新 skill / kc skill install / 修复 operator skill / kc skill repair-operator / 安装菜单栏 App / kc desktop install / 有哪些模型预设 / agent doctor / 生命周期矩阵 / 九阶段生效模型 / kc agent lifecycle / kc agent preset / 回退候选 / kc agent fallback / 这台机器装了哪些 agent / kc agent list / 该用哪个 agent / kc agent setup / 协作者个人覆盖 / kc agent setup --local / 注册一个自己的 agent / kc agent add / 这个命令收什么旗标 / 裸 kc 进哪个入口 / kc session 与 kc repl 的区别 / 起个预览 / 起 dev server | `${CODEBUDDY_SKILL_DIR}/references/setup-and-config.md` |
 
 Use the repository guide as the authoritative command reference. Start with `kc --help` or the relevant subcommand `--help` when command details differ by KedaCode version. Do not claim `--dry-run` executes work. The supported command names are `kc` and `kedacode`; the old `iar` command is no longer installed. Update old scripts and CI commands to use `kc`.
+
+## Refresh a Console card after a GitHub write
+
+After external GitHub writes, run `kc monitor refresh --repo-id <id> --issue <number> --pr <number>` once. Omit the PR option if already known. This refreshes only that local card.
 
 ## Shared baselines (apply to every route)
 

@@ -6,7 +6,10 @@ checkpoint on the way out."""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +31,164 @@ from tests.support.agent_runner import (
     worktree_path_response,
     write_commit_request,
 )
+
+
+def test_dirty_validation_cannot_be_reused_for_clean_head(tmp_path: Path) -> None:
+    """脏工作树验证不能绑定旧 HEAD，旧格式阶段记录也不能复用。"""
+    from backend.core.shared.models.runner_recovery import RecoveryStageRecord
+    from backend.core.use_cases.agent_runner_recovery import (
+        find_reusable_validation_stage,
+        resolve_validation_stage_context,
+    )
+    from backend.infrastructure.persistence.runner_recovery_store import SqliteRunnerRecoveryStore
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    source = tmp_path / "source.txt"
+    source.write_text("old", encoding="utf-8")
+    git("add", "source.txt")
+    git("commit", "-m", "initial")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    runner = SubprocessRunner()
+    config = config_with_review_disabled()
+
+    def context():
+        return resolve_validation_stage_context(
+            repository_id="example",
+            issue_number=73,
+            worktree_path=tmp_path,
+            config=config,
+            process_runner=runner,
+        )
+
+    clean_context = context()
+    assert clean_context is not None
+    store = SqliteRunnerRecoveryStore(tmp_path.parent / "recovery.db")
+    store.save_stage(
+        RecoveryStageRecord(
+            stage_key=f"{clean_context.run_key}:validation",
+            run_key=clean_context.run_key,
+            stage="validation",
+            artifact_tree=clean_context.artifact_tree,
+            base_sha=clean_context.base_sha,
+            validation_digest=clean_context.validation_digest,
+            status="passed",
+            completed_at=datetime.now(timezone.utc),
+        )
+    )
+    source.write_text("validated dirty content", encoding="utf-8")
+    assert context() is None
+    git("checkout", "--", "source.txt")
+    restored_context = context()
+    assert restored_context == clean_context
+    assert (
+        find_reusable_validation_stage(recovery_store=store, stage_context=restored_context) is None
+    )
+
+
+def test_validation_stage_is_saved_before_pre_verifier_publication(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """RV 与仓库验证完成后，外部 Draft PR 写入前必须严格保存阶段结果。"""
+    from backend.core.use_cases import run_agent_execution_loop as execution_loop
+
+    events: list[str] = []
+    recovery_store = object()
+    stage_context = object()
+    request = SimpleNamespace(
+        issue=SimpleNamespace(number=73),
+        worktree_path=tmp_path,
+        config=SimpleNamespace(runner=SimpleNamespace(verification_commands=("git diff --check",))),
+        process_runner=object(),
+        repo_id="rv-demo",
+        github_client=SimpleNamespace(recovery_store=recovery_store),
+        before_verifier_callback=lambda: events.append("pre-verifier-publication"),
+    )
+
+    monkeypatch.setattr(
+        execution_loop,
+        "ensure_validation_evidence_ready",
+        lambda *_args: events.append("validation-evidence"),
+    )
+    monkeypatch.setattr(
+        execution_loop,
+        "ensure_validation_commands_pass",
+        lambda *_args: events.append("repository-verification"),
+    )
+
+    def _resolve_stage_context(**_kwargs: object) -> object:
+        events.append("resolve-stage-context")
+        return stage_context
+
+    def _persist_stage_success(*, recovery_store: object, stage_context: object) -> None:
+        assert recovery_store is request.github_client.recovery_store
+        assert stage_context is not None
+        events.append("persist-validation-stage")
+
+    monkeypatch.setattr(execution_loop, "resolve_validation_stage_context", _resolve_stage_context)
+    monkeypatch.setattr(execution_loop, "persist_validation_stage_success", _persist_stage_success)
+
+    execution_loop._complete_validation_before_verifier(request)
+
+    assert events == [
+        "validation-evidence",
+        "repository-verification",
+        "resolve-stage-context",
+        "persist-validation-stage",
+        "pre-verifier-publication",
+    ]
+
+
+def test_rate_limit_recovery_uses_shared_reset_deadline() -> None:
+    """恢复调度沿用服务端重置时间，避免限流窗口内反复探测。"""
+    from backend.core.shared.models.runner_recovery import RecoveryFailureCategory
+    from backend.core.use_cases.agent_runner_orchestration_runtime import _recovery_retry_after
+
+    first_failure_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    github_client = SimpleNamespace(
+        _api_budget=SimpleNamespace(pause_remaining_seconds=lambda: 1800.0)
+    )
+
+    retry_after = _recovery_retry_after(
+        category=RecoveryFailureCategory.RATE_LIMITED,
+        occurred_at=first_failure_at,
+        previous_attempts=0,
+        github_client=github_client,
+    )
+
+    assert retry_after == first_failure_at + timedelta(seconds=1800)
+
+
+def test_corrupt_recovery_report_path_cannot_select_external_file(tmp_path: Path) -> None:
+    """损坏的账本路径和指向仓库外的符号链接都不能作为 GitHub 通知正文。"""
+    from backend.core.use_cases.agent_runner_orchestration_runtime import (
+        _local_recovery_report_path,
+    )
+
+    repository_path = tmp_path / "repo"
+    repository_path.mkdir()
+    expected_report_path = repository_path / ".agent-runner" / "recovery" / "issue-73.md"
+    external_file_path = tmp_path / "secret.txt"
+    external_file_path.write_text("must not be posted", encoding="utf-8")
+
+    assert (
+        _local_recovery_report_path(
+            repo_path=repository_path,
+            issue_number=73,
+            stored_path=str(external_file_path),
+        )
+        is None
+    )
+
+    expected_report_path.parent.mkdir(parents=True)
+    expected_report_path.symlink_to(external_file_path)
+    assert _local_recovery_report_path(repo_path=repository_path, issue_number=73) is None
 
 
 @pytest.mark.parametrize(
@@ -117,7 +278,7 @@ def test_run_once_completes_recovery_or_hands_off_no_change_issue(
     from backend.core.use_cases.agent_runner_orchestrate import run_once
 
     exit_code = run_once(
-        repo_path=Path("."),
+        repo_path=tmp_path,
         config=config,
         dry_run=False,
         agent="auto",
@@ -206,10 +367,13 @@ def test_recovery_loop_exhausted_raises_max_retries(tmp_path: Path) -> None:
         worktree_path, max_recovery_attempts=1, recovery_retry_delay_seconds=0
     )
 
+    branch_command = ("git", "branch", "--show-current")
+    fake_runner.responses[branch_command] = CommandResult(branch_command, 0, "issue-123\n", "")
+
     from backend.core.use_cases.agent_runner_orchestrate import run_once
 
     exit_code = run_once(
-        repo_path=Path("."),
+        repo_path=tmp_path,
         config=config,
         dry_run=False,
         agent="auto",
@@ -301,7 +465,7 @@ def test_attempt_history_in_issue_comment(tmp_path: Path) -> None:
     from backend.core.use_cases.agent_runner_orchestrate import run_once
 
     exit_code = run_once(
-        repo_path=Path("."),
+        repo_path=tmp_path,
         config=config,
         dry_run=False,
         agent="auto",
@@ -415,7 +579,7 @@ def test_scenario_b_precommit_lint_failure_recovery(tmp_path: Path) -> None:
     from backend.core.use_cases.agent_runner_orchestrate import run_once
 
     exit_code = run_once(
-        repo_path=Path("."),
+        repo_path=tmp_path,
         config=config,
         dry_run=False,
         agent="auto",
@@ -532,7 +696,7 @@ def test_scenario_e_repeated_lint_failure_stops_without_progress(tmp_path: Path)
     from backend.core.use_cases.agent_runner_orchestrate import run_once
 
     exit_code = run_once(
-        repo_path=Path("."),
+        repo_path=tmp_path,
         config=config,
         dry_run=False,
         agent="auto",
@@ -643,7 +807,7 @@ def test_keyboard_interrupt_checkpoints_in_flight_work_before_exit(
 
     with pytest.raises(KeyboardInterrupt):
         run_once(
-            repo_path=Path("."),
+            repo_path=tmp_path,
             config=config,
             dry_run=False,
             agent="auto",
@@ -1229,7 +1393,7 @@ def test_exhaustion_with_only_forbidden_changes_publishes_nothing(
     with pytest.raises(MaxRetriesExceededError):
         handlers._process_ready_issue(
             issue=issue,
-            repo_path=Path("."),
+            repo_path=tmp_path,
             config=config,
             agent="auto",
             github_client=fake_client,

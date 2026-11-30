@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from backend.core.use_cases.issue_workspace import resolve_issue_branch
+
 import logging
 from collections.abc import Callable
 from dataclasses import replace
@@ -267,7 +269,7 @@ def _process_blocked_resolution(
 
     # 定位 worktree 并确认分支
     worktree_path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
-    expected_branch = f"issue-{issue.number}"
+    expected_branch = resolve_issue_branch(repo_path, issue, worktree_path=worktree_path)
     _ensure_worktree_branch(worktree_path, expected_branch, issue, config, process_runner)
     current_branch = get_current_branch(worktree_path, process_runner)
     if current_branch != expected_branch:
@@ -324,7 +326,10 @@ def _process_blocked_resolution(
 
         # 构建并发送 continuation prompt
         continuation_prompt = build_blocked_continuation_prompt(
-            issue, worktree_path, marker.blocked_paths
+            issue,
+            worktree_path,
+            marker.blocked_paths,
+            issue_comments=github_client.list_issue_comments(issue.number),
         )
         before_sha = get_head_sha(worktree_path, process_runner)
 
@@ -510,15 +515,20 @@ def _process_ready_issue(
     )
     issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)
     publish_stage = stage_decision.publish_stage
-    pre_verifier_publication = PreVerifierDraftPublicationRequest(
-        issue=issue,
-        worktree_path=worktree_path,
-        config=config,
-        github_client=github_client,
-        process_runner=process_runner,
-        expected_branch=expected_branch,
-        publish_stage=publish_stage,
-        content_generator=content_generator,
+    local_commit_reuse_request = LocalCommitReuseRequest(
+        issue,
+        worktree_path,
+        config,
+        process_runner,
+        publish_stage,
+        repo_id or repo_path.name,
+        getattr(github_client, "recovery_store", None),
+    )
+    pre_verifier_publication = PreVerifierDraftPublicationRequest.from_local_commit_reuse(
+        local_commit_reuse_request,
+        github_client,
+        expected_branch,
+        content_generator,
     )
 
     # 步骤 3: 检查恢复路径
@@ -530,13 +540,17 @@ def _process_ready_issue(
     # - 无本地提交 → 全新实现。
     continuation_prompt: str | None = None
     try:
-        commit_result = (
-            _reuse_local_commit(
-                LocalCommitReuseRequest(issue, worktree_path, config, process_runner, publish_stage)
+        if publish_stage is PublishStage.DIRECT:
+            commit_result = _reuse_local_commit(local_commit_reuse_request)
+        else:
+            commit_result = _reuse_existing_local_commit(
+                issue,
+                worktree_path,
+                config,
+                process_runner,
+                local_commit_reuse_request.repo_id,
+                local_commit_reuse_request.recovery_store,
             )
-            if publish_stage is PublishStage.DIRECT
-            else _reuse_existing_local_commit(issue, worktree_path, config, process_runner)
-        )
     except (VerificationFailedError, PrdDeliveryError, ValidationEvidenceError) as exc:
         _logger.info(
             "Issue #%d has partial local commits not yet delivery-ready (%s); "
@@ -788,6 +802,7 @@ def _process_running_rework(
             pr_branch=pr_branch,
             expected_head=expected_head,
             supervisor_agent=supervisor_agent,
+            github_client=github_client,
         )
         rebase_sha = get_head_sha(worktree_path, process_runner)
         github_client.comment_issue(
@@ -807,6 +822,7 @@ def _process_running_rework(
             pr_branch=pr_branch,
             expected_head=expected_head,
             repair_agent=repair_agent,
+            github_client=github_client,
             findings=_load_previous_findings(worktree_path, config, issue.number),
         )
         repair_sha = get_head_sha(worktree_path, process_runner)
@@ -904,7 +920,7 @@ def _process_running_publish_recovery(
 
     # 定位 worktree 并确认分支
     worktree_path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
-    expected_branch = f"issue-{issue.number}"
+    expected_branch = resolve_issue_branch(repo_path, issue, worktree_path=worktree_path)
 
     # 原子锁：恢复路径会对 worktree 做 rebase 治愈与发布等写操作，必须与其他
     # runner（含 blocked 恢复）在同一 worktree 上互斥，否则并发 git 操作会互相
@@ -940,15 +956,27 @@ def _process_running_publish_recovery(
             return
         issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)
         publish_stage = stage_decision.publish_stage
-
-        # 检查是否有可复用的本地 commit
-        commit_result = (
-            _reuse_local_commit(
-                LocalCommitReuseRequest(issue, worktree_path, config, process_runner, publish_stage)
-            )
-            if publish_stage is PublishStage.DIRECT
-            else _reuse_existing_local_commit(issue, worktree_path, config, process_runner)
+        local_commit_reuse_request = LocalCommitReuseRequest(
+            issue,
+            worktree_path,
+            config,
+            process_runner,
+            publish_stage,
+            repo_id or repo_path.name,
+            getattr(github_client, "recovery_store", None),
         )
+        # 检查是否有可复用的本地 commit
+        if publish_stage is PublishStage.DIRECT:
+            commit_result = _reuse_local_commit(local_commit_reuse_request)
+        else:
+            commit_result = _reuse_existing_local_commit(
+                issue,
+                worktree_path,
+                config,
+                process_runner,
+                local_commit_reuse_request.repo_id,
+                local_commit_reuse_request.recovery_store,
+            )
         if commit_result is None:
             raise RuntimeError(
                 f"Issue #{issue.number} has no clean local commit ready for publication."

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
+    GitHubApiPermissionError,
     GitHubApiRateLimitError,
     GitHubApiUnavailableError,
     IContentGenerator,
@@ -31,14 +32,13 @@ from backend.core.shared.interfaces.agent_runner import (
 from backend.core.shared.models.agent_runner import (
     AgentCommitResult,
     AppConfig,
-    AttemptResult,
     CommandResult,
-    FailureType,
     IssueSummary,
     PublishFailureCategory,
 )
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases.agent_review import run_pre_pr_review
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_direct_pr_label import (
     DirectPrLabelPublicationRequest,
     consume_label_after_publication,
@@ -47,26 +47,10 @@ from backend.core.use_cases.agent_runner_direct_pr_round import (
     DirectPrPublicationCandidate,
     complete_direct_pr_round,
 )
-from backend.core.use_cases.agent_runner_events import format_event_marker
 from backend.core.use_cases.agent_runner_failure import PublishFailureError
-from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_final_verification import (
     FinalVerificationRequest,
     ensure_final_verifier_verdict,
-)
-from backend.core.use_cases.agent_runner_publish import (
-    DraftPRCreationError,
-    create_draft_pr,
-    push_changes,
-)
-from backend.core.use_cases.agent_runner_skill_distillation import (
-    _SkillDistillationRequest,
-    _try_distill_skill_after_success,
-)
-from backend.core.use_cases.agent_runner_validation import (
-    ensure_validation_evidence_ready,
-    publish_validation_evidence_artifacts,
-    publish_validation_evidence_best_effort,
 )
 from backend.core.use_cases.agent_runner_issue_control import (
     VerifierCancelledByHumanError,
@@ -74,6 +58,36 @@ from backend.core.use_cases.agent_runner_issue_control import (
     discard_stale_verdict,
     finalize_verifier_takeover,
     mark_verifier_pr_merged,
+)
+from backend.core.use_cases.agent_runner_local_commit_reuse import (
+    LocalCommitReuseRequest,
+    _count_local_commits_since_base,
+    _reuse_existing_local_commit,
+    _reuse_local_commit,
+)
+from backend.core.use_cases.agent_runner_publication_comments import (
+    build_draft_pr_created_comment,
+    build_implementation_complete_comment,
+)
+from backend.core.use_cases.agent_runner_publish import (
+    DraftPRCreationError,
+    create_draft_pr,
+    push_changes,
+)
+from backend.core.use_cases.agent_runner_recovery import (
+    persist_validation_stage_success,
+    resolve_validation_stage_context,
+)
+from backend.core.use_cases.agent_runner_skill_distillation import (
+    _SkillDistillationRequest,
+    _try_distill_skill_after_success,
+)
+from backend.core.use_cases.agent_runner_validation import (
+    ValidationCommandFailure,
+    format_validation_evidence_failure,
+    publish_validation_evidence_artifacts,
+    publish_validation_evidence_best_effort,
+    resolve_issue_evidence_relpath,
 )
 from backend.core.use_cases.agent_runner_verifier_publication import (
     VerifierPublicationDependencies,
@@ -86,17 +100,26 @@ from backend.core.use_cases.agent_runner_workflow import (
     workflow_state_labels,
 )
 from backend.core.use_cases.run_agent_once import (
-    ensure_prd_delivery_ready,
     ensure_verification_passed,
-    format_attempt_history,
     get_head_sha,
-    has_changes,
     resolve_supervisor_agent,
-    run_verification,
 )
 from backend.core.use_cases.run_verifier_agent import (
+    ValidationVerdict,
     apply_verifier_verdict_to_pr,
 )
+
+__all__ = [
+    "ExistingCommitPublicationRequest",
+    "LocalCommitReuseRequest",
+    "PreVerifierDraftPublicationRequest",
+    "_count_local_commits_since_base",
+    "_reuse_existing_local_commit",
+    "_reuse_local_commit",
+    "build_draft_pr_created_comment",
+    "build_implementation_complete_comment",
+    "publish_draft_pr_before_verifier",
+]
 
 _logger = logging.getLogger(__name__)
 
@@ -143,88 +166,48 @@ class PreVerifierDraftPublicationRequest:
     publish_stage: PublishStage
     content_generator: IContentGenerator | None = None
 
+    @classmethod
+    def from_local_commit_reuse(
+        cls,
+        reuse_request: LocalCommitReuseRequest,
+        github_client: IGitHubClient,
+        expected_branch: str,
+        content_generator: IContentGenerator | None,
+    ) -> PreVerifierDraftPublicationRequest:
+        """从已有提交复用上下文构建发布前置请求。
 
-def build_implementation_complete_comment(
-    *,
-    agent: str,
-    branch: str,
-    head_sha: str,
-    verification_results: list[CommandResult],
-    attempt_results: list[AttemptResult] | None = None,
-) -> str:
-    """构建 Agent 实现完成后的 Issue 评论。
+        Args:
+            reuse_request: 本地提交复用所需的 Issue 与 worktree 上下文。
+            github_client: 当前仓库的 GitHub 客户端。
+            expected_branch: 预期的 Issue 分支。
+            content_generator: 可选的 PR 描述生成器。
 
-    Args:
-        agent: 执行的 AI Agent 名称（codex/claude/auto）
-        branch: 功能分支名
-        head_sha: 实现完成后的 HEAD commit SHA
-        verification_results: 验证命令的执行结果列表
-        attempt_results: Agent 尝试历史（用于恢复路径显示）
-
-    Returns:
-        格式化的 Markdown 评论文本，包含事件标记和验证结果摘要
-    """
-
-    marker = format_event_marker(
-        phase="implementation_complete",
-        cycle=1,
-        head_sha=head_sha,
-    )
-    verification_lines = "\n".join(
-        f"- `{' '.join(result.command)}`: exit {result.return_code}"
-        for result in verification_results
-    )
-    lines = [
-        marker,
-        "",
-        "## Agent Runner Implementation Complete",
-        "",
-        f"- Agent: `{agent}`",
-        f"- Branch: `{branch}`",
-        f"- Head SHA: `{head_sha}`",
-        "",
-        "Verification:",
-        verification_lines,
-    ]
-    if attempt_results:
-        lines.append("")
-        lines.append(format_attempt_history(attempt_results))
-    return "\n".join(lines)
+        Returns:
+            同一工作现场对应的 Draft PR 发布前置请求。
+        """
+        return cls(
+            issue=reuse_request.issue,
+            worktree_path=reuse_request.worktree_path,
+            config=reuse_request.config,
+            github_client=github_client,
+            process_runner=reuse_request.process_runner,
+            expected_branch=expected_branch,
+            publish_stage=reuse_request.publish_stage,
+            content_generator=content_generator,
+        )
 
 
-def build_draft_pr_created_comment(
-    *,
-    pr_url: str,
-    branch: str,
-    head_sha: str,
-) -> str:
-    """构建 Draft PR 创建后的 Issue 评论。
+@dataclass(frozen=True)
+class ExistingCommitPublicationRequest:
+    """从本地提交复用上下文恢复已有提交所需的附加信息。"""
 
-    Args:
-        pr_url: 生成的 Draft PR 链接
-        branch: 功能分支名
-        head_sha: PR 头部的 commit SHA
-
-    Returns:
-        格式化的 Markdown 评论文本
-    """
-    marker = format_event_marker(
-        phase="draft_pr_created",
-        cycle=1,
-        head_sha=head_sha,
-        pr_branch=branch,
-    )
-    return "\n".join(
-        [
-            marker,
-            "",
-            "## Agent Runner Draft PR Created",
-            "",
-            f"- Branch: `{branch}`",
-            f"- Draft PR: {pr_url}",
-            f"- Head SHA: `{head_sha}`",
-        ]
-    )
+    reuse_request: LocalCommitReuseRequest
+    selected_agent: str
+    github_client: IGitHubClient
+    expected_branch: str
+    commit_result: AgentCommitResult
+    content_generator: IContentGenerator | None
+    direct_pr_label: str | None
 
 
 def _push_changes_with_recovery_context(request: _PushChangesRequest) -> str:
@@ -254,7 +237,10 @@ def _push_changes_with_recovery_context(request: _PushChangesRequest) -> str:
     except ClaimLeaseLost:
         raise
     except Exception as exc:  # 标签清理与 push 都是发布边界。
-        if isinstance(exc, (GitHubApiRateLimitError, GitHubApiUnavailableError)):
+        if isinstance(
+            exc,
+            (GitHubApiPermissionError, GitHubApiRateLimitError, GitHubApiUnavailableError),
+        ):
             raise
         raise PublishFailureError(
             str(exc),
@@ -298,6 +284,7 @@ def publish_draft_pr_before_verifier(request: PreVerifierDraftPublicationRequest
                 worktree_path=request.worktree_path,
                 config=request.config,
                 process_runner=request.process_runner,
+                github_client=request.github_client,
             )
         except ClaimLeaseLost:
             raise
@@ -315,7 +302,7 @@ def publish_draft_pr_before_verifier(request: PreVerifierDraftPublicationRequest
                     request.issue.number,
                     evidence_upload.branch,
                 )
-    except (GitHubApiRateLimitError, GitHubApiUnavailableError):
+    except (GitHubApiPermissionError, GitHubApiRateLimitError, GitHubApiUnavailableError):
         raise
     except ClaimLeaseLost:
         raise
@@ -352,7 +339,10 @@ def _create_draft_pr_with_recovery_context(
             publish_stage=publish_stage,
         )
     except DraftPRCreationError as exc:
-        if isinstance(exc.__cause__, (GitHubApiRateLimitError, GitHubApiUnavailableError)):
+        if isinstance(
+            exc.__cause__,
+            (GitHubApiPermissionError, GitHubApiRateLimitError, GitHubApiUnavailableError),
+        ):
             raise exc.__cause__ from exc
         raise PublishFailureError(
             str(exc),
@@ -362,7 +352,10 @@ def _create_draft_pr_with_recovery_context(
     except ClaimLeaseLost:
         raise
     except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
-        if isinstance(exc, (GitHubApiRateLimitError, GitHubApiUnavailableError)):
+        if isinstance(
+            exc,
+            (GitHubApiPermissionError, GitHubApiRateLimitError, GitHubApiUnavailableError),
+        ):
             raise
         raise PublishFailureError(
             str(exc),
@@ -467,6 +460,45 @@ class _PublicationReviewRequest:
     content_generator: IContentGenerator | None
 
 
+def _verify_reviewed_head(request: _PublicationReviewRequest) -> ValidationVerdict | None:
+    """最终提交的 RV 命令失败时，从当前工作树定向恢复一次。"""
+    verification = request.verification_request
+    try:
+        return ensure_final_verifier_verdict(verification)
+    except ValidationCommandFailure as failure:
+        if verification.config.runner.max_recovery_attempts <= 0:
+            raise
+        from backend.core.use_cases.agent_runner_verification_recovery import (
+            run_recovery_after_verification_failure,
+        )
+
+        head_sha = get_head_sha(verification.worktree_path, verification.process_runner)
+        _logger.warning(
+            "Final RV failed at HEAD %s; requesting one recovery.\n%s", head_sha, failure
+        )
+        results = run_recovery_after_verification_failure(
+            issue=verification.issue,
+            worktree_path=verification.worktree_path,
+            config=verification.config,
+            process_runner=verification.process_runner,
+            supervisor_agent=verification.selected_agent,
+            verification_results=[],
+            pr_branch=request.expected_branch,
+            recovery_attempt=1,
+            max_recovery_attempts=1,
+            expected_head=head_sha,
+            failure_summary_override=format_validation_evidence_failure(
+                f"Failed phase: final RV after pre-PR review\nHEAD: {head_sha}\n{failure}",
+                resolve_issue_evidence_relpath(verification.config, verification.issue),
+            ),
+        )
+        ensure_verification_passed(results)
+        verdict = ensure_final_verifier_verdict(verification)
+        if get_head_sha(verification.worktree_path, verification.process_runner) != head_sha:
+            request.push_callback()
+        return verdict
+
+
 def _review_verify_create_pr(request: _PublicationReviewRequest) -> _VerifiedPrPublication:
     """审核、复核最终提交，随后创建 Draft PR。"""
     verification_request = request.verification_request
@@ -495,7 +527,7 @@ def _review_verify_create_pr(request: _PublicationReviewRequest) -> _VerifiedPrP
             verification_results=request.verification_results,
             push_callback=request.push_callback,
         )
-    final_verdict = ensure_final_verifier_verdict(verification_request)
+    final_verdict = _verify_reviewed_head(request)
     branch, pr_url = _create_draft_pr_with_recovery_context(
         issue=verification_request.issue,
         worktree_path=verification_request.worktree_path,
@@ -564,124 +596,39 @@ def _publish_verified_pr(request: _VerifiedPrPublication) -> bool:
     )
 
 
-def _count_local_commits_since_base(
-    worktree_path: Path,
-    config: AppConfig,
-    process_runner: IProcessRunner,
-) -> int:
-    """计算 worktree 相对于远程 base 分支的本地提交数量。
-
-    使用 git rev-list --count 计算 base..HEAD 之间的提交数。
-
-    Args:
-        worktree_path: worktree 目录
-        config: 应用配置
-        process_runner: 进程运行器
-
-    Returns:
-        本地提交数量
-    """
-    base_ref_name = f"{config.git.remote}/{config.git.base_branch}"
-    ahead_result = process_runner.run(
-        ["git", "rev-list", "--count", f"{base_ref_name}..HEAD"],
-        cwd=worktree_path,
-        check=False,
-    )
-    if ahead_result.return_code != 0:
-        return 0
-    try:
-        return int(ahead_result.stdout.strip() or "0")
-    except ValueError:
-        return 0
-
-
-def _reuse_existing_local_commit(
+def _persist_verified_stage_before_publication(
+    *,
     issue: IssueSummary,
     worktree_path: Path,
     config: AppConfig,
     process_runner: IProcessRunner,
-) -> AgentCommitResult | None:
-    """检查并复用 worktree 中已有的本地提交。
-
-    用于恢复路径：当 worktree 已存在干净的本地 commit 时，
-    直接复用而不重新调用 Agent。
-
-    复用条件：
-    1. 有超过 base 分支的本地提交
-    2. 工作区没有未提交的变更
-    3. 验证通过
-    4. PRD 交付物就绪
-
-    Args:
-        issue: Issue 对象
-        worktree_path: worktree 目录
-        config: 应用配置
-        process_runner: 进程运行器
-
-    Returns:
-        包含验证结果的 AgentCommitResult，或 None（不满足复用条件）
-    """
-    return _reuse_local_commit(
-        LocalCommitReuseRequest(issue, worktree_path, config, process_runner)
+    commit_result: AgentCommitResult,
+    publish_stage: PublishStage,
+    repo_id: str | None,
+    github_client: IGitHubClient,
+) -> None:
+    """在任何发布写入前严格保存通过验证的阶段前提。"""
+    if (
+        publish_stage.skips_review_and_repo_verification
+        or not repo_id
+        or not config.runner.verification_commands
+        or len(commit_result.verification_results) != len(config.runner.verification_commands)
+        or any(result.return_code != 0 for result in commit_result.verification_results)
+    ):
+        return
+    recovery_store = getattr(github_client, "recovery_store", None)
+    if recovery_store is None:
+        return
+    stage_context = resolve_validation_stage_context(
+        repository_id=repo_id,
+        issue_number=issue.number,
+        worktree_path=worktree_path,
+        config=config,
+        process_runner=process_runner,
     )
-
-
-@dataclass(frozen=True)
-class LocalCommitReuseRequest:
-    """已有提交复用的档位与机械安全检查上下文。"""
-
-    issue: IssueSummary
-    worktree_path: Path
-    config: AppConfig
-    process_runner: IProcessRunner
-    publish_stage: PublishStage = PublishStage.NORMAL
-
-
-def _reuse_local_commit(request: LocalCommitReuseRequest) -> AgentCommitResult | None:
-    """DIRECT 只跳验证，保留有提交、干净工作树和禁改路径检查。"""
-    issue = request.issue
-    worktree_path = request.worktree_path
-    config = request.config
-    process_runner = request.process_runner
-    local_commit_count = _count_local_commits_since_base(worktree_path, config, process_runner)
-    if local_commit_count <= 0 or has_changes(worktree_path, process_runner):
-        return None
-
-    from backend.core.use_cases.agent_runner_publish import validate_safe_changes
-
-    validate_safe_changes(worktree_path, config, process_runner)
-    verification_results: list[CommandResult] = []
-    if not request.publish_stage.skips_review_and_repo_verification:
-        verification_results = run_verification(worktree_path, config, process_runner)
-        ensure_verification_passed(verification_results)
-        ensure_prd_delivery_ready(issue, worktree_path, process_runner)
-        ensure_validation_evidence_ready(issue, worktree_path, config)
-
-    # 二次检查：验证后可能有新变更
-    if has_changes(worktree_path, process_runner):
-        return None
-
-    base_ref_name = f"{config.git.remote}/{config.git.base_branch}"
-    head_sha = get_head_sha(worktree_path, process_runner)
-    _logger.info(
-        "Reusing %d existing local commit(s) for Issue #%d at %s.",
-        local_commit_count,
-        issue.number,
-        head_sha,
-    )
-    return AgentCommitResult(
-        verification_results=verification_results,
-        attempt_results=[
-            AttemptResult(
-                attempt_number=1,
-                failure_type=FailureType.SUCCESS,
-                recovered=True,
-                detail=(
-                    f"Reused {local_commit_count} existing local commit(s) "
-                    f"already ahead of {base_ref_name}; agent was not invoked."
-                ),
-            )
-        ],
+    persist_validation_stage_success(
+        recovery_store=recovery_store,
+        stage_context=stage_context,
     )
 
 
@@ -827,6 +774,16 @@ def _finish_implementation_publication(
     """
     verification_results = commit_result.verification_results
     after_sha = get_head_sha(worktree_path, process_runner)
+    _persist_verified_stage_before_publication(
+        issue=issue,
+        worktree_path=worktree_path,
+        config=config,
+        process_runner=process_runner,
+        commit_result=commit_result,
+        publish_stage=publish_stage,
+        repo_id=repo_id,
+        github_client=github_client,
+    )
 
     # 步骤 0: 蒸馏 skill 草稿。失败仅记录日志，不阻塞后续 push / review / PR。
     _try_distill_skill_after_success(
@@ -932,6 +889,31 @@ def _finish_implementation_publication(
     )
 
 
+def _finish_existing_commit_publication_from_request(
+    request: ExistingCommitPublicationRequest,
+) -> None:
+    """使用已有的发布上下文完成已提交成果的恢复发布。
+
+    Args:
+        request: 预 verifier 发布上下文、已验证提交与认领信息。
+    """
+    reuse_request = request.reuse_request
+    _finish_existing_commit_publication(
+        issue=reuse_request.issue,
+        worktree_path=reuse_request.worktree_path,
+        config=reuse_request.config,
+        selected_agent=request.selected_agent,
+        github_client=request.github_client,
+        process_runner=reuse_request.process_runner,
+        expected_branch=request.expected_branch,
+        commit_result=request.commit_result,
+        content_generator=request.content_generator,
+        publish_stage=reuse_request.publish_stage,
+        direct_pr_label=request.direct_pr_label,
+        repo_id=reuse_request.repo_id,
+    )
+
+
 def _finish_existing_commit_publication(
     *,
     publish_stage: PublishStage = PublishStage.NORMAL,
@@ -979,6 +961,16 @@ def _finish_existing_commit_publication(
     """
     verification_results = commit_result.verification_results
     head_sha = get_head_sha(worktree_path, process_runner)
+    _persist_verified_stage_before_publication(
+        issue=issue,
+        worktree_path=worktree_path,
+        config=config,
+        process_runner=process_runner,
+        commit_result=commit_result,
+        publish_stage=publish_stage,
+        repo_id=repo_id,
+        github_client=github_client,
+    )
 
     # 步骤 1: 评论实现完成信息（attempt_results 会显示 recovered=True）
     github_client.comment_issue(

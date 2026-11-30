@@ -66,7 +66,7 @@
 {
   "daemon_mode": false,
   "config": {
-    "max_concurrent_issues": 1,
+    "max_concurrent_issues": 3,
     "default_agent": "auto",
     "max_recovery_attempts": 5,
     "recovery_retry_delay_seconds": 30,
@@ -390,6 +390,9 @@ run 详情：`run`、`results`（逐候选执行）、`scores`（逐评审评分
 
 ### `GET /api/v1/agent-runner/console/runtime/tasks`
 
+历史关联会校验完整远端 Issue URL；本机仓库别名和 Issue 编号相同而 owner 或托管主机不同的记录不会混合。
+被排除的旧运行、PRD、阶段及模型字段不会出现在新仓库的任务摘要中；原账本数据保留。
+
 值守看板（`/app/dashboard/` 默认视图）的任务摘要，只读。**不新增数据库表**：任务身份与标签来自监控快照，运行终态来自运行账本，阶段 / preset / 模型来自 attempt 账本，PRD 关联来自生命周期账本。运行中的任务还会读取既有 invocation 账本；只有当前会话最近一条调用没有结束事件时，才返回该调用的实际执行器与请求模型。GitHub 同步故障诊断附在现有快照载荷中，暂缓运行写入现有运行账本。
 
 任务摘要只读本地快照、账本与进程内证据分支索引后立即返回；缺失或过期的证据分支索引在 HTTP 响应后后台刷新。`Review` 可用性会在后续看板轮询中更新，不会让首屏等待 `git ls-remote`。
@@ -564,3 +567,7 @@ run 详情：`run`、`results`（逐候选执行）、`scores`（逐评审评分
 - 语义：该 PR 经快速通道发布，builder 提交后**跳过了 Phase 4.5 的 rv re-exec 与独立 verifier 两道验证门禁**，未经自动化验证；正文同时附人读「合并前请人工验证」说明。
 - 判别：**无此 marker 的 PR 才代表走了完整验证**。下游工具（merge queue / CI）可据此拦截或降级处理未验证 PR。
 - 拒绝面：`--fast-merge` 与 `--all-ready` 组合、或目标 Issue 声明 `stack` 顺序依赖（`kc:depends-on ... mode="stack"`）时，以 `USAGE`（退出码 `2`）拒绝，不启动 agent、不产生 PR。该旗标不进入 daemon、无配置项，仅作用于当次显式调用。
+
+## Console 单 Issue 刷新版本
+
+`GET /api/v1/agent-runner/overview/issue-revision` 返回 `{"revision": "0"}` 形状。版本是本地观察状态的比较令牌，客户端只比较相等性。这个端点不访问 GitHub。

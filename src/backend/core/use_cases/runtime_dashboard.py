@@ -57,6 +57,10 @@ from backend.core.use_cases.runtime_task_observation import (
     parse_runtime_timestamp,
     reconcile_runtime_task,
 )
+from backend.core.use_cases.runtime_history_identity import (
+    can_attach_runtime_history,
+    select_runtime_history,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -190,6 +194,7 @@ def _without_superseded_local_run(
     return replace(
         task,
         local_run_superseded=True,
+        invocation_run_id=None,
         agent=None,
         preset=None,
         model=None,
@@ -429,7 +434,7 @@ def _snapshot_task(
         if "agent/ready" in labels:
             waiting_reason = "queued"
         elif latest_action == "wait_for_checks":
-            waiting_reason = "recheck"
+            waiting_reason = "ci"
         elif "human/awaiting-review" in labels or latest_action == "approve_for_human_review":
             waiting_reason = "human_review"
         else:
@@ -447,7 +452,9 @@ def _snapshot_task(
 
     last_observed_status = status
     if sync_error:
-        if run_record_is_unobserved or status is RuntimeTaskStatus.UNKNOWN:
+        if not issue_is_closed and (
+            run_record_is_unobserved or status is RuntimeTaskStatus.UNKNOWN
+        ):
             status = RuntimeTaskStatus.DEFERRED
             status_reason = "GitHub 状态读取暂缓，恢复后会自动重试。"
         elif status_reason:
@@ -487,6 +494,7 @@ def _snapshot_task(
         waiting_reason=waiting_reason,
         phase=_timeline_phase(issue_entry),
         agent=run_record.agent if run_record else None,
+        invocation_run_id=run_record.invocation_run_id if run_record else None,
         started_at=run_record.started_at if run_record else None,
         finished_at=run_record.finished_at if run_record else None,
         duration_seconds=run_record.duration_seconds if run_record else None,
@@ -518,6 +526,7 @@ def _run_record_task(run_record: RunRecord, prd_path: str | None) -> RuntimeTask
         ),
         sync_error=(run_record.error_summary if run_record.outcome == "deferred" else None),
         agent=run_record.agent,
+        invocation_run_id=run_record.invocation_run_id,
         started_at=run_record.started_at,
         finished_at=run_record.finished_at,
         duration_seconds=run_record.duration_seconds,
@@ -624,10 +633,15 @@ def _enrich_from_latest_invocation(
         return task
 
     try:
-        invocation_events = invocation_store.list_issue_invocation_events(
-            repo_id=task.repo_id,
-            issue_number=task.issue_number,
-        )
+        if task.invocation_run_id is not None:
+            invocation_events = invocation_store.list_invocation_events(
+                run_id=task.invocation_run_id
+            )
+        else:
+            invocation_events = invocation_store.list_issue_invocation_events(
+                repo_id=task.repo_id,
+                issue_number=task.issue_number,
+            )
     except Exception as exc:  # noqa: BLE001 - 调用账本读失败只降级阶段与执行器字段。
         _logger.warning(
             "Runtime summary failed to read invocation ledger for %s#%d: %s",
@@ -641,6 +655,11 @@ def _enrich_from_latest_invocation(
     session_finished_at = parse_runtime_timestamp(task.finished_at)
     session_events: list[InvocationEventRecord] = []
     for event in invocation_events:
+        if (event.repo_id, event.issue_number) != (task.repo_id, task.issue_number):
+            continue
+        if task.invocation_run_id is not None:
+            session_events.append(event)
+            continue
         event_time = parse_runtime_timestamp(event.occurred_at)
         if event_time is None or event_time < session_started_at:
             continue
@@ -812,13 +831,28 @@ def build_runtime_task_summary(
     if snapshot_overview.sync_status in _UNTRUSTED_SYNC_STATUSES:
         unavailable_sources.add(SOURCE_MONITOR_SNAPSHOT)
 
-    runs_by_issue = _latest_run_by_issue(runs)
-    prd_path_by_issue = _latest_prd_path_by_issue(lifecycle_runs)
-    lifecycle_by_issue = _latest_lifecycle_by_issue(lifecycle_runs)
+    current_issue_urls = {
+        (repo_snapshot.repo_id, issue_entry["number"]): issue_entry["url"]
+        for repo_snapshot in snapshot_overview.repositories
+        for issue_entry in _overview_issues(repo_snapshot.overview)
+        if isinstance(issue_entry.get("number"), int) and isinstance(issue_entry.get("url"), str)
+    }
+    matched_history = select_runtime_history(
+        current_issue_urls=current_issue_urls,
+        runs=runs,
+        lifecycle_runs=lifecycle_runs,
+        lifecycle_store=prd_lifecycle_store,
+    )
+    if matched_history.lifecycle_unavailable:
+        unavailable_sources.add(SOURCE_PRD_LIFECYCLE)
+    runs_by_issue = _latest_run_by_issue(matched_history.runs)
+    prd_path_by_issue = _latest_prd_path_by_issue(matched_history.lifecycle_runs)
+    lifecycle_by_issue = _latest_lifecycle_by_issue(matched_history.lifecycle_runs)
     window_start = reference_time - timedelta(seconds=RUNTIME_TASK_WINDOW_SECONDS)
 
     tasks: list[RuntimeTask] = []
     seen_keys: set[tuple[str, int]] = set()
+    closed_with_merged_pr: set[tuple[str, int]] = set()
     latest_actions_by_issue: dict[tuple[str, int], str | None] = {}
     claim_started_at_by_issue: dict[tuple[str, int], datetime | None] = {}
 
@@ -840,6 +874,13 @@ def build_runtime_task_summary(
             if task is None:
                 continue
             seen_keys.add(key)
+            pr_snapshot = issue_entry.get("pr")
+            if (
+                task.status is RuntimeTaskStatus.CLOSED
+                and isinstance(pr_snapshot, Mapping)
+                and pr_snapshot.get("merged") is True
+            ):
+                closed_with_merged_pr.add(key)
             latest_actions_by_issue[key] = _latest_timeline_action(issue_entry)
             claim_started_at_by_issue[key] = _claim_started_at(issue_entry)
             tasks.append(task)
@@ -878,6 +919,25 @@ def build_runtime_task_summary(
         for task in tasks
     ]
 
+    tasks = [
+        replace(
+            task,
+            status=RuntimeTaskStatus.COMPLETED,
+            status_reason=(
+                "GitHub Issue 已关闭，关联 PR 已合并"
+                + (
+                    "；执行记录未收口"
+                    if lifecycle_by_issue.get(key) and not lifecycle_by_issue[key].finished_at
+                    else ""
+                )
+                + ("；当前同步失败，状态可能已过期" if task.sync_error else "")
+            ),
+        )
+        if (key := (task.repo_id, task.issue_number)) in closed_with_merged_pr
+        else task
+        for task in tasks
+    ]
+
     if run_history_store is not None:
         tasks = [
             _enrich_from_attempt(
@@ -886,6 +946,8 @@ def build_runtime_task_summary(
                 unavailable_sources=unavailable_sources,
                 reference_time=reference_time,
             )
+            if can_attach_runtime_history(task, matched_history.conflicting_keys)
+            else task
             for task in tasks
         ]
 
@@ -902,7 +964,15 @@ def build_runtime_task_summary(
     ]
 
     if evidence_media is not None:
-        tasks = [_with_evidence_flags(task, evidence_media(task)) for task in tasks]
+        tasks = [
+            _with_evidence_flags(
+                task,
+                evidence_media(task)
+                if can_attach_runtime_history(task, matched_history.conflicting_keys)
+                else None,
+            )
+            for task in tasks
+        ]
 
     tasks.sort(key=_task_sort_key)
     truncated = len(tasks) > max_rows

@@ -322,6 +322,7 @@ export type AgentPerformanceStats = {
 };
 
 export type RunRecordEntry = {
+  record_id?: number | null;
   repo_id: string;
   repo_path: string;
   issue_number: number;
@@ -329,6 +330,7 @@ export type RunRecordEntry = {
   issue_url: string | null;
   trigger: string;
   agent: string;
+  executors: string[];
   outcome: "completed" | "failed" | "blocked" | "deferred";
   error_summary: string | null;
   started_at: string;
@@ -367,6 +369,7 @@ export type RunInvocationDetailEntry = {
   requested_model: string | null;
   reported_model: string | null;
   model_source: string | null;
+  model_config_snapshot?: AgentModelConfigSnapshot | null;
 };
 
 export type AuditEntry = {
@@ -886,6 +889,72 @@ export type TokenUsageTotals = {
   cache_creation_input_tokens: number;
   total_tokens: number;
   usage_count: number;
+};
+
+/** 单次调用账本中可确认的模型用量。 */
+export type IssueModelUsage = {
+  model_id: string;
+  totals: TokenUsageTotals;
+  configuration_fallback_count: number;
+  unresolved_model_alias_count: number;
+};
+
+/** Issue 账本中的一次本机执行及其调用用量。 */
+export type IssueExecutionUsage = {
+  execution_id: string;
+  outcome: string;
+  trigger: string;
+  agent: string;
+  started_at: string;
+  finished_at: string;
+  duration_seconds: number;
+  error_summary: string | null;
+  model_usage: IssueModelUsage[];
+  missing_usage_count: number;
+};
+
+/** GitHub 当前状态与所选期间账本合并后的 Issue 行。 */
+export type IssueCostStatsIssue = {
+  repo_id: string;
+  repository_name: string;
+  issue_number: number;
+  title: string;
+  issue_url: string | null;
+  github_state: string;
+  current_status: "blocked" | "failed" | "in_progress" | "completed" | "unknown";
+  status_filters: string[];
+  period_run_count: number;
+  totals: TokenUsageTotals;
+  model_usage: IssueModelUsage[];
+  executions: IssueExecutionUsage[];
+  missing_usage_count: number;
+  period_data_available: boolean;
+  truncated: boolean;
+};
+
+/** 一个仓库的 GitHub 当前状态与期间 Issue 账本。 */
+export type IssueCostStatsRepository = {
+  repo_id: string;
+  display_name: string;
+  github_available: boolean;
+  github_error: string | null;
+  github_truncated: boolean;
+  issue_count: number;
+  status_counts: Record<"blocked" | "failed" | "in_progress" | "completed", number>;
+  issues: IssueCostStatsIssue[];
+  unlinked_invocation_count?: number;
+  unlinked_missing_usage_count?: number;
+  unlinked_model_usage?: IssueCostStatsIssue["model_usage"];
+};
+
+/** Stats Issue 账本端点的响应。日期范围使用 UTC 日历日。 */
+export type IssueCostStats = {
+  repo_id: string | null;
+  start_date: string;
+  end_date: string;
+  repositories: IssueCostStatsRepository[];
+  unlinked_invocation_count: number;
+  truncated_run_history: boolean;
 };
 
 /**
@@ -1654,7 +1723,7 @@ export type RuntimePipelineStage =
  */
 export type RuntimeTaskEntry = {
   /** 等待原因来自最近监督动作与当前标签；缺失时保守显示待再次检查。 */
-  waiting_reason?: "queued" | "human_review" | "recheck" | null;
+  waiting_reason?: "queued" | "human_review" | "ci" | "recheck" | null;
   /** 仅表示本机 PR 值守进程存活，不保证任务会自动合并。 */
   review_daemon_running?: boolean | null;
   repo_id: string;
@@ -1696,6 +1765,7 @@ export type RuntimeTaskEntry = {
   model: string | null;
   attempt_number: number | null;
   prd_path: string | null;
+  invocation_run_id?: string | null;
   started_at: string | null;
   finished_at: string | null;
   duration_seconds: number | null;
