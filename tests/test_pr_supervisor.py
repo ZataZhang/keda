@@ -2752,6 +2752,9 @@ def test_execute_rebase_real_git_conflict_allows_detached_head(
     )
     expected_head = head_result.stdout.strip()
 
+    # 宿主或 AI 会话可能注入 GIT_EDITOR=false，其优先级高于 git -c core.editor=true。
+    monkeypatch.delenv("GIT_EDITOR", raising=False)
+    monkeypatch.delenv("GIT_SEQUENCE_EDITOR", raising=False)
     monkeypatch.setattr(
         "backend.core.use_cases.pr_supervisor.run_agent_with_prompt",
         resolve_conflict_and_write_empty_or_normal_request,

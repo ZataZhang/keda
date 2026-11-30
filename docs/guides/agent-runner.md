@@ -2038,6 +2038,8 @@ Review packet 单独标明未提交的工作区状态。提交 diff 超过 8,000
 
 Pre-PR review 默认由 reviewer 在工作树里修复确认的缺陷，再通过 `commit-request.json` 请求提交。目标平台暂时不可用时，仍先写可做的补丁，运行当前环境能跑的检查，并如实记录待验证项。能否提交由 Issue 和仓库规则决定，Runner 按原有提交与验证流程处理补丁。
 
+Reviewer 记录最终修复后通过的定向检查。若代码、测试和相关配置未变，可以沿用该结果；仅整理审阅证据、提交请求或结论时无需重跑同一检查。修复和检查完成后，写好提交请求并返回审查结论，Runner 继续验证最终提交。
+
 自修节点的最终 JSON 使用 `summary` 和 `repairs`，每项保留问题字段（`category` / `severity` / `file` / `line` / `title` / `description`），并填写实际结果。
 
 | 字段 | 含义 |

@@ -17,8 +17,13 @@ SELF_REPAIR_MODE_LINES = (
     "- A partial patch or a failed validation command is a reason to keep diagnosing "
     "and repairing. Continue other repairs while an external dependency is blocked.",
     f"- {REPAIR_VALIDATION_GUIDANCE}",
+    "- Record the targeted checks that passed after the final repair. Reuse those "
+    "results while the code, tests, and relevant configuration are unchanged. "
+    "Editing review evidence, the commit request, or the final report alone does "
+    "not require rerunning the same checks.",
     "- When requesting a commit for the actual patch, write "
-    "`.agent-runner/commit-request.json` with a descriptive `commit_message`.",
+    "`.agent-runner/commit-request.json` with a descriptive `commit_message`, "
+    "then return the final review report once the repairs and checks are complete.",
     "",
     "Final response: one JSON object in a markdown code block with `summary` and "
     "`repairs`. Record every confirmed problem in `repairs`, including those you fixed. "
