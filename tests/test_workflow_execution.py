@@ -68,6 +68,48 @@ def test_lifecycle_node_uses_its_explicit_preset(monkeypatch: pytest.MonkeyPatch
     assert effective["source"] == "preset:strict"
 
 
+def test_resumed_implementation_uses_frozen_one_shot_preset() -> None:
+    """新阶段读取已变更的预设后仍使用运行保存的实际模型和推理档。"""
+    from backend.core.shared.models.agent_model_preset import AgentModelPreset
+    from backend.core.shared.models.agent_runner_config import AppConfig
+
+    config = AppConfig(
+        lifecycle_config_loader=lambda: AppConfig(
+            agent_presets={"review": AgentModelPreset("codex", "changed-model")}
+        )
+    )
+    node = WorkflowNode(
+        id="implement",
+        name="实现",
+        kind=WorkflowNodeKind.AGENT,
+        capability="agent.lifecycle",
+        parameters={"role": "implementation"},
+    )
+    adapter = WorkflowCapabilityAdapter(
+        "agent.lifecycle", SimpleNamespace(issue=None, config=config)
+    )
+    context = SimpleNamespace(
+        run=SimpleNamespace(
+            explicit_invocation_overrides={
+                "preset": "review",
+                "resolved_preset": {
+                    "agent": "codex",
+                    "model": "frozen-model",
+                    "reasoning_effort": "high",
+                },
+            },
+        ),
+        node=node,
+        execution=SimpleNamespace(execution_id="implementation-attempt"),
+        attempt_index=2,
+    )
+    plan = adapter.prepare(context)
+    assert plan.effective_agent_config is not None
+    assert plan.effective_agent_config["agent"] == "codex"
+    assert plan.effective_agent_config["model"] == "frozen-model"
+    assert plan.effective_agent_config["reasoning_effort"] == "high"
+
+
 def test_daemon_dispatches_pending_successor_but_not_interrupted_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

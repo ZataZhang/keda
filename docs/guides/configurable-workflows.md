@@ -38,14 +38,14 @@ kc workflow validate secure-delivery --repo .
 
 ## 启动与接续
 
-`kc run --issue <N> --workflow <id>` 走明确单 Issue 入口；本轮工作流模式不接受 `--all-ready`、PRD 路径、dry-run 或旧发布旁路旗标。普通 `kc run` 和既有 daemon 仍按默认生命周期执行。退出码 `0` 表示运行完成，`5` 表示等待或运行状态冲突，其他失败保持非零。
+`kc run --issue <N> --workflow <id>` 走明确单 Issue 入口；本轮工作流模式不接受 `--all-ready`、PRD 路径、dry-run 或旧发布旁路旗标。普通 `kc run` 和既有 daemon 仍按默认生命周期执行。启动前使用普通定向运行的认领准入，并读取 Issue 依赖状态。目标已关闭、被他处占用、阻塞未解除或上游依赖未满足时，不创建工作流运行。退出码 `0` 表示运行完成，`5` 表示等待或运行状态冲突，其他失败保持非零。
 
 ```bash
 kc run --issue 123 --workflow secure-delivery --repo . --json
 kc workflow resume --run <run-id> --repo . --json
 ```
 
-定义版本、节点激活、尝试、有效 Agent 配置、checkpoint 和输出写入本机 Console SQLite。监控与人工等待使用持久 checkpoint；常驻 daemon 会接续已到期的等待节点。显式 `resume` 可要求立即查询等待节点；对于中断的工具节点，适配器先读取已保存目标和恢复账本。未知 Agent 调用不会自动重放，需先核对会话与工作树。
+定义版本、节点激活、尝试、有效 Agent 配置、checkpoint 和输出写入本机 Console SQLite。启动时传入的一次性实现预设与模型覆盖会随运行持久保存，接续时继续使用该快照；普通阶段配置仍按阶段刷新。监控与人工等待使用持久 checkpoint；常驻 daemon 会接续已到期的等待节点。显式 `resume` 可要求立即查询等待节点；对于中断的工具节点，适配器先读取已保存目标和恢复账本。未知 Agent 调用不会自动重放，需先核对会话与工作树。
 
 ## Console 查看
 

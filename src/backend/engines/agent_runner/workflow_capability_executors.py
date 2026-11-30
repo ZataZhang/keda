@@ -60,6 +60,7 @@ from backend.engines.agent_runner.workflow_content_output import (
 from backend.engines.agent_runner.workflow_runtime import (
     WorkflowRuntimeContext,
     is_unknown_workflow_write,
+    restore_workflow_implementation_preset,
 )
 
 
@@ -86,6 +87,13 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
         if operation is None:
             raise ValueError(f"没有可执行的工作流能力适配器：{self._capability_id}。")
         agent_config = self._runtime.config.for_next_agent_stage()
+        if (
+            self._capability_id == "agent.lifecycle"
+            and context.node.parameters.get("role") == "implementation"
+        ):
+            agent_config = restore_workflow_implementation_preset(
+                agent_config, context.run.explicit_invocation_overrides
+            )
         effective_config = (
             self._effective_agent_config(context, agent_config)
             if self._capability_id == "agent.lifecycle"
@@ -112,6 +120,8 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
         if not isinstance(role_value, str) or not role_value:
             raise ValueError(f"Agent 节点 {context.node.id} 必须设置 role。")
         explicit_agent = context.node.parameters.get("agent")
+        if role_value == "implementation":
+            explicit_agent = context.run.explicit_invocation_overrides.get("agent", explicit_agent)
         preset_name = context.node.parameters.get("preset")
         if isinstance(preset_name, str) and preset_name:
             model_selection = resolve_model_selection(preset_name, current_config)

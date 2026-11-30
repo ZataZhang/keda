@@ -12,6 +12,7 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+from backend.core.shared.models.agent_model_preset import AgentModelPreset, resolve_model_selection
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,41 @@ class WorkflowRuntimeContext:
     process_runner: IProcessRunner
     recovery_store: IRunnerRecoveryStore | None = None
     content_generator: IContentGenerator | None = None
+
+
+def restore_workflow_implementation_preset(
+    config: AppConfig, invocation_overrides: dict[str, object]
+) -> AppConfig:
+    """按持久运行快照恢复一次性实现预设，并兼容旧的仅保存旗标的记录。
+
+    Args:
+        config: 当前阶段读到的仓库配置。
+        invocation_overrides: 本次工作流持久保存的命令行覆盖。
+
+    Returns:
+        已恢复一次性绑定的阶段配置。
+    """
+    frozen_preset = invocation_overrides.get("resolved_preset")
+    if isinstance(frozen_preset, dict):
+        preset = AgentModelPreset(**frozen_preset)
+    else:
+        preset_name = invocation_overrides.get("preset")
+        if not isinstance(preset_name, str) or not preset_name:
+            return config
+        model_name = invocation_overrides.get("model")
+        reasoning_effort = invocation_overrides.get("reasoning_effort")
+        selection = resolve_model_selection(
+            preset_name,
+            config,
+            model_override=model_name if isinstance(model_name, str) else None,
+            effort_override=reasoning_effort if isinstance(reasoning_effort, str) else None,
+        )
+        preset = AgentModelPreset(
+            agent=selection.agent,
+            model=selection.model,
+            reasoning_effort=selection.reasoning_effort,
+        )
+    return config.with_one_shot_model_preset(preset, anchored_stage="implementation")
 
 
 def is_unknown_workflow_write(error: Exception) -> bool:

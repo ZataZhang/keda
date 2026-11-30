@@ -7,7 +7,7 @@ dispatcher.
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from backend.api.cli_console import console
@@ -467,13 +467,18 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
     from backend.api.cli_helpers import require_single_repository_target
 
     repository_context = require_single_repository_target("run --workflow", contexts)
-    from backend.api.cli_model_preset_anchor import apply_cli_model_preset
+    from backend.api.cli_model_preset_anchor import CLI_PRESET_NAME, apply_cli_model_preset
 
     contexts = apply_cli_model_preset(contexts, parsed, anchored_stage="implementation")
     repository_context = contexts[0]
     _cli.require_repository_initialized(repository_context.repo_path, ctx.process_runner)
     _ensure_gh_auth_or_prompt(repository_context.repo_path, ctx.process_runner)
+    _require_explicit_target_claimable(ctx, contexts=contexts, target_issue=parsed.issue)
     from backend.core.shared.models.workflow import WorkflowRunState
+    from backend.core.use_cases.agent_runner_dependencies import (
+        evaluate_dependencies,
+        parse_dependency_marker,
+    )
     from backend.core.use_cases.agent_runner_factory import (
         WorkflowRuntimeContext,
         create_content_generator,
@@ -498,7 +503,26 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
         )
     github_client = ctx.github_client_factory(repository_context.repo_path)
     issue = github_client.get_issue(parsed.issue)
+    dependency_declaration = parse_dependency_marker(issue.body)
+    if dependency_declaration is not None:
+        dependency_verdict = evaluate_dependencies(
+            dependency_declaration, github_client, repository_context.config.labels
+        )
+        if not dependency_verdict.satisfied:
+            blockers = ", ".join(
+                f"{blocker.target} ({blocker.current_state})"
+                for blocker in dependency_verdict.blockers
+            )
+            raise CliError(
+                f"Issue #{issue.number} is waiting on dependencies: {blockers}.",
+                code=ExitCode.CONFLICT,
+            )
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
+    from backend.core.use_cases.agent_onboarding import assert_run_gate
+    from backend.core.use_cases.agent_runner_publish import run_preflight_checks
+
+    assert_run_gate(runtime_config, agent_override=getattr(parsed, "agent", None))
+    run_preflight_checks(repository_context.repo_path, runtime_config, ctx.process_runner)
     content_generator = create_content_generator(
         ctx.process_runner,
         config=runtime_config,
@@ -522,6 +546,14 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
     current_commit = (
         current_commit_result.stdout.strip() if current_commit_result.return_code == 0 else None
     )
+    invocation_overrides = {
+        key: getattr(parsed, key)
+        for key in ("agent", "preset", "model", "reasoning_effort")
+        if getattr(parsed, key, None) not in (None, "auto")
+    }
+    startup_preset = runtime_config.agent_presets.get(CLI_PRESET_NAME)
+    if startup_preset is not None:
+        invocation_overrides["resolved_preset"] = asdict(startup_preset)
     workflow_run = execution_service.start_run(
         repository_id=repository_context.repo_id,
         issue_number=issue.number,
@@ -533,11 +565,7 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
             "url": issue.url,
             "labels": list(issue.labels),
         },
-        explicit_invocation_overrides={
-            key: getattr(parsed, key)
-            for key in ("agent", "preset", "model", "reasoning_effort")
-            if getattr(parsed, key, None) not in (None, "auto")
-        },
+        explicit_invocation_overrides=invocation_overrides,
         current_commit=current_commit,
     )
     heartbeat = _start_coordination_heartbeat(ctx, contexts, role="run")
