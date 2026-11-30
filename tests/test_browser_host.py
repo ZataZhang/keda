@@ -34,6 +34,7 @@ def _request(environment: dict[str, str], arguments: list[str]) -> dict:
 def test_browser_host_is_lazy_isolated_and_closes_on_exception(tmp_path, monkeypatch):
     """只有 open 才调用浏览器，嵌套调用隔离身份且抛错仍关闭精确会话。"""
     invocations = []
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
     def run_browser(command, **kwargs):
         invocations.append((command, kwargs))
