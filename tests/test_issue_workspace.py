@@ -171,6 +171,22 @@ def test_only_full_prd_identity_allows_legacy_adoption(tmp_path: Path) -> None:
         validate_issue_workspace(legacy_path, _issue("ZataZhang"))
 
 
+def test_unbound_scoped_worktree_with_prd_keeps_its_branch(tmp_path: Path) -> None:
+    """重试已有 PRD 的命名空间工作树时，保留其分支并补写归属。"""
+    repo_path = _repository(tmp_path)
+    issue = replace(_issue(), body="PRD path: `tasks/pending/example.md`")
+    branch = issue_branch_name(issue)
+    scoped_path = WorktreeManager(repo_path).create(branch, "main")
+    prd_path = scoped_path / "tasks/pending/example.md"
+    prd_path.parent.mkdir(parents=True)
+    prd_path.write_text(f"- GitHub Issue: {issue.url}\n", encoding="utf-8")
+    config = AppConfig(worktree=WorktreeConfig(provision_database=False))
+
+    assert create_or_reuse_worktree(repo_path, issue, config, _CliWorktreeRunner()) == scoped_path
+    assert _git(scoped_path, "branch", "--show-current") == branch
+    assert resolve_issue_branch(repo_path, issue) == branch
+
+
 def test_legacy_template_uses_the_repository_scoped_branch() -> None:
     """用户原有配置无需迁移，创建和定位命令仍使用同一个任务身份。"""
     branch = issue_branch_name(_issue())

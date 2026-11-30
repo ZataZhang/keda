@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 from collections.abc import Iterable
 from pathlib import Path
+from time import time_ns
 
 from backend.core.shared.models.platform_support import (
     is_process_alive as _is_process_alive,
@@ -71,6 +73,83 @@ def daemon_lock_path(lock_dir: Path, repo_id: str) -> Path:
         Path to the repository's lock file under ``lock_dir``.
     """
     return lock_dir / f"{repo_id}.lock"
+
+
+def daemon_wakeup_path(lock_dir: Path, repo_id: str) -> Path:
+    """返回单个仓库的 daemon 唤醒标记文件路径。
+
+    Args:
+        lock_dir: :func:`daemon_lock_dir` 返回的锁目录。
+        repo_id: 目标仓库标识。
+
+    Returns:
+        锁目录下对应的 ``<repo_id>.wakeup`` 路径。
+    """
+    return lock_dir / f"{repo_id}.wakeup"
+
+
+def request_daemon_wakeup(lock_dir: Path, repo_id: str) -> bool:
+    """唤醒本机正在服务 ``repo_id`` 的 daemon，打断空闲退避休眠。
+
+    跨平台设计：先写入 ``<repo_id>.wakeup`` 标记文件（确保 daemon 在跑上一轮时
+    也不会丢失唤醒，同时兼容 Windows）；在 POSIX 平台额外向存活属主 PID 发送
+    ``SIGUSR1`` 以实现毫秒级唤醒。本机无存活 daemon 时返回 ``False`` 且不写文件。
+
+    Args:
+        lock_dir: daemon 锁目录。
+        repo_id: 需要立即轮询的仓库标识。
+
+    Returns:
+        本机存在存活 daemon 且成功发出唤醒请求时返回 ``True``，否则返回 ``False``。
+    """
+    owner_pid = find_live_daemon_pid(lock_dir, repo_id)
+    if owner_pid is None:
+        return False
+    wakeup_path = daemon_wakeup_path(lock_dir, repo_id)
+    try:
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        wakeup_path.write_text(f"{time_ns()}\n", encoding="utf-8")
+    except OSError as exc:
+        _logger.debug("Could not write daemon wakeup file for '%s': %s", repo_id, exc)
+        return False
+    sigusr1 = getattr(signal, "SIGUSR1", None)
+    if sigusr1 is not None:
+        try:
+            os.kill(owner_pid, sigusr1)
+        except OSError as exc:
+            _logger.debug(
+                "Could not send SIGUSR1 to daemon PID %d for '%s': %s",
+                owner_pid,
+                repo_id,
+                exc,
+            )
+    return True
+
+
+def consume_daemon_wakeup(lock_dir: Path, repo_ids: Iterable[str]) -> list[str]:
+    """检查并消费指定仓库的 daemon 唤醒标记文件。
+
+    Args:
+        lock_dir: daemon 锁目录。
+        repo_ids: 当前 daemon 服务的仓库标识集合。
+
+    Returns:
+        本次检测到并已清理唤醒标记的仓库标识列表。
+    """
+    woken_repo_ids: list[str] = []
+    for repo_id in repo_ids:
+        wakeup_path = daemon_wakeup_path(lock_dir, repo_id)
+        if not wakeup_path.exists():
+            continue
+        try:
+            wakeup_path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            _logger.debug("Could not remove daemon wakeup file for '%s': %s", repo_id, exc)
+            continue
+        woken_repo_ids.append(repo_id)
+    return woken_repo_ids
 
 
 def _write_lock_owner(lock_path: Path) -> None:

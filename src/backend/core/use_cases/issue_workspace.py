@@ -258,6 +258,10 @@ def resolve_issue_branch(
             if workspace_branch not in issue_branch_candidates(issue):
                 raise ValueError("Workspace branch does not match its complete Issue identity.")
             return workspace_branch
+        # 命名空间目录中的 PRD 可证明任务归属，但不能把新分支降级为旧分支。
+        scoped_path_parts = Path(".kc-worktrees", identity.branch).parts
+        if worktree_path.parts[-len(scoped_path_parts) :] == scoped_path_parts:
+            return identity.branch
         if is_legacy_issue_workspace(worktree_path, issue):
             return f"issue-{issue.number}"
     binding = _read_record(_binding_path(repo_path, identity))

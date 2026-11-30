@@ -851,6 +851,8 @@ runner 在 commit proxy 固定实现提交后复跑 RV，并确认 PRD 执行侧
 
 接管与发布的竞态还有两条行：`takeover race or external change`（verdict 已不适用于当前 HEAD，作废不发）与 `PR merged or HEAD drifted during verdict side effects`（副作用中途 PR 被外部合并/HEAD 漂移，旧 verdict 作废并落保持位）。它们出自 `agent_runner_verifier_publication.py`，同样**记在拆分前的 `backend.core.use_cases.agent_runner_publication` 名下**，按发布流程 `grep agent_runner_publication` 即可与其余发布告警一并看到，不必按新文件名搜。
 
+队列发现和单轮派发由 `agent_runner_orchestration_queue_pass.py` 负责，单个 Issue 的执行、认领和故障收尾由 `agent_runner_orchestration_runtime.py` 负责。发布阶段调用 `agent_runner_local_commit_reuse.py` 检查并复用已有本地提交，复用日志仍记在 `backend.core.use_cases.agent_runner_publication` 名下。
+
 > 边界与保真度：接管是「单 Issue、精确 run_id+HEAD」的可控停止，作用域由共享 SQLite 控制面而非进程内状态界定，因此跨 runner/daemon 进程同样成立。它**不**等价于停止整个 runner，也**不**是任何「验证通过」的记录——把它当作「把这轮交回给人」的信号。
 
 ### WIP checkpoint 不合并
@@ -2041,6 +2043,8 @@ Review packet 单独标明未提交的工作区状态。提交 diff 超过 8,000
 提前创建的 Draft PR 正文是首次发布时的快照；verifier 修复会更新 PR 分支，但复用已有 PR 时不会重写正文。审查时以 PR 当前 head 和 diff 为准。
 
 Pre-PR review 默认由 reviewer 在工作树里修复确认的缺陷，再通过 `commit-request.json` 请求提交。目标平台暂时不可用时，仍先写可做的补丁，运行当前环境能跑的检查，并如实记录待验证项。能否提交由 Issue 和仓库规则决定，Runner 按原有提交与验证流程处理补丁。
+
+Reviewer 记录最终修复后通过的定向检查。若代码、测试和相关配置未变，可以沿用该结果；仅整理审阅证据、提交请求或结论时无需重跑同一检查。修复和检查完成后，写好提交请求并返回审查结论，Runner 继续验证最终提交。
 
 自修节点的最终 JSON 使用 `summary` 和 `repairs`，每项保留问题字段（`category` / `severity` / `file` / `line` / `title` / `description`），并填写实际结果。
 
@@ -6414,6 +6418,10 @@ Runner 管理的 GitHub 写入先保存稳定操作身份、目标与载荷摘�
 `in_flight` 状态按未知处理：runner 先只读对账，确认远端已完成时复用；只有 fresh read 与操作
 语义都证明安全时才补发。查询失败、分页不完整或对象暂不可见时不据此判断“未创建”，而是挂起
 并交给人。该账本不覆盖任意 Agent shell 写请求，也不声称提供 GitHub exactly-once 保证。
+Issue 工作流标签可在重跑时反复切换。命中历史确认记录时，Runner 先检查 GitHub 上的当前标签，
+只有标签偏离目标状态时才重新写入。
+同一 Issue 和分支目标已有发送中或结果未知的草稿 PR 创建操作时，标题或描述变化只会记录新意图，
+必须先对账原操作才能发送新请求。
 Issue 关联的 post-PR 修复分支推送和已关闭 Issue 的证据分支删除也记录在同一账本；删除使用
 观测到的远端 SHA 作为 lease，避免清理过程中删掉其他参与者刚更新的分支。未知 push 结果只
 查询远端 ref，不会仅凭失败输出重发。验证证据分支更新和 post-PR rebase 使用显式
@@ -6421,6 +6429,7 @@ Issue 关联的 post-PR 修复分支推送和已关闭 Issue 的证据分支删�
 
 需要人工处理或通知暂不可达时，runner 在本地保留包含失败步骤、已有成果、未决写入、尝试动作和
 恢复入口的报告。通知恢复后投递同一报告，不把失败通知记为成功，也不递归创建通知失败报告。
+恢复账本不可读时，报告会明确标记未决写入状态未知，要求恢复发布前先核对远端。
 常用入口保持不变：`kc run --issue <N>`、daemon 后续调度以及发布恢复 `kc recover --issue <N>`。
 
 运行看板与桌面小窗的阶段徽章只显示生命周期矩阵中的六个流水线节点：实现、修复、收尾、校验、审核、监督。节点来自最近一次实际 Agent 调用的阶段映射；粗粒度的「执行中」等生命周期状态不当作节点展示。调用阶段缺失或不属于这六项时，不显示阶段徽章，也不猜测下一步。

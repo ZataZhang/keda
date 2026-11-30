@@ -38,6 +38,10 @@ from backend.core.use_cases.console_issues import (
     MAX_ISSUE_LIST_LIMIT,
     list_repository_issues,
 )
+from backend.core.use_cases.daemon_single_instance import (
+    daemon_lock_dir,
+    request_daemon_wakeup,
+)
 from backend.core.use_cases.issue_label_actions import (
     IssueLabelActionError,
     IssueLabelNotAllowedError,
@@ -233,6 +237,14 @@ def put_console_issue_labels(
         _audit_write(result="rejected", reason=str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _audit_write(result="accepted")
+    if context.config.labels.ready in request.add:
+        try:
+            lock_dir = daemon_lock_dir(
+                load_fresh_agent_runner_settings().console.process_registry_path
+            )
+            request_daemon_wakeup(lock_dir, repo_id)
+        except Exception as exc:  # noqa: BLE001 - 唤醒失败不影响标签写入结果。
+            _logger.debug("Could not wake daemon for '%s' after label update: %s", repo_id, exc)
     return _serialize(snapshot)
 
 

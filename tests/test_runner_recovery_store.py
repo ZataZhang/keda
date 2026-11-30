@@ -441,6 +441,38 @@ def test_operation_key_cannot_be_reused_for_changed_payload(tmp_path: Path) -> N
     assert store.get_operation(original_intent.operation_key).intent == original_intent
 
 
+@pytest.mark.parametrize("original_state", [OperationState.IN_FLIGHT, OperationState.UNKNOWN])
+def test_changed_draft_payload_cannot_send_while_earlier_create_is_unresolved(
+    tmp_path: Path, original_state: OperationState
+) -> None:
+    """相同 PR 目标更换载荷后，原来的未决创建仍挡住新请求。"""
+    from backend.core.shared.interfaces.agent_runner import GitHubOperationOutcomeUnknownError
+
+    store = SqliteRunnerRecoveryStore(tmp_path / "console.db")
+    original_intent, revised_intent = (
+        build_operation_intent(
+            repository_id="owner/repo",
+            issue_number=73,
+            operation_kind="draft_pull_request_create",
+            target="repos/owner/repo/pulls:issue-73:main",
+            payload_text=title,
+        )
+        for title in ("Original title", "Revised title")
+    )
+    store.begin_operation(original_intent)
+    store.begin_operation(revised_intent)
+    assert store.transition_operation(
+        original_intent.operation_key, [OperationState.PENDING], original_state
+    )
+
+    with pytest.raises(GitHubOperationOutcomeUnknownError, match=original_intent.operation_key):
+        store.transition_operation(
+            revised_intent.operation_key, [OperationState.PENDING], OperationState.IN_FLIGHT
+        )
+
+    assert store.get_operation(revised_intent.operation_key).state is OperationState.PENDING
+
+
 @pytest.mark.parametrize(
     ("diagnostic_text", "expected_category"),
     [
@@ -477,6 +509,68 @@ def test_sqlite_transition_failure_is_not_swallowed(tmp_path: Path) -> None:
             send=lambda: _unexpected_send(),
             reconcile=lambda: None,
         )
+
+
+def test_repeatable_label_transitions_reapply_after_prior_confirmation(
+    tmp_path: Path,
+) -> None:
+    """同一 Issue 多次进入 ready -> running 时，历史 CONFIRMED 账本记录不得静默跳过切标。"""
+    from backend.infrastructure.github_issue_ops import edit_issue_labels
+
+    store = SqliteRunnerRecoveryStore(tmp_path / "console.db")
+    remote_labels: set[str] = {"agent/ready"}
+    sent_commands: list[list[str]] = []
+
+    class StubLabelClient:
+        recovery_store = store
+        repo_path = tmp_path
+
+        def _get_owner_repo(self) -> str:
+            return "example/repo"
+
+        def _list_issue_label_names(self, issue_number: int) -> set[str]:
+            assert issue_number == 148
+            return set(remote_labels)
+
+        def _run_with_retry(
+            self,
+            command: list[str],
+            *,
+            cwd: Path,
+            attempts: int = 1,
+            **kwargs: object,
+        ) -> CommandResult:
+            del cwd, attempts, kwargs
+            sent_commands.append(list(command))
+            if "-X" in command and "POST" in command:
+                for token in command:
+                    if token.startswith("labels[]="):
+                        remote_labels.add(token.split("=", 1)[1])
+            elif "-X" in command and "DELETE" in command:
+                target_label = command[-1].rsplit("/", 1)[-1].replace("%2F", "/")
+                remote_labels.discard(target_label)
+            return CommandResult(command=tuple(command), return_code=0, stdout="", stderr="")
+
+    client = StubLabelClient()
+
+    # 第一轮：ready -> running
+    edit_issue_labels(client, 148, add=("agent/running",), remove=("agent/ready",))
+    assert remote_labels == {"agent/running"}
+    first_round_calls = len(sent_commands)
+    assert first_round_calls == 2
+
+    # 幂等复调：标签已在目标态，不应重发
+    edit_issue_labels(client, 148, add=("agent/running",), remove=("agent/ready",))
+    assert len(sent_commands) == first_round_calls
+
+    # 模拟失败并重新入队：running -> failed -> ready
+    remote_labels.clear()
+    remote_labels.add("agent/ready")
+
+    # 第二轮：ready -> running 必须再次真实写入，不能被第一轮的 CONFIRMED 吞掉
+    edit_issue_labels(client, 148, add=("agent/running",), remove=("agent/ready",))
+    assert remote_labels == {"agent/running"}
+    assert len(sent_commands) == 4
 
 
 def _unexpected_send() -> str:

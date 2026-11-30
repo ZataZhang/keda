@@ -24,6 +24,12 @@ pipx install kedacode
 Python 依赖在 Windows 上可直接安装；但**支持范围**与 macOS / Linux 不同，见下方
 [Windows 支持范围](#windows)。
 
+开发时在源码仓库运行 `uv run kc`。从当前源码安装全局 CLI 时，用
+`just reinstall-kc` 将源码打包后安装到 uv 工具环境。常驻 daemon 使用全局安装包，
+这样日常拉取或切换源码分支时，daemon 仍从同一份安装包加载模块。
+替换全局安装包前，等使用该环境的任务结束，停止相关 daemon 和 Console，
+安装完成后再启动。
+
 用 `uv tool install -e /path/to/keda` 安装源码时，运行依赖由 uv 工具环境管理。
 源码更新后如果 `kc` 启动报 `ModuleNotFoundError: No module named 'requests'`，用
 `uv tool install --reinstall-package kedacode -e /path/to/keda` 同步工具环境的依赖，再运行

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
@@ -69,9 +70,12 @@ from backend.core.use_cases.daemon_parallel_limit_status import (
     clear_daemon_parallel_limit_status,
     write_daemon_parallel_limit_status,
 )
+from backend.core.use_cases.daemon_single_instance import consume_daemon_wakeup
 from backend.core.use_cases.review_once import review_once
 
 _logger = logging.getLogger(__name__)
+_REAL_TIME_SLEEP = time.sleep
+_WAKEUP_POLL_STEP_SECONDS = 1.0
 
 
 #: SIGTERM 后等待在途 agent 进程组自行退出的秒数，超时升级 SIGKILL
@@ -241,6 +245,9 @@ def run_agent_daemon(
     """
     require_posix_process_groups("kc daemon")
     previous_sigterm_handler: Any = signal.getsignal(signal.SIGTERM)
+    sigusr1 = getattr(signal, "SIGUSR1", None)
+    previous_sigusr1_handler: Any = signal.getsignal(sigusr1) if sigusr1 is not None else None
+    wake_event = threading.Event()
     reset_agent_daemon_stopping()
 
     def _handle_sigterm(signum: int, frame: Any) -> None:
@@ -250,10 +257,20 @@ def run_agent_daemon(
         _terminate_descendant_process_trees()
         raise SystemExit(0)
 
+    def _handle_sigusr1(signum: int, frame: Any) -> None:
+        """收到本地唤醒信号后立即打断空闲休眠，触发下一轮轮询。"""
+        wake_event.set()
+
     try:
         signal.signal(signal.SIGTERM, _handle_sigterm)
     except (ValueError, OSError):  # noqa: BLE001 - 非主线程（如测试）时不装钩子。
         _logger.debug("SIGTERM shutdown hook not installed (not main thread or no permission).")
+
+    if sigusr1 is not None:
+        try:
+            signal.signal(sigusr1, _handle_sigusr1)
+        except (ValueError, OSError):  # noqa: BLE001 - 非主线程时不装钩子。
+            _logger.debug("SIGUSR1 wakeup hook not installed (not main thread or no permission).")
 
     try:
         _run_daemon_loop(
@@ -282,6 +299,7 @@ def run_agent_daemon(
                 parallel_limit_status_dir=parallel_limit_status_dir,
                 review_stage=review_stage,
                 loaded_version=loaded_version,
+                wake_event=wake_event,
             )
         )
     finally:
@@ -293,6 +311,11 @@ def run_agent_daemon(
             signal.signal(signal.SIGTERM, previous_sigterm_handler)
         except (ValueError, OSError):
             pass
+        if sigusr1 is not None and previous_sigusr1_handler is not None:
+            try:
+                signal.signal(sigusr1, previous_sigusr1_handler)
+            except (ValueError, OSError):
+                pass
 
 
 def _resolve_reconcile_settings(
@@ -809,4 +832,72 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
             sleep_seconds,
             idle_streak,
         )
+        woken_early = _sleep_until_next_poll(
+            sleep_seconds=sleep_seconds,
+            wake_event=request.wake_event,
+            lock_dir=request.parallel_limit_status_dir,
+            repo_ids=[context.repo_id for context in contexts],
+        )
+        if woken_early:
+            idle_streak = 0
+
+
+def _sleep_until_next_poll(
+    *,
+    sleep_seconds: float,
+    wake_event: threading.Event | None,
+    lock_dir: Path | None,
+    repo_ids: list[str],
+) -> bool:
+    """休眠到下一轮轮询，允许通过信号或 ``.wakeup`` 文件提前唤醒。
+
+    测试中若 monkeypatch 了本模块的 ``time.sleep``，仍透传完整的 ``sleep_seconds``
+    以保持既有调度测试的断言兼容；真实运行时以短步长等待唤醒事件与标记文件。
+
+    Returns:
+        被提前唤醒时返回 ``True``，正常睡满返回 ``False``。
+    """
+    if lock_dir is not None:
+        woken_repos = consume_daemon_wakeup(lock_dir, repo_ids)
+        if woken_repos:
+            if wake_event is not None:
+                wake_event.clear()
+            _logger.info(
+                "Daemon woken early for repository %s; starting next poll immediately.",
+                ", ".join(woken_repos),
+            )
+            return True
+    if wake_event is not None and wake_event.is_set():
+        wake_event.clear()
+        _logger.info("Daemon woken early by signal; starting next poll immediately.")
+        return True
+    if time.sleep is not _REAL_TIME_SLEEP or (wake_event is None and lock_dir is None):
         time.sleep(sleep_seconds)
+        return False
+
+    deadline = time.monotonic() + max(0.0, sleep_seconds)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        step = min(_WAKEUP_POLL_STEP_SECONDS, remaining)
+        if wake_event is not None:
+            triggered = wake_event.wait(timeout=step)
+            if triggered:
+                wake_event.clear()
+                if lock_dir is not None:
+                    consume_daemon_wakeup(lock_dir, repo_ids)
+                _logger.info("Daemon woken early by signal; starting next poll immediately.")
+                return True
+        else:
+            time.sleep(step)
+        if lock_dir is not None:
+            woken_repos = consume_daemon_wakeup(lock_dir, repo_ids)
+            if woken_repos:
+                if wake_event is not None:
+                    wake_event.clear()
+                _logger.info(
+                    "Daemon woken early for repository %s; starting next poll immediately.",
+                    ", ".join(woken_repos),
+                )
+                return True

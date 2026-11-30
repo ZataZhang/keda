@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,6 +70,7 @@ class _AgentDaemonLoopRequest:
     parallel_limit_status_dir: Path | None = None
     review_stage: DaemonReviewStage | None = None
     loaded_version: str | None = None
+    wake_event: threading.Event | None = None
 
 
 @dataclass(frozen=True)

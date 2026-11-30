@@ -87,3 +87,10 @@ The table is a source scan, not a claim that every runner-managed write is compl
 - No Acceptance Checklist item has been marked complete. These RVs do not execute the full rv-2 cross-machine claim-loss/concurrency/payload-update/strict-storage-failure matrix or the rv-3 permission-denied, sustained-budget, strict-storage-failure and cancellation matrix.
 - No independent verifier verdict is available in this session. The separate report records `REVIEW_INCIDENT / INCONCLUSIVE`; executor-run tests are not represented as independent verification.
 - Human-Confirmed items remain for the human reviewer. The runner has since archived the canonical PRD under `tasks/archive/` with `⏸️ 验证阻塞`; this does not establish validation or human acceptance.
+
+
+## Final-tree follow-up at b9a9b2fb
+
+The independent PASS in the verifier report supersedes this report's historical incomplete status. The replay bundle is in `~/.kedacode/verification/issue-457-b9a9b2fb/`. It includes the complete positive/negative matrix, stable operation identities and remote object checks, legacy v19 SQLite preservation, the controlled-write inventory, the actual reports, and source/harness hashes.
+
+The initial PRD publication pushes and explicitly invoked evidence retention deletion were classified as authoring and operator maintenance. The runner's automatic closed-Issue evidence cleanup remains in scope and is journaled. The maintainer subsequently reviewed the handoff artifacts and authorized merge. The archived PRD records that decision.

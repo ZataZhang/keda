@@ -127,7 +127,7 @@ Cmd+Tab 回来或再次双击 `KedaCode.app`，都会把同一个控制台窗口
 
 从 Git checkout 以 editable 模式安装时，打开 Console 会比较本地 `HEAD`、前端构建提交和后端进程启动时的提交。提交不同会在页首提示重新构建或重启。这个检查读取本地 Git，未提交的改动不会触发提示。
 
-源码开发时，macOS 可用 `just refresh-kc restart` 同步前端产物、重装 CLI 并重启 Console。
+源码开发时，macOS 可用 `just refresh-kc restart` 同步前端产物、从当前源码打包重装全局 CLI 并重启 Console。执行前先等使用全局 CLI 的任务结束并停止相关 daemon，安装后再启动 daemon。
 独立启动的 Console 会尝试重用原端口。若启动失败，脚本会打印启动日志的路径。
 
 ## 系统托盘 App（Windows）

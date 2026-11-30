@@ -7,6 +7,7 @@ dispatcher.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
 from backend.api.cli_console import console, error_console
 from backend.api.cli_helpers import _resolve_cli_repository_targets
@@ -19,8 +20,46 @@ from backend.api.cli_output import (
 )
 from backend.api.cli_parsed_context import ParsedCommandContext
 from backend.api import cli as _cli
-from backend.core.use_cases.agent_runner_factory import logger
+from backend.core.use_cases.agent_runner_factory import create_console_store, logger
+from backend.core.use_cases.create_issue_from_prd import parse_issue_number
+from backend.core.use_cases.daemon_single_instance import (
+    daemon_lock_dir,
+    request_daemon_wakeup,
+)
+from backend.core.use_cases.monitor_issue_refresh import (
+    IssueRefreshStore,
+    IssueRefreshTarget,
+    refresh_monitor_issue,
+)
 from backend.api.cli_utils import _format_cli_exception
+
+
+def _notify_created_issue_locally(
+    *,
+    ctx: ParsedCommandContext,
+    context: Any,
+    github_client: Any,
+    issue_url: str,
+    ready: bool,
+) -> None:
+    """新 Issue 创建后尽力同步本地 Console 卡片，并在入队时即时唤醒本机 daemon。"""
+    try:
+        issue_number = parse_issue_number(issue_url)
+        refresh_monitor_issue(
+            cast(IssueRefreshStore, create_console_store()),
+            github_client,
+            IssueRefreshTarget(repository=context, issue_number=issue_number),
+        )
+    except Exception as exc:  # noqa: BLE001 - 本地监控同步失败不影响建单结果。
+        logger.debug("Could not refresh local monitor card for %s: %s", issue_url, exc)
+    if not ready:
+        return
+    try:
+        lock_dir = daemon_lock_dir(ctx.runner_settings.console.process_registry_path)
+        if request_daemon_wakeup(lock_dir, context.repo_id):
+            logger.info("Sent wakeup signal to local daemon for repository '%s'.", context.repo_id)
+    except Exception as exc:  # noqa: BLE001 - 唤醒失败不影响建单结果。
+        logger.debug("Could not wake local daemon for '%s': %s", context.repo_id, exc)
 
 
 def run_labels_command(ctx: ParsedCommandContext) -> int:
@@ -220,6 +259,14 @@ def _run_issue_create_from_prompt(
             error_console.print(detail, markup=False)
         return ExitCode.GENERAL
 
+    effective_ready = True if ctx.parsed.ready is None else bool(ctx.parsed.ready)
+    _notify_created_issue_locally(
+        ctx=ctx,
+        context=context,
+        github_client=github_client,
+        issue_url=issue_url,
+        ready=effective_ready,
+    )
     if machine_mode:
         emit_json(
             {
@@ -227,7 +274,7 @@ def _run_issue_create_from_prompt(
                     {
                         "prompt": from_prompt,
                         "issue_url": issue_url,
-                        "ready": True if ctx.parsed.ready is None else bool(ctx.parsed.ready),
+                        "ready": effective_ready,
                         "require_validation": require_validation,
                     }
                 ],
@@ -457,6 +504,14 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
                     "Use --ready if you want a runner to pick it up.",
                     context.config.labels.ready,
                 )
+            effective_ready = bool(queue_ready_requested and (publish_prd or published))
+            _notify_created_issue_locally(
+                ctx=ctx,
+                context=context,
+                github_client=github_client,
+                issue_url=issue_url,
+                ready=effective_ready,
+            )
             logger.info("Created GitHub Issue: %s", issue_url)
             created_issues.append(
                 {
@@ -464,7 +519,7 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
                     "issue_url": issue_url,
                     # ready 报告生效状态而非请求旗标：--no-publish-prd 且未发布时
                     # queue_ready 被压成 False，机器消费方不能读到与标签不符的 true。
-                    "ready": bool(queue_ready_requested and (publish_prd or published)),
+                    "ready": effective_ready,
                     "prd_published": published if not publish_prd else True,
                 }
             )

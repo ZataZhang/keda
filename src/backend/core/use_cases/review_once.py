@@ -55,6 +55,10 @@ from backend.core.use_cases.backlog_ci_delivery import (
     prepare_supervisor_repair,
 )
 from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecycle_overrides
+from backend.core.use_cases.monitor_issue_refresh import (
+    bind_monitor_issue_refresh_context,
+    reset_monitor_issue_refresh_context,
+)
 from backend.core.use_cases.pr_supervisor import (
     guard_supervisor_action_for_pr_state,
     run_post_pr_supervisor_cycle,
@@ -667,6 +671,44 @@ def review_once(
         Exit code (0 on success, 1 if any issue failed).
     """
     effective_repo_id = repo_id or repo_path.name
+    monitor_refresh_token = bind_monitor_issue_refresh_context(
+        store=run_history_store,
+        repo_id=effective_repo_id,
+        repo_path=repo_path,
+        config=config,
+    )
+    try:
+        return _review_once_body(
+            repo_path=repo_path,
+            config=config,
+            dry_run=dry_run,
+            agent=agent,
+            max_issues=max_issues,
+            github_client=github_client,
+            process_runner=process_runner,
+            run_history_store=run_history_store,
+            repo_id=repo_id,
+            effective_repo_id=effective_repo_id,
+            exclude_issue_numbers=exclude_issue_numbers,
+        )
+    finally:
+        reset_monitor_issue_refresh_context(monitor_refresh_token)
+
+
+def _review_once_body(
+    *,
+    repo_path: Path,
+    config: AppConfig,
+    dry_run: bool,
+    agent: str,
+    max_issues: int,
+    github_client: IGitHubClient,
+    process_runner: IProcessRunner,
+    run_history_store: IRunHistoryStore | None,
+    repo_id: str | None,
+    effective_repo_id: str,
+    exclude_issue_numbers: frozenset[int],
+) -> int:
     review_labels = (config.labels.supervising, config.labels.review, LEGACY_REVIEW_LABEL)
     candidates = github_client.list_review_candidate_issues(review_labels, max_issues)
     eligible_labels = set(review_labels)
