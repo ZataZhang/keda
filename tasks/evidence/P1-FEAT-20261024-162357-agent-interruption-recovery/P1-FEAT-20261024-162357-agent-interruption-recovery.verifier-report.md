@@ -6,6 +6,7 @@
 - Verdict: **PASS**
 - Classification: **PASS** for execution-owned acceptance; both Human-Confirmed decisions remain with the human reviewer.
 - Reviewed identity: `HEAD` tree `9335302ba9091fd438be6407237fa7925b249925`; source diff SHA-256 `91383bebccdb92d6c2294ef8b68c1ecb766e28c67da09e4d8cbecbb8676c6ada`.
+- Commit reconciliation: `git diff 9335302ba9091fd438be6407237fa7925b249925 88fb1fc583a2690d7cb555b3ee5ca4240884637d -- src tests | shasum -a 256` yields the reviewed source diff SHA-256 above. The source and tests in the commit therefore match the independently reviewed identity.
 - Harness SHA-256: `run_recovery_rv.py` `41e84a498194103ec6a6d2deaaf41ab964db370d11f910757fa27da651624f46`; `rv_harness.py` `38fdb61698b305478bdb5687f565cd6f08324084002ca3f0548eda6cc864e9b0`; `rv_setup.py` `6e366c98afa10da8cd17b102a3f61e4d5ccee0c28cbb0b5483d3c0e9c0c4e762`; `rv_fault_matrix.py` `698b6786e20f99ac4261356574d420bf8cdc44c3a2712b1a1f406513e9e5faa6`.
 
 ## Independent checks

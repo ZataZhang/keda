@@ -10,6 +10,8 @@
 
 ## Final source and harness identity
 
+**Committed source reconciliation:** Commit `88fb1fc583a2690d7cb555b3ee5ca4240884637d` records the reviewed changes. `git diff 9335302ba9091fd438be6407237fa7925b249925 88fb1fc583a2690d7cb555b3ee5ca4240884637d -- src tests | shasum -a 256` returns the source diff digest below. Thus the reviewed source and tests match that commit; the tree identifier below is the pre-commit base, not the commit tree. Documentation-only review corrections do not change this source identity.
+
 - `HEAD` tree: `9335302ba9091fd438be6407237fa7925b249925`
 - Source diff SHA-256: `91383bebccdb92d6c2294ef8b68c1ecb766e28c67da09e4d8cbecbb8676c6ada`
 - `run_recovery_rv.py`: `41e84a498194103ec6a6d2deaaf41ab964db370d11f910757fa27da651624f46`
