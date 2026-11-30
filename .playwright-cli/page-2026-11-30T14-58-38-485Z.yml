@@ -1,0 +1,6 @@
+- generic [ref=e1]:
+  - heading "Local file upload fixture" [level=1] [ref=e2]
+  - button "Open single-file picker" [ref=e3]
+  - generic [ref=e4]: "Single result: received single.txt :: KEDA_UPLOAD_SINGLE_CONTENT_466"
+  - button "Open multiple-file picker" [active] [ref=e5]
+  - generic [ref=e6]: "Multiple result: received --config=multiple-one.txt :: KEDA_UPLOAD_MULTIPLE_ONE_CONTENT_466 multiple-two.txt :: KEDA_UPLOAD_MULTIPLE_TWO_CONTENT_466"
