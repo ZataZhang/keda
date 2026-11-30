@@ -64,3 +64,11 @@ rv-3 由 verifier 审阅，不作为人读呈递项：其双进程、远端对�
 - 当前前端源码静态构建 + 真实 backend 静态入口 — `/app/repositories/lifecycle/`、`/api/v1/agent-runner/workflow-capabilities`、`/api/v1/agent-runner/lifecycle-settings?scope=global` 均返回 HTTP 200；CUA 的 Microsoft Edge 控制请求被自动审批拒绝，未进行页面交互或截图。详细状态见 `rv-1-page-blocker.txt`。
 - `PLAYWRIGHT_BROWSERS_PATH=/Users/zata/Library/Caches/ms-playwright ./tests/playwright-e2e/node_modules/.bin/playwright screenshot --browser chromium --viewport-size=1440,1200 --full-page --wait-for-selector='[data-testid="lifecycle-settings-page"]' --timeout=30000 http://127.0.0.1:59321/app/repositories/lifecycle/ tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-1-overview.png` — 真实路由服务返回 HTTP 200；Chromium 在页面加载前因 `MachPortRendezvousServer` 权限错误退出，没有生成截图。详见 `rv-1-closeout-browser-attempt.txt`。
 - `uv run python hooks/shared/check_prd_acceptance_checklist.py tasks/archive/P1-FEAT-20261126-214529-configurable-durable-workflows.md` — passed after marking the independent verifier and conditional PR publication as runner-owned `[~]` gates; the blocked banner still matches the open executor-owned items. This is a PRD checklist check, not UI evidence.
+
+
+## 本地 CI 修复与 CLI 定义复跑
+
+- 两个 Windows 作业在检出同一份 rv-1 错误上下文时失败。将该历史记录移到证据目录的短路径，保留原始内容。见 [rv-1 错误上下文](rv-1-no-auth-error-context.md)。
+- PRD 发布定向测试使用真实的仓库上下文类型补齐仓库身份。PRD 发布与工作流执行定向测试共通过 26 项。
+- 在独立临时仓库通过真实 `kc workflow create` 复制 delivery 模板。用 `kc workflow node add` 添加 `security-review` 节点，修订从 `81df0b84` 变为 `162c5972`。独立 `kc workflow show` 进程读回同一修订、节点角色和指令。验证覆盖 CLI 定义的保存和重新读取。运行轨迹、真实页面及其截图仍待验证。
+- 本地 `just test` 通过，共 5,791 项通过、3 项跳过。Windows 检出仍需远端验证。

@@ -14,6 +14,7 @@ from backend.core.shared.models.agent_runner import (
     GitConfig,
     IssueSummary,
     LabelConfig,
+    RepositoryRunContext,
     RunnerConfig,
     WorktreeConfig,
 )
@@ -122,11 +123,14 @@ def _run_issue_cli(
     arguments: list[str],
 ) -> int:
     """通过真实 kc CLI 路由命令，保留 Git 子进程与 GitHub 测试替身。"""
-    from types import SimpleNamespace
-
     from backend.api import cli
 
-    repo_context = SimpleNamespace(repo_path=repo_path, config=_cli_context(repo_path))
+    repo_context = RepositoryRunContext(
+        repo_id="example/repo",
+        display_name="example/repo",
+        repo_path=repo_path,
+        config=_cli_context(repo_path),
+    )
     monkeypatch.chdir(repo_path)
     monkeypatch.setattr(cli, "resolve_issue_from_prd_target", lambda *args, **kwargs: repo_context)
     monkeypatch.setattr(cli, "require_repository_initialized", lambda *args, **kwargs: None)
