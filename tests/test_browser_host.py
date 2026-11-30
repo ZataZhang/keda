@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -43,6 +44,8 @@ def test_browser_host_is_lazy_isolated_and_closes_on_exception(tmp_path, monkeyp
         "backend.infrastructure.browser_host.shutil.which", lambda _: "/runtime/playwright-cli"
     )
     monkeypatch.setattr("backend.infrastructure.browser_host.subprocess.run", run_browser)
+    # 浏览器宿主 runtime 必须落在测试临时 home，不能写入真实用户目录。
+    monkeypatch.setattr(Path, "home", classmethod(lambda _path_class: tmp_path))
     monkeypatch.setenv("MODEL_API_KEY", "must-not-reach-browser")
     with pytest.raises(RuntimeError, match="writer failed"), browser_host_session(tmp_path):
         first_environment = build_sanitized_child_env()

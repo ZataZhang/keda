@@ -1,0 +1,654 @@
+"""把内置工作流能力接到现有 Agent Runner 调用和恢复端口。"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable
+
+from backend.core.shared.interfaces.agent_runner import (
+    IProcessRunner,
+)
+from backend.core.shared.models.agent_model_preset import ModelSelection, resolve_model_selection
+from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
+from backend.core.use_cases.agent_runner_claim_arbitration import arbitrate_first_claim
+from backend.core.use_cases.agent_runner_feedback import PrdDeliveryError, ensure_prd_delivery_ready
+from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
+from backend.core.use_cases.agent_runner_validation import ensure_validation_commands_pass
+from backend.core.use_cases.agent_runner_worktree_create import create_or_reuse_worktree
+from backend.core.use_cases.agent_response_text import extract_agent_response_text
+from backend.core.use_cases.agent_invocation_tracing import (
+    PHASE_CLOSEOUT,
+    PHASE_CONTENT_GENERATION,
+    PHASE_FIX,
+    PHASE_IMPLEMENTATION,
+    PHASE_REVIEW,
+    PHASE_SUPERVISOR,
+    PHASE_UNSPECIFIED,
+    PHASE_VERIFICATION,
+)
+from backend.core.use_cases.issue_workspace import resolve_issue_branch
+from backend.core.use_cases.lifecycle_agent_resolution import (
+    attach_prd_lifecycle_overrides,
+    resolve_lifecycle_agent,
+    resolve_lifecycle_model_selection,
+)
+from backend.core.use_cases.run_agent_once import (
+    commit_requested_changes,
+    get_head_sha,
+    run_agent,
+    run_agent_with_prompt,
+)
+from backend.core.use_cases.agent_runner_session_store import (
+    AgentSessionScope,
+    resolve_resumable_session_id,
+)
+from backend.core.use_cases.workflow_execution import (
+    IWorkflowCapabilityExecutor,
+    WorkflowExecutionContext,
+    WorkflowExecutionOutcome,
+    WorkflowInvocationPlan,
+    WorkflowOutcomeUnknownError,
+)
+from backend.engines.agent_runner.workflow_content_output import (
+    WorkflowContentOutputAdapter,
+    _validate_prd_artifact_path,
+)
+from backend.engines.agent_runner.workflow_runtime import (
+    WorkflowRuntimeContext,
+    is_unknown_workflow_write,
+)
+
+
+class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
+    """执行目录中单一能力，并持有同一 Issue 的真实运行依赖。"""
+
+    def __init__(self, capability_id: str, runtime: WorkflowRuntimeContext) -> None:
+        """记录能力 ID 与运行依赖。"""
+        self._capability_id = capability_id
+        self._runtime = runtime
+
+    def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+        """在任何副作用前解析能力配置，并返回延迟执行计划。"""
+        dispatchers: dict[str, Callable[[WorkflowExecutionContext], WorkflowExecutionOutcome]] = {
+            "agent.lifecycle": self._run_agent,
+            "runner.claim": self._claim_issue,
+            "runner.validation": self._validate_repository,
+            "runner.delivery_gate": self._run_delivery_gate,
+            "runner.publish_pr": self._publish_pull_request,
+            "runner.discussion_wait": self._wait_for_discussion,
+            "runner.monitor_ci": self._monitor_pull_request,
+        }
+        operation = dispatchers.get(self._capability_id)
+        if operation is None:
+            raise ValueError(f"没有可执行的工作流能力适配器：{self._capability_id}。")
+        agent_config = self._runtime.config.for_next_agent_stage()
+        effective_config = (
+            self._effective_agent_config(context, agent_config)
+            if self._capability_id == "agent.lifecycle"
+            else None
+        )
+        invocation_id = f"workflow:{context.execution.execution_id}:{context.attempt_index}"
+        if effective_config is not None:
+            execution_callable = lambda: self._run_agent(  # noqa: E731 - 延迟调用真实 Agent。
+                context, effective_config, agent_config
+            )
+        else:
+            execution_callable = lambda: operation(context)  # noqa: E731 - 延迟副作用执行。
+        return WorkflowInvocationPlan(
+            execute=execution_callable,
+            effective_agent_config=effective_config,
+            invocation_id=invocation_id,
+        )
+
+    def _effective_agent_config(
+        self, context: WorkflowExecutionContext, current_config: AppConfig
+    ) -> dict[str, object]:
+        """解析生命周期或自定义节点实际使用的 Agent、预设与模型。"""
+        role_value = context.node.parameters.get("role")
+        if not isinstance(role_value, str) or not role_value:
+            raise ValueError(f"Agent 节点 {context.node.id} 必须设置 role。")
+        explicit_agent = context.node.parameters.get("agent")
+        preset_name = context.node.parameters.get("preset")
+        if role_value in LIFECYCLE_AGENT_KEYS:
+            agent_name = resolve_lifecycle_agent(
+                role_value, current_config, issue=self._runtime.issue
+            )
+            model_selection = resolve_lifecycle_model_selection(
+                role_value, current_config, issue=self._runtime.issue
+            )
+            configuration_source = "lifecycle_resolution"
+        else:
+            if isinstance(preset_name, str) and preset_name:
+                model_selection = resolve_model_selection(preset_name, current_config)
+                agent_name = model_selection.agent
+                configuration_source = f"preset:{preset_name}"
+            else:
+                model_selection = None
+                agent_name = (
+                    explicit_agent
+                    if isinstance(explicit_agent, str) and explicit_agent
+                    else _select_default_agent(self._runtime.issue, current_config)
+                )
+                configuration_source = (
+                    "node_parameter" if explicit_agent else "runner.default_agent"
+                )
+        if isinstance(explicit_agent, str) and explicit_agent:
+            agent_name = explicit_agent
+            if model_selection is not None and model_selection.agent != agent_name:
+                model_selection = None
+            configuration_source = "node_parameter"
+        if agent_name not in current_config.agents:
+            raise ValueError(f"工作流节点 {context.node.id} 选择了未注册 Agent {agent_name!r}。")
+        instructions = context.node.parameters.get("instructions")
+        return {
+            "role": role_value,
+            "agent": agent_name,
+            "model": model_selection.model if model_selection else None,
+            "reasoning_effort": model_selection.reasoning_effort if model_selection else None,
+            "preset": model_selection.preset_name if model_selection else None,
+            "source": configuration_source,
+            "instructions": instructions if isinstance(instructions, str) else "",
+        }
+
+    def _run_agent(
+        self,
+        context: WorkflowExecutionContext,
+        effective_agent_config: dict[str, object],
+        current_config: AppConfig,
+    ) -> WorkflowExecutionOutcome:
+        """调用真实 Agent CLI，并对写入节点使用受限提交代理。"""
+        runtime = self._runtime
+        issue_worktree = self._worktree()
+        issue = attach_prd_lifecycle_overrides(runtime.issue, runtime.repository_root)
+        agent_name = str(effective_agent_config["agent"])
+        role_name = str(effective_agent_config["role"])
+        model_selection = _model_selection_from_snapshot(effective_agent_config)
+        session_phase = _workflow_session_phase(context.node.id)
+        invocation_phase = _workflow_invocation_phase(role_name)
+        session_id = resolve_resumable_session_id(
+            issue_worktree,
+            config=current_config,
+            agent_name=agent_name,
+            scope=AgentSessionScope(
+                issue_number=issue.number,
+                phase=session_phase,
+            ),
+        )
+        prompt_text = _agent_prompt(context, role_name)
+        if (
+            role_name == "implementation"
+            and not context.node.parameters.get("instructions")
+            and not context.inputs.get("prompt")
+        ):
+            agent_result = run_agent(
+                agent_name,
+                issue,
+                issue_worktree,
+                current_config,
+                runtime.process_runner,
+                model_selection=model_selection,
+                resume_session_id=session_id,
+                invocation_attempt=context.attempt_index,
+                session_phase=session_phase,
+            )
+            response_text = extract_agent_response_text(agent_result)
+            used_legacy_implementation_entry = True
+        else:
+            agent_profile = (
+                "deliberate"
+                if role_name in {"verifier", "review", "security_review", "planner", "deliberate"}
+                else "run"
+            )
+            agent_result = run_agent_with_prompt(
+                agent_name,
+                prompt_text,
+                issue_worktree,
+                runtime.process_runner,
+                config=current_config,
+                capture_output=True,
+                issue=issue,
+                profile=agent_profile,
+                model_selection=model_selection,
+                resume_session_id=session_id,
+                invocation_phase=invocation_phase,
+                invocation_attempt=context.attempt_index,
+                session_phase=session_phase,
+            )
+            response_text = extract_agent_response_text(agent_result)
+            used_legacy_implementation_entry = False
+        if agent_result.return_code != 0:
+            raise RuntimeError(f"Agent {agent_name} 返回退出码 {agent_result.return_code}。")
+        if role_name not in {
+            "verifier",
+            "review",
+            "security_review",
+            "planner",
+            "deliberate",
+            "supervisor",
+        }:
+            _commit_if_requested(issue, issue_worktree, runtime.config, runtime.process_runner)
+        commit_sha = get_head_sha(issue_worktree, runtime.process_runner)
+        tree_result = runtime.process_runner.run(
+            ["git", "rev-parse", "HEAD^{tree}"], cwd=issue_worktree, check=False
+        )
+        tree_hash = tree_result.stdout.strip() if tree_result.return_code == 0 else ""
+        parsed_agent_output = _parse_agent_output(response_text)
+        result = _agent_result(
+            role_name,
+            response_text,
+            legacy_implementation=used_legacy_implementation_entry,
+            output_payload=parsed_agent_output,
+            content_target=(
+                str(context.node.parameters["content_target"])
+                if isinstance(context.node.parameters.get("content_target"), str)
+                else None
+            ),
+        )
+        output_payload: dict[str, object] = {
+            "response": response_text,
+            "commit_sha": commit_sha,
+            "tree_hash": tree_hash,
+            "effective_agent": effective_agent_config,
+        }
+        if role_name in {"content_generation", "planner"}:
+            output_payload.update(parsed_agent_output)
+        return WorkflowExecutionOutcome(
+            result=result,
+            outputs=output_payload,
+            current_commit=commit_sha,
+        )
+
+    def _claim_issue(self, _context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """使用现有 GitHub 评论投标与认领仲裁。"""
+        selected_agent = self._runtime.config.runner.default_agent
+        arbitrate_first_claim(
+            issue_number=self._runtime.issue.number,
+            github_client=self._runtime.github_client,
+            config=self._runtime.config,
+            selected_agent=selected_agent,
+        )
+        return WorkflowExecutionOutcome(
+            result="claimed",
+            outputs={
+                "issue_number": self._runtime.issue.number,
+                "repository_id": self._runtime.repository_id,
+            },
+        )
+
+    def _validate_repository(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """按仓库当前配置重跑真实验证命令并读取提交树。"""
+        worktree_path = self._worktree()
+        ensure_validation_commands_pass(
+            self._runtime.issue,
+            worktree_path,
+            self._runtime.config,
+            self._runtime.process_runner,
+        )
+        head_sha = get_head_sha(worktree_path, self._runtime.process_runner)
+        tree_result = self._runtime.process_runner.run(
+            ["git", "rev-parse", "HEAD^{tree}"], cwd=worktree_path, check=False
+        )
+        if tree_result.return_code != 0:
+            raise RuntimeError("无法读取验证提交的 Git tree。")
+        return WorkflowExecutionOutcome(
+            result="passed",
+            outputs={"commit_sha": head_sha, "tree_hash": tree_result.stdout.strip()},
+            current_commit=head_sha,
+        )
+
+    def _run_delivery_gate(self, _context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """复用 PRD 清单、Change Log 和归档准入门禁。"""
+        try:
+            ensure_prd_delivery_ready(
+                self._runtime.issue,
+                self._worktree(),
+                self._runtime.process_runner,
+            )
+        except PrdDeliveryError as exc:
+            return WorkflowExecutionOutcome(
+                result="repairable",
+                outputs={"ready": False, "reason": str(exc)},
+            )
+        return WorkflowExecutionOutcome(result="passed", outputs={"ready": True})
+
+    def _publish_pull_request(self, _context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """复用带严格副作用账本的 push 和 Draft PR 创建流程。"""
+        issue_worktree = self._worktree()
+        try:
+            push_changes(
+                self._runtime.issue,
+                issue_worktree,
+                self._runtime.config,
+                self._runtime.process_runner,
+                github_client=self._runtime.github_client,
+            )
+            _branch, pr_url = create_draft_pr(
+                self._runtime.issue,
+                issue_worktree,
+                self._runtime.config,
+                self._runtime.github_client,
+                self._runtime.process_runner,
+                content_generator=self._runtime.content_generator,
+            )
+        except Exception as exc:
+            if is_unknown_workflow_write(exc):
+                raise WorkflowOutcomeUnknownError(str(exc)) from exc
+            raise
+        pr_match = re.search(r"/pull/(\d+)", pr_url)
+        output_payload: dict[str, object] = {"pr_url": pr_url}
+        if pr_match:
+            output_payload["pr_number"] = int(pr_match.group(1))
+        return WorkflowExecutionOutcome(result="created", outputs=output_payload)
+
+    def _wait_for_discussion(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """等待 Issue 获得现有 deliberate 标签，并持久保存评论游标。"""
+        issue = self._runtime.github_client.get_issue(self._runtime.issue.number)
+        cursor_value = context.execution.checkpoint or {}
+        comment_cursor = int(cursor_value.get("comment_count", 0))
+        comments = self._runtime.github_client.list_issue_comments(self._runtime.issue.number)
+        if (
+            self._runtime.config.labels.deliberate in issue.labels
+            and len(comments) > comment_cursor
+        ):
+            return WorkflowExecutionOutcome(
+                result="marked",
+                outputs={
+                    "comment_count": len(comments),
+                    "marker": self._runtime.config.labels.deliberate,
+                },
+            )
+        now = datetime.now(timezone.utc)
+        return WorkflowExecutionOutcome(
+            result="waiting",
+            outputs={
+                "comment_count": len(comments),
+                "marker": self._runtime.config.labels.deliberate,
+            },
+            state="waiting",
+            checkpoint={"issue_number": issue.number, "comment_count": len(comments)},
+            resume_after=(now + timedelta(seconds=30)).isoformat(),
+            deadline=(now + timedelta(days=30)).isoformat(),
+        )
+
+    def _monitor_pull_request(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """查询 checkpoint 中同一个 PR，并将处理中状态延迟到下次轮询。"""
+        checkpoint = context.execution.checkpoint or {}
+        external_id = context.inputs.get("external_id") or checkpoint.get("external_id")
+        if not isinstance(external_id, (str, int)):
+            raise ValueError("runner.monitor_ci 需要 external_id PR 编号。")
+        pr_number = int(external_id)
+        pull_request = self._runtime.github_client.get_pull_request_context_by_number(
+            pr_number, require_success=True
+        )
+        if pull_request is None:
+            raise ValueError(f"找不到 PR #{pr_number}。")
+        checks_state = (pull_request.checks_state or "pending").lower()
+        outputs: dict[str, object] = {
+            "external_id": pr_number,
+            "head_sha": pull_request.head_sha,
+            "checks_state": checks_state,
+            "checks_summary": list(pull_request.checks_summary),
+        }
+        if checks_state in {"success", "passed"}:
+            return WorkflowExecutionOutcome(result="completed", outputs=outputs)
+        if checks_state in {"failure", "failed", "error", "cancelled"}:
+            return WorkflowExecutionOutcome(result="failed", outputs=outputs)
+        now = datetime.now(timezone.utc)
+        return WorkflowExecutionOutcome(
+            result="waiting",
+            outputs=outputs,
+            state="waiting",
+            checkpoint={
+                "external_id": pr_number,
+                "external_target_id": pr_number,
+                "target_commit": pull_request.head_sha,
+                "observation_cursor": {
+                    "head_sha": pull_request.head_sha,
+                    "checks_state": checks_state,
+                    "checks_summary": list(pull_request.checks_summary),
+                },
+                "last_check_result": checks_state,
+                "last_checked_at": now.isoformat(),
+                "contract_version": "github-pr-checks-v1",
+            },
+            resume_after=(now + timedelta(seconds=30)).isoformat(),
+            deadline=(now + timedelta(hours=24)).isoformat(),
+        )
+
+    def _worktree(self) -> Path:
+        """创建或复用该 Issue 的既有隔离工作树。"""
+        return create_or_reuse_worktree(
+            self._runtime.repository_root,
+            self._runtime.issue,
+            self._runtime.config,
+            self._runtime.process_runner,
+        )
+
+
+def create_workflow_capability_executors(
+    runtime: WorkflowRuntimeContext,
+) -> dict[str, IWorkflowCapabilityExecutor]:
+    """装配所有已注册节点能力的代码执行器。"""
+    capability_ids = (
+        "agent.lifecycle",
+        "runner.claim",
+        "runner.validation",
+        "runner.delivery_gate",
+        "runner.publish_pr",
+        "runner.discussion_wait",
+        "runner.monitor_ci",
+    )
+    executors: dict[str, IWorkflowCapabilityExecutor] = {
+        capability_id: WorkflowCapabilityAdapter(capability_id, runtime)
+        for capability_id in capability_ids
+    }
+    executors["runner.content_output"] = WorkflowContentOutputAdapter(runtime)
+    return executors
+
+
+def _model_selection_from_snapshot(config_snapshot: dict[str, object]) -> ModelSelection | None:
+    """从持久化的有效配置重建实际模型选择。"""
+    agent_name = config_snapshot.get("agent")
+    model_name = config_snapshot.get("model")
+    effort_name = config_snapshot.get("reasoning_effort")
+    preset_name = config_snapshot.get("preset")
+    if not isinstance(agent_name, str):
+        return None
+    if model_name is None and effort_name is None:
+        return None
+    return ModelSelection(
+        agent=agent_name,
+        model=model_name if isinstance(model_name, str) else None,
+        reasoning_effort=effort_name if isinstance(effort_name, str) else None,
+        preset_name=preset_name if isinstance(preset_name, str) else "",
+    )
+
+
+def _select_default_agent(issue: IssueSummary, config: AppConfig) -> str:
+    """按既有实现阶段的标签、预设和默认优先级选自定义节点 Agent。"""
+    from backend.core.use_cases.agent_runner_agent_selection import choose_agent
+
+    return choose_agent(issue, config, "auto", lifecycle="implementation")
+
+
+def _agent_prompt(context: WorkflowExecutionContext, role_name: str) -> str:
+    """构造包含节点输入、上游结果和运行身份的可审计 Agent 指令。"""
+    issue_number = context.run.issue_number
+    issue_title = context.inputs.get("title", context.run.trigger_inputs.get("title", ""))
+    issue_body = context.inputs.get("body", context.run.trigger_inputs.get("body", ""))
+    issue_url = context.inputs.get("url", context.run.trigger_inputs.get("url", ""))
+    custom_instructions = context.node.parameters.get("instructions", "")
+    explicit_prompt = context.inputs.get("prompt", "")
+    content_target = context.node.parameters.get("content_target")
+    input_context = json.dumps(context.inputs, ensure_ascii=False, sort_keys=True, indent=2)
+    if role_name == "content_generation":
+        target_output = {
+            "issue": '返回 JSON，并包含非空的 "issue" Markdown 字段。',
+            "prompt_issue": '返回 JSON，并包含非空的 "issue" Markdown 字段。',
+            "issue_body": '返回 JSON，并包含非空的 "issue_body" Markdown 字段。',
+            "prd": (
+                '返回 JSON，并包含非空的 "prd" Markdown 与仓库相对路径 "prd_path"。'
+                "PRD 必须以 `# PRD:` 开头并包含 `- GitHub Issue:` 行。"
+            ),
+            "draft_pr": '返回 JSON，并包含非空的 "draft_pr" Markdown 字段。',
+        }.get(str(content_target), '返回 JSON，并包含非空的 "issue" Markdown 字段。')
+        result_marker = "prd" if content_target == "prd" else "issue"
+        output_protocol = (
+            f"只输出 JSON 对象并在末尾写 `KC_RESULT: {result_marker}`。{target_output}"
+        )
+    elif role_name == "closeout":
+        output_protocol = (
+            "成功收尾时写 `KC_RESULT: ready`；无法完成时写 "
+            "`KC_RESULT: needs_human` 或 `KC_RESULT: failed`。"
+        )
+    else:
+        output_protocol = (
+            "输出清晰的结果标记：审核通过使用 `KC_RESULT: approved`，需要返工使用 "
+            "`KC_RESULT: failed`，普通成功使用 `KC_RESULT: success`。"
+        )
+    return "\n".join(
+        (
+            f"工作流节点：{context.node.name} ({context.node.id})",
+            f"节点角色：{role_name}",
+            f"Issue：#{issue_number} {issue_title}",
+            f"Issue 链接：{issue_url}",
+            f"Issue 正文：\n{issue_body}",
+            f"节点指令：\n{custom_instructions}",
+            f"显式输入提示：\n{explicit_prompt}",
+            f"已绑定输入与上游结果：\n{input_context}",
+            "按照节点角色执行。只读审核节点不得修改文件；写入节点通过 .agent-runner/commit-request.json 请求提交，不要直接 git commit。",
+            output_protocol,
+        )
+    )
+
+
+def _agent_result(
+    role_name: str,
+    response_text: str,
+    *,
+    legacy_implementation: bool = False,
+    output_payload: dict[str, object] | None = None,
+    content_target: str | None = None,
+) -> str:
+    """把 Agent 的结构化结果标记映射到能力声明结果。"""
+    result_match = re.search(r"KC_RESULT:\s*([a-z_]+)", response_text, re.IGNORECASE)
+    declared_result = result_match.group(1).lower() if result_match else ""
+    if legacy_implementation:
+        return "success"
+    if role_name in {"verifier", "review", "security_review"}:
+        if declared_result in {"approved", "failed", "needs_human"}:
+            return declared_result
+        return "needs_human"
+    if role_name == "supervisor":
+        return (
+            declared_result
+            if declared_result in {"ready", "needs_human", "failed"}
+            else "needs_human"
+        )
+    if role_name == "content_generation":
+        required_output = {
+            "issue": "issue",
+            "prompt_issue": "issue",
+            "issue_body": "issue_body",
+            "prd": "prd",
+            "draft_pr": "draft_pr",
+        }.get(content_target or "issue", "issue")
+        target_output = (output_payload or {}).get(required_output)
+        if (
+            declared_result in {"prd", "issue"}
+            and bool(content_target == "prd") == (declared_result == "prd")
+            and isinstance(target_output, str)
+            and target_output.strip()
+        ):
+            prd_path = (output_payload or {}).get("prd_path")
+            if content_target != "prd":
+                return declared_result
+            if isinstance(prd_path, str) and prd_path.strip():
+                try:
+                    _validate_prd_artifact_path(prd_path)
+                except ValueError:
+                    return "failed"
+                return declared_result
+        return "failed"
+    if role_name == "closeout":
+        if declared_result in {"ready", "needs_human", "failed"}:
+            return declared_result
+        if declared_result == "success":
+            return "ready"
+        return "failed"
+    if role_name == "deliberate":
+        return (
+            declared_result
+            if declared_result in {"ready", "needs_human", "failed"}
+            else "needs_human"
+        )
+    if declared_result in {"success", "failed", "needs_human"}:
+        return declared_result
+    return "failed"
+
+
+def _workflow_session_phase(node_id: str) -> str:
+    """返回工作流节点隔离的持久 Agent 会话作用域。"""
+    normalized_node_id = re.sub(r"[^a-z0-9_]", "_", node_id.lower())
+    return f"workflow_{normalized_node_id}"
+
+
+def _workflow_invocation_phase(role_name: str) -> str:
+    """将节点角色映射到现有调用观测阶段，未识别角色保留通用阶段。"""
+    phase_by_role = {
+        "implementation": PHASE_IMPLEMENTATION,
+        "fix": PHASE_FIX,
+        "closeout": PHASE_CLOSEOUT,
+        "verifier": PHASE_VERIFICATION,
+        "review": PHASE_REVIEW,
+        "security_review": PHASE_REVIEW,
+        "supervisor": PHASE_SUPERVISOR,
+        "content_generation": PHASE_CONTENT_GENERATION,
+        "deliberate": PHASE_REVIEW,
+    }
+    return phase_by_role.get(role_name, PHASE_UNSPECIFIED)
+
+
+def _parse_agent_output(response_text: str) -> dict[str, object]:
+    """尽力读取 Agent 返回的 JSON 对象，不把解析失败当成功结构。"""
+    match = re.search(r"\{[\s\S]*\}", response_text)
+    if match is None:
+        return {}
+    try:
+        parsed_payload = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(parsed_payload, dict):
+        return {}
+    return {
+        key: value
+        for key, value in parsed_payload.items()
+        if isinstance(key, str)
+        and isinstance(value, (str, int, float, bool, list, dict, type(None)))
+    }
+
+
+def _commit_if_requested(
+    issue: IssueSummary,
+    worktree_path: Path,
+    config: AppConfig,
+    process_runner: IProcessRunner,
+) -> None:
+    """仅当 Agent 提交请求文件存在时通过既有安全代理提交。"""
+    request_path = worktree_path / ".agent-runner" / "commit-request.json"
+    if not request_path.exists():
+        return
+    commit_requested_changes(
+        issue,
+        worktree_path,
+        config,
+        process_runner,
+        expected_branch=resolve_issue_branch(worktree_path, issue, worktree_path=worktree_path),
+    )
+
+
+__all__ = ["WorkflowRuntimeContext", "create_workflow_capability_executors"]

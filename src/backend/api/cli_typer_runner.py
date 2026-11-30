@@ -118,6 +118,14 @@ def run_command(
             help="Target Issue number: only that Issue is processed this pass.",
         ),
     ] = None,
+    workflow: Annotated[
+        str | None,
+        typer.Option(
+            "--workflow",
+            metavar="ID",
+            help="Run this workflow definition for the targeted Issue.",
+        ),
+    ] = None,
     all_ready: Annotated[
         bool,
         typer.Option(
@@ -208,6 +216,7 @@ def run_command(
         as_json=as_json,
         prd_path=prd_path,
         issue=issue,
+        workflow=workflow,
         all_ready=all_ready,
         aggregate_pr=aggregate_pr,
         takeover=takeover,

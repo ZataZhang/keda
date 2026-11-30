@@ -1,15 +1,16 @@
 ---
 name: kedacode-operator
-description: Use KedaCode (kc) for CLI and hosted Runner operation: 装环境、升级迁移、查 Agent 配置、建 issue、查 issue、查生命周期、看其他机器 (`kc peers`)、跑一次、看进度、谁该接手、卡住了、后台跑、托管 Runner/hosted runner、定时任务、CI 交付、浏览器. Read-only requests never start execution.
+description: Use KedaCode (kc) CLI and hosted Runner: workflow configuration, recovery, 装环境、升级迁移、查 Agent 配置、建 issue、查 issue、查生命周期、看其他机器 (`kc peers`)、跑一次、看进度、谁该接手、卡住了、后台跑、托管 Runner/hosted runner、定时任务、CI 交付、浏览器. Read-only requests never start execution.
 ---
 
 # KedaCode Operator
 
-Use this skill when the user asks to operate the KedaCode CLI or its managed runner. Match the request to one route in the table below, read that route's reference file (an absolute path once the skill is installed), then act. If the wording is a CLI direct translation rather than a phrase below, route by the command name. Default-model configuration snapshots (`model_config_snapshot`) are separate from executor reports; read the watch route for source and estimation semantics.
+Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below, read its reference, then act. Direct CLI requests route by command. Read-only requests never start execution. Model snapshots (`model_config_snapshot`) differ from executor reports; see watch for their source and estimates.
 
 ## Routes
 
 | Route | The user may say | Read first |
+| 工作流 | 配置、查看或接续工作流 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
 |---|---|---|
 | 浏览器 | 页面操作 / 截图 | `${CODEBUDDY_SKILL_DIR}/references/browser.md` |
 | 建 issue | 建个 issue / 把 tasks/pending/xxx.md 建成 issue / 开个 Issue / issue create / main 受保护时发布 PRD / 恢复已创建 Issue 的 PRD / `--publish-to-issue-branch` / `--recover-issue <N>` | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |

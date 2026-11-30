@@ -1,0 +1,689 @@
+"""快照工作流运行、调度节点并保存可接续的执行事实。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable, Literal, Protocol
+
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore
+from backend.core.shared.models.workflow import (
+    WorkflowCapability,
+    WorkflowDefinition,
+    WorkflowNode,
+    WorkflowNodeExecution,
+    WorkflowNodeKind,
+    WorkflowNodeState,
+    WorkflowRun,
+    WorkflowRunState,
+)
+from backend.core.use_cases.workflow_definitions import validate_workflow_definition
+
+
+class WorkflowOutcomeUnknownError(RuntimeError):
+    """外部动作可能已执行，但本地无法确认结果。"""
+
+
+class WorkflowResumeBlockedError(RuntimeError):
+    """当前活动执行无法在不重复未知副作用的前提下安全续跑。"""
+
+
+class WorkflowRunClaimedError(RuntimeError):
+    """另一个存活的本机进程正在推进同一个工作流运行。"""
+
+
+@dataclass(frozen=True)
+class WorkflowExecutionContext:
+    """单次节点激活的解析上下文。"""
+
+    run: WorkflowRun
+    execution: WorkflowNodeExecution
+    node: WorkflowNode
+    inputs: dict[str, object]
+    repository_root: Path
+    attempt_index: int
+
+
+@dataclass(frozen=True)
+class WorkflowExecutionOutcome:
+    """能力调用返回的已知结果、等待位置或未知外部事实。"""
+
+    result: str
+    outputs: dict[str, object]
+    state: Literal["completed", "waiting", "unknown"] = "completed"
+    checkpoint: dict[str, object] | None = None
+    resume_after: str | None = None
+    deadline: str | None = None
+    current_commit: str | None = None
+
+
+@dataclass(frozen=True)
+class WorkflowInvocationPlan:
+    """持久记录后即可执行的一次能力调用。"""
+
+    execute: Callable[[], WorkflowExecutionOutcome]
+    effective_agent_config: dict[str, object] | None = None
+    invocation_id: str | None = None
+
+
+class IWorkflowCapabilityExecutor(Protocol):
+    """构造一个尚未产生副作用的能力调用计划。"""
+
+    def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+        """解析实际配置与输入，再返回可执行计划。"""
+
+
+class WorkflowExecutionService:
+    """在严格运行存储上推进冻结定义中的可执行节点。"""
+
+    def __init__(
+        self,
+        store: IWorkflowRunStore,
+        capabilities: Mapping[str, WorkflowCapability],
+        executors: Mapping[str, IWorkflowCapabilityExecutor],
+    ) -> None:
+        """绑定严格存储、能力描述目录与代码执行适配器。"""
+        self._store = store
+        self._capabilities = capabilities
+        self._executors = executors
+
+    def start_run(
+        self,
+        *,
+        repository_id: str,
+        issue_number: int,
+        workflow_definition: WorkflowDefinition,
+        trigger_inputs: dict[str, object],
+        explicit_invocation_overrides: dict[str, object] | None = None,
+        current_commit: str | None = None,
+    ) -> WorkflowRun:
+        """校验定义并原子保存冻结版本和入口节点。"""
+        validate_workflow_definition(workflow_definition, self._capabilities)
+        now = _utc_now()
+        workflow_run = WorkflowRun(
+            run_id=str(uuid.uuid4()),
+            repository_id=repository_id,
+            issue_number=issue_number,
+            workflow_id=workflow_definition.id,
+            revision=workflow_definition.revision,
+            definition_digest=_definition_digest(workflow_definition),
+            frozen_definition=workflow_definition,
+            trigger_inputs=trigger_inputs,
+            explicit_invocation_overrides=explicit_invocation_overrides or {},
+            state=WorkflowRunState.PENDING,
+            created_at=now,
+            updated_at=now,
+            current_commit=current_commit,
+        )
+        incoming_node_ids = {edge.target for edge in workflow_definition.edges}
+        initial_executions = [
+            _new_execution(
+                run_id=workflow_run.run_id,
+                node_id=workflow_node.id,
+                activation_index=1,
+                inputs=_resolve_bindings(
+                    workflow_node.inputs,
+                    trigger_inputs=trigger_inputs,
+                    executions=(),
+                ),
+            )
+            for workflow_node in workflow_definition.nodes
+            if workflow_node.id not in incoming_node_ids
+        ]
+        return self._store.create_run(workflow_run, initial_executions)
+
+    def process_run(
+        self,
+        run_id: str,
+        repository_root: Path,
+        *,
+        max_nodes: int = 100,
+        force_waiting: bool = False,
+        explicit_resume: bool = False,
+        fail_if_claimed: bool = False,
+    ) -> WorkflowRun:
+        """在同机单运行认领内推进工作流，等待节点到期后可由后台接续。"""
+        if max_nodes < 1:
+            raise ValueError("max_nodes 必须为正数。")
+        workflow_run = self._store.get_run(run_id)
+        if workflow_run is None:
+            raise FileNotFoundError(f"找不到工作流运行：{run_id}。")
+        if not self._store.claim_run(run_id):
+            if fail_if_claimed:
+                raise WorkflowRunClaimedError(f"工作流运行 {run_id} 正由另一个本机进程推进。")
+            return workflow_run
+        try:
+            if explicit_resume:
+                self._prepare_explicit_resume_claimed(workflow_run)
+            return self._process_claimed_run(
+                run_id,
+                repository_root,
+                max_nodes=max_nodes,
+                force_waiting=force_waiting,
+            )
+        finally:
+            self._store.release_run(run_id)
+
+    def _process_claimed_run(
+        self,
+        run_id: str,
+        repository_root: Path,
+        *,
+        max_nodes: int,
+        force_waiting: bool,
+    ) -> WorkflowRun:
+        """运行已由当前进程认领的工作流节点。"""
+        for _node_number in range(max_nodes):
+            workflow_run = self._store.get_run(run_id)
+            if workflow_run is None:
+                raise FileNotFoundError(f"找不到工作流运行：{run_id}。")
+            if workflow_run.state in {
+                WorkflowRunState.SUCCEEDED,
+                WorkflowRunState.FAILED,
+                WorkflowRunState.CANCELLED,
+                WorkflowRunState.NEEDS_RECONCILIATION,
+            }:
+                return workflow_run
+            execution = self._store.claim_next_execution(run_id, force_waiting=force_waiting)
+            force_waiting = False
+            if execution is None:
+                return workflow_run
+            node = next(
+                (
+                    workflow_node
+                    for workflow_node in workflow_run.frozen_definition.nodes
+                    if workflow_node.id == execution.node_id
+                ),
+                None,
+            )
+            if node is None:
+                raise RuntimeError(f"冻结定义缺少执行节点 {execution.node_id}。")
+            if _deadline_has_passed(_effective_deadline(node, execution)):
+                self._record_outcome(
+                    workflow_run,
+                    execution,
+                    node,
+                    WorkflowExecutionOutcome(
+                        result="failed",
+                        outputs={
+                            "error_summary": (f"节点 {node.id} 超过其持久等待或执行预算期限。")
+                        },
+                    ),
+                    attempt_id=None,
+                )
+                continue
+            executor = self._executors.get(node.capability)
+            if executor is None:
+                self._finish_without_executor(workflow_run, execution, node)
+                continue
+            known_executions = self._store.list_executions(run_id)
+            resolved_inputs = _resolve_bindings(
+                node.inputs,
+                trigger_inputs=workflow_run.trigger_inputs,
+                executions=known_executions,
+            )
+            fingerprint = _stable_digest(resolved_inputs)
+            execution = self._store.record_execution_inputs(
+                execution.execution_id,
+                resolved_inputs,
+                fingerprint,
+            )
+            prior_attempts = [
+                attempt
+                for attempt in self._store.list_attempts(run_id)
+                if attempt.execution_id == execution.execution_id
+            ]
+            context = WorkflowExecutionContext(
+                run=workflow_run,
+                execution=execution,
+                node=node,
+                inputs=resolved_inputs,
+                repository_root=repository_root,
+                attempt_index=len(prior_attempts) + 1,
+            )
+            try:
+                plan = executor.prepare(context)
+            except Exception as exc:  # noqa: BLE001 - configuration failure has no side effect.
+                failed_attempt = self._store.start_attempt(execution.execution_id, None, None)
+                self._store.finish_attempt(failed_attempt.attempt_id, "failed", str(exc))
+                self._handle_execution_failure(workflow_run, execution, node, str(exc))
+                continue
+            attempt = self._store.start_attempt(
+                execution.execution_id,
+                plan.effective_agent_config,
+                plan.invocation_id,
+            )
+            try:
+                outcome = plan.execute()
+            except WorkflowOutcomeUnknownError as exc:
+                self._store.mark_needs_reconciliation(
+                    execution.execution_id,
+                    str(exc),
+                    attempt_id=attempt.attempt_id,
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001 - retry policy is persisted per node.
+                self._store.finish_attempt(attempt.attempt_id, "failed", str(exc))
+                self._handle_execution_failure(workflow_run, execution, node, str(exc))
+                continue
+            self._record_outcome(workflow_run, execution, node, outcome, attempt.attempt_id)
+        return self._store.get_run(run_id) or _missing_run(run_id)
+
+    def _prepare_explicit_resume_claimed(self, workflow_run: WorkflowRun) -> None:
+        """已持有运行认领时预检并重排可安全核对的中断工具节点。"""
+        run_id = workflow_run.run_id
+        node_by_id = {
+            workflow_node.id: workflow_node
+            for workflow_node in workflow_run.frozen_definition.nodes
+        }
+        interrupted_executions = [
+            execution
+            for execution in self._store.list_executions(run_id)
+            if execution.state
+            in {
+                WorkflowNodeState.RUNNING,
+                WorkflowNodeState.NEEDS_RECONCILIATION,
+            }
+        ]
+        resumable_executions: list[WorkflowNodeExecution] = []
+        for execution in interrupted_executions:
+            node = node_by_id.get(execution.node_id)
+            if node is None:
+                raise WorkflowResumeBlockedError(
+                    f"冻结定义缺少活动节点 {execution.node_id}，不能安全续跑。"
+                )
+            if node.kind is WorkflowNodeKind.AGENT:
+                raise WorkflowResumeBlockedError(
+                    f"Agent 节点 {node.id} 的结果尚未核实。请先核对 Agent 会话和工作树，再决定是否重试。"
+                )
+            resumable_executions.append(execution)
+        for execution in resumable_executions:
+            requeued = self._store.requeue_interrupted_execution(
+                execution.execution_id,
+                allowed_states=[
+                    execution.state.value,
+                ],
+                reason="操作员显式恢复；能力适配器将先读取已保存的目标与外部恢复账本。",
+            )
+            if not requeued:
+                continue
+
+    def _record_outcome(
+        self,
+        workflow_run: WorkflowRun,
+        execution: WorkflowNodeExecution,
+        node: WorkflowNode,
+        outcome: WorkflowExecutionOutcome,
+        attempt_id: str | None,
+    ) -> None:
+        """记录一次已返回的节点结果，并同事务创建后续节点。"""
+        capability = self._capabilities[node.capability]
+        if outcome.result not in capability.outputs:
+            if attempt_id is not None:
+                self._store.finish_attempt(
+                    attempt_id,
+                    "failed",
+                    f"能力返回了未声明的结果 {outcome.result}。",
+                )
+            self._handle_execution_failure(
+                workflow_run,
+                execution,
+                node,
+                f"能力 {node.capability} 返回未声明结果 {outcome.result}。",
+            )
+            return
+        if outcome.state == "unknown":
+            self._store.mark_needs_reconciliation(
+                execution.execution_id,
+                "外部结果未知。",
+                attempt_id=attempt_id,
+            )
+            return
+        if outcome.state == "waiting":
+            if (
+                outcome.checkpoint is None
+                or outcome.resume_after is None
+                or outcome.deadline is None
+            ):
+                if attempt_id is not None:
+                    self._store.finish_attempt(
+                        attempt_id,
+                        "failed",
+                        "waiting 结果必须带 checkpoint、resume_after 和 deadline。",
+                    )
+                self._handle_execution_failure(
+                    workflow_run,
+                    execution,
+                    node,
+                    "waiting 结果必须带 checkpoint、resume_after 和 deadline。",
+                )
+                return
+            try:
+                resume_after = _parse_aware_datetime(
+                    outcome.resume_after, field_name="resume_after"
+                )
+                deadline = _effective_deadline(node, execution, outcome.deadline)
+            except ValueError as exc:
+                if attempt_id is not None:
+                    self._store.finish_attempt(attempt_id, "failed", str(exc))
+                self._handle_execution_failure(workflow_run, execution, node, str(exc))
+                return
+            if _deadline_has_passed(deadline):
+                if attempt_id is not None:
+                    self._store.finish_attempt(attempt_id, "succeeded")
+                self._record_outcome(
+                    workflow_run,
+                    execution,
+                    node,
+                    WorkflowExecutionOutcome(
+                        result="failed",
+                        outputs={
+                            **outcome.outputs,
+                            "error_summary": f"节点 {node.id} 的等待预算已耗尽。",
+                        },
+                    ),
+                    attempt_id=None,
+                )
+                return
+            resume_after = min(resume_after, deadline)
+            self._store.save_waiting_checkpoint(
+                execution.execution_id,
+                outcome.checkpoint,
+                resume_after.isoformat(),
+                deadline.isoformat(),
+                outcome.result,
+                outcome.outputs,
+                attempt_id=attempt_id,
+            )
+            return
+
+        execution_history = list(self._store.list_executions(workflow_run.run_id))
+        activation_counts = _activation_counts(execution_history)
+        successors: list[WorkflowNodeExecution] = []
+        next_activation_limited = False
+        completed_execution = execution.model_copy(
+            update={
+                "state": (
+                    WorkflowNodeState.FAILED
+                    if outcome.result in {"failed", "blocked", "needs_human"}
+                    else WorkflowNodeState.SUCCEEDED
+                ),
+                "outputs": outcome.outputs,
+                "result": outcome.result,
+                "updated_at": _utc_now(),
+            }
+        )
+        completion_history = [
+            existing_execution
+            for existing_execution in execution_history
+            if existing_execution.execution_id != execution.execution_id
+        ] + [completed_execution]
+        for edge in workflow_run.frozen_definition.edges:
+            if edge.source != node.id or edge.on_result != outcome.result:
+                continue
+            target_node = next(
+                workflow_node
+                for workflow_node in workflow_run.frozen_definition.nodes
+                if workflow_node.id == edge.target
+            )
+            activation_index = activation_counts.get(target_node.id, 0) + 1
+            if (
+                target_node.max_activations is not None
+                and activation_index > target_node.max_activations
+            ):
+                next_activation_limited = True
+                continue
+            successor_inputs = _resolve_bindings(
+                target_node.inputs,
+                trigger_inputs=workflow_run.trigger_inputs,
+                executions=completion_history,
+            )
+            successors.append(
+                _new_execution(
+                    run_id=workflow_run.run_id,
+                    node_id=target_node.id,
+                    activation_index=activation_index,
+                    inputs=successor_inputs,
+                )
+            )
+
+        existing_work = [
+            existing_execution
+            for existing_execution in execution_history
+            if existing_execution.execution_id != execution.execution_id
+            and existing_execution.state in {WorkflowNodeState.PENDING, WorkflowNodeState.WAITING}
+        ]
+        if next_activation_limited:
+            run_state = WorkflowRunState.FAILED
+        elif successors or existing_work:
+            run_state = (
+                WorkflowRunState.WAITING
+                if not successors
+                and existing_work
+                and all(item.state is WorkflowNodeState.WAITING for item in existing_work)
+                else WorkflowRunState.RUNNING
+            )
+        elif outcome.result in {"failed", "blocked", "needs_human"}:
+            run_state = WorkflowRunState.FAILED
+        else:
+            run_state = WorkflowRunState.SUCCEEDED
+        self._store.finish_execution(
+            completed_execution,
+            successors,
+            run_state,
+            current_commit=outcome.current_commit,
+            attempt_id=attempt_id,
+        )
+
+    def _handle_execution_failure(
+        self,
+        workflow_run: WorkflowRun,
+        execution: WorkflowNodeExecution,
+        node: WorkflowNode,
+        error_summary: str,
+    ) -> None:
+        """按节点 retry_budget 重试同一激活，耗尽后走 failed 分支。"""
+        attempt_count = len(
+            [
+                attempt
+                for attempt in self._store.list_attempts(workflow_run.run_id)
+                if attempt.execution_id == execution.execution_id
+            ]
+        )
+        if attempt_count <= node.retry_budget:
+            self._store.retry_execution(execution.execution_id)
+            return
+        self._finish_known_failure(workflow_run, execution, node, error_summary)
+
+    def _finish_without_executor(
+        self,
+        workflow_run: WorkflowRun,
+        execution: WorkflowNodeExecution,
+        node: WorkflowNode,
+    ) -> None:
+        """将未实现适配器显式转成失败分支。"""
+        self._finish_known_failure(
+            workflow_run,
+            execution,
+            node,
+            f"能力 {node.capability} 尚无执行适配器。",
+        )
+
+    def _finish_known_failure(
+        self,
+        workflow_run: WorkflowRun,
+        execution: WorkflowNodeExecution,
+        node: WorkflowNode,
+        error_summary: str,
+    ) -> None:
+        """以失败分支推进，或将没有失败分支的能力标为终态失败。"""
+        capability = self._capabilities[node.capability]
+        if "failed" in capability.outputs:
+            self._record_outcome(
+                workflow_run,
+                execution,
+                node,
+                WorkflowExecutionOutcome(
+                    result="failed",
+                    outputs={"error_summary": error_summary},
+                ),
+                attempt_id=None,
+            )
+            return
+        failed_execution = execution.model_copy(
+            update={
+                "state": WorkflowNodeState.FAILED,
+                "outputs": {"error_summary": error_summary},
+                "result": "failed",
+                "updated_at": _utc_now(),
+            }
+        )
+        self._store.finish_execution(failed_execution, (), WorkflowRunState.FAILED)
+
+
+def _resolve_bindings(
+    bindings: Mapping[str, object],
+    *,
+    trigger_inputs: Mapping[str, object],
+    executions: Sequence[WorkflowNodeExecution],
+) -> dict[str, object]:
+    """将 trigger 和上游节点输出引用解析成实际节点输入。"""
+    latest_outputs: dict[str, dict[str, object]] = {}
+    for execution in executions:
+        if execution.state in {
+            WorkflowNodeState.SUCCEEDED,
+            WorkflowNodeState.FAILED,
+        }:
+            latest_outputs[execution.node_id] = execution.outputs
+
+    def resolve(value: object, binding_name: str | None = None) -> object:
+        if isinstance(value, Mapping):
+            if value == {"source": "trigger"}:
+                if binding_name is not None and binding_name in trigger_inputs:
+                    return trigger_inputs[binding_name]
+                return dict(trigger_inputs)
+            if set(value) == {"node", "output"}:
+                source_node_id = str(value["node"])
+                output_name = str(value["output"])
+                source_outputs = latest_outputs.get(source_node_id, {})
+                if output_name not in source_outputs:
+                    raise ValueError(f"上游节点 {source_node_id} 未产生所需输出 {output_name}。")
+                return source_outputs[output_name]
+            return {str(key): resolve(child_value, str(key)) for key, child_value in value.items()}
+        if isinstance(value, list):
+            return [resolve(child_value, binding_name) for child_value in value]
+        return value
+
+    return {
+        binding_name: resolve(binding_value, binding_name)
+        for binding_name, binding_value in bindings.items()
+    }
+
+
+def _new_execution(
+    *,
+    run_id: str,
+    node_id: str,
+    activation_index: int,
+    inputs: dict[str, object],
+) -> WorkflowNodeExecution:
+    """生成不与同一运行中其他激活冲突的初始节点记录。"""
+    now = _utc_now()
+    return WorkflowNodeExecution(
+        execution_id=str(uuid.uuid4()),
+        run_id=run_id,
+        node_id=node_id,
+        activation_index=activation_index,
+        state=WorkflowNodeState.PENDING,
+        input_fingerprint=_stable_digest(inputs),
+        inputs=inputs,
+        outputs={},
+        result=None,
+        checkpoint=None,
+        resume_after=None,
+        deadline=None,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _effective_deadline(
+    node: WorkflowNode,
+    execution: WorkflowNodeExecution,
+    declared_deadline: str | None = None,
+) -> datetime | None:
+    """计算节点声明截止时间与激活预算中更早的 UTC 期限。"""
+    candidate_deadlines: list[datetime] = []
+    persisted_deadline = declared_deadline or execution.deadline
+    if persisted_deadline is not None:
+        candidate_deadlines.append(_parse_aware_datetime(persisted_deadline, field_name="deadline"))
+    if node.budget_seconds is not None:
+        activation_started_at = _parse_aware_datetime(
+            execution.created_at, field_name="execution.created_at"
+        )
+        candidate_deadlines.append(activation_started_at + timedelta(seconds=node.budget_seconds))
+    return min(candidate_deadlines) if candidate_deadlines else None
+
+
+def _parse_aware_datetime(value: str | None, *, field_name: str) -> datetime:
+    """解析带时区的 ISO 时间，拒绝无法安全比较的墙钟值。"""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"工作流 {field_name} 必须是带时区的 ISO 时间。")
+    try:
+        parsed_datetime = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"工作流 {field_name} 不是有效的 ISO 时间。") from exc
+    if parsed_datetime.tzinfo is None:
+        raise ValueError(f"工作流 {field_name} 必须包含时区偏移。")
+    return parsed_datetime.astimezone(timezone.utc)
+
+
+def _deadline_has_passed(deadline: datetime | None) -> bool:
+    """检查持久期限是否已经到达。"""
+    return deadline is not None and datetime.now(timezone.utc) >= deadline
+
+
+def _activation_counts(executions: Sequence[WorkflowNodeExecution]) -> dict[str, int]:
+    """返回每个节点已经持久化的激活数量。"""
+    counts: dict[str, int] = {}
+    for execution in executions:
+        counts[execution.node_id] = max(
+            counts.get(execution.node_id, 0), execution.activation_index
+        )
+    return counts
+
+
+def _stable_digest(value: object) -> str:
+    """计算任意 JSON 输入的规范化 SHA-256。"""
+    canonical_json = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
+
+def _definition_digest(definition: WorkflowDefinition) -> str:
+    """冻结摘要同时包含 revision 和实际定义正文。"""
+    return _stable_digest(definition.model_dump(mode="json"))
+
+
+def _utc_now() -> str:
+    """返回带 UTC 偏移的机器时间戳。"""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _missing_run(run_id: str) -> WorkflowRun:
+    """在并发删除时产生明确错误，不返回空状态。"""
+    raise FileNotFoundError(f"找不到工作流运行：{run_id}。")
+
+
+__all__ = [
+    "IWorkflowCapabilityExecutor",
+    "WorkflowExecutionContext",
+    "WorkflowExecutionOutcome",
+    "WorkflowExecutionService",
+    "WorkflowInvocationPlan",
+    "WorkflowOutcomeUnknownError",
+]

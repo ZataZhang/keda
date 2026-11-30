@@ -29,6 +29,7 @@ from backend.api.routes import (
     agent_runner_console_runs,
     agent_runner_idea_inbox,
     agent_runner_lifecycle_agents,
+    agent_runner_workflows,
     agent_runner_backlog,
     hosted_credentials,
     local_auth,
@@ -117,6 +118,7 @@ def create_app() -> FastAPI:
     application.include_router(agent_runner_console_evaluation.router, prefix="/api/v1")
     application.include_router(agent_runner_backlog.router, prefix="/api/v1")
     application.include_router(agent_runner_lifecycle_agents.router, prefix="/api/v1")
+    application.include_router(agent_runner_workflows.router, prefix="/api/v1")
     application.include_router(agent_runner_idea_inbox.router, prefix="/api/v1")
     settings = load_fresh_agent_runner_settings()
     if hosted_console_enabled(settings):

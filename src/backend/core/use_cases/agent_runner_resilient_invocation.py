@@ -70,7 +70,10 @@ def run_agent_with_prompt_resilient(
     agent_config = forwarded_options.get("config")
     if not isinstance(agent_config, AppConfig):
         agent_config = AppConfig()
-    raw_phase = forwarded_options.get("invocation_phase", run_agent_once_module.PHASE_UNSPECIFIED)
+    raw_phase = forwarded_options.get(
+        "session_phase",
+        forwarded_options.get("invocation_phase", run_agent_once_module.PHASE_UNSPECIFIED),
+    )
     session_scope = run_agent_once_module.AgentSessionScope(
         issue_number=(
             agent_call_issue.number if isinstance(agent_call_issue, IssueSummary) else None

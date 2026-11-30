@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "delivery",
+  "revision": "builtin-v1",
+  "trigger": "ready_issue",
+  "nodes": [
+    {"id": "claim", "name": "认领 Issue", "kind": "tool", "capability": "runner.claim", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 0},
+    {"id": "implement", "name": "实现", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "implementation"}, "retry_budget": 2},
+    {"id": "check", "name": "执行检查", "kind": "tool", "capability": "runner.validation", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 0, "max_activations": 4},
+    {"id": "verifier", "name": "独立校验", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "verifier"}, "retry_budget": 1},
+    {"id": "gate", "name": "交付门禁", "kind": "tool", "capability": "runner.delivery_gate", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 0, "max_activations": 3},
+    {"id": "review", "name": "审核", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "review"}, "retry_budget": 1},
+    {"id": "publish", "name": "创建或复用 Draft PR", "kind": "tool", "capability": "runner.publish_pr", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 1},
+    {"id": "supervisor", "name": "监督", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "supervisor"}, "retry_budget": 1},
+    {"id": "fix", "name": "修复", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "fix"}, "retry_budget": 1, "max_activations": 3},
+    {"id": "closeout", "name": "收尾", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "closeout"}, "retry_budget": 1, "max_activations": 2}
+  ],
+  "edges": [
+    {"source": "claim", "on_result": "claimed", "target": "implement"},
+    {"source": "implement", "on_result": "success", "target": "check"},
+    {"source": "check", "on_result": "passed", "target": "verifier"},
+    {"source": "check", "on_result": "failed", "target": "fix"},
+    {"source": "fix", "on_result": "success", "target": "check"},
+    {"source": "verifier", "on_result": "approved", "target": "gate"},
+    {"source": "gate", "on_result": "passed", "target": "review"},
+    {"source": "gate", "on_result": "repairable", "target": "closeout"},
+    {"source": "closeout", "on_result": "ready", "target": "gate"},
+    {"source": "review", "on_result": "approved", "target": "publish"},
+    {"source": "publish", "on_result": "created", "target": "supervisor"}
+  ]
+}

@@ -1121,6 +1121,89 @@ export type LifecycleAgentSource =
 /** 矩阵编辑视角：全局层（config.toml）或仓库层（.kedacode.toml）。 */
 export type LifecycleAgentScope = "global" | "repository";
 
+/** 可配置工作流中的节点实例，由 CLI 定义并由 Console 只读呈现。 */
+export type WorkflowNodeDefinition = {
+  id: string;
+  name: string;
+  kind: "agent" | "tool" | "wait";
+  capability: string;
+  inputs: Record<string, unknown>;
+  parameters: Record<string, unknown>;
+  retry_budget: number;
+  max_activations: number | null;
+  budget_seconds: number | null;
+  trigger: string | null;
+};
+
+/** 工作流的不可变定义版本。 */
+export type WorkflowDefinitionView = {
+  schema_version: 1;
+  id: string;
+  revision: string;
+  trigger: string;
+  nodes: WorkflowNodeDefinition[];
+  edges: { source: string; on_result: string; target: string }[];
+};
+
+/** 定义读取接口返回的来源和内容。 */
+export type WorkflowDefinitionEntry = {
+  definition: WorkflowDefinitionView;
+  source: "builtin" | "repository";
+};
+
+/** 能力目录中的输入、输出和恢复语义。 */
+export type WorkflowCapabilityEntry = {
+  id: string;
+  version: string;
+  name: string;
+  kind: "agent" | "tool" | "wait";
+  description: string;
+  inputs: Record<string, string>;
+  parameters: Record<string, unknown>;
+  outputs: Record<string, string>;
+  recovery: string;
+};
+
+/** 持久化工作流运行详情。 */
+export type WorkflowRunDetail = {
+  run: {
+    run_id: string;
+    repository_id: string;
+    issue_number: number;
+    workflow_id: string;
+    revision: string;
+    definition_digest: string;
+    frozen_definition: WorkflowDefinitionView;
+    state: string;
+    created_at: string;
+    updated_at: string;
+    current_commit: string | null;
+  };
+  executions: {
+    execution_id: string;
+    node_id: string;
+    activation_index: number;
+    state: string;
+    inputs: Record<string, unknown>;
+    outputs: Record<string, unknown>;
+    result: string | null;
+    checkpoint: Record<string, unknown> | null;
+    resume_after: string | null;
+    deadline: string | null;
+  }[];
+  attempts: {
+    attempt_id: string;
+    execution_id: string;
+    attempt_index: number;
+    state: string;
+    effective_agent_config: Record<string, unknown> | null;
+    invocation_id: string | null;
+    error_summary: string | null;
+    started_at: string;
+    finished_at: string | null;
+  }[];
+};
+
 /**
  * 单个已注册 agent 在本机的可用性事实。
  *

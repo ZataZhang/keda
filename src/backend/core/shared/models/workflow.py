@@ -1,0 +1,166 @@
+"""可配置工作流定义与运行事实模型。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+
+
+class WorkflowNodeKind(StrEnum):
+    """工作流节点的执行类别。"""
+
+    AGENT = "agent"
+    TOOL = "tool"
+    WAIT = "wait"
+
+
+class WorkflowRunState(StrEnum):
+    """工作流运行的持久状态。"""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    WAITING = "waiting"
+    NEEDS_RECONCILIATION = "needs_reconciliation"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class WorkflowNodeState(StrEnum):
+    """单次节点激活的持久状态。"""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    WAITING = "waiting"
+    NEEDS_RECONCILIATION = "needs_reconciliation"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class WorkflowCapability(BaseModel):
+    """注册能力的可发现描述。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9_.-]{1,95}$")
+    version: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+    kind: WorkflowNodeKind
+    description: str = Field(min_length=1, max_length=500)
+    inputs: dict[str, str] = Field(default_factory=dict)
+    parameters: dict[str, object] = Field(default_factory=dict)
+    outputs: dict[str, str] = Field(default_factory=dict)
+    recovery: str = Field(min_length=1, max_length=120)
+
+
+class WorkflowNode(BaseModel):
+    """工作流中的可复用节点实例。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$")
+    name: str = Field(min_length=1, max_length=160)
+    kind: WorkflowNodeKind
+    capability: str = Field(pattern=r"^[a-z][a-z0-9_.-]{1,95}$")
+    inputs: dict[str, object] = Field(default_factory=dict)
+    parameters: dict[str, object] = Field(default_factory=dict)
+    retry_budget: StrictInt = Field(default=0, ge=0, le=100)
+    max_activations: StrictInt | None = Field(default=None, gt=0, le=1000)
+    budget_seconds: StrictInt | None = Field(default=None, gt=0, le=31_536_000)
+    trigger: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class WorkflowEdge(BaseModel):
+    """按节点结果选择的有向连接。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$")
+    on_result: str = Field(pattern=r"^[a-z][a-z0-9_.-]{0,95}$")
+    target: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$")
+
+
+class WorkflowDefinition(BaseModel):
+    """持久化的工作流定义。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal[1] = 1
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    revision: str = Field(min_length=1, max_length=128)
+    trigger: str = Field(min_length=1, max_length=120)
+    nodes: tuple[WorkflowNode, ...] = Field(min_length=1, max_length=256)
+    edges: tuple[WorkflowEdge, ...] = Field(default_factory=tuple, max_length=1024)
+
+
+class WorkflowRun(BaseModel):
+    """与定义 revision 绑定的运行快照。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    run_id: str
+    repository_id: str
+    issue_number: int
+    workflow_id: str
+    revision: str
+    definition_digest: str
+    frozen_definition: WorkflowDefinition
+    state: WorkflowRunState
+    trigger_inputs: dict[str, object] = Field(default_factory=dict)
+    explicit_invocation_overrides: dict[str, object] = Field(default_factory=dict)
+    created_at: str
+    updated_at: str
+    current_commit: str | None = None
+
+
+class WorkflowNodeExecution(BaseModel):
+    """工作流节点的一次激活和其恢复位置。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    execution_id: str
+    run_id: str
+    node_id: str
+    activation_index: int = Field(ge=1)
+    state: WorkflowNodeState
+    input_fingerprint: str
+    inputs: dict[str, object] = Field(default_factory=dict)
+    outputs: dict[str, object] = Field(default_factory=dict)
+    result: str | None = None
+    checkpoint: dict[str, object] | None = None
+    resume_after: str | None = None
+    deadline: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class WorkflowNodeAttempt(BaseModel):
+    """一次实际能力调用及其当时生效的配置。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempt_id: str
+    execution_id: str
+    attempt_index: int = Field(ge=1)
+    state: Literal["running", "succeeded", "failed", "unknown"]
+    effective_agent_config: dict[str, object] | None = None
+    invocation_id: str | None = None
+    error_summary: str | None = None
+    started_at: str
+    finished_at: str | None = None
+
+
+def workflow_definition_digest(definition: WorkflowDefinition) -> str:
+    """计算不包含 revision 字段的规范化定义摘要。"""
+    canonical_definition_json = json.dumps(
+        definition.model_dump(mode="json", exclude={"revision"}),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical_definition_json.encode("utf-8")).hexdigest()

@@ -1333,6 +1333,12 @@ git branch -d issue-<number>
 
 `kc run` 与 `kc daemon` 的职责边界是显式契约：**run = 手动单次、定向执行**（一条命令只处理一个目标，但**多条 `--issue` 命令之间互不阻塞，可并发**，见下节），不调度、不碰合并、不涉及 autopilot；**daemon = 无人值守常驻轮询**，是唯一运行 Backlog 自动推进阶段的地方。
 
+### 显式配置工作流
+
+默认 `kc run` 与 daemon 继续执行现有生命周期管线。需要按定义执行时，可显式使用 `kc run --issue <N> --workflow <id>`；该入口只接受单个 Issue，不能与 PRD 路径、队列轮询或 `--fast-merge` / `--direct-pr` 旧旁路旗标组合。FAST / DIRECT 的原有语义只适用于旧入口，工作流模式必须在定义中表达所需步骤。
+
+`kc workflow` 提供内置模板复制、节点增改、连接、校验、运行查询与续跑。完整命令、revision 冲突处理和 Console 的只读查看方式见[可配置工作流指南](configurable-workflows.md)。
+
 ### 前台进度事件（`kc run --progress`）
 
 `--progress` 让调用方在等待前台 `kc run` 时持续收到可解析的状态事件。Agent 原始输出仍流到 stdout；结构化事件写到 stderr，并统一以 `KC_PROGRESS ` 开头，调用方只需过滤该前缀。stderr 还可能包含普通诊断日志。调用方需要保持进程会话打开并实时读取 stderr；命令结束后不会再异步唤醒调用方。

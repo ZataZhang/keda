@@ -86,6 +86,7 @@ from backend.api.cli_parsed_commands.skill import (
     run_skill_repair_operator_command,
 )
 from backend.api.cli_parsed_commands.worktree import run_worktree_command
+from backend.api.cli_parsed_commands.workflow import run_workflow_command
 from backend.api.cli_parsed_context import ParsedCommandContext
 
 __all__ = ["ParsedCommandContext", "dispatch_parsed_command"]
@@ -94,6 +95,16 @@ __all__ = ["ParsedCommandContext", "dispatch_parsed_command"]
 _DISPATCH_TABLE: dict[str, callable] = {
     "init": run_init_command,
     "workflow install": run_workflow_install_command,
+    "workflow capabilities": run_workflow_command,
+    "workflow list": run_workflow_command,
+    "workflow show": run_workflow_command,
+    "workflow validate": run_workflow_command,
+    "workflow create": run_workflow_command,
+    "workflow apply": run_workflow_command,
+    "workflow node add": run_workflow_command,
+    "workflow node update": run_workflow_command,
+    "workflow connect": run_workflow_command,
+    "workflow resume": run_workflow_command,
     "skill install": run_skill_install_command,
     "skill repair-operator": run_skill_repair_operator_command,
     "takeover": run_takeover_command,

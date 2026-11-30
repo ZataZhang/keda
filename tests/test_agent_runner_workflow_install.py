@@ -86,6 +86,34 @@ def test_every_expected_file_is_packaged() -> None:
     assert not missing_paths, f"这些模板文件没有被打进包：{missing_paths}"
 
 
+def test_template_iteration_skips_python_cache_files(tmp_path: Path, monkeypatch) -> None:
+    """安装器只复制模板资源，不把运行时生成的 Python 缓存当成模板。"""
+    from backend.engines.agent_runner import workflow_install
+
+    fake_template_root = tmp_path / "templates" / "preview"
+    script_path = fake_template_root / "scripts" / "deploy-preview.py"
+    cache_path = fake_template_root / "scripts" / "__pycache__" / "deploy-preview.pyc"
+    script_path.parent.mkdir(parents=True)
+    cache_path.parent.mkdir(parents=True)
+    script_path.write_text("print('ready')\n", encoding="utf-8")
+    cache_path.write_bytes(b"compiled cache")
+    monkeypatch.setattr(
+        workflow_install,
+        "files",
+        lambda _package_name: fake_template_root.parent,
+    )
+    _init_iar(tmp_path)
+
+    result = install_workflow(
+        WorkflowInstallOptions(cwd=tmp_path, name="preview"),
+        process_runner=_make_fake_runner(tmp_path),
+    )
+
+    assert [plan.source_relative_path for plan in result.template_file_plans] == [
+        "scripts/deploy-preview.py"
+    ]
+
+
 def test_deploy_preview_sh_keeps_executable_bit() -> None:
     """The bundled deploy-preview.sh must keep its 0755 permission."""
     template_root = files(TEMPLATE_PACKAGE_NAME) / "preview"

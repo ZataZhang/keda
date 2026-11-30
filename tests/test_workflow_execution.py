@@ -1,0 +1,494 @@
+"""工作流定义、严格运行快照与持久等待的核心行为。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from backend.core.shared.models.workflow import (
+    WorkflowCapability,
+    WorkflowDefinition,
+    WorkflowNode,
+    WorkflowNodeKind,
+    WorkflowRunState,
+)
+from backend.core.use_cases.workflow_definitions import (
+    AddWorkflowNodeRequest,
+    CreateWorkflowRequest,
+    WorkflowDefinitionError,
+    WorkflowDefinitionService,
+    WorkflowRevisionConflict,
+    validate_workflow_definition,
+)
+from backend.core.use_cases.workflow_execution import (
+    WorkflowExecutionContext,
+    WorkflowExecutionOutcome,
+    WorkflowExecutionService,
+    WorkflowInvocationPlan,
+    WorkflowOutcomeUnknownError,
+)
+from backend.engines.agent_runner.workflow_capabilities import workflow_capability_catalog
+from backend.engines.agent_runner.workflow_capability_executors import (
+    _agent_result,
+)
+from backend.engines.agent_runner.workflow_content_output import (
+    _validate_prd_artifact_path,
+)
+from backend.infrastructure.config.workflow_definitions import JsonWorkflowDefinitionRepository
+from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+
+def test_builtin_templates_allow_added_business_role_and_detect_revision_conflict(
+    tmp_path: Path,
+) -> None:
+    """自定义业务节点复用 Agent 能力，并通过 revision CAS 防止覆盖。"""
+    service = WorkflowDefinitionService(
+        JsonWorkflowDefinitionRepository(), workflow_capability_catalog()
+    )
+    definition = service.create(CreateWorkflowRequest(tmp_path, "secure-delivery", "delivery"))
+    security_review_node = WorkflowNode(
+        id="security-review",
+        name="安全评审",
+        kind=WorkflowNodeKind.AGENT,
+        capability="agent.lifecycle",
+        inputs={"issue_number": {"source": "trigger"}, "prompt": "审查本轮实现"},
+        parameters={"role": "security_review", "instructions": "检查输入输出与权限边界"},
+    )
+
+    updated_definition = service.add_node(
+        AddWorkflowNodeRequest(
+            tmp_path,
+            definition.id,
+            security_review_node,
+            definition.revision,
+        )
+    )
+
+    assert any(node.id == security_review_node.id for node in updated_definition.nodes)
+    with pytest.raises(WorkflowRevisionConflict):
+        service.add_node(
+            AddWorkflowNodeRequest(
+                tmp_path,
+                definition.id,
+                security_review_node.model_copy(update={"id": "second-security-review"}),
+                definition.revision,
+            )
+        )
+
+
+def test_workflow_validation_rejects_unbounded_cycle_and_missing_input() -> None:
+    """无界环和能力必填输入缺失时不能通过校验。"""
+    capability = WorkflowCapability(
+        id="tool.echo",
+        version="1",
+        name="Echo",
+        kind=WorkflowNodeKind.TOOL,
+        description="用于测试的无副作用能力。",
+        inputs={"value": "required:文本值"},
+        outputs={"done": "操作成功"},
+        recovery="idempotent_read",
+    )
+    definition = WorkflowDefinition(
+        id="loop-check",
+        revision="pending",
+        trigger="test",
+        nodes=(
+            WorkflowNode(
+                id="first",
+                name="第一步",
+                kind=WorkflowNodeKind.TOOL,
+                capability=capability.id,
+                inputs={},
+            ),
+            WorkflowNode(
+                id="second",
+                name="第二步",
+                kind=WorkflowNodeKind.TOOL,
+                capability=capability.id,
+                inputs={"value": {"source": "trigger"}},
+            ),
+        ),
+    )
+
+    with pytest.raises(WorkflowDefinitionError, match="缺少必填输入"):
+        validate_workflow_definition(definition, {capability.id: capability})
+
+    definition_payload = definition.model_dump(mode="json")
+    bounded_cycle_definition = WorkflowDefinition.model_validate(
+        definition_payload
+        | {
+            "nodes": [
+                definition.nodes[0].model_dump(mode="json") | {"inputs": {"value": "seed"}},
+                definition.nodes[1].model_dump(mode="json"),
+                {
+                    "id": "entry",
+                    "name": "入口",
+                    "kind": "tool",
+                    "capability": capability.id,
+                    "inputs": {"value": "seed"},
+                },
+            ],
+            "edges": [
+                {"source": "entry", "on_result": "done", "target": "first"},
+                {"source": "first", "on_result": "done", "target": "second"},
+                {"source": "second", "on_result": "done", "target": "first"},
+            ],
+        }
+    )
+    with pytest.raises(WorkflowDefinitionError, match="必须声明正数 max_activations"):
+        validate_workflow_definition(bounded_cycle_definition, {capability.id: capability})
+
+
+class _CheckpointExecutor:
+    """模拟持久外部目标，验证同一激活从保存的 checkpoint 接续。"""
+
+    def __init__(self) -> None:
+        self.observed_checkpoints: list[dict[str, object] | None] = []
+
+    def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+        self.observed_checkpoints.append(context.execution.checkpoint)
+        if context.execution.checkpoint is None:
+            return WorkflowInvocationPlan(
+                execute=lambda: WorkflowExecutionOutcome(
+                    result="waiting",
+                    outputs={"external_id": "job-123"},
+                    state="waiting",
+                    checkpoint={"external_id": "job-123", "cursor": "event-7"},
+                    resume_after="2000-01-01T00:00:00+00:00",
+                    deadline="2099-01-01T00:00:00+00:00",
+                ),
+                effective_agent_config={"agent": "test-agent", "model": "test-model"},
+                invocation_id="invocation-1",
+            )
+        return WorkflowInvocationPlan(
+            execute=lambda: WorkflowExecutionOutcome(
+                result="completed",
+                outputs={"external_id": "job-123", "state": "success"},
+                current_commit="commit-123",
+            ),
+            effective_agent_config={"agent": "test-agent", "model": "test-model"},
+            invocation_id="invocation-2",
+        )
+
+
+def test_waiting_checkpoint_survives_store_recreation_and_finishes(tmp_path: Path) -> None:
+    """进程侧重新创建 store 后沿用同一外部目标和观察游标。"""
+    capability = WorkflowCapability(
+        id="monitor.external",
+        version="1",
+        name="外部监控",
+        kind=WorkflowNodeKind.WAIT,
+        description="查询外部检查。",
+        inputs={"external_id": "required:外部任务身份"},
+        outputs={"completed": "完成", "waiting": "仍在运行", "failed": "等待超时"},
+        recovery="query_same_external_id",
+    )
+    definition = WorkflowDefinition(
+        id="monitor-flow",
+        revision="revision-1",
+        trigger="test",
+        nodes=(
+            WorkflowNode(
+                id="monitor",
+                name="检查外部任务",
+                kind=WorkflowNodeKind.WAIT,
+                capability=capability.id,
+                inputs={"external_id": "job-123"},
+                parameters={},
+            ),
+        ),
+    )
+    fake_executor = _CheckpointExecutor()
+    first_store = SqliteWorkflowRunStore(tmp_path / "console.db")
+    first_service = WorkflowExecutionService(
+        first_store, {capability.id: capability}, {capability.id: fake_executor}
+    )
+    workflow_run = first_service.start_run(
+        repository_id="repo-1",
+        issue_number=123,
+        workflow_definition=definition,
+        trigger_inputs={"issue_number": 123},
+    )
+
+    waiting_run = first_service.process_run(workflow_run.run_id, tmp_path, max_nodes=1)
+    assert waiting_run.state is WorkflowRunState.WAITING
+
+    second_store = SqliteWorkflowRunStore(tmp_path / "console.db")
+    second_service = WorkflowExecutionService(
+        second_store, {capability.id: capability}, {capability.id: fake_executor}
+    )
+    completed_run = second_service.process_run(workflow_run.run_id, tmp_path, max_nodes=1)
+
+    executions = second_store.list_executions(workflow_run.run_id)
+    attempts = second_store.list_attempts(workflow_run.run_id)
+    assert completed_run.state is WorkflowRunState.SUCCEEDED
+    assert completed_run.current_commit == "commit-123"
+    assert len(executions) == 1
+    assert executions[0].execution_id
+    assert fake_executor.observed_checkpoints == [
+        None,
+        {"external_id": "job-123", "cursor": "event-7"},
+    ]
+    assert [attempt.invocation_id for attempt in attempts] == ["invocation-1", "invocation-2"]
+    assert all(attempt.effective_agent_config is not None for attempt in attempts)
+
+
+def test_waiting_budget_expiry_routes_to_failed_result(tmp_path: Path) -> None:
+    """等待期限耗尽时走显式失败分支，不继续查询目标。"""
+    capability = WorkflowCapability(
+        id="monitor.expiring",
+        version="1",
+        name="有期限的监控",
+        kind=WorkflowNodeKind.WAIT,
+        description="验证激活预算期限。",
+        inputs={"external_id": "required:外部任务身份"},
+        outputs={"completed": "完成", "waiting": "仍在运行", "failed": "期限耗尽"},
+        recovery="query_same_external_id",
+    )
+    definition = WorkflowDefinition(
+        id="expiring-flow",
+        revision="revision-1",
+        trigger="test",
+        nodes=(
+            WorkflowNode(
+                id="monitor",
+                name="限时检查",
+                kind=WorkflowNodeKind.WAIT,
+                capability=capability.id,
+                inputs={"external_id": "job-123"},
+                budget_seconds=1,
+            ),
+        ),
+    )
+    store = SqliteWorkflowRunStore(tmp_path / "expiring.db")
+    executor = _CheckpointExecutor()
+    service = WorkflowExecutionService(
+        store, {capability.id: capability}, {capability.id: executor}
+    )
+    workflow_run = service.start_run(
+        repository_id="repo-1",
+        issue_number=123,
+        workflow_definition=definition,
+        trigger_inputs={"issue_number": 123},
+    )
+    waiting_run = service.process_run(workflow_run.run_id, tmp_path, max_nodes=1)
+    assert waiting_run.state is WorkflowRunState.WAITING
+
+    with store._transaction() as connection:
+        connection.execute(
+            "UPDATE workflow_node_executions SET created_at = ? WHERE run_id = ?",
+            ("2000-01-01T00:00:00+00:00", workflow_run.run_id),
+        )
+
+    expired_run = service.process_run(
+        workflow_run.run_id, tmp_path, max_nodes=1, force_waiting=True
+    )
+
+    assert expired_run.state is WorkflowRunState.FAILED
+    assert store.list_executions(workflow_run.run_id)[0].result == "failed"
+    assert executor.observed_checkpoints == [None]
+
+
+class _UnknownOnceExecutor:
+    """首次调用结果未知，随后读取远端账本并返回已核对结果。"""
+
+    def __init__(self) -> None:
+        self.call_count = 0
+
+    def prepare(self, _context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+        self.call_count += 1
+        if self.call_count == 1:
+            return WorkflowInvocationPlan(
+                execute=lambda: (_raise_unknown_outcome()),
+                invocation_id="external-write-1",
+            )
+        return WorkflowInvocationPlan(
+            execute=lambda: WorkflowExecutionOutcome(
+                result="completed", outputs={"external_id": "pr-42"}
+            ),
+            invocation_id="external-write-reconciled",
+        )
+
+
+def _raise_unknown_outcome() -> WorkflowExecutionOutcome:
+    """触发外部操作结果待核对路径。"""
+    raise WorkflowOutcomeUnknownError("远端创建完成但响应丢失。")
+
+
+def test_explicit_resume_requeues_tool_reconciliation_without_losing_attempt(
+    tmp_path: Path,
+) -> None:
+    """显式续跑会重查未知工具结果并保留原 attempt。"""
+    capability = WorkflowCapability(
+        id="monitor.external",
+        version="1",
+        name="外部监控",
+        kind=WorkflowNodeKind.WAIT,
+        description="查询外部对象身份。",
+        inputs={"external_id": "required:外部任务身份"},
+        outputs={"completed": "完成"},
+        recovery="reconcile_same_external_id",
+    )
+    definition = WorkflowDefinition(
+        id="reconcile-flow",
+        revision="revision-1",
+        trigger="test",
+        nodes=(
+            WorkflowNode(
+                id="monitor",
+                name="检查外部对象",
+                kind=WorkflowNodeKind.WAIT,
+                capability=capability.id,
+                inputs={"external_id": "object-42"},
+            ),
+        ),
+    )
+    executor = _UnknownOnceExecutor()
+    store = SqliteWorkflowRunStore(tmp_path / "resume.db")
+    service = WorkflowExecutionService(
+        store, {capability.id: capability}, {capability.id: executor}
+    )
+    workflow_run = service.start_run(
+        repository_id="repo-1",
+        issue_number=42,
+        workflow_definition=definition,
+        trigger_inputs={"issue_number": 42},
+    )
+
+    unknown_run = service.process_run(workflow_run.run_id, tmp_path)
+    assert unknown_run.state is WorkflowRunState.NEEDS_RECONCILIATION
+    resumed_run = service.process_run(workflow_run.run_id, tmp_path, explicit_resume=True)
+
+    assert resumed_run.state is WorkflowRunState.SUCCEEDED
+    assert [attempt.state for attempt in store.list_attempts(workflow_run.run_id)] == [
+        "unknown",
+        "succeeded",
+    ]
+    assert len(store.list_executions(workflow_run.run_id)) == 1
+
+
+def test_run_claim_excludes_competing_recovery_process(tmp_path: Path) -> None:
+    """同机两个恢复者不能同时取得同一运行的调度权。"""
+    first_store = SqliteWorkflowRunStore(tmp_path / "claims.db")
+    second_store = SqliteWorkflowRunStore(tmp_path / "claims.db")
+    capability = WorkflowCapability(
+        id="tool.claim-test",
+        version="1",
+        name="Claim test",
+        kind=WorkflowNodeKind.TOOL,
+        description="Creates a durable run for the claim test.",
+        inputs={},
+        outputs={"done": "完成"},
+        recovery="read_local_state",
+    )
+    definition = WorkflowDefinition(
+        id="claim-test",
+        revision="revision-1",
+        trigger="test",
+        nodes=(
+            WorkflowNode(
+                id="start",
+                name="开始",
+                kind=WorkflowNodeKind.TOOL,
+                capability=capability.id,
+            ),
+        ),
+    )
+    service = WorkflowExecutionService(first_store, {capability.id: capability}, {})
+    workflow_run = service.start_run(
+        repository_id="repo-1",
+        issue_number=1,
+        workflow_definition=definition,
+        trigger_inputs={},
+    )
+
+    assert first_store.claim_run(workflow_run.run_id)
+    assert not second_store.claim_run(workflow_run.run_id)
+    first_store.release_run(workflow_run.run_id)
+    assert second_store.claim_run(workflow_run.run_id)
+    second_store.release_run(workflow_run.run_id)
+
+
+@pytest.mark.parametrize(
+    ("role", "response", "expected_result"),
+    [
+        ("verifier", "No marker", "needs_human"),
+        ("security_review", "KC_RESULT: approved", "approved"),
+        ("supervisor", "No marker", "needs_human"),
+        ("content_generation", "No marker", "failed"),
+    ],
+)
+def test_agent_result_requires_explicit_non_implementation_verdict(
+    role: str,
+    response: str,
+    expected_result: str,
+) -> None:
+    """非旧实现 Agent 缺少结构化结果时采取失败闭合分支。"""
+    assert _agent_result(role, response) == expected_result
+
+
+def test_closeout_success_selects_the_builtin_ready_branch() -> None:
+    """收尾节点成功时输出与默认模板声明的 ready 分支一致。"""
+    assert _agent_result("closeout", "KC_RESULT: success") == "ready"
+
+
+def test_prd_content_generation_requires_a_safe_path_output() -> None:
+    """PRD 内容节点只接受待处理目录内的 Markdown 相对路径。"""
+    assert _validate_prd_artifact_path("tasks/pending/features/example.md") == (
+        "tasks/pending/features/example.md"
+    )
+    for unsafe_path in (
+        "../.github/workflows/build.yml",
+        "tasks/pending/../../.github/workflows/build.yml",
+        "/tmp/outside.md",
+        "tasks/archive/example.md",
+        "tasks/pending/example.txt",
+        "tasks\\pending\\example.md",
+    ):
+        with pytest.raises(ValueError):
+            _validate_prd_artifact_path(unsafe_path)
+    assert (
+        _agent_result(
+            "content_generation",
+            "KC_RESULT: prd",
+            output_payload={"prd": "# PRD: Example", "prd_path": "tasks/pending/example.md"},
+            content_target="prd",
+        )
+        == "prd"
+    )
+    assert (
+        _agent_result(
+            "content_generation",
+            "KC_RESULT: prd",
+            output_payload={"prd": "# PRD: Example", "prd_path": ""},
+            content_target="prd",
+        )
+        == "failed"
+    )
+    assert (
+        _agent_result(
+            "content_generation",
+            "KC_RESULT: prd",
+            output_payload={
+                "prd": "# PRD: Example",
+                "prd_path": "tasks/pending/../../.github/workflows/build.yml",
+            },
+            content_target="prd",
+        )
+        == "failed"
+    )
+
+
+def test_builtin_discussion_template_has_separate_issue_and_prd_outputs() -> None:
+    """内置讨论模板分别执行可配置的 Issue 与 PRD 内容节点。"""
+    repository = JsonWorkflowDefinitionRepository()
+    definition = repository.get_builtin_template("discussion")
+
+    validate_workflow_definition(definition, workflow_capability_catalog())
+    nodes_by_id = {node.id: node for node in definition.nodes}
+    assert nodes_by_id["content_issue"].parameters["content_target"] == "issue"
+    assert nodes_by_id["content_prd"].parameters["content_target"] == "prd"
+    assert any(
+        edge.source == "content_prd" and edge.target == "create_prd" for edge in definition.edges
+    )

@@ -112,6 +112,21 @@ def run_agent_repositories_once(
         assert_run_gate(context.config, agent_override=agent)
         github_client = github_client_factory(context.repo_path)
 
+        if not dry_run:
+            try:
+                _process_resumable_workflows(
+                    context=context,
+                    github_client=github_client,
+                    process_runner=process_runner,
+                    content_generator=content_generator,
+                )
+            except Exception as exc:  # noqa: BLE001 - workflow failures remain isolated per run.
+                _logger.error(
+                    "Persisted workflow dispatch failed for repository '%s': %s",
+                    context.repo_id,
+                    exc,
+                )
+
         # Phase 0: Asynchronous Issue-comment deliberation on Issues opted in
         # via ``agent/deliberate``. Skipped when no transcript runner factory
         # was injected so existing callers (tests, ad-hoc scripts) keep their
@@ -184,3 +199,42 @@ def run_agent_repositories_once(
                     exc,
                 )
     return aggregated_exit_code
+
+
+def _process_resumable_workflows(
+    *,
+    context: RepositoryRunContext,
+    github_client: IGitHubClient,
+    process_runner: IProcessRunner,
+    content_generator: IContentGenerator | None,
+) -> None:
+    """Dispatch due persisted workflow nodes as part of each runner polling pass."""
+    from backend.core.shared.models.workflow import WorkflowRunState
+    from backend.core.use_cases.agent_runner_factory import (
+        WorkflowRuntimeContext,
+        create_workflow_execution_service,
+        create_workflow_run_store,
+    )
+
+    workflow_store = create_workflow_run_store()
+    for active_run in workflow_store.list_active_runs(context.repo_id):
+        # A process killed during an active call cannot be reclaimed by time alone.
+        # Keep it visible for explicit reconciliation/resume instead of duplicating effects.
+        if active_run.state is WorkflowRunState.RUNNING:
+            continue
+        workflow_runtime = WorkflowRuntimeContext(
+            repository_id=context.repo_id,
+            repository_root=context.repo_path,
+            config=context.config,
+            issue=github_client.get_issue(active_run.issue_number),
+            github_client=github_client,
+            process_runner=process_runner,
+            recovery_store=getattr(github_client, "recovery_store", None),
+            content_generator=content_generator,
+        )
+        workflow_execution_service = create_workflow_execution_service(workflow_runtime)
+        workflow_execution_service.process_run(
+            active_run.run_id,
+            context.repo_path,
+            max_nodes=100,
+        )

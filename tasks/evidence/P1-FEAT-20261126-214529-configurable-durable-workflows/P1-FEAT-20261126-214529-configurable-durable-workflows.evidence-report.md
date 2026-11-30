@@ -1,0 +1,66 @@
+## 人审导航 / Human Review Navigation
+
+**状态：验证阻塞。** 当前没有可以呈递的真实页面截图或主演示录屏。此前 Chromium 在启动时被 macOS 拒绝，未渲染、检查或截取页面；headless WebKit 也在启动时 Abort trap。Recovery attempt 2 和本次两次重试均启动了真实 backend 与 public frontend，但 Playwright / `just e2e` 在页面断言前以退出码 101 结束；本次还用 `PWDEBUG=console` headed 模式重试，结果相同。CUA 浏览器宿主不可用，Edge 与 Safari 应用访问被拒。没有页面断言或截图。下图只记录设计意图，不能作为运行证据。
+
+Recovery attempt 5 的最新真实入口结果已补录：隔离 HOME 的一次尝试启动了 backend 与 frontend，但 `just e2e` 在页面断言前退出 101；随后尝试失败在服务就绪前，因 Next 检测到端口 3513 上已有 PID 13860。`lsof` 确认该监听仍在，受限 shell 对 `kill -0 13860` 收到 `operation not permitted`。Firefox `about:blank` 启动探针 SIGABRT，未生成页面图像。参见 `rv-1-page-blocker.txt` 与 `rv-1-browser-access-blocked.txt`。不把这些失败计作 UI 证据。
+
+此前的静态入口探针记录生命周期路由与 API 返回 HTTP 200；这只证明入口可达，不构成页面观察或视觉验证。
+
+2026-11-30 closeout 重试：隔离启动 worktree backend，并从与五个受影响前端文件逐字节一致的源码副本启动 `next dev --webpack`，健康检查和生命周期路由都返回 HTTP 200。真实 rv-1 harness 随后启动本地服务，但 Firefox 在页面断言前无法启动；单独 Chromium 截图尝试也在页面加载前因 `MachPortRendezvousServer` 权限错误退出。CUA 浏览器宿主不可用，自动审批拒绝 Edge / Safari 控制。没有页面观察、截图或录屏。完整命令和结果见 `rv-1-closeout-browser-attempt.txt`。
+
+清理时，临时前端已退出；后端 PID 28585 仍在 `127.0.0.1:59320` 监听。`just down backend` 与 SIGTERM 均未获进程信号权限，详情见同一记录。重用该端口前需在有权限的终端停止它。
+
+![目标原型：可配置工作流概览（design intent，仅原型）](../../../docs/prototypes/configurable-workflows/assets/overview.png)
+
+原型文件：`docs/prototypes/configurable-workflows/assets/overview.png`。从仓库根目录运行 `open "docs/prototypes/configurable-workflows/assets/overview.png"` 查看。当前没有对应的生产页面截图，不能将原型与实现配对或据此确认 UI 验收。
+
+| 人要看的结果 | 目前可打开的材料 | 预期值与状态 |
+|---|---|---|
+| rv-1：真实 CLI 定义和安全评审节点在生产设置页可见，且运行轨迹对应实际调用 | `open "tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-1-definition-cli.txt"`；最新页面阻塞记录：`open "tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-1-page-blocker.txt"`；本次浏览器启动记录：`open "tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-1-closeout-browser-attempt.txt"` | CLI 定义切片有 `workflow_id`、revision 和新进程读取结果；页面与 API 的 HTTP 200 仅证明入口可达。rv-1 Playwright 和 Chromium 均在页面断言或加载前退出，CUA 未获准操作浏览器；没有页面检查、Agent 实际调用、覆盖清单、`rv-1-overview.png` 或 `rv-1-run.png`。此项未通过。 |
+| rv-2：监控等待在调度进程重启后沿用相同任务、游标和预算 | `open "tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-2-blocked.txt"` | 真实等待与重启场景未运行；同一任务、游标、预算和后续节点尚无观察值。此项未通过。 |
+
+在允许启动浏览器的桌面终端中，可重跑真实页面 harness：`node tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/rv1_real_page.mjs`。当前工作树没有生产页面截图可打开；不要把此命令或原型图当作截图证据。
+
+当前已知的本机清理命令是 `kill -TERM 13860`（终端进程管理权限被限制时需在正常桌面终端运行），随后在工作树根目录重跑上述 harness。即使端口冲突解决，仍需确认浏览器能实际启动并生成页面截图。
+
+rv-3 由 verifier 审阅，不作为人读呈递项：其双进程、远端对象数及固定 revision 的真实场景未运行，见 `rv-3-blocked.txt`。PR：尚未创建（发布由 runner 处理）。CI：尚无本次 PR 运行。
+
+主演示应按 §9.1 单独录制 3–6 步并在画面叠加字幕；本轮浏览器未启动，未生成截图或视频，也没有创建 `primary_demo` manifest 字段。请勿把 Playwright 回归录制或原型当作主演示。
+
+## Evidence by oracle
+
+### rv-1 — CLI definitions and production page
+
+- `rv-1-negative-control.txt`：修复前真实 `kc workflow create` 因不存在子命令退出 2。
+- `rv-1-definition-cli.txt`：修复后真实 CLI 复制模板、添加安全评审节点、更新连接、校验并由新进程重新读取定义。
+- `rv-1-page-blocker.txt` 和 `rv-1-e2e-retry.txt`：记录 Chromium 的 Mach 服务权限拒绝、WebKit 启动 Abort trap、重试命令在无 HTTP 响应的前端端口上被中止，以及本轮普通 / headed harness 在启动真实本地栈后以退出码 101 结束；都没有页面断言或截图。
+- `rv-1-closeout-browser-attempt.txt`：记录本次真实 backend / 当前 frontend 源码路由返回 HTTP 200，但 rv-1 Firefox harness 和 direct Chromium screenshot 均在页面断言 / 加载前被进程权限阻断；没有截图。
+- Recovery attempt 5: the isolated-HOME harness reported the real services ready once, then Playwright exited 101 before page assertions. A subsequent run stopped before readiness because a Next dev server already occupied port 3513; process inspection identified PID 13860, but shell process signaling was denied. Firefox launch probe ended with SIGABRT. Neither run captured a screenshot.
+- `rv-1-browser-access-blocked.txt`：记录 Recovery attempt 2 的 CUA 浏览器宿主不可用和 Edge 访问拒绝；没有页面状态或截图。
+- 结论：只证明 CLI 定义切片；没有证明真实运行消费、旧能力全覆盖、页面读取或兼容矩阵。恢复尝试 5 的一次运行启动真实 backend 与 frontend 后仍在页面断言前退出，后续运行又被现存 Next 进程阻断；均不能作为 UI 通过或视觉证据。
+
+### rv-2 — monitor wait and daemon restart
+
+- `rv-2-blocked.txt`：真实 CLI、checkpoint 持久化、停止与重启 daemon 的场景和负控均未运行。
+- 结论：无绿色证据；当前 open。
+
+### rv-3 — unknown PR outcome and concurrent recovery
+
+- `rv-3-blocked.txt`：两个独立恢复进程、外部服务提交后丢响应和错误对账负控均未运行。
+- 结论：无绿色证据；当前 open。
+
+## Verification summary
+
+- `just lint --reuse`、Recovery attempt 2 的 `UV_CACHE_DIR=.venv/uv-cache just lint --full`、`just test`（13 passed）、`tests/test_workflow_execution.py` 定向回归（13 passed）、PRD 列明的旧生命周期／发布回归（272 passed）、前端 typecheck 和严格 MkDocs build 均通过。修复浏览器宿主测试对真实用户 home 的写入依赖后，Recovery attempt 2 的 `UV_CACHE_DIR=.venv/uv-cache just test all` 以退出码 0 完成（5,788 passed、3 skipped）。命令与结果见 `P1-FEAT-20261126-214529-configurable-durable-workflows.verification-plan.md`。
+- 当前 `agent.lifecycle` 执行器仍以通用 prompt 执行多个角色，没有证明保留 verifier、closeout、post-PR supervisor、deliberation 等专用旧路径语义。
+- #457 硬前置 PRD 已归档代码，但自己的验收状态仍为 `⏸️ 验证阻塞`。
+- 没有独立 verifier verdict。以上执行方记录不构成 `PASS`。
+- `UV_CACHE_DIR=.venv/uv-cache uv run python hooks/shared/check_prd_acceptance_checklist.py tasks/archive/P1-FEAT-20261126-214529-configurable-durable-workflows.md` — passed under the explicit validation-blocked path; this checks the archive checklist/banner contract, not the missing UI evidence.
+
+## Closeout retry
+
+- `PLAYWRIGHT_TEST_RESULTS_DIR=tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/runs/rv1-production-page UV_CACHE_DIR=/private/tmp/keda-issue458-uv-cache node tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/rv1_real_page.mjs` — 真实 backend 和 public frontend 启动；`just e2e` 在页面断言前退出 101，没有截图。
+- `PWDEBUG=console PLAYWRIGHT_TEST_RESULTS_DIR=tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/runs/rv1-production-page-headed UV_CACHE_DIR=/private/tmp/keda-issue458-uv-cache node tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/rv1_real_page.mjs` — headed 模式重试；真实服务启动，Playwright 仍在页面断言前退出 101，没有截图。完整诊断见 `rv-1-page-blocker.txt`。
+- 当前前端源码静态构建 + 真实 backend 静态入口 — `/app/repositories/lifecycle/`、`/api/v1/agent-runner/workflow-capabilities`、`/api/v1/agent-runner/lifecycle-settings?scope=global` 均返回 HTTP 200；CUA 的 Microsoft Edge 控制请求被自动审批拒绝，未进行页面交互或截图。详细状态见 `rv-1-page-blocker.txt`。
+- `PLAYWRIGHT_BROWSERS_PATH=/Users/zata/Library/Caches/ms-playwright ./tests/playwright-e2e/node_modules/.bin/playwright screenshot --browser chromium --viewport-size=1440,1200 --full-page --wait-for-selector='[data-testid="lifecycle-settings-page"]' --timeout=30000 http://127.0.0.1:59321/app/repositories/lifecycle/ tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-1-overview.png` — 真实路由服务返回 HTTP 200；Chromium 在页面加载前因 `MachPortRendezvousServer` 权限错误退出，没有生成截图。详见 `rv-1-closeout-browser-attempt.txt`。
+- `uv run python hooks/shared/check_prd_acceptance_checklist.py tasks/archive/P1-FEAT-20261126-214529-configurable-durable-workflows.md` — passed after marking the independent verifier and conditional PR publication as runner-owned `[~]` gates; the blocked banner still matches the open executor-owned items. This is a PRD checklist check, not UI evidence.
