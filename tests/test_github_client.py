@@ -190,6 +190,47 @@ def test_journaled_draft_pr_create_uses_supplied_worktree_directory(tmp_path: Pa
     assert pull_request_url == "https://github.com/owner/repo/pull/73"
 
 
+def test_journaled_draft_pr_permission_denial_keeps_typed_failure(tmp_path: Path) -> None:
+    """明确的创建权限拒绝应记为已拒绝，并把权限异常交给发布层。"""
+
+    class DeniedCreateRunner(FakeProcessRunner):
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            command_tuple = tuple(command)
+            if command_tuple == ("git", "branch", "--show-current"):
+                return CommandResult(command_tuple, 0, "issue-73\n", "")
+            if command_tuple[:3] == ("gh", "pr", "create"):
+                self.calls.append(list(command_tuple))
+                return CommandResult(
+                    command_tuple, 1, "", "HTTP 403: Resource not accessible by integration"
+                )
+            return super().run(command, cwd=cwd, check=check, **kwargs)
+
+    process_runner = DeniedCreateRunner()
+    recovery_store = SqliteRunnerRecoveryStore(tmp_path / "runner.db")
+    github_client = GitHubCliClient(tmp_path, process_runner, recovery_store=recovery_store)
+
+    with pytest.raises(GitHubApiPermissionError):
+        github_client.create_draft_pr(
+            title="[Agent] draft",
+            body="Recovery regression.",
+            base_branch="main",
+            cwd=tmp_path,
+            issue_number=73,
+        )
+
+    assert sum(command[:3] == ["gh", "pr", "create"] for command in process_runner.calls) == 1
+    operation_intent = build_operation_intent(
+        repository_id="owner/repo",
+        issue_number=73,
+        operation_kind="draft_pull_request_create",
+        target="repos/owner/repo/pulls:issue-73:main",
+        payload_text='["[Agent] draft","Recovery regression.","main","issue-73"]',
+    )
+    operation_record = recovery_store.get_operation(operation_intent.operation_key)
+    assert operation_record is not None
+    assert operation_record.state is OperationState.REJECTED
+
+
 def test_journaled_comment_retries_when_gh_proves_request_was_not_sent(tmp_path: Path) -> None:
     """严格账本把 gh 非零返回诊断交给恢复分类器后可安全补发。"""
 

@@ -10,12 +10,15 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Protocol
 
+from backend.core.shared.interfaces.agent_runner import GitHubApiPermissionError
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
+from backend.core.shared.models.runner_recovery import RecoveryFailureCategory
 from backend.core.shared.models.runner_recovery_operations import (
     build_operation_intent,
     execute_journaled_write,
     operation_marker,
 )
+from backend.core.shared.models.runner_recovery_policy import classify_recovery_failure
 from backend.infrastructure.process_runner import CommandResult
 
 
@@ -60,6 +63,7 @@ def send_github_write_command(
         标准输出中的远端引用；没有输出时为 ``None``。
 
     Raises:
+        GitHubApiPermissionError: 已启用严格账本且 GitHub 明确拒绝写入权限。
         RuntimeError: 已启用严格账本且命令失败时，包含可分类诊断。
         subprocess.CalledProcessError: 未启用账本时命令失败。
     """
@@ -75,6 +79,13 @@ def send_github_write_command(
         if accept_failure is not None and accept_failure(diagnostic_text):
             return result.stdout.strip() or diagnostic_text or None
         if recovery_store is not None:
+            failure_decision = classify_recovery_failure(
+                diagnostic_text=diagnostic_text, is_write=True
+            )
+            if failure_decision.category is RecoveryFailureCategory.AUTH:
+                raise GitHubApiPermissionError(
+                    "GitHub API permission denied; check authentication and repository permissions."
+                )
             raise RuntimeError(
                 diagnostic_text or "GitHub write command failed without a diagnostic."
             )
