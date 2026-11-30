@@ -90,6 +90,10 @@ from backend.core.use_cases.issue_retry_overrides import (
     prepare_issue_retry_override,
 )
 from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecycle_overrides
+from backend.core.use_cases.monitor_issue_refresh import (
+    bind_monitor_issue_refresh_context,
+    reset_monitor_issue_refresh_context,
+)
 from backend.core.use_cases.worktree_dependency_context import (
     escalate_dependency_environment_failure,
 )
@@ -299,6 +303,12 @@ def _process_single_issue(
     """
     # 同步 worker 线程可能复用；先清除上一条 Issue 的上下文认领核验。
     clear_active_runner_claim_guard()
+    monitor_refresh_token = bind_monitor_issue_refresh_context(
+        store=run_history_store,
+        repo_id=effective_repo_id,
+        repo_path=repo_path,
+        config=config,
+    )
     # 在 worktree 创建前从 Issue 引用的 PRD 解析 lifecycle_agents 覆盖。
     issue = attach_prd_lifecycle_overrides(
         issue,
@@ -948,6 +958,7 @@ def _process_single_issue(
         return 1
 
     finally:
+        reset_monitor_issue_refresh_context(monitor_refresh_token)
         clear_active_runner_claim_guard()
         prd_activity_lease.close()
         heartbeat = active_coordination_heartbeat()

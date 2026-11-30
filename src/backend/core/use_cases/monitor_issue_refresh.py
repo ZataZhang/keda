@@ -3,15 +3,35 @@
 from __future__ import annotations
 
 import json
+import logging
+from collections.abc import Sequence
 from contextlib import AbstractContextManager
-from dataclasses import asdict, dataclass
+from contextvars import ContextVar, Token
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from time import time_ns
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.interfaces.runner_console import MonitorIssueRefresh, MonitorSnapshotEntry
-from backend.core.shared.models.agent_runner import IssueSummary, RepositoryRunContext
+from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, RepositoryRunContext
 from backend.core.use_cases.agent_runner_monitor import _minimal_issue_snapshot
+
+_logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _MonitorIssueRefreshBinding:
+    """当前执行线程绑定的本地监控快照写入目标。"""
+
+    store: IssueRefreshStore
+    repository: RepositoryRunContext
+
+
+_ACTIVE_MONITOR_REFRESH_BINDING: ContextVar[_MonitorIssueRefreshBinding | None] = ContextVar(
+    "active_monitor_issue_refresh_binding",
+    default=None,
+)
 
 
 class IssueRefreshStore(Protocol):
@@ -181,3 +201,78 @@ def record_confirmed_monitor_issue(
         )
         store.save_monitor_issue_refresh(entry)
         return entry
+
+
+def bind_monitor_issue_refresh_context(
+    *,
+    store: Any,
+    repo_id: str,
+    repo_path: Path,
+    config: AppConfig,
+) -> Token[_MonitorIssueRefreshBinding | None] | None:
+    """为当前执行线程绑定本地监控卡片刷新目标。
+
+    仅当 ``store`` 实现单 Issue 刷新写入接口时生效；测试中的轻量替身或
+    ``None`` 保持无副作用。
+
+    Args:
+        store: 运行历史 / Console 存储实例。
+        repo_id: 当前仓库标识。
+        repo_path: 当前仓库本地路径。
+        config: 当前生效的应用配置。
+
+    Returns:
+        可供 :func:`reset_monitor_issue_refresh_context` 恢复的令牌；未绑定时返回 ``None``。
+    """
+    if (
+        store is None
+        or not callable(getattr(store, "save_monitor_issue_refresh", None))
+        or not callable(getattr(store, "monitor_issue_refresh_lock", None))
+    ):
+        return None
+    repository = RepositoryRunContext(
+        repo_id=repo_id,
+        repo_path=repo_path,
+        display_name=repo_id,
+        config=config,
+    )
+    return _ACTIVE_MONITOR_REFRESH_BINDING.set(
+        _MonitorIssueRefreshBinding(store=cast(IssueRefreshStore, store), repository=repository)
+    )
+
+
+def reset_monitor_issue_refresh_context(
+    token: Token[_MonitorIssueRefreshBinding | None] | None,
+) -> None:
+    """恢复当前执行线程之前的本地监控刷新绑定。
+
+    Args:
+        token: :func:`bind_monitor_issue_refresh_context` 返回的令牌。
+    """
+    if token is not None:
+        _ACTIVE_MONITOR_REFRESH_BINDING.reset(token)
+
+
+def record_transitioned_monitor_issue(
+    issue: IssueSummary,
+    new_labels: Sequence[str],
+) -> None:
+    """在工作流标签切换成功后同步更新本地 Console 单卡快照（零额外远端请求）。
+
+    Args:
+        issue: 标签切换前已读取的 Issue 摘要。
+        new_labels: 写入 GitHub 后的完整标签列表。
+    """
+    binding = _ACTIVE_MONITOR_REFRESH_BINDING.get()
+    if binding is None:
+        return
+    updated_issue = replace(issue, labels=list(new_labels))
+    try:
+        record_confirmed_monitor_issue(binding.store, binding.repository, updated_issue)
+    except Exception as exc:  # noqa: BLE001 - 本地监控同步为旁路，不得中断主流程。
+        _logger.warning(
+            "Could not sync local monitor card for %s#%d after label transition: %s",
+            binding.repository.repo_id,
+            issue.number,
+            exc,
+        )
