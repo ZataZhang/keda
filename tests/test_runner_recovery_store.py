@@ -441,6 +441,38 @@ def test_operation_key_cannot_be_reused_for_changed_payload(tmp_path: Path) -> N
     assert store.get_operation(original_intent.operation_key).intent == original_intent
 
 
+@pytest.mark.parametrize("original_state", [OperationState.IN_FLIGHT, OperationState.UNKNOWN])
+def test_changed_draft_payload_cannot_send_while_earlier_create_is_unresolved(
+    tmp_path: Path, original_state: OperationState
+) -> None:
+    """相同 PR 目标更换载荷后，原来的未决创建仍挡住新请求。"""
+    from backend.core.shared.interfaces.agent_runner import GitHubOperationOutcomeUnknownError
+
+    store = SqliteRunnerRecoveryStore(tmp_path / "console.db")
+    original_intent, revised_intent = (
+        build_operation_intent(
+            repository_id="owner/repo",
+            issue_number=73,
+            operation_kind="draft_pull_request_create",
+            target="repos/owner/repo/pulls:issue-73:main",
+            payload_text=title,
+        )
+        for title in ("Original title", "Revised title")
+    )
+    store.begin_operation(original_intent)
+    store.begin_operation(revised_intent)
+    assert store.transition_operation(
+        original_intent.operation_key, [OperationState.PENDING], original_state
+    )
+
+    with pytest.raises(GitHubOperationOutcomeUnknownError, match=original_intent.operation_key):
+        store.transition_operation(
+            revised_intent.operation_key, [OperationState.PENDING], OperationState.IN_FLIGHT
+        )
+
+    assert store.get_operation(revised_intent.operation_key).state is OperationState.PENDING
+
+
 @pytest.mark.parametrize(
     ("diagnostic_text", "expected_category"),
     [
