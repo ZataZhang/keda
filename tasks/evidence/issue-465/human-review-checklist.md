@@ -9,3 +9,10 @@
 - **Unverified:** No production runtime behavior changed. An earlier diagnostic run with a suite-wide temporary `HOME` was interrupted after unrelated tests failed because that home lacked the installed PRD skill; see [diagnostic log](../../../logs/test-failures/failures-20261130-185326-68449.log). The final full suite used the normal home.
 - **Next action:** Investigate and resolve or hand off #458 under the patrol recipe, then re-check the queue and refresh PR #468's description before requesting acceptance.
 - **Issue closing condition:** The patrol must satisfy its re-check and handoff requirements before PR #468 is merged with `Closes #465`.
+
+## Review re-check
+
+- Fresh `gh issue list` queries with `--limit 1000`: blocked `[]`; failed `[#458]`. `kc logs --issue 458 --repo-id keda` confirms the RV-1 page failure and missing RV-2/RV-3 scripts. The failure is execution/validation, not a confirmed publication failure.
+- The maintainer previously instructed that #458 be paused pending evaluation and #457 validation; #457 is now closed, but closure does not establish that the requested evaluation and validation are complete. Later attempts ran despite that instruction. The installed operator skill has no `references/duty.md`, so this review cannot determine whether its specific human-takeover rule applies. Do not restart #458 without resolving that ambiguity and the recorded failures.
+- #458 remains open with `agent/failed`; its draft [PR #467](https://github.com/ZataZhang/keda/pull/467) retains incomplete acceptance. No recovery has been attempted or claimed. The remaining decision is whether the maintainer's pause still applies and who will complete the validation and implementation gaps.
+- Earlier test and lint results above apply to the original committed tree; this documentation-only update has not been independently verified.
