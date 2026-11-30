@@ -135,12 +135,12 @@ def test_daemon_dispatches_pending_successor_but_not_interrupted_call(
     repository = SimpleNamespace(repo_id="repo", repo_path=tmp_path, config=object())
     github = SimpleNamespace(get_issue=lambda issue_number: object())
 
-    run_agent_repositories_once._process_resumable_workflows(
+    run_agent_repositories_once.process_resumable_workflows(
         context=repository, github_client=github, process_runner=object(), content_generator=None
     )
     assert dispatched == ["run-1"]
     execution.state = WorkflowNodeState.RUNNING
-    run_agent_repositories_once._process_resumable_workflows(
+    run_agent_repositories_once.process_resumable_workflows(
         context=repository, github_client=github, process_runner=object(), content_generator=None
     )
     assert dispatched == ["run-1"]

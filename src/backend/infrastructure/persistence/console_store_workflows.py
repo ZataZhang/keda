@@ -194,11 +194,10 @@ class SqliteWorkflowRunStore(IWorkflowRunStore):
             WorkflowRunState.SUCCEEDED.value,
             WorkflowRunState.FAILED.value,
             WorkflowRunState.CANCELLED.value,
-            WorkflowRunState.NEEDS_RECONCILIATION.value,
         )
         with self._connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM workflow_runs WHERE repository_id = ? AND state NOT IN (?, ?, ?, ?) "
+                "SELECT * FROM workflow_runs WHERE repository_id = ? AND state NOT IN (?, ?, ?) "
                 "ORDER BY created_at, run_id",
                 (repository_id, *terminal_states),
             ).fetchall()

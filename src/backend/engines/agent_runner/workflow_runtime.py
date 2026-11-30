@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
+    GitHubOperationInProgressError,
+    GitHubOperationOutcomeUnknownError,
     IContentGenerator,
     IGitHubClient,
     IProcessRunner,
@@ -66,10 +68,12 @@ def restore_workflow_implementation_preset(
 
 def is_unknown_workflow_write(error: Exception) -> bool:
     """识别只能通过既有恢复账本核对的外部写入结果。"""
-    return error.__class__.__name__ in {
-        "GitHubOperationOutcomeUnknownError",
-        "GitHubOperationInProgressError",
-    }
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, (GitHubOperationOutcomeUnknownError, GitHubOperationInProgressError)):
+            return True
+        cause = cause.__cause__
+    return False
 
 
 __all__ = ["WorkflowRuntimeContext", "is_unknown_workflow_write"]

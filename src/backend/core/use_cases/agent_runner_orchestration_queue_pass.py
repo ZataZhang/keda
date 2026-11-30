@@ -142,6 +142,10 @@ def run_queue_pass(request: RunOnceRequest) -> int:
     if execution_slots is not None:
         in_flight_numbers = execution_slots.in_flight_issue_numbers()
         effective_max_issues = max(0, concurrency - len(in_flight_numbers))
+    excluded_issue_numbers = in_flight_numbers | request.workflow_issues
+    if request.target_issue in request.workflow_issues:
+        _logger.info("Issue #%d already belongs to a persisted workflow.", request.target_issue)
+        return 1
     ready_discovery_limit = max(effective_max_issues, _READY_DISCOVERY_LIMIT)
     target_issue_number = request.target_issue
     target_issue_summary: IssueSummary | None = None
@@ -166,7 +170,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
         ready_issues = [
             issue
             for issue in github_client.list_ready_issues(config.labels.ready, ready_discovery_limit)
-            if issue.number not in in_flight_numbers
+            if issue.number not in excluded_issue_numbers
         ]
         if request.pass_activity is not None:
             request.pass_activity.ready_found = len(ready_issues)
@@ -277,7 +281,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             try:
                 # 本机在执行的 Issue 也带 running 标签：多查这么多个，避免它们占满候选窗口。
                 running_candidates = github_client.list_review_candidate_issues(
-                    [config.labels.running], remaining + len(in_flight_numbers)
+                    [config.labels.running], remaining + len(excluded_issue_numbers)
                 )
             except Exception as discovery_exc:
                 if not running_count_failed:
@@ -304,7 +308,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                     )
                     running_candidates = []
         for issue in running_candidates:
-            if issue.number in in_flight_numbers:
+            if issue.number in excluded_issue_numbers:
                 continue
             if len(issues_to_process) >= effective_max_issues:
                 break
@@ -349,7 +353,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                 [config.labels.blocked], remaining
             )
         for issue in blocked_candidates:
-            if issue.number in in_flight_numbers:
+            if issue.number in excluded_issue_numbers:
                 continue
             marker = _guard_blocked_issue_has_resolution(issue, github_client)
             if marker is not None:

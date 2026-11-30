@@ -73,6 +73,8 @@ class RunOnceRequest:
     #: ``concurrency − 本机在执行数`` 个 Issue，所有通道跳过名单里的 Issue，领到的
     #: Issue 提交到名单后立即返回、不等待完成。``None`` 保持一次性运行的语义。
     execution_slots: DaemonExecutionSlots | None = None
+    #: 已由持久工作流接管的 Issue，不交给普通队列推进。
+    workflow_issues: frozenset[int] = frozenset()
     #: 可选的实时阶段通知；仅由前台 ``kc run --progress`` 注入。
     progress_callback: Callable[[RunProgressEvent], None] | None = None
     #: per-Issue 日志根目录（见 ``RepositoryRunContext.log_base``）；``None`` 时取

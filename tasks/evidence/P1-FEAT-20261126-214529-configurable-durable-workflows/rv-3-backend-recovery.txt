@@ -1,0 +1,46 @@
+Using CPython 3.13.15
+Creating virtual environment at: /tmp/keda-rv-venv
+Installed 110 packages in 2.58s
+BEFORE running [('claim', <WorkflowNodeState.SUCCEEDED: 'succeeded'>), ('implement', <WorkflowNodeState.SUCCEEDED: 'succeeded'>), ('publish', <WorkflowNodeState.RUNNING: 'running'>)]
+UNAVAILABLE needs_reconciliation needs_reconciliation
+RESUME 0 e_agent_config": null,
+      "invocation_id": "workflow:45c99180-aae9-40c9-8156-8cd6139e96ea:1",
+      "error_summary": "操作员显式恢复；能力适配器将先读取已保存的目标与外部恢复账本。",
+      "started_at": "2026-11-30T18:09:34.740851+00:00",
+      "finished_at": "2026-11-30T18:09:41.765409+00:00"
+    },
+    {
+      "attempt_id": "61c365d0-326b-4473-a8d1-4656339932f8",
+      "execution_id": "45c99180-aae9-40c9-8156-8cd6139e96ea",
+      "attempt_index": 2,
+      "state": "unknown",
+      "effective_agent_config": null,
+      "invocation_id": "workflow:45c99180-aae9-40c9-8156-8cd6139e96ea:2",
+      "error_summary": "Issue #73 cannot check the unresolved Draft PR creation: GitHub API read remained unavailable after bounded retries: Get \"https://api.github.com/repos/owner/repo/pulls?state=open&head=owner%3Akc%2Fowner%2Frepo%2Fissue-73&per_page=100\": EOF",
+      "started_at": "2026-11-30T18:09:41.781146+00:00",
+      "finished_at": "2026-11-30T18:10:03.085266+00:00"
+    },
+    {
+      "attempt_id": "4fe77cda-1464-4eb7-b76a-93de21741f96",
+      "execution_id": "45c99180-aae9-40c9-8156-8cd6139e96ea",
+      "attempt_index": 3,
+      "state": "succeeded",
+      "effective_agent_config": null,
+      "invocation_id": "workflow:45c99180-aae9-40c9-8156-8cd6139e96ea:3",
+      "error_summary": null,
+      "started_at": "2026-11-30T18:10:06.135820+00:00",
+      "finished_at": "2026-11-30T18:10:10.211641+00:00"
+    }
+  ]
+}
+ 2026-11-30 18:10:06 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+
+RESUME 5  {
+  "error": "conflict",
+  "message": "工作流运行 7c0bb778-feeb-479a-8bee-b4290f3983e0 正由另一个本机进程推进。",
+  "suggestion": null,
+  "retryable": false,
+  "exit_code": 5
+}
+
+FINAL succeeded b5f77f84582cb0b7b03ad7901f1f7ea6c15f18b6d776ed0634c65e6bfe988314 create_calls 1 prs 1 statuses [0, 5]

@@ -45,7 +45,7 @@ kc run --issue 123 --workflow secure-delivery --repo . --json
 kc workflow resume --run <run-id> --repo . --json
 ```
 
-定义版本、节点激活、尝试、有效 Agent 配置、checkpoint 和输出写入本机 Console SQLite。启动时传入的一次性实现预设与模型覆盖会随运行持久保存，接续时继续使用该快照；普通阶段配置仍按阶段刷新。监控与人工等待使用持久 checkpoint；常驻 daemon 会接续已到期的等待节点。显式 `resume` 可要求立即查询等待节点；对于中断的工具节点，适配器先读取已保存目标和恢复账本。未知 Agent 调用不会自动重放，需先核对会话与工作树。
+定义版本、节点激活、尝试、有效 Agent 配置、checkpoint 和输出写入本机 Console SQLite。启动时传入的一次性实现预设与模型覆盖会随运行持久保存，接续时继续使用该快照；普通阶段配置仍按阶段刷新。监控与人工等待使用持久 checkpoint；常驻 daemon 会接续已到期的等待节点。普通队列和崩溃对账跳过本轮由持久工作流推进的 Issue。显式 `resume` 可要求立即查询等待节点；对于中断的工具节点，适配器先读取已保存目标和恢复账本。对未决 Draft PR 创建，远端查询失败会保留待核对状态，查询恢复前不会再次创建。未知 Agent 调用不会自动重放，需先核对会话与工作树。
 
 ## Console 查看
 
