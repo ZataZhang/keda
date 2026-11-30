@@ -33,6 +33,7 @@ path_command = "kc worktree path --branch {issue_branch}"
 ```
 
 原有模板中的 `issue-{issue_number}` 会自动替换成统一解析的分支，已有配置不必手动迁移。
+命名空间工作树中的 PRD 可以证明任务归属，即使尚无归属记录，也会继续使用该工作树的命名空间分支。
 单独的 `{issue_number}` 仍表示数字，不改变自定义脚本所需的编号。
 手动执行 `kc worktree create --branch <名字>` 时仍使用显式给定的分支名。
 
