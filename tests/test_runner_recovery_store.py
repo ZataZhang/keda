@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from backend.core.shared.interfaces.agent_runner import GitHubOperationOutcomeUnknownError
+from backend.core.shared.interfaces.runner_console import RunRecord
 from backend.core.shared.interfaces.runner_claim_guard import (
     clear_active_runner_claim_guard,
     set_active_runner_claim_guard,
@@ -32,6 +33,7 @@ from backend.infrastructure.persistence.runner_recovery_store import (
     RecoveryOperationIdentityConflict,
     SqliteRunnerRecoveryStore,
 )
+from backend.infrastructure.persistence.console_store import SqliteConsoleStore
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
 
 
@@ -91,6 +93,51 @@ def test_recovery_budget_survives_store_reconstruction_and_auth_hands_off(
     )
     assert handoff_record.recovery_state == "needs_human"
     assert handoff_record.resume_at is None
+
+
+def test_recovery_store_creation_preserves_existing_console_run_records(
+    tmp_path: Path,
+) -> None:
+    """新建恢复旁表不改写共享 Console 数据库中的旧运行记录。"""
+    database_path = tmp_path / "console.db"
+    console_store = SqliteConsoleStore(database_path)
+    console_store.append_run(
+        RunRecord(
+            repo_id="legacy-repo",
+            repo_path=str(tmp_path),
+            issue_number=73,
+            trigger="cli_run",
+            agent="codex",
+            outcome="completed",
+            error_summary=None,
+            started_at="2026-11-01T12:00:00+00:00",
+            finished_at="2026-11-01T12:01:00+00:00",
+            duration_seconds=60.0,
+            issue_title="Existing console run",
+        )
+    )
+
+    SqliteRunnerRecoveryStore(database_path)
+
+    with sqlite3.connect(database_path) as database_connection:
+        existing_run = database_connection.execute(
+            "SELECT repo_id, issue_number, outcome, issue_title "
+            "FROM run_records WHERE issue_number = ?",
+            (73,),
+        ).fetchone()
+        recovery_table_names = {
+            table_row[0]
+            for table_row in database_connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+
+    assert existing_run == ("legacy-repo", 73, "completed", "Existing console run")
+    assert {
+        "runner_recovery_runs",
+        "runner_recovery_stages",
+        "runner_external_operations",
+    } <= recovery_table_names
 
 
 def test_stale_in_flight_operation_becomes_unknown_and_reconciles_without_resend(
@@ -445,9 +492,10 @@ def test_operation_key_cannot_be_reused_for_changed_payload(tmp_path: Path) -> N
     ("diagnostic_text", "expected_category"),
     [
         ("HTTP 403: API rate limit exceeded", RecoveryFailureCategory.RATE_LIMITED),
+        ("HTTP 429: API rate limit exceeded", RecoveryFailureCategory.RATE_LIMITED),
         ("HTTP 403: Resource not accessible by integration", RecoveryFailureCategory.AUTH),
     ],
-    ids=["rate-limit-403", "permission-403"],
+    ids=["rate-limit-403", "rate-limit-429", "permission-403"],
 )
 def test_forbidden_status_distinguishes_rate_limit_from_permission(
     diagnostic_text: str,

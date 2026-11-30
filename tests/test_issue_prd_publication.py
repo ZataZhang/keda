@@ -126,7 +126,11 @@ def _run_issue_cli(
 
     from backend.api import cli
 
-    repo_context = SimpleNamespace(repo_path=repo_path, config=_cli_context(repo_path))
+    repo_context = SimpleNamespace(
+        repo_id="example-repo",
+        repo_path=repo_path,
+        config=_cli_context(repo_path),
+    )
     monkeypatch.chdir(repo_path)
     monkeypatch.setattr(cli, "resolve_issue_from_prd_target", lambda *args, **kwargs: repo_context)
     monkeypatch.setattr(cli, "require_repository_initialized", lambda *args, **kwargs: None)

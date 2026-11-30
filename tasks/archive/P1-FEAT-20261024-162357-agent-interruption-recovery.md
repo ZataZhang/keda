@@ -5,10 +5,10 @@
 > ✅ **交付前置**：无，可立即开工。
 > 结构化声明见 §8 Delivery Dependencies，那里是唯一事实源。
 
-> ⏸️ **验收状态**：验证阻塞。
+> 🧍 **验收状态**：待人工验收 — 2 项 Human-Confirmed 待确认，证据见 §9。
 > 本行是 §9 Acceptance Checklist 的投影，那里是唯一事实源。
 
-Part A 用于核对行为与验收结果；Part B 用于实施。当前已有 WIP 实现和真实入口运行证据；执行侧验证、独立 verifier 与人工验收尚未完成，Acceptance Checklist 保持未勾选。
+Part A 用于核对行为与验收结果；Part B 用于实施。执行侧验证与独立 verifier 已针对本轮最终源码差异完成；§9 的两项 Human-Confirmed 决定仍待人工确认。
 
 ## Feature Overview (功能一览)
 
@@ -335,7 +335,7 @@ erDiagram
 
 采用隔离临时仓库、真实 Git 本地 bare remote、真实 CLI / daemon 与 SQLite；只在测试侧替换外部 Agent 和 gh 网络边界。至少一组必须穿过真实 gh 子进程与测试侧 TCP / HTTP 代理，实际断开 socket，不能仅用假 gh 打印 EOF 冒充网络验证。代理路由方式在 harness 中先做能力探测；若当前 gh 难以重定向，允许测试侧传输适配器调用真实本地 socket 并另测真实 gh 返回的错误分类，必须披露未穿透边界，不能把较低保真度当成完整验收通过。
 
-执行者实现前阅读 skill 的 `references/rv-harness-cookbook.md`。本 PRD 的忽略提交脚本 `tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/run_recovery_rv.py` 支持以下命令与 scene；其职责是准备现场、启动真实入口并做独立探测，不直接调用被测恢复 helper。
+执行者实现前核对当前 skill 资源；历史引用的 `references/rv-harness-cookbook.md` 在本轮 skill 安装中不存在，因此本轮按本 PRD 与现有本地 harness 执行，未重建缺失资源。本 PRD 的忽略提交脚本 `tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/run_recovery_rv.py` 支持以下命令与 scene；其职责是准备现场、启动真实入口并做独立探测，不直接调用被测恢复 helper。
 
 ```yaml
 - id: rv-1
@@ -417,7 +417,7 @@ No external validation required; repository evidence was sufficient. 本设计�
 |---|---|---|
 | 无法自动恢复时，报告能指导人处理；离线通知不会假成功 | `open tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/rv-3-human-handoff.txt`；交付报告摘录真实报告关键段。归档后用 `just prd review tasks/archive/P1-FEAT-20261024-162357-agent-interruption-recovery.md` 集中查看 | 找到“失败步骤、已完成成果、结果未知操作、已尝试处理、需要人做什么、恢复入口”；通知未送达明确标注。 |
 
-rv-1 阶段恢复与 rv-2 副作用去重由 verifier 审核；迁移、分支矩阵、lint 与文档构建不要求人逐条查看。`rv-3-human-handoff.txt` 已收录真实 runner 生成的报告原文和通知重投观察；人审尚未记录，Acceptance Checklist 仍保持未勾选。
+rv-1、rv-2、rv-3 与当前故障矩阵已由独立 verifier 按最终身份核对；恢复旁表兼容性、写入口范围、lint 与文档构建见验证包，无需人逐条重验。`rv-3-human-handoff.txt` 收录真实 runner 生成的报告原文和通知重投观察。Issue #464 的人审入口为 `tasks/evidence/issue-464/human-review-checklist.md`；Human-Confirmed 项仍待人工决定。
 
 ### 9.2 Acceptance Evidence Package
 
@@ -428,32 +428,32 @@ rv-1 阶段恢复与 rv-2 副作用去重由 verifier 审核；迁移、分支�
 
 #### Behavior Acceptance
 
-- [ ] rv-2 证明未知写入三分支、重启、分页、延迟可见、并发、载荷变更和失权行为；负控能检出重复对象，正常路径实际完成目标。
-- [ ] rv-1 证明发布故障不重跑实现、不产生验证失败，当前成果变更则重新验证，预算跨进程不清零。
-- [ ] rv-3 证明权限、持续网络、关键存储失败与人工恢复路径；429 / 限流 403 与权限拒绝分开，取消不会被吞掉。
+- [x] rv-2 证明未知写入三分支、重启、分页、延迟可见、本机并发、跨机失权、载荷变更和严格存储行为；负控检出重复对象，正常路径实际完成目标。— `rv-2-unknown-write.txt`、`rv-2-unknown-write-negative-control.txt`
+- [x] rv-1 证明发布故障不重跑实现、不产生验证失败，当前成果变更则重新验证，预算跨进程不清零。— `rv-1-stage-resume.txt`、`rv-1-stage-resume-negative-control.txt`
+- [x] rv-3 证明权限、持续网络、关键存储失败与人工恢复路径；429 / 限流 403 与权限拒绝分开，取消不会被吞掉。— `rv-3-human-handoff.txt`、`rv-3-human-handoff-negative-control.txt`
 
 #### Architecture Acceptance
 
-- [ ] 严格恢复存储不吞事务失败，与 best-effort 审计隔离；迁移保留旧记录，定向存储测试报告含实际执行数。
-- [ ] 写入口盘点表随证据报告交付，runner 管理的写入均有记录与明确恢复策略；无通用 shell 拦截、无独立服务、无生产注入开关。
-- [ ] core 只依赖接口，现有认领、验证、签核、分支保护、归档与合并门禁保持有效，证据见定向回归和静态边界检查。
+- [x] 严格恢复存储不吞事务失败，与 best-effort 审计隔离；恢复旁表以 `CREATE TABLE IF NOT EXISTS` 加入现有 Console 数据库，既有运行记录保持不变；定向存储测试报告含实际执行数。— `tests/test_runner_recovery_store.py::test_recovery_store_creation_preserves_existing_console_run_records`、214 项定向回归
+- [x] 写入口盘点表随证据报告交付：任务恢复路径受账本管理；PRD 发布界定为独立建单/发布入口，证据分支删除界定为 dry-run 默认且须显式 `--apply` 的维护命令；对应测试边界有说明；无通用 shell 拦截、无独立服务、无生产注入开关。— evidence report、`tests/test_issue_prd_publication.py`、`tests/test_create_issue_from_prd.py`、`tests/test_agent_runner_evidence_prune.py::test_evidence_prune_deletes_only_with_explicit_apply`
+- [x] core 只依赖接口，现有认领、验证、签核、分支保护、归档与合并门禁保持有效，证据见定向回归和静态边界检查。— 214 项定向回归、`just lint --repo`
 
 #### Documentation Acceptance
 
-- [ ] `docs/guides/agent-runner.md`、架构说明和随包 operator skill 与实际行为一致；如有新页面同步 `mkdocs.yml`，严格文档构建通过。
-- [ ] CLI 退出码与机器输出兼容性已经实测记录；若必须改公开契约，先修订 PRD 再实施并同步文档与 skill。
+- [x] `docs/guides/agent-runner.md`、架构说明和随包 operator skill 与实际行为一致；如有新页面同步 `mkdocs.yml`，严格文档构建通过。— `just lint --repo`（含 `mkdocs build --strict`）
+- [x] CLI 退出码与机器输出兼容性已经实测记录；若必须改公开契约，先修订 PRD 再实施并同步文档与 skill。— CLI 定向回归；本轮未改变公开 CLI 契约
 
 #### Validation Acceptance
 
-- [ ] 三条 oracle 均通过真实入口，证据包含关键值来源、实际边界、fresh process 探测、最终源码 tree 与 harness hash；至少一组实际 socket 断连。
-- [ ] 定向 pytest 使用 `--no-testmon` 且非零用例，`just lint --repo` 与文档检查通过；不以 local 档退出码代替执行证据。
-- [~] verification-plan、evidence-report、独立 verifier-report 三份报告齐备，verifier 有效结论为 PASS；review infrastructure 故障记 INCONCLUSIVE 而非产品失败或通过。 — runner-owned gate: 独立 verifier verdict
+- [x] 三条 oracle 均通过真实入口，证据包含关键值来源、实际边界、fresh process 探测、最终源码差异与 harness hash；至少一组实际 socket 断连。— rv-1/2/3 reports，`kc evidence check` 3/3
+- [x] 定向 pytest 使用 `--no-testmon` 且非零用例，`just lint --repo` 与文档检查通过；不以 local 档退出码代替执行证据。— recovery / publication / prune 定向回归 214 passed；`just lint --repo`
+- [x] verification-plan、evidence-report、独立 verifier-report 三份报告齐备；独立 verifier 对记录的最终身份给出有效 PASS。— verifier report；独立重放 `kc evidence check` 3/3、定向 pytest 214 passed
 
 #### Delivery Readiness
 
-- [ ] 无未解决阻断问题，§13 Final Reconciliation 完成，主文、功能一览、实际实现与证据一致。
+- [x] 无未解决执行侧阻断问题，§13 Final Reconciliation 完成，主文、功能一览、实际实现与证据一致。— `P1-FEAT-20261024-162357-agent-interruption-recovery.verifier-report.md`、evidence report
 - [~] 完成消息呈递 §9.1 的实际报告；若另获授权创建 PR，PR 内发布相同呈递与证据，不把文件落盘当作交付。 — runner-owned gate: PR 创建与交付呈递
-- [~] 独立 verifier PASS 后勾选有证据的执行侧项目，随交付归档，横幅与人工待验收项一致；本 PRD 创建不等于功能完成。 — runner-owned gate: verifier 后置清单更新与 PRD 归档
+- [x] 独立 verifier PASS 后已勾选有证据的执行侧项目，完成 Final Reconciliation；PRD 已归档，横幅与人工待验收项一致。— verifier report、当前 §9.2 与本节
 
 ## 10. Functional Requirements
 
@@ -496,14 +496,16 @@ rv-1 阶段恢复与 rv-2 副作用去重由 verifier 审核；迁移、分支�
 
 ### Final Reconciliation
 
-- Interpretation: 交付边界仍是 keda runner 的分域故障恢复、阶段续跑与受控副作用账本；三条行为 oracle 未修改。
-- Public behavior and contracts: 没有新增 CLI 子命令、旗标、退出码或机器输出字段；既有 `kc run`、daemon 与 `kc recover` 路径保留。真实入口证据显示实现 Agent 未重跑，未知 PR 创建未重复，通知离线后使用相同报告补投。
-- Related PRD status: `P1-FEAT-20261024-161425-cross-machine-presence-and-claim-lease` 已归档并标记 `✅ 已验收`；当前租约准入与失权检查仍由既有入口执行。
-- Requirements and risks: 核心 runner 发布、监督 push、验证证据分支更新与关闭 Issue 后的证据分支删除已使用严格账本或远端 ref lease。rv-1、rv-2、rv-3 已由 executor 通过本地真实 CLI/daemon 和测试 TLS forge 采集；但 rv-2 与 rv-3 要求的并发/失权/存储失败/权限/取消矩阵未全跑，PRD 创建发布与独立证据清理的 Git 写入口仍需边界审查，独立 verifier 尚无有效 verdict。
+- Interpretation: 本轮继续完成 #457 的分域故障恢复、阶段续跑与副作用账本验证债务；没有修改三条行为 oracle，也没有改生产实现。
+- Public behavior and contracts: 未新增 CLI 子命令、旗标、退出码或机器输出字段。真实入口结果显示 Agent 未重跑、未知 PR 创建未重复、报告在预算耗尽后保留并能在通知恢复后只投递一次。
+- Related PRD status: 租约 PRD `P1-FEAT-20261024-161425-cross-machine-presence-and-claim-lease` 已归档并标记 `✅ 已验收`。GitHub Issue #457 已关闭，当前标签不含 `agent/failed`；Issue #464 在本轮状态查询时仍 open、标签为 `agent/running`，本地分支为 `issue-464`，未找到该分支的 PR。
+- Requirements and risks: rv-2 已覆盖本机并发、跨机 claim takeover 后停止写入、payload key 冲突、严格存储失败、延迟可见、分页与永久不可查；rv-3 已覆盖明确权限拒绝、403/429 限流区分、持续网络预算耗尽、严格存储失败和取消传播。`issue_prd_publication.py::_publish_prd_commit` 与 `create_issue_from_prd_helpers.py::publish_prd_file` 保留为建单/PRD 发布边界；`agent_runner_evidence_prune.py::delete_remote_branch` 保留为 dry-run 默认、显式 `--apply` 才删除的维护边界。三项边界及测试说明见 evidence report。
 - Reconciled differences:
-  - 没有修改用户可见范围、行为 oracle 或验证要求；按当前代码审计同步了手动恢复、监督与验证分支写入行为，并在证据报告中逐项披露未覆盖的写入口和矩阵。
-- Validation blocker: 尚未执行完整 rv-2 / rv-3 故障矩阵，未解决 PRD 创建发布及证据清理 Git 写入是否属于本期范围的审查问题，且没有独立 verifier 可形成 PASS；因此不得勾选 executor-owned Acceptance Checklist 项或宣称完成。
-- Validation follow-up: GitHub Issue #457 仍 open，作为本次验证债务的跟踪项；下一恢复轮完成 PRD 创建发布与证据清理写入口范围审查、rv-2/rv-3 剩余故障矩阵，并对最终源码 tree 重新采集证据，在独立 verifier 会话可用后复核，再按实际证据更新 Acceptance Checklist。runner 已按验证阻塞路径归档；原始证据目前仅存在本机，还需通过证据分支或等效机制提供给审阅者。
+  - 当前恢复存储没有单独 Alembic migration；其通过 `CREATE TABLE IF NOT EXISTS` 在现有 Console 数据库增建三张旁表。新增测试证明既有 `run_records` 行仍在。
+  - PRD 历史引用中的 `tasks/pending/...` 已按当前归档位置更新为 `tasks/archive/...`。提及的 `references/rv-harness-cookbook.md` 在当前 skill 安装中不存在；本轮使用 PRD 和现有 harness，没有重建缺失文档。
+  - 当前交付改动集中于恢复存储、限流分类、显式 prune 边界的回归测试与验证文档；`tests/test_issue_prd_publication.py` 的 CLI fixture 补上当前入口需要的 `repo_id`。
+- Validation blocker: 无执行侧阻塞，独立 verifier 已给最终 source/harness 身份 PASS。`kc evidence check` 三条绿场景通过 3/3；独立重放也通过 3/3。定向 suite 两次共验证 214 项通过；scoped `just test` 17 项通过，`just lint --repo` 通过。完整 `just test` 曾报告 5,781 passed、3 skipped、2 failed：一个 BrowserHost 写入因沙箱 `EPERM`，临时可写 home 下重跑该节点通过；另一个为缺少 `repo_id` 的旧测试 fixture，修复后相关测试与定向 suite 通过；完整 suite 未重跑。完整结果与限制见 evidence report。
+- Validation follow-up: 两项 Human-Confirmed 决定仍由人工按 `tasks/evidence/issue-464/human-review-checklist.md` 确认。原始 harness、manifest 与 `.txt` 输出遵循仓库规则留在执行工作区；三个 Markdown 报告记录最终 tree、source diff 与 harness 指纹。PR 呈递仍为 runner-owned `[~]` 项；人工验收尚未完成。
 
 ## Change Log
 
@@ -554,3 +556,11 @@ rv-1 阶段恢复与 rv-2 副作用去重由 verifier 审核；迁移、分支�
 - Reason: 让阻塞债务有可追踪的后续工作，并遵守归档前无法由执行器完成的 runner-owned gate 语义。
 - Impact: 不改变行为 oracle、不弱化未完成的产品验证要求、不代替 runner 执行独立 verifier / PR / 归档，也不勾选任何未取得证据的项目。
 - Review: 执行器记录；待 runner 独立 verifier 与后续人工审阅。
+
+### 完成 #464 验证债务与边界审计
+- Type: evidence
+- Before: rv-2 / rv-3 的部分故障矩阵未重跑，PRD 发布和证据 prune 的直接 Git 写入未定界，独立 verifier 无有效结论；Final Reconciliation 仍显示验证阻塞。
+- After: 按当前最终源码差异重采并通过三条 RV 绿色回放及红控；补齐 rv-2/rv-3 指定故障矩阵；将 PRD 建单/发布与显式证据保留清理界定为账本范围外边界并记录测试；独立 verifier 对最终身份给出结论。执行侧有证据项目已勾选，顶部横幅恢复为 `🧍 待人工验收`，两项 Human-Confirmed 保留未勾选。
+- Reason: 关闭 Issue #464 指定的验证、写入口审计与独立复核债务，同时保留人工需要作出的决定。
+- Impact: 修改测试、证据报告和归档 PRD 状态；没有改变生产行为或外部 Issue #457 标签；Issue #457 已无 `agent/failed`。
+- Review: 执行侧验证与独立 verifier 已完成；rv-3 报告可操作性及 §9.1 呈递结果待人工确认。
