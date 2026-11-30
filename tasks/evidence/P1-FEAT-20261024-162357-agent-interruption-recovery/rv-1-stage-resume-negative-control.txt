@@ -1,0 +1,7 @@
+Scene: stage-resume negative control
+Boundary: test-only agent invocation observation; production source was not changed.
+Actual Agent invocation log: 1 entry.
+Injected duplicate observation: 2 entries.
+Expected oracle failure: The implementation Agent must run exactly once across recovery; observed 2 invocations.
+Negative control result: FAILED as expected.
+Source identity: {"fault_matrix_sha256": "698b6786e20f99ac4261356574d420bf8cdc44c3a2712b1a1f406513e9e5faa6", "fixture_server_sha256": "38fdb61698b305478bdb5687f565cd6f08324084002ca3f0548eda6cc864e9b0", "fixture_setup_sha256": "6e366c98afa10da8cd17b102a3f61e4d5ccee0c28cbb0b5483d3c0e9c0c4e762", "head_tree": "9335302ba9091fd438be6407237fa7925b249925", "runner_harness_sha256": "41e84a498194103ec6a6d2deaaf41ab964db370d11f910757fa27da651624f46", "source_diff_sha256": "91383bebccdb92d6c2294ef8b68c1ecb766e28c67da09e4d8cbecbb8676c6ada"}
