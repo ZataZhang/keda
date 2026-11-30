@@ -27,6 +27,7 @@ from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionService,
     WorkflowInvocationPlan,
     WorkflowOutcomeUnknownError,
+    _effective_deadline,
 )
 from backend.engines.agent_runner.workflow_capabilities import workflow_capability_catalog
 from backend.engines.agent_runner.workflow_capability_executors import (
@@ -288,6 +289,46 @@ def test_waiting_budget_expiry_routes_to_failed_result(tmp_path: Path) -> None:
     assert expired_run.state is WorkflowRunState.FAILED
     assert store.list_executions(workflow_run.run_id)[0].result == "failed"
     assert executor.observed_checkpoints == [None]
+
+
+def test_waiting_deadline_cannot_be_extended_on_later_poll(tmp_path: Path) -> None:
+    """每次轮询声明的新期限不能延长已保存的等待截止时间。"""
+    capability = WorkflowCapability(
+        id="monitor.deadline",
+        version="1",
+        name="监控期限",
+        kind=WorkflowNodeKind.WAIT,
+        description="验证已持久化的截止时间。",
+        inputs={"external_id": "required:外部任务身份"},
+        outputs={"completed": "完成", "waiting": "仍在运行", "failed": "期限耗尽"},
+        recovery="query_same_external_id",
+    )
+    node = WorkflowNode(
+        id="monitor",
+        name="检查外部任务",
+        kind=WorkflowNodeKind.WAIT,
+        capability=capability.id,
+        inputs={"external_id": "job-123"},
+    )
+    definition = WorkflowDefinition(
+        id="deadline-flow", revision="revision-1", trigger="test", nodes=(node,)
+    )
+    store = SqliteWorkflowRunStore(tmp_path / "deadline.db")
+    service = WorkflowExecutionService(
+        store, {capability.id: capability}, {capability.id: _CheckpointExecutor()}
+    )
+    workflow_run = service.start_run(
+        repository_id="repo-1",
+        issue_number=123,
+        workflow_definition=definition,
+        trigger_inputs={"issue_number": 123},
+    )
+    service.process_run(workflow_run.run_id, tmp_path, max_nodes=1)
+    execution = store.list_executions(workflow_run.run_id)[0]
+
+    assert _effective_deadline(node, execution, "2100-01-01T00:00:00+00:00").isoformat() == (
+        "2099-01-01T00:00:00+00:00"
+    )
 
 
 class _UnknownOnceExecutor:

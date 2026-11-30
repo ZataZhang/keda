@@ -619,9 +619,9 @@ def _effective_deadline(
 ) -> datetime | None:
     """计算节点声明截止时间与激活预算中更早的 UTC 期限。"""
     candidate_deadlines: list[datetime] = []
-    persisted_deadline = declared_deadline or execution.deadline
-    if persisted_deadline is not None:
-        candidate_deadlines.append(_parse_aware_datetime(persisted_deadline, field_name="deadline"))
+    for deadline_text in (execution.deadline, declared_deadline):
+        if deadline_text is not None:
+            candidate_deadlines.append(_parse_aware_datetime(deadline_text, field_name="deadline"))
     if node.budget_seconds is not None:
         activation_started_at = _parse_aware_datetime(
             execution.created_at, field_name="execution.created_at"
