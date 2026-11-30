@@ -14,6 +14,7 @@ from backend.core.shared.models.agent_runner import (
     GitConfig,
     IssueSummary,
     LabelConfig,
+    RepositoryRunContext,
     RunnerConfig,
     WorktreeConfig,
 )
@@ -122,14 +123,22 @@ def _run_issue_cli(
     arguments: list[str],
 ) -> int:
     """通过真实 kc CLI 路由命令，保留 Git 子进程与 GitHub 测试替身。"""
-    from types import SimpleNamespace
-
     from backend.api import cli
+    from backend.api.cli_parsed_commands import labels_issue
 
-    repo_context = SimpleNamespace(
-        repo_id="publication-test",
+    repo_context = RepositoryRunContext(
+        repo_id="example/repo",
+        display_name="example/repo",
         repo_path=repo_path,
         config=_cli_context(repo_path),
+    )
+    # 该测试验证 PRD 发布，不应写入本机 Console 数据库或唤醒真实 daemon。
+    monkeypatch.setattr(labels_issue, "create_console_store", lambda: object())
+    monkeypatch.setattr(labels_issue, "refresh_monitor_issue", lambda *_args: None)
+    monkeypatch.setattr(
+        labels_issue,
+        "request_daemon_wakeup",
+        lambda _lock_dir, _repo_id: False,
     )
     monkeypatch.chdir(repo_path)
     monkeypatch.setattr(cli, "resolve_issue_from_prd_target", lambda *args, **kwargs: repo_context)
