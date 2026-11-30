@@ -851,6 +851,8 @@ runner 在 commit proxy 固定实现提交后复跑 RV，并确认 PRD 执行侧
 
 接管与发布的竞态还有两条行：`takeover race or external change`（verdict 已不适用于当前 HEAD，作废不发）与 `PR merged or HEAD drifted during verdict side effects`（副作用中途 PR 被外部合并/HEAD 漂移，旧 verdict 作废并落保持位）。它们出自 `agent_runner_verifier_publication.py`，同样**记在拆分前的 `backend.core.use_cases.agent_runner_publication` 名下**，按发布流程 `grep agent_runner_publication` 即可与其余发布告警一并看到，不必按新文件名搜。
 
+队列发现和单轮派发由 `agent_runner_orchestration_queue_pass.py` 负责，单个 Issue 的执行、认领和故障收尾由 `agent_runner_orchestration_runtime.py` 负责。发布阶段调用 `agent_runner_local_commit_reuse.py` 检查并复用已有本地提交，复用日志仍记在 `backend.core.use_cases.agent_runner_publication` 名下。
+
 > 边界与保真度：接管是「单 Issue、精确 run_id+HEAD」的可控停止，作用域由共享 SQLite 控制面而非进程内状态界定，因此跨 runner/daemon 进程同样成立。它**不**等价于停止整个 runner，也**不**是任何「验证通过」的记录——把它当作「把这轮交回给人」的信号。
 
 ### WIP checkpoint 不合并

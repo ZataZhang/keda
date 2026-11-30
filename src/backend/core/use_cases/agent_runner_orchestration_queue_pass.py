@@ -1,0 +1,469 @@
+"""Agent Runner 的队列发现和单轮派发。"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+
+from backend.core.shared.interfaces.runner_live_view import NoOpRunnerLiveView
+from backend.core.use_cases import agent_runner_orchestration_runtime as runtime
+from backend.core.use_cases.agent_runner_batch_aggregate_queue import (
+    AggregateQueueCompletionRequest,
+    check_aggregate_candidate_shortfall,
+    complete_aggregate_queue,
+    log_aggregate_dry_run_preview,
+)
+from backend.core.use_cases.agent_runner_dependencies import (
+    clear_dependency_waiting,
+    evaluate_dependencies,
+    mark_dependency_waiting,
+    parse_dependency_marker,
+)
+from backend.core.use_cases.agent_runner_issue_admission import (
+    _process_issue_if_admitted,
+)
+from backend.core.use_cases.agent_runner_lifecycle import (
+    LifecycleEventType,
+    record_lifecycle_event,
+    resolve_lifecycle_prd_path,
+)
+from backend.core.use_cases.agent_runner_orchestrate import (
+    _READY_DISCOVERY_LIMIT,
+    IssueSummary,
+    _guard_blocked_issue_has_resolution,
+    _guard_running_issue_is_rework,
+    _logger,
+)
+from backend.core.use_cases.agent_runner_orchestration_models import (
+    RunOnceRequest,
+)
+from backend.core.use_cases.agent_runner_orchestration_routing import (
+    _IssueRoutingContext,
+    _mirror_to_console,
+    _process_routed_issue,
+)
+from backend.core.use_cases.agent_runner_queue import issue_priority, sort_ready_issues
+from backend.core.use_cases.backlog_concurrency import count_live_running_issues
+from backend.core.use_cases.run_target_admission import has_non_ready_workflow_label
+
+
+def run_queue_pass(request: RunOnceRequest) -> int:
+    """执行一次轮询处理。
+
+    调度入口在每次轮询间隔调用本函数。
+    发现并处理 ready 和 running 状态的 Issue。
+
+    Issue 发现逻辑：
+    1. 扫描 ready 标签的 Issue，跳过依赖未满足的条目后最多处理
+       ``max(max_issues, concurrency)`` 个
+    2. 对 remaining 配额，从 running 标签 Issue 中筛选候选：
+       - 有 rework 标记 → running_rework
+       - 有已就绪的本地 commit → running_publish_recovery
+       - 否则跳过
+
+    并发处理：``concurrency <= 1`` 时逐个串行处理（与历史行为逐字节一致）；
+    ``concurrency > 1`` 时用线程池同一轮并行处理多个 Issue，每个 Issue 的
+    agent 输出经 ``output_view`` 与每 Issue 日志文件分流，互不交错。
+
+    Args:
+        request: 本轮调度配置、运行依赖和目标 Issue。
+
+    Returns:
+        退出码（0 成功，1 有 Issue 处理失败）
+    """
+    from backend.core.use_cases.run_agent_once import run_preflight_checks
+
+    repo_path = request.repo_path
+    config = request.config
+    dry_run = request.dry_run
+    agent = request.agent
+    max_issues = request.max_issues
+    github_client = request.github_client
+    process_runner = request.process_runner
+    content_generator = request.content_generator
+    run_history_store = request.run_history_store
+    run_trigger = request.run_trigger
+    repo_id = request.repo_id
+    concurrency = request.concurrency
+    output_view = request.output_view
+    effective_repo_id = repo_id or repo_path.name
+
+    if not dry_run:
+        try:
+            run_preflight_checks(repo_path, config, process_runner)
+        except Exception as exc:  # noqa: BLE001 - report preflight failure cleanly.
+            _logger.error("Agent runner preflight failed: %s", exc)
+            return 1
+
+    # Realistic Validation 软门禁：维护 review 阶段 Issue 的勾选状态
+    # label、重置过期签收并清理已关闭 Issue 的证据分支。
+    # 与 Issue 领取相互独立，失败不影响本轮处理。
+    if not dry_run:
+
+        def _on_validation(
+            validation_issue: IssueSummary,
+            event_type: LifecycleEventType,
+            event_key: str,
+            detail: dict,
+        ) -> None:
+            record_lifecycle_event(
+                store=run_history_store,
+                repo_id=effective_repo_id,
+                prd_path=resolve_lifecycle_prd_path(validation_issue),
+                issue_number=validation_issue.number,
+                trigger=run_trigger,
+                event_type=event_type,
+                actor="validation_gate",
+                event_key=event_key,
+                detail=detail,
+            )
+
+        try:
+            runtime.process_validation_gate(
+                repo_path=repo_path,
+                config=config,
+                github_client=github_client,
+                process_runner=process_runner,
+                on_validation=_on_validation,
+            )
+        except Exception as gate_exc:  # noqa: BLE001 - gate must not break polling.
+            _logger.error("Validation gate pass failed: %s", gate_exc)
+
+    # 发现 ready Issue。并行时单轮领取上限抬到 max(max_issues, concurrency)，
+    # 使单独一个 --concurrency N 即可领到并跑 N 个，无需另调 --max-issues。
+    # 定向模式（target_issue 非 None）只保留目标 Issue：直接 get_issue 取最新
+    # 状态，按标签决定它进入哪条候选通道；其余 ready/running/blocked Issue
+    # 一律不动。
+    effective_max_issues = max(max_issues, concurrency)
+    # daemon 补位模式：本轮能接的 Issue 数 = 并行上限 − 本机在执行数；本机在执行的
+    # Issue 在下面所有通道里都被跳过，保证同一个 Issue 只由一个线程推进。
+    execution_slots = request.execution_slots
+    in_flight_numbers: frozenset[int] = frozenset()
+    if execution_slots is not None:
+        in_flight_numbers = execution_slots.in_flight_issue_numbers()
+        effective_max_issues = max(0, concurrency - len(in_flight_numbers))
+    ready_discovery_limit = max(effective_max_issues, _READY_DISCOVERY_LIMIT)
+    target_issue_number = request.target_issue
+    target_issue_summary: IssueSummary | None = None
+    if target_issue_number is not None:
+        try:
+            target_issue_summary = github_client.get_issue(target_issue_number)
+        except Exception as exc:  # noqa: BLE001 - 目标取不到即无候选可处理。
+            _logger.error("Targeted Issue #%d could not be fetched: %s", target_issue_number, exc)
+            return 1
+
+    if target_issue_summary is not None:
+        # 显式定向不再要求就绪标记：人点名即准入，没标记的 Issue 直接进 ready 通道
+        # （也正因为没标记，别的机器的守护进程不会来抢）。已经带有其他 durable
+        # workflow 状态（review / failed / supervising 等）的目标仍按原通道处理，
+        # 不被放宽成「当新任务重跑」。守护进程侧（无 target）判定逐字不变。
+        ready_issues = (
+            [target_issue_summary]
+            if not has_non_ready_workflow_label(target_issue_summary.labels, config)
+            else []
+        )
+    else:
+        ready_issues = [
+            issue
+            for issue in github_client.list_ready_issues(config.labels.ready, ready_discovery_limit)
+            if issue.number not in in_flight_numbers
+        ]
+        if request.pass_activity is not None:
+            request.pass_activity.ready_found = len(ready_issues)
+
+    # 统一并发闸门：仅当调用方解析出生效上限且非定向模式时约束 ready 通道的
+    # 新认领。running / blocked / cleanup 通道处理的是已在途或恢复性工作，
+    # 不新增并发，保持原配额。计数失败按 fail-closed 处理：本轮不认领新 Issue，
+    # 宁可不跑也不超发。
+    ready_claim_budget = effective_max_issues
+    running_count_failed = False
+    live_running_count_for_budget = 0
+    live_running_count: int | None = None
+    if request.execution_ceiling is not None and target_issue_summary is None:
+        ceiling = request.execution_ceiling
+        try:
+            live_running_count = count_live_running_issues(
+                github_client,
+                config.labels.running,
+                ceiling,
+            )
+            # 标签更新有延迟：本机刚提交的 Issue 可能还没带上 running 标签。
+            live_running_count_for_budget = max(live_running_count, len(in_flight_numbers))
+        except Exception as count_exc:  # noqa: BLE001 - 计数失败即不认领（fail-closed）。
+            _logger.warning(
+                "Failed to count live '%s' Issues for the concurrency ceiling: %s; "
+                "claiming zero new Issues this pass (fail-closed).",
+                config.labels.running,
+                count_exc,
+            )
+            running_count_failed = True
+            live_running_count_for_budget = ceiling
+        ready_claim_budget = min(
+            effective_max_issues,
+            max(0, ceiling - live_running_count_for_budget),
+        )
+        running_count_label = (
+            "unknown"
+            if live_running_count is None
+            else (
+                f"at least {live_running_count}"
+                if live_running_count > ceiling
+                else str(live_running_count)
+            )
+        )
+        _logger.info(
+            "Concurrency ceiling: ceiling=%d running=%s ready_budget=%d",
+            ceiling,
+            running_count_label,
+            ready_claim_budget,
+        )
+
+    processed_count = 0
+    ready_claimed_count = 0
+    issues_to_process: list[tuple[IssueSummary, str]] = []
+
+    for issue in sort_ready_issues(ready_issues):
+        if len(issues_to_process) >= effective_max_issues:
+            break
+        declaration = parse_dependency_marker(issue.body)
+        if declaration is not None and runtime._has_published_direct_pr_handoff(
+            github_client, issue
+        ):
+            issues_to_process.append((issue, "direct_pr_cleanup"))
+            processed_count += 1
+            continue
+        if ready_claimed_count >= ready_claim_budget:
+            continue
+        if declaration is not None:
+            verdict = evaluate_dependencies(declaration, github_client, config.labels)
+            if not verdict.satisfied:
+                mark_dependency_waiting(
+                    issue=issue,
+                    verdict=verdict,
+                    github_client=github_client,
+                    labels_config=config.labels,
+                    dry_run=dry_run,
+                )
+                if dry_run:
+                    _logger.info(
+                        "DRY RUN: Issue #%d blocked by dependencies: %s",
+                        issue.number,
+                        ", ".join(
+                            f"{b.blocker_type}:{b.target}({b.current_state})"
+                            for b in verdict.blockers
+                        ),
+                    )
+                continue
+            clear_dependency_waiting(
+                issue=issue,
+                github_client=github_client,
+                labels_config=config.labels,
+                dry_run=dry_run,
+            )
+        issues_to_process.append((issue, "ready"))
+        processed_count += 1
+        ready_claimed_count += 1
+
+    # 发现 running Issue（使用剩余配额）；定向模式只考虑目标 Issue。
+    remaining = effective_max_issues - processed_count
+    if remaining > 0:
+        if target_issue_summary is not None:
+            running_candidates = (
+                [target_issue_summary]
+                if config.labels.running in target_issue_summary.labels
+                else []
+            )
+        else:
+            try:
+                # 本机在执行的 Issue 也带 running 标签：多查这么多个，避免它们占满候选窗口。
+                running_candidates = github_client.list_review_candidate_issues(
+                    [config.labels.running], remaining + len(in_flight_numbers)
+                )
+            except Exception as discovery_exc:
+                if not running_count_failed:
+                    raise
+                _logger.warning(
+                    "Could not query '%s' recovery candidates after the running-count "
+                    "failure (%s); retrying with a bounded open-Issue scan.",
+                    config.labels.running,
+                    discovery_exc,
+                )
+                try:
+                    open_issues = github_client.list_issues_by_label(
+                        None, _READY_DISCOVERY_LIMIT, state="open"
+                    )
+                    running_candidates = [
+                        issue for issue in open_issues if config.labels.running in issue.labels
+                    ][:remaining]
+                except Exception as fallback_exc:  # noqa: BLE001 - preserve the daemon pass.
+                    _logger.warning(
+                        "Could not discover in-flight '%s' recovery candidates after the "
+                        "running-count failure (%s); skipping running recovery this pass.",
+                        config.labels.running,
+                        fallback_exc,
+                    )
+                    running_candidates = []
+        for issue in running_candidates:
+            if issue.number in in_flight_numbers:
+                continue
+            if len(issues_to_process) >= effective_max_issues:
+                break
+            if runtime._has_published_direct_pr_handoff(github_client, issue):
+                issues_to_process.append((issue, "direct_pr_cleanup"))
+                continue
+            is_rework, marker = _guard_running_issue_is_rework(issue, config, github_client)
+            if is_rework and marker is not None:
+                issues_to_process.append((issue, "running_rework"))
+            elif runtime._has_existing_local_commit_ready_for_publish(
+                issue=issue,
+                repo_path=repo_path,
+                config=config,
+                process_runner=process_runner,
+            ) or runtime._worktree_needs_rebase_recovery(
+                issue=issue,
+                repo_path=repo_path,
+                config=config,
+                process_runner=process_runner,
+            ):
+                issues_to_process.append((issue, "running_publish_recovery"))
+            else:
+                _logger.info(
+                    "Skipping Issue #%d with label %s: no rework marker, no clean "
+                    "local commit ready to publish, and no recoverable "
+                    "rebase/detached worktree.",
+                    issue.number,
+                    config.labels.running,
+                )
+
+    # 发现 blocked Issue（使用剩余配额）；定向模式只考虑目标 Issue。
+    remaining = effective_max_issues - len(issues_to_process)
+    if remaining > 0:
+        if target_issue_summary is not None:
+            blocked_candidates = (
+                [target_issue_summary]
+                if config.labels.blocked in target_issue_summary.labels
+                else []
+            )
+        else:
+            blocked_candidates = github_client.list_review_candidate_issues(
+                [config.labels.blocked], remaining
+            )
+        for issue in blocked_candidates:
+            if issue.number in in_flight_numbers:
+                continue
+            marker = _guard_blocked_issue_has_resolution(issue, github_client)
+            if marker is not None:
+                issues_to_process.append((issue, "blocked_resolution"))
+            elif runtime._has_published_direct_pr_handoff(github_client, issue):
+                issues_to_process.append((issue, "direct_pr_cleanup"))
+            else:
+                _logger.info(
+                    "Skipping Issue #%d with label %s: no blocked_resolution_requested marker.",
+                    issue.number,
+                    config.labels.blocked,
+                )
+
+    if request.aggregate_pr:
+        candidate_shortfall_exit_code = check_aggregate_candidate_shortfall(len(issues_to_process))
+        if candidate_shortfall_exit_code is not None:
+            return candidate_shortfall_exit_code
+
+    if not issues_to_process:
+        _logger.info(
+            "No open Issues found with label %s, eligible running rework, or blocked resolution.",
+            config.labels.ready,
+        )
+        return 0
+
+    # DRY RUN：仅列出将处理的 Issue，不实际处理（串行、零副作用）。
+    if dry_run:
+        if request.aggregate_pr:
+            log_aggregate_dry_run_preview([issue for issue, _ in issues_to_process])
+        # 定向模式的候选来自 get_issue（单个目标），不是 ready 列表的 limit 宽度，
+        # 因此不能套用同一句「覆盖 N 个候选」的措辞。
+        if target_issue_summary is not None:
+            _logger.info(
+                "DRY RUN: targeted mode covers Issue #%d only (no ready-list discovery).",
+                target_issue_number,
+            )
+        else:
+            _logger.info(
+                "DRY RUN: ready Issue ordering covers the %d candidates returned by GitHub.",
+                ready_discovery_limit,
+            )
+        for issue, issue_kind in issues_to_process:
+            selected_agent = runtime.choose_agent(issue, config, agent)
+            _logger.info(
+                "DRY RUN: would process Issue #%d (%s) with %s: %s [priority=%s]",
+                issue.number,
+                issue_kind,
+                selected_agent,
+                issue.title,
+                issue_priority(issue) or "unset (after P3)",
+            )
+            if issue_kind == "blocked_resolution":
+                marker = _guard_blocked_issue_has_resolution(issue, github_client)
+                if marker is None:
+                    _logger.info(
+                        "DRY RUN: Issue #%d blocked_resolution marker not found, skipping.",
+                        issue.number,
+                    )
+        return 0
+
+    process_kwargs = {
+        "repo_path": repo_path,
+        "config": config,
+        "agent": agent,
+        "content_generator": content_generator,
+        "run_history_store": run_history_store,
+        "run_trigger": run_trigger,
+        "effective_repo_id": effective_repo_id,
+        "publish_stage": request.publish_stage,
+    }
+
+    # 串行（并行上限 1）时只有一个 Issue 在跑，它的输出同时镜像到启动终端；每个
+    # Issue 的可见输出都落到 ``logs/agent-runner/issues/<repo_id>/`` 下的 per-Issue
+    # 文件，行首带 ``[HH:MM:SS]``（Issue #223）。并行时输出分流到实时看板的独立列，
+    # 互不交错。观测上下文绑在 contextvar 上，每个线程的调用身份天然隔离。
+    is_serial = concurrency <= 1
+    active_view = NoOpRunnerLiveView() if is_serial else (output_view or NoOpRunnerLiveView())
+    routing = _IssueRoutingContext(
+        effective_repo_id=effective_repo_id,
+        log_base=request.log_base or repo_path / "logs",
+        output_view=active_view,
+        console_sink=_mirror_to_console if is_serial else None,
+        github_client=github_client,
+        process_runner=process_runner,
+        run_history_store=run_history_store,
+        progress_callback=request.progress_callback,
+        process_kwargs=process_kwargs,
+        process_issue=partial(
+            _process_issue_if_admitted,
+            request=request,
+            process_issue=runtime._process_single_issue,
+        ),
+    )
+    process_routed = partial(_process_routed_issue, routing=routing)
+
+    # daemon 补位模式：提交到常驻执行名单后立即返回，下一次轮询再清理与补位。
+    # 实时看板随 daemon 进程存活，不在这里关闭。
+    if execution_slots is not None:
+        for issue, issue_kind in issues_to_process:
+            execution_slots.submit(issue.number, partial(process_routed, (issue, issue_kind)))
+        return 0
+
+    if is_serial:
+        results = [process_routed(item) for item in issues_to_process]
+    else:
+        try:
+            with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                results = list(pool.map(process_routed, issues_to_process))
+        finally:
+            active_view.close()
+    return complete_aggregate_queue(
+        AggregateQueueCompletionRequest(
+            run_request=request,
+            issue_numbers=tuple(issue.number for issue, _ in issues_to_process),
+            exit_codes=tuple(results),
+        )
+    )
