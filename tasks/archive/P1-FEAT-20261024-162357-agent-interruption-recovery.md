@@ -498,14 +498,14 @@ rv-1、rv-2、rv-3 与当前故障矩阵已由独立 verifier 按最终身份核
 
 - Interpretation: 本轮继续完成 #457 的分域故障恢复、阶段续跑与副作用账本验证债务；没有修改三条行为 oracle，也没有改生产实现。
 - Public behavior and contracts: 未新增 CLI 子命令、旗标、退出码或机器输出字段。真实入口结果显示 Agent 未重跑、未知 PR 创建未重复、报告在预算耗尽后保留并能在通知恢复后只投递一次。
-- Related PRD status: 租约 PRD `P1-FEAT-20261024-161425-cross-machine-presence-and-claim-lease` 已归档并标记 `✅ 已验收`。GitHub Issue #457 已关闭，当前标签不含 `agent/failed`；Issue #464 在本轮状态查询时仍 open、标签为 `agent/running`，本地分支为 `issue-464`，未找到该分支的 PR。
+- Related PRD status: 租约 PRD `P1-FEAT-20261024-161425-cross-machine-presence-and-claim-lease` 已归档并标记 `✅ 已验收`。GitHub Issue #457 已关闭，当前标签不含 `agent/failed`；Issue #464 在本轮状态查询时仍 open、标签为 `agent/running`，本地分支为 `issue-464`；[PR #469](https://github.com/ZataZhang/keda/pull/469) 已创建，查询时 head 为 `2a57dc4a604f0ff78fff27860384f75fe593a67c`。
 - Requirements and risks: rv-2 已覆盖本机并发、跨机 claim takeover 后停止写入、payload key 冲突、严格存储失败、延迟可见、分页与永久不可查；rv-3 已覆盖明确权限拒绝、403/429 限流区分、持续网络预算耗尽、严格存储失败和取消传播。`issue_prd_publication.py::_publish_prd_commit` 与 `create_issue_from_prd_helpers.py::publish_prd_file` 保留为建单/PRD 发布边界；`agent_runner_evidence_prune.py::delete_remote_branch` 保留为 dry-run 默认、显式 `--apply` 才删除的维护边界。三项边界及测试说明见 evidence report。
 - Reconciled differences:
   - 当前恢复存储没有单独 Alembic migration；其通过 `CREATE TABLE IF NOT EXISTS` 在现有 Console 数据库增建三张旁表。新增测试证明既有 `run_records` 行仍在。
   - PRD 历史引用中的 `tasks/pending/...` 已按当前归档位置更新为 `tasks/archive/...`。提及的 `references/rv-harness-cookbook.md` 在当前 skill 安装中不存在；本轮使用 PRD 和现有 harness，没有重建缺失文档。
   - 当前交付改动集中于恢复存储、限流分类、显式 prune 边界的回归测试与验证文档；`tests/test_issue_prd_publication.py` 的 CLI fixture 补上当前入口需要的 `repo_id`。
-- Validation blocker: 无执行侧阻塞，独立 verifier 已给最终 source/harness 身份 PASS。`kc evidence check` 三条绿场景通过 3/3；独立重放也通过 3/3。定向 suite 两次共验证 214 项通过；scoped `just test` 17 项通过，`just lint --repo` 通过。完整 `just test` 曾报告 5,781 passed、3 skipped、2 failed：一个 BrowserHost 写入因沙箱 `EPERM`，临时可写 home 下重跑该节点通过；另一个为缺少 `repo_id` 的旧测试 fixture，修复后相关测试与定向 suite 通过；完整 suite 未重跑。完整结果与限制见 evidence report。
-- Validation follow-up: 两项 Human-Confirmed 决定仍由人工按 `tasks/evidence/issue-464/human-review-checklist.md` 确认。原始 harness、manifest 与 `.txt` 输出遵循仓库规则留在执行工作区；三个 Markdown 报告记录最终 tree、source diff 与 harness 指纹。PR 呈递仍为 runner-owned `[~]` 项；人工验收尚未完成。
+- Validation blocker: 无执行侧阻塞，独立 verifier 已给最终 source/harness 身份 PASS。`kc evidence check` 三条绿场景通过 3/3；独立重放也通过 3/3。定向 suite 两次共验证 214 项通过；scoped `just test` 17 项通过，`just lint --repo` 通过。完整 `just test` 曾报告 5,781 passed、3 skipped、2 failed：一个 BrowserHost 写入因沙箱 `EPERM`，临时可写 home 下重跑该节点通过；另一个为缺少 `repo_id` 的旧测试 fixture，修复后相关测试与定向 suite 通过；审阅反馈另提供当前 head `2a57dc4a604f0ff78fff27860384f75fe593a67c` 的 `just test all` 通过结果，未提供数量或完整日志；本次文档修复未重跑。历史结果与限制见 evidence report。
+- Validation follow-up: 两项 Human-Confirmed 决定仍由人工按 `tasks/evidence/issue-464/human-review-checklist.md` 确认。原始 harness、manifest、三组 `.txt` 输出及负控已随本分支提交，可从证据目录获取；三个 Markdown 报告记录采集时的 tree、source diff 与 harness 指纹。PR 呈递仍为 runner-owned `[~]` 项；人工验收尚未完成。
 
 ## Change Log
 
