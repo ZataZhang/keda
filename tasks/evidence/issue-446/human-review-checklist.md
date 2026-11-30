@@ -1,5 +1,7 @@
 # Human review checklist — Issue #446
 
+> **Final status: Resolved. No human action is pending for this patrol.** PR #444 resolved the merge conflict and fixed the run-attribution issue. Related tests and real Chromium Console Stats validation passed. A fresh sweep found no other blockers, and #446 was closed. The entries below capture the earlier handoff. See the [recovery record](https://github.com/ZataZhang/keda/issues/443#issuecomment-7158598864).
+
 **Decision needed:** choose who resolves PR #444's current `dirty` merge state and reconciles the unpublished #443 repair: carry local commit `999bf876` onto head `f53d51be`, or supersede it with a fresh repair from that head. Keep #444 unmerged until the same-second run-attribution finding is fixed and verified.
 
 **Issue and branch status:** [patrol Issue #446](https://github.com/ZataZhang/keda/issues/446) is open and `agent/blocked` on branch `issue-446`, which is one commit behind `zata/main`; no PR for #446 was created by this patrol. [Target Issue #443](https://github.com/ZataZhang/keda/issues/443) is open and `agent/blocked`. [PR #444](https://github.com/ZataZhang/keda/pull/444) is open, non-draft, based on `main`, and at head `f53d51be0c69f88fb2fa910b0a4522588b3e4fb7`. GitHub first reported `MERGEABLE` at 08:42Z, then `mergeable=false` / `dirty` at 08:47Z; conflicting files were not inspected. All 15 checks remain on head `f53d51be` (13 success, 2 skipped).
