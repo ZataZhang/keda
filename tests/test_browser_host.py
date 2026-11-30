@@ -257,6 +257,10 @@ def test_browser_upload_reports_missing_file_chooser_clearly(tmp_path: Path, mon
             "Error: fileChooser.setFiles: Error: Non-multiple file input can only accept single file",
             "Non-multiple file input can only accept single file",
         ),
+        (
+            "Error: Execution context was destroyed, most likely because of a navigation",
+            "No pending file chooser is active in the current tab",
+        ),
     ],
 )
 def test_browser_upload_reports_stale_chooser_and_preserves_single_file_error(

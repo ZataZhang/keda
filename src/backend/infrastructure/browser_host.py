@@ -187,10 +187,11 @@ class BrowserHost:
             and "browser_file_upload" in cli_error
             and ("related modal state" in cli_error or "no file chooser visible" in cli_error)
         )
+        # 导航或标签页切换会让 Playwright 先报上下文销毁，未必走到
+        # ``fileChooser.setFiles``；upload 只服务于待处理 chooser，这些都归为失效请求。
         has_stale_chooser = (
             action == "upload"
             and completed.returncode != 0
-            and "filechooser.setfiles" in cli_error
             and "non-multiple file input" not in cli_error
             and any(error_fragment in cli_error for error_fragment in _STALE_FILE_CHOOSER_ERRORS)
         )
