@@ -9,11 +9,16 @@ kc browser snapshot
 kc browser click e5
 kc browser fill e8 '测试组织'
 kc browser press Enter
+kc browser click e12
+kc browser upload tasks/evidence/issue-466/sample.pdf
 kc browser screenshot --filename tasks/evidence/issue-137/workspace.png
 kc browser close
 ```
 
-使用当前页面快照里的元素引用。其他支持动作通过 `kc browser --help` 查询。
+使用当前页面快照里的元素引用。对自定义文件按钮，先 click 再用独立命令执行
+`kc browser upload <工作树内文件>...`；支持多个普通文件，并校验真实路径仍在当前工作树内。
+当前标签页没有待处理文件选择请求（例如已切换标签页或发生导航）时命令会失败；单选控件
+不能一次接收多个文件。其他支持动作通过 `kc browser --help` 查询。
 截图支持 `--filename` 与 `--full-page`，路径限定当前工作树。动作输出是 Playwright CLI 文本，失败返回非零。
 用 `kc browser status` 查询通道不会启动浏览器。
 

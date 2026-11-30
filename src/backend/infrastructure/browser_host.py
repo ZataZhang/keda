@@ -115,7 +115,7 @@ class BrowserHost:
                 return {"returncode": 1, "stdout": "", "stderr": str(exc)}
 
     def _run(self, arguments: list[str], *, timeout: int = _COMMAND_TIMEOUT) -> dict:
-        """从受控工作目录执行官方 CLI，配置和会话身份由宿主持有。"""
+        """以本次工作树作为文件边界执行官方 CLI，配置和会话身份由宿主持有。"""
         executable = shutil.which("playwright-cli")
         if executable is None:
             raise ValueError(
@@ -151,9 +151,10 @@ class BrowserHost:
             if not name.startswith(("PLAYWRIGHT_", "PWTEST_", "NODE_OPTIONS"))
         }
         child_env["PWTEST_CLI_GLOBAL_CONFIG"] = str(self.runtime)
+        # Playwright CLI 默认只允许访问其客户端工作区内的文件；工作目录固定为本次工作树。
         completed = subprocess.run(
             command,
-            cwd=self.runtime,
+            cwd=self.worktree,
             env=child_env,
             capture_output=True,
             text=True,

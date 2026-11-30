@@ -26,6 +26,8 @@ kc browser snapshot
 kc browser click e5
 kc browser fill e8 '测试组织'
 kc browser press Enter
+kc browser click e12
+kc browser upload tasks/evidence/issue-466/sample.pdf
 kc browser screenshot --filename tasks/evidence/issue-137/workspace.png
 kc browser close
 ```
@@ -33,6 +35,9 @@ kc browser close
 `snapshot` 返回页面结构和元素引用，后续动作使用本轮快照中的引用。`screenshot` 支持可选的元素引用、`--filename` 和 `--full-page`，输出路径须位于当前工作树内。未指定路径时保存到工作树的 `.kedacode/browser/`。成功输出包含截图的绝对路径，`--json` 模式另提供 `screenshot_path` 字段，方便执行器直接读取图片。截图产物由 Agent 按验收要求检查，再写入证据报告。
 
 其他动作包括 `goto`、`find`、`dblclick`、`type`、`hover`、`check`、`uncheck`、`select`、`resize`、`reload`、`go-back`、`go-forward`、`tab-list`、`tab-new`、`tab-select`、`tab-close`、`dialog-accept` 与 `dialog-dismiss`。完整入口使用 `kc browser --help` 查询。动作结果沿用 Playwright CLI 文本，动作失败返回非零退出码。
+
+自定义上传按钮使用两个独立命令：先从快照中取得按钮引用并执行 `kc browser click <ref>`，再执行
+`kc browser upload <工作树内文件>...`。支持多个普通文件。宿主会先解析真实路径，拒绝缺失文件、目录、工作树外路径及逃逸工作树的符号链接。当前标签页没有待处理文件选择请求（例如已切换标签页或发生导航），或单选控件收到多个文件时，命令会失败并返回 Playwright CLI 错误。
 
 ## 生命周期与隔离
 

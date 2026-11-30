@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -34,6 +35,7 @@ def _request(environment: dict[str, str], arguments: list[str]) -> dict:
 def test_browser_host_is_lazy_isolated_and_closes_on_exception(tmp_path, monkeypatch):
     """只有 open 才调用浏览器，嵌套调用隔离身份且抛错仍关闭精确会话。"""
     invocations = []
+    monkeypatch.setattr("backend.infrastructure.browser_host.Path.home", lambda *_: tmp_path)
 
     def run_browser(command, **kwargs):
         invocations.append((command, kwargs))
@@ -133,3 +135,82 @@ def test_form_text_is_preserved_even_when_it_looks_like_options(tmp_path):
     """填表内容中的选项语法必须按用户原文传递。"""
     arguments = ["fill", "e5", "--config=literal text"]
     assert validate_browser_arguments(arguments, tmp_path) == arguments
+
+
+@pytest.mark.parametrize(
+    ("upload_path", "message"),
+    [
+        ("missing.txt", "does not exist"),
+        ("directory", "regular file"),
+        ("../outside.txt", "inside this worktree"),
+    ],
+)
+def test_browser_upload_rejects_invalid_worktree_paths(tmp_path: Path, upload_path, message):
+    """上传入口拒绝缺失文件、目录、越界路径与逃逸符号链接。"""
+    (tmp_path / "directory").mkdir()
+    (tmp_path.parent / "outside.txt").write_text("outside", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        validate_browser_arguments(["upload", upload_path], tmp_path)
+
+
+def test_browser_upload_rejects_symlink_escape(tmp_path: Path):
+    """上传入口拒绝真实目标位于工作树外的符号链接。"""
+    outside_file = tmp_path.parent / "outside.txt"
+    outside_file.write_text("outside", encoding="utf-8")
+    try:
+        escaped_link = tmp_path / "escaped-link.txt"
+        escaped_link.symlink_to(outside_file)
+    except OSError as exc:
+        pytest.skip(f"The current platform cannot create a symlink: {exc}")
+
+    with pytest.raises(ValueError, match="symlink targets"):
+        validate_browser_arguments(["upload", "escaped-link.txt"], tmp_path)
+
+
+def test_browser_upload_resolves_all_files_and_keeps_cli_options_isolated(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """宿主完整校验所有文件后才调用 CLI，路径作为位置参数传递。"""
+    uploaded_paths = [tmp_path / "first.txt", tmp_path / "--config=plain-file.txt"]
+    for uploaded_path in uploaded_paths:
+        uploaded_path.write_text("ordinary file", encoding="utf-8")
+
+    browser_host = BrowserHost(tmp_path)
+    browser_host.runtime = tmp_path / ".browser-runtime"
+    captured: dict[str, object] = {}
+
+    def run_browser(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(command, 0, "uploaded", "")
+
+    monkeypatch.setattr(
+        "backend.infrastructure.browser_host.shutil.which", lambda _: "/bin/playwright-cli"
+    )
+    monkeypatch.setattr("backend.infrastructure.browser_host.subprocess.run", run_browser)
+    monkeypatch.setattr(
+        "backend.infrastructure.browser_host.build_e2e_child_env",
+        lambda: {
+            "PATH": "/bin",
+            "PLAYWRIGHT_MCP_ALLOW_UNRESTRICTED_FILE_ACCESS": "true",
+            "NODE_OPTIONS": "--require=untrusted.js",
+        },
+    )
+
+    outcome = browser_host.execute(["upload", "first.txt", "--config=plain-file.txt"])
+
+    assert outcome["returncode"] == 0
+    assert captured["command"][-4:] == [
+        "upload",
+        "--",
+        str(uploaded_paths[0].resolve()),
+        str(uploaded_paths[1].resolve()),
+    ]
+    child_kwargs = captured["kwargs"]
+    assert child_kwargs["cwd"] == tmp_path
+    assert child_kwargs["env"] == {
+        "PATH": "/bin",
+        "PWTEST_CLI_GLOBAL_CONFIG": str(browser_host.runtime),
+    }
