@@ -1,6 +1,10 @@
 ## 人审导航 / Human Review Navigation
 
-**状态：验证阻塞。** 当前没有可以呈递的真实页面截图或主演示录屏。此前 Chromium 在启动时被 macOS 拒绝，未渲染、检查或截取页面；headless WebKit 也在启动时 Abort trap。Recovery attempt 2 和本次两次重试均启动了真实 backend 与 public frontend，但 Playwright / `just e2e` 在页面断言前以退出码 101 结束；本次还用 `PWDEBUG=console` headed 模式重试，结果相同。CUA 浏览器宿主不可用，Edge 与 Safari 应用访问被拒。没有页面断言或截图。下图只记录设计意图，不能作为运行证据。
+**状态：验证阻塞。** 已取得后台真实入口和部分真实页面证据，完整模板兼容、主演示录屏及独立复核仍待完成。
+
+早期恢复没有取得真实页面截图。此前 Chromium 在启动时被 macOS 拒绝，未渲染、检查或截取页面；headless WebKit 也在启动时 Abort trap。Recovery attempt 2 和本次两次重试均启动了真实 backend 与 public frontend，但 Playwright / `just e2e` 在页面断言前以退出码 101 结束；本次还用 `PWDEBUG=console` headed 模式重试，结果相同。CUA 浏览器宿主不可用，Edge 与 Safari 应用访问被拒。没有页面断言或截图。下图只记录设计意图，不能作为运行证据。
+
+以上为早期恢复记录。当前页面证据和覆盖边界见文末。
 
 Recovery attempt 5 的最新真实入口结果已补录：隔离 HOME 的一次尝试启动了 backend 与 frontend，但 `just e2e` 在页面断言前退出 101；随后尝试失败在服务就绪前，因 Next 检测到端口 3513 上已有 PID 13860。`lsof` 确认该监听仍在，受限 shell 对 `kill -0 13860` 收到 `operation not permitted`。Firefox `about:blank` 启动探针 SIGABRT，未生成页面图像。参见 `rv-1-page-blocker.txt` 与 `rv-1-browser-access-blocked.txt`。不把这些失败计作 UI 证据。
 
@@ -79,4 +83,19 @@ rv-3 由 verifier 审阅，不作为人读呈递项：其双进程、远端对�
 - 启动前走定向 Issue 准入和依赖检查。90 项定向回归覆盖闭单、阻塞、活跃认领以及恢复启动时的一次性预设。
 - 真实 daemon 之前未调用工作流接续调度。用同一 TLS forge 验证时，进程重启后监控节点持续等待直到探针超时。接入调度后，真实 daemon 在节点到期时使用原 PR、激活与截止时间收尾，两个显式 CLI 进程也读到了同一游标。原始输出见 [修复前](rv-2-backend-before-fix.txt) 和 [修复后](rv-2-backend-restart.txt)。105 项后台和队列定向回归通过。
 - 在隔离的真实 Git、SQLite 和 TLS forge 中，远端 PR 创建后终止原 kc 进程，再保存新定义并同时启动两个恢复进程。一个进程以冲突退出，另一个复用原 PR，原运行保留冻结版本。服务端最终只收到一次创建、保存一个 PR，Agent 未重跑。远端查询保持失败时，运行和发布节点均维持待核对；恢复查询后才继续。77 项发布相关定向回归通过。见 [恢复探针](rv-3-backend-recovery.txt)。
-- 以上是后台真实入口证据。仍需补齐浏览器呈现、rv-3 负控以及独立 verifier。真实场景签核保持未完成。
+- 以上是后台真实入口证据。浏览器呈现见下文，完整模板兼容、rv-3 盲目重发负控以及独立 verifier 仍需补齐。真实场景签核保持未完成。
+
+
+### rv-2 页面呈现
+
+- 验证层级为真实用户流程。Chrome 浅色，视口 1440 × 1000。进入 Console 的生命周期设置页，粘贴真实 CLI 返回的运行 ID，通过生产 API 读取同一 SQLite 运行。
+- 隔离 TLS forge 控制外部 GitHub 检查状态，真实 CLI、daemon、后端、页面和路由共同执行。页面等待及接续后显示同一目标、游标、截止时间和节点激活，接续后新增一次成功尝试。
+- [等待截图](rv-2-waiting.png) · [恢复截图](rv-2-resumed.png)
+
+
+### rv-1 安全评审节点切片
+
+- 验证层级为真实用户流程。Chrome 浅色，视口 1440 × 1000。通过真实 CLI 复制模板、添加安全评审节点并运行；Chrome 在生命周期设置页读取该定义、打开节点详情，并用真实运行 ID 读取执行记录。
+- GitHub 传输由本地 TLS forge 提供，外部 Agent CLI 使用只读测试进程。真实执行器收到 `--model fixture-security-model --effort high`，返回评审通过。页面读到同一 revision，并显示实际模型、预设、推理档和角色。HTTP 请求中未出现重复的 `/api/api/` 前缀。
+- [定义截图](rv-1-overview.png) · [运行截图](rv-1-run.png) · [页面断言](rv-1-browser-assertions.txt) · [rv-2 页面断言](rv-2-browser-assertions.txt)
+- 该切片覆盖新增节点定义与真实执行轨迹。默认九角色及专用交付路径还没有完整证据。
