@@ -89,6 +89,9 @@ tasks/evidence/**
 !tasks/evidence/**/
 !tasks/evidence/**/*.md
 
+# Playwright CLI 快照产物（浏览器验证时生成，不该进版本控制或弄脏 clean-tree 门禁）
+.playwright-cli/
+
 # pytest-testmon SQLite cache
 .testmondata*
 

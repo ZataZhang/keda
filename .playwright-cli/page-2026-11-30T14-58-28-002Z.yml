@@ -1,6 +1,0 @@
-- generic [active] [ref=e1]:
-  - heading "Local file upload fixture" [level=1] [ref=e2]
-  - button "Open single-file picker" [ref=e3]
-  - generic [ref=e4]: "Single result: waiting"
-  - button "Open multiple-file picker" [ref=e5]
-  - generic [ref=e6]: "Multiple result: waiting"
