@@ -26,11 +26,11 @@ export JUST_LOCAL_TEST_FLAGS := "--no-header"
 default: _check-completion
     @just --list
 
-# Reinstall the `kc` CLI tool globally via uv in editable mode
+# 将当前源码打包后安装到全局 uv 工具环境，避免常驻进程随 checkout 混读代码。
 # Usage:
 #   just reinstall-kc
 reinstall-kc:
-    uv tool install --force --reinstall --editable .
+    uv tool install --force --reinstall .
 
 # 前端构建 + CLI 重装：改过 frontend-public 后想一步到位时用它
 # （console-sync 要跑完整 Next.js 构建，所以没有塞进 reinstall-kc）
@@ -40,8 +40,7 @@ reinstall-kc:
 # Usage:
 #   just refresh-kc            # 只同步产物
 #   just refresh-kc restart    # 同步后重启 console
-refresh-kc mode="sync": console-sync
-    uv tool install --force --reinstall --editable .
+refresh-kc mode="sync": console-sync reinstall-kc
     @if [ "{{mode}}" = "restart" ]; then \
         bash scripts/shared/just/restart_console.sh; \
     else \
