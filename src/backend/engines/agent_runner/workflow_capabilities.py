@@ -50,6 +50,8 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "issue_body": "待更新的 Issue 正文",
                 "draft_pr": "生成的 Draft PR 正文",
                 "pr_content": "Draft PR 标题、正文和生成来源",
+                "previous_text": "生成前的 PRD 正文",
+                "source": "内容生成来源",
                 "prd": "已生成 PRD",
                 "commit_sha": "该节点产生或核对的提交",
                 "tree_hash": "对应提交树摘要",
@@ -284,15 +286,18 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             description="将内容生成结果写入 Issue 或 PRD 目标并保留外部身份。",
             inputs={
                 "issue_number": "required:触发 Issue 编号",
+                "source": "可选:生成来源",
+                "previous_text": "可选:生成前的 PRD 正文",
                 "content": "required:生成内容",
                 "path": "可选:仓库内 PRD 相对路径",
             },
             parameters={
+                "rework_handoff": {"type": "boolean", "required": False},
                 "target": {
                     "type": "string",
                     "required": True,
                     "enum": ["issue", "issue_body", "prompt_issue", "prd", "draft_pr"],
-                }
+                },
             },
             outputs={
                 "created": "目标已写入",

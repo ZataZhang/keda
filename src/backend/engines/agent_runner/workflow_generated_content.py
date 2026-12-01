@@ -111,16 +111,19 @@ def generate_workflow_content(
         existing = (workspace / relative_path).resolve()
         if not existing.is_relative_to(workspace.resolve()):
             raise ValueError("PRD 路径超出当前工作树。")
+        previous_text = existing.read_text(encoding="utf-8") if existing.is_file() else ""
         prd_context = build_prd_context(
-            issue=issue,
-            comments=comments,
-            existing_prd_text=existing.read_text(encoding="utf-8") if existing.is_file() else "",
-            repo_path=workspace,
+            issue=issue, comments=comments, existing_prd_text=previous_text, repo_path=workspace
         )
         generated = generate_prd_content(
             context=prd_context, fallback_prd_text=_build_fallback_prd(issue), **options
         )
-        outputs.update(prd=generated.text, prd_path=relative_path, source=generated.source)
+        outputs.update(
+            prd=generated.text,
+            prd_path=relative_path,
+            source=generated.source,
+            previous_text=previous_text,
+        )
     elif target == "draft_pr":
         branch = resolve_issue_branch(workspace, issue, worktree_path=workspace)
         pr_context = build_pr_context(

@@ -73,6 +73,40 @@ class WorkflowContentOutputAdapter(IWorkflowCapabilityExecutor):
                 raise ValueError("prd 目标必须提供仓库内相对路径。")
             safe_prd_path = _validate_prd_artifact_path(path_value)
             issue_worktree = self._worktree()
+            if context.node.parameters.get("rework_handoff"):
+                from backend.core.use_cases.create_prd_from_issue import (
+                    CreatePrdFromIssueRequest,
+                    PreparedPrd,
+                    create_prd_from_issue,
+                )
+
+                runtime = self._runtime
+                fresh_issue = runtime.github_client.get_issue(runtime.issue.number)
+                prepared = PreparedPrd(
+                    safe_prd_path,
+                    content_value,
+                    str(context.inputs.get("source", "workflow")),
+                    str(context.inputs.get("previous_text", "")),
+                )
+                create_prd_from_issue(
+                    request=CreatePrdFromIssueRequest(
+                        repo_path=runtime.repository_root,
+                        issue=fresh_issue,
+                        config=runtime.config,
+                        content_generator=runtime.content_generator,
+                        queue_ready=True,
+                        worktree_path=issue_worktree,
+                        process_runner=runtime.process_runner,
+                        prepared=prepared,
+                    ),
+                    github_client=runtime.github_client,
+                )
+                head = get_head_sha(issue_worktree, runtime.process_runner)
+                return WorkflowExecutionOutcome(
+                    result="created",
+                    outputs={"path": safe_prd_path, "commit_sha": head},
+                    current_commit=head,
+                )
             self._write_repository_artifact(issue_worktree, safe_prd_path, content_value)
             commit_sha = commit_runner_authored_paths(
                 issue_worktree,
