@@ -99,3 +99,24 @@ rv-3 由 verifier 审阅，不作为人读呈递项：其双进程、远端对�
 - GitHub 传输由本地 TLS forge 提供，外部 Agent CLI 使用只读测试进程。真实执行器收到 `--model fixture-security-model --effort high`，返回评审通过。页面读到同一 revision，并显示实际模型、预设、推理档和角色。HTTP 请求中未出现重复的 `/api/api/` 前缀。
 - [定义截图](rv-1-overview.png) · [运行截图](rv-1-run.png) · [页面断言](rv-1-browser-assertions.txt) · [rv-2 页面断言](rv-2-browser-assertions.txt)
 - 该切片覆盖新增节点定义与真实执行轨迹。默认九角色及专用交付路径还没有完整证据。
+
+
+## 2026-12-01 集中验证
+
+运行前生产源码为 `62a921d4`，提交 tree 为
+`cdf378408818179708a6339fa8ad9cc4be721730`。本轮改动限验证探针及报告。
+
+- rv-1 的原 CLI 基线以退出码 2 拒绝 `workflow create`。修复分支的真实
+  Console 重新读取了 CLI 创建的安全评审节点和执行参数。
+- rv-2 同一真实运行 `b82a9391-a641-4404-94da-0c6d4776a8a2` 经 daemon
+  重启后激活后继节点，Chrome 从原页面读取同一运行和两项完成结果。保留
+  1440 × 1000 的约 42 秒 [demo.webm](demo.webm) 和
+  [等待](validation-20261201/rv-2-waiting.png)、
+  [接续后](validation-20261201/rv-2-resumed.png) 截图。SQLite 拒绝写检查点
+  时，真实 CLI 返回非零并且未报告已可靠等待、未激活后继节点。
+- rv-3 的正常路径由两个恢复者竞争，服务端仅一次创建、一个 PR。测试侧
+  绕开账本后恰好新增一个 PR，同一唯一性断言以退出码 1 拒绝该对照。
+- 默认讨论模板在真实 CLI 返回退出码 2。默认交付模板仍缺少要求的专用
+  verifier、review、supervisor 路径及 CI 等待。独立 verifier 给出 REJECT，
+  完整签核保持开放。原始验证文件保存在本地证据目录。
+- `just test all` 通过，5,809 项通过、3 项跳过。严格文档构建通过。

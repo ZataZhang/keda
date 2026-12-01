@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import signal
@@ -13,6 +14,10 @@ sys.path.insert(0, str(next(Path("tasks/evidence").glob("*agent-interruption-rec
 import rv_harness
 from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
 from run_recovery_rv import _read_forge_requests, _run_kc, _wait_until
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--negative-control", action="store_true")
+arguments = parser.parse_args()
 
 scene = rv_harness._build_scene("workflow-rv3-probe")
 
@@ -142,6 +147,31 @@ try:
         statuses.append(recovery.returncode)
         print("RESUME", recovery.returncode, stdout[-1400:], stderr[-600:], flush=True)
     final = store.get_run(run.run_id)
+    if arguments.negative_control:
+        rv_harness._set_control(scene, pull_create_action="accept")
+        # 测试侧模拟跳过恢复账本的创建，验证同一条对象唯一性断言会失败。
+        subprocess.run(
+            [
+                "gh",
+                "api",
+                "-X",
+                "POST",
+                f"repos/{rv_harness.OWNER_REPOSITORY}/pulls",
+                "-f",
+                "title=Negative control duplicate",
+                "-f",
+                f"head={recorded[0]['head']['ref']}",
+                "-f",
+                f"base={recorded[0]['base']['ref']}",
+                "-f",
+                "body=Fixture-only duplicate without reconciliation",
+            ],
+            cwd=scene.repository_path,
+            env=scene.environment,
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
     remote = rv_harness._load_scene_state(scene)["pull_requests"]
     create_events = [
         event
@@ -163,7 +193,10 @@ try:
     assert statuses == [5, 0] or statuses == [0, 5]
     assert final.state.value == "succeeded"
     assert final.revision == run.revision and final.revision != newer["revision"]
-    assert len(remote) == len(create_events) == 1
+    assert len(remote) == len(create_events) == 1, (
+        f"RV-3 uniqueness oracle rejected {len(remote)} PRs and "
+        f"{len(create_events)} journaled create requests."
+    )
     assert remote[0]["number"] == recorded[0]["number"]
     assert len(scene.agent_log_path.read_text(encoding="utf-8").splitlines()) == 1
 finally:

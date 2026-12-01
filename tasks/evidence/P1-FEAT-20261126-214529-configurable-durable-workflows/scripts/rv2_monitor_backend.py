@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
+import sqlite3
 import sys
 import time
 from datetime import datetime, timezone
@@ -71,7 +73,11 @@ def _create_monitor_workflow(scene: rv_harness.RecoveryScene, pr_number: int) ->
             "budget_seconds": 180,
         },
     ]
-    definition["edges"] = [{"source": "claim", "on_result": "claimed", "target": "monitor"}]
+    definition["nodes"].append({**definition["nodes"][1], "id": "confirm", "name": "复核同一 PR"})
+    definition["edges"] = [
+        {"source": "claim", "on_result": "claimed", "target": "monitor"},
+        {"source": "monitor", "on_result": "completed", "target": "confirm"},
+    ]
     definition_path = scene.root / "workflow.json"
     definition_path.write_text(json.dumps(definition), encoding="utf-8")
     _kc(
@@ -94,7 +100,7 @@ def _monitor_execution(run_payload: dict) -> dict:
     )
 
 
-def _verify_monitor_restart(scene: rv_harness.RecoveryScene) -> None:
+def _verify_monitor_restart(scene: rv_harness.RecoveryScene, *, negative_control: bool) -> None:
     pull_request = rv_harness._pull_payload(
         scene,
         title="Workflow monitor fixture",
@@ -104,19 +110,39 @@ def _verify_monitor_restart(scene: rv_harness.RecoveryScene) -> None:
     )
     pr_number = pull_request["number"]
     workflow_id = _create_monitor_workflow(scene, pr_number)
-    initial = _kc(
-        scene,
-        [
-            "run",
-            "--issue",
-            str(rv_harness.ISSUE_NUMBER),
-            "--workflow",
-            workflow_id,
-            "--agent",
-            "codex",
-        ],
-        exit_code=5,
-    )
+    launch_arguments = [
+        "run",
+        "--issue",
+        str(rv_harness.ISSUE_NUMBER),
+        "--workflow",
+        workflow_id,
+        "--agent",
+        "codex",
+    ]
+    if negative_control:
+        store = SqliteWorkflowRunStore(scene.database_path)
+        with sqlite3.connect(scene.database_path) as connection:
+            connection.execute("""
+                CREATE TRIGGER refuse_waiting_checkpoint BEFORE UPDATE ON workflow_node_executions
+                WHEN NEW.state = 'waiting' BEGIN
+                    SELECT RAISE(ABORT, 'fixture rejected durable waiting checkpoint');
+                END
+            """)
+        rejected = _run_kc(
+            scene, [*launch_arguments, "--repo", str(scene.repository_path), "--json"]
+        )
+        assert rejected.returncode == 1, (rejected.returncode, rejected.stdout, rejected.stderr)
+        assert "fixture rejected durable waiting checkpoint" in rejected.stderr + rejected.stdout
+        runs = store.list_active_runs("rv-issue-457")
+        assert len(runs) == 1
+        executions = store.list_executions(runs[0].run_id)
+        assert all(
+            execution.state.value != "waiting" and execution.node_id != "confirm"
+            for execution in executions
+        )
+        print("PASS: checkpoint rejection returned nonzero and withheld waiting and successor.")
+        return
+    initial = _kc(scene, launch_arguments, exit_code=5)
     run_id = initial["run"]["run_id"]
     waiting = _monitor_execution(initial)
     print("INITIAL", json.dumps(waiting, ensure_ascii=False), flush=True)
@@ -153,18 +179,27 @@ def _verify_monitor_restart(scene: rv_harness.RecoveryScene) -> None:
     assert final.outputs["external_id"] == pr_number
     assert final.outputs["head_sha"] == waiting["checkpoint"]["target_commit"]
     assert final.deadline == waiting["deadline"]
+    successor = next(
+        execution for execution in store.list_executions(run_id) if execution.node_id == "confirm"
+    )
+    assert successor.state.value == "succeeded" and successor.outputs["external_id"] == pr_number
+    print("SUCCESSOR", successor.model_dump_json(), flush=True)
     assert not scene.agent_log_path.exists()
 
 
 def main() -> None:
     """从仓库根运行隔离后台验证，失败时退出非零。"""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--negative-control", action="store_true")
+    arguments = parser.parse_args()
     with patch.object(rv_harness, "_RecoveryForgeHandler", MonitorForge):
         scene = rv_harness._build_scene("workflow-monitor-restart")
         try:
-            _verify_monitor_restart(scene)
+            _verify_monitor_restart(scene, negative_control=arguments.negative_control)
         finally:
             scene.close()
-    print("PASS: fresh kc processes and daemon resumed the original monitor.")
+    if not arguments.negative_control:
+        print("PASS: fresh kc processes and daemon resumed the original monitor.")
 
 
 if __name__ == "__main__":

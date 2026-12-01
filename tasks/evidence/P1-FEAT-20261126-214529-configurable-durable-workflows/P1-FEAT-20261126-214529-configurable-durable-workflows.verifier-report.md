@@ -1,6 +1,21 @@
 # Verifier Report
 
-## Verdict
+## Independent verdict — 2026-12-01
+
+**REJECT.** The independent verifier checked production source at `62a921d4`
+and the new batch evidence. The real CLI reproduced the discussion template
+rejection with exit 2. The built-in template starts at `runner.discussion_wait`,
+while the CLI requires `runner.claim` as the sole entry. The delivery template
+still routes verifier, review and supervisor through the generic Agent adapter.
+The publish-to-supervisor edge also lacks the CI wait required by the acceptance
+plan.
+
+The security review Console slice, daemon monitor restart, and concurrent
+publication recovery with one PR are supported by actual runs. These do not
+establish the required coverage of all default roles. Keep the PR in draft
+and the full Realistic Validation sign-off open.
+
+## Historical executor verdict
 
 **INCONCLUSIVE — no independent verifier verdict.** This is an executor status report, not an independent PASS. The lint / pytest checklist item is supported by the recorded run results; the required realistic-entry evidence remains incomplete.
 
