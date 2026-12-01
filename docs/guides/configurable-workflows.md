@@ -11,7 +11,7 @@ kc workflow show delivery --json --repo .
 kc workflow validate delivery --repo .
 ```
 
-首批内置模板为 `delivery` 和 `discussion`。能力目录列出可用的 Agent、工具与等待节点、参数、输入输出和恢复约定。
+首批内置模板为 `delivery` 和 `discussion`。讨论模板先认领 Issue，再等待讨论标记。交付模板使用发布节点返回的 PR 编号等待 CI，检查结束后进入监督。能力目录列出可用的 Agent、工具与等待节点、参数、输入输出和恢复约定。
 
 ## 创建与修改定义
 
@@ -21,16 +21,36 @@ kc workflow validate delivery --repo .
 kc workflow create secure-delivery --from delivery --repo . --json
 ```
 
-先读取当前 revision，再通过完整 JSON 或单节点规格修改；每次写入都要带读取到的 revision，避免覆盖并发编辑：
+把安全评审插在实现和检查之间时，用 `workflow apply` 一次提交节点和连接。默认模板的 `implement / success` 已连向 `check`，`workflow connect` 只能新增连接，适用于还没有去向的结果。
+
+在仓库根目录运行以下命令，需要 `jq`。示例从刚复制的定义读取 revision，并保留模板的其余节点和连接。
 
 ```bash
-kc workflow show secure-delivery --repo . --json
-kc workflow node add secure-delivery --spec security-review.json \
-  --expected-revision <revision> --repo . --json
-kc workflow connect secure-delivery --from implement --on success --to security-review \
-  --expected-revision <new-revision> --repo . --json
+definition=$(kc workflow show secure-delivery --repo . --json)
+revision=$(printf '%s\n' "$definition" | jq -r '.definition.revision')
+definition_file=$(mktemp)
+
+printf '%s\n' "$definition" | jq '
+  .definition
+  | .nodes += [{
+      id: "security-review",
+      name: "安全评审",
+      kind: "agent",
+      capability: "agent.lifecycle",
+      inputs: {issue_number: {source: "trigger"}},
+      parameters: {role: "security_review", instructions: "检查改动是否引入安全风险"}
+    }]
+  | (.edges[] | select(.source == "implement" and .on_result == "success") | .target)
+      = "security-review"
+  | .edges += [{source: "security-review", on_result: "approved", target: "check"}]
+' > "$definition_file"
+
+kc workflow apply --file "$definition_file" --expected-revision "$revision" --repo . --json
 kc workflow validate secure-delivery --repo .
+rm -f "$definition_file"
 ```
+
+评审通过后才进入原有的检查节点。评审失败或需要人工介入时，流程停在评审节点。
 
 节点规格使用稳定节点 ID、显示名称、已注册 `capability`、能力参数和输入绑定。输入可直接提供字面量，也可引用触发上下文或上游输出。验证会拒绝未知能力、重复 ID、悬空连接、不可解析输入和没有激活上限的回路。对完整定义进行批量编辑可用 `workflow apply --file <json> --expected-revision <revision>`。
 

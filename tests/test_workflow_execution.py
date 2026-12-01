@@ -634,8 +634,30 @@ def test_builtin_discussion_template_has_separate_issue_and_prd_outputs() -> Non
 
     validate_workflow_definition(definition, workflow_capability_catalog())
     nodes_by_id = {node.id: node for node in definition.nodes}
+    incoming_nodes = {edge.target for edge in definition.edges}
+    assert [node.capability for node in definition.nodes if node.id not in incoming_nodes] == [
+        "runner.claim"
+    ]
+    assert any(
+        edge.source == "claim"
+        and edge.on_result == "claimed"
+        and edge.target == "wait_for_discussion"
+        for edge in definition.edges
+    )
     assert nodes_by_id["content_issue"].parameters["content_target"] == "issue"
     assert nodes_by_id["content_prd"].parameters["content_target"] == "prd"
     assert any(
         edge.source == "content_prd" and edge.target == "create_prd" for edge in definition.edges
     )
+
+
+def test_builtin_delivery_binds_ci_wait_to_published_pr() -> None:
+    """默认交付使用发布节点确认的 PR，检查结束后进入监督。"""
+    definition = JsonWorkflowDefinitionRepository().get_builtin_template("delivery")
+    validate_workflow_definition(definition, workflow_capability_catalog())
+    wait_node = next(node for node in definition.nodes if node.id == "wait_for_ci")
+    assert wait_node.inputs["external_id"] == {"node": "publish", "output": "pr_number"}
+    routes = {(edge.source, edge.on_result): edge.target for edge in definition.edges}
+    assert routes["publish", "created"] == wait_node.id
+    assert routes[wait_node.id, "completed"] == "supervisor"
+    assert routes[wait_node.id, "failed"] == "supervisor"

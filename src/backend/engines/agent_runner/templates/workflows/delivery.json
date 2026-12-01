@@ -11,6 +11,7 @@
     {"id": "gate", "name": "交付门禁", "kind": "tool", "capability": "runner.delivery_gate", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 0, "max_activations": 3},
     {"id": "review", "name": "审核", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "review"}, "retry_budget": 1},
     {"id": "publish", "name": "创建或复用 Draft PR", "kind": "tool", "capability": "runner.publish_pr", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 1},
+    {"id": "wait_for_ci", "name": "等待 PR 检查", "kind": "wait", "capability": "runner.monitor_ci", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "publish", "output": "pr_number"}}, "parameters": {}, "retry_budget": 0},
     {"id": "supervisor", "name": "监督", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "supervisor"}, "retry_budget": 1},
     {"id": "fix", "name": "修复", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "fix"}, "retry_budget": 1, "max_activations": 3},
     {"id": "closeout", "name": "收尾", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "closeout"}, "retry_budget": 1, "max_activations": 2}
@@ -26,6 +27,8 @@
     {"source": "gate", "on_result": "repairable", "target": "closeout"},
     {"source": "closeout", "on_result": "ready", "target": "gate"},
     {"source": "review", "on_result": "approved", "target": "publish"},
-    {"source": "publish", "on_result": "created", "target": "supervisor"}
+    {"source": "publish", "on_result": "created", "target": "wait_for_ci"},
+    {"source": "wait_for_ci", "on_result": "completed", "target": "supervisor"},
+    {"source": "wait_for_ci", "on_result": "failed", "target": "supervisor"}
   ]
 }
