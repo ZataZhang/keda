@@ -661,3 +661,26 @@ def test_builtin_delivery_binds_ci_wait_to_published_pr() -> None:
     assert routes["publish", "created"] == wait_node.id
     assert routes[wait_node.id, "completed"] == "supervisor"
     assert routes[wait_node.id, "failed"] == "supervisor"
+
+
+def test_builtin_delivery_binds_verifier_to_actual_builder() -> None:
+    """独立验证门禁接收实际实现 Agent，并且验证通过后才进入交付门禁。"""
+    definition = JsonWorkflowDefinitionRepository().get_builtin_template("delivery")
+    validate_workflow_definition(definition, workflow_capability_catalog())
+    nodes_by_id = {node.id: node for node in definition.nodes}
+    assert nodes_by_id["check"].inputs["builder"] == {
+        "node": "implement",
+        "output": "effective_agent",
+    }
+    verifier_node = nodes_by_id["verifier"]
+    assert verifier_node.capability == "runner.verifier"
+    assert verifier_node.inputs["builder"] == {"node": "check", "output": "builder"}
+    assert any(
+        edge.source == "verifier" and edge.on_result == "approved" and edge.target == "gate"
+        for edge in definition.edges
+    )
+    assert verifier_node.inputs["commit_sha"] == {"node": "check", "output": "commit_sha"}
+    assert nodes_by_id["publish"].inputs["verified_sha"] == {
+        "node": "review",
+        "output": "verified_sha",
+    }

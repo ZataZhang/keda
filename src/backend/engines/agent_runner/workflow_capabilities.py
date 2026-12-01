@@ -23,6 +23,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "issue_number": "required:触发 Issue 编号",
                 "prompt": "可选:节点指令；未提供时从 Issue 上下文构造",
                 "context": "可选:显式上游输出与背景",
+                "verified_sha": "可选:独立验证过的提交",
             },
             parameters={
                 "role": {
@@ -48,6 +49,8 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "commit_sha": "该节点产生或核对的提交",
                 "tree_hash": "对应提交树摘要",
                 "response": "Agent 原始结构化结果",
+                "effective_agent": "实际使用的 Agent 配置",
+                "verified_sha": "上游独立验证过的提交",
                 "prd_path": "生成 PRD 的仓库相对路径",
                 "failed": "Agent 调用失败",
                 "needs_human": "需要人工接管",
@@ -80,14 +83,35 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             inputs={
                 "issue_number": "required:触发 Issue 编号",
                 "commit_sha": "可选:待发布提交",
+                "builder": "可选:实现节点的 Agent 配置",
             },
             outputs={
                 "passed": "所有验证命令通过",
                 "failed": "至少一项命令失败",
                 "commit_sha": "完成验证的提交",
                 "tree_hash": "提交树摘要",
+                "builder": "上游实现节点的 Agent 配置",
             },
             recovery="rerun_read_only_validation_for_same_commit",
+        ),
+        WorkflowCapability(
+            id="runner.verifier",
+            version="1",
+            name="独立证据验证",
+            kind=WorkflowNodeKind.TOOL,
+            description="复用结构化证据验证入口，排除实现 Agent。",
+            inputs={
+                "issue_number": "required:触发 Issue 编号",
+                "builder": "required:实现 Agent 配置",
+                "commit_sha": "required:仓库检查通过的提交",
+            },
+            outputs={
+                "approved": "现有独立验证门禁允许继续",
+                "risk": "验证风险等级，或 skipped 表示规则不适用",
+                "commit_sha": "独立验证实际使用的提交",
+                "failed": "证据被拒绝或验证器执行失败",
+            },
+            recovery="rerun_verifier_with_same_builder_exclusion",
         ),
         WorkflowCapability(
             id="runner.delivery_gate",
@@ -95,8 +119,12 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             name="PRD 交付门禁",
             kind=WorkflowNodeKind.TOOL,
             description="调用现有 PRD 验收清单和验证证据准入规则。",
-            inputs={"issue_number": "required:触发 Issue 编号"},
+            inputs={
+                "issue_number": "required:触发 Issue 编号",
+                "verified_sha": "可选:独立验证过的提交",
+            },
             outputs={
+                "verified_sha": "上游独立验证过的提交",
                 "passed": "交付门禁通过",
                 "repairable": "可由收尾节点修复",
                 "blocked": "需要停止并转人工",
@@ -110,7 +138,10 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             name="发布 Draft PR",
             kind=WorkflowNodeKind.TOOL,
             description="通过既有操作账本推送并创建或复用 Draft PR。",
-            inputs={"issue_number": "required:触发 Issue 编号"},
+            inputs={
+                "issue_number": "required:触发 Issue 编号",
+                "verified_sha": "可选:独立验证过的提交",
+            },
             outputs={
                 "created": "已确认 Draft PR",
                 "unknown": "结果待核对",

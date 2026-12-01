@@ -14,12 +14,6 @@ from backend.core.shared.interfaces.agent_runner import (
 from backend.core.shared.models.agent_model_preset import ModelSelection, resolve_model_selection
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
-from backend.core.use_cases.agent_runner_claim_arbitration import arbitrate_first_claim
-from backend.core.use_cases.agent_runner_feedback import PrdDeliveryError, ensure_prd_delivery_ready
-from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
-from backend.core.use_cases.agent_runner_validation import ensure_validation_commands_pass
-from backend.core.use_cases.agent_runner_worktree_create import create_or_reuse_worktree
-from backend.core.use_cases.agent_response_text import extract_agent_response_text
 from backend.core.use_cases.agent_invocation_tracing import (
     PHASE_CLOSEOUT,
     PHASE_CONTENT_GENERATION,
@@ -30,6 +24,19 @@ from backend.core.use_cases.agent_invocation_tracing import (
     PHASE_UNSPECIFIED,
     PHASE_VERIFICATION,
 )
+from backend.core.use_cases.agent_response_text import extract_agent_response_text
+from backend.core.use_cases.agent_runner_claim_arbitration import arbitrate_first_claim
+from backend.core.use_cases.agent_runner_feedback import PrdDeliveryError, ensure_prd_delivery_ready
+from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
+from backend.core.use_cases.agent_runner_session_store import (
+    AgentSessionScope,
+    resolve_resumable_session_id,
+)
+from backend.core.use_cases.agent_runner_validation import (
+    ensure_validation_commands_pass,
+    ensure_validation_evidence_ready,
+)
+from backend.core.use_cases.agent_runner_worktree_create import create_or_reuse_worktree
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.lifecycle_agent_resolution import (
     attach_prd_lifecycle_overrides,
@@ -39,13 +46,11 @@ from backend.core.use_cases.lifecycle_agent_resolution import (
 from backend.core.use_cases.run_agent_once import (
     commit_requested_changes,
     get_head_sha,
+    has_changes,
     run_agent,
     run_agent_with_prompt,
 )
-from backend.core.use_cases.agent_runner_session_store import (
-    AgentSessionScope,
-    resolve_resumable_session_id,
-)
+from backend.core.use_cases.run_verifier_agent import run_verifier_gate
 from backend.core.use_cases.workflow_execution import (
     IWorkflowCapabilityExecutor,
     WorkflowExecutionContext,
@@ -78,6 +83,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             "agent.lifecycle": self._run_agent,
             "runner.claim": self._claim_issue,
             "runner.validation": self._validate_repository,
+            "runner.verifier": self._run_independent_verifier,
             "runner.delivery_gate": self._run_delivery_gate,
             "runner.publish_pr": self._publish_pull_request,
             "runner.discussion_wait": self._wait_for_discussion,
@@ -261,6 +267,8 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             "tree_hash": tree_hash,
             "effective_agent": effective_agent_config,
         }
+        if "verified_sha" in context.inputs:
+            output_payload["verified_sha"] = context.inputs["verified_sha"]
         if role_name in {"content_generation", "planner"}:
             output_payload.update(parsed_agent_output)
         return WorkflowExecutionOutcome(
@@ -289,6 +297,12 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
     def _validate_repository(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """按仓库当前配置重跑真实验证命令并读取提交树。"""
         worktree_path = self._worktree()
+        ensure_validation_evidence_ready(
+            self._runtime.issue,
+            worktree_path,
+            self._runtime.config,
+            self._runtime.process_runner,
+        )
         ensure_validation_commands_pass(
             self._runtime.issue,
             worktree_path,
@@ -301,13 +315,52 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
         )
         if tree_result.return_code != 0:
             raise RuntimeError("无法读取验证提交的 Git tree。")
+        outputs: dict[str, object] = {
+            "commit_sha": head_sha,
+            "tree_hash": tree_result.stdout.strip(),
+        }
+        if "builder" in context.inputs:
+            outputs["builder"] = context.inputs["builder"]
         return WorkflowExecutionOutcome(
             result="passed",
-            outputs={"commit_sha": head_sha, "tree_hash": tree_result.stdout.strip()},
+            outputs=outputs,
             current_commit=head_sha,
         )
 
-    def _run_delivery_gate(self, _context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+    def _run_independent_verifier(
+        self, context: WorkflowExecutionContext
+    ) -> WorkflowExecutionOutcome:
+        """以实际实现 Agent 为排除项，运行独立验证器。"""
+        builder = context.inputs.get("builder")
+        if not isinstance(builder, dict) or not isinstance(builder.get("agent"), str):
+            raise TypeError("独立验证需要上游实现节点返回实际 Agent。")
+        runtime = self._runtime
+        worktree_path = self._worktree()
+        issue = attach_prd_lifecycle_overrides(
+            runtime.issue,
+            runtime.repository_root,
+            process_runner=runtime.process_runner,
+            git_remote=runtime.config.git.remote,
+        )
+        checked_sha = context.inputs.get("commit_sha")
+        if not checked_sha or get_head_sha(worktree_path, runtime.process_runner) != checked_sha:
+            raise RuntimeError("工作树已偏离仓库检查使用的提交，必须重新执行检查。")
+        verdict = run_verifier_gate(
+            issue,
+            worktree_path,
+            runtime.config,
+            runtime.process_runner,
+            builder["agent"],
+        )
+        return WorkflowExecutionOutcome(
+            result="approved",
+            outputs={
+                "risk": verdict.risk if verdict else "skipped",
+                "commit_sha": verdict.verifier_input_sha if verdict else checked_sha,
+            },
+        )
+
+    def _run_delivery_gate(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """复用 PRD 清单、Change Log 和归档准入门禁。"""
         try:
             ensure_prd_delivery_ready(
@@ -320,11 +373,21 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 result="repairable",
                 outputs={"ready": False, "reason": str(exc)},
             )
-        return WorkflowExecutionOutcome(result="passed", outputs={"ready": True})
+        return WorkflowExecutionOutcome(
+            result="passed",
+            outputs={"ready": True, "verified_sha": context.inputs.get("verified_sha")},
+        )
 
-    def _publish_pull_request(self, _context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+    def _publish_pull_request(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """复用带严格副作用账本的 push 和 Draft PR 创建流程。"""
         issue_worktree = self._worktree()
+        verified_sha = context.inputs.get("verified_sha")
+        if "verified_sha" in context.inputs and (
+            not verified_sha
+            or get_head_sha(issue_worktree, self._runtime.process_runner) != verified_sha
+            or has_changes(issue_worktree, self._runtime.process_runner)
+        ):
+            raise RuntimeError("工作树已偏离独立验证过的提交，必须重新验证后发布。")
         try:
             push_changes(
                 self._runtime.issue,
@@ -444,6 +507,7 @@ def create_workflow_capability_executors(
         "agent.lifecycle",
         "runner.claim",
         "runner.validation",
+        "runner.verifier",
         "runner.delivery_gate",
         "runner.publish_pr",
         "runner.discussion_wait",
