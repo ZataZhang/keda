@@ -75,6 +75,7 @@ inactivity_timeout_seconds = 1200
 # `SKIP=check-test-flag` 防止 pre-commit 在 just test 还没跑完就因标记不存在而失败。
 verification_commands = [
     "git diff --check",
+    "just ci-local",
     "SKIP=check-test-flag uv run pre-commit run --all-files --show-diff-on-failure",
     "just test all",
     "uv run mkdocs build --strict",

@@ -499,6 +499,36 @@ def test_detect_verification_commands_follows_justfile_import(
     ]
 
 
+def test_detect_verification_commands_includes_just_ci_local_from_import(
+    tmp_path: Path,
+) -> None:
+    """A ``ci-local`` recipe in an imported ``justfile.shared`` is added before ``just test``."""
+    repo_path = _init_git_repository(tmp_path, "target")
+    (repo_path / "pyproject.toml").write_text(
+        "\n".join(
+            [
+                "[project]",
+                'name = "target"',
+                'version = "0.1.0"',
+                'dependencies = ["pytest>=8.3.0"]',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (repo_path / "tests").mkdir()
+    (repo_path / "justfile").write_text("import 'justfile.shared'\n", encoding="utf-8")
+    (repo_path / "justfile.shared").write_text(
+        "ci-local *args:\n    echo ok\n\ntest:\n    uv run pytest -q\n",
+        encoding="utf-8",
+    )
+
+    assert detect_verification_commands(repo_path) == [
+        "git diff --check",
+        "just ci-local",
+        "just test",
+    ]
+
+
 def test_detect_verification_commands_generic_fallback_adds_precommit(
     tmp_path: Path,
 ) -> None:
