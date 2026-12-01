@@ -205,9 +205,12 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             name="讨论标记等待",
             kind=WorkflowNodeKind.WAIT,
             description="等待已有讨论入口的人工标记后继续同一运行。",
-            inputs={"issue_number": "required:触发 Issue 编号"},
+            parameters={"marker": {"type": "string", "enum": ["deliberate", "rework_prd"]}},
+            inputs={"issue_number": "required:触发 Issue 编号", "discussion": "可选:上游讨论结果"},
             outputs={
                 "marked": "人工标记已到达",
+                "comments": "标记到达时的 Issue 评论",
+                "discussion": "上游讨论结果",
                 "waiting": "尚未达到恢复时间",
                 "failed": "人工等待超时或能力执行失败",
             },

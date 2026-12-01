@@ -646,8 +646,8 @@ def test_builtin_discussion_template_has_separate_issue_and_prd_outputs() -> Non
     )
     assert nodes_by_id["deliberate"].capability == "runner.deliberation"
     assert nodes_by_id["content_issue"].inputs["context"] == {
-        "node": "deliberate",
-        "output": "discussion",
+        "discussion": {"node": "wait_for_rework", "output": "discussion"},
+        "comments": {"node": "wait_for_rework", "output": "comments"},
     }
     assert nodes_by_id["content_prd"].inputs["context"] == {
         "issue_url": {"node": "create_issue", "output": "issue_url"},

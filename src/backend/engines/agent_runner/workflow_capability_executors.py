@@ -706,18 +706,22 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
     def _wait_for_discussion(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """等待 Issue 获得现有 deliberate 标签，并持久保存评论游标。"""
         issue = self._runtime.github_client.get_issue(self._runtime.issue.number)
-        cursor_value = context.execution.checkpoint or {}
-        comment_cursor = int(cursor_value.get("comment_count", 0))
-        comments = self._runtime.github_client.list_issue_comments(self._runtime.issue.number)
-        if (
-            self._runtime.config.labels.deliberate in issue.labels
-            and len(comments) > comment_cursor
+        labels = self._runtime.config.labels
+        wait_for_rework = context.node.parameters.get("marker") == "rework_prd"
+        marker = labels.rework_prd if wait_for_rework else labels.deliberate
+        comments = self._runtime.github_client.list_issue_comments(
+            issue.number, require_success=True
+        )
+        if marker in issue.labels and (
+            not wait_for_rework or labels.deliberate not in issue.labels
         ):
             return WorkflowExecutionOutcome(
                 result="marked",
                 outputs={
                     "comment_count": len(comments),
-                    "marker": self._runtime.config.labels.deliberate,
+                    "comments": comments,
+                    "discussion": context.inputs.get("discussion"),
+                    "marker": marker,
                 },
             )
         now = datetime.now(timezone.utc)
@@ -725,7 +729,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             result="waiting",
             outputs={
                 "comment_count": len(comments),
-                "marker": self._runtime.config.labels.deliberate,
+                "marker": marker,
             },
             state="waiting",
             checkpoint={"issue_number": issue.number, "comment_count": len(comments)},

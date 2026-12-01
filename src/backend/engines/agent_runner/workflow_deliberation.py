@@ -1,7 +1,16 @@
 """工作流讨论节点与多 Agent 辩论入口的适配。"""
 
 from backend.core.shared.models.agent_deliberation import DeliberationRequest
-from backend.core.use_cases.agent_runner_deliberation_issues import _build_deliberation_issue_prompt
+from backend.core.use_cases.agent_runner_deliberation_issues import (
+    _build_deliberation_issue_prompt,
+    _build_question_list_synthesis_prompt,
+    _format_question_list_comment,
+    _resolve_turn,
+)
+from backend.core.use_cases.agent_runner_events import (
+    DELIBERATION_QUESTION_PHASE,
+    parse_latest_event_marker_for_phases,
+)
 from backend.core.use_cases.lifecycle_agent_resolution import (
     attach_prd_lifecycle_overrides,
     resolve_lifecycle_agent,
@@ -57,11 +66,22 @@ class WorkflowDeliberationAdapter:
                 event_sink=lambda _event: None,
                 target_repo_path=runtime.repository_root,
                 model_selection=selection,
+                synthesis_prompt_builder=_build_question_list_synthesis_prompt,
             )
             if any(failure.profile_id == "synthesizer" for failure in result.failed_agents):
                 raise RuntimeError("辩论综合 Agent 执行失败。")
             if not result.recommendation.strip():
                 raise RuntimeError("辩论未生成综合意见。")
+            marker = parse_latest_event_marker_for_phases(comments, {DELIBERATION_QUESTION_PHASE})
+            _, cycle = _resolve_turn(comments, marker)
+            question_body = _format_question_list_comment(
+                result.recommendation,
+                cycle=cycle,
+                issue_comments_count_after_post=len(comments) + 1,
+                include_soft_hint=cycle >= settings.stale_rounds_before_hint,
+                label_config=config.labels,
+            )
+            runtime.github_client.comment_issue(issue.number, question_body)
             return WorkflowExecutionOutcome(
                 result="ready",
                 outputs={
