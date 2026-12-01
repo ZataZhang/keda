@@ -62,8 +62,8 @@ def test_build_prompt_fallback_to_default() -> None:
     assert "Execution rules:" in prompt
 
 
-def test_build_prompt_uses_config_template() -> None:
-    """Custom phase template in PromptConfig should override the default."""
+def test_build_prompt_uses_config_template_and_appends_summary_handoff() -> None:
+    """自定义阶段模板保持原文，同时附带实现摘要交接指令。"""
     issue = IssueSummary(
         number=42,
         title="Custom",
@@ -74,7 +74,8 @@ def test_build_prompt_uses_config_template() -> None:
     custom_template = "Issue #{issue_number}: {issue_title}\n{issue_body}"
     prompt_config = PromptConfig(phases={"execution": custom_template})
     prompt = build_prompt(issue, Path("/worktree"), prompt_config)
-    assert prompt == "Issue #42: Custom\nCustom body"
+    assert prompt.startswith("Issue #42: Custom\nCustom body\n\nDraft PR summary handoff:")
+    assert ".kedacode/draft-pr-summary.md" in prompt
 
 
 def test_build_prompt_replaces_all_placeholders() -> None:

@@ -5,7 +5,7 @@
 > ✅ **交付前置**：无，可立即开工。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> ⬜ **验收状态**：未开工。
+> ⏸️ **验收状态**：验证阻塞。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 本 PRD 分两层：**Part A · 人审层**供需求方快速审阅问题、行为样例与关键决策，无需阅读代码路径或命令；**Part B · 执行器层**供实现者按仓库架构与验收契约落地。§1 与 §2 中的确认框归人工所有，由人工审阅并勾选后开始实现。
@@ -274,6 +274,9 @@ src/backend/core/use_cases/
 ├── agent_runner_feedback.py
 │   [修改]
 │   【总结】在实现与修复提示词中加入 .kedacode/draft-pr-summary.md 产出约定及普通 Issue 轻量浏览器冒烟引导
+├── agent_runner_prompt_handoffs.py
+│   [新增]
+│   【总结】集中放置 PRD 锚点解析与人审/PR 摘要提示交接，控制反馈编排文件大小
 ├── generated_content.py
 │   [修改]
 │   【总结】放宽 PR 正文关闭引用校验并增加 ensure_pr_closing_anchor 自动补全逻辑
@@ -282,7 +285,10 @@ src/backend/core/use_cases/
 │   【总结】在 create_draft_pr 中优先消费工作树内的摘要文件并自动补全关闭锚点
 ├── run_agent_execution_loop.py
 │   [修改]
-│   【总结】在检查与修复循环边界发射实时子阶段进度事件
+│   【总结】在检查与修复循环边界调用实时子阶段进度提示
+├── agent_runner_lifecycle_progress.py
+│   [修改]
+│   【总结】通过现有 lifecycle sink 构造和投递执行验证/修复阶段事件
 └── agent_invocation_tracing.py
     [修改]
     【总结】在顶层 Agent 调用启动时向进度流同步当前阶段与详情
@@ -298,6 +304,9 @@ src/backend/engines/agent_runner/
 ├── workflow_capability_executors.py
 │   [修改]
 │   【总结】纯化 _publish_pull_request 为无 LLM 调用的确定性工具执行器
+├── workflow_pr_content.py
+│   [新增]
+│   【总结】把可选上游 pr_content 确定性转换为发布用 GeneratedPrContent
 ├── workflow_content_output.py
 │   [修改]
 │   【总结】移除冗余的 draft_pr 输出分支
@@ -372,13 +381,15 @@ flowchart LR
 - id: rv-1
   behavior: "kc run --progress 在子阶段切换和 30 秒心跳中输出具体阶段、耗时与自愈说明，结束时输出下一步动作"
   reviewer: human
-  presentation: "tasks/evidence/<prd-stem>/rv-1-progress-stream.txt（附 ~10 秒自查：确认 stderr 出现含 phase/detail 的 run.progress 心跳行及含 next_action 的 run.finished 行）"
+  presentation: "tasks/evidence/<prd-stem>/rv-1-progress-cli.txt（附 ~10 秒自查：确认 stderr 出现含 phase/detail 的 run.progress 心跳行及含 next_action 的 run.finished 行）"
   real_entry: "通过真实 `kc run --issue <N> --progress`（配合测试目录与可控假执行器，触发实现→检查失败→修复→发布流）捕获完整 stderr 输出"
   expected: "stderr 上除 run.started 外，出现携带具体 phase 与非静态文案的心跳或阶段事件，run.finished 包含明确 next_action"
   mock_boundary: "仅 fake 底层编码 Agent 与 GitHub API 传输层；RunProgressStream、生命周期回调与 CLI 参数入口全真实"
   tier: R1
   test_layer: integration
   required_for_acceptance: true
+  negative_control: "在真实 `kc run --progress` 子进程通过隔离 sitecustomize 注入旧实现行为：生命周期回调不更新活跃 phase/detail；同一进度 oracle 必须变红"
+  expected_fail: "KC_PROGRESS 缺少 run.lifecycle 阶段事件，动态心跳与终态阶段信息无法匹配；恢复正常 RunProgressStream 后完整 CLI oracle 变绿"
 
 - id: rv-2
   behavior: "实现阶段写入 .kedacode/draft-pr-summary.md 后，create_draft_pr 直接消费该摘要发布 Draft PR 且零额外 LLM 调用"
@@ -393,9 +404,9 @@ flowchart LR
   must_cross: "git worktree 干净检查 -> create_draft_pr 读取摘要 -> ensure_pr_closing_anchor -> GitHubClient.create_draft_pr 载荷"
   forbidden_bypasses: "不得通过 prepared_content 参数绕过磁盘文件读取"
   fresh_state_probe: "从 fake GitHubClient 记录的已创建 PR 载荷对象中读取最终提交的 title 与 body"
-  final_tree_evidence: "在最终代码树上运行 pytest 并将输出保存至 tasks/evidence/<prd-stem>/rv-2-summary-consume.txt"
-  negative_control: "删除 .kedacode/draft-pr-summary.md 后，create_draft_pr 回退到 content_generator/模板路径"
-  expected_fail: "删除文件且关闭 fallback 时不再出现摘要正文"
+  final_tree_evidence: "在最终代码树上运行真实 create_draft_pr 场景并保存至 tasks/evidence/<prd-stem>/rv-2-summary-publication.txt"
+  negative_control: "摘要文件存在时，在隔离场景禁用摘要文件读取路径，再运行 create_draft_pr 并观察生成器调用计数与最终正文"
+  expected_fail: "摘要读取路径被禁用后内容生成器被调用 1 次，最终正文来自回退生成内容而不保留实现者摘要"
 
 - id: rv-3
   behavior: "AI 生成的 PR 正文漏写 Closes #N 或使用小写 fixes #N 时，不回退模板而是自动补全 Closes #N 并保留正文"
@@ -410,9 +421,9 @@ flowchart LR
   must_cross: "_generate_repository_content -> _strip_markdown_preamble -> ensure_pr_closing_anchor -> generate_pr_content 返回值"
   forbidden_bypasses: "不得在测试中手工拼接 Closes #N 后再断言"
   fresh_state_probe: "断言返回的 GeneratedPrContent.source 与最终 body 正则匹配"
-  final_tree_evidence: "在最终代码树上运行 pytest 并保存输出至 tasks/evidence/<prd-stem>/rv-3-anchor-relax.txt"
-  negative_control: "当 content_generator 返回空字符串时，正确回退到 template/fallback"
-  expected_fail: "空输出时 source 变为 template 或 fallback"
+  final_tree_evidence: "在最终代码树上运行真实 generate_pr_content 场景并保存至 tasks/evidence/<prd-stem>/rv-3-anchor-completion.txt"
+  negative_control: "在 generate_pr_content 路径注入只接受严格 Closes #N 的旧门禁，再传入非空且缺少规范锚点的 AI 正文"
+  expected_fail: "旧门禁将 source 变为 fallback 并丢弃原 AI 正文；修复后缺锚点正文与小写 fixes #N 正文均保留并补全规范锚点"
 
 - id: rv-4
   behavior: "工作树不存在 .kedacode/draft-pr-summary.md 时，create_draft_pr 平稳回退既有流程并成功发布"
@@ -423,6 +434,9 @@ flowchart LR
   tier: R1
   test_layer: integration
   required_for_acceptance: true
+  final_tree_evidence: "在最终代码树上运行无摘要文件的真实 create_draft_pr 场景并保存至 tasks/evidence/<prd-stem>/rv-4-missing-summary-fallback.txt"
+  negative_control: "无摘要文件时，在隔离场景注入摘要加载器读取错误，并确认发布边界未成功创建 Draft PR"
+  expected_fail: "摘要加载异常若未被回退处理，create_draft_pr 抛错且不会创建带 Closes #<N> 的 Draft PR；正常缺失文件路径应成功发布"
 
 - id: rv-5
   behavior: "工作流执行 runner.publish_pr 工具节点时绝不触发内部 LLM 调用，且移除冗余 content_output(draft_pr) 入口"
@@ -437,9 +451,9 @@ flowchart LR
   must_cross: "工作流节点调度 -> _publish_pull_request -> create_draft_pr(content_generator=None) -> GitHubClient"
   forbidden_bypasses: "不得绕过 WorkflowCapabilityExecutors 直接调用底层函数"
   fresh_state_probe: "检查工作流节点输出 outputs['pr_url'] 与 fake GitHubClient 记录的 PR 载荷"
-  final_tree_evidence: "在最终代码树上运行 pytest 并保存输出至 tasks/evidence/<prd-stem>/rv-5-workflow-tool-node.txt"
-  negative_control: "尝试向 runner.content_output 传入 target='draft_pr' 时校验拒绝"
-  expected_fail: "能力校验或执行抛出非法目标错误"
+  final_tree_evidence: "在最终代码树上运行真实工作流服务与发布节点场景并保存至 tasks/evidence/<prd-stem>/rv-5-workflow-publish.txt"
+  negative_control: "在真实工作流发布执行器边界注入旧式 content_generator 透传，再执行 runner.publish_pr 并读取调用计数"
+  expected_fail: "旧式透传使内容生成器调用次数变为 1，纯工具 oracle 变红；修复后调用次数为 0，且 content_output 的 draft_pr 目标不再存在"
 ```
 
 > 排查提示：若 `rv-2` 中 `git status --porcelain` 报脏，优先检查 `.kedacode/` 是否已写入目标临时仓库的 `.gitignore` 或 `.git/info/exclude`；若 `rv-5` 校验失败，先核对 `tests/test_kedacode_operator_skill.py` 与工作流模板是否同步更新。
@@ -478,7 +492,7 @@ No external validation required; repository evidence was sufficient.
 
 | 对应 Oracle | 人读关注点 | 呈递产物与打开方式（交付时填入） | ~10 秒自查点 |
 |---|---|---|---|
-| `rv-1` | 盯盘进度流是否能直接看清当前步骤、自愈状态与终态下一步动作 | `tasks/evidence/<prd-stem>/rv-1-progress-stream.txt`（执行 `just prd review <prd-file>` 或 `open "<相对路径>"`） | 核对心跳消息不再是静态“任务仍在执行”，而是带有具体阶段、耗时与结束时的 `next_action`。 |
+| `rv-1` | 盯盘进度流是否能直接看清当前步骤、自愈状态与终态下一步动作 | `tasks/evidence/<prd-stem>/rv-1-progress-cli.txt`（执行 `just prd review <prd-file>` 或 `open "<相对路径>"`） | 核对心跳消息不再是静态“任务仍在执行”，而是带有具体阶段、耗时与结束时的 `next_action`。 |
 
 > 说明：`rv-2`、`rv-3`、`rv-4`、`rv-5` 为机器可判定的文件交接、锚点补全与工作流契约断言（`reviewer: verifier`），由执行器与独立 verifier 核验，不在上表重复展开。
 
@@ -492,35 +506,35 @@ No external validation required; repository evidence was sufficient.
 
 #### Architecture Acceptance
 
-- [ ] `uv run python hooks/shared/check_architecture.py` 通过，四层依赖方向无违规
-- [ ] 未新增 SQLite/PostgreSQL 表或 Alembic 迁移
+- [x] `uv run python hooks/shared/check_architecture.py` 通过，四层依赖方向无违规 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr.evidence-report.md` records the final architecture check passing across 576 files.
+- [x] 未新增 SQLite/PostgreSQL 表或 Alembic 迁移 — evidence: closeout diff audit recorded in the evidence report found no `alembic/versions` paths or table-creation declarations in the change set.
 
 #### Dependency Acceptance
 
-- [ ] §8 `Delivery Dependencies` 为 `none`，确认基于最新 `main` 独立交付
+- [x] §8 `Delivery Dependencies` 为 `none`，确认基于最新 `main` 独立交付 — evidence: §8 declares `none`; the verification plan's Starting HEAD and closeout Git ref check show HEAD, `main`, and tracked `zata/main` all at `d94e0fd0171741411bfa9a27467e306e193eb2f8`.
 
 #### Behavior Acceptance
 
-- [ ] `rv-1`：`kc run --progress` 实时输出子阶段变化、动态心跳（含阶段/耗时/自愈状态）与终态 `next_action`
-- [ ] `rv-2`：存在 `.kedacode/draft-pr-summary.md` 时，`create_draft_pr` 零额外 LLM 调用直接消费并保持工作树干净
-- [ ] `rv-3`：AI 生成有效 PR 正文但缺失 `Closes #N` 或使用变体关键字时，保留原正文并由代码自动补齐 `Closes #N`
-- [ ] `rv-4`：缺失摘要文件时 `create_draft_pr` 平稳回退既有模板/生成路径
-- [ ] `rv-5`：工作流 `runner.publish_pr` 工具节点零 LLM 调用且 `runner.content_output` 已移除 `draft_pr` 冗余分支
+- [x] `rv-1`：`kc run --progress` 实时输出子阶段变化、动态心跳（含阶段/耗时/自愈状态）与终态 `next_action` — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-1-progress-cli.txt` records the real CLI negative control and 21 passing progress events, including a 26-second phase heartbeat and terminal `next_action`.
+- [x] `rv-2`：存在 `.kedacode/draft-pr-summary.md` 时，`create_draft_pr` 零额外 LLM 调用直接消费并保持工作树干净 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-2-summary-publication.txt` records zero generator calls, preserved summary content, and clean Git status.
+- [x] `rv-3`：AI 生成有效 PR 正文但缺失 `Closes #N` 或使用变体关键字时，保留原正文并由代码自动补齐 `Closes #N` — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-3-anchor-completion.txt` records both the missing-anchor and lowercase-`fixes` cases passing with the original body preserved.
+- [x] `rv-4`：缺失摘要文件时 `create_draft_pr` 平稳回退既有模板/生成路径 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-4-missing-summary-fallback.txt` records successful deterministic fallback and a canonical closing anchor when the summary is absent.
+- [x] `rv-5`：工作流 `runner.publish_pr` 工具节点零 LLM 调用且 `runner.content_output` 已移除 `draft_pr` 冗余分支 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-5-workflow-publish.txt` records zero generator calls, successful retry reuse, and removal of the `draft_pr` target.
 
 #### Documentation Acceptance
 
-- [ ] 已更新 `docs/guides/agent-runner.md` 与 `docs/guides/configurable-workflows.md`
-- [ ] 已同步随包技能 `src/backend/engines/agent_runner/templates/skills/kedacode-operator/`（`SKILL.md` 及对应 `references/`）
-- [ ] `uv run mkdocs build --strict` 通过无报错
+- [x] 已更新 `docs/guides/agent-runner.md` 与 `docs/guides/configurable-workflows.md` — evidence: the changed CLI progress and Draft PR publication sections are present in both guide diffs.
+- [x] 已同步随包技能 `src/backend/engines/agent_runner/templates/skills/kedacode-operator/`（`SKILL.md` 及对应 `references/`） — evidence: `SKILL.md`, `references/run-once.md`, and `references/workflow.md` contain the matching progress, summary handoff, and tool-only publication guidance.
+- [x] `uv run mkdocs build --strict` 通过无报错 — evidence: the repository gates table in the verification plan records a successful strict build; the evidence report also records it passing.
 
 #### Validation Acceptance
 
 - [ ] 定向集成与单元测试通过且非零用例执行：`uv run pytest tests/backend/test_cli_run_progress.py tests/backend/test_draft_pr_summary_and_anchor.py tests/backend/test_workflow_publish_pr_tool.py tests/test_kedacode_operator_skill.py -q --no-testmon`
-- [ ] 本地核心回归与静态检查通过：`just lint --full` 与 `just test`
+- [x] 本地核心回归与静态检查通过：`just lint --full` 与 `just test` — evidence: the verification plan and evidence report record `just lint --full` passing and `just test` completing with 708 passed, 1213 deselected; the final affected-test rerun passed 85 tests.
 
 #### Delivery Readiness
 
-- [ ] 若通过 PR 交付，PR 正文与稳定证据评论完整呈现 §9.1 呈递内容；若本地直交，完成消息完整呈递 §9.1 内容
+- [~] 若通过 PR 交付，PR 正文与稳定证据评论完整呈现 §9.1 呈递内容；若本地直交，完成消息完整呈递 §9.1 内容 — runner-owned gate: PR publication and evidence presentation
 
 ---
 
@@ -563,7 +577,54 @@ No external validation required; repository evidence was sufficient.
 
 ---
 
+### Final Reconciliation
+
+- Outcome: 最终实现与 §1 行为样例、§7.6、§10 功能需求及 §11 非目标一致；未发现数据库迁移或表结构改动。`rv-1` 至 `rv-5`、文档构建、架构检查、全量 lint 与核心测试均有执行记录。人读呈递仍由 §9.1 的 CLI 输出承担。
+- Validation blocker: 现有 verification plan 记录的定向 pytest 命令与 §9 命令不同：记录的 112 项运行包含 `test_agent_runner_feedback.py`、`test_agent_runner_prompt.py`、`test_generated_content.py`，但没有记录 `tests/test_kedacode_operator_skill.py` 的执行；目前没有可指向的输出证明 §9 所列精确定向命令运行并通过。因此对应验收项保持未勾选。
+- Validation follow-up: GitHub Issue #474 — runner 在最终提交树上运行 §9 所列精确定向 pytest 命令，将命令、退出码与非零通过用例数记入证据报告，再交独立 verifier 复核并继续归档流程。
+- Human-Confirmed: 三项人工验收仍保持未勾选；当前状态为验证阻塞，尚未移交为待人工验收。
+
 ## Change Log
+
+### 根据现有执行记录补齐验收证据
+- Type: evidence
+- Before: §9 Architecture、Dependency、Behavior、Documentation 与 Validation 项均未勾选；现有证据报告已记录多项实际通过结果，但缺少逐项引用，且精确定向 pytest 命令没有执行记录。
+- After: 根据 evidence report、verification plan、rv-1 至 rv-5 原始输出、当前文档与随包技能变更、以及只读 Git 基线检查，勾选架构、无数据库变更、依赖、五项行为、文档同步、严格文档构建和核心回归/lint 项；精确定向 pytest 项保持未勾选。
+- Reason: 只勾选能指向具体执行输出或实际文件变更的验收项；缺少精确命令的证据时保留验证债务。
+- Impact: 未修改实现范围、oracle 或 Realistic Validation 命令；验收横幅依照残留的执行器项标记为验证阻塞。
+- Review: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr.evidence-report.md` 补充了逐项 closeout 依据；runner 仍负责独立 verifier 与后续交付门禁。
+
+### 恢复拆分后的兼容接口并通过提交前门禁
+- Type: implementation
+- Before: 首次拆分后完整测试因 `agent_runner_feedback` 未显式重导出既有提示交接函数而在收集阶段失败；压缩执行阶段通知调用后，`run_agent_execution_loop.py` 仍超出 1000 行上限 2 行。
+- After: 明确重导出 `build_human_review_prompt_line`，缩短仅用于内部调用的阶段通知别名；旧导入路径恢复，执行循环文件回到行数上限内。
+- Reason: 保持已有模块接口兼容，并通过原有 max-file-lines 门禁，不放宽检查。
+- Impact: 仅修复内部模块拆分与调用组织；不改变用户可见行为或 Realistic Validation oracle。
+- Review: 112 项定向测试、完整测试批次 708 passed、最终 testmon 增量复跑 85 passed、`just ci-local` 与 `just lint --reuse` 均通过；RV-1 至 RV-5 已按最终源码树重新采集且 manifest 自检 5/5 通过；runner 独立 verifier 待完成
+
+### 拆分贴近行数上限的执行模块
+- Type: implementation
+- Before: 进度、提示交接和工作流输入适配逻辑加入后，三个接入文件超过仓库 1000 行上限，导致 `just ci-local` 在 max-file-lines 阶段失败。
+- After: 将提示交接与 PRD 锚点解析放入 `agent_runner_prompt_handoffs.py`，把执行阶段事件构造放入 `agent_runner_lifecycle_progress.py`，并将工作流 PR 内容转换放入 `workflow_pr_content.py`；调用行为保持一致。
+- Reason: 按首个失败门禁的要求拆分新增职责，避免放宽行数检查或改动质量门禁。
+- Impact: 仅调整内部代码组织；新增模块已纳入 §7.2 Change Impact Tree，不改变用户可见行为或 Realistic Validation oracle。
+- Review: 执行者后续修复兼容导出和行数问题后，定向与核心回归、`just ci-local`、`just lint --reuse` 通过；待 runner 独立 verifier 复核
+
+### 修正 Draft PR 标题与正文重复
+- Type: behavior
+- Before: Markdown PR 标题会连同完整原始输出写入正文；关闭引用出现在正文小节之后时也可能被误当成正文起点，丢掉前面的摘要。
+- After: 解析时分离标题元数据与正文，保留位于关闭引用之前的正文小节；实现者摘要也不再重复标题。
+- Reason: 交付前代码审查发现新默认标题/正文格式会暴露重复标题，且旧锚点定位规则与宽松正文格式不一致。
+- Impact: 仅调整 PR Markdown 解析与回归断言，不改变功能范围、发布门禁或 Realistic Validation oracle。
+- Review: 已由执行者运行定向回归与 rv-1 至 rv-5 复验；待 runner 独立 verifier 复核
+
+### 执行证据路径与负控对齐
+- Type: evidence
+- Before: rv-1 至 rv-5 的证据路径与负控仍是计划态；rv-1 人读呈递路径尚未与最终终端输出文件名一致。
+- After: §7.6 与 §9.1 对齐到实际采集的 `rv-1-progress-cli.txt`、`rv-2-summary-publication.txt`、`rv-3-anchor-completion.txt`、`rv-4-missing-summary-fallback.txt`、`rv-5-workflow-publish.txt`；各项负控明确描述隔离故障注入与预期红灯。
+- Reason: 按 PRD Machine Contract 为每个检查点提供可复现、能区分失败的红绿证据，并让人读呈递路径可直接打开。
+- Impact: 没有改变功能范围、用户可见行为或验收要求；5 项真实入口验证均已运行，独立 verifier 与完整验收状态仍由 runner 复核和更新。
+- Review: 执行者已核对原始输出；待 runner 独立 verifier 复核
 
 ### 初始创建 PRD
 - Type: scope

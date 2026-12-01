@@ -21,3 +21,7 @@ Before editing, read the current revision. `node add`, `node update`, `connect`,
 Use `kc workflow resume --run <run-id>` to continue a saved run. A pending or waiting run may return exit code `5`; this is not a completed run. A daemon can continue due waiting nodes while it is running. Unknown Agent outcomes are not replayed automatically; inspect the saved session and worktree before deciding how to proceed. Tool recovery first checks the saved target and existing external-operation ledger.
 
 The read-only Console panels are in **Repositories → Lifecycle**. They show definitions and capability metadata, plus node history, checkpoints, and effective Agent configuration for a run. Existing preset and stage binding controls remain the editing surface for those settings.
+
+## Draft PR publication
+
+Use `runner.publish_pr` as the single Draft PR publication tool. Bind an upstream `agent.lifecycle` content-generation node's `pr_content` output to the tool's optional `pr_content` input when custom wording is needed. The tool performs Git push, closing-anchor completion, and idempotent PR create/reuse; it never calls an LLM. Without upstream content it reads `.kedacode/draft-pr-summary.md` when present, then uses the existing deterministic fallback if the summary is missing or empty. `runner.content_output` supports Issue and PRD artifacts only; `target = "draft_pr"` is no longer a valid content-output target.

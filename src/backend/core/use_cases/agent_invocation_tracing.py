@@ -42,11 +42,16 @@ from backend.core.shared.interfaces.runner_console import (
     InvocationEventRecord,
 )
 from backend.core.shared.models.agent_runner import CommandResult
+from backend.core.shared.models.agent_runner_progress import RunProgressEvent
 from backend.core.shared.models.agent_model_observation import (
     AGENT_MODEL_CONFIG_SNAPSHOT_ATTR,
     AgentModelConfigSnapshot,
 )
 from backend.core.use_cases.agent_runner_failure import AgentUnavailableError
+from backend.core.use_cases.agent_runner_lifecycle_progress import (
+    emit_run_progress,
+    has_lifecycle_progress_sink,
+)
 from backend.core.use_cases.agent_runner_output_routing import active_issue_log_binding
 
 _logger = logging.getLogger(__name__)
@@ -110,6 +115,21 @@ _PHASE_ROLE: dict[str, str] = {
     PHASE_SUPERVISOR_REPAIR: "implementer",
     PHASE_CONTENT_GENERATION: "content_generator",
     PHASE_UNSPECIFIED: "unspecified",
+}
+
+_PHASE_PROGRESS_DETAIL: dict[str, str] = {
+    PHASE_IMPLEMENTATION: "实现 Agent 正在修改代码；当前为自动处理中，无需人工介入",
+    PHASE_FIX: "Fix Agent 正在修复检查失败；当前为自动处理中，无需人工介入",
+    PHASE_VERIFICATION: "独立验证 Agent 正在核对交付证据",
+    PHASE_VERIFICATION_RECOVERY: "Fix Agent 正在修复验证失败；当前为自动处理中，无需人工介入",
+    PHASE_REVIEW: "正在运行独立审查 Agent",
+    PHASE_REVIEW_REPAIR: "实现 Agent 正在处理审查发现；当前为自动处理中，无需人工介入",
+    PHASE_CLOSEOUT: "实现 Agent 正在执行交付收尾",
+    PHASE_SUPERVISOR: "后台监督 Agent 正在检查已发布 PR",
+    PHASE_SUPERVISOR_REPAIR: "实现 Agent 正在修复监督发现；当前为自动处理中，无需人工介入",
+    PHASE_CONTENT_GENERATION: "正在生成交付文案",
+    PHASE_REBASE_RECOVERY: "实现 Agent 正在处理分支同步问题；当前为自动处理中，无需人工介入",
+    PHASE_UNSPECIFIED: "Agent 正在执行当前阶段",
 }
 
 OUTCOME_OK = "ok"
@@ -597,6 +617,19 @@ def start_invocation(request: InvocationStartRequest) -> InvocationObservation |
     context.pending_retry_reason = None
     invocation_id = new_invocation_id()
     started_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    if has_lifecycle_progress_sink() and context.issue_number is not None:
+        emit_run_progress(
+            RunProgressEvent(
+                repo_id=context.repo_id,
+                issue_number=context.issue_number,
+                lifecycle_event=EVENT_INVOCATION_STARTED,
+                phase=phase,
+                status="running",
+                occurred_at=started_at,
+                detail=_PHASE_PROGRESS_DETAIL[phase],
+                needs_human=False,
+            )
+        )
     detail: dict[str, Any] = {
         **_identity_fields(context, invocation_id, effective_request),
         "parent_invocation_id": None,

@@ -189,10 +189,11 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             version="1",
             name="发布 Draft PR",
             kind=WorkflowNodeKind.TOOL,
-            description="通过既有操作账本推送并创建或复用 Draft PR。",
+            description="纯工具化执行 Git 推送，并通过既有操作账本创建或复用 Draft PR。",
             inputs={
                 "builder_agent": "可选:实际实现 Agent",
                 "issue_number": "required:触发 Issue 编号",
+                "pr_content": "可选:上游生成的 Draft PR 标题与正文",
                 "verified_sha": "可选:独立验证过的提交",
             },
             outputs={
@@ -296,7 +297,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "target": {
                     "type": "string",
                     "required": True,
-                    "enum": ["issue", "issue_body", "prompt_issue", "prd", "draft_pr"],
+                    "enum": ["issue", "issue_body", "prompt_issue", "prd"],
                 },
             },
             outputs={

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 from fnmatch import fnmatch
 from pathlib import Path
 from urllib.parse import urlparse
@@ -17,6 +18,7 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
 from backend.core.shared.models.agent_runner import AppConfig, GeneratedPrContent, IssueSummary
+from backend.core.shared.models.agent_runner_progress import RunProgressEvent
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.shared.models.runner_recovery import (
     OperationIntent,
@@ -55,9 +57,13 @@ from backend.core.use_cases.agent_runner_validation import (
     validation_required,
 )
 from backend.core.use_cases.generated_content import (
+    _parse_pr_markdown_output,
+    _strip_markdown_preamble,
     build_pr_context,
+    ensure_pr_closing_anchor,
     generate_pr_content,
 )
+from backend.core.use_cases.agent_runner_lifecycle_progress import emit_run_progress
 from backend.core.use_cases.generated_prd_content import ensure_prd_machine_contract_available
 from backend.core.use_cases.lifecycle_agent_resolution import effective_prd_overrides
 from backend.core.use_cases.agent_runner_recovery import execute_journaled_write
@@ -395,6 +401,58 @@ def _format_publish_stage_annotation(
     return "\n".join([marker, "", human_note])
 
 
+def _load_implementer_pr_summary(
+    worktree_path: Path,
+    *,
+    issue: IssueSummary,
+    fallback_title: str,
+) -> GeneratedPrContent | None:
+    """读取实现 Agent 写入的本地摘要；缺失或空内容时返回 ``None``。"""
+    summary_path = worktree_path / ".kedacode" / "draft-pr-summary.md"
+    try:
+        raw_summary = summary_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    summary_text = _strip_markdown_preamble(raw_summary)
+    if not summary_text.strip():
+        return None
+    parsed_title, parsed_body = _parse_pr_markdown_output(summary_text)
+    if not parsed_body.strip():
+        return None
+    return GeneratedPrContent(
+        title=(parsed_title or fallback_title)[:256],
+        body=ensure_pr_closing_anchor(parsed_body, issue.number),
+        source="implementer_summary",
+    )
+
+
+def _emit_publication_progress(
+    issue: IssueSummary,
+    *,
+    phase: str,
+    detail: str,
+    next_action: str | None = None,
+) -> None:
+    """把 Draft PR 发布边界透传给前台进度流。"""
+    issue_url_parts = [part for part in urlparse(issue.url).path.split("/") if part]
+    repo_id = "/".join(issue_url_parts[:2]) or "unknown"
+    emit_run_progress(
+        RunProgressEvent(
+            repo_id=repo_id,
+            issue_number=issue.number,
+            lifecycle_event=(
+                "draft_pr_published" if phase == "draft_pr_published" else "publish_started"
+            ),
+            phase=phase,
+            status="completed" if phase == "draft_pr_published" else "running",
+            occurred_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
+            detail=detail,
+            next_action=next_action,
+            needs_human=False,
+        )
+    )
+
+
 def create_draft_pr(
     issue: IssueSummary,
     worktree_path: Path,
@@ -445,6 +503,11 @@ def create_draft_pr(
     heartbeat = active_coordination_heartbeat()
     if heartbeat is not None:
         heartbeat.assert_claim_owned(github_client=github_client, issue_number=issue.number)
+    _emit_publication_progress(
+        issue,
+        phase="publish_pr",
+        detail="正在检查现有 Draft PR；没有可复用结果时会继续创建",
+    )
 
     # 标签直发先持久化当前轮次候选，历史同 head PR 不能被新标签复用。
     from backend.core.use_cases.agent_runner_direct_pr_round import (
@@ -470,6 +533,15 @@ def create_draft_pr(
             )
         associated_url = prepare_direct_pr_publication(github_client, issue, direct_candidate)
         if associated_url is not None:
+            _emit_publication_progress(
+                issue,
+                phase="draft_pr_published",
+                detail="已复用当前直发轮次关联的 Draft PR",
+                next_action=(
+                    "Draft PR 已发布；等待 PR checks 或后台监督推进，"
+                    "如需人工接管可执行 `gh pr view`。"
+                ),
+            )
             return branch, associated_url
 
     try:
@@ -489,6 +561,15 @@ def create_draft_pr(
             branch=branch,
             base_branch=config.git.base_branch,
             existing_pr_url=existing_pr_url,
+        )
+        _emit_publication_progress(
+            issue,
+            phase="draft_pr_published",
+            detail="已找到并复用当前分支的 Draft PR",
+            next_action=(
+                "Draft PR 已发布；等待 PR checks 或后台监督推进，"
+                "如需人工接管可执行 `gh pr view`。"
+            ),
         )
         return branch, existing_pr_url
 
@@ -533,7 +614,11 @@ def create_draft_pr(
     pr_title = fallback_title
     pr_body = fallback_body
     is_agent_authored_body = False
-    generated = prepared_content
+    generated = prepared_content or _load_implementer_pr_summary(
+        worktree_path,
+        issue=issue,
+        fallback_title=fallback_title,
+    )
     if generated is None and gc_config.enabled:
         gc_context = fallback_context
         # content_generation 阶段绑定的模型选择（发布路径按配置绑定解析；
@@ -557,12 +642,14 @@ def create_draft_pr(
         pr_title = generated.title
         pr_body = generated.body
         is_agent_authored_body = generated.source == "agent"
-        if gc_config.draft_pr.enabled and generated.source != "agent":
+        if gc_config.draft_pr.enabled and generated.source not in {"agent", "implementer_summary"}:
             pr_body = (
                 f"{pr_body}\n\n"
                 f"<!-- kc: draft-pr-source={generated.source};"
                 f" reason=agent-timeout-or-no-output -->"
             )
+
+    pr_body = ensure_pr_closing_anchor(pr_body, issue.number)
 
     # 确定性正文（fallback / body_template）没有 agent 可教，契约锚点由代码补齐；
     # agent 撰写的正文缺锚点则交给下面的软门标注，暴露"agent 无视教学"。
@@ -610,6 +697,14 @@ def create_draft_pr(
             raise DraftPRCreationError(
                 "Direct PR was created but its current-round association is pending."
             )
+    _emit_publication_progress(
+        issue,
+        phase="draft_pr_published",
+        detail="Draft PR 已创建并确认",
+        next_action=(
+            "Draft PR 已发布；等待 PR checks 或后台监督推进，" "如需人工接管可执行 `gh pr view`。"
+        ),
+    )
     return branch, pr_url
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from backend.core.shared.models.agent_runner import CommandResult, IssueSummary
+from backend.core.shared.models.agent_runner import CommandResult, IssueSummary, PromptConfig
 from backend.core.use_cases.agent_runner_feedback import (
     build_fix_prompt,
     build_progress_continuation_prompt,
@@ -59,6 +59,32 @@ def test_build_fix_prompt_includes_verification_failure() -> None:
     assert "just lint" in prompt
     assert "lint failed" in prompt
     assert "lint stderr" in prompt
+
+
+def test_execution_and_fix_prompts_include_draft_pr_summary_handoff() -> None:
+    """实现与修复提示都约定忽略元数据摘要；普通 Issue 可轻量提示浏览器冒烟。"""
+    plain_issue = _make_issue()
+    prompt = build_prompt(plain_issue, Path("/worktree"), PromptConfig())
+    assert ".kedacode/draft-pr-summary.md" in prompt
+    assert "kc browser" in prompt
+    assert "real page entry point" in prompt
+
+    prompt_with_validation = build_prompt(
+        plain_issue,
+        Path("/worktree"),
+        PromptConfig(),
+        validation_line="Run the configured validation command.",
+    )
+    assert ".kedacode/draft-pr-summary.md" in prompt_with_validation
+    assert "kc browser" not in prompt_with_validation
+
+    fix_prompt = build_fix_prompt(
+        plain_issue,
+        Path("/worktree"),
+        verification_results=[],
+    )
+    assert ".kedacode/draft-pr-summary.md" in fix_prompt
+    assert "kc browser" in fix_prompt
 
 
 def test_build_fix_prompt_forbids_global_deliverables() -> None:

@@ -73,17 +73,58 @@ def _process_routed_issue(
             ) as sink:
                 scoped_runner = _OutputRoutedProcessRunner(routing.process_runner, sink)
 
-                def emit_issue_progress(event_record: PrdLifecycleEventRecord) -> None:
+                def emit_issue_progress(
+                    progress_record: PrdLifecycleEventRecord | RunProgressEvent,
+                ) -> None:
                     if routing.progress_callback is None:
                         return
+                    if isinstance(progress_record, RunProgressEvent):
+                        routing.progress_callback(progress_record)
+                        return
+                    progress_detail_by_event = {
+                        "started": "正在开始实现 Issue；当前由 Agent 自动处理中",
+                        "claimed": "已取得 Issue 执行权，准备开始实现",
+                        "attempt": "实现 Agent 正在处理当前 Issue",
+                        "retry": "上一步失败，runner 正在准备自动修复或重试",
+                        "recovered": "自动恢复完成，继续执行后续检查",
+                        "validation_started": "正在运行仓库验证命令",
+                        "validation_failed": "本地检查失败，runner 正准备自动修复",
+                        "validation_passed": "本地检查通过，继续交付流程",
+                        "review_started": "正在进行独立审查",
+                        "review_passed": "独立审查通过",
+                        "implementation_completed": "本次 Issue 处理已完成",
+                        "blocked": "任务遇到阻塞，需要人工检查",
+                        "deferred": "任务已延期，等待外部条件恢复",
+                        "failed": "任务失败，需检查原因并决定后续处理",
+                    }
+                    progress_phase_by_event = {
+                        "started": "implementation",
+                        "claimed": "implementation",
+                        "attempt": "implementation",
+                        "retry": "fix",
+                        "recovered": "verification",
+                        "validation_started": "verification",
+                        "validation_failed": "verification",
+                        "validation_passed": "verification",
+                        "review_started": "review",
+                        "review_passed": "review",
+                        "implementation_completed": "complete",
+                    }
                     routing.progress_callback(
                         RunProgressEvent(
                             repo_id=routing.effective_repo_id,
                             issue_number=issue.number,
-                            lifecycle_event=event_record.event_type,
-                            phase=event_record.phase,
-                            status=event_record.status,
-                            occurred_at=event_record.occurred_at,
+                            lifecycle_event=progress_record.event_type,
+                            phase=progress_phase_by_event.get(
+                                progress_record.event_type, progress_record.phase
+                            ),
+                            status=progress_record.status,
+                            occurred_at=progress_record.occurred_at,
+                            detail=progress_detail_by_event.get(
+                                progress_record.event_type,
+                                "Issue 生命周期状态已更新",
+                            ),
+                            needs_human=progress_record.status in {"blocked", "deferred"},
                         )
                     )
 

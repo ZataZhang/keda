@@ -25,6 +25,7 @@ from backend.core.use_cases.generated_content import (
     _validate_issue_body,
     _validate_pr_body,
     build_issue_context,
+    ensure_pr_closing_anchor,
     extract_first_h2_section,
     generate_issue_content,
     generate_pr_content,
@@ -51,6 +52,28 @@ def test_validate_issue_body_fails_empty() -> None:
 def test_validate_pr_body_passes_with_closes() -> None:
     """PR body with Closes anchor should be valid."""
     assert _validate_pr_body("Closes #42\n\nSome description.", 42) is True
+
+
+def test_validate_pr_body_accepts_case_insensitive_github_closing_keywords() -> None:
+    """支持 GitHub 的关闭动词变体与大小写变化。"""
+    for closing_reference in ("close #42", "CLOSED #42", "fixes #42", "Fixed #42", "RESOLVES #42"):
+        assert _validate_pr_body(f"{closing_reference}\n\nSome description.", 42) is True
+
+
+def test_ensure_pr_closing_anchor_preserves_body_and_adds_missing_reference() -> None:
+    """缺锚点时只在正文顶部补充确定的关闭引用。"""
+    original_body = "## Summary\n\nPreserve this readable description."
+
+    completed_body = ensure_pr_closing_anchor(original_body, 42)
+
+    assert completed_body == f"Closes #42\n\n{original_body}"
+
+
+def test_ensure_pr_closing_anchor_preserves_existing_variant() -> None:
+    """旧式有效变体保留，并补充规范 Closes 锚点。"""
+    original_body = "fixes #42\n\n## Summary\n\nPreserve this description."
+
+    assert ensure_pr_closing_anchor(original_body, 42) == f"Closes #42\n\n{original_body}"
 
 
 def test_validate_pr_body_fails_without_closes() -> None:
@@ -439,8 +462,63 @@ def test_generate_pr_content_agent_mode_markdown() -> None:
     assert result.source == "agent"
 
 
-def test_generate_pr_content_agent_rejects_fenced_only_anchor() -> None:
-    """agent 正文里唯一的 Closes 锚点在围栏内时落到 fallback，避免发布无关联的 PR。"""
+def test_generate_pr_content_agent_missing_anchor_preserves_body_and_completes_it() -> None:
+    """Agent 正文漏写关闭引用时保留正文并由代码补全。"""
+    original_body = "## Summary\n\nThis PR keeps the complete human-readable summary."
+    generator = FakeContentGenerator(response=f"Clear title\n\n{original_body}")
+    config = GeneratedContentConfig(
+        enabled=True,
+        draft_pr=GeneratedContentTargetConfig(
+            enabled=True,
+            mode="agent",
+            output="markdown",
+            prompt="Generate PR for #{issue_number}",
+        ),
+    )
+    context = PrContext(
+        issue_number=42,
+        issue_title="Title",
+        issue_body="Body",
+        branch="issue-42",
+        base_branch="main",
+        commit_log="",
+        commit_messages="",
+        diff_stat="",
+        git_diff_stat="",
+    )
+
+    result = generate_pr_content(
+        config=config,
+        context=context,
+        fallback_title="Fallback",
+        fallback_body="Fallback Body",
+        generator=generator,
+        cwd=Path("."),
+    )
+
+    assert result.source == "agent"
+    assert result.title == "Clear title"
+    assert "Closes #42" in result.body
+    assert "Clear title" not in result.body
+    assert "This PR keeps the complete human-readable summary." in result.body
+
+
+def test_generate_pr_content_title_before_closing_anchor_keeps_sections_and_drops_title() -> None:
+    """标题和正文小节在关闭引用前时，正文完整保留且不重复标题。"""
+    generated_pr_content = _generate_agent_pr_content(
+        "Clear title\n\n## Summary\n\nKeep this summary.\n\nCloses #42",
+        output="markdown",
+    )
+
+    assert generated_pr_content.title == "Clear title"
+    assert generated_pr_content.body.startswith("## Summary")
+    assert "Keep this summary." in generated_pr_content.body
+    assert "Closes #42" in generated_pr_content.body
+    assert "Clear title" not in generated_pr_content.body
+
+
+def test_generate_pr_content_agent_preserves_fenced_anchor_example() -> None:
+    """围栏内的锚点示例不算关闭引用，但其余 AI 正文仍保留并补齐锚点。"""
     generator = FakeContentGenerator(
         response=(
             "[Agent] Repair dependencies\n\n## Summary\n\n"
@@ -477,13 +555,15 @@ def test_generate_pr_content_agent_rejects_fenced_only_anchor() -> None:
         cwd=Path("."),
     )
 
-    assert result.source == "fallback"
-    assert result.body == "Fallback Body"
+    assert result.source == "agent"
+    assert result.body.startswith("Closes #42\n\n")
+    assert "PR 正文模板：" in result.body
+    assert "Closes #42" in result.body
 
 
 def test_generate_pr_content_agent_fallback_to_template() -> None:
-    """Agent failure with fallback=template should render PR templates before hard fallback."""
-    generator = FakeContentGenerator(response="invalid markdown")
+    """空 Agent 输出仍按 fallback=template 渲染，再决定是否硬回退。"""
+    generator = FakeContentGenerator(response="")
     config = GeneratedContentConfig(
         enabled=True,
         fallback="template",
@@ -576,6 +656,8 @@ def test_generate_pr_content_markdown_keeps_real_title_before_closes() -> None:
         "# Add PR contract\n\nCloses #42\n\n## Summary\n\nDone.", output="markdown"
     )
     assert generated_pr_content.title == "Add PR contract"
+    assert generated_pr_content.body == "Closes #42\n\n## Summary\n\nDone."
+    assert "Add PR contract" not in generated_pr_content.body
     assert generated_pr_content.source == "agent"
 
 
