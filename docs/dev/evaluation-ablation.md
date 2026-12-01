@@ -90,6 +90,9 @@ kc eval report /absolute/path/live --json
 ```
 
 四个命令均支持 `--json`（等价于 `--output json`），输出目录由 `--output-dir` 指定。
+`calibrate` 与 `run` 在执行期间会向 `stderr` 输出任务启动、单格开始/完成和每 60 秒运行中心跳
+（`--json` 模式下也会保留这些 `stderr` 进度行，`stdout` 保持纯净 JSON），每格完整日志另写入
+`execution.log`。
 校准未通过或实跑出现判分/执行器故障返回 1，仍保存已完成格和日志；模型给错补丁或超时
 是评测结果，单独报告补丁通过与正常交付。目录冲突返回 5，未找到文件或预设时见错误说明。
 `report` 可以重算进行中或归档的产物，明显标出未完成格。

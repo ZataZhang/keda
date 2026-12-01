@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -43,6 +43,7 @@ from backend.core.use_cases.model_benchmark.workflow import (
 
 DEFAULT_SUITE = "keda-behavior-v2"
 DEFAULT_PRESET = "codex-luna-max"
+_DEFAULT_HEARTBEAT_SECONDS = 60.0
 BenchmarkInputError = service.EvaluationActionError
 
 
@@ -286,13 +287,17 @@ def summarize(output: Path, *, write: bool = True) -> dict:
 
 
 def run_benchmark(
-    request: BenchmarkRequest, *, progress: Callable[[dict], None] | None = None
+    request: BenchmarkRequest,
+    *,
+    progress: Callable[[dict], None] | None = None,
+    heartbeat_seconds: float = _DEFAULT_HEARTBEAT_SECONDS,
 ) -> tuple[dict, bool]:
     """冻结、执行并汇总一个本地校准或对照矩阵。
 
     Args:
         request: 评测输入、时限、模型预设和显式实跑开关。
-        progress: 每格完成后的可选进度回调。
+        progress: 评测启动、单格开始/完成和周期心跳的可选回调。
+        heartbeat_seconds: 无格完成时的周期心跳秒数，须大于 0。
 
     Returns:
         完整报告数据和操作成功标记；模型超时与错误答案仍保留在报告内。
@@ -306,8 +311,13 @@ def run_benchmark(
     if not calibrating and (not request.live or request.calibration is None):
         raise ValueError("真实评测要求 --live 和 --calibration")
     require_posix_process_groups("kc eval")
-    if request.seconds <= 0 or not 1 <= request.concurrency <= 4 or not 1 <= request.repeats <= 3:
-        raise ValueError("秒数必须为正，并发须为 1–4，重复次数须为 1–3")
+    if (
+        request.seconds <= 0
+        or not 1 <= request.concurrency <= 4
+        or not 1 <= request.repeats <= 3
+        or heartbeat_seconds <= 0
+    ):
+        raise ValueError("秒数和心跳间隔必须为正，并发须为 1–4，重复次数须为 1–3")
 
     checkout = _repository_root(request.repo)
     suite = service.load_suite(request.suite, registry=checkout / service.SUITE_SUBDIR)
@@ -398,20 +408,93 @@ def run_benchmark(
         },
     )
     started = time.monotonic()
+    total = len(schedule)
+    completed = 0
+    if progress is not None:
+        progress(
+            {
+                "event": "run_started",
+                "mode": request.mode,
+                "suite": suite.suite_id,
+                "total": total,
+                "concurrency": request.concurrency,
+                "output_dir": str(output),
+                "elapsed_seconds": 0,
+            }
+        )
+    pending = iter(schedule)
+    in_flight: dict[Future[dict], tuple[CellSpec, float]] = {}
+
+    def _submit_next(pool: ProcessPoolExecutor) -> bool:
+        cell = next(pending, None)
+        if cell is None:
+            return False
+        future = pool.submit(execute_cell, cell)
+        in_flight[future] = (cell, time.monotonic())
+        if progress is not None:
+            progress(
+                {
+                    "event": "cell_started",
+                    "case": cell.case_id,
+                    "arm": cell.arm,
+                    "repeat": cell.repeat,
+                    "completed": completed,
+                    "total": total,
+                    "log_path": str(cell.directory / "execution.log"),
+                    "elapsed_seconds": round(time.monotonic() - started),
+                }
+            )
+        return True
+
     with ProcessPoolExecutor(max_workers=request.concurrency) as pool:
-        for future in as_completed([pool.submit(execute_cell, cell) for cell in schedule]):
-            row = future.result()
-            if progress is not None:
-                progress(
-                    {
-                        "case": row["case"],
-                        "arm": row["arm"],
-                        "repeat": row["repeat"],
-                        "accepted": row.get("score", {}).get("accepted"),
-                        "error": row.get("harness_error"),
-                        "elapsed_seconds": round(time.monotonic() - started),
-                    }
-                )
+        for _ in range(request.concurrency):
+            if not _submit_next(pool):
+                break
+        while in_flight:
+            done, _ = wait(
+                in_flight.keys(),
+                timeout=heartbeat_seconds,
+                return_when=FIRST_COMPLETED,
+            )
+            if not done:
+                if progress is not None:
+                    now = time.monotonic()
+                    active = [
+                        f"{cell.case_id}·{cell.arm}#{cell.repeat}({round(now - cell_started)}s)"
+                        for cell, cell_started in in_flight.values()
+                    ]
+                    progress(
+                        {
+                            "event": "heartbeat",
+                            "completed": completed,
+                            "total": total,
+                            "active": active,
+                            "output_dir": str(output),
+                            "elapsed_seconds": round(now - started),
+                        }
+                    )
+                continue
+            for future in done:
+                cell, _ = in_flight.pop(future)
+                row = future.result()
+                completed += 1
+                if progress is not None:
+                    progress(
+                        {
+                            "event": "cell_finished",
+                            "case": row["case"],
+                            "arm": row["arm"],
+                            "repeat": row["repeat"],
+                            "accepted": row.get("score", {}).get("accepted"),
+                            "delivered": row.get("execution", {}).get("delivered"),
+                            "cell_seconds": row.get("execution", {}).get("seconds"),
+                            "error": row.get("harness_error"),
+                            "completed": completed,
+                            "total": total,
+                            "elapsed_seconds": round(time.monotonic() - started),
+                        }
+                    )
+                _submit_next(pool)
     summary = summarize(output)
     success = summary["complete"] and (
         is_calibrated(summary["records"], selected)

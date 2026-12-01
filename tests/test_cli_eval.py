@@ -111,6 +111,9 @@ def test_kc_eval_calibration_and_report(tmp_path, tiny_evaluation_repo):
         "--json",
     )
     assert calibration.returncode == 0, calibration.stderr
+    assert "[eval] 开始 cli-fixture" in calibration.stderr
+    assert "[eval] [0/6] 启动 update-value" in calibration.stderr
+    assert "[eval] [6/6] 完成 update-value" in calibration.stderr
     summary = json.loads(calibration.stdout)
     assert summary["complete"] and summary["completed_cells"] == 6
     assert summary["arms"]["gold"]["accepted_patches"] == 3
