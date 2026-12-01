@@ -38,7 +38,7 @@ flowchart LR
 [产品边界与候选方向][boundaries] · [路线历史][history]
 
 [runner]: docs/guides/agent-runner.md
-[comparison]: tasks/pending/P1-FEAT-20261019-180938-m13-keda-vs-claude-workflow-evaluation.md
+[comparison]: docs/dev/evaluation-ablation.md
 [console-delivery]: tasks/archive/P1-FEAT-20260910-111901-iar-console-bundled-web-terminal.md
 [improvement]: docs/project/agent-improvement.md
 [freshai]: tasks/hold/P2-FEAT-20261107-162227-freshai-local-executor-connector.md
