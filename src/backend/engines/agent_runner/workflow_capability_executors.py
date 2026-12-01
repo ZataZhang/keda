@@ -38,6 +38,10 @@ from backend.core.use_cases.agent_runner_delivery_closeout import (
 )
 from backend.core.use_cases.agent_runner_feedback import PrdDeliveryError, ensure_prd_delivery_ready
 from backend.core.use_cases.agent_runner_git import list_changed_paths, list_stageable_paths
+from backend.core.use_cases.agent_runner_issue_control import (
+    VerifierCancelledByHumanError,
+    finalize_verifier_takeover,
+)
 from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
@@ -390,6 +394,22 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 runtime.config,
                 runtime.process_runner,
                 builder["agent"],
+                repo_id=runtime.repository_id,
+            )
+        except VerifierCancelledByHumanError:
+            finalize_verifier_takeover(
+                repo_id=runtime.repository_id,
+                issue=issue,
+                config=runtime.config,
+                github_client=runtime.github_client,
+                expected_branch=resolve_issue_branch(
+                    runtime.repository_root, issue, worktree_path=worktree_path
+                ),
+            )
+            return WorkflowExecutionOutcome(
+                result="needs_human",
+                outputs={"reason": "独立验证已由人工接管。"},
+                current_commit=checked_sha,
             )
         except ValidationEvidenceError as exc:
             if get_head_sha(worktree_path, runtime.process_runner) != checked_sha or has_changes(

@@ -111,6 +111,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "risk": "验证风险等级，或 skipped 表示规则不适用",
                 "builder_agent": "实际实现 Agent",
                 "commit_sha": "独立验证实际使用的提交",
+                "needs_human": "人工已接管独立验证",
                 "blocked": "独立证据门禁拒绝，工作树可交回原实现者",
                 "repair_prompt": "定向修复的验证反馈",
                 "builder": "原实现 Agent 配置",

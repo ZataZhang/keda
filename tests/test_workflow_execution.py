@@ -732,3 +732,46 @@ def test_repository_check_rejects_head_change_during_validation(
 
     with pytest.raises(RuntimeError, match="仓库检查期间提交或工作树发生变化"):
         adapter._validate_repository(SimpleNamespace(inputs={}))
+
+
+def test_workflow_verifier_hands_cancelled_run_to_human(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证器被接管后执行交班，并停止默认交付流程。"""
+    from backend.engines.agent_runner import workflow_capability_executors as executors
+
+    runtime = SimpleNamespace(
+        issue=object(),
+        config=SimpleNamespace(git=SimpleNamespace(remote="origin")),
+        process_runner=object(),
+        repository_id="owner/repo",
+        repository_root=tmp_path,
+        github_client=object(),
+    )
+    adapter = WorkflowCapabilityAdapter("runner.verifier", runtime)
+    monkeypatch.setattr(adapter, "_worktree", lambda: tmp_path)
+    monkeypatch.setattr(
+        executors, "attach_prd_lifecycle_overrides", lambda *_a, **_kw: runtime.issue
+    )
+    monkeypatch.setattr(executors, "get_head_sha", lambda *_a: "verified")
+    monkeypatch.setattr(executors, "resolve_issue_branch", lambda *_a, **_kw: "issue-73")
+    handoffs = []
+
+    def cancel(*args, repo_id):
+        assert repo_id == runtime.repository_id
+        raise executors.VerifierCancelledByHumanError("operator takeover")
+
+    monkeypatch.setattr(executors, "run_verifier_gate", cancel)
+    monkeypatch.setattr(
+        executors, "finalize_verifier_takeover", lambda **kwargs: handoffs.append(kwargs)
+    )
+    outcome = adapter._run_independent_verifier(
+        SimpleNamespace(inputs={"builder": {"agent": "codex"}, "commit_sha": "verified"})
+    )
+    assert outcome.result == "needs_human"
+    assert len(handoffs) == 1
+    assert handoffs[0]["expected_branch"] == "issue-73"
+    definition = JsonWorkflowDefinitionRepository().get_builtin_template("delivery")
+    assert not any(
+        edge.source == "verifier" and edge.on_result == "needs_human" for edge in definition.edges
+    )
