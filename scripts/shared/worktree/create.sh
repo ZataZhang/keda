@@ -1071,7 +1071,12 @@ function ai_worktree() {
 
     if [ -f "$target_abs_path/alembic.ini" ]; then
         echo "🧬 正在迁移 worktree 专用数据库 ..."
-        if ! uv run alembic upgrade head; then
+        # 从创建者仓库加载共享入口，目标分支可能尚未同步该脚本。
+        if ! (
+            cd "$repo_root_path" &&
+                uv run --project "$target_abs_path" python -m scripts.shared.worktree.migrate \
+                    "$worktree_database_identifier" --worktree "$target_abs_path"
+        ); then
             echo "❌ worktree 数据库迁移失败。"
             return 1
         fi
