@@ -413,7 +413,9 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             )
         archive_sha = self._commit_delivery_prd(worktree_path)
         if archive_sha is not None:
-            return WorkflowExecutionOutcome(result="changed", current_commit=archive_sha)
+            return WorkflowExecutionOutcome(
+                result="changed", outputs={}, current_commit=archive_sha
+            )
         return WorkflowExecutionOutcome(
             result="passed",
             outputs={
@@ -478,7 +480,9 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
         if get_head_sha(worktree_path, process_runner) != head_sha:
             raise RuntimeError("收尾期间 HEAD 发生变化，停止交付。")
         committed_sha = self._commit_delivery_prd(worktree_path)
-        return WorkflowExecutionOutcome(result="ready", current_commit=committed_sha or head_sha)
+        return WorkflowExecutionOutcome(
+            result="ready", outputs={}, current_commit=committed_sha or head_sha
+        )
 
     def _commit_delivery_prd(self, worktree_path: Path) -> str | None:
         """仅提交门禁归档或收尾检查通过的 canonical PRD。"""
@@ -663,7 +667,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
         runtime = self._runtime
         config = runtime.config.for_next_agent_stage()
         if not config.post_pr_supervisor.enabled:
-            return WorkflowExecutionOutcome(result="skipped")
+            return WorkflowExecutionOutcome(result="skipped", outputs={})
         pr_number = context.inputs.get("external_id")
         builder_agent = context.inputs.get("builder_agent")
         if not isinstance(pr_number, int) or not isinstance(builder_agent, str):
