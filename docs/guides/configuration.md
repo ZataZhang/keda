@@ -66,8 +66,9 @@ migration_command = ["uv", "run", "python", "-m", "scripts.migrate_worktree", "{
 Runner 在独立库创建成功后，从目标 worktree 运行命令，并用建库时的同一个标识替换
 `{database_identifier}`。脚本可以从工作树的 `.env.local` 读取并校验专用连接地址。
 建库或自定义迁移失败时，当前任务在启动 Agent 前失败，日志记录失败阶段与退出码，
-工作树保留供重试。省略 `migration_command` 时，有 `alembic.ini` 的工作树运行
-`uv run alembic upgrade head`，数据库准备失败时记录警告并继续。
+工作树保留供重试。省略 `migration_command` 时，有 `alembic.ini` 的工作树优先使用主仓库的
+`scripts/shared/worktree/migrate.py`。该入口校验目标库名，使用工作树本地配置执行 Alembic。
+尚未同步共享入口的仓库沿用 `uv run alembic upgrade head`。默认迁移失败时记录警告并继续。
 
 对包含多个前端子项目的仓库，默认策略会覆盖类似 `demo-frontend/`、`admin-frontend/` 这类嵌套目录，而不是只处理仓库根目录。
 

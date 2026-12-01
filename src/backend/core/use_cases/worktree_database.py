@@ -100,10 +100,29 @@ def provision_worktree_database(
         )
         return
 
+    migration_directory = request.worktree_path
     if request.migration_command is None:
         if not (request.worktree_path / "alembic.ini").is_file():
             return
-        migration_argv = ["uv", "run", "alembic", "upgrade", "head"]
+        shared_migration_script = (
+            request.repository_path / "scripts" / "shared" / "worktree" / "migrate.py"
+        )
+        if shared_migration_script.is_file():
+            migration_directory = request.repository_path
+            migration_argv = [
+                "uv",
+                "run",
+                "--project",
+                str(request.worktree_path),
+                "python",
+                "-m",
+                "scripts.shared.worktree.migrate",
+                database_identifier,
+                "--worktree",
+                str(request.worktree_path),
+            ]
+        else:
+            migration_argv = ["uv", "run", "alembic", "upgrade", "head"]
     else:
         migration_argv = [
             argument.replace("{database_identifier}", database_identifier)
@@ -112,7 +131,7 @@ def provision_worktree_database(
 
     migration_result = process_runner.run(
         migration_argv,
-        cwd=request.worktree_path,
+        cwd=migration_directory,
         check=False,
     )
     if migration_result.return_code != 0:

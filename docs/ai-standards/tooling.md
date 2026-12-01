@@ -138,7 +138,7 @@ CI 只是异步门禁，不要守着它等。三条约定：
 
 ## Worktree Database Isolation
 
-`just worktree <branch>` 只能从 Git primary worktree 发起。创建时会复制必要环境配置，但会为目标 Worktree 重新派生唯一的 PostgreSQL 数据库名（包含分支标识和短哈希），改写**目标 Worktree** 的 `.env.local` 中 `DATABASE_URL`，然后执行 `uv run alembic upgrade head`。因此每个 Worktree 有独立的 `alembic_version` 和数据，开发服务与该 Worktree 的 E2E 测试共用这一个可丢弃的数据库。
+`just worktree <branch>` 只能从 Git primary worktree 发起。创建时会复制必要环境配置，但会为目标 Worktree 重新派生唯一的 PostgreSQL 数据库名（包含分支标识和短哈希），改写**目标 Worktree** 的 `.env.local` 中 `DATABASE_URL`，然后由共享迁移入口校验目标库名，并在 Alembic 子进程中使用本地配置和该工作树的连接。复制来的 Nacos 地址仍供应用启动时使用。因此每个 Worktree 有独立的 `alembic_version` 和数据，开发服务与该 Worktree 的 E2E 测试共用这一个可丢弃的数据库。
 
 - 不复制主开发库或生产库的数据；初始状态是空库加当前迁移及应用 bootstrap seed。
 - `.env.local` 缺少 PostgreSQL `DATABASE_URL`，或创建数据库失败时，Worktree 创建会失败，避免静默回退到共享库。
