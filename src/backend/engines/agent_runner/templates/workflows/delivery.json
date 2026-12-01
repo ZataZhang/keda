@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "delivery",
-  "revision": "builtin-v5",
+  "revision": "builtin-v6",
   "trigger": "ready_issue",
   "nodes": [
     {"id": "claim", "name": "认领 Issue", "kind": "tool", "capability": "runner.claim", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 0},
@@ -13,6 +13,7 @@
     {"id": "publish", "name": "创建或复用 Draft PR", "kind": "tool", "capability": "runner.publish_pr", "inputs": {"issue_number": {"source": "trigger"}, "verified_sha": {"node": "review", "output": "verified_sha"}, "builder_agent": {"node": "review", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 1},
     {"id": "wait_for_ci", "name": "等待 PR 检查", "kind": "wait", "capability": "runner.monitor_ci", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "publish", "output": "pr_number"}, "builder_agent": {"node": "publish", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0},
     {"id": "supervisor", "name": "监督", "kind": "agent", "capability": "runner.post_pr_supervisor", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "wait_for_ci", "output": "external_id"}, "builder_agent": {"node": "wait_for_ci", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0},
+    {"id": "repair_evidence", "name": "修复证据验证问题", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}, "builder": {"node": "verifier", "output": "builder"}, "prompt": {"node": "verifier", "output": "repair_prompt"}}, "parameters": {"role": "implementation"}, "retry_budget": 0, "max_activations": 2},
     {"id": "fix", "name": "修复", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "fix"}, "retry_budget": 1, "max_activations": 3},
     {"id": "closeout", "name": "收尾", "kind": "agent", "capability": "runner.delivery_closeout", "inputs": {"issue_number": {"source": "trigger"}, "builder_agent": {"node": "gate", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0, "max_activations": 2}
   ],
@@ -22,6 +23,8 @@
     {"source": "check", "on_result": "passed", "target": "verifier"},
     {"source": "check", "on_result": "failed", "target": "fix"},
     {"source": "fix", "on_result": "success", "target": "check"},
+    {"source": "verifier", "on_result": "blocked", "target": "repair_evidence"},
+    {"source": "repair_evidence", "on_result": "success", "target": "check"},
     {"source": "verifier", "on_result": "approved", "target": "gate"},
     {"source": "gate", "on_result": "changed", "target": "check"},
     {"source": "gate", "on_result": "passed", "target": "review"},

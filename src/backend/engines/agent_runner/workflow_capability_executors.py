@@ -43,10 +43,13 @@ from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
     resolve_resumable_session_id,
 )
+from backend.core.use_cases.agent_runner_structured_evidence import ValidationEvidenceError
 from backend.core.use_cases.agent_runner_supervisor import _run_supervisor_with_repair_loop
 from backend.core.use_cases.agent_runner_validation import (
     ensure_validation_commands_pass,
     ensure_validation_evidence_ready,
+    format_validation_evidence_failure,
+    resolve_issue_evidence_relpath,
 )
 from backend.core.use_cases.agent_runner_worktree_create import create_or_reuse_worktree
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
@@ -144,6 +147,17 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             raise ValueError(f"Agent 节点 {context.node.id} 必须设置 role。")
         explicit_agent = context.node.parameters.get("agent")
         if role_value == "implementation":
+            builder = context.node.inputs.get("builder")
+            if builder is not None:
+                builder = context.inputs.get("builder")
+                builder_agent = builder.get("agent") if isinstance(builder, dict) else None
+                if not isinstance(builder_agent, str) or builder_agent not in current_config.agents:
+                    raise ValueError("重新执行实现时需要已注册的原实现 Agent。")
+                return {
+                    **builder,
+                    "role": role_value,
+                    "source": "previous_implementation",
+                }
             explicit_agent = context.run.explicit_invocation_overrides.get("agent", explicit_agent)
         preset_name = context.node.parameters.get("preset")
         if isinstance(preset_name, str) and preset_name:
@@ -369,13 +383,30 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
         checked_sha = context.inputs.get("commit_sha")
         if not checked_sha or get_head_sha(worktree_path, runtime.process_runner) != checked_sha:
             raise RuntimeError("工作树已偏离仓库检查使用的提交，必须重新执行检查。")
-        verdict = run_verifier_gate(
-            issue,
-            worktree_path,
-            runtime.config,
-            runtime.process_runner,
-            builder["agent"],
-        )
+        try:
+            verdict = run_verifier_gate(
+                issue,
+                worktree_path,
+                runtime.config,
+                runtime.process_runner,
+                builder["agent"],
+            )
+        except ValidationEvidenceError as exc:
+            if get_head_sha(worktree_path, runtime.process_runner) != checked_sha or has_changes(
+                worktree_path, runtime.process_runner
+            ):
+                raise
+            return WorkflowExecutionOutcome(
+                result="blocked",
+                outputs={
+                    "builder": builder,
+                    "repair_prompt": format_validation_evidence_failure(
+                        f"Failed phase: independent verifier\nHEAD: {checked_sha}\n{exc}",
+                        resolve_issue_evidence_relpath(runtime.config, issue),
+                    ),
+                },
+                current_commit=checked_sha,
+            )
         return WorkflowExecutionOutcome(
             result="approved",
             outputs={

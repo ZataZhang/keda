@@ -691,6 +691,12 @@ def test_builtin_delivery_binds_verifier_to_actual_builder() -> None:
         "output": "builder_agent",
     }
     routes = {(edge.source, edge.on_result): edge.target for edge in definition.edges}
+    assert routes["verifier", "blocked"] == "repair_evidence"
+    assert routes["repair_evidence", "success"] == "check"
+    repair_node = nodes_by_id["repair_evidence"]
+    assert repair_node.max_activations == 2
+    assert repair_node.inputs["prompt"] == {"node": "verifier", "output": "repair_prompt"}
+    assert repair_node.inputs["builder"] == {"node": "verifier", "output": "builder"}
     assert routes["review", "changed"] == "check"
     assert routes["gate", "changed"] == "check"
     assert nodes_by_id["closeout"].capability == "runner.delivery_closeout"
