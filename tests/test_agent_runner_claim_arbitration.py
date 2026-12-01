@@ -24,6 +24,16 @@ from backend.core.use_cases.agent_runner_reclaim import (
     parse_claim_marker_detail,
 )
 from backend.core.use_cases.coordination_heartbeat import CoordinationHeartbeat
+from backend.core.use_cases.monitor_issue_refresh import (
+    bind_monitor_issue_refresh_context,
+    reset_monitor_issue_refresh_context,
+)
+from backend.core.use_cases.monitor_snapshots import get_snapshot_overview
+from backend.core.use_cases.runtime_dashboard import (
+    LocalMachineIdentity,
+    build_runtime_task_summary,
+)
+from backend.infrastructure.persistence.console_store import SqliteConsoleStore
 from tests.conftest import FakeGitHubClient
 
 HOST = "runner-a"
@@ -69,6 +79,38 @@ def test_sole_bidder_wins_and_issue_becomes_running() -> None:
     assert bid.host == HOST and bid.pid == 111
     labels_call = next(call for call in client.calls if call["method"] == "edit_issue_labels")
     assert "agent/running" in labels_call["add"]
+
+
+def test_winning_claim_identifies_local_machine_before_repo_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本机赢家经 SQLite 单卡刷新直接出现在看板摘要中。"""
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_claim_arbitration.current_machine_id",
+        lambda: "machine-a",
+    )
+    store = SqliteConsoleStore(tmp_path / "console.db")
+    binding = bind_monitor_issue_refresh_context(
+        store=store, repo_id="demo", repo_path=tmp_path, config=AppConfig()
+    )
+    try:
+        _arbitrate(FakeGitHubClient())
+    finally:
+        reset_monitor_issue_refresh_context(binding)
+
+    summary = build_runtime_task_summary(
+        snapshot_overview=get_snapshot_overview(store, enabled_repo_ids=["demo"]),
+        run_history_store=store,
+        prd_lifecycle_store=store,
+        enabled_repo_ids=["demo"],
+        now=NOW,
+        local_identity=LocalMachineIdentity(machine_id="machine-a", host=HOST),
+    )
+    (task,) = summary.tasks
+    assert task.issue_number == 42
+    assert task.executor_host == HOST
+    assert task.executor_is_local is True
+    assert task.executor_basis == "machine_id"
 
 
 def test_supervisor_rework_claim_keeps_supervising_label() -> None:
