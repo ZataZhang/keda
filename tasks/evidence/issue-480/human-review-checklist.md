@@ -6,13 +6,13 @@ Keep #474 blocked until a maintainer chooses the authoritative continuation tree
 
 ## Issue and branch status
 
-- [Issue #480](https://github.com/ZataZhang/keda/issues/480) is open with `agent/blocked` on `kc/zatazhang/keda/issue-480`; this branch has no PR yet. The normal runner publishes after commit approval.
+- [Issue #480](https://github.com/ZataZhang/keda/issues/480) is open with `agent/blocked` on `kc/zatazhang/keda/issue-480`; draft PR [#483](https://github.com/ZataZhang/keda/pull/483) is open.
 - [Issue #474](https://github.com/ZataZhang/keda/issues/474) remains open with `agent/blocked`; [draft PR #479](https://github.com/ZataZhang/keda/pull/479) is open at `3520d4e`.
 
 ## Change and evidence
 
 - `tests/test_agent_runner_dependencies.py` now pins the historical M13 dependency section instead of reading the PRD deleted by commit `529d7338`.
-- Full test log: [logs/issue-480-just-test-all.log](../../../logs/issue-480-just-test-all.log). Initial runner failure: [logs/test-failures/failures-20261202-011709-32259.log](../../../logs/test-failures/failures-20261202-011709-32259.log).
+- The full test and initial failure logs are local ignored files, unavailable in a Git checkout: `logs/issue-480-just-test-all.log` and `logs/test-failures/failures-20261202-011709-32259.log`. The command results are recorded below.
 - #479's latest CI still shows [Validate Template failure](https://github.com/ZataZhang/keda/actions/runs/46692433615) and [human sign-off failure](https://github.com/ZataZhang/keda/actions/runs/46692433608). The [#474 handoff comment](https://github.com/ZataZhang/keda/issues/474#issuecomment-7318539068) records the pending decision.
 - The patrol Issue body now has the round summary appended at the end; `## Steps`, `## Patrol result and PR description`, `## Constraints`, and `## Delivery Notes` were verified in the readback.
 
@@ -34,3 +34,7 @@ This fix has not run on PR #479; its head still differs from the #474 worktree. 
 ## Issue closing condition
 
 Keep #480 open while #474 needs the human decision. Close #480 only after a fresh blocked/failed queue read with `--limit 1000`, excluding `loop/keda-blocker-monitor-30m`, finds no eligible target or pending human handoff. Do not close #474 before its validation and acceptance are complete.
+
+## Subsequent queue recheck
+
+- A fresh queue read found #474 blocked and [#481](https://github.com/ZataZhang/keda/issues/481) failed. #481 reports an unresolved PR creation operation; [PR #482](https://github.com/ZataZhang/keda/pull/482) already exists at `efc2f335`. `kc recover --issue 481 --repo-id keda` failed because this environment could not open the local database. The maintainer or owning host must inspect the operation record and resume recovery; no Issue state was changed.
