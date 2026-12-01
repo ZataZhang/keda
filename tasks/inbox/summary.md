@@ -39,7 +39,7 @@ _最后更新：2026-11-27 13:56_
 ### 正式待办
 
 - **CLI 可配置节点与可恢复工作流** — 创建和管理节点与工作流，覆盖现有 Runner 能力，并支持监控、恢复和审计。（来源 2026-11-13 10:23、2026-11-19 23:15）。[工作流 PRD](../pending/P1-FEAT-20261126-214529-configurable-durable-workflows.md)
-- **Idea Inbox 双模型生成与复核** — 写作、独立复核与人工批准共用一套草稿流程，支持网页、CLI 和签名 inbound。（来源 2026-10-12 19:19）。[双模型 PRD](../pending/P1-FEAT-20261013-013037-two-stage-prd-generation.md)
+- **Idea Inbox 双模型生成与复核** — 原升级的 `P1-FEAT-20261013-013037-two-stage-prd-generation` PRD 已于 2026-12-01 丢弃（来源 2026-10-12 19:19）。
 
 ### 已归档
 

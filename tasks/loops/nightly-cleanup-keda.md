@@ -7,8 +7,7 @@ issue_type: feature
 agent: auto
 labels:
   - loop/cleanup
-publish_prd: true
-output: prd
+output: issue
 queue_ready: true
 run_now: true
 timezone: Asia/Shanghai
@@ -22,7 +21,7 @@ pre_command: "gh run list --limit 1 --json conclusion -q '.[0].conclusion // \"n
 
 # Nightly cleanup (CI / duplicated code / docs / dependencies) — {{date}}
 
-> Fires at 02:00 every night for the keda repository. This PRD body gives the
+> Fires at 02:00 every night for the keda repository. This Issue body gives the
 > priority order and decision guidance for four scopes (CI failure / duplicated
 > code merge / docs sync / dependency upgrades) as a triage tree. The agent picks
 > the single highest-ROI scope for the night; if all four are not actionable, it
@@ -119,6 +118,6 @@ Distinguish "checked, no difference", "found, pending fix", "partially checked" 
 ## Delivery Notes
 
 - Recommended branch: `task/<issue-number>-prd-nightly-cleanup-keda-{{date}}`
-- Worktree command: `iar worktree create --branch issue-<issue-number> --base-branch main`
+- Worktree command: `kc worktree create --branch issue-<issue-number> --base-branch main`
 - PR should include: `Closes #<issue-number>`
 - Draft PR title prefix: `cleanup(<scope>): <one-line description>`
