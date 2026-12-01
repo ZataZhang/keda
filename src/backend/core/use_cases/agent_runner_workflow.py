@@ -108,6 +108,8 @@ def transition_issue_workflow_state(
     issue_number: int,
     config: AppConfig,
     target_label: str,
+    *,
+    claim_holder: dict[str, str | None] | None = None,
 ) -> tuple[bool, list[str]]:
     """将 Issue 切换到目标 workflow state，保持 label 互斥。
 
@@ -118,6 +120,7 @@ def transition_issue_workflow_state(
         issue_number: Issue 编号
         config: 应用配置
         target_label: 目标 workflow state label
+        claim_holder: 本轮已确认的认领机器信息，随状态写入本地监控快照。
 
     Returns:
         (是否成功, 最终 labels 列表)。成功时返回更新后的 labels。
@@ -139,7 +142,7 @@ def transition_issue_workflow_state(
     )
     from backend.core.use_cases.monitor_issue_refresh import record_transitioned_monitor_issue
 
-    record_transitioned_monitor_issue(issue, new_labels)
+    record_transitioned_monitor_issue(issue, new_labels, claim_holder=claim_holder)
     return True, new_labels
 
 

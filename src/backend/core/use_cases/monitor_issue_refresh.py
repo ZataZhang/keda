@@ -91,6 +91,8 @@ def apply_issue_refresh(overview: dict[str, Any], issue_payload: dict[str, Any])
             for key in ("number", "title", "url", "labels", "state", "primary_label")
         },
     )
+    if issue_payload.get("claim_holder") is not None:
+        row["claim_holder"] = issue_payload["claim_holder"]
     observed_pr = issue_payload.get("pr")
     if observed_pr is not None:
         previous_pr = row.get("pr") or {}
@@ -170,15 +172,18 @@ def record_confirmed_monitor_issue(
     repository: RepositoryRunContext,
     issue: IssueSummary,
     observed_pr: dict[str, Any] | None = None,
+    *,
+    claim_holder: dict[str, str | None] | None = None,
 ) -> MonitorIssueRefresh:
     """复用写入后已确认的 GitHub 状态，不发起额外远端请求。"""
     with store.monitor_issue_refresh_lock(repository.repo_id, issue.number):
-        if observed_pr is None:
-            existing = store.get_monitor_issue_refresh(repository.repo_id, issue.number)
-            if existing is not None:
-                observed_pr = json.loads(existing.payload_json)["issue"].get("pr")
+        existing = store.get_monitor_issue_refresh(repository.repo_id, issue.number)
+        existing_issue = json.loads(existing.payload_json)["issue"] if existing else {}
         issue_payload = asdict(_minimal_issue_snapshot(issue, repository.config))
-        issue_payload["pr"] = observed_pr
+        issue_payload["pr"] = observed_pr if observed_pr is not None else existing_issue.get("pr")
+        issue_payload["claim_holder"] = (
+            claim_holder if claim_holder is not None else existing_issue.get("claim_holder")
+        )
         payload = {
             "issue": issue_payload,
             "display_name": repository.display_name,
@@ -256,19 +261,24 @@ def reset_monitor_issue_refresh_context(
 def record_transitioned_monitor_issue(
     issue: IssueSummary,
     new_labels: Sequence[str],
+    *,
+    claim_holder: dict[str, str | None] | None = None,
 ) -> None:
     """在工作流标签切换成功后同步更新本地 Console 单卡快照（零额外远端请求）。
 
     Args:
         issue: 标签切换前已读取的 Issue 摘要。
         new_labels: 写入 GitHub 后的完整标签列表。
+        claim_holder: 本轮已确认的认领机器信息。
     """
     binding = _ACTIVE_MONITOR_REFRESH_BINDING.get()
     if binding is None:
         return
     updated_issue = replace(issue, labels=list(new_labels))
     try:
-        record_confirmed_monitor_issue(binding.store, binding.repository, updated_issue)
+        record_confirmed_monitor_issue(
+            binding.store, binding.repository, updated_issue, claim_holder=claim_holder
+        )
     except Exception as exc:  # noqa: BLE001 - 本地监控同步为旁路，不得中断主流程。
         _logger.warning(
             "Could not sync local monitor card for %s#%d after label transition: %s",

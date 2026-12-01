@@ -370,15 +370,7 @@ def arbitrate_first_claim(
         # 换 agent 会再走一遍领取），不是竞争。继续执行，不撤销自己的认领。
         if on_won is not None:
             on_won()
-        transition_issue_workflow_state(
-            github_client,
-            issue_number,
-            config,
-            target_label or config.labels.running,
-        )
-        register_winning_claim(own_bid)
-        return own_bid
-    if _bid_sort_key(winner) != _bid_sort_key(own_bid):
+    elif _bid_sort_key(winner) != _bid_sort_key(own_bid):
         github_client.edit_issue_comment(
             own_bid.comment_id,
             format_withdrawn_claim_comment(own_bid, winner),
@@ -394,6 +386,11 @@ def arbitrate_first_claim(
         issue_number,
         config,
         target_label or config.labels.running,
+        claim_holder={
+            "host": own_bid.host,
+            "machine_id": own_machine_id,
+            "claim_started_at": own_bid.started_at.isoformat(),
+        },
     )
     register_winning_claim(own_bid)
     return own_bid
