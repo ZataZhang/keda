@@ -680,6 +680,14 @@ def test_builtin_delivery_binds_verifier_to_actual_builder() -> None:
         for edge in definition.edges
     )
     assert verifier_node.inputs["commit_sha"] == {"node": "check", "output": "commit_sha"}
+    assert nodes_by_id["review"].capability == "runner.pre_pr_review"
+    assert nodes_by_id["review"].inputs["builder_agent"] == {
+        "node": "gate",
+        "output": "builder_agent",
+    }
+    routes = {(edge.source, edge.on_result): edge.target for edge in definition.edges}
+    assert routes["review", "changed"] == "check"
+    assert routes["review", "approved"] == "publish"
     assert nodes_by_id["publish"].inputs["verified_sha"] == {
         "node": "review",
         "output": "verified_sha",

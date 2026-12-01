@@ -25,6 +25,7 @@ from backend.core.use_cases.agent_invocation_tracing import (
     PHASE_VERIFICATION,
 )
 from backend.core.use_cases.agent_response_text import extract_agent_response_text
+from backend.core.use_cases.agent_review import run_pre_pr_review
 from backend.core.use_cases.agent_runner_claim_arbitration import arbitrate_first_claim
 from backend.core.use_cases.agent_runner_feedback import PrdDeliveryError, ensure_prd_delivery_ready
 from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
@@ -84,6 +85,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             "runner.claim": self._claim_issue,
             "runner.validation": self._validate_repository,
             "runner.verifier": self._run_independent_verifier,
+            "runner.pre_pr_review": self._run_pre_pr_review,
             "runner.delivery_gate": self._run_delivery_gate,
             "runner.publish_pr": self._publish_pull_request,
             "runner.discussion_wait": self._wait_for_discussion,
@@ -363,6 +365,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             result="approved",
             outputs={
                 "risk": verdict.risk if verdict else "skipped",
+                "builder_agent": builder["agent"],
                 "commit_sha": verdict.verifier_input_sha if verdict else checked_sha,
             },
         )
@@ -382,7 +385,52 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             )
         return WorkflowExecutionOutcome(
             result="passed",
-            outputs={"ready": True, "verified_sha": context.inputs.get("verified_sha")},
+            outputs={
+                "ready": True,
+                "verified_sha": context.inputs.get("verified_sha"),
+                "builder_agent": context.inputs.get("builder_agent"),
+            },
+        )
+
+    def _run_pre_pr_review(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """运行仓库审核策略，修复提交重新进入验证。"""
+        builder_agent = context.inputs.get("builder_agent")
+        verified_sha = context.inputs.get("verified_sha")
+        if not isinstance(builder_agent, str) or not isinstance(verified_sha, str):
+            raise TypeError("PR 前审核需要实现 Agent 和已验证提交。")
+        runtime = self._runtime
+        worktree_path = self._worktree()
+        if get_head_sha(worktree_path, runtime.process_runner) != verified_sha or has_changes(
+            worktree_path, runtime.process_runner
+        ):
+            raise RuntimeError("PR 前审核需要与独立验证一致的干净工作树。")
+        issue = attach_prd_lifecycle_overrides(
+            runtime.issue,
+            runtime.repository_root,
+            process_runner=runtime.process_runner,
+            git_remote=runtime.config.git.remote,
+        )
+        reviewed_sha, _verification_results = run_pre_pr_review(
+            issue=issue,
+            worktree_path=worktree_path,
+            config=runtime.config.for_next_agent_stage(),
+            github_client=runtime.github_client,
+            process_runner=runtime.process_runner,
+            selected_agent=builder_agent,
+            head_sha_before=verified_sha,
+            expected_branch=resolve_issue_branch(
+                runtime.repository_root, issue, worktree_path=worktree_path
+            ),
+            verification_results=[],
+        )
+        if has_changes(worktree_path, runtime.process_runner):
+            raise RuntimeError("PR 前审核结束时工作树仍有未提交改动。")
+        if get_head_sha(worktree_path, runtime.process_runner) != reviewed_sha:
+            raise RuntimeError("PR 前审核返回的提交与当前 HEAD 不一致。")
+        return WorkflowExecutionOutcome(
+            result="approved" if reviewed_sha == verified_sha else "changed",
+            outputs={"verified_sha": verified_sha},
+            current_commit=reviewed_sha,
         )
 
     def _publish_pull_request(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
@@ -515,6 +563,7 @@ def create_workflow_capability_executors(
         "runner.claim",
         "runner.validation",
         "runner.verifier",
+        "runner.pre_pr_review",
         "runner.delivery_gate",
         "runner.publish_pr",
         "runner.discussion_wait",

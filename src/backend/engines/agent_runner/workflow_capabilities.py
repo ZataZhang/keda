@@ -108,6 +108,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             outputs={
                 "approved": "现有独立验证门禁允许继续",
                 "risk": "验证风险等级，或 skipped 表示规则不适用",
+                "builder_agent": "实际实现 Agent",
                 "commit_sha": "独立验证实际使用的提交",
                 "failed": "证据被拒绝或验证器执行失败",
             },
@@ -122,15 +123,36 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             inputs={
                 "issue_number": "required:触发 Issue 编号",
                 "verified_sha": "可选:独立验证过的提交",
+                "builder_agent": "可选:实际实现 Agent",
             },
             outputs={
                 "verified_sha": "上游独立验证过的提交",
+                "builder_agent": "上游实际实现 Agent",
                 "passed": "交付门禁通过",
                 "repairable": "可由收尾节点修复",
                 "blocked": "需要停止并转人工",
                 "failed": "交付门禁失败或达到节点预算",
             },
             recovery="rerun_gate_after_current_tree_check",
+        ),
+        WorkflowCapability(
+            id="runner.pre_pr_review",
+            version="1",
+            name="PR 前审核",
+            kind=WorkflowNodeKind.AGENT,
+            description="复用仓库审核和定向修复策略，新提交回到验证。",
+            inputs={
+                "issue_number": "required:触发 Issue 编号",
+                "verified_sha": "required:独立验证过的提交",
+                "builder_agent": "required:实际实现 Agent",
+            },
+            outputs={
+                "approved": "审核完成且提交维持不变",
+                "changed": "审核修复产生新提交，需要重新验证",
+                "verified_sha": "上游独立验证过的提交",
+                "failed": "审核失败",
+            },
+            recovery="reconcile_review_worktree_and_session_before_retry",
         ),
         WorkflowCapability(
             id="runner.publish_pr",
