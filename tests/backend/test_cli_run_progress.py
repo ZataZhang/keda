@@ -60,3 +60,25 @@ def test_progress_stream_emits_phase_heartbeat_and_terminal_next_action(monkeypa
     assert terminal["phase"] == "draft_pr_published"
     assert terminal["message"] == "Draft PR 已发布"
     assert terminal["next_action"] == "等待 PR checks 或后台监督推进。"
+
+
+def test_failed_run_does_not_reuse_published_success_action(monkeypatch) -> None:
+    """发布后失败时，终态应提供失败处理提示。"""
+    payloads: list[dict[str, object]] = []
+    monkeypatch.setattr(cli_run_progress, "emit_progress_event", payloads.append)
+    stream = cli_run_progress.RunProgressStream(target_issue=474)
+    stream.start()
+    stream.emit_lifecycle_event(
+        RunProgressEvent(
+            repo_id="example/repo",
+            issue_number=474,
+            lifecycle_event="draft_pr_published",
+            phase="draft_pr_published",
+            status="completed",
+            occurred_at="2026-12-01T00:00:00+00:00",
+            next_action="等待 PR checks。",
+        )
+    )
+    stream.finish(status="failed", exit_code=1)
+    assert payloads[-1]["needs_human"] is True
+    assert "kc logs" in str(payloads[-1]["next_action"])

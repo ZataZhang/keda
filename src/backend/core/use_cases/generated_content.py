@@ -688,10 +688,18 @@ def _trim_before_closing_anchor(markdown_text: str) -> str:
     anchor_index = _closing_anchor_index(lines)
     if anchor_index is None or anchor_index == 0:
         return markdown_text
-    if any(_MARKDOWN_SECTION_HEADING.match(line) for line in lines[:anchor_index]):
-        # 正文小节或示例标题表明内容已开始，不能把它之前的正文误判成开场白。
+    preceding = lines[:anchor_index]
+    if any(_MARKDOWN_SECTION_HEADING.match(line) for line in preceding):
         return markdown_text
-    if _is_plausible_pr_title(lines[:anchor_index]):
+    if _is_plausible_pr_title(preceding):
+        return markdown_text
+    # 只有明确的标题标注或正文包装围栏才能区分开场白和普通正文。
+    has_title_label = any(_TITLE_ANNOTATION_LINE.match(line.strip()) for line in preceding)
+    has_outer_fence = bool(preceding and preceding[-1].strip().lower() == "```markdown")
+    visible_lines = strip_code_fences(markdown_text).splitlines()
+    if not has_outer_fence and not visible_lines[anchor_index].strip():
+        return markdown_text
+    if not has_title_label and not has_outer_fence:
         return markdown_text
     body_lines = lines[anchor_index:]
     preceding_lines = [line for line in lines[:anchor_index] if line.strip()]

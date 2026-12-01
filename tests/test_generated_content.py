@@ -1123,3 +1123,17 @@ def test_parse_json_output_is_quiet_for_empty_output(caplog: pytest.LogCaptureFi
     with caplog.at_level(logging.WARNING, logger="backend.core.use_cases.generated_content"):
         assert _parse_json_output("") == ("", "")
     assert caplog.text == ""
+
+
+def test_pr_markdown_preserves_paragraphs_and_fenced_reference_before_anchor() -> None:
+    """正文段落与围栏中的关闭引用不能被当成开场白或真实锚点。"""
+    generated = _generate_agent_pr_content(
+        "A concise title\n\nFirst paragraph.\n\nSecond paragraph.\n\n"
+        "```text\nfixes #42\n```\n\nMore details.",
+        output="markdown",
+    )
+    assert generated.body.startswith("Closes #42\n\n")
+    assert "First paragraph." in generated.body
+    assert "Second paragraph." in generated.body
+    assert "```text\nfixes #42\n```" in generated.body
+    assert "More details." in generated.body

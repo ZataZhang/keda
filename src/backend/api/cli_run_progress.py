@@ -133,7 +133,11 @@ class RunProgressStream:
             active_next_action = self._active_next_action
             active_needs_human = self._active_needs_human or status != "succeeded"
             phase_elapsed_seconds = self._phase_elapsed_seconds()
-        next_action = active_next_action or self._default_next_action(status)
+        next_action = (
+            active_next_action
+            if status == "succeeded" and active_next_action
+            else self._default_next_action(status)
+        )
         message = (
             "Draft PR 已发布"
             if active_phase == "draft_pr_published" and status == "succeeded"
