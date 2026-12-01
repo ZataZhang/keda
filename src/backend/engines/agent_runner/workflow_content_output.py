@@ -6,10 +6,8 @@ import os
 import re
 from pathlib import Path, PurePosixPath
 
-from backend.core.shared.interfaces.agent_runner import IContentGenerator
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
-from backend.core.shared.models.agent_model_preset import ModelSelection
-from backend.core.shared.models.agent_runner import CommandResult
+from backend.core.shared.models.agent_runner import GeneratedPrContent
 from backend.core.shared.models.runner_recovery_operations import build_operation_intent
 from backend.core.use_cases.agent_runner_commit import commit_runner_authored_paths
 from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
@@ -52,6 +50,16 @@ class WorkflowContentOutputAdapter(IWorkflowCapabilityExecutor):
         """根据显式 target 写入受支持的 Issue、PRD 或 Draft PR 产物。"""
         target_value = context.node.parameters.get("target")
         content_value = context.inputs.get("content")
+        prepared_pr = None
+        if target_value == "draft_pr":
+            fields = content_value if isinstance(content_value, dict) else {}
+            content_value = fields.get("body", content_value)
+            if isinstance(content_value, str):
+                prepared_pr = GeneratedPrContent(
+                    title=str(fields.get("title") or self._runtime.issue.title),
+                    body=content_value,
+                    source=str(fields.get("source") or "workflow"),
+                )
         if (
             not isinstance(target_value, str)
             or not isinstance(content_value, str)
@@ -110,7 +118,7 @@ class WorkflowContentOutputAdapter(IWorkflowCapabilityExecutor):
                 self._runtime.config,
                 self._runtime.github_client,
                 self._runtime.process_runner,
-                content_generator=_FixedContentGenerator(content_value),
+                prepared_content=prepared_pr,
             )
             pr_match = re.search(r"/pull/(\d+)", pr_url)
             output_payload: dict[str, object] = {"pr_url": pr_url}
@@ -200,7 +208,8 @@ class WorkflowContentOutputAdapter(IWorkflowCapabilityExecutor):
                 raise WorkflowOutcomeUnknownError(str(exc)) from exc
             raise
         return WorkflowExecutionOutcome(
-            result="created", outputs={"issue_url": self._runtime.issue.url}
+            result="created",
+            outputs={"issue_url": self._runtime.issue.url, "issue_content": content},
         )
 
     def _write_repository_artifact(
@@ -242,32 +251,6 @@ class WorkflowContentOutputAdapter(IWorkflowCapabilityExecutor):
         if self._runtime.recovery_store is not None:
             return self._runtime.recovery_store
         return getattr(self._runtime.github_client, "recovery_store", None)
-
-
-class _FixedContentGenerator(IContentGenerator):
-    """为 Draft PR 包装已生成文本，避免内容节点重复调用模型。"""
-
-    def __init__(self, content: str) -> None:
-        """保存内容生成节点的正文。"""
-        self._content = content
-
-    def generate(
-        self,
-        _agent_name: str,
-        _prompt: str,
-        *,
-        cwd: Path,
-        timeout: int | None = None,
-        model_selection: ModelSelection | None = None,
-    ) -> CommandResult:
-        """返回上游节点已经生成的内容。"""
-        return CommandResult(
-            command=("workflow-content",),
-            return_code=0,
-            stdout=self._content,
-            stderr="",
-            duration_seconds=0.0,
-        )
 
 
 def _validate_prd_artifact_path(relative_path: str) -> str:

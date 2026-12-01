@@ -653,7 +653,7 @@ def test_builtin_discussion_template_has_separate_issue_and_prd_outputs() -> Non
         "issue_url": {"node": "create_issue", "output": "issue_url"},
         "body": {"node": "create_issue", "output": "issue_content"},
     }
-    assert nodes_by_id["content_issue"].parameters["content_target"] == "issue"
+    assert nodes_by_id["content_issue"].parameters["content_target"] == "issue_body"
     assert nodes_by_id["content_prd"].parameters["content_target"] == "prd"
     assert any(
         edge.source == "content_prd" and edge.target == "create_prd" for edge in definition.edges

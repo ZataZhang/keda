@@ -68,14 +68,25 @@ def generate_workflow_content(
     target = str(context.node.parameters.get("content_target") or "issue")
     upstream = context.inputs.get("context")
     prompt = str(context.inputs.get("prompt") or issue.body or issue.title)
+    context_parts = []
     if upstream:
-        prompt += "\n\n" + json.dumps(upstream, ensure_ascii=False)
+        context_parts.append(json.dumps(upstream, ensure_ascii=False))
     if instructions := context.node.parameters.get("instructions"):
-        prompt += f"\n\n{instructions}"
+        context_parts.append(str(instructions))
+    context_text = "\n\n".join(context_parts)
+    if context_text:
+        prompt += "\n\n" + context_text
     prd_anchor = extract_prd_path(issue.body) if target in {"issue", "issue_body"} else None
     target_name = content_target_name(target, issue.body)
     settings = config.generated_content
     target_settings = getattr(settings, target_name)
+    if context_text and target_name == "issue_from_prd":
+        # 目标提示是 format 模板，绑定值中的花括号须保持字面量。
+        literal_context = context_text.replace("{", "{{").replace("}", "}}")
+        target_settings = replace(
+            target_settings,
+            prompt=f"{target_settings.prompt}\n\n工作流讨论与要求：\n{literal_context}",
+        )
     settings = replace(
         settings,
         **{target_name: replace(target_settings, agent=str(request.agent_config["agent"]))},
@@ -129,7 +140,15 @@ def generate_workflow_content(
         generated = generate_pr_content(
             context=pr_context, fallback_title=issue.title, fallback_body=fallback_body, **options
         )
-        outputs.update(draft_pr=generated.body, source=generated.source)
+        outputs.update(
+            draft_pr=generated.body,
+            pr_content={
+                "title": generated.title,
+                "body": generated.body,
+                "source": generated.source,
+            },
+            source=generated.source,
+        )
     else:
         title = derive_prompt_title(prompt)
         fallback = build_prompt_fallback_body(prompt)

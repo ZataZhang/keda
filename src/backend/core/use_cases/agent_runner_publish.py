@@ -16,7 +16,7 @@ from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
-from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+from backend.core.shared.models.agent_runner import AppConfig, GeneratedPrContent, IssueSummary
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.shared.models.runner_recovery import (
     OperationIntent,
@@ -404,6 +404,7 @@ def create_draft_pr(
     *,
     expected_branch: str | None = None,
     content_generator: IContentGenerator | None = None,
+    prepared_content: GeneratedPrContent | None = None,
     publish_stage: PublishStage = PublishStage.NORMAL,
 ) -> tuple[str, str]:
     """Create a draft PR for the current branch, or reuse an existing open PR.
@@ -421,6 +422,7 @@ def create_draft_pr(
         process_runner: Command runner.
         expected_branch: Optional explicit branch to verify before creating the
             PR. When set, the worktree's current branch must match.
+        prepared_content: 工作流内容节点已生成的标题、正文及来源。
         content_generator: Optional AI content generator for PR title/body.
         publish_stage: 发布档位。``FAST``（``kc run --fast-merge``）在正文末尾注入
             ``kc:fast-merge`` 自我声明 marker 与人读未验证标注；``DIRECT``
@@ -531,7 +533,8 @@ def create_draft_pr(
     pr_title = fallback_title
     pr_body = fallback_body
     is_agent_authored_body = False
-    if gc_config.enabled:
+    generated = prepared_content
+    if generated is None and gc_config.enabled:
         gc_context = fallback_context
         # content_generation 阶段绑定的模型选择（发布路径按配置绑定解析；
         # 预设整体决定该阶段 agent 与模型，未绑定为 None 时零变化）。
@@ -550,6 +553,7 @@ def create_draft_pr(
                 "content_generation", config, issue=issue
             ),
         )
+    if generated is not None:
         pr_title = generated.title
         pr_body = generated.body
         is_agent_authored_body = generated.source == "agent"
