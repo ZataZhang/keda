@@ -174,8 +174,13 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             agent_name = model_selection.agent
             configuration_source = f"preset:{preset_name}"
         elif role_value in LIFECYCLE_AGENT_KEYS:
+            builder = context.inputs.get("builder") if role_value == "fix" else None
+            selected_agent = builder.get("agent") if isinstance(builder, dict) else None
             agent_name = resolve_lifecycle_agent(
-                role_value, current_config, issue=self._runtime.issue
+                role_value,
+                current_config,
+                issue=self._runtime.issue,
+                selected_agent=selected_agent if isinstance(selected_agent, str) else None,
             )
             model_selection = resolve_lifecycle_model_selection(
                 role_value, current_config, issue=self._runtime.issue
@@ -371,18 +376,25 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
         head_sha = get_head_sha(worktree_path, process_runner)
         if has_changes(worktree_path, process_runner):
             raise RuntimeError("仓库检查需要干净的已提交工作树。")
-        ensure_validation_evidence_ready(
-            self._runtime.issue,
-            worktree_path,
-            self._runtime.config,
-            self._runtime.process_runner,
-        )
-        ensure_validation_commands_pass(
-            self._runtime.issue,
-            worktree_path,
-            self._runtime.config,
-            self._runtime.process_runner,
-        )
+        try:
+            ensure_validation_evidence_ready(
+                self._runtime.issue,
+                worktree_path,
+                self._runtime.config,
+                self._runtime.process_runner,
+            )
+            ensure_validation_commands_pass(
+                self._runtime.issue,
+                worktree_path,
+                self._runtime.config,
+                self._runtime.process_runner,
+            )
+        except ValidationEvidenceError as exc:
+            return WorkflowExecutionOutcome(
+                result="failed",
+                outputs={"builder": context.inputs.get("builder"), "error_summary": str(exc)},
+                current_commit=head_sha,
+            )
         if get_head_sha(worktree_path, process_runner) != head_sha or has_changes(
             worktree_path, process_runner
         ):

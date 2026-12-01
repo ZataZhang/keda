@@ -90,6 +90,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             outputs={
                 "passed": "所有验证命令通过",
                 "failed": "至少一项命令失败",
+                "error_summary": "需要修复的校验错误",
                 "commit_sha": "完成验证的提交",
                 "tree_hash": "提交树摘要",
                 "builder": "上游实现节点的 Agent 配置",
