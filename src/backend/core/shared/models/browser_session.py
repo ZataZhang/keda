@@ -9,7 +9,10 @@ BROWSER_GUIDANCE = """
 Browser access is available on demand through `kc browser` in this invocation.
 Use `kc browser open <url>`, then `kc browser snapshot` to read element references,
 `kc browser click <ref>`, `kc browser fill <ref> <text>`, `kc browser press Enter`,
-and `kc browser screenshot --filename <worktree-relative evidence path>`.
+and `kc browser upload <worktree-relative file>...` after clicking a page upload
+control. Upload accepts one or more regular files inside this worktree and attaches
+them to the current tab's pending file chooser. It does not accept coordinates.
+Use `kc browser screenshot --filename <worktree-relative evidence path>` for captures.
 Run `kc browser --help` for the supported actions. The runner starts the browser
 outside the agent sandbox only when requested, isolates this invocation's session,
 and closes it when the invocation ends. Use this entry for interactive browser
@@ -50,7 +53,7 @@ def validate_browser_arguments(arguments: list[str], worktree: Path) -> list[str
 
     Args:
         arguments: Agent 提交的动作与参数。
-        worktree: 截图允许写入的工作树根目录。
+        worktree: 上传读取与截图写入允许的工作树根目录。
 
     Returns:
         校验并规范化后的 Playwright CLI 参数。
@@ -61,6 +64,8 @@ def validate_browser_arguments(arguments: list[str], worktree: Path) -> list[str
     if not arguments or not all(isinstance(value, str) for value in arguments):
         raise ValueError("Expected a browser action and string arguments.")
     action, *values = arguments
+    if action == "upload":
+        return _validate_upload_arguments(values, worktree)
     if action == "screenshot":
         return _validate_screenshot_arguments(values, worktree)
     if action not in _ACTION_ARITIES:
@@ -80,6 +85,33 @@ def validate_browser_arguments(arguments: list[str], worktree: Path) -> list[str
         ):
             raise ValueError("Browser navigation requires an http(s) URL or about:blank.")
     return arguments.copy()
+
+
+def _validate_upload_arguments(values: list[str], worktree: Path) -> list[str]:
+    """只允许把当前工作树内的普通文件交给当前页面的文件选择请求。"""
+    if not values:
+        raise ValueError("upload requires at least one file path inside this worktree.")
+
+    worktree_root = worktree.resolve()
+    normalized = ["upload"]
+    for raw_path in values:
+        candidate_path = Path(raw_path)
+        if not candidate_path.is_absolute():
+            candidate_path = worktree_root / candidate_path
+        try:
+            resolved_path = candidate_path.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(
+                f"Upload file does not exist or cannot be resolved: {raw_path}"
+            ) from exc
+        if not resolved_path.is_relative_to(worktree_root):
+            raise ValueError(
+                "Upload files must stay inside this worktree, including symlink targets."
+            )
+        if not resolved_path.is_file():
+            raise ValueError(f"Upload path must be a regular file: {raw_path}")
+        normalized.append(str(resolved_path))
+    return normalized
 
 
 def _validate_screenshot_arguments(values: list[str], worktree: Path) -> list[str]:

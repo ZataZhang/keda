@@ -220,21 +220,26 @@ export function RuntimeTaskHumanReviewPage({
               remarkPlugins={[remarkGfm]}
               components={{
                 a: ({ href, title, children }) => {
-                  if (state.isEvidenceOverview && href) {
-                    return (
-                      <a href={`${state.imageBase}${href}`} target="_blank" rel="noreferrer">
-                        {children}
-                      </a>
-                    );
+                  if (!href) return <span>{children}</span>;
+                  if (href.startsWith("#")) return <a href={href} title={title}>{children}</a>;
+
+                  let destination = href;
+                  if (!/^(?:https?:|\/\/)/i.test(href)) {
+                    // 附件端点只接受同目录文件名，仓库路径不能作为控制台页面打开。
+                    const attachment = /^(?:\.\/)?([^/:\\?#]+)(?:#[^\r\n]*)?$/.exec(href);
+                    if (!attachment || !/\.(?:png|jpe?g|gif|webp|txt|log|md|json)$/i.test(attachment[1])) {
+                      return <span title="此链接指向证据目录以外的路径或不支持的附件">{children}</span>;
+                    }
+                    // 保留 Markdown 已编码的文件名，同时防止查询分隔符被当成参数。
+                    destination = `${state.imageBase}${attachment[1].replaceAll("&", "%26").replaceAll("+", "%2B")}`;
                   }
-                  const isExternal = /^(?:https?:|\/\/)/i.test(href ?? "");
                   return (
                     <a
-                      href={href}
+                      href={destination}
                       title={title}
-                      target={isExternal ? "_blank" : undefined}
-                      rel={isExternal ? "noreferrer" : undefined}
-                      onClick={isExternal ? handleExternalLinkClick : undefined}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={handleExternalLinkClick}
                     >
                       {children}
                     </a>

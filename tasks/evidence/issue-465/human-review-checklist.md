@@ -1,5 +1,14 @@
 # Human review checklist — Issue #465
 
+## Closeout on 2026-12-01
+
+- GitHub shows [PR #467](https://github.com/ZataZhang/keda/pull/467) merged and [Issue #458](https://github.com/ZataZhang/keda/issues/458) closed. The earlier pause and handoff below are historical. This patrol did not restart #458 or independently verify its implementation.
+- Fresh open Issue queries with `--limit 1000` found only #465 under `agent/blocked` and no Issues under `agent/failed`.
+- The publication fixture and browser-host isolation were already incorporated through #471 and #470/#467. The merge resolution retained the current main branch tests, including the newer browser upload coverage. Only this checklist differs from main.
+- `just test all` on the integrated tree passed 5,848 tests with 3 skips. The recipe's full lint check passed, and the previous guard failure did not recur. The old failure's exact cause could not be established from the recorded summary. No guard test differs from main.
+
+## Historical patrol record
+
 - **Patrol status:** The final re-check is not clear: [#458](https://github.com/ZataZhang/keda/issues/458) is open and `agent/blocked`. The human-decision handoff is complete; both Issues are blocked pending the maintainer decision.
 - **Issue:** [#465](https://github.com/ZataZhang/keda/issues/465)
 - **Branch / PR:** Branch `issue-465`; [draft PR #468](https://github.com/ZataZhang/keda/pull/468). Issue #465 is open with `agent/blocked` and `loop/keda-blocker-monitor-30m` after the handoff; it was `agent/supervising` at the earlier re-check.

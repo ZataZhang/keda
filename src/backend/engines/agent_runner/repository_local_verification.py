@@ -42,8 +42,10 @@ def _uv_dependency_flag(pyproject_data: dict[str, Any], package_name: str) -> st
 # 在第 0 列匹配 ``test:``、``@test:``、``test *args:`` 等 recipe，排除
 # ``test := ...`` 变量赋值与 ``test_setup:`` 等名称。
 _JUST_TEST_RECIPE_PATTERN = re.compile(r"^@?test\b[^\n]*:(?!=)", re.MULTILINE)
+# 在第 0 列匹配 ``ci-local:``、``@ci-local:``、``ci-local *args:`` 等本地 CI 预检 recipe。
+_JUST_CI_LOCAL_RECIPE_PATTERN = re.compile(r"^@?ci-local\b[^\n]*:(?!=)", re.MULTILINE)
 # 捕获 ``import`` / ``import?`` / ``!include`` 指令中的目标路径，支持带引号的路径，
-# 以便继续查找导入文件中的 ``test`` recipe。
+# 以便继续查找导入文件中的 recipe。
 _JUST_IMPORT_PATTERN = re.compile(
     r"""^\s*(?:import\??|!include)\s+['"]?([^'"\n]+?)['"]?\s*$""",
     re.MULTILINE,
@@ -51,12 +53,13 @@ _JUST_IMPORT_PATTERN = re.compile(
 _MAX_JUSTFILE_IMPORT_DEPTH = 8
 
 
-def _justfile_defines_test_recipe(
+def _justfile_defines_recipe(
     justfile_path: Path,
+    recipe_pattern: re.Pattern[str],
     visited_paths: set[Path] | None = None,
     depth: int = 0,
 ) -> bool:
-    """检查当前 justfile 及其导入文件是否定义了 ``test`` recipe。
+    """检查当前 justfile 及其导入文件是否定义了匹配目标模式的 recipe。
 
     相对每个 justfile 所在目录解析导入路径，并检测循环与递归深度。
     """
@@ -77,11 +80,20 @@ def _justfile_defines_test_recipe(
         justfile_text = justfile_path.read_text(encoding="utf-8")
     except OSError:
         return False
-    if _JUST_TEST_RECIPE_PATTERN.search(justfile_text):
+    if recipe_pattern.search(justfile_text):
         return True
     for import_match in _JUST_IMPORT_PATTERN.finditer(justfile_text):
         imported_path = justfile_path.parent / import_match.group(1).strip()
-        if _justfile_defines_test_recipe(imported_path, visited_paths, depth + 1):
+        if _justfile_defines_recipe(imported_path, recipe_pattern, visited_paths, depth + 1):
+            return True
+    return False
+
+
+def _has_just_recipe(repo_root_path: Path, recipe_pattern: re.Pattern[str]) -> bool:
+    """检查仓库中的 justfile 及其导入文件是否定义了匹配目标模式的 recipe。"""
+    for filename in ("justfile", "Justfile", ".justfile"):
+        justfile_path = repo_root_path / filename
+        if justfile_path.is_file() and _justfile_defines_recipe(justfile_path, recipe_pattern):
             return True
     return False
 
@@ -92,11 +104,12 @@ def _has_just_test_recipe(repo_root_path: Path) -> bool:
     支持 ``test:``, ``@test:`` 和 ``test *args:`` 等形式，并跟随 ``import``
     指令查找 ``justfile.shared`` 等导入文件。
     """
-    for filename in ("justfile", "Justfile", ".justfile"):
-        justfile_path = repo_root_path / filename
-        if justfile_path.is_file() and _justfile_defines_test_recipe(justfile_path):
-            return True
-    return False
+    return _has_just_recipe(repo_root_path, _JUST_TEST_RECIPE_PATTERN)
+
+
+def _has_just_ci_local_recipe(repo_root_path: Path) -> bool:
+    """检查仓库中的 justfile 是否定义了 ``ci-local`` recipe。"""
+    return _has_just_recipe(repo_root_path, _JUST_CI_LOCAL_RECIPE_PATTERN)
 
 
 def _build_precommit_run_command(pyproject_data: dict[str, Any], skip_check_test_flag: bool) -> str:
@@ -180,6 +193,8 @@ def detect_verification_commands(repo_root_path: Path) -> list[str]:
         ``just test`` 或安全可运行的 pre-commit / pytest 命令。
     """
     verification_commands = ["git diff --check"]
+    if _has_just_ci_local_recipe(repo_root_path):
+        verification_commands.append("just ci-local")
     pyproject_path = repo_root_path / "pyproject.toml"
     if not pyproject_path.is_file():
         return verification_commands

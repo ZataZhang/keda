@@ -1,0 +1,56 @@
+"""工作流 Agent 节点的上下文与输出协议。"""
+
+import json
+
+from backend.core.use_cases.workflow_execution import WorkflowExecutionContext
+
+
+def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: str) -> str:
+    """构造包含节点输入、上游结果和运行身份的可审计 Agent 指令。"""
+    issue_number = context.run.issue_number
+    issue_title = context.inputs.get("title", context.run.trigger_inputs.get("title", ""))
+    issue_body = context.inputs.get("body", context.run.trigger_inputs.get("body", ""))
+    issue_url = context.inputs.get("url", context.run.trigger_inputs.get("url", ""))
+    custom_instructions = context.node.parameters.get("instructions", "")
+    explicit_prompt = context.inputs.get("prompt", "")
+    content_target = context.node.parameters.get("content_target")
+    input_context = json.dumps(context.inputs, ensure_ascii=False, sort_keys=True, indent=2)
+    if role_name == "content_generation":
+        target_output = {
+            "issue": '返回 JSON，并包含非空的 "issue" Markdown 字段。',
+            "prompt_issue": '返回 JSON，并包含非空的 "issue" Markdown 字段。',
+            "issue_body": '返回 JSON，并包含非空的 "issue_body" Markdown 字段。',
+            "prd": (
+                '返回 JSON，并包含非空的 "prd" Markdown 与仓库相对路径 "prd_path"。'
+                "PRD 必须以 `# PRD:` 开头并包含 `- GitHub Issue:` 行。若上游提供 context.issue_url，该行必须引用此地址。"
+            ),
+            "draft_pr": '返回 JSON，并包含非空的 "draft_pr" Markdown 字段。',
+        }.get(str(content_target), '返回 JSON，并包含非空的 "issue" Markdown 字段。')
+        result_marker = "prd" if content_target == "prd" else "issue"
+        output_protocol = (
+            f"只输出 JSON 对象并在末尾写 `KC_RESULT: {result_marker}`。{target_output}"
+        )
+    elif role_name == "closeout":
+        output_protocol = (
+            "成功收尾时写 `KC_RESULT: ready`；无法完成时写 "
+            "`KC_RESULT: needs_human` 或 `KC_RESULT: failed`。"
+        )
+    else:
+        output_protocol = (
+            "输出清晰的结果标记：审核通过使用 `KC_RESULT: approved`，需要返工使用 "
+            "`KC_RESULT: failed`，普通成功使用 `KC_RESULT: success`。"
+        )
+    return "\n".join(
+        (
+            f"工作流节点：{context.node.name} ({context.node.id})",
+            f"节点角色：{role_name}",
+            f"Issue：#{issue_number} {issue_title}",
+            f"Issue 链接：{issue_url}",
+            f"Issue 正文：\n{issue_body}",
+            f"节点指令：\n{custom_instructions}",
+            f"显式输入提示：\n{explicit_prompt}",
+            f"已绑定输入与上游结果：\n{input_context}",
+            "按照节点角色执行。只读审核节点不得修改文件；写入节点通过 .agent-runner/commit-request.json 请求提交，不要直接 git commit。",
+            output_protocol,
+        )
+    )

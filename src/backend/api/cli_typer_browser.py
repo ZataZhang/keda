@@ -29,10 +29,11 @@ def browser_command(
     as_json: JsonOutputOption = False,
 ) -> int:
     """按需操作当前调用的浏览器。支持 open、goto、snapshot、find、click、fill、type、
-    press、hover、check、uncheck、select、resize、reload、go-back、go-forward、tab-list、
+    press、hover、check、uncheck、select、upload、resize、reload、go-back、go-forward、tab-list、
     tab-new、tab-select、tab-close、dialog-accept、dialog-dismiss、screenshot、status、close。
     screenshot 支持 --filename <工作树内路径> 与 --full-page。仅 kc 管理的可写 Agent
-    调用拥有宿主通道；首次 open 启动浏览器，调用结束自动回收。
+    调用拥有宿主通道；首次 open 启动浏览器，调用结束自动回收。upload 在自定义文件选择
+    按钮被点击后运行，可接收一个或多个工作树内的普通文件路径。
     """
     forwarded = arguments.copy()
     if filename is not None:

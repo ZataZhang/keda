@@ -1,0 +1,80 @@
+# 可配置工作流
+
+`kc workflow` 管理仓库级 JSON 工作流定义。新建或复制定义只影响后续启动的运行；每个运行会冻结定义正文、revision 与摘要，之后更新文件不会改写已有运行。
+
+## 查看能力和模板
+
+```bash
+kc workflow capabilities --json --repo .
+kc workflow list --json --repo .
+kc workflow show delivery --json --repo .
+kc workflow validate delivery --repo .
+```
+
+首批内置模板为 `delivery` 和 `discussion`。讨论模板先认领 Issue，再等待讨论标记。标记到达后，辩论节点按仓库配置运行多 Agent 讨论，在 Issue 发布澄清问题。维护者移除讨论标签并添加 PRD 返工标签后，综合意见与最新评论传入 Issue 正文生成，更新原讨论 Issue 的正文后，其地址与正文传入 PRD 生成。返工节点把 PRD 发布到该 Issue 的 Draft PR，回填 PRD 路径，移除返工标签并进入待执行队列。内容生成 Agent 使用只读配置，创建 Issue 与写入 PRD 由后续工具节点执行。交付模板先在干净的已提交工作树上检查验证证据并重跑验证命令，再将实现节点实际使用的 Agent 传给独立证据验证器作为排除项。Console 人工接管会终止该验证，并将 Issue 交给人工处理。独立证据门禁拒绝且工作树仍干净时，原实现 Agent 收到验证反馈并最多修复两轮，修复后重新检查。仅允许可收尾的门禁错误进入专用收尾。规范 PRD 的归档或收尾产生提交后，回到验证节点。PR 前审核复用仓库的审核与修复策略，审核产生的新提交回到验证节点。发布前核对 Git HEAD 仍与独立验证提交一致，并要求工作树干净。发布节点从运行记录读取独立验证结论，核对远端 PR 的 HEAD 后写入通过标签或黄色警告，再返回 PR 编号供 CI 等待使用，检查结束后按仓库配置进入 PR 后监督，先确认同一个开放 PR 和提交，再调用既有监督与修复策略。能力目录列出可用的 Agent、工具与等待节点、参数、输入输出和恢复约定。
+
+## 创建与修改定义
+
+从内置模板复制到 `.kedacode/workflows/<workflow-id>.json`：
+
+```bash
+kc workflow create secure-delivery --from delivery --repo . --json
+```
+
+把安全评审插在实现和检查之间时，用 `workflow apply` 一次提交节点和连接。默认模板的 `implement / success` 已连向 `check`，`workflow connect` 只能新增连接，适用于还没有去向的结果。
+
+在仓库根目录运行以下命令，需要 `jq`。示例从刚复制的定义读取 revision，并保留模板的其余节点和连接。
+
+```bash
+definition=$(kc workflow show secure-delivery --repo . --json)
+revision=$(printf '%s\n' "$definition" | jq -r '.definition.revision')
+definition_file=$(mktemp)
+
+printf '%s\n' "$definition" | jq '
+  .definition
+  | .nodes += [{
+      id: "security-review",
+      name: "安全评审",
+      kind: "agent",
+      capability: "agent.lifecycle",
+      inputs: {issue_number: {source: "trigger"}},
+      parameters: {role: "security_review", instructions: "检查改动是否引入安全风险"}
+    }]
+  | (.edges[] | select(.source == "implement" and .on_result == "success") | .target)
+      = "security-review"
+  | .edges += [{source: "security-review", on_result: "approved", target: "check"}]
+' > "$definition_file"
+
+kc workflow apply --file "$definition_file" --expected-revision "$revision" --repo . --json
+kc workflow validate secure-delivery --repo .
+rm -f "$definition_file"
+```
+
+评审通过后才进入原有的检查节点。评审失败或需要人工介入时，流程停在评审节点。
+
+节点规格使用稳定节点 ID、显示名称、已注册 `capability`、能力参数和输入绑定。输入可直接提供字面量，也可引用触发上下文或上游输出。验证会拒绝未知能力、重复 ID、悬空连接、不可解析输入和没有激活上限的回路。对完整定义进行批量编辑可用 `workflow apply --file <json> --expected-revision <revision>`。
+
+`agent.lifecycle` 的 `content_target` 可选择 `issue`、`prompt_issue`、`issue_body`、`prd` 或 `draft_pr`。节点按目标输出结构化正文；PRD 节点还要输出 `tasks/pending/**/*.md` 下的仓库相对路径。路径在生成结果检查和写入时共用同一条规则校验。`runner.content_output` 的 `prd` 目标只在 Issue worktree 内原子写入，并通过 runner 的受控提交入口记录成果提交。
+
+## 启动与接续
+
+`kc run --issue <N> --workflow <id>` 走明确单 Issue 入口；本轮工作流模式不接受 `--all-ready`、PRD 路径、dry-run 或旧发布旁路旗标。普通 `kc run` 和既有 daemon 仍按默认生命周期执行。启动前使用普通定向运行的认领准入，并读取 Issue 依赖状态。目标已关闭、被他处占用、阻塞未解除或上游依赖未满足时，不创建工作流运行。退出码 `0` 表示运行完成，`5` 表示等待或运行状态冲突，其他失败保持非零。
+
+```bash
+kc run --issue 123 --workflow secure-delivery --repo . --json
+kc workflow resume --run <run-id> --repo . --json
+```
+
+定义版本、节点激活、尝试、有效 Agent 配置、checkpoint 和输出写入本机 Console SQLite。启动时传入的一次性实现预设与模型覆盖会随运行持久保存，接续时继续使用该快照；普通阶段配置仍按阶段刷新。监控与人工等待使用持久 checkpoint；常驻 daemon 会接续已到期的等待节点。普通队列和崩溃对账跳过本轮由持久工作流推进的 Issue。显式 `resume` 可要求立即查询等待节点；对于中断的工具节点，适配器先读取已保存目标和恢复账本。对未决 Draft PR 创建，远端查询失败会保留待核对状态，查询恢复前不会再次创建。未知 Agent 调用不会自动重放，需先核对会话与工作树。
+
+## Console 查看
+
+生命周期设置页继续提供原有模型预设、阶段绑定、时限和回退编辑；新增的工作流结构与能力详情从同一 API 只读呈现。运行详情按 run ID 查询冻结 revision、节点执行、checkpoint 和每次尝试的有效配置。
+
+工作流在 `kc` 本机后台调度下继续执行。调度器停止时，等待仍保存在 SQLite；重新启动 daemon 后，已到期的等待会继续。当前执行节点若在进程中断时结果未知，系统保留待核对状态，不会以重复 Agent/外部写操作来猜测结果。
+
+工作流中的 `planner` 角色和 `kc ask` 共用仓库上下文、只读规划器与动作校验。工作流节点将计划写入 `plan` 输出，供后续节点引用。
+
+内容节点按生成目标读取 `generated_content.issue_from_prompt`、`issue_from_prd`、`prd_from_issue` 或 `draft_pr` 的 Agent、模板、超时和回退设置。
+
+发布自定义 Draft PR 时，可把生成节点的 `pr_content` 绑定到输出工具的 `content`，以沿用生成的标题和正文。

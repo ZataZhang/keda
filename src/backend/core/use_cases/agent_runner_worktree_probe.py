@@ -8,6 +8,7 @@ from pathlib import Path
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 from backend.core.use_cases.agent_runner_git import (
+    get_head_sha,
     has_changes,
     has_rebase_metadata,
     is_detached_head,
@@ -71,6 +72,21 @@ def _find_worktree_path_for_issue(
         )
     validate_issue_workspace(worktree_path, issue)
     return worktree_path
+
+
+def _read_issue_worktree_head(
+    repo_path: Path,
+    issue: IssueSummary,
+    config: AppConfig,
+    process_runner: IProcessRunner,
+) -> str | None:
+    """尽力读取 Issue 的 worktree HEAD，供阻塞落账与轮询比较。"""
+    try:
+        worktree_path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
+        return get_head_sha(worktree_path, process_runner) or None
+    except Exception:  # noqa: BLE001 - HEAD 观测失败不能掩盖阻塞原因或中止轮询。
+        _logger.debug("Could not read worktree HEAD for Issue #%d", issue.number, exc_info=True)
+        return None
 
 
 def _has_existing_local_commit_ready_for_publish(

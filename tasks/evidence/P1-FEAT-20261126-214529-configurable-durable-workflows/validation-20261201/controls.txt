@@ -1,0 +1,60 @@
+Using CPython 3.13.15
+Creating virtual environment at: /tmp/keda-rv-venv
+warning: Failed to hardlink files; falling back to full copy. This may lead to degraded performance.
+         If the cache and target directories are on different filesystems, hardlinking may not be supported.
+         If this is intentional, set `export UV_LINK_MODE=copy` or use `--link-mode=copy` to suppress this warning.
+Installed 110 packages in 1.99s
+INITIAL {"execution_id": "62f15318-06dd-4c19-95e9-a5b3ee9b9c0c", "run_id": "76cd8610-12ae-4c11-b644-574b9261fcc5", "node_id": "monitor", "activation_index": 1, "state": "waiting", "input_fingerprint": "79d194238197741d5bece4504d84dd3802930705edd94d4f3f1b8124f7fe631b", "inputs": {"external_id": 1, "issue_number": 73}, "outputs": {"checks_state": "pending", "checks_summary": ["fixture-ci (status=IN_PROGRESS)"], "external_id": 1, "head_sha": "2058b608ac127f761e7ef79a1f75085d1038c82c"}, "result": "waiting", "checkpoint": {"contract_version": "github-pr-checks-v1", "external_id": 1, "external_target_id": 1, "last_check_result": "pending", "last_checked_at": "2026-12-01T01:28:45.520094+00:00", "observation_cursor": {"checks_state": "pending", "checks_summary": ["fixture-ci (status=IN_PROGRESS)"], "head_sha": "2058b608ac127f761e7ef79a1f75085d1038c82c"}, "target_commit": "2058b608ac127f761e7ef79a1f75085d1038c82c"}, "resume_after": "2026-12-01T01:29:15.520094+00:00", "deadline": "2026-12-01T01:31:45.267155+00:00", "created_at": "2026-12-01T01:28:45.267155+00:00", "updated_at": "2026-12-01T01:28:45.520150+00:00"}
+RECHECKED {"execution_id": "62f15318-06dd-4c19-95e9-a5b3ee9b9c0c", "run_id": "76cd8610-12ae-4c11-b644-574b9261fcc5", "node_id": "monitor", "activation_index": 1, "state": "waiting", "input_fingerprint": "79d194238197741d5bece4504d84dd3802930705edd94d4f3f1b8124f7fe631b", "inputs": {"external_id": 1, "issue_number": 73}, "outputs": {"checks_state": "pending", "checks_summary": ["fixture-ci (status=IN_PROGRESS)"], "external_id": 1, "head_sha": "2058b608ac127f761e7ef79a1f75085d1038c82c"}, "result": "waiting", "checkpoint": {"contract_version": "github-pr-checks-v1", "external_id": 1, "external_target_id": 1, "last_check_result": "pending", "last_checked_at": "2026-12-01T01:28:47.020644+00:00", "observation_cursor": {"checks_state": "pending", "checks_summary": ["fixture-ci (status=IN_PROGRESS)"], "head_sha": "2058b608ac127f761e7ef79a1f75085d1038c82c"}, "target_commit": "2058b608ac127f761e7ef79a1f75085d1038c82c"}, "resume_after": "2026-12-01T01:29:17.020644+00:00", "deadline": "2026-12-01T01:31:45.267155+00:00", "created_at": "2026-12-01T01:28:45.267155+00:00", "updated_at": "2026-12-01T01:28:47.020705+00:00"}
+BEFORE running [('claim', <WorkflowNodeState.SUCCEEDED: 'succeeded'>), ('implement', <WorkflowNodeState.SUCCEEDED: 'succeeded'>), ('publish', <WorkflowNodeState.RUNNING: 'running'>)]
+UNAVAILABLE needs_reconciliation needs_reconciliation
+RESUME 5  {
+  "error": "conflict",
+  "message": "工作流运行 4b57f406-cc3c-4618-825f-e81b67b1312c 正由另一个本机进程推进。",
+  "suggestion": null,
+  "retryable": false,
+  "exit_code": 5
+}
+
+RESUME 0 e_agent_config": null,
+      "invocation_id": "workflow:fe2089c7-17eb-4749-83f2-65f54b46a4b7:1",
+      "error_summary": "操作员显式恢复；能力适配器将先读取已保存的目标与外部恢复账本。",
+      "started_at": "2026-12-01T01:28:47.456691+00:00",
+      "finished_at": "2026-12-01T01:28:52.031444+00:00"
+    },
+    {
+      "attempt_id": "e73130aa-58f4-46fc-a0e7-0638cfaade8f",
+      "execution_id": "fe2089c7-17eb-4749-83f2-65f54b46a4b7",
+      "attempt_index": 2,
+      "state": "unknown",
+      "effective_agent_config": null,
+      "invocation_id": "workflow:fe2089c7-17eb-4749-83f2-65f54b46a4b7:2",
+      "error_summary": "Issue #73 cannot check the unresolved Draft PR creation: GitHub API read remained unavailable after bounded retries: Get \"https://api.github.com/repos/owner/repo/pulls?state=open&head=owner%3Akc%2Fowner%2Frepo%2Fissue-73&per_page=100\": EOF",
+      "started_at": "2026-12-01T01:28:52.039519+00:00",
+      "finished_at": "2026-12-01T01:29:09.295560+00:00"
+    },
+    {
+      "attempt_id": "00924aaa-455c-4b06-977b-9163676c8438",
+      "execution_id": "fe2089c7-17eb-4749-83f2-65f54b46a4b7",
+      "attempt_index": 3,
+      "state": "succeeded",
+      "effective_agent_config": null,
+      "invocation_id": "workflow:fe2089c7-17eb-4749-83f2-65f54b46a4b7:3",
+      "error_summary": null,
+      "started_at": "2026-12-01T01:29:10.230475+00:00",
+      "finished_at": "2026-12-01T01:29:12.757071+00:00"
+    }
+  ]
+}
+ 2026-12-01 01:29:10 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+
+FINAL succeeded b5f77f84582cb0b7b03ad7901f1f7ea6c15f18b6d776ed0634c65e6bfe988314 create_calls 1 prs 2 statuses [5, 0]
+Traceback (most recent call last):
+  File "/workspace/tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/rv3_recovery_probe.py", line 196, in <module>
+    assert len(remote) == len(create_events) == 1, (
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: RV-3 uniqueness oracle rejected 2 PRs and 1 journaled create requests.
+COMPLETED {"execution_id":"62f15318-06dd-4c19-95e9-a5b3ee9b9c0c","run_id":"76cd8610-12ae-4c11-b644-574b9261fcc5","node_id":"monitor","activation_index":1,"state":"succeeded","input_fingerprint":"79d194238197741d5bece4504d84dd3802930705edd94d4f3f1b8124f7fe631b","inputs":{"external_id":1,"issue_number":73},"outputs":{"checks_state":"success","checks_summary":[],"external_id":1,"head_sha":"2058b608ac127f761e7ef79a1f75085d1038c82c"},"result":"completed","checkpoint":{"contract_version":"github-pr-checks-v1","external_id":1,"external_target_id":1,"last_check_result":"pending","last_checked_at":"2026-12-01T01:28:47.020644+00:00","observation_cursor":{"checks_state":"pending","checks_summary":["fixture-ci (status=IN_PROGRESS)"],"head_sha":"2058b608ac127f761e7ef79a1f75085d1038c82c"},"target_commit":"2058b608ac127f761e7ef79a1f75085d1038c82c"},"resume_after":"2026-12-01T01:29:17.020644+00:00","deadline":"2026-12-01T01:31:45.267155+00:00","created_at":"2026-12-01T01:28:45.267155+00:00","updated_at":"2026-12-01T01:29:17.704711+00:00"}
+SUCCESSOR {"execution_id":"0d328109-2bdb-4b30-aa57-fcc22935d081","run_id":"76cd8610-12ae-4c11-b644-574b9261fcc5","node_id":"confirm","activation_index":1,"state":"succeeded","input_fingerprint":"79d194238197741d5bece4504d84dd3802930705edd94d4f3f1b8124f7fe631b","inputs":{"external_id":1,"issue_number":73},"outputs":{"checks_state":"success","checks_summary":[],"external_id":1,"head_sha":"2058b608ac127f761e7ef79a1f75085d1038c82c"},"result":"completed","checkpoint":null,"resume_after":null,"deadline":null,"created_at":"2026-12-01T01:29:17.704740+00:00","updated_at":"2026-12-01T01:29:17.850102+00:00"}
+PASS: fresh kc processes and daemon resumed the original monitor.
+EXIT monitor=0 checkpoint-rejection=0 duplicate-control=1

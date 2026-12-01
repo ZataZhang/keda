@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "worktree": "/workspace",
+  "evidence_dir": "tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery",
+  "timeout_seconds": 300,
+  "gate_timeout_seconds": 300,
+  "local_timeout": false,
+  "passed": true,
+  "summary": {
+    "total": 3,
+    "passed": 3,
+    "failed": 0,
+    "timed_out": 0,
+    "skipped": 0
+  },
+  "manifest_errors": [],
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "阶段续跑：发布故障后复用未变成果",
+      "command": "uv run python tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/run_recovery_rv.py --scene stage-resume",
+      "status": "passed",
+      "failure_kind": null,
+      "exit_code": 0,
+      "duration_seconds": 147.213,
+      "assertion_failures": [],
+      "detail": ""
+    },
+    {
+      "item_number": 2,
+      "item_name": "未知写入：对账、保守挂起与安全补发",
+      "command": "uv run python tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/run_recovery_rv.py --scene unknown-write",
+      "status": "passed",
+      "failure_kind": null,
+      "exit_code": 0,
+      "duration_seconds": 239.269,
+      "assertion_failures": [],
+      "detail": ""
+    },
+    {
+      "item_number": 3,
+      "item_name": "人工交接：本地报告持久化与通知续投",
+      "command": "uv run python tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/run_recovery_rv.py --scene human-handoff",
+      "status": "passed",
+      "failure_kind": null,
+      "exit_code": 0,
+      "duration_seconds": 94.157,
+      "assertion_failures": [],
+      "detail": ""
+    }
+  ]
+}

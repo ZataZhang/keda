@@ -108,6 +108,9 @@ Cmd+Tab 回来或再次双击 `KedaCode.app`，都会把同一个控制台窗口
 
 - **打开完整控制台**：复用面板同一个 Console 地址另开一个普通窗口，直接进入 /app/dashboard；  
   面板标题栏的「控制台」按钮做同一件事。关掉这个窗口只关窗口，Console 与面板继续运行。
+- **查看证据**：人审清单里的同目录图片、Markdown、日志和其他受支持的附件链接会在系统浏览器打开。
+  仓库中的其他相对路径仅显示链接文字。控制台如果打开了失效地址，可点「返回控制台看板」，
+  或从菜单栏重新选择「打开完整控制台」。
 - **全局快捷键** Command+Shift+K：在任意前台 App 里开关面板。若该组合已被系统或其它 App 占用，  
   注册失败会写进 ~/Library/Logs/KedaCode/desktop-console.log，其余功能不受影响。
 - **在 Dock 中显示图标**：默认不显示（Accessory 菜单栏模式，不占 Dock 也不进 Cmd+Tab）；  
@@ -127,7 +130,7 @@ Cmd+Tab 回来或再次双击 `KedaCode.app`，都会把同一个控制台窗口
 
 从 Git checkout 以 editable 模式安装时，打开 Console 会比较本地 `HEAD`、前端构建提交和后端进程启动时的提交。提交不同会在页首提示重新构建或重启。这个检查读取本地 Git，未提交的改动不会触发提示。
 
-源码开发时，macOS 可用 `just refresh-kc restart` 同步前端产物、重装 CLI 并重启 Console。
+源码开发时，macOS 可用 `just refresh-kc restart` 同步前端产物、从当前源码打包重装全局 CLI 并重启 Console。执行前先等使用全局 CLI 的任务结束并停止相关 daemon，安装后再启动 daemon。
 独立启动的 Console 会尝试重用原端口。若启动失败，脚本会打印启动日志的路径。
 
 ## 系统托盘 App（Windows）

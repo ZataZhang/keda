@@ -40,6 +40,12 @@ def add_runner_commands(subparsers: argparse._SubParsersAction) -> None:
         help="Target Issue number: only that Issue is processed this pass.",
     )
     run_parser.add_argument(
+        "--workflow",
+        default=None,
+        metavar="ID",
+        help="Run this frozen workflow definition for the targeted Issue.",
+    )
+    run_parser.add_argument(
         "--all-ready",
         action="store_true",
         default=False,
@@ -154,6 +160,16 @@ def add_runner_commands(subparsers: argparse._SubParsersAction) -> None:
     add_machine_output_options(daemon_status_parser)
     add_common_options(daemon_status_parser)
     add_all_repositories_option(daemon_status_parser)
+
+    failures_parser = daemon_subparsers.add_parser(
+        "failures", help="Diagnose failures from the local runner ledger."
+    )
+    failures_parser.add_argument("--days", type=int, default=14)
+    failures_parser.add_argument("--since", metavar="YYYY-MM-DD")
+    failures_parser.add_argument("--until", metavar="YYYY-MM-DD")
+    failures_parser.add_argument("--repo", metavar="ID")
+    failures_parser.add_argument("--repeat-threshold", type=int, default=3)
+    failures_parser.add_argument("--json", dest="as_json", action="store_true")
 
     daemon_parser.set_defaults(daemon_command="run")
 

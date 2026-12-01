@@ -43,3 +43,9 @@ The user says 「挂后台」「让它自己跑」「有个 daemon 在跑吗」�
 ## Related
 
 For publication-tier decision/validation duties, read `${CODEBUDDY_SKILL_DIR}/references/run-once.md`; Issue-level failures and retry semantics for work a daemon abandoned are on the 卡住了 route (`${CODEBUDDY_SKILL_DIR}/references/triage.md`).
+
+## 只读失败诊断
+
+用 `kc daemon failures` 查看本机运行结果、失败归因、重复未完成 Issue 和执行器渠道故障。默认 `--days 14`。`--repo <id>` 按账本仓库 ID 过滤，`--repeat-threshold 3` 设置非完成次数下限，`--json` 输出结构化结果。`--since YYYY-MM-DD` 和 `--until YYYY-MM-DD` 按 UTC 整天筛选，省略的一端不设边界。空账本或无匹配仓库返回 0。
+
+自主轮询恢复发布时，本机最近一次 `blocked` 终态若对应当前 worktree HEAD，Runner 会跳过该 Issue 并记 INFO，即使远端仍显示 `agent/running`。新提交、新的有效返工或解阻信号，以及显式 `kc run --issue <N>` 可恢复处理。定向运行仍遵循认领和远端工作流准入规则。远端已处于 `agent/blocked` 时，按既有流程使用 `kc blocked-continue --issue <N>`。

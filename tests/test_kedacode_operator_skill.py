@@ -44,7 +44,7 @@ _PACKAGED_SKILL = _PACKAGED_SKILL_DIR / "SKILL.md"
 _PACKAGED_REFERENCES_DIR = _PACKAGED_SKILL_DIR / "references"
 
 #: operator references 的当前份数；新增路由时须同步受管集合与此契约。
-_EXPECTED_REFERENCE_COUNT = 14
+_EXPECTED_REFERENCE_COUNT = 15
 
 #: 改名前随包发行的旧名 skill 目录（安装根里遗留的副本，只用于清理判定）。
 _LEGACY_SKILL_NAME = "iar-operator"
@@ -381,6 +381,8 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
         "--takeover",
         "--yes",
         "--progress",
+        "--workflow",
+        "--json",
     },
     # 单次 post-PR 值守入口仍由 CLI 保留，skill 文档以 `kc supervise` 引用。
     ("supervise",): set(),
@@ -456,6 +458,28 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
     # 单目录 operator 修复不触碰其它安装根或远程模板 Skill。
     ("skill", "repair-operator"): {"--skill-dir", "--dry-run", "--force"},
     ("registry", "start"): set(),
+    ("workflow", "capabilities"): {"--repo", "--json"},
+    ("workflow", "list"): {"--repo", "--json"},
+    ("workflow", "show"): {"--repo", "--json"},
+    ("workflow", "validate"): {"--repo"},
+    ("workflow", "create"): {"--from", "--repo", "--json"},
+    ("workflow", "apply"): {"--file", "--expected-revision", "--repo", "--json"},
+    ("workflow", "connect"): {
+        "--from",
+        "--on",
+        "--to",
+        "--expected-revision",
+        "--repo",
+        "--json",
+    },
+    ("workflow", "resume"): {"--run", "--repo", "--json"},
+    ("workflow", "node", "add"): {"--spec", "--expected-revision", "--repo", "--json"},
+    ("workflow", "node", "update"): {
+        "--spec",
+        "--expected-revision",
+        "--repo",
+        "--json",
+    },
     # issue-256：裸 kc 的原生执行器入口与按需项目预览。旗标集合取自真实命令树
     # （``kc schema --json``），少一个即 skill ↔ CLI 漂移，多一个说明示例写了不存在的旗标。
     ("session",): {"--agent", "--repo", "--repo-id", "--config"},
@@ -814,6 +838,7 @@ _ROUTE_KEYWORDS_BY_REFERENCE: dict[str, tuple[str, ...]] = {
     "loop.md": ("定时任务", "recurring loops"),
     "ci.md": ("CI 交付", "auto-repair"),
     "setup-and-config.md": ("装环境", "initialize a repository"),
+    "workflow.md": ("workflow", "工作流"),
 }
 
 

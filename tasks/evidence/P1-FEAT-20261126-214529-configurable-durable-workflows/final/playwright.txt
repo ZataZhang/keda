@@ -1,0 +1,15 @@
+cd "/private/tmp/keda-repair-467" && ./scripts/shared/e2e/run-with-just-stack.sh "tests/workflows/configurable-workflows.spec.ts --project=chromium --no-deps --workers=1"
+Services already running (ports 18344/18344), reusing them.
+E2E artifacts will be written to: /private/tmp/keda-repair-467/tests/playwright-e2e/test-results/2026-12-01T03-47-45
+$ playwright test --grep-invert @visual tests/workflows/configurable-workflows.spec.ts --project=chromium --no-deps --workers=1
+
+Running 2 tests using 1 worker
+
+(node:14497) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:14497) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 [chromium] › tests/workflows/configurable-workflows.spec.ts:19:1 › rv-1 读取 CLI 保存的节点、版本与真实执行配置 (1.3s)
+  ✓  2 [chromium] › tests/workflows/configurable-workflows.spec.ts:36:1 › rv-2 同一监控在新调度进程接续后完成 (16.1s)
+
+  2 passed (18.4s)

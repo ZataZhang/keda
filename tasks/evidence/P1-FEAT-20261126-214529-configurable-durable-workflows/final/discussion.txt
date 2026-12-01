@@ -1,0 +1,7 @@
+CMD ['run', '--issue', '73', '--workflow', 'discussion'] EXIT 5
+NODES [('claim', 'succeeded', None), ('wait_for_discussion', 'succeeded', None), ('deliberate', 'succeeded', None), ('wait_for_rework', 'waiting', None)]
+LABELS_AFTER_HUMAN_SWAP [{'name': 'agent/running'}, {'name': 'agent/rework-prd'}]
+CMD ['workflow', 'resume', '--run', '35807673-2c37-4e4e-988d-0c7e15c84bcd'] EXIT 0
+NODES [('claim', 'succeeded', None), ('wait_for_discussion', 'succeeded', None), ('deliberate', 'succeeded', None), ('wait_for_rework', 'succeeded', None), ('content_issue', 'succeeded', None), ('create_issue', 'succeeded', None), ('content_prd', 'succeeded', None), ('create_prd', 'succeeded', None)]
+FINAL_LABELS ['agent/ready', 'source/prd']
+PASS 35807673-2c37-4e4e-988d-0c7e15c84bcd {'source/prd', 'agent/ready'} one draft PR

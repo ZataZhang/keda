@@ -112,6 +112,22 @@ def run_agent_repositories_once(
         assert_run_gate(context.config, agent_override=agent)
         github_client = github_client_factory(context.repo_path)
 
+        workflow_issues: frozenset[int] = frozenset()
+        if not dry_run:
+            try:
+                workflow_issues = process_resumable_workflows(
+                    context=context,
+                    github_client=github_client,
+                    process_runner=process_runner,
+                    content_generator=content_generator,
+                )
+            except Exception as exc:  # noqa: BLE001 - workflow failures remain isolated per run.
+                _logger.error(
+                    "Persisted workflow dispatch failed for repository '%s': %s",
+                    context.repo_id,
+                    exc,
+                )
+
         # Phase 0: Asynchronous Issue-comment deliberation on Issues opted in
         # via ``agent/deliberate``. Skipped when no transcript runner factory
         # was injected so existing callers (tests, ad-hoc scripts) keep their
@@ -165,6 +181,7 @@ def run_agent_repositories_once(
                 aggregate_pr=aggregate_pr,
                 progress_callback=progress_callback,
                 log_base=context.log_base,
+                workflow_issues=workflow_issues,
             )
             if repo_exit_code != 0:
                 aggregated_exit_code = 1
@@ -184,3 +201,61 @@ def run_agent_repositories_once(
                     exc,
                 )
     return aggregated_exit_code
+
+
+def process_resumable_workflows(
+    *,
+    context: RepositoryRunContext,
+    github_client: IGitHubClient,
+    process_runner: IProcessRunner,
+    content_generator: IContentGenerator | None,
+) -> frozenset[int]:
+    """推进到期的持久工作流并返回本轮仍归工作流调度的 Issue。
+
+    Args:
+        context: 本轮仓库配置和路径。
+        github_client: 当前仓库的平台客户端。
+        process_runner: 工作流使用的命令执行器。
+        content_generator: 已装配的内容生成服务。
+
+    Returns:
+        本轮应排除在普通队列和崩溃对账之外的 Issue 编号。
+    """
+    from backend.core.shared.models.workflow import WorkflowNodeState, WorkflowRunState
+    from backend.core.use_cases.agent_runner_factory import (
+        WorkflowRuntimeContext,
+        create_workflow_execution_service,
+        create_workflow_run_store,
+    )
+
+    workflow_store = create_workflow_run_store()
+    active_runs = workflow_store.list_active_runs(context.repo_id)
+    for active_run in active_runs:
+        if active_run.state is WorkflowRunState.NEEDS_RECONCILIATION:
+            continue
+        # 在途调用的结果未知，不能只凭进程退出重新执行；已提交的后继待办可接续。
+        if active_run.state is WorkflowRunState.RUNNING and any(
+            execution.state is WorkflowNodeState.RUNNING
+            for execution in workflow_store.list_executions(active_run.run_id)
+        ):
+            continue
+        try:
+            workflow_runtime = WorkflowRuntimeContext(
+                repository_id=context.repo_id,
+                repository_root=context.repo_path,
+                config=context.config,
+                issue=github_client.get_issue(active_run.issue_number),
+                github_client=github_client,
+                process_runner=process_runner,
+                recovery_store=getattr(github_client, "recovery_store", None),
+                content_generator=content_generator,
+            )
+            workflow_execution_service = create_workflow_execution_service(workflow_runtime)
+            workflow_execution_service.process_run(
+                active_run.run_id,
+                context.repo_path,
+                max_nodes=100,
+            )
+        except Exception:  # noqa: BLE001 - 单条运行失败时，其余工作流仍可调度。
+            _logger.exception("Could not dispatch workflow run %s.", active_run.run_id)
+    return frozenset(active_run.issue_number for active_run in active_runs)

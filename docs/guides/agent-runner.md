@@ -122,7 +122,7 @@ kc daemon status --json
 
 `suggestion` 一定是一条可直接跑的下一步命令；调用方只该读 `$?` 与这个 envelope，不要 parse 英文句子。
 
-当前暴露机器格式的命令：`run`、`logs`、`tokens`、`schema`、`issue create`、`issue list`、`worktree path`、`registry list`、`daemon status`、`loop list`、`agent list`、`agent presets`、`agent doctor`、`agent lifecycle list`、`agent fallback list`（以 `kc schema --json` 的实际导出为准，新增命令无需改本文）。生命周期持久化写命令（`agent lifecycle set/unset`、`agent preset set`、`agent fallback candidate …`）成功后以 `--json` 回显新视图。
+当前暴露机器格式的命令：`run`、`logs`、`tokens`、`schema`、`issue create`、`issue list`、`worktree path`、`registry list`、`daemon status`、`daemon failures`、`loop list`、`agent list`、`agent presets`、`agent doctor`、`agent lifecycle list`、`agent fallback list`（以 `kc schema --json` 的实际导出为准，新增命令无需改本文）。生命周期持久化写命令（`agent lifecycle set/unset`、`agent preset set`、`agent fallback candidate …`）成功后以 `--json` 回显新视图。
 
 **例外**：`kc ask` 与 `kc deliberate` 的 `--output` 是**输出目录**（文本型参数），不是格式；那里 `--output json` 表示名为 `json` 的目录，两者也都不接受 `--json`。
 
@@ -1335,6 +1335,12 @@ git branch -d issue-<number>
 
 `kc run` 与 `kc daemon` 的职责边界是显式契约：**run = 手动单次、定向执行**（一条命令只处理一个目标，但**多条 `--issue` 命令之间互不阻塞，可并发**，见下节），不调度、不碰合并、不涉及 autopilot；**daemon = 无人值守常驻轮询**，是唯一运行 Backlog 自动推进阶段的地方。
 
+### 显式配置工作流
+
+默认 `kc run` 与 daemon 继续执行现有生命周期管线。需要按定义执行时，可显式使用 `kc run --issue <N> --workflow <id>`；该入口只接受单个 Issue，不能与 PRD 路径、队列轮询或 `--fast-merge` / `--direct-pr` 旧旁路旗标组合。FAST / DIRECT 的原有语义只适用于旧入口，工作流模式必须在定义中表达所需步骤。
+
+`kc workflow` 提供内置模板复制、节点增改、连接、校验、运行查询与续跑。完整命令、revision 冲突处理和 Console 的只读查看方式见[可配置工作流指南](configurable-workflows.md)。
+
 ### 前台进度事件（`kc run --progress`）
 
 `--progress` 让调用方在等待前台 `kc run` 时持续收到可解析的状态事件。Agent 原始输出仍流到 stdout；结构化事件写到 stderr，并统一以 `KC_PROGRESS ` 开头，调用方只需过滤该前缀。stderr 还可能包含普通诊断日志。调用方需要保持进程会话打开并实时读取 stderr；命令结束后不会再异步唤醒调用方。
@@ -1778,6 +1784,18 @@ kc registry list
 > **不要混用**：同一时间、同一仓库，建议要么只使用 `kc registry start` 管理 daemon，要么只手动运行 `kc daemon`。混用可能导致两个进程同时 claim 同一仓库的 Issues，且 `registry stop` 不会清理手动启动的进程。
 
 > **单实例保护（self-guard）**：`kc daemon` / `kc daemon run` 启动时会按 `repo_id` 获取单实例锁（`~/.kedacode/daemon-locks/<repo_id>.lock`）。若该仓库已有存活的 daemon（无论托管还是手动启动），新进程会**直接拒绝启动并返回非零退出码**，而不会与既有 daemon 并发轮询、重复 claim 同一仓库的 Issues。不同 `repo_id` 的 daemon 互不影响、可并行运行。被 `kill -9` 等异常终止后残留的过期锁，会在下次启动时自动回收（按记录的 PID 判活，死进程的锁可被抢占）。该保护用于防止反复执行 `kc daemon` 堆积出大量并发实例、成倍消耗 agent 调用与 token 预算。
+
+#### 诊断 Runner 失败与阻塞（`kc daemon failures`）
+
+```bash
+kc daemon failures --days 14
+kc daemon failures --since 2026-11-16 --until 2026-11-29 --repo keda-main --json
+kc daemon failures --repeat-threshold 5
+```
+
+命令只读查询本机运行账本。默认统计所有仓库最近 14 天的运行与尝试，按记录的开始时间筛选。`--repo` 接受账本仓库 ID。指定 `--since` 或 `--until` 后，使用显式 UTC 日历窗口并包含指定的整天，省略的一端不设边界。表格与 JSON 均提供运行结果、失败归因、达到阈值的反复未完成 Issue（默认 3 次），以及按执行器划分的尝试失败率、渠道容量及断连计数。空账本和无匹配仓库均返回 0。
+
+自主轮询恢复发布时，若本机最近一次终态为 `blocked` 且记录中的 worktree HEAD 与当前提交一致，Runner 会跳过该 Issue 并记录 INFO 日志，即使远端仍挂着 `agent/running`。新提交、新的有效返工或解阻信号，以及显式 `kc run --issue <N>` 可恢复处理。显式运行仍遵循远端认领和工作流准入规则。若远端已切换到 `agent/blocked`，可通过 `kc blocked-continue --issue <N>` 提交解阻请求。旧账本中缺少提交指纹的阻塞记录会放行。
 
 #### 查看 daemon 进程明细（`kc daemon status`）
 
@@ -6379,6 +6397,12 @@ PR 值守状态独立探测本机托管及手动启动的监督进程，失败�
 本机若仍有未收口的生命周期记录，任务详情的状态来源会提示这一点，原始事件与运行结束时间保持原样。
 仅确认 Issue 关闭时，显示「已关闭」。如需立即同步远端状态，可单独刷新该卡片。
 
+### 运行看板阻塞原因
+
+任务阻塞时，远端原因摘要按评论时间选择最新的 Runner Failed 或 Blocked 记录。
+Blocked 记录展示完整 Reason 段落（最多 300 字符），不展示恢复命令；更新的阻塞记录覆盖历史失败原因。
+本地历史运行记录仍独立展示该轮结果。
+
 ### 运行看板证据加载降级
 
 看板「查看证据」优先打开人工验收清单。清单尚未生成时，入口会列出已有的报告、截图和日志，
@@ -6414,6 +6438,8 @@ Runner 管理的 GitHub 写入先保存稳定操作身份、目标与载荷摘�
 并交给人。该账本不覆盖任意 Agent shell 写请求，也不声称提供 GitHub exactly-once 保证。
 Issue 工作流标签可在重跑时反复切换。命中历史确认记录时，Runner 先检查 GitHub 上的当前标签，
 只有标签偏离目标状态时才重新写入。
+同一 Issue 和分支目标已有发送中或结果未知的草稿 PR 创建操作时，标题或描述变化只会记录新意图，
+必须先对账原操作才能发送新请求。
 Issue 关联的 post-PR 修复分支推送和已关闭 Issue 的证据分支删除也记录在同一账本；删除使用
 观测到的远端 SHA 作为 lease，避免清理过程中删掉其他参与者刚更新的分支。未知 push 结果只
 查询远端 ref，不会仅凭失败输出重发。验证证据分支更新和 post-PR rebase 使用显式
@@ -6421,6 +6447,7 @@ Issue 关联的 post-PR 修复分支推送和已关闭 Issue 的证据分支删�
 
 需要人工处理或通知暂不可达时，runner 在本地保留包含失败步骤、已有成果、未决写入、尝试动作和
 恢复入口的报告。通知恢复后投递同一报告，不把失败通知记为成功，也不递归创建通知失败报告。
+恢复账本不可读时，报告会明确标记未决写入状态未知，要求恢复发布前先核对远端。
 常用入口保持不变：`kc run --issue <N>`、daemon 后续调度以及发布恢复 `kc recover --issue <N>`。
 
 运行看板与桌面小窗的阶段徽章只显示生命周期矩阵中的六个流水线节点：实现、修复、收尾、校验、审核、监督。节点来自最近一次实际 Agent 调用的阶段映射；粗粒度的「执行中」等生命周期状态不当作节点展示。调用阶段缺失或不属于这六项时，不显示阶段徽章，也不猜测下一步。

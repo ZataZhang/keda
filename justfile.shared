@@ -1564,6 +1564,26 @@ test type="local": _check-completion
     echo "✅ just lint --full flag updated: $branch_name @ $head_hash"
 
 
+# Run local CI pre-flight checks aligned with .github/workflows/ci.yml
+# (uv.lock check, Alembic single head, backend max file lines hard limit,
+# i18n message key alignment, and affected frontend typecheck/test/build).
+# Usage:
+#   just ci-local
+#   just ci-local --all-frontends
+#   just ci-local --base-ref origin/main
+ci-local *args: _check-completion
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    process_guard_script="{{justfile_directory()}}/scripts/shared/just/process_guard.sh"
+    if [ -f "$process_guard_script" ]; then
+        source "$process_guard_script"
+        apply_process_limit_guard
+    fi
+
+    uv run python "{{justfile_directory()}}/scripts/shared/testing/ci_local.py" {{args}}
+
+
 # Install E2E dependencies and Playwright browsers (first time only).
 # tests/playwright-e2e 位于仓库根 pnpm workspace 之内但不是其成员，必须用
 # --ignore-workspace 让 pnpm 把该目录当作项目根；否则 pnpm 去装 workspace 成员包，

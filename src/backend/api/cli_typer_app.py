@@ -526,11 +526,16 @@ def _render_click_exception(exc: typer_click.exceptions.ClickException) -> int:
 def main(argv: list[str] | None = None) -> int:
     """Run the Typer-powered CLI (``kc``; also installed as ``kedacode``)."""
     args = list(sys.argv[1:] if argv is None else argv)
-    maybe_prompt_for_desktop_app_setup(args)
-    if maybe_prompt_for_completion_setup(args):
-        return 0
-    # 首启 Agent 可用性提示（FR-4）：一次性、写 stderr、永不阻断本轮命令。
-    maybe_prompt_for_agent_setup(args)
+    # 账本诊断也在交互终端中保持离线，不启动安装、更新或技能同步。
+    reads_failure_history = any(
+        parent == "daemon" and child == "failures" for parent, child in zip(args, args[1:])
+    )
+    if not reads_failure_history:
+        maybe_prompt_for_desktop_app_setup(args)
+        if maybe_prompt_for_completion_setup(args):
+            return 0
+        # 首启 Agent 可用性提示（FR-4）：一次性、写 stderr、永不阻断本轮命令。
+        maybe_prompt_for_agent_setup(args)
     # Typer/Click 会在调用根回调前把空参数处理成成功的帮助输出；保留裸命令既有的
     # no-TTY 非零退出语义，TTY 下直接交给原生会话。
     if not args and product_identity.COMPLETION_ENV_VAR_NAME not in os.environ:
@@ -554,10 +559,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     # 启动更新检查（Issue #264）：内部自带全部跳过判定——机器模式、补全协议、
     # --help、非 TTY、显式关闭都在这条路径上原样不发生。
-    startup_update_check(args)
-    # 随包 operator Skill 启动自动同步：仅当已安装包版本变化时刷新，复用更新检查跳过
-    # 矩阵并额外尊重 --dry-run，使用全局 agent 注册表，永不阻断命令。
-    startup_skill_sync(args)
+    if not reads_failure_history:
+        startup_update_check(args)
+        # 随包操作技能仅在版本变化时自动刷新，且不阻断命令。
+        startup_skill_sync(args)
     try:
         result = app(
             args=args,

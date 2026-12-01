@@ -84,19 +84,26 @@ from backend.infrastructure.gitea_client import (
 )
 from backend.infrastructure.logging.logger import logger
 from backend.infrastructure.persistence.console_store import SqliteConsoleStore
-from backend.infrastructure.persistence.runner_recovery_store import SqliteRunnerRecoveryStore
+from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+from backend.infrastructure.persistence.runner_recovery_store import (
+    RecoveryStorageError,
+    SqliteRunnerRecoveryStore,
+)
 from backend.infrastructure.process_runner import SubprocessRunner
 
 if TYPE_CHECKING:
     pass
 
 __all__ = [
+    "RecoveryStorageError",
+    "open_read_only_console_store",
     "build_app_config",
     "build_app_config_from_settings",
     "build_deliberation_config_from_settings",
     "create_content_generator",
     "create_console_store",
     "create_runner_recovery_store",
+    "create_workflow_run_store",
     "create_event_sink",
     "create_foreground_session_launcher",
     "create_github_client",
@@ -239,10 +246,33 @@ def create_console_store() -> IRunHistoryStore:
     return SqliteConsoleStore(console_settings.history_db_path)
 
 
+def open_read_only_console_store(db_path: str) -> IRunHistoryStore | None:
+    """打开已有账本以执行只读诊断。
+
+    Args:
+        db_path: 配置中的账本路径。
+
+    Returns:
+        只读运行历史端口；账本尚未创建时返回 None。
+    """
+    history_db_path = Path(db_path).expanduser()
+    try:
+        history_db_path.stat()
+    except FileNotFoundError:
+        return None
+    return SqliteConsoleStore(history_db_path, read_only=True)
+
+
 def create_runner_recovery_store() -> IRunnerRecoveryStore:
     """创建与运行历史共用文件的严格恢复账本。"""
     console_settings = get_agent_runner_settings().console
     return SqliteRunnerRecoveryStore(console_settings.history_db_path)
+
+
+def create_workflow_run_store() -> SqliteWorkflowRunStore:
+    """创建与运行历史和恢复账本共用文件的严格工作流存储。"""
+    console_settings = get_agent_runner_settings().console
+    return SqliteWorkflowRunStore(console_settings.history_db_path)
 
 
 def create_backlog_store() -> IBacklogStore:

@@ -90,15 +90,40 @@ def _show_summary(summary: dict, output_dir: Path, fmt: str) -> None:
     emit({**summary, "output_dir": str(output_dir)}, fmt=fmt, human_renderer=render)
 
 
+def _format_eval_progress(row: dict) -> str:
+    event = row.get("event", "cell_finished")
+    if event == "run_started":
+        return (
+            f"[eval] 开始 {row['suite']}（{row['mode']}，共 {row['total']} 格，"
+            f"并发 {row['concurrency']}），日志目录：{row['output_dir']}"
+        )
+    if event == "cell_started":
+        return (
+            f"[eval] [{row['completed']}/{row['total']}] 启动 "
+            f"{row['case']} · {row['arm']} · 第 {row['repeat']} 次 · 日志 {row['log_path']}"
+        )
+    if event == "heartbeat":
+        active_items = "、".join(row.get("active", ())) or "无"
+        return (
+            f"[eval] 心跳 {row['elapsed_seconds']}s · 已完成 "
+            f"{row['completed']}/{row['total']} 格 · 运行中：{active_items}"
+        )
+    detail = row["error"] or (f"补丁通过={row['accepted']} 耗时={row.get('cell_seconds', '—')}s")
+    prefix = (
+        f"[{row['completed']}/{row['total']}] " if "completed" in row and "total" in row else ""
+    )
+    return (
+        f"[eval] {prefix}完成 {row['case']} · {row['arm']} · 第 {row['repeat']} 次"
+        f" · {detail}（累计 {row['elapsed_seconds']}s）"
+    )
+
+
 def _run_matrix(request: BenchmarkRequest, fmt: str) -> int:
     def progress(row: dict) -> None:
-        detail = row["error"] or f"补丁通过={row['accepted']}"
-        typer.echo(f"{row['case']} · {row['arm']} · 第 {row['repeat']} 次 · {detail}", err=True)
+        typer.echo(_format_eval_progress(row), err=True)
 
     try:
-        summary, successful = run_benchmark(
-            request, progress=None if fmt == OUTPUT_FORMAT_JSON else progress
-        )
+        summary, successful = run_benchmark(request, progress=progress)
     except _ERRORS as failure:
         return _eval_error(failure, fmt)
     _show_summary(summary, request.output.expanduser().resolve(), fmt)

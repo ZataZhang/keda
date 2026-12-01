@@ -118,6 +118,14 @@ def run_command(
             help="Target Issue number: only that Issue is processed this pass.",
         ),
     ] = None,
+    workflow: Annotated[
+        str | None,
+        typer.Option(
+            "--workflow",
+            metavar="ID",
+            help="Run this workflow definition for the targeted Issue.",
+        ),
+    ] = None,
     all_ready: Annotated[
         bool,
         typer.Option(
@@ -208,6 +216,7 @@ def run_command(
         as_json=as_json,
         prd_path=prd_path,
         issue=issue,
+        workflow=workflow,
         all_ready=all_ready,
         aggregate_pr=aggregate_pr,
         takeover=takeover,
@@ -425,6 +434,43 @@ def daemon_status_command(
         output=_enum_value(output),
         as_json=as_json,
         **selector_options,
+    )
+
+
+@daemon_app.command("failures")
+def daemon_failures_command(
+    *,
+    days: Annotated[int, typer.Option(help="Rolling lookback in days.")] = 14,
+    since: Annotated[str | None, typer.Option(metavar="YYYY-MM-DD")] = None,
+    until: Annotated[str | None, typer.Option(metavar="YYYY-MM-DD")] = None,
+    repo: Annotated[str | None, typer.Option(metavar="ID", help="Ledger repository ID.")] = None,
+    repeat_threshold: Annotated[
+        int, typer.Option(help="Minimum non-completed runs per Issue.")
+    ] = 3,
+    as_json: Annotated[bool, typer.Option("--json", help="Output structured JSON.")] = False,
+) -> int:
+    """从本地只读账本诊断 Runner 的失败与阻塞。
+
+    Args:
+        days: 相对窗口天数。
+        since: UTC 起始日期，包含当天。
+        until: UTC 结束日期，包含当天。
+        repo: 账本仓库 ID。
+        repeat_threshold: Issue 的最少非完成运行次数。
+        as_json: 输出结构化 JSON。
+
+    Returns:
+        命令退出码。
+    """
+    return _run_typer_command(
+        "daemon",
+        daemon_command="failures",
+        days=days,
+        since=since,
+        until=until,
+        repo=repo,
+        repeat_threshold=repeat_threshold,
+        as_json=as_json,
     )
 
 

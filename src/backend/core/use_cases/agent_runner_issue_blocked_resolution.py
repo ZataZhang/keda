@@ -18,19 +18,24 @@ _BLOCKED_RESOLUTION_COMPLETION_PHASES = {
 def _guard_blocked_issue_has_resolution(
     issue: IssueSummary,
     github_client: IGitHubClient,
+    *,
+    comments: list[str] | None = None,
 ) -> ReviewEventMarker | None:
     """检测 blocked Issue 是否包含未消费的解除请求 marker。
 
     Args:
         issue: Issue 对象。
         github_client: GitHub 客户端。
+        comments: 已按时间和可信来源过滤的评论；省略时读取全部评论。
 
     Returns:
         未消费的 blocked_resolution marker，或 None。
     """
-    comments = github_client.list_issue_comments(issue.number)
+    candidate_comments = (
+        github_client.list_issue_comments(issue.number) if comments is None else comments
+    )
     return find_latest_unconsumed_marker(
-        comments,
+        candidate_comments,
         phase="blocked_resolution_requested",
         completion_phases=_BLOCKED_RESOLUTION_COMPLETION_PHASES,
     )

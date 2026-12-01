@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from backend.core.shared.interfaces.agent_runner import GitHubOperationOutcomeUnknownError
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
 from backend.core.shared.models.runner_recovery import (
     OperationIntent,
@@ -20,6 +21,9 @@ from backend.core.shared.models.runner_recovery import (
     RecoveryRunRecord,
     RecoveryStageRecord,
 )
+
+# 编排层通过装配入口捕获严格账本错误，保留 SQLite 异常的原有传播语义。
+RecoveryStorageError = sqlite3.Error
 
 _SQLITE_BUSY_TIMEOUT_SECONDS = 5
 
@@ -231,11 +235,36 @@ class SqliteRunnerRecoveryStore(IRunnerRecoveryStore):
 
         Returns:
             CAS 成功时为 ``True``。
+
+        Raises:
+            GitHubOperationOutcomeUnknownError: 同一目标的旧草稿 PR 创建尚未对账。
         """
         if not expected_states:
             return False
         expected_placeholders = ", ".join("?" for _ in expected_states)
         with self._transaction() as connection:
+            if new_state is OperationState.IN_FLIGHT:
+                unresolved_pr = connection.execute(
+                    "SELECT prior.operation_key FROM runner_external_operations AS candidate "
+                    "JOIN runner_external_operations AS prior ON prior.run_key = candidate.run_key "
+                    "AND prior.operation_kind = candidate.operation_kind "
+                    "AND prior.target = candidate.target AND prior.operation_key != candidate.operation_key "
+                    "WHERE candidate.operation_key = ? AND candidate.state = ? "
+                    "AND candidate.operation_kind = 'draft_pull_request_create' "
+                    "AND prior.state IN (?, ?) LIMIT 1",
+                    (
+                        operation_key,
+                        OperationState.PENDING.value,
+                        OperationState.IN_FLIGHT.value,
+                        OperationState.UNKNOWN.value,
+                    ),
+                ).fetchone()
+                if unresolved_pr is not None:
+                    raise GitHubOperationOutcomeUnknownError(
+                        "A prior Draft PR create for the same target still requires reconciliation; "
+                        f"operation {unresolved_pr['operation_key']} must be resolved before sending "
+                        f"the revised operation {operation_key}."
+                    )
             cursor = connection.execute(
                 "UPDATE runner_external_operations SET state = ?, remote_reference = ?, "
                 "last_error = ?, updated_at = ?, owner_host = ?, owner_pid = ? "

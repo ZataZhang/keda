@@ -1,6 +1,8 @@
 """三组开发评测的校准资格、单变量配置和完整账本回归。"""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
+import subprocess
 import sys
 import time
 from unittest.mock import Mock
@@ -180,3 +182,103 @@ def test_observed_budget_reaches_production_codex_argv(tmp_path, model, effort):
     assert invocation.argv[-1] == "Actual review body"
     assert observed.invocations[0]["model"] == model
     assert observed.invocations[0]["effort"] == effort
+
+
+def test_run_benchmark_emits_start_heartbeat_and_completion_progress(tmp_path, monkeypatch):
+    """评测调度应在开始、等待超时心跳与单格完成时回调进度，且格式化输出可读。"""
+    import os
+
+    if os.name != "posix":
+        pytest.skip("评测校准依赖 POSIX 进程组")
+
+    from backend.api.cli_typer_eval import _format_eval_progress
+    from backend.core.use_cases.model_benchmark import matrix as matrix_module
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ("git", "-C", str(repo))
+    subprocess.run((*git, "init", "-q", "-b", "main"), check=True)
+    target_file = repo / "value.py"
+    target_file.write_text("VALUE = 1\n", encoding="utf-8")
+    subprocess.run((*git, "add", "value.py"), check=True)
+    subprocess.run(
+        (
+            *git,
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "baseline",
+        ),
+        check=True,
+    )
+    suite_dir = repo / "tasks/evaluation-suites"
+    case_dir = suite_dir / "hb-fixture.d/task-one"
+    (case_dir / "held_out/tests").mkdir(parents=True)
+    (case_dir / "held_out/tests/test_value.py").write_text(
+        "def test_ok(): pass\n", encoding="utf-8"
+    )
+    (case_dir / "gold.patch").write_text("diff\n", encoding="utf-8")
+    (suite_dir / "hb-fixture.yaml").write_text(
+        """id: hb-fixture
+version: 1.0.0
+repo_path: .
+base_ref: main
+cases:
+- id: task-one
+  prompt: Fix it.
+  check_recipe: pytest
+  check_targets: [tests/test_value.py]
+  held_out: [tests/test_value.py]
+  gold_patch: gold.patch
+""",
+        encoding="utf-8",
+    )
+
+    def fake_execute_cell(cell):
+        time.sleep(0.12)
+        record = {
+            "case": cell.case_id,
+            "arm": cell.arm,
+            "repeat": cell.repeat,
+            "execution": {"seconds": 0.12, "delivered": True},
+            "score": {
+                "valid": True,
+                "accepted": cell.arm == "gold",
+                "passed": ["ok"] if cell.arm == "gold" else [],
+                "failure": [] if cell.arm == "gold" else ["fail"],
+                "skipped": [],
+            },
+        }
+        save_json(cell.directory / "result.json", record)
+        return record
+
+    monkeypatch.setattr(matrix_module, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(matrix_module, "execute_cell", fake_execute_cell)
+
+    events = []
+    _, successful = matrix_module.run_benchmark(
+        matrix_module.BenchmarkRequest(
+            mode="calibrate",
+            repo=repo,
+            output=tmp_path / "out",
+            suite="hb-fixture",
+            concurrency=2,
+        ),
+        progress=events.append,
+        heartbeat_seconds=0.04,
+    )
+    assert successful
+    event_types = [item["event"] for item in events]
+    assert event_types[0] == "run_started"
+    assert "cell_started" in event_types
+    assert "heartbeat" in event_types
+    assert event_types.count("cell_finished") == 6
+    rendered = [_format_eval_progress(item) for item in events]
+    assert any(line.startswith("[eval] 开始 hb-fixture") for line in rendered)
+    assert any(line.startswith("[eval] 心跳 ") and "运行中：" in line for line in rendered)
+    assert any("[6/6] 完成 task-one" in line for line in rendered)

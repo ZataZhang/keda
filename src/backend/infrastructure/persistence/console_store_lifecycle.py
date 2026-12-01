@@ -171,19 +171,7 @@ class PrdLifecycleStoreMixin:
                 "ORDER BY occurred_at ASC, id ASC",
                 (run_id,),
             ).fetchall()
-        return [
-            PrdLifecycleEventRecord(
-                run_id=event_row["run_id"],
-                event_key=event_row["event_key"],
-                event_type=event_row["event_type"],
-                phase=event_row["phase"],
-                actor=event_row["actor"],
-                occurred_at=event_row["occurred_at"],
-                detail_json=event_row["detail_json"],
-                status=event_row["status"],
-            )
-            for event_row in event_rows
-        ]
+        return [lifecycle_event_from_row(event_row) for event_row in event_rows]
 
     def list_lifecycle_runs(
         self, *, repo_id: str | None = None, since: str | None = None
@@ -233,6 +221,27 @@ class PrdLifecycleStoreMixin:
     # ─────────────────────────────────────────────────────────────────────────
     # Backlog queue / settings (IBacklogStore duck-type implementation)
     # ─────────────────────────────────────────────────────────────────────────
+
+
+def lifecycle_event_from_row(event_row: sqlite3.Row) -> PrdLifecycleEventRecord:
+    """转换生命周期事件的 SQLite 记录。
+
+    Args:
+        event_row: 包含生命周期事件字段的查询行。
+
+    Returns:
+        生命周期事件模型。
+    """
+    return PrdLifecycleEventRecord(
+        run_id=event_row["run_id"],
+        event_key=event_row["event_key"],
+        event_type=event_row["event_type"],
+        phase=event_row["phase"],
+        actor=event_row["actor"],
+        occurred_at=event_row["occurred_at"],
+        detail_json=event_row["detail_json"],
+        status=event_row["status"],
+    )
 
 
 def _row_to_lifecycle_run(run_row: sqlite3.Row) -> PrdLifecycleRunRecord:

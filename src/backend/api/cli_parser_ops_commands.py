@@ -50,6 +50,7 @@ def add_ops_commands(subparsers: argparse._SubParsersAction) -> None:
         help="Print the install plan without writing anything.",
     )
     add_common_options(workflow_install_parser)
+    _add_workflow_management_commands(workflow_subparsers)
 
     skill_parser = subparsers.add_parser(
         "skill",
@@ -412,3 +413,75 @@ def add_ops_commands(subparsers: argparse._SubParsersAction) -> None:
         help="Include closed Issues and PRs in GitHub marker migration.",
     )
     add_common_options(config_migrate_parser)
+
+
+def _add_workflow_management_commands(
+    workflow_subparsers: argparse._SubParsersAction,
+) -> None:
+    """Register definition-oriented workflow commands shared with Typer."""
+    command_specs: tuple[tuple[str, str], ...] = (
+        ("capabilities", "List registered Agent and tool capabilities."),
+        ("list", "List built-in and repository workflow definitions."),
+        ("show", "Show one workflow definition."),
+        ("validate", "Validate a workflow definition."),
+        ("create", "Copy a built-in template into the repository."),
+        ("apply", "Atomically apply a complete workflow JSON definition."),
+        ("connect", "Add a result branch between workflow nodes."),
+        ("resume", "Resume a persisted workflow run."),
+    )
+    parser_by_action: dict[str, argparse.ArgumentParser] = {}
+    for action_name, help_text in command_specs:
+        command_name = action_name.replace("-", " ")
+        command_parser = workflow_subparsers.add_parser(action_name, help=help_text)
+        command_parser.set_defaults(
+            command=f"workflow {command_name}",
+            workflow_action=action_name,
+        )
+        add_machine_output_options(command_parser)
+        add_common_options(command_parser)
+        parser_by_action[action_name] = command_parser
+
+    node_parser = workflow_subparsers.add_parser("node", help="Add or update workflow nodes.")
+    node_subparsers = node_parser.add_subparsers(dest="workflow_node_command", required=True)
+    for action_name, help_text in (
+        ("add", "Add a node from a JSON specification."),
+        ("update", "Update a node from a JSON specification."),
+    ):
+        node_command_parser = node_subparsers.add_parser(action_name, help=help_text)
+        node_command_parser.set_defaults(
+            command=f"workflow node {action_name}",
+            workflow_action=f"node-{action_name}",
+        )
+        add_machine_output_options(node_command_parser)
+        add_common_options(node_command_parser)
+        parser_by_action[f"node-{action_name}"] = node_command_parser
+
+    parser_by_action["show"].add_argument("workflow_id")
+    parser_by_action["validate"].add_argument("workflow_id")
+    parser_by_action["resume"].add_argument("--run", dest="run_id", required=True)
+
+    create_parser = parser_by_action["create"]
+    create_parser.add_argument("workflow_id")
+    create_parser.add_argument("--from", dest="template_id", required=True)
+
+    apply_parser = parser_by_action["apply"]
+    apply_parser.add_argument("--file", required=True)
+    apply_parser.add_argument("--expected-revision", required=True)
+
+    node_add_parser = parser_by_action["node-add"]
+    node_add_parser.add_argument("workflow_id")
+    node_add_parser.add_argument("--spec", required=True)
+    node_add_parser.add_argument("--expected-revision", required=True)
+
+    node_update_parser = parser_by_action["node-update"]
+    node_update_parser.add_argument("workflow_id")
+    node_update_parser.add_argument("node_id")
+    node_update_parser.add_argument("--spec", required=True)
+    node_update_parser.add_argument("--expected-revision", required=True)
+
+    connect_parser = parser_by_action["connect"]
+    connect_parser.add_argument("workflow_id")
+    connect_parser.add_argument("--from", dest="source_node", required=True)
+    connect_parser.add_argument("--on", dest="on_result", required=True)
+    connect_parser.add_argument("--to", dest="target_node", required=True)
+    connect_parser.add_argument("--expected-revision", required=True)

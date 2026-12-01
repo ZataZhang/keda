@@ -88,6 +88,26 @@ Thumbs.db
 tasks/evidence/**
 !tasks/evidence/**/
 !tasks/evidence/**/*.md
+# Issue #464: sanitized, replayable recovery validation evidence.
+!tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/evidence.json
+!tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/rv-*.txt
+!tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/recovery-regression-tests.txt
+!tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/*.py
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/evidence.json
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/demo.webm
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/validation-20261201/
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/validation-20261201/rv1-baseline.txt
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/validation-20261201/controls.txt
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/*.py
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/*.txt
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/*.png
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/*.webm
+
+# Playwright CLI 快照产物（浏览器验证时生成，不该进版本控制或弄脏 clean-tree 门禁）
+.playwright-cli/
 
 # pytest-testmon SQLite cache
 .testmondata*

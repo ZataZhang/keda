@@ -1,127 +1,130 @@
 "use client";
 
+import { useState } from "react";
 import "@xyflow/react/dist/style.css";
 import { MarkerType, Position, ReactFlow, type Edge, type Node } from "@xyflow/react";
-import type { LifecycleAgentKey, LifecycleSettingsRow } from "@/lib/api/types";
-
-type WorkflowNode = {
-  id: string;
-  x: number;
-  y: number;
-} & ({ role: LifecycleAgentKey } | { label: string });
-
-type WorkflowGraph = {
-  title: string;
-  nodes: WorkflowNode[];
-  edges: Edge[];
-};
-
-const delivery: WorkflowGraph = {
-  title: "代码交付",
-  nodes: [
-    { id: "issue", label: "认领 Issue", x: 0, y: 0 },
-    { id: "implement", role: "implementation", x: 180, y: 0 },
-    { id: "check", label: "执行检查", x: 360, y: 0 },
-    { id: "verify", role: "verifier", x: 540, y: 0 },
-    { id: "gate", label: "交付门禁", x: 720, y: 0 },
-    { id: "review", role: "review", x: 900, y: 0 },
-    { id: "pr", label: "Draft PR", x: 1080, y: 0 },
-    { id: "supervise", role: "supervisor", x: 1280, y: 0 },
-    { id: "fix", role: "fix", x: 415, y: 125 },
-    { id: "closeout", role: "closeout", x: 775, y: 125 },
-  ],
-  edges: [
-    { id: "claim", source: "issue", target: "implement" },
-    { id: "check", source: "implement", target: "check" },
-    { id: "verify", source: "check", target: "verify" },
-    { id: "gate", source: "verify", target: "gate" },
-    { id: "review", source: "gate", target: "review" },
-    { id: "pr", source: "review", target: "pr" },
-    { id: "supervise", source: "pr", target: "supervise", label: "按配置" },
-    { id: "fix", source: "check", target: "fix", label: "失败" },
-    { id: "recheck", source: "fix", target: "check", label: "复查" },
-    { id: "closeout", source: "gate", target: "closeout", label: "材料缺失" },
-    { id: "regate", source: "closeout", target: "gate", label: "复查" },
-  ],
-};
-
-const discussion: WorkflowGraph = {
-  title: "讨论与内容生成",
-  nodes: [
-    { id: "issue", label: "待讨论 Issue", x: 0, y: 0 },
-    { id: "debate", role: "deliberate", x: 230, y: 0 },
-    { id: "prompt", label: "从提示词创建 Issue", x: 230, y: 125 },
-    { id: "generate", role: "content_generation", x: 530, y: 0 },
-    { id: "prd", label: "PRD", x: 800, y: 0 },
-    { id: "body", label: "Issue 正文", x: 800, y: 125 },
-  ],
-  edges: [
-    { id: "debate", source: "issue", target: "debate" },
-    { id: "rework", source: "debate", target: "generate", label: "人工标记后" },
-    { id: "prompt", source: "prompt", target: "generate" },
-    { id: "prd", source: "generate", target: "prd", label: "整理需求" },
-    { id: "body", source: "generate", target: "body", label: "创建 Issue" },
-  ],
-};
-
-const workflows = [delivery, discussion];
+import type {
+  LifecycleAgentKey,
+  LifecycleSettingsRow,
+  WorkflowCapabilityEntry,
+  WorkflowDefinitionEntry,
+  WorkflowDefinitionView,
+  WorkflowNodeDefinition,
+} from "@/lib/api/types";
+import { WorkflowNodeDetail } from "./workflow-node-detail";
 
 interface LifecycleWorkflowGraphsProps {
   rows: LifecycleSettingsRow[];
   bindings: Partial<Record<LifecycleAgentKey, string | null>>;
+  workflows: WorkflowDefinitionEntry[];
+  capabilities: WorkflowCapabilityEntry[];
+  loadError?: string | null;
   onRoleSelect: (role: LifecycleAgentKey, trigger: HTMLButtonElement) => void;
 }
 
-/** 按工作流图定义渲染流程，并从矩阵的生效行读取角色绑定。 */
-export function LifecycleWorkflowGraphs({ rows, bindings, onRoleSelect }: LifecycleWorkflowGraphsProps) {
+/** 从 API 返回的 workflow definition 渲染节点和结果连接。 */
+export function LifecycleWorkflowGraphs({
+  rows,
+  bindings,
+  workflows,
+  capabilities,
+  loadError,
+  onRoleSelect,
+}: LifecycleWorkflowGraphsProps) {
   const roles = new Map(rows.map((row) => [row.key, row]));
-  const assigned = new Set(workflows.flatMap(({ nodes }) =>
-    nodes.flatMap((node) => "role" in node ? [node.role] : []),
-  ));
+  const capabilityById = new Map(capabilities.map((capability) => [capability.id, capability]));
+  const assignedRoles = new Set<LifecycleAgentKey>();
+  const [selectedNode, setSelectedNode] = useState<{
+    node: WorkflowNodeDefinition;
+    definition: WorkflowDefinitionView;
+  } | null>(null);
+
+  if (loadError) {
+    return <p role="alert" className="text-sm text-destructive">工作流定义加载失败：{loadError}</p>;
+  }
+  if (workflows.length === 0) {
+    return <p className="text-sm text-muted-foreground">当前没有可显示的工作流定义。</p>;
+  }
 
   return (
     <div className="space-y-4">
-      {workflows.map((workflow) => {
-        const nodes: Node[] = workflow.nodes.map((node) => {
-          const row = "role" in node ? roles.get(node.role) : undefined;
-          const draft = row && row.key in bindings ? bindings[row.key] : undefined;
+      {workflows.map(({ definition, source }) => {
+        const columns = 5;
+        const nodes: Node[] = definition.nodes.map((node, index) => {
+          const roleValue = node.parameters.role;
+          const role = typeof roleValue === "string" && roles.has(roleValue as LifecycleAgentKey)
+            ? roleValue as LifecycleAgentKey
+            : undefined;
+          const row = role ? roles.get(role) : undefined;
+          if (role) assignedRoles.add(role);
+          const binding = row && row.key in bindings ? bindings[row.key] : undefined;
+          const x = (index % columns) * 220;
+          const y = Math.floor(index / columns) * 135;
           return {
             id: node.id,
-            position: { x: node.x, y: node.y },
+            position: { x, y },
             sourcePosition: Position.Right,
             targetPosition: Position.Left,
             selectable: false,
             data: {
-              label: row ? (
-                <button
-                  type="button"
-                  className="nodrag nopan pointer-events-auto block w-full cursor-pointer rounded-md bg-violet-50 px-2.5 py-2 text-left hover:bg-violet-100 focus-visible:outline-2 dark:bg-violet-950 dark:hover:bg-violet-900"
-                  onClick={(event) => onRoleSelect(row.key, event.currentTarget)}
-                >
-                  <strong className="block">{row.label} ›</strong>
-                  <span className="block break-all">
-                    {draft !== undefined
-                      ? `${draft ?? "解除绑定"} · 待保存`
-                      : row.follows_implementation ? "继承实现" : row.preset_name ?? row.effective_agent ?? "Agent 默认"}
-                  </span>
-                </button>
-              ) : "label" in node ? node.label : node.role,
+              label: (
+                <div className="nodrag nopan pointer-events-auto rounded-md px-2.5 py-2 text-left">
+                  <button
+                    type="button"
+                    className="block w-full text-left hover:text-primary focus-visible:outline-2"
+                    onClick={() => setSelectedNode({ node, definition })}
+                    aria-label={`查看 ${node.name} 节点详情`}
+                  >
+                    <strong className="block">{node.name} ›</strong>
+                    <span className="block text-xs text-muted-foreground">{node.capability} · {node.kind}</span>
+                  </button>
+                  {row ? (
+                    <button
+                      type="button"
+                      className="mt-1 block w-full text-left text-xs text-violet-700 underline-offset-2 hover:underline dark:text-violet-300"
+                      onClick={(event) => onRoleSelect(row.key, event.currentTarget)}
+                    >
+                      {binding !== undefined
+                        ? `${binding ?? "解除绑定"} · 待保存`
+                        : row.follows_implementation
+                          ? "继承实现"
+                          : row.preset_name ?? row.effective_agent ?? "Agent 默认"}
+                      · 编辑阶段预设
+                    </button>
+                  ) : null}
+                </div>
+              ),
             },
-            className: row
-              ? "!border-border !bg-card !p-0 !text-card-foreground"
-              : "!border-border !bg-card !text-card-foreground",
+            className: "!border-border !bg-card !text-card-foreground",
           };
         });
+        const edges: Edge[] = definition.edges.map((edge, index) => ({
+          id: `${definition.id}-${index}-${edge.source}-${edge.target}`,
+          source: edge.source,
+          target: edge.target,
+          label: edge.on_result,
+          animated: false,
+        }));
+        const graphHeight = Math.max(250, Math.ceil(nodes.length / columns) * 145);
+        const graphWidth = Math.max(
+          columns * 220,
+          Math.max(...nodes.map((node) => node.position.x + 200)),
+        );
         return (
-          <section key={workflow.title} className="rounded-lg border bg-muted/20 p-3">
-            <h3 className="mb-2 text-sm font-semibold">{workflow.title}</h3>
-            <div aria-label={workflow.title} tabIndex={0} className="overflow-x-auto">
-              <div className="h-64" style={{ minWidth: Math.max(...nodes.map((node) => node.position.x)) + 200 }}>
+          <section key={definition.id} className="rounded-lg border bg-muted/20 p-3">
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold">{definition.id}</h3>
+              <span className="rounded bg-muted px-2 py-0.5 text-xs">{source === "builtin" ? "内置模板" : "仓库定义"}</span>
+              <code className="text-xs text-muted-foreground">revision {definition.revision}</code>
+              <span className="text-xs text-muted-foreground">触发：{definition.trigger}</span>
+            </div>
+            <div aria-label={`${definition.id} 工作流`} tabIndex={0} className="overflow-x-auto">
+              <div className="relative" style={{ width: graphWidth, height: graphHeight }}>
                 <ReactFlow
                   nodes={nodes}
-                  edges={workflow.edges}
+                  edges={edges}
                   defaultEdgeOptions={{ markerEnd: { type: MarkerType.ArrowClosed }, selectable: false }}
-                  defaultViewport={{ x: 12, y: 26, zoom: 1 }}
+                  defaultViewport={{ x: 12, y: 22, zoom: 0.85 }}
                   nodesDraggable={false}
                   nodesConnectable={false}
                   panOnDrag={false}
@@ -135,7 +138,7 @@ export function LifecycleWorkflowGraphs({ rows, bindings, onRoleSelect }: Lifecy
           </section>
         );
       })}
-      {rows.filter((row) => !assigned.has(row.key)).map((row) => (
+      {rows.filter((row) => !assignedRoles.has(row.key)).map((row) => (
         <button
           key={row.key}
           type="button"
@@ -145,6 +148,13 @@ export function LifecycleWorkflowGraphs({ rows, bindings, onRoleSelect }: Lifecy
           {row.key === "planner" ? "独立问答配置 · kc ask" : row.label}
         </button>
       ))}
+      <WorkflowNodeDetail
+        open={selectedNode !== null}
+        node={selectedNode?.node ?? null}
+        definition={selectedNode?.definition ?? null}
+        capability={selectedNode ? capabilityById.get(selectedNode.node.capability) ?? null : null}
+        onOpenChange={(open) => { if (!open) setSelectedNode(null); }}
+      />
     </div>
   );
 }

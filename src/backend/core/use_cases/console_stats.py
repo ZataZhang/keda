@@ -15,8 +15,9 @@ GitHub 仍是 workflow 状态唯一事实来源；SQLite 只反映 runner 处理
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
-from collections.abc import Callable
+import re
+from collections import Counter, defaultdict
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -25,14 +26,19 @@ from pathlib import Path
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.interfaces.runner_console import (
     DailyRunTrendEntry,
+    FailureAttemptRecord,
     IRunHistoryStore,
     PerformanceAttemptRecord,
+    RunRecord,
 )
 from backend.core.shared.statistics import linear_percentile
 from backend.core.shared.models.agent_runner import (
     IssueSummary,
     RepositoryRunContext,
 )
+
+from backend.core.use_cases.agent_runner_failure import is_provider_capacity_failure
+from backend.core.use_cases.runtime_task_observation import parse_runtime_timestamp
 
 _logger = logging.getLogger(__name__)
 
@@ -492,3 +498,218 @@ def _build_attempt_performance_groups(
             )
         )
     return tuple(performance_groups)
+
+
+@dataclass(frozen=True)
+class FailureCauseCount:
+    """运行失败或阻塞的归因计数及未分类摘要样例。"""
+
+    cause: str
+    count: int
+    example: str | None = None
+
+
+@dataclass(frozen=True)
+class RepeatedIssueFailure:
+    """同一时间窗内反复未完成的 Issue。"""
+
+    repo_id: str
+    issue_number: int
+    total_runs: int
+    failed: int
+    blocked: int
+    non_completed: int
+    latest_error_summary: str | None
+
+
+@dataclass(frozen=True)
+class AgentFailureRate:
+    """执行器的失败率和渠道故障计数。"""
+
+    agent: str
+    total_attempts: int
+    failed_attempts: int
+    failure_rate: float
+    provider_or_network_failures: int
+    provider_capacity_failures: int
+    network_failures: int
+
+
+@dataclass(frozen=True)
+class FailureDiagnostics:
+    """指定历史窗口的失败诊断结果。"""
+
+    window_days: int
+    total_runs: int
+    completed: int
+    failed: int
+    blocked: int
+    completion_rate: float
+    causes: tuple[FailureCauseCount, ...]
+    repeated_issues: tuple[RepeatedIssueFailure, ...]
+    agents: tuple[AgentFailureRate, ...]
+
+
+_FAILURE_CAUSE_PATTERNS = (
+    ("harness_gate_validation", r"harness|证据门禁"),
+    ("pre_pr_review_loop", r"pre[-_ ]pr review|review loop|发布前审查|评审循环"),
+    (
+        "validation_or_review_blocked",
+        r"validat|verifi|review.*block|block.*review|human action|forbidden|"
+        r"dependency environment|人工介入|验证|复验|评审阻塞|依赖环境",
+    ),
+    (
+        "runner_or_config_error",
+        r"runner|config|worktree|unknown model preset|has no attribute|cannot import|"
+        r"run control|command not found|no such file|not installed|"
+        r"permission denied|配置|找不到命令",
+    ),
+    ("exhausted_retries", r"retr(?:y|ies).*exhaust|max(?:imum)? retr|after \d+ attempts|重试耗尽"),
+)
+_NETWORK_FAILURE_PATTERN = re.compile(
+    r"disconnect|socket.*closed|connection (?:reset|closed|refused|error|lost)|"
+    r"reconnecting\.\.\.|remotechat\.stream|error_during_execution|unexpected status|"
+    r"econnreset|broken pipe|network (?:error|failure)|bad gateway|service unavailable|"
+    r"gateway time-?out|read timeout|timed out|\b50[234]\b|断连|连接中断|网络错误",
+    re.IGNORECASE,
+)
+_PROVIDER_QUOTA_PATTERN = re.compile(
+    r"provider_capacity|quota|spend limit|usage limit|rate limit|\b429\b|"
+    r"resource.exhausted|credit.*(?:exhaust|insufficient)|配额|限流|额度",
+    re.IGNORECASE,
+)
+
+
+def _is_provider_capacity_summary(summary: str) -> bool:
+    """检测历史摘要中的渠道额度与容量故障。"""
+    return bool(_PROVIDER_QUOTA_PATTERN.search(summary)) or is_provider_capacity_failure(
+        RuntimeError(summary)
+    )
+
+
+def _failure_cause(summary: str) -> str:
+    """按稳定优先级归类，优先识别上游渠道故障与具体门禁。"""
+    if _is_provider_capacity_summary(summary) or _NETWORK_FAILURE_PATTERN.search(summary):
+        return "provider_quota_or_network"
+    for cause, pattern in _FAILURE_CAUSE_PATTERNS:
+        if re.search(pattern, summary, re.IGNORECASE):
+            return cause
+    return "other"
+
+
+def _build_agent_failure_rates(
+    attempt_records: Sequence[FailureAttemptRecord],
+) -> tuple[AgentFailureRate, ...]:
+    """将尝试结果按执行器聚合，单次渠道故障只计一次。"""
+    attempts_by_agent: dict[str, list[FailureAttemptRecord]] = defaultdict(list)
+    for attempt_record in attempt_records:
+        attempts_by_agent[attempt_record.agent or "未记录"].append(attempt_record)
+    agent_rates = []
+    for agent, attempts in attempts_by_agent.items():
+        failed_attempts = [attempt for attempt in attempts if attempt.failure_type != "success"]
+        provider_count = network_count = 0
+        for attempt in failed_attempts:
+            if attempt.failure_type == "provider_capacity" or _is_provider_capacity_summary(
+                attempt.detail
+            ):
+                provider_count += 1
+            elif _NETWORK_FAILURE_PATTERN.search(attempt.detail):
+                network_count += 1
+        agent_rates.append(
+            AgentFailureRate(
+                agent=agent,
+                total_attempts=len(attempts),
+                failed_attempts=len(failed_attempts),
+                failure_rate=len(failed_attempts) / len(attempts),
+                provider_or_network_failures=provider_count + network_count,
+                provider_capacity_failures=provider_count,
+                network_failures=network_count,
+            )
+        )
+    return tuple(
+        sorted(
+            agent_rates,
+            key=lambda rate: (-rate.failure_rate, -rate.failed_attempts, rate.agent),
+        )
+    )
+
+
+def build_failure_diagnostics(
+    run_records: Sequence[RunRecord],
+    attempt_records: Sequence[FailureAttemptRecord],
+    *,
+    days: int,
+    repeat_threshold: int = 3,
+) -> FailureDiagnostics:
+    """聚合已按查询窗口筛选的历史记录。
+
+    Args:
+        run_records: 指定时间窗内的运行记录。
+        attempt_records: 指定时间窗内的尝试记录。
+        days: 请求的回看天数，用于输出窗口信息。
+        repeat_threshold: 同一 Issue 的非完成运行次数下限。
+
+    Returns:
+        运行概览、确定性归因、反复未完成的 Issue 和执行器尝试统计。
+    """
+    outcomes = Counter(run.outcome for run in run_records)
+    issues: dict[tuple[str, int], list[RunRecord]] = defaultdict(list)
+    causes: Counter[str] = Counter()
+    other_example = None
+    # 先遍历最新记录，为未分类摘要选取最近的样例。
+    earliest = datetime.min.replace(tzinfo=timezone.utc)
+    ordered_runs = sorted(
+        run_records,
+        key=lambda run: (
+            parse_runtime_timestamp(run.finished_at) or earliest,
+            run.record_id or 0,
+        ),
+        reverse=True,
+    )
+    for run in ordered_runs:
+        issues[(run.repo_id, run.issue_number)].append(run)
+        if run.outcome in {"failed", "blocked"}:
+            summary = run.error_summary or ""
+            cause = _failure_cause(summary)
+            causes[cause] += 1
+            if cause == "other" and summary and other_example is None:
+                other_example = summary[:160]
+
+    repeated_issues = []
+    for (repo_id, issue_number), issue_runs in issues.items():
+        issue_outcomes = Counter(run.outcome for run in issue_runs)
+        non_completed = len(issue_runs) - issue_outcomes["completed"]
+        if non_completed >= repeat_threshold:
+            repeated_issues.append(
+                RepeatedIssueFailure(
+                    repo_id=repo_id,
+                    issue_number=issue_number,
+                    total_runs=len(issue_runs),
+                    failed=issue_outcomes["failed"],
+                    blocked=issue_outcomes["blocked"],
+                    non_completed=non_completed,
+                    latest_error_summary=next(
+                        (run.error_summary for run in issue_runs if run.outcome != "completed"),
+                        None,
+                    ),
+                )
+            )
+    return FailureDiagnostics(
+        window_days=days,
+        total_runs=len(run_records),
+        completed=outcomes["completed"],
+        failed=outcomes["failed"],
+        blocked=outcomes["blocked"],
+        completion_rate=outcomes["completed"] / len(run_records) if run_records else 0.0,
+        causes=tuple(
+            FailureCauseCount(cause, count, other_example if cause == "other" else None)
+            for cause, count in sorted(causes.items(), key=lambda count: (-count[1], count[0]))
+        ),
+        repeated_issues=tuple(
+            sorted(
+                repeated_issues,
+                key=lambda issue: (-issue.non_completed, issue.repo_id, issue.issue_number),
+            )
+        ),
+        agents=_build_agent_failure_rates(attempt_records),
+    )

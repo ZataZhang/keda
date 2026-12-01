@@ -20,8 +20,7 @@ from pathlib import Path
 from backend.core.shared.models.agent_model_preset import AgentModelPreset
 from backend.core.shared.models.agent_runner import AppConfig, RepositoryRunContext
 
-#: CLI 一次性预设的合成条目名（双下划线前缀降低与运维手写预设撞名的概率）。
-CLI_PRESET_NAME = "__cli_preset__"
+from backend.core.shared.models.agent_runner_config import CLI_PRESET_NAME
 
 
 def cli_preset_flag_values(
@@ -100,15 +99,8 @@ def _anchor_context(
             effort_override if effort_override is not None else declared_preset.reasoning_effort
         ),
     )
-    merged_presets = {**config.agent_presets, CLI_PRESET_NAME: synthesized_preset}
-    # 合成绑定写在**全局层**：仓库层 .kedacode.toml 的同键声明仍会赢过它——
-    # 这是既有的两层语义；CLI 一次性旗标的语义是"锚定并覆盖预设字段"，
-    # 而不是压过仓库层的显式绑定。PRD 块（随 Issue 流动）仍为最高。
-    merged_presets_config = dataclasses.replace(
-        config.lifecycle_presets, global_layer={anchored_stage: CLI_PRESET_NAME}
-    )
-    updated_config = dataclasses.replace(
-        config, agent_presets=merged_presets, lifecycle_presets=merged_presets_config
+    updated_config = config.with_one_shot_model_preset(
+        synthesized_preset, anchored_stage=anchored_stage
     )
     return dataclasses.replace(context, config=updated_config)
 

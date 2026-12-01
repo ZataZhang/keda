@@ -78,6 +78,14 @@ executable. Availability has exactly one source of truth — the registered `bin
 
 ## Execute and never do
 
+### CLI 升级与 daemon 恢复
+
+1. 用 `kc registry list` 记下哪些托管 daemon 正在运行，并确认是否有手动启动的 Runner 或 Console 共用同一套 CLI。优先等在途任务结束；`kc registry stop --repo-id <id>` 会中断该仓库仍在执行的任务。手动启动的进程按原启动方式停止。
+2. 按当前安装方式升级，例如 `uv tool upgrade kedacode` 或 `brew upgrade kedacode`。KedaCode 源码仓库用 `just reinstall-kc` 打包重装全局 CLI，开发调试用 `uv run kc`。用 `kc --version` 确认安装成功后再继续。
+3. 用 `kc registry start` 按仓库 ID 启动原先在跑的托管 daemon。仓库级启动命令和独立 supervisor 选项见 `docs/guides/agent-runner.md` 的「启动与停止托管 daemon」一节。按原方式启动手动 Runner 和 Console，再用 `kc daemon status --json` 核对 daemon 已启动及其加载版本。
+
+重启后，启用了崩溃对账的 daemon 会检查本机遗留的 `agent/running` 任务。worktree 完好且有可续传会话时，重新入队后接回原会话；没有可续传会话时用新会话重跑。worktree 无法解析或恢复预算耗尽时会标记失败。已有的 `agent/failed` 和 `agent/blocked` 不会因重启自动重跑。详见仓库 `docs/guides/agent-runner.md` 的崩溃对账说明。
+
 ### 协作标记升级与显式迁移
 
 新版只读写 `kc:` 协作标记和 `KC_EXEC` 执行标记，旧标记不会被识别。

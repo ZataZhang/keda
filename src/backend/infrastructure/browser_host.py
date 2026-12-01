@@ -20,7 +20,22 @@ from backend.infrastructure.child_env import AGENT_BROWSER_ENV, build_e2e_child_
 
 _URL_ENV = "KC_BROWSER_URL"
 _TOKEN_ENV = "KC_BROWSER_TOKEN"
+# 受限沙箱（如 verifier 的 macOS seatbelt）会拒绝 Chromium 的 MachPort rendezvous
+# 注册；单进程模式不创建该 rendezvous，便于在沙箱内复现真实浏览器验证。
+_SINGLE_PROCESS_ENV = "KC_BROWSER_SINGLE_PROCESS"
 _COMMAND_TIMEOUT = 75
+_NO_PENDING_FILE_CHOOSER = (
+    "No pending file chooser is active in the current tab. "
+    "Click a page upload control before running kc browser upload."
+)
+_STALE_FILE_CHOOSER_ERRORS = (
+    "not attached to the dom",
+    "detached from the dom",
+    "detached from document",
+    "execution context was destroyed",
+    "frame was detached",
+    "target closed",
+)
 
 
 def request_browser_command(arguments: list[str]) -> dict:
@@ -115,7 +130,7 @@ class BrowserHost:
                 return {"returncode": 1, "stdout": "", "stderr": str(exc)}
 
     def _run(self, arguments: list[str], *, timeout: int = _COMMAND_TIMEOUT) -> dict:
-        """从受控工作目录执行官方 CLI，配置和会话身份由宿主持有。"""
+        """以本次工作树作为文件边界执行官方 CLI，配置和会话身份由宿主持有。"""
         executable = shutil.which("playwright-cli")
         if executable is None:
             raise ValueError(
@@ -123,13 +138,16 @@ class BrowserHost:
             )
         self.runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
         browser_config = self.runtime / "browser.json"
+        launch_options: dict[str, object] = {"headless": True}
+        if os.environ.get(_SINGLE_PROCESS_ENV) == "1":
+            launch_options["args"] = ["--single-process"]
         browser_config.write_text(
             json.dumps(
                 {
                     "browser": {
                         "browserName": "chromium",
                         "isolated": True,
-                        "launchOptions": {"headless": True},
+                        "launchOptions": launch_options,
                     },
                     "timeouts": {"navigation": 30000, "action": 10000},
                 }
@@ -151,9 +169,10 @@ class BrowserHost:
             if not name.startswith(("PLAYWRIGHT_", "PWTEST_", "NODE_OPTIONS"))
         }
         child_env["PWTEST_CLI_GLOBAL_CONFIG"] = str(self.runtime)
+        # Playwright CLI 默认只允许访问其客户端工作区内的文件；工作目录固定为本次工作树。
         completed = subprocess.run(
             command,
-            cwd=self.runtime,
+            cwd=self.worktree,
             env=child_env,
             capture_output=True,
             text=True,
@@ -162,11 +181,30 @@ class BrowserHost:
             timeout=timeout,
             check=False,
         )
-        return {
+        outcome = {
             "returncode": completed.returncode,
             "stdout": completed.stdout,
             "stderr": completed.stderr,
         }
+        cli_error = f"{completed.stdout}\n{completed.stderr}".casefold()
+        has_no_pending_chooser = (
+            action == "upload"
+            and completed.returncode != 0
+            and "browser_file_upload" in cli_error
+            and ("related modal state" in cli_error or "no file chooser visible" in cli_error)
+        )
+        # 导航或标签页切换会让 Playwright 先报上下文销毁，未必走到
+        # ``fileChooser.setFiles``；upload 只服务于待处理 chooser，这些都归为失效请求。
+        has_stale_chooser = (
+            action == "upload"
+            and completed.returncode != 0
+            and "non-multiple file input" not in cli_error
+            and any(error_fragment in cli_error for error_fragment in _STALE_FILE_CHOOSER_ERRORS)
+        )
+        if has_no_pending_chooser or has_stale_chooser:
+            outcome["stdout"] = ""
+            outcome["stderr"] = _NO_PENDING_FILE_CHOOSER
+        return outcome
 
     def close(self) -> None:
         """关闭本次会话；异常退出时由浏览器的空闲超时继续兜底回收。"""

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -32,6 +31,7 @@ from backend.core.use_cases.agent_runner_blocked_claim import BlockedWorktreeCla
 from backend.core.use_cases.agent_runner_claim_arbitration import ClaimArbitrationLost
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_direct_pr_label import PublishStageSelection
+from backend.core.use_cases.agent_runner_factory import RecoveryStorageError
 from backend.core.use_cases.agent_runner_failure_marking import (
     _mark_issue_blocked,
     _mark_issue_failed,
@@ -82,6 +82,7 @@ from backend.core.use_cases.agent_runner_validation_gate import process_validati
 from backend.core.use_cases.agent_runner_workflow import claim_blocked_issue
 from backend.core.use_cases.agent_runner_worktree_probe import (
     _has_existing_local_commit_ready_for_publish,
+    _read_issue_worktree_head,
     _worktree_needs_rebase_recovery,
 )
 from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
@@ -208,9 +209,9 @@ def _write_recovery_report(
     if storage_error is not None:
         status_line = "⏸️ 本地恢复账本不可用；已停止后续外部写入。"
         next_step = (
-            "修复本机存储空间或 SQLite 文件后，先核对 GitHub 上的现存对象，再使用 `kc run --issue "
+            "修复本机存储空间或 SQLite 文件后，先核对 GitHub 上的现存对象，"
+            f"再使用 `kc run --issue {issue.number}` 继续。"
         )
-        f"{issue.number}` 继续。"
     elif recovery_run.recovery_state == "needs_human":
         status_line = "⏸️ 自动恢复预算耗尽或需要人工处理；业务写入已停止。"
         next_step = _recovery_next_step(recovery_run.failure_category, issue.number)
@@ -221,13 +222,17 @@ def _write_recovery_report(
             else "下次 daemon 调度"
         )
         status_line = f"⏳ 暂停至 {resume_at_utc} UTC；现有成果与操作账本已保留。"
-        next_step = "daemon 到期后会从失败阶段继续；显式运行 `kc run --issue "
-        f"{issue.number}` 也会先对账未决写入。"
+        next_step = (
+            "daemon 到期后会从失败阶段继续；"
+            f"显式运行 `kc run --issue {issue.number}` 也会先对账未决写入。"
+        )
     operation_lines = [
         f"- `{record.intent.operation_kind}` `{_sanitize_recovery_diagnostic(record.intent.target)}`："
         f"`{record.state.value}`，操作键 `{record.intent.operation_key}`"
         for record in unresolved_operations
     ] or ["- 无未决操作记录；仍需先确认远端目标状态。"]
+    if storage_error is not None:
+        operation_lines = ["- 恢复账本不可用，未决写入状态未知；请先核对远端。"]
     diagnostic = _sanitize_recovery_diagnostic(storage_error or recovery_run.error_summary)
     report_text = "\n".join(
         [
@@ -451,7 +456,7 @@ def _process_single_issue(
             category = RecoveryFailureCategory.AUTH
         elif isinstance(exc, GitHubOperationOutcomeUnknownError):
             category = RecoveryFailureCategory.OUTCOME_UNKNOWN
-        elif isinstance(exc, sqlite3.Error) or "conflict" in safe_diagnostic.lower():
+        elif isinstance(exc, RecoveryStorageError) or "conflict" in safe_diagnostic.lower():
             category = RecoveryFailureCategory.FATAL_STATE
         else:
             category = classify_recovery_failure(
@@ -502,7 +507,7 @@ def _process_single_issue(
                 recovery_run=recovery_run,
                 recovery_store=recovery_store,
             )
-        except sqlite3.Error as store_error:
+        except RecoveryStorageError as store_error:
             storage_write_failed = True
             release_claim_on_exit = False
             diagnostic = _sanitize_recovery_diagnostic(str(store_error))
@@ -850,6 +855,7 @@ def _process_single_issue(
     ) as exc:
         # 这些情况都是「等人」而非「执行失败」：Issue 进入可恢复的 agent/blocked，
         # 人给出决定后 `kc blocked-continue` 继续，不占用 agent/failed 语义。
+        blocked_head_sha = _read_issue_worktree_head(repo_path, issue, config, process_runner)
         _mark_issue_blocked(
             issue=issue,
             config=config,
@@ -867,7 +873,8 @@ def _process_single_issue(
             event_type=LifecycleEventType.BLOCKED,
             outcome="blocked",
             actor="runner",
-            detail={"error_summary": str(exc)},
+            event_key=f"blocked:{run_started_at.isoformat()}",
+            detail={"error_summary": str(exc), "head_sha": blocked_head_sha},
         )
         _append_run_record_locked(
             run_history_store=run_history_store,
@@ -910,7 +917,7 @@ def _process_single_issue(
         )
         output_view.update_status(issue.number, "skipped")
         return 0
-    except sqlite3.Error as exc:
+    except RecoveryStorageError as exc:
         # 严格恢复账本不可写时禁止继续用 best-effort GitHub 标记掩盖故障。
         storage_write_failed = True
         release_claim_on_exit = False

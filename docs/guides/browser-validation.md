@@ -26,6 +26,8 @@ kc browser snapshot
 kc browser click e5
 kc browser fill e8 '测试组织'
 kc browser press Enter
+kc browser click e12
+kc browser upload tasks/evidence/issue-466/sample.pdf
 kc browser screenshot --filename tasks/evidence/issue-137/workspace.png
 kc browser close
 ```
@@ -34,13 +36,16 @@ kc browser close
 
 其他动作包括 `goto`、`find`、`dblclick`、`type`、`hover`、`check`、`uncheck`、`select`、`resize`、`reload`、`go-back`、`go-forward`、`tab-list`、`tab-new`、`tab-select`、`tab-close`、`dialog-accept` 与 `dialog-dismiss`。完整入口使用 `kc browser --help` 查询。动作结果沿用 Playwright CLI 文本，动作失败返回非零退出码。
 
+自定义上传按钮使用两个独立命令：先从快照中取得按钮引用并执行 `kc browser click <ref>`，再执行
+`kc browser upload <工作树内文件>...`。支持多个普通文件。宿主会先解析真实路径，拒绝缺失文件、目录、工作树外路径及逃逸工作树的符号链接。当前标签页没有待处理文件选择请求（例如已切换标签页或发生导航）时，命令会提示先点击页面上传控件；单选控件收到多个文件时会返回明确错误。
+
 ## 生命周期与隔离
 
 runner 在每次可写 Agent 调用期间创建一个仅监听 `127.0.0.1` 随机端口的内部通道，通过 `KC_BROWSER_URL`、`KC_BROWSER_TOKEN` 向该调用传递连接。第一次 `open` 才在宿主进程启动 Chromium，`status` 只查询通道状态。
 
 本机进程执行器通过 `IProcessRunner.supports_browser_host` 声明通道能力，协议路由适配器和 Issue 日志分流包装器均转发该声明。远端执行器和未声明此能力的自定义适配器沿用原有 prompt 与调用行为。
 
-浏览器命令由 runner 宿主执行，Chromium 在 Agent shell 沙箱外创建。该通道是调用期内部能力，每次调用使用独立的随机会话身份和内存浏览器上下文，并行任务、恢复调用及独立 verifier 分别建立会话。
+浏览器命令由 runner 宿主执行，Chromium 在 Agent shell 沙箱外创建。该通道是调用期内部能力，每次调用使用独立的随机会话身份和内存浏览器上下文，并行任务、恢复调用及独立 verifier 分别建立会话。默认使用 Chromium 多进程模式；在独立 verifier 的 macOS seatbelt 等受限环境中，可设置 `KC_BROWSER_SINGLE_PROCESS=1` 让宿主以 `--single-process` 启动 Chromium，避免 MachPort rendezvous 被拒绝。该开关只用于隔离的无头验证会话。
 
 调用结束或抛错时关闭会话。headless 会话空闲五分钟后由 Playwright CLI 自动关闭，runner 意外退出时同样适用。命令墙钟上限为 75 秒，页面导航上限为 30 秒。宿主临时配置位于 `~/.kedacode/browser-host/`，正常收尾会清理。
 

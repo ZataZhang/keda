@@ -42,6 +42,16 @@ _logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
+class PreparedPrd:
+    """工作流已生成、待发布的仓库相对 PRD 产物。"""
+
+    relative_path: str
+    text: str
+    source: str
+    previous_text: str
+
+
+@dataclass(frozen=True)
 class CreatePrdFromIssueRequest:
     """创建 PRD 的输入参数。
 
@@ -67,6 +77,7 @@ class CreatePrdFromIssueRequest:
     queue_ready: bool = False
     worktree_path: Path | None = None
     process_runner: IProcessRunner | None = None
+    prepared: PreparedPrd | None = None
 
 
 _TYPE_ACRONYMS: dict[str, str] = {
@@ -395,14 +406,29 @@ def create_prd_from_issue(
     # 开 draft PR）；否则写入主仓库目录（仅生成、不发布——供隔离单测）。
     base_path = request.worktree_path or repo_path
 
-    prd_path = _resolve_prd_path(repo_path=base_path, issue=issue)
+    prepared = request.prepared
+    if prepared is None:
+        prd_path = _resolve_prd_path(repo_path=base_path, issue=issue)
+    else:
+        prd_path = (base_path / prepared.relative_path).resolve()
+        if not prd_path.is_relative_to(
+            (base_path / "tasks" / "pending").resolve()
+        ) or not prd_path.is_relative_to(base_path.resolve()):
+            raise ValueError("工作流 PRD 必须位于目标工作树的 tasks/pending 目录。")
+        prd_path.parent.mkdir(parents=True, exist_ok=True)
     existing_prd_text = _extract_existing_prd_text(prd_path)
     is_rewrite = bool(existing_prd_text)
 
     comments = github_client.list_issue_comments(issue.number)
     gc_config = request.generated_content_config
 
-    if gc_config is not None and gc_config.enabled:
+    if prepared is not None:
+        if existing_prd_text not in {prepared.previous_text, prepared.text}:
+            raise ValueError("生成后 PRD 已被修改，需要重新生成。")
+        prd_text = prepared.text
+        prd_source = prepared.source
+        is_rewrite = bool(prepared.previous_text)
+    elif gc_config is not None and gc_config.enabled:
         gc_context = build_prd_context(
             issue=issue,
             comments=comments,
@@ -453,6 +479,8 @@ def create_prd_from_issue(
     labels_to_add = ["source/prd"]
     if request.queue_ready:
         labels_to_add.append(labels_config.ready)
+        if prepared is not None:
+            labels_to_remove.append(labels_config.running)
 
     github_client.edit_issue_labels(
         issue.number,
