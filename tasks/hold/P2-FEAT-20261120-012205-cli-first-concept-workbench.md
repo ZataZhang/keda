@@ -1,5 +1,7 @@
 # PRD: CLI 优先的构想工作台与可替换客户端
 
+> ⏸️ **Hold（暂缓）**：2026-12-01 移入 `tasks/hold/`。原因：当前聚焦 GitHub 交付链与配对评测；构想讨论现阶段可通过主 Agent 与 Idea Inbox 覆盖，待出现必须共享会话与自定义前端的真实高频场景后再移回排期。
+
 > ✅ **交付前置**：无，可立即开工。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
@@ -439,3 +441,7 @@ erDiagram
 - Related PRD status: 待核对相关任务。
 - Requirements and risks: 待按最终树和验证证据核对。
 - Reconciled differences: 待记录。
+
+### PRD Change Log
+
+- 2026-12-01（Type: doc）：移入 `tasks/hold/`，暂缓排期直至主交付链与评测收敛且出现自定义独立客户端的明确使用场景。

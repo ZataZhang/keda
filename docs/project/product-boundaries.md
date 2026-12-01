@@ -8,7 +8,7 @@ KedaCode 以 `kc` CLI 为核心，编排从 GitHub Issue 到 PR 的本地交付�
 
 自定义前端先按独立运行的本机插件接入。桌面插件通过本地进程调用 `kc`，Web 插件由本机服务代调预设命令并返回结构化结果。比如任务列表插件可在已配置仓库里运行 `kc issue list --state open --json`，用返回结果渲染页面。插件通过 `kc schema --json` 确认可用参数、输出格式和退出码。机读契约见 [Agent Runner 指南](../guides/agent-runner.md)。
 
-首版先用独立客户端验证替换能力。[构想工作台 PRD](https://github.com/ZataZhang/keda/blob/main/tasks/pending/P2-FEAT-20261120-012205-cli-first-concept-workbench.md)已规划让默认界面和自建客户端读取、继续同一个会话，可作为共享状态的首个验证场景。出现多个可复用插件或集中分发需求后，再评估统一安装和管理。
+首版先用独立客户端验证替换能力。[构想工作台 PRD](https://github.com/ZataZhang/keda/blob/main/tasks/hold/P2-FEAT-20261120-012205-cli-first-concept-workbench.md)已规划让默认界面和自建客户端读取、继续同一个会话，可作为共享状态的首个验证场景。出现多个可复用插件或集中分发需求后，再评估统一安装和管理。
 
 ## 任务准入与交付
 
@@ -25,7 +25,7 @@ KedaCode 以 `kc` CLI 为核心，编排从 GitHub Issue 到 PR 的本地交付�
 
 ## 候选扩展
 
-- **FreshAI 本机执行器。** FreshAI 管理通用工作项、运行记录与评审，Keda 管理本机凭证、路径、隔离执行和 Apply 回执。先等 FreshAI 的 Worker Contract 落地，再评审 Keda 连接器。若实际使用反复需要在普通文件夹上执行与评审，首版用单机 CLI 验证复用收益。实施范围与前置条件见[连接器 PRD](https://github.com/ZataZhang/keda/blob/main/tasks/pending/P2-FEAT-20261107-162227-freshai-local-executor-connector.md)。
+- **FreshAI 本机执行器。** FreshAI 管理通用工作项、运行记录与评审，Keda 管理本机凭证、路径、隔离执行和 Apply 回执。先等 FreshAI 的 Worker Contract 落地，再评审 Keda 连接器。若实际使用反复需要在普通文件夹上执行与评审，首版用单机 CLI 验证复用收益。实施范围与前置条件见[连接器 PRD](https://github.com/ZataZhang/keda/blob/main/tasks/hold/P2-FEAT-20261107-162227-freshai-local-executor-connector.md)。
 - **代码托管平台。** GitHub 是主工作流。其他平台的工作由[仓库平台选择](https://github.com/ZataZhang/keda/issues/398)和 [Gitea 对接](https://github.com/ZataZhang/keda/issues/416)承接。
 
 原版工作流、FreshAI 边界图和其他设计问题可从[路线历史](roadmap-history.md)回看。
