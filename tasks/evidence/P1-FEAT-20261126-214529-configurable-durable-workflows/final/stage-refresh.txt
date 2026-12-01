@@ -1,0 +1,20 @@
+CLI ['workflow', 'create', 'rv-stage-refresh', '--from', 'delivery'] 0
+CLI ['workflow', 'apply', '--file', '/tmp/kc-rv-workflow-stage-refresh-7g6vi79t/refresh.json', '--expected-revision', 'c1cf53487ee4e141fb95d2e42a6a6be33007e8f8b6d48f9f6c483488c2e5c39c'] 0
+CLI ['run', '--issue', '73', '--workflow', 'rv-stage-refresh'] 5
+READ_BEFORE True
+PATCH 200 True
+CLI ['workflow', 'resume', '--run', 'f0c0e32d-db0d-49b0-95b4-2327f23f5044'] 0
+ACTUAL_CALLS [['--model', 'rv-before'], ['--model', 'rv-after']] MODELS_IN_HISTORY ['rv-before', 'rv-after'] FROZEN_REVISION 4f93b6d4a0caf7e21e5fb8eed47190db4048e2d85e9b0ac6e0b780a64b2e75ee
+PASS: real settings save refreshed the next CLI stage and preserved historical model.
+API_LOG INFO:     Started server process [292]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:18773 (Press CTRL+C to quit)
+2026-12-01 03:39:59 - backend.core.use_cases.monitor_snapshots - INFO - monitor_snapshots.py:704 - Monitor sync initial pass: 1 repositories have no snapshot yet.
+2026-12-01 03:39:59 - backend.core.use_cases.monitor_snapshots - INFO - monitor_snapshots.py:704 - Monitor sync initial pass: 1 repositories have no snapshot yet.
+INFO:     127.0.0.1:53072 - "GET /api/v1/agent-runner/lifecycle-settings?scope=repository&repo_id=rv-issue-457 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53078 - "PATCH /api/v1/agent-runner/lifecycle-settings HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [292]

@@ -278,7 +278,12 @@ def _run_context(repo_path: Path) -> SimpleNamespace:
 
 
 @contextmanager
-def _cli_patches(client: FakeGitHubClient, *, live_daemon_pid: int | None):
+def _cli_patches(
+    client: FakeGitHubClient,
+    *,
+    live_daemon_pid: int | None,
+    repo_path: Path = Path("/tmp/repo"),
+):
     """把 ``iar run`` 的分发打桩到 Fake 客户端与假 daemon 上，并记录是否真正开跑。"""
     runs: list[dict] = []
 
@@ -304,7 +309,7 @@ def _cli_patches(client: FakeGitHubClient, *, live_daemon_pid: int | None):
         ),
         patch("backend.api.cli.run_agent_repositories_once", side_effect=_fake_run),
     ):
-        resolve_targets.return_value = [_run_context(Path("/tmp/repo"))]
+        resolve_targets.return_value = [_run_context(repo_path)]
         yield runs
 
 
@@ -316,13 +321,14 @@ def _main(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> int:
     return main(argv)
 
 
+@pytest.mark.parametrize("workflow_args", [(), ("--workflow", "delivery")])
 def test_cli_run_on_foreign_live_claim_exits_conflict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow_args: tuple[str, ...]
 ) -> None:
     """定向到他人活跃认领的 Issue → CONFLICT(5)，且不进入执行。"""
     client = _client(labels=(CONFIG.labels.running,), claims=(("runner-remote", 555, NOW),))
     with _cli_patches(client, live_daemon_pid=None) as runs:
-        exit_code = _main(["run", "--issue", "7"], monkeypatch)
+        exit_code = _main(["run", "--issue", "7", *workflow_args], monkeypatch)
 
     assert exit_code == int(ExitCode.CONFLICT)
     assert runs == []
@@ -369,12 +375,13 @@ def test_cli_run_on_unreadable_claim_records_exits_conflict(
     assert runs == []
 
 
+@pytest.mark.parametrize("workflow_args", [(), ("--workflow", "delivery")])
 def test_cli_run_on_closed_issue_exits_not_found(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow_args: tuple[str, ...]
 ) -> None:
     """定向到已关闭的 Issue → NOT_FOUND(3)。"""
     with _cli_patches(_client(state="CLOSED"), live_daemon_pid=None) as runs:
-        exit_code = _main(["run", "--issue", "7"], monkeypatch)
+        exit_code = _main(["run", "--issue", "7", *workflow_args], monkeypatch)
 
     assert exit_code == int(ExitCode.NOT_FOUND)
     assert runs == []
@@ -394,16 +401,41 @@ def test_cli_run_on_unreadable_issue_exits_not_found(
     assert runs == []
 
 
+@pytest.mark.parametrize("workflow_args", [(), ("--workflow", "delivery")])
 def test_cli_run_on_blocked_issue_suggests_blocked_continue(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow_args: tuple[str, ...]
 ) -> None:
     """定向到 blocked 且无解除标记 → 非零退出并提示 iar blocked-continue。"""
     client = _client(labels=(CONFIG.labels.blocked,))
     with _cli_patches(client, live_daemon_pid=None) as runs:
-        exit_code = _main(["run", "--issue", "7"], monkeypatch)
+        exit_code = _main(["run", "--issue", "7", *workflow_args], monkeypatch)
 
     assert exit_code == int(ExitCode.CONFLICT)
     assert runs == []
+
+
+def test_cli_workflow_rejects_unmet_dependencies_before_run_creation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """前置 Issue 仍开放时拒绝启动，保留 Issue 与本机运行状态。"""
+    from backend.core.use_cases.agent_runner_dependencies import format_dependency_marker
+
+    client = _client()
+    client._issue_states[8] = "OPEN"
+    client.set_issue_body(7, format_dependency_marker(issue_numbers=(8,)))
+    with (
+        _cli_patches(client, live_daemon_pid=None, repo_path=tmp_path),
+        patch(
+            "backend.core.use_cases.agent_runner_factory.create_workflow_execution_service"
+        ) as create_execution_service,
+    ):
+        exit_code = _main(["run", "--issue", "7", "--workflow", "delivery"], monkeypatch)
+
+    assert exit_code == int(ExitCode.CONFLICT)
+    create_execution_service.assert_not_called()
+    assert client._issue_labels[7] == ()
+    assert client.list_issue_comments(7) == []
 
 
 def test_cli_explicit_target_coexists_with_a_live_daemon(

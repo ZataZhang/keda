@@ -1,0 +1,12 @@
+Uninstalled 1 package in 1ms
+Installed 1 package in 4ms
+Evidence directory: tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows
+Timeout: 300s (delivery gate limit: 300s)
+
+PASSED   item 1 (16.2s): 通过 CLI 复制流程并添加安全评审节点，再运行现有节点覆盖场景，从页面查看保存的流程与实际执行轨迹。
+
+PASSED   item 2 (56.8s): 启动一个代码实现的监控工具节点，让它进入等待，再退出并重启 KC 调度。
+
+PASSED   item 3 (53.4s): 中断发布后的并发接续、版本固定与未知结果核对。
+
+Result: 3/3 passed

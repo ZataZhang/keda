@@ -7,7 +7,7 @@ dispatcher.
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from backend.api.cli_console import console
@@ -25,6 +25,10 @@ from backend.api.cli_parsed_commands.runner_publish_guards import (
     _reject_fast_merge_on_stack_issue,
     _require_explicit_target_claimable,
     _resolve_publish_stage,
+)
+from backend.api.cli_parsed_commands.workflow_output import (
+    render_workflow_run_result,
+    workflow_run_payload,
 )
 from backend.api.cli_parsed_context import ParsedCommandContext
 from backend.api.cli_run_progress import RunProgressStream
@@ -181,6 +185,10 @@ def run_run_command(ctx: ParsedCommandContext) -> int:
     时默认拒绝（FR-4），``--takeover`` 在强警告 + 确认下优雅停 daemon、
     终止其 agent 子进程树、reclaim 在途 Issue 后接管（FR-5）。
     """
+    workflow_id = getattr(ctx.parsed, "workflow", None)
+    if workflow_id:
+        return _run_configurable_workflow(ctx, workflow_id)
+
     # --json 的 stdout 只定义在 --dry-run 预览组合下；真实执行的结构化进度走
     # 单独的 stderr 事件流，避免与 Agent 原始 stdout 混合。在解析仓库目标前 fail fast。
     if ctx.output_format == OUTPUT_FORMAT_JSON and not ctx.parsed.dry_run:
@@ -423,6 +431,163 @@ def run_run_command(ctx: ParsedCommandContext) -> int:
     if exit_code:
         return exit_code
     return int(ExitCode.DRY_RUN_OK)
+
+
+def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> int:
+    """通过 ``kc run --issue N --workflow ID`` 启动持久工作流。"""
+    parsed = ctx.parsed
+    if (
+        parsed.issue is None
+        or getattr(parsed, "prd_path", None)
+        or getattr(parsed, "all_ready", False)
+    ):
+        raise CliError(
+            "--workflow requires one explicit --issue target and cannot use a PRD path or --all-ready.",
+            code=ExitCode.USAGE,
+            suggestion="kc run --issue <N> --workflow <id> --repo <path>",
+        )
+    incompatible_options = (
+        "fast_merge",
+        "direct_pr",
+        "aggregate_pr",
+        "takeover",
+        "dry_run",
+    )
+    if any(getattr(parsed, option_name, False) for option_name in incompatible_options):
+        raise CliError(
+            "--workflow cannot be combined with --fast-merge, --direct-pr, --aggregate-pr, --takeover, or --dry-run.",
+            code=ExitCode.USAGE,
+        )
+    contexts = _resolve_cli_repository_targets(
+        parsed=parsed,
+        runner_settings=ctx.runner_settings,
+        repo_id=ctx.repo_id,
+        repo_override=ctx.repo_override,
+    )
+    from backend.api.cli_helpers import require_single_repository_target
+
+    repository_context = require_single_repository_target("run --workflow", contexts)
+    from backend.api.cli_model_preset_anchor import CLI_PRESET_NAME, apply_cli_model_preset
+
+    contexts = apply_cli_model_preset(contexts, parsed, anchored_stage="implementation")
+    repository_context = contexts[0]
+    _cli.require_repository_initialized(repository_context.repo_path, ctx.process_runner)
+    _ensure_gh_auth_or_prompt(repository_context.repo_path, ctx.process_runner)
+    _require_explicit_target_claimable(ctx, contexts=contexts, target_issue=parsed.issue)
+    from backend.core.shared.models.workflow import WorkflowRunState
+    from backend.core.use_cases.agent_runner_dependencies import (
+        evaluate_dependencies,
+        parse_dependency_marker,
+    )
+    from backend.core.use_cases.agent_runner_factory import (
+        WorkflowRuntimeContext,
+        create_content_generator,
+        create_runner_recovery_store,
+        create_workflow_definition_service,
+        create_workflow_execution_service,
+        create_workflow_run_store,
+    )
+
+    definition_service = create_workflow_definition_service()
+    workflow_definition = definition_service.validate(repository_context.repo_path, workflow_id)
+    entry_nodes = [
+        workflow_node
+        for workflow_node in workflow_definition.nodes
+        if not any(edge.target == workflow_node.id for edge in workflow_definition.edges)
+    ]
+    if len(entry_nodes) != 1 or entry_nodes[0].capability != "runner.claim":
+        raise CliError(
+            "A runnable issue workflow must have exactly one entry node: runner.claim.",
+            code=ExitCode.USAGE,
+            suggestion="kc workflow create <id> --from delivery",
+        )
+    github_client = ctx.github_client_factory(repository_context.repo_path)
+    issue = github_client.get_issue(parsed.issue)
+    dependency_declaration = parse_dependency_marker(issue.body)
+    if dependency_declaration is not None:
+        dependency_verdict = evaluate_dependencies(
+            dependency_declaration, github_client, repository_context.config.labels
+        )
+        if not dependency_verdict.satisfied:
+            blockers = ", ".join(
+                f"{blocker.target} ({blocker.current_state})"
+                for blocker in dependency_verdict.blockers
+            )
+            raise CliError(
+                f"Issue #{issue.number} is waiting on dependencies: {blockers}.",
+                code=ExitCode.CONFLICT,
+            )
+    runtime_config = _with_lifecycle_reload(repository_context, ctx).config
+    from backend.core.use_cases.agent_onboarding import assert_run_gate
+    from backend.core.use_cases.agent_runner_publish import run_preflight_checks
+
+    assert_run_gate(runtime_config, agent_override=getattr(parsed, "agent", None))
+    run_preflight_checks(repository_context.repo_path, runtime_config, ctx.process_runner)
+    content_generator = create_content_generator(
+        ctx.process_runner,
+        config=runtime_config,
+    )
+    runtime_context = WorkflowRuntimeContext(
+        repository_id=repository_context.repo_id,
+        repository_root=repository_context.repo_path,
+        config=runtime_config,
+        issue=issue,
+        github_client=github_client,
+        process_runner=ctx.process_runner,
+        recovery_store=create_runner_recovery_store(),
+        content_generator=content_generator,
+    )
+    execution_service = create_workflow_execution_service(runtime_context)
+    current_commit_result = ctx.process_runner.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repository_context.repo_path,
+        check=False,
+    )
+    current_commit = (
+        current_commit_result.stdout.strip() if current_commit_result.return_code == 0 else None
+    )
+    invocation_overrides = {
+        key: getattr(parsed, key)
+        for key in ("agent", "preset", "model", "reasoning_effort")
+        if getattr(parsed, key, None) not in (None, "auto")
+    }
+    startup_preset = runtime_config.agent_presets.get(CLI_PRESET_NAME)
+    if startup_preset is not None:
+        invocation_overrides["resolved_preset"] = asdict(startup_preset)
+    workflow_run = execution_service.start_run(
+        repository_id=repository_context.repo_id,
+        issue_number=issue.number,
+        workflow_definition=workflow_definition,
+        trigger_inputs={
+            "issue_number": issue.number,
+            "title": issue.title,
+            "body": issue.body,
+            "url": issue.url,
+            "labels": list(issue.labels),
+        },
+        explicit_invocation_overrides=invocation_overrides,
+        current_commit=current_commit,
+    )
+    heartbeat = _start_coordination_heartbeat(ctx, contexts, role="run")
+    try:
+        workflow_run = execution_service.process_run(
+            workflow_run.run_id,
+            repository_context.repo_path,
+        )
+    finally:
+        heartbeat.stop()
+    run_store = create_workflow_run_store()
+    payload = workflow_run_payload(run_store, workflow_run)
+    emit(
+        payload,
+        fmt=ctx.output_format,
+        human_renderer=lambda: render_workflow_run_result(payload),
+    )
+    if workflow_run.state is WorkflowRunState.SUCCEEDED:
+        return int(ExitCode.SUCCESS)
+    if workflow_run.state in {WorkflowRunState.WAITING, WorkflowRunState.PENDING}:
+        return int(ExitCode.CONFLICT)
+    return int(ExitCode.GENERAL)
 
 
 def _confirm_and_take_over_daemons(

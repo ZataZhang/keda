@@ -30,6 +30,9 @@ from backend.core.shared.models.lifecycle_agent import (
 )
 
 
+CLI_PRESET_NAME = "__cli_preset__"
+
+
 @dataclass(frozen=True)
 class IssueSummary:
     """GitHub Issue selected for runner execution."""
@@ -807,6 +810,26 @@ class AppConfig:
     lifecycle_config_loader: Callable[[], AppConfig] | None = field(
         default=None, repr=False, compare=False
     )
+
+    def with_one_shot_model_preset(
+        self, preset: AgentModelPreset, *, anchored_stage: str
+    ) -> AppConfig:
+        """按现有生命周期层级绑定本次运行的合成预设。
+
+        Args:
+            preset: 已综合调用方覆盖值的预设。
+            anchored_stage: 使用该预设的生命周期阶段。
+
+        Returns:
+            只作用于本次运行的新配置。
+        """
+        return replace(
+            self,
+            agent_presets={**self.agent_presets, CLI_PRESET_NAME: preset},
+            lifecycle_presets=replace(
+                self.lifecycle_presets, global_layer={anchored_stage: CLI_PRESET_NAME}
+            ),
+        )
 
     def for_next_agent_stage(self) -> AppConfig:
         """读取阶段执行器配置，同时保留本次任务的工作流和安全设置。"""

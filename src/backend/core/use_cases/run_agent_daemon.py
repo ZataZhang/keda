@@ -72,6 +72,7 @@ from backend.core.use_cases.daemon_parallel_limit_status import (
 )
 from backend.core.use_cases.daemon_single_instance import consume_daemon_wakeup
 from backend.core.use_cases.review_once import review_once
+from backend.core.use_cases.run_agent_repositories_once import process_resumable_workflows
 
 _logger = logging.getLogger(__name__)
 _REAL_TIME_SLEEP = time.sleep
@@ -595,6 +596,18 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                         exc,
                     )
 
+            try:
+                workflow_issues = process_resumable_workflows(
+                    context=context,
+                    github_client=github_client,
+                    process_runner=process_runner,
+                    content_generator=content_generator,
+                )
+            except Exception:  # noqa: BLE001 - 无法确认工作流占用时跳过本轮普通队列。
+                round_failed = True
+                _logger.exception("Could not read persisted workflows for '%s'.", context.repo_id)
+                continue
+
             # Phase -1: 崩溃对账。daemon 被 SIGKILL / 崩溃 / 关机打断时，Issue 会
             # 停在 agent/running 而无人回收。这里扫描本机认领、认领进程已死（或
             # claim 超 TTL）的僵尸，逐个判成「续传恢复 / 重新入队 / 判失败」三出口
@@ -620,7 +633,8 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                         ttl_seconds=reconcile_ttl_seconds,
                         # 本机正在执行的 Issue 由它自己的线程推进；长任务的认领
                         # 可能超过 TTL，绝不能被对账当成僵尸回收后再领一次。
-                        exclude_issue_numbers=execution_slots.in_flight_issue_numbers(),
+                        exclude_issue_numbers=execution_slots.in_flight_issue_numbers()
+                        | workflow_issues,
                         machine_id=current_machine_id(),
                     )
                     applied_numbers = [
@@ -778,6 +792,7 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                     issue_admission_check=disk_admission_gate,
                     pass_activity=pass_activity,
                     execution_slots=execution_slots,
+                    workflow_issues=workflow_issues,
                 )
                 round_ready_found += pass_activity.ready_found
             except Exception as exc:  # noqa: BLE001 - daemon should survive unexpected errors.

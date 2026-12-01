@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "通过 CLI 复制流程并添加安全评审节点，再运行现有节点覆盖场景，从页面查看保存的流程与实际执行轨迹。",
+      "command": "python3 tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/replay.py rv-1",
+      "evidence_files": [
+        "rv-1-overview.png",
+        "rv-1-run.png",
+        "rv-1-browser-assertions.txt"
+      ],
+      "output_summary": "页面从真实 API 读取同一运行，模型与 CLI 添加的安全评审节点一致。",
+      "explanation": "页面从真实 API 读取同一运行，模型与 CLI 添加的安全评审节点一致。",
+      "risks": "外部模型、GitHub 和 CI 使用隔离替身。",
+      "negative_control": "旧 CLI 没有 workflow create；对照见 validation-20261201/rv1-baseline.txt。",
+      "expected_fail": "旧 CLI 返回用法错误。",
+      "stdout_assertions": [
+        {
+          "pattern": "PASS rv-1",
+          "must_match": true
+        }
+      ],
+      "expected_artifacts": [
+        {
+          "path": "rv-1-overview.png",
+          "mime": "image/png",
+          "min_size": 10000,
+          "key_claim": "页面从真实 API 读取同一运行，模型与 CLI 添加的安全评审节点一致。"
+        },
+        {
+          "path": "rv-1-run.png",
+          "mime": "image/png",
+          "min_size": 10000,
+          "key_claim": "页面从真实 API 读取同一运行，模型与 CLI 添加的安全评审节点一致。"
+        }
+      ]
+    },
+    {
+      "item_number": 2,
+      "item_name": "启动一个代码实现的监控工具节点，让它进入等待，再退出并重启 KC 调度。",
+      "command": "python3 tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/replay.py rv-2",
+      "evidence_files": [
+        "rv-2-waiting.png",
+        "rv-2-resumed.png",
+        "rv-2-browser-assertions.txt"
+      ],
+      "output_summary": "调度器在新进程中接续原游标，页面观察同一运行完成。",
+      "explanation": "调度器在新进程中接续原游标，页面观察同一运行完成。",
+      "risks": "外部模型、GitHub 和 CI 使用隔离替身。",
+      "negative_control": "缺失持久等待游标使恢复断言失败；见 validation-20261201/controls.txt。",
+      "expected_fail": "无游标时不能满足同一激活接续断言。",
+      "stdout_assertions": [
+        {
+          "pattern": "PASS rv-2",
+          "must_match": true
+        }
+      ],
+      "expected_artifacts": [
+        {
+          "path": "rv-2-waiting.png",
+          "mime": "image/png",
+          "min_size": 10000,
+          "key_claim": "调度器在新进程中接续原游标，页面观察同一运行完成。"
+        },
+        {
+          "path": "rv-2-resumed.png",
+          "mime": "image/png",
+          "min_size": 10000,
+          "key_claim": "调度器在新进程中接续原游标，页面观察同一运行完成。"
+        }
+      ]
+    },
+    {
+      "item_number": 3,
+      "item_name": "中断发布后的并发接续、版本固定与未知结果核对。",
+      "command": "python3 tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/replay.py rv-3",
+      "evidence_files": [
+        "rv-3-backend-recovery.txt"
+      ],
+      "output_summary": "两个 CLI 竞争恢复，远端只有一条创建请求和一个 PR。",
+      "explanation": "两个 CLI 竞争恢复，远端只有一条创建请求和一个 PR。",
+      "risks": "外部模型、GitHub 和 CI 使用隔离替身。",
+      "negative_control": "在隔离 forge 盲写第二个 PR，见 final/rv3-duplicate.txt。",
+      "expected_fail": "唯一性断言拒绝两个 PR。",
+      "stdout_assertions": [
+        {
+          "pattern": "PASS rv-3",
+          "must_match": true
+        }
+      ]
+    }
+  ],
+  "primary_demo": {
+    "file": "demo.webm",
+    "steps": [
+      {
+        "caption": "CLI 添加安全评审",
+        "result": "持久化定义与运行身份可追踪",
+        "mock": true
+      },
+      {
+        "caption": "查看实际调用",
+        "result": "页面读取同一预设和模型",
+        "mock": true
+      },
+      {
+        "caption": "监控等待",
+        "result": "游标和期限已保存",
+        "mock": true
+      },
+      {
+        "caption": "调度接续",
+        "result": "相同运行完成",
+        "mock": true
+      }
+    ]
+  }
+}

@@ -10,14 +10,19 @@ from urllib.parse import urlparse
 from backend.core.shared.interfaces.agent_runner import (
     GitHubApiRateLimitError,
     GitHubApiUnavailableError,
+    GitHubOperationOutcomeUnknownError,
     IContentGenerator,
     IGitHubClient,
     IProcessRunner,
 )
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
-from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+from backend.core.shared.models.agent_runner import AppConfig, GeneratedPrContent, IssueSummary
 from backend.core.shared.models.publish_stage import PublishStage
-from backend.core.shared.models.runner_recovery import OperationIntent, OperationState
+from backend.core.shared.models.runner_recovery import (
+    OperationIntent,
+    OperationRecord,
+    OperationState,
+)
 from backend.core.use_cases.agent_runner_dependencies import (
     format_direct_pr_marker,
     format_fast_merge_marker,
@@ -399,6 +404,7 @@ def create_draft_pr(
     *,
     expected_branch: str | None = None,
     content_generator: IContentGenerator | None = None,
+    prepared_content: GeneratedPrContent | None = None,
     publish_stage: PublishStage = PublishStage.NORMAL,
 ) -> tuple[str, str]:
     """Create a draft PR for the current branch, or reuse an existing open PR.
@@ -416,6 +422,7 @@ def create_draft_pr(
         process_runner: Command runner.
         expected_branch: Optional explicit branch to verify before creating the
             PR. When set, the worktree's current branch must match.
+        prepared_content: 工作流内容节点已生成的标题、正文及来源。
         content_generator: Optional AI content generator for PR title/body.
         publish_stage: 发布档位。``FAST``（``kc run --fast-merge``）在正文末尾注入
             ``kc:fast-merge`` 自我声明 marker 与人读未验证标注；``DIRECT``
@@ -468,6 +475,12 @@ def create_draft_pr(
     try:
         existing_pr_url = github_client.find_open_pr_by_head(branch)
     except Exception as exc:
+        if _list_unresolved_draft_pr_operations(
+            github_client, issue, branch, config.git.base_branch
+        ):
+            raise GitHubOperationOutcomeUnknownError(
+                f"Issue #{issue.number} cannot check the unresolved Draft PR creation: {exc}"
+            ) from exc
         raise DraftPRCreationError(str(exc)) from exc
     if existing_pr_url is not None:
         _confirm_existing_draft_pr_operation(
@@ -520,7 +533,8 @@ def create_draft_pr(
     pr_title = fallback_title
     pr_body = fallback_body
     is_agent_authored_body = False
-    if gc_config.enabled:
+    generated = prepared_content
+    if generated is None and gc_config.enabled:
         gc_context = fallback_context
         # content_generation 阶段绑定的模型选择（发布路径按配置绑定解析；
         # 预设整体决定该阶段 agent 与模型，未绑定为 None 时零变化）。
@@ -539,6 +553,7 @@ def create_draft_pr(
                 "content_generation", config, issue=issue
             ),
         )
+    if generated is not None:
         pr_title = generated.title
         pr_body = generated.body
         is_agent_authored_body = generated.source == "agent"
@@ -598,6 +613,32 @@ def create_draft_pr(
     return branch, pr_url
 
 
+def _list_unresolved_draft_pr_operations(
+    github_client: IGitHubClient,
+    issue: IssueSummary,
+    branch: str,
+    base_branch: str,
+) -> list[OperationRecord]:
+    """定位与 Issue 和 head/base 匹配的未决远端创建。"""
+    recovery_store = getattr(github_client, "recovery_store", None)
+    if not isinstance(recovery_store, IRunnerRecoveryStore):
+        return []
+    issue_path_parts = [part for part in urlparse(issue.url).path.split("/") if part]
+    if len(issue_path_parts) < 4 or issue_path_parts[-2] != "issues":
+        return []
+    repository_id = "/".join(issue_path_parts[-4:-2])
+    run_key = f"repo:{repository_id}:issue:{issue.number}"
+    expected_target = f"repos/{repository_id}/pulls:{branch}:{base_branch}"
+    unresolved_records = recovery_store.list_unresolved_operations(run_key)
+    return [
+        record
+        for record in unresolved_records
+        if record.intent.operation_kind == "draft_pull_request_create"
+        and record.intent.target == expected_target
+        and record.state in {OperationState.UNKNOWN, OperationState.IN_FLIGHT}
+    ]
+
+
 def _confirm_existing_draft_pr_operation(
     *,
     github_client: IGitHubClient,
@@ -610,37 +651,28 @@ def _confirm_existing_draft_pr_operation(
     recovery_store = getattr(github_client, "recovery_store", None)
     if not isinstance(recovery_store, IRunnerRecoveryStore):
         return
-    issue_path_parts = [part for part in urlparse(issue.url).path.split("/") if part]
-    if len(issue_path_parts) < 4 or issue_path_parts[-2] != "issues":
-        return
-    repository_id = "/".join(issue_path_parts[-4:-2])
-    run_key = f"repo:{repository_id}:issue:{issue.number}"
-    expected_target = f"repos/{repository_id}/pulls:{branch}:{base_branch}"
-    unresolved_records = recovery_store.list_unresolved_operations(run_key)
-    matching_records = [
-        record
-        for record in unresolved_records
-        if record.intent.operation_kind == "draft_pull_request_create"
-        and record.intent.target == expected_target
-        and record.state in {OperationState.UNKNOWN, OperationState.IN_FLIGHT}
-    ]
+    matching_records = _list_unresolved_draft_pr_operations(
+        github_client, issue, branch, base_branch
+    )
     if not matching_records:
         return
     if len(matching_records) != 1:
-        raise RuntimeError(
+        raise GitHubOperationOutcomeUnknownError(
             f"Issue #{issue.number} has multiple unresolved Draft PR operations for {branch}."
         )
-    pull_request_context = github_client.get_pull_request_context(
-        branch,
-        require_success=True,
-    )
+    try:
+        pull_request_context = github_client.get_pull_request_context(branch, require_success=True)
+    except Exception as exc:
+        raise GitHubOperationOutcomeUnknownError(
+            f"Issue #{issue.number} cannot confirm the existing Draft PR: {exc}"
+        ) from exc
     if (
         pull_request_context is None
         or pull_request_context.pr_url != existing_pr_url
         or operation_marker(matching_records[0].intent.operation_key)
         not in pull_request_context.body
     ):
-        raise RuntimeError(
+        raise GitHubOperationOutcomeUnknownError(
             f"Issue #{issue.number} has an existing PR but its unresolved creation operation "
             "cannot be matched safely."
         )
@@ -653,7 +685,7 @@ def _confirm_existing_draft_pr_operation(
     if not confirmed:
         current_record = recovery_store.get_operation(matching_records[0].intent.operation_key)
         if current_record is None or current_record.state is not OperationState.CONFIRMED:
-            raise RuntimeError(
+            raise GitHubOperationOutcomeUnknownError(
                 f"Issue #{issue.number} found its Draft PR but could not confirm the operation ledger."
             )
 

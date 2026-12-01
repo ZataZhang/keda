@@ -1,0 +1,20 @@
+Using CPython 3.13.15
+Creating virtual environment at: /tmp/keda-rv-venv
+Installed 110 packages in 1.99s
+INITIAL {"execution_id": "f76e307e-b0e1-47ff-8a7d-7a3e82ea0623", "run_id": "3834e065-30e9-4063-a449-7d1fdd21ee9a", "node_id": "monitor", "activation_index": 1, "state": "waiting", "input_fingerprint": "79d194238197741d5bece4504d84dd3802930705edd94d4f3f1b8124f7fe631b", "inputs": {"external_id": 1, "issue_number": 73}, "outputs": {"checks_state": "pending", "checks_summary": ["fixture-ci (status=IN_PROGRESS)"], "external_id": 1, "head_sha": "63c3e0c112442a1d23fedc9be24dc5c34f1bbda5"}, "result": "waiting", "checkpoint": {"contract_version": "github-pr-checks-v1", "external_id": 1, "external_target_id": 1, "last_check_result": "pending", "last_checked_at": "2026-11-30T17:59:39.153631+00:00", "observation_cursor": {"checks_state": "pending", "checks_summary": ["fixture-ci (status=IN_PROGRESS)"], "head_sha": "63c3e0c112442a1d23fedc9be24dc5c34f1bbda5"}, "target_commit": "63c3e0c112442a1d23fedc9be24dc5c34f1bbda5"}, "resume_after": "2026-11-30T18:00:09.153631+00:00", "deadline": "2026-11-30T18:02:38.929791+00:00", "created_at": "2026-11-30T17:59:38.929791+00:00", "updated_at": "2026-11-30T17:59:39.153679+00:00"}
+RECHECKED {"execution_id": "f76e307e-b0e1-47ff-8a7d-7a3e82ea0623", "run_id": "3834e065-30e9-4063-a449-7d1fdd21ee9a", "node_id": "monitor", "activation_index": 1, "state": "waiting", "input_fingerprint": "79d194238197741d5bece4504d84dd3802930705edd94d4f3f1b8124f7fe631b", "inputs": {"external_id": 1, "issue_number": 73}, "outputs": {"checks_state": "pending", "checks_summary": ["fixture-ci (status=IN_PROGRESS)"], "external_id": 1, "head_sha": "63c3e0c112442a1d23fedc9be24dc5c34f1bbda5"}, "result": "waiting", "checkpoint": {"contract_version": "github-pr-checks-v1", "external_id": 1, "external_target_id": 1, "last_check_result": "pending", "last_checked_at": "2026-11-30T17:59:40.292147+00:00", "observation_cursor": {"checks_state": "pending", "checks_summary": ["fixture-ci (status=IN_PROGRESS)"], "head_sha": "63c3e0c112442a1d23fedc9be24dc5c34f1bbda5"}, "target_commit": "63c3e0c112442a1d23fedc9be24dc5c34f1bbda5"}, "resume_after": "2026-11-30T18:00:10.292147+00:00", "deadline": "2026-11-30T18:02:38.929791+00:00", "created_at": "2026-11-30T17:59:38.929791+00:00", "updated_at": "2026-11-30T17:59:40.292189+00:00"}
+Traceback (most recent call last):
+  File "/fixture-monitor-rv.py", line 76, in <module>
+    _wait_until(
+    ~~~~~~~~~~~^
+        lambda: store.get_run(run_id).state.value == "succeeded",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        description="the fresh daemon to finish the existing workflow",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        timeout_seconds=60,
+        ^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/workspace/tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/run_recovery_rv.py", line 92, in _wait_until
+    raise TimeoutError(f"Timed out waiting for {description}.")
+TimeoutError: Timed out waiting for the fresh daemon to finish the existing workflow.

@@ -45,6 +45,7 @@ import { Label } from "@/components/ui/label";
 import { ResourceErrorAlert } from "@/components/agent-runner/resource-error-alert";
 import { LifecycleContentGenerationTimeouts } from "@/components/agent-runner/lifecycle-content-generation-timeouts";
 import { fetchRegistryRepositories } from "@/lib/api/console";
+import { fetchWorkflowCapabilities, fetchWorkflowDefinitions } from "@/lib/api/workflows";
 import {
   fetchLifecycleSettings,
   updateAgentFallbackCandidates,
@@ -57,9 +58,12 @@ import type {
   LifecycleAgentScope,
   LifecycleSettingsRow,
   LifecycleSettingsView,
+  WorkflowDefinitionEntry,
+  WorkflowCapabilityEntry,
 } from "@/lib/api/types";
 
 import { LifecycleWorkflowGraphs } from "./lifecycle-workflow-graphs";
+import { WorkflowRunDetailPanel } from "./workflow-run-detail";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { MatrixRow } from "@/components/agent-runner/lifecycle-matrix-row";
 import {
@@ -121,6 +125,9 @@ export function LifecycleSettingsPage({
   const [repositories, setRepositories] = useState<RegistryRepositoryEntry[]>(
     [],
   );
+  const [workflowDefinitions, setWorkflowDefinitions] = useState<WorkflowDefinitionEntry[]>([]);
+  const [workflowCapabilities, setWorkflowCapabilities] = useState<WorkflowCapabilityEntry[]>([]);
+  const [workflowLoadError, setWorkflowLoadError] = useState<string | null>(null);
 
   const [view, setView] = useState<LifecycleSettingsView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -167,6 +174,46 @@ export function LifecycleSettingsPage({
     fetchRegistryRepositories()
       .then((repos) => setRepositories(repos.filter((repo) => repo.enabled)))
       .catch(() => setRepositories([]));
+  }, []);
+
+  useEffect(() => {
+    let isCancelled = false;
+    setWorkflowLoadError(null);
+    fetchWorkflowDefinitions(scope === "repository" ? repoId : undefined)
+      .then((definitions) => {
+        if (!isCancelled) {
+          setWorkflowDefinitions(definitions);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!isCancelled) {
+          setWorkflowDefinitions([]);
+          setWorkflowLoadError(
+            error instanceof Error ? error.message : "加载工作流定义失败。",
+          );
+        }
+      });
+    return () => {
+      isCancelled = true;
+    };
+  }, [scope, repoId]);
+
+  useEffect(() => {
+    let isCancelled = false;
+    fetchWorkflowCapabilities()
+      .then((capabilities) => {
+        if (!isCancelled) {
+          setWorkflowCapabilities(capabilities);
+        }
+      })
+      .catch(() => {
+        if (!isCancelled) {
+          setWorkflowCapabilities([]);
+        }
+      });
+    return () => {
+      isCancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -523,11 +570,15 @@ export function LifecycleSettingsPage({
           <LifecycleWorkflowGraphs
             rows={currentView.lifecycles}
             bindings={bindingDraft}
+            workflows={workflowDefinitions}
+            capabilities={workflowCapabilities}
+            loadError={workflowLoadError}
             onRoleSelect={(role, trigger) => {
               roleTrigger.current = trigger;
               setSelectedRole(role);
             }}
           />
+          <WorkflowRunDetailPanel />
           <Sheet open={selectedRole !== null} onOpenChange={(open) => { if (!open) setSelectedRole(null); }}>
             <SheetContent
               className="w-full overflow-y-auto sm:max-w-2xl"

@@ -1,0 +1,50 @@
+import { get } from "./client";
+import type {
+  WorkflowCapabilityEntry,
+  WorkflowDefinitionEntry,
+  WorkflowRunDetail,
+} from "./types";
+
+const BASE_PATH = "/v1/agent-runner";
+
+/**
+ * 从工作流定义 API 读取流程列表。
+ *
+ * @param repoId - 仓库视角 ID；省略时只读内置模板。
+ * @returns 带来源标记的工作流定义。
+ */
+export async function fetchWorkflowDefinitions(repoId?: string): Promise<WorkflowDefinitionEntry[]> {
+  const searchParams = new URLSearchParams();
+  if (repoId) {
+    searchParams.set("repo_id", repoId);
+  }
+  const queryString = searchParams.toString();
+  const response = await get<{ workflows: WorkflowDefinitionEntry[] }>(
+    `${BASE_PATH}/workflows${queryString ? `?${queryString}` : ""}`,
+  );
+  return response.workflows;
+}
+
+/**
+ * 读取已注册工作流能力及恢复语义。
+ *
+ * @returns 能力元数据。
+ */
+export async function fetchWorkflowCapabilities(): Promise<WorkflowCapabilityEntry[]> {
+  const response = await get<{ capabilities: WorkflowCapabilityEntry[] }>(
+    `${BASE_PATH}/workflow-capabilities`,
+  );
+  return response.capabilities;
+}
+
+/**
+ * 读取指定运行的冻结定义、节点轨迹与实际调用配置。
+ *
+ * @param runId - CLI 输出的稳定运行 ID。
+ * @returns 持久运行详情。
+ */
+export async function fetchWorkflowRunDetail(runId: string): Promise<WorkflowRunDetail> {
+  return get<WorkflowRunDetail>(
+    `${BASE_PATH}/workflow-runs/${encodeURIComponent(runId)}`,
+  );
+}

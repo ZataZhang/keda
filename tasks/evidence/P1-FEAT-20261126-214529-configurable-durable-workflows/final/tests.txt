@@ -1,0 +1,5 @@
+4a39990d · just test all
+================= 5814 passed, 3 skipped in 768.98s (0:12:48) ==================
+827947e9 · just test
+4 passed, 74 deselected in 3.53s
+INFO    -  Documentation built in 18.17 seconds

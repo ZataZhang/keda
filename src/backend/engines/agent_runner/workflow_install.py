@@ -216,7 +216,7 @@ def _resolve_template_root(name: str):
 def _iter_template_files(template_root) -> Iterable[tuple[str, object]]:
     """Yield ``(relative_posix_path, traversable)`` for every template file."""
     for entry in sorted(template_root.rglob("*"), key=lambda p: str(p)):
-        if not entry.is_file():
+        if not entry.is_file() or "__pycache__" in entry.parts or entry.suffix in {".pyc", ".pyo"}:
             continue
         relative_path = entry.relative_to(template_root).as_posix()
         yield relative_path, entry

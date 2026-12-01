@@ -17,6 +17,7 @@ from backend.engines.agent_runner.factory import (
     create_backlog_store,
     create_console_store,
     create_runner_recovery_store,
+    create_workflow_run_store,
     create_content_generator,
     create_event_sink,
     create_foreground_session_launcher,
@@ -51,12 +52,43 @@ from backend.engines.agent_runner.factory import (
     resolve_repository_targets_with_diagnostics,
     write_deliberation_outputs,
 )
+from backend.engines.agent_runner.workflow_capabilities import workflow_capability_catalog
+from backend.engines.agent_runner.workflow_capability_executors import (
+    WorkflowRuntimeContext,
+    create_workflow_capability_executors,
+)
 from backend.engines.agent_runner.hosted_console_composition import (
     build_hosted_console_service,
     create_hosted_console_service,
     hosted_console_enabled,
     issue_hosted_bootstrap_code,
 )
+from backend.core.use_cases.workflow_definitions import WorkflowDefinitionService
+from backend.core.use_cases.workflow_execution import WorkflowExecutionService
+from backend.infrastructure.config.workflow_definitions import JsonWorkflowDefinitionRepository
+
+
+def create_workflow_definition_service() -> WorkflowDefinitionService:
+    """装配 CLI 与 Console 共用的工作流定义服务。
+
+    Returns:
+        绑定内置能力目录和 JSON 文件仓库的定义服务。
+    """
+    return WorkflowDefinitionService(
+        repository=JsonWorkflowDefinitionRepository(),
+        capabilities=workflow_capability_catalog(),
+    )
+
+
+def create_workflow_execution_service(
+    runtime: WorkflowRuntimeContext,
+) -> WorkflowExecutionService:
+    """装配使用现有 Agent、工具和持久账本的节点调度器。"""
+    return WorkflowExecutionService(
+        store=create_workflow_run_store(),
+        capabilities=workflow_capability_catalog(),
+        executors=create_workflow_capability_executors(runtime),
+    )
 
 
 __all__ = [
@@ -66,6 +98,9 @@ __all__ = [
     "build_hosted_console_service",
     "create_console_store",
     "create_runner_recovery_store",
+    "create_workflow_definition_service",
+    "create_workflow_execution_service",
+    "create_workflow_run_store",
     "create_content_generator",
     "create_event_sink",
     "create_foreground_session_launcher",

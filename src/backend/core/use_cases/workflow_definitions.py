@@ -1,0 +1,479 @@
+"""工作流定义的版本计算、结构校验与安全更新规则。"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from backend.core.shared.interfaces.workflow import (
+    IWorkflowDefinitionRepository,
+    WorkflowRevisionConflict,
+)
+from backend.core.shared.models.workflow import (
+    WorkflowCapability,
+    WorkflowDefinition,
+    WorkflowEdge,
+    WorkflowNode,
+    workflow_definition_digest,
+)
+
+
+class WorkflowDefinitionError(ValueError):
+    """工作流定义不满足结构或能力契约。"""
+
+
+@dataclass(frozen=True)
+class CreateWorkflowRequest:
+    """从内置模板创建仓库级副本的请求。"""
+
+    repository_root: Path
+    workflow_id: str
+    template_id: str
+
+
+@dataclass(frozen=True)
+class ApplyWorkflowRequest:
+    """按预期 revision 应用完整工作流定义的请求。"""
+
+    repository_root: Path
+    definition: WorkflowDefinition
+    expected_revision: str | None
+
+
+@dataclass(frozen=True)
+class AddWorkflowNodeRequest:
+    """向工作流新增节点的请求。"""
+
+    repository_root: Path
+    workflow_id: str
+    node: WorkflowNode
+    expected_revision: str
+
+
+@dataclass(frozen=True)
+class UpdateWorkflowNodeRequest:
+    """更新一个已有节点的请求。"""
+
+    repository_root: Path
+    workflow_id: str
+    node_id: str
+    node: WorkflowNode
+    expected_revision: str
+
+
+@dataclass(frozen=True)
+class ConnectWorkflowNodesRequest:
+    """添加按结果分流连接的请求。"""
+
+    repository_root: Path
+    workflow_id: str
+    edge: WorkflowEdge
+    expected_revision: str
+
+
+class WorkflowDefinitionService:
+    """为 CLI 和 API 提供同一套工作流读取、校验与版本更新规则。"""
+
+    def __init__(
+        self,
+        repository: IWorkflowDefinitionRepository,
+        capabilities: Mapping[str, WorkflowCapability],
+    ) -> None:
+        """保存定义仓库端口与唯一能力目录。
+
+        Args:
+            repository: 内置与仓库定义的读写端口。
+            capabilities: 当前注册的能力描述。
+        """
+        self._repository = repository
+        self._capabilities = capabilities
+
+    @property
+    def capabilities(self) -> Mapping[str, WorkflowCapability]:
+        """返回只读能力目录快照，供校验和运行调度共用。"""
+        return self._capabilities
+
+    def list(self, repository_root: Path) -> list[tuple[WorkflowDefinition, str]]:
+        """读取并校验所有定义。
+
+        Args:
+            repository_root: 当前目标仓库根目录。
+
+        Returns:
+            定义与来源元组。
+        """
+        definitions = self._repository.list_definitions(repository_root)
+        for workflow_definition, _source in definitions:
+            validate_workflow_definition(workflow_definition, self._capabilities)
+        return definitions
+
+    def get(self, repository_root: Path, workflow_id: str) -> tuple[WorkflowDefinition, str]:
+        """读取并校验一个定义。
+
+        Args:
+            repository_root: 当前目标仓库根目录。
+            workflow_id: 工作流稳定 ID。
+
+        Returns:
+            工作流定义及来源。
+        """
+        definition_and_source = self._repository.get_definition(repository_root, workflow_id)
+        validate_workflow_definition(definition_and_source[0], self._capabilities)
+        return definition_and_source
+
+    def validate(self, repository_root: Path, workflow_id: str) -> WorkflowDefinition:
+        """读取并验证一个定义，返回可执行定义。
+
+        Args:
+            repository_root: 当前目标仓库根目录。
+            workflow_id: 工作流稳定 ID。
+
+        Returns:
+            通过能力目录校验的工作流定义。
+        """
+        return self.get(repository_root, workflow_id)[0]
+
+    def create(self, request: CreateWorkflowRequest) -> WorkflowDefinition:
+        """从只读内置模板创建独立仓库副本。
+
+        Args:
+            request: 仓库、目标 ID 和内置模板 ID。
+
+        Returns:
+            新建且已持久化的工作流定义。
+        """
+        if any(
+            existing_definition.id == request.workflow_id
+            for existing_definition, _source in self._repository.list_definitions(
+                request.repository_root
+            )
+        ):
+            raise FileExistsError(f"工作流 ID {request.workflow_id} 已存在。")
+        builtin_definition = self._repository.get_builtin_template(request.template_id)
+        copied_definition = WorkflowDefinition.model_validate(
+            builtin_definition.model_dump(mode="json")
+            | {"id": request.workflow_id, "revision": "pending"}
+        )
+        validate_workflow_definition(copied_definition, self._capabilities)
+        return self._repository.save_definition(request.repository_root, copied_definition, None)
+
+    def apply(self, request: ApplyWorkflowRequest) -> WorkflowDefinition:
+        """校验并按预期 revision 原子应用完整定义。
+
+        Args:
+            request: 完整定义、仓库和预期 revision。
+
+        Returns:
+            新 revision 的已保存定义。
+        """
+        try:
+            _existing_definition, existing_source = self._repository.get_definition(
+                request.repository_root, request.definition.id
+            )
+        except FileNotFoundError:
+            existing_source = "missing"
+        if existing_source == "builtin":
+            raise FileExistsError(f"内置工作流 {request.definition.id} 不能覆盖。")
+        versioned_definition = with_workflow_revision(request.definition)
+        validate_workflow_definition(versioned_definition, self._capabilities)
+        return self._repository.save_definition(
+            request.repository_root,
+            versioned_definition,
+            request.expected_revision,
+        )
+
+    def add_node(self, request: AddWorkflowNodeRequest) -> WorkflowDefinition:
+        """新增节点并使用与完整 apply 相同的 revision 校验。
+
+        Args:
+            request: 工作流 ID、节点内容和预期 revision。
+
+        Returns:
+            新 revision 的工作流定义。
+        """
+        current_definition = self.validate(request.repository_root, request.workflow_id)
+        definition_payload = current_definition.model_dump(mode="json")
+        candidate_definition = WorkflowDefinition.model_validate(
+            definition_payload
+            | {"nodes": [*definition_payload["nodes"], request.node.model_dump(mode="json")]}
+        )
+        return self.apply(
+            ApplyWorkflowRequest(
+                request.repository_root,
+                candidate_definition,
+                request.expected_revision,
+            )
+        )
+
+    def update_node(self, request: UpdateWorkflowNodeRequest) -> WorkflowDefinition:
+        """更新一个节点但保留其稳定 ID。
+
+        Args:
+            request: 工作流、节点身份、新内容和预期 revision。
+
+        Returns:
+            新 revision 的工作流定义。
+        """
+        if request.node.id != request.node_id:
+            raise WorkflowDefinitionError("节点更新不能改变稳定 node_id。")
+        current_definition = self.validate(request.repository_root, request.workflow_id)
+        replacement_found = False
+        updated_nodes: list[dict[str, object]] = []
+        for workflow_node in current_definition.nodes:
+            if workflow_node.id == request.node_id:
+                replacement_found = True
+                updated_nodes.append(request.node.model_dump(mode="json"))
+            else:
+                updated_nodes.append(workflow_node.model_dump(mode="json"))
+        if not replacement_found:
+            raise FileNotFoundError(
+                f"工作流 {request.workflow_id} 中找不到节点 {request.node_id}。"
+            )
+        candidate_definition = WorkflowDefinition.model_validate(
+            current_definition.model_dump(mode="json") | {"nodes": updated_nodes}
+        )
+        return self.apply(
+            ApplyWorkflowRequest(
+                request.repository_root,
+                candidate_definition,
+                request.expected_revision,
+            )
+        )
+
+    def connect(self, request: ConnectWorkflowNodesRequest) -> WorkflowDefinition:
+        """添加一条结果连接并重新校验整个图。
+
+        Args:
+            request: 工作流、连接和预期 revision。
+
+        Returns:
+            新 revision 的工作流定义。
+        """
+        current_definition = self.validate(request.repository_root, request.workflow_id)
+        definition_payload = current_definition.model_dump(mode="json")
+        candidate_definition = WorkflowDefinition.model_validate(
+            definition_payload
+            | {"edges": [*definition_payload["edges"], request.edge.model_dump(mode="json")]}
+        )
+        return self.apply(
+            ApplyWorkflowRequest(
+                request.repository_root,
+                candidate_definition,
+                request.expected_revision,
+            )
+        )
+
+
+def with_workflow_revision(definition: WorkflowDefinition) -> WorkflowDefinition:
+    """返回 revision 等于当前定义内容摘要的不可变副本。
+
+    Args:
+        definition: 待版本化的工作流定义。
+
+    Returns:
+        revision 已更新的定义。
+    """
+    return definition.model_copy(update={"revision": workflow_definition_digest(definition)})
+
+
+def validate_workflow_definition(
+    definition: WorkflowDefinition,
+    capabilities: Mapping[str, WorkflowCapability],
+) -> None:
+    """校验节点身份、能力、输入引用、结果边和有界循环。
+
+    Args:
+        definition: 待校验的工作流定义。
+        capabilities: 能力 ID 到已注册描述的映射。
+
+    Raises:
+        WorkflowDefinitionError: 任一引用无效、能力不匹配或循环无界。
+    """
+    nodes_by_id: dict[str, WorkflowNode] = {}
+    for workflow_node in definition.nodes:
+        if workflow_node.id in nodes_by_id:
+            raise WorkflowDefinitionError(f"节点 ID 重复：{workflow_node.id}。")
+        nodes_by_id[workflow_node.id] = workflow_node
+        capability_spec = capabilities.get(workflow_node.capability)
+        if capability_spec is None:
+            raise WorkflowDefinitionError(
+                f"节点 {workflow_node.id} 引用了未知能力：{workflow_node.capability}。"
+            )
+        if workflow_node.kind != capability_spec.kind:
+            raise WorkflowDefinitionError(
+                f"节点 {workflow_node.id} 的 kind={workflow_node.kind.value} 与能力 "
+                f"{workflow_node.capability} 的 kind={capability_spec.kind.value} 不一致。"
+            )
+        unknown_inputs = sorted(set(workflow_node.inputs) - set(capability_spec.inputs))
+        if unknown_inputs:
+            raise WorkflowDefinitionError(
+                f"节点 {workflow_node.id} 有未知输入：{', '.join(unknown_inputs)}。"
+            )
+        missing_inputs = sorted(
+            input_name
+            for input_name, input_description in capability_spec.inputs.items()
+            if input_description.startswith("required:") and input_name not in workflow_node.inputs
+        )
+        if missing_inputs:
+            raise WorkflowDefinitionError(
+                f"节点 {workflow_node.id} 缺少必填输入：{', '.join(missing_inputs)}。"
+            )
+        unknown_parameters = sorted(set(workflow_node.parameters) - set(capability_spec.parameters))
+        if unknown_parameters:
+            raise WorkflowDefinitionError(
+                f"节点 {workflow_node.id} 有未知参数：{', '.join(unknown_parameters)}。"
+            )
+        for parameter_name, parameter_schema in capability_spec.parameters.items():
+            if not isinstance(parameter_schema, Mapping):
+                continue
+            if parameter_schema.get("required") and parameter_name not in workflow_node.parameters:
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 缺少必填参数：{parameter_name}。"
+                )
+            allowed_values = parameter_schema.get("enum")
+            parameter_value = workflow_node.parameters.get(parameter_name)
+            if (
+                isinstance(allowed_values, list)
+                and parameter_name in workflow_node.parameters
+                and parameter_value not in allowed_values
+            ):
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的参数 {parameter_name} 只接受："
+                    f"{', '.join(str(value) for value in allowed_values)}。"
+                )
+
+    edges_by_source_result: set[tuple[str, str]] = set()
+    connected_node_pairs: set[tuple[str, str]] = set()
+    incoming_node_ids: set[str] = set()
+    adjacency: dict[str, list[str]] = {node_id: [] for node_id in nodes_by_id}
+    for workflow_edge in definition.edges:
+        source_node = nodes_by_id.get(workflow_edge.source)
+        target_node = nodes_by_id.get(workflow_edge.target)
+        if source_node is None:
+            raise WorkflowDefinitionError(f"连接引用了不存在的来源节点：{workflow_edge.source}。")
+        if target_node is None:
+            raise WorkflowDefinitionError(f"连接引用了不存在的目标节点：{workflow_edge.target}。")
+        source_capability = capabilities[source_node.capability]
+        if workflow_edge.on_result not in source_capability.outputs:
+            raise WorkflowDefinitionError(
+                f"连接 {workflow_edge.source} --{workflow_edge.on_result}--> "
+                f"{workflow_edge.target} 引用了能力未声明的结果。"
+            )
+        edge_identity = (workflow_edge.source, workflow_edge.on_result)
+        if edge_identity in edges_by_source_result:
+            raise WorkflowDefinitionError(
+                f"节点 {workflow_edge.source} 的结果 {workflow_edge.on_result} 有多个去向。"
+            )
+        edges_by_source_result.add(edge_identity)
+        connected_node_pairs.add((workflow_edge.source, workflow_edge.target))
+        adjacency[workflow_edge.source].append(workflow_edge.target)
+        incoming_node_ids.add(workflow_edge.target)
+
+    for target_node in definition.nodes:
+        _validate_input_references(
+            node_id=target_node.id,
+            node_inputs=target_node.inputs,
+            nodes_by_id=nodes_by_id,
+            capabilities=capabilities,
+            connected_node_pairs=connected_node_pairs,
+        )
+
+    if not set(nodes_by_id) - incoming_node_ids:
+        raise WorkflowDefinitionError("工作流没有入口节点。")
+    cyclic_node_ids = _nodes_in_cycles(adjacency)
+    for node_id in sorted(cyclic_node_ids):
+        if nodes_by_id[node_id].max_activations is None:
+            raise WorkflowDefinitionError(f"循环节点 {node_id} 必须声明正数 max_activations。")
+
+
+def _validate_input_references(
+    *,
+    node_id: str,
+    node_inputs: Mapping[str, object],
+    nodes_by_id: Mapping[str, WorkflowNode],
+    capabilities: Mapping[str, WorkflowCapability],
+    connected_node_pairs: set[tuple[str, str]],
+) -> None:
+    """校验输入中的上游输出引用存在且由连接允许到达。"""
+
+    def find_references(value: object, binding_path: str) -> list[tuple[str, str]]:
+        """递归提取结构化上游输出引用。"""
+        if isinstance(value, Mapping):
+            if value.get("source") == "trigger" and set(value) == {"source"}:
+                return []
+            if "node" in value or "output" in value:
+                if set(value) != {"node", "output"}:
+                    raise WorkflowDefinitionError(
+                        f"节点 {node_id} 的输入 {binding_path} 必须只包含 node/output。"
+                    )
+                source_node_id = value.get("node")
+                output_name = value.get("output")
+                if not isinstance(source_node_id, str) or not isinstance(output_name, str):
+                    raise WorkflowDefinitionError(
+                        f"节点 {node_id} 的输入 {binding_path} 必须引用字符串 node/output。"
+                    )
+                return [(source_node_id, output_name)]
+            return [
+                reference
+                for child_name, child_value in value.items()
+                for reference in find_references(child_value, f"{binding_path}.{child_name}")
+            ]
+        if isinstance(value, list):
+            return [
+                reference
+                for child_index, child_value in enumerate(value)
+                for reference in find_references(child_value, f"{binding_path}[{child_index}]")
+            ]
+        return []
+
+    for binding_name, binding_value in node_inputs.items():
+        for source_node_id, output_name in find_references(binding_value, binding_name):
+            source_node = nodes_by_id.get(source_node_id)
+            if source_node is None:
+                raise WorkflowDefinitionError(
+                    f"节点 {node_id} 的输入 {binding_name} 引用了不存在的节点 {source_node_id}。"
+                )
+            if output_name not in capabilities[source_node.capability].outputs:
+                raise WorkflowDefinitionError(
+                    f"节点 {node_id} 的输入 {binding_name} 引用了节点 {source_node_id} "
+                    f"未声明的输出 {output_name}。"
+                )
+            if (source_node_id, node_id) not in connected_node_pairs:
+                raise WorkflowDefinitionError(
+                    f"节点 {node_id} 的输入 {binding_name} 引用了上游节点 {source_node_id}，"
+                    "但工作流没有连接该节点。"
+                )
+
+
+def _nodes_in_cycles(adjacency: Mapping[str, list[str]]) -> set[str]:
+    """返回位于至少一个有向环中的节点。"""
+    cyclic_nodes: set[str] = set()
+    for candidate_node_id in adjacency:
+        pending_node_ids = list(adjacency[candidate_node_id])
+        visited_node_ids: set[str] = set()
+        while pending_node_ids:
+            current_node_id = pending_node_ids.pop()
+            if current_node_id == candidate_node_id:
+                cyclic_nodes.add(candidate_node_id)
+                break
+            if current_node_id in visited_node_ids:
+                continue
+            visited_node_ids.add(current_node_id)
+            pending_node_ids.extend(adjacency[current_node_id])
+    return cyclic_nodes
+
+
+__all__ = [
+    "AddWorkflowNodeRequest",
+    "ApplyWorkflowRequest",
+    "ConnectWorkflowNodesRequest",
+    "CreateWorkflowRequest",
+    "UpdateWorkflowNodeRequest",
+    "WorkflowDefinitionService",
+    "WorkflowDefinitionError",
+    "WorkflowRevisionConflict",
+    "validate_workflow_definition",
+    "with_workflow_revision",
+    "workflow_definition_digest",
+]

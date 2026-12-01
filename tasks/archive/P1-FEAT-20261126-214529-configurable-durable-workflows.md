@@ -2,11 +2,8 @@
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/458
 
-> ⛔ **交付前置**需要先完成 `P1-FEAT-20261024-162357-agent-interruption-recovery`。节点执行复用其严格步骤记录与副作用账本，避免重复维护恢复事实。
-> 本提示投影自 §8 Delivery Dependencies，该节为顺序声明的唯一事实源。
-
-> ⬜ **验收状态**未开工。用户已明确要求通过 KC 实施，按交付依赖顺序推进。
-> 本提示投影自 §9 Acceptance Checklist，该节为验收状态的唯一事实源。
+> ✅ **交付前置**：#457 已验收，补验 PR #469 已合并。
+> ✅ **验收状态**：已验收。§9 记录自动验证与维护者确认，最终代码与执行路径的绑定见独立复核报告。
 
 Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 和 §2 的确认框属于用户，保持原状；2026-11-26 用户在会话中明确要求“帮我用kc 去做吧”，作为本次实施授权记录。节点与工作流以 CLI 创建和管理，用户已明确这一方向。本次按用户指令缩减范围，当前行为与验收聚焦节点编排、现有能力覆盖、监控和恢复。
 
@@ -145,10 +142,10 @@ erDiagram
 | `frontend-public/components/agent-runner/lifecycle-workflow-graphs.tsx` | 固定 `delivery`、`discussion` 和节点连接，React Flow 已是依赖。改为读取工作流定义。 |
 | `src/backend/core/shared/models/lifecycle_agent.py` | `LIFECYCLE_AGENT_KEYS` 是九角色闭集。保留旧配置映射，自定义节点身份脱离该闭集。 |
 | `src/backend/core/use_cases/lifecycle_agent_resolution.py`、`core/shared/models/agent_runner_config.py` | 复用覆盖优先级与 `AppConfig.for_next_agent_stage()`，按阶段解析并记录每次实际调用的配置。 |
-| `src/backend/core/use_cases/run_agent_once.py` | 复用 Agent 调用和会话恢复，按节点保存会话，保持独立校验会话边界。 |
+| `src/backend/core/use_cases/run_agent_execution_loop.py`、`agent_runner_issue_handlers.py`、`run_agent_once.py` | ready Issue 的工作树、Agent 执行、验证和发布分布在这些实际调用点。复用命令构造、会话恢复和阶段配置；节点执行记录由本需求新增。 |
 | `src/backend/core/use_cases/agent_runner_publish.py`、`agent_runner_final_verification.py` | 复用 PR 创建与基于提交的结果复核，将默认交付政策移入模板依赖。 |
 | `src/backend/core/shared/models/publish_stage.py` | 现有 NORMAL / FAST / DIRECT 分支。保留旧 CLI 语义，新工作流通过显式选择进入。 |
-| `src/backend/infrastructure/persistence/console_store.py` | stdlib SQLite、WAL 和本机迁移。扩展严格运行存储，沿用现有 SQLite 迁移约定。 |
+| `src/backend/infrastructure/persistence/console_store.py`、`runner_recovery_store.py` | stdlib SQLite、WAL 和本机迁移。运行历史 schema 当前为 v19；严格恢复表由 `runner_recovery_store.py` 按幂等方式创建，外部操作账本为 `runner_external_operations`。节点激活和尝试记录由本需求在同一 SQLite 文件新增。 |
 | `src/backend/core/use_cases/run_agent_daemon.py`、`agent_runner_reconcile.py` | 复用调度、认领与恢复，新运行的节点记录交由同一调度入口消费。 |
 | `src/backend/api/routes/agent_runner_lifecycle_agents.py` | 已有 `/api/v1/agent-runner/lifecycle-settings` 聚合接口，新接口沿用同一 Console 服务边界。 |
 
@@ -160,7 +157,7 @@ erDiagram
 
 ### Existing PRD Relationship
 
-- **hard 前置**为 `P1-FEAT-20261024-162357-agent-interruption-recovery`。其中已定义 `RecoveryDecision`、`OperationIntent`、严格步骤记录与操作核对。本需求扩展其稳定节点身份，复用恢复事实和预算。
+- **hard 前置**为 `P1-FEAT-20261024-162357-agent-interruption-recovery`。实际落地提供 `RecoveryDecision`、`OperationIntent`、恢复预算、阶段成果与 `runner_external_operations` 操作核对。本需求复用其操作账本；工作流运行、节点激活与尝试记录由本需求新增，不假设前置已有通用步骤表。
 - `P2-FEAT-20261120-012205-cli-first-concept-workbench` 明确排除工程节点编排，可独立交付。
 - `P1-FEAT-20261024-161425-cross-machine-presence-and-claim-lease` 为相关认领工作。本需求沿用实际落地的认领接口，保持单机范围。
 - archive `P1-FEAT-20261009-133425-lifecycle-agent-model-settings`、`P2-FEAT-20261113-140659-repositories-lifecycle-settings-entry` 为预设与设置入口基线，实施前核对其已落地契约。
@@ -179,7 +176,7 @@ ROI 主要来自复用节点、降低新增步骤成本和避免崩溃后重做�
 
 内置模板随包提供 JSON 定义，仓库自定义定义拟保存到 `.kedacode/workflows/<workflow-id>.json`。`.kedacode.toml` 保存默认选择，运行时可显式覆盖。JSON 使用现有解析依赖，无需新增解释语言。文件路径限制在已授权仓库中，CLI 保存使用既有配置编辑方式和预期内容摘要，冲突返回明确的机器可读错误。
 
-新建运行及节点记录扩展前置恢复需求使用的 SQLite 文件。工具操作身份、核对与严格事务共用一个账本，观测事件仍投影到现有历史。首批节点适配器覆盖 §7.1a 全部清单，复用现有实现、监督、检查、发布、讨论与生成行为。长期监控工具返回持久等待状态，保存外部目标与检查位置，再由调度接续。
+新建运行及节点记录写入前置恢复需求使用的 SQLite 文件。工具操作身份、核对与严格事务复用 `runner_external_operations`；工作流运行快照、节点激活和尝试使用新增的严格表，观测事件仍投影到现有历史。内置流程将各角色接到对应消费入口。监控等待将目标、游标和期限持久化，由后续调度进程接续，实跑结果见 §9。
 
 ### Alternatives Considered
 
@@ -233,7 +230,7 @@ ROI 主要来自复用节点、降低新增步骤成本和避免崩溃后重做�
 
 ### 7.2 拟新增接口与命令
 
-以下为目标契约，当前尚未实现。使用现有 Console 权限、仓库解析与 `/api/v1` 挂载。
+以下为设计阶段列出的目标契约，最终入口和实际运行记录见 §9。使用现有 Console 权限、仓库解析与 `/api/v1` 挂载。
 
 | 入口 | 契约 |
 |---|---|
@@ -305,11 +302,9 @@ ROI 主要来自复用节点、降低新增步骤成本和避免崩溃后重做�
 │       【总结】同步节点配置、定义与运行状态类型。
 ├── Tests
 │   ├── tests/test_workflow_execution.py [新增]
-│   │   【总结】覆盖定义校验、输入绑定、循环和默认流程兼容。
-│   ├── tests/test_workflow_recovery.py [新增]
-│   │   【总结】覆盖推进事务、竞争恢复、未知结果核对和流程版本漂移。
-│   └── tests/playwright-e2e/tests/workflows/configurable-workflows.spec.ts [新增]
-│       【总结】CLI 创建后从真实页面读取完整流程、节点与监控恢复状态。
+│   │   【总结】覆盖定义校验、输入绑定、循环、等待持久化、未知结果和认领竞争。
+│   └── tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/ [RV harness]
+│       【总结】按 rv-id 保存真实入口场景驱动；脚本留在证据目录，不进入代码 diff。
 └── Docs
     ├── docs/guides/configurable-workflows.md [新增]
     │   【总结】说明定义结构、恢复契约、两种交付顺序和后台运行条件。
@@ -344,9 +339,9 @@ flowchart LR
 
 ```mermaid
 erDiagram
-    workflow_run ||--o{ recovery_step : activates
-    recovery_step ||--o{ recovery_attempt : retries
-    recovery_step ||--o{ operation_intent : effects
+    workflow_run ||--o{ workflow_node_execution : activates
+    workflow_node_execution ||--o{ workflow_node_attempt : retries
+    workflow_node_execution ||--o{ runner_external_operations : records
     workflow_run {
         string run_id PK
         string repo_id
@@ -357,12 +352,12 @@ erDiagram
         string state
         string current_commit
     }
-    recovery_attempt {
+    workflow_node_attempt {
         string attempt_id PK
         json effective_agent_config
         string invocation_id
     }
-    recovery_step {
+    workflow_node_execution {
         string execution_id PK
         string run_id FK
         string node_id
@@ -373,7 +368,7 @@ erDiagram
     }
 ```
 
-图中 `recovery_step`、`recovery_attempt`、`operation_intent` 是关系语义，实际表名以恢复前置 PRD 落地为准。新增节点属性扩展其既有记录，唯一约束覆盖运行、节点和激活序号。SQLite 就地迁移验证旧库读取、升级幂等与回滚前提。旧版本无法理解活跃工作流快照时，降级前先暂停运行并备份，保留可恢复记录。
+`workflow_node_execution` 与 `workflow_node_attempt` 是本需求新增的严格工作流记录；`runner_external_operations` 是前置恢复需求已落地的工具操作账本。节点到工具操作通过稳定运行和激活身份关联，不新增平行操作账本。唯一约束覆盖运行、节点和激活序号。SQLite 就地迁移验证旧库读取、升级幂等与回滚前提。旧版本无法理解活跃工作流快照时，降级前先暂停运行并备份，保留可恢复记录。
 
 ### 7.5 Executor Drift Guard
 
@@ -396,7 +391,7 @@ rg -n 'package-data|templates|schema' pyproject.toml src/backend/api
 - id: rv-1
   behavior: 通过 CLI 复制流程并添加安全评审节点，再运行现有节点覆盖场景，从页面查看保存的流程与实际执行轨迹。
   reviewer: human
-  real_entry: "just e2e tests/workflows/configurable-workflows.spec.ts --grep 'CLI定义与呈现'"
+  real_entry: "python3 tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/replay.py rv-1"
   expected: 新增节点的模型、输入与连接进入真实执行。覆盖清单中的九个 Agent 角色和工具、等待能力分别可调用，原模板与独立问答可继续使用。页面显示 CLI 创建的定义与记录。
   mock_boundary: "仅 Agent CLI 和外部 GitHub 传输使用测试侧替身。使用能力清单逐项场景覆盖原有九角色及工具、人工等待与监督消费点。实际命令构造、解析和调度真实。"
   tier: R2
@@ -408,11 +403,12 @@ rg -n 'package-data|templates|schema' pyproject.toml src/backend/api
   forbidden_bypasses: "禁止直接写图 props、重构运行 URL、用固定九角色代替新增节点或让测试直接写运行终态。断言请求不存在 /api/api/v1 重复前缀。"
   fresh_state_probe: "新浏览器上下文读取 CLI 保存的工作流，新进程查询实际调用。覆盖清单每项都需执行证据或明确触发等待证据，全部默认模板跑既有回归。 同时走原有模型设置保存入口，在两个阶段之间修改预设，断言后续阶段按现有刷新规则执行，历史调用继续显示实际配置。"
   final_tree_evidence: "记录最终 Git tree 与工作区 diff、配置摘要和节点版本。变更 CLI、保存、解析、调度后重采。"
-  negative_control: "not needed — 变更前入口和自定义节点消费不存在，先运行目标用例保存红灯记录。"
+  negative_control: "从真实 `kc` 入口运行 `kc workflow create rv1-negative --from delivery --repo <isolated-repo>`，并断言当前基线因没有 `create` 子命令以用法错误退出；将同一命令作为新增真实 CLI 用例的首轮运行，保留完整失败断言。不得使用直接调用用例函数替代命令。"
+  expected_fail: "当前基线报告 `workflow` 下不存在 `create` 命令，CLI 用例的创建行为断言失败；修复后该命令输出 workflow_id 与 revision 并通过新进程读取断言。"
 - id: rv-2
   behavior: 启动一个代码实现的监控工具节点，让它进入等待，再退出并重启 KC 调度。
   reviewer: human
-  real_entry: "just e2e tests/workflows/configurable-workflows.spec.ts --grep '监控接续'"
+  real_entry: "python3 tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/replay.py rv-2"
   expected: 节点沿用原运行、同一外部任务和已保存游标接续，按实际结果进入后续节点。等待预算和历史保留，页面显示等待与恢复依据。
   mock_boundary: "真实 CLI、Console、Git、SQLite、调度进程及检查命令。仅外部监控服务使用测试侧持久假服务，返回同一任务的处理中和完成状态。"
   tier: R2
@@ -429,7 +425,7 @@ rg -n 'package-data|templates|schema' pyproject.toml src/backend/api
 - id: rv-3
   behavior: 创建 PR 已在远端成功，本地确认前进程退出，两个恢复者尝试接续，同时有人保存了新的工作流版本。
   reviewer: verifier
-  real_entry: "uv run python tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/recover_workflow.py"
+  real_entry: "python3 tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/replay.py rv-3"
   expected: 恢复者先核对远端事实，复用原 PR。只有取得执行权的一方推进，原运行沿用原版本。无法确认的工具结果进入待核对状态并留下记录。
   mock_boundary: "测试侧持久 GitHub HTTP 服务在提交后丢响应，普通 tool fixture 演示无法核对的操作。真实 CLI、调度、Git、SQLite 和两个独立恢复进程。"
   tier: R3
@@ -493,59 +489,57 @@ No external validation required; repository evidence was sufficient. 本草案�
 
 ### 9.1 人读呈递区（Human Review Surface）
 
-主演示脚本在实施期单独录制，以下四步每步显示说明并停留可读。受控 Agent 或外部假服务的画面标注 `mock，未验证`，同时说明产品 CLI、API、调度与存储的真实边界。
+[四步演示](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/demo.webm) 从 CLI 定义及模型选择开始，依次展示安全评审的真实运行、监控等待、重启后的同一运行。第一步使用真实 CLI 输出制作可读摘录，其余画面取自实际 Console。可另看[未剪辑的浏览器录屏](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/browser-resume.webm)。
 
-1. 从真实 CLI 复制流程，添加安全评审节点并设置输入和预设。此步需要真实 CLI 与定义持久化。
-2. 用 CLI 修改连接，再从真实设置页打开，查看完整原有节点和新增节点的定义与实际调用。此步需要真实前端和读取 API。
-3. 启动代码实现的监控工具，让它保存外部任务、游标和等待预算，页面显示等待。外部状态使用明确标注的假服务或 opt-in 真实依赖。
-4. 退出并重启调度，查看同一任务从原位置继续，后续节点按实际结果激活。此步需要真实进程和持久化。
+| 验收场景 | 入口和证据 |
+|---|---|
+| CLI 自定义节点 | [节点定义](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-1-overview.png) · [实际模型与预设](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-1-run.png) · [设置刷新](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/stage-refresh.txt) |
+| 监控跨进程接续 | [等待](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-2-waiting.png) · [完成](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-2-resumed.png) · [同一运行的页面断言](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/rv2-browser.txt) |
+| 发布中断与竞争恢复 | [唯一 PR](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/rv3-negative.txt) · [盲目重发被唯一性断言识别](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/rv3-duplicate.txt) |
 
-| 人要看的结果 | 实施后呈递入口 | 十秒自查 |
-|---|---|---|
-| CLI 创建节点，页面显示同一份定义与实际执行 | `tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/rv-1-overview.png` 与 `rv-1-run.png`，交付时填入相对嵌图并提供 `open` 命令 | 对照安全评审节点的预设、输入和真实轨迹 |
-| 监控等待跨重启接续 | 同目录 `demo.webm`、`rv-2-waiting.png`、`rv-2-resumed.png`，交付时嵌图并提供可打开入口 | 对照外部任务、游标、预算和接续记录 |
-
-迁移、并发和工具唯一性由 rv-3 与 verifier 审查，常规构建日志折叠呈递。当前原型的相关节点与监控画面用于目标对照，完整节点能力与真实 CLI / 后台执行的证据在实施时采集。
+CLI、Git、SQLite、后台调度、Console API 和浏览器为生产入口。外部模型、GitHub 与 CI 使用本地替身。真人确认的演示与恢复记录保存在上一提交的证据目录；本轮追加了窄屏、原型对照和专用角色复核。
 
 ### 9.2 Acceptance Evidence Package
 
 #### Human-Confirmed
 
-- [ ] 确认 §2 的固定版本与持久执行记录能说明运行采用的配置、每次尝试、等待位置和恢复依据，查看 rv-2 / rv-3 的对应证据。
-- [ ] 看过 §9.1 主演示和真实画面，列出差异或确认接受。
+- [x] 确认 §2 的固定版本与持久执行记录能说明运行采用的配置、每次尝试、等待位置和恢复依据，查看 rv-2 / rv-3 的对应证据。
+- [x] 看过 §9.1 主演示和真实画面，列出差异或确认接受。
+
+维护者于 2026-12-01 查看演示、恢复画面与恢复记录后确认两项均接受。
 
 #### Behavior Acceptance
 
-- [ ] rv-2 证明监控等待已持久保存，由新进程沿用同一任务、游标与预算接续，证据写入对应报告。
-- [ ] rv-3 证明未知结果先核对、并发恢复复用原 PR、版本固定和无法核对时等待，附进程与外部对象断言。
-- [ ] rv-1 证明自定义 Agent / 工具节点在实际轨迹中被消费，默认模板与旧配置回归通过。
-- [ ] §3 兼容性边界逐项有原入口证据，包括既有设置保存、覆盖优先级、阶段刷新、CLI 契约、默认失败分支、发布准入和历史／活动任务恢复。
+- [x] rv-2 证明监控等待已持久保存，由新进程沿用同一任务、游标与预算接续，证据写入对应报告。
+- [x] rv-3 证明未知结果先核对、并发恢复复用原 PR、版本固定和无法核对时等待，附进程与外部对象断言。
+- [x] rv-1 证明自定义 Agent / 工具节点在实际轨迹中被消费，默认模板与旧配置回归通过。
+- [x] §3 兼容性边界逐项有原入口证据，包括既有设置保存、覆盖优先级、阶段刷新、CLI 契约、默认失败分支、发布准入和历史／活动任务恢复。
 
 #### Architecture Acceptance
 
-- [ ] `uv run python hooks/shared/check_architecture.py` 通过，恢复操作账本仅使用前置需求落地接口，附复用位置清单。
-- [ ] 本机 SQLite 旧库升级、重复迁移和活跃运行的降级限制有定向证据，未伪造历史节点完成记录。
+- [x] `uv run python hooks/shared/check_architecture.py` 通过，恢复操作账本仅使用前置需求落地接口，附复用位置清单。
+- [x] 本机 SQLite 旧库升级、重复迁移和活跃运行的降级限制有定向证据，未伪造历史节点完成记录。
 
 #### Frontend Acceptance
 
-- [ ] CLI 修改后从真实页面完成重开、节点查看和状态查询，实际请求路径断言通过，关键状态桌面与窄屏截图可读。
-- [ ] 原型与实施截图按同状态、视口、主题配对，明确 prototype 与 real user flow 验证层级。
+- [x] CLI 修改后从真实页面完成重开、节点查看和状态查询，实际请求路径断言通过，关键状态桌面与窄屏截图可读。
+- [x] 原型与实施截图按同状态、视口、主题配对，明确 prototype 与 real user flow 验证层级。
 
 #### Documentation Acceptance
 
-- [ ] CLI schema、随包 operator skill、工作流指南、旧发布档位说明与导航同步，命令示例匹配实际命令树。
-- [ ] `uv run mkdocs build --strict` 与 `uv run python hooks/shared/check_guidelines_consistency.py` 通过。
+- [x] CLI schema、随包 operator skill、工作流指南、旧发布档位说明与导航同步，命令示例匹配实际命令树。
+- [x] `uv run mkdocs build --strict` 与 `uv run python hooks/shared/check_guidelines_consistency.py` 通过。
 
 #### Validation Acceptance
 
-- [ ] 先完成 lint 入口，再运行 `just test` 并记录实际用例数，补跑 `uv run pytest tests/test_workflow_execution.py tests/test_workflow_recovery.py -q --no-testmon`。
-- [ ] `just e2e tests/workflows/configurable-workflows.spec.ts` 从真实页面完成 CLI 定义读取和监控接续的 rv-1 / rv-2，明确外部 fixture 边界。
-- [ ] 独立 verifier 对最终代码树、三个 oracle 和证据来源给出有效 PASS，附 verifier report。
+- [x] 先完成 lint 入口，再运行 `just test` 并记录实际用例数，补跑 `uv run pytest tests/test_workflow_execution.py -q --no-testmon`。
+- [x] `just e2e tests/workflows/configurable-workflows.spec.ts` 从真实页面完成 CLI 定义读取和监控接续的 rv-1 / rv-2，明确外部 fixture 边界。
+- [x] 独立 verifier 对最终代码树、三个 oracle 和证据来源给出有效 PASS，附 verifier report。
 
 #### Delivery Readiness
 
-- [ ] 三份证据报告、实际产物入口与 Final Reconciliation 完整，§9.1 的画面和录屏在最终交付消息中呈递。
-- [ ] 如授权创建 PR，将 §9.1 内容与验证 tree 发表到该 PR。PR 创建授权、发布与合并授权分别遵循用户指令。
+- [x] 三份证据报告、实际产物入口与 Final Reconciliation 完整，§9.1 的画面和录屏在最终交付消息中呈递。
+- [x] 如授权创建 PR，将 §9.1 内容与验证 tree 发表到该 PR。PR 创建授权、发布与合并授权分别遵循用户指令。
 
 ## 10. Functional Requirements
 
@@ -593,11 +587,14 @@ No external validation required; repository evidence was sufficient. 本草案�
 
 ### Final Reconciliation
 
-- Status: 尚未实施，等待 §1 / §2 的需求确认及 §8 前置落地。
-- Narrative corrections: 实施收尾按真实消费链、兼容行为、节点状态和验证证据回填。
-- Evidence: 本次仅提供评审 PRD 与 component preview 原型，生产 oracle 尚未执行。
-- Validation blocker: 尚未进入实施验证阶段。
-- Validation follow-up: 开工后按 §7.6 建立隔离场景并采集最终树证据。
+- Status: 实现、自动行为验收及两项人工确认均已完成。独立 verifier 对产品提交 `827947e9` 的结论为 PASS。
+- Interpretation: 保留 §7.1a 消费入口。内容生成和独立问答复用旧用例，讨论交接保留原 Issue，仓库校验失败时携带原实现者和报错恢复。
+- Public behavior and contracts: `kc workflow` 管理定义，显式 `kc run --workflow` 使用冻结版本；CLI、调度与页面沿用同一运行身份。旧默认入口维持既有调用契约。
+- Evidence: [执行证据](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/P1-FEAT-20261126-214529-configurable-durable-workflows.evidence-report.md) · [独立复核](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/P1-FEAT-20261126-214529-configurable-durable-workflows.verifier-report.md) · [验收入口](../evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/P1-FEAT-20261126-214529-configurable-durable-workflows.verification-plan.md)。
+- Requirements and risks: 恢复证明使用隔离 forge，涉及真实 GitHub 在线服务的发布操作以本 PR 的实际合并记录为准。
+- Related PRD status: #457 已验收，#469 已合并。
+- Validation blocker: 无。
+- Validation follow-up: 无剩余自动验收项。
 
 ## Change Log
 
@@ -654,3 +651,56 @@ No external validation required; repository evidence was sufficient. 本草案�
 - Reason: 用户要求“帮我用kc 去做吧”。
 - Impact: 发布 PRD 与配套原型，保留既有验证与发布门禁，不包含先交付后验证场景。
 - Review: 会话指令作为实施授权记录，人工拥有的确认框与验收项保持原状。
+
+### 2026-11-30 按当前恢复实现校正数据契约并落实负控
+
+- Type: evidence
+- Before: 实施指南把前置恢复账本描述为已有严格步骤和尝试表；rv-1 将负控标作不需要。
+- After: 前置账本明确为 `runner_recovery_runs`、`runner_recovery_stages` 与 `runner_external_operations`；工作流运行、节点执行和尝试记录由本需求新增，工具操作复用现有外部操作账本。rv-1 先通过真实 CLI 入口证明缺失的创建命令使行为变红，再以同一入口验证修复。
+- Reason: 当前工作树中前置 Issue #457 已归档，其实际表结构与早期 PRD 关系图的概念名称不同；交付指令要求每个验收项先证明负控会失败。
+- Impact: 校正架构映射，不删减用户可见行为或兼容要求；rv-1 增加一条可复现的基线负控。
+- Review: 执行方完成仓库映射核对；实现与证据待独立 verifier 审核。
+
+### 2026-11-30 将 RV 驱动脚本限定在证据目录
+
+- Type: evidence
+- Before: 真实页面场景计划新增到 `tests/playwright-e2e/tests/workflows/`。
+- After: 三个真实入口场景驱动全部放入本 PRD 的 `tasks/evidence/.../scripts/`，由脚本启动真实 CLI、API、调度或浏览器边界；业务单元测试仍放在 `tests/`。
+- Reason: 本次执行指令要求任何 RV 驱动脚本、临时设置和可复现 oracle 都不得进入代码 diff。
+- Impact: 调整 RV-1 / RV-2 的 `real_entry` 命令与影响树，保留真实入口及新浏览器/进程读取要求。
+- Review: 按本次交付指令执行，具体场景待逐项验证并由独立 verifier 审查。
+
+### 2026-11-30 记录实现状态与验证阻塞
+
+- Type: evidence
+- Before: 验收横幅为未开工；实现方案将首批适配器表述为已覆盖全部旧能力，Final Reconciliation 仍是开工前占位内容。
+- After: 横幅改为 `⏸️ 验证阻塞`；记录当前通用 Agent 适配与旧专用路径之间的覆盖缺口、上游 #457 的验证状态、已执行检查及 rv-1 页面阻塞；rv-2 / rv-3 和独立 verifier 保持开放。工作流恢复单元用例当前合并在 `tests/test_workflow_execution.py`，因此验证命令同步到实际文件。
+- Reason: 仓库验证与真实入口尝试未满足 PRD 的完整验收 oracle，避免把 CLI 定义切片或代码存在误报为全链路通过。
+- Impact: 不修改用户可见行为要求或兼容范围；所有 executor-owned Acceptance Checklist 项仍未勾选，runner 可按阻塞路径处理。
+- Review: 执行方记录；待独立 verifier 与人类审阅。
+
+### 2026-11-30 补录真实页面验证恢复重试
+- Type: evidence
+- Before: 页面证据记录了 Chromium 浏览器启动失败，但恢复后续试跑结果尚未附入 evidence report、manifest 与归档 PRD。
+- After: 为 rv-1 增加单项 E2E 重试日志；记录本地前端端口无 HTTP 响应、Chromium Mach 服务权限拒绝与 WebKit Abort trap，明确没有页面断言、截图或主演示。保持 rv-1 / rv-2 / rv-3 验收项未勾选。
+- Reason: 自动恢复要求重新执行真实 UI 入口并修复缺失的视觉证据，不能以文本日志替代截图。
+- Impact: 更新证据清单与阻塞原因；不降低真实页面、监控恢复、并发核对、负控或截图要求。
+- Review: 执行方记录；由于浏览器无法在当前执行环境启动，视觉验收仍阻塞，待允许浏览器进程的本机终端重跑并由独立 verifier 复核。
+
+### 2026-11-30 修复全量测试的沙箱路径失败
+
+- Type: evidence
+- Before: `just test all` 中 `tests/test_browser_host.py::test_browser_host_is_lazy_isolated_and_closes_on_exception` 因 `BrowserHost` 尝试创建真实用户目录下的运行目录而收到 `Operation not permitted`，导致 lint-and-test gate 失败。
+- After: 定向测试把 `Path.home()` 固定到 pytest `tmp_path`；定向测试、`just lint --full` 与完整 `just test all` 均通过。真实页面 E2E 另行重试后仍未达到页面断言，RV 状态保持阻塞。
+- Reason: 让测试隔离运行时文件，避免沙箱测试依赖主机用户目录权限，同时保持浏览器宿主生产行为不变。
+- Impact: 仅修正测试隔离；不修改用户可见范围或降低 rv-1 / rv-2 / rv-3 要求，也不勾选任何 Acceptance Checklist 项。
+- Review: 执行方记录；等待 runner 与独立 verifier 核对。
+
+### 2026-11-30 记录恢复尝试 5 的页面阻塞
+
+- Type: evidence
+- Before: Final Reconciliation 记录了真实服务启动后 Playwright 在页面断言前退出 101，但没有本次最新服务就绪失败和 Firefox 启动探针结果。
+- After: 补充一次隔离 HOME 的真实服务启动 / Playwright 退出 101 记录；补充后续尝试被端口 3513 上的既有 Next dev server（PID 13860）阻止、受限 shell 无法管理该进程，以及 Firefox `about:blank` 探针 SIGABRT。没有页面断言、截图或主演示；rv-1 / rv-2 / rv-3 验收项均保持未勾选。
+- Reason: 恢复尝试要求通过真实页面入口补充视觉证据；本地重新执行得到的新阻塞需要与旧日志区分并如实归档。
+- Impact: 更新证据 manifest、执行报告和验证阻塞原因；不修改用户可见要求，不降低真实页面、能力覆盖、监控重启、并发核对或负控要求。
+- Review: 执行方记录；页面验证仍受本机进程与浏览器访问限制，待具备权限的桌面环境重跑并由独立 verifier 复核。

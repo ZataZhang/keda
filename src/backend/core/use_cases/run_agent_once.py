@@ -346,8 +346,9 @@ def run_agent(
     model_selection: ModelSelection | None = None,
     resume_session_id: str | None = None,
     invocation_attempt: int | None = None,
+    session_phase: str | None = None,
 ) -> CommandResult:
-    """Run Codex or Claude Code in non-interactive mode."""
+    """Run the configured implementation agent and retain its scoped session."""
     long_term_store, skill_store = _resolve_memory_stores(worktree_path, config.memory)
     evidence_relpath = resolve_issue_evidence_relpath(config, issue)
     delivery_prompt_lines = (
@@ -378,6 +379,7 @@ def run_agent(
         inactivity_timeout_seconds=inactivity_timeout_seconds,
         model_selection=model_selection,
         resume_session_id=resume_session_id,
+        session_phase=session_phase,
         invocation_phase=PHASE_IMPLEMENTATION,
         invocation_attempt=invocation_attempt,
     )
@@ -460,6 +462,7 @@ def run_agent_with_prompt(
     invocation_phase: str = PHASE_UNSPECIFIED,
     invocation_attempt: int | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    session_phase: str | None = None,
 ) -> CommandResult:
     """Run an agent with a prepared prompt.
 
@@ -471,6 +474,7 @@ def run_agent_with_prompt(
     ``resume_session_id`` 非空且该 agent 声明了会话续传能力时，按声明式
     ``resume_args`` 模板注入续传参数；agent 未声明时**静默回落为全新会话**
     （FR-4：续传失败不得丢失整轮 recovery）。
+    ``session_phase`` 可把持久会话按工作流节点隔离；省略时继续沿用既有阶段记录。
 
     本函数是**唯一**的实际进程调用边界，因此也是调用观测（Issue #242）的落点：
     每次 ``process_runner.run`` 前后各发一条事实，回退/重跑新建 invocation 而不是
@@ -484,6 +488,7 @@ def run_agent_with_prompt(
         cancel_check: 可选人工接管取消探针（Issue #278）。非 ``None`` 时透传给
             ``process_runner.run``：探针为真即终止本次 agent 进程树并抛
             ``InterruptedError``；默认 ``None`` 时 run_kwargs 与本参数之前一致。
+        session_phase: 可选持久会话作用域；调用观测仍使用 ``invocation_phase``。
 
     停滞监督（Issue #256）在**这里**接入，因为本函数是唯一真实进程边界：只有
     ``profile="run"`` 且带 Issue 身份、且 ``[agent_runner.stall_supervisor].enabled``
@@ -601,7 +606,7 @@ def run_agent_with_prompt(
 
     session_scope = AgentSessionScope(
         issue_number=issue.number if issue is not None else None,
-        phase=invocation_phase,
+        phase=session_phase or invocation_phase,
     )
 
     def _persist_session_id(
@@ -617,17 +622,25 @@ def run_agent_with_prompt(
         续传是增益路径，不能反过来把正常执行拖下水。
         """
         can_persist_session = (
-            profile == AGENT_PROFILE_RUN
-            and invocation_phase in (PHASE_IMPLEMENTATION, PHASE_UNSPECIFIED)
-        ) or (profile == AGENT_PROFILE_DELIBERATE and invocation_phase == PHASE_REVIEW)
+            (
+                profile == AGENT_PROFILE_RUN
+                and session_scope.phase in (PHASE_IMPLEMENTATION, PHASE_UNSPECIFIED)
+            )
+            or (profile == AGENT_PROFILE_DELIBERATE and session_scope.phase == PHASE_REVIEW)
+            or (session_phase is not None and session_phase.startswith("workflow_"))
+        )
         if not session_id or not can_persist_session:
             return
         previous_record = load_agent_session_record(
             worktree_path,
             agent_name,
-            phase=invocation_phase,
+            phase=session_scope.phase,
         )
-        if previous_record is None and invocation_phase not in (None, PHASE_IMPLEMENTATION):
+        if (
+            previous_record is None
+            and session_phase is None
+            and invocation_phase not in (None, PHASE_IMPLEMENTATION)
+        ):
             previous_record = load_agent_session_record(worktree_path, agent_name)
         carried_timeout_resume_count = (
             previous_record.timeout_resume_count

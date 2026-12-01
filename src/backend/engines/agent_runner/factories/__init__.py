@@ -84,6 +84,7 @@ from backend.infrastructure.gitea_client import (
 )
 from backend.infrastructure.logging.logger import logger
 from backend.infrastructure.persistence.console_store import SqliteConsoleStore
+from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
 from backend.infrastructure.persistence.runner_recovery_store import SqliteRunnerRecoveryStore
 from backend.infrastructure.process_runner import SubprocessRunner
 
@@ -97,6 +98,7 @@ __all__ = [
     "create_content_generator",
     "create_console_store",
     "create_runner_recovery_store",
+    "create_workflow_run_store",
     "create_event_sink",
     "create_foreground_session_launcher",
     "create_github_client",
@@ -243,6 +245,12 @@ def create_runner_recovery_store() -> IRunnerRecoveryStore:
     """创建与运行历史共用文件的严格恢复账本。"""
     console_settings = get_agent_runner_settings().console
     return SqliteRunnerRecoveryStore(console_settings.history_db_path)
+
+
+def create_workflow_run_store() -> SqliteWorkflowRunStore:
+    """创建与运行历史和恢复账本共用文件的严格工作流存储。"""
+    console_settings = get_agent_runner_settings().console
+    return SqliteWorkflowRunStore(console_settings.history_db_path)
 
 
 def create_backlog_store() -> IBacklogStore:
