@@ -26,6 +26,7 @@ from backend.core.use_cases.agent_invocation_tracing import (
 )
 from backend.core.use_cases.agent_response_text import extract_agent_response_text
 from backend.core.use_cases.agent_review import run_pre_pr_review
+from backend.core.use_cases.agent_runner_agent_selection import resolve_supervisor_agent
 from backend.core.use_cases.agent_runner_claim_arbitration import arbitrate_first_claim
 from backend.core.use_cases.agent_runner_feedback import PrdDeliveryError, ensure_prd_delivery_ready
 from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
@@ -33,6 +34,7 @@ from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
     resolve_resumable_session_id,
 )
+from backend.core.use_cases.agent_runner_supervisor import _run_supervisor_with_repair_loop
 from backend.core.use_cases.agent_runner_validation import (
     ensure_validation_commands_pass,
     ensure_validation_evidence_ready,
@@ -90,6 +92,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             "runner.publish_pr": self._publish_pull_request,
             "runner.discussion_wait": self._wait_for_discussion,
             "runner.monitor_ci": self._monitor_pull_request,
+            "runner.post_pr_supervisor": self._supervise_pull_request,
         }
         operation = dispatchers.get(self._capability_id)
         if operation is None:
@@ -429,7 +432,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             raise RuntimeError("PR 前审核返回的提交与当前 HEAD 不一致。")
         return WorkflowExecutionOutcome(
             result="approved" if reviewed_sha == verified_sha else "changed",
-            outputs={"verified_sha": verified_sha},
+            outputs={"verified_sha": verified_sha, "builder_agent": builder_agent},
             current_commit=reviewed_sha,
         )
 
@@ -464,7 +467,10 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 raise WorkflowOutcomeUnknownError(str(exc)) from exc
             raise
         pr_match = re.search(r"/pull/(\d+)", pr_url)
-        output_payload: dict[str, object] = {"pr_url": pr_url}
+        output_payload: dict[str, object] = {
+            "pr_url": pr_url,
+            "builder_agent": context.inputs.get("builder_agent"),
+        }
         if pr_match:
             output_payload["pr_number"] = int(pr_match.group(1))
         return WorkflowExecutionOutcome(result="created", outputs=output_payload)
@@ -517,6 +523,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             "head_sha": pull_request.head_sha,
             "checks_state": checks_state,
             "checks_summary": list(pull_request.checks_summary),
+            "builder_agent": context.inputs.get("builder_agent"),
         }
         if checks_state in {"success", "passed"}:
             return WorkflowExecutionOutcome(result="completed", outputs=outputs)
@@ -544,6 +551,61 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             deadline=(now + timedelta(hours=24)).isoformat(),
         )
 
+    def _supervise_pull_request(
+        self, context: WorkflowExecutionContext
+    ) -> WorkflowExecutionOutcome:
+        """锁定指定 PR 并交给现有监督策略处理。"""
+        runtime = self._runtime
+        config = runtime.config.for_next_agent_stage()
+        if not config.post_pr_supervisor.enabled:
+            return WorkflowExecutionOutcome(result="skipped")
+        pr_number = context.inputs.get("external_id")
+        builder_agent = context.inputs.get("builder_agent")
+        if not isinstance(pr_number, int) or not isinstance(builder_agent, str):
+            raise TypeError("PR 后监督需要上游 PR 编号与实际实现 Agent。")
+        issue = attach_prd_lifecycle_overrides(
+            runtime.issue,
+            runtime.repository_root,
+            process_runner=runtime.process_runner,
+            git_remote=config.git.remote,
+        )
+        with runtime.github_client.issue_supervision_lock(issue.number) as owns_supervision:
+            if not owns_supervision:
+                raise RuntimeError("该 Issue 已由另一进程监督。")
+            worktree_path = self._worktree()
+            expected_branch = resolve_issue_branch(
+                runtime.repository_root, issue, worktree_path=worktree_path
+            )
+            pull_request = runtime.github_client.get_pull_request_context(
+                expected_branch, require_success=True
+            )
+            if pull_request is None or pull_request.number != pr_number:
+                raise RuntimeError("无法确认监督目标仍是该 Issue 的 PR。")
+            process_runner = runtime.process_runner
+            if get_head_sha(worktree_path, process_runner) != pull_request.head_sha or has_changes(
+                worktree_path, process_runner
+            ):
+                raise RuntimeError("PR 后监督需要与远端 PR 一致的干净工作树。")
+            try:
+                _run_supervisor_with_repair_loop(
+                    issue=issue,
+                    worktree_path=worktree_path,
+                    config=config,
+                    github_client=runtime.github_client,
+                    process_runner=process_runner,
+                    pr_context=pull_request,
+                    supervisor_agent=resolve_supervisor_agent(
+                        issue, config, "auto", fallback_agent=builder_agent
+                    ),
+                    executor_agent=builder_agent,
+                    repo_id=runtime.repository_id,
+                )
+            except Exception as exc:
+                if is_unknown_workflow_write(exc):
+                    raise WorkflowOutcomeUnknownError(str(exc)) from exc
+                raise
+        return WorkflowExecutionOutcome(result="processed", outputs={"external_id": pr_number})
+
     def _worktree(self) -> Path:
         """创建或复用该 Issue 的既有隔离工作树。"""
         return create_or_reuse_worktree(
@@ -568,6 +630,7 @@ def create_workflow_capability_executors(
         "runner.publish_pr",
         "runner.discussion_wait",
         "runner.monitor_ci",
+        "runner.post_pr_supervisor",
     )
     executors: dict[str, IWorkflowCapabilityExecutor] = {
         capability_id: WorkflowCapabilityAdapter(capability_id, runtime)

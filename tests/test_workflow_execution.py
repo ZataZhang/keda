@@ -662,6 +662,11 @@ def test_builtin_delivery_binds_ci_wait_to_published_pr() -> None:
     assert routes[wait_node.id, "completed"] == "supervisor"
     assert routes[wait_node.id, "failed"] == "supervisor"
 
+    supervisor = next(node for node in definition.nodes if node.id == "supervisor")
+    assert supervisor.capability == "runner.post_pr_supervisor"
+    assert supervisor.inputs["external_id"] == {"node": "wait_for_ci", "output": "external_id"}
+    assert supervisor.inputs["builder_agent"] == {"node": "wait_for_ci", "output": "builder_agent"}
+
 
 def test_builtin_delivery_binds_verifier_to_actual_builder() -> None:
     """独立验证门禁接收实际实现 Agent，并且验证通过后才进入交付门禁。"""

@@ -147,6 +147,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "builder_agent": "required:实际实现 Agent",
             },
             outputs={
+                "builder_agent": "上游实际实现 Agent",
                 "approved": "审核完成且提交维持不变",
                 "changed": "审核修复产生新提交，需要重新验证",
                 "verified_sha": "上游独立验证过的提交",
@@ -161,10 +162,12 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             kind=WorkflowNodeKind.TOOL,
             description="通过既有操作账本推送并创建或复用 Draft PR。",
             inputs={
+                "builder_agent": "可选:实际实现 Agent",
                 "issue_number": "required:触发 Issue 编号",
                 "verified_sha": "可选:独立验证过的提交",
             },
             outputs={
+                "builder_agent": "上游实际实现 Agent",
                 "created": "已确认 Draft PR",
                 "unknown": "结果待核对",
                 "pr_url": "已确认 Draft PR URL",
@@ -188,17 +191,39 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             recovery="poll_same_issue_and_marker_after_restart",
         ),
         WorkflowCapability(
+            id="runner.post_pr_supervisor",
+            version="1",
+            name="PR 后监督",
+            kind=WorkflowNodeKind.AGENT,
+            description="在 Issue 监督锁内调用现有监督与修复入口。",
+            inputs={
+                "issue_number": "required:触发 Issue 编号",
+                "external_id": "required:已确认的 PR 编号",
+                "builder_agent": "required:实际实现 Agent",
+            },
+            outputs={
+                "processed": "监督策略完成本次处理",
+                "skipped": "仓库未启用监督",
+                "external_id": "确认的 PR 编号",
+                "failed": "监督未完成",
+            },
+            recovery="reconcile_supervision_state_before_retry",
+        ),
+        WorkflowCapability(
             id="runner.monitor_ci",
             version="1",
             name="CI / PR 监控",
             kind=WorkflowNodeKind.WAIT,
             description="查询同一外部 PR 的检查状态并保存观察游标。",
             inputs={
+                "builder_agent": "可选:实际实现 Agent",
                 "issue_number": "required:触发 Issue 编号",
                 "external_id": "required:外部 PR 或 job 身份",
                 "cursor": "可选:上次观察位置",
             },
             outputs={
+                "external_id": "确认的 PR 编号",
+                "builder_agent": "上游实际实现 Agent",
                 "completed": "外部检查完成",
                 "waiting": "检查仍在运行",
                 "failed": "监控失败或等待预算耗尽",

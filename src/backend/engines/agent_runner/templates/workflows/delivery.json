@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "delivery",
-  "revision": "builtin-v3",
+  "revision": "builtin-v4",
   "trigger": "ready_issue",
   "nodes": [
     {"id": "claim", "name": "认领 Issue", "kind": "tool", "capability": "runner.claim", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 0},
@@ -10,9 +10,9 @@
     {"id": "verifier", "name": "独立校验", "kind": "tool", "capability": "runner.verifier", "inputs": {"issue_number": {"source": "trigger"}, "builder": {"node": "check", "output": "builder"}, "commit_sha": {"node": "check", "output": "commit_sha"}}, "parameters": {}, "retry_budget": 0, "max_activations": 4},
     {"id": "gate", "name": "交付门禁", "kind": "tool", "capability": "runner.delivery_gate", "inputs": {"issue_number": {"source": "trigger"}, "verified_sha": {"node": "verifier", "output": "commit_sha"}, "builder_agent": {"node": "verifier", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0, "max_activations": 3},
     {"id": "review", "name": "审核", "kind": "agent", "capability": "runner.pre_pr_review", "inputs": {"issue_number": {"source": "trigger"}, "verified_sha": {"node": "gate", "output": "verified_sha"}, "builder_agent": {"node": "gate", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0, "max_activations": 3},
-    {"id": "publish", "name": "创建或复用 Draft PR", "kind": "tool", "capability": "runner.publish_pr", "inputs": {"issue_number": {"source": "trigger"}, "verified_sha": {"node": "review", "output": "verified_sha"}}, "parameters": {}, "retry_budget": 1},
-    {"id": "wait_for_ci", "name": "等待 PR 检查", "kind": "wait", "capability": "runner.monitor_ci", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "publish", "output": "pr_number"}}, "parameters": {}, "retry_budget": 0},
-    {"id": "supervisor", "name": "监督", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "supervisor"}, "retry_budget": 1},
+    {"id": "publish", "name": "创建或复用 Draft PR", "kind": "tool", "capability": "runner.publish_pr", "inputs": {"issue_number": {"source": "trigger"}, "verified_sha": {"node": "review", "output": "verified_sha"}, "builder_agent": {"node": "review", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 1},
+    {"id": "wait_for_ci", "name": "等待 PR 检查", "kind": "wait", "capability": "runner.monitor_ci", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "publish", "output": "pr_number"}, "builder_agent": {"node": "publish", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0},
+    {"id": "supervisor", "name": "监督", "kind": "agent", "capability": "runner.post_pr_supervisor", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "wait_for_ci", "output": "external_id"}, "builder_agent": {"node": "wait_for_ci", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0},
     {"id": "fix", "name": "修复", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "fix"}, "retry_budget": 1, "max_activations": 3},
     {"id": "closeout", "name": "收尾", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "closeout"}, "retry_budget": 1, "max_activations": 2}
   ],
