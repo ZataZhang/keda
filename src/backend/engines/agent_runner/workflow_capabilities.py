@@ -191,6 +191,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             outputs={
                 "builder_agent": "上游实际实现 Agent",
                 "created": "已确认 Draft PR",
+                "blocked": "PR 或提交已变化，结论失效",
                 "unknown": "结果待核对",
                 "pr_url": "已确认 Draft PR URL",
                 "pr_number": "已确认 Draft PR 编号",

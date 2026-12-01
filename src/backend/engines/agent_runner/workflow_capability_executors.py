@@ -37,11 +37,13 @@ from backend.core.use_cases.agent_runner_delivery_closeout import (
     _DeliveryCloseoutContext,
 )
 from backend.core.use_cases.agent_runner_feedback import PrdDeliveryError, ensure_prd_delivery_ready
+from backend.core.use_cases.agent_runner_final_verification import FinalVerificationRequest
 from backend.core.use_cases.agent_runner_git import list_changed_paths, list_stageable_paths
 from backend.core.use_cases.agent_runner_issue_control import (
     VerifierCancelledByHumanError,
     finalize_verifier_takeover,
 )
+from backend.core.use_cases.agent_runner_publication import _publish_verified_pr
 from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
@@ -55,6 +57,7 @@ from backend.core.use_cases.agent_runner_validation import (
     format_validation_evidence_failure,
     resolve_issue_evidence_relpath,
 )
+from backend.core.use_cases.agent_runner_verifier_publication import _VerifiedPrPublication
 from backend.core.use_cases.agent_runner_worktree_create import create_or_reuse_worktree
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.lifecycle_agent_resolution import (
@@ -71,7 +74,7 @@ from backend.core.use_cases.run_agent_once import (
     run_agent,
     run_agent_with_prompt,
 )
-from backend.core.use_cases.run_verifier_agent import run_verifier_gate
+from backend.core.use_cases.run_verifier_agent import ValidationVerdict, run_verifier_gate
 from backend.core.use_cases.workflow_execution import (
     IWorkflowCapabilityExecutor,
     WorkflowExecutionContext,
@@ -431,6 +434,15 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             result="approved",
             outputs={
                 "risk": verdict.risk if verdict else "skipped",
+                "verdict": {
+                    "risk": verdict.risk,
+                    "findings": verdict.findings,
+                    "agent": verdict.agent,
+                    "verifier_input_sha": verdict.verifier_input_sha,
+                    "verifier_run_id": verdict.verifier_run_id,
+                }
+                if verdict
+                else None,
                 "builder_agent": builder["agent"],
                 "commit_sha": verdict.verifier_input_sha if verdict else checked_sha,
             },
@@ -606,6 +618,28 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             or has_changes(issue_worktree, self._runtime.process_runner)
         ):
             raise RuntimeError("工作树已偏离独立验证过的提交，必须重新验证后发布。")
+        verifier_ids = {
+            node.id
+            for node in context.run.frozen_definition.nodes
+            if node.capability == "runner.verifier"
+        }
+        verification = next(
+            (row for row in reversed(context.execution_history) if row.node_id in verifier_ids),
+            None,
+        )
+        verdict = None
+        if verification is not None:
+            if verification.result != "approved":
+                raise RuntimeError("最近的独立验证未批准发布。")
+            if verification.outputs.get("risk") in {"green", "yellow"}:
+                stored_verdict = verification.outputs.get("verdict")
+                if not isinstance(stored_verdict, dict):
+                    raise RuntimeError("独立验证缺少可发布的原始结论，必须重新验证。")
+                verdict = ValidationVerdict(**stored_verdict)
+                if verdict.verifier_input_sha != get_head_sha(
+                    issue_worktree, self._runtime.process_runner
+                ):
+                    raise RuntimeError("独立验证结论已过期。")
         try:
             push_changes(
                 self._runtime.issue,
@@ -622,6 +656,25 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 self._runtime.process_runner,
                 content_generator=self._runtime.content_generator,
             )
+            if verdict is not None and verification is not None:
+                publication = _VerifiedPrPublication(
+                    verification_request=FinalVerificationRequest(
+                        issue=self._runtime.issue,
+                        worktree_path=issue_worktree,
+                        config=self._runtime.config,
+                        process_runner=self._runtime.process_runner,
+                        selected_agent=str(verification.outputs["builder_agent"]),
+                        verified_sha=verdict.verifier_input_sha,
+                        verifier_verdict=verdict,
+                        repo_id=self._runtime.repository_id,
+                    ),
+                    github_client=self._runtime.github_client,
+                    branch=_branch,
+                    pr_url=pr_url,
+                    verdict=verdict,
+                )
+                if not _publish_verified_pr(publication):
+                    return WorkflowExecutionOutcome(result="blocked", outputs={"pr_url": pr_url})
         except Exception as exc:
             if is_unknown_workflow_write(exc):
                 raise WorkflowOutcomeUnknownError(str(exc)) from exc

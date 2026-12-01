@@ -47,6 +47,7 @@ class WorkflowExecutionContext:
     inputs: dict[str, object]
     repository_root: Path
     attempt_index: int
+    execution_history: tuple[WorkflowNodeExecution, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -245,6 +246,7 @@ class WorkflowExecutionService:
                 inputs=resolved_inputs,
                 repository_root=repository_root,
                 attempt_index=len(prior_attempts) + 1,
+                execution_history=tuple(known_executions),
             )
             try:
                 plan = executor.prepare(context)

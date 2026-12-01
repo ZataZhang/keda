@@ -775,3 +775,32 @@ def test_workflow_verifier_hands_cancelled_run_to_human(
     assert not any(
         edge.source == "verifier" and edge.on_result == "needs_human" for edge in definition.edges
     )
+
+
+def test_workflow_publication_rejects_stale_stored_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """发布只消费原生验证节点的持久结论，当前 HEAD 漂移后停止推送。"""
+    from backend.engines.agent_runner import workflow_capability_executors as executors
+
+    runtime = SimpleNamespace(process_runner=object())
+    adapter = WorkflowCapabilityAdapter("runner.publish_pr", runtime)
+    monkeypatch.setattr(adapter, "_worktree", lambda: tmp_path)
+    monkeypatch.setattr(executors, "get_head_sha", lambda *_args: "new-commit")
+    definition = JsonWorkflowDefinitionRepository().get_builtin_template("delivery")
+    context = SimpleNamespace(
+        inputs={},
+        run=SimpleNamespace(frozen_definition=definition),
+        execution_history=[
+            SimpleNamespace(
+                node_id="verifier",
+                result="approved",
+                outputs={
+                    "risk": "green",
+                    "verdict": {"risk": "green", "verifier_input_sha": "old-commit"},
+                },
+            )
+        ],
+    )
+    with pytest.raises(RuntimeError, match="验证结论已过期"):
+        adapter._publish_pull_request(context)
