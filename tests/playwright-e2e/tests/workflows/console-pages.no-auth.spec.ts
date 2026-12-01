@@ -144,6 +144,7 @@ const RUNTIME_TASKS = {
       finished_at: null,
       duration_seconds: 1800,
       last_outcome: null,
+      evidence_page_available: true,
       labels: ['agent/running'],
     },
     {
@@ -335,6 +336,34 @@ async function mockConsoleApi(page: Page): Promise<void> {
 }
 
 test.describe('console pages smoke (mocked API)', () => {
+  test('evidence files open without replacing the dashboard', async ({ page }) => {
+    await mockConsoleApi(page)
+    const filePrefix = '/api/v1/agent-runner/console/runtime/evidence/file?repo_id=keda-main&issue=21&name='
+    await page.route('**/runtime/evidence/page?**', (route) => route.fulfill({
+      json: {
+        path: 'human-review.md',
+        markdown: '[报告](./report.md#result) · [仓库相对路径](../../archive/example.md)',
+        image_base: filePrefix,
+      },
+    }))
+    await page.goto('/app/dashboard/')
+    await page.getByTestId('runtime-task-evidence-page').click()
+    const dialog = page.getByTestId('runtime-task-evidence-page-dialog')
+    await expect(dialog.getByText('仓库相对路径')).toBeVisible()
+    await expect(dialog.getByRole('link', { name: '仓库相对路径' })).toHaveCount(0)
+    const [attachment] = await Promise.all([
+      page.context().waitForEvent('page'),
+      dialog.getByRole('link', { name: '报告' }).click(),
+    ])
+    await expect(attachment).toHaveURL(/\/runtime\/evidence\/file\?.*&name=report\.md$/)
+    await expect(page).toHaveURL(/\/app\/dashboard\/$/)
+    await dialog.getByRole('button', { name: '关闭' }).click()
+    await expect(dialog).toHaveCount(0)
+    await page.goto('/app/missing-evidence-route/')
+    await page.getByRole('link', { name: '返回控制台看板' }).click()
+    await expect(page).toHaveURL(/\/app\/dashboard\/$/)
+  })
+
   test('dashboard shows queue, completion summary and unreachable warning', async ({
     page,
   }) => {

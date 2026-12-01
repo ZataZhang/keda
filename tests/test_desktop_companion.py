@@ -806,3 +806,21 @@ def test_runtime_evidence_page_falls_back_to_worktree_artifacts(
     )
     assert response.path == evidence_log
     assert response.headers["content-type"].startswith("text/plain")
+
+
+def test_runtime_evidence_file_serves_local_review_attachment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """人审页的同目录 Markdown 附件通过取证端点以纯文本返回。"""
+    evidence_dir = tmp_path / "tasks" / "evidence" / "issue-140"
+    evidence_dir.mkdir(parents=True)
+    (evidence_dir / "human-review.md").write_text("[报告](report.md)", encoding="utf-8")
+    evidence_report = evidence_dir / "report.md"
+    evidence_report.write_text("# 验证报告", encoding="utf-8")
+    monkeypatch.setattr(runtime_routes, "_repository_paths", lambda: {"freshai": tmp_path})
+
+    response = runtime_routes.get_runtime_evidence_file("freshai", 140, "report.md")
+
+    assert response.path == evidence_report
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.headers["x-content-type-options"] == "nosniff"

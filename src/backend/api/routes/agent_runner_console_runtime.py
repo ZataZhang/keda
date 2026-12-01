@@ -438,7 +438,8 @@ def get_runtime_evidence_file(
         issue: Issue 编号。
         name: 页面里写的相对文件名。
         prd_path: 该 Issue 关联的 PRD 相对路径。
-        source: 证据来源；local 读清单图片，local-evidence 读本地附件，其他值读证据分支。
+        source: 证据来源；local 读清单同目录附件，local-evidence 读本地证据索引附件，
+            其他值读证据分支。
 
     Returns:
         Response: 图片或纯文本附件。
@@ -463,14 +464,16 @@ def get_runtime_evidence_file(
         page_path = find_evidence_media(repo_path, issue, prd_path).page_path
         if page_path is None:
             raise HTTPException(status_code=404, detail="No human review page for this task.")
-        image_path = page_path.parent / name
+        attachment = page_path.parent / name
         if (
-            suffix not in EVIDENCE_IMAGE_SUFFIXES
-            or image_path.is_symlink()
-            or not image_path.is_file()
+            attachment.is_symlink()
+            or not attachment.is_file()
+            or not attachment.resolve().is_relative_to(repo_path.resolve())
         ):
-            raise HTTPException(status_code=404, detail="Evidence image not found.")
-        return FileResponse(image_path)
+            raise HTTPException(status_code=404, detail="Evidence file not found.")
+        return FileResponse(
+            attachment, media_type=media_type, headers={"X-Content-Type-Options": "nosniff"}
+        )
     payload = read_branch_file(repo_path, issue, name)
     if payload is None:
         raise HTTPException(status_code=404, detail="Evidence image not found.")
