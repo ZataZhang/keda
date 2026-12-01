@@ -36,6 +36,7 @@ KedaCode 以 `kc` CLI 为核心，目标是降低每次合格交付的成本，�
 
 ## Critical Summary
 
+- 需要分支的任务，若当前目录未明确分配给本任务作为独立 Git worktree，则先创建独立 worktree，再修改、验证和提交。优先使用仓库提供的 `just worktree`，仓库未提供该命令时用 `git worktree add`。原地切换分支或更新原目录当前检出的分支须经用户明确授权。详见 [并行会话的 Worktree 隔离](docs/ai-standards/tooling.md#并行会话的-worktree-隔离)。
 - 每次需求、方案与任务规划讨论默认评估 ROI，考虑当前收益、实施及维护成本和更低成本的替代方案，优先推荐最小有效方案；不强行量化，可选改进说明触发条件。详见 `docs/ai-standards/index.md` 的「讨论与规划的 ROI 原则」。
 - 项目以 AI Agent 理解并执行指令为核心；不为追求 100% 规范遵守率而逐条增加程序校验或硬门禁。指令执行偏差先修正执行结果、指令与上下文，不默认转成校验器开发；详见 `docs/ai-standards/index.md` 的「Agent 指令与程序边界」。
 - 后端必须遵守四层依赖方向：
