@@ -1,3 +1,32 @@
+# 最终验收证据 · 2026-12-01
+
+独立复核的产品提交为 `827947e9`，Git tree 为 `5a97b41ed398e671a895002ea45c8bbb50ab8ff2`。维护者分别确认了主演示和恢复记录。[四步演示](demo.webm) · [浏览器原始录屏](final/browser-resume.webm)
+
+| 行为 | 观察结果 |
+|---|---|
+| rv-1 | 真实 CLI 创建安全评审节点，页面读到持久版本及实际模型。运行期间从真实设置 API 切换模型，下一阶段读取新值，历史尝试保留旧值。[页面运行](final/rv1-browser.txt) · [阶段刷新](final/stage-refresh.txt) · [旧 CLI 负控](validation-20261201/rv1-baseline.txt) |
+| rv-2 | 监控在等待时保存 PR、游标和期限。新进程沿用相同 run 与 activation，页面在完成后还显示后续节点。[页面运行](final/rv2-browser.txt) · [真实 Playwright 测试](final/playwright.txt) · [游标负控](validation-20261201/controls.txt) |
+| rv-3 | 两个独立 CLI 恢复同一次未知写入，最终一次创建、一个 PR；强行盲写产生两个 PR，同一唯一性断言拒绝该结果。[正向日志](final/rv3-negative.txt) · [负控日志](final/rv3-duplicate.txt) |
+| 讨论与内容 | 讨论保留原 Issue，生成澄清问题，人工切换标签后回填 PRD 并创建唯一 Draft PR，最后移除 running 与 rework 标签。[最终实跑](final/discussion.txt) |
+| 问答及交付 | 独立 `kc ask` 和工作流 planner 调用相同安全规划入口；前置审核及 PR 后监督均启用。[planner](final/planner.txt) · [审核与监督](final/delivery.txt) |
+| 独立验证 | 验证失败后经修复转绿，发布一次并设置验证标签；持续失败用尽两次修复预算；另一进程接管后交由人工处理。[修复并发布](final/verifier-red-green.txt) · [持续红色](final/verifier-red-red.txt) · [人工接管](final/verifier-takeover.txt) |
+| SQLite | 旧库三条历史记录保留，重复初始化没有虚构节点，备份可还原完整等待快照。降级前须暂停调度并备份 SQLite。[实跑记录](final/sqlite.txt) |
+
+全量回归在提交 `4a39990d` 上通过 5,814 项，3 项跳过。之后的 claim 标签修复在最终产品提交上通过真实 CLI 返工场景与 `just test`。架构、规范一致性和严格文档构建通过。[架构](final/architecture.txt) · [规范](final/guidelines.txt) · [测试摘要](final/tests.txt)
+
+## 页面与原型对照
+
+| 同一监控场景，浅色主题 | 原型（component preview） | 实现（real user flow） |
+|---|---|---|
+| 等待，1440 × 1000 | [原型](final/prototype-waiting-desktop.png) | [真实面板](rv-2-waiting.png) |
+| 完成，1440 × 1000 | [原型](final/prototype-resumed-desktop.png) | [真实面板](rv-2-resumed.png) |
+| 等待，390 × 844 | [原型](final/prototype-waiting-mobile.png) | [真实页面](final/rv-2-waiting-mobile.png) |
+| 完成，390 × 844 | [原型](final/prototype-resumed-mobile.png) | [真实页面](final/rv-2-resumed-mobile.png) |
+
+桌面实现图裁取真实运行面板，窄屏图保留整个视口。原型用表格展示节点，实际页用可展开记录显示真实游标和期限。外部模型、GitHub 和 CI 为隔离 fixture。verifier 接管从另一进程调用生产用例；该项证据覆盖服务端和进程终止。
+
+## 以下为历史执行记录
+
 ## 人审导航 / Human Review Navigation
 
 **状态：验证阻塞。** 已取得后台真实入口和部分真实页面证据，完整模板兼容、主演示录屏及独立复核仍待完成。

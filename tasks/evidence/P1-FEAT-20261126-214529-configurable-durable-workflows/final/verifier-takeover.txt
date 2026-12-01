@@ -1,0 +1,591 @@
+SCENE /tmp/kc-rv-verifier-takeover-m0_c1wdx
+SOURCE_SHA256 src/backend/engines/agent_runner/workflow_capability_executors.py 54240c0c15bcffb47d9e26b83664aac07ab25c0c1e2ce2824e3c12624f929e4a
+SOURCE_SHA256 src/backend/engines/agent_runner/templates/workflows/delivery.json 55d827467370cde96f042c5fddad874bab4c7106b57745ea001e06b7e653479f
+SOURCE_SHA256 src/backend/core/use_cases/workflow_execution.py edb123e838460435fe873064e69434aad3b83cee7cce41c3e74c59e8480a2055
+CONTROL_BEFORE IssueRunControlEntry(repo_id='rv-issue-457', issue_number=73, run_id='bbcb4c98-095f-46c6-a313-4d7032dd0533', head_sha='76a6b4811323dc41577cc1dd9c7390c10f97d9cf', phase='verifier', state='running', autopilot_hold=False, started_at='2026-12-01T03:31:13+00:00', pr_number=None, request_id=None, requested_at=None, completed_at=None)
+CONTROL_TAKEOVER VerifierTakeoverRequestResult(outcome='accepted', observed_state='takeover_requested', http_status=202)
+
+EXIT 1
+STDOUT {
+  "run": {
+    "run_id": "7851b4e6-8cbf-4856-af66-d1add3a1b887",
+    "repository_id": "rv-issue-457",
+    "issue_number": 73,
+    "workflow_id": "delivery",
+    "revision": "builtin-v6",
+    "definition_digest": "1d2d8dcac02efebebdb97bd03f3aa92ebe93e2ea8550892391e5802d3cb982e7",
+    "frozen_definition": {
+      "schema_version": 1,
+      "id": "delivery",
+      "revision": "builtin-v6",
+      "trigger": "ready_issue",
+      "nodes": [
+        {
+          "id": "claim",
+          "name": "认领 Issue",
+          "kind": "tool",
+          "capability": "runner.claim",
+          "inputs": {
+            "issue_number": {
+              "source": "trigger"
+            }
+          },
+          "parameters": {},
+          "retry_budget": 0,
+          "max_activations": null,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "implement",
+          "name": "实现",
+          "kind": "agent",
+          "capability": "agent.lifecycle",
+          "inputs": {
+            "issue_number": {
+              "source": "trigger"
+            }
+          },
+          "parameters": {
+            "role": "implementation"
+          },
+          "retry_budget": 2,
+          "max_activations": null,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "check",
+          "name": "执行检查",
+          "kind": "tool",
+          "capability": "runner.validation",
+          "inputs": {
+            "builder": {
+              "node": "implement",
+              "output": "effective_agent"
+            },
+            "issue_number": {
+              "source": "trigger"
+            }
+          },
+          "parameters": {},
+          "retry_budget": 0,
+          "max_activations": 4,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "verifier",
+          "name": "独立校验",
+          "kind": "tool",
+          "capability": "runner.verifier",
+          "inputs": {
+            "builder": {
+              "node": "check",
+              "output": "builder"
+            },
+            "commit_sha": {
+              "node": "check",
+              "output": "commit_sha"
+            },
+            "issue_number": {
+              "source": "trigger"
+            }
+          },
+          "parameters": {},
+          "retry_budget": 0,
+          "max_activations": 4,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "gate",
+          "name": "交付门禁",
+          "kind": "tool",
+          "capability": "runner.delivery_gate",
+          "inputs": {
+            "builder_agent": {
+              "node": "verifier",
+              "output": "builder_agent"
+            },
+            "issue_number": {
+              "source": "trigger"
+            },
+            "verified_sha": {
+              "node": "verifier",
+              "output": "commit_sha"
+            }
+          },
+          "parameters": {},
+          "retry_budget": 0,
+          "max_activations": 3,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "review",
+          "name": "审核",
+          "kind": "agent",
+          "capability": "runner.pre_pr_review",
+          "inputs": {
+            "builder_agent": {
+              "node": "gate",
+              "output": "builder_agent"
+            },
+            "issue_number": {
+              "source": "trigger"
+            },
+            "verified_sha": {
+              "node": "gate",
+              "output": "verified_sha"
+            }
+          },
+          "parameters": {},
+          "retry_budget": 0,
+          "max_activations": 3,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "publish",
+          "name": "创建或复用 Draft PR",
+          "kind": "tool",
+          "capability": "runner.publish_pr",
+          "inputs": {
+            "builder_agent": {
+              "node": "review",
+              "output": "builder_agent"
+            },
+            "issue_number": {
+              "source": "trigger"
+            },
+            "verified_sha": {
+              "node": "review",
+              "output": "verified_sha"
+            }
+          },
+          "parameters": {},
+          "retry_budget": 1,
+          "max_activations": null,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "wait_for_ci",
+          "name": "等待 PR 检查",
+          "kind": "wait",
+          "capability": "runner.monitor_ci",
+          "inputs": {
+            "builder_agent": {
+              "node": "publish",
+              "output": "builder_agent"
+            },
+            "external_id": {
+              "node": "publish",
+              "output": "pr_number"
+            },
+            "issue_number": {
+              "source": "trigger"
+            }
+          },
+          "parameters": {},
+          "retry_budget": 0,
+          "max_activations": null,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "supervisor",
+          "name": "监督",
+          "kind": "agent",
+          "capability": "runner.post_pr_supervisor",
+          "inputs": {
+            "builder_agent": {
+              "node": "wait_for_ci",
+              "output": "builder_agent"
+            },
+            "external_id": {
+              "node": "wait_for_ci",
+              "output": "external_id"
+            },
+            "issue_number": {
+              "source": "trigger"
+            }
+          },
+          "parameters": {},
+          "retry_budget": 0,
+          "max_activations": null,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "repair_evidence",
+          "name": "修复证据验证问题",
+          "kind": "agent",
+          "capability": "agent.lifecycle",
+          "inputs": {
+            "builder": {
+              "node": "verifier",
+              "output": "builder"
+            },
+            "issue_number": {
+              "source": "trigger"
+            },
+            "prompt": {
+              "node": "verifier",
+              "output": "repair_prompt"
+            }
+          },
+          "parameters": {
+            "role": "implementation"
+          },
+          "retry_budget": 0,
+          "max_activations": 2,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "fix",
+          "name": "修复",
+          "kind": "agent",
+          "capability": "agent.lifecycle",
+          "inputs": {
+            "builder": {
+              "node": "check",
+              "output": "builder"
+            },
+            "context": {
+              "node": "check",
+              "output": "error_summary"
+            },
+            "issue_number": {
+              "source": "trigger"
+            }
+          },
+          "parameters": {
+            "role": "fix"
+          },
+          "retry_budget": 1,
+          "max_activations": 3,
+          "budget_seconds": null,
+          "trigger": null
+        },
+        {
+          "id": "closeout",
+          "name": "收尾",
+          "kind": "agent",
+          "capability": "runner.delivery_closeout",
+          "inputs": {
+            "builder_agent": {
+              "node": "gate",
+              "output": "builder_agent"
+            },
+            "issue_number": {
+              "source": "trigger"
+            }
+          },
+          "parameters": {},
+          "retry_budget": 0,
+          "max_activations": 2,
+          "budget_seconds": null,
+          "trigger": null
+        }
+      ],
+      "edges": [
+        {
+          "source": "claim",
+          "on_result": "claimed",
+          "target": "implement"
+        },
+        {
+          "source": "implement",
+          "on_result": "success",
+          "target": "check"
+        },
+        {
+          "source": "check",
+          "on_result": "passed",
+          "target": "verifier"
+        },
+        {
+          "source": "check",
+          "on_result": "failed",
+          "target": "fix"
+        },
+        {
+          "source": "fix",
+          "on_result": "success",
+          "target": "check"
+        },
+        {
+          "source": "verifier",
+          "on_result": "blocked",
+          "target": "repair_evidence"
+        },
+        {
+          "source": "repair_evidence",
+          "on_result": "success",
+          "target": "check"
+        },
+        {
+          "source": "verifier",
+          "on_result": "approved",
+          "target": "gate"
+        },
+        {
+          "source": "gate",
+          "on_result": "changed",
+          "target": "check"
+        },
+        {
+          "source": "gate",
+          "on_result": "passed",
+          "target": "review"
+        },
+        {
+          "source": "gate",
+          "on_result": "repairable",
+          "target": "closeout"
+        },
+        {
+          "source": "closeout",
+          "on_result": "ready",
+          "target": "check"
+        },
+        {
+          "source": "review",
+          "on_result": "changed",
+          "target": "check"
+        },
+        {
+          "source": "review",
+          "on_result": "approved",
+          "target": "publish"
+        },
+        {
+          "source": "publish",
+          "on_result": "created",
+          "target": "wait_for_ci"
+        },
+        {
+          "source": "wait_for_ci",
+          "on_result": "completed",
+          "target": "supervisor"
+        },
+        {
+          "source": "wait_for_ci",
+          "on_result": "failed",
+          "target": "supervisor"
+        }
+      ]
+    },
+    "state": "failed",
+    "trigger_inputs": {
+      "body": "Exercise the runner through its real CLI entry point.\n\nPRD path: `tasks/pending/P2-FEAT-20261127-000000-recovery-rv-fixture.md`\n\n<!-- kc:structured-evidence version=1 language=\"en-US\" -->\n\n## Realistic Validation\n\n- [ ] **Fixture behavior**: via shell\n",
+      "issue_number": 73,
+      "labels": [
+        "agent/ready",
+        "agent/codex"
+      ],
+      "title": "Agent recovery fixture",
+      "url": "https://github.com/owner/repo/issues/73"
+    },
+    "explicit_invocation_overrides": {
+      "agent": "codex"
+    },
+    "created_at": "2026-12-01T03:30:32.274661+00:00",
+    "updated_at": "2026-12-01T03:31:19.380133+00:00",
+    "current_commit": "76a6b4811323dc41577cc1dd9c7390c10f97d9cf"
+  },
+  "executions": [
+    {
+      "execution_id": "6e315a9b-071e-4344-9346-2d4d3e158468",
+      "run_id": "7851b4e6-8cbf-4856-af66-d1add3a1b887",
+      "node_id": "claim",
+      "activation_index": 1,
+      "state": "succeeded",
+      "input_fingerprint": "b5c33ef092edd6c198b4472fd90c778d2f51aec16bbc4ad2d46c98a106cadeb1",
+      "inputs": {
+        "issue_number": 73
+      },
+      "outputs": {
+        "issue_number": 73,
+        "repository_id": "rv-issue-457"
+      },
+      "result": "claimed",
+      "checkpoint": null,
+      "resume_after": null,
+      "deadline": null,
+      "created_at": "2026-12-01T03:30:32.274961+00:00",
+      "updated_at": "2026-12-01T03:30:34.564520+00:00"
+    },
+    {
+      "execution_id": "86f71343-7f51-46d6-9008-93f0b1342608",
+      "run_id": "7851b4e6-8cbf-4856-af66-d1add3a1b887",
+      "node_id": "implement",
+      "activation_index": 1,
+      "state": "succeeded",
+      "input_fingerprint": "b5c33ef092edd6c198b4472fd90c778d2f51aec16bbc4ad2d46c98a106cadeb1",
+      "inputs": {
+        "issue_number": 73
+      },
+      "outputs": {
+        "commit_sha": "76a6b4811323dc41577cc1dd9c7390c10f97d9cf",
+        "effective_agent": {
+          "agent": "codex",
+          "instructions": "",
+          "model": null,
+          "preset": null,
+          "reasoning_effort": null,
+          "role": "implementation",
+          "source": "node_parameter"
+        },
+        "response": "RV deterministic executor completed the implementation step.\n",
+        "tree_hash": "fa8e1defc32b24739cfcca3d820025361c1996a1"
+      },
+      "result": "success",
+      "checkpoint": null,
+      "resume_after": null,
+      "deadline": null,
+      "created_at": "2026-12-01T03:30:34.564668+00:00",
+      "updated_at": "2026-12-01T03:30:44.554767+00:00"
+    },
+    {
+      "execution_id": "0d873318-35fb-4ea3-b2b9-7d251aa6bebc",
+      "run_id": "7851b4e6-8cbf-4856-af66-d1add3a1b887",
+      "node_id": "check",
+      "activation_index": 1,
+      "state": "succeeded",
+      "input_fingerprint": "fb0a3e84a7448796f0395e632ce7ad3d76b9a2d338e5187bff7dfc1ce13cc307",
+      "inputs": {
+        "builder": {
+          "agent": "codex",
+          "instructions": "",
+          "model": null,
+          "preset": null,
+          "reasoning_effort": null,
+          "role": "implementation",
+          "source": "node_parameter"
+        },
+        "issue_number": 73
+      },
+      "outputs": {
+        "builder": {
+          "agent": "codex",
+          "instructions": "",
+          "model": null,
+          "preset": null,
+          "reasoning_effort": null,
+          "role": "implementation",
+          "source": "node_parameter"
+        },
+        "commit_sha": "76a6b4811323dc41577cc1dd9c7390c10f97d9cf",
+        "tree_hash": "fa8e1defc32b24739cfcca3d820025361c1996a1"
+      },
+      "result": "passed",
+      "checkpoint": null,
+      "resume_after": null,
+      "deadline": null,
+      "created_at": "2026-12-01T03:30:44.554855+00:00",
+      "updated_at": "2026-12-01T03:30:59.353498+00:00"
+    },
+    {
+      "execution_id": "95aed2b6-caea-4314-81a1-85b5a66c1c0e",
+      "run_id": "7851b4e6-8cbf-4856-af66-d1add3a1b887",
+      "node_id": "verifier",
+      "activation_index": 1,
+      "state": "failed",
+      "input_fingerprint": "dfffc44f79a577876109d9eae269eebc73d3d97f24e33968a2f31621d133aa8f",
+      "inputs": {
+        "builder": {
+          "agent": "codex",
+          "instructions": "",
+          "model": null,
+          "preset": null,
+          "reasoning_effort": null,
+          "role": "implementation",
+          "source": "node_parameter"
+        },
+        "commit_sha": "76a6b4811323dc41577cc1dd9c7390c10f97d9cf",
+        "issue_number": 73
+      },
+      "outputs": {
+        "reason": "独立验证已由人工接管。"
+      },
+      "result": "needs_human",
+      "checkpoint": null,
+      "resume_after": null,
+      "deadline": null,
+      "created_at": "2026-12-01T03:30:59.353615+00:00",
+      "updated_at": "2026-12-01T03:31:19.380133+00:00"
+    }
+  ],
+  "attempts": [
+    {
+      "attempt_id": "10cf3cb8-580b-455d-b3b7-78ffe6083d8e",
+      "execution_id": "6e315a9b-071e-4344-9346-2d4d3e158468",
+      "attempt_index": 1,
+      "state": "succeeded",
+      "effective_agent_config": null,
+      "invocation_id": "workflow:6e315a9b-071e-4344-9346-2d4d3e158468:1",
+      "error_summary": null,
+      "started_at": "2026-12-01T03:30:32.308995+00:00",
+      "finished_at": "2026-12-01T03:30:34.564520+00:00"
+    },
+    {
+      "attempt_id": "2e943c5e-be2a-4ac3-a942-a0dbb607cdaa",
+      "execution_id": "86f71343-7f51-46d6-9008-93f0b1342608",
+      "attempt_index": 1,
+      "state": "succeeded",
+      "effective_agent_config": {
+        "agent": "codex",
+        "instructions": "",
+        "model": null,
+        "preset": null,
+        "reasoning_effort": null,
+        "role": "implementation",
+        "source": "node_parameter"
+      },
+      "invocation_id": "workflow:86f71343-7f51-46d6-9008-93f0b1342608:1",
+      "error_summary": null,
+      "started_at": "2026-12-01T03:30:34.663969+00:00",
+      "finished_at": "2026-12-01T03:30:44.554767+00:00"
+    },
+    {
+      "attempt_id": "f0c0a526-c67a-454b-af52-53bc3d78917e",
+      "execution_id": "0d873318-35fb-4ea3-b2b9-7d251aa6bebc",
+      "attempt_index": 1,
+      "state": "succeeded",
+      "effective_agent_config": null,
+      "invocation_id": "workflow:0d873318-35fb-4ea3-b2b9-7d251aa6bebc:1",
+      "error_summary": null,
+      "started_at": "2026-12-01T03:30:44.593363+00:00",
+      "finished_at": "2026-12-01T03:30:59.353498+00:00"
+    },
+    {
+      "attempt_id": "28c73f04-5a3a-4826-be4d-34eda347c2f8",
+      "execution_id": "95aed2b6-caea-4314-81a1-85b5a66c1c0e",
+      "attempt_index": 1,
+      "state": "succeeded",
+      "effective_agent_config": null,
+      "invocation_id": "workflow:95aed2b6-caea-4314-81a1-85b5a66c1c0e:1",
+      "error_summary": null,
+      "started_at": "2026-12-01T03:30:59.386181+00:00",
+      "finished_at": "2026-12-01T03:31:19.380133+00:00"
+    }
+  ]
+}
+
+STDERR 2026-12-01 03:30:44 - backend.core.use_cases.run_agent_once - INFO - run_agent_once.py:507 - Starting agent for Issue #73: https://github.com/owner/repo/issues/73
+2026-12-01 03:30:44 - backend.core.use_cases.run_agent_once - INFO - run_agent_once.py:857 - Agent finished for Issue #73: https://github.com/owner/repo/issues/73 (exit_code=0)
+2026-12-01 03:30:59 - backend.core.use_cases.agent_runner_validation - INFO - agent_runner_validation.py:862 - Realistic Validation item 1 re-executed in 0.0s.
+2026-12-01 03:31:13 - backend.core.use_cases.run_agent_once - INFO - run_agent_once.py:507 - Starting agent for Issue #73: https://github.com/owner/repo/issues/73
+2026-12-01 03:31:13 - backend.core.use_cases.run_agent_once - WARNING - run_agent_once.py:570 - Issue #73: stall supervisor disabled for this attempt (Agent 'fixture-verifier' has no 'generate' profile. Declared profiles: run.); no diagnosis will be called.
+2026-12-01 03:31:16 - app - ERROR - process_runner.py:967 - Command (Issue #73: https://github.com/owner/repo/issues/73) takeover cancel requested; terminating: /repo/.linux-venv/bin/python /tmp/kc-rv-verifier-takeover-m0_c1wdx/verifier.py takeover
+2026-12-01 03:31:16 - backend.core.use_cases.run_verifier_agent - ERROR - agent_runner_verifier_response_log.py:107 - Independent verifier (agent 'fixture-verifier') was cancelled by a human takeover for Issue #73; captured 126 chars before the kill.
+2026-12-01 03:31:16 - backend.core.use_cases.agent_runner_issue_control - INFO - agent_runner_issue_control.py:658 - Issue #73: branch kc/owner/repo/issue-73 has no open or merged PR at takeover handoff; continuing the Issue handoff without a PR link.
+2026-12-01 03:31:19 - backend.core.use_cases.agent_runner_issue_control - INFO - agent_runner_issue_control.py:745 - Issue #73: verifier take-over finalized; handed to human review; Draft PR kc/owner/repo/issue-73 kept as draft.
+
+VERIFIER CALLS ['1']
+OUTCOMES [('claim', 'claimed', 'succeeded'), ('implement', 'success', 'succeeded'), ('check', 'passed', 'succeeded'), ('verifier', 'needs_human', 'failed')]
+PASS takeover

@@ -1,0 +1,43 @@
+BEFORE running [('claim', <WorkflowNodeState.SUCCEEDED: 'succeeded'>), ('implement', <WorkflowNodeState.SUCCEEDED: 'succeeded'>), ('publish', <WorkflowNodeState.RUNNING: 'running'>)]
+UNAVAILABLE needs_reconciliation needs_reconciliation
+RESUME 0 e_agent_config": null,
+      "invocation_id": "workflow:b5aba88f-7b97-49ff-acd6-8272c7a340b2:1",
+      "error_summary": "操作员显式恢复；能力适配器将先读取已保存的目标与外部恢复账本。",
+      "started_at": "2026-12-01T03:38:07.502215+00:00",
+      "finished_at": "2026-12-01T03:38:19.398032+00:00"
+    },
+    {
+      "attempt_id": "29006973-e61d-416b-890a-fbcd41ee88d8",
+      "execution_id": "b5aba88f-7b97-49ff-acd6-8272c7a340b2",
+      "attempt_index": 2,
+      "state": "unknown",
+      "effective_agent_config": null,
+      "invocation_id": "workflow:b5aba88f-7b97-49ff-acd6-8272c7a340b2:2",
+      "error_summary": "Issue #73 cannot check the unresolved Draft PR creation: GitHub API read remained unavailable after bounded retries: Get \"https://api.github.com/repos/owner/repo/pulls?state=open&head=owner%3Akc%2Fowner%2Frepo%2Fissue-73&per_page=100\": EOF",
+      "started_at": "2026-12-01T03:38:19.427905+00:00",
+      "finished_at": "2026-12-01T03:38:40.680768+00:00"
+    },
+    {
+      "attempt_id": "fffccc11-ac2b-44fc-8df7-ce75c5fa4742",
+      "execution_id": "b5aba88f-7b97-49ff-acd6-8272c7a340b2",
+      "attempt_index": 3,
+      "state": "succeeded",
+      "effective_agent_config": null,
+      "invocation_id": "workflow:b5aba88f-7b97-49ff-acd6-8272c7a340b2:3",
+      "error_summary": null,
+      "started_at": "2026-12-01T03:38:43.050198+00:00",
+      "finished_at": "2026-12-01T03:38:47.962180+00:00"
+    }
+  ]
+}
+ 2026-12-01 03:38:43 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+
+RESUME 5  {
+  "error": "conflict",
+  "message": "工作流运行 a41a573a-0327-43d8-b358-d3e5669701a9 正由另一个本机进程推进。",
+  "suggestion": null,
+  "retryable": false,
+  "exit_code": 5
+}
+
+FINAL succeeded 96ebfa8e669ac63e3e299cf379f28b1a3647b2322654a2dc33fda57b66ca000d create_calls 1 prs 1 statuses [0, 5]

@@ -1,0 +1,34 @@
+EXIT 0 STATE succeeded
+EXECUTIONS [["claim", "succeeded", "claimed", null], ["implement", "succeeded", "success", null], ["check", "succeeded", "passed", null], ["verifier", "succeeded", "approved", null], ["gate", "succeeded", "changed", null], ["check", "succeeded", "passed", null], ["verifier", "succeeded", "approved", null], ["gate", "succeeded", "passed", null], ["review", "succeeded", "approved", null], ["publish", "succeeded", "created", null], ["wait_for_ci", "succeeded", "completed", null], ["supervisor", "succeeded", "processed", null]]
+2026-12-01 03:39:51 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+2026-12-01 03:39:55 - backend.core.use_cases.run_agent_once - INFO - run_agent_once.py:507 - Starting agent for Issue #73: https://github.com/owner/repo/issues/73
+2026-12-01 03:39:55 - backend.core.use_cases.run_agent_once - WARNING - run_agent_once.py:570 - Issue #73: stall supervisor disabled for this attempt (Agent 'reviewer' has no 'generate' profile. Declared profiles: run, deliberate.); no diagnosis will be called.
+2026-12-01 03:39:55 - backend.core.use_cases.run_agent_once - INFO - run_agent_once.py:857 - Agent finished for Issue #73: https://github.com/owner/repo/issues/73 (exit_code=0)
+2026-12-01 03:39:55 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+2026-12-01 03:40:05 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+2026-12-01 03:40:11 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+2026-12-01 03:40:16 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+2026-12-01 03:40:21 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+2026-12-01 03:40:28 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+2026-12-01 03:40:33 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+2026-12-01 03:40:36 - backend.core.use_cases.agent_review - INFO - agent_review.py:323 - Starting pre-PR review for Issue #73 with reviewer 'reviewer' (profile=run, repair_agent=reviewer, split_repair=False, max_attempts=2, timeout=1800s, head=46b0ffeb746c33f59ffd5930b2bf46067a831824).
+2026-12-01 03:40:36 - backend.core.use_cases.agent_review - INFO - agent_review.py:339 - Pre-PR review cycle 1/2 for Issue #73: building review packet.
+2026-12-01 03:40:36 - backend.core.use_cases.agent_review - INFO - agent_review.py:361 - Pre-PR review cycle 1/2 for Issue #73: running reviewer 'reviewer' (inner attempt 1/2).
+2026-12-01 03:40:36 - backend.core.use_cases.run_agent_once - INFO - run_agent_once.py:507 - Starting agent for Issue #73: https://github.com/owner/repo/issues/73
+2026-12-01 03:40:36 - backend.core.use_cases.run_agent_once - WARNING - run_agent_once.py:570 - Issue #73: stall supervisor disabled for this attempt (Agent 'reviewer' has no 'generate' profile. Declared profiles: run, deliberate.); no diagnosis will be called.
+2026-12-01 03:40:36 - backend.core.use_cases.run_agent_once - INFO - run_agent_once.py:857 - Agent finished for Issue #73: https://github.com/owner/repo/issues/73 (exit_code=0)
+2026-12-01 03:40:36 - backend.core.use_cases.agent_review - INFO - agent_review.py:471 - Pre-PR review cycle 1/2 for Issue #73: parsed verdict=approved (inner attempt 1/2, stdout_parseable=True, commit_request_verdict=none, findings=0).
+2026-12-01 03:40:36 - backend.core.use_cases.agent_review - INFO - agent_review.py:551 - Pre-PR review cycle 1/2 for Issue #73: reviewer exited with code 0 after 0.1s.
+2026-12-01 03:40:37 - backend.core.use_cases.agent_review - INFO - agent_review.py:731 - Pre-PR review cycle 1/2 for Issue #73: wrote result comment with verdict=approved and action=reviewer approved without changes.
+2026-12-01 03:40:37 - backend.core.use_cases.agent_review - INFO - agent_review.py:763 - Pre-PR review approved Issue #73 after 1 cycle(s).
+2026-12-01 03:40:37 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+2026-12-01 03:40:44 - backend.core.use_cases.agent_runner_worktree_create - WARNING - agent_runner_worktree_create.py:215 - Could not refresh base 'main' from 'origin'; forking from local base.
+2026-12-01 03:40:51 - backend.infrastructure.github_pr_ops - WARNING - github_pr_ops.py:724 - Unable to load comments for PR #1: gh: Unrecognized fixture route: GET /repos/owner/repo/issues/1/comments (HTTP 404)
+2026-12-01 03:40:51 - backend.core.use_cases.run_agent_once - INFO - run_agent_once.py:507 - Starting agent for Issue #73: https://github.com/owner/repo/issues/73
+2026-12-01 03:40:51 - backend.core.use_cases.run_agent_once - WARNING - run_agent_once.py:570 - Issue #73: stall supervisor disabled for this attempt (Agent 'reviewer' has no 'generate' profile. Declared profiles: run, deliberate.); no diagnosis will be called.
+2026-12-01 03:40:51 - backend.core.use_cases.run_agent_once - INFO - run_agent_once.py:857 - Agent finished for Issue #73: https://github.com/owner/repo/issues/73 (exit_code=0)
+
+REVIEW_CALLS review
+supervisor
+
+PASS: builtin delivery archived, rechecked, published one Draft PR, and observed completed CI.

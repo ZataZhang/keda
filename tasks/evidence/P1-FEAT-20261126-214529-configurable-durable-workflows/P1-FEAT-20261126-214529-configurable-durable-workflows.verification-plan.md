@@ -1,3 +1,17 @@
+# 最终复跑入口
+
+三个场景均从当前 checkout 读取源码。浏览器使用真实 Console，后端经真实 CLI、Git 和 SQLite 执行；GitHub API、CI、模型进程使用隔离 fixture。将下列命令从仓库根目录执行。
+
+```bash
+uv run kc evidence check --evidence tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows
+```
+
+`evidence.json` 声明三条实际命令和各自的输出断言。`scripts/replay.py` 为每条命令启动全新 Linux 容器并在退出时回收，镜像名默认 `keda-workflow-rv:local`，可用 `KC_WORKFLOW_RV_IMAGE` 指定。镜像内需要本项目的 Python 运行依赖和可执行 `kc`、Git、OpenSSL、支持 fixture REST/GraphQL 行为的 gh（本次用 2.92.0），以及 PRD skill。仓库通过只读挂载注入，运行写入临时工作树、SQLite 和本地 TLS forge。宿主机需安装 Docker、Node、`tests/playwright-e2e` 的 npm 依赖及 Chromium；从当前 `frontend-public` 执行 `pnpm build` 生成 `out`，或用 `KC_WORKFLOW_RV_CONSOLE` 指向同源码的静态导出。
+
+rv-1/rv-2 的 Playwright 入口为 `tests/workflows/configurable-workflows.spec.ts`。单独复跑时可执行 `python3 tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/replay.py rv-1`，将最后的参数改成 `rv-2` 或 `rv-3` 可重跑对应场景。在相同 Linux fixture 内，以 `--negative-control` 执行 `scripts/rv3_recovery_probe.py` 可观察对重复 PR 的拒绝。
+
+## 以下为早期验证计划与阻塞记录
+
 # Verification Plan
 
 ## Scope and current status

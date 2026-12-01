@@ -1,3 +1,13 @@
+# 独立 verifier 最终结论
+
+**PASS** · 2026-12-01 · 产品提交 `827947e9` · tree `5a97b41ed398e671a895002ea45c8bbb50ab8ff2`。
+
+独立 verifier 在最终提交复跑讨论返工。维护者只切换 deliberate 与 rework 标签，保留 running；完成后实际发送两次 DELETE，原 Issue 只保留 ready、source/prd，回链完整，分支上仅有一个 Draft PR。[最终原始输出](final/discussion.txt)
+
+前序不可变提交的证据按未变化的代码路径对照归属。`94fb2d81` 上验证了红转绿、持续红、人工接管；`4a39990d` 上验证页面、新旧模型、跨进程等待、并发恢复、问答和启用的审核/监督。盲目重复写入会被同一唯一性断言拒绝。浏览器与运行轨迹均来自生产入口，模型、GitHub 和 CI 使用隔离替身。两项真人确认见 PRD §9。[全套证据与图像对照](./P1-FEAT-20261126-214529-configurable-durable-workflows.evidence-report.md)
+
+## 以下为修复前的独立判定
+
 # Verifier Report
 
 ## Independent verdict — 2026-12-01

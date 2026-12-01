@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -158,6 +159,18 @@ def _verify_monitor_restart(scene: rv_harness.RecoveryScene, *, negative_control
         rechecked["checkpoint"]["observation_cursor"] == waiting["checkpoint"]["observation_cursor"]
     )
 
+    artifact_dir = Path("/browser-fixture")
+    server = subprocess.Popen(
+        [sys.executable, "-m", "backend.main"],
+        cwd=scene.repository_path,
+        env={**scene.environment, "HOST": "0.0.0.0", "PORT": "8000"},
+    )
+    (artifact_dir / "phase.json").write_text(json.dumps({"run_id": run_id, "state": "waiting"}))
+    _wait_until(
+        lambda: (artifact_dir / "waiting-captured").exists(),
+        description="waiting browser capture",
+        timeout_seconds=180,
+    )
     rv_harness._set_control(scene, workflow_monitor_state="completed")
     due_at = datetime.fromisoformat(rechecked["resume_after"])
     time.sleep(max(0.0, (due_at - datetime.now(timezone.utc)).total_seconds()))
@@ -185,6 +198,16 @@ def _verify_monitor_restart(scene: rv_harness.RecoveryScene, *, negative_control
     assert successor.state.value == "succeeded" and successor.outputs["external_id"] == pr_number
     print("SUCCESSOR", successor.model_dump_json(), flush=True)
     assert not scene.agent_log_path.exists()
+    (artifact_dir / "phase.json").write_text(json.dumps({"run_id": run_id, "state": "succeeded"}))
+    try:
+        _wait_until(
+            lambda: (artifact_dir / "completed-captured").exists(),
+            description="completed browser capture",
+            timeout_seconds=180,
+        )
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
 
 
 def main() -> None:

@@ -23,7 +23,9 @@ scene = rv_harness._build_scene("workflow-rv3-probe")
 
 
 def run_cli(args, expected_exit=0):
-    result = _run_kc(scene, [*args, "--repo", str(scene.repository_path), "--json"])
+    result = _run_kc(
+        scene, [*args, "--repo", str(scene.repository_path), "--json"], timeout_seconds=230
+    )
     if result.returncode != expected_exit:
         raise AssertionError(
             (args, result.returncode, result.stdout[-3200:], result.stderr[-3200:])
@@ -63,6 +65,9 @@ try:
     initial["nodes"] = [
         node for node in initial["nodes"] if node["id"] in {"claim", "implement", "publish"}
     ]
+    publish = next(node for node in initial["nodes"] if node["id"] == "publish")
+    publish["inputs"].pop("verified_sha", None)
+    publish["inputs"]["builder_agent"] = {"node": "implement", "output": "effective_agent"}
     initial["edges"] = [
         {"source": "claim", "on_result": "claimed", "target": "implement"},
         {"source": "implement", "on_result": "success", "target": "publish"},
@@ -92,10 +97,12 @@ try:
     )
     processes.append(publisher)
     _wait_until(
-        lambda: bool(rv_harness._load_scene_state(scene)["pull_requests"])
-        or publisher.poll() is not None,
+        lambda: (
+            bool(rv_harness._load_scene_state(scene)["pull_requests"])
+            or publisher.poll() is not None
+        ),
         description="committed remote PR or local completion",
-        timeout_seconds=90,
+        timeout_seconds=180,
     )
     recorded = rv_harness._load_scene_state(scene)["pull_requests"]
     assert recorded, publisher.communicate(timeout=4)
@@ -143,14 +150,14 @@ try:
         processes.append(start_cli(["workflow", "resume", "--run", run.run_id]))
     statuses = []
     for recovery in processes[1:]:
-        stdout, stderr = recovery.communicate(timeout=100)
+        stdout, stderr = recovery.communicate(timeout=230)
         statuses.append(recovery.returncode)
         print("RESUME", recovery.returncode, stdout[-1400:], stderr[-600:], flush=True)
     final = store.get_run(run.run_id)
     if arguments.negative_control:
         rv_harness._set_control(scene, pull_create_action="accept")
         # 测试侧模拟跳过恢复账本的创建，验证同一条对象唯一性断言会失败。
-        subprocess.run(
+        duplicate = subprocess.run(
             [
                 "gh",
                 "api",
@@ -168,10 +175,19 @@ try:
             ],
             cwd=scene.repository_path,
             env=scene.environment,
-            check=True,
+            check=False,
             capture_output=True,
+            text=True,
             timeout=30,
         )
+        print(
+            "DUPLICATE_RESPONSE",
+            duplicate.returncode,
+            duplicate.stdout[-400:],
+            duplicate.stderr[-1000:],
+            flush=True,
+        )
+        assert duplicate.returncode == 0, duplicate.stderr
     remote = rv_harness._load_scene_state(scene)["pull_requests"]
     create_events = [
         event
