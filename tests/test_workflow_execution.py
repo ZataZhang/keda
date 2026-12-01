@@ -644,6 +644,15 @@ def test_builtin_discussion_template_has_separate_issue_and_prd_outputs() -> Non
         and edge.target == "wait_for_discussion"
         for edge in definition.edges
     )
+    assert nodes_by_id["deliberate"].capability == "runner.deliberation"
+    assert nodes_by_id["content_issue"].inputs["context"] == {
+        "node": "deliberate",
+        "output": "discussion",
+    }
+    assert nodes_by_id["content_prd"].inputs["context"] == {
+        "issue_url": {"node": "create_issue", "output": "issue_url"},
+        "body": {"node": "create_issue", "output": "issue_content"},
+    }
     assert nodes_by_id["content_issue"].parameters["content_target"] == "issue"
     assert nodes_by_id["content_prd"].parameters["content_target"] == "prd"
     assert any(

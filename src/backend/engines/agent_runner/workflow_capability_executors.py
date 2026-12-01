@@ -86,6 +86,7 @@ from backend.engines.agent_runner.workflow_content_output import (
     WorkflowContentOutputAdapter,
     _validate_prd_artifact_path,
 )
+from backend.engines.agent_runner.workflow_deliberation import WorkflowDeliberationAdapter
 from backend.engines.agent_runner.workflow_runtime import (
     WorkflowRuntimeContext,
     is_unknown_workflow_write,
@@ -850,6 +851,7 @@ def create_workflow_capability_executors(
         capability_id: WorkflowCapabilityAdapter(capability_id, runtime)
         for capability_id in capability_ids
     }
+    executors["runner.deliberation"] = WorkflowDeliberationAdapter(runtime)
     executors["runner.content_output"] = WorkflowContentOutputAdapter(runtime)
     return executors
 

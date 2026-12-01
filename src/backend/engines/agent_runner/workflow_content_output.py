@@ -160,7 +160,9 @@ class WorkflowContentOutputAdapter(IWorkflowCapabilityExecutor):
             raise
         if not issue_url:
             raise WorkflowOutcomeUnknownError("Issue 创建已进入账本，但还没有可核对的 URL。")
-        return WorkflowExecutionOutcome(result="created", outputs={"issue_url": issue_url})
+        return WorkflowExecutionOutcome(
+            result="created", outputs={"issue_url": issue_url, "issue_content": content}
+        )
 
     def _update_issue_body(self, content: str) -> WorkflowExecutionOutcome:
         """更新当前 Issue 正文，并在正文中保存外部操作身份。"""

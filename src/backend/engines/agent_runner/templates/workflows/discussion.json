@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "id": "discussion",
-  "revision": "builtin-v1",
+  "revision": "builtin-v2",
   "trigger": "discussion_issue",
   "nodes": [
     {"id": "claim", "name": "认领 Issue", "kind": "tool", "capability": "runner.claim", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 0},
     {"id": "wait_for_discussion", "name": "待讨论 Issue", "kind": "wait", "capability": "runner.discussion_wait", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 0},
-    {"id": "deliberate", "name": "辩论", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "deliberate"}, "retry_budget": 1},
-    {"id": "content_issue", "name": "Issue 内容生成", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "content_generation", "content_target": "issue"}, "retry_budget": 1},
-    {"id": "content_prd", "name": "PRD 内容生成", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "content_generation", "content_target": "prd"}, "retry_budget": 1},
+    {"id": "deliberate", "name": "辩论", "kind": "agent", "capability": "runner.deliberation", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 1},
+    {"id": "content_issue", "name": "Issue 内容生成", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}, "context": {"node": "deliberate", "output": "discussion"}}, "parameters": {"role": "content_generation", "content_target": "issue"}, "retry_budget": 1},
+    {"id": "content_prd", "name": "PRD 内容生成", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}, "context": {"issue_url": {"node": "create_issue", "output": "issue_url"}, "body": {"node": "create_issue", "output": "issue_content"}}}, "parameters": {"role": "content_generation", "content_target": "prd"}, "retry_budget": 1},
     {"id": "create_issue", "name": "生成 Issue", "kind": "tool", "capability": "runner.content_output", "inputs": {"issue_number": {"source": "trigger"}, "content": {"node": "content_issue", "output": "issue"}}, "parameters": {"target": "issue"}, "retry_budget": 1},
     {"id": "create_prd", "name": "生成 PRD", "kind": "tool", "capability": "runner.content_output", "inputs": {"issue_number": {"source": "trigger"}, "content": {"node": "content_prd", "output": "prd"}, "path": {"node": "content_prd", "output": "prd_path"}}, "parameters": {"target": "prd"}, "retry_budget": 1}
   ],

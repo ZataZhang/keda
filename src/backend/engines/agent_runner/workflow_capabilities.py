@@ -254,6 +254,21 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             recovery="query_same_external_target_from_checkpoint",
         ),
         WorkflowCapability(
+            id="runner.deliberation",
+            version="1",
+            name="多 Agent 辩论",
+            kind=WorkflowNodeKind.AGENT,
+            description="按仓库议事配置运行各参与者并综合意见。",
+            inputs={"issue_number": "required:触发 Issue 编号"},
+            outputs={
+                "ready": "综合意见可用",
+                "discussion": "讨论报告",
+                "session_id": "讨论会话",
+                "failed": "讨论失败",
+            },
+            recovery="reconcile_deliberation_transcript_before_retry",
+        ),
+        WorkflowCapability(
             id="runner.content_output",
             version="1",
             name="内容产物写入",
@@ -273,6 +288,8 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             },
             outputs={
                 "created": "目标已写入",
+                "issue_url": "创建或更新的 Issue 地址",
+                "issue_content": "用于创建 Issue 的正文",
                 "needs_reconciliation": "结果待核对",
                 "failed": "内容写入失败或达到节点预算",
             },
