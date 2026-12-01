@@ -13,8 +13,12 @@ from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
+from backend.core.shared.models.agent_model_preset import (
+    AgentModelPreset,
+    ModelSelection,
+    resolve_model_selection,
+)
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
-from backend.core.shared.models.agent_model_preset import AgentModelPreset, resolve_model_selection
 
 
 @dataclass(frozen=True)
@@ -77,3 +81,21 @@ def is_unknown_workflow_write(error: Exception) -> bool:
 
 
 __all__ = ["WorkflowRuntimeContext", "is_unknown_workflow_write"]
+
+
+def workflow_model_selection(config_snapshot: dict[str, object]) -> ModelSelection | None:
+    """从持久化的有效配置重建实际模型选择。"""
+    agent_name = config_snapshot.get("agent")
+    model_name = config_snapshot.get("model")
+    effort_name = config_snapshot.get("reasoning_effort")
+    preset_name = config_snapshot.get("preset")
+    if not isinstance(agent_name, str):
+        return None
+    if model_name is None and effort_name is None:
+        return None
+    return ModelSelection(
+        agent=agent_name,
+        model=model_name if isinstance(model_name, str) else None,
+        reasoning_effort=effort_name if isinstance(effort_name, str) else None,
+        preset_name=preset_name if isinstance(preset_name, str) else "",
+    )

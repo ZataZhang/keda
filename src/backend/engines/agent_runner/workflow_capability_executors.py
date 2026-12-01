@@ -12,7 +12,7 @@ from typing import Callable
 from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
-from backend.core.shared.models.agent_model_preset import ModelSelection, resolve_model_selection
+from backend.core.shared.models.agent_model_preset import resolve_model_selection
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
 from backend.core.use_cases.agent_invocation_tracing import (
@@ -92,6 +92,7 @@ from backend.engines.agent_runner.workflow_runtime import (
     WorkflowRuntimeContext,
     is_unknown_workflow_write,
     restore_workflow_implementation_preset,
+    workflow_model_selection,
 )
 
 
@@ -237,7 +238,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
         issue = attach_prd_lifecycle_overrides(runtime.issue, runtime.repository_root)
         agent_name = str(effective_agent_config["agent"])
         role_name = str(effective_agent_config["role"])
-        model_selection = _model_selection_from_snapshot(effective_agent_config)
+        model_selection = workflow_model_selection(effective_agent_config)
         session_phase = _workflow_session_phase(context.node.id)
         invocation_phase = _workflow_invocation_phase(role_name)
         session_id = resolve_resumable_session_id(
@@ -901,24 +902,6 @@ def create_workflow_capability_executors(
     executors["runner.deliberation"] = WorkflowDeliberationAdapter(runtime)
     executors["runner.content_output"] = WorkflowContentOutputAdapter(runtime)
     return executors
-
-
-def _model_selection_from_snapshot(config_snapshot: dict[str, object]) -> ModelSelection | None:
-    """从持久化的有效配置重建实际模型选择。"""
-    agent_name = config_snapshot.get("agent")
-    model_name = config_snapshot.get("model")
-    effort_name = config_snapshot.get("reasoning_effort")
-    preset_name = config_snapshot.get("preset")
-    if not isinstance(agent_name, str):
-        return None
-    if model_name is None and effort_name is None:
-        return None
-    return ModelSelection(
-        agent=agent_name,
-        model=model_name if isinstance(model_name, str) else None,
-        reasoning_effort=effort_name if isinstance(effort_name, str) else None,
-        preset_name=preset_name if isinstance(preset_name, str) else "",
-    )
 
 
 def _select_default_agent(issue: IssueSummary, config: AppConfig) -> str:
