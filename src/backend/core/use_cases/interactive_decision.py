@@ -11,6 +11,7 @@ import logging
 import re
 import sys
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -865,6 +866,43 @@ def execute_decision_plan(
     )
 
 
+@dataclass(frozen=True)
+class PlannerDecisionRequest:
+    """独立问答与工作流共用的只读规划参数。"""
+
+    user_prompt: str
+    context: RepositoryRunContext
+    config: InteractiveDecisionConfig
+    agent: str
+    model_selection: ModelSelection | None
+    auto_confirm: bool = False
+
+
+def prepare_planner_decision(
+    request: PlannerDecisionRequest, planner: IContentGenerator, github: IGitHubClient
+) -> tuple[DecisionContext, DecisionPlan]:
+    """收集仓库上下文，调用安全 planner，解析并验证计划。"""
+    if not request.config.enabled:
+        raise ValueError("Interactive decision is disabled in configuration.")
+    context = build_decision_context(request.context, request.config, github)
+    prompt = _build_planner_prompt(request.user_prompt, context)
+    result = planner.generate(
+        agent_name=request.agent,
+        prompt=_truncate_prompt(prompt, request.config.max_context_chars),
+        cwd=request.context.repo_path,
+        timeout=request.config.planner_timeout_seconds,
+        model_selection=request.model_selection,
+    )
+    if result.return_code:
+        raise ValueError(f"Planner agent failed with exit code {result.return_code}")
+    try:
+        plan = parse_decision_plan(request.user_prompt, result.stdout)
+    except Exception as exc:
+        raise ValueError(f"Failed to parse planner output: {exc}") from exc
+    validate_decision_plan(plan, request.context.repo_path, request.auto_confirm)
+    return context, plan
+
+
 def run_interactive_decision(
     *,
     user_prompt: str,
@@ -899,36 +937,16 @@ def run_interactive_decision(
     if output_dir is None:
         output_dir = Path(config.default_output_dir)
 
-    # 1. Build context
-    decision_context = build_decision_context(context, config, github_client)
-
-    # 2. Build prompt and call planner
-    planner_prompt = _build_planner_prompt(user_prompt, decision_context)
-    planner_prompt = _truncate_prompt(planner_prompt, config.max_context_chars)
-    _logger.info("Running planner agent (%s) for decision...", agent)
-    planner_result = planner_runner.generate(
-        agent_name=agent,
-        prompt=planner_prompt,
-        cwd=context.repo_path,
-        timeout=config.planner_timeout_seconds,
-        model_selection=model_selection,
-    )
-    if planner_result.return_code != 0:
-        _logger.error("Planner agent failed with exit code %d", planner_result.return_code)
-        return 1
-
-    # 3. Parse plan
     try:
-        plan = parse_decision_plan(user_prompt, planner_result.stdout)
-    except Exception as exc:  # noqa: BLE001 - planner 输出不可解析时以退出码 1 结束。
-        _logger.error("Failed to parse planner output: %s", exc)
-        return 1
-
-    # 4. Validate plan
-    try:
-        validate_decision_plan(plan, context.repo_path, auto_confirm)
+        decision_context, plan = prepare_planner_decision(
+            PlannerDecisionRequest(
+                user_prompt, context, config, agent, model_selection, auto_confirm
+            ),
+            planner_runner,
+            github_client,
+        )
     except ValueError as exc:
-        _logger.error("Decision plan validation failed: %s", exc)
+        _logger.error("Decision planning failed: %s", exc)
         return 1
 
     # 5. Write audit

@@ -72,3 +72,7 @@ kc workflow resume --run <run-id> --repo . --json
 生命周期设置页继续提供原有模型预设、阶段绑定、时限和回退编辑；新增的工作流结构与能力详情从同一 API 只读呈现。运行详情按 run ID 查询冻结 revision、节点执行、checkpoint 和每次尝试的有效配置。
 
 工作流在 `kc` 本机后台调度下继续执行。调度器停止时，等待仍保存在 SQLite；重新启动 daemon 后，已到期的等待会继续。当前执行节点若在进程中断时结果未知，系统保留待核对状态，不会以重复 Agent/外部写操作来猜测结果。
+
+工作流中的 `planner` 角色和 `kc ask` 共用仓库上下文、只读规划器与动作校验。工作流节点将计划写入 `plan` 输出，供后续节点引用。
+
+内容节点按生成目标读取 `generated_content.issue_from_prompt`、`issue_from_prd`、`prd_from_issue` 或 `draft_pr` 的 Agent、模板、超时和回退设置。

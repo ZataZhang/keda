@@ -189,6 +189,19 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 else _select_default_agent(self._runtime.issue, current_config)
             )
             configuration_source = "node_parameter" if explicit_agent else "runner.default_agent"
+        if role_value == "content_generation" and not preset_name:
+            from backend.engines.agent_runner.workflow_generated_content import content_target_name
+
+            target = str(context.node.parameters.get("content_target") or "issue")
+            target_settings = getattr(
+                current_config.generated_content,
+                content_target_name(target, self._runtime.issue.body),
+            )
+            if target_settings.agent != "auto":
+                agent_name = target_settings.agent
+                if model_selection and model_selection.agent != agent_name:
+                    model_selection = None
+                configuration_source = "generated_content.target"
         if isinstance(explicit_agent, str) and explicit_agent:
             agent_name = explicit_agent
             if model_selection is not None and model_selection.agent != agent_name:
@@ -232,6 +245,10 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             ),
         )
         prompt_text = build_workflow_agent_prompt(context, role_name)
+        if role_name == "planner":
+            from backend.engines.agent_runner.workflow_planner import plan_workflow_decision
+
+            return plan_workflow_decision(context, runtime, effective_agent_config, model_selection)
         if (
             role_name == "implementation"
             and not context.node.parameters.get("instructions")
@@ -251,17 +268,17 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             response_text = extract_agent_response_text(agent_result)
             used_legacy_implementation_entry = True
         elif role_name == "content_generation":
-            if runtime.content_generator is None:
-                raise RuntimeError("内容生成节点缺少已配置的只读内容生成器。")
-            agent_result = runtime.content_generator.generate(
-                agent_name,
-                prompt_text,
-                cwd=issue_worktree,
-                timeout=current_config.runner.timeout_seconds,
-                model_selection=model_selection,
+            from backend.engines.agent_runner.workflow_generated_content import (
+                WorkflowContentRequest,
+                generate_workflow_content,
             )
-            response_text = extract_agent_response_text(agent_result)
-            used_legacy_implementation_entry = False
+
+            return generate_workflow_content(
+                context,
+                WorkflowContentRequest(
+                    runtime, current_config, issue_worktree, effective_agent_config, model_selection
+                ),
+            )
         else:
             agent_profile = (
                 "deliberate"

@@ -43,6 +43,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             },
             outputs={
                 "success": "Agent 调用完成",
+                "plan": "独立问答 planner 已校验的计划",
                 "approved": "独立校验或审核通过",
                 "ready": "节点可以继续",
                 "issue": "已生成 Issue 正文",
