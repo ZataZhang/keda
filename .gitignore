@@ -95,6 +95,10 @@ tasks/evidence/**
 !tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/scripts/*.py
 !tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/
 !tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/evidence.json
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/demo.webm
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/validation-20261201/
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/validation-20261201/rv1-baseline.txt
+!tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/validation-20261201/controls.txt
 !tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/
 !tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/scripts/*.py
 !tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/
