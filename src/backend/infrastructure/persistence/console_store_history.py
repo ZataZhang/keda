@@ -7,6 +7,11 @@ import logging
 import sqlite3
 from dataclasses import dataclass
 
+from backend.infrastructure.persistence.console_store_lifecycle import (
+    PrdLifecycleEventRecord,
+    lifecycle_event_from_row,
+)
+
 _logger = logging.getLogger(__name__)
 
 
@@ -76,6 +81,15 @@ class DailyRunTrendEntry:
 
 
 @dataclass(frozen=True)
+class FailureAttemptRecord:
+    """失败诊断所需的执行器、尝试状态与错误摘要。"""
+
+    agent: str
+    failure_type: str
+    detail: str
+
+
+@dataclass(frozen=True)
 class PerformanceAttemptRecord:
     """供 Agent 表现汇总使用的最小 attempt 行。"""
 
@@ -133,6 +147,91 @@ def _run_record_from_row(record_row: sqlite3.Row) -> RunRecord:
 
 class RunHistoryReadMixin:
     """为 SQLite console store 提供只读运行历史查询。"""
+
+    def list_failure_diagnostic_records(
+        self, *, repo_id: str | None, started_from: str | None, started_before: str | None
+    ) -> tuple[list[RunRecord], list[FailureAttemptRecord]]:
+        """在同一个 SQLite 快照中读取两类统计记录。
+
+        Args:
+            repo_id: 仓库过滤；None 表示所有仓库。
+            started_from: 包含的 UTC 起始时刻；None 表示无下界。
+            started_before: 不包含的 UTC 截止时刻；None 表示无上界。
+
+        Returns:
+            匹配窗口的运行与尝试记录。
+        """
+        filters: list[str] = []
+        query_params: list[str] = []
+        if repo_id is not None:
+            filters.append("repo_id = ?")
+            query_params.append(repo_id)
+        # 账本时刻均为 UTC。统一旧 ISO 格式的分隔符与秒精度，避免 SQLite
+        # 日期函数把午夜前的亚秒记录舍入到下一天。
+        started_at = "substr(replace(started_at, 'T', ' '), 1, 19)"
+        if started_from is not None:
+            filters.append(f"{started_at} >= ?")
+            query_params.append(started_from.replace("T", " ")[:19])
+        if started_before is not None:
+            filters.append(f"{started_at} < ?")
+            query_params.append(started_before.replace("T", " ")[:19])
+        where_clause = " WHERE " + " AND ".join(filters) if filters else ""
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            table_names = {
+                row["name"]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    " AND name IN ('run_records', 'attempt_records')"
+                )
+            }
+            if "run_records" in table_names:
+                run_rows = connection.execute(
+                    "SELECT id, repo_id, repo_path, issue_number, trigger, agent, outcome, "
+                    "error_summary, started_at, finished_at, duration_seconds, "
+                    "NULL AS issue_title, NULL AS issue_url, NULL AS invocation_run_id "
+                    f"FROM run_records{where_clause}",
+                    query_params,
+                ).fetchall()
+            else:
+                run_rows = []
+            if "attempt_records" in table_names:
+                attempt_rows = connection.execute(
+                    f"SELECT agent, failure_type, detail FROM attempt_records{where_clause}",
+                    query_params,
+                ).fetchall()
+            else:
+                attempt_rows = []
+        return (
+            [_run_record_from_row(run_row) for run_row in run_rows],
+            [FailureAttemptRecord(**dict(attempt_row)) for attempt_row in attempt_rows],
+        )
+
+    def get_latest_lifecycle_terminal(
+        self, *, repo_id: str, issue_number: int
+    ) -> PrdLifecycleEventRecord | None:
+        """跨生命周期 run 查询 Issue 最近一次终态。
+
+        Args:
+            repo_id: 目标仓库标识。
+            issue_number: 目标 Issue 编号。
+
+        Returns:
+            最近终态事件；后续已解阻、无记录或能力不可用时返回 None。
+        """
+        with self._connection() as connection:
+            event_row = connection.execute(
+                "SELECT event.* FROM prd_lifecycle_runs AS run "
+                "JOIN prd_lifecycle_events AS event ON event.run_id = run.run_id "
+                "WHERE run.repo_id = ? AND run.issue_number = ? "
+                "AND event.event_type IN "
+                "('merged', 'archived', 'failed', 'blocked', 'deferred', 'unblocked') "
+                "ORDER BY event.occurred_at DESC, event.id DESC LIMIT 1",
+                (repo_id, issue_number),
+            ).fetchone()
+        if event_row is None or event_row["event_type"] == "unblocked":
+            return None
+        return lifecycle_event_from_row(event_row)
 
     def list_recent_runs(self, *, repo_id: str | None = None, limit: int = 100) -> list[RunRecord]:
         """倒序列出最近的运行记录。"""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from functools import partial
 
 from backend.core.shared.interfaces.runner_live_view import NoOpRunnerLiveView
@@ -24,6 +25,7 @@ from backend.core.use_cases.agent_runner_issue_admission import (
 )
 from backend.core.use_cases.agent_runner_lifecycle import (
     LifecycleEventType,
+    _parse_detail,
     record_lifecycle_event,
     resolve_lifecycle_prd_path,
 )
@@ -43,8 +45,58 @@ from backend.core.use_cases.agent_runner_orchestration_routing import (
     _process_routed_issue,
 )
 from backend.core.use_cases.agent_runner_queue import issue_priority, sort_ready_issues
+from backend.core.use_cases.agent_runner_worktree_probe import _read_issue_worktree_head
 from backend.core.use_cases.backlog_concurrency import count_live_running_issues
 from backend.core.use_cases.run_target_admission import has_non_ready_workflow_label
+
+
+def _is_same_head_blocked_in_history(
+    request: RunOnceRequest,
+    issue: IssueSummary,
+    repo_id: str,
+) -> bool:
+    """判断最近一次同提交阻塞是否仍需等待人工介入。"""
+    store = request.run_history_store
+    if store is None:
+        return False
+    try:
+        terminal_event = store.get_latest_lifecycle_terminal(
+            repo_id=repo_id, issue_number=issue.number
+        )
+    except Exception:  # noqa: BLE001 - 旁路账本故障时保留原有恢复路径。
+        _logger.debug("Could not read terminal history for Issue #%d", issue.number, exc_info=True)
+        return False
+    if terminal_event is None or terminal_event.event_type != LifecycleEventType.BLOCKED.value:
+        return False
+    blocked_head_sha = _parse_detail(terminal_event.detail_json).get("head_sha")
+    if not blocked_head_sha or blocked_head_sha != _read_issue_worktree_head(
+        request.repo_path, issue, request.config, request.process_runner
+    ):
+        return False
+
+    try:
+        blocked_at = datetime.fromisoformat(terminal_event.occurred_at)
+        resolution_comments = request.github_client.list_issue_comment_records(
+            issue.number,
+            trusted_only=True,
+            require_success=True,
+        )
+        if (
+            _guard_blocked_issue_has_resolution(
+                issue,
+                request.github_client,
+                comments=[
+                    comment.body
+                    for comment in resolution_comments
+                    if comment.updated_at > blocked_at
+                ],
+            )
+            is not None
+        ):
+            return False
+    except Exception:  # noqa: BLE001 - 无法确认解阻时保留最近的阻塞事实。
+        _logger.debug("Could not confirm resolution for Issue #%d", issue.number, exc_info=True)
+    return True
 
 
 def run_queue_pass(request: RunOnceRequest) -> int:
@@ -278,10 +330,13 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                 else []
             )
         else:
+            # 启用账本时扩大候选窗口，避免队首熔断长期挡住后续可恢复的 Issue。
+            running_discovery_limit = (
+                ready_discovery_limit if run_history_store is not None else remaining
+            )
             try:
-                # 本机在执行的 Issue 也带 running 标签：多查这么多个，避免它们占满候选窗口。
                 running_candidates = github_client.list_review_candidate_issues(
-                    [config.labels.running], remaining + len(excluded_issue_numbers)
+                    [config.labels.running], running_discovery_limit + len(excluded_issue_numbers)
                 )
             except Exception as discovery_exc:
                 if not running_count_failed:
@@ -298,7 +353,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                     )
                     running_candidates = [
                         issue for issue in open_issues if config.labels.running in issue.labels
-                    ][:remaining]
+                    ][:running_discovery_limit]
                 except Exception as fallback_exc:  # noqa: BLE001 - preserve the daemon pass.
                     _logger.warning(
                         "Could not discover in-flight '%s' recovery candidates after the "
@@ -329,6 +384,17 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                 config=config,
                 process_runner=process_runner,
             ):
+                if target_issue_summary is None and _is_same_head_blocked_in_history(
+                    request, issue, effective_repo_id
+                ):
+                    _logger.info(
+                        "Skipping Issue #%d in %s: same-HEAD blocked history. "
+                        "Waiting for a new commit, a resolution, or kc run --issue %d.",
+                        issue.number,
+                        effective_repo_id,
+                        issue.number,
+                    )
+                    continue
                 issues_to_process.append((issue, "running_publish_recovery"))
             else:
                 _logger.info(

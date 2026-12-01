@@ -110,7 +110,8 @@ def _mark_issue_blocked(
         transition_issue_workflow_state(github_client, issue.number, config, config.labels.blocked)
     except Exception as label_exc:  # noqa: BLE001 - preserve original failure.
         _logger.error(
-            "Failed to mark Issue #%d as %s: %s",
+            "Failed to mark Issue #%d as %s: %s. Local same-HEAD blocked history "
+            "may suppress automatic publish recovery.",
             issue.number,
             config.labels.blocked,
             label_exc,

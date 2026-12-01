@@ -277,13 +277,17 @@ class SqliteConsoleStore(
     侧同名 dataclass 结构一致。
     """
 
-    def __init__(self, db_path: str | Path) -> None:
-        """初始化存储并确保 schema 就绪。
+    def __init__(self, db_path: str | Path, *, read_only: bool = False) -> None:
+        """装配存储连接，写模式确保 schema 就绪。
 
         Args:
             db_path: SQLite 文件路径，支持 ``~`` 展开。
+            read_only: 仅打开现有账本，跳过创建目录和 schema 迁移。
         """
         self._db_path = Path(db_path).expanduser()
+        self._read_only = read_only
+        if read_only:
+            return
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as connection:
             self._migrate(connection)
@@ -295,8 +299,16 @@ class SqliteConsoleStore(
         测试子类才直接覆写本方法。
 
         Returns:
-            开启 WAL 与 busy_timeout 的连接。
+            只读连接，或开启 WAL 与 busy_timeout 的可写连接。
         """
+        if self._read_only:
+            connection = sqlite3.connect(
+                f"{self._db_path.resolve().as_uri()}?mode=ro",
+                uri=True,
+                timeout=_SQLITE_BUSY_TIMEOUT_SECONDS,
+            )
+            connection.row_factory = sqlite3.Row
+            return connection
         connection = sqlite3.connect(str(self._db_path), timeout=_SQLITE_BUSY_TIMEOUT_SECONDS)
         try:
             wal_deadline = monotonic() + _SQLITE_BUSY_TIMEOUT_SECONDS

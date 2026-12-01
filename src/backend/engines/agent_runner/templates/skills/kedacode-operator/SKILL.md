@@ -22,7 +22,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | 谁该接手 | 还需要谁处理 / 谁该接手 / 现在卡在谁那 / 交接一下这条 PR | `${CODEBUDDY_SKILL_DIR}/references/duty.md` |
 | 卡住了 | 怎么不动了 / 卡住了 / 失败了 / agent/blocked / 恢复 / 人工接管这个 Issue 的验证 | `${CODEBUDDY_SKILL_DIR}/references/triage.md` |
 | 定时任务 | 每天几点跑 / 定时检查 / 周期性任务 / 夜间巡检 / 内置 blocker-monitor 模板（显式启用） / loop / kc loop | `${CODEBUDDY_SKILL_DIR}/references/loop.md` |
-| 后台跑 | 挂后台 / 让它自己跑 / daemon / 起守护 / 停掉它 / 并行上限 / 最多同时跑几个 / 并发调成 N | `${CODEBUDDY_SKILL_DIR}/references/daemon.md` |
+| 后台跑 | 守护进程 / 并行上限 / 同 HEAD 阻塞 / `kc daemon failures` | `${CODEBUDDY_SKILL_DIR}/references/daemon.md` |
 | 托管 Runner | hosted runner / 托管 Console / `kc container gc` / `kc-computer` | `${CODEBUDDY_SKILL_DIR}/references/hosted-runner.md` |
 | CI 交付 | CI 状态 / checks 怎么样 / 自动修复 / 修一下 CI / backlog ci | `${CODEBUDDY_SKILL_DIR}/references/ci.md` |
 | 装环境与查 Agent 配置 | kc eval / 本地评测 / 升级旧版本 / 迁移配置或标记 / 停机迁移 / kc config migrate / 装环境 / 初始化仓库 / kc init / 重装 skill / 刷新 skill / kc skill install / 修复 operator skill / kc skill repair-operator / 安装菜单栏 App / kc desktop install / 有哪些模型预设 / agent doctor / 生命周期矩阵 / 九阶段生效模型 / kc agent lifecycle / kc agent preset / 回退候选 / kc agent fallback / 这台机器装了哪些 agent / kc agent list / 该用哪个 agent / kc agent setup / 协作者个人覆盖 / kc agent setup --local / 注册一个自己的 agent / kc agent add / 这个命令收什么旗标 / 裸 kc 进哪个入口 / kc session 与 kc repl 的区别 / 起个预览 / 起 dev server | `${CODEBUDDY_SKILL_DIR}/references/setup-and-config.md` |

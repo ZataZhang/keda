@@ -19,6 +19,7 @@ from backend.api.cli_helpers import (
     _resolve_run_trigger,
 )
 from backend.api.cli_output import OUTPUT_FORMAT_JSON, CliError, emit
+from backend.api.cli_parsed_commands.runner_failures import run_daemon_failures_command
 from backend.api.cli_parsed_commands.runner_publish_guards import (
     _reject_direct_pr_on_prd_backed_issue,
     _reject_fast_merge_on_direct_pr_label,
@@ -686,8 +687,17 @@ def _is_review_daemon_running(repo_id: str) -> bool:
 
 
 def run_daemon_command(ctx: ParsedCommandContext) -> int:
-    """``kc daemon``: run daemon continuously or report status."""
+    """启动 daemon 或分发只读状态和失败诊断命令。
+
+    Args:
+        ctx: CLI 解析结果与运行装配上下文。
+
+    Returns:
+        命令退出码。
+    """
     daemon_command = getattr(ctx.parsed, "daemon_command", "run")
+    if daemon_command == "failures":
+        return run_daemon_failures_command(ctx)
     if daemon_command == "status":
         return _run_daemon_status_command(
             parsed=ctx.parsed,

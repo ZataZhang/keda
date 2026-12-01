@@ -137,6 +137,15 @@ class AttemptRecord:
 
 
 @dataclass(frozen=True)
+class FailureAttemptRecord:
+    """失败诊断所需的执行器、尝试状态与错误摘要。"""
+
+    agent: str
+    failure_type: str
+    detail: str
+
+
+@dataclass(frozen=True)
 class PerformanceAttemptRecord:
     """统计窗口内用于分组的轻量 attempt 投影。"""
 
@@ -297,6 +306,35 @@ class IRunHistoryStore(ABC):
     def list_recent_runs(self, *, repo_id: str | None = None, limit: int = 100) -> list[RunRecord]:
         """倒序列出最近的运行记录。"""
         ...
+
+    def list_failure_diagnostic_records(
+        self, *, repo_id: str | None, started_from: str | None, started_before: str | None
+    ) -> tuple[list[RunRecord], list[FailureAttemptRecord]]:
+        """读取失败诊断所需的运行和尝试记录。
+
+        Args:
+            repo_id: 仓库过滤；None 表示所有仓库。
+            started_from: 包含的 UTC 起始时刻；None 表示无下界。
+            started_before: 不包含的 UTC 截止时刻；None 表示无上界。
+
+        Returns:
+            同一账本快照内匹配窗口的运行与尝试记录。
+        """
+        raise NotImplementedError
+
+    def get_latest_lifecycle_terminal(
+        self, *, repo_id: str, issue_number: int
+    ) -> PrdLifecycleEventRecord | None:
+        """读取 Issue 最近一次终态事件，涵盖该 Issue 的所有生命周期 run。
+
+        Args:
+            repo_id: 目标仓库标识。
+            issue_number: 目标 Issue 编号。
+
+        Returns:
+            最近终态事件；后续已解阻、无记录或能力不可用时返回 None。
+        """
+        return None
 
     def find_runs_for_invocation_lookup(
         self, lookup: RunInvocationLookup, *, open_window: bool = False

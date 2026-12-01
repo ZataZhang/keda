@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -32,6 +31,7 @@ from backend.core.use_cases.agent_runner_blocked_claim import BlockedWorktreeCla
 from backend.core.use_cases.agent_runner_claim_arbitration import ClaimArbitrationLost
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_direct_pr_label import PublishStageSelection
+from backend.core.use_cases.agent_runner_factory import RecoveryStorageError
 from backend.core.use_cases.agent_runner_failure_marking import (
     _mark_issue_blocked,
     _mark_issue_failed,
@@ -82,6 +82,7 @@ from backend.core.use_cases.agent_runner_validation_gate import process_validati
 from backend.core.use_cases.agent_runner_workflow import claim_blocked_issue
 from backend.core.use_cases.agent_runner_worktree_probe import (
     _has_existing_local_commit_ready_for_publish,
+    _read_issue_worktree_head,
     _worktree_needs_rebase_recovery,
 )
 from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
@@ -455,7 +456,7 @@ def _process_single_issue(
             category = RecoveryFailureCategory.AUTH
         elif isinstance(exc, GitHubOperationOutcomeUnknownError):
             category = RecoveryFailureCategory.OUTCOME_UNKNOWN
-        elif isinstance(exc, sqlite3.Error) or "conflict" in safe_diagnostic.lower():
+        elif isinstance(exc, RecoveryStorageError) or "conflict" in safe_diagnostic.lower():
             category = RecoveryFailureCategory.FATAL_STATE
         else:
             category = classify_recovery_failure(
@@ -506,7 +507,7 @@ def _process_single_issue(
                 recovery_run=recovery_run,
                 recovery_store=recovery_store,
             )
-        except sqlite3.Error as store_error:
+        except RecoveryStorageError as store_error:
             storage_write_failed = True
             release_claim_on_exit = False
             diagnostic = _sanitize_recovery_diagnostic(str(store_error))
@@ -854,6 +855,7 @@ def _process_single_issue(
     ) as exc:
         # 这些情况都是「等人」而非「执行失败」：Issue 进入可恢复的 agent/blocked，
         # 人给出决定后 `kc blocked-continue` 继续，不占用 agent/failed 语义。
+        blocked_head_sha = _read_issue_worktree_head(repo_path, issue, config, process_runner)
         _mark_issue_blocked(
             issue=issue,
             config=config,
@@ -871,7 +873,8 @@ def _process_single_issue(
             event_type=LifecycleEventType.BLOCKED,
             outcome="blocked",
             actor="runner",
-            detail={"error_summary": str(exc)},
+            event_key=f"blocked:{run_started_at.isoformat()}",
+            detail={"error_summary": str(exc), "head_sha": blocked_head_sha},
         )
         _append_run_record_locked(
             run_history_store=run_history_store,
@@ -914,7 +917,7 @@ def _process_single_issue(
         )
         output_view.update_status(issue.number, "skipped")
         return 0
-    except sqlite3.Error as exc:
+    except RecoveryStorageError as exc:
         # 严格恢复账本不可写时禁止继续用 best-effort GitHub 标记掩盖故障。
         storage_write_failed = True
         release_claim_on_exit = False

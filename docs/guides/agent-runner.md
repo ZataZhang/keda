@@ -122,7 +122,7 @@ kc daemon status --json
 
 `suggestion` 一定是一条可直接跑的下一步命令；调用方只该读 `$?` 与这个 envelope，不要 parse 英文句子。
 
-当前暴露机器格式的命令：`run`、`logs`、`tokens`、`schema`、`issue create`、`issue list`、`worktree path`、`registry list`、`daemon status`、`loop list`、`agent list`、`agent presets`、`agent doctor`、`agent lifecycle list`、`agent fallback list`（以 `kc schema --json` 的实际导出为准，新增命令无需改本文）。生命周期持久化写命令（`agent lifecycle set/unset`、`agent preset set`、`agent fallback candidate …`）成功后以 `--json` 回显新视图。
+当前暴露机器格式的命令：`run`、`logs`、`tokens`、`schema`、`issue create`、`issue list`、`worktree path`、`registry list`、`daemon status`、`daemon failures`、`loop list`、`agent list`、`agent presets`、`agent doctor`、`agent lifecycle list`、`agent fallback list`（以 `kc schema --json` 的实际导出为准，新增命令无需改本文）。生命周期持久化写命令（`agent lifecycle set/unset`、`agent preset set`、`agent fallback candidate …`）成功后以 `--json` 回显新视图。
 
 **例外**：`kc ask` 与 `kc deliberate` 的 `--output` 是**输出目录**（文本型参数），不是格式；那里 `--output json` 表示名为 `json` 的目录，两者也都不接受 `--json`。
 
@@ -1784,6 +1784,18 @@ kc registry list
 > **不要混用**：同一时间、同一仓库，建议要么只使用 `kc registry start` 管理 daemon，要么只手动运行 `kc daemon`。混用可能导致两个进程同时 claim 同一仓库的 Issues，且 `registry stop` 不会清理手动启动的进程。
 
 > **单实例保护（self-guard）**：`kc daemon` / `kc daemon run` 启动时会按 `repo_id` 获取单实例锁（`~/.kedacode/daemon-locks/<repo_id>.lock`）。若该仓库已有存活的 daemon（无论托管还是手动启动），新进程会**直接拒绝启动并返回非零退出码**，而不会与既有 daemon 并发轮询、重复 claim 同一仓库的 Issues。不同 `repo_id` 的 daemon 互不影响、可并行运行。被 `kill -9` 等异常终止后残留的过期锁，会在下次启动时自动回收（按记录的 PID 判活，死进程的锁可被抢占）。该保护用于防止反复执行 `kc daemon` 堆积出大量并发实例、成倍消耗 agent 调用与 token 预算。
+
+#### 诊断 Runner 失败与阻塞（`kc daemon failures`）
+
+```bash
+kc daemon failures --days 14
+kc daemon failures --since 2026-11-16 --until 2026-11-29 --repo keda-main --json
+kc daemon failures --repeat-threshold 5
+```
+
+命令只读查询本机运行账本。默认统计所有仓库最近 14 天的运行与尝试，按记录的开始时间筛选。`--repo` 接受账本仓库 ID。指定 `--since` 或 `--until` 后，使用显式 UTC 日历窗口并包含指定的整天，省略的一端不设边界。表格与 JSON 均提供运行结果、失败归因、达到阈值的反复未完成 Issue（默认 3 次），以及按执行器划分的尝试失败率、渠道容量及断连计数。空账本和无匹配仓库均返回 0。
+
+自主轮询恢复发布时，若本机最近一次终态为 `blocked` 且记录中的 worktree HEAD 与当前提交一致，Runner 会跳过该 Issue 并记录 INFO 日志，即使远端仍挂着 `agent/running`。新提交、新的有效返工或解阻信号，以及显式 `kc run --issue <N>` 可恢复处理。显式运行仍遵循远端认领和工作流准入规则。若远端已切换到 `agent/blocked`，可通过 `kc blocked-continue --issue <N>` 提交解阻请求。旧账本中缺少提交指纹的阻塞记录会放行。
 
 #### 查看 daemon 进程明细（`kc daemon status`）
 

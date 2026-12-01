@@ -10,6 +10,10 @@
 
 from __future__ import annotations
 
+from backend.engines.agent_runner.factories import (
+    RecoveryStorageError,
+    open_read_only_console_store,
+)
 from backend.engines.agent_runner.factory import (
     build_app_config,
     build_app_config_from_settings,
@@ -92,11 +96,13 @@ def create_workflow_execution_service(
 
 
 __all__ = [
+    "RecoveryStorageError",
     "build_app_config",
     "build_app_config_from_settings",
     "collect_repository_own_presets",
     "build_hosted_console_service",
     "create_console_store",
+    "open_read_only_console_store",
     "create_runner_recovery_store",
     "create_workflow_definition_service",
     "create_workflow_execution_service",

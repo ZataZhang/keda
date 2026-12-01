@@ -222,7 +222,15 @@ def _run_parsed_command(parsed: argparse.Namespace) -> int:
         # 2. cwd 命中 disabled 注册仓 → 报错
         # 3. cwd 命中多个 enabled 注册仓 → 报错，要求显式选择
         # 4. cwd 未命中任何注册仓或未初始化 → 报错，不再回退到 --all
-        if parsed.command in ("daemon", "supervise-daemon", "review-daemon", "logs"):
+        reads_failure_history = (
+            parsed.command == "daemon" and getattr(parsed, "daemon_command", None) == "failures"
+        )
+        if not reads_failure_history and parsed.command in (
+            "daemon",
+            "supervise-daemon",
+            "review-daemon",
+            "logs",
+        ):
             if (
                 repo_id is None
                 and repo_override is None

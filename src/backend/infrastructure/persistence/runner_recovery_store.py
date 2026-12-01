@@ -22,6 +22,9 @@ from backend.core.shared.models.runner_recovery import (
     RecoveryStageRecord,
 )
 
+# 编排层通过装配入口捕获严格账本错误，保留 SQLite 异常的原有传播语义。
+RecoveryStorageError = sqlite3.Error
+
 _SQLITE_BUSY_TIMEOUT_SECONDS = 5
 
 _CREATE_RECOVERY_RUNS = """
