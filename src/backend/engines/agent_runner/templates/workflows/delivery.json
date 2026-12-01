@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "delivery",
-  "revision": "builtin-v4",
+  "revision": "builtin-v5",
   "trigger": "ready_issue",
   "nodes": [
     {"id": "claim", "name": "认领 Issue", "kind": "tool", "capability": "runner.claim", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 0},
@@ -14,7 +14,7 @@
     {"id": "wait_for_ci", "name": "等待 PR 检查", "kind": "wait", "capability": "runner.monitor_ci", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "publish", "output": "pr_number"}, "builder_agent": {"node": "publish", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0},
     {"id": "supervisor", "name": "监督", "kind": "agent", "capability": "runner.post_pr_supervisor", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "wait_for_ci", "output": "external_id"}, "builder_agent": {"node": "wait_for_ci", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0},
     {"id": "fix", "name": "修复", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "fix"}, "retry_budget": 1, "max_activations": 3},
-    {"id": "closeout", "name": "收尾", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {"role": "closeout"}, "retry_budget": 1, "max_activations": 2}
+    {"id": "closeout", "name": "收尾", "kind": "agent", "capability": "runner.delivery_closeout", "inputs": {"issue_number": {"source": "trigger"}, "builder_agent": {"node": "gate", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0, "max_activations": 2}
   ],
   "edges": [
     {"source": "claim", "on_result": "claimed", "target": "implement"},
@@ -23,6 +23,7 @@
     {"source": "check", "on_result": "failed", "target": "fix"},
     {"source": "fix", "on_result": "success", "target": "check"},
     {"source": "verifier", "on_result": "approved", "target": "gate"},
+    {"source": "gate", "on_result": "changed", "target": "check"},
     {"source": "gate", "on_result": "passed", "target": "review"},
     {"source": "gate", "on_result": "repairable", "target": "closeout"},
     {"source": "closeout", "on_result": "ready", "target": "check"},

@@ -129,11 +129,28 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "verified_sha": "上游独立验证过的提交",
                 "builder_agent": "上游实际实现 Agent",
                 "passed": "交付门禁通过",
+                "changed": "归档产生新提交，需要重新验证",
                 "repairable": "可由收尾节点修复",
                 "blocked": "需要停止并转人工",
                 "failed": "交付门禁失败或达到节点预算",
             },
             recovery="rerun_gate_after_current_tree_check",
+        ),
+        WorkflowCapability(
+            id="runner.delivery_closeout",
+            version="1",
+            name="交付收尾",
+            kind=WorkflowNodeKind.AGENT,
+            description="调用作用域受限的既有交付收尾策略。",
+            inputs={
+                "issue_number": "required:触发 Issue 编号",
+                "builder_agent": "required:实际实现 Agent",
+            },
+            outputs={
+                "ready": "收尾成功，进入重新验证",
+                "failed": "收尾失败",
+            },
+            recovery="reconcile_closeout_worktree_and_session_before_retry",
         ),
         WorkflowCapability(
             id="runner.pre_pr_review",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
@@ -27,8 +28,16 @@ from backend.core.use_cases.agent_invocation_tracing import (
 from backend.core.use_cases.agent_response_text import extract_agent_response_text
 from backend.core.use_cases.agent_review import run_pre_pr_review
 from backend.core.use_cases.agent_runner_agent_selection import resolve_supervisor_agent
+from backend.core.use_cases.agent_runner_attempt_recording import _AttemptRecordContext
 from backend.core.use_cases.agent_runner_claim_arbitration import arbitrate_first_claim
+from backend.core.use_cases.agent_runner_closeout import build_closeout_allowed_scope
+from backend.core.use_cases.agent_runner_commit import commit_runner_authored_paths
+from backend.core.use_cases.agent_runner_delivery_closeout import (
+    _attempt_delivery_closeout,
+    _DeliveryCloseoutContext,
+)
 from backend.core.use_cases.agent_runner_feedback import PrdDeliveryError, ensure_prd_delivery_ready
+from backend.core.use_cases.agent_runner_git import list_changed_paths, list_stageable_paths
 from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
@@ -46,7 +55,9 @@ from backend.core.use_cases.lifecycle_agent_resolution import (
     resolve_lifecycle_agent,
     resolve_lifecycle_model_selection,
 )
+from backend.core.use_cases.run_agent_execution_loop import AgentExecutionRequest
 from backend.core.use_cases.run_agent_once import (
+    AttemptPhaseTimer,
     commit_requested_changes,
     get_head_sha,
     has_changes,
@@ -89,6 +100,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             "runner.verifier": self._run_independent_verifier,
             "runner.pre_pr_review": self._run_pre_pr_review,
             "runner.delivery_gate": self._run_delivery_gate,
+            "runner.delivery_closeout": self._run_delivery_closeout,
             "runner.publish_pr": self._publish_pull_request,
             "runner.discussion_wait": self._wait_for_discussion,
             "runner.monitor_ci": self._monitor_pull_request,
@@ -374,18 +386,34 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
         )
 
     def _run_delivery_gate(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
-        """复用 PRD 清单、Change Log 和归档准入门禁。"""
+        """复用 PRD 门禁，归档产生提交时重新验证。"""
+        runtime = self._runtime
+        worktree_path = self._worktree()
+        process_runner = runtime.process_runner
+        verified_sha = context.inputs.get("verified_sha")
+        if has_changes(worktree_path, process_runner) or (
+            verified_sha is not None and get_head_sha(worktree_path, process_runner) != verified_sha
+        ):
+            raise RuntimeError("交付门禁需要与独立验证一致的干净工作树。")
         try:
-            ensure_prd_delivery_ready(
-                self._runtime.issue,
-                self._worktree(),
-                self._runtime.process_runner,
-            )
+            ensure_prd_delivery_ready(runtime.issue, worktree_path, process_runner)
         except PrdDeliveryError as exc:
+            if (
+                not exc.kind.is_closeout_eligible
+                or not runtime.config.runner.closeout_agent_enabled
+            ):
+                raise
             return WorkflowExecutionOutcome(
                 result="repairable",
-                outputs={"ready": False, "reason": str(exc)},
+                outputs={
+                    "ready": False,
+                    "reason": str(exc),
+                    "builder_agent": context.inputs.get("builder_agent"),
+                },
             )
+        archive_sha = self._commit_delivery_prd(worktree_path)
+        if archive_sha is not None:
+            return WorkflowExecutionOutcome(result="changed", current_commit=archive_sha)
         return WorkflowExecutionOutcome(
             result="passed",
             outputs={
@@ -393,6 +421,83 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 "verified_sha": context.inputs.get("verified_sha"),
                 "builder_agent": context.inputs.get("builder_agent"),
             },
+        )
+
+    def _run_delivery_closeout(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """按既有收尾作用域修复门禁，并把结果交回验证。"""
+        runtime = self._runtime
+        worktree_path = self._worktree()
+        process_runner = runtime.process_runner
+        builder_agent = context.inputs.get("builder_agent")
+        if not isinstance(builder_agent, str) or not builder_agent:
+            raise TypeError("收尾需要上游实际实现 Agent。")
+        if has_changes(worktree_path, process_runner):
+            raise RuntimeError("收尾需要干净的已提交工作树。")
+        issue = attach_prd_lifecycle_overrides(
+            runtime.issue,
+            runtime.repository_root,
+            process_runner=process_runner,
+            git_remote=runtime.config.git.remote,
+        )
+        head_sha = get_head_sha(worktree_path, process_runner)
+        try:
+            ensure_prd_delivery_ready(issue, worktree_path, process_runner)
+        except PrdDeliveryError as gate_error:
+            request = AgentExecutionRequest(
+                selected_agent=builder_agent,
+                issue=issue,
+                worktree_path=worktree_path,
+                config=runtime.config,
+                process_runner=process_runner,
+                before_sha=head_sha,
+                expected_branch=resolve_issue_branch(
+                    runtime.repository_root, issue, worktree_path=worktree_path
+                ),
+                github_client=runtime.github_client,
+                repo_id=runtime.repository_id,
+            )
+            result = _attempt_delivery_closeout(
+                _DeliveryCloseoutContext(
+                    record=_AttemptRecordContext(
+                        request=request,
+                        attempt_index=context.attempt_index,
+                        attempt_phases=AttemptPhaseTimer(),
+                        attempt_started_mono=time.monotonic(),
+                        attempt_started_iso=datetime.now(timezone.utc).isoformat(),
+                        attempt_results=[],
+                        repo_id=runtime.repository_id,
+                    ),
+                    gate_failure=gate_error,
+                    prd_baseline_content=None,
+                ),
+            )
+            if not result.revalidated:
+                raise RuntimeError(
+                    result.discarded_detail or "收尾后交付门禁仍未通过。"
+                ) from gate_error
+        if get_head_sha(worktree_path, process_runner) != head_sha:
+            raise RuntimeError("收尾期间 HEAD 发生变化，停止交付。")
+        committed_sha = self._commit_delivery_prd(worktree_path)
+        return WorkflowExecutionOutcome(result="ready", current_commit=committed_sha or head_sha)
+
+    def _commit_delivery_prd(self, worktree_path: Path) -> str | None:
+        """仅提交门禁归档或收尾检查通过的 canonical PRD。"""
+        runtime = self._runtime
+        changed_paths = list_changed_paths(worktree_path, runtime.process_runner)
+        if not changed_paths:
+            return None
+        allowed_scope = build_closeout_allowed_scope(runtime.issue, runtime.config)
+        if set(changed_paths) - set(allowed_scope.prd_paths):
+            raise RuntimeError("交付门禁留下 canonical PRD 之外的 Git 改动。")
+        return commit_runner_authored_paths(
+            worktree_path,
+            list_stageable_paths(worktree_path, runtime.process_runner),
+            f"docs(prd): finalize delivery for issue #{runtime.issue.number}",
+            runtime.config,
+            runtime.process_runner,
+            expected_branch=resolve_issue_branch(
+                runtime.repository_root, runtime.issue, worktree_path=worktree_path
+            ),
         )
 
     def _run_pre_pr_review(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
@@ -627,6 +732,7 @@ def create_workflow_capability_executors(
         "runner.verifier",
         "runner.pre_pr_review",
         "runner.delivery_gate",
+        "runner.delivery_closeout",
         "runner.publish_pr",
         "runner.discussion_wait",
         "runner.monitor_ci",
