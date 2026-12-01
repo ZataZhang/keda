@@ -25,7 +25,7 @@ _EVENT_MARKER_PATTERN = re.compile(
 )
 
 _FAILURE_HEADING_PATTERN = re.compile(
-    r"##[ \t]+(Agent Runner\b[^\n]*\bFailed)[ \t]*$", re.MULTILINE
+    r"##[ \t]+(Agent Runner\b[^\n]*\b(?:Failed|Blocked))[ \t]*$", re.MULTILINE
 )
 _FENCED_BLOCK_PATTERN = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
 _ERROR_LINE_PATTERN = re.compile(r"^(?:error|fatal)\b|^\w+(?:Error|Exception)\b", re.IGNORECASE)
@@ -154,10 +154,10 @@ def parse_latest_event_marker(comments: list[str]) -> ReviewEventMarker | None:
 
 
 def parse_latest_failure_summary(comments: list[str]) -> str | None:
-    """取最近一条 ``## Agent Runner … Failed`` 评论的一行摘要。
+    """取最近一条 Runner 失败或阻塞评论的原因摘要。
 
     失败评论由出错的那台机器发出、不带 ``kc:event`` 标记，因此不进事件时间线。
-    摘要为标题加首个代码块中的一行说明；Realistic Validation 重执行失败时优先取
+    阻塞评论取 Reason 段落，忽略后续恢复命令；失败评论取标题加首个代码块中的一行说明；Realistic Validation 重执行失败时优先取
     门禁的失败总述，否则取最后一条错误行（``error:`` / ``fatal:`` 或 ``XxxError:``，
     避开堆栈之后的 git ``hint:`` 之类说明）。代码块里没有错误行时取最后一个非空行，
     评论没有代码块时取标题后的第一个非空行。
@@ -174,6 +174,15 @@ def parse_latest_failure_summary(comments: list[str]) -> str | None:
         if heading_match is None:
             continue
         body_after_heading = stripped_body[heading_match.end() :]
+        if heading_match.group(1).endswith("Blocked"):
+            reason_match = re.search(
+                r"^- Reason:[ \t]*(.*?)(?=^-[ \t]+|^##|\Z)",
+                body_after_heading,
+                re.MULTILINE | re.DOTALL,
+            )
+            if reason_match is not None and reason_match.group(1).strip():
+                return reason_match.group(1).strip()[:_FAILURE_SUMMARY_MAX_LENGTH]
+            continue
         fence_match = _FENCED_BLOCK_PATTERN.search(body_after_heading)
         detail_source = fence_match.group(1) if fence_match else body_after_heading
         detail_lines = [line.strip() for line in detail_source.splitlines() if line.strip()]

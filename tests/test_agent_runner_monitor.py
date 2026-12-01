@@ -926,3 +926,19 @@ def test_api_issue_detail_rejects_invalid_number() -> None:
     client = TestClient(app)
     response = client.get("/api/v1/agent-runner/issues/0")
     assert response.status_code == 400
+
+
+def test_latest_blocked_reason_supersedes_old_worktree_failure() -> None:
+    """更新的阻塞原因覆盖旧分支错误，且不会把恢复命令当成摘要。"""
+    old_failure = "## Agent Runner Failed\n\n```text\nexpected issue-150\n```"
+    blocked_comment = (
+        "## Agent Runner Blocked\n\n- Block type: `pre_pr_review_repair`\n"
+        "- Reason: 真实入口验证未完成。\n需要隔离沙箱和独立 verifier。\n"
+        "- Next action: Resolve blockers.\n\n```bash\nkc blocked-continue --issue 150\n```"
+    )
+    assert parse_latest_failure_summary([old_failure, blocked_comment]) == (
+        "真实入口验证未完成。\n需要隔离沙箱和独立 verifier。"
+    )
+    assert parse_latest_failure_summary([blocked_comment, old_failure]) == (
+        "Agent Runner Failed: expected issue-150"
+    )
