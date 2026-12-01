@@ -479,6 +479,8 @@ def create_prd_from_issue(
     labels_to_add = ["source/prd"]
     if request.queue_ready:
         labels_to_add.append(labels_config.ready)
+        if prepared is not None:
+            labels_to_remove.append(labels_config.running)
 
     github_client.edit_issue_labels(
         issue.number,
