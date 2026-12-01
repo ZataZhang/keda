@@ -447,7 +447,7 @@ class _UnknownOnceExecutor:
         self.call_count += 1
         if self.call_count == 1:
             return WorkflowInvocationPlan(
-                execute=lambda: (_raise_unknown_outcome()),
+                execute=lambda: _raise_unknown_outcome(),
                 invocation_id="external-write-1",
             )
         return WorkflowInvocationPlan(
@@ -684,3 +684,28 @@ def test_builtin_delivery_binds_verifier_to_actual_builder() -> None:
         "node": "review",
         "output": "verified_sha",
     }
+
+
+def test_repository_check_rejects_head_change_during_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证命令运行期间更换提交时，检查结果不能绑定到新提交。"""
+    from backend.engines.agent_runner import workflow_capability_executors
+
+    runtime = SimpleNamespace(issue=object(), config=object(), process_runner=object())
+    adapter = WorkflowCapabilityAdapter("runner.validation", runtime)
+    observed_heads = iter(("before-validation", "after-validation"))
+    monkeypatch.setattr(adapter, "_worktree", lambda: tmp_path)
+    monkeypatch.setattr(
+        workflow_capability_executors, "get_head_sha", lambda *_args: next(observed_heads)
+    )
+    monkeypatch.setattr(workflow_capability_executors, "has_changes", lambda *_args: False)
+    monkeypatch.setattr(
+        workflow_capability_executors, "ensure_validation_evidence_ready", lambda *_args: None
+    )
+    monkeypatch.setattr(
+        workflow_capability_executors, "ensure_validation_commands_pass", lambda *_args: None
+    )
+
+    with pytest.raises(RuntimeError, match="仓库检查期间提交或工作树发生变化"):
+        adapter._validate_repository(SimpleNamespace(inputs={}))

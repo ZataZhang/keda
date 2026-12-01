@@ -297,6 +297,10 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
     def _validate_repository(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """按仓库当前配置重跑真实验证命令并读取提交树。"""
         worktree_path = self._worktree()
+        process_runner = self._runtime.process_runner
+        head_sha = get_head_sha(worktree_path, process_runner)
+        if has_changes(worktree_path, process_runner):
+            raise RuntimeError("仓库检查需要干净的已提交工作树。")
         ensure_validation_evidence_ready(
             self._runtime.issue,
             worktree_path,
@@ -309,9 +313,12 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             self._runtime.config,
             self._runtime.process_runner,
         )
-        head_sha = get_head_sha(worktree_path, self._runtime.process_runner)
-        tree_result = self._runtime.process_runner.run(
-            ["git", "rev-parse", "HEAD^{tree}"], cwd=worktree_path, check=False
+        if get_head_sha(worktree_path, process_runner) != head_sha or has_changes(
+            worktree_path, process_runner
+        ):
+            raise RuntimeError("仓库检查期间提交或工作树发生变化，必须重新验证。")
+        tree_result = process_runner.run(
+            ["git", "rev-parse", f"{head_sha}^{{tree}}"], cwd=worktree_path, check=False
         )
         if tree_result.return_code != 0:
             raise RuntimeError("无法读取验证提交的 Git tree。")
