@@ -249,6 +249,18 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             )
             response_text = extract_agent_response_text(agent_result)
             used_legacy_implementation_entry = True
+        elif role_name == "content_generation":
+            if runtime.content_generator is None:
+                raise RuntimeError("内容生成节点缺少已配置的只读内容生成器。")
+            agent_result = runtime.content_generator.generate(
+                agent_name,
+                prompt_text,
+                cwd=issue_worktree,
+                timeout=current_config.runner.timeout_seconds,
+                model_selection=model_selection,
+            )
+            response_text = extract_agent_response_text(agent_result)
+            used_legacy_implementation_entry = False
         else:
             agent_profile = (
                 "deliberate"
@@ -275,6 +287,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
         if agent_result.return_code != 0:
             raise RuntimeError(f"Agent {agent_name} 返回退出码 {agent_result.return_code}。")
         if role_name not in {
+            "content_generation",
             "verifier",
             "review",
             "security_review",
