@@ -1159,3 +1159,14 @@ def test_pr_closing_anchor_ignores_inline_code_and_html_comments() -> None:
     for body in ("Example: `Closes #42`", "## Summary\n<!-- Closes #42 -->\nDetails"):
         generated = _generate_agent_pr_content(body, output="markdown")
         assert generated.body == f"Closes #42\n\n{body}"
+
+
+def test_pr_title_annotation_preserves_preceding_body() -> None:
+    """标题标注前的正文不能因锚点存在与否而丢失。"""
+    for suffix in ("Detailed changes.", "Closes #42\n\nDetailed changes."):
+        generated = _generate_agent_pr_content(
+            f"Important context for reviewers.\n\nTitle: Fix issue\n\n{suffix}",
+            output="markdown",
+        )
+        assert "Important context for reviewers." in generated.body
+        assert "Detailed changes." in generated.body

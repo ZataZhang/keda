@@ -682,14 +682,14 @@ def _trim_before_closing_anchor(markdown_text: str) -> str:
 
     PR #328 的标题是 ``I compared the branch against the upstream ...`` ——agent 用完整
     句子写开场白、再写 ``**Title:**`` 标签并把正文包进 ```markdown 围栏，既有的引导语
-    白名单一条都不命中，于是整段开场白既进了 PR 标题也留在了正文里。prompt 契约规定正文
-    首行是 ``Closes #N``，所以锚点之前的多行内容按定义不是正文，整段丢弃。
+    白名单一条都不命中，于是整段开场白既进了 PR 标题也留在了正文里。仅在锚点紧随
+    外层 Markdown 围栏时剥离这段包装，避免误删普通正文。
 
     Args:
         markdown_text: 已剥离可识别引导语之后的 draft_pr Markdown 文本。
 
     Returns:
-        有正文小节先于关闭引用时返回完整文本；否则去掉多行开场白并保留锚点前单行标题。
+        有正文小节或普通文本先于关闭引用时返回完整文本；识别到包装围栏时剥离开场白。
     """
     lines = markdown_text.splitlines()
     anchor_index = _closing_anchor_index(lines)
@@ -700,13 +700,12 @@ def _trim_before_closing_anchor(markdown_text: str) -> str:
         return markdown_text
     if _is_plausible_pr_title(preceding):
         return markdown_text
-    # 只有明确的标题标注或正文包装围栏才能区分开场白和普通正文。
-    has_title_label = any(_TITLE_ANNOTATION_LINE.match(line.strip()) for line in preceding)
+    # 标题标注之前也可能是正文；只有外层包装围栏可以定位正文起点。
     has_outer_fence = bool(preceding and preceding[-1].strip().lower() == "```markdown")
     visible_lines = strip_code_fences(markdown_text).splitlines()
     if not has_outer_fence and not visible_lines[anchor_index].strip():
         return markdown_text
-    if not has_title_label and not has_outer_fence:
+    if not has_outer_fence:
         return markdown_text
     body_lines = lines[anchor_index:]
     preceding_lines = [line for line in lines[:anchor_index] if line.strip()]
@@ -806,7 +805,9 @@ def _parse_pr_markdown_output(output_text: str) -> tuple[str, str]:
             None,
         )
         if annotation_index is not None:
-            return annotated_title, "\n".join(lines[annotation_index + 1 :]).strip()
+            return annotated_title, "\n".join(
+                lines[:annotation_index] + lines[annotation_index + 1 :]
+            ).strip()
         return annotated_title, markdown_text
 
     first_content_index = next((index for index, line in enumerate(lines) if line.strip()), None)
