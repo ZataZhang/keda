@@ -812,7 +812,10 @@ def _parse_pr_markdown_output(output_text: str) -> tuple[str, str]:
     if heading_match:
         candidate_title = heading_match.group("title").strip()
     elif not _MARKDOWN_HEADING.match(first_line):
-        candidate_title = first_line
+        # 无标记首行可能是正文；用作标题时仍保留在正文中。
+        if len(first_line) <= _MAX_PR_TITLE_LINE_LENGTH and len(lines) > 1:
+            return first_line, markdown_text
+        candidate_title = ""
     else:
         candidate_title = ""
 

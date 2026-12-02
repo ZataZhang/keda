@@ -49,3 +49,11 @@
 - Documentation Acceptance: 当前变更包含 `docs/guides/agent-runner.md` 的进度/摘要/锚点说明、`docs/guides/configurable-workflows.md` 的纯工具发布说明及对应 `mkdocs.yml` 导航更新。随包技能变更包含 `SKILL.md`、`references/run-once.md` 与 `references/workflow.md`。
 - Strict documentation build and core regressions: verification plan 的 Repository Gates 与本报告的门禁结果记录 `mkdocs build --strict`、`just lint --full` 和 `just test` 通过；核心测试记录 708 passed、1213 deselected，最终 testmon 增量复跑 85 passed。
 - Focused test Acceptance remains open: recorded 112-pass command differs from the exact §9 command; it includes `test_agent_runner_feedback.py`, `test_agent_runner_prompt.py`, and `test_generated_content.py`, while the required `tests/test_kedacode_operator_skill.py` invocation has no recorded output. Leave this item unchecked pending the runner's exact-command rerun.
+
+## Pre-PR review 修复复验
+
+- 修复无标记正文首段被误作标题而丢失的问题；保留不确定的首行并补充回归测试。
+- PRD §9 精确定向命令 `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 uv run pytest tests/backend/test_cli_run_progress.py tests/backend/test_draft_pr_summary_and_anchor.py tests/backend/test_workflow_publish_pr_tool.py tests/test_kedacode_operator_skill.py -q --no-testmon`：35 passed。
+- `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 uv run pytest tests/test_generated_content.py -q --no-testmon`：63 passed；`just test`：63 passed；`uv run mkdocs build --strict` 和 `git diff --check`：通过。
+- `kc evidence check --evidence tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr`：五项全部通过；日志文件处理器因工作树外目录权限受限发出非阻塞警告。
+- 以上针对未提交的修复树。runner 仍须在最终提交的干净树上重新采集证据并取得独立 verifier 结论；不沿用本次复跑代替独立验证。

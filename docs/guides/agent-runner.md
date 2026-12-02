@@ -3388,7 +3388,7 @@ PRD 写下的时刻和执行它的时刻之间仓库还在变，PRD 点名的路
 
 执行与修复 Agent 收尾时会收到写入 `.kedacode/draft-pr-summary.md` 的提示，格式为首行 `# <English PR title>`，并包含 Summary、Validation、Risk 与 Reviewer Notes。runner 在 worktree 创建时通过 Git 的 `info/exclude` 忽略该路径；发布阶段优先读取摘要，跳过额外内容生成调用。文件缺失或为空时仍按仓库配置运行原生成回退链路；工作流 `runner.publish_pr` 始终不传入内容生成器，只消费上游 `pr_content`、摘要文件或既有确定性回退正文。
 
-Markdown 解析仍会剥离常见对话式开场白和包住整份正文的外层围栏。首个非空标题行或 `**Title:** ...` 标注可作为 PR 标题；没有可用标题时使用 `[Agent] {issue_title}` 回退标题。
+Markdown 解析仍会剥离常见对话式开场白和包住整份正文的外层围栏。首个非空标题行或 `**Title:** ...` 标注可作为 PR 标题；无标记的首行也会保留在正文中，避免误删正文段落。没有可用标题时使用 `[Agent] {issue_title}` 回退标题。
 
 这套剥离只作用于**生成时刻**：`create_draft_pr` 先按分支查 open PR，命中就带着既有 URL 直接返回，
 不再跑一遍生成，所以后续修好的生成器不会追溯改写已发布 PR 的标题与正文（Issue #326 巡查到的

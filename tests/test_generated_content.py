@@ -499,22 +499,30 @@ def test_generate_pr_content_agent_missing_anchor_preserves_body_and_completes_i
     assert result.source == "agent"
     assert result.title == "Clear title"
     assert "Closes #42" in result.body
-    assert "Clear title" not in result.body
+    assert "Clear title" in result.body
     assert "This PR keeps the complete human-readable summary." in result.body
 
 
-def test_generate_pr_content_title_before_closing_anchor_keeps_sections_and_drops_title() -> None:
-    """标题和正文小节在关闭引用前时，正文完整保留且不重复标题。"""
+def test_generate_pr_content_title_before_closing_anchor_keeps_sections() -> None:
+    """无标记标题和正文小节在关闭引用前时均保留。"""
     generated_pr_content = _generate_agent_pr_content(
         "Clear title\n\n## Summary\n\nKeep this summary.\n\nCloses #42",
         output="markdown",
     )
 
     assert generated_pr_content.title == "Clear title"
-    assert generated_pr_content.body.startswith("## Summary")
+    assert generated_pr_content.body.startswith("Clear title")
     assert "Keep this summary." in generated_pr_content.body
     assert "Closes #42" in generated_pr_content.body
-    assert "Clear title" not in generated_pr_content.body
+    assert "Clear title" in generated_pr_content.body
+
+
+def test_generate_pr_content_preserves_unmarked_first_paragraph() -> None:
+    """无显式标题的正文首段也必须随锚点补全保留。"""
+    body = "Fix the broken login flow.\n\nThe session now persists."
+    result = _generate_agent_pr_content(body, output="markdown")
+
+    assert result.body == f"Closes #42\n\n{body}"
 
 
 def test_generate_pr_content_agent_preserves_fenced_anchor_example() -> None:
