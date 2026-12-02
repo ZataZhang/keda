@@ -440,8 +440,8 @@ def ensure_evidence_dir_excluded(
     它写整目录 info/exclude；显式配置了其它目录（legacy ``.iar/evidence``）的
     仓库保持原有的整目录排除行为，逐字节不变。
 
-    无论哪种配置，都排除 RV 复跑缓存文件（:data:`_RV_REEXEC_CACHE_RELPATH`），
-    以及新旧版本的会话记录目录。旧分支可能缺少 ``.kedacode/`` 的忽略规则，
+    无论哪种配置，都排除实现 Agent 的 Draft PR 摘要、RV 复跑缓存文件
+    （:data:`_RV_REEXEC_CACHE_RELPATH`）以及新旧版本的会话记录目录。旧分支可能缺少 ``.kedacode/`` 的忽略规则，
     会话记录一旦进入实现提交，审查阶段写入新记录就会让最终验证看到脏工作区。
 
     使用 ``git rev-parse --git-path info/exclude`` 解析排除文件位置
@@ -473,7 +473,7 @@ def ensure_evidence_dir_excluded(
             exclude_path,
         )
         return
-    desired_lines = []
+    desired_lines = ["/.kedacode/draft-pr-summary.md"]
     desired_lines.append("/.agent-runner/issue-workspace.json")
     if not evidence_dir_uses_task_subdirs(config.validation.evidence_dir):
         # legacy/自定义目录：整目录排除，行为与历史版本一致。

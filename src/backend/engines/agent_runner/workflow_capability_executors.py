@@ -94,6 +94,7 @@ from backend.engines.agent_runner.workflow_runtime import (
     restore_workflow_implementation_preset,
     workflow_model_selection,
 )
+from backend.engines.agent_runner.workflow_pr_content import build_prepared_pr_content as _pr
 
 
 class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
@@ -699,7 +700,8 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 self._runtime.config,
                 self._runtime.github_client,
                 self._runtime.process_runner,
-                content_generator=self._runtime.content_generator,
+                content_generator=None,
+                prepared_content=_pr(context.inputs, self._runtime.issue.title),
             )
             if verdict is not None and verification is not None:
                 publication = _VerifiedPrPublication(

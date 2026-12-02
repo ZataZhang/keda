@@ -16,6 +16,9 @@ class RunProgressEvent:
         phase: 生命周期粗粒度阶段。
         status: 生命周期事件语义状态。
         occurred_at: 阶段变化的 UTC ISO 时间。
+        detail: 当前子阶段的安全、人类可读说明。
+        next_action: 可选的下一步动作提示。
+        needs_human: 当前状态是否需要人工接手。
     """
 
     repo_id: str
@@ -24,3 +27,6 @@ class RunProgressEvent:
     phase: str
     status: str
     occurred_at: str
+    detail: str | None = None
+    next_action: str | None = None
+    needs_human: bool = False

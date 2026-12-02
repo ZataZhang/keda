@@ -1352,18 +1352,19 @@ kc run --issue 42 --progress
 事件采用带版本的 JSON 行，类型包括：
 
 - `run.started`：本次命令开始，含唯一 `task_id` 与可选 `target_issue`。
-- `run.lifecycle`：runner 生命周期事件，含 `repo_id`、`issue_number`、`lifecycle_event`、`phase`、`status` 和 UTC `occurred_at`；不会携带生命周期事件的 detail。
-- `run.progress`：每 30 秒发一次仍在执行的心跳，含 `elapsed_seconds`。
-- `run.finished`：本次命令结束，含 `status`、`exit_code` 与耗时。状态为 `succeeded`、`failed` 或 `interrupted`。
+- `run.lifecycle`：runner 生命周期或子阶段变化，含 `repo_id`、`issue_number`、`lifecycle_event`、`phase`、`status`、可选 `detail` / `next_action`、`needs_human` 和 UTC `occurred_at`。
+- `run.progress`：每 30 秒发送当前阶段的心跳，含 `elapsed_seconds`、`phase`、`phase_elapsed_seconds`、`detail`、`needs_human` 与可选 `next_action`。`message` 会说明阶段和该阶段已耗时；自动修复时会提示轮次与无需人工介入状态。
+- `run.finished`：本次命令结束，含 `status`、`exit_code`、耗时、最后阶段、`needs_human` 和 `next_action`。成功发布 Draft PR 时会明确报告已发布及等待 CI / 后台监督的动作；状态为 `succeeded`、`failed` 或 `interrupted`。
 
-阶段事件跟随 runner 实际记录的生命周期变化；没有新阶段时，30 秒心跳仍会持续报告命令在运行。
+事件继续使用 `schema_version: 1`，新增字段均可选；stdout 与退出码契约不变，进度仍只写 stderr。
 
 例如：
 
 ```text
-KC_PROGRESS {"schema_version":1,"event":"run.lifecycle","task_id":"...","repo_id":"keda-main","issue_number":42,"lifecycle_event":"validation_started","phase":"validating","status":"validation_started","occurred_at":"2026-11-02T04:00:00+00:00"}
-KC_PROGRESS {"schema_version":1,"event":"run.progress","task_id":"...","target_issue":42,"status":"running","elapsed_seconds":30,"message":"任务仍在执行","occurred_at":"2026-11-02T04:00:30+00:00"}
-KC_PROGRESS {"schema_version":1,"event":"run.finished","task_id":"...","target_issue":42,"status":"succeeded","exit_code":0,"elapsed_seconds":184,"message":"kc run 已结束","occurred_at":"2026-11-02T04:02:34+00:00"}
+KC_PROGRESS {"schema_version":1,"event":"run.lifecycle","task_id":"...","repo_id":"keda-main","issue_number":42,"lifecycle_event":"subphase_started","phase":"fix","status":"running","detail":"第 2 次自动修复正在处理本地检查失败；无需人工介入","needs_human":false,"occurred_at":"2026-12-01T04:00:00+00:00"}
+KC_PROGRESS {"schema_version":1,"event":"run.progress","task_id":"...","target_issue":42,"status":"running","elapsed_seconds":90,"phase":"fix","phase_elapsed_seconds":32,"detail":"第 2 次自动修复正在处理本地检查失败；无需人工介入","needs_human":false,"message":"正在执行 fix（已用时 32s）：第 2 次自动修复正在处理本地检查失败；无需人工介入","occurred_at":"2026-12-01T04:00:30+00:00"}
+KC_PROGRESS {"schema_version":1,"event":"run.lifecycle","task_id":"...","repo_id":"keda-main","issue_number":42,"lifecycle_event":"draft_pr_published","phase":"draft_pr_published","status":"succeeded","detail":"Draft PR 已创建并确认","needs_human":false,"occurred_at":"2026-12-01T04:02:32+00:00"}
+KC_PROGRESS {"schema_version":1,"event":"run.finished","task_id":"...","target_issue":42,"status":"succeeded","exit_code":0,"elapsed_seconds":184,"phase":"draft_pr_published","phase_elapsed_seconds":2,"detail":"Draft PR 已创建并确认","needs_human":false,"next_action":"Draft PR 已发布；等待 PR checks 或后台监督推进。","message":"Draft PR 已发布","occurred_at":"2026-12-01T04:02:34+00:00"}
 ```
 
 `--progress` 不改变进程最终退出码，不与 `--dry-run` 或真实执行的 `--json` 合用。本次 `run` 成功只代表这次 runner 命令正常结束；Issue 是否合并、PRD 是否人工验收仍看各自状态。
@@ -3364,7 +3365,7 @@ PRD 写下的时刻和执行它的时刻之间仓库还在变，PRD 点名的路
 
 - `mode = "agent"`（**默认**）：用 `.format()` 渲染配置的 `prompt`，调用本地只读 agent，解析输出。
   `kc issue create`（从 PRD）、`kc issue create --from-prompt`（无 PRD）、开 Draft PR、rework-prd
-  其中 Draft PR 正文默认 `draft_pr.enabled = false`，直接使用确定性正文；其余三处默认调一次 agent。
+  是否调用 agent 由各 target 的 `enabled` 配置决定；当前仓库 `config.toml` 显式启用了 Draft PR 生成。
   这些内容生成调用有独立的墙钟上限：Issue / PRD 生成默认 600 秒，Draft PR 默认 1200 秒。
 - `mode = "template"`（**已废弃**）：跳过 agent，直接用 `.format()` 渲染 `title_template` 和
   `body_template`。仍被接受，但将在后续版本移除；模板的长期用途是下面的失败兜底。
@@ -3378,7 +3379,7 @@ PRD 写下的时刻和执行它的时刻之间仓库还在变，PRD 点名的路
 |---|---|---|---|
 | `issue_from_prd` | `agent` | `json` | 带 `title` / `body` 的 JSON |
 | `issue_from_prompt` | `agent` | `json` | 带 `title` / `body` 的 JSON；产物**不含** `- PRD path:` 锚点，提示词与回退模板都不能写出它 |
-| `draft_pr` | `agent` | `markdown` | Markdown，首个非空行 `Closes #N` |
+| `draft_pr` | `agent` | `markdown` | 首个非空行是简短英文 PR 标题，后续正文包含 Summary / Validation / Risk / Reviewer Notes |
 | `prd_from_issue` | `agent` | `markdown` | 完整 PRD Markdown（不读取 `output`） |
 
 错配不会报错（例如给 `issue_from_prd` 配 `markdown`，JSON 原文会被当成标题和正文）；JSON 解析失败时
@@ -3389,12 +3390,13 @@ Draft PR 文案生成使用 Agent 的禁工具 `judge` profile，在临时空目
 仅启动声明 `read_only_enforced = true` 的 `judge` profile（内置支持 Pi）。其他 Agent（包括 CodeBuddy）
 或文案生成失败时，使用配置的模板或确定性正文回退。
 
-`draft_pr` 的 markdown 输出按 `Closes #N` 锚点定位正文。agent 经常在正文前写一整段散文开场白、一行
-`**Title:** ...` 标注，或把整份正文包进 ```markdown 围栏，而开场白白名单只认对话式引导语
-（`Here is ...`、以冒号结尾的短句），认不出用完整句子写的段落——PR #328 的标题就是漏进正文的第一段
-散文。现在提示词契约（"首个非空行 `Closes #N`"）是判定依据：锚点之前除了"单行且 ≤72 字符、可能是
-标题"这种既有约定外一律剥离；`**Title:**` 标注里 ≤72 字符的值被回收为 PR 标题，没有可用标题时落到
-`[Agent] {issue_title}` 回退标题。正文里的内层代码围栏保持不动，只剥掉与开场白那半配对的外层关闭行。
+`draft_pr` 的 Markdown 正文接受 `close`、`fix`、`resolve` 的常见时态形式，匹配时忽略大小写；围栏代码块中的示例不算关闭引用。Agent 正文非空但漏写关闭锚点时，runner 保留原正文并在顶部补上规范 `Closes #N`。若原文只有小写 `fixes #N` 等旧式变体，runner 同样保留该文本并补上规范锚点。
+
+执行与修复 Agent 收尾时会收到写入 `.kedacode/draft-pr-summary.md` 的提示，格式为首行 `# <English PR title>`，并包含 Summary、Validation、Risk 与 Reviewer Notes。runner 在 worktree 创建时通过 Git 的 `info/exclude` 忽略该路径；发布阶段优先读取摘要，跳过额外内容生成调用。文件缺失或为空时仍按仓库配置运行原生成回退链路；工作流 `runner.publish_pr` 始终不传入内容生成器，只消费上游 `pr_content`、摘要文件或既有确定性回退正文。
+
+无 PRD 的普通 Issue 在实现与修复提示中都会收到轻量 `kc browser` 冒烟引导：仅当改动涉及路由、鉴权或页面行为、仓库未配置浏览器 E2E 验证且浏览器入口可用时，才从真实页面入口做冒烟；这只是提示，不新增独立验收门禁。
+
+Markdown 解析仍会剥离常见对话式开场白和包住整份正文的外层围栏。首个非空标题行或 `**Title:** ...` 标注可作为 PR 标题；无标记的首行也会保留在正文中，避免误删正文段落。没有可用标题时使用 `[Agent] {issue_title}` 回退标题。
 
 这套剥离只作用于**生成时刻**：`create_draft_pr` 先按分支查 open PR，命中就带着既有 URL 直接返回，
 不再跑一遍生成，所以后续修好的生成器不会追溯改写已发布 PR 的标题与正文（Issue #326 巡查到的
@@ -3402,8 +3404,7 @@ PR #328：生成器在 `d744e6f7` 修好，PR 标题仍是第一段散文）。r
 验证门禁重置勾选清单、失败交接回链、合并队列自动签核、批次总 PR 比对这几处，都不重新生成标题。
 在途 PR 的元数据要改，由巡查 agent 或人工用 `gh pr edit --title` / `--body-file` 写回。
 
-agent 缺 `prompt`、超时、CLI 不可执行，或输出不合格（解析失败、缺下面的必需锚点），都**不会中断**
-Issue 创建或 PR 发布，而是按下面的顺序落到下一级，并各记一条警告日志：
+agent 缺 `prompt`、超时、CLI 不可执行，或返回空正文，都**不会中断** Issue 创建或 PR 发布，而是按下面的顺序落到下一级，并各记一条警告日志。缺少 PR 关闭锚点本身不会再使非空 Agent 正文作废：
 
 1. agent 生成的内容；
 2. `fallback = "template"`（目前唯一支持的值）时，渲染 `title_template` / `body_template`；
@@ -3417,11 +3418,10 @@ Console 的「Agent Runner → 生命周期设置 → 内容生成时限」页�
 并通过「跟随全局」清除该目标的仓库覆盖。保存只影响之后启动的内容生成任务，已启动任务继续使用启动时
 读取的超时。延长时限会让无响应的生成调用等待更久；触发超时后仍按上述模板 / 确定性正文顺序兜底。
 
-Draft PR 默认不等待 AI 生成。需要 AI 撰写时显式设置
-`[agent_runner.generated_content.draft_pr] enabled = true`；既有显式开启的配置继续生效，
-不会自动迁移。历史配置如果只写了 `agent` / `prompt` 或自定义模板、未显式设置
-`enabled`，升级后会继承关闭 AI 生成的默认值并使用内置事实正文；如需恢复之前的
-AI 或模板生成路径，请显式设置 `enabled = true`。关闭仅影响 PR 标题/正文生成，不改变测试、review、verifier 或合并门禁。
+当前仓库默认配置启用 Draft PR AI 正文生成；实现与修复 Agent 写出的
+`.kedacode/draft-pr-summary.md` 会优先于该生成步骤被直接消费，因此通常不再启动发布前的额外 Agent。
+将 `[agent_runner.generated_content.draft_pr].enabled` 设为 `false` 后会跳过该配置生成步骤，使用摘要或事实型正文。
+这只影响 PR 标题/正文生成，不改变测试、review、verifier 或合并门禁。
 确定性正文只引用已有事实，不推断 PASS，不替人勾选验收。链接报告的 Git tree 必须由 reviewer 核对；
 未在发布 HEAD 中找到报告时明确披露缺失。自定义 `body_template` 仍被尊重，未配置时用完整内置正文。
 
@@ -3457,9 +3457,9 @@ AI 或模板生成路径，请显式设置 `enabled = true`。关闭仅影响 PR
 ### 必需锚点
 
 - Issue body 必须包含精确行：`- PRD path: \`<relative_prd_path>\``
-- PR body 必须包含：`Closes #<issue_number>`，且必须写在正文里而不是围栏代码块里——
-  GitHub 不认块内的 closing 引用，只认块内文本的正文会被判为生成失败并回退到
-  template / 确定性正文，避免发布一个没有 Issue 关联的 PR。
+- PR body 最终会包含规范的 `Closes #<issue_number>`。生成正文中可见的
+  `close/closes/closed`、`fix/fixes/fixed`、`resolve/resolves/resolved` 关闭引用（不区分大小写）
+  会被识别；正文缺少规范锚点时 runner 自动补上并保留原有非空正文。围栏代码块、行内代码和 HTML 注释中的引用只作为示例，不会被 GitHub 用来关闭 Issue。
 - PR 标题不能只是 `Closes #<issue_number>` 这类 closing 引用行：`output = "markdown"` 时
   首个非空行会被解析成标题，而约定的首行恰是 `Closes #N`；这类标题作废，回退到
   `[Agent] <issue 标题>`。
@@ -3518,9 +3518,9 @@ agent = "auto"
 timeout_seconds = 1200
 prompt = [
   "Generate a concise, readable draft PR description.",
-  "The PR title MUST be in English regardless of the issue language.",
-  "The first non-empty line must be: Closes #{issue_number}",
-  "Use these sections: Summary, Validation, Risk, Reviewer Notes.",
+  "The first non-empty line must be a concise English PR title; do not put a closing reference in the title.",
+  "In the body, use these sections: Summary, Validation, Risk, Reviewer Notes.",
+  "Include a GitHub closing reference for issue #{issue_number} in the body when appropriate; the runner adds one if it is missing.",
   "When the Issue body contains a '本轮处置摘要（供 PR 描述生成）' section, include its target Issue references, symptom/root cause, fix, validation results, and unresolved decisions.",
   "Keep the Closes anchor for the patrol Issue. Refer to unresolved target Issues as Addresses/Related to; use a closing keyword only when a target Issue is fully resolved.",
 ]

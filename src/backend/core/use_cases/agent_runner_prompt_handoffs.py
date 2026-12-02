@@ -1,0 +1,57 @@
+"""实现提示词与人审交接内容。"""
+
+from __future__ import annotations
+
+import re
+
+from backend.core.shared.models.agent_runner import IssueSummary
+
+_DRAFT_PR_SUMMARY_RELPATH = ".kedacode/draft-pr-summary.md"
+
+
+def extract_prd_path(issue_body: str) -> str | None:
+    """从 Issue 正文提取规范的相对 PRD 路径。"""
+    for match in re.finditer(
+        r"(?:^|\n)\s*(?:[-*]\s+)?PRD path:\s*`([^`]+)`",
+        issue_body,
+    ):
+        prd_path = match.group(1).strip()
+        if prd_path and "/" in prd_path and not any(char.isspace() for char in prd_path):
+            return prd_path
+    return None
+
+
+def build_human_review_prompt_line(issue: IssueSummary, *, evidence_dir: str) -> str:
+    """为无 PRD 的普通 Issue 构造人审页交付指令。"""
+    if extract_prd_path(issue.body) is not None:
+        return ""
+    return (
+        "Human review handoff for this plain Issue: before requesting the final "
+        f"commit, write `{evidence_dir}/human-review-checklist.md`. "
+        "Keep it short and self-contained: state the human decision, Issue URL "
+        "and branch/PR status when known, what changed, key evidence with links "
+        "or relative file names, commands actually run and their results, what "
+        "remains unverified, the next human action, and the Issue closing "
+        "condition. Link to full logs instead of copying them. Do not manufacture "
+        "screenshots or video for backend/CI-only work. This page is a review "
+        "aid, not an extra acceptance gate."
+    )
+
+
+def _draft_pr_summary_instruction(*, include_browser_smoke: bool) -> str:
+    """构造实现与修复阶段共用的 Draft PR 摘要交接提示。"""
+    instruction_lines = [
+        "Draft PR summary handoff:",
+        f"Before requesting the runner commit, write `{_DRAFT_PR_SUMMARY_RELPATH}` as UTF-8 Markdown.",
+        "Use `# <concise English PR title>` as the first line, then the sections `Summary`, `Validation`, `Risk`, and `Reviewer Notes`.",
+        "Describe the reason for the change, key design choices, checks actually run and their outcomes, and anything a reviewer should inspect.",
+        "This is ignored runner metadata used directly for Draft PR publication; do not add it to the commit request or copy credentials into it.",
+    ]
+    if include_browser_smoke:
+        instruction_lines.extend(
+            (
+                "For this plain Issue without a PRD, if your changes affect routes, authentication, or page behavior, no browser E2E validation is already configured, and `kc browser` is available, run a minimal smoke check from the real page entry point.",
+                "Record the route, actions, and observed result in the summary; if the browser is unavailable, say that the real-entry smoke check was not run.",
+            )
+        )
+    return "\n".join(instruction_lines)

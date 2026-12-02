@@ -210,6 +210,9 @@ def test_runner_session_records_keep_legacy_worktree_clean(tmp_path: Path, state
 
     ensure_evidence_dir_excluded(worktree_path, AppConfig(), SubprocessRunner())
     save_agent_session_record(worktree_path, agent_name="codex", session_id="implementation")
+    summary_path = worktree_path / ".kedacode" / "draft-pr-summary.md"
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text("# ignored Draft PR summary\n", encoding="utf-8")
     (worktree_path / "src.py").write_text("value = 1\n", encoding="utf-8")
     _git(worktree_path, "add", "-A")
     assert _git(worktree_path, "diff", "--cached", "--name-only").splitlines() == ["src.py"]

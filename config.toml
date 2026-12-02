@@ -1037,9 +1037,9 @@ agent = "auto"
 timeout_seconds = 1200
 prompt = [
   "Generate a concise, readable draft PR description.",
-  "The PR title MUST be in English regardless of the issue language.",
-  "The first non-empty line must be: Closes #{issue_number}",
-  "Use these sections: Summary, Validation, Risk, Reviewer Notes.",
+  "The first non-empty line must be a concise English PR title; do not put a closing reference in the title.",
+  "In the body, use these sections: Summary, Validation, Risk, Reviewer Notes.",
+  "Include a GitHub closing reference for issue #{issue_number} in the body when appropriate; the runner adds one if it is missing.",
   "When the Issue body contains a '本轮处置摘要（供 PR 描述生成）' section, include its target Issue references, symptom/root cause, fix, validation results, and unresolved decisions.",
   "Keep the Closes anchor for the patrol Issue. Refer to unresolved target Issues as Addresses/Related to; use a closing keyword only when a target Issue is fully resolved.",
   "",

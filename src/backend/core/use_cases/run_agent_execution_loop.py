@@ -45,7 +45,7 @@ from backend.core.use_cases.run_agent_once import (
     unstage_changes,
     wait_before_recovery_attempt,
 )
-from backend.core.use_cases.agent_invocation_tracing import PHASE_IMPLEMENTATION
+from backend.core.use_cases.agent_invocation_tracing import PHASE_FIX, PHASE_IMPLEMENTATION
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_attempt_recording import (
     _AttemptRecordContext,
@@ -65,6 +65,11 @@ from backend.core.use_cases.agent_runner_failure import (
     is_recoverable_commit_request_error,
 )
 from backend.core.use_cases.agent_runner_workflow import is_issue_newly_blocked
+from backend.core.use_cases.agent_runner_lifecycle_progress import (
+    emit_execution_fix_progress as emit_fix,
+    emit_execution_verification_progress as emit_verify,
+    emit_pre_verifier_progress,
+)
 from backend.core.use_cases.agent_runner_memory import _resolve_memory_stores
 from backend.core.use_cases.agent_runner_feedback import (
     VerificationFailedError,
@@ -155,6 +160,7 @@ def _complete_validation_before_verifier(request: AgentExecutionRequest) -> None
         request.config,
         request.process_runner,
     )
+    emit_pre_verifier_progress(request.issue, request.repo_id)
     ensure_validation_commands_pass(
         request.issue,
         request.worktree_path,
@@ -298,6 +304,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
     # Recovery 重试循环：第 0 次是正常执行，后续是 recovery
     for attempt_index in range(max_recovery_attempts + 1):
         if attempt_index > 0:
+            emit_fix(request.issue, request.repo_id, attempt_index)
             wait_before_recovery_attempt(
                 issue.number,
                 recovery_attempt=attempt_index,
@@ -393,7 +400,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                         inactivity_timeout_seconds=config.runner.inactivity_timeout_seconds,
                         model_selection=model_selection,
                         resume_session_id=resume_session_id,
-                        invocation_phase=PHASE_IMPLEMENTATION,
+                        invocation_phase=PHASE_FIX,
                         invocation_attempt=attempt_index + 1,
                     )
         except ClaimLeaseLost:
@@ -531,6 +538,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
             verification_results = []
         else:
             with attempt_phases.measure("verification"):
+                emit_verify(request.issue, request.repo_id)
                 verification_results = run_verification(worktree_path, config, process_runner)
         final_verification_results = verification_results
         try:
@@ -708,6 +716,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                     )
                 else:
                     try:
+                        emit_fix(request.issue, request.repo_id, attempt_index + 1)
                         fix_config = config.for_next_agent_stage()
                         fix_agent_result = run_fix_agent(
                             resolve_lifecycle_agent(
@@ -752,6 +761,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                             raise RuntimeError(
                                 f"Fix Agent exited with code {fix_agent_result.return_code}"
                             )
+                        emit_verify(request.issue, request.repo_id, after_fix=True)
                         post_fix_verification = run_verification(
                             worktree_path, config, process_runner
                         )

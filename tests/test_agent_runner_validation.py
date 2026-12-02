@@ -589,7 +589,7 @@ def test_collect_evidence_coverage_problems_with_markers() -> None:
 
 
 def test_ensure_evidence_dir_excluded_is_idempotent(tmp_path: Path) -> None:
-    """legacy 配置：证据目录与 RV 缓存各排除一次，保留既有内容。"""
+    """legacy 配置：证据目录、摘要文件与 RV 缓存各排除一次。"""
     exclude_path = tmp_path / ".git" / "info" / "exclude"
     exclude_path.parent.mkdir(parents=True)
     exclude_path.write_text("existing-rule\n", encoding="utf-8")
@@ -610,6 +610,7 @@ def test_ensure_evidence_dir_excluded_is_idempotent(tmp_path: Path) -> None:
 
     exclude_lines = exclude_path.read_text(encoding="utf-8").splitlines()
     assert exclude_lines.count("/.iar/evidence/") == 1
+    assert exclude_lines.count("/.kedacode/draft-pr-summary.md") == 1
     # The RV re-exec cache must also be excluded so it never dirties the
     # worktree or leaks into a commit, and it is appended exactly once.
     assert exclude_lines.count("/.iar/rv_reexec_cache.json") == 1
@@ -617,8 +618,7 @@ def test_ensure_evidence_dir_excluded_is_idempotent(tmp_path: Path) -> None:
 
 
 def test_ensure_evidence_dir_excluded_skips_dir_line_for_tasks_evidence(tmp_path: Path) -> None:
-    """新约定（默认 tasks/evidence）：不再整目录排除（由 init 的 .gitignore 白名单
-    保证 git 语义），只排除固定在 .iar/ 的 RV 复跑缓存。"""
+    """新约定下不整目录排除证据，同时保护摘要文件与 RV 复跑缓存。"""
     exclude_path = tmp_path / ".git" / "info" / "exclude"
     exclude_path.parent.mkdir(parents=True)
     exclude_path.write_text("existing-rule\n", encoding="utf-8")
@@ -639,6 +639,7 @@ def test_ensure_evidence_dir_excluded_skips_dir_line_for_tasks_evidence(tmp_path
 
     exclude_lines = exclude_path.read_text(encoding="utf-8").splitlines()
     assert not any(line.startswith("/tasks/evidence") for line in exclude_lines)
+    assert exclude_lines.count("/.kedacode/draft-pr-summary.md") == 1
     assert exclude_lines.count("/.iar/rv_reexec_cache.json") == 1
     assert "existing-rule" in exclude_lines
 

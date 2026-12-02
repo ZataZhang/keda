@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path, PurePosixPath
 
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
-from backend.core.shared.models.agent_runner import GeneratedPrContent
 from backend.core.shared.models.runner_recovery_operations import build_operation_intent
 from backend.core.use_cases.agent_runner_commit import commit_runner_authored_paths
-from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
 from backend.core.use_cases.agent_runner_recovery import (
     execute_journaled_write,
     operation_marker,
@@ -32,7 +29,7 @@ from backend.engines.agent_runner.workflow_runtime import (
 
 
 class WorkflowContentOutputAdapter(IWorkflowCapabilityExecutor):
-    """把生成内容写入既有 Issue、PRD 与 Draft PR 目标。"""
+    """把生成内容写入既有 Issue 或 PRD 目标。"""
 
     def __init__(self, runtime: WorkflowRuntimeContext) -> None:
         """保存外部操作与仓库文件所需的运行依赖。"""
@@ -47,19 +44,9 @@ class WorkflowContentOutputAdapter(IWorkflowCapabilityExecutor):
         )
 
     def _write_content_output(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
-        """根据显式 target 写入受支持的 Issue、PRD 或 Draft PR 产物。"""
+        """根据显式 target 写入受支持的 Issue 或 PRD 产物。"""
         target_value = context.node.parameters.get("target")
         content_value = context.inputs.get("content")
-        prepared_pr = None
-        if target_value == "draft_pr":
-            fields = content_value if isinstance(content_value, dict) else {}
-            content_value = fields.get("body", content_value)
-            if isinstance(content_value, str):
-                prepared_pr = GeneratedPrContent(
-                    title=str(fields.get("title") or self._runtime.issue.title),
-                    body=content_value,
-                    source=str(fields.get("source") or "workflow"),
-                )
         if (
             not isinstance(target_value, str)
             or not isinstance(content_value, str)
@@ -137,28 +124,6 @@ class WorkflowContentOutputAdapter(IWorkflowCapabilityExecutor):
                 },
                 current_commit=current_commit,
             )
-        if target_value == "draft_pr":
-            issue_worktree = self._worktree()
-            push_changes(
-                self._runtime.issue,
-                issue_worktree,
-                self._runtime.config,
-                self._runtime.process_runner,
-                github_client=self._runtime.github_client,
-            )
-            _branch, pr_url = create_draft_pr(
-                self._runtime.issue,
-                issue_worktree,
-                self._runtime.config,
-                self._runtime.github_client,
-                self._runtime.process_runner,
-                prepared_content=prepared_pr,
-            )
-            pr_match = re.search(r"/pull/(\d+)", pr_url)
-            output_payload: dict[str, object] = {"pr_url": pr_url}
-            if pr_match:
-                output_payload["pr_number"] = int(pr_match.group(1))
-            return WorkflowExecutionOutcome(result="created", outputs=output_payload)
         if target_value in {"issue", "prompt_issue"}:
             return self._create_issue_output(content_value)
         if target_value == "issue_body":

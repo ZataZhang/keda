@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import shlex
 from collections.abc import Sequence
 from pathlib import Path
@@ -33,6 +32,11 @@ from backend.core.use_cases.agent_runner_prd_delivery_gate import (
     PrdDeliveryError,
     _validate_prd_change_log,
     _validate_prd_checklist,
+)
+from backend.core.use_cases.agent_runner_prompt_handoffs import (
+    _draft_pr_summary_instruction,
+    build_human_review_prompt_line as build_human_review_prompt_line,
+    extract_prd_path,
 )
 from backend.core.use_cases.agent_runner_structured_evidence import (
     build_structured_evidence_prompt_suffix,
@@ -82,51 +86,6 @@ class VerificationFailedError(RuntimeError):
         """
         self.verification_results = verification_results
         super().__init__(format_verification_failure(verification_results))
-
-
-def extract_prd_path(issue_body: str) -> str | None:
-    """Extract a canonical PRD path from an Issue body.
-
-    Only matches ``PRD path:`` anchors that start a line, optionally as a
-    Markdown list item. Inline occurrences (e.g. prose mentioning ``PRD path:``
-    in backticks) are ignored so that feature descriptions do not shadow the
-    canonical anchor. Captured paths that do not look like a relative file path
-    (e.g. contain whitespace or no directory separator) are rejected, allowing
-    a later well-formed anchor to be used instead.
-    """
-    for match in re.finditer(
-        r"(?:^|\n)\s*(?:[-*]\s+)?PRD path:\s*`([^`]+)`",
-        issue_body,
-    ):
-        prd_path = match.group(1).strip()
-        if prd_path and "/" in prd_path and not any(char.isspace() for char in prd_path):
-            return prd_path
-    return None
-
-
-def build_human_review_prompt_line(issue: IssueSummary, *, evidence_dir: str) -> str:
-    """为无 PRD 的普通 Issue 构造人审页交付指令。
-
-    Args:
-        issue: 当前 Issue；带 PRD 锚点时沿用 PRD 人审清单约定，不重复注入。
-        evidence_dir: 已解析的证据目录仓库相对路径。
-
-    Returns:
-        str: 普通 Issue 的人审页指令；PRD Issue 返回空字符串。
-    """
-    if extract_prd_path(issue.body) is not None:
-        return ""
-    return (
-        "Human review handoff for this plain Issue: before requesting the final "
-        f"commit, write `{evidence_dir}/human-review-checklist.md`. "
-        "Keep it short and self-contained: state the human decision, Issue URL "
-        "and branch/PR status when known, what changed, key evidence with links "
-        "or relative file names, commands actually run and their results, what "
-        "remains unverified, the next human action, and the Issue closing "
-        "condition. Link to full logs instead of copying them. Do not manufacture "
-        "screenshots or video for backend/CI-only work. This page is a review "
-        "aid, not an extra acceptance gate."
-    )
 
 
 _DEFAULT_EXECUTION_TEMPLATE = "\n".join(
@@ -319,8 +278,9 @@ def build_prompt(
         worktree_path: agent 工作的 worktree 路径。
         prompt_config: prompt 模板配置。
         phase: 模板阶段名。
-        validation_line: Realistic Validation 强制执行指令；不要求证据的
-            Issue 传空字符串。仅当模板含 ``{validation_line}`` 占位符时生效。
+        validation_line: Realistic Validation 指引与普通 Issue 人审交接提示的合并文本；
+            是否非空不代表仓库已配置浏览器 E2E 验证。仅当模板含
+            ``{validation_line}`` 占位符时生效。
         verification_commands_summary: 当前 runner 会执行的 verification
             命令列表说明；传给 agent 让它提前了解交付门禁。
         memory_config: Memory configuration; when provided and enabled the
@@ -342,7 +302,7 @@ def build_prompt(
         long_term_store=long_term_store,
         skill_store=skill_store,
     )
-    return template.format(
+    rendered_prompt = template.format(
         issue_number=issue.number,
         issue_title=issue.title,
         issue_url=issue.url,
@@ -354,6 +314,15 @@ def build_prompt(
         dependency_context_block=dependency_context_block,
         memory_block=memory_block,
     )
+    if phase == "execution":
+        include_browser_smoke = _should_include_browser_smoke(issue)
+        rendered_prompt = "\n\n".join(
+            (
+                rendered_prompt,
+                _draft_pr_summary_instruction(include_browser_smoke=include_browser_smoke),
+            )
+        )
+    return rendered_prompt
 
 
 def truncate_recovery_output(output_text: str) -> str:
@@ -711,7 +680,7 @@ def build_fix_prompt(
             "The runner will re-run the following verification commands after your "
             f"fix (in order; the first failure stops the chain):\n{verification_commands_summary}"
         )
-    return "\n".join(
+    prompt_text = "\n".join(
         [
             f"Fix the verification failure for GitHub Issue #{issue.number}: {issue.title}",
             "",
@@ -740,6 +709,15 @@ def build_fix_prompt(
             "- Finish with a concise summary of the fix.",
         ]
     )
+    include_browser_smoke = _should_include_browser_smoke(issue)
+    return "\n\n".join(
+        (prompt_text, _draft_pr_summary_instruction(include_browser_smoke=include_browser_smoke))
+    )
+
+
+def _should_include_browser_smoke(issue: IssueSummary) -> bool:
+    """普通 Issue 的实现与修复提示都包含条件化浏览器冒烟引导。"""
+    return extract_prd_path(issue.body) is None
 
 
 def build_finding_bullet_lines(

@@ -400,24 +400,47 @@ def _validate_issue_body(body: str, relative_prd_path: str) -> bool:
 
 
 def _validate_pr_body(body: str, issue_number: int) -> bool:
-    """验证 PR 正文是否在可被 GitHub 识别的位置包含必需的 Closes 锚点。
+    """验证 PR 正文非空，并且在可见文本中包含有效 Issue 关闭引用。
 
-    PR 正文必须包含 ``Closes #{issue_number}`` 形式的文本，
-    以便 GitHub 在合并 PR 时自动关闭关联的 Issue。围栏代码块里的同一段文字
-    只是示例，GitHub 不会据此建立 Issue 关联，因此不能算通过——否则正文会带着
-    一个平台看不见的锚点发布出去，关联静默缺失。
+    GitHub 支持 ``close``、``fix`` 和 ``resolve`` 的常见时态形式，且不区分大小写。
+    围栏代码块里的引用只是示例，不会建立 Issue 关联，因此不计入校验。
 
     Args:
         body: 待验证的 PR 正文。
         issue_number: 期望关闭的 Issue 编号。
 
     Returns:
-        锚点位于正文（非围栏内容）时返回 ``True``，否则返回 ``False``。
+        正文非空且有效关闭引用位于正文（非围栏内容）时返回 ``True``。
     """
     if not body or not body.strip():
         return False
-    closes_pattern = rf"Closes\s*#\s*{issue_number}"
-    return bool(re.search(closes_pattern, strip_code_fences(body)))
+    closing_reference_pattern = rf"\b(?:close|fix|resolve)(?:e?[sd])?:?\s*#\s*{issue_number}\b"
+    return bool(re.search(closing_reference_pattern, _visible_pr_text(body), re.IGNORECASE))
+
+
+def _visible_pr_text(body: str) -> str:
+    """排除不会被 GitHub 识别为关闭引用的注释和代码。"""
+    without_fences = strip_code_fences(body)
+    without_comments = re.sub(r"<!--.*?-->", "", without_fences, flags=re.DOTALL)
+    return re.sub(r"(`+).*?\1", "", without_comments, flags=re.DOTALL)
+
+
+def ensure_pr_closing_anchor(body: str, issue_number: int) -> str:
+    """为非空 PR 正文补齐可被 GitHub 识别的 Issue 关闭引用。
+
+    Args:
+        body: AI、模板或摘要生成的 PR 正文。
+        issue_number: 需要在合并时关闭的 Issue 编号。
+
+    Returns:
+        已包含规范 ``Closes #N`` 锚点的正文；旧式有效变体会保留，并补上规范锚点。
+    """
+    if not body.strip():
+        return body
+    canonical_anchor_pattern = rf"\bcloses:?\s*#\s*{issue_number}\b"
+    if re.search(canonical_anchor_pattern, _visible_pr_text(body), re.IGNORECASE):
+        return body
+    return f"Closes #{issue_number}\n\n{body}"
 
 
 # ---------------------------------------------------------------------------
@@ -581,10 +604,9 @@ def _parse_markdown_output(output_text: str) -> tuple[str, str]:
     return title, body
 
 
-# draft_pr 的 markdown 阶段只约定正文（首行必须是 ``Closes #N``），但 agent 常在正文前
-# 先说一句对话式开场白（如 ``Here is the draft PR body:``），并可能把整份正文包进一层
-# ```markdown 围栏。这类行既不是标题也不是正文，若不剥离会被 ``_parse_markdown_output``
-# 当成标题，导致开场白泄漏进 PR 元数据。
+# draft_pr 的 Markdown 输出以标题行和正文小节为主；旧输出仍可能把关闭引用放在正文首行。
+# agent 也常在正文前说一句对话式开场白（如 ``Here is the draft PR body:``），或将正文
+# 包进一层 `````markdown`` 围栏。这类包装行既不是标题也不是正文，需要在解析前剥离。
 _PREAMBLE_LEAD = re.compile(
     r"^(?:here(?:'s| is)\b|sure\b|certainly\b|okay\b|of course\b|below is\b|"
     r"the following\b|i(?:'ll| will)\b|as requested\b)",
@@ -594,11 +616,12 @@ _PREAMBLE_LEAD = re.compile(
 _HORIZONTAL_RULE = re.compile(r"^(?:[-*_=]\s*){3,}$")
 # 正文已开始的 Markdown 标题：其后的围栏属于正文示例，不是包裹整份输出的外层围栏。
 _MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+|$)")
+_MARKDOWN_SECTION_HEADING = re.compile(r"^ {0,3}#{2,6}(?:[ \t]+|$)")
 # Markdown 代码围栏起始行（``` 或 ~~~，可带语言标记）。
 _CODE_FENCE = re.compile(r"^(`{3,}|~{3,})")
-# draft_pr 的 prompt 契约规定正文首行是关闭引用（``Closes #{issue_number}``）。锚点之前
-# 的内容按定义不是正文，因此整段丢弃；``_PREAMBLE_LEAD`` 只认对话式引导语，认不出用完整
-# 句子写的开场白（见 :func:`_trim_before_closing_anchor`）。与
+# ``_PREAMBLE_LEAD`` 只认常见对话式引导语；认不出用完整句子写的开场白时，
+# :func:`_trim_before_closing_anchor` 会用关闭引用辅助定位；若引用前已有正文小节则保留。
+# 与
 # :data:`_CLOSING_REFERENCE_TITLE` 的区别：那是标题作废判定（整行匹配），这里只要求行首
 # 匹配，允许 ``Closes #42 for this patrol`` 这类带后缀的锚点行。
 _CLOSING_REFERENCE_LINE = re.compile(r"^(?:close|fix|resolve)(?:e?[sd])?:?\s*#\d+", re.IGNORECASE)
@@ -666,25 +689,30 @@ def _trim_before_closing_anchor(markdown_text: str) -> str:
 
     PR #328 的标题是 ``I compared the branch against the upstream ...`` ——agent 用完整
     句子写开场白、再写 ``**Title:**`` 标签并把正文包进 ```markdown 围栏，既有的引导语
-    白名单一条都不命中，于是整段开场白既进了 PR 标题也留在了正文里。prompt 契约规定正文
-    首行是 ``Closes #N``，所以锚点之前的多行内容按定义不是正文，整段丢弃。
+    白名单一条都不命中，于是整段开场白既进了 PR 标题也留在了正文里。仅在锚点紧随
+    外层 Markdown 围栏时剥离这段包装，避免误删普通正文。
 
     Args:
         markdown_text: 已剥离可识别引导语之后的 draft_pr Markdown 文本。
 
     Returns:
-        从关闭锚点开始的正文；锚点前只有一行可能的标题时原样返回。
+        有正文小节或普通文本先于关闭引用时返回完整文本；识别到包装围栏时剥离开场白。
     """
     lines = markdown_text.splitlines()
     anchor_index = _closing_anchor_index(lines)
     if anchor_index is None or anchor_index == 0:
         return markdown_text
-    unfenced_lines = strip_code_fences("\n".join(lines)).splitlines()
-    anchor_is_fenced = not unfenced_lines[anchor_index].strip()
-    if anchor_is_fenced and any(_MARKDOWN_HEADING.match(line) for line in lines[:anchor_index]):
-        # 标题表明正文已开始；后续 ``Closes`` 是围栏示例，不能被提升为真实锚点。
+    preceding = lines[:anchor_index]
+    if any(_MARKDOWN_SECTION_HEADING.match(line) for line in preceding):
         return markdown_text
-    if _is_plausible_pr_title(lines[:anchor_index]):
+    if _is_plausible_pr_title(preceding):
+        return markdown_text
+    # 标题标注之前也可能是正文；只有外层包装围栏可以定位正文起点。
+    has_outer_fence = bool(preceding and preceding[-1].strip().lower() == "```markdown")
+    visible_lines = strip_code_fences(markdown_text).splitlines()
+    if not has_outer_fence and not visible_lines[anchor_index].strip():
+        return markdown_text
+    if not has_outer_fence:
         return markdown_text
     body_lines = lines[anchor_index:]
     preceding_lines = [line for line in lines[:anchor_index] if line.strip()]
@@ -693,26 +721,28 @@ def _trim_before_closing_anchor(markdown_text: str) -> str:
     return "\n".join(body_lines).strip()
 
 
-def _extract_pr_title_annotation(output_text: str) -> str:
+def _find_pr_title_annotation(output_text: str) -> tuple[int, str] | None:
     """回收关闭锚点之前 agent 显式写出的 ``Title:`` 标签值。
 
     Args:
         output_text: agent 输出的原始 Markdown 文本。
 
     Returns:
-        标签里的标题（去掉包裹的反引号）；没有标签、或标签值长到更像散文时返回空串。
+        标签行下标和标题；没有标签或标签值过长时返回 None。
     """
-    lines = output_text.splitlines()
-    anchor_index = _closing_anchor_index(lines)
-    region_lines = lines if anchor_index is None else lines[:anchor_index]
-    title = ""
-    for line in region_lines:
+    visible_lines = strip_code_fences(output_text).splitlines()
+    anchor_index = _closing_anchor_index(visible_lines)
+    annotation = None
+    for index, line in enumerate(visible_lines[:anchor_index]):
+        if _MARKDOWN_SECTION_HEADING.match(line):
+            break
         annotation_match = _TITLE_ANNOTATION_LINE.match(line.strip())
         if annotation_match:
             title = annotation_match.group("title").strip().strip("`").strip()
-    if len(title) > _MAX_PR_TITLE_LINE_LENGTH:
-        return ""
-    return title
+            annotation = (index, title)
+    if annotation is None or not 0 < len(annotation[1]) <= _MAX_PR_TITLE_LINE_LENGTH:
+        return None
+    return annotation
 
 
 def _strip_markdown_preamble(output_text: str) -> str:
@@ -754,6 +784,57 @@ def _strip_markdown_preamble(output_text: str) -> str:
             lines = lines[1:]
 
     return _trim_before_closing_anchor("\n".join(lines).strip())
+
+
+def _parse_pr_markdown_output(output_text: str) -> tuple[str, str]:
+    """分离 PR Markdown 标题与正文，避免标题同时进入两个字段。
+
+    Args:
+        output_text: agent 或实现者摘要写出的 PR Markdown。
+
+    Returns:
+        ``(title, body)``。首行关闭引用继续作为正文；正文小节出现在关闭引用前时
+        也会完整保留。
+    """
+    markdown_text = _strip_markdown_preamble(output_text)
+    if not markdown_text:
+        return "", ""
+
+    lines = markdown_text.splitlines()
+    original_annotation = _find_pr_title_annotation(output_text)
+    body_annotation = _find_pr_title_annotation(markdown_text)
+    if body_annotation is not None:
+        annotation_index, annotated_title = body_annotation
+        del lines[annotation_index]
+        return annotated_title, "\n".join(lines).strip()
+    if original_annotation is not None:
+        return original_annotation[1], markdown_text
+
+    first_content_index = next((index for index, line in enumerate(lines) if line.strip()), None)
+    if first_content_index is None:
+        return "", ""
+
+    first_line = lines[first_content_index].strip()
+    if _CLOSING_REFERENCE_TITLE.fullmatch(first_line):
+        return "", markdown_text
+
+    heading_match = re.match(r"^ {0,3}#(?!#)[ \t]+(?P<title>.+?)\s*#*\s*$", first_line)
+    if heading_match:
+        candidate_title = heading_match.group("title").strip()
+    elif not _MARKDOWN_HEADING.match(first_line):
+        # 无标记首行可能是正文；用作标题时仍保留在正文中。
+        if len(first_line) <= _MAX_PR_TITLE_LINE_LENGTH and len(lines) > 1:
+            return first_line, markdown_text
+        candidate_title = ""
+    else:
+        candidate_title = ""
+
+    remaining_body = "\n".join(
+        lines[:first_content_index] + lines[first_content_index + 1 :]
+    ).strip()
+    if candidate_title and len(candidate_title) <= _MAX_PR_TITLE_LINE_LENGTH and remaining_body:
+        return candidate_title, remaining_body
+    return "", markdown_text
 
 
 # ---------------------------------------------------------------------------
@@ -809,13 +890,7 @@ def _generate_repository_content(
     if request.target.output == "json":
         parsed_content = _parse_json_output(output_text)
     elif request.kind == "pr":
-        stripped_output = _strip_markdown_preamble(output_text)
-        annotated_title = _extract_pr_title_annotation(output_text)
-        parsed_content = (
-            (annotated_title, stripped_output)
-            if annotated_title
-            else _parse_markdown_output(stripped_output)
-        )
+        parsed_content = _parse_pr_markdown_output(output_text)
     else:
         parsed_content = _parse_markdown_output(output_text)
     return _bound_repository_content(parsed_content, request)
@@ -1029,7 +1104,7 @@ def generate_pr_content(
     逻辑与 ``generate_issue_content`` 基本一致，区别：
 
     - 使用 ``config.draft_pr`` 而非 ``config.issue_from_prd`` 作为目标配置。
-    - 正文校验使用 ``_validate_pr_body``（检查 ``Closes #{issue_number}``）。
+    - 正文校验使用 ``_validate_pr_body``；缺少关闭引用时会先补齐 ``Closes #{issue_number}``。
     - title 允许为空，验证失败时会回退到 ``fallback_title``。
 
     Args:
@@ -1051,6 +1126,8 @@ def generate_pr_content(
         return GeneratedPrContent(title=fallback_title, body=fallback_body, source="fallback")
 
     generated_title, generated_body = _generate_repository_content(generator, generation_request)
+    if target.mode == "agent" and generated_body:
+        generated_body = ensure_pr_closing_anchor(generated_body, context.issue_number)
 
     if generated_body and _validate_pr_body(generated_body, context.issue_number):
         return GeneratedPrContent(
