@@ -499,7 +499,10 @@ def _run_content_generator(
         )
     )
     try:
-        generate = generator.generate_pr_copy if pr_copy else generator.generate
+        generate = generator.generate
+        if pr_copy:
+            # 兼容只实现 generate 的旧式生成器；内置子进程生成器提供专用方法。
+            generate = getattr(generator, "generate_pr_copy", generate)
         result = generate(
             agent_name=agent_name,
             prompt=prompt,
