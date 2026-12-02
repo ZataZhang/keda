@@ -11,11 +11,11 @@ Each item was executed through its PRD real entry point. The command includes th
 
 | Item | Reproducible command | Evidence | Result |
 |---|---|---|---|
-| rv-1 | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 PYTHONPATH=src uv run --no-sync python tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/scripts/rv1_progress_cli.py` | `rv-1-progress-cli.txt` | Real `kc run --progress`; lifecycle suppression makes the event oracle red, then normal CLI run passes with phases, heartbeat and terminal action. |
-| rv-2 | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 PYTHONPATH=src uv run --no-sync python tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/scripts/rv2_summary.py` | `rv-2-summary-publication.txt` | Real Git worktree and `create_draft_pr`; suppressing summary consumption calls the generator, then the summary path publishes with zero calls and clean Git status. |
-| rv-3 | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 PYTHONPATH=src uv run --no-sync python tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/scripts/rv3_anchor.py` | `rv-3-anchor-completion.txt` | Injected strict anchor gate falls back and drops the AI body; missing-anchor and lowercase `fixes` bodies pass after repair. |
-| rv-4 | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 PYTHONPATH=src uv run --no-sync python tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/scripts/rv4_summary_fallback.py` | `rv-4-missing-summary-fallback.txt` | Injected summary-read failure blocks publication; a genuinely absent summary with generation disabled publishes a deterministic body and closing anchor. |
-| rv-5 | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 PYTHONPATH=src uv run --no-sync python tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/scripts/rv5_workflow_publish.py` | `rv-5-workflow-publish.txt` | A legacy generator injection is detected; real workflow service, SQLite store and Git publish with zero generator calls and reuse the created PR after an unknown result. |
+| rv-1 | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run python tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/scripts/rv1_progress_cli_capture.py` | `rv-1-progress-cli.txt` | Real `kc run --progress`; the no-delay recovery oracle turns red for the missing 30-second fix heartbeat, then the normal run passes with implementation/fix heartbeats, `schema_version: 1`, recovery detail, and a terminal next action. |
+| rv-2 | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run python tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/scripts/rv2_summary_publish_oracle.py` | `rv-2-summary-consume.txt` | Real Git worktree and `create_draft_pr`; summary consumption bypassed makes the generator run, then the summary path publishes with zero calls and clean Git status. |
+| rv-3 | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run python tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/scripts/rv3_anchor_oracle.py` | `rv-3-anchor-relax.txt` | Strict anchor validation makes the oracle red and drops the AI body; missing-anchor and lowercase `fixes` bodies pass after repair. |
+| rv-4 | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run python tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/scripts/rv4_summary_fallback_oracle.py` | `rv-4-summary-missing-fallback.txt` | Injected GitHub create failure makes the oracle red; a genuinely absent summary with generation disabled publishes deterministic content and a closing anchor. |
+| rv-5 | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run python tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/scripts/rv5_capture.py` | `rv-5-publish-pr-tool.txt` | A legacy generator injection is detected; real workflow service, SQLite store and Git publish with zero generator calls and reuse the created PR after an unknown result. |
 
 The structured manifest is `evidence.json`. It uses integer item numbers and filename-only `evidence_files`. No `stdout_assertions` are declared. All five capture and fault-injection scripts are under `scripts/` and are ignored from the code diff.
 
@@ -23,15 +23,15 @@ The structured manifest is `evidence.json`. It uses integer item numbers and fil
 
 | Gate | Command | Result |
 |---|---|---|
-| Focused regression | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 PYTHONPATH=src uv run --no-sync pytest tests/backend/test_cli_run_progress.py tests/backend/test_draft_pr_summary_and_anchor.py tests/backend/test_workflow_publish_pr_tool.py tests/test_agent_runner_feedback.py tests/test_agent_runner_prompt.py tests/test_generated_content.py -q --no-testmon` | Final focused run: 112 passed. |
-| Core regression | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 just test` | Full run: 708 passed, 1213 deselected. After the final line-count refactor, testmon reran 85 affected tests and all passed (305 deselected); full lint passed and repository markers refreshed. |
-| Full regression | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 just test all` | First attempt: 5858 passed, 3 skipped; one intermittent untouched viewer guard failed (`highlighted=False`). Reproduced on an isolated `git archive HEAD` baseline snapshot, then passed in isolated and full-suite retries. Final full run: 5859 passed, 3 skipped in 619 seconds. No viewer source or guard test was changed. |
-| Full lint | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 just lint --full` | Passed after the core test marker was refreshed. |
-| Reuse diagnostics | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 just lint --reuse` | Final rerun after the line-count fix passed: jscpd, Pylint duplicate-code, architecture, guideline consistency and file-size checks. |
-| Architecture | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 uv run python hooks/shared/check_architecture.py` | Passed; 574 files scanned. |
-| Documentation | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 uv run mkdocs build --strict` | Passed. MkDocs reported existing unlisted documentation pages as informational warnings. |
-| Evidence manifest | `kc evidence check --evidence tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr` | Passed; all five manifest commands reexecuted against the final source tree within the 300-second per-command limit. |
-| Patch hygiene | `git diff --check` | Passed. |
+| Focused regression | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run pytest tests/backend/test_cli_run_progress.py tests/backend/test_draft_pr_summary_and_anchor.py tests/backend/test_workflow_publish_pr_tool.py tests/test_kedacode_operator_skill.py -q --no-testmon` | Latest exact PRD command: 35 passed. |
+| Core regression | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache just test` | Latest run: full lint passed; 2,356 passed, 1,500 deselected in 195.25 seconds. |
+| Full regression | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 just test all` | Previous full-suite run on the earlier committed tree: 5,859 passed, 3 skipped in 619 seconds. Not repeated for this recovery-phase routing follow-up; the latest `just test`, focused regression, and real RV-1 CLI all pass. |
+| Full lint | Included in latest `just test` run | Passed before the test suite started. |
+| Reuse diagnostics | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache just lint --reuse` | Latest rerun passed: jscpd, Pylint duplicate-code, architecture, guideline consistency and file-size checks. |
+| Architecture | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run python hooks/shared/check_architecture.py` | Passed; 576 files scanned. |
+| Documentation | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run mkdocs build --strict` | Passed. MkDocs reported existing unlisted documentation pages as informational warnings. |
+| Evidence manifest | `kc evidence check --evidence tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr` | Latest replay passed 5/5; RV-1 took 84.7 seconds and all other items finished under 2 seconds, within the 300-second per-command limit. |
+| Patch hygiene | `git diff --check` | Passed after the final report edits. |
 
 ## Runner-Owned Verification
 

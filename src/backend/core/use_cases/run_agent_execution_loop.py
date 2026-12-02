@@ -45,7 +45,7 @@ from backend.core.use_cases.run_agent_once import (
     unstage_changes,
     wait_before_recovery_attempt,
 )
-from backend.core.use_cases.agent_invocation_tracing import PHASE_IMPLEMENTATION
+from backend.core.use_cases.agent_invocation_tracing import PHASE_FIX, PHASE_IMPLEMENTATION
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_attempt_recording import (
     _AttemptRecordContext,
@@ -304,6 +304,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
     # Recovery 重试循环：第 0 次是正常执行，后续是 recovery
     for attempt_index in range(max_recovery_attempts + 1):
         if attempt_index > 0:
+            emit_fix(request.issue, request.repo_id, attempt_index)
             wait_before_recovery_attempt(
                 issue.number,
                 recovery_attempt=attempt_index,
@@ -399,7 +400,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                         inactivity_timeout_seconds=config.runner.inactivity_timeout_seconds,
                         model_selection=model_selection,
                         resume_session_id=resume_session_id,
-                        invocation_phase=PHASE_IMPLEMENTATION,
+                        invocation_phase=PHASE_FIX,
                         invocation_attempt=attempt_index + 1,
                     )
         except ClaimLeaseLost:
