@@ -336,3 +336,7 @@ HTML 报告仍固定在 `tests/playwright-e2e/playwright-report/`，可用 `just
 ## Change Recording
 
 当任务带有 PRD 或 planning 记录时，记录实际执行的验证命令和结果。
+
+## 测试成本排查
+
+测试成本增长时，先对照同一 CI 入口的用例数和实际耗时，定位重复场景、建库或服务启动等准备工作。合并准备步骤时保留原断言和用例间隔离。用原预算复验；只有新增覆盖仍需额外成本时才调整对应指标，并在变更中记录优化前后数据和原因。 可用 `uv run python scripts/shared/testing/test_debt_report.py` 查看重复项。

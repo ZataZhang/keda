@@ -33,6 +33,13 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_BUDGET_PATH = PROJECT_ROOT / "test-budget.json"
 DEFAULT_JUNIT_PATH = PROJECT_ROOT / ".test-budget-junit.xml"
+BUDGET_BREACH_GUIDANCE = (
+    "超上限的处理方式\n\n"
+    "先运行 `uv run python scripts/shared/testing/test_debt_report.py`，"
+    "对照本次变更和 CI 全量 pytest 的最慢阶段，"
+    "查找重复场景或反复启动的昂贵夹具。保留回归覆盖，瘦身后用原上限核对当前项目的用例条数和墙钟。\n\n"
+    "只有新增能力仍需额外成本时，才调整对应上限。在 PR 中说明已尝试的优化、实测结果和新增覆盖。"
+)
 
 # <testsuite> 汇总节点是 junit 报告的第二个标签，8KB 足够覆盖报告头部。
 JUNIT_HEAD_BYTES = 8192
@@ -182,6 +189,7 @@ def _append_step_summary(report_text: str, breaches: list[str]) -> None:
     body = f"### {status}\n\n```\n{report_text}\n```\n"
     if breaches:
         body += "\n".join(f"- {breach}" for breach in breaches) + "\n"
+        body += f"\n{BUDGET_BREACH_GUIDANCE}\n"
     with open(summary_path, "a", encoding="utf-8") as summary_file:
         summary_file.write(body + "\n")
 
@@ -249,15 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     print(report_text)
     _append_step_summary(report_text, breaches)
     if breaches:
-        print(
-            "\n超上限的处理方式（二选一，不要直接抬上限了事）：\n"
-            "  1) 瘦身：`just test-debt` 看最慢文件与 tests/ 里的重复用例，把近似用例\n"
-            "     合并成 parametrize、删掉已失效或被 lint/ruff 覆盖的守卫；\n"
-            "  2) 抬高 test-budget.json 的 ceilings，并在提交信息里写明它对应哪一项\n"
-            "     新增的真实能力——这样这次增长在 git 历史里是可追溯的决定。\n"
-            "   详见 docs/ai-standards/testing.md 的「全量档成本棘轮」小节。",
-            file=sys.stderr,
-        )
+        print(BUDGET_BREACH_GUIDANCE, file=sys.stderr)
         return 1
     return 0
 
