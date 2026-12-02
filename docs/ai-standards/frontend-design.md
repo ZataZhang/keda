@@ -68,7 +68,7 @@
 
 ## 管理终端页面骨架
 
-`frontend-public` 的九个管理页面（含生命周期设置）使用
+`frontend-public` 的十个管理页面（含生命周期设置与 Nodes 能力目录）使用
 `components/layout/console-page.tsx`：
 
 - `ConsolePage`：纵向 `gap-4`，保持内容可收缩；Backlog 的工作区高度由页面自身约束。
