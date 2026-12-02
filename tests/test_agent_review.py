@@ -299,6 +299,9 @@ def test_build_review_packet_includes_diff_and_verification() -> None:
     assert "Prepare the code patch even when you cannot run a platform-specific check" in packet
     assert "`summary` and `repairs`" in packet
     assert "exhausted feasible approaches to a concrete blocker" in packet
+    assert "Do NOT report missing downstream runner stages" in packet
+    assert "running the independent verifier after a review patch" in packet
+    assert "Never add a blocked repair entry for downstream runner stages" in packet
     assert "- verdict: one of" not in packet
 
 

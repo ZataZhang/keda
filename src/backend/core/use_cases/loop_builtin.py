@@ -84,12 +84,17 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
         "skip_when": "needs_attention=0",
         "pre_command": pre_command,
     }
-    frontmatter = "\n".join(
+    frontmatter_lines = [
         f"{key}: '{value.replace(chr(39), chr(39) * 2)}'"
         if key != "queue_ready"
         else f"{key}: {value}"
         for key, value in metadata.items()
-    )
+    ]
+    direct_pr_label = labels.direct_pr.strip()
+    if direct_pr_label:
+        escaped_direct_pr = direct_pr_label.replace("'", "''")
+        frontmatter_lines.extend(["labels:", f"  - '{escaped_direct_pr}'"])
+    frontmatter = "\n".join(frontmatter_lines)
     repo_selector = shlex.quote(context.repo_id)
     body = f"""# 任务恢复巡检 — {{{{date}}}}
 

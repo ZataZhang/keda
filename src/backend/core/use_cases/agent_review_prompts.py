@@ -34,8 +34,11 @@ SELF_REPAIR_MODE_LINES = (
     "include attempted approaches and any partial repair.",
     '- "verification": commands/checks and observed results for the final code tree.',
     '- "blocker": concrete obstacle and what is needed to proceed; empty when fixed.',
-    "Mark a repair fixed after verifying it. If a required check remains impossible, "
-    "report that problem as blocked and retain the completed code patch.",
+    "Mark a repair fixed after verifying it. If a required check in this phase remains "
+    "impossible, report that problem as blocked and retain the completed code patch. "
+    "Never add a blocked repair entry for downstream runner stages (commit creation, "
+    "post-patch independent verifier rerun, or human sign-off); note any handoff "
+    "context in `summary` instead.",
 )
 
 READ_ONLY_REVIEW_MODE_LINES = (
@@ -83,9 +86,13 @@ DEFAULT_REVIEW_PROMPT_TEMPLATE: tuple[str, ...] = (
         "resolved findings without evidence or introduce unrelated cleanup."
     ),
     (
-        "Focused review does not waive final delivery gates: check that the required "
-        "verification and independent evidence apply to the final code tree; never "
-        "reuse a verdict or test flag for a different tree."
+        "Focused review does not waive final delivery gates: verify that the checks and "
+        "evidence produced in this phase apply to the final code tree, and never reuse a "
+        "stale verdict or test flag for a different tree. Do NOT report missing "
+        "downstream runner stages (such as creating the repair commit from "
+        "`.agent-runner/commit-request.json`, running the independent verifier after a "
+        "review patch, or human sign-off) as a finding or blocker—the runner schedules "
+        "those automatically after review completes."
     ),
     "After using the skill, produce the final JSON report for the review mode below.",
     "",
