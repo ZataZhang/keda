@@ -17,6 +17,7 @@ import { DashboardSyncControl } from "@/components/dashboard/dashboard-sync-cont
 import { RepositoryOverview } from "@/components/agent-runner/repository-overview";
 import type { IssueScope } from "@/components/agent-runner/repository-overview";
 import { RunnerStatusBar } from "@/components/agent-runner/runner-status-bar";
+import { ConsoleLoopsPanel } from "@/components/dashboard/console-loops-panel";
 import { RuntimeTaskDetail } from "@/components/dashboard/runtime-task-detail";
 import { RuntimeTaskList } from "@/components/dashboard/runtime-task-list";
 import {
@@ -176,7 +177,7 @@ export default function DashboardPage() {
 
   // 任务值守看板是默认页（FR-1）；原有仓库卡片视图保留在同一入口下，
   // 因为「跑一轮 / 复核一轮」这类仓库级动作仍挂在那里。
-  const [view, setView] = useState<"runtime" | "monitor">("runtime");
+  const [view, setView] = useState<"runtime" | "monitor" | "loops">("runtime");
   const [runtimeSummary, setRuntimeSummary] = useState<RuntimeTaskSummary | null>(
     null,
   );
@@ -785,7 +786,7 @@ export default function DashboardPage() {
 
   return (
     <ConsolePage>
-      <ConsolePageHeader title="Agent Runner 管理终端" description="默认按任务值守看板列出各仓库 Issue 的真实生命周期；切到「仓库监控」看队列、事件时间线与异常，failed Issue 可普通重试或切换执行器续跑，blocked Issue 可继续。" />
+      <ConsolePageHeader title="Agent Runner 管理终端" description="默认按任务值守看板列出各仓库 Issue 的真实生命周期（支持按 Loop 定时任务区分筛选）；切到「仓库监控」看队列与异常，切到「定时任务」集中查看和启停已注册的 kc loop。" />
       <ConsoleToolbar aria-label="看板视图与同步操作">
           <div
             className="flex items-center gap-1 rounded-md border border-slate-200 p-0.5 dark:border-slate-700"
@@ -809,6 +810,15 @@ export default function DashboardPage() {
               onClick={() => setView("monitor")}
             >
               仓库监控
+            </Button>
+            <Button
+              size="sm"
+              variant={view === "loops" ? "default" : "ghost"}
+              className="h-7 px-2 text-xs"
+              data-testid="dashboard-view-loops"
+              onClick={() => setView("loops")}
+            >
+              定时任务
             </Button>
           </div>
           <span
@@ -956,6 +966,10 @@ export default function DashboardPage() {
             <Skeleton className="h-40" />
           )}
         </div>
+      ) : null}
+
+      {view === "loops" ? (
+        <ConsoleLoopsPanel onLoopFired={() => void loadRuntimeSummary()} />
       ) : null}
 
       {view === "monitor" && state.kind === "loading" ? <LoadingSkeleton /> : null}

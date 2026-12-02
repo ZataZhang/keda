@@ -172,6 +172,13 @@ github-trending          keda                      cron:0 8 * * *               
 
 - `next_fire` 等时间列按**执行机器本地时区**显示并带本地偏移；账本与 `--json` 机器输出仍是 UTC（`+00:00`）原文，不受显示影响。
 
+### 管理终端（Console）查看与操作
+
+在 `kc console` 的「Agent Runner 管理终端」中：
+
+- **值守看板**：带 `loop/<id>` 标签的任务会显示独立的 `Loop · <id>` 徽标，支持按「全部来源 / 仅 Loop / 仅普通」快速筛选，并在搜索框中按 Loop ID 检索。
+- **定时任务（Loops）Tab**：集中列出本机已注册的全部定时任务（含未到点、被 `skip_when` 跳过或已暂停的条目），支持按启用状态筛选、搜索、暂停/恢复与手动立即触发（对应 `/api/v1/agent-runner/console/loops*` 端点）。
+
 ### `kc loop cancel <id>`
 
 从 `~/.kedacode/loop-state.json` 删除条目；不影响已生成的 Issue / PRD / PR。

@@ -14,6 +14,8 @@ import type {
   ConsoleContext,
   ConsoleCreatedIssue,
   ConsoleIssueEntry,
+  ConsoleLoopEntry,
+  ConsoleLoopRunResult,
   DailyRunTrendEntry,
   DesktopCompanionState,
   DirectoryBrowseResult,
@@ -729,5 +731,36 @@ export function submitEvaluationConsent(
   return post<EvaluationRun>(
     `${BASE_PATH}/console/evaluation/runs/${encodeURIComponent(runId)}/judge-consent`,
     params,
+  );
+}
+
+// ── 定时循环任务（Loop） ───────────────────────────────────────────────────
+
+/** 列出本机已注册的全部定时循环任务。 */
+export async function fetchConsoleLoops(): Promise<ConsoleLoopEntry[]> {
+  const response = await get<{ loops: ConsoleLoopEntry[] }>(
+    `${BASE_PATH}/console/loops`,
+  );
+  return response.loops;
+}
+
+/** 暂停或恢复指定的定时循环任务。 */
+export async function setConsoleLoopEnabled(
+  loopId: string,
+  enabled: boolean,
+): Promise<ConsoleLoopEntry> {
+  const response = await patch<{ loop: ConsoleLoopEntry }>(
+    `${BASE_PATH}/console/loops/${encodeURIComponent(loopId)}`,
+    { enabled },
+  );
+  return response.loop;
+}
+
+/** 立即手动触发一次指定定时循环任务。 */
+export async function runConsoleLoopNow(
+  loopId: string,
+): Promise<{ result: ConsoleLoopRunResult; loop: ConsoleLoopEntry }> {
+  return post<{ result: ConsoleLoopRunResult; loop: ConsoleLoopEntry }>(
+    `${BASE_PATH}/console/loops/${encodeURIComponent(loopId)}/run`,
   );
 }

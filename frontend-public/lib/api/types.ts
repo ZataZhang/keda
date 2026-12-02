@@ -1912,3 +1912,39 @@ export type DesktopCompanionState = {
   window_exists: boolean;
   companion_url: string | null;
 };
+
+/** 已注册的定时循环任务（`kc loop`），对应 `/console/loops` 响应项。 */
+export type ConsoleLoopEntry = {
+  id: string;
+  repo_id: string;
+  recipe_path: string;
+  schedule_kind: "cron" | "interval" | string;
+  schedule_expression: string;
+  timezone_name: string | null;
+  enabled: boolean;
+  output: "issue" | "prd" | string;
+  managed_by: "agent-daemon" | "loop-daemon" | string;
+  agent: string;
+  issue_type: string;
+  priority: string;
+  labels: string[];
+  skip_when: string | null;
+  queue_ready: boolean;
+  created_at: string;
+  last_fire_at: string | null;
+  next_fire_at: string | null;
+  fire_count: number;
+  last_error: string | null;
+  last_skip_reason: string | null;
+};
+
+/** 手动触发单个定时任务的回执。 */
+export type ConsoleLoopRunResult = {
+  loop_id: string;
+  status: "fired" | "skipped_duplicate" | "skipped_active" | "skipped_condition" | "dry_run" | string;
+  issue_url: string | null;
+  issue_number: number | null;
+  relative_prd_path: string | null;
+  skipped_reason: string | null;
+  next_fire_at: string | null;
+};
