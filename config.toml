@@ -423,10 +423,11 @@ read_only = true
 read_only_enforced = true
 
 [agent_runner.agents.pi.profiles.judge]
-args = ["--no-tools", "--print"]
+args = ["--no-tools", "--no-extensions", "--print"]
 prompt_delivery = "stdin"
 output_protocol = "plain"
 read_only = true
+read_only_enforced = true
 
 [agent_runner.agents.pi.profiles.repl]
 args = ["--approve", "--print"]
