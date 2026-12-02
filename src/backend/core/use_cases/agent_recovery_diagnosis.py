@@ -1,0 +1,310 @@
+"""交付恢复耗尽后的只读诊断与有界恢复决策。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import subprocess
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, NoReturn
+
+from backend.core.shared.models.agent_runner import AgentCommitResult
+from backend.core.use_cases.agent_invocation import resolve_profile_spec
+from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
+from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
+from backend.core.use_cases.agent_runner_failure import (
+    HumanActionRequiredError,
+    MaxRetriesExceededError,
+    RecoveryStalledError,
+    can_fallback_after_recovery,
+)
+
+if TYPE_CHECKING:
+    from backend.core.use_cases.run_agent_execution_loop import AgentExecutionRequest
+
+_logger = logging.getLogger(__name__)
+RECOVERY_ACTIONS = ("continue", "switch", "human", "uncertain")
+RECOVERY_FIELDS = ("action", "reason", "evidence", "next_action")
+_RECOVERY_HANDOFF: ContextVar[str] = ContextVar("delivery_recovery_handoff", default="")
+
+
+@contextmanager
+def bound_recovery_handoff(summary: str) -> Iterator[None]:
+    """在一次候选执行内传递诊断上下文，退出时恢复，隔离并发 Issue。"""
+    token = _RECOVERY_HANDOFF.set(summary)
+    try:
+        yield
+    finally:
+        _RECOVERY_HANDOFF.reset(token)
+
+
+@dataclass(frozen=True)
+class RecoveryDecision:
+    """监督器的恢复决定；证据与下一步是可执行决定的必要条件。"""
+
+    action: str
+    reason: str
+    evidence: str
+    next_action: str
+
+    def render(self) -> str:
+        """输出用于日志、尝试历史和下一执行器交接的说明。"""
+        return (
+            f"[kc-recovery-decision] action={self.action}\n"
+            f"原因：{self.reason}\n证据：{self.evidence}\n下一步：{self.next_action}"
+        )
+
+
+class DiagnosedRecoveryError(MaxRetriesExceededError):
+    """已完成诊断的交付失败，只有 switch 决定允许进入备用执行器。"""
+
+    def __init__(
+        self, failure: MaxRetriesExceededError | RecoveryStalledError, decision: RecoveryDecision
+    ) -> None:
+        """保留诊断、原失败历史和供外层展示的原因。"""
+        super().__init__(failure.attempt_results)
+        self.decision = decision
+        self.args = (f"{failure}\n{decision.render()}",)
+
+
+class DiagnosedStalledRecoveryError(RecoveryStalledError):
+    """经诊断的停滞仍保留原发布边界，换人许可单独由决定表达。"""
+
+    def __init__(self, failure: RecoveryStalledError, decision: RecoveryDecision) -> None:
+        """保存原停滞指令、历史和恢复决定。"""
+        super().__init__(failure.directive, failure.attempt_results)
+        self.decision = decision
+        self.args = (f"{failure}\n{decision.render()}",)
+
+
+def parse_recovery_decision(response: str) -> RecoveryDecision:
+    """解析诊断 JSON；缺少证据或未知动作时保守保留不确定性。
+
+    Args:
+        response: 监督器返回的文本。
+
+    Returns:
+        有证据的恢复决定或明确标为 uncertain 的解析失败。
+    """
+    normalized = response.strip()
+    if normalized.startswith("```") and normalized.endswith("```"):
+        normalized = "\n".join(normalized.splitlines()[1:-1])
+    try:
+        payload = json.loads(normalized)
+    except (ValueError, TypeError):
+        payload = None
+    if isinstance(payload, dict):
+        fields = [payload.get(key) for key in RECOVERY_FIELDS]
+        if all(isinstance(value, str) and value.strip() for value in fields):
+            action, reason, evidence, next_action = (value.strip()[:4000] for value in fields)
+            if action in RECOVERY_ACTIONS:
+                return RecoveryDecision(action, reason, evidence, next_action)
+    return RecoveryDecision(
+        "uncertain",
+        "诊断输出缺少有效动作、证据或下一步。",
+        "未取得可用诊断结论。",
+        "检查原失败日志；未确认需要人工操作，不自动更换执行器。",
+    )
+
+
+def diagnose_delivery_recovery(
+    request: AgentExecutionRequest,
+    failure: MaxRetriesExceededError | RecoveryStalledError,
+) -> RecoveryDecision:
+    """使用 supervisor 的强制只读 profile 检查失败现场。
+
+    Args:
+        request: 当前执行请求，含真实工作区与生命周期配置。
+        failure: 已耗尽恢复或重复无进展的交付失败。
+
+    Returns:
+        一次有超时上限的诊断决定；调用失败不推断成人工阻塞。
+    """
+    from backend.core.use_cases.lifecycle_agent_resolution import (
+        resolve_lifecycle_agent,
+        resolve_lifecycle_model_selection,
+    )
+    from backend.core.use_cases.run_agent_once import (
+        drop_model_selection_for_agent,
+        extract_agent_response_text,
+        run_agent_with_prompt,
+    )
+
+    config = request.config
+    prompt = (
+        "你是交付恢复诊断员，只读检查现场，不修改文件、不执行有副作用的命令。"
+        "验证失败不等于执行器故障。读取失败命令对应的日志/证据、git diff 与历史尝试，"
+        "特别是 stdout/stderr 重定向后的证据文件。不得把一次登录失败或超时直接判成人工阻塞。"
+        "判断根因及是否存在新的可执行修复路径。"
+        "\ncontinue：当前执行器有未尝试过的具体修复路径，最多追加一次尝试；"
+        "\nswitch：代码或验证命令可修复，但当前执行器反复无效，说明为什么换人可能有效；"
+        "\nhuman：证据明确需要凭据、权限、外部操作或用户需求决定，说明具体人工动作；"
+        "\nuncertain：证据不足，明确未知项，不冒充人工阻塞。"
+        "\n预算耗尽本身不能作为 switch 或 human 的理由。不得放宽验收或绕过验证。"
+        "\n只返回一个 JSON 对象，字段："
+        + ", ".join(RECOVERY_FIELDS)
+        + "；action 只能为："
+        + ", ".join(RECOVERY_ACTIONS)
+        + "；其余字段必须为非空字符串。evidence 引用实际文件/日志，next_action 写具体下一步。"
+        + f"\nIssue #{request.issue.number}，当前执行器 {request.selected_agent}。"
+        + f"\n原始失败：{failure}\n"
+        + "\n\n".join(attempt.detail for attempt in failure.attempt_results)[-24000:]
+    )
+    try:
+        supervisor_agent = resolve_lifecycle_agent(
+            "supervisor",
+            config,
+            issue=request.issue,
+            selected_agent=request.selected_agent,
+        )
+        if not resolve_profile_spec(supervisor_agent, "generate", config).read_only_enforced:
+            raise ValueError("监督器 generate profile 不具备强制只读能力")
+        selection = drop_model_selection_for_agent(
+            supervisor_agent,
+            resolve_lifecycle_model_selection("supervisor", config, issue=request.issue),
+        )
+        response = run_agent_with_prompt(
+            supervisor_agent,
+            prompt,
+            request.worktree_path,
+            request.process_runner,
+            config=config,
+            capture_output=True,
+            profile="generate",
+            issue=request.issue,
+            invocation_phase="supervisor",
+            model_selection=selection,
+            timeout_seconds=config.stall_supervisor.diagnosis_timeout_seconds,
+            inactivity_timeout_seconds=config.stall_supervisor.diagnosis_inactivity_timeout_seconds,
+        )
+        return parse_recovery_decision(extract_agent_response_text(response))
+    except ClaimLeaseLost:
+        raise
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as diagnosis_error:
+        return RecoveryDecision(
+            "uncertain",
+            "只读恢复诊断未完成。",
+            str(diagnosis_error)[:1000],
+            "检查诊断调用和原失败证据；不自动更换执行器。",
+        )
+
+
+def execute_with_recovery_diagnosis(
+    request: AgentExecutionRequest,
+    execute: Callable[[AgentExecutionRequest], AgentCommitResult],
+) -> AgentCommitResult:
+    """在既有恢复耗尽后诊断一次；继续动作最多新增一次执行，不递归诊断。
+
+    Args:
+        request: 原始执行上下文。
+        execute: 既有实现、验证与交付循环，不替换其门禁。
+
+    Returns:
+        成功交付结果，包含追加执行前的历史。
+
+    Raises:
+        HumanActionRequiredError: 有证据的人工障碍。
+        MaxRetriesExceededError: 未解决或经诊断允许交接的失败。
+    """
+    handoff = _RECOVERY_HANDOFF.get()
+    if handoff:
+        request = _with_recovery_prompt(request, handoff)
+    try:
+        return execute(request)
+    except (MaxRetriesExceededError, RecoveryStalledError) as failure:
+        if can_fallback_after_recovery(failure):
+            raise
+        decision = diagnose_delivery_recovery(request, failure)
+        summary = _record_decision(request, failure, decision)
+        if decision.action == "human":
+            raise HumanActionRequiredError(
+                request.issue.number,
+                CheckActionDirective(
+                    "human_action_required",
+                    decision.reason + "\n" + decision.evidence,
+                    decision.next_action,
+                ),
+                failure.attempt_results,
+            ) from failure
+        if decision.action != "continue":
+            _raise_diagnosed_failure(failure, decision)
+        retry_request = replace(
+            request,
+            config=replace(
+                request.config, runner=replace(request.config.runner, max_recovery_attempts=0)
+            ),
+            resume_session_id=None,
+        )
+        try:
+            recovered = execute(
+                _with_recovery_prompt(
+                    retry_request,
+                    "\n\n".join(attempt.detail for attempt in failure.attempt_results)[-24000:]
+                    + "\n"
+                    + summary,
+                )
+            )
+        except (MaxRetriesExceededError, RecoveryStalledError) as retry_failure:
+            retry_failure.attempt_results = failure.attempt_results + retry_failure.attempt_results
+            exhausted = RecoveryDecision(
+                "uncertain",
+                "诊断建议的追加修复仍失败，停止自动恢复。",
+                decision.evidence,
+                "检查追加尝试的失败原因，未确认人工障碍。",
+            )
+            _record_decision(request, retry_failure, exhausted)
+            _raise_diagnosed_failure(retry_failure, exhausted)
+        return replace(
+            recovered, attempt_results=failure.attempt_results + recovered.attempt_results
+        )
+
+
+def _record_decision(
+    request: AgentExecutionRequest,
+    failure: MaxRetriesExceededError | RecoveryStalledError,
+    decision: RecoveryDecision,
+) -> str:
+    """把恢复决定写入同一份日志和尝试历史，供后续交接复用。"""
+    summary = decision.render()
+    _logger.warning("Issue #%d: %s", request.issue.number, summary)
+    if failure.attempt_results:
+        last_attempt = failure.attempt_results[-1]
+        failure.attempt_results[-1] = replace(
+            last_attempt,
+            detail=f"{last_attempt.detail}\n\n{summary}",
+        )
+        if request.on_attempt_recorded:
+            request.on_attempt_recorded(failure.attempt_results[-1], failure.attempt_results)
+    return summary
+
+
+def _raise_diagnosed_failure(
+    failure: MaxRetriesExceededError | RecoveryStalledError,
+    decision: RecoveryDecision,
+) -> NoReturn:
+    """保留停滞异常的发布边界，避免未知结论触发耗尽交接的 Draft PR 副作用。"""
+    if isinstance(failure, RecoveryStalledError):
+        raise DiagnosedStalledRecoveryError(failure, decision) from failure
+    raise DiagnosedRecoveryError(failure, decision) from failure
+
+
+def _with_recovery_prompt(request: AgentExecutionRequest, summary: str) -> AgentExecutionRequest:
+    """同执行器追加与跨执行器交接共用原恢复提示词，保留原验收上下文。"""
+    return replace(
+        request,
+        prompt_override=(request.prompt_override or "")
+        + "\n"
+        + build_recovery_prompt(
+            request.issue,
+            request.worktree_path,
+            recovery_attempt=1,
+            max_recovery_attempts=1,
+            failure_summary=summary,
+            evidence_dir=resolve_issue_evidence_relpath(request.config, request.issue),
+        ),
+    )

@@ -92,6 +92,12 @@ from backend.core.use_cases.agent_runner_failure import (
     RecoveryStalledError,
     UnrecoverableError,
     format_attempt_history,
+    can_fallback_after_recovery,
+)
+from backend.core.use_cases.agent_recovery_diagnosis import (
+    DiagnosedRecoveryError,
+    DiagnosedStalledRecoveryError,
+    bound_recovery_handoff,
 )
 from backend.core.use_cases.agent_runner_failure_marking import (
     _mark_issue_blocked,
@@ -460,8 +466,9 @@ def run_issue_with_agent_fallback(
     preset). A candidate that carries a preset additionally passes
     ``fallback_preset=<name>`` so the implementation stage applies that
     preset's model binding only when the chain actually reaches this
-    candidate. The chain advances to the next agent when an agent exhausts its
-    recovery budget (:class:`MaxRetriesExceededError`), hits a provider
+    candidate. 只有明确的执行器调用故障才允许恢复耗尽后回退；
+    交付失败须先经过有证据的恢复诊断，switch 才允许更换执行器。
+    The chain advances when an agent hits a provider
     capacity limit (:class:`ProviderCapacityError`), or dies from an
     unclassified execution accident (:class:`AgentExecutionError`, e.g. a
     wall-clock timeout), and skips an agent whose
@@ -496,6 +503,7 @@ def run_issue_with_agent_fallback(
     candidate_specs = fallback_specs[: max_switches + 1]
     combined_attempts: list[AttemptResult] = []
     last_switch_exc: Exception | None = None
+    recovery_handoff = ""
     for candidate_index, candidate_spec in enumerate(candidate_specs):
         candidate_agent = candidate_spec.agent
         is_last_candidate = candidate_index == len(candidate_specs) - 1
@@ -509,12 +517,24 @@ def run_issue_with_agent_fallback(
             "on_attempt_recorded": on_attempt_recorded,
             "on_agent_usage": on_agent_usage,
         }
+        if candidate_index > 0:
+            # 已花掉的恢复机会不随换人重置；每个候选只保留一次首尝试。
+            process_kwargs["config"] = replace(
+                config,
+                runner=replace(
+                    config.runner,
+                    max_recovery_attempts=max(
+                        0, config.runner.max_recovery_attempts - len(combined_attempts)
+                    ),
+                ),
+            )
         # 候选 preset 只在链条**真正轮到该候选**时下发；无 preset 候选（含全部
         # 旧配置路径）不追加关键字，行为与今天逐字节一致。
         if candidate_spec.preset:
             process_kwargs["fallback_preset"] = candidate_spec.preset
         try:
-            process_for_agent(**process_kwargs)
+            with bound_recovery_handoff(recovery_handoff):
+                process_for_agent(**process_kwargs)
             return candidate_agent
         except (
             UnrecoverableError,
@@ -552,6 +572,19 @@ def run_issue_with_agent_fallback(
                     candidate_agent,
                 )
             )
+            if isinstance(exc, (MaxRetriesExceededError, RecoveryStalledError)):
+                if isinstance(exc, (DiagnosedRecoveryError, DiagnosedStalledRecoveryError)):
+                    allow_switch = exc.decision.action == "switch"
+                    recovery_handoff = (
+                        "\n\n".join(attempt.detail for attempt in exc.attempt_results)[-24000:]
+                        + "\n"
+                        + exc.decision.render()
+                    )
+                else:
+                    allow_switch = can_fallback_after_recovery(exc)
+                if not allow_switch:
+                    exc.attempt_results = combined_attempts
+                    raise
             last_switch_exc = exc
             if is_last_candidate:
                 break

@@ -233,7 +233,9 @@ def execute_agent_request(request: AgentExecutionRequest) -> AgentCommitResult:
             ),
         )
     )
-    return run_agent_until_committed(request_with_resume_session)
+    from backend.core.use_cases.agent_recovery_diagnosis import execute_with_recovery_diagnosis
+
+    return execute_with_recovery_diagnosis(request_with_resume_session, run_agent_until_committed)
 
 
 def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResult:

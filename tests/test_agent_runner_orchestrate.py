@@ -1027,7 +1027,11 @@ def _preflight_ok_runner() -> FakeProcessRunner:
 
 def _attempt(detail: str, failure_type: FailureType) -> AttemptResult:
     return AttemptResult(
-        attempt_number=1, failure_type=failure_type, recovered=False, detail=detail
+        attempt_number=1,
+        failure_type=failure_type,
+        recovered=False,
+        detail=detail,
+        failure_phase="agent" if failure_type == FailureType.AGENT_ERROR else None,
     )
 
 
@@ -1065,29 +1069,47 @@ def test_fallback_switches_on_provider_capacity() -> None:
     assert calls == ["claude", "codex"]
 
 
-def test_fallback_switches_on_max_retries_exhausted() -> None:
-    """An agent that exhausts its recovery budget hands off to the next agent."""
+@pytest.mark.parametrize(
+    ("failure_type", "failure_phase"),
+    [
+        (FailureType.NO_COMMITS, "agent"),
+        (FailureType.VERIFICATION_FAILED, "verification"),
+        (FailureType.AGENT_ERROR, "commit"),
+        (FailureType.AGENT_ERROR, None),
+    ],
+)
+def test_fallback_keeps_agent_on_delivery_recovery_exhaustion(
+    failure_type: FailureType,
+    failure_phase: str | None,
+) -> None:
+    """交付恢复耗尽保留原异常，不启动备用执行器。"""
     config = AppConfig(runner=RunnerConfig(agent_fallback_order=("claude", "codex")))
     process_for_agent, calls = _agent_outcomes(
         {
-            "claude": MaxRetriesExceededError([_attempt("no commits", FailureType.NO_COMMITS)]),
+            "claude": MaxRetriesExceededError(
+                [
+                    AttemptResult(
+                        1, failure_type, False, "delivery failed", failure_phase=failure_phase
+                    )
+                ]
+            ),
             "codex": None,
         }
     )
 
-    used_agent = run_issue_with_agent_fallback(
-        issue=_fallback_issue("agent/claude"),
-        config=config,
-        agent="auto",
-        process_for_agent=process_for_agent,
-    )
+    with pytest.raises(MaxRetriesExceededError):
+        run_issue_with_agent_fallback(
+            issue=_fallback_issue("agent/claude"),
+            config=config,
+            agent="auto",
+            process_for_agent=process_for_agent,
+        )
 
-    assert used_agent == "codex"
-    assert calls == ["claude", "codex"]
+    assert calls == ["claude"]
 
 
-def test_fallback_switches_agents_when_recovery_stalls() -> None:
-    """A repeated check failure lets the configured fallback agent try next."""
+def test_fallback_keeps_agent_when_recovery_stalls() -> None:
+    """重复检查失败不更换执行器。"""
     config = AppConfig(runner=RunnerConfig(agent_fallback_order=("claude", "codex")))
     process_for_agent, calls = _agent_outcomes(
         {
@@ -1103,15 +1125,15 @@ def test_fallback_switches_agents_when_recovery_stalls() -> None:
         }
     )
 
-    used_agent = run_issue_with_agent_fallback(
-        issue=_fallback_issue("agent/claude"),
-        config=config,
-        agent="auto",
-        process_for_agent=process_for_agent,
-    )
+    with pytest.raises(RecoveryStalledError):
+        run_issue_with_agent_fallback(
+            issue=_fallback_issue("agent/claude"),
+            config=config,
+            agent="auto",
+            process_for_agent=process_for_agent,
+        )
 
-    assert used_agent == "codex"
-    assert calls == ["claude", "codex"]
+    assert calls == ["claude"]
 
 
 def test_fallback_switches_on_agent_execution_error() -> None:
@@ -1238,10 +1260,8 @@ def test_fallback_respects_max_agent_switches() -> None:
     )
     process_for_agent, calls = _agent_outcomes(
         {
-            "claude": MaxRetriesExceededError([_attempt("claude failed", FailureType.NO_COMMITS)]),
-            "codex": MaxRetriesExceededError(
-                [_attempt("codex failed", FailureType.VERIFICATION_FAILED)]
-            ),
+            "claude": MaxRetriesExceededError([_attempt("claude failed", FailureType.AGENT_ERROR)]),
+            "codex": MaxRetriesExceededError([_attempt("codex failed", FailureType.AGENT_ERROR)]),
             "kimi": None,
         }
     )
@@ -1279,7 +1299,7 @@ def test_fallback_budget_counts_candidate_steps_not_agent_names() -> None:
 
     def process_for_agent(*, agent: str, **kwargs: object) -> None:
         tried.append((agent, kwargs.get("fallback_preset")))
-        raise MaxRetriesExceededError([_attempt(f"{agent} failed", FailureType.NO_COMMITS)])
+        raise MaxRetriesExceededError([_attempt(f"{agent} failed", FailureType.AGENT_ERROR)])
 
     with pytest.raises(MaxRetriesExceededError):
         run_issue_with_agent_fallback(
@@ -1297,7 +1317,7 @@ def test_fallback_merges_attempt_history_with_agent_labels() -> None:
     config = AppConfig(runner=RunnerConfig(agent_fallback_order=("claude", "codex")))
     process_for_agent, _calls = _agent_outcomes(
         {
-            "claude": MaxRetriesExceededError([_attempt("claude failed", FailureType.NO_COMMITS)]),
+            "claude": MaxRetriesExceededError([_attempt("claude failed", FailureType.AGENT_ERROR)]),
             "codex": ProviderCapacityError(
                 "codex at capacity",
                 [_attempt("codex capacity", FailureType.PROVIDER_CAPACITY)],
@@ -1640,7 +1660,7 @@ def test_run_once_marks_failed_with_merged_history_when_all_agents_fail(
 
     def _fake_process_ready_issue(*, agent: str, **_kwargs: object) -> None:
         raise MaxRetriesExceededError(
-            [_attempt(f"{agent} produced no commits", FailureType.NO_COMMITS)]
+            [_attempt(f"{agent} executor crashed", FailureType.AGENT_ERROR)]
         )
 
     monkeypatch.setattr(orchestrate, "_process_ready_issue", _fake_process_ready_issue)
