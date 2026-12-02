@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from contextvars import ContextVar, Token
 from dataclasses import asdict, dataclass, replace
@@ -69,6 +69,48 @@ class IssueRefreshTarget:
     repository: RepositoryRunContext
     issue_number: int
     pr_number: int | None = None
+
+
+class MonitorSyncIssueRefreshStore(IssueRefreshStore, Protocol):
+    """全仓同步读取现存单条观察所需的存储端口。"""
+
+    def read_monitor_snapshot_state(
+        self,
+    ) -> tuple[list[MonitorSnapshotEntry], list[MonitorIssueRefresh]]:
+        """读取快照及其单条观察。"""
+        ...
+
+
+def refresh_unscanned_monitor_issues(
+    store: MonitorSyncIssueRefreshStore,
+    repository: RepositoryRunContext,
+    overview: dict[str, Any],
+    github_client_factory: Callable[[Path], IGitHubClient],
+) -> None:
+    """补查全仓扫描未覆盖、仍以开放状态显示的单条观察。"""
+    _, issue_refreshes = store.read_monitor_snapshot_state()
+    scanned_numbers = {
+        issue["number"] for key in ("issues", "tracked_issues") for issue in overview.get(key, [])
+    }
+    github_client = None
+    for refresh in issue_refreshes:
+        if refresh.repo_id != repository.repo_id or refresh.issue_number in scanned_numbers:
+            continue
+        try:
+            if json.loads(refresh.payload_json)["issue"]["state"].lower() != "open":
+                continue
+            if github_client is None:
+                github_client = github_client_factory(repository.repo_path)
+            refresh_monitor_issue(
+                store, github_client, IssueRefreshTarget(repository, refresh.issue_number)
+            )
+        except Exception as exc:  # noqa: BLE001 - 单条读取失败保留旧观察。
+            _logger.warning(
+                "Monitor refresh failed for %s#%s: %s",
+                repository.repo_id,
+                refresh.issue_number,
+                exc,
+            )
 
 
 def apply_issue_refresh(overview: dict[str, Any], issue_payload: dict[str, Any]) -> None:

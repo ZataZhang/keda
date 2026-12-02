@@ -36,7 +36,11 @@ from backend.core.use_cases.agent_runner_monitor import (
     build_issue_snapshot,
     build_overview,
 )
-from backend.core.use_cases.monitor_issue_refresh import IssueRefreshStore
+from backend.core.use_cases.monitor_issue_refresh import (
+    IssueRefreshStore,
+    MonitorSyncIssueRefreshStore,
+    refresh_unscanned_monitor_issues,
+)
 from backend.core.use_cases.monitor_snapshots import (
     MonitorSyncCoordinator,
     MonitorSyncError,
@@ -405,8 +409,8 @@ def _build_overview_response(
     Args:
         repo_ids: Optional whitelist of repository IDs to include. ``None``
             means all enabled repositories.
-        include_tracked_issues: 是否额外读取运行账本里的 Issue 当前状态。仅周期
-            快照写入路径开启；普通 ``/overview`` 请求保持只读队列口径，避免
+        include_tracked_issues: 是否补扫账本与单条观察中的 Issue。仅持久化
+            快照的同步路径开启；普通 ``/overview`` 请求保持只读队列口径，避免
             每次页面刷新都为历史 Issue 产生额外 GitHub 调用。
     """
     settings = load_fresh_agent_runner_settings()
@@ -435,6 +439,18 @@ def _build_overview_response(
             status_code=500, detail=f"Failed to build monitoring overview: {exc}"
         ) from exc
     overview_payload = _serialize_monitoring(result)
+    if include_tracked_issues:
+        store = cast(MonitorSyncIssueRefreshStore, create_console_store())
+        contexts_by_id = {context.repo_id: context for context in repository_contexts}
+        for repository_payload in overview_payload["repositories"]:
+            if repository_payload.get("sync_error"):
+                continue
+            refresh_unscanned_monitor_issues(
+                store,
+                contexts_by_id[repository_payload["repo_id"]],
+                repository_payload,
+                github_client_factory,
+            )
     overview_payload["unreachable_repositories"] = [
         _serialize_monitoring(failure) for failure in resolution_failures
     ]

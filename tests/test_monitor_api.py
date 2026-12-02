@@ -72,12 +72,15 @@ def monitor_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Simp
         ),
     )
     # 快照读取路径不允许现场扫描 GitHub：任何调用直接判失败。
+    build_overview_response = agent_runner_routes._build_overview_response
     monkeypatch.setattr(
         agent_runner_routes,
         "_build_overview_response",
         lambda repo_ids=None: pytest.fail("快照读取路径不得触发实时扫描"),
     )
-    return SimpleNamespace(store=store, db_path=db_path)
+    return SimpleNamespace(
+        store=store, db_path=db_path, build_overview_response=build_overview_response
+    )
 
 
 def _seed_snapshot(store: SqliteConsoleStore, repo_id: str, scanned_at: str) -> None:
@@ -364,6 +367,69 @@ def test_overview_job_persists_snapshot_without_rescanning(
         "2026-09-16T02:00:00+00:00",
     )
     assert [entry["repo_id"] for entry in job["payload"]["repositories"]] == ["repo-a"]
+
+
+def test_overview_job_refreshes_unlabelled_issue_from_single_issue_observation(
+    monitor_environment: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """手动同步补查未入队且无运行记录的卡片，并保留合并后的 PR。"""
+    from backend.core.shared.models.agent_runner import (
+        AppConfig,
+        IssueSummary,
+        RepositoryRunContext,
+    )
+    from backend.core.use_cases.monitor_issue_refresh import record_confirmed_monitor_issue
+    from tests.conftest import FakeProcessRunner
+
+    store = monitor_environment.store
+    repository = RepositoryRunContext("repo-a", "Repo A", Path("."), AppConfig())
+    issue_url = "https://example.test/issues/448"
+    pr_url = "https://example.test/pull/451"
+    record_confirmed_monitor_issue(
+        store,
+        repository,
+        IssueSummary(448, "External change", issue_url, "", ()),
+        {"number": 451, "url": pr_url, "merged": False},
+    )
+    calls: list[tuple[str, int]] = []
+
+    def get_issue(number: int) -> IssueSummary:
+        calls.append(("issue", number))
+        return IssueSummary(number, "External change", issue_url, "", (), state="closed")
+
+    def get_pr(number: int) -> dict:
+        calls.append(("pr", number))
+        return {"number": number, "url": pr_url, "merged": True}
+
+    github_client = SimpleNamespace(
+        list_ready_issues=lambda *_args: [],
+        get_issue=get_issue,
+        get_pull_request_monitor_state=get_pr,
+    )
+    monkeypatch.setattr(
+        agent_runner_routes, "_build_overview_response", monitor_environment.build_overview_response
+    )
+    monkeypatch.setattr(agent_runner_routes, "load_fresh_agent_runner_settings", lambda: object())
+    monkeypatch.setattr(
+        agent_runner_routes,
+        "resolve_repository_targets_with_diagnostics",
+        lambda _: ([repository], []),
+    )
+    monkeypatch.setattr(
+        agent_runner_routes,
+        "_get_monitoring_dependencies",
+        lambda: (lambda _path: github_client, FakeProcessRunner()),
+    )
+    job = _install_job(monkeypatch, ["repo-a"])
+
+    agent_runner_routes._run_overview_job("job-under-test", ["repo-a"])
+
+    assert job["status"] == "completed", job["error"]
+    assert calls == [("issue", 448), ("pr", 451)]
+    response = client.get(SNAPSHOTS_URL).json()
+    row = response["repositories"][0]["overview"]["tracked_issues"][0]
+    assert (row["number"], row["state"], row["pr"]["merged"]) == (448, "closed", True)
 
 
 def test_overview_job_fails_when_snapshot_write_fails(
