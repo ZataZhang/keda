@@ -90,7 +90,12 @@ class RunProgressStream:
                 self._phase_started_monotonic = time.monotonic()
                 self._active_next_action = None
             self._active_phase = event_phase
-            if event_detail is not None:
+            preserve_fix_detail = (
+                event_phase == "fix"
+                and progress_event.lifecycle_event == "invocation_started"
+                and self._active_detail.startswith("第 ")
+            )
+            if event_detail is not None and not preserve_fix_detail:
                 self._active_detail = event_detail
             if event_next_action is not None:
                 self._active_next_action = event_next_action
@@ -102,7 +107,7 @@ class RunProgressStream:
                 "repo_id": progress_event.repo_id,
                 "issue_number": progress_event.issue_number,
                 "lifecycle_event": progress_event.lifecycle_event,
-                "phase": event_phase,
+                "phase": progress_event.phase,
                 "status": progress_event.status,
                 "detail": event_detail,
                 "next_action": event_next_action,

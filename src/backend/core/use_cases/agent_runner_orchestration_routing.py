@@ -97,27 +97,12 @@ def _process_routed_issue(
                         "deferred": "任务已延期，等待外部条件恢复",
                         "failed": "任务失败，需检查原因并决定后续处理",
                     }
-                    progress_phase_by_event = {
-                        "started": "implementation",
-                        "claimed": "implementation",
-                        "attempt": "implementation",
-                        "retry": "fix",
-                        "recovered": "verification",
-                        "validation_started": "verification",
-                        "validation_failed": "verification",
-                        "validation_passed": "verification",
-                        "review_started": "review",
-                        "review_passed": "review",
-                        "implementation_completed": "complete",
-                    }
                     routing.progress_callback(
                         RunProgressEvent(
                             repo_id=routing.effective_repo_id,
                             issue_number=issue.number,
                             lifecycle_event=progress_record.event_type,
-                            phase=progress_phase_by_event.get(
-                                progress_record.event_type, progress_record.phase
-                            ),
+                            phase=progress_record.phase,
                             status=progress_record.status,
                             occurred_at=progress_record.occurred_at,
                             detail=progress_detail_by_event.get(
