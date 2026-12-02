@@ -6261,6 +6261,30 @@ uv run kc agent doctor --protocols
 
 doctor 对三类坏输入分别非零退出并在 stderr 指名原因：agent 未注册、`bin` 不在 `PATH`、引用未注册协议。改完配置后先跑 doctor，再考虑投真实任务。写配置这一步可以用 [`kc agent add`](#agent-add-registration)（预览 / `--write` 落盘）代替手写 TOML；这台机器装了谁看 [`kc agent list`](#agent-availability-facts)，选谁作为阶段执行者用 [`kc agent setup`](#agent-setup-guide)。
 
+### 直接调用执行器（`kc agent exec`）
+
+需要主 Agent 或脚本脱离 GitHub Issue/PR 流程、直接调用已注册执行器（如 `codex`、`claude` 或自定义 agent）时，使用 `kc agent exec`：
+
+```bash
+# 默认可写（run profile），在当前目录执行并输出结构化 JSON
+uv run kc agent exec --agent codex "检查并修复边界条件" --json
+
+# 指定工作目录与只读模式（generate profile）
+uv run kc agent exec --agent codex --cwd /path/to/repo --read-only "总结当前模块结构" --json
+
+# 一次性指定模型与推理深度，或复用命名预设
+uv run kc agent exec --agent codex --model gpt-5.3-codex --reasoning-effort high "审查改动" --json
+uv run kc agent exec --preset review-codex --read-only "只读审查" --json
+
+# 续传上一次返回的 session_id，或从 stdin 传入长提示词
+uv run kc agent exec --agent codex --resume <session_id> "补齐单测" --json
+uv run kc agent exec --agent codex - --json < prompt.txt
+```
+
+- **默认可写**：未传 `--read-only` 时使用执行器的 `run` profile；传入 `--read-only` 时切换为 `generate` profile。
+- **执行器与模型解析**：复用 `build_agent_invocation`、输出协议中继与超时保护。未传 `--agent` 和 `--preset` 时默认沿用 `implementation` 阶段配置的执行器；同时传入冲突的 `--agent` 与 `--preset` 会立即以退出码 `2` 报错。
+- **机读输出（`--json`）**：stdout 仅输出单个 JSON 对象，包含 `agent`、`profile`、`read_only`、`cwd`、`exit_code`、`text`、`stderr`、`duration_seconds`、`session_id`、`resumed_session_id`、`reported_model`、`preset`、`requested_model`、`requested_reasoning_effort` 与 `usage`（token 用量，不可用时为 `null`）。子进程非零退出时仍输出该 JSON 并透传退出码。
+
 ### 完整范例：pi
 
 pi（`@earendil-works/pi-coding-agent`）的注册块如下（内置默认已生效；写进 `config.toml` 只是为了作为出厂注册块的可抄写参考）：

@@ -150,3 +150,20 @@ Execution and calibration require macOS/Linux. GitHub issue and PR operations in
 local fixtures. A finished matrix may contain wrong answers or timeouts. Exit 1 instead indicates
 failed calibration or missing/invalid benchmark data. Check per-cell logs before interpreting scores.
 Use unique output directories so earlier records remain available.
+
+## Direct executor invocation (`kc agent exec`)
+
+Invoke any registered executor (such as `codex` or `claude`) directly in a working directory without GitHub Issue/PR workflow overhead:
+
+- Default mode is writable (`run` profile); pass `--read-only` to use the read-only `generate` profile.
+- Pass `--agent <name>` or `--preset <name>` (omitting both falls back to the configured `implementation` agent; conflicting `--agent` and `--preset` exits `2`).
+- Pass the prompt as a positional argument, `-` for stdin, or omit it when stdin is piped.
+- Always pass `--json` for programmatic callers (`agent`, `profile`, `read_only`, `cwd`, `exit_code`, `text`, `stderr`, `duration_seconds`, `session_id`, `resumed_session_id`, `reported_model`, `preset`, `requested_model`, `requested_reasoning_effort`, `usage`).
+
+Examples:
+
+- `kc agent exec --agent codex --json` (piped stdin, writable default)
+- `kc agent exec --agent codex --cwd <dir> --read-only --json`
+- `kc agent exec --agent codex --model <id> --reasoning-effort <level> --json`
+- `kc agent exec --preset <name> --read-only --json`
+- `kc agent exec --agent codex --resume <session_id> --json`
