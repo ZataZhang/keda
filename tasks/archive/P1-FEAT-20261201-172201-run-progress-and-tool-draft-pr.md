@@ -5,7 +5,7 @@
 > ✅ **交付前置**：无，可立即开工。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> ⏸️ **验收状态**：验证阻塞 — 最终提交树已独立验证通过；当前环境无法打开 runner 状态数据库，PR / CI 人审呈递与 runner 交接尚未完成。
+> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 3 项 Human-Confirmed 未确认，证据包见 §9。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 本 PRD 分两层：**Part A · 人审层**供需求方快速审阅问题、行为样例与关键决策，无需阅读代码路径或命令；**Part B · 执行器层**供实现者按仓库架构与验收契约落地。§1 与 §2 中的确认框归人工所有，由人工审阅并勾选后开始实现。
@@ -579,12 +579,20 @@ No external validation required; repository evidence was sufficient.
 
 ### Final Reconciliation
 
-- Outcome: 最终实现与 §1 行为样例、§7.6、§10 功能需求及 §11 非目标一致；未新增迁移或表结构。独立 verifier 在最终记录排除树 `e8bdfef7bd64070b8947821a958826baa97e9ded` 上给出 `PASS`；121 项定向测试、rv-1 至 rv-5、架构检查及严格文档构建均通过。
-- Validation blocker: `kc blocked-continue --issue 474 --repo "$PWD"` 在当前受限环境启动前报 `unable to open database file`。代码和证据已验证，但 runner 状态交接及 PR / CI review surface 尚未更新；本次未推送远端分支或修改 GitHub 状态。
-- Validation follow-up: 在可访问 runner 本机状态数据库的环境执行 `kc blocked-continue --issue 474`，让 runner 登记已验证提交、同步 PR / CI review surface 与证据哈希；完成后再将验收状态横幅转为待人工验收。
-- Human-Confirmed: 三项人工验收仍保持未勾选；在 runner 发布可审查的 PR review surface 前不移交人工验收。
+- Outcome: 最终实现与 §1 行为样例、§7.6、§10 功能需求及 §11 非目标一致；未新增迁移或表结构。独立 verifier 在最终记录排除树 `e8bdfef7bd64070b8947821a958826baa97e9ded` 上给出 `PASS`；121 项定向测试、rv-1 至 rv-5、架构检查及严格文档构建均通过。执行者随后在实现未变的树上重放 manifest，当前证据仍为 5/5 通过；当前产物哈希与运行时间见 §9 evidence report。
+- Validation blocker: 上一轮 runner 因缺少 `.agent-runner/commit-request.json` 未能处理交付请求。当前修复补齐该请求；runner 尚未处理新请求或同步 PR / CI review surface。本次未推送远端分支或修改 GitHub 状态。
+- Validation follow-up: 由 runner 处理当前 `.agent-runner/commit-request.json`，在其提交后的干净树上记录交付状态和当前证据哈希，并同步 PR / CI review surface。
+- Human-Confirmed: 三项人工验收仍保持未勾选；§9.1 本地呈递产物可供审阅，远端 PR / CI review surface 待 runner 同步。
 
 ## Change Log
+
+### 刷新当前 RV-1 产物并补齐提交请求状态
+- Type: evidence
+- Before: 独立 verifier 报告中的 rv-1 哈希对应 verifier 当时的历史产物；随后执行者复跑刷新了当前 rv-1 文件，但报告仍引用旧哈希，Final Reconciliation 仍记录前一轮缺少提交请求的状态。
+- After: 记录独立 verifier 当时的证据身份，并新增执行者 2026-12-02 manifest 5/5 复跑及当前 rv-1 哈希；Final Reconciliation 更新为当前提交请求待 runner 处理。
+- Reason: 保持报告哈希与当前证据文件可核对，并准确表达本次恢复后的交接状态。
+- Impact: 只更新证据摘要和交接记录；实现代码、验证 oracle 与 Acceptance Checklist 均未改变，三项 Human-Confirmed 继续保持未勾选。
+- Review: `kc evidence check --evidence tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr --output json` 已通过 5/5；独立 verifier 的 PASS 仍绑定其报告所列提交与树，本次复跑未冒充新的独立 verdict。
 
 ### 校正验收状态横幅
 - Type: doc
@@ -673,3 +681,11 @@ No external validation required; repository evidence was sufficient.
 - Reason: 基于 FreshAI #160 实跑反馈与用户确认的架构方向（方式 A + 纯 tool 化 `draft_pr`）。
 - Impact: 待人工审阅确认 §1 与 §2 勾选框。
 - Review: 待人工审阅
+
+### 对齐验收状态横幅与清单
+- Type: doc
+- Before: `> ⏸️ **验收状态**：验证阻塞 — 最终提交树已独立验证通过；当前环境无法打开 runner 状态数据库，PR / CI 人审呈递与 runner 交接尚未完成。`
+- After: `> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 3 项 Human-Confirmed 未确认，证据包见 §9。`
+- Reason: runner gate 报告执行器未完成项为 0，仍有 3 项 Human-Confirmed 未确认，横幅须与 Acceptance Checklist 状态一致。
+- Impact: 只更新验收状态横幅；未勾选、取消勾选或改写任何 Acceptance Checklist 项。
+- Review: 已核对 §9；3 项 Human-Confirmed 均保持未勾选。

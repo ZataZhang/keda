@@ -16,7 +16,7 @@
 - The Title annotation repair preserves body text before and after `Title:` with or without a closing anchor; its regression test passed.
 - The progress documentation now shows `draft_pr_published` as a lifecycle event and `complete` as the final `run.finished.phase`, matching the captured real entry-point run.
 
-## Evidence Identity
+## Evidence Identity At Independent Verification
 
 - `evidence.json`: `bd54bdb00d7c53c23a7ceb6042ceddf2426fb5179b282df1a2db59de303f5b69`
 - `rv-1-progress-cli.txt`: `ebf6744fe90696db908a956d736dbd31520231fe177b90bbe87237dfa202ca65`
@@ -24,6 +24,19 @@
 - `rv-3-anchor-relax.txt`: `5e7445ce33f282d12c27d12e27debd2a015d0a896c01648ee1c6c71126e0d1c9`
 - `rv-4-summary-missing-fallback.txt`: `e9d8f7eefb84c152841ae1fdb69beaf545644d3861e02ff5e6da4ddd221390b0`
 - `rv-5-publish-pr-tool.txt`: `3bc13a8c41a65d7f84fe006cae134ee5eb1b8c5c21c2ba039713eb90481a54cc`
+
+## Post-verifier Executor Replay
+
+On 2026-12-02, the executor reran the manifest against the unchanged implementation tree to refresh the referenced evidence artifacts. This replay is not a new independent-verifier verdict; it passed **5/5** with no manifest errors or timeouts. RV-1 completed in 89.734 seconds; RV-2 through RV-5 completed in 1.350, 1.192, 1.087, and 1.782 seconds.
+
+- Current `evidence.json`: `bd54bdb00d7c53c23a7ceb6042ceddf2426fb5179b282df1a2db59de303f5b69`
+- Current `rv-1-progress-cli.txt`: `cc72ff3e1fd022fccd0e857750f0ea33907e83ef4b2b13413413c7e85cf97863`
+- Current `rv-2-summary-consume.txt`: `7e2f914659abdf322411ca18c2dda802a0c3b528485027509c146029b8fc5b51`
+- Current `rv-3-anchor-relax.txt`: `5e7445ce33f282d12c27d12e27debd2a015d0a896c01648ee1c6c71126e0d1c9`
+- Current `rv-4-summary-missing-fallback.txt`: `e9d8f7eefb84c152841ae1fdb69beaf545644d3861e02ff5e6da4ddd221390b0`
+- Current `rv-5-publish-pr-tool.txt`: `3bc13a8c41a65d7f84fe006cae134ee5eb1b8c5c21c2ba039713eb90481a54cc`
+
+The implementation files were not changed by this replay. The prior independent PASS remains bound to the verified commit and tree above.
 
 ## Limits And Runner Handoff
 
