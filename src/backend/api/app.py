@@ -25,6 +25,7 @@ from backend.api.routes import (
     agent_runner_console,
     agent_runner_console_evaluation,
     agent_runner_console_issues,
+    agent_runner_console_loops,
     agent_runner_console_runtime,
     agent_runner_console_runs,
     agent_runner_idea_inbox,
@@ -113,6 +114,7 @@ def create_app() -> FastAPI:
     application.include_router(agent_runner.router, prefix="/api/v1")
     application.include_router(agent_runner_console.router, prefix="/api/v1")
     application.include_router(agent_runner_console_issues.router, prefix="/api/v1")
+    application.include_router(agent_runner_console_loops.router, prefix="/api/v1")
     application.include_router(agent_runner_console_runtime.router, prefix="/api/v1")
     application.include_router(agent_runner_console_runs.router, prefix="/api/v1")
     application.include_router(agent_runner_console_evaluation.router, prefix="/api/v1")

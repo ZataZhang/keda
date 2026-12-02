@@ -19,7 +19,7 @@ import { prettyLabel } from "@/components/agent-runner/label-variant";
 import type { RuntimeTaskEntry, RuntimeTaskStatus } from "@/lib/api/types";
 import { handleExternalLinkClick } from "@/lib/open-external";
 import { cn, formatLocalDateTime } from "@/lib/utils";
-import { isQueuedRuntimeTask } from "@/lib/runtime-task";
+import { extractLoopId, isLoopRuntimeTask, isQueuedRuntimeTask } from "@/lib/runtime-task";
 
 import { RuntimeTaskHumanReviewPage } from "./runtime-task-evidence-page";
 import { RuntimeTaskExecutor, RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
@@ -130,6 +130,7 @@ export function RuntimeTaskList({
   truncated = false,
 }: RuntimeTaskListProps) {
   const [statusFilter, setStatusFilter] = useState<RuntimeTaskStatus | "all" | "active">("active");
+  const [originFilter, setOriginFilter] = useState<"all" | "loop" | "standard">("all");
   const [query, setQuery] = useState("");
 
   const counts = useMemo(() => {
@@ -140,31 +141,48 @@ export function RuntimeTaskList({
     return bucket;
   }, [tasks]);
 
+  const statusMatchedTasks = useMemo(() => {
+    return tasks.filter((task) => {
+      if (statusFilter === "active") {
+        return isActiveRuntimeTask(task);
+      }
+      return statusFilter === "all" || task.status === statusFilter;
+    });
+  }, [tasks, statusFilter]);
+
+  const loopTaskCount = useMemo(
+    () => statusMatchedTasks.filter(isLoopRuntimeTask).length,
+    [statusMatchedTasks],
+  );
+  const standardTaskCount = statusMatchedTasks.length - loopTaskCount;
+
   const visibleTasks = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return tasks.filter((task) => {
-      if (
-        statusFilter === "active"
-          ? !isActiveRuntimeTask(task)
-          : statusFilter !== "all" && task.status !== statusFilter
-      ) {
+    return statusMatchedTasks.filter((task) => {
+      const taskIsLoop = isLoopRuntimeTask(task);
+      if (originFilter === "loop" && !taskIsLoop) {
+        return false;
+      }
+      if (originFilter === "standard" && taskIsLoop) {
         return false;
       }
       if (!needle) {
         return true;
       }
+      const loopId = extractLoopId(task.labels);
       const haystack = [
         task.repo_id,
         task.repo_display_name ?? "",
         task.issue_title ?? "",
         `#${task.issue_number}`,
         runtimeTaskKey(task),
+        loopId ? `loop/${loopId} ${loopId}` : "",
       ]
         .join(" ")
         .toLowerCase();
       return haystack.includes(needle);
     });
-  }, [tasks, statusFilter, query]);
+  }, [statusMatchedTasks, originFilter, query]);
   const unavailableSourceMessages = unavailableSources
     .filter(
       (source) =>
@@ -205,13 +223,36 @@ export function RuntimeTaskList({
             />
           ))}
         </div>
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="按来源筛选任务">
+          <FilterChip
+            active={originFilter === "all"}
+            label="全部来源"
+            count={statusMatchedTasks.length}
+            onClick={() => setOriginFilter("all")}
+            testId="runtime-origin-all"
+          />
+          <FilterChip
+            active={originFilter === "loop"}
+            label="仅 Loop"
+            count={loopTaskCount}
+            onClick={() => setOriginFilter("loop")}
+            testId="runtime-origin-loop"
+          />
+          <FilterChip
+            active={originFilter === "standard"}
+            label="仅普通"
+            count={standardTaskCount}
+            onClick={() => setOriginFilter("standard")}
+            testId="runtime-origin-standard"
+          />
+        </div>
         <label className="ml-auto flex items-center gap-2 text-xs text-slate-500">
-          <span className="sr-only">搜索仓库、Issue 号或标题</span>
+          <span className="sr-only">搜索仓库、Issue 号、Loop 或标题</span>
           <Input
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索仓库 / Issue / 标题"
+            placeholder="搜索仓库 / Issue / Loop / 标题"
             className="h-8 w-56"
             data-testid="runtime-task-search"
           />
@@ -331,6 +372,7 @@ function RuntimeTaskRow({
   onSelect: (task: RuntimeTaskEntry) => void;
 }) {
   const presentation = runtimeStatusPresentation(task.status, task.waiting_reason);
+  const loopId = extractLoopId(task.labels);
   const identity = `${task.repo_display_name ?? task.repo_id}#${task.issue_number}`;
   const issueUrl = task.issue_url;
   const prUrl = task.pr_url;
@@ -357,6 +399,11 @@ function RuntimeTaskRow({
         >
         <span className="flex flex-wrap items-center gap-2">
           <Badge variant={presentation.variant}>{presentation.label}</Badge>
+          {loopId ? (
+            <Badge variant="supervising" data-testid="runtime-task-loop-badge">
+              Loop · {loopId}
+            </Badge>
+          ) : null}
           <RuntimeTaskExecutor task={task} />
           <RuntimeTaskPhase task={task} />
           <RuntimeTaskWatch task={task} />

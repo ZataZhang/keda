@@ -180,6 +180,35 @@ def cancel_loop(loop_id: str, *, state_store: ILoopStateStore) -> bool:
     return removed
 
 
+def set_loop_enabled(
+    loop_id: str,
+    *,
+    state_store: ILoopStateStore,
+    enabled: bool,
+) -> LoopTask:
+    """切换已注册定时任务的启用或暂停状态。
+
+    Args:
+        loop_id: 已注册的 loop 唯一标识。
+        state_store: 定时任务状态存储。
+        enabled: 目标状态；``True`` 表示恢复调度，``False`` 表示暂停。
+
+    Returns:
+        持久化后的 :class:`LoopTask`。
+
+    Raises:
+        KeyError: 指定 ``loop_id`` 不存在时抛出。
+    """
+    state_store.load()
+    existing_task = state_store.get_task(loop_id)
+    if existing_task is None:
+        raise KeyError(f"Loop '{loop_id}' is not registered.")
+    updated_task = replace(existing_task, enabled=enabled)
+    state_store.upsert_task(updated_task)
+    _logger.info("Updated loop '%s' enabled=%s.", loop_id, enabled)
+    return updated_task
+
+
 def list_loops(*, state_store: ILoopStateStore) -> list[LoopTask]:
     """Return all registered loops.
 
