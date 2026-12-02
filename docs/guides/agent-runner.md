@@ -3384,6 +3384,11 @@ PRD 写下的时刻和执行它的时刻之间仓库还在变，PRD 点名的路
 错配不会报错（例如给 `issue_from_prd` 配 `markdown`，JSON 原文会被当成标题和正文）；JSON 解析失败时
 日志里会有一条 `Agent output is not a JSON object` 警告。
 
+Draft PR 文案生成使用 Agent 的禁工具 `judge` profile，在临时空目录中运行。Runner 会先把 Issue、
+提交信息、diff 摘要和仓库模板放进提示词，再由 Runner 创建 PR 并记录发布操作标记。
+仅启动声明 `read_only_enforced = true` 的 `judge` profile（内置支持 Pi）。其他 Agent（包括 CodeBuddy）
+或文案生成失败时，使用配置的模板或确定性正文回退。
+
 `draft_pr` 的 markdown 输出按 `Closes #N` 锚点定位正文。agent 经常在正文前写一整段散文开场白、一行
 `**Title:** ...` 标注，或把整份正文包进 ```markdown 围栏，而开场白白名单只认对话式引导语
 （`Here is ...`、以冒号结尾的短句），认不出用完整句子写的段落——PR #328 的标题就是漏进正文的第一段

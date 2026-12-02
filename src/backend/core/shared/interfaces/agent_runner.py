@@ -380,6 +380,31 @@ class IContentGenerator(ABC):
         """
         ...
 
+    def generate_pr_copy(
+        self,
+        agent_name: str,
+        prompt: str,
+        *,
+        cwd: Path,
+        timeout: int | None = None,
+        model_selection: ModelSelection | None = None,
+    ) -> CommandResult:
+        """生成 PR 文案，进程型实现须禁用 agent 工具。
+
+        Args:
+            agent_name: 已选择的 Agent。
+            prompt: 包含仓库上下文的完整提示词。
+            cwd: 调用方的仓库目录。
+            timeout: 调用超时秒数。
+            model_selection: 阶段绑定的模型选择。
+
+        Returns:
+            文案生成结果，失败时由调用方回退到模板。
+        """
+        return self.generate(
+            agent_name, prompt, cwd=cwd, timeout=timeout, model_selection=model_selection
+        )
+
 
 class IReplCommandExecutor(ABC):
     """在 REPL 入口中校验并执行 KedaCode 子命令的端口。

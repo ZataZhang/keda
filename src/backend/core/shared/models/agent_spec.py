@@ -544,10 +544,11 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
                 read_only_enforced=True,
             ),
             AGENT_PROFILE_JUDGE: AgentProfileSpec(
-                args=("--no-tools", "--print"),
+                args=("--no-tools", "--no-extensions", "--print"),
                 prompt_delivery=PROMPT_DELIVERY_STDIN,
                 output_protocol=PLAIN_PROTOCOL_ID,
                 read_only=True,
+                read_only_enforced=True,
             ),
             AGENT_PROFILE_REPL: AgentProfileSpec(
                 args=("--approve", "--print"),
