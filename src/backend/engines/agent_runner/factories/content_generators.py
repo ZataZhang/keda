@@ -13,6 +13,7 @@ profile ``"generate"``，REPL 用途映射到 profile ``"repl"``；planner 的
 from __future__ import annotations
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from backend.core.shared.interfaces.agent_output_protocol import (
     PLAIN_PROTOCOL_ID,
@@ -24,10 +25,12 @@ from backend.core.shared.models.agent_model_preset import ModelSelection
 from backend.core.shared.models.agent_runner import AppConfig, CommandResult
 from backend.core.shared.models.agent_spec import (
     AGENT_PROFILE_GENERATE,
+    AGENT_PROFILE_JUDGE,
     AGENT_PROFILE_REPL,
     PROMPT_DELIVERY_STDIN,
 )
 from backend.core.use_cases.agent_invocation import (
+    UnknownProfileError,
     build_agent_invocation,
     resolve_profile_spec,
 )
@@ -86,6 +89,63 @@ class SubprocessContentGenerator(IContentGenerator):
         model.
         """
         profile = AGENT_PROFILE_REPL if not self._read_only else AGENT_PROFILE_GENERATE
+        return self._generate(
+            agent_name,
+            prompt,
+            profile=profile,
+            cwd=cwd,
+            timeout=timeout,
+            model_selection=model_selection,
+        )
+
+    def generate_pr_copy(
+        self,
+        agent_name: str,
+        prompt: str,
+        *,
+        cwd: Path,
+        timeout: int | None = None,
+        model_selection: ModelSelection | None = None,
+    ) -> CommandResult:
+        """在空目录使用禁工具的 profile 生成 PR 文案。
+
+        Args:
+            agent_name: 已选择的 Agent。
+            prompt: 已内联仓库上下文的提示词。
+            cwd: 调用方的仓库目录。
+            timeout: 调用超时秒数。
+            model_selection: 阶段绑定的模型选择。
+
+        Returns:
+            文案生成结果，缺少禁工具 profile 时返回失败。
+        """
+        try:
+            profile = resolve_profile_spec(agent_name, AGENT_PROFILE_JUDGE, self._config)
+        except UnknownProfileError as exc:
+            return CommandResult((), 1, "", str(exc))
+        if not profile.read_only_enforced:
+            return CommandResult((), 1, "", f"{agent_name} has no enforced tool-disabled profile")
+        with TemporaryDirectory(prefix="kc-pr-copy-") as isolated_dir:
+            return self._generate(
+                agent_name,
+                prompt,
+                profile=AGENT_PROFILE_JUDGE,
+                cwd=Path(isolated_dir),
+                timeout=timeout,
+                model_selection=model_selection,
+            )
+
+    def _generate(
+        self,
+        agent_name: str,
+        prompt: str,
+        *,
+        profile: str,
+        cwd: Path,
+        timeout: int | None,
+        model_selection: ModelSelection | None,
+    ) -> CommandResult:
+        """按指定 profile 运行进程并收集输出。"""
         invocation = build_agent_invocation(
             agent_name, profile, prompt, cwd, self._config, model_selection=model_selection
         )

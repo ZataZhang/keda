@@ -439,6 +439,60 @@ def test_generate_pr_content_agent_mode_markdown() -> None:
     assert result.source == "agent"
 
 
+def test_pr_copy_uses_tool_disabled_profile_or_falls_back(tmp_path: Path) -> None:
+    """PR 文案只进入禁工具进程，无对应 profile 时直接使用回退正文。"""
+    from unittest.mock import Mock
+
+    from backend.core.shared.models.agent_runner import CommandResult
+    from backend.engines.agent_runner.factories.content_generators import SubprocessContentGenerator
+
+    runner = Mock()
+    runner.run.return_value = CommandResult((), 0, "Closes #42\n\nSummary.", "")
+    generator = SubprocessContentGenerator(runner)
+    context = PrContext(
+        issue_number=42,
+        issue_title="Title",
+        issue_body="Body",
+        branch="issue-42",
+        base_branch="main",
+        commit_log="commit fact",
+        commit_messages="commit fact",
+        diff_stat="",
+        git_diff_stat="",
+    )
+    for agent_name, expected_source in (
+        ("pi", "agent"),
+        ("codebuddy", "fallback"),
+        ("codex", "fallback"),
+    ):
+        config = GeneratedContentConfig(
+            enabled=True,
+            draft_pr=GeneratedContentTargetConfig(
+                enabled=True,
+                mode="agent",
+                agent=agent_name,
+                output="markdown",
+                prompt="Generate PR for #{issue_number}: {commit_log}",
+            ),
+        )
+        result = generate_pr_content(
+            config=config,
+            context=context,
+            fallback_title="Fallback",
+            fallback_body="Fallback Body",
+            generator=generator,
+            cwd=tmp_path,
+        )
+        assert result.source == expected_source
+
+    runner.run.assert_called_once()
+    (argv,) = runner.run.call_args.args
+    assert argv == ["pi", "--no-tools", "--no-extensions", "--print"]
+    assert "commit fact" in runner.run.call_args.kwargs["input_text"]
+    assert runner.run.call_args.kwargs["cwd"] != tmp_path
+    assert not runner.run.call_args.kwargs["cwd"].exists()
+
+
 def test_generate_pr_content_agent_rejects_fenced_only_anchor() -> None:
     """agent 正文里唯一的 Closes 锚点在围栏内时落到 fallback，避免发布无关联的 PR。"""
     generator = FakeContentGenerator(
