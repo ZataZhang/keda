@@ -5,7 +5,7 @@
 > ✅ **交付前置**：无，可立即开工。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> ⏸️ **验收状态**：验证阻塞 — 提交前复验发现普通 Issue 实现提示漏发浏览器冒烟引导；修复已加入，等待最终提交树复验。
+> ⏸️ **验收状态**：验证阻塞 — 最终提交树已独立验证通过；当前环境无法打开 runner 状态数据库，PR / CI 人审呈递与 runner 交接尚未完成。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 本 PRD 分两层：**Part A · 人审层**供需求方快速审阅问题、行为样例与关键决策，无需阅读代码路径或命令；**Part B · 执行器层**供实现者按仓库架构与验收契约落地。§1 与 §2 中的确认框归人工所有，由人工审阅并勾选后开始实现。
@@ -492,7 +492,7 @@ No external validation required; repository evidence was sufficient.
 
 | 对应 Oracle | 人读关注点 | 呈递产物与打开方式（交付时填入） | ~10 秒自查点 |
 |---|---|---|---|
-| `rv-1` | 盯盘进度流是否能直接看清当前步骤、自愈状态与终态下一步动作 | `tasks/evidence/<prd-stem>/rv-1-progress-cli.txt`（执行 `just prd review <prd-file>` 或 `open "<相对路径>"`） | 核对心跳消息不再是静态“任务仍在执行”，而是带有具体阶段、耗时与结束时的 `next_action`。 |
+| `rv-1` | 盯盘进度流是否能直接看清当前步骤、自愈状态与终态下一步动作 | `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-1-progress-cli.txt`（执行 `just prd review tasks/archive/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr.md` 或 `open "tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-1-progress-cli.txt"`） | 核对心跳消息不再是静态“任务仍在执行”，而是带有具体阶段、耗时与结束时的 `next_action`。本地提交已验证；远端 PR / CI review surface 尚待 runner 同步。 |
 
 > 说明：`rv-2`、`rv-3`、`rv-4`、`rv-5` 为机器可判定的文件交接、锚点补全与工作流契约断言（`reviewer: verifier`），由执行器与独立 verifier 核验，不在上表重复展开。
 
@@ -515,7 +515,7 @@ No external validation required; repository evidence was sufficient.
 
 #### Behavior Acceptance
 
-- [x] `rv-1`：`kc run --progress` 实时输出子阶段变化、动态心跳（含阶段/耗时/自愈状态）与终态 `next_action` — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-1-progress-cli.txt` records the real CLI negative control and 21 passing progress events, including a 26-second phase heartbeat and terminal `next_action`.
+- [x] `rv-1`：`kc run --progress` 实时输出子阶段变化、动态心跳（含阶段/耗时/自愈状态）与终态 `next_action` — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-1-progress-cli.txt` records the real CLI negative control and 21 passing progress events, including a 24-second phase heartbeat and terminal `next_action`.
 - [x] `rv-2`：存在 `.kedacode/draft-pr-summary.md` 时，`create_draft_pr` 零额外 LLM 调用直接消费并保持工作树干净 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-2-summary-consume.txt` records zero generator calls, preserved summary content, and clean Git status.
 - [x] `rv-3`：AI 生成有效 PR 正文但缺失 `Closes #N` 或使用变体关键字时，保留原正文并由代码自动补齐 `Closes #N` — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-3-anchor-relax.txt` records both the missing-anchor and lowercase-`fixes` cases passing with the original body preserved.
 - [x] `rv-4`：缺失摘要文件时 `create_draft_pr` 平稳回退既有模板/生成路径 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-4-missing-summary-fallback.txt` records successful deterministic fallback and a canonical closing anchor when the summary is absent.
@@ -529,8 +529,8 @@ No external validation required; repository evidence was sufficient.
 
 #### Validation Acceptance
 
-- [x] 定向集成与单元测试通过且非零用例执行：`uv run pytest tests/backend/test_cli_run_progress.py tests/backend/test_draft_pr_summary_and_anchor.py tests/backend/test_workflow_publish_pr_tool.py tests/test_kedacode_operator_skill.py -q --no-testmon` — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr.evidence-report.md` records the exact command, exit code 0, and 35 passed.
-- [x] 本地核心回归与静态检查通过：`just lint --full` 与 `just test` — evidence: the verification plan and evidence report record `just lint --full` passing and `just test` completing with 708 passed, 1213 deselected; the final affected-test rerun passed 85 tests.
+- [x] 定向集成与单元测试通过且非零用例执行：六文件定向命令 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr.verification-plan.md` records the final independent replay with 121 passed.
+- [x] 静态与复用检查通过：全仓 pre-commit 与 `just lint --reuse` — evidence: the verification plan records all hooks and reuse diagnostics passing. `CI=1 just test` selected 0 testmon items, so that command is not counted as test evidence.
 
 #### Delivery Readiness
 
@@ -579,10 +579,10 @@ No external validation required; repository evidence was sufficient.
 
 ### Final Reconciliation
 
-- Outcome: 最终实现与 §1 行为样例、§7.6、§10 功能需求及 §11 非目标一致；未发现数据库迁移或表结构改动。`rv-1` 至 `rv-5`、精确定向 pytest（35 passed）、文档构建、架构检查、全量 lint 与核心测试均有执行记录。人读呈递仍由 §9.1 的 CLI 输出承担。
-- Validation blocker: 提交前独立复核发现普通 Issue 实现提示把非空人审交接文本误当成已配置验证，导致遗漏条件化浏览器冒烟引导；现已修复并补回归测试。RV-5 证据也补上工作流 `outputs.pr_url` 与已存在 PR URL 的一致性断言。最终提交树验证和独立 verifier 结论仍待执行，当前 `verifier-report.md` 保持 `PENDING`；因此这里不声称独立验证或人工作出接受决定。
-- Validation follow-up: GitHub Issue #474 — 提交修复后在最终提交树上重跑五项 manifest 命令，核对原始证据及哈希，并记录独立 verifier verdict；只有 verdict 为 `PASS` 后才将验收状态横幅转换为待人工验收并完成 runner 交付流程。
-- Human-Confirmed: 三项人工验收仍保持未勾选；独立 verifier PASS 前不移交为待人工验收。
+- Outcome: 最终实现与 §1 行为样例、§7.6、§10 功能需求及 §11 非目标一致；未新增迁移或表结构。独立 verifier 在最终记录排除树 `e8bdfef7bd64070b8947821a958826baa97e9ded` 上给出 `PASS`；121 项定向测试、rv-1 至 rv-5、架构检查及严格文档构建均通过。
+- Validation blocker: `kc blocked-continue --issue 474 --repo "$PWD"` 在当前受限环境启动前报 `unable to open database file`。代码和证据已验证，但 runner 状态交接及 PR / CI review surface 尚未更新；本次未推送远端分支或修改 GitHub 状态。
+- Validation follow-up: 在可访问 runner 本机状态数据库的环境执行 `kc blocked-continue --issue 474`，让 runner 登记已验证提交、同步 PR / CI review surface 与证据哈希；完成后再将验收状态横幅转为待人工验收。
+- Human-Confirmed: 三项人工验收仍保持未勾选；在 runner 发布可审查的 PR review surface 前不移交人工验收。
 
 ## Change Log
 
@@ -609,6 +609,14 @@ No external validation required; repository evidence was sufficient.
 - Reason: 让事件示例与生产真实入口的生命周期顺序及验收证据一致。
 - Impact: 仅修正文档示例，不改变 CLI 事件契约。
 - Review: 已与 RV-1 捕获的生命周期与终态字段核对。
+
+### 最终提交树独立验证与运行器交接状态
+- Type: evidence
+- Before: 验证计划、证据报告与 verifier 报告仍绑定早期 `f99bf2f8` 树，且 verifier 结论为 `PENDING`。
+- After: 独立 verifier 在 `65e09404b1919de7aa899084d2dbaec50cdc890c` 上重放五项 RV 并给出 `PASS`；记录排除树为 `e8bdfef7bd64070b8947821a958826baa97e9ded`，定向测试为 121 passed，并记录 manifest 与原始证据 SHA-256。
+- Reason: 将证据身份和机器验收结论绑定到最终提交树，并准确记录 runner 工具无法访问本机状态数据库的交接阻塞。
+- Impact: 不改变功能范围或 oracle；Human-Confirmed 项仍未勾选，远端 PR / CI review surface 尚未更新。
+- Review: 独立 verifier 完成 PASS；`kc blocked-continue` 的 runner 状态恢复留给具备数据库访问的 runner 环境。
 
 ### 补齐真实验证并修正证据索引
 - Type: evidence

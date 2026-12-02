@@ -1,9 +1,9 @@
 # Verification Plan
 
 - Canonical PRD: `tasks/archive/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr.md` (runner-archived; not moved by executor)
-- Worktree: `/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-474`
+- Worktree: designated Issue #474 worktree for this repository.
 - Starting HEAD: `d94e0fd0171741411bfa9a27467e306e193eb2f8`
-- Delivery identity: this validation replay ran on clean `HEAD f99bf2f8e8a43241c8045ce8996afe8f1d19aac4` (tree `54f5f2e0cbf545aeeb6d38457948f2973d97a963`). The runner verifier must bind its verdict and artifact hashes to this committed tree.
+- Final delivery identity: clean `HEAD 65e09404b1919de7aa899084d2dbaec50cdc890c` (Git tree `15c1a779e887500f0ac56edc0a8b2f12afa2f8cb`). Record-excluded `verified_tree_sha`: `e8bdfef7bd64070b8947821a958826baa97e9ded`.
 
 ## Realistic Validation
 
@@ -23,16 +23,19 @@ The structured manifest is `evidence.json`. It uses integer item numbers and fil
 
 | Gate | Command | Result |
 |---|---|---|
-| Focused regression | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run pytest tests/backend/test_cli_run_progress.py tests/backend/test_draft_pr_summary_and_anchor.py tests/backend/test_workflow_publish_pr_tool.py tests/test_kedacode_operator_skill.py -q --no-testmon` | Re-executed on `HEAD f99bf2f8`: exit 0, 35 passed in 0.73 seconds. |
-| Core regression | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache just test` | The prior executed run on `HEAD f99bf2f8` passed 68 tests with 73 deselected in 1.19 seconds. This turn's invocation confirmed the full-lint marker for the same HEAD and correctly skipped redundant tests. |
-| Full regression | `UV_CACHE_DIR=/private/tmp/keda-uv-cache-issue474 just test all` | Previous full-suite run on the earlier committed tree: 5,859 passed, 3 skipped in 619 seconds. Not repeated for this recovery-phase routing follow-up; the latest `just test`, focused regression, and real RV-1 CLI all pass. |
-| Full lint | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache just lint --full` | The latest `just test` confirmed the full-lint marker is valid for `HEAD f99bf2f8`; its earlier full execution passed. |
-| Reuse diagnostics | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache just lint --reuse` | Latest rerun passed: jscpd, Pylint duplicate-code, architecture, guideline consistency and file-size checks. |
-| Architecture | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run python hooks/shared/check_architecture.py` | Passed; 576 files scanned. |
-| Documentation | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache uv run mkdocs build --strict` | Passed. MkDocs reported existing unlisted documentation pages as informational warnings. |
-| Evidence manifest | `UV_CACHE_DIR=/private/tmp/issue474-uv-cache kc evidence check --evidence tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr` | Replay on `HEAD f99bf2f8` passed 5/5: RV-1 98.7s, RV-2 2.2s, RV-3 2.3s, RV-4 2.4s, RV-5 5.5s, all under the 300-second limit. |
-| Patch hygiene | `git diff --check` | Passed after the final report edits. |
+| Focused regression | `uv run pytest tests/backend/test_cli_run_progress.py tests/backend/test_draft_pr_summary_and_anchor.py tests/backend/test_workflow_publish_pr_tool.py tests/test_kedacode_operator_skill.py tests/test_agent_runner_feedback.py tests/test_generated_content.py -q --no-testmon` | Final independent replay on `HEAD 65e09404`: exit 0, 121 passed. |
+| Core regression | `CI=1 just test` | Full lint passed; pytest-testmon collected 0 items. This command is not counted as test evidence; the six-file focused suite above provides nonzero coverage. |
+| Full regression | `just test all` | Earlier full suite on a pre-repair tree: 5,859 passed, 3 skipped in 619 seconds. Not repeated; this result is historical and does not bind to the final repair tree. |
+| Full lint | `SKIP=check-test-flag uv run pre-commit run --all-files --show-diff-on-failure` | All configured hooks passed on the final source and documentation changes. |
+| Reuse diagnostics | `just lint --reuse` | Passed: jscpd, Pylint duplicate-code, architecture, guideline consistency, and max-file-lines. |
+| Architecture | `uv run python hooks/shared/check_architecture.py` | Independent final check passed; 576 files scanned. |
+| Documentation | `uv run mkdocs build --strict --site-dir "$TMPDIR/issue474-final-site"` | Independent final check passed. Existing unlisted pages were informational warnings. |
+| Evidence manifest | `kc evidence check --evidence tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr --output json` | Independent final replay on `HEAD 65e09404` passed 5/5: RV-1 107.3s; RV-2 through RV-5 each under 3s; all under the 300-second limit. |
+| Patch hygiene | `git diff --check` | Passed; final tracked worktree was clean. |
 
-## Runner-Owned Verification
+## Independent Verification And Runner Handoff
 
-The independent verifier has not run. It must inspect committed tree `54f5f2e0cbf545aeeb6d38457948f2973d97a963`, rerun the required evidence commands, check hashes and boundaries, and write its own verdict before the runner archives the PRD. Human-Confirmed items remain with the human. No PR or CI run exists yet because publication is runner-owned.
+- Independent verifier: `PASS` on commit `65e09404b1919de7aa899084d2dbaec50cdc890c`, Git tree `15c1a779e887500f0ac56edc0a8b2f12afa2f8cb`, and record-excluded tree `e8bdfef7bd64070b8947821a958826baa97e9ded`.
+- Evidence manifest SHA-256: `bd54bdb00d7c53c23a7ceb6042ceddf2426fb5179b282df1a2db59de303f5b69`. Raw output SHA-256 values are recorded in the evidence report.
+- The verifier confirmed the title-annotation body-preservation regression and the `run.finished.phase=complete` documentation example.
+- Runner handoff remains unavailable in this restricted execution environment: `kc blocked-continue --issue 474 --repo "$PWD"` failed before starting with `unable to open database file`. No remote push, PR/CI update, or GitHub label transition was performed. Resume the runner operation in an environment that can open its local state database; keep the three Human-Confirmed items unchecked.
