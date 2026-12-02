@@ -86,6 +86,14 @@ def test_execution_and_fix_prompts_include_draft_pr_summary_handoff() -> None:
     assert ".kedacode/draft-pr-summary.md" in fix_prompt
     assert "kc browser" in fix_prompt
 
+    fix_with_checks = build_fix_prompt(
+        plain_issue,
+        Path("/worktree"),
+        verification_results=[],
+        verification_commands_summary="- `pytest -q`",
+    )
+    assert "kc browser" in fix_with_checks
+
 
 def test_build_fix_prompt_forbids_global_deliverables() -> None:
     """Fix prompt must tell the agent not to touch evidence/PRD/commit request."""

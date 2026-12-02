@@ -50,7 +50,7 @@ def _draft_pr_summary_instruction(*, include_browser_smoke: bool) -> str:
     if include_browser_smoke:
         instruction_lines.extend(
             (
-                "For this plain Issue without a PRD or configured validation command, if your changes affect routes, authentication, or page behavior and `kc browser` is available, run a minimal smoke check from the real page entry point.",
+                "For this plain Issue without a PRD, if your changes affect routes, authentication, or page behavior, no browser E2E validation is already configured, and `kc browser` is available, run a minimal smoke check from the real page entry point.",
                 "Record the route, actions, and observed result in the summary; if the browser is unavailable, say that the real-entry smoke check was not run.",
             )
         )

@@ -81,7 +81,6 @@ def test_create_draft_pr_consumes_ignored_summary_without_generator(tmp_path: Pa
         encoding="utf-8",
     )
     assert _git(process_runner, worktree_path, "status", "--porcelain") == ""
-
     issue = IssueSummary(
         number=474,
         title="Progress forwarding and Draft PR publishing",
@@ -107,3 +106,23 @@ def test_create_draft_pr_consumes_ignored_summary_without_generator(tmp_path: Pa
     assert "Preserve the implementer summary" not in created_pr["body"]
     assert generator.calls == 0
     assert _git(process_runner, worktree_path, "status", "--porcelain") == ""
+
+
+def test_invalid_utf8_summary_does_not_block_publication(tmp_path: Path) -> None:
+    """损坏的摘要应退回确定性正文，而不是阻断发布。"""
+    process_runner = SubprocessRunner()
+    _committed_worktree(tmp_path, process_runner)
+    summary_path = tmp_path / ".kedacode" / "draft-pr-summary.md"
+    summary_path.parent.mkdir()
+    summary_path.write_bytes(b"\xff")
+    issue = IssueSummary(
+        number=474,
+        title="Feature",
+        url="https://github.com/example/repo/issues/474",
+        body="",
+        labels=(),
+    )
+    github_client = FakeGitHubClient(issue.url)
+    create_draft_pr(issue, tmp_path, AppConfig(), github_client, process_runner)
+    created_pr = next(call for call in github_client.calls if call["method"] == "create_draft_pr")
+    assert "Closes #474" in created_pr["body"]

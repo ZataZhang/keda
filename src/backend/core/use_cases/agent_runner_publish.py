@@ -411,7 +411,7 @@ def _load_implementer_pr_summary(
     summary_path = worktree_path / ".kedacode" / "draft-pr-summary.md"
     try:
         raw_summary = summary_path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     summary_text = _strip_markdown_preamble(raw_summary)
     if not summary_text.strip():

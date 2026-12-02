@@ -710,9 +710,7 @@ def build_fix_prompt(
             "- Finish with a concise summary of the fix.",
         ]
     )
-    include_browser_smoke = (
-        not verification_commands_summary and extract_prd_path(issue.body) is None
-    )
+    include_browser_smoke = extract_prd_path(issue.body) is None
     return "\n\n".join(
         (prompt_text, _draft_pr_summary_instruction(include_browser_smoke=include_browser_smoke))
     )
