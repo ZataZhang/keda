@@ -155,7 +155,12 @@ def aggregate_by_file(duplicates: list[dict[str, Any]]) -> dict[str, float]:
         for side in ("firstFile", "secondFile"):
             file_name = str(duplicate.get(side, {}).get("name", ""))
             if file_name:
-                file_lines[file_name] += clone_lines
+                clone_path = Path(file_name)
+                if clone_path.is_relative_to(PROJECT_ROOT):
+                    clone_path = clone_path.relative_to(PROJECT_ROOT)
+                if not clone_path.is_relative_to(SCAN_TARGET):
+                    clone_path = Path(SCAN_TARGET) / clone_path
+                file_lines[clone_path.as_posix()] += clone_lines
     return dict(file_lines)
 
 
@@ -199,26 +204,25 @@ def print_report(top_count: int) -> int:
                 f"  {total['lines']:6.0f} 行 / {total['blocks']:3.0f} 块  "
                 f"{file_a}  <->  {file_b}"
             )
-        print(
-            "\n  处理方式：近似用例合成 parametrize；确有区别的部分抽进同目录的 "
-            "*_test_support.py 共享夹具（如 tests/realdb_test_support.py）。"
-        )
+        print("\n  检查同一场景是否重复建仓、启动服务或写入测试数据；合并准备工作时保留独立断言。")
 
     print("\n=== 2. 最贵的重复文件（重复行数 x 实测串行耗时）===")
     per_file_lines = aggregate_by_file(duplicates)
     ranked_files = sorted(
         per_file_lines.items(),
-        key=lambda kv: kv[1] * max(file_seconds.get(kv[0].split("tests/")[-1], 0.0), 0.001),
+        key=lambda path_lines: (
+            path_lines[1] * file_seconds.get(path_lines[0], 0.0),
+            path_lines[1],
+        ),
         reverse=True,
     )
     if not ranked_files:
         print("  没有可排序的重复文件。")
-    for file_name, clone_lines in ranked_files[:top_count]:
-        normalized_name = file_name.split("tests/")[-1]
-        relative_path = f"tests/{normalized_name}"
-        seconds = file_seconds.get(relative_path, 0.0)
+    for relative_path, clone_lines in ranked_files[:top_count]:
+        seconds = file_seconds.get(relative_path)
+        duration_label = f"{seconds:.1f}s" if seconds is not None else "未采样"
         tier_flag = "本地档" if relative_path in core_files else "仅 CI"
-        cost_line = f"{clone_lines:6.0f} 行重复 / 串行 {seconds:6.1f}s / {tier_flag:<6} "
+        cost_line = f"{clone_lines:6.0f} 行重复 / 串行 {duration_label:>7} / {tier_flag:<6} "
         print(f"  {cost_line}{relative_path}")
 
     print("\n=== 3. 最慢文件榜（判据同 `just test-tier-report`）===")
