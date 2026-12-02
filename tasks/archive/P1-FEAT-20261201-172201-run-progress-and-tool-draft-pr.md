@@ -5,7 +5,7 @@
 > ✅ **交付前置**：无，可立即开工。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> ⏸️ **验收状态**：验证阻塞。
+> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 3 项 Human-Confirmed 未确认，证据包见 §9。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 本 PRD 分两层：**Part A · 人审层**供需求方快速审阅问题、行为样例与关键决策，无需阅读代码路径或命令；**Part B · 执行器层**供实现者按仓库架构与验收契约落地。§1 与 §2 中的确认框归人工所有，由人工审阅并勾选后开始实现。
@@ -585,6 +585,14 @@ No external validation required; repository evidence was sufficient.
 - Human-Confirmed: 三项人工验收仍保持未勾选；独立 verifier PASS 前不移交为待人工验收。
 
 ## Change Log
+
+### 校正验收状态横幅
+- Type: doc
+- Before: `> ⏸️ **验收状态**：验证阻塞。`
+- After: `> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 3 项 Human-Confirmed 未确认，证据包见 §9。`
+- Reason: runner gate 报告执行器未完成项为 0、仍有 3 项 Human-Confirmed 未确认，横幅需与 Acceptance Checklist 状态一致。
+- Impact: 仅更新验收状态投影；未勾选、取消勾选或改写任何 Acceptance Checklist 项。
+- Review: 按 runner gate 要求完成；3 项 Human-Confirmed 仍待人工确认。
 
 ### 补齐真实验证并修正证据索引
 - Type: evidence
