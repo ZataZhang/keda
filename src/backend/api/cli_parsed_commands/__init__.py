@@ -32,6 +32,7 @@ from backend.api.cli_parsed_commands.agent import (
     run_repl_command,
     run_session_command,
 )
+from backend.api.cli_parsed_commands.agent_exec import run_agent_exec_command
 from backend.api.cli_parsed_commands.config_migrate import run_config_migrate_command
 from backend.api.cli_parsed_commands.container import (
     run_container_auth_import_command,
@@ -138,6 +139,7 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "deliberate": run_deliberate_command,
     "agent list": run_agent_list_command,
     "agent doctor": run_agent_doctor_command,
+    "agent exec": run_agent_exec_command,
     "agent presets": run_agent_presets_command,
     "agent setup": run_agent_setup_command,
     "agent add": run_agent_add_command,

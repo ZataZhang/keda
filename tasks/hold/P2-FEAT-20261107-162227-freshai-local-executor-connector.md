@@ -1,5 +1,7 @@
 # PRD: Keda FreshAI Workbench 本机执行器连接器
 
+> ⏸️ **Hold（暂缓）**：2026-12-01 移入 `tasks/hold/`。原因：按 `ROADMAP.md` 排在「后续」阶段，需先完成首条 GitHub 交付链的成本收益验证，并等待 FreshAI 侧 Worker Contract 稳定落地后再重新评审开工。
+
 > ⛔ **交付前置**：先完成 FreshAI PRD `P2-FEAT-20261107-162227-freshai-workbench-control-plane` 并将稳定 Worker Contract 落到主线；否则 Keda 无法验证字段、状态与回执语义一致。
 > 结构化声明见 §8 Delivery Dependencies，那里是唯一事实源。
 
@@ -505,3 +507,4 @@ FreshAI Web 的目标 UI 见 FreshAI repository: docs/prototypes/agent-workbench
 ### PRD Change Log
 
 - 2026-11-07：初稿。复用 Keda Agent Runner、WorktreeManager 和既有 GitHub workflow；把 FreshAI control plane 视为外部契约，把本地 Apply 与回传内容留给用户评审。
+- 2026-12-01（Type: doc）：移入 `tasks/hold/`，等待首条 GitHub 流程成本收益验证与 FreshAI Worker Contract 稳定落地。

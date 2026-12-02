@@ -1057,24 +1057,36 @@ function ai_worktree() {
         return 1
     fi
 
-    # 使用现有项目复制建库能力，为当前 worktree 生成唯一数据库并拒绝回退到共享库。
-    local worktree_database_identifier=""
-    local worktree_branch_digest=""
-    worktree_branch_digest="$(printf '%s' "$branch_name" | git hash-object --stdin | cut -c1-8)"
-    worktree_database_identifier="${repo_name}_wt_${branch_name}_${worktree_branch_digest}"
-    echo "🗄️ 正在创建 worktree 专用数据库 ..."
-    if ! uv run python "$repo_root_path/scripts/shared/template/setup_copied_database.py" \
-        "$worktree_database_identifier" "$target_abs_path" --strict; then
-        echo "❌ 无法准备 worktree 专用 PostgreSQL 数据库，已停止创建流程。"
-        return 1
-    fi
-
-    if [ -f "$target_abs_path/alembic.ini" ]; then
-        echo "🧬 正在迁移 worktree 专用数据库 ..."
-        if ! uv run alembic upgrade head; then
-            echo "❌ worktree 数据库迁移失败。"
+    # 目标 .env.local 声明了 PostgreSQL/MySQL DATABASE_URL 时才建专用库：此时拒绝回退到共享库。
+    # 未声明（如本仓库以 SQLite 保存运行数据）则没有共享库可隔离，跳过建库与迁移而不是失败。
+    if [ -f "$target_abs_path/.env.local" ] \
+        && grep -Eq '^DATABASE_URL=[[:space:]]*(postgresql|mysql)' "$target_abs_path/.env.local"; then
+        # 使用现有项目复制建库能力，为当前 worktree 生成唯一数据库并拒绝回退到共享库。
+        local worktree_database_identifier=""
+        local worktree_branch_digest=""
+        worktree_branch_digest="$(printf '%s' "$branch_name" | git hash-object --stdin | cut -c1-8)"
+        worktree_database_identifier="${repo_name}_wt_${branch_name}_${worktree_branch_digest}"
+        echo "🗄️ 正在创建 worktree 专用数据库 ..."
+        if ! uv run python "$repo_root_path/scripts/shared/template/setup_copied_database.py" \
+            "$worktree_database_identifier" "$target_abs_path" --strict; then
+            echo "❌ 无法准备 worktree 专用 PostgreSQL 数据库，已停止创建流程。"
             return 1
         fi
+
+        if [ -f "$target_abs_path/alembic.ini" ]; then
+            echo "🧬 正在迁移 worktree 专用数据库 ..."
+            # 从创建者仓库加载共享入口，目标分支可能尚未同步该脚本。
+            if ! (
+                cd "$repo_root_path" &&
+                    uv run --project "$target_abs_path" python -m scripts.shared.worktree.migrate \
+                        "$worktree_database_identifier" --worktree "$target_abs_path"
+            ); then
+                echo "❌ worktree 数据库迁移失败。"
+                return 1
+            fi
+        fi
+    else
+        echo "ℹ️ .env.local 未声明 PostgreSQL/MySQL 的 DATABASE_URL，跳过 worktree 专用数据库与迁移。"
     fi
 
     if [ "$enable_vscode_add" = "true" ]; then

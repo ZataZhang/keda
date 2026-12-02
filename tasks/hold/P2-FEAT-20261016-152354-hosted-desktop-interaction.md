@@ -1,5 +1,7 @@
 # PRD: KedaCode 托管 Runner 桌面交互与操作录屏
 
+> ⏸️ **Hold（暂缓）**：2026-12-01 移入 `tasks/hold/`。原因：前置 `#269` 托管 Runner 已归档，但当前 Web 交互与验证已由 `kc browser` / `browser_e2e` 覆盖；在出现托管 Linux 非浏览器桌面 GUI 录屏的明确业务需求前暂不排期。
+
 > ⛔ **交付前置**：作为 #269 托管 Runner 的后续能力，沿该 PR 分支叠加交付；没有客户专属 Linux VM 与仓库 Runner 时，桌面操作没有隔离执行边界。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 > ⬜ **验收状态**：未开工。
@@ -393,3 +395,7 @@ No external validation required; repository evidence was sufficient.
 - Related PRD status: this remains a linked follow-up to the archived Hosted Runner PRD on PR #269. PR #269 is open and draft; this PRD remains in `tasks/pending/` because the independent verifier and remaining validation gates have not completed. The verifier takeover PRD is unrelated.
 - Requirements and risks: real Hosted Compose evidence confirms an Openbox menu interaction, screenshots, WebM recording, text-redaction trace, default-off behavior, and the runtime container boundary. It does not prove a customer business application flow. Automated tests and the VNC/TCP mutation negative control were not run; no frontend or data-model changes were made.
 - Reconciled differences: the review surface uses a local HTML bundle and a WIP PR comment with a direct `open` command because no authenticated browser surface was available. Raw recordings, screenshots, traces, and command captures remain ignored local evidence; they are not GitHub attachments. The strict documentation build passed after implementation.
+
+### PRD Change Log
+
+- 2026-12-01（Type: doc）：移入 `tasks/hold/`，在出现托管 Linux 桌面非浏览器 GUI 录屏的明确需求前暂缓排期。

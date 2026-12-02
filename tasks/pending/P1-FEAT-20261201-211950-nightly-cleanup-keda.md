@@ -1,7 +1,7 @@
 
-# Nightly cleanup (CI / duplicated code / docs / dependencies) — 2026-11-20
+# Nightly cleanup (CI / duplicated code / docs / dependencies) — 2026-12-01
 
-- GitHub Issue: https://github.com/ZataZhang/keda/issues/411
+- GitHub Issue: https://github.com/ZataZhang/keda/issues/478
 
 > Fires at 02:00 every night for the keda repository. This PRD body gives the
 > priority order and decision guidance for four scopes (CI failure / duplicated
@@ -11,9 +11,9 @@
 
 - Loop id: `nightly-cleanup-keda`
 - Target repository: `keda`
-- Trigger date: `2026-11-20`
+- Trigger date: `2026-12-01`
 - Last CI status: `success`
-- Outdated dependency count: `81`
+- Outdated dependency count: `85`
 
 ## 1. CI failure
 
@@ -99,7 +99,7 @@ Distinguish "checked, no difference", "found, pending fix", "partially checked" 
 
 ## Delivery Notes
 
-- Recommended branch: `task/<issue-number>-prd-nightly-cleanup-keda-2026-11-20`
+- Recommended branch: `task/<issue-number>-prd-nightly-cleanup-keda-2026-12-01`
 - Worktree command: `iar worktree create --branch issue-<issue-number> --base-branch main`
 - PR should include: `Closes #<issue-number>`
 - Draft PR title prefix: `cleanup(<scope>): <one-line description>`

@@ -73,6 +73,34 @@ def test_provision_worktree_database_runs_setup_and_migration(tmp_path: Path) ->
     assert process_runner.commands[1] == ["uv", "run", "alembic", "upgrade", "head"]
 
 
+def test_provision_worktree_database_prefers_shared_migration(tmp_path: Path) -> None:
+    """即使目标工作树尚无共享脚本，也使用主仓库的迁移入口。"""
+    repository_path, worktree_path = _make_repo_with_script(tmp_path, 42)
+    migration_path = repository_path / "scripts" / "shared" / "worktree" / "migrate.py"
+    migration_path.parent.mkdir(parents=True)
+    migration_path.touch()
+    process_runner = FakeProcessRunner([_command_result(), _command_result()])
+
+    provision_worktree_database(
+        WorktreeDatabaseProvisionRequest(repository_path, worktree_path, issue_number=42),
+        process_runner,
+    )
+
+    assert process_runner.working_directories == [worktree_path, repository_path]
+    assert process_runner.commands[1] == [
+        "uv",
+        "run",
+        "--project",
+        str(worktree_path),
+        "python",
+        "-m",
+        "scripts.shared.worktree.migrate",
+        process_runner.commands[0][4],
+        "--worktree",
+        str(worktree_path),
+    ]
+
+
 def test_provision_worktree_database_skips_when_template_script_missing(tmp_path: Path) -> None:
     """缺 synced helper 时回退:跳过建库,不阻断 worktree 创建(不 raise)。"""
     repository_path = tmp_path / "keda"

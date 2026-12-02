@@ -5,6 +5,9 @@ repo_id: keda
 managed_by: agent-daemon
 issue_type: bug
 agent: auto
+labels:
+  - direct-pr
+  - agent/codex-nosandbox
 queue_ready: true
 output: issue
 timezone: Asia/Shanghai

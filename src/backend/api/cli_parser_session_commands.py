@@ -230,6 +230,69 @@ def add_session_commands(subparsers: argparse._SubParsersAction) -> None:
     agent_presets_parser.set_defaults(command="agent presets")
     add_machine_output_options(agent_presets_parser)
 
+    agent_exec_parser = agent_subparsers.add_parser(
+        "exec",
+        help="Run a registered agent directly without GitHub Issue/PR workflow overhead.",
+    )
+    agent_exec_parser.set_defaults(command="agent exec")
+    agent_exec_parser.add_argument(
+        "prompt",
+        nargs="?",
+        default=None,
+        help="Prompt text to send to the agent (pass '-' or omit with piped stdin).",
+    )
+    agent_exec_parser.add_argument(
+        "--agent",
+        default=None,
+        help="Registered agent name (e.g. codex, claude); defaults to preset or implementation agent.",
+    )
+    agent_exec_parser.add_argument(
+        "--cwd",
+        default=None,
+        help="Working directory for the agent process (default: current dir).",
+    )
+    agent_exec_parser.add_argument(
+        "--read-only",
+        dest="read_only",
+        action="store_true",
+        help="Use the read-only generate profile instead of the default writable run profile.",
+    )
+    agent_exec_parser.add_argument(
+        "--preset",
+        default=None,
+        help="Named model preset (see `kc agent presets`).",
+    )
+    agent_exec_parser.add_argument(
+        "--model",
+        default=None,
+        help="One-shot model id override.",
+    )
+    agent_exec_parser.add_argument(
+        "--reasoning-effort",
+        dest="reasoning_effort",
+        default=None,
+        help="One-shot reasoning effort override.",
+    )
+    agent_exec_parser.add_argument(
+        "--resume",
+        default=None,
+        help="Resume an existing agent session by session id.",
+    )
+    agent_exec_parser.add_argument(
+        "--timeout",
+        type=int,
+        default=None,
+        help="Overall timeout in seconds.",
+    )
+    agent_exec_parser.add_argument(
+        "--inactivity-timeout",
+        dest="inactivity_timeout",
+        type=int,
+        default=None,
+        help="Inactivity timeout in seconds.",
+    )
+    add_machine_output_options(agent_exec_parser)
+
     # kc agent setup / kc agent add：可用性与自定义注册的写入口。
     # 默认写机器级配置；setup --local 明确使用当前检出的个人文件。
     agent_setup_parser = agent_subparsers.add_parser(

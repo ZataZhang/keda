@@ -3385,6 +3385,11 @@ PRD 写下的时刻和执行它的时刻之间仓库还在变，PRD 点名的路
 错配不会报错（例如给 `issue_from_prd` 配 `markdown`，JSON 原文会被当成标题和正文）；JSON 解析失败时
 日志里会有一条 `Agent output is not a JSON object` 警告。
 
+Draft PR 文案生成使用 Agent 的禁工具 `judge` profile，在临时空目录中运行。Runner 会先把 Issue、
+提交信息、diff 摘要和仓库模板放进提示词，再由 Runner 创建 PR 并记录发布操作标记。
+仅启动声明 `read_only_enforced = true` 的 `judge` profile（内置支持 Pi）。其他 Agent（包括 CodeBuddy）
+或文案生成失败时，使用配置的模板或确定性正文回退。
+
 `draft_pr` 的 Markdown 正文接受 `close`、`fix`、`resolve` 的常见时态形式，匹配时忽略大小写；围栏代码块中的示例不算关闭引用。Agent 正文非空但漏写关闭锚点时，runner 保留原正文并在顶部补上规范 `Closes #N`。若原文只有小写 `fixes #N` 等旧式变体，runner 同样保留该文本并补上规范锚点。
 
 执行与修复 Agent 收尾时会收到写入 `.kedacode/draft-pr-summary.md` 的提示，格式为首行 `# <English PR title>`，并包含 Summary、Validation、Risk 与 Reviewer Notes。runner 在 worktree 创建时通过 Git 的 `info/exclude` 忽略该路径；发布阶段优先读取摘要，跳过额外内容生成调用。文件缺失或为空时仍按仓库配置运行原生成回退链路；工作流 `runner.publish_pr` 始终不传入内容生成器，只消费上游 `pr_content`、摘要文件或既有确定性回退正文。
@@ -4434,6 +4439,8 @@ kc monitor refresh --repo-id keda --issue 448 --pr 451
 `--pr` 可省略。命令优先复用本机快照中已知的 PR，首次关联时可显式提供编号。命令对 GitHub 读取一次 Issue，并在 PR 已知时读取一次 PR 的状态，不查询 checks、评论或其他仓库。同一机器上同时请求相同 Issue 会共享已完成的观察。快照只在查询成功后更新。
 
 看板可见时每 3 秒检查一次本地刷新版本，有变化才重读快照。这一步不访问 GitHub。Console 自己修改标签后直接复用现有的读回结果，更新本地卡片无需额外调用。全仓同步周期和全仓「上次同步」时间保持独立。扫描中到达的单 Issue 更新优先于该轮扫描的结果。
+
+点击「立即远端同步」或等待周期同步时，Console 也会补查全仓扫描未覆盖、仍显示为开放状态的单条观察，并刷新其已知 PR。补查失败会保留该条旧观察，其他 Issue 仍可完成同步。
 
 
 任务行的 **Review** 按钮打开证据目录中的 `human-review-checklist.md` 等人审页。点击正文中的
@@ -6253,6 +6260,30 @@ uv run kc agent doctor --protocols
 ```
 
 doctor 对三类坏输入分别非零退出并在 stderr 指名原因：agent 未注册、`bin` 不在 `PATH`、引用未注册协议。改完配置后先跑 doctor，再考虑投真实任务。写配置这一步可以用 [`kc agent add`](#agent-add-registration)（预览 / `--write` 落盘）代替手写 TOML；这台机器装了谁看 [`kc agent list`](#agent-availability-facts)，选谁作为阶段执行者用 [`kc agent setup`](#agent-setup-guide)。
+
+### 直接调用执行器（`kc agent exec`）
+
+需要主 Agent 或脚本脱离 GitHub Issue/PR 流程、直接调用已注册执行器（如 `codex`、`claude` 或自定义 agent）时，使用 `kc agent exec`：
+
+```bash
+# 默认可写（run profile），在当前目录执行并输出结构化 JSON
+uv run kc agent exec --agent codex "检查并修复边界条件" --json
+
+# 指定工作目录与只读模式（generate profile）
+uv run kc agent exec --agent codex --cwd /path/to/repo --read-only "总结当前模块结构" --json
+
+# 一次性指定模型与推理深度，或复用命名预设
+uv run kc agent exec --agent codex --model gpt-5.3-codex --reasoning-effort high "审查改动" --json
+uv run kc agent exec --preset review-codex --read-only "只读审查" --json
+
+# 续传上一次返回的 session_id，或从 stdin 传入长提示词
+uv run kc agent exec --agent codex --resume <session_id> "补齐单测" --json
+uv run kc agent exec --agent codex - --json < prompt.txt
+```
+
+- **默认可写**：未传 `--read-only` 时使用执行器的 `run` profile；传入 `--read-only` 时切换为 `generate` profile。
+- **执行器与模型解析**：复用 `build_agent_invocation`、输出协议中继与超时保护。未传 `--agent` 和 `--preset` 时默认沿用 `implementation` 阶段配置的执行器；同时传入冲突的 `--agent` 与 `--preset` 会立即以退出码 `2` 报错。
+- **机读输出（`--json`）**：stdout 仅输出单个 JSON 对象，包含 `agent`、`profile`、`read_only`、`cwd`、`exit_code`、`text`、`stderr`、`duration_seconds`、`session_id`、`resumed_session_id`、`reported_model`、`preset`、`requested_model`、`requested_reasoning_effort` 与 `usage`（token 用量，不可用时为 `null`）。子进程非零退出时仍输出该 JSON 并透传退出码。
 
 ### 完整范例：pi
 

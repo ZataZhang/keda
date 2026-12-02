@@ -485,3 +485,51 @@ def test_env_copy_skips_iar_worktrees_and_node_modules(tmp_path: Path) -> None:
 
     assert not (worktree_path / ".iar-worktrees").exists()
     assert not (worktree_path / "frontend" / "node_modules").exists()
+
+
+def test_worktree_skips_database_setup_without_postgres_or_mysql_url(tmp_path: Path) -> None:
+    """未配置 PostgreSQL/MySQL DATABASE_URL（如 SQLite）时跳过建库与迁移。"""
+    local_path = tmp_path / "local"
+    local_repo = _git_init(local_path)
+    (local_path / "alembic.ini").write_text("[alembic]\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(local_repo), "add", "alembic.ini"], check=True, capture_output=True
+    )
+    _commit(local_repo, "initial")
+
+    (local_path / ".env.local").write_text("DATABASE_URL=sqlite:///./app.db\n", encoding="utf-8")
+
+    result = _run_create_script(
+        local_repo,
+        "feature-sqlite",
+        extra_env={"KODA_WORKTREE_BASE_BRANCH": "main"},
+    )
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    assert "跳过 worktree 专用数据库与迁移" in result.stdout
+    assert "正在创建 worktree 专用数据库" not in result.stdout
+    assert "正在迁移 worktree 专用数据库" not in result.stdout
+
+
+def test_worktree_runs_database_setup_when_postgres_url_configured(tmp_path: Path) -> None:
+    """配置了 PostgreSQL DATABASE_URL 时仍执行严格建库与迁移。"""
+    local_path = tmp_path / "local"
+    local_repo = _git_init(local_path)
+    (local_path / "alembic.ini").write_text("[alembic]\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(local_repo), "add", "alembic.ini"], check=True, capture_output=True
+    )
+    _commit(local_repo, "initial")
+
+    (local_path / ".env.local").write_text(
+        "DATABASE_URL=postgresql+psycopg2://app:app@localhost:5432/app\n",
+        encoding="utf-8",
+    )
+
+    result = _run_create_script(
+        local_repo,
+        "feature-pg",
+        extra_env={"KODA_WORKTREE_BASE_BRANCH": "main"},
+    )
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    assert "正在创建 worktree 专用数据库" in result.stdout
+    assert "正在迁移 worktree 专用数据库" in result.stdout

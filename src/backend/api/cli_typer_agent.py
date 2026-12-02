@@ -430,9 +430,83 @@ def agent_doctor_command(
     )
 
 
+@agent_app.command("exec")
+def agent_exec_command(
+    prompt: Annotated[
+        str | None,
+        typer.Argument(
+            help="Prompt text to send to the agent (pass '-' or omit with piped stdin).",
+        ),
+    ] = None,
+    agent: Annotated[
+        str | None,
+        typer.Option(
+            "--agent",
+            help="Registered agent name (e.g. codex, claude); defaults to preset or implementation agent.",
+        ),
+    ] = None,
+    cwd: Annotated[
+        str | None,
+        typer.Option(
+            "--cwd", help="Working directory for the agent process (default: current dir)."
+        ),
+    ] = None,
+    read_only: Annotated[
+        bool,
+        typer.Option(
+            "--read-only",
+            help="Use the read-only generate profile instead of the default writable run profile.",
+        ),
+    ] = False,
+    preset: Annotated[
+        str | None,
+        typer.Option("--preset", help="Named model preset (see `kc agent presets`)."),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="One-shot model id override."),
+    ] = None,
+    reasoning_effort: Annotated[
+        str | None,
+        typer.Option("--reasoning-effort", help="One-shot reasoning effort override."),
+    ] = None,
+    resume: Annotated[
+        str | None,
+        typer.Option("--resume", help="Resume an existing agent session by session id."),
+    ] = None,
+    timeout: Annotated[
+        int | None,
+        typer.Option("--timeout", help="Overall timeout in seconds."),
+    ] = None,
+    inactivity_timeout: Annotated[
+        int | None,
+        typer.Option("--inactivity-timeout", help="Inactivity timeout in seconds."),
+    ] = None,
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """Run a registered agent directly without GitHub Issue/PR workflow overhead."""
+    return _run_typer_command(
+        "agent exec",
+        prompt=prompt,
+        agent=agent,
+        cwd=cwd,
+        read_only=read_only,
+        preset=preset,
+        model=model,
+        reasoning_effort=reasoning_effort,
+        resume=resume,
+        timeout=timeout,
+        inactivity_timeout=inactivity_timeout,
+        output=_enum_value(output),
+        as_json=as_json,
+    )
+
+
 __all__ = [
     "agent_add_command",
     "agent_doctor_command",
+    "agent_exec_command",
     "agent_list_command",
     "agent_setup_command",
     "ask_command",

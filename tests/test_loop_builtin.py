@@ -95,6 +95,7 @@ def test_cli_template_registers_without_firing_or_overwriting(
     recipe = parse_loop_recipe(task.recipe_path)
     assert recipe.repo_id == "product"
     assert recipe.schedule.expression == "30m"
+    assert recipe.labels == ("direct-pr",)
     assert "example/product" in recipe.body_template
     assert "custom/blocked" in recipe.body_template
     assert "ZataZhang" not in recipe.body_template

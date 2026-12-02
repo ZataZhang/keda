@@ -31,6 +31,19 @@ from backend.core.use_cases.agent_runner_dependencies import (
 from backend.core.use_cases.create_issue_from_prd import _resolve_dependencies
 
 
+TWO_LEVEL_HARD_VIA_MAIN_PRD_TEXT = (
+    "## 8. Delivery Dependencies\n"
+    "\n"
+    "### Delivery Dependencies\n"
+    "\n"
+    "- Depends on tasks/issues:\n"
+    "  - tasks/archive/P1-FEAT-20261019-140531-m13-golden-eval-baseline.md\n"
+    "- Gate type: hard\n"
+    "- Sequence: via-main\n"
+    "- Notes: 前置基线已归档，后续工作在主线基础上继续。\n"
+)
+
+
 # ---------------------------------------------------------------------------
 # parse_delivery_dependencies
 # ---------------------------------------------------------------------------
@@ -239,15 +252,9 @@ class TestParseDeliveryDependencies:
         assert declaration.depends_on_issues == ()
         assert len(_delivery_dependencies_section_texts(prd_text)) == 1
 
-    def test_parses_real_m13_two_level_delivery_dependencies(self) -> None:
-        """M13 PRD 的真实双层写法应保留 hard 依赖和排序声明。"""
-        fixture_path = (
-            Path(__file__).resolve().parents[1]
-            / "tasks/pending/P1-FEAT-20261019-180938-m13-keda-vs-claude-workflow-evaluation.md"
-        )
-        prd_text = fixture_path.read_text(encoding="utf-8")
-
-        result = parse_delivery_dependencies(prd_text)
+    def test_parses_two_level_hard_via_main_delivery_dependencies(self) -> None:
+        """双层标题下的 PRD 路径、hard gate 与主线排序声明可被解析。"""
+        result = parse_delivery_dependencies(TWO_LEVEL_HARD_VIA_MAIN_PRD_TEXT)
 
         assert result.depends_on_issues == ()
         assert result.depends_on_prds == (
@@ -314,7 +321,7 @@ class TestParseDeliveryDependencies:
     def test_matches_upstream_shared_delivery_dependency_samples_or_issue_fallback(
         self,
     ) -> None:
-        """逐例验证上游共享样例；样例同步前使用 Issue #315 的回归形状。"""
+        """逐例验证上游共享样例；样例同步前使用稳定的本地回退样例。"""
         repository_root = Path(__file__).resolve().parents[1]
         shared_samples_directory = repository_root / "tests/guards/shared"
         shared_sample_paths = sorted(shared_samples_directory.glob("*delivery*dependenc*.json"))
@@ -327,15 +334,11 @@ class TestParseDeliveryDependencies:
                 else:
                     sample_cases.extend(sample_payload)
         else:
-            # TODO: 上游同步 Delivery Dependencies 共享样例后，删除本 Issue 的本地回退样例。
-            m13_fixture_path = (
-                repository_root
-                / "tasks/pending/P1-FEAT-20261019-180938-m13-keda-vs-claude-workflow-evaluation.md"
-            )
+            # TODO: 上游同步 Delivery Dependencies 共享样例后，删除本地回退样例。
             sample_cases = [
                 {
-                    "name": "m13-real-hard-via-main",
-                    "prd_fragment": m13_fixture_path.read_text(encoding="utf-8"),
+                    "name": "two-level-hard-via-main",
+                    "prd_fragment": TWO_LEVEL_HARD_VIA_MAIN_PRD_TEXT,
                     "expected": {
                         "depends_on_issues": [],
                         "depends_on_prds": [
@@ -343,11 +346,7 @@ class TestParseDeliveryDependencies:
                         ],
                         "gate_type": "hard",
                         "sequence": "via-main",
-                        "notes": (
-                            "前置交付已将 suite 校准、快照隔离、延后判分、重复结果账本及 "
-                            "v16 schema 落到主线；本 PRD 在此基础上将账本推进到 v17。"
-                            "开工前依赖看板已显示满足。"
-                        ),
+                        "notes": "前置基线已归档，后续工作在主线基础上继续。",
                     },
                 },
                 {
