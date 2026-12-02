@@ -542,6 +542,19 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
     # issue-292：可用性与本机引导的命令面（``kc agent list`` / ``setup`` / ``add``）。
     # 旗标集合照抄 ``kc schema --json`` 的真实命令树，不凭记忆放行。
     ("agent", "list"): {"--json", "--output"},
+    ("agent", "exec"): {
+        "--agent",
+        "--cwd",
+        "--read-only",
+        "--preset",
+        "--model",
+        "--reasoning-effort",
+        "--resume",
+        "--timeout",
+        "--inactivity-timeout",
+        "--output",
+        "--json",
+    },
     ("agent", "setup"): {
         "--local",
         "--stage",
