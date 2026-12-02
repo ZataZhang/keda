@@ -18,7 +18,7 @@ from backend.core.shared.models.agent_runner import (
 from backend.core.use_cases.generated_content import (
     IssueContext,
     PrContext,
-    _extract_pr_title_annotation,
+    _find_pr_title_annotation,
     _parse_json_output,
     _parse_markdown_output,
     _strip_markdown_preamble,
@@ -815,23 +815,23 @@ def test_strip_markdown_preamble_trims_prose_before_closing_anchor() -> None:
     )
 
 
-def test_extract_pr_title_annotation_recovers_labelled_title() -> None:
+def test_find_pr_title_annotation_recovers_labelled_title() -> None:
     """关闭锚点之前的 ``**Title:**`` 标注被回收成 PR 标题，反引号剥掉。"""
     raw_output = (
         "I compared the branch.\n\n**Title:** `fix(runner): keep fresh blocked state`\n\n"
         "```markdown\nCloses #42\n\n## Summary\n\nDone.\n```"
     )
 
-    assert _extract_pr_title_annotation(raw_output) == ("fix(runner): keep fresh blocked state")
+    assert _find_pr_title_annotation(raw_output)[1] == "fix(runner): keep fresh blocked state"
 
 
-def test_extract_pr_title_annotation_ignores_prose_and_overlong_label() -> None:
+def test_find_pr_title_annotation_ignores_prose_and_overlong_label() -> None:
     """没有标题标注、或标注长到更像一段话时不产出标题，交给回退标题。"""
     prose_output = "I compared the branch.\n\nCloses #42\n\n## Summary\n\nDone."
     overlong_label = f"**Title:** {'word ' * 30}\nCloses #42\n\nDone."
 
-    assert _extract_pr_title_annotation(prose_output) == ""
-    assert _extract_pr_title_annotation(overlong_label) == ""
+    assert _find_pr_title_annotation(prose_output) is None
+    assert _find_pr_title_annotation(overlong_label) is None
 
 
 def test_generate_pr_content_markdown_annotated_title_replaces_prose() -> None:
@@ -1224,3 +1224,15 @@ def test_pr_title_annotation_preserves_preceding_body() -> None:
         )
         assert "Important context for reviewers." in generated.body
         assert "Detailed changes." in generated.body
+
+
+def test_pr_title_annotation_preserves_fenced_title_example() -> None:
+    """只移除围栏外实际选为标题的标注行。"""
+    original_body = "Intro paragraph.\n\n```text\nTitle: an example\n```"
+    generated = _generate_agent_pr_content(
+        f"{original_body}\n\n**Title:** Actual title\n\n## Summary\n\nBody",
+        output="markdown",
+    )
+
+    assert generated.title == "Actual title"
+    assert generated.body == f"Closes #42\n\n{original_body}\n\n\n## Summary\n\nBody"

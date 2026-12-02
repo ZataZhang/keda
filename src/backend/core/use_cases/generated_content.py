@@ -721,28 +721,28 @@ def _trim_before_closing_anchor(markdown_text: str) -> str:
     return "\n".join(body_lines).strip()
 
 
-def _extract_pr_title_annotation(output_text: str) -> str:
+def _find_pr_title_annotation(output_text: str) -> tuple[int, str] | None:
     """回收关闭锚点之前 agent 显式写出的 ``Title:`` 标签值。
 
     Args:
         output_text: agent 输出的原始 Markdown 文本。
 
     Returns:
-        标签里的标题（去掉包裹的反引号）；没有标签、或标签值长到更像散文时返回空串。
+        标签行下标和标题；没有标签或标签值过长时返回 None。
     """
-    lines = output_text.splitlines()
-    anchor_index = _closing_anchor_index(lines)
-    region_lines = lines if anchor_index is None else lines[:anchor_index]
-    title = ""
-    for line in strip_code_fences("\n".join(region_lines)).splitlines():
+    visible_lines = strip_code_fences(output_text).splitlines()
+    anchor_index = _closing_anchor_index(visible_lines)
+    annotation = None
+    for index, line in enumerate(visible_lines[:anchor_index]):
         if _MARKDOWN_SECTION_HEADING.match(line):
             break
         annotation_match = _TITLE_ANNOTATION_LINE.match(line.strip())
         if annotation_match:
             title = annotation_match.group("title").strip().strip("`").strip()
-    if len(title) > _MAX_PR_TITLE_LINE_LENGTH:
-        return ""
-    return title
+            annotation = (index, title)
+    if annotation is None or not 0 < len(annotation[1]) <= _MAX_PR_TITLE_LINE_LENGTH:
+        return None
+    return annotation
 
 
 def _strip_markdown_preamble(output_text: str) -> str:
@@ -800,22 +800,15 @@ def _parse_pr_markdown_output(output_text: str) -> tuple[str, str]:
     if not markdown_text:
         return "", ""
 
-    annotated_title = _extract_pr_title_annotation(output_text)
     lines = markdown_text.splitlines()
-    if annotated_title:
-        annotation_index = next(
-            (
-                index
-                for index, line in enumerate(lines)
-                if _TITLE_ANNOTATION_LINE.match(line.strip())
-            ),
-            None,
-        )
-        if annotation_index is not None:
-            return annotated_title, "\n".join(
-                lines[:annotation_index] + lines[annotation_index + 1 :]
-            ).strip()
-        return annotated_title, markdown_text
+    original_annotation = _find_pr_title_annotation(output_text)
+    body_annotation = _find_pr_title_annotation(markdown_text)
+    if body_annotation is not None:
+        annotation_index, annotated_title = body_annotation
+        del lines[annotation_index]
+        return annotated_title, "\n".join(lines).strip()
+    if original_annotation is not None:
+        return original_annotation[1], markdown_text
 
     first_content_index = next((index for index, line in enumerate(lines) if line.strip()), None)
     if first_content_index is None:
