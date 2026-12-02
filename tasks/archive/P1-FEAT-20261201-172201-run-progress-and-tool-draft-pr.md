@@ -404,7 +404,7 @@ flowchart LR
   must_cross: "git worktree 干净检查 -> create_draft_pr 读取摘要 -> ensure_pr_closing_anchor -> GitHubClient.create_draft_pr 载荷"
   forbidden_bypasses: "不得通过 prepared_content 参数绕过磁盘文件读取"
   fresh_state_probe: "从 fake GitHubClient 记录的已创建 PR 载荷对象中读取最终提交的 title 与 body"
-  final_tree_evidence: "在最终代码树上运行真实 create_draft_pr 场景并保存至 tasks/evidence/<prd-stem>/rv-2-summary-publication.txt"
+  final_tree_evidence: "在最终代码树上运行真实 create_draft_pr 场景并保存至 tasks/evidence/<prd-stem>/rv-2-summary-consume.txt"
   negative_control: "摘要文件存在时，在隔离场景禁用摘要文件读取路径，再运行 create_draft_pr 并观察生成器调用计数与最终正文"
   expected_fail: "摘要读取路径被禁用后内容生成器被调用 1 次，最终正文来自回退生成内容而不保留实现者摘要"
 
@@ -421,7 +421,7 @@ flowchart LR
   must_cross: "_generate_repository_content -> _strip_markdown_preamble -> ensure_pr_closing_anchor -> generate_pr_content 返回值"
   forbidden_bypasses: "不得在测试中手工拼接 Closes #N 后再断言"
   fresh_state_probe: "断言返回的 GeneratedPrContent.source 与最终 body 正则匹配"
-  final_tree_evidence: "在最终代码树上运行真实 generate_pr_content 场景并保存至 tasks/evidence/<prd-stem>/rv-3-anchor-completion.txt"
+  final_tree_evidence: "在最终代码树上运行真实 generate_pr_content 场景并保存至 tasks/evidence/<prd-stem>/rv-3-anchor-relax.txt"
   negative_control: "在 generate_pr_content 路径注入只接受严格 Closes #N 的旧门禁，再传入非空且缺少规范锚点的 AI 正文"
   expected_fail: "旧门禁将 source 变为 fallback 并丢弃原 AI 正文；修复后缺锚点正文与小写 fixes #N 正文均保留并补全规范锚点"
 
@@ -451,7 +451,7 @@ flowchart LR
   must_cross: "工作流节点调度 -> _publish_pull_request -> create_draft_pr(content_generator=None) -> GitHubClient"
   forbidden_bypasses: "不得绕过 WorkflowCapabilityExecutors 直接调用底层函数"
   fresh_state_probe: "检查工作流节点输出 outputs['pr_url'] 与 fake GitHubClient 记录的 PR 载荷"
-  final_tree_evidence: "在最终代码树上运行真实工作流服务与发布节点场景并保存至 tasks/evidence/<prd-stem>/rv-5-workflow-publish.txt"
+  final_tree_evidence: "在最终代码树上运行真实工作流服务与发布节点场景并保存至 tasks/evidence/<prd-stem>/rv-5-publish-pr-tool.txt"
   negative_control: "在真实工作流发布执行器边界注入旧式 content_generator 透传，再执行 runner.publish_pr 并读取调用计数"
   expected_fail: "旧式透传使内容生成器调用次数变为 1，纯工具 oracle 变红；修复后调用次数为 0，且 content_output 的 draft_pr 目标不再存在"
 ```
@@ -516,10 +516,10 @@ No external validation required; repository evidence was sufficient.
 #### Behavior Acceptance
 
 - [x] `rv-1`：`kc run --progress` 实时输出子阶段变化、动态心跳（含阶段/耗时/自愈状态）与终态 `next_action` — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-1-progress-cli.txt` records the real CLI negative control and 21 passing progress events, including a 26-second phase heartbeat and terminal `next_action`.
-- [x] `rv-2`：存在 `.kedacode/draft-pr-summary.md` 时，`create_draft_pr` 零额外 LLM 调用直接消费并保持工作树干净 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-2-summary-publication.txt` records zero generator calls, preserved summary content, and clean Git status.
-- [x] `rv-3`：AI 生成有效 PR 正文但缺失 `Closes #N` 或使用变体关键字时，保留原正文并由代码自动补齐 `Closes #N` — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-3-anchor-completion.txt` records both the missing-anchor and lowercase-`fixes` cases passing with the original body preserved.
+- [x] `rv-2`：存在 `.kedacode/draft-pr-summary.md` 时，`create_draft_pr` 零额外 LLM 调用直接消费并保持工作树干净 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-2-summary-consume.txt` records zero generator calls, preserved summary content, and clean Git status.
+- [x] `rv-3`：AI 生成有效 PR 正文但缺失 `Closes #N` 或使用变体关键字时，保留原正文并由代码自动补齐 `Closes #N` — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-3-anchor-relax.txt` records both the missing-anchor and lowercase-`fixes` cases passing with the original body preserved.
 - [x] `rv-4`：缺失摘要文件时 `create_draft_pr` 平稳回退既有模板/生成路径 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-4-missing-summary-fallback.txt` records successful deterministic fallback and a canonical closing anchor when the summary is absent.
-- [x] `rv-5`：工作流 `runner.publish_pr` 工具节点零 LLM 调用且 `runner.content_output` 已移除 `draft_pr` 冗余分支 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-5-workflow-publish.txt` records zero generator calls, successful retry reuse, and removal of the `draft_pr` target.
+- [x] `rv-5`：工作流 `runner.publish_pr` 工具节点零 LLM 调用且 `runner.content_output` 已移除 `draft_pr` 冗余分支 — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/rv-5-publish-pr-tool.txt` records zero generator calls, successful retry reuse, and removal of the `draft_pr` target.
 
 #### Documentation Acceptance
 
@@ -529,7 +529,7 @@ No external validation required; repository evidence was sufficient.
 
 #### Validation Acceptance
 
-- [ ] 定向集成与单元测试通过且非零用例执行：`uv run pytest tests/backend/test_cli_run_progress.py tests/backend/test_draft_pr_summary_and_anchor.py tests/backend/test_workflow_publish_pr_tool.py tests/test_kedacode_operator_skill.py -q --no-testmon`
+- [x] 定向集成与单元测试通过且非零用例执行：`uv run pytest tests/backend/test_cli_run_progress.py tests/backend/test_draft_pr_summary_and_anchor.py tests/backend/test_workflow_publish_pr_tool.py tests/test_kedacode_operator_skill.py -q --no-testmon` — evidence: `tasks/evidence/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr/P1-FEAT-20261201-172201-run-progress-and-tool-draft-pr.evidence-report.md` records the exact command, exit code 0, and 35 passed.
 - [x] 本地核心回归与静态检查通过：`just lint --full` 与 `just test` — evidence: the verification plan and evidence report record `just lint --full` passing and `just test` completing with 708 passed, 1213 deselected; the final affected-test rerun passed 85 tests.
 
 #### Delivery Readiness
@@ -579,12 +579,20 @@ No external validation required; repository evidence was sufficient.
 
 ### Final Reconciliation
 
-- Outcome: 最终实现与 §1 行为样例、§7.6、§10 功能需求及 §11 非目标一致；未发现数据库迁移或表结构改动。`rv-1` 至 `rv-5`、文档构建、架构检查、全量 lint 与核心测试均有执行记录。人读呈递仍由 §9.1 的 CLI 输出承担。
-- Validation blocker: 现有 verification plan 记录的定向 pytest 命令与 §9 命令不同：记录的 112 项运行包含 `test_agent_runner_feedback.py`、`test_agent_runner_prompt.py`、`test_generated_content.py`，但没有记录 `tests/test_kedacode_operator_skill.py` 的执行；目前没有可指向的输出证明 §9 所列精确定向命令运行并通过。因此对应验收项保持未勾选。
-- Validation follow-up: GitHub Issue #474 — runner 在最终提交树上运行 §9 所列精确定向 pytest 命令，将命令、退出码与非零通过用例数记入证据报告，再交独立 verifier 复核并继续归档流程。
-- Human-Confirmed: 三项人工验收仍保持未勾选；当前状态为验证阻塞，尚未移交为待人工验收。
+- Outcome: 最终实现与 §1 行为样例、§7.6、§10 功能需求及 §11 非目标一致；未发现数据库迁移或表结构改动。`rv-1` 至 `rv-5`、精确定向 pytest（35 passed）、文档构建、架构检查、全量 lint 与核心测试均有执行记录。人读呈递仍由 §9.1 的 CLI 输出承担。
+- Validation blocker: 执行者侧验证已在实现代码树 `54f5f2e0cbf545aeeb6d38457948f2973d97a963` 完成。独立 verifier 仍由 runner 执行，当前 `verifier-report.md` 保持 `PENDING`；因此这里不声称独立验证或人工作出接受决定。
+- Validation follow-up: GitHub Issue #474 — runner 在最终提交树上独立复跑五项 manifest 命令、核对原始证据及哈希，并记录 verifier verdict；只有 verdict 为 `PASS` 后才完成验收状态横幅转换与 runner 交付流程。
+- Human-Confirmed: 三项人工验收仍保持未勾选；独立 verifier PASS 前不移交为待人工验收。
 
 ## Change Log
+
+### 补齐真实验证并修正证据索引
+- Type: evidence
+- Before: 定向测试项未勾选；§7.6 / §9 中 rv-2、rv-3、rv-5 的文件名与 evidence 目录实际产物不一致；rv-2 至 rv-4 的 manifest replay command 未调用包含负控与绿测的捕获脚本。
+- After: 精确运行定向 pytest 命令并记录 35 passed；将验收证据路径对齐到实际产物；将 rv-2 至 rv-4 的 manifest 命令改为先验证负控、再验证绿测并即时写证据文件的捕获脚本；`kc evidence check` 在当前代码树上重放 5/5 通过。
+- Reason: 为剩余验收项补足直接执行证据，并让每个真实验证检查点都可重复证明预期红灯与修复后绿灯。
+- Impact: 只更新执行状态、证据索引与可复现命令；未改变功能范围、用户可见行为或 Realistic Validation oracle；Human-Confirmed 项仍未勾选。
+- Review: 执行者已复核本次定向测试和五项 RV 的独立红绿证据；runner 独立 verifier 与交付状态转换仍待执行。
 
 ### 根据现有执行记录补齐验收证据
 - Type: evidence
