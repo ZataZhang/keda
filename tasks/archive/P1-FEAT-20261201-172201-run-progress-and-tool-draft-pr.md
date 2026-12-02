@@ -602,6 +602,14 @@ No external validation required; repository evidence was sufficient.
 - Impact: 不改变功能范围或验收 oracle；最终提交树上的五项真实验证与独立 verifier 结论仍待完成。
 - Review: 定向测试与 RV-5 局部捕获已通过；等待最终提交树上的独立复核。
 
+### 对齐终态事件文档示例
+- Type: doc
+- Before: 文档示例将 `draft_pr_published` 标为 `run.finished.phase`，与真实入口的终态 `phase: complete` 不一致。
+- After: 示例将发布成功保留为 `run.lifecycle` 阶段事件，并展示 `run.finished` 的完成阶段、结束消息与下一步动作。
+- Reason: 让事件示例与生产真实入口的生命周期顺序及验收证据一致。
+- Impact: 仅修正文档示例，不改变 CLI 事件契约。
+- Review: 已与 RV-1 捕获的生命周期与终态字段核对。
+
 ### 补齐真实验证并修正证据索引
 - Type: evidence
 - Before: 定向测试项未勾选；§7.6 / §9 中 rv-2、rv-3、rv-5 的文件名与 evidence 目录实际产物不一致；rv-2 至 rv-4 的 manifest replay command 未调用包含负控与绿测的捕获脚本。
