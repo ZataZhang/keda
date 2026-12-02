@@ -647,6 +647,22 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 待澄清：具体交付点是代码、Draft PR、合并还是部署；后台验证失败后报告并等待，还是按预算自动修复。此前“默认最多两轮修复”为 AI 建议，尚未确认。
 - 当前主需求边界：CLI 创建和管理节点与工作流，覆盖现有全部能力，工具支持监控、恢复与审计。该范围继续推进，交付顺序变体另行讨论。
 
+## 2026-12-02 13:09 · remote-ssh-and-docker-control <!-- idea-status: abandoned -->
+
+> 现在keda 支持机器之间的 ssh 连接吗 ？
+
+> 我们有没有考虑一种情况，就是我通过docker 容器部署了kc 然后我需要去控制的呀
+
+> 确实， 你说的很对，可以记录下来， 直接记录为废弃吧
+
+**AI 派生（非用户原话）**
+- 对话脉络：1. 用户在另一会话中询问 KedaCode 是否支持机器间 SSH 连接，以及通过 Docker 容器部署 `kc` 后如何远程控制；当时确认已有 `kc peers`（经 GitHub Issue 评论同步多机状态）、Hosted Console（网页启停单仓库 Docker Runner）及宿主机 SSH + `kc container` / `docker compose exec`，尚无本机 `kc` 直控远程机器/容器的入口。2. 用户将上述对话截图发来询问意见 → AI 按 ROI 与当前 Roadmap 评估后建议暂缓/不内置 SSH 远程控制面；3. 用户认同并决定直接记录为已放弃（`abandoned`）。
+- 放弃理由（ROI 与边界）：
+  - 需求可拆为两类：业务控制（派活、进度、追加需求、改派）已由 GitHub Issue/PR 异步总线承载，天然解耦且无需打通机器间网络；运维控制（启停、看日志、排障）频次低，直接复用 `ssh`、`DOCKER_HOST=ssh://...`、Tailscale 或 Hosted Console / SSH 端口转发成本接近零。
+  - 在 `kc` 内置 SSH 主机清单、认证/跳板机、容器路由会重复造轮子并引入较高安全与运维复杂度，与当前核心路线（`ROADMAP.md`：降低单位合格交付成本、验证主 Agent 委派与中途改派）不在同一主线。
+- 后续触发条件（若未来重开）：仅当长期远程运行 Docker Runner 且 GitHub 异步交互延迟过高或高频运维操作已明显阻塞效率时，优先按 `docs/project/product-boundaries.md` 复用 `kc console` 的 HTTP API（HTTPS/Tailscale + Token）或先沉淀 `DOCKER_HOST=ssh://` 运维文档，而非内置 SSH 封装。
+
+
 ## 2026-12-03 01:38 · 超时预算调整后效果复查 (idea-20261203013801-c01de3) <!-- idea-status: pending -->
 
 > 同意，那你先帮我放宽吧。然后把这个先记录下来，作为我们后面的任务，就是后面过一段时间我们需要检查一下，是不是超时的现象变少了。
