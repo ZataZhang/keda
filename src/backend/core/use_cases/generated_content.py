@@ -415,7 +415,14 @@ def _validate_pr_body(body: str, issue_number: int) -> bool:
     if not body or not body.strip():
         return False
     closing_reference_pattern = rf"\b(?:close|fix|resolve)(?:e?[sd])?:?\s*#\s*{issue_number}\b"
-    return bool(re.search(closing_reference_pattern, strip_code_fences(body), re.IGNORECASE))
+    return bool(re.search(closing_reference_pattern, _visible_pr_text(body), re.IGNORECASE))
+
+
+def _visible_pr_text(body: str) -> str:
+    """排除不会被 GitHub 识别为关闭引用的注释和代码。"""
+    without_fences = strip_code_fences(body)
+    without_comments = re.sub(r"<!--.*?-->", "", without_fences, flags=re.DOTALL)
+    return re.sub(r"(`+).*?\1", "", without_comments, flags=re.DOTALL)
 
 
 def ensure_pr_closing_anchor(body: str, issue_number: int) -> str:
@@ -431,7 +438,7 @@ def ensure_pr_closing_anchor(body: str, issue_number: int) -> str:
     if not body.strip():
         return body
     canonical_anchor_pattern = rf"\bcloses:?\s*#\s*{issue_number}\b"
-    if re.search(canonical_anchor_pattern, strip_code_fences(body), re.IGNORECASE):
+    if re.search(canonical_anchor_pattern, _visible_pr_text(body), re.IGNORECASE):
         return body
     return f"Closes #{issue_number}\n\n{body}"
 
@@ -721,7 +728,9 @@ def _extract_pr_title_annotation(output_text: str) -> str:
     anchor_index = _closing_anchor_index(lines)
     region_lines = lines if anchor_index is None else lines[:anchor_index]
     title = ""
-    for line in region_lines:
+    for line in strip_code_fences("\n".join(region_lines)).splitlines():
+        if _MARKDOWN_SECTION_HEADING.match(line):
+            break
         annotation_match = _TITLE_ANNOTATION_LINE.match(line.strip())
         if annotation_match:
             title = annotation_match.group("title").strip().strip("`").strip()

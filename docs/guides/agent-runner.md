@@ -3388,6 +3388,8 @@ PRD 写下的时刻和执行它的时刻之间仓库还在变，PRD 点名的路
 
 执行与修复 Agent 收尾时会收到写入 `.kedacode/draft-pr-summary.md` 的提示，格式为首行 `# <English PR title>`，并包含 Summary、Validation、Risk 与 Reviewer Notes。runner 在 worktree 创建时通过 Git 的 `info/exclude` 忽略该路径；发布阶段优先读取摘要，跳过额外内容生成调用。文件缺失或为空时仍按仓库配置运行原生成回退链路；工作流 `runner.publish_pr` 始终不传入内容生成器，只消费上游 `pr_content`、摘要文件或既有确定性回退正文。
 
+无 PRD 的普通 Issue 在实现与修复提示中都会收到轻量 `kc browser` 冒烟引导：仅当改动涉及路由、鉴权或页面行为、仓库未配置浏览器 E2E 验证且浏览器入口可用时，才从真实页面入口做冒烟；这只是提示，不新增独立验收门禁。
+
 Markdown 解析仍会剥离常见对话式开场白和包住整份正文的外层围栏。首个非空标题行或 `**Title:** ...` 标注可作为 PR 标题；无标记的首行也会保留在正文中，避免误删正文段落。没有可用标题时使用 `[Agent] {issue_title}` 回退标题。
 
 这套剥离只作用于**生成时刻**：`create_draft_pr` 先按分支查 open PR，命中就带着既有 URL 直接返回，
@@ -3451,7 +3453,7 @@ Console 的「Agent Runner → 生命周期设置 → 内容生成时限」页�
 - Issue body 必须包含精确行：`- PRD path: \`<relative_prd_path>\``
 - PR body 最终会包含规范的 `Closes #<issue_number>`。生成正文中可见的
   `close/closes/closed`、`fix/fixes/fixed`、`resolve/resolves/resolved` 关闭引用（不区分大小写）
-  会被识别；正文缺少规范锚点时 runner 自动补上并保留原有非空正文。围栏内的引用只作为示例，不会被 GitHub 用来关闭 Issue。
+  会被识别；正文缺少规范锚点时 runner 自动补上并保留原有非空正文。围栏代码块、行内代码和 HTML 注释中的引用只作为示例，不会被 GitHub 用来关闭 Issue。
 - PR 标题不能只是 `Closes #<issue_number>` 这类 closing 引用行：`output = "markdown"` 时
   首个非空行会被解析成标题，而约定的首行恰是 `Closes #N`；这类标题作废，回退到
   `[Agent] <issue 标题>`。

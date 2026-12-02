@@ -1145,3 +1145,17 @@ def test_pr_markdown_preserves_paragraphs_and_fenced_reference_before_anchor() -
     assert "Second paragraph." in generated.body
     assert "```text\nfixes #42\n```" in generated.body
     assert "More details." in generated.body
+
+
+def test_pr_markdown_keeps_body_with_title_inside_code_fence() -> None:
+    """正文代码示例中的 Title 不得吞掉前面的摘要。"""
+    body = "## Summary\nImportant context\n\n```text\nTitle: example\n```\n\nMore details"
+    generated = _generate_agent_pr_content(body, output="markdown")
+    assert generated.body == f"Closes #42\n\n{body}"
+
+
+def test_pr_closing_anchor_ignores_inline_code_and_html_comments() -> None:
+    """代码及注释里的示例不能替代有效关闭引用。"""
+    for body in ("Example: `Closes #42`", "## Summary\n<!-- Closes #42 -->\nDetails"):
+        generated = _generate_agent_pr_content(body, output="markdown")
+        assert generated.body == f"Closes #42\n\n{body}"

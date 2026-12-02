@@ -6,6 +6,7 @@ from pathlib import Path
 
 from backend.core.shared.models.agent_runner import CommandResult, IssueSummary, PromptConfig
 from backend.core.use_cases.agent_runner_feedback import (
+    build_human_review_prompt_line,
     build_fix_prompt,
     build_progress_continuation_prompt,
     build_prompt,
@@ -69,14 +70,20 @@ def test_execution_and_fix_prompts_include_draft_pr_summary_handoff() -> None:
     assert "kc browser" in prompt
     assert "real page entry point" in prompt
 
-    prompt_with_validation = build_prompt(
+    human_review_line = build_human_review_prompt_line(
+        plain_issue,
+        evidence_dir="tasks/evidence/issue-42",
+    )
+    prompt_with_human_review = build_prompt(
         plain_issue,
         Path("/worktree"),
         PromptConfig(),
-        validation_line="Run the configured validation command.",
+        validation_line=human_review_line,
     )
-    assert ".kedacode/draft-pr-summary.md" in prompt_with_validation
-    assert "kc browser" not in prompt_with_validation
+    assert ".kedacode/draft-pr-summary.md" in prompt_with_human_review
+    assert "human-review-checklist.md" in prompt_with_human_review
+    assert "kc browser" in prompt_with_human_review
+    assert "no browser E2E validation is already configured" in prompt_with_human_review
 
     fix_prompt = build_fix_prompt(
         plain_issue,

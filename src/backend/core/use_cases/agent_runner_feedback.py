@@ -278,8 +278,9 @@ def build_prompt(
         worktree_path: agent 工作的 worktree 路径。
         prompt_config: prompt 模板配置。
         phase: 模板阶段名。
-        validation_line: Realistic Validation 强制执行指令；不要求证据的
-            Issue 传空字符串。仅当模板含 ``{validation_line}`` 占位符时生效。
+        validation_line: Realistic Validation 指引与普通 Issue 人审交接提示的合并文本；
+            是否非空不代表仓库已配置浏览器 E2E 验证。仅当模板含
+            ``{validation_line}`` 占位符时生效。
         verification_commands_summary: 当前 runner 会执行的 verification
             命令列表说明；传给 agent 让它提前了解交付门禁。
         memory_config: Memory configuration; when provided and enabled the
@@ -314,13 +315,11 @@ def build_prompt(
         memory_block=memory_block,
     )
     if phase == "execution":
-        plain_issue_without_validation = (
-            not validation_line and extract_prd_path(issue.body) is None
-        )
+        include_browser_smoke = _should_include_browser_smoke(issue)
         rendered_prompt = "\n\n".join(
             (
                 rendered_prompt,
-                _draft_pr_summary_instruction(include_browser_smoke=plain_issue_without_validation),
+                _draft_pr_summary_instruction(include_browser_smoke=include_browser_smoke),
             )
         )
     return rendered_prompt
@@ -710,10 +709,15 @@ def build_fix_prompt(
             "- Finish with a concise summary of the fix.",
         ]
     )
-    include_browser_smoke = extract_prd_path(issue.body) is None
+    include_browser_smoke = _should_include_browser_smoke(issue)
     return "\n\n".join(
         (prompt_text, _draft_pr_summary_instruction(include_browser_smoke=include_browser_smoke))
     )
+
+
+def _should_include_browser_smoke(issue: IssueSummary) -> bool:
+    """普通 Issue 的实现与修复提示都包含条件化浏览器冒烟引导。"""
+    return extract_prd_path(issue.body) is None
 
 
 def build_finding_bullet_lines(

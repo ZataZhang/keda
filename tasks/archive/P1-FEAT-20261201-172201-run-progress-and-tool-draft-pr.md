@@ -5,7 +5,7 @@
 > ✅ **交付前置**：无，可立即开工。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 3 项 Human-Confirmed 未确认，证据包见 §9。
+> ⏸️ **验收状态**：验证阻塞 — 提交前复验发现普通 Issue 实现提示漏发浏览器冒烟引导；修复已加入，等待最终提交树复验。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 本 PRD 分两层：**Part A · 人审层**供需求方快速审阅问题、行为样例与关键决策，无需阅读代码路径或命令；**Part B · 执行器层**供实现者按仓库架构与验收契约落地。§1 与 §2 中的确认框归人工所有，由人工审阅并勾选后开始实现。
@@ -580,8 +580,8 @@ No external validation required; repository evidence was sufficient.
 ### Final Reconciliation
 
 - Outcome: 最终实现与 §1 行为样例、§7.6、§10 功能需求及 §11 非目标一致；未发现数据库迁移或表结构改动。`rv-1` 至 `rv-5`、精确定向 pytest（35 passed）、文档构建、架构检查、全量 lint 与核心测试均有执行记录。人读呈递仍由 §9.1 的 CLI 输出承担。
-- Validation blocker: 执行者侧验证已在实现代码树 `54f5f2e0cbf545aeeb6d38457948f2973d97a963` 完成。独立 verifier 仍由 runner 执行，当前 `verifier-report.md` 保持 `PENDING`；因此这里不声称独立验证或人工作出接受决定。
-- Validation follow-up: GitHub Issue #474 — runner 在最终提交树上独立复跑五项 manifest 命令、核对原始证据及哈希，并记录 verifier verdict；只有 verdict 为 `PASS` 后才完成验收状态横幅转换与 runner 交付流程。
+- Validation blocker: 提交前独立复核发现普通 Issue 实现提示把非空人审交接文本误当成已配置验证，导致遗漏条件化浏览器冒烟引导；现已修复并补回归测试。RV-5 证据也补上工作流 `outputs.pr_url` 与已存在 PR URL 的一致性断言。最终提交树验证和独立 verifier 结论仍待执行，当前 `verifier-report.md` 保持 `PENDING`；因此这里不声称独立验证或人工作出接受决定。
+- Validation follow-up: GitHub Issue #474 — 提交修复后在最终提交树上重跑五项 manifest 命令，核对原始证据及哈希，并记录独立 verifier verdict；只有 verdict 为 `PASS` 后才将验收状态横幅转换为待人工验收并完成 runner 交付流程。
 - Human-Confirmed: 三项人工验收仍保持未勾选；独立 verifier PASS 前不移交为待人工验收。
 
 ## Change Log
@@ -593,6 +593,14 @@ No external validation required; repository evidence was sufficient.
 - Reason: runner gate 报告执行器未完成项为 0、仍有 3 项 Human-Confirmed 未确认，横幅需与 Acceptance Checklist 状态一致。
 - Impact: 仅更新验收状态投影；未勾选、取消勾选或改写任何 Acceptance Checklist 项。
 - Review: 按 runner gate 要求完成；3 项 Human-Confirmed 仍待人工确认。
+
+### 修复复核发现并补强 RV-5 输出断言
+- Type: repair
+- Before: 普通 Issue 的实现提示在包含人审交接文本时可能省略条件化 `kc browser` 冒烟引导；RV-5 oracle 未断言持久化节点输出中的 `pr_url` 复用已有 PR。
+- After: 浏览器提示条件统一只根据是否带 PRD 判断，并补充真实人审交接文本回归测试；RV-5 oracle 现在核对节点 `outputs.pr_url` 与模拟 GitHub 中已有 PR URL 一致。
+- Reason: 修复提交前复核发现的功能遗漏，并让重试复用结果包含工作流输出边界的直接证据。
+- Impact: 不改变功能范围或验收 oracle；最终提交树上的五项真实验证与独立 verifier 结论仍待完成。
+- Review: 定向测试与 RV-5 局部捕获已通过；等待最终提交树上的独立复核。
 
 ### 补齐真实验证并修正证据索引
 - Type: evidence
