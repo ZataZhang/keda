@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils"
 import {
   Activity,
   BarChart3,
+  Boxes,
   FlaskConical,
   GitBranch,
   LayoutDashboard,
@@ -36,6 +37,7 @@ const navItems = [
   { href: "/app/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/app/processes", label: "Processes", icon: Activity },
   { href: "/app/repositories", label: "Repositories", icon: GitBranch },
+  { href: "/app/nodes", label: "Nodes", icon: Boxes },
   { href: "/app/stats", label: "Stats", icon: BarChart3 },
   { href: "/app/evaluations", label: "Evaluations", icon: FlaskConical },
   { href: "/app/backlog", label: "Backlog", icon: Map },
