@@ -4458,8 +4458,11 @@ HTTP/HTTPS 图片 URL 由浏览器直接加载，保留 URL 的查询参数；�
 
 任务行的 **Review** 按钮打开证据目录中的 `human-review-checklist.md` 等人审页。点击正文中的
 Issue、PR 等网页外链时，桌面端使用系统默认浏览器，网页端打开新标签页。**Video** 只播放
-实际存在的视觉证据。无 PRD 的普通 Issue 在实现 prompt 中收到人审页交付要求，post-PR supervisor
+实际存在的视觉证据。无 PRD 的普通 Issue 默认在实现 prompt 中收到人审页交付要求，post-PR supervisor
 在批准人工评审前检查页面是否与最终 PR 一致，缺失或过期时请求现有 repair 流程补齐，不新增硬门禁。
+若 Issue 对交付形式有明确要求，执行 agent 应优先遵循该要求；当其与默认人审页约定冲突时，
+supervisor 应检查 Issue 要求的交接内容，而不是仅因缺少默认人审页要求返工。
+此约定不豁免 Issue 的 Realistic Validation 清单及其证据门禁；这类任务仍须遵守对应验证要求。
 PR 链接优先指向开放 PR；开放 PR 不存在而关联 PR 已合并、Issue 因后续人工事项仍打开时，保留已合并
 PR 的入口，不再把「没有开放 PR」误显示成「从未交付 PR」。
 

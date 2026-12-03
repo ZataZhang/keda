@@ -218,12 +218,16 @@ def build_supervisor_prompt(
         if prd_path_match
         else [
             "Plain-Issue human review handoff:",
-            "- Before `approve_for_human_review`, verify that "
+            "- Follow the Issue's explicit delivery requirements. "
+            "The review page is a default format; if it conflicts with those "
+            "requirements, verify the Issue's requested handoff instead and do "
+            "not request a page solely to satisfy this default.",
+            "- Otherwise, before `approve_for_human_review`, verify that "
             f"`{resolve_issue_evidence_relpath(config, issue)}/human-review-checklist.md` "
             "exists and matches the final PR. It must give the human decision, PR "
             "URL/status, key evidence, actual verification results, unverified "
             "limits, next human action, and Issue closing condition.",
-            "- If the page is missing or stale, return `repair_pr_branch` with "
+            "- When the page is required and missing or stale, return `repair_pr_branch` with "
             "`repair_scope=code_review` so the repair agent creates or updates it. "
             "This is a presentation repair, not a new acceptance gate.",
         ]

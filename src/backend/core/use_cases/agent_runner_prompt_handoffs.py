@@ -26,7 +26,10 @@ def build_human_review_prompt_line(issue: IssueSummary, *, evidence_dir: str) ->
     if extract_prd_path(issue.body) is not None:
         return ""
     return (
-        "Human review handoff for this plain Issue: before requesting the final "
+        "Human review handoff for this plain Issue: follow the Issue's explicit "
+        "delivery requirements. This review page is a default "
+        "handoff format; if it conflicts with those requirements, follow the "
+        "Issue's requested format instead. Otherwise, before requesting the final "
         f"commit, write `{evidence_dir}/human-review-checklist.md`. "
         "Keep it short and self-contained: state the human decision, Issue URL "
         "and branch/PR status when known, what changed, key evidence with links "
