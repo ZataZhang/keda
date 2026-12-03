@@ -30,7 +30,7 @@ import { cn } from "@/lib/utils";
 import { isQueuedRuntimeTask } from "@/lib/runtime-task";
 
 import { RuntimeTaskPhaseDescription, RuntimeTaskPhase } from "./runtime-task-phase";
-import { RuntimeTaskExecutor } from "./runtime-task-executor";
+import { RuntimeTaskExecutor, RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
 import { RuntimeTaskRun } from "./runtime-task-run";
 import {
   RuntimeTaskBlockingReason,
@@ -360,6 +360,7 @@ export function RuntimeTaskDetail({
           <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
             <Badge variant={presentation.variant}>{presentation.label}</Badge>
             <RuntimeTaskExecutor task={task} />
+            {!isQueuedRuntimeTask(task) ? <RuntimeTaskLocalRunSuperseded task={task} /> : null}
             <RuntimeTaskPhase task={task} />
             {!isQueuedRuntimeTask(task) ? (
               <Badge

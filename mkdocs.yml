@@ -90,6 +90,7 @@ nav:
   - 原型演示:
       - 概览: prototypes/index.md
       - Prototype Hub: prototypes/hub.html
+      - Agent Runner 值守看板顶部改版: prototypes/runner-watchboard/prototype.md
       - Console 运行时看板与模型评测基线: prototypes/prd-lifecycle-observability.md
       - 生命周期与执行器统一设置: prototypes/lifecycle-agent-matrix.md
       - 可配置工作流目标原型: prototypes/configurable-workflows/prototype.md

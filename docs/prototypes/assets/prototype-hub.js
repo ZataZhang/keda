@@ -1,6 +1,13 @@
 (() => {
   const prototypeRegistry = [
     {
+      id: 'runner-watchboard', title: 'Agent Runner 值守看板顶部改版', project: 'keda', module: 'Agent Runner / 值守看板', system: 'Keda Console',
+      form: 'code-native', version: 'v1.0', updatedAt: '2026-12-03', availability: 'available', validationLevel: 'component preview',
+      primaryFlow: '筛选任务并点击任务行，从右侧 Sheet 查看详情。',
+      description: '基于真实管理终端，把状态和来源筛选放入对应列标题，搜索放入任务列表标题区；保留右侧详情抽屉。',
+      preview: './runner-watchboard/assets/overview.png', entry: './runner-watchboard/index.html', source: './runner-watchboard/prototype.md', provenance: ['./runner-watchboard/assets/overview.source.md'], relationships: [],
+    },
+    {
       id: 'configurable-workflows', title: 'CLI 可配置节点与可恢复工作流', project: 'keda', module: 'Console / 工作流',
       system: 'Keda Console', form: 'code-native', version: 'v1.2', updatedAt: '2026-11-26', availability: 'available', validationLevel: 'component preview',
       primaryFlow: '查看 CLI 管理的完整现有节点、只读配置以及监控等待与恢复位置。',

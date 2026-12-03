@@ -8,22 +8,28 @@
 // 单独呈现，避免「列表为空」被读成「一切正常」。
 
 import { useMemo, useState } from "react";
-import { Check, Copy, Play } from "lucide-react";
+import { Check, Copy, ListFilter, Play } from "lucide-react";
 
-import { ConsoleToolbar } from "@/components/layout/console-page";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Badge } from "@/components/ui/badge";
 import type { BadgeVariant } from "@/components/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { formatLifecycleDuration } from "@/components/backlog/prd-lifecycle-format";
-import { prettyLabel } from "@/components/agent-runner/label-variant";
 import type { RuntimeTaskEntry, RuntimeTaskStatus } from "@/lib/api/types";
 import { handleExternalLinkClick } from "@/lib/open-external";
 import { cn, formatLocalDateTime } from "@/lib/utils";
 import { extractLoopId, isLoopRuntimeTask, isQueuedRuntimeTask } from "@/lib/runtime-task";
 
 import { RuntimeTaskHumanReviewPage } from "./runtime-task-evidence-page";
-import { RuntimeTaskExecutor, RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
-import { RuntimeTaskPhaseDescription, RuntimeTaskPhase } from "./runtime-task-phase";
+import { runtimePhaseLabel } from "./runtime-task-phase";
 
 /** 状态分桶的人读文案与配色（唯一事实源，列表/详情/小窗共用）。 */
 const STATUS_PRESENTATION: Record<RuntimeTaskStatus, { label: string; variant: BadgeVariant }> = {
@@ -37,7 +43,7 @@ const STATUS_PRESENTATION: Record<RuntimeTaskStatus, { label: string; variant: B
   unknown: { label: "状态未知", variant: "default" },
 };
 
-/** 状态筛选选项：``all`` 加上后端可能给出的每个分桶。 */
+/** 状态列筛选选项：``all`` 加上后端可能给出的每个分桶。 */
 const STATUS_FILTERS: RuntimeTaskStatus[] = [
   "running",
   "deferred",
@@ -48,6 +54,25 @@ const STATUS_FILTERS: RuntimeTaskStatus[] = [
   "closed",
   "unknown",
 ];
+
+/** 表格行内可选的运行信息；默认全部展示，用户可按需要收起。 */
+const ROW_FIELD_LABELS = {
+  phase: "最近阶段",
+  outcome: "上次运行结果",
+  execution: "执行与时间",
+  labels: "Issue 标签",
+} as const;
+type RuntimeRowField = keyof typeof ROW_FIELD_LABELS;
+const DEFAULT_ROW_FIELDS = Object.keys(ROW_FIELD_LABELS) as RuntimeRowField[];
+
+/** 运行结果文案在行内与详情说明中共用。 */
+const OUTCOME_LABELS: Record<string, string> = {
+  completed: "成功",
+  success: "成功",
+  failed: "失败",
+  blocked: "阻塞",
+  deferred: "暂缓重试",
+};
 
 /** 后端运行摘要降级来源的人读说明，避免把内部来源 ID 当成错误信息。 */
 const UNAVAILABLE_SOURCE_MESSAGES: Record<string, string> = {
@@ -132,6 +157,32 @@ export function RuntimeTaskList({
   const [statusFilter, setStatusFilter] = useState<RuntimeTaskStatus | "all" | "active">("active");
   const [originFilter, setOriginFilter] = useState<"all" | "loop" | "standard">("all");
   const [query, setQuery] = useState("");
+  const [shownFields, setShownFields] = useState<Set<RuntimeRowField>>(
+    () => new Set(DEFAULT_ROW_FIELDS),
+  );
+  const tableColumnWidths = [
+    80, 100, 250,
+    ...(shownFields.has("phase") ? [80] : []),
+    ...(shownFields.has("outcome") ? [70] : []),
+    ...(shownFields.has("execution") ? [155] : []),
+    ...(shownFields.has("labels") ? [125] : []),
+    125, 70,
+  ];
+  const tableColumns = tableColumnWidths
+    .map((width, index) => index === 2 ? `minmax(${width}px, 2fr)` : `${width}px`)
+    .join(" ");
+  const tableMinWidth = 24 + tableColumnWidths.reduce((sum, width) => sum + width, 0)
+    + (tableColumnWidths.length - 1) * 8;
+
+  /** 只切换当前字段，保留用户对其他字段的选择。 */
+  function toggleShownField(field: RuntimeRowField) {
+    setShownFields((current) => {
+      const next = new Set(current);
+      if (next.has(field)) next.delete(field);
+      else next.add(field);
+      return next;
+    });
+  }
 
   const counts = useMemo(() => {
     const bucket: Record<string, number> = {};
@@ -196,69 +247,89 @@ export function RuntimeTaskList({
 
   return (
     <div className="flex min-h-0 flex-col gap-3" data-testid="runtime-task-list">
-      <ConsoleToolbar>
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="按状态筛选任务">
-          <FilterChip
-            active={statusFilter === "active"}
-            label="活动任务"
-            count={tasks.filter(isActiveRuntimeTask).length}
-            onClick={() => setStatusFilter("active")}
-            testId="runtime-filter-active"
-          />
-          <FilterChip
-            active={statusFilter === "all"}
-            label="全部"
-            count={tasks.length}
-            onClick={() => setStatusFilter("all")}
-            testId="runtime-filter-all"
-          />
-          {STATUS_FILTERS.map((status) => (
-            <FilterChip
-              key={status}
-              active={statusFilter === status}
-              label={STATUS_PRESENTATION[status].label}
-              count={counts[status] ?? 0}
-              onClick={() => setStatusFilter(status)}
-              testId={`runtime-filter-${status}`}
-            />
-          ))}
+      <section className="min-w-0 overflow-hidden rounded-xl border border-border bg-card" aria-label="任务列表">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <h2 className="text-sm font-semibold text-foreground">
+            任务列表 <span className="ml-1 font-normal tabular-nums text-muted-foreground">{tasks.length}</span>
+          </h2>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <label className="min-w-0">
+              <span className="sr-only">搜索仓库、Issue 号、Loop 或标题</span>
+              <Input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="搜索仓库 / Issue / Loop / 标题"
+                className="h-8 w-56 max-w-full"
+                data-testid="runtime-task-search"
+              />
+            </label>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-input px-2.5 text-xs text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid="runtime-row-fields-trigger"
+                >
+                  <ListFilter size={14} aria-hidden />显示内容
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44" data-testid="runtime-row-fields-menu">
+                <DropdownMenuLabel>显示列</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {DEFAULT_ROW_FIELDS.map((field) => (
+                  <DropdownMenuCheckboxItem
+                    key={field}
+                    checked={shownFields.has(field)}
+                    onCheckedChange={() => toggleShownField(field)}
+                    data-testid={`runtime-row-field-${field}`}
+                  >
+                    {ROW_FIELD_LABELS[field]}
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="按来源筛选任务">
-          <FilterChip
-            active={originFilter === "all"}
-            label="全部来源"
-            count={statusMatchedTasks.length}
-            onClick={() => setOriginFilter("all")}
-            testId="runtime-origin-all"
-          />
-          <FilterChip
-            active={originFilter === "loop"}
-            label="仅 Loop"
-            count={loopTaskCount}
-            onClick={() => setOriginFilter("loop")}
-            testId="runtime-origin-loop"
-          />
-          <FilterChip
-            active={originFilter === "standard"}
-            label="仅普通"
-            count={standardTaskCount}
-            onClick={() => setOriginFilter("standard")}
-            testId="runtime-origin-standard"
-          />
+        <div className="overflow-x-auto" data-testid="runtime-task-table-scroll">
+        <div className="grid items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" style={{ gridTemplateColumns: tableColumns, minWidth: tableMinWidth }} data-testid="runtime-task-table-head">
+          <label className="min-w-0">
+            <span className="sr-only">按状态筛选任务</span>
+            <NativeSelect
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
+              className="h-8 w-full border-0 bg-transparent px-0 text-xs shadow-none"
+              data-testid="runtime-status-filter"
+            >
+              <option value="active">活动 · {tasks.filter(isActiveRuntimeTask).length}</option>
+              <option value="all">全部 · {tasks.length}</option>
+              {STATUS_FILTERS.map((status) => (
+                <option key={status} value={status}>
+                  {STATUS_PRESENTATION[status].label} · {counts[status] ?? 0}
+                </option>
+              ))}
+            </NativeSelect>
+          </label>
+          <label className="min-w-0">
+            <span className="sr-only">按任务来源筛选</span>
+            <NativeSelect
+              value={originFilter}
+              onChange={(event) => setOriginFilter(event.target.value as typeof originFilter)}
+              className="h-8 w-full border-0 bg-transparent px-0 text-xs shadow-none"
+              data-testid="runtime-origin-filter"
+            >
+              <option value="all">来源 · 全部 {statusMatchedTasks.length}</option>
+              <option value="loop">仅 Loop · {loopTaskCount}</option>
+              <option value="standard">仅普通 · {standardTaskCount}</option>
+            </NativeSelect>
+          </label>
+          <span>任务与标题</span>
+          {shownFields.has("phase") ? <span>最近阶段</span> : null}
+          {shownFields.has("outcome") ? <span>上次结果</span> : null}
+          {shownFields.has("execution") ? <span>执行与时间</span> : null}
+          {shownFields.has("labels") ? <span>标签</span> : null}
+          <span>关联</span><span>最近时间</span>
         </div>
-        <label className="ml-auto flex items-center gap-2 text-xs text-slate-500">
-          <span className="sr-only">搜索仓库、Issue 号、Loop 或标题</span>
-          <Input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索仓库 / Issue / Loop / 标题"
-            className="h-8 w-56"
-            data-testid="runtime-task-search"
-          />
-        </label>
-      </ConsoleToolbar>
-
       {syncStatus === "pending_first_sync" ? (
         <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="runtime-degraded">
           尚未获得可用的首次监控快照，任务列表还不能反映真实运行；请到「仓库监控」查看同步状态。
@@ -280,7 +351,7 @@ export function RuntimeTaskList({
 
       {visibleTasks.length === 0 ? (
         <div
-          className="rounded-md border border-dashed border-slate-200 p-6 text-center text-sm text-slate-500 dark:border-slate-800"
+          className="p-6 text-center text-sm text-muted-foreground"
           data-testid="runtime-task-empty"
         >
           {tasks.length === 0
@@ -292,63 +363,27 @@ export function RuntimeTaskList({
               : "没有符合筛选条件的任务。"}
         </div>
       ) : (
-        <ul className="flex min-h-0 flex-col gap-1 overflow-auto">
+        <ul className="min-h-0 divide-y divide-border overflow-y-auto" style={{ minWidth: tableMinWidth }}>
           {visibleTasks.map((task) => (
             <RuntimeTaskRow
               key={runtimeTaskKey(task)}
               task={task}
               selected={runtimeTaskKey(task) === selectedKey}
               onSelect={onSelect}
+              shownFields={shownFields}
+              tableColumns={tableColumns}
             />
           ))}
         </ul>
       )}
+        </div>
+      </section>
       {truncated ? (
         <p className="text-xs text-slate-500" data-testid="runtime-truncated">
           任务数超出看板上限，仅显示排序靠前的部分；历史复盘请看统计页。
         </p>
       ) : null}
     </div>
-  );
-}
-
-/**
- * 状态筛选胶囊：文案 + 计数，选中态同时靠 `aria-pressed` 表达。
- *
- * @param props.active - 是否为当前筛选。
- * @param props.label - 分桶人读名。
- * @param props.count - 该分桶的任务数。
- * @param props.onClick - 切换筛选。
- * @param props.testId - 测试锚点。
- * @returns 可点击的筛选胶囊。
- */
-function FilterChip({
-  active,
-  label,
-  count,
-  onClick,
-  testId,
-}: {
-  active: boolean;
-  label: string;
-  count: number;
-  onClick: () => void;
-  testId: string;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 text-xs transition-colors ${
-        active
-          ? "border-primary bg-primary text-primary-foreground"
-          : "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
-      }`}
-      data-testid={testId}
-    >
-      {label} <span className="tabular-nums">{count}</span>
-    </button>
   );
 }
 
@@ -360,16 +395,22 @@ function FilterChip({
  * @param props.task - 摘要里的一条任务。
  * @param props.selected - 是否为当前选中行。
  * @param props.onSelect - 点击行时回调。
+ * @param props.shownFields - 用户选择在行内呈现的运行信息。
+ * @param props.tableColumns - 与表头共用的列宽配置。
  * @returns 可点击的任务行。
  */
 function RuntimeTaskRow({
   task,
   selected,
   onSelect,
+  shownFields,
+  tableColumns,
 }: {
   task: RuntimeTaskEntry;
   selected: boolean;
   onSelect: (task: RuntimeTaskEntry) => void;
+  shownFields: Set<RuntimeRowField>;
+  tableColumns: string;
 }) {
   const presentation = runtimeStatusPresentation(task.status, task.waiting_reason);
   const loopId = extractLoopId(task.labels);
@@ -379,119 +420,121 @@ function RuntimeTaskRow({
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [reviewPageOpen, setReviewPageOpen] = useState(false);
   const evidenceUrl = task.evidence_video_available ? evidenceVideoUrl(task) : null;
+  const taskSummary = isQueuedRuntimeTask(task)
+    ? "本轮尚未开始，等待 Runner 领取任务。"
+    : task.status === "blocked"
+      ? task.blocking_reason?.trim() || task.status_reason || "查看阻塞原因"
+      : task.status === "failed"
+        ? task.failure_reason || task.last_error_summary || task.status_reason || "查看失败原因"
+        : task.status_reason || "查看任务详情";
+  const observedAt = task.last_observed_at ?? task.finished_at ?? task.started_at;
+  const observedAtLabel = observedAt ? formatLocalDateTime(observedAt) : null;
+  const showRunInfo = !isQueuedRuntimeTask(task);
+  const phase = showRunInfo
+    ? task.pipeline_stage ?? (task.status === "failed" ? task.failure_stage : null)
+    : null;
   return (
-    <li
-      className={`rounded-md border text-sm transition-colors ${
-        selected
-          ? "border-slate-900 bg-slate-50 dark:border-slate-200 dark:bg-slate-900"
-          : "border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-900"
-      }`}
-    >
-      {/* 行按钮与 Issue / PR 链接必须是兄弟节点：把 <a> 嵌进 button 或
-          role=button 会被 WebKit 的 AX 压成整行一个按钮，链接既不可读也不可点。 */}
-      <div className="flex items-start gap-2">
-        <button
-          type="button"
-          onClick={() => onSelect(task)}
-          aria-current={selected ? "true" : undefined}
-          className="min-w-0 flex-1 px-3 py-2 text-left"
-          data-testid={`runtime-task-row-${task.repo_id}-${task.issue_number}`}
-        >
-        <span className="flex flex-wrap items-center gap-2">
-          <Badge variant={presentation.variant}>{presentation.label}</Badge>
-          {loopId ? (
-            <Badge variant="supervising" data-testid="runtime-task-loop-badge">
-              Loop · {loopId}
-            </Badge>
-          ) : null}
-          <RuntimeTaskExecutor task={task} />
-          <RuntimeTaskPhase task={task} />
-          <RuntimeTaskWatch task={task} />
-          <span className="font-medium text-slate-900 dark:text-slate-100">{identity}</span>
-          <span className="min-w-0 flex-1 truncate text-slate-600 dark:text-slate-300">
+    <li style={{ gridTemplateColumns: tableColumns }} className={cn(
+      "grid min-w-0 items-center gap-2 px-3 py-2 text-sm transition-colors",
+      selected ? "bg-primary/5" : "hover:bg-muted/40",
+    )}>
+      {/* 行按钮与外链保持兄弟节点，保证 Issue/PR 链接可独立访问。 */}
+      <button
+        type="button"
+        onClick={() => onSelect(task)}
+        aria-current={selected ? "true" : undefined}
+        className="col-[1/-3] grid min-w-0 grid-cols-subgrid items-center gap-x-2 text-left focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        data-testid={`runtime-task-row-${task.repo_id}-${task.issue_number}`}
+      >
+        <span><Badge variant={presentation.variant}>{presentation.label}</Badge></span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground" title={loopId ? `Loop · ${loopId}` : "普通"} data-testid="runtime-task-origin">
+          {loopId ? `Loop · ${loopId}` : "普通"}
+        </span>
+        <span className="min-w-0">
+          <span className="block text-[11px] font-semibold leading-4 text-muted-foreground">{identity}</span>
+          <strong className="block break-words text-sm font-medium leading-5 text-foreground" title={task.issue_title ?? undefined}>
             {task.issue_title ?? "（账本未记录标题）"}
-          </span>
+          </strong>
+          <span className="block break-words text-[11px] leading-4 text-muted-foreground" title={taskSummary}>{taskSummary}</span>
         </span>
-        <RuntimeTaskPhaseDescription task={task} className="mt-1 block text-xs text-slate-500" />
-        <RuntimeTaskObservation task={task} />
-        <RuntimeTaskBlockingReason task={task} compact />
-        {task.status === "failed" && (task.failure_reason || task.last_error_summary) ? (
-          <span
-            className="mt-1 block max-w-full truncate px-3 text-xs text-red-700 dark:text-red-300"
-            title={task.last_error_summary ?? task.failure_reason ?? undefined}
-            data-testid="runtime-task-failure-reason"
-          >
-            失败原因：{task.failure_reason ?? task.last_error_summary}
-          </span>
+        <span className="contents" data-testid="runtime-task-row-metadata">
+          {shownFields.has("phase") ? (
+            <span className="min-w-0 text-xs text-muted-foreground" data-testid="runtime-task-row-phase">
+              {phase ? <Badge variant="review" title={`最近阶段：${runtimePhaseLabel(phase)}`}>{runtimePhaseLabel(phase)}</Badge> : "—"}
+            </span>
+          ) : null}
+          {shownFields.has("outcome") ? (
+            <span className="min-w-0 text-xs text-muted-foreground" data-testid="runtime-task-row-outcome">
+              {showRunInfo && task.last_outcome
+                ? OUTCOME_LABELS[task.last_outcome] ?? task.last_outcome
+                : "—"}
+            </span>
+          ) : null}
+          {shownFields.has("execution") ? (
+            <span className="min-w-0 text-[11px] leading-4 text-muted-foreground">
+              {showRunInfo ? (
+                <>
+                  <span className="block">最近执行：{task.agent ?? "未知"}</span>
+                  <span className="block"><RuntimeTaskDuration task={task} /></span>
+                  {task.started_at ? <span className="block">开始：{formatLocalDateTime(task.started_at)}</span> : null}
+                </>
+              ) : "本轮未开始"}
+            </span>
+          ) : null}
+          {shownFields.has("labels") ? (
+            <span className="min-w-0 break-all text-[11px] leading-4 text-muted-foreground">
+              {task.labels.length > 0 ? task.labels.join(" ") : "—"}
+            </span>
+          ) : null}
+        </span>
+      </button>
+      <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="runtime-task-links">
+        {issueUrl ? (
+          <ExternalLinkPill
+            href={issueUrl}
+            label={`Issue #${task.issue_number}`}
+            tone="issue"
+            linkTestId="runtime-task-issue-link"
+            copyTestId="runtime-task-issue-copy"
+            description={`Issue #${task.issue_number}`}
+          />
         ) : null}
-        <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-          {!isQueuedRuntimeTask(task) ? <>
-          <RuntimeTaskLocalRunSuperseded task={task} />
-          {task.unclosed_invocation_executor ? (
-            <span title="调用账本尚未记录该调用的结束事件；此信息不能单独证明执行进程仍存活。">
-              未结束调用：{task.unclosed_invocation_executor}
-              {task.unclosed_invocation_model ? ` · ${task.unclosed_invocation_model}` : ""}
-            </span>
-          ) : task.agent ? (
-            <span>
-              最近执行：{task.agent}
-              {task.preset ? ` · ${task.preset}` : ""}
-            </span>
-          ) : null}
-          <RuntimeTaskDuration task={task} />
-          {task.started_at ? <span>开始：{formatLocalDateTime(task.started_at)}</span> : null}
-          </> : null}
-          {task.labels.length > 0 ? (
-            <span className="truncate">标签：{task.labels.map(prettyLabel).join(" ")}</span>
-          ) : null}
-        </span>
-        </button>
-        <div className="flex shrink-0 flex-col items-end gap-1 px-3 py-2 text-[11px]">
-          {issueUrl ? (
-            <ExternalLinkPill
-              href={issueUrl}
-              label={`Issue #${task.issue_number}`}
-              tone="issue"
-              linkTestId="runtime-task-issue-link"
-              copyTestId="runtime-task-issue-copy"
-              description={`Issue #${task.issue_number}`}
-            />
-          ) : null}
-          {prUrl ? (
-            <ExternalLinkPill
-              href={prUrl}
-              label={runtimeTaskPrLabel(task)}
-              tone="pr"
-              linkTestId="runtime-task-pr-link"
-              copyTestId="runtime-task-pr-copy"
-              description={task.pr_number ? `PR #${task.pr_number}` : "PR"}
-            />
-          ) : null}
-          {evidenceUrl ? (
-            <button
-              type="button"
-              onClick={() => setEvidenceOpen(true)}
-              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 leading-4 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
-              title="播放该任务的证据视频"
-              data-testid="runtime-task-evidence-play"
-            >
-              <Play size={11} aria-hidden />
-              Video
-            </button>
-          ) : null}
-          {task.evidence_page_available ? (
-            <button
-              type="button"
-              onClick={() => setReviewPageOpen(true)}
-              className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 leading-4 text-amber-700 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-900/60"
-              title="查看该任务的交付证据"
-              data-testid="runtime-task-evidence-page"
-            >
-              查看证据
-            </button>
-          ) : null}
-        </div>
+        {prUrl ? (
+          <ExternalLinkPill
+            href={prUrl}
+            label={runtimeTaskPrLabel(task)}
+            tone="pr"
+            linkTestId="runtime-task-pr-link"
+            copyTestId="runtime-task-pr-copy"
+            description={task.pr_number ? `PR #${task.pr_number}` : "PR"}
+          />
+        ) : null}
+        {evidenceUrl ? (
+          <button
+            type="button"
+            onClick={() => setEvidenceOpen(true)}
+            className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+            title="播放该任务的证据视频"
+            data-testid="runtime-task-evidence-play"
+          >
+            <Play size={11} aria-hidden /> Video
+          </button>
+        ) : null}
+        {task.evidence_page_available ? (
+          <button
+            type="button"
+            onClick={() => setReviewPageOpen(true)}
+            className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
+            title="查看该任务的交付证据"
+            data-testid="runtime-task-evidence-page"
+          >
+            查看证据
+          </button>
+        ) : null}
       </div>
+      <span className="text-right text-[11px] leading-4 text-muted-foreground" title={observedAtLabel ?? undefined}>
+        {observedAtLabel ? observedAtLabel.slice(5, 16) : "—"}
+      </span>
       {evidenceOpen && evidenceUrl ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-6"
@@ -617,7 +660,7 @@ function ExternalLinkPill({
   return (
     <span
       className={cn(
-        "inline-flex items-stretch overflow-hidden rounded-md border leading-4",
+        "inline-flex shrink-0 items-stretch overflow-hidden whitespace-nowrap rounded-md border leading-4",
         toneClass.shell,
       )}
     >
@@ -718,12 +761,6 @@ export function RuntimeTaskObservation({
   /** 当前状态区域可隐藏历史结果，历史区域和列表默认保留。 */
   showLastOutcome?: boolean;
 }) {
-  const outcomeLabels: Record<string, string> = {
-    completed: "成功",
-    failed: "失败",
-    blocked: "阻塞",
-    deferred: "暂缓重试",
-  };
   const lastObservedStatus = task.last_observed_status
     ? runtimeStatusPresentation(task.last_observed_status, task.waiting_reason).label
     : null;
@@ -747,7 +784,7 @@ export function RuntimeTaskObservation({
     <span className="mt-1 block text-xs text-slate-500" data-testid="runtime-task-observation">
       {reason}
       {reason && lastOutcome ? " · " : ""}
-      {lastOutcome ? `上次运行结果：${outcomeLabels[lastOutcome] ?? lastOutcome}` : ""}
+      {lastOutcome ? `上次运行结果：${OUTCOME_LABELS[lastOutcome] ?? lastOutcome}` : ""}
     </span>
   );
 }

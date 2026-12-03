@@ -252,9 +252,9 @@ test.describe('runtime board (mocked API)', () => {
     const readsBeforeRefresh = runtimeReads
     await page.getByRole('button', { name: /^立即远端同步/ }).click()
     await expect(page.getByTestId('runtime-task-row-keda-main-19')).toHaveCount(0)
-    await expect(page.getByTestId('runtime-filter-closed')).toContainText('1')
+    await expect(page.getByTestId('runtime-status-filter').locator('option[value=closed]')).toContainText('1')
     expect(runtimeReads).toBe(readsBeforeRefresh + 1)
-    await page.getByTestId('runtime-filter-closed').click()
+    await page.getByTestId('runtime-status-filter').selectOption('closed')
     await expect(page.getByTestId('runtime-task-row-keda-main-19')).toContainText('已关闭')
   })
 
@@ -268,24 +268,30 @@ test.describe('runtime board (mocked API)', () => {
       status_reason: '监控标签仍标记运行，但最近运行已结束；当前执行状态待核实' }
     await mockBoardApi(page, { tasks: { tasks: [RUNNING_TASK, { ...FAILED_TASK, phase: 'agent' }, unknown, closed, completed] } })
     await page.goto('/app/dashboard')
-    await expect(page.getByTestId('runtime-filter-active')).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.getByTestId('runtime-filter-active')).toContainText('3')
+    await expect(page.getByTestId('runtime-status-filter')).toHaveValue('active')
+    await expect(page.getByTestId('runtime-status-filter').locator('option[value=active]')).toContainText('3')
     await expect(page.getByTestId('runtime-task-row-keda-main-18')).toHaveCount(0)
     const unknownRow = page.getByTestId('runtime-task-row-keda-main-16')
     await expect(unknownRow).toContainText('最近运行已结束')
-    await expect(unknownRow).toContainText('上次运行耗时：25m')
+    await unknownRow.click()
+    await page.getByTestId('runtime-task-history-toggle').click()
+    await expect(page.getByTestId('runtime-task-history')).toContainText('上次运行耗时：25m')
+    await page.keyboard.press('Escape')
     await expect(unknownRow).not.toContainText('接下来进入')
     await expect(page.getByTestId('runtime-task-row-keda-main-19')).not.toContainText('正在处理')
     await page.screenshot({ path: '/tmp/keda-runtime-active-fixed.png', fullPage: true, animations: 'disabled' })
 
-    await page.getByTestId('runtime-filter-all').click()
+    await page.getByTestId('runtime-status-filter').selectOption('all')
     await expect(page.getByTestId(/runtime-task-row-keda-main-/)).toHaveCount(5)
     const closedRow = page.getByTestId('runtime-task-row-keda-main-18')
     await expect(closedRow).toContainText('关闭原因未记录')
-    await expect(closedRow).toContainText('上次运行结果：失败')
+    await closedRow.click()
+    await page.getByTestId('runtime-task-history-toggle').click()
+    await expect(page.getByTestId('runtime-task-history')).toContainText('上次运行结果：失败')
+    await page.keyboard.press('Escape')
     await expect(closedRow.getByTestId('runtime-task-phase')).toHaveCount(0)
     await expect(closedRow.getByTestId('runtime-task-phase-description')).toHaveCount(0)
-    await page.getByTestId('runtime-filter-closed').click()
+    await page.getByTestId('runtime-status-filter').selectOption('closed')
     await expect(closedRow).toBeVisible()
     await closedRow.click()
     await expect(page.getByTestId('runtime-task-detail')).toContainText('关闭原因未记录')
@@ -300,7 +306,7 @@ test.describe('runtime board (mocked API)', () => {
     await mockBoardApi(page, { tasks: { tasks: [{ ...FAILED_TASK, status: 'closed', phase: null }] } })
     await page.goto('/app/dashboard')
     await expect(page.getByTestId('runtime-task-empty')).toContainText('当前没有活动任务')
-    await page.getByTestId('runtime-filter-closed').click()
+    await page.getByTestId('runtime-status-filter').selectOption('closed')
     await page.getByTestId('runtime-task-search').fill('Broken')
     await expect(page.getByTestId('runtime-task-row-keda-main-19')).toBeVisible()
     await page.getByTestId('runtime-task-search').fill('no-match')
@@ -323,7 +329,9 @@ test.describe('runtime board (mocked API)', () => {
     await page.goto('/app/dashboard')
     const row = page.getByTestId('runtime-task-row-keda-main-19')
     await expect(page.locator('html')).toHaveClass(/dark/)
-    await expect(row.getByTestId('runtime-task-phase')).toContainText('最近阶段：实现')
+    await row.click()
+    await expect(page.getByTestId('runtime-task-current').getByTestId('runtime-task-phase')).toContainText('最近阶段：实现')
+    await page.keyboard.press('Escape')
     await expect(row).not.toContainText('接下来进入')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
     const pillHeight = await page.getByTestId('runtime-task-issue-link').evaluate((link) => link.getBoundingClientRect().height)
@@ -362,7 +370,62 @@ test.describe('runtime board (mocked API)', () => {
     await expect(page.getByTestId('dashboard-repo-header')).toHaveCount(0)
   })
 
-  test('executor machine pill tells local from other machines beside the status', async ({ page }) => {
+  test('task rows show the original run context and let readers choose visible details', async ({ page }) => {
+    await mockBoardApi(page, { tasks: { tasks: [{
+      ...FAILED_TASK,
+      issue_title: '[Feature] 企业级 MCP 治理——组织空间允许名单与治理策略',
+      pipeline_stage: 'verifier',
+      labels: ['type/feature', 'status/backlog', 'priority/P1'],
+    }] } })
+    await page.goto('/app/dashboard')
+
+    const title = page.getByTestId('runtime-task-row-keda-main-19')
+    const metadata = page.getByTestId('runtime-task-row-metadata')
+    await expect(title).toContainText('企业级 MCP 治理')
+    await expect(page.getByTestId('runtime-task-row-phase')).toHaveText('校验')
+    await expect(page.getByTestId('runtime-task-row-outcome')).toHaveText('失败')
+    await expect(metadata).toContainText('最近执行：claude')
+    await expect(metadata).toContainText('开始：')
+    await expect(metadata).toContainText('priority/P1')
+    await page.screenshot({ path: '/tmp/keda-runtime-detail-selection.png', fullPage: true, animations: 'disabled' })
+
+    await page.getByTestId('runtime-row-fields-trigger').click()
+    await page.getByTestId('runtime-row-field-labels').click()
+    await expect(metadata).not.toContainText('priority/P1')
+    await expect(metadata).toContainText('最近执行：claude')
+    await page.getByTestId('runtime-row-fields-trigger').click()
+    await page.getByTestId('runtime-row-field-phase').click()
+    await expect(page.getByTestId('runtime-task-row-phase')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await title.click()
+    await expect(page.getByTestId('runtime-task-detail-sheet')).toBeVisible()
+  })
+
+  test('mixed active tasks remain readable together', async ({ page }) => {
+    await mockBoardApi(page, { tasks: { tasks: [
+      { ...RUNNING_TASK, issue_title: '[Feature] 为 FreshAI POST /v1/chat/completions 增加多模态支持' },
+      { ...FAILED_TASK, issue_title: '[Feature] 企业级 MCP 治理——组织空间允许名单与治理策略',
+        pipeline_stage: 'verifier', labels: ['type/feature', 'status/backlog', 'priority/P1'] },
+      { ...FAILED_TASK, issue_number: 18, task_key: 'keda-main#18',
+        issue_title: '[Bug] 修复发布后 CI 检查失败的自动恢复流程', issue_url: 'https://example.test/18',
+        status: 'blocked', pipeline_stage: 'supervisor', blocking_reason: 'CI 验证失败，等待人工处理。',
+        labels: ['type/bug', 'blocked'] },
+      { ...RUNNING_TASK, issue_number: 17, task_key: 'keda-main#17',
+        issue_title: '[Feature] 每日科技新闻更新（2026-12-03）', issue_url: 'https://example.test/17', status: 'waiting',
+        waiting_reason: 'human_review', pipeline_stage: null, last_outcome: 'completed',
+        status_reason: '等待人工评审', pr_number: 17, pr_url: 'https://example.test/pr/17',
+        labels: ['type/feature', 'loop/daily-tech-news', 'awaiting-review'] },
+      { ...RUNNING_TASK, issue_number: 16, task_key: 'keda-main#16',
+        issue_title: '[Feature] 优化任务运行记录与远端同步状态', issue_url: 'https://example.test/16', status: 'unknown',
+        pr_number: 16, pr_url: 'https://example.test/pr/16',
+        status_reason: '监控标签仍标记运行，但最近运行已结束；当前执行状态待核实' },
+    ] } })
+    await page.goto('/app/dashboard')
+    await expect(page.getByTestId(/runtime-task-row-keda-main-/)).toHaveCount(5)
+    await page.screenshot({ path: '/tmp/keda-runtime-multiple-tasks.png', fullPage: true, animations: 'disabled' })
+  })
+
+  test('task drawer identifies local and remote executor machines', async ({ page }) => {
     const remoteRunning = {
       ...RUNNING_TASK,
       issue_number: 22,
@@ -429,27 +492,26 @@ test.describe('runtime board (mocked API)', () => {
     })
     await page.goto('/app/dashboard')
 
-    const localRow = page.getByTestId('runtime-task-row-keda-main-21')
-    const remoteRow = page.getByTestId('runtime-task-row-keda-main-22')
-    const failedRow = page.getByTestId('runtime-task-row-keda-main-19')
-    await expect(localRow.getByTestId('runtime-task-executor')).toHaveText('本机 · host-a.local')
-    await expect(localRow.getByTestId('runtime-task-executor')).toHaveAttribute('title', /^执行机器/)
-    await expect(remoteRow.getByTestId('runtime-task-executor')).toHaveText('其他机器 · host-b.local')
-    await expect(failedRow.getByTestId('runtime-task-executor')).toHaveText('其他机器 · host-b.local')
-    await expect(failedRow.getByTestId('runtime-task-executor')).toHaveAttribute('title', /^最近认领/)
-    // 胶囊紧挨状态胶囊，同一行，不额外占行。
-    const statusBox = await failedRow.getByText('失败', { exact: true }).boundingBox()
-    const pillBox = await failedRow.getByTestId('runtime-task-executor').boundingBox()
-    expect(Math.abs((statusBox?.y ?? 0) - (pillBox?.y ?? 100))).toBeLessThan(4)
-    await expect(failedRow.getByTestId('runtime-task-local-run-superseded')).toHaveText('本机无这一轮运行记录')
-    await expect(failedRow.getByTestId('runtime-task-failure-reason')).toHaveCount(0)
-    await expect(failedRow).not.toContainText('最近执行')
-    await expect(remoteRow.getByTestId('runtime-task-local-run-superseded')).toBeVisible()
-    await expect(localRow.getByTestId('runtime-task-local-run-superseded')).toHaveCount(0)
-    await page.getByRole('button', { name: /全部/ }).first().click()
-    await expect(page.getByTestId('runtime-task-row-keda-main-23').getByTestId('runtime-task-executor')).toHaveCount(0)
-    await page.getByRole('button', { name: /活动任务/ }).first().click()
-    const screenshotPath = process.env.RV_SCREENSHOT_PATH ?? '/tmp/keda-runtime-executor-pill.png'
+    await expect(page.getByTestId('runtime-task-origin')).toHaveCount(4)
+    for (const [issue, machine, role] of [
+      [21, '本机 · host-a.local', '执行机器'],
+      [22, '其他机器 · host-b.local', '执行机器'],
+      [19, '其他机器 · host-b.local', '最近认领'],
+    ] as const) {
+      await page.getByTestId(`runtime-task-row-keda-main-${issue}`).click()
+      const executor = page.getByTestId('runtime-task-detail').getByTestId('runtime-task-executor')
+      await expect(executor).toHaveText(machine)
+      await expect(executor).toHaveAttribute('title', new RegExp(`^${role}`))
+      if (issue !== 21) {
+        await expect(page.getByTestId('runtime-task-local-run-superseded')).toBeVisible()
+      }
+      await page.keyboard.press('Escape')
+      await expect(page.getByTestId('runtime-task-detail-sheet')).toBeHidden()
+    }
+    await page.getByTestId('runtime-status-filter').selectOption('all')
+    await expect(page.getByTestId('runtime-task-row-keda-main-23')).toBeVisible()
+    await page.getByTestId('runtime-status-filter').selectOption('active')
+    const screenshotPath = process.env.RV_SCREENSHOT_PATH ?? '/tmp/keda-runtime-task-table.png'
     await page.getByTestId('runtime-task-list').screenshot({ path: screenshotPath, animations: 'disabled' })
   })
 
@@ -516,9 +578,31 @@ test.describe('runtime board (mocked API)', () => {
     await mockBoardApi(page)
     await page.goto('/app/dashboard')
 
-    await page.getByTestId('runtime-filter-failed').click()
+    await page.getByTestId('runtime-status-filter').selectOption('failed')
     await expect(page.getByTestId('runtime-task-row-keda-main-19')).toBeVisible()
     await expect(page.getByTestId('runtime-task-row-keda-main-21')).toHaveCount(0)
+  })
+
+  test('source column filters Loop tasks while keeping status selection', async ({ page }) => {
+    const loopTask = {
+      ...RUNNING_TASK,
+      issue_number: 24,
+      task_key: 'keda-main#24',
+      issue_title: 'Scheduled Loop Issue',
+      labels: ['agent/running', 'loop/nightly-check'],
+    }
+    await mockBoardApi(page, { tasks: { tasks: [RUNNING_TASK, loopTask, FAILED_TASK] } })
+    await page.goto('/app/dashboard')
+
+    await expect(page.getByTestId('runtime-task-table-head')).toBeVisible()
+    await expect(page.getByTestId('runtime-task-row-keda-main-24')).toContainText('Loop · nightly-check')
+    await page.getByTestId('runtime-origin-filter').selectOption('loop')
+    await expect(page.getByTestId('runtime-task-row-keda-main-24')).toBeVisible()
+    await expect(page.getByTestId('runtime-task-row-keda-main-21')).toHaveCount(0)
+    await page.getByTestId('runtime-status-filter').selectOption('failed')
+    await expect(page.getByTestId('runtime-task-empty')).toContainText('没有符合筛选条件')
+    await page.getByTestId('runtime-origin-filter').selectOption('all')
+    await expect(page.getByTestId('runtime-task-row-keda-main-19')).toBeVisible()
   })
 
   test('search matches issue number, repo and title', async ({ page }) => {
