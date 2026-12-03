@@ -4452,6 +4452,15 @@ kc monitor refresh --repo-id keda --issue 448 --pr 451
 点击「立即远端同步」或等待周期同步时，Console 也会补查全仓扫描未覆盖、仍显示为开放状态的单条观察，并刷新其已知 PR。补查失败会保留该条旧观察，其他 Issue 仍可完成同步。
 
 
+#### 验收清单图片地址 {#review-image-paths}
+
+本地验收清单支持相对路径（以清单所在目录为基准，含 `../`）和执行机器上的绝对路径。
+例如 `../../../.iar/evidence/screenshot.png` 可直接引用工作树中的截图。
+本地图片经 Console 附件接口读取，解析后的文件必须位于注册仓库或当前任务关联的 worktree 内，
+符号链接也按最终目标校验。Windows 使用执行机器的原生盘符路径。
+HTTP/HTTPS 图片 URL 由浏览器直接加载，保留 URL 的查询参数；可访问性由浏览器网络和图片服务权限决定。
+证据分支和自动生成的本地附件索引继续使用同目录文件名。
+
 任务行的 **Review** 按钮打开证据目录中的 `human-review-checklist.md` 等人审页。点击正文中的
 Issue、PR 等网页外链时，桌面端使用系统默认浏览器，网页端打开新标签页。**Video** 只播放
 实际存在的视觉证据。无 PRD 的普通 Issue 在实现 prompt 中收到人审页交付要求，post-PR supervisor

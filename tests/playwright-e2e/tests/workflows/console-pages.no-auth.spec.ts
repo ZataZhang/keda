@@ -346,6 +346,9 @@ test.describe('console pages smoke (mocked API)', () => {
         image_base: filePrefix,
       },
     }))
+    await page.context().route('**/runtime/evidence/file?**', (route) =>
+      route.fulfill({ body: '# 报告', contentType: 'text/plain' }),
+    )
     await page.goto('/app/dashboard/')
     await page.getByTestId('runtime-task-evidence-page').click()
     const dialog = page.getByTestId('runtime-task-evidence-page-dialog')
@@ -362,6 +365,38 @@ test.describe('console pages smoke (mocked API)', () => {
     await page.goto('/app/missing-evidence-route/')
     await page.getByRole('link', { name: '返回控制台看板' }).click()
     await expect(page).toHaveURL(/\/app\/dashboard\/$/)
+  })
+
+  test('review images support relative absolute and URL sources', async ({ page }) => {
+    await mockConsoleApi(page)
+    const filePrefix = '/api/v1/agent-runner/console/runtime/evidence/file?repo_id=keda-main&issue=21&name='
+    const paths = [
+      '../../../.iar/evidence/截图 &+.png',
+      '/repo/evidence/screen.png',
+      'C:/repo/evidence/screen.png',
+      'https://images.example.test/screen.png?token=a%2Bb&size=2',
+    ]
+    const expected = paths.map((path) => path.startsWith('https:') ? path : filePrefix + encodeURIComponent(path))
+    await page.route('**/runtime/evidence/page?**', (route) => route.fulfill({
+      json: {
+        path: 'human-review.md',
+        markdown: paths.map((path, index) => `![image-${index}](<${path}>)`).join('\n\n'),
+        image_base: filePrefix,
+      },
+    }))
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
+    await page.route('**/runtime/evidence/file?**', (route) => route.fulfill({ body: png, contentType: 'image/png' }))
+    await page.route('https://images.example.test/**', (route) => route.fulfill({ body: png, contentType: 'image/png' }))
+    await page.goto('/app/dashboard/')
+    await page.getByTestId('runtime-task-evidence-page').click()
+    const images = page.getByTestId('runtime-task-evidence-page-image')
+    await expect(images).toHaveCount(paths.length)
+    for (let index = 0; index < paths.length; index++) {
+      await expect(images.nth(index)).toHaveAttribute('src', expected[index])
+      await expect.poll(() => images.nth(index).evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1)
+    }
+    await images.nth(1).click()
+    await expect(page.getByTestId('runtime-task-evidence-page-zoom').locator('img')).toHaveAttribute('src', expected[1])
   })
 
   test('dashboard shows queue, completion summary and unreachable warning', async ({
