@@ -234,6 +234,8 @@ def test_plain_issue_human_review_prompt_has_concrete_handoff_contract() -> None
     assert "next human action" in prompt_line
     assert "Issue closing condition" in prompt_line
     assert "not an extra acceptance gate" in prompt_line
+    assert "follow the Issue's explicit delivery requirements" in prompt_line
+    assert "follow the Issue's requested format instead" in prompt_line
 
     prd_issue = IssueSummary(
         number=69,
