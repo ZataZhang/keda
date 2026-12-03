@@ -54,6 +54,7 @@ from backend.core.use_cases.agent_runner_evidence_media import (
     evidence_overview,
     find_evidence_media,
     local_evidence_attachments,
+    resolve_local_evidence_attachment,
 )
 from backend.core.use_cases.agent_runner_factory import (
     create_console_store,
@@ -431,21 +432,23 @@ def get_runtime_evidence_file(
 ) -> Response:
     """返回人审页图片或证据索引中的附件。
 
-    附件类型使用白名单，文本以纯文本返回，name 必须是纯文件名。
+    附件类型使用白名单，文本以纯文本返回；本地清单支持相对与绝对路径。
 
     Args:
         repo_id: 注册仓库标识。
         issue: Issue 编号。
-        name: 页面里写的相对文件名。
+        name: 页面里的附件路径；本地索引及证据分支仍使用纯文件名。
         prd_path: 该 Issue 关联的 PRD 相对路径。
-        source: 证据来源；local 读清单同目录附件，local-evidence 读本地证据索引附件，
+        source: 证据来源；local 按清单目录解析路径，local-evidence 读本地证据索引附件，
             其他值读证据分支。
 
     Returns:
         Response: 图片或纯文本附件。
     """
     suffix = Path(name).suffix.lower()
-    if Path(name).name != name or "\\" in name or suffix not in EVIDENCE_ATTACHMENT_SUFFIXES:
+    if suffix not in EVIDENCE_ATTACHMENT_SUFFIXES or (
+        source != "local" and (Path(name).name != name or "\\" in name)
+    ):
         raise HTTPException(status_code=400, detail="Unsupported evidence file name.")
     repo_path = _repository_paths().get(repo_id)
     if repo_path is None:
@@ -464,12 +467,8 @@ def get_runtime_evidence_file(
         page_path = find_evidence_media(repo_path, issue, prd_path).page_path
         if page_path is None:
             raise HTTPException(status_code=404, detail="No human review page for this task.")
-        attachment = page_path.parent / name
-        if (
-            attachment.is_symlink()
-            or not attachment.is_file()
-            or not attachment.resolve().is_relative_to(repo_path.resolve())
-        ):
+        attachment = resolve_local_evidence_attachment(repo_path, issue, page_path, name)
+        if attachment is None:
             raise HTTPException(status_code=404, detail="Evidence file not found.")
         return FileResponse(
             attachment, media_type=media_type, headers={"X-Content-Type-Options": "nosniff"}

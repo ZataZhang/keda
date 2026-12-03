@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import Markdown from "react-markdown";
+import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { handleExternalLinkClick } from "@/lib/open-external";
 
@@ -38,7 +38,14 @@ function resolveImageSrc(src: unknown, imageBase: string): string {
   if (typeof src !== "string" || src === "") {
     return "";
   }
-  return /^https?:/.test(src) ? src : `${imageBase}${src}`;
+  if (/^https?:\/\//i.test(src)) return src;
+  // Windows 盘符路径必须在协议过滤前识别；网络图片只允许 HTTP(S)。
+  if (/^[a-z][a-z\d+.-]*:/i.test(src) && !/^[a-z]:[\\/]/i.test(src)) return "";
+  try {
+    return `${imageBase}${encodeURIComponent(decodeURIComponent(src))}`;
+  } catch {
+    return `${imageBase}${encodeURIComponent(src)}`;
+  }
 }
 
 /**
@@ -49,10 +56,10 @@ function resolveImageSrc(src: unknown, imageBase: string): string {
  * @returns 去重后的图片地址列表。
  */
 function collectImageSources(markdown: string, imageBase: string): string[] {
-  const pattern = /!\[[^\]]*\]\(([^)\s]+)\)/g;
+  const pattern = /!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\s*\)/g;
   const sources: string[] = [];
   for (const match of markdown.matchAll(pattern)) {
-    const resolved = resolveImageSrc(match[1], imageBase);
+    const resolved = resolveImageSrc(match[1] ?? match[2], imageBase);
     if (resolved && !sources.includes(resolved)) {
       sources.push(resolved);
     }
@@ -218,6 +225,9 @@ export function RuntimeTaskHumanReviewPage({
             ) : null}
             <Markdown
               remarkPlugins={[remarkGfm]}
+              urlTransform={(url, key) =>
+                key === "src" ? resolveImageSrc(url, state.imageBase) : defaultUrlTransform(url)
+              }
               components={{
                 a: ({ href, title, children }) => {
                   if (!href) return <span>{children}</span>;
@@ -246,7 +256,7 @@ export function RuntimeTaskHumanReviewPage({
                   );
                 },
                 img: ({ src, alt }) => {
-                  const resolved = resolveImageSrc(src, state.imageBase);
+                  const resolved = typeof src === "string" ? src : "";
                   const index = images.indexOf(resolved);
                   return (
                     // eslint-disable-next-line @next/next/no-img-element

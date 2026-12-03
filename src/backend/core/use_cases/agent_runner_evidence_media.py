@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from backend.core.use_cases.issue_workspace import local_issue_worktree_paths
 from urllib.parse import quote
+
+from backend.core.use_cases.issue_workspace import local_issue_worktree_paths
 
 #: 可播放的视频后缀，顺序即优先级。
 VIDEO_SUFFIXES: tuple[str, ...] = (".mp4", ".webm", ".mov", ".gif")
@@ -184,3 +185,31 @@ def find_evidence_media(
         page_path=page_path,
         page_ref=page_path.name if page_path is not None else None,
     )
+
+
+def resolve_local_evidence_attachment(
+    repo_path: Path, issue_number: int, page_path: Path, name: str
+) -> Path | None:
+    """按清单目录解析附件，并限制在仓库及当前任务 worktree 内。
+
+    Args:
+        repo_path: 注册仓库根目录。
+        issue_number: 当前任务编号。
+        page_path: 人审清单路径。
+        name: 相对清单的路径或执行机器上的绝对路径。
+
+    Returns:
+        存在且处于允许范围的附件路径，否则返回 None。
+    """
+    try:
+        attachment = (page_path.parent / name).resolve()
+        allowed_roots = (repo_path, *local_issue_worktree_paths(repo_path, issue_number))
+        if (
+            attachment.suffix.lower() in EVIDENCE_ATTACHMENT_SUFFIXES
+            and any(attachment.is_relative_to(root.resolve()) for root in allowed_roots)
+            and attachment.is_file()
+        ):
+            return attachment
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return None
