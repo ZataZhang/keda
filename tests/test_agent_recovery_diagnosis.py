@@ -1,0 +1,308 @@
+"""恢复诊断的决策边界、只读调用、预算与交接回归测试。"""
+
+from dataclasses import replace
+import json
+
+import pytest
+
+from backend.core.shared.models.agent_runner import (
+    AgentCommitResult,
+    AppConfig,
+    AttemptResult,
+    CommandResult,
+    FailureType,
+    IssueSummary,
+    RunnerConfig,
+)
+from backend.core.shared.models.agent_spec import AgentProfileSpec
+from backend.core.use_cases import agent_recovery_diagnosis as diagnosis
+from backend.core.use_cases import run_agent_execution_loop as execution_loop
+from backend.core.use_cases import run_agent_once as invocation
+from backend.core.use_cases.agent_runner_failure import (
+    HumanActionRequiredError,
+    MaxRetriesExceededError,
+)
+from backend.core.use_cases.agent_runner_orchestrate import run_issue_with_agent_fallback
+from tests.conftest import FakeGitHubClient, FakeProcessRunner
+
+
+@pytest.fixture
+def request_context(tmp_path):
+    """创建真实执行请求，外部 GitHub 与进程使用传输替身。"""
+    return execution_loop.AgentExecutionRequest(
+        selected_agent="codex",
+        issue=IssueSummary(182, "登录验证失败", "https://example.test/182", "", ()),
+        worktree_path=tmp_path,
+        config=AppConfig(runner=RunnerConfig(max_recovery_attempts=2)),
+        process_runner=FakeProcessRunner(),
+        github_client=FakeGitHubClient(),
+        before_sha="before",
+        expected_branch="issue-182",
+        resume_session_id="existing-session",
+    )
+
+
+def _failure():
+    """模拟正常执行器返回后被交付验证拦截。"""
+    return MaxRetriesExceededError(
+        [
+            AttemptResult(
+                1,
+                FailureType.VERIFICATION_FAILED,
+                False,
+                "Dashboard not found; .iar/evidence/rv-4-green.txt",
+                failure_phase="verification",
+            ),
+        ]
+    )
+
+
+@pytest.mark.parametrize("action", diagnosis.RECOVERY_ACTIONS)
+def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypatch, action):
+    """替换传输而保留真实提示词、模型路由与响应解析，字段来自消费契约。"""
+    observed = []
+    monkeypatch.setattr(
+        diagnosis,
+        "resolve_profile_spec",
+        lambda *_: AgentProfileSpec(read_only=True, read_only_enforced=True),
+    )
+
+    def respond(agent, prompt, cwd, runner, **kwargs):
+        observed.append(kwargs)
+        assert cwd == request_context.worktree_path
+        assert "rv-4-green.txt" in prompt
+        assert "Dashboard" in prompt
+        assert all(key in prompt for key in diagnosis.RECOVERY_FIELDS)
+        assert all(value in prompt for value in diagnosis.RECOVERY_ACTIONS)
+        payload = dict(
+            zip(
+                diagnosis.RECOVERY_FIELDS,
+                (action, "登录断言已过时", "auth.setup.ts:28", "检查当前页面路由"),
+            )
+        )
+        return CommandResult(("supervisor",), 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(invocation, "run_agent_with_prompt", respond)
+    decision = diagnosis.diagnose_delivery_recovery(request_context, _failure())
+    assert decision.action == action
+    assert observed[0]["profile"] == "generate"
+    assert observed[0]["invocation_phase"] == "supervisor"
+    assert observed[0]["timeout_seconds"] > 0
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        "{}",
+        '{"action":"switch"}',
+        "not json",
+        '{"action":"retry_forever","reason":"x","evidence":"x","next_action":"x"}',
+    ],
+)
+def test_incomplete_decision_never_authorizes_switch(response):
+    """缺证据或未知动作不获得换人权限。"""
+    assert diagnosis.parse_recovery_decision(response).action == "uncertain"
+
+
+def test_unenforced_readonly_never_invokes_agent(request_context, monkeypatch):
+    """没有强制只读 profile 时不启动诊断，也不宣称有人工障碍。"""
+    monkeypatch.setattr(diagnosis, "resolve_profile_spec", lambda *_: AgentProfileSpec())
+    monkeypatch.setattr(
+        invocation,
+        "run_agent_with_prompt",
+        lambda *_args, **_kwargs: pytest.fail("must not launch"),
+    )
+    assert diagnosis.diagnose_delivery_recovery(request_context, _failure()).action == "uncertain"
+
+
+@pytest.mark.parametrize("action", ["switch", "human", "uncertain"])
+def test_execution_entry_routes_diagnosis(request_context, monkeypatch, action):
+    """真实执行入口连接诊断包装；三种结果保留原始验证证据。"""
+
+    def fail(_request):
+        raise _failure()
+
+    monkeypatch.setattr(execution_loop, "run_agent_until_committed", fail)
+    monkeypatch.setattr(
+        diagnosis,
+        "diagnose_delivery_recovery",
+        lambda *_: diagnosis.RecoveryDecision(action, "root cause", "evidence.log", "next step"),
+    )
+    expected = HumanActionRequiredError if action == "human" else diagnosis.DiagnosedRecoveryError
+    with pytest.raises(expected) as caught:
+        execution_loop.execute_agent_request(request_context)
+    assert "Dashboard" in caught.value.attempt_results[0].detail
+    assert f"action={action}" in caught.value.attempt_results[0].detail
+
+
+@pytest.mark.parametrize("succeed", [True, False])
+def test_continue_is_one_attempt_with_original_gates(request_context, monkeypatch, succeed):
+    """只追加一次原流水线调用，不重置恢复预算、不递归诊断。"""
+    requests = []
+    diagnosis_calls = []
+
+    def execute(current):
+        requests.append(current)
+        if len(requests) == 1 or not succeed:
+            raise _failure()
+        return AgentCommitResult([], [])
+
+    def decide(*_):
+        diagnosis_calls.append(True)
+        return diagnosis.RecoveryDecision(
+            "continue", "new path", "auth.log", "repair login assertion"
+        )
+
+    monkeypatch.setattr(diagnosis, "diagnose_delivery_recovery", decide)
+    if succeed:
+        completed = diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+        assert len(completed.attempt_results) == 1
+    else:
+        with pytest.raises(diagnosis.DiagnosedRecoveryError) as caught:
+            diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+        assert caught.value.decision.action == "uncertain"
+        assert len(caught.value.attempt_results) == 2
+    assert len(requests) == 2
+    assert len(diagnosis_calls) == 1
+    assert requests[-1].config.runner.max_recovery_attempts == 0
+    assert requests[-1].publish_stage == request_context.publish_stage
+    assert "repair login assertion" in requests[-1].prompt_override
+    assert "Dashboard" in requests[-1].prompt_override
+
+
+@pytest.mark.parametrize("action, expected_calls", [("switch", 2), ("uncertain", 1)])
+def test_fallback_requires_diagnosis_and_does_not_reset_budget(
+    request_context, action, expected_calls
+):
+    """真实回退调度器只执行批准的交接，备用执行器不得获得新的一整轮预算。"""
+    config = replace(
+        request_context.config,
+        runner=RunnerConfig(
+            agent_fallback_order=("codex", "claude"),
+            max_recovery_attempts=2,
+        ),
+    )
+    calls = []
+    decision = diagnosis.RecoveryDecision(
+        action, "different approach", "auth.log", "repair assertion"
+    )
+
+    def process(*, agent, **kwargs):
+        calls.append((agent, kwargs.get("config")))
+        if agent == "codex":
+            exhausted = _failure()
+            exhausted.attempt_results *= 3
+            raise diagnosis.DiagnosedRecoveryError(exhausted, decision)
+
+        def complete(next_request):
+            assert "Dashboard" in next_request.prompt_override
+            assert "repair assertion" in next_request.prompt_override
+            return AgentCommitResult([], [])
+
+        diagnosis.execute_with_recovery_diagnosis(
+            replace(request_context, selected_agent=agent, config=kwargs["config"]),
+            complete,
+        )
+
+    if action == "switch":
+        assert (
+            run_issue_with_agent_fallback(
+                issue=request_context.issue,
+                config=config,
+                agent="codex",
+                process_for_agent=process,
+            )
+            == "claude"
+        )
+        assert calls[-1][1].runner.max_recovery_attempts == 0
+    else:
+        with pytest.raises(diagnosis.DiagnosedRecoveryError):
+            run_issue_with_agent_fallback(
+                issue=request_context.issue,
+                config=config,
+                agent="codex",
+                process_for_agent=process,
+            )
+    assert len(calls) == expected_calls
+
+    def independent(next_request):
+        assert next_request.prompt_override is None
+        return AgentCommitResult([], [])
+
+    diagnosis.execute_with_recovery_diagnosis(request_context, independent)
+
+
+def test_diagnosis_runs_real_local_executor(request_context):
+    """通过真实子进程验证提示词传递与解码；本地脚本替代模型，不验证供应商沙箱。"""
+    import sys
+
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    script = (
+        "import json,sys; from pathlib import Path; "
+        "prompt=sys.stdin.read(); "
+        "assert 'Dashboard' in prompt; "
+        "assert Path('failure.txt').read_text(encoding='utf-8') == 'login denied'; "
+        "print(json.dumps(dict(action='human', reason='account access denied', "
+        "evidence='failure.txt', next_action='restore test account access')))"
+    )
+    (request_context.worktree_path / "failure.txt").write_text("login denied", encoding="utf-8")
+    profile = AgentProfileSpec(
+        args=("-c", script),
+        prompt_delivery="stdin",
+        read_only=True,
+        read_only_enforced=True,
+    )
+    agents = {
+        name: replace(spec, bin=sys.executable, profiles={"generate": profile})
+        for name, spec in request_context.config.agents.items()
+    }
+    local_request = replace(
+        request_context,
+        config=replace(request_context.config, agents=agents),
+        process_runner=SubprocessRunner(),
+    )
+    decision = diagnosis.diagnose_delivery_recovery(local_request, _failure())
+    assert decision.action == "human", decision
+    assert decision.evidence == "failure.txt"
+
+
+def test_diagnosis_preserves_lost_claim(request_context, monkeypatch):
+    """认领丢失优先终止，不被诊断失败降级吞掉。"""
+    from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+
+    monkeypatch.setattr(
+        diagnosis,
+        "resolve_profile_spec",
+        lambda *_: AgentProfileSpec(read_only=True, read_only_enforced=True),
+    )
+
+    def lose_claim(*_args, **_kwargs):
+        raise ClaimLeaseLost("ownership lost")
+
+    monkeypatch.setattr(invocation, "run_agent_with_prompt", lose_claim)
+    with pytest.raises(ClaimLeaseLost):
+        diagnosis.diagnose_delivery_recovery(request_context, _failure())
+
+
+@pytest.mark.parametrize("action", ["switch", "uncertain"])
+def test_stalled_diagnosis_keeps_publication_boundary(request_context, monkeypatch, action):
+    """停滞获准换人也不得变成耗尽异常，避免误发布失败 Draft PR。"""
+    from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
+    from backend.core.use_cases.agent_runner_failure import RecoveryStalledError
+
+    def execute(_request):
+        raise RecoveryStalledError(
+            CheckActionDirective("recovery_stalled", "same failure", "inspect log"),
+            _failure().attempt_results,
+        )
+
+    monkeypatch.setattr(
+        diagnosis,
+        "diagnose_delivery_recovery",
+        lambda *_: diagnosis.RecoveryDecision(action, "reason", "evidence", "next"),
+    )
+    with pytest.raises(diagnosis.DiagnosedStalledRecoveryError) as caught:
+        diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+    assert not isinstance(caught.value, MaxRetriesExceededError)
+    assert caught.value.decision.action == action

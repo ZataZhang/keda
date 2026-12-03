@@ -107,7 +107,7 @@ class MaxRetriesExceededError(AgentRunnerAttemptError):
 
 
 class RecoveryStalledError(AgentRunnerAttemptError):
-    """当前 Agent 连续遇到相同检查失败，交由备用 Agent 接手。"""
+    """当前 Agent 连续遇到相同检查失败，停止恢复并保留阻塞原因。"""
 
     def __init__(
         self,
@@ -535,3 +535,22 @@ def is_transient_failure(exc: BaseException) -> bool:
     if is_provider_capacity_failure(exc):
         return False
     return _TRANSIENT_HINT_PATTERN.search(_failure_text(exc)) is not None
+
+
+def can_fallback_after_recovery(exc: AgentRunnerAttemptError) -> bool:
+    """根据最后一次失败的阶段和类型判断是否允许更换执行器。
+
+    Args:
+        exc: 恢复耗尽或停滞异常，携带真实尝试记录。
+
+    Returns:
+        仅明确发生于执行器调用的错误允许回退；交付失败和缺失来源均不允许。
+    """
+    if not isinstance(exc, MaxRetriesExceededError) or not exc.attempt_results:
+        return False
+    last_attempt = exc.attempt_results[-1]
+    return last_attempt.failure_phase == "agent" and last_attempt.failure_type in {
+        FailureType.AGENT_ERROR,
+        FailureType.TRANSIENT,
+        FailureType.PROVIDER_CAPACITY,
+    }

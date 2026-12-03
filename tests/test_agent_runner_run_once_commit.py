@@ -471,11 +471,14 @@ def test_run_once_uncommitted_changes_validation_failure_does_not_stage(
         c
         for c in fake_client.calls
         if c["method"] == "comment_issue"
-        and "Failed after 2 attempts" in c.get("body", "")
+        and "## Agent Runner Failed" in c.get("body", "")
         and "<!-- kc:attempt-history -->" not in c.get("body", "")
     ]
     assert len(failure_comment_calls) == 1
     assert "recovery_stalled" in failure_comment_calls[0]["body"]
+    assert "recurred without worktree changes" in failure_comment_calls[0]["body"]
+    assert "[kc-recovery-decision] action=uncertain" in failure_comment_calls[0]["body"]
+    assert "未确认需要人工操作" in failure_comment_calls[0]["body"]
 
 
 def test_run_once_uncommitted_changes_missing_request_fails(tmp_path: Path) -> None:
