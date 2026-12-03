@@ -29,16 +29,21 @@ SELF_REPAIR_MODE_LINES = (
     "`repairs`. Record every confirmed problem in `repairs`, including those you fixed. "
     "Use an empty array only when the review found no problems.",
     "Each repair uses the problem fields above plus:",
-    '- "status": "fixed" or "blocked".',
-    '- "fix": actual changes made, including affected files; for a blocked problem, '
-    "include attempted approaches and any partial repair.",
+    '- "status": "fixed", "incomplete", or "blocked".',
+    '- "fix": actual changes made, including affected files; for an incomplete or blocked '
+    "problem, include attempted approaches and any partial repair.",
     '- "verification": commands/checks and observed results for the final code tree.',
-    '- "blocker": concrete obstacle and what is needed to proceed; empty when fixed.',
-    "Mark a repair fixed after verifying it. If a required check in this phase remains "
-    "impossible, report that problem as blocked and retain the completed code patch. "
-    "Never add a blocked repair entry for downstream runner stages (commit creation, "
-    "post-patch independent verifier rerun, or human sign-off); note any handoff "
-    "context in `summary` instead.",
+    '- "blocker": concrete external obstacle and what is needed to proceed; empty unless '
+    'status is "blocked".',
+    "Mark a repair fixed after verifying it. Use `blocked` ONLY after completing your "
+    "review and exhausting feasible in-environment approaches when an external obstacle "
+    "(such as missing credentials, unavailable external service, or real client samples) "
+    "prevents completion—never mark an unfinished diff review or unattempted code fix as "
+    "`blocked`. If you could not finish reviewing or fixing in this turn without a true "
+    "external obstacle, use `incomplete` so the runner can continue the review rather than "
+    "halting the Issue for human intervention. Never add a blocked repair entry for "
+    "downstream runner stages (commit creation, post-patch independent verifier rerun, or "
+    "human sign-off); note any handoff context in `summary` instead.",
 )
 
 READ_ONLY_REVIEW_MODE_LINES = (
@@ -56,8 +61,8 @@ READ_ONLY_REVIEW_MODE_LINES = (
 
 # 默认规则调用 code-reviewer skill，并将结论交给 runner 的结构化输出契约。
 DEFAULT_REVIEW_PROMPT_TEMPLATE: tuple[str, ...] = (
-    "Before completing your report, call the `code-reviewer` skill using the Skill tool "
-    "with the diff and PRD context above.",
+    "Before completing your report, apply the `code-reviewer` skill (via the Skill tool "
+    "if available, or by reading its SKILL.md directly) with the diff and PRD context above.",
     "Use the skill's findings as the confirmed problems to address in this session.",
     (
         "Complete the review of the current diff and requirement/evidence boundaries "

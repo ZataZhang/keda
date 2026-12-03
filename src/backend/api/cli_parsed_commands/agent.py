@@ -477,20 +477,29 @@ def _doctor_lifecycle_profile(lifecycle: str) -> str:
     return "run"
 
 
-# 内置 agent 中带 macOS seatbelt 沙箱（``--sandbox workspace-write``）的，沙箱会被子进程继承，
-# 导致真实 Chromium 起不来；作 verifier 时浏览器类验证无法被独立复现（见 agent-runner 指南）。
-_SANDBOXED_VERIFIER_AGENTS = frozenset({"codex"})
+def _is_workspace_write_sandboxed(argv: object) -> bool:
+    """判断解析后的命令行是否显式启用了 ``--sandbox workspace-write``。"""
+    if not isinstance(argv, list):
+        return False
+    tokens = [str(token) for token in argv]
+    for index, token in enumerate(tokens):
+        if token == "--sandbox=workspace-write":
+            return True
+        if token in ("--sandbox", "-s") and index + 1 < len(tokens):
+            if tokens[index + 1] == "workspace-write":
+                return True
+    return False
 
 
-def _sandboxed_verifier_warning(lifecycle: str, agent_name: str) -> str | None:
-    """verifier 阶段解析到带沙箱的 agent 时返回提示，否则 ``None``。"""
-    if lifecycle != "verifier" or agent_name not in _SANDBOXED_VERIFIER_AGENTS:
+def _sandboxed_verifier_warning(lifecycle: str, agent_name: str, argv: object) -> str | None:
+    """verifier 阶段实际以 ``--sandbox workspace-write`` 运行时返回提示，否则 ``None``。"""
+    if lifecycle != "verifier" or not _is_workspace_write_sandboxed(argv):
         return None
     return (
         f"verifier agent '{agent_name}' runs inside a sandbox (--sandbox workspace-write); "
         "browser-based and real-model-session validation items cannot be reproduced "
         "independently and will be judged red. Use a non-sandboxed verifier "
-        "(qoder, claude, kimi) for tasks with such items. "
+        "(or --sandbox danger-full-access) for tasks with such items. "
         "See docs/guides/agent-runner.md, section 'verifier 为 codex 时的沙箱限制'."
     )
 
@@ -536,7 +545,7 @@ def _doctor_lifecycle_entry(
     entry, warnings = _doctor_entry(
         agent_name, profile_name, prompt, cwd, config, model_selection=model_selection
     )
-    sandbox_warning = _sandboxed_verifier_warning(lifecycle, agent_name)
+    sandbox_warning = _sandboxed_verifier_warning(lifecycle, agent_name, entry.get("argv"))
     if sandbox_warning is not None:
         warnings.append(sandbox_warning)
     return {"lifecycle": lifecycle, **entry}, warnings

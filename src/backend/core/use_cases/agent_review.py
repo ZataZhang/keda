@@ -78,6 +78,7 @@ from backend.core.use_cases.agent_review_decisions import (
     _normalize_review_verdict,
     _parse_findings_array,
     _merge_reviewer_decisions,
+    is_human_blocker_repair,
     parse_reviewer_decision,
 )
 from backend.core.use_cases.agent_daemon_shutdown import raise_if_agent_daemon_stopping
@@ -485,7 +486,7 @@ def run_pre_pr_review(
 
             if (
                 not split_repair
-                and reviewer_decision.repairs is None
+                and not reviewer_decision.has_human_blockers
                 and inner_attempt < max_inner_attempts
                 and reviewer_decision.has_findings
                 and reviewer_decision.verdict == "changes_requested"
@@ -742,11 +743,11 @@ def run_pre_pr_review(
         last_cycle_verdict = cycle_verdict
         last_cycle_reviewer_patch_ignored = reviewer_patch_ignored
         last_cycle_reviewer_left_changes = reviewer_left_changes
-        if reviewer_decision.repairs is not None and reviewer_decision.has_findings:
+        if reviewer_decision.repairs is not None and reviewer_decision.has_human_blockers:
             blocker_summary = "\n".join(
-                f"{repair.finding.title}: {repair.blocker}"
+                f"{repair.finding.title}: {repair.blocker.strip()}"
                 for repair in reviewer_decision.repairs
-                if repair.status != "fixed"
+                if is_human_blocker_repair(repair)
             )
             raise HumanActionRequiredError(
                 issue.number,

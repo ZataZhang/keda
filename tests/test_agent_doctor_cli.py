@@ -427,21 +427,42 @@ def test_doctor_lifecycle_view_unbound_stage_has_no_model_args(
 
 
 @pytest.mark.parametrize(
-    ("verifier_agent", "expect_warning"),
-    [("codex", True), ("codebuddy", False)],
+    ("verifier_args", "expect_warning"),
+    [
+        (("--cd", "{cwd}", "--sandbox", "workspace-write", "--ask-for-approval", "never"), True),
+        (
+            ("--cd", "{cwd}", "--sandbox", "danger-full-access", "--ask-for-approval", "never"),
+            False,
+        ),
+    ],
 )
 def test_doctor_warns_when_the_verifier_runs_in_a_sandbox(
     monkeypatch: pytest.MonkeyPatch,
     stub_executables_exist,  # noqa: ANN001
     capsys: pytest.CaptureFixture[str],
-    verifier_agent: str,
+    verifier_args: tuple[str, ...],
     expect_warning: bool,
 ) -> None:
-    """codex 带沙箱，作 verifier 时浏览器类验证无法独立复现，doctor 要提前提示；其他 agent 不提示。"""
+    """verifier 解析出 --sandbox workspace-write 时 doctor 提前提示；无沙箱（含默认 codex）不提示。"""
     from backend.core.shared.models.lifecycle_agent import LifecycleAgentsConfig
 
     config = AppConfig(
-        lifecycle_agents=LifecycleAgentsConfig(global_layer={"verifier": verifier_agent})
+        lifecycle_agents=LifecycleAgentsConfig(global_layer={"verifier": "custom-codex"})
+    )
+    config.agents["custom-codex"] = AgentSpec(
+        bin="codex",
+        label="agent/custom-codex",
+        label_color="000000",
+        label_description="test",
+        profiles={
+            "run": AgentProfileSpec(
+                args=verifier_args,
+                tail_args=("exec", "--json"),
+                prompt_delivery="argv_tail",
+                output_protocol="codex-json-lines",
+                read_only=False,
+            )
+        },
     )
     monkeypatch.setattr("backend.api.cli_parsed_commands.agent.build_app_config", lambda: config)
 
@@ -451,7 +472,24 @@ def test_doctor_warns_when_the_verifier_runs_in_a_sandbox(
     assert exit_code == 0
     # 终端会按宽度折行，先把空白归一化再匹配。
     assert ("cannot be reproduced" in " ".join(captured.err.split())) is expect_warning
-    assert json.loads(captured.out)[0]["agent"] == verifier_agent
+    assert json.loads(captured.out)[0]["agent"] == "custom-codex"
+
+
+def test_doctor_does_not_warn_for_builtin_codex_verifier(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_executables_exist,  # noqa: ANN001
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """内置 codex 默认已采用 danger-full-access，作 verifier 时不再触发 workspace-write 沙箱提示。"""
+    from backend.core.shared.models.lifecycle_agent import LifecycleAgentsConfig
+
+    config = AppConfig(lifecycle_agents=LifecycleAgentsConfig(global_layer={"verifier": "codex"}))
+    monkeypatch.setattr("backend.api.cli_parsed_commands.agent.build_app_config", lambda: config)
+
+    exit_code = run_agent_doctor_command(_make_context(as_json=True, lifecycle="verifier"))
+
+    assert exit_code == 0
+    assert "cannot be reproduced" not in " ".join(capsys.readouterr().err.split())
 
 
 def test_doctor_does_not_warn_about_the_sandbox_for_other_stages(
@@ -459,11 +497,33 @@ def test_doctor_does_not_warn_about_the_sandbox_for_other_stages(
     stub_executables_exist,  # noqa: ANN001
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """沙箱限制只对 verifier 阶段成立：同一个 codex 绑在实现阶段不应触发该提示。"""
+    """沙箱限制只对 verifier 阶段成立：workspace-write 沙箱绑在实现阶段不应触发该提示。"""
     from backend.core.shared.models.lifecycle_agent import LifecycleAgentsConfig
 
     config = AppConfig(
-        lifecycle_agents=LifecycleAgentsConfig(global_layer={"implementation": "codex"})
+        lifecycle_agents=LifecycleAgentsConfig(global_layer={"implementation": "sandboxed-codex"})
+    )
+    config.agents["sandboxed-codex"] = AgentSpec(
+        bin="codex",
+        label="agent/sandboxed-codex",
+        label_color="000000",
+        label_description="test",
+        profiles={
+            "run": AgentProfileSpec(
+                args=(
+                    "--cd",
+                    "{cwd}",
+                    "--sandbox",
+                    "workspace-write",
+                    "--ask-for-approval",
+                    "never",
+                ),
+                tail_args=("exec", "--json"),
+                prompt_delivery="argv_tail",
+                output_protocol="codex-json-lines",
+                read_only=False,
+            )
+        },
     )
     monkeypatch.setattr("backend.api.cli_parsed_commands.agent.build_app_config", lambda: config)
 

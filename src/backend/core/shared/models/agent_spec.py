@@ -343,7 +343,7 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
         model_args=("--model", "{model}"),
         # 原生交互入口：`codex [OPTIONS] [PROMPT]`（本机 --help 确认，无子命令即
         # 进入交互式 CLI）。**只带 --cd**：run profile 里的 `--sandbox
-        # workspace-write` / `--ask-for-approval never` 是无人值守用的，交互界面必须
+        # danger-full-access` / `--ask-for-approval never` 是无人值守用的，交互界面必须
         # 沿用用户自己的 codex 权限配置与确认提示（PRD §2 决定三 / FR-2）。
         # bootstrap **不投递**：位置参数 [PROMPT] 会被 codex 当成"用户提的任务"直接
         # 开跑，不是使用说明；codex 也没有核实过的 system prompt 注入旗标（`-c` 需
@@ -362,9 +362,7 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
                     "--cd",
                     "{cwd}",
                     "--sandbox",
-                    "workspace-write",
-                    "--config",
-                    "sandbox_workspace_write.network_access=true",
+                    "danger-full-access",
                     "--ask-for-approval",
                     "never",
                 ),

@@ -8,6 +8,10 @@ import pytest
 
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, PrePrReviewConfig
 from backend.core.use_cases.agent_review import parse_reviewer_decision, run_pre_pr_review
+from backend.core.use_cases.agent_review_prompts import (
+    DEFAULT_REVIEW_PROMPT_TEMPLATE,
+    SELF_REPAIR_MODE_LINES,
+)
 from backend.core.use_cases.agent_runner_failure import HumanActionRequiredError
 from tests.conftest import FakeGitHubClient
 from tests.test_agent_review import _PatchingReviewRunner, _write_commit_request
@@ -108,3 +112,82 @@ def test_repair_report_commits_patch_and_finishes_in_one_call(tmp_path: Path, st
     assert "10 tests passed" in comment
     if status == "blocked":
         assert "远端沙箱拒绝访问" in comment
+
+
+def test_incomplete_repair_report_retries_instead_of_blocking(tmp_path: Path) -> None:
+    """评审未完成（incomplete）不应直接升级成人工阻塞，而是继续下一轮/追问直到收敛。"""
+    incomplete_report = json.dumps(
+        {
+            "summary": "尚未审完完整 diff",
+            "repairs": [
+                {
+                    "title": "数据集接口待核对",
+                    "severity": "high",
+                    "status": "incomplete",
+                    "fix": "仅检查了部分路由，尚未完成剩余审阅",
+                    "verification": "",
+                    "blocker": "",
+                }
+            ],
+        }
+    )
+    approved_report = json.dumps({"summary": "已完成全部审阅，未发现未解决缺陷", "repairs": []})
+    responses = iter([incomplete_report, approved_report])
+
+    class SequencedReviewRunner(_PatchingReviewRunner):
+        """按调用顺序返回未完成报告与最终通过报告。"""
+
+        def run(self, command, **kwargs):
+            result = super().run(command, **kwargs)
+            return replace(result, stdout=next(responses)) if command[0] == "codex" else result
+
+    runner = SequencedReviewRunner("approved")
+    github = FakeGitHubClient()
+    config = AppConfig(
+        pre_pr_review=PrePrReviewConfig(max_attempts=2, commit_request_reminder_attempts=1)
+    )
+    issue = IssueSummary(number=183, title="Datasets", url="U", body="B", labels=())
+    head, _ = run_pre_pr_review(
+        issue=issue,
+        worktree_path=tmp_path,
+        config=config,
+        github_client=github,
+        process_runner=runner,
+        selected_agent="codex",
+        head_sha_before="before-sha",
+        expected_branch="issue-183",
+        verification_results=[],
+    )
+    assert head == "before-sha"
+    assert len([command for command in runner.calls if command[0] == "codex"]) == 2
+
+
+def test_blocked_status_without_blocker_detail_is_not_human_blocker() -> None:
+    """缺少具体 blocker 说明的 blocked 项不应被当成可交接的人工阻塞。"""
+    report = json.dumps(
+        {
+            "summary": "评审未完成",
+            "repairs": [
+                {
+                    "title": "未审完 diff",
+                    "severity": "high",
+                    "status": "blocked",
+                    "blocker": "   ",
+                }
+            ],
+        }
+    )
+    decision = parse_reviewer_decision(report)
+    assert decision.verdict == "changes_requested"
+    assert decision.has_findings
+    assert not decision.has_human_blockers
+
+
+def test_review_prompts_declare_incomplete_and_tool_agnostic_skill_usage() -> None:
+    """生产侧提示词应声明 incomplete/blocked 边界，且不硬要求 Claude 专属 Skill 工具。"""
+    self_repair_prompt = "\n".join(SELF_REPAIR_MODE_LINES)
+    default_rules_prompt = "\n".join(DEFAULT_REVIEW_PROMPT_TEMPLATE)
+    assert '"incomplete"' in self_repair_prompt
+    assert '"blocked"' in self_repair_prompt
+    assert "using the Skill tool" not in default_rules_prompt
+    assert "SKILL.md" in default_rules_prompt
