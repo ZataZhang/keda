@@ -1,6 +1,6 @@
 "use client"
 
-import { ConsolePage, ConsolePageHeader, ConsoleToolbar } from "@/components/layout/console-page";
+import { ConsolePage, ConsolePageHeader, ConsoleToolbar, consoleTabClassName } from "@/components/layout/console-page";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -786,40 +786,37 @@ export default function DashboardPage() {
 
   return (
     <ConsolePage>
-      <ConsolePageHeader title="Agent Runner 管理终端" description="默认按任务值守看板列出各仓库 Issue 的真实生命周期（支持按 Loop 定时任务区分筛选）；切到「仓库监控」看队列与异常，切到「定时任务」集中查看和启停已注册的 kc loop。" />
-      <ConsoleToolbar aria-label="看板视图与同步操作">
+      <ConsolePageHeader title="Agent Runner 管理终端" description="查看各仓库 Issue 的运行状态与异常。" />
+      <ConsoleToolbar className="border-b border-border" aria-label="看板视图与同步操作">
           <div
-            className="flex items-center gap-1 rounded-md border border-slate-200 p-0.5 dark:border-slate-700"
+            className="flex items-center gap-1"
             role="group"
             aria-label="看板视图切换"
           >
-            <Button
-              size="sm"
-              variant={view === "runtime" ? "default" : "ghost"}
-              className="h-7 px-2 text-xs"
+            <button
+              type="button"
+              className={consoleTabClassName(view === "runtime")}
               data-testid="dashboard-view-runtime"
               onClick={() => setView("runtime")}
             >
               值守看板
-            </Button>
-            <Button
-              size="sm"
-              variant={view === "monitor" ? "default" : "ghost"}
-              className="h-7 px-2 text-xs"
+            </button>
+            <button
+              type="button"
+              className={consoleTabClassName(view === "monitor")}
               data-testid="dashboard-view-monitor"
               onClick={() => setView("monitor")}
             >
               仓库监控
-            </Button>
-            <Button
-              size="sm"
-              variant={view === "loops" ? "default" : "ghost"}
-              className="h-7 px-2 text-xs"
+            </button>
+            <button
+              type="button"
+              className={consoleTabClassName(view === "loops")}
               data-testid="dashboard-view-loops"
               onClick={() => setView("loops")}
             >
               定时任务
-            </Button>
+            </button>
           </div>
           <span
             className="font-mono text-xs text-slate-500"
@@ -832,13 +829,15 @@ export default function DashboardPage() {
               ? ""
               : ` · 看板同步：每 ${syncIntervalMinutes} 分钟`}
           </span>
-          <DashboardSyncControl
-            nextRefreshAt={nextAutoSyncAt}
-            refreshStartedAt={refreshStartedAt}
-            settingsOpen={settingsOpen}
-            onRefresh={() => void handleRefreshAll()}
-            onToggleSettings={() => setSettingsOpen((open) => !open)}
-          />
+          <div className="ml-auto">
+            <DashboardSyncControl
+              nextRefreshAt={nextAutoSyncAt}
+              refreshStartedAt={refreshStartedAt}
+              settingsOpen={settingsOpen}
+              onRefresh={() => void handleRefreshAll()}
+              onToggleSettings={() => setSettingsOpen((open) => !open)}
+            />
+          </div>
       </ConsoleToolbar>
 
       {settingsOpen ? (

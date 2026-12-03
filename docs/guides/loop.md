@@ -176,7 +176,7 @@ github-trending          keda                      cron:0 8 * * *               
 
 在 `kc console` 的「Agent Runner 管理终端」中：
 
-- **值守看板**：带 `loop/<id>` 标签的任务会显示独立的 `Loop · <id>` 徽标，支持按「全部来源 / 仅 Loop / 仅普通」快速筛选，并在搜索框中按 Loop ID 检索。
+- **值守看板**：带 `loop/<id>` 标签的任务在来源列显示 `Loop · <id>`；来源列可选「全部来源 / 仅 Loop / 仅普通」，表格标题区可按 Loop ID 搜索。
 - **定时任务（Loops）Tab**：集中列出本机已注册的全部定时任务（含未到点、被 `skip_when` 跳过或已暂停的条目），支持按启用状态筛选、搜索、暂停/恢复与手动立即触发（对应 `/api/v1/agent-runner/console/loops*` 端点）。
 
 ### `kc loop cancel <id>`
