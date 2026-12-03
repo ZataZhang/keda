@@ -51,16 +51,14 @@ def plain_worktree(tmp_path: Path) -> Path:
 
 
 def test_golden_codex_run(app_config: AppConfig, plain_worktree: Path) -> None:
-    """codex 主执行：workspace-write 沙箱 + JSONL 输出 + argv 尾提示词。"""
+    """codex 主执行：danger-full-access 无沙箱 + JSONL 输出 + argv 尾提示词。"""
     invocation = build_agent_invocation("codex", "run", PROMPT, plain_worktree, app_config)
     assert invocation.argv == (
         "codex",
         "--cd",
         str(plain_worktree),
         "--sandbox",
-        "workspace-write",
-        "--config",
-        "sandbox_workspace_write.network_access=true",
+        "danger-full-access",
         "--ask-for-approval",
         "never",
         "exec",
@@ -295,9 +293,7 @@ def test_golden_codex_run_expands_git_writable_roots(app_config: AppConfig, tmp_
         "--cd",
         str(worktree_path),
         "--sandbox",
-        "workspace-write",
-        "--config",
-        "sandbox_workspace_write.network_access=true",
+        "danger-full-access",
         "--ask-for-approval",
         "never",
         "--add-dir",

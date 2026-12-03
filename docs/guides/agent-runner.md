@@ -3857,22 +3857,17 @@ verifier 拿到的任务是"自己复跑真实入口 + 逐个跑 negative contro
 
 ### verifier 为 codex 时的沙箱限制
 
-内置的 `codex` agent 以 `--sandbox workspace-write` 运行（macOS 上是 seatbelt 沙箱），沙箱会被子进程继承。结果是：**由它担任 verifier 时，真实 Chromium 无法启动**（日志里是 `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer.<pid>: Permission denied (1100)`），因此：
+内置 `codex` 的 `run` 用途默认使用 `--sandbox danger-full-access --ask-for-approval never`（与 `claude`、`kimi`、`qoder`、`dsh` 的无人值守权限对齐，`deliberate` / `generate` 仍保持 `--sandbox read-only` 强制只读）。
+
+如果你在自定义配置中为 verifier 显式启用了 `--sandbox workspace-write`（macOS 上是 seatbelt 沙箱），沙箱会被子进程继承，导致**真实 Chromium 无法启动**（日志里是 `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer.<pid>: Permission denied (1100)`），因此：
 
 - 浏览器类的验证项（真实页面、截图、E2E）和需要真实模型会话的验证项，verifier **结构上不可能独立复现**；
 - 验证协议规定"无法独立确认即判红"，这类任务会一直判红、永不收敛；
-- 同一台机器上，builder（qoder、claude、kimi 不带沙箱）用同一个脚本却能通过，所以这不是机器或 Chromium 安装的问题。
+- 同一台机器上，不带 `workspace-write` 沙箱的 builder 用同一个脚本却能通过，所以这不是机器或 Chromium 安装的问题。
 
-**怎么避免**：对含浏览器类或真实模型会话验证项的任务，不要让 `codex` 担任 verifier；把 verifier 阶段绑到不带沙箱的 agent（qoder、claude、kimi），例如在仓库的 `.kedacode.toml` 里：
+**怎么避免**：对含浏览器类或真实模型会话验证项的任务，使用默认的 `--sandbox danger-full-access` 或其他不带 `workspace-write` 沙箱的 verifier。
 
-```toml
-[agent_runner.lifecycle_agents]
-verifier = "claude"
-```
-
-**怎么发现**：`kc agent doctor --lifecycle verifier` 在 verifier 解析到 `codex` 时会打印一条 `WARN`，说明上述限制。
-
-这是已知限制，不是修复：放开 codex 的沙箱会扩大 verifier 的本机权限，需要单独评估信任边界；把浏览器类验证降级为"builder 产物 + verifier 文件级核验"则会削弱这类验证的独立性。两个方向都留在 Issue #308 里等决定。
+**怎么发现**：`kc agent doctor --lifecycle verifier` 在 verifier 最终命令行包含 `--sandbox workspace-write` 时会打印一条 `WARN`，说明上述限制。
 
 ### verifier 复跑不得覆盖 builder 的最终树证据
 

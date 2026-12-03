@@ -275,7 +275,7 @@ supports_resume = true
 resume_args = [] # Codex 使用 profile.resume_tail_args 切换到 exec resume 子命令。
 
 [agent_runner.agents.codex.profiles.run]
-args = ["--cd", "{cwd}", "--sandbox", "workspace-write", "--config", "sandbox_workspace_write.network_access=true", "--ask-for-approval", "never"]
+args = ["--cd", "{cwd}", "--sandbox", "danger-full-access", "--ask-for-approval", "never"]
 expand = ["git_writable_roots:--add-dir"]
 tail_args = ["exec", "--json"]
 resume_tail_args = ["exec", "resume", "--json", "{session_id}"]

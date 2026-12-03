@@ -19,7 +19,7 @@ class ReviewRepair:
 
     Attributes:
         finding: 已确认的问题。
-        status: 已修复为 fixed，无法继续为 blocked。
+        status: 已修复为 fixed，未完成续跑为 incomplete，外部阻塞为 blocked。
         fix: 实际修改及已尝试的方案。
         verification: 最终代码树的验证命令与结果。
         blocker: 无法继续的具体障碍和解除条件。
@@ -30,6 +30,16 @@ class ReviewRepair:
     fix: str = ""
     verification: str = ""
     blocker: str = ""
+
+
+def is_human_blocker_repair(repair: ReviewRepair) -> bool:
+    """判断单条修复记录是否构成需要人工介入的真实阻塞。
+
+    仅当状态明确为 ``blocked`` 且给出了非空 ``blocker`` 说明时才视为人工阻塞；
+    ``incomplete`` 或缺少具体障碍说明的未完成项应由后续轮次继续推进，避免把
+    未审完的半截输出直接升级成 ``agent/blocked``。
+    """
+    return repair.status.strip().lower() == "blocked" and bool(repair.blocker.strip())
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,13 @@ class ReviewerDecision:
     def has_findings(self) -> bool:
         """Return True when at least one structured finding was captured."""
         return bool(self.findings)
+
+    @property
+    def has_human_blockers(self) -> bool:
+        """判断修复报告中是否存在需要人工介入的真实外部阻塞。"""
+        if self.repairs is None:
+            return False
+        return any(is_human_blocker_repair(repair) for repair in self.repairs)
 
     def recomputed_counts(self) -> tuple[int, int, int, int]:
         """Return ``(critical, high, medium, low)`` counts derived from findings."""
@@ -83,7 +100,7 @@ def parse_reviewer_decision(text: str) -> ReviewerDecision:
             repairs = tuple(
                 ReviewRepair(
                     finding=finding,
-                    status=str(entry.get("status", "blocked")),
+                    status=str(entry.get("status", "blocked")).strip().lower() or "blocked",
                     fix=str(entry.get("fix", "")),
                     verification=str(entry.get("verification", "")),
                     blocker=str(entry.get("blocker", "")),

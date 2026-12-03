@@ -293,7 +293,7 @@ def test_build_review_packet_includes_diff_and_verification() -> None:
     assert "+added line" in packet
     assert "M file.py" in packet
     assert "`just test`: exit 0" in packet
-    assert "call the `code-reviewer` skill" in packet
+    assert "apply the `code-reviewer` skill" in packet
     assert "requested behavior through its normal entry point" in packet
     assert "focused check to verify the affected route before finishing" in packet
     assert "Prepare the code patch even when you cannot run a platform-specific check" in packet
