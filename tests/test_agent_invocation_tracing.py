@@ -573,6 +573,24 @@ class TestTimeline:
     def _events(store: _FakeInvocationStore) -> list[InvocationEventRecord]:
         return list(store.events)
 
+    def test_missing_generate_profile_closes_invocation(self, tmp_path: Path) -> None:
+        """执行器启动前缺少生成配置时，结束事件保留失败类别。"""
+        from unittest.mock import Mock
+
+        from backend.core.use_cases.agent_invocation import UnknownProfileError
+        from backend.core.use_cases.generated_content import _run_content_generator
+
+        generator = Mock()
+        generator.generate.side_effect = UnknownProfileError("missing generate profile")
+        store = _FakeInvocationStore()
+        with bound_invocation_trace_context(_context(store)), pytest.raises(UnknownProfileError):
+            _run_content_generator(generator, "custom", "prompt", tmp_path, 1)
+        (row,) = build_invocation_timeline(self._events(store))
+        assert row.outcome == OUTCOME_ERROR
+        assert row.failure_category == "missing_profile"
+        assert row.profile == "generate"
+        assert row.finished_at is not None
+
     def test_closed_invocation_reports_recorded_outcome(self) -> None:
         store = _FakeInvocationStore()
         with bound_invocation_trace_context(_context(store)):

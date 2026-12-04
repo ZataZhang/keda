@@ -514,6 +514,7 @@ def _snapshot_task(
         last_error_summary=last_error_summary,
         prd_path=prd_path,
         labels=labels,
+        label_colors=issue_entry.get("label_colors") or {},
         anomaly_types=anomaly_types,
         **_executor_fields(issue_entry, status, local_identity),
     )

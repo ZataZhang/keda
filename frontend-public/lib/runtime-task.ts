@@ -12,9 +12,10 @@ export function extractLoopId(labels: readonly string[]): string | null {
   return null;
 }
 
-/** 判断看板任务是否由 `kc loop` 定时触发创建。 */
-export function isLoopRuntimeTask(task: Pick<RuntimeTaskEntry, "labels">): boolean {
-  return extractLoopId(task.labels) !== null;
+/** 按触发方式区分定时任务、PRD 和直接创建的 Issue。 */
+export function runtimeTaskOrigin(task: Pick<RuntimeTaskEntry, "labels" | "prd_path">): "Loop" | "PRD" | "Issue" {
+  if (extractLoopId(task.labels)) return "Loop";
+  return task.prd_path || task.labels.includes("source/prd") ? "PRD" : "Issue";
 }
 
 /** 判断任务是否等待新一轮认领；此时运行字段属于历史，不代表本轮进度。 */

@@ -252,10 +252,10 @@ export function describeInvocationModel(
     return `KC 下发且执行器报告：${requestedModel}`
   }
   if (requestedModel) {
-    return `KC 下发：${requestedModel}；执行器没有报告模型名称`
+    return `KC 下发：${requestedModel}`
   }
   if (reportedModel) {
-    return `执行器报告：${reportedModel}；KC 没有单独指定模型`
+    return `执行器报告：${reportedModel}`
   }
   const configSnapshot = invocationDetail.model_config_snapshot
   if (configSnapshot) {

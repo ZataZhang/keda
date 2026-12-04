@@ -449,7 +449,7 @@ test.describe('PRD lifecycle invocation detail timeline', () => {
 
     await expect(invocationRows.nth(1)).toContainText('运行验证')
     await expect(invocationRows.nth(1)).toContainText('异常退出')
-    await expect(invocationRows.nth(1)).toContainText('执行器报告：gpt-5；KC 没有单独指定模型')
+    await expect(invocationRows.nth(1)).toContainText('执行器报告：gpt-5')
     await expect(invocationRows.nth(1)).toContainText('替代上一次调用（verification exited non-zero）')
     await expect(invocationRows.nth(1)).toContainText('non_zero_exit')
     await screenshot(page, 'rv-4-invocation-rows-expanded.png')

@@ -81,6 +81,11 @@ def _build_issue_summary(raw_issue: dict[str, object]) -> IssueSummary:
             for raw_label in raw_issue.get("labels", [])
             if raw_label.get("name")
         ),
+        label_colors={
+            raw_label["name"]: raw_label["color"]
+            for raw_label in raw_issue.get("labels", [])
+            if raw_label.get("name") and raw_label.get("color")
+        },
         state=str(raw_issue.get("state", "OPEN") or "OPEN"),
     )
 

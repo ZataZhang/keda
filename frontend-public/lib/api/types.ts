@@ -357,6 +357,8 @@ export type RunAttemptDetailEntry = {
 };
 
 export type RunInvocationDetailEntry = {
+  profile?: string | null;
+  failure_category?: string | null;
   invocation_id: string;
   phase: string;
   role: string;
@@ -1864,6 +1866,7 @@ export type RuntimeTaskEntry = {
   /** 本次运行在失败阶段尝试过且调用未成功的执行器。 */
   failed_executors?: string[];
   labels: string[];
+  label_colors?: Record<string, string>;
   /** 该任务是否有可播放的本地证据视频；没有证据或旧后端未提供时为 false/缺失。 */
   evidence_video_available?: boolean;
   /** 该任务是否有本地人审页（human-review-checklist.md 等）。 */
