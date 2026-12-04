@@ -48,6 +48,7 @@ def _run_issue_create_command(
     agent: IssueAgentChoice,
     publish_prd: bool | None,
     publish_to_issue_branch: bool,
+    include: list[str] | None = None,
     recover_issue: int | None,
     force: bool | None,
     repo: str | None,
@@ -84,6 +85,7 @@ def _run_issue_create_command(
         agent=_enum_value(agent),
         publish_prd=publish_prd,
         publish_to_issue_branch=publish_to_issue_branch,
+        include=include,
         recover_issue=recover_issue,
         force=force,
         depends_on=depends_on,
@@ -147,6 +149,12 @@ def issue_create_command(
             help="Publish the PRD to issue-<N> in an isolated Git worktree.",
         ),
     ] = False,
+    include: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--include", help="Repository-relative companion file or directory (repeatable)."
+        ),
+    ] = None,
     recover_issue: Annotated[
         int | None,
         typer.Option(
@@ -187,6 +195,7 @@ def issue_create_command(
         agent=agent,
         publish_prd=publish_prd,
         publish_to_issue_branch=publish_to_issue_branch,
+        include=include,
         recover_issue=recover_issue,
         force=force,
         depends_on=tuple(depends_on or ()),

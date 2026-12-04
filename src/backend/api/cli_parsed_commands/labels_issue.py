@@ -115,6 +115,16 @@ def _require_issue_create_source(
             code=ExitCode.USAGE,
             suggestion='kc issue create --from-prompt "<一句话需求>"',
         )
+    if getattr(parsed, "include", None) and (
+        from_prompt is not None
+        or not (
+            getattr(parsed, "publish_to_issue_branch", False)
+            or getattr(parsed, "recover_issue", None)
+        )
+    ):
+        raise CliError(
+            "--include requires --publish-to-issue-branch or --recover-issue.", code=ExitCode.USAGE
+        )
     if from_prompt is None:
         if getattr(parsed, "require_validation", False):
             raise CliError(
@@ -339,6 +349,7 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
                 request=_cli.IssuePrdPublicationRequest(
                     repo_path=context.repo_path,
                     prd_path=relative_prd_path,
+                    includes=tuple(getattr(ctx.parsed, "include", ()) or ()),
                     issue_number=recover_issue_number,
                     git_remote=context.config.git.remote,
                     git_base_branch=context.config.git.base_branch,
@@ -464,6 +475,7 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
                     issue_agent=ctx.parsed.agent,
                     labels_config=context.config.labels,
                     force=force,
+                    includes=tuple(getattr(ctx.parsed, "include", ()) or ()),
                     publish_prd=publish_prd,
                     publish_to_issue_branch=bool(
                         getattr(ctx.parsed, "publish_to_issue_branch", False)

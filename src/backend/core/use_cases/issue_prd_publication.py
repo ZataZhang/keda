@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-import shlex
 import shutil
 import tempfile
 from dataclasses import dataclass, replace
@@ -19,6 +18,7 @@ from backend.core.use_cases.create_issue_from_prd_helpers import (
     resolve_prd_paths,
     write_issue_link,
 )
+from backend.core.use_cases.issue_prd_companions import PublicationCompanions
 from backend.core.use_cases.issue_prd_github_link import (
     parse_github_slug_from_url,
     pin_prd_github_link,
@@ -26,6 +26,7 @@ from backend.core.use_cases.issue_prd_github_link import (
 from backend.core.use_cases.issue_workspace import issue_branch_name
 
 _logger = logging.getLogger(__name__)
+_NO_COMPANIONS = PublicationCompanions()
 _PUBLICATION_MARKER_PREFIX = "<!-- kc:prd-publication"
 _PUBLICATION_MARKER_RE = re.compile(
     r"<!-- kc:prd-publication version=1 state=(?P<state>pending|published) "
@@ -47,6 +48,7 @@ class IssuePrdPublicationRequest:
     git_base_branch: str
     queue_ready: bool | None = None
     labels_config: LabelConfig | None = None
+    includes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -294,6 +296,19 @@ def recover_issue_prd_publication(
         )
 
     publication_metadata = parse_prd_publication_metadata(issue.body)
+    companions = PublicationCompanions.select(
+        request.repo_path, request.includes, relative_prd_path, process_runner
+    )
+    manifests = re.findall(
+        r"^<!-- kc:companion-files ([0-9a-f]{64}) -->$", issue.body, re.MULTILINE
+    )
+    already_published = publication_metadata and publication_metadata.state == "published"
+    if (companions.paths or (manifests and not already_published)) and manifests != [
+        companions.fingerprint
+    ]:
+        raise ValueError("Recovery requires the original --include file selection.")
+    if already_published:
+        companions = PublicationCompanions()
     if request.queue_ready is not None:
         queue_ready = request.queue_ready
     elif publication_metadata is not None:
@@ -319,6 +334,7 @@ def recover_issue_prd_publication(
         git_base_branch=request.git_base_branch,
         github_repo_slug=github_repo_slug,
         queue_ready=queue_ready,
+        companions=companions,
         labels_config=request.labels_config or LabelConfig(),
         github_client=github_client,
         process_runner=process_runner,
@@ -337,6 +353,7 @@ def publish_prd_for_created_issue(
     github_client: IGitHubClient,
     process_runner: IProcessRunner,
     labels_config: LabelConfig | None = None,
+    companions: PublicationCompanions = _NO_COMPANIONS,
     expected_previous_text: str | None = None,
 ) -> IssuePrdPublicationResult:
     """发布关联 PRD；显式修订时仅允许替换预期的旧内容。
@@ -352,6 +369,7 @@ def publish_prd_for_created_issue(
         github_client: 远端客户端。
         process_runner: Git 进程端口。
         labels_config: 标签配置。
+        companions: 经校验的仓库配套文件清单。
         expected_previous_text: 显式编辑前的 PRD；None 保持原有禁止覆盖行为。
 
     Returns:
@@ -394,17 +412,14 @@ def publish_prd_for_created_issue(
             labels_config=labels_config or LabelConfig(),
             github_client=github_client,
             process_runner=process_runner,
+            companions=companions,
             expected_previous_text=expected_previous_text,
         )
     except Exception as exc:
         if "Resume this Issue with:" in str(exc):
             raise
         issue_state = issue.state.lower()
-        recovery_command = (
-            f"kc issue create {shlex.quote(relative_prd_path.as_posix())} "
-            f"--recover-issue {issue.number} "
-            f"{'--ready' if queue_ready else '--no-ready'}"
-        )
+        recovery_command = companions.recovery_command(relative_prd_path, issue.number, queue_ready)
         raise RuntimeError(
             f"Issue #{issue.number} ({issue.url}) is {issue_state} and is not marked ready; "
             "its PRD publication did not complete. Resume this Issue with: "
@@ -425,6 +440,7 @@ def _publish_and_finalize_issue_prd(
     labels_config: LabelConfig,
     github_client: IGitHubClient,
     process_runner: IProcessRunner,
+    companions: PublicationCompanions = _NO_COMPANIONS,
     expected_previous_text: str | None = None,
 ) -> IssuePrdPublicationResult:
     """发布目标 PRD、固定 Issue 链接并在最后恢复 ready 标签。"""
@@ -470,6 +486,7 @@ def _publish_and_finalize_issue_prd(
             git_remote=git_remote,
             git_base_branch=git_base_branch,
             process_runner=process_runner,
+            companions=companions,
             expected_previous_text=expected_previous_text,
         )
         if current_metadata is not None and current_metadata.state == "published":
@@ -515,11 +532,7 @@ def _publish_and_finalize_issue_prd(
         ready_label_present = labels_config.ready in issue.labels
         state_text = issue.state.lower()
         ready_text = "has the ready label" if ready_label_present else "is not marked ready"
-        recovery_command = (
-            f"kc issue create {shlex.quote(relative_prd_path.as_posix())} "
-            f"--recover-issue {issue.number} "
-            f"{'--ready' if queue_ready else '--no-ready'}"
-        )
+        recovery_command = companions.recovery_command(relative_prd_path, issue.number, queue_ready)
         raise RuntimeError(
             f"Issue #{issue.number} ({issue.url}) is {state_text} and {ready_text}; "
             "PRD publication to "
@@ -538,9 +551,10 @@ def _publish_prd_commit(
     git_remote: str,
     git_base_branch: str,
     process_runner: IProcessRunner,
+    companions: PublicationCompanions = _NO_COMPANIONS,
     expected_previous_text: str | None = None,
 ) -> str:
-    """在临时 Git worktree 中仅提交 PRD 并普通推送到任务分支。"""
+    """在临时 Git worktree 中提交 PRD 和配套文件 并普通推送到任务分支。"""
     branch_probe = process_runner.run(
         ["git", "ls-remote", "--exit-code", "--heads", git_remote, f"refs/heads/{issue_branch}"],
         cwd=repo_path,
@@ -612,22 +626,25 @@ def _publish_prd_commit(
                     f"Remote {git_remote}/{issue_branch} has different content at "
                     f"'{relative_prd_path.as_posix()}'; remote content was preserved."
                 )
+        companions.stage(repo_path, temporary_worktree_path, process_runner)
         if not worktree_prd_path.exists() or remote_prd_text != prd_text:
             worktree_prd_path.parent.mkdir(parents=True, exist_ok=True)
             worktree_prd_path.write_text(prd_text, encoding="utf-8")
             process_runner.run(
-                ["git", "add", "--", relative_prd_path.as_posix()], cwd=temporary_worktree_path
-            )
-            staged_paths = process_runner.run(
-                ["git", "diff", "--cached", "--name-only", "--"],
+                ["git", "--literal-pathspecs", "add", "--", relative_prd_path.as_posix()],
                 cwd=temporary_worktree_path,
-            ).stdout.splitlines()
-            normalized_staged_paths = {staged_path.strip() for staged_path in staged_paths}
-            if normalized_staged_paths != {relative_prd_path.as_posix()}:
-                raise RuntimeError(
-                    "Refusing to publish because the temporary Git worktree staged paths "
-                    f"outside the target PRD: {', '.join(sorted(normalized_staged_paths))}"
-                )
+            )
+        staged_paths = process_runner.run(
+            ["git", "diff", "--cached", "--name-only", "-z", "--no-renames", "--"],
+            cwd=temporary_worktree_path,
+        ).stdout
+        if staged_paths:
+            unexpected = set(staged_paths.rstrip("\0").split("\0")) - {
+                relative_prd_path.as_posix(),
+                *companions.paths,
+            }
+            if unexpected:
+                raise RuntimeError(f"Unexpected staged publication paths: {sorted(unexpected)}")
             prd_slug = relative_prd_path.stem.split("-prd-", maxsplit=1)[-1]
             process_runner.run(
                 [
@@ -635,8 +652,6 @@ def _publish_prd_commit(
                     "commit",
                     "-m",
                     f"docs(prd): publish {prd_slug} for issue #{issue_number}",
-                    "--",
-                    relative_prd_path.as_posix(),
                 ],
                 cwd=temporary_worktree_path,
             )

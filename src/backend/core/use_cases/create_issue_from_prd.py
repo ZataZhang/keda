@@ -84,6 +84,7 @@ from backend.core.use_cases.generated_content import (
     build_issue_context,
     generate_issue_content,
 )
+from backend.core.use_cases.issue_prd_companions import PublicationCompanions
 from backend.core.use_cases.issue_prd_github_link import append_prd_github_link
 from backend.core.use_cases.issue_prd_publication import (
     ensure_issue_prd_path_anchor,
@@ -575,6 +576,8 @@ def create_issue_from_prd(
             push 失败等）。
     """
 
+    if request.includes and not request.publish_to_issue_branch:
+        raise ValueError("--include requires issue branch publication.")
     if request.publish_to_issue_branch and request.force:
         raise ValueError(
             "force=True cannot be combined with publish_to_issue_branch=True; "
@@ -666,6 +669,9 @@ def create_issue_from_prd(
         if process_runner is None:
             raise ValueError("process_runner is required when publish_to_issue_branch=True.")
         validate_issue_prd_path(request.repo_path, request.prd_path)
+        companions = PublicationCompanions.select(
+            request.repo_path, request.includes, relative_prd_path, process_runner
+        )
         validate_issue_branch_publication_target(
             repo_path=request.repo_path,
             git_remote=request.git_remote,
@@ -749,6 +755,8 @@ def create_issue_from_prd(
 
     # 在锚点行尾追加 GitHub blob 链接；无 GitHub remote 时原样返回（幂等）。
     if request.publish_to_issue_branch:
+        if companions.paths:
+            body += f"\n\n<!-- kc:companion-files {companions.fingerprint} -->"
         body = ensure_issue_prd_path_anchor(body, relative_prd_path)
     body = append_prd_github_link(body, repo_path=request.repo_path)
     if request.publish_to_issue_branch:
@@ -816,6 +824,7 @@ def create_issue_from_prd(
             labels=tuple(labels),
         )
         publish_prd_for_created_issue(
+            companions=companions,
             issue=issue_summary,
             absolute_prd_path=absolute_prd_path,
             relative_prd_path=relative_prd_path,
