@@ -7,6 +7,7 @@
 // 用户都能从文案得到同样信息。降级信息（来源不可用、首扫未完成、行数截断）
 // 单独呈现，避免「列表为空」被读成「一切正常」。
 
+import { RuntimeTaskExecutor } from "./runtime-task-executor";
 import { Children, useMemo, useState } from "react";
 import { Check, Copy, ListFilter, Play } from "lucide-react";
 
@@ -468,6 +469,9 @@ function RuntimeTaskRow({
             <span className="min-w-0 text-[11px] leading-4 text-muted-foreground">
               {showRunInfo ? (
                 <>
+                  {task.executor_host ? (
+                    <RuntimeTaskExecutor task={task} className="max-w-full whitespace-normal break-all" />
+                  ) : <span className="block">执行机器：未知</span>}
                   <span className="block">最近执行：{task.agent ?? "未知"}</span>
                   <span className="block"><RuntimeTaskDuration task={task} /></span>
                   {task.started_at ? <span className="block">开始：{formatLocalDateTime(task.started_at)}</span> : null}
