@@ -963,3 +963,39 @@ test.describe('desktop companion page (mocked API)', () => {
     await expect(page.getByTestId('desktop-companion-partial')).toBeVisible()
   })
 })
+
+ test('列宽可持久化且等待任务展示上游依赖', async ({ page }) => {
+  await mockBoardApi(page, { tasks: { tasks: [
+    { ...RUNNING_TASK, issue_url: 'https://example.test/issues/21' },
+    { ...RUNNING_TASK, issue_number: 199, task_key: 'keda-main#199', issue_title: '等待上游的任务', issue_url: 'https://example.test/issues/199', status: 'waiting', waiting_reason: 'dependency', labels: ['agent/waiting'], dependency_issues: [21], dependency_sequence: 'stack' },
+  ] } })
+  await page.goto('/app/dashboard')
+  await expect(page.getByTestId('runtime-task-row-keda-main-199')).toContainText('等待依赖')
+  await expect(page.getByTestId('runtime-task-dependencies').first()).toContainText('依赖 #21 · 运行中')
+  await expect(page.getByTestId('runtime-task-dependencies').first().getByRole('link')).toHaveAttribute('href', 'https://example.test/issues/21')
+  await expect(page.getByTestId('runtime-task-dependency-policy').first()).toContainText('无需等待合并')
+  const handle = page.getByRole('separator', { name: '调整来源列宽', exact: true })
+  const bounds = await handle.boundingBox()
+  if (!bounds) throw new Error('列宽拖动柄不可见')
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + 90, bounds.y + bounds.height / 2)
+  await page.mouse.up()
+  await expect.poll(async () => page.evaluate(() => JSON.parse(localStorage.getItem('keda.runtime.column-widths.v1') || '{}').origin)).toBeGreaterThan(170)
+  const resized = await page.getByTestId('runtime-task-table-head').evaluate((head) => getComputedStyle(head).gridTemplateColumns)
+  await page.reload()
+  await expect.poll(async () => page.getByTestId('runtime-task-table-head').evaluate((head) => getComputedStyle(head).gridTemplateColumns)).toBe(resized)
+  await page.screenshot({ path: '/tmp/keda-watchboard-wide.png', fullPage: true })
+  await page.getByRole('button', { name: '恢复默认列宽', exact: true }).click()
+  await expect.poll(async () => page.evaluate(() => localStorage.getItem('keda.runtime.column-widths.v1'))).toBe('{}')
+  await page.setViewportSize({ width: 440, height: 900 })
+  await expect(page.getByTestId('runtime-task-table-scroll')).toBeVisible()
+  await page.screenshot({ path: '/tmp/keda-watchboard-narrow.png', fullPage: true })
+})
+
+ test('主线依赖直接显示关闭条件', async ({ page }) => {
+  await mockBoardApi(page, { tasks: { tasks: [{ ...RUNNING_TASK, status: 'waiting', waiting_reason: 'dependency', labels: ['agent/waiting'], dependency_issues: [198], dependency_sequence: 'via-main' }] } })
+  await page.goto('/app/dashboard')
+  await expect(page.getByTestId('runtime-task-row-keda-main-21')).toContainText('等待上游 Issue 关闭')
+  await expect(page.getByTestId('runtime-task-row-keda-main-21')).toContainText('依赖：#198')
+})

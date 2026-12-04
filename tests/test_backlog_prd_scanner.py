@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from backend.core.shared.models.backlog import BacklogDependencyKind, BacklogPrdState
 from backend.core.use_cases.backlog_prd_scanner import scan_backlog_prds
 
@@ -91,13 +93,7 @@ def test_counts_acceptance_progress(tmp_path: Path) -> None:
     _write_prd(
         tmp_path,
         "tasks/pending/P1-FEAT-20260101-progress.md",
-        (
-            "# PRD: Progress\n\n"
-            "## Acceptance Checklist\n"
-            "- [x] done\n"
-            "- [ ] todo\n"
-            "- [X] also done\n"
-        ),
+        ("# PRD: Progress\n\n## Acceptance Checklist\n- [x] done\n- [ ] todo\n- [X] also done\n"),
     )
     prds = scan_backlog_prds(tmp_path).prds
     assert len(prds) == 1
@@ -171,7 +167,16 @@ def test_invalid_gate_type_prd_is_skipped_not_fatal(tmp_path: Path) -> None:
     assert "Gate type" in result.skipped[0].reason
 
 
-def test_archived_prd_dependency_is_resolved_even_when_hidden(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "tasks/archive/P1-FEAT-20260614-200054-frontend-prd-backlog.md",
+        "P1-FEAT-20260614-200054-frontend-prd-backlog",
+    ],
+)
+def test_archived_prd_dependency_is_resolved_even_when_hidden(
+    tmp_path: Path, reference: str
+) -> None:
     """Archived PRD refs should resolve from pending scans."""
     _write_prd(
         tmp_path,
@@ -188,7 +193,7 @@ def test_archived_prd_dependency_is_resolved_even_when_hidden(tmp_path: Path) ->
         (
             "# PRD: Idea Inbox\n\n"
             "## Delivery Dependencies\n"
-            "- Depends on tasks/issues: `tasks/archive/P1-FEAT-20260614-200054-frontend-prd-backlog.md`（已完成）\n"
+            f"- Depends on tasks/issues: `{reference}`（已完成）\n"
         ),
     )
 
@@ -203,4 +208,23 @@ def test_archived_prd_dependency_is_resolved_even_when_hidden(tmp_path: Path) ->
     assert pending_prd.delivery_dependencies[0].kind is BacklogDependencyKind.PRD
     assert pending_prd.delivery_dependencies[0].to_path == (
         "tasks/archive/P1-FEAT-20260614-200054-frontend-prd-backlog.md"
+    )
+
+
+def test_extensionless_prd_refs_are_unique_and_archive_safe(tmp_path: Path) -> None:
+    """省略扩展名可解析归档目标，同名歧义不应猜测。"""
+    from backend.core.use_cases.backlog_prd_scanner import _resolve_prd_ref
+
+    archive_path = "tasks/archive/P1-FEAT-20261203-upstream.md"
+    assert _resolve_prd_ref("P1-FEAT-20261203-upstream", {archive_path: 198}) == archive_path
+    assert _resolve_prd_ref("P1-FEAT-20261203-upstream.md", {archive_path: 198}) == archive_path
+    assert (
+        _resolve_prd_ref(
+            "P1-FEAT-20261203-upstream",
+            {
+                archive_path: 198,
+                "tasks/pending/P1-FEAT-20261203-upstream.md": 199,
+            },
+        )
+        is None
     )

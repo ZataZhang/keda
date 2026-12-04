@@ -31,6 +31,7 @@ import { isQueuedRuntimeTask } from "@/lib/runtime-task";
 
 import { RuntimeTaskPhaseDescription, RuntimeTaskPhase } from "./runtime-task-phase";
 import { RuntimeTaskExecutor, RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
+import { RuntimeTaskDependencies } from "./runtime-task-dependencies";
 import { RuntimeTaskRun } from "./runtime-task-run";
 import {
   RuntimeTaskBlockingReason,
@@ -423,6 +424,7 @@ export function RuntimeTaskDetail({
           <RuntimeTaskBlockingReason task={task} />
           <RuntimeTaskPhaseDescription task={task} />
           <RuntimeTaskObservation task={task} showLastOutcome={false} />
+          <RuntimeTaskDependencies task={task} />
           {task.status === "failed" && task.failure_stage && onRetryWithExecutor ? (
             <div className="rounded-md border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950">
               <p className="text-sm text-amber-900 dark:text-amber-100">

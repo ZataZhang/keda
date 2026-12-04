@@ -36,7 +36,6 @@ from backend.core.use_cases.agent_runner_monitor import (
 )
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
 
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────────────────────
@@ -942,3 +941,18 @@ def test_latest_blocked_reason_supersedes_old_worktree_failure() -> None:
     assert parse_latest_failure_summary([blocked_comment, old_failure]) == (
         "Agent Runner Failed: expected issue-150"
     )
+
+
+def test_monitor_retains_declared_dependencies() -> None:
+    """监控快照与轻量历史快照都保留 Issue 声明的上游编号。"""
+    from dataclasses import replace
+
+    from backend.core.use_cases.agent_runner_monitor import _minimal_issue_snapshot
+
+    dependency_issue = replace(
+        _make_issue(199, labels=("agent/waiting",)),
+        body='<!-- kc:depends-on #198 mode="stack" -->',
+    )
+    snapshot = _minimal_issue_snapshot(dependency_issue, config=AppConfig())
+    assert snapshot.dependency_issues == (198,)
+    assert snapshot.dependency_sequence == "stack"

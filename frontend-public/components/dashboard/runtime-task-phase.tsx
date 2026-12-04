@@ -1,6 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import type { RuntimeTaskEntry, RuntimePipelineStage } from "@/lib/api/types";
-import { isQueuedRuntimeTask } from "@/lib/runtime-task";
+import { isDependencyWaitingRuntimeTask, isQueuedRuntimeTask } from "@/lib/runtime-task";
 import {
   EVENT_TYPE_LABELS,
   INVOCATION_PHASE_LABELS,
@@ -207,7 +207,9 @@ export function RuntimeTaskPhaseDescription({
   const description = phase
     ? `${historical ? "上次运行环节说明" : "环节说明"}：${runtimePhaseDescription(phase)}`
     : isQueuedRuntimeTask(task)
-      ? "等待 Runner 认领，本轮尚未开始。"
+      ? isDependencyWaitingRuntimeTask(task)
+        ? "等待上游依赖满足，本轮尚未开始。"
+        : "等待 Runner 认领，本轮尚未开始。"
       : "暂无阶段记录；可在任务详情中查看运行记录。";
   return (
     <span className={className} data-testid="runtime-task-phase-description">

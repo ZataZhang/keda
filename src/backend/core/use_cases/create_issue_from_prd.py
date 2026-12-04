@@ -49,8 +49,8 @@ from backend.core.shared.models.agent_spec import (
 )
 from backend.core.use_cases.agent_runner_dependencies import (
     format_dependency_marker,
-    parse_dependency_marker,
     parse_delivery_dependencies,
+    parse_dependency_marker,
     validate_delivery_dependencies_not_dropped,
 )
 from backend.core.use_cases.agent_runner_validation import (
@@ -60,22 +60,10 @@ from backend.core.use_cases.agent_runner_validation import (
     extract_realistic_validation_items,
     extract_validation_waiver_reason,
 )
-from backend.core.use_cases.generated_content import (
-    build_issue_context,
-    generate_issue_content,
-)
-from backend.core.use_cases.issue_prd_github_link import append_prd_github_link
-from backend.core.use_cases.issue_prd_publication import (
-    ensure_issue_prd_path_anchor,
-    pending_prd_publication_marker,
-    publish_prd_for_created_issue,
-    validate_issue_branch_publication_target,
-    validate_issue_prd_path,
-)
-from backend.core.use_cases.lifecycle_agent_resolution import parse_prd_lifecycle_overrides
-
 from backend.core.use_cases.create_issue_from_prd_helpers import (
     ISSUE_LINE_RE as ISSUE_LINE_RE,
+)  # 保留既有 use case 导入路径
+from backend.core.use_cases.create_issue_from_prd_helpers import (
     ISSUE_LINK_LINE_RE,
     ISSUE_NUMBER_RE,
     IssueFromPrdRequest,
@@ -91,7 +79,20 @@ from backend.core.use_cases.create_issue_from_prd_helpers import (
     validate_ready_publish_branch,
     validate_staged_changes_are_prd_only,
     write_issue_link,
-)  # noqa: F401  # 保留既有 use case 导入路径
+)
+from backend.core.use_cases.generated_content import (
+    build_issue_context,
+    generate_issue_content,
+)
+from backend.core.use_cases.issue_prd_github_link import append_prd_github_link
+from backend.core.use_cases.issue_prd_publication import (
+    ensure_issue_prd_path_anchor,
+    pending_prd_publication_marker,
+    publish_prd_for_created_issue,
+    validate_issue_branch_publication_target,
+    validate_issue_prd_path,
+)
+from backend.core.use_cases.lifecycle_agent_resolution import parse_prd_lifecycle_overrides
 
 _logger = logging.getLogger(__name__)
 
@@ -610,12 +611,46 @@ def create_issue_from_prd(
     # ------------------------------------------------------------------
     # 4.5 解析并物化依赖声明。
     # ------------------------------------------------------------------
+    if request.dependency_sequence is not None:
+        from backend.core.use_cases.delivery_dependency_edit import replace_delivery_fields
+
+        declared = parse_delivery_dependencies(prd_text)
+        prd_text = replace_delivery_fields(
+            prd_text, replace(declared, sequence=request.dependency_sequence)
+        )
+        explicit_declaration = parse_dependency_marker(prd_text)
+        if explicit_declaration:
+            from backend.core.use_cases.delivery_dependency_edit import replace_dependency_marker
+
+            prd_text = replace_dependency_marker(
+                prd_text, replace(explicit_declaration, sequence=request.dependency_sequence)
+            )
     gate_type, resolved_issues, sequence = _resolve_dependencies(
         prd_text,
         repo_path=request.repo_path,
         current_prd_path=absolute_prd_path,
         depends_on=request.depends_on,
     )
+    if request.dependency_sequence is not None or request.depends_on:
+        from backend.core.shared.models.agent_runner import (
+            DeliveryDependencyDeclaration,
+            DependencyDeclaration,
+        )
+        from backend.core.use_cases.delivery_dependency_edit import (
+            replace_delivery_fields,
+            validate_dependency_selection,
+        )
+
+        validate_dependency_selection(DependencyDeclaration(resolved_issues, sequence))
+        gate_type = "hard"
+        prd_text = replace_delivery_fields(
+            prd_text,
+            DeliveryDependencyDeclaration(
+                depends_on_issues=resolved_issues,
+                gate_type=gate_type,
+                sequence=sequence,
+            ),
+        )
     dependency_marker = ""
     if gate_type == "hard" and resolved_issues:
         dependency_marker = format_dependency_marker(
@@ -771,6 +806,8 @@ def create_issue_from_prd(
     # 9. 将 Issue URL 回写到 PRD。
     # ------------------------------------------------------------------
     if request.publish_to_issue_branch:
+        if request.dependency_sequence is not None or request.depends_on:
+            absolute_prd_path.write_text(prd_text, encoding="utf-8")
         issue_summary = IssueSummary(
             number=parse_issue_number(issue_url),
             title=title,
@@ -808,7 +845,7 @@ def create_issue_from_prd(
                 github_client.edit_issue_labels(
                     parse_issue_number(issue_url), add=[effective_labels_config.ready]
                 )
-        except Exception as exc:  # noqa: BLE001 - Issue 已创建，需提供同一 Issue 的恢复入口。
+        except Exception as exc:
             issue_number = parse_issue_number(issue_url)
             recovery_command = (
                 f"kc issue create {shlex.quote(relative_prd_path.as_posix())} "

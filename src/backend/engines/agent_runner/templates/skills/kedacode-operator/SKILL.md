@@ -13,7 +13,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | 工作流 | 配置、查看或接续工作流 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
 |---|---|---|
 | 浏览器 | 页面操作 / 截图 | `${CODEBUDDY_SKILL_DIR}/references/browser.md` |
-| 建 issue | 建个 issue / 把 tasks/pending/xxx.md 建成 issue / 开个 Issue / issue create / main 受保护时发布 PRD / 恢复已创建 Issue 的 PRD / `--publish-to-issue-branch` / `--recover-issue <N>` | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |
+| 建 issue | 建 issue / 修改依赖策略 / issue create / issue dependencies set / PRD 发布与恢复 | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |
 | 查 issue | 查 issue / issue list / 看看有哪些 Issue / 这个 PRD 有 issue 吗 | `${CODEBUDDY_SKILL_DIR}/references/issue-inspect.md` |
 | 查生命周期 | 当前到哪个 lifecycle / 哪些 Issue 已通过某个阶段 / 看 Issue 的生命周期时间线 | `${CODEBUDDY_SKILL_DIR}/references/lifecycle.md` |
 | 看其他机器 | 另一台机器在做什么 / 哪些机器在线 / kc peers / 同仓机器 | `${CODEBUDDY_SKILL_DIR}/references/peers.md` |

@@ -1,0 +1,258 @@
+"""依赖策略编辑的 CLI、正文保留和真实 Git 发布验证。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from backend.api.cli import main
+from backend.core.shared.models.agent_runner import (
+    AppConfig,
+    DependencyDeclaration,
+    RepositoryRunContext,
+)
+from backend.core.use_cases.agent_runner_dependencies import (
+    parse_dependency_marker,
+    parse_delivery_dependencies,
+)
+from backend.core.use_cases.issue_dependency_update import (
+    IssueDependencyUpdate,
+    update_issue_dependencies,
+)
+from backend.infrastructure.process_runner import SubprocessRunner
+from tests.test_issue_prd_publication import (
+    _StatefulGitHubClient,
+    _create_git_remote,
+    _remote_ref_sha,
+    _run_git,
+    _run_issue_cli,
+)
+
+
+def _context(repo_path: Path) -> RepositoryRunContext:
+    """生成仅供当前测试仓库使用的上下文。"""
+    return RepositoryRunContext(
+        repo_id="example/repo", display_name="test", repo_path=repo_path, config=AppConfig()
+    )
+
+
+@pytest.mark.parametrize(
+    "sequence,upstream_closed", [("via-main", False), ("via-main", True), ("stack", False)]
+)
+def test_plain_issue_updates_preserve_body_and_use_real_gate(
+    tmp_path, sequence, upstream_closed
+) -> None:
+    """正文不被整段覆盖，via-main 与 stack 使用同一个 Runner 判定入口。"""
+    client = _StatefulGitHubClient()
+    original = "# Human content\n\n<!-- kc:depends-on #17 -->\n\nKeep me exactly.\n"
+    client._issue_get_bodies[199] = original
+    client._issue_labels[199] = ("agent/waiting", "type/feature")
+    if upstream_closed:
+        client._issue_states[198] = "CLOSED"
+    result = update_issue_dependencies(
+        IssueDependencyUpdate(_context(tmp_path), 199, DependencyDeclaration((198,), sequence)),
+        client,
+        SubprocessRunner(),
+    )
+    updated = client.get_issue(199)
+    assert updated.body.startswith("# Human content\n\n")
+    assert updated.body.endswith("\n\nKeep me exactly.\n")
+    assert parse_dependency_marker(updated.body) == DependencyDeclaration((198,), sequence)
+    assert result["status_label"] == ("agent/ready" if upstream_closed else "agent/waiting")
+    assert "type/feature" in updated.labels
+
+
+@pytest.mark.parametrize(
+    "labels,state",
+    [(("agent/running",), "OPEN"), (("agent/review",), "OPEN"), (("agent/waiting",), "CLOSED")],
+)
+def test_active_or_closed_issues_refuse_before_mutation(tmp_path, labels, state) -> None:
+    """已开始或关闭的任务不能通过此命令换执行基础。"""
+    client = _StatefulGitHubClient()
+    client._issue_labels[199] = labels
+    client._issue_states[199] = state
+    with pytest.raises(ValueError):
+        update_issue_dependencies(
+            IssueDependencyUpdate(_context(tmp_path), 199, DependencyDeclaration((198,), "stack")),
+            client,
+            SubprocessRunner(),
+        )
+    assert not any(call["method"].startswith("edit_") for call in client.calls)
+
+
+def test_real_cli_updates_published_prd_on_isolated_branch(tmp_path, monkeypatch, capsys) -> None:
+    """真实 CLI 与 Git 发布同步 PRD、Issue 标记、固定提交和等待标签。"""
+    repo_path = tmp_path / "repo"
+    remote_path = tmp_path / "remote.git"
+    _create_git_remote(repo_path, remote_path)
+    prd_path = repo_path / "tasks/pending/feature.md"
+    prd_path.parent.mkdir(parents=True)
+    prd_path.write_text(
+        "# PRD: test\n\n## Delivery Dependencies\n- Depends on tasks/issues: #198\n- Gate type: hard\n- Sequence: via-main\n- Notes: preserve this explanation\n\n## Acceptance Checklist\n- [ ] preserve this oracle\n",
+        encoding="utf-8",
+    )
+    client = _StatefulGitHubClient()
+    assert (
+        _run_issue_cli(
+            repo_path,
+            client,
+            monkeypatch,
+            ["tasks/pending/feature.md", "--publish-to-issue-branch"],
+        )
+        == 0
+    )
+    before_sha = _remote_ref_sha(remote_path, "main")
+    client._issue_labels[42] = ("agent/waiting",)
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "issue",
+                "dependencies",
+                "set",
+                "42",
+                "--depends-on",
+                "198",
+                "--sequence",
+                "stack",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    import json
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["sequence"] == "stack"
+    assert result["status_label"] == "agent/waiting"
+    assert _remote_ref_sha(remote_path, "main") == before_sha
+    updated_prd = prd_path.read_text(encoding="utf-8")
+    assert parse_delivery_dependencies(updated_prd).sequence == "stack"
+    assert "preserve this explanation" in updated_prd
+    assert "preserve this oracle" in updated_prd
+    published_prd = _run_git(
+        repo_path, "show", f"{result['prd_commit']}:tasks/pending/feature.md"
+    ).stdout
+    assert published_prd == updated_prd
+    assert parse_dependency_marker(client.get_issue(42).body).sequence == "stack"
+    # 幂等重试不产生额外提交。
+    assert (
+        main(
+            [
+                "issue",
+                "dependencies",
+                "set",
+                "42",
+                "--depends-on",
+                "198",
+                "--sequence",
+                "stack",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    repeated = json.loads(capsys.readouterr().out)
+    assert repeated["prd_commit"] == result["prd_commit"]
+
+
+def test_create_sequence_override_syncs_prd_and_issue(tmp_path, monkeypatch) -> None:
+    """创建时显式 stack 同时落入本地 PRD 和远端 Issue。"""
+    repo_path = tmp_path / "repo"
+    _create_git_remote(repo_path, tmp_path / "remote.git")
+    prd_path = repo_path / "tasks/pending/create.md"
+    prd_path.parent.mkdir(parents=True)
+    prd_path.write_text(
+        "# PRD: create\n\n## Acceptance Checklist\n- [ ] create\n", encoding="utf-8"
+    )
+    client = _StatefulGitHubClient()
+    assert (
+        _run_issue_cli(
+            repo_path,
+            client,
+            monkeypatch,
+            [
+                "tasks/pending/create.md",
+                "--depends-on",
+                "198",
+                "--sequence",
+                "stack",
+                "--publish-to-issue-branch",
+            ],
+        )
+        == 0
+    )
+    assert parse_delivery_dependencies(prd_path.read_text(encoding="utf-8")).sequence == "stack"
+    assert parse_dependency_marker(client.get_issue(42).body) == DependencyDeclaration(
+        (198,), "stack"
+    )
+
+
+def test_prd_conflict_keeps_remote_and_task_dequeued(tmp_path, monkeypatch) -> None:
+    """本地与远端 PRD 不同不得覆盖远端，也不能恢复 ready。"""
+    repo_path = tmp_path / "repo"
+    remote_path = tmp_path / "remote.git"
+    _create_git_remote(repo_path, remote_path)
+    prd_path = repo_path / "tasks/pending/conflict.md"
+    prd_path.parent.mkdir(parents=True)
+    prd_path.write_text("# PRD: conflict\n", encoding="utf-8")
+    client = _StatefulGitHubClient()
+    assert (
+        _run_issue_cli(
+            repo_path,
+            client,
+            monkeypatch,
+            ["tasks/pending/conflict.md", "--publish-to-issue-branch"],
+        )
+        == 0
+    )
+    branch = "kc/example/repo/issue-42"
+    before_sha = _remote_ref_sha(remote_path, branch)
+    # 未发布的本地正文不能被当成远端当前版本。
+    local_text = prd_path.read_text(encoding="utf-8") + "\nLocal unpublished edit.\n"
+    prd_path.write_text(local_text, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="remains dequeued"):
+        update_issue_dependencies(
+            IssueDependencyUpdate(_context(repo_path), 42, DependencyDeclaration((198,), "stack")),
+            client,
+            SubprocessRunner(),
+        )
+    assert _remote_ref_sha(remote_path, branch) == before_sha
+    assert "agent/ready" not in client.get_issue(42).labels
+    assert "agent/waiting" not in client.get_issue(42).labels
+    assert prd_path.read_text(encoding="utf-8") == local_text
+
+
+@pytest.mark.parametrize("upstream", [(199,), (198, 197), (-1,)])
+def test_invalid_dependency_selection_does_not_write(tmp_path, upstream) -> None:
+    """自依赖、多上游 stack 和非法编号必须在写入前拒绝。"""
+    client = _StatefulGitHubClient()
+    with pytest.raises(ValueError):
+        update_issue_dependencies(
+            IssueDependencyUpdate(
+                _context(tmp_path), 199, DependencyDeclaration(upstream, "stack")
+            ),
+            client,
+            SubprocessRunner(),
+        )
+    assert not any(call["method"].startswith("edit_") for call in client.calls)
+
+
+def test_dependency_edit_ignores_fenced_examples() -> None:
+    """仅编辑真实声明，围栏内的教学示例保持逐字不变。"""
+    from backend.core.shared.models.agent_runner import DeliveryDependencyDeclaration
+    from backend.core.use_cases.delivery_dependency_edit import replace_delivery_fields
+
+    example = "```md\n## Delivery Dependencies\n- Sequence: via-main\n```\n"
+    source = (
+        example
+        + "\n## Delivery Dependencies\n- Depends on tasks/issues: #198\n- Gate type: hard\n- Sequence: via-main\n- Notes: retained\n"
+    )
+    updated = replace_delivery_fields(
+        source,
+        DeliveryDependencyDeclaration(depends_on_issues=(198,), gate_type="hard", sequence="stack"),
+    )
+    assert updated.startswith(example)
+    assert parse_delivery_dependencies(updated).sequence == "stack"
+    assert "Notes: retained" in updated

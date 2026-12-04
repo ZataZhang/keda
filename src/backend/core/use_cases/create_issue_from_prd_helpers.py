@@ -52,6 +52,7 @@ class IssueFromPrdRequest:
         git_base_branch: 基础分支名称。当 ``queue_ready=True`` 且 ``publish_prd=True`` 时必需。
         generated_content_config: 可选的 AI 内容生成配置。
             为 ``None`` 或 ``enabled=False`` 时使用确定性 fallback 正文。
+        dependency_sequence: 显式覆盖接续策略；None 沿用 PRD 声明。
         depends_on: 显式指定的上游 Issue 编号列表（与 PRD 声明合并去重）。
         parse_evidence_format_with_agent: 是否用 agent 解析 PRD 中的格式要求。
         validation_language: Realistic Validation 固定标签语言，如 ``zh-CN``。
@@ -79,6 +80,7 @@ class IssueFromPrdRequest:
     git_base_branch: str = "main"
     generated_content_config: GeneratedContentConfig | None = None
     depends_on: tuple[int, ...] = ()
+    dependency_sequence: str | None = None
     parse_evidence_format_with_agent: bool = True
     validation_language: str = "zh-CN"
     structured_evidence: bool = True

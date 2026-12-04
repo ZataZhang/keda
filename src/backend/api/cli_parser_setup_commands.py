@@ -125,9 +125,24 @@ def add_setup_commands(subparsers: argparse._SubParsersAction) -> None:
         default=[],
         help="Upstream Issue number this Issue depends on (repeatable).",
     )
+    issue_create_parser.add_argument("--sequence", choices=("via-main", "stack"))
     add_model_preset_options(issue_create_parser)
     add_machine_output_options(issue_create_parser)
     add_common_options(issue_create_parser)
+
+    dependency_parser = issue_subparsers.add_parser(
+        "dependencies", help="Manage Issue dependencies."
+    )
+    dependency_commands = dependency_parser.add_subparsers(dest="dependency_command", required=True)
+    dependency_set = dependency_commands.add_parser(
+        "set", help="Set dependencies and publish the linked PRD."
+    )
+    dependency_set.set_defaults(command="issue dependencies set")
+    dependency_set.add_argument("issue_number", type=int)
+    dependency_set.add_argument("--depends-on", type=int, action="append", required=True)
+    dependency_set.add_argument("--sequence", choices=("via-main", "stack"), required=True)
+    add_machine_output_options(dependency_set)
+    add_common_options(dependency_set)
 
     issue_list_parser = issue_subparsers.add_parser(
         "list", help="List Issues with linked Pull Request status."

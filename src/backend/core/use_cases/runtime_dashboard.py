@@ -20,15 +20,15 @@ import logging
 import socket
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from backend.core.shared.interfaces.runner_console import (
     AttemptRecord,
     IInvocationEventStore,
+    InvocationEventRecord,
     IPrdLifecycleStore,
     IRunHistoryStore,
-    InvocationEventRecord,
     PrdLifecycleRunRecord,
     RunRecord,
 )
@@ -39,27 +39,27 @@ from backend.core.shared.models.runtime_task import (
     RuntimeTaskStatus,
     RuntimeTaskSummary,
 )
-from backend.core.use_cases.agent_runner_evidence_media import EvidenceMedia
 from backend.core.use_cases.agent_invocation_tracing import (
     OUTCOME_UNCLOSED,
     build_invocation_timeline,
     resolve_invocation_store,
 )
+from backend.core.use_cases.agent_runner_evidence_media import EvidenceMedia
+from backend.core.use_cases.coordination_heartbeat import current_machine_id
+from backend.core.use_cases.monitor_snapshots import MonitorSnapshotOverview, SnapshotOverviewResult
 from backend.core.use_cases.runtime_failure_diagnosis import (
     diagnose_runtime_failure,
     lifecycle_stage_for_invocation_phase,
 )
-from backend.core.use_cases.coordination_heartbeat import current_machine_id
-from backend.core.use_cases.monitor_snapshots import MonitorSnapshotOverview, SnapshotOverviewResult
+from backend.core.use_cases.runtime_history_identity import (
+    can_attach_runtime_history,
+    select_runtime_history,
+)
 from backend.core.use_cases.runtime_task_observation import (
     SOURCE_PRD_LIFECYCLE,
     RuntimeObservationContext,
     parse_runtime_timestamp,
     reconcile_runtime_task,
-)
-from backend.core.use_cases.runtime_history_identity import (
-    can_attach_runtime_history,
-    select_runtime_history,
 )
 
 _logger = logging.getLogger(__name__)
@@ -72,6 +72,7 @@ _LABEL_STATUS_MAP: dict[str, RuntimeTaskStatus] = {
     "agent/running": RuntimeTaskStatus.RUNNING,
     "agent/supervising": RuntimeTaskStatus.RUNNING,
     "agent/ready": RuntimeTaskStatus.WAITING,
+    "agent/waiting": RuntimeTaskStatus.WAITING,
     "agent/review": RuntimeTaskStatus.WAITING,
     "agent/automated-review-passed": RuntimeTaskStatus.WAITING,
     "agent/blocked": RuntimeTaskStatus.BLOCKED,
@@ -431,7 +432,10 @@ def _snapshot_task(
     waiting_reason = None
     if status is RuntimeTaskStatus.WAITING:
         latest_action = _latest_timeline_action(issue_entry)
-        if "agent/ready" in labels:
+        if "agent/waiting" in labels:
+            waiting_reason = "dependency"
+            status_reason = "等待上游依赖满足后由 Runner 重新评估"
+        elif "agent/ready" in labels:
             waiting_reason = "queued"
         elif latest_action == "wait_for_checks":
             waiting_reason = "ci"
@@ -491,6 +495,14 @@ def _snapshot_task(
             else None
         ),
         last_observed_at=snapshot_scanned_at,
+        dependency_issues=tuple(
+            number
+            for number in issue_entry.get("dependency_issues", ())
+            if isinstance(number, int) and not isinstance(number, bool) and number > 0
+        ),
+        dependency_sequence=issue_entry.get("dependency_sequence")
+        if issue_entry.get("dependency_sequence") in ("via-main", "stack")
+        else None,
         waiting_reason=waiting_reason,
         phase=_timeline_phase(issue_entry),
         agent=run_record.agent if run_record else None,
@@ -787,7 +799,7 @@ def build_runtime_task_summary(
         RuntimeTaskSummary: 任务摘要与数据来源可用性披露。改动树触达读数不在其中，
         展示侧按 ``prd_path`` 走现有 progress 契约取数。
     """
-    reference_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    reference_time = (now or datetime.now(UTC)).astimezone(UTC)
     # 只有遇到带认领的条目才读取本机身份，避免无认领时也去碰机器身份文件。
     resolved_identities: list[LocalMachineIdentity] = [local_identity] if local_identity else []
 

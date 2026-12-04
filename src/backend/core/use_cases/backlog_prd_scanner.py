@@ -12,7 +12,7 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from backend.core.shared.models.agent_runner import DeliveryDependencyDeclaration
@@ -187,11 +187,17 @@ def _resolve_prd_ref(prd_ref: str, prd_path_to_issue_number: dict[str, int | Non
     """
     ref_path = Path(prd_ref)
     ref_name = ref_path.name
-    for known_path in prd_path_to_issue_number:
-        known = Path(known_path)
-        if known.name == ref_name or known_path == prd_ref:
-            return known_path
-    return None
+    if prd_ref in prd_path_to_issue_number:
+        return prd_ref
+    if not ref_path.suffix and f"{prd_ref}.md" in prd_path_to_issue_number:
+        return f"{prd_ref}.md"
+    matching_paths = [
+        known_path
+        for known_path in prd_path_to_issue_number
+        if Path(known_path).name == ref_name
+        or (not ref_path.suffix and Path(known_path).stem == ref_name)
+    ]
+    return matching_paths[0] if len(matching_paths) == 1 else None
 
 
 def scan_backlog_prds(
@@ -235,8 +241,8 @@ def scan_backlog_prds(
                 candidate_files.append((target_dir, md_path))
 
     # Second pass: parse issue numbers so PRD refs can map to issue numbers later.
-    for _target_dir, md_path in candidate_files:
-        relative_path = md_path.relative_to(repo_path).as_posix()
+    for relative_path in prd_path_to_issue_number:
+        md_path = repo_path / relative_path
         try:
             prd_text = md_path.read_text(encoding="utf-8")
         except OSError as exc:
@@ -272,7 +278,7 @@ def scan_backlog_prds(
             continue
         dependencies = _build_dependencies(relative_path, delivery_decl, prd_path_to_issue_number)
         status = "archived" if "archive" in target_dir.name else "pending"
-        updated_at = datetime.fromtimestamp(md_path.stat().st_mtime, tz=timezone.utc).isoformat(
+        updated_at = datetime.fromtimestamp(md_path.stat().st_mtime, tz=UTC).isoformat(
             timespec="seconds"
         )
         prds.append(

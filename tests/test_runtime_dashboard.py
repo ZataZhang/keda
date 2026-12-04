@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -36,7 +36,7 @@ from backend.core.use_cases.runtime_dashboard import (
 )
 from backend.infrastructure.persistence.console_store import SqliteConsoleStore
 
-REFERENCE_TIME = datetime(2026, 10, 12, 12, 0, 0, tzinfo=timezone.utc)
+REFERENCE_TIME = datetime(2026, 10, 12, 12, 0, 0, tzinfo=UTC)
 
 
 @dataclass(frozen=True)
@@ -357,8 +357,8 @@ def test_local_failure_fills_missing_snapshot_status(
             agent="qoder",
             outcome=outcome,
             error_summary="历史错误",
-            started_at=datetime.now(timezone.utc).isoformat(),
-            finished_at=datetime.now(timezone.utc).isoformat(),
+            started_at=datetime.now(UTC).isoformat(),
+            finished_at=datetime.now(UTC).isoformat(),
             duration_seconds=1200.0,
         )
     )
@@ -579,17 +579,17 @@ def test_store_read_failures_degrade_only_the_affected_source(tmp_path) -> None:
             super().__init__(db_path)
             self._failing = failing
 
-        def list_recent_runs(self, **kwargs):  # noqa: ANN002, ANN003, ARG002
+        def list_recent_runs(self, **kwargs):
             if self._failing == "runs":
                 raise RuntimeError("run ledger unreadable")
             return super().list_recent_runs(**kwargs)
 
-        def list_issue_attempts(self, **kwargs):  # noqa: ANN002, ANN003, ARG002
+        def list_issue_attempts(self, **kwargs):
             if self._failing == "attempts":
                 raise RuntimeError("attempt ledger unreadable")
             return super().list_issue_attempts(**kwargs)
 
-        def list_lifecycle_runs(self, **kwargs):  # noqa: ANN002, ANN003, ARG002
+        def list_lifecycle_runs(self, **kwargs):
             if self._failing == "lifecycle":
                 raise RuntimeError("lifecycle ledger unreadable")
             return super().list_lifecycle_runs(**kwargs)
@@ -916,3 +916,18 @@ def test_reused_lifecycle_uses_the_new_session_events(tmp_path, has_terminal: bo
         assert task.finished_at is None
         assert task.duration_seconds == 1800
         assert task.phase == "executing"
+
+
+def test_dependency_wait_preserves_upstream_identity(tmp_path) -> None:
+    """等待依赖不能伪装为等待领取，摘要保留声明的上游编号。"""
+    store = _store(tmp_path)
+    waiting_issue = _issue(199, labels=["agent/waiting"])
+    waiting_issue["dependency_issues"] = [198]
+    waiting_issue["dependency_sequence"] = "stack"
+    _seed_snapshot(store, "keda", [waiting_issue])
+    summary = _summary(store, ["keda"])
+    waiting_task = summary.tasks[0]
+    assert waiting_task.status is RuntimeTaskStatus.WAITING
+    assert waiting_task.waiting_reason == "dependency"
+    assert waiting_task.dependency_issues == (198,)
+    assert waiting_task.dependency_sequence == "stack"

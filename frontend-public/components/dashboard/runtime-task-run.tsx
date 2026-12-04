@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { fetchRunExecutionDetails } from "@/lib/api/console";
 import type { RuntimeTaskEntry, RunInvocationDetailEntry } from "@/lib/api/types";
 import { formatLocalDateTime } from "@/lib/utils";
-import { isQueuedRuntimeTask } from "@/lib/runtime-task";
+import { isDependencyWaitingRuntimeTask, isQueuedRuntimeTask } from "@/lib/runtime-task";
 
 import { RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
 import { RuntimeTaskDuration, RuntimeTaskObservation } from "./runtime-task-list";
@@ -37,7 +37,7 @@ export function RuntimeTaskRun({ task }: { task: RuntimeTaskEntry }) {
     <>
       {isQueuedRuntimeTask(task) ? (
         <p className="text-sm text-muted-foreground" data-testid="runtime-task-queued-notice">
-          等待 Runner 认领，本轮尚未开始。历史记录不代表本轮执行结果。
+          {isDependencyWaitingRuntimeTask(task) ? "等待上游依赖满足，本轮尚未开始。" : "等待 Runner 认领，本轮尚未开始。"}历史记录不代表本轮执行结果。
         </p>
       ) : null}
       {!hasRunRecord ? (

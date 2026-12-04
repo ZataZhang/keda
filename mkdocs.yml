@@ -69,7 +69,7 @@ nav:
       - 部署指南: guides/deployment.md
       - 发布流程: guides/release-process.md
       - Agent Runner:
-          - Agent Runner 实时进度、验收证据与审查修复: guides/agent-runner.md
+          - Agent Runner 实时进度、依赖、列宽与验收证据: guides/agent-runner.md
           - 可配置工作流: guides/configurable-workflows.md
       - 目标仓库 Issue 与 PR 模板: guides/repository-templates.md
       - Issue 分支与工作区归属: guides/issue-workspaces.md

@@ -21,7 +21,12 @@ export function isLoopRuntimeTask(task: Pick<RuntimeTaskEntry, "labels">): boole
 export function isQueuedRuntimeTask(task: RuntimeTaskEntry): boolean {
   return (
     task.status === "waiting" &&
-    (task.waiting_reason === "queued" ||
+    (task.waiting_reason === "queued" || isDependencyWaitingRuntimeTask(task) ||
       (!task.waiting_reason && task.labels.includes("agent/ready")))
   );
+}
+
+/** 判断任务是否尚未执行并在等待上游依赖。 */
+export function isDependencyWaitingRuntimeTask(task: RuntimeTaskEntry): boolean {
+  return task.status === "waiting" && task.waiting_reason === "dependency";
 }
