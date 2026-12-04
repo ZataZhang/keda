@@ -30,7 +30,7 @@ Issue 执行与交付区共享 claim 上下文，但阶段仍按各自触发条�
 | `content_generation` | 内容生成 | ❌ | ❌ | `generated_content.default_agent` |
 | `deliberate` | 辩论 | ✅ 按 Issue 上的 `agent/deliberate` 标签路由 | ❌ | `deliberation.default_synthesizer` |
 
-`verifier` 必须与本次 builder 使用不同的 agent。即使生命周期 agent 或模型预设显式绑定到了 builder，runner 也会跳过该绑定并从回退链选择首个不同的 agent；没有可用候选时，校验会失败并阻止交付。
+`verifier` 建议使用与 builder 不同的 agent 或模型，但不强制。显式声明的生命周期 agent、模型预设、`validation.verifier_agent` 或一次性执行器覆盖均会被尊重，即使与 builder 相同；复验仍通过独立调用执行。只有 `auto` 从回退链选择首个不同的 agent，没有可用候选时校验失败。首选执行器运行故障时仍可按现有回退策略换执行器。
 
 取值域：
 
@@ -172,7 +172,7 @@ Issue 单独跑一轮），因此 `supervisor` 是唯一跨 A / B 两个入口�
 形同虚设。
 
 换人后该阶段的模型绑定随之丢弃（不同 CLI 的模型命名空间不同，绝不把 A CLI 的
-模型参数塞给 B CLI）；`verifier` 阶段仍要求与实现者不同人。重复提交同一次
+模型参数塞给 B CLI）；`verifier` 阶段也尊重显式选择，允许与实现者相同。重复提交同一次
 「换执行器续跑」是幂等的：第一次已把 Issue 放回 `agent/ready` 队列并写下覆盖，
 第二次只更新覆盖内容，不会再翻标签。
 

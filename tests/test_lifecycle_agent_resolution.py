@@ -430,7 +430,8 @@ def test_one_time_executor_override_beats_stage_preset_binding() -> None:
     assert choose_agent(overridden_issue, config, "codex") == "codex"
 
 
-def test_one_time_executor_override_applies_to_verifier_stage() -> None:
+@pytest.mark.parametrize("builder_agent", ["codex", "qoder"])
+def test_one_time_executor_override_applies_to_verifier_stage(builder_agent: str) -> None:
     """校验阶段的一次性覆盖同样高于预设绑定。"""
     from dataclasses import replace
 
@@ -448,7 +449,7 @@ def test_one_time_executor_override_applies_to_verifier_stage() -> None:
     )
 
     assert resolve_lifecycle_agent("verifier", config, issue=overridden_issue) == "qoder"
-    assert _choose_verifier_agent(config, "codex", issue=overridden_issue) == "qoder"
+    assert _choose_verifier_agent(config, builder_agent, issue=overridden_issue) == "qoder"
 
 
 def test_one_time_executor_override_does_not_leak_into_deliberate_stage() -> None:
@@ -476,8 +477,8 @@ def test_one_time_executor_override_does_not_leak_into_deliberate_stage() -> Non
     assert choose_agent(overridden_issue, AppConfig(), "auto") == "mcode"
 
 
-def test_verifier_preset_matching_builder_uses_distinct_fallback() -> None:
-    """verifier 预设若绑定到 builder agent，门禁改用不同 agent。"""
+def test_verifier_preset_matching_builder_is_respected() -> None:
+    """显式 verifier 预设即使与 builder 相同也必须保留。"""
     from backend.core.shared.models.agent_model_preset import AgentModelPreset
     from backend.core.shared.models.lifecycle_agent import LifecyclePresetsConfig
     from backend.core.use_cases.run_verifier_agent import _choose_verifier_agent
@@ -488,11 +489,11 @@ def test_verifier_preset_matching_builder_uses_distinct_fallback() -> None:
         lifecycle_presets=LifecyclePresetsConfig(repository_layer={"verifier": "codex-luna-max"}),
     )
 
-    assert _choose_verifier_agent(config, "codex") == "qoder"
+    assert _choose_verifier_agent(config, "codex") == "codex"
 
 
-def test_verifier_gate_fails_when_no_agent_is_independent() -> None:
-    """没有不同于 builder 的 verifier 候选时必须阻断，不能自我复核。"""
+def test_auto_verifier_fails_when_no_distinct_candidate() -> None:
+    """auto 没有不同于 builder 的候选时仍阻断，显式选择不受影响。"""
     from backend.core.shared.models.agent_runner import ValidationConfig
     from backend.core.use_cases.run_verifier_agent import (
         VerifierUnavailableError,
@@ -501,7 +502,7 @@ def test_verifier_gate_fails_when_no_agent_is_independent() -> None:
 
     config = AppConfig(
         runner=RunnerConfig(agent_fallback_order=("codex",)),
-        validation=ValidationConfig(verifier_agent="codex"),
+        validation=ValidationConfig(verifier_agent="auto"),
     )
 
     with pytest.raises(VerifierUnavailableError, match="no configured agent distinct from builder"):
@@ -698,3 +699,19 @@ preset = "y"
     )
     assert config.runner.agent_fallback_order == ("claude", "kimi", "codex")
     assert resolve_lifecycle_agent("verifier", config, selected_agent="claude") == "codex"
+
+
+def test_explicit_verifier_matching_builder_keeps_primary_candidate() -> None:
+    """旧配置显式选择同一执行器时，选择和候选枚举均保留首选。"""
+    from backend.core.shared.models.agent_runner import ValidationConfig
+    from backend.core.use_cases.run_verifier_agent import (
+        _choose_verifier_agent,
+        _verifier_candidate_agents,
+    )
+
+    config = AppConfig(
+        runner=RunnerConfig(agent_fallback_order=("codex", "codebuddy")),
+        validation=ValidationConfig(verifier_agent="codex"),
+    )
+    assert _choose_verifier_agent(config, "codex") == "codex"
+    assert _verifier_candidate_agents(config, "codex", "codex") == ("codex", "codebuddy")

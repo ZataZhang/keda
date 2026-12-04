@@ -169,3 +169,5 @@ Examples:
 - `kc agent exec --agent codex --resume <session_id> --json`
 
 - 执行器调用故障可走既有回退；交付验证失败、提交失败、无提交或恢复停滞在耗尽时先做只读恢复诊断。查看日志与尝试详情中的 `[kc-recovery-decision]`：continue 仅追加一次尝试，switch 才允许换执行器，human 表示有证据的人工阻塞，uncertain 保留未知原因并停止。换人不重置完整恢复预算。不要把交付失败解释为 Codex 等服务不可用。
+
+- Verifier diversity is advisory for explicit selections: a stage agent, preset, legacy verifier setting, or one-time override may use the builder agent. Only auto selection requires a different agent; executor failures still use the configured fallback chain.
