@@ -322,10 +322,11 @@ def build_supervisor_prompt(
             "requirements do not make this remote CI gate a hard acceptance item, "
             "you may return approve_for_human_review, and your summary must "
             "explicitly state that the remote CI did not run and is unverified.",
-            "- For (c), say explicitly that the evidence is insufficient; never "
-            "assume jobs ran or succeeded. Choose wait_for_checks or "
-            "request_human_input according to whether the PRD requires this "
-            "remote gate.",
+            "- For (c) — including when `Checks state` is `PENDING` or jobs are still "
+            "`QUEUED`/`IN_PROGRESS` — say explicitly that the evidence is insufficient; "
+            "never assume jobs ran or succeeded. Choose `wait_for_checks` (without "
+            "consuming a repair attempt) or `request_human_input` according to whether "
+            "the PRD requires this remote gate.",
             "- Read the canonical PRD's Realistic Validation Plan. When an item is "
             "marked required for acceptance and its `real_entry` / `mock_boundary` "
             "define an executable path, missing, stubbed, stale, or unpublished "
@@ -360,6 +361,10 @@ def build_supervisor_prompt(
             "review input only. Do not return `verdict` or the skill report; "
             "translate the review outcome into the required `action` field.",
             "- action must be one of: approve_for_human_review, repair_pr_branch, rebase_pr_branch, resolve_conflict, wait_for_checks, request_human_input, mark_failed.",
+            "- The `repair_pr_branch` worker is forbidden from merging base/main, "
+            "switching branches, or pushing; when the branch needs to sync with a "
+            "newer base SHA, return `rebase_pr_branch` instead of asking "
+            "`repair_pr_branch` to merge main.",
             "- For repair_pr_branch, set repair_scope to code_review only when "
             "repairing code-review findings without CI remediation. Use ci for "
             "failed-check remediation or mixed CI/code-review repairs. Missing "
