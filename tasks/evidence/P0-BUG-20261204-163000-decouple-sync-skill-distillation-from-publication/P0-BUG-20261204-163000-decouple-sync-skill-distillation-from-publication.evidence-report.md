@@ -80,3 +80,7 @@
 - 修复后两脚本都固定从该实现前提交导出 backend。rv-1 仅对旧版配置省略当时不存在的 `learning_agent` 字段；rv-2 保留旧构造器字段适配。随后 rv-1 观察到旧发布路径调用生成器一次、在 issue worktree 写入 `rv-distillation-pollution.txt` 并 exit 1，当前 `kc run` exit 0 且工作树干净；rv-2 观察到旧 oracle 写入 `agent-write-sentinel.txt` 并 pytest 非零，修复路径 pytest exit 0，安全执行器 cwd 空且位于业务仓库外。
 - 上述修复后，rv-1、rv-2、rv-3 已分别直接重跑并各自输出 `rv-N PASS`。新证据的 `current_head` 均为 `91492ca399a6ed4db28d2c453c8b5b33ef85a5b4`，源码 diff SHA-256 均为 `8d5ed96e16acf4f39e17cac4c8ffadc47587a47cb9c7f0ce58d0338459b3feeb`。最后再次运行 `UV_CACHE_DIR=.uv-cache .venv/bin/kc evidence check --evidence tasks/evidence/P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication`，输出 `Result: 3/3 passed`，stdout assertions 全部满足。
 - PRD 已由 runner 从 `tasks/pending/` 归档到 `tasks/archive/`；本次未移动 PRD。
+
+## 评审补记
+
+Runner 后续以 `qoder` 独立复核提交 `205fb670656ae8b98d1a2f27c67ad5fb89bef551`，原始响应记录 `risk=green`；详见更新后的 verifier report。上文关于独立 verifier 未运行的内容保留为当时的执行记录，并非当前状态。下游 PRD 仍缺失，依赖同步继续阻塞；任何后续代码提交仍需 runner 在新提交上复验。
