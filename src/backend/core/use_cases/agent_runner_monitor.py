@@ -19,7 +19,7 @@ import re
 import shlex
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -130,6 +130,7 @@ class IssueMonitoringSnapshot:
     #: 只在运行中 / 失败 / 阻塞状态读取，读不到时为 ``None``。
     dependency_issues: tuple[int, ...] = ()
     dependency_sequence: str | None = None
+    label_colors: dict[str, str] = field(default_factory=dict, hash=False)
     claim_holder: dict | None = None
     #: 最近一条 ``## Agent Runner … Failed`` 评论的一行摘要；Issue 在其他机器上
     #: 失败时，本机运行账本没有记录，运行看板靠它显示失败原因。
@@ -688,6 +689,7 @@ def build_issue_snapshot(
         ),
         has_anomaly=has_anomaly,
         anomaly_types=tuple(anomaly.type for anomaly in anomalies),
+        label_colors=issue.label_colors,
         dependency_issues=dependency_declaration.issue_numbers if dependency_declaration else (),
         dependency_sequence=dependency_declaration.sequence if dependency_declaration else None,
         claim_holder=_read_claim_holder(
@@ -934,6 +936,7 @@ def _minimal_issue_snapshot(
         suggested_cli_commands=(),
         has_anomaly=False,
         anomaly_types=(),
+        label_colors=issue.label_colors,
         dependency_issues=dependency_declaration.issue_numbers if dependency_declaration else (),
         dependency_sequence=dependency_declaration.sequence if dependency_declaration else None,
     )

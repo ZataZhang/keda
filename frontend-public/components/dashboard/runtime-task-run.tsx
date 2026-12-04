@@ -260,7 +260,9 @@ function RuntimeTaskRunContent({
                         <span className="text-slate-500">重试自 {invocation.retry_of}</span>
                       ) : null}
                       <span className="min-w-0 break-words text-slate-600 dark:text-slate-300">
-                        {describeInvocationModel(invocation)}
+                        {invocation.failure_category === "missing_profile"
+                          ? `启动失败：执行器未配置 ${invocation.profile ?? "所需的调用方式"}`
+                          : describeInvocationModel(invocation)}
                       </span>
                     </li>
                   );

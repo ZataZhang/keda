@@ -25,7 +25,7 @@ import { formatLifecycleDuration } from "@/components/backlog/prd-lifecycle-form
 import type { RuntimeTaskEntry, RuntimeTaskStatus } from "@/lib/api/types";
 import { handleExternalLinkClick } from "@/lib/open-external";
 import { cn, formatLocalDateTime } from "@/lib/utils";
-import { extractLoopId, isLoopRuntimeTask, isDependencyWaitingRuntimeTask, isQueuedRuntimeTask } from "@/lib/runtime-task";
+import { extractLoopId, runtimeTaskOrigin, isDependencyWaitingRuntimeTask, isQueuedRuntimeTask } from "@/lib/runtime-task";
 
 import { RuntimeTaskDependencies, RuntimeTaskDependencyPolicy } from "./runtime-task-dependencies";
 import { STATUS_PRESENTATION, runtimeStatusPresentation } from "./runtime-task-presentation";
@@ -123,7 +123,7 @@ export function RuntimeTaskList({
   truncated = false,
 }: RuntimeTaskListProps) {
   const [statusFilter, setStatusFilter] = useState<RuntimeTaskStatus | "all" | "active">("active");
-  const [originFilter, setOriginFilter] = useState<"all" | "loop" | "standard">("all");
+  const [originFilter, setOriginFilter] = useState<"all" | ReturnType<typeof runtimeTaskOrigin>>("all");
   const [query, setQuery] = useState("");
   const [shownFields, setShownFields] = useState<Set<RuntimeRowField>>(
     () => new Set(DEFAULT_ROW_FIELDS),
@@ -171,22 +171,16 @@ export function RuntimeTaskList({
     });
   }, [tasks, statusFilter]);
 
-  const loopTaskCount = useMemo(
-    () => statusMatchedTasks.filter(isLoopRuntimeTask).length,
-    [statusMatchedTasks],
-  );
-  const standardTaskCount = statusMatchedTasks.length - loopTaskCount;
+  const originCounts = useMemo(() => {
+    const counts = { Loop: 0, PRD: 0, Issue: 0 };
+    for (const task of statusMatchedTasks) counts[runtimeTaskOrigin(task)]++;
+    return counts;
+  }, [statusMatchedTasks]);
 
   const visibleTasks = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return statusMatchedTasks.filter((task) => {
-      const taskIsLoop = isLoopRuntimeTask(task);
-      if (originFilter === "loop" && !taskIsLoop) {
-        return false;
-      }
-      if (originFilter === "standard" && taskIsLoop) {
-        return false;
-      }
+      if (originFilter !== "all" && runtimeTaskOrigin(task) !== originFilter) return false;
       if (!needle) {
         return true;
       }
@@ -291,8 +285,9 @@ export function RuntimeTaskList({
               data-testid="runtime-origin-filter"
             >
               <option value="all">来源 · 全部 {statusMatchedTasks.length}</option>
-              <option value="loop">仅 Loop · {loopTaskCount}</option>
-              <option value="standard">仅普通 · {standardTaskCount}</option>
+              {Object.entries(originCounts).map(([origin, count]) => (
+                <option key={origin} value={origin}>{origin} · {count}</option>
+              ))}
             </NativeSelect>
           </label>
           <span>任务与标题</span>
@@ -402,6 +397,7 @@ function RuntimeTaskRow({
 }) {
   const presentation = runtimeStatusPresentation(task.status, task.waiting_reason);
   const loopId = extractLoopId(task.labels);
+  const originLabel = loopId ? `Loop · ${loopId}` : runtimeTaskOrigin(task);
   const identity = `${task.repo_display_name ?? task.repo_id}#${task.issue_number}`;
   const issueUrl = task.issue_url;
   const prUrl = task.pr_url;
@@ -437,8 +433,8 @@ function RuntimeTaskRow({
         data-testid={`runtime-task-row-${task.repo_id}-${task.issue_number}`}
       >
         <span><Badge variant={presentation.variant}>{presentation.label}</Badge></span>
-        <span className="min-w-0 truncate text-xs text-muted-foreground" title={loopId ? `Loop · ${loopId}` : "普通"} data-testid="runtime-task-origin">
-          {loopId ? `Loop · ${loopId}` : "普通"}
+        <span className="min-w-0 truncate text-xs text-muted-foreground" title={originLabel} data-testid="runtime-task-origin">
+          {originLabel}
         </span>
         <span className="min-w-0">
           <span className="block text-[11px] font-semibold leading-4 text-muted-foreground">{identity}</span>
@@ -476,8 +472,18 @@ function RuntimeTaskRow({
             </span>
           ) : null}
           {shownFields.has("labels") ? (
-            <span className="min-w-0 break-all text-[11px] leading-4 text-muted-foreground">
-              {task.labels.length > 0 ? task.labels.join(" ") : "—"}
+            <span className="flex min-w-0 flex-wrap items-start gap-1">
+              {task.labels.length ? task.labels.map((label) => {
+                const color = task.label_colors?.[label];
+                const backgroundColor = color && /^[0-9a-f]{6}$/i.test(color) ? `#${color}` : undefined;
+                return (
+                  <span key={label} title={label}
+                    className="max-w-full truncate rounded-full border bg-muted px-2 py-0.5 text-[11px] font-medium leading-4"
+                    style={backgroundColor ? { backgroundColor, color: labelTextColor(backgroundColor) } : undefined}>
+                    {label}
+                  </span>
+                );
+              }) : "—"}
             </span>
           ) : null}
         </span>
@@ -782,4 +788,13 @@ export function RuntimeTaskObservation({
       {lastOutcome ? `上次运行结果：${OUTCOME_LABELS[lastOutcome] ?? lastOutcome}` : ""}
     </span>
   );
+}
+
+/** 根据标签底色的相对亮度选择对比度更高的文字。 */
+function labelTextColor(hex: string): string {
+  const [red, green, blue] = [1, 3, 5].map((offset) => {
+    const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.179 ? "#000" : "#fff";
 }

@@ -537,6 +537,9 @@ def _run_content_generator(
         finish_invocation(observation, exc=exc)
         _logger.warning("Content generator '%s' did not finish: %s", agent_name, exc)
         return ""
+    except Exception as exc:
+        finish_invocation(observation, exc=exc)
+        raise
     finish_invocation(observation, result=result)
     if result.return_code != 0:
         _logger.warning(

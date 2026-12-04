@@ -590,13 +590,20 @@ test.describe('runtime board (mocked API)', () => {
       task_key: 'keda-main#24',
       issue_title: 'Scheduled Loop Issue',
       labels: ['agent/running', 'loop/nightly-check'],
+      label_colors: { 'loop/nightly-check': '1d76db' },
     }
     await mockBoardApi(page, { tasks: { tasks: [RUNNING_TASK, loopTask, FAILED_TASK] } })
     await page.goto('/app/dashboard')
 
     await expect(page.getByTestId('runtime-task-table-head')).toBeVisible()
     await expect(page.getByTestId('runtime-task-row-keda-main-24')).toContainText('Loop · nightly-check')
-    await page.getByTestId('runtime-origin-filter').selectOption('loop')
+    await expect(page.getByText('loop/nightly-check', { exact: true })).toHaveCSS('background-color', 'rgb(29, 118, 219)')
+    const originFilter = page.getByTestId('runtime-origin-filter')
+    await originFilter.selectOption('PRD')
+    await expect(page.getByTestId('runtime-task-origin')).toHaveText(['PRD'])
+    await originFilter.selectOption('Issue')
+    await expect(page.getByTestId('runtime-task-origin')).toHaveText(['Issue'])
+    await originFilter.selectOption('Loop')
     await expect(page.getByTestId('runtime-task-row-keda-main-24')).toBeVisible()
     await expect(page.getByTestId('runtime-task-row-keda-main-21')).toHaveCount(0)
     await page.getByTestId('runtime-status-filter').selectOption('failed')

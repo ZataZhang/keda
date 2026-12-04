@@ -15,7 +15,7 @@ invocation ledger 或改动树触达读数；只透出已保存的运行错误�
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 #: 一次摘要最多返回的任务行数，避免注册仓库很多时把页面拖垮。
@@ -150,6 +150,7 @@ class RuntimeTask:
     anomaly_types: tuple[str, ...] = ()
     dependency_issues: tuple[int, ...] = ()
     dependency_sequence: str | None = None
+    label_colors: dict[str, str] = field(default_factory=dict, hash=False)
     waiting_reason: str | None = None
     review_daemon_running: bool | None = None
     blocking_reason: str | None = None

@@ -56,6 +56,7 @@ class IssueSummary:
     #: 预设绑定整体决定该阶段，用矩阵层投递会让这层一次性选择被静默遮蔽，
     #: 用户选了 mcode 仍按预设的 codex 跑（换执行器续跑形同虚设）。
     explicit_executor_overrides: tuple[tuple[str, str], ...] = ()
+    label_colors: dict[str, str] = field(default_factory=dict, hash=False)
 
 
 @dataclass(frozen=True)

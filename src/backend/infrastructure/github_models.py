@@ -12,7 +12,7 @@ for backward compatibility with existing import paths.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # ``LabelConfig`` 的唯一定义在 core；此处仅 re-export，避免手写副本漂移（曾缺 verifier_passed / prd_auto_merge）。
 from backend.core.shared.models.agent_runner import LabelConfig
@@ -47,6 +47,7 @@ class IssueSummary:
     lifecycle_preset_overrides: tuple[tuple[str, str], ...] = ()
     #: 该 Issue 的一次性显式执行器覆盖（键值对元组）；语义见 core 侧同名字段。
     explicit_executor_overrides: tuple[tuple[str, str], ...] = ()
+    label_colors: dict[str, str] = field(default_factory=dict, hash=False)
 
 
 @dataclass(frozen=True)

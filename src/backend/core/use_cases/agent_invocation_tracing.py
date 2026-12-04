@@ -47,6 +47,7 @@ from backend.core.shared.models.agent_model_observation import (
     AGENT_MODEL_CONFIG_SNAPSHOT_ATTR,
     AgentModelConfigSnapshot,
 )
+from backend.core.use_cases.agent_invocation import UnknownProfileError
 from backend.core.use_cases.agent_runner_failure import AgentUnavailableError
 from backend.core.use_cases.agent_runner_lifecycle_progress import (
     emit_run_progress,
@@ -218,6 +219,8 @@ def classify_invocation_failure(exc: BaseException) -> str:
     """
     if isinstance(exc, subprocess.TimeoutExpired):
         return FAILURE_TIMEOUT
+    if isinstance(exc, UnknownProfileError):
+        return "missing_profile"
     if isinstance(exc, FileNotFoundError):
         return FAILURE_AGENT_UNAVAILABLE
     if isinstance(exc, AgentUnavailableError):
@@ -859,6 +862,8 @@ class InvocationTimelineRow:
     reported_model: str | None = None
     model_source: str | None = None
     model_config_snapshot: dict[str, object] | None = None
+    profile: str | None = None
+    failure_category: str | None = None
 
 
 def build_invocation_timeline(
@@ -915,6 +920,8 @@ def build_invocation_timeline(
                 finished_at=finished_at,
                 duration_seconds=duration_seconds,
                 outcome=outcome,
+                profile=start_detail.get("profile"),
+                failure_category=finish_detail.get("failure_category"),
                 requested_model=(
                     start_detail.get("requested_model")
                     if isinstance(start_detail.get("requested_model"), str)
