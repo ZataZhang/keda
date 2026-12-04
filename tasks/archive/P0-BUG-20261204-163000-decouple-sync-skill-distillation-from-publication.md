@@ -5,7 +5,7 @@
 > ✅ **交付前置**：无，可立即开工（同时作为 `P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md` 的前置止血项）。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> ⬜ **验收状态**：未开工。
+> ⏸️ **验收状态**：验证阻塞。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 > Part A 供需求方审阅止血行为与范围边界；Part B 供执行器直接实现。本 PRD 只解决“发布前同步蒸馏污染工作目录并拖垮交付”的线上故障，并收紧安全生成隔离与默认自动晋升；完整后台学习进程、SQLite 版本库与 Console 管理界面的需求位于关联的下游 PRD。
@@ -202,8 +202,12 @@
 ├── Core
 │   ├── src/backend/core/shared/models/agent_runner_config.py [修改]
 │   │   【总结】`MemoryConfig.auto_promote` 默认改为 `False`，新增可选 `learning_agent: str | None = None`。
+│   ├── src/backend/core/shared/models/agent_spec.py [修改]
+│   │   【总结】内置禁工具 `judge` profile 显式声明 `read_only_enforced=True`，使安全选择器能按注册能力判断。
 │   ├── src/backend/core/shared/interfaces/agent_runner.py [修改]
 │   │   【总结】在 `IContentGenerator` 暴露强只读隔离生成契约（与现有 `generate_pr_copy` 对齐）。
+│   ├── src/backend/core/use_cases/agent_invocation.py [修改]
+│   │   【总结】新增强只读 profile 解析 helper，统一按 `judge` → `generate` 检查执行器能力。
 │   ├── src/backend/core/use_cases/agent_runner_publication.py [修改]
 │   │   【总结】移除 `_finish_implementation_publication` 中同步 `_try_distill_skill_after_success` 调用。
 │   ├── src/backend/core/use_cases/agent_runner_skill_distillation.py [修改]
@@ -219,12 +223,16 @@
 │   ├── src/backend/infrastructure/config/agent_runner_settings_models.py [修改]
 │   │   【总结】`AgentRunnerMemorySettings.auto_promote` 默认改为 `False`，新增可选 `learning_agent`。
 │   └── config.toml [修改]
-│       【总结】将默认 `[agent_runner.memory].auto_promote` 更新为 `false` 并注释说明 `learning_agent`。
+│       【总结】将默认 `auto_promote` 更新为 `false`，注释 `learning_agent`，同步声明内置禁工具 judge profile 的强制只读能力。
 ├── Tests
 │   ├── tests/test_agent_runner_skill_distillation.py [修改]
 │   │   【总结】更新默认 `auto_promote` 预期，新增 `read_only_enforced` 选择/拒绝、空目录隔离及 `mcode` 负控用例。
-│   └── tests/test_agent_runner_publication.py（或现有对应 publication 测试文件）[修改]
-│       【总结】验证真实发布流程不调用同步蒸馏且工作树保持干净。
+│   ├── tests/test_agent_runner_memory.py [修改]
+│   │   【总结】覆盖真实默认/旧 TOML 加载及手写长期记忆和晋升技能读取兼容。
+│   ├── tests/test_agent_invocation_golden.py、tests/test_agent_spec_config.py [修改]
+│   │   【总结】覆盖安全 profile 解析、TOML round-trip 与内置 profile 注册表一致性。
+│   ├── tests/test_agent_runner_direct_pr_terminal.py、tests/test_generated_content.py [修改]
+│   │   【总结】更新移除 publication hook 后的调用测试及强只读 judge profile 的 PR 文案预期。
 └── Docs
     └── docs/guides/agent-runner.md [修改]
         【总结】移除“发布前同步蒸馏”与 `auto_promote` 默认开启的过时描述，说明安全生成门槛。
@@ -330,7 +338,7 @@ flowchart LR
 
 ## 9. Acceptance Checklist
 
-本节所有实现与验收项保持未勾选。
+实现与验证项仅在行为实际执行并有证据后勾选；`Human-Confirmed` 留给用户，runner-owned gates 用 `[~]` 标记，未完成工作在对应条目说明。
 
 ### 9.1 人读呈递区（Human Review Surface）
 
@@ -340,10 +348,10 @@ flowchart LR
 
 ### 9.2 Acceptance Evidence Package
 
-- `rv-2`（R3）：强只读/禁工具执行器选择、空 `TemporaryDirectory` 子进程 cwd 审计、`mcode` 拒绝负控证据，待采。
-- `rv-1`（R2）：真实 `kc run` 发布路径无同步蒸馏调用、业务工作树 `git status` 干净证据，待采。
-- `rv-3`（R1）：默认 `auto_promote = False` 与旧 TOML 配置向后兼容定向测试证据，待采。
-- 通用门禁：`check_architecture.py`、`uv run mkdocs build --strict`、带 `--no-testmon` 的非零用例数测试摘要及最终 Git tree 记录。
+- `rv-1`（R2）：真实 `kc run --repo ... --issue 73 --direct-pr` 完成 Draft PR 发布，最终 HEAD 为 `7890168a6b25d76b69c19873586a79a710be3cac`、tree 为 `195e8c226af65c1e3c2d63b0c9834eb02b0a2935`，工作树干净且生成器调用数为 0；旧 HEAD 负控在业务 worktree 调用生成器、写入污染文件并失败。详见 `tasks/evidence/P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication/rv-1-publication-clean.txt`。
+- `rv-2`（R3）：真实 `SubprocessContentGenerator` 子进程记录到安全执行器的实际 cwd 位于业务仓库之外且运行前为空；mcode 未启动；旧 generate 负控在业务仓库写入哨兵文件。详见 `tasks/evidence/P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication/rv-2-safe-generator.txt`。
+- `rv-3`（R1）：真实默认 `config.toml`、旧显式 TOML 字段、手写长期记忆和已晋升技能读取用例通过。详见 `tasks/evidence/P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication/rv-3-config-compat.txt`。
+- 通用门禁：`uv run python hooks/shared/check_architecture.py` 与 `uv run mkdocs build --strict` 均通过；六个受影响测试文件的定向 `--no-testmon` 回归为 167 passed；`just test` 最终复跑 exit 0；rv-1/rv-2/rv-3 共用 source diff SHA-256 `8d5ed96e16acf4f39e17cac4c8ffadc47587a47cb9c7f0ce58d0338459b3feeb`。
 
 ### Human-Confirmed (来自 Part A 风险地图)
 
@@ -352,7 +360,7 @@ flowchart LR
 
 ### Architecture Acceptance
 
-- [ ] 发布与恢复路径中彻底移除 `_try_distill_skill_after_success` 同步调用；`core/` 仅经由端口调用强只读生成，`uv run python hooks/shared/check_architecture.py` 通过。
+- [x] 发布与恢复路径中彻底移除 `_try_distill_skill_after_success` 同步调用；`core/` 仅经由端口调用强只读生成，`uv run python hooks/shared/check_architecture.py` 通过。
 
 ### Dependency Acceptance
 
@@ -360,23 +368,23 @@ flowchart LR
 
 ### Behavior Acceptance
 
-- [ ] `rv-1`：真实 `kc run` 发布路径不再触发同步蒸馏，业务 worktree 保持干净。
-- [ ] `rv-2`：保留的蒸馏入口仅在空 `TemporaryDirectory` 中调用具备 `read_only_enforced=True` 的安全执行器，显式拒绝无强只读保障者且负控可判失败。
-- [ ] `rv-3`：默认 `auto_promote` 为 `False`，显式配置旧字段仍可兼容解析，手写记忆与手写技能加载不变。
+- [x] `rv-1`：真实 `kc run` 发布路径不再触发同步蒸馏，业务 worktree 保持干净。
+- [x] `rv-2`：保留的蒸馏入口仅在空 `TemporaryDirectory` 中调用具备 `read_only_enforced=True` 的安全执行器，显式拒绝无强只读保障者且负控可判失败。
+- [x] `rv-3`：默认 `auto_promote` 为 `False`，显式配置旧字段仍可兼容解析，手写记忆与手写技能加载不变。
 
 ### Documentation Acceptance
 
-- [ ] `docs/guides/agent-runner.md` 已同步移除发布前同步蒸馏和 `auto_promote` 默认开启的描述，`uv run mkdocs build --strict` 通过。
+- [x] `docs/guides/agent-runner.md` 已同步移除发布前同步蒸馏和 `auto_promote` 默认开启的描述，`uv run mkdocs build --strict` 通过。
 
 ### Validation Acceptance
 
-- [ ] `just test` 与带 `--no-testmon` 的定向 `uv run pytest` 均通过并记录非零用例数（不以 0 tests ran 的 local 档退出码冒充验证）；本地不运行 `just test all`。
-- [ ] `rv-1`、`rv-2` 均穿过真实入口与隔离边界，旧实现负控可判失败，证据绑定最终代码树。
+- [x] `just test` 与带 `--no-testmon` 的定向 `uv run pytest` 均通过；定向回归记录 167 passed（非零），没有把 0 tests ran 当作验证；本地未运行 `just test all`。
+- [~] `rv-1`、`rv-2` 均已穿过真实入口与隔离边界，旧实现负控可判失败；执行器证据绑定到当前 source diff SHA-256，runner-owned immutable commit/tree binding remains pending。
 
 ### Delivery Readiness
 
-- [ ] 全部 FR（FR-1 至 FR-4）按确认范围实现；三份报告按仓库约定落盘（`verification-plan.md`、`evidence-report.md`、`verifier-report.md`），临时 RV 脚本与原始日志不进代码 diff。
-- [ ] 独立 verifier `PASS`，完成 §13 Final Reconciliation 后随实现归档；人工空框不阻止正常归档；若验证确实受阻则走显式 `⏸️ 验证阻塞` 归档。
+- [x] 全部 FR（FR-1 至 FR-4）按当前 PRD 范围实现；三份报告按仓库约定落盘（`verification-plan.md`、`evidence-report.md`、`verifier-report.md`），临时 RV 脚本与原始日志不进代码 diff。
+- [~] 独立 verifier `PASS`，完成 §13 Final Reconciliation 后随实现归档；人工空框不阻止正常归档；若验证确实受阻则走显式 `⏸️ 验证阻塞` 归档 — runner-owned gate: independent verification and archive
 
 ## 10. Functional Requirements
 
@@ -410,11 +418,13 @@ flowchart LR
 
 ### Final Reconciliation (Archive Only)
 
-- Interpretation: 新建前置止血 PRD，尚未进入实现；用户确认复选框保持未勾选。
-- Public behavior and contracts: 目标契约尚未实现；无新增 CLI/HTTP/前端表面。
-- Related PRD status: 无上游依赖；已与下游 `P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md` 对齐范围与 §8 顺序依赖。
-- Requirements and risks: FR-1 至 FR-4 及 rv-1/rv-2/rv-3 已对齐最小止血目标；产品验证未开始。
-- Reconciled differences: 无。
+- Interpretation: FR-1 至 FR-4 已按本 PRD 实现。§1 与 §2 的 Human-Confirmed 项保持未勾选，留给用户终点确认。
+- Public behavior and contracts: 发布流程移除同步蒸馏；保留的生成入口只使用 `read_only_enforced=True` profile 与空临时目录；`auto_promote` 默认关闭；没有新增 CLI、HTTP、数据库或前端表面。
+- Related PRD status: 上游依赖为 none。下游 `P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md` 在当前 worktree 和本地 Git 历史中均不存在，无法同步该 PRD 的 §8 Delivery Dependencies；对应 checklist 项保持未完成。
+- Requirements and risks: rv-1、rv-2、rv-3 自动验证证据已落盘；六文件 no-testmon 定向回归 167 passed，`just test` 最终复跑 exit 0，架构检查与严格文档构建通过。人工确认未代勾。
+- Reconciled differences: 执行时发现内置 `judge` profile 虽声明关闭工具，却未设置 `read_only_enforced=True`，因此无法按 PRD 门槛作为安全候选；现已在共享 profile 构造器中补充该声明并由 profile golden 测试覆盖。
+- Validation blocker: 下游 P1 PRD 缺失，阻止完成 Dependency Acceptance 的 §8 同步；本轮也未执行独立 verifier，不能宣称独立 PASS。
+- Validation follow-up: runner 应在下游 P1 PRD 可用后同步其 §8 依赖说明，并用独立 verifier 复核本报告所列最终代码树和 rv-1/rv-2/rv-3 证据，更新 verifier report 后由 runner 按验证阻塞流程归档。本 PRD 留在 `tasks/pending/`，不由执行器移动。
 
 ## Change Log
 
@@ -425,3 +435,19 @@ flowchart LR
 - Reason: 经 PRD 审查并获用户同意，优先以最小改动快速消除线上交付失败，并与下游大 PRD 建立清晰的先后依赖。
 - Impact: 仅新增本 PRD 文档，不启动实现或 Git 变更；全部复选框保持未勾选。
 - Review: 待确认 §1 解读与 §2 两项选择后按独立 worktree 启动实施。
+
+### 实现发布解耦与安全学习生成隔离
+- Type: implementation and evidence
+- Before: 发布收尾同步调用 skill 蒸馏；生成器可在业务 worktree 运行且只检查声明式 `read_only`；自动晋升默认开启。
+- After: 发布链路移除同步蒸馏；保留的生成入口按 `learning_agent` 与有效回退链选择强只读 profile，并在空 `TemporaryDirectory` 中运行；自动晋升默认关闭并兼容旧配置。
+- Reason: 按 §7 与 §7.6 落实止血和安全隔离要求；执行中确认内置 judge profile 需要补齐强只读声明。
+- Impact: 更新 core/engine/config、Agent Runner 文档和回归测试；新增 rv-1/rv-2/rv-3 与通用门禁证据。下游 P1 PRD 当前缺失，依赖同步尚未完成；Human-Confirmed 未更改。
+- Review: 等待 runner-owned 独立 verifier；验证阻塞与后续处理见 Final Reconciliation。
+
+### 登记真实入口验证并保留最终树确认
+- Type: acceptance evidence
+- Before: rv-1 / rv-2 的真实入口与旧实现负控已有运行记录，但 Validation Acceptance 未注明 runner 提交树确认状态。
+- After: 标记自动执行证据完成，并将不可变 commit/tree fingerprint 复核保留为 runner-owned gate。
+- Reason: 两项 RV 的当前实现、业务目录状态、子进程 cwd 与旧实现污染负控均已记录；source diff SHA-256 与本工作树源码一致。
+- Impact: 不改变实现范围或验收 oracle；独立 verifier、最终提交树确认、下游 PRD 依赖同步及两项 Human-Confirmed 仍未完成。
+- Review: executor evidence only; independent verification remains not run.

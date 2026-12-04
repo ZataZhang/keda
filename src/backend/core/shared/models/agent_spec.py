@@ -270,6 +270,7 @@ def _tools_disabled_judge_profile() -> AgentProfileSpec:
         prompt_delivery=PROMPT_DELIVERY_ARGV_TAIL,
         output_protocol=PLAIN_PROTOCOL_ID,
         read_only=True,
+        read_only_enforced=True,
     )
 
 

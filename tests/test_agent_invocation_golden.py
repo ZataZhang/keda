@@ -28,6 +28,7 @@ from backend.core.use_cases.agent_invocation import (
     UnknownExpanderError,
     UnknownProfileError,
     build_agent_invocation,
+    resolve_enforced_read_only_profile,
 )
 
 PROMPT = "golden-prompt"
@@ -43,6 +44,14 @@ def app_config() -> AppConfig:
 def plain_worktree(tmp_path: Path) -> Path:
     """普通目录（`.git` 非指针文件）：``git_writable_roots`` 展开器返回空。"""
     return tmp_path
+
+
+def test_resolve_enforced_read_only_profile_prefers_judge_then_generate(
+    app_config: AppConfig,
+) -> None:
+    assert resolve_enforced_read_only_profile("claude", app_config) == "judge"
+    assert resolve_enforced_read_only_profile("codex", app_config) == "generate"
+    assert resolve_enforced_read_only_profile("kimi", app_config) is None
 
 
 # ---------------------------------------------------------------------------

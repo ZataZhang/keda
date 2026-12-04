@@ -12,6 +12,7 @@ profile ``"generate"``，REPL 用途映射到 profile ``"repl"``；planner 的
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -32,9 +33,22 @@ from backend.core.shared.models.agent_spec import (
 from backend.core.use_cases.agent_invocation import (
     UnknownProfileError,
     build_agent_invocation,
+    resolve_enforced_read_only_profile,
     resolve_profile_spec,
 )
 from backend.infrastructure.process_runner import SubprocessRunner
+
+
+@dataclass(frozen=True)
+class _IsolatedContentRequest:
+    """一次隔离内容生成所需的执行选项。"""
+
+    agent_name: str
+    prompt: str
+    profile: str
+    timeout: int | None
+    model_selection: ModelSelection | None
+    directory_prefix: str
 
 
 class SubprocessContentGenerator(IContentGenerator):
@@ -125,14 +139,70 @@ class SubprocessContentGenerator(IContentGenerator):
             return CommandResult((), 1, "", str(exc))
         if not profile.read_only_enforced:
             return CommandResult((), 1, "", f"{agent_name} has no enforced tool-disabled profile")
-        with TemporaryDirectory(prefix="kc-pr-copy-") as isolated_dir:
-            return self._generate(
-                agent_name,
-                prompt,
+        return self._generate_in_isolated_directory(
+            _IsolatedContentRequest(
+                agent_name=agent_name,
+                prompt=prompt,
                 profile=AGENT_PROFILE_JUDGE,
-                cwd=Path(isolated_dir),
                 timeout=timeout,
                 model_selection=model_selection,
+                directory_prefix="kc-pr-copy-",
+            )
+        )
+
+    def generate_isolated_read_only(
+        self,
+        agent_name: str,
+        prompt: str,
+        *,
+        profile: str,
+        timeout: int | None = None,
+        model_selection: ModelSelection | None = None,
+    ) -> CommandResult:
+        """在空临时目录中通过强制只读 profile 生成内容。
+
+        Args:
+            agent_name: 已选择的 Agent。
+            prompt: 已包含生成所需材料的完整提示词。
+            profile: 调用方解析出的 ``judge`` 或强制只读 ``generate`` profile。
+            timeout: 调用超时秒数。
+            model_selection: 可选的阶段模型选择。
+
+        Returns:
+            生成结果；profile 不存在或未强制只读时返回非零结果。
+        """
+        safe_profile = resolve_enforced_read_only_profile(agent_name, self._config)
+        if safe_profile is None or profile != safe_profile:
+            return CommandResult(
+                (),
+                1,
+                "",
+                f"{agent_name} profile '{profile}' is not the selected enforced read-only profile",
+            )
+        return self._generate_in_isolated_directory(
+            _IsolatedContentRequest(
+                agent_name=agent_name,
+                prompt=prompt,
+                profile=safe_profile,
+                timeout=timeout,
+                model_selection=model_selection,
+                directory_prefix="kc-safe-content-",
+            )
+        )
+
+    def _generate_in_isolated_directory(
+        self,
+        request: _IsolatedContentRequest,
+    ) -> CommandResult:
+        """在新建的空目录内启动经 profile 校验的内容生成器。"""
+        with TemporaryDirectory(prefix=request.directory_prefix) as isolated_dir:
+            return self._generate(
+                request.agent_name,
+                request.prompt,
+                profile=request.profile,
+                cwd=Path(isolated_dir),
+                timeout=request.timeout,
+                model_selection=request.model_selection,
             )
 
     def _generate(
