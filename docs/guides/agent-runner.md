@@ -3064,7 +3064,9 @@ uv run --project /path/to/keda kc issue create tasks/pending/feature-login.md \
 
 默认 Ready 发布要求当前分支等于 `[agent_runner.git].base_branch`，因为 runner 默认从 base branch 创建 worktree。若当前分支不是 base branch，命令会失败并提示切换到 base branch 或改用 `--no-ready`。
 
-如果 base branch 受保护或用户明确要求任务分支发布，可传 `--publish-to-issue-branch`。命令会创建 Issue 后在隔离 Git worktree 中只提交 PRD，并以普通推送写入远端 `issue-<N>` 分支；不会向 base branch 推送。Issue 的 `agent/ready` 仍在 PRD 推送与固定提交链接写回成功后才添加。Issue 正文中的 `PRD path:` 机器锚点会保留，GitHub 链接固定到该次发布提交；runner 解析生命周期覆盖时使用 marker 中的提交 SHA，即使任务分支后来前进也不会读到新的 PRD 版本。若固定提交不可读取，runner 会阻断该 Issue，不回退到分支 tip。
+如果 base branch 受保护或用户明确要求任务分支发布，可传 `--publish-to-issue-branch`。命令会创建 Issue 后在隔离 Git worktree 中提交 PRD 和显式选中的配套文件，并以普通推送写入远端 `issue-<N>` 分支；不会向 base branch 推送。Issue 的 `agent/ready` 仍在 PRD 推送与固定提交链接写回成功后才添加。Issue 正文中的 `PRD path:` 机器锚点会保留，GitHub 链接固定到该次发布提交；runner 解析生命周期覆盖时使用 marker 中的提交 SHA，即使任务分支后来前进也不会读到新的 PRD 版本。若固定提交不可读取，runner 会阻断该 Issue，不回退到分支 tip。
+
+`--include` 可重复指定仓库相对路径。目录递归包含 Git 已跟踪文件和未被忽略的新文件，共享文件的本地修改会与目标分支做三方合并。冲突会保留远端原提交，Issue 等待恢复。处理冲突后，按错误提示对同一 Issue 运行 `--recover-issue <N>`，带上原配套文件清单。
 
 Runner 识别到已发布 marker 后，会先验证 PRD 锚点；锚点缺失、指向仓库外或不是 Markdown 文件时会阻断该 Issue，不会静默跳过 PRD 覆盖并继续使用默认执行器。
 
@@ -3072,10 +3074,12 @@ Runner 识别到已发布 marker 后，会先验证 PRD 锚点；锚点缺失、
 
 ```bash
 # base branch 受保护时，在任务分支发布并按默认请求加入 ready 队列
-kc issue create tasks/pending/example.md --publish-to-issue-branch
+kc issue create tasks/pending/example.md --publish-to-issue-branch \
+  --include docs/prototypes/example --include docs/prototypes/assets/prototype-hub.js
 
 # Issue 已创建但 PRD 未发布时，恢复同一 Issue
-kc issue create tasks/pending/example.md --recover-issue 42
+kc issue create tasks/pending/example.md --recover-issue 42 \
+  --include docs/prototypes/example --include docs/prototypes/assets/prototype-hub.js
 ```
 
 如果 PRD 发布阶段的 Git 命令失败，例如 `git commit` 被 pre-commit hook 拦截或 base branch 保护拒绝 push，`kc issue create` 会说明已创建 Issue 的状态，并给出包含原 Issue 编号的 `--recover-issue` 命令；终端和日志也会展示失败命令、退出码以及捕获到的 stdout/stderr，便于直接看到 hook 或 Git 返回的原始错误。

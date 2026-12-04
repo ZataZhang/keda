@@ -117,6 +117,9 @@ def add_setup_commands(subparsers: argparse._SubParsersAction) -> None:
         type=int,
         help="Resume PRD publication for an existing Issue instead of creating one.",
     )
+    issue_create_parser.add_argument(
+        "--include", action="append", help="Companion file or directory (repeatable)."
+    )
     issue_create_parser.add_argument("--force", action="store_true", default=None)
     issue_create_parser.add_argument(
         "--depends-on",

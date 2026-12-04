@@ -46,6 +46,7 @@ class IssueFromPrdRequest:
         force: 为 ``True`` 时替换 PRD 中已有的 ``- GitHub Issue:`` 行，
             而不是抛出 ``ValueError``。
         publish_prd: 为 ``True`` 时在 Issue 创建后对 PRD 文件执行 stage、commit、push。
+        includes: 要与 PRD 一起发布的仓库相对文件或目录。
         publish_to_issue_branch: 为 ``True`` 时使用隔离 Git worktree 将 PRD 发布到
             ``kc/<owner>/<repo>/issue-<N>`` 任务分支；ready 在分支推送和 Issue 元数据写回后添加。
         git_remote: 要 push 到的 Git remote 名称（默认 ``"origin"``）。
@@ -92,6 +93,7 @@ class IssueFromPrdRequest:
     #: 生效 agent 注册表（内置 + ``[agent_runner.agents.*]`` 自定义条目）。
     #: ``None`` 时只认内置注册表，与既有行为一致。
     agents: Mapping[str, AgentSpec] | None = None
+    includes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

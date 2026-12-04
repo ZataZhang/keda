@@ -720,3 +720,89 @@ def test_core_rejects_force_before_creating_issue_for_branch_publication(tmp_pat
         )
 
     assert not any(call["method"] == "create_issue" for call in github_client.calls)
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_include_merges_companions_before_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conflict: bool
+) -> None:
+    """通过 CLI 验证文件、目录、三方合并、冲突与失败恢复。"""
+    repo = tmp_path / "repo"
+    remote = tmp_path / "remote.git"
+    _create_git_remote(repo, remote)
+    hub = repo / "hub.js"
+    original = "\n".join(str(number) for number in range(20)) + "\n"
+    hub.write_text(original, encoding="utf-8")
+    _run_git(repo, "add", "hub.js")
+    _run_git(repo, "commit", "-m", "add shared hub")
+    _run_git(repo, "push", "origin", "main")
+    task_branch = "kc/example/repo/issue-42"
+    _run_git(repo, "checkout", "-b", task_branch)
+    remote_text = original.replace("0\n", "remote\n", 1)
+    hub.write_text(remote_text, encoding="utf-8")
+    _run_git(repo, "commit", "-am", "remote hub change")
+    _run_git(repo, "push", "origin", task_branch)
+    previous_sha = _remote_ref_sha(remote, task_branch)
+    _run_git(repo, "checkout", "main")
+    old_line = "0\n" if conflict else "19\n"
+    hub.write_text(original.replace(old_line, "local\n", 1), encoding="utf-8")
+    assets = repo / "prototype"
+    assets.mkdir()
+    (assets / "图 1.png").write_bytes(b"\x00\xff")
+    prd = repo / "tasks/feature.md"
+    prd.parent.mkdir()
+    prd.write_text("# PRD: Feature\n", encoding="utf-8")
+    (repo / "private.txt").touch()
+    _run_git(repo, "add", "private.txt")
+    client = _StatefulGitHubClient()
+    includes = ["--include", "prototype", "--include", "hub.js"]
+
+    def publish(*options: str) -> int:
+        return _run_issue_cli(repo, client, monkeypatch, ["tasks/feature.md", *options])
+
+    result = publish("--publish-to-issue-branch", *includes)
+    if conflict:
+        assert result != 0
+        assert _remote_ref_sha(remote, task_branch) == previous_sha
+        assert "agent/ready" not in client._issue_labels[42]
+        assert publish("--recover-issue", "42") != 0
+        hub.write_text(original.replace("19\n", "local\n"), encoding="utf-8")
+        result = publish("--recover-issue", "42", *includes)
+    assert result == 0
+    sha = _remote_ref_sha(remote, task_branch)
+    assert _run_git(remote, "show", f"{sha}:hub.js").stdout == remote_text.replace(
+        "19\n", "local\n"
+    )
+    assert _run_git(remote, "cat-file", "-s", f"{sha}:prototype/图 1.png").stdout.strip() == "2"
+    assert _run_git(remote, "cat-file", "-e", f"{sha}:private.txt", check=False).returncode
+    assert _run_git(repo, "diff", "--cached", "--name-only").stdout.strip() == "private.txt"
+    assert "agent/ready" in client._issue_labels[42]
+
+    # 模拟推送已成功、Issue 正文尚未写回的中断点。
+    created = next(call for call in client.calls if call["method"] == "create_issue")
+    client._issue_get_bodies[42] = created["body"]
+    client._issue_labels[42] = ()
+    assert publish("--recover-issue", "42", *includes) == 0
+    assert _remote_ref_sha(remote, task_branch) == sha
+    assert "agent/ready" in client._issue_labels[42]
+
+
+def test_invalid_include_fails_before_creating_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """非法路径和不适用的发布模式在创建 Issue 前失败。"""
+    repo = tmp_path / "repo"
+    _create_git_remote(repo, tmp_path / "remote.git")
+    (repo / "tasks").mkdir()
+    (repo / "tasks/feature.md").write_text("# PRD: Feature\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("private.txt\n", encoding="utf-8")
+    (repo / "private.txt").touch()
+    client = _StatefulGitHubClient()
+    for arguments in (
+        ["--include", "README.md"],
+        ["--publish-to-issue-branch", "--include", "private.txt"],
+        ["--publish-to-issue-branch", "--include", "../remote.git"],
+        ["--publish-to-issue-branch", "--include", "missing"],
+    ):
+        assert _run_issue_cli(repo, client, monkeypatch, ["tasks/feature.md", *arguments]) != 0
+    assert all(call["method"] != "create_issue" for call in client.calls)
