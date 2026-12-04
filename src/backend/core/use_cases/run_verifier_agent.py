@@ -94,7 +94,7 @@ def run_verifier_agent(
 ) -> ValidationVerdict:
     """Run the independent verifier agent and return its parsed verdict.
 
-    在 builder 提交点的(干净)worktree、用 ``verifier_agent``(应不同于 builder)
+    在 builder 提交点的(干净)worktree、用 ``verifier_agent``（建议不同于 builder）
     跑 :func:`build_verifier_prompt`,捕获输出并 :func:`parse_verifier_verdict`。
     解析为 fail-safe:无可解析 verdict 即 ``red``。本函数只负责"跑 + 解析",
     是否启用、选哪个 agent、red 后如何 repair,由编排层决定。
@@ -215,12 +215,13 @@ def _choose_verifier_agent(
     prd_overrides: Mapping[str, str] | None = None,
     prd_preset_overrides: Mapping[str, str] | None = None,
 ) -> str:
-    """Pick an agent for the verifier, preferring one different from the builder.
+    """尊重显式 verifier 选择，auto 时优先选择不同于 builder 的执行器。
 
     生命周期矩阵（或 PRD 覆盖）显式声明了具体 agent 时用它；阶段绑定预设时
     用预设声明的 agent（绑定整体决定 agent）；声明 ``auto`` 或两层都未声明时
     沿用既有语义：``verifier_agent`` 配成具体 agent 则用它；``auto`` 时从
-    fallback 链里挑第一个 ≠ builder 的（独立性来自换人）；都没有再退回 builder。
+    fallback 链里挑第一个 ≠ builder 的；无候选时阻断。显式选择允许与 builder
+    相同，独立复验通过单独调用与验证上下文完成。
     """
     from backend.core.shared.models.lifecycle_agent import (
         LIFECYCLE_AGENT_AUTO,
@@ -236,14 +237,7 @@ def _choose_verifier_agent(
     # 用户为校验阶段挑定的执行器不能被阶段预设静默遮蔽。
     explicit_verifier_agent = explicit_executor_override_agent(issue, "verifier", config=config)
     if explicit_verifier_agent is not None:
-        if explicit_verifier_agent != builder_agent:
-            return explicit_verifier_agent
-        _logger.warning(
-            "One-time verifier override %r matches builder for Issue #%s; selecting a distinct "
-            "fallback agent instead.",
-            explicit_verifier_agent,
-            issue.number if issue is not None else "unknown",
-        )
+        return explicit_verifier_agent
 
     merged_overrides = dict(prd_overrides or {})
     declared_value = merged_overrides.get("verifier")
@@ -273,15 +267,8 @@ def _choose_verifier_agent(
         if configured and configured != "auto":
             configured_verifier_agent = configured
 
-    if configured_verifier_agent and configured_verifier_agent != builder_agent:
+    if configured_verifier_agent:
         return configured_verifier_agent
-    if configured_verifier_agent == builder_agent:
-        _logger.warning(
-            "Configured verifier agent %r matches builder for Issue #%s; selecting a distinct "
-            "fallback agent instead.",
-            configured_verifier_agent,
-            issue.number if issue is not None else "unknown",
-        )
 
     # 有效回退链（候选数组非空时整体接管、空数组把旧名单折叠为无预设候选）上
     # 第一个 ≠ builder 的 agent；直接读旧名单会在候选数组写后读到 stale 顺序。
@@ -305,14 +292,14 @@ def _verifier_candidate_agents(
     不存在 / 额度耗尽 / 进程级失败）时才顺延。候选池复用**有效回退候选链**
     （``agent_fallback_candidates`` 非空时整体接管，空数组折叠旧
     ``agent_fallback_order``）与 ``max_agent_switches``，与 builder 换 agent
-    用同一套配置与预算，不新增开关；独立性由"≠ builder"保证（换 model 即换判定视角）。
+    用同一套配置与预算，不新增开关；显式首选允许与 builder 相同，回退尾部排除 builder。
 
     具体枚举委托 :func:`build_agent_candidates`（review / supervisor 阶段共用同一
     套候选口径）。
 
     Args:
         config: 应用配置。
-        builder_agent: 本次 builder 用的 agent，候选里必须排除。
+        builder_agent: 本次 builder 用的 agent，仅从回退尾部排除。
         primary_agent: 首选 verifier agent（显式声明或 auto 挑出的那个）。
 
     Returns:

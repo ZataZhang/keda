@@ -303,8 +303,9 @@ def test_run_verifier_gate_passes_on_green(monkeypatch: pytest.MonkeyPatch, tmp_
     assert record.get("called") is True
 
 
+@pytest.mark.parametrize("builder_agent", ["codex", "kimi"])
 def test_verifier_reads_updated_preset_after_implementation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, builder_agent: str
 ) -> None:
     """校验启动时读取新绑定，已删除的启动预设不影响本次校验。"""
     from backend.core.shared.models.agent_model_preset import AgentModelPreset
@@ -330,7 +331,9 @@ def test_verifier_reads_updated_preset_after_implementation(
 
     monkeypatch.setattr(rva, "run_verifier_agent", verify)
     assert (
-        rva.run_verifier_gate(_structured_issue(), tmp_path, config, FakeProcessRunner(), "codex")
+        rva.run_verifier_gate(
+            _structured_issue(), tmp_path, config, FakeProcessRunner(), builder_agent
+        )
         is not None
     )
     assert config.lifecycle_presets.global_layer == {"verifier": "old"}
