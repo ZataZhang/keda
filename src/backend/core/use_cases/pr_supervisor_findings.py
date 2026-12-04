@@ -199,4 +199,8 @@ def _build_previous_findings_section(
         f"Previous unresolved findings from cycles {cycle_range_text}:",
         *finding_lines,
         "Re-check each of them; a finding stays in this list until it is resolved.",
+        "Convergence rule for re-review cycles: focus on verifying whether the "
+        "previous findings above are resolved (mark fixed ones `status: resolved`) "
+        "and whether the repair diff introduced new high-severity regressions. "
+        "Do not keep expanding review scope over untouched code.",
     )

@@ -3302,3 +3302,59 @@ def test_parse_supervisor_repair_scope(scope_value: str | None, expected_scope: 
         }
     )
     assert parse_supervisor_action(decision_json).repair_scope == expected_scope
+
+
+def test_previous_findings_section_includes_convergence_rule() -> None:
+    """复审轮次应明确收敛规则，聚焦验证历史问题与修复回归。"""
+    from backend.core.shared.models.agent_runner import FindingDetail
+    from backend.core.use_cases.pr_supervisor_findings import _build_previous_findings_section
+
+    section = "\n".join(
+        _build_previous_findings_section(
+            (
+                FindingDetail(
+                    severity="high",
+                    title="Privacy leak",
+                    file="src/memory.py",
+                    line=42,
+                    status="open",
+                    cycle_reported=1,
+                ),
+            )
+        )
+    )
+    assert "Convergence rule for re-review cycles" in section
+    assert "status: resolved" in section
+    assert "Do not keep expanding review scope over untouched code." in section
+
+
+def test_supervisor_prompt_guides_pending_checks_and_rebase_boundary(tmp_path: Path) -> None:
+    """Supervisor 提示词应区分 PENDING 检查等待与 rebase_pr_branch 职责边界。"""
+    issue = IssueSummary(
+        number=198,
+        title="Memory",
+        url="https://example/198",
+        body="Body",
+        labels=(),
+    )
+    pr_context = PullRequestContext(
+        pr_url="https://example/pull/201",
+        branch="issue-198",
+        head_sha="abc123",
+        base_sha="def456",
+        checks_state="PENDING",
+        checks_summary=("Validate Template (status=QUEUED)",),
+    )
+    prompt = build_supervisor_prompt(
+        issue=issue,
+        pr_context=pr_context,
+        worktree_path=tmp_path,
+        config=AppConfig(runner=RunnerConfig(verification_commands=())),
+        process_runner=FakeProcessRunner(),
+        issue_comments=(),
+        pr_comments=(),
+        base_sha_remote="def456",
+    )
+    assert "`Checks state` is `PENDING`" in prompt
+    assert "`wait_for_checks` (without consuming a repair attempt)" in prompt
+    assert "return `rebase_pr_branch` instead of asking `repair_pr_branch` to merge main" in prompt
