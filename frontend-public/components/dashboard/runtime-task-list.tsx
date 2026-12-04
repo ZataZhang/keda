@@ -7,13 +7,12 @@
 // 用户都能从文案得到同样信息。降级信息（来源不可用、首扫未完成、行数截断）
 // 单独呈现，避免「列表为空」被读成「一切正常」。
 
-import { useMemo, useState } from "react";
+import { Children, useMemo, useState } from "react";
 import { Check, Copy, ListFilter, Play } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Badge } from "@/components/ui/badge";
-import type { BadgeVariant } from "@/components/ui/badge";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -26,22 +25,16 @@ import { formatLifecycleDuration } from "@/components/backlog/prd-lifecycle-form
 import type { RuntimeTaskEntry, RuntimeTaskStatus } from "@/lib/api/types";
 import { handleExternalLinkClick } from "@/lib/open-external";
 import { cn, formatLocalDateTime } from "@/lib/utils";
-import { extractLoopId, isLoopRuntimeTask, isQueuedRuntimeTask } from "@/lib/runtime-task";
+import { extractLoopId, isLoopRuntimeTask, isDependencyWaitingRuntimeTask, isQueuedRuntimeTask } from "@/lib/runtime-task";
+
+import { RuntimeTaskDependencies, RuntimeTaskDependencyPolicy } from "./runtime-task-dependencies";
+import { STATUS_PRESENTATION, runtimeStatusPresentation } from "./runtime-task-presentation";
+export { runtimeStatusPresentation } from "./runtime-task-presentation";
+
+import { useRuntimeColumnWidths } from "./runtime-column-widths";
 
 import { RuntimeTaskHumanReviewPage } from "./runtime-task-evidence-page";
 import { runtimePhaseLabel } from "./runtime-task-phase";
-
-/** 状态分桶的人读文案与配色（唯一事实源，列表/详情/小窗共用）。 */
-const STATUS_PRESENTATION: Record<RuntimeTaskStatus, { label: string; variant: BadgeVariant }> = {
-  running: { label: "运行中", variant: "running" },
-  deferred: { label: "暂缓重试", variant: "warning" },
-  waiting: { label: "等待处理", variant: "review" },
-  blocked: { label: "阻塞", variant: "blocked" },
-  failed: { label: "失败", variant: "failed" },
-  completed: { label: "已完成", variant: "ready" },
-  closed: { label: "已关闭", variant: "default" },
-  unknown: { label: "状态未知", variant: "default" },
-};
 
 /** 状态列筛选选项：``all`` 加上后端可能给出的每个分桶。 */
 const STATUS_FILTERS: RuntimeTaskStatus[] = [
@@ -64,6 +57,9 @@ const ROW_FIELD_LABELS = {
 } as const;
 type RuntimeRowField = keyof typeof ROW_FIELD_LABELS;
 const DEFAULT_ROW_FIELDS = Object.keys(ROW_FIELD_LABELS) as RuntimeRowField[];
+const COLUMN_LABELS: Record<string, string> = {
+  status: "状态", origin: "来源", title: "任务与标题", links: "关联", time: "最近时间", ...ROW_FIELD_LABELS,
+};
 
 /** 运行结果文案在行内与详情说明中共用。 */
 const OUTCOME_LABELS: Record<string, string> = {
@@ -82,34 +78,6 @@ const UNAVAILABLE_SOURCE_MESSAGES: Record<string, string> = {
   attempt_ledger: "执行尝试记录不可用，阶段、执行器与重试信息可能不完整。",
   invocation_ledger: "模型调用记录不可用，流水线节点、当前执行器与失败诊断可能不完整。",
 };
-
-/**
- * 取得生命周期分桶的展示定义。
- *
- * @param status - 后端分桶值；未知取值回落到「状态未知」。
- * @returns 徽章文案与配色。
- */
-export function runtimeStatusPresentation(
-  status: string,
-  waitingReason?: RuntimeTaskEntry["waiting_reason"]
-): {
-  label: string;
-  variant: BadgeVariant;
-} {
-  if (status === "waiting" && waitingReason === "ci") {
-    return { ...STATUS_PRESENTATION.waiting, label: "等待 CI" };
-  }
-  if (status === "waiting") {
-    const label =
-      waitingReason === "queued"
-        ? "待执行"
-        : waitingReason === "human_review"
-          ? "待人工评审"
-          : "待再次检查";
-    return { ...STATUS_PRESENTATION.waiting, label };
-  }
-  return STATUS_PRESENTATION[status as RuntimeTaskStatus] ?? STATUS_PRESENTATION.unknown;
-}
 
 /** 任务身份文案：``keda#283``，前端选路与展示共用。 */
 export function runtimeTaskKey(task: RuntimeTaskEntry): string {
@@ -160,6 +128,8 @@ export function RuntimeTaskList({
   const [shownFields, setShownFields] = useState<Set<RuntimeRowField>>(
     () => new Set(DEFAULT_ROW_FIELDS),
   );
+  const { widths, startResize, changeWidth, resetWidths } = useRuntimeColumnWidths();
+  const columnKeys = ["status", "origin", "title", ...DEFAULT_ROW_FIELDS.filter((field) => shownFields.has(field)), "links", "time"];
   const tableColumnWidths = [
     80, 100, 250,
     ...(shownFields.has("phase") ? [80] : []),
@@ -167,9 +137,9 @@ export function RuntimeTaskList({
     ...(shownFields.has("execution") ? [155] : []),
     ...(shownFields.has("labels") ? [125] : []),
     125, 70,
-  ];
+  ].map((width, index) => widths[columnKeys[index]] ?? width);
   const tableColumns = tableColumnWidths
-    .map((width, index) => index === 2 ? `minmax(${width}px, 2fr)` : `${width}px`)
+    .map((width, index) => index === 2 && !widths.title ? `minmax(${width}px, 2fr)` : `${width}px`)
     .join(" ");
   const tableMinWidth = 24 + tableColumnWidths.reduce((sum, width) => sum + width, 0)
     + (tableColumnWidths.length - 1) * 8;
@@ -291,8 +261,10 @@ export function RuntimeTaskList({
             </DropdownMenu>
           </div>
         </div>
+        <button type="button" onClick={resetWidths} className="self-end px-3 py-1 text-xs text-muted-foreground">恢复默认列宽</button>
         <div className="overflow-x-auto" data-testid="runtime-task-table-scroll">
         <div className="grid items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" style={{ gridTemplateColumns: tableColumns, minWidth: tableMinWidth }} data-testid="runtime-task-table-head">
+          {Children.toArray((<>
           <label className="min-w-0">
             <span className="sr-only">按状态筛选任务</span>
             <NativeSelect
@@ -329,6 +301,19 @@ export function RuntimeTaskList({
           {shownFields.has("execution") ? <span>执行与时间</span> : null}
           {shownFields.has("labels") ? <span>标签</span> : null}
           <span>关联</span><span>最近时间</span>
+          </>).props.children).map((child, index) => <div key={columnKeys[index]} className="relative min-w-0 pr-2">
+            {child}
+            <span role="separator" aria-orientation="vertical" aria-label={`调整${COLUMN_LABELS[columnKeys[index]]}列宽`} aria-valuemin={64} aria-valuemax={1600} aria-valuenow={Math.round(tableColumnWidths[index])} title="拖动或使用左右方向键调整列宽；双击恢复默认" tabIndex={0}
+              onPointerDown={(event) => startResize(event, columnKeys[index])}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                  event.preventDefault();
+                  changeWidth(columnKeys[index], event.currentTarget.parentElement!.getBoundingClientRect().width + (event.key === "ArrowRight" ? 16 : -16));
+                }
+              }}
+              onDoubleClick={resetWidths}
+              className="absolute -right-1 top-0 h-full w-2 cursor-col-resize touch-none border-r border-border hover:border-primary focus:border-primary" />
+          </div>)}
         </div>
       {syncStatus === "pending_first_sync" ? (
         <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="runtime-degraded">
@@ -372,6 +357,7 @@ export function RuntimeTaskList({
               onSelect={onSelect}
               shownFields={shownFields}
               tableColumns={tableColumns}
+              relatedTasks={tasks}
             />
           ))}
         </ul>
@@ -405,12 +391,14 @@ function RuntimeTaskRow({
   onSelect,
   shownFields,
   tableColumns,
+  relatedTasks,
 }: {
   task: RuntimeTaskEntry;
   selected: boolean;
   onSelect: (task: RuntimeTaskEntry) => void;
   shownFields: Set<RuntimeRowField>;
   tableColumns: string;
+  relatedTasks: RuntimeTaskEntry[];
 }) {
   const presentation = runtimeStatusPresentation(task.status, task.waiting_reason);
   const loopId = extractLoopId(task.labels);
@@ -421,7 +409,9 @@ function RuntimeTaskRow({
   const [reviewPageOpen, setReviewPageOpen] = useState(false);
   const evidenceUrl = task.evidence_video_available ? evidenceVideoUrl(task) : null;
   const taskSummary = isQueuedRuntimeTask(task)
-    ? "本轮尚未开始，等待 Runner 领取任务。"
+    ? isDependencyWaitingRuntimeTask(task)
+      ? "本轮尚未开始，等待上游依赖满足。"
+      : "本轮尚未开始，等待 Runner 领取任务。"
     : task.status === "blocked"
       ? task.blocking_reason?.trim() || task.status_reason || "查看阻塞原因"
       : task.status === "failed"
@@ -456,6 +446,10 @@ function RuntimeTaskRow({
             {task.issue_title ?? "（账本未记录标题）"}
           </strong>
           <span className="block break-words text-[11px] leading-4 text-muted-foreground" title={taskSummary}>{taskSummary}</span>
+          {task.dependency_issues?.length ? <span className="mt-1 block text-xs text-primary">
+            依赖：{task.dependency_issues.map((number) => `#${number}`).join("、")}
+            <RuntimeTaskDependencyPolicy task={task} />
+          </span> : null}
         </span>
         <span className="contents" data-testid="runtime-task-row-metadata">
           {shownFields.has("phase") ? (
@@ -489,6 +483,7 @@ function RuntimeTaskRow({
         </span>
       </button>
       <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="runtime-task-links">
+        <RuntimeTaskDependencies task={task} tasks={relatedTasks} showPolicy={false} />
         {issueUrl ? (
           <ExternalLinkPill
             href={issueUrl}

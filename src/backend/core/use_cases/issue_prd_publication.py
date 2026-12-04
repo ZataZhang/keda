@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from backend.core.use_cases.issue_workspace import issue_branch_name
-
 import logging
 import re
 import shlex
@@ -21,8 +19,11 @@ from backend.core.use_cases.create_issue_from_prd_helpers import (
     resolve_prd_paths,
     write_issue_link,
 )
-from backend.core.use_cases.issue_prd_github_link import parse_github_slug_from_url
-from backend.core.use_cases.issue_prd_github_link import pin_prd_github_link
+from backend.core.use_cases.issue_prd_github_link import (
+    parse_github_slug_from_url,
+    pin_prd_github_link,
+)
+from backend.core.use_cases.issue_workspace import issue_branch_name
 
 _logger = logging.getLogger(__name__)
 _PUBLICATION_MARKER_PREFIX = "<!-- kc:prd-publication"
@@ -31,7 +32,7 @@ _PUBLICATION_MARKER_RE = re.compile(
     r"queue_ready=(?P<queue_ready>true|false)"
     r"(?: branch=(?P<branch>(?:kc/(?:[A-Za-z0-9_.%_-]+/){2,3})?issue-\d+) commit=(?P<commit>[0-9a-f]{7,64}))? -->"
 )
-_ISSUE_URL_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/issues/(\d+)/?$", re.I)
+_ISSUE_URL_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/issues/(\d+)/?$", re.IGNORECASE)
 _PRD_PATH_ANCHOR_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?PRD path:")
 
 
@@ -336,8 +337,29 @@ def publish_prd_for_created_issue(
     github_client: IGitHubClient,
     process_runner: IProcessRunner,
     labels_config: LabelConfig | None = None,
+    expected_previous_text: str | None = None,
 ) -> IssuePrdPublicationResult:
-    """将刚创建 Issue 对应的 PRD 发布到其任务分支。"""
+    """发布关联 PRD；显式修订时仅允许替换预期的旧内容。
+
+    Args:
+        issue: 带 PRD 锚点的目标 Issue。
+        absolute_prd_path: 本地 PRD 绝对路径。
+        relative_prd_path: 仓库相对路径。
+        repo_path: Git 仓库根目录。
+        git_remote: 发布远端。
+        git_base_branch: 新任务分支的基线。
+        queue_ready: 发布成功后是否入队。
+        github_client: 远端客户端。
+        process_runner: Git 进程端口。
+        labels_config: 标签配置。
+        expected_previous_text: 显式编辑前的 PRD；None 保持原有禁止覆盖行为。
+
+    Returns:
+        发布提交、分支与 ready 状态。
+
+    Raises:
+        RuntimeError: 发布失败，错误包含恢复入口。
+    """
     try:
         github_repo_slug = _resolve_github_repo_slug(repo_path, git_remote, process_runner)
         issue_repo_slug, issue_url_number = _parse_issue_url(issue.url)
@@ -353,11 +375,11 @@ def publish_prd_for_created_issue(
                 f"Created Issue #{issue.number} PRD path anchor does not match "
                 f"'{relative_prd_path.as_posix()}'."
             )
-        write_issue_link(
+        _validate_or_restore_issue_link(
             prd_text=absolute_prd_path.read_text(encoding="utf-8"),
             absolute_prd_path=absolute_prd_path,
-            issue_url=issue.url,
-            force=False,
+            issue=issue,
+            expected_repo_slug=github_repo_slug,
         )
         prd_text = absolute_prd_path.read_text(encoding="utf-8")
         return _publish_and_finalize_issue_prd(
@@ -372,8 +394,9 @@ def publish_prd_for_created_issue(
             labels_config=labels_config or LabelConfig(),
             github_client=github_client,
             process_runner=process_runner,
+            expected_previous_text=expected_previous_text,
         )
-    except Exception as exc:  # noqa: BLE001 - Issue 已创建，错误必须保留可恢复入口。
+    except Exception as exc:
         if "Resume this Issue with:" in str(exc):
             raise
         issue_state = issue.state.lower()
@@ -402,6 +425,7 @@ def _publish_and_finalize_issue_prd(
     labels_config: LabelConfig,
     github_client: IGitHubClient,
     process_runner: IProcessRunner,
+    expected_previous_text: str | None = None,
 ) -> IssuePrdPublicationResult:
     """发布目标 PRD、固定 Issue 链接并在最后恢复 ready 标签。"""
     issue_branch = published_issue_prd_branch(
@@ -446,6 +470,7 @@ def _publish_and_finalize_issue_prd(
             git_remote=git_remote,
             git_base_branch=git_base_branch,
             process_runner=process_runner,
+            expected_previous_text=expected_previous_text,
         )
         if current_metadata is not None and current_metadata.state == "published":
             previous_prd_result = process_runner.run(
@@ -486,7 +511,7 @@ def _publish_and_finalize_issue_prd(
             commit_sha=commit_sha,
             ready=queue_ready,
         )
-    except Exception as exc:  # noqa: BLE001 - 保留部分成功状态并给出同一 Issue 的恢复入口。
+    except Exception as exc:
         ready_label_present = labels_config.ready in issue.labels
         state_text = issue.state.lower()
         ready_text = "has the ready label" if ready_label_present else "is not marked ready"
@@ -513,6 +538,7 @@ def _publish_prd_commit(
     git_remote: str,
     git_base_branch: str,
     process_runner: IProcessRunner,
+    expected_previous_text: str | None = None,
 ) -> str:
     """在临时 Git worktree 中仅提交 PRD 并普通推送到任务分支。"""
     branch_probe = process_runner.run(
@@ -581,12 +607,12 @@ def _publish_prd_commit(
                     f"'{relative_prd_path.as_posix()}'."
                 )
             remote_prd_text = worktree_prd_path.read_text(encoding="utf-8")
-            if remote_prd_text != prd_text:
+            if remote_prd_text != prd_text and remote_prd_text != expected_previous_text:
                 raise PrdPublicationConflictError(
                     f"Remote {git_remote}/{issue_branch} has different content at "
                     f"'{relative_prd_path.as_posix()}'; remote content was preserved."
                 )
-        else:
+        if not worktree_prd_path.exists() or remote_prd_text != prd_text:
             worktree_prd_path.parent.mkdir(parents=True, exist_ok=True)
             worktree_prd_path.write_text(prd_text, encoding="utf-8")
             process_runner.run(
@@ -780,12 +806,12 @@ __all__ = [
     "IssuePrdPublicationResult",
     "PrdPublicationConflictError",
     "ensure_issue_prd_path_anchor",
-    "pending_prd_publication_marker",
     "parse_prd_publication_metadata",
-    "published_issue_prd_branch",
+    "pending_prd_publication_marker",
     "publish_prd_for_created_issue",
+    "published_issue_prd_branch",
     "read_published_issue_prd_text",
     "recover_issue_prd_publication",
-    "validate_issue_prd_path",
     "validate_issue_branch_publication_target",
+    "validate_issue_prd_path",
 ]

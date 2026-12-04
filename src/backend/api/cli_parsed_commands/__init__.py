@@ -51,6 +51,7 @@ from backend.api.cli_parsed_commands.labels_issue import (
     run_issue_list_command,
     run_labels_command,
 )
+from backend.api.cli_parsed_commands.issue_dependencies import run_issue_dependencies_set_command
 from backend.api.cli_parsed_commands.logs import run_logs_command
 from backend.api.cli_parsed_commands.peers import run_peers_command
 from backend.api.cli_parsed_commands.loop import run_loop_command
@@ -119,6 +120,7 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "worktree": run_worktree_command,
     "labels": run_labels_command,
     "issue create": run_issue_create_command,
+    "issue dependencies set": run_issue_dependencies_set_command,
     "issue list": run_issue_list_command,
     "run": run_run_command,
     "pr aggregate": run_aggregate_pr_command,

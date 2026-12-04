@@ -6,11 +6,13 @@ Holds :func:`issue_create_command` (PRD-to-Issue creation) and
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import Annotated
 
 import typer
 
 from backend.api.cli_typer_app import (
+    _HELP_CONTEXT,
     ConfigOption,
     IssueAgentChoice,
     IssueTypeChoice,
@@ -22,12 +24,18 @@ from backend.api.cli_typer_app import (
     ReasoningEffortOption,
     RepoIdOption,
     RepoOption,
-    _HELP_CONTEXT,
     _enum_value,
     _run_typer_command,
     _run_typer_repository_command,
     issue_app,
 )
+
+
+class DependencySequence(str, Enum):
+    """依赖放行策略。"""
+
+    via_main = "via-main"
+    stack = "stack"
 
 
 def _run_issue_create_command(
@@ -46,6 +54,7 @@ def _run_issue_create_command(
     repo_id: str | None,
     config: str | None,
     depends_on: tuple[int, ...] = (),
+    sequence: str | None = None,
     preset: str | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
@@ -78,6 +87,7 @@ def _run_issue_create_command(
         recover_issue=recover_issue,
         force=force,
         depends_on=depends_on,
+        sequence=sequence,
     )
 
 
@@ -152,6 +162,13 @@ def issue_create_command(
     preset: ModelPresetOption = None,
     model: ModelIdOption = None,
     reasoning_effort: ReasoningEffortOption = None,
+    sequence: Annotated[
+        DependencySequence | None,
+        typer.Option(
+            "--sequence",
+            help="Dependency strategy: wait for Issue closure or continue on the upstream branch.",
+        ),
+    ] = None,
     output: OutputOption = OutputFormat.table,
     as_json: JsonOutputOption = False,
     repo: RepoOption = None,
@@ -173,6 +190,7 @@ def issue_create_command(
         recover_issue=recover_issue,
         force=force,
         depends_on=tuple(depends_on or ()),
+        sequence=_enum_value(sequence) if sequence is not None else None,
         preset=preset,
         model=model,
         reasoning_effort=reasoning_effort,
@@ -242,3 +260,41 @@ def issue_list_command(
 
 
 __all__ = ["_run_issue_create_command", "issue_create_command", "issue_list_command"]
+
+
+issue_dependencies_app = typer.Typer(help="Manage Issue dependencies.", no_args_is_help=True)
+issue_app.add_typer(issue_dependencies_app, name="dependencies")
+
+
+@issue_dependencies_app.command(
+    "set",
+    help="Set dependencies, publish the linked PRD and re-evaluate readiness; refuses active tasks.",
+)
+def issue_dependencies_set_command(
+    ctx: typer.Context,
+    issue_number: Annotated[int, typer.Argument(min=1, help="Target Issue number.")],
+    depends_on: Annotated[
+        list[int], typer.Option("--depends-on", min=1, help="Replace upstream Issues (repeatable).")
+    ],
+    sequence: Annotated[
+        DependencySequence, typer.Option("--sequence", help="Dependency strategy.")
+    ],
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+    repo: RepoOption = None,
+    repo_id: RepoIdOption = None,
+    config: ConfigOption = None,
+) -> int:
+    """修改依赖、发布关联 PRD 并重新判定排队状态；拒绝活动任务。"""
+    return _run_typer_repository_command(
+        ctx,
+        "issue dependencies set",
+        repo=repo,
+        repo_id=repo_id,
+        config=config,
+        issue_number=issue_number,
+        depends_on=depends_on,
+        sequence=_enum_value(sequence),
+        output=_enum_value(output),
+        as_json=as_json,
+    )

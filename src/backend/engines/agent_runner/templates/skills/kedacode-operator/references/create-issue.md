@@ -40,3 +40,10 @@ AI content generation for PRD/prompt Issues and ordinary Draft PRs automatically
 ## Related
 
 When the user wants this Issue run right away after creation, continue with the 跑一次 route (`${CODEBUDDY_SKILL_DIR}/references/run-once.md`).
+
+## Dependency strategy
+
+- Create with branch continuation: `kc issue create tasks/pending/<prd>.md --depends-on 198 --sequence stack`. Without `--sequence`, preserve the PRD strategy; no declaration defaults to `via-main`.
+- Replace an existing Issue's full dependency selection: `kc issue dependencies set 199 --depends-on 198 --sequence stack --json`. Use `--sequence via-main` to wait for upstream Issue closure; `stack` allows exactly one upstream and releases after an open or merged upstream-branch PR exists.
+- This writes GitHub state and re-evaluates queue readiness. Linked PRDs are updated locally and published as a PRD-only commit on the task branch in an isolated worktree; the Issue's pinned PRD link is updated. Confirm these effects under the existing-authorization rule before executing. Never change running, reviewing, failed, blocked or closed tasks through this command.
+- Other body text is preserved. A conflicting remote PRD is never overwritten. Publication failure leaves the Issue dequeued; inspect the reported error and retry the same command. JSON reports `issue_number`, `depends_on`, `sequence`, `status_label`, `prd_path`, `prd_commit`; rejection exits 2 and execution failure exits 1.

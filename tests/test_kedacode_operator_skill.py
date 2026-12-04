@@ -436,7 +436,18 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
     # issue-234：建 issue 子命令说明写明「是否进队列」，示例用到 --ready；--repo
     # 是仓库歧义时的显式目标。均已在真实命令树核对。
     # --ready 现为默认开启，--no-ready 是显式退出（示例用它表达「只建不排队」）。
+    ("issue", "dependencies", "set"): {
+        "--depends-on",
+        "--sequence",
+        "--json",
+        "--output",
+        "--repo",
+        "--repo-id",
+        "--config",
+    },
     ("issue", "create"): {
+        "--depends-on",
+        "--sequence",
         "--from-prompt",
         "--require-validation",
         "--ready",

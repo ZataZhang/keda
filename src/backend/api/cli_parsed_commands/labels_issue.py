@@ -125,6 +125,12 @@ def _require_issue_create_source(
             )
         recover_issue = getattr(parsed, "recover_issue", None)
         publish_to_issue_branch = bool(getattr(parsed, "publish_to_issue_branch", False))
+        if recover_issue is not None and getattr(parsed, "sequence", None) is not None:
+            raise CliError(
+                "Use kc issue dependencies set to change a created Issue's strategy; "
+                "--sequence cannot be combined with --recover-issue.",
+                code=ExitCode.USAGE,
+            )
         if recover_issue is not None and recover_issue < 1:
             raise CliError("--recover-issue requires a positive Issue number.", code=ExitCode.USAGE)
         if recover_issue is not None and publish_to_issue_branch:
@@ -239,6 +245,7 @@ def _run_issue_create_from_prompt(
                 issue_agent=ctx.parsed.agent,
                 labels_config=context.config.labels,
                 depends_on=tuple(getattr(ctx.parsed, "depends_on", []) or []),
+                dependency_sequence=getattr(ctx.parsed, "sequence", None),
                 require_validation=require_validation,
                 generated_content_config=context.config.generated_content,
                 validation_language=context.config.validation.language,
@@ -465,6 +472,7 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
                     git_base_branch=context.config.git.base_branch,
                     generated_content_config=gc_config,
                     depends_on=tuple(getattr(ctx.parsed, "depends_on", []) or []),
+                    dependency_sequence=getattr(ctx.parsed, "sequence", None),
                     parse_evidence_format_with_agent=context.config.validation.parse_evidence_format_with_agent,
                     validation_language=context.config.validation.language,
                     structured_evidence=context.config.validation.structured_evidence,

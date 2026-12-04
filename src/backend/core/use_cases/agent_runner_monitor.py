@@ -35,6 +35,7 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.shared.models.pull_request_url import parse_pull_request_number
 from backend.core.use_cases.agent_runner_claim_lease import latest_claim_record
+from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
 from backend.core.use_cases.agent_runner_events import (
     parse_latest_event_marker,
     parse_latest_failure_summary,
@@ -127,6 +128,8 @@ class IssueMonitoringSnapshot:
     anomaly_types: tuple[str, ...]
     #: 最近一条可信认领的持有者 ``{host, machine_id, claim_started_at}``；
     #: 只在运行中 / 失败 / 阻塞状态读取，读不到时为 ``None``。
+    dependency_issues: tuple[int, ...] = ()
+    dependency_sequence: str | None = None
     claim_holder: dict | None = None
     #: 最近一条 ``## Agent Runner … Failed`` 评论的一行摘要；Issue 在其他机器上
     #: 失败时，本机运行账本没有记录，运行看板靠它显示失败原因。
@@ -647,6 +650,7 @@ def build_issue_snapshot(
         repo_path=repo_path,
         process_runner=process_runner,
     )
+    dependency_declaration = parse_dependency_marker(issue.body)
     primary_label = _resolve_primary_label(issue.labels, config.labels)
 
     anomaly_context = AnomalyDetectionContext(
@@ -684,6 +688,8 @@ def build_issue_snapshot(
         ),
         has_anomaly=has_anomaly,
         anomaly_types=tuple(anomaly.type for anomaly in anomalies),
+        dependency_issues=dependency_declaration.issue_numbers if dependency_declaration else (),
+        dependency_sequence=dependency_declaration.sequence if dependency_declaration else None,
         claim_holder=_read_claim_holder(
             issue_number=issue.number,
             primary_label=primary_label,
@@ -817,6 +823,7 @@ def _collect_queue_issues(
     collected: list[IssueSummary] = []
     queue_labels = (
         config.labels.ready,
+        config.labels.waiting,
         config.labels.running,
         config.labels.supervising,
         config.labels.review,
@@ -897,7 +904,7 @@ def _now_iso() -> str:
     """Return a coarse ISO-8601 timestamp for ``scanned_at`` markers."""
     import datetime as _dt
 
-    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+    return _dt.datetime.now(_dt.UTC).isoformat(timespec="seconds")
 
 
 def _minimal_issue_snapshot(
@@ -911,6 +918,7 @@ def _minimal_issue_snapshot(
     并把这些历史标签误算成当前异常。这里只保留身份、标签与状态。
     """
     labels = tuple(issue.labels)
+    dependency_declaration = parse_dependency_marker(issue.body)
     return IssueMonitoringSnapshot(
         number=issue.number,
         title=issue.title,
@@ -926,6 +934,8 @@ def _minimal_issue_snapshot(
         suggested_cli_commands=(),
         has_anomaly=False,
         anomaly_types=(),
+        dependency_issues=dependency_declaration.issue_numbers if dependency_declaration else (),
+        dependency_sequence=dependency_declaration.sequence if dependency_declaration else None,
     )
 
 
@@ -1101,12 +1111,12 @@ def build_overview(
 
 
 __all__ = [
+    "QUEUE_LABELS",
     "Anomaly",
     "AnomalyDetectionContext",
     "EventTimelineEntry",
     "IssueMonitoringSnapshot",
     "MonitoringResult",
-    "QUEUE_LABELS",
     "RepositoryMonitoringOverview",
     "WorktreeStatus",
     "build_issue_snapshot",

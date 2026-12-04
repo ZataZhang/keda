@@ -6501,3 +6501,40 @@ Issue 关联的 post-PR 修复分支推送和已关闭 Issue 的证据分支删�
 PRD 归档只说明代码已落地，不会自动把当前节点改成「校验」；只有最近调用进入独立 verifier 阶段时才显示「校验」。运行状态徽章仍单独呈现任务状态，节点只说明最近调用属于哪个环节，不证明进程此刻仍存活。
 没有阶段记录时不显示占位徽章；待执行任务提示等待认领，历史终态任务省略缺失阶段说明。
 历史卡片展示上次运行结果；Issue 已关闭不等于 PR 已合并，缺少关闭原因时明确标注「关闭原因未记录」。
+
+
+### 值守看板列宽与依赖提示 {#watchboard-column-dependencies}
+
+任务表头的列边界可拖动调整宽度，浏览器本机记住设置；「恢复默认列宽」清除该偏好。
+隐藏可选列不会改变其他列的宽度，窄窗口可横向滚动查看全部列。
+带 `agent/waiting` 的任务显示「等待依赖」，行内和详情列出声明的上游 Issue 链接。
+行内状态来自同仓库监控摘要；上游未进入摘要时显示「状态未知」，不推断依赖已经满足。
+旧快照需要完成下一次远端同步才会包含依赖编号。
+Backlog 支持完整 PRD 路径、文件名和省略 `.md` 的唯一名称；归档目标仍参与依赖解析，
+多个同名候选保留「依赖未解析」，需改为完整路径。
+
+依赖同时显示放行条件：`via-main` 等待上游 Issue 关闭（通常发生在 PR 合并后）；
+`stack` 从上游分支接续，Runner 找到该分支的开放或已合并 PR 即可放行，无需等待合并。
+这是依赖门槛，实际认领仍需 Runner 运行且有可用并发槽。页面只展示配置，不自动切换依赖策略。
+
+
+### 创建与修改依赖策略
+
+```bash
+# 创建时选择分支接续；不指定 --sequence 时沿用 PRD 策略，无声明则 via-main。
+kc issue create tasks/pending/<prd>.md --depends-on 198 --sequence stack
+
+# 替换已有任务的完整上游列表和策略。
+kc issue dependencies set 199 --depends-on 198 --sequence stack --json
+kc issue dependencies set 199 --depends-on 198 --sequence via-main
+```
+
+`stack` 仅支持一个上游；`via-main` 可重复传 `--depends-on`。
+`set` 只允许开放且未执行、未进入评审或故障状态的 Issue，拒绝自依赖和非法编号。
+它保留 Issue 的其他正文，更新依赖标记，并用 Runner 的真实依赖判定重新设置 ready/waiting。
+关联 PRD 时同时更新本地 Delivery Dependencies，在隔离 worktree 中只提交该 PRD，
+普通推送到任务分支并更新 Issue 的固定 PRD 提交链接；不修改当前分支历史。
+远端 PRD 必须与修改前本地内容一致，或已等于本次目标内容，否则报告冲突并保留远端。
+执行期间先移除 ready/waiting；失败会保持出队并给出错误，检查后可重跑相同命令。
+输出包含 `issue_number`、`depends_on`、`sequence`、`status_label`、`prd_path`、`prd_commit`；
+参数或状态拒绝使用退出码 2，执行故障使用退出码 1。命令成功后尽力刷新本机看板并唤醒可运行任务。

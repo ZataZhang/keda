@@ -67,6 +67,7 @@ class IssueFromPromptRequest:
         queue_ready: 是否在创建后立即添加 ``agent/ready`` 标签。
         issue_agent: agent 路由标签键，``"auto"`` / ``"none"`` 表示不打。
         labels_config: 显式指定的标签名称；``None`` 时用默认值。
+        dependency_sequence: 显式接续策略；None 使用 via-main。
         depends_on: 上游 Issue 编号列表。
         require_validation: 是否要求该 Issue 自带验收清单（决定证据门禁开关）。
         generated_content_config: AI 内容生成配置；``None`` 或未启用时直接用
@@ -87,6 +88,7 @@ class IssueFromPromptRequest:
     issue_agent: str = "auto"
     labels_config: LabelConfig | None = None
     depends_on: tuple[int, ...] = ()
+    dependency_sequence: str | None = None
     require_validation: bool = False
     generated_content_config: GeneratedContentConfig | None = None
     validation_language: str = "zh-CN"
@@ -305,6 +307,12 @@ def create_issue_from_prompt(
     # 无 PRD 时 --depends-on 是依赖的唯一声明来源，所以解析结果非空就物化标记
     # （PRD 路径还要看 PRD 自己声明的 gate_type，这里没有那一层）。
     _, resolved_issues, sequence = _resolve_dependencies("", depends_on=request.depends_on)
+    if request.dependency_sequence is not None:
+        from backend.core.shared.models.agent_runner import DependencyDeclaration
+        from backend.core.use_cases.delivery_dependency_edit import validate_dependency_selection
+
+        sequence = request.dependency_sequence
+        validate_dependency_selection(DependencyDeclaration(resolved_issues, sequence))
     if resolved_issues:
         dependency_marker = format_dependency_marker(
             issue_numbers=resolved_issues,
