@@ -806,3 +806,45 @@ def test_invalid_include_fails_before_creating_issue(
     ):
         assert _run_issue_cli(repo, client, monkeypatch, ["tasks/feature.md", *arguments]) != 0
     assert all(call["method"] != "create_issue" for call in client.calls)
+
+
+def test_branch_publication_with_companions_bypasses_local_pre_commit_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """隔离临时 worktree 发布 PRD 与非 Markdown 配套文件时不被本地 pre-commit 测试标记阻塞。"""
+    repo = tmp_path / "repo"
+    remote = tmp_path / "remote.git"
+    _create_git_remote(repo, remote)
+    hook_path = repo / ".git" / "hooks" / "pre-commit"
+    hook_path.write_text(
+        "#!/bin/sh\necho 'missing .last_tested_commit' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    hook_path.chmod(0o755)
+    prototype_js = repo / "docs" / "prototypes" / "hub.js"
+    prototype_js.parent.mkdir(parents=True)
+    prototype_js.write_text("export const items = [];\n", encoding="utf-8")
+    prd = repo / "tasks" / "pending" / "feature.md"
+    prd.parent.mkdir(parents=True)
+    prd.write_text("# PRD: Feature\n", encoding="utf-8")
+    client = _StatefulGitHubClient()
+
+    exit_code = _run_issue_cli(
+        repo,
+        client,
+        monkeypatch,
+        [
+            "tasks/pending/feature.md",
+            "--publish-to-issue-branch",
+            "--include",
+            "docs/prototypes/hub.js",
+        ],
+    )
+
+    assert exit_code == 0
+    task_branch = "kc/example/repo/issue-42"
+    sha = _remote_ref_sha(remote, task_branch)
+    assert _run_git(remote, "show", f"{sha}:docs/prototypes/hub.js").stdout == (
+        "export const items = [];\n"
+    )
+    assert "agent/ready" in client._issue_labels[42]
