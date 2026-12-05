@@ -58,6 +58,7 @@ from backend.core.use_cases.agent_runner_delivery_closeout import (
     _DeliveryCloseoutContext,
     _attempt_delivery_closeout,
     _render_discarded_closeout_note,
+    _render_prd_recovery_note,
 )
 from backend.core.use_cases.agent_runner_failure import (
     ForbiddenBlockedError,
@@ -74,7 +75,6 @@ from backend.core.use_cases.agent_runner_memory import _resolve_memory_stores
 from backend.core.use_cases.agent_runner_feedback import (
     VerificationFailedError,
     format_prd_delivery_detail,
-    format_prd_delivery_failure,
 )
 from backend.core.use_cases.agent_runner_structured_evidence import ValidationEvidenceError
 from backend.core.use_cases.agent_runner_session_store import (
@@ -610,8 +610,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                 )
                 if attempt_index >= max_recovery_attempts:
                     raise MaxRetriesExceededError(attempt_results) from exc
-                recovery_failure_summary = format_prd_delivery_failure(str(exc))
-                recovery_failure_summary += _render_discarded_closeout_note(closeout_result)
+                recovery_failure_summary = _render_prd_recovery_note(request, exc, closeout_result)
                 recovery_failure_type = failure_type.value
                 _logger.warning(
                     "PRD delivery check failed for Issue #%d; asking agent to recover (%d/%d).",

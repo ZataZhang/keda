@@ -11,9 +11,13 @@ import json
 import logging
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.use_cases.agent_runner_structured_evidence import ValidationEvidenceError
+
+if TYPE_CHECKING:
+    from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 
 logger = logging.getLogger(__name__)
 
@@ -215,3 +219,49 @@ def _check_not_black(
             f"{duration_seconds:.1f}s — the page was not rendered when recording. Wait for "
             "the page to render before recording, then re-record."
         )
+
+
+def format_supplemental_evidence_gate_note(
+    issue: IssueSummary,
+    worktree_path: Path,
+    config: AppConfig,
+    process_runner: IProcessRunner | None = None,
+    *,
+    skip_evidence_gate: bool = False,
+) -> str:
+    """在 PRD 门禁失败时顺带只读探测证据与脚本位置问题，避免恢复轮次逐条打地鼠。
+
+    Args:
+        issue: 当前处理的 GitHub Issue。
+        worktree_path: 当前执行工作树路径。
+        config: 当前仓库配置。
+        process_runner: 可选进程运行器。
+        skip_evidence_gate: 直发档等跳过证据门禁时为真。
+
+    Returns:
+        无额外问题时返回空字符串，否则返回附带在恢复提示末尾的汇总说明。
+    """
+    if skip_evidence_gate:
+        return ""
+    from backend.core.use_cases.agent_runner_validation import (
+        ensure_no_misplaced_evidence_helpers,
+        ensure_validation_evidence_ready,
+    )
+
+    supplemental_issues: list[str] = []
+    for check_fn in (
+        lambda: ensure_validation_evidence_ready(issue, worktree_path, config, process_runner),
+        lambda: (
+            ensure_no_misplaced_evidence_helpers(worktree_path, config, process_runner)
+            if process_runner is not None
+            else None
+        ),
+    ):
+        try:
+            check_fn()
+        except ValidationEvidenceError as exc:
+            supplemental_issues.append(str(exc))
+    if not supplemental_issues:
+        return ""
+    joined = "\n\n".join(supplemental_issues)
+    return f"\n\nAdditional delivery gate issues found (fix together in this attempt):\n{joined}"

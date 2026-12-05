@@ -18,9 +18,11 @@ from backend.core.shared.models.agent_runner import AppConfig, RepositoryRunCont
 from backend.core.use_cases.daemon_parallel_limit_status import (
     UNKNOWN_INSTALLED_VERSION,
     DaemonParallelLimitStatus,
+    RuntimeSourceDiagnostic,
     check_daemon_version,
     clear_daemon_parallel_limit_status,
     daemon_parallel_limit_status_path,
+    inspect_runtime_source,
     read_daemon_parallel_limit_status,
     write_daemon_parallel_limit_status,
 )
@@ -242,3 +244,79 @@ def test_daemon_writes_the_loaded_version_it_was_started_with(
         )
 
     assert recorded_status["loaded_version"] == "0.9.0"
+
+
+def test_inspect_runtime_source_classifies_main_worktree_and_missing_paths(tmp_path: Path) -> None:
+    """正常主仓路径无告警，临时 worktree 与不存在目录分别返回明确告警。"""
+    main_backend_file = tmp_path / "keda" / "src" / "backend" / "__init__.py"
+    main_backend_file.parent.mkdir(parents=True)
+    main_backend_file.write_text("", encoding="utf-8")
+    main_diag = inspect_runtime_source(main_backend_file)
+    assert main_diag.source_root == str(tmp_path / "keda" / "src")
+    assert main_diag.exists is True
+    assert main_diag.is_worktree is False
+    assert main_diag.warning is None
+
+    for worktree_dir in (
+        tmp_path / "keda-worktrees" / "fix-123" / "src" / "backend",
+        tmp_path / "keda" / ".kc-worktrees" / "issue-510" / "src" / "backend",
+    ):
+        worktree_dir.mkdir(parents=True)
+        worktree_file = worktree_dir / "__init__.py"
+        worktree_file.write_text("", encoding="utf-8")
+        wt_diag = inspect_runtime_source(worktree_file)
+        assert wt_diag.exists is True
+        assert wt_diag.is_worktree is True
+        assert wt_diag.warning is not None
+        assert "临时 worktree" in wt_diag.warning
+
+    missing_diag = inspect_runtime_source(
+        tmp_path / "gone-repo" / "src" / "backend" / "__init__.py"
+    )
+    assert missing_diag.exists is False
+    assert missing_diag.warning is not None
+    assert "已不存在" in missing_diag.warning
+
+
+def test_daemon_logs_runtime_source_and_warning_on_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """daemon 启动时记录当前加载源码路径，并在来自临时 worktree 时输出告警日志。"""
+    import logging
+    import backend.core.use_cases.run_agent_daemon as daemon_module
+
+    fake_source = RuntimeSourceDiagnostic(
+        source_root="/tmp/keda-worktrees/fix-stale",
+        exists=True,
+        is_worktree=True,
+        warning="KedaCode is running from a temporary worktree (/tmp/keda-worktrees/fix-stale).",
+    )
+    monkeypatch.setattr(daemon_module, "inspect_runtime_source", lambda: fake_source)
+    monkeypatch.setattr(daemon_module, "require_posix_process_groups", lambda _feature: None)
+    monkeypatch.setattr(daemon_module, "process_prd_rework_issues", lambda **_kwargs: None)
+    monkeypatch.setattr(daemon_module, "run_once", lambda **_kwargs: 0)
+    monkeypatch.setattr(
+        daemon_module.time, "sleep", lambda _seconds: (_ for _ in ()).throw(KeyboardInterrupt)
+    )
+
+    with caplog.at_level(logging.INFO, logger="backend.core.use_cases.run_agent_daemon"):
+        with pytest.raises(KeyboardInterrupt):
+            daemon_module.run_agent_daemon(
+                contexts=[
+                    RepositoryRunContext(
+                        repo_id=REPO_ID,
+                        display_name="Keda Test",
+                        repo_path=tmp_path,
+                        config=AppConfig(),
+                    )
+                ],
+                interval=1,
+                agent="auto",
+                process_runner=MagicMock(),
+                github_client_factory=lambda _repo_path: MagicMock(),
+                parallel_limit_status_dir=tmp_path,
+                loaded_version="0.9.0",
+            )
+
+    assert "KedaCode daemon runtime source: /tmp/keda-worktrees/fix-stale" in caplog.text
+    assert "running from a temporary worktree" in caplog.text

@@ -82,8 +82,45 @@ class DiagnosedStalledRecoveryError(RecoveryStalledError):
         self.args = (f"{failure}\n{decision.render()}",)
 
 
+def _to_valid_recovery_decision(payload: object) -> RecoveryDecision | None:
+    """将已解析对象校验并转换为 :class:`RecoveryDecision`，不合法时返回 ``None``。"""
+    if not isinstance(payload, dict):
+        return None
+    fields = [payload.get(key) for key in RECOVERY_FIELDS]
+    if not all(isinstance(value, str) and value.strip() for value in fields):
+        return None
+    action, reason, evidence, next_action = (value.strip()[:4000] for value in fields)
+    if action not in RECOVERY_ACTIONS:
+        return None
+    return RecoveryDecision(action, reason, evidence, next_action)
+
+
+def _extract_last_recovery_decision(response_text: str) -> RecoveryDecision | None:
+    """从夹杂前后自然语言说明的文本中提取最后一个合法恢复决策 JSON 对象。"""
+    decoder = json.JSONDecoder()
+    last_valid_decision: RecoveryDecision | None = None
+    search_index = 0
+    while search_index < len(response_text):
+        brace_index = response_text.find("{", search_index)
+        if brace_index < 0:
+            break
+        try:
+            decoded_value, end_index = decoder.raw_decode(response_text, brace_index)
+        except ValueError:
+            search_index = brace_index + 1
+            continue
+        decision = _to_valid_recovery_decision(decoded_value)
+        if decision is not None:
+            last_valid_decision = decision
+        search_index = max(end_index, brace_index + 1)
+    return last_valid_decision
+
+
 def parse_recovery_decision(response: str) -> RecoveryDecision:
     """解析诊断 JSON；缺少证据或未知动作时保守保留不确定性。
+
+    模型在调用只读工具前常先输出一段自然语言说明，最后再返回 JSON；因此整段
+    ``json.loads`` 失败时会扫描并提取文本中最后一个合法的决策 JSON 对象。
 
     Args:
         response: 监督器返回的文本。
@@ -95,15 +132,15 @@ def parse_recovery_decision(response: str) -> RecoveryDecision:
     if normalized.startswith("```") and normalized.endswith("```"):
         normalized = "\n".join(normalized.splitlines()[1:-1])
     try:
-        payload = json.loads(normalized)
+        direct_payload = json.loads(normalized)
     except (ValueError, TypeError):
-        payload = None
-    if isinstance(payload, dict):
-        fields = [payload.get(key) for key in RECOVERY_FIELDS]
-        if all(isinstance(value, str) and value.strip() for value in fields):
-            action, reason, evidence, next_action = (value.strip()[:4000] for value in fields)
-            if action in RECOVERY_ACTIONS:
-                return RecoveryDecision(action, reason, evidence, next_action)
+        direct_payload = None
+    direct_decision = _to_valid_recovery_decision(direct_payload)
+    if direct_decision is not None:
+        return direct_decision
+    extracted_decision = _extract_last_recovery_decision(normalized)
+    if extracted_decision is not None:
+        return extracted_decision
     return RecoveryDecision(
         "uncertain",
         "诊断输出缺少有效动作、证据或下一步。",
