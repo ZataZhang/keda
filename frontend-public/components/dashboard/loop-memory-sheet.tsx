@@ -78,6 +78,28 @@ function LoopMemorySheet({ loop }: { loop: ConsoleLoopEntry }) {
     }
   }
 
+  /** 冲突后在弹窗内读取最新版本，保留用户输入供其核对。 */
+  async function refreshEdit() {
+    if (!editEntry) return;
+    setLoading(true);
+    try {
+      const latest = await fetchConsoleLoopMemory(loop.id);
+      setMemory(latest);
+      const currentEntry = latest.entries.find((entry) => entry.entry_id === editEntry.entry_id && entry.state === "active");
+      if (!currentEntry) {
+        setConflictMessage("该经验已被更改或移除，请复制草稿后关闭弹窗。");
+      } else {
+        setEditEntry(currentEntry);
+        setConflictMessage(null);
+        setLoadError(null);
+      }
+    } catch (error: unknown) {
+      setConflictMessage(errorMessage(error, "刷新失败"));
+    } finally {
+      setLoading(false);
+    }
+  }
+
   /** 按当前 revision 停用条目。 */
   async function disableEntry(entry: ConsoleLoopMemoryEntry) {
     if (!memory) return;
@@ -298,10 +320,15 @@ function LoopMemorySheet({ loop }: { loop: ConsoleLoopEntry }) {
             className="min-h-32"
             data-testid="loop-memory-edit-text"
           />
-          {conflictMessage ? <p className="text-xs text-amber-700 dark:text-amber-300" role="alert">{conflictMessage}。草稿保留；刷新后可按当前版本再次保存。</p> : null}
+          {conflictMessage ? (
+            <div className="space-y-2 text-xs text-amber-700 dark:text-amber-300" role="alert">
+              <p>{conflictMessage}。草稿保留；刷新后可按当前版本再次保存。</p>
+              <Button size="sm" variant="outline" disabled={loading || saving} onClick={() => void refreshEdit()}>刷新当前版本</Button>
+            </div>
+          ) : null}
           <DialogFooter>
             <Button variant="outline" disabled={saving} onClick={() => setEditEntry(null)}>取消</Button>
-            <Button disabled={saving || !draftText.trim()} onClick={() => void saveEdit()}>
+            <Button disabled={saving || loading || hasConflict || !draftText.trim()} onClick={() => void saveEdit()}>
               <Save size={14} aria-hidden /> {saving ? "保存中…" : "保存新版本"}
             </Button>
           </DialogFooter>
