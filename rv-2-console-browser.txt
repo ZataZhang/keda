@@ -1,0 +1,34 @@
+{
+  "result": "PASS",
+  "validation_layer": "生产 Next.js 静态构建由 FastAPI StaticFiles 实际托管；Playwright Chromium 真实点击 Dashboard 定时任务入口、打开 Radix Sheet，读取同源 FastAPI 与持久 SQLite 数据；未用 TestClient、API mock 或组件预览。仅 GitHub 与 Agent 边界在 RV-2 CLI 场景中使用本机 fixture。",
+  "route": "http://127.0.0.1:18321/app/dashboard/",
+  "interactions": [
+    "导航到 Dashboard 并加载实际生产静态产物",
+    "点击 data-testid=dashboard-view-loops 的定时任务入口",
+    "点击真实 loop 行内的记忆按钮",
+    "打开父级布局中的 Sheet 并读取真实 /loops/rv2-fixture-loop/memory API"
+  ],
+  "assertions": {
+    "dashboard_status": 200,
+    "loop_list_loaded": true,
+    "loop_memory_sheet_opened": true,
+    "pending_event_feedback_visible": true,
+    "sheet_bounds": {
+      "x": 928,
+      "y": 0,
+      "width": 672,
+      "height": 1100
+    },
+    "same_origin_api_responses": [
+      {
+        "status": 200,
+        "url": "http://127.0.0.1:18321/api/v1/agent-runner/console/loops"
+      },
+      {
+        "status": 200,
+        "url": "http://127.0.0.1:18321/api/v1/agent-runner/console/loops/rv2-fixture-loop/memory"
+      }
+    ]
+  },
+  "screenshot": "rv-2-loop-memory.png"
+}

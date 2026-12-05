@@ -1,0 +1,7 @@
+{
+  "baseline_commit": "ace6fb91",
+  "command": "kc memory show --repo-id rv3-fixture --loop rv3-fixture-loop --json",
+  "exit_code": 2,
+  "expected_fail": "No such command 'memory'.",
+  "output": "{\n  \"error\": \"usage_error\",\n  \"message\": \"No such command 'memory'.\",\n  \"suggestion\": \"kc --help\",\n  \"retryable\": false,\n  \"exit_code\": 2\n}"
+}

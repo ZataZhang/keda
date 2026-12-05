@@ -1,0 +1,7 @@
+{
+  "command": "UV_CACHE_DIR=/private/tmp/kc-issue-510-uv-cache uv run pytest tests/test_console_memory_store.py tests/test_console_loops_api.py -q --no-testmon",
+  "exit_code": 0,
+  "implementation_fingerprint_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stdout": ".............                                                            [100%]\n13 passed in 0.76s",
+  "stderr": ""
+}

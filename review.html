@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>KC Loop 记忆 · 本地验证呈递</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.6 system-ui, sans-serif; color: #182033; background: #f2f4f8; }
+      body { max-width: 1200px; margin: 0 auto; padding: 28px; }
+      header, section { background: white; border: 1px solid #dce2ed; border-radius: 14px; padding: 22px; margin: 0 0 22px; }
+      h1, h2, p { margin-top: 0; }
+      .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+      figure { margin: 0; }
+      img { display: block; width: 100%; height: auto; border: 1px solid #dce2ed; border-radius: 8px; }
+      figcaption { margin: 8px 2px; color: #46536b; font-size: 14px; }
+      .status { border-left: 4px solid #e4a02b; padding: 10px 14px; background: #fff8e8; }
+      code { overflow-wrap: anywhere; }
+      @media (max-width: 600px) { body { padding: 12px; } header, section { padding: 16px; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>KC 后台经验学习与 Loop 持续记忆</h1>
+      <p>本地 review bundle。两张运行截图来自生产 Dashboard、真实 Sheet/Dialog、FastAPI API 与隔离 SQLite；GitHub 和 Agent CLI 是本机 controlled fixture。</p>
+      <p class="status"><strong>验证状态：部分完成。</strong>RV-3 stale revision 返回 HTTP 409 并保留草稿；managed worker 在当前执行沙箱无法停止/重启，演示录屏与独立 verifier 仍待补。</p>
+    </header>
+    <section>
+      <h2>RV-2 · 上下轮交接与本机作用域</h2>
+      <p>期望检查：同一已登记 loop 的下一轮获得未被摘要覆盖的真实结果；其他独立 clone 不共享记忆。当前截图展示真实 Sheet、状态覆盖、待整理数量和来源记录。</p>
+      <div class="pair">
+        <figure>
+          <img src="../../../docs/prototypes/kc-loop-memory/assets/target.svg" alt="Loop 记忆静态目标草图" />
+          <figcaption>设计意图：PRD §7.7 静态目标图；不是生产验证。</figcaption>
+        </figure>
+        <figure>
+          <img src="rv-2-loop-memory.png" alt="生产 Dashboard 打开的 Loop 记忆 Sheet" />
+          <figcaption>Real user flow：生产 Dashboard → 定时任务 → Loop 记忆 Sheet → FastAPI / SQLite。外部 Agent/GitHub 使用 fixture。</figcaption>
+        </figure>
+      </div>
+      <p>机器记录：<a href="rv-2-loop.txt">rv-2-loop.txt</a>；UI 操作路径：<a href="rv-2-console-browser.txt">rv-2-console-browser.txt</a>。</p>
+    </section>
+    <section>
+      <h2>RV-3 · 更正冲突、停用与删除抑制</h2>
+      <p>期望检查：并发后旧 revision 保存返回 409 并保留编辑文本；下一轮不再使用停用或删除条目，旧材料重放也不复活条目。</p>
+      <div class="pair">
+        <figure>
+          <img src="../../../docs/prototypes/kc-loop-memory/assets/target.svg" alt="Loop 记忆编辑与冲突静态目标图" />
+          <figcaption>设计意图：同一目标图仅表达编辑/冲突布局。</figcaption>
+        </figure>
+        <figure>
+          <img src="rv-3-memory-conflict.png" alt="生产 Dialog 展示 HTTP 409 并保留用户草稿" />
+          <figcaption>Real user flow：生产 Dashboard → Sheet → 编辑 Dialog → 同源 API HTTP 409；旧草稿仍在输入框中。</figcaption>
+        </figure>
+      </div>
+      <p>机器记录：<a href="rv-3-memory-management.txt">rv-3-memory-management.txt</a>。当前未录制成功编辑后的独立演示，亦未证明 detached worker stop/restart。</p>
+    </section>
+    <section>
+      <h2>本地打开与复核</h2>
+      <p>绝对目录：<code id="path"></code></p>
+      <p>建议先看 PRD §1 行为样例、§7.6 oracle、§9.1 人读呈递区，再对照 RV-1/2/3 记录。</p>
+    </section>
+    <script>
+      document.getElementById("path").textContent = window.location.pathname;
+    </script>
+  </body>
+</html>

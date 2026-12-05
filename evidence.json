@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "rv-1：无笔记交付、安全执行器边界、阻塞/停止与重启接续",
+      "command": "UV_CACHE_DIR=/private/tmp/kc-issue-510-uv-cache uv run --project . python tasks/evidence/P1-FEAT-20261204-110547-kc-loop-memory-background-learning/scripts/rv1_unsafe_profile_oracle.py > tasks/evidence/P1-FEAT-20261204-110547-kc-loop-memory-background-learning/rv-1-unsafe-profile.txt && UV_CACHE_DIR=/private/tmp/kc-issue-510-uv-cache uv run --project . python tasks/evidence/P1-FEAT-20261204-110547-kc-loop-memory-background-learning/scripts/rv1_real_cli.py",
+      "evidence_files": [
+        "rv-1-unsafe-profile.txt",
+        "rv-1-background.txt"
+      ],
+      "output_summary": "PASS。read_only=true 但无 read_only_enforced 的学习执行器在当前实现被拒绝；故障注入绕过 profile 门禁时，负控子进程以 1 退出并命中“unsafe profile must not be invoked”，未注入的生产检查以 0 退出。真实 kc run 无 Agent 笔记仍记录 published 事实；worker 单独 PID 和空 TemporaryDirectory，停止后新 PID 重启，expired lease 被接管，revision 从 0 到 1，只应用一个工作项；来源与交付 worktree git status 均为空。旧基线 CLI memory 命令以 2 退出。",
+      "explanation": "安全负控使用实际 SubprocessContentGenerator 与 read_only-only AgentSpec，故障注入仅在隔离验证子进程中绕过安全 profile 选择，证明同一拒绝断言会变红；未注入时当前实现拒绝执行器。另一个端到端场景穿过真实 kc loop/run CLI、Git linked worktree、SQLite 和 PidfileProcessSupervisor 托管的独立 OS worker，验证无笔记交付、权限隔离、停止/重启与幂等接续。",
+      "risks": "GitHub 和模型调用为受控本机 fixture，因此不证明真实远端发布或真实模型质量；独立进程、权限边界、重启接续和工作区干净性由本地实际实现验证。",
+      "negative_control": "命令先运行 `rv1_unsafe_profile_oracle.py`：该脚本在隔离子进程中故障注入绕过 `_resolve_enforced_learning_profile`，使 read_only-only `generate` fixture 被实际调用；随后运行基线 CLI 缺少 `memory` 命令的负控。",
+      "expected_fail": "故障注入的子进程返回 1 并触发 `unsafe profile must not be invoked`；未注入的安全检查返回 0 且执行器调用日志不存在。端到端脚本还验证旧版 `kc memory worker status --json` 返回 2，当前实现完成隔离 worker 停止、重启和唯一 revision。"
+    },
+    {
+      "item_number": 2,
+      "item_name": "rv-2：跨工作副本 loop 交接、发布状态、未整理覆盖与生产 Console",
+      "command": "UV_CACHE_DIR=/private/tmp/kc-issue-510-uv-cache uv run --project . python tasks/evidence/P1-FEAT-20261204-110547-kc-loop-memory-background-learning/scripts/rv2_real_entry.py",
+      "evidence_files": [
+        "rv-2-loop.txt",
+        "rv-2-console-setup.txt",
+        "rv-2-console-browser.txt",
+        "rv-2-loop-memory.png"
+      ],
+      "output_summary": "PASS。旧基线第二个真实 linked worktree prompt 缺少 Loop memory；当前 loop 两轮分别经真实 kc loop/run 完成，第二轮收到第一轮 published handoff，未整理事件 coverage 显示 incomplete，开放 Issue 互斥继续生效；独立 clone 同名 scope 隔离，linked worktree 共享身份，memory.enabled=false 无 scope 写入。Playwright Chromium 通过生产 Dashboard 定时任务入口打开 Sheet，FastAPI 页面与 memory API 返回 200。",
+      "explanation": "负控与绿色执行使用真实 CLI、Git worktree、prompt 捕获、SQLite、生产构建静态页、FastAPI Console 路由和 Chromium 父级布局交互；摘要由真实事实事件合并，没有向 prompt/UI 预灌摘要。",
+      "risks": "GitHub 与执行 Agent 为本机 fixture；该环境验证用户流程和身份/调度行为，不代表真实 GitHub 服务或模型输出。",
+      "negative_control": "脚本用基线提交 ace6fb91 在两个真实 linked worktree 连续运行 loop，断言第二个 prompt 包含 Loop memory 和前轮 published 事实。",
+      "expected_fail": "基线第二个 prompt 缺 Loop memory 与 published handoff，`second_prompt_has_loop_memory=false`，对应断言非零退出；当前实现通过同一断言并输出本轮真实发生状态。"
+    },
+    {
+      "item_number": 3,
+      "item_name": "rv-3：真实 UI 更正、409 冲突、停用、逻辑删除及同名隔离",
+      "command": "UV_CACHE_DIR=/private/tmp/kc-issue-510-uv-cache uv run --project . python tasks/evidence/P1-FEAT-20261204-110547-kc-loop-memory-background-learning/scripts/rv3_storage_oracle.py",
+      "evidence_files": [
+        "rv-3-baseline.txt",
+        "rv-3-memory-management.txt",
+        "rv-3-memory-conflict.png",
+        "rv-3-memory-edit.png",
+        "rv-3-storage-regression.txt"
+      ],
+      "output_summary": "红控：基线 ace6fb91 的真实 CLI 对 `kc memory show` 返回退出码 2，错误为 `No such command 'memory'.`；绿测：当前 split tree 的 SQLite store 与 FastAPI Console API 回归为 13 passed。此前真实生产 Dialog stale PATCH 返回 HTTP 409 且保留草稿；编辑/停用在后续 prompt 生效，删除留下 tombstone，旧语义重放未复活条目，同名重建获得新 scope。worker stop/restart 未完成。",
+      "explanation": "rv3_storage_oracle.py 先从基线 commit 执行真实 `kc memory show` 负控并保存非零退出，再运行最终模块组合下的 SQLite CAS/tombstone 与 FastAPI 路由测试。rv-3-memory-management.txt 和截图保留生产 Dashboard → Sheet → Dialog 的 stale-write 负控；它们早于本次模块拆分，故不冒充 split tree 上完整 UI 重跑。",
+      "risks": "生产 UI 管理流程尚未在模块拆分后的最终树重跑。当前 runner sandbox 无法向 managed detached PID 发信号（EPERM），停止/重启及主演示视频仍未证明；独立 verifier 未给出 PASS。GitHub 与模型输出由 fixture 控制，不代表真实外部效果。",
+      "negative_control": "红控命令：UV_CACHE_DIR=/private/tmp/kc-issue-510-uv-cache uv run --project . python tasks/evidence/P1-FEAT-20261204-110547-kc-loop-memory-background-learning/scripts/rv3_storage_oracle.py。它在旧基线 ace6fb91 上真实调用 `kc memory show --repo-id rv3-fixture --loop rv3-fixture-loop --json`，然后才运行当前树绿测；历史 UI stale-write 注入另见 rv-3-memory-management.txt。",
+      "expected_fail": "基线命令必须非零退出 2 并输出 `No such command 'memory'.`，结果在 rv-3-baseline.txt；若 CAS 缺失，生产 Dialog stale PATCH 会返回 200 并覆盖较新 revision，HTTP 409/草稿保留断言将失败。当前 split tree store/API 回归为绿，但完整 UI/worker 生命周期仍阻塞。"
+    }
+  ]
+}

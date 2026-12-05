@@ -1,0 +1,17 @@
+{
+  "result": "PASS",
+  "validation_layer": "真实 kc CLI、真实 Git linked worktree、隔离 SQLite 与生产 Next.js/FastAPI Console 页面；仅 GitHub 与 Agent 边界使用本机 fixture",
+  "loop_id": "rv2-fixture-loop",
+  "repo_id": "rv2-fixture",
+  "repo_path": "/private/tmp/kc-issue-510-rv2-console-scene/scene/primary",
+  "linked_worktree": "/private/tmp/kc-issue-510-rv2-console-scene/scene/primary/.kc-worktrees/kc/fixture/loop-memory/issue-510",
+  "home": "/private/tmp/kc-issue-510-rv2-console-scene/scene/home",
+  "config_path": "/private/tmp/kc-issue-510-rv2-console-scene/scene/home/config.toml",
+  "console_database": "/private/tmp/kc-issue-510-rv2-console-scene/scene/home/.kedacode/console.db",
+  "issue_numbers": [
+    510,
+    511
+  ],
+  "open_issue_pause": "Loop 'rv2-fixture-loop' paused: previous Issue #510 is still open (agent/automated-review-passed); the next fire waits until it is closed (its PR merged) next_fire=2026-12-06T08:00:00+08:00.",
+  "second_prompt_has_memory": true
+}

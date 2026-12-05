@@ -1,0 +1,52 @@
+{
+  "result": "PASS",
+  "validation_layer": "real-entry sandbox: real kc CLI, local Git/bare remote/worktrees, SQLite and prompt; only GitHub/Agent external boundaries are fixtures",
+  "source": {
+    "commit": "1975da93a893d1d83d6926426720fa1d88f3672d",
+    "implementation_fingerprint_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "baseline_commit": "ace6fb91",
+    "external_fixture_sha256": "0391f5699e61045fc916e6fe8d32e57183706409863b9f1e61aeba6168eb913c"
+  },
+  "negative_control": {
+    "scenario": "two consecutive loop Issues through baseline CLI, second from a real linked worktree",
+    "second_prompt_has_loop_memory": false,
+    "expected_fail": "baseline second prompt has no Loop memory block and no published result handoff"
+  },
+  "green": {
+    "loop_id": "rv2-fixture-loop",
+    "scope_id": "d44f6571-851d-4d54-a40c-93ad7174baa2",
+    "first_issue": 510,
+    "second_issue": 511,
+    "first_run_exit": 0,
+    "second_run_exit": 0,
+    "first_worktree": "/private/var/folders/jl/9j2rmds528z0gl5xd89jmdfm0000gn/T/kc-rv2-pnpsfzhf/current-scene/primary/.kc-worktrees/kc/fixture/loop-memory/issue-510",
+    "published_handoff_in_second_prompt": true,
+    "unorganized_source_coverage": "incomplete",
+    "memory_revision": 0,
+    "covered_event_cursor": 0,
+    "latest_event_cursor": 2,
+    "pending_count": 2,
+    "open_issue_mutex": "Loop 'rv2-fixture-loop' paused: previous Issue #510 is still open (agent/automated-review-passed); the next fire waits until it is closed (its PR merged) next_fire=2026-12-06T08:00:00+08:00.",
+    "independent_clone_isolated": {
+      "scope_id": "d44f6571-851d-4d54-a40c-93ad7174baa2",
+      "latest_event_cursor": 0,
+      "sources": []
+    },
+    "disabled_loop": {
+      "issue": 512,
+      "run_exit": 0,
+      "memory_scope_rows": 0,
+      "scope_count_unchanged": true
+    },
+    "primary_and_linked_worktree_share_identity": true,
+    "independent_clone_increments_identity_scopes": true
+  },
+  "commands": [
+    "uv run --project <baseline> kc loop create/run",
+    "uv run --project <baseline> kc run --repo <worktree-1> --issue <n> --direct-pr --agent codex --yes",
+    "uv run kc loop create/run",
+    "uv run kc run --repo <worktree-1> --issue <n> --direct-pr --agent codex --yes",
+    "uv run kc memory show --repo <worktree-1> --loop rv2-fixture-loop --json"
+  ],
+  "note": "摘要 worker 未启动；第二轮 Agent 收到的是固定 revision 加入覆盖游标之后的真实运行事实，而非预制摘要。关闭 Issue 与 PR 合并只由外部 GitHub fixture 模拟，用于保留现有开放任务互斥语义。"
+}

@@ -1,0 +1,57 @@
+{
+  "result": "PASS_WITH_RUNTIME_LIMITATION",
+  "source": {
+    "commit": "ace6fb9157c2e1056466d5c9062749f09ee56f32",
+    "implementation_fingerprint_sha256": "4b04072db5db20cb820b98ae9203139d7f31a1fe9dcd02a6bc6c312cf7308aad"
+  },
+  "validation_layer": "Playwright Chromium clicked the production Dashboard loop row, Sheet, edit Dialog and delete confirmation. The browser used the actual FastAPI Console API; Runner, worker, CLI and SQLite used the isolated local fixtures. GitHub and model boundaries were controlled local executables.",
+  "negative_control": {
+    "scenario": "A real CLI write advanced the revision while the production Dialog retained an older expected_revision; the Dialog then submitted its stale draft.",
+    "expected_fail": "The stale PATCH returns HTTP 409 and preserves the edit draft; it must not overwrite the newer revision.",
+    "observed_http_status": 409,
+    "draft_retained": "并发冲突后必须保留的界面草稿。",
+    "screenshot": "rv-3-memory-conflict.png"
+  },
+  "green": {
+    "correction_issue": 525,
+    "corrected_entry_in_next_prompt": true,
+    "superseded_entry_absent": true,
+    "disable_issue": 526,
+    "disabled_entry_absent": true,
+    "delete_issue": 527,
+    "logical_tombstone_persisted": [
+      {
+        "suppression_id": "abbd09dfaf1245c9abb280b3e6ff177a",
+        "scope_id": "e6258edf-4241-4784-ac0d-3b091ebfcb61",
+        "entry_summary": "每轮开始前读取本轮关联的最新状态。",
+        "source_event_ids_json": "[\"4d1a20b2c6f2828249a50f01678cf5308545c0b9e0cc70ce1dcd7523662e95cd\"]",
+        "epoch": 2
+      }
+    ],
+    "worker_prompt_included_deleted_text_as_negative_constraint": true,
+    "replayed_deleted_entry_absent_from_next_prompt": true,
+    "same_name_recreated_issue": 528,
+    "old_scope_ids": [
+      "e6258edf-4241-4784-ac0d-3b091ebfcb61"
+    ],
+    "new_scope_id": "afb5df4f-e3be-4e33-bc80-598160fa8d41",
+    "new_scope_did_not_receive_old_human_or_deleted_text": true,
+    "deferred_retry": {
+      "issue": 521,
+      "automatic_retries_exhausted_then_deferred": true,
+      "explicit_cli_process_once_completed": true,
+      "durable_attempt_count": 3
+    }
+  },
+  "runtime_stop_attempt": {
+    "command": "kc memory worker stop --json",
+    "completed": false,
+    "observed_status_after_attempt": "running",
+    "limitation": "The managed detached PID could not be signaled in this execution sandbox (EPERM); the final stop attempt did not finish before the runner command timeout. Worker restart is not claimed as verified."
+  },
+  "commands": [
+    "node tasks/evidence/P1-FEAT-20261204-110547-kc-loop-memory-background-learning/scripts/rv3_manage_through_console.mjs",
+    "kc memory show --repo-id rv2-fixture --loop rv2-fixture-loop --json",
+    "kc memory worker status --json"
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "result": "PASS",
+  "controlled_boundary": "real local git/worktree, uv-run kc CLI, current process supervisor, SQLite, independent OS worker; GitHub and Codex are boundary fixtures",
+  "source": {
+    "commit": "1975da93a893d1d83d6926426720fa1d88f3672d",
+    "working_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "baseline_negative_control": {
+    "exit_code": 2,
+    "expected_fail": "{\n  \"error\": \"usage_error\",\n  \"message\": \"No such command 'memory'.\",\n  \"suggestion\": \"kc --help\",\n  \"retryable\": false,\n  \"exit_code\": 2\n}"
+  },
+  "issue_url": "https://github.com/fixture/loop-memory/issues/510",
+  "issue_number": "510",
+  "loop_create": "2026-12-05 21:14:18 - backend.core.use_cases.loop_create - INFO - loop_create.py:122 - Registered loop 'rv1-fixture-loop' -> next fire at 2026-12-06T00:00:00+00:00\nRegistered loop 'rv1-fixture-loop' (repo_id=rv1-fixture, schedule=0 0 * * *, output=issue, next_fire=2026-12-06T08:00:00+08:00).",
+  "loop_fire": "2026-12-05 21:14:19 - backend.core.use_cases.create_issue_from_prompt - INFO - create_issue_from_prompt.py:324 - Created GitHub Issue from prompt: https://github.com/fixture/loop-memory/issues/510\nLoop 'rv1-fixture-loop' fired: PRD=(none), issue=https://github.com/fixture/loop-memory/issues/510, next_fire=2026-12-06T08:00:00+08:00.",
+  "kc_run_exit": 0,
+  "memory_before": {
+    "revision": 0,
+    "last_outcome": "completed",
+    "learning_status": "pending",
+    "event_cursor": 0
+  },
+  "worker_pid": 57938,
+  "worker_restart_pid": 57959,
+  "worker_isolated_cwd": "/var/folders/jl/9j2rmds528z0gl5xd89jmdfm0000gn/T/kc-rv1-6wtfhn74/kc-loop-memory-0zznbae9",
+  "agent_profiles": [
+    "run",
+    "learning",
+    "learning"
+  ],
+  "revision_after_restart": 1,
+  "learning_status_after_restart": "current",
+  "completed_jobs": [
+    [
+      "done",
+      0
+    ]
+  ],
+  "published_article_sha": "388785f14611914509192e858e8357084d8f66ba",
+  "git_status_porcelain": "",
+  "runner_log_files": [
+    "logs/agent-runner/issues/rv1-fixture/issue-510-20261205-211420.log"
+  ],
+  "delivery_worktree_status_porcelain": "",
+  "source_worktree_list": "worktree /private/var/folders/jl/9j2rmds528z0gl5xd89jmdfm0000gn/T/kc-rv1-6wtfhn74/repo\nHEAD e27d7d3352eb259e0f51ac6731958ef4d0613815\nbranch refs/heads/main\n\nworktree /private/var/folders/jl/9j2rmds528z0gl5xd89jmdfm0000gn/T/kc-rv1-6wtfhn74/repo/.kc-worktrees/kc/fixture/loop-memory/issue-510\nHEAD 388785f14611914509192e858e8357084d8f66ba\nbranch refs/heads/kc/fixture/loop-memory/issue-510",
+  "github_fixture_calls": 99,
+  "worker_stop_status": "stopped",
+  "final_worker_stop_exit": 0,
+  "note": "Runner 自动产生 published 事实；Codex fixture 未调用 kc memory note。写入探针只进入 worker 的空 TemporaryDirectory。"
+}

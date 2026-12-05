@@ -1,0 +1,12 @@
+{
+  "result": "PASS",
+  "fault_injected_negative_control": {
+    "exit_code": 1,
+    "expected_fail": "unsafe profile must not be invoked"
+  },
+  "production_safe_profile_check": {
+    "exit_code": 0,
+    "stdout": ""
+  },
+  "scope": "actual SubprocessContentGenerator with a read_only-only generate profile"
+}
