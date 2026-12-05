@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -604,72 +605,110 @@ def ensure_validation_evidence_ready(
     """
     if not validation_required(issue.body, config):
         return
+    gate_failures: list[ValidationEvidenceError] = []
+
+    def _collect(check_fn: Callable[[], None]) -> None:
+        try:
+            check_fn()
+        except ValidationEvidenceError as exc:
+            gate_failures.append(exc)
+
     # 前端改动强制视觉证据（fail-closed，按 diff 判定，独立于 verifier）。
-    ensure_frontend_visual_evidence(issue, worktree_path, config, process_runner)
+    _collect(lambda: ensure_frontend_visual_evidence(issue, worktree_path, config, process_runner))
     evidence_files = list_evidence_files(worktree_path, config, issue)
     evidence_dir_text = resolve_issue_evidence_relpath(config, issue)
     if not evidence_files:
         # 证据目录为空 = 验证根本没跑过，保持真失败分类（整轮重跑），不进收尾层。
-        raise ValidationEvidenceError(
-            "Realistic Validation evidence is required but "
-            f"`{evidence_dir_text}/` is empty or missing. "
-            "Actually execute the PRD's Realistic Validation Plan through "
-            "real entry points and save evidence files (PNG screenshots for "
-            "UI behavior, captured terminal output as .txt for CLI behavior) "
-            "named like `rv-1-<slug>.png` into that directory. Multi-step or "
-            "async UI flows (click → wait → result) need a screen recording "
-            "(`rv-1-<slug>.mp4`) instead of a single still."
+        gate_failures.append(
+            ValidationEvidenceError(
+                "Realistic Validation evidence is required but "
+                f"`{evidence_dir_text}/` is empty or missing. "
+                "Actually execute the PRD's Realistic Validation Plan through "
+                "real entry points and save evidence files (PNG screenshots for "
+                "UI behavior, captured terminal output as .txt for CLI behavior) "
+                "named like `rv-1-<slug>.png` into that directory. Multi-step or "
+                "async UI flows (click → wait → result) need a screen recording "
+                "(`rv-1-<slug>.mp4`) instead of a single still."
+            )
         )
-    video_evidence_files = list_video_evidence_files(evidence_files)
-    if video_evidence_files:
-        if process_runner is not None:
-            ensure_video_evidence_healthy(video_evidence_files, worktree_path, process_runner)
-        ensure_video_evidence_embedded(
-            video_evidence_files, resolve_issue_evidence_dir(worktree_path, config, issue)
-        )
-    if has_structured_evidence_marker(issue.body):
-        checklist_items = extract_realistic_validation_items(issue.body)
+    else:
         resolved_evidence_dir = resolve_issue_evidence_dir(worktree_path, config, issue)
-        validate_evidence_manifest(
-            issue_body=issue.body,
-            checklist_items=checklist_items,
-            worktree_path=worktree_path,
-            config=config,
-            evidence_dir=resolved_evidence_dir,
-        )
-        # FR-11a: artifact health hard layer (machine-checkable assertions).
-        # Skip when process_runner is None (caller did not wire it) to keep the
-        # legacy non-structured callers working.
-        if config.validation.artifact_health_enabled and process_runner is not None:
-            manifest = load_evidence_manifest(
-                worktree_path, config, evidence_dir=resolved_evidence_dir
+        video_evidence_files = list_video_evidence_files(evidence_files)
+        if video_evidence_files:
+            if process_runner is not None:
+                _collect(
+                    lambda: ensure_video_evidence_healthy(
+                        video_evidence_files, worktree_path, process_runner
+                    )
+                )
+            _collect(
+                lambda: ensure_video_evidence_embedded(video_evidence_files, resolved_evidence_dir)
             )
-            validate_evidence_artifacts(
-                manifest,
-                worktree_path,
-                config,
-                process_runner,
+        if has_structured_evidence_marker(issue.body):
+            checklist_items = extract_realistic_validation_items(issue.body)
+            manifest_failure_count = len(gate_failures)
+            _collect(
+                lambda: validate_evidence_manifest(
+                    issue_body=issue.body,
+                    checklist_items=checklist_items,
+                    worktree_path=worktree_path,
+                    config=config,
+                    evidence_dir=resolved_evidence_dir,
+                )
             )
+            # FR-11a: artifact health hard layer (machine-checkable assertions).
+            if (
+                len(gate_failures) == manifest_failure_count
+                and config.validation.artifact_health_enabled
+                and process_runner is not None
+            ):
+                manifest = load_evidence_manifest(
+                    worktree_path, config, evidence_dir=resolved_evidence_dir
+                )
+                _collect(
+                    lambda: validate_evidence_artifacts(
+                        manifest, worktree_path, config, process_runner
+                    )
+                )
+        elif evidence_format_check_required(issue.body, config):
+            coverage_problems = collect_evidence_coverage_problems(
+                extract_realistic_validation_items(issue.body),
+                evidence_files,
+                issue_body=issue.body,
+            )
+            if coverage_problems:
+                problems_text = "\n".join(
+                    f"- {coverage_problem}" for coverage_problem in coverage_problems
+                )
+                # 覆盖对不上 = 有条目没真跑过，保持真失败分类，不进收尾层。
+                gate_failures.append(
+                    ValidationEvidenceError(
+                        "Realistic Validation evidence does not match the checklist:\n"
+                        f"{problems_text}\n"
+                        "Each checklist item needs its own evidence file numbered "
+                        "`rv-<item-number>-<slug>.<ext>`, in the file format the item "
+                        "names (screenshot → image, pdf → .pdf, txt → .txt, and so on). "
+                        "Execute every item through the real entry point it describes — "
+                        "fakes, mocks, or TestClient substitutes do not satisfy the item."
+                    )
+                )
+    if not gate_failures:
         return
-    if not evidence_format_check_required(issue.body, config):
-        return
-    coverage_problems = collect_evidence_coverage_problems(
-        extract_realistic_validation_items(issue.body),
-        evidence_files,
-        issue_body=issue.body,
+    if len(gate_failures) == 1:
+        raise gate_failures[0]
+    aggregated_lines = "\n".join(
+        f"{index}. {failure}" for index, failure in enumerate(gate_failures, start=1)
     )
-    if coverage_problems:
-        problems_text = "\n".join(f"- {coverage_problem}" for coverage_problem in coverage_problems)
-        # 覆盖对不上 = 有条目没真跑过，保持真失败分类，不进收尾层。
-        raise ValidationEvidenceError(
-            "Realistic Validation evidence does not match the checklist:\n"
-            f"{problems_text}\n"
-            "Each checklist item needs its own evidence file numbered "
-            "`rv-<item-number>-<slug>.<ext>`, in the file format the item "
-            "names (screenshot → image, pdf → .pdf, txt → .txt, and so on). "
-            "Execute every item through the real entry point it describes — "
-            "fakes, mocks, or TestClient substitutes do not satisfy the item."
-        )
+    aggregated_kind = (
+        DeliveryGateFailureKind.SUBSTANTIVE
+        if any(failure.kind is DeliveryGateFailureKind.SUBSTANTIVE for failure in gate_failures)
+        else gate_failures[0].kind
+    )
+    raise ValidationEvidenceError(
+        f"Multiple Realistic Validation evidence gate issues detected ({len(gate_failures)}); "
+        f"fix all of them before finishing this attempt:\n{aggregated_lines}",
+        kind=aggregated_kind,
+    )
 
 
 _RV_REEXEC_CACHE_RELPATH = ".kedacode/rv_reexec_cache.json"

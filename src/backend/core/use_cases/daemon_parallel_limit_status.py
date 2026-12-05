@@ -201,6 +201,71 @@ def describe_daemon_version(version_check: DaemonVersionCheck | None) -> str:
     return version_check.loaded_version
 
 
+@dataclass(frozen=True)
+class RuntimeSourceDiagnostic:
+    """当前常驻进程加载的后端源码根目录诊断结果。
+
+    Attributes:
+        source_root: 已加载 ``backend`` 包所在的源码根目录（如 ``<repo>/src``）。
+        exists: 该源码根目录目前在磁盘上是否仍然存在。
+        is_worktree: 源码根目录是否位于临时 worktree 目录（``*-worktrees`` 或
+            ``.kc-worktrees``）下；editable 安装指向临时 worktree 时，删除该
+            worktree 会导致常驻 daemon 在后续懒加载模块时报 ``ModuleNotFoundError``。
+        warning: 存在风险时的明确中文告警文案；健康时为 ``None``。
+    """
+
+    source_root: str
+    exists: bool
+    is_worktree: bool
+    warning: str | None
+
+
+def inspect_runtime_source(backend_file: Path | None = None) -> RuntimeSourceDiagnostic:
+    """检查当前进程加载的 ``backend`` 源码路径是否存在及是否指向临时 worktree。
+
+    Args:
+        backend_file: 可选的 ``backend/__init__.py`` 路径（便于单测注入）；省略时
+            读取当前已导入的 :mod:`backend` 模块位置。
+
+    Returns:
+        :class:`RuntimeSourceDiagnostic` 诊断快照。
+    """
+    if backend_file is None:
+        import backend as loaded_backend
+
+        raw_file = getattr(loaded_backend, "__file__", None)
+        if not raw_file:
+            return RuntimeSourceDiagnostic(
+                source_root="unknown", exists=True, is_worktree=False, warning=None
+            )
+        resolved_init = Path(raw_file)
+    else:
+        resolved_init = backend_file
+    source_root_path = resolved_init.parent.parent
+    source_root_text = str(source_root_path)
+    exists = source_root_path.exists()
+    is_worktree = any(
+        part == ".kc-worktrees" or part.endswith("-worktrees") for part in source_root_path.parts
+    )
+    warning: str | None = None
+    if not exists:
+        warning = (
+            f"当前 KedaCode 运行源码目录已不存在 ({source_root_text})，常驻进程在后续"
+            "懒加载模块时会报 ModuleNotFoundError；请从主仓库重装 kc 并重启 daemon。"
+        )
+    elif is_worktree:
+        warning = (
+            f"当前 KedaCode 源码目录位于临时 worktree ({source_root_text})，"
+            "清理该 worktree 后常驻 daemon 会在运行中缺模块；建议改从主仓库安装并重启 daemon。"
+        )
+    return RuntimeSourceDiagnostic(
+        source_root=source_root_text,
+        exists=exists,
+        is_worktree=is_worktree,
+        warning=warning,
+    )
+
+
 def clear_daemon_parallel_limit_status(lock_dir: Path, repo_ids: list[str]) -> None:
     """daemon 退出时删除自己写出的状态文件（只删 PID 是本进程的那些）。"""
     current_pid = os.getpid()
@@ -219,12 +284,14 @@ __all__ = [
     "DaemonParallelLimitStatus",
     "DaemonVersionCheck",
     "DaemonVersionStatus",
+    "RuntimeSourceDiagnostic",
     "check_daemon_version",
     "clear_daemon_parallel_limit_status",
     "daemon_parallel_limit_status_path",
     "daemon_version_fields",
     "describe_daemon_version",
     "describe_parallel_limit_status",
+    "inspect_runtime_source",
     "parallel_limit_status_fields",
     "read_daemon_parallel_limit_status",
     "write_daemon_parallel_limit_status",

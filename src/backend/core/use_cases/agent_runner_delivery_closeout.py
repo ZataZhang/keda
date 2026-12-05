@@ -29,10 +29,14 @@ from backend.core.use_cases.agent_runner_closeout import (
     run_closeout_agent,
     summarize_closeout_changes,
 )
+from backend.core.use_cases.agent_runner_feedback import format_prd_delivery_failure
 from backend.core.use_cases.agent_runner_validation import (
     ensure_no_misplaced_evidence_helpers,
     ensure_validation_commands_pass,
     ensure_validation_evidence_ready,
+)
+from backend.core.use_cases.agent_runner_video_evidence import (
+    format_supplemental_evidence_gate_note,
 )
 from backend.core.use_cases.lifecycle_agent_resolution import (
     resolve_lifecycle_agent,
@@ -89,6 +93,34 @@ def _render_discarded_closeout_note(result: _CloseoutAttemptResult) -> str:
         "\n\nA delivery-closeout pass already ran for this failure and its checklist edits "
         "were rolled back (keep that in mind; do not assume they are still applied). "
         "Runner-measured record of what it did:\n" + result.discarded_detail
+    )
+
+
+def _render_prd_recovery_note(
+    request: AgentExecutionRequest,
+    gate_failure: DeliveryGateError,
+    closeout_result: _CloseoutAttemptResult,
+) -> str:
+    """组装 PRD 交付门禁失败后的恢复摘要，并附带证据与脚本门禁的只读探测结果。
+
+    Args:
+        request: 当前执行请求上下文。
+        gate_failure: 本次 PRD 交付门禁抛出的失败异常。
+        closeout_result: 本次收尾 pass 的结果。
+
+    Returns:
+        供下一次恢复轮次使用的完整失败摘要文本。
+    """
+    return (
+        format_prd_delivery_failure(str(gate_failure))
+        + _render_discarded_closeout_note(closeout_result)
+        + format_supplemental_evidence_gate_note(
+            request.issue,
+            request.worktree_path,
+            request.config,
+            request.process_runner,
+            skip_evidence_gate=request.publish_stage.skips_review_and_repo_verification,
+        )
     )
 
 

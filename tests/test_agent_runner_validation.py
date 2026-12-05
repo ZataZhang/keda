@@ -3187,3 +3187,45 @@ def test_ensure_validation_commands_pass_accepts_legacy_manifest_without_asserti
         _issue(body=_STRUCTURED_ISSUE_BODY), tmp_path, _legacy_config(), runner
     )
     assert ["bash", "-lc", "demo run"] in runner.raw_calls
+
+
+def test_ensure_validation_evidence_ready_aggregates_multiple_gate_failures(
+    tmp_path: Path,
+) -> None:
+    """前端视觉证据缺失与证据目录为空同时存在时应聚合上报，且保持真失败分类。"""
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    worktree = _init_git_worktree_with_change(tmp_path, "frontend-admin/src/page.tsx")
+
+    with pytest.raises(ValidationEvidenceError) as exc_info:
+        ensure_validation_evidence_ready(_issue(), worktree, _legacy_config(), SubprocessRunner())
+
+    error_text = str(exc_info.value)
+    assert "Multiple Realistic Validation evidence gate issues detected (2)" in error_text
+    assert "Frontend changes were made but no visual evidence" in error_text
+    assert "is empty or missing" in error_text
+    assert exc_info.value.kind is DeliveryGateFailureKind.SUBSTANTIVE
+
+
+def test_ensure_validation_evidence_ready_keeps_closeout_kind_for_all_closeout_failures(
+    tmp_path: Path,
+) -> None:
+    """所有聚合失败均为收尾类（缺前端视觉证据 + manifest 格式错）时保留收尾分类。"""
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    worktree = _init_git_worktree_with_change(tmp_path, "frontend-admin/src/panel.tsx")
+    evidence_dir = worktree / ".iar" / "evidence"
+    _write_manifest(evidence_dir, version=2)
+    (evidence_dir / "rv-1-run.txt").write_text("run output", encoding="utf-8")
+    (evidence_dir / "rv-2-serve.txt").write_text("serve output", encoding="utf-8")
+
+    with pytest.raises(ValidationEvidenceError) as exc_info:
+        ensure_validation_evidence_ready(
+            _structured_issue(), worktree, _legacy_config(), SubprocessRunner()
+        )
+
+    error_text = str(exc_info.value)
+    assert "Multiple Realistic Validation evidence gate issues detected (2)" in error_text
+    assert "Frontend changes were made but no visual evidence" in error_text
+    assert "version must be 1, got 2" in error_text
+    assert exc_info.value.kind is DeliveryGateFailureKind.FRONTEND_VISUAL_EVIDENCE_MISSING

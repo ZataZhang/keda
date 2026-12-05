@@ -68,6 +68,7 @@ from backend.core.use_cases.agent_daemon_shutdown import (
 from backend.core.use_cases.daemon_parallel_limit_status import (
     DaemonParallelLimitStatus,
     clear_daemon_parallel_limit_status,
+    inspect_runtime_source,
     write_daemon_parallel_limit_status,
 )
 from backend.core.use_cases.daemon_single_instance import consume_daemon_wakeup
@@ -245,6 +246,10 @@ def run_agent_daemon(
             解析版本，升级后仍报告启动时的值。
     """
     require_posix_process_groups("kc daemon")
+    runtime_source = inspect_runtime_source()
+    _logger.info("KedaCode daemon runtime source: %s", runtime_source.source_root)
+    if runtime_source.warning:
+        _logger.warning("%s", runtime_source.warning)
     previous_sigterm_handler: Any = signal.getsignal(signal.SIGTERM)
     sigusr1 = getattr(signal, "SIGUSR1", None)
     previous_sigusr1_handler: Any = signal.getsignal(sigusr1) if sigusr1 is not None else None

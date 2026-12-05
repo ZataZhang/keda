@@ -149,3 +149,35 @@ def test_pr_comment_without_video_has_no_summary(tmp_path: Path) -> None:
 def test_pr_comment_survives_unreadable_video(tmp_path: Path) -> None:
     comment = _flat_comment(tmp_path, ("rv-1-missing.mp4",))
     assert "size unknown" in comment
+
+
+def test_format_supplemental_evidence_gate_note_reports_and_respects_skip(tmp_path: Path) -> None:
+    """PRD 门禁失败时顺带收集只读证据问题；跳过标志或证据齐全时返回空字符串。"""
+    from backend.core.shared.models.agent_runner import IssueSummary
+    from backend.core.use_cases.agent_runner_video_evidence import (
+        format_supplemental_evidence_gate_note,
+    )
+    from tests.test_agent_runner_structured_evidence import _legacy_config
+
+    issue = IssueSummary(
+        number=199,
+        title="组织 Agent",
+        url="https://example.test/199",
+        body="## Realistic Validation Plan\n- [ ] Run rv-1 CLI check (txt)\n",
+        labels=(),
+    )
+    config = _legacy_config()
+
+    note = format_supplemental_evidence_gate_note(issue, tmp_path, config)
+    assert "Additional delivery gate issues found" in note
+    assert "is empty or missing" in note
+
+    assert (
+        format_supplemental_evidence_gate_note(issue, tmp_path, config, skip_evidence_gate=True)
+        == ""
+    )
+
+    evidence_dir = tmp_path / ".iar" / "evidence"
+    evidence_dir.mkdir(parents=True)
+    (evidence_dir / "rv-1-cli.txt").write_text("passed", encoding="utf-8")
+    assert format_supplemental_evidence_gate_note(issue, tmp_path, config) == ""

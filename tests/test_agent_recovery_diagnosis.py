@@ -306,3 +306,47 @@ def test_stalled_diagnosis_keeps_publication_boundary(request_context, monkeypat
         diagnosis.execute_with_recovery_diagnosis(request_context, execute)
     assert not isinstance(caught.value, MaxRetriesExceededError)
     assert caught.value.decision.action == action
+
+
+def test_parse_recovery_decision_extracts_json_after_prose_prefix():
+    """监督输出在最终 JSON 前带说明文本时，仍能提取有效决策对象。"""
+    payload = {
+        "action": "continue",
+        "reason": "前几轮是证据门禁串行打断，剩余路径清晰",
+        "evidence": "tasks/evidence/issue-199/evidence.json",
+        "next_action": "一次补齐截图与清单并重试",
+    }
+    raw_output = (
+        "我会只读核对最新证据目录与 PRD 清单，确认是否可继续自动恢复。\n"
+        f"{json.dumps(payload, ensure_ascii=False)}\n"
+    )
+    decision = diagnosis.parse_recovery_decision(raw_output)
+    assert decision.action == "continue"
+    assert decision.reason == payload["reason"]
+    assert decision.evidence == payload["evidence"]
+    assert decision.next_action == payload["next_action"]
+
+
+def test_parse_recovery_decision_uses_last_valid_object_and_ignores_noise():
+    """前置噪声花括号或中间不完整对象不影响末尾最终 JSON 的解析。"""
+    earlier_payload = {
+        "action": "switch",
+        "reason": "初步猜测需要切换",
+        "evidence": "draft.log",
+        "next_action": "先复核",
+    }
+    final_payload = {
+        "action": "human",
+        "reason": "缺少外部凭证，无法自动补齐",
+        "evidence": "auth.log:12",
+        "next_action": "请人工配置凭证后重试",
+    }
+    raw_output = (
+        '检查日志中的片段 {not valid json} 与不完整结构 {"action": "switch"}。\n'
+        f"中间结论：{json.dumps(earlier_payload, ensure_ascii=False)}\n"
+        f"最终结论：\n```json\n{json.dumps(final_payload, ensure_ascii=False)}\n```\n"
+        "以上为全部核查结果。"
+    )
+    decision = diagnosis.parse_recovery_decision(raw_output)
+    assert decision.action == "human"
+    assert decision.evidence == "auth.log:12"

@@ -282,11 +282,16 @@ def edit_issue_labels(
         delete_endpoint = f"{labels_endpoint}/{encoded_label}"
         delete_command = ["gh", "api", "-X", "DELETE", delete_endpoint]
 
-        send_label_removal = partial(send_github_write_command, client, delete_command)
+        send_label_removal = partial(
+            send_github_write_command,
+            client,
+            delete_command,
+            accept_failure=_is_missing_label_text,
+        )
 
-        def reconcile_label_removal() -> str | None:
+        def reconcile_label_removal(_label: str = label) -> str | None:
             current_label_names = client._list_issue_label_names(issue_number)
-            return f"issue:{issue_number}" if label not in current_label_names else None
+            return f"issue:{issue_number}" if _label not in current_label_names else None
 
         if recovery_store is None:
             send_label_removal()
@@ -307,23 +312,29 @@ def edit_issue_labels(
             )
 
 
-def _is_missing_label_error(exc: subprocess.CalledProcessError) -> bool:
-    """Return True when a failed ``gh issue edit`` looks like a missing-label error.
+def _is_missing_label_text(diagnostic_text: str) -> bool:
+    """判断 GitHub 标签操作错误文本是否属于“标签已不存在”类 404。"""
+    lowered = diagnostic_text.lower()
+    return (
+        "not found" in lowered
+        or "label does not exist" in lowered
+        or "could not resolve to a repositorylabel" in lowered.replace(" ", "")
+    )
 
-    GitHub surfaces the missing-label case in two shapes depending on the
-    CLI version:
+
+def _is_missing_label_error(exc: subprocess.CalledProcessError) -> bool:
+    """Return True when a failed GitHub label command reports a missing label.
+
+    GitHub surfaces the missing-label case in three shapes depending on the
+    CLI/REST path:
 
     - ``'validation/verifier-passed' not found``
     - ``Could not resolve to a RepositoryLabel with the name '...'``
+    - ``gh: Label does not exist (HTTP 404)``
 
-    Both indicate the same root cause: the repository does not yet have the
-    label. Other failures (network, auth, permission) bubble up unchanged.
+    Other failures (network, auth, permission) bubble up unchanged.
     """
-    combined = (exc.stderr or "") + "\n" + (exc.output or "")
-    lowered = combined.lower()
-    return "not found" in lowered or "could not resolve to a repositorylabel" in lowered.replace(
-        " ", ""
-    )
+    return _is_missing_label_text((exc.stderr or "") + "\n" + (exc.output or ""))
 
 
 def _build_ensure_label_command(label: str) -> list[str]:
