@@ -15,14 +15,15 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from backend.core.shared.interfaces.loop_memory import LoopMemoryOccurrence
 from backend.core.shared.interfaces.loop_scheduler import ILoopStateStore
-from backend.infrastructure.file_lock import file_lock
 from backend.core.shared.models import product_identity
 from backend.core.shared.models.loop import (
     LoopManager,
@@ -31,6 +32,7 @@ from backend.core.shared.models.loop import (
     LoopScheduleKind,
     LoopTask,
 )
+from backend.infrastructure.file_lock import file_lock
 
 
 # ---------------------------------------------------------------------------
@@ -63,13 +65,21 @@ def _task_from_dict(payload: dict[str, Any]) -> LoopTask:
     recipe_path_text = payload.get("recipe_path", "")
     recipe_path = Path(recipe_path_text) if recipe_path_text else Path()
     labels_payload = payload.get("labels") or ()
+    loop_id = str(payload.get("id", ""))
+    repo_id = str(payload.get("repo_id", ""))
+    created_at = str(payload.get("created_at", ""))
+    scope_seed = f"{repo_id}:{loop_id}:{created_at}"
+    memory_scope_id = str(
+        payload.get("memory_scope_id")
+        or uuid.uuid5(uuid.NAMESPACE_URL, f"kedacode-loop-memory:{scope_seed}")
+    )
     return LoopTask(
-        id=str(payload.get("id", "")),
+        id=loop_id,
         recipe_path=recipe_path,
-        repo_id=str(payload.get("repo_id", "")),
+        repo_id=repo_id,
         schedule=schedule,
         enabled=bool(payload.get("enabled", True)),
-        created_at=str(payload.get("created_at", "")),
+        created_at=created_at,
         last_fire_at=payload.get("last_fire_at"),
         next_fire_at=payload.get("next_fire_at"),
         fire_count=int(payload.get("fire_count", 0)),
@@ -88,6 +98,7 @@ def _task_from_dict(payload: dict[str, Any]) -> LoopTask:
         skip_when=payload.get("skip_when"),
         output=str(payload.get("output", LoopOutput.PRD.value)),
         last_skip_reason=payload.get("last_skip_reason"),
+        memory_scope_id=memory_scope_id,
     )
 
 
@@ -121,6 +132,7 @@ def _task_to_dict(task: LoopTask) -> dict[str, Any]:
         "skip_when": task.skip_when,
         "output": task.output,
         "last_skip_reason": task.last_skip_reason,
+        "memory_scope_id": task.memory_scope_id,
     }
 
 
@@ -146,6 +158,7 @@ class JsonLoopStateStore(ILoopStateStore):
         """
         self._state_path: Path = (state_path or resolve_loop_state_path()).resolve()
         self._tasks_by_id: dict[str, LoopTask] = {}
+        self._occurrences_by_issue: dict[tuple[str, int], LoopMemoryOccurrence] = {}
         self._loaded: bool = False
 
     @property
@@ -183,7 +196,32 @@ class JsonLoopStateStore(ILoopStateStore):
                 ) from exc
             if task.id:
                 tasks[task.id] = task
+        raw_occurrences = payload.get("memory_occurrences", [])
+        occurrences: dict[tuple[str, int], LoopMemoryOccurrence] = {}
+        if isinstance(raw_occurrences, list):
+            for raw_occurrence in raw_occurrences:
+                if not isinstance(raw_occurrence, dict):
+                    continue
+                try:
+                    occurrence = LoopMemoryOccurrence(
+                        occurrence_id=str(raw_occurrence["occurrence_id"]),
+                        repo_id=str(raw_occurrence["repo_id"]),
+                        issue_number=int(raw_occurrence["issue_number"]),
+                        issue_url=str(raw_occurrence["issue_url"]),
+                        loop_id=str(raw_occurrence["loop_id"]),
+                        scope_id=str(raw_occurrence["scope_id"]),
+                        repository_identity=str(raw_occurrence["repository_identity"]),
+                        parameters_hash=str(raw_occurrence.get("parameters_hash", "")),
+                        created_at=str(raw_occurrence["created_at"]),
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"Loop state file {self._state_path} contains an invalid memory "
+                        f"occurrence: {exc}"
+                    ) from exc
+                occurrences[(occurrence.repo_id, occurrence.issue_number)] = occurrence
         self._tasks_by_id = tasks
+        self._occurrences_by_issue = occurrences
         self._loaded = True
 
     def _ensure_loaded(self) -> None:
@@ -199,6 +237,31 @@ class JsonLoopStateStore(ILoopStateStore):
         """Return the task with the given id or ``None`` if missing."""
         self._ensure_loaded()
         return self._tasks_by_id.get(loop_id)
+
+    def record_loop_memory_occurrence(self, occurrence: LoopMemoryOccurrence) -> None:
+        """在 loop 状态中持久化 issue 与 scope 的精确绑定。"""
+        with self._write_lock():
+            self.load()
+            occurrence_key = (occurrence.repo_id, occurrence.issue_number)
+            existing_occurrence = self._occurrences_by_issue.get(occurrence_key)
+            if existing_occurrence is not None:
+                if (
+                    existing_occurrence.issue_url != occurrence.issue_url
+                    or existing_occurrence.scope_id != occurrence.scope_id
+                ):
+                    raise ValueError(
+                        "Loop occurrence is already bound to a different Issue or memory scope."
+                    )
+                return
+            self._occurrences_by_issue[occurrence_key] = occurrence
+            self._flush()
+
+    def find_loop_memory_occurrence(
+        self, *, repo_id: str, issue_number: int
+    ) -> LoopMemoryOccurrence | None:
+        """按仓库标识与 Issue 编号查找已登记的 loop occurrence。"""
+        self._ensure_loaded()
+        return self._occurrences_by_issue.get((repo_id, issue_number))
 
     @contextmanager
     def _write_lock(self) -> Iterator[None]:
@@ -229,10 +292,27 @@ class JsonLoopStateStore(ILoopStateStore):
         """Write the in-memory cache to disk atomically."""
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
         ordered_tasks = [self._tasks_by_id[task_id] for task_id in sorted(self._tasks_by_id)]
+        ordered_occurrences = [
+            self._occurrences_by_issue[key] for key in sorted(self._occurrences_by_issue)
+        ]
         payload = {
             "version": 1,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "tasks": [_task_to_dict(task) for task in ordered_tasks],
+            "memory_occurrences": [
+                {
+                    "occurrence_id": occurrence.occurrence_id,
+                    "repo_id": occurrence.repo_id,
+                    "issue_number": occurrence.issue_number,
+                    "issue_url": occurrence.issue_url,
+                    "loop_id": occurrence.loop_id,
+                    "scope_id": occurrence.scope_id,
+                    "repository_identity": occurrence.repository_identity,
+                    "parameters_hash": occurrence.parameters_hash,
+                    "created_at": occurrence.created_at,
+                }
+                for occurrence in ordered_occurrences
+            ],
         }
         tmp_path = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
         with open(tmp_path, "w", encoding="utf-8") as tmp_file:

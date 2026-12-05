@@ -11,6 +11,7 @@ objects; serialization to / from disk lives in
 from __future__ import annotations
 
 import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -214,6 +215,7 @@ class LoopTask:
             任务总是由配方带着显式的 ``output`` 进来，默认 ``issue``。
         last_skip_reason: 最近一次未造票的原因（活动 Issue 暂停 / 条件跳过）；
             成功触发后清空，供 ``kc loop list`` 展示。
+        memory_scope_id: 稳定的跨工作副本 loop 记忆身份。
     """
 
     id: str
@@ -240,6 +242,7 @@ class LoopTask:
     run_now: bool = False
     pre_command: str | None = None
     timezone_name: str | None = None
+    memory_scope_id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
 
 # ---------------------------------------------------------------------------

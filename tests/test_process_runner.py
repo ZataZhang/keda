@@ -2113,3 +2113,105 @@ def test_content_generator_plain_path_child_env_is_sanitized(
 
     assert result.return_code == 0
     _assert_child_env_sanitized(probe_file.read_text(encoding="utf-8"))
+
+
+def test_loop_memory_generator_does_not_inherit_runner_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """后台学习生成器只继承启动 CLI 所需的环境，不传递 runner 凭据。"""
+    from backend.core.shared.models.agent_runner import AppConfig, MemoryConfig
+    from backend.core.shared.models.agent_spec import (
+        AGENT_PROFILE_JUDGE,
+        AgentProfileSpec,
+        AgentSpec,
+    )
+    from backend.engines.agent_runner.factories.content_generators import (
+        SubprocessContentGenerator,
+    )
+
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_runner_test_secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_runner_test_secret")
+    monkeypatch.setenv("KC_MEMORY_ENV_PROBE", "must-not-leak")
+    probe_script = tmp_path / "environment_probe.sh"
+    probe_script.write_text("#!/bin/sh\nenv\n", encoding="utf-8")
+    probe_script.chmod(0o755)
+    config = AppConfig(
+        agents={
+            "probe": AgentSpec(
+                bin=str(probe_script),
+                label="agent/probe",
+                label_color="000000",
+                label_description="只输出其子进程环境的探针。",
+                profiles={
+                    AGENT_PROFILE_JUDGE: AgentProfileSpec(read_only=True, read_only_enforced=True)
+                },
+            )
+        },
+        memory=MemoryConfig(learning_agent="probe"),
+    )
+    generator = SubprocessContentGenerator(SubprocessRunner(), config=config)
+
+    result = generator.generate_loop_memory("{}")
+    assert result is not None
+    _, command_result = result
+    assert command_result.return_code == 0
+    assert "PATH=" in command_result.stdout
+    assert "GITHUB_TOKEN=" not in command_result.stdout
+    assert "OPENAI_API_KEY=" not in command_result.stdout
+    assert "KC_MEMORY_ENV_PROBE=" not in command_result.stdout
+
+
+def test_loop_memory_generator_keeps_structured_transcript_out_of_stdout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """后台学习保留解析结果，但不把逐字输出写入 CLI stdout/stderr。"""
+    from backend.core.shared.interfaces.agent_output_protocol import CODEX_JSON_LINES_PROTOCOL_ID
+    from backend.core.shared.models.agent_runner import AppConfig, MemoryConfig
+    from backend.core.shared.models.agent_spec import (
+        AGENT_PROFILE_JUDGE,
+        AgentProfileSpec,
+        AgentSpec,
+    )
+    from backend.engines.agent_runner.factories.content_generators import (
+        SubprocessContentGenerator,
+    )
+
+    probe_script = tmp_path / "structured_output_probe.py"
+    probe_script.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "print(json.dumps({'type':'item.completed','item':"
+        "{'type':'agent_message','text':'background transcript'}}))\n",
+        encoding="utf-8",
+    )
+    probe_script.chmod(0o755)
+    config = AppConfig(
+        agents={
+            "probe": AgentSpec(
+                bin=str(probe_script),
+                label="agent/probe",
+                label_color="000000",
+                label_description="测试结构化后台逐字流。",
+                profiles={
+                    AGENT_PROFILE_JUDGE: AgentProfileSpec(
+                        output_protocol=CODEX_JSON_LINES_PROTOCOL_ID,
+                        read_only=True,
+                        read_only_enforced=True,
+                    )
+                },
+            )
+        },
+        memory=MemoryConfig(learning_agent="probe"),
+    )
+
+    result = SubprocessContentGenerator(SubprocessRunner(), config=config).generate_loop_memory(
+        "Build a safe memory summary."
+    )
+
+    assert result is not None
+    _, command_result = result
+    assert command_result.return_code == 0
+    assert command_result.stdout == "background transcript\n"
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""

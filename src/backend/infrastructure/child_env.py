@@ -18,13 +18,67 @@ inactivity watchdog 杀掉，见 2026-09-28 Issue #156 事故）。
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 from backend.infrastructure.logging.logger import logger
 
 # 仅由宿主为当前调用绑定，线程之间及只读诊断调用之间相互隔离。
 AGENT_BROWSER_ENV: ContextVar[dict[str, str] | None] = ContextVar("agent_browser_env", default=None)
+_MEMORY_WORKER_ENV: ContextVar[bool] = ContextVar("memory_worker_env", default=False)
+
+_MEMORY_WORKER_ENV_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "TZ",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "USERPROFILE",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+)
+
+
+@contextmanager
+def memory_worker_child_environment() -> Iterator[None]:
+    """在后台学习模型调用期间启用无凭据子进程白名单。"""
+    token = _MEMORY_WORKER_ENV.set(True)
+    try:
+        yield
+    finally:
+        _MEMORY_WORKER_ENV.reset(token)
+
+
+def memory_worker_child_environment_active() -> bool:
+    """报告当前调用是否运行在后台学习生成环境中。"""
+    return _MEMORY_WORKER_ENV.get()
+
+
+def build_memory_worker_child_env() -> dict[str, str]:
+    """为 memory worker 与其模型调用构建不含凭据的白名单环境。"""
+    return {key: value for key, value in os.environ.items() if key in _MEMORY_WORKER_ENV_ALLOWLIST}
+
 
 # agent 子进程必须剔除的会话私有变量名单（2026-09-28 与用户拍板的 8 变量）：
 # - SERVER__PORT：交互式 CodeBuddy 会话 daemon 的监听端口，子进程继承后
@@ -66,6 +120,8 @@ def build_sanitized_child_env() -> dict[str, str]:
     Returns:
         剔除名单变量后的环境副本（新 dict，不修改 ``os.environ``）。
     """
+    if _MEMORY_WORKER_ENV.get():
+        return build_memory_worker_child_env()
     child_env = dict(os.environ)
     child_env.pop("KC_BROWSER_URL", None)
     child_env.pop("KC_BROWSER_TOKEN", None)
@@ -78,6 +134,17 @@ def build_sanitized_child_env() -> dict[str, str]:
         _WARNED_DENYLIST_REMOVALS.add(key)
         report_removal = logger.debug if already_warned else logger.warning
         report_removal("child env sanitized: removed %s (value length %d)", key, len(value))
+    return child_env
+
+
+def merge_child_env_overrides(
+    child_env: dict[str, str], overrides: Mapping[str, str] | None
+) -> dict[str, str]:
+    """合并调用方显式提供的非密钥上下文变量。"""
+    for environment_name, environment_value in (overrides or {}).items():
+        if not environment_name.isidentifier() or "\0" in environment_value:
+            raise ValueError(f"Invalid subprocess environment override: {environment_name!r}.")
+        child_env[environment_name] = environment_value
     return child_env
 
 

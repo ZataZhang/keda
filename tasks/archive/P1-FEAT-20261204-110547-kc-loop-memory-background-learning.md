@@ -5,7 +5,7 @@
 > ⛔ **交付前置**：排在 `P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication.md` 之后开工（`Sequence: stack`）。前置止血 PRD 先移除发布路径同步蒸馏、确立强只读安全生成契约并默认关闭 `auto_promote`；上游推分支/开 PR 后，本 PRD 从上游分支叠分支推进，避免在同一批 publication/distillation/config 文件上冲突。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> ⬜ **验收状态**：未开工，当前为已按用户确认方向修订的 PRD。
+> ⏸️ **验收状态**：验证阻塞 — 执行侧真实验证仍有开放项，阻塞原因与后续任务见 §13 Final Reconciliation。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 > Part A 供需求方审阅行为与取舍；Part B 供执行器实现。用户在后续对话中已同意“Runner 自动记录事实、独立学习 worker 整理经验、执行 Agent 按需补笔记、loop 优先、取消必经 skill 沉淀节点”。这段聊天确认是核心方案的批准依据，不要求重复勾选；其余未明确确认的产品细节仍按本文显式假设审阅。本文修订不等于产品实施或终点验收。
@@ -283,7 +283,11 @@ Runner 无模型记录事实；执行 Agent 只按需提交短笔记；**全机�
 │   ├── src/backend/infrastructure/persistence/console_store.py [修改]
 │   │   【总结】在现有本机迁移与事务能力中注册记忆表（遵循既有幂等建表/版本迁移约定）。
 │   ├── src/backend/infrastructure/persistence/console_store_memory.py [新增]
-│   │   【总结】实现作用域、active run、事件、版本、后台任务、tombstone 抑制及 CAS/lease。
+│   │   【总结】定义 SQLite 表结构并组合持久化 mixin，保留 `SqliteConsoleStore` 现有装配入口。
+│   ├── src/backend/infrastructure/persistence/console_store_memory_scope.py + console_store_memory_revision.py [新增]
+│   │   【总结】分别保存 loop/run/event/view/settings 状态与 revision CAS/tombstone 抑制。
+│   ├── src/backend/infrastructure/persistence/console_store_memory_jobs.py + console_store_memory_rows.py [新增]
+│   │   【总结】分别保存 worker job lease/retry 与 SQLite 行映射，单个模块保持在文件行数上限内。
 │   ├── src/backend/infrastructure/memory/adapters.py [修改]
 │   │   【总结】复用旧文件读取并输出用户目录内的只读快照。
 │   ├── src/backend/infrastructure/config/agent_runner_settings_models.py + config.toml [修改]
@@ -317,8 +321,8 @@ Runner 无模型记录事实；执行 Agent 只按需提交短笔记；**全机�
 │   │   【总结】支持全局单一 `RunnerProcessKind.MEMORY_WORKER` 启停与去重（跳过单仓校验，停单仓不误杀）。
 │   ├── src/backend/core/use_cases/runtime_dashboard.py [修改]
 │   │   【总结】在运行时任务详情 DTO 中聚合该次运行采用的固定记忆版本快照。
-│   ├── src/backend/core/use_cases/memory_worker.py [新增]
-│   │   【总结】实现全机单一常驻处理循环（消费全部已启用仓库队列、按仓选安全执行器、内置错误退避）和 `--once` 有限推进，共用持久 lease 与记忆规则。
+│   ├── src/backend/core/use_cases/loop_memory_worker.py + loop_memory_worker_process.py [新增]
+│   │   【总结】分层实现全机单一常驻处理循环与 CLI 进程入口（消费全部已启用仓库队列、按仓选安全执行器、内置错误退避），与 `--once` 共用持久 lease 与记忆规则。
 │   └── src/backend/core/use_cases/loop_memory.py [新增]
 │       【总结】集中读取、纠正、停用、tombstone 抑制与受限自动采用规则。
 ├── Engines
@@ -353,8 +357,8 @@ Runner 无模型记录事实；执行 Agent 只按需提交短笔记；**全机�
 │   │   【总结】验证跨轮关联、滞后结果、隔离、笔记归属和兼容。
 │   ├── tests/test_console_memory_store.py [新增]
 │   │   【总结】验证 SQLite 升级、CAS、lease、并发撤回与 tombstone 重放抑制。
-│   └── tests/playwright-e2e/tests/console-loop-memory.spec.ts [新增]
-│       【总结】从生产 Console 入口验证读写、冲突、刷新和任务版本。
+│   └── tasks/evidence/P1-FEAT-20261204-110547-kc-loop-memory-background-learning/scripts/rv2_real_entry.py + rv3_manage_through_console.mjs [真实入口证据]
+│       【总结】通过真实 CLI、生产 Console/API/SQLite 与浏览器父级交互执行受控 RV；脚本留在 evidence/scripts，不进入代码 diff。
 └── Docs
     ├── docs/guides/agent-runner.md [修改]
     │   【总结】替换同步学习语义，解释作用域、安全执行器选择、成本、恢复和逻辑删除。
@@ -488,9 +492,9 @@ erDiagram
   must_cross: "kc run → 预登记 active run → 提交/发布用例 → 真实 SQLite commit → 独立 OS 进程 worker 领取 → judge / read_only_enforced generate 能力边界 → CAS/lease 提交 → 新进程 kc memory show --repo"
   forbidden_bypasses: "禁止直接调 distill helper 代替 CLI、以线程冒充独立进程、补写 Agent 笔记后才放行；禁止 fake memory store、预填成功终态、把生产目录当学习 cwd 或只检查普通 read_only 标志"
   fresh_state_probe: "从受管状态确认 worker 与 Runner/daemon 的 PID、启动身份不同；在 worker 阻塞时停止/外部终止它，Runner 和调度仍推进。重启后新的 CLI/SQLite 读状态，无 Agent 笔记仍有真实结果；git status 为空，同源事件不重复应用；无有用经验允许 no-op/零 skill 产物"
-  final_tree_evidence: "rv-1-background.txt 记录最终实现 tree、fixture hash、实际命令和进程退出；后台入口/权限/持久化改动后重采"
-  negative_control: "旧实现先运行 mcode 类无 read_only_enforced 保障的 generate fixture，应在生产 worktree 留文件并使最终检查失败；新实现拒绝该 profile（必要时回退具备安全 profile 的候选或标记 deferred）后不应调用它。worker 崩溃在 tests 外部进程边界终止，不加生产故障开关"
-  expected_fail: "旧版出现未提交学习文件，或重启后任务丢失/重复应用；断言非零"
+  final_tree_evidence: "rv-1-unsafe-profile.txt 记录实际 SubprocessContentGenerator 的 read_only-only 故障注入红控和生产拒绝绿测；rv-1-background.txt 记录最终实现 tree、fixture hash、实际命令和进程退出；后台入口/权限/持久化改动后重采"
+  negative_control: "用实际 SubprocessContentGenerator 配置 mcode 类仅声明普通 read_only 的 generate fixture；先在隔离验证子进程故障注入绕过安全 profile 选择，证明拒绝断言会红，再运行未注入生产路径确认拒绝执行器。端到端 worker 故障在外部进程边界注入，不加生产故障开关"
+  expected_fail: "故障注入后 unsafe profile 被调用，拒绝断言非零退出；未注入时执行器不被调用并标记 deferred。另验证旧版 CLI 缺少 worker 管理入口，重启后任务不丢失且不重复应用"
 - id: rv-2
   behavior: 同一个 loop 在不同工作副本连续运行；上轮已发布、只提交未发布、摘要未整理三种状态分别出现。
   expected: 新一轮带入对应交接并区分三种状态；上轮仍开放时沿用原有暂停规则，摘要落后时补入真实结果，不重复把未发布内容当成已完成。
@@ -522,9 +526,9 @@ erDiagram
   must_cross: "生产 Dashboard → Sheet/Dialog → 既有客户端/proxy → canonical memory API/保护 → SQLite commit/epoch → 旧 worker 提交拒绝 → 新浏览器与下一轮 prompt"
   forbidden_bypasses: "禁止直接 PATCH API 冒充 UI 验证、预灌 UI 状态、重建 entry id、复用写请求内存作为持久化证据、忽略冲突或绕过 loopback 保护"
   fresh_state_probe: "新会话看到更正/停用；重启并重放旧材料后已删内容仍不出现；另一个 scope 保持原值；旧 revision 写入 409 且编辑文本保留；非法来源写入被现有保护拒绝"
-  final_tree_evidence: "rv-3-ui.txt、截图和录屏记录最终 tree、状态、viewport、theme、请求路径；API/事务/worker/UI/保护任一变化后重采"
-  negative_control: "tests 下启动两个真实进程的读写竞争，旧 worker 使用早于删除的 revision/epoch 提交；没有 CAS/抑制时旧经验会复活。UI 实现前新控件不存在即为首轮红，不改生产代码造失败"
-  expected_fail: "删除内容重新进入新 prompt、旧写静默覆盖或浏览器请求走错误前缀，断言失败"
+  final_tree_evidence: "rv-3-baseline.txt 和 rv-3-storage-regression.txt 绑定排除 PRD/证据目录后的实现指纹；rv-3-memory-management.txt 与截图保留模块拆分前的真实生产 UI 操作，完整生产 UI/worker 生命周期尚未在最终 split tree 重跑。"
+  negative_control: "先在已提交基线 ace6fb91 的隔离工作树真实运行 `kc memory show --repo-id rv3-fixture --loop rv3-fixture-loop --json`，缺少 memory CLI 时预期返回 2；另用真实生产 Dialog 保留旧 expected_revision，在真实 CLI 将 canonical revision 推进后提交 stale PATCH。不得增加生产故障开关。"
+  expected_fail: "基线输出 `No such command 'memory'.` 且非零；若 CAS 缺失，stale PATCH 会成功并覆盖新 revision，旧输入草稿不会得到 409 冲突反馈。"
 ```
 
 **执行命令与分工**
@@ -582,18 +586,18 @@ No interactive prototype file changes in this PRD. 新增的是静态目标草�
 
 | # | 你要看什么（对应 oracle） | 呈递物（实现交付时回填实际路径） | 想自己复核？ |
 |---|---|---|---|
-| 1 | 上下轮交接与本机作用域（rv-2） | 待生成：review.html、rv-2-loop-memory.png，与 target.svg 并排。 | 看“上轮结果”与“未完成事项”是否区分已发布和待恢复。 |
-| 2 | 更正、撤回、冲突反馈（rv-3） | 待生成：rv-3-memory-edit.png、rv-3-memory-conflict.png、demo-loop-memory.mp4。 | 更正后刷新，确认版本递增；冲突时编辑内容仍在。 |
+| 1 | 上下轮交接与本机作用域（rv-2） | `tasks/evidence/P1-FEAT-20261204-110547-kc-loop-memory-background-learning/review.html`、`rv-2-loop-memory.png`，与 `docs/prototypes/kc-loop-memory/assets/target.svg` 并排。 | 看“上轮结果”与“未完成事项”是否区分已发布和待恢复。 |
+| 2 | 更正、撤回、冲突反馈（rv-3） | `rv-3-memory-edit.png`、`rv-3-memory-conflict.png`、`rv-3-memory-management.txt`；独立演示视频仍未生成。 | 更正后刷新，确认版本递增；冲突时编辑内容仍在。 |
 
-目前仅有 §7.7 设计图；真实产品截图尚未产生。交付时按嵌图→本地图片标注→绝对路径 `open` 命令呈递，不能拿静态草图冒充运行证据。当前 PRD 本身的审阅入口是 §1、§2；核心分工已有聊天确认，静态图不替代生产验证。
+`review.html` 配对呈递静态设计意图与真实生产入口截图；截图均是本地 controlled fixture 验证，不进入代码 diff。RV-3 的成功编辑截图显示真实 Dialog 保存后的人工版本；按三步中文字幕录制的独立演示仍未完成，现有冲突截图证明真实 Dialog 保留草稿并收到 HTTP 409。当前 PRD 本身的审阅入口是 §1、§2；核心分工已有聊天确认，静态图不替代生产验证。
 
 以下项不需逐项人看：rv-1 后台故障/重启/迁移的机器证据、检索边界、构建与文档门禁，交执行器和 verifier。
 
 ### 9.2 Acceptance Evidence Package
 
-- rv-3：持久更正、删除抑制、并发冲突及实际请求路径，证据待采。
-- rv-1：后台权限、交付不污染、lease 与重启幂等，证据待采。
-- rv-2：真实独立 worktree、固定 revision 和滞后状态交接，证据待采。
+- rv-3：基线红控输出见 `rv-3-baseline.txt`，最终模块树 SQLite/API 回归为 13 passed；已有生产 UI 更正/冲突/删除截图与报告。完整 UI 重跑、worker stop/restart 和独立演示仍待完成。
+- rv-1：最终模块树上的隔离 CLI、read_only-only 执行器负控与拒绝、后台权限、交付不污染、lease 与重启幂等证据已重采。
+- rv-2：最终模块树上的真实独立 worktree、固定 revision、滞后状态交接与生产 Console Sheet 证据已重采。
 - Predicted → Reconciled：对照 §7 风险登记、SQLite schema、API DTO、默认位置与兼容 diff；记录未预测风险。
 - 对抗自检：检查学习同步旁路、显式路径覆盖、旧材料重学、中文零分、关闭等同合并等错误实现仍能否通过。
 - 通用检查：测试、前端、文档与架构结果折叠；记录最终 Git tree/dirty manifest 和 fixture hash，相关代码变化即重采。
@@ -703,10 +707,12 @@ No interactive prototype file changes in this PRD. 新增的是静态目标草�
 ### Final Reconciliation (Archive Only)
 
 - Interpretation: 核心方案、全机单一 `memory_worker` 形态、前置止血 PRD 拆分与审查收敛项已通过用户确认；用户框保持原样，未代勾；细部假设和终点验收未据此宣称已批准或完成。
-- Public behavior and contracts: 目标契约未实现；已核对真实后端路由前缀、CLI Typer/Parser 模块化注册、`--repo`/`--repo-id` 兼容及 `--no-testmon` 验收口径；交付前仍须据真实代码树复核。
-- Related PRD status: 已拆出并显式硬依赖上游前置止血 PRD `tasks/pending/P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication.md`，不修改历史归档 PRD。
-- Requirements and risks: FR-1 至 FR-12 和三条 oracle 已同步审查修订；产品验证未开始。
-- Reconciled differences: 后续明确聊天确认优先于旧决策页未提交状态；不要求重复批准核心方案；未把可选笔记变成门禁，未采用自动 skill 晋升、正式 skill 导出或日志清理；当前 UI 资产仍仅静态目标草图。
+- Public behavior and contracts: 当前实现提供 `kc memory` CLI、`/api/v1/agent-runner/console/loops/{loop_id}/memory` API、生产 Dashboard Sheet 与任务详情中的冻结版本。API 只接受注册 loop 身份，不接受任意物理目录。`kc memory process --once` 可显式重试 deferred job；常驻 worker 默认不自动领取 deferred job。
+- Related PRD status: 本 worktree 基于已发布的 #510 PRD commit `ace6fb9157c2e1056466d5c9062749f09ee56f32`；上游 #508 关系保留，不修改历史归档 PRD。用户决定空框及终点确认框均未由执行器勾选。
+- Requirements and risks: 实现包含 SQLite canonical revision/lease/tombstone、loop scope 绑定、真实运行事实、隔离 OS worker、CLI/API/Console 管理和文档同步。持久化 mixin 已拆成 schema/组合、scope、revision、jobs 和 row mapping 模块，`SqliteConsoleStore` 装配入口不变。RV-1/2 与 RV-3 store/API 红绿检查已绑定当前实现指纹 `6f9efa4747ba9ff8c7a5d92b5bced19c4f460fb0afdb22bf8ab3b360ed3e7352`；RV-3 Dashboard/Sheet 截图与交互报告先于这次模块拆分，不能充当 split tree 上完整 UI 重跑。managed worker stop/restart 和独立 verifier 仍未证明。
+- Reconciled differences: 静态目标图仍是设计意图；`review.html` 配对生产截图。没有录制 RV-3 成功编辑后的独立视频，也没有真实模型 live effect experiment；现有 Agent 与 GitHub 是隔离 fixture，不对外部输出和效果作声明。
+- Validation blocker: 在隔离 RV-3 fixture 中，真实 `kc memory worker stop --json` 未能完成；执行环境拒绝向 managed detached PID 发信号（EPERM），后台 worker 状态仍为 `running`，因此不能证明该路径下 worker 停止后再启动。RV-3 worker 生命周期项及独立 verifier PASS 仍开放。
+- Validation follow-up: 继续跟踪当前 GitHub Issue #510；在允许对该隔离 fixture 进程发信号的 host runner 中完成 `kc memory worker stop --json` → `kc memory worker start --json` → fresh `kc memory show --json`，补录重启/接续与独立演示视频，再运行独立 verifier 并按 §9 更新最终证据及本段 reconciliation。不得用现有 partial 证据声明已验收。
 
 ## Change Log
 
@@ -733,3 +739,45 @@ No interactive prototype file changes in this PRD. 新增的是静态目标草�
 - Reason: 经 PRD 审查与用户确认，先止血消除线上交付污染，并统一改为全机单一 worker 与精准架构契约。
 - Impact: 新增前置止血 PRD 并同步本 PRD 依赖与范围，不启动实现或 Git 变更；全部用户复选框保持未勾选。
 - Review: 待前置止血 PRD 合并 `main` 后再按独立实现 worktree 推进本 PRD。
+
+### 记录实现证据与验证阻塞
+- Type: evidence
+- Before: §9.1 与 §9.2 均将生产 UI、跨轮运行和后台生命周期证据标为待生成，§13 记为尚未实施。
+- After: 回填 controlled RV-1/RV-2/RV-3 的实际证据入口；记录当前实现边界与未通过的 worker stop/restart、演示录屏及独立 verifier 检查；验收横幅设为 `⏸️ 验证阻塞`。
+- Reason: 当前 runner 环境已实际执行真实 CLI、独立工作副本、SQLite、Console API 与生产页面路径，但无法对 detached worker 进程发信号，不能把不完整验证写成 PASS。
+- Impact: 保留所有 Acceptance Checklist 项与用户确认项为空框，明确代码可审查但存在执行侧验证债务；归档资格需由 runner 按显式阻塞路径处理。
+- Review: 执行器记录，待独立 verifier 与 runner 复核；不表示产品验收或人工接受。
+
+### 补充真实编辑成功截图
+- Type: evidence
+- Before: §9.1 只有真实 HTTP 409 冲突截图，尚无成功更正后新版本持久化的静态呈递。
+- After: 新增 `tasks/evidence/P1-FEAT-20261204-110547-kc-loop-memory-background-learning/rv-3-memory-edit.png`，截图来自真实 Dashboard/Sheet/Dialog 的成功编辑与同源 API PATCH。
+- Reason: 尝试录制独立演示时，当前 runner 的 macOS 视频捕获/编码不可用；成功编辑结果仍可通过生产 UI 单帧截图复核。
+- Impact: §9.1 人读导航增加真实编辑成功截图；不改变行为 oracle、执行项或验收结论。
+- Review: controlled real-entry fixture 截图，需独立 verifier 复核；没有录制或声称 demo 视频完成。
+- Notes: 图片为 ignored evidence artifact，外部 GitHub 与 Agent 边界仍为本机 fixture。
+
+### 对齐实现影响树与当前模块路径
+- Type: evidence
+- Before: §7.2 指向单体 `memory_worker.py` 与 `tests/playwright-e2e/tests/console-loop-memory.spec.ts`。
+- After: §7.2 指向 `loop_memory_worker.py` + `loop_memory_worker_process.py` 的实际职责拆分；生产 Console 浏览器 oracle 由 `tasks/evidence/<PRD stem>/scripts/rv2_real_entry.py` 与 `rv3_manage_through_console.mjs` 执行，脚本不进入代码 diff。
+- Reason: 实现前 map check 确认 worker 已按处理循环/CLI 进程入口拆分；按用户要求，所有 RV 脚本必须保存在 evidence/scripts 并排除代码 diff。
+- Impact: 只修正执行落点，不改变需求与 §7.6 oracle；Acceptance Checklist 允许同等真实生产入口操作，因此使用真实 FastAPI/Console/Chromium 操作替代不存在的 E2E spec。
+- Review: 文件与符号经当前 worktree 搜索；RV-2/RV-3 已穿过真实 CLI、生产 Console/API 与持久 SQLite，仍待独立 verifier 复核。
+- Notes: 后续若补入可复用 E2E spec，应遵守独立 `tests/playwright-e2e/` 包约定，不搬入 evidence/RV 脚本。
+
+### 拆分 loop memory SQLite store 并修复文件行数门禁
+- Type: implementation
+- Before: `console_store_memory.py` 同时承载所有 schema、run/scope 状态、revision CAS、job lease 与行映射；`just ci-local` 的 `max-file-lines` 首个错误报告该模块 1,029 非空行，超过 1,000 上限。
+- After: 保留原 `LoopMemoryStoreMixin` 与 schema 常量导出入口，将实现拆到 scope、revision、jobs、row mapping 四个职责模块；各模块均低于行数门禁。RV-1/RV-2 已在拆分后的实现树重采；RV-3 新增当前树 SQLite/API 回归记录，但完整生产 UI 与 worker 生命周期仍未闭环。
+- Reason: 修复 runner 上次执行的真实 CI preflight 失败，同时控制每个持久化模块的维护规模，不改变存储契约。
+- Impact: 更新 §7.2 文件职责、rv-3 最终树证据说明和当前证据包；所有 Acceptance Checklist 项维持未勾选，状态仍为 `⏸️ 验证阻塞`。
+- Review: `just lint --reuse`、`just lint --full` 与 `just ci-local` 通过；`just test` 18 passed，拆分模块相关定向套件 191 passed，RV-3 基线红控返回 2 且当前 `tests/test_console_memory_store.py` 与 `tests/test_console_loops_api.py` 13 passed。严格 MkDocs 构建通过；RV-3 完整 UI 重跑、worker stop/restart 与独立 verifier 仍待完成。
+
+### 补齐 RV-1 不安全学习执行器故障注入负控
+- Type: evidence
+- Before: RV-1 记录了基线缺少 `kc memory` CLI 的红控及当前隔离 worker 写入边界，但未直接证明仅声明普通 `read_only=true` 的学习 profile 会被拒绝。
+- After: 使用实际 `SubprocessContentGenerator` 配置 read_only-only `generate` fixture；验证故障注入绕过 profile 选择后拒绝断言以退出码 1 失败，未注入的当前生产选择则以退出码 0 拒绝该执行器。
+- Reason: 对齐 §7.6 明确要求的强只读执行器安全边界负控，证明该检查会对错误实现变红。
+- Impact: 新增 RV-1 专属验证脚本与 `rv-1-unsafe-profile.txt`，更新结构化 manifest 和验证计划；不改生产代码或验收范围。
+- Review: 真实 generator 入口通过；故障注入红控与当前拒绝绿测均在隔离临时目录完成。RV-3 UI 重跑、managed worker stop/restart 和独立 verifier 仍待完成。

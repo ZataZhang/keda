@@ -448,9 +448,10 @@ class AgentRunnerMemorySettings(BaseModel):
     promoted_skills_dirs: list[str] = Field(default_factory=lambda: [".kedacode/skills"])
     top_k_skills: int = 3
     top_k_facts: int = 5
-    auto_promote: bool = True
+    auto_promote: bool = False
     auto_promote_threshold: int = 3
     auto_promote_min_success_rate: float = 1.0
+    learning_agent: str | None = None
 
 
 class AgentRunnerSafetySettings(BaseModel):

@@ -74,13 +74,10 @@ from backend.core.use_cases.agent_runner_publish import (
     create_draft_pr,
     push_changes,
 )
+from backend.core.use_cases.loop_memory import record_active_loop_memory_fact
 from backend.core.use_cases.agent_runner_recovery import (
     persist_validation_stage_success,
     resolve_validation_stage_context,
-)
-from backend.core.use_cases.agent_runner_skill_distillation import (
-    _SkillDistillationRequest,
-    _try_distill_skill_after_success,
 )
 from backend.core.use_cases.agent_runner_validation import (
     ValidationCommandFailure,
@@ -774,6 +771,17 @@ def _finish_implementation_publication(
     """
     verification_results = commit_result.verification_results
     after_sha = get_head_sha(worktree_path, process_runner)
+    record_active_loop_memory_fact(
+        {
+            "head_sha": after_sha,
+            "verification_status": (
+                "passed"
+                if verification_results
+                and all(result.return_code == 0 for result in verification_results)
+                else "incomplete_or_failed"
+            ),
+        }
+    )
     _persist_verified_stage_before_publication(
         issue=issue,
         worktree_path=worktree_path,
@@ -785,21 +793,7 @@ def _finish_implementation_publication(
         github_client=github_client,
     )
 
-    # 步骤 0: 蒸馏 skill 草稿。失败仅记录日志，不阻塞后续 push / review / PR。
-    _try_distill_skill_after_success(
-        request=_SkillDistillationRequest(
-            issue=issue,
-            worktree_path=worktree_path,
-            config=config,
-            commit_result=commit_result,
-            selected_agent=selected_agent,
-            process_runner=process_runner,
-            content_generator=content_generator,
-            repo_id=repo_id,
-        )
-    )
-
-    # 步骤 1: 评论实现完成信息
+    # 步骤 0: 评论实现完成信息
     github_client.comment_issue(
         issue.number,
         build_implementation_complete_comment(
@@ -822,6 +816,7 @@ def _finish_implementation_publication(
         expected_branch=expected_branch,
     )
     _push_changes_with_recovery_context(push_request)
+    record_active_loop_memory_fact({"submission_status": "pushed"})
 
     push_callback = _make_push_callback(push_request)
 
@@ -849,10 +844,19 @@ def _finish_implementation_publication(
     )
     if reviewed_pr is None:
         # 人工接管（Issue #278）：交班已完成，发布流程到此为止。
+        record_active_loop_memory_fact({"publication_status": "submitted_unpublished"})
         return
     if _publish_verified_pr(reviewed_pr) is False:
         # PR 已被外部合并/关闭或 HEAD 漂移：不切换 Issue 标签、不启动后续阶段。
+        record_active_loop_memory_fact({"publication_status": "external_state_changed"})
         return
+    record_active_loop_memory_fact(
+        {
+            "publication_status": "published",
+            "pr_url": reviewed_pr.pr_url,
+            "published_head_sha": get_head_sha(worktree_path, process_runner),
+        }
+    )
 
     # 直发标签的消费点：Draft PR 已确认（同仓、同 Issue 分支、同 head、正文带指认本
     # Issue 的 `kc:direct-pr` marker）才移除标签。放在 workflow 标签切换之前——删除
@@ -961,6 +965,17 @@ def _finish_existing_commit_publication(
     """
     verification_results = commit_result.verification_results
     head_sha = get_head_sha(worktree_path, process_runner)
+    record_active_loop_memory_fact(
+        {
+            "head_sha": head_sha,
+            "verification_status": (
+                "passed"
+                if verification_results
+                and all(result.return_code == 0 for result in verification_results)
+                else "incomplete_or_failed"
+            ),
+        }
+    )
     _persist_verified_stage_before_publication(
         issue=issue,
         worktree_path=worktree_path,
@@ -994,6 +1009,7 @@ def _finish_existing_commit_publication(
         expected_branch=expected_branch,
     )
     _push_changes_with_recovery_context(push_request)
+    record_active_loop_memory_fact({"submission_status": "pushed"})
 
     push_callback = _make_push_callback(push_request)
 
@@ -1021,10 +1037,19 @@ def _finish_existing_commit_publication(
     )
     if reviewed_pr is None:
         # 人工接管（Issue #278）：交班已完成，恢复发布流程到此为止。
+        record_active_loop_memory_fact({"publication_status": "submitted_unpublished"})
         return
     if _publish_verified_pr(reviewed_pr) is False:
         # PR 已被外部合并/关闭或 HEAD 漂移：不切换 Issue 标签、不启动后续阶段。
+        record_active_loop_memory_fact({"publication_status": "external_state_changed"})
         return
+    record_active_loop_memory_fact(
+        {
+            "publication_status": "published",
+            "pr_url": reviewed_pr.pr_url,
+            "published_head_sha": get_head_sha(worktree_path, process_runner),
+        }
+    )
     # 恢复路径同样只在确认同次 PR 之后消费标签（判据与完整路径完全一致）。
     consume_label_after_publication(
         DirectPrLabelPublicationRequest(

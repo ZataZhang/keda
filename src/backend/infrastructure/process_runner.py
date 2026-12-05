@@ -14,7 +14,8 @@ import time
 from collections.abc import Callable, Sequence
 from io import TextIOWrapper
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
+from uuid import uuid4
 
 from backend.core.shared.interfaces.agent_output_protocol import (
     CLAUDE_STREAM_JSON_PROTOCOL_ID,
@@ -41,9 +42,15 @@ from backend.infrastructure.attempt_process_registry import (
     probe_attempt_ownership,
     register_live_attempt,
     terminate_attempt,
+    terminate_attempts_with_prefix,
     unregister_live_attempt,
 )
-from backend.infrastructure.child_env import build_e2e_child_env, build_sanitized_child_env
+from backend.infrastructure.child_env import (
+    build_e2e_child_env,
+    memory_worker_child_environment_active,
+    build_sanitized_child_env,
+    merge_child_env_overrides,
+)
 from backend.infrastructure.logging.logger import logger
 from backend.infrastructure.posix_shell import with_platform_posix_shell
 from backend.infrastructure.process_identity import process_start_time
@@ -300,6 +307,7 @@ class SubprocessRunner:
         output_protocol: str | None = None,
         env_profile: str | None = None,
         env_allow_extra: Sequence[str] = (),
+        env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> CommandResult:
@@ -358,6 +366,9 @@ class SubprocessRunner:
             # 默认档也净化：env 构造收敛在本方法一处，新增 denylist 变量
             # 无需改动任何调用点。
             child_env = build_sanitized_child_env()
+        child_env = merge_child_env_overrides(child_env, env_overrides)
+        if attempt_key is None and memory_worker_child_environment_active():
+            attempt_key = f"memory-worker:{uuid4().hex}"
         if cancel_check is not None and not (capture_output and timeout is not None):
             raise ValueError(
                 "cancel_check requires capture_output=True and a wall-clock timeout: "
@@ -587,6 +598,10 @@ class SubprocessRunner:
             :class:`StallCancelOutcome`：身份不符时未触碰任何进程并说明原因。
         """
         return terminate_attempt(attempt_key=attempt_key, expected=expected)
+
+    def terminate_memory_worker_children(self) -> bool:
+        """停止当前 worker 已登记的学习生成子进程。"""
+        return terminate_attempts_with_prefix("memory-worker:")
 
 
 def _run_captured_process(

@@ -13,8 +13,10 @@ import argparse
 import logging
 import re
 import shlex
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from backend.api.cli_exit_codes import ExitCode
@@ -27,7 +29,14 @@ from backend.api.cli_output import (
     resolve_output_format,
 )
 from backend.core.shared.models import product_identity
-from backend.core.shared.models.loop import LoopSchedule, LoopScheduleKind, LoopTask
+from backend.core.shared.interfaces.agent_runner import (
+    IContentGenerator,
+    IGitHubClient,
+    IProcessRunner,
+)
+from backend.core.shared.interfaces.loop_scheduler import ILoopClock, ILoopStateStore
+from backend.core.shared.models.agent_runner import LabelConfig
+from backend.core.shared.models.loop import LoopFireResult, LoopSchedule, LoopScheduleKind, LoopTask
 from backend.core.use_cases.agent_runner_factory import build_app_config
 from backend.core.use_cases.loop_create import (
     LoopAlreadyExistsError,
@@ -35,7 +44,8 @@ from backend.core.use_cases.loop_create import (
     create_loop_from_recipe,
     list_loops,
 )
-from backend.core.use_cases.loop_fire import fire_loop
+from backend.core.use_cases.loop_fire import LoopFireDependencies, fire_loop_with_dependencies
+from backend.core.use_cases.loop_daemon import resolve_loop_memory_enabled
 from backend.core.use_cases.loop_recipe import parse_loop_recipe
 
 _logger = logging.getLogger(__name__)
@@ -43,6 +53,48 @@ _logger = logging.getLogger(__name__)
 # Re-use the slug pattern from the loop_recipe module so we can validate
 # loop ids supplied on the CLI before consulting the recipe file.
 _SLUG_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+@dataclass(frozen=True)
+class LoopFireContext:
+    """为 CLI 单次运行与常驻调度共享真实 loop 执行入口。"""
+
+    github_client_factory: Callable[[Path], IGitHubClient]
+    process_runner: IProcessRunner
+    clock: ILoopClock
+    repo_resolver: Callable[[LoopTask], Path]
+    content_generator_factory: Callable[[Path], IContentGenerator | None] | None = None
+    labels_config: LabelConfig | None = None
+    memory_enabled_resolver: Callable[[LoopTask], bool] | None = None
+
+    def fire(
+        self,
+        task: LoopTask,
+        *,
+        state_store: ILoopStateStore,
+        dry_run: bool = False,
+    ) -> LoopFireResult:
+        """解析仓库与开关，并执行共享的 core loop fire 用例。"""
+        repo_path = self.repo_resolver(task)
+        content_generator = (
+            self.content_generator_factory(repo_path)
+            if self.content_generator_factory is not None
+            else None
+        )
+        return fire_loop_with_dependencies(
+            task,
+            LoopFireDependencies(
+                repo_path=repo_path,
+                github_client=self.github_client_factory(repo_path),
+                process_runner=self.process_runner,
+                state_store=state_store,
+                clock=self.clock,
+                content_generator=content_generator,
+                labels_config=self.labels_config,
+                dry_run=dry_run,
+            ),
+            memory_enabled=resolve_loop_memory_enabled(task, self.memory_enabled_resolver),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -316,24 +368,14 @@ def run_loop_run_now_command(
     parsed: argparse.Namespace,
     *,
     state_store_factory,
-    github_client_factory,
-    process_runner,
-    clock,
-    repo_resolver,
-    content_generator_factory=None,
-    labels_config=None,
+    fire_context: LoopFireContext,
 ) -> int:
     """Implement ``kc loop run --now <id>``.
 
     Args:
         parsed: The argparse namespace.
         state_store_factory: Callable returning a fresh state store.
-        github_client_factory: Callable producing an :class:`IGitHubClient`.
-        process_runner: Process runner used by fire_loop.
-        clock: Wall-clock abstraction.
-        repo_resolver: Resolves the repository path for a loop task.
-        content_generator_factory: Optional content generator factory.
-        labels_config: Optional label config.
+        fire_context: Dependencies shared by the CLI and loop scheduler.
 
     Returns:
         Exit code (0 on success).
@@ -358,21 +400,8 @@ def run_loop_run_now_command(
             code=ExitCode.NOT_FOUND,
             suggestion="kc loop list",
         )
-    repo_path = repo_resolver(task)
-    github_client = github_client_factory(repo_path)
-    content_generator = content_generator_factory(repo_path) if content_generator_factory else None
     try:
-        result = fire_loop(
-            task,
-            repo_path=repo_path,
-            github_client=github_client,
-            process_runner=process_runner,
-            state_store=state_store,
-            clock=clock,
-            content_generator=content_generator,
-            labels_config=labels_config,
-            dry_run=dry_run,
-        )
+        result = fire_context.fire(task, state_store=state_store, dry_run=dry_run)
     except FileNotFoundError as exc:
         logger.error("%s", exc)
         return 1
@@ -410,24 +439,14 @@ def run_loop_daemon_command(
     parsed: argparse.Namespace,
     *,
     state_store_factory,
-    github_client_factory,
-    process_runner,
-    clock,
-    repo_resolver,
-    content_generator_factory=None,
-    labels_config=None,
+    fire_context: LoopFireContext,
 ) -> int:
     """Implement ``kc loop-daemon``.
 
     Args:
         parsed: The argparse namespace.
         state_store_factory: Callable returning a fresh state store.
-        github_client_factory: Callable producing an :class:`IGitHubClient`.
-        process_runner: Process runner used by the daemon.
-        clock: Wall-clock abstraction.
-        repo_resolver: Resolves the repository path for a loop task.
-        content_generator_factory: Optional content generator factory.
-        labels_config: Optional label config.
+        fire_context: Dependencies shared by the CLI and loop scheduler.
 
     Returns:
         Exit code (0 on graceful shutdown, 1 on configuration error).
@@ -445,13 +464,11 @@ def run_loop_daemon_command(
     try:
         run_loop_daemon(
             state_store=state_store,
-            github_client_factory=github_client_factory,
-            process_runner=process_runner,
-            clock=clock,
-            repo_resolver=repo_resolver,
+            fire_task=lambda task: fire_context.fire(
+                task, state_store=state_store, dry_run=dry_run
+            ),
+            clock=fire_context.clock,
             interval=interval,
-            content_generator_factory=content_generator_factory,
-            labels_config=labels_config,
             dry_run=dry_run,
             max_passes=1 if dry_run else None,
         )
@@ -533,11 +550,13 @@ def build_loop_cli_dependencies() -> dict[str, Any]:
 
     return {
         "state_store_factory": default_state_store,
-        "github_client_factory": _github_client_factory,
-        "process_runner": process_runner,
-        "clock": create_loop_clock(),
-        "repo_resolver": _resolve_loop_repo_path_for_task,
-        "content_generator_factory": _content_generator_factory,
+        "fire_context": LoopFireContext(
+            github_client_factory=_github_client_factory,
+            process_runner=process_runner,
+            clock=create_loop_clock(),
+            repo_resolver=_resolve_loop_repo_path_for_task,
+            content_generator_factory=_content_generator_factory,
+        ),
     }
 
 
@@ -565,22 +584,14 @@ def run_loop_command(parsed: argparse.Namespace) -> int:
         return run_loop_run_now_command(
             parsed,
             state_store_factory=deps["state_store_factory"],
-            github_client_factory=deps["github_client_factory"],
-            process_runner=deps["process_runner"],
-            clock=deps["clock"],
-            repo_resolver=deps["repo_resolver"],
-            content_generator_factory=deps["content_generator_factory"],
+            fire_context=deps["fire_context"],
         )
     if sub == "daemon":
         deps = build_loop_cli_dependencies()
         return run_loop_daemon_command(
             parsed,
             state_store_factory=deps["state_store_factory"],
-            github_client_factory=deps["github_client_factory"],
-            process_runner=deps["process_runner"],
-            clock=deps["clock"],
-            repo_resolver=deps["repo_resolver"],
-            content_generator_factory=deps["content_generator_factory"],
+            fire_context=deps["fire_context"],
         )
     raise CliError(
         f"Unknown loop subcommand: {sub!r}.",

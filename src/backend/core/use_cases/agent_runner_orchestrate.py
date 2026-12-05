@@ -32,6 +32,7 @@ from backend.core.shared.interfaces.runner_console import (
     AttemptRecord,
     IRunHistoryStore,
 )
+from backend.core.shared.interfaces.loop_scheduler import ILoopStateStore
 from backend.core.shared.interfaces.runner_live_view import (
     IRunnerLiveView,
 )
@@ -640,6 +641,7 @@ def run_once(
     process_runner: IProcessRunner,
     content_generator: IContentGenerator | None = None,
     run_history_store: IRunHistoryStore | None = None,
+    loop_state_store: ILoopStateStore | None = None,
     run_trigger: str = "cli_run",
     repo_id: str | None = None,
     concurrency: int = 1,
@@ -668,6 +670,7 @@ def run_once(
             process_runner=process_runner,
             content_generator=content_generator,
             run_history_store=run_history_store,
+            loop_state_store=loop_state_store,
             run_trigger=run_trigger,
             repo_id=repo_id,
             concurrency=concurrency,

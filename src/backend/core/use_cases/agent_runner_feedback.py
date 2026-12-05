@@ -28,6 +28,10 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.shared.prd_machine_contract import PRD_MACHINE_CONTRACT_POINTER
 from backend.core.use_cases.agent_runner_e2e_browser import format_e2e_failure_classification
+from backend.core.use_cases.loop_memory import (
+    active_loop_memory_view,
+    render_loop_memory_context,
+)
 from backend.core.use_cases.agent_runner_prd_delivery_gate import (
     PrdDeliveryError,
     _validate_prd_change_log,
@@ -823,6 +827,14 @@ def _build_memory_block(
     while letting the use cases inject pre-built stores to avoid redundant
     disk I/O on the recovery path.
     """
+    sections: list[str] = []
+    loop_view = active_loop_memory_view()
+    if memory_config is not None and memory_config.enabled and loop_view is not None:
+        loop_memory_context = render_loop_memory_context(loop_view)
+        if loop_memory_context:
+            sections.append(
+                "Loop memory (fixed at run start; local scope):\n" + loop_memory_context
+            )
     if (
         relevant_memory is None
         and memory_config is not None
@@ -841,8 +853,7 @@ def _build_memory_block(
                 skill_store=skill_store,
             )
     if relevant_memory is None or relevant_memory.is_empty:
-        return ""
-    sections: list[str] = []
+        return "\n\n".join(sections)
     if relevant_memory.long_term_facts:
         fact_lines = [
             f"- [{fact.category}/{fact.topic}] {fact.content}"
