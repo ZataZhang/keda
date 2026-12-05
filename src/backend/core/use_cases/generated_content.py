@@ -485,6 +485,7 @@ def _run_content_generator(
     model_selection: ModelSelection | None = None,
     *,
     pr_copy: bool = False,
+    isolated_read_only_profile: str | None = None,
 ) -> str:
     """运行内容生成器并返回原始输出文本。
 
@@ -499,6 +500,7 @@ def _run_content_generator(
         cwd: agent 工作目录。
         timeout_seconds: agent 执行超时时间（秒）。
         pr_copy: 是否使用专用的无工具 PR 文案入口。
+        isolated_read_only_profile: 可选的强只读 profile；启用时不向生成器传递业务 cwd。
         model_selection: 阶段绑定的模型选择；``None`` 表示不注入模型参数。
 
     Returns:
@@ -514,7 +516,10 @@ def _run_content_generator(
         InvocationStartRequest(
             agent_name=agent_name,
             phase=PHASE_CONTENT_GENERATION,
-            profile=AGENT_PROFILE_JUDGE if pr_copy else AGENT_PROFILE_GENERATE,
+            profile=(
+                isolated_read_only_profile
+                or (AGENT_PROFILE_JUDGE if pr_copy else AGENT_PROFILE_GENERATE)
+            ),
             requested_model=(model_selection.model if model_selection is not None else None),
             requested_reasoning_effort=(
                 model_selection.reasoning_effort if model_selection is not None else None
@@ -522,17 +527,26 @@ def _run_content_generator(
         )
     )
     try:
-        generate = generator.generate
-        if pr_copy:
-            # 兼容只实现 generate 的旧式生成器；内置子进程生成器提供专用方法。
-            generate = getattr(generator, "generate_pr_copy", generate)
-        result = generate(
-            agent_name=agent_name,
-            prompt=prompt,
-            cwd=cwd,
-            timeout=timeout_seconds,
-            model_selection=model_selection,
-        )
+        if isolated_read_only_profile is not None:
+            result = generator.generate_isolated_read_only(
+                agent_name=agent_name,
+                prompt=prompt,
+                profile=isolated_read_only_profile,
+                timeout=timeout_seconds,
+                model_selection=model_selection,
+            )
+        else:
+            generate = generator.generate
+            if pr_copy:
+                # 兼容只实现 generate 的旧式生成器；内置子进程生成器提供专用方法。
+                generate = getattr(generator, "generate_pr_copy", generate)
+            result = generate(
+                agent_name=agent_name,
+                prompt=prompt,
+                cwd=cwd,
+                timeout=timeout_seconds,
+                model_selection=model_selection,
+            )
     except (subprocess.TimeoutExpired, OSError) as exc:
         finish_invocation(observation, exc=exc)
         _logger.warning("Content generator '%s' did not finish: %s", agent_name, exc)

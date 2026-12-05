@@ -26,8 +26,9 @@ from pathlib import Path
 
 from backend.core.shared.models.agent_model_preset import ModelSelection
 from backend.core.shared.models.agent_runner import AppConfig
-from backend.core.shared.models.repository_paths import resolve_git_pointer_directory
 from backend.core.shared.models.agent_spec import (
+    AGENT_PROFILE_GENERATE,
+    AGENT_PROFILE_JUDGE,
     INTERACTIVE_PROFILE_ID,
     PROMPT_DELIVERY_ARGV_TAIL,
     PROMPT_DELIVERY_FLAG,
@@ -35,6 +36,7 @@ from backend.core.shared.models.agent_spec import (
     AgentProfileSpec,
     AgentSpec,
 )
+from backend.core.shared.models.repository_paths import resolve_git_pointer_directory
 
 # ---------------------------------------------------------------------------
 # 异常（全部是 ValueError 子类，调用方可统一按 ValueError 捕获）
@@ -234,6 +236,29 @@ def resolve_profile_spec(
             f"Declared profiles: {', '.join(agent_spec.profiles)}."
         )
     return profile_spec
+
+
+def resolve_enforced_read_only_profile(agent_name: str, config: AppConfig) -> str | None:
+    """返回 agent 首个具备执行器强制只读保障的内容生成 profile。
+
+    优先选择禁用工具的 ``judge``，其次允许执行器强制只读沙箱的
+    ``generate``。普通 ``read_only`` 声明不足以满足此契约。
+
+    Args:
+        agent_name: 要检查的 agent 注册名。
+        config: 提供 agent 注册表的应用配置。
+
+    Returns:
+        符合强制只读要求的 profile 名称；agent 未注册或没有合格 profile 时为 ``None``。
+    """
+    for profile_name in (AGENT_PROFILE_JUDGE, AGENT_PROFILE_GENERATE):
+        try:
+            profile_spec = resolve_profile_spec(agent_name, profile_name, config)
+        except (UnknownAgentError, UnknownProfileError):
+            continue
+        if profile_spec.read_only_enforced:
+            return profile_name
+    return None
 
 
 def resolve_registered_agents(config: AppConfig) -> list[str]:
@@ -437,6 +462,7 @@ __all__ = [
     "UnknownProfileError",
     "build_agent_invocation",
     "resolve_agent_spec",
+    "resolve_enforced_read_only_profile",
     "resolve_profile_spec",
     "resolve_registered_agents",
 ]

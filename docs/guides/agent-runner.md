@@ -5760,7 +5760,7 @@ PRD 的 `Delivery Dependencies` 小节会解析为两类依赖边（Issue 与 PR
 
 ## 本地记忆持久化与 Skill 蒸馏（Memory Persistence & Skill Distillation）
 
-Agent Runner 默认开启本地记忆与 skill 蒸馏，用于把成功修复经验沉淀为待审阅的 skill 草稿。短期执行详情默认保存在 Keda 用户状态目录；长期记忆和 skill 目录仍按现有 `base_dir` / skill 配置落在仓库。即使 Issue 在独立工作副本里运行，工厂也会在构造 `RepositoryRunContext` 时用主检出根生成稳定的本地仓库身份，因此同一仓库的 worktree 共用短期记录、不同路径下的同名仓库互相隔离。
+Agent Runner 默认开启本地记忆读取与短期运行记录。发布收尾不再同步运行 skill 蒸馏；下游后台学习 worker 接入前，任务交付不会自动生成新的 skill 草稿。既有手写长期记忆和已晋升 skill 仍按现有 `base_dir` / skill 配置读取，短期执行详情默认保存在 Keda 用户状态目录。即使 Issue 在独立工作副本里运行，工厂也会在构造 `RepositoryRunContext` 时用主检出根生成稳定的本地仓库身份，因此同一仓库的 worktree 共用短期记录、不同路径下的同名仓库互相隔离。
 
 ### 数据落点
 
@@ -5800,14 +5800,14 @@ promoted_skills_dirs = ["~/.kedacode/memory/keda-main/skills"]
 
 - `kc run <issue>` 启动：`build_prompt` 通过 `core/agent/memory/memory_loader.load_relevant_memory` 检索与当前 Issue 标签/标题/正文相关的长期记忆和已晋升 skills，以**目录形式**（name / description / 路径，不含全文）注入 prompt。
 - `run_agent_until_committed` 每轮尝试结束：调用 `core/agent/memory/short_term_memory.save_short_term_memory` 保存紧凑上下文和独立详情日志；摘要由首条有效诊断行确定性生成，不调用模型，也不生成已完成事项清单。
-- 当前短期记录的真实消费者是成功发布后的 Skill 蒸馏，不是自动 retry 恢复。`_finish_implementation_publication` 只对明确记录为成功且带实际 Agent 名称的执行生成 skill；蒸馏读取已还原的完整 attempt history、final solution、相对 base branch 的提交 diff 与验证命令结果，再由最后一个成功 Agent 的只读 `generate` 能力提炼。生成内容必须包含触发条件、步骤、验证、陷阱和证据，并通过格式与本地路径 / Issue 编号过滤后才写入草稿；证据、生成或写盘失败都不阻塞后续 push / review / PR。
-- 自定义执行器参与 Skill 蒸馏时需配置只读的 `profiles.generate`。若配置缺失，调用记录会标明启动失败，后续发布流程继续。
+- 发布收尾不再同步运行 Skill 蒸馏，避免模型调用延迟和学习草稿写入影响 push、review 或 PR。短期运行记录仍保存在本机状态目录；下游后台学习 worker 接入前，Runner 不会在交付后自动生成新的 Skill 草稿。
+- 保留的蒸馏生成入口会优先使用 `memory.learning_agent`，再按有效回退链选择首个声明 `read_only_enforced = true` 的执行器；优先使用禁工具 `judge` profile，否则使用具备强制只读沙箱的 `generate` profile。Agent 只在空临时目录运行，提示词内联传入所需证据；没有合格执行器时记录原因并跳过，不调用普通可写生成路径。
 - 自动提炼只会创建 `draft: true` 草稿。生成草稿时 `usage_count` 和 `success_count` 保持为 0，因为 runner 目前无法确认 Agent 是否实际读取并采用了被推荐的 skill；因此不能把“被检索到”或“本次 Issue 成功”误作技能使用效果，草稿不会自动晋升。维护者审阅后再手动晋升。
 
 ### 关闭与降级
 
 - `config.toml` 的 `[agent_runner.memory] enabled = false` 完全关闭记忆读写与 skill 蒸馏；现有 runner 路径无回归。
-- `auto_promote = false` 时草稿不会自动晋升到 `.kedacode/skills/`，维护者手动移动文件并（可选）编辑 description。当前自动提炼产生的草稿即使 `auto_promote = true` 也不会自动晋升；只有未来接入可核验的实际使用记录后，该门槛才会对这些草稿生效。
+- `memory.auto_promote` 默认为 `false`，草稿不会自动晋升到 `.kedacode/skills/`；旧配置中的 `auto_promote`、`auto_promote_threshold` 和 `auto_promote_min_success_rate` 仍可读取。维护者可手动移动草稿并（可选）编辑 description。
 - 维护者可手工创建 `<repo_path>/.kedacode/memory/long_term/facts/<topic>.md` 写入项目约定，runner 会在相关 Issue 的 prompt 中自动引用。
 
 ### 与已有机制的关系

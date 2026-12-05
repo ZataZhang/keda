@@ -78,10 +78,6 @@ from backend.core.use_cases.agent_runner_recovery import (
     persist_validation_stage_success,
     resolve_validation_stage_context,
 )
-from backend.core.use_cases.agent_runner_skill_distillation import (
-    _SkillDistillationRequest,
-    _try_distill_skill_after_success,
-)
 from backend.core.use_cases.agent_runner_validation import (
     ValidationCommandFailure,
     format_validation_evidence_failure,
@@ -785,21 +781,7 @@ def _finish_implementation_publication(
         github_client=github_client,
     )
 
-    # 步骤 0: 蒸馏 skill 草稿。失败仅记录日志，不阻塞后续 push / review / PR。
-    _try_distill_skill_after_success(
-        request=_SkillDistillationRequest(
-            issue=issue,
-            worktree_path=worktree_path,
-            config=config,
-            commit_result=commit_result,
-            selected_agent=selected_agent,
-            process_runner=process_runner,
-            content_generator=content_generator,
-            repo_id=repo_id,
-        )
-    )
-
-    # 步骤 1: 评论实现完成信息
+    # 步骤 0: 评论实现完成信息
     github_client.comment_issue(
         issue.number,
         build_implementation_complete_comment(

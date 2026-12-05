@@ -32,6 +32,7 @@ from backend.core.shared.models.agent_runner import (
     IssueSummary,
 )
 from backend.core.use_cases.agent_candidate_fallback import effective_fallback_candidates
+from backend.core.use_cases.agent_invocation import resolve_enforced_read_only_profile
 
 _logger = logging.getLogger(__name__)
 
@@ -44,7 +45,6 @@ class _SkillDistillationRequest:
     worktree_path: Path
     config: AppConfig
     commit_result: AgentCommitResult
-    selected_agent: str
     process_runner: IProcessRunner
     content_generator: IContentGenerator | None
     repo_id: str | None = None
@@ -81,17 +81,7 @@ def _try_distill_skill_after_success(request: _SkillDistillationRequest) -> None
         )
         if evidence is None:
             return
-        successful_agent = next(
-            (attempt.agent for attempt in reversed(successful_attempts) if attempt.agent),
-            request.selected_agent,
-        )
-        if not successful_agent or successful_agent == "auto":
-            _logger.info(
-                "Skipping skill distillation for Issue #%d: no concrete agent selected.",
-                request.issue.number,
-            )
-            return
-        candidate = _generate_skill_candidate(request, evidence, successful_agent)
+        candidate = _generate_skill_candidate(request, evidence)
     except Exception as exc:  # noqa: BLE001 - distillation must not block publication.
         _logger.warning(
             "Skill distillation raised for Issue #%d: %s",
@@ -133,9 +123,34 @@ def _effective_fallback_agent_names(config: AppConfig) -> tuple[str, ...]:
     """
     ordered_agents: list[str] = []
     for candidate in effective_fallback_candidates(config):
-        if candidate.agent not in ordered_agents:
-            ordered_agents.append(candidate.agent)
+        normalized_agent = candidate.agent.strip()
+        if normalized_agent and normalized_agent not in ordered_agents:
+            ordered_agents.append(normalized_agent)
     return tuple(ordered_agents)
+
+
+def _select_safe_learning_agent(config: AppConfig) -> tuple[str, str] | None:
+    """按学习执行器配置和回退链选择具备强制只读 profile 的 Agent。"""
+    candidate_agents: list[str] = []
+    configured_learning_agent = config.memory.learning_agent
+    if configured_learning_agent and configured_learning_agent.strip():
+        candidate_agents.append(configured_learning_agent.strip())
+    for candidate in effective_fallback_candidates(config):
+        normalized_agent = candidate.agent.strip()
+        if normalized_agent and normalized_agent not in candidate_agents:
+            candidate_agents.append(normalized_agent)
+
+    for candidate_agent in candidate_agents:
+        safe_profile = resolve_enforced_read_only_profile(candidate_agent, config)
+        if safe_profile is not None:
+            return candidate_agent, safe_profile
+
+    _logger.warning(
+        "Skipping skill distillation for Issue learning: no candidate has an "
+        "enforced read-only profile; candidates=%s.",
+        ", ".join(candidate_agents) or "none",
+    )
+    return None
 
 
 def _build_skill_distillation_evidence(
@@ -199,19 +214,23 @@ def _build_skill_distillation_evidence(
 def _generate_skill_candidate(
     request: _SkillDistillationRequest,
     evidence: SkillDistillationEvidence,
-    agent_name: str,
 ) -> DistilledSkill | None:
-    """Run the selected agent in generate mode and validate its Markdown draft."""
+    """在隔离只读生成器中产出并校验 Markdown 草稿。"""
     from backend.core.use_cases.generated_content import _run_content_generator
 
     if request.content_generator is None:
         return None
+    selected_learning_agent = _select_safe_learning_agent(request.config)
+    if selected_learning_agent is None:
+        return None
+    agent_name, safe_profile = selected_learning_agent
     generated_body = _run_content_generator(
         request.content_generator,
         agent_name,
         build_skill_distillation_prompt(evidence),
         request.worktree_path,
         timeout_seconds=120,
+        isolated_read_only_profile=safe_profile,
     )
     return distill_skill(request.issue, generated_body, request.config.memory)
 
