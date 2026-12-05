@@ -1,5 +1,7 @@
 # PRD: 解除发布路径同步 Skill 蒸馏并收紧只读生成隔离
 
+- GitHub Issue: https://github.com/ZataZhang/keda/issues/508
+
 > ✅ **交付前置**：无，可立即开工（同时作为 `P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md` 的前置止血项）。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 

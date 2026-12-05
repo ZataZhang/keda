@@ -1,5 +1,7 @@
 # PRD: KC 后台经验学习与 Loop 持续记忆
 
+- GitHub Issue: https://github.com/ZataZhang/keda/issues/510
+
 > ⛔ **交付前置**：排在 `P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication.md` 之后开工（`Sequence: stack`）。前置止血 PRD 先移除发布路径同步蒸馏、确立强只读安全生成契约并默认关闭 `auto_promote`；上游推分支/开 PR 后，本 PRD 从上游分支叠分支推进，避免在同一批 publication/distillation/config 文件上冲突。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
@@ -556,11 +558,10 @@ No interactive prototype file changes in this PRD. 新增的是静态目标草�
 以上是上一轮已核对的一手文档/源码事实；未运行上游项目，无性能比较。kc 的具体取舍属于设计建议，不归因于上游保证。
 
 ## 8. Delivery Dependencies
-
-- Depends on tasks/issues:
-  - tasks/pending/P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication.md
+- Depends on tasks/issues: #508
 - Gate type: hard
 - Sequence: stack
+
 - Notes: 采用 `stack` 依赖策略：上游前置止血 PRD（移除发布路径同步蒸馏、确立强只读安全生成契约并将 `auto_promote` 默认改为 `False`）推送任务分支并开 PR 后，本 PRD 自动基于上游任务分支叠分支推进，不必等待上游合并 `main`，同时避免在同一批 publication/distillation/config 文件上冲突。核心分工与范围收敛均已获用户确认；若实现前发现细部会改变权限、范围或数据契约，单独指出具体差异再确认，不得据已有同意扩大范围。现有 nightly 任务不是前置依赖。
 
 ## 9. Acceptance Checklist
