@@ -41,7 +41,12 @@ refresh-kc mode="sync":
         sync|restart) ;;
         *) echo "用法：just refresh-kc [sync|restart]" >&2; exit 2 ;;
     esac
-    just console-sync
+    if [[ "$1" == "restart" && "$(uname -s)" == "Darwin" ]]; then
+        # desktop-install 经 desktop-build 同步 Console 前端产物。
+        just desktop-install
+    else
+        just console-sync
+    fi
     uv tool install --force --reinstall-package kedacode --editable .
     if [[ "$1" == "restart" ]]; then
         bash scripts/shared/just/restart_console.sh
