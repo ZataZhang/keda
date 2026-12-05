@@ -69,7 +69,7 @@ nav:
       - 部署指南: guides/deployment.md
       - 发布流程: guides/release-process.md
       - Agent Runner:
-          - Agent Runner、值守看板与任务验收证据: guides/agent-runner.md
+          - Agent Runner、值守看板、崩溃对账与验收证据: guides/agent-runner.md
           - 可配置工作流: guides/configurable-workflows.md
       - 目标仓库 Issue 与 PR 模板: guides/repository-templates.md
       - Issue 分支与工作区归属: guides/issue-workspaces.md
@@ -81,7 +81,7 @@ nav:
       - Review Workflow: guides/review-workflow.md
       - Skill Lifecycle: guides/skill-lifecycle.md
       - Codex macOS 通知: guides/codex-notifications.md
-      - 桌面 App（macOS / Windows）安装、状态面板与更新提醒: guides/desktop-companion.md
+      - 桌面 App（macOS / Windows）安装、状态面板与源码更新: guides/desktop-companion.md
       - Agent 按需浏览器操作: guides/browser-validation.md
       - 从 IAR 升级到 KedaCode: guides/migrating-from-iar.md
       - Loop 定时任务与来源筛选: guides/loop.md

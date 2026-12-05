@@ -54,6 +54,7 @@ def _seed_running_claim(
     started_at: datetime | None = OLD_CLAIM_START,
     agent: str | None = None,
     host: str | None = None,
+    session_marker: str = "",
 ) -> None:
     """把 Issue #7 造成 ``agent/running`` + 一条指定归属的 claim marker。"""
     github.edit_issue_labels(7, add=[config.labels.running])
@@ -65,7 +66,8 @@ def _seed_running_claim(
             pid,
             started_at=started_at,
             agent=agent,
-        ),
+        )
+        + session_marker,
     )
     github.set_list_issues_by_label_result([github.get_issue(7)])
 
@@ -639,3 +641,44 @@ def test_closed_issue_untouched(tmp_path: Path) -> None:
 
     assert _run_reconcile(tmp_path, github, config) == []
     assert config.labels.running in github.get_issue(7).labels
+
+
+@pytest.mark.parametrize("active_session,should_close", [("original", True), ("newer", False)])
+def test_reconciliation_only_closes_its_own_session(
+    tmp_path: Path, active_session: str, should_close: bool
+) -> None:
+    """旧认领对账只收口同一会话，重放和后续执行均保持独立。"""
+    from backend.core.use_cases.agent_runner_lifecycle import (
+        LifecycleEventType,
+        record_lifecycle_event,
+    )
+    from backend.infrastructure.persistence.console_store import SqliteConsoleStore
+
+    store = SqliteConsoleStore(tmp_path / "console.db")
+    github = FakeGitHubClient()
+    config = AppConfig()
+    marker = '\n<!-- kc:claim-session run="original" -->'
+    _seed_running_claim(github, config, session_marker=marker)
+    for session_id in dict.fromkeys(("original", active_session)):
+        record_lifecycle_event(
+            store=store,
+            repo_id="repo",
+            issue_number=7,
+            prd_path="",
+            trigger="cli_run",
+            actor="runner",
+            event_type=LifecycleEventType.STARTED,
+            event_key=session_id,
+            detail={"invocation_run": session_id},
+        )
+    outcomes = _run_reconcile(tmp_path, github, config, repo_id="repo", run_history_store=store)
+    assert outcomes[0].applied
+    run = store.get_lifecycle_run("repo#7")
+    assert bool(run.finished_at) == should_close
+    assert not store.close_interrupted_session(
+        run_id="repo#7",
+        invocation_run="original",
+        detected_at=datetime.now(timezone.utc).isoformat(),
+    )
+    events = store.list_lifecycle_events(run_id="repo#7")
+    assert sum(event.event_type == "failed" for event in events) == int(should_close)

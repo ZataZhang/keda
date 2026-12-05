@@ -27,7 +27,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -41,6 +41,7 @@ from backend.core.use_cases.agent_runner_reclaim import (
     classify_claim_staleness,
     is_pid_alive,
     parse_claim_marker_detail,
+    parse_claim_session,
 )
 from backend.core.use_cases.agent_runner_stale_attempt import (
     StaleAttemptDecision,
@@ -96,6 +97,9 @@ class _ReconcilePass:
     pid_alive: Callable[[int], bool]
     ttl_seconds: int | None
     machine_id: str | None
+    repo_id: str | None
+    run_history_store: object | None
+    invocation_run: str | None = None
 
 
 def reconcile_stale_attempts(
@@ -112,6 +116,8 @@ def reconcile_stale_attempts(
     exclude_issue_numbers: frozenset[int] = frozenset(),
     machine_id: str | None = None,
     issue_number: int | None = None,
+    repo_id: str | None = None,
+    run_history_store: object | None = None,
 ) -> list[ReconcileOutcome]:
     """对账本仓库 ``agent/running`` 僵尸 attempt，逐个给出明确终态。
 
@@ -141,6 +147,8 @@ def reconcile_stale_attempts(
         pid_alive=pid_alive,
         ttl_seconds=ttl_seconds,
         machine_id=machine_id,
+        repo_id=repo_id,
+        run_history_store=run_history_store,
     )
     outcomes: list[ReconcileOutcome] = []
     issue_candidates = (
@@ -186,6 +194,8 @@ def _reconcile_one_issue(
         # 拿不到归属信息就无法证明它死了，保守跳过（与既有 reclaim 同一护栏）。
         return None
     claim_record = latest_record[0] if latest_record is not None else None
+    if claim_record is not None:
+        pass_context = replace(pass_context, invocation_run=parse_claim_session(claim_record.body))
     lease = latest_record[2] if latest_record is not None else None
     remote_machine_id: str | None = None
     remote_last_renewed_at: str | None = None
@@ -536,6 +546,14 @@ def _apply_disposition(
             )
         )
         github_client.comment_issue(issue.number, comment_body)
+    if stale_reason == "dead_pid" and pass_context.invocation_run and pass_context.repo_id:
+        close_session = getattr(pass_context.run_history_store, "close_interrupted_session", None)
+        if close_session is not None:
+            close_session(
+                run_id=f"{pass_context.repo_id}#{issue.number}",
+                invocation_run=pass_context.invocation_run,
+                detected_at=pass_context.now.isoformat(),
+            )
     transition_issue_workflow_state(github_client, issue.number, config, target_label)
     reason_suffix = " (comment already recorded)" if skip_comment else ""
     return ReconcileOutcome(

@@ -156,7 +156,11 @@ def _require_explicit_target_claimable(
                 machine_id=machine_id,
                 ignore_active_local_claim=ignore_active_local_claim,
             )
+            from backend.api.cli_helpers import _create_run_history_store_or_none
+
             reconcile_stale_attempts(
+                repo_id=context.repo_id,
+                run_history_store=_create_run_history_store_or_none(),
                 repo_path=context.repo_path,
                 config=context.config,
                 github_client=github_client,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 
@@ -117,6 +118,41 @@ class PrdLifecycleStoreMixin:
                 (finished_at, outcome, run_id),
             )
             connection.commit()
+
+    def close_interrupted_session(
+        self, *, run_id: str, invocation_run: str, detected_at: str
+    ) -> bool:
+        """对账确认进程退出时，原子收口仍属于该认领的会话。"""
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            latest_start = connection.execute(
+                "SELECT e.detail_json FROM prd_lifecycle_events e "
+                "JOIN prd_lifecycle_runs r ON r.run_id = e.run_id "
+                "WHERE e.run_id = ? AND r.finished_at IS NULL "
+                "AND e.event_type IN ('started', 'claimed') "
+                "ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1",
+                (run_id,),
+            ).fetchone()
+            if (
+                not latest_start
+                or json.loads(latest_start[0]).get("invocation_run") != invocation_run
+            ):
+                return False
+            event_key = f"dead_pid:{invocation_run}"
+            detail = json.dumps({"invocation_run": invocation_run, "reason": "dead_pid"})
+            inserted = connection.execute(
+                "INSERT OR IGNORE INTO prd_lifecycle_events "
+                "(run_id,event_key,event_type,phase,actor,occurred_at,detail_json,status) "
+                "VALUES (?,?,'failed','failed','reconcile',?,?,'failed')",
+                (run_id, event_key, detected_at, detail),
+            )
+            if not inserted.rowcount:
+                return False
+            connection.execute(
+                "UPDATE prd_lifecycle_runs SET finished_at = ?, outcome = 'failed' WHERE run_id = ?",
+                (detected_at, run_id),
+            )
+            return True
 
     def reopen_lifecycle_run(self, run_id: str) -> None:
         """重开一个已收口的 run；失败时抛出异常。
