@@ -21,7 +21,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 from backend.core.shared.models.agent_spec import (
     CLAUDE_STREAM_JSON_PROTOCOL_ID,
@@ -82,6 +82,7 @@ class OutputRelayRequest:
     collect_stdout: bool = False
     output_sink: Callable[[str], None] | None = None
     display_sink: Callable[[str], None] | None = None
+    env_overrides: Mapping[str, str] | None = None
     attempt_key: str | None = None
     cancel_check: Callable[[], bool] | None = None
 

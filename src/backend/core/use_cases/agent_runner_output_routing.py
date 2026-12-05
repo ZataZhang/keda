@@ -27,7 +27,7 @@ from __future__ import annotations
 import inspect
 import logging
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -117,6 +117,7 @@ class _OutputRoutedProcessRunner:
         label: str | None = None,
         output_sink: Callable[[str], None] | None = None,
         output_protocol: str | None = None,
+        env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> CommandResult:
@@ -137,6 +138,7 @@ class _OutputRoutedProcessRunner:
             "label": label,
             "output_sink": output_sink if output_sink is not None else self._sink,
             "output_protocol": output_protocol,
+            "env_overrides": env_overrides,
             "attempt_key": attempt_key,
             "cancel_check": cancel_check,
         }

@@ -199,6 +199,7 @@ def _build_memory_config(
         auto_promote=memory_settings.auto_promote,
         auto_promote_threshold=memory_settings.auto_promote_threshold,
         auto_promote_min_success_rate=(memory_settings.auto_promote_min_success_rate),
+        learning_agent=memory_settings.learning_agent,
     )
 
 

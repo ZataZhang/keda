@@ -125,6 +125,7 @@ from backend.core.use_cases.agent_runner_git import (
     list_stageable_paths,
     run_verification,
 )
+from backend.core.use_cases.loop_memory import active_loop_memory_view
 from backend.core.use_cases.agent_runner_memory import _resolve_memory_stores
 from backend.core.use_cases.agent_runner_publish import (
     publish_changes,
@@ -707,6 +708,12 @@ def run_agent_with_prompt(
             "label": label,
             "output_protocol": attempt_invocation.output_protocol,
         }
+        trace_context = active_invocation_trace_context()
+        if trace_context is not None and active_loop_memory_view() is not None:
+            run_kwargs["env_overrides"] = {
+                "KC_RUN_ID": trace_context.run_id,
+                "KC_REPO_ID": trace_context.repo_id,
+            }
         if inactivity_timeout_seconds is not None:
             run_kwargs["inactivity_timeout"] = inactivity_timeout_seconds
         if cancel_check is not None:

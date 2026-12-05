@@ -11,48 +11,37 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from pathlib import Path
 
-from backend.core.shared.interfaces.agent_runner import (
-    IContentGenerator,
-    IGitHubClient,
-    IProcessRunner,
-)
 from backend.core.shared.interfaces.loop_scheduler import (
     ILoopClock,
     ILoopStateStore,
 )
-from backend.core.shared.models.agent_runner import LabelConfig
-from backend.core.shared.models.loop import LoopManager, LoopTask
-from backend.core.use_cases.loop_fire import fire_loop
+from backend.core.shared.models.loop import LoopFireResult, LoopManager, LoopTask
 from backend.core.use_cases.loop_scheduler import list_due_tasks
 
 _logger = logging.getLogger(__name__)
 
 
+def resolve_loop_memory_enabled(
+    task: LoopTask,
+    memory_enabled_resolver: Callable[[LoopTask], bool] | None,
+) -> bool:
+    """读取 loop 所属仓库的 memory 总开关。"""
+    return memory_enabled_resolver(task) if memory_enabled_resolver is not None else True
+
+
 def _run_daemon_tick(
     *,
     state_store: ILoopStateStore,
-    github_client_factory: Callable[[Path], IGitHubClient],
-    process_runner: IProcessRunner,
+    fire_task: Callable[[LoopTask], LoopFireResult],
     clock: ILoopClock,
-    content_generator_factory: Callable[[Path], IContentGenerator | None] | None = None,
-    labels_config: LabelConfig | None = None,
-    dry_run: bool = False,
-    repo_resolver: Callable[[LoopTask], Path],
 ) -> list[tuple[str, str]]:
     """Run a single daemon pass and fire all due tasks.
 
     Args:
         state_store: Loop state store.
-        github_client_factory: Factory producing an :class:`IGitHubClient`
-            for a given repository path.
-        process_runner: Process runner used for pre-commands and publishing.
+        fire_task: Callback that executes one registered loop.
         clock: Wall-clock abstraction.
-        content_generator_factory: Optional factory for content generators.
-        labels_config: Label config forwarded to fire_loop.
-        dry_run: When True, only render PRDs and report what would happen.
-        repo_resolver: Resolves the repository path for a loop task.
 
     Returns:
         A list of ``(loop_id, status)`` pairs reporting the outcome of
@@ -69,23 +58,8 @@ def _run_daemon_tick(
         return []
     outcomes: list[tuple[str, str]] = []
     for task in due_tasks:
-        repo_path = repo_resolver(task)
-        github_client = github_client_factory(repo_path)
-        content_generator = (
-            content_generator_factory(repo_path) if content_generator_factory is not None else None
-        )
         try:
-            result = fire_loop(
-                task,
-                repo_path=repo_path,
-                github_client=github_client,
-                process_runner=process_runner,
-                state_store=state_store,
-                clock=clock,
-                content_generator=content_generator,
-                labels_config=labels_config,
-                dry_run=dry_run,
-            )
+            result = fire_task(task)
             outcomes.append((task.id, result.status.value))
         except Exception as exc:  # noqa: BLE001 - daemon must survive.
             _logger.error(
@@ -100,13 +74,9 @@ def _run_daemon_tick(
 def run_loop_daemon(
     *,
     state_store: ILoopStateStore,
-    github_client_factory: Callable[[Path], IGitHubClient],
-    process_runner: IProcessRunner,
+    fire_task: Callable[[LoopTask], LoopFireResult],
     clock: ILoopClock,
-    repo_resolver: Callable[[LoopTask], Path],
     interval: int,
-    content_generator_factory: Callable[[Path], IContentGenerator | None] | None = None,
-    labels_config: LabelConfig | None = None,
     dry_run: bool = False,
     max_passes: int | None = None,
 ) -> None:
@@ -114,14 +84,9 @@ def run_loop_daemon(
 
     Args:
         state_store: Loop state store.
-        github_client_factory: Factory producing an :class:`IGitHubClient`
-            for a given repository path.
-        process_runner: Process runner.
+        fire_task: Callback that executes one registered loop.
         clock: Wall-clock abstraction.
-        repo_resolver: Resolves the repository path for a loop task.
         interval: Seconds between polling passes.
-        content_generator_factory: Optional factory for content generators.
-        labels_config: Label config forwarded to fire_loop.
         dry_run: When True, never write to disk or call GitHub.
         max_passes: Stop after this many passes (used by tests and the
             ``--once`` integration path). ``None`` means run forever.
@@ -133,13 +98,8 @@ def run_loop_daemon(
         try:
             outcomes = _run_daemon_tick(
                 state_store=state_store,
-                github_client_factory=github_client_factory,
-                process_runner=process_runner,
+                fire_task=fire_task,
                 clock=clock,
-                content_generator_factory=content_generator_factory,
-                labels_config=labels_config,
-                dry_run=dry_run,
-                repo_resolver=repo_resolver,
             )
         except Exception as exc:  # noqa: BLE001 - daemon must survive.
             _logger.error(

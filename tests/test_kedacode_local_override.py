@@ -156,6 +156,29 @@ def test_resolved_repository_context_applies_personal_override(tmp_path: Path) -
     assert personal_config.pre_pr_review.review_agent == "codex"
 
 
+@pytest.mark.usefixtures("isolated_global_config")
+def test_local_memory_switch_reaches_resolved_repository_config(tmp_path: Path) -> None:
+    """仓库本地 memory 总开关必须经过配置加载与合并后仍为关闭。"""
+    repo_path = tmp_path / "memory-disabled-repo"
+    repo_path.mkdir()
+    _run_git(repo_path, "init", "-b", "main")
+    (repo_path / ".kedacode.toml").write_text(
+        '[agent_runner.repository]\nid = "memory-disabled-repo"\n\n'
+        "[agent_runner.memory]\nenabled = false\n",
+        encoding="utf-8",
+    )
+
+    local_settings = load_agent_runner_local_settings(repo_path)
+    resolved_config = resolve_repository_targets(
+        AgentRunnerSettings(), repo_path_override=str(repo_path)
+    )[0].config
+
+    assert local_settings is not None
+    assert local_settings.memory is not None
+    assert local_settings.memory.enabled is False
+    assert resolved_config.memory.enabled is False
+
+
 def test_kc_init_gitignore_block_ignores_personal_override(tmp_path: Path) -> None:
     """``kc init`` 的托管 ``.gitignore`` 块包含个人覆盖文件，避免误提交。"""
     ensure_gitignore_entries(GitignoreSyncOptions(repo_root_path=tmp_path))

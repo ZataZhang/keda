@@ -20,18 +20,22 @@ filesystem or GitHub.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
+from uuid import uuid4
 
 from backend.core.shared.interfaces.agent_runner import (
     IContentGenerator,
     IGitHubClient,
     IProcessRunner,
 )
+from backend.core.shared.interfaces.loop_memory import LoopMemoryOccurrence
 from backend.core.shared.interfaces.loop_scheduler import ILoopClock, ILoopStateStore
 from backend.core.shared.models.agent_runner import LabelConfig
 from backend.core.shared.models.loop import (
@@ -59,11 +63,27 @@ from backend.core.use_cases.loop_scheduler import (
     compute_next_fire,
     localize_loop_datetime,
 )
+from backend.core.use_cases.loop_memory import repository_identity_for_path
 
 _logger = logging.getLogger(__name__)
 
 
 _DEFAULT_PRD_DIR = Path("tasks") / "pending"
+
+
+@dataclass(frozen=True)
+class LoopFireDependencies:
+    """承载 CLI 与调度器共用的 loop fire 依赖。"""
+
+    repo_path: Path
+    github_client: IGitHubClient
+    process_runner: IProcessRunner
+    state_store: ILoopStateStore
+    clock: ILoopClock
+    content_generator: IContentGenerator | None = None
+    labels_config: LabelConfig | None = None
+    dry_run: bool = False
+    memory_enabled: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +315,7 @@ def fire_loop(
     content_generator: IContentGenerator | None = None,
     labels_config: LabelConfig | None = None,
     dry_run: bool = False,
+    memory_enabled: bool = True,
 ) -> LoopFireResult:
     """Execute a single loop fire.
 
@@ -310,6 +331,7 @@ def fire_loop(
         content_generator: Optional content generator passed through to
             :func:`create_issue_from_prd`.
         labels_config: Optional label config; defaults to :class:`LabelConfig`.
+        memory_enabled: Whether the target repository has loop memory enabled.
         dry_run: When True, render the PRD and report what *would* happen
             without writing the file, calling GitHub, or mutating the
             state store.
@@ -472,6 +494,43 @@ def fire_loop(
         content_generator=content_generator,
     )
     issue_number = _extract_issue_number(issue_url)
+    if issue_number is not None and memory_enabled:
+        occurrence_parameters = {
+            "loop_id": task.id,
+            "scope_id": task.memory_scope_id,
+            "schedule": task.schedule.expression,
+            "recipe_path": str(task.recipe_path),
+            "rendered_title": issue_title,
+            "rendered_body": rendered_body,
+            "agent": task.agent,
+        }
+        parameters_json = json.dumps(
+            occurrence_parameters,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        repository_identity = repository_identity_for_path(str(repo_path))
+        occurrence = LoopMemoryOccurrence(
+            occurrence_id=uuid4().hex,
+            repo_id=task.repo_id,
+            issue_number=issue_number,
+            issue_url=issue_url,
+            loop_id=task.id,
+            scope_id=task.memory_scope_id,
+            repository_identity=repository_identity,
+            parameters_hash=hashlib.sha256(parameters_json.encode("utf-8")).hexdigest(),
+            created_at=fire_at_utc.isoformat(timespec="seconds"),
+        )
+        try:
+            state_store.record_loop_memory_occurrence(occurrence)
+        except Exception as exc:  # noqa: BLE001 - memory association must not fail issue creation.
+            _logger.warning(
+                "Could not persist loop memory occurrence for %s#%d: %s",
+                task.repo_id,
+                issue_number,
+                exc,
+            )
 
     next_fire_dt = compute_next_fire(
         task.schedule,
@@ -495,6 +554,28 @@ def fire_loop(
         issue_url=issue_url,
         issue_number=issue_number,
         next_fire_at=next_fire_dt.isoformat(),
+    )
+
+
+def fire_loop_with_dependencies(
+    task: LoopTask,
+    dependencies: LoopFireDependencies,
+    *,
+    memory_enabled: bool = True,
+    dry_run: bool | None = None,
+) -> LoopFireResult:
+    """执行由 CLI 或 loop 调度器组装的统一请求。"""
+    return fire_loop(
+        task,
+        repo_path=dependencies.repo_path,
+        github_client=dependencies.github_client,
+        process_runner=dependencies.process_runner,
+        state_store=dependencies.state_store,
+        clock=dependencies.clock,
+        content_generator=dependencies.content_generator,
+        labels_config=dependencies.labels_config,
+        dry_run=dependencies.dry_run if dry_run is None else dry_run,
+        memory_enabled=memory_enabled,
     )
 
 

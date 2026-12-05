@@ -85,6 +85,7 @@ class AgentDaemonLoopPassRequest:
     clock: ILoopClock
     content_generator: IContentGenerator | None = None
     labels_config: LabelConfig | None = None
+    memory_enabled: bool = True
 
 
 def run_agent_daemon_loop_pass(
@@ -121,6 +122,7 @@ def run_agent_daemon_loop_pass(
                 content_generator=request.content_generator,
                 labels_config=request.labels_config,
                 dry_run=False,
+                memory_enabled=request.memory_enabled,
             )
             outcomes.append((task.id, fire_result.status.value))
         except Exception as exc:  # noqa: BLE001 - one loop must not stop the daemon.

@@ -39,6 +39,7 @@ const LOG_POLL_INTERVAL_MS = 2500;
 const KIND_LABELS: Record<RunnerProcessKind, string> = {
   daemon: "daemon（实现队列）",
   review_daemon: "supervise-daemon（PR 后监督）",
+  memory_worker: "memory-worker（全机 loop 记忆）",
   run_once: "run（单轮）",
   review_once: "supervise（单轮）",
   blocked_continue: "blocked-continue",

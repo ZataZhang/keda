@@ -9,6 +9,7 @@ from backend.core.shared.interfaces.agent_output_protocol import OutputRelayRequ
 from backend.core.shared.models.agent_runner import CommandResult
 from backend.core.shared.models.agent_spec import PROMPT_DELIVERY_STDIN
 from backend.infrastructure.agent_stream_usage import StreamUsageCollector
+from backend.infrastructure.child_env import build_sanitized_child_env, merge_child_env_overrides
 from backend.infrastructure.process_runner import run_filtered_claude_stream
 
 
@@ -69,6 +70,7 @@ def relay_structured_json_lines(
         label=request.label,
         usage_collector=usage_collector,
         line_renderer=line_renderer,
+        env=merge_child_env_overrides(build_sanitized_child_env(), request.env_overrides),
         attempt_key=request.attempt_key,
         cancel_check=request.cancel_check,
     )

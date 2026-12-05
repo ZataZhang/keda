@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Sequence
 
@@ -78,6 +78,7 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
         label: str | None = None,
         output_sink: Callable[[str], None] | None = None,
         output_protocol: str | None = None,
+        env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> CommandResult:
@@ -97,6 +98,7 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
                 # plain agent 调用也把协议 id 传下去：内层据此区分"agent 调用"
                 # 与"普通命令"，只有前者才做 token 用量的事后解析。
                 output_protocol=output_protocol,
+                **({"env_overrides": env_overrides} if env_overrides is not None else {}),
                 attempt_key=attempt_key,
                 cancel_check=cancel_check,
             )
@@ -117,6 +119,7 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
                 label=label,
                 collect_stdout=True,
                 output_sink=output_sink,
+                env_overrides=env_overrides,
                 attempt_key=attempt_key,
                 cancel_check=cancel_check,
             )

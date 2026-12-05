@@ -21,7 +21,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | 看进度 | 看看 197 现在什么情况 / 到哪了 / 实时输出 / logs / tail / `/ps` | `${CODEBUDDY_SKILL_DIR}/references/watch.md` |
 | 谁该接手 | 还需要谁处理 / 谁该接手 / 现在卡在谁那 / 交接一下这条 PR | `${CODEBUDDY_SKILL_DIR}/references/duty.md` |
 | 卡住了 | 怎么不动了 / 卡住了 / 失败了 / agent/blocked / 恢复 / 人工接管这个 Issue 的验证 | `${CODEBUDDY_SKILL_DIR}/references/triage.md` |
-| 定时任务 | 每天几点跑 / 定时检查 / 周期性任务 / 夜间巡检 / 内置 blocker-monitor 模板（显式启用） / loop / kc loop | `${CODEBUDDY_SKILL_DIR}/references/loop.md` |
+| 定时任务与持续记忆 | 每天几点跑 / 定时检查 / 周期性任务 / 夜间巡检 / 内置 blocker-monitor 模板（显式启用） / loop / kc loop / loop 记忆 / kc memory | `${CODEBUDDY_SKILL_DIR}/references/loop.md` |
 | 后台跑 | 守护进程 / 并行上限 / 同 HEAD 阻塞 / `kc daemon failures` | `${CODEBUDDY_SKILL_DIR}/references/daemon.md` |
 | 托管 Runner | hosted runner / 托管 Console / `kc container gc` / `kc-computer` | `${CODEBUDDY_SKILL_DIR}/references/hosted-runner.md` |
 | CI 交付 | CI 状态 / checks 怎么样 / 自动修复 / 修一下 CI / backlog ci | `${CODEBUDDY_SKILL_DIR}/references/ci.md` |

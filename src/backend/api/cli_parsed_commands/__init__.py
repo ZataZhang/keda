@@ -55,6 +55,7 @@ from backend.api.cli_parsed_commands.issue_dependencies import run_issue_depende
 from backend.api.cli_parsed_commands.logs import run_logs_command
 from backend.api.cli_parsed_commands.peers import run_peers_command
 from backend.api.cli_parsed_commands.loop import run_loop_command
+from backend.api.cli_parsed_commands.memory import run_memory_command
 from backend.api.cli_parsed_commands.registry import (
     run_registry_list_command,
     run_registry_reinit_command,
@@ -162,6 +163,17 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "loop cancel": run_loop_command,
     "loop run": run_loop_command,
     "loop-daemon": run_loop_command,
+    "memory show": run_memory_command,
+    "memory update": run_memory_command,
+    "memory disable": run_memory_command,
+    "memory delete": run_memory_command,
+    "memory set": run_memory_command,
+    "memory note": run_memory_command,
+    "memory process": run_memory_command,
+    "memory worker start": run_memory_command,
+    "memory worker status": run_memory_command,
+    "memory worker stop": run_memory_command,
+    "memory worker run": run_memory_command,
     "backlog advance": run_backlog_advance_command,
     "backlog ci status": run_backlog_ci_status_command,
     "backlog ci policy": run_backlog_ci_policy_command,

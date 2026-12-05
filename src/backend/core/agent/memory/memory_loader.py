@@ -38,6 +38,8 @@ _STOPWORDS = frozenset(
         "when",
     }
 )
+_ASCII_TOKEN_PATTERN = re.compile(r"[a-z0-9_\-]+")
+_CJK_RUN_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 
 
 @dataclass(frozen=True)
@@ -90,14 +92,15 @@ def load_relevant_memory(
         score = _score_fact(issue_tokens, fact)
         if score > 0:
             scored_facts.append((score, fact))
-    scored_facts.sort(key=lambda pair: pair[0], reverse=True)
+    scored_facts.sort(key=lambda pair: (-pair[0], pair[1].topic, str(pair[1].path)))
     top_facts = tuple(fact for _score, fact in scored_facts[: max(0, memory_config.top_k_facts)])
     scored_skills: list[tuple[float, SkillRecord]] = []
     issue_token_set = set(issue_tokens)
     for skill in promoted_skills:
         score = _score_skill(issue_token_set, skill)
-        scored_skills.append((score, skill))
-    scored_skills.sort(key=lambda pair: pair[0], reverse=True)
+        if score > 0:
+            scored_skills.append((score, skill))
+    scored_skills.sort(key=lambda pair: (-pair[0], pair[1].name))
     top_skills = tuple(
         skill for _score, skill in scored_skills[: max(0, memory_config.top_k_skills)]
     )
@@ -164,11 +167,18 @@ def _tokenize(*values: str) -> list[str]:
     for value in values:
         if not value:
             continue
-        for raw in re.findall(r"[a-z0-9_\-]+", value.lower()):
+        for raw in _ASCII_TOKEN_PATTERN.findall(value.lower()):
             if len(raw) <= 1 or raw in _STOPWORDS or raw in seen:
                 continue
             seen.add(raw)
             tokens.append(raw)
+        for cjk_run in _CJK_RUN_PATTERN.findall(value):
+            # 双字片段为中文提供确定性匹配，同时避免用单个常见汉字造成大量误命中。
+            for index in range(len(cjk_run) - 1):
+                cjk_token = cjk_run[index : index + 2]
+                if cjk_token not in seen:
+                    seen.add(cjk_token)
+                    tokens.append(cjk_token)
     return tokens
 
 

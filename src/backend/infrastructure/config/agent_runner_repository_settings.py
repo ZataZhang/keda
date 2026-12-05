@@ -406,6 +406,7 @@ def load_agent_runner_local_settings(
         agents=local_settings.agents,
         git=local_settings.git,
         worktree=local_settings.worktree,
+        memory=local_settings.memory,
         runner=local_settings.runner,
         safety=local_settings.safety,
         autopilot=local_settings.autopilot,

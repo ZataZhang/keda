@@ -378,6 +378,7 @@ def run_run_command(ctx: ParsedCommandContext) -> int:
             github_client_factory=ctx.github_client_factory,
             content_generator=content_generator,
             run_history_store=_create_run_history_store_or_none(),
+            loop_state_store_factory=_cli.create_loop_state_store,
             run_trigger=_resolve_run_trigger("run"),
             max_prd_issues=1,
             transcript_runner_factory=transcript_runner_factory,

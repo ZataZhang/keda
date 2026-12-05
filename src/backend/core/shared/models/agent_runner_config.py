@@ -335,6 +335,7 @@ class MemoryConfig:
             ``build_prompt`` invocation.
         auto_promote: Whether the runner may auto-move drafts to a
             promoted-skills directory once thresholds are met.
+        learning_agent: 首选的 loop 后台学习执行器；只接受具备强只读能力的 profile。
         auto_promote_threshold: Minimum ``usage_count`` required to
             auto-promote a draft.
         auto_promote_min_success_rate: Minimum ``success_count /
@@ -350,9 +351,10 @@ class MemoryConfig:
     promoted_skills_dirs: tuple[str, ...] = (".kedacode/skills",)
     top_k_skills: int = 3
     top_k_facts: int = 5
-    auto_promote: bool = True
+    auto_promote: bool = False
     auto_promote_threshold: int = 3
     auto_promote_min_success_rate: float = 1.0
+    learning_agent: str | None = None
     # 以下字段只由 engines 工厂在仓库解析时填入，不映射到 config.toml。
     short_term_base_dir: str | None = field(default=None, repr=False, compare=False)
     short_term_repository_identity: str | None = field(default=None, repr=False, compare=False)

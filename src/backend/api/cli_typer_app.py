@@ -88,6 +88,8 @@ __all__ = [
     "issue_app",
     "labels_app",
     "loop_app",
+    "memory_app",
+    "memory_worker_app",
     "main",
     "preview_app",
     "registry_app",
@@ -198,6 +200,16 @@ loop_app = typer.Typer(
     no_args_is_help=True,
     context_settings=_HELP_CONTEXT,
 )
+memory_app = typer.Typer(
+    help="View and manage local loop memory.",
+    no_args_is_help=True,
+    context_settings=_HELP_CONTEXT,
+)
+memory_worker_app = typer.Typer(
+    help="Manage the single local memory worker.",
+    no_args_is_help=True,
+    context_settings=_HELP_CONTEXT,
+)
 backlog_app = typer.Typer(
     help="Drive the backlog scheduler manually.",
     no_args_is_help=True,
@@ -266,6 +278,8 @@ app.add_typer(registry_app, name="registry")
 app.add_typer(daemon_app, name="daemon")
 app.add_typer(workflow_app, name="workflow")
 app.add_typer(loop_app, name="loop")
+memory_app.add_typer(memory_worker_app, name="worker")
+app.add_typer(memory_app, name="memory")
 app.add_typer(backlog_app, name="backlog")
 app.add_typer(config_app, name="config")
 app.add_typer(container_app, name="container")
@@ -476,6 +490,7 @@ from backend.api import (  # noqa: E402,F401
     cli_typer_container,
     cli_typer_takeover,
     cli_typer_loop,
+    cli_typer_memory,
     cli_typer_backlog,
     cli_typer_config,
     cli_typer_console,

@@ -22,12 +22,17 @@ import signal
 import subprocess
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
-from backend.infrastructure.child_env import build_sanitized_child_env
+from backend.infrastructure.child_env import (
+    build_memory_worker_child_env,
+    build_sanitized_child_env,
+)
+from backend.infrastructure.process_identity import process_start_time
 
 _logger = logging.getLogger(__name__)
 
@@ -113,6 +118,27 @@ def _probe_pid(pid: int) -> tuple[bool, int | None]:
     except PermissionError:
         # 进程存在但属于其他用户 —— 对本面板而言仍视为存活。
         return True, None
+
+
+def _signal_managed_process(record: RunnerProcessRecord, process_signal: int) -> None:
+    """向受管 worker 的独立会话进程组发送信号。"""
+    if record.kind == "memory_worker" and hasattr(os, "killpg"):
+        try:
+            if os.getpgid(record.pid) != record.pid:
+                raise ProcessLookupError(
+                    f"Memory worker pid {record.pid} no longer owns its process group."
+                )
+            recorded_start = datetime.fromisoformat(record.started_at).timestamp()
+            current_start = process_start_time(record.pid)
+            if current_start is None or abs(current_start - recorded_start) > 2:
+                raise ProcessLookupError(
+                    f"Memory worker pid {record.pid} no longer matches its start time."
+                )
+            os.killpg(record.pid, process_signal)
+            return
+        except OSError:
+            raise
+    os.kill(record.pid, process_signal)
 
 
 #: 需要识别的 runner 子命令到 supervisor 内部 kind 字符串的映射。
@@ -309,7 +335,11 @@ class PidfileProcessSupervisor:
         log_path = log_directory / f"{kind_value}-{process_id}.log"
 
         # CONSOLE 标记使用产品统一前缀，基底使用净化档，避免会话私有变量下传。
-        child_env = build_sanitized_child_env()
+        child_env = (
+            build_memory_worker_child_env()
+            if kind_value == "memory_worker"
+            else build_sanitized_child_env()
+        )
         child_env.update(product_identity.build_child_env({"CONSOLE": "1"}))
         # 托管子进程的 cwd 是目标仓库（见 ``resolve_console_spawn_cwd``），若让它
         # 自行按 cwd 解析配置，会撞上该仓库自己的应用级 ``config.toml``，把机器级
@@ -354,6 +384,56 @@ class PidfileProcessSupervisor:
             log_path,
         )
         return record
+
+    @contextmanager
+    def _exclusive_registry_lock(self):
+        """跨独立 CLI 进程保护全局常驻进程的登记与启动检查。"""
+        lock_path = self._registry_path.with_suffix(self._registry_path.suffix + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+", encoding="utf-8") as lock_file:
+            if os.name == "nt":
+                import msvcrt
+
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def spawn_unique(
+        self,
+        *,
+        repo_id: str,
+        kind: object,
+        argv: Sequence[str],
+        cwd: Path,
+    ) -> RunnerProcessRecord:
+        """原子地复用或启动同 ``(repo_id, kind)`` 的常驻进程。"""
+        kind_value = str(getattr(kind, "value", kind))
+        with self._exclusive_registry_lock():
+            existing = next(
+                (
+                    record
+                    for record in self.list_processes()
+                    if record.repo_id == repo_id
+                    and record.kind == kind_value
+                    and record.status == "running"
+                ),
+                None,
+            )
+            if existing is not None:
+                return existing
+            return self.spawn(repo_id=repo_id, kind=kind, argv=argv, cwd=cwd)
 
     def list_processes(self) -> list[RunnerProcessRecord]:
         """列出全部登记进程并刷新存活状态（结果写回 registry）。"""
@@ -512,7 +592,7 @@ class PidfileProcessSupervisor:
         final_status = "stopped"
         final_exit_code: int | None = None
         try:
-            os.kill(record.pid, signal.SIGTERM)
+            _signal_managed_process(record, signal.SIGTERM)
             deadline = time.monotonic() + max(timeout_seconds, 1)
             while time.monotonic() < deadline:
                 alive, final_exit_code = _probe_pid(record.pid)
@@ -523,7 +603,7 @@ class PidfileProcessSupervisor:
                 alive, final_exit_code = _probe_pid(record.pid)
             if alive:
                 kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
-                os.kill(record.pid, kill_signal)
+                _signal_managed_process(record, kill_signal)
                 final_status = "killed"
                 child_handle = _CHILD_PROCESSES.pop(record.pid, None)
                 if child_handle is not None:

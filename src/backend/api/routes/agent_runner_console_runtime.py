@@ -296,17 +296,60 @@ def get_runtime_tasks(
         _logger.warning("读取 PR 值守进程失败", exc_info=True)
         review_repo_ids = None
     payload = asdict(summary)
-    payload["tasks"] = [
-        {
+    payload["tasks"] = []
+    for task in summary.tasks:
+        task_payload = {
             **asdict(task),
             "task_key": task.task_key,
             "review_daemon_running": (
                 task.repo_id in review_repo_ids if review_repo_ids is not None else None
             ),
         }
-        for task in summary.tasks
-    ]
+        task_payload["memory_snapshot"] = _memory_snapshot_for_run(store, task.invocation_run_id)
+        payload["tasks"].append(task_payload)
     return payload
+
+
+def _memory_snapshot_for_run(store: Any, run_id: str | None) -> dict[str, Any] | None:
+    """只从该次已预登记 run 固定的 revision 构造任务详情记忆快照。"""
+    if not run_id or not callable(getattr(store, "get_loop_memory_run", None)):
+        return None
+    try:
+        memory_run = store.get_loop_memory_run(run_id)
+        if memory_run is None:
+            return None
+        memory_view = store.get_loop_memory_view(
+            repository_identity=memory_run.repository_identity,
+            scope_id=memory_run.scope_id,
+            run_id=run_id,
+        )
+        latest_view = store.get_loop_memory_view(
+            repository_identity=memory_run.repository_identity,
+            scope_id=memory_run.scope_id,
+        )
+    except Exception:  # noqa: BLE001 - memory is an optional task detail source.
+        _logger.warning("读取任务固定记忆快照失败", exc_info=True)
+        return None
+    if memory_view is None:
+        return None
+    return {
+        "revision": memory_view.revision.revision,
+        "latest_revision": latest_view.revision.revision if latest_view is not None else None,
+        "summary": memory_view.revision.summary,
+        "source_coverage": memory_view.revision.source_coverage,
+        "last_outcome": memory_view.revision.last_outcome,
+        "entries": [
+            {
+                "entry_id": entry.entry_id,
+                "text": entry.text,
+                "origin": entry.origin,
+            }
+            for entry in memory_view.revision.entries
+            if entry.state == "active"
+        ],
+        "event_cursor": memory_run.snapshot_event_cursor,
+        "captured_at": memory_run.started_at,
+    }
 
 
 @router.get("/agent-runner/console/runtime/evidence/video")

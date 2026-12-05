@@ -26,7 +26,7 @@ import type {
   AnomalyType,
   RuntimeTaskEntry,
 } from "@/lib/api/types";
-import { cn } from "@/lib/utils";
+import { cn, formatLocalDateTime } from "@/lib/utils";
 import { isQueuedRuntimeTask } from "@/lib/runtime-task";
 
 import { RuntimeTaskPhaseDescription, RuntimeTaskPhase } from "./runtime-task-phase";
@@ -424,6 +424,7 @@ export function RuntimeTaskDetail({
           <RuntimeTaskBlockingReason task={task} />
           <RuntimeTaskPhaseDescription task={task} />
           <RuntimeTaskObservation task={task} showLastOutcome={false} />
+          <RuntimeTaskMemorySnapshot task={task} />
           <RuntimeTaskDependencies task={task} />
           {task.status === "failed" && task.failure_stage && onRetryWithExecutor ? (
             <div className="rounded-md border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950">
@@ -528,5 +529,34 @@ export function RuntimeTaskDetail({
         task={task}
       />
     </div>
+  );
+}
+
+/** 展示该次运行实际冻结的 loop memory 版本，避免用最新摘要覆盖历史。 */
+function RuntimeTaskMemorySnapshot({ task }: { task: RuntimeTaskEntry }) {
+  const snapshot = task.memory_snapshot;
+  if (!snapshot) return null;
+  const hasNewerRevision =
+    snapshot.latest_revision !== null && snapshot.latest_revision > snapshot.revision;
+  return (
+    <section
+      className="space-y-1 rounded-md border border-indigo-200 bg-indigo-50/70 p-3 text-slate-700 dark:border-indigo-900 dark:bg-indigo-950/30 dark:text-slate-200"
+      data-testid="runtime-task-memory-snapshot"
+      aria-label="本次运行采用的记忆版本"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">本次采用：Loop memory revision {snapshot.revision}</span>
+        <Badge variant="outline">{snapshot.source_coverage === "complete" ? "来源已覆盖" : "来源部分覆盖"}</Badge>
+        {hasNewerRevision ? <Badge variant="supervising">当前已有 revision {snapshot.latest_revision}</Badge> : null}
+      </div>
+      {hasNewerRevision ? <p className="text-[11px]">以下内容来自本轮启动时固定的版本；更新版本只会影响之后的新上下文。</p> : null}
+      <p className="whitespace-pre-wrap text-xs leading-5">{snapshot.summary || "本轮启动时该 revision 没有摘要。"}</p>
+      {snapshot.entries.length > 0 ? (
+        <ul className="list-inside list-disc space-y-0.5 text-xs">
+          {snapshot.entries.map((entry) => <li key={entry.entry_id}>{entry.text}</li>)}
+        </ul>
+      ) : null}
+      <p className="text-[10px] text-slate-500">固定于 {formatLocalDateTime(snapshot.captured_at)} · 来源游标 {snapshot.event_cursor}</p>
+    </section>
   );
 }

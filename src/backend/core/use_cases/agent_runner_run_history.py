@@ -27,6 +27,7 @@ from backend.core.use_cases.agent_invocation_tracing import (
     active_invocation_trace_context,
     build_invocation_timeline,
 )
+from backend.core.use_cases.loop_memory import finish_active_loop_memory_run
 
 _logger = logging.getLogger(__name__)
 
@@ -106,6 +107,27 @@ def append_run_record(
             "Failed to record run history for Issue #%d: %s",
             issue.number,
             record_exc,
+        )
+    try:
+        if (
+            trace_context is not None
+            and issue.url
+            and run_history_store is not None
+            and callable(getattr(run_history_store, "get_loop_memory_run", None))
+        ):
+            finish_active_loop_memory_run(
+                store=run_history_store,  # type: ignore[arg-type]
+                run_id=trace_context.run_id,
+                outcome=outcome,
+                issue_url=issue.url,
+                occurred_at=finished_at.isoformat(timespec="seconds"),
+                details={"trigger": trigger, "agent": agent},
+            )
+    except Exception as memory_exc:  # noqa: BLE001 - memory is a delivery side channel.
+        _logger.warning(
+            "Failed to record loop memory outcome for Issue #%d: %s",
+            issue.number,
+            memory_exc,
         )
 
 
