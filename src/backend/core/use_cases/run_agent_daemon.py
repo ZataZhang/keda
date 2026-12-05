@@ -631,6 +631,8 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                         github_client=github_client,
                         process_runner=process_runner,
                         ttl_seconds=reconcile_ttl_seconds,
+                        repo_id=context.repo_id,
+                        run_history_store=run_history_store,
                         # 本机正在执行的 Issue 由它自己的线程推进；长任务的认领
                         # 可能超过 TTL，绝不能被对账当成僵尸回收后再领一次。
                         exclude_issue_numbers=execution_slots.in_flight_issue_numbers()

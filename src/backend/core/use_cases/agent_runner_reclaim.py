@@ -113,6 +113,19 @@ def parse_claim_marker_body(
     return detail.host, detail.pid, detail.started_at
 
 
+def parse_claim_session(comment_body: str) -> str | None:
+    """读取最后一条认领标记紧随的执行会话编号。"""
+    last_claim = None
+    for last_claim in _CLAIM_MARKER_PATTERN.finditer(comment_body):
+        pass
+    if last_claim is None:
+        return None
+    session_match = re.match(
+        r'\s*<!-- kc:claim-session run="([^"\r\n]+)" -->', comment_body[last_claim.end() :]
+    )
+    return session_match[1] if session_match else None
+
+
 def parse_claim_marker_detail(comment_body: str) -> ClaimMarkerDetail | None:
     """Extract the full :class:`ClaimMarkerDetail` from the last claim marker.
 

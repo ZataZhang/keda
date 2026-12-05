@@ -391,6 +391,8 @@ rebase 到最新 base 时进程退出），会把 Issue 的 worktree 留在 **de
 （下一轮续错对象），又会把已提交的 worktree 弄脏，使「verifier 不得改动已提交代码树」的门禁
 永远无法通过。
 
+本机检测到认领进程已退出（`dead_pid`）时，按认领评论中的执行会话编号收口本地生命周期，结束时间取检测时间。同一 Issue 已开始新会话时保留新会话；旧版认领缺少会话编号时跳过自动收口。
+
 对账动作幂等：comment 末尾带隐藏标记 `<!-- kc:reconcile hash="<16hex>" seq="<n>" -->`，hash 覆盖
 Issue / 主机 / PID / 中断时间 / agent / 处置结论 / 是否仍有返工（不含 seq）。同一判定重放时零新增 comment；若上次
 是在"comment 已写、label 未改回"之间被打断（写序固定为**先 comment 后 label**），重放会补齐那次缺失
