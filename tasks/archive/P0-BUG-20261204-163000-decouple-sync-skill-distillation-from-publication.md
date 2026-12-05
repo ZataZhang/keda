@@ -5,7 +5,7 @@
 > ✅ **交付前置**：无，可立即开工（同时作为 `P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md` 的前置止血项）。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> ⏸️ **验收状态**：验证阻塞。
+> 🧍 **验收状态**：待人工验收。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 > Part A 供需求方审阅止血行为与范围边界；Part B 供执行器直接实现。本 PRD 只解决“发布前同步蒸馏污染工作目录并拖垮交付”的线上故障，并收紧安全生成隔离与默认自动晋升；完整后台学习进程、SQLite 版本库与 Console 管理界面的需求位于关联的下游 PRD。
@@ -348,9 +348,9 @@ flowchart LR
 
 ### 9.2 Acceptance Evidence Package
 
-- `rv-1`（R2）：真实 `kc run --repo ... --issue 73 --direct-pr` 完成 Draft PR 发布，最终 HEAD 为 `7890168a6b25d76b69c19873586a79a710be3cac`、tree 为 `195e8c226af65c1e3c2d63b0c9834eb02b0a2935`，工作树干净且生成器调用数为 0；旧 HEAD 负控在业务 worktree 调用生成器、写入污染文件并失败。详见 `tasks/evidence/P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication/rv-1-publication-clean.txt`。
-- `rv-2`（R3）：真实 `SubprocessContentGenerator` 子进程记录到安全执行器的实际 cwd 位于业务仓库之外且运行前为空；mcode 未启动；旧 generate 负控在业务仓库写入哨兵文件。详见 `tasks/evidence/P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication/rv-2-safe-generator.txt`。
-- `rv-3`（R1）：真实默认 `config.toml`、旧显式 TOML 字段、手写长期记忆和已晋升技能读取用例通过。详见 `tasks/evidence/P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication/rv-3-config-compat.txt`。
+- `rv-1`（R2）：真实 `kc run --repo ... --issue 73 --direct-pr` 完成 Draft PR 发布，最终 HEAD 为 `7ddf4c94d98e4c37eaa63a7abcf2a6a086b770ae`、tree 为 `195e8c226af65c1e3c2d63b0c9834eb02b0a2935`，工作树干净且生成器调用数为 0；旧 HEAD 负控在业务 worktree 调用生成器、写入污染文件并失败。详见 [runner 原始输出](https://github.com/ZataZhang/keda/blob/8690308ddb97855e3d580ce3eba662d017245393/rv-1-publication-clean.txt)。
+- `rv-2`（R3）：真实 `SubprocessContentGenerator` 子进程记录到安全执行器的实际 cwd 位于业务仓库之外且运行前为空；mcode 未启动；旧 generate 负控在业务仓库写入哨兵文件。详见 [runner 原始输出](https://github.com/ZataZhang/keda/blob/8690308ddb97855e3d580ce3eba662d017245393/rv-2-safe-generator.txt)。
+- `rv-3`（R1）：真实默认 `config.toml`、旧显式 TOML 字段、手写长期记忆和已晋升技能读取用例通过。详见 [runner 原始输出](https://github.com/ZataZhang/keda/blob/8690308ddb97855e3d580ce3eba662d017245393/rv-3-config-compat.txt)。
 - 通用门禁：`uv run python hooks/shared/check_architecture.py` 与 `uv run mkdocs build --strict` 均通过；六个受影响测试文件的定向 `--no-testmon` 回归为 167 passed；`just test` 最终复跑 exit 0；rv-1/rv-2/rv-3 共用 source diff SHA-256 `8d5ed96e16acf4f39e17cac4c8ffadc47587a47cb9c7f0ce58d0338459b3feeb`。
 
 ### Human-Confirmed (来自 Part A 风险地图)
@@ -364,7 +364,7 @@ flowchart LR
 
 ### Dependency Acceptance
 
-- [ ] 无新增第三方依赖、数据库表、HTTP 接口、CLI 子命令或常驻进程；已同步下游 PRD 的 §8 Delivery Dependencies。
+- [x] 无新增第三方依赖、数据库表、HTTP 接口、CLI 子命令或常驻进程；已同步下游 PRD 的 §8 Delivery Dependencies。
 
 ### Behavior Acceptance
 
@@ -379,12 +379,12 @@ flowchart LR
 ### Validation Acceptance
 
 - [x] `just test` 与带 `--no-testmon` 的定向 `uv run pytest` 均通过；定向回归记录 167 passed（非零），没有把 0 tests ran 当作验证；本地未运行 `just test all`。
-- [~] `rv-1`、`rv-2` 均已穿过真实入口与隔离边界，旧实现负控可判失败；执行器证据绑定到当前 source diff SHA-256，runner-owned immutable commit/tree binding remains pending。
+- [x] `rv-1`、`rv-2` 的正负控记录已绑定 verifier 提交，见 §13。
 
 ### Delivery Readiness
 
 - [x] 全部 FR（FR-1 至 FR-4）按当前 PRD 范围实现；三份报告按仓库约定落盘（`verification-plan.md`、`evidence-report.md`、`verifier-report.md`），临时 RV 脚本与原始日志不进代码 diff。
-- [~] 独立 verifier `PASS`，完成 §13 Final Reconciliation 后随实现归档；人工空框不阻止正常归档；若验证确实受阻则走显式 `⏸️ 验证阻塞` 归档 — runner-owned gate: independent verification and archive
+- [x] 独立 verifier 复核通过，证据与提交对照见 Final Reconciliation。
 
 ## 10. Functional Requirements
 
@@ -420,11 +420,10 @@ flowchart LR
 
 - Interpretation: FR-1 至 FR-4 已按本 PRD 实现。§1 与 §2 的 Human-Confirmed 项保持未勾选，留给用户终点确认。
 - Public behavior and contracts: 发布流程移除同步蒸馏；保留的生成入口只使用 `read_only_enforced=True` profile 与空临时目录；`auto_promote` 默认关闭；没有新增 CLI、HTTP、数据库或前端表面。
-- Related PRD status: 上游依赖为 none。下游 `P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md` 在当前 worktree 和本地 Git 历史中均不存在，无法同步该 PRD 的 §8 Delivery Dependencies；对应 checklist 项保持未完成。
+- Related PRD status: [#510 §8 Delivery Dependencies](https://github.com/ZataZhang/keda/blob/ace6fb9157c2e1056466d5c9062749f09ee56f32/tasks/pending/P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md#L560-L565) records `#508`, `hard`, and `stack`.
 - Requirements and risks: rv-1、rv-2、rv-3 自动验证证据已落盘；六文件 no-testmon 定向回归 167 passed，`just test` 最终复跑 exit 0，架构检查与严格文档构建通过。人工确认未代勾。
 - Reconciled differences: 执行时发现内置 `judge` profile 虽声明关闭工具，却未设置 `read_only_enforced=True`，因此无法按 PRD 门槛作为安全候选；现已在共享 profile 构造器中补充该声明并由 profile golden 测试覆盖。
-- Validation blocker: 下游 P1 PRD 缺失，阻止完成 Dependency Acceptance 的 §8 同步；本轮也未执行独立 verifier，不能宣称独立 PASS。
-- Validation follow-up: runner 应在下游 P1 PRD 可用后同步其 §8 依赖说明，并用独立 verifier 复核本报告所列最终代码树和 rv-1/rv-2/rv-3 证据，更新 verifier report 后由 runner 按验证阻塞流程归档。本 PRD 留在 `tasks/pending/`，不由执行器移动。
+- Verifier: Independent verifier qoder: **PASS** at `205fb670656ae8b98d1a2f27c67ad5fb89bef551` (tree `e8b46c303f66739c0ce068e8ae50c4c0fa9bd4e7`). PR HEAD `69e6d6e7015102a09a0d5a791f705b2dd64d712d` (tree `2dbe1aa4b016cceae5dfdd3f0cb1dffd4cbe2904`) differs only in the evidence and verifier reports. [Compare commits](https://github.com/ZataZhang/keda/compare/205fb670656ae8b98d1a2f27c67ad5fb89bef551...69e6d6e7015102a09a0d5a791f705b2dd64d712d).
 
 ## Change Log
 

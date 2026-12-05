@@ -1,6 +1,6 @@
 ## 人审导航 / Human Review Navigation
 
-本 PRD 没有前端或用户可见界面，因而没有截图或浏览器呈递。当前状态为 `⏸️ 验证阻塞`，下游依赖同步和独立 verifier 尚未完成；以下两项是验证解除后仍需用户在终点回答的决策。当前没有 PR 或 CI 链接，发布由 runner 负责。
+本 PRD 没有前端或用户可见界面，因而没有截图或浏览器呈递。目前待人工验收。独立复核、PR HEAD 和下游依赖记录见文末。
 
 | 待用户确认的决策 | §9.2 原文与预期 | 呈递入口 |
 |---|---|---|
@@ -20,7 +20,7 @@
 
 ### rv-1 — 真实 CLI 发布与旧代码负控
 
-`[rv-1-publication-clean.txt](rv-1-publication-clean.txt)` 记录旧代码负控先运行、随后 `kc run --repo <临时仓库> --issue 73 --agent codex --direct-pr` 的实际 CLI 输出、独立 HTTPS forge 状态、worktree HEAD/tree 和全新 `git status --porcelain` 查询。
+[rv-1-publication-clean.txt](https://github.com/ZataZhang/keda/blob/8690308ddb97855e3d580ce3eba662d017245393/rv-1-publication-clean.txt) 记录旧代码负控先运行、随后 `kc run --repo <临时仓库> --issue 73 --agent codex --direct-pr` 的实际 CLI 输出、独立 HTTPS forge 状态、worktree HEAD/tree 和全新 `git status --porcelain` 查询。
 
 - 当前实现：exit 0，创建 1 个 Draft PR；issue worktree HEAD `939a848eeda8d40ca5aa50dad0a4d74f9bb96530`，tree `195e8c226af65c1e3c2d63b0c9834eb02b0a2935`；工作树状态为空；学习草稿为空；生成器调用 0 次。
 - 实现前基线 `4ccfcba93a8186f79137dc92cdd07f2a66ebd5d2` 负控：同步调用可写生成器，实际 cwd 是 issue worktree；哨兵文件导致 worktree 脏并使发布收尾失败。该负控区分并触发预期旧行为。
@@ -28,7 +28,7 @@
 
 ### rv-2 — 安全生成与隔离负控
 
-`[rv-2-safe-generator.txt](rv-2-safe-generator.txt)` 包含旧 backend 负控、真实 subprocess 的 cwd/argv 探针、git tree/status、警告日志和定向 pytest 输出：修复路径 `2 passed, 14 deselected`。
+[rv-2-safe-generator.txt](https://github.com/ZataZhang/keda/blob/8690308ddb97855e3d580ce3eba662d017245393/rv-2-safe-generator.txt) 包含旧 backend 负控、真实 subprocess 的 cwd/argv 探针、git tree/status、警告日志和定向 pytest 输出：修复路径 `2 passed, 14 deselected`。
 
 - 实现前基线 `4ccfcba93a8186f79137dc92cdd07f2a66ebd5d2` 后端先运行同一隔离 oracle：mcode-like 子进程的实际 cwd 是业务仓库，写入 `agent-write-sentinel.txt`，fresh `git status` 为 `?? agent-write-sentinel.txt`，oracle 非零退出。
 - 安全 codex 子进程 cwd 位于 `tasks/evidence/P0-BUG-20261204-163000-decouple-sync-skill-distillation-from-publication/scripts/.runtime-tmp/` 下，运行前目录项为空，cwd 与业务仓库不相同且不在其中；进程退出后临时目录已删除。
@@ -38,7 +38,7 @@
 
 ### rv-3 — 默认配置与旧仓库兼容
 
-`[rv-3-config-compat.txt](rv-3-config-compat.txt)` 先记录临时配置注入 `auto_promote=true` 后的预期断言失败，再记录当前配置的同一测试通过。
+[rv-3-config-compat.txt](https://github.com/ZataZhang/keda/blob/8690308ddb97855e3d580ce3eba662d017245393/rv-3-config-compat.txt) 先记录临时配置注入 `auto_promote=true` 后的预期断言失败，再记录当前配置的同一测试通过。
 
 - 实际 `config.toml` 加载后，配置层与领域层 `auto_promote` 均为 `False`，`learning_agent` 为 `None`。
 - 旧 TOML 的 `auto_promote=true`、阈值 `2`、最低成功率 `0.75` 保留原值。
@@ -60,7 +60,7 @@
 
 没有运行 `just test all`。本报告不声称独立 verifier 已 PASS。
 
-## 未完成项与边界
+## 执行当时的未完成项与边界
 
 - 本 worktree、本地分支与本地 Git 历史中都没有下游 `P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md`；因此没有改写或伪造下游 §8 同步，对应 Dependency Acceptance 保持未勾选。
 - 独立 verifier 未在本执行会话中运行，`verifier-report.md` 明确记录 `NOT RUN`。runner 仍需独立复核最终提交树和证据。
@@ -83,4 +83,10 @@
 
 ## 评审补记
 
-Runner 后续以 `qoder` 独立复核提交 `205fb670656ae8b98d1a2f27c67ad5fb89bef551`，原始响应记录 `risk=green`；详见更新后的 verifier report。上文关于独立 verifier 未运行的内容保留为当时的执行记录，并非当前状态。下游 PRD 仍缺失，依赖同步继续阻塞；任何后续代码提交仍需 runner 在新提交上复验。
+Runner 后续以 `qoder` 独立复核提交 `205fb670656ae8b98d1a2f27c67ad5fb89bef551`，原始响应记录 `risk=green`；详见更新后的 verifier report。上文关于独立 verifier 未运行的内容保留为当时的执行记录，并非当前状态。任何后续代码提交仍需 runner 在新提交上复验。
+
+## PR 审查核对
+
+Independent verifier qoder: **PASS** at `205fb670656ae8b98d1a2f27c67ad5fb89bef551` (tree `e8b46c303f66739c0ce068e8ae50c4c0fa9bd4e7`). PR HEAD `69e6d6e7015102a09a0d5a791f705b2dd64d712d` (tree `2dbe1aa4b016cceae5dfdd3f0cb1dffd4cbe2904`) differs only in the evidence and verifier reports. [Compare commits](https://github.com/ZataZhang/keda/compare/205fb670656ae8b98d1a2f27c67ad5fb89bef551...69e6d6e7015102a09a0d5a791f705b2dd64d712d).
+
+[#510 §8 Delivery Dependencies](https://github.com/ZataZhang/keda/blob/ace6fb9157c2e1056466d5c9062749f09ee56f32/tasks/pending/P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md#L560-L565) records `#508`, `hard`, and `stack`.
