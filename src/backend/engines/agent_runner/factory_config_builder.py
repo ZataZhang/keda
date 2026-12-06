@@ -9,14 +9,18 @@ can stay focused on object construction.
 
 from __future__ import annotations
 
+from backend.core.shared.models.agent_decision import (
+    InteractiveDecisionConfig,
+    ReplConfig,
+)
 from backend.core.shared.models.agent_deliberation import (
     DeliberationAgentProfile,
     DeliberationConfig,
 )
 from backend.core.shared.models.agent_model_preset import AgentModelPreset
 from backend.core.shared.models.agent_runner import (
-    AppConfig,
     AgentFallbackCandidate,
+    AppConfig,
     AutopilotConfig,
     BacklogConfig,
     BrowserE2EVerificationCommand,
@@ -74,10 +78,6 @@ from backend.infrastructure.config.settings import (
     AgentRunnerSettings,
     AgentRunnerStallSupervisorSettings,
     AgentSessionSettings,
-)
-from backend.core.shared.models.agent_decision import (
-    InteractiveDecisionConfig,
-    ReplConfig,
 )
 
 
@@ -199,6 +199,7 @@ def _build_memory_config(
         auto_promote=memory_settings.auto_promote,
         auto_promote_threshold=memory_settings.auto_promote_threshold,
         auto_promote_min_success_rate=(memory_settings.auto_promote_min_success_rate),
+        learning_agent=memory_settings.learning_agent,
     )
 
 

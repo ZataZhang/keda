@@ -281,7 +281,7 @@ _WORKTREE_CREATE_COMMAND_DEFAULT = (
     "--branch issue-{issue_number} --base-branch {base_branch}"
 )
 _WORKTREE_PATH_COMMAND_DEFAULT = (
-    f"{product_identity.PRIMARY_COMMAND_NAME} worktree path " "--branch issue-{issue_number}"
+    f"{product_identity.PRIMARY_COMMAND_NAME} worktree path --branch issue-{{issue_number}}"
 )
 
 
@@ -452,9 +452,10 @@ class AgentRunnerMemorySettings(BaseModel):
     promoted_skills_dirs: list[str] = Field(default_factory=lambda: [".kedacode/skills"])
     top_k_skills: int = 3
     top_k_facts: int = 5
-    auto_promote: bool = True
+    auto_promote: bool = False
     auto_promote_threshold: int = 3
     auto_promote_min_success_rate: float = 1.0
+    learning_agent: str | None = None
 
 
 class AgentRunnerSafetySettings(BaseModel):
@@ -948,34 +949,34 @@ class AgentRunnerDeliberationSettings(BaseModel):
 
 
 __all__ = (
-    "AgentRunnerLifecycleAgentsSettings",
-    "AgentRunnerLabelSettings",
     "AgentRunnerAgentProfileSettings",
     "AgentRunnerAgentSettings",
-    "AgentRunnerPresetSettings",
-    "AgentRunnerLifecyclePresetsSettings",
-    "AgentRunnerFallbackCandidateSettings",
-    "AgentRunnerGitSettings",
-    "AgentRunnerWorktreeSettings",
-    "AgentRunnerE2eArtifactSettings",
-    "AgentRunnerE2eVerificationCommandSettings",
-    "AgentRunnerRunnerSettings",
-    "AgentRunnerMemorySettings",
-    "AgentRunnerSafetySettings",
     "AgentRunnerAutopilotSettings",
     "AgentRunnerBacklogSettings",
-    "AgentRunnerValidationSettings",
     "AgentRunnerConsoleSettings",
     "AgentRunnerDaemonSettings",
-    "AgentRunnerPromptSettings",
-    "AgentRunnerPrePrReviewSettings",
-    "AgentRunnerPostPrSupervisorSettings",
     "AgentRunnerDeliberationProfileSettings",
+    "AgentRunnerDeliberationSettings",
+    "AgentRunnerE2eArtifactSettings",
+    "AgentRunnerE2eVerificationCommandSettings",
+    "AgentRunnerFallbackCandidateSettings",
+    "AgentRunnerGitSettings",
     "AgentRunnerInteractiveDecisionSettings",
+    "AgentRunnerLabelSettings",
+    "AgentRunnerLifecycleAgentsSettings",
+    "AgentRunnerLifecyclePresetsSettings",
+    "AgentRunnerMemorySettings",
+    "AgentRunnerPostPrSupervisorSettings",
+    "AgentRunnerPrePrReviewSettings",
+    "AgentRunnerPresetSettings",
+    "AgentRunnerPromptSettings",
     "AgentRunnerReplSettings",
+    "AgentRunnerRunnerSettings",
+    "AgentRunnerSafetySettings",
+    "AgentRunnerStallSupervisorSettings",
+    "AgentRunnerValidationSettings",
+    "AgentRunnerWorktreeSettings",
     "AgentSessionPreviewSettings",
     "AgentSessionSettings",
-    "AgentRunnerStallSupervisorSettings",
-    "AgentRunnerDeliberationSettings",
     "_default_runner_command",
 )

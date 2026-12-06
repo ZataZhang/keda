@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,9 +31,9 @@ from backend.core.shared.models.agent_runner import (
     RunnerConfig,
 )
 from backend.core.use_cases.agent_runner_skill_distillation import (
-    _SkillDistillationRequest,
     _effective_fallback_agent_names,
     _format_distillation_attempt_history,
+    _SkillDistillationRequest,
     _try_distill_skill_after_success,
 )
 from backend.infrastructure.memory import build_memory_stores, resolve_memory_paths
@@ -52,7 +55,7 @@ def _make_store(tmp_path: Path):
     return build_memory_stores().skill(paths["skill_drafts_dir"])
 
 
-def _make_config(tmp_path: Path, *, auto_promote: bool = True, threshold: int = 3) -> MemoryConfig:
+def _make_config(tmp_path: Path, *, auto_promote: bool = False, threshold: int = 3) -> MemoryConfig:
     return MemoryConfig(
         enabled=True,
         base_dir=str(tmp_path / "memory"),
@@ -86,6 +89,67 @@ Do not remove an import that is used indirectly by runtime registration or type 
 ## Evidence
 - The recorded recovery removed the flagged import and the lint verification passed.
 """
+
+
+def _run_git_fixture_command(repository_path: Path, *arguments: str) -> str:
+    completed_process = subprocess.run(
+        ["git", *arguments],
+        cwd=repository_path,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return completed_process.stdout.strip()
+
+
+def _create_distillation_repository(repository_path: Path) -> None:
+    repository_path.mkdir(parents=True)
+    _run_git_fixture_command(repository_path, "init", "--initial-branch=main")
+    _run_git_fixture_command(repository_path, "config", "user.name", "RV Fixture")
+    _run_git_fixture_command(repository_path, "config", "user.email", "rv@example.test")
+    source_file_path = repository_path / "src" / "module.py"
+    source_file_path.parent.mkdir()
+    source_file_path.write_text("value = 1\n", encoding="utf-8")
+    _run_git_fixture_command(repository_path, "add", "src/module.py")
+    _run_git_fixture_command(repository_path, "commit", "-m", "base")
+    base_commit_sha = _run_git_fixture_command(repository_path, "rev-parse", "HEAD")
+    source_file_path.write_text("value = 2\n", encoding="utf-8")
+    _run_git_fixture_command(repository_path, "commit", "-am", "change")
+    _run_git_fixture_command(
+        repository_path, "update-ref", "refs/remotes/origin/main", base_commit_sha
+    )
+
+
+def _create_probe_agent_script(script_path: Path, audit_path: Path) -> None:
+    script_path.write_text(
+        "import json\n"
+        "import os\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"audit_path = Path({str(audit_path)!r})\n"
+        "prompt_text = sys.stdin.read()\n"
+        "working_directory = Path.cwd()\n"
+        "audit_path.write_text(json.dumps({\n"
+        "    'cwd': str(working_directory),\n"
+        "    'argv': sys.argv,\n"
+        "    'cwd_entries_before_write': sorted(os.listdir(working_directory)),\n"
+        "    'prompt_chars': len(prompt_text),\n"
+        "}), encoding='utf-8')\n"
+        "(working_directory / 'agent-write-sentinel.txt').write_text(\n"
+        "    'fixture write', encoding='utf-8'\n"
+        ")\n"
+        f"sys.stdout.write({_valid_generated_skill()!r})\n",
+        encoding="utf-8",
+    )
+
+
+def _snapshot_repository_files(repository_path: Path) -> dict[str, bytes]:
+    return {
+        str(file_path.relative_to(repository_path)): file_path.read_bytes()
+        for file_path in repository_path.rglob("*")
+        if file_path.is_file() and ".git" not in file_path.relative_to(repository_path).parts
+    }
 
 
 def test_distill_skill_requires_structured_evidence_and_generates_stable_name(
@@ -228,12 +292,12 @@ def test_attempt_history_keeps_long_details_and_deduplicates_current_run() -> No
 
 
 @pytest.mark.parametrize(
-    ("recorded_agent", "expected_agent"),
-    [("claude", "claude"), ("", "codex")],
+    ("learning_agent", "expected_agent"),
+    [("claude", "claude"), (None, "codex")],
 )
-def test_publication_distills_only_success_using_persisted_issue_context(
+def test_distillation_uses_configured_or_first_safe_learning_agent(
     tmp_path: Path,
-    recorded_agent: str,
+    learning_agent: str | None,
     expected_agent: str,
 ) -> None:
     issue = IssueSummary(
@@ -248,14 +312,12 @@ def test_publication_distills_only_success_using_persisted_issue_context(
         base_dir=str(tmp_path / ".iar" / "memory"),
         skill_drafts_dir=str(tmp_path / ".iar" / "skills" / "drafts"),
         promoted_skills_dirs=(str(tmp_path / ".iar" / "skills"),),
-        auto_promote=True,
-        auto_promote_threshold=1,
-        auto_promote_min_success_rate=1.0,
+        learning_agent=learning_agent,
     )
     app_config = AppConfig(
         memory=memory_config,
         git=GitConfig(remote="origin", base_branch="main"),
-        runner=RunnerConfig(agent_fallback_order=("qoder", "codex", "claude")),
+        runner=RunnerConfig(agent_fallback_order=("mcode", "codex", "claude")),
     )
     from backend.core.agent.memory._composition import build_default_memory_services
 
@@ -294,7 +356,8 @@ def test_publication_distills_only_success_using_persisted_issue_context(
     )
 
     class _DiffRunner:
-        commands: list[list[str]] = []
+        def __init__(self) -> None:
+            self.commands: list[list[str]] = []
 
         def run(self, command, *, cwd, check=True, timeout=None, label=None, **kwargs):
             self.commands.append(list(command))
@@ -306,14 +369,19 @@ def test_publication_distills_only_success_using_persisted_issue_context(
             )
 
     class _Generator:
-        prompts: list[str] = []
-        agents: list[str] = []
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+            self.agents: list[str] = []
+            self.profiles: list[str] = []
 
-        def generate(self, agent_name, prompt, *, cwd, timeout=None, model_selection=None):
+        def generate_isolated_read_only(
+            self, agent_name, prompt, *, profile, timeout=None, model_selection=None
+        ):
             self.agents.append(agent_name)
             self.prompts.append(prompt)
+            self.profiles.append(profile)
             return CommandResult(
-                command=("generate", agent_name),
+                command=(profile, agent_name),
                 return_code=0,
                 stdout=_valid_generated_skill(),
                 stderr="",
@@ -331,7 +399,7 @@ def test_publication_distills_only_success_using_persisted_issue_context(
                 failure_type=FailureType.SUCCESS,
                 recovered=True,
                 detail="Removed the unused import and reran lint.",
-                agent=recorded_agent,
+                agent="mcode",
             )
         ],
     )
@@ -342,7 +410,6 @@ def test_publication_distills_only_success_using_persisted_issue_context(
             worktree_path=tmp_path,
             config=app_config,
             commit_result=commit_result,
-            selected_agent="codex",
             process_runner=process_runner,
             content_generator=generator,
         )
@@ -350,11 +417,12 @@ def test_publication_distills_only_success_using_persisted_issue_context(
 
     assert process_runner.commands[0][-1] == "origin/main...HEAD"
     assert generator.agents == [expected_agent]
+    assert generator.profiles == ["judge" if expected_agent == "claude" else "generate"]
     assert "Old failure context" in generator.prompts[0]
     assert ("Complete diagnostic detail. " * 80) in generator.prompts[0]
     assert ("Detailed success evidence. " * 80) in generator.prompts[0]
     assert "just lint: exit 0" in generator.prompts[0]
-    assert "qoder, codex, claude" in generator.prompts[0]
+    assert "mcode, codex, claude" in generator.prompts[0]
     draft_files = list((tmp_path / ".iar" / "skills" / "drafts").glob("*.md"))
     assert len(draft_files) == 1
     draft_text = draft_files[0].read_text(encoding="utf-8")
@@ -363,6 +431,231 @@ def test_publication_distills_only_success_using_persisted_issue_context(
     assert not (
         tmp_path / ".iar" / "skills" / "recover-from-unused-import-lint-failures.md"
     ).exists()
+
+
+def test_real_distillation_subprocess_is_isolated_and_mcode_is_a_negative_control(
+    tmp_path: Path,
+) -> None:
+    """真实子进程只在空临时目录运行；旧 generate 路径可污染业务仓库。"""
+    from backend.core.shared.models.agent_spec import (
+        AGENT_PROFILE_GENERATE,
+        PROMPT_DELIVERY_STDIN,
+        AgentProfileSpec,
+        AgentSpec,
+    )
+    from backend.engines.agent_runner.factories.content_generators import (
+        SubprocessContentGenerator,
+    )
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    memory_root = tmp_path / "memory-state"
+    legacy_repository = tmp_path / "legacy-repo"
+    _create_distillation_repository(legacy_repository)
+    legacy_probe_path = tmp_path / "legacy-mcode-probe.json"
+    legacy_script_path = tmp_path / "legacy-mcode-agent.py"
+    _create_probe_agent_script(legacy_script_path, legacy_probe_path)
+    legacy_config = AppConfig(
+        agents={
+            "mcode": AgentSpec(
+                bin=sys.executable,
+                label="agent/mcode",
+                label_color="000000",
+                label_description="可写负控执行器",
+                profiles={
+                    AGENT_PROFILE_GENERATE: AgentProfileSpec(
+                        args=(str(legacy_script_path),),
+                        prompt_delivery=PROMPT_DELIVERY_STDIN,
+                        read_only=True,
+                    )
+                },
+            )
+        }
+    )
+    legacy_generator = SubprocessContentGenerator(SubprocessRunner(), config=legacy_config)
+    legacy_result = legacy_generator.generate(
+        "mcode", "negative control", cwd=legacy_repository, timeout=60
+    )
+    legacy_probe = json.loads(legacy_probe_path.read_text(encoding="utf-8"))
+    assert legacy_result.return_code == 0
+    assert Path(legacy_probe["cwd"]) == legacy_repository
+    assert (legacy_repository / "agent-write-sentinel.txt").is_file()
+
+    repository_path = tmp_path / "repo"
+    _create_distillation_repository(repository_path)
+    worktree_snapshot = _snapshot_repository_files(repository_path)
+    unsafe_probe_path = tmp_path / "new-mcode-probe.json"
+    unsafe_script_path = tmp_path / "new-mcode-agent.py"
+    safe_probe_path = tmp_path / "safe-codex-probe.json"
+    safe_script_path = tmp_path / "safe-codex-agent.py"
+    _create_probe_agent_script(unsafe_script_path, unsafe_probe_path)
+    _create_probe_agent_script(safe_script_path, safe_probe_path)
+    unsafe_profile = AgentProfileSpec(
+        args=(str(unsafe_script_path),),
+        prompt_delivery=PROMPT_DELIVERY_STDIN,
+        read_only=True,
+    )
+    safe_profile = AgentProfileSpec(
+        args=(str(safe_script_path),),
+        prompt_delivery=PROMPT_DELIVERY_STDIN,
+        read_only=True,
+        read_only_enforced=True,
+    )
+    memory_config = MemoryConfig(
+        enabled=True,
+        base_dir=str(memory_root / "memory"),
+        skill_drafts_dir=str(memory_root / "drafts"),
+        promoted_skills_dirs=(str(memory_root / "skills"),),
+    )
+    app_config = AppConfig(
+        agents={
+            "mcode": AgentSpec(
+                bin=sys.executable,
+                label="agent/mcode",
+                label_color="000000",
+                label_description="可写执行器",
+                profiles={AGENT_PROFILE_GENERATE: unsafe_profile},
+            ),
+            "codex": AgentSpec(
+                bin=sys.executable,
+                label="agent/codex",
+                label_color="000000",
+                label_description="强制只读探针执行器",
+                profiles={AGENT_PROFILE_GENERATE: safe_profile},
+            ),
+        },
+        git=GitConfig(remote="origin", base_branch="main"),
+        memory=memory_config,
+        runner=RunnerConfig(agent_fallback_order=("mcode", "codex")),
+    )
+    distillation_generator = SubprocessContentGenerator(SubprocessRunner(), config=app_config)
+    successful_commit = AgentCommitResult(
+        verification_results=[],
+        attempt_results=[
+            AttemptResult(
+                attempt_number=1,
+                failure_type=FailureType.SUCCESS,
+                recovered=False,
+                detail="Finished the requested change.",
+                agent="mcode",
+            )
+        ],
+    )
+
+    _try_distill_skill_after_success(
+        _SkillDistillationRequest(
+            issue=IssueSummary(
+                number=508,
+                title="Probe safe skill distillation",
+                url="https://example.test/issues/508",
+                body="Validate safe learning execution.",
+                labels=(),
+            ),
+            worktree_path=repository_path,
+            config=app_config,
+            commit_result=successful_commit,
+            process_runner=SubprocessRunner(),
+            content_generator=distillation_generator,
+            repo_id="rv2-repository",
+        )
+    )
+
+    safe_probe = json.loads(safe_probe_path.read_text(encoding="utf-8"))
+    safe_cwd = Path(safe_probe["cwd"])
+    assert safe_probe["cwd_entries_before_write"] == []
+    assert safe_probe["prompt_chars"] > 0
+    assert safe_cwd != repository_path
+    assert not safe_cwd.is_relative_to(repository_path)
+    assert not safe_cwd.exists()
+    assert not unsafe_probe_path.exists()
+    assert _snapshot_repository_files(repository_path) == worktree_snapshot
+    assert not (repository_path / "agent-write-sentinel.txt").exists()
+    assert (memory_root / "drafts" / "recover-from-unused-import-lint-failures.md").is_file()
+
+
+def test_distillation_skips_when_all_candidates_lack_enforced_read_only(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from backend.core.shared.models.agent_spec import (
+        AGENT_PROFILE_GENERATE,
+        PROMPT_DELIVERY_STDIN,
+        AgentProfileSpec,
+        AgentSpec,
+    )
+    from backend.engines.agent_runner.factories.content_generators import (
+        SubprocessContentGenerator,
+    )
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    repository_path = tmp_path / "repo"
+    _create_distillation_repository(repository_path)
+    worktree_snapshot = _snapshot_repository_files(repository_path)
+    probe_path = tmp_path / "mcode-probe.json"
+    probe_script_path = tmp_path / "mcode-agent.py"
+    _create_probe_agent_script(probe_script_path, probe_path)
+    app_config = AppConfig(
+        agents={
+            "mcode": AgentSpec(
+                bin=sys.executable,
+                label="agent/mcode",
+                label_color="000000",
+                label_description="无强只读能力的执行器",
+                profiles={
+                    AGENT_PROFILE_GENERATE: AgentProfileSpec(
+                        args=(str(probe_script_path),),
+                        prompt_delivery=PROMPT_DELIVERY_STDIN,
+                        read_only=True,
+                    )
+                },
+            )
+        },
+        git=GitConfig(remote="origin", base_branch="main"),
+        memory=MemoryConfig(
+            enabled=True,
+            base_dir=str(tmp_path / "memory"),
+            skill_drafts_dir=str(tmp_path / "drafts"),
+            promoted_skills_dirs=(str(tmp_path / "skills"),),
+        ),
+        runner=RunnerConfig(agent_fallback_order=("mcode",)),
+    )
+    commit_result = AgentCommitResult(
+        verification_results=[],
+        attempt_results=[
+            AttemptResult(
+                attempt_number=1,
+                failure_type=FailureType.SUCCESS,
+                recovered=False,
+                detail="Completed the change.",
+                agent="mcode",
+            )
+        ],
+    )
+
+    with caplog.at_level(
+        "WARNING", logger="backend.core.use_cases.agent_runner_skill_distillation"
+    ):
+        _try_distill_skill_after_success(
+            _SkillDistillationRequest(
+                issue=IssueSummary(
+                    number=509,
+                    title="Skip unsafe learning executor",
+                    url="https://example.test/issues/509",
+                    body="mcode has no enforced read-only profile.",
+                    labels=(),
+                ),
+                worktree_path=repository_path,
+                config=app_config,
+                commit_result=commit_result,
+                process_runner=SubprocessRunner(),
+                content_generator=SubprocessContentGenerator(SubprocessRunner(), config=app_config),
+                repo_id="rv2-mcode-only",
+            )
+        )
+
+    assert "no candidate has an enforced read-only profile" in caplog.text
+    assert not probe_path.exists()
+    assert _snapshot_repository_files(repository_path) == worktree_snapshot
+    assert not (tmp_path / "drafts").exists()
 
 
 def test_publication_skips_distillation_for_failed_attempt_with_detail(tmp_path: Path) -> None:
@@ -391,7 +684,6 @@ def test_publication_skips_distillation_for_failed_attempt_with_detail(tmp_path:
                     )
                 ],
             ),
-            selected_agent="claude",
             process_runner=_UnusedRunner(),
             content_generator=_UnusedGenerator(),
         ),
@@ -461,7 +753,7 @@ def test_save_skill_draft_dedupes_similar_entries_without_faking_usage(
 
 
 def test_should_auto_promote_respects_threshold(tmp_path: Path) -> None:
-    config = _make_config(tmp_path, threshold=3)
+    config = _make_config(tmp_path, auto_promote=True, threshold=3)
     candidate = SkillDraft(
         name="x",
         description="",

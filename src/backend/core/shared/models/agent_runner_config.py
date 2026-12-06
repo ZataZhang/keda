@@ -6,18 +6,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 from backend.core.shared.models import product_identity
-from backend.core.shared.models.agent_runner_execution import (
-    DEFAULT_VALIDATION_EVIDENCE_DIR,
-    DeliveryGateFailureKind,
-    TokenUsage,
-    VerificationCommand,
-)
 from backend.core.shared.models.agent_decision import (
     InteractiveDecisionConfig,
     ReplConfig,
 )
 from backend.core.shared.models.agent_deliberation import DeliberationConfig
 from backend.core.shared.models.agent_model_preset import AgentModelPreset
+from backend.core.shared.models.agent_runner_execution import (
+    DEFAULT_VALIDATION_EVIDENCE_DIR,
+    DeliveryGateFailureKind,
+    TokenUsage,
+    VerificationCommand,
+)
 from backend.core.shared.models.agent_session import AgentSessionConfig
 from backend.core.shared.models.agent_spec import (
     BUILTIN_AGENT_SPECS,
@@ -28,7 +28,6 @@ from backend.core.shared.models.lifecycle_agent import (
     LifecycleAgentsConfig,
     LifecyclePresetsConfig,
 )
-
 
 CLI_PRESET_NAME = "__cli_preset__"
 
@@ -153,7 +152,7 @@ _WORKTREE_CREATE_COMMAND_DEFAULT = (
     "--branch issue-{issue_number} --base-branch {base_branch}"
 )
 _WORKTREE_PATH_COMMAND_DEFAULT = (
-    f"{product_identity.PRIMARY_COMMAND_NAME} worktree path " "--branch issue-{issue_number}"
+    f"{product_identity.PRIMARY_COMMAND_NAME} worktree path --branch issue-{{issue_number}}"
 )
 
 
@@ -345,6 +344,7 @@ class MemoryConfig:
             ``build_prompt`` invocation.
         auto_promote: Whether the runner may auto-move drafts to a
             promoted-skills directory once thresholds are met.
+        learning_agent: 可选的 skill 蒸馏执行器首选项；不具备强制只读 profile 时继续检查回退链。
         auto_promote_threshold: Minimum ``usage_count`` required to
             auto-promote a draft.
         auto_promote_min_success_rate: Minimum ``success_count /
@@ -360,9 +360,10 @@ class MemoryConfig:
     promoted_skills_dirs: tuple[str, ...] = (".kedacode/skills",)
     top_k_skills: int = 3
     top_k_facts: int = 5
-    auto_promote: bool = True
+    auto_promote: bool = False
     auto_promote_threshold: int = 3
     auto_promote_min_success_rate: float = 1.0
+    learning_agent: str | None = None
     # 以下字段只由 engines 工厂在仓库解析时填入，不映射到 config.toml。
     short_term_base_dir: str | None = field(default=None, repr=False, compare=False)
     short_term_repository_identity: str | None = field(default=None, repr=False, compare=False)

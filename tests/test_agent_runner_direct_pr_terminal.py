@@ -41,7 +41,6 @@ def test_direct_publication_completes_only_after_review_transition(
     config = AppConfig(post_pr_supervisor=PostPrSupervisorConfig(enabled=enabled))
     process_runner = _runner()
     _forbid_builder(monkeypatch)
-    monkeypatch.setattr(publication, "_try_distill_skill_after_success", lambda **_kwargs: None)
     monkeypatch.setattr(
         publication, "_push_changes_with_recovery_context", lambda *_args, **_kwargs: None
     )

@@ -20,6 +20,7 @@ from __future__ import annotations
 import html
 import posixpath
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,9 @@ from pathlib import Path
 #: 刻意不启用 ``codehilite``——那会引入第二套 Pygments 产出，与 :func:`highlight_source_lines`
 #: 的行级高亮 CSS 抢同一批短类名。
 _MARKDOWN_EXTENSIONS = ("fenced_code", "tables", "sane_lists")
+
+# Pygments 的懒加载模块在并发首次导入时可能暂时无法提供 HtmlFormatter。
+_HIGHLIGHT_INITIALIZATION_LOCK = threading.Lock()
 
 #: Pygments 认不出来的仓库惯用文件名，映射到显式指定的词法器别名与展示标签。
 #:
@@ -112,13 +116,14 @@ def highlight_source_lines(source_text: str, relative_path: str) -> HighlightedS
     Returns:
         HighlightedSource: 逐行 HTML 与语言标签。
     """
-    try:
-        from pygments import highlight as render_highlight
-        from pygments.formatters import HtmlFormatter
-    except ImportError:
-        return _build_plain_text_source(source_text, "纯文本（未安装语法高亮依赖）")
+    with _HIGHLIGHT_INITIALIZATION_LOCK:
+        try:
+            from pygments import highlight as render_highlight
+            from pygments.formatters import HtmlFormatter
+        except ImportError:
+            return _build_plain_text_source(source_text, "纯文本（未安装语法高亮依赖）")
 
-    resolved_source = _resolve_lexer_for_relative_path(relative_path, source_text)
+        resolved_source = _resolve_lexer_for_relative_path(relative_path, source_text)
     if resolved_source is None:
         return _build_plain_text_source(source_text, "纯文本")
 
