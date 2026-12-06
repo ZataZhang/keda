@@ -6,6 +6,8 @@ Runner recovery attempt 2 的失败检查报告：`Realistic Validation evidence
 
 Runner recovery attempt 3 的失败检查报告：录屏文件存在，但未嵌入验收报告，PR 页面无法直接播放。此前报告只有录屏路径与打开命令；下方已加入相对路径的原生播放器。
 
+Runner recovery attempt 4 的失败阶段为 `rv_reexec`：runner 重新执行 manifest 中旧的 `kc browser open http://127.0.0.1:3842/app/dashboard/` 命令时，退出码为 1，stderr 为 `No browser host in this session. Use an Agent launched by kc run.`。已观察到的是重执行 shell 没有可用 browser host；为何该 shell 未附带 host，现有输出无法确定。已将 manifest 命令改为每项独立、有限时长的本地辅助复跑脚本命令，并逐项执行写入本目录的日志。它们通过不代表真实 RV 通过；rv-1、rv-2、rv-3 及其 negative control 仍未完成。
+
 ### 补充呈递：本地 Review 缺页状态（非 rv-1/2/3 验收证据）
 
 ![本地 Review 缺页状态生产组合截图](rv-1-review-ui-production-composition.png)
@@ -34,5 +36,7 @@ Runner recovery attempt 3 的失败检查报告：录屏文件存在，但未嵌
 - `uv run mkdocs build --strict` 通过；输出包含仓库现有的未纳入导航页面提示。
 - `npm --prefix tests/playwright-e2e run typecheck` 未通过，唯一报告为已有问题 `tests/smoke/idea-inbox.spec.ts(124,40): Property 'text' does not exist on type '{}'`。本次新增 E2E 文件定向 ESLint 通过。
 - `kc browser` runner host 仍缺少 `playwright-cli`，CUA 浏览器宿主不可用；本轮使用本地隔离 Chromium 完成了 fixture-backed 页面回归。后端健康端点可用，但 registry 数据库报告 `unable to open database file`，因此不能从真实 Console 数据构造任务行。
+- 为修正 recovery attempt 4 的命令重执行错误，依次运行了三个独立命令：`python3 tasks/evidence/P2-FIX-20261204-142626-console-human-review-page-availability/scripts/run-review-evidence.py --item 1`、相同脚本的 `--item 2`、相同脚本的 `--item 3`。item 1 缺页/页面请求重试 production-composition fixture 用例通过；item 2 页面图片读取失败后的重试 production-composition fixture 用例通过；item 3 现有 publisher + 临时 bare remote + 独立 clone 测试通过。逐项输出分别在 `rv-1-review-ui-reexec.txt`、`rv-2-console-retry-ui-reexec.txt`、`rv-3-publish-console-readback-local.txt`。这些命令是 runner 可复跑的辅助验证，不跨越真实远端或真实 Console 边界。
+- 随后运行 `kc evidence check --evidence tasks/evidence/P2-FIX-20261204-142626-console-human-review-page-availability`，输出 `Result: 3/3 passed`，表示三个 manifest 辅助命令能在交付门禁环境复跑。检查器另报告无法在仓库外的 `/Users/zata/code/keda/logs/app-2026-12-06.log` 创建日志文件（`Operation not permitted`）；该写入未成功。3/3 不能解释为 rv-1/2/3 的真实验收通过，negative control 仍未执行。
 - 没有运行 SecondBrain #4 的真实分支或改动任何生产数据。fixture-backed E2E、TestClient 和临时 bare remote 分别作为 UI/代码/发布子集证据，不替代三项真实 RV。
 - rv-1、rv-2、rv-3 均未执行真实 negative control，也没有最终提交 Git tree 证据；自动回归与 `just test` checklist 项已勾选，Human-Confirmed 仍未勾选。PRD 状态保持 `⏸️ 验证阻塞`。
