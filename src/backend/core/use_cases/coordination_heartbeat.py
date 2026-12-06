@@ -52,6 +52,7 @@ class _TrackedClaim:
     started_at: datetime
     last_renewed_monotonic: float
     last_renewal_attempt_monotonic: float
+    last_renewed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     attempt_keys: dict[str, IProcessRunner] = field(default_factory=dict)
     lost: bool = False
 
@@ -236,6 +237,7 @@ class CoordinationHeartbeat:
                     )
                 )
                 return
+            now_monotonic = time.monotonic()
             self._claims[claim_key] = _TrackedClaim(
                 repo_id=repo_context.repo_id,
                 repo_path=repo_context.repo_path,
@@ -247,8 +249,9 @@ class CoordinationHeartbeat:
                 ttl_seconds=ttl_seconds,
                 selected_agent=bid.agent or "unknown",
                 started_at=bid.started_at,
-                last_renewed_monotonic=time.monotonic(),
-                last_renewal_attempt_monotonic=time.monotonic(),
+                last_renewed_monotonic=now_monotonic,
+                last_renewal_attempt_monotonic=now_monotonic,
+                last_renewed_at=datetime.now(timezone.utc),
             )
         self._refresh_presence(repo_context.repo_id, process_state="online")
         set_active_runner_claim_guard(
@@ -416,10 +419,18 @@ class CoordinationHeartbeat:
                     self._refresh_presence(repo_id, process_state="online")
 
     def _renew_if_due(self, claim: _TrackedClaim, monotonic_now: float) -> None:
-        """续期单条认领，并在连续失败满半个 TTL 时自停。"""
+        """续期单条认领，并在连续失败或休眠超过半个 TTL 时自停。"""
         renewal_interval = max(1.0, claim.ttl_seconds / 10 * self._renew_interval_scale)
-        elapsed_since_success = monotonic_now - claim.last_renewed_monotonic
-        elapsed_since_attempt = monotonic_now - claim.last_renewal_attempt_monotonic
+        wall_now = datetime.now(timezone.utc)
+        wall_elapsed_since_success = max(0.0, (wall_now - claim.last_renewed_at).total_seconds())
+        elapsed_since_success = max(
+            monotonic_now - claim.last_renewed_monotonic,
+            wall_elapsed_since_success,
+        )
+        elapsed_since_attempt = max(
+            monotonic_now - claim.last_renewal_attempt_monotonic,
+            wall_elapsed_since_success,
+        )
         if claim.lost:
             self._terminate_attempts(claim)
             return
@@ -467,6 +478,7 @@ class CoordinationHeartbeat:
             claim.body = updated_body
             claim.last_renewed_monotonic = time.monotonic()
             claim.last_renewal_attempt_monotonic = claim.last_renewed_monotonic
+            claim.last_renewed_at = renewed_at
 
     @staticmethod
     def _terminate_attempts(claim: _TrackedClaim) -> None:
