@@ -193,7 +193,7 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          uv tool install --reinstall dist/*.whl
+          uv tool install --reinstall --python 3.11 dist/*.whl
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           kc --version
           kedacode --version
@@ -204,7 +204,7 @@ jobs:
         run: |
           $wheel_path = (Get-ChildItem "dist/*.whl" | Select-Object -First 1).FullName
           if (-not $wheel_path) { throw "no wheel found under dist/" }
-          uv tool install --reinstall $wheel_path
+          uv tool install --reinstall --python 3.11 $wheel_path
           Add-Content $env:GITHUB_PATH (Join-Path $env:USERPROFILE ".local/bin")
           kc --version
           kedacode --version
