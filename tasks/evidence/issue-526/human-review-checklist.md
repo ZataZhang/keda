@@ -11,6 +11,7 @@
 ## Evidence and commands run
 
 - `gh pr view 527` confirmed 13 passing checks and 2 skipped checks for published head `2eb9ab915b449f188b2e1a0c7a577ec0bc691acd`, including passing Validate Template and Realistic Validation sign-off. That CI run covers the published head.
+- `gh pr view 527` and the commit check-runs API confirmed 13 passing and 2 skipped checks for review head `e28193058bbb9b86f7edcc06391517ef7334c52b`, including [Validate Template](https://github.com/ZataZhang/keda/actions/runs/47685781791/job/146196858473) and [Realistic Validation sign-off](https://github.com/ZataZhang/keda/actions/runs/47685781802/job/146196858122). Record CI results for subsequent evidence-only commits in the PR body with the checked SHA.
 - Fresh `gh issue view 526` confirmed the project-required Steps, Patrol result and PR description, Constraints, and Delivery Notes sections were present.
 
 - The two `gh issue list` queries used `--limit 1000` and returned #510 (`agent/blocked`) and #504 (`agent/failed`). `gh issue view ... --comments` confirmed current states; neither timeline has an explicit takeover.
