@@ -10,7 +10,7 @@ fire is logged but does not stop the daemon.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -23,6 +23,7 @@ from backend.core.shared.interfaces.loop_scheduler import (
     ILoopStateStore,
 )
 from backend.core.shared.models.agent_runner import LabelConfig
+from backend.core.shared.models.agent_spec import AgentSpec
 from backend.core.shared.models.loop import LoopManager, LoopTask
 from backend.core.use_cases.loop_fire import fire_loop
 from backend.core.use_cases.loop_scheduler import list_due_tasks
@@ -38,6 +39,7 @@ def _run_daemon_tick(
     clock: ILoopClock,
     content_generator_factory: Callable[[Path], IContentGenerator | None] | None = None,
     labels_config: LabelConfig | None = None,
+    agents: Mapping[str, AgentSpec] | None = None,
     dry_run: bool = False,
     repo_resolver: Callable[[LoopTask], Path],
 ) -> list[tuple[str, str]]:
@@ -84,6 +86,7 @@ def _run_daemon_tick(
                 clock=clock,
                 content_generator=content_generator,
                 labels_config=labels_config,
+                agents=agents,
                 dry_run=dry_run,
             )
             outcomes.append((task.id, result.status.value))
@@ -107,6 +110,7 @@ def run_loop_daemon(
     interval: int,
     content_generator_factory: Callable[[Path], IContentGenerator | None] | None = None,
     labels_config: LabelConfig | None = None,
+    agents: Mapping[str, AgentSpec] | None = None,
     dry_run: bool = False,
     max_passes: int | None = None,
 ) -> None:
@@ -138,6 +142,7 @@ def run_loop_daemon(
                 clock=clock,
                 content_generator_factory=content_generator_factory,
                 labels_config=labels_config,
+                agents=agents,
                 dry_run=dry_run,
                 repo_resolver=repo_resolver,
             )

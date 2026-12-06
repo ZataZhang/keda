@@ -37,6 +37,7 @@ from backend.api.cli_parsed_commands import (
     dispatch_parsed_command,
 )
 from backend.core.use_cases.agent_runner_factory import (
+    build_app_config,
     create_github_client,
     create_process_runner,
     ensure_standard_executable_path,
@@ -136,13 +137,16 @@ def _run_loop_command(parsed: argparse.Namespace, process_runner) -> int:
     # The remaining commands need clock + repo resolution. Validate the
     # --cron/--every combination up front so the user gets a friendly
     # error before we touch the loop state.
-    if command == "loop run":
-        try:
-            build_schedule_from_args(parsed)
-        except ValueError as exc:
-            loop_logger.error("%s", exc)
-            return 1
-        return run_loop_run_now_command(
+    if command in {"loop run", "loop-daemon"}:
+        if command == "loop run":
+            try:
+                build_schedule_from_args(parsed)
+            except ValueError as exc:
+                loop_logger.error("%s", exc)
+                return 1
+        app_config = build_app_config()
+        handler = run_loop_run_now_command if command == "loop run" else run_loop_daemon_command
+        return handler(
             parsed,
             state_store_factory=_state_store_factory,
             github_client_factory=_github_client_factory,
@@ -150,19 +154,8 @@ def _run_loop_command(parsed: argparse.Namespace, process_runner) -> int:
             clock=create_loop_clock(),
             repo_resolver=_repo_resolver,
             content_generator_factory=_content_generator_factory,
-            labels_config=None,
-        )
-
-    if command == "loop-daemon":
-        return run_loop_daemon_command(
-            parsed,
-            state_store_factory=_state_store_factory,
-            github_client_factory=_github_client_factory,
-            process_runner=process_runner,
-            clock=create_loop_clock(),
-            repo_resolver=_repo_resolver,
-            content_generator_factory=_content_generator_factory,
-            labels_config=None,
+            labels_config=app_config.labels,
+            agents=app_config.agents,
         )
 
     loop_logger.error("Unsupported loop command: %s", command)
