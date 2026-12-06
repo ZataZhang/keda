@@ -7,6 +7,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import TypeAlias
 from urllib.parse import urlsplit
 
 from backend.core.shared.interfaces.runner_console import (
@@ -19,7 +20,7 @@ from backend.core.use_cases.prd_invocation_detail import invocation_run_from_det
 from backend.core.use_cases.runtime_task_observation import parse_runtime_timestamp
 
 _logger = logging.getLogger(__name__)
-type IssueKey = tuple[str, int]
+IssueKey: TypeAlias = tuple[str, int]
 
 
 @dataclass(frozen=True)
