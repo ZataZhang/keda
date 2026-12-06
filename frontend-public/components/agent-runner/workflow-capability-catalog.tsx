@@ -14,19 +14,22 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import type { WorkflowCapabilityEntry } from "@/lib/api/types";
+import {
+  WORKFLOW_NODE_KIND_LABELS,
+} from "./workflow-node-kind";
 
 type CapabilityKind = WorkflowCapabilityEntry["kind"];
 type KindFilter = CapabilityKind | "all";
 
 const KIND_FILTERS: { value: KindFilter; label: string }[] = [
   { value: "all", label: "全部" },
-  { value: "agent", label: "Agent" },
-  { value: "tool", label: "Tool" },
-  { value: "wait", label: "Wait" },
+  { value: "agent", label: WORKFLOW_NODE_KIND_LABELS.agent },
+  { value: "tool", label: WORKFLOW_NODE_KIND_LABELS.tool },
+  { value: "wait", label: WORKFLOW_NODE_KIND_LABELS.wait },
 ];
 
-/** 节点类别对应的徽章配色；类别名始终以文字展示，颜色只做加速识别。 */
-const KIND_BADGE_VARIANT: Record<CapabilityKind, BadgeVariant> = {
+/** 节点类别对应的徽章配色；类别名始终以文字展示。 */
+export const WORKFLOW_NODE_KIND_BADGE_VARIANT: Record<CapabilityKind, BadgeVariant> = {
   agent: "review",
   tool: "default",
   wait: "supervising",
@@ -86,7 +89,9 @@ export function WorkflowCapabilityCatalog({ capabilities }: WorkflowCapabilityCa
                 <CardHeader className="gap-2 px-4">
                   <div className="flex items-center justify-between gap-2">
                     <CardTitle className="min-w-0 truncate">{capability.name}</CardTitle>
-                    <Badge variant={KIND_BADGE_VARIANT[capability.kind]}>{capability.kind}</Badge>
+                    <Badge variant={WORKFLOW_NODE_KIND_BADGE_VARIANT[capability.kind]}>
+                      {WORKFLOW_NODE_KIND_LABELS[capability.kind]}
+                    </Badge>
                   </div>
                   <p className="font-mono text-[11px] leading-4 text-muted-foreground">
                     {capability.id} · v{capability.version}

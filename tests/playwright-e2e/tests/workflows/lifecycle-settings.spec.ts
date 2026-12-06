@@ -141,6 +141,26 @@ test.describe('生命周期统一设置页 (lifecycle-settings)', () => {
     await expect(page.getByTestId('scope-repository')).not.toHaveClass(/bg-primary/)
   })
 
+  test('工作流图按拓扑显示节点类别、结果与返工回路，节点操作有明确提示', async ({ page }) => {
+    await page.goto('/app/repositories/lifecycle/')
+
+    const deliveryGraph = page.getByTestId('workflow-graph-delivery')
+    await expect(deliveryGraph).toBeVisible()
+    await expect(deliveryGraph.locator('.react-flow__node')).toHaveCount(12)
+    await expect(deliveryGraph.getByText('Agent', { exact: true }).first()).toBeVisible()
+    await expect(deliveryGraph.getByText('Tool', { exact: true }).first()).toBeVisible()
+    await expect(deliveryGraph.getByTestId('workflow-edge-label-delivery-2')).toHaveText('passed')
+    await expect(deliveryGraph.getByTestId('workflow-edge-label-delivery-5')).toHaveText('blocked')
+    await expect(deliveryGraph.locator('[data-edge-route="feedback"]')).toHaveCount(5)
+
+    const detailsButton = deliveryGraph.getByTestId('workflow-node-details-delivery-implement')
+    await expect(detailsButton).toHaveAttribute('title', '点击查看节点详情')
+    await detailsButton.hover()
+    await detailsButton.click()
+    await expect(page.getByRole('heading', { name: '实现', exact: true })).toBeVisible()
+    await expect(page.getByText('implement', { exact: true })).toBeVisible()
+  })
+
   test('全局范围：九阶段矩阵齐全，每行展示生效 Agent / 模型 / 推理深度与来源，并附绑定预设下拉', async ({
     page,
   }) => {

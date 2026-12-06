@@ -56,6 +56,18 @@ def _isolate_active_runner_claim_guard() -> Iterator[None]:
     clear_active_runner_claim_guard()
 
 
+@pytest.fixture
+def isolate_implementer_pr_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """让 PR 发布单测不受当前工作树里的实现摘要元数据影响。"""
+    from backend.core.use_cases import agent_runner_publish
+
+    monkeypatch.setattr(
+        agent_runner_publish,
+        "_load_implementer_pr_summary",
+        lambda *_args, **_kwargs: None,
+    )
+
+
 def _find_usable_prd_skill() -> Path | None:
     """找出本会话可用的 prd skill（**必须**带解析脚本），找不到返回 ``None``。
 

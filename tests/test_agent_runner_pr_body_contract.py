@@ -31,6 +31,8 @@ from backend.core.use_cases.agent_runner_pr_body_contract import (
     unique_prd_paths,
 )
 
+pytestmark = pytest.mark.usefixtures("isolate_implementer_pr_summary")
+
 _ISSUE_BODY_WITH_PRD = "PRD path: `tasks/pending/20260928-feature.md`\n\nSome description."
 _ISSUE_BODY_WITHOUT_PRD = "Just a bug report with no PRD anchor."
 _PENDING_PRD_PATH = "tasks/pending/20260928-feature.md"
