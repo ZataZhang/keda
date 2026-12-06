@@ -38,6 +38,8 @@ from tests.support.agent_runner import (
     make_prd_issue,
 )
 
+pytestmark = pytest.mark.usefixtures("isolate_implementer_pr_summary")
+
 
 def test_pre_verifier_draft_pr_publishes_review_artifacts_after_pr_creation(
     monkeypatch: pytest.MonkeyPatch,
