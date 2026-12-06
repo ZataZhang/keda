@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from backend.core.shared.interfaces.loop_scheduler import ILoopStateStore
 from backend.core.shared.models.loop import LoopFireResult, LoopTask
 from backend.core.use_cases.agent_runner_factory import (
+    build_app_config,
     create_content_generator,
     create_github_client,
     create_loop_clock,
@@ -134,6 +135,7 @@ def run_console_loop_now(loop_id: str) -> dict[str, Any]:
     process_runner = create_process_runner()
     github_client = create_github_client(repo_path, process_runner)
     content_generator = create_content_generator(process_runner)
+    app_config = build_app_config()
     try:
         fire_result = fire_loop(
             target_task,
@@ -143,6 +145,8 @@ def run_console_loop_now(loop_id: str) -> dict[str, Any]:
             state_store=state_store,
             clock=create_loop_clock(),
             content_generator=content_generator,
+            labels_config=app_config.labels,
+            agents=app_config.agents,
         )
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

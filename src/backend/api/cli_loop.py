@@ -322,6 +322,7 @@ def run_loop_run_now_command(
     repo_resolver,
     content_generator_factory=None,
     labels_config=None,
+    agents=None,
 ) -> int:
     """Implement ``kc loop run --now <id>``.
 
@@ -371,6 +372,7 @@ def run_loop_run_now_command(
             clock=clock,
             content_generator=content_generator,
             labels_config=labels_config,
+            agents=agents,
             dry_run=dry_run,
         )
     except FileNotFoundError as exc:
@@ -416,6 +418,7 @@ def run_loop_daemon_command(
     repo_resolver,
     content_generator_factory=None,
     labels_config=None,
+    agents=None,
 ) -> int:
     """Implement ``kc loop-daemon``.
 
@@ -452,6 +455,7 @@ def run_loop_daemon_command(
             interval=interval,
             content_generator_factory=content_generator_factory,
             labels_config=labels_config,
+            agents=agents,
             dry_run=dry_run,
             max_passes=1 if dry_run else None,
         )
@@ -531,6 +535,7 @@ def build_loop_cli_dependencies() -> dict[str, Any]:
     def _content_generator_factory(repo_path: Path):
         return create_content_generator(process_runner)
 
+    app_config = build_app_config()
     return {
         "state_store_factory": default_state_store,
         "github_client_factory": _github_client_factory,
@@ -538,6 +543,8 @@ def build_loop_cli_dependencies() -> dict[str, Any]:
         "clock": create_loop_clock(),
         "repo_resolver": _resolve_loop_repo_path_for_task,
         "content_generator_factory": _content_generator_factory,
+        "labels_config": app_config.labels,
+        "agents": app_config.agents,
     }
 
 
@@ -560,28 +567,10 @@ def run_loop_command(parsed: argparse.Namespace) -> int:
         )
     if sub == "cancel":
         return run_loop_cancel_command(parsed, state_store_factory=default_state_store)
-    if sub == "run":
+    if sub in {"run", "daemon"}:
         deps = build_loop_cli_dependencies()
-        return run_loop_run_now_command(
-            parsed,
-            state_store_factory=deps["state_store_factory"],
-            github_client_factory=deps["github_client_factory"],
-            process_runner=deps["process_runner"],
-            clock=deps["clock"],
-            repo_resolver=deps["repo_resolver"],
-            content_generator_factory=deps["content_generator_factory"],
-        )
-    if sub == "daemon":
-        deps = build_loop_cli_dependencies()
-        return run_loop_daemon_command(
-            parsed,
-            state_store_factory=deps["state_store_factory"],
-            github_client_factory=deps["github_client_factory"],
-            process_runner=deps["process_runner"],
-            clock=deps["clock"],
-            repo_resolver=deps["repo_resolver"],
-            content_generator_factory=deps["content_generator_factory"],
-        )
+        handler = run_loop_run_now_command if sub == "run" else run_loop_daemon_command
+        return handler(parsed, **deps)
     raise CliError(
         f"Unknown loop subcommand: {sub!r}.",
         code=ExitCode.USAGE,
