@@ -151,7 +151,7 @@ export function LifecycleWorkflowGraphs({
               ),
             },
             className: cn(
-              "!overflow-visible !rounded-lg !border !bg-card !p-0 !text-card-foreground shadow-sm transition-shadow hover:shadow-md",
+              "!pointer-events-auto !overflow-visible !rounded-lg !border !bg-card !p-0 !text-card-foreground shadow-sm transition-shadow hover:shadow-md",
               WORKFLOW_NODE_KIND_CLASS[node.kind],
             ),
           };

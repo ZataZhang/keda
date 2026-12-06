@@ -3,7 +3,7 @@ import type { WorkflowDefinitionView } from "@/lib/api/types";
 export const WORKFLOW_NODE_WIDTH = 210;
 export const WORKFLOW_NODE_MIN_HEIGHT = 144;
 
-const COLUMN_SPACING = 292;
+const COLUMN_SPACING = 316;
 const ROW_SPACING = 178;
 const BASE_NODE_TOP = 48;
 const TOP_ROUTE_GAP = 28;

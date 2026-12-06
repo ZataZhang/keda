@@ -65,7 +65,7 @@ export function WorkflowResultEdge({
           `L ${targetX} ${targetY}`,
         ].join(" ")
       : undefined;
-  const [smoothPath, smoothLabelX, smoothLabelY] = getSmoothStepPath({
+  const [smoothPath, , smoothLabelY] = getSmoothStepPath({
     sourceX,
     sourceY,
     sourcePosition,
@@ -76,8 +76,7 @@ export function WorkflowResultEdge({
     offset: 28,
   });
   const path = feedbackPath ?? detourPath ?? smoothPath;
-  const labelX =
-    routeY !== undefined ? (sourceX + targetX) / 2 : smoothLabelX;
+  const labelX = (sourceX + targetX) / 2;
   const labelY =
     routeY !== undefined
       ? routeY - 12
@@ -106,7 +105,7 @@ export function WorkflowResultEdge({
             data-testid={`workflow-edge-label-${data.workflowId}-${data.edgeIndex}`}
             data-edge-route={route}
             className={cn(
-              "pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-md border px-1.5 py-0.5 font-mono text-[10px] leading-4 shadow-sm",
+              "pointer-events-none absolute z-10 whitespace-nowrap rounded-md border px-1.5 py-0.5 font-mono text-[10px] leading-4 shadow-sm",
               statusLabelClass,
             )}
             style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
@@ -134,10 +133,10 @@ function getStatusLabelClass(route: WorkflowEdgeRoute, label: string): string {
 
 /** 根据主路径、失败状态或返工回路选择连线描边色。 */
 function getEdgeStrokeClass(route: WorkflowEdgeRoute, label: string): string {
-  if (route === "feedback") return "stroke-amber-600 dark:stroke-amber-400";
+  if (route === "feedback") return "!stroke-amber-600 dark:!stroke-amber-400";
   if (["failed", "blocked", "ci_failed", "error"].includes(label.toLowerCase())) {
-    return "stroke-red-500 dark:stroke-red-400";
+    return "!stroke-red-500 dark:!stroke-red-400";
   }
-  if (route === "exception") return "stroke-amber-600 dark:stroke-amber-400";
-  return "stroke-emerald-600 dark:stroke-emerald-400";
+  if (route === "exception") return "!stroke-amber-600 dark:!stroke-amber-400";
+  return "!stroke-emerald-600 dark:!stroke-emerald-400";
 }

@@ -157,12 +157,17 @@ test.describe('生命周期统一设置页 (lifecycle-settings)', () => {
     expect(completedPath).toBeTruthy()
     expect(failedPath).not.toBe(completedPath)
 
+    const mainEdgeStroke = await deliveryGraph
+      .getByTestId('workflow-edge-path-delivery-0')
+      .evaluate((element) => getComputedStyle(element).stroke)
+    expect(mainEdgeStroke).not.toBe('rgb(177, 177, 183)')
+
     const detailsButton = deliveryGraph.getByTestId('workflow-node-details-delivery-implement')
     await expect(detailsButton).toHaveAttribute('title', '点击查看节点详情')
     await detailsButton.hover()
     await detailsButton.click()
     await expect(page.getByRole('heading', { name: '实现', exact: true })).toBeVisible()
-    await expect(page.getByText('implement', { exact: true })).toBeVisible()
+    await expect(page.getByText(/delivery · agent · implement/)).toBeVisible()
   })
 
   test('全局范围：九阶段矩阵齐全，每行展示生效 Agent / 模型 / 推理深度与来源，并附绑定预设下拉', async ({
