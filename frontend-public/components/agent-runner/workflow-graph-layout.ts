@@ -61,7 +61,9 @@ export function layoutWorkflowDefinition(
     .map((edge, edgeIndex) => ({ edge, edgeIndex }))
     .filter(({ edge, edgeIndex }) => {
       if (feedbackEdgeIndexes.has(edgeIndex)) return false;
-      return (rankByNodeId.get(edge.target) ?? 0) > (rankByNodeId.get(edge.source) ?? 0) + 1;
+      return (rankByNodeId.get(edge.target) ?? 0) > (rankByNodeId.get(edge.source) ?? 0) + 1 ||
+        definition.edges.some((other, otherIndex) => otherIndex !== edgeIndex &&
+          other.source === edge.source && other.target === edge.target);
     });
   const nodeTop = BASE_NODE_TOP + shortcutEdges.length * TOP_ROUTE_GAP;
 
@@ -106,8 +108,6 @@ export function layoutWorkflowDefinition(
   const nodeAreaBottom = nodeTop + (maxRows - 1) * ROW_SPACING + WORKFLOW_NODE_MIN_HEIGHT;
   const feedbackRouteBaseY = nodeAreaBottom + 24;
   const layoutEdges = definition.edges.map((edge, edgeIndex): WorkflowEdgeLayout => {
-    const sourceRank = rankByNodeId.get(edge.source) ?? 0;
-    const targetRank = rankByNodeId.get(edge.target) ?? 0;
     const route = feedbackEdgeIndexes.has(edgeIndex)
       ? "feedback"
       : isExceptionResult(edge.on_result)
@@ -120,7 +120,7 @@ export function layoutWorkflowDefinition(
       : (outgoingEdgePosition - (outgoingEdgeIndexes.length - 1) / 2) * 18;
     const routeY = feedbackEdgeIndexes.has(edgeIndex)
       ? feedbackRouteBaseY + (feedbackLaneByEdgeIndex.get(edgeIndex) ?? 0) * FEEDBACK_ROUTE_GAP
-      : targetRank > sourceRank + 1
+      : shortcutLaneByEdgeIndex.has(edgeIndex)
         ? BASE_NODE_TOP +
           ((shortcutEdges.length - (shortcutLaneByEdgeIndex.get(edgeIndex) ?? 0) - 1) *
             TOP_ROUTE_GAP) +

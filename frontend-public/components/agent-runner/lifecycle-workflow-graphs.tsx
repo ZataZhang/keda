@@ -88,7 +88,7 @@ export function LifecycleWorkflowGraphs({
           const binding = row && row.key in bindings ? bindings[row.key] : undefined;
           const bindingLabel = row
             ? binding !== undefined
-              ? binding ?? "解除绑定 · 待保存"
+              ? `${binding ?? "解除绑定"} · 待保存`
               : row.preset_name ??
                 (row.follows_implementation ? "继承实现" : row.effective_agent ?? "Agent 默认")
             : "";

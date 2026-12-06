@@ -152,6 +152,10 @@ test.describe('生命周期统一设置页 (lifecycle-settings)', () => {
     await expect(deliveryGraph.getByTestId('workflow-edge-label-delivery-2')).toHaveText('passed')
     await expect(deliveryGraph.getByTestId('workflow-edge-label-delivery-5')).toHaveText('blocked')
     await expect(deliveryGraph.locator('[data-edge-route="feedback"]')).toHaveCount(5)
+    const completedPath = await deliveryGraph.getByTestId('workflow-edge-path-delivery-15').getAttribute('d')
+    const failedPath = await deliveryGraph.getByTestId('workflow-edge-path-delivery-16').getAttribute('d')
+    expect(completedPath).toBeTruthy()
+    expect(failedPath).not.toBe(completedPath)
 
     const detailsButton = deliveryGraph.getByTestId('workflow-node-details-delivery-implement')
     await expect(detailsButton).toHaveAttribute('title', '点击查看节点详情')
