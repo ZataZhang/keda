@@ -383,6 +383,10 @@ class AgentRunnerRunnerSettings(BaseModel):
     # 该仓库最多同时运行几个自动领取的 Issue（并行上限的配置文件来源）；
     # Backlog 页面设置与 kc daemon run --concurrency 优先于它。
     max_concurrent_issues: int = 3
+    # 协作认领白名单（大小写不敏感；默认 ["@me"] 自动解析为当前已登录账号，仅认领
+    # 自己发起或指派给自己的 Issue，防止多人/多机共用同一仓库时互抢）。专机代跑全队时
+    # 设为 ["*"] 或 []。
+    claim_authors: list[str] = Field(default_factory=lambda: ["@me"])
     default_agent: str = "auto"
     max_recovery_attempts: int = 5
     recovery_retry_delay_seconds: int = 30

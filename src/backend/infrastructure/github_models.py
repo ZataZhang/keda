@@ -41,6 +41,10 @@ class IssueSummary:
     body: str
     labels: tuple[str, ...]
     state: str = "OPEN"
+    #: GitHub Issue 发起人登录名（镜像 core 侧同名字段）。
+    author: str = ""
+    #: GitHub Issue 当前指派人登录名元组（镜像 core 侧同名字段）。
+    assignees: tuple[str, ...] = ()
     #: 该 Issue 所引用 PRD 的头部 ``lifecycle_agents`` 覆盖（键值对元组）。
     lifecycle_overrides: tuple[tuple[str, str], ...] = ()
     #: 该 Issue 所引用 PRD 的头部 ``lifecycle_presets`` 块（键值对元组）。
@@ -100,6 +104,21 @@ class GhAuthStatus:
     failure_reason: str | None = None
 
 
+def extract_issue_author_and_assignees(
+    raw_issue: dict[str, object],
+) -> tuple[str, tuple[str, ...]]:
+    """从 GitHub / Gitea REST Issue 响应提取发起人登录名与指派人列表。"""
+    raw_user = raw_issue.get("user")
+    author_login = str(raw_user.get("login", "") or "") if isinstance(raw_user, dict) else ""
+    raw_assignees = raw_issue.get("assignees")
+    assignee_logins = tuple(
+        str(entry.get("login", ""))
+        for entry in (raw_assignees if isinstance(raw_assignees, list) else [])
+        if isinstance(entry, dict) and entry.get("login")
+    )
+    return author_login, assignee_logins
+
+
 __all__ = [
     "GhAuthStatus",
     "IssueSummary",
@@ -108,4 +127,5 @@ __all__ = [
     "PullRequestSummary",
     "_BODY_TRUNCATION_MARKER",
     "_MAX_GITHUB_BODY_LENGTH",
+    "extract_issue_author_and_assignees",
 ]

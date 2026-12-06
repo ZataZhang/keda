@@ -18,6 +18,7 @@ from backend.infrastructure.github_models import (
     IssueSummary,
     PullRequestContext,
     PullRequestSummary,
+    extract_issue_author_and_assignees,
 )
 
 if TYPE_CHECKING:
@@ -71,6 +72,7 @@ def _build_issue_summary(raw_issue: dict[str, Any]) -> IssueSummary:
     issue_url = raw_issue.get("html_url")
     if type(number) is not int or number <= 0 or not isinstance(issue_url, str):
         raise RuntimeError("Gitea Issue response is missing its number or web URL.")
+    author_login, assignee_logins = extract_issue_author_and_assignees(raw_issue)
     return IssueSummary(
         number=number,
         title=str(raw_issue.get("title") or ""),
@@ -78,6 +80,8 @@ def _build_issue_summary(raw_issue: dict[str, Any]) -> IssueSummary:
         body=str(raw_issue.get("body") or ""),
         labels=labels,
         state=_issue_state(raw_issue),
+        author=author_login,
+        assignees=assignee_logins,
     )
 
 

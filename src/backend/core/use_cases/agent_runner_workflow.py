@@ -66,6 +66,52 @@ def issue_requires_human_review(issue: IssueSummary, config: AppConfig) -> bool:
     return not can_auto_merge_issue(issue, config)
 
 
+def issue_matches_claim_authors(
+    issue: IssueSummary,
+    config: AppConfig,
+    *,
+    github_client: IGitHubClient | None = None,
+) -> bool:
+    """判断 Issue 是否命中当前 runner 配置的 ``claim_authors`` 归属白名单。
+
+    默认 ``("@me",)`` 会自动解析当前托管客户端已登录账号，归属优先级为：
+    1. Issue 已设置 ``assignees`` 时，以 ``assignees`` 为唯一归属依据（把他人发起的
+       Issue 指派给自己后，由本机接管全流程，原发起人机器自动退出不再抢单）；
+    2. Issue 未设置 ``assignees`` 时，回退到发起人 ``author``（默认谁提的谁的机器领）。
+
+    配置为 ``("*",)`` 或空元组时放开不限制；若仅配置了 ``"@me"`` 但客户端无法提供
+    登录身份（如单测替身），保守回退为放行。
+
+    Args:
+        issue: 待筛选的 GitHub/Gitea Issue。
+        config: 当前仓库生效运行配置。
+        github_client: 用于解析 ``"@me"`` 的托管客户端。
+
+    Returns:
+        允许自动认领/监督返回 ``True``，否则返回 ``False``。
+    """
+    normalized_entries = [
+        entry.strip().lower() for entry in config.runner.claim_authors if entry.strip()
+    ]
+    if not normalized_entries or "*" in normalized_entries:
+        return True
+    allowed_logins = {entry for entry in normalized_entries if entry != "@me"}
+    if "@me" in normalized_entries:
+        viewer_login = (
+            github_client.get_authenticated_login() if github_client is not None else None
+        )
+        if viewer_login and viewer_login.strip():
+            allowed_logins.add(viewer_login.strip().lower())
+        elif not allowed_logins:
+            return True
+    normalized_assignees = [
+        assignee.strip().lower() for assignee in issue.assignees if assignee.strip()
+    ]
+    if normalized_assignees:
+        return any(assignee in allowed_logins for assignee in normalized_assignees)
+    return bool(issue.author and issue.author.strip().lower() in allowed_logins)
+
+
 def build_transition_labels(
     current_labels: tuple[str, ...],
     config: AppConfig,

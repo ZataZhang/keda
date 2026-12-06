@@ -43,6 +43,10 @@ class IssueSummary:
     body: str
     labels: tuple[str, ...]
     state: str = "OPEN"
+    #: GitHub Issue 发起人登录名（空串表示旧数据或测试替身未提供）。
+    author: str = ""
+    #: GitHub Issue 当前指派人登录名元组。
+    assignees: tuple[str, ...] = ()
     #: 该 Issue 所引用 PRD 的头部 ``lifecycle_agents`` 覆盖（键值对元组）。
     #: 编排入口拿到仓库路径后从 PRD 文件解析回填，使实现 / 审核 / 监督等阶段
     #: 的解析函数无需额外参数即可读到 PRD 级覆盖（PRD 级优先级最高）。
@@ -221,6 +225,11 @@ class RunnerConfig:
         max_concurrent_issues: 并行上限的配置文件来源：该仓库最多同时运行几个
             自动领取的 Issue。Backlog 页面设置与 ``kc daemon run --concurrency``
             优先于它（见 ``backlog_concurrency.resolve_execution_ceiling``）。
+        claim_authors: 协作认领白名单（GitHub/Gitea 登录名列表，大小写不敏感；默认
+            ``("@me",)``）。``"@me"`` 自动解析为当前已登录账号，开箱只认领自己发起或
+            指派给自己的 Issue，避免多人/多机共用同一仓库时互抢或踩入他人私有环境；
+            显式定向命令（如 ``kc run --issue <N>``）不受限制。专机代跑全队时设为
+            ``("*",)`` 或 ``()``。
         timeout_seconds: Wall-clock timeout for a single agent execution.
         inactivity_timeout_seconds: Kill the agent if it produces no stdout or
             stderr for this many seconds.
@@ -242,6 +251,7 @@ class RunnerConfig:
     """
 
     max_concurrent_issues: int = 3
+    claim_authors: tuple[str, ...] = ("@me",)
     default_agent: str = "auto"
     max_recovery_attempts: int = 5
     recovery_retry_delay_seconds: int = 30

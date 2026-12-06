@@ -696,6 +696,12 @@ provision_database = true
 # 并行上限：该仓库最多同时运行几个自动领取的 Issue（默认 3，设为 1 时串行）。
 # 优先级：kc daemon run --concurrency > Backlog 页面设置 > 本值。daemon 执行期间按轮询间隔补位。
 max_concurrent_issues = 3
+# 协作认领白名单（GitHub/Gitea 登录名列表，大小写不敏感；默认 ["@me"]）。
+# "@me" 自动解析为当前已登录账号：已设置 Assignee 时以 Assignee 为准（指派给自己即可全流程接管，
+# 原发起人机器不再抢单）；未设置 Assignee 时回退到发起人（author）。
+# 显式定向命令（如 `kc run --issue <N>`）不受限制。专机代跑全队时设为 ["*"] 或 []。
+# 也支持按仓库在 `[agent_runner.repositories.<repo_id>.runner]` 下单独覆盖。
+claim_authors = ["@me"]
 # 默认使用的 AI agent：auto / 任意已注册 agent 名（内置 codex / claude / kimi / pi / codebuddy / qoder / opencode / mcode / dsh）
 default_agent = "auto"
 # Agent 失败后的最大重试次数
