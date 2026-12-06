@@ -904,10 +904,10 @@ def _process_single_issue(
         return 0
 
     except ClaimLeaseLost as exc:
-        # 租约失效时标签归新持有者；只交班，不写失败评论或工作流标签。
+        # 租约失效时标签归新持有者；只交班，不写失败评论或工作流标签，但本进程放弃交付不能返回成功 0。
         _logger.warning("Issue #%d claim lease lost; abandoning delivery: %s", issue.number, exc)
-        output_view.update_status(issue.number, "skipped")
-        return 0
+        output_view.update_status(issue.number, "failed")
+        return 1
 
     except BlockedWorktreeClaimedError as exc:
         _logger.info(
