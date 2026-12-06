@@ -25,13 +25,13 @@ import logging
 import mimetypes
 import subprocess
 import uuid
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from threading import Lock
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from packaging.version import Version
 
@@ -43,6 +43,8 @@ from backend.core.shared.interfaces.desktop_companion import (
     DesktopCompanionSnapshot,
 )
 from backend.core.use_cases.agent_runner_evidence_branch import (
+    EvidenceBranchReadError,
+    evidence_branch_url,
     list_evidence_branches,
     read_branch_file,
     read_branch_page,
@@ -70,6 +72,15 @@ from backend.core.use_cases.runtime_dashboard import build_runtime_task_summary
 _logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["agent-runner-console-runtime"])
+
+
+@dataclass(frozen=True)
+class RuntimeEvidencePageOptions:
+    """人审页 API 的可选读取行为。"""
+
+    allow_branch_fallback: bool = True
+    retry: bool = False
+
 
 #: 本 Console 进程的身份：helper 用它识别「上一个 Console 留下的孤儿窗口」。
 #: 每次进程启动重新生成，因此重启 Console 一定会让旧窗口自行退出。
@@ -122,9 +133,13 @@ def _evidence_media(
         evidence_branch_refresh_by_repo[task.repo_id] = evidence_branch_refresh_by_repo.get(
             task.repo_id, False
         ) or bool(task.pr_url)
-        branch = list_evidence_branches(repo_path, use_cache_only=True).get(task.issue_number)
+        branch_listing = list_evidence_branches(repo_path, use_cache_only=True)
     except OSError:
         return media
+    if branch_listing.error_code is not None:
+        # 已有关联 PR 时保留 Review 入口，让用户看到远端读取错误并可显式重试。
+        return replace(media, page_ref="evidence") if task.pr_url else media
+    branch = branch_listing.branches.get(task.issue_number)
     if branch is None:
         return media
     return replace(media, page_ref=branch, source=branch)
@@ -355,6 +370,21 @@ def _resolve_evidence_page(repo_id: str, issue: int, prd_path: str | None) -> Pa
     return media.page_path
 
 
+def _raise_evidence_branch_http_error(error: EvidenceBranchReadError) -> None:
+    """把远端读取失败映射为可重试、不会泄露 Git 凭据的 HTTP 错误。"""
+    if error.code == "remote_timeout":
+        detail = {
+            "code": "evidence_branch_timeout",
+            "message": "读取证据分支超时，请重试。",
+        }
+    else:
+        detail = {
+            "code": "evidence_branch_unavailable",
+            "message": "暂时无法读取证据分支，请检查仓库远端访问权限后重试。",
+        }
+    raise HTTPException(status_code=503, detail=detail) from error
+
+
 def _image_url_base(repo_id: str, issue: int, prd_path: str | None, source: str) -> str:
     """拼人审页图片的取图前缀；页面内的相对路径由前端拼在后面。"""
     params = {"repo_id": repo_id, "issue": str(issue), "source": source}
@@ -369,7 +399,7 @@ def get_runtime_evidence_page(
     repo_id: str,
     issue: int,
     prd_path: str | None = None,
-    allow_branch_fallback: bool = True,
+    options: RuntimeEvidencePageOptions = Depends(),
 ) -> dict[str, Any]:
     """返回该任务的人审页正文与取图前缀。
 
@@ -380,7 +410,7 @@ def get_runtime_evidence_page(
         repo_id: 注册仓库标识。
         issue: Issue 编号。
         prd_path: 该 Issue 关联的 PRD 相对路径。
-        allow_branch_fallback: 本地没有页面时是否回退到证据分支。
+        options: 是否从证据分支回退，以及是否刷新索引重试。
 
     Returns:
         dict[str, Any]: 页面路径、Markdown 正文、取图前缀与证据来源。
@@ -393,32 +423,57 @@ def get_runtime_evidence_page(
         if local.page_path.stat().st_size > _EVIDENCE_PAGE_MAX_BYTES:
             raise HTTPException(status_code=413, detail="Human review page is too large to render.")
         return {
+            "status": "page",
             "path": local.page_path.name,
             "markdown": local.page_path.read_text(encoding="utf-8"),
             "image_base": _image_url_base(repo_id, issue, prd_path, source="local"),
             "source": "local",
         }
     attachments = local_evidence_attachments(repo_path, issue, prd_path)
-    overview = evidence_overview(list(attachments))
-    branch_page = read_branch_page(repo_path, issue) if allow_branch_fallback else None
-    if overview and (branch_page is None or branch_page.is_evidence_overview):
+    try:
+        branch_page = (
+            read_branch_page(repo_path, issue, retry=options.retry)
+            if options.allow_branch_fallback
+            else None
+        )
+    except EvidenceBranchReadError as error:
+        _raise_evidence_branch_http_error(error)
+    if branch_page is not None and not branch_page.is_evidence_overview:
+        if len(branch_page.markdown.encode("utf-8")) > _EVIDENCE_PAGE_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="Human review page is too large to render.")
         return {
+            "status": "page",
+            "path": branch_page.page_name,
+            "markdown": branch_page.markdown,
+            "image_base": _image_url_base(repo_id, issue, prd_path, source=branch_page.branch),
+            "source": branch_page.branch,
+        }
+    if branch_page is not None:
+        return {
+            "status": "missing",
+            "message": "该任务尚未发布人审页。以下列出证据分支中已有的附件。",
+            "path": branch_page.page_name,
+            "markdown": branch_page.markdown,
+            "image_base": _image_url_base(repo_id, issue, prd_path, source=branch_page.branch),
+            "source": branch_page.branch,
+            "evidence_branch_url": evidence_branch_url(repo_path, branch_page.branch),
+        }
+    if attachments:
+        return {
+            "status": "missing",
+            "message": "该任务尚未发布人审页。以下列出本地已有的附件。",
             "path": "证据文件",
-            "markdown": overview,
+            "markdown": evidence_overview(list(attachments)),
             "image_base": _image_url_base(repo_id, issue, prd_path, source="local-evidence"),
             "source": "local",
-            "is_evidence_overview": True,
         }
-    if branch_page is None:
-        raise HTTPException(status_code=404, detail="No human review page for this task.")
-    if len(branch_page.markdown.encode("utf-8")) > _EVIDENCE_PAGE_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="Human review page is too large to render.")
     return {
-        "path": branch_page.page_name,
-        "markdown": branch_page.markdown,
-        "image_base": _image_url_base(repo_id, issue, prd_path, source=branch_page.branch),
-        "source": branch_page.branch,
-        "is_evidence_overview": branch_page.is_evidence_overview,
+        "status": "missing",
+        "message": "该任务尚未发布人审页，也没有可读取的证据附件。",
+        "path": "",
+        "markdown": "",
+        "image_base": _image_url_base(repo_id, issue, prd_path, source="local-evidence"),
+        "source": "local",
     }
 
 
@@ -473,7 +528,10 @@ def get_runtime_evidence_file(
         return FileResponse(
             attachment, media_type=media_type, headers={"X-Content-Type-Options": "nosniff"}
         )
-    payload = read_branch_file(repo_path, issue, name)
+    try:
+        payload = read_branch_file(repo_path, issue, name)
+    except EvidenceBranchReadError as error:
+        _raise_evidence_branch_http_error(error)
     if payload is None:
         raise HTTPException(status_code=404, detail="Evidence image not found.")
     return Response(

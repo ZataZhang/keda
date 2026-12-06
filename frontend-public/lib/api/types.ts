@@ -1866,7 +1866,7 @@ export type RuntimeTaskEntry = {
   labels: string[];
   /** 该任务是否有可播放的本地证据视频；没有证据或旧后端未提供时为 false/缺失。 */
   evidence_video_available?: boolean;
-  /** 该任务是否有本地人审页（human-review-checklist.md 等）。 */
+  /** 该任务是否有可打开的人审页或其他本地/远端证据入口。 */
   evidence_page_available?: boolean;
   /** 最近一条可信认领的机器主机名；未读到认领或旧后端时为空。 */
   executor_host?: string | null;

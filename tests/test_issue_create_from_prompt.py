@@ -109,15 +109,16 @@ def test_from_prompt_body_has_no_prd_reference() -> None:
 
 def test_from_prompt_does_not_touch_the_workspace(tmp_path: Path) -> None:
     """--from-prompt 不写任何本地文件：需求来源是命令行文本，产物只在远端。"""
-    (tmp_path / "tasks" / "pending").mkdir(parents=True)
-    before = sorted(path.name for path in tmp_path.rglob("*"))
+    workspace_path = tmp_path / "workspace"
+    (workspace_path / "tasks" / "pending").mkdir(parents=True)
+    before = sorted(path.relative_to(workspace_path) for path in workspace_path.rglob("*"))
 
     create_issue_from_prompt(
-        request=_request(repo_path=tmp_path),
+        request=_request(repo_path=workspace_path),
         github_client=FakeGitHubClient(),
     )
 
-    assert sorted(path.name for path in tmp_path.rglob("*")) == before
+    assert sorted(path.relative_to(workspace_path) for path in workspace_path.rglob("*")) == before
 
 
 def test_agent_produced_prd_anchor_is_rejected(tmp_path: Path) -> None:

@@ -14,14 +14,32 @@ import { handleExternalLinkClick } from "@/lib/open-external";
 
 type HumanReviewPageState =
   | { status: "loading" }
-  | { status: "ready"; markdown: string; imageBase: string; path: string; source: string; isEvidenceOverview: boolean }
+  | {
+      status: "ready";
+      markdown: string;
+      imageBase: string;
+      path: string;
+      source: string;
+    }
+  | {
+      status: "missing";
+      message: string;
+      markdown: string;
+      imageBase: string;
+      path: string;
+      source: string;
+      evidenceBranchUrl?: string;
+    }
   | { status: "error"; message: string };
 
 /** 人审页正文接口的响应形状。 */
 type HumanReviewPagePayload = {
+  status?: "page" | "missing";
   path: string;
   markdown: string;
   image_base: string;
+  message?: string;
+  evidence_branch_url?: string;
   /** 证据来源：local 表示仓库本地目录，其他值是证据分支名。 */
   source?: string;
   is_evidence_overview?: boolean;
@@ -73,27 +91,38 @@ function collectImageSources(markdown: string, imageBase: string): string[] {
  * @param repoId - 注册仓库标识。
  * @param issueNumber - Issue 编号。
  * @param prdPath - 该 Issue 关联的 PRD 相对路径。
+ * @param retry - 是否刷新远端分支索引后重试。
  * @returns 人审页接口响应。
  */
 async function fetchHumanReviewPage(
   repoId: string,
   issueNumber: number,
   prdPath: string | null,
+  retry: boolean,
 ): Promise<HumanReviewPagePayload> {
   const params = new URLSearchParams({ repo_id: repoId, issue: String(issueNumber) });
   if (prdPath) params.set("prd_path", prdPath);
+  if (retry) params.set("retry", "true");
   const response = await fetch(
     `/api/v1/agent-runner/console/runtime/evidence/page?${params.toString()}`,
     { credentials: "include" },
   );
   if (!response.ok) {
-    throw new Error(`读取证据失败（HTTP ${response.status}）`);
+    const responsePayload = (await response.json().catch(() => ({}))) as { detail?: unknown };
+    const errorDetail = responsePayload.detail;
+    const message =
+      typeof errorDetail === "string"
+        ? errorDetail
+        : typeof errorDetail === "object" && errorDetail !== null && "message" in errorDetail
+          ? String((errorDetail as { message: unknown }).message)
+          : `读取证据失败（HTTP ${response.status}）`;
+    throw new Error(message);
   }
   return (await response.json()) as HumanReviewPagePayload;
 }
 
 /**
- * 人审页模态框：加载中、失败与正文三种状态各自可读，失败不阻塞看板。
+ * 人审页模态框：分别呈现加载、缺页、读取失败和正文状态。
  *
  * @param props - 任务身份、证据定位参数与关闭回调。
  * @returns 覆盖全屏的阅读层。
@@ -113,20 +142,32 @@ export function RuntimeTaskHumanReviewPage({
 }) {
   const [state, setState] = useState<HumanReviewPageState>({ status: "loading" });
   const [zoomIndex, setZoomIndex] = useState<number | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    fetchHumanReviewPage(repoId, issueNumber, prdPath)
+    fetchHumanReviewPage(repoId, issueNumber, prdPath, retryCount > 0)
       .then((payload) => {
         if (!cancelled) {
-          setState({
-            status: "ready",
-            markdown: payload.markdown,
-            imageBase: payload.image_base,
-            path: payload.path,
-            source: payload.source ?? "local",
-            isEvidenceOverview: payload.is_evidence_overview ?? false,
-          });
+          if (payload.status === "missing" || payload.is_evidence_overview) {
+            setState({
+              status: "missing",
+              message: payload.message ?? "该任务尚未发布人审页。",
+              markdown: payload.markdown,
+              imageBase: payload.image_base,
+              path: payload.path,
+              source: payload.source ?? "local",
+              evidenceBranchUrl: payload.evidence_branch_url,
+            });
+          } else {
+            setState({
+              status: "ready",
+              markdown: payload.markdown,
+              imageBase: payload.image_base,
+              path: payload.path,
+              source: payload.source ?? "local",
+            });
+          }
         }
       })
       .catch((error: unknown) => {
@@ -140,11 +181,16 @@ export function RuntimeTaskHumanReviewPage({
     return () => {
       cancelled = true;
     };
-  }, [repoId, issueNumber, prdPath]);
+  }, [repoId, issueNumber, prdPath, retryCount]);
+
+  const readableState = state.status === "ready" || state.status === "missing" ? state : null;
 
   const images = useMemo(
-    () => (state.status === "ready" ? collectImageSources(state.markdown, state.imageBase) : []),
-    [state],
+    () =>
+      readableState
+        ? collectImageSources(readableState.markdown, readableState.imageBase)
+        : [],
+    [readableState],
   );
 
   // 放大层打开时才挂键盘监听：左右切图、Esc 只退出放大，不关掉人审页本身。
@@ -193,11 +239,11 @@ export function RuntimeTaskHumanReviewPage({
       >
         <div className="mb-3 flex items-center justify-between gap-3 text-sm">
           <span className="font-medium text-slate-900 dark:text-slate-100">
-            {identity} {state.status === "ready" && !state.isEvidenceOverview ? "人工验收" : "交付证据"}
-            {state.status === "ready" ? (
+            {identity} {state.status === "ready" ? "人工验收" : "交付证据"}
+            {readableState ? (
               <span className="ml-2 text-xs font-normal text-slate-500">
-                {state.path}
-                {state.source !== "local" ? ` · 来自 ${state.source}` : ""}
+                {readableState.path}
+                {readableState.source !== "local" ? ` · 来自 ${readableState.source}` : ""}
               </span>
             ) : null}
           </span>
@@ -213,20 +259,54 @@ export function RuntimeTaskHumanReviewPage({
           <p className="py-8 text-center text-sm text-slate-500">正在读取证据…</p>
         ) : null}
         {state.status === "error" ? (
-          <p className="py-8 text-center text-sm text-red-600">{state.message}</p>
+          <div className="py-8 text-center" role="alert" data-testid="runtime-task-evidence-error">
+            <p className="mb-3 text-sm text-red-600">{state.message}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setState({ status: "loading" });
+                setRetryCount((previousCount) => previousCount + 1);
+              }}
+              className="rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground hover:bg-muted"
+              data-testid="runtime-task-evidence-retry"
+            >
+              重试
+            </button>
+          </div>
         ) : null}
-        {state.status === "ready" ? (
+        {state.status === "missing" ? (
+          <div
+            className="mb-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+            role="status"
+            data-testid="runtime-task-evidence-missing"
+          >
+            <p className="font-medium">缺少人审页</p>
+            <p className="mt-1">{state.message}</p>
+            {state.evidenceBranchUrl ? (
+              <a
+                href={state.evidenceBranchUrl}
+                target="_blank"
+                rel="noreferrer"
+                onClick={handleExternalLinkClick}
+                className="mt-2 inline-block text-amber-800 underline dark:text-amber-200"
+                data-testid="runtime-task-evidence-branch-link"
+              >
+                打开证据分支
+              </a>
+            ) : null}
+          </div>
+        ) : null}
+        {readableState && readableState.markdown ? (
           <div
             className="prd-markdown max-w-none text-sm"
             data-testid="runtime-task-evidence-page-body"
           >
-            {state.isEvidenceOverview ? (
-              <p>已有证据 · 验证待确认</p>
-            ) : null}
             <Markdown
               remarkPlugins={[remarkGfm]}
               urlTransform={(url, key) =>
-                key === "src" ? resolveImageSrc(url, state.imageBase) : defaultUrlTransform(url)
+                key === "src"
+                  ? resolveImageSrc(url, readableState.imageBase)
+                  : defaultUrlTransform(url)
               }
               components={{
                 a: ({ href, title, children }) => {
@@ -241,7 +321,7 @@ export function RuntimeTaskHumanReviewPage({
                       return <span title="此链接指向证据目录以外的路径或不支持的附件">{children}</span>;
                     }
                     // 保留 Markdown 已编码的文件名，同时防止查询分隔符被当成参数。
-                    destination = `${state.imageBase}${attachment[1].replaceAll("&", "%26").replaceAll("+", "%2B")}`;
+                    destination = `${readableState.imageBase}${attachment[1].replaceAll("&", "%26").replaceAll("+", "%2B")}`;
                   }
                   return (
                     <a
@@ -264,6 +344,10 @@ export function RuntimeTaskHumanReviewPage({
                       src={resolved}
                       alt={alt ?? ""}
                       className="max-w-full cursor-zoom-in rounded-md border border-slate-200"
+                      onError={() => {
+                        setZoomIndex(null);
+                        setState({ status: "error", message: "读取证据图片失败，请重试。" });
+                      }}
                       onClick={(event) => {
                         event.stopPropagation();
                         setZoomIndex(index >= 0 ? index : 0);
@@ -274,7 +358,7 @@ export function RuntimeTaskHumanReviewPage({
                 },
               }}
             >
-              {state.markdown}
+              {readableState.markdown}
             </Markdown>
           </div>
         ) : null}

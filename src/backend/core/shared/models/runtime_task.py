@@ -107,7 +107,7 @@ class RuntimeTask:
         failed_executors: 本次运行在失败阶段尝试过且调用未成功的执行器。
         labels: 监控看到的 `agent/*` 标签，供前端保持一致的状态文字。
         evidence_video_available: 该 Issue 是否有可播放的本地证据视频；没有证据视频时为 False。
-        evidence_page_available: 该 Issue 是否有本地或证据分支上的人审页（human-review-checklist.md 等）。
+        evidence_page_available: 该 Issue 是否有可打开的人审页或其他本地/远端证据入口。
         executor_host: 最近一条可信认领的机器主机名；未读到认领时为 ``None``。
         executor_is_local: 认领机器是否本机；本机编号不可用而无法判断时为 ``None``。
         executor_basis: 本机判断依据：``machine_id``（新版认领）或 ``hostname``（旧版认领）。

@@ -895,7 +895,7 @@ def test_validate_safe_changes_rejects_forbidden_path(tmp_path: Path) -> None:
         validate_safe_changes(repo, AppConfig(), fake_runner)
 
 
-def test_publish_changes_generated_pr_template_mode() -> None:
+def test_publish_changes_generated_pr_template_mode(tmp_path: Path) -> None:
     """Template mode should render PR title and body when enabled."""
     issue = IssueSummary(
         number=42,
@@ -952,7 +952,7 @@ def test_publish_changes_generated_pr_template_mode() -> None:
         generated_content=gc_config,
     )
 
-    branch, pr_url = publish_changes(issue, Path("."), app_config, fake_client, fake_runner)
+    branch, pr_url = publish_changes(issue, tmp_path, app_config, fake_client, fake_runner)
 
     assert branch == "issue-42"
     pr_calls = [c for c in fake_client.calls if c["method"] == "create_draft_pr"]
@@ -962,7 +962,7 @@ def test_publish_changes_generated_pr_template_mode() -> None:
     assert "feat: implement feature" in pr_calls[0]["body"]
 
 
-def test_publish_changes_generated_pr_fallback_on_missing_closes() -> None:
+def test_publish_changes_generated_pr_fallback_on_missing_closes(tmp_path: Path) -> None:
     """Generated PR missing Closes anchor should fallback to deterministic template."""
     issue = IssueSummary(
         number=42,
@@ -1005,7 +1005,7 @@ def test_publish_changes_generated_pr_fallback_on_missing_closes() -> None:
         generated_content=gc_config,
     )
 
-    branch, pr_url = publish_changes(issue, Path("."), app_config, fake_client, fake_runner)
+    branch, pr_url = publish_changes(issue, tmp_path, app_config, fake_client, fake_runner)
 
     pr_calls = [c for c in fake_client.calls if c["method"] == "create_draft_pr"]
     assert len(pr_calls) == 1
@@ -1013,7 +1013,7 @@ def test_publish_changes_generated_pr_fallback_on_missing_closes() -> None:
     assert "Closes #42" in pr_calls[0]["body"]
 
 
-def test_publish_changes_disabled_uses_fallback() -> None:
+def test_publish_changes_disabled_uses_fallback(tmp_path: Path) -> None:
     """When generated content is disabled, deterministic PR body should be used."""
     issue = IssueSummary(
         number=1,
@@ -1048,7 +1048,7 @@ def test_publish_changes_disabled_uses_fallback() -> None:
         generated_content=gc_config,
     )
 
-    branch, pr_url = publish_changes(issue, Path("."), app_config, fake_client, fake_runner)
+    branch, pr_url = publish_changes(issue, tmp_path, app_config, fake_client, fake_runner)
 
     pr_calls = [c for c in fake_client.calls if c["method"] == "create_draft_pr"]
     assert len(pr_calls) == 1
@@ -1056,7 +1056,7 @@ def test_publish_changes_disabled_uses_fallback() -> None:
     assert "Closes #1" in pr_calls[0]["body"]
 
 
-def test_draft_pr_uses_prd_content_generation_override() -> None:
+def test_draft_pr_uses_prd_content_generation_override(tmp_path: Path) -> None:
     """PRD 头部声明的 ``content_generation`` agent 优先于配置派生的默认值。
 
     覆盖 PR #147 审核发现的"PRD 覆盖对 content_generation 静默无效"缺口：
@@ -1115,7 +1115,7 @@ def test_draft_pr_uses_prd_content_generation_override() -> None:
     with_override = FakeContentGenerator(response=generator_response)
     create_draft_pr(
         _issue((("content_generation", "kimi"),)),
-        Path("."),
+        tmp_path,
         config,
         FakeGitHubClient(),
         _runner(),
@@ -1126,7 +1126,7 @@ def test_draft_pr_uses_prd_content_generation_override() -> None:
     without_override = FakeContentGenerator(response=generator_response)
     create_draft_pr(
         _issue(()),
-        Path("."),
+        tmp_path,
         config,
         FakeGitHubClient(),
         _runner(),
@@ -1237,7 +1237,7 @@ def test_no_new_blocked_label_or_failure_classifier_was_introduced() -> None:
     assert offenders == []
 
 
-def test_default_pr_publication_does_not_invoke_content_generator() -> None:
+def test_default_pr_publication_does_not_invoke_content_generator(tmp_path: Path) -> None:
     """默认发布直接生成事实正文，不等待 AI，但不改变其他内容生成目标。"""
     from tests.conftest import FakeContentGenerator
 
@@ -1252,7 +1252,7 @@ def test_default_pr_publication_does_not_invoke_content_generator() -> None:
     github_client = FakeGitHubClient()
     create_draft_pr(
         issue,
-        Path("."),
+        tmp_path,
         AppConfig(),
         github_client,
         _clean_branch_runner(),

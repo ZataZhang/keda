@@ -217,7 +217,17 @@ def evidence_prune_command(
             report.append({"repo_id": entry.repo_id, "error": "no GitHub remote", "branches": []})
             continue
         remote, slug = remote_info
-        branches = list_evidence_branches(repo_path)
+        branch_listing = list_evidence_branches(repo_path)
+        if branch_listing.error_code is not None:
+            report.append(
+                {
+                    "repo_id": entry.repo_id,
+                    "error": "could not read evidence branches",
+                    "branches": sorted(branch_listing.branches.values()),
+                }
+            )
+            continue
+        branches = branch_listing.branches
         decisions = plan_evidence_prune(
             branches,
             read_merge_dates(slug, branches),

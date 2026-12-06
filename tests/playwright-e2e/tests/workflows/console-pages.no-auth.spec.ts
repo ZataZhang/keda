@@ -367,6 +367,102 @@ test.describe('console pages smoke (mocked API)', () => {
     await expect(page).toHaveURL(/\/app\/dashboard\/$/)
   })
 
+  test('review distinguishes missing pages and retries remote read failures', async ({ page }) => {
+    await mockConsoleApi(page)
+    const filePrefix = '/api/v1/agent-runner/console/runtime/evidence/file?repo_id=keda-main&issue=21&name='
+    const pageRequests: URL[] = []
+    await page.route('**/runtime/evidence/page?**', async (route) => {
+      const requestUrl = new URL(route.request().url())
+      pageRequests.push(requestUrl)
+      if (requestUrl.searchParams.get('retry') !== 'true') {
+        return route.fulfill({
+          status: 503,
+          json: {
+            detail: {
+              code: 'evidence_branch_timeout',
+              message: '读取证据分支超时，请重试。',
+            },
+          },
+        })
+      }
+      return route.fulfill({
+        json: {
+          status: 'missing',
+          message: '该任务尚未发布人审页。以下列出证据分支中已有的附件。',
+          path: '证据文件',
+          markdown: '- [报告](report.md)',
+          image_base: filePrefix,
+          source: 'iar-evidence/issue-21',
+          evidence_branch_url: 'https://github.com/example/repo/tree/iar-evidence/issue-21',
+        },
+      })
+    })
+
+    await page.goto('/app/dashboard/')
+    await page.getByTestId('runtime-task-evidence-page').click()
+    const dialog = page.getByTestId('runtime-task-evidence-page-dialog')
+    await expect(dialog.getByTestId('runtime-task-evidence-error')).toContainText(
+      '读取证据分支超时，请重试。',
+    )
+    await dialog.getByTestId('runtime-task-evidence-retry').click()
+    await expect(dialog.getByTestId('runtime-task-evidence-missing')).toContainText('缺少人审页')
+    await expect(dialog.getByRole('link', { name: '打开证据分支' })).toHaveAttribute(
+      'href',
+      'https://github.com/example/repo/tree/iar-evidence/issue-21',
+    )
+    await expect(dialog.getByRole('link', { name: '报告' })).toBeVisible()
+    expect(pageRequests).toHaveLength(2)
+    expect(pageRequests[1].searchParams.get('retry')).toBe('true')
+    await expect(page).toHaveURL(/\/app\/dashboard\/$/)
+  })
+
+  test('review retries when a remote evidence image fails to load', async ({ page }) => {
+    await mockConsoleApi(page)
+    const filePrefix = '/api/v1/agent-runner/console/runtime/evidence/file?repo_id=keda-main&issue=21&name='
+    const pageRequests: URL[] = []
+    let imageRequests = 0
+    await page.route('**/runtime/evidence/page?**', async (route) => {
+      const requestUrl = new URL(route.request().url())
+      pageRequests.push(requestUrl)
+      return route.fulfill({
+        json: {
+          status: 'page',
+          path: 'human-review.md',
+          markdown: '# Review\n\n![Screenshot](review.png)',
+          image_base: filePrefix,
+          source: 'iar-evidence/issue-21',
+        },
+      })
+    })
+    await page.route('**/runtime/evidence/file?**', async (route) => {
+      imageRequests += 1
+      if (imageRequests === 1) {
+        return route.fulfill({ status: 503, body: 'temporarily unavailable' })
+      }
+      return route.fulfill({
+        body: Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvWQAAAAASUVORK5CYII=',
+          'base64',
+        ),
+        contentType: 'image/png',
+      })
+    })
+
+    await page.goto('/app/dashboard/')
+    await page.getByTestId('runtime-task-evidence-page').click()
+    const dialog = page.getByTestId('runtime-task-evidence-page-dialog')
+    await expect(dialog.getByTestId('runtime-task-evidence-error')).toContainText(
+      '读取证据图片失败，请重试。',
+    )
+    await dialog.getByTestId('runtime-task-evidence-retry').click()
+    const image = dialog.getByTestId('runtime-task-evidence-page-image')
+    await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBe(1)
+    expect(imageRequests).toBe(2)
+    expect(pageRequests).toHaveLength(2)
+    expect(pageRequests[1].searchParams.get('retry')).toBe('true')
+    await expect(page).toHaveURL(/\/app\/dashboard\/$/)
+  })
+
   test('review images support relative absolute and URL sources', async ({ page }) => {
     await mockConsoleApi(page)
     const filePrefix = '/api/v1/agent-runner/console/runtime/evidence/file?repo_id=keda-main&issue=21&name='
