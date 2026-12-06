@@ -35,7 +35,10 @@ from backend.core.shared.models.runner_recovery_operations import (
     build_operation_intent,
     execute_journaled_write,
 )
-from backend.infrastructure.github_models import IssueSummary
+from backend.infrastructure.github_models import (
+    IssueSummary,
+    extract_issue_author_and_assignees,
+)
 from backend.infrastructure.github_helpers import sanitize_github_body
 from backend.infrastructure.github_operation_recovery import (
     post_comment_with_recovery,
@@ -71,6 +74,7 @@ class _ClientProtocol(Protocol):
 
 def _build_issue_summary(raw_issue: dict[str, object]) -> IssueSummary:
     """将 GitHub REST Issue 响应映射为 :class:`IssueSummary`。"""
+    author_login, assignee_logins = extract_issue_author_and_assignees(raw_issue)
     return IssueSummary(
         number=int(raw_issue["number"]),
         title=str(raw_issue.get("title", "")),
@@ -87,6 +91,8 @@ def _build_issue_summary(raw_issue: dict[str, object]) -> IssueSummary:
             if raw_label.get("name") and raw_label.get("color")
         },
         state=str(raw_issue.get("state", "OPEN") or "OPEN"),
+        author=author_login,
+        assignees=assignee_logins,
     )
 
 

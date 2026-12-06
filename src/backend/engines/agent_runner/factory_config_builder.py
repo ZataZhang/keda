@@ -737,6 +737,9 @@ def build_app_config_from_settings(
         ),
         runner=RunnerConfig(
             max_concurrent_issues=runner_settings.max_concurrent_issues,
+            claim_authors=tuple(
+                login.strip() for login in runner_settings.claim_authors if login.strip()
+            ),
             default_agent=runner_settings.default_agent,
             max_recovery_attempts=runner_settings.max_recovery_attempts,
             recovery_retry_delay_seconds=runner_settings.recovery_retry_delay_seconds,

@@ -431,6 +431,13 @@ class GiteaApiClient(IGitHubClient):
             selected_comments.append(raw_comment)
         return selected_comments
 
+    def get_authenticated_login(self) -> str | None:
+        """返回当前 Gitea token 对应的用户名；查询失败时返回 ``None``。"""
+        try:
+            return self._get_authenticated_login()
+        except Exception:  # noqa: BLE001 - 身份解析降级由调用方决定。
+            return None
+
     def _get_authenticated_login(self) -> str:
         """读取当前 token 对应的用户 login。"""
         if self._authenticated_login is not None:

@@ -11,6 +11,7 @@ import logging
 
 from backend.core.use_cases.agent_runner_orchestrate import create_or_reuse_worktree
 from backend.core.use_cases.agent_runner_orchestration_models import PrdReworkRequest
+from backend.core.use_cases.agent_runner_workflow import issue_matches_claim_authors
 from backend.core.use_cases.create_prd_from_issue import (
     CreatePrdFromIssueRequest,
     create_prd_from_issue,
@@ -43,10 +44,14 @@ def process_prd_rework_issues(request: PrdReworkRequest) -> None:
     github_client = request.github_client
     process_runner = request.process_runner
     content_generator = request.content_generator
-    issues = github_client.list_rework_prd_issues(
-        config.labels.rework_prd,
-        limit=request.max_issues,
-    )
+    issues = [
+        issue
+        for issue in github_client.list_rework_prd_issues(
+            config.labels.rework_prd,
+            limit=request.max_issues,
+        )
+        if issue_matches_claim_authors(issue, config, github_client=github_client)
+    ]
     for issue in issues:
         _logger.info("Processing PRD rework for Issue #%d: %s", issue.number, issue.title)
         try:

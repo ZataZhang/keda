@@ -950,6 +950,10 @@ class IGitHubClient(ABC):
         """
         raise NotImplementedError
 
+    def get_authenticated_login(self) -> str | None:
+        """返回当前已认证托管账号的登录名；不支持或无法识别时返回 ``None``。"""
+        return None
+
     @abstractmethod
     def list_pull_requests_for_issue(
         self, repo: str, issue_number: int

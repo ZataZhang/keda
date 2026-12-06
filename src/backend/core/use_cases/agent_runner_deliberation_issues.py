@@ -39,6 +39,7 @@ from backend.core.use_cases.agent_runner_events import (
     format_event_marker,
     parse_latest_event_marker_for_phases,
 )
+from backend.core.use_cases.agent_runner_workflow import issue_matches_claim_authors
 from backend.core.use_cases.run_agent_deliberation import (
     run_agent_deliberation,
 )
@@ -220,9 +221,13 @@ def process_deliberation_issues(
         issue_admission_check: Optional resource gate evaluated before each
             Issue is processed; ``False`` leaves the Issue queued.
     """
-    issues = github_client.list_issues_by_label(
-        config.labels.deliberate, limit=max_issues, state="open"
-    )
+    issues = [
+        issue
+        for issue in github_client.list_issues_by_label(
+            config.labels.deliberate, limit=max_issues, state="open"
+        )
+        if issue_matches_claim_authors(issue, config, github_client=github_client)
+    ]
     if not issues:
         return
 
