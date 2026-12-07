@@ -37,6 +37,7 @@ from backend.core.use_cases.agent_invocation import (
     UnknownProfileError,
     build_agent_invocation,
     resolve_agent_spec,
+    resolve_enforced_read_only_profile,
     resolve_profile_spec,
 )
 from backend.core.shared.models.agent_model_preset import resolve_model_selection
@@ -200,6 +201,34 @@ class SubprocessContentGenerator(_ContentGeneratorBase, IContentGenerator):
                 agent_name,
                 prompt,
                 profile=AGENT_PROFILE_JUDGE,
+                cwd=Path(isolated_dir),
+                timeout=timeout,
+                model_selection=model_selection,
+            )
+
+    def generate_isolated_read_only(
+        self,
+        agent_name: str,
+        prompt: str,
+        *,
+        profile: str,
+        timeout: int | None = None,
+        model_selection: ModelSelection | None = None,
+    ) -> CommandResult:
+        """在空临时目录中通过强制只读 profile 生成内容。"""
+        safe_profile = resolve_enforced_read_only_profile(agent_name, self._config)
+        if safe_profile is None or profile != safe_profile:
+            return CommandResult(
+                (),
+                1,
+                "",
+                f"{agent_name} profile '{profile}' is not the selected enforced read-only profile",
+            )
+        with TemporaryDirectory(prefix="kc-safe-content-") as isolated_dir:
+            return self._generate(
+                agent_name,
+                prompt,
+                profile=safe_profile,
                 cwd=Path(isolated_dir),
                 timeout=timeout,
                 model_selection=model_selection,
