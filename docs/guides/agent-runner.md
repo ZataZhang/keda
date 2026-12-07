@@ -1322,7 +1322,7 @@ kc worktree cleanup --yes --force
 - 默认模式下 worktree 没有未提交或未跟踪文件
 - 默认模式下分支已经合入 `<remote>/<base_branch>`，或者 GitHub 上存在以该分支 head 的已合并 PR（覆盖 squash / rebase merge 场景）
 
-如果因远端分支仍存在而跳过，输出会附上可直接执行的删除命令，例如 `git push origin --delete issue-42`。确认远端分支不再需要后执行该命令，再重新运行清理；`--force` 不会绕过远端分支检查。
+如果因远端分支仍存在而跳过，输出会附上可直接执行的删除命令，例如 `git push origin --delete refs/heads/issue-42`。命令使用完整分支引用，避免与同名 tag 混淆。远端名或分支名含特殊字符时，按输出中的 shell 标签选择命令；含双引号或弯引号时使用 POSIX shell（Windows 上使用 Git Bash），因为 [PowerShell 会将弯引号视为界定符](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_quoting_rules)且 [Windows PowerShell 5.1 会对原生命令参数中的双引号做额外处理](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_parsing?view=powershell-5.1#passing-arguments-that-contain-quote-characters)。其他 Windows cmd.exe 提示使用 PowerShell 执行编码后的等价命令。确认远端分支不再需要后执行该命令，再重新运行清理；`--force` 不会绕过远端分支检查。
 
 历史 `<repo>-worktrees/tasks/issue-<number>` worktree 是旧 `just worktree`/`just implement` 路径，不会被 `kc worktree cleanup` 自动删除。确认安全后可手动执行：
 

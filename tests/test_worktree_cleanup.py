@@ -4,14 +4,20 @@ from __future__ import annotations
 
 from tests.support.agent_runner import confirm_legacy_workspace
 
+import base64
+from io import StringIO
+import json
 import shutil
+import shlex
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from rich.console import Console
 
 from backend.api.cli import main
+from backend.api.cli_helpers import _format_remote_delete_hints
 from backend.core.use_cases.worktree_cleanup import (
     WorktreeCleanupRequest,
     WorktreeCleanupStatus,
@@ -56,6 +62,14 @@ def _create_issue_worktree(repo_path: Path, issue_number: int) -> Path:
     _run_git(repo_path, "worktree", "add", "-b", branch, str(worktree_path), "main")
     confirm_legacy_workspace(repo_path, worktree_path, issue_number)
     return worktree_path
+
+
+def _configure_cleanup(repo_path: Path, remote: str = "origin") -> None:
+    (repo_path / ".kedacode.toml").write_text(
+        '[agent_runner.repository]\nid = "target"\n\n'
+        f'[agent_runner.git]\nremote = {json.dumps(remote)}\nbase_branch = "main"\n',
+        encoding="utf-8",
+    )
 
 
 def _local_branch_names(repo_path: Path) -> set[str]:
@@ -156,6 +170,7 @@ def test_cleanup_skips_dirty_worktree_by_default(tmp_path: Path) -> None:
     branch_result = cleanup_result.branches[0]
     assert branch_result.status is WorktreeCleanupStatus.SKIPPED
     assert "uncommitted changes" in branch_result.reason
+    assert branch_result.remote_delete_command is None
     assert "issue-9" in _local_branch_names(repo_path)
     assert worktree_path.exists()
 
@@ -196,23 +211,30 @@ def test_cleanup_skips_when_remote_branch_still_exists(tmp_path: Path) -> None:
     branch_result = cleanup_result.branches[0]
     assert branch_result.status is WorktreeCleanupStatus.SKIPPED
     assert branch_result.reason == "remote branch origin/issue-10 still exists"
-    assert branch_result.remote_delete_command == "git push origin --delete issue-10"
+    assert branch_result.remote_delete_command == (
+        "git",
+        "push",
+        "origin",
+        "--delete",
+        "refs/heads/issue-10",
+    )
     assert "issue-10" in _local_branch_names(repo_path)
     assert worktree_path.exists()
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [[], ["--dry-run"], ["--yes"], ["--yes", "--force"], ["--dry-run", "--yes", "--force"]],
+)
 def test_cli_worktree_cleanup_prints_remote_branch_delete_hint(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    flags: list[str],
 ) -> None:
     """人读 CLI 输出应显示可直接执行的远端删除命令。"""
     repo_path = _init_remote_backed_repository(tmp_path)
-    (repo_path / ".kedacode.toml").write_text(
-        '[agent_runner.repository]\nid = "target"\n\n'
-        '[agent_runner.git]\nremote = "origin"\nbase_branch = "main"\n',
-        encoding="utf-8",
-    )
+    _configure_cleanup(repo_path)
     worktree_path = _create_issue_worktree(repo_path, 34)
     _run_git(repo_path, "push", "origin", "issue-34")
     github_client = _closed_issue_client(34)
@@ -220,15 +242,95 @@ def test_cli_worktree_cleanup_prints_remote_branch_delete_hint(
     monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
 
     with patch("backend.api.cli.create_github_client", return_value=github_client):
-        exit_code = main(["worktree", "cleanup", "--dry-run"])
+        exit_code = main(["worktree", "cleanup", *flags])
 
     captured_output = capsys.readouterr()
-    command_hint = "git push origin --delete issue-34"
+    command_hint = "git push origin --delete refs/heads/issue-34"
     assert exit_code == 0
     output_lines = (captured_output.out + captured_output.err).splitlines()
     assert f"Run: {command_hint}" in [output_line.strip() for output_line in output_lines]
     assert "issue-34" in _local_branch_names(repo_path)
     assert worktree_path.exists()
+    assert "refs/heads/issue-34" in _run_git(repo_path, "ls-remote", "origin").stdout
+
+
+def test_cleanup_hint_survives_narrow_output_and_deletes_only_the_remote_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复制提示应保留特殊远端名和完整引用，即使存在同名 tag。"""
+    if shutil.which("sh") is None:
+        pytest.skip("需要 POSIX shell 执行提示")
+
+    repo_path = _init_remote_backed_repository(tmp_path)
+    remote = "mirror;false"
+    branch = "kc/alice/a-repository-with-a-long-name/issue-35"
+    branch_ref = f"refs/heads/{branch}"
+    tag_ref = f"refs/tags/{branch}"
+    _run_git(repo_path, "remote", "add", remote, str(tmp_path / "origin.git"))
+    _run_git(repo_path, "config", f"remote.{remote}.tagOpt", "--no-tags")
+    _run_git(repo_path, "branch", branch, "main")
+    _run_git(repo_path, "tag", branch)
+    _run_git(repo_path, "push", remote, branch_ref, tag_ref)
+    _run_git(repo_path, "tag", "-d", branch)
+    _configure_cleanup(repo_path, remote)
+    monkeypatch.chdir(repo_path)
+    monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
+    output = StringIO()
+    monkeypatch.setattr("backend.api.cli_helpers.console", Console(file=output, width=40))
+
+    with patch("backend.api.cli.create_github_client", return_value=_closed_issue_client(35)):
+        exit_code = main(["worktree", "cleanup", "--yes", "--force"])
+
+    assert exit_code == 0
+    hint_line = next(
+        line.strip().removeprefix("Run (POSIX shell): ")
+        for line in output.getvalue().splitlines()
+        if line.strip().startswith("Run (POSIX shell): ")
+    )
+    assert shlex.split(hint_line) == ["git", "push", remote, "--delete", branch_ref]
+    assert branch in _local_branch_names(repo_path)
+    assert branch_ref in _run_git(repo_path, "ls-remote", remote).stdout
+
+    subprocess.run(["sh", "-c", hint_line], cwd=repo_path, check=True, capture_output=True)
+    remote_refs = _run_git(repo_path, "ls-remote", remote).stdout
+    assert branch_ref not in remote_refs
+    assert tag_ref in remote_refs
+
+
+def test_cleanup_hint_quotes_powershell_and_cmd_arguments() -> None:
+    """Windows 输出保留单引号、百分号与 cmd.exe 特殊字符。"""
+    command = (
+        "git",
+        "push",
+        "mirror's;false",
+        "--delete",
+        "refs/heads/kc/owner%2ename/repo%2ename/issue-36",
+    )
+
+    posix_hint, powershell_hint, cmd_hint = _format_remote_delete_hints(command, windows=True)
+
+    assert shlex.split(posix_hint.removeprefix("Run (POSIX shell): ")) == list(command)
+    powershell_command = powershell_hint.removeprefix("Run (PowerShell): ")
+    assert powershell_command == (
+        "git push 'mirror''s;false' '--delete' " "'refs/heads/kc/owner%2ename/repo%2ename/issue-36'"
+    )
+    encoded_script = cmd_hint.rsplit(" ", 1)[1]
+    assert base64.b64decode(encoded_script).decode("utf-16le") == (
+        f"{powershell_command}; exit $LASTEXITCODE"
+    )
+
+
+@pytest.mark.parametrize(
+    "quote", ['"', "\u2018", "\u2019", "\u201a", "\u201b", "\u201c", "\u201d", "\u201e"]
+)
+def test_cleanup_hint_uses_posix_for_ambiguous_powershell_quotes(quote: str) -> None:
+    """避免 PowerShell 将弯引号视为字符串界定符或改写双引号。"""
+    command = ("git", "push", f"remote{quote}name", "--delete", "refs/heads/issue-37")
+
+    hints = _format_remote_delete_hints(command, windows=True)
+
+    assert len(hints) == 1
+    assert shlex.split(hints[0].removeprefix("Run (POSIX shell / Git Bash): ")) == list(command)
 
 
 def test_cleanup_skips_when_github_issue_status_is_unavailable(
@@ -334,17 +436,7 @@ def test_iar_worktree_cleanup_yes_deletes_eligible_branch(
 ) -> None:
     """The real CLI entry should wire cleanup to the GitHub client factory."""
     repo_path = _init_remote_backed_repository(tmp_path)
-    (repo_path / ".kedacode.toml").write_text(
-        """
-[agent_runner.repository]
-id = "target"
-
-[agent_runner.git]
-remote = "origin"
-base_branch = "main"
-""".lstrip(),
-        encoding="utf-8",
-    )
+    _configure_cleanup(repo_path)
     worktree_path = _create_issue_worktree(repo_path, 12)
     github_client = _closed_issue_client(12)
     monkeypatch.chdir(repo_path)
