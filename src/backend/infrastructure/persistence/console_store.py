@@ -63,15 +63,9 @@ from backend.infrastructure.persistence.console_store_lifecycle import (
     PrdLifecycleStoreMixin,
 )
 from backend.infrastructure.persistence.console_store_memory import (
-    CREATE_LOOP_MEMORY_EVENTS,
     CREATE_LOOP_MEMORY_INDEXES,
-    CREATE_LOOP_MEMORY_JOBS,
-    CREATE_LOOP_MEMORY_OCCURRENCES,
-    CREATE_LOOP_MEMORY_REVISIONS,
-    CREATE_LOOP_MEMORY_RUNS,
-    CREATE_LOOP_MEMORY_SCOPES,
-    CREATE_LOOP_MEMORY_SUPPRESSIONS,
     LoopMemoryStoreMixin,
+    ensure_loop_memory_tables,
 )
 from backend.infrastructure.persistence.console_store_monitor import (
     MonitorIssueRefreshStoreMixin,
@@ -370,16 +364,7 @@ class SqliteConsoleStore(
         connection.execute(CREATE_ISSUE_RETRY_OVERRIDES)
         # 记忆队列表与接管控制表一样在版本门外幂等创建，避免共享 SQLite
         # 被并行分支的 user_version 推进后跳过本分支新增表。
-        for memory_table_sql in (
-            CREATE_LOOP_MEMORY_SCOPES,
-            CREATE_LOOP_MEMORY_REVISIONS,
-            CREATE_LOOP_MEMORY_EVENTS,
-            CREATE_LOOP_MEMORY_JOBS,
-            CREATE_LOOP_MEMORY_SUPPRESSIONS,
-            CREATE_LOOP_MEMORY_RUNS,
-            CREATE_LOOP_MEMORY_OCCURRENCES,
-        ):
-            connection.execute(memory_table_sql)
+        ensure_loop_memory_tables(connection)
         for memory_index_sql in CREATE_LOOP_MEMORY_INDEXES:
             connection.execute(memory_index_sql)
         if int(connection.execute("PRAGMA user_version").fetchone()[0]) >= _SCHEMA_VERSION:

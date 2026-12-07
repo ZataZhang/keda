@@ -1,5 +1,8 @@
 """Console SQLite 中的 loop 记忆 schema 与持久化组合入口。"""
 
+import sqlite3
+from functools import lru_cache
+
 from backend.infrastructure.persistence.console_store_memory_jobs import LoopMemoryJobStoreMixin
 from backend.infrastructure.persistence.console_store_memory_revision import (
     LoopMemoryRevisionStoreMixin,
@@ -146,6 +149,75 @@ CREATE_LOOP_MEMORY_INDEXES = (
     "ON loop_memory_runs (repository_identity, scope_id, started_at)",
 )
 
+_LOOP_MEMORY_INDEX_NAMES = (
+    "idx_loop_memory_jobs_due",
+    "idx_loop_memory_events_scope",
+    "idx_loop_memory_runs_scope",
+)
+
+_LOOP_MEMORY_TABLE_DDL = (
+    CREATE_LOOP_MEMORY_SCOPES,
+    CREATE_LOOP_MEMORY_REVISIONS,
+    CREATE_LOOP_MEMORY_EVENTS,
+    CREATE_LOOP_MEMORY_JOBS,
+    CREATE_LOOP_MEMORY_SUPPRESSIONS,
+    CREATE_LOOP_MEMORY_RUNS,
+    CREATE_LOOP_MEMORY_OCCURRENCES,
+)
+
+
+@lru_cache(maxsize=None)
+def _expected_table_columns(create_sql: str) -> tuple[str, frozenset[str]]:
+    """在内存库里预演建表语句，得到表名与应有的列集合。"""
+    probe = sqlite3.connect(":memory:")
+    try:
+        probe.execute(create_sql)
+        table_name = probe.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchone()[0]
+        columns = frozenset(row[1] for row in probe.execute(f'PRAGMA table_info("{table_name}")'))
+        return table_name, columns
+    finally:
+        probe.close()
+
+
+def _table_columns(connection: sqlite3.Connection, table_name: str) -> frozenset[str] | None:
+    """返回已存在表的列集合；表不存在时为 ``None``。"""
+    rows = connection.execute(f'PRAGMA table_info("{table_name}")').fetchall()
+    return frozenset(row[1] for row in rows) if rows else None
+
+
+def _retire_incompatible_table(connection: sqlite3.Connection, table_name: str) -> None:
+    """把列不兼容的开发期旧表改名留档，同名留档已存在时丢弃旧表避免无限累积。"""
+    existing_tables = {
+        row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    backup_name = f"{table_name}__legacy"
+    if backup_name in existing_tables:
+        connection.execute(f'DROP TABLE "{table_name}"')
+    else:
+        connection.execute(f'ALTER TABLE "{table_name}" RENAME TO "{backup_name}"')
+    for index_name in _LOOP_MEMORY_INDEX_NAMES:
+        connection.execute(f'DROP INDEX IF EXISTS "{index_name}"')
+
+
+def ensure_loop_memory_tables(connection: sqlite3.Connection) -> None:
+    """在版本门之外幂等建 loop 记忆表，并修复列不兼容的旧表。
+
+    这些表此前由并行开发分支提前建过，列名与当前 schema 不同；
+    ``CREATE TABLE IF NOT EXISTS`` 会静默跳过它们，后续建索引就命中
+    ``no such column``。这里先比对列集合，不兼容的旧表改名留档后重建。
+
+    Args:
+        connection: 已打开的 console SQLite 连接。
+    """
+    for create_sql in _LOOP_MEMORY_TABLE_DDL:
+        table_name, expected_columns = _expected_table_columns(create_sql)
+        actual_columns = _table_columns(connection, table_name)
+        if actual_columns is not None and not expected_columns <= actual_columns:
+            _retire_incompatible_table(connection, table_name)
+        connection.execute(create_sql)
+
 
 class LoopMemoryStoreMixin(
     LoopMemoryScopeStoreMixin,
@@ -166,4 +238,5 @@ __all__ = [
     "CREATE_LOOP_MEMORY_SCOPES",
     "CREATE_LOOP_MEMORY_SUPPRESSIONS",
     "LoopMemoryStoreMixin",
+    "ensure_loop_memory_tables",
 ]

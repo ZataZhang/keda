@@ -125,6 +125,62 @@ def test_old_database_reopen_creates_memory_tables_without_losing_runs(tmp_path:
     assert view.revision.summary == ""
 
 
+def test_incompatible_legacy_loop_memory_tables_are_retired_and_recreated(
+    tmp_path: Path,
+) -> None:
+    """列不兼容的开发期旧表应改名留档后重建，重复打开保持幂等。"""
+    database_path = tmp_path / "console.db"
+    legacy = sqlite3.connect(database_path)
+    legacy.executescript(
+        """
+        CREATE TABLE loop_memory_events (
+            cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+            repository_identity TEXT NOT NULL,
+            repo_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            source_run_id TEXT NOT NULL,
+            source_event_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            occurred_at TEXT NOT NULL,
+            source_paths_json TEXT NOT NULL
+        );
+        CREATE INDEX idx_loop_memory_events_scope
+            ON loop_memory_events (repository_identity, scope_id);
+        INSERT INTO loop_memory_events (
+            repository_identity, repo_id, scope_id, source_run_id,
+            source_event_id, event_type, payload_json, occurred_at, source_paths_json
+        ) VALUES ('repo', 'test-repo', 'loop', 'run-1', 'evt-1', 'run_finished', '{}', 'now', '[]');
+        """
+    )
+    legacy.commit()
+    legacy.close()
+
+    first_open = SqliteConsoleStore(database_path)
+    second_open = SqliteConsoleStore(database_path)
+    _ensure_scope(second_open)
+
+    verification = sqlite3.connect(database_path)
+    try:
+        new_columns = {
+            row[1] for row in verification.execute('PRAGMA table_info("loop_memory_events")')
+        }
+        legacy_rows = verification.execute(
+            'SELECT source_event_id FROM "loop_memory_events__legacy"'
+        ).fetchall()
+        index_table = verification.execute(
+            "SELECT tbl_name FROM sqlite_master WHERE name = 'idx_loop_memory_events_scope'"
+        ).fetchone()
+    finally:
+        verification.close()
+
+    assert "event_cursor" in new_columns
+    assert "event_kind" in new_columns
+    assert legacy_rows == [("evt-1",)]
+    assert index_table == ("loop_memory_events",)
+    assert first_open is not None
+
+
 def test_run_finish_is_idempotent_and_snapshot_excludes_later_events(tmp_path: Path) -> None:
     store = _open_store(tmp_path)
     _ensure_scope(store)
