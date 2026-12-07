@@ -281,7 +281,7 @@ _WORKTREE_CREATE_COMMAND_DEFAULT = (
     "--branch issue-{issue_number} --base-branch {base_branch}"
 )
 _WORKTREE_PATH_COMMAND_DEFAULT = (
-    f"{product_identity.PRIMARY_COMMAND_NAME} worktree path " "--branch issue-{issue_number}"
+    f"{product_identity.PRIMARY_COMMAND_NAME} worktree path --branch issue-{{issue_number}}"
 )
 
 
@@ -383,6 +383,10 @@ class AgentRunnerRunnerSettings(BaseModel):
     # 该仓库最多同时运行几个自动领取的 Issue（并行上限的配置文件来源）；
     # Backlog 页面设置与 kc daemon run --concurrency 优先于它。
     max_concurrent_issues: int = 3
+    # 协作认领白名单（大小写不敏感；默认 ["@me"] 自动解析为当前已登录账号，仅认领
+    # 自己发起或指派给自己的 Issue，防止多人/多机共用同一仓库时互抢）。专机代跑全队时
+    # 设为 ["*"] 或 []。
+    claim_authors: list[str] = Field(default_factory=lambda: ["@me"])
     default_agent: str = "auto"
     max_recovery_attempts: int = 5
     recovery_retry_delay_seconds: int = 30
@@ -945,34 +949,34 @@ class AgentRunnerDeliberationSettings(BaseModel):
 
 
 __all__ = (
-    "AgentRunnerLifecycleAgentsSettings",
-    "AgentRunnerLabelSettings",
     "AgentRunnerAgentProfileSettings",
     "AgentRunnerAgentSettings",
-    "AgentRunnerPresetSettings",
-    "AgentRunnerLifecyclePresetsSettings",
-    "AgentRunnerFallbackCandidateSettings",
-    "AgentRunnerGitSettings",
-    "AgentRunnerWorktreeSettings",
-    "AgentRunnerE2eArtifactSettings",
-    "AgentRunnerE2eVerificationCommandSettings",
-    "AgentRunnerRunnerSettings",
-    "AgentRunnerMemorySettings",
-    "AgentRunnerSafetySettings",
     "AgentRunnerAutopilotSettings",
     "AgentRunnerBacklogSettings",
-    "AgentRunnerValidationSettings",
     "AgentRunnerConsoleSettings",
     "AgentRunnerDaemonSettings",
-    "AgentRunnerPromptSettings",
-    "AgentRunnerPrePrReviewSettings",
-    "AgentRunnerPostPrSupervisorSettings",
     "AgentRunnerDeliberationProfileSettings",
+    "AgentRunnerDeliberationSettings",
+    "AgentRunnerE2eArtifactSettings",
+    "AgentRunnerE2eVerificationCommandSettings",
+    "AgentRunnerFallbackCandidateSettings",
+    "AgentRunnerGitSettings",
     "AgentRunnerInteractiveDecisionSettings",
+    "AgentRunnerLabelSettings",
+    "AgentRunnerLifecycleAgentsSettings",
+    "AgentRunnerLifecyclePresetsSettings",
+    "AgentRunnerMemorySettings",
+    "AgentRunnerPostPrSupervisorSettings",
+    "AgentRunnerPrePrReviewSettings",
+    "AgentRunnerPresetSettings",
+    "AgentRunnerPromptSettings",
     "AgentRunnerReplSettings",
+    "AgentRunnerRunnerSettings",
+    "AgentRunnerSafetySettings",
+    "AgentRunnerStallSupervisorSettings",
+    "AgentRunnerValidationSettings",
+    "AgentRunnerWorktreeSettings",
     "AgentSessionPreviewSettings",
     "AgentSessionSettings",
-    "AgentRunnerStallSupervisorSettings",
-    "AgentRunnerDeliberationSettings",
     "_default_runner_command",
 )

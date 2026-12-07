@@ -68,6 +68,7 @@ from backend.core.use_cases.agent_daemon_shutdown import (
 from backend.core.use_cases.daemon_parallel_limit_status import (
     DaemonParallelLimitStatus,
     clear_daemon_parallel_limit_status,
+    inspect_runtime_source,
     write_daemon_parallel_limit_status,
 )
 from backend.core.use_cases.daemon_single_instance import consume_daemon_wakeup
@@ -245,6 +246,10 @@ def run_agent_daemon(
             解析版本，升级后仍报告启动时的值。
     """
     require_posix_process_groups("kc daemon")
+    runtime_source = inspect_runtime_source()
+    _logger.info("KedaCode daemon runtime source: %s", runtime_source.source_root)
+    if runtime_source.warning:
+        _logger.warning("%s", runtime_source.warning)
     previous_sigterm_handler: Any = signal.getsignal(signal.SIGTERM)
     sigusr1 = getattr(signal, "SIGUSR1", None)
     previous_sigusr1_handler: Any = signal.getsignal(sigusr1) if sigusr1 is not None else None
@@ -582,6 +587,7 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                             content_generator=content_generator,
                             labels_config=context.config.labels,
                             memory_enabled=context.config.memory.enabled,
+                            agents=context.config.agents,
                         )
                     )
                     if loop_outcomes:
@@ -632,6 +638,8 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                         github_client=github_client,
                         process_runner=process_runner,
                         ttl_seconds=reconcile_ttl_seconds,
+                        repo_id=context.repo_id,
+                        run_history_store=run_history_store,
                         # 本机正在执行的 Issue 由它自己的线程推进；长任务的认领
                         # 可能超过 TTL，绝不能被对账当成僵尸回收后再领一次。
                         exclude_issue_numbers=execution_slots.in_flight_issue_numbers()

@@ -26,7 +26,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Sequence
+from typing import Sequence, TypeAlias
 
 
 class RunnerProcessKind(str, Enum):
@@ -113,7 +113,7 @@ class RunRecord:
 
 
 # 仓库、Issue、ISO 起止时间、调用会话标识；未关联会话的运行使用时间范围读取。
-type RunInvocationLookup = tuple[str, int, str, str, str | None]
+RunInvocationLookup: TypeAlias = tuple[str, int, str, str, str | None]
 
 
 @dataclass(frozen=True)

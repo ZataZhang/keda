@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -330,3 +330,52 @@ def test_claim_ttl_below_minimum_is_clamped_with_a_warning(
     assert effective_ttl == 120
     assert lease is not None and lease.ttl_seconds == 120
     assert "using the minimum" in caplog.text
+
+
+def test_claim_self_fences_on_wall_clock_elapsed_during_sleep(
+    tmp_path: Path,
+) -> None:
+    """休眠导致 monotonic 停摆时，墙钟超过半个 TTL 也必须立即自停并终止 attempt。"""
+    repository_path = tmp_path.resolve()
+    config = AppConfig(daemon=DaemonConfig(presence_enabled=False, lease_ttl_seconds=120))
+    repository_context = RepositoryRunContext("repo", "Repository", repository_path, config)
+    client = FailingRenewalClient()
+    client.repo_path = repository_path
+    runner = RegisteredAttemptRunner()
+
+    heartbeat = CoordinationHeartbeat(
+        contexts=[repository_context],
+        machine_identity=MachineIdentity("machine-sleep", datetime.now(timezone.utc)),
+        version="1.2.3",
+        role="run",
+        github_client_factory=lambda _repo_path: client,
+        lease_client_factory=lambda _repo_path: client,
+    )
+    bid = ClaimBid(1, "host-sleep", 999, datetime.now(timezone.utc), "codex")
+    claim_body = with_claim_lease(
+        format_claim_comment(bid),
+        machine_id="machine-sleep",
+        ttl_seconds=120,
+        renewed_at=datetime.now(timezone.utc),
+    )
+    heartbeat.register_claim(
+        github_client=client,
+        issue_number=520,
+        bid=bid,
+        body=claim_body,
+        ttl_seconds=120,
+        config=config,
+    )
+    heartbeat.register_attempt(
+        config=config,
+        issue_number=520,
+        process_runner=runner,  # type: ignore[arg-type]
+        attempt_key="attempt-sleep-1",
+    )
+    tracked_claim = heartbeat._claims[("repo", 520)]
+    # 模拟笔记本休眠 90 秒：monotonic 几乎未前进，但墙钟已超过半个 TTL（60s）。
+    tracked_claim.last_renewed_at = datetime.now(timezone.utc) - timedelta(seconds=90)
+    heartbeat._renew_if_due(tracked_claim, tracked_claim.last_renewed_monotonic + 1.0)
+
+    assert tracked_claim.lost is True
+    assert runner.cancelled == ["attempt-sleep-1"]

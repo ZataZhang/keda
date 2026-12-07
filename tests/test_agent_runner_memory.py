@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-
 from backend.core.agent.memory import (
+    load_relevant_memory,
     save_short_term_memory,
 )
 from backend.core.shared.models.agent_runner import (
@@ -18,6 +18,8 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.use_cases.agent_runner_memory import _persist_short_term_memory
 from backend.core.use_cases.run_agent_once import _resolve_repo_id
+from backend.engines.agent_runner.factory_config_builder import build_app_config_from_settings
+from backend.infrastructure.config.settings import AgentRunnerSettings
 from backend.infrastructure.memory import (
     LongTermMemoryStore,
     ShortTermAttemptRecord,
@@ -30,6 +32,87 @@ from backend.infrastructure.memory.skill_draft_store import (
     SkillDraftStore,
     SkillDraftUpdate,
 )
+
+
+def test_memory_config_defaults_closed_and_reads_legacy_toml_and_manual_memory(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    default_config_path = Path(__file__).resolve().parents[1] / "config.toml"
+    monkeypatch.setenv("KEDACODE_CONFIG", str(default_config_path))
+    monkeypatch.delenv("AGENT_RUNNER_MEMORY__AUTO_PROMOTE", raising=False)
+    default_settings = AgentRunnerSettings()
+    default_app_config = build_app_config_from_settings(default_settings)
+
+    assert default_settings.memory.auto_promote is False
+    assert default_app_config.memory.auto_promote is False
+    assert default_app_config.memory.learning_agent is None
+
+    legacy_config_path = tmp_path / "legacy-config.toml"
+    legacy_config_path.write_text(
+        "[agent_runner.memory]\n"
+        "auto_promote = true\n"
+        "auto_promote_threshold = 2\n"
+        "auto_promote_min_success_rate = 0.75\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KEDACODE_CONFIG", str(legacy_config_path))
+    legacy_settings = AgentRunnerSettings()
+    legacy_app_config = build_app_config_from_settings(legacy_settings)
+
+    assert legacy_app_config.memory.auto_promote is True
+    assert legacy_app_config.memory.auto_promote_threshold == 2
+    assert legacy_app_config.memory.auto_promote_min_success_rate == 0.75
+
+    manual_issue = IssueSummary(
+        number=510,
+        title="Fix ruff unused import handling",
+        url="https://example.test/issues/510",
+        body="Use the project lint rules.",
+        labels=("ruff", "lint"),
+    )
+    repository_path = tmp_path / "repo"
+    default_skills_dir = repository_path / ".kedacode" / "skills"
+    manual_memory_paths = resolve_memory_paths(
+        repository_path,
+        base_dir=default_app_config.memory.base_dir,
+        skill_drafts_dir=default_app_config.memory.skill_drafts_dir,
+        promoted_skills_dirs=default_app_config.memory.promoted_skills_dirs,
+    )
+    memory_stores = build_memory_stores()
+    long_term_store = memory_stores.long_term(manual_memory_paths["long_term_base"])
+    skill_store = memory_stores.skill(manual_memory_paths["skill_drafts_dir"])
+    long_term_store.append_fact(
+        category="lint",
+        topic="ruff-unused-imports",
+        content="Remove only imports named by the Ruff diagnostic.",
+        tags=("ruff", "lint"),
+    )
+    default_skills_dir.mkdir(parents=True)
+    (default_skills_dir / "ruff-f401.md").write_text(
+        "---\n"
+        "name: ruff-f401\n"
+        "description: Remove unused imports reported by Ruff.\n"
+        "tags: [ruff, lint]\n"
+        "version: 1.0.0\n"
+        "draft: false\n"
+        "updated: 2026-12-04T00:00:00Z\n"
+        "usage_count: 3\n"
+        "success_count: 3\n"
+        "---\n\n"
+        "Run Ruff after removing the named import.\n",
+        encoding="utf-8",
+    )
+    loaded_memory = load_relevant_memory(
+        manual_issue,
+        repository_path,
+        default_app_config.memory,
+        long_term_store=long_term_store,
+        skill_store=skill_store,
+    )
+
+    assert any(fact.topic == "ruff-unused-imports" for fact in loaded_memory.long_term_facts)
+    assert any(skill.name == "ruff-f401" for skill in loaded_memory.promoted_skills)
 
 
 def _make_config(tmp_path: Path, *, enabled: bool = True) -> AppConfig:

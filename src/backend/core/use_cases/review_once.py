@@ -46,6 +46,7 @@ from backend.core.use_cases.agent_runner_merge_queue import (
 )
 from backend.core.use_cases.agent_runner_workflow import (
     LEGACY_REVIEW_LABEL,
+    issue_matches_claim_authors,
     synchronize_human_review_label,
     transition_issue_workflow_state,
     workflow_state_labels,
@@ -710,7 +711,11 @@ def _review_once_body(
     exclude_issue_numbers: frozenset[int],
 ) -> int:
     review_labels = (config.labels.supervising, config.labels.review, LEGACY_REVIEW_LABEL)
-    candidates = github_client.list_review_candidate_issues(review_labels, max_issues)
+    candidates = [
+        candidate
+        for candidate in github_client.list_review_candidate_issues(review_labels, max_issues)
+        if issue_matches_claim_authors(candidate, config, github_client=github_client)
+    ]
     eligible_labels = set(review_labels)
     if not candidates:
         _logger.info(

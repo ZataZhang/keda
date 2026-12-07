@@ -140,6 +140,9 @@ _RATE_LIMIT_RESOURCE_BY_KIND = {API_KIND_GRAPHQL: "graphql", API_KIND_REST: "cor
 # 读不到重置时间时的保守暂停时长。
 _FALLBACK_RATE_LIMIT_PAUSE = timedelta(minutes=10)
 _RATE_LIMIT_PROBE_TIMEOUT_SECONDS = 15
+# 已认证登录名的进程级缓存 TTL（避免 daemon 每轮轮询重复调用 gh auth status）。
+_AUTH_LOGIN_CACHE_TTL_SECONDS = 600.0
+_GITHUB_AUTH_LOGIN_CACHE: dict[str, tuple[float, str]] = {}
 
 # ``gh api`` 里消耗下一个参数作为取值的选项；识别端点路径时要跳过它们。
 _GH_API_VALUE_OPTIONS = frozenset(
@@ -610,8 +613,13 @@ class GitHubCliClient:
         if "✓ Logged in" in combined_output:
             account: str | None = None
             for line in combined_output.splitlines():
-                if "✓ Logged in" in line and " as " in line:
-                    account = line.split(" as ", 1)[1].strip().split()[0]
+                if "✓ Logged in" not in line:
+                    continue
+                for marker in (" account ", " as "):
+                    if marker in line:
+                        account = line.split(marker, 1)[1].strip().split()[0]
+                        break
+                if account:
                     break
             return GhAuthStatus(authenticated=True, account=account)
 
@@ -628,6 +636,31 @@ class GitHubCliClient:
             failure_reason = "GitHub CLI 认证失败"
 
         return GhAuthStatus(authenticated=False, failure_reason=failure_reason)
+
+    def get_authenticated_login(self) -> str | None:
+        """返回当前 ``gh`` 已登录的 GitHub 用户名（真实进程执行器按 10 分钟缓存）。"""
+        cached_login = getattr(self, "_authenticated_login_cache", None)
+        if isinstance(cached_login, str) and cached_login:
+            return cached_login
+        use_process_cache = type(self._runner) is SubprocessRunner
+        now_monotonic = time.monotonic()
+        if use_process_cache:
+            cached_entry = _GITHUB_AUTH_LOGIN_CACHE.get("github.com")
+            if cached_entry is not None and cached_entry[0] > now_monotonic:
+                self._authenticated_login_cache = cached_entry[1]
+                return cached_entry[1]
+        auth_status = self.check_auth_status()
+        if auth_status.authenticated and auth_status.account:
+            account = auth_status.account.strip()
+            if account:
+                self._authenticated_login_cache = account
+                if use_process_cache:
+                    _GITHUB_AUTH_LOGIN_CACHE["github.com"] = (
+                        now_monotonic + _AUTH_LOGIN_CACHE_TTL_SECONDS,
+                        account,
+                    )
+                return account
+        return None
 
     def sync_labels(
         self,

@@ -485,7 +485,7 @@ def test_pr_copy_uses_tool_disabled_profile_or_falls_back(tmp_path: Path) -> Non
     )
     for agent_name, expected_source in (
         ("pi", "agent"),
-        ("codebuddy", "fallback"),
+        ("codebuddy", "agent"),
         ("codex", "fallback"),
     ):
         config = GeneratedContentConfig(
@@ -508,12 +508,17 @@ def test_pr_copy_uses_tool_disabled_profile_or_falls_back(tmp_path: Path) -> Non
         )
         assert result.source == expected_source
 
-    runner.run.assert_called_once()
-    (argv,) = runner.run.call_args.args
-    assert argv == ["pi", "--no-tools", "--no-extensions", "--print"]
-    assert "commit fact" in runner.run.call_args.kwargs["input_text"]
-    assert runner.run.call_args.kwargs["cwd"] != tmp_path
-    assert not runner.run.call_args.kwargs["cwd"].exists()
+    assert runner.run.call_count == 2
+    pi_call, codebuddy_call = runner.run.call_args_list
+    assert pi_call.args[0] == ["pi", "--no-tools", "--no-extensions", "--print"]
+    assert codebuddy_call.args[0][:4] == ["codebuddy", "--tools", "", "-p"]
+    for generation_call in (pi_call, codebuddy_call):
+        prompt_and_argv = " ".join(generation_call.args[0]) + (
+            generation_call.kwargs.get("input_text") or ""
+        )
+        assert "commit fact" in prompt_and_argv
+        assert generation_call.kwargs["cwd"] != tmp_path
+        assert not generation_call.kwargs["cwd"].exists()
 
 
 def test_generate_pr_content_agent_missing_anchor_preserves_body_and_completes_it() -> None:

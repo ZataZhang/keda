@@ -16,12 +16,13 @@ import logging
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TypeAlias
 
 from backend.infrastructure.persistence.console_store_history import RunRecord, _run_record_from_row
 
 _logger = logging.getLogger(__name__)
 
-type RunInvocationLookup = tuple[str, int, str, str, str | None]
+RunInvocationLookup: TypeAlias = tuple[str, int, str, str, str | None]
 
 
 @dataclass(frozen=True)

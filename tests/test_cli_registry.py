@@ -1502,3 +1502,75 @@ def test_logs_command_issue_surfaces_coverage_incomplete_disclosure(tmp_path: Pa
     # 披露降级不等于业务失败：起止标记仍然齐全。
     assert any(INVOCATION_START_MARKER in line for line in printed_lines)
     assert any(INVOCATION_END_MARKER in line for line in printed_lines)
+
+
+def test_registry_list_table_shows_runtime_source_and_warning_without_changing_json() -> None:
+    """registry list 表格注脚展示运行源码路径与告警，同时保持 --json 结构不变。"""
+    import json
+
+    from backend.core.use_cases.daemon_parallel_limit_status import RuntimeSourceDiagnostic
+
+    entry = MagicMock()
+    entry.repo_id = "demo-repo"
+    entry.display_name = "Demo"
+    entry.path = "/repos/demo"
+
+    editor = MagicMock()
+    editor.list_repositories.return_value = [entry]
+    supervisor = MagicMock()
+    supervisor.list_processes.return_value = []
+    supervisor.list_unmanaged_processes.return_value = []
+
+    fake_source = RuntimeSourceDiagnostic(
+        source_root="/Users/zata/code/keda-worktrees/fix-demo",
+        exists=True,
+        is_worktree=True,
+        warning="KedaCode is running from a temporary worktree (/Users/zata/code/keda-worktrees/fix-demo).",
+    )
+
+    printed: list = []
+    with (
+        patch("backend.api.cli_registry.create_registry_editor", return_value=editor),
+        patch("backend.api.cli_registry.create_process_supervisor", return_value=supervisor),
+        patch("backend.api.cli_registry.inspect_runtime_source", return_value=fake_source),
+        patch("backend.api.cli_registry.console.print", side_effect=printed.append),
+    ):
+        exit_code = _run_registry_list_command(MagicMock(), fmt="table")
+
+    assert exit_code == 0
+    rendered_table = _render_table(printed[0])
+    assert "Runtime source: /Users/zata/code/keda-worktrees/fix-demo" in rendered_table
+    assert "Warning:" in rendered_table
+    assert "temporary worktree" in rendered_table
+
+    emitted: list[str] = []
+    with (
+        patch("backend.api.cli_registry.create_registry_editor", return_value=editor),
+        patch("backend.api.cli_registry.create_process_supervisor", return_value=supervisor),
+        patch("backend.api.cli_registry.inspect_runtime_source", return_value=fake_source),
+        patch("sys.stdout.write", side_effect=emitted.append),
+    ):
+        json_exit_code = _run_registry_list_command(MagicMock(), fmt="json")
+
+    assert json_exit_code == 0
+    payload = json.loads("".join(emitted))
+    assert isinstance(payload, list)
+    assert payload == [
+        {
+            "repo_id": "demo-repo",
+            "display_name": "Demo",
+            "path": "/repos/demo",
+            "daemon": {
+                "status": "stopped",
+                "process_ids": [],
+                "unmanaged_count": 0,
+                "managed": False,
+            },
+            "review_daemon": {
+                "status": "stopped",
+                "process_ids": [],
+                "unmanaged_count": 0,
+                "managed": False,
+            },
+        }
+    ]

@@ -296,6 +296,12 @@ def arbitrate_first_claim(
     )
 
     claim_comment_body = format_claim_comment(bid)
+    from backend.core.use_cases.agent_invocation_tracing import active_invocation_trace_context
+
+    trace_context = active_invocation_trace_context()
+    if trace_context is not None:
+        # 单独记录，旧版 runner 仍可按原格式解析认领标记。
+        claim_comment_body += f'\n<!-- kc:claim-session run="{trace_context.run_id}" -->'
     heartbeat = active_coordination_heartbeat()
     lease_ttl_seconds: int | None = None
     if heartbeat is not None:

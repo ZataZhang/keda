@@ -67,3 +67,44 @@ def test_agent_daemon_pass_only_advances_owned_loops(
 
     assert called_ids == ["agent-owned"]
     assert outcomes == [("agent-owned", "skipped_active")]
+
+
+def test_agent_daemon_pass_forwards_custom_agents_registry(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """普通 daemon loop 调度阶段应把仓库生效的 agents 注册表透传给 fire_loop。"""
+    from backend.core.shared.models.agent_spec import AgentSpec
+
+    state_store = JsonLoopStateStore(tmp_path / "loop-state.json")
+    due_task = _make_due_task("freshai-blocker-monitor-30m", managed_by="agent-daemon")
+    state_store.upsert_task(due_task)
+    captured_agents: list[object] = []
+
+    def fake_fire_loop(task: LoopTask, **kwargs) -> LoopFireResult:
+        captured_agents.append(kwargs.get("agents"))
+        return LoopFireResult(loop_id=task.id, status=LoopFireStatus.SKIPPED_ACTIVE)
+
+    monkeypatch.setattr(agent_daemon_loops, "fire_loop", fake_fire_loop)
+    custom_agents = {
+        "codex-nosandbox": AgentSpec(
+            bin="codex",
+            label="agent/codex-nosandbox",
+            label_color="6f42c1",
+            label_description="Custom codex without sandbox",
+        ),
+    }
+    outcomes = run_agent_daemon_loop_pass(
+        AgentDaemonLoopPassRequest(
+            repo_id="keda",
+            repo_path=tmp_path,
+            state_store=state_store,
+            github_client=FakeGitHubClient(),
+            process_runner=FakeProcessRunner(),
+            clock=FixedClock(datetime(2026, 6, 23, 1, 0, tzinfo=timezone.utc)),
+            agents=custom_agents,
+        )
+    )
+
+    assert outcomes == [("freshai-blocker-monitor-30m", "skipped_active")]
+    assert captured_agents == [custom_agents]

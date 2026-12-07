@@ -1727,3 +1727,106 @@ def test_edit_issue_labels_defers_transient_unavailable_error(tmp_path: Path) ->
     # The failed label add is not recorded because the fake raises before delegating.
     add_calls = [call for call in fake_runner.calls if call[:4] == ["gh", "api", "-X", "POST"]]
     assert add_calls == []
+
+
+@pytest.mark.parametrize("use_recovery_store", [False, True])
+def test_edit_issue_labels_treats_404_label_removal_as_idempotent(
+    tmp_path: Path, use_recovery_store: bool
+) -> None:
+    """并发已先移除标签导致 DELETE 返回 HTTP 404 时，删标签应按幂等成功处理。"""
+    from backend.infrastructure.persistence.runner_recovery_store import SqliteRunnerRecoveryStore
+
+    get_issue_command = ("gh", "api", "-X", "GET", "repos/owner/repo/issues/508")
+
+    class _ConcurrentDelete404Runner(FakeProcessRunner):
+        """GET 返回标签仍存在，但随后 DELETE 返回 GitHub HTTP 404。"""
+
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            command_list = list(command)
+            if (
+                command_list[:4] == ["gh", "api", "-X", "DELETE"]
+                and command_list[4] == "repos/owner/repo/issues/508/labels/agent%2Fsupervising"
+            ):
+                stderr_text = (
+                    '{"message":"Label does not exist","status":"404"}\n'
+                    "gh: Label does not exist (HTTP 404)"
+                )
+                if check:
+                    raise subprocess.CalledProcessError(
+                        returncode=1,
+                        cmd=command_list,
+                        output="",
+                        stderr=stderr_text,
+                    )
+                return CommandResult(tuple(command_list), 1, "", stderr_text)
+            return super().run(command, cwd=cwd, check=check, **kwargs)
+
+    fake_runner = _ConcurrentDelete404Runner(
+        responses={
+            get_issue_command: CommandResult(
+                command=get_issue_command,
+                return_code=0,
+                stdout=json.dumps(
+                    {
+                        "number": 508,
+                        "state": "open",
+                        "labels": [{"name": "agent/supervising"}],
+                    }
+                ),
+                stderr="",
+            )
+        }
+    )
+    recovery_store = (
+        SqliteRunnerRecoveryStore(tmp_path / "recovery.db") if use_recovery_store else None
+    )
+    github_client = GitHubCliClient(
+        tmp_path,
+        fake_runner,
+        recovery_store=recovery_store,
+    )
+
+    github_client.edit_issue_labels(508, remove=["agent/supervising"])
+
+
+def test_edit_issue_labels_still_raises_on_non_404_removal_error(tmp_path: Path) -> None:
+    """删标签遇到非 404 错误（如 403/500）时不得被吞掉。"""
+    get_issue_command = ("gh", "api", "-X", "GET", "repos/owner/repo/issues/508")
+
+    class _DeleteForbiddenRunner(FakeProcessRunner):
+        """DELETE 返回 403 权限不足错误。"""
+
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            command_list = list(command)
+            if command_list[:4] == ["gh", "api", "-X", "DELETE"]:
+                stderr_text = "gh: Resource not accessible by integration (HTTP 403)"
+                if check:
+                    raise subprocess.CalledProcessError(
+                        returncode=1,
+                        cmd=command_list,
+                        output="",
+                        stderr=stderr_text,
+                    )
+                return CommandResult(tuple(command_list), 1, "", stderr_text)
+            return super().run(command, cwd=cwd, check=check, **kwargs)
+
+    fake_runner = _DeleteForbiddenRunner(
+        responses={
+            get_issue_command: CommandResult(
+                command=get_issue_command,
+                return_code=0,
+                stdout=json.dumps(
+                    {
+                        "number": 508,
+                        "state": "open",
+                        "labels": [{"name": "agent/supervising"}],
+                    }
+                ),
+                stderr="",
+            )
+        }
+    )
+    github_client = GitHubCliClient(tmp_path, fake_runner)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        github_client.edit_issue_labels(508, remove=["agent/supervising"])

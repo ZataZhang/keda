@@ -35,7 +35,10 @@ from backend.core.shared.models.runner_recovery_operations import (
     build_operation_intent,
     execute_journaled_write,
 )
-from backend.infrastructure.github_models import IssueSummary
+from backend.infrastructure.github_models import (
+    IssueSummary,
+    extract_issue_author_and_assignees,
+)
 from backend.infrastructure.github_helpers import sanitize_github_body
 from backend.infrastructure.github_operation_recovery import (
     post_comment_with_recovery,
@@ -71,6 +74,7 @@ class _ClientProtocol(Protocol):
 
 def _build_issue_summary(raw_issue: dict[str, object]) -> IssueSummary:
     """将 GitHub REST Issue 响应映射为 :class:`IssueSummary`。"""
+    author_login, assignee_logins = extract_issue_author_and_assignees(raw_issue)
     return IssueSummary(
         number=int(raw_issue["number"]),
         title=str(raw_issue.get("title", "")),
@@ -87,6 +91,8 @@ def _build_issue_summary(raw_issue: dict[str, object]) -> IssueSummary:
             if raw_label.get("name") and raw_label.get("color")
         },
         state=str(raw_issue.get("state", "OPEN") or "OPEN"),
+        author=author_login,
+        assignees=assignee_logins,
     )
 
 
@@ -282,11 +288,16 @@ def edit_issue_labels(
         delete_endpoint = f"{labels_endpoint}/{encoded_label}"
         delete_command = ["gh", "api", "-X", "DELETE", delete_endpoint]
 
-        send_label_removal = partial(send_github_write_command, client, delete_command)
+        send_label_removal = partial(
+            send_github_write_command,
+            client,
+            delete_command,
+            accept_failure=_is_missing_label_text,
+        )
 
-        def reconcile_label_removal() -> str | None:
+        def reconcile_label_removal(_label: str = label) -> str | None:
             current_label_names = client._list_issue_label_names(issue_number)
-            return f"issue:{issue_number}" if label not in current_label_names else None
+            return f"issue:{issue_number}" if _label not in current_label_names else None
 
         if recovery_store is None:
             send_label_removal()
@@ -307,23 +318,29 @@ def edit_issue_labels(
             )
 
 
-def _is_missing_label_error(exc: subprocess.CalledProcessError) -> bool:
-    """Return True when a failed ``gh issue edit`` looks like a missing-label error.
+def _is_missing_label_text(diagnostic_text: str) -> bool:
+    """判断 GitHub 标签操作错误文本是否属于“标签已不存在”类 404。"""
+    lowered = diagnostic_text.lower()
+    return (
+        "not found" in lowered
+        or "label does not exist" in lowered
+        or "could not resolve to a repositorylabel" in lowered.replace(" ", "")
+    )
 
-    GitHub surfaces the missing-label case in two shapes depending on the
-    CLI version:
+
+def _is_missing_label_error(exc: subprocess.CalledProcessError) -> bool:
+    """Return True when a failed GitHub label command reports a missing label.
+
+    GitHub surfaces the missing-label case in three shapes depending on the
+    CLI/REST path:
 
     - ``'validation/verifier-passed' not found``
     - ``Could not resolve to a RepositoryLabel with the name '...'``
+    - ``gh: Label does not exist (HTTP 404)``
 
-    Both indicate the same root cause: the repository does not yet have the
-    label. Other failures (network, auth, permission) bubble up unchanged.
+    Other failures (network, auth, permission) bubble up unchanged.
     """
-    combined = (exc.stderr or "") + "\n" + (exc.output or "")
-    lowered = combined.lower()
-    return "not found" in lowered or "could not resolve to a repositorylabel" in lowered.replace(
-        " ", ""
-    )
+    return _is_missing_label_text((exc.stderr or "") + "\n" + (exc.output or ""))
 
 
 def _build_ensure_label_command(label: str) -> list[str]:

@@ -819,3 +819,69 @@ def test_loop_labels_are_sent_with_the_create_call_not_a_follow_up_edit(
     state_store.load()
     persisted = state_store.get_task("github-trending")
     assert persisted is not None and persisted.fire_count == 1
+
+
+def test_fire_loop_accepts_custom_registered_agent_and_applies_routing_label(
+    repo_path: Path, tmp_path: Path
+) -> None:
+    """触发 loop 时传入自定义 agent 注册表，配方里的自定义 agent 不应被误拒并应打上路由标签。"""
+    from backend.core.shared.models.agent_spec import AgentSpec
+
+    recipe_path = tmp_path / "custom-agent-loop.md"
+    recipe_path.write_text(
+        "---\n"
+        "id: custom-blocker-monitor\n"
+        'schedule: "30m"\n'
+        "repo_id: freshai\n"
+        "managed_by: agent-daemon\n"
+        "issue_type: bug\n"
+        "agent: codex-nosandbox\n"
+        "output: issue\n"
+        "queue_ready: true\n"
+        "labels:\n"
+        "  - direct-pr\n"
+        "---\n\n"
+        "# Patrol {{date}}\n\n"
+        "Inspect blocked items.\n",
+        encoding="utf-8",
+    )
+    custom_task = LoopTask(
+        id="custom-blocker-monitor",
+        recipe_path=recipe_path,
+        repo_id="freshai",
+        schedule=LoopSchedule(kind=LoopScheduleKind.INTERVAL, expression="30m"),
+        issue_type="bug",
+        agent="codex-nosandbox",
+        labels=("direct-pr",),
+        managed_by="agent-daemon",
+        output="issue",
+        queue_ready=True,
+    )
+    custom_agents = {
+        "codex-nosandbox": AgentSpec(
+            bin="codex",
+            label="agent/codex-nosandbox",
+            label_color="6f42c1",
+            label_description="Custom codex without sandbox",
+        ),
+    }
+    fake_github = FakeGitHubClient(issue_url="https://github.com/example/freshai/issues/208")
+    fake_github.set_list_issues_by_label_result([])
+    state_store = JsonLoopStateStore(tmp_path / "loop-state.json")
+
+    result = fire_loop(
+        custom_task,
+        repo_path=repo_path,
+        github_client=fake_github,
+        process_runner=FakeProcessRunner(),
+        state_store=state_store,
+        clock=FixedClock(datetime(2026, 12, 6, 2, 0, tzinfo=timezone.utc)),
+        agents=custom_agents,
+    )
+
+    assert result.status is LoopFireStatus.FIRED
+    created_issue_calls = [call for call in fake_github.calls if call["method"] == "create_issue"]
+    assert len(created_issue_calls) == 1
+    assert "agent/codex-nosandbox" in created_issue_calls[0]["labels"]
+    assert "loop/custom-blocker-monitor" in created_issue_calls[0]["labels"]
+    assert "direct-pr" in created_issue_calls[0]["labels"]

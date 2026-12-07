@@ -71,6 +71,7 @@ from backend.core.use_cases.daemon_parallel_limit_status import (
     daemon_version_fields,
     describe_daemon_version,
     describe_parallel_limit_status,
+    inspect_runtime_source,
     parallel_limit_status_fields,
     read_daemon_parallel_limit_status,
 )
@@ -197,6 +198,15 @@ def _machine_process_status(
     }
 
 
+def _format_runtime_source_caption() -> str:
+    """格式化表格底部注脚：展示当前运行源码根路径及临时 worktree/缺失告警。"""
+    runtime_source = inspect_runtime_source()
+    caption = f"Runtime source: {runtime_source.source_root}"
+    if runtime_source.warning:
+        caption += f"\n[yellow]Warning:[/] {runtime_source.warning}"
+    return caption
+
+
 def _run_registry_list_command(
     process_runner: IProcessRunner,
     *,
@@ -250,6 +260,8 @@ def _run_registry_list_command(
                 _format_process_status(repo_running, _REVIEW_DAEMON_KIND),
             )
 
+        table.caption = _format_runtime_source_caption()
+        table.caption_justify = "left"
         console.print(table)
 
     emit(
@@ -593,6 +605,8 @@ def _run_daemon_status_command(
                 " ".join(record.command),
             )
 
+        table.caption = _format_runtime_source_caption()
+        table.caption_justify = "left"
         console.print(table)
         for restart_hint in restart_hints:
             console.print(restart_hint)

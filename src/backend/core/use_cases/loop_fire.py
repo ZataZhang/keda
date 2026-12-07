@@ -24,10 +24,10 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Sequence
 from uuid import uuid4
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -38,6 +38,7 @@ from backend.core.shared.interfaces.agent_runner import (
 from backend.core.shared.interfaces.loop_memory import LoopMemoryOccurrence
 from backend.core.shared.interfaces.loop_scheduler import ILoopClock, ILoopStateStore
 from backend.core.shared.models.agent_runner import LabelConfig
+from backend.core.shared.models.agent_spec import AgentSpec
 from backend.core.shared.models.loop import (
     LoopFireResult,
     LoopFireStatus,
@@ -82,6 +83,7 @@ class LoopFireDependencies:
     clock: ILoopClock
     content_generator: IContentGenerator | None = None
     labels_config: LabelConfig | None = None
+    agents: Mapping[str, AgentSpec] | None = None
     dry_run: bool = False
     memory_enabled: bool = True
 
@@ -304,6 +306,23 @@ def _run_pre_command(
 # ---------------------------------------------------------------------------
 
 
+def _resolve_loop_labels_config(
+    labels_config: LabelConfig | None,
+    agents: Mapping[str, AgentSpec] | None,
+) -> LabelConfig:
+    """结合已注册的自定义 agent 补全路由标签配置，确保自定义 agent 可直接建单。"""
+    base_labels = labels_config or LabelConfig()
+    if not agents:
+        return base_labels
+    merged_agent_labels = dict(base_labels.agent_labels)
+    for agent_name, agent_spec in agents.items():
+        if agent_spec.label and agent_name not in merged_agent_labels:
+            merged_agent_labels[agent_name] = agent_spec.label
+    if len(merged_agent_labels) == len(base_labels.agent_labels):
+        return base_labels
+    return replace(base_labels, agent_labels=merged_agent_labels)
+
+
 def fire_loop(
     task: LoopTask,
     *,
@@ -314,6 +333,7 @@ def fire_loop(
     clock: ILoopClock,
     content_generator: IContentGenerator | None = None,
     labels_config: LabelConfig | None = None,
+    agents: Mapping[str, AgentSpec] | None = None,
     dry_run: bool = False,
     memory_enabled: bool = True,
 ) -> LoopFireResult:
@@ -332,6 +352,9 @@ def fire_loop(
             :func:`create_issue_from_prd`.
         labels_config: Optional label config; defaults to :class:`LabelConfig`.
         memory_enabled: Whether the target repository has loop memory enabled.
+        agents: Optional effective agent registry (built-in + custom
+            ``[agent_runner.agents.*]``) used to validate recipe agent names
+            and resolve custom routing labels.
         dry_run: When True, render the PRD and report what *would* happen
             without writing the file, calling GitHub, or mutating the
             state store.
@@ -343,7 +366,7 @@ def fire_loop(
         FileNotFoundError: When the recipe file is missing.
         ValueError: When the recipe is malformed.
     """
-    recipe = parse_loop_recipe(task.recipe_path)
+    recipe = parse_loop_recipe(task.recipe_path, agents=agents)
     effective_timezone_name = task.timezone_name or recipe.timezone_name
     fire_at_utc = clock.now().astimezone(timezone.utc)
     fire_at = localize_loop_datetime(
@@ -351,7 +374,7 @@ def fire_loop(
         timezone_name=effective_timezone_name,
     )
     day_token = fire_at.strftime("%Y-%m-%d")
-    effective_labels = labels_config or LabelConfig()
+    effective_labels = _resolve_loop_labels_config(labels_config, agents)
 
     # ``output: issue`` 的 loop 不产生 PRD 文件：配方正文直接成为 Issue 正文。
     prd_path = (
@@ -492,6 +515,7 @@ def fire_loop(
         github_client=github_client,
         process_runner=process_runner,
         content_generator=content_generator,
+        agents=agents,
     )
     issue_number = _extract_issue_number(issue_url)
     if issue_number is not None and memory_enabled:
@@ -574,6 +598,7 @@ def fire_loop_with_dependencies(
         clock=dependencies.clock,
         content_generator=dependencies.content_generator,
         labels_config=dependencies.labels_config,
+        agents=dependencies.agents,
         dry_run=dependencies.dry_run if dry_run is None else dry_run,
         memory_enabled=memory_enabled,
     )
@@ -591,6 +616,7 @@ def _create_loop_issue(
     github_client: IGitHubClient,
     process_runner: IProcessRunner,
     content_generator: IContentGenerator | None,
+    agents: Mapping[str, AgentSpec] | None = None,
 ) -> str:
     """按 loop 的产出形态创建 Issue，返回 Issue URL。
 
@@ -637,6 +663,7 @@ def _create_loop_issue(
             validation_language="zh-CN",
             structured_evidence=True,
             extra_labels=extra_labels,
+            agents=agents,
         ),
         github_client=github_client,
         process_runner=process_runner,

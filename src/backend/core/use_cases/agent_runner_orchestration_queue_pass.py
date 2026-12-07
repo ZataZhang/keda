@@ -44,6 +44,7 @@ from backend.core.use_cases.agent_runner_orchestration_routing import (
     _mirror_to_console,
     _process_routed_issue,
 )
+from backend.core.use_cases.agent_runner_workflow import issue_matches_claim_authors
 from backend.core.use_cases.agent_runner_queue import issue_priority, sort_ready_issues
 from backend.core.use_cases.agent_runner_worktree_probe import _read_issue_worktree_head
 from backend.core.use_cases.backlog_concurrency import count_live_running_issues
@@ -223,6 +224,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             issue
             for issue in github_client.list_ready_issues(config.labels.ready, ready_discovery_limit)
             if issue.number not in excluded_issue_numbers
+            and issue_matches_claim_authors(issue, config, github_client=github_client)
         ]
         if request.pass_activity is not None:
             request.pass_activity.ready_found = len(ready_issues)
@@ -365,6 +367,10 @@ def run_queue_pass(request: RunOnceRequest) -> int:
         for issue in running_candidates:
             if issue.number in excluded_issue_numbers:
                 continue
+            if target_issue_summary is None and not issue_matches_claim_authors(
+                issue, config, github_client=github_client
+            ):
+                continue
             if len(issues_to_process) >= effective_max_issues:
                 break
             if runtime._has_published_direct_pr_handoff(github_client, issue):
@@ -420,6 +426,10 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             )
         for issue in blocked_candidates:
             if issue.number in excluded_issue_numbers:
+                continue
+            if target_issue_summary is None and not issue_matches_claim_authors(
+                issue, config, github_client=github_client
+            ):
                 continue
             marker = _guard_blocked_issue_has_resolution(issue, github_client)
             if marker is not None:

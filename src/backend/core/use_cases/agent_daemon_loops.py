@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +19,7 @@ from backend.core.shared.interfaces.loop_scheduler import ILoopClock, ILoopState
 from backend.core.shared.interfaces.runner_console import IBacklogStore, IRunHistoryStore
 from backend.core.shared.interfaces.runner_live_view import IRunnerLiveView
 from backend.core.shared.models.agent_runner import LabelConfig, RepositoryRunContext
+from backend.core.shared.models.agent_spec import AgentSpec
 from backend.core.shared.models.loop import LoopManager
 from backend.core.use_cases.loop_fire import fire_loop
 from backend.core.use_cases.loop_scheduler import list_due_tasks
@@ -86,6 +87,7 @@ class AgentDaemonLoopPassRequest:
     content_generator: IContentGenerator | None = None
     labels_config: LabelConfig | None = None
     memory_enabled: bool = True
+    agents: Mapping[str, AgentSpec] | None = None
 
 
 def run_agent_daemon_loop_pass(
@@ -121,6 +123,7 @@ def run_agent_daemon_loop_pass(
                 clock=request.clock,
                 content_generator=request.content_generator,
                 labels_config=request.labels_config,
+                agents=request.agents,
                 dry_run=False,
                 memory_enabled=request.memory_enabled,
             )

@@ -16,7 +16,7 @@ import shlex
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from backend.api.cli_exit_codes import ExitCode
@@ -35,7 +35,7 @@ from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
 from backend.core.shared.interfaces.loop_scheduler import ILoopClock, ILoopStateStore
-from backend.core.shared.models.agent_runner import LabelConfig
+from backend.core.shared.models.agent_runner import AgentSpec, LabelConfig
 from backend.core.shared.models.loop import LoopFireResult, LoopSchedule, LoopScheduleKind, LoopTask
 from backend.core.use_cases.agent_runner_factory import build_app_config
 from backend.core.use_cases.loop_create import (
@@ -65,6 +65,7 @@ class LoopFireContext:
     repo_resolver: Callable[[LoopTask], Path]
     content_generator_factory: Callable[[Path], IContentGenerator | None] | None = None
     labels_config: LabelConfig | None = None
+    agents: Mapping[str, AgentSpec] | None = None
     memory_enabled_resolver: Callable[[LoopTask], bool] | None = None
 
     def fire(
@@ -91,6 +92,7 @@ class LoopFireContext:
                 clock=self.clock,
                 content_generator=content_generator,
                 labels_config=self.labels_config,
+                agents=self.agents,
                 dry_run=dry_run,
             ),
             memory_enabled=resolve_loop_memory_enabled(task, self.memory_enabled_resolver),
@@ -548,6 +550,7 @@ def build_loop_cli_dependencies() -> dict[str, Any]:
     def _content_generator_factory(repo_path: Path):
         return create_content_generator(process_runner)
 
+    app_config = build_app_config()
     return {
         "state_store_factory": default_state_store,
         "fire_context": LoopFireContext(
@@ -556,6 +559,8 @@ def build_loop_cli_dependencies() -> dict[str, Any]:
             clock=create_loop_clock(),
             repo_resolver=_resolve_loop_repo_path_for_task,
             content_generator_factory=_content_generator_factory,
+            labels_config=app_config.labels,
+            agents=app_config.agents,
         ),
     }
 

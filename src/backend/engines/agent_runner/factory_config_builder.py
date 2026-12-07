@@ -9,14 +9,18 @@ can stay focused on object construction.
 
 from __future__ import annotations
 
+from backend.core.shared.models.agent_decision import (
+    InteractiveDecisionConfig,
+    ReplConfig,
+)
 from backend.core.shared.models.agent_deliberation import (
     DeliberationAgentProfile,
     DeliberationConfig,
 )
 from backend.core.shared.models.agent_model_preset import AgentModelPreset
 from backend.core.shared.models.agent_runner import (
-    AppConfig,
     AgentFallbackCandidate,
+    AppConfig,
     AutopilotConfig,
     BacklogConfig,
     BrowserE2EVerificationCommand,
@@ -74,10 +78,6 @@ from backend.infrastructure.config.settings import (
     AgentRunnerSettings,
     AgentRunnerStallSupervisorSettings,
     AgentSessionSettings,
-)
-from backend.core.shared.models.agent_decision import (
-    InteractiveDecisionConfig,
-    ReplConfig,
 )
 
 
@@ -738,6 +738,9 @@ def build_app_config_from_settings(
         ),
         runner=RunnerConfig(
             max_concurrent_issues=runner_settings.max_concurrent_issues,
+            claim_authors=tuple(
+                login.strip() for login in runner_settings.claim_authors if login.strip()
+            ),
             default_agent=runner_settings.default_agent,
             max_recovery_attempts=runner_settings.max_recovery_attempts,
             recovery_retry_delay_seconds=runner_settings.recovery_retry_delay_seconds,

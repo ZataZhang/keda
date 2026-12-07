@@ -23,11 +23,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Mapping, Sequence
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     # 仅注解使用：避免 interfaces -> models 的运行时反向依赖。
@@ -412,6 +412,37 @@ class IContentGenerator(ABC):
         """
         return self.generate(
             agent_name, prompt, cwd=cwd, timeout=timeout, model_selection=model_selection
+        )
+
+    def generate_isolated_read_only(
+        self,
+        agent_name: str,
+        prompt: str,
+        *,
+        profile: str,
+        timeout: int | None = None,
+        model_selection: ModelSelection | None = None,
+    ) -> CommandResult:
+        """在隔离目录通过强制只读 profile 生成文本。
+
+        实现必须自行检查 profile 的 ``read_only_enforced`` 声明，并在空临时目录
+        启动子进程。默认实现 fail closed，兼容未提供此能力的旧生成器。
+
+        Args:
+            agent_name: 已选择的 Agent。
+            prompt: 完整生成提示词，需包含所需上下文。
+            profile: 调用方依据配置解析出的强制只读 profile。
+            timeout: 可选的调用超时秒数。
+            model_selection: 可选的模型选择。
+
+        Returns:
+            生成结果；不支持隔离强制只读生成时返回非零结果。
+        """
+        return CommandResult(
+            command=(),
+            return_code=1,
+            stdout="",
+            stderr=f"{type(self).__name__} does not support isolated read-only generation",
         )
 
 
@@ -958,6 +989,10 @@ class IGitHubClient(ABC):
         并在读取失败时抛错，不能把不完整结果当成空仓库。
         """
         raise NotImplementedError
+
+    def get_authenticated_login(self) -> str | None:
+        """返回当前已认证托管账号的登录名；不支持或无法识别时返回 ``None``。"""
+        return None
 
     @abstractmethod
     def list_pull_requests_for_issue(

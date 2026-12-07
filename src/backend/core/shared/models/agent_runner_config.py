@@ -6,18 +6,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 from backend.core.shared.models import product_identity
-from backend.core.shared.models.agent_runner_execution import (
-    DEFAULT_VALIDATION_EVIDENCE_DIR,
-    DeliveryGateFailureKind,
-    TokenUsage,
-    VerificationCommand,
-)
 from backend.core.shared.models.agent_decision import (
     InteractiveDecisionConfig,
     ReplConfig,
 )
 from backend.core.shared.models.agent_deliberation import DeliberationConfig
 from backend.core.shared.models.agent_model_preset import AgentModelPreset
+from backend.core.shared.models.agent_runner_execution import (
+    DEFAULT_VALIDATION_EVIDENCE_DIR,
+    DeliveryGateFailureKind,
+    TokenUsage,
+    VerificationCommand,
+)
 from backend.core.shared.models.agent_session import AgentSessionConfig
 from backend.core.shared.models.agent_spec import (
     BUILTIN_AGENT_SPECS,
@@ -28,7 +28,6 @@ from backend.core.shared.models.lifecycle_agent import (
     LifecycleAgentsConfig,
     LifecyclePresetsConfig,
 )
-
 
 CLI_PRESET_NAME = "__cli_preset__"
 
@@ -43,6 +42,10 @@ class IssueSummary:
     body: str
     labels: tuple[str, ...]
     state: str = "OPEN"
+    #: GitHub Issue 发起人登录名（空串表示旧数据或测试替身未提供）。
+    author: str = ""
+    #: GitHub Issue 当前指派人登录名元组。
+    assignees: tuple[str, ...] = ()
     #: 该 Issue 所引用 PRD 的头部 ``lifecycle_agents`` 覆盖（键值对元组）。
     #: 编排入口拿到仓库路径后从 PRD 文件解析回填，使实现 / 审核 / 监督等阶段
     #: 的解析函数无需额外参数即可读到 PRD 级覆盖（PRD 级优先级最高）。
@@ -149,7 +152,7 @@ _WORKTREE_CREATE_COMMAND_DEFAULT = (
     "--branch issue-{issue_number} --base-branch {base_branch}"
 )
 _WORKTREE_PATH_COMMAND_DEFAULT = (
-    f"{product_identity.PRIMARY_COMMAND_NAME} worktree path " "--branch issue-{issue_number}"
+    f"{product_identity.PRIMARY_COMMAND_NAME} worktree path --branch issue-{{issue_number}}"
 )
 
 
@@ -221,6 +224,11 @@ class RunnerConfig:
         max_concurrent_issues: 并行上限的配置文件来源：该仓库最多同时运行几个
             自动领取的 Issue。Backlog 页面设置与 ``kc daemon run --concurrency``
             优先于它（见 ``backlog_concurrency.resolve_execution_ceiling``）。
+        claim_authors: 协作认领白名单（GitHub/Gitea 登录名列表，大小写不敏感；默认
+            ``("@me",)``）。``"@me"`` 自动解析为当前已登录账号，开箱只认领自己发起或
+            指派给自己的 Issue，避免多人/多机共用同一仓库时互抢或踩入他人私有环境；
+            显式定向命令（如 ``kc run --issue <N>``）不受限制。专机代跑全队时设为
+            ``("*",)`` 或 ``()``。
         timeout_seconds: Wall-clock timeout for a single agent execution.
         inactivity_timeout_seconds: Kill the agent if it produces no stdout or
             stderr for this many seconds.
@@ -242,6 +250,7 @@ class RunnerConfig:
     """
 
     max_concurrent_issues: int = 3
+    claim_authors: tuple[str, ...] = ("@me",)
     default_agent: str = "auto"
     max_recovery_attempts: int = 5
     recovery_retry_delay_seconds: int = 30
@@ -335,7 +344,7 @@ class MemoryConfig:
             ``build_prompt`` invocation.
         auto_promote: Whether the runner may auto-move drafts to a
             promoted-skills directory once thresholds are met.
-        learning_agent: 首选的 loop 后台学习执行器；只接受具备强只读能力的 profile。
+        learning_agent: 首选的 loop 后台学习执行器；只接受具备强制只读能力的 profile，否则继续检查回退链。
         auto_promote_threshold: Minimum ``usage_count`` required to
             auto-promote a draft.
         auto_promote_min_success_rate: Minimum ``success_count /
