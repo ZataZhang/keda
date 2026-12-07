@@ -795,10 +795,13 @@ def test_runtime_evidence_page_falls_back_to_worktree_artifacts(
     monkeypatch.setattr(runtime_routes, "_repository_paths", lambda: {"freshai": tmp_path})
 
     payload = runtime_routes.get_runtime_evidence_page(
-        "freshai", 140, "tasks/pending/optional-rag.md", allow_branch_fallback=False
+        "freshai",
+        140,
+        "tasks/pending/optional-rag.md",
+        options=runtime_routes.RuntimeEvidencePageOptions(allow_branch_fallback=False),
     )
 
-    assert payload["is_evidence_overview"] is True
+    assert payload["status"] == "missing"
     assert "(validation.txt)" in payload["markdown"]
     assert "source=local-evidence" in payload["image_base"]
     response = runtime_routes.get_runtime_evidence_file(

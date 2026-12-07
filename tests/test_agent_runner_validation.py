@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import json
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -55,6 +56,7 @@ from backend.core.use_cases.agent_runner_validation import (
     parse_validation_checklist_state,
     process_validation_gate,
     publish_validation_evidence,
+    publish_validation_evidence_artifacts,
     publish_validation_evidence_best_effort,
     reset_validation_checklist,
     upload_evidence_branch,
@@ -1092,8 +1094,10 @@ def test_upload_evidence_branch_uses_orphan_plumbing(tmp_path: Path) -> None:
     ] in fake_runner.calls
 
 
-def test_upload_evidence_branch_keeps_exact_file_names_in_real_git(tmp_path: Path) -> None:
-    """真实 git 下证据分支的文件名与本地一致，不带尾随 ``\\r``。
+def test_publish_review_page_round_trips_through_independent_git_checkout(
+    tmp_path: Path,
+) -> None:
+    """真实发布入口把人审页与图片推入远端并可从独立 checkout 读回。
 
     回归：进程执行器以文本模式写 stdin，Windows 会把 ``mktree`` 输入里的换行改成
     CRLF，git 把 ``\\r`` 收进文件名，PR 证据评论里的链接因此全部 404。
@@ -1103,6 +1107,13 @@ def test_upload_evidence_branch_keeps_exact_file_names_in_real_git(tmp_path: Pat
     worktree_path, evidence_dir = _evidence_worktree(tmp_path / "worktree")
     (evidence_dir / "scripts").mkdir()
     (evidence_dir / "scripts" / "rv-1-oracle.py").write_text("assert True\n", encoding="utf-8")
+    (evidence_dir / "review.md").write_text(
+        "# Human review\n\n![Screenshot](review.png)\n", encoding="utf-8"
+    )
+    (evidence_dir / "review.png").write_bytes(b"review image")
+    (evidence_dir / "evidence.json").write_text(
+        json.dumps({"review_page": "review.md"}), encoding="utf-8"
+    )
     remote_path = tmp_path / "remote.git"
     for git_command, command_cwd in (
         (["git", "init", "-q", "--bare", str(remote_path)], tmp_path),
@@ -1115,7 +1126,7 @@ def test_upload_evidence_branch_keeps_exact_file_names_in_real_git(tmp_path: Pat
         subprocess.run(git_command, cwd=command_cwd, check=True, capture_output=True)
     config = _legacy_config()
 
-    upload = upload_evidence_branch(
+    upload = publish_validation_evidence_artifacts(
         issue=_issue(),
         worktree_path=worktree_path,
         config=config,
@@ -1131,10 +1142,104 @@ def test_upload_evidence_branch_keeps_exact_file_names_in_real_git(tmp_path: Pat
         capture_output=True,
     ).stdout
     assert tree_listing.split(b"\0")[:-1] == [
+        b"evidence.json",
+        b"review.md",
+        b"review.png",
         b"rv-1-shot.png",
         b"rv-2-cli.txt",
         b"scripts/rv-1-oracle.py",
     ]
+    independent_checkout = tmp_path / "independent-checkout"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--branch",
+            upload.branch,
+            str(remote_path),
+            str(independent_checkout),
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    assert (independent_checkout / "review.md").read_text(encoding="utf-8") == (
+        "# Human review\n\n![Screenshot](review.png)\n"
+    )
+    assert (independent_checkout / "review.png").read_bytes() == b"review image"
+
+
+@pytest.mark.parametrize("issue_body", ["plain issue", _ISSUE_BODY_WITH_VALIDATION])
+def test_publish_review_page_for_regular_and_validation_issues(
+    issue_body: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """普通 Issue 与 PRD Issue 都把清单声明的人审页交给既有上传流程。"""
+    from backend.core.use_cases import agent_runner_validation_publication as publication_module
+
+    worktree_path, evidence_dir = _evidence_worktree(tmp_path)
+    (evidence_dir / "review.md").write_text("# Review\n", encoding="utf-8")
+    (evidence_dir / "evidence.json").write_text(
+        json.dumps({"review_page": "review.md"}), encoding="utf-8"
+    )
+    issue = _issue(body=issue_body)
+    uploaded_requests: list[dict[str, object]] = []
+
+    def capture_upload(**request_fields: object) -> EvidenceUpload:
+        uploaded_requests.append(request_fields)
+        return EvidenceUpload(
+            branch="iar-evidence/issue-42",
+            commit_sha="commit-42",
+            file_names=("evidence.json", "review.md"),
+        )
+
+    monkeypatch.setattr(publication_module, "upload_evidence_branch", capture_upload)
+
+    upload = publish_validation_evidence_artifacts(
+        issue=issue,
+        worktree_path=worktree_path,
+        config=_legacy_config(),
+        process_runner=FakeProcessRunner(),
+    )
+
+    assert upload is not None
+    assert upload.file_names == ("evidence.json", "review.md")
+    assert uploaded_requests[0]["issue"] == issue
+
+
+def test_publish_other_evidence_with_missing_page_diagnosis(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """缺少人审页只写诊断，不拦截普通 Issue 的其他证据上传。"""
+    from backend.core.use_cases import agent_runner_validation_publication as publication_module
+
+    worktree_path, _evidence_dir = _evidence_worktree(tmp_path)
+    upload_requests: list[dict[str, object]] = []
+
+    def capture_upload(**request_fields: object) -> EvidenceUpload:
+        upload_requests.append(request_fields)
+        return EvidenceUpload(
+            branch="iar-evidence/issue-42",
+            commit_sha="commit-42",
+            file_names=("rv-1-shot.png", "rv-2-cli.txt"),
+        )
+
+    monkeypatch.setattr(publication_module, "upload_evidence_branch", capture_upload)
+
+    upload = publish_validation_evidence_artifacts(
+        issue=_issue(body="plain issue"),
+        worktree_path=worktree_path,
+        config=_legacy_config(),
+        process_runner=FakeProcessRunner(),
+    )
+
+    assert upload is not None
+    assert upload_requests
+    assert "No declared or conventional human review Markdown page" in caplog.text
 
 
 def test_upload_evidence_branch_returns_none_without_files(tmp_path: Path) -> None:

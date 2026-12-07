@@ -2042,7 +2042,7 @@ agent/ready
 新实现路径在实现 agent 完成、PRD 执行侧交付收尾和本地验证通过后，先 `git push` 并创建或复用未签核的 Draft PR。PR 出现后立即把人审材料发布到证据分支，看板即可显示 `Review` 入口；此时 Issue 仍在运行，verifier 继续独立验证。verifier 通过后才执行 pre-PR AI code review。复用已提交本地 commit 的恢复路径也会先发布 Draft PR 和可预览的人审材料，再执行 review 与最终 HEAD 复核：
 
 1. RV 证据和仓库验证命令通过、PRD 执行侧条目完成并归档后，runner 将分支 push 到配置 remote，并创建或复用 Draft PR；此时不添加 `validation/verifier-passed`
-2. Draft PR 创建成功后，runner 尽力把人审材料上传到证据分支。看板按 PR 仓库刷新证据分支索引，同一仓库的远端查询至少间隔 30 秒，因此 `Review` 按钮通常可在 verifier 运行期间出现；材料发布失败只记录告警，不阻断 verifier。该入口表示可以提前查看材料，不表示验证通过或已经进入待人工评审状态
+2. Draft PR 创建成功后，runner 尽力把验证证据或已有的人审材料上传到证据分支；PRD Issue 与普通 Issue 共用该入口。没有人审页时写入诊断但不新增交付硬门禁。看板按 PR 仓库刷新证据分支索引，同一仓库的远端查询至少间隔 30 秒，因此 `Review` 按钮通常可在 verifier 运行期间出现；材料发布失败只记录告警，不阻断 verifier。该入口表示可以提前查看材料，不表示验证通过或已经进入待人工评审状态
 3. 独立 verifier 对已提交工作树进行验证；失败时进入原有修复循环，后续合格提交更新同一个 Draft PR
 4. verifier 通过后，runner 写 Issue comment `Implementation Complete` 并构建 review packet（Issue、PRD、提交 diff、工作区状态、验证结果、AI standards、review workflow）
 5. **Reviewer 必须通过 Skill 工具调用 `code-reviewer` skill**，完整收集已确认的问题，在同一会话逐项修复并验证。默认自修节点最终交付 `summary` 和 `repairs` JSON 报告，记录发现的问题、实际修改和验证结果。仓库可在 `[agent_runner.pre_pr_review].review_prompt_template` 覆盖公共审查规则，节点仍会追加对应模式的执行与输出约定。
@@ -3717,6 +3717,8 @@ kc evidence prune --all --older-than 30d --apply
 
 判定只看关联 PR 的 `mergedAt`：合并时间超过保留期才可删；PR 未合并、查不到、或合并时间为空一律保留。`--older-than` 接受 `30`、`30d`、`2w`，默认 `30d`。**不要**在合并流程里调用它——合并时删会删掉唯一一份截图。
 
+读取远端证据分支索引失败时，该仓库会输出 `could not read evidence branches` 错误及仍已知的分支名，并跳过本次删除；不要把读取失败当作空分支列表后重试清理。
+
 #### 本地自检：`kc evidence check`（提交前必跑）
 
 `kc evidence check` 是交付门禁的本地前移入口，判定与门禁完全同源（manifest 解析、`bash -lc` 复跑、超时、`stdout_assertions`），只是把反馈从"提交后等门禁、一次一条"变成"本地几秒、一次全量"。声明了 `stdout_assertions` 的证据包必须先自检全部 PASS 再请求提交。
@@ -4469,7 +4471,7 @@ kc monitor refresh --repo-id keda --issue 448 --pr 451
 HTTP/HTTPS 图片 URL 由浏览器直接加载，保留 URL 的查询参数；可访问性由浏览器网络和图片服务权限决定。
 证据分支和自动生成的本地附件索引继续使用同目录文件名。
 
-任务行的 **Review** 按钮打开证据目录中的 `human-review-checklist.md` 等人审页。点击正文中的
+任务行的 **Review** 按钮打开证据目录中的 `human-review-checklist.md` 等人审页。尚无人审页但已有其他证据时，弹窗明确提示缺页、列出附件，并提供从已解析仓库与证据分支生成的 GitHub 入口。已确认缺页与远端读取失败分开呈现；远端失败时可从弹窗重试。点击正文中的
 Issue、PR 等网页外链时，桌面端使用系统默认浏览器，网页端打开新标签页。**Video** 只播放
 实际存在的视觉证据。无 PRD 的普通 Issue 默认在实现 prompt 中收到人审页交付要求，post-PR supervisor
 在批准人工评审前检查页面是否与最终 PR 一致，缺失或过期时请求现有 repair 流程补齐，不新增硬门禁。
@@ -6466,12 +6468,13 @@ Blocked 记录展示完整 Reason 段落（最多 300 字符），不展示恢�
 
 ### 运行看板证据加载降级
 
-看板「查看证据」优先打开人工验收清单。清单尚未生成时，入口会列出已有的报告、截图和日志，
-并提示「已有证据 · 验证待确认」。文件可单独打开，查看证据不会改变任务的验证或验收状态。
+看板「查看证据」优先打开人工验收清单。清单尚未生成时，入口会提示缺少人审页、列出已有的报告、截图和日志，
+并在证据分支存在时提供 GitHub 入口。文件可单独打开，查看证据不会改变任务的验证或验收状态。
 
-任务摘要会先检查本地证据；本地没有人审页时，再查询仓库的 GitHub 证据分支。查询失败或超过 8 秒
-都会按“暂时没有远端证据”处理，只影响证据入口是否显示，不会阻断任务列表或改变任务状态。远端查询
-受 30 秒冷却期限制；冷却期后看板刷新会再次尝试获取证据。
+任务摘要会先检查本地证据；本地没有人审页时，再查询仓库的 GitHub 证据分支。索引失败或超过 8 秒
+不会阻断任务列表或改变任务状态；已有 PR 的任务保留 Review 入口，弹窗会说明读取失败并允许重试。
+用户主动重试会刷新分支索引并绕过后台查询冷却期。日常远端索引查询仍受 30 秒冷却期限制。
+证据分支中的内联图片读取遇到 Git 超时或远端错误时会在弹窗显示读取失败并允许重试；文件端点只在确认文件不存在时返回缺失，远端读取失败保留为 503。
 
 GitHub API 的瞬时连接故障（包括 `unexpected EOF`）会有限重试；重试耗尽后写入 `deferred`
 运行结果，不打 `agent/failed` 标签、不发失败评论。监控扫描若有 API 读取失败，会保留最后一份

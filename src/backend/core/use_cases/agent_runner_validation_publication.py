@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from pathlib import Path
@@ -12,6 +13,7 @@ from backend.core.use_cases.agent_runner_git_recovery import (
     GitRefMutationRequest,
     mutate_git_ref_with_recovery,
 )
+from backend.core.use_cases.agent_runner_evidence_media import PAGE_FILENAMES
 from backend.core.shared.models.pull_request_url import (
     build_evidence_blob_url,
     parse_pull_request_number,
@@ -196,6 +198,30 @@ def upload_evidence_branch(
     )
 
 
+def _review_page_upload_problem(evidence_dir: Path, uploaded_paths: list[str]) -> str | None:
+    """检查 evidence.json 声明或约定人审页是否会随本次证据上传。"""
+    uploaded_path_set = set(uploaded_paths)
+    manifest_path = evidence_dir / "evidence.json"
+    declared_review_page: str | None = None
+    if "evidence.json" in uploaded_path_set and not manifest_path.is_symlink():
+        try:
+            manifest_payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            manifest_payload = None
+        if isinstance(manifest_payload, dict):
+            review_page = manifest_payload.get("review_page")
+            if isinstance(review_page, str) and review_page:
+                declared_review_page = review_page
+                if Path(review_page).name == review_page and review_page in uploaded_path_set:
+                    return None
+
+    if any(page_name in uploaded_path_set for page_name in PAGE_FILENAMES):
+        return None
+    if declared_review_page is not None:
+        return "evidence.json declares a review_page that is not included in the uploaded files."
+    return "No declared or conventional human review Markdown page is included in the upload."
+
+
 def parse_pr_number(pr_url: str) -> int | None:
     """从 GitHub 或 Gitea Pull Request URL 取编号。"""
     return parse_pull_request_number(pr_url)
@@ -218,11 +244,22 @@ def publish_validation_evidence_artifacts(
         process_runner: 运行 Git plumbing 命令的进程适配器。
 
     Returns:
-        EvidenceUpload: 验证需要且证据已上传时返回证据分支信息；其他情况返回 None。
+        EvidenceUpload: 任务有验证证据或人审材料且上传成功时返回证据分支信息。
     """
-    from backend.core.use_cases.agent_runner_validation import validation_required
+    from backend.core.use_cases.agent_runner_validation import (
+        list_evidence_upload_files,
+        resolve_issue_evidence_dir,
+        validation_required,
+    )
 
-    if not validation_required(issue.body, config):
+    evidence_dir = resolve_issue_evidence_dir(worktree_path, config, issue)
+    uploaded_paths = list_evidence_upload_files(worktree_path, config, issue)
+    requires_validation = validation_required(issue.body, config)
+    page_problem = _review_page_upload_problem(evidence_dir, uploaded_paths)
+    if page_problem is not None:
+        _logger.warning("Issue #%d review page diagnostic: %s", issue.number, page_problem)
+    if not uploaded_paths and not requires_validation:
+        _logger.warning("Issue #%d has no review page or evidence files to publish.", issue.number)
         return None
 
     upload = upload_evidence_branch(
@@ -234,8 +271,7 @@ def publish_validation_evidence_artifacts(
     )
     if upload is None:
         _logger.warning(
-            "Issue #%d requires validation but no evidence files were found "
-            "when publishing review materials.",
+            "Issue #%d could not publish its review or validation evidence files.",
             issue.number,
         )
     return upload
@@ -419,7 +455,7 @@ def publish_validation_evidence(
     """Upload evidence and post the PR evidence comment.
 
     Returns:
-        EvidenceUpload；不要求验证或无证据文件时返回 ``None``。
+        EvidenceUpload；有验证证据或人审材料并上传成功时返回证据分支信息。
     """
     from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_dir
 

@@ -15,6 +15,7 @@ import pytest
 from backend.api.cli_exit_codes import ExitCode
 from backend.api.cli_output import OutputFormat
 from backend.api.cli_typer_evidence import evidence_prune_command
+from backend.core.use_cases.agent_runner_evidence_branch import BranchListingResult
 from backend.core.use_cases.agent_runner_evidence_prune import (
     _merged_at_from_output,
     parse_github_slug,
@@ -156,7 +157,7 @@ def test_evidence_prune_deletes_only_with_explicit_apply(
         ),
         patch(
             "backend.api.cli_typer_evidence.list_evidence_branches",
-            return_value={55: "kc/evidence/issue-55"},
+            return_value=BranchListingResult({55: "kc/evidence/issue-55"}),
         ),
         patch(
             "backend.api.cli_typer_evidence.read_merge_dates",
@@ -182,3 +183,60 @@ def test_evidence_prune_deletes_only_with_explicit_apply(
             "origin",
             "kc/evidence/issue-55",
         )
+
+
+def test_evidence_prune_skips_deletion_when_branch_index_read_fails(
+    tmp_path: Path,
+) -> None:
+    """分支索引读取失败时保留已知分支并跳过删除。"""
+    registry_editor = MagicMock()
+    registry_editor.list_repositories.return_value = [
+        RegistryRepositoryEntry(
+            repo_id="owner-repo",
+            path=str(tmp_path),
+            enabled=True,
+            display_name="Owner Repo",
+            path_exists=True,
+        )
+    ]
+    delete_remote_branch = MagicMock(return_value=True)
+    emitted_reports: list[dict[str, object]] = []
+
+    def capture_emit(report: list[dict[str, object]], **_options: object) -> None:
+        emitted_reports.extend(report)
+
+    with (
+        patch(
+            "backend.api.cli_typer_evidence.create_registry_editor", return_value=registry_editor
+        ),
+        patch(
+            "backend.api.cli_typer_evidence.find_github_remote",
+            return_value=("origin", "owner/repo"),
+        ),
+        patch(
+            "backend.api.cli_typer_evidence.list_evidence_branches",
+            return_value=BranchListingResult(
+                {55: "kc/evidence/issue-55"}, error_code="remote_timeout"
+            ),
+        ),
+        patch("backend.api.cli_typer_evidence.delete_remote_branch", new=delete_remote_branch),
+        patch("backend.api.cli_typer_evidence.emit", new=capture_emit),
+    ):
+        exit_code = evidence_prune_command(
+            repo_id="owner-repo",
+            all_repos=False,
+            older_than="30d",
+            apply=True,
+            output=OutputFormat.json,
+            as_json=True,
+        )
+
+    assert exit_code == int(ExitCode.SUCCESS)
+    delete_remote_branch.assert_not_called()
+    assert emitted_reports == [
+        {
+            "repo_id": "owner-repo",
+            "error": "could not read evidence branches",
+            "branches": ["kc/evidence/issue-55"],
+        }
+    ]

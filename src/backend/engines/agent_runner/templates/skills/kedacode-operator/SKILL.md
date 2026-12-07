@@ -27,11 +27,11 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | CI 交付 | CI 状态 / checks 怎么样 / 自动修复 / 修一下 CI / backlog ci | `${CODEBUDDY_SKILL_DIR}/references/ci.md` |
 | 装环境与查 Agent 配置 | kc eval / 本地评测 / 升级旧版本 / 迁移配置或标记 / 停机迁移 / kc config migrate / 装环境 / 初始化仓库 / kc init / 重装 skill / 刷新 skill / kc skill install / 修复 operator skill / kc skill repair-operator / 安装菜单栏 App / kc desktop install / 有哪些模型预设 / agent doctor / 直接调执行器 / kc agent exec / 生命周期矩阵 / 九阶段生效模型 / kc agent lifecycle / kc agent preset / 回退候选 / kc agent fallback / 这台机器装了哪些 agent / kc agent list / 该用哪个 agent / kc agent setup / 协作者个人覆盖 / kc agent setup --local / 注册一个自己的 agent / kc agent add / 这个命令收什么旗标 / 裸 kc 进哪个入口 / kc session 与 kc repl 的区别 / 起个预览 / 起 dev server | `${CODEBUDDY_SKILL_DIR}/references/setup-and-config.md` |
 
-Use the repository guide as the authoritative command reference. Start with `kc --help` or the relevant subcommand `--help` when command details differ by KedaCode version. Do not claim `--dry-run` executes work. The supported command names are `kc` and `kedacode`; the old `iar` command is no longer installed. Update old scripts and CI commands to use `kc`.
+Use the repository guide and live `--help` for command details. `--dry-run` only previews. The old `iar` command is no longer installed. Use `kc` or `kedacode` in scripts and CI.
 
-## Refresh a Console card after a GitHub write
+## Refresh the Console
 
-After external GitHub writes, run `kc monitor refresh --repo-id <id> --issue <number> --pr <number>` once. Omit the PR option if already known. This refreshes only that local card.
+After a GitHub write, refresh the local card once: `kc monitor refresh --repo-id <id> --issue <number> --pr <number>`. Omit `--pr` when already known.
 
 ## Shared baselines (apply to every route)
 
@@ -41,6 +41,7 @@ After external GitHub writes, run `kc monitor refresh --repo-id <id> --issue <nu
 
 - **A read-only request gets a read-only command.** Never start `kc run` or `kc registry start` just because the user asked to *view* progress — an inspect, preview, or "just check" request never becomes execution. For execution, **`kc run` requires a target** (breaking change): pass `--issue <N>`, a PRD path (resolved via the PRD's `- GitHub Issue:` link — a PRD without one must first go through `kc issue create`), or `--all-ready` for the historical queue-draining behavior. Bare `kc run` fails with a usage error.
 - **Batch aggregation is opt-in.** Follow the run-once reference for eligibility, the second pass after CI, and safe closeout. Verify the total PR exists before reporting delivery.
+- **Evidence pruning safety.** If the remote evidence branch index cannot be read, `kc evidence prune` reports the error and skips deletion for that repository.
 - **Unknown flag, default, or enum value**: read `kc schema --json` — read-only introspection derived from the live command tree: every command, flag, type, required flag, enum choices, default, and an example — instead of guessing from a table. Evidence packages that declare `stdout_assertions` must pass `kc evidence check` first; see run-once for its flags and exit codes. One caveat: `required` reflects the declaration layer only, so the persistent-write commands' `--scope` exports as `required=False` even though omitting it exits `2` — always pass `--scope` (and `--repo-id` for repository writes) on those.
 
 ## Consuming `kc` from a script or another Agent
