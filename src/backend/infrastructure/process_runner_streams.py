@@ -17,6 +17,20 @@ from typing import Any
 from backend.infrastructure.agent_stream_usage import StreamUsageCollector
 
 
+def format_agent_tool_event(tool_text: str) -> str:
+    """为工具事件的每一行添加标记，保留与真实错误之间的边界。
+
+    Args:
+        tool_text: 工具名称及可选的调用详情。
+
+    Returns:
+        包含逐行工具标记的可读事件文本。
+    """
+    return (
+        "\n" + "\n".join(f"[agent tool] {tool_line}" for tool_line in tool_text.splitlines()) + "\n"
+    )
+
+
 class ClaudeStreamRenderer:
     """Render Claude stream-json output into concise terminal messages."""
 
@@ -456,7 +470,7 @@ def _format_tool_use(content_block: dict[str, Any]) -> str:
     tool_name = str(content_block.get("name") or "tool")
     input_payload = content_block.get("input")
     if not isinstance(input_payload, dict):
-        return f"\n[agent tool] {tool_name}\n"
+        return format_agent_tool_event(tool_name)
     detail_parts: list[str] = []
     for field_name in ("file_path", "path", "command"):
         field_value = input_payload.get(field_name)
@@ -468,4 +482,4 @@ def _format_tool_use(content_block: dict[str, Any]) -> str:
     if "limit" in input_payload:
         detail_parts.append(f"limit={input_payload['limit']}")
     details = f": {' '.join(detail_parts)}" if detail_parts else ""
-    return f"\n[agent tool] {tool_name}{details}\n"
+    return format_agent_tool_event(f"{tool_name}{details}")

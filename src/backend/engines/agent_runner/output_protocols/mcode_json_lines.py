@@ -29,6 +29,7 @@ from backend.engines.agent_runner.output_protocols.structured_json_lines import 
     render_jsonl_object,
 )
 from backend.infrastructure.agent_model_config_snapshot import observe_relay_model_config
+from backend.infrastructure.process_runner_streams import format_agent_tool_event
 
 #: 工具调用详情里优先取用的键名（mcode 的 toolCall.input 是 dict）。
 _TOOL_DETAIL_KEYS: tuple[str, ...] = ("command", "filePath", "path", "description")
@@ -96,7 +97,7 @@ def _render_tool_call(item: dict[str, object]) -> str:
                 detail = raw_detail
                 break
     suffix = f": {detail}" if detail else ""
-    return f"\n[agent tool] {tool_label}{suffix}\n"
+    return format_agent_tool_event(f"{tool_label}{suffix}")
 
 
 __all__ = ["McodeJsonLinesOutputProtocol"]

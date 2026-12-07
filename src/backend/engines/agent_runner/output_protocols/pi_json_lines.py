@@ -26,6 +26,7 @@ from backend.engines.agent_runner.output_protocols.structured_json_lines import 
 from backend.infrastructure.agent_stream_usage import StreamUsageCollector
 from backend.infrastructure.agent_model_config_snapshot import observe_relay_model_config
 from backend.infrastructure.logging.logger import logger
+from backend.infrastructure.process_runner_streams import format_agent_tool_event
 
 
 class PiJsonLinesOutputProtocol:
@@ -54,7 +55,7 @@ def _render_event(event_payload: dict[str, object]) -> str:
         return _extract_message_text(event_payload)
     if event_type.startswith("tool_execution"):
         tool_name = str(event_payload.get("tool") or event_payload.get("name") or "tool")
-        return f"\n[agent tool] {tool_name}\n"
+        return format_agent_tool_event(tool_name)
     if event_type == "agent_end":
         error_text = str(event_payload.get("error") or "").strip()
         if error_text:

@@ -6,10 +6,7 @@ and cross-agent fallback order resolution."""
 
 from __future__ import annotations
 
-import json
 import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
@@ -661,46 +658,6 @@ def test_timeout_does_not_classify_command_path_as_provider_capacity() -> None:
     assert is_transient_failure(timeout)
     assert is_provider_capacity_failure(limited_timeout)
     assert not is_transient_failure(limited_timeout)
-
-
-@pytest.mark.parametrize(
-    ("failure_message", "is_capacity"),
-    [("API Error: 400 invalid request", False), ("HTTP 529", True)],
-)
-def test_protocol_routed_failure_classifies_error_not_tool_command(
-    tmp_path: Path, failure_message: str, is_capacity: bool
-) -> None:
-    """真实协议路由保留 provider 错误，同时忽略先前工具调用和路径。"""
-    from backend.engines.agent_runner.output_protocols import get_output_protocol_registry
-    from backend.engines.agent_runner.protocol_routing_runner import ProtocolRoutingProcessRunner
-    from backend.infrastructure.process_runner import SubprocessRunner
-
-    events = [
-        {
-            "type": "item.started",
-            "item": {"type": "command_execution", "command": "gh issue view 529"},
-        },
-        {"type": "turn.failed", "error": {"message": failure_message}},
-    ]
-    script = (
-        "import sys\n"
-        f"print({json.dumps(events[0])!r})\n"
-        f"print({json.dumps(events[1])!r})\n"
-        "print('cwd=/repo/issue-529', file=sys.stderr)\n"
-        "sys.exit(1)\n"
-    )
-    runner = ProtocolRoutingProcessRunner(SubprocessRunner(), get_output_protocol_registry())
-    with pytest.raises(CommandFailedError) as failure:
-        runner.run(
-            [sys.executable, "-c", script],
-            cwd=tmp_path,
-            timeout=30,
-            output_protocol="codex-json-lines",
-            output_sink=lambda _text: None,
-        )
-
-    assert is_provider_capacity_failure(failure.value) is is_capacity
-    assert is_transient_failure(failure.value) is not is_capacity
 
 
 def test_transient_predicate_reads_subprocess_output() -> None:

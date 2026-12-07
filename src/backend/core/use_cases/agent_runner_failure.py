@@ -490,7 +490,8 @@ def _failure_text(exc: BaseException) -> str:
     """返回可供失败特征匹配的异常文本。
 
     子进程异常的默认字符串会包含命令行；超时保留其性质，但不读取命令行。
-    流式输出中的工具调用行同样可能包含工作树路径或提示词，不属于失败原因。
+    结构化流式输出为工具调用的每一行都加标记；这些行可能包含工作树路径或
+    提示词，不属于失败原因。
     """
     if isinstance(exc, subprocess.TimeoutExpired):
         failure_text_parts = ["timed out"]
