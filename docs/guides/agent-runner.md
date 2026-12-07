@@ -1322,6 +1322,8 @@ kc worktree cleanup --yes --force
 - 默认模式下 worktree 没有未提交或未跟踪文件
 - 默认模式下分支已经合入 `<remote>/<base_branch>`，或者 GitHub 上存在以该分支 head 的已合并 PR（覆盖 squash / rebase merge 场景）
 
+如果因远端分支仍存在而跳过，输出会附上可直接执行的删除命令，例如 `git push origin --delete issue-42`。确认远端分支不再需要后执行该命令，再重新运行清理；`--force` 不会绕过远端分支检查。
+
 历史 `<repo>-worktrees/tasks/issue-<number>` worktree 是旧 `just worktree`/`just implement` 路径，不会被 `kc worktree cleanup` 自动删除。确认安全后可手动执行：
 
 ```bash

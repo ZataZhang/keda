@@ -90,6 +90,8 @@ def _print_worktree_cleanup_result(cleanup_result: WorktreeCleanupResult) -> Non
             console.print(
                 f"[dim]Skipped:[/] {branch_result.branch}{worktree_suffix} - {branch_result.reason}"
             )
+            if branch_result.remote_delete_command:
+                console.print(f"  Run: {branch_result.remote_delete_command}")
 
     console.print(
         "Cleanup summary: "

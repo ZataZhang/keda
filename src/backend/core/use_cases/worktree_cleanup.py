@@ -57,6 +57,7 @@ class WorktreeCleanupBranchResult:
     status: WorktreeCleanupStatus
     reason: str
     worktree_path: Path | None = None
+    remote_delete_command: str | None = None
 
 
 @dataclass(frozen=True)
@@ -156,6 +157,7 @@ def _evaluate_issue_branch(
             candidate,
             f"remote branch {request.remote}/{branch} still exists",
             candidate_worktree_path,
+            remote_delete_command=f"git push {request.remote} --delete {branch}",
         )
 
     issue_closed, issue_reason = _issue_is_closed(
@@ -450,7 +452,11 @@ def _command_failure_reason(command_name: str, command_result: object) -> str:
 
 
 def _skipped(
-    candidate: IssueBranchCandidate, reason: str, worktree_path: Path | None
+    candidate: IssueBranchCandidate,
+    reason: str,
+    worktree_path: Path | None,
+    *,
+    remote_delete_command: str | None = None,
 ) -> WorktreeCleanupBranchResult:
     return WorktreeCleanupBranchResult(
         branch=candidate.branch,
@@ -458,6 +464,7 @@ def _skipped(
         status=WorktreeCleanupStatus.SKIPPED,
         reason=reason,
         worktree_path=worktree_path,
+        remote_delete_command=remote_delete_command,
     )
 
 

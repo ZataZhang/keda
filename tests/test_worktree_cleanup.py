@@ -195,8 +195,39 @@ def test_cleanup_skips_when_remote_branch_still_exists(tmp_path: Path) -> None:
 
     branch_result = cleanup_result.branches[0]
     assert branch_result.status is WorktreeCleanupStatus.SKIPPED
-    assert "remote branch origin/issue-10 still exists" == branch_result.reason
+    assert branch_result.reason == "remote branch origin/issue-10 still exists"
+    assert branch_result.remote_delete_command == "git push origin --delete issue-10"
     assert "issue-10" in _local_branch_names(repo_path)
+    assert worktree_path.exists()
+
+
+def test_cli_worktree_cleanup_prints_remote_branch_delete_hint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """人读 CLI 输出应显示可直接执行的远端删除命令。"""
+    repo_path = _init_remote_backed_repository(tmp_path)
+    (repo_path / ".kedacode.toml").write_text(
+        '[agent_runner.repository]\nid = "target"\n\n'
+        '[agent_runner.git]\nremote = "origin"\nbase_branch = "main"\n',
+        encoding="utf-8",
+    )
+    worktree_path = _create_issue_worktree(repo_path, 34)
+    _run_git(repo_path, "push", "origin", "issue-34")
+    github_client = _closed_issue_client(34)
+    monkeypatch.chdir(repo_path)
+    monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
+
+    with patch("backend.api.cli.create_github_client", return_value=github_client):
+        exit_code = main(["worktree", "cleanup", "--dry-run"])
+
+    captured_output = capsys.readouterr()
+    command_hint = "git push origin --delete issue-34"
+    assert exit_code == 0
+    output_lines = (captured_output.out + captured_output.err).splitlines()
+    assert f"Run: {command_hint}" in [output_line.strip() for output_line in output_lines]
+    assert "issue-34" in _local_branch_names(repo_path)
     assert worktree_path.exists()
 
 
