@@ -1907,7 +1907,10 @@ def test_run_pre_pr_review_escalates_provider_capacity(tmp_path: Path) -> None:
     assert len(reviewer_calls) == 1
 
 
-def test_run_pre_pr_review_escalates_on_reviewer_timeout(tmp_path: Path) -> None:
+@pytest.mark.parametrize("worktree_name", ["issue-1", "issue-529"])
+def test_run_pre_pr_review_escalates_on_reviewer_timeout(
+    tmp_path: Path, worktree_name: str
+) -> None:
     """A reviewer wall-clock timeout escalates instead of failing the Issue.
 
     Regression guard for Issue #190: a timeout surfaces as
@@ -1953,7 +1956,7 @@ def test_run_pre_pr_review_escalates_on_reviewer_timeout(tmp_path: Path) -> None
             agent_fallback_order=(),
         ),
     )
-    worktree_path = tmp_path / "issue-1"
+    worktree_path = tmp_path / worktree_name
     worktree_path.mkdir()
 
     with pytest.raises(AgentExecutionError):

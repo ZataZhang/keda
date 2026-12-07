@@ -6,7 +6,10 @@ and cross-agent fallback order resolution."""
 
 from __future__ import annotations
 
+import json
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -622,6 +625,82 @@ def test_provider_capacity_detection_ignores_subprocess_command_path() -> None:
 
     assert not is_provider_capacity_failure(exc)
     assert is_transient_failure(exc)
+
+
+@pytest.mark.parametrize("issue_number", [429, 529])
+def test_provider_capacity_detection_ignores_paths_and_tool_calls(issue_number: int) -> None:
+    """日志里的 Issue 路径和工具调用不能覆盖真实的 400 失败。"""
+    exc = subprocess.CalledProcessError(
+        1,
+        ["codex"],
+        output=f"[agent tool] command: gh issue view {issue_number}\n[agent error] 400 bad request",
+        stderr=f"working directory: /repo/.git/worktrees/issue-{issue_number}",
+    )
+
+    assert not is_provider_capacity_failure(exc)
+    assert is_transient_failure(exc)
+
+
+@pytest.mark.parametrize(
+    "message", ["HTTP 429.", "HTTP 529.", "HTTP 429", "HTTP 529", "HTTP-429", "HTTP-529"]
+)
+def test_provider_capacity_detection_keeps_numeric_error_statuses(message: str) -> None:
+    """纯状态码以及句尾标点后的状态码仍可识别。"""
+    exc = subprocess.CalledProcessError(1, ["codex"], stderr=message)
+
+    assert is_provider_capacity_failure(exc)
+
+
+def test_timeout_does_not_classify_command_path_as_provider_capacity() -> None:
+    """超时命令包含工作树编号时仍是超时；部分输出中的真实限流仍优先。"""
+    command = ["codex", "--cd", "/repo/.git/worktrees/issue-529"]
+    timeout = subprocess.TimeoutExpired(command, 30)
+    limited_timeout = subprocess.TimeoutExpired(command, 30, output=b"HTTP 529")
+
+    assert not is_provider_capacity_failure(timeout)
+    assert is_transient_failure(timeout)
+    assert is_provider_capacity_failure(limited_timeout)
+    assert not is_transient_failure(limited_timeout)
+
+
+@pytest.mark.parametrize(
+    ("failure_message", "is_capacity"),
+    [("API Error: 400 invalid request", False), ("HTTP 529", True)],
+)
+def test_protocol_routed_failure_classifies_error_not_tool_command(
+    tmp_path: Path, failure_message: str, is_capacity: bool
+) -> None:
+    """真实协议路由保留 provider 错误，同时忽略先前工具调用和路径。"""
+    from backend.engines.agent_runner.output_protocols import get_output_protocol_registry
+    from backend.engines.agent_runner.protocol_routing_runner import ProtocolRoutingProcessRunner
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    events = [
+        {
+            "type": "item.started",
+            "item": {"type": "command_execution", "command": "gh issue view 529"},
+        },
+        {"type": "turn.failed", "error": {"message": failure_message}},
+    ]
+    script = (
+        "import sys\n"
+        f"print({json.dumps(events[0])!r})\n"
+        f"print({json.dumps(events[1])!r})\n"
+        "print('cwd=/repo/issue-529', file=sys.stderr)\n"
+        "sys.exit(1)\n"
+    )
+    runner = ProtocolRoutingProcessRunner(SubprocessRunner(), get_output_protocol_registry())
+    with pytest.raises(CommandFailedError) as failure:
+        runner.run(
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            timeout=30,
+            output_protocol="codex-json-lines",
+            output_sink=lambda _text: None,
+        )
+
+    assert is_provider_capacity_failure(failure.value) is is_capacity
+    assert is_transient_failure(failure.value) is not is_capacity
 
 
 def test_transient_predicate_reads_subprocess_output() -> None:
