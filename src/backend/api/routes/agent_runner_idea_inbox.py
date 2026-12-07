@@ -18,14 +18,13 @@ import hashlib
 import hmac
 import json
 import logging
-from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
-from enum import Enum
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from backend.api.serialization import serialize_api_value as _serialize
 from backend.core.shared.interfaces.agent_runner import IContentGenerator
 from backend.core.shared.models import product_identity
 from backend.core.shared.models.idea_inbox import (
@@ -67,23 +66,8 @@ LEGACY_INBOUND_SIGNATURE_HEADER = "X-IAR-Signature"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 序列化 + 上下文解析
+# 上下文解析
 # ─────────────────────────────────────────────────────────────────────────────
-
-
-def _serialize(value: Any) -> Any:
-    """递归地把 dataclass / Enum 转成 JSON 友好结构。"""
-    if is_dataclass(value) and not isinstance(value, type):
-        return {key: _serialize(item) for key, item in asdict(value).items()}
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, (list, tuple)):
-        return [_serialize(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _serialize(item) for key, item in value.items()}
-    return value
-
-
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 

@@ -611,6 +611,19 @@ def test_provider_capacity_takes_precedence_over_transient() -> None:
     assert not is_transient_failure(exc)
 
 
+def test_provider_capacity_detection_ignores_subprocess_command_path() -> None:
+    """CalledProcessError 的工作树路径不能被误判为 provider capacity。"""
+    exc = subprocess.CalledProcessError(
+        returncode=1,
+        cmd=["codex", "--add-dir", "/repo/.git/worktrees/issue-529"],
+        output="API Error: 400 Invalid request Error",
+        stderr="",
+    )
+
+    assert not is_provider_capacity_failure(exc)
+    assert is_transient_failure(exc)
+
+
 def test_transient_predicate_reads_subprocess_output() -> None:
     """Signatures captured in subprocess output must be detected."""
     assert is_transient_failure(transient_command_error())

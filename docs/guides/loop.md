@@ -337,15 +337,12 @@ agent 选完 scope 后，用 `gh issue edit` 给 Issue 补标 `scope/<x>`，
 其中 `x ∈ {ci, refactor, docs, deps}`。这 4 个 label 命名空间独立于
 `loop/<id>`，可被非 nightly-cleanup 的其他 loop 复用。
 
-**首次启用时**需要确保仓库里有这 4 个 label（`kc labels sync` 会自动创建
-已知的 `agent/*` / `type/*` label，但 `scope/*` 命名空间是 Issue #120 新引入的，
-可能需要手工 `gh label create` 或后续在 kc 内置 label 清单里加上）：
+四个范围标签已包含在标准标签集合中；首次启用或缺少标签时，先在目标仓库运行
+`kc labels sync`，再给 Issue 添加所选范围标签：
 
 ```bash
-gh label create scope/ci       --color 5319E7 --description "Nightly cleanup: CI failure fix"
-gh label create scope/refactor --color 1D76DB --description "Nightly cleanup: duplicate code merge"
-gh label create scope/docs     --color 0E8A16 --description "Nightly cleanup: docs / mkdocs sync"
-gh label create scope/deps     --color FBCA04 --description "Nightly cleanup: dependency upgrade"
+kc labels sync
+gh issue edit <issue-number> --add-label scope/<x>
 ```
 
 PR 标题前缀对应 `cleanup(<scope>): <一句话描述>`，便于维护者用

@@ -12,11 +12,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, is_dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from enum import Enum
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, FiniteFloat
@@ -27,6 +25,7 @@ from backend.api.console_source_version import read_console_source_version
 from backend.api.monitor_sync import wake_monitor_scheduler
 from backend.api.response_cache import TTLResponseCache
 from backend.api.routes.agent_runner_console_takeover import build_issue_action_response
+from backend.api.serialization import serialize_api_value as _serialize
 from backend.api.version_info import resolve_keda_version
 from backend.core.shared.interfaces.runner_console import (
     MONITOR_SYNC_INTERVAL_MAX_SECONDS,
@@ -97,19 +96,6 @@ from backend.core.use_cases.repository_registry import (
 _logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["agent-runner-console"])
-
-
-def _serialize(value: Any) -> Any:
-    """递归地把 dataclass / Enum 转成 JSON 友好结构。"""
-    if is_dataclass(value) and not isinstance(value, type):
-        return {key: _serialize(item) for key, item in asdict(value).items()}
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, (list, tuple)):
-        return [_serialize(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _serialize(item) for key, item in value.items()}
-    return value
 
 
 def _resolve_contexts():

@@ -156,7 +156,8 @@ kc schema --json | jq '.commands[] | select(.name=="issue list") | .options[] | 
 
 ## labels sync 详解
 
-`kc labels sync` 会在目标 GitHub 仓库中创建或更新一套标准化的 issue 标签，作为整个 agent-runner 工作流的状态基础设施。
+`kc labels sync` 会在目标 GitHub 仓库中创建或更新一套标准化的 issue 标签，作为整个 agent-runner 工作流的状态基础设施。它也会同步 nightly cleanup 使用的
+`scope/ci`、`scope/refactor`、`scope/docs`、`scope/deps` 标签。
 
 ### 为什么需要同步标签？
 
@@ -219,8 +220,14 @@ kc schema --json | jq '.commands[] | select(.name=="issue list") | .options[] | 
 | | `type/refactor` | 🟣 | 代码重构 |
 | | `type/bug` | 🔴 | Bug 修复 |
 | **队列状态** | `status/backlog` | 🩵 | 待办/未开始 |
+| **Nightly cleanup 范围** | `scope/ci` | 🟣 | CI 失败修复 |
+| | `scope/refactor` | 🔵 | 重复代码合并 |
+| | `scope/docs` | 🟢 | 文档与 MkDocs 同步 |
+| | `scope/deps` | 🟡 | 依赖升级 |
 
-> 标签名称可在全局 `config.toml` 或目标仓库 `.kedacode.toml` 的 `[agent_runner.labels]` 段自定义。
+> 可覆盖名称的标签可在全局 `config.toml` 或目标仓库 `.kedacode.toml` 的
+> `[agent_runner.labels]` 段自定义；`type/*`、`status/backlog`、`source/prd` 和 `scope/*`
+> 使用固定名称。
 
 ### 使用示例
 

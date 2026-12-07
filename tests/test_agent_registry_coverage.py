@@ -238,6 +238,18 @@ def test_label_specs_use_the_custom_agent_color_and_description() -> None:
     assert builtin_only[CUSTOM_LABEL].color != "AA1122"
 
 
+def test_scope_labels_are_part_of_the_standard_label_sync_set() -> None:
+    """Nightly cleanup 的 scope 标签由标准 ``labels sync`` 集合创建。"""
+    standard_names = {spec.standard_name for spec in standard_label_specs(LabelConfig())}
+
+    assert {
+        "scope/ci",
+        "scope/refactor",
+        "scope/docs",
+        "scope/deps",
+    } <= standard_names
+
+
 def test_sync_labels_forwards_the_registry_to_the_client() -> None:
     """core 不重复派生逻辑，只把生效注册表原样透传给客户端。"""
     client = FakeGitHubClient()

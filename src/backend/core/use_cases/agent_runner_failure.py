@@ -486,18 +486,18 @@ _TRANSIENT_HINT_PATTERN = re.compile(
 
 
 def _failure_text(exc: BaseException) -> str:
-    """Return searchable text for an exception, including subprocess output.
+    """返回可供失败特征匹配的异常文本。
 
-    ``CommandFailedError`` (and other ``CalledProcessError`` subclasses) carry
-    the agent's captured stdout/stderr on ``output`` / ``stderr``; the failure
-    signature usually lives there rather than in ``str(exc)``.
+    ``CommandFailedError`` 等 ``CalledProcessError`` 子类会把 Agent 捕获的输出放在
+    ``output`` / ``stderr`` 中。其默认字符串还包含命令行，而工作树路径和提示词可能
+    恰好包含与 provider 错误相似的文本。
     """
-    parts = [str(exc)]
+    failure_text_parts = [] if isinstance(exc, subprocess.CalledProcessError) else [str(exc)]
     for attribute_name in ("output", "stderr"):
         attribute_value = getattr(exc, attribute_name, None)
         if attribute_value:
-            parts.append(str(attribute_value))
-    return "\n".join(parts)
+            failure_text_parts.append(str(attribute_value))
+    return "\n".join(failure_text_parts)
 
 
 def is_provider_capacity_failure(exc: BaseException) -> bool:
