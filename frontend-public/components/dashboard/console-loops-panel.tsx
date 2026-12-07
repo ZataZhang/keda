@@ -9,6 +9,7 @@ import { Pause, Play, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConsoleToolbar } from "@/components/layout/console-page";
+import { LoopMemoryControl } from "@/components/dashboard/loop-memory-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -306,6 +307,7 @@ export function ConsoleLoopsPanel({ onLoopFired }: ConsoleLoopsPanelProps) {
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
+                    <LoopMemoryControl loop={loopEntry} />
                     <Button
                       size="sm"
                       variant="outline"

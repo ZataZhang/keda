@@ -391,8 +391,6 @@ rebase 到最新 base 时进程退出），会把 Issue 的 worktree 留在 **de
 （下一轮续错对象），又会把已提交的 worktree 弄脏，使「verifier 不得改动已提交代码树」的门禁
 永远无法通过。
 
-本机检测到认领进程已退出（`dead_pid`）时，按认领评论中的执行会话编号收口本地生命周期，结束时间取检测时间。同一 Issue 已开始新会话时保留新会话；旧版认领缺少会话编号时跳过自动收口。
-
 对账动作幂等：comment 末尾带隐藏标记 `<!-- kc:reconcile hash="<16hex>" seq="<n>" -->`，hash 覆盖
 Issue / 主机 / PID / 中断时间 / agent / 处置结论 / 是否仍有返工（不含 seq）。同一判定重放时零新增 comment；若上次
 是在"comment 已写、label 未改回"之间被打断（写序固定为**先 comment 后 label**），重放会补齐那次缺失
@@ -696,12 +694,6 @@ provision_database = true
 # 并行上限：该仓库最多同时运行几个自动领取的 Issue（默认 3，设为 1 时串行）。
 # 优先级：kc daemon run --concurrency > Backlog 页面设置 > 本值。daemon 执行期间按轮询间隔补位。
 max_concurrent_issues = 3
-# 协作认领白名单（GitHub/Gitea 登录名列表，大小写不敏感；默认 ["@me"]）。
-# "@me" 自动解析为当前已登录账号：已设置 Assignee 时以 Assignee 为准（指派给自己即可全流程接管，
-# 原发起人机器不再抢单）；未设置 Assignee 时回退到发起人（author）。
-# 显式定向命令（如 `kc run --issue <N>`）不受限制。专机代跑全队时设为 ["*"] 或 []。
-# 也支持按仓库在 `[agent_runner.repositories.<repo_id>.runner]` 下单独覆盖。
-claim_authors = ["@me"]
 # 默认使用的 AI agent：auto / 任意已注册 agent 名（内置 codex / claude / kimi / pi / codebuddy / qoder / opencode / mcode / dsh）
 default_agent = "auto"
 # Agent 失败后的最大重试次数
@@ -5766,9 +5758,13 @@ PRD 的 `Delivery Dependencies` 小节会解析为两类依赖边（Issue 与 PR
 - `/ideas` 默认展示待处理与进行中想法；已完成与已放弃项目默认收起，可切换查看全部历史。进行中 / 已完成可由关联 PRD 的存放位置推导；用户也能显式标记完成、放弃或恢复跟踪。
 - 飞书自定义机器人 webhook 主要用于向群发送消息，不应被当作入站通道；事件订阅或自建通用 inbound 才是正确路径。
 
-## 本地记忆持久化与 Skill 蒸馏（Memory Persistence & Skill Distillation）
+## 本地记忆与 Loop 后台学习（Memory Persistence & Loop Learning）
 
-Agent Runner 默认开启本地记忆读取与短期运行记录。发布收尾不再同步运行 skill 蒸馏；下游后台学习 worker 接入前，任务交付不会自动生成新的 skill 草稿。既有手写长期记忆和已晋升 skill 仍按现有 `base_dir` / skill 配置读取，短期执行详情默认保存在 Keda 用户状态目录。即使 Issue 在独立工作副本里运行，工厂也会在构造 `RepositoryRunContext` 时用主检出根生成稳定的本地仓库身份，因此同一仓库的 worktree 共用短期记录、不同路径下的同名仓库互相隔离。
+Agent Runner 保留短期运行事实、手写项目约定、已晋升 skills 与历史草稿读取。发布路径不再同步调用模型蒸馏 skill；Runner 只记录 loop 的实际运行结果并入队，由全机单一的 `memory_worker` 独立整理。学习失败、延期或 worker 停止不会改变业务交付终态。`MemoryConfig.auto_promote` 默认关闭，首期没有正式 skill 导出命令。
+
+Loop 记忆的 canonical revision、来源事件、后台任务、lease 与 tombstone 存在本机 Console SQLite。loop 的稳定 `memory_scope_id` 和 Issue occurrence 绑定存在 `~/.kedacode/loop-state.json`；同一已登记仓库的多个工作副本共用 scope，不同仓库或重建后的 loop 不因名称相同而共享。数据库/API/CLI JSON 中时间为带偏移 UTC；浏览器与 CLI 人读时间按本地时区展示。默认只在本机保存，不会跨机同步；逻辑删除会阻止新上下文采用和旧事件自动复活，但不物理清除运行日志或备份。
+
+后台整理首选声明强制禁工具的 `judge` profile；只有 `generate` 明确设置 `read_only_enforced = true` 时才允许降级，并在空临时目录运行。模型子进程和常驻 worker 只拿到运行所需的基础环境白名单，不继承 GitHub/API 密钥环境变量。没有安全且已安装的执行器时任务进入 `deferred`，不会静默改用普通可写执行器。Windows 可用 `kc memory process --once` 推进队列；macOS/Linux 可启用受管常驻 worker。
 
 ### 数据落点
 
@@ -5776,8 +5772,8 @@ Agent Runner 默认开启本地记忆读取与短期运行记录。发布收尾�
 |---|---|---|
 | 短期记忆摘要与详情引用 | `~/.kedacode/memory/short_term/<repo_identity>/<issue_number>/context.json` | JSON |
 | 完整 attempt detail | 同目录下 `attempt-details/<sha256>.log` | UTF-8 文本 |
-| 长期记忆（项目约定 / 模式） | `<repo_path>/.kedacode/memory/long_term/<category>/<topic>.md` | Markdown + YAML front matter |
-| Skill 草稿 | `<repo_path>/.kedacode/skills/drafts/<name>.md` | Markdown + YAML front matter (`draft: true`) |
+| 历史长期记忆（项目约定 / 模式） | `<repo_path>/.kedacode/memory/long_term/<category>/<topic>.md` | Markdown + YAML front matter，只读兼容 |
+| 历史 Skill 草稿 | `<repo_path>/.kedacode/skills/drafts/<name>.md` | Markdown + YAML front matter (`draft: true`)，只读候选 |
 | 已晋升 skill | `<repo_path>/.kedacode/skills/<name>.md`（默认；可配置） | Markdown + YAML front matter (`draft: false`) |
 
 注：相对路径 **相对目标仓库主检出根** 解析，而不是相对每个 Issue 的工作副本。
@@ -5806,22 +5802,41 @@ promoted_skills_dirs = ["~/.kedacode/memory/keda-main/skills"]
 
 ### 触发点
 
-- `kc run <issue>` 启动：`build_prompt` 通过 `core/agent/memory/memory_loader.load_relevant_memory` 检索与当前 Issue 标签/标题/正文相关的长期记忆和已晋升 skills，以**目录形式**（name / description / 路径，不含全文）注入 prompt。
+- `kc run <issue>` 启动：loop occurrence 命中后，Runner 冻结该轮 SQLite revision，并将同 loop 摘要、活动条目及 revision 覆盖游标之后的真实结果注入 prompt；没有完成的后台整理也不阻塞启动。现有手写项目事实与已晋升 skills 仍由 `core/agent/memory/memory_loader.load_relevant_memory` 按相关性以**目录形式**注入。
 - `run_agent_until_committed` 每轮尝试结束：调用 `core/agent/memory/short_term_memory.save_short_term_memory` 保存紧凑上下文和独立详情日志；摘要由首条有效诊断行确定性生成，不调用模型，也不生成已完成事项清单。
-- 发布收尾不再同步运行 Skill 蒸馏，避免模型调用延迟和学习草稿写入影响 push、review 或 PR。短期运行记录仍保存在本机状态目录；下游后台学习 worker 接入前，Runner 不会在交付后自动生成新的 Skill 草稿。
-- 保留的蒸馏生成入口会优先使用 `memory.learning_agent`，再按有效回退链选择首个声明 `read_only_enforced = true` 的执行器；优先使用禁工具 `judge` profile，否则使用具备强制只读沙箱的 `generate` profile。Agent 只在空临时目录运行，提示词内联传入所需证据；没有合格执行器时记录原因并跳过，不调用普通可写生成路径。
-- 自动提炼只会创建 `draft: true` 草稿。生成草稿时 `usage_count` 和 `success_count` 保持为 0，因为 runner 目前无法确认 Agent 是否实际读取并采用了被推荐的 skill；因此不能把“被检索到”或“本次 Issue 成功”误作技能使用效果，草稿不会自动晋升。维护者审阅后再手动晋升。
+- Runner 在运行开始前为已登记 loop occurrence 预登记 `run_id`、Issue 与固定记忆 revision；收尾阶段把 SHA、验证状态、推送状态与 PR 状态作为来源事实记录并原子入队。真实推送和成功发布分开表示；只有观察到发布结果才记为 `published`，人工接管会记为 `submitted_unpublished`。
+- 执行 Agent 可从 `KC_RUN_ID` / `KC_REPO_ID` 继承上下文，按需调用 `kc memory note --text ...` 保存短观察。笔记必须属于已登记 run；它不会直接激活长期规则，也不是交付门槛。
+- worker 复用现有模型调用观测，SQLite job 记录尝试次数、实际执行器、耗时与已知费用；价格不可确认时费用保留为空，不记作零。单轮最多自动重试两次，后续显示 `deferred`。
+- 常驻 worker 不自动重试已延期 job；维护者修复执行器或配置后，可显式运行 `kc memory process --once` 推进一次 deferred job。该命令仍只处理一个任务。
+
+### 管理 loop 记忆
+
+```bash
+kc memory show --repo-id my-repo --loop nightly --json
+kc memory update --repo-id my-repo --loop nightly --entry <entry-id> \
+  --expected-revision <revision> --text '更正后的经验' --json
+kc memory disable --repo-id my-repo --loop nightly --entry <entry-id> \
+  --expected-revision <revision> --json
+kc memory delete --repo-id my-repo --loop nightly --entry <entry-id> \
+  --expected-revision <revision> --json
+kc memory set --repo-id my-repo --loop nightly --expected-revision <revision> \
+  --no-learning-enabled --json
+kc memory process --once --repo-id my-repo --json
+kc memory worker start|status|stop --json
+```
+
+更新与删除使用 `expected_revision` 做 CAS；冲突返回退出码 `5` 并要求刷新。`delete` 是逻辑删除，会留下来源抑制记录。`learning_enabled` 与 `use_enabled` 独立：暂停学习仍保留事实记录，暂停使用不会注入记忆，也不会暂停 loop 的业务调度。普通任务不启用全量长期经验自动采用，项目级自动经验保留为候选。
 
 ### 关闭与降级
 
-- `config.toml` 的 `[agent_runner.memory] enabled = false` 完全关闭记忆读写与 skill 蒸馏；现有 runner 路径无回归。
-- `memory.auto_promote` 默认为 `false`，草稿不会自动晋升到 `.kedacode/skills/`；旧配置中的 `auto_promote`、`auto_promote_threshold` 和 `auto_promote_min_success_rate` 仍可读取。维护者可手动移动草稿并（可选）编辑 description。
+- `config.toml` 的 `[agent_runner.memory] enabled = false` 关闭该仓库的 loop 记忆读取与后台学习；现有手写项目约定、历史草稿和已晋升 skill 按既有配置位置读取。
+- `auto_promote = false` 是默认值；历史草稿作为只读候选展示，不会自动晋升到 `.kedacode/skills/`。首期不提供正式 skill 导出命令。
 - 维护者可手工创建 `<repo_path>/.kedacode/memory/long_term/facts/<topic>.md` 写入项目约定，runner 会在相关 Issue 的 prompt 中自动引用。
 
 ### 与已有机制的关系
 
 - **不替换** checkpoint / WIP commit 机制：短期记忆只存上下文摘要，文件状态仍由 git 与 checkpoint 负责。
-- **不替换** hooks（如 `check_guidelines_consistency.py`）：hooks 负责静态检查，记忆 / skill 负责从执行历史中提取可复用知识。
+- **不替换** hooks（如 `check_guidelines_consistency.py`）：hooks 负责静态检查；loop 记忆只作交接辅助，不能更改权限、验证或发布规则。
 - **不修改** 外部 agent CLI 协议：所有注入通过 runner 侧 `build_prompt` 完成。
 
 ## 容器化运行（Containerized Runner）
@@ -6521,10 +6536,6 @@ PRD 归档只说明代码已落地，不会自动把当前节点改成「校验�
 
 
 ### 值守看板列宽与依赖提示 {#watchboard-column-dependencies}
-
-「执行机器」列显示最近认领任务的机器名及其与本机的关系。缺少机器记录时显示「执行机器：未知」，排队中的任务显示「本轮未开始」。
-
-在任务列表右上角打开「显示内容」，用前移、后移箭头调整字段顺序。执行机器、Agent 执行器、执行耗时和开始时间默认各占一列。勾选字段的「同列」，就会把它放到上一项下方；连续勾选可将多个字段堆叠在同一个单元格。取消「同列」即可拆开。浏览器记住排列、分组与可选字段的显隐，「恢复默认布局」可还原。
 
 任务表头的列边界可拖动调整宽度，浏览器本机记住设置；「恢复默认列宽」清除该偏好。
 隐藏可选列不会改变其他列的宽度，窄窗口可横向滚动查看全部列。

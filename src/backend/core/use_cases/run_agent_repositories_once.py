@@ -13,6 +13,7 @@ from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
 from backend.core.shared.interfaces.runner_console import IRunHistoryStore
+from backend.core.shared.interfaces.loop_scheduler import ILoopStateStore
 from backend.core.shared.models.agent_runner import RepositoryRunContext
 from backend.core.shared.models.agent_runner_progress import RunProgressEvent
 from backend.core.shared.models.publish_stage import PublishStage
@@ -54,6 +55,7 @@ def run_agent_repositories_once(
     github_client_factory: Callable[[Path], IGitHubClient],
     content_generator: IContentGenerator | None = None,
     run_history_store: IRunHistoryStore | None = None,
+    loop_state_store_factory: Callable[[], ILoopStateStore] | None = None,
     run_trigger: str = "cli_run",
     max_prd_issues: int = 1,
     transcript_runner_factory: Callable[[Path], IAgentTranscriptRunner] | None = None,
@@ -100,6 +102,7 @@ def run_agent_repositories_once(
     )
 
     aggregated_exit_code = 0
+    loop_state_store = loop_state_store_factory() if loop_state_store_factory else None
     for context in contexts:
         _logger.info(
             "Running once for repository '%s' (%s).",
@@ -174,6 +177,7 @@ def run_agent_repositories_once(
                 process_runner=process_runner,
                 content_generator=content_generator,
                 run_history_store=run_history_store,
+                loop_state_store=loop_state_store,
                 run_trigger=run_trigger,
                 repo_id=context.repo_id,
                 target_issue=target_issue,

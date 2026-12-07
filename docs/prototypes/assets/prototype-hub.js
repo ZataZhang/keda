@@ -1,6 +1,14 @@
 (() => {
   const prototypeRegistry = [
     {
+      id: 'kc-loop-memory', title: 'Loop 持续记忆与后台学习', project: 'keda', module: 'Console / 定时任务', system: 'Keda Console',
+      form: 'image-state', version: 'v0.2', updatedAt: '2026-12-04', availability: 'available', validationLevel: '设计草图（浏览器未验证）',
+      primaryFlow: '静态查看记忆详情、编辑与冲突三个局部状态；不提供产品交互。',
+      description: '为持续记忆 PRD 固定信息结构。基于真实 Console 定时任务与 Sheet/Dialog，样例数据；不连接生产 API，不代表功能验证。',
+      preview: './kc-loop-memory/assets/target.svg', entry: './kc-loop-memory/index.html', source: './kc-loop-memory/prototype.md',
+      provenance: ['./kc-loop-memory/assets/target.source.md'], relationships: [],
+    },
+    {
       id: 'runner-watchboard', title: 'Agent Runner 值守看板顶部改版', project: 'keda', module: 'Agent Runner / 值守看板', system: 'Keda Console',
       form: 'code-native', version: 'v1.0', updatedAt: '2026-12-03', availability: 'available', validationLevel: 'component preview',
       primaryFlow: '筛选任务并点击任务行，从右侧 Sheet 查看详情。',

@@ -12,7 +12,7 @@ profile ``"generate"``，REPL 用途映射到 profile ``"repl"``；planner 的
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -30,28 +30,100 @@ from backend.core.shared.models.agent_spec import (
     AGENT_PROFILE_REPL,
     PROMPT_DELIVERY_STDIN,
 )
+from backend.core.use_cases.agent_candidate_fallback import effective_fallback_candidates
+from backend.core.use_cases.agent_model_selection import drop_model_selection_for_agent
 from backend.core.use_cases.agent_invocation import (
+    AgentInvocation,
     UnknownProfileError,
     build_agent_invocation,
+    resolve_agent_spec,
     resolve_enforced_read_only_profile,
     resolve_profile_spec,
 )
+from backend.core.shared.models.agent_model_preset import resolve_model_selection
+from backend.infrastructure.child_env import memory_worker_child_environment
 from backend.infrastructure.process_runner import SubprocessRunner
 
 
-@dataclass(frozen=True)
-class _IsolatedContentRequest:
-    """一次隔离内容生成所需的执行选项。"""
+class _ContentInvocationRunner:
+    """使用统一输出协议执行已构造的 agent 调用。"""
 
-    agent_name: str
-    prompt: str
-    profile: str
-    timeout: int | None
-    model_selection: ModelSelection | None
-    directory_prefix: str
+    def __init__(
+        self,
+        process_runner: SubprocessRunner,
+        protocol_registry: IAgentOutputProtocolRegistry,
+    ) -> None:
+        self._process_runner = process_runner
+        self._protocol_registry = protocol_registry
+
+    def run(
+        self,
+        invocation: AgentInvocation,
+        prompt: str,
+        *,
+        timeout: int | None,
+        quiet_output: bool = False,
+    ) -> CommandResult:
+        """运行调用并按 profile 选择结构化协议或普通子进程。"""
+        if invocation.output_protocol != PLAIN_PROTOCOL_ID:
+            protocol = self._protocol_registry.resolve(invocation.output_protocol)
+            return protocol.relay(
+                OutputRelayRequest(
+                    argv=invocation.argv,
+                    cwd=invocation.cwd,
+                    prompt_text=prompt
+                    if invocation.prompt_delivery == PROMPT_DELIVERY_STDIN
+                    else None,
+                    prompt_delivery=invocation.prompt_delivery,
+                    timeout=timeout,
+                    collect_stdout=True,
+                    output_sink=_discard_output if quiet_output else None,
+                    display_sink=_discard_output if quiet_output else None,
+                )
+            )
+        return self._process_runner.run(
+            list(invocation.argv),
+            cwd=invocation.cwd,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            input_text=prompt if invocation.prompt_delivery == PROMPT_DELIVERY_STDIN else None,
+            output_protocol=invocation.output_protocol,
+            output_sink=_discard_output if quiet_output else None,
+        )
 
 
-class SubprocessContentGenerator(IContentGenerator):
+def _create_content_runtime(
+    process_runner: SubprocessRunner,
+    config: AppConfig | None,
+    protocol_registry: IAgentOutputProtocolRegistry | None,
+) -> tuple[AppConfig, _ContentInvocationRunner]:
+    """为内容生成器解析配置并创建共享调用器。"""
+    runtime_config = config or AppConfig()
+    if protocol_registry is None:
+        from backend.engines.agent_runner.output_protocols import get_output_protocol_registry
+
+        protocol_registry = get_output_protocol_registry()
+    return runtime_config, _ContentInvocationRunner(process_runner, protocol_registry)
+
+
+class _ContentGeneratorBase:
+    """共享内容生成器的配置与调用器初始化。"""
+
+    def __init__(
+        self,
+        process_runner: SubprocessRunner,
+        *,
+        config: AppConfig | None = None,
+        protocol_registry: IAgentOutputProtocolRegistry | None = None,
+    ) -> None:
+        """解析运行配置并创建内容调用器。"""
+        self._config, self._invocation_runner = _create_content_runtime(
+            process_runner, config, protocol_registry
+        )
+
+
+class SubprocessContentGenerator(_ContentGeneratorBase, IContentGenerator):
     """Generate content via a read-only local agent subprocess.
 
     Implements ``IContentGenerator`` via duck typing.
@@ -65,24 +137,9 @@ class SubprocessContentGenerator(IContentGenerator):
         config: AppConfig | None = None,
         protocol_registry: IAgentOutputProtocolRegistry | None = None,
     ) -> None:
-        """初始化内容生成器。
-
-        Args:
-            process_runner: 用于启动 agent 子进程的 runner。
-            read_only: 是否以只读方式运行 agent。
-            config: 应用配置，省略时使用默认配置。
-            protocol_registry: agent 输出协议注册表，省略时使用全局注册表。
-        """
-        self._process_runner = process_runner
+        """初始化内容生成器。"""
         self._read_only = read_only
-        self._config = config or AppConfig()
-        if protocol_registry is None:
-            from backend.engines.agent_runner.output_protocols import (
-                get_output_protocol_registry,
-            )
-
-            protocol_registry = get_output_protocol_registry()
-        self._protocol_registry = protocol_registry
+        super().__init__(process_runner, config=config, protocol_registry=protocol_registry)
 
     def generate(
         self,
@@ -139,16 +196,15 @@ class SubprocessContentGenerator(IContentGenerator):
             return CommandResult((), 1, "", str(exc))
         if not profile.read_only_enforced:
             return CommandResult((), 1, "", f"{agent_name} has no enforced tool-disabled profile")
-        return self._generate_in_isolated_directory(
-            _IsolatedContentRequest(
-                agent_name=agent_name,
-                prompt=prompt,
+        with TemporaryDirectory(prefix="kc-pr-copy-") as isolated_dir:
+            return self._generate(
+                agent_name,
+                prompt,
                 profile=AGENT_PROFILE_JUDGE,
+                cwd=Path(isolated_dir),
                 timeout=timeout,
                 model_selection=model_selection,
-                directory_prefix="kc-pr-copy-",
             )
-        )
 
     def generate_isolated_read_only(
         self,
@@ -159,18 +215,7 @@ class SubprocessContentGenerator(IContentGenerator):
         timeout: int | None = None,
         model_selection: ModelSelection | None = None,
     ) -> CommandResult:
-        """在空临时目录中通过强制只读 profile 生成内容。
-
-        Args:
-            agent_name: 已选择的 Agent。
-            prompt: 已包含生成所需材料的完整提示词。
-            profile: 调用方解析出的 ``judge`` 或强制只读 ``generate`` profile。
-            timeout: 调用超时秒数。
-            model_selection: 可选的阶段模型选择。
-
-        Returns:
-            生成结果；profile 不存在或未强制只读时返回非零结果。
-        """
+        """在空临时目录中通过强制只读 profile 生成内容。"""
         safe_profile = resolve_enforced_read_only_profile(agent_name, self._config)
         if safe_profile is None or profile != safe_profile:
             return CommandResult(
@@ -179,31 +224,85 @@ class SubprocessContentGenerator(IContentGenerator):
                 "",
                 f"{agent_name} profile '{profile}' is not the selected enforced read-only profile",
             )
-        return self._generate_in_isolated_directory(
-            _IsolatedContentRequest(
-                agent_name=agent_name,
-                prompt=prompt,
+        with TemporaryDirectory(prefix="kc-safe-content-") as isolated_dir:
+            return self._generate(
+                agent_name,
+                prompt,
                 profile=safe_profile,
+                cwd=Path(isolated_dir),
                 timeout=timeout,
                 model_selection=model_selection,
-                directory_prefix="kc-safe-content-",
             )
-        )
 
-    def _generate_in_isolated_directory(
+    def generate_loop_memory(
         self,
-        request: _IsolatedContentRequest,
-    ) -> CommandResult:
-        """在新建的空目录内启动经 profile 校验的内容生成器。"""
-        with TemporaryDirectory(prefix=request.directory_prefix) as isolated_dir:
-            return self._generate(
-                request.agent_name,
-                request.prompt,
-                profile=request.profile,
-                cwd=Path(isolated_dir),
-                timeout=request.timeout,
-                model_selection=request.model_selection,
-            )
+        prompt: str,
+        *,
+        timeout: int = 120,
+    ) -> tuple[str, CommandResult] | None:
+        """选择安全执行器，在空临时目录和无凭据环境中生成 loop 记忆建议。
+
+        Args:
+            prompt: 已冻结来源与删除抑制约束的 JSON 提示词。
+            timeout: 单次后台生成最长秒数。
+
+        Returns:
+            ``(agent, result)``，或没有已安装强只读 profile 时返回 ``None``。
+        """
+        candidates: list[tuple[str, str | None]] = []
+        preferred_agent = self._config.memory.learning_agent
+        if preferred_agent:
+            candidates.append((preferred_agent, None))
+        candidates.extend(
+            (candidate.agent.strip(), candidate.preset)
+            for candidate in effective_fallback_candidates(self._config)
+        )
+        seen_candidates: set[tuple[str, str | None]] = set()
+        for agent_name, preset_name in candidates:
+            candidate_key = (agent_name, preset_name)
+            if not agent_name or candidate_key in seen_candidates:
+                continue
+            seen_candidates.add(candidate_key)
+            try:
+                agent_spec = resolve_agent_spec(agent_name, self._config)
+            except ValueError:
+                continue
+            if shutil.which(agent_spec.bin) is None:
+                continue
+            safe_profile = self._resolve_enforced_learning_profile(agent_name)
+            if safe_profile is None:
+                continue
+            model_selection = None
+            if preset_name is not None:
+                try:
+                    model_selection = resolve_model_selection(preset_name, self._config)
+                except ValueError:
+                    continue
+                model_selection = drop_model_selection_for_agent(agent_name, model_selection)
+            with TemporaryDirectory(prefix="kc-loop-memory-") as isolated_dir:
+                with memory_worker_child_environment():
+                    result = self._generate(
+                        agent_name,
+                        prompt,
+                        profile=safe_profile,
+                        cwd=Path(isolated_dir),
+                        timeout=timeout,
+                        model_selection=model_selection,
+                        quiet_output=True,
+                    )
+            return agent_name, result
+        return None
+
+    def _resolve_enforced_learning_profile(self, agent_name: str) -> str | None:
+        """按 judge 优先级寻找注册表明确保障的只读 profile。"""
+        for profile_name in (AGENT_PROFILE_JUDGE, AGENT_PROFILE_GENERATE):
+            try:
+                profile_spec = resolve_profile_spec(agent_name, profile_name, self._config)
+            except UnknownProfileError:
+                continue
+            if profile_spec.read_only_enforced:
+                return profile_name
+        return None
 
     def _generate(
         self,
@@ -214,37 +313,25 @@ class SubprocessContentGenerator(IContentGenerator):
         cwd: Path,
         timeout: int | None,
         model_selection: ModelSelection | None,
+        quiet_output: bool = False,
     ) -> CommandResult:
         """按指定 profile 运行进程并收集输出。"""
         invocation = build_agent_invocation(
             agent_name, profile, prompt, cwd, self._config, model_selection=model_selection
         )
-        if invocation.output_protocol != PLAIN_PROTOCOL_ID:
-            protocol = self._protocol_registry.resolve(invocation.output_protocol)
-            return protocol.relay(
-                OutputRelayRequest(
-                    argv=invocation.argv,
-                    cwd=cwd,
-                    prompt_text=prompt
-                    if invocation.prompt_delivery == PROMPT_DELIVERY_STDIN
-                    else None,
-                    prompt_delivery=invocation.prompt_delivery,
-                    timeout=timeout,
-                    collect_stdout=True,
-                )
-            )
-        return self._process_runner.run(
-            list(invocation.argv),
-            cwd=cwd,
-            capture_output=True,
+        return self._invocation_runner.run(
+            invocation,
+            prompt,
             timeout=timeout,
-            check=False,
-            input_text=prompt if invocation.prompt_delivery == PROMPT_DELIVERY_STDIN else None,
-            output_protocol=invocation.output_protocol,
+            quiet_output=quiet_output,
         )
 
 
-class SafePlannerContentGenerator(IContentGenerator):
+def _discard_output(_text: str) -> None:
+    """接收后台 worker 的逐字流，避免污染 CLI/worker stdout。"""
+
+
+class SafePlannerContentGenerator(_ContentGeneratorBase):
     """Generate decision plans via a local agent subprocess.
 
     The planner runs the agent's ``generate`` profile, which the registry
@@ -252,30 +339,6 @@ class SafePlannerContentGenerator(IContentGenerator):
     的 fail-fast 门禁：spec 未声明只读时拒绝启动 agent。Callers are
     responsible for validating and sandboxing the resulting plan.
     """
-
-    def __init__(
-        self,
-        process_runner: SubprocessRunner,
-        *,
-        config: AppConfig | None = None,
-        protocol_registry: IAgentOutputProtocolRegistry | None = None,
-    ) -> None:
-        """初始化 planner 内容生成器。
-
-        Args:
-            process_runner: 用于启动 agent 子进程的 runner。
-            config: 应用配置，省略时使用默认配置。
-            protocol_registry: agent 输出协议注册表，省略时使用全局注册表。
-        """
-        self._process_runner = process_runner
-        self._config = config or AppConfig()
-        if protocol_registry is None:
-            from backend.engines.agent_runner.output_protocols import (
-                get_output_protocol_registry,
-            )
-
-            protocol_registry = get_output_protocol_registry()
-        self._protocol_registry = protocol_registry
 
     def generate(
         self,
@@ -307,28 +370,10 @@ class SafePlannerContentGenerator(IContentGenerator):
             self._config,
             model_selection=model_selection,
         )
-        if invocation.output_protocol != PLAIN_PROTOCOL_ID:
-            protocol = self._protocol_registry.resolve(invocation.output_protocol)
-            return protocol.relay(
-                OutputRelayRequest(
-                    argv=invocation.argv,
-                    cwd=cwd,
-                    prompt_text=prompt
-                    if invocation.prompt_delivery == PROMPT_DELIVERY_STDIN
-                    else None,
-                    prompt_delivery=invocation.prompt_delivery,
-                    timeout=timeout,
-                    collect_stdout=True,
-                )
-            )
-        return self._process_runner.run(
-            list(invocation.argv),
-            cwd=cwd,
-            capture_output=True,
+        return self._invocation_runner.run(
+            invocation,
+            prompt,
             timeout=timeout,
-            check=False,
-            input_text=prompt if invocation.prompt_delivery == PROMPT_DELIVERY_STDIN else None,
-            output_protocol=invocation.output_protocol,
         )
 
 

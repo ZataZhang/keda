@@ -12,6 +12,7 @@ from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
 from backend.core.shared.interfaces.runner_console import IRunHistoryStore
+from backend.core.shared.interfaces.loop_scheduler import ILoopStateStore
 from backend.core.shared.interfaces.runner_live_view import IRunnerLiveView
 from backend.core.shared.models.agent_runner import AppConfig
 from backend.core.shared.models.agent_runner_progress import RunProgressEvent
@@ -45,6 +46,7 @@ class RunOnceRequest:
     process_runner: IProcessRunner
     content_generator: IContentGenerator | None = None
     run_history_store: IRunHistoryStore | None = None
+    loop_state_store: ILoopStateStore | None = None
     run_trigger: str = "cli_run"
     repo_id: str | None = None
     concurrency: int = 1

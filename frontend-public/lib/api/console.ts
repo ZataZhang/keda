@@ -15,6 +15,7 @@ import type {
   ConsoleCreatedIssue,
   ConsoleIssueEntry,
   ConsoleLoopEntry,
+  ConsoleLoopMemory,
   ConsoleLoopRunResult,
   DailyRunTrendEntry,
   DesktopCompanionState,
@@ -762,5 +763,51 @@ export async function runConsoleLoopNow(
 ): Promise<{ result: ConsoleLoopRunResult; loop: ConsoleLoopEntry }> {
   return post<{ result: ConsoleLoopRunResult; loop: ConsoleLoopEntry }>(
     `${BASE_PATH}/console/loops/${encodeURIComponent(loopId)}/run`,
+  );
+}
+
+/** 读取指定 loop 的固定 SQLite memory revision。 */
+export async function fetchConsoleLoopMemory(loopId: string): Promise<ConsoleLoopMemory> {
+  return get<ConsoleLoopMemory>(
+    `${BASE_PATH}/console/loops/${encodeURIComponent(loopId)}/memory`,
+  );
+}
+
+/** 更正或停用条目；revision 冲突由后端返回 409。 */
+export async function patchConsoleLoopMemoryEntry(
+  loopId: string,
+  entryId: string,
+  payload: { expected_revision: number; action: "update" | "disable"; text?: string },
+): Promise<ConsoleLoopMemory> {
+  return patch<ConsoleLoopMemory>(
+    `${BASE_PATH}/console/loops/${encodeURIComponent(loopId)}/memory/entries/${encodeURIComponent(entryId)}`,
+    payload,
+  );
+}
+
+/** 逻辑删除条目，并以 expected_revision 防止覆盖并发更正。 */
+export async function deleteConsoleLoopMemoryEntry(
+  loopId: string,
+  entryId: string,
+  expectedRevision: number,
+): Promise<ConsoleLoopMemory> {
+  await del<void>(
+    `${BASE_PATH}/console/loops/${encodeURIComponent(loopId)}/memory/entries/${encodeURIComponent(entryId)}?expected_revision=${expectedRevision}`,
+  );
+  return fetchConsoleLoopMemory(loopId);
+}
+
+/** 独立更改该 loop 的学习与记忆使用开关。 */
+export async function patchConsoleLoopMemorySettings(
+  loopId: string,
+  payload: {
+    expected_revision: number;
+    learning_enabled?: boolean;
+    use_enabled?: boolean;
+  },
+): Promise<ConsoleLoopMemory> {
+  return patch<ConsoleLoopMemory>(
+    `${BASE_PATH}/console/loops/${encodeURIComponent(loopId)}/memory/settings`,
+    payload,
   );
 }

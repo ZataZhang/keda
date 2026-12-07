@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import psutil
 
 from backend.core.shared.interfaces.runner_console import (
     RunnerProcessKind,
@@ -190,6 +191,40 @@ def test_stop_escalates_to_sigkill_when_sigterm_ignored(tmp_path: Path) -> None:
     stopped = supervisor.stop(record.process_id, timeout_seconds=1)
     assert stopped.status == "killed"
     assert stopped.stopped_at is not None
+
+
+def test_memory_worker_stop_terminates_inherited_process_group(tmp_path: Path) -> None:
+    """停止全局 worker 时也要回收继承其专属会话组的后代。"""
+    supervisor = _make_supervisor(tmp_path)
+    child_process_code = "import time; time.sleep(60)"
+    root_process_code = (
+        "import subprocess, sys, time; "
+        f"child=subprocess.Popen([sys.executable, '-c', {child_process_code!r}]); "
+        "print(child.pid, flush=True); time.sleep(60)"
+    )
+    record = supervisor.spawn(
+        repo_id="__global__",
+        kind=RunnerProcessKind.MEMORY_WORKER,
+        argv=[sys.executable, "-u", "-c", root_process_code],
+        cwd=tmp_path,
+    )
+    child_pid = int(_collect_log(supervisor, record.process_id).strip())
+    assert psutil.pid_exists(child_pid)
+
+    stopped = supervisor.stop(record.process_id, timeout_seconds=5)
+    assert stopped.status in ("stopped", "killed", "exited")
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            child_process = psutil.Process(child_pid)
+        except psutil.NoSuchProcess:
+            break
+        if child_process.status() == psutil.STATUS_ZOMBIE:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail(f"memory worker left its child alive (pid={child_pid})")
 
 
 def test_registry_survives_supervisor_restart(tmp_path: Path) -> None:
@@ -409,6 +444,7 @@ def test_stop_repository_persistent_processes_filters_records() -> None:
             _process_record("p3", "repo-target", RunnerProcessKind.RUN_ONCE, "running"),
             _process_record("p4", "repo-target", RunnerProcessKind.DAEMON, "exited"),
             _process_record("p5", "repo-other", RunnerProcessKind.DAEMON, "running"),
+            _process_record("p6", "__global__", RunnerProcessKind.MEMORY_WORKER, "running"),
         ]
     )
 

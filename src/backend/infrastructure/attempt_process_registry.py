@@ -317,11 +317,35 @@ def terminate_attempt(
     )
 
 
+def terminate_attempts_with_prefix(prefix: str) -> bool:
+    """按进程内登记的所有权证据终止指定前缀下的活跃 attempt。
+
+    Args:
+        prefix: attempt 键前缀；调用方必须限定到自己的生命周期域。
+
+    Returns:
+        所有匹配进程均已退出时返回 ``True``。
+    """
+    with _LOCK:
+        attempt_keys = tuple(key for key in _LIVE_ATTEMPTS if key.startswith(prefix))
+    all_exited = True
+    for attempt_key in attempt_keys:
+        expected = probe_attempt_ownership(attempt_key)
+        if not expected.confirmed:
+            all_exited = False
+            continue
+        outcome = terminate_attempt(attempt_key=attempt_key, expected=expected)
+        if not outcome.cancelled or not outcome.exited:
+            all_exited = False
+    return all_exited
+
+
 __all__ = [
     "LiveAttemptProcess",
     "lookup_live_attempt",
     "probe_attempt_ownership",
     "register_live_attempt",
     "terminate_attempt",
+    "terminate_attempts_with_prefix",
     "unregister_live_attempt",
 ]

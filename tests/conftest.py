@@ -10,7 +10,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
 import pytest
 
@@ -663,11 +663,13 @@ class FakeProcessRunner(IProcessRunner):
         output_protocol: str | None = None,
         env_profile: str | None = None,
         env_allow_extra: Sequence[str] = (),
+        env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
     ) -> CommandResult:
         # attempt_key 是停滞监督的登记键（见 IProcessRunner 端口），假实现不登记
         # 进程，只做记录供断言。
         del env_profile, env_allow_extra
+        self.env_overrides = env_overrides
         self.attempt_keys.append(attempt_key)
         command_list = list(command)
         # When the runner wraps verification commands in ``bash -lc``,

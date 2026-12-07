@@ -25,6 +25,15 @@ from tests.conftest import FakeGitHubClient, FakeProcessRunner
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
+def _fire_context(repo_path: Path, clock: FixedClock) -> cli_loop.LoopFireContext:
+    return cli_loop.LoopFireContext(
+        github_client_factory=lambda _path: FakeGitHubClient(),
+        process_runner=FakeProcessRunner(),
+        clock=clock,
+        repo_resolver=lambda _task: repo_path,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Argparse parity
 # ---------------------------------------------------------------------------
@@ -261,10 +270,10 @@ def test_run_loop_run_now_dry_run(
     rc = cli_loop.run_loop_run_now_command(
         run_ns,
         state_store_factory=state_store_factory,
-        github_client_factory=lambda path: FakeGitHubClient(),
-        process_runner=FakeProcessRunner(),
-        clock=FixedClock(datetime(2026, 6, 23, 7, 30, tzinfo=timezone.utc)),
-        repo_resolver=lambda task: tmp_path,
+        fire_context=_fire_context(
+            tmp_path,
+            FixedClock(datetime(2026, 6, 23, 7, 30, tzinfo=timezone.utc)),
+        ),
     )
     assert rc == 0
 
@@ -283,10 +292,10 @@ def test_run_loop_run_now_missing_loop(tmp_path: Path) -> None:
         cli_loop.run_loop_run_now_command(
             run_ns,
             state_store_factory=lambda: state_store,
-            github_client_factory=lambda path: FakeGitHubClient(),
-            process_runner=FakeProcessRunner(),
-            clock=FixedClock(datetime(2026, 6, 23, 7, 30, tzinfo=timezone.utc)),
-            repo_resolver=lambda task: tmp_path,
+            fire_context=_fire_context(
+                tmp_path,
+                FixedClock(datetime(2026, 6, 23, 7, 30, tzinfo=timezone.utc)),
+            ),
         )
     assert exc_info.value.code == ExitCode.NOT_FOUND
 
@@ -324,10 +333,7 @@ def test_run_loop_daemon_command_dry_run(
     rc = cli_loop.run_loop_daemon_command(
         parsed,
         state_store_factory=state_store_factory,
-        github_client_factory=lambda path: FakeGitHubClient(),
-        process_runner=FakeProcessRunner(),
-        clock=clock,
-        repo_resolver=lambda task: tmp_path,
+        fire_context=_fire_context(tmp_path, clock),
     )
     assert rc == 0
 
@@ -343,9 +349,9 @@ def test_run_loop_daemon_rejects_non_positive_interval(tmp_path: Path) -> None:
     rc = cli_loop.run_loop_daemon_command(
         parsed,
         state_store_factory=lambda: JsonLoopStateStore(tmp_path / "loop-state.json"),
-        github_client_factory=lambda path: FakeGitHubClient(),
-        process_runner=FakeProcessRunner(),
-        clock=FixedClock(datetime(2026, 6, 23, 9, 30, tzinfo=timezone.utc)),
-        repo_resolver=lambda task: tmp_path,
+        fire_context=_fire_context(
+            tmp_path,
+            FixedClock(datetime(2026, 6, 23, 9, 30, tzinfo=timezone.utc)),
+        ),
     )
     assert rc == 1

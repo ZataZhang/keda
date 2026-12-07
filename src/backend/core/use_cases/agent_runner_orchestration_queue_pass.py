@@ -496,6 +496,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
         "agent": agent,
         "content_generator": content_generator,
         "run_history_store": run_history_store,
+        "loop_state_store": request.loop_state_store,
         "run_trigger": run_trigger,
         "effective_repo_id": effective_repo_id,
         "publish_stage": request.publish_stage,

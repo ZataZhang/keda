@@ -205,6 +205,7 @@ export type MonitorSettings = {
 export type RunnerProcessKind =
   | "daemon"
   | "review_daemon"
+  | "memory_worker"
   | "run_once"
   | "review_once"
   | "blocked_continue";
@@ -1857,6 +1858,17 @@ export type RuntimeTaskEntry = {
   finished_at: string | null;
   duration_seconds: number | null;
   last_outcome: string | null;
+  /** 这次运行启动时固定采用的 loop memory revision。 */
+  memory_snapshot?: {
+    revision: number;
+    latest_revision: number | null;
+    summary: string;
+    source_coverage: string;
+    last_outcome: string | null;
+    entries: Array<{ entry_id: string; text: string; origin: string }>;
+    event_cursor: number;
+    captured_at: string;
+  } | null;
   /** 最近一次失败、阻塞或暂缓重试原因；旧后端未提供时为空。 */
   last_error_summary?: string | null;
   /** 调用账本确认的失败生命周期阶段；仅执行器调用确实失败时提供。 */
@@ -1952,4 +1964,47 @@ export type ConsoleLoopRunResult = {
   relative_prd_path: string | null;
   skipped_reason: string | null;
   next_fire_at: string | null;
+};
+
+/** Loop 固定 revision、来源覆盖和后台学习状态。 */
+export type ConsoleLoopMemory = {
+  loop_id: string;
+  scope_id: string;
+  repository_id: string;
+  machine_scope: "local" | string;
+  cross_machine_sync: boolean;
+  revision: number;
+  summary: string;
+  source_coverage: string;
+  covered_event_cursor: number;
+  latest_event_cursor: number;
+  has_older_events: boolean;
+  last_outcome: string | null;
+  learning_status: "paused" | "deferred" | "pending" | "current" | string;
+  pending_count: number;
+  deferred_count: number;
+  worker_status: "running" | "stopped" | "exited" | string;
+  settings: { learning_enabled: boolean; use_enabled: boolean };
+  entries: ConsoleLoopMemoryEntry[];
+  sources: ConsoleLoopMemorySource[];
+};
+
+/** 带版本与来源的 loop 记忆条目。 */
+export type ConsoleLoopMemoryEntry = {
+  entry_id: string;
+  text: string;
+  state: "candidate" | "active" | "disabled" | "deleted" | "superseded" | string;
+  origin: "automatic" | "human" | string;
+  source_event_ids: string[];
+  applicability: string;
+  observed_at: string;
+  supersedes_id: string | null;
+};
+
+/** 不包含原始 payload 的来源引用。 */
+export type ConsoleLoopMemorySource = {
+  event_id: string;
+  kind: string;
+  source_run_id: string;
+  occurred_at: string;
 };

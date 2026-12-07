@@ -177,6 +177,28 @@ def test_fire_loop_writes_prd_and_creates_issue(
     assert persisted.next_fire_at is not None
     # next fire should be after the fire time
     assert persisted.next_fire_at > persisted.last_fire_at
+    assert state_store.find_loop_memory_occurrence(repo_id="fire-demo", issue_number=101)
+
+
+def test_fire_loop_memory_disabled_does_not_persist_memory_occurrence(
+    task: LoopTask, repo_path: Path, tmp_path: Path
+) -> None:
+    fake_github = FakeGitHubClient(issue_url="https://github.com/example/fire-demo/issues/102")
+    fake_github.set_list_issues_by_label_result([])
+    state_store = JsonLoopStateStore(tmp_path / "loop-state.json")
+
+    result = fire_loop(
+        task,
+        repo_path=repo_path,
+        github_client=fake_github,
+        process_runner=FakeProcessRunner(),
+        state_store=state_store,
+        clock=FixedClock(datetime(2026, 6, 23, 8, 0, tzinfo=timezone.utc)),
+        memory_enabled=False,
+    )
+
+    assert result.status is LoopFireStatus.FIRED
+    assert state_store.find_loop_memory_occurrence(repo_id="fire-demo", issue_number=102) is None
 
 
 def test_fire_loop_dry_run_writes_nothing(task: LoopTask, repo_path: Path, tmp_path: Path) -> None:

@@ -11,6 +11,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime
 
+from backend.core.shared.interfaces.loop_memory import LoopMemoryOccurrence
 from backend.core.shared.models.loop import LoopTask
 
 
@@ -36,6 +37,16 @@ class ILoopStateStore(ABC):
     @abstractmethod
     def delete_task(self, loop_id: str) -> bool:
         """Remove a task by id, returning whether anything was removed."""
+
+    @abstractmethod
+    def record_loop_memory_occurrence(self, occurrence: LoopMemoryOccurrence) -> None:
+        """原子保存 loop fire 创建的 Issue 与稳定 memory scope 绑定。"""
+
+    @abstractmethod
+    def find_loop_memory_occurrence(
+        self, *, repo_id: str, issue_number: int
+    ) -> LoopMemoryOccurrence | None:
+        """按仓库和 Issue 编号查找 occurrence，不通过标签推断归属。"""
 
     @abstractmethod
     def load(self) -> None:

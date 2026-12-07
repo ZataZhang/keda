@@ -21,7 +21,7 @@ from backend.core.shared.interfaces.agent_output_protocol import (
 from backend.core.shared.interfaces.output_timestamps import format_timestamped_line
 from backend.core.shared.models.agent_runner import CommandResult
 from backend.core.shared.models.agent_spec import PROMPT_DELIVERY_STDIN
-from backend.infrastructure.child_env import build_sanitized_child_env
+from backend.infrastructure.child_env import build_sanitized_child_env, merge_child_env_overrides
 from backend.infrastructure.agent_model_config_snapshot import observe_relay_model_config
 from backend.infrastructure.logging.logger import logger
 
@@ -38,7 +38,7 @@ class PlainOutputProtocol:
         process = subprocess.Popen(
             list(request.argv),
             cwd=request.cwd,
-            env=build_sanitized_child_env(),
+            env=merge_child_env_overrides(build_sanitized_child_env(), request.env_overrides),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.PIPE if write_stdin else subprocess.DEVNULL,

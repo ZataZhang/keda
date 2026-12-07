@@ -344,7 +344,7 @@ class MemoryConfig:
             ``build_prompt`` invocation.
         auto_promote: Whether the runner may auto-move drafts to a
             promoted-skills directory once thresholds are met.
-        learning_agent: 可选的 skill 蒸馏执行器首选项；不具备强制只读 profile 时继续检查回退链。
+        learning_agent: 首选的 loop 后台学习执行器；只接受具备强制只读能力的 profile，否则继续检查回退链。
         auto_promote_threshold: Minimum ``usage_count`` required to
             auto-promote a draft.
         auto_promote_min_success_rate: Minimum ``success_count /

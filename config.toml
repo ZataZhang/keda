@@ -761,12 +761,11 @@ promoted_skills_dirs = [".kedacode/skills"]
 top_k_skills = 3
 top_k_facts = 5
 # 是否自动将满足条件的 skill 草稿晋升到 promoted_skills_dirs；默认关闭。
-# 只有存在真实使用观测时才允许自动晋升。自动提炼只创建草稿，不会伪造 usage_count，
-# 因此当前生成的草稿仍需人工审核与晋升；设为 true 才启用满足阈值后的自动晋升。
+# Loop 自动记忆不通过 skill 草稿晋升；只有存在真实使用观测时才允许自动晋升。
 auto_promote = false
 auto_promote_threshold = 3
 auto_promote_min_success_rate = 1.0
-# 可选的安全学习执行器首选项；必须具备强制只读 profile，否则会继续检查回退链。
+# 可选的 Loop 后台学习执行器首选项；必须具备强制只读 profile，未配置时按回退链选择。
 # learning_agent = "codex"
 
 [agent_runner.safety]

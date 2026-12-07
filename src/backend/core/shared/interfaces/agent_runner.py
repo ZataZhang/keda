@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -156,6 +156,7 @@ class IProcessRunner(ABC):
         output_protocol: str | None = None,
         env_profile: str | None = None,
         env_allow_extra: Sequence[str] = (),
+        env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> CommandResult:
@@ -282,6 +283,14 @@ class IProcessRunner(ABC):
                 "cancellation; no signal was sent"
             ),
         )
+
+    def terminate_memory_worker_children(self) -> bool:
+        """终止当前 worker 进程创建并登记的学习生成子进程。
+
+        Returns:
+            所有登记的学习生成进程均已退出时返回 ``True``；适配器默认不执行信号操作。
+        """
+        return False
 
 
 class IAgentTranscriptRunner(ABC):

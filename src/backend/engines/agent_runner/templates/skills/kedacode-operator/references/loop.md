@@ -39,6 +39,32 @@ The next fire of an `agent-daemon` loop waits while any open `loop/<id>` Issue e
 - An edited recipe has no effect: re-register it with `kc loop create <id> --recipe <path> --force`.
 - Remove a loop for good: `kc loop cancel <id>`.
 
+## Loop memory
+
+Loop memory is stored locally and follows the registered loop's stable scope identity across its worktrees. The Runner injects the fixed revision and uncovered run results at startup; the independent worker may lag without delaying a loop run. A pushed commit and a published PR are recorded as different outcomes. Project-level automatic memories remain candidates, and `auto_promote` defaults to `false`.
+
+Inspect and edit a loop through the CLI or the Console memory sheet:
+
+```bash
+kc memory show --repo-id <repo-id> --loop <loop-id> --json
+kc memory update --repo-id <repo-id> --loop <loop-id> --entry <entry-id> \
+  --expected-revision <revision> --text 'Corrected experience' --json
+kc memory disable --repo-id <repo-id> --loop <loop-id> --entry <entry-id> \
+  --expected-revision <revision> --json
+kc memory delete --repo-id <repo-id> --loop <loop-id> --entry <entry-id> \
+  --expected-revision <revision> --json
+kc memory set --repo-id <repo-id> --loop <loop-id> --expected-revision <revision> \
+  --no-learning-enabled --json
+kc memory process --once --repo-id <repo-id> --json
+kc memory worker start --json
+kc memory worker status --json
+kc memory worker stop --json
+```
+
+Every write uses the visible `expected_revision`. On a conflict, refresh the loop view and reapply the change; the Console keeps the edit text. `delete` is a logical deletion that suppresses automatic replay, not physical erasure from logs or backups. Learning and use can be paused independently; pausing either one does not pause the business loop. Windows supports `memory process --once`; the managed persistent worker is supported on macOS/Linux only. When no installed agent has an enforced `judge` profile or an explicitly enforced read-only `generate` profile, the queued job is reported as `deferred`. The persistent worker does not loop over deferred jobs; a maintainer can explicitly advance one with `kc memory process --once` after fixing the cause.
+
+`kc memory note --text ...` is an optional observation for the current registered run. It inherits `KC_RUN_ID` and `KC_REPO_ID` when invoked from an agent process and rejects an unknown run/repository pairing. Notes do not activate rules directly and are not required for delivery.
+
 ## Related
 
 Keeping the daemon that advances an `agent-daemon` loop alive is the 后台跑 route (`${CODEBUDDY_SKILL_DIR}/references/daemon.md`); the Issue a fire creates is then handled like any other Issue (`${CODEBUDDY_SKILL_DIR}/references/triage.md` when it gets stuck). The full recipe reference is `docs/guides/loop.md`.

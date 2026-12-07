@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.api.routes import agent_runner_console_loops
+from backend.core.shared.interfaces.loop_memory import LoopMemoryOccurrence
 from backend.core.shared.interfaces.loop_scheduler import ILoopStateStore
 from backend.core.shared.models.loop import (
     LoopFireResult,
@@ -25,6 +26,7 @@ class _InMemoryLoopStateStore(ILoopStateStore):
 
     def __init__(self, initial_tasks: list[LoopTask]) -> None:
         self._tasks: dict[str, LoopTask] = {task.id: task for task in initial_tasks}
+        self._occurrences: dict[tuple[str, int], LoopMemoryOccurrence] = {}
 
     def load(self) -> None:
         return None
@@ -43,6 +45,14 @@ class _InMemoryLoopStateStore(ILoopStateStore):
 
     def list_tasks(self) -> list[LoopTask]:
         return sorted(self._tasks.values(), key=lambda task: task.id)
+
+    def record_loop_memory_occurrence(self, occurrence: LoopMemoryOccurrence) -> None:
+        self._occurrences[(occurrence.repo_id, occurrence.issue_number)] = occurrence
+
+    def find_loop_memory_occurrence(
+        self, *, repo_id: str, issue_number: int
+    ) -> LoopMemoryOccurrence | None:
+        return self._occurrences.get((repo_id, issue_number))
 
 
 def _sample_loop_task(
@@ -146,6 +156,11 @@ def test_run_console_loop_now_delegates_to_fire_loop(monkeypatch, tmp_path: Path
         agent_runner_console_loops,
         "_resolve_loop_repo_path",
         lambda _task: tmp_path,
+    )
+    monkeypatch.setattr(
+        agent_runner_console_loops,
+        "_loop_memory_enabled",
+        lambda _task: True,
     )
     monkeypatch.setattr(
         agent_runner_console_loops,

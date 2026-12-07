@@ -586,6 +586,7 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                             clock=loop_clock,
                             content_generator=content_generator,
                             labels_config=context.config.labels,
+                            memory_enabled=context.config.memory.enabled,
                             agents=context.config.agents,
                         )
                     )
@@ -792,6 +793,7 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                     process_runner=process_runner,
                     content_generator=content_generator,
                     run_history_store=run_history_store,
+                    loop_state_store=loop_state_store,
                     run_trigger=run_trigger,
                     repo_id=context.repo_id,
                     concurrency=execution_ceiling,

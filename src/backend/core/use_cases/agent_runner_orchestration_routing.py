@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
+from backend.core.shared.interfaces.loop_memory import LoopMemoryView
+from backend.core.shared.interfaces.loop_scheduler import ILoopStateStore
 from backend.core.shared.interfaces.runner_console import (
     IRunHistoryStore,
     PrdLifecycleEventRecord,
@@ -20,6 +23,10 @@ from backend.core.use_cases.agent_invocation_tracing import (
     build_invocation_trace_context,
 )
 from backend.core.use_cases.agent_runner_lifecycle_progress import lifecycle_progress_scope
+from backend.core.use_cases.loop_memory import (
+    bound_loop_memory_view,
+    register_active_loop_memory_run,
+)
 from backend.core.use_cases.agent_runner_output_routing import (
     _OutputRoutedProcessRunner,
     issue_output_routing,
@@ -116,22 +123,60 @@ def _process_routed_issue(
                 progress_sink = (
                     emit_issue_progress if routing.progress_callback is not None else None
                 )
-                with bound_invocation_trace_context(
-                    build_invocation_trace_context(
-                        repo_id=routing.effective_repo_id,
-                        issue_number=issue.number,
-                        run_history_store=routing.run_history_store,
-                    )
-                ):
-                    with lifecycle_progress_scope(progress_sink):
-                        return routing.process_issue(
-                            issue,
-                            issue_kind,
-                            github_client=routing.github_client,
-                            process_runner=scoped_runner,
-                            output_view=routing.output_view,
-                            **routing.process_kwargs,
+                trace_context = build_invocation_trace_context(
+                    repo_id=routing.effective_repo_id,
+                    issue_number=issue.number,
+                    run_history_store=routing.run_history_store,
+                )
+                loop_view: LoopMemoryView | None = None
+                process_kwargs = dict(routing.process_kwargs)
+                loop_state_store = process_kwargs.pop("loop_state_store", None)
+                app_config = process_kwargs.get("config")
+                memory_store = routing.run_history_store
+                if (
+                    trace_context is not None
+                    and isinstance(loop_state_store, ILoopStateStore)
+                    and memory_store is not None
+                    and all(
+                        callable(getattr(memory_store, name, None))
+                        for name in (
+                            "ensure_loop_memory_scope",
+                            "get_loop_memory_view",
+                            "register_loop_memory_run",
                         )
+                    )
+                    and getattr(getattr(app_config, "memory", None), "enabled", False)
+                ):
+                    try:
+                        registered = register_active_loop_memory_run(
+                            store=memory_store,  # type: ignore[arg-type]
+                            loop_state_store=loop_state_store,
+                            repo_id=routing.effective_repo_id,
+                            issue_number=issue.number,
+                            issue_url=issue.url,
+                            run_id=trace_context.run_id,
+                            started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                            memory_enabled=True,
+                        )
+                        if registered is not None:
+                            _, loop_view = registered
+                    except Exception as memory_exc:  # noqa: BLE001 - 记忆是交付旁路。
+                        _logger.warning(
+                            "Loop memory pre-registration failed for Issue #%d: %s",
+                            issue.number,
+                            memory_exc,
+                        )
+                with bound_invocation_trace_context(trace_context):
+                    with bound_loop_memory_view(loop_view):
+                        with lifecycle_progress_scope(progress_sink):
+                            return routing.process_issue(
+                                issue,
+                                issue_kind,
+                                github_client=routing.github_client,
+                                process_runner=scoped_runner,
+                                output_view=routing.output_view,
+                                **process_kwargs,
+                            )
     except Exception as exc:  # noqa: BLE001 - 单个 Issue 的 I/O 不应中断本轮。
         _logger.error("Output routing failed for Issue #%d: %s", issue.number, exc)
         return 1

@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from backend.api import cli as _cli
 from backend.api.agent_runner_views.live_terminal import create_output_view
 from backend.api.cli_console import console, error_console
 from backend.api.cli_exit_codes import ExitCode
@@ -83,6 +82,8 @@ _SANDBOX_APPROVAL_MARKERS: tuple[str, ...] = (
 
 def run_ask_command(ctx: ParsedCommandContext) -> int:
     """``kc ask``: natural-language decision entrypoint."""
+    from backend.api import cli as _cli
+
     context = resolve_initialized_repository_target(ctx, "ask")
     _cli._ensure_gh_auth_or_prompt(context.repo_path, ctx.process_runner)
     github_client = _cli.create_github_client(context.repo_path, ctx.process_runner)
@@ -194,6 +195,8 @@ def run_session_command(ctx: ParsedCommandContext) -> int:
 
 def run_repl_command(ctx: ParsedCommandContext) -> int:
     """``kc repl``: interactive REPL session."""
+    from backend.api import cli as _cli
+
     contexts = _cli._resolve_cli_repository_targets(
         parsed=ctx.parsed,
         runner_settings=ctx.runner_settings,
@@ -235,6 +238,8 @@ def run_repl_command(ctx: ParsedCommandContext) -> int:
 
 def run_deliberate_command(ctx: ParsedCommandContext) -> int:
     """``kc deliberate``: multi-agent deliberation session."""
+    from backend.api import cli as _cli
+
     contexts = _cli._resolve_cli_repository_targets(
         parsed=ctx.parsed,
         runner_settings=ctx.runner_settings,

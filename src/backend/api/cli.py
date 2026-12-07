@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import shlex
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,18 +33,22 @@ from backend.api.cli_output import (
     resolve_output_format,
     route_logs_to_stderr,
 )
-from backend.api.cli_parsed_commands import (
+
+# ``python -m backend.api.cli`` and the console-script entrypoint must share one
+# module object because command handlers import this module for legacy helpers.
+sys.modules.setdefault("backend.api.cli", sys.modules[__name__])
+
+from backend.api.cli_parsed_commands import (  # noqa: E402 - alias 注册后再打破 handler 循环导入
     ParsedCommandContext,
     dispatch_parsed_command,
 )
-from backend.core.use_cases.agent_runner_factory import (
-    build_app_config,
+from backend.core.use_cases.agent_runner_factory import (  # noqa: E402 - 延迟至 cli 别名注册后导入
     create_github_client,
     create_process_runner,
     ensure_standard_executable_path,
     logger,
 )
-from backend.core.use_cases.agent_runner_repository_local import (
+from backend.core.use_cases.agent_runner_repository_local import (  # noqa: E402 - 延迟至 cli 别名注册后导入
     RepositoryNotInitializedError,
 )
 
@@ -90,7 +95,11 @@ def _resolve_loop_target_repository(
 
 def _run_loop_command(parsed: argparse.Namespace, process_runner) -> int:
     """Dispatch ``kc loop ...`` and ``kc loop-daemon`` commands."""
-    from backend.api.cli_loop import build_schedule_from_args, logger as loop_logger
+    from backend.api.cli_loop import (
+        LoopFireContext,
+        build_schedule_from_args,
+        logger as loop_logger,
+    )
 
     runner_settings = get_agent_runner_settings()
 
@@ -103,8 +112,8 @@ def _run_loop_command(parsed: argparse.Namespace, process_runner) -> int:
     def _content_generator_factory(repo_path: Path):
         return create_content_generator(process_runner)
 
-    def _repo_resolver(task):
-        """Resolve the on-disk path of the repository a loop targets."""
+    def _resolve_loop_context(task):
+        """Resolve repository path and local feature switches for one loop."""
         explicit_repo_id = getattr(parsed, "loop_repo_id", None)
         explicit_repo = getattr(parsed, "loop_repo", None)
         context = _resolve_loop_target_repository(
@@ -118,7 +127,24 @@ def _run_loop_command(parsed: argparse.Namespace, process_runner) -> int:
                 "not registered. Run `kc registry list` or pass "
                 "`--repo-id` / `--repo` to target a specific repository."
             )
-        return context.repo_path
+        return context
+
+    def _repo_resolver(task):
+        """Resolve the on-disk path of the repository a loop targets."""
+        return _resolve_loop_context(task).repo_path
+
+    def _memory_enabled_resolver(task):
+        """Read the selected repository's total memory switch."""
+        return _resolve_loop_context(task).config.memory.enabled
+
+    fire_context = LoopFireContext(
+        github_client_factory=_github_client_factory,
+        process_runner=process_runner,
+        clock=create_loop_clock(),
+        repo_resolver=_repo_resolver,
+        content_generator_factory=_content_generator_factory,
+        memory_enabled_resolver=_memory_enabled_resolver,
+    )
 
     command = parsed.command
 
@@ -137,25 +163,23 @@ def _run_loop_command(parsed: argparse.Namespace, process_runner) -> int:
     # The remaining commands need clock + repo resolution. Validate the
     # --cron/--every combination up front so the user gets a friendly
     # error before we touch the loop state.
-    if command in {"loop run", "loop-daemon"}:
-        if command == "loop run":
-            try:
-                build_schedule_from_args(parsed)
-            except ValueError as exc:
-                loop_logger.error("%s", exc)
-                return 1
-        app_config = build_app_config()
-        handler = run_loop_run_now_command if command == "loop run" else run_loop_daemon_command
-        return handler(
+    if command == "loop run":
+        try:
+            build_schedule_from_args(parsed)
+        except ValueError as exc:
+            loop_logger.error("%s", exc)
+            return 1
+        return run_loop_run_now_command(
             parsed,
             state_store_factory=_state_store_factory,
-            github_client_factory=_github_client_factory,
-            process_runner=process_runner,
-            clock=create_loop_clock(),
-            repo_resolver=_repo_resolver,
-            content_generator_factory=_content_generator_factory,
-            labels_config=app_config.labels,
-            agents=app_config.agents,
+            fire_context=fire_context,
+        )
+
+    if command == "loop-daemon":
+        return run_loop_daemon_command(
+            parsed,
+            state_store_factory=_state_store_factory,
+            fire_context=fire_context,
         )
 
     loop_logger.error("Unsupported loop command: %s", command)

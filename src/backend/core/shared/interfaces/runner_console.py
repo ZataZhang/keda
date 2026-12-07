@@ -34,13 +34,20 @@ class RunnerProcessKind(str, Enum):
 
     DAEMON = "daemon"
     REVIEW_DAEMON = "review_daemon"
+    MEMORY_WORKER = "memory_worker"
     RUN_ONCE = "run_once"
     REVIEW_ONCE = "review_once"
     BLOCKED_CONTINUE = "blocked_continue"
 
 
 #: 常驻类进程：同一 (repo_id, kind) 同时只允许一个 running 实例。
-PERSISTENT_PROCESS_KINDS = frozenset({RunnerProcessKind.DAEMON, RunnerProcessKind.REVIEW_DAEMON})
+PERSISTENT_PROCESS_KINDS = frozenset(
+    {
+        RunnerProcessKind.DAEMON,
+        RunnerProcessKind.REVIEW_DAEMON,
+        RunnerProcessKind.MEMORY_WORKER,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -223,6 +230,32 @@ class IRunnerProcessSupervisor(ABC):
             RunnerProcessRecord: 新进程的登记记录（status 为 running）。
         """
         ...
+
+    def spawn_unique(
+        self,
+        *,
+        repo_id: str,
+        kind: RunnerProcessKind,
+        argv: Sequence[str],
+        cwd: Path,
+    ) -> RunnerProcessRecord:
+        """按 ``(repo_id, kind)`` 去重启动常驻进程。
+
+        存储适配器可覆盖此默认实现以提供跨进程原子互斥。
+        """
+        existing = next(
+            (
+                record
+                for record in self.list_processes()
+                if record.repo_id == repo_id
+                and getattr(record.kind, "value", record.kind) == kind.value
+                and record.status == "running"
+            ),
+            None,
+        )
+        if existing is not None:
+            return existing
+        return self.spawn(repo_id=repo_id, kind=kind, argv=argv, cwd=cwd)
 
     @abstractmethod
     def list_processes(self) -> list[RunnerProcessRecord]:
