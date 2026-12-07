@@ -88,7 +88,7 @@ class RuntimeTask:
         waiting_reason: 等待原因：queued、dependency、human_review、ci 或 recheck；非等待时为空。
         review_daemon_running: 本机 PR 值守进程是否存活；未探测或读取失败时为空。
         phase: 最近一次观测到的生命周期阶段名。
-        pipeline_stage: 最近一次 Agent 调用映射到的六个流水线节点之一；无法映射时为空。
+        pipeline_stage: 最近一次可映射到六个流水线节点的 Agent 调用；内容生成等不可映射调用会被跳过，本轮没有可映射调用时为空。
         agent: 最近一次运行选择的 Agent 名称。
         unclosed_invocation_executor: 当前运行会话里最近一次尚无结束事件的调用执行器。
         unclosed_invocation_model: 该未收口调用实际请求的模型；未请求模型时为空。

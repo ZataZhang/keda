@@ -41,6 +41,7 @@ from backend.core.shared.models.runtime_task import (
 )
 from backend.core.use_cases.agent_invocation_tracing import (
     OUTCOME_UNCLOSED,
+    InvocationTimelineRow,
     build_invocation_timeline,
     resolve_invocation_store,
 )
@@ -629,6 +630,25 @@ def _enrich_from_attempt(
     )
 
 
+def _latest_mapped_pipeline_stage(rows: Sequence[InvocationTimelineRow]) -> str | None:
+    """从最近一次调用向前找第一个能映射到流水线节点的阶段。
+
+    内容生成等非流水线调用可能排在本轮最后一条；它们不应清空本轮此前已经
+    记录的实现、修复等阶段，因此这里只跳过不可映射的调用，而不是取最后一行。
+
+    Args:
+        rows: 本轮运行窗口内的调用时间线，按开始顺序排列。
+
+    Returns:
+        最近一个可映射的流水线节点键；本轮没有任何可映射调用时为 ``None``。
+    """
+    for row in reversed(rows):
+        stage = lifecycle_stage_for_invocation_phase(row.phase)
+        if stage is not None:
+            return stage
+    return None
+
+
 def _enrich_from_latest_invocation(
     task: RuntimeTask,
     *,
@@ -685,7 +705,7 @@ def _enrich_from_latest_invocation(
         return task
 
     task_updates: dict[str, str | None] = {
-        "pipeline_stage": lifecycle_stage_for_invocation_phase(latest_invocation.phase)
+        "pipeline_stage": _latest_mapped_pipeline_stage(invocation_rows)
     }
     if task.status is RuntimeTaskStatus.RUNNING and latest_invocation.outcome == OUTCOME_UNCLOSED:
         task_updates.update(

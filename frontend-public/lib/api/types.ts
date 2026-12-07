@@ -1841,7 +1841,7 @@ export type RuntimeTaskEntry = {
   last_observed_at?: string | null;
   /** 监控异常类型，与状态来源分开呈现。 */
   anomaly_types: AnomalyType[];
-  /** 最近一次 Agent 调用对应的主流水线节点；只取六个配置节点，无法映射时为空。 */
+  /** 最近一次可映射的主流水线节点；跳过内容生成等不可映射调用，本轮没有可映射调用时为空。 */
   pipeline_stage: RuntimePipelineStage | null;
   phase: string | null;
   agent: string | null;

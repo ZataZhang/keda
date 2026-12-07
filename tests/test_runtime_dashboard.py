@@ -485,6 +485,135 @@ def test_failed_executor_run_includes_diagnosis_and_failed_executors(tmp_path) -
     assert "实现执行器：codex" in task.failure_reason
 
 
+def _append_invocation(
+    store: SqliteConsoleStore,
+    *,
+    issue_number: int,
+    invocation_id: str,
+    phase: str,
+    started_at: str,
+    finished_at: str | None,
+    agent: str = "codex",
+) -> None:
+    """按真实事件形状写入一次调用，供阶段选择用例复用。"""
+    detail = {"outcome": "ok"} if finished_at else {}
+    events = [("invocation_started", started_at, {})]
+    if finished_at is not None:
+        events.append(("invocation_finished", finished_at, detail))
+    for event_type, occurred_at, event_detail in events:
+        store.append_invocation_event(
+            InvocationEventRecord(
+                run_id=f"keda#issue-{issue_number}#run-1",
+                event_key=f"{invocation_id}:{event_type}",
+                event_type=event_type,
+                invocation_id=invocation_id,
+                repo_id="keda",
+                issue_number=issue_number,
+                phase=phase,
+                role="implementer",
+                agent=agent,
+                occurred_at=occurred_at,
+                detail_json=json.dumps(event_detail),
+            )
+        )
+
+
+def _seed_running_lifecycle(store: SqliteConsoleStore, issue_number: int) -> str:
+    """铺一条未收口的生命周期会话，返回会话开始时间。"""
+    started_at = _iso(-30)
+    store.upsert_lifecycle_run(
+        PrdLifecycleRunRecord(
+            run_id=f"run-{issue_number}",
+            repo_id="keda",
+            prd_path="tasks/pending/P1-FEAT-demo.md",
+            issue_number=issue_number,
+            trigger="console_run",
+            started_at=started_at,
+            finished_at=None,
+            outcome=None,
+            history_complete=True,
+        )
+    )
+    return started_at
+
+
+def test_pipeline_stage_falls_back_past_content_generation(tmp_path) -> None:
+    """本轮最后一条是不可映射的内容生成调用时，仍显示此前的实现阶段。"""
+    store = _store(tmp_path)
+    _seed_snapshot(store, "keda", [])
+    _seed_running_lifecycle(store, 322)
+    _append_invocation(
+        store,
+        issue_number=322,
+        invocation_id="impl-1",
+        phase="implementation",
+        started_at=_iso(-25),
+        finished_at=_iso(-10),
+    )
+    _append_invocation(
+        store,
+        issue_number=322,
+        invocation_id="content-1",
+        phase="content_generation",
+        started_at=_iso(-9),
+        finished_at=_iso(-8),
+        agent="codebuddy",
+    )
+
+    task = _summary(store, ["keda"]).tasks[0]
+
+    assert task.pipeline_stage == "implementation"
+
+
+def test_pipeline_stage_stays_empty_without_mappable_invocation(tmp_path) -> None:
+    """只有内容生成调用时没有可映射阶段，不能凭空推测环节。"""
+    store = _store(tmp_path)
+    _seed_snapshot(store, "keda", [])
+    _seed_running_lifecycle(store, 323)
+    _append_invocation(
+        store,
+        issue_number=323,
+        invocation_id="content-1",
+        phase="content_generation",
+        started_at=_iso(-9),
+        finished_at=_iso(-8),
+        agent="codebuddy",
+    )
+
+    task = _summary(store, ["keda"]).tasks[0]
+
+    assert task.pipeline_stage is None
+
+
+def test_unclosed_content_generation_keeps_executor_but_not_stage(tmp_path) -> None:
+    """未收口的末尾调用仍披露执行器，但阶段回退到最近可映射调用。"""
+    store = _store(tmp_path)
+    _seed_snapshot(store, "keda", [])
+    _seed_running_lifecycle(store, 324)
+    _append_invocation(
+        store,
+        issue_number=324,
+        invocation_id="impl-1",
+        phase="implementation",
+        started_at=_iso(-25),
+        finished_at=_iso(-10),
+    )
+    _append_invocation(
+        store,
+        issue_number=324,
+        invocation_id="content-1",
+        phase="content_generation",
+        started_at=_iso(-9),
+        finished_at=None,
+        agent="codebuddy",
+    )
+
+    task = _summary(store, ["keda"]).tasks[0]
+
+    assert task.pipeline_stage == "implementation"
+    assert task.unclosed_invocation_executor == "codebuddy"
+
+
 def test_unregistered_repository_history_stays_off_the_board(tmp_path) -> None:
     """已注销仓库的历史运行不得带着旧 Issue 身份回到看板（FR-2 数据来源边界）。"""
     store = _store(tmp_path)
