@@ -7,9 +7,11 @@ from tests.support.agent_runner import confirm_legacy_workspace
 import base64
 from io import StringIO
 import json
+import os
 import shutil
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -170,7 +172,7 @@ def test_cleanup_skips_dirty_worktree_by_default(tmp_path: Path) -> None:
     branch_result = cleanup_result.branches[0]
     assert branch_result.status is WorktreeCleanupStatus.SKIPPED
     assert "uncommitted changes" in branch_result.reason
-    assert branch_result.remote_delete_command is None
+    assert branch_result.remote_delete_hint is None
     assert "issue-9" in _local_branch_names(repo_path)
     assert worktree_path.exists()
 
@@ -211,7 +213,8 @@ def test_cleanup_skips_when_remote_branch_still_exists(tmp_path: Path) -> None:
     branch_result = cleanup_result.branches[0]
     assert branch_result.status is WorktreeCleanupStatus.SKIPPED
     assert branch_result.reason == "remote branch origin/issue-10 still exists"
-    assert branch_result.remote_delete_command == (
+    assert branch_result.remote_delete_hint is not None
+    assert branch_result.remote_delete_hint.command == (
         "git",
         "push",
         "origin",
@@ -249,6 +252,10 @@ def test_cli_worktree_cleanup_prints_remote_branch_delete_hint(
     assert exit_code == 0
     output_lines = (captured_output.out + captured_output.err).splitlines()
     assert f"Run: {command_hint}" in [output_line.strip() for output_line in output_lines]
+    assert "Issue state, activity, and merge status were not checked." in captured_output.out
+    assert (
+        "Confirm the remote branch is no longer needed before deleting it." in captured_output.out
+    )
     assert "issue-34" in _local_branch_names(repo_path)
     assert worktree_path.exists()
     assert "refs/heads/issue-34" in _run_git(repo_path, "ls-remote", "origin").stdout
@@ -331,6 +338,328 @@ def test_cleanup_hint_uses_posix_for_ambiguous_powershell_quotes(quote: str) -> 
 
     assert len(hints) == 1
     assert shlex.split(hints[0].removeprefix("Run (POSIX shell / Git Bash): ")) == list(command)
+
+
+def _init_cleanup_hint_repository(tmp_path: Path, source_ref: str) -> Path:
+    """用 Git plumbing 创建隔离仓库，允许检查远端分支而不推送。"""
+    remote_path = tmp_path / "origin.git"
+    repo_path = tmp_path / "target"
+    _run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote_path))
+    repo_path.mkdir()
+    _run_git(repo_path, "init", "--initial-branch=main")
+    _run_git(repo_path, "config", "user.email", "test@example.com")
+    _run_git(repo_path, "config", "user.name", "Test User")
+    empty_tree = subprocess.run(
+        ["git", "mktree"],
+        cwd=repo_path,
+        input="",
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout.strip()
+    initial_commit = _run_git(repo_path, "commit-tree", empty_tree, "-m", "init").stdout.strip()
+    _run_git(repo_path, "update-ref", "refs/heads/main", initial_commit)
+    _run_git(repo_path, "branch", "issue-40", "main")
+    _run_git(repo_path, "remote", "add", "origin", str(remote_path))
+    _run_git(
+        remote_path,
+        "fetch",
+        str(repo_path),
+        "refs/heads/main:refs/heads/main",
+        f"refs/heads/issue-40:{source_ref}",
+    )
+    _configure_cleanup(repo_path)
+    return repo_path
+
+
+@pytest.mark.parametrize(
+    ("refspec", "source_ref"),
+    [
+        ("+refs/heads/team/*:refs/remotes/origin/*", "refs/heads/team/issue-40"),
+        ("+refs/heads/renamed:refs/remotes/origin/issue-40", "refs/heads/renamed"),
+    ],
+)
+def test_cleanup_hint_uses_source_branch_from_fetch_refspec(
+    tmp_path: Path, refspec: str, source_ref: str
+) -> None:
+    """跟踪引用映射到其他来源分支时，命令应指向该来源。"""
+    repo_path = _init_cleanup_hint_repository(tmp_path, source_ref)
+    _run_git(repo_path, "config", "--replace-all", "remote.origin.fetch", refspec)
+    _run_git(repo_path, "config", "remote.origin.tagOpt", "--no-tags")
+    remote_path = tmp_path / "origin.git"
+    _run_git(remote_path, "update-ref", "refs/heads/issue-40", "refs/heads/main")
+    _run_git(remote_path, "update-ref", "refs/tags/issue-40", "refs/heads/main")
+
+    cleanup_result = cleanup_managed_worktrees(
+        WorktreeCleanupRequest(repo_path=repo_path, dry_run=False, force=True),
+        github_client=FakeGitHubClient(),
+        process_runner=SubprocessRunner(),
+    )
+
+    branch_result = cleanup_result.branches[0]
+    assert branch_result.status is WorktreeCleanupStatus.SKIPPED
+    assert branch_result.remote_delete_hint is not None
+    assert branch_result.remote_delete_hint.command == (
+        "git",
+        "push",
+        "origin",
+        "--delete",
+        source_ref,
+    )
+    remote_refs = _run_git(repo_path, "ls-remote", "origin").stdout
+    assert source_ref in remote_refs
+    assert "refs/heads/issue-40" in remote_refs
+    assert "refs/tags/issue-40" in remote_refs
+
+
+@pytest.mark.parametrize("configuration", ["different", "multiple", "push_instead_of"])
+def test_cleanup_omits_hint_when_push_target_differs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    configuration: str,
+) -> None:
+    """不同、多个或被改写的 push URL 都不能生成删除命令。"""
+    repo_path = _init_cleanup_hint_repository(tmp_path, "refs/heads/issue-40")
+    fork_path = tmp_path / "fork.git"
+    _run_git(tmp_path, "init", "--bare", str(fork_path))
+    _run_git(fork_path, "fetch", str(repo_path), "refs/heads/issue-40:refs/heads/issue-40")
+    if configuration == "push_instead_of":
+        _run_git(
+            repo_path, "config", f"url.{fork_path}.pushInsteadOf", str(tmp_path / "origin.git")
+        )
+    else:
+        _run_git(repo_path, "remote", "set-url", "--push", "origin", str(fork_path))
+        if configuration == "multiple":
+            _run_git(
+                repo_path,
+                "remote",
+                "set-url",
+                "--add",
+                "--push",
+                "origin",
+                str(tmp_path / "origin.git"),
+            )
+    monkeypatch.chdir(repo_path)
+    monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
+
+    with patch("backend.api.cli.create_github_client", return_value=FakeGitHubClient()):
+        exit_code = main(["worktree", "cleanup", "--yes", "--force"])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "Cannot determine a safe delete command" in output
+    assert "Run:" not in output
+    assert "refs/heads/issue-40" in _run_git(tmp_path / "origin.git", "show-ref").stdout
+    assert "refs/heads/issue-40" in _run_git(fork_path, "show-ref").stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows 路径不允许换行")
+def test_cleanup_omits_hint_for_fetch_url_containing_newline(tmp_path: Path) -> None:
+    """无法区分 URL 内换行与多 URL 时不得比较首行后给出命令。"""
+    repo_path = _init_cleanup_hint_repository(tmp_path, "refs/heads/issue-40")
+    newline_remote_path = tmp_path / "origin\nother.git"
+    (tmp_path / "origin.git").rename(newline_remote_path)
+    _run_git(repo_path, "remote", "set-url", "origin", str(newline_remote_path))
+    _run_git(repo_path, "remote", "set-url", "--push", "origin", str(tmp_path / "origin"))
+
+    cleanup_result = cleanup_managed_worktrees(
+        WorktreeCleanupRequest(repo_path=repo_path),
+        github_client=FakeGitHubClient(),
+        process_runner=SubprocessRunner(),
+    )
+
+    branch_result = cleanup_result.branches[0]
+    assert branch_result.status is WorktreeCleanupStatus.SKIPPED
+    assert branch_result.remote_delete_hint is not None
+    assert branch_result.remote_delete_hint.command is None
+
+
+def test_cleanup_omits_hint_when_remote_name_also_names_a_group(tmp_path: Path) -> None:
+    """较新 Git 可能将同名 remote group 展开为多个 push 目标。"""
+    repo_path = _init_cleanup_hint_repository(tmp_path, "refs/heads/issue-40")
+    fork_path = tmp_path / "fork.git"
+    _run_git(tmp_path, "init", "--bare", str(fork_path))
+    _run_git(fork_path, "fetch", str(repo_path), "refs/heads/issue-40:refs/heads/issue-40")
+    _run_git(repo_path, "remote", "add", "fork", str(fork_path))
+    _run_git(repo_path, "fetch", "origin", "--prune")
+    _run_git(repo_path, "config", "remotes.origin", "fork")
+
+    cleanup_result = cleanup_managed_worktrees(
+        WorktreeCleanupRequest(repo_path=repo_path),
+        github_client=FakeGitHubClient(),
+        process_runner=SubprocessRunner(),
+    )
+
+    branch_result = cleanup_result.branches[0]
+    assert branch_result.status is WorktreeCleanupStatus.SKIPPED
+    assert branch_result.remote_delete_hint is not None
+    assert branch_result.remote_delete_hint.command is None
+
+
+def test_cleanup_hint_keeps_special_remote_name_shell_safe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """远端组检查不应破坏特殊远端名的窄终端复制提示。"""
+    repo_path = _init_cleanup_hint_repository(tmp_path, "refs/heads/issue-40")
+    remote = "mirror;false"
+    _run_git(repo_path, "remote", "rename", "origin", remote)
+    _configure_cleanup(repo_path, remote)
+    monkeypatch.chdir(repo_path)
+    monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
+    output = StringIO()
+    monkeypatch.setattr("backend.api.cli_helpers.console", Console(file=output, width=40))
+
+    with patch("backend.api.cli.create_github_client", return_value=FakeGitHubClient()):
+        exit_code = main(["worktree", "cleanup", "--yes", "--force"])
+
+    assert exit_code == 0
+    hint_line = next(
+        line.strip().removeprefix("Run (POSIX shell): ")
+        for line in output.getvalue().splitlines()
+        if line.strip().startswith("Run (POSIX shell): ")
+    )
+    assert shlex.split(hint_line) == ["git", "push", remote, "--delete", "refs/heads/issue-40"]
+    assert "refs/heads/issue-40" in _run_git(repo_path, "ls-remote", remote).stdout
+
+
+@pytest.mark.parametrize(
+    "extra_refspec",
+    [
+        "+refs/heads/other/*:refs/remotes/origin/*",
+        "^refs/heads/other/*",
+    ],
+)
+def test_cleanup_omits_hint_for_ambiguous_or_negative_fetch_refspec(
+    tmp_path: Path, extra_refspec: str
+) -> None:
+    """多个来源或负向 refspec 无法安全推导删除目标。"""
+    repo_path = _init_cleanup_hint_repository(tmp_path, "refs/heads/issue-40")
+    _run_git(repo_path, "config", "--add", "remote.origin.fetch", extra_refspec)
+
+    cleanup_result = cleanup_managed_worktrees(
+        WorktreeCleanupRequest(repo_path=repo_path),
+        github_client=FakeGitHubClient(),
+        process_runner=SubprocessRunner(),
+    )
+
+    branch_result = cleanup_result.branches[0]
+    assert branch_result.status is WorktreeCleanupStatus.SKIPPED
+    assert branch_result.remote_delete_hint is not None
+    assert branch_result.remote_delete_hint.command is None
+
+
+def test_cleanup_omits_hint_for_tracking_ref_fetched_from_tag(tmp_path: Path) -> None:
+    """跟踪引用来自 tag 时不得把它当作同名分支删除。"""
+    repo_path = _init_cleanup_hint_repository(tmp_path, "refs/heads/issue-40")
+    remote_path = tmp_path / "origin.git"
+    _run_git(remote_path, "update-ref", "refs/tags/issue-40", "refs/heads/main")
+    _run_git(repo_path, "config", "remote.origin.tagOpt", "--no-tags")
+    _run_git(
+        repo_path,
+        "config",
+        "--replace-all",
+        "remote.origin.fetch",
+        "+refs/tags/*:refs/remotes/origin/*",
+    )
+
+    cleanup_result = cleanup_managed_worktrees(
+        WorktreeCleanupRequest(repo_path=repo_path),
+        github_client=FakeGitHubClient(),
+        process_runner=SubprocessRunner(),
+    )
+
+    branch_result = cleanup_result.branches[0]
+    assert branch_result.status is WorktreeCleanupStatus.SKIPPED
+    assert branch_result.remote_delete_hint is not None
+    assert branch_result.remote_delete_hint.command is None
+
+
+@pytest.mark.parametrize("different_push_url", [False, True])
+def test_cleanup_hint_through_real_cli_process(tmp_path: Path, different_push_url: bool) -> None:
+    """真实 CLI 进程遵守 refspec 映射和 push URL 安全检查。"""
+    repo_path = _init_cleanup_hint_repository(tmp_path, "refs/heads/team/issue-40")
+    _run_git(
+        repo_path,
+        "config",
+        "--replace-all",
+        "remote.origin.fetch",
+        "+refs/heads/team/*:refs/remotes/origin/*",
+    )
+    if different_push_url:
+        fork_path = tmp_path / "fork.git"
+        _run_git(tmp_path, "init", "--bare", str(fork_path))
+        _run_git(repo_path, "remote", "set-url", "--push", "origin", str(fork_path))
+
+    cli_env = {
+        **os.environ,
+        "KEDACODE_SKIP_GH_AUTH_CHECK": "1",
+        "KEDACODE_NO_UPDATE_CHECK": "1",
+        "COLUMNS": "48",
+    }
+    cli_result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from backend.api.cli_entry import main; raise SystemExit(main())",
+            "worktree",
+            "cleanup",
+            "--yes",
+            "--force",
+        ],
+        cwd=repo_path,
+        env=cli_env,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+    assert cli_result.returncode == 0
+    output_words = " ".join(cli_result.stdout.split())
+    assert "Issue state, activity, and merge status were not checked." in output_words
+    assert "Confirm the remote branch is no longer needed before deleting it." in output_words
+    if different_push_url:
+        assert "Cannot determine a safe delete command" in output_words
+        assert "Run:" not in output_words
+    else:
+        assert "Run: git push origin --delete refs/heads/team/issue-40" in cli_result.stdout
+    assert "issue-40" in _local_branch_names(repo_path)
+    assert "refs/heads/team/issue-40" in _run_git(repo_path, "ls-remote", "origin").stdout
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [[], ["--dry-run"], ["--yes"], ["--yes", "--force"], ["--dry-run", "--yes", "--force"]],
+)
+def test_cleanup_warns_before_showing_hint_for_active_issue(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    """远端检查先于活动 Issue 检查时，命令前必须提醒人工确认。"""
+    repo_path = _init_cleanup_hint_repository(tmp_path, "refs/heads/issue-40")
+    github_client = FakeGitHubClient()
+    github_client.edit_issue_labels(40, add=["agent/running"])
+    monkeypatch.chdir(repo_path)
+    monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
+
+    with (
+        patch("backend.api.cli.create_github_client", return_value=github_client),
+        patch.object(
+            github_client, "get_issue", side_effect=AssertionError("unexpected Issue lookup")
+        ),
+    ):
+        exit_code = main(["worktree", "cleanup", *flags])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "Issue state, activity, and merge status were not checked." in output
+    assert "Confirm the remote branch is no longer needed before deleting it." in output
+    assert "Run: git push origin --delete refs/heads/issue-40" in output
+    assert "issue-40" in _local_branch_names(repo_path)
 
 
 def test_cleanup_skips_when_github_issue_status_is_unavailable(

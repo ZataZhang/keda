@@ -94,11 +94,20 @@ def _print_worktree_cleanup_result(cleanup_result: WorktreeCleanupResult) -> Non
             console.print(
                 f"[dim]Skipped:[/] {branch_result.branch}{worktree_suffix} - {branch_result.reason}"
             )
-            if branch_result.remote_delete_command:
-                for hint_line in _format_remote_delete_hints(
-                    branch_result.remote_delete_command, windows=os.name == "nt"
-                ):
-                    console.print(f"  {hint_line}", markup=False, highlight=False, soft_wrap=True)
+            if branch_result.remote_delete_hint is not None:
+                console.print("  Issue state, activity, and merge status were not checked.")
+                console.print("  Confirm the remote branch is no longer needed before deleting it.")
+                command = branch_result.remote_delete_hint.command
+                if command is None:
+                    console.print(
+                        "  Cannot determine a safe delete command; check the remote's fetch URL, "
+                        "push URLs, fetch refspec, and remote groups before deleting manually."
+                    )
+                else:
+                    for hint_line in _format_remote_delete_hints(command, windows=os.name == "nt"):
+                        console.print(
+                            f"  {hint_line}", markup=False, highlight=False, soft_wrap=True
+                        )
 
     console.print(
         "Cleanup summary: "
