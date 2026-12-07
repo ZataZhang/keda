@@ -27,7 +27,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | CI 交付 | CI 状态 / checks 怎么样 / 自动修复 / 修一下 CI / backlog ci | `${CODEBUDDY_SKILL_DIR}/references/ci.md` |
 | 装环境与查 Agent 配置 | kc eval / 本地评测 / 升级旧版本 / 迁移配置或标记 / 停机迁移 / kc config migrate / 装环境 / 初始化仓库 / kc init / 重装 skill / 刷新 skill / kc skill install / 修复 operator skill / kc skill repair-operator / 安装菜单栏 App / kc desktop install / 有哪些模型预设 / agent doctor / 直接调执行器 / kc agent exec / 生命周期矩阵 / 九阶段生效模型 / kc agent lifecycle / kc agent preset / 回退候选 / kc agent fallback / 这台机器装了哪些 agent / kc agent list / 该用哪个 agent / kc agent setup / 协作者个人覆盖 / kc agent setup --local / 注册一个自己的 agent / kc agent add / 这个命令收什么旗标 / 裸 kc 进哪个入口 / kc session 与 kc repl 的区别 / 起个预览 / 起 dev server | `${CODEBUDDY_SKILL_DIR}/references/setup-and-config.md` |
 
-Use the repository guide and live `--help` for command details. `--dry-run` only previews. Replace legacy `iar` calls with `kc` or `kedacode`.
+Use the repository guide and live `--help` for command details. `--dry-run` only previews. The old `iar` command is no longer installed. Use `kc` or `kedacode` in scripts and CI.
 
 ## Refresh the Console
 
