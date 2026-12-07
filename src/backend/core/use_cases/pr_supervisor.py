@@ -218,19 +218,15 @@ def build_supervisor_prompt(
         if prd_path_match
         else [
             "Plain-Issue human review handoff:",
-            "- Follow the Issue's explicit delivery requirements. "
-            "The review page is a default presentation format; if it conflicts with those "
-            "requirements, follow the Issue's requested handoff instead.",
-            "- If "
-            f"`{resolve_issue_evidence_relpath(config, issue)}/human-review-checklist.md` "
+            "- Follow the Issue's explicit delivery requirements; if they conflict with "
+            "the default review page, follow the Issue's requested handoff instead.",
+            f"- If `{resolve_issue_evidence_relpath(config, issue)}/human-review-checklist.md` "
             "is present, check only its static content (human decision, key evidence, "
-            "unverified limits, next human action, and Issue closing condition). "
-            "Treat live PR URL/status, Head SHA, and remote CI results as external "
-            "GitHub state rather than tracked-file content.",
+            "unverified limits, next human action, Issue closing condition). Treat live "
+            "PR URL/status, Head SHA, and remote CI results as external GitHub state.",
             "- A missing or stale checklist/handoff page is advisory only, not an "
-            "acceptance gate: note any gap in your `summary` for the human reviewer, "
-            "and never return `repair_pr_branch` solely to create or refresh it or "
-            "to stamp a Head SHA or remote CI results into tracked files or the PR body.",
+            "acceptance gate: note any gap in `summary` and never return "
+            "`repair_pr_branch` solely to create/refresh it or stamp a Head SHA or CI results.",
         ]
     )
     scoped_prd_auto_merge_enabled = issue_carries_prd_auto_merge_label(issue, config)
@@ -350,11 +346,9 @@ def build_supervisor_prompt(
             "enabled, do not request a human to tick the PR-body checklist. The merge "
             "queue completes that checklist after repository verification; this "
             "never substitutes for running or reviewing required validation evidence.",
-            "- Treat `Checks state`, `Checks summary`, and `Verification results` in "
-            "this prompt as the source of truth for the current `Head SHA`. Do not "
-            "return `repair_pr_branch` solely because a PR body, handoff checklist, or "
-            "documentation file cites an earlier commit SHA when current-head checks "
-            "and verification already pass with no substantive code or evidence gap.",
+            "- Treat `Checks state`, `Checks summary`, and `Verification results` above as the "
+            "source of truth for `Head SHA`; do not return `repair_pr_branch` solely because a "
+            "PR body, handoff checklist, or doc cites an earlier SHA when current-head checks pass.",
             "- Never describe unexecuted or unverified CI as passed, verified, or "
             "acceptance-complete; approve_for_human_review only means entering "
             "human review and never implies acceptance, auto-merge, or archive "
