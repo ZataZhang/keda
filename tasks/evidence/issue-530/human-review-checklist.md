@@ -1,12 +1,12 @@
 # Human Review Checklist — Issue #530
 
-- **Human decision:** Review the repaired hint on PR #531 after the runner delivers this local repair; accept it or request a correction before deciding whether the draft is ready.
+- **Human decision:** Review the repaired hint and its validation on PR #531; accept it or request a correction before deciding whether the draft is ready.
 - **Issue:** [#530](https://github.com/ZataZhang/keda/issues/530)
-- **Branch / PR:** `kc/zatazhang/keda/issue-530`; [PR #531](https://github.com/ZataZhang/keda/pull/531) is open in draft. The current review repair is local and awaits the runner's commit and handoff to the existing PR.
+- **Branch / PR:** `kc/zatazhang/keda/issue-530`; [PR #531](https://github.com/ZataZhang/keda/pull/531) is open in draft. Its head is `a131aad985f5a28875f09f52ea219215944c9cae`, which already includes the hint safety and warning repairs. This checklist refresh is a separate local change awaiting the runner's commit.
 - **Change:** The hint warns that Issue state, activity, and merge status have not yet been checked. A copyable delete command is shown only when the effective fetch and push URLs match uniquely and the tracking ref maps unambiguously to a remote branch; the command uses that full source ref. Otherwise the user is asked to inspect the remote configuration. Skip reason, exit code, flags, and deletion conditions remain unchanged.
 - **Evidence:** `src/backend/core/use_cases/worktree_cleanup.py`, `src/backend/api/cli_helpers.py`, `tests/test_worktree_cleanup.py`, `docs/guides/agent-runner.md`, `mkdocs.yml`.
 
-The following original and pre-PR results are historical; they do not validate the current repair.
+The following original and pre-PR results are historical. The later code-repair evidence is tied to the recorded source fingerprints and is now included in the PR head.
 
 ## Original implementation validation (commit 2b841463)
 
@@ -25,14 +25,14 @@ The following original and pre-PR results are historical; they do not validate t
 - `just lint --reuse`, `just lint --full`, `just ci-local`, `uv run mkdocs build --strict`, and `git diff --check` — passed.
 - Windows PowerShell/cmd formatting was checked by unit tests, but this macOS environment cannot execute a native Windows shell; native Windows execution remains unverified.
 
-## Review repair validation
+## Prior code-repair validation (included in commit a131aad9)
 
 - Focused automated tests: **27 passed**. They exercise real local Git repositories and cover exact and wildcard fetch refspecs, different and multiple push URLs, `pushInsteadOf`, a URL containing a newline, same-named remote groups, ambiguous and negative refspecs, tag sources, active Issues, flag combinations, and shell formatting. Two cases also start a fresh CLI process with a narrow terminal. The tests do not push or delete any remote branch.
 - An intermediate run had two fixture failures because Git automatically fetched a same-named tag and changed the displayed local branch name. The fixture now disables automatic tag fetching; the final run above passed.
 - Manual real-entry checks ran `.venv/bin/kc worktree cleanup --yes --force` in isolated local repositories: the custom mapping printed `refs/heads/team/issue-40`; a different push URL printed no delete command. Both reported one skip and exit code 0.
 - Ruff formatting and lint, architecture, guidelines consistency, maximum file size, jscpd and pylint duplicate-code checks passed. The strict MkDocs build passed.
 - The runner prohibited `git add` and changes outside this worktree. Consequently `just test` and `just lint --full` were not run: their quality flag helper invokes `git add` and writes Git metadata outside the worktree. Focused tests and directly invoked lint/reuse checks were used instead; the full gates and test flag remain unverified for this repair.
-- Windows PowerShell and cmd formatting is covered by unit tests, but native Windows execution remains unverified. Actual remote deletion was not executed for this repair. The GitHub checks currently attached to PR #531 belong to the earlier PR head, not this local repair; the macOS install smoke checks on that head were cancelled.
+- Windows PowerShell and cmd formatting is covered by unit tests, but native Windows execution of those hints remains unverified. Actual remote deletion was not executed for this repair.
 
 Reproduce the focused tests from the repository root, with temporary files kept in the worktree:
 
@@ -63,8 +63,16 @@ The validated source tree was based on `f378c00904c157c0f4321021eaeddee8d0a7a324
 ff16a7f8f234625b3d1103260d42fecb7aa74b98d9c875e4b7fadb8b385f9963  docs/guides/agent-runner.md
 ```
 
+## Current handoff verification
+
+- On 2026-12-08, PR #531 was still open as a draft at `a131aad985f5a28875f09f52ea219215944c9cae`. The source, test, and guide fingerprints above match the current worktree.
+- GitHub checks on that head: [CI](https://github.com/ZataZhang/keda/actions/runs/47882278398) and [Validation Gate](https://github.com/ZataZhang/keda/actions/runs/47882278510) succeeded. [Install smoke](https://github.com/ZataZhang/keda/actions/runs/47882278410) concluded failure: the macOS old-Python and real-install jobs were cancelled; its other executed jobs, including Windows and the macOS editable install, succeeded. These results do not cover the separate local checklist refresh.
+- Re-ran the focused reproduction above with `--no-testmon` and `-p no:cacheprovider`: **27 passed**. This includes real CLI processes against isolated local repositories for a mapped source ref and a mismatched push URL, plus the unchecked-status warning and flag combinations. No remote deletion was executed in this run.
+- Ruff 0.7.4 `check` and `format --check` passed for the cleanup use case, CLI helper, and focused test file. The strict MkDocs build and `git diff --check` passed for this handoff refresh.
+- `just test` and `just lint --full` were not run in this handoff: the test quality flag helper invokes `git add` and writes Git metadata outside this worktree, both prohibited by the runner. Native Windows execution of the printed shell hints remains unverified.
+
 ## Remaining review and next action
 
-After the runner delivers the repair to the existing draft PR, review the warning, safe-target fallback, mapped source ref, and the validation limits above. Review the checks for the updated PR head and decide whether to mark it ready or request further work. The existing PR description already includes `Closes #530`.
+Review the warning, safe-target fallback, mapped source ref, and validation limits above. After the runner delivers this checklist refresh, review the checks for the resulting PR head and decide whether to mark the draft ready or request further work. The existing PR description already includes `Closes #530`.
 
 **Issue closing condition:** close #530 when the PR containing `Closes #530` is merged.
