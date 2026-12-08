@@ -6,8 +6,8 @@ Issue: [#553](https://github.com/ZataZhang/keda/issues/553)
 
 ## Changes
 
-- Updated [agent-runner guide](../../docs/guides/agent-runner.md) to explain when handoff instructions are consumed, supervisor rework logs, and completion request association.
-- Added the [docs range record](doc-check-record.md). It records findings, verification, and the unconfirmed historical checkpoint without advancing it.
+- Updated [agent-runner guide](../../../docs/guides/agent-runner.md) to describe when pending handoff instructions enter the implementation prompt, where supervisor rework logs appear, and how completion comments identify the associated request.
+- Added the [docs range record](doc-check-record.md). It records the 20-commit sample, findings, verification, and the unconfirmed historical checkpoint. The same record was published during review repair. [Issue comment](https://github.com/ZataZhang/keda/issues/553#issuecomment-7527913041)
 
 ## Evidence
 
