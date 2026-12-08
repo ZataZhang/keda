@@ -419,7 +419,7 @@ def create_handoff_instruction(
         created_at=datetime.now(timezone.utc).isoformat(),
     )
     if not dry_run:
-        github_client.add_comment(
+        github_client.comment_issue(
             issue_number,
             format_handoff_instruction_comment(instruction),
         )
@@ -449,7 +449,7 @@ def mark_handoffs_consumed(
     cleaned_ids = [item.strip() for item in handoff_ids if item.strip()]
     if not cleaned_ids:
         return
-    github_client.add_comment(
+    github_client.comment_issue(
         issue_number,
         format_handoff_consumed_comment(cleaned_ids, commit_sha),
     )

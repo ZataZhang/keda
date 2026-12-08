@@ -56,7 +56,7 @@ class _FakeGitHubClient:
         """返回当前评论列表副本。"""
         return list(self.comments)
 
-    def add_comment(self, issue_number: int, body: str) -> None:
+    def comment_issue(self, issue_number: int, body: str) -> None:
         """追加评论到内存列表。"""
         self.comments.append(body)
 
