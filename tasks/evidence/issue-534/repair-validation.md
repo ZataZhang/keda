@@ -106,3 +106,22 @@ Check guidelines consistency.............................................Passed
 Check max file lines (non-empty).........................................Passed
 
 ```
+
+## Checklist follow-up — current-head evidence
+
+This documentation-only repair was based on local HEAD `112210ec5e59457e4b6fd7979c19bc1124012824`. Read-only GitHub PR metadata confirmed PR #538 remained OPEN / DRAFT with the same head. The exact-head workflow lookup returned:
+
+| Workflow | Run | Status | Conclusion |
+| --- | --- | --- | --- |
+| CI | [47991970785](https://github.com/ZataZhang/keda/actions/runs/47991970785) | completed | success |
+| Install smoke | [47991970815](https://github.com/ZataZhang/keda/actions/runs/47991970815) | completed | success |
+| Validation Gate | [47991971007](https://github.com/ZataZhang/keda/actions/runs/47991971007) | completed | success |
+
+The earlier `repair-pr-status.json` snapshot above belongs to head `65d1b9e05db2cf4bd0fb15406fac999693a7ad7b`; its failure is historical. The reviewer's in-progress CI observation was superseded by these completed results. These results do not certify the subsequent documentation commit or a future merge tree.
+
+Checks actually run in this follow-up:
+
+- `uv run python hooks/shared/check_guidelines_consistency.py`: exit 0; all consistency checks passed.
+- `uv run mkdocs build`: exit 0; `Documentation built in 14.01 seconds`. Existing navigation warnings and the optional signature-formatter notice were emitted; this was not a strict build.
+- `git diff --check`: exit 0 on the final documentation changes.
+- Manual final diff review: only the checklist and this evidence record changed; prior code verification evidence was preserved. No executable behavior changed, so code tests were not rerun.

@@ -5,7 +5,10 @@
 - **Issue:** [#534](https://github.com/ZataZhang/keda/issues/534)
 - **Branch:** `kc/zatazhang/keda/issue-534`
 - **Issue / PR status:** [PR #538](https://github.com/ZataZhang/keda/pull/538) is OPEN and DRAFT. See [captured GitHub status](repair-validation.md).
-- **CI status:** Validate Template [job 147204944731](https://github.com/ZataZhang/keda/actions/runs/47985536134/job/147204944731) failed: the execution loop had 1014 non-empty lines. Other reported build/platform/install/sign-off checks succeeded; public PyPI installation and main-failure reporting were skipped. These remote results precede this repair.
+- **Verified HEAD:** local HEAD and PR #538 head both equal `112210ec5e59457e4b6fd7979c19bc1124012824` at this repair's GitHub status check. This documentation-only follow-up is not included in that SHA.
+- **CI status:** current-head [CI](https://github.com/ZataZhang/keda/actions/runs/47991970785), [Install smoke](https://github.com/ZataZhang/keda/actions/runs/47991970815), and [Validation Gate](https://github.com/ZataZhang/keda/actions/runs/47991971007) are all COMPLETED / SUCCESS. They have finished since the reviewer's in-progress observation.
+- **Historical failure:** Validate Template [job 147204944731](https://github.com/ZataZhang/keda/actions/runs/47985536134/job/147204944731) failed on older head `65d1b9e05db2cf4bd0fb15406fac999693a7ad7b` because the execution loop had 1014 non-empty lines. This is not the current head's result. The original snapshot and prior local validation remain in [repair validation](repair-validation.md).
+
 
 ## Change
 
@@ -24,11 +27,11 @@ Selected the refactor scope because the backend scan found repeated code. Consol
 
 ## Remaining unverified
 
-The docs backlog and dependency upgrades were skipped by the Issue priority order; the docs range remains unconfirmed because the previous checkpoint is unavailable. The repaired tree has not been pushed or tested by remote CI. Local checks do not establish that the entire Validate Template job or a future merge tree passes.
+The docs backlog and dependency upgrades were skipped by the Issue priority order; the docs range remains unconfirmed because the previous checkpoint is unavailable. The repaired code head has been pushed and its three remote workflows succeeded as linked above. This documentation-only follow-up and a future merge tree are not covered by those results; any checks triggered for a later head must be evaluated separately.
 
 ## Next human action and closing condition
 
-Review the repair and let the runner consume the commit request and update existing draft PR #538. Wait for the updated PR/merge-tree CI, including Validate Template, to pass before marking ready and merging. Preserve `Closes #534` in the PR description; close Issue #534 only when the accepted PR is merged. Do not create another PR.
+Review existing draft PR #538 and the repair evidence. The checked head’s workflows have passed; wait for any pending checks on the latest PR head or merge tree, including Validate Template, before marking ready and merging. Preserve `Closes #534` in the PR description; close Issue #534 only when the accepted PR is merged. Do not create another PR.
 
 ## Reviewer repair
 
@@ -39,3 +42,9 @@ Review the repair and let the runner consume the commit request and update exist
 - No public behavior or documentation navigation changes; this is an internal contract relocation. The existing loop remains above the aspirational 800-line target; splitting the state machine further is outside this focused repair.
 - Local core tests: `just test` passed (101 passed, 316 deselected, 40.36s). New request module also passed explicit pre-commit checks.
 - Final `just lint --reuse` passed (exit 0); `git diff --check` passed. Evidence is preserved in [repair validation](repair-validation.md).
+
+## Checklist follow-up validation
+
+- Medium finding fixed: removed obsolete pre-push and PR-update instructions, bound the status to the matching local/remote HEAD, and separated the historical failure from current successful CI.
+- Read-only GitHub checks: PR metadata confirmed OPEN / DRAFT and matching head; workflow lookup for that exact SHA returned the three successful runs linked above.
+- This pass changes evidence documentation only. Prior code-test and lint evidence above is retained, not presented as rerun results. See the appended follow-up record in [repair validation](repair-validation.md) for this pass's checks.
