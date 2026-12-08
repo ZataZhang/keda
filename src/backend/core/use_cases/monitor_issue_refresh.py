@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from contextvars import ContextVar, Token
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from time import time_ns
 from typing import Any, Protocol, cast
@@ -15,7 +16,7 @@ from typing import Any, Protocol, cast
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.interfaces.runner_console import MonitorIssueRefresh, MonitorSnapshotEntry
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, RepositoryRunContext
-from backend.core.use_cases.agent_runner_monitor import _minimal_issue_snapshot
+from backend.core.use_cases.agent_runner_monitor import _minimal_issue_snapshot, _read_claim_holder
 
 _logger = logging.getLogger(__name__)
 
@@ -134,7 +135,9 @@ def apply_issue_refresh(overview: dict[str, Any], issue_payload: dict[str, Any])
         },
     )
     if issue_payload.get("claim_holder") is not None:
-        row["claim_holder"] = issue_payload["claim_holder"]
+        row["claim_holder"] = merge_claim_holder(
+            row.get("claim_holder"), issue_payload["claim_holder"]
+        )
     observed_pr = issue_payload.get("pr")
     if observed_pr is not None:
         previous_pr = row.get("pr") or {}
@@ -206,7 +209,18 @@ def refresh_monitor_issue(
             if load_pr_state is None:
                 raise ValueError("This repository does not support lightweight PR refresh.")
             observed_pr = load_pr_state(known_pr_number)
-        return record_confirmed_monitor_issue(store, repository, issue, observed_pr)
+        return record_confirmed_monitor_issue(
+            store,
+            repository,
+            issue,
+            observed_pr,
+            claim_holder=_read_claim_holder(
+                issue_number=issue_number,
+                primary_label=_minimal_issue_snapshot(issue, repository.config).primary_label,
+                config_labels=repository.config.labels,
+                github_client=github_client,
+            ),
+        )
 
 
 def record_confirmed_monitor_issue(
@@ -215,7 +229,7 @@ def record_confirmed_monitor_issue(
     issue: IssueSummary,
     observed_pr: dict[str, Any] | None = None,
     *,
-    claim_holder: dict[str, str | None] | None = None,
+    claim_holder: dict[str, Any] | None = None,
 ) -> MonitorIssueRefresh:
     """复用写入后已确认的 GitHub 状态，不发起额外远端请求。"""
     with store.monitor_issue_refresh_lock(repository.repo_id, issue.number):
@@ -224,7 +238,9 @@ def record_confirmed_monitor_issue(
         issue_payload = asdict(_minimal_issue_snapshot(issue, repository.config))
         issue_payload["pr"] = observed_pr if observed_pr is not None else existing_issue.get("pr")
         issue_payload["claim_holder"] = (
-            claim_holder if claim_holder is not None else existing_issue.get("claim_holder")
+            merge_claim_holder(existing_issue.get("claim_holder"), claim_holder)
+            if claim_holder is not None
+            else existing_issue.get("claim_holder")
         )
         payload = {
             "issue": issue_payload,
@@ -304,7 +320,7 @@ def record_transitioned_monitor_issue(
     issue: IssueSummary,
     new_labels: Sequence[str],
     *,
-    claim_holder: dict[str, str | None] | None = None,
+    claim_holder: dict[str, Any] | None = None,
 ) -> None:
     """在工作流标签切换成功后同步更新本地 Console 单卡快照（零额外远端请求）。
 
@@ -328,3 +344,89 @@ def record_transitioned_monitor_issue(
             issue.number,
             exc,
         )
+
+
+def merge_claim_holder(previous: dict | None, observed: dict) -> dict:
+    """同一轮认领保留缺失的租约字段；不同认领绝不继承旧租约。
+
+    Args:
+        previous: 已有观察。
+        observed: 本次增量观察。
+
+    Returns:
+        按机器及开始时间隔离后的认领信息。
+    """
+    identity_fields = ("host", "machine_id", "claim_started_at")
+    if (
+        not previous
+        or not observed.get("claim_started_at")
+        or any(previous.get(key) != observed.get(key) for key in identity_fields)
+    ):
+        return dict(observed)
+    merged = {**previous, **{key: value for key, value in observed.items() if value is not None}}
+    previous_update = previous.get("lease_updated_at")
+    observed_update = observed.get("lease_updated_at")
+    if previous_update and observed_update:
+        try:
+            if datetime.fromisoformat(previous_update) > datetime.fromisoformat(observed_update):
+                merged["lease_updated_at"] = previous_update
+                merged["lease_ttl_seconds"] = previous.get("lease_ttl_seconds")
+        except (TypeError, ValueError):
+            pass
+    return merged
+
+
+def capture_claim_monitor_refresh(
+    github_client: IGitHubClient, issue_number: int
+) -> Callable[[], None] | None:
+    """捕获执行线程的快照目标，供认领及后台续租线程刷新同一张卡片。
+
+    Args:
+        github_client: 读取可信租约的客户端。
+        issue_number: 已认领的 Issue。
+
+    Returns:
+        隔离同步异常的刷新回调；未绑定 Console 时返回 None。
+    """
+    binding = _ACTIVE_MONITOR_REFRESH_BINDING.get()
+    if binding is None:
+        return None
+
+    def refresh_claim() -> None:
+        """读取 GitHub 确认的租约时间，不把本机时钟当作服务器证据。"""
+        try:
+            claim_holder = _read_claim_holder(
+                issue_number=issue_number,
+                primary_label=binding.repository.config.labels.running,
+                config_labels=binding.repository.config.labels,
+                github_client=github_client,
+            )
+            if claim_holder is None:
+                return
+            with binding.store.monitor_issue_refresh_lock(binding.repository.repo_id, issue_number):
+                existing = binding.store.get_monitor_issue_refresh(
+                    binding.repository.repo_id, issue_number
+                )
+                if existing is None:
+                    # 全量扫描会收走已合并的增量行；下一次续租重新建立单卡观察。
+                    refresh_monitor_issue(
+                        binding.store,
+                        github_client,
+                        IssueRefreshTarget(binding.repository, issue_number),
+                    )
+                    return
+                payload = json.loads(existing.payload_json)
+                payload["issue"]["claim_holder"] = merge_claim_holder(
+                    payload["issue"].get("claim_holder"), claim_holder
+                )
+                binding.store.save_monitor_issue_refresh(
+                    replace(
+                        existing,
+                        payload_json=json.dumps(payload, ensure_ascii=False),
+                        observed_ns=time_ns(),
+                    )
+                )
+        except Exception as refresh_error:  # noqa: BLE001 - 展示旁路不能使续租失败。
+            _logger.warning("Claim monitor refresh failed for #%d: %s", issue_number, refresh_error)
+
+    return refresh_claim

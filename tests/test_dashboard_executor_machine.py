@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from time import time_ns
 
 import pytest
 
@@ -104,11 +105,7 @@ def _sync_and_read_tasks(
     local_run_offsets: dict[int, timedelta] | None = None,
 ) -> dict[int, dict]:
     """执行一次真实同步写库，再经 HTTP 路由用新 store 读取任务摘要。"""
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from backend.api.routes import agent_runner_console_runtime as runtime_routes
-
+    scan_started_ns = time_ns()
     overview = build_repository_overview(
         repo_id=REPO_ID,
         display_name="Keda",
@@ -120,7 +117,9 @@ def _sync_and_read_tasks(
     )
     db_path = tmp_path / "console.db"
     report = persist_monitoring_result(
-        SqliteConsoleStore(db_path), {"repositories": [_serialize_monitoring(overview)]}
+        SqliteConsoleStore(db_path),
+        {"repositories": [_serialize_monitoring(overview)]},
+        scan_started_ns=scan_started_ns,
     )
     assert report.ok
     for issue_number, offset in (local_run_offsets or {}).items():
@@ -140,6 +139,16 @@ def _sync_and_read_tasks(
             )
         )
 
+    return _read_runtime_tasks(tmp_path, monkeypatch)
+
+
+def _read_runtime_tasks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[int, dict]:
+    """不触发全量扫描，经真实路由读取持久化任务。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.api.routes import agent_runner_console_runtime as runtime_routes
+
+    db_path = tmp_path / "console.db"
     monkeypatch.setattr(runtime_routes, "_enabled_repo_ids", lambda: [REPO_ID])
     monkeypatch.setattr(runtime_routes, "create_console_store", lambda: SqliteConsoleStore(db_path))
     monkeypatch.setattr(runtime_dashboard, "_current_local_identity", lambda: LOCAL)
@@ -300,3 +309,127 @@ def test_new_local_supervisor_claim_opens_window_through_http(
     assert current_task["last_outcome"] is None
     assert current_task["agent"] is None
     assert current_task["executor_is_local"] is True
+
+
+def test_claim_refresh_survives_new_round_and_heartbeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实 SQLite/HTTP 连续覆盖全扫、旧版简略更新、新认领、跨线程续租与到期。"""
+    import threading
+    import time
+    from dataclasses import replace
+
+    from backend.core.shared.models.agent_runner import DaemonConfig, RepositoryRunContext
+    from backend.core.shared.models.machine_identity import MachineIdentity
+    from backend.core.use_cases import coordination_heartbeat
+    from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid
+    from backend.core.use_cases.monitor_issue_refresh import (
+        IssueRefreshTarget,
+        bind_monitor_issue_refresh_context,
+        record_confirmed_monitor_issue,
+        refresh_monitor_issue,
+        reset_monitor_issue_refresh_context,
+    )
+
+    clock = [datetime.now(timezone.utc)]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0]
+
+    monkeypatch.setattr(runtime_dashboard, "datetime", Clock)
+    monkeypatch.setattr(coordination_heartbeat, "datetime", Clock)
+    client = _TrustAwareGitHubClient()
+    client.repo_path = tmp_path
+    client.add_issue(144, "agent/supervising")
+    client.add_claim(144, host=LOCAL.host, machine_id=LOCAL.machine_id)
+    client.comment_records[144][0] = replace(client.comment_records[144][0], updated_at=clock[0])
+    assert (
+        _sync_and_read_tasks(
+            tmp_path, client, monkeypatch, local_run_offsets={144: -timedelta(days=1)}
+        )[144]["status"]
+        == "running"
+    )
+    config = AppConfig(daemon=DaemonConfig(presence_enabled=False))
+    repository = RepositoryRunContext(REPO_ID, "Keda", tmp_path, config)
+    store = SqliteConsoleStore(tmp_path / "console.db")
+    issue = client.issues[0]
+    monkeypatch.setattr(client, "get_issue", lambda _number: issue)
+    sparse = {
+        "host": LOCAL.host,
+        "machine_id": LOCAL.machine_id,
+        "claim_started_at": CLAIM_TIME.isoformat(),
+    }
+    record_confirmed_monitor_issue(store, repository, issue, claim_holder=sparse)
+    assert _read_runtime_tasks(tmp_path, monkeypatch)[144]["status"] == "running"
+
+    new_start = clock[0] - timedelta(seconds=10)
+    sparse["claim_started_at"] = new_start.isoformat()
+    record_confirmed_monitor_issue(store, repository, issue, claim_holder=sparse)
+    waiting_task = _read_runtime_tasks(tmp_path, monkeypatch)[144]
+    assert waiting_task["waiting_reason"] == "claim_sync"
+    assert waiting_task["last_outcome"] is None
+    assert waiting_task["duration_seconds"] is None
+    new_body = (
+        format_claim_marker(LOCAL.host, 4242, started_at=new_start)
+        + "\n"
+        + format_claim_lease_marker(
+            machine_id=LOCAL.machine_id, ttl_seconds=1200, renewed_at=clock[0]
+        )
+    )
+    client.comment_records[144].append(
+        IssueCommentRecord(14499, new_body, clock[0], TRUSTED_AUTHOR)
+    )
+    refresh_monitor_issue(store, client, IssueRefreshTarget(repository, 144))
+    assert _read_runtime_tasks(tmp_path, monkeypatch)[144]["status"] == "running"
+
+    def edit_comment(comment_id, body):
+        assert comment_id == 14499
+        client.comment_records[144][-1] = replace(
+            client.comment_records[144][-1], body=body, updated_at=clock[0]
+        )
+
+    monkeypatch.setattr(client, "edit_issue_comment", edit_comment)
+    heartbeat = coordination_heartbeat.CoordinationHeartbeat(
+        contexts=[repository],
+        machine_identity=MachineIdentity(LOCAL.machine_id, clock[0]),
+        version="test",
+        role="daemon",
+        github_client_factory=lambda _: client,
+        lease_client_factory=lambda _: client,
+    )
+    token = bind_monitor_issue_refresh_context(
+        store=store, repo_id=REPO_ID, repo_path=tmp_path, config=config
+    )
+    try:
+        heartbeat.register_claim(
+            github_client=client,
+            issue_number=144,
+            bid=ClaimBid(14499, LOCAL.host, 4242, new_start, "codex"),
+            body=new_body,
+            ttl_seconds=1200,
+            config=config,
+        )
+    finally:
+        reset_monitor_issue_refresh_context(token)
+    claim = heartbeat._claims[(REPO_ID, 144)]
+    # 跨越全量扫描间隔；后台线程不继承调用方 ContextVar。
+    for renewal_index in range(8):
+        if renewal_index == 4:
+            assert _sync_and_read_tasks(tmp_path, client, monkeypatch)[144]["status"] == "running"
+            assert store.get_monitor_issue_refresh(REPO_ID, 144) is None
+        clock[0] += timedelta(minutes=5)
+        thread = threading.Thread(target=heartbeat._renew_if_due, args=(claim, time.monotonic()))
+        thread.start()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        current = _read_runtime_tasks(tmp_path, monkeypatch)[144]
+        assert current["status"] == "running"
+        assert current["started_at"] == new_start.isoformat(timespec="seconds")
+        assert current["last_outcome"] is None
+    clock[0] += timedelta(seconds=1201)
+    expired = _read_runtime_tasks(tmp_path, monkeypatch)[144]
+    assert expired["status"] == "waiting"
+    assert expired["waiting_reason"] == "claim_sync"
+    assert expired["duration_seconds"] is None

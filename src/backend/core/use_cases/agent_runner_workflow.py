@@ -155,7 +155,7 @@ def transition_issue_workflow_state(
     config: AppConfig,
     target_label: str,
     *,
-    claim_holder: dict[str, str | None] | None = None,
+    claim_holder: dict[str, str | int | None] | None = None,
 ) -> tuple[bool, list[str]]:
     """将 Issue 切换到目标 workflow state，保持 label 互斥。
 
