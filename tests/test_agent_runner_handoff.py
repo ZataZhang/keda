@@ -249,3 +249,55 @@ def test_cli_handoff_json_and_dry_run_exit_codes(
             ]
         )
         assert usage_code == int(ExitCode.USAGE)
+
+
+def test_create_handoff_ignores_stale_claim_when_running_label_absent() -> None:
+    """Issue 无 agent/running 标签（如已 agent/blocked）时，旧 PID 复用不得误报 active_claim。"""
+    claim_comment = (
+        "## Agent Runner Claimed\n\n"
+        '<!-- kc:claim host="workstation.local" pid="26583" agent="codex" -->'
+    )
+    client = _FakeGitHubClient(issue_number=530, comments=[claim_comment])
+    original_get_issue = client.get_issue
+
+    def _blocked_issue(issue_number: int) -> SimpleNamespace:
+        issue = original_get_issue(issue_number)
+        issue.labels = ("agent/blocked", "type/feature")
+        return issue
+
+    client.get_issue = _blocked_issue  # type: ignore[method-assign]
+
+    result = create_handoff_instruction(
+        issue_number=530,
+        message="追加要求",
+        dry_run=True,
+        github_client=client,
+        running_label="agent/running",
+        this_host="workstation.local",
+        pid_alive=lambda pid: pid == 26583,
+    )
+    assert result.active_claim is None
+    assert result.effective_at == "next_handoff"
+
+
+def test_load_pending_handoffs_and_rework_prompt() -> None:
+    """从 Issue 评论加载未消费交接指令并渲染局部返工提示词。"""
+    from backend.core.use_cases.agent_runner_handoff import (
+        build_handoff_rework_prompt,
+        load_pending_handoffs_for_issue,
+    )
+
+    client = _FakeGitHubClient(issue_number=530)
+    created = create_handoff_instruction(
+        issue_number=530,
+        message="在 --json 输出里补充 delete_command 字段",
+        agent="claude",
+        github_client=client,
+    )
+    batch = load_pending_handoffs_for_issue(530, client)
+    assert batch.handoff_ids == (created.handoff_id,)
+    assert batch.agent_override == "claude"
+
+    rework_prompt = build_handoff_rework_prompt(530, "Test issue", batch)
+    assert "Issue #530" in rework_prompt
+    assert "在 --json 输出里补充 delete_command 字段" in rework_prompt
