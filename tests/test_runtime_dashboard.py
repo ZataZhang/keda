@@ -25,6 +25,7 @@ from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStat
 from backend.core.use_cases.agent_runner_evidence_media import EvidenceMedia
 from backend.core.use_cases.monitor_snapshots import get_snapshot_overview
 from backend.core.use_cases.runtime_dashboard import (
+    LocalMachineIdentity,
     SOURCE_ATTEMPT_LEDGER,
     SOURCE_MONITOR_SNAPSHOT,
     SOURCE_PRD_LIFECYCLE,
@@ -1060,3 +1061,62 @@ def test_dependency_wait_preserves_upstream_identity(tmp_path) -> None:
     assert waiting_task.waiting_reason == "dependency"
     assert waiting_task.dependency_issues == (198,)
     assert waiting_task.dependency_sequence == "stack"
+
+
+@pytest.mark.parametrize(
+    "claim_scenario",
+    [
+        (-10, -1, 1200, RuntimeTaskStatus.RUNNING),
+        (-110, -1, 1200, RuntimeTaskStatus.UNKNOWN),
+        (-10, -30, 1200, RuntimeTaskStatus.UNKNOWN),
+        (-10, -1, None, RuntimeTaskStatus.UNKNOWN),
+        (10, -1, 1200, RuntimeTaskStatus.UNKNOWN),
+    ],
+)
+def test_new_supervisor_claim_replaces_finished_implementation(tmp_path, claim_scenario) -> None:
+    """同机监督修复的新租约开启新窗口；旧认领、过期和缺失租约不冒充运行。"""
+    claim_offset, lease_offset, lease_ttl, expected_status = claim_scenario
+    store = _store(tmp_path)
+    issue_snapshot = _issue(
+        7,
+        labels=["agent/supervising"],
+        timeline=[{"phase": "post_pr_rework_requested", "action": "repair_pr_branch"}],
+    )
+    issue_snapshot["claim_holder"] = {
+        "host": "local-host",
+        "machine_id": "local-machine",
+        "claim_started_at": _iso(claim_offset),
+        "lease_updated_at": _iso(lease_offset),
+        "lease_ttl_seconds": lease_ttl,
+    }
+    _seed_snapshot(store, "keda", [issue_snapshot])
+    store.append_run(
+        RunRecord(
+            repo_id="keda",
+            repo_path="/tmp/keda",
+            issue_number=7,
+            trigger="cli_daemon",
+            agent="old-agent",
+            outcome="completed",
+            error_summary=None,
+            started_at=_iso(-120),
+            finished_at=_iso(-100),
+            duration_seconds=1200,
+        )
+    )
+    task = _summary(
+        store,
+        ["keda"],
+        local_identity=LocalMachineIdentity(machine_id="local-machine", host="local-host"),
+    ).tasks[0]
+    assert task.status is expected_status
+    if expected_status is RuntimeTaskStatus.RUNNING:
+        assert task.started_at == _iso(-10)
+        assert task.finished_at is None
+        assert task.duration_seconds == 600
+        assert task.agent is None
+        assert task.last_outcome is None
+        assert task.waiting_reason is None
+    else:
+        assert task.finished_at == _iso(-100)
+        assert task.agent == "old-agent"

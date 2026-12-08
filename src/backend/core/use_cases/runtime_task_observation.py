@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from backend.core.shared.interfaces.runner_console import IPrdLifecycleStore, PrdLifecycleRunRecord
 from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStatus
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLease, classify_remote_lease
 from backend.core.use_cases.agent_runner_lifecycle import derive_current_phase, is_terminal_event
 from backend.core.use_cases.prd_invocation_detail import invocation_run_from_detail
 
@@ -238,3 +240,67 @@ def reconcile_runtime_task(
             status_reason="GitHub 同步失败，远端状态无法核实；等待自动重试。",
         )
     return task
+
+
+def reconcile_newer_claim(
+    task: RuntimeTask, claim_holder: object, *, reference_time: datetime
+) -> RuntimeTask:
+    """用仍有效的新认领替换已结束的旧运行窗口。
+
+    Args:
+        task: 已协调生命周期和运行账本的任务摘要。
+        claim_holder: 监控读取的可信认领，含服务器更新时间与租约 TTL。
+        reference_time: 本次摘要的 UTC 参考时间。
+
+    Returns:
+        新认领晚于旧终态且租约有效时返回新窗口；缺失或过期证据保持原状态。
+    """
+    if (
+        task.status is not RuntimeTaskStatus.UNKNOWN
+        or task.sync_error
+        or not {"agent/running", "agent/supervising"}.intersection(task.labels)
+        or not isinstance(claim_holder, Mapping)
+    ):
+        return task
+    claim_start = parse_runtime_timestamp(claim_holder.get("claim_started_at"))
+    previous_finish = parse_runtime_timestamp(task.finished_at)
+    lease_update = parse_runtime_timestamp(claim_holder.get("lease_updated_at"))
+    lease_ttl = claim_holder.get("lease_ttl_seconds")
+    if (
+        claim_start is None
+        or previous_finish is None
+        or claim_start <= previous_finish
+        or claim_start > reference_time
+        or lease_update is None
+        or lease_update > reference_time
+        or type(lease_ttl) is not int
+        or lease_ttl <= 0
+    ):
+        return task
+    lease_status = classify_remote_lease(
+        updated_at=lease_update,
+        lease=ClaimLease(str(claim_holder.get("machine_id") or ""), lease_ttl, lease_update),
+        now=reference_time,
+    )
+    if lease_status.state != "live":
+        return task
+    return replace(
+        task,
+        status=RuntimeTaskStatus.RUNNING,
+        status_reason="旧运行结束后已有新的有效认领，正在执行新一轮任务",
+        waiting_reason=None,
+        started_at=claim_start.isoformat(timespec="seconds"),
+        finished_at=None,
+        duration_seconds=max(0.0, (reference_time - claim_start).total_seconds()),
+        invocation_run_id=None,
+        last_outcome=None,
+        last_error_summary=None,
+        agent=None,
+        preset=None,
+        model=None,
+        attempt_number=None,
+        failure_stage=None,
+        failure_reason=None,
+        failed_executors=(),
+        executor_role="running",
+    )

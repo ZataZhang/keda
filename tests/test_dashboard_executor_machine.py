@@ -273,3 +273,30 @@ def test_local_run_superseded_by_remote_claim_clears_local_fields(
     assert tasks[142]["agent"] == "codex"
     assert tasks[143]["local_run_superseded"] is False
     assert tasks[143]["agent"] == "codex"
+
+
+def test_new_local_supervisor_claim_opens_window_through_http(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """可信认领经监控序列化、SQLite 与 HTTP 后，覆盖同机旧运行的终态。"""
+    from dataclasses import replace
+
+    client = _TrustAwareGitHubClient()
+    client.add_issue(144, "agent/supervising")
+    client.add_claim(144, host=LOCAL.host, machine_id=LOCAL.machine_id)
+    client.comment_records[144][0] = replace(
+        client.comment_records[144][0], updated_at=datetime.now(timezone.utc)
+    )
+    tasks = _sync_and_read_tasks(
+        tmp_path,
+        client,
+        monkeypatch,
+        local_run_offsets={144: -timedelta(days=1)},
+    )
+    current_task = tasks[144]
+    assert current_task["status"] == "running"
+    assert current_task["finished_at"] is None
+    assert current_task["started_at"] == CLAIM_TIME.isoformat(timespec="seconds")
+    assert current_task["last_outcome"] is None
+    assert current_task["agent"] is None
+    assert current_task["executor_is_local"] is True
