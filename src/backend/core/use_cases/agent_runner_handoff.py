@@ -340,6 +340,37 @@ def _find_active_claim(
     return None
 
 
+def load_pending_handoffs_for_issue(
+    issue_number: int,
+    github_client: IGitHubClient,
+) -> PendingHandoffBatch:
+    """从 GitHub Issue 评论中加载当前未消费的交接指令批次。"""
+    try:
+        comments = github_client.list_issue_comments(issue_number)
+    except (RuntimeError, OSError, ValueError):
+        return PendingHandoffBatch()
+    return collect_pending_handoffs(comments)
+
+
+def build_handoff_rework_prompt(
+    issue_number: int,
+    issue_title: str,
+    batch: PendingHandoffBatch,
+) -> str:
+    """为同轮阶段交接点或 PR supervisor 构造局部返工提示词。"""
+    section = render_pending_handoffs_prompt_section(batch)
+    if not section:
+        return ""
+    return "\n\n".join(
+        [
+            f"Apply mid-run handoff instructions for Issue #{issue_number}: {issue_title}.",
+            "Keep all existing valid changes intact and only perform targeted rework "
+            "for the new instructions below, then run relevant verification.",
+            section,
+        ]
+    )
+
+
 def create_handoff_instruction(
     *,
     issue_number: int,
@@ -348,6 +379,7 @@ def create_handoff_instruction(
     agent: str | None = None,
     preset: str | None = None,
     dry_run: bool = False,
+    running_label: str = "agent/running",
     this_host: str | None = None,
     pid_alive: Callable[[int], bool] | None = None,
 ) -> HandoffWriteResult:
@@ -400,11 +432,14 @@ def create_handoff_instruction(
         )
 
     comments = github_client.list_issue_comments(issue_number)
-    active_claim = _find_active_claim(
-        comments,
-        this_host=this_host or socket.gethostname(),
-        pid_alive=pid_alive or _is_pid_alive,
-    )
+    issue_labels = tuple(getattr(issue, "labels", ()) or ())
+    active_claim: HandoffActiveClaim | None = None
+    if not running_label or running_label in issue_labels:
+        active_claim = _find_active_claim(
+            comments,
+            this_host=this_host or socket.gethostname(),
+            pid_alive=pid_alive or _is_pid_alive,
+        )
 
     cleaned_agent = (agent or "").strip() or None
     if cleaned_agent == "auto":
@@ -461,10 +496,12 @@ __all__ = [
     "HandoffInstruction",
     "HandoffWriteResult",
     "PendingHandoffBatch",
+    "build_handoff_rework_prompt",
     "collect_pending_handoffs",
     "create_handoff_instruction",
     "format_handoff_consumed_comment",
     "format_handoff_instruction_comment",
+    "load_pending_handoffs_for_issue",
     "mark_handoffs_consumed",
     "parse_handoff_consumed_ids",
     "parse_handoff_instruction_comment",

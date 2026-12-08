@@ -357,9 +357,24 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                             invocation_attempt=attempt_index + 1,
                         )
                 else:
+                    from backend.core.use_cases.agent_runner_handoff import (
+                        PendingHandoffBatch,
+                        load_pending_handoffs_for_issue,
+                        render_pending_handoffs_prompt_section,
+                    )
+
+                    pending_handoff_batch = (
+                        load_pending_handoffs_for_issue(issue.number, request.github_client)
+                        if request.github_client is not None
+                        else PendingHandoffBatch()
+                    )
+                    effective_agent = pending_handoff_batch.agent_override or selected_agent
+                    pending_handoffs_section = render_pending_handoffs_prompt_section(
+                        pending_handoff_batch
+                    )
                     with attempt_phases.measure("agent"):
                         agent_command_result = run_agent(
-                            selected_agent,
+                            effective_agent,
                             issue,
                             worktree_path,
                             config,
@@ -369,6 +384,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                             model_selection=model_selection,
                             resume_session_id=resume_session_id,
                             invocation_attempt=attempt_index + 1,
+                            pending_handoffs_section=pending_handoffs_section,
                         )
             else:
                 long_term_store, skill_store = _resolve_memory_stores(worktree_path, config.memory)

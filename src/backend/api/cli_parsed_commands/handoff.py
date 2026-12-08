@@ -49,6 +49,7 @@ def run_handoff_command(ctx: ParsedCommandContext) -> int:
     output_format = getattr(ctx.parsed, "output_format", None)
 
     try:
+        running_label = getattr(getattr(context.config, "labels", None), "running", "agent/running")
         result = create_handoff_instruction(
             issue_number=int(ctx.parsed.issue),
             message=str(getattr(ctx.parsed, "message", "") or ""),
@@ -56,6 +57,7 @@ def run_handoff_command(ctx: ParsedCommandContext) -> int:
             agent=getattr(ctx.parsed, "agent", None),
             preset=getattr(ctx.parsed, "preset", None),
             dry_run=dry_run,
+            running_label=running_label,
         )
     except HandoffError as exc:
         raise CliError(
