@@ -68,6 +68,26 @@ def execute_journaled_write(
 
     operation_record = recovery_store.begin_operation(intent)
     retry_deadline = time.monotonic() + _WRITE_RETRY_BUDGET_SECONDS
+
+    def _resolve_unknown_operation_reference(
+        remote_reference: str | None,
+    ) -> tuple[bool, str | None]:
+        """完成主对账与缺失后的二次核验，并记录已确认的远端引用。"""
+        if remote_reference:
+            _confirm_unknown_operation(recovery_store, intent.operation_key, remote_reference)
+            return False, remote_reference
+        should_retry, confirmed_reference = _confirm_absence(
+            recovery_store=recovery_store,
+            reconcile_after_absence=reconcile_after_absence,
+            can_retry_after_absence=(
+                can_retry_after_absence if safe_to_retry_after_confirmed_absence else lambda: False
+            ),
+        )
+        if confirmed_reference:
+            _confirm_unknown_operation(recovery_store, intent.operation_key, confirmed_reference)
+            return False, confirmed_reference
+        return should_retry, None
+
     for attempt_number in range(1, _MAX_WRITE_ATTEMPTS + 1):
         operation_record = recovery_store.get_operation(intent.operation_key) or operation_record
         if operation_record.state is OperationState.CONFIRMED:
@@ -117,30 +137,10 @@ def execute_journaled_write(
                 reconcile_diagnostic = _sanitize_diagnostic(str(reconcile_error))
             else:
                 reconcile_diagnostic = "远端尚未暴露可确认的对象。"
-            if remote_reference:
-                recovery_store.transition_operation(
-                    intent.operation_key,
-                    [OperationState.UNKNOWN],
-                    OperationState.CONFIRMED,
-                    remote_reference=remote_reference,
-                )
-                return remote_reference
-            should_retry, confirmed_reference = _confirm_absence(
-                recovery_store=recovery_store,
-                reconcile_after_absence=reconcile_after_absence,
-                can_retry_after_absence=(
-                    can_retry_after_absence
-                    if safe_to_retry_after_confirmed_absence
-                    else lambda: False
-                ),
+            should_retry, confirmed_reference = _resolve_unknown_operation_reference(
+                remote_reference
             )
             if confirmed_reference:
-                recovery_store.transition_operation(
-                    intent.operation_key,
-                    [OperationState.UNKNOWN],
-                    OperationState.CONFIRMED,
-                    remote_reference=confirmed_reference,
-                )
                 return confirmed_reference
             if safe_to_retry_after_confirmed_absence and should_retry:
                 recovery_store.transition_operation(
@@ -226,30 +226,10 @@ def execute_journaled_write(
                         f"operation {intent.operation_key} was not resent. "
                         f"{_sanitize_diagnostic(str(reconcile_error))}"
                     ) from write_error
-                if remote_reference:
-                    recovery_store.transition_operation(
-                        intent.operation_key,
-                        [OperationState.UNKNOWN],
-                        OperationState.CONFIRMED,
-                        remote_reference=remote_reference,
-                    )
-                    return remote_reference
-                should_retry, confirmed_reference = _confirm_absence(
-                    recovery_store=recovery_store,
-                    reconcile_after_absence=reconcile_after_absence,
-                    can_retry_after_absence=(
-                        can_retry_after_absence
-                        if safe_to_retry_after_confirmed_absence
-                        else lambda: False
-                    ),
+                should_retry, confirmed_reference = _resolve_unknown_operation_reference(
+                    remote_reference
                 )
                 if confirmed_reference:
-                    recovery_store.transition_operation(
-                        intent.operation_key,
-                        [OperationState.UNKNOWN],
-                        OperationState.CONFIRMED,
-                        remote_reference=confirmed_reference,
-                    )
                     return confirmed_reference
                 if safe_to_retry_after_confirmed_absence and should_retry:
                     recovery_store.transition_operation(
@@ -284,6 +264,20 @@ def execute_journaled_write(
 
     raise GitHubOperationInProgressError(
         f"Could not claim GitHub operation {intent.operation_key} after concurrent updates."
+    )
+
+
+def _confirm_unknown_operation(
+    recovery_store: IRunnerRecoveryStore,
+    operation_key: str,
+    remote_reference: str,
+) -> None:
+    """将只读对账确认的远端对象写入恢复账本。"""
+    recovery_store.transition_operation(
+        operation_key,
+        [OperationState.UNKNOWN],
+        OperationState.CONFIRMED,
+        remote_reference=remote_reference,
     )
 
 
