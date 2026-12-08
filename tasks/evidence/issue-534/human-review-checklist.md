@@ -5,7 +5,7 @@
 - **Issue:** [#534](https://github.com/ZataZhang/keda/issues/534)
 - **Branch:** `kc/zatazhang/keda/issue-534`
 - **Issue / PR status:** Issue is open with `scope/refactor`; no PR has been created in this runner session.
-- **Base status:** The validated branch is at `e8f5fb7d`; `zata/main` advanced to `06994d6a` (`#535`) during this run, so the branch is now one commit behind. The combined tree was not tested.
+- **Base status:** The branch is based on `e8f5fb7d`; at pre-PR review the local `zata/main` reference was `00dd8d8e`, four first-parent commits ahead of that base. The runner verified commit `e47d3420`; the combined tree was not tested.
 
 ## Change
 
@@ -24,7 +24,7 @@ Selected the refactor scope because the backend scan found repeated code. Consol
 
 ## Remaining unverified
 
-The docs backlog and dependency upgrades were skipped by the Issue priority order; the docs range remains unconfirmed. The Issue’s supplied CI status was `success`; a future PR’s CI has not run because the runner does not create PRs in this session.
+The docs backlog and dependency upgrades were skipped by the Issue priority order; the docs range remains unconfirmed because the previous checkpoint is unavailable, as detailed in the docs record. The Issue’s supplied CI status was `success`; a future PR’s CI has not run because the runner does not create PRs in this session.
 
 ## Next human action and closing condition
 
