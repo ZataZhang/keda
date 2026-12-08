@@ -590,6 +590,18 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
     ("daemon", "status"): {"--repo", "--repo-id", "--json", "--all"},
     ("recover",): {"--issue", "--branch", "--repo", "--repo-id"},
     ("blocked-continue",): {"--issue", "--agent", "--repo", "--repo-id"},
+    ("handoff",): {
+        "--issue",
+        "--message",
+        "--agent",
+        "--preset",
+        "--dry-run",
+        "--output",
+        "--json",
+        "--repo",
+        "--repo-id",
+        "--config",
+    },
     ("worktree", "path"): {"--branch"},
     ("agent", "presets"): set(),
     # issue-292：可用性与本机引导的命令面（``kc agent list`` / ``setup`` / ``add``）。

@@ -274,3 +274,39 @@ def add_runner_commands(subparsers: argparse._SubParsersAction) -> None:
         help="Agent runner to use.",
     )
     add_common_options(blocked_continue_parser)
+
+    handoff_parser = subparsers.add_parser(
+        "handoff",
+        help="Record a structured mid-run handoff or reassignment instruction on an Issue.",
+    )
+    handoff_parser.add_argument(
+        "--issue",
+        type=int,
+        required=True,
+        help="Target Issue number.",
+    )
+    handoff_parser.add_argument(
+        "--message",
+        type=str,
+        required=True,
+        help="Additional requirement or reassignment instruction for the next handoff.",
+    )
+    handoff_parser.add_argument(
+        "--agent",
+        choices=agent_choices_with(prefix=("auto",)),
+        default="auto",
+        help="Agent runner to use.",
+    )
+    handoff_parser.add_argument(
+        "--preset",
+        type=str,
+        default=None,
+        help="Optional model preset override for the next handoff.",
+    )
+    handoff_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate and preview without posting to GitHub.",
+    )
+    add_machine_output_options(handoff_parser)
+    add_common_options(handoff_parser)

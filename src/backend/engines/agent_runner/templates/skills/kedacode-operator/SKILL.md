@@ -19,7 +19,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | 看其他机器 | 另一台机器在做什么 / 哪些机器在线 / kc peers / 同仓机器 | `${CODEBUDDY_SKILL_DIR}/references/peers.md` |
 | 跑一次或聚合已完成批次 | 跑一下 / 跑一次 / 执行这个 Issue / run this / 快速通道发 PR / 直接发 PR / 夜间任务总 PR / 聚合来源 PR / 重试批次 PR | `${CODEBUDDY_SKILL_DIR}/references/run-once.md` |
 | 看进度 | 看看 197 现在什么情况 / 到哪了 / 实时输出 / logs / tail / `/ps` | `${CODEBUDDY_SKILL_DIR}/references/watch.md` |
-| 谁该接手 | 还需要谁处理 / 谁该接手 / 现在卡在谁那 / 交接一下这条 PR | `${CODEBUDDY_SKILL_DIR}/references/duty.md` |
+| 谁该接手 | 还需要谁处理 / 谁该接手 / 现在卡在谁那 / 交接一下这条 PR / 中途追加需求 / 改派 (`kc handoff`) | `${CODEBUDDY_SKILL_DIR}/references/duty.md` |
 | 卡住了 | 怎么不动了 / 卡住了 / 失败了 / agent/blocked / 恢复 / 人工接管这个 Issue 的验证 | `${CODEBUDDY_SKILL_DIR}/references/triage.md` |
 | 定时任务与持续记忆 | 每天几点跑 / 定时检查 / 周期性任务 / 夜间巡检 / 内置 blocker-monitor 模板（显式启用） / loop / kc loop / loop 记忆 / kc memory | `${CODEBUDDY_SKILL_DIR}/references/loop.md` |
 | 后台跑 | 守护进程 / 并行上限 / 同 HEAD 阻塞 / `kc daemon failures` | `${CODEBUDDY_SKILL_DIR}/references/daemon.md` |

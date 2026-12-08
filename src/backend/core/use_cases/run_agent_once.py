@@ -348,6 +348,7 @@ def run_agent(
     resume_session_id: str | None = None,
     invocation_attempt: int | None = None,
     session_phase: str | None = None,
+    pending_handoffs_section: str = "",
 ) -> CommandResult:
     """Run the configured implementation agent and retain its scoped session."""
     long_term_store, skill_store = _resolve_memory_stores(worktree_path, config.memory)
@@ -366,6 +367,7 @@ def run_agent(
         memory_config=config.memory,
         long_term_store=long_term_store,
         skill_store=skill_store,
+        pending_handoffs_section=pending_handoffs_section,
     )
     return run_agent_with_prompt_resilient(
         agent_name,

@@ -6570,3 +6570,16 @@ kc issue dependencies set 199 --depends-on 198 --sequence via-main
 执行期间先移除 ready/waiting；失败会保持出队并给出错误，检查后可重跑相同命令。
 输出包含 `issue_number`、`depends_on`、`sequence`、`status_label`、`prd_path`、`prd_commit`；
 参数或状态拒绝使用退出码 2，执行故障使用退出码 1。命令成功后尽力刷新本机看板并唤醒可运行任务。
+
+
+## 中途补充要求与改派（`kc handoff`）
+
+当 Issue 正在运行或已开出 PR 需要补充要求、更换执行器/预设时，可使用 `kc handoff` 写入带 `kc:handoff-instruction` 标记的结构化交接评论：
+
+```bash
+kc handoff --issue 530 --message "在 --json 输出里补充 delete_command 字段并补单测" --preset codex-terra-medium --json
+```
+
+- 不会强行中断运行中的非交互子进程，回执明确返回 `effective_at: "next_handoff"` 与当前活跃 claim 信息；
+- 支持 `--dry-run`（校验并预览，退出码 `10`）、`--agent`、`--preset`、`--json`；
+- 未消费的交接指令会在后续交接/返工中按时间顺序拼入提示词，落实后写入 `kc:handoff-consumed` 标记避免重复注入。

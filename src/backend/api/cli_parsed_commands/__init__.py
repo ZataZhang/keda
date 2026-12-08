@@ -41,6 +41,7 @@ from backend.api.cli_parsed_commands.container import (
     run_container_logs_command,
     run_container_up_command,
 )
+from backend.api.cli_parsed_commands.handoff import run_handoff_command
 from backend.api.cli_parsed_commands.init_workflow_takeover import (
     run_init_command,
     run_takeover_command,
@@ -132,6 +133,7 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "review-daemon": run_review_daemon_command,
     "recover": run_recover_command,
     "blocked-continue": run_blocked_continue_command,
+    "handoff": run_handoff_command,
     "ask": run_ask_command,
     "session": run_session_command,
     "repl": run_repl_command,
