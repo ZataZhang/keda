@@ -4,8 +4,8 @@
 
 - **Issue:** [#534](https://github.com/ZataZhang/keda/issues/534)
 - **Branch:** `kc/zatazhang/keda/issue-534`
-- **Issue / PR status:** Issue is open with `scope/refactor`; no PR has been created in this runner session.
-- **Base status:** The branch is based on `e8f5fb7d`; at pre-PR review the local `zata/main` reference was `00dd8d8e`, four first-parent commits ahead of that base. The runner verified commit `e47d3420`; the combined tree was not tested.
+- **Issue / PR status:** [PR #538](https://github.com/ZataZhang/keda/pull/538) is OPEN and DRAFT. See [captured GitHub status](repair-validation.md).
+- **CI status:** Validate Template [job 147204944731](https://github.com/ZataZhang/keda/actions/runs/47985536134/job/147204944731) failed: the execution loop had 1014 non-empty lines. Other reported build/platform/install/sign-off checks succeeded; public PyPI installation and main-failure reporting were skipped. These remote results precede this repair.
 
 ## Change
 
@@ -24,8 +24,18 @@ Selected the refactor scope because the backend scan found repeated code. Consol
 
 ## Remaining unverified
 
-The docs backlog and dependency upgrades were skipped by the Issue priority order; the docs range remains unconfirmed because the previous checkpoint is unavailable, as detailed in the docs record. The Issue’s supplied CI status was `success`; a future PR’s CI has not run because the runner does not create PRs in this session.
+The docs backlog and dependency upgrades were skipped by the Issue priority order; the docs range remains unconfirmed because the previous checkpoint is unavailable. The repaired tree has not been pushed or tested by remote CI. Local checks do not establish that the entire Validate Template job or a future merge tree passes.
 
 ## Next human action and closing condition
 
-Review the change, then let the runner reconcile the branch with its current base, consume `.agent-runner/commit-request.json`, and publish the draft PR. The draft PR should use the `cleanup(refactor):` prefix and include `Closes #534`; the Issue closes when that PR is merged.
+Review the repair and let the runner consume the commit request and update existing draft PR #538. Wait for the updated PR/merge-tree CI, including Validate Template, to pass before marking ready and merging. Preserve `Closes #534` in the PR description; close Issue #534 only when the accepted PR is merged. Do not create another PR.
+
+## Reviewer repair
+
+- High finding fixed: moved the existing request dataclass unchanged into `agent_execution_request.py`, retaining the original module's public import. The formatted execution loop is now 955 non-empty lines; the request module is 54. No threshold or allow-list was changed.
+- Medium finding fixed: replaced pre-PR instructions with the actual draft PR, remote failure, limitations and closing condition above.
+- The exact CI hard-limit command passed on the repaired tree: `uv run python hooks/shared/check_max_file_lines.py --max-lines 1000 --glob "*.py" src/backend --allow-list-file hooks/max_file_lines.allowlist.txt` (exit 0).
+- Full lint passed after its formatter correction (`SKIP=check-test-flag just lint --full`); see [validation record](repair-validation.md).
+- No public behavior or documentation navigation changes; this is an internal contract relocation. The existing loop remains above the aspirational 800-line target; splitting the state machine further is outside this focused repair.
+- Local core tests: `just test` passed (101 passed, 316 deselected, 40.36s). New request module also passed explicit pre-commit checks.
+- Final `just lint --reuse` passed (exit 0); `git diff --check` passed. Evidence is preserved in [repair validation](repair-validation.md).
