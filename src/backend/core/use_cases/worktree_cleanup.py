@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 import re
+import shlex
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.models.repository_paths import (
@@ -65,6 +66,24 @@ class WorktreeCleanupBranchResult:
     reason: str
     worktree_path: Path | None = None
     remote_delete_hint: RemoteDeleteHint | None = None
+
+    @property
+    def delete_command(self) -> str | None:
+        """返回可直接复制执行的远端分支删除命令；无安全提示时返回 ``None``。"""
+        if self.remote_delete_hint is None or not self.remote_delete_hint.command:
+            return None
+        return shlex.join(self.remote_delete_hint.command)
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为适合 JSON 序列化的字典，包含 ``delete_command`` 字段。"""
+        return {
+            "branch": self.branch,
+            "issue_number": self.issue_number,
+            "status": self.status.value,
+            "reason": self.reason,
+            "worktree_path": str(self.worktree_path) if self.worktree_path is not None else None,
+            "delete_command": self.delete_command,
+        }
 
 
 @dataclass(frozen=True)

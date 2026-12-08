@@ -777,3 +777,33 @@ def test_iar_worktree_cleanup_yes_deletes_eligible_branch(
     assert exit_code == 0
     assert "issue-12" not in _local_branch_names(repo_path)
     assert not worktree_path.exists()
+
+
+def test_branch_result_to_dict_includes_delete_command_for_remote_branch_skip() -> None:
+    """因远端分支存在而跳过时，序列化结果应包含可直接执行的 delete_command 字段。"""
+    from backend.core.use_cases.worktree_cleanup import (
+        RemoteDeleteHint,
+        WorktreeCleanupBranchResult,
+    )
+
+    skipped = WorktreeCleanupBranchResult(
+        branch="kc/zatazhang/keda/issue-526",
+        issue_number=526,
+        status=WorktreeCleanupStatus.SKIPPED,
+        reason="remote branch zata/kc/zatazhang/keda/issue-526 still exists",
+        worktree_path=Path("/tmp/issue-526"),
+        remote_delete_hint=RemoteDeleteHint(
+            command=("git", "push", "zata", "--delete", "kc/zatazhang/keda/issue-526")
+        ),
+    )
+    payload = skipped.to_dict()
+    assert payload["delete_command"] == "git push zata --delete kc/zatazhang/keda/issue-526"
+    assert payload["status"] == "skipped"
+
+    without_hint = WorktreeCleanupBranchResult(
+        branch="issue-12",
+        issue_number=12,
+        status=WorktreeCleanupStatus.DELETED,
+        reason="Issue is closed and remote branch is gone",
+    )
+    assert without_hint.to_dict()["delete_command"] is None
