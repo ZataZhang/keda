@@ -13,6 +13,9 @@ import typer
 
 from backend.api.cli_typer_app import (
     ConfigOption,
+    JsonOutputOption,
+    OutputFormat,
+    OutputOption,
     RepoIdOption,
     RepoOption,
     RunAgentChoice,
@@ -68,4 +71,47 @@ def blocked_continue_command(
     )
 
 
-__all__ = ["blocked_continue_command", "recover_command"]
+@app.command("handoff")
+def handoff_command(
+    ctx: typer.Context,
+    issue: Annotated[int, typer.Option("--issue", help="Target Issue number.")],
+    message: Annotated[
+        str,
+        typer.Option(
+            "--message",
+            help="Additional requirement or reassignment instruction for the next handoff.",
+        ),
+    ],
+    agent: RunAgentOption = RunAgentChoice.auto,
+    preset: Annotated[
+        str | None,
+        typer.Option("--preset", help="Optional model preset override for the next handoff."),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Validate and preview without posting to GitHub."),
+    ] = False,
+    output: OutputOption = OutputFormat.table,
+    json_output: JsonOutputOption = False,
+    repo: RepoOption = None,
+    repo_id: RepoIdOption = None,
+    config: ConfigOption = None,
+) -> int:
+    """Record a structured mid-run handoff or reassignment instruction on an Issue."""
+    resolved_output = OutputFormat.json.value if json_output else _enum_value(output)
+    return _run_typer_repository_command(
+        ctx,
+        "handoff",
+        repo=repo,
+        repo_id=repo_id,
+        config=config,
+        issue=issue,
+        message=message,
+        agent=_enum_value(agent),
+        preset=preset,
+        dry_run=dry_run,
+        output_format=resolved_output,
+    )
+
+
+__all__ = ["blocked_continue_command", "handoff_command", "recover_command"]

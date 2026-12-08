@@ -270,6 +270,7 @@ def build_prompt(
     relevant_memory: RelevantMemory | None = None,
     long_term_store: ILongTermMemoryStore | None = None,
     skill_store: ISkillStore | None = None,
+    pending_handoffs_section: str = "",
 ) -> str:
     """Build the prompt sent to the local AI agent from a template.
 
@@ -326,6 +327,8 @@ def build_prompt(
                 _draft_pr_summary_instruction(include_browser_smoke=include_browser_smoke),
             )
         )
+    if pending_handoffs_section.strip():
+        rendered_prompt = "\n\n".join((rendered_prompt, pending_handoffs_section.strip()))
     return rendered_prompt
 
 
