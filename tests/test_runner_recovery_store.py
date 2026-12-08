@@ -169,6 +169,32 @@ def test_stale_in_flight_operation_becomes_unknown_and_reconciles_without_resend
     assert store.get_operation(intent.operation_key).state is OperationState.CONFIRMED
 
 
+def test_lost_write_response_reconciles_to_confirmed_without_resend(tmp_path: Path) -> None:
+    """写入响应丢失但只读对账命中时，记录确认结果且不重发。"""
+    store = SqliteRunnerRecoveryStore(tmp_path / "console.db")
+    intent = _intent()
+    send_count = 0
+
+    def send_with_lost_response() -> str:
+        nonlocal send_count
+        send_count += 1
+        raise RuntimeError("unexpected EOF")
+
+    result = execute_journaled_write(
+        recovery_store=store,
+        intent=intent,
+        send=send_with_lost_response,
+        reconcile=lambda: "comment-92",
+    )
+
+    operation_record = store.get_operation(intent.operation_key)
+    assert result == "comment-92"
+    assert send_count == 1
+    assert operation_record is not None
+    assert operation_record.state is OperationState.CONFIRMED
+    assert operation_record.remote_reference == "comment-92"
+
+
 def test_runner_git_push_persists_confirmation(tmp_path: Path) -> None:
     """Issue 关联的 runner Git push 在严格账本确认后才返回成功。"""
     worktree_path = tmp_path / "worktree"
