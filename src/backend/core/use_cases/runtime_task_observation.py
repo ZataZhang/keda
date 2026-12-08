@@ -253,7 +253,7 @@ def reconcile_newer_claim(
         reference_time: 本次摘要的 UTC 参考时间。
 
     Returns:
-        新认领晚于旧终态且租约有效时返回新窗口；缺失或过期证据保持原状态。
+        新认领开启独立窗口；有效租约显示运行，缺失或过期时说明待同步原因。
     """
     if (
         task.status is not RuntimeTaskStatus.UNKNOWN
@@ -271,27 +271,34 @@ def reconcile_newer_claim(
         or previous_finish is None
         or claim_start <= previous_finish
         or claim_start > reference_time
-        or lease_update is None
-        or lease_update > reference_time
-        or type(lease_ttl) is not int
-        or lease_ttl <= 0
     ):
         return task
-    lease_status = classify_remote_lease(
-        updated_at=lease_update,
-        lease=ClaimLease(str(claim_holder.get("machine_id") or ""), lease_ttl, lease_update),
-        now=reference_time,
+    has_valid_lease = (
+        lease_update is not None
+        and lease_update <= reference_time
+        and type(lease_ttl) is int
+        and lease_ttl > 0
+        and classify_remote_lease(
+            updated_at=lease_update,
+            lease=ClaimLease(str(claim_holder.get("machine_id") or ""), lease_ttl, lease_update),
+            now=reference_time,
+        ).state
+        == "live"
     )
-    if lease_status.state != "live":
-        return task
     return replace(
         task,
-        status=RuntimeTaskStatus.RUNNING,
-        status_reason="旧运行结束后已有新的有效认领，正在执行新一轮任务",
-        waiting_reason=None,
+        status=RuntimeTaskStatus.RUNNING if has_valid_lease else RuntimeTaskStatus.WAITING,
+        status_reason=(
+            "旧运行结束后已有新的有效认领，正在执行新一轮任务"
+            if has_valid_lease
+            else "已观察到新一轮认领，但租约缺失或已过期，等待认领状态同步"
+        ),
+        waiting_reason=None if has_valid_lease else "claim_sync",
         started_at=claim_start.isoformat(timespec="seconds"),
         finished_at=None,
-        duration_seconds=max(0.0, (reference_time - claim_start).total_seconds()),
+        duration_seconds=(
+            max(0.0, (reference_time - claim_start).total_seconds()) if has_valid_lease else None
+        ),
         invocation_run_id=None,
         last_outcome=None,
         last_error_summary=None,
@@ -302,5 +309,5 @@ def reconcile_newer_claim(
         failure_stage=None,
         failure_reason=None,
         failed_executors=(),
-        executor_role="running",
+        executor_role="running" if has_valid_lease else None,
     )

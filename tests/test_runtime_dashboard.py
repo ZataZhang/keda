@@ -1068,8 +1068,8 @@ def test_dependency_wait_preserves_upstream_identity(tmp_path) -> None:
     [
         (-10, -1, 1200, RuntimeTaskStatus.RUNNING),
         (-110, -1, 1200, RuntimeTaskStatus.UNKNOWN),
-        (-10, -30, 1200, RuntimeTaskStatus.UNKNOWN),
-        (-10, -1, None, RuntimeTaskStatus.UNKNOWN),
+        (-10, -30, 1200, RuntimeTaskStatus.WAITING),
+        (-10, -1, None, RuntimeTaskStatus.WAITING),
         (10, -1, 1200, RuntimeTaskStatus.UNKNOWN),
     ],
 )
@@ -1117,6 +1117,12 @@ def test_new_supervisor_claim_replaces_finished_implementation(tmp_path, claim_s
         assert task.agent is None
         assert task.last_outcome is None
         assert task.waiting_reason is None
+    elif expected_status is RuntimeTaskStatus.WAITING:
+        assert task.finished_at is None
+        assert task.agent is None
+        assert task.last_outcome is None
+        assert task.duration_seconds is None
+        assert task.waiting_reason == "claim_sync"
     else:
         assert task.finished_at == _iso(-100)
         assert task.agent == "old-agent"

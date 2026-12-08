@@ -21,6 +21,7 @@ from backend.core.use_cases.agent_runner_claim_lease import (
     assert_claim_still_owned,
     with_claim_lease,
 )
+from backend.core.use_cases.monitor_issue_refresh import capture_claim_monitor_refresh
 from backend.core.use_cases.machine_presence import (
     PRESENCE_UPDATE_INTERVAL_SECONDS,
     update_presence_comment,
@@ -55,6 +56,7 @@ class _TrackedClaim:
     last_renewed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     attempt_keys: dict[str, IProcessRunner] = field(default_factory=dict)
     lost: bool = False
+    refresh_monitor: Callable[[], None] | None = None
 
 
 class CoordinationHeartbeat:
@@ -227,6 +229,11 @@ class CoordinationHeartbeat:
         """在仲裁确认胜出后登记认领续期与状态面板任务。"""
         repo_context = self._context_for_client(github_client)
         claim_key = (repo_context.repo_id, issue_number)
+        refresh_monitor = capture_claim_monitor_refresh(
+            self._lease_client_factory(repo_context.repo_path), issue_number
+        )
+        if refresh_monitor is not None:
+            refresh_monitor()
         with self._lock:
             existing_claim = self._claims.get(claim_key)
             if existing_claim is not None and existing_claim.comment_id == bid.comment_id:
@@ -248,6 +255,7 @@ class CoordinationHeartbeat:
                 body=body,
                 ttl_seconds=ttl_seconds,
                 selected_agent=bid.agent or "unknown",
+                refresh_monitor=refresh_monitor,
                 started_at=bid.started_at,
                 last_renewed_monotonic=now_monotonic,
                 last_renewal_attempt_monotonic=now_monotonic,
@@ -479,6 +487,8 @@ class CoordinationHeartbeat:
             claim.last_renewed_monotonic = time.monotonic()
             claim.last_renewal_attempt_monotonic = claim.last_renewed_monotonic
             claim.last_renewed_at = renewed_at
+        if claim.refresh_monitor is not None:
+            claim.refresh_monitor()
 
     @staticmethod
     def _terminate_attempts(claim: _TrackedClaim) -> None:

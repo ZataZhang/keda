@@ -41,6 +41,7 @@ from backend.core.use_cases.coordination_heartbeat import (
     current_machine_id,
 )
 from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
+from backend.core.use_cases.agent_runner_monitor import _read_claim_holder
 
 #: 投递投标后、回读前的宽限秒数：给并发领取者的评论留出可见时间。仲裁的一致性
 #: 来自「每个进程对它看到的同一批投标算出同一个赢家」，宽限只是压缩「双方都还
@@ -387,14 +388,30 @@ def arbitrate_first_claim(
             winner=winner,
         )
 
+    observed_holder = (
+        _read_claim_holder(
+            issue_number=issue_number,
+            primary_label=target_label or config.labels.running,
+            config_labels=config.labels,
+            github_client=github_client,
+        )
+        or {}
+    )
+    # 最新评论可能属于尚未撤回的竞争者；只给本轮赢家附加同一认领的租约。
+    if (
+        observed_holder.get("host") != own_bid.host
+        or observed_holder.get("claim_started_at") != own_bid.started_at.isoformat()
+    ):
+        observed_holder = {}
     transition_issue_workflow_state(
         github_client,
         issue_number,
         config,
         target_label or config.labels.running,
         claim_holder={
+            **observed_holder,
             "host": own_bid.host,
-            "machine_id": own_machine_id,
+            "machine_id": observed_holder.get("machine_id") or own_machine_id,
             "claim_started_at": own_bid.started_at.isoformat(),
         },
     )
