@@ -540,12 +540,16 @@ def test_build_supervisor_prompt_includes_context() -> None:
     assert "Plain-Issue human review handoff:" in prompt
     assert "tasks/evidence/issue-1/human-review-checklist.md" in prompt
     assert "advisory only, not an acceptance gate" in prompt
-    assert "never return `repair_pr_branch` solely to create/refresh it" in prompt
+    assert (
+        "never return `repair_pr_branch` solely to create/refresh it or fix its wording/status"
+        in prompt
+    )
+    assert "pending local commit" in prompt
     assert "Follow the Issue's explicit delivery requirements" in prompt
     assert "Treat live PR URL/status, Head SHA, and remote CI results as external" in prompt
     assert (
         "do not return `repair_pr_branch` solely because a PR body, handoff checklist, or "
-        "doc cites an earlier SHA"
+        "doc cites an earlier SHA or pre-commit status."
     ) in prompt
 
 
