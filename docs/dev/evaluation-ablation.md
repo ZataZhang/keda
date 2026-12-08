@@ -164,3 +164,16 @@ kc eval report /absolute/path/live --json
 这轮三组都漏掉了活动通配地址监听器，原生、无审查和有审查组分别用时
 238.16、402.73、968.55 秒。由于这轮没有进入审查修复后的收尾路径，
 它验证了新提示进入真实工作流和正常交付流程，尚未验证修复后的提速效果。
+
+
+## 实测记录
+
+仅保留精简基线指标以便纵向对比；原始 `execution.log` 与逐格 `result.json` 不入库。
+
+| 日期 | 题库 / 题目 | 预设 | `native`（通过 / 耗时 / 输出 Token） | `keda-no-review`（通过 / 耗时 / 输出 Token） | `keda-review`（通过 / 耗时 / 输出 Token） | 关键结论 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-08 | `keda-behavior-v2` v1.2.1 · `init-lock-ignore` | `codex-terra-medium` | 1/1 · 113.0s · 3,836 | 1/1 · 130.7s · 3,952 | 1/1 · 357.9s · 8,643 | 审查前已通过，`keda-review` 无增量收益 |
+| 2026-12-08 | `keda-behavior-v2` v1.2.1 · `monitor-partial-read` | `codex-terra-medium` | 1/1 · 310.7s | 1/1 · 229.5s | 1/1 · 377.6s | `keda-no-review` 快于 `native` 26% |
+| 2026-12-08 | `keda-behavior-v2` v1.2.1 · `protocol-cancellation` | `codex-terra-medium` | 1/1 · 334.7s · 6,208 | 1/1 · 307.5s | 1/1 · 526.4s · 8,623 | 审查前已通过，`keda-no-review` 最优 |
+| 2026-12-08 | `keda-behavior-v2` v1.2.1 · `protocol-cancellation` | `codex-luna-max` | —（中止） | —（中止） | 1/1 · 1,190.3s · 54,598 | `max` 推理档输出 Token 暴增 6.3 倍 |
+| 2026-12-08 | `keda-behavior-v2` v1.2.1 · `protocol-cancellation` | `codex-luna-low` | 1/1 · 198.9s · 5,797 | 1/1 · 585.6s · 10,287 | 1/1 · 466.2s · 12,852 | 相比 `luna-max` 输出直降 76%、快 2.5 倍 |
