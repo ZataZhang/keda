@@ -224,9 +224,11 @@ def build_supervisor_prompt(
             "is present, check only its static content (human decision, key evidence, "
             "unverified limits, next human action, Issue closing condition). Treat live "
             "PR URL/status, Head SHA, and remote CI results as external GitHub state.",
-            "- A missing or stale checklist/handoff page is advisory only, not an "
-            "acceptance gate: note any gap in `summary` and never return "
-            "`repair_pr_branch` solely to create/refresh it or stamp a Head SHA or CI results.",
+            "- A missing or stale checklist/handoff page (including pre-commit wording "
+            "like 'pending local commit', 'not yet pushed', or older SHA/CI notes) is "
+            "advisory only, not an acceptance gate: note any gap in `summary` and never "
+            "return `repair_pr_branch` solely to create/refresh it or fix its wording/status "
+            "(use `wait_for_checks` if checks are pending, else `approve_for_human_review`).",
         ]
     )
     scoped_prd_auto_merge_enabled = issue_carries_prd_auto_merge_label(issue, config)
@@ -348,7 +350,7 @@ def build_supervisor_prompt(
             "never substitutes for running or reviewing required validation evidence.",
             "- Treat `Checks state`, `Checks summary`, and `Verification results` above as the "
             "source of truth for `Head SHA`; do not return `repair_pr_branch` solely because a "
-            "PR body, handoff checklist, or doc cites an earlier SHA when current-head checks pass.",
+            "PR body, handoff checklist, or doc cites an earlier SHA or pre-commit status.",
             "- Never describe unexecuted or unverified CI as passed, verified, or "
             "acceptance-complete; approve_for_human_review only means entering "
             "human review and never implies acceptance, auto-merge, or archive "

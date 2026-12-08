@@ -31,13 +31,15 @@ def build_human_review_prompt_line(issue: IssueSummary, *, evidence_dir: str) ->
         "handoff format; if it conflicts with those requirements, follow the "
         "Issue's requested format instead. Otherwise, before requesting the final "
         f"commit, write `{evidence_dir}/human-review-checklist.md`. "
-        "Keep it short and self-contained: state the human decision, Issue URL "
-        "and branch/PR status when known, what changed, key evidence with links "
-        "or relative file names, commands actually run and their results, what "
-        "remains unverified, the next human action, and the Issue closing "
-        "condition. Link to full logs instead of copying them. Do not manufacture "
-        "screenshots or video for backend/CI-only work. This page is a review "
-        "aid, not an extra acceptance gate."
+        "Keep it short and self-contained: state the human decision, Issue URL, "
+        "what changed, key evidence with links or relative file names, commands "
+        "actually run and their results, what remains unverified, the next human "
+        "action, and the Issue closing condition. Omit mutable pre-commit/live "
+        "GitHub state (Head SHA, 'pending local commit'/'not yet pushed', live "
+        "PR/CI check status) because it becomes stale on commit. Link to full "
+        "logs instead of copying them. Do not manufacture screenshots or video "
+        "for backend/CI-only work. This page is a review aid, not an extra "
+        "acceptance gate."
     )
 
 

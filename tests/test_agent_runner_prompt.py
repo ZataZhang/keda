@@ -233,6 +233,7 @@ def test_plain_issue_human_review_prompt_has_concrete_handoff_contract() -> None
     assert "commands actually run" in prompt_line
     assert "next human action" in prompt_line
     assert "Issue closing condition" in prompt_line
+    assert "Omit mutable pre-commit/live GitHub state" in prompt_line
     assert "not an extra acceptance gate" in prompt_line
     assert "follow the Issue's explicit delivery requirements" in prompt_line
     assert "follow the Issue's requested format instead" in prompt_line
