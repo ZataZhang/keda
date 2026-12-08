@@ -14,7 +14,9 @@
   <a href="https://pypi.org/project/kedacode/"><img src="https://img.shields.io/pypi/v/kedacode?style=flat-square" alt="PyPI"></a>
 </p>
 
-> 把 GitHub Issue 变成本地 AI Agent 队列。给 Issue 打上 `agent/ready`，`kc` 就会创建隔离 worktree、驱动 Claude / Codex / Kimi 改代码、跑验证、做 code review、推分支开 Draft PR，并可按配置检查 PR 上的 CI 与评论变化；需要持续跟进时，可以显式启动监督 daemon。你不想用命令行时，`kc console` 一条命令打开内置的管理面板。
+> **面向 AI Agent 与数字员工的开放 Agent IDE（命令行工程执行底座）。**
+>
+> `kc` 把 GitHub Issue 变成确定性、可隔离、可验证的本地工程流水线：自动创建隔离 worktree、驱动 Claude / Codex / Kimi 等多模型执行实现与修复、运行浏览器取证与独立校验、推分支开 Draft PR 并持续监督 CI 与评论变化。上层既可以直接配合 KedaCode 内置 Console（`kc console`）和参考工作流使用，也可以由**任意外部 Agent / 数字员工（Bring Your Own Agent）**通过标准化 CLI 与 `--json` 机器接口驱动——`kc` 专注产出客观事实与可靠交付，由上层 Agent 负责决策、沟通与汇报。
 >
 > 装什么、敲什么：`uv tool install kedacode` 之后主命令是 `kc`，也可以直接敲包名 `kedacode`（两者完全等价，见下方安装一节）；不想安装时可用 `uvx --from kedacode kc <命令>` 临时运行。从旧版 IAR 升级的迁移步骤见 `docs/guides/migrating-from-iar.md`。
 >
@@ -27,7 +29,18 @@
   <sub>Issue 认领后的执行链全貌——分诊、PRD 生成、发布档位与合并收尾；细节见 <a href="./docs/guides/agent-runner.md">docs/guides/agent-runner.md</a>。</sub>
 </p>
 
-[当前工作目标](ROADMAP.md) · [产品边界与候选方向](docs/project/product-boundaries.md)
+[当前工作目标](ROADMAP.md) · [产品边界与候选方向](docs/project/product-boundaries.md) · [配对评测与消融基线](docs/dev/evaluation-ablation.md)
+
+### 核心能力一览
+
+| 能力 | 入口 | 说明 |
+|---|---|---|
+| **隔离执行与交付链** | `kc run` / `kc daemon` | 自动认领 `agent/ready` Issue，创建隔离 worktree、驱动多模型实现、独立校验并开 PR，支持 Autopilot 自动合并与 `main` CI 失败自动触发修复。 |
+| **中途补充与改派** | `kc handoff` | 不打断运行中子进程，向 Issue 写入结构化补充要求或 `--agent` / `--preset` 改派指令，返回确定生效时机回执并在下一交接点自动消费与回写 SHA。 |
+| **可量化配对评测** | `kc eval` | 校准题库、运行本地等时限模型/工作流对照并汇总通过率、Token 与费用，作为工作流迭代与 RSI（递归自我改进）的客观尺子。 |
+| **持久化与后台记忆** | `kc memory` / `kc loop` | 支持定时任务 Loop 与独立后台 `memory_worker` 经验沉淀，同 Loop 日常经验自动生效、支持版本回滚与人工例外纠偏。 |
+| **浏览器取证与录屏** | `kc browser` / `kc evidence` | 为受管 Agent 提供宿主浏览器操作、截图与录屏证据能力，并内置交付前证据完整性校验。 |
+| **开放 CLI 与管理面板** | `kc schema --json` / `kc console` | 所有核心命令支持 `--json` 机器输出与结构化错误信封，方便外部 Agent / 数字员工集成；同时提供开箱即用的 Web Console 与桌面菜单栏 App。 |
 
 ### Agent 生命周期
 
