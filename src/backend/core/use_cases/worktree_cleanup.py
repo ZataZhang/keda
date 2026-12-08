@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 import re
+import shlex
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.models.repository_paths import (
@@ -49,6 +50,13 @@ class IssueBranchCandidate:
 
 
 @dataclass(frozen=True)
+class RemoteDeleteHint:
+    """远端分支跳过时的提示；无法确定安全目标时不提供命令。"""
+
+    command: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
 class WorktreeCleanupBranchResult:
     """Cleanup decision for a single local issue branch."""
 
@@ -57,6 +65,25 @@ class WorktreeCleanupBranchResult:
     status: WorktreeCleanupStatus
     reason: str
     worktree_path: Path | None = None
+    remote_delete_hint: RemoteDeleteHint | None = None
+
+    @property
+    def delete_command(self) -> str | None:
+        """返回可直接复制执行的远端分支删除命令；无安全提示时返回 ``None``。"""
+        if self.remote_delete_hint is None or not self.remote_delete_hint.command:
+            return None
+        return shlex.join(self.remote_delete_hint.command)
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为适合 JSON 序列化的字典，包含 ``delete_command`` 字段。"""
+        return {
+            "branch": self.branch,
+            "issue_number": self.issue_number,
+            "status": self.status.value,
+            "reason": self.reason,
+            "worktree_path": str(self.worktree_path) if self.worktree_path is not None else None,
+            "delete_command": self.delete_command,
+        }
 
 
 @dataclass(frozen=True)
@@ -156,6 +183,7 @@ def _evaluate_issue_branch(
             candidate,
             f"remote branch {request.remote}/{branch} still exists",
             candidate_worktree_path,
+            remote_delete_hint=_remote_delete_hint(repo_path, request, branch, process_runner),
         )
 
     issue_closed, issue_reason = _issue_is_closed(
@@ -292,6 +320,70 @@ def _remote_branch_exists(
         check=False,
     )
     return remote_ref_result.return_code == 0
+
+
+def _remote_delete_hint(
+    repo_path: Path,
+    request: WorktreeCleanupRequest,
+    branch: str,
+    process_runner: IProcessRunner,
+) -> RemoteDeleteHint:
+    """仅在 fetch 与 push 目标和来源分支均无歧义时生成命令。"""
+    remote = request.remote
+    fetch_urls = process_runner.run(
+        ["git", "remote", "get-url", "--all", remote], cwd=repo_path, check=False
+    )
+    push_urls = process_runner.run(
+        ["git", "remote", "get-url", "--push", "--all", remote], cwd=repo_path, check=False
+    )
+    fetch_refspecs = process_runner.run(
+        ["git", "config", "--get-all", f"remote.{remote}.fetch"], cwd=repo_path, check=False
+    )
+    # Git 2.55 的 add_remote_or_group 会优先展开同名 remote group。
+    remote_groups = process_runner.run(
+        ["git", "config", "--name-only", "--get-regexp", r"^remotes\."],
+        cwd=repo_path,
+        check=False,
+    )
+    if (
+        any(result.return_code != 0 for result in (fetch_urls, push_urls, fetch_refspecs))
+        or remote_groups.return_code not in (0, 1)
+        or f"remotes.{remote}".lower() in remote_groups.stdout.lower().splitlines()
+    ):
+        return RemoteDeleteHint(command=None)
+
+    fetch_url_lines = fetch_urls.stdout.splitlines()
+    push_url_lines = push_urls.stdout.splitlines()
+    if (
+        len(fetch_url_lines) != 1
+        or len(push_url_lines) != 1
+        or not fetch_url_lines[0]
+        or fetch_url_lines[0] != push_url_lines[0]
+    ):
+        return RemoteDeleteHint(command=None)
+
+    tracking_ref = f"refs/remotes/{remote}/{branch}"
+    source_refs: set[str] = set()
+    for refspec in fetch_refspecs.stdout.splitlines():
+        # 排除 refspec 的组合语义无法仅凭跟踪引用确定，保守地要求人工核实。
+        if refspec.startswith("^"):
+            return RemoteDeleteHint(command=None)
+        source, separator, destination = refspec.removeprefix("+").partition(":")
+        if not separator or destination.count("*") > 1:
+            return RemoteDeleteHint(command=None)
+        destination_pattern = re.escape(destination).replace(r"\*", "(.*)")
+        destination_match = re.fullmatch(destination_pattern, tracking_ref)
+        if destination_match is None:
+            continue
+        if source.count("*") != destination.count("*") or not source.startswith("refs/heads/"):
+            return RemoteDeleteHint(command=None)
+        source_refs.add(
+            source.replace("*", destination_match.group(1)) if "*" in source else source
+        )
+
+    if len(source_refs) != 1:
+        return RemoteDeleteHint(command=None)
+    return RemoteDeleteHint(command=("git", "push", remote, "--delete", source_refs.pop()))
 
 
 def _issue_is_closed(
@@ -450,7 +542,11 @@ def _command_failure_reason(command_name: str, command_result: object) -> str:
 
 
 def _skipped(
-    candidate: IssueBranchCandidate, reason: str, worktree_path: Path | None
+    candidate: IssueBranchCandidate,
+    reason: str,
+    worktree_path: Path | None,
+    *,
+    remote_delete_hint: RemoteDeleteHint | None = None,
 ) -> WorktreeCleanupBranchResult:
     return WorktreeCleanupBranchResult(
         branch=candidate.branch,
@@ -458,6 +554,7 @@ def _skipped(
         status=WorktreeCleanupStatus.SKIPPED,
         reason=reason,
         worktree_path=worktree_path,
+        remote_delete_hint=remote_delete_hint,
     )
 
 

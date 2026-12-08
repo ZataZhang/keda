@@ -9,8 +9,12 @@ file stay focused on command wiring.
 from __future__ import annotations
 
 import argparse
+import base64
 import dataclasses
+import os
 from pathlib import Path
+import re
+import shlex
 from typing import TYPE_CHECKING, Any
 
 from backend.api.cli_console import console, error_console
@@ -90,6 +94,20 @@ def _print_worktree_cleanup_result(cleanup_result: WorktreeCleanupResult) -> Non
             console.print(
                 f"[dim]Skipped:[/] {branch_result.branch}{worktree_suffix} - {branch_result.reason}"
             )
+            if branch_result.remote_delete_hint is not None:
+                console.print("  Issue state, activity, and merge status were not checked.")
+                console.print("  Confirm the remote branch is no longer needed before deleting it.")
+                command = branch_result.remote_delete_hint.command
+                if command is None:
+                    console.print(
+                        "  Cannot determine a safe delete command; check the remote's fetch URL, "
+                        "push URLs, fetch refspec, and remote groups before deleting manually."
+                    )
+                else:
+                    for hint_line in _format_remote_delete_hints(command, windows=os.name == "nt"):
+                        console.print(
+                            f"  {hint_line}", markup=False, highlight=False, soft_wrap=True
+                        )
 
     console.print(
         "Cleanup summary: "
@@ -97,6 +115,33 @@ def _print_worktree_cleanup_result(cleanup_result: WorktreeCleanupResult) -> Non
         f"would_delete={cleanup_result.would_delete_count}, "
         f"skipped={cleanup_result.skipped_count}, "
         f"failed={cleanup_result.failed_count}"
+    )
+
+
+def _format_remote_delete_hints(command: tuple[str, ...], *, windows: bool) -> tuple[str, ...]:
+    """按 shell 转义可复制的删除命令，避免特殊名称被解释为 shell 语法。"""
+    posix_command = shlex.join(command)
+    if all(re.fullmatch(r"[a-zA-Z0-9_./-]+", argument) for argument in command):
+        return (f"Run: {posix_command}",)
+
+    if any(re.search(r'["\u2018-\u201e]', argument) for argument in command):
+        return (f"Run (POSIX shell / Git Bash): {posix_command}",)
+
+    powershell_args = ("'" + argument.replace("'", "''") + "'" for argument in command[2:])
+    remote, delete_option, ref = powershell_args
+    powershell_command = f"git push {remote} {delete_option} {ref}"
+    hint_lines = (
+        f"Run (POSIX shell): {posix_command}",
+        f"Run (PowerShell): {powershell_command}",
+    )
+    if not windows:
+        return hint_lines
+
+    powershell_script = f"{powershell_command}; exit $LASTEXITCODE"
+    encoded_script = base64.b64encode(powershell_script.encode("utf-16le")).decode("ascii")
+    return (
+        *hint_lines,
+        f"Run (Windows cmd.exe): powershell.exe -NoProfile -EncodedCommand {encoded_script}",
     )
 
 
