@@ -246,6 +246,70 @@ def test_context_changed_wide_detects_all_dimensions() -> None:
     assert _context_changed_wide(pr_context, marker, "def456", 2, 2) is True
 
 
+def test_context_changed_wide_wakes_wait_for_checks_from_none_checks_state() -> None:
+    """上一轮 wait_for_checks 且 checks_state 为空时，CI 进入终态应唤醒下一轮监督。"""
+    from dataclasses import replace
+
+    from backend.core.shared.models.agent_runner import (
+        PullRequestContext,
+        ReviewEventMarker,
+    )
+    from backend.core.use_cases.review_once import _context_changed_wide
+
+    base_pr_context = PullRequestContext(
+        pr_url="https://github.com/example/repo/pull/1",
+        branch="issue-1",
+        head_sha="abc123",
+        base_sha="def456",
+        checks_state=None,
+        mergeable=True,
+    )
+    wait_marker = ReviewEventMarker(
+        version=1,
+        phase="post_pr_supervisor",
+        cycle=2,
+        head_sha="abc123",
+        base_sha="def456",
+        action="wait_for_checks",
+        checks_state=None,
+        mergeable=True,
+        issue_comments_count=2,
+        pr_comments_count=1,
+    )
+
+    assert _context_changed_wide(base_pr_context, wait_marker, "def456", 2, 1) is False
+    assert (
+        _context_changed_wide(
+            replace(base_pr_context, checks_state="PENDING"),
+            wait_marker,
+            "def456",
+            2,
+            1,
+        )
+        is False
+    )
+    assert (
+        _context_changed_wide(
+            replace(base_pr_context, checks_state="FAILURE"),
+            wait_marker,
+            "def456",
+            2,
+            1,
+        )
+        is True
+    )
+    assert (
+        _context_changed_wide(
+            replace(base_pr_context, checks_state="SUCCESS"),
+            wait_marker,
+            "def456",
+            2,
+            1,
+        )
+        is True
+    )
+
+
 def test_build_review_packet_includes_diff_and_verification() -> None:
     """Review packet should contain diff and verification results."""
     issue = IssueSummary(

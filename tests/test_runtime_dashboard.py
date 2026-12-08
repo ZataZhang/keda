@@ -1126,3 +1126,37 @@ def test_new_supervisor_claim_replaces_finished_implementation(tmp_path, claim_s
     else:
         assert task.finished_at == _iso(-100)
         assert task.agent == "old-agent"
+
+
+def test_reconcile_newer_claim_transitions_waiting_ci_to_running() -> None:
+    """等待 CI 期间观察到新一轮有效认领时，应切回 RUNNING 并清空 waiting_reason。"""
+    from backend.core.use_cases.runtime_task_observation import reconcile_newer_claim
+
+    waiting_task = RuntimeTask(
+        repo_id="freshai",
+        repo_display_name="freshai",
+        issue_number=216,
+        issue_title="Fresh CLI authorize",
+        issue_url="https://github.com/example/freshai/issues/216",
+        status=RuntimeTaskStatus.WAITING,
+        status_reason="最近一轮 PR 监督正在等待 CI 检查结果",
+        waiting_reason="ci",
+        labels=("agent/supervising",),
+        started_at=_iso(-120),
+        finished_at=_iso(-100),
+        last_outcome="completed",
+    )
+    reconciled_task = reconcile_newer_claim(
+        waiting_task,
+        {
+            "machine_id": "local-machine",
+            "claim_started_at": _iso(-10),
+            "lease_updated_at": _iso(-2),
+            "lease_ttl_seconds": 300,
+        },
+        reference_time=REFERENCE_TIME,
+    )
+    assert reconciled_task.status is RuntimeTaskStatus.RUNNING
+    assert reconciled_task.waiting_reason is None
+    assert reconciled_task.started_at == _iso(-10)
+    assert reconciled_task.finished_at is None

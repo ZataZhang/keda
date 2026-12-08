@@ -236,6 +236,14 @@ def _context_changed_wide(
         return True
     if last_marker.checks_state is not None and last_marker.checks_state != pr_context.checks_state:
         return True
+    # 上一轮 wait_for_checks 时若远端检查尚为空（checks_state=None），
+    # 后续出现终态（如 FAILURE / SUCCESS）也必须唤醒下一轮监督，避免一直跳过。
+    if (
+        last_marker.action == "wait_for_checks"
+        and last_marker.checks_state is None
+        and pr_context.checks_state not in (None, "PENDING")
+    ):
+        return True
     if last_marker.mergeable is not None and last_marker.mergeable != pr_context.mergeable:
         return True
     if (

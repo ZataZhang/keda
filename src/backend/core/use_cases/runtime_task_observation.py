@@ -255,8 +255,9 @@ def reconcile_newer_claim(
     Returns:
         新认领开启独立窗口；有效租约显示运行，缺失或过期时说明待同步原因。
     """
+    is_waiting_ci = task.status is RuntimeTaskStatus.WAITING and task.waiting_reason == "ci"
     if (
-        task.status is not RuntimeTaskStatus.UNKNOWN
+        (task.status is not RuntimeTaskStatus.UNKNOWN and not is_waiting_ci)
         or task.sync_error
         or not {"agent/running", "agent/supervising"}.intersection(task.labels)
         or not isinstance(claim_holder, Mapping)
