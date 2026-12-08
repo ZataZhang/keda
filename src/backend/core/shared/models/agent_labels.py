@@ -104,6 +104,10 @@ STANDARD_LABEL_SPECS: tuple[tuple[str, str, str], ...] = (
     ("type/refactor", "5319E7", "Internal refactor or structural improvement."),
     ("type/bug", "D73A4A", "Broken behavior or regression fix."),
     ("status/backlog", "BFDADC", "Tracked work that is not in progress yet."),
+    ("scope/ci", "5319E7", "Nightly cleanup: CI failure fix."),
+    ("scope/refactor", "1D76DB", "Nightly cleanup: duplicate code merge."),
+    ("scope/docs", "0E8A16", "Nightly cleanup: docs / mkdocs sync."),
+    ("scope/deps", "FBCA04", "Nightly cleanup: dependency upgrade."),
     (KEDACODE_PRESENCE_LABEL, "5319E7", "KedaCode machine presence status; do not edit manually."),
 )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backend.infrastructure.agent_model_config_snapshot import observe_relay_model_config
+from backend.infrastructure.process_runner_streams import format_agent_tool_event
 
 from backend.core.shared.interfaces.agent_output_protocol import (
     CODEX_JSON_LINES_PROTOCOL_ID,
@@ -45,7 +46,7 @@ def _render_event(event_payload: dict[str, object]) -> str:
         if isinstance(item, dict) and item.get("type") == "command_execution":
             command_text = item.get("command")
             detail = f": {command_text}" if isinstance(command_text, str) and command_text else ""
-            return f"\n[agent tool] command{detail}\n"
+            return format_agent_tool_event(f"command{detail}")
     if event_type in ("error", "turn.failed"):
         error_text = event_payload.get("message") or event_payload.get("error")
         if isinstance(error_text, dict):
@@ -64,7 +65,7 @@ def _render_completed_item(item: dict[str, object]) -> str:
         tool_label = str(item.get("type") or "tool").replace("_", " ")
         command_text = item.get("command")
         detail = f": {command_text}" if isinstance(command_text, str) and command_text else ""
-        return f"\n[agent tool] {tool_label}{detail}\n"
+        return format_agent_tool_event(f"{tool_label}{detail}")
     return ""
 
 

@@ -7,7 +7,6 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -16,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from backend.api.monitoring_reads import MonitoringGitHubReads, MonitoringProcessReads
 from backend.api.response_cache import TTLResponseCache
+from backend.api.serialization import serialize_api_value as _serialize_monitoring
 from backend.core.shared.interfaces.agent_runner import (
     IGitHubClient,
     IProcessRunner,
@@ -85,19 +85,6 @@ def get_agent_runner_health() -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 # Monitoring dashboard endpoints
 # ─────────────────────────────────────────────────────────────────────────────
-
-
-def _serialize_monitoring(value: Any) -> Any:
-    """Convert dataclass instances (and nested ones) into JSON-friendly dicts."""
-    if is_dataclass(value) and not isinstance(value, type):
-        return {key: _serialize_monitoring(item) for key, item in asdict(value).items()}
-    if isinstance(value, tuple):
-        return [_serialize_monitoring(item) for item in value]
-    if isinstance(value, list):
-        return [_serialize_monitoring(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _serialize_monitoring(item) for key, item in value.items()}
-    return value
 
 
 def _get_monitoring_dependencies() -> tuple[Callable[[Path], IGitHubClient], IProcessRunner]:

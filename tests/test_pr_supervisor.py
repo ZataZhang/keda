@@ -1147,6 +1147,7 @@ class _CrashingAgentRunner(FakeProcessRunner):
         check=True,
         timeout=None,
         capture_output=True,
+        input_text: str | None = None,
         label=None,
         output_protocol=None,
         attempt_key: str | None = None,
@@ -1173,6 +1174,7 @@ class _CrashingAgentRunner(FakeProcessRunner):
             check=check,
             timeout=timeout,
             capture_output=capture_output,
+            input_text=input_text,
         )
 
 

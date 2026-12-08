@@ -11,13 +11,13 @@ payload 文本与实际发送内容逐字节一致（hash 冻结、过期即 409
 
 from __future__ import annotations
 
-import dataclasses
 import logging
-from typing import Any, NoReturn
+from typing import NoReturn
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from backend.api.serialization import serialize_api_value as _serialize
 from backend.core.shared.models.model_evaluation import EvaluationRunCreateRequest
 from backend.core.use_cases.model_evaluation_runtime import (
     EvaluationActionError,
@@ -43,17 +43,6 @@ _ERROR_STATUS_BY_KIND = {
     "conflict": 409,
     "invalid": 400,
 }
-
-
-def _serialize(value: Any) -> Any:
-    """递归地把 dataclass 转成 JSON 友好结构。"""
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {key: _serialize(item) for key, item in dataclasses.asdict(value).items()}
-    if isinstance(value, (list, tuple)):
-        return [_serialize(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _serialize(item) for key, item in value.items()}
-    return value
 
 
 def _raise_http(exc: EvaluationActionError) -> NoReturn:

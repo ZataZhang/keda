@@ -212,8 +212,8 @@ def run_backlog_ci_status_command(ctx: ParsedCommandContext) -> int:
     prds, github_client, config = _scan_prds_with_issues(context)
     rows = _build_status_rows(prds, github_client, config, prd_filter)
     if as_json:
-        from backend.api.routes.agent_runner_backlog import _serialize
         from backend.api.cli_output import emit_json
+        from backend.api.serialization import serialize_api_value as _serialize
 
         # 机读输出走 cli_output 唯一数据出口（纯 stdout、无 Rich 折行）；
         # 进度与警告仍走 stderr。

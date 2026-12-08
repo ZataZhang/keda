@@ -31,6 +31,7 @@ from backend.engines.agent_runner.output_protocols.structured_json_lines import 
     render_jsonl_object,
 )
 from backend.infrastructure.agent_model_config_snapshot import observe_relay_model_config
+from backend.infrastructure.process_runner_streams import format_agent_tool_event
 
 #: 工具调用详情里优先取用的键名（dsh 的 ``tool_call.input`` 是工具参数对象）。
 _TOOL_DETAIL_KEYS: tuple[str, ...] = ("command", "path", "file_path", "description")
@@ -90,7 +91,7 @@ def _render_tool_call(event_payload: dict[str, object]) -> str:
     elif isinstance(tool_input, str) and tool_input:
         detail = tool_input
     suffix = f": {detail}" if detail else ""
-    return f"\n[agent tool] {tool_label}{suffix}\n"
+    return format_agent_tool_event(f"{tool_label}{suffix}")
 
 
 __all__ = ["DshJsonLinesOutputProtocol"]

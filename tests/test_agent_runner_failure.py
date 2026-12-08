@@ -611,6 +611,55 @@ def test_provider_capacity_takes_precedence_over_transient() -> None:
     assert not is_transient_failure(exc)
 
 
+def test_provider_capacity_detection_ignores_subprocess_command_path() -> None:
+    """CalledProcessError 的工作树路径不能被误判为 provider capacity。"""
+    exc = subprocess.CalledProcessError(
+        returncode=1,
+        cmd=["codex", "--add-dir", "/repo/.git/worktrees/issue-529"],
+        output="API Error: 400 Invalid request Error",
+        stderr="",
+    )
+
+    assert not is_provider_capacity_failure(exc)
+    assert is_transient_failure(exc)
+
+
+@pytest.mark.parametrize("issue_number", [429, 529])
+def test_provider_capacity_detection_ignores_paths_and_tool_calls(issue_number: int) -> None:
+    """日志里的 Issue 路径和工具调用不能覆盖真实的 400 失败。"""
+    exc = subprocess.CalledProcessError(
+        1,
+        ["codex"],
+        output=f"[agent tool] command: gh issue view {issue_number}\n[agent error] 400 bad request",
+        stderr=f"working directory: /repo/.git/worktrees/issue-{issue_number}",
+    )
+
+    assert not is_provider_capacity_failure(exc)
+    assert is_transient_failure(exc)
+
+
+@pytest.mark.parametrize(
+    "message", ["HTTP 429.", "HTTP 529.", "HTTP 429", "HTTP 529", "HTTP-429", "HTTP-529"]
+)
+def test_provider_capacity_detection_keeps_numeric_error_statuses(message: str) -> None:
+    """纯状态码以及句尾标点后的状态码仍可识别。"""
+    exc = subprocess.CalledProcessError(1, ["codex"], stderr=message)
+
+    assert is_provider_capacity_failure(exc)
+
+
+def test_timeout_does_not_classify_command_path_as_provider_capacity() -> None:
+    """超时命令包含工作树编号时仍是超时；部分输出中的真实限流仍优先。"""
+    command = ["codex", "--cd", "/repo/.git/worktrees/issue-529"]
+    timeout = subprocess.TimeoutExpired(command, 30)
+    limited_timeout = subprocess.TimeoutExpired(command, 30, output=b"HTTP 529")
+
+    assert not is_provider_capacity_failure(timeout)
+    assert is_transient_failure(timeout)
+    assert is_provider_capacity_failure(limited_timeout)
+    assert not is_transient_failure(limited_timeout)
+
+
 def test_transient_predicate_reads_subprocess_output() -> None:
     """Signatures captured in subprocess output must be detected."""
     assert is_transient_failure(transient_command_error())

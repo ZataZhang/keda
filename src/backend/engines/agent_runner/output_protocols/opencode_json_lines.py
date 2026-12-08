@@ -10,6 +10,7 @@ from backend.core.shared.interfaces.agent_output_protocol import (
 )
 from backend.core.shared.models.agent_runner import CommandResult
 from backend.infrastructure.agent_model_config_snapshot import observe_relay_model_config
+from backend.infrastructure.process_runner_streams import format_agent_tool_event
 from backend.engines.agent_runner.output_protocols.structured_json_lines import (
     relay_structured_json_lines,
 )
@@ -57,7 +58,7 @@ def _render_line(line: str) -> str:
                     detail = raw_detail
                     break
         suffix = f": {detail}" if detail else ""
-        return f"\n[agent tool] {tool_name}{suffix}\n"
+        return format_agent_tool_event(f"{tool_name}{suffix}")
     if event_type == "error" or part_type == "error":
         error_payload = event_payload.get("error") or part_payload.get("error")
         if isinstance(error_payload, dict):

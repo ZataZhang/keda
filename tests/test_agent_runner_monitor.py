@@ -28,6 +28,8 @@ from backend.core.use_cases.agent_runner_monitor import (
     Anomaly,
     AnomalyDetectionContext,
     EventTimelineEntry,
+    MonitoringResult,
+    RepositoryMonitoringOverview,
     build_issue_snapshot,
     build_overview,
     build_repository_overview,
@@ -816,6 +818,48 @@ def test_api_overview_returns_serialized_payload(
     # No repo_ids filter on the request -> builder invoked with None.
     assert captured.get("repo_ids") is None
     assert body["repositories"][0]["repo_id"] == "zata/keda-test"
+
+
+def test_api_overview_serializes_real_monitoring_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    """真实 overview 路由把监控结果中的元组序列化为 JSON 数组。"""
+    from backend.api.app import app
+    from backend.api.response_cache import TTLResponseCache
+    from backend.api.routes import agent_runner as agent_runner_routes
+
+    overview = MonitoringResult(
+        repositories=(
+            RepositoryMonitoringOverview(
+                repo_id="repo-a",
+                display_name="Repo A",
+                enabled=True,
+                base_branch="main",
+                remote="origin",
+                health={},
+                queue_counts={},
+                labels={},
+                issues=(),
+                anomaly_count=0,
+                anomaly_summary={},
+            ),
+        ),
+        scanned_at="2026-12-07T00:00:00+00:00",
+    )
+    monkeypatch.setattr(agent_runner_routes, "_OVERVIEW_CACHE", TTLResponseCache(ttl_seconds=30))
+    monkeypatch.setattr(agent_runner_routes, "load_fresh_agent_runner_settings", lambda: object())
+    monkeypatch.setattr(
+        agent_runner_routes,
+        "resolve_repository_targets_with_diagnostics",
+        lambda _settings: ([], []),
+    )
+    monkeypatch.setattr(agent_runner_routes, "_get_monitoring_dependencies", lambda: (None, None))
+    monkeypatch.setattr(agent_runner_routes, "build_overview", lambda **_kwargs: overview)
+
+    response = TestClient(app).get("/api/v1/agent-runner/overview")
+
+    assert response.status_code == 200
+    assert response.json()["repositories"][0]["repo_id"] == "repo-a"
+    assert response.json()["repositories"][0]["issues"] == []
+    assert response.json()["unreachable_repositories"] == []
 
 
 def test_api_issue_detail_returns_404_when_missing(

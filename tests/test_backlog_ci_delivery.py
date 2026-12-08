@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -42,6 +44,40 @@ from backend.infrastructure.config.repository_settings_editor import (
 from tests.conftest import FakeGitHubClient
 
 client = TestClient(app)
+
+
+def test_cli_ci_status_json_serializes_delivery(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """真实 CLI 入口输出可解析的 CI DTO，含枚举值与数组。"""
+    from backend.api import cli, cli_typer_app
+    from backend.api.cli_parsed_commands import backlog as backlog_commands
+
+    monkeypatch.setattr(cli_typer_app, "maybe_prompt_for_desktop_app_setup", lambda _args: None)
+    monkeypatch.setattr(cli_typer_app, "maybe_prompt_for_completion_setup", lambda _args: False)
+    monkeypatch.setattr(cli_typer_app, "maybe_prompt_for_agent_setup", lambda _args: None)
+    monkeypatch.setattr(cli_typer_app, "startup_update_check", lambda _args: None)
+    monkeypatch.setattr(cli_typer_app, "startup_skill_sync", lambda _args: None)
+    monkeypatch.setattr(cli, "get_agent_runner_settings", lambda: object())
+    monkeypatch.setattr(backlog_commands, "_single_ci_context", lambda _ctx: object())
+    monkeypatch.setattr(
+        backlog_commands,
+        "_scan_prds_with_issues",
+        lambda _context: (
+            [SimpleNamespace(prd_path="tasks/pending/demo.md", issue_number=None)],
+            FakeGitHubClient(),
+            AppConfig(),
+        ),
+    )
+
+    exit_code = cli_typer_app.main(["backlog", "ci", "status", "--json"])
+    output = json.loads(capsys.readouterr().out)
+
+    assert exit_code == 0
+    assert output[0]["prd_path"] == "tasks/pending/demo.md"
+    assert output[0]["status"] == CiDeliveryStatus.NO_PR.value
+    assert output[0]["problems"] == []
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # marker 格式化与解析

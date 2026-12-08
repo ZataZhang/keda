@@ -443,16 +443,17 @@ def classify_failure(
 #: 路径里被判成普通 AGENT_ERROR（只重试不换 agent）、在 verifier 路径里直接把
 #: Issue 判死。判定只作用于 agent 调用的异常文本（``detect_provider_errors``
 #: 仅在该调用点开启），所以放宽到裸 "usage limit" 不会误伤验证输出。
+#: 数字状态码排除 Issue 编号和路径，但保留 ``HTTP-529`` 等原有错误格式。
 _PROVIDER_CAPACITY_HINT_PATTERN = re.compile(
     r"usage limit"
     r"|daily count exceeded"
     r"|insufficient_quota"
     r"|request rejected \(429\)"
-    r"|\b429\b"
+    r"|(?<!issue-)(?<![\w/#\\])429\b"
     r"|too many requests"
     r"|rate.?limit"
     r"|overloaded"
-    r"|\b529\b",
+    r"|(?<!issue-)(?<![\w/#\\])529\b",
     re.IGNORECASE,
 )
 
@@ -486,18 +487,32 @@ _TRANSIENT_HINT_PATTERN = re.compile(
 
 
 def _failure_text(exc: BaseException) -> str:
-    """Return searchable text for an exception, including subprocess output.
+    """返回可供失败特征匹配的异常文本。
 
-    ``CommandFailedError`` (and other ``CalledProcessError`` subclasses) carry
-    the agent's captured stdout/stderr on ``output`` / ``stderr``; the failure
-    signature usually lives there rather than in ``str(exc)``.
+    子进程异常的默认字符串会包含命令行；超时保留其性质，但不读取命令行。
+    结构化流式输出为工具调用的每一行都加标记；这些行可能包含工作树路径或
+    提示词，不属于失败原因。
     """
-    parts = [str(exc)]
+    if isinstance(exc, subprocess.TimeoutExpired):
+        failure_text_parts = ["timed out"]
+    elif isinstance(exc, subprocess.CalledProcessError):
+        failure_text_parts = []
+    else:
+        failure_text_parts = [str(exc)]
     for attribute_name in ("output", "stderr"):
         attribute_value = getattr(exc, attribute_name, None)
         if attribute_value:
-            parts.append(str(attribute_value))
-    return "\n".join(parts)
+            output_text = (
+                attribute_value.decode("utf-8", errors="replace")
+                if isinstance(attribute_value, bytes)
+                else str(attribute_value)
+            )
+            failure_text_parts.extend(
+                line
+                for line in output_text.splitlines()
+                if not line.lstrip().startswith("[agent tool]")
+            )
+    return "\n".join(failure_text_parts)
 
 
 def is_provider_capacity_failure(exc: BaseException) -> bool:

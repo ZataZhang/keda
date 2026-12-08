@@ -8,10 +8,7 @@ from __future__ import annotations
 
 import base64
 import logging
-from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
-from enum import Enum
-from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse, Response
@@ -22,6 +19,7 @@ from backend.api.backlog_sync import (
     read_backlog_refresh_interval_seconds,
     request_backlog_resync,
 )
+from backend.api.serialization import serialize_api_value as _serialize
 from backend.core.shared.interfaces.runner_console import AuditEntry, IBacklogStore
 from backend.core.shared.models.backlog import (
     BacklogDependency,
@@ -96,19 +94,6 @@ from backend.core.use_cases.agent_runner_events import extract_pr_branch_from_co
 _logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["agent-runner-backlog"])
-
-
-def _serialize(value: Any) -> Any:
-    """递归地把 dataclass / Enum 转成 JSON 友好结构。"""
-    if is_dataclass(value) and not isinstance(value, type):
-        return {key: _serialize(item) for key, item in asdict(value).items()}
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, (list, tuple)):
-        return [_serialize(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _serialize(item) for key, item in value.items()}
-    return value
 
 
 def _resolve_contexts():

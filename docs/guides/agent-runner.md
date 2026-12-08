@@ -156,7 +156,8 @@ kc schema --json | jq '.commands[] | select(.name=="issue list") | .options[] | 
 
 ## labels sync 详解
 
-`kc labels sync` 会在目标 GitHub 仓库中创建或更新一套标准化的 issue 标签，作为整个 agent-runner 工作流的状态基础设施。
+`kc labels sync` 会在目标 GitHub 仓库中创建或更新一套标准化的 issue 标签，作为整个 agent-runner 工作流的状态基础设施。它也会同步 nightly cleanup 使用的
+`scope/ci`、`scope/refactor`、`scope/docs`、`scope/deps` 标签。
 
 ### 为什么需要同步标签？
 
@@ -219,8 +220,14 @@ kc schema --json | jq '.commands[] | select(.name=="issue list") | .options[] | 
 | | `type/refactor` | 🟣 | 代码重构 |
 | | `type/bug` | 🔴 | Bug 修复 |
 | **队列状态** | `status/backlog` | 🩵 | 待办/未开始 |
+| **Nightly cleanup 范围** | `scope/ci` | 🟣 | CI 失败修复 |
+| | `scope/refactor` | 🔵 | 重复代码合并 |
+| | `scope/docs` | 🟢 | 文档与 MkDocs 同步 |
+| | `scope/deps` | 🟡 | 依赖升级 |
 
-> 标签名称可在全局 `config.toml` 或目标仓库 `.kedacode.toml` 的 `[agent_runner.labels]` 段自定义。
+> 可覆盖名称的标签可在全局 `config.toml` 或目标仓库 `.kedacode.toml` 的
+> `[agent_runner.labels]` 段自定义；`type/*`、`status/backlog`、`source/prd` 和 `scope/*`
+> 使用固定名称。
 
 ### 使用示例
 
@@ -2649,6 +2656,8 @@ Issue 执行失败后会被标记为 `agent/failed`，runner 不会再自动处�
 2. **执行器超时续跑**：agent 子进程被墙钟或 inactivity timeout 杀掉，且 runner 收到了该 session id 时，默认在同一会话增加一个当前阶段时限的执行窗口。`timeout_resume_attempts` 限制同一 session 的额外超时续跑轮数；其他错误不消耗此预算。
 3. **同 agent recovery**：验证失败、未产出 commit、其他可修复的请求级错误走既有的 recovery 循环——带着失败摘要重新调用同一个 agent 修复，最多 `max_recovery_attempts` 轮。超时续跑预算耗尽后，recovery 可继续，但会从新 session 开始。
 4. **跨 agent fallback（Level 2）**：当某 agent **在执行器调用阶段发生故障并耗尽 recovery 预算**，或交付恢复诊断明确选择 **switch**，或命中**供应商容量限制**（429 usage limit、529 overloaded、`daily count exceeded` 这类每日额度——同一供应商重试也只会继续失败，所以**不做原地重试**，直接换人），runner 会切换到 `agent_fallback_order` 里的下一个 agent，在已落盘的进度上接力。判定读的是失败异常里的 stdout/stderr 文本，因此流式 agent（`stream-json` 协议，如 qoder）的失败原因必须能进到异常里：整条 assistant 文本消息之后只跟一个不带文本的 `error` result 时（qoder 额度耗尽就是这种形态），runner 会把最近一条 assistant 文本作为 `[agent error]` 行带出；result 事件标了 `is_error` 但进程以 0 退出时（codebuddy 撞 429 就是这种形态），runner 把这次调用按退出码 1 处理，否则失败会被当成成功（审查阶段表现为「reviewer returned no parseable verdict」并白白耗掉轮次）；同时流式调用的 stderr 始终被收集（只保留最后 200 行），随失败异常一起进入 Issue 失败评论，不再只剩 `The command streamed its details to the terminal.`。有 `display_sink` 时 stderr 仍只交给回调，没有时照旧回显到终端。切换次数受 `max_agent_switches` 封顶。配置中列出但本机未安装的 agent（命令不存在）会被自动跳过。
+
+   分类时不会把子进程命令行或结构化流式输出中的 `[agent tool]` 工具调用当成失败原因；多行工具事件的每一行都会带上该标记，空行和命令中看似错误的文本也属于工具调用。路径中的 Issue 编号也不按 HTTP 状态码匹配。超时仍按超时处理，捕获到的真实供应商错误仍参与容量判断。
 5. **不切换的情况**：安全违规（禁改路径、分支异常）等不可恢复错误换谁都失败，runner 直接停止、不浪费配额。依赖环境阻塞同理：失败能归因到 worktree 依赖准备记录里的缺失可执行文件（或验证命令以 127 / `command not found` 结束）时，缺的是**主机工具链**而不是某个 agent 的能力，runner 不换人，直接落 `agent/blocked`。
 
 `agent_fallback_order` 默认包含 `["claude", "kimi", "codex"]`，主 agent 失败后会依次尝试链中的下一个可用 agent。未安装的 agent（命令不存在）会被自动跳过。将 `agent_fallback_order` 设为空列表即可关闭跨 agent fallback，回退到单 agent 行为。所有尝试（含跨 agent）都会汇总进失败评论的 **Attempt History** 表，表格包含 **Started (UTC)**（本轮开始时间）、**Agent**（执行 agent）、**Duration**（耗时）和 **Detail**（失败摘要）列；同时每轮 attempt 会实时写入本地 SQLite 运行历史库的 `attempt_records` 表，并更新 GitHub Issue 上一条带 `<!-- kc:attempt-history -->` marker 的增量评论。该实时评论按 `(repo_id, issue_number)` 从 SQLite 轨迹整表重渲染，因此跨 agent fallback 和重新 claim 都会**追加**到同一张表，不会把上一个 agent 的历史行覆盖掉；轨迹超过 50 行时只保留最近 50 行，并在表格上方注明 `Older attempts omitted`。
