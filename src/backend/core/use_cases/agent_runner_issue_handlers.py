@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from backend.core.use_cases.agent_runner_events import rework_request_key
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 
 import logging
@@ -811,6 +812,7 @@ def _process_running_rework(
                 action=action,
                 head_sha=rebase_sha,
                 verification_passed=all(result.return_code == 0 for result in verification_results),
+                rework_request_key=rework_request_key(marker),
             ),
         )
     else:
@@ -832,6 +834,7 @@ def _process_running_rework(
                 action=action,
                 head_sha=repair_sha,
                 verification_passed=all(result.return_code == 0 for result in verification_results),
+                rework_request_key=rework_request_key(marker),
             ),
         )
 

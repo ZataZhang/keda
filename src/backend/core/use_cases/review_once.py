@@ -13,6 +13,7 @@ from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
 from backend.core.shared.interfaces.runner_console import IRunHistoryStore
+from backend.core.shared.interfaces.runner_live_view import NoOpRunnerLiveView
 from backend.core.shared.models.agent_runner import (
     AppConfig,
     IssueSummary,
@@ -21,6 +22,10 @@ from backend.core.shared.models.agent_runner import (
     TokenUsage,
 )
 from backend.core.shared.models.pull_request_url import parse_pull_request_number
+from backend.core.use_cases.agent_invocation_tracing import (
+    bound_invocation_trace_context,
+    build_invocation_trace_context,
+)
 from backend.core.use_cases.agent_runner_claim_arbitration import ClaimArbitrationLost
 from backend.core.use_cases.agent_runner_events import (
     extract_pr_branch_from_comments,
@@ -41,6 +46,12 @@ from backend.core.use_cases.agent_runner_lifecycle import (
 from backend.core.use_cases.agent_runner_issue_control import (
     autopilot_hold_blocks,
 )
+from backend.core.use_cases.agent_runner_output_routing import (
+    _OutputRoutedProcessRunner,
+    issue_output_routing,
+)
+from backend.core.use_cases.agent_runner_run_history import append_run_record
+from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
 from backend.core.use_cases.agent_runner_merge_queue import (
     process_merge_queue,
 )
@@ -261,20 +272,47 @@ def _execute_supervisor_rework(
     process_runner: IProcessRunner,
     marker: ReviewEventMarker,
     repo_id: str = "",
+    run_history_store: IRunHistoryStore | None = None,
 ) -> str:
-    """执行一个已写入 Issue 的 post-PR rework marker，保持监督生命周期。"""
+    """执行已有的返工请求，并保留独立的 Issue 日志和运行记录。"""
+    effective_repo_id = repo_id or repo_path.name
+    started_at = datetime.now(timezone.utc)
     try:
-        _process_running_rework(
-            issue=issue,
-            repo_path=repo_path,
-            config=config,
-            agent=supervisor_agent,
-            github_client=github_client,
-            process_runner=process_runner,
-            marker=marker,
-            repo_id=repo_id,
-            supervisor_owned=True,
-        )
+        with issue_output_routing(
+            repo_id=effective_repo_id,
+            issue_number=issue.number,
+            log_base=repo_path / "logs",
+            output_view=NoOpRunnerLiveView(),
+            console_sink=lambda chunk: print(chunk, end="", flush=True),
+        ) as sink:
+            trace_context = build_invocation_trace_context(
+                repo_id=effective_repo_id,
+                issue_number=issue.number,
+                run_history_store=run_history_store,
+            )
+            with bound_invocation_trace_context(trace_context):
+                _process_running_rework(
+                    issue=issue,
+                    repo_path=repo_path,
+                    config=config,
+                    agent=supervisor_agent,
+                    github_client=github_client,
+                    process_runner=_OutputRoutedProcessRunner(process_runner, sink),
+                    marker=marker,
+                    repo_id=repo_id,
+                    supervisor_owned=True,
+                )
+                append_run_record(
+                    run_history_store=run_history_store,
+                    repo_id=effective_repo_id,
+                    repo_path=repo_path,
+                    issue=issue,
+                    trigger="supervisor_rework",
+                    agent=supervisor_agent,
+                    outcome="completed",
+                    error_summary=None,
+                    started_at=started_at,
+                )
     except ClaimArbitrationLost as exc:
         _logger.info(
             "Issue #%d supervisor rework was claimed by another process: %s",
@@ -282,6 +320,9 @@ def _execute_supervisor_rework(
             exc,
         )
         return "skipped_rework_claim_lost"
+    heartbeat = active_coordination_heartbeat()
+    if heartbeat is not None:
+        heartbeat.release_claim(github_client=github_client, issue_number=issue.number)
     return "processed_supervisor_rework"
 
 
@@ -378,6 +419,7 @@ def _process_review_candidate(
                 process_runner=process_runner,
                 marker=pending_rework,
                 repo_id=repo_id,
+                run_history_store=run_history_store,
             )
 
     # Find the linked PR context
@@ -598,6 +640,7 @@ def _process_review_candidate(
                 process_runner=process_runner,
                 marker=pending_rework,
                 repo_id=repo_id,
+                run_history_store=run_history_store,
             )
         transition_issue_workflow_state(
             github_client, issue.number, config, config.labels.supervising
@@ -626,6 +669,7 @@ def _process_review_candidate(
             process_runner=process_runner,
             marker=pending_rework,
             repo_id=repo_id,
+            run_history_store=run_history_store,
         )
 
     # Unknown action: block

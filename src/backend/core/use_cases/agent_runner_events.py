@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from hashlib import sha256
 
 from backend.core.shared.models.agent_runner import ReviewEventMarker
 
@@ -274,6 +275,18 @@ def parse_latest_pending_rework_marker(
         if marker.phase in _REWORK_COMPLETION_PHASES:
             rework_has_later_completion = True
     return None
+
+
+def rework_request_key(marker: ReviewEventMarker) -> str:
+    """为返工请求生成与执行结果无关的稳定标识。"""
+    request_marker = format_event_marker(
+        phase=marker.phase,
+        cycle=marker.cycle,
+        head_sha=marker.head_sha,
+        pr_branch=marker.pr_branch,
+        action=marker.action,
+    )
+    return sha256(request_marker.encode("utf-8")).hexdigest()
 
 
 # ── CI/CD 自动修复策略 marker（单 PRD 三态覆盖）────────────────────────────

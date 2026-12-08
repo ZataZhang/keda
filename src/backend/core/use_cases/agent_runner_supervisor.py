@@ -21,6 +21,10 @@ from backend.core.shared.models.agent_runner import (
     IssueSummary,
     PullRequestContext,
 )
+from backend.core.use_cases.agent_runner_events import (
+    parse_latest_pending_rework_marker,
+    rework_request_key,
+)
 from backend.core.use_cases.pr_supervisor import (
     build_supervisor_result_comment,
     execute_rebase,
@@ -299,6 +303,9 @@ def _run_supervisor_with_repair_loop(
                         execution_owner="supervisor",
                     ),
                 )
+            pending_rework = parse_latest_pending_rework_marker(
+                github_client.list_issue_comments(issue.number)
+            )
             if is_rebase:
                 verification_results = execute_rebase(
                     issue=issue,
@@ -330,6 +337,9 @@ def _run_supervisor_with_repair_loop(
                 build_rebase_repair_complete_comment(
                     action=action_result.action,
                     head_sha=completed_head,
+                    rework_request_key=(
+                        rework_request_key(pending_rework) if pending_rework else None
+                    ),
                     verification_passed=all(
                         result.return_code == 0 for result in verification_results
                     ),

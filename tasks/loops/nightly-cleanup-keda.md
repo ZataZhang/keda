@@ -7,6 +7,7 @@ issue_type: feature
 agent: auto
 labels:
   - loop/cleanup
+  - auto-merge
 output: issue
 queue_ready: true
 run_now: true

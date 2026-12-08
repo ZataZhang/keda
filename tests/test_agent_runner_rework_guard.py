@@ -127,3 +127,34 @@ def test_process_running_rework_blocks_when_worktree_missing(
     assert final_labels.intersection(workflow_labels) == {config.labels.blocked}
     comment_calls = [call for call in fake_client.calls if call["method"] == "comment_issue"]
     assert any(str(missing_path) in call["body"] for call in comment_calls)
+
+
+def test_same_head_rework_completion_has_its_own_comment_identity() -> None:
+    """同一 head 的旧完成记录不能吞掉新请求的完成评论。"""
+    from backend.core.use_cases.agent_runner_events import (
+        parse_latest_pending_rework_marker,
+        rework_request_key,
+    )
+    from backend.core.use_cases.pr_supervisor_messages import (
+        build_rebase_repair_complete_comment,
+        build_rework_intent_comment,
+    )
+
+    completion_fields = {
+        "action": "repair_pr_branch",
+        "head_sha": "abc123",
+        "verification_passed": True,
+    }
+    previous_completion = build_rebase_repair_complete_comment(**completion_fields)
+    request = build_rework_intent_comment(
+        action="repair_pr_branch", pr_branch="issue-1", head_sha="abc123"
+    )
+    comments = [previous_completion, request]
+    pending = parse_latest_pending_rework_marker(comments)
+    assert pending is not None
+    completion = build_rebase_repair_complete_comment(
+        **completion_fields, rework_request_key=rework_request_key(pending)
+    )
+    assert completion != previous_completion
+    assert parse_latest_pending_rework_marker(comments + [completion]) is None
+    assert parse_latest_pending_rework_marker(comments + ["unrelated comment"]) == pending

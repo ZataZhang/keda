@@ -1322,7 +1322,7 @@ def test_policy_blocked_ci_repair_moves_issue_to_blocked_with_reason() -> None:
     assert not any("post_pr_rework_requested" in comment for comment in comments)
 
 
-def test_review_once_resumes_pending_supervisor_rework_without_new_review() -> None:
+def test_review_once_resumes_pending_supervisor_rework_without_new_review(tmp_path: Path) -> None:
     """supervising 下的 pending marker 会在中断后续跑，不会重新请求评审。"""
     config = AppConfig()
     issue = IssueSummary(
@@ -1348,7 +1348,7 @@ def test_review_once_resumes_pending_supervisor_rework_without_new_review() -> N
     ):
         outcome = _process_review_candidate(
             issue=issue,
-            repo_path=Path("."),
+            repo_path=tmp_path,
             config=config,
             agent="auto",
             github_client=client,
@@ -1359,6 +1359,9 @@ def test_review_once_resumes_pending_supervisor_rework_without_new_review() -> N
     assert process_rework.call_args.kwargs["supervisor_owned"] is True
     assert process_rework.call_args.kwargs["marker"].action == "repair_pr_branch"
     run_cycle.assert_not_called()
+    issue_logs = list((tmp_path / "logs").rglob("issue-1-*.log"))
+    assert len(issue_logs) == 1
+    assert issue_logs[0].read_text(encoding="utf-8").endswith("[kc-attempt-end]\n")
     assert not any(
         call["method"] == "edit_issue_labels" and config.labels.running in call["add"]
         for call in client.calls

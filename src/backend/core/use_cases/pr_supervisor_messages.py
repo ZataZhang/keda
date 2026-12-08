@@ -162,6 +162,7 @@ def build_rebase_repair_complete_comment(
     action: str,
     head_sha: str,
     verification_passed: bool,
+    rework_request_key: str | None = None,
 ) -> str:
     """构造 rebase 或 repair 完成后的 Issue 评论。
 
@@ -169,6 +170,7 @@ def build_rebase_repair_complete_comment(
         action: 已完成的动作。
         head_sha: 操作后的 PR head。
         verification_passed: 本地验证是否通过。
+        rework_request_key: 对应返工请求的稳定标识。
 
     Returns:
         带有完成 marker 和验证状态的评论正文。
@@ -187,6 +189,11 @@ def build_rebase_repair_complete_comment(
             f"- Action: {action}",
             f"- Head SHA: `{head_sha}`",
             f"- Verification: {'passed' if verification_passed else 'failed'}",
+            *(
+                [f"<!-- kc:rework-completion request={rework_request_key} -->"]
+                if rework_request_key
+                else []
+            ),
         ]
     )
 

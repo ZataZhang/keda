@@ -1881,7 +1881,9 @@ kc logs --kind supervise_daemon -f
 `logs/agent-runner/issues/<repo_id>/issue-<N>-<时间戳>.log`，根目录始终是
 **登记路径**：即使 `kc run --repo` 指向该仓库的另一个 checkout（如 git
 worktree），日志也写回登记路径下，Console 与 `kc logs --issue` 才读得到。用 `--issue`
-可以在**另一个终端**按 Issue 号查看这条流，无需知道进程 ID 或日志目录：
+可以在**另一个终端**按 Issue 号查看这条流，无需知道进程 ID 或日志目录。
+监督轮询接手已有的 PR 返工请求时也写独立的 Issue 日志，结束后记录运行结果。
+即使修复只涉及 PR 元数据且分支 head 不变，完成评论也会关联到本次返工请求。
 
 ```bash
 # 查看 Issue #42 最近一次尝试的最近输出（尾部窗口）
