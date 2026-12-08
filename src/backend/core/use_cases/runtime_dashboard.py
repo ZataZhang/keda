@@ -61,6 +61,7 @@ from backend.core.use_cases.runtime_task_observation import (
     RuntimeObservationContext,
     parse_runtime_timestamp,
     reconcile_runtime_task,
+    reconcile_newer_claim,
 )
 
 _logger = logging.getLogger(__name__)
@@ -887,6 +888,7 @@ def build_runtime_task_summary(
     seen_keys: set[tuple[str, int]] = set()
     closed_with_merged_pr: set[tuple[str, int]] = set()
     latest_actions_by_issue: dict[tuple[str, int], str | None] = {}
+    claim_holders_by_issue: dict[tuple[str, int], object] = {}
     claim_started_at_by_issue: dict[tuple[str, int], datetime | None] = {}
 
     for repo_snapshot in snapshot_overview.repositories:
@@ -915,6 +917,7 @@ def build_runtime_task_summary(
             ):
                 closed_with_merged_pr.add(key)
             latest_actions_by_issue[key] = _latest_timeline_action(issue_entry)
+            claim_holders_by_issue[key] = issue_entry.get("claim_holder")
             claim_started_at_by_issue[key] = _claim_started_at(issue_entry)
             tasks.append(task)
 
@@ -1007,6 +1010,14 @@ def build_runtime_task_summary(
             for task in tasks
         ]
 
+    tasks = [
+        reconcile_newer_claim(
+            task,
+            claim_holders_by_issue.get((task.repo_id, task.issue_number)),
+            reference_time=reference_time,
+        )
+        for task in tasks
+    ]
     tasks.sort(key=_task_sort_key)
     truncated = len(tasks) > max_rows
     visible_tasks = tuple(tasks[:max_rows])

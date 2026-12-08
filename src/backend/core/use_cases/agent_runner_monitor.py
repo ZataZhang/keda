@@ -616,8 +616,10 @@ def _read_claim_holder(
     parsed_claim = latest_claim_record(list(comment_records or ()))
     if parsed_claim is None:
         return None
-    _, claim_detail, lease = parsed_claim
+    claim_record, claim_detail, lease = parsed_claim
     return {
+        "lease_updated_at": claim_record.updated_at.isoformat() if lease is not None else None,
+        "lease_ttl_seconds": lease.ttl_seconds if lease is not None else None,
         "host": claim_detail.host,
         "machine_id": lease.machine_id if lease is not None else None,
         "claim_started_at": (
