@@ -207,6 +207,72 @@ def is_calibrated(records: list[dict], selected: list[str]) -> bool:
     return True
 
 
+def _aggregate_arm_usage_and_cost(
+    rows: list[dict],
+    *,
+    delivered_and_accepted: int,
+) -> tuple[dict[str, int], dict[str, object]]:
+    """按统一口径汇总单个组别的 Token 用量与已知费用覆盖率。"""
+    non_cached_input = 0
+    cache_read_input = 0
+    cache_creation_input = 0
+    output_tokens = 0
+    total_calls = 0
+    calls_with_usage = 0
+    calls_with_cost = 0
+    known_cost_usd = 0.0
+
+    for row in rows:
+        calls = (row.get("execution") or {}).get("agent_calls") or []
+        for call in calls:
+            total_calls += 1
+            usage = call.get("usage")
+            turn_usages = call.get("turn_usages") or []
+            if isinstance(usage, dict):
+                calls_with_usage += 1
+                non_cached_input += int(usage.get("input_tokens") or 0)
+                cache_read_input += int(usage.get("cache_read_input_tokens") or 0)
+                cache_creation_input += int(usage.get("cache_creation_input_tokens") or 0)
+                output_tokens += int(usage.get("output_tokens") or 0)
+            elif turn_usages:
+                calls_with_usage += 1
+                for turn in turn_usages:
+                    raw_in = int(turn.get("input_tokens") or 0)
+                    cached_in = int(turn.get("cached_input_tokens") or 0)
+                    non_cached_input += max(0, raw_in - cached_in)
+                    cache_read_input += cached_in
+                    cache_creation_input += int(turn.get("cache_write_input_tokens") or 0)
+                    output_tokens += int(turn.get("output_tokens") or 0)
+
+            call_cost = call.get("cost_usd")
+            if isinstance(call_cost, (int, float)):
+                calls_with_cost += 1
+                known_cost_usd += float(call_cost)
+
+    token_usage = {
+        "input_tokens": non_cached_input,
+        "cache_read_input_tokens": cache_read_input,
+        "cache_creation_input_tokens": cache_creation_input,
+        "output_tokens": output_tokens,
+        "total_calls": total_calls,
+        "calls_with_usage": calls_with_usage,
+    }
+    cost_coverage = round(calls_with_cost / total_calls, 4) if total_calls else 0.0
+    cost_per_accepted = (
+        round(known_cost_usd / delivered_and_accepted, 6)
+        if calls_with_cost > 0 and delivered_and_accepted > 0
+        else None
+    )
+    cost_summary = {
+        "known_cost_usd": round(known_cost_usd, 6) if calls_with_cost > 0 else None,
+        "cost_per_delivered_accepted_usd": cost_per_accepted,
+        "cost_coverage": cost_coverage,
+        "calls_with_cost": calls_with_cost,
+        "total_calls": total_calls,
+    }
+    return token_usage, cost_summary
+
+
 def summarize(output: Path, *, write: bool = True) -> dict:
     """按独立任务列出三组结果，重复次数不会扩充独立样本数。
 
@@ -231,15 +297,22 @@ def summarize(output: Path, *, write: bool = True) -> dict:
             if row.get("score", {}).get("valid") and not row.get("harness_error")
         ]
         elapsed = [row["execution"]["seconds"] for row in rows if "execution" in row]
+        delivered_and_accepted = sum(
+            row["score"]["accepted"] and row["execution"]["delivered"] for row in valid
+        )
+        token_usage, cost_summary = _aggregate_arm_usage_and_cost(
+            rows,
+            delivered_and_accepted=delivered_and_accepted,
+        )
         aggregates[arm] = {
             "completed_cells": len(rows),
             "valid_scores": len(valid),
             "accepted_patches": sum(row["score"]["accepted"] for row in valid),
-            "delivered_and_accepted": sum(
-                row["score"]["accepted"] and row["execution"]["delivered"] for row in valid
-            ),
+            "delivered_and_accepted": delivered_and_accepted,
             "invalid_or_unscored": len(rows) - len(valid),
             "median_seconds": median(elapsed) if elapsed else None,
+            "token_usage": token_usage,
+            "cost_summary": cost_summary,
         }
     summary = {
         "unique_tasks": len(manifest["cases"]),
