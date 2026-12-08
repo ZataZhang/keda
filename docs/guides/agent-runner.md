@@ -1883,7 +1883,7 @@ kc logs --kind supervise_daemon -f
 worktree），日志也写回登记路径下，Console 与 `kc logs --issue` 才读得到。用 `--issue`
 可以在**另一个终端**按 Issue 号查看这条流，无需知道进程 ID 或日志目录。
 监督轮询接手已有的 PR 返工请求时也写独立的 Issue 日志，结束后记录运行结果。
-即使修复只涉及 PR 元数据且分支 head 不变，完成评论也会关联到本次返工请求。
+即使修复只涉及 PR 元数据且分支 head 不变，完成评论也会关联到本次返工请求，避免同一请求被重复处理。
 
 ```bash
 # 查看 Issue #42 最近一次尝试的最近输出（尾部窗口）
@@ -6603,4 +6603,4 @@ kc handoff --issue 530 --message "在 --json 输出里补充 delete_command 字�
 
 - 不会强行中断运行中的非交互子进程，回执明确返回 `effective_at: "next_handoff"` 与当前活跃 claim 信息；
 - 支持 `--dry-run`（校验并预览，退出码 `10`）、`--agent`、`--preset`、`--json`；
-- 未消费的交接指令会在后续交接/返工中按时间顺序拼入提示词，落实后写入 `kc:handoff-consumed` 标记避免重复注入。
+- 未消费的交接指令会在后续阶段交接或 PR supervisor 返工时按时间顺序拼入提示词，落实后写入 `kc:handoff-consumed` 标记避免重复注入；执行中的非交互子进程不会被强行中断。
