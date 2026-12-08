@@ -184,20 +184,8 @@ def _complete_validation_before_verifier(request: AgentExecutionRequest) -> None
         request.before_verifier_callback()
 
 
-def _attempt_resume_session_id(
-    request: AgentExecutionRequest,
-    *,
-    attempt_index: int,
-) -> str | None:
-    """本轮该续传哪个会话 id；``None`` 表示按全新会话起跑。
-
-    - **首轮**只认领取侧注入的 :attr:`AgentExecutionRequest.resume_session_id`
-      （崩溃对账判定「可续传」后重新入队的那次领取才会给），因此健康的新任务
-      绝不会被一段历史会话污染。
-    - **recovery 轮次**读回 worktree 局部记录里上一条自报的会话：刚死掉的那轮
-      已经把进度聊在里面，续它才是断点续传。记录被删 / 从未写过 → ``None`` →
-      全新会话（PRD rv-4 的负控路径）。
-    """
+def _attempt_resume_session_id(request: AgentExecutionRequest, *, attempt_index: int) -> str | None:
+    """首轮仅用注入会话 id，recovery 轮次读回 worktree 最新可续传会话。"""
     if attempt_index == 0:
         return request.resume_session_id
     return resolve_resumable_session_id(
@@ -358,19 +346,11 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                         )
                 else:
                     from backend.core.use_cases.agent_runner_handoff import (
-                        PendingHandoffBatch,
-                        load_pending_handoffs_for_issue,
-                        render_pending_handoffs_prompt_section,
+                        resolve_execution_handoff_context,
                     )
 
-                    pending_handoff_batch = (
-                        load_pending_handoffs_for_issue(issue.number, request.github_client)
-                        if request.github_client is not None
-                        else PendingHandoffBatch()
-                    )
-                    effective_agent = pending_handoff_batch.agent_override or selected_agent
-                    pending_handoffs_section = render_pending_handoffs_prompt_section(
-                        pending_handoff_batch
+                    effective_agent, pending_handoffs_section = resolve_execution_handoff_context(
+                        issue.number, selected_agent, request.github_client
                     )
                     with attempt_phases.measure("agent"):
                         agent_command_result = run_agent(

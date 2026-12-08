@@ -355,11 +355,13 @@ jobs:
           issue_title="main CI 失败：请修复或回滚"
           issue_body="main 上提交 ${COMMIT_SHA} 的 CI 失败：${RUN_URL}
 
-          PR 只跑轻量档，全量档在 main 上兜底。请修复，或 revert 引入问题的 PR；修好后关闭本 Issue。"
+          PR 只跑轻量档，全量档在 main 上兜底。请先通过 \`gh run view ${GITHUB_RUN_ID} --log-failed\` 定位根因并修复，或 revert 引入问题的 PR；修好后关闭本 Issue。"
           existing_issue_number="$(gh issue list --state open --search "\"${issue_title}\" in:title" \
             --json number --jq '.[0].number // empty')"
           if [ -n "$existing_issue_number" ]; then
             gh issue comment "$existing_issue_number" --body "$issue_body"
+            gh issue edit "$existing_issue_number" --add-label "type/bug" --add-label "status/backlog" --add-label "scope/ci" || true
           else
-            gh issue create --title "$issue_title" --body "$issue_body"
+            gh issue create --title "$issue_title" --body "$issue_body" \
+              --label "type/bug" --label "status/backlog" --label "scope/ci"
           fi

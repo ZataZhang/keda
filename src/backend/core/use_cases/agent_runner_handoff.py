@@ -352,6 +352,19 @@ def load_pending_handoffs_for_issue(
     return collect_pending_handoffs(comments)
 
 
+def resolve_execution_handoff_context(
+    issue_number: int,
+    selected_agent: str,
+    github_client: IGitHubClient | None,
+) -> tuple[str, str]:
+    """解析本轮执行生效的 Agent 与待注入的交接指令提示词片段。"""
+    if github_client is None:
+        return selected_agent, ""
+    pending_batch = load_pending_handoffs_for_issue(issue_number, github_client)
+    effective_agent = pending_batch.agent_override or selected_agent
+    return effective_agent, render_pending_handoffs_prompt_section(pending_batch)
+
+
 def build_handoff_rework_prompt(
     issue_number: int,
     issue_title: str,
