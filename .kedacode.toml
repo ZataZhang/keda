@@ -179,7 +179,7 @@ default_phase = "execution"
 # Draft PR 创建前的 AI review 门禁（push 之后、PR 之前）
 [agent_runner.pre_pr_review]
 # 是否启用 Draft PR 创建前的 AI review
-enabled = true
+enabled = false
 # 是否允许实现 agent 与 reviewer 为同一个
 allow_same_agent = true
 # review 不通过时的最大修复轮数

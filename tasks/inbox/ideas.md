@@ -702,3 +702,27 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
   - **全仓正式 Skill / `.kedacode/skills/`（暂不静默覆盖）**：保持旧配置字段 `auto_promote = false`（仅保留向后兼容，不启用无真实采纳观测的旧文件搬运开关），防止误判污染整个仓库的任务规则。
 - 后续演进与触发条件：待 `#510` 独立 `memory_worker` 与版本回滚能力上线后，若需要让数字员工把高价值经验进一步自动晋升为跨 loop / 项目级正式 Skill，再基于**真实的跨轮采纳与交付结果指标**新增带**自动降级/回滚**保护的晋升机制。
 - 关联上下文：`#508`（PR `#509`，已合并 `17854a66`）、`#510`（Draft PR `#516` / `P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md`），并与 `2026-12-06 13:12 · task-milestone-feedback-thread` 同属数字员工演进脉络。
+
+
+## 2026-12-08 14:29 · eval-driven-rsi-and-cost-baseline <!-- idea-status: pending -->
+
+> 我感觉我们的这套评测才是keda 的核心竞争力， 评测做好了 你才能方便改进， 并且做到后续的RSI和 数字员工
+>
+> 我感觉可以把我们今天的经验记录下来
+
+**AI 派生（非用户原话）**
+- 对话脉络：1. 围绕路线图「中途改派」与「配对评测」，先落地并实测了 `kc handoff`（PR `#535`、`#537`、`#539`），确立「主 Agent 负责路由决策、改派判断与人机接口，`kc` 提供薄而确定的执行原语」的分工；2. 随后在 `keda-behavior-v2` 题库上实跑三轮 `kc eval` 对照，用数据直接推翻了两个直觉假设；3. 用户由此确认：**可量化、可校准的评测体系才是 Keda 的核心竞争力，是后续 RSI（递归自我改进）和数字员工演进的发动机**，要求把今天的经验沉淀记录。
+- 今日实测数据基线（2026-12-08，`keda-behavior-v2` v1.2.1）：
+  - **`codex-terra-medium`（3 题：`init-lock-ignore`、`monitor-partial-read`、`protocol-cancellation`）**：
+    - `native`：3/3 通过，平均 252.8s；
+    - `keda-no-review`：3/3 通过，平均 **222.6s**（在两道较复杂题上均快于 `native`，且自带交付与验证门禁）；
+    - `keda-review`：3/3 通过，平均 420.6s（3 题在 `before_review` 时均已通过，默认开启 `pre-PR review` 额外增加 ~89% 耗时与一轮调用，无增量通过率收益）。
+  - **`protocol-cancellation` 三档模型硬碰硬对比（均 100% 通过）**：
+    - `codex-luna-max`（`keda-review`）：1,190.3s，输出 **54,598** tokens（非缓存输入 265,486）；
+    - `codex-terra-medium`（`keda-review`）：526.4s，输出 **8,623** tokens（非缓存输入 130,517）；
+    - `codex-luna-low`（`keda-review`）：**466.2s**，输出 **12,852** tokens（`native` 仅 198.9s / 5,797 输出 tokens）。
+    - 结论：同为 `luna`，`low` 档相比 `max` 档输出 Token 直降 **76%**、快 **2.5 倍**，且通过率持平；兼顾成本时应优先用 `luna-low` + 关闭默认 `pre_pr_review`（高风险大 PRD 再按需开启审查）。
+- RSI 飞轮与后续高杠杆方向：
+  - **飞轮路径**：真实交付踩坑 → 沉淀为校准过的评测题 → 调整工作流 / 提示词 / 模型路由 → `kc eval` 量化通过率与单位成本 → 只保留正收益改动。
+  - **后续触发点**：1. 将「中途追加需求 / 改派（`kc handoff`）」与跨模块长任务沉淀进评测题库；2. 在 `kc eval report` 中直接输出折算费用与「每次合格交付成本」，减少人工换算。
+- 关联上下文：PR `#535` / `#537` / `#539`（`kc handoff`）、PR `#531`（Issue `#530` 中途改派实测）、[ROADMAP.md](../../ROADMAP.md)、[evaluation-ablation.md](../../docs/dev/evaluation-ablation.md)。
