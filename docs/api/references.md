@@ -571,3 +571,5 @@ run 详情：`run`、`results`（逐候选执行）、`scores`（逐评审评分
 ## Console 单 Issue 刷新版本
 
 `GET /api/v1/agent-runner/overview/issue-revision` 返回 `{"revision": "0"}` 形状。版本是本地观察状态的比较令牌，客户端只比较相等性。这个端点不访问 GitHub。
+
+`POST /api/v1/agent-runner/repositories/{repo_id}/issues/{issue_number}/refresh` 定向刷新单条 Issue 及快照中已知的关联 PR，复用 `kc monitor refresh` 的实现。远端读取或快照写入失败返回 HTTP 502；不会启动全仓扫描。

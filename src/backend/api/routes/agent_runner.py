@@ -37,8 +37,10 @@ from backend.core.use_cases.agent_runner_monitor import (
     build_overview,
 )
 from backend.core.use_cases.monitor_issue_refresh import (
+    IssueRefreshTarget,
     IssueRefreshStore,
     MonitorSyncIssueRefreshStore,
+    refresh_monitor_issue,
     refresh_unscanned_monitor_issues,
 )
 from backend.core.use_cases.monitor_snapshots import (
@@ -599,6 +601,32 @@ def get_agent_runner_issue_refresh_revision() -> dict[str, str]:
     """只读本地单 Issue 刷新版本，不访问 GitHub。"""
     store = cast(IssueRefreshStore, create_console_store())
     return {"revision": store.monitor_issue_refresh_revision()}
+
+
+@router.post("/agent-runner/repositories/{repo_id}/issues/{issue_number}/refresh")
+def refresh_agent_runner_issue(repo_id: str, issue_number: int) -> dict[str, str]:
+    """仅刷新指定仓库中的单条 Issue 与其已知关联 PR。"""
+    if issue_number <= 0:
+        raise HTTPException(status_code=400, detail="issue_number must be a positive integer.")
+    repository_contexts, _ = resolve_repository_targets_with_diagnostics(
+        load_fresh_agent_runner_settings()
+    )
+    repository = next((item for item in repository_contexts if item.repo_id == repo_id), None)
+    if repository is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Repository '{repo_id}' is not registered or not enabled.",
+        )
+    try:
+        refreshed = refresh_monitor_issue(
+            cast(IssueRefreshStore, create_console_store()),
+            create_github_client(repository.repo_path),
+            IssueRefreshTarget(repository, issue_number),
+        )
+    except Exception as exc:  # noqa: BLE001 - 保留旧快照并将刷新失败返回调用方。
+        _logger.exception("Failed to refresh monitored Issue %s#%d", repo_id, issue_number)
+        raise HTTPException(status_code=502, detail=f"Issue refresh failed: {exc}") from exc
+    return {"repo_id": repo_id, "issue_number": str(refreshed.issue_number), "status": "refreshed"}
 
 
 @router.get("/agent-runner/overview/snapshots")

@@ -1,45 +1,49 @@
 "use client"
 
-import { useEffect, useState, type PointerEvent } from "react"
+import { useState, type PointerEvent } from "react"
 
 const STORAGE_KEY = "keda.runtime.column-widths.v1"
 const MIN_WIDTH = 64
 const MAX_WIDTH = 1600
+const VALID_WIDTH_KEYS = new Set([
+  "status", "origin", "title", "phase", "outcome", "machine", "agent",
+  "duration", "started", "labels", "links", "time",
+])
+
+function isValidWidthKey(widthKey: string): boolean {
+  const fieldNames = widthKey.split("+")
+  return fieldNames.length > 0 && new Set(fieldNames).size === fieldNames.length &&
+    fieldNames.every((fieldName) => VALID_WIDTH_KEYS.has(fieldName))
+}
 
 /** 保存按列标识索引的宽度；存储不可用时仍允许本次会话调整。 */
 export function useRuntimeColumnWidths() {
-  const [widths, setWidths] = useState<Record<string, number>>({})
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      try {
-        const stored: unknown = JSON.parse(
-          localStorage.getItem(STORAGE_KEY) ?? "{}"
-        )
-        if (stored && typeof stored === "object" && !Array.isArray(stored)) {
-          setWidths(
-            Object.fromEntries(
-              Object.entries(stored).filter(
-                ([, width]) =>
-                  typeof width === "number" &&
-                  Number.isFinite(width) &&
-                  width >= MIN_WIDTH &&
-                  width <= MAX_WIDTH
-              )
-            )
-          )
-        }
-      } catch {
-        /* 无效或被禁用的本地存储不影响表格。 */
-      }
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [])
+  const [widths, setWidths] = useState<Record<string, number>>(() => {
+    try {
+      const stored: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}")
+      if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {}
+      return Object.fromEntries(
+        Object.entries(stored).filter(
+          ([key, width]) => isValidWidthKey(key) && typeof width === "number" &&
+            Number.isFinite(width) && width >= MIN_WIDTH && width <= MAX_WIDTH,
+        ),
+      )
+    } catch {
+      return {}
+    }
+  })
 
   /** 更新宽度并同步浏览器偏好。 */
   function saveWidths(next: Record<string, number>) {
-    setWidths(next)
+    const sanitizedWidths = Object.fromEntries(
+      Object.entries(next).filter(([key, width]) =>
+        isValidWidthKey(key) &&
+        typeof width === "number" && Number.isFinite(width) && width >= MIN_WIDTH && width <= MAX_WIDTH
+      )
+    )
+    setWidths(sanitizedWidths)
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitizedWidths))
     } catch {
       /* 浏览器可禁止持久化。 */
     }
