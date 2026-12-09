@@ -15,6 +15,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 _logger = logging.getLogger(__name__)
 
@@ -32,6 +33,10 @@ class ActiveIssueEtagTarget:
     issue_number: int
     pr_number: int | None = None
     labels: tuple[str, ...] = ()
+    #: ``owner/repo``，取自快照里 Issue 的 URL；无法解析时为 ``None``。
+    repo_slug: str | None = None
+    #: 关联 PR 当前 head 提交，用于探测 CI 检查是否有变化。
+    head_sha: str | None = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,16 @@ class ActiveEtagPollStats:
     not_modified: int = 0
     refreshed: int = 0
     errors: int = 0
+
+
+def parse_repo_slug_from_issue_url(issue_url: object) -> str | None:
+    """从 ``https://github.com/owner/repo/issues/N`` 解析 ``owner/repo``。"""
+    if not isinstance(issue_url, str):
+        return None
+    parts = [part for part in urlparse(issue_url).path.split("/") if part]
+    if len(parts) < 4 or parts[2] not in {"issues", "pull"}:
+        return None
+    return f"{parts[0]}/{parts[1]}"
 
 
 def collect_active_issue_targets(
@@ -90,6 +105,7 @@ def collect_active_issue_targets(
                 if isinstance(pr_payload, Mapping) and isinstance(pr_payload.get("number"), int)
                 else None
             )
+            raw_head_sha = pr_payload.get("head_sha") if isinstance(pr_payload, Mapping) else None
             seen.add(key)
             targets.append(
                 ActiveIssueEtagTarget(
@@ -97,6 +113,10 @@ def collect_active_issue_targets(
                     issue_number=issue_number,
                     pr_number=pr_number,
                     labels=labels,
+                    repo_slug=parse_repo_slug_from_issue_url(entry.get("url")),
+                    head_sha=raw_head_sha
+                    if isinstance(raw_head_sha, str) and raw_head_sha
+                    else None,
                 )
             )
             if len(targets) >= max_targets:
