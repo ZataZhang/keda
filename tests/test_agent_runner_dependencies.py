@@ -291,7 +291,7 @@ class TestParseDeliveryDependencies:
                 "- Depends on tasks/issues: #44\n"
                 "- Gate type: soft\n",
                 DeliveryDependencyDeclaration(
-                    depends_on_issues=(44,), gate_type="soft", sequence="via-main"
+                    depends_on_issues=(44,), gate_type="soft", sequence="stack"
                 ),
             ),
             (
@@ -308,7 +308,9 @@ class TestParseDeliveryDependencies:
                 "- Gate type: hard\n"
                 "#### Next section\n"
                 "- Depends on tasks/issues: #99\n",
-                DeliveryDependencyDeclaration(depends_on_issues=(45,), gate_type="hard"),
+                DeliveryDependencyDeclaration(
+                    depends_on_issues=(45,), gate_type="hard", sequence="stack"
+                ),
             ),
         ],
     )
@@ -373,7 +375,7 @@ class TestParseDeliveryDependencies:
                         "depends_on_issues": [43],
                         "depends_on_prds": [],
                         "gate_type": "soft",
-                        "sequence": "via-main",
+                        "sequence": "stack",
                     },
                 },
                 {
@@ -819,7 +821,7 @@ class TestResolveDependencies:
         gate, issues, sequence = _resolve_dependencies(prd)
         assert gate == "hard"
         assert issues == (42,)
-        assert sequence == "via-main"
+        assert sequence == "stack"
 
     def test_cli_overrides(self) -> None:
         prd = "# PRD\n"
@@ -836,6 +838,7 @@ class TestResolveDependencies:
 """
         gate, issues, sequence = _resolve_dependencies(prd, depends_on=(1, 2))
         assert issues == (1, 2)
+        assert sequence == "via-main"
 
     def test_explicit_marker_compat_ignores_group_token(self) -> None:
         prd = "<!-- kc:depends-on #5 group:g3 -->\n# PRD\n"
@@ -888,6 +891,20 @@ class TestResolveDependencies:
         gate, issues, sequence = _resolve_dependencies(prd)
         assert sequence == "stack"
         assert issues == (42,)
+
+    def test_single_upstream_defaults_to_stack(self) -> None:
+        _, issues, sequence = _resolve_dependencies(
+            "## Delivery Dependencies\n- Depends on tasks/issues: #42\n- Gate type: hard\n"
+        )
+        assert issues == (42,)
+        assert sequence == "stack"
+
+    def test_multiple_upstreams_default_to_via_main(self) -> None:
+        _, issues, sequence = _resolve_dependencies(
+            "## Delivery Dependencies\n- Depends on tasks/issues: #42, #43\n- Gate type: hard\n"
+        )
+        assert issues == (42, 43)
+        assert sequence == "via-main"
 
     def test_explicit_stack_marker_preserved_without_sequence_field(self) -> None:
         prd = '<!-- kc:depends-on #5 mode="stack" -->\n# PRD\n'

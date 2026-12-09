@@ -221,6 +221,7 @@ def test_require_validation_materializes_section_from_agent_items() -> None:
 
     created_body = str(_created_issue(fake_client)["body"])
     assert validation_required(created_body, AppConfig()) is True
+    assert PROMPT in created_body
     assert "rv-2: 暗色主题下复核" in created_body
 
 
@@ -237,6 +238,20 @@ def test_require_validation_without_agent_items_falls_back_to_one_item() -> None
     created_body = str(_created_issue(fake_client)["body"])
     assert validation_required(created_body, AppConfig()) is True
     assert PROMPT in created_body
+
+
+def test_single_upstream_defaults_to_stack_without_explicit_sequence() -> None:
+    """prompt 创建仅声明一个上游时默认物化 stack 策略。"""
+    fake_client = FakeGitHubClient()
+    create_issue_from_prompt(request=_request(depends_on=(42,)), github_client=fake_client)
+    assert parse_dependency_marker(str(_created_issue(fake_client)["body"])).sequence == "stack"
+
+
+def test_multiple_upstreams_default_to_via_main_without_explicit_sequence() -> None:
+    """多个上游的默认策略保持 via-main。"""
+    fake_client = FakeGitHubClient()
+    create_issue_from_prompt(request=_request(depends_on=(42, 43)), github_client=fake_client)
+    assert parse_dependency_marker(str(_created_issue(fake_client)["body"])).sequence == "via-main"
 
 
 def test_strip_validation_section_keeps_sibling_sections() -> None:

@@ -174,7 +174,7 @@ def issue_create_command(
         DependencySequence | None,
         typer.Option(
             "--sequence",
-            help="Dependency strategy: wait for Issue closure or continue on the upstream branch.",
+            help="Dependency strategy (default: stack for one upstream, via-main for multiple).",
         ),
     ] = None,
     output: OutputOption = OutputFormat.table,
@@ -286,8 +286,12 @@ def issue_dependencies_set_command(
         list[int], typer.Option("--depends-on", min=1, help="Replace upstream Issues (repeatable).")
     ],
     sequence: Annotated[
-        DependencySequence, typer.Option("--sequence", help="Dependency strategy.")
-    ],
+        DependencySequence | None,
+        typer.Option(
+            "--sequence",
+            help="Dependency strategy (default: stack for one upstream, via-main for multiple).",
+        ),
+    ] = None,
     output: OutputOption = OutputFormat.table,
     as_json: JsonOutputOption = False,
     repo: RepoOption = None,
@@ -303,7 +307,7 @@ def issue_dependencies_set_command(
         config=config,
         issue_number=issue_number,
         depends_on=depends_on,
-        sequence=_enum_value(sequence),
+        sequence=_enum_value(sequence) if sequence is not None else None,
         output=_enum_value(output),
         as_json=as_json,
     )

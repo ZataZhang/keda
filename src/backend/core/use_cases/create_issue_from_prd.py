@@ -127,7 +127,8 @@ def _resolve_dependencies(
     Returns:
         ``(gate_type, resolved_issues, sequence)``.
         ``gate_type`` is the gate from the PRD section (``none`` if absent);
-        ``sequence`` is the PRD's ``Sequence`` field (``via-main`` if absent).
+        ``sequence`` is the PRD's ``Sequence`` field; without one, one upstream
+        defaults to ``stack`` and all other counts default to ``via-main``.
     """
     from_prd = parse_delivery_dependencies(prd_text)
     if current_prd_path is not None:
@@ -174,6 +175,8 @@ def _resolve_dependencies(
     sequence = from_prd.sequence
     if sequence != "stack" and explicit is not None and explicit.sequence == "stack":
         sequence = "stack"
+    if sequence == "stack" and len(deduped_issues) > 1 and len(from_prd.depends_on_issues) <= 1:
+        sequence = "via-main"
 
     # ``stack`` sequencing chains each downstream onto a *single* upstream
     # branch. Multiple upstreams would need a DAG, which the runner does not

@@ -122,7 +122,9 @@ def parse_delivery_dependencies(prd_text: str) -> DeliveryDependencyDeclaration:
 
     depends_on_issues, depends_on_prds = _parse_issue_or_prd_refs(field_values["depends_on_issues"])
     gate_type = _parse_optional_scalar(field_values["gate_type"]) or "none"
-    sequence = _parse_optional_scalar(field_values["sequence"]) or "via-main"
+    sequence = _parse_optional_scalar(field_values["sequence"])
+    if not sequence:
+        sequence = "stack" if len(depends_on_issues) + len(depends_on_prds) == 1 else "via-main"
     notes = " ".join(field_values["notes"]).strip()
 
     normalized_gate = gate_type.lower()
@@ -146,6 +148,11 @@ def parse_delivery_dependencies(prd_text: str) -> DeliveryDependencyDeclaration:
         sequence=normalized_sequence,
         notes=notes,
     )
+
+
+def default_dependency_sequence(issue_numbers: tuple[int, ...]) -> str:
+    """按上游数量选择默认接续策略。"""
+    return "stack" if len(set(issue_numbers)) == 1 else "via-main"
 
 
 def validate_delivery_dependencies_not_dropped(
