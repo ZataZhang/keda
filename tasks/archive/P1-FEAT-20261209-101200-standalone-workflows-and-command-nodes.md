@@ -244,14 +244,15 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 ### Final Reconciliation
 
 - Interpretation: corrected — Console 只读展示定义图、运行轨迹和产物；人工审片响应仅由 CLI / HTTP API 提交。
-- Public behavior and contracts: confirmed — `issue_number` 可空；`tool.command` 使用 argv 与白名单环境；CLI 和 HTTP API 提供独立运行管理与人工响应。
+- Public behavior and contracts: partially confirmed — `issue_number` 可空，`tool.command` 使用 argv 与白名单环境，CLI 和 HTTP API 提供独立运行管理与人工响应；仓库路径身份及独立 planner 输出仍有下述限制。
 - Related PRD status: confirmed — 本需求承接已归档的 configurable durable workflows PRD，当前 PRD 亦已归档。
 - Requirements and risks: confirmed — 本地 Agent 可执行文件 stub 仅替代外部模型边界；实际 CLI workflow run 调用本地 FFmpeg 生成 H.264 160×90、1 秒 MP4，返工后再次生成，CLI/API 完成响应并由新进程读取成功状态。迁移、命令失败/超时、负向输入及 Console 只读渲染也有已执行证据。
 - Reconciled differences:
   - §1、§10 与 §11 中原先暗示 Console 可提交人工响应的文字已改为只读 Console + CLI / HTTP API 响应。
-- Validation status: 修复候选上的真实 CLI 失败分支、SQLite 迁移、离线续跑与媒体返工闭环已重新执行；旧 Console 截图与 `rv-4` 仍是历史候选证据。独立 verifier 尚未执行，不能把未提交工作树当作已验证的最终 Git tree；Human-Confirmed 项保持开放。
-- Validation blocker: 本次修复规则将提交交给 runner，当前尚无包含修复的提交或可供独立 verifier 核验的最终提交树；正常 runner 独立验证与完整门禁尚未完成。
-- Validation follow-up: runner 提交修复后绑定实际 HEAD/tree，复核当前证据和必要回归，执行独立 verifier 并发布结论；通过后再勾选有证据的执行侧项目，人审项目仍由人决定。
+  - 跨 CLI、API 和 Console 管理注册仓库运行时使用 `--repo-id`；路径选择器可能产生不同的临时 ID。独立 `planner` 返回通用文本 `response`，不提供绑定 Issue 的 `plan` 动作计划。
+- Validation status: 当前修复候选已重新采集真实 CLI 非零/超时分支、旧库迁移、`rv-4` 负向调用、媒体返工与生产 Console 截图；122 项定向测试通过。原始记录仍在本地，最终提交树的独立 verifier 尚未执行；Human-Confirmed 项保持开放。
+- Validation blocker: 本次修复规则将提交和发布交给 runner；当前尚无包含本轮修复的最终提交树，原始日志、媒体与截图尚未发布，完整门禁和最终独立 verifier 尚未完成。
+- Validation follow-up: runner 提交后绑定实际 HEAD/tree，复跑验证计划与 `just test`、完整 lint，发布原始证据和独立 verifier 结论，并处理路径 ID 与独立 planner `plan` 输出限制；通过后再勾选有证据的执行侧项目，人审项目仍由人决定。
 
 ## Change Log
 
@@ -310,6 +311,14 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 - Reason: 旧的验收状态不能覆盖本轮修复，也不能把尚未执行的独立验证表述为完成。
 - Impact: 历史 Console 截图和前轮记录保留；本轮候选证据及 SHA-256 文件清单见 evidence report。两项 Human-Confirmed 与 Part A 决策框均未改动。
 - Review: 等待 runner 固定并验证最终提交树，随后发布独立结论。
+
+### 2026-12-09 · 补充独立 Agent 与真实入口复验
+- Type: review-repair
+- Before: 独立 Agent 未正确解析生命周期默认选择及匹配模型、角色 profile 和完整触发输入；修复后的原始证据尚未完整收集。
+- After: 复用生命周期解析和角色 profile，传入完整触发对象；真实 CLI、FFmpeg、HTTP router、SQLite 与生产 Console 已在隔离夹具重验并留存原始记录。
+- Reason: 让独立运行按真实配置和用户输入执行，并为最终提交树复验提供可复现材料。
+- Impact: 保留 `--repo` 临时 ID 和独立 planner `plan` 输出的已知限制；证据发布与最终独立 verifier 仍由 runner 完成，不代勾验收项。
+- Review: 验证阻塞，待 runner 处理最终树和上述限制。
 
 ## Acceptance Checklist
 

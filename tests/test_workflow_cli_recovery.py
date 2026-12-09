@@ -13,6 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.core.shared.models.agent_runner import AppConfig
+from backend.core.shared.models.workflow import WorkflowNode, WorkflowNodeKind
+
 
 class _WorkflowCli:
     """用隔离配置和真实子进程执行工作流命令。"""
@@ -208,6 +211,9 @@ def test_cli_standalone_content_output_reaches_next_node(workflow_cli: _Workflow
     """真实 CLI 调用本地 Agent fixture 并把结构化内容传给后继节点。"""
     agent_script = workflow_cli.repository / "agent_fixture.py"
     agent_script.write_text(
+        "import sys\n"
+        "assert sys.argv[1] == 'generate'\n"
+        "assert '用户输入特别主题' in sys.argv[-1]\n"
         "print('{\"issue\": \"# Generated issue\"}')\nprint('KC_RESULT: issue')\n",
         encoding="utf-8",
     )
@@ -216,8 +222,8 @@ def test_cli_standalone_content_output_reaches_next_node(workflow_cli: _Workflow
             "\n[agent_runner.agents.fixture]\n"
             f"bin = {json.dumps(sys.executable)}\n"
             'label = "agent/fixture"\n'
-            "[agent_runner.agents.fixture.profiles.run]\n"
-            f"args = [{json.dumps(str(agent_script))}]\n"
+            "[agent_runner.agents.fixture.profiles.generate]\n"
+            f"args = [{json.dumps(str(agent_script))}, 'generate']\n"
             'prompt_delivery = "argv_tail"\noutput_protocol = "plain"\n'
         )
     workflow_cli.apply(
@@ -252,7 +258,9 @@ def test_cli_standalone_content_output_reaches_next_node(workflow_cli: _Workflow
         ],
         [{"source": "content", "on_result": "issue", "target": "consumer"}],
     )
-    completed = workflow_cli.call("run", "content-pipeline")
+    completed = workflow_cli.call(
+        "run", "content-pipeline", "--input", json.dumps({"topic": "用户输入特别主题"})
+    )
     assert completed.returncode == 0, completed.stderr
     execution_by_node = {
         execution["node_id"]: execution for execution in json.loads(completed.stdout)["executions"]
@@ -260,6 +268,44 @@ def test_cli_standalone_content_output_reaches_next_node(workflow_cli: _Workflow
     assert execution_by_node["content"]["result"] == "issue"
     assert execution_by_node["content"]["outputs"]["issue"] == "# Generated issue"
     assert execution_by_node["consumer"]["outputs"]["stdout_tail"].strip() == "# Generated issue"
+
+
+def test_cli_standalone_verifier_uses_deliberate_profile(workflow_cli: _WorkflowCli) -> None:
+    """真实 CLI 必须选用审核 profile，不能回落到普通执行 profile。"""
+    agent_script = workflow_cli.repository / "profile_fixture.py"
+    agent_script.write_text(
+        "import sys\n"
+        "print('KC_RESULT: approved' if sys.argv[1] == 'deliberate' else 'KC_RESULT: failed')\n",
+        encoding="utf-8",
+    )
+    with workflow_cli.config.open("a", encoding="utf-8") as config_file:
+        config_file.write(
+            "\n[agent_runner.agents.fixture]\n"
+            f"bin = {json.dumps(sys.executable)}\n"
+            'label = "agent/fixture"\n'
+            "[agent_runner.agents.fixture.profiles.run]\n"
+            f"args = [{json.dumps(str(agent_script))}, 'run']\n"
+            'prompt_delivery = "argv_tail"\noutput_protocol = "plain"\n'
+            "[agent_runner.agents.fixture.profiles.deliberate]\n"
+            f"args = [{json.dumps(str(agent_script))}, 'deliberate']\n"
+            'prompt_delivery = "argv_tail"\noutput_protocol = "plain"\nread_only = true\n'
+        )
+    workflow_cli.apply(
+        "review-profile",
+        [
+            {
+                "id": "review",
+                "name": "review",
+                "kind": "agent",
+                "capability": "agent.lifecycle",
+                "parameters": {"role": "verifier", "agent": "fixture"},
+            }
+        ],
+        [],
+    )
+    completed = workflow_cli.call("run", "review-profile")
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout)["executions"][0]["result"] == "approved"
 
 
 def test_issue_bound_resume_keeps_authentication_and_heartbeat(
@@ -309,3 +355,158 @@ def test_issue_bound_resume_keeps_authentication_and_heartbeat(
     assert calls[3]["issue"] is issue
     assert calls[3]["github_client"] is client
     assert calls[4] == "stop"
+
+
+@pytest.mark.parametrize(
+    ("parameters", "expected_agent", "expected_model", "expected_preset"),
+    [
+        ({"role": "content_generation"}, "codex", "configured-model", "plan"),
+        (
+            {"role": "content_generation", "agent": "codex", "preset": "plan"},
+            "codex",
+            "configured-model",
+            "plan",
+        ),
+        ({"role": "content_generation", "agent": "claude", "preset": "plan"}, "claude", None, None),
+    ],
+)
+def test_standalone_agent_resolves_lifecycle_and_node_overrides(
+    parameters: dict[str, str],
+    expected_agent: str,
+    expected_model: str | None,
+    expected_preset: str | None,
+) -> None:
+    """阶段预设生效，显式换 Agent 时不会注入另一执行器的模型。"""
+    from backend.core.shared.models.agent_model_preset import AgentModelPreset
+    from backend.core.shared.models.lifecycle_agent import LifecyclePresetsConfig
+    from backend.engines.agent_runner.workflow_local_capabilities import standalone_agent_config
+
+    config = AppConfig(
+        agent_presets={"plan": AgentModelPreset("codex", "configured-model")},
+        lifecycle_presets=LifecyclePresetsConfig(repository_layer={"content_generation": "plan"}),
+    )
+    node = WorkflowNode(
+        id="content",
+        name="内容",
+        kind=WorkflowNodeKind.AGENT,
+        capability="agent.lifecycle",
+        parameters=parameters,
+    )
+    effective_config = standalone_agent_config(SimpleNamespace(node=node, inputs={}), config)
+    assert effective_config["agent"] == expected_agent
+    assert effective_config["model"] == expected_model
+    assert effective_config["preset"] == expected_preset
+
+
+def test_standalone_agent_without_override_uses_lifecycle_default() -> None:
+    """没有节点或阶段预设时，沿用生命周期的默认选择。"""
+    from backend.core.use_cases.lifecycle_agent_resolution import resolve_lifecycle_agent
+    from backend.engines.agent_runner.workflow_local_capabilities import standalone_agent_config
+
+    config = AppConfig()
+    node = WorkflowNode(
+        id="planner",
+        name="规划",
+        kind=WorkflowNodeKind.AGENT,
+        capability="agent.lifecycle",
+        parameters={"role": "planner"},
+    )
+    effective_config = standalone_agent_config(SimpleNamespace(node=node, inputs={}), config)
+    assert effective_config["agent"] == resolve_lifecycle_agent("planner", config)
+    assert effective_config["model"] is None
+
+
+def test_standalone_custom_agent_role_uses_default_agent() -> None:
+    """独立节点也支持文档中的自定义审核角色。"""
+    from backend.core.use_cases.lifecycle_agent_resolution import resolve_lifecycle_agent
+    from backend.engines.agent_runner.workflow_local_capabilities import standalone_agent_config
+
+    config = AppConfig()
+    node = WorkflowNode(
+        id="security",
+        name="安全审核",
+        kind=WorkflowNodeKind.AGENT,
+        capability="agent.lifecycle",
+        parameters={"role": "security_review"},
+    )
+    effective_config = standalone_agent_config(SimpleNamespace(node=node, inputs={}), config)
+    assert effective_config["agent"] == resolve_lifecycle_agent("implementation", config)
+    assert effective_config["role"] == "security_review"
+
+
+@pytest.mark.parametrize(
+    ("role_name", "expected_profile"),
+    [
+        ("verifier", "deliberate"),
+        ("review", "deliberate"),
+        ("security_review", "deliberate"),
+        ("planner", "deliberate"),
+        ("deliberate", "deliberate"),
+        ("content_generation", "generate"),
+        ("implementation", "run"),
+    ],
+)
+def test_standalone_agent_uses_role_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role_name: str, expected_profile: str
+) -> None:
+    """独立节点按角色选择 Agent profile，不静默使用默认的可写 profile。"""
+    from backend.engines.agent_runner import workflow_local_capabilities
+
+    selected_profiles: list[str] = []
+
+    def run_agent(*args: object, **kwargs: object) -> SimpleNamespace:
+        selected_profiles.append(str(kwargs["profile"]))
+        return SimpleNamespace(
+            stdout="KC_RESULT: success", stderr="", return_code=0, output_protocol="plain"
+        )
+
+    monkeypatch.setattr(workflow_local_capabilities, "run_agent_with_prompt", run_agent)
+    node = WorkflowNode(
+        id="agent",
+        name="Agent",
+        kind=WorkflowNodeKind.AGENT,
+        capability="agent.lifecycle",
+        parameters={"role": role_name},
+    )
+    context = SimpleNamespace(
+        node=node,
+        inputs={},
+        repository_root=tmp_path,
+        run=SimpleNamespace(issue_number=None, trigger_inputs={}),
+    )
+    workflow_local_capabilities.run_standalone_agent(
+        context, {"role": role_name, "agent": "stub"}, SimpleNamespace(), object()
+    )
+    assert selected_profiles == [expected_profile]
+
+
+def test_standalone_agent_rejects_nonzero_result_even_with_success_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """替代进程端口返回非零时，合法内容标记也不能掩盖调用失败。"""
+    from backend.engines.agent_runner import workflow_local_capabilities
+
+    monkeypatch.setattr(
+        workflow_local_capabilities,
+        "run_agent_with_prompt",
+        lambda *args, **kwargs: SimpleNamespace(
+            stdout='{"issue":"draft"}\nKC_RESULT: issue', stderr="", return_code=17
+        ),
+    )
+    node = WorkflowNode(
+        id="content",
+        name="内容",
+        kind=WorkflowNodeKind.AGENT,
+        capability="agent.lifecycle",
+        parameters={"role": "content_generation", "content_target": "issue"},
+    )
+    context = SimpleNamespace(
+        node=node,
+        inputs={},
+        repository_root=tmp_path,
+        run=SimpleNamespace(issue_number=None, trigger_inputs={}),
+    )
+    with pytest.raises(RuntimeError, match="退出码 17"):
+        workflow_local_capabilities.run_standalone_agent(
+            context, {"role": "content_generation", "agent": "stub"}, SimpleNamespace(), object()
+        )

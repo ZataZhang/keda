@@ -1,26 +1,33 @@
 # Verification Plan
 
-- PRD: `tasks/archive/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md`
-- Repair base HEAD: `6b436127919905081737ed0a7e6c9385547ed833`; base tree: `e2cbc9a45346e6c118505f1e1fe1506b0fecec29`. Repair files are not yet committed; their content manifest is recorded in the evidence report. Runner must bind and verify the eventual commit/tree.
-- Evidence directory: `tasks/evidence/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes/`.
-- Raw CLI/API outputs and screenshots are local-only under ignored evidence/fixture paths. Markdown evidence reports are tracked.
+- PRD: `tasks/archive/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md`.
+- Executor candidate: base HEAD `5372b04bcfc17a3d6c1834561b9d0e90a88e670d`, base tree `ee0579d0c0aec1d15cd204c4622eff916386d8cc`, plus uncommitted repair. The `git diff --binary HEAD -- src tests docs` SHA-256 recorded by the replay is `f6af417794f3b19d44dc142d9623b6204b1d0c7dc098728135995a3500e9aa08`; this is not a Git tree or final verifier identity.
+- Raw logs, browser screenshots, the video and replay scripts are ignored by Git and must be published by the runner to the evidence branch. The tracked Markdown reports alone are not sufficient.
 
-## Oracle commands and observations
+## Reproducible oracles
 
-- `rv-1`: isolated `KEDACODE_CONFIG=.agent-runner/rv-fixture/config.toml`; run `kc workflow apply --create`, `validate`, `show`, and `list`; inspect production Console route `/app/repositories/lifecycle/`. Screenshot records the agent → command → human wait graph and bounded rework edge.
-- `rv-2`: run `video-pipeline` through the CLI using a local executable fixture for the `agent.lifecycle` boundary and real local FFmpeg for `tool.command`; submit CLI rework with feedback; inspect persisted output and artifact path; approve through HTTP API; start a fresh CLI process and confirm `succeeded` plus `issue_number: null`. Verify output with ffprobe and inspect Console read-only outputs. No external model call is enabled.
-- `rv-3`: run the following self-contained tests. The first calls the installed `kc` executable in isolated Git repositories and SQLite databases, verifies a nonzero command follows its persisted `failed` edge, and checks stderr/exit codes again from a new CLI process. The migration test compares every column of historical `delivery` run, node and attempt rows and checks foreign keys and repeated initialization. The timeout test executes a real local process.
+From the repository root, with project `.venv`, Git, FFmpeg and ffprobe installed:
 
-  ```sh
-  uv run pytest --no-testmon -v -s \
-    tests/test_workflow_cli_recovery.py::test_cli_failure_branch_and_terminal_exit_are_persisted \
-    tests/test_workflow_execution.py::test_old_workflow_run_table_migrates_without_losing_issue_history \
-    tests/test_workflow_execution.py::test_tool_command_timeout_is_recorded_as_failure
-  ```
-- `rv-4`: run duplicate `apply --create` and empty argv `apply` through the real CLI; both must exit nonzero with clear validation errors.
-- Repair checks: `just lint --reuse`; full and untracked-file pre-commit checks with `archive-tasks,check-test-flag` skipped because those hooks can stage changes or require the Git metadata flag; targeted workflow, environment, operator-skill and delivery tests; `mkdocs build --strict`; and `git diff --check`. The prescribed `just test` and `just lint --full` invoke `git add` through `quality_effective_tree` and write outside this worktree, contrary to this repair's rules; runner must execute them after handoff.
-- Final gate: after committing, the runner must rerun the applicable oracles and repository gates, bind the commit and tree to the evidence, and publish an independent verifier verdict. No `prd-auto-merge` authorization is present.
+```sh
+.venv/bin/python tasks/evidence/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes/scripts/rv-repair-replay.py
+.venv/bin/python tasks/evidence/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes/scripts/rv-3-repair-cli.py
+uv run pytest --no-testmon -v -s \
+  tests/test_workflow_cli_recovery.py::test_cli_failure_branch_and_terminal_exit_are_persisted \
+  tests/test_workflow_execution.py::test_old_workflow_run_table_migrates_without_losing_issue_history \
+  tests/test_workflow_execution.py::test_tool_command_timeout_is_recorded_as_failure
+```
 
-## Frontend presentation
+The first script creates a fresh isolated repository and SQLite history, configures a local Agent executable that asserts receipt of the trigger topic, creates and validates the workflow through real CLI processes, executes real FFmpeg, submits rework through the CLI and approval through the production HTTP router via FastAPI `TestClient`, verifies ffprobe, queries from a new CLI process, and checks negative create/argv cases. The second records real CLI JSON and stderr for nonzero and timeout failure edges, as well as terminal CLI exit 1 and fresh-process reads. It consumes the first script's metadata. No external model or GitHub call is needed; FFmpeg/ffprobe are discovered on PATH.
 
-Console captures are from the production page route `/app/repositories/lifecycle/` on macOS using an isolated fixture configuration. They are not component previews. The page is read-only for human review responses; no response form is claimed.
+For Console evidence, serve the same fixture using the `config` value in `rv-repair-metadata.json` (`KEDACODE_CONFIG=<config> PYTHONPATH="$PWD/src" .venv/bin/kc console --port 18555 --no-browser`), open `http://127.0.0.1:18555/app/repositories/lifecycle/` with `kc browser open`, then run `scripts/rv-browser-capture.py`. It uses documented `kc browser` actions to select the fixture repository, graph and recorded run, and captures the graph, run header, rework output and regenerated artifact. `rv-repair-console-trace.json` contains the interaction and snapshots. Stop the fixture server afterward.
+
+- `rv-1`: CLI create/validate/show/list and production Console graph.
+- `rv-2`: local Agent stub, real FFmpeg and ffprobe, CLI rework, HTTP router approval, fresh CLI persisted state, and production Console run details. The HTTP test uses `TestClient`, not a live network request; the Console is a real local HTTP server.
+- `rv-3`: real CLI nonzero/timeout failure branches, terminal exit, fresh process records, and the historical `delivery` SQLite migration test.
+- `rv-4`: real CLI duplicate creation exits 5 and empty argv exits 2.
+
+## Final-tree and publication gate
+
+The runner must commit the repair, rerun the oracles and required `just test` / full lint gates on the clean final commit/tree, capture or bind fresh Console evidence, publish all raw files and replay scripts, update the PR's stale repair status, and execute and publish the independent verifier verdict. `prd-auto-merge` is absent; the provisional independent review is not that final verdict. Human confirmation remains open.
+
+This repair worker did not run `just test` or `just lint --full`: their `quality_effective_tree` invokes prohibited `git add` and writes Git metadata outside this worktree. The permitted equivalent checks and their results are listed in the evidence report.

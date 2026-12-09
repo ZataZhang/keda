@@ -18,11 +18,18 @@ from backend.core.shared.models.workflow import (
 )
 from backend.core.use_cases.agent_invocation_tracing import PHASE_UNSPECIFIED
 from backend.core.use_cases.agent_response_text import extract_agent_response_text
+from backend.core.use_cases.lifecycle_agent_resolution import (
+    resolve_lifecycle_agent,
+    resolve_lifecycle_model_selection,
+)
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
 )
-from backend.engines.agent_runner.workflow_agent_prompt import build_workflow_agent_prompt
+from backend.engines.agent_runner.workflow_agent_prompt import (
+    build_workflow_agent_prompt,
+    workflow_agent_profile,
+)
 from backend.engines.agent_runner.workflow_capability_results import (
     parse_workflow_agent_output,
     workflow_agent_result,
@@ -36,24 +43,34 @@ def standalone_agent_config(
 ) -> dict[str, object]:
     """为无 Issue 生命周期节点解析 Agent 与可选模型预设。"""
     role_name = context.node.parameters.get("role")
-    if not isinstance(role_name, str) or role_name not in LIFECYCLE_AGENT_KEYS:
-        raise ValueError(f"独立 Agent 节点 {context.node.id} 必须使用已注册 role。")
+    if not isinstance(role_name, str) or not role_name:
+        raise ValueError(f"独立 Agent 节点 {context.node.id} 必须设置 role。")
     preset_name = context.node.parameters.get("preset")
     model_selection = (
         resolve_model_selection(preset_name, current_config)
         if isinstance(preset_name, str) and preset_name
+        else resolve_lifecycle_model_selection(role_name, current_config)
+        if role_name in LIFECYCLE_AGENT_KEYS
         else None
     )
     explicit_agent = context.node.parameters.get("agent")
-    agent_name = (
-        explicit_agent
-        if isinstance(explicit_agent, str) and explicit_agent
-        else model_selection.agent
-        if model_selection is not None
-        else current_config.lifecycle_default_agent or current_config.default_agent
-    )
-    if agent_name == "auto":
-        agent_name = next(iter(current_config.agents), "")
+    builder = context.inputs.get("builder") if role_name == "fix" else None
+    builder_agent = builder.get("agent") if isinstance(builder, dict) else None
+    if isinstance(explicit_agent, str) and explicit_agent:
+        agent_name = explicit_agent
+        configuration_source = "node_parameter"
+    elif model_selection is not None:
+        agent_name = model_selection.agent
+        configuration_source = f"preset:{model_selection.preset_name}"
+    else:
+        agent_name = resolve_lifecycle_agent(
+            role_name if role_name in LIFECYCLE_AGENT_KEYS else "implementation",
+            current_config,
+            selected_agent=builder_agent if isinstance(builder_agent, str) else None,
+        )
+        configuration_source = "lifecycle_resolution"
+    if model_selection is not None and model_selection.agent != agent_name:
+        model_selection = None
     if agent_name not in current_config.agents:
         raise ValueError("独立 Agent 节点需要显式 agent、preset 或已配置默认 Agent。")
     return {
@@ -62,7 +79,7 @@ def standalone_agent_config(
         "model": model_selection.model if model_selection else None,
         "reasoning_effort": model_selection.reasoning_effort if model_selection else None,
         "preset": model_selection.preset_name if model_selection else None,
-        "source": "standalone_node_configuration",
+        "source": configuration_source,
         "instructions": str(context.node.parameters.get("instructions", "")),
     }
 
@@ -84,20 +101,24 @@ def run_standalone_agent(
     Returns:
         根据 Agent 角色和结构化输出映射的工作流结果。
     """
-    prompt_text = build_workflow_agent_prompt(context, str(effective_agent_config["role"]))
+    role_name = str(effective_agent_config["role"])
+    agent_name = str(effective_agent_config["agent"])
+    prompt_text = build_workflow_agent_prompt(context, role_name)
     agent_result = run_agent_with_prompt(
-        str(effective_agent_config["agent"]),
+        agent_name,
         prompt_text,
         context.repository_root,
         process_runner,
         config=current_config,
         capture_output=True,
         issue=None,
+        profile=workflow_agent_profile(role_name),
         model_selection=workflow_model_selection(effective_agent_config),
         invocation_phase=PHASE_UNSPECIFIED,
     )
+    if agent_result.return_code != 0:
+        raise RuntimeError(f"Agent {agent_name} 返回退出码 {agent_result.return_code}。")
     response_text = extract_agent_response_text(agent_result)
-    role_name = str(effective_agent_config["role"])
     parsed_output = parse_workflow_agent_output(response_text)
     target_value = context.node.parameters.get("content_target")
     result_name = workflow_agent_result(

@@ -82,7 +82,10 @@ from backend.core.use_cases.workflow_execution import (
     WorkflowInvocationPlan,
     WorkflowOutcomeUnknownError,
 )
-from backend.engines.agent_runner.workflow_agent_prompt import build_workflow_agent_prompt
+from backend.engines.agent_runner.workflow_agent_prompt import (
+    build_workflow_agent_prompt,
+    workflow_agent_profile,
+)
 from backend.engines.agent_runner.workflow_content_output import (
     WorkflowContentOutputAdapter,
 )
@@ -316,11 +319,6 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 ),
             )
         else:
-            agent_profile = (
-                "deliberate"
-                if role_name in {"verifier", "review", "security_review", "planner", "deliberate"}
-                else "run"
-            )
             agent_result = run_agent_with_prompt(
                 agent_name,
                 prompt_text,
@@ -329,7 +327,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 config=current_config,
                 capture_output=True,
                 issue=issue,
-                profile=agent_profile,
+                profile=workflow_agent_profile(role_name),
                 model_selection=model_selection,
                 resume_session_id=session_id,
                 invocation_phase=invocation_phase,

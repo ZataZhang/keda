@@ -23,7 +23,7 @@ kc workflow show video-pipeline --repo .
 
 ## 独立运行与人工响应
 
-`workflow run` 使用 `--input` JSON 对象或 `@file.json`，立即启动本地持久运行；`--detach` 只创建运行，稍后可用 `workflow resume --run <run-id>` 在新进程中续跑。独立运行不需要 GitHub 登录；绑定 Issue 的运行仍需仓库初始化和 GitHub 认证。运行列表与详情可在 CLI 和 Console 只读面板中查询，Console 按当前仓库列出最近运行，并显示节点产物路径。`wait.human_review` 会挂起运行，响应 `approved` 或带反馈的 `rework` 后沿定义连线继续执行。
+`workflow run` 使用 `--input` JSON 对象或 `@file.json`，立即启动本地持久运行；`--detach` 只创建运行，稍后可用 `workflow resume --run <run-id>` 在新进程中续跑。独立运行不需要 GitHub 登录；绑定 Issue 的运行仍需仓库初始化和 GitHub 认证。要通过 HTTP API 和 Console 管理注册仓库的运行，请使用 `--repo-id <注册 ID>` 启动和续跑：`--repo <路径>` 使用的临时仓库 ID 可能与注册 ID 不同，导致 Console 列表与 HTTP 响应端点无法关联该运行。运行详情可在 CLI 查询，Console 按当前仓库列出最近运行，并显示节点产物路径。`wait.human_review` 会挂起运行，响应 `approved` 或带反馈的 `rework` 后沿定义连线继续执行。
 
 ```bash
 kc workflow run video-pipeline --input '{"topic":"测试短片"}' --repo .
@@ -80,6 +80,8 @@ rm -f "$definition_file"
 
 `agent.lifecycle` 的 `content_target` 可选择 `issue`、`prompt_issue`、`issue_body`、`prd` 或 `draft_pr`。节点按目标输出结构化正文；PRD 节点还要输出 `tasks/pending/**/*.md` 下的仓库相对路径。路径在生成结果检查和写入时共用同一条规则校验。`runner.content_output` 只处理 Issue 内容与 PRD 文件；`prd` 目标只在 Issue worktree 内原子写入，并通过 runner 的受控提交入口记录成果提交。
 
+无 Issue 的 `agent.lifecycle` 节点会收到完整的 `--input` 触发数据，并按生命周期设置解析 Agent 和模型预设；节点显式指定的 Agent 优先，切换 Agent 时不会沿用其他 Agent 的模型参数。自定义角色（如 `security_review`）没有生命周期配置时使用实现阶段的默认 Agent。进程非零退出视为失败，即使输出含有成功标记。`content_generation` 使用所选 Agent 的 `generate` profile，`verifier`、`review`、`security_review`、`planner` 和 `deliberate` 使用 `deliberate` profile，其他角色使用 `run` profile；未配置对应 profile 时节点失败，不回退到可写 profile。profile 的实际只读约束取决于 Agent 的配置与实现。
+
 ## 启动与接续
 
 `kc run --issue <N> --workflow <id>` 走明确单 Issue 入口；本轮工作流模式不接受 `--all-ready`、PRD 路径、dry-run 或旧发布旁路旗标。普通 `kc run` 和既有 daemon 仍按默认生命周期执行。启动前使用普通定向运行的认领准入，并读取 Issue 依赖状态。目标已关闭、被他处占用、阻塞未解除或上游依赖未满足时，不创建工作流运行。退出码 `0` 表示运行完成，`5` 表示等待或运行状态冲突，其他失败保持非零。
@@ -99,7 +101,7 @@ kc workflow resume --run <run-id> --repo . --json
 
 工作流在 `kc` 本机后台调度下继续执行。调度器停止时，等待仍保存在 SQLite；重新启动 daemon 后，已到期的等待会继续。当前执行节点若在进程中断时结果未知，系统保留待核对状态，不会以重复 Agent/外部写操作来猜测结果。
 
-工作流中的 `planner` 角色和 `kc ask` 共用仓库上下文、只读规划器与动作校验。工作流节点将计划写入 `plan` 输出，供后续节点引用。
+绑定 Issue 的工作流 `planner` 角色和 `kc ask` 共用仓库上下文、只读规划器与动作校验；工作流节点将计划写入 `plan` 输出，供后续节点引用。独立运行的 `planner` 则按节点指令处理通用任务，在 `response` 中返回文本，不构造或校验 `kc ask` 的动作计划。
 
 内容节点按生成目标读取 `generated_content.issue_from_prompt`、`issue_from_prd`、`prd_from_issue` 或 `draft_pr` 的 Agent、模板、超时和回退设置。
 
