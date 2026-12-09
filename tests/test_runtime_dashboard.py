@@ -1154,3 +1154,62 @@ def test_supervising_after_completed_pr_without_supervisor_action_shows_waiting(
     assert task.status is RuntimeTaskStatus.WAITING
     assert task.waiting_reason == "supervisor"
     assert task.status_reason == "PR 已创建，等待下一轮监督推进"
+
+
+def test_monitor_sync_writes_back_closed_state_preventing_failed_resurrection(tmp_path) -> None:
+    """GitHub 同步看到 closed Issue 后应回写账本，后续脱离快照时不再复活为 failed。"""
+    from backend.core.use_cases.monitor_snapshots import persist_monitoring_result
+
+    store = _store(tmp_path)
+    store.append_run(
+        RunRecord(
+            repo_id="keda",
+            repo_path="/tmp/keda",
+            issue_number=504,
+            trigger="cli_daemon",
+            agent="codex-nosandbox",
+            outcome="failed",
+            error_summary="old failure",
+            started_at=_iso(-120),
+            finished_at=_iso(-115),
+            duration_seconds=300,
+        )
+    )
+
+    # 第一次同步：快照中包含已关闭的 #504，触发回写。
+    closed_issue = _issue(504, state="closed", labels=[])
+    persist_monitoring_result(
+        store,
+        {
+            "scanned_at": _iso(-10),
+            "repositories": [
+                {
+                    "repo_id": "keda",
+                    "display_name": "KEDA",
+                    "scanned_at": _iso(-10),
+                    "issues": [closed_issue],
+                }
+            ],
+        },
+    )
+
+    # 第二次同步：#504 已脱离快照，但本地账本已回写为 closed，不应再复活为 failed。
+    persist_monitoring_result(
+        store,
+        {
+            "scanned_at": _iso(-1),
+            "repositories": [
+                {
+                    "repo_id": "keda",
+                    "display_name": "KEDA",
+                    "scanned_at": _iso(-1),
+                    "issues": [],
+                }
+            ],
+        },
+    )
+
+    task = _summary(store, ["keda"]).tasks[0]
+    assert task.issue_number == 504
+    assert task.status is RuntimeTaskStatus.CLOSED
+    assert task.last_outcome == "closed"
