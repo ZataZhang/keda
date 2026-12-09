@@ -266,6 +266,30 @@ export function describeInvocationModel(
   return "无法确认具体模型：执行器没有上报，KC 也没有单独指定。"
 }
 
+/**
+ * 把调用记录里的思考强度事实翻译成人话。
+ *
+ * 与模型展示保持同一诚实口径：优先展示 KC 显式下发的思考强度，未下发时才
+ * 展示启动前读取到的工具默认配置快照，两者都缺失时明确标注未下发。
+ *
+ * @param invocationDetail - 调用记录中的下发思考强度与工具配置快照字段。
+ * @returns 供阶段时间线与运行详情弹窗展示的思考强度说明。
+ */
+export function describeInvocationReasoningEffort(invocationDetail: {
+  requested_reasoning_effort?: string | null
+  model_config_snapshot?: AgentModelConfigSnapshot | null
+}): string {
+  const requestedEffort = invocationDetail.requested_reasoning_effort
+  if (requestedEffort) {
+    return `KC 下发：${requestedEffort}`
+  }
+  const snapshotEffort = invocationDetail.model_config_snapshot?.reasoning_effort
+  if (snapshotEffort) {
+    return `工具默认配置：${snapshotEffort}（仅配置快照）`
+  }
+  return "未下发（工具默认）"
+}
+
 /** 调用终态 -> 徽章文案与配色（未闭合不得显示成估算耗时）。 */
 const INVOCATION_OUTCOME_PRESENTATION: Record<
   string,
