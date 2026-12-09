@@ -76,6 +76,11 @@ export function runtimeTaskPrLabel(task: RuntimeTaskEntry): string {
   return task.pr_is_draft === true ? `${prName} · draft` : prName;
 }
 
+/** 最近时间列与排序使用相同的时间来源。 */
+function runtimeTaskTime(task: RuntimeTaskEntry): string {
+  return task.last_observed_at ?? task.finished_at ?? task.started_at ?? "";
+}
+
 interface RuntimeTaskListProps {
   /** 摘要任务列表（已按后端顺序呈现：状态优先级 → 新近度）。 */
   tasks: RuntimeTaskEntry[];
@@ -175,23 +180,28 @@ export function RuntimeTaskList({
         .toLowerCase();
       return haystack.includes(needle);
     });
+    // 状态升序沿用后端的状态优先级与同状态内的新近度；倒序只反转分组。
+    if (sortState.field === "status" && sortState.direction === "asc") return filteredTasks;
+    const statusOrder = new Map(statusMatchedTasks.map((task, index) => [task.status, index]));
     const orderedTasks = [...filteredTasks].sort((leftTask, rightTask) => {
       const values = {
-        status: leftTask.status.localeCompare(rightTask.status),
+        status: statusOrder.get(leftTask.status)! - statusOrder.get(rightTask.status)!,
         origin: runtimeTaskOrigin(leftTask).localeCompare(runtimeTaskOrigin(rightTask)),
         title: (leftTask.issue_title ?? "").localeCompare(rightTask.issue_title ?? ""),
-        time: (leftTask.last_observed_at ?? leftTask.started_at ?? "").localeCompare(rightTask.last_observed_at ?? rightTask.started_at ?? ""),
+        time: runtimeTaskTime(leftTask).localeCompare(runtimeTaskTime(rightTask)),
       };
       return values[sortState.field] * (sortState.direction === "asc" ? 1 : -1);
     });
     return orderedTasks;
   }, [statusMatchedTasks, originFilter, query, sortState]);
 
+  /** 保存用户选择的排序字段和方向。 */
   function updateSort(field: typeof sortState.field) {
     const nextSort = { field, direction: sortState.field === field && sortState.direction === "asc" ? "desc" as const : "asc" as const };
     setSortState(nextSort);
     try { localStorage.setItem("keda.runtime.task-sort.v1", JSON.stringify(nextSort)); } catch { /* 存储不可用时仅保留会话内排序。 */ }
   }
+  /** 恢复默认排序和列宽，并清除对应偏好。 */
   function resetTaskLayout() {
     resetWidths();
     setSortState({ field: "status", direction: "asc" });
@@ -403,7 +413,7 @@ function RuntimeTaskRow({
       : task.status === "failed"
         ? task.failure_reason || task.last_error_summary || task.status_reason || "查看失败原因"
         : task.status_reason || "查看任务详情";
-  const observedAt = task.last_observed_at ?? task.finished_at ?? task.started_at;
+  const observedAt = runtimeTaskTime(task);
   const observedAtLabel = observedAt ? formatLocalDateTime(observedAt) : null;
   const showRunInfo = !isQueuedRuntimeTask(task);
   const phase = showRunInfo
