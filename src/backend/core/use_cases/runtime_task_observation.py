@@ -219,17 +219,24 @@ def reconcile_runtime_task(
                 last_observed_status=(task.last_observed_status or RuntimeTaskStatus.RUNNING),
             )
         if (
-            latest_supervisor_action == "wait_for_checks"
-            and "agent/supervising" in task.labels
+            "agent/supervising" in task.labels
             and task.last_outcome == "completed"
             and SOURCE_PRD_LIFECYCLE not in context.unavailable_sources
         ):
-            return replace(
-                task,
-                status=RuntimeTaskStatus.WAITING,
-                status_reason="最近一轮 PR 监督正在等待 CI 检查结果",
-                waiting_reason="ci",
-            )
+            if latest_supervisor_action == "wait_for_checks":
+                return replace(
+                    task,
+                    status=RuntimeTaskStatus.WAITING,
+                    status_reason="最近一轮 PR 监督正在等待 CI 检查结果",
+                    waiting_reason="ci",
+                )
+            if latest_supervisor_action is None:
+                return replace(
+                    task,
+                    status=RuntimeTaskStatus.WAITING,
+                    status_reason="PR 已创建，等待下一轮监督推进",
+                    waiting_reason="supervisor",
+                )
         return replace(
             task,
             status=RuntimeTaskStatus.UNKNOWN,

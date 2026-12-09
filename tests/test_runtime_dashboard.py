@@ -1127,3 +1127,30 @@ def test_new_supervisor_claim_replaces_finished_implementation(tmp_path, claim_s
     else:
         assert task.finished_at == _iso(-100)
         assert task.agent == "old-agent"
+
+
+def test_supervising_after_completed_pr_without_supervisor_action_shows_waiting(
+    tmp_path,
+) -> None:
+    """PR 刚创建进入 agent/supervising 且尚未有监督动作时应显示 waiting，而非 unknown。"""
+    store = _store(tmp_path)
+    issue_snapshot = _issue(563, labels=["agent/supervising"], timeline=[])
+    _seed_snapshot(store, "keda", [issue_snapshot])
+    store.append_run(
+        RunRecord(
+            repo_id="keda",
+            repo_path="/tmp/keda",
+            issue_number=563,
+            trigger="cli_daemon",
+            agent="codex-nosandbox",
+            outcome="completed",
+            error_summary=None,
+            started_at=_iso(-60),
+            finished_at=_iso(-55),
+            duration_seconds=300,
+        )
+    )
+    task = _summary(store, ["keda"]).tasks[0]
+    assert task.status is RuntimeTaskStatus.WAITING
+    assert task.waiting_reason == "supervisor"
+    assert task.status_reason == "PR 已创建，等待下一轮监督推进"
