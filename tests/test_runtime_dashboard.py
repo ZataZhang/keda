@@ -589,7 +589,7 @@ def test_pipeline_stage_stays_empty_without_mappable_invocation(tmp_path) -> Non
 def test_unclosed_content_generation_keeps_executor_but_not_stage(tmp_path) -> None:
     """未收口的末尾调用仍披露执行器，但阶段回退到最近可映射调用。"""
     store = _store(tmp_path)
-    _seed_snapshot(store, "keda", [])
+    _seed_snapshot(store, "keda", [_issue(324, labels=["agent/running"])])
     _seed_running_lifecycle(store, 324)
     _append_invocation(
         store,
@@ -639,8 +639,8 @@ def test_unregistered_repository_history_stays_off_the_board(tmp_path) -> None:
     assert [task.repo_id for task in summary.tasks] == ["keda"]
 
 
-def test_unfinished_lifecycle_run_is_running_even_without_run_record(tmp_path) -> None:
-    """未收口账本补充运行记录，但不能凭此断言进程存活。"""
+def test_unfinished_lifecycle_run_without_snapshot_stays_unknown(tmp_path) -> None:
+    """未收口账本保留任务关联，缺少 GitHub 状态时不判为运行中。"""
     store = _store(tmp_path)
     _seed_snapshot(store, "keda", [])
     store.upsert_lifecycle_run(
@@ -660,7 +660,8 @@ def test_unfinished_lifecycle_run_is_running_even_without_run_record(tmp_path) -
     summary = _summary(store, ["keda"])
     assert len(summary.tasks) == 1
     task = summary.tasks[0]
-    assert task.status is RuntimeTaskStatus.RUNNING
+    assert task.status is RuntimeTaskStatus.UNKNOWN
+    assert task.duration_seconds is None
     assert task.prd_path == "tasks/pending/P1-FEAT-demo.md"
     assert task.started_at == _iso(-45)
 

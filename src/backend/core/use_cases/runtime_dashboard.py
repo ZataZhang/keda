@@ -559,12 +559,11 @@ def _attempt_record_task(
     运行记录在 run 结束才写入，未收口的 lifecycle run 可补充进行中的记录；
     账本未收口本身不证明进程存活。
     """
-    key_status = RuntimeTaskStatus.RUNNING
     return RuntimeTask(
         repo_id=lifecycle_run.repo_id,
         issue_number=int(lifecycle_run.issue_number or 0),
-        status=key_status,
-        status_reason="生命周期账本尚未收口",
+        status=RuntimeTaskStatus.UNKNOWN,
+        status_reason="缺少 GitHub Issue 当前状态，生命周期账本尚未收口",
         phase=attempt.failure_phase if attempt else None,
         agent=attempt.agent if attempt else None,
         preset=attempt.preset if attempt else None,
@@ -942,6 +941,7 @@ def build_runtime_task_summary(
 
     observation_context = RuntimeObservationContext(
         lifecycle_store=prd_lifecycle_store,
+        observed_issue_keys=latest_actions_by_issue.keys(),
         reference_time=reference_time,
         unavailable_sources=unavailable_sources,
     )
