@@ -78,6 +78,7 @@ from backend.core.use_cases.agent_runner_prd_activity import (
     PrdActivityLease,
 )
 from backend.core.use_cases.agent_runner_recovery_policy import classify_recovery_failure
+from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
 from backend.core.use_cases.agent_runner_validation_gate import process_validation_gate
 from backend.core.use_cases.agent_runner_workflow import claim_blocked_issue
 from backend.core.use_cases.agent_runner_worktree_probe import (
@@ -348,19 +349,20 @@ def _process_single_issue(
     storage_write_failed = False
     release_claim_on_exit = True
 
-    # run id 与 backlog 启动侧一致，避免重复创建生命周期记录。
-    for event_type in (LifecycleEventType.STARTED, LifecycleEventType.CLAIMED):
-        record_lifecycle_event(
-            store=run_history_store,
-            repo_id=effective_repo_id,
-            prd_path=lifecycle_prd_path,
-            issue_number=issue.number,
-            trigger=run_trigger,
-            event_type=event_type,
-            actor="runner",
-            occurred_at=run_started_at.isoformat(),
-            detail=lifecycle_start_detail,
-        )
+    def _record_started_and_claimed_events() -> None:
+        # run id 与 backlog 启动侧一致，避免重复创建生命周期记录。
+        for event_type in (LifecycleEventType.STARTED, LifecycleEventType.CLAIMED):
+            record_lifecycle_event(
+                store=run_history_store,
+                repo_id=effective_repo_id,
+                prd_path=lifecycle_prd_path,
+                issue_number=issue.number,
+                trigger=run_trigger,
+                event_type=event_type,
+                actor="runner",
+                occurred_at=run_started_at.isoformat(),
+                detail=lifecycle_start_detail,
+            )
 
     def _on_attempt_recorded(result: AttemptResult, attempt_results: list[AttemptResult]) -> None:
         _persist_attempt_result(
@@ -577,6 +579,17 @@ def _process_single_issue(
                     saved_path,
                     notification_error,
                 )
+            try:
+                transition_issue_workflow_state(
+                    github_client, issue.number, config, config.labels.blocked
+                )
+            except Exception as label_error:  # noqa: BLE001 - 标签切换失败不影响本地 handoff 状态。
+                _logger.warning(
+                    "Issue #%d could not be transitioned to %s after handoff: %s",
+                    issue.number,
+                    config.labels.blocked,
+                    label_error,
+                )
         return recovery_run, saved_path
 
     prd_activity_lease = PrdActivityLease(repo_path, lifecycle_prd_path, issue, selected_agent)
@@ -621,6 +634,21 @@ def _process_single_issue(
                             "Issue #%d recovery report path is invalid; refusing to read or post it.",
                             issue.number,
                         )
+                    if (
+                        persisted_recovery.failure_category
+                        is not RecoveryFailureCategory.FATAL_STATE
+                    ):
+                        try:
+                            transition_issue_workflow_state(
+                                github_client, issue.number, config, config.labels.blocked
+                            )
+                        except Exception as label_error:  # noqa: BLE001 - 切标失败留待后续重试。
+                            _logger.warning(
+                                "Issue #%d could not be transitioned to %s during daemon handoff: %s",
+                                issue.number,
+                                config.labels.blocked,
+                                label_error,
+                            )
                     output_view.update_status(issue.number, "blocked")
                     return 0
                 # 显式 CLI 重跑代表人已处理阻塞；预算开启新周期，未决副作用身份不变，
@@ -635,6 +663,7 @@ def _process_single_issue(
             ):
                 output_view.update_status(issue.number, "deferred")
                 return 0
+        _record_started_and_claimed_events()
         # Ready Issue 先完成 claim election，再取得 PRD 锁。并发的 daemon 与
         # 定向 run 只有赢家会持锁，落败者不会误报失败或释放赢家的锁。
         if issue_kind != "ready":
