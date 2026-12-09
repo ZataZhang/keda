@@ -1469,7 +1469,15 @@ test type="local": _check-completion
     # 参数。和 JUST_LOCAL_TEST_TARGET 同理用环境变量而非 just 变量：`import` 进来
     # 的变量不允许被导入方重定义（just 1.53 报 "multiple definitions"）。
     if [ -n "${JUST_FULL_TEST_FLAGS+x}" ]; then
-        read -r -a full_test_flags <<< "$JUST_FULL_TEST_FLAGS"
+        read -r -a raw_full_test_flags <<< "$JUST_FULL_TEST_FLAGS"
+        full_test_flags=()
+        for flag_token in ${raw_full_test_flags[@]+"${raw_full_test_flags[@]}"}; do
+            # 过滤意外粘连进来的 ENV=VALUE 赋值，避免被 pytest 当作位置参数或泄露凭据。
+            case "$flag_token" in
+                [A-Za-z_][A-Za-z0-9_]*=*) continue ;;
+                *) full_test_flags+=("$flag_token") ;;
+            esac
+        done
     else
         full_test_flags=(-n auto)
     fi
