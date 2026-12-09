@@ -720,6 +720,8 @@ class MonitorSyncScheduler:
         settings_reader: Callable[[], MonitorSettingsEntry],
         repo_id_provider: Callable[[], Sequence[str]],
         missing_repo_id_provider: Callable[[], Sequence[str]] | None = None,
+        active_poll_runner: Callable[[], None] | None = None,
+        active_poll_interval_seconds: float = 20.0,
     ) -> None:
         """初始化调度器。
 
@@ -730,11 +732,16 @@ class MonitorSyncScheduler:
             missing_repo_id_provider: 返回"已启用但尚无快照"仓库 ID 的可调用
                 对象；启动时只为这些仓库幂等申请首次扫描，已有快照的仓库等
                 到下一个周期再刷新。
+            active_poll_runner: 可选的活跃任务短周期 ETag 轮询回调；提供时在两次
+                全仓扫描之间按 ``active_poll_interval_seconds`` 轻量执行。
+            active_poll_interval_seconds: 活跃任务短周期轮询间隔（秒）。
         """
         self._coordinator = coordinator
         self._settings_reader = settings_reader
         self._repo_id_provider = repo_id_provider
         self._missing_repo_id_provider = missing_repo_id_provider
+        self._active_poll_runner = active_poll_runner
+        self._active_poll_interval_seconds = max(active_poll_interval_seconds, 0.05)
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -842,7 +849,44 @@ class MonitorSyncScheduler:
                             break
                         self._coordinator.request_sync(repo_id)
             first_pass = False
-            self._wait(settings_entry.sync_interval_seconds)
+            self._wait_cycle(
+                cycle_seconds=settings_entry.sync_interval_seconds,
+                sync_enabled=settings_entry.sync_enabled,
+            )
+
+    def _wait_cycle(self, *, cycle_seconds: float, sync_enabled: bool) -> None:
+        """等待下一个全仓同步周期，期间按短周期执行活跃任务 ETag 轮询。"""
+        if not sync_enabled or self._active_poll_runner is None:
+            self._wait(cycle_seconds)
+            return
+        cycle_deadline = time.monotonic() + max(cycle_seconds, 0.0)
+        while not self._stop_event.is_set():
+            remaining = cycle_deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            slice_seconds = min(remaining, self._active_poll_interval_seconds)
+            if self._wait_interruptible(slice_seconds):
+                return
+            if self._stop_event.is_set():
+                return
+            if cycle_deadline - time.monotonic() <= 0:
+                return
+            try:
+                self._active_poll_runner()
+            except Exception as exc:  # noqa: BLE001 - 活跃轮询失败不阻断全仓周期。
+                _logger.warning("Monitor active ETag poll failed: %s", exc)
+
+    def _wait_interruptible(self, timeout_seconds: float) -> bool:
+        """等待指定时长；若被 stop 或 wake 中断则返回 ``True``。"""
+        deadline = time.monotonic() + max(timeout_seconds, 0.0)
+        while not self._stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if self._wake_event.wait(timeout=min(remaining, 1.0)):
+                self._wake_event.clear()
+                return True
+        return True
 
 
 __all__ = [
