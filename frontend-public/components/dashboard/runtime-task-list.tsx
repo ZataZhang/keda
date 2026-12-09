@@ -111,6 +111,17 @@ export function RuntimeTaskList({
   const [statusFilter, setStatusFilter] = useState<RuntimeTaskStatus | "all" | "active">("active");
   const [originFilter, setOriginFilter] = useState<"all" | ReturnType<typeof runtimeTaskOrigin>>("all");
   const [query, setQuery] = useState("");
+  const [sortState, setSortState] = useState<{ field: "status" | "origin" | "title" | "time"; direction: "asc" | "desc" }>(() => {
+    try {
+      const parsedSort: unknown = JSON.parse(localStorage.getItem("keda.runtime.task-sort.v1") ?? "null");
+      if (parsedSort && typeof parsedSort === "object" &&
+        ["status", "origin", "title", "time"].includes((parsedSort as { field?: string }).field ?? "") &&
+        ["asc", "desc"].includes((parsedSort as { direction?: string }).direction ?? "")) {
+        return parsedSort as { field: "status" | "origin" | "title" | "time"; direction: "asc" | "desc" };
+      }
+    } catch { /* 损坏或不可用的排序偏好回退默认值。 */ }
+    return { field: "status", direction: "asc" };
+  });
   const { layout, save, groups } = useRuntimeColumnLayout();
   const { widths, startResize, changeWidth, resetWidths } = useRuntimeColumnWidths();
   const columnKeys = groups.map(group => group.join("+"));
@@ -146,7 +157,7 @@ export function RuntimeTaskList({
 
   const visibleTasks = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return statusMatchedTasks.filter((task) => {
+    const filteredTasks = statusMatchedTasks.filter((task) => {
       if (originFilter !== "all" && runtimeTaskOrigin(task) !== originFilter) return false;
       if (!needle) {
         return true;
@@ -164,7 +175,28 @@ export function RuntimeTaskList({
         .toLowerCase();
       return haystack.includes(needle);
     });
-  }, [statusMatchedTasks, originFilter, query]);
+    const orderedTasks = [...filteredTasks].sort((leftTask, rightTask) => {
+      const values = {
+        status: leftTask.status.localeCompare(rightTask.status),
+        origin: runtimeTaskOrigin(leftTask).localeCompare(runtimeTaskOrigin(rightTask)),
+        title: (leftTask.issue_title ?? "").localeCompare(rightTask.issue_title ?? ""),
+        time: (leftTask.last_observed_at ?? leftTask.started_at ?? "").localeCompare(rightTask.last_observed_at ?? rightTask.started_at ?? ""),
+      };
+      return values[sortState.field] * (sortState.direction === "asc" ? 1 : -1);
+    });
+    return orderedTasks;
+  }, [statusMatchedTasks, originFilter, query, sortState]);
+
+  function updateSort(field: typeof sortState.field) {
+    const nextSort = { field, direction: sortState.field === field && sortState.direction === "asc" ? "desc" as const : "asc" as const };
+    setSortState(nextSort);
+    try { localStorage.setItem("keda.runtime.task-sort.v1", JSON.stringify(nextSort)); } catch { /* 存储不可用时仅保留会话内排序。 */ }
+  }
+  function resetTaskLayout() {
+    resetWidths();
+    setSortState({ field: "status", direction: "asc" });
+    try { localStorage.removeItem("keda.runtime.task-sort.v1"); } catch { /* 存储不可用时仅恢复会话内默认排序。 */ }
+  }
   const unavailableSourceMessages = unavailableSources
     .filter(
       (source) =>
@@ -241,7 +273,14 @@ export function RuntimeTaskList({
                 data-testid="runtime-task-search"
               />
             </label>
-            <RuntimeColumnSettings layout={layout} save={save} />
+            <RuntimeColumnSettings layout={layout} save={save} onResetLayout={resetTaskLayout} />
+            <label className="flex items-center gap-1 text-xs text-muted-foreground">
+              排序
+              <NativeSelect aria-label="任务排序字段" value={sortState.field} onChange={(event) => updateSort(event.target.value as typeof sortState.field)} className="h-8 w-28" data-testid="runtime-task-sort-field">
+                <option value="status">状态</option><option value="origin">来源</option><option value="title">标题</option><option value="time">最近时间</option>
+              </NativeSelect>
+              <button type="button" aria-label="切换排序方向" data-testid="runtime-task-sort-direction" onClick={() => updateSort(sortState.field)} className="h-8 rounded-md border px-2">{sortState.direction === "asc" ? "升序" : "降序"}</button>
+            </label>
           </div>
         </div>
         <button type="button" onClick={resetWidths} className="self-end px-3 py-1 text-xs text-muted-foreground">恢复默认列宽</button>

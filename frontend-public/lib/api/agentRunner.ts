@@ -4,7 +4,7 @@
 // It must never reach into GitHub or Git directly — keep that boundary enforced
 // so the panel stays a monitoring surface, not a recovery surface.
 
-import { get } from "./client";
+import { get, post } from "./client";
 import type {
   IssueMonitoringSnapshot,
   MonitorSnapshotsResponse,
@@ -113,6 +113,16 @@ export async function fetchIssueDetail(
     : "";
   return get<IssueMonitoringSnapshot>(
     `${BASE_PATH}/issues/${issueNumber}${query}`,
+  );
+}
+
+/** 通过真实监控 API 定向刷新一条 Issue 与已知关联 PR。 */
+export async function refreshIssueSnapshot(
+  repoId: string,
+  issueNumber: number,
+): Promise<{ repo_id: string; issue_number: string; status: string }> {
+  return post(
+    `${BASE_PATH}/repositories/${encodeURIComponent(repoId)}/issues/${issueNumber}/refresh`,
   );
 }
 

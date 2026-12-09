@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { ArrowDown, ArrowUp, ListFilter } from "lucide-react"
 import {
   Dialog,
@@ -37,36 +37,50 @@ const REQUIRED = new Set<Field>(["status", "origin", "title", "links", "time"])
 
 /** 保存字段的排列、显示状态和与上一项同列的选择。 */
 export function useRuntimeColumnLayout() {
-  const [layout, setLayout] = useState(DEFAULT)
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      try {
-        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null")
-        if (
-          Array.isArray(saved) &&
-          saved.length === FIELDS.length &&
-          FIELDS.every((field) =>
-            saved.some(
-              (entry) =>
-                entry?.field === field &&
-                typeof entry.stacked === "boolean" &&
-                typeof entry.visible === "boolean" &&
-                (!REQUIRED.has(field) || entry.visible)
-            )
+  const [layout, setLayout] = useState(() => {
+    try {
+      const parsedLayout: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null")
+      if (!Array.isArray(parsedLayout)) return DEFAULT
+        const savedByField = new Map<Field, { field: Field; stacked: boolean; visible: boolean }>(
+        parsedLayout
+          .filter((entry): entry is { field: Field; stacked: boolean; visible: boolean } =>
+            entry && FIELDS.includes(entry.field) && typeof entry.stacked === "boolean" && typeof entry.visible === "boolean",
           )
+          .map((entry) => [entry.field, entry]),
+      )
+      const orderedFields = parsedLayout
+        .filter((entry): entry is { field: Field; stacked: boolean; visible: boolean } =>
+          entry && FIELDS.includes(entry.field) && typeof entry.stacked === "boolean" && typeof entry.visible === "boolean",
         )
-          setLayout(saved)
-      } catch {
-        /* 浏览器可禁用存储。 */
+        .map((entry) => entry.field)
+      const uniqueOrderedFields = [...new Set(orderedFields)]
+      for (const field of FIELDS) {
+        if (!uniqueOrderedFields.includes(field)) uniqueOrderedFields.push(field)
       }
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [])
+      return uniqueOrderedFields.map((field) => {
+        const savedEntry = savedByField.get(field)
+        return savedEntry && (!REQUIRED.has(field) || savedEntry.visible)
+          ? { field, stacked: savedEntry.stacked, visible: savedEntry.visible }
+          : DEFAULT.find((entry) => entry.field === field)!
+      })
+    } catch {
+      return DEFAULT
+    }
+  })
   /** 立即应用新的布局并写入本机偏好。 */
   function save(next: Layout) {
-    setLayout(next)
+    const entriesByField = new Map(next.map((entry) => [entry.field, entry]))
+    const sanitizedLayout = next
+      .filter((entry, index) => FIELDS.includes(entry.field) && next.findIndex((candidate) => candidate.field === entry.field) === index)
+      .map((entry) => REQUIRED.has(entry.field) && !entry.visible
+        ? { ...entry, visible: true }
+        : entry)
+    for (const field of FIELDS) {
+      if (!entriesByField.has(field)) sanitizedLayout.push(DEFAULT.find((entry) => entry.field === field)!)
+    }
+    setLayout(sanitizedLayout)
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitizedLayout))
     } catch {
       /* 保留会话内设置。 */
     }
@@ -83,7 +97,10 @@ export function useRuntimeColumnLayout() {
 export function RuntimeColumnSettings({
   layout,
   save,
-}: Pick<ReturnType<typeof useRuntimeColumnLayout>, "layout" | "save">) {
+  onResetLayout,
+}: Pick<ReturnType<typeof useRuntimeColumnLayout>, "layout" | "save"> & {
+  onResetLayout?: () => void
+}) {
   /** 将字段与相邻位置交换。 */
   function move(index: number, offset: number) {
     const next = layout.slice()
@@ -179,7 +196,11 @@ export function RuntimeColumnSettings({
         </div>
         <button
           type="button"
-          onClick={() => save(DEFAULT)}
+          onClick={() => {
+            save(DEFAULT)
+            try { localStorage.removeItem(STORAGE_KEY) } catch { /* 存储不可用时保留会话内默认值。 */ }
+            onResetLayout?.()
+          }}
           className="self-start text-xs underline"
         >
           恢复默认布局
