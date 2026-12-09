@@ -81,8 +81,22 @@ def test_active_or_closed_issues_refuse_before_mutation(tmp_path, labels, state)
     assert not any(call["method"].startswith("edit_") for call in client.calls)
 
 
-def test_real_cli_updates_published_prd_on_isolated_branch(tmp_path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize(
+    "dependency_case",
+    [
+        (["--depends-on", "198"], "stack", '<!-- kc:depends-on #198 mode="stack" -->'),
+        (
+            ["--depends-on", "197", "--depends-on", "198"],
+            "via-main",
+            "<!-- kc:depends-on #197 #198 -->",
+        ),
+    ],
+)
+def test_real_cli_updates_published_prd_on_isolated_branch(
+    tmp_path, monkeypatch, capsys, dependency_case
+) -> None:
     """真实 CLI 与 Git 发布同步 PRD、Issue 标记、固定提交和等待标签。"""
+    upstream_flags, expected_sequence, expected_marker = dependency_case
     repo_path = tmp_path / "repo"
     remote_path = tmp_path / "remote.git"
     _create_git_remote(repo_path, remote_path)
@@ -105,60 +119,32 @@ def test_real_cli_updates_published_prd_on_isolated_branch(tmp_path, monkeypatch
     before_sha = _remote_ref_sha(remote_path, "main")
     client._issue_labels[42] = ("agent/waiting",)
     capsys.readouterr()
-    assert (
-        main(
-            [
-                "issue",
-                "dependencies",
-                "set",
-                "42",
-                "--depends-on",
-                "198",
-                "--sequence",
-                "stack",
-                "--json",
-            ]
-        )
-        == 0
-    )
+    cli_args = ["issue", "dependencies", "set", "42", *upstream_flags, "--json"]
+    assert main(cli_args) == 0
     import json
 
     result = json.loads(capsys.readouterr().out)
-    assert result["sequence"] == "stack"
+    assert result["sequence"] == expected_sequence
     assert result["status_label"] == "agent/waiting"
     assert _remote_ref_sha(remote_path, "main") == before_sha
     updated_prd = prd_path.read_text(encoding="utf-8")
-    assert parse_delivery_dependencies(updated_prd).sequence == "stack"
+    assert parse_delivery_dependencies(updated_prd).sequence == expected_sequence
     assert "preserve this explanation" in updated_prd
     assert "preserve this oracle" in updated_prd
     published_prd = _run_git(
         repo_path, "show", f"{result['prd_commit']}:tasks/pending/feature.md"
     ).stdout
     assert published_prd == updated_prd
-    assert parse_dependency_marker(client.get_issue(42).body).sequence == "stack"
+    assert expected_marker in client.get_issue(42).body
     # 幂等重试不产生额外提交。
-    assert (
-        main(
-            [
-                "issue",
-                "dependencies",
-                "set",
-                "42",
-                "--depends-on",
-                "198",
-                "--sequence",
-                "stack",
-                "--json",
-            ]
-        )
-        == 0
-    )
+    assert main(cli_args) == 0
     repeated = json.loads(capsys.readouterr().out)
     assert repeated["prd_commit"] == result["prd_commit"]
 
 
-def test_create_sequence_override_syncs_prd_and_issue(tmp_path, monkeypatch) -> None:
-    """创建时显式 stack 同时落入本地 PRD 和远端 Issue。"""
+@pytest.mark.parametrize("sequence_flags", [[], ["--sequence", "stack"]])
+def test_create_sequence_syncs_prd_and_issue(tmp_path, monkeypatch, sequence_flags) -> None:
+    """创建时缺省或显式选择 stack 均同步写入本地 PRD 和远端 Issue。"""
     repo_path = tmp_path / "repo"
     _create_git_remote(repo_path, tmp_path / "remote.git")
     prd_path = repo_path / "tasks/pending/create.md"
@@ -176,8 +162,7 @@ def test_create_sequence_override_syncs_prd_and_issue(tmp_path, monkeypatch) -> 
                 "tasks/pending/create.md",
                 "--depends-on",
                 "198",
-                "--sequence",
-                "stack",
+                *sequence_flags,
                 "--publish-to-issue-branch",
             ],
         )

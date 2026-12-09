@@ -48,6 +48,7 @@ from backend.core.shared.models.agent_spec import (
     AgentSpec,
 )
 from backend.core.use_cases.agent_runner_dependencies import (
+    default_dependency_sequence,
     format_dependency_marker,
     parse_delivery_dependencies,
     parse_dependency_marker,
@@ -127,9 +128,10 @@ def _resolve_dependencies(
     Returns:
         ``(gate_type, resolved_issues, sequence)``.
         ``gate_type`` is the gate from the PRD section (``none`` if absent);
-        ``sequence`` is the PRD's ``Sequence`` field (``via-main`` if absent).
+        ``sequence`` is the PRD's ``Sequence`` field; without one, one upstream
+        defaults to ``stack`` and all other counts default to ``via-main``.
     """
-    from_prd = parse_delivery_dependencies(prd_text)
+    from_prd = parse_delivery_dependencies(prd_text, infer_sequence=False)
     if current_prd_path is not None:
         display_prd_path = str(current_prd_path)
         if repo_path is not None:
@@ -164,8 +166,7 @@ def _resolve_dependencies(
     resolved_issues.extend(depends_on)
 
     # Deduplicate while preserving order
-    seen_issues: set[int] = set()
-    deduped_issues = [n for n in resolved_issues if not (n in seen_issues or seen_issues.add(n))]
+    deduped_issues = tuple(dict.fromkeys(resolved_issues))
 
     # ``stack`` declared either in the Delivery Dependencies section or carried by
     # an explicit ``kc:depends-on ... mode="stack"`` marker in the body. The
@@ -174,6 +175,8 @@ def _resolve_dependencies(
     sequence = from_prd.sequence
     if sequence != "stack" and explicit is not None and explicit.sequence == "stack":
         sequence = "stack"
+    if not sequence:
+        sequence = default_dependency_sequence(deduped_issues)
 
     # ``stack`` sequencing chains each downstream onto a *single* upstream
     # branch. Multiple upstreams would need a DAG, which the runner does not
@@ -188,7 +191,7 @@ def _resolve_dependencies(
 
     return (
         gate_type,
-        tuple(deduped_issues),
+        deduped_issues,
         sequence,
     )
 

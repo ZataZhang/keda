@@ -11,6 +11,7 @@ from backend.core.use_cases.issue_dependency_update import (
     IssueDependencyUpdate,
     update_issue_dependencies,
 )
+from backend.core.use_cases.agent_runner_dependencies import default_dependency_sequence
 
 
 def run_issue_dependencies_set_command(ctx: ParsedCommandContext) -> int:
@@ -37,7 +38,9 @@ def run_issue_dependencies_set_command(ctx: ParsedCommandContext) -> int:
                 repository,
                 ctx.parsed.issue_number,
                 DependencyDeclaration(
-                    tuple(dict.fromkeys(ctx.parsed.depends_on)), ctx.parsed.sequence
+                    tuple(dict.fromkeys(ctx.parsed.depends_on)),
+                    ctx.parsed.sequence
+                    or default_dependency_sequence(tuple(dict.fromkeys(ctx.parsed.depends_on))),
                 ),
             ),
             github_client,
