@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from functools import partial
@@ -102,6 +101,7 @@ from backend.engines.agent_runner.workflow_local_capabilities import (
     wait_for_human_review,
 )
 from backend.engines.agent_runner.workflow_capability_results import (
+    parse_workflow_agent_output,
     workflow_agent_result as _agent_result,
 )
 
@@ -165,7 +165,6 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                     effective_config,
                     agent_config,
                     self._runtime.process_runner,
-                    _agent_result,
                 )
             else:
                 execution_callable = lambda: self._run_agent(  # noqa: E731 - 延迟调用真实 Agent。
@@ -356,7 +355,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             ["git", "rev-parse", "HEAD^{tree}"], cwd=issue_worktree, check=False
         )
         tree_hash = tree_result.stdout.strip() if tree_result.return_code == 0 else ""
-        parsed_agent_output = _parse_agent_output(response_text)
+        parsed_agent_output = parse_workflow_agent_output(response_text)
         result = _agent_result(
             role_name,
             response_text,
@@ -965,25 +964,6 @@ def _workflow_invocation_phase(role_name: str) -> str:
         "deliberate": PHASE_REVIEW,
     }
     return phase_by_role.get(role_name, PHASE_UNSPECIFIED)
-
-
-def _parse_agent_output(response_text: str) -> dict[str, object]:
-    """尽力读取 Agent 返回的 JSON 对象，不把解析失败当成功结构。"""
-    match = re.search(r"\{[\s\S]*\}", response_text)
-    if match is None:
-        return {}
-    try:
-        parsed_payload = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return {}
-    if not isinstance(parsed_payload, dict):
-        return {}
-    return {
-        key: value
-        for key, value in parsed_payload.items()
-        if isinstance(key, str)
-        and isinstance(value, (str, int, float, bool, list, dict, type(None)))
-    }
 
 
 def _commit_if_requested(

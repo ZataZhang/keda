@@ -342,10 +342,13 @@ def _resume_persisted_workflow_run(
             "The selected repository does not own this workflow run.",
             code=ExitCode.USAGE,
         )
-    _cli.require_repository_initialized(repository_context.repo_path, ctx.process_runner)
-    _ensure_gh_auth_or_prompt(repository_context.repo_path, ctx.process_runner)
-    github_client = ctx.github_client_factory(repository_context.repo_path)
-    issue = github_client.get_issue(workflow_run.issue_number)
+    github_client = None
+    issue = None
+    if workflow_run.issue_number is not None:
+        _cli.require_repository_initialized(repository_context.repo_path, ctx.process_runner)
+        _ensure_gh_auth_or_prompt(repository_context.repo_path, ctx.process_runner)
+        github_client = ctx.github_client_factory(repository_context.repo_path)
+        issue = github_client.get_issue(workflow_run.issue_number)
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
     runtime_context = WorkflowRuntimeContext(
         repository_id=repository_context.repo_id,
@@ -358,7 +361,11 @@ def _resume_persisted_workflow_run(
         content_generator=create_content_generator(ctx.process_runner, config=runtime_config),
     )
     execution_service = create_workflow_execution_service(runtime_context)
-    heartbeat = _start_coordination_heartbeat(ctx, [repository_context], role="run")
+    heartbeat = (
+        _start_coordination_heartbeat(ctx, [repository_context], role="run")
+        if issue is not None
+        else None
+    )
     try:
         try:
             resumed_run = execution_service.process_run(
@@ -371,7 +378,8 @@ def _resume_persisted_workflow_run(
         except (WorkflowResumeBlockedError, WorkflowRunClaimedError) as exc:
             raise CliError(str(exc), code=ExitCode.CONFLICT, retryable=False) from exc
     finally:
-        heartbeat.stop()
+        if heartbeat is not None:
+            heartbeat.stop()
     return workflow_run_payload(run_store, resumed_run)
 
 

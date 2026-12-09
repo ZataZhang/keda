@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Sequence
 from io import TextIOWrapper
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 from uuid import uuid4
 
 from backend.core.shared.interfaces.agent_output_protocol import (
@@ -23,6 +23,7 @@ from backend.core.shared.interfaces.agent_output_protocol import (
 )
 from backend.core.shared.interfaces.agent_runner import (
     E2E_CHILD_ENV_PROFILE,
+    WORKFLOW_CHILD_ENV_PROFILE,
 )
 from backend.core.shared.interfaces.output_timestamps import (
     TimestampedStreamFormatter as TimestampedStreamFormatter,
@@ -49,6 +50,7 @@ from backend.infrastructure.child_env import (
     build_e2e_child_env,
     memory_worker_child_environment_active,
     build_sanitized_child_env,
+    build_workflow_child_env,
     merge_child_env_overrides,
 )
 from backend.infrastructure.logging.logger import logger
@@ -61,26 +63,29 @@ from backend.infrastructure.process_runner_streams import (
 )
 
 
+class _ProfiledEnvRequirements(NamedTuple):
+    """白名单命令捕获、超时与输出协议的共同安全前提。"""
+
+    capture_output: bool
+    timeout: int | None
+    output_protocol: str | None
+
+
 def _resolve_profiled_child_env(
     env_profile: str,
     env_allow_extra: Sequence[str],
-    *,
-    capture_output: bool,
-    timeout: int | None,
-    output_protocol: str | None,
+    requirements: _ProfiledEnvRequirements,
 ) -> dict[str, str]:
     """按档名构造受控子进程环境，并校验该档的安全前提。
 
-    E2E 白名单档的前提是：输出被捕获、带 wall-clock 超时（超时才能走
+    白名单档的前提是：输出被捕获、带 wall-clock 超时（超时才能走
     进程组击杀兜底），且不混用 agent 流式协议。前提不成立时报错，
     绝不静默回退到全量环境继承——那正是本档要防的凭据泄漏路径。
 
     Args:
-        env_profile: 请求的档名，目前仅支持 :data:`E2E_CHILD_ENV_PROFILE`。
+        env_profile: 浏览器 E2E 或工作流命令的白名单档名。
         env_allow_extra: 追加放行的变量名。
-        capture_output: 调用是否捕获输出。
-        timeout: 调用传入的 wall-clock 超时。
-        output_protocol: 调用选择的输出协议。
+        requirements: 捕获、超时和输出协议的安全前提。
 
     Returns:
         过滤后的子进程环境 dict。
@@ -88,21 +93,23 @@ def _resolve_profiled_child_env(
     Raises:
         ValueError: 档名未知，或白名单档的安全前提不成立。
     """
-    if env_profile != E2E_CHILD_ENV_PROFILE:
+    if env_profile not in {E2E_CHILD_ENV_PROFILE, WORKFLOW_CHILD_ENV_PROFILE}:
         raise ValueError(f"Unknown process env profile: {env_profile!r}")
-    if not capture_output or timeout is None:
+    if not requirements.capture_output or requirements.timeout is None:
         raise ValueError(
-            "env_profile='browser_e2e' requires capture_output=True and a "
+            f"env_profile={env_profile!r} requires capture_output=True and a "
             "wall-clock timeout so hung browser/app processes are killed with "
             "their whole process group; refusing to run with an unfiltered, "
             "unbounded subprocess environment."
         )
-    if output_protocol not in (None, PLAIN_PROTOCOL_ID):
+    if requirements.output_protocol not in (None, PLAIN_PROTOCOL_ID):
         raise ValueError(
-            f"env_profile='browser_e2e' cannot combine with output protocol "
-            f"{output_protocol!r}; the sanitized-env guarantee only holds on "
+            f"env_profile={env_profile!r} cannot combine with output protocol "
+            f"{requirements.output_protocol!r}; the sanitized-env guarantee only holds on "
             "the captured plain path."
         )
+    if env_profile == WORKFLOW_CHILD_ENV_PROFILE:
+        return build_workflow_child_env(env_allow_extra)
     return build_e2e_child_env(env_allow_extra)
 
 
@@ -338,11 +345,12 @@ class SubprocessRunner:
                 环境——剔除会话私有变量（如 ``SERVER__PORT``），其余变量
                 原样透传；默认档不存在「全量继承 os.environ」的语义
                 （Issue #230：内容生成路径曾因全量继承被会话私有变量中毒）。
-                ``E2E_CHILD_ENV_PROFILE`` 时按 child_env 白名单构造子进程
+                ``E2E_CHILD_ENV_PROFILE`` 或 ``WORKFLOW_CHILD_ENV_PROFILE`` 时按
+                各自的 child_env 白名单构造子进程
                 环境（runner 凭据不可见），并要求 ``capture_output=True``
                 且 ``timeout`` 非空、``output_protocol`` 为 plain——否则
                 白名单+进程树击杀的安全前提不成立，直接报错而非静默降级。
-            env_allow_extra: E2E 档下追加放行的变量名（配置 ``env_allow``）。
+            env_allow_extra: 白名单档下逐名追加放行的变量名。
             attempt_key: 活跃 attempt 登记键。非 ``None`` 时把这次 ``Popen`` 登记进
                 :mod:`backend.infrastructure.attempt_process_registry`，供停滞监督
                 当场复核归属并精确取消（Issue #256 FR-6/FR-7）；``None``（默认）
@@ -358,9 +366,7 @@ class SubprocessRunner:
             child_env: dict[str, str] = _resolve_profiled_child_env(
                 env_profile,
                 env_allow_extra,
-                capture_output=capture_output,
-                timeout=timeout,
-                output_protocol=output_protocol,
+                _ProfiledEnvRequirements(capture_output, timeout, output_protocol),
             )
         else:
             # 默认档也净化：env 构造收敛在本方法一处，新增 denylist 变量

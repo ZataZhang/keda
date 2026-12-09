@@ -326,6 +326,9 @@ def test_tool_command_uses_explicit_environment_allowlist(
 
     monkeypatch.setenv("WORKFLOW_COMMAND_ALLOWED", "visible")
     monkeypatch.setenv("WORKFLOW_COMMAND_SECRET", "hidden")
+    monkeypatch.setenv("E2E_API_KEY", "hidden-e2e")
+    monkeypatch.setenv("PLAYWRIGHT_PASSWORD", "hidden-playwright")
+    monkeypatch.setenv("PUPPETEER_TOKEN", "explicitly-allowed")
     node = WorkflowNode(
         id="check-environment",
         name="检查命令环境",
@@ -336,16 +339,24 @@ def test_tool_command_uses_explicit_environment_allowlist(
                 sys.executable,
                 "-c",
                 "import os; print(os.getenv('WORKFLOW_COMMAND_ALLOWED')); "
-                "print(os.getenv('WORKFLOW_COMMAND_SECRET'))",
+                "print(os.getenv('WORKFLOW_COMMAND_SECRET')); "
+                "print(os.getenv('E2E_API_KEY')); print(os.getenv('PLAYWRIGHT_PASSWORD')); "
+                "print(os.getenv('PUPPETEER_TOKEN'))",
             ],
-            "env_allowlist": ["WORKFLOW_COMMAND_ALLOWED"],
+            "env_allowlist": ["WORKFLOW_COMMAND_ALLOWED", "PUPPETEER_TOKEN"],
         },
     )
     outcome = run_local_command(
         SimpleNamespace(node=node, inputs={}, repository_root=tmp_path),
         SubprocessRunner(),
     )
-    assert outcome.outputs["stdout_tail"].splitlines() == ["visible", "None"]
+    assert outcome.outputs["stdout_tail"].splitlines() == [
+        "visible",
+        "None",
+        "None",
+        "None",
+        "explicitly-allowed",
+    ]
 
 
 def test_tool_command_timeout_is_recorded_as_failure(tmp_path: Path) -> None:
@@ -494,19 +505,7 @@ def test_human_review_response_resumes_standalone_workflow(tmp_path: Path) -> No
 def test_old_workflow_run_table_migrates_without_losing_issue_history(tmp_path: Path) -> None:
     """旧表可空化后保留带 Issue 的运行记录。"""
     database_path = tmp_path / "legacy-workflows.db"
-    workflow_definition = WorkflowDefinition(
-        id="legacy-flow",
-        revision="legacy-revision",
-        trigger="issue",
-        nodes=(
-            WorkflowNode(
-                id="entry",
-                name="入口",
-                kind=WorkflowNodeKind.TOOL,
-                capability="runner.claim",
-            ),
-        ),
-    )
+    workflow_definition = JsonWorkflowDefinitionRepository().get_builtin_template("delivery")
     legacy_run = WorkflowRun(
         run_id="legacy-run",
         repository_id="repo-1",
@@ -537,6 +536,13 @@ def test_old_workflow_run_table_migrates_without_losing_issue_history(tmp_path: 
             "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
         )
         connection.execute(
+            "CREATE TABLE workflow_node_attempts (attempt_id TEXT PRIMARY KEY, "
+            "execution_id TEXT NOT NULL REFERENCES workflow_node_executions(execution_id) "
+            "ON DELETE CASCADE, attempt_index INTEGER NOT NULL, state TEXT NOT NULL, "
+            "effective_agent_config_json TEXT, invocation_id TEXT, error_summary TEXT, "
+            "started_at TEXT NOT NULL, finished_at TEXT)"
+        )
+        connection.execute(
             "INSERT INTO workflow_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 legacy_run.run_id,
@@ -559,7 +565,7 @@ def test_old_workflow_run_table_migrates_without_losing_issue_history(tmp_path: 
             (
                 "legacy-execution",
                 legacy_run.run_id,
-                "entry",
+                "claim",
                 1,
                 "pending",
                 "fingerprint",
@@ -573,6 +579,28 @@ def test_old_workflow_run_table_migrates_without_losing_issue_history(tmp_path: 
                 legacy_run.updated_at,
             ),
         )
+        connection.execute(
+            "INSERT INTO workflow_node_attempts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-attempt",
+                "legacy-execution",
+                1,
+                "succeeded",
+                '{"agent":"legacy"}',
+                "legacy-invocation",
+                None,
+                legacy_run.created_at,
+                legacy_run.updated_at,
+            ),
+        )
+        legacy_rows = {
+            table_name: connection.execute(f"SELECT * FROM {table_name}").fetchall()
+            for table_name in (
+                "workflow_runs",
+                "workflow_node_executions",
+                "workflow_node_attempts",
+            )
+        }
 
     migrated_store = SqliteWorkflowRunStore(database_path)
 
@@ -583,13 +611,75 @@ def test_old_workflow_run_table_migrates_without_losing_issue_history(tmp_path: 
             for column in connection.execute("PRAGMA table_info(workflow_runs)")
             if column[1] == "issue_number"
         )
-        preserved_execution_count = connection.execute(
-            "SELECT COUNT(*) FROM workflow_node_executions"
-        ).fetchone()[0]
+        migrated_rows = {
+            table_name: connection.execute(f"SELECT * FROM {table_name}").fetchall()
+            for table_name in legacy_rows
+        }
+        foreign_key_errors = connection.execute("PRAGMA foreign_key_check").fetchall()
     assert migrated_run is not None
     assert migrated_run.issue_number == 555
     assert issue_number_column[3] == 0
-    assert preserved_execution_count == 1
+    assert migrated_run.frozen_definition == workflow_definition
+    assert migrated_rows == legacy_rows
+    assert foreign_key_errors == []
+    # Reopening the store must leave the migrated history untouched.
+    assert SqliteWorkflowRunStore(database_path).get_run("legacy-run") == migrated_run
+    print("RV3_MIGRATION: delivery run + execution + attempt rows identical; foreign keys valid")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("issue", '{"issue":"# Issue"}\nKC_RESULT: issue', "issue", "issue"),
+        ("issue_body", '{"issue_body":"Body"}\nKC_RESULT: issue', "issue", "issue_body"),
+        ("draft_pr", '{"draft_pr":"Draft"}\nKC_RESULT: issue', "issue", "draft_pr"),
+        (
+            "prd",
+            '{"prd":"# PRD: demo","prd_path":"tasks/pending/demo.md"}\nKC_RESULT: prd',
+            "prd",
+            "prd",
+        ),
+        ("prd", '{"prd":"# PRD: demo","prd_path":"../bad.md"}\nKC_RESULT: prd', "failed", "prd"),
+        ("issue", '{"issue":""}\nKC_RESULT: issue', "failed", "issue"),
+        ("issue", "invalid JSON\nKC_RESULT: issue", "failed", None),
+        ("issue", '{"issue":"valid"}\nKC_RESULT: prd', "failed", "issue"),
+    ],
+)
+def test_standalone_content_agent_maps_and_exposes_structured_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[str, str, str, str | None],
+) -> None:
+    """独立内容节点使用与 Issue 运行相同的结构化结果规则。"""
+    from backend.engines.agent_runner import workflow_local_capabilities
+
+    target, response, result, output_key = case
+    monkeypatch.setattr(
+        workflow_local_capabilities,
+        "run_agent_with_prompt",
+        lambda *args, **kwargs: SimpleNamespace(
+            stdout=response, stderr="", return_code=0, output_protocol="plain"
+        ),
+    )
+    node = WorkflowNode(
+        id="content",
+        name="内容",
+        kind=WorkflowNodeKind.AGENT,
+        capability="agent.lifecycle",
+        parameters={"role": "content_generation", "content_target": target},
+    )
+    context = SimpleNamespace(
+        node=node,
+        inputs={},
+        repository_root=tmp_path,
+        run=SimpleNamespace(issue_number=None, trigger_inputs={}),
+    )
+    outcome = workflow_local_capabilities.run_standalone_agent(
+        context, {"role": "content_generation", "agent": "stub"}, SimpleNamespace(), object()
+    )
+    assert outcome.result == result
+    if output_key is not None:
+        assert output_key in outcome.outputs
 
 
 def test_apply_create_requires_new_id_and_valid_command(tmp_path: Path) -> None:

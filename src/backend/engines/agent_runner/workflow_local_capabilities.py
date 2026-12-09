@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.shared.interfaces.agent_runner import IProcessRunner, WORKFLOW_CHILD_ENV_PROFILE
 from backend.core.shared.models.agent_model_preset import resolve_model_selection
 from backend.core.shared.models.agent_runner import AppConfig
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
@@ -24,6 +23,10 @@ from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionOutcome,
 )
 from backend.engines.agent_runner.workflow_agent_prompt import build_workflow_agent_prompt
+from backend.engines.agent_runner.workflow_capability_results import (
+    parse_workflow_agent_output,
+    workflow_agent_result,
+)
 from backend.engines.agent_runner.workflow_runtime import workflow_model_selection
 from backend.core.use_cases.run_agent_once import run_agent_with_prompt
 
@@ -69,9 +72,18 @@ def run_standalone_agent(
     effective_agent_config: dict[str, object],
     current_config: AppConfig,
     process_runner: IProcessRunner,
-    result_mapper: Callable[[str, str], str],
 ) -> WorkflowExecutionOutcome:
-    """在仓库根目录执行无 Issue Agent，不创建 Issue worktree。"""
+    """在仓库根目录执行无 Issue Agent，不创建 Issue worktree。
+
+    Args:
+        context: 当前持久运行、节点及其输入。
+        effective_agent_config: 已解析的 Agent、角色及模型配置。
+        current_config: 当前仓库的运行配置。
+        process_runner: 用于调用 Agent 的进程端口。
+
+    Returns:
+        根据 Agent 角色和结构化输出映射的工作流结果。
+    """
     prompt_text = build_workflow_agent_prompt(context, str(effective_agent_config["role"]))
     agent_result = run_agent_with_prompt(
         str(effective_agent_config["agent"]),
@@ -85,10 +97,19 @@ def run_standalone_agent(
         invocation_phase=PHASE_UNSPECIFIED,
     )
     response_text = extract_agent_response_text(agent_result)
-    result_name = result_mapper(str(effective_agent_config["role"]), response_text)
+    role_name = str(effective_agent_config["role"])
+    parsed_output = parse_workflow_agent_output(response_text)
+    target_value = context.node.parameters.get("content_target")
+    result_name = workflow_agent_result(
+        role_name,
+        response_text,
+        output_payload=parsed_output,
+        content_target=target_value if isinstance(target_value, str) else None,
+    )
     return WorkflowExecutionOutcome(
         result=result_name,
         outputs={
+            **(parsed_output if role_name == "content_generation" else {}),
             "response": response_text,
             "success": result_name == "success",
             "ready": result_name == "ready",
@@ -132,7 +153,7 @@ def run_local_command(
             timeout=timeout_seconds,
             capture_output=True,
             label=f"workflow:{context.node.id}",
-            env_profile="browser_e2e",
+            env_profile=WORKFLOW_CHILD_ENV_PROFILE,
             env_allow_extra=tuple(env_allowlist),
         )
     except subprocess.TimeoutExpired as exc:

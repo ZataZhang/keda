@@ -3,7 +3,7 @@
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/555
 
 > 🚦 **交付前置**：无阻塞前置依赖（`none`）。
-> 🧍 **验收状态**：待人工验收。执行侧验证已完成；§9 的 Human-Confirmed 项待需求方审阅。
+> ⏸️ **验收状态**：验证阻塞 — 修复候选尚未提交，也尚未由 runner 对最终提交树执行独立 verifier；后续见 §13 Final Reconciliation。
 
 Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 §2 的确认框属于用户，确认后即可进入实施。
 
@@ -201,11 +201,11 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 ### Executor-Owned
 
-- [x] `rv-1`：真实 CLI 创建/校验/展示 `video-pipeline` 并在 Console 渲染通过；证据：`rv-1-cli.txt`、`rv-1-console-workflow.png`
-- [x] `rv-2`：真实脱离 Issue 运行、有效媒体文件由工作流命令生成、CLI / HTTP API 人工响应返工与通过、跨进程持久化核对通过；证据：`rv-2-end-to-end.txt`、`rv-2-fresh-run.json`、`rv-2-console-run-detail.png`
-- [x] `rv-3`：`tool.command` 失败/超时处理及 SQLite 历史 `delivery` 记录无损迁移回归通过；证据：`rv-3-failure-migration.txt`
-- [x] `rv-4`：重复创建与非法命令规格负向拦截通过；证据：`rv-4-negative-cli.txt`
-- [x] `just test` 与 `just lint` 通过，且 `kedacode-operator` skill 与文档已同步；证据：evidence report 和验证计划
+- [ ] `rv-1`：真实 CLI 创建/校验/展示 `video-pipeline` 并在 Console 渲染通过；此前证据：`rv-1-cli.txt`、`rv-1-console-workflow.png`，等待最终树独立验证。
+- [ ] `rv-2`：真实脱离 Issue 运行、有效媒体文件由工作流命令生成、CLI / HTTP API 人工响应返工与通过、跨进程持久化核对；修复候选已重跑，等待最终树独立验证。
+- [ ] `rv-3`：`tool.command` 失败/超时处理及 SQLite 历史 `delivery` 记录无损迁移；修复候选证据见 evidence report，等待最终树独立验证。
+- [ ] `rv-4`：重复创建与非法命令规格负向拦截；此前证据：`rv-4-negative-cli.txt`，等待最终树独立验证。
+- [ ] `just test` 与 `just lint` 通过，且 `kedacode-operator` skill 与文档已同步；最终门禁由 runner 在提交后执行。
 
 ---
 
@@ -245,11 +245,13 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 - Interpretation: corrected — Console 只读展示定义图、运行轨迹和产物；人工审片响应仅由 CLI / HTTP API 提交。
 - Public behavior and contracts: confirmed — `issue_number` 可空；`tool.command` 使用 argv 与白名单环境；CLI 和 HTTP API 提供独立运行管理与人工响应。
-- Related PRD status: confirmed — 本需求承接已归档的 configurable durable workflows PRD，当前 PRD 保持 pending。
+- Related PRD status: confirmed — 本需求承接已归档的 configurable durable workflows PRD，当前 PRD 亦已归档。
 - Requirements and risks: confirmed — 本地 Agent 可执行文件 stub 仅替代外部模型边界；实际 CLI workflow run 调用本地 FFmpeg 生成 H.264 160×90、1 秒 MP4，返工后再次生成，CLI/API 完成响应并由新进程读取成功状态。迁移、命令失败/超时、负向输入及 Console 只读渲染也有已执行证据。
 - Reconciled differences:
   - §1、§10 与 §11 中原先暗示 Console 可提交人工响应的文字已改为只读 Console + CLI / HTTP API 响应。
-- Validation status: executor-owned oracles `rv-1`–`rv-4` and required regression gates have recorded passing evidence. The independent verifier has not yet run; its report remains explicitly `NOT RUN`, and both Human-Confirmed items remain open.
+- Validation status: 修复候选上的真实 CLI 失败分支、SQLite 迁移、离线续跑与媒体返工闭环已重新执行；旧 Console 截图与 `rv-4` 仍是历史候选证据。独立 verifier 尚未执行，不能把未提交工作树当作已验证的最终 Git tree；Human-Confirmed 项保持开放。
+- Validation blocker: 本次修复规则将提交交给 runner，当前尚无包含修复的提交或可供独立 verifier 核验的最终提交树；正常 runner 独立验证与完整门禁尚未完成。
+- Validation follow-up: runner 提交修复后绑定实际 HEAD/tree，复核当前证据和必要回归，执行独立 verifier 并发布结论；通过后再勾选有证据的执行侧项目，人审项目仍由人决定。
 
 ## Change Log
 
@@ -301,6 +303,14 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 - Impact: `rv-2` executor-owned 项现有证据并标记完成；Human-Confirmed 保持未勾选；独立 verifier 仍待 runner 执行。
 - Review: 执行侧验证已完成，PRD 状态改为待人工验收；verifier 报告未冒充 PASS。
 
+### 2026-12-09 · 修复审阅发现并恢复验证阻塞状态
+- Type: review-repair
+- Before: 环境档按浏览器变量前缀放行凭据，脱机续跑仍要求 GitHub，独立内容节点未解析结构化结果；`rv-3` 缺少真实 CLI 失败分支及完整历史记录证明，独立 verifier 未运行。
+- After: 修复三个运行时问题，补充真实 `kc` 跨进程与失败分支回归，并重验历史 `delivery` 运行、节点和尝试记录；在提交和独立验证完成前将执行侧清单保留为空。
+- Reason: 旧的验收状态不能覆盖本轮修复，也不能把尚未执行的独立验证表述为完成。
+- Impact: 历史 Console 截图和前轮记录保留；本轮候选证据及 SHA-256 文件清单见 evidence report。两项 Human-Confirmed 与 Part A 决策框均未改动。
+- Review: 等待 runner 固定并验证最终提交树，随后发布独立结论。
+
 ## Acceptance Checklist
 
 此处是 §9 Acceptance Evidence Package 的执行状态镜像。只有 §7.6 对应行为实际执行并将证据写入 `tasks/evidence/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes/` 后，才能勾选执行侧条目。
@@ -312,8 +322,8 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 ### Executor-Owned
 
-- [x] `rv-1`：真实 CLI 创建、校验、展示工作流，并在 Console 渲染通过；证据：`rv-1-cli.txt`、`rv-1-console-workflow.png`。
-- [x] `rv-2`：真实独立运行、有效媒体文件由工作流命令生成、CLI / HTTP API 人工响应返工与通过、跨进程持久化核对通过；证据：`rv-2-end-to-end.txt`、`rv-2-fresh-run.json`、`rv-2-console-run-detail.png`。
-- [x] `rv-3`：命令失败/超时处理及旧 SQLite Issue 运行记录无损迁移回归通过；证据：`rv-3-failure-migration.txt`。
-- [x] `rv-4`：重复创建与非法命令规格负向拦截通过；证据：`rv-4-negative-cli.txt`。
-- [x] `just test` 与 `just lint` 通过，且随包 operator skill 与文档已同步；证据：verification plan / evidence report。
+- [ ] `rv-1`：真实 CLI 创建、校验、展示工作流，并在 Console 渲染通过；此前证据：`rv-1-cli.txt`、`rv-1-console-workflow.png`。
+- [ ] `rv-2`：真实独立运行、有效媒体文件、CLI / HTTP API 人工响应与跨进程持久化；修复候选已重跑，等待独立验证。
+- [ ] `rv-3`：命令失败/超时处理及旧 SQLite Issue 运行记录无损迁移；修复候选证据见 evidence report，等待独立验证。
+- [ ] `rv-4`：重复创建与非法命令规格负向拦截；此前证据：`rv-4-negative-cli.txt`。
+- [ ] `just test` 与 `just lint` 通过，且随包 operator skill 与文档已同步；最终门禁由 runner 执行。

@@ -23,7 +23,7 @@ kc workflow show video-pipeline --repo .
 
 ## 独立运行与人工响应
 
-`workflow run` 使用 `--input` JSON 对象或 `@file.json`，立即启动本地持久运行；`--detach` 只创建运行，稍后可续跑。运行列表与详情可在 CLI 和 Console 只读面板中查询，Console 按当前仓库列出最近运行，并显示节点产物路径。`wait.human_review` 会挂起运行，响应 `approved` 或带反馈的 `rework` 后沿定义连线继续执行。
+`workflow run` 使用 `--input` JSON 对象或 `@file.json`，立即启动本地持久运行；`--detach` 只创建运行，稍后可用 `workflow resume --run <run-id>` 在新进程中续跑。独立运行不需要 GitHub 登录；绑定 Issue 的运行仍需仓库初始化和 GitHub 认证。运行列表与详情可在 CLI 和 Console 只读面板中查询，Console 按当前仓库列出最近运行，并显示节点产物路径。`wait.human_review` 会挂起运行，响应 `approved` 或带反馈的 `rework` 后沿定义连线继续执行。
 
 ```bash
 kc workflow run video-pipeline --input '{"topic":"测试短片"}' --repo .

@@ -2,9 +2,36 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from backend.engines.agent_runner.workflow_content_output import _validate_prd_artifact_path
+
+
+def parse_workflow_agent_output(response_text: str) -> dict[str, object]:
+    """尽力读取 Agent 返回的 JSON 对象，不把解析失败当成功结构。
+
+    Args:
+        response_text: Agent 返回的文本，可能包含结果标记。
+
+    Returns:
+        解析出的对象；无有效对象时为空字典。
+    """
+    match = re.search(r"\{[\s\S]*\}", response_text)
+    if match is None:
+        return {}
+    try:
+        parsed_payload = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(parsed_payload, dict):
+        return {}
+    return {
+        key: value
+        for key, value in parsed_payload.items()
+        if isinstance(key, str)
+        and isinstance(value, (str, int, float, bool, list, dict, type(None)))
+    }
 
 
 def workflow_agent_result(

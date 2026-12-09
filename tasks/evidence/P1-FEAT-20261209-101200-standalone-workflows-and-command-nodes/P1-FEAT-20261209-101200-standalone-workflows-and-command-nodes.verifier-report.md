@@ -1,6 +1,6 @@
 # Independent Verifier Report
 
-- Verdict: NOT RUN — no independent verifier executed this worktree during this recovery attempt.
-- Executor validation: `just test` passed (369 passed, 538 deselected); `just lint --reuse`, `just lint --full`, pre-commit, strict MkDocs, frontend typecheck/ESLint, and documented CLI/API workflows passed.
-- Executor evidence: see `*.evidence-report.md`; in particular `rv-2-end-to-end.txt` records local Agent executable stub execution, workflow-invoked FFmpeg output validation, CLI/API human response, and fresh-process persistence.
-- Independent review: pending runner-owned verification. Human-Confirmed PRD boxes remain open; this report is not a PASS or acceptance.
+- Verdict: NOT RUN — the repair candidate is uncommitted and no independent verifier has checked its final commit/tree.
+- Repair executor checks: 98 focused workflow/environment/operator-skill tests passed; 10 delivery workflow tests and 3 process-environment tests passed; `just lint --reuse`, the permitted pre-commit checks and strict MkDocs passed. A real `kc` failure branch, SQLite migration and media workflow recheck are recorded in `*.evidence-report.md`.
+- Earlier results and screenshots apply to the earlier implementation, not to a verified final repair tree. The `just test` / `just lint --full` recipes cannot be executed by this repair worker without invoking prohibited `git add` and writing Git metadata outside the worktree.
+- Independent review: runner must commit, rerun the applicable gates, bind HEAD and tree, execute the independent verifier and publish its conclusion. Human-Confirmed PRD boxes remain open; this report is not a PASS or acceptance.
