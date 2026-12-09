@@ -193,6 +193,7 @@ def _build_invocation_rows(
                 finished_at=timeline_row.finished_at,
                 duration_seconds=timeline_row.duration_seconds,
                 requested_model=timeline_row.requested_model,
+                requested_reasoning_effort=timeline_row.requested_reasoning_effort,
                 reported_model=timeline_row.reported_model,
                 model_source=timeline_row.model_source,
                 model_config_snapshot=_as_optional_mapping(

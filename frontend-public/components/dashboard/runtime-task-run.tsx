@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { PrdIssueOutputView } from "@/components/backlog/prd-issue-output-view";
 import {
   describeInvocationModel,
+  describeInvocationReasoningEffort,
   formatLifecycleDuration,
   invocationOutcomeBadge,
 } from "@/components/backlog/prd-lifecycle-format";
@@ -262,7 +263,7 @@ function RuntimeTaskRunContent({
                       <span className="min-w-0 break-words text-slate-600 dark:text-slate-300">
                         {invocation.failure_category === "missing_profile"
                           ? `启动失败：执行器未配置 ${invocation.profile ?? "所需的调用方式"}`
-                          : describeInvocationModel(invocation)}
+                          : `${describeInvocationModel(invocation)} · 思考强度：${describeInvocationReasoningEffort(invocation)}`}
                       </span>
                     </li>
                   );
