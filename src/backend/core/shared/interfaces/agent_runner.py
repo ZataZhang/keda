@@ -103,6 +103,9 @@ core 层只声明档名并请求该档，白名单策略本体在 infrastructure
 （GitHub token、模型 API key 等）默认不在白名单内，验证脚本不可见。
 """
 
+WORKFLOW_CHILD_ENV_PROFILE = "workflow_command"
+"""通用工作流命令的精确环境白名单档，不按前缀放行变量。"""
+
 
 #: agent 调用失败时会话 id 的异常属性名。
 #:
@@ -208,7 +211,8 @@ class IProcessRunner(ABC):
                 denylist 净化档组装子进程环境（剔除 ``SERVER__PORT`` 等
                 会话私有变量，其余透传——不存在「全量继承 os.environ」
                 的语义，见 Issue #230）；传 :data:`E2E_CHILD_ENV_PROFILE`
-                时实现端按 child_env 白名单过滤子进程环境（runner 凭据
+                或 :data:`WORKFLOW_CHILD_ENV_PROFILE` 时实现端按各自的
+                child_env 白名单过滤子进程环境（runner 凭据
                 默认不可见），并要求命令以 ``capture_output=True`` 且带
                 ``timeout`` 执行，否则实现端直接报错，不做静默降级。
             env_allow_extra: 启用 ``env_profile`` 时追加进白名单的变量名

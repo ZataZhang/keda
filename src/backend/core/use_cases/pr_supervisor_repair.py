@@ -39,6 +39,7 @@ from backend.core.use_cases.agent_runner_failure import (
     is_provider_capacity_failure,
 )
 from backend.core.use_cases.agent_runner_validation import (
+    publish_validation_evidence_best_effort,
     resolve_issue_evidence_relpath,
 )
 from backend.core.shared.models.agent_model_preset import ModelSelection
@@ -241,5 +242,25 @@ def execute_repair(
                 desired_sha=get_head_sha(worktree_path, process_runner),
             )
         )
+        # 修复推送完成后，尽力同步最新验证证据到证据分支并刷新 PR 证据评论，
+        # 避免下一轮审查仍看到修复前的旧证据导致空耗自动修复轮次。
+        try:
+            find_open_pr = getattr(github_client, "find_open_pr_by_head", None)
+            pr_url = find_open_pr(pr_branch) if callable(find_open_pr) else None
+            if pr_url:
+                publish_validation_evidence_best_effort(
+                    issue=issue,
+                    worktree_path=worktree_path,
+                    config=config,
+                    github_client=github_client,
+                    process_runner=process_runner,
+                    pr_url=pr_url,
+                )
+        except Exception as exc:  # noqa: BLE001 - best-effort 证据发布不阻断修复推送结果。
+            _logger.warning(
+                "Issue #%d post-repair evidence publication failed (non-fatal): %s",
+                issue.number,
+                exc,
+            )
 
     return verification_results

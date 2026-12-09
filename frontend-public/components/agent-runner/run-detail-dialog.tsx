@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import {
   describeInvocationModel,
+  describeInvocationReasoningEffort,
   formatLifecycleDuration,
   INVOCATION_PHASE_LABELS,
   INVOCATION_ROLE_LABELS,
@@ -411,6 +412,12 @@ export function RunDetailDialog({
                         <dt className="text-slate-500">模型</dt>
                         <dd className="mt-0.5 break-words font-medium">
                           {describeInvocationModel(invocationDetail)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-500">思考强度</dt>
+                        <dd className="mt-0.5 break-words font-medium">
+                          {describeInvocationReasoningEffort(invocationDetail)}
                         </dd>
                       </div>
                       <div>

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import re
 import time
+from functools import partial
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
@@ -82,10 +82,12 @@ from backend.core.use_cases.workflow_execution import (
     WorkflowInvocationPlan,
     WorkflowOutcomeUnknownError,
 )
-from backend.engines.agent_runner.workflow_agent_prompt import build_workflow_agent_prompt
+from backend.engines.agent_runner.workflow_agent_prompt import (
+    build_workflow_agent_prompt,
+    workflow_agent_profile,
+)
 from backend.engines.agent_runner.workflow_content_output import (
     WorkflowContentOutputAdapter,
-    _validate_prd_artifact_path,
 )
 from backend.engines.agent_runner.workflow_deliberation import WorkflowDeliberationAdapter
 from backend.engines.agent_runner.workflow_runtime import (
@@ -95,6 +97,16 @@ from backend.engines.agent_runner.workflow_runtime import (
     workflow_model_selection,
 )
 from backend.engines.agent_runner.workflow_pr_content import build_prepared_pr_content as _pr
+from backend.engines.agent_runner.workflow_local_capabilities import (
+    run_local_command,
+    run_standalone_agent,
+    standalone_agent_config,
+    wait_for_human_review,
+)
+from backend.engines.agent_runner.workflow_capability_results import (
+    parse_workflow_agent_output,
+    workflow_agent_result as _agent_result,
+)
 
 
 class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
@@ -120,7 +132,15 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             "runner.monitor_ci": self._monitor_pull_request,
             "runner.post_pr_supervisor": self._supervise_pull_request,
         }
-        operation = dispatchers.get(self._capability_id)
+        if self._capability_id == "tool.command":
+            operation = partial(
+                run_local_command,
+                process_runner=self._runtime.process_runner,
+            )
+        elif self._capability_id == "wait.human_review":
+            operation = wait_for_human_review
+        else:
+            operation = dispatchers.get(self._capability_id)
         if operation is None:
             raise ValueError(f"没有可执行的工作流能力适配器：{self._capability_id}。")
         agent_config = self._runtime.config.for_next_agent_stage()
@@ -132,15 +152,27 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 agent_config, context.run.explicit_invocation_overrides
             )
         effective_config = (
-            self._effective_agent_config(context, agent_config)
+            (
+                standalone_agent_config(context, agent_config)
+                if getattr(context.run, "issue_number", 1) is None
+                else self._effective_agent_config(context, agent_config)
+            )
             if self._capability_id == "agent.lifecycle"
             else None
         )
         invocation_id = f"workflow:{context.execution.execution_id}:{context.attempt_index}"
         if effective_config is not None:
-            execution_callable = lambda: self._run_agent(  # noqa: E731 - 延迟调用真实 Agent。
-                context, effective_config, agent_config
-            )
+            if getattr(context.run, "issue_number", 1) is None:
+                execution_callable = lambda: run_standalone_agent(  # noqa: E731
+                    context,
+                    effective_config,
+                    agent_config,
+                    self._runtime.process_runner,
+                )
+            else:
+                execution_callable = lambda: self._run_agent(  # noqa: E731 - 延迟调用真实 Agent。
+                    context, effective_config, agent_config
+                )
         else:
             execution_callable = lambda: operation(context)  # noqa: E731 - 延迟副作用执行。
         return WorkflowInvocationPlan(
@@ -287,11 +319,6 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 ),
             )
         else:
-            agent_profile = (
-                "deliberate"
-                if role_name in {"verifier", "review", "security_review", "planner", "deliberate"}
-                else "run"
-            )
             agent_result = run_agent_with_prompt(
                 agent_name,
                 prompt_text,
@@ -300,7 +327,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                 config=current_config,
                 capture_output=True,
                 issue=issue,
-                profile=agent_profile,
+                profile=workflow_agent_profile(role_name),
                 model_selection=model_selection,
                 resume_session_id=session_id,
                 invocation_phase=invocation_phase,
@@ -326,7 +353,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             ["git", "rev-parse", "HEAD^{tree}"], cwd=issue_worktree, check=False
         )
         tree_hash = tree_result.stdout.strip() if tree_result.return_code == 0 else ""
-        parsed_agent_output = _parse_agent_output(response_text)
+        parsed_agent_output = parse_workflow_agent_output(response_text)
         result = _agent_result(
             role_name,
             response_text,
@@ -886,6 +913,8 @@ def create_workflow_capability_executors(
     """装配所有已注册节点能力的代码执行器。"""
     capability_ids = (
         "agent.lifecycle",
+        "tool.command",
+        "wait.human_review",
         "runner.claim",
         "runner.validation",
         "runner.verifier",
@@ -913,71 +942,6 @@ def _select_default_agent(issue: IssueSummary, config: AppConfig) -> str:
     return choose_agent(issue, config, "auto", lifecycle="implementation")
 
 
-def _agent_result(
-    role_name: str,
-    response_text: str,
-    *,
-    legacy_implementation: bool = False,
-    output_payload: dict[str, object] | None = None,
-    content_target: str | None = None,
-) -> str:
-    """把 Agent 的结构化结果标记映射到能力声明结果。"""
-    result_match = re.search(r"KC_RESULT:\s*([a-z_]+)", response_text, re.IGNORECASE)
-    declared_result = result_match.group(1).lower() if result_match else ""
-    if legacy_implementation:
-        return "success"
-    if role_name in {"verifier", "review", "security_review"}:
-        if declared_result in {"approved", "failed", "needs_human"}:
-            return declared_result
-        return "needs_human"
-    if role_name == "supervisor":
-        return (
-            declared_result
-            if declared_result in {"ready", "needs_human", "failed"}
-            else "needs_human"
-        )
-    if role_name == "content_generation":
-        required_output = {
-            "issue": "issue",
-            "prompt_issue": "issue",
-            "issue_body": "issue_body",
-            "prd": "prd",
-            "draft_pr": "draft_pr",
-        }.get(content_target or "issue", "issue")
-        target_output = (output_payload or {}).get(required_output)
-        if (
-            declared_result in {"prd", "issue"}
-            and bool(content_target == "prd") == (declared_result == "prd")
-            and isinstance(target_output, str)
-            and target_output.strip()
-        ):
-            prd_path = (output_payload or {}).get("prd_path")
-            if content_target != "prd":
-                return declared_result
-            if isinstance(prd_path, str) and prd_path.strip():
-                try:
-                    _validate_prd_artifact_path(prd_path)
-                except ValueError:
-                    return "failed"
-                return declared_result
-        return "failed"
-    if role_name == "closeout":
-        if declared_result in {"ready", "needs_human", "failed"}:
-            return declared_result
-        if declared_result == "success":
-            return "ready"
-        return "failed"
-    if role_name == "deliberate":
-        return (
-            declared_result
-            if declared_result in {"ready", "needs_human", "failed"}
-            else "needs_human"
-        )
-    if declared_result in {"success", "failed", "needs_human"}:
-        return declared_result
-    return "failed"
-
-
 def _workflow_session_phase(node_id: str) -> str:
     """返回工作流节点隔离的持久 Agent 会话作用域。"""
     normalized_node_id = re.sub(r"[^a-z0-9_]", "_", node_id.lower())
@@ -998,25 +962,6 @@ def _workflow_invocation_phase(role_name: str) -> str:
         "deliberate": PHASE_REVIEW,
     }
     return phase_by_role.get(role_name, PHASE_UNSPECIFIED)
-
-
-def _parse_agent_output(response_text: str) -> dict[str, object]:
-    """尽力读取 Agent 返回的 JSON 对象，不把解析失败当成功结构。"""
-    match = re.search(r"\{[\s\S]*\}", response_text)
-    if match is None:
-        return {}
-    try:
-        parsed_payload = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return {}
-    if not isinstance(parsed_payload, dict):
-        return {}
-    return {
-        key: value
-        for key, value in parsed_payload.items()
-        if isinstance(key, str)
-        and isinstance(value, (str, int, float, bool, list, dict, type(None)))
-    }
 
 
 def _commit_if_requested(

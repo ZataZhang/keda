@@ -870,4 +870,9 @@ def recover_publish_issue(
                 repo_id=repo_id,
             )
         finally:
+            from backend.core.use_cases.monitor_issue_refresh import (
+                trigger_bound_monitor_issue_refresh,
+            )
+
+            trigger_bound_monitor_issue_refresh(github_client, request.issue_number)
             _release_blocked_claim_lock(lock_path)

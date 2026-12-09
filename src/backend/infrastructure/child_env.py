@@ -80,6 +80,20 @@ def build_memory_worker_child_env() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key in _MEMORY_WORKER_ENV_ALLOWLIST}
 
 
+def build_workflow_child_env(extra_allowed: Iterable[str] = ()) -> dict[str, str]:
+    """为工作流命令保留系统基础变量及逐名显式授权的变量。
+
+    Args:
+        extra_allowed: 工作流显式允许的额外环境变量名。
+
+    Returns:
+        由当前环境筛选出的独立变量副本。
+    """
+    child_env = build_memory_worker_child_env()
+    child_env.update({name: os.environ[name] for name in extra_allowed if name in os.environ})
+    return child_env
+
+
 # agent 子进程必须剔除的会话私有变量名单（2026-09-28 与用户拍板的 8 变量）：
 # - SERVER__PORT：交互式 CodeBuddy 会话 daemon 的监听端口，子进程继承后
 #   会尝试绑定同一端口（EADDRINUSE）并永久卡死，是唯一已证实的致毒变量；

@@ -5,6 +5,8 @@ import subprocess
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
+from pathlib import Path
+from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_runner import (
     AgentCommitResult,
     AttemptResult,
@@ -102,6 +104,47 @@ from backend.core.use_cases.agent_runner_recovery import (
     resolve_validation_stage_context,
 )
 from backend.core.use_cases.run_agent_once import drop_model_selection_for_agent
+
+
+def _has_only_non_code_changes(
+    worktree_path: Path,
+    before_sha: str,
+    process_runner: IProcessRunner,
+) -> bool:
+    """判断本轮工作区与提交是否仅包含纯 Markdown 文档改动（无代码/配置变更）。"""
+    changed_paths: set[str] = set()
+    try:
+        status_result = process_runner.run(
+            ["git", "status", "--porcelain"],
+            cwd=worktree_path,
+            check=False,
+        )
+        if status_result.return_code != 0:
+            return False
+        for raw_line in status_result.stdout.splitlines():
+            if len(raw_line) < 4:
+                continue
+            path_part = raw_line[3:].strip()
+            if " -> " in path_part:
+                path_part = path_part.split(" -> ", 1)[1].strip()
+            if path_part:
+                changed_paths.add(path_part)
+        current_sha = get_head_sha(worktree_path, process_runner)
+        if current_sha != before_sha:
+            diff_result = process_runner.run(
+                ["git", "diff", "--name-only", f"{before_sha}..{current_sha}"],
+                cwd=worktree_path,
+                check=False,
+            )
+            if diff_result.return_code != 0:
+                return False
+            for raw_line in diff_result.stdout.splitlines():
+                stripped = raw_line.strip()
+                if stripped:
+                    changed_paths.add(stripped)
+    except Exception:  # noqa: BLE001 - 无法确定改动范围时保守执行完整验证。
+        return False
+    return bool(changed_paths) and all(path.lower().endswith(".md") for path in changed_paths)
 
 
 def _complete_validation_before_verifier(request: AgentExecutionRequest) -> None:
@@ -482,6 +525,14 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
             _logger.info(
                 "Direct-pr track (PublishStage.DIRECT): skipping runner verification "
                 "commands for Issue #%d at attempt %d; CI on the Draft PR is the gate.",
+                issue.number,
+                attempt_index + 1,
+            )
+            verification_results = []
+        elif _has_only_non_code_changes(worktree_path, before_sha, process_runner):
+            _logger.info(
+                "Issue #%d attempt %d only modified Markdown documentation; "
+                "skipping full runner verification commands.",
                 issue.number,
                 attempt_index + 1,
             )

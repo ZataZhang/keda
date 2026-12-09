@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pydantic import BaseModel, ConfigDict, Field
 from fastapi import APIRouter, HTTPException
 from fastapi.encoders import jsonable_encoder
 
@@ -15,6 +16,15 @@ from backend.core.use_cases.agent_runner_factory import (
 )
 
 router = APIRouter(tags=["agent-runner-workflows"])
+
+
+class WorkflowReviewResponse(BaseModel):
+    """工作流人工等待节点的通用响应载荷。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: str = Field(pattern="^(approved|rework)$")
+    feedback: str | None = None
 
 
 def _repository_root_for(repo_id: str | None) -> Path:
@@ -70,6 +80,28 @@ def get_workflow(workflow_id: str, repo_id: str | None = None) -> dict[str, obje
     return {"definition": jsonable_encoder(definition), "source": source}
 
 
+@router.get("/agent-runner/workflow-runs")
+def list_workflow_runs(
+    repo_id: str | None = None,
+    workflow_id: str | None = None,
+    state: str | None = None,
+    standalone: bool | None = None,
+    limit: int = 100,
+) -> dict[str, object]:
+    """列出本地工作流任务，可按工作流、状态或独立运行筛选。"""
+    try:
+        workflow_runs = create_workflow_run_store().list_runs(
+            repository_id=repo_id,
+            workflow_id=workflow_id,
+            state=state,
+            standalone=standalone,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"runs": jsonable_encoder(workflow_runs)}
+
+
 @router.get("/agent-runner/workflow-runs/{run_id}")
 def get_workflow_run(run_id: str) -> dict[str, object]:
     """返回冻结定义、激活轨迹、真实调用配置与等待/核对位置。"""
@@ -84,10 +116,79 @@ def get_workflow_run(run_id: str) -> dict[str, object]:
     }
 
 
+@router.post("/agent-runner/workflow-runs/{run_id}/respond")
+def respond_to_workflow_run(
+    run_id: str,
+    response: WorkflowReviewResponse,
+) -> dict[str, object]:
+    """提交 approved/rework 人工响应并继续持久化运行。"""
+    workflow_store = create_workflow_run_store()
+    workflow_run = workflow_store.get_run(run_id)
+    if workflow_run is None:
+        raise HTTPException(status_code=404, detail=f"找不到工作流运行 {run_id}。")
+    repository_contexts, _failures = resolve_repository_targets_with_diagnostics(
+        load_fresh_agent_runner_settings()
+    )
+    repository_context = next(
+        (
+            context
+            for context in repository_contexts
+            if context.repo_id == workflow_run.repository_id
+        ),
+        None,
+    )
+    if repository_context is None:
+        raise HTTPException(status_code=404, detail="该运行所属仓库未启用或不可用。")
+    from backend.core.use_cases.agent_runner_factory import (
+        WorkflowRuntimeContext,
+        create_content_generator,
+        create_github_client,
+        create_process_runner,
+        create_runner_recovery_store,
+        create_workflow_execution_service,
+    )
+
+    process_runner = create_process_runner()
+    runtime_config = repository_context.config
+    github_client = None
+    issue = None
+    if workflow_run.issue_number is not None:
+        github_client = create_github_client(repository_context.repo_path, process_runner)
+        issue = github_client.get_issue(workflow_run.issue_number)
+    runtime_context = WorkflowRuntimeContext(
+        repository_id=repository_context.repo_id,
+        repository_root=repository_context.repo_path,
+        config=runtime_config,
+        issue=issue,
+        github_client=github_client,
+        process_runner=process_runner,
+        recovery_store=create_runner_recovery_store(),
+        content_generator=create_content_generator(process_runner, config=runtime_config),
+    )
+    try:
+        updated_run = create_workflow_execution_service(runtime_context).submit_human_review(
+            run_id,
+            repository_context.repo_path,
+            decision=response.decision,
+            feedback=response.feedback,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "run": jsonable_encoder(updated_run),
+        "executions": jsonable_encoder(workflow_store.list_executions(run_id)),
+        "attempts": jsonable_encoder(workflow_store.list_attempts(run_id)),
+    }
+
+
 __all__ = [
     "get_workflow",
     "get_workflow_capabilities",
     "get_workflow_run",
+    "list_workflow_runs",
     "list_workflows",
     "router",
+    "respond_to_workflow_run",
 ]

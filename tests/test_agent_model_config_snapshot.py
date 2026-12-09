@@ -76,7 +76,21 @@ def test_default_model_sources(
     assert snapshot is not None
     assert snapshot.model_id == expected_model
     assert snapshot.is_alias is is_alias
-    assert set(asdict(snapshot)) == {"model_id", "source", "is_alias"}
+    assert set(asdict(snapshot)) == {"model_id", "source", "is_alias", "reasoning_effort"}
+
+
+def test_codex_snapshot_captures_reasoning_effort(isolated_agent_home: Path) -> None:
+    """Codex 配置中的 model_reasoning_effort 会随快照透出。"""
+    config_path = isolated_agent_home / ".codex/config.toml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(
+        'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "low"\n',
+        encoding="utf-8",
+    )
+    snapshot = read_agent_model_config_snapshot(("codex",), isolated_agent_home / "workspace")
+    assert snapshot is not None
+    assert snapshot.model_id == "gpt-6.2-sol"
+    assert snapshot.reasoning_effort == "low"
 
 
 @pytest.mark.parametrize(

@@ -2,7 +2,21 @@
 
 import json
 
+from backend.core.shared.models.agent_spec import (
+    AGENT_PROFILE_DELIBERATE,
+    AGENT_PROFILE_GENERATE,
+    AGENT_PROFILE_RUN,
+)
 from backend.core.use_cases.workflow_execution import WorkflowExecutionContext
+
+
+def workflow_agent_profile(role_name: str) -> str:
+    """按工作流角色选择既有 Agent 执行配置。"""
+    if role_name == "content_generation":
+        return AGENT_PROFILE_GENERATE
+    if role_name in {"verifier", "review", "security_review", "planner", "deliberate"}:
+        return AGENT_PROFILE_DELIBERATE
+    return AGENT_PROFILE_RUN
 
 
 def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: str) -> str:
@@ -15,6 +29,11 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
     explicit_prompt = context.inputs.get("prompt", "")
     content_target = context.node.parameters.get("content_target")
     input_context = json.dumps(context.inputs, ensure_ascii=False, sort_keys=True, indent=2)
+    trigger_context = (
+        json.dumps(context.run.trigger_inputs, ensure_ascii=False, sort_keys=True, indent=2)
+        if issue_number is None
+        else None
+    )
     if role_name == "content_generation":
         target_output = {
             "issue": '返回 JSON，并包含非空的 "issue" Markdown 字段。',
@@ -44,9 +63,10 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
         (
             f"工作流节点：{context.node.name} ({context.node.id})",
             f"节点角色：{role_name}",
-            f"Issue：#{issue_number} {issue_title}",
+            f"工作流触发：{f'Issue #{issue_number}' if issue_number is not None else '本地独立运行'} {issue_title}",
             f"Issue 链接：{issue_url}",
             f"Issue 正文：\n{issue_body}",
+            f"本地触发输入：\n{trigger_context}" if trigger_context is not None else "",
             f"节点指令：\n{custom_instructions}",
             f"显式输入提示：\n{explicit_prompt}",
             f"已绑定输入与上游结果：\n{input_context}",

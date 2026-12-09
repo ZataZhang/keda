@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -11,20 +11,41 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { fetchWorkflowRunDetail } from "@/lib/api/workflows";
-import type { WorkflowRunDetail } from "@/lib/api/types";
+import { fetchWorkflowRunDetail, fetchWorkflowRuns } from "@/lib/api/workflows";
+import type { WorkflowRunDetail, WorkflowRunSummary } from "@/lib/api/types";
 
 /**
  * 展示 kc run --workflow --json 返回的持久运行与节点调用记录。
  *
+ * @param props - 当前仓库视角。
  * @returns 可用运行 ID 查询的只读运行详情卡片。
  */
-export function WorkflowRunDetailPanel() {
+export function WorkflowRunDetailPanel({ repoId }: { repoId?: string }) {
   const [runId, setRunId] = useState("");
+  const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunSummary[]>([]);
   const [runDetail, setRunDetail] = useState<WorkflowRunDetail | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
+  useEffect(() => {
+    let isCurrent = true;
+    fetchWorkflowRuns(repoId)
+      .then((runs) => {
+        if (isCurrent) {
+          setWorkflowRuns(runs);
+        }
+      })
+      .catch(() => {
+        if (isCurrent) {
+          setWorkflowRuns([]);
+        }
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [repoId]);
+
+  /** 查询用户输入的持久工作流运行。 */
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const normalizedRunId = runId.trim();
@@ -48,7 +69,7 @@ export function WorkflowRunDetailPanel() {
       <CardHeader>
         <CardTitle>工作流运行记录</CardTitle>
         <CardDescription>
-          粘贴 kc run --workflow --json 返回的 run_id，查看冻结版本、节点结果和实际调用配置。
+          粘贴 kc workflow run 返回的 run_id，查看冻结版本、节点结果、产物路径和实际调用配置。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -64,6 +85,30 @@ export function WorkflowRunDetailPanel() {
             {isLoading ? "读取中…" : "读取运行"}
           </Button>
         </form>
+        {workflowRuns.length > 0 ? (
+          <section aria-label="最近工作流运行" className="space-y-2">
+            <h3 className="text-sm font-semibold">最近工作流运行</h3>
+            <ul className="space-y-1">
+              {workflowRuns.map((workflowRun) => (
+                <li key={workflowRun.run_id}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-auto w-full justify-start whitespace-normal py-2 text-left"
+                    onClick={() => setRunId(workflowRun.run_id)}
+                  >
+                    <span className="break-all font-mono">{workflowRun.run_id}</span>
+                    <span className="ml-2">{workflowRun.workflow_id} · {workflowRun.state}</span>
+                    <span className="ml-auto text-muted-foreground">
+                      {workflowRun.issue_number ? `Issue #${workflowRun.issue_number}` : "独立运行"}
+                    </span>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         {errorMessage ? <p role="alert" className="text-sm text-destructive">{errorMessage}</p> : null}
         {runDetail ? (
           <div className="space-y-3" data-testid="workflow-run-result">
@@ -71,7 +116,7 @@ export function WorkflowRunDetailPanel() {
               <p><span className="text-muted-foreground">工作流：</span>{runDetail.run.workflow_id}</p>
               <p><span className="text-muted-foreground">状态：</span><strong>{runDetail.run.state}</strong></p>
               <p><span className="text-muted-foreground">修订：</span><code>{runDetail.run.revision}</code></p>
-              <p><span className="text-muted-foreground">Issue：</span>#{runDetail.run.issue_number}</p>
+              <p><span className="text-muted-foreground">Issue：</span>{runDetail.run.issue_number ? `#${runDetail.run.issue_number}` : "独立运行"}</p>
               <p className="break-all"><span className="text-muted-foreground">当前提交：</span>{runDetail.run.current_commit ?? "—"}</p>
             </div>
             <ol className="space-y-2">
@@ -90,6 +135,12 @@ export function WorkflowRunDetailPanel() {
                       <span className="rounded bg-muted px-2 py-0.5">{execution.state}</span>
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground">结果：{execution.result ?? "待执行"}</p>
+                    {Object.keys(execution.outputs).length > 0 ? (
+                      <details className="mt-2 text-xs">
+                        <summary className="cursor-pointer">节点输出与产物</summary>
+                        <pre className="mt-1 overflow-x-auto rounded bg-muted p-2">{JSON.stringify(execution.outputs, null, 2)}</pre>
+                      </details>
+                    ) : null}
                     {execution.checkpoint ? (
                       <details className="mt-2 text-xs">
                         <summary className="cursor-pointer">等待或核对位置</summary>
@@ -121,6 +172,7 @@ export function WorkflowRunDetailPanel() {
   );
 }
 
+/** 把机器时间戳格式化为浏览器本地时间。 */
 function formatLocalTime(timestamp: string | null): string {
   if (!timestamp) {
     return "—";

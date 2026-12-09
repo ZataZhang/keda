@@ -370,6 +370,7 @@ export type RunInvocationDetailEntry = {
   duration_seconds: number | null;
   outcome: string;
   requested_model: string | null;
+  requested_reasoning_effort?: string | null;
   reported_model: string | null;
   model_source: string | null;
   model_config_snapshot?: AgentModelConfigSnapshot | null;
@@ -775,6 +776,7 @@ export type PrdInvocationRow = {
   finished_at: string | null;
   duration_seconds: number | null;
   requested_model: string | null;
+  requested_reasoning_effort?: string | null;
   reported_model: string | null;
   model_source: string | null;
   token_usage: Record<string, unknown> | null;
@@ -1007,6 +1009,7 @@ export type AgentModelConfigSnapshot = {
   model_id: string;
   source: string;
   is_alias: boolean;
+  reasoning_effort?: string | null;
 };
 
 /** 单个 PRD 在单个模型上的累计用量。 */
@@ -1168,11 +1171,20 @@ export type WorkflowCapabilityEntry = {
 };
 
 /** 持久化工作流运行详情。 */
+export type WorkflowRunSummary = {
+  run_id: string;
+  repository_id: string;
+  issue_number: number | null;
+  workflow_id: string;
+  state: string;
+  created_at: string;
+};
+
 export type WorkflowRunDetail = {
   run: {
     run_id: string;
     repository_id: string;
-    issue_number: number;
+    issue_number: number | null;
     workflow_id: string;
     revision: string;
     definition_digest: string;

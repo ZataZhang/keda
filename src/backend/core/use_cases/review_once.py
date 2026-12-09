@@ -70,6 +70,7 @@ from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecyc
 from backend.core.use_cases.monitor_issue_refresh import (
     bind_monitor_issue_refresh_context,
     reset_monitor_issue_refresh_context,
+    trigger_bound_monitor_issue_refresh,
 )
 from backend.core.use_cases.pr_supervisor import (
     guard_supervisor_action_for_pr_state,
@@ -832,6 +833,7 @@ def _review_once_body(
                     outcome,
                     issue.title,
                 )
+                trigger_bound_monitor_issue_refresh(github_client, issue.number)
                 _record_review_outcome(
                     run_history_store=run_history_store,
                     repo_id=effective_repo_id,

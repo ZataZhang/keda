@@ -70,6 +70,7 @@ from backend.engines.agent_runner.hosted_console_composition import (
 from backend.core.use_cases.workflow_definitions import WorkflowDefinitionService
 from backend.core.use_cases.workflow_execution import WorkflowExecutionService
 from backend.infrastructure.config.workflow_definitions import JsonWorkflowDefinitionRepository
+from backend.infrastructure.github_etag_probe import probe_github_etag
 
 
 def create_workflow_definition_service() -> WorkflowDefinitionService:
@@ -136,6 +137,7 @@ __all__ = [
     "load_fresh_agent_runner_settings",
     "load_local_override_lifecycle_preset_stages",
     "logger",
+    "probe_github_etag",
     "prepare_native_session_plan",
     "resolve_console_spawn_cwd",
     "resolve_issue_from_prd_target",

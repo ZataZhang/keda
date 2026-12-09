@@ -430,3 +430,47 @@ def capture_claim_monitor_refresh(
             _logger.warning("Claim monitor refresh failed for #%d: %s", issue_number, refresh_error)
 
     return refresh_claim
+
+
+def trigger_bound_monitor_issue_refresh(
+    github_client: IGitHubClient,
+    issue_number: int,
+    *,
+    pr_number: int | None = None,
+) -> bool:
+    """在当前执行上下文已绑定 Console 存储时，尽力刷新单条 Issue 快照。
+
+    用于 ``daemon`` / ``review_once`` / ``recover`` 在关键状态跃迁点（开始认领、
+    进入或离开 ``waiting_for_checks``、切换标签、运行结束）即时刷新单卡快照，
+    异常仅记日志，绝不阻断主执行链。
+
+    Args:
+        github_client: 读取远端最新状态的 GitHub 客户端。
+        issue_number: 需要刷新的 Issue 编号。
+        pr_number: 已知的关联 PR 编号，可选。
+
+    Returns:
+        成功触发并完成单卡刷新返回 ``True``，未绑定或刷新失败返回 ``False``。
+    """
+    binding = _ACTIVE_MONITOR_REFRESH_BINDING.get()
+    if binding is None:
+        return False
+    try:
+        refresh_monitor_issue(
+            binding.store,
+            github_client,
+            IssueRefreshTarget(
+                binding.repository,
+                issue_number,
+                pr_number=pr_number,
+            ),
+        )
+        return True
+    except Exception as refresh_error:  # noqa: BLE001 - 展示旁路不能阻断主流程。
+        _logger.warning(
+            "Bound monitor issue refresh failed for %s#%d: %s",
+            binding.repository.repo_id,
+            issue_number,
+            refresh_error,
+        )
+        return False
