@@ -42,6 +42,7 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.shared.models.pull_request_url import parse_pull_request_number
 from backend.core.shared.prd_checklist import parse_prd_checklist
+from backend.core.use_cases.agent_runner_agent_selection import resolve_supervisor_agent
 from backend.core.use_cases.agent_runner_closeout import resolve_prd_worktree_path
 from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
 from backend.core.use_cases.agent_runner_feedback import extract_prd_path, is_prd_archive_path
@@ -72,6 +73,7 @@ from backend.core.use_cases.agent_runner_validation import (
     validation_required,
 )
 from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
+from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecycle_overrides
 from backend.core.use_cases.pr_supervisor import execute_rebase
 from backend.core.use_cases.run_agent_once import create_or_reuse_worktree
 
@@ -314,8 +316,7 @@ def process_merge_queue(
         config: Application configuration.
         github_client: GitHub client.
         process_runner: Process runner for git/verification commands.
-        supervisor_agent: Agent used for rebase conflict resolution when
-            conflicts emerge during rebase.
+        supervisor_agent: 显式指定的 supervisor agent，auto 表示按 Issue 解析。
         repo_id: Stable registry repo id (Issue #278) used to consult the
             manual-takeover ``autopilot_hold`` gate before merging.
 
@@ -543,14 +544,19 @@ def _process_one(
     # Step 3: rebase
     head_before = _safe_head_sha(worktree_path, process_runner)
     try:
+        supervisor_issue = attach_prd_lifecycle_overrides(issue, repo_path)
+        supervisor_config = config.for_next_agent_stage()
+        resolved_supervisor_agent = resolve_supervisor_agent(
+            supervisor_issue, supervisor_config, supervisor_agent
+        )
         execute_rebase(
-            issue=issue,
+            issue=supervisor_issue,
             worktree_path=worktree_path,
-            config=config,
+            config=supervisor_config,
             process_runner=process_runner,
             pr_branch=pr_branch,
             expected_head=head_before or pr_context.head_sha,
-            supervisor_agent=supervisor_agent,
+            supervisor_agent=resolved_supervisor_agent,
             github_client=github_client,
         )
     except Exception as exc:  # noqa: BLE001 - rebase failures route through supervising.

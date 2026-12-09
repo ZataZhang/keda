@@ -138,7 +138,12 @@ def test_stack_downstream_skipped_until_upstream_merged(tmp_path) -> None:
     assert outcome.action == "skipped_stack_pending"
 
 
-def test_stack_downstream_converges_after_upstream_merged(tmp_path, worktree_path) -> None:
+@pytest.mark.parametrize(
+    ("agent_override", "expected_agent"), [("auto", "claude"), ("codex", "codex")]
+)
+def test_stack_downstream_converges_after_upstream_merged(
+    tmp_path, worktree_path, monkeypatch, agent_override, expected_agent
+) -> None:
     """Once the upstream branch merged, a stack downstream retargets base to main and merges."""
     branch = "issue-70"
     head_sha = "abc1234"
@@ -156,13 +161,21 @@ def test_stack_downstream_converges_after_upstream_merged(tmp_path, worktree_pat
     github.set_pr_context(branch, _make_pr_context(branch=branch, number=70))
     github._issue_comments[70] = [f"PR Branch: `{branch}`"]
 
+    original_rebase = merge_queue_module.execute_rebase
+
+    def execute_rebase_with_registered_agent(**rebase_args):
+        assert rebase_args["supervisor_agent"] == expected_agent
+        return original_rebase(**rebase_args)
+
+    monkeypatch.setattr(merge_queue_module, "execute_rebase", execute_rebase_with_registered_agent)
+
     outcome = merge_queue_module._process_one(
         repo_path=tmp_path,
         config=_make_config(require_verifier_pass=False, auto_sign_off=False),
         issue=issue,
         github_client=github,
         process_runner=runner,
-        supervisor_agent="auto",
+        supervisor_agent=agent_override,
     )
 
     assert outcome.action == "merged"
