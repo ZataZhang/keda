@@ -673,10 +673,11 @@ def start_invocation(request: InvocationStartRequest) -> InvocationObservation |
     )
     context.last_started_invocation_id = invocation_id
     _logger.info(
-        "%s %s model_requested=%s retry_of=%s retry_reason=%s log=%s",
+        "%s %s model_requested=%s effort_requested=%s retry_of=%s retry_reason=%s log=%s",
         INVOCATION_START_MARKER,
         _log_identity_text(context, invocation_id, effective_request),
         detail["requested_model"] or MODEL_NOT_REQUESTED,
+        detail["requested_reasoning_effort"] or MODEL_NOT_REQUESTED,
         retry_of or "-",
         retry_reason or "-",
         context.log_locator or "-",
@@ -808,7 +809,7 @@ def finish_invocation(
         detail=detail,
     )
     _logger.info(
-        "%s %s outcome=%s exit_code=%s duration_s=%s model_requested=%s "
+        "%s %s outcome=%s exit_code=%s duration_s=%s model_requested=%s effort_requested=%s "
         "model_reported=%s model_source=%s retry_of=%s failure_category=%s",
         INVOCATION_END_MARKER,
         _log_identity_text(context, observation.invocation_id, request),
@@ -816,6 +817,7 @@ def finish_invocation(
         _marker_text(exit_code),
         duration_seconds,
         detail["requested_model"] or MODEL_NOT_REQUESTED,
+        detail["requested_reasoning_effort"] or MODEL_NOT_REQUESTED,
         reported_model or MODEL_UNREPORTED,
         model_source,
         observation.retry_of or "-",
@@ -844,6 +846,7 @@ class InvocationTimelineRow:
         outcome: 终态；只有开始事件时按 ``process_confirmed_exited`` 取
             :data:`OUTCOME_INCOMPLETE` 或 :data:`OUTCOME_UNCLOSED`。
         requested_model: 该调用实际下发的模型 id；未下发时为 ``None``。
+        requested_reasoning_effort: 该调用实际下发的思考强度；未下发时为 ``None``。
         reported_model: 执行器自报的实际模型 id；未报告时为 ``None``。
         model_source: 实际模型信息来源；没有自报时为 ``None``。
         model_config_snapshot: 调用时读取的工具默认模型配置。
@@ -859,6 +862,7 @@ class InvocationTimelineRow:
     duration_seconds: float | None
     outcome: str
     requested_model: str | None = None
+    requested_reasoning_effort: str | None = None
     reported_model: str | None = None
     model_source: str | None = None
     model_config_snapshot: dict[str, object] | None = None
@@ -925,6 +929,11 @@ def build_invocation_timeline(
                 requested_model=(
                     start_detail.get("requested_model")
                     if isinstance(start_detail.get("requested_model"), str)
+                    else None
+                ),
+                requested_reasoning_effort=(
+                    start_detail.get("requested_reasoning_effort")
+                    if isinstance(start_detail.get("requested_reasoning_effort"), str)
                     else None
                 ),
                 reported_model=(

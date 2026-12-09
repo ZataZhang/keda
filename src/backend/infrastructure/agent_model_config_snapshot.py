@@ -74,6 +74,7 @@ def read_agent_model_config_snapshot(
     ):
         return None
     try:
+        selected_reasoning_effort: object = None
         if executable_name in _CLI_CONFIG_DIRS:
             if executable_name == "claude" and any(
                 config_path.exists()
@@ -151,6 +152,7 @@ def read_agent_model_config_snapshot(
             if config_payload.get("profile"):
                 return None
             selected_model, selected_source = config_payload.get("model"), "codex:user:config.toml"
+            selected_reasoning_effort = config_payload.get("model_reasoning_effort")
         elif executable_name == "kimi":
             # 新旧 CLI 的默认目录不同；同时存在时不猜当前二进制使用哪一份。
             config_paths = [Path.home() / name / "config.toml" for name in (".kimi", ".kimi-code")]
@@ -181,10 +183,18 @@ def read_agent_model_config_snapshot(
             character.isalnum() or character in "-_.:/[]" for character in model_id
         ):
             return None
+        reasoning_effort: str | None = None
+        if isinstance(selected_reasoning_effort, str) and selected_reasoning_effort.strip():
+            effort_candidate = selected_reasoning_effort.strip()
+            if len(effort_candidate) <= 64 and all(
+                character.isalnum() or character in "-_." for character in effort_candidate
+            ):
+                reasoning_effort = effort_candidate
         return AgentModelConfigSnapshot(
             model_id=model_id,
             source=selected_source,
             is_alias=not is_concrete_configured_model(model_id),
+            reasoning_effort=reasoning_effort,
         )
     except (OSError, ValueError, TypeError):
         return None

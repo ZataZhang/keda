@@ -231,6 +231,112 @@ def test_journaled_draft_pr_permission_denial_keeps_typed_failure(tmp_path: Path
     assert operation_record.state is OperationState.REJECTED
 
 
+def test_journaled_draft_pr_retries_after_confirmed_remote_absence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Draft PR 创建遇断连记为 UNKNOWN 后，二次对账确认远端无 PR 应自动补发。"""
+    monkeypatch.setattr("backend.infrastructure.github_pr_ops.time.sleep", lambda _s: None)
+    monkeypatch.setattr(
+        "backend.core.shared.models.runner_recovery_operations.time.sleep", lambda _s: None
+    )
+
+    class TransientDisconnectThenCreateRunner(FakeProcessRunner):
+        def __init__(self) -> None:
+            super().__init__()
+            self.pr_create_attempts = 0
+
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            command_tuple = tuple(command)
+            if command_tuple == ("git", "branch", "--show-current"):
+                return CommandResult(command_tuple, 0, "issue-222\n", "")
+            if command_tuple[:2] == ("gh", "api") and any(
+                "repos/owner/repo/pulls?" in arg for arg in command_tuple
+            ):
+                return CommandResult(command_tuple, 0, "[]\n", "")
+            if command_tuple[:3] == ("gh", "pr", "create"):
+                self.pr_create_attempts += 1
+                if self.pr_create_attempts == 1:
+                    return CommandResult(command_tuple, 1, "", "HTTP 502: Bad Gateway")
+                return CommandResult(
+                    command_tuple, 0, "https://github.com/owner/repo/pull/222\n", ""
+                )
+            return super().run(command, cwd=cwd, check=check, **kwargs)
+
+    process_runner = TransientDisconnectThenCreateRunner()
+    recovery_store = SqliteRunnerRecoveryStore(tmp_path / "runner.db")
+    github_client = GitHubCliClient(tmp_path, process_runner, recovery_store=recovery_store)
+
+    pr_url = github_client.create_draft_pr(
+        title="[Agent] fix #222",
+        body="Draft PR body.",
+        base_branch="main",
+        cwd=tmp_path,
+        issue_number=222,
+    )
+
+    assert pr_url == "https://github.com/owner/repo/pull/222"
+    assert process_runner.pr_create_attempts == 2
+
+
+def test_journaled_draft_pr_supersedes_prior_unknown_after_confirmed_absence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """旧 payload 的 UNKNOWN 记录在确认远端无 PR 后应被标记失效并放行新 Draft PR 创建。"""
+    monkeypatch.setattr("backend.infrastructure.github_pr_ops.time.sleep", lambda _s: None)
+
+    class EmptyRemoteThenCreateRunner(FakeProcessRunner):
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            command_tuple = tuple(command)
+            if command_tuple == ("git", "branch", "--show-current"):
+                return CommandResult(command_tuple, 0, "issue-222\n", "")
+            if command_tuple[:2] == ("gh", "api") and any(
+                "repos/owner/repo/pulls?" in arg for arg in command_tuple
+            ):
+                return CommandResult(command_tuple, 0, "[]\n", "")
+            if command_tuple[:3] == ("gh", "pr", "create"):
+                return CommandResult(
+                    command_tuple, 0, "https://github.com/owner/repo/pull/223\n", ""
+                )
+            return super().run(command, cwd=cwd, check=check, **kwargs)
+
+    recovery_store = SqliteRunnerRecoveryStore(tmp_path / "runner.db")
+    prior_intent = build_operation_intent(
+        repository_id="owner/repo",
+        issue_number=222,
+        operation_kind="draft_pull_request_create",
+        target="repos/owner/repo/pulls:issue-222:main",
+        payload_text='["[Agent] old title","Old body.","main","issue-222"]',
+    )
+    recovery_store.begin_operation(prior_intent)
+    assert recovery_store.transition_operation(
+        prior_intent.operation_key,
+        [OperationState.PENDING],
+        OperationState.IN_FLIGHT,
+    )
+    assert recovery_store.transition_operation(
+        prior_intent.operation_key,
+        [OperationState.IN_FLIGHT],
+        OperationState.UNKNOWN,
+        last_error="HTTP 502: Bad Gateway",
+    )
+
+    process_runner = EmptyRemoteThenCreateRunner()
+    github_client = GitHubCliClient(tmp_path, process_runner, recovery_store=recovery_store)
+
+    pr_url = github_client.create_draft_pr(
+        title="[Agent] revised title",
+        body="Revised body.",
+        base_branch="main",
+        cwd=tmp_path,
+        issue_number=222,
+    )
+
+    assert pr_url == "https://github.com/owner/repo/pull/223"
+    prior_record = recovery_store.get_operation(prior_intent.operation_key)
+    assert prior_record is not None
+    assert prior_record.state is OperationState.REJECTED
+
+
 def test_journaled_comment_retries_when_gh_proves_request_was_not_sent(tmp_path: Path) -> None:
     """严格账本把 gh 非零返回诊断交给恢复分类器后可安全补发。"""
 

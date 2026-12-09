@@ -398,6 +398,26 @@ install_frontend_dependencies_for_worktree() {
     return 0
 }
 
+init_worktree_submodules() {
+    local target_abs_path="$1"
+
+    # 新 worktree 不会自动检出 submodule；目录为空时前端包管理器会把 file: 依赖
+    # 当成空包并改写锁文件，构建也会失败，因此在安装依赖前先初始化 submodule。
+    if [ ! -f "$target_abs_path/.gitmodules" ]; then
+        return 0
+    fi
+    if [ "${WORKTREE_SKIP_SUBMODULES:-false}" = "true" ]; then
+        echo "⚠️ 已设置 WORKTREE_SKIP_SUBMODULES=true，跳过 submodule 初始化；依赖 submodule 的前端可能无法安装或构建。"
+        return 0
+    fi
+    echo "🧱 正在初始化 git submodule ..."
+    if ! git -C "$target_abs_path" submodule update --init --recursive; then
+        echo "❌ git submodule 初始化失败。"
+        echo "   请检查 submodule 仓库的访问权限，或设置 WORKTREE_SKIP_SUBMODULES=true 跳过。"
+        return 1
+    fi
+}
+
 install_python_dependencies() {
     if [ ! -f pyproject.toml ]; then
         return 0
@@ -1035,6 +1055,10 @@ function ai_worktree() {
         return 1
     fi
 
+    if ! init_worktree_submodules "$target_abs_path"; then
+        return 1
+    fi
+
     local frontend_dependency_strategy
     frontend_dependency_strategy="$(resolve_frontend_dependency_strategy)"
     echo "🧩 前端依赖策略: $frontend_dependency_strategy"
@@ -1058,7 +1082,7 @@ function ai_worktree() {
     fi
 
     # 目标 .env.local 声明了 PostgreSQL/MySQL DATABASE_URL 时才建专用库：此时拒绝回退到共享库。
-    # 未声明（如本仓库以 SQLite 保存运行数据）则没有共享库可隔离，跳过建库与迁移而不是失败。
+    # 未声明（如仅使用 SQLite 保存运行数据的仓库）则没有共享库可隔离，跳过建库与迁移而不是失败。
     if [ -f "$target_abs_path/.env.local" ] \
         && grep -Eq '^DATABASE_URL=[[:space:]]*(postgresql|mysql)' "$target_abs_path/.env.local"; then
         # 使用现有项目复制建库能力，为当前 worktree 生成唯一数据库并拒绝回退到共享库。

@@ -30,6 +30,7 @@ from typing import Any
 from xml.etree import ElementTree
 
 from scripts.dataset_export.archive import safe_name
+from scripts.dataset_export.curation import apply_curation, load_curation_entries
 
 CALIBRATION_SCHEMA_VERSION = 1
 DEFAULT_TEST_COMMAND = ("uv", "run", "python", "-m", "pytest")
@@ -414,14 +415,21 @@ def _count_outcomes(outcomes: dict[str, TestOutcome]) -> dict[str, int]:
 
 
 def load_candidates(
-    raw_dir: Path, *, only_eval_ready: bool, sample_ids: Sequence[str]
+    raw_dir: Path,
+    *,
+    only_eval_ready: bool,
+    sample_ids: Sequence[str],
+    curation_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """从归档的 ``raw/`` 里读出要校准的样本。"""
+    """从归档的 ``raw/`` 里读出要校准的样本；提供 ``curation_dir`` 时先叠加补全并过滤排除项。"""
     samples = [
         json.loads(path.read_text(encoding="utf-8")) for path in sorted(raw_dir.rglob("*.json"))
     ]
+    if curation_dir is not None and curation_dir.is_dir():
+        apply_curation(samples, load_curation_entries(curation_dir))
     if sample_ids:
         return [sample for sample in samples if sample["sample_id"] in set(sample_ids)]
+    samples = [sample for sample in samples if not sample["labels"].get("excluded")]
     if only_eval_ready:
         return [sample for sample in samples if sample["labels"].get("eval_ready")]
     return samples
@@ -514,6 +522,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--out-dir", type=Path, required=True, help="校准记录目录（数据集仓库的 calibration/）"
     )
     parser.add_argument(
+        "--curation-dir",
+        type=Path,
+        default=None,
+        help="可选的补全目录（数据集仓库的 curation/）；叠加后自动跳过 exclude=true 并纳入人工定稿的样本",
+    )
+    parser.add_argument(
         "--repo",
         action="append",
         default=[],
@@ -540,7 +554,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         repo_id, _, path = item.partition("=")
         repo_paths[repo_id] = Path(path).expanduser()
     samples = load_candidates(
-        namespace.raw_dir, only_eval_ready=not namespace.all, sample_ids=namespace.sample_id
+        namespace.raw_dir,
+        only_eval_ready=not namespace.all,
+        sample_ids=namespace.sample_id,
+        curation_dir=namespace.curation_dir,
     )
     print(f"待校准样本 {len(samples)} 个", flush=True)
     counts = calibrate_all(

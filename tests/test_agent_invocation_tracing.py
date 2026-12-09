@@ -619,6 +619,7 @@ class TestTimeline:
             "model_id": "sonnet",
             "source": "cli_config",
             "is_alias": True,
+            "reasoning_effort": None,
         }
 
     def test_start_only_defaults_to_unclosed_without_inventing_times(self) -> None:

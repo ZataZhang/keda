@@ -26,12 +26,16 @@ from backend.core.use_cases.agent_runner_factory import (
     create_console_store,
     load_fresh_agent_runner_settings,
 )
+from backend.core.use_cases.monitor_active_poll import build_active_etag_poll_runner
 from backend.core.use_cases.monitor_snapshots import (
     MonitorSyncScheduler,
     get_monitor_settings,
 )
 
 _logger = logging.getLogger(__name__)
+
+#: 活跃任务 ETag 轮询间隔。304 不耗限流配额；间隔太短只会白白多起 gh 子进程。
+_ACTIVE_POLL_INTERVAL_SECONDS = 20.0
 
 _SCHEDULER: MonitorSyncScheduler | None = None
 _SCHEDULER_LOCK = threading.Lock()
@@ -70,6 +74,8 @@ def get_monitor_scheduler() -> MonitorSyncScheduler:
                 settings_reader=_read_monitor_settings,
                 repo_id_provider=_list_monitored_repo_ids,
                 missing_repo_id_provider=_list_missing_snapshot_repo_ids,
+                active_poll_runner=build_active_etag_poll_runner(),
+                active_poll_interval_seconds=_ACTIVE_POLL_INTERVAL_SECONDS,
             )
         return _SCHEDULER
 

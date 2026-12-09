@@ -430,7 +430,8 @@ def test_run_once_git_mv_prd_before_commit(tmp_path: Path) -> None:
         def __init__(self) -> None:
             super().__init__()
             self._sha_calls = 0
-            self._status_calls = 0
+            self._mv_done = False
+            self._commit_done = False
 
         def run(
             self,
@@ -457,12 +458,11 @@ def test_run_once_git_mv_prd_before_commit(tmp_path: Path) -> None:
                 )
             if command_tuple == ("git", "status", "--porcelain"):
                 self.calls.append(list(command))
-                self._status_calls += 1
                 status_stdout = (
                     " M src/file.py\n?? .agent-runner/commit-request.json\n"
-                    if self._status_calls == 1
+                    if not self._mv_done
                     else " M src/file.py\nR  tasks/pending/example.md -> tasks/archive/example.md\n"
-                    if self._status_calls == 2
+                    if not self._commit_done
                     else ""
                 )
                 return CommandResult(
@@ -471,12 +471,15 @@ def test_run_once_git_mv_prd_before_commit(tmp_path: Path) -> None:
                     stdout=status_stdout,
                     stderr="",
                 )
+            if command_tuple[:2] == ("git", "commit"):
+                self._commit_done = True
             if command_tuple == (
                 "git",
                 "mv",
                 "tasks/pending/example.md",
                 "tasks/archive/example.md",
             ):
+                self._mv_done = True
                 self.calls.append(list(command))
                 pending_path = Path(cwd) / "tasks" / "pending" / "example.md"
                 archive_path = Path(cwd) / "tasks" / "archive" / "example.md"

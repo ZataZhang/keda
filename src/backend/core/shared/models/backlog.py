@@ -245,6 +245,7 @@ class PrdInvocationRow:
         finished_at: 结束事件时间；未闭合为 ``None``。
         duration_seconds: 墙钟耗时；未闭合为 ``None``。
         requested_model: 本次实际下发的模型 id；未下发为 ``None``。
+        requested_reasoning_effort: 本次实际下发的思考强度；未下发为 ``None``。
         reported_model: 执行器自报的模型 id；未上报为 ``None``。
         model_source: 实际模型信息来源；无自报时为 ``unknown``。
         model_config_snapshot: 启动前读取的默认模型配置，仅作来源明确的估价线索。
@@ -275,6 +276,7 @@ class PrdInvocationRow:
     exit_code: int | None
     log_locator: str | None
     model_config_snapshot: dict[str, object] | None = None
+    requested_reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
