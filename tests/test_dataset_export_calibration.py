@@ -297,6 +297,78 @@ def test_load_candidates_filters_by_eval_ready_and_by_id(tmp_path: Path) -> None
     ] == ["b"]
 
 
+def test_load_candidates_applies_curation_to_exclude_and_promote_samples(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "x" / "y"
+    raw_dir.mkdir(parents=True)
+    curation_dir = tmp_path / "curation"
+    curation_dir.mkdir()
+
+    base_labels = {
+        "resolved": True,
+        "resolved_basis": "pr_merged",
+        "has_commits": True,
+        "task_kind": "development",
+        "size_band": "small",
+        "merge_commit_count": 0,
+    }
+    excluded_sample = {
+        "sample_id": "o/r#excluded",
+        "input": {"provenance": "verbatim_issue_body", "title": "bad", "body": "bad"},
+        "labels": {**base_labels, "eval_ready": True},
+    }
+    promoted_sample = {
+        "sample_id": "o/r#promoted",
+        "input": {"provenance": "pr_description", "title": "weak", "body": "weak"},
+        "labels": {**base_labels, "eval_ready": False},
+    }
+    (raw_dir / "excluded.json").write_text(json.dumps(excluded_sample), encoding="utf-8")
+    (raw_dir / "promoted.json").write_text(json.dumps(promoted_sample), encoding="utf-8")
+
+    curation_lines = [
+        {
+            "schema_version": 1,
+            "sample_id": "o/r#excluded",
+            "at": "2026-12-09T00:00:00Z",
+            "by": {"kind": "human", "name": "zata"},
+            "reviewed_by_human": True,
+            "exclude": True,
+        },
+        {
+            "schema_version": 1,
+            "sample_id": "o/r#promoted",
+            "at": "2026-12-09T00:00:00Z",
+            "by": {"kind": "human", "name": "zata"},
+            "reviewed_by_human": True,
+            "input": {"title": "clean title", "body": "clean body"},
+        },
+    ]
+    (curation_dir / "patch.jsonl").write_text(
+        "\n".join(json.dumps(line) for line in curation_lines) + "\n",
+        encoding="utf-8",
+    )
+
+    eval_ready_ids = [
+        s["sample_id"]
+        for s in load_candidates(
+            tmp_path / "raw",
+            only_eval_ready=True,
+            sample_ids=[],
+            curation_dir=curation_dir,
+        )
+    ]
+    all_ids = [
+        s["sample_id"]
+        for s in load_candidates(
+            tmp_path / "raw",
+            only_eval_ready=False,
+            sample_ids=[],
+            curation_dir=curation_dir,
+        )
+    ]
+    assert eval_ready_ids == ["o/r#promoted"]
+    assert all_ids == ["o/r#promoted"]
+
+
 def test_cli_main_calibrates_the_candidates_end_to_end(
     repo_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -24,6 +24,9 @@ main() {
     local commit_repos="${COMMIT_REPOS:-$HOME/code/keda $HOME/code/freshai $HOME/code/ZataTree}"
     local pr_repos="${PR_REPOS:-$HOME/code/keda $HOME/code/freshai}"
     local run_repo_ids="${KEDA_RUN_REPO_IDS:-keda keda-main freshai}"
+    local run_calibrate="${RUN_CALIBRATE:-1}"
+    local calibrate_repos="${CALIBRATE_REPOS:-keda=$keda_dir keda-main=$keda_dir ZataZhang/keda=$keda_dir}"
+    local calibrate_jobs="${CALIBRATE_JOBS:-2}"
     local lock_dir="${LOCK_DIR:-$HOME/.kedacode/dataset-archive.lock}"
 
     export PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
@@ -78,9 +81,23 @@ main() {
         return 1
     fi
 
-    # 4. 有变化才提交并推送（只提交 raw/）
+    # 4. 增量校准新增候选题（已有记录会自动跳过；失败时记告警，不阻塞 raw 归档提交）
+    if [ "$run_calibrate" = "1" ]; then
+        local -a cal_args=(
+            --raw-dir "$dataset_dir/raw"
+            --out-dir "$dataset_dir/calibration"
+            --curation-dir "$dataset_dir/curation"
+            --jobs "$calibrate_jobs"
+        )
+        local mapping
+        for mapping in $calibrate_repos; do cal_args+=(--repo "$mapping"); done
+        (cd "$runner_dir" && uv run python -m scripts.dataset_export.calibrate "${cal_args[@]}") \
+            || echo "warn: incremental calibrate failed; continuing with raw archive commit"
+    fi
+
+    # 5. 有变化才提交并推送（只提交 raw/、calibration/ 与 MANIFEST.json，不碰 curation/）
     cd "$dataset_dir"
-    git add -A raw MANIFEST.json
+    git add -A raw calibration MANIFEST.json
     if git diff --cached --quiet; then
         echo "no changes in the archive; nothing to commit"
         rm -f "$err_file"
