@@ -95,6 +95,7 @@ from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecyc
 from backend.core.use_cases.monitor_issue_refresh import (
     bind_monitor_issue_refresh_context,
     reset_monitor_issue_refresh_context,
+    trigger_bound_monitor_issue_refresh,
 )
 from backend.core.use_cases.worktree_dependency_context import (
     escalate_dependency_environment_failure,
@@ -994,6 +995,7 @@ def _process_single_issue(
         return 1
 
     finally:
+        trigger_bound_monitor_issue_refresh(github_client, issue.number)
         reset_monitor_issue_refresh_context(monitor_refresh_token)
         clear_active_runner_claim_guard()
         prd_activity_lease.close()
