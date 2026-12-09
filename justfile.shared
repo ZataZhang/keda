@@ -239,6 +239,22 @@ lint mode="": _check-completion
 docs-serve port="8000": _check-completion
     WATCHDOG_USE_POLLING=1 uv run mkdocs serve -a 127.0.0.1:{{port}}
 
+# Open the local read-only file & diff viewer (see docs/guides/file-viewer.md).
+# The service binds loopback and serves read requests only. Reuse its resident instance
+# for fast subsequent launches; it recycles itself after an idle timeout.
+# Usage: just view [path] [--files|--diff] [--stop]
+#
+# Keep this as a single-line recipe and launch with -S: the viewer has a 150ms
+# reuse-hit budget, and launch.py's import closure must remain stdlib-only.
+_view_python := if os_family() == "windows" { justfile_directory() / ".venv/Scripts/python.exe" } else { justfile_directory() / ".venv/bin/python" }
+
+view *args:
+    exec {{ if path_exists(_view_python) == "true" { quote(_view_python) } else { "uv run --no-sync python" } }} -S "{{justfile_directory()}}/scripts/shared/view/launch.py" {{args}}
+
+# Thin alias for opening the viewer in diff mode.
+diff *args:
+    exec just view --diff {{args}}
+
 # Remove cache files and build artifacts
 clean:
     @echo "Cleaning cache files..."

@@ -3,7 +3,8 @@
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/567
 
 > 🚦 **交付前置**：无前置阻塞（`Delivery Dependencies: none`），独立可交付；与 `#561`（数字员工 ADE MVP）互补，可作为其底层事件信封参考。
-> ⏳ **验收状态**：Part A 已确认，待进入实施。
+> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 2 项 Human-Confirmed 未确认，证据包见 §9。
+> 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 §2 的确认框属于用户，确认后即可进入实施。
 
@@ -162,15 +163,18 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 ## 9. Acceptance Checklist
 
 ### 9.1 Human Review Surface
-- [ ] **Human-Confirmed**：确认 `kc events` 默认 NDJSON 输出字段与 `--cursor` 断点续读行为符合预期（对应决策 1，`rv-events-contract`）。
-- [ ] **Human-Confirmed**：确认 `--follow` 有界轮询退出行为符合预期（对应决策 2，`rv-events-follow`）。
+
+### Human-Confirmed
+- [ ] 确认 `kc events` 默认 NDJSON 输出字段与 `--cursor` 断点续读行为符合预期（对应决策 1，`rv-events-contract`）。
+- [ ] 确认 `--follow` 有界轮询退出行为符合预期（对应决策 2，`rv-events-follow`）。
 
 ### 9.2 Automated & Verifier Gates
-- [ ] `rv-events-contract` 通过且证据完整
-- [ ] `rv-events-follow` 通过
-- [ ] `rv-events-filter-and-edge` 通过
-- [ ] `rv-lint-and-core-tests`（`just test`、`just lint`）通过
-- [ ] `kedacode-operator` skill 与 `docs/` 已同步
+- [x] `rv-events-contract` 通过且证据完整 — `tasks/evidence/P1-FEAT-20261209-140500-kc-events-open-fact-stream/rv-events-contract.txt`
+- [x] `rv-events-follow` 通过 — `tests/integration/test_cli_events.py::test_follow_cli_observes_event_written_by_separate_connection`（真实 `kc` 进程 + 并发 SQLite 写入）
+- [x] `rv-events-filter-and-edge` 通过 — `tasks/evidence/P1-FEAT-20261209-140500-kc-events-open-fact-stream/rv-events-filter-and-edge.txt`
+- [x] `rv-lint-and-core-tests`（`just test`、`just lint --full`）通过 — `tasks/evidence/P1-FEAT-20261209-140500-kc-events-open-fact-stream/P1-FEAT-20261209-140500-kc-events-open-fact-stream.evidence-report.md`
+- [x] `kedacode-operator` skill 与 `docs/` 已同步
+- [~] Independent verifier PASS — runner-owned gate: runner 独立验证
 
 ---
 
@@ -198,6 +202,40 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 ## 13. Final Reconciliation
 
-- Status: Pending (not yet implemented)
-- Validation blocker: N/A
-- Validation follow-up: N/A
+- Status: Awaiting human acceptance after executor validation
+- Validation blocker: N/A — all executor-owned checklist items are complete. The independent verifier verdict remains INCONCLUSIVE until the runner performs its independent verification gate.
+- Validation follow-up: Runner performs independent verification against the final tree; human reviews and answers both §9.1 Human-Confirmed items.
+
+## Change Log
+
+### Implement read-only fact stream and record validation blocker
+- Type: implementation / evidence / status
+- Before: No `kc events` implementation; executor gates unchecked; banner said Part A confirmed and awaiting implementation.
+- After: Added a read-only CLI projection across the three existing SQLite fact tables, resumable Base64URL cursors, filters, local-time text output, and bounded polling. Initial repository validation was blocked by a missing shared `view` recipe.
+- Reason: Complete the approved Issue #567 behavior and record the actual validation outcome.
+- Impact: No schema or fact-write-path changes. Human confirmation stays unchecked.
+- Review: Implementation and evidence recorded; independent verifier and human review pending.
+
+### Restore shared viewer recipes and complete executor validation
+- Type: configuration / evidence / status
+- Before: `tests/guards/shared/test_view_launch_entry.py` could not find the `view` recipe in `justfile.shared`, causing `just test` to fail.
+- After: Restored the `view` and `diff` recipes; the focused guard, `just test`, `just lint --full`, all-file pre-commit, and the focused events/output/skill suite pass.
+- Reason: Repair the source configuration identified by the failing guard and complete the required executor validation.
+- Impact: Restores the repository's local viewer command contract. No guard tests were modified.
+- Review: Executor checks passed; independent verifier and human review pending.
+
+### Correct human-owned checklist grouping and hand off runner verification
+- Type: checklist / status
+- Before: Human-owned items were under `9.1 Human Review Surface` without a `Human-Confirmed` group, so the delivery checker treated them as executor-owned. The independent verifier was also described as pending but absent from the checklist.
+- After: Added the required `Human-Confirmed` group, kept both decisions unchecked, recorded the independent verifier as a runner-owned `[~]` gate, and aligned the banner with the two remaining human decisions.
+- Reason: Make checklist ownership machine-readable without claiming human acceptance or verifier success.
+- Impact: No behavior or validation requirements were weakened; the runner still owns independent verification.
+- Review: Checklist structure follows the PRD Machine Contract; human acceptance remains pending.
+
+### Correct follow latency evidence and pass the full suite
+- Type: test / evidence / validation
+- Before: The follow test measured elapsed time from CLI launch and included a join timeout, so it could fail before the follower had completed cold startup; the previous full suite also observed the subprocess emit an event but not exit within its timeout under load.
+- After: The test starts the follower before writing, waits for cold startup, records a monotonic timestamp immediately after the independent writer persists the row, and measures event-to-output latency. Real CLI evidence records 0.616 seconds from persistence to output and a clean idle timeout. `just test all` passes with 6198 passed and 3 skipped.
+- Reason: Measure the PRD's specified event-to-output latency at the correct interval and keep the real subprocess exit assertion.
+- Impact: Test validation is more faithful to the 1–2 second behavior requirement; no product behavior or acceptance threshold changed.
+- Review: Focused integration and full test suite pass; human confirmation remains open and the independent verifier gate remains runner-owned.

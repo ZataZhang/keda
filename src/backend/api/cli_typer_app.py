@@ -500,6 +500,7 @@ from backend.api import (  # noqa: E402,F401
     cli_typer_peers,
     cli_typer_evidence,
     cli_typer_eval,
+    cli_typer_events,
     cli_typer_schema,
 )
 

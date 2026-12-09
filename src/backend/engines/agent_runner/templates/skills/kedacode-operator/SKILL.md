@@ -1,6 +1,6 @@
 ---
 name: kedacode-operator
-description: Use KedaCode (kc) CLI and hosted Runner: workflow configuration, recovery, 装环境、升级迁移、查 Agent 配置、建 issue、查 issue、查生命周期、看其他机器 (`kc peers`)、跑一次、看进度、谁该接手、卡住了、后台跑、托管 Runner/hosted runner、定时任务、CI 交付、浏览器. Read-only requests never start execution.
+description: Use KedaCode (kc) CLI and hosted Runner: workflow configuration, recovery, 装环境、升级迁移、查 Agent 配置、建 issue、查 issue、查生命周期、查事件、看其他机器 (`kc peers`)、跑一次、看进度、谁该接手、卡住了、后台跑、托管 Runner/hosted runner、定时任务、CI 交付、浏览器. Read-only requests never start execution.
 ---
 
 # KedaCode Operator
@@ -16,6 +16,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | 建 issue | 建 issue / 修改依赖策略 / issue create / issue dependencies set / PRD 发布与恢复 | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |
 | 查 issue | 查 issue / issue list / 看看有哪些 Issue / 这个 PRD 有 issue 吗 | `${CODEBUDDY_SKILL_DIR}/references/issue-inspect.md` |
 | 查生命周期 | 当前到哪个 lifecycle / 哪些 Issue 已通过某个阶段 / 看 Issue 的生命周期时间线 | `${CODEBUDDY_SKILL_DIR}/references/lifecycle.md` |
+| 查事件 | 查本地执行事实 / 断点续读事件 / kc events | `${CODEBUDDY_SKILL_DIR}/references/events.md` |
 | 看其他机器 | 另一台机器在做什么 / 哪些机器在线 / kc peers / 同仓机器 | `${CODEBUDDY_SKILL_DIR}/references/peers.md` |
 | 跑一次或聚合已完成批次 | 跑一下 / 跑一次 / 执行这个 Issue / run this / 快速通道发 PR / 直接发 PR / 夜间任务总 PR / 聚合来源 PR / 重试批次 PR | `${CODEBUDDY_SKILL_DIR}/references/run-once.md` |
 | 看进度 | 看看 197 现在什么情况 / 到哪了 / 实时输出 / logs / tail / `/ps` | `${CODEBUDDY_SKILL_DIR}/references/watch.md` |
@@ -25,7 +26,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | 后台跑 | 守护进程 / 并行上限 / 同 HEAD 阻塞 / `kc daemon failures` | `${CODEBUDDY_SKILL_DIR}/references/daemon.md` |
 | 托管 Runner | hosted runner / 托管 Console / `kc container gc` / `kc-computer` | `${CODEBUDDY_SKILL_DIR}/references/hosted-runner.md` |
 | CI 交付 | CI 状态 / checks 怎么样 / 自动修复 / 修一下 CI / backlog ci | `${CODEBUDDY_SKILL_DIR}/references/ci.md` |
-| 装环境与查 Agent 配置 | kc eval / 本地评测 / 升级旧版本 / 迁移配置或标记 / 停机迁移 / kc config migrate / 装环境 / 初始化仓库 / kc init / 重装 skill / 刷新 skill / kc skill install / 修复 operator skill / kc skill repair-operator / 安装菜单栏 App / kc desktop install / 有哪些模型预设 / agent doctor / 直接调执行器 / kc agent exec / 生命周期矩阵 / 九阶段生效模型 / kc agent lifecycle / kc agent preset / 回退候选 / kc agent fallback / 这台机器装了哪些 agent / kc agent list / 该用哪个 agent / kc agent setup / 协作者个人覆盖 / kc agent setup --local / 注册一个自己的 agent / kc agent add / 这个命令收什么旗标 / 裸 kc 进哪个入口 / kc session 与 kc repl 的区别 / 起个预览 / 起 dev server | `${CODEBUDDY_SKILL_DIR}/references/setup-and-config.md` |
+| 装环境与查 Agent 配置 | kc eval / kc config migrate / kc init / kc skill install / kc skill repair-operator / kc desktop install / agent doctor / kc agent exec / kc agent lifecycle / kc agent preset / kc agent fallback / kc agent list / kc agent setup / kc agent add / kc session / kc repl / kc preview | `${CODEBUDDY_SKILL_DIR}/references/setup-and-config.md` |
 
 Use the repository guide and live `--help` for command details. `--dry-run` only previews. The old `iar` command is no longer installed. Use `kc` or `kedacode` in scripts and CI.
 

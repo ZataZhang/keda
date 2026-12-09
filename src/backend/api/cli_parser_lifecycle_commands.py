@@ -46,3 +46,21 @@ def add_lifecycle_commands(subparsers: argparse._SubParsersAction) -> None:
         help="Filter Issues that reached this milestone in their history.",
     )
     add_machine_output_options(lifecycle_parser)
+
+
+def add_events_command(subparsers: argparse._SubParsersAction) -> None:
+    """注册只读事件流命令的 argparse 兼容入口。"""
+    events_parser = subparsers.add_parser("events", help="Read the local fact stream as NDJSON.")
+    events_parser.set_defaults(command="events")
+    events_parser.add_argument("--cursor", default=None)
+    events_parser.add_argument("--repo-id", default=None)
+    events_parser.add_argument("--issue", type=int, default=None)
+    events_parser.add_argument("--run-id", default=None)
+    events_parser.add_argument("--type", dest="event_type", default=None)
+    events_parser.add_argument("--since", default=None)
+    events_parser.add_argument("--limit", type=int, default=50)
+    events_parser.add_argument("--format", choices=("ndjson", "text"), default="ndjson")
+    events_parser.add_argument("--follow", action="store_true")
+    events_parser.add_argument("--interval", type=float, default=1.0)
+    events_parser.add_argument("--max-events", type=int, default=None)
+    events_parser.add_argument("--timeout", type=float, default=None)
