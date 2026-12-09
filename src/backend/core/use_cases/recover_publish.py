@@ -100,8 +100,8 @@ def resolve_existing_worktree(
     """
     from backend.core.use_cases.run_agent_once import format_command
 
-    issue = issue_number if isinstance(issue_number, IssueSummary) else None
-    target_number = issue.number if issue is not None else issue_number
+    issue = None if isinstance(issue_number, int) else issue_number
+    target_number = issue_number if isinstance(issue_number, int) else issue_number.number
 
     # 通过配置中的 path_command 模板（注入 issue_number）计算工作树路径，
     # 复用与正常发布流程相同的路径推导逻辑，保证两条路径一致。
