@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
@@ -22,6 +22,7 @@ class RuntimeObservationContext:
     """一批任务共享的只读生命周期来源、参考时间与降级记录。"""
 
     lifecycle_store: IPrdLifecycleStore | None
+    observed_issue_keys: Collection[tuple[str, int]]
     reference_time: datetime
     unavailable_sources: set[str]
 
@@ -129,6 +130,7 @@ def reconcile_runtime_task(
         )
     if (
         lifecycle_run is not None
+        and (task.repo_id, task.issue_number) in context.observed_issue_keys
         and not lifecycle_run.finished_at
         and session_terminal is None
         and session_start is not None
