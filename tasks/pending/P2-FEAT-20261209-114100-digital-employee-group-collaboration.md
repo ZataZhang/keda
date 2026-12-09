@@ -134,7 +134,7 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 ## 8. Delivery Dependencies
 - Depends on tasks/issues: #561
 - Gate type: hard
-- Sequence: via-main
+- Sequence: stack
 
 - **Hard Dependency**：[P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md](P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md)
 
