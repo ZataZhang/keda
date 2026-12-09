@@ -44,7 +44,7 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
         (
             f"工作流节点：{context.node.name} ({context.node.id})",
             f"节点角色：{role_name}",
-            f"Issue：#{issue_number} {issue_title}",
+            f"工作流触发：{f'Issue #{issue_number}' if issue_number is not None else '本地独立运行'} {issue_title}",
             f"Issue 链接：{issue_url}",
             f"Issue 正文：\n{issue_body}",
             f"节点指令：\n{custom_instructions}",

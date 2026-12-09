@@ -1,0 +1,218 @@
+"""独立工作流的本地命令、人工等待和 Agent 执行适配。"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.shared.models.agent_model_preset import resolve_model_selection
+from backend.core.shared.models.agent_runner import AppConfig
+from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
+from backend.core.shared.models.workflow import (
+    is_safe_workflow_env_allowlist,
+    is_safe_workflow_output_path,
+    is_safe_workflow_relative_path,
+)
+from backend.core.use_cases.agent_invocation_tracing import PHASE_UNSPECIFIED
+from backend.core.use_cases.agent_response_text import extract_agent_response_text
+from backend.core.use_cases.workflow_execution import (
+    WorkflowExecutionContext,
+    WorkflowExecutionOutcome,
+)
+from backend.engines.agent_runner.workflow_agent_prompt import build_workflow_agent_prompt
+from backend.engines.agent_runner.workflow_runtime import workflow_model_selection
+from backend.core.use_cases.run_agent_once import run_agent_with_prompt
+
+
+def standalone_agent_config(
+    context: WorkflowExecutionContext, current_config: AppConfig
+) -> dict[str, object]:
+    """为无 Issue 生命周期节点解析 Agent 与可选模型预设。"""
+    role_name = context.node.parameters.get("role")
+    if not isinstance(role_name, str) or role_name not in LIFECYCLE_AGENT_KEYS:
+        raise ValueError(f"独立 Agent 节点 {context.node.id} 必须使用已注册 role。")
+    preset_name = context.node.parameters.get("preset")
+    model_selection = (
+        resolve_model_selection(preset_name, current_config)
+        if isinstance(preset_name, str) and preset_name
+        else None
+    )
+    explicit_agent = context.node.parameters.get("agent")
+    agent_name = (
+        explicit_agent
+        if isinstance(explicit_agent, str) and explicit_agent
+        else model_selection.agent
+        if model_selection is not None
+        else current_config.lifecycle_default_agent or current_config.default_agent
+    )
+    if agent_name == "auto":
+        agent_name = next(iter(current_config.agents), "")
+    if agent_name not in current_config.agents:
+        raise ValueError("独立 Agent 节点需要显式 agent、preset 或已配置默认 Agent。")
+    return {
+        "role": role_name,
+        "agent": agent_name,
+        "model": model_selection.model if model_selection else None,
+        "reasoning_effort": model_selection.reasoning_effort if model_selection else None,
+        "preset": model_selection.preset_name if model_selection else None,
+        "source": "standalone_node_configuration",
+        "instructions": str(context.node.parameters.get("instructions", "")),
+    }
+
+
+def run_standalone_agent(
+    context: WorkflowExecutionContext,
+    effective_agent_config: dict[str, object],
+    current_config: AppConfig,
+    process_runner: IProcessRunner,
+    result_mapper: Callable[[str, str], str],
+) -> WorkflowExecutionOutcome:
+    """在仓库根目录执行无 Issue Agent，不创建 Issue worktree。"""
+    prompt_text = build_workflow_agent_prompt(context, str(effective_agent_config["role"]))
+    agent_result = run_agent_with_prompt(
+        str(effective_agent_config["agent"]),
+        prompt_text,
+        context.repository_root,
+        process_runner,
+        config=current_config,
+        capture_output=True,
+        issue=None,
+        model_selection=workflow_model_selection(effective_agent_config),
+        invocation_phase=PHASE_UNSPECIFIED,
+    )
+    response_text = extract_agent_response_text(agent_result)
+    result_name = result_mapper(str(effective_agent_config["role"]), response_text)
+    return WorkflowExecutionOutcome(
+        result=result_name,
+        outputs={
+            "response": response_text,
+            "success": result_name == "success",
+            "ready": result_name == "ready",
+            "failed": result_name == "failed",
+            "needs_human": result_name == "needs_human",
+        },
+    )
+
+
+def run_local_command(
+    context: WorkflowExecutionContext, process_runner: IProcessRunner
+) -> WorkflowExecutionOutcome:
+    """通过进程端口执行 argv 命令并核验声明产物。"""
+    raw_argv = context.node.parameters.get("argv")
+    if (
+        not isinstance(raw_argv, list)
+        or not raw_argv
+        or any(not isinstance(argument, str) or not argument.strip() for argument in raw_argv)
+    ):
+        raise ValueError("tool.command argv 必须是非空字符串数组。")
+    argv = tuple(_resolve_command_argument(argument, context.inputs) for argument in raw_argv)
+    timeout_seconds = context.node.parameters.get("timeout_seconds", 300)
+    if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 3600:
+        raise ValueError("tool.command timeout_seconds 必须在 1 到 3600 秒之间。")
+    cwd_value = context.node.parameters.get("cwd", ".")
+    if not isinstance(cwd_value, str) or not is_safe_workflow_relative_path(cwd_value):
+        raise ValueError("tool.command cwd 必须是仓库内相对路径。")
+    command_cwd = (context.repository_root / cwd_value).resolve()
+    try:
+        command_cwd.relative_to(context.repository_root.resolve())
+    except ValueError as exc:
+        raise ValueError("tool.command cwd 必须位于仓库目录内。") from exc
+    try:
+        env_allowlist = context.node.parameters.get("env_allowlist", [])
+        if not is_safe_workflow_env_allowlist(env_allowlist):
+            raise ValueError("tool.command env_allowlist 必须是环境变量名数组。")
+        command_result = process_runner.run(
+            argv,
+            cwd=command_cwd,
+            check=False,
+            timeout=timeout_seconds,
+            capture_output=True,
+            label=f"workflow:{context.node.id}",
+            env_profile="browser_e2e",
+            env_allow_extra=tuple(env_allowlist),
+        )
+    except subprocess.TimeoutExpired as exc:
+        stderr_text = exc.stderr or b""
+        stdout_text = exc.output or b""
+        if isinstance(stderr_text, bytes):
+            stderr_text = stderr_text.decode("utf-8", errors="replace")
+        if isinstance(stdout_text, bytes):
+            stdout_text = stdout_text.decode("utf-8", errors="replace")
+        return WorkflowExecutionOutcome(
+            result="failed",
+            outputs={
+                "exit_code": None,
+                "stdout_tail": stdout_text[-4096:],
+                "stderr_tail": (stderr_text + "\n命令超时").strip()[-4096:],
+                "artifacts": [],
+                "timed_out": True,
+            },
+        )
+    artifact_paths: list[str] = []
+    expected_outputs = context.node.parameters.get("expected_outputs", [])
+    if not isinstance(expected_outputs, list) or any(
+        not isinstance(output_path, str) or not output_path for output_path in expected_outputs
+    ):
+        raise ValueError("tool.command expected_outputs 必须是路径字符串数组。")
+    for expected_output in expected_outputs:
+        if not is_safe_workflow_output_path(expected_output):
+            raise ValueError("tool.command expected_outputs 必须是相对路径或输入路径模板。")
+        resolved_output = Path(_resolve_command_argument(expected_output, context.inputs))
+        artifact_path = (
+            resolved_output if resolved_output.is_absolute() else command_cwd / resolved_output
+        ).resolve()
+        if artifact_path.exists():
+            artifact_paths.append(str(artifact_path))
+    command_succeeded = command_result.return_code == 0 and len(artifact_paths) == len(
+        expected_outputs
+    )
+    return WorkflowExecutionOutcome(
+        result="succeeded" if command_succeeded else "failed",
+        outputs={
+            "exit_code": command_result.return_code,
+            "stdout_tail": command_result.stdout[-4096:],
+            "stderr_tail": command_result.stderr[-4096:],
+            "artifacts": artifact_paths,
+        },
+    )
+
+
+def wait_for_human_review(context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+    """持久化通用人工确认提示和待确认产物。"""
+    review_prompt = context.node.parameters.get("prompt", "请检查工作流产物并选择通过或返工。")
+    if not isinstance(review_prompt, str):
+        raise ValueError("wait.human_review prompt 必须是字符串。")
+    waiting_until = datetime.now(timezone.utc) + timedelta(days=3650)
+    return WorkflowExecutionOutcome(
+        result="waiting",
+        outputs={"prompt": review_prompt, "artifacts": context.inputs.get("artifacts", [])},
+        state="waiting",
+        checkpoint={"kind": "human_review"},
+        resume_after=waiting_until.isoformat(),
+        deadline=waiting_until.isoformat(),
+    )
+
+
+def _resolve_command_argument(argument: str, inputs: dict[str, object]) -> str:
+    """解析 ``{{inputs.key}}`` 占位符，不展开宿主环境变量。"""
+    placeholder_pattern = re.compile(r"\{\{inputs\.([a-zA-Z0-9_.-]+)}}")
+
+    def replace_placeholder(match: re.Match[str]) -> str:
+        """按点分路径读取输入值并拒绝复合或缺失值。"""
+        input_value: object = inputs
+        for key_part in match.group(1).split("."):
+            if not isinstance(input_value, dict) or key_part not in input_value:
+                raise ValueError(f"tool.command 引用了未知输入占位符：{match.group(0)}。")
+            input_value = input_value[key_part]
+        if isinstance(input_value, (dict, list)) or input_value is None:
+            raise ValueError(f"tool.command 占位符 {match.group(0)} 必须引用标量值。")
+        return str(input_value)
+
+    resolved_argument = placeholder_pattern.sub(replace_placeholder, argument)
+    if "{{inputs." in resolved_argument:
+        raise ValueError("tool.command 存在格式非法的输入占位符。")
+    return resolved_argument

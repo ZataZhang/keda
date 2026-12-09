@@ -1,6 +1,6 @@
 # 可配置工作流
 
-`kc workflow` 管理仓库级 JSON 工作流定义。新建或复制定义只影响后续启动的运行；每个运行会冻结定义正文、revision 与摘要，之后更新文件不会改写已有运行。
+`kc workflow` 管理仓库级 JSON 工作流定义。新建或复制定义只影响后续启动的运行；每个运行会冻结定义正文、revision 与摘要，之后更新文件不会改写已有运行。工作流也可以不绑定 GitHub Issue，作为本地持久任务运行。
 
 ## 查看能力和模板
 
@@ -10,6 +10,30 @@ kc workflow list --json --repo .
 kc workflow show delivery --json --repo .
 kc workflow validate delivery --repo .
 ```
+
+可以不复制模板，直接应用一份完整 JSON 定义。创建时使用 `--create`；更新已有定义时必须读取并传回 `--expected-revision`，两者不能同时使用。`kc workflow show` 的表格输出会显示节点与连线摘要，`--json` 结构保持不变。
+
+```bash
+kc workflow apply --create --file video-pipeline.json --repo .
+kc workflow validate video-pipeline --repo .
+kc workflow show video-pipeline --repo .
+```
+
+`tool.command` 使用非 shell 的参数数组执行，支持 `cwd`、1–3600 秒超时、最多 4096 字符的 stdout/stderr 尾部和预期产物校验。子进程默认使用安全白名单环境，只有系统基础变量与 `env_allowlist` 显式列出的额外变量会传入。参数和预期产物路径中的 `{{inputs.path.to.value}}` 从该节点解析后的输入映射取值；`cwd` 必须位于目标仓库内，产物目录可由输入指定。空命令会在定义校验时拒绝。
+
+## 独立运行与人工响应
+
+`workflow run` 使用 `--input` JSON 对象或 `@file.json`，立即启动本地持久运行；`--detach` 只创建运行，稍后可续跑。运行列表与详情可在 CLI 和 Console 只读面板中查询，Console 按当前仓库列出最近运行，并显示节点产物路径。`wait.human_review` 会挂起运行，响应 `approved` 或带反馈的 `rework` 后沿定义连线继续执行。
+
+```bash
+kc workflow run video-pipeline --input '{"topic":"测试短片"}' --repo .
+kc workflow runs --standalone --repo .
+kc workflow run-show <run-id> --repo .
+kc workflow respond <run-id> --decision rework --feedback "字幕太快" --repo .
+kc workflow respond <run-id> --decision approved --repo .
+```
+
+HTTP API 提供 `GET /v1/agent-runner/workflow-runs` 列表、原有 `GET /v1/agent-runner/workflow-runs/{run_id}` 详情，以及 `POST /v1/agent-runner/workflow-runs/{run_id}/respond`（JSON: `{"decision":"rework","feedback":"..."}`）。Console 展示仍为只读，不提供审片表单。
 
 首批内置模板为 `delivery` 和 `discussion`。讨论模板先认领 Issue，再等待讨论标记。标记到达后，辩论节点按仓库配置运行多 Agent 讨论，在 Issue 发布澄清问题。维护者移除讨论标签并添加 PRD 返工标签后，综合意见与最新评论传入 Issue 正文生成，更新原讨论 Issue 的正文后，其地址与正文传入 PRD 生成。返工节点把 PRD 发布到该 Issue 的 Draft PR，回填 PRD 路径，移除返工标签并进入待执行队列。内容生成 Agent 使用只读配置，创建 Issue 与写入 PRD 由后续工具节点执行。交付模板先在干净的已提交工作树上检查验证证据并重跑验证命令，再将实现节点实际使用的 Agent 传给独立证据验证器作为排除项。Console 人工接管会终止该验证，并将 Issue 交给人工处理。独立证据门禁拒绝且工作树仍干净时，原实现 Agent 收到验证反馈并最多修复两轮，修复后重新检查。仅允许可收尾的门禁错误进入专用收尾。规范 PRD 的归档或收尾产生提交后，回到验证节点。PR 前审核复用仓库的审核与修复策略，审核产生的新提交回到验证节点。发布前核对 Git HEAD 仍与独立验证提交一致，并要求工作树干净。发布节点从运行记录读取独立验证结论，核对远端 PR 的 HEAD 后写入通过标签或黄色警告，再返回 PR 编号供 CI 等待使用，检查结束后按仓库配置进入 PR 后监督，先确认同一个开放 PR 和提交，再调用既有监督与修复策略。能力目录列出可用的 Agent、工具与等待节点、参数、输入输出和恢复约定。
 

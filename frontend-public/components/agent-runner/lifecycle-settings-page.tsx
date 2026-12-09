@@ -178,10 +178,10 @@ export function LifecycleSettingsPage({
 
   useEffect(() => {
     let isCancelled = false;
-    setWorkflowLoadError(null);
     fetchWorkflowDefinitions(scope === "repository" ? repoId : undefined)
       .then((definitions) => {
         if (!isCancelled) {
+          setWorkflowLoadError(null);
           setWorkflowDefinitions(definitions);
         }
       })
@@ -578,7 +578,7 @@ export function LifecycleSettingsPage({
               setSelectedRole(role);
             }}
           />
-          <WorkflowRunDetailPanel />
+          <WorkflowRunDetailPanel repoId={repoId} />
           <Sheet open={selectedRole !== null} onOpenChange={(open) => { if (!open) setSelectedRole(null); }}>
             <SheetContent
               className="w-full overflow-y-auto sm:max-w-2xl"

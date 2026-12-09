@@ -3,7 +3,7 @@
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/555
 
 > 🚦 **交付前置**：无阻塞前置依赖（`none`）。
-> ⏳ **验收状态**：未开始实施。请先在 Part A 确认 §1 解读与 §2 决策。
+> 🧍 **验收状态**：待人工验收。执行侧验证已完成；§9 的 Human-Confirmed 项待需求方审阅。
 
 Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 §2 的确认框属于用户，确认后即可进入实施。
 
@@ -63,10 +63,10 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 #### 我理解为不做
 
 - **不做并行汇聚（fan-out/fan-in）与嵌套子工作流**：多镜头并行生成留待串行跑顺、真被耗时卡住时再独立立项。
-- **不做可视化拖拽编辑器**：本次以 CLI 创建/编辑工作流定义为主，Console 负责查看任务列表、运行轨迹、产物路径与人工审片操作。
+- **不做可视化拖拽编辑器**：本次以 CLI 创建/编辑工作流定义为主，Console 只读查看任务列表、运行轨迹与产物路径；人工审片响应通过通用 CLI / HTTP API 提交。
 - **不内置具体视频模型/云厂商 SDK 封装**：具体生图/生视频/TTS/剪辑命令由用户在 `tool.command` 或 `agent.lifecycle` 指令中调用本地已有 CLI（如 `bl`、`ffmpeg`、`hyperframes` 等）。
 
-本需求把 `kc workflow` 从“仅限 GitHub Issue 交付链”扩展为“支持从零建流、调用通用本地命令、脱离 Issue 独立运行并用本地 Run + Console 管理任务与人工审片”的通用最小底座；研发交付链保持完全兼容。
+本需求把 `kc workflow` 从“仅限 GitHub Issue 交付链”扩展为“支持从零建流、调用通用本地命令、脱离 Issue 独立运行并用本地 Run + Console 只读追踪任务、通过 CLI / HTTP API 管理人工审片”的通用最小底座；研发交付链保持完全兼容。
 
 - [ ] 我确认这段解读与行为样例准确表达了我的需求。
 
@@ -74,14 +74,14 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 - 可以直接从零创建面向视频生成/剪辑（或其他非代码任务）的自定义 workflow，无需套用 `delivery` 模板。
 - 可以把确定性的剪辑/渲染/媒体 CLI 步骤放进 `tool.command` 节点，把策划/文案/提示词/质检放进 `agent.lifecycle` 节点，再接上 `wait.human_review` 人工审片节点。
-- 可以用一条 `kc workflow run` 命令启动本地任务，在 CLI 和 Console 里统一查看任务列表、进度、产出文件，并随时审片放行或打回返工。
+- 可以用一条 `kc workflow run` 命令启动本地任务，在 CLI 和 Console 里查看任务列表、进度与产出文件，并通过 CLI 或 HTTP API 提交审片放行或打回返工。
 
 ### Measurable Objectives
 
 - 从零创建并校验一条非 GitHub workflow 只需 1 条创建/应用命令，无需先复制内置模板。
 - 脱离 GitHub Issue 启动的本地运行能完整持久化并在进程重启后恢复，同时不破坏任何已有带 `issue_number` 的运行记录。
 - `tool.command` 节点支持超时控制、stdout/stderr 截断捕获、退出码分流（`succeeded` / `failed`）以及声明式产物路径输出。
-- 人工审片节点 `wait.human_review` 支持在 CLI 与 Console 中提交 `approved` / `rework`（附意见）并继续推进工作流。
+- 人工审片节点 `wait.human_review` 支持通过 CLI 与 HTTP API 提交 `approved` / `rework`（附意见）并继续推进工作流，Console 只读展示运行状态与输出。
 
 ---
 
@@ -127,8 +127,8 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
   - 严格遵守后端四层依赖方向：`api/ -> core/ -> engines/ -> infrastructure/`。
   - `tool.command` 的进程执行必须通过 `infrastructure/`（如 `process_runner` 或专用安全子进程封装）提供，不得在 `core/` 中直接 `subprocess.run`。
   - 改动 `kc workflow` CLI 表面时，必须同步更新随包 `kedacode-operator` skill（`src/backend/engines/agent_runner/templates/skills/kedacode-operator/SKILL.md`）与 `docs/`。
-- **Frontend Impact**：**Backend-only（含只读类型兼容）**
-  - 本次仅交付通用 CLI 与 HTTP API，不在 `frontend-public/` 新增审片表单或交互页面；仅确认 `frontend-public/lib/api/workflows.ts` 等现有只读视图对 `issue_number: null` 不报错（无新增前端功能面）。
+- **Frontend Impact**：**既有 Console 只读详情的小范围扩展**
+  - 更新 `frontend-public/components/agent-runner/workflow-run-detail.tsx` 与对应 API 类型，按当前仓库列出最近运行，使 `issue_number: null` 显示为独立运行，并展开查看节点 outputs 中的产物路径。Console 不增加人工审片表单。
 - **Existing PRD Relationship**：独立于当前 `tasks/pending/`（当前为空），承接已归档 [P1-FEAT-20261126-214529-configurable-durable-workflows.md](../archive/P1-FEAT-20261126-214529-configurable-durable-workflows.md)。
 - **Potential Redundancy Risks**：避免为“本地工作流任务”另建一套独立任务表或独立状态机，全部复用 `WorkflowRun` / `WorkflowNodeExecution` / `WorkflowNodeAttempt`。
 
@@ -157,7 +157,7 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 - `src/backend/api/routes/agent_runner_workflows.py`
   - 暴露本地运行列表、运行详情（兼容 `issue_number: null`）及人工审片提交端点。
 - `frontend-public/lib/api/workflows.ts` & `frontend-public/components/agent-runner/workflow-run-detail.tsx`
-  - 展示无 `issue_number` 的本地工作流运行、产物路径与人工审片交互。
+  - 列出当前仓库运行并展示无 `issue_number` 的本地工作流和节点产物路径；人工响应仍经 CLI / HTTP API 提交。
 - `src/backend/engines/agent_runner/templates/skills/kedacode-operator/SKILL.md` & `docs/`
   - 同步新增 CLI 子命令与能力文档。
 
@@ -182,20 +182,30 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 ### 9.1 Human Review Surface
 
-*(交付时由执行器填入真实 Console 截图/录屏与本地审阅入口)*
+真实 Console 页面截图（macOS，1280×720，production page route：`/app/repositories/lifecycle/`；仓库 fixture 数据；Console 响应表单未实现）：
+
+![Console 中的 video-pipeline 工作流图](../evidence/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes/rv-1-console-workflow.png)
+
+本地 gitignored 截图；可运行 `open "tasks/evidence/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes/rv-1-console-workflow.png"` 查看。页面展示 `agent.lifecycle → tool.command → wait.human_review` 与返工回路。
+
+运行详情：
+
+![Console 中的独立运行轨迹与返工意见](../evidence/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes/rv-2-console-run-detail.png)
+
+本地 gitignored 截图；可运行 `open "tasks/evidence/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes/rv-2-console-run-detail.png"` 查看。截图对应真实 workflow run，显示产物路径与返工反馈；有效 H.264 文件由同一 run 的 FFmpeg `tool.command` 生成并经 ffprobe 检查，CLI/API 与新进程证据见 `rv-2-end-to-end.txt`。
 
 ### Human-Confirmed
 
 - [ ] 确认从零创建的 `video-pipeline` 工作流在 CLI 与 Console 中结构清晰可见（`rv-1`）
-- [ ] 确认脱离 GitHub Issue 运行、本地命令产出文件、Console 人工审片退回返工与通过收尾符合预期（`rv-2`）
+- [ ] 确认脱离 GitHub Issue 运行、真实媒体产物、CLI / HTTP API 人工退回返工与通过、Console 只读运行轨迹符合预期（`rv-2`）
 
 ### Executor-Owned
 
-- [ ] `rv-1`：真实 CLI 创建/校验/展示 `video-pipeline` 并在 Console 渲染通过
-- [ ] `rv-2`：真实脱离 Issue 运行、产物生成、Console 审片返工与通过、跨进程持久化核对通过
-- [ ] `rv-3`：`tool.command` 失败/超时处理及 SQLite 历史 `delivery` 记录无损迁移回归通过
-- [ ] `rv-4`：重复创建与非法命令规格负向拦截通过
-- [ ] `just test` 与 `just lint` 通过，且 `kedacode-operator` skill 与 `docs/` 已同步
+- [x] `rv-1`：真实 CLI 创建/校验/展示 `video-pipeline` 并在 Console 渲染通过；证据：`rv-1-cli.txt`、`rv-1-console-workflow.png`
+- [x] `rv-2`：真实脱离 Issue 运行、有效媒体文件由工作流命令生成、CLI / HTTP API 人工响应返工与通过、跨进程持久化核对通过；证据：`rv-2-end-to-end.txt`、`rv-2-fresh-run.json`、`rv-2-console-run-detail.png`
+- [x] `rv-3`：`tool.command` 失败/超时处理及 SQLite 历史 `delivery` 记录无损迁移回归通过；证据：`rv-3-failure-migration.txt`
+- [x] `rv-4`：重复创建与非法命令规格负向拦截通过；证据：`rv-4-negative-cli.txt`
+- [x] `just test` 与 `just lint` 通过，且 `kedacode-operator` skill 与文档已同步；证据：evidence report 和验证计划
 
 ---
 
@@ -204,7 +214,7 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 - **FR-1（从零创建工作流）**：支持不依赖内置模板直接新建工作流定义（如 `kc workflow apply --create`），已存在同名工作流时拒绝覆盖并提示使用乐观锁更新。
 - **FR-2（通用命令与无 Issue Agent 节点）**：注册 `tool.command` 能力（支持命令配置、超时、工作目录、退出码与产物输出），并使 `agent.lifecycle` 在 `issue_number` 为空时可正常运行。
 - **FR-3（脱离 GitHub Issue 独立运行）**：`WorkflowRun` 与 SQLite 持久化层支持 `issue_number` 为空，提供 `kc workflow run` 直接基于输入 JSON 启动运行。
-- **FR-4（本地任务管理与人工审片）**：提供 `kc workflow runs` / `run-show` / `respond` 及对应 HTTP API 与 Console 视图，支持列出/查看本地运行、查看产物路径及对 `wait.human_review` 提交 `approved` / `rework` 响应。
+- **FR-4（本地任务管理与人工审片）**：提供 `kc workflow runs` / `run-show` / `respond` 及对应 HTTP API；CLI / HTTP API 支持列出、查看本地运行、查看产物路径及对 `wait.human_review` 提交 `approved` / `rework` 响应，Console 只读展示本地运行和产物路径。
 - **FR-5（向后兼容）**：已有 `delivery` / `discussion` 工作流、GitHub Issue 绑定运行及旧 SQLite 数据库无损兼容。
 
 ---
@@ -225,7 +235,85 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 ---
 
-## 13. Decision Log & Change Log
+## 13. Decision Log
 
-- **2026-12-09**：创建 PRD 初稿，待用户在 Part A §1 与 §2 确认解读与两项决策。
-- **2026-12-09**：按用户要求将交互范围收口为通用的 CLI + HTTP API（不做 Console 审片表单），明确视频剪辑仅为首个验证样例，底座为未来数字员工对话框预留无 UI 耦合接口。
+- **命令执行**：使用 argv 列表与 `shell=False`；通过仓库进程运行端口设置超时并收集输出。
+- **人工响应**：由通用 CLI 与 HTTP API 提交；Console 保持只读兼容。
+- **任务存储**：复用现有 workflow runs SQLite 表，不增加新任务表或状态机。
+
+### Final Reconciliation
+
+- Interpretation: corrected — Console 只读展示定义图、运行轨迹和产物；人工审片响应仅由 CLI / HTTP API 提交。
+- Public behavior and contracts: confirmed — `issue_number` 可空；`tool.command` 使用 argv 与白名单环境；CLI 和 HTTP API 提供独立运行管理与人工响应。
+- Related PRD status: confirmed — 本需求承接已归档的 configurable durable workflows PRD，当前 PRD 保持 pending。
+- Requirements and risks: confirmed — 本地 Agent 可执行文件 stub 仅替代外部模型边界；实际 CLI workflow run 调用本地 FFmpeg 生成 H.264 160×90、1 秒 MP4，返工后再次生成，CLI/API 完成响应并由新进程读取成功状态。迁移、命令失败/超时、负向输入及 Console 只读渲染也有已执行证据。
+- Reconciled differences:
+  - §1、§10 与 §11 中原先暗示 Console 可提交人工响应的文字已改为只读 Console + CLI / HTTP API 响应。
+- Validation status: executor-owned oracles `rv-1`–`rv-4` and required regression gates have recorded passing evidence. The independent verifier has not yet run; its report remains explicitly `NOT RUN`, and both Human-Confirmed items remain open.
+
+## Change Log
+
+### 2026-12-09 · 创建 PRD 初稿
+- Type: initial-draft
+- Before: 尚无本需求 PRD。
+- After: 增加独立工作流、通用命令节点与本地任务管理的需求、范围与验证计划。
+- Reason: 记录 GitHub Issue #555 的目标行为和审阅边界。
+- Impact: 定义本文 §1、§2 和 §7.6 的初始基线。
+- Review: §1 解读与 §2 决策待用户确认。
+
+### 2026-12-09 · 收口人工交互入口
+- Type: scope-clarification
+- Before: 未明确人工响应的交互入口范围。
+- After: 仅交付通用 CLI + HTTP API，Console 不增加审片表单；视频剪辑作为首个验证样例。
+- Reason: 保持响应契约无 UI 耦合，为未来数字员工对话框复用同一入口。
+- Impact: Console 只读兼容本地运行，范围与当前 §2 决策二及 §7.1 一致。
+- Review: 该范围已写入初始需求记录；对应 §2 确认框仍待用户确认。
+
+### 2026-12-09 · 补回独立验收清单结构
+- Type: structure-repair
+- Before: 本 PRD 只有 §9 Acceptance Evidence Package，没有 runner 所需的 `## Acceptance Checklist` 独立章节。
+- After: 在文末新增与 §9 一致的 Human-Confirmed / Executor-Owned 清单；所有条目保持未勾选。
+- Reason: 自动执行器报告无法找到 Acceptance Checklist，无法判定本 PRD 的验收状态。
+- Impact: 仅恢复验收条目的机器可读位置，不改变功能范围、行为 oracle 或人审决策。
+- Review: 用户在 Part A §1 与 §2 的确认框仍由用户决定；本记录不代替确认。
+
+### 2026-12-09 · 明确只读 Console 的产物可见性
+- Type: implementation-clarification
+- Before: §7.1 将前端影响描述为仅类型兼容，但 §1 / §10 要求 Console 可查看本地运行产物路径。
+- After: 复用现有运行面板列出当前仓库最近运行，显示 `issue_number: null` 和节点 outputs；不增加审片响应表单。
+- Reason: 让 PRD 对 Console 只读任务追踪范围表述一致。
+- Impact: 仅扩展现有详情的只读呈现，不改变 CLI / HTTP 响应契约或审片入口决策。
+- Review: 对应截图和真实页面观察仍属于 `rv-1` / `rv-2`，待收集；用户人审项保持未勾选。
+
+### 2026-12-09 · 对齐 Console 只读与验证阻塞状态
+- Type: evidence-and-scope-reconciliation
+- Before: §1 / §10 部分文字将人工响应描述为 Console 能力；PRD 顶部仍标记未开始，未说明 `rv-2` 真实媒体与 Agent 验证缺口。
+- After: 明确人工响应仅通过 CLI / HTTP API 提交、Console 只读；记录已收集的真实页面和 CLI/API 证据，并将未完成的 `rv-2` 标记为验证阻塞。
+- Reason: 实现遵循 §2 决策二；真实 CLI 运行虽完成返工 / 通过和持久化核对，但 `.mp4` 是测试字节，Agent 节点也未在该运行中调用。
+- Impact: 保留完整媒体产物与无 Issue Agent 运行作为未完成验收，不降低原验收要求；`rv-1`、`rv-3`、`rv-4` 和通用验证清单仅在证据收集后勾选。
+- Review: 验证阻塞，待 Issue #555 后续补齐 `rv-2`；两项 Human-Confirmed 与 Part A 决策框均保持未勾选。
+
+### 2026-12-09 · 完成真实独立运行媒体闭环
+- Type: validation-reconciliation
+- Before: `rv-2` 使用占位媒体文件，且未执行无 Issue `agent.lifecycle` 节点，因此执行侧验收处于验证阻塞。
+- After: 受控本地 Agent executable stub 运行于真实 CLI workflow；工作流内 FFmpeg 生成并重生成 H.264 160×90、1 秒 MP4；CLI 提交 rework、HTTP API 提交 approved，新 CLI 进程读取到 `succeeded` 且 `issue_number: null`。
+- Reason: 补齐 §7.6 `rv-2` 指定的无 Issue Agent、真实命令产物、人工响应与跨进程持久化验证。
+- Impact: `rv-2` executor-owned 项现有证据并标记完成；Human-Confirmed 保持未勾选；独立 verifier 仍待 runner 执行。
+- Review: 执行侧验证已完成，PRD 状态改为待人工验收；verifier 报告未冒充 PASS。
+
+## Acceptance Checklist
+
+此处是 §9 Acceptance Evidence Package 的执行状态镜像。只有 §7.6 对应行为实际执行并将证据写入 `tasks/evidence/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes/` 后，才能勾选执行侧条目。
+
+### Human-Confirmed
+
+- [ ] 确认从零创建的 `video-pipeline` 工作流在 CLI 与 Console 中结构清晰可见（`rv-1`）。
+- [ ] 确认脱离 GitHub Issue 运行、真实媒体产物、CLI / HTTP API 人工退回返工与通过、Console 只读运行轨迹符合预期（`rv-2`）。
+
+### Executor-Owned
+
+- [x] `rv-1`：真实 CLI 创建、校验、展示工作流，并在 Console 渲染通过；证据：`rv-1-cli.txt`、`rv-1-console-workflow.png`。
+- [x] `rv-2`：真实独立运行、有效媒体文件由工作流命令生成、CLI / HTTP API 人工响应返工与通过、跨进程持久化核对通过；证据：`rv-2-end-to-end.txt`、`rv-2-fresh-run.json`、`rv-2-console-run-detail.png`。
+- [x] `rv-3`：命令失败/超时处理及旧 SQLite Issue 运行记录无损迁移回归通过；证据：`rv-3-failure-migration.txt`。
+- [x] `rv-4`：重复创建与非法命令规格负向拦截通过；证据：`rv-4-negative-cli.txt`。
+- [x] `just test` 与 `just lint` 通过，且随包 operator skill 与文档已同步；证据：verification plan / evidence report。

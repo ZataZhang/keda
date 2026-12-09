@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -10,12 +12,15 @@ import pytest
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
     WorkflowDefinition,
+    WorkflowEdge,
     WorkflowNode,
     WorkflowNodeKind,
     WorkflowRunState,
+    WorkflowRun,
 )
 from backend.core.use_cases.workflow_definitions import (
     AddWorkflowNodeRequest,
+    ApplyWorkflowRequest,
     CreateWorkflowRequest,
     WorkflowDefinitionError,
     WorkflowDefinitionService,
@@ -220,7 +225,6 @@ def test_workflow_validation_rejects_unbounded_cycle_and_missing_input() -> None
 
     with pytest.raises(WorkflowDefinitionError, match="缺少必填输入"):
         validate_workflow_definition(definition, {capability.id: capability})
-
     definition_payload = definition.model_dump(mode="json")
     bounded_cycle_definition = WorkflowDefinition.model_validate(
         definition_payload
@@ -245,6 +249,403 @@ def test_workflow_validation_rejects_unbounded_cycle_and_missing_input() -> None
     )
     with pytest.raises(WorkflowDefinitionError, match="必须声明正数 max_activations"):
         validate_workflow_definition(bounded_cycle_definition, {capability.id: capability})
+
+
+def test_tool_command_runs_argv_and_reports_artifact(tmp_path: Path) -> None:
+    """通用命令通过进程端口执行参数数组并确认产物。"""
+    import sys
+
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    output_path = tmp_path / "artifact.txt"
+    command_script = (
+        "from pathlib import Path; import sys; Path(sys.argv[1]).write_text('ok', encoding='utf-8')"
+    )
+    node = WorkflowNode(
+        id="render",
+        name="渲染文件",
+        kind=WorkflowNodeKind.TOOL,
+        capability="tool.command",
+        parameters={
+            "argv": [sys.executable, "-c", command_script, str(output_path)],
+            "expected_outputs": ["artifact.txt"],
+        },
+    )
+    context = SimpleNamespace(
+        node=node,
+        inputs={},
+        repository_root=tmp_path,
+    )
+
+    from backend.engines.agent_runner.workflow_local_capabilities import run_local_command
+
+    outcome = run_local_command(context, SubprocessRunner())
+
+    assert outcome.result == "succeeded"
+    assert output_path.read_text(encoding="utf-8") == "ok"
+    assert outcome.outputs["artifacts"] == [str(output_path)]
+
+
+def test_tool_command_failure_preserves_exit_code_and_stderr(tmp_path: Path) -> None:
+    """非零命令结果走 failed 分支并保留 stderr。"""
+    import sys
+
+    from backend.engines.agent_runner.workflow_local_capabilities import run_local_command
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    node = WorkflowNode(
+        id="failing-command",
+        name="失败命令",
+        kind=WorkflowNodeKind.TOOL,
+        capability="tool.command",
+        parameters={
+            "argv": [
+                sys.executable,
+                "-c",
+                "import sys; print('command failed', file=sys.stderr); sys.exit(17)",
+            ]
+        },
+    )
+    outcome = run_local_command(
+        SimpleNamespace(node=node, inputs={}, repository_root=tmp_path),
+        SubprocessRunner(),
+    )
+    assert outcome.result == "failed"
+    assert outcome.outputs["exit_code"] == 17
+    assert "command failed" in outcome.outputs["stderr_tail"]
+
+
+def test_tool_command_uses_explicit_environment_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """通用命令仅透传基础环境与显式列出的额外变量。"""
+    import sys
+
+    from backend.engines.agent_runner.workflow_local_capabilities import run_local_command
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    monkeypatch.setenv("WORKFLOW_COMMAND_ALLOWED", "visible")
+    monkeypatch.setenv("WORKFLOW_COMMAND_SECRET", "hidden")
+    node = WorkflowNode(
+        id="check-environment",
+        name="检查命令环境",
+        kind=WorkflowNodeKind.TOOL,
+        capability="tool.command",
+        parameters={
+            "argv": [
+                sys.executable,
+                "-c",
+                "import os; print(os.getenv('WORKFLOW_COMMAND_ALLOWED')); "
+                "print(os.getenv('WORKFLOW_COMMAND_SECRET'))",
+            ],
+            "env_allowlist": ["WORKFLOW_COMMAND_ALLOWED"],
+        },
+    )
+    outcome = run_local_command(
+        SimpleNamespace(node=node, inputs={}, repository_root=tmp_path),
+        SubprocessRunner(),
+    )
+    assert outcome.outputs["stdout_tail"].splitlines() == ["visible", "None"]
+
+
+def test_tool_command_timeout_is_recorded_as_failure(tmp_path: Path) -> None:
+    """本地命令超时返回 failed 并记录 timeout 标记。"""
+    import sys
+
+    from backend.engines.agent_runner.workflow_local_capabilities import run_local_command
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    node = WorkflowNode(
+        id="timed-command",
+        name="超时命令",
+        kind=WorkflowNodeKind.TOOL,
+        capability="tool.command",
+        parameters={
+            "argv": [sys.executable, "-c", "import time; time.sleep(10)"],
+            "timeout_seconds": 1,
+        },
+    )
+    outcome = run_local_command(
+        SimpleNamespace(node=node, inputs={}, repository_root=tmp_path),
+        SubprocessRunner(),
+    )
+    assert outcome.result == "failed"
+    assert outcome.outputs["timed_out"] is True
+    assert "命令超时" in outcome.outputs["stderr_tail"]
+
+
+def test_human_review_response_resumes_standalone_workflow(tmp_path: Path) -> None:
+    """无 Issue 运行接收人工通过响应并推进后继节点。"""
+    from datetime import datetime, timedelta, timezone
+
+    waiting_capability = workflow_capability_catalog()["wait.human_review"]
+    completed_capability = WorkflowCapability(
+        id="test.complete",
+        version="1",
+        name="测试完成",
+        kind=WorkflowNodeKind.TOOL,
+        description="结束测试流程。",
+        outputs={"completed": "完成"},
+        recovery="idempotent",
+    )
+    definition = WorkflowDefinition(
+        id="standalone-review",
+        revision="pending",
+        trigger="local",
+        nodes=(
+            WorkflowNode(
+                id="start",
+                name="开始",
+                kind=WorkflowNodeKind.TOOL,
+                capability=completed_capability.id,
+            ),
+            WorkflowNode(
+                id="review",
+                name="人工检查",
+                kind=WorkflowNodeKind.WAIT,
+                capability=waiting_capability.id,
+                max_activations=2,
+            ),
+            WorkflowNode(
+                id="finish",
+                name="结束",
+                kind=WorkflowNodeKind.TOOL,
+                capability=completed_capability.id,
+            ),
+        ),
+        edges=(
+            WorkflowEdge(source="start", on_result="completed", target="review"),
+            WorkflowEdge(source="review", on_result="approved", target="finish"),
+            WorkflowEdge(source="review", on_result="rework", target="review"),
+        ),
+    )
+
+    class _HumanWaitExecutor:
+        def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            wait_until = datetime.now(timezone.utc) + timedelta(days=5)
+            return WorkflowInvocationPlan(
+                execute=lambda: WorkflowExecutionOutcome(
+                    result="waiting",
+                    outputs={"prompt": "检查文件"},
+                    state="waiting",
+                    checkpoint={"kind": "human_review"},
+                    resume_after=wait_until.isoformat(),
+                    deadline=wait_until.isoformat(),
+                )
+            )
+
+    class _CompletedExecutor:
+        def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            return WorkflowInvocationPlan(
+                execute=lambda: WorkflowExecutionOutcome(result="completed", outputs={"done": True})
+            )
+
+    run_store = SqliteWorkflowRunStore(tmp_path / "standalone-review.db")
+    execution_service = WorkflowExecutionService(
+        run_store,
+        {
+            waiting_capability.id: waiting_capability,
+            completed_capability.id: completed_capability,
+        },
+        {
+            waiting_capability.id: _HumanWaitExecutor(),
+            completed_capability.id: _CompletedExecutor(),
+        },
+    )
+    workflow_run = execution_service.start_run(
+        repository_id="repo-local",
+        workflow_definition=definition,
+        trigger_inputs={"topic": "测试"},
+    )
+    waiting_run = execution_service.process_run(workflow_run.run_id, tmp_path)
+    assert waiting_run.state is WorkflowRunState.WAITING
+    rework_run = execution_service.submit_human_review(
+        workflow_run.run_id,
+        tmp_path,
+        decision="rework",
+        feedback="字幕太快",
+    )
+    assert rework_run.state is WorkflowRunState.WAITING
+    review_executions = [
+        execution
+        for execution in run_store.list_executions(workflow_run.run_id)
+        if execution.node_id == "review"
+    ]
+    assert review_executions[0].outputs["feedback"] == "字幕太快"
+    completed_run = execution_service.submit_human_review(
+        workflow_run.run_id,
+        tmp_path,
+        decision="approved",
+    )
+    assert completed_run.issue_number is None
+    assert completed_run.state is WorkflowRunState.SUCCEEDED
+    review_executions = [
+        execution
+        for execution in run_store.list_executions(workflow_run.run_id)
+        if execution.node_id == "review"
+    ]
+    completed_review_execution = max(
+        review_executions,
+        key=lambda execution: execution.activation_index,
+    )
+    assert completed_review_execution.outputs["decision"] == "approved"
+
+
+def test_old_workflow_run_table_migrates_without_losing_issue_history(tmp_path: Path) -> None:
+    """旧表可空化后保留带 Issue 的运行记录。"""
+    database_path = tmp_path / "legacy-workflows.db"
+    workflow_definition = WorkflowDefinition(
+        id="legacy-flow",
+        revision="legacy-revision",
+        trigger="issue",
+        nodes=(
+            WorkflowNode(
+                id="entry",
+                name="入口",
+                kind=WorkflowNodeKind.TOOL,
+                capability="runner.claim",
+            ),
+        ),
+    )
+    legacy_run = WorkflowRun(
+        run_id="legacy-run",
+        repository_id="repo-1",
+        issue_number=555,
+        workflow_id=workflow_definition.id,
+        revision=workflow_definition.revision,
+        definition_digest="legacy-digest",
+        frozen_definition=workflow_definition,
+        state=WorkflowRunState.PENDING,
+        created_at="2026-12-09T00:00:00+00:00",
+        updated_at="2026-12-09T00:00:00+00:00",
+    )
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            "CREATE TABLE workflow_runs (run_id TEXT PRIMARY KEY, repository_id TEXT NOT NULL, "
+            "issue_number INTEGER NOT NULL, workflow_id TEXT NOT NULL, revision TEXT NOT NULL, "
+            "definition_digest TEXT NOT NULL, frozen_definition_json TEXT NOT NULL, "
+            "trigger_inputs_json TEXT NOT NULL, invocation_overrides_json TEXT NOT NULL, "
+            "state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
+            "current_commit TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE workflow_node_executions (execution_id TEXT PRIMARY KEY, "
+            "run_id TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE, "
+            "node_id TEXT NOT NULL, activation_index INTEGER NOT NULL, state TEXT NOT NULL, "
+            "input_fingerprint TEXT NOT NULL, inputs_json TEXT NOT NULL, outputs_json TEXT NOT NULL, "
+            "result TEXT, checkpoint_json TEXT, resume_after TEXT, deadline TEXT, "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO workflow_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                legacy_run.run_id,
+                legacy_run.repository_id,
+                legacy_run.issue_number,
+                legacy_run.workflow_id,
+                legacy_run.revision,
+                legacy_run.definition_digest,
+                json.dumps(workflow_definition.model_dump(mode="json")),
+                "{}",
+                "{}",
+                legacy_run.state.value,
+                legacy_run.created_at,
+                legacy_run.updated_at,
+                None,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO workflow_node_executions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-execution",
+                legacy_run.run_id,
+                "entry",
+                1,
+                "pending",
+                "fingerprint",
+                "{}",
+                "{}",
+                None,
+                None,
+                None,
+                None,
+                legacy_run.created_at,
+                legacy_run.updated_at,
+            ),
+        )
+
+    migrated_store = SqliteWorkflowRunStore(database_path)
+
+    migrated_run = migrated_store.get_run("legacy-run")
+    with sqlite3.connect(database_path) as connection:
+        issue_number_column = next(
+            column
+            for column in connection.execute("PRAGMA table_info(workflow_runs)")
+            if column[1] == "issue_number"
+        )
+        preserved_execution_count = connection.execute(
+            "SELECT COUNT(*) FROM workflow_node_executions"
+        ).fetchone()[0]
+    assert migrated_run is not None
+    assert migrated_run.issue_number == 555
+    assert issue_number_column[3] == 0
+    assert preserved_execution_count == 1
+
+
+def test_apply_create_requires_new_id_and_valid_command(tmp_path: Path) -> None:
+    """从零创建定义成功，重复创建和空命令在保存前拒绝。"""
+    service = WorkflowDefinitionService(
+        JsonWorkflowDefinitionRepository(), workflow_capability_catalog()
+    )
+    workflow_definition = WorkflowDefinition(
+        id="local-command-flow",
+        revision="pending",
+        trigger="manual",
+        nodes=(
+            WorkflowNode(
+                id="command",
+                name="执行本地命令",
+                kind=WorkflowNodeKind.TOOL,
+                capability="tool.command",
+                parameters={"argv": ["python3", "-c", "print('ok')"]},
+            ),
+        ),
+    )
+    created_definition = service.apply(
+        ApplyWorkflowRequest(
+            tmp_path,
+            workflow_definition,
+            expected_revision=None,
+            create_if_missing=True,
+        )
+    )
+    assert created_definition.id == workflow_definition.id
+    with pytest.raises(FileExistsError, match="已存在"):
+        service.apply(
+            ApplyWorkflowRequest(
+                tmp_path,
+                workflow_definition,
+                expected_revision=None,
+                create_if_missing=True,
+            )
+        )
+    invalid_definition = workflow_definition.model_copy(
+        update={
+            "id": "invalid-command-flow",
+            "nodes": (
+                workflow_definition.nodes[0].model_copy(update={"parameters": {"argv": []}}),
+            ),
+        }
+    )
+    with pytest.raises(WorkflowDefinitionError, match="非空字符串数组"):
+        service.apply(
+            ApplyWorkflowRequest(
+                tmp_path,
+                invalid_definition,
+                expected_revision=None,
+                create_if_missing=True,
+            )
+        )
 
 
 class _CheckpointExecutor:

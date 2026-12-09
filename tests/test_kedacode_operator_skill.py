@@ -516,7 +516,17 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
     ("workflow", "show"): {"--repo", "--json"},
     ("workflow", "validate"): {"--repo"},
     ("workflow", "create"): {"--from", "--repo", "--json"},
-    ("workflow", "apply"): {"--file", "--expected-revision", "--repo", "--json"},
+    ("workflow", "apply"): {
+        "--file",
+        "--expected-revision",
+        "--create",
+        "--repo",
+        "--json",
+    },
+    ("workflow", "run"): {"--input", "--detach", "--repo", "--json"},
+    ("workflow", "runs"): {"--workflow", "--state", "--standalone", "--repo", "--json"},
+    ("workflow", "run-show"): {"--repo", "--json"},
+    ("workflow", "respond"): {"--decision", "--feedback", "--repo", "--json"},
     ("workflow", "connect"): {
         "--from",
         "--on",

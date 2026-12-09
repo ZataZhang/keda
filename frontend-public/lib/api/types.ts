@@ -1168,11 +1168,20 @@ export type WorkflowCapabilityEntry = {
 };
 
 /** 持久化工作流运行详情。 */
+export type WorkflowRunSummary = {
+  run_id: string;
+  repository_id: string;
+  issue_number: number | null;
+  workflow_id: string;
+  state: string;
+  created_at: string;
+};
+
 export type WorkflowRunDetail = {
   run: {
     run_id: string;
     repository_id: string;
-    issue_number: number;
+    issue_number: number | null;
     workflow_id: string;
     revision: string;
     definition_digest: string;

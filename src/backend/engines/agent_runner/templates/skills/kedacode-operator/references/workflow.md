@@ -14,11 +14,15 @@ kc workflow create <id> --from delivery --repo <repository> --json
 
 Before editing, read the current revision. `node add`, `node update`, `connect`, and `apply` require `--expected-revision`; reread after every successful write. Definitions are stored under `.kedacode/workflows/`. A conflict means another writer changed the definition; inspect the new revision and reapply the intended change.
 
+Create a custom definition without copying a template with `kc workflow apply --create --file <definition.json>`. For updates, use `--expected-revision`; do not combine the two flags. `kc workflow show <id>` displays node and edge summaries in table output. `tool.command` runs an `argv` array without a shell, with a bounded timeout and repository-contained working/output paths. Extra environment variables are passed only when listed in `env_allowlist`. `{{inputs.path.to.value}}` placeholders read the node's resolved inputs.
+
 ## Run and resume
 
 `kc run --issue <N> --workflow <id>` requires a single open Issue and preserves the normal repository, authentication, and claim checks. It refuses to create a workflow run while Issue dependencies are unsatisfied. Do not combine it with `--all-ready`, a PRD path, dry-run, `--fast-merge`, or `--direct-pr`. Existing `kc run` without `--workflow` continues to use the default lifecycle.
 
 Use `kc workflow resume --run <run-id>` to continue a saved run. A pending or waiting run may return exit code `5`; this is not a completed run. A daemon can continue due waiting nodes while it is running. Unknown Agent outcomes are not replayed automatically; inspect the saved session and worktree before deciding how to proceed. Tool recovery first checks the saved target and existing external-operation ledger.
+
+Start a local run without a GitHub Issue with `kc workflow run <workflow-id> --input '<json>'`. Use `--detach` to create it without immediate execution. `kc workflow runs`, `run-show`, and `respond --decision approved|rework [--feedback ...]` manage persisted runs and generic human waits. The same wait response is available at `POST /v1/agent-runner/workflow-runs/{run_id}/respond`; Console run details remain read-only.
 
 The read-only Console panels are in **Repositories → Lifecycle**. They show definitions and capability metadata, plus node history, checkpoints, and effective Agent configuration for a run. Existing preset and stage binding controls remain the editing surface for those settings. The sidebar **Nodes** page lists the same Agent / Tool / Wait capability catalog as `kc workflow capabilities` (read-only, filterable by kind).
 
