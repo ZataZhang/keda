@@ -155,7 +155,7 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 ## 8. Delivery Dependencies
 - Depends on tasks/issues: #555
 - Gate type: hard
-- Sequence: via-main
+- Sequence: stack
 
 - **Hard Dependency**：[P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md](P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md)（`#555`）——需等待其合并至 `main` 后再基于其 `WorkflowRun`（无 Issue）与 `wait.human_review` 契约实施本 PRD。
 
