@@ -239,45 +239,6 @@ lint mode="": _check-completion
 docs-serve port="8000": _check-completion
     WATCHDOG_USE_POLLING=1 uv run mkdocs serve -a 127.0.0.1:{{port}}
 
-# Open the local read-only file & diff viewer.
-# The service binds the loopback address only, serves read requests only, and
-# never writes to the repository being viewed. It stays resident for a fast
-# second launch and recycles itself after an idle timeout.
-# Usage:
-#   just view                    # open straight into the diff (改动) view at the repo root
-#   just view <path>             # open into the diff view, focused on a changed file
-#   just view --files            # open into the files view instead
-#   just view --diff             # diff view (already the default; kept as an explicit flag)
-#   just view --stop             # recycle this repository's resident instance
-#
-# The diff view always lists all three sections (已暂存 / 未暂存 / 未跟踪); there is no
-# CLI switch for picking one, and no baseline selector — the working tree is the only
-# comparison, divided by the git index.
-#
-# 这两条 recipe 刻意写成普通单行而不是 `#!/usr/bin/env bash` shebang：`just` 执行
-# shebang recipe 每次要多花约 200ms 起一个临时脚本，而 `just view` 的复用命中路径
-# 有 150ms 的进程侧耗时预算。
-#
-# 同理，解释器优先直连项目 venv 而不是走 `uv run`：`uv run --no-sync` 每次仍要做一遍
-# 项目解析，本机实测多花 20–37ms。解释器还没建出来（尚未 `just sync`）时退回 `uv run`，
-# 由 uv 负责建环境。
-#
-# `-S`（跳过 site 初始化）同样是冲着这 150ms 去的：site 初始化要扫一堆路径与 .pth
-# 文件，本机实测空载只省约 1.5ms，但在 CPU 被别的进程挤占时省约 30ms（2026-09-21 实测：
-# 空载 `python -c pass` 9.4ms、加 -S 7.9ms；负载约 17 时约 50–100ms、加 -S 约 20–30ms）。
-# 预算真正吃紧的正是机器忙的时候，所以这个开关留着。
-# 代价是这条入口进程里没有 site-packages，因此它只能 import 标准库与同目录的
-# instance.py——由 tests/guards/shared/test_view_launch_entry.py 守住。
-# 服务进程由 launch.py 以不带 `-S` 的方式单独拉起，语法高亮依赖照常可用。
-_view_python := if os_family() == "windows" { justfile_directory() / ".venv/Scripts/python.exe" } else { justfile_directory() / ".venv/bin/python" }
-
-view *args:
-    exec {{ if path_exists(_view_python) == "true" { quote(_view_python) } else { "uv run --no-sync python" } }} -S "{{justfile_directory()}}/scripts/shared/view/launch.py" {{args}}
-
-# Thin alias: open the viewer in the diff view (already the default).
-diff *args:
-    exec just view --diff {{args}}
-
 # Remove cache files and build artifacts
 clean:
     @echo "Cleaning cache files..."
@@ -376,7 +337,7 @@ staged_changes:
 #   just worktree -r [<feature>] [base=main] [flags]  # rebase-merge（线性历史，无 merge commit）
 #   just worktree --doctor [branch] [--gc] [--yes]    # doctor / 孤儿库盘点与回收
 #   just worktree --prune [--dry-run] [--yes] [--force] [--base <branch>]
-#                                                     # 批量清理已并入 base 的分支及其 worktree
+#                                                     # 清理已并入 base 或本地提交仍由远端保留的分支
 worktree arg1 arg2="" arg3="" arg4="" arg5="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -497,8 +458,8 @@ worktree arg1 arg2="" arg3="" arg4="" arg5="":
         exit 0
     fi
 
-    # --prune: 批量清理已并入 base 的分支及其 worktree
-    #          （--dry-run 只列计划，--yes 跳过确认，--force 纳入远端已删但有独有提交的分支）
+    # --prune: 清理已并入 base 或本地提交仍由远端保留的分支
+    #          （--dry-run 只列计划，--yes 跳过确认，--force 纳入上游已删且仍有独有提交的分支）
     if [ "{{arg1}}" = "--prune" ]; then
         prune_args=(./scripts/shared/worktree/merge.sh --prune)
         for raw_arg in "{{arg2}}" "{{arg3}}" "{{arg4}}" "{{arg5}}"; do
@@ -510,10 +471,10 @@ worktree arg1 arg2="" arg3="" arg4="" arg5="":
         exit 0
     fi
 
-    # Default: create/enter worktree
+    # Default: create/enter worktree (auto-skip interactive shell when non-TTY)
     branch_name="{{arg1}}"
     worktree_command=(./scripts/shared/worktree/create.sh "$branch_name")
-    enter_shell_value="true"
+    enter_shell_value="auto"
     expect_code_command="false"
     expect_base_branch="false"
     expect_checkout_source="false"
@@ -613,6 +574,14 @@ worktree arg1 arg2="" arg3="" arg4="" arg5="":
     done
 
     "${worktree_command[@]}"
+
+    if [ "$enter_shell_value" = "auto" ]; then
+        if [ -t 0 ] && [ -t 1 ]; then
+            enter_shell_value="true"
+        else
+            enter_shell_value="false"
+        fi
+    fi
 
     if [ "$enter_shell_value" = "true" ]; then
         target_worktree_path="$(git worktree list --porcelain \
@@ -939,6 +908,7 @@ implement prd_file ai_tool prompt="":
 #   just ai tag <name> kimi "custom prompt"   # use kimi with a custom prompt, then push
 # pr 由当前会话准备上下文，确定性脚本负责 Git/GitHub 操作。
 #   just ai pr <context.json> [auto|only|confirm] [wait-seconds]
+#     从独立 worktree 调用，避免切换主工作区。
 ai subcommand arg1="" arg2="" arg3="" :
     #!/usr/bin/env bash
     set -euo pipefail
@@ -976,7 +946,7 @@ ai subcommand arg1="" arg2="" arg3="" :
             echo "  just ai commit                  # run just test, then commit"
             echo "  just ai push                    # run just test, then commit and push"
             echo "  just ai implement <prd-file>    # implement a PRD"
-            echo "  just ai pr <context.json>       # publish task/PR, detect merge readiness, return to default after merge"
+            echo "  just ai pr <context.json>       # publish task/PR; after merge, return to default only in primary worktree"
             echo "  just ai tag [name]              # tag & push (no name = auto-bump patch, e.g. v0.1.2 -> v0.1.3; default: claude)"
             exit 1
             ;;
@@ -988,17 +958,18 @@ ai subcommand arg1="" arg2="" arg3="" :
 # tasks/pending 时亮 ⛔ blocked by，已交付显示 ✔ deps ok）与运行态（ACTIVITY 列）。
 # 清单进度、依赖满足与 verifier 结论均为从文件内容推断的启发式结果，看板只用于
 # 快速定位，最终判断以 PRD 正文与证据文件原文为准。
-# 归档只代表执行侧交付完成，人工验收是另一条轴线：已归档（含分支里已归档、只差合并）
-# 且验收状态横幅为 🧍 待人工验收的 PRD 单列为 AWAITING HUMAN 段并附等待时长，不再
-# 混进 PENDING / ARCHIVE；pending 里残留的 🧍 是重开后没复位的陈旧横幅，仍留在 PENDING。
+# 归档只代表代码落地：已归档（含分支里已归档、只差合并）且横幅为 ⏸️ 验证阻塞
+# 或 🧍 待人工验收的 PRD 分别单列为 VALIDATION BLOCKED / AWAITING HUMAN，不再混进
+# PENDING / ARCHIVE；pending 里残留的这两种横幅仍留在 PENDING。
 # 执行锁：开工前必须先领锁（just prd start），他人新鲜锁会被拒绝；锁的唯一事实
 # 源在主仓库 tasks/evidence/<prd-stem>/active.lock，各 worktree 共享同一视图。
 # Usage:
-#   just prd status            # pending 逐条列出，archive 按月折叠，AWAITING HUMAN 单列
+#   just prd status            # pending 逐条列出（字段块），archive 按月折叠，AWAITING HUMAN 单列
 #   just prd status all        # 展开 archive 每条
 #   just prd status pending    # 只看 pending（有待人工验收项时仍附上 AWAITING HUMAN）
 #   just prd status archive    # 只看 archive（按月折叠，同样附上 AWAITING HUMAN）
-#   just prd status <scope> --detail   # 在每个 PRD 行下追加标题与描述摘要
+#   just prd status <scope> --table    # 切回一行一条的对齐宽表格（默认逐条字段块）
+#   just prd status <scope> --detail   # 在每条 PRD 标题下追加描述摘要行
 #   just prd start <prd-file> [--tool <名称>] [--branch <名称>]   # 领取执行锁
 #   just prd heartbeat <prd-file>                                 # 续期自己的锁
 #   just prd release <prd-file> [--force]                         # 释放执行锁
@@ -1058,7 +1029,8 @@ prd subcommand scope="" *extra_args:
             echo "  just prd status all      # expand every archived PRD"
             echo "  just prd status pending  # only tasks/pending (plus AWAITING HUMAN when non-empty)"
             echo "  just prd status archive  # only tasks/archive (plus AWAITING HUMAN when non-empty)"
-            echo "  just prd status <scope> --detail   # append title + summary under each PRD row"
+            echo "  just prd status <scope> --detail   # append description lines under each PRD title"
+            echo "  just prd status <scope> --table    # wide one-row-per-PRD table (default is field blocks)"
             echo "  just prd start <prd-file> [--tool <名称>] [--branch <名称>]  # claim execution lock"
             echo "  just prd heartbeat <prd-file>                              # renew own lock"
             echo "  just prd release <prd-file> [--force]                      # release lock"
@@ -1423,12 +1395,12 @@ test type="local": _check-completion
     # `just test` has no watchdog of its own, and its real failure mode is the
     # top-level process exiting while a lint or pytest subtree stays alive: three
     # hand-run `just test` trees were once still resident 14 hours later. Both
-    # heavy steps therefore run under with_timeout.py, which tears the whole
-    # process group down instead of only the top process. These budgets exist to
+    # heavy steps therefore run under with_timeout.py, which reaps the whole
+    # process tree. Keep dependency sync inside the timeout. These budgets
     # tell a hang apart from slow work, so they are deliberately generous — a
     # healthy run never reaches them. Projects with a slower suite raise
     # JUST_TEST_TIMEOUT_SECONDS in their own .env or shell.
-    with_timeout=(python3 ./scripts/shared/just/with_timeout.py)
+    with_timeout=(uv run --no-sync python ./scripts/shared/just/with_timeout.py)
     lint_timeout_seconds="${JUST_LINT_TIMEOUT_SECONDS:-1800}"
     pytest_timeout_seconds="${JUST_TEST_TIMEOUT_SECONDS:-3600}"
 
@@ -1450,9 +1422,11 @@ test type="local": _check-completion
         # /dev/null made runner failures undiagnosable — see freshai Issue #99.
         echo "🔍 Running full lint checks..."
         lint_output_file="$(mktemp)"
-        if ! SKIP=check-test-flag "${with_timeout[@]}" "$lint_timeout_seconds" \
-            just lint --full >"$lint_output_file" 2>&1; then
-            echo "ERROR: Lint failed. Fix lint errors before running tests."
+        lint_exit_code=0
+        SKIP=check-test-flag "${with_timeout[@]}" "$lint_timeout_seconds" \
+            just lint --full >"$lint_output_file" 2>&1 || lint_exit_code=$?
+        if [ "$lint_exit_code" -ne 0 ]; then
+            echo "ERROR: Lint failed (exit code $lint_exit_code). Fix lint errors before running tests."
             echo "   Run: just lint --full"
             echo "--- just lint --full output (last 200 lines) ---"
             tail -n 200 "$lint_output_file"
@@ -1515,8 +1489,12 @@ test type="local": _check-completion
     # 故上面两个数组统一用 ${arr[@]+"${arr[@]}"} 形式展开，允许它们为空。
     pytest_exit_code=0
     if [ "{{type}}" = "all" ]; then
+        all_test_targets=(tests/)
+        if [ -d packages/oidc-client/tests ]; then
+            all_test_targets+=(packages/oidc-client/tests/)
+        fi
         "${with_timeout[@]}" "$pytest_timeout_seconds" \
-            uv run pytest tests/ -v -m '' \
+            uv run pytest ${all_test_targets[@]+"${all_test_targets[@]}"} -v -m '' \
             ${full_test_flags[@]+"${full_test_flags[@]}"} || pytest_exit_code=$?
     elif [ "{{type}}" = "real" ]; then
         "${with_timeout[@]}" "$pytest_timeout_seconds" \
@@ -1540,6 +1518,13 @@ test type="local": _check-completion
         "${with_timeout[@]}" "$pytest_timeout_seconds" \
             uv run pytest "$local_test_target" "$pytest_verbosity_flag" \
             ${local_test_flags[@]+"${local_test_flags[@]}"} || pytest_exit_code=$?
+        if [ -d packages/oidc-client/tests ]; then
+            echo "🔍 Running local OIDC package tests..."
+            "${with_timeout[@]}" "$pytest_timeout_seconds" \
+                uv run pytest packages/oidc-client/tests "$pytest_verbosity_flag" \
+                -n0 -p no:cacheprovider \
+                -m 'not slow and not real_api and not redis' || pytest_exit_code=$?
+        fi
     fi
 
     if [ "$pytest_exit_code" -ne 0 ]; then
@@ -1613,3 +1598,32 @@ e2e-report:
 # Password is prompted interactively at compression time; required again to extract.
 export-env-encrypted:
     ./scripts/shared/secrets/export_env_encrypted.sh
+
+
+# 幂等写入本地开发测试数据（如测试普通用户），严格禁止在生产环境运行。
+# 各派生项目在 scripts/dev/seed_dev_data.py 中实现自己的建号与基础数据逻辑。
+seed-dev *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{justfile_directory()}}"
+    if [[ "${APP_ENV:-}" == "production" || "${ENV:-}" == "production" ]]; then
+        echo "❌ 禁止在生产环境运行 just seed-dev" >&2
+        exit 1
+    fi
+    seed_script="scripts/dev/seed_dev_data.py"
+    if [[ ! -f "$seed_script" ]]; then
+        echo "未找到 $seed_script。" >&2
+        echo "请在项目中创建幂等的 scripts/dev/seed_dev_data.py，用于在本地开发库写入测试账号。" >&2
+        exit 2
+    fi
+    if [[ -f ".env" ]]; then
+        set -a; source ".env"; set +a
+    fi
+    if [[ -f ".env.local" ]]; then
+        set -a; source ".env.local"; set +a
+    fi
+    if [[ "${APP_ENV:-}" == "production" || "${ENV:-}" == "production" ]]; then
+        echo "❌ 检测到 .env 中 APP_ENV=production，拒绝运行 just seed-dev" >&2
+        exit 1
+    fi
+    uv run python "$seed_script" {{args}}
