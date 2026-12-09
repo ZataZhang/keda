@@ -15,6 +15,9 @@ from backend.core.shared.models.workflow import (
     WorkflowDefinition,
     WorkflowEdge,
     WorkflowNode,
+    is_safe_workflow_env_allowlist,
+    is_safe_workflow_output_path,
+    is_safe_workflow_relative_path,
     workflow_definition_digest,
 )
 
@@ -39,6 +42,7 @@ class ApplyWorkflowRequest:
     repository_root: Path
     definition: WorkflowDefinition
     expected_revision: str | None
+    create_if_missing: bool = False
 
 
 @dataclass(frozen=True)
@@ -173,8 +177,18 @@ class WorkflowDefinitionService:
             )
         except FileNotFoundError:
             existing_source = "missing"
+        if request.create_if_missing and request.expected_revision is not None:
+            raise WorkflowDefinitionError("--create 不能与 --expected-revision 同时使用。")
+        if existing_source == "missing" and not request.create_if_missing:
+            raise FileNotFoundError(f"工作流 {request.definition.id} 不存在；新建请使用 --create。")
+        if existing_source != "missing" and request.create_if_missing:
+            raise FileExistsError(
+                f"工作流 ID {request.definition.id} 已存在；更新请使用 --expected-revision。"
+            )
         if existing_source == "builtin":
             raise FileExistsError(f"内置工作流 {request.definition.id} 不能覆盖。")
+        if existing_source == "repository" and request.expected_revision is None:
+            raise WorkflowDefinitionError("更新已有工作流必须提供 --expected-revision。")
         versioned_definition = with_workflow_revision(request.definition)
         validate_workflow_definition(versioned_definition, self._capabilities)
         return self._repository.save_definition(
@@ -341,6 +355,39 @@ def validate_workflow_definition(
                 raise WorkflowDefinitionError(
                     f"节点 {workflow_node.id} 的参数 {parameter_name} 只接受："
                     f"{', '.join(str(value) for value in allowed_values)}。"
+                )
+        if workflow_node.capability == "tool.command":
+            argv = workflow_node.parameters.get("argv")
+            if (
+                not isinstance(argv, list)
+                or not argv
+                or any(not isinstance(argument, str) or not argument.strip() for argument in argv)
+            ):
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 tool.command argv 必须是非空字符串数组。"
+                )
+            cwd_value = workflow_node.parameters.get("cwd", ".")
+            if not isinstance(cwd_value, str) or not is_safe_workflow_relative_path(cwd_value):
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 tool.command cwd 必须是仓库内相对路径。"
+                )
+            timeout_value = workflow_node.parameters.get("timeout_seconds", 300)
+            if type(timeout_value) is not int or not 1 <= timeout_value <= 3600:
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 tool.command timeout_seconds 必须在 1 到 3600 之间。"
+                )
+            expected_outputs = workflow_node.parameters.get("expected_outputs", [])
+            if not isinstance(expected_outputs, list) or any(
+                not isinstance(output_path, str) or not is_safe_workflow_output_path(output_path)
+                for output_path in expected_outputs
+            ):
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 tool.command expected_outputs 必须是相对路径或输入路径模板数组。"
+                )
+            env_allowlist = workflow_node.parameters.get("env_allowlist", [])
+            if not is_safe_workflow_env_allowlist(env_allowlist):
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 tool.command env_allowlist 必须是环境变量名数组。"
                 )
 
     edges_by_source_result: set[tuple[str, str]] = set()

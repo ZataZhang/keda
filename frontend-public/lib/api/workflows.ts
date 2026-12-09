@@ -3,9 +3,28 @@ import type {
   WorkflowCapabilityEntry,
   WorkflowDefinitionEntry,
   WorkflowRunDetail,
+  WorkflowRunSummary,
 } from "./types";
 
 const BASE_PATH = "/v1/agent-runner";
+
+/**
+ * 读取当前 Console 仓库视角的最近工作流运行。
+ *
+ * @param repoId - 可选的仓库注册 ID。
+ * @returns 最近工作流运行摘要。
+ */
+export async function fetchWorkflowRuns(repoId?: string): Promise<WorkflowRunSummary[]> {
+  const searchParams = new URLSearchParams();
+  if (repoId) {
+    searchParams.set("repo_id", repoId);
+  }
+  const queryString = searchParams.toString();
+  const response = await get<{ runs: WorkflowRunSummary[] }>(
+    `${BASE_PATH}/workflow-runs${queryString ? `?${queryString}` : ""}`,
+  );
+  return response.runs;
+}
 
 /**
  * 从工作流定义 API 读取流程列表。

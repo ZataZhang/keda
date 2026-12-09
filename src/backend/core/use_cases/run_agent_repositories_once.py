@@ -248,8 +248,12 @@ def process_resumable_workflows(
                 repository_id=context.repo_id,
                 repository_root=context.repo_path,
                 config=context.config,
-                issue=github_client.get_issue(active_run.issue_number),
-                github_client=github_client,
+                issue=(
+                    github_client.get_issue(active_run.issue_number)
+                    if active_run.issue_number is not None
+                    else None
+                ),
+                github_client=(github_client if active_run.issue_number is not None else None),
                 process_runner=process_runner,
                 recovery_store=getattr(github_client, "recovery_store", None),
                 content_generator=content_generator,
@@ -262,4 +266,6 @@ def process_resumable_workflows(
             )
         except Exception:  # noqa: BLE001 - 单条运行失败时，其余工作流仍可调度。
             _logger.exception("Could not dispatch workflow run %s.", active_run.run_id)
-    return frozenset(active_run.issue_number for active_run in active_runs)
+    return frozenset(
+        active_run.issue_number for active_run in active_runs if active_run.issue_number is not None
+    )

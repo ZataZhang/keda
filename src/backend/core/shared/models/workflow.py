@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from pathlib import PurePath, PureWindowsPath
 from enum import StrEnum
 from typing import Literal
 
@@ -105,7 +107,7 @@ class WorkflowRun(BaseModel):
 
     run_id: str
     repository_id: str
-    issue_number: int
+    issue_number: int | None = None
     workflow_id: str
     revision: str
     definition_digest: str
@@ -164,3 +166,32 @@ def workflow_definition_digest(definition: WorkflowDefinition) -> str:
         separators=(",", ":"),
     )
     return hashlib.sha256(canonical_definition_json.encode("utf-8")).hexdigest()
+
+
+def is_safe_workflow_relative_path(path_value: str) -> bool:
+    """判断工作流命令路径是否为跨平台、非上跳的相对路径。"""
+    posix_path = PurePath(path_value)
+    windows_path = PureWindowsPath(path_value)
+    return (
+        bool(path_value.strip())
+        and not posix_path.is_absolute()
+        and not windows_path.is_absolute()
+        and not windows_path.drive
+        and ".." not in posix_path.parts
+        and ".." not in windows_path.parts
+    )
+
+
+def is_safe_workflow_env_allowlist(value: object) -> bool:
+    """判断命令环境白名单是否只包含合法变量名。"""
+    return isinstance(value, list) and all(
+        isinstance(variable_name, str)
+        and re.fullmatch(r"[A-Z_][A-Z0-9_]*", variable_name) is not None
+        for variable_name in value
+    )
+
+
+def is_safe_workflow_output_path(path_value: str) -> bool:
+    """判断预期产物路径是否为相对路径或受支持的输入路径模板。"""
+    template_path = re.sub(r"\{\{inputs\.[a-zA-Z0-9_.-]+}}", "input", path_value)
+    return is_safe_workflow_relative_path(template_path)

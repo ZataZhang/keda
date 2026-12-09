@@ -142,6 +142,88 @@ def _register_workflow_command(spec: WorkflowCliCommandSpec) -> None:
 _register_workflow_command(
     WorkflowCliCommandSpec(
         command_group=workflow_app,
+        subcommand="run",
+        cli_name="workflow run",
+        workflow_action="run",
+        description="Start a persisted local workflow run.",
+        parameters=(
+            _workflow_argument("workflow_id", "Stable workflow identifier."),
+            Parameter(
+                "input_json",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=None,
+                annotation=Annotated[str, typer.Option("--input")],
+            ),
+            Parameter(
+                "detach",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=False,
+                annotation=Annotated[bool, typer.Option("--detach")],
+            ),
+        ),
+    )
+)
+_register_workflow_command(
+    WorkflowCliCommandSpec(
+        command_group=workflow_app,
+        subcommand="runs",
+        cli_name="workflow runs",
+        workflow_action="runs",
+        description="List persisted workflow runs.",
+        parameters=(
+            Parameter(
+                "workflow",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=None,
+                annotation=Annotated[str | None, typer.Option("--workflow")],
+            ),
+            Parameter(
+                "state",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=None,
+                annotation=Annotated[str | None, typer.Option("--state")],
+            ),
+            Parameter(
+                "standalone",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=False,
+                annotation=Annotated[bool, typer.Option("--standalone")],
+            ),
+        ),
+    )
+)
+_register_workflow_command(
+    WorkflowCliCommandSpec(
+        command_group=workflow_app,
+        subcommand="run-show",
+        cli_name="workflow run-show",
+        workflow_action="run-show",
+        description="Show a persisted workflow run.",
+        parameters=(_workflow_argument("run_id", "Persisted workflow run ID."),),
+    )
+)
+_register_workflow_command(
+    WorkflowCliCommandSpec(
+        command_group=workflow_app,
+        subcommand="respond",
+        cli_name="workflow respond",
+        workflow_action="respond",
+        description="Submit a response to a waiting human review node.",
+        parameters=(
+            _workflow_argument("run_id", "Persisted workflow run ID."),
+            _workflow_option("decision", "--decision", "approved or rework."),
+            Parameter(
+                "feedback",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=None,
+                annotation=Annotated[str | None, typer.Option("--feedback")],
+            ),
+        ),
+    )
+)
+_register_workflow_command(
+    WorkflowCliCommandSpec(
+        command_group=workflow_app,
         subcommand="capabilities",
         cli_name="workflow capabilities",
         workflow_action="capabilities",
@@ -201,8 +283,17 @@ _register_workflow_command(
         description="Atomically apply a complete definition with optimistic concurrency.",
         parameters=(
             _workflow_option("file", "--file", "Complete workflow JSON file."),
-            _workflow_option(
-                "expected_revision", "--expected-revision", "Revision read before editing."
+            Parameter(
+                "create",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=False,
+                annotation=Annotated[bool, typer.Option("--create")],
+            ),
+            Parameter(
+                "expected_revision",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=None,
+                annotation=Annotated[str | None, typer.Option("--expected-revision")],
             ),
         ),
     )

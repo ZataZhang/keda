@@ -97,7 +97,7 @@ class WorkflowExecutionService:
         self,
         *,
         repository_id: str,
-        issue_number: int,
+        issue_number: int | None = None,
         workflow_definition: WorkflowDefinition,
         trigger_inputs: dict[str, object],
         explicit_invocation_overrides: dict[str, object] | None = None,
@@ -166,6 +166,77 @@ class WorkflowExecutionService:
                 repository_root,
                 max_nodes=max_nodes,
                 force_waiting=force_waiting,
+            )
+        finally:
+            self._store.release_run(run_id)
+
+    def submit_human_review(
+        self,
+        run_id: str,
+        repository_root: Path,
+        *,
+        decision: Literal["approved", "rework"],
+        feedback: str | None = None,
+    ) -> WorkflowRun:
+        """接受等待中的通用人工响应并继续推进该运行。"""
+        if decision not in {"approved", "rework"}:
+            raise ValueError("decision 只接受 approved 或 rework。")
+        if not self._store.claim_run(run_id):
+            raise WorkflowRunClaimedError(f"工作流运行 {run_id} 正由另一个本机进程推进。")
+        try:
+            workflow_run = self._store.get_run(run_id)
+            if workflow_run is None:
+                raise FileNotFoundError(f"找不到工作流运行：{run_id}。")
+            waiting_execution = next(
+                (
+                    execution
+                    for execution in self._store.list_executions(run_id)
+                    if execution.state is WorkflowNodeState.WAITING
+                    and execution.result == "waiting"
+                    and next(
+                        node
+                        for node in workflow_run.frozen_definition.nodes
+                        if node.id == execution.node_id
+                    ).capability
+                    == "wait.human_review"
+                ),
+                None,
+            )
+            if waiting_execution is None:
+                raise ValueError("该运行当前没有等待人工响应的 wait.human_review 节点。")
+            if not self._store.requeue_interrupted_execution(
+                waiting_execution.execution_id,
+                allowed_states=(WorkflowNodeState.WAITING.value,),
+                reason="已收到人工审阅响应。",
+            ):
+                raise WorkflowRunClaimedError("人工等待节点状态已变化，请重新查询运行。")
+            active_execution = self._store.claim_next_execution(run_id)
+            if active_execution is None:
+                raise RuntimeError("无法认领刚刚重新排队的人工等待节点。")
+            review_node = next(
+                node
+                for node in workflow_run.frozen_definition.nodes
+                if node.id == active_execution.node_id
+            )
+            self._record_outcome(
+                workflow_run,
+                active_execution,
+                review_node,
+                WorkflowExecutionOutcome(
+                    result=decision,
+                    outputs={
+                        **active_execution.outputs,
+                        "decision": decision,
+                        "feedback": feedback or "",
+                    },
+                ),
+                attempt_id=None,
+            )
+            return self._process_claimed_run(
+                run_id,
+                repository_root,
+                max_nodes=100,
+                force_waiting=False,
             )
         finally:
             self._store.release_run(run_id)

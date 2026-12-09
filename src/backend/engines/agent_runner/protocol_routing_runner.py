@@ -78,6 +78,8 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
         label: str | None = None,
         output_sink: Callable[[str], None] | None = None,
         output_protocol: str | None = None,
+        env_profile: str | None = None,
+        env_allow_extra: Sequence[str] = (),
         env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
@@ -95,6 +97,8 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
                 input_text=input_text,
                 label=label,
                 output_sink=output_sink,
+                env_profile=env_profile,
+                env_allow_extra=env_allow_extra,
                 # plain agent 调用也把协议 id 传下去：内层据此区分"agent 调用"
                 # 与"普通命令"，只有前者才做 token 用量的事后解析。
                 output_protocol=output_protocol,

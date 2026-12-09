@@ -28,8 +28,8 @@ class WorkflowRuntimeContext:
     repository_id: str
     repository_root: Path
     config: AppConfig
-    issue: IssueSummary
-    github_client: IGitHubClient
+    issue: IssueSummary | None
+    github_client: IGitHubClient | None
     process_runner: IProcessRunner
     recovery_store: IRunnerRecoveryStore | None = None
     content_generator: IContentGenerator | None = None

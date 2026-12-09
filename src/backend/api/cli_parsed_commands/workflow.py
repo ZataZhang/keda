@@ -52,6 +52,29 @@ def run_workflow_command(ctx: ParsedCommandContext) -> int:
     try:
         if action == "resume":
             payload = _resume_persisted_workflow_run(ctx, repository_contexts[0])
+        elif action == "run":
+            payload = _start_standalone_workflow_run(ctx, repository_contexts[0])
+        elif action == "runs":
+            run_store = _workflow_run_store()
+            payload = {
+                "runs": [
+                    workflow_run.model_dump(mode="json")
+                    for workflow_run in run_store.list_runs(
+                        repository_id=repository_contexts[0].repo_id,
+                        workflow_id=ctx.parsed.workflow,
+                        state=ctx.parsed.state,
+                        standalone=True if ctx.parsed.standalone else None,
+                    )
+                ]
+            }
+        elif action == "run-show":
+            run_store = _workflow_run_store()
+            workflow_run = run_store.get_run(ctx.parsed.run_id)
+            if workflow_run is None:
+                raise FileNotFoundError(f"找不到工作流运行：{ctx.parsed.run_id}。")
+            payload = workflow_run_payload(run_store, workflow_run)
+        elif action == "respond":
+            payload = _respond_to_standalone_workflow_run(ctx, repository_contexts)
         elif action == "capabilities":
             capability_rows = [
                 capability.model_dump(mode="json") for capability in service.capabilities.values()
@@ -84,6 +107,7 @@ def run_workflow_command(ctx: ParsedCommandContext) -> int:
                     repository_root,
                     definition,
                     ctx.parsed.expected_revision,
+                    create_if_missing=ctx.parsed.create,
                 )
             )
             payload = {
@@ -156,7 +180,128 @@ def run_workflow_command(ctx: ParsedCommandContext) -> int:
         if resumed_state in {"waiting", "pending"}:
             return int(ExitCode.CONFLICT)
         return int(ExitCode.GENERAL)
+    if action in {"run", "respond"}:
+        run_payload = payload.get("run")
+        run_state = run_payload.get("state") if isinstance(run_payload, dict) else None
+        if run_state == "succeeded":
+            return int(ExitCode.SUCCESS)
+        if run_state in {"waiting", "pending", "running"}:
+            return int(ExitCode.CONFLICT)
+        if run_state == "failed":
+            return int(ExitCode.GENERAL)
     return int(ExitCode.SUCCESS)
+
+
+def _workflow_run_store() -> Any:
+    """读取与 Console 共用的持久运行存储。"""
+    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+
+    return create_workflow_run_store()
+
+
+def _start_standalone_workflow_run(
+    ctx: ParsedCommandContext, repository_context: Any
+) -> dict[str, Any]:
+    """从真实 CLI 入口创建并可选推进无 Issue 工作流运行。"""
+    raw_input = ctx.parsed.input_json or "{}"
+    if raw_input.startswith("@"):
+        input_path = Path(raw_input[1:]).expanduser()
+        trigger_inputs = json.loads(input_path.read_text(encoding="utf-8"))
+    else:
+        trigger_inputs = json.loads(raw_input)
+    if not isinstance(trigger_inputs, dict):
+        raise ValueError("workflow --input 必须是 JSON 对象或 @JSON 文件。")
+    from backend.core.use_cases.agent_runner_factory import (
+        WorkflowRuntimeContext,
+        create_content_generator,
+        create_runner_recovery_store,
+        create_workflow_definition_service,
+        create_workflow_execution_service,
+    )
+
+    from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
+
+    runtime_config = _with_lifecycle_reload(repository_context, ctx).config
+    runtime_context = WorkflowRuntimeContext(
+        repository_id=repository_context.repo_id,
+        repository_root=repository_context.repo_path,
+        config=runtime_config,
+        issue=None,
+        github_client=None,
+        process_runner=ctx.process_runner,
+        recovery_store=create_runner_recovery_store(),
+        content_generator=create_content_generator(ctx.process_runner, config=runtime_config),
+    )
+    workflow_definition = create_workflow_definition_service().validate(
+        repository_context.repo_path,
+        ctx.parsed.workflow_id,
+    )
+    execution_service = create_workflow_execution_service(runtime_context)
+    workflow_run = execution_service.start_run(
+        repository_id=repository_context.repo_id,
+        issue_number=None,
+        workflow_definition=workflow_definition,
+        trigger_inputs=trigger_inputs,
+    )
+    if not ctx.parsed.detach:
+        workflow_run = execution_service.process_run(
+            workflow_run.run_id,
+            repository_context.repo_path,
+        )
+    return workflow_run_payload(_workflow_run_store(), workflow_run)
+
+
+def _respond_to_standalone_workflow_run(
+    ctx: ParsedCommandContext, repository_contexts: list[Any]
+) -> dict[str, Any]:
+    """提交人工响应，并在相同仓库配置下继续推进运行。"""
+    run_store = _workflow_run_store()
+    workflow_run = run_store.get_run(ctx.parsed.run_id)
+    if workflow_run is None:
+        raise FileNotFoundError(f"找不到工作流运行：{ctx.parsed.run_id}。")
+    matching_context = next(
+        (
+            repository_context
+            for repository_context in repository_contexts
+            if repository_context.repo_id == workflow_run.repository_id
+        ),
+        None,
+    )
+    if matching_context is None:
+        raise ValueError("所选仓库与该工作流运行的所属仓库不一致。")
+    from backend.core.use_cases.agent_runner_factory import (
+        WorkflowRuntimeContext,
+        create_content_generator,
+        create_runner_recovery_store,
+        create_workflow_execution_service,
+    )
+
+    from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
+
+    runtime_config = _with_lifecycle_reload(matching_context, ctx).config
+    github_client = None
+    issue = None
+    if workflow_run.issue_number is not None:
+        github_client = ctx.github_client_factory(matching_context.repo_path)
+        issue = github_client.get_issue(workflow_run.issue_number)
+    runtime_context = WorkflowRuntimeContext(
+        repository_id=matching_context.repo_id,
+        repository_root=matching_context.repo_path,
+        config=runtime_config,
+        issue=issue,
+        github_client=github_client,
+        process_runner=ctx.process_runner,
+        recovery_store=create_runner_recovery_store(),
+        content_generator=create_content_generator(ctx.process_runner, config=runtime_config),
+    )
+    execution_service = create_workflow_execution_service(runtime_context)
+    updated_run = execution_service.submit_human_review(
+        workflow_run.run_id,
+        matching_context.repo_path,
+        decision=ctx.parsed.decision,
+        feedback=ctx.parsed.feedback,
+    )
+    return workflow_run_payload(run_store, updated_run)
 
 
 def _load_workflow_node(spec_path: Path) -> WorkflowNode:
@@ -197,10 +342,13 @@ def _resume_persisted_workflow_run(
             "The selected repository does not own this workflow run.",
             code=ExitCode.USAGE,
         )
-    _cli.require_repository_initialized(repository_context.repo_path, ctx.process_runner)
-    _ensure_gh_auth_or_prompt(repository_context.repo_path, ctx.process_runner)
-    github_client = ctx.github_client_factory(repository_context.repo_path)
-    issue = github_client.get_issue(workflow_run.issue_number)
+    github_client = None
+    issue = None
+    if workflow_run.issue_number is not None:
+        _cli.require_repository_initialized(repository_context.repo_path, ctx.process_runner)
+        _ensure_gh_auth_or_prompt(repository_context.repo_path, ctx.process_runner)
+        github_client = ctx.github_client_factory(repository_context.repo_path)
+        issue = github_client.get_issue(workflow_run.issue_number)
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
     runtime_context = WorkflowRuntimeContext(
         repository_id=repository_context.repo_id,
@@ -213,7 +361,11 @@ def _resume_persisted_workflow_run(
         content_generator=create_content_generator(ctx.process_runner, config=runtime_config),
     )
     execution_service = create_workflow_execution_service(runtime_context)
-    heartbeat = _start_coordination_heartbeat(ctx, [repository_context], role="run")
+    heartbeat = (
+        _start_coordination_heartbeat(ctx, [repository_context], role="run")
+        if issue is not None
+        else None
+    )
     try:
         try:
             resumed_run = execution_service.process_run(
@@ -226,7 +378,8 @@ def _resume_persisted_workflow_run(
         except (WorkflowResumeBlockedError, WorkflowRunClaimedError) as exc:
             raise CliError(str(exc), code=ExitCode.CONFLICT, retryable=False) from exc
     finally:
-        heartbeat.stop()
+        if heartbeat is not None:
+            heartbeat.stop()
     return workflow_run_payload(run_store, resumed_run)
 
 
@@ -244,15 +397,33 @@ def _render_human_workflow_result(action: str, payload: Any) -> None:
                 f"source={workflow_row['source']}  nodes={len(definition['nodes'])}"
             )
         return
-    if action == "resume":
+    if action in {"resume", "run", "run-show", "respond"}:
         render_workflow_run_result(payload)
+        return
+    if action == "runs":
+        for run_payload in payload["runs"]:
+            console.print(
+                f"{run_payload['run_id']}  {run_payload['workflow_id']}  "
+                f"state={run_payload['state']}  issue={run_payload['issue_number'] or '—'}"
+            )
         return
     definition_payload = payload.get("definition")
     if definition_payload is not None:
         console.print(
             f"{definition_payload['id']}  revision={definition_payload['revision']}  "
-            f"nodes={len(definition_payload['nodes'])}"
+            f"nodes={len(definition_payload['nodes'])} edges={len(definition_payload['edges'])}"
         )
+        if action == "show":
+            for workflow_node in definition_payload["nodes"]:
+                console.print(
+                    f"  {workflow_node['id']} · {workflow_node['name']} "
+                    f"[{workflow_node['kind']}] {workflow_node['capability']}"
+                )
+            for workflow_edge in definition_payload["edges"]:
+                console.print(
+                    f"  {workflow_edge['source']} --{workflow_edge['on_result']}--> "
+                    f"{workflow_edge['target']}"
+                )
     elif payload.get("valid"):
         console.print(f"Workflow {payload['id']} is valid (revision {payload['revision']}).")
 

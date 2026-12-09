@@ -25,7 +25,7 @@ _CREATE_WORKFLOW_RUNS = """
 CREATE TABLE IF NOT EXISTS workflow_runs (
     run_id TEXT PRIMARY KEY,
     repository_id TEXT NOT NULL,
-    issue_number INTEGER NOT NULL,
+    issue_number INTEGER,
     workflow_id TEXT NOT NULL,
     revision TEXT NOT NULL,
     definition_digest TEXT NOT NULL,
@@ -91,6 +91,7 @@ class SqliteWorkflowRunStore(IWorkflowRunStore):
         """初始化 SQLite 文件并幂等创建工作流表。"""
         self._db_path = Path(db_path).expanduser()
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._migrate_nullable_issue_number()
         with self._transaction() as connection:
             connection.execute(_CREATE_WORKFLOW_RUNS)
             connection.execute(_CREATE_WORKFLOW_EXECUTIONS)
@@ -104,6 +105,44 @@ class SqliteWorkflowRunStore(IWorkflowRunStore):
                 "CREATE INDEX IF NOT EXISTS idx_workflow_attempt_execution "
                 "ON workflow_node_attempts (execution_id, attempt_index)"
             )
+
+    def _migrate_nullable_issue_number(self) -> None:
+        """无损重建旧的 issue_number NOT NULL 运行表。"""
+        connection = sqlite3.connect(str(self._db_path), timeout=5, isolation_level=None)
+        try:
+            connection.execute("PRAGMA busy_timeout=5000")
+            connection.execute("PRAGMA foreign_keys=OFF")
+            existing_table = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_runs'"
+            ).fetchone()
+            if existing_table is None:
+                return
+            issue_column = next(
+                (
+                    column
+                    for column in connection.execute("PRAGMA table_info(workflow_runs)")
+                    if column[1] == "issue_number"
+                ),
+                None,
+            )
+            if issue_column is None or issue_column[3] == 0:
+                return
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(_CREATE_WORKFLOW_RUNS.replace("workflow_runs", "workflow_runs_new"))
+            connection.execute(
+                "INSERT INTO workflow_runs_new SELECT run_id, repository_id, issue_number, "
+                "workflow_id, revision, definition_digest, frozen_definition_json, "
+                "trigger_inputs_json, invocation_overrides_json, state, created_at, updated_at, "
+                "current_commit FROM workflow_runs"
+            )
+            connection.execute("DROP TABLE workflow_runs")
+            connection.execute("ALTER TABLE workflow_runs_new RENAME TO workflow_runs")
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def _connect(self) -> sqlite3.Connection:
         """打开启用 WAL 和外键约束的短连接。"""
@@ -172,21 +211,41 @@ class SqliteWorkflowRunStore(IWorkflowRunStore):
             ).fetchone()
         if row is None:
             return None
-        return WorkflowRun(
-            run_id=row["run_id"],
-            repository_id=row["repository_id"],
-            issue_number=row["issue_number"],
-            workflow_id=row["workflow_id"],
-            revision=row["revision"],
-            definition_digest=row["definition_digest"],
-            frozen_definition=json.loads(row["frozen_definition_json"]),
-            trigger_inputs=json.loads(row["trigger_inputs_json"]),
-            explicit_invocation_overrides=json.loads(row["invocation_overrides_json"]),
-            state=WorkflowRunState(row["state"]),
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-            current_commit=row["current_commit"],
-        )
+        return _workflow_run_from_row(row)
+
+    def list_runs(
+        self,
+        *,
+        repository_id: str | None = None,
+        workflow_id: str | None = None,
+        state: str | None = None,
+        standalone: bool | None = None,
+        limit: int = 100,
+    ) -> tuple[WorkflowRun, ...]:
+        """按工作流、状态或独立运行标志列出最近运行。"""
+        if not 1 <= limit <= 1000:
+            raise ValueError("工作流运行列表 limit 必须在 1 到 1000 之间。")
+        filters: list[str] = []
+        parameters: list[object] = []
+        if repository_id is not None:
+            filters.append("repository_id = ?")
+            parameters.append(repository_id)
+        if workflow_id is not None:
+            filters.append("workflow_id = ?")
+            parameters.append(workflow_id)
+        if state is not None:
+            filters.append("state = ?")
+            parameters.append(state)
+        if standalone is not None:
+            filters.append("issue_number IS NULL" if standalone else "issue_number IS NOT NULL")
+        where_clause = f"WHERE {' AND '.join(filters)}" if filters else ""
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM workflow_runs {where_clause} "
+                "ORDER BY created_at DESC, run_id DESC LIMIT ?",
+                (*parameters, limit),
+            ).fetchall()
+        return tuple(_workflow_run_from_row(row) for row in rows)
 
     def list_active_runs(self, repository_id: str) -> Sequence[WorkflowRun]:
         """列出后台调度器可扫描的未终结运行。"""
@@ -201,24 +260,7 @@ class SqliteWorkflowRunStore(IWorkflowRunStore):
                 "ORDER BY created_at, run_id",
                 (repository_id, *terminal_states),
             ).fetchall()
-        return tuple(
-            WorkflowRun(
-                run_id=row["run_id"],
-                repository_id=row["repository_id"],
-                issue_number=row["issue_number"],
-                workflow_id=row["workflow_id"],
-                revision=row["revision"],
-                definition_digest=row["definition_digest"],
-                frozen_definition=json.loads(row["frozen_definition_json"]),
-                trigger_inputs=json.loads(row["trigger_inputs_json"]),
-                explicit_invocation_overrides=json.loads(row["invocation_overrides_json"]),
-                state=WorkflowRunState(row["state"]),
-                created_at=row["created_at"],
-                updated_at=row["updated_at"],
-                current_commit=row["current_commit"],
-            )
-            for row in rows
-        )
+        return tuple(_workflow_run_from_row(row) for row in rows)
 
     def claim_run(self, run_id: str) -> bool:
         """原子取得单个运行；若旧 owner 已退出则接替其认领。"""
@@ -696,6 +738,25 @@ def _execution_from_row(row: sqlite3.Row) -> WorkflowNodeExecution:
         deadline=row["deadline"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _workflow_run_from_row(row: sqlite3.Row) -> WorkflowRun:
+    """解析 SQLite 工作流运行行。"""
+    return WorkflowRun(
+        run_id=row["run_id"],
+        repository_id=row["repository_id"],
+        issue_number=row["issue_number"],
+        workflow_id=row["workflow_id"],
+        revision=row["revision"],
+        definition_digest=row["definition_digest"],
+        frozen_definition=json.loads(row["frozen_definition_json"]),
+        trigger_inputs=json.loads(row["trigger_inputs_json"]),
+        explicit_invocation_overrides=json.loads(row["invocation_overrides_json"]),
+        state=WorkflowRunState(row["state"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        current_commit=row["current_commit"],
     )
 
 
