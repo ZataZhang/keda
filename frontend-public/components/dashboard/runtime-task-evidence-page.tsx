@@ -141,7 +141,8 @@ export function RuntimeTaskHumanReviewPage({
   onClose: () => void;
 }) {
   const [state, setState] = useState<HumanReviewPageState>({ status: "loading" });
-  const [zoomIndex, setZoomIndex] = useState<number | null>(null);
+  const [zoomedSrc, setZoomedSrc] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
   const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
@@ -149,6 +150,8 @@ export function RuntimeTaskHumanReviewPage({
     fetchHumanReviewPage(repoId, issueNumber, prdPath, retryCount > 0)
       .then((payload) => {
         if (!cancelled) {
+          setFailedImages(new Set());
+          setZoomedSrc(null);
           if (payload.status === "missing" || payload.is_evidence_overview) {
             setState({
               status: "missing",
@@ -188,14 +191,16 @@ export function RuntimeTaskHumanReviewPage({
   const images = useMemo(
     () =>
       readableState
-        ? collectImageSources(readableState.markdown, readableState.imageBase)
+        ? collectImageSources(readableState.markdown, readableState.imageBase).filter(
+            (src) => !failedImages.has(src),
+          )
         : [],
-    [readableState],
+    [readableState, failedImages],
   );
 
   // 放大层打开时才挂键盘监听：左右切图、Esc 只退出放大，不关掉人审页本身。
   useEffect(() => {
-    if (zoomIndex === null) {
+    if (zoomedSrc === null) {
       return;
     }
     /**
@@ -203,26 +208,35 @@ export function RuntimeTaskHumanReviewPage({
      *
      * @param event - 浏览器键盘事件。
      */
-    function handleKeyDown(event: KeyboardEvent) {
+    const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        setZoomIndex(null);
+        setZoomedSrc(null);
         return;
       }
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault();
-        setZoomIndex((current) => {
-          if (current === null || images.length === 0) return current;
-          const delta = event.key === "ArrowLeft" ? -1 : 1;
-          return (current + delta + images.length) % images.length;
-        });
+        const index = images.indexOf(zoomedSrc);
+        if (index < 0) return;
+        const delta = event.key === "ArrowLeft" ? -1 : 1;
+        setZoomedSrc(images[(index + delta + images.length) % images.length]);
       }
-    }
+    };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [zoomIndex, images.length]);
+  }, [zoomedSrc, images]);
 
-  const zoomedSrc = zoomIndex === null ? null : images[zoomIndex];
+  const zoomIndex = zoomedSrc === null ? -1 : images.indexOf(zoomedSrc);
+
+  /**
+   * 标记失败图片；如果正在查看该图，则退出放大层。
+   *
+   * @param src - 加载失败的证据图片地址。
+   */
+  function markImageFailed(src: string) {
+    setFailedImages((previous) => new Set(previous).add(src));
+    setZoomedSrc((current) => (current === src ? null : current));
+  }
 
   return (
     <div
@@ -337,20 +351,38 @@ export function RuntimeTaskHumanReviewPage({
                 },
                 img: ({ src, alt }) => {
                   const resolved = typeof src === "string" ? src : "";
-                  const index = images.indexOf(resolved);
+                  if (!resolved || failedImages.has(resolved)) {
+                    return (
+                      <span className="rounded-md border border-slate-200 px-2 py-1 text-sm text-slate-600">
+                        {alt ? `${alt}：` : ""}图片加载失败
+                        {resolved ? (
+                          <button
+                            type="button"
+                            className="ml-2 underline"
+                            onClick={() => {
+                              setFailedImages((previous) => {
+                                const remaining = new Set(previous);
+                                remaining.delete(resolved);
+                                return remaining;
+                              });
+                            }}
+                          >
+                            重试
+                          </button>
+                        ) : null}
+                      </span>
+                    );
+                  }
                   return (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
                       src={resolved}
                       alt={alt ?? ""}
                       className="max-w-full cursor-zoom-in rounded-md border border-slate-200"
-                      onError={() => {
-                        setZoomIndex(null);
-                        setState({ status: "error", message: "读取证据图片失败，请重试。" });
-                      }}
+                      onError={() => markImageFailed(resolved)}
                       onClick={(event) => {
                         event.stopPropagation();
-                        setZoomIndex(index >= 0 ? index : 0);
+                        setZoomedSrc(resolved);
                       }}
                       data-testid="runtime-task-evidence-page-image"
                     />
@@ -373,17 +405,17 @@ export function RuntimeTaskHumanReviewPage({
           onClick={(event) => {
             // 只退出放大层：事件不能再冒泡到人审页遮罩，否则会连页面一起关掉。
             event.stopPropagation();
-            setZoomIndex(null);
+            setZoomedSrc(null);
           }}
         >
-          {images.length > 1 && zoomIndex !== null ? (
+          {images.length > 1 && zoomIndex >= 0 ? (
             <button
               type="button"
               aria-label="上一张"
               className="absolute left-6 rounded-full bg-white/90 p-2 text-slate-900 shadow hover:bg-white"
               onClick={(event) => {
                 event.stopPropagation();
-                setZoomIndex((zoomIndex - 1 + images.length) % images.length);
+                setZoomedSrc(images[(zoomIndex - 1 + images.length) % images.length]);
               }}
             >
               <ChevronLeft size={18} aria-hidden />
@@ -392,23 +424,24 @@ export function RuntimeTaskHumanReviewPage({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={zoomedSrc}
+            onError={() => markImageFailed(zoomedSrc)}
             alt=""
             className="max-h-[90vh] max-w-full cursor-zoom-out rounded-md bg-white shadow-2xl"
           />
-          {images.length > 1 && zoomIndex !== null ? (
+          {images.length > 1 && zoomIndex >= 0 ? (
             <button
               type="button"
               aria-label="下一张"
               className="absolute right-6 rounded-full bg-white/90 p-2 text-slate-900 shadow hover:bg-white"
               onClick={(event) => {
                 event.stopPropagation();
-                setZoomIndex((zoomIndex + 1) % images.length);
+                setZoomedSrc(images[(zoomIndex + 1) % images.length]);
               }}
             >
               <ChevronRight size={18} aria-hidden />
             </button>
           ) : null}
-          {images.length > 1 && zoomIndex !== null ? (
+          {images.length > 1 && zoomIndex >= 0 ? (
             <span className="absolute bottom-6 rounded-full bg-slate-900/80 px-3 py-1 text-xs text-white">
               {zoomIndex + 1} / {images.length} · ←/→ 切换 · Esc 关闭
             </span>

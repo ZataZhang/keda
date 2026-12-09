@@ -495,6 +495,37 @@ test.describe('console pages smoke (mocked API)', () => {
     await expect(page.getByTestId('runtime-task-evidence-page-zoom').locator('img')).toHaveAttribute('src', expected[1])
   })
 
+  test('review image failure preserves the page and retries the individual image', async ({ page }) => {
+    await mockConsoleApi(page)
+    const filePrefix = '/api/v1/agent-runner/console/runtime/evidence/file?repo_id=keda-main&issue=21&name='
+    await page.route('**/runtime/evidence/page?**', (route) => route.fulfill({
+      json: {
+        path: 'human-review.md',
+        markdown: 'Evidence body\n\n![Available](available.png)\n\n![Unavailable](unavailable.png)',
+        image_base: filePrefix,
+      },
+    }))
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
+    let failed = false
+    await page.route('**/runtime/evidence/file?**', (route) => {
+      const name = new URL(route.request().url()).searchParams.get('name')
+      if (name === 'unavailable.png' && !failed) {
+        failed = true
+        return route.fulfill({ status: 404 })
+      }
+      return route.fulfill({ body: png, contentType: 'image/png' })
+    })
+    await page.goto('/app/dashboard/')
+    await page.getByTestId('runtime-task-evidence-page').click()
+    const dialog = page.getByTestId('runtime-task-evidence-page-dialog')
+    await expect(dialog.getByText('Unavailable：图片加载失败')).toBeVisible()
+    await expect(dialog.getByText('Evidence body')).toBeVisible()
+    await expect(dialog.getByRole('img', { name: 'Available', exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: '重试' }).click()
+    await expect.poll(() => dialog.getByRole('img', { name: 'Unavailable', exact: true })
+      .evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1)
+  })
+
   test('dashboard shows queue, completion summary and unreachable warning', async ({
     page,
   }) => {

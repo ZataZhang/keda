@@ -19,13 +19,14 @@ import tempfile
 import time
 from functools import partial
 from pathlib import Path
-from typing import Protocol, Sequence
+from typing import Any, Protocol, Sequence
 from urllib.parse import urlencode
 
 from backend.core.shared.interfaces.agent_runner import (
     GitHubApiPermissionError,
     GitHubApiRateLimitError,
     GitHubApiUnavailableError,
+    GitHubOperationOutcomeUnknownError,
 )
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
 from backend.core.shared.models.runner_recovery_policy import classify_recovery_failure
@@ -33,7 +34,7 @@ from backend.core.shared.models.runner_recovery_operations import (
     build_operation_intent,
     execute_journaled_write,
 )
-from backend.core.shared.models.runner_recovery import RecoveryFailureCategory
+from backend.core.shared.models.runner_recovery import OperationState, RecoveryFailureCategory
 from backend.infrastructure.github_helpers import sanitize_github_body
 from backend.infrastructure.github_issue_ops import list_issue_comment_entries
 from backend.infrastructure.github_operation_recovery import (
@@ -278,9 +279,13 @@ def create_draft_pr(
             "gh",
             "pr",
             "create",
+            "--repo",
+            owner_repo,
             "--draft",
             "--base",
             base_branch,
+            "--head",
+            branch,
             "--title",
             title,
             "--body-file",
@@ -292,9 +297,7 @@ def create_draft_pr(
             lines = (command_output or "").strip().splitlines()
             return lines[-1] if lines else None
 
-        def reconcile_pr_creation() -> str | None:
-            if not marker:
-                return None
+        def _list_remote_prs_for_head_base() -> list[dict[str, Any]]:
             query = urlencode(
                 {
                     "state": "all",
@@ -307,15 +310,19 @@ def create_draft_pr(
                 f"repos/{owner_repo}/pulls?{query}",
                 paginate=True,
             )
+            return _flatten_rest_pages(raw_pr_pages)
+
+        def _match_remote_pr_by_marker(
+            remote_prs: list[dict[str, Any]],
+            target_marker: str,
+        ) -> str | None:
             matching_prs = [
-                raw_pr
-                for raw_pr in _flatten_rest_pages(raw_pr_pages)
-                if marker in str(raw_pr.get("body", ""))
+                raw_pr for raw_pr in remote_prs if target_marker in str(raw_pr.get("body", ""))
             ]
             if len(matching_prs) > 1:
                 raise RuntimeError("Draft PR operation marker matches multiple remote PRs.")
             if not matching_prs:
-                if _flatten_rest_pages(raw_pr_pages):
+                if remote_prs:
                     raise RuntimeError(
                         "A PR exists for this head/base without the operation marker; "
                         "creation outcome is ambiguous."
@@ -326,6 +333,11 @@ def create_draft_pr(
                 raise RuntimeError("Matched Draft PR lacks an authoritative URL.")
             return pr_url
 
+        def reconcile_pr_creation() -> str | None:
+            if not marker:
+                return None
+            return _match_remote_pr_by_marker(_list_remote_prs_for_head_base(), marker)
+
         def confirm_pr_creation_absence() -> str | None:
             # 第二次完整分页核对用于吸收服务端短暂的 PR 可见性延迟。
             time.sleep(1)
@@ -334,14 +346,65 @@ def create_draft_pr(
         if recovery_store is None:
             pr_url = send_pr_creation()
         else:
+            # 若同一 head/base 存在旧 payload 的 UNKNOWN 记录，先对账远端事实：
+            # 确认已建则直接复用，确认远端 0 个 PR（含二次核验）则标记旧记录失效后允许补发。
+            prior_unknown_ops = [
+                record
+                for record in recovery_store.list_unresolved_operations(intent.run_key)
+                if record.intent.operation_kind == "draft_pull_request_create"
+                and record.intent.target == intent.target
+                and record.intent.operation_key != intent.operation_key
+                and record.state is OperationState.UNKNOWN
+            ]
+            if prior_unknown_ops:
+                try:
+                    remote_prs = _list_remote_prs_for_head_base()
+                    for prior_op in prior_unknown_ops:
+                        prior_marker = operation_marker(prior_op.intent.operation_key)
+                        matched_url = _match_remote_pr_by_marker(remote_prs, prior_marker)
+                        if matched_url:
+                            recovery_store.transition_operation(
+                                prior_op.intent.operation_key,
+                                [OperationState.UNKNOWN],
+                                OperationState.CONFIRMED,
+                                remote_reference=matched_url,
+                            )
+                            return matched_url
+                    # 首次查询 0 个 PR 后做二次延迟核验，确认无迟到对象再放行新操作。
+                    time.sleep(1)
+                    confirmed_remote_prs = _list_remote_prs_for_head_base()
+                    for prior_op in prior_unknown_ops:
+                        prior_marker = operation_marker(prior_op.intent.operation_key)
+                        matched_url = _match_remote_pr_by_marker(confirmed_remote_prs, prior_marker)
+                        if matched_url:
+                            recovery_store.transition_operation(
+                                prior_op.intent.operation_key,
+                                [OperationState.UNKNOWN],
+                                OperationState.CONFIRMED,
+                                remote_reference=matched_url,
+                            )
+                            return matched_url
+                except Exception as reconcile_error:  # noqa: BLE001 - 对账失败或存在歧义 PR 时必须 fail closed。
+                    raise GitHubOperationOutcomeUnknownError(
+                        "A prior Draft PR create for the same target still requires "
+                        f"reconciliation: {reconcile_error}"
+                    ) from reconcile_error
+                for prior_op in prior_unknown_ops:
+                    recovery_store.transition_operation(
+                        prior_op.intent.operation_key,
+                        [OperationState.UNKNOWN],
+                        OperationState.REJECTED,
+                        last_error="Superseded after confirmed remote absence.",
+                    )
+
             pr_url = execute_journaled_write(
                 recovery_store=recovery_store,
                 intent=intent,
                 send=send_pr_creation,
                 reconcile=reconcile_pr_creation,
-                # PR 列表没有标记仍可能是传播延迟；结果未知时不自动重发。
-                # 传输层能证明请求尚未发送时，execute_journaled_write 会直接安全重试。
-                safe_to_retry_after_confirmed_absence=False,
+                # 二次完整分页核对确认远端 (head, base) 下 0 个 PR 后允许自动补发；
+                # GitHub 对同一 (head, base) 天然防重，不会产生重复 open PR。
+                safe_to_retry_after_confirmed_absence=True,
                 reconcile_after_absence=confirm_pr_creation_absence,
             )
     if not pr_url:

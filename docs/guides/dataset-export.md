@@ -162,7 +162,7 @@ uv run python -m scripts.dataset_export --with-gh --repo keda --commits-repo ~/c
 `scripts/dataset_export/archive_daily.sh` 把"导出 → 归档 → 有变化就提交并推送"串成一次可定时执行的任务。**它是确定性脚本，不要用 `kc loop` 来跑**：`kc loop` 是"定时开 Issue、交给 Agent 走 PR 流程"，每天为一次归档启动一个 Agent 既浪费又不可靠。
 
 - 用一个**专用的只读工作树**（默认 `~/.kedacode/dataset-runner/keda`，固定在 `zata/main`）跑导出，不用你正在改的检出：你改到一半的代码不会让定时任务失败，它也不会碰你的工作区。这个工作树会出现在你仓库的 `git worktree list` 里。
-- 导出失败就不提交，不会把残缺数据写进归档；只提交 `raw/` 与 `MANIFEST.json`，`curation/` 是人工补全，由人手工提交。
+- 导出失败就不提交，不会把残缺数据写进归档；归档后默认顺手执行增量 `calibrate`（带 `--curation-dir`），只提交 `raw/`、`calibration/` 与 `MANIFEST.json`，`curation/` 是人工补全，由人手工提交。可用 `RUN_CALIBRATE=0` 关闭或用 `CALIBRATE_REPOS` / `CALIBRATE_JOBS` 覆盖校准配置。
 - 运行锁防止重叠；锁里存 PID，进程已不在就当陈旧锁清掉。
 - **默认只归档本人名下的仓库，不含公司仓库，也不含会话记录**。要加入需要先单独确认；用环境变量 `COMMIT_REPOS`、`PR_REPOS`、`KEDA_RUN_REPO_IDS` 覆盖仓库列表，路径用 `KEDA_DIR`、`DATASET_DIR`、`RUNNER_DIR` 覆盖。
 
@@ -217,10 +217,11 @@ noop 下失败、gold 下通过的测试是 `fail_to_pass`（做对了才会变�
 ```bash
 uv run python -m scripts.dataset_export.calibrate \
   --raw-dir ~/code/keda-datasets/raw --out-dir ~/code/keda-datasets/calibration \
+  --curation-dir ~/code/keda-datasets/curation \
   --repo keda=~/code/keda --repo keda-main=~/code/keda --repo ZataZhang/keda=~/code/keda --jobs 2
 ```
 
-- 默认只校准机器判定的候选题（`eval_ready`）；`--all` 校准全部，`--sample-id` 指定样本，`--force` 重跑已有记录。同一对提交已有非 `error` 的记录时自动跳过。
+- 默认只校准机器判定的候选题（`eval_ready`）；传入 `--curation-dir` 时会先叠加补全层，自动排除 `exclude: true` 的样本，并把人工复核定稿（`reviewed_by_human: true`）后满足条件的弱输入样本纳入默认校准队列。`--all` 校准全部未排除样本，`--sample-id` 指定样本，`--force` 重跑已有记录。同一对提交已有非 `error` 的记录时自动跳过。
 - 每个样本写一个 `calibration/<样本 id>.json`：`status`、`fail_to_pass`、`black_box_fail_to_pass`、`pass_to_pass`、`gold_failures`、两次运行的结果计数、被校准的两个提交。这是**运行事实**，不是人的判断，所以单独存放，不混进补全层。
 - **不碰源仓库**：用 `git archive` 把两个提交导出到临时目录，不建 worktree、不改任何引用；测试子进程的 `HOME` 指向临时目录，早期提交里会写 `~/.kedacode` 之类的测试也弄脏不了真实的本机状态。
 - 运行测试用 `uv run python -m pytest`（`--command` 可改），`-o addopts=` 清掉 `--testmon`，并加 `--continue-on-collection-errors`：改动前有的测试文件会因为找不到新增的名字而无法导入，不能让它中止整次运行，否则同一次改动里其他文件的行为测试也跑不出来。
@@ -263,4 +264,4 @@ uv run python -m scripts.dataset_export.calibrate \
 - PR 以 `issue-N` 为 head 分支名查找；不按此命名的 PR 找不到。
 - 一个 Issue 多个 PR 时只取已合并的最新一个。
 - 阈值（规模分档、巡检关键词）是经验值，写在 `export_samples.py` 顶部常量里。
-- 导出不做脱敏；对外发布前需单独审查 `input.body`、`error_summary` 中是否含内部信息。
+- 脱敏仅基于模式匹配，不保证抓全；对外发布前需单独审查 `input.body`、`error_summary` 中是否含内部信息。

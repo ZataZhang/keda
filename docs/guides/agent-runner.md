@@ -1883,7 +1883,7 @@ kc logs --kind supervise_daemon -f
 worktree），日志也写回登记路径下，Console 与 `kc logs --issue` 才读得到。用 `--issue`
 可以在**另一个终端**按 Issue 号查看这条流，无需知道进程 ID 或日志目录。
 监督轮询接手已有的 PR 返工请求时也写独立的 Issue 日志，结束后记录运行结果。
-即使修复只涉及 PR 元数据且分支 head 不变，完成评论也会关联到本次返工请求。
+完成评论携带稳定的请求标识，即使修复只涉及 PR 元数据且分支 head 不变，也能将评论与本次返工请求关联。
 
 ```bash
 # 查看 Issue #42 最近一次尝试的最近输出（尾部窗口）
@@ -5381,7 +5381,7 @@ enabled = true               # 默认开启；关闭后合并队列 no-op
 
 1. **verifier 门禁**：普通 Issue 若需要 validation（`validation_required`）且 `autopilot.require_verifier_pass = true`，要求关联 PR 已带发布阶段写入的 `validation/verifier-passed` 标签；按 PR 编号回读，缺失或不可读则本轮跳过。Issue 上的同名标签不作为通过依据。带 `prd-auto-merge` 的单 PRD 按显式授权跳过独立 verifier，不伪造该标签。
 2. **签收清单**：若 `autopilot.auto_sign_off = true`，普通队列在 verifier 通过后签收；单 PRD 自动合并路径在仓库验证命令通过后签收并写审计评论。GitHub check 只检查 PR body 清单是否完成；清单必须对应已经实际完成的验证。这个 PR body 清单不等于 PRD 的 `Human-Confirmed` 清单。
-3. **rebase**：复用 `pr_supervisor.execute_rebase` 把 PR 分支 rebase 到最新 remote base；冲突走既有 conflict-resolution agent 路径。失败→转 `agent/supervising`，本 PR 跳过。
+3. **rebase**：复用 `pr_supervisor.execute_rebase` 把 PR 分支 rebase 到最新 remote base；冲突走既有 conflict-resolution agent 路径。队列逐条 Issue 复用 PR 监督的 Agent 选择规则，优先使用显式 `--agent`，未指定时按 PRD 覆盖、生命周期与仓库配置及标签路由解析。失败→转 `agent/supervising`，本 PR 跳过。
 4. **全量验证**：在该 Issue 的 worktree 内调用 `agent_runner_git.run_verification(...)` 重跑 `runner.verification_commands`；红→转验证修复路径，本 PR 跳过不合并。
 5. **禁改路径终扫**：取 PR diff 文件清单，用 `safety.forbidden_path_patterns` 与 `safety.forbidden_path_exceptions` 做最终匹配（复用 `agent_runner_publish.is_forbidden_path(...)`）；命中且未命中例外→打 `agent/blocked` + 评论，永不自动合并。
 6. **PR 就绪与 checks**：本地验证及禁改路径终扫通过后，重新读取 Issue 的自动合并授权；只有 `prd-auto-merge` 路径还要求 PRD 锚点与开始时一致。再检查 `autopilot_hold`；任一未通过都保持 Draft。门禁仍通过时，若 PR 为 Draft，调用 `IGitHubClient.mark_pull_request_ready(pr_number)` 转为 Ready；重新读取 PR 状态，未确认 Ready 就保留 `agent/automated-review-passed` 并留待下一轮重试。Ready 转换后才轮询 checks，避免使用 Draft 时的旧状态快照；超时上限 `autopilot.merge_check_timeout_seconds`。GitHub branch protection 始终保留。
@@ -6496,6 +6496,8 @@ PR 值守状态独立探测本机托管及手动启动的监督进程，失败�
 本机若仍有未收口的生命周期记录，任务详情的状态来源会提示这一点，原始事件与运行结束时间保持原样。
 仅确认 Issue 关闭时，显示「已关闭」。如需立即同步远端状态，可单独刷新该卡片。
 
+缺少 Issue 监控快照的未收口生命周期记录显示为「未知」，不持续累计运行耗时。监控快照确认 Issue 已关闭后，关闭状态优先于旧会话。
+
 ### 运行看板阻塞原因
 
 任务阻塞时，远端原因摘要按评论时间选择最新的 Runner Failed 或 Blocked 记录。
@@ -6510,7 +6512,7 @@ Blocked 记录展示完整 Reason 段落（最多 300 字符），不展示恢�
 任务摘要会先检查本地证据；本地没有人审页时，再查询仓库的 GitHub 证据分支。索引失败或超过 8 秒
 不会阻断任务列表或改变任务状态；已有 PR 的任务保留 Review 入口，弹窗会说明读取失败并允许重试。
 用户主动重试会刷新分支索引并绕过后台查询冷却期。日常远端索引查询仍受 30 秒冷却期限制。
-证据分支中的内联图片读取遇到 Git 超时或远端错误时会在弹窗显示读取失败并允许重试；文件端点只在确认文件不存在时返回缺失，远端读取失败保留为 503。
+单张内联图片读取失败时，在原位置显示失败和重试入口，保留正文和其他图片；文件端点只在确认文件不存在时返回缺失，远端读取失败保留为 503。
 
 GitHub API 的瞬时连接故障（包括 `unexpected EOF`）会有限重试；重试耗尽后写入 `deferred`
 运行结果，不打 `agent/failed` 标签、不发失败评论。监控扫描若有 API 读取失败，会保留最后一份
@@ -6603,4 +6605,4 @@ kc handoff --issue 530 --message "在 --json 输出里补充 delete_command 字�
 
 - 不会强行中断运行中的非交互子进程，回执明确返回 `effective_at: "next_handoff"` 与当前活跃 claim 信息；
 - 支持 `--dry-run`（校验并预览，退出码 `10`）、`--agent`、`--preset`、`--json`；
-- 未消费的交接指令会在后续交接/返工中按时间顺序拼入提示词，落实后写入 `kc:handoff-consumed` 标记避免重复注入。
+- 执行循环在启动未使用覆盖提示词的首次实现代理调用前读取 Issue 评论，按评论顺序将待处理指令加入实现提示词，并应用最新的 Agent 覆盖。已有 `kc:handoff-consumed` 标记的指令会被过滤。当前执行路径没有自动写入该标记，因此后续符合条件的调用仍可能再次加入同一指令。

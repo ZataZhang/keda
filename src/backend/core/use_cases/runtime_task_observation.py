@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
@@ -22,6 +22,7 @@ class RuntimeObservationContext:
     """一批任务共享的只读生命周期来源、参考时间与降级记录。"""
 
     lifecycle_store: IPrdLifecycleStore | None
+    observed_issue_keys: Collection[tuple[str, int]]
     reference_time: datetime
     unavailable_sources: set[str]
 
@@ -129,6 +130,7 @@ def reconcile_runtime_task(
         )
     if (
         lifecycle_run is not None
+        and (task.repo_id, task.issue_number) in context.observed_issue_keys
         and not lifecycle_run.finished_at
         and session_terminal is None
         and session_start is not None
@@ -217,17 +219,24 @@ def reconcile_runtime_task(
                 last_observed_status=(task.last_observed_status or RuntimeTaskStatus.RUNNING),
             )
         if (
-            latest_supervisor_action == "wait_for_checks"
-            and "agent/supervising" in task.labels
+            "agent/supervising" in task.labels
             and task.last_outcome == "completed"
             and SOURCE_PRD_LIFECYCLE not in context.unavailable_sources
         ):
-            return replace(
-                task,
-                status=RuntimeTaskStatus.WAITING,
-                status_reason="最近一轮 PR 监督正在等待 CI 检查结果",
-                waiting_reason="ci",
-            )
+            if latest_supervisor_action == "wait_for_checks":
+                return replace(
+                    task,
+                    status=RuntimeTaskStatus.WAITING,
+                    status_reason="最近一轮 PR 监督正在等待 CI 检查结果",
+                    waiting_reason="ci",
+                )
+            if latest_supervisor_action is None:
+                return replace(
+                    task,
+                    status=RuntimeTaskStatus.WAITING,
+                    status_reason="PR 已创建，等待下一轮监督推进",
+                    waiting_reason="supervisor",
+                )
         return replace(
             task,
             status=RuntimeTaskStatus.UNKNOWN,

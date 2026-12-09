@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 
 import {
   describeInvocationModel,
+  describeInvocationReasoningEffort,
   EVENT_TYPE_LABELS,
   eventStatusLabel,
   formatLifecycleDuration,
@@ -474,6 +475,9 @@ export function InvocationRows({
                   : formatLifecycleDuration(invocation.duration_seconds)}
               </FieldRow>
               <FieldRow label="模型">{describeInvocationModel(invocation)}</FieldRow>
+              <FieldRow label="思考强度" testId="prd-lifecycle-invocation-reasoning-effort">
+                {describeInvocationReasoningEffort(invocation)}
+              </FieldRow>
               {implementationContext ? (
                 <>
                   <FieldRow label="调用原因" testId="prd-lifecycle-invocation-call-reason">

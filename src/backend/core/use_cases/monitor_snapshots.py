@@ -23,7 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from backend.core.shared.interfaces.runner_console import (
@@ -33,8 +33,10 @@ from backend.core.shared.interfaces.runner_console import (
     SYNC_STATUS_READY,
     SYNC_STATUS_PARTIAL,
     IMonitorSnapshotStore,
+    IRunHistoryStore,
     MonitorSettingsEntry,
     MonitorSnapshotEntry,
+    RunRecord,
 )
 
 from backend.core.use_cases.monitor_issue_refresh import apply_issue_refresh
@@ -118,11 +120,111 @@ def persist_monitoring_result(
             _logger.warning("Failed to persist monitor snapshot for %s: %s", repo_id, exc)
             failed_repo_ids[repo_id] = str(exc)
             continue
+        if hasattr(store, "list_runs_in_window") and hasattr(store, "append_run"):
+            _writeback_closed_issue_outcomes(
+                store=store,  # type: ignore[arg-type]
+                repo_id=repo_id,
+                repository_payload=repository_payload,
+                scanned_at=scanned_at,
+            )
         persisted_repo_ids.append(repo_id)
     return MonitorPersistReport(
         persisted_repo_ids=tuple(persisted_repo_ids),
         failed_repo_ids=failed_repo_ids,
     )
+
+
+def _iter_payload_issues(repository_payload: Mapping[str, Any]) -> Iterable[Mapping[str, Any]]:
+    """遍历单仓 overview payload 中的全部 Issue 条目。"""
+    direct_issues = repository_payload.get("issues")
+    if isinstance(direct_issues, Sequence) and not isinstance(direct_issues, (str, bytes)):
+        for item in direct_issues:
+            if isinstance(item, Mapping):
+                yield item
+    buckets = repository_payload.get("buckets")
+    if isinstance(buckets, Mapping):
+        for bucket_entries in buckets.values():
+            if isinstance(bucket_entries, Sequence) and not isinstance(
+                bucket_entries, (str, bytes)
+            ):
+                for item in bucket_entries:
+                    if isinstance(item, Mapping):
+                        yield item
+
+
+def _writeback_closed_issue_outcomes(
+    *,
+    store: IRunHistoryStore,
+    repo_id: str,
+    repository_payload: Mapping[str, Any],
+    scanned_at: str,
+) -> None:
+    """将 GitHub 快照中已关闭 Issue 的终态回写到本地运行账本。
+
+    避免已关闭 Issue 在脱离监控快照后，因本地账本 7 天窗口内残留的旧 ``failed``
+    记录而在看板活动列表中重新出现。写回失败仅记日志，不阻断快照持久化。
+    """
+    closed_issues: dict[int, Mapping[str, Any]] = {}
+    for issue_entry in _iter_payload_issues(repository_payload):
+        issue_number = issue_entry.get("number")
+        if not isinstance(issue_number, int):
+            continue
+        if str(issue_entry.get("state") or "").lower() == "closed":
+            closed_issues[issue_number] = issue_entry
+    if not closed_issues:
+        return
+    try:
+        try:
+            reference_now = datetime.fromisoformat(scanned_at.replace("Z", "+00:00"))
+        except ValueError:
+            reference_now = datetime.now(timezone.utc)
+        if reference_now.tzinfo is None:
+            reference_now = reference_now.replace(tzinfo=timezone.utc)
+        recent_runs = store.list_runs_in_window(
+            repo_id=repo_id,
+            since_started_at=(reference_now - timedelta(days=14)).isoformat(),
+            before_started_at=(reference_now + timedelta(days=1)).isoformat(),
+            limit=2000,
+        )
+    except Exception as exc:  # noqa: BLE001 - 回写失败不阻断主流程。
+        _logger.warning("Failed to load runs for closed-issue writeback (%s): %s", repo_id, exc)
+        return
+    latest_by_issue: dict[int, RunRecord] = {}
+    for run_record in recent_runs:
+        if run_record.issue_number not in latest_by_issue:
+            latest_by_issue[run_record.issue_number] = run_record
+    for issue_number, issue_entry in closed_issues.items():
+        latest = latest_by_issue.get(issue_number)
+        if latest is None or latest.outcome in {"completed", "closed"}:
+            continue
+        pr_snapshot = issue_entry.get("pr")
+        pr_merged = isinstance(pr_snapshot, Mapping) and pr_snapshot.get("merged") is True
+        target_outcome = "completed" if pr_merged else "closed"
+        try:
+            store.append_run(
+                RunRecord(
+                    repo_id=repo_id,
+                    repo_path=latest.repo_path,
+                    issue_number=issue_number,
+                    trigger="monitor_sync",
+                    agent="github-sync",
+                    outcome=target_outcome,
+                    error_summary=None,
+                    started_at=scanned_at,
+                    finished_at=scanned_at,
+                    duration_seconds=0.0,
+                    issue_title=str(issue_entry.get("title") or latest.issue_title or ""),
+                    issue_url=str(issue_entry.get("url") or latest.issue_url or ""),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - 单条回写失败不影响其余条目。
+            _logger.warning(
+                "Failed to write back %s state for %s#%d: %s",
+                target_outcome,
+                repo_id,
+                issue_number,
+                exc,
+            )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -618,6 +720,8 @@ class MonitorSyncScheduler:
         settings_reader: Callable[[], MonitorSettingsEntry],
         repo_id_provider: Callable[[], Sequence[str]],
         missing_repo_id_provider: Callable[[], Sequence[str]] | None = None,
+        active_poll_runner: Callable[[], None] | None = None,
+        active_poll_interval_seconds: float = 20.0,
     ) -> None:
         """初始化调度器。
 
@@ -628,11 +732,16 @@ class MonitorSyncScheduler:
             missing_repo_id_provider: 返回"已启用但尚无快照"仓库 ID 的可调用
                 对象；启动时只为这些仓库幂等申请首次扫描，已有快照的仓库等
                 到下一个周期再刷新。
+            active_poll_runner: 可选的活跃任务短周期 ETag 轮询回调；提供时在两次
+                全仓扫描之间按 ``active_poll_interval_seconds`` 轻量执行。
+            active_poll_interval_seconds: 活跃任务短周期轮询间隔（秒）。
         """
         self._coordinator = coordinator
         self._settings_reader = settings_reader
         self._repo_id_provider = repo_id_provider
         self._missing_repo_id_provider = missing_repo_id_provider
+        self._active_poll_runner = active_poll_runner
+        self._active_poll_interval_seconds = max(active_poll_interval_seconds, 0.05)
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -740,7 +849,44 @@ class MonitorSyncScheduler:
                             break
                         self._coordinator.request_sync(repo_id)
             first_pass = False
-            self._wait(settings_entry.sync_interval_seconds)
+            self._wait_cycle(
+                cycle_seconds=settings_entry.sync_interval_seconds,
+                sync_enabled=settings_entry.sync_enabled,
+            )
+
+    def _wait_cycle(self, *, cycle_seconds: float, sync_enabled: bool) -> None:
+        """等待下一个全仓同步周期，期间按短周期执行活跃任务 ETag 轮询。"""
+        if not sync_enabled or self._active_poll_runner is None:
+            self._wait(cycle_seconds)
+            return
+        cycle_deadline = time.monotonic() + max(cycle_seconds, 0.0)
+        while not self._stop_event.is_set():
+            remaining = cycle_deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            slice_seconds = min(remaining, self._active_poll_interval_seconds)
+            if self._wait_interruptible(slice_seconds):
+                return
+            if self._stop_event.is_set():
+                return
+            if cycle_deadline - time.monotonic() <= 0:
+                return
+            try:
+                self._active_poll_runner()
+            except Exception as exc:  # noqa: BLE001 - 活跃轮询失败不阻断全仓周期。
+                _logger.warning("Monitor active ETag poll failed: %s", exc)
+
+    def _wait_interruptible(self, timeout_seconds: float) -> bool:
+        """等待指定时长；若被 stop 或 wake 中断则返回 ``True``。"""
+        deadline = time.monotonic() + max(timeout_seconds, 0.0)
+        while not self._stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if self._wake_event.wait(timeout=min(remaining, 1.0)):
+                self._wake_event.clear()
+                return True
+        return True
 
 
 __all__ = [
