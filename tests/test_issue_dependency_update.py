@@ -256,3 +256,81 @@ def test_dependency_edit_ignores_fenced_examples() -> None:
     assert updated.startswith(example)
     assert parse_delivery_dependencies(updated).sequence == "stack"
     assert "Notes: retained" in updated
+
+
+def test_queued_prd_issue_preserves_ready_and_queue_ready_when_waiting(
+    tmp_path, monkeypatch
+) -> None:
+    """已入队的 PRD Issue 修改未满足依赖时保留 agent/ready 与 queue_ready=true。"""
+    from backend.core.use_cases.issue_prd_publication import parse_prd_publication_metadata
+
+    repo_path = tmp_path / "repo"
+    _create_git_remote(repo_path, tmp_path / "remote.git")
+    prd_path = repo_path / "tasks/pending/queued.md"
+    prd_path.parent.mkdir(parents=True)
+    prd_path.write_text("# PRD: queued\n", encoding="utf-8")
+    client = _StatefulGitHubClient()
+    assert (
+        _run_issue_cli(
+            repo_path,
+            client,
+            monkeypatch,
+            ["tasks/pending/queued.md", "--publish-to-issue-branch"],
+        )
+        == 0
+    )
+    assert "agent/ready" in client.get_issue(42).labels
+    result = update_issue_dependencies(
+        IssueDependencyUpdate(_context(repo_path), 42, DependencyDeclaration((198,), "stack")),
+        client,
+        SubprocessRunner(),
+    )
+    updated = client.get_issue(42)
+    assert result["status_label"] == "agent/waiting"
+    assert "agent/ready" in updated.labels
+    assert "agent/waiting" in updated.labels
+    metadata = parse_prd_publication_metadata(updated.body)
+    assert metadata is not None
+    assert metadata.queue_ready is True
+
+
+@pytest.mark.parametrize("upstream_closed", [False, True])
+def test_unqueued_prd_issue_stays_unqueued_across_dependency_updates(
+    tmp_path, monkeypatch, upstream_closed
+) -> None:
+    """未入队（--no-ready）的 PRD Issue 修改依赖后不意外入队。"""
+    from backend.core.use_cases.issue_prd_publication import parse_prd_publication_metadata
+
+    repo_path = tmp_path / "repo"
+    _create_git_remote(repo_path, tmp_path / "remote.git")
+    prd_path = repo_path / "tasks/pending/unqueued.md"
+    prd_path.parent.mkdir(parents=True)
+    prd_path.write_text("# PRD: unqueued\n", encoding="utf-8")
+    client = _StatefulGitHubClient()
+    assert (
+        _run_issue_cli(
+            repo_path,
+            client,
+            monkeypatch,
+            ["tasks/pending/unqueued.md", "--no-ready", "--publish-to-issue-branch"],
+        )
+        == 0
+    )
+    if upstream_closed:
+        client._issue_states[198] = "CLOSED"
+    result = update_issue_dependencies(
+        IssueDependencyUpdate(_context(repo_path), 42, DependencyDeclaration((198,), "via-main")),
+        client,
+        SubprocessRunner(),
+    )
+    updated = client.get_issue(42)
+    assert "agent/ready" not in updated.labels
+    if upstream_closed:
+        assert result["status_label"] is None
+        assert "agent/waiting" not in updated.labels
+    else:
+        assert result["status_label"] == "agent/waiting"
+        assert "agent/waiting" in updated.labels
+    metadata = parse_prd_publication_metadata(updated.body)
+    assert metadata is not None
+    assert metadata.queue_ready is False

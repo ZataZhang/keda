@@ -20,6 +20,7 @@ from backend.core.use_cases.delivery_dependency_edit import (
     validate_dependency_selection,
 )
 from backend.core.use_cases.issue_prd_publication import (
+    parse_prd_publication_metadata,
     publish_prd_for_created_issue,
     validate_issue_prd_path,
 )
@@ -113,6 +114,12 @@ def update_issue_dependencies(
             else revised_prd_text
         )
     labels = repository.config.labels
+    was_ready = labels.ready in issue.labels
+    was_waiting = labels.waiting in issue.labels
+    publication_metadata = parse_prd_publication_metadata(issue.body)
+    preserved_queue_ready = was_ready or (
+        was_waiting and (publication_metadata is None or publication_metadata.queue_ready)
+    )
     # 先退出 ready，再复读远端状态，避免在已被认领的任务上改正文。
     github_client.edit_issue_labels(issue_number, remove=[labels.ready, labels.waiting])
     fresh_issue = github_client.get_issue(issue_number)
@@ -138,7 +145,7 @@ def update_issue_dependencies(
                 repo_path=repository.repo_path,
                 git_remote=repository.config.git.remote,
                 git_base_branch=repository.config.git.base_branch,
-                queue_ready=False,
+                queue_ready=preserved_queue_ready,
                 github_client=github_client,
                 process_runner=process_runner,
                 labels_config=labels,
@@ -149,14 +156,24 @@ def update_issue_dependencies(
             github_client.edit_issue_body(issue_number, new_body)
         if not can_update_issue_dependencies(github_client.get_issue(issue_number), repository):
             raise RuntimeError("Issue became active during publication; readiness was not changed.")
-        target_label = labels.ready if verdict.satisfied else labels.waiting
-        github_client.edit_issue_labels(
-            issue_number,
-            add=[target_label],
-            remove=[
-                labels.waiting if verdict.satisfied else labels.ready,
-            ],
-        )
+        add_labels: list[str] = []
+        remove_labels: list[str] = []
+        if preserved_queue_ready:
+            add_labels.append(labels.ready)
+        else:
+            remove_labels.append(labels.ready)
+        if verdict.satisfied:
+            remove_labels.append(labels.waiting)
+            status_label: str | None = labels.ready if preserved_queue_ready else None
+        else:
+            add_labels.append(labels.waiting)
+            status_label = labels.waiting
+        if add_labels or remove_labels:
+            github_client.edit_issue_labels(
+                issue_number,
+                add=add_labels,
+                remove=remove_labels,
+            )
     except Exception as exc:
         if prd_path is not None and prd_path.read_text(encoding="utf-8") == revised_prd_text:
             prd_path.write_text(previous_prd_text, encoding="utf-8")
@@ -168,7 +185,7 @@ def update_issue_dependencies(
         "issue_number": issue_number,
         "depends_on": list(declaration.issue_numbers),
         "sequence": declaration.sequence,
-        "status_label": target_label,
+        "status_label": status_label,
         "prd_path": prd_anchor,
         "prd_commit": publication_commit,
     }
