@@ -828,6 +828,7 @@ class TestResolveDependencies:
         gate, issues, sequence = _resolve_dependencies(prd, depends_on=(99,))
         assert gate == "none"
         assert issues == (99,)
+        assert sequence == "stack"
 
     def test_merge_and_dedup(self) -> None:
         prd = """
@@ -869,16 +870,46 @@ class TestResolveDependencies:
         with pytest.raises(ValueError):
             _resolve_dependencies(prd)
 
-    def test_stack_multiple_upstreams_rejected(self) -> None:
-        prd = """
+    @pytest.mark.parametrize(
+        ("prd", "cli_upstreams"),
+        [
+            (
+                """
 ## Delivery Dependencies
 
 - Depends on tasks/issues: #42, #43
 - Gate type: hard
 - Sequence: stack
-"""
+""",
+                (),
+            ),
+            (
+                "## Delivery Dependencies\n- Depends on tasks/issues: #42\n"
+                "- Gate type: hard\n- Sequence: stack\n",
+                (43,),
+            ),
+            ('<!-- kc:depends-on #42 mode="stack" -->\n# PRD\n', (43,)),
+        ],
+    )
+    def test_stack_multiple_upstreams_rejected(self, prd, cli_upstreams) -> None:
         with pytest.raises(ValueError, match="exactly one upstream"):
-            _resolve_dependencies(prd)
+            _resolve_dependencies(prd, depends_on=cli_upstreams)
+
+    def test_default_sequence_after_resolving_prd_reference(self, tmp_path: Path) -> None:
+        upstream_prd = tmp_path / "upstream.md"
+        upstream_prd.write_text(
+            "# Upstream\n\n- GitHub Issue: https://github.com/example/repo/issues/42\n",
+            encoding="utf-8",
+        )
+        prd = (
+            "## Delivery Dependencies\n- Depends on tasks/issues: #42, upstream.md\n"
+            "- Gate type: hard\n"
+        )
+        assert _resolve_dependencies(prd, repo_path=tmp_path, depends_on=(42,)) == (
+            "hard",
+            (42,),
+            "stack",
+        )
 
     def test_stack_single_upstream_allowed(self) -> None:
         prd = """

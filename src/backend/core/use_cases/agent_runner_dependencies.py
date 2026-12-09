@@ -71,7 +71,9 @@ _DELIVERY_FIELD_ALIASES = {
 }
 
 
-def parse_delivery_dependencies(prd_text: str) -> DeliveryDependencyDeclaration:
+def parse_delivery_dependencies(
+    prd_text: str, *, infer_sequence: bool = True
+) -> DeliveryDependencyDeclaration:
     """Parse the structured ``Delivery Dependencies`` section from a PRD.
 
     Only structured fields are accepted; free-form prose is ignored.
@@ -80,13 +82,15 @@ def parse_delivery_dependencies(prd_text: str) -> DeliveryDependencyDeclaration:
 
     Args:
         prd_text: Full PRD Markdown text.
+        infer_sequence: 是否根据 PRD 引用数填入默认策略。创建 Issue 时关闭此选项，
+            缺省策略保留为空字符串，待上游编号全部解析后再推导。
 
     Returns:
         Parsed delivery dependency declaration.
     """
     section_texts = _delivery_dependencies_section_texts(prd_text)
     if not section_texts:
-        return DeliveryDependencyDeclaration()
+        return DeliveryDependencyDeclaration(sequence="via-main" if infer_sequence else "")
     section_text = section_texts[0]
 
     field_values: dict[str, list[str]] = {
@@ -123,7 +127,7 @@ def parse_delivery_dependencies(prd_text: str) -> DeliveryDependencyDeclaration:
     depends_on_issues, depends_on_prds = _parse_issue_or_prd_refs(field_values["depends_on_issues"])
     gate_type = _parse_optional_scalar(field_values["gate_type"]) or "none"
     sequence = _parse_optional_scalar(field_values["sequence"])
-    if not sequence:
+    if not sequence and infer_sequence:
         sequence = "stack" if len(depends_on_issues) + len(depends_on_prds) == 1 else "via-main"
     notes = " ".join(field_values["notes"]).strip()
 
@@ -135,7 +139,7 @@ def parse_delivery_dependencies(prd_text: str) -> DeliveryDependencyDeclaration:
         )
 
     normalized_sequence = sequence.lower()
-    if normalized_sequence not in ("via-main", "stack"):
+    if normalized_sequence and normalized_sequence not in ("via-main", "stack"):
         raise ValueError(
             f"Invalid 'Sequence' in Delivery Dependencies: {sequence!r}. "
             "Expected one of: via-main, stack."

@@ -32,7 +32,6 @@ from backend.core.shared.models.agent_runner import (
     LabelConfig,
 )
 from backend.core.use_cases.agent_runner_dependencies import (
-    default_dependency_sequence,
     format_dependency_marker,
 )
 from backend.core.use_cases.agent_runner_validation import (
@@ -316,8 +315,6 @@ def create_issue_from_prompt(
 
         sequence = request.dependency_sequence
         validate_dependency_selection(DependencyDeclaration(resolved_issues, sequence))
-    else:
-        sequence = default_dependency_sequence(resolved_issues)
     if resolved_issues:
         dependency_marker = format_dependency_marker(
             issue_numbers=resolved_issues,
