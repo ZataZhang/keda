@@ -104,6 +104,19 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
 每类计数上限为 1000，达到上限时仍须分页读取全部目标。
 查询诊断：{{{{state_read_error}}}}。
 
+## 本轮如何结束
+
+先按下列条件决定如何收尾，再准备提交或 PR：
+
+- 两类队列均已成功读取，且无剩余工作、无需提交仓库修复：将处置摘要和诊断证据写入本巡检 Issue 正文，
+  关闭 Issue 并重新读取确认已关闭。保持本巡检工作区干净，然后结束。本轮结果留在 Issue 中；
+  即使收到 `no_commits` 重试提示，也不要为生成提交而创建证据文件、提交请求或 PR。
+  初查限流但复查成功时，以复查结果为准。
+- 队列仍无法完整读取，或仍有待人工决定的事项：写明缺失证据或待决事项，保持本巡检 Issue 开启并标为
+  `{labels.blocked}`，重新读取确认状态。读取失败不能视为空队列。
+- 确有需要交付的仓库修复：提交实际修复并走 Draft PR，保持本巡检 Issue 开启至交付。
+  修复 PR 使用 `Closes #<本巡检 Issue>`，未完成的目标仅用 `Addresses` / `Related to` 关联。
+
 ## 授权与处理范围
 
 维护者通过显式注册本模板，授权诊断失败任务、修复范围明确且可验证的技术根因，
@@ -123,8 +136,6 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
    本巡检 Issue 也进入 blocked，等待维护者处理，不重复造票。
 5. 将处置摘要写进本巡检 Issue 正文：目标 Issue/PR、根因、修复、验证结果、最新状态及
    待决事项。先与上一轮摘要比较；相同输入且无新进展时复用原摘要，不新增重复交接。
-   没有剩余工作时关闭本巡检 Issue；有修复 PR 时保留至交付。
-   PR 使用 `Closes #<本巡检 Issue>`，未完成的目标仅用 `Addresses` / `Related to` 关联。
 
 空队列由 pre_command 跳过，不创建 Issue、不调用 Agent。后台 `kc daemon` 停止时不调度；
 上一轮巡检 Issue 未关闭时暂停后续轮次。停用使用 `kc loop cancel {loop_id}`。
