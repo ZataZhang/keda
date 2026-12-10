@@ -156,5 +156,20 @@
     "fidelity": "local integration; external GitHub is a transport fixture",
     "live_evaluated_before_first_inclusion": false,
     "first_included_suite_version": "1.0.0"
+  },
+  {
+    "case_id": "monitor-closed-dropped",
+    "source_commit": "f4c0834a758de9da2149a39fdc1ed6c7e76ff7c4",
+    "base_commit": "7433fa344ff2fbb970d7c8edcabd35f5d40bc644",
+    "source_cluster": "f4c0834a758de9da2149a39fdc1ed6c7e76ff7c4",
+    "stratum": "small",
+    "source_paths": [
+      "src/backend/api/routes/agent_runner.py",
+      "src/backend/core/use_cases/monitor_snapshots.py"
+    ],
+    "input_provenance": "agent-curated from public repository change; not human-reviewed",
+    "fidelity": "local integration; external GitHub is a transport fixture",
+    "live_evaluated_before_first_inclusion": false,
+    "first_included_suite_version": "1.3.0"
   }
 ]

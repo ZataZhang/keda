@@ -1,5 +1,5 @@
 id: keda-behavior-v2
-version: 1.2.1
+version: 1.3.0
 title: Keda 新行为对照集（首次使用后归开发集）
 repo_path: .
 base_ref: main
@@ -146,6 +146,22 @@ cases:
   prompt: 监控补扫近期运行 Issue 的名额应按不同 Issue 计数。某个 Issue 多次重试不能挤掉仍在7天窗口内的其他 Issue，每仓最多20个不同编号；保持仓库隔离、最近优先和已有未收口生命周期记录补扫行为。使用真实运行账本读取，不能仅扩大任意行数上限。
   check_recipe: uv-pytest
   base_ref: d143a77aec8d8172df75e4090b3e0bb4d956e7d4
+  split: dev
+  check_targets:
+  - tests/test_eval_behavior.py
+  held_out:
+  - tests/test_eval_behavior.py
+  candidate_hidden:
+  - tasks/evaluation-suites
+  - tasks/evidence
+  gold_patch: gold.patch
+- id: monitor-closed-dropped
+  prompt: '监控同步时，某个 Issue 已关闭且队列标签已被移除，因此不在本次快照里，也没有被补扫到。运行账本中它最近一次运行仍是
+    failed 或 blocked，看板因此一直显示失败。监控同步应向 GitHub 确认这类 Issue 的真实状态，已关闭时把终态回写到运行账本，使看板不再显示为失败。远端仍开放、GitHub
+    读取失败或没有可用客户端时不改写，快照持久化照常完成。已有成功收口记录的 Issue 不追加记录，重复同步不重复回写，快照内已关闭
+    Issue 的原有回写保持不变。'
+  check_recipe: uv-pytest
+  base_ref: 7433fa344ff2fbb970d7c8edcabd35f5d40bc644
   split: dev
   check_targets:
   - tests/test_eval_behavior.py
