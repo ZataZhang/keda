@@ -5,7 +5,7 @@
 > ✅ **交付前置**：无，可立即开工（`Delivery Dependencies: none`）。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> 🧍 **验收状态**：执行侧验证已完成，等待人工复核 §9 中的决策确认与 Console 样本明细截图。
+> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 2 项 Human-Confirmed 未确认，证据包见 §9。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 > 本 PRD 分两个 altitude，分别服务不同读者，自上而下阅读：
@@ -347,3 +347,11 @@ flowchart LR
 - Reason: 修复 Issue #579 交付门禁报告的 PRD Change Log 解析失败与缺少证据 manifest。
 - Impact: 保持产品行为和验收范围不变；每个检查点均记录可复现的红/绿验证，UI 证据绑定到真实 Console 路由与刷新后状态。
 - Review: executor recovery 1/5；执行侧证据已补齐，等待独立 verifier 与人工查看。
+
+### 修复验收状态横幅与 §9 清单不一致
+- Type: doc
+- Before: 验收状态横幅写作「执行侧验证已完成，等待人工复核……」，标记之后没有契约规定的四态状态词，交付门禁判为 `missing or unrecognized`。
+- After: 横幅改为 `🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 2 项 Human-Confirmed 未确认，证据包见 §9。`，与 §9 的 0 项执行侧未勾 + 2 项 Human-Confirmed 未勾一致。
+- Reason: 交付门禁 `_validate_acceptance_banner` 要求横幅状态与 §9 清单一致；仅改横幅行，不勾选或改写任何清单项。
+- Impact: 不改变产品行为、验收范围或任何 Realistic Validation 要求；§9 两项 Human-Confirmed 仍保持未勾，等待人工确认。
+- Review: executor recovery 2/3；横幅已用仓库 `prd_checklist` 解析复核为 `awaiting_human`，`kc evidence check` 3/3 通过。
