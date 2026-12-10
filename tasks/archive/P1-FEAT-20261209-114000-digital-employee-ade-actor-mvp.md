@@ -3,7 +3,7 @@
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/561
 
 > 🚦 **交付前置**：依赖 [P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md](../archive/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md)（`#555`，已合入 main，需复用其无 Issue `WorkflowRun` 与 `wait.human_review` 契约）。
-> ⏳ **验收状态**：Part A 已确认，前置 `#555` 已合入 main。
+> ⏸️ **验收状态**：验证阻塞 — 代码已通过 PR #589 / #590 合入 main（`7fab8868`、`ea2ea019`），独立验证按用户明确要求跳过。
 
 Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 §2 的确认框属于用户，确认后即可进入实施。
 
@@ -212,3 +212,9 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 - **2026-12-09**：按用户确认的产品形态（ADE 双向兼容定位、Console 第一方参考客户端、Virtual Actor 按需唤醒、HTTP/CLI/Webhook 推送、切面 1 先行）创建 PRD 初稿，待用户在 Part A §1 与 §2 确认。
 - **2026-12-09**：按用户确认将 Webhook 扩展为双向契约（补齐 Incoming Webhook 入站事件触发员工 Mailbox + 幂等去重，与 Outgoing 推送形成完整闭环）。
+- **2026-12-10**：代码交付（PR #589 + #590）。员工记忆改用独立表而非 Loop Memory（后者强绑 GitHub Issue）；`kc handoff` 对话触发未实现。独立 verifier 与 rv-1/rv-2/rv-3 按用户要求跳过。归档仅代表代码落地。
+
+## Final Reconciliation
+
+- **Validation blocker**: 用户明确要求跳过独立验证，直接合并代码。
+- **Validation follow-up**: 后续如需验收，运行 rv-1（Console 真实用户流）、rv-2（Webhook 闭环）、rv-3（Actor 串行与负向边界）。
