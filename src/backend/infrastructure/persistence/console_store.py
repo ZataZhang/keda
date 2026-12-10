@@ -48,6 +48,7 @@ from backend.infrastructure.persistence.console_store_evaluation import (
     CREATE_EVALUATION_SCORE,
     EvaluationStoreMixin,
 )
+from backend.infrastructure.persistence.console_store_events import FactEventStoreMixin
 from backend.infrastructure.persistence.console_store_history import (
     AttemptRecord,
     AuditEntry,
@@ -273,6 +274,7 @@ class SqliteConsoleStore(
     IssueRetryOverrideStoreMixin,
     EvaluationStoreMixin,
     RunSummaryRetentionMixin,
+    FactEventStoreMixin,
 ):
     """``IRunHistoryStore`` / ``IBacklogStore`` / ``IMonitorSnapshotStore`` /
     ``IBacklogSnapshotStore`` / ``IConsoleModelPricingStore`` / ``IIssueRunControl`` /
