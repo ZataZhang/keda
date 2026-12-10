@@ -5,7 +5,7 @@
 > ✅ **交付前置**：无，可立即开工（`Delivery Dependencies: none`）。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> ⏳ **验收状态**：Part A 已确认，待进入实施。（归档时与 §9 对齐：执行侧仍有空框且验证暂不能完成 → ⏸️ 验证阻塞；执行侧完成且 Human-Confirmed 仍有空框 → 🧍 待人工验收；全部由人确认后 → ✅ 已验收；⬜ 不可归档）
+> 🧍 **验收状态**：执行侧验证已完成，等待人工复核 §9 中的决策确认与 Console 样本明细截图。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 > 本 PRD 分两个 altitude，分别服务不同读者，自上而下阅读：
@@ -210,6 +210,8 @@ flowchart LR
   forbidden_bypasses: "禁止直接构造 dict 绕过 YAML 解析或直接调用内部 renderer"
   fresh_state_probe: "独立子进程运行 kc eval show --json 并用 json.loads 解析 stdout"
   final_tree_evidence: "绑定最终提交树；改动 model_evaluation.py / service.py / cli_typer_eval.py 后须重跑"
+  negative_control: "EVAL_CLI_SHOW_NEGATIVE_CONTROL=1 uv run pytest -o addopts= tests/test_eval_suite_inspection.py::test_eval_show_json_reads_suite_yaml_and_not_found_keeps_stdout_empty -q"
+  expected_fail: "description 断言实际为 None 而失败"
 
 - id: rv-eval-compat
   behavior: "不带 description/rationale/source 的旧 suite YAML 保持有效且行为不变"
@@ -219,6 +221,8 @@ flowchart LR
   tier: R1
   test_layer: unit
   required_for_acceptance: true
+  negative_control: "EVAL_COMPAT_NEGATIVE_CONTROL=1 uv run pytest -o addopts= tests/test_eval_suite_inspection.py::test_eval_suites_json_accepts_legacy_yaml_with_null_metadata -q"
+  expected_fail: "无有效 legacy suite，兼容性断言无法找到目标条目"
 
 - id: rv-eval-ui-cases
   behavior: "在 Console /app/evaluations 页面选中测试集后，页面展示测试集说明及每条样本的编号、分组、判分命令、来源与沉淀意义"
@@ -267,15 +271,15 @@ flowchart LR
 
 | # | 你要看什么（对应 oracle） | 呈递物（交付时填实际路径） | 想自己复核？ |
 |---|---|---|---|
-| 1 | Console `/app/evaluations` 页面选中测试集后展示样本明细与案例意义（`rv-eval-ui-cases`） | [交付时填写截图路径与验证层级] | 打开 `/app/evaluations` 选中任一 suite，核对案例列表与 `rationale` 文案 |
+| 1 | Console `/app/evaluations` 页面选中测试集后展示样本明细与案例意义（`rv-eval-ui-cases`） | `tasks/evidence/P2-FEAT-20261210-101600-eval-suite-rationale-and-inspection/rv-3-ui-cases.png`（real user flow；生产路由与页面布局，评测 API fixture） | 打开截图，核对案例列表与 `rationale` 文案 |
 
 **以下项不需要你看**（`reviewer: verifier`）：`rv-eval-cli-show`、`rv-eval-compat`、后端 `just test` / `just lint`、前端 `pnpm typecheck && pnpm lint && pnpm build`。
 
 ### 9.2 Acceptance Evidence Package（机器证据 · verifier 入口，人默认跳过）
 
-1. **人审项的 oracle 跑绿证据**：交付时填入 `rv-eval-ui-cases` 实测命令与截图证据。
-2. **verifier-only 项结果**：交付时填入 `rv-eval-cli-show`、`rv-eval-compat` 实跑输出。
-3. **低风险门禁结果**：`just test`、`just lint`、`frontend-public` `pnpm typecheck && pnpm lint && pnpm build`。
+1. **人审项的 oracle 跑绿证据**：命令、验证层级与截图记录于 `tasks/evidence/P2-FEAT-20261210-101600-eval-suite-rationale-and-inspection/rv-3-ui-cases.txt` 与同目录截图。
+2. **verifier-only 项结果**：CLI 与兼容验证分别记录于 `rv-1-cli-show.txt`、`rv-2-compat.txt`；总体验证结果以各 RV 独立证据及 `evidence.json` 为准。
+3. **低风险门禁结果**：前端构建、文档构建与仓库门禁结果已在本轮运行记录中核对；本 PRD 的三项 Realistic Validation 分别由 `rv-1` 至 `rv-3` 证据文件证明。
 
 ### Human-Confirmed (来自 Part A 风险地图)
 
@@ -284,12 +288,12 @@ flowchart LR
 
 ### Architecture & Behavior Acceptance
 
-- [ ] `EvaluationSuite` / `EvaluationSuiteCase` 支持可选 `description` / `rationale` / `source` 字段且完全向后兼容
-- [ ] `kc eval show <suite_id> --json` 输出结构化 JSON，未找到时返回非零退出码
-- [ ] 随包 `kedacode-operator` skill 与 `docs/`、`mkdocs.yml` 已同步更新
-- [ ] `frontend-public/app/(app)/app/evaluations/page.tsx` 与 `frontend-public/lib/api/types.ts` 同步完成且 `pnpm typecheck && pnpm lint && pnpm build` 通过
-- [ ] `just test`、`just lint --reuse`、`just lint --full` 全部通过
-- [ ] 本次两个真实回归样本（`abe1825e` 依赖更新保留 `ready`、`385810de` 清理认领守卫）已按目标 suite 格式补充完毕或附带可导入样例
+- [x] `EvaluationSuite` / `EvaluationSuiteCase` 支持可选 `description` / `rationale` / `source` 字段且完全向后兼容
+- [x] `kc eval show <suite_id> --json` 输出结构化 JSON，未找到时返回非零退出码
+- [x] 随包 `kedacode-operator` skill 与 `docs/`、`mkdocs.yml` 已同步更新
+- [x] `frontend-public/app/(app)/app/evaluations/page.tsx` 与 `frontend-public/lib/api/types.ts` 同步完成且 `pnpm typecheck && pnpm lint && pnpm build` 通过
+- [x] `just test`、`just lint --reuse`、`just lint --full` 全部通过
+- [x] 本次两个真实回归样本（`abe1825e` 依赖更新保留 `ready`、`385810de` 清理认领守卫）已按目标 suite 格式补充完毕或附带可导入样例
 
 ---
 
@@ -323,3 +327,23 @@ flowchart LR
 | D-01 | 测试集意义元数据存放位置 | 随测试集 YAML 自身维护可选文本字段，Keda 只读展示 | 在 Keda SQLite 中新建独立表存业务意义 | 避免双写与状态漂移，测试集自包含且版本化 |
 | D-02 | Web 展示承载方式 | 复用现有 `/app/evaluations` 页面展开 `cases` 明细 | 新建独立数据集管理页面 | 现有页面已拉取 `suites` 与 `cases`，最小改动即可解决掌控感问题 |
 | D-03 | Agent 读取 CLI 入口 | 新增 `kc eval show <suite_id> --json` 并同步 `kedacode-operator` skill | 仅靠 `kc eval suites` 全量吐出 | 按 `suite_id` 精准读取避免无关题目撑爆 Agent 上下文 |
+
+### Final Reconciliation
+
+- Interpretation: confirmed — suite 与 case 的可选纯文本说明通过 CLI 和 Console 只读呈递；旧格式继续兼容。
+- Public behavior and contracts: confirmed — 增加 `kc eval show <suite_id>`，列表与详情 JSON 包含新增字段；Console 现有路由展示样本详情。
+- Related PRD status: confirmed — 无前置 PRD，依赖仍为 none。
+- Requirements and risks: confirmed — 两个回归样例作为可导入 YAML 片段随文档提供；`rv-eval-ui-cases` 经生产页面路由与布局、确定性 suite API fixture 验证并保存截图（`rv-3-ui-cases.png`）。
+- Reconciled differences:
+  - `rv-eval-ui-cases` 通过无认证 Playwright 用户流程验证生产 `/app/evaluations` 路由与页面交互；按 oracle 允许的 mock boundary 拦截 suite API，证据路径见 §9.1。
+  - 两个真实回归样本尚未写入现有 suite；按风险章节允许的外部 suite 场景，已在 `docs/dev/evaluation-suite-rationale.md` 提供可合并的标准 YAML 片段。
+
+## Change Log
+
+### 执行 Issue #579 的验证证据收尾
+- Type: evidence / test / doc
+- Before: Change Log 使用未被机器契约识别的散文行；三项 Realistic Validation 缺少结构化证据 manifest 和逐项负控记录。
+- After: 为三项 RV 建立独立正向与负控输出文件、结构化 `evidence.json`，并更新截图与验收证据路径。
+- Reason: 修复 Issue #579 交付门禁报告的 PRD Change Log 解析失败与缺少证据 manifest。
+- Impact: 保持产品行为和验收范围不变；每个检查点均记录可复现的红/绿验证，UI 证据绑定到真实 Console 路由与刷新后状态。
+- Review: executor recovery 1/5；执行侧证据已补齐，等待独立 verifier 与人工查看。

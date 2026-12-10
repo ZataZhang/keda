@@ -113,5 +113,6 @@ nav:
       - 路线历史: project/roadmap-history.md
   - 开发者:
       - 评测与测试: dev/evaluation.md
+      - 评测集说明与样本意义: dev/evaluation-suite-rationale.md
       - 等时限评测 CLI: dev/evaluation-ablation.md
       - 候选快照隔离: dev/evaluation-snapshot-isolation.md

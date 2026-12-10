@@ -46,7 +46,9 @@ After a GitHub write, refresh the local card once: `kc monitor refresh --repo-id
 
 ## Consuming `kc` from a script or another Agent
 
-Whenever the reader of the output is a program rather than a human, pass `--json` explicitly. `--json` is an alias of `--output json`; with neither flag the output stays the human table, **including when stdout is a pipe**, so never assume a machine format.
+`--json` is an alias of `--output json`; use it for programs, since stdout otherwise stays human-readable even in pipes.
+
+For suite inspection, read `${CODEBUDDY_SKILL_DIR}/references/setup-and-config.md`.
 
 - Startup update checks never disturb a program: machine mode, the completion protocol, `--help`, `--version`, non-TTY stdin/stderr, and `KEDACODE_NO_UPDATE_CHECK=1` each skip the PyPI visit and the upgrade prompt entirely, so scripted invocations never block on a question.
 

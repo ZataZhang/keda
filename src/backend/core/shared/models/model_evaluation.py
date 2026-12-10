@@ -189,6 +189,8 @@ class EvaluationSuiteCase:
     held_out: tuple[str, ...] = ()
     candidate_hidden: tuple[str, ...] = ()
     gold_patch: str | None = None
+    rationale: str | None = None
+    source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -207,6 +209,7 @@ class EvaluationSuite:
     source_path: str
     content_hash: str
     requires_calibration: bool = False
+    description: str | None = None
 
     @property
     def case_ids(self) -> tuple[str, ...]:
@@ -379,6 +382,8 @@ def parse_evaluation_suite(
                 held_out=held_out_targets,
                 candidate_hidden=candidate_hidden_targets,
                 gold_patch=gold_patch,
+                rationale=_optional_text(raw_case, "rationale", location, case_id),
+                source=_optional_text(raw_case, "source", location, case_id),
             )
         )
 
@@ -395,7 +400,21 @@ def parse_evaluation_suite(
         source_path=source_path,
         content_hash=compute_suite_content_hash(raw_text, declared_material_files),
         requires_calibration=suite_requires_calibration,
+        description=_optional_text(document, "description", f"suite '{source_path}'"),
     )
+
+
+def _optional_text(
+    fields: Mapping[str, Any], field_name: str, location: str, case_id: str | None = None
+) -> str | None:
+    """读取可选说明字段；省略或 null 为空，其他值须为字符串。"""
+    value = fields.get(field_name)
+    if value is None:
+        return None
+    field_location = f"{location} '{case_id}'" if case_id else location
+    if not isinstance(value, str):
+        raise ValueError(f"{field_location}: {field_name} 必须是字符串或 null")
+    return value.strip() or None
 
 
 def _validated_relative_targets(

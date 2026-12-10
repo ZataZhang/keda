@@ -28,6 +28,7 @@ from backend.core.use_cases.model_benchmark.matrix import (
     BenchmarkInputError,
     BenchmarkRequest,
     list_benchmark_suites,
+    get_benchmark_suite,
     run_benchmark,
     summarize,
 )
@@ -50,7 +51,7 @@ _ERRORS = (
 )
 
 
-def _eval_error(failure: Exception, fmt: str) -> int:
+def _eval_error(failure: Exception, fmt: str) -> None:
     if isinstance(failure, BenchmarkInputError):
         code = {
             "not_found": ExitCode.NOT_FOUND,
@@ -61,7 +62,8 @@ def _eval_error(failure: Exception, fmt: str) -> int:
         code = ExitCode.USAGE
     else:
         code = ExitCode(translate_exit_code(failure))
-    return render_cli_error(CliError(str(failure), code=code), fmt=fmt)
+    exit_code = render_cli_error(CliError(str(failure), code=code), fmt=fmt)
+    raise typer.Exit(code=exit_code)
 
 
 def _output_format(output: OutputFormat, as_json: bool) -> str:
@@ -164,6 +166,34 @@ def eval_suites_command(
         console.print(table)
 
     emit({"suites": suites}, fmt=fmt, human_renderer=render)
+    return int(ExitCode.SUCCESS)
+
+
+@eval_app.command("show")
+def eval_show_command(
+    suite_id: Annotated[str, typer.Argument(help="要查看的评测集 ID。")],
+    repo: RepoPath = None,
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """查看评测集说明与全部样本。"""
+    fmt = _output_format(output, as_json)
+    try:
+        suite = get_benchmark_suite(repo or Path.cwd(), suite_id)
+    except _ERRORS as failure:
+        return _eval_error(failure, fmt)
+
+    def render() -> None:
+        console.print(f"[bold]{suite['title']}[/bold] · {suite['suite_id']} v{suite['version']}")
+        console.print(suite.get("description") or "（无整体说明）")
+        for case in suite["cases"]:
+            console.print(
+                f"\n[bold]{case['case_id']}[/bold] · {case.get('split') or 'dev'} · "
+                f"{case['check_recipe']}\n来源：{case.get('source') or '—'}\n"
+                f"意义：{case.get('rationale') or '—'}\n题目：{case['prompt']}"
+            )
+
+    emit(suite, fmt=fmt, human_renderer=render)
     return int(ExitCode.SUCCESS)
 
 

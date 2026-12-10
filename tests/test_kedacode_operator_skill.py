@@ -554,6 +554,7 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
     # 旗标集合取自 ``kc schema --json`` 的真实命令树。
     ("evidence", "check"): {"--evidence", "--worktree", "--timeout", "--json", "--output"},
     ("eval", "suites"): {"--repo", "--json", "--output"},
+    ("eval", "show"): {"--repo", "--json", "--output"},
     ("eval", "calibrate"): {
         "--suite",
         "--case",

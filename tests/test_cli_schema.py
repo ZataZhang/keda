@@ -33,6 +33,7 @@ FACADE_EXEMPT_COMMANDS = frozenset(
         "evidence check",
         "evidence prune",
         "eval suites",
+        "eval show",
         "eval calibrate",
         "eval run",
         "eval report",

@@ -37,6 +37,9 @@ Agent/模型效果对照）已落地为一条本地 Console 产品路径，下�
 
 ### 评测集（suite）
 
+- suite YAML 支持可选 `description`，case 支持可选 `rationale` 与 `source`；旧题库省略这些字段仍有效。用 `kc eval suites --json` 查看清单，或 `kc eval show <suite_id> --json` 读取单个题库及全部题目。Console 评测页选择题库后会显示说明与样本明细。
+- 两个近期回归样例的可导入 YAML 片段见[评测集说明与样本意义](evaluation-suite-rationale.md)。
+
 - 题库 YAML、判分材料和参考补丁随 Git 保存在 `tasks/evaluation-suites/`。
   新增题目按该目录 `README.md` 的「给题库加一道题」流程准备、校准并提交 PR。
 - `keda-history-v1` 冻结首批历史案例。`keda-history-expanded-v1` 增加了讨论失败恢复、

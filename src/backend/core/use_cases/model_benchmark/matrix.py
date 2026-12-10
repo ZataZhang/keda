@@ -87,6 +87,29 @@ def list_benchmark_suites(workdir: Path) -> list[dict]:
     return service.list_suites(registry=registry, include_calibration=False)
 
 
+def get_benchmark_suite(workdir: Path, suite_id: str) -> dict:
+    """按 suite ID 返回单个有效题库的完整只读描述。
+
+    Args:
+        workdir: 仓库下任一目录。
+        suite_id: suite 的稳定标识。
+
+    Returns:
+        dict: 含元数据和完整 cases 的 suite 描述。
+
+    Raises:
+        BenchmarkInputError: suite 不存在、无效或 ID 不匹配。
+    """
+    suites = list_benchmark_suites(workdir)
+    suite = next(
+        (entry for entry in suites if entry.get("valid") and entry.get("suite_id") == suite_id),
+        None,
+    )
+    if suite is None:
+        raise BenchmarkInputError("not_found", f"未找到评测集: {suite_id}")
+    return suite
+
+
 def execute_cell(spec: CellSpec) -> dict:
     """执行单格并对包括超时残留在内的候选统一评分。
 
