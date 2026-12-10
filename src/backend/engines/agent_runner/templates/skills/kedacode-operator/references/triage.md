@@ -20,7 +20,7 @@ The viewing paths tell you what an Agent is doing; the Issue's labels tell you w
 | `agent/blocked` | Needs a human decision (for example forbidden paths). | Resolve the cause, then `kc blocked-continue --issue <N>`. |
 | `validation/verifier-passed` | The independent verifier signed off; a new head commit clears it again. | Nothing until the PR is reviewed. |
 
-The upgraded review daemon cleans the legacy `agent/review` label when it handles an open Issue: a lone legacy state becomes `agent/automated-review-passed`; one additional state is kept as authoritative. If multiple other workflow states conflict, the Issue is left unchanged and the conflict is logged.
+The legacy `agent/review` label has no automatic migration: the review daemon was sunset with the workflow refactor, and state transitions now only strip `agent/review` as a mutually-exclusive old state. An open Issue still carrying a lone `agent/review` is picked up by neither the merge queue nor a workflow — relabel it to `agent/automated-review-passed` (or the label matching its real state) by hand before it can advance.
 
 ### When a run makes no visible progress
 

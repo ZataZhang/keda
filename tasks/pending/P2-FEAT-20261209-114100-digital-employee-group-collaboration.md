@@ -2,7 +2,7 @@
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/562
 
-> 🚦 **交付前置**：依赖 [P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md](P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md)（切面 1 MVP，需先落地 `EmployeeProfile`、`VirtualActor`、统一 `Channel` 与 Webhook 契约）。
+> 🚦 **交付前置**：依赖 [P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md](../archive/P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md)（切面 1 MVP，需先落地 `EmployeeProfile`、`VirtualActor`、统一 `Channel` 与 Webhook 契约）。
 > ⏳ **验收状态**：Part A 已确认，待前置切面 1 合并后进入实施。
 
 Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 §2 的确认框属于用户，确认后即可进入实施。
@@ -136,7 +136,7 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 - Gate type: hard
 - Sequence: stack
 
-- **Hard Dependency**：[P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md](P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md)
+- **Hard Dependency**：[P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md](../archive/P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md)
 
 ---
 

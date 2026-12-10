@@ -25,7 +25,7 @@
 | `just console-sync` | 重新构建 frontend-public 静态导出并同步到 `src/backend/api/static/console/`，让 `kc console`（8313）面板立即用上新构建；**仅前端改动**硬刷新浏览器即可、无需重启进程。若本次还改了后端路由/接口，静态前端是按请求读盘的、会立刻变新，但 FastAPI 路由在进程启动时就已固定——必须重启 `kc console`，否则新端点返回 404 而旧界面已被替换。 |
 | `just down` | 按当前 Git worktree 保存的端口停止本地开发服务 |
 | `just copy <new-dir>` | 派生新项目；随机分配三个互不重叠的端口避免多副本端口冲突，并根据新项目名自动生成独立 PostgreSQL 数据库 |
-| `just worktree <branch>` | 仅能从 Git primary worktree 创建；自动分配端口；`.env.local` 声明了 PostgreSQL/MySQL `DATABASE_URL` 时创建专用空库并执行迁移（否则跳过），开发与 E2E 共用该 Worktree 的数据库；CI/AI/非交互环境默认跳过子 shell（也可显式传 `enter_shell=false`） |
+| `just worktree <branch>` | 仅能从 Git primary worktree 创建；自动分配端口；复制主仓库 `.testmondata` 作为增量测试种子（`WORKTREE_SKIP_TESTMON_SEED=true` 跳过）；`.env.local` 声明了 PostgreSQL/MySQL `DATABASE_URL` 时创建专用空库并执行迁移（否则跳过），开发与 E2E 共用该 Worktree 的数据库；CI/AI/非交互环境默认跳过子 shell（也可显式传 `enter_shell=false`） |
 | `just worktree -o <worktree-name>` | 打开已有 worktree；名称接受分支全名、分支最后一段、PRD slug、PRD 文件名（可带 `.md`）与 `tasks/pending/....md` 路径，歧义时报错列候选、未命中时列可用 worktree |
 | `just test` | 运行本地测试 |
 | `just view [路径]` | 打开本机只读文件与改动查看器；可查看改动、暂存文件或交给系统默认应用打开，详见[查看器指南](../guides/file-viewer.md) |
@@ -347,7 +347,8 @@ uv run pre-commit run --all-files
 | `JUST_LOCAL_TEST_FLAGS` | `--no-header -p no:cacheprovider` | 根 `justfile` 设为 `--no-header`，保留 testmon 依赖的 cacheprovider |
 | `JUST_LOCAL_TEST_TARGET` | `tests/` | 未覆盖；决定本地档测试目标 |
 
-两个 `*_FLAGS` 都可设为空串表示不附加参数。本地档默认 `-q`，CI 下使用 `-v`。
+两个 `*_FLAGS` 都可设为空串表示不附加参数。`JUST_FULL_TEST_FLAGS` 中形如 `KEY=VALUE` 的
+token 会被静默过滤、不传给 pytest（避免被当作位置参数或泄露凭据），不要试图在其中内嵌环境变量赋值。本地档默认 `-q`，CI 下使用 `-v`。
 这些变量通过环境变量配置，因为被 import 的 just 变量不能由导入方重复定义；项目定制放在
 根 `justfile`，不修改 `justfile.shared`。本地与 CI 的验证分工仍以 [测试规范](testing.md#python-test-workflow)
 为准，本节不增加本地全量测试门槛。

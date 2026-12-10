@@ -48,6 +48,8 @@ Console 的「Employees」页面（`/app/employees`）提供员工列表、状�
 | `GET /channels`、`GET /channels/{channel_id}/messages?after_sequence=N` | 列出频道并按序号读取消息历史。 |
 | `GET /channels/{channel_id}/events?after_sequence=N` | SSE 事件流，每条 `message` 事件的 `data` 是一条频道消息。 |
 | `GET /channels/{channel_id}/artifacts/{attachment_id}` | 读取消息引用的本地产物，路径限定在员工所属工作区内。 |
+| `POST /webhooks`、`GET /webhooks`、`DELETE /webhooks/{hook_id}` | 登记、列出（可按 `employee_id` 过滤）和删除 Webhook 订阅；创建响应一次性返回 `secret`。 |
+| `GET /webhooks/{hook_id}/deliveries` | 查看出站订阅的投递记录与失败原因。 |
 
 消息的 `event_type` 取值：`text`、`status`、`milestone`、`human_review`、`error`。
 
@@ -64,10 +66,10 @@ kc employee webhook remove <hook_id>
 
 ### 出站（kc → 外部）
 
-注册 `outgoing` Webhook 后，员工消息、`human_review.requested`、`workflow.completed` 和 `workflow.failed` 事件会以 HTTP POST JSON 推送到目标地址：
+注册 `outgoing` Webhook 后，员工的聊天 / 状态 / 回复消息（payload `type` 为 `message.created`）、`human_review.requested`、`workflow.completed` 和 `workflow.failed` 事件会以 HTTP POST JSON 推送到目标地址；节点里程碑消息（含产物附件）与错误消息**不推送**。payload 形如 `{"event_id", "type", "occurred_at", "message"}`：
 
 - 请求头 `X-Keda-Signature-256: sha256=<HMAC-SHA256(请求体)>`，`X-Keda-Event-Id` 为幂等键。
-- 非 2xx 响应或网络错误按指数退避重试，最多 3 次；失败只记录在投递记录中，不阻塞员工执行。
+- 非 2xx 响应或网络错误按指数退避重试，共尝试 3 次（首次投递 + 2 次重试）后标记 `failed`；失败只记录在投递记录中，不阻塞员工执行。
 - `GET /webhooks/{hook_id}/deliveries` 查看投递状态与失败原因。
 
 ### 入站（外部 → kc）
@@ -75,5 +77,6 @@ kc employee webhook remove <hook_id>
 向 `POST /api/v1/webhooks/inbound/{hook_id}` 发送 `{"text": "..."}`：
 
 - 鉴权：请求头 `X-Keda-Signature-256: sha256=<HMAC-SHA256(原始请求体)>`，或 `Authorization: Bearer <secret>`。
+- 请求体上限 1 MB，超过返回 `413`。
 - 请求头 `X-Keda-Event-Id` 必填，重复的事件 ID 被幂等忽略（返回 `{"accepted": false}`）。
 - 验签通过后消息写入目标员工的 Mailbox 并唤醒 Actor。员工等待审阅时，事件文本同样可以是修改意见或 `/approve`。

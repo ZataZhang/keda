@@ -76,14 +76,16 @@ import json, os, pathlib, subprocess, sys, time
 marker = pathlib.Path(sys.argv[1])
 runtime = float(sys.argv[2])
 grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
-marker.write_text(
-    json.dumps({
-        "pid": os.getpid(),
-        "process_group": os.getpgid(0),
-        "grandchild_pid": grandchild.pid,
-    }),
-    encoding="utf-8",
-)
+identity_text = json.dumps({
+    "pid": os.getpid(),
+    "process_group": os.getpgid(0),
+    "grandchild_pid": grandchild.pid,
+})
+# 原子发布：测试以 marker 存在作为 writer 就绪门，先写 staging 再 rename，
+# 避免"文件已创建但 JSON 未写完"时监督把启动中的 writer 杀掉。
+staging = marker.with_name(marker.name + ".partial")
+staging.write_text(identity_text, encoding="utf-8")
+os.replace(staging, marker)
 time.sleep(runtime)
 pathlib.Path(str(marker) + ".finished").write_text("finished", encoding="utf-8")
 """
@@ -978,7 +980,6 @@ def test_a_second_diagnosis_chance_after_a_failed_one(
     """诊断调用自己失败不等于"结论是 uncertain"：下个巡检周期再问一次，别把剩余调用变成无监督。"""
     runner = SubprocessRunner()
     frozen = ProgressSnapshot(signature="frozen", observed_at_mono=time.monotonic(), detail="d")
-    monkeypatch.setattr(supervision, "build_progress_snapshot", lambda _request: frozen)
     answers = iter(
         [
             RuntimeError("supervisor CLI unavailable"),
@@ -1001,6 +1002,13 @@ def test_a_second_diagnosis_chance_after_a_failed_one(
         diagnose=_flaky_diagnose,
     )
 
+    marker = worktree_path.parent / f"writer-{request.attempt_key}.json"
+    monkeypatch.setattr(
+        supervision,
+        "build_progress_snapshot",
+        lambda _request: frozen if marker.exists() else None,
+    )
+
     outcome, _, _ = _run_supervised_writer(
         runner=runner,
         worktree=worktree_path,
@@ -1019,10 +1027,6 @@ def test_a_transient_read_failure_at_the_anchor_does_not_disable_supervision(
     """开场读不到现场（``index.lock`` 一类瞬时故障）只推迟进展锚，不会让本次调用失去监督。"""
     runner = SubprocessRunner()
     frozen = ProgressSnapshot(signature="frozen", observed_at_mono=time.monotonic(), detail="d")
-    samples = iter([None, None, frozen])
-    monkeypatch.setattr(
-        supervision, "build_progress_snapshot", lambda _request: next(samples, frozen)
-    )
     diagnose_calls: list[StallDiagnosisRequest] = []
     request = _supervision_request(
         runner=runner,
@@ -1030,6 +1034,16 @@ def test_a_transient_read_failure_at_the_anchor_does_not_disable_supervision(
         attempt_key="issue-77-implement-1-anchor-retry",
         diagnose=_verdict_diagnose(diagnose_calls, _STALLED_ANSWER),
     )
+
+    marker = worktree_path.parent / f"writer-{request.attempt_key}.json"
+    samples = iter([None, None, frozen])
+
+    def _sample_after_writer_starts(_request: StallSupervisionRequest) -> ProgressSnapshot | None:
+        if not marker.exists():
+            return None
+        return next(samples, frozen)
+
+    monkeypatch.setattr(supervision, "build_progress_snapshot", _sample_after_writer_starts)
 
     outcome, _, _ = _run_supervised_writer(
         runner=runner,

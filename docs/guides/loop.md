@@ -54,7 +54,7 @@ Loop 配方是仓库内的 Markdown 文件，建议存放在 `tasks/loops/<id>.m
 | `output` |  | enum | `issue` | 每次触发的产出：`issue`（默认）**不生成任何 PRD**，配方正文原文直接作为普通 Issue 的正文（`publish_prd` 在此模式下无意义）；`prd` 渲染一份带时间戳的 PRD 并与 Issue 一一绑定（走完整 PRD 生命周期，`publish_prd: true` 时还会提交并推送到 base 分支）。已经登记过、状态文件里没有该字段的旧 loop 仍按 `prd` 运行，不受默认值变化影响；重新登记旧配方时才会换成新默认值，需要旧行为请显式写 `output: prd`。 |
 | `queue_ready` |  | bool | `true` | 是否贴 `agent/ready` 标签让 runner 认领。 |
 | `run_now` |  | bool | `false` | 造票后是否立即调用 `run_agent_repositories_once`。 |
-| `pre_command` |  | string | `null` | 触发前执行的 shell 命令，stdout 中 `KEY=value` 行会被注入模板变量。只能写在一行里（不支持 `\|` 块）；写成双引号字符串时内部的 `"` 写作 `\"`，按 YAML 规则还原（同样支持 `\\`、`\n`、`\t`），单引号字符串里的 `'` 写作 `''`。 |
+| `pre_command` |  | string | `null` | 触发前以 `/bin/sh -c` 执行的 **POSIX sh** 命令（Linux CI 上是 dash，bash 专有语法会解析失败），stdout 中 `KEY=value` 行会被注入模板变量。只能写在一行里（不支持 `\|` 块）；写成双引号字符串时内部的 `"` 写作 `\"`，按 YAML 规则还原（同样支持 `\\`、`\n`、`\t`），单引号字符串里的 `'` 写作 `''`。 |
 | `timezone` |  | string | UTC | IANA 时区名（如 `Asia/Shanghai`），用于 cron 调度。 |
 | `managed_by` |  | enum | `loop-daemon` | `loop-daemon` 由独立 loop daemon 推进；`agent-daemon` 由普通 `kc daemon` 在每轮前置阶段推进。 |
 | `priority` |  | string | `P2` | 生成 PRD 文件名前缀（`P0`–`P3`）。 |
@@ -249,8 +249,8 @@ flowchart TD
 
 ### 巡查计数显示 `unknown` 时先查什么
 
-`tasks/loops/keda-blocker-monitor-30m.md` 用 pre_command 里的两次 `gh issue list` 统计
-`agent/blocked` / `agent/failed`，失败时把值替换成字面量 `unknown`。这条路径有两个后果：
+`tasks/loops/keda-blocker-monitor-30m.md` 用 pre_command 里的两次 `gh issue list` 计数查询统计
+`agent/blocked` / `agent/failed`（队列非空时再做两次指纹读取，每轮至多四次），失败时把值替换成字面量 `unknown`。这条路径有两个后果：
 
 - 哨兵分支仍然 `printf` 三行 `KEY=unknown` 并**以 0 退出**，所以既不会触发上面那条 warning，
   也不会写 `last_error`；而 `skip_when: needs_attention=0` 按字面比较，`unknown ≠ 0`，于是照常
@@ -260,10 +260,12 @@ flowchart TD
   同一次运行的 fresh read（runner 自己的 GitHub 读取）成功并读到 blocked 0 / failed 0，
   说明故障属于触发前那次 `gh` 调用的局部/瞬时问题，不是 GitHub 整体不可读。
 
-排查顺序：先在触发所在的机器上手跑 recipe 里的同一条 pre_command（把 `2>/dev/null` 去掉），
+排查顺序：先在触发所在的机器上用 `sh -c` 手跑 recipe 里的同一条 pre_command（把 `2>/dev/null` 去掉；
+不要直接粘进交互式 bash/zsh——bash 专有语法会掩盖 dash 的解析错误），
 再看 `gh auth status` 与 daemon 进程的 PATH。要让下一轮自动带上原因，需要改 recipe 保留
 stderr 并新增一个 `state_read_error` 变量（模板占位符必须与 pre_command 输出一一对应），
-已按想法收件箱记录，未在本轮改动在跑的巡查配方。
+已按想法收件箱记录，未在本轮改动在跑的巡查配方。内置 blocker-monitor 模板生成的新配方已输出
+`state_read_error`；这里描述的是本仓库已注册的旧配方。
 
 ## 后续规划
 
@@ -381,7 +383,9 @@ pre_command: "<单行 shell 命令，stdout 输出 KEY=value 行>"
 `pre_command` 输出 `KEY=value` 行的变量集合必须与 body 内 `{{...}}` 占位符
 一一对应（参考 `parse_pre_command_output` 的 `KEY=value` 解析规则）。注意
 当前 frontmatter 用的是 MVP 版简单 YAML 解析器，**不支持** `|` / `>` 多行
-block scalar，pre_command 必须写成单行 shell（用 `;` / `&&` 链接多步）。
+block scalar，pre_command 必须写成单行 POSIX sh（用 `;` / `&&` 链接多步）；
+它以 `/bin/sh -c` 执行，Linux CI 上是 dash，bash 专有语法（数组、`[[ ]]`、
+进程替换等）会在生产解析失败。
 
 ### 错峰策略
 

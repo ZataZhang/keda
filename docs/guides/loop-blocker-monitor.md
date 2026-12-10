@@ -36,7 +36,7 @@ kc daemon --repo-id my-repo
 - 默认每 30 分钟检查一次，可在注册时用 `--every 1h` 或 `--cron` 覆盖。
 - 生成的配方默认附带仓库配置的 `direct_pr` 标签（默认 `direct-pr`），使无 PRD 的巡检 Issue 走直接 Draft PR 通道（跳过 Pre-PR Review、独立 verifier 与 inline post-PR supervisor，避免巡检自身长时间审核或卡在 `pre_pr_review_repair`），仍保留本地验证命令、禁止路径扫描、PR CI 与人工合并把关。
 - 两类队列都为空时跳过，不创建 Issue、不调用 Agent；每轮仍会执行两次只读 GitHub 查询。
-- 队列非空但所有 open `blocked`/`failed` Issue 的 `(number, updatedAt)` 指纹与上一轮一致时，`pre_command` 会将 `needs_attention` 置为 `0` 并跳过本轮，避免对同一批未变化的待人工处理 Issue 每 30 分钟重复造票。
+- 队列非空但所有 open `blocked`/`failed` Issue 的 `(number, updatedAt)` 指纹与上一轮一致时，`pre_command` 会将 `needs_attention` 置为 `0` 并跳过本轮，避免对同一批未变化的待人工处理 Issue 每 30 分钟重复造票。指纹持久化在本机 `${XDG_CACHE_HOME:-$HOME/.cache}/kedacode/loop-fp/<loop-id>.fp`（每机一份，daemon 重启后仍在），且在巡查运行前写入；删除该文件是让未变化队列重新触发巡查的唯一手段。
 - 每类计数最多 1000，用于判断是否需要巡检；达到上限时 Agent 按配方分页读取任务。
 - GitHub 读取失败时显示 `unknown`，在巡检正文保留最多 500 字符的单行错误诊断。
   此时创建诊断 Issue，不能把读取失败视为空队列或据此盲目重试原任务。
