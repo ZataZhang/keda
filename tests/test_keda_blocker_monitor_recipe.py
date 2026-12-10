@@ -41,6 +41,10 @@ esac
     )
 
     assert pre_command_result.stdout == ("blocked_count=37\nfailed_count=12\nneeds_attention=49\n")
+    # 配方会被 /bin/sh -c 直接执行，Linux 的 dash 在解析阶段就会拒绝非法引号，
+    # 而 bash 只把错误吞进被 2>/dev/null 的 command substitution 里，因此必须要求
+    # stderr 为空，才能在 macOS 上暴露同样的问题。
+    assert pre_command_result.stderr == ""
 
 
 def test_blocker_monitor_uses_duty_evidence_and_respects_takeover() -> None:
