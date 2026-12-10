@@ -2,6 +2,8 @@
 
 通过同一套 `kc` CLI 交付工程任务，先测清单 Agent 能否以可接受的成本稳定交付、少让人中途接手，再用同一套口径评估 Agent Teams。这样可以按任务类型判断哪些步骤值得交给多个角色协作。
 
+> 模型权重层面的微调与蒸馏暂缓：当前数据量和数据形态不支持，先把可验证交付与真实轨迹做成资产。原因、数据分层与重新评估条件见[可验证交付与数据资产策略](verifiable-delivery-strategy.md)。
+
 ## 单 Agent 评测（M13）
 
 [黄金评测基线](https://github.com/ZataZhang/keda/blob/main/tasks/archive/P1-FEAT-20261019-140531-m13-golden-eval-baseline.md)已归档，待人工验收。它提供版本化题集、逐题冻结起点、隔离快照、隐藏判分、无模型校准和重复运行记录。运行方式见[评测与测试](../dev/evaluation.md)。
