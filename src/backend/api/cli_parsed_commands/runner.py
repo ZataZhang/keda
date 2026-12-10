@@ -1,4 +1,4 @@
-"""``kc run`` / ``kc daemon`` / ``kc supervise`` / ``kc supervise-daemon``
+"""``kc run`` / ``kc daemon``
 / ``kc recover`` / ``kc blocked-continue`` handlers.
 
 Extracted from :mod:`backend.api.cli`'s monolithic ``_run_parsed_command``
@@ -40,18 +40,15 @@ from backend.core.shared.models.agent_runner import RepositoryRunContext
 from backend.core.shared.models.agent_runner_config import AppConfig
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.api import cli as _cli
-from backend.core.shared.interfaces.runner_console import RunnerProcessKind
-from backend.core.use_cases.agent_daemon_loops import DaemonReviewStage
+from backend.core.use_cases.agent_daemon_loops import DaemonMergeQueueStage
 from backend.core.use_cases.agent_runner_factory import (
     create_machine_identity_store,
-    create_process_supervisor,
-    create_registry_editor,
     load_fresh_agent_runner_settings,
     logger,
 )
 
 
-#: ``kc run`` / ``kc supervise`` / ``kc supervise-daemon`` 未传 ``--max-issues`` 时
+#: ``kc run`` 未传 ``--max-issues`` 时
 #: 本次最多处理几个 Issue。配置项 ``runner.max_issues`` 已退役：常驻 daemon 的
 #: 并发只看并行上限（``--concurrency`` > Backlog 页面设置 > ``max_concurrent_issues``）。
 DEFAULT_BATCH_MAX_ISSUES = 1
@@ -666,27 +663,6 @@ def _confirm_and_take_over_daemons(
         )
 
 
-def _is_review_daemon_running(repo_id: str) -> bool:
-    """探测本机是否已有该仓库的 supervise-daemon；探测失败按已运行处理。"""
-    try:
-        supervisor = create_process_supervisor()
-        process_records = [
-            *supervisor.list_processes(),
-            *supervisor.list_unmanaged_processes(create_registry_editor().list_repositories()),
-        ]
-    except Exception:  # noqa: BLE001 - 探测失败时宁可跳过，也不与值守进程并发推进。
-        logger.warning(
-            "读取 supervise-daemon 进程失败，本轮跳过 daemon 内置 PR 值守", exc_info=True
-        )
-        return True
-    return any(
-        record.repo_id == repo_id
-        and record.kind == RunnerProcessKind.REVIEW_DAEMON
-        and record.status == "running"
-        for record in process_records
-    )
-
-
 def run_daemon_command(ctx: ParsedCommandContext) -> int:
     """启动 daemon 或分发只读状态和失败诊断命令。
 
@@ -812,88 +788,16 @@ def run_daemon_command(ctx: ParsedCommandContext) -> int:
             # 启动时解析一次版本并随状态文件原样写出：daemon 一直跑启动时的代码，
             # 运行中重新读磁盘会在升级后谎报成新版本，掩盖「该重启了」。
             loaded_version=daemon_loaded_version,
-            # daemon 内置 PR 值守：发 PR 后的 supervising Issue 由 daemon 自己推进；
-            # supervise-daemon 降为可选，本机开着它时 daemon 让出该阶段。
-            review_stage=DaemonReviewStage(
+            # daemon 内置的合并队列推进：PR 后监督已完全节点化，daemon 只按间隔
+            # 推进 Autopilot 合并队列。
+            merge_queue_stage=DaemonMergeQueueStage(
                 interval_seconds=ctx.runner_settings.daemon.review_interval_seconds,
-                max_issues=DEFAULT_BATCH_MAX_ISSUES,
-                review_daemon_running=_is_review_daemon_running,
             ),
         )
     finally:
         if heartbeat is not None:
             heartbeat.stop()
         _cli.release_daemon_locks(acquired_daemon_locks)
-    return 0
-
-
-def run_review_command(ctx: ParsedCommandContext) -> int:
-    """运行一轮 post-PR supervisor 检查。"""
-    contexts = _resolve_cli_repository_targets(
-        parsed=ctx.parsed,
-        runner_settings=ctx.runner_settings,
-        repo_id=ctx.repo_id,
-        repo_override=ctx.repo_override,
-    )
-    # CLI --preset 一次性锚定（supervisor 阶段）；未传旗标时原样返回。
-    from backend.api.cli_model_preset_anchor import apply_cli_model_preset
-
-    review_contexts = apply_cli_model_preset(contexts, ctx.parsed, anchored_stage="supervisor")
-    for context in review_contexts:
-        _cli.require_repository_initialized(context.repo_path, ctx.process_runner)
-    if review_contexts:
-        _ensure_gh_auth_or_prompt(review_contexts[0].repo_path, ctx.process_runner)
-    aggregated_exit_code = 0
-    for context in review_contexts:
-        github_client = ctx.github_client_factory(context.repo_path)
-        try:
-            repo_exit_code = _cli.review_once(
-                repo_path=context.repo_path,
-                config=context.config,
-                dry_run=ctx.parsed.dry_run,
-                agent=ctx.parsed.agent,
-                max_issues=ctx.parsed.max_issues or DEFAULT_BATCH_MAX_ISSUES,
-                github_client=github_client,
-                process_runner=ctx.process_runner,
-                run_history_store=_create_run_history_store_or_none(),
-                repo_id=context.repo_id,
-            )
-            if repo_exit_code != 0:
-                aggregated_exit_code = 1
-        except Exception as exc:  # noqa: BLE001
-            aggregated_exit_code = 1
-            logger.error(
-                "Repository '%s' review_once failed: %s",
-                context.repo_id,
-                exc,
-            )
-    return aggregated_exit_code
-
-
-def run_review_daemon_command(ctx: ParsedCommandContext) -> int:
-    """持续运行 post-PR supervisor 检查。"""
-    contexts = _resolve_initialized_repository_contexts(ctx, anchored_stage="supervisor")
-    contexts = [_with_lifecycle_reload(context, ctx) for context in contexts]
-    if contexts:
-        _ensure_gh_auth_or_prompt(contexts[0].repo_path, ctx.process_runner)
-    interval = (
-        ctx.parsed.interval
-        if ctx.parsed.interval is not None
-        else ctx.runner_settings.daemon.review_interval_seconds
-    )
-    heartbeat = _start_coordination_heartbeat(ctx, contexts, role="supervise-daemon")
-    try:
-        _cli.run_review_daemon(
-            contexts=contexts,
-            interval=interval,
-            agent=ctx.parsed.agent,
-            max_issues=ctx.parsed.max_issues or DEFAULT_BATCH_MAX_ISSUES,
-            process_runner=ctx.process_runner,
-            github_client_factory=ctx.github_client_factory,
-            run_history_store=_create_run_history_store_or_none(),
-        )
-    finally:
-        heartbeat.stop()
     return 0
 
 
@@ -994,7 +898,5 @@ __all__ = [
     "run_blocked_continue_command",
     "run_daemon_command",
     "run_recover_command",
-    "run_review_command",
-    "run_review_daemon_command",
     "run_run_command",
 ]

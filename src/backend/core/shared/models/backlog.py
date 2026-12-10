@@ -435,14 +435,6 @@ class PrdLifecycleStats:
     token_usage_by_model: ModelTokenUsageStats = field(default_factory=ModelTokenUsageStats)
 
 
-class CiRepairPolicy(str, Enum):
-    """单 PRD CI/CD 自动修复策略的三态覆盖值。"""
-
-    INHERIT = "inherit"
-    ON = "on"
-    OFF = "off"
-
-
 class CiDeliveryStatus(str, Enum):
     """Backlog CI/CD 交付尾段的聚合状态。"""
 
@@ -488,12 +480,6 @@ class BacklogCiDelivery:
     #: 修复轮数上限（复用 ``post_pr_supervisor.max_repair_attempts``）。
     max_rounds: int
     problems: tuple[CiCheckProblem, ...]
-    #: 对应 Issue 最新 ``kc:ci-auto-repair-policy`` marker；无 marker 即 inherit。
-    stored_policy: CiRepairPolicy
-    #: 仓库全局 ``post_pr_supervisor.auto_repair_ci``（fresh 配置值）。
-    global_enabled: bool
-    #: 服务端计算的最终生效值：显式 on/off 优先，否则继承全局。
-    effective_enabled: bool
     #: 自动修复预算耗尽（round_count >= max_rounds）。
     exhausted: bool
     exhausted_reason: str | None = None

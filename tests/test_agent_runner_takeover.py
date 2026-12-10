@@ -446,7 +446,6 @@ def test_execute_takeover_starts_daemons(tmp_path: Path) -> None:
         start_daemon_callback=_start,
     )
     assert result.started_daemons == 1
-    assert result.started_review_daemons == 1
     assert len(started) == 1
     assert started[0][0] == "owner-repo-a"
 

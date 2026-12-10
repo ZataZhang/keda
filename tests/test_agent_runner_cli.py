@@ -484,11 +484,13 @@ def test_cli_parser_daemon_default_interval_is_none() -> None:
     assert parsed.interval is None
 
 
-def test_cli_parser_review_daemon_default_interval_is_none() -> None:
-    """review-daemon --interval should default to None so config supplies the value."""
+def test_cli_parser_review_daemon_is_removed() -> None:
+    """旧 review-daemon 命令在解析层明确不可用。"""
+    import argparse
+
     parser = build_parser()
-    parsed = parser.parse_args(["review-daemon"])
-    assert parsed.interval is None
+    with pytest.raises((SystemExit, argparse.ArgumentError)):
+        parser.parse_args(["review-daemon"])
 
 
 def test_main_daemon_default_interval_uses_config(monkeypatch) -> None:
@@ -520,36 +522,6 @@ def test_main_daemon_default_interval_uses_config(monkeypatch) -> None:
         patch("backend.api.cli.release_daemon_locks"),
     ):
         exit_code = main(["daemon", "--all"])
-
-    assert exit_code == 0
-    assert mock_daemon.call_args.kwargs["interval"] == 120
-
-
-def test_main_review_daemon_default_interval_uses_config(monkeypatch) -> None:
-    """Typer review-daemon without --interval should use the configured 120s default."""
-    from backend.api.cli import main
-
-    monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
-
-    from backend.core.shared.models.agent_runner import AppConfig, RepositoryRunContext
-
-    mock_context = RepositoryRunContext(
-        repo_path=Path("/tmp/repo"),
-        repo_id="repo",
-        display_name="Repo",
-        config=AppConfig(),
-    )
-
-    with (
-        patch(
-            "backend.api.cli_helpers.resolve_repository_targets",
-            return_value=[mock_context],
-        ),
-        patch("backend.api.cli.run_review_daemon") as mock_daemon,
-        patch("backend.api.cli_helpers.require_repository_initialized"),
-        patch("backend.api.cli.require_repository_initialized"),
-    ):
-        exit_code = main(["review-daemon", "--all"])
 
     assert exit_code == 0
     assert mock_daemon.call_args.kwargs["interval"] == 120
@@ -613,12 +585,12 @@ def test_main_daemon_status_shows_managed_and_unmanaged(capsys, monkeypatch) -> 
     unmanaged_record = RunnerProcessRecord(
         process_id="unmanaged-5678",
         repo_id="repo",
-        kind=RunnerProcessKind.REVIEW_DAEMON,
+        kind=RunnerProcessKind.DAEMON,
         pid=5678,
         status="running",
         exit_code=None,
         log_path="",
-        command=("/usr/bin/kc", "review-daemon", "--repo-id", "repo"),
+        command=("/usr/bin/kc", "daemon", "--repo-id", "repo"),
         started_at="2026-06-23T11:00:00Z",
         stopped_at=None,
     )
@@ -1092,50 +1064,6 @@ def test_main_daemon_cwd_matches_enabled_single_repo(monkeypatch) -> None:
     assert mock_resolve.call_args.kwargs["all_repositories"] is False
 
 
-def test_main_review_daemon_cwd_matches_enabled_single_repo(monkeypatch) -> None:
-    """review-daemon without selectors should target cwd when it matches one enabled repo."""
-    from backend.api.cli import main
-
-    monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
-
-    from backend.core.shared.models.agent_runner import AppConfig, RepositoryRunContext
-
-    mock_context = RepositoryRunContext(
-        repo_path=Path("/tmp/repo"),
-        repo_id="keda-main",
-        display_name="Keda Main",
-        config=AppConfig(),
-    )
-
-    settings = MagicMock()
-    settings.repositories = {
-        "keda-main": MagicMock(path="/tmp/repo", enabled=True),
-    }
-
-    with (
-        patch(
-            "backend.api.cli_helpers.resolve_repository_targets",
-            return_value=[mock_context],
-        ) as mock_resolve,
-        patch("backend.api.cli.run_review_daemon"),
-        patch("backend.api.cli_helpers.require_repository_initialized"),
-        patch("backend.api.cli.require_repository_initialized"),
-        patch(
-            "backend.api.cli_helpers.detect_git_repository_root",
-            return_value=Path("/tmp/repo"),
-        ),
-        patch(
-            "backend.api.cli_helpers.load_fresh_agent_runner_settings",
-            return_value=settings,
-        ),
-    ):
-        exit_code = main(["review-daemon"])
-
-    assert exit_code == 0
-    assert mock_resolve.call_args.kwargs["repo_id"] == "keda-main"
-    assert mock_resolve.call_args.kwargs["all_repositories"] is False
-
-
 def test_main_daemon_cwd_disabled_repo_rejected(monkeypatch) -> None:
     """daemon should reject cwd when it matches a disabled repository."""
     from backend.api.cli import main
@@ -1217,39 +1145,6 @@ def test_main_daemon_cwd_no_match_rejected(monkeypatch) -> None:
         ),
     ):
         exit_code = main(["daemon"])
-
-    assert exit_code == int(ExitCode.NOT_FOUND)
-    mock_resolve.assert_not_called()
-
-
-def test_main_review_daemon_cwd_no_match_rejected(monkeypatch) -> None:
-    """review-daemon should reject cwd when it matches no registry entry."""
-    from backend.api.cli import main
-
-    monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
-
-    settings = MagicMock()
-    settings.repositories = {
-        "other-repo": MagicMock(path="/tmp/other", enabled=True),
-    }
-
-    with (
-        patch(
-            "backend.api.cli_helpers.resolve_repository_targets",
-        ) as mock_resolve,
-        patch("backend.api.cli.run_review_daemon"),
-        patch("backend.api.cli_helpers.require_repository_initialized"),
-        patch("backend.api.cli.require_repository_initialized"),
-        patch(
-            "backend.api.cli_helpers.detect_git_repository_root",
-            return_value=Path("/tmp/repo"),
-        ),
-        patch(
-            "backend.api.cli_helpers.load_fresh_agent_runner_settings",
-            return_value=settings,
-        ),
-    ):
-        exit_code = main(["review-daemon"])
 
     assert exit_code == int(ExitCode.NOT_FOUND)
     mock_resolve.assert_not_called()
@@ -2260,33 +2155,6 @@ def test_main_deliberate_uses_single_session_output_path(tmp_path) -> None:
         "skeptic",
         "architect",
     )
-
-
-def test_main_review_dispatches_review_workflow() -> None:
-    """review should dispatch to the review workflow."""
-    from backend.api.cli import main
-
-    mock_context = MagicMock()
-    mock_context.repo_path = Path("/tmp/repo")
-    mock_context.config = MagicMock()
-    mock_context.repo_id = "repo"
-
-    with (
-        patch(
-            "backend.api.cli_helpers.resolve_repository_targets",
-            return_value=[mock_context],
-        ),
-        patch("backend.api.cli_helpers.create_github_client"),
-        patch("backend.api.cli.create_github_client") as mock_client,
-        patch("backend.api.cli.review_once", return_value=0) as mock_review,
-        patch("backend.api.cli.require_repository_initialized"),
-    ):
-        exit_code = main(["review", "--dry-run", "--agent", "claude"])
-
-    assert exit_code == 0
-    mock_client.assert_called_with(mock_context.repo_path, ANY)
-    assert mock_review.call_args.kwargs["dry_run"] is True
-    assert mock_review.call_args.kwargs["agent"] == "claude"
 
 
 def test_cli_parser_recover_required_args() -> None:
@@ -3389,7 +3257,7 @@ def test_main_registry_list_shows_repositories_and_daemon_status(
     assert repo_b.name in output
     assert "running" in output
     assert "daemon-1" in output
-    assert "review-1" in output
+    assert "review-1" not in output
     assert "stopped" in output
 
 
@@ -3420,16 +3288,13 @@ def test_main_registry_list_empty_registry(
 
 
 def test_cli_parser_registry_start() -> None:
-    """registry start should accept --repo-id, --all, and --no-review-daemon."""
+    """registry start 只保留仓库选择与主 daemon。"""
     parser = build_parser()
-    parsed = parser.parse_args(
-        ["registry", "start", "--repo-id", "keda-main", "--no-review-daemon"]
-    )
+    parsed = parser.parse_args(["registry", "start", "--repo-id", "keda-main"])
     assert parsed.command == "registry"
     assert parsed.registry_command == "start"
     assert parsed.repo_id == "keda-main"
     assert parsed.all is False
-    assert parsed.no_review_daemon is True
 
     parsed_all = parser.parse_args(["registry", "start", "--all"])
     assert parsed_all.all is True
@@ -3437,14 +3302,13 @@ def test_cli_parser_registry_start() -> None:
 
 
 def test_cli_parser_registry_stop() -> None:
-    """registry stop should accept --repo-id, --all, and --no-review-daemon."""
+    """registry stop 只保留仓库选择与主 daemon。"""
     parser = build_parser()
-    parsed = parser.parse_args(["registry", "stop", "--repo-id", "keda-main", "--no-review-daemon"])
+    parsed = parser.parse_args(["registry", "stop", "--repo-id", "keda-main"])
     assert parsed.command == "registry"
     assert parsed.registry_command == "stop"
     assert parsed.repo_id == "keda-main"
     assert parsed.all is False
-    assert parsed.no_review_daemon is True
 
     parsed_all = parser.parse_args(["registry", "stop", "--all"])
     assert parsed_all.all is True
@@ -3525,95 +3389,17 @@ def test_main_registry_start_single_repo(
             side_effect=_fake_start,
         ) as mock_start,
     ):
-        exit_code = main(["registry", "start", "--repo-id", "keda-main", "--with-supervise-daemon"])
-        captured = capsys.readouterr()
-
-    assert exit_code == 0, captured.err
-    assert mock_start.call_count == 2
-    kinds = {call.kwargs["kind"] for call in mock_start.call_args_list}
-    assert kinds == {RunnerProcessKind.DAEMON, RunnerProcessKind.REVIEW_DAEMON}
-    for call in mock_start.call_args_list:
-        assert call.kwargs["repo_id"] == "keda-main"
-        assert call.kwargs["spawn_cwd"] == config_path.parent
-        assert call.kwargs["spawn_cwd"] != repo_path
-
-
-def test_main_registry_start_no_review_daemon(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """`kc registry start --repo-id --no-review-daemon` should only start daemon."""
-    monkeypatch.chdir(tmp_path)
-    repo_path = _init_bare_git_repository(tmp_path, "keda")
-    config_path = tmp_path / "config.toml"
-    config_path.write_text(
-        "[agent_runner]\n"
-        "[agent_runner.repositories.keda-main]\n"
-        f'path = "{repo_path}"\n'
-        "enabled = true\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("KEDACODE_CONFIG", str(config_path))
-
-    fake_settings = MagicMock()
-    fake_settings.console.runner_command = ["kc"]
-    fake_settings.repositories = {
-        "keda-main": MagicMock(path=str(repo_path), enabled=True),
-    }
-
-    from backend.infrastructure.console.process_supervisor import RunnerProcessRecord
-
-    def _fake_start(
-        *,
-        repo_id,
-        kind,
-        contexts,
-        supervisor,
-        runner_command,
-        spawn_cwd,
-        issue_number=None,
-    ):
-        return RunnerProcessRecord(
-            process_id=f"fake-{kind.value}",
-            repo_id=repo_id,
-            kind=kind.value,
-            pid=1,
-            status="running",
-            exit_code=None,
-            log_path="/tmp/fake.log",
-            command=tuple(runner_command) + (kind.value, "--repo-id", repo_id),
-            started_at="2026-06-22T00:00:00+00:00",
-            stopped_at=None,
-        )
-
-    mock_supervisor = MagicMock()
-    mock_supervisor.list_processes.return_value = []
-
-    with (
-        patch(
-            "backend.api.cli_registry.load_fresh_agent_runner_settings",
-            return_value=fake_settings,
-        ),
-        patch(
-            "backend.api.cli_registry.resolve_repository_targets_with_diagnostics",
-            return_value=([], []),
-        ),
-        patch(
-            "backend.api.cli_registry.create_process_supervisor",
-            return_value=mock_supervisor,
-        ),
-        patch(
-            "backend.api.cli_registry.start_runner_process",
-            side_effect=_fake_start,
-        ) as mock_start,
-    ):
-        exit_code = main(["registry", "start", "--repo-id", "keda-main", "--no-review-daemon"])
+        exit_code = main(["registry", "start", "--repo-id", "keda-main"])
         captured = capsys.readouterr()
 
     assert exit_code == 0, captured.err
     assert mock_start.call_count == 1
-    assert mock_start.call_args.kwargs["kind"] == RunnerProcessKind.DAEMON
+    kinds = {call.kwargs["kind"] for call in mock_start.call_args_list}
+    assert kinds == {RunnerProcessKind.DAEMON}
+    for call in mock_start.call_args_list:
+        assert call.kwargs["repo_id"] == "keda-main"
+        assert call.kwargs["spawn_cwd"] == config_path.parent
+        assert call.kwargs["spawn_cwd"] != repo_path
 
 
 def test_main_registry_start_all(
@@ -3770,7 +3556,7 @@ def test_main_registry_stop_single_repo(
 
     assert exit_code == 0, captured.err
     stopped_ids = {call.kwargs["process_id"] for call in mock_stop.call_args_list}
-    assert stopped_ids == {"daemon-1", "review-1"}
+    assert stopped_ids == {"daemon-1"}
 
 
 def test_main_registry_stop_all(
@@ -3829,7 +3615,7 @@ def test_main_registry_stop_all(
         captured = capsys.readouterr()
 
     assert exit_code == 0, captured.err
-    assert mock_stop.call_count == 2
+    assert mock_stop.call_count == 1
 
 
 def test_main_registry_start_rejects_disabled_repo(
@@ -4087,11 +3873,11 @@ def test_cli_parser_logs() -> None:
     """`kc logs` should accept --repo-id, --kind, --lines, --follow."""
     parser = build_parser()
     parsed = parser.parse_args(
-        ["logs", "--repo-id", "keda", "--kind", "review_daemon", "--lines", "50", "-f"]
+        ["logs", "--repo-id", "keda", "--kind", "daemon", "--lines", "50", "-f"]
     )
     assert parsed.command == "logs"
     assert parsed.repo_id == "keda"
-    assert parsed.kind == "review_daemon"
+    assert parsed.kind == "daemon"
     assert parsed.lines == 50
     assert parsed.follow is True
 

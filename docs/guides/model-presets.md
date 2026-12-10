@@ -106,7 +106,7 @@ supervisor / planner / content_generation / deliberate）。
 | 命令 | 锚定阶段 | 旗标 |
 |---|---|---|
 | `kc run` / `kc daemon` | implementation | `--preset <名> [--model <id>] [--reasoning-effort <档>]` |
-| `kc supervise` / `kc supervise-daemon` | supervisor | 同上 |
+
 | `kc ask` | planner | 同上 |
 | `kc issue create` | content_generation | 同上 |
 | `kc agent doctor` | what-if 预览 | `--preset` / `--model` / `--reasoning-effort` / `--lifecycle <键>` |

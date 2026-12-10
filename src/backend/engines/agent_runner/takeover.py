@@ -3,7 +3,7 @@
 This module lets ``kc takeover`` discover GitHub repositories via the
 authenticated ``gh`` CLI, clone them into a managed directory, initialize each
 with ``kc init``, register them in the global registry, and optionally start
-managed ``daemon`` and ``supervise-daemon`` processes.
+managed ``daemon`` processes.
 """
 
 from __future__ import annotations
@@ -69,7 +69,6 @@ class TakeoverRepositoryResult:
     initialized: bool
     registered: bool
     daemon_started: bool
-    review_daemon_started: bool
     error: str | None
 
 
@@ -80,7 +79,6 @@ class TakeoverResult:
     attempted: int
     succeeded: int
     started_daemons: int
-    started_review_daemons: int
     repositories: tuple[TakeoverRepositoryResult, ...]
 
 
@@ -469,7 +467,6 @@ def execute_takeover(
     results: list[TakeoverRepositoryResult] = []
     succeeded = 0
     started_daemons = 0
-    started_review_daemons = 0
 
     def _report_progress(stage: str) -> None:
         if progress_callback is not None:
@@ -486,7 +483,6 @@ def execute_takeover(
             initialized=False,
             registered=False,
             daemon_started=False,
-            review_daemon_started=False,
             error=None,
         )
 
@@ -523,13 +519,8 @@ def execute_takeover(
             if options.start_daemons and not options.dry_run:
                 if start_daemon_callback is not None:
                     start_daemon_callback(repo_id, repo_path)
-                    result = dataclasses.replace(
-                        result,
-                        daemon_started=True,
-                        review_daemon_started=True,
-                    )
+                    result = dataclasses.replace(result, daemon_started=True)
                     started_daemons += 1
-                    started_review_daemons += 1
                     _report_progress("start_daemons")
 
             if result.error is None:
@@ -546,6 +537,5 @@ def execute_takeover(
         attempted=len(candidates),
         succeeded=succeeded,
         started_daemons=started_daemons,
-        started_review_daemons=started_review_daemons,
         repositories=tuple(results),
     )

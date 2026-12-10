@@ -1,14 +1,7 @@
 "use client";
 
-// PRD 详情的 CI/CD 标签页：原始 checks 状态 + 策略三态 + 问题卡 + 单次手动修复。
-//
-// 显示原则（与本 PRD 的验收判据一致）：
-// - 原始 checks 观察与 Agent 决定/未验证说明分开呈现；零 job / 不可达显示
-//   「未验证」，绝不渲染成代码失败或 CI 通过。
-// - stored / global / effective 三个策略值同时可见，effective 由服务端计算，
-//   前端只回显，不自行推断。
-// - 手动修复是显式单次请求：pending / 成功 / 失败反馈齐全，重复点击禁用，
-//   不做前端乐观伪造新轮次。
+// PRD 详情的 CI/CD 标签页：原始 checks 状态 + 问题卡 + 单次手动修复。
+// 自动修复由工作流连线决定，页面不再提供全局或单 PRD 策略开关。
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -16,12 +9,8 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  fetchPrdCiDelivery,
-  requestPrdCiRepair,
-  updatePrdCiPolicy,
-} from "@/lib/api/backlog";
-import type { BacklogCiDelivery, CiDeliveryStatus, CiRepairPolicy } from "@/lib/api/types";
+import { fetchPrdCiDelivery, requestPrdCiRepair } from "@/lib/api/backlog";
+import type { BacklogCiDelivery, CiDeliveryStatus } from "@/lib/api/types";
 import { formatLocalDateTime } from "@/lib/utils";
 
 export const PRD_CI_TAB_ID = "ci-delivery";
@@ -42,14 +31,6 @@ const STATUS_VARIANTS: Record<CiDeliveryStatus, "default" | "secondary" | "destr
   unavailable: "outline",
 };
 
-const POLICY_LABELS: Record<CiRepairPolicy, string> = {
-  inherit: "跟随全局",
-  on: "强制开启",
-  off: "强制关闭",
-};
-
-const POLICY_OPTIONS: CiRepairPolicy[] = ["inherit", "on", "off"];
-
 interface PrdCiViewProps {
   repoId: string;
   prdPath: string;
@@ -62,16 +43,15 @@ type PrdCiDeliveryState = {
 };
 
 /**
- * 渲染单个 PRD 的 CI/CD 交付尾段：状态、策略三态与问题卡。
+ * 渲染单个 PRD 的 CI/CD 交付尾段：状态、问题卡与显式单次修复。
  *
  * @param props.repoId - 仓库标识。
  * @param props.prdPath - PRD 仓库相对路径。
- * @param props.issueNumber - 关联 GitHub Issue；无 Issue 时三态控制禁用。
+ * @param props.issueNumber - 关联 GitHub Issue；无 Issue 时手动修复禁用。
  * @returns CI/CD 标签页内容。
  */
 export function PrdCiView({ repoId, prdPath, issueNumber }: PrdCiViewProps) {
   const [loadedDelivery, setLoadedDelivery] = useState<PrdCiDeliveryState | null>(null);
-  const [policySaving, setPolicySaving] = useState(false);
   const [repairPending, setRepairPending] = useState(false);
   const requestKey = JSON.stringify([repoId, prdPath]);
   const delivery =
@@ -105,24 +85,6 @@ export function PrdCiView({ repoId, prdPath, issueNumber }: PrdCiViewProps) {
       clearInterval(timer);
     };
   }, [loadDelivery]);
-
-  async function handlePolicyChange(next: CiRepairPolicy) {
-    if (!delivery || next === delivery.stored_policy) {
-      return;
-    }
-    setPolicySaving(true);
-    try {
-      // 响应体是写后 fresh 回读（marker + fresh comments），不做乐观覆盖。
-      const updated = await updatePrdCiPolicy({ repoId, prdPath, value: next });
-      setLoadedDelivery({ requestKey, delivery: updated });
-      toast.success(`已保存：${POLICY_LABELS[next]}`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "保存策略失败。");
-      await loadDelivery();
-    } finally {
-      setPolicySaving(false);
-    }
-  }
 
   async function handleManualRepair() {
     setRepairPending(true);
@@ -175,31 +137,6 @@ export function PrdCiView({ repoId, prdPath, issueNumber }: PrdCiViewProps) {
           {delivery.exhausted_reason}
         </p>
       ) : null}
-
-      <div
-        className="flex flex-wrap items-center gap-2"
-        data-testid="prd-ci-policy"
-      >
-        <span className="text-xs text-slate-500">此 PRD 的自动修复</span>
-        {POLICY_OPTIONS.map((option) => (
-          <Button
-            key={option}
-            type="button"
-            size="sm"
-            variant={delivery.stored_policy === option ? "default" : "outline"}
-            disabled={policySaving || issueNumber === null}
-            onClick={() => void handlePolicyChange(option)}
-            data-testid={`prd-ci-policy-${option}`}
-            title={issueNumber === null ? "无关联 Issue 的 PRD 只能跟随全局" : undefined}
-          >
-            {POLICY_LABELS[option]}
-          </Button>
-        ))}
-        <span className="text-xs text-slate-500" data-testid="prd-ci-effective">
-          当前生效：{delivery.effective_enabled ? "开启" : "关闭"}
-          {delivery.stored_policy === "inherit" ? " · 未单独设置，继承当前仓库全局策略" : ""}
-        </span>
-      </div>
 
       <div className="space-y-2" data-testid="prd-ci-problems">
         {delivery.problems.length === 0 ? (

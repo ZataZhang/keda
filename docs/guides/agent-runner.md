@@ -11,17 +11,12 @@ CLI 入口基于 Typer/Rich：`kc --help` 会展示分组命令、参数和别�
 - **issue create**：从一个或多个 PRD Markdown 文件创建 GitHub Issue，**默认带上 `agent/ready` 直接进队列**（`--no-ready` 可只建 Issue 不排队），并默认在 ready 前发布 PRD；base branch 受保护时可显式用 `--publish-to-issue-branch` 发布到 `issue-<N>`，半完成发布可用 `--recover-issue <N>` 复用原 Issue；也可以用 `--from-prompt "<一句话需求>"` 直接开一条**没有 PRD** 的 Issue（与 PRD 路径参数互斥，生成的正文不含 PRD 锚点，验收小节靠 `--require-validation` 显式开启）
 - **run**：单次轮询执行，**目标必填**——`--issue <N>` 定向处理一个 Issue，或传 PRD 路径（解析其回链 Issue），或显式 `--all-ready` 按优先级处理整个 ready 队列（兼容旧命令 `run-once`；不传目标即用法错误）。可加 `--progress` 获取前台结构化进度事件。daemon 的互斥**只挡队列轮询**：同仓 daemon 在跑时 `--all-ready` 拒绝（`--takeover` 显式接管），`kc run --issue <N>` 照常执行——定向不要求 `agent/ready`，只按认领状态把关；租约仍有效的远端认领即使带 `--takeover` 也不能强制接手（见「显式定向的领取准入」）
 - **batch aggregate**：`kc run --all-ready --aggregate-pr --max-issues <N>` 显式把本轮至少两个已选 Issue 收为一批；分别运行现有任务流程后，只在全部成功时组合、验证并发布唯一总 Draft PR。跨多次运行时可用 `kc pr aggregate --issue <N> --issue <N>` 显式指定成员或重试聚合阶段。普通 `run`、daemon 和 loop 不自动汇总。**同一条聚合资格门对两个入口都一样**：成员 Issue 必须是 open 且已带 `agent/automated-review-passed`，且每个来源 PR 的必需 checks 必须已是 `SUCCESS`；刚发布完的 Issue 通常还停在 `agent/supervising`、Draft PR 的 checks 还是 PENDING，所以单次夜间 `kc run --all-ready --aggregate-pr` 常会在资格阶段被拒，需要等 checks 与标签落定后再补一次 `kc pr aggregate --issue ...`（见「批次聚合的资格门与两次调用」）。
-- **supervise**：单次处理已有 PR 的 Issue，基于 PR 上下文变化运行 post-PR supervisor cycle（兼容旧命令 `review`；历史命令 `review-once` 已删除）
-- **supervise-daemon**：常驻进程，按指定间隔循环执行 post-PR supervisor 检查；**可选**——daemon 已内置同一 PR 值守，只在想把值守单独托管时才需要
-- **daemon**：常驻进程，按指定间隔循环执行 `run-once`；是**唯一**运行 Backlog 自动推进阶段的地方，可用 `--autopilot` / `--no-autopilot` 按次覆盖配置（只影响调度，不影响自动合并）。每轮领取 ready 队列后还会按 `daemon.review_interval_seconds` 对本仓库跑一次 PR 值守（与 `kc supervise` 相同），推进发 PR 后停在 `agent/supervising` / `agent/review` 的 Issue；本机正在执行的 Issue 不参与，本机已有该仓库的 supervise-daemon 时 daemon 让出这一阶段
+- **daemon**：常驻进程，按指定间隔循环执行 `run-once`；是**唯一**运行 Backlog 自动推进阶段的地方，可用 `--autopilot` / `--no-autopilot` 按次覆盖配置（只影响调度，不影响自动合并）。每轮领取 ready 队列后还会按 `daemon.review_interval_seconds` 推进一次 Autopilot 合并队列，推进发 PR 后停在 `agent/supervising` / `agent/review` 的 Issue；本机正在执行的 Issue 不参与
 - **ask**：受限自然语言决策入口，默认只生成计划，确认后执行白名单动作
 - **worktree cleanup**：清理 GitHub Issue 已关闭、远端分支已删除但本地仍残留的 `issue-<number>` 分支和 KedaCode worktree
 
-`kc review` 和 `kc review-daemon` 仍作为兼容别名接受；新脚本与文档请使用
-`kc supervise` 和 `kc supervise-daemon`。`kc registry start` 默认只启动 daemon，
-`kc takeover` 与 `kc registry reinit --start-daemons` 同样只拉起 daemon；需要独立值守进程时用
-`kc registry start --with-supervise-daemon`。`--no-supervise-daemon`（旧名 `--no-review-daemon`）
-仍被接受：对 `start` 已是默认行为，对 `stop` 表示保留 supervise-daemon 不停。
+PR 值守不再是独立 CLI 入口：它由工作流的 `supervisor` 节点承担（只做一次只读判断），需要修复时由同一工作流的 `repair_pr` 节点执行一次修复并推送提交（见「工作流里的 PR 值守与修复」）。
+`kc registry start` 只启动 daemon，`kc takeover` 与 `kc registry reinit --start-daemons` 同样只拉起 daemon。
 
 ## 安装
 
@@ -460,7 +455,7 @@ worker 并停止启动新 Issue；容量恢复到 15 GiB 后继续领取。两�
 
 ## 多机器可见性与认领租约
 
-在一个仓库上运行的 `kc daemon`、`kc run`、`kc supervise-daemon` 和短时发布恢复（`kc recover`、Console 的“恢复发布”动作）会共用一条带 `kedacode/presence` 标签的机器状态 Issue。每个进程在 Issue 中维护自己的状态评论；同一进程内并发的 kc 入口共用状态槽位和续期线程，避免重复启动后台协调器。评论显示主机名、kc 版本、进程角色、最后上报时间和执行中的 Issue。运行 `kc peers` 查看表格，或运行 `kc peers --json` 获取机器可读输出；命令按机器编号合并各进程评论，保留该机器所有进程的任务。超过五分钟没有更新的进程会显示为离线；没有对应状态评论的运行中认领（包括旧版本认领）会列在“持有者未上报状态”下。仓库尚无状态 Issue 时，`kc peers` 仍会显示未匹配的认领持有者，并以退出码 0 返回。
+在一个仓库上运行的 `kc daemon`、`kc run` 和短时发布恢复（`kc recover`、Console 的“恢复发布”动作）会共用一条带 `kedacode/presence` 标签的机器状态 Issue。每个进程在 Issue 中维护自己的状态评论；同一进程内并发的 kc 入口共用状态槽位和续期线程，避免重复启动后台协调器。评论显示主机名、kc 版本、进程角色、最后上报时间和执行中的 Issue。运行 `kc peers` 查看表格，或运行 `kc peers --json` 获取机器可读输出；命令按机器编号合并各进程评论，保留该机器所有进程的任务。超过五分钟没有更新的进程会显示为离线；没有对应状态评论的运行中认领（包括旧版本认领）会列在“持有者未上报状态”下。仓库尚无状态 Issue 时，`kc peers` 仍会显示未匹配的认领持有者，并以退出码 0 返回。
 
 首次创建时，同一台机器对同一 GitHub 仓库的进程串行初始化，拿到锁后再次查找现有状态板。创建只补齐状态板所需标签。若多台机器同时首次上报产生重复状态板，KedaCode 保留编号最小的一条，确认重复项中的指向评论后关闭重复项。
 
@@ -849,7 +844,7 @@ runner 在 commit proxy 固定实现提交后复跑 RV，并确认 PRD 执行侧
 
 - **精确绑定运行身份**。接管请求只携带页面从 Issue 详情读到的 `run_id` 与 PR `head_sha`，后端以共享的本地 SQLite 控制面（`issue_run_control` 表）做 CAS：仅当控制行仍是本次 `run` 且 HEAD 未漂移时，原子登记取消意图并立即落下 `autopilot_hold`。HEAD 已变、运行已结束或找不到受控运行时一律回 `409`，界面据此提示「HEAD 已变化 / 运行已结束 / 状态已变化」，绝不伪装成交班成功。`202` 还多一条持久性前提：CAS 未命中却仍读到同一 `run`/HEAD 的 `running` 行（CAS 与回读之间的并发窗口）时，存储层**重试一次**并要求回读离开 `running`；两次都空手就回 `409` 的 `state_change_conflict`——一个没写进库的取消意图不得被记成受理，也不得在 Console 审计里出现 `accepted`。
 - **停的是进程树，不是队列**。登记后 runner 侧的进程 watchdog 按秒级探针回读控制行，命中即只 `SIGKILL` 该 verifier 子进程组并回收；父 runner 与被监督的进程都存活。协议路由器必须把取消探针一路传到实际承载 agent 子进程的 watchdog，不能在输出协议边界丢掉它。终止身份（进程组 + 创建时刻）在 `Popen` 之后只读一次，取消落地后的二次拆除复用它——子进程被回收后 `pid` 可能已被复用，再按 `pid` 取一次进程组就会把信号发给无关进程。
-- **取消≠通过**。被接管的 verifier **不产出任何 verdict**（没有 PASS/RED/YELLOW，也绝不写 `validation/verifier-passed`），并落到 review 态标签（由 `config.labels.review` 承载，当前规范名是 `agent/automated-review-passed`；旧文档与旧 capture 里写作 `agent/review` 的是同一个状态位），**同一次写入补上人工待办标签 `human/awaiting-review`**（`config.labels.human_review`）：交班的语义就是「这轮交给人」，而 `synchronize_human_review_label()` 会跳过获自动合并授权的 Issue（`auto-merge` 或 `prd-auto-merge`），若交班时不直接补待办，`autopilot_hold` 虽已闸住 supervisor / `review_once` / merge queue，界面上却没有任何人工待办可寻。人工待办是独立维度，不属于互斥的 workflow labels，因此可与 review 态并存；`autopilot_hold` 在接管 CAS 受理时已生效，不等进程树退出。这个保持位让 post-PR supervisor、`review_once` 与 autopilot 合并队列**fail closed**——即便仓库关了 `require_verifier_pass`，也不会把这轮当成验证通过去自动合并。PR 保持 Draft 交人工处理。
+- **取消≠通过**。被接管的 verifier **不产出任何 verdict**（没有 PASS/RED/YELLOW，也绝不写 `validation/verifier-passed`），并落到 review 态标签（由 `config.labels.review` 承载，当前规范名是 `agent/automated-review-passed`；旧文档与旧 capture 里写作 `agent/review` 的是同一个状态位），**同一次写入补上人工待办标签 `human/awaiting-review`**（`config.labels.human_review`）：交班的语义就是「这轮交给人」，而 `synchronize_human_review_label()` 会跳过获自动合并授权的 Issue（`auto-merge` 或 `prd-auto-merge`），若交班时不直接补待办，`autopilot_hold` 虽已闸住 supervisor / 工作流修复节点 / merge queue，界面上却没有任何人工待办可寻。人工待办是独立维度，不属于互斥的 workflow labels，因此可与 review 态并存；`autopilot_hold` 在接管 CAS 受理时已生效，不等进程树退出。这个保持位让 post-PR supervisor、工作流修复节点与 autopilot 合并队列**fail closed**——即便仓库关了 `require_verifier_pass`，也不会把这轮当成验证通过去自动合并。PR 保持 Draft 交人工处理。
 - **交班以回读为准**。请求返回 `202`（处理中）只代表取消意图已登记，界面继续轮询控制行投影，直到状态离开 `running`/`takeover_requested` 落定为「已交给你审查」才确认交班完成；随后重扫所属仓库并重读详情标签，使 Dashboard 列表和标签面板都更新为人工 review 状态。超过阈值仍未确认时提示「仍在停止」，界面绝不自称「已停止」。这条轮询**不**以"请求由本机发出"为前提：接管卡可能在控制行已经是 `takeover_requested` 时才挂载（页面重载、Issue 重开、第二个操作员），此时同样按交班节奏继续重读。`takeover_failed` 是终态但不是死路——界面按可重试呈递（说明本轮不会产出 verdict、保持位仍在），并给出重新读取的入口，新一轮 verifier 登记后即可再次接管。
 
 竞态同样按 fail-closed 收敛：若 verifier 恰好在接管登记的同一刻自然完成，二者只有一个赢家胜出（完成→接管拿到 `completed_conflict`，接管→完成落 `taken_over`）；接管之后 HEAD 又漂移，则该运行标为 `verifier_stale`、旧的 verdict 作废；外部把 PR 合并则控制行转 `pr_merged`。`autopilot_hold` 只会在**同一 run、同一 HEAD 的全新 verifier GREEN 发布前后都通过 GitHub fresh-read 核验后**清除；存储不可读或最终合并前发现 hold 时，自动处理继续 fail closed。
@@ -1133,16 +1128,16 @@ for repo in ~/code/*/; do [ -f "$repo/.kedacode.toml" ] && kc config migrate --d
 
 | 命令形态 | 目标解析 |
 |---|---|
-| `kc run` / `kc labels sync` / `kc supervise` / `kc issue create ...` | 当前 Git 仓库，合并当前仓库 `.kedacode.toml` |
+| `kc run` / `kc labels sync` / `kc issue create ...` | 当前 Git 仓库，合并当前仓库 `.kedacode.toml` |
 | `kc run --repo /path/to/repo` | 指定 Git 仓库，合并 `/path/to/repo/.kedacode.toml` |
 | `kc --repo /path/to/repo run` | 等价的顶层 selector 写法，适合把目标仓库放在命令前 |
 | `kc run --repo-id keda` | 从 legacy registry 找到路径，再合并目标仓库 `.kedacode.toml` |
 | `kc run --all` | 显式处理 `config.toml` 中所有 enabled registry entries |
-| `kc daemon` / `kc supervise-daemon` | 当前已初始化注册仓库；未命中、未初始化或匹配多个时报错 |
+| `kc daemon` | 当前已初始化注册仓库；未命中、未初始化或匹配多个时报错 |
 | `kc daemon --repo-id keda` | 仅处理指定仓库 |
 | `kc daemon --all` | 显式处理 `config.toml` 中所有 enabled registry entries |
 
-历史命令 `kc run-once`、`kc review-once`、`kc issue-from-prd` 和 `kc recover-publish` 已被删除；请改用 `kc run` / `kc supervise` / `kc issue create` / `kc recover`。
+历史命令 `kc run-once`、`kc review-once`、`kc issue-from-prd` 和 `kc recover-publish` 已被删除；请改用 `kc run` / `kc issue create` / `kc recover`。
 
 ## Workflow Templates（`kc workflow install`）
 
@@ -1197,7 +1192,7 @@ uv run kc workflow install preview --force
 - 为什么默认档也要净化：2026-10-07 Issue #229 事故确认，内容生成路径（`kc issue create --from-prompt` 派发的 `codebuddy -p ...`）走 `SubprocessRunner.run()` 且不传环境，当时的默认「全量继承」让 `SERVER__PORT` 原样透传，Issue 正文退化为模板渲染（修复：Issue #230）。环境构造收敛到 `run()` 一处后，**新增 denylist 变量无需改动任何执行层调用点**
 - 已知例外（不经执行层的直接调用）：`core/use_cases/agent_runner_prd_activity.py` 的 PRD 活动锁命令（`git worktree list`、`scripts/shared/just/prd_lock.py`）与 `core/shared/prd_contract_client.py` 的 `prd_contract.py` 调用仍直接 `subprocess.run`，完整继承 `os.environ`。这三处都不监听端口，今日不会复现 `SERVER__PORT` 事故，但「新增名单变量无需改动调用点」只对上面列出的执行层路径成立；把它们接入执行层要改 core 的注入签名（core 不得直接 import infrastructure），动之前按 Issue #230 的口径重新审计
 - 剔除按变量名去重告警：某变量在本进程内**首次**被剔除时记录一条 WARNING：`child env sanitized: removed KEY (value length N)`（不含完整值），之后同一变量再被剔除只记 DEBUG——默认档净化覆盖每一次 `SubprocessRunner.run()`，工具命令单轮可达数十次，逐次 WARNING 会把这条排障信号淹掉。若 agent 运行异常且日志出现该记录，优先怀疑名单误剔
-- 因此**从交互式 AI 会话的 shell 里直接启动 `kc run` / `kc supervise` / `kc issue create --from-prompt` 是安全的**，无需手工 `env -u SERVER__PORT`
+- 因此**从交互式 AI 会话的 shell 里直接启动 `kc run` / `kc issue create --from-prompt` 是安全的**，无需手工 `env -u SERVER__PORT`
 - 白名单档（浏览器 E2E 验证子进程）的 fail-fast 前提校验不因默认档净化而改变：前提不成立时依旧报错，绝不静默回退到任何继承形态
 - 净化约定分两层守护：默认档「`run()` 一处构造、全分支透传」由 `tests/test_process_runner.py` 直接断言；守卫测试 `tests/guards/test_agent_spawn_env_guard.py` 只钉住可以被 `run()` **之外直接调用**的派发点（`process_runner_streams.py` 中的 `run_filtered_claude_stream`、`_run_pty_stream` 与 `output_protocols/` 全目录），新增这类派发点必须自行接入净化环境。Issue #230 之前「工具命令路径不净化」的旧约定已废止
 
@@ -1468,7 +1463,7 @@ kc run --issue 42 --takeover --yes
 | `agent/running` 但本机持有者 PID 已不存在 | 放行，交给 running 通道的恢复路径（rework / 发布恢复） |
 | `agent/blocked` 且没有未消费的解除请求 marker | 退出码 5 `conflict`，提示先 `kc blocked-continue --issue <N>` |
 | 读不到、或不是 open | 退出码 3 `not_found` |
-| `agent/automated-review-passed` / `agent/supervising` 等其他状态 | 准入层放行，但 `kc run` 没有对应通道，本轮静默跳过（返回 0）——这些状态的通道是 `kc supervise`、daemon 内置的 PR 值守或 supervise-daemon |
+| `agent/automated-review-passed` / `agent/supervising` 等其他状态 | 准入层放行，但 `kc run` 没有对应通道，本轮静默跳过（返回 0）——这些状态的通道是工作流的 `supervisor` / `repair_pr` 节点与 daemon 内置的合并队列推进 |
 
 带租约的认领按 `machine_id` 区分本机与远端；旧认领没有机器编号时仍按主机名回退。带租约的远端认领在声明 TTL 内按有效处理，过期后先走与 daemon 相同的对账出口；没有租约的远端认领一直按有效处理，避免接手旧版本任务。
 
@@ -1520,7 +1515,7 @@ kc run --issue 42 --fast-merge
 
 ### 直发档旗标 `--direct-pr`
 
-`--fast-merge` 只跳验证门禁，发布路径（review agent、仓库验证命令、supervisor）照常。`--direct-pr` 是**面向没有 PRD 的 Issue 的更粗档位**：builder 提交后，除了 rv re-exec 与独立 verifier，**再跳过 pre-PR review agent 与 runner 侧的验证命令**，并跳过发布链内联调用的 post-PR supervisor，直接开 Draft PR——质量门禁转移到该 PR 上的 CI。它不禁止独立运行的 supervise-daemon 后续审查，也不改变原有 workflow 标签选择；例如 Issue 仍进入 `agent/supervising` 时，后台 reviewer 可以选中它，DIRECT marker 不是后台审查排除规则。
+`--fast-merge` 只跳验证门禁，发布路径（review agent、仓库验证命令、supervisor）照常。`--direct-pr` 是**面向没有 PRD 的 Issue 的更粗档位**：builder 提交后，除了 rv re-exec 与独立 verifier，**再跳过 pre-PR review agent 与 runner 侧的验证命令**，并跳过发布链内联调用的 post-PR supervisor，直接开 Draft PR——质量门禁转移到该 PR 上的 CI。它不禁止工作流后续的 `supervisor` 节点审查，也不改变原有 workflow 标签选择；例如 Issue 仍进入 `agent/supervising` 时，后台 reviewer 可以选中它，DIRECT marker 不是后台审查排除规则。
 
 ```bash
 # 无 PRD 锚点的 Issue：做完就直接开 Draft PR
@@ -1559,7 +1554,7 @@ Realistic Validation 证据与命令重跑、pre-PR review、post-PR supervisor�
 `autopilot.auto_sign_off`，队列会在仓库验证命令通过后更新 PR body 的验证签收清单，触发
 原有 required check；不会伪造 `validation/verifier-passed`。
 
-全局 `[autopilot].enabled` 仍须开启，并由 `kc supervise` / `kc supervise-daemon` 的 review pass
+全局 `[autopilot].enabled` 仍须开启，并由 daemon 的合并队列推进 pass
 驱动队列。全局 `safety.auto_merge = false` 时，队列处理带 `auto-merge` 的任意 Issue，或带该
 PRD 专用授权标签的 PRD；没有这两种标签的 Issue 继续停在人工 review。选择 `prd-auto-merge`
 也授权自动化越过 PRD 的 Human-Confirmed hold；PRD 仍须先归档。
@@ -1683,7 +1678,7 @@ github_repo = "owner/backend-service"
 - 与 `github_repo` 同属仓库身份信息的 `platform` 通过 `.kedacode.toml` 的 `[agent_runner.repository]` 段声明，省略时默认为 `github`。Gitea 仓库使用 Gitea REST API 完成 Issue、标签、评论、PR、合并与提交状态操作；实例地址和 `token_env` 必须登记在本机 `config.toml`，仓库配置不得指定令牌去向。Gitea 草稿 PR 用 `WIP: ` 标题前缀表示，转正式时移除。`kc takeover`、预览环境模板和容器凭据转交仍直接使用 `gh`，不属于 Gitea 支持范围；本次支持范围以 Gitea 1.21 为基线，不承诺 Forgejo。配置格式、HTTPS 要求与改回 GitHub 的方式见[配置指南](configuration.md#agent-runner-repo-config)。
 - registry 配置中的 `github_repo` 仅供 `kc issue list` 查询 PR 列；GitHub API 操作仍从目标仓库自身的 `.kedacode.toml` 或 Git remote 解析仓库身份。
 - registry 通常只保留 `path` 和 `enabled`；仓库级 overrides 仍兼容，但建议迁移到目标仓库的 `.kedacode.toml`。
-- 未指定 `--repo`、`--repo-id` 或 `--all` 时，单仓库命令（如 `kc run`、`kc supervise`）只处理当前 Git 仓库；`kc daemon` 和 `kc supervise-daemon` 同样只处理当前已初始化注册仓库，未命中、未初始化或匹配多个时报错。如需监控所有 enabled registry entries，请显式使用 `--all`。
+- 未指定 `--repo`、`--repo-id` 或 `--all` 时，单仓库命令（如 `kc run`）只处理当前 Git 仓库；`kc daemon` 同样只处理当前已初始化注册仓库，未命中、未初始化或匹配多个时报错。如需监控所有 enabled registry entries，请显式使用 `--all`。
 
 迁移示例：
 
@@ -1743,13 +1738,13 @@ kc registry reinit --repo-id example-repo
 # 显式指定 remote 和 base_branch
 kc registry reinit --repo-id example-repo --remote upstream --base-branch develop
 
-# 重新初始化后立刻重启 daemon 和 supervise-daemon
+# 重新初始化后立刻重启 daemon
 kc registry reinit --repo-id example-repo --start-daemons
 ```
 
 #### 取消托管（`kc registry remove`）
 
-停止 daemon/supervise-daemon 并从 registry 移除条目：
+停止 daemon 并从 registry 移除条目：
 
 ```bash
 kc registry remove --repo-id example-repo
@@ -1763,17 +1758,17 @@ kc registry remove --repo-id example-repo
 kc registry list
 ```
 
-输出会列出 `~/.kedacode/config.toml` 中所有已注册仓库，并显示每个仓库的 `daemon` / `supervise-daemon` 是否在运行，以及对应的进程 ID：
+输出会列出 `~/.kedacode/config.toml` 中所有已注册仓库，并显示每个仓库的 `daemon` 是否在运行，以及对应的进程 ID：
 
 ```
                             Registered repositories
-┏━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━━━━━┓
-┃ repo_id               ┃ display... ┃ path                   ┃ daemon  ┃ supervise-daemon ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━━━━┩
-│ example-legacy    │ Legacy     │ /path/to/legacy       │ running │ running       │
-│                       │            │                        │ (p123)  │ (p124)        │
-│ another-owner-repo    │ another    │ /path/to/another      │ stopped │ stopped       │
-└───────────────────────┴────────────┴────────────────────────┴─────────┴───────────────┘
+┏━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┓
+┃ repo_id               ┃ display... ┃ path                   ┃ daemon  ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━┩
+│ example-legacy    │ Legacy     │ /path/to/legacy       │ running │
+│                       │            │                        │ (p123)  │
+│ another-owner-repo    │ another    │ /path/to/another      │ stopped │
+└───────────────────────┴────────────┴────────────────────────┴─────────┘
 ```
 
 这可以帮助你确认哪些仓库当前正在后台跑 agent，以及是否重复启动了 daemon。
@@ -1787,7 +1782,7 @@ kc registry list
 
 > **Managed vs Unmanaged**：
 > - 通过 `kc registry start` / console / `kc takeover` 启动的 daemon 是**托管进程**，会写入 `~/.kedacode/processes.json`，状态显示为 `running (<process_id>)`，可用 `kc registry stop` 停止。
-> - 直接在命令行执行 `kc daemon` / `kc supervise-daemon` 启动的进程是**未托管进程**。`kc registry list` 会通过扫描系统进程把它们识别出来，状态显示为 `running (unmanaged)`，但**不会**被 `kc registry stop` 停止，也没有独立的日志文件被 `registry` 命令管理。
+> - 直接在命令行执行 `kc daemon` 启动的进程是**未托管进程**。`kc registry list` 会通过扫描系统进程把它们识别出来，状态显示为 `running (unmanaged)`，但**不会**被 `kc registry stop` 停止，也没有独立的日志文件被 `registry` 命令管理。
 > - 如果系统权限阻止读取完整进程表，`kc registry list` 会记录 warning 并跳过未托管进程扫描；注册仓库和托管进程状态仍会正常显示，此时手动启动的 daemon 可能不会出现在列表中。
 > - 同时存在托管与未托管进程时，列表优先显示托管状态。
 
@@ -1809,7 +1804,7 @@ kc daemon failures --repeat-threshold 5
 
 #### 查看 daemon 进程明细（`kc daemon status`）
 
-`kc registry list` 只显示每个仓库 daemon / supervise-daemon 的汇总状态。如果你需要查看具体进程的 PID、启动时间、可执行路径、命令行、日志文件路径，以及该进程是托管还是未托管，使用：
+`kc registry list` 只显示每个仓库 daemon 的汇总状态。如果你需要查看具体进程的 PID、启动时间、可执行路径、命令行、日志文件路径，以及该进程是托管还是未托管，使用：
 
 ```bash
 # 在当前仓库目录下查看当前仓库
@@ -1830,49 +1825,45 @@ kc daemon status --all
 ┃ repo_id ┃ kind          ┃ status        ┃  pid ┃ process_id ┃ started_at ┃ log_path ┃ executable           ┃ command              ┃
 ┡━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
 │ keda-m… │ daemon        │ managed run…  │ 1234 │ abc123def  │ 2026-06-2… │ …/proce… │ kc                  │ kc daemon --repo-i… │
-│ keda-m… │ review_daemon │ unmanaged r…  │ 5678 │ unmanaged… │ 2026-06-2… │ -        │ /usr/bin…            │ /usr/bin/kc supervise… │
+│ keda-m… │ daemon        │ unmanaged r…  │ 5678 │ unmanaged… │ 2026-06-2… │ -        │ /usr/bin…            │ /usr/bin/kc daemon … │
 └─────────┴───────────────┴───────────────┴──────┴────────────┴────────────┴──────────┴──────────────────────┴──────────────────────┘
 ```
 
 - `managed running`：通过 `kc registry start` / `kc takeover` / console 启动的托管进程。
-- `unmanaged running`：直接在命令行执行 `kc daemon` / `kc supervise-daemon` 启动的进程。
+- `unmanaged running`：直接在命令行执行 `kc daemon` 启动的进程。
 - `log_path`：托管进程的真实日志文件路径；`-` 表示未托管进程（无独立日志文件）。
 - `version`：daemon **启动时**加载的 KedaCode 版本。daemon 一直按启动时的代码运行，升级 kc 后不重启就会继续跑旧代码，所以这里与当前已安装版本做对比：
   - 一致时只显示版本号，例如 `0.9.1`；
   - 不一致时显示为 `0.9.0 (installed 0.9.1)`，并在表格下方提示重启：托管进程给出 `kc registry stop --repo-id <id> && kc registry start --repo-id <id>`，手动启动的进程提示结束后重新运行 `kc daemon`；
-  - `unknown` 表示 daemon 没有上报版本（本功能上线前启动的旧进程，或刚启动、尚未完成首轮轮询），同样提示重启；
-  - supervise-daemon 行显示 `-`，不参与比对。
+  - `unknown` 表示 daemon 没有上报版本（本功能上线前启动的旧进程，或刚启动、尚未完成首轮轮询），同样提示重启。
 
-  版本不一致只提示，退出码仍为 `0`。`--json` 每行带 `loaded_version`（未上报时为 `null`）、`installed_version` 与 `version_status`（`current` / `mismatch` / `unknown`；supervise-daemon 行为 `null`）；机器模式下 stdout 只输出 JSON，不打印提示。已安装版本本身取不到时（例如在源码树里直接运行，版本回退为 `0.0.0+unknown`），`version_status` 为 `unknown` 且不提示重启。
+  版本不一致只提示，退出码仍为 `0`。`--json` 每行带 `loaded_version`（未上报时为 `null`）、`installed_version` 与 `version_status`（`current` / `mismatch` / `unknown`）；机器模式下 stdout 只输出 JSON，不打印提示。已安装版本本身取不到时（例如在源码树里直接运行，版本回退为 `0.0.0+unknown`），`version_status` 为 `unknown` 且不提示重启。
 
 #### 查看进程日志（`kc logs`）
 
-`kc logs` 让你直接从命令行查看 daemon / supervise-daemon 的进程日志，无需拼接文件路径或打开 Web 管理终端。
+`kc logs` 让你直接从命令行查看 daemon 的进程日志，无需拼接文件路径或打开 Web 管理终端。
 
 ```bash
 # 查看当前仓库 daemon 的最近 200 行日志
 kc logs
 
-# 指定仓库和进程类型
-kc logs --repo-id keda-main --kind supervise_daemon
+# 指定仓库
+kc logs --repo-id keda-main
 
 # 查看最近 50 行
 kc logs --lines 50
 
 # 实时跟随日志（Ctrl-C 退出）
 kc logs -f
-
-# 跟随 supervise-daemon 日志
-kc logs --kind supervise_daemon -f
 ```
 
 行为说明：
 
-- `kc logs` 默认查看 `daemon` 进程；`--kind supervise_daemon` 可切换到 supervise-daemon。
+- `kc logs` 默认查看 `daemon` 进程；`--kind` 目前只接受 `daemon`。
 - `-n / --lines N` 控制初始回看行数（默认 200）。
 - `-f / --follow` 在初始回看后持续输出新增内容，直到 Ctrl-C 或进程退出。
 - 无 running 进程时，打印回退指引（最近进程日志路径或全局 `logs/app-YYYY-MM-DD.log`），退出码 0。
-- 全局日文件名只由 `infrastructure/logging/logger.py` 的 `daily_log_path()` 产出，回退提示与真正在写的文件因此不会漂移；跨午夜的长驻进程（`kc loop-daemon`、`kc registry start` 拉起的 runner / supervise-daemon）会在下一次写日志时自动切到当天文件，并在切换时按 `log_retention_days`（默认 14）清理过期日志。
+- 全局日文件名只由 `infrastructure/logging/logger.py` 的 `daily_log_path()` 产出，回退提示与真正在写的文件因此不会漂移；跨午夜的长驻进程（`kc loop-daemon`、`kc registry start` 拉起的 runner）会在下一次写日志时自动切到当天文件，并在切换时按 `log_retention_days`（默认 14）清理过期日志。
 - 仓库目标推断逻辑与 `kc daemon` 一致：未指定 `--repo-id` 时从当前工作目录推断唯一 enabled 注册仓。
 
 #### 查看单个 Issue 的实时输出（`kc logs --issue`）
@@ -1917,19 +1908,16 @@ kc daemon run --repo-id keda-main --interval 300
 对于已经在 registry 中注册且已 init 的本地仓库（例如你手动 `kc init` 过的 `keda-main`），可以直接用 `start` / `stop` 管理 daemon 生命周期，无需 `reinit --start-daemons`（后者会重置 `.kedacode.toml`）：
 
 ```bash
-# 启动单个仓库的 daemon（daemon 已内置 PR 值守）
+# 启动单个仓库的 daemon
 kc registry start --repo-id keda-main
-
-# 额外启动独立的 supervise-daemon（可选；本机有它时 daemon 让出 PR 值守）
-kc registry start --repo-id keda-main --with-supervise-daemon
 
 # 启动所有 enabled 注册仓的 daemon
 kc registry start --all
 
-# 停止单个仓库的 daemon + supervise-daemon
+# 停止单个仓库的 daemon
 kc registry stop --repo-id keda-main
 
-# 停止所有 running 的 daemon + supervise-daemon
+# 停止所有 running 的 daemon
 kc registry stop --all
 ```
 
@@ -1966,7 +1954,7 @@ kc takeover
    - `gh repo clone <owner>/<repo> ~/.kedacode/repos/<owner>/<repo>`
    - 在新 clone 的仓库执行 `kc init`
    - 写入 `~/.kedacode/config.toml` 的 `[agent_runner.repositories.<repo_id>]`
-6. 默认启动 `kc daemon` 和 `kc supervise-daemon` 两个托管子进程（在目标仓库路径下启动，因此只监控该仓库）。
+6. 默认启动 `kc daemon` 托管子进程（在目标仓库路径下启动，因此只监控该仓库）。
 
 > 克隆目标目录 `~/.kedacode/repos/<owner>/<repo>` 已存在时不会被复用：该仓库直接判失败并报错，需人工先改名或移走那个目录（或改 `--clone-root`）再重试。
 
@@ -1995,7 +1983,7 @@ kc takeover --repos owner/repo-a --dry-run
 
 - `~/.kedacode/console.db`：运行历史与审计日志。
 - `~/.kedacode/processes.json`：托管进程 pidfile registry。
-- `~/.kedacode/process-logs/<repo_id>/`：daemon / supervise-daemon 的 stdout/stderr 日志。
+- `~/.kedacode/process-logs/<repo_id>/`：daemon 的 stdout/stderr 日志。
 
 你可以通过 `kc console` 启动管理终端查看、停止、重启这些进程；已运行的 FastAPI 服务也可以直接访问同一组 console API。
 
@@ -2116,7 +2104,7 @@ Issue 评论结构随之增加 `- Repairer: <agent>` 一行（仅非 `self` 模�
 同一批改动顺带修掉了三处静默失效的路由缺陷：
 
 1. `allow_same_agent = false` 时审核者不再硬编码回落到 `codex`，而是从 agent 注册表里取第一个不等于实现者的 agent；注册表里只有实现者一个 agent 时保持原样并打 WARNING。
-2. `kc supervise` 入口解析 supervisor 的优先级改为「命令行 `--agent` > `[agent_runner.post_pr_supervisor].supervisor_agent` > Issue 标签路由」，与发布路径共用 `resolve_supervisor_agent`。此前该入口完全不读配置里的 supervisor。
+2. `kc daemon` 入口解析 supervisor 的优先级改为「命令行 `--agent` > `[agent_runner.post_pr_supervisor].supervisor_agent` > Issue 标签路由」，与发布路径共用 `resolve_supervisor_agent`。此前该入口完全不读配置里的 supervisor。
 3. 审核 / 修复 / 收尾 / 校验 / 恢复 / 冲突解决等**二级调用点**此前都没有把运行时配置传下去，导致注册表里的自定义 agent 与内置 agent 的参数覆盖在这些阶段被静默忽略（自定义 agent 作审核者会直接报未注册）。现在 `src/backend` 内每个 `run_agent_with_prompt*` 调用点都传 `config`，并由 `tests/test_agent_config_consistency.py::test_every_agent_invocation_call_site_passes_config` 用 AST 守卫防止回退。**已显式配置过 agent 覆盖的仓库，这些阶段第一次会真正按配置执行。**
 
 
@@ -2146,8 +2134,8 @@ Draft PR 创建后，Issue 先进入 `agent/supervising`，并立即运行至少
    - `request_human_input` → 恢复 stash 后进入 `agent/blocked`，但必须带有可操作 summary
    - `mark_failed` → 恢复 stash 后进入 `agent/failed`
 5. 执行前先写 `post_pr_rework_requested` event marker，Issue 保持 `agent/supervising`；post-PR repair/rebase 不重新排进 builder 的 `agent/running` 队列
-6. 修复在当前 supervisor pass 内执行；若进程中断，后续 review pass 会核对 marker 对应的 PR head 后续跑。marker 已过期时记录 `post_pr_rework_superseded` 并针对当前 PR context 重新评审
-7. rework 成功后写 `rebase_repair_complete` marker，后续 review pass 根据 PR、checks 与评论变化继续监督
+6. 修复在当前 supervisor pass 内执行；若进程中断，后续 工作流轮询 会核对 marker 对应的 PR head 后续跑。marker 已过期时记录 `post_pr_rework_superseded` 并针对当前 PR context 重新评审
+7. rework 成功后写 `rebase_repair_complete` marker，后续 工作流轮询 根据 PR、checks 与评论变化继续监督
 
 修复 Agent 写出 `.agent-runner/commit-request.json`、但没有产生文件改动时，runner 将其视为良性空操作：对当前 worktree 运行配置验证，通过后返回监督循环重新读取 PR 上下文。空提交不会直接批准 PR；如果验证失败，失败摘要会进入下一轮修复提示词。
 
@@ -2170,7 +2158,7 @@ Supervisor 还能跨 cycle 记住未解决的 findings：LLM 可以在 JSON 决�
 supervisor 本身始终是只读审阅；`[agent_runner.post_pr_supervisor].repair_agent` 只决定**判定需要改代码之后由谁动手**，取值语义与 pre-PR 那一段同名同义：
 
 - `self`（默认）：supervisor 自己执行修复，与历史行为一致。
-- `executor`：使用本次实现者作为 repair agent。发布路径显式把本次实现者传下去；拿不到本次实现者的入口（独立跑 `kc supervise`、rework 路径等）按 Issue 标签回落，并在日志里写明用的是哪一种来源。无论选哪个 repair agent，Supervisor 触发的修复都在 `agent/supervising` 生命周期内执行。
+- `executor`：使用本次实现者作为 repair agent。发布路径显式把本次实现者传下去；拿不到本次实现者的入口（独立跑 `kc daemon`、rework 路径等）按 Issue 标签回落，并在日志里写明用的是哪一种来源。无论选哪个 repair agent，Supervisor 触发的修复都在 `agent/supervising` 生命周期内执行。
 - `<agent 名>`：指定 agent；未注册时该阶段开始前 fail-fast。
 
 两个修复调用点（supervisor 修复循环、rework 路径）共用解析器 `resolve_repair_agent`，避免两条路径语义分叉。修复提示词由 `build_repair_prompt` 生成，带 Issue 上下文与本轮 findings 清单（rework 路径取 `.kedacode/state/issue-<N>/findings.json` 里未解决的累积 findings），修复者不必自己重新推断要改什么。
@@ -2187,27 +2175,15 @@ supervisor 本身始终是只读审阅；`[agent_runner.post_pr_supervisor].repa
 - Detached HEAD rebase：读取 `.git/rebase-merge/head-name` 或 `.git/rebase-apply/head-name` 解析目标 branch。
 - 目标未知或不匹配：拒绝继续，保留 rebase 状态，输出诊断错误。
 
-### 持续观察
+### 工作流持续观察与独立修复节点
 
-```bash
-# 单次检查所有 supervising/review Issues
-uv run kc supervise
+PR 发布后的持续观察由 `delivery` 工作流和主 `kc daemon` 接续；旧 `kc supervise`、`kc supervise-daemon` 与 `review_once` 入口已下线。内置工作流把职责拆成三个节点：
 
-# 常驻 review daemon（默认每 120 秒轮询，可在 config.toml [agent_runner.daemon] 调整）
-uv run kc supervise-daemon
-```
+1. `wait_for_ci`（`runner.monitor_ci`）读取同一个 PR 的 checks 并保存观察游标；
+2. `supervisor`（`runner.post_pr_supervisor`）只做一次只读判定，输出通过、等待检查、修复、变基、解冲突、阻塞或失败；
+3. `repair_pr`（`runner.repair_pr`）只在工作流存在 `supervisor -> repair_pr` 连线时执行一次修复，推送新 head 后沿 `repair_pr -> wait_for_ci` 回流。
 
-`kc supervise` / `kc supervise-daemon` 会：
-- 扫描 `agent/supervising` 和 `agent/automated-review-passed` 的 open Issues
-- 加载 linked PR context、Issue comments、PR comments 和最新 `kc:event` marker
-- 检测以下维度变化：
-  - `head_sha` 或 `base_sha` 变化
-  - `checks_state` 变化（如 CI 从 `PENDING` 变为 `FAILURE`）
-  - `mergeable` 状态变化（如冲突出现或消失）
-  - Issue comments 数量超过最新 supervisor marker 记录的游标
-  - PR review comments 数量增加
-- 任一维度变化时，先移回 `agent/supervising`，运行 supervisor cycle
-- 无变化时不重复启动 supervisor；若最新 `post_pr_supervisor` marker 的 action 与当前标签不一致，则按已完成 action 对齐标签（approve → `agent/automated-review-passed`、wait/repair/rebase → `agent/supervising`、request input → `agent/blocked`）。pending rework marker 在 supervising 下会由 review pass 恢复执行；旧的 runner-owned marker 仍由 `kc run` 消费。
+因此，**是否自动修复由工作流拓扑决定**，不再有全局或单 PRD 的 CI 自动修复策略开关。自定义工作流若未连接修复分支，监督判定需要修复时会转入 `agent/blocked` 并留下人工处理说明，PR 分支不会被修改。节点 `max_activations` 与同一 head 的修复 marker 去重共同限制重入和预算。
 
 Issue 队列扫描、Issue 详情/评论读取、标签和评论写入，以及 PR 上下文、检查状态、按分支查 PR 和 PR 对话评论都使用 GitHub REST API，避免 daemon 高频轮询消耗 GraphQL 配额。GraphQL 与 REST 限流熔断按 API 类型隔离；剩余的 GitHub CLI 搜索路径触发 GraphQL 限流时会延期本轮，不把 Issue 改成失败状态。
 
@@ -2253,13 +2229,11 @@ checks 状态：
 - supervisor 输出无法解析、返回未知 action，或返回空 summary 的 `request_human_input` 时，本轮会进入 `agent/failed`，不会生成无原因的 `agent/blocked`；平台不得根据 checks 状态猜测替代动作
 - supervisor agent 进程非零退出且 stdout 中识别不到任何 JSON 决策（如 claude CLI 遇到 API / 网络错误崩溃）时，视为基础设施级失败，会在同一 cycle 内重试至多 `max_agent_crash_retries` 次；重试之间指数退避（从 `crash_retry_initial_backoff_seconds` 起每次翻倍，单次等待封顶 `crash_retry_max_backoff_seconds`，默认 30s 起、上限 10 分钟），以扛住分钟级的 API 提供方中断。重试仍失败才进入 `agent/failed`，summary 会标明是 agent infrastructure failure。非零退出但 stdout 中仍能识别出 JSON 决策时直接使用该决策，不消耗重试次数
 
-这样可确保 pending rework 不被一次新的 supervisor 结果覆盖；supervising 下的请求由 review pass 续跑，只有旧的 runner-owned `agent/running` 请求才由 `kc run` 消费。
+这样可确保 pending rework 不被一次新的 supervisor 结果覆盖；supervising 下的请求由工作流轮询续跑，只有旧的 runner-owned `agent/running` 请求才由 `kc run` 消费。
 
 注意：merge queue 的自动合并仍会在合并前等待 checks 全绿（见下文"Autopilot 快速档（合并队列）"），这与 supervisor 的动作选择相互独立——进入人工 review 不代表验收完成，也不产生自动合并或归档资格。
 
-`kc supervise` 的 CLI 日志会打印本轮 outcome，例如 `queued_rebase_pr_branch`、
-`approved_for_human_review` 或 `deferred_pr_context_unavailable`。被 queue 的
-rebase/repair 仍由下一次 `kc run` 在 PR branch worktree 中执行。
+工作流运行记录会保存每个节点的 result 与激活次数。修复类结果由同一工作流的 `repair_pr` 节点在 PR branch worktree 中执行，不再交给独立的审查命令。
 
 ### Rework Guard
 
@@ -2269,7 +2243,7 @@ rebase/repair 仍由下一次 `kc run` 在 PR branch worktree 中执行。
 2. 该 marker 包含 PR branch
 3. 该 PR branch 仍有 open PR，且 marker 中的 `head_sha` 与 open PR 当前 head 一致；不一致说明 PR 已被外部更新，旧的 rework 请求不再安全
 
-后续 `post_pr_supervisor` 这类观察类 marker 不会覆盖 pending rework marker；只有明确的完成/发布类 marker 才会消费旧 rework 请求。新的 post-PR supervisor repair 保持 `agent/supervising`，由 review pass 执行或在进程中断后恢复，不走这条 `kc run` 路径。
+后续 `post_pr_supervisor` 这类观察类 marker 不会覆盖 pending rework marker；只有明确的完成/发布类 marker 才会消费旧 rework 请求。新的 post-PR supervisor repair 保持 `agent/supervising`，由 工作流轮询 执行或在进程中断后恢复，不走这条 `kc run` 路径。
 
 如果 pending rework 存在但对应 worktree 路径已不存在（例如被手动删除），runner 会将 Issue 转入 `agent/blocked` 并写评论说明缺失路径与恢复步骤，而不是在错误的目录上执行 repair/rebase。
 
@@ -2435,11 +2409,6 @@ kc daemon
 # 手动驱动一次 backlog 调度（一次 continuous-scheduling pass：reconcile + promote + discover，不用等 daemon 轮询）
 kc backlog advance
 
-# 单次 review 检查
-kc supervise
-
-# Review daemon 模式（默认每 120 秒轮询一次，仅当前已初始化注册仓库；加 --all 才处理所有 enabled registry entries）
-kc supervise-daemon
 
 # 恢复发布失败（仅用于已完成审查后的 push/PR 收尾失败）
 kc recover --issue 5
@@ -2479,9 +2448,8 @@ agent，把仓库上下文与自然语言指令直接转成 KedaCode 子命令�
 
   REPL 把标记里的命令交给命令执行器，执行器按白名单与确认策略运行：
   - 默认白名单覆盖 `init` / `labels` / `issue` / `run` / `daemon` /
-    `review` / `supervise-daemon` / `recover` / `blocked-continue` / `ask` /
-    `deliberate` / `takeover` / `worktree` / `registry` / `workflow` /
-    `completion`。
+    `recover` / `blocked-continue` / `ask` / `deliberate` / `takeover` /
+    `worktree` / `registry` / `workflow` / `completion`。
   - 只读 / dry-run 命令自动执行（`labels sync --dry-run`、
     `run --dry-run`、`ask --plan-only` 等）。
   - 写操作 / 高风险命令（`run`、`daemon`、`issue create`、`recover`、
@@ -2690,7 +2658,7 @@ kc daemon --concurrency 3
   - 管理终端 Backlog 控件：daemon 在跑时显示它实际在用的值，例如 `--concurrency 5` 启动、页面设置 4 时显示「并行上限 5（daemon 命令行 --concurrency；页面设置 4 未生效）」；daemon 没在跑时显示页面设置 / 配置文件解析出的值。
 - **页面设置只对本机生效**：Backlog 页面保存的并行上限存在本机管理终端数据库（`~/.kedacode/console.db`），**不修改 `.kedacode.toml`**，其他电脑上的 daemon 读不到。要让所有电脑一致，改仓库的 `[agent_runner.runner].max_concurrent_issues` 并提交；但任一电脑上的页面设置仍会在那台电脑上覆盖它。
 - **隔离**：每个 Issue 仍各自 worktree / 分支；共享仓库的 worktree 创建被串行化以避开 `.git` 竞争，真正耗时的 agent 执行阶段全程并行。
-- **作用范围**：仅 `kc daemon`（含 `kc daemon run`）。多仓库（`--all`）时每个仓库各有自己的执行名单和并行上限，显式 `--concurrency` 统一覆盖各仓库。一次性 `kc run` 仍然等本次领到的 Issue 全部跑完才退出；`kc run` / `kc supervise` / `kc supervise-daemon` 的 `--max-issues` 表示本次最多处理几个，默认 `1`。
+- **作用范围**：仅 `kc daemon`（含 `kc daemon run`）。多仓库（`--all`）时每个仓库各有自己的执行名单和并行上限，显式 `--concurrency` 统一覆盖各仓库。一次性 `kc run` 仍然等本次领到的 Issue 全部跑完才退出；`kc run` / `kc daemon` / `kc daemon` 的 `--max-issues` 表示本次最多处理几个，默认 `1`。
 - **成本提醒**：`--concurrency N` 即 N 路 agent 同时烧 token，请按额度与机器资源设定。
 
 > “本次优先某个 agent”无需新参数：`kc daemon --agent claude` 已把该 agent 放到 fallback 链首位（见上文 escalation ladder）。
@@ -3190,7 +3158,7 @@ cd /path/to/target-repo && uv run --project ~/keda kc daemon
 cd /path/to/target-repo
 
 # 每 120 秒检查一次 supervising/review Issues
-uv run --project ~/keda kc supervise-daemon
+uv run --project ~/keda kc daemon
 ```
 
 ### 同一台电脑运行
@@ -3230,7 +3198,7 @@ uv run --project /path/to/keda kc daemon
 | API Key 已设置？ | `echo $OPENAI_API_KEY` / `echo $ANTHROPIC_API_KEY` |
 | 目标仓库路径正确？ | `ls /path/to/target-repo/.git` |
 
-> **自动认证检测**：执行 `kc labels sync`、`kc issue create`、`kc run`、`kc daemon`、`kc supervise`、`kc supervise-daemon` 等需要 GitHub API 的命令前，`kc` 会自动检测 `gh` 认证状态。如果认证失效，会提示运行 `gh auth login -h github.com` 并以退出码 1 退出，避免暴露原始异常。
+> **自动认证检测**：执行 `kc labels sync`、`kc issue create`、`kc run`、`kc daemon`、`kc daemon`、`kc daemon` 等需要 GitHub API 的命令前，`kc` 会自动检测 `gh` 认证状态。如果认证失效，会提示运行 `gh auth login -h github.com` 并以退出码 1 退出，避免暴露原始异常。
 >
 > 在 CI 或脚本环境中，可设置环境变量跳过该检查：
 > ```bash
@@ -3341,7 +3309,7 @@ crash_retry_initial_backoff_seconds = 30
 crash_retry_max_backoff_seconds = 600
 
 [agent_runner.daemon]
-# daemon / supervise-daemon 的默认轮询间隔（秒），CLI --interval 可覆盖
+# 主 daemon 推进 Autopilot 合并队列的间隔（秒）
 review_interval_seconds = 120
 run_interval_seconds = 120
 # 每轮开头是否对账崩溃遗留的 agent/running 僵尸 attempt（续传 / 重新入队 / 判失败三出口留痕）。
@@ -4539,7 +4507,7 @@ macOS 菜单栏版需要从 `~/Applications/KedaCode.app` 启动，点击顶部�
 | 异常类型 | 触发条件 | severity | 推荐 CLI |
 |---|---|---|---|
 | `label_pr_mismatch` | 确认关联 PR 已是非草稿，Issue 标签仍不属于该仓库的监督、审核通过、阻塞或失败状态 | warning | — |
-| `pr_dirty_in_review` | PR `mergeable_state` 为 dirty/conflicted 且 label 是 `agent/automated-review-passed` | error | `kc supervise`、`kc run --max-issues 1` |
+| `pr_dirty_in_review` | PR `mergeable_state` 为 dirty/conflicted 且 label 是 `agent/automated-review-passed` | error | `kc daemon`、`kc run --max-issues 1` |
 | `dirty_worktree_mismatch` | worktree 有未提交变更但 label 不是 `agent/running` | warning | `kc run --dry-run`、`git status` |
 | `event_label_mismatch` | 最新 `kc:event` phase 隐含的状态与当前 label 不一致 | warning | `kc labels sync` |
 
@@ -4555,7 +4523,7 @@ Runner 完成发布交接后切换到监督，GitHub 的 PR 可以在等待合�
 
 ### 建议 CLI 文本
 
-监控 Issue 详情区会列出当前状态推荐的 `kc` 命令文本（如 `kc supervise`）。命令旁有**复制**按钮，但该详情区**不直接执行**恢复动作；管理终端的白名单操作见下一节。
+监控 Issue 详情区会列出当前状态推荐的 `kc` 命令文本（如 `kc daemon`）。命令旁有**复制**按钮，但该详情区**不直接执行**恢复动作；管理终端的白名单操作见下一节。
 
 ### 显式非目标
 
@@ -4563,7 +4531,7 @@ Runner 完成发布交接后切换到监督，GitHub 的 PR 可以在等待合�
 
 - 不暴露任何修改 label、comment、PR、worktree 的 API。
 - 不执行任意 shell 命令、不能从 UI 改 label 或触发 agent。
-- 不替代 `kc run` / `kc supervise` / `kc labels sync` 等恢复命令。
+- 不替代 `kc run` / `kc daemon` / `kc labels sync` 等恢复命令。
 - Dashboard 展示的是本地快照（见「本地快照与后台定时同步」），不再每次进入页面现场扫描；但除快照表与同步设置表外不新增数据库表，也不引入 WebSocket 或独立调度服务；GitHub label/comment/PR 和本地 worktree 仍是事实来源。
 - 不实现自动 rebase 冲突解决；冲突的 Issue 会带 `agent/blocked` 状态出现在监控面板，由人类决定下一步。
 
@@ -4678,8 +4646,8 @@ kc console --api-only --no-browser
 
 | 动作 | 语义 |
 |---|---|
-| `start_daemon` / `start_review_daemon` | 为某仓库启动常驻 runner 进程（同仓库同类型只允许一个） |
-| `run_once` / `review_once` | 启动一次性托管子进程（dashboard 仓库卡片「跑一轮」「复核一轮」即映射到这两个动作，以托管进程形态呈现于「进程」页，可看日志、可停止，**不产生常驻 daemon**） |
+| `start_daemon` | 为某仓库启动主 runner 进程（同仓库同类型只允许一个） |
+| `run_once` | 启动一次性 `kc run` 托管子进程（dashboard 仓库卡片「跑一轮」，可在「进程」页看日志与停止，**不产生常驻 daemon**） |
 | `stop_process` | SIGTERM 停止托管进程，超时升级 SIGKILL |
 | `retry_failed` | 把 failed Issue 的 label 翻转回 ready（与手工操作等价） |
 | `retry_failed_with_executor` | 仅管理终端提供：最近一次运行的调用账本确认 Agent 执行器调用失败后，按失败阶段选择另一个已安装的 run 执行器续跑；阶段覆盖保存在本机 SQLite，Runner 成功认领 Issue 后消费一次。确定性验证失败和调用账本无法确认执行器失败的情况不提供此动作；CLI 当前没有等价的一次性阶段覆盖入口 |
@@ -4728,7 +4696,7 @@ core 用例，网页只是入口，不发明第二套执行规则：
 
 | 入口（页面/位置） | 语义（对齐的 CLI/用例） | HTTP 端点 |
 |---|---|---|
-| dashboard 仓库卡片「跑一轮」「复核一轮」 | 一次性 `kc run` / `kc supervise` 托管子进程 | `POST .../console/repositories/{repo_id}/actions`（`run_once` / `review_once`） |
+| dashboard 仓库卡片「跑一轮」 | 一次性 `kc run` 托管子进程 | `POST .../console/repositories/{repo_id}/actions`（`run_once`） |
 | dashboard runner 状态条 | 读既有 status/health，探测失败降级展示 | `GET /api/v1/agent-runner/status`、`/health` |
 | dashboard 仓库概览「监控中 / 全部」切换 | 全量列举 open Issue，标注是否已被监控收录 | `GET .../console/repositories/{repo_id}/issues` |
 | Issue 详情标签面板（增删） | `kc labels sync` 同源标准集内编辑 | `GET` / `PUT .../console/repositories/{repo_id}/issues/{issue_number}/labels` |
@@ -5350,7 +5318,7 @@ Agent Runner 的代码分布在四层架构中：
 - `core/shared/models/agent_runner.py` / `agent_deliberation.py` — 领域模型（frozen dataclasses）
 - `core/shared/interfaces/agent_runner.py` — 抽象端口（`IGitHubClient`、`IProcessRunner`、`IAgentTranscriptRunner`）
 - `core/shared/interfaces/agent_output_view.py` — 终端输出视图抽象端口（`IAgentOutputView`）
-- `core/use_cases/` — 业务用例（`sync_labels`、`create_issue_from_prd`、`run_agent_once`、`run_agent_repositories_once`、`run_agent_daemon`、`agent_review`、`pr_supervisor`、`review_once`、`review_daemon`、`run_agent_deliberation`）；其中 `agent_runner_agent_selection.py` 收口 Agent 路由与审核/修复角色选择，`agent_runner_resilient_invocation.py` 管理单次 Agent 调用的续传与瞬时错误重试，`agent_review_decisions.py` 负责审核结果解析与合并
+- `core/use_cases/` — 业务用例（`sync_labels`、`create_issue_from_prd`、`run_agent_once`、`run_agent_repositories_once`、`run_agent_daemon`、`agent_review`、`pr_supervisor`、`pr_supervision_nodes`、`run_agent_deliberation`）；其中 `pr_supervision_nodes` 分离单次监督判定与单次 PR 修复，`agent_runner_agent_selection.py` 收口 Agent 路由与审核/修复角色选择，`agent_runner_resilient_invocation.py` 管理单次 Agent 调用的续传与瞬时错误重试，`agent_review_decisions.py` 负责审核结果解析与合并
 - `engines/agent_runner/factory.py` — 基础设施适配层（实例化实现并注入用例）
 - `engines/agent_runner/live_terminal.py` — 终端 live view 适配器（Rich 自适应分栏/竖向堆叠 / plain fallback）
 - `infrastructure/github_client.py` / `infrastructure/process_runner.py` — 外部系统实现；`process_runner_streams.py` 承担结构化输出解析和 PTY 流处理，`process_runner.py` 保留子进程执行入口与兼容导出
@@ -5407,7 +5375,7 @@ enabled = true               # 默认开启；关闭后合并队列 no-op
 
 ### 串行与 FIFO
 
-合并队列在同一 `kc supervise` / `kc supervise-daemon` pass 内按 **Issue 号升序** 串行处理；后一条的 rebase 天然基于前一条合并后的 base 推进。Repository 内没有并发合并——符合 GitHub 的 fast-forward 假设，单 PR 失败不外溢。
+合并队列由主 `kc daemon` 在每轮队列处理后直接推进，按 **Issue 号升序** 串行处理；后一条的 rebase 天然基于前一条合并后的 base 推进。Repository 内没有并发合并——符合 GitHub 的 fast-forward 假设，单 PR 失败不外溢。
 
 ### 不在范围内
 
@@ -5474,8 +5442,8 @@ uv run kc ask "运行一次 dry-run 看看 ready 队列" --execute --yes
 
 ### 权限边界
 
-- **白名单动作**：`show_status`、`run_deliberation`、`create_issue_from_prd`、`mark_issue_ready`、`run_once_dry_run`、`run_once`、`review_once_dry_run`、`review_once`、`needs_clarification`、`no_op`
-- **禁止动作**：`git_push`、`git_merge`、`git_reset`、`daemon`、`supervise-daemon`、任意 shell 命令、自动 merge、直接关闭 Issue、删除分支等
+- **白名单动作**：`show_status`、`run_deliberation`、`create_issue_from_prd`、`mark_issue_ready`、`run_once_dry_run`、`run_once`、`needs_clarification`、`no_op`
+- **禁止动作**：`git_push`、`git_merge`、`git_reset`、`daemon`、任意 shell 命令、自动 merge、直接关闭 Issue、删除分支等
 - **Planner 安全**：只读 planner / `kc ask` 的 agent 必须有**已声明的** `generate` 用途且该用途 `read_only = true`——门禁只读这个声明字段，不按 agent 名白名单判断（`factories/content_generators.py`）。当前内置注册表里 `codex`、`claude`、`kimi`、`pi`、`codebuddy`、`qoder`、`mcode`、`dsh` 都声明了 `read_only = true` 的 `generate`，因此都能作为 planner 启动；`opencode` 没有 `generate` 用途，会被拒绝并指名。注意这只校验**声明**：声明本身是否等于运行时真的只读，取决于各 agent 的 argv 是否带沙箱/只读开关（例如 `codex` 用 `--sandbox read-only`，而 `claude` / `codebuddy` / `qoder` 用的是 `--dangerously-skip-permissions`、`mcode` 用的是 `--permission full`，都不是沙箱级只读；`dsh` 用 `--permission-mode read-only` 沙箱预设，并声明 `read_only_enforced = true`）。
 
 ### 确认策略
@@ -5663,25 +5631,19 @@ uv run kc backlog advance --repo <repo-id>
 - **开启持续调度后，`tasks/pending/` 的语义收紧为「放进去就会被自动执行」**。发现式入队会捡起任何满足条件的新 pending PRD，包括只是想先记下来的实验性草稿。不想被自动执行的草稿请放 `tasks/inbox/`（既有惯例），成熟后再由 PRD 流程升级到 `tasks/pending/`。
 - **状态解析依赖 GitHub 可达性**：`gh` 调用失败时 resolver 保守返回（依赖判定不通过），本轮会少晋升而不是误晋升，下一轮 pass 自愈；调度阶段自身的异常只记日志，不影响 daemon 后续阶段。
 
-### CI/CD 交付尾段与自动修复策略
+### CI/CD 交付尾段与工作流修复
 
-有 PR 的 PRD 在实现与本地验证结束后进入「等待真实 CI/CD」阶段：daemon 的 review pass 持续刷新 GitHub checks，Backlog 右侧 `CI/CD` 标签同时展示原始 checks 状态与 Agent 决定/未验证说明。**checks 状态本身从不映射为动作**——是否修复由 Supervisor Agent 依据 checks 证据与 PRD 验收要求决定，平台只按策略约束 Agent 选出的 `repair_pr_branch` 动作。
+有 PR 的 PRD 在实现与本地验证结束后进入「等待真实 CI/CD」阶段：工作流持续刷新 GitHub checks，Backlog 右侧 `CI/CD` 标签同时展示原始 checks 状态与 Agent 决定/未验证说明。**checks 状态本身从不直接映射为动作**——Supervisor Agent 依据 checks 证据与 PRD 验收要求做一次判定，是否执行修复则由工作流连线决定。
 
-同一台机器上，发布线程和独立值守按 GitHub 仓库与 Issue 共享监督锁。发布线程在写入 `agent/supervising` 前取得监督权，值守遇到持有者就跳过，取得监督权后重新读取当前标签。这样，发布后的内联监督和轮询不会同时处理同一个 PR 或互相覆盖状态。等待检查和执行获准修复期间保持 `agent/supervising`。执行异常导致本轮退出且不再自动重试时，才用 `agent/failed` 表示停止；待人工决定和自动修复策略拒绝则用 `agent/blocked`。
+内置 `delivery` 工作流默认连接 `supervisor -> repair_pr -> wait_for_ci`：需要修复时独立执行一次并等待新 head 的检查。自定义工作流没有该连线时，需修复的判定会转入 `agent/blocked` 并留下说明，不修改 PR 分支。旧的仓库全局 `post_pr_supervisor.auto_repair_ci`、单 PRD `kc:ci-auto-repair-policy` marker、Backlog 策略开关与 `kc backlog ci policy` 均已下线；遗留 `.kedacode.toml` 中的 `auto_repair_ci` 键只在解析时宽容忽略，不参与任何判定。
 
-#### 策略模型：全局默认 + 单 PRD 三态覆盖
-
-- **全局默认**：仓库级 `post_pr_supervisor.auto_repair_ci`（`.kedacode.toml`，默认 `false`），由 Backlog 顶部「全局自动修复 CI/CD」开关或 `kc backlog ci policy --global on|off` 控制；只改这一个布尔键，与 Autopilot、`safety.auto_merge`、提交前 Fix Agent 互不联动（Autopilot 的合并队列等 checks 全绿是合并门禁，不会因失败而触发自动修复）。
-- **单 PRD 覆盖**：`inherit`（跟随全局，默认）/ `on`（强制开启）/ `off`（强制关闭），事实源是对应 GitHub Issue 最新一条 `<!-- kc:ci-auto-repair-policy value=... -->` marker；无 Issue 的 PRD 只能跟随全局。
-- **最终生效值**由服务端按 `显式 on/off ?? fresh 全局值` 计算（`on → true`、`off → false`、`inherit → 全局值`），API/CLI 只回显，前端不得自行推断。
-
-Supervisor 的 `repair_pr_branch` JSON 决策包含 `repair_scope`：纯代码审查问题使用 `code_review`，CI 失败修复或混合问题使用 `ci`。缺失或无效值保守按 `ci` 处理。`auto_repair_ci` 与单 PRD 覆盖只限制 `ci`；`code_review` 不受 CI 自动修复开关影响。发布后的内联监督和值守共用同一套策略、修复轮数和 head 去重规则。获准后先同步 `agent/supervising`，再启动 Supervisor 生命周期内的 repair agent。repair agent 遇到供应商额度耗尽、CLI 不可用、执行器自身的 agent/profile/模型配置不兼容、进程启动失败或可恢复的执行崩溃时，按 `agent_fallback_order` / 生效候选链切换执行器；切换候选时丢弃只适用于原执行器的模型选择。验证失败仍留在同一修复恢复循环，不作为换执行器条件。Supervisor 评论回显范围，便于核对实际政策。
+同一台机器上，监督与修复按 GitHub 仓库与 Issue 共享监督锁，避免多个进程同时处理同一个 PR。等待检查和执行修复期间保持 `agent/supervising`；执行异常且不再自动重试时使用 `agent/failed`，需要人工决定或缺少修复连线时使用 `agent/blocked`。
 
 #### 多轮修复与重入去重
 
-Agent 选择 repair 且策略开启时，复用既有 `execute_repair` 修复同一 PR 分支；修复由 Supervisor 生命周期内的配置 repair agent 执行，Issue 不退回 `agent/running`。推送新 head 后等待下一轮 review pass 检查 PR/check 状态；允许跨新 head 多轮，直到 `post_pr_supervisor.max_repair_attempts` 上限。轮次事实源是既有 `post_pr_rework_requested` marker（`action=repair_pr_branch`）与 PR head SHA，不新增数据库表；同一 head SHA 的修复请求幂等，最多触发一次。耗尽、repair 失败或 worktree 不可恢复时停止自动副作用，问题保留在右侧详情中，可显式请求一次手动修复（仍受上限、worktree 与禁止路径门禁约束）。Supervisor 选择 repair 却被策略拒绝（CI 自动修复未开启或轮数耗尽）时，Issue 转入 `agent/blocked` 并评论拒绝原因，不再停在 `agent/supervising`——否则后续 review pass 会因上下文未变永久跳过，看板也会一直显示运行中。
+修复复用 `execute_repair`，由 Supervisor 生命周期配置的 repair agent 执行，Issue 不退回 `agent/running`。`repair_pr.max_activations` 限制节点激活次数，`post_pr_supervisor.max_repair_attempts` 继续限制共享修复预算。轮次事实源是 `post_pr_rework_requested` marker（`action=repair_pr_branch`）与 PR head SHA；同一 head 的修复请求幂等，最多执行一次。耗尽、修复失败或 worktree 不可恢复时停止自动副作用，问题保留在详情中，也可显式请求一次手动修复。
 
-修复 Agent 若写了 commit request、但工作树没有文件变更，runner 将其作为空操作处理并重新运行仓库验证；验证通过后沿用当前 head，继续 supervisor 检查，不创建空提交。验证失败时仍通过现有恢复提示回传输出，并受 `max_repair_attempts` 限制。
+修复 Agent 若写了 commit request、但工作树没有文件变更，runner 将其作为空操作处理并重新运行仓库验证；验证通过后沿用当前 head，不创建空提交。验证失败时仍通过现有恢复提示回传输出，并受修复预算限制。
 
 #### CLI 一等入口：kc backlog ci
 
@@ -5690,15 +5652,11 @@ Agent 选择 repair 且策略开启时，复用既有 `execute_repair` 修复同
 uv run kc backlog ci status --json --repo-id <repo>
 uv run kc backlog ci status --prd tasks/pending/xxx.md --repo-id <repo>
 
-# 仓库级默认 / 单 PRD 三态（两目标互斥）
-uv run kc backlog ci policy --global on --repo-id <repo>
-uv run kc backlog ci policy --prd tasks/pending/xxx.md inherit|on|off --repo-id <repo>
-
 # 显式单次修复（幂等、受门禁约束；--dry-run 零副作用报告）
 uv run kc backlog ci repair --prd tasks/pending/xxx.md --dry-run --repo-id <repo>
 ```
 
-`status --json` 的数据只走 stdout，进度与警告走 stderr。全局 `--output json` 语义退出码契约由 `P1-FEAT-20260930-141135` 统一，本组命令保持前向兼容。CLI 与 Console API 共用同一批 core 用例与写回事实源：任一侧设置策略或请求修复，另一侧 fresh 读取后立即生效，两侧都不各自计算 effective 值。
+`status --json` 的数据只走 stdout，进度与警告走 stderr。策略读写命令与 API 已删除；状态与手动修复仍由 CLI 和 Console API 共用 core 用例，写后 fresh 读取。
 
 #### 失败语义
 

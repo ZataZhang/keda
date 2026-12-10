@@ -1,10 +1,17 @@
-"""Agent Runner 事后监督循环。
+"""Agent Runner 事后监督循环（尚未节点化的旧发布路径）。
 
 本模块包含 PR 发布后的监督逻辑，用于在 Draft PR 创建后检查代码质量、
 请求修复、执行 rebase 等操作。
 
 主要函数：
 - `_run_supervisor_with_repair_loop`: 主监督循环入口
+
+监督的「单次判定」与「单次修复」两个独立用例住在
+:mod:`backend.core.use_cases.pr_supervision_nodes`；本模块只负责把两者
+串成循环，供**尚未节点化**的旧发布路径使用。工作流路径的
+``runner.post_pr_supervisor`` 节点只消费单次判定，修复由独立的
+``runner.repair_pr`` 节点执行——是否修复由工作流连线决定，不再读取任何
+全局开关或 Issue 策略标记。
 """
 
 from __future__ import annotations
@@ -21,38 +28,16 @@ from backend.core.shared.models.agent_runner import (
     IssueSummary,
     PullRequestContext,
 )
-from backend.core.use_cases.agent_runner_events import (
-    parse_latest_pending_rework_marker,
-    rework_request_key,
-)
-from backend.core.use_cases.pr_supervisor import (
-    build_supervisor_result_comment,
-    execute_rebase,
-    execute_repair,
-    run_post_pr_supervisor_cycle,
-)
-from backend.core.use_cases.pr_supervisor_messages import (
-    build_rebase_repair_complete_comment,
-    build_rework_intent_comment,
-)
-from backend.core.use_cases.agent_runner_git import (
-    has_changes,
-    pop_worktree_stash,
-    stash_worktree_changes,
-)
-from backend.core.use_cases.agent_runner_issue_control import (
-    autopilot_hold_blocks,
-)
 from backend.core.use_cases.agent_runner_workflow import (
     transition_issue_workflow_state,
 )
-from backend.core.use_cases.backlog_ci_delivery import (
-    AutoRepairDecisionContext,
-    prepare_supervisor_repair,
-)
-from backend.core.use_cases.run_agent_once import (
-    get_head_sha,
-    resolve_repair_agent,
+from backend.core.use_cases.pr_supervision_nodes import (
+    DECISION_APPROVED,
+    DECISION_BLOCKED,
+    DECISION_FAILED,
+    DECISION_WAIT_FOR_CHECKS,
+    evaluate_pr_supervision_once,
+    execute_pr_rework_once,
 )
 
 _logger = logging.getLogger(__name__)
@@ -81,7 +66,9 @@ def _run_supervisor_with_repair_loop(
     - rebase_pr_branch: 执行 rebase
     - mark_failed: 标记失败
 
-    修复/rebase 操作受 max_repair_attempts 限制。
+    每轮循环由「单次判定」+「单次修复」两个用例组成（见
+    :mod:`backend.core.use_cases.pr_supervision_nodes`）；修复轮数上限与同一
+    ``head_sha`` 的幂等去重由单次修复用例兜底。
 
     Args:
         issue: Issue 对象
@@ -98,33 +85,7 @@ def _run_supervisor_with_repair_loop(
             （``autopilot_hold``）时**不启动**任何监督 Agent 审查或修复，直接返回——
             闸门只由同 head 的全新 verifier GREEN 清除。
     """
-    if autopilot_hold_blocks(repo_id=repo_id, issue_number=issue.number):
-        _logger.info(
-            "Issue #%d is under manual takeover hold; post-PR supervisor not started.",
-            issue.number,
-        )
-        return
     max_repair = max(0, config.post_pr_supervisor.max_repair_attempts)
-    repair_agent = resolve_repair_agent(
-        config.post_pr_supervisor.repair_agent,
-        issue=issue,
-        config=config,
-        reviewing_agent=supervisor_agent,
-        executor_agent=executor_agent,
-    )
-    # supervisor 阶段绑定的模型选择：换人（repair 交给 executor / 别人）即丢弃。
-    from backend.core.use_cases.lifecycle_agent_resolution import (
-        resolve_lifecycle_model_selection,
-    )
-    from backend.core.use_cases.run_agent_once import drop_model_selection_for_agent
-
-    supervisor_model_selection = drop_model_selection_for_agent(
-        supervisor_agent,
-        resolve_lifecycle_model_selection("supervisor", config, issue=issue),
-    )
-    repair_model_selection = drop_model_selection_for_agent(
-        repair_agent, supervisor_model_selection
-    )
     current_pr_context = pr_context
 
     # 进入 supervisor 的 post-PR 路径后，修复/rebase 也始终属于 supervising 阶段。
@@ -135,48 +96,8 @@ def _run_supervisor_with_repair_loop(
 
     # 循环：最多 max_repair + 1 次修复尝试
     for cycle in range(1, max_repair + 2):
-        stashed = False
-        if has_changes(worktree_path, process_runner):
-            stashed = stash_worktree_changes(worktree_path, process_runner, cycle)
-            if not stashed:
-                github_client.comment_issue(
-                    issue.number,
-                    build_supervisor_result_comment(
-                        action="dirty_worktree_before_supervisor",
-                        supervisor=supervisor_agent,
-                        summary=(
-                            "Worktree has uncommitted changes before read-only "
-                            "supervisor cycle. Could not auto-stash; moving to blocked."
-                        ),
-                        findings_counts={},
-                        verification_status="",
-                        head_sha=current_pr_context.head_sha,
-                        cycle=cycle,
-                    ),
-                )
-                transition_issue_workflow_state(
-                    github_client, issue.number, config, config.labels.blocked
-                )
-                return
-            github_client.comment_issue(
-                issue.number,
-                build_supervisor_result_comment(
-                    action="dirty_worktree_auto_stashed",
-                    supervisor=supervisor_agent,
-                    summary=(
-                        f"Worktree had uncommitted changes before read-only "
-                        f"supervisor cycle. Auto-stashed them to continue "
-                        f"cycle {cycle}."
-                    ),
-                    findings_counts={},
-                    verification_status="",
-                    head_sha=current_pr_context.head_sha,
-                    cycle=cycle,
-                ),
-            )
-
         try:
-            action_result = run_post_pr_supervisor_cycle(
+            decision = evaluate_pr_supervision_once(
                 issue=issue,
                 worktree_path=worktree_path,
                 config=config,
@@ -185,184 +106,62 @@ def _run_supervisor_with_repair_loop(
                 pr_context=current_pr_context,
                 supervisor_agent=supervisor_agent,
                 builder_agent=executor_agent,
+                repo_id=repo_id,
                 cycle=cycle,
-                model_selection=supervisor_model_selection,
             )
         except Exception:
-            # Supervisor cycle 异常时先恢复 stash，避免变更丢失在 worktree 里。
-            if stashed:
-                process_runner.run(
-                    ["git", "stash", "pop"],
-                    cwd=worktree_path,
-                    check=False,
-                )
             raise
 
-        # 分支：根据监督者动作决定后续行为
-        if action_result.action == "approve_for_human_review":
-            if stashed:
-                pop_worktree_stash(worktree_path, process_runner)
-            # 只读 supervisor cycle 后若留下未提交变更，不能 approve 进入 human review。
-            if has_changes(worktree_path, process_runner):
-                github_client.comment_issue(
-                    issue.number,
-                    build_supervisor_result_comment(
-                        action="dirty_read_only_supervisor",
-                        supervisor=supervisor_agent,
-                        summary="Read-only supervisor left uncommitted changes. Moving to blocked.",
-                        findings_counts={},
-                        verification_status="",
-                        head_sha=current_pr_context.head_sha,
-                        cycle=cycle,
-                    ),
-                )
-                transition_issue_workflow_state(
-                    github_client, issue.number, config, config.labels.blocked
-                )
-                return
+        if decision.decision == DECISION_APPROVED:
             transition_issue_workflow_state(
                 github_client, issue.number, config, config.labels.review
             )
             return
-
-        if action_result.action == "wait_for_checks":
-            # run_post_pr_supervisor_cycle already wrote the audit comment.
-            # Keep the Issue in supervising and wait for a later checks-state
-            # change without consuming a repair attempt.
-            # Stashed changes stay on the stash so the next cycle starts clean.
+        if decision.decision == DECISION_WAIT_FOR_CHECKS:
+            # 判定已写入审计评论；Issue 留在 supervising，等检查结果变化后的下一轮。
             return
-
-        if action_result.action in ("request_human_input",):
-            if stashed:
-                pop_worktree_stash(worktree_path, process_runner)
+        if decision.decision == DECISION_BLOCKED:
             transition_issue_workflow_state(
                 github_client, issue.number, config, config.labels.blocked
             )
             return
-
-        if action_result.action == "mark_failed":
-            if stashed:
-                pop_worktree_stash(worktree_path, process_runner)
+        if decision.decision == DECISION_FAILED:
             transition_issue_workflow_state(
                 github_client, issue.number, config, config.labels.failed
             )
             return
 
-        if action_result.action in (
-            "repair_pr_branch",
-            "resolve_conflict",
-            "rebase_pr_branch",
-        ):
-            is_rebase = action_result.action == "rebase_pr_branch"
-            if action_result.action != "repair_pr_branch" and cycle > max_repair:
-                if stashed:
-                    pop_worktree_stash(worktree_path, process_runner)
-                github_client.comment_issue(
-                    issue.number,
-                    build_supervisor_result_comment(
-                        action="max_rebase_exceeded" if is_rebase else "max_repair_exceeded",
-                        supervisor=supervisor_agent,
-                        summary=(
-                            "Max rebase attempts exceeded; moving to blocked."
-                            if is_rebase
-                            else "Max repair attempts exceeded; moving to blocked."
-                        ),
-                        findings_counts={},
-                        verification_status="",
-                        head_sha=current_pr_context.head_sha,
-                        cycle=cycle,
-                    ),
-                )
-                transition_issue_workflow_state(
-                    github_client, issue.number, config, config.labels.blocked
-                )
-                return
-
-            if stashed:
-                pop_worktree_stash(worktree_path, process_runner)
-            if action_result.action == "repair_pr_branch":
-                repair_status = prepare_supervisor_repair(
-                    config,
-                    github_client,
-                    issue,
-                    AutoRepairDecisionContext(
-                        issue_number=issue.number,
-                        pr_context=current_pr_context,
-                        repair_scope=action_result.repair_scope,
-                    ),
-                )
-                if repair_status != "ready":
-                    return
-            else:
-                github_client.comment_issue(
-                    issue.number,
-                    build_rework_intent_comment(
-                        action=action_result.action,
-                        pr_branch=current_pr_context.branch,
-                        head_sha=current_pr_context.head_sha,
-                        execution_owner="supervisor",
-                    ),
-                )
-            pending_rework = parse_latest_pending_rework_marker(
-                github_client.list_issue_comments(issue.number)
+        rework_outcome = execute_pr_rework_once(
+            issue=issue,
+            worktree_path=worktree_path,
+            config=config,
+            github_client=github_client,
+            process_runner=process_runner,
+            pr_context=current_pr_context,
+            decision=decision,
+            supervisor_agent=supervisor_agent,
+            executor_agent=executor_agent,
+        )
+        if not rework_outcome.applied:
+            transition_issue_workflow_state(
+                github_client, issue.number, config, config.labels.blocked
             )
-            if is_rebase:
-                verification_results = execute_rebase(
-                    issue=issue,
-                    worktree_path=worktree_path,
-                    config=config,
-                    process_runner=process_runner,
-                    pr_branch=current_pr_context.branch,
-                    expected_head=current_pr_context.head_sha,
-                    supervisor_agent=supervisor_agent,
-                    github_client=github_client,
-                    model_selection=repair_model_selection,
-                )
-            else:
-                verification_results = execute_repair(
-                    issue=issue,
-                    worktree_path=worktree_path,
-                    config=config,
-                    process_runner=process_runner,
-                    pr_branch=current_pr_context.branch,
-                    expected_head=current_pr_context.head_sha,
-                    repair_agent=repair_agent,
-                    github_client=github_client,
-                    findings=action_result.findings_detail,
-                    model_selection=repair_model_selection,
-                )
-            completed_head = get_head_sha(worktree_path, process_runner)
-            github_client.comment_issue(
+            return
+
+        # 更新完整 PR 上下文后再继续循环，避免未知 mergeability 被批准。
+        refreshed_pr_context = github_client.get_pull_request_context(current_pr_context.branch)
+        if refreshed_pr_context is None:
+            _logger.warning(
+                "Deferring post-rework supervisor for Issue #%d branch %s: "
+                "complete PR context is unavailable.",
                 issue.number,
-                build_rebase_repair_complete_comment(
-                    action=action_result.action,
-                    head_sha=completed_head,
-                    rework_request_key=(
-                        rework_request_key(pending_rework) if pending_rework else None
-                    ),
-                    verification_passed=all(
-                        result.return_code == 0 for result in verification_results
-                    ),
-                ),
+                current_pr_context.branch,
             )
-            # 更新完整 PR 上下文后再继续循环，避免未知 mergeability 被批准。
-            refreshed_pr_context = github_client.get_pull_request_context(current_pr_context.branch)
-            if refreshed_pr_context is None:
-                _logger.warning(
-                    "Deferring post-rework supervisor for Issue #%d branch %s: "
-                    "complete PR context is unavailable.",
-                    issue.number,
-                    current_pr_context.branch,
-                )
-                return
-            current_pr_context = refreshed_pr_context
-            continue
-
-        # 未知动作：标记为 blocked
-        if stashed:
-            pop_worktree_stash(worktree_path, process_runner)
-        transition_issue_workflow_state(github_client, issue.number, config, config.labels.blocked)
-        return
+            return
+        current_pr_context = refreshed_pr_context
 
     # 循环耗尽仍未批准：标记为 blocked
     transition_issue_workflow_state(github_client, issue.number, config, config.labels.blocked)
+
+
+__all__ = ["_run_supervisor_with_repair_loop"]

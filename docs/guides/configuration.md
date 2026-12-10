@@ -297,14 +297,11 @@ agent_timeout_seconds = 120
 auto_confirm_commands = [
   "labels sync --dry-run",
   "run --dry-run",
-  "supervise --dry-run",
   "ask --plan-only",
 ]
 confirm_commands = [
   "run",
   "daemon",
-  "supervise",
-  "supervise-daemon",
   "issue create",
   "recover",
   "blocked-continue",
@@ -456,7 +453,7 @@ tail -f logs/app-$(date +%Y-%m-%d).log
 ### 日志特性
 
 - **按日期划分**：每天生成一个独立的日志文件，如 `app-2026-05-24.log`
-- **长驻进程跨天切换**：跑过午夜的进程（`kc loop-daemon`、`kc registry start` 的 runner / supervise-daemon）在下一次写日志时自动切到当天的 `app-YYYY-MM-DD.log`，不会继续写进昨天的文件。若新文件因为权限、只读挂载等原因开不出来，日志会继续写进原来的文件并提示一次，等目录恢复后自动补上切换——日志故障不会让业务调用失败
+- **长驻进程跨天切换**：跑过午夜的进程（`kc loop-daemon`、`kc registry start` 的 runner）在下一次写日志时自动切到当天的 `app-YYYY-MM-DD.log`，不会继续写进昨天的文件。若新文件因为权限、只读挂载等原因开不出来，日志会继续写进原来的文件并提示一次，等目录恢复后自动补上切换——日志故障不会让业务调用失败
 - **自动清理**：启动时以及每次跨天切换时删除超过 `log_retention_days`（默认 14）天的旧日志文件
 - **时间戳格式**：日志条目使用 `YYYY-MM-DD HH:MM:SS` 格式
 - **终端同步**：`kc` 命令的终端输出带有 `HH:MM:SS` 时间戳前缀

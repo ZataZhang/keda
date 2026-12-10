@@ -23,6 +23,7 @@ from backend.core.use_cases import (
     agent_runner_orchestrate,
     agent_runner_publication,
     agent_runner_supervisor,
+    pr_supervision_nodes,
 )
 from backend.core.use_cases.agent_runner_events import format_event_marker
 from backend.core.use_cases.pr_supervisor import run_post_pr_supervisor_cycle
@@ -315,22 +316,14 @@ def test_supervisor_owned_rework_stays_supervising_and_skips_inline_rereview(
     )
 
 
-@pytest.mark.parametrize(
-    ("action", "auto_repair_ci"),
-    (("repair_pr_branch", True), ("repair_pr_branch", False), ("rebase_pr_branch", False)),
-)
+@pytest.mark.parametrize("action", ["repair_pr_branch", "rebase_pr_branch"])
 def test_supervisor_loop_defers_after_rework_when_pr_context_refresh_fails(
     action: str,
-    auto_repair_ci: bool,
     tmp_path: Path,
 ) -> None:
-    """内联监督按策略修复；PR 上下文丢失后不得直接批准。"""
+    """旧内联路径完成单次修复后，PR 上下文丢失仍不得直接批准。"""
     github_client = FakeGitHubClient()
-    config = AppConfig(
-        post_pr_supervisor=PostPrSupervisorConfig(
-            max_repair_attempts=1, auto_repair_ci=auto_repair_ci
-        )
-    )
+    config = AppConfig(post_pr_supervisor=PostPrSupervisorConfig(max_repair_attempts=1))
     pr_context = PullRequestContext(
         pr_url="https://github.com/example/repo/pull/1",
         branch="issue-1",
@@ -346,15 +339,15 @@ def test_supervisor_loop_defers_after_rework_when_pr_context_refresh_fails(
 
     with (
         patch.object(
-            agent_runner_supervisor,
+            pr_supervision_nodes,
             "run_post_pr_supervisor_cycle",
             return_value=SupervisorActionResult(action=action),
         ) as supervisor_cycle,
         patch.object(
-            agent_runner_supervisor, "execute_repair", side_effect=_verify_repair_state
+            pr_supervision_nodes, "execute_repair", side_effect=_verify_repair_state
         ) as execute_repair,
-        patch.object(agent_runner_supervisor, "execute_rebase", return_value=[]),
-        patch.object(agent_runner_supervisor, "get_head_sha", return_value="after-sha"),
+        patch.object(pr_supervision_nodes, "execute_rebase", return_value=[]),
+        patch.object(pr_supervision_nodes, "get_head_sha", return_value="after-sha"),
     ):
         agent_runner_supervisor._run_supervisor_with_repair_loop(
             issue=_make_issue(),
@@ -367,15 +360,6 @@ def test_supervisor_loop_defers_after_rework_when_pr_context_refresh_fails(
         )
 
     assert supervisor_cycle.call_count == 1
-    if action == "repair_pr_branch" and not auto_repair_ci:
-        execute_repair.assert_not_called()
-        assert github_client.get_issue(1).labels == (config.labels.blocked,)
-        assert any(
-            "CI/CD 自动修复未开启" in call["body"]
-            for call in github_client.calls
-            if call["method"] == "comment_issue"
-        )
-        return
     if action == "repair_pr_branch":
         execute_repair.assert_called_once()
     assert any(call["method"] == "get_pull_request_context" for call in github_client.calls)
@@ -450,7 +434,7 @@ def test_supervisor_loop_forwards_executor_agent_as_builder_for_fallback(
     )
 
     with patch.object(
-        agent_runner_supervisor,
+        pr_supervision_nodes,
         "run_post_pr_supervisor_cycle",
         return_value=SupervisorActionResult(action="wait_for_checks"),
     ) as supervisor_cycle:

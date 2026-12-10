@@ -70,7 +70,7 @@ def add_registry_commands(subparsers: argparse._SubParsersAction) -> None:
     registry_reinit_parser.add_argument(
         "--start-daemons",
         action="store_true",
-        help="Restart daemon and supervise-daemon after reinitialization.",
+        help="Restart the daemon after reinitialization.",
     )
 
     registry_remove_parser = registry_subparsers.add_parser(
@@ -91,7 +91,7 @@ def add_registry_commands(subparsers: argparse._SubParsersAction) -> None:
 
     registry_start_parser = registry_subparsers.add_parser(
         "start",
-        help="Start daemon and supervise-daemon for registered repositories.",
+        help="Start the daemon for registered repositories.",
     )
     registry_start_group = registry_start_parser.add_mutually_exclusive_group(required=True)
     registry_start_group.add_argument(
@@ -103,23 +103,9 @@ def add_registry_commands(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Start daemons for all enabled repositories.",
     )
-    registry_start_parser.add_argument(
-        "--with-supervise-daemon",
-        dest="with_review_daemon",
-        action="store_true",
-        help="Also start a standalone supervise-daemon (the daemon already runs post-PR supervision).",
-    )
-    registry_start_parser.add_argument(
-        "--no-supervise-daemon",
-        "--no-review-daemon",
-        dest="no_review_daemon",
-        action="store_true",
-        help="Compatibility flag; supervise-daemon is no longer started by default.",
-    )
-
     registry_stop_parser = registry_subparsers.add_parser(
         "stop",
-        help="Stop daemon and supervise-daemon for registered repositories.",
+        help="Stop the daemon for registered repositories.",
     )
     registry_stop_group = registry_stop_parser.add_mutually_exclusive_group(required=True)
     registry_stop_group.add_argument(
@@ -130,11 +116,4 @@ def add_registry_commands(subparsers: argparse._SubParsersAction) -> None:
         "--all",
         action="store_true",
         help="Stop daemons for all repositories with running processes.",
-    )
-    registry_stop_parser.add_argument(
-        "--no-supervise-daemon",
-        "--no-review-daemon",
-        dest="no_review_daemon",
-        action="store_true",
-        help="Only stop the agent daemon, leave post-PR supervision running.",
     )

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "delivery",
-  "revision": "builtin-v6",
+  "revision": "builtin-v7",
   "trigger": "ready_issue",
   "nodes": [
     {"id": "claim", "name": "认领 Issue", "kind": "tool", "capability": "runner.claim", "inputs": {"issue_number": {"source": "trigger"}}, "parameters": {}, "retry_budget": 0},
@@ -11,8 +11,9 @@
     {"id": "gate", "name": "交付门禁", "kind": "tool", "capability": "runner.delivery_gate", "inputs": {"issue_number": {"source": "trigger"}, "verified_sha": {"node": "verifier", "output": "commit_sha"}, "builder_agent": {"node": "verifier", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0, "max_activations": 3},
     {"id": "review", "name": "审核", "kind": "agent", "capability": "runner.pre_pr_review", "inputs": {"issue_number": {"source": "trigger"}, "verified_sha": {"node": "gate", "output": "verified_sha"}, "builder_agent": {"node": "gate", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0, "max_activations": 3},
     {"id": "publish", "name": "创建或复用 Draft PR", "kind": "tool", "capability": "runner.publish_pr", "inputs": {"issue_number": {"source": "trigger"}, "verified_sha": {"node": "review", "output": "verified_sha"}, "builder_agent": {"node": "review", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 1},
-    {"id": "wait_for_ci", "name": "等待 PR 检查", "kind": "wait", "capability": "runner.monitor_ci", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "publish", "output": "pr_number"}, "builder_agent": {"node": "publish", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0},
-    {"id": "supervisor", "name": "监督", "kind": "agent", "capability": "runner.post_pr_supervisor", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "wait_for_ci", "output": "external_id"}, "builder_agent": {"node": "wait_for_ci", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0},
+    {"id": "wait_for_ci", "name": "等待 PR 检查", "kind": "wait", "capability": "runner.monitor_ci", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "publish", "output": "pr_number"}, "builder_agent": {"node": "publish", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0, "max_activations": 20},
+    {"id": "supervisor", "name": "监督", "kind": "agent", "capability": "runner.post_pr_supervisor", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "wait_for_ci", "output": "external_id"}, "builder_agent": {"node": "wait_for_ci", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0, "max_activations": 20},
+    {"id": "repair_pr", "name": "修复 PR", "kind": "agent", "capability": "runner.repair_pr", "inputs": {"issue_number": {"source": "trigger"}, "external_id": {"node": "supervisor", "output": "external_id"}, "head_sha": {"node": "supervisor", "output": "head_sha"}, "pr_branch": {"node": "supervisor", "output": "pr_branch"}, "repair_action": {"node": "supervisor", "output": "repair_action"}, "repair_scope": {"node": "supervisor", "output": "repair_scope"}, "findings": {"node": "supervisor", "output": "findings"}, "summary": {"node": "supervisor", "output": "summary"}, "builder_agent": {"node": "supervisor", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0, "max_activations": 3},
     {"id": "repair_evidence", "name": "修复证据验证问题", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}, "builder": {"node": "verifier", "output": "builder"}, "prompt": {"node": "verifier", "output": "repair_prompt"}}, "parameters": {"role": "implementation"}, "retry_budget": 0, "max_activations": 2},
     {"id": "fix", "name": "修复", "kind": "agent", "capability": "agent.lifecycle", "inputs": {"issue_number": {"source": "trigger"}, "builder": {"node": "check", "output": "builder"}, "context": {"node": "check", "output": "error_summary"}}, "parameters": {"role": "fix"}, "retry_budget": 1, "max_activations": 3},
     {"id": "closeout", "name": "收尾", "kind": "agent", "capability": "runner.delivery_closeout", "inputs": {"issue_number": {"source": "trigger"}, "builder_agent": {"node": "gate", "output": "builder_agent"}}, "parameters": {}, "retry_budget": 0, "max_activations": 2}
@@ -34,6 +35,12 @@
     {"source": "review", "on_result": "approved", "target": "publish"},
     {"source": "publish", "on_result": "created", "target": "wait_for_ci"},
     {"source": "wait_for_ci", "on_result": "completed", "target": "supervisor"},
-    {"source": "wait_for_ci", "on_result": "failed", "target": "supervisor"}
+    {"source": "wait_for_ci", "on_result": "failed", "target": "supervisor"},
+    {"source": "supervisor", "on_result": "wait_for_checks", "target": "wait_for_ci"},
+    {"source": "supervisor", "on_result": "repair_ci", "target": "repair_pr"},
+    {"source": "supervisor", "on_result": "repair_review", "target": "repair_pr"},
+    {"source": "supervisor", "on_result": "rebase", "target": "repair_pr"},
+    {"source": "supervisor", "on_result": "resolve_conflict", "target": "repair_pr"},
+    {"source": "repair_pr", "on_result": "repaired", "target": "wait_for_ci"}
   ]
 }

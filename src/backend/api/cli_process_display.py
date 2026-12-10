@@ -18,7 +18,6 @@ from backend.core.use_cases.daemon_parallel_limit_status import DaemonVersionChe
 # ``ProcessSupervisor`` 把 ``kind`` 存成枚举成员的字符串值，这里按字符串值映射显示名。
 _PROCESS_KIND_DISPLAY_NAMES = {
     RunnerProcessKind.DAEMON.value: "daemon",
-    RunnerProcessKind.REVIEW_DAEMON.value: "supervise-daemon",
 }
 
 

@@ -61,7 +61,7 @@ MAX_TURNS = 64
 
 _AVAILABLE_SUBCOMMAND_HINT = (
     "Available `kc` subcommands (`kedacode` is an equivalent command name): "
-    "init, labels, issue, run, daemon, supervise, supervise-daemon, recover, "
+    "init, labels, issue, run, daemon, recover, "
     "blocked-continue, ask, deliberate, takeover, worktree, registry, "
     "workflow, completion."
 )

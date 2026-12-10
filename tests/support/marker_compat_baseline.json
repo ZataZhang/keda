@@ -567,37 +567,7 @@
         }
       ]
     },
-    {
-      "claim_judgement": null,
-      "id": "ci-auto-repair-policy",
-      "kind": "kc:ci-auto-repair-policy",
-      "outputs": {
-        "text": "<!-- kc:ci-auto-repair-policy value=off -->"
-      },
-      "parses": [
-        {
-          "as_list": true,
-          "input": "text",
-          "kwargs": {},
-          "method": null,
-          "parser": "backend.core.use_cases.agent_runner_events:parse_latest_ci_auto_repair_policy",
-          "result": "off",
-          "text_kwarg": null
-        }
-      ],
-      "writers": [
-        {
-          "as": "text",
-          "call": "backend.core.use_cases.agent_runner_events:format_ci_auto_repair_policy_marker",
-          "const": null,
-          "contains": null,
-          "kwargs": {
-            "value": "off"
-          },
-          "literal_in": null
-        }
-      ]
-    },
+
     {
       "claim_judgement": null,
       "id": "auto-sign-off",
@@ -1442,7 +1412,7 @@
     "kc:attempt-history",
     "kc-attempt-end",
     "kc:auto-sign-off",
-    "kc:ci-auto-repair-policy",
+
     "kc:claim",
     "kc:claim-withdrawn",
     "kc:dependency-wait",

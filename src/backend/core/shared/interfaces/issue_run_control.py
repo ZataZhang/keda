@@ -13,7 +13,7 @@
   （页面数据过期），拒绝发出信号——防止把「上一次 verifier」的接管意图落到
   「正在跑的这一次」头上。
 - ``autopilot_hold`` 是**持久**闸门：接管成功或复核过期都会置位，此后
-  post-PR supervisor、review_once、merge queue 三个入口一律 fail closed；
+  post-PR supervisor、merge queue 入口一律 fail closed；
   唯一清除路径是**同一 head 上的全新 verifier GREEN**。
 - GitHub labels / PR 仍是交付事实源；本表只记录控制面状态，不承载结论。
 

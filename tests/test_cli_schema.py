@@ -110,8 +110,8 @@ def test_schema_covers_every_leaf_of_the_real_command_tree(schema: dict[str, Any
     assert collected == expected
     assert len(schema["commands"]) == len(collected)
     assert {"schema", "tokens", "issue list", "agent doctor"} <= collected
-    assert root_command.commands["review"].hidden
-    assert root_command.commands["review-daemon"].hidden
+    assert "review" not in root_command.commands
+    assert "review-daemon" not in root_command.commands
 
 
 def _machine_output_entries(schema: dict[str, Any]) -> list[dict[str, Any]]:

@@ -642,8 +642,8 @@ export default function DashboardPage() {
 
   /** 仓库级一次性动作（FR-1）：起非驻留托管进程，进度与停止去进程页。 */
   const handleRepoAction = useCallback(
-    async (repoId: string, action: "run_once" | "review_once") => {
-      const verb = action === "run_once" ? "跑一轮" : "复核一轮";
+    async (repoId: string, action: "run_once") => {
+      const verb = "跑一轮";
       const confirmed = await confirmAction(
         `确认对 ${repoId}「${verb}」？将启动一个一次性托管进程。`,
       );
@@ -1246,11 +1246,10 @@ function RepoCard({
   onScopeChange: (repoId: string, scope: IssueScope) => void;
   allIssues: ConsoleIssueEntry[] | null;
   onSelectConsoleIssue: (repoId: string, entry: ConsoleIssueEntry) => void;
-  onRepoAction: (repoId: string, action: "run_once" | "review_once") => void;
+  onRepoAction: (repoId: string, action: "run_once") => void;
   repoActionPendingKey: string | null;
 }) {
   const repoId = getRepoIdFromSlot(slot);
-  // 同一仓库的「跑一轮 / 复核一轮」互斥：一次性进程启动期间禁止并发再发。
   const repoActionBusy = repoActionPendingKey?.startsWith(`${repoId}:`) ?? false;
 
   return (
@@ -1277,16 +1276,6 @@ function RepoCard({
             onClick={() => onRepoAction(repoId, "run_once")}
           >
             {repoActionPendingKey === `${repoId}:run_once` ? "启动中…" : "跑一轮"}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 px-2 text-xs"
-            disabled={slot.kind !== "ready" || repoActionBusy}
-            data-testid={`dashboard-review-once-${repoId}`}
-            onClick={() => onRepoAction(repoId, "review_once")}
-          >
-            {repoActionPendingKey === `${repoId}:review_once` ? "启动中…" : "复核一轮"}
           </Button>
           <RepoRefreshButton
             repoId={repoId}

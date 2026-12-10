@@ -60,7 +60,6 @@ from backend.core.use_cases.agent_runner_evidence_media import (
 )
 from backend.core.use_cases.agent_runner_factory import (
     create_console_store,
-    create_process_supervisor,
     create_registry_editor,
     load_fresh_agent_runner_settings,
     resolve_repository_targets_with_diagnostics,
@@ -296,29 +295,12 @@ def get_runtime_tasks(
             repo_path = repository_paths.get(repo_id)
             if repo_path is not None:
                 background_tasks.add_task(list_evidence_branches, repo_path, refresh=refresh)
-    try:
-        supervisor = create_process_supervisor()
-        process_records = [
-            *supervisor.list_processes(),
-            *supervisor.list_unmanaged_processes(create_registry_editor().list_repositories()),
-        ]
-        review_repo_ids = {
-            record.repo_id
-            for record in process_records
-            if record.kind == "review_daemon" and record.status == "running"
-        }
-    except Exception:  # noqa: BLE001 - 探活失败必须显示未知，不能假报未启动。
-        _logger.warning("读取 PR 值守进程失败", exc_info=True)
-        review_repo_ids = None
     payload = asdict(summary)
     payload["tasks"] = []
     for task in summary.tasks:
         task_payload = {
             **asdict(task),
             "task_key": task.task_key,
-            "review_daemon_running": (
-                task.repo_id in review_repo_ids if review_repo_ids is not None else None
-            ),
         }
         task_payload["memory_snapshot"] = _memory_snapshot_for_run(store, task.invocation_run_id)
         payload["tasks"].append(task_payload)

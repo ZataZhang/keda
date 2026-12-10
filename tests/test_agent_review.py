@@ -184,68 +184,6 @@ def test_format_event_marker_with_new_fields() -> None:
     assert "pr_comments_count=1" in marker
 
 
-def test_context_changed_wide_detects_all_dimensions() -> None:
-    """_context_changed_wide should detect changes in all six dimensions."""
-    from dataclasses import replace
-
-    from backend.core.shared.models.agent_runner import (
-        PullRequestContext,
-        ReviewEventMarker,
-    )
-    from backend.core.use_cases.review_once import _context_changed_wide
-
-    pr_context = PullRequestContext(
-        pr_url="https://github.com/example/repo/pull/1",
-        branch="issue-1",
-        head_sha="abc123",
-        base_sha="def456",
-        checks_state="PENDING",
-        mergeable=True,
-    )
-    marker = ReviewEventMarker(
-        version=1,
-        phase="post_pr_supervisor",
-        cycle=1,
-        head_sha="abc123",
-        base_sha="def456",
-        checks_state="PENDING",
-        mergeable=True,
-        issue_comments_count=2,
-        pr_comments_count=1,
-    )
-    # No change
-    assert _context_changed_wide(pr_context, marker, "def456", 2, 1) is False
-
-    # head_sha changed
-    assert (
-        _context_changed_wide(pr_context, replace(marker, head_sha="different"), "def456", 2, 1)
-        is True
-    )
-
-    # base_sha changed
-    assert (
-        _context_changed_wide(pr_context, replace(marker, base_sha="different"), "def456", 2, 1)
-        is True
-    )
-
-    # checks_state changed
-    assert (
-        _context_changed_wide(pr_context, replace(marker, checks_state="FAILURE"), "def456", 2, 1)
-        is True
-    )
-
-    # mergeable changed
-    assert (
-        _context_changed_wide(pr_context, replace(marker, mergeable=False), "def456", 2, 1) is True
-    )
-
-    # issue_comments_count changed
-    assert _context_changed_wide(pr_context, marker, "def456", 3, 1) is True
-
-    # pr_comments_count changed
-    assert _context_changed_wide(pr_context, marker, "def456", 2, 2) is True
-
-
 def test_build_review_packet_includes_diff_and_verification() -> None:
     """Review packet should contain diff and verification results."""
     issue = IssueSummary(

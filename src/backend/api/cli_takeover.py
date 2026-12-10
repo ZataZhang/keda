@@ -136,8 +136,6 @@ def _run_takeover_command(parsed: argparse.Namespace, process_runner: IProcessRu
     console.print(f"\n[green]Takeover complete:[/] {result.succeeded}/{result.attempted} succeeded")
     if result.started_daemons:
         console.print(f"  Started {result.started_daemons} daemon(s)")
-    if result.started_review_daemons:
-        console.print(f"  Started {result.started_review_daemons} supervise-daemon(s)")
     for repo_result in result.repositories:
         status = "[green]OK[/]" if repo_result.error is None else "[red]FAILED[/]"
         console.print(f"  {status} {repo_result.full_name} -> {repo_result.repo_path}")

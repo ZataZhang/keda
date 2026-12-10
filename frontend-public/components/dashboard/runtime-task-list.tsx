@@ -772,25 +772,6 @@ function ExternalLinkPill({
   );
 }
 
-/** 展示本机 PR 值守探活；未知不能当作未启动。 */
-export function RuntimeTaskWatch({ task }: { task: RuntimeTaskEntry }) {
-  if (task.status !== "waiting" || task.waiting_reason === "queued") return null;
-  const label =
-    task.review_daemon_running === true
-      ? "PR 值守运行中"
-      : task.review_daemon_running === false
-        ? "PR 值守未启动"
-        : "PR 值守状态未知";
-  return (
-    <span
-      className="text-xs text-slate-500"
-      title="仅观测本机 PR 值守进程；不代表当前正在执行或已获自动合并授权。"
-    >
-      {label}
-    </span>
-  );
-}
-
 /** 共享运行耗时口径，区分历史运行和当前轮次。 */
 export function RuntimeTaskDuration({ task, historical = false }: { task: RuntimeTaskEntry; historical?: boolean }) {
   if (!historical && isQueuedRuntimeTask(task)) return null;

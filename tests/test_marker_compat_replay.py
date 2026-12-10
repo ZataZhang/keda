@@ -37,7 +37,6 @@ BASELINE_PATH = pathlib.Path(__file__).parent / "support" / "marker_compat_basel
 EXPECTED_MARKER_KINDS: frozenset[str] = frozenset(
     {
         "kc:auto-sign-off",
-        "kc:ci-auto-repair-policy",
         "kc:claim",
         "kc:claim-withdrawn",
         "kc:dependency-wait",

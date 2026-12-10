@@ -103,38 +103,6 @@ def backlog_ci_status_command(
     )
 
 
-@ci_app.command("policy")
-def backlog_ci_policy_command(
-    ctx: typer.Context,
-    value: Annotated[
-        str,
-        typer.Argument(help="Policy value: on / off for --global; inherit / on / off for --prd."),
-    ],
-    global_target: Annotated[
-        bool,
-        typer.Option(
-            "--global",
-            help="Set the repository-level default (post_pr_supervisor.auto_repair_ci).",
-        ),
-    ] = False,
-    prd: _PrdOption = None,
-    repo: _CiRepoOption = None,
-    repo_id: _CiRepoIdOption = None,
-    config: _CiConfigOption = None,
-) -> int:
-    """Set the CI auto-repair policy for the repository or a single PRD."""
-    return _run_typer_repository_command(
-        ctx,
-        "backlog ci policy",
-        repo=repo,
-        repo_id=repo_id,
-        config=config,
-        policy_target="global" if global_target else "prd",
-        value=value,
-        prd=prd,
-    )
-
-
 backlog_app.add_typer(ci_app, name="ci")
 
 

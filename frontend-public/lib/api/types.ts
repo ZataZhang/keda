@@ -204,10 +204,8 @@ export type MonitorSettings = {
 
 export type RunnerProcessKind =
   | "daemon"
-  | "review_daemon"
   | "memory_worker"
   | "run_once"
-  | "review_once"
   | "blocked_continue";
 
 export type RunnerProcessStatus = "running" | "exited" | "stopped" | "killed";
@@ -571,12 +569,9 @@ export type BacklogAutopilotState = {
 // ─────────────────────────────────────────────────────────────────────────────
 // Backlog CI/CD 交付尾段
 // Keep these aligned with `backend.core.shared.models.backlog`
-// (`BacklogCiDelivery` / `CiCheckProblem` / `CiRepairPolicy` /
-// `CiDeliveryStatus`) — the Console API and `kc backlog ci status --json`
-// share the same DTO.
+// (`BacklogCiDelivery` / `CiCheckProblem` / `CiDeliveryStatus`) — the Console API
+// and `kc backlog ci status --json` share the same DTO.
 // ─────────────────────────────────────────────────────────────────────────────
-
-export type CiRepairPolicy = "inherit" | "on" | "off";
 
 export type CiDeliveryStatus = "no_pr" | "pending" | "success" | "failure" | "unavailable";
 
@@ -598,18 +593,9 @@ export type BacklogCiDelivery = {
   round_count: number;
   max_rounds: number;
   problems: CiCheckProblem[];
-  stored_policy: CiRepairPolicy;
-  global_enabled: boolean;
-  effective_enabled: boolean;
   exhausted: boolean;
   exhausted_reason: string | null;
   last_synced_at: string | null;
-};
-
-export type BacklogCiRepairGlobalState = {
-  repo_id: string;
-  global_enabled: boolean;
-  max_rounds: number;
 };
 
 export type BacklogEvidenceRole =
@@ -1824,8 +1810,6 @@ export type RuntimeTaskEntry = {
   dependency_issues?: number[];
   dependency_sequence?: "via-main" | "stack" | null;
   waiting_reason?: "queued" | "dependency" | "human_review" | "ci" | "claim_sync" | "recheck" | null;
-  /** 仅表示本机 PR 值守进程存活，不保证任务会自动合并。 */
-  review_daemon_running?: boolean | null;
   repo_id: string;
   issue_number: number;
   task_key: string;

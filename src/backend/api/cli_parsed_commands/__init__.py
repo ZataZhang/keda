@@ -67,7 +67,6 @@ from backend.api.cli_parsed_commands.registry import (
     run_registry_sync_command,
 )
 from backend.api.cli_parsed_commands.backlog import run_backlog_advance_command
-from backend.api.cli_parsed_commands.backlog import run_backlog_ci_policy_command
 from backend.api.cli_parsed_commands.backlog import run_backlog_ci_repair_command
 from backend.api.cli_parsed_commands.backlog import run_backlog_ci_status_command
 from backend.api.cli_parsed_commands.aggregate_pr import run_aggregate_pr_command
@@ -81,8 +80,6 @@ from backend.api.cli_parsed_commands.runner import (
     run_blocked_continue_command,
     run_daemon_command,
     run_recover_command,
-    run_review_command,
-    run_review_daemon_command,
     run_run_command,
 )
 from backend.api.cli_parsed_commands.skill import (
@@ -131,10 +128,6 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "run": run_run_command,
     "pr aggregate": run_aggregate_pr_command,
     "daemon": run_daemon_command,
-    "supervise": run_review_command,
-    "review": run_review_command,
-    "supervise-daemon": run_review_daemon_command,
-    "review-daemon": run_review_daemon_command,
     "recover": run_recover_command,
     "blocked-continue": run_blocked_continue_command,
     "handoff": run_handoff_command,
@@ -182,7 +175,6 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "memory worker run": run_memory_command,
     "backlog advance": run_backlog_advance_command,
     "backlog ci status": run_backlog_ci_status_command,
-    "backlog ci policy": run_backlog_ci_policy_command,
     "backlog ci repair": run_backlog_ci_repair_command,
     "config migrate": run_config_migrate_command,
     "container auth import": run_container_auth_import_command,

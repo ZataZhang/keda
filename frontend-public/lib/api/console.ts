@@ -124,7 +124,7 @@ export async function fetchIssueLog(params: {
 
 export async function executeRepositoryAction(
   repoId: string,
-  action: "run_once" | "review_once",
+  action: "run_once",
 ): Promise<ConsoleActionResult> {
   return post<ConsoleActionResult>(
     `${BASE_PATH}/console/repositories/${encodeURIComponent(repoId)}/actions`,

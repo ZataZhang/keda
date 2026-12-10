@@ -1,4 +1,4 @@
-"""agent 运行与守护命令树（含 supervise 命令及其旧名 alias）的 parser 构造。
+"""agent 运行与守护命令树的 parser 构造。
 
 从 :mod:`backend.api.cli_parser` 拆分而来：单文件超过 1000 非空行的 CI
 硬上限后，按命令域把命令树搬到这里，行为逐字节不变。
@@ -175,13 +175,13 @@ def add_runner_commands(subparsers: argparse._SubParsersAction) -> None:
 
     logs_parser = subparsers.add_parser(
         "logs",
-        help="Tail the agent daemon or post-PR supervisor daemon log.",
+        help="Tail the agent daemon log.",
     )
     logs_parser.add_argument(
         "--kind",
-        choices=("daemon", "supervise_daemon", "review_daemon"),
+        choices=("daemon",),
         default=None,
-        help="Process kind: daemon or supervise_daemon (review_daemon remains accepted).",
+        help="Process kind: daemon.",
     )
     logs_parser.add_argument(
         "--lines",
@@ -208,37 +208,6 @@ def add_runner_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     add_machine_output_options(logs_parser)
     add_common_options(logs_parser)
-
-    supervise_parser = subparsers.add_parser(
-        "supervise",
-        aliases=["review"],
-        help="Run one post-PR supervisor cycle (review is a compatibility alias).",
-    )
-    supervise_parser.add_argument("--dry-run", action="store_true")
-    supervise_parser.add_argument(
-        "--agent", choices=agent_choices_with(prefix=("auto",)), default="auto"
-    )
-    supervise_parser.add_argument("--max-issues", type=int)
-    add_model_preset_options(supervise_parser)
-    add_common_options(supervise_parser)
-    add_all_repositories_option(supervise_parser)
-
-    supervise_daemon_parser = subparsers.add_parser(
-        "supervise-daemon",
-        aliases=["review-daemon"],
-        help=(
-            "Run post-PR supervision continuously for the current initialized "
-            "repository (or pass --all to target every enabled registry entry)."
-        ),
-    )
-    supervise_daemon_parser.add_argument("--interval", type=int, default=None)
-    supervise_daemon_parser.add_argument(
-        "--agent", choices=agent_choices_with(prefix=("auto",)), default="auto"
-    )
-    supervise_daemon_parser.add_argument("--max-issues", type=int)
-    add_model_preset_options(supervise_daemon_parser)
-    add_common_options(supervise_daemon_parser)
-    add_all_repositories_option(supervise_daemon_parser)
 
     recover_parser = subparsers.add_parser(
         "recover",

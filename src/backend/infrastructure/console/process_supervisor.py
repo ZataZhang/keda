@@ -143,11 +143,7 @@ def _signal_managed_process(record: RunnerProcessRecord, process_signal: int) ->
 
 #: 需要识别的 runner 子命令到 supervisor 内部 kind 字符串的映射。
 #: 顺序重要：supervisor daemon 名称必须在 daemon 之前检查，避免 "daemon" 子串误匹配。
-_UNMANAGED_KIND_PATTERNS = (
-    ("supervise-daemon", "review_daemon"),
-    ("review-daemon", "review_daemon"),
-    ("daemon", "daemon"),
-)
+_UNMANAGED_KIND_PATTERNS = (("daemon", "daemon"),)
 
 #: 这些 runner 子命令下还带有非 runner 的嵌套子命令（如 ``daemon status``），
 #: 不应被识别为常驻 runner 进程。
@@ -166,7 +162,7 @@ def _parse_unmanaged_kind(cmdline: tuple[str, ...]) -> str | None:
     """从命令行解析 runner 子命令对应的 kind。
 
     Returns:
-        ``"daemon"`` / ``"review_daemon"`` 或 ``None``。
+        ``"daemon"`` 或 ``None``。
     """
     command_index = _find_own_command_index(cmdline)
     if command_index is None:
@@ -467,7 +463,7 @@ class PidfileProcessSupervisor:
     def list_unmanaged_processes(
         self, registry_entries: Sequence[Any]
     ) -> list[RunnerProcessRecord]:
-        """扫描系统进程，返回未在 pidfile 中登记的 kc daemon / supervise-daemon。
+        """扫描系统进程，返回未在 pidfile 中登记的 kc daemon。
 
         仅返回当前用户拥有的进程；命令行无法解析或不属于 registry 的进程
         被忽略。系统禁止读取完整进程表时记录 warning 并返回空列表，避免影响

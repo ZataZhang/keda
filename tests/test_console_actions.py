@@ -11,7 +11,6 @@ import pytest
 from backend.core.shared.interfaces.runner_console import (
     InvocationEventRecord,
     RunRecord,
-    RunnerProcessKind,
 )
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -486,24 +485,20 @@ def test_blocked_continue_spawns_process_with_issue(tmp_path: Path) -> None:
     assert str(action_result.process.kind) == "blocked_continue"
 
 
-def test_repository_review_once_spawns_process(tmp_path: Path) -> None:
-    """FR-1 复核一轮：review_once 启动一次性托管进程并审计。"""
+def test_repository_review_once_is_rejected(tmp_path: Path) -> None:
+    """下线的 review_once 不再启动进程或写入 accepted 审计。"""
     store = _make_store(tmp_path)
-    action_result = execute_repository_action(
-        action="review_once",
-        repo_id="keda-main",
-        contexts=[_make_context()],
-        supervisor=_make_supervisor(tmp_path),
-        store=store,
-        runner_command=_fake_runner_command(),
-        spawn_cwd=tmp_path,
-    )
-    assert action_result.result == "accepted"
-    assert action_result.process is not None
-    assert str(action_result.process.kind) == RunnerProcessKind.REVIEW_ONCE.value
-    audits = store.list_recent_audits(limit=10)
-    assert audits[0].action == "review_once"
-    assert audits[0].result == "accepted"
+    with pytest.raises(ConsoleActionError, match="Unknown repository action"):
+        execute_repository_action(
+            action="review_once",
+            repo_id="keda-main",
+            contexts=[_make_context()],
+            supervisor=_make_supervisor(tmp_path),
+            store=store,
+            runner_command=_fake_runner_command(),
+            spawn_cwd=tmp_path,
+        )
+    assert all(audit.result != "accepted" for audit in store.list_recent_audits(limit=10))
 
 
 def test_recover_failed_publish_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

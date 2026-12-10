@@ -723,7 +723,14 @@ class AgentRunnerPrePrReviewSettings(BaseModel):
 
 
 class AgentRunnerPostPrSupervisorSettings(BaseModel):
-    """Post-PR supervisor cycle configuration."""
+    """Post-PR supervisor cycle configuration.
+
+    ``auto_repair_ci`` 开关已随工作流节点化下线：是否修复 PR 由工作流里是否
+    连了修复节点决定。旧仓库 ``.kedacode.toml`` 里残留的该键会被**宽容忽略**
+    （本模型 ``extra="ignore"``），不会让配置加载失败。
+    """
+
+    model_config = ConfigDict(extra="ignore")
 
     enabled: bool = True
     supervisor_agent: str = "auto"
@@ -731,9 +738,6 @@ class AgentRunnerPostPrSupervisorSettings(BaseModel):
     # 行为）/ ``executor``（交回本次实现者，拿不到本次实现者时按 Issue 标签
     # 回落并写日志）/ 任意已注册 agent 名。
     repair_agent: str = "self"
-    # CI/CD 自动修复策略（独立开关，默认关闭）：只约束 Supervisor Agent 选择的
-    # 自动 repair_pr_branch 动作，与 autopilot/safety/runner 开关语义独立。
-    auto_repair_ci: bool = False
     max_repair_attempts: int = 2
     max_agent_crash_retries: int = 5
     crash_retry_initial_backoff_seconds: int = 30
@@ -801,10 +805,6 @@ class AgentRunnerReplSettings(BaseModel):
         default_factory=lambda: [
             "run",
             "daemon",
-            "supervise",
-            "supervise-daemon",
-            "review",
-            "review-daemon",
             "issue create",
             "recover",
             "blocked-continue",

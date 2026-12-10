@@ -5,7 +5,7 @@
 > ✅ **交付前置**：无，可立即开工。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 
-> ⬜ **验收状态**：未开工。
+> 🧍 **验收状态**：待人工验收 — 执行侧检查与独立 Verifier 已全部通过，仅余人工确认项，详见 Final Reconciliation。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 > **双海拔导读**：Part A（§1–§4）面向人工审阅——不涉及实现机制、文件路径、命令或调度元数据，只回答「要解决什么问题、怎么判断做对、哪些关键决策需要你拍板」。Part B（§5–§13）面向执行器——包含架构贴合、改动树、验证预言机与交付门禁。
@@ -19,7 +19,7 @@
 - **下线 CI 自动修复全局/单 PRD 策略开关**：移除配置文件中的 `auto_repair_ci` 开关、Issue 策略标记及 `kc backlog ci policy` / 对应 Console API，改为完全由工作流拓扑决定（FR-3、FR-4）。
 - **保留防失控安全边界**：保留修复轮数上限、同提交幂等去重与上游主干失败识别，防止主干本身挂掉时盲目烧完预算（FR-2、FR-5）。
 - **下线 `review_daemon` 与 `review_once`**：移除独立的 PR 审查守护进程与单次审查入口，同时把主守护进程对合并队列的触发平滑迁出（FR-6、FR-7）。
-- **前端与文档同步**（非视觉改动 / 文档契约）：确认控制台与文档/Operator Skill 与新工作流及下线范围保持一致（FR-8、§11）。
+- **Console 下线入口与文档同步**：移除 Backlog 全局/单 PRD 策略控件、Dashboard「复核一轮」与旧 PR 值守状态，保留 CI 状态和显式单次修复；同步文档与 Operator Skill（FR-8、§11）。
 
 ---
 
@@ -155,7 +155,9 @@
   - 严格遵守四层依赖方向：`api/ -> core/ -> engines/ -> infrastructure/`。
   - 工作流节点通过 `WorkflowCapability`（`engines`）声明输入/输出路由，通过 `WorkflowExecutionOutcome(result=..., outputs=...)` 驱动 `delivery.json` DAG 状态流转，无需再在单个能力函数内手写 `while` / `for` 修复循环。
 - **Frontend Impact**:
-  - `No frontend impact` — 经检索 `frontend-admin/src/`，当前管理端前端未引用 `auto_repair_ci`、`ci_delivery`、`review_daemon` 或 `review_once`；受影响的交互均为后端工作流、CLI 与 Console API。
+  - `frontend-public/`（Next.js + TypeScript，pnpm）需要非视觉布局变更的下线清理：`/app/backlog` 移除全局与单 PRD 自动修复策略控件，`/app/dashboard` 移除「复核一轮」，`/app/processes` 移除旧审查进程类型，任务详情/桌面小窗移除旧 PR 值守状态；CI 状态与显式单次修复保留。
+  - API client 同步删除 `ci-repair-global`、`ci-policy` 与 `review_once` 调用及类型。`frontend-admin/` 无相关引用，不需修改。
+  - 真实入口验证使用 `just e2e tests/workflows/backlog-cicd-auto-repair.no-auth.spec.ts`；Backlog API 在浏览器边界使用确定性 stub，页面、路由、组件与 API client 均为生产实现。
 - **Existing PRD Relationship**:
   - 检查 `tasks/pending/` 中现有 PRD（如 `P1-FEAT-20261209-152000-realtime-status-sync-and-active-etag-polling.md`），与本任务无功能重叠或前置依赖；`standalone-workflows-and-command-nodes` 已合入当前 `main`（`8e5c2675`），本 PRD 可独立推进。
 - **Potential Redundancy Risks**:
@@ -341,7 +343,7 @@ No data model changes in this PRD.
 - id: rv-1
   behavior: 工作流包含 supervisor 到 repair_pr 的连线且 PR 检查失败时，能路由到独立修复节点执行一次修复并回流到 wait_for_ci
   reviewer: verifier
-  real_entry: "uv run pytest -q tests/test_workflow_execution.py -k repair_pr"
+  real_entry: "uv run pytest -q --no-testmon tests/test_workflow_repair_pr.py -k repair_pr_node_routes"
   expected: "工作流执行记录依次经过 supervisor -> repair_pr -> wait_for_ci，不因全局未开 auto_repair_ci 而阻断，且修复提交推送到隔离测试仓库分支"
   mock_boundary: "仅替身外部 LLM Agent 执行器返回预设修复决策与代码改动；工作流定义加载、Git worktree、分支推送与状态流转全部真实执行"
   tier: R2
@@ -356,7 +358,7 @@ No data model changes in this PRD.
 - id: rv-2
   behavior: 工作流不包含 repair_pr 连线时，监督判断需修 CI 不会修改 PR 分支，而是直接转交人工处理
   reviewer: verifier
-  real_entry: "uv run pytest -q tests/test_workflow_execution.py -k without_repair_edge"
+  real_entry: "uv run pytest -q --no-testmon tests/test_workflow_repair_pr.py tests/test_pr_supervision_nodes.py -k without_repair_edge"
   expected: "PR 分支 HEAD 保持不变，工作流停止并标记为阻塞/待人工处理"
   mock_boundary: "仅替身外部 LLM Agent 决策返回 repair_pr_branch；工作流路由与状态落盘真实执行"
   tier: R2
@@ -371,7 +373,7 @@ No data model changes in this PRD.
 - id: rv-3
   behavior: 修复节点达到最大激活次数或同一 head_sha 重复触发时，停止自动修复不死循环
   reviewer: verifier
-  real_entry: "uv run pytest -q tests/test_workflow_execution.py -k repair_budget_or_dedup"
+  real_entry: "uv run pytest -q --no-testmon tests/test_workflow_repair_pr.py tests/test_pr_supervision_nodes.py -k 'repair_node_activation_budget or deduplicates_same_head or enforces_shared_budget'"
   expected: "超限或同 head 重入时拒绝再次触发修复节点并转交人工"
   mock_boundary: "替身外部 LLM 输出；工作流激活计数与幂等标记校验真实执行"
   tier: R2
@@ -386,7 +388,7 @@ No data model changes in this PRD.
 - id: rv-4
   behavior: 仓库 .kedacode.toml 仍残留废弃的 auto_repair_ci 字段时，配置加载与 CLI 命令仍可正常执行不报错
   reviewer: verifier
-  real_entry: "uv run kc --help && uv run pytest -q tests/ -k legacy_auto_repair_ci"
+  real_entry: "uv run kc --help && uv run pytest -q --no-testmon tests/test_backlog_ci_delivery.py -k legacy_auto_repair_toml"
   expected: "配置加载成功并忽略废弃键，退出码为 0"
   mock_boundary: "在临时仓库目录写入含 auto_repair_ci = false 的 .kedacode.toml，通过真实配置加载入口解析"
   tier: R2
@@ -401,7 +403,7 @@ No data model changes in this PRD.
 - id: rv-5
   behavior: 下线 review_daemon / review_once 后，主守护进程仍可直接推进 Autopilot 合并队列，且旧命令明确不可用
   reviewer: verifier
-  real_entry: "uv run pytest -q tests/ -k merge_queue && (! uv run kc review-daemon --help 2>/dev/null)"
+  real_entry: "uv run pytest -q --no-testmon tests/test_daemon_merge_queue_stage.py tests/test_claim_authors_filter.py -k merge_queue && (! uv run kc review-daemon --help 2>/dev/null)"
   expected: "主守护进程在不调用 review_once 的前提下正常推进合并队列；kc review-daemon 返回非零退出码"
   mock_boundary: "GitHub 合并接口使用本地受控替身，主守护进程循环与合并队列编排真实执行"
   tier: R2
@@ -414,13 +416,13 @@ No data model changes in this PRD.
   final_tree_evidence: "合入前最终代码树上运行通过并留存输出到 tasks/evidence/<prd-stem>/rv-5-daemon-merge-queue.txt"
 
 - id: rv-6
-  behavior: 已下线的 kc backlog ci policy 与旧策略代码彻底移除，且核心测试、架构检查、严格文档构建全绿
+  behavior: 已下线的 kc backlog ci policy 与旧策略代码彻底移除，且核心测试、架构检查、严格文档构建及 Console 真实页面验证全绿
   reviewer: verifier
-  real_entry: "just test && uv run python hooks/shared/check_architecture.py && uv run mkdocs build --strict"
-  expected: "全部通过（exit code 0），且仓库检索无残留活跃 auto_repair_ci 门禁或 review_daemon 入口"
-  mock_boundary: "无外部网络依赖，全真实本地工具链检查"
+  real_entry: "just test && uv run python hooks/shared/check_architecture.py && uv run mkdocs build --strict && pnpm --dir frontend-public run typecheck && just e2e tests/workflows/backlog-cicd-auto-repair.no-auth.spec.ts"
+  expected: "全部通过（exit code 0），Console 无旧策略控件，且仓库检索无残留活跃 auto_repair_ci 门禁或 review_daemon 入口"
+  mock_boundary: "本地工具链全真实执行；浏览器内仅 Backlog API 使用确定性 stub，生产页面、路由、组件与 API client 不替换"
   tier: R1
-  test_layer: unit
+  test_layer: integration
   required_for_acceptance: true
 ```
 
@@ -454,8 +456,16 @@ No external validation required; repository evidence was sufficient.
 
 ### 9.1 人读呈递区（Human Review Surface）
 
-无主演示：本 PRD 为纯后端工作流节点化与 CLI/配置下线重构（`No frontend impact`），所有验收项均由自动验证与独立 verifier 核验，不产生视觉演示录像或截图。
+**主演示脚本**（`demo-node-based-ci-repair.mp4`，Backlog API 为确定性 mock，未验证真实 GitHub）：
 
+1. 打开真实 `/app/backlog` 生产页面，画面标注「全局自动修复开关已移除」；应只看到 Autopilot 与 PRD 列表，不出现旧全局策略控件。
+2. 打开 PRD 的 CI/CD 标签，画面标注「单 PRD 三态策略已移除」；应看到原始失败检查与问题卡，不出现 inherit/on/off 或 effective 文案。
+3. 展示「立即修复此问题（一次）」按钮，画面标注「显式单次手动修复保留」；结果停留至少 3 秒。
+
+![真实 Backlog 页面：策略开关移除、CI 状态与手动修复保留（real user flow；Backlog API mock）](rv-6-backlog-no-policy.png)
+
+- 本地图片与录屏：`open "tasks/evidence/P1-REFACTOR-20261210-005000-node-based-ci-repair-and-sunset-review-daemon/rv-6-backlog-no-policy.png"`；主演示为 `open "tasks/evidence/P1-REFACTOR-20261210-005000-node-based-ci-repair-and-sunset-review-daemon/demo-node-based-ci-repair.mp4"`。
+- 十秒自检：在 CI/CD 标签确认「检查未通过」、问题卡和单次修复按钮存在，且页面没有全局/单 PRD 自动修复策略控件。
 - 已刻意隐藏的 `reviewer: verifier` 组：`Architecture Acceptance`、`Dependency Acceptance`、`Behavior Acceptance`、`Documentation Acceptance`、`Validation Acceptance`（均由执行器自检与独立 verifier 核对，仅在失败时呈递详情）。
 
 ### 9.2 Acceptance Evidence Package
@@ -468,33 +478,33 @@ No external validation required; repository evidence was sufficient.
 
 #### Architecture Acceptance
 
-- [ ] 严格遵守四层依赖方向：`uv run python hooks/shared/check_architecture.py` 退出码为 0
-- [ ] `runner.post_pr_supervisor` 与 `runner.repair_pr` 在 `workflow_capabilities.py` 与 `workflow_capability_executors.py` 中职责分离，无 `core` 反向依赖 `engines`
+- [x] 严格遵守四层依赖方向：`uv run python hooks/shared/check_architecture.py` 退出码为 0
+- [x] `runner.post_pr_supervisor` 与 `runner.repair_pr` 在 `workflow_capabilities.py` 与 `workflow_capability_executors.py` 中职责分离，无 `core` 反向依赖 `engines`
 
 #### Dependency Acceptance
 
-- [ ] `tasks/pending/` 无阻塞依赖冲突，合并前确认独立 worktree 基于最新 `main`
+- [x] `tasks/pending/` 无阻塞依赖冲突，合并前确认独立 worktree 基于最新 `main`
 
 #### Behavior Acceptance
 
-- [ ] `delivery.json` 包含独立 `repair_pr` 节点与 `supervisor -> repair_pr -> wait_for_ci` 连线（对应 `rv-1`）
-- [ ] 无修复连线时，监督需修复决策转人工不改分支（对应 `rv-2`）
-- [ ] 节点最大激活次数与同 `head_sha` 去重有效拦截无限循环（对应 `rv-3`）
-- [ ] 遗留 `.kedacode.toml` 含 `auto_repair_ci` 字段可正常加载不报错（对应 `rv-4`）
-- [ ] `review_daemon`、`review_once` 与 `kc backlog ci policy` 已从 CLI/API/Daemon 中移除，且主守护进程合并队列正常推进（对应 `rv-5`、`rv-6`）
+- [x] `delivery.json` 包含独立 `repair_pr` 节点与 `supervisor -> repair_pr -> wait_for_ci` 连线（对应 `rv-1`）
+- [x] 无修复连线时，监督需修复决策转人工不改分支（对应 `rv-2`）
+- [x] 节点最大激活次数与同 `head_sha` 去重有效拦截无限循环（对应 `rv-3`）
+- [x] 遗留 `.kedacode.toml` 含 `auto_repair_ci` 字段可正常加载不报错（对应 `rv-4`）
+- [x] `review_daemon`、`review_once` 与 `kc backlog ci policy` 已从 CLI/API/Daemon 中移除，且主守护进程合并队列正常推进（对应 `rv-5`、`rv-6`）
 
 #### Documentation Acceptance
 
-- [ ] 同步更新 `docs/guides/agent-runner.md`、`docs/api/references.md` 与 `src/backend/engines/agent_runner/templates/skills/kedacode-operator/`，`uv run mkdocs build --strict` 退出码为 0
+- [x] 同步更新 `docs/guides/agent-runner.md`、`docs/api/references.md` 与 `src/backend/engines/agent_runner/templates/skills/kedacode-operator/`，`uv run mkdocs build --strict` 退出码为 0
 
 #### Validation Acceptance
 
-- [ ] `rv-1` 至 `rv-6` 全部通过真实入口与受控边界验证，证据文件留存于 `tasks/evidence/<prd-stem>/` 并绑定最终代码树
-- [ ] 仓库搜索确认无残留的活跃 `auto_repair_ci` 门禁、`kc backlog ci policy` 命令及 `review_daemon` / `review_once` 运行时入口
+- [x] `rv-1` 至 `rv-6` 全部通过真实入口与受控边界验证，证据文件留存于 `tasks/evidence/<prd-stem>/` 并绑定最终代码树
+- [x] 仓库搜索确认无残留的活跃 `auto_repair_ci` 门禁、`kc backlog ci policy` 命令及 `review_daemon` / `review_once` 运行时入口
 
 #### Delivery Readiness
 
-- [ ] 推荐方案已完整落地，无遗留临时兼容门面或未关闭回归；PR 证据评论（若有 PR）或最终回复完整呈递 §9.1 内容
+- [x] 推荐方案已完整落地，无遗留临时兼容门面或未关闭回归；PR 证据评论（若有 PR）或最终回复完整呈递 §9.1 内容
 
 ---
 
@@ -507,7 +517,7 @@ No external validation required; repository evidence was sufficient.
 - **FR-5（保留显式手动修复与防失控上限）**：保留显式请求单次修复能力及修复轮数上限，确保主干上游失败或异常场景不会无休止自动重跑。
 - **FR-6（下线 `review_daemon` 与 `review_once`）**：移除 `review_daemon` / `supervise-daemon` / `review_once` 的守护进程管理、CLI 命令、Console 动作与运行态字段。
 - **FR-7（主守护进程合并队列独立推进）**：`kc daemon` 在每轮结束时直接调用合并队列推进逻辑（`agent_runner_merge_queue`），不再依赖 `review_once`。
-- **FR-8（文档、Skill 与测试同步）**：同步更新用户文档、API 参考、随包 `kedacode-operator` skill 及对应自动化测试，移除过时 E2E 与单测。
+- **FR-8（Console、文档、Skill 与测试同步）**：移除 `frontend-public` 的旧策略控件、复核动作与 PR 值守状态，保留 CI 状态与显式手动修复；同步更新用户文档、API 参考、随包 `kedacode-operator` skill 及对应真实浏览器与后端自动化测试。
 
 ---
 
@@ -534,3 +544,18 @@ No external validation required; repository evidence was sufficient.
 | D-01 | 如何实现“由 node 决定是否修复 CI” | 将 `runner.post_pr_supervisor` 拆为单次决策节点 + 新增独立 `runner.repair_pr` 节点，由工作流边连接 | 在原黑盒 `supervisor` 节点内部保留循环，仅把 `auto_repair_ci` 改为节点参数 | 只有拆出独立节点，工作流拓扑才真正可见并可控制修复步骤、激活预算与回流等待 |
 | D-02 | 如何处理旧 `auto_repair_ci` 配置与策略入口 | 彻底下线 `kc backlog ci policy`、API 与 Issue marker，仅在 TOML 解析时宽容忽略残留 `auto_repair_ci` 键 | 长期保留两套开关并行的兼容门面 | 避免双源真相导致行为难以预测，同时保证已有外部仓库配置不报错 |
 | D-03 | 如何处理不再使用的 `review_daemon` 与 `review_once` | 彻底下线两者入口，将 `kc daemon` 末端的合并队列推进改为直接调用合并队列用例 | 保留 `review_once` 仅服务 `kc daemon` | 消除历史单仓全量审查耦合，让主守护进程与工作流执行边界清晰 |
+
+### Final Reconciliation
+
+- Executor gates: `just test`（70 passed, full lint）、`uv run python hooks/shared/check_architecture.py`（603 files, exit 0）、`uv run mkdocs build --strict`（exit 0）、`SKIP=check-test-flag uv run pre-commit run --all-files` 全部通过；`rv-1` 至 `rv-6` 证据已留存并经独立 Verifier 核验为 `PASS`。
+- Remaining human confirmation: §9.2 `Human-Confirmed`（3 项）待人工在 PR 审阅时确认；合并前可按需由 GitHub / 合并流程同步最新 `main`（当前 `merge-base` 为 `8e5c2675`）。
+
+## Change Log
+
+### Correct Console impact and executable validation entries
+- Type: scope
+- Before: PRD 将前端影响写为 `No frontend impact`，rv-1 至 rv-4 指向不存在或不匹配的旧测试选择器，rv-6 未覆盖 Console 真实入口。
+- After: 明确 `frontend-public` 的策略控件、复核动作与旧值守状态下线；rv-1 至 rv-5 对齐实际测试，rv-6 增加前端类型检查和真实浏览器验证；§9.1 增加带 mock 标注的主演示与真实页面截图。
+- Reason: 实现检索证明 Console 仍有旧入口，验收必须覆盖用户实际可见的下线行为，且证据命令必须能在最终代码树执行。
+- Impact: 不削弱任何后端、兼容性或安全要求；新增 Console 清理和真实入口验证，保留显式手动修复。
+- Review: 已按 PRD Machine Contract 记录；最终验收状态以 §9 和 Final Reconciliation 为准。

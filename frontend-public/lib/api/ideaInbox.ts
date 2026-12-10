@@ -1,6 +1,7 @@
 // Idea Inbox API wrapper for `/api/v1/agent-runner/idea-inbox/*`.
 
 import { get, post } from "./client";
+import { encodePrdPath as encodeDraftPath } from "./path-encoding";
 import type {
   AppendIdeaResponse,
   ApproveDraftResponse,
@@ -105,16 +106,7 @@ export async function fetchIdeaInboxMetadata(): Promise<IdeaInboxMetadata> {
   return get<IdeaInboxMetadata>(`${BASE_PATH}/metadata`);
 }
 
-function encodeDraftPath(draftPath: string): string {
-  const bytes = new TextEncoder().encode(draftPath);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-}
+
 
 export type {
   IdeaEntry,

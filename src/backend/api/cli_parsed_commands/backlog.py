@@ -21,11 +21,8 @@ from backend.api.cli_parsed_context import ParsedCommandContext
 from backend.api import cli as _cli
 from backend.core.use_cases.agent_runner_events import iter_event_markers
 from backend.core.use_cases.backlog_ci_delivery import (
-    compute_effective_auto_repair,
     count_ci_repair_rounds,
-    read_stored_policy,
     request_manual_ci_repair,
-    set_prd_ci_policy,
 )
 from backend.core.use_cases.agent_runner_events import extract_pr_branch_from_comments
 from backend.core.shared.models.agent_runner import IssueSummary
@@ -149,7 +146,6 @@ def _build_status_rows(prds, github_client, config, prd_filter: str | None):
     """把 PRD 列表投影成 ci_delivery 行（fresh 读取每个 Issue 的评论流）。"""
     from backend.core.use_cases.backlog_ci_delivery import build_ci_delivery
 
-    global_enabled = bool(config.post_pr_supervisor.auto_repair_ci)
     max_rounds = max(0, config.post_pr_supervisor.max_repair_attempts)
     rows = []
     for prd in prds:
@@ -168,7 +164,6 @@ def _build_status_rows(prds, github_client, config, prd_filter: str | None):
                 issue_number=prd.issue_number,
                 comments=issue_comments,
                 pr_context=pr_context,
-                global_enabled=global_enabled,
                 max_rounds=max_rounds,
             )
         )
@@ -178,11 +173,8 @@ def _build_status_rows(prds, github_client, config, prd_filter: str | None):
 def _print_status_rows(rows) -> None:
     """人类可读输出（信息走 stdout Rich console）。"""
     for row in rows:
-        policy = (
-            f"stored={row.stored_policy.value} effective={'on' if row.effective_enabled else 'off'}"
-        )
         console.print(
-            f"{row.prd_path}  status=[bold]{row.status.value}[/]  rounds={row.round_count}/{row.max_rounds}  {policy}"
+            f"{row.prd_path}  status=[bold]{row.status.value}[/]  rounds={row.round_count}/{row.max_rounds}"
         )
         if row.exhausted:
             console.print(f"  [red]exhausted[/] {row.exhausted_reason}")
@@ -223,77 +215,6 @@ def run_backlog_ci_status_command(ctx: ParsedCommandContext) -> int:
     return 0
 
 
-def run_backlog_ci_policy_command(ctx: ParsedCommandContext) -> int:
-    """``kc backlog ci policy``：仓库级全局或单 PRD 三态覆盖（二者互斥）。"""
-    context = _single_ci_context(ctx)
-    if context is None:
-        return 1
-    target = getattr(ctx.parsed, "policy_target", None)
-    value = str(getattr(ctx.parsed, "value", ""))
-    prd_path = getattr(ctx.parsed, "prd", None)
-
-    if target == "global":
-        from backend.core.use_cases.agent_runner_factory import (
-            create_repository_autopilot_settings_editor,
-        )
-
-        if prd_path is not None:
-            error_console.print("[red]--global 与 --prd 互斥，只能选择一个目标。[/]")
-            return 1
-        enabled = value == "on"
-        editor = create_repository_autopilot_settings_editor()
-        try:
-            editor.set_auto_repair_ci(context.repo_path, enabled)
-        except ValueError as exc:
-            error_console.print(f"[red]{exc}[/]")
-            return 1
-        # fresh 校验直接读目标仓库本地 .kedacode.toml（--repo 传入未注册路径时，
-        # 重新解析 registry 不会包含该仓库，不能作为 fresh 依据）；经受限端口
-        # 读取（``None`` = 键未设置 = 生效默认 False）。
-        from backend.core.use_cases.agent_runner_factory import (
-            create_repository_autopilot_settings_editor,
-        )
-
-        fresh_value = create_repository_autopilot_settings_editor().read_auto_repair_ci(
-            context.repo_path
-        )
-        if bool(fresh_value) is not enabled:
-            error_console.print("[red]写回后 fresh load 与请求值不一致。[/]")
-            return 1
-        console.print(
-            f"global auto_repair_ci={'on' if enabled else 'off'} (repo={context.repo_id})"
-        )
-        return 0
-
-    # 单 PRD 三态覆盖
-    if prd_path is None:
-        error_console.print(
-            "[red]请用 --prd <path> 指定目标 PRD，或用 --global 设置仓库默认值。[/]"
-        )
-        return 1
-    _prds, github_client, config, target_prd = _find_ci_target_prd(context, prd_path)
-    if target_prd is None:
-        return 1
-    set_prd_ci_policy(
-        github_client=github_client,
-        issue_number=target_prd.issue_number,
-        value=value,
-    )
-    # 写后 fresh 回读评论流，以 marker 而不是请求回显作为成功判据。
-    stored = read_stored_policy(github_client.list_issue_comments(target_prd.issue_number))
-    if stored.value != value:
-        error_console.print("[red]策略 marker 写回后 fresh 读取与请求值不一致。[/]")
-        return 1
-    effective = compute_effective_auto_repair(
-        stored.value, bool(config.post_pr_supervisor.auto_repair_ci)
-    )
-    console.print(
-        f"{prd_path}  stored={stored.value}  global={'on' if config.post_pr_supervisor.auto_repair_ci else 'off'}  "
-        f"effective={'on' if effective else 'off'}"
-    )
-    return 0
-
-
 def run_backlog_ci_repair_command(ctx: ParsedCommandContext) -> int:
     """``kc backlog ci repair``：显式请求一次修复（``--dry-run`` 零副作用）。"""
     context = _single_ci_context(ctx)
@@ -315,10 +236,6 @@ def run_backlog_ci_repair_command(ctx: ParsedCommandContext) -> int:
     if pr_context is None:
         error_console.print("[red]无法获取当前 PR context，不能发起修复。[/]")
         return 1
-    stored = read_stored_policy(comments)
-    effective = compute_effective_auto_repair(
-        stored.value, bool(config.post_pr_supervisor.auto_repair_ci)
-    )
     rounds = count_ci_repair_rounds(comments)
     max_rounds = max(0, config.post_pr_supervisor.max_repair_attempts)
     same_head_requested = any(
@@ -329,12 +246,9 @@ def run_backlog_ci_repair_command(ctx: ParsedCommandContext) -> int:
     )
     if dry_run:
         console.print(f"[bold]dry-run[/] {prd_path} head={pr_context.head_sha[:12]}")
-        console.print(f"  policy: stored={stored.value} effective={'on' if effective else 'off'}")
         console.print(f"  rounds: {rounds}/{max_rounds}  same-head-requested={same_head_requested}")
         if same_head_requested:
             console.print("  would: no-op（同一 head 的修复请求已存在）")
-        elif not effective:
-            console.print("  would: rejected（自动修复未开启；此命令为显式请求，仍可执行）")
         elif rounds >= max_rounds:
             console.print("  would: rejected（修复轮数已耗尽）")
         else:

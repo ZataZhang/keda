@@ -1,7 +1,7 @@
 """Autopilot merge queue: serial squash-merge of supervisor-approved PRs.
 
-快速档（autopilot）下的"合并队列" use case。该 use case 在每个 review pass
-末尾被 :func:`backend.core.use_cases.review_once.review_once` 触发，按 Issue 号 FIFO
+快速档（autopilot）下的"合并队列" use case。该 use case 由主守护进程每轮按间隔
+直接触发，按 Issue 号 FIFO
 **串行**处理 ``agent/automated-review-passed`` 上获准合并的 PR。全局自动合并仍要求
 ``autopilot.enabled`` 和 ``safety.auto_merge`` 同时为真；单个 Issue 可通过
 ``auto-merge`` 标签获得通用自动合并资格，不要求 PRD，也不跳过验证门禁。单个 PRD
@@ -24,6 +24,11 @@ PR 状态 + marker 查重"即可。
 
 from __future__ import annotations
 
+from backend.core.use_cases.agent_runner_lifecycle import (
+    LifecycleEventType,
+    record_lifecycle_event,
+    record_lifecycle_terminal,
+)
 from backend.core.use_cases.issue_workspace import issue_branch_candidates
 
 import logging
@@ -35,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
+from backend.core.shared.interfaces.runner_console import IRunHistoryStore
 from backend.core.shared.models.agent_runner import (
     AppConfig,
     IssueSummary,
@@ -72,7 +78,10 @@ from backend.core.use_cases.agent_runner_validation import (
     find_unrecognized_validation_block_marker,
     validation_required,
 )
-from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
+from backend.core.use_cases.agent_runner_workflow import (
+    issue_matches_claim_authors,
+    transition_issue_workflow_state,
+)
 from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecycle_overrides
 from backend.core.use_cases.pr_supervisor import execute_rebase
 from backend.core.use_cases.run_agent_once import create_or_reuse_worktree
@@ -329,7 +338,11 @@ def process_merge_queue(
     if not config.autopilot.enabled:
         return 0, []
 
-    candidates = github_client.list_issues_by_label(config.labels.review, 100, state="open")
+    candidates = [
+        issue
+        for issue in github_client.list_issues_by_label(config.labels.review, 100, state="open")
+        if issue_matches_claim_authors(issue, config, github_client=github_client)
+    ]
     if not config.safety.auto_merge:
         candidates = [issue for issue in candidates if can_auto_merge_issue(issue, config)]
     # FIFO ordering: lower Issue numbers first to keep the audit trail
@@ -817,3 +830,64 @@ def _safe_head_sha(worktree_path: Path, process_runner: IProcessRunner) -> str |
         return None
     head_text = result.stdout.strip()
     return head_text or None
+
+
+def record_merge_queue_outcomes(
+    *,
+    run_history_store: IRunHistoryStore | None,
+    repo_id: str,
+    outcomes: list[MergeQueueOutcome],
+) -> None:
+    """把合并队列结果映射为生命周期事件（旁路）。
+
+    合并队列现在由主守护进程直接推进，因此事件记录也从 daemon 侧调用本函数；
+    跳过类结果不写事件，避免用"没发生的事"制造时间线噪声。
+
+    Args:
+        run_history_store: 生命周期事件存储；``None`` 表示本轮不记录。
+        repo_id: 稳定仓库 id。
+        outcomes: 本轮合并队列的处理结果。
+    """
+    if run_history_store is None:
+        return
+    for outcome in outcomes:
+        action = outcome.action
+        if action.startswith("skipped_"):
+            continue
+        detail = {"merge_action": action}
+        if action == "merged":
+            record_lifecycle_terminal(
+                store=run_history_store,
+                repo_id=repo_id,
+                prd_path="",
+                issue_number=outcome.issue_number,
+                trigger="merge_queue",
+                event_type=LifecycleEventType.MERGED,
+                outcome="completed",
+                actor="merge_queue",
+                detail=detail,
+            )
+        elif action == "blocked_forbidden":
+            record_lifecycle_terminal(
+                store=run_history_store,
+                repo_id=repo_id,
+                prd_path="",
+                issue_number=outcome.issue_number,
+                trigger="merge_queue",
+                event_type=LifecycleEventType.BLOCKED,
+                outcome="blocked",
+                actor="merge_queue",
+                detail=detail,
+            )
+        else:
+            record_lifecycle_event(
+                store=run_history_store,
+                repo_id=repo_id,
+                prd_path="",
+                issue_number=outcome.issue_number,
+                trigger="merge_queue",
+                event_type=LifecycleEventType.MERGE_STARTED,
+                actor="merge_queue",
+                event_key=f"merge_started:{outcome.issue_number}:{action}",
+                detail=detail,
+            )

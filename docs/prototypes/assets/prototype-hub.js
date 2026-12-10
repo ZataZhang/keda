@@ -118,7 +118,7 @@
     },
     {
       id: 'lifecycle-agent-matrix', title: '工作流与执行器设置', project: 'keda', module: 'Console 设置', system: 'Keda Console',
-      form: 'code-native', version: 'v3.3', updatedAt: '2026-11-24', availability: 'available', validationLevel: '交互原型',
+      form: 'code-native', version: 'v3.4', updatedAt: '2026-12-10', availability: 'available', validationLevel: '交互原型',
       primaryFlow: '从两条工作流点击角色，在右侧抽屉查看继承来源或换绑模型预设，然后预览保存差异。',
       description: '沿用已有设置原型的全局与仓库作用域。代码交付展示修复和收尾回路，讨论与内容生成展示两个角色，独立问答另有入口。保存生成 TOML 差异预览。',
       preview: './assets/lifecycle-agent-matrix/workflow-concepts/current-drawer.png', entry: './lifecycle-agent-matrix.html?screen=lifecycle-settings', source: './lifecycle-agent-matrix/',
