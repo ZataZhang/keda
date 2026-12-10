@@ -248,27 +248,27 @@ def test_workflow_supervisor_without_repair_edge_blocks_real_adapter(tmp_path: P
     )
     with (
         patch(
-            "backend.engines.agent_runner.workflow_capability_executors.attach_prd_lifecycle_overrides",
+            "backend.engines.agent_runner.workflow_capability_supervision.attach_prd_lifecycle_overrides",
             return_value=issue,
         ),
         patch(
-            "backend.engines.agent_runner.workflow_capability_executors.resolve_issue_branch",
+            "backend.engines.agent_runner.workflow_capability_supervision.resolve_issue_branch",
             return_value="issue-1",
         ),
         patch(
-            "backend.engines.agent_runner.workflow_capability_executors.get_head_sha",
+            "backend.engines.agent_runner.workflow_capability_supervision.get_head_sha",
             return_value="abc123",
         ),
         patch(
-            "backend.engines.agent_runner.workflow_capability_executors.has_changes",
+            "backend.engines.agent_runner.workflow_capability_supervision.has_changes",
             return_value=False,
         ),
         patch(
-            "backend.engines.agent_runner.workflow_capability_executors.evaluate_pr_supervision_once",
+            "backend.engines.agent_runner.workflow_capability_supervision.evaluate_pr_supervision_once",
             return_value=_rework_decision(config),
         ),
         patch(
-            "backend.engines.agent_runner.workflow_capability_executors.execute_pr_rework_once"
+            "backend.engines.agent_runner.workflow_capability_supervision.execute_pr_rework_once"
         ) as repair,
         patch.object(adapter, "_worktree", return_value=tmp_path),
     ):
@@ -282,7 +282,7 @@ def test_workflow_supervisor_without_repair_edge_blocks_real_adapter(tmp_path: P
 
 @pytest.mark.parametrize("action", ["rebase_pr_branch", "resolve_conflict"])
 def test_repair_action_mapping_preserves_non_ci_actions(action: str) -> None:
-    from backend.engines.agent_runner.workflow_capability_executors import (
+    from backend.engines.agent_runner.workflow_capability_supervision import (
         _DECISION_BY_REPAIR_ACTION,
     )
 
