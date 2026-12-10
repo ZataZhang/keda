@@ -36,12 +36,13 @@ kc daemon --repo-id my-repo
 - 默认每 30 分钟检查一次，可在注册时用 `--every 1h` 或 `--cron` 覆盖。
 - 生成的配方默认附带仓库配置的 `direct_pr` 标签（默认 `direct-pr`），使无 PRD 的巡检 Issue 走直接 Draft PR 通道（跳过 Pre-PR Review、独立 verifier 与 inline post-PR supervisor，避免巡检自身长时间审核或卡在 `pre_pr_review_repair`），仍保留本地验证命令、禁止路径扫描、PR CI 与人工合并把关。
 - 两类队列都为空时跳过，不创建 Issue、不调用 Agent；每轮仍会执行两次只读 GitHub 查询。
+- 队列非空但所有 open `blocked`/`failed` Issue 的 `(number, updatedAt)` 指纹与上一轮一致时，`pre_command` 会将 `needs_attention` 置为 `0` 并跳过本轮，避免对同一批未变化的待人工处理 Issue 每 30 分钟重复造票。
 - 每类计数最多 1000，用于判断是否需要巡检；达到上限时 Agent 按配方分页读取任务。
 - GitHub 读取失败时显示 `unknown`，在巡检正文保留最多 500 字符的单行错误诊断。
   此时创建诊断 Issue，不能把读取失败视为空队列或据此盲目重试原任务。
-- 复查成功且无剩余工作时，Agent 将处置证据写回巡检 Issue 并关闭它，保持工作区干净。Runner 读回关闭状态后按无改动完成收尾，跳过提交和 PR。
-  队列仍无法完整读取或有待人工决定的事项时，巡检 Issue 保持开启并标记阻塞。实际仓库修复随 Draft PR 交付。
-- 任一上一轮 `loop/<id>` Issue 未关闭时暂停下一轮，包括等待 PR 合并或人工决定。
+- 复查成功且无剩余工作、或仅剩需人工决定的事项（已在原 Issue 留下证据与最小待决项）时，Agent 将处置证据写回巡检 Issue 并关闭巡检 Issue，保持工作区干净（不再把巡检 Issue 自身标为阻塞留给维护者二次清理）。Runner 读回关闭状态后按无改动完成收尾，跳过提交和 PR。
+  仅当队列自身仍无法完整读取（`unknown`）时，巡检 Issue 才保持开启并标记阻塞。实际仓库修复随 Draft PR 交付。
+- 任一上一轮 `loop/<id>` Issue 未关闭时暂停下一轮，包括等待 PR 合并或诊断读取故障。
   维护者须处理该 Issue 后关闭或合并对应 PR，调度才会继续。
 - daemon 停止或机器关机期间不执行；配置持久保存，恢复运行后按现有 loop 规则补发一次。
 
