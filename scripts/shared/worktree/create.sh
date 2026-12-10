@@ -436,6 +436,76 @@ install_python_dependencies() {
     return 0
 }
 
+seed_worktree_testmondata() {
+    # 从主仓库拷贝 .testmondata 作为增量测试冷启动种子，避免新 worktree 首次
+    # `just test` 全量单核重跑。使用 sqlite3.Connection.backup 生成一致性快照，
+    # 兼容主库处于 WAL 模式且仍有并发读写的场景；失败时仅警告，不阻断创建。
+    local source_root_path="$1"
+    local target_abs_path="$2"
+
+    if [ -z "$source_root_path" ] || [ -z "$target_abs_path" ]; then
+        return 0
+    fi
+    if [ "${WORKTREE_SKIP_TESTMON_SEED:-false}" = "true" ]; then
+        return 0
+    fi
+
+    local source_testmon_path="$source_root_path/.testmondata"
+    local target_testmon_path="$target_abs_path/.testmondata"
+
+    if [ ! -f "$source_testmon_path" ] || [ -e "$target_testmon_path" ]; then
+        return 0
+    fi
+
+    local python_bin=""
+    if command_exists python3; then
+        python_bin="python3"
+    elif command_exists python; then
+        python_bin="python"
+    else
+        echo "⚠️ 未找到 python，跳过 .testmondata 预热。"
+        return 0
+    fi
+
+    if "$python_bin" -c '
+import os
+import sqlite3
+import sys
+
+source_path, target_path = sys.argv[1], sys.argv[2]
+tmp_path = f"{target_path}.seed.tmp.{os.getpid()}"
+src_conn = None
+dst_conn = None
+try:
+    src_conn = sqlite3.connect(source_path, timeout=5.0)
+    dst_conn = sqlite3.connect(tmp_path)
+    src_conn.backup(dst_conn)
+    dst_conn.close()
+    dst_conn = None
+    src_conn.close()
+    src_conn = None
+    os.replace(tmp_path, target_path)
+except Exception as exc:
+    sys.stderr.write(f"{exc}\n")
+    sys.exit(1)
+finally:
+    if dst_conn is not None:
+        dst_conn.close()
+    if src_conn is not None:
+        src_conn.close()
+    if os.path.exists(tmp_path):
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+' "$source_testmon_path" "$target_testmon_path"; then
+        echo "✅ 已从源仓库预热 .testmondata 增量测试缓存。"
+    else
+        echo "⚠️ 预热 .testmondata 失败，跳过（不影响 worktree 创建）。"
+    fi
+    return 0
+}
+
 resolve_base_remote_name() {
     local repo_root_path="$1"
     local base_branch_name="$2"
@@ -1080,6 +1150,8 @@ function ai_worktree() {
     if ! install_python_dependencies; then
         return 1
     fi
+
+    seed_worktree_testmondata "$repo_root_path" "$target_abs_path"
 
     # 目标 .env.local 声明了 PostgreSQL/MySQL DATABASE_URL 时才建专用库：此时拒绝回退到共享库。
     # 未声明（如仅使用 SQLite 保存运行数据的仓库）则没有共享库可隔离，跳过建库与迁移而不是失败。
