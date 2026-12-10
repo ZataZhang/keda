@@ -2,8 +2,10 @@
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/562
 
+> ⏸️ **Hold（暂缓）**：2026-12-10 移入 `tasks/hold/`。原因：人工决定先打磨底座，且本 PRD 的系统范式、记忆安全与交互心智与 KedaCode 的核心定位相冲 —— (1) 用人类 IM 群聊模拟 Agent 协同是拟人化陷阱，`project_group` / `task_group` 以非结构化聊天替代结构化任务派发，不如主 Agent 以 Tool / Sub-agent 形式调用另一名员工（明确输入、结构化结果）；(2) FR-4 把多 Agent 群聊中相互附和形成的伪共识免审批写入 `LoopMemory`，会形成「伪共识 → 污染长期记忆 → 腐蚀后续单聊」的负向飞轮；(3) FR-3「老板旁观 + 空降」把人从人工传话筒变成盯多个后台小群的微管理监工，破坏「任务丢进队列、安心等结果」的低打扰心智；(4) 在 KedaCode 内自建半套 IM 平台状态机会挤占 Agent 核心执行力，重度 IM 交互宜经 Webhook 交给外部成熟产品；(5) PRD 推演自洽不等于真实使用中必要。**先行验证的轻量替代**：员工通过标准工具把子任务异步委派给另一名员工，只传任务单和交付物，不建多轮对话群。**解除条件**：轻量委派模式实际运行后确认「单次委派不够用，员工之间必须围绕模糊需求多轮来回」，届时先按实际使用经验修订本 PRD 的群聊边界与护栏，再 `git mv` 回 `tasks/pending/`。详见 Issue #562 的暂缓评论。
+
 > 🚦 **交付前置**：依赖 [P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md](../archive/P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md)（切面 1 MVP，需先落地 `EmployeeProfile`、`VirtualActor`、统一 `Channel` 与 Webhook 契约）。
-> ⏳ **验收状态**：Part A 已确认，待前置切面 1 合并后进入实施。
+> ⬜ **验收状态**：未开工（Hold，暂缓执行）。
 
 Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 §2 的确认框属于用户，确认后即可进入实施。
 
@@ -187,3 +189,4 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 ## 13. Decision Log & Change Log
 
 - **2026-12-09**：按用户要求同步创建切面 2（群组协作）PRD 初稿，明确依赖切面 1 MVP，待用户在 Part A §1 与 §2 确认。
+- **2026-12-10（Type: doc）**：移入 `tasks/hold/`，暂缓执行；先验证轻量委派模式（只传任务单与交付物，不建多轮对话群），确认不够用后再修订本 PRD 并移回排期。
