@@ -19,6 +19,7 @@ from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
 from backend.core.shared.interfaces.github_api_budget import IGitHubApiBudget
+from backend.core.shared.interfaces.runner_claim_guard import clear_active_runner_claim_guard
 from backend.core.shared.interfaces.runner_console import IBacklogStore, IRunHistoryStore
 from backend.core.shared.interfaces.loop_scheduler import ILoopClock, ILoopStateStore
 from backend.core.shared.interfaces.runner_live_view import IRunnerLiveView
@@ -479,6 +480,8 @@ def _run_daemon_review_stage(
             context.repo_id,
             exc,
         )
+    finally:
+        clear_active_runner_claim_guard()
 
 
 def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
@@ -812,6 +815,8 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                     context.repo_id,
                     exc,
                 )
+            finally:
+                clear_active_runner_claim_guard()
             has_in_flight_issues = bool(execution_slots.in_flight_issue_numbers())
             if context.config.daemon.hosted_maintenance_enabled and has_in_flight_issues:
                 _logger.info(

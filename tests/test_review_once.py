@@ -1464,3 +1464,53 @@ def test_review_once_runs_supervisor_after_rework_terminal_marker(phase: str) ->
 
     assert outcome == "waiting_for_checks"
     run_cycle.assert_called_once()
+
+
+def test_execute_supervisor_rework_clears_claim_guard_on_failure() -> None:
+    """返工异常退出时必须清理当前线程的认领守卫，避免污染 daemon 后续任务。"""
+    from backend.core.shared.interfaces.runner_claim_guard import (
+        assert_active_runner_claim_owned,
+        set_active_runner_claim_guard,
+    )
+    from backend.core.shared.models.agent_runner import ReviewEventMarker
+    from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+    from backend.core.use_cases.review_once import _execute_supervisor_rework
+
+    config = AppConfig()
+    issue = IssueSummary(
+        number=563, title="T", url="U", body="B", labels=(config.labels.supervising,)
+    )
+    client = FakeGitHubClient()
+    marker = ReviewEventMarker(
+        version=1,
+        phase="pending_rework",
+        cycle=1,
+        head_sha="abc123",
+        pr_branch="issue-563",
+    )
+
+    def _fail_with_leaked_guard(**_: object) -> None:
+        def _stale_guard() -> None:
+            raise ClaimLeaseLost("Issue #563 claim lease was lost; refusing delivery.")
+
+        set_active_runner_claim_guard(_stale_guard)
+        raise ClaimLeaseLost("Issue #563 claim lease was lost; refusing delivery.")
+
+    with (
+        patch(
+            "backend.core.use_cases.review_once._process_running_rework",
+            side_effect=_fail_with_leaked_guard,
+        ),
+        pytest.raises(ClaimLeaseLost),
+    ):
+        _execute_supervisor_rework(
+            issue=issue,
+            repo_path=Path("."),
+            config=config,
+            supervisor_agent="codex",
+            github_client=client,
+            process_runner=FakeProcessRunner(),
+            marker=marker,
+        )
+
+    assert_active_runner_claim_owned()

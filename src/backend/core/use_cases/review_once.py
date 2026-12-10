@@ -12,6 +12,7 @@ from backend.core.shared.interfaces.agent_runner import (
     IGitHubClient,
     IProcessRunner,
 )
+from backend.core.shared.interfaces.runner_claim_guard import clear_active_runner_claim_guard
 from backend.core.shared.interfaces.runner_console import IRunHistoryStore
 from backend.core.shared.interfaces.runner_live_view import NoOpRunnerLiveView
 from backend.core.shared.models.agent_runner import (
@@ -321,9 +322,11 @@ def _execute_supervisor_rework(
             exc,
         )
         return "skipped_rework_claim_lost"
-    heartbeat = active_coordination_heartbeat()
-    if heartbeat is not None:
-        heartbeat.release_claim(github_client=github_client, issue_number=issue.number)
+    finally:
+        clear_active_runner_claim_guard()
+        heartbeat = active_coordination_heartbeat()
+        if heartbeat is not None:
+            heartbeat.release_claim(github_client=github_client, issue_number=issue.number)
     return "processed_supervisor_rework"
 
 
@@ -872,6 +875,8 @@ def _review_once_body(
                     outcome="marked_failed",
                     actor="review_once",
                 )
+            finally:
+                clear_active_runner_claim_guard()
 
     # Autopilot 启用时运行合并队列：全局 auto_merge 开启则沿用原双开关行为；
     # 否则队列只处理带通用 Issue 授权或单 PRD 显式授权标签的 Issue。
