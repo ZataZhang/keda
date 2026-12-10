@@ -76,14 +76,16 @@ import json, os, pathlib, subprocess, sys, time
 marker = pathlib.Path(sys.argv[1])
 runtime = float(sys.argv[2])
 grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
-marker.write_text(
-    json.dumps({
-        "pid": os.getpid(),
-        "process_group": os.getpgid(0),
-        "grandchild_pid": grandchild.pid,
-    }),
-    encoding="utf-8",
-)
+identity_text = json.dumps({
+    "pid": os.getpid(),
+    "process_group": os.getpgid(0),
+    "grandchild_pid": grandchild.pid,
+})
+# 原子发布：测试以 marker 存在作为 writer 就绪门，先写 staging 再 rename，
+# 避免"文件已创建但 JSON 未写完"时监督把启动中的 writer 杀掉。
+staging = marker.with_name(marker.name + ".partial")
+staging.write_text(identity_text, encoding="utf-8")
+os.replace(staging, marker)
 time.sleep(runtime)
 pathlib.Path(str(marker) + ".finished").write_text("finished", encoding="utf-8")
 """
