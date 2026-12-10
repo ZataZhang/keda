@@ -11,7 +11,7 @@ CLI 入口基于 Typer/Rich：`kc --help` 会展示分组命令、参数和别�
 - **issue create**：从一个或多个 PRD Markdown 文件创建 GitHub Issue，**默认带上 `agent/ready` 直接进队列**（`--no-ready` 可只建 Issue 不排队），并默认在 ready 前发布 PRD；base branch 受保护时可显式用 `--publish-to-issue-branch` 发布到 `issue-<N>`，半完成发布可用 `--recover-issue <N>` 复用原 Issue；也可以用 `--from-prompt "<一句话需求>"` 直接开一条**没有 PRD** 的 Issue（与 PRD 路径参数互斥，生成的正文不含 PRD 锚点，验收小节靠 `--require-validation` 显式开启）
 - **run**：单次轮询执行，**目标必填**——`--issue <N>` 定向处理一个 Issue，或传 PRD 路径（解析其回链 Issue），或显式 `--all-ready` 按优先级处理整个 ready 队列（兼容旧命令 `run-once`；不传目标即用法错误）。可加 `--progress` 获取前台结构化进度事件。daemon 的互斥**只挡队列轮询**：同仓 daemon 在跑时 `--all-ready` 拒绝（`--takeover` 显式接管），`kc run --issue <N>` 照常执行——定向不要求 `agent/ready`，只按认领状态把关；租约仍有效的远端认领即使带 `--takeover` 也不能强制接手（见「显式定向的领取准入」）
 - **batch aggregate**：`kc run --all-ready --aggregate-pr --max-issues <N>` 显式把本轮至少两个已选 Issue 收为一批；分别运行现有任务流程后，只在全部成功时组合、验证并发布唯一总 Draft PR。跨多次运行时可用 `kc pr aggregate --issue <N> --issue <N>` 显式指定成员或重试聚合阶段。普通 `run`、daemon 和 loop 不自动汇总。**同一条聚合资格门对两个入口都一样**：成员 Issue 必须是 open 且已带 `agent/automated-review-passed`，且每个来源 PR 的必需 checks 必须已是 `SUCCESS`；刚发布完的 Issue 通常还停在 `agent/supervising`、Draft PR 的 checks 还是 PENDING，所以单次夜间 `kc run --all-ready --aggregate-pr` 常会在资格阶段被拒，需要等 checks 与标签落定后再补一次 `kc pr aggregate --issue ...`（见「批次聚合的资格门与两次调用」）。
-- **daemon**：常驻进程，按指定间隔循环执行 `run-once`；是**唯一**运行 Backlog 自动推进阶段的地方，可用 `--autopilot` / `--no-autopilot` 按次覆盖配置（只影响调度，不影响自动合并）。每轮领取 ready 队列后还会按 `daemon.review_interval_seconds` 推进一次 Autopilot 合并队列，推进发 PR 后停在 `agent/supervising` / `agent/review` 的 Issue；本机正在执行的 Issue 不参与
+- **daemon**：常驻进程，按指定间隔循环执行 `run-once`；是**唯一**运行 Backlog 自动推进阶段的地方，可用 `--autopilot` / `--no-autopilot` 按次覆盖配置（只影响调度，不影响自动合并）。每轮领取 ready 队列后还会按 `daemon.review_interval_seconds` 推进一次 Autopilot 合并队列，只处理带 `agent/automated-review-passed`（配置项 `labels.review`）的 Issue；发 PR 后停在 `agent/supervising` 的 Issue 由工作流的 `supervisor` / `repair_pr` 节点经 daemon 每轮恢复推进，不在合并队列候选里；本机正在执行的 Issue 不参与
 - **ask**：受限自然语言决策入口，默认只生成计划，确认后执行白名单动作
 - **worktree cleanup**：清理 GitHub Issue 已关闭、远端分支已删除但本地仍残留的 `issue-<number>` 分支和 KedaCode worktree
 
@@ -183,7 +183,7 @@ kc schema --json | jq '.commands[] | select(.name=="issue list") | .options[] | 
 
 人工待办标签 `human/awaiting-review` 与 AI 执行状态相互独立：当前策略要求人审时会添加；自动合并获准但 PRD 仍有待人工验收项时，合并队列也会添加。它只表示存在人工待办，不会因为自动合并开关打开就被清除；合并队列确认 PRD 签核完成且文件已归档后清除，策略要求人工审阅的标签则随 Issue 离开自动审查通过状态清除。
 
-升级后，review daemon 会在处理仍带旧 `agent/review` 的开放 Issue 时清理旧标签；若它是唯一 workflow state，则迁移为 `agent/automated-review-passed` 并按当前策略补上人工待办标签；若另有一个状态，则保留那个状态。若还存在多个冲突状态，daemon 会保留 Issue 并记录告警。
+旧 `agent/review` 标签不再有自动迁移：review daemon 已随工作流化下线，现在只有状态流转会把 `agent/review` 作为互斥旧状态一并清理。仍单独带 `agent/review` 的开放 Issue 不会被合并队列或工作流自动接手，需要人工改贴 `agent/automated-review-passed`（或按当前状态改贴对应标签）后才能继续推进。
 
 工具路由标签（`agent/codex`、`agent/claude`、`agent/kimi`）、类型标签（`type/*`）等非 workflow labels 不会被清理。发布档位标签 `direct-pr` 也属于这一类：状态流转不会替它"消档"，只有认领者在确认 Draft PR 后显式消费它。
 
@@ -766,7 +766,7 @@ Agent command failed for Issue #19; asking agent to recover (1/5).
 
 ### Fix Agent 与 Recovery Agent
 
-在把 agent 修改提交进仓库前，runner 会先运行 `verification_commands`。为了让 agent 从一开始就清楚交付门禁，**首次实现 prompt、Fix Agent prompt、Recovery Agent prompt 都会包含 verification 上下文**：
+在把 agent 修改提交进仓库前，runner 会先运行 `verification_commands`（本轮仅纯 Markdown 改动时跳过这次提交前验证，staging 后的验证仍运行）。为了让 agent 从一开始就清楚交付门禁，**首次实现 prompt、Fix Agent prompt、Recovery Agent prompt 都会包含 verification 上下文**：
 
 - 首次实现 prompt 会列出完整的 `verification_commands` 列表，让 agent 在写代码时就知道最终要通过哪些检查。
 - Fix Agent 和 Recovery Agent 会附带具体的失败命令、exit code、stdout/stderr，而不是只给一句抽象描述。
@@ -3983,7 +3983,7 @@ daemon 软门禁与合并队列自动勾选共用同一份 marker 契约，一�
 - `commit-request.json` 必须提供 `commit_message`；pre-PR reviewer 可额外提供 `verdict`、`summary` 和 `findings_*` 元数据作为空提交兜底。runner 会校验当前 branch 未变化、删除请求文件、检查 `forbidden_path_patterns`（例外覆盖也会生效），再执行 `git add -A` 和 `git commit`
 - `commit_message` 里的 subject 与 body 都会交给 Git（`sanitize_commit_message` 保留段落，最多 2000 字符并按整行收敛）；首行超过 72 字符时在**词边界**折进正文，不再像早期版本那样把整条信息压成一行、在词中间截断（Issue #326 巡查到的 200 字符标题）。提交规范见 `docs/ai-standards/tooling.md`：英文 Conventional Commits、标题 ≤72 字符、正文写 why，并带上目标 Issue 编号
 - 不同仓库应在 `verification_commands` 中配置自己的验证命令，例如 `just test`、`npm test`、`pnpm lint` 或 `make test`
-- runner 会在提交前先运行一次 `verification_commands`；发现未提交变更并执行 `git add -A` 后，会再次运行同一组验证命令，覆盖依赖 staged 状态的 commit hook 或测试标记
+- runner 会在提交前先运行一次 `verification_commands`；本轮工作区与提交**仅包含纯 Markdown（`.md`）改动**时跳过这次提交前验证（只记 INFO 日志），staging 后的那次验证仍照常运行。发现未提交变更并执行 `git add -A` 后，会再次运行同一组验证命令，覆盖依赖 staged 状态的 commit hook 或测试标记
 - 如果验证过程结束后工作区还剩下任何 `git add -A` 仍会 stage 的内容，runner 会在安全路径校验后补一次 `git add -A`，避免 `.last_tested_commit` 指向 working tree 而 commit hook 检查到过期 staged tree。探测口径（`_verification_left_unstaged_worktree_changes`）覆盖两类残留：formatter / lint 自动修复的**已跟踪**文件（`git diff --quiet`），以及门禁自己生成、**未跟踪且未被 gitignore** 的新文件（`git ls-files --others --exclude-standard`，如新增快照或 golden 文件）。第二类曾是 `check-test-flag` 硬失败的盲区：`just test` 写标记用的路径集包含未跟踪未 ignore 的文件，而 commit 钩子比对 staged 树，只补 `git add -u` 时这些新文件永远进不了索引，钩子会给出「请运行 `git add -A` 归一」——恰好是 runner 漏做的那一步。判定与首次入索引的 `git add -A` 同口径，被 gitignore 的构建产物两边都看不见，因此不会被卷进提交
 - Agent CLI 非零退出或任一验证失败时，runner 最多按 `max_recovery_attempts` 重新调用同一个 Agent；每次 recovery 前会等待 `recovery_retry_delay_seconds` 秒，并把失败摘要以及失败命令的 exit code、stdout、stderr 放入 Fix Agent / Recovery Agent prompt；首次实现 prompt 也会预先列出完整的 `verification_commands` 并提醒检查项目规范，让 Agent 在写代码阶段就了解交付门禁。Agent 修复后仍只能写 commit request，不能直接提交
 - attempt history 记录 `UNCOMMITTED_CHANGES`、`NO_COMMITS`、`VERIFICATION_FAILED`、`AGENT_ERROR`、`UNRECOVERABLE`、`HUMAN_ACTION_REQUIRED`、`RECOVERY_STALLED` 等失败类别；不可恢复错误与检查明确要求人类决定的阻塞会立即终止 recovery loop
@@ -4348,6 +4348,7 @@ per-repo overview JSON 与 `scanned_at`），因此即使 `gh` 慢或断网也�
 
 - 循环由 `kc console` 的 FastAPI lifespan 启动与回收（进程内唯一），导入路由模块不会产生任何线程。
 - 每个周期对当前启用仓库做一次全量扫描（仍走 `GET /overview` 的同一套构建逻辑），把**已经构建好的** payload 直接写回快照，不为写库重复扫描。
+- 两次全量扫描之间，调度器每 20 秒对**活跃任务**做一次 ETag 条件轮询：对每个活跃 Issue 及其关联 PR head 的 check-runs 发带 `If-None-Match` 的条件请求，`304` 不消耗 GitHub 限流配额；任一目标变化时只对该 Issue 触发一次定向刷新（等同于卡片上的「同步此任务」），不做全仓扫描。首次见到的目标只记录 ETag、不触发刷新。该短轮询同样受自动同步开关约束，关闭后不再运行。
 - 同一仓库同一时刻只允许一次扫描：周期同步与手动远端同步共用一个按仓库协调器，不同仓库可并行。
 - 全新环境没有快照时，由后端幂等触发一次首扫，前端只显示"尚未同步/正在同步"并轮询结果，不会重复创建扫描任务。
 - 同步或写库失败时保留该仓库的旧快照、其余仓库照常更新，失败进入 job/批次状态并记日志，不伪装成刷新成功。
@@ -4367,7 +4368,8 @@ PATCH  /api/v1/agent-runner/console/monitor/settings   {sync_enabled, sync_inter
 
 `sync_interval_seconds` 合法区间为 300–3600 秒（5 分钟下限），两个字段都必填。下限不是
 随手取的：每轮同步包含队列、评论、关联 PR 与检查状态等多次 GitHub REST 查询，实际调用量随
-Issue 数量、关联 PR、分页和重试变化，并与 daemon 和其他 kc 操作共享 API 配额。保存成功后后端立即唤醒
+Issue 数量、关联 PR、分页和重试变化，并与 daemon 和其他 kc 操作共享 API 配额。20 秒活跃任务
+轮询走条件请求，未变化时 `304` 不耗配额，但变化的目标会触发真实 REST 读取，估算配额时须计入。保存成功后后端立即唤醒
 调度循环，按新间隔重算下一次运行时间；关闭自动同步后不再有任何后台扫描，手动远端同步仍可用。
 这份设置是全局的：它同时约束 Dashboard 概览与 Backlog 列表两条后台同步循环
 （见「Backlog（待办队列）→ 本地快照与后台刷新」），两条循环共享设置但各自独立调度。
@@ -6569,12 +6571,15 @@ kc issue dependencies set 199 --depends-on 198 --sequence via-main
 
 `stack` 仅支持一个上游；`via-main` 可重复传 `--depends-on`。
 `set` 只允许开放且未执行、未进入评审或故障状态的 Issue，拒绝自依赖和非法编号。
-它保留 Issue 的其他正文，更新依赖标记，并用 Runner 的真实依赖判定重新设置 ready/waiting。
+它保留 Issue 的其他正文，更新依赖标记，并按真实依赖判定设置 waiting；已有的队列就绪状态会被保留：
+原本带 `agent/ready`（或带 `queue_ready` 发布元数据的 `agent/waiting`）的 Issue 即使新上游未满足也保留
+`agent/ready`，此时 ready 与 waiting 并存，由 runner 之后重新判定；原本既非 ready 也非 waiting 的
+Issue 在依赖满足时不会被重新贴 ready。
 关联 PRD 时同时更新本地 Delivery Dependencies，在隔离 worktree 中只提交该 PRD，
 普通推送到任务分支并更新 Issue 的固定 PRD 提交链接；不修改当前分支历史。
 远端 PRD 必须与修改前本地内容一致，或已等于本次目标内容，否则报告冲突并保留远端。
 执行期间先移除 ready/waiting；失败会保持出队并给出错误，检查后可重跑相同命令。
-输出包含 `issue_number`、`depends_on`、`sequence`、`status_label`、`prd_path`、`prd_commit`；
+输出包含 `issue_number`、`depends_on`、`sequence`、`status_label`（可为 `null`：依赖满足但原本未就绪时不贴状态标签）、`prd_path`、`prd_commit`；
 参数或状态拒绝使用退出码 2，执行故障使用退出码 1。命令成功后尽力刷新本机看板并唤醒可运行任务。
 
 

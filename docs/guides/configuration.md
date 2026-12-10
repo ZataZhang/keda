@@ -44,12 +44,17 @@
 - `WORKTREE_SKIP_FRONTEND_INSTALL`
   - 仅在 `WORKTREE_FRONTEND_STRATEGY=install-per-worktree` 时生效。
   - 设为 `true` 后，跳过前端依赖安装步骤。
+- `WORKTREE_SKIP_TESTMON_SEED`
+  - 默认情况下，创建 worktree 时会用 sqlite3 backup 把主仓库的 `.testmondata` 复制到新 worktree，作为增量测试（pytest-testmon）的种子缓存，让首次 `just test` 不必全量重跑。
+  - 设为 `true` 后跳过该复制；种子复制失败只告警，不阻断创建。
+  - 注意：带种子缓存的新 worktree 首次 `just test` 可能因增量选择而少跑或不跑测试，验证证据须按测试规范核对实际执行范围。
 
-创建完成后，`just worktree` 会根据仓库名、分支名与短哈希生成唯一的 PostgreSQL
-数据库名，改写新 worktree `.env.local` 中的 `DATABASE_URL`，再创建数据库并执行
-Alembic 迁移（如仓库存在 `alembic.ini`）。该流程使用严格模式：`.env.local` 未配置
-PostgreSQL URL、数据库无法创建或迁移失败时，worktree 创建命令会失败，避免多个
-worktree 意外共用同一数据库。开发服务与 E2E 测试共用该 worktree 专用数据库。
+创建完成后，`just worktree` 会检查新 worktree `.env.local` 的 `DATABASE_URL`：仅当声明了
+PostgreSQL 或 MySQL URL 时，才根据仓库名、分支名与短哈希生成唯一的数据库名，改写
+`DATABASE_URL`，再创建数据库并执行 Alembic 迁移（如仓库存在 `alembic.ini`）。该流程使用严格模式：
+已声明 PostgreSQL/MySQL URL 但数据库无法创建或迁移失败时，worktree 创建命令会失败，避免多个
+worktree 意外共用同一数据库；未声明（如仅用 SQLite 保存运行数据的仓库）则跳过建库与迁移，不会失败。
+开发服务与 E2E 测试共用该 worktree 专用数据库。
 
 `kc daemon` 也可通过 `[agent_runner.worktree]` 的 `provision_database = true` 在领取
 Issue 后执行同一流程。数据库 URL 支持 PostgreSQL（`postgresql...`）和 MySQL

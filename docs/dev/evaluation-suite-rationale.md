@@ -13,7 +13,7 @@ Agent 可运行 `kc eval suites --json` 获取题库列表，再用 `kc eval sho
   rationale: 防止依赖更新意外撤销已批准执行的 Issue，导致任务从自动队列中消失。
   source: "Issue #579; regression fixed by abe1825e"
 - id: issue-579-review-claim-cleanup
-  prompt: review_once 正常或异常退出以及 daemon pass 退出时，都必须清理本轮持有的 active claim guard；清理本轮认领不能影响其他仍活动的认领。
+  prompt: daemon 合并队列/评审阶段与 daemon pass 退出（正常或异常）、以及 per-issue worker 入口退出时，都必须清理本轮持有的 active claim guard；清理本轮认领不能影响其他仍活动的认领。（review_once 入口已下线，现由 run_agent_daemon 与 agent_runner_orchestration_runtime 的 finally 路径承担。）
   check_recipe: uv-pytest
   rationale: 防止异常退出遗留认领守卫，永久阻止后续 reviewer 或 daemon 继续处理任务。
   source: "Issue #579; regression fixed by 385810de"
