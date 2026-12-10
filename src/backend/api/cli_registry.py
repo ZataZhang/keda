@@ -79,11 +79,9 @@ from backend.core.use_cases.daemon_single_instance import daemon_lock_dir
 from backend.core.use_cases.repository_registry import remove_registry_repository
 
 # ``ProcessSupervisor`` stores ``kind`` as the string value of the enum member
-# (``RunnerProcessKind.DAEMON.value`` / ``RunnerProcessKind.REVIEW_DAEMON.value``),
-# not as the enum member itself, so registry commands compare against these
-# literal values directly.
+# (``RunnerProcessKind.DAEMON.value``), not as the enum member itself, so
+# registry commands compare against this literal value directly.
 _DAEMON_KIND = RunnerProcessKind.DAEMON.value
-_REVIEW_DAEMON_KIND = RunnerProcessKind.REVIEW_DAEMON.value
 if TYPE_CHECKING:
     import argparse
 
@@ -248,7 +246,6 @@ def _run_registry_list_command(
         table.add_column("display_name")
         table.add_column("path", overflow="fold")
         table.add_column("daemon", style="green")
-        table.add_column("supervise-daemon", style="green")
 
         for entry in registry_entries:
             repo_running = running.get(entry.repo_id, {})
@@ -257,7 +254,6 @@ def _run_registry_list_command(
                 entry.display_name or "",
                 entry.path,
                 _format_process_status(repo_running, _DAEMON_KIND),
-                _format_process_status(repo_running, _REVIEW_DAEMON_KIND),
             )
 
         table.caption = _format_runtime_source_caption()
@@ -271,9 +267,6 @@ def _run_registry_list_command(
                 "display_name": entry.display_name or "",
                 "path": entry.path,
                 "daemon": _machine_process_status(running.get(entry.repo_id, {}), _DAEMON_KIND),
-                "review_daemon": _machine_process_status(
-                    running.get(entry.repo_id, {}), _REVIEW_DAEMON_KIND
-                ),
             }
             for entry in registry_entries
         ]
@@ -286,7 +279,7 @@ def _run_registry_list_command(
 
 
 def _run_registry_start_command(parsed: argparse.Namespace, process_runner: IProcessRunner) -> int:
-    """为已注册仓库启动 daemon 和 supervise-daemon。"""
+    """为已注册仓库启动 daemon。"""
     settings = load_fresh_agent_runner_settings()
     supervisor = create_process_supervisor()
     runner_command = settings.console.runner_command
@@ -322,10 +315,7 @@ def _run_registry_start_command(parsed: argparse.Namespace, process_runner: IPro
                 f"[yellow]Skipping unresolvable repository '{failure.repo_id}': {failure.error}[/]"
             )
 
-    # daemon 已内置 PR 值守；独立 supervise-daemon 只在显式要求时启动。
     kinds = [RunnerProcessKind.DAEMON]
-    if getattr(parsed, "with_review_daemon", False) and not parsed.no_review_daemon:
-        kinds.append(RunnerProcessKind.REVIEW_DAEMON)
 
     exit_code = 0
     spawn_cwd = resolve_registry_config_toml_path().parent
@@ -364,13 +354,11 @@ def _run_registry_start_command(parsed: argparse.Namespace, process_runner: IPro
 
 
 def _run_registry_stop_command(parsed: argparse.Namespace, process_runner: IProcessRunner) -> int:
-    """Stop daemon and supervise-daemon for registered repositories."""
+    """Stop the daemon for registered repositories."""
     supervisor = create_process_supervisor()
     records = supervisor.list_processes()
 
     target_kinds = {_DAEMON_KIND}
-    if not parsed.no_review_daemon:
-        target_kinds.add(_REVIEW_DAEMON_KIND)
 
     matched_records = []
     for record in records:
@@ -441,10 +429,7 @@ def _restart_daemons(repo_id: str, repo_path: Path, process_runner) -> int:
     runner_command = settings.console.runner_command
 
     for record in supervisor.list_processes():
-        if record.repo_id == repo_id and record.kind in (
-            _DAEMON_KIND,
-            _REVIEW_DAEMON_KIND,
-        ):
+        if record.repo_id == repo_id and record.kind == _DAEMON_KIND:
             try:
                 stop_runner_process(
                     process_id=record.process_id,
@@ -492,7 +477,7 @@ def _run_daemon_status_command(
     repo_id: str | None,
     repo_override: str | None,
 ) -> int:
-    """Show running daemon and supervise-daemon processes for selected repos."""
+    """Show running daemon processes for selected repos."""
     from rich.table import Table
 
     fmt = resolve_output_format(parsed)
@@ -525,14 +510,14 @@ def _run_daemon_status_command(
         if (
             record.status == "running"
             and record.repo_id in target_repo_ids
-            and record.kind in (_DAEMON_KIND, _REVIEW_DAEMON_KIND)
+            and record.kind == _DAEMON_KIND
         ):
             running_records.append((record, True))
     for record in supervisor.list_unmanaged_processes(registry_entries):
         if (
             record.status == "running"
             and record.repo_id in target_repo_ids
-            and record.kind in (_DAEMON_KIND, _REVIEW_DAEMON_KIND)
+            and record.kind == _DAEMON_KIND
         ):
             running_records.append((record, False))
 
@@ -544,7 +529,7 @@ def _run_daemon_status_command(
         return 0
 
     # 实际生效的并行上限由 daemon 每次轮询写出（含只有 daemon 自己知道的 --concurrency）；
-    # supervise-daemon 没有这个概念，读不到时为 None。
+
     status_lock_dir = daemon_lock_dir(runner_settings.console.process_registry_path)
     parallel_limit_by_repo_id: dict[str, DaemonParallelLimitStatus | None] = {
         record.repo_id: read_daemon_parallel_limit_status(status_lock_dir, record.repo_id)
@@ -1000,7 +985,7 @@ def _run_logs_command(
     repo_id: str,
     repo_override: str | None,
 ) -> int:
-    """打印受管 daemon / supervise-daemon 进程的最近日志。
+    """打印受管 daemon 进程的最近日志。
 
     With ``--issue <N>``, read the per-Issue agent output log instead of a
     managed process log. The two modes are mutually exclusive.
@@ -1031,15 +1016,10 @@ def _run_logs_command(
     context = contexts[0]
 
     requested_kind = getattr(parsed, "kind", None)
-    kind = (
-        _REVIEW_DAEMON_KIND
-        if requested_kind == "supervise_daemon"
-        else requested_kind or _DAEMON_KIND
-    )
-    if kind not in (_DAEMON_KIND, _REVIEW_DAEMON_KIND):
+    kind = requested_kind or _DAEMON_KIND
+    if kind != _DAEMON_KIND:
         raise CliError(
-            f"Unsupported --kind value: {kind!r}. "
-            f"Use '{_DAEMON_KIND}' or 'supervise_daemon' (legacy alias: 'review_daemon').",
+            f"Unsupported --kind value: {kind!r}. Use '{_DAEMON_KIND}'.",
             code=ExitCode.USAGE,
             suggestion=f"kc logs --kind {_DAEMON_KIND}",
         )

@@ -20,7 +20,7 @@ Console API 进程与 runner 进程通过
   ``cancelled_by_human`` 交接评论，并把 fresh-read 的 PR 编号回写控制行供界面使用。
   **绝不**产生或复用任何 verdict 语义。
 - **闸门观测**：:func:`autopilot_hold_blocks` 供 post-PR supervisor、
-  review_once、merge queue 三个入口 fail closed——解析不出归属仓库时同样落闸。
+  merge queue 等入口 fail closed——解析不出归属仓库时同样落闸。
 
 边界与既有约定一致：GitHub labels / PR 仍是交付事实源，控制行只承载控制面
 状态；交班的 GitHub 副作用逐段 best-effort——闸门随接管请求 CAS 已经落下，
@@ -421,7 +421,7 @@ def discard_stale_verdict(
 
     PRD §7.6："不应用旧 verdict 或启动后续自动阶段"。控制行仍是本轮
     ``verifier_completed`` 时同语句置 ``autopilot_hold``——此后 supervisor /
-    review_once / merge queue 一律 fail closed，直到当前 HEAD 出现全新 GREEN。
+    merge queue 一律 fail closed，直到当前 HEAD 出现全新 GREEN。
 
     ``verifier_run_id`` 与 ``verdict_input_sha`` 必须同时匹配产出该 verdict 的
     控制行，才允许改写：不匹配说明新一轮已重新登记，过期 verdict 不得把新运行
@@ -710,7 +710,7 @@ def finalize_verifier_takeover(
     # 交班同时落 review 状态与人工待办标签（PRD FR-3 / rv-1 expected）：接管的语义是
     # "这件事交给人"，而 synchronize_human_review_label 会跳过带自动合并授权的 Issue
     # （auto-merge 或 prd-auto-merge）——若不在交班时直接补待办，autopilot_hold 虽已闸住
-    # supervisor、review_once 与 merge queue，界面上却没有任何人工待办可寻。
+    # supervisor 与 merge queue，界面上却没有任何人工待办可寻。
     try:
         github_client.edit_issue_labels(
             issue.number,

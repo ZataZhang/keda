@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import time
 from functools import partial
@@ -13,7 +14,11 @@ from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
 from backend.core.shared.models.agent_model_preset import resolve_model_selection
-from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+from backend.core.shared.models.agent_runner import (
+    AppConfig,
+    FindingDetail,
+    IssueSummary,
+)
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
 from backend.core.use_cases.agent_invocation_tracing import (
     PHASE_CLOSEOUT,
@@ -50,7 +55,6 @@ from backend.core.use_cases.agent_runner_session_store import (
     resolve_resumable_session_id,
 )
 from backend.core.use_cases.agent_runner_structured_evidence import ValidationEvidenceError
-from backend.core.use_cases.agent_runner_supervisor import _run_supervisor_with_repair_loop
 from backend.core.use_cases.agent_runner_validation import (
     ensure_validation_commands_pass,
     ensure_validation_evidence_ready,
@@ -59,6 +63,7 @@ from backend.core.use_cases.agent_runner_validation import (
 )
 from backend.core.use_cases.agent_runner_verifier_publication import _VerifiedPrPublication
 from backend.core.use_cases.agent_runner_worktree_create import create_or_reuse_worktree
+from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.lifecycle_agent_resolution import (
     attach_prd_lifecycle_overrides,
@@ -73,6 +78,18 @@ from backend.core.use_cases.run_agent_once import (
     has_changes,
     run_agent,
     run_agent_with_prompt,
+)
+from backend.core.use_cases.pr_supervision_nodes import (
+    DECISION_APPROVED,
+    DECISION_BLOCKED,
+    DECISION_FAILED,
+    DECISION_REBASE,
+    DECISION_REPAIR_CI,
+    DECISION_REPAIR_REVIEW,
+    DECISION_RESOLVE_CONFLICT,
+    PrSupervisionDecision,
+    evaluate_pr_supervision_once,
+    execute_pr_rework_once,
 )
 from backend.core.use_cases.run_verifier_agent import ValidationVerdict, run_verifier_gate
 from backend.core.use_cases.workflow_execution import (
@@ -131,6 +148,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             "runner.discussion_wait": self._wait_for_discussion,
             "runner.monitor_ci": self._monitor_pull_request,
             "runner.post_pr_supervisor": self._supervise_pull_request,
+            "runner.repair_pr": self._repair_pull_request,
         }
         if self._capability_id == "tool.command":
             operation = partial(
@@ -845,7 +863,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
     def _supervise_pull_request(
         self, context: WorkflowExecutionContext
     ) -> WorkflowExecutionOutcome:
-        """锁定指定 PR 并交给现有监督策略处理。"""
+        """锁定指定 PR，执行**一次**监督判定，不修改分支。"""
         runtime = self._runtime
         config = runtime.config.for_next_agent_stage()
         if not config.post_pr_supervisor.enabled:
@@ -878,7 +896,7 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
             ):
                 raise RuntimeError("PR 后监督需要与远端 PR 一致的干净工作树。")
             try:
-                _run_supervisor_with_repair_loop(
+                decision = evaluate_pr_supervision_once(
                     issue=issue,
                     worktree_path=worktree_path,
                     config=config,
@@ -888,14 +906,139 @@ class WorkflowCapabilityAdapter(IWorkflowCapabilityExecutor):
                     supervisor_agent=resolve_supervisor_agent(
                         issue, config, "auto", fallback_agent=builder_agent
                     ),
-                    executor_agent=builder_agent,
+                    builder_agent=builder_agent,
                     repo_id=runtime.repository_id,
                 )
             except Exception as exc:
                 if is_unknown_workflow_write(exc):
                     raise WorkflowOutcomeUnknownError(str(exc)) from exc
                 raise
-        return WorkflowExecutionOutcome(result="processed", outputs={"external_id": pr_number})
+        outputs = {
+            "external_id": pr_number,
+            "builder_agent": builder_agent,
+            "head_sha": decision.head_sha,
+            "pr_branch": decision.pr_branch,
+            "repair_action": _REPAIR_ACTION_BY_DECISION.get(decision.decision, ""),
+            "repair_scope": decision.repair_scope,
+            "findings": [dataclasses.asdict(finding) for finding in decision.findings],
+            "summary": decision.summary,
+        }
+        if decision.needs_repair and not self._has_downstream_edge(context, decision.decision):
+            # 工作流没有为「需要修复」接下游修复节点：按 FR-3 转人工，
+            # 既不修改 PR 分支，也不让这一轮静默结束。
+            runtime.github_client.comment_issue(
+                issue.number,
+                "## Agent Runner Auto Repair Not Wired\n\n"
+                f"- Decision: {decision.decision}\n"
+                f"- Summary: {decision.summary or '（无摘要）'}\n"
+                "- Next: 当前工作流没有连接 PR 修复节点，自动修复不会执行；"
+                "需要人工处理，或在工作流里接入 `runner.repair_pr` 节点。",
+            )
+            transition_issue_workflow_state(
+                runtime.github_client, issue.number, config, config.labels.blocked
+            )
+            return WorkflowExecutionOutcome(result="blocked", outputs=outputs)
+        terminal_label = {
+            DECISION_APPROVED: config.labels.review,
+            DECISION_BLOCKED: config.labels.blocked,
+            DECISION_FAILED: config.labels.failed,
+        }.get(decision.decision)
+        if terminal_label is not None:
+            transition_issue_workflow_state(
+                runtime.github_client, issue.number, config, terminal_label
+            )
+        return WorkflowExecutionOutcome(result=decision.decision, outputs=outputs)
+
+    @staticmethod
+    def _has_downstream_edge(
+        context: WorkflowExecutionContext,
+        result: str,
+    ) -> bool:
+        """判断当前节点是否有指向下游的结果连线。"""
+        node_id = context.node.id
+        return any(
+            edge.source == node_id and edge.on_result == result
+            for edge in context.run.frozen_definition.edges
+        )
+
+    def _repair_pull_request(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """执行一次 PR 修复 / 变基 / 解冲突并推送新提交。"""
+        runtime = self._runtime
+        config = runtime.config.for_next_agent_stage()
+        pr_number = context.inputs.get("external_id")
+        head_sha = context.inputs.get("head_sha")
+        pr_branch = context.inputs.get("pr_branch")
+        repair_action = context.inputs.get("repair_action")
+        if not isinstance(pr_number, int):
+            raise TypeError("PR 修复需要上游 PR 编号。")
+        if not isinstance(head_sha, str) or not head_sha:
+            raise TypeError("PR 修复需要上游 PR head SHA。")
+        if not isinstance(pr_branch, str) or not pr_branch:
+            raise TypeError("PR 修复需要上游 PR 分支名。")
+        if not isinstance(repair_action, str) or not repair_action:
+            raise TypeError("PR 修复需要上游修复动作。")
+        builder_agent = context.inputs.get("builder_agent")
+        issue = attach_prd_lifecycle_overrides(
+            runtime.issue,
+            runtime.repository_root,
+            process_runner=runtime.process_runner,
+            git_remote=config.git.remote,
+        )
+        with runtime.github_client.issue_supervision_lock(issue.number) as owns_supervision:
+            if not owns_supervision:
+                raise RuntimeError("该 Issue 已由另一进程监督。")
+            worktree_path = self._worktree()
+            pull_request = runtime.github_client.get_pull_request_context(
+                pr_branch, require_success=True
+            )
+            if pull_request is None or pull_request.number != pr_number:
+                raise RuntimeError("无法确认修复目标仍是该 Issue 的 PR。")
+            process_runner = runtime.process_runner
+            if get_head_sha(worktree_path, process_runner) != pull_request.head_sha:
+                raise RuntimeError("PR 修复需要与远端 PR 一致的工作树 HEAD。")
+            if pull_request.head_sha != head_sha:
+                raise RuntimeError("PR 修复的上游 head SHA 已过期，需要重新判定。")
+            findings = tuple(
+                FindingDetail(**finding)
+                for finding in _decode_findings(context.inputs.get("findings"))
+            )
+            decision = PrSupervisionDecision(
+                decision=_DECISION_BY_REPAIR_ACTION[repair_action],
+                summary=str(context.inputs.get("summary", "")),
+                head_sha=pull_request.head_sha,
+                repair_scope=str(context.inputs.get("repair_scope", "ci")),
+                findings=findings,
+                pr_branch=pr_branch,
+            )
+            try:
+                outcome = execute_pr_rework_once(
+                    issue=issue,
+                    worktree_path=worktree_path,
+                    config=config,
+                    github_client=runtime.github_client,
+                    process_runner=process_runner,
+                    pr_context=pull_request,
+                    decision=decision,
+                    supervisor_agent=resolve_supervisor_agent(
+                        issue, config, "auto", fallback_agent=builder_agent
+                    ),
+                    executor_agent=builder_agent if isinstance(builder_agent, str) else None,
+                )
+            except Exception as exc:
+                if is_unknown_workflow_write(exc):
+                    raise WorkflowOutcomeUnknownError(str(exc)) from exc
+                raise
+        outputs = {
+            "external_id": pr_number,
+            "head_sha": outcome.head_sha,
+            "detail": outcome.detail,
+        }
+        if not outcome.applied:
+            transition_issue_workflow_state(
+                runtime.github_client, issue.number, config, config.labels.blocked
+            )
+            return WorkflowExecutionOutcome(result="blocked", outputs=outputs)
+        return WorkflowExecutionOutcome(result="repaired", outputs=outputs)
 
     def _worktree(self) -> Path:
         """创建或复用该 Issue 的既有隔离工作树。"""
@@ -925,6 +1068,7 @@ def create_workflow_capability_executors(
         "runner.discussion_wait",
         "runner.monitor_ci",
         "runner.post_pr_supervisor",
+        "runner.repair_pr",
     )
     executors: dict[str, IWorkflowCapabilityExecutor] = {
         capability_id: WorkflowCapabilityAdapter(capability_id, runtime)
@@ -933,6 +1077,29 @@ def create_workflow_capability_executors(
     executors["runner.deliberation"] = WorkflowDeliberationAdapter(runtime)
     executors["runner.content_output"] = WorkflowContentOutputAdapter(runtime)
     return executors
+
+
+#: 监督判定结论 → 修复节点动作的映射。
+_REPAIR_ACTION_BY_DECISION: dict[str, str] = {
+    DECISION_REPAIR_CI: "repair_pr_branch",
+    DECISION_REPAIR_REVIEW: "repair_pr_branch",
+    DECISION_REBASE: "rebase_pr_branch",
+    DECISION_RESOLVE_CONFLICT: "resolve_conflict",
+}
+
+#: 修复节点动作 → 监督判定结论的映射。
+_DECISION_BY_REPAIR_ACTION: dict[str, str] = {
+    "repair_pr_branch": DECISION_REPAIR_CI,
+    "rebase_pr_branch": DECISION_REBASE,
+    "resolve_conflict": DECISION_RESOLVE_CONFLICT,
+}
+
+
+def _decode_findings(raw_findings: object) -> list[dict[str, object]]:
+    """把上游节点输出的 findings 明细还原成可用的字典列表。"""
+    if not isinstance(raw_findings, list):
+        return []
+    return [finding for finding in raw_findings if isinstance(finding, dict)]
 
 
 def _select_default_agent(issue: IssueSummary, config: AppConfig) -> str:

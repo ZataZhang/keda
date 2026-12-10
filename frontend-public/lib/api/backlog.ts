@@ -1,6 +1,9 @@
 // Backlog API wrapper for `/api/v1/agent-runner/backlog/*`.
 
 import { get, patch, post } from "./client";
+import { encodePrdPath } from "./path-encoding";
+
+export { encodePrdPath } from "./path-encoding";
 import type {
   PrdLifecycleDetail,
   BacklogGlobalStartResult,
@@ -10,9 +13,7 @@ import type {
   BacklogAutopilotState,
   BacklogPrdEvidenceManifest,
   BacklogCiDelivery,
-  BacklogCiRepairGlobalState,
   BacklogPrdProgress,
-  CiRepairPolicy,
   StartPrdLaunchOptions,
 } from "./types";
 
@@ -64,23 +65,6 @@ export async function updateBacklogSettings(params: {
   return patch(`${BASE_PATH}/settings?repo_id=${encodeURIComponent(params.repoId)}`, body);
 }
 
-/**
- * 把 PRD 相对路径编码为 URL-safe base64（后端按同样的方式解码）。
- *
- * @param prdPath - 相对仓库根目录的 PRD 路径。
- * @returns 带 padding 的 URL-safe base64 字符串；后端 `urlsafe_b64decode` 要求
- *   padding，去掉 `=` 会让长度不是 3 倍数的路径直接 400。
- */
-export function encodePrdPath(prdPath: string): string {
-  const bytes = new TextEncoder().encode(prdPath);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-}
 
 export async function startBacklogPrd(
   repoId: string,
@@ -282,53 +266,6 @@ export async function fetchPrdCiDelivery(params: {
   searchParams.set("repo_id", params.repoId);
   return get(`${BASE_PATH}/prds/${encodedPath}/ci?${searchParams.toString()}`, {
     signal: params.signal,
-  });
-}
-
-/**
- * 读取当前仓库的全局 CI/CD 自动修复开关（fresh load）。
- *
- * @param repoId - 仓库标识。
- * @returns 全局开关值与修复轮数上限。
- */
-export async function fetchBacklogCiRepairGlobal(repoId: string): Promise<BacklogCiRepairGlobalState> {
-  return get(`${BASE_PATH}/ci-repair-global?repo_id=${encodeURIComponent(repoId)}`);
-}
-
-/**
- * 切换当前仓库的全局 CI/CD 自动修复（只改 post_pr_supervisor.auto_repair_ci）。
- *
- * @param params.repoId - 仓库标识。
- * @param params.enabled - 目标开关值；与 Autopilot / auto merge / Fix Agent 不联动。
- * @returns 写后 fresh load 读回的全局状态（不是请求体回显）。
- */
-export async function updateBacklogCiRepairGlobal(params: {
-  repoId: string;
-  enabled: boolean;
-}): Promise<BacklogCiRepairGlobalState> {
-  return patch(`${BASE_PATH}/ci-repair-global`, {
-    repo_id: params.repoId,
-    enabled: params.enabled,
-  });
-}
-
-/**
- * 设置单个 PRD 的 CI 自动修复策略（跟随全局 / 强制开启 / 强制关闭）。
- *
- * @param params.repoId - 仓库标识。
- * @param params.prdPath - 目标 PRD 路径。
- * @param params.value - 三态覆盖值；`inherit` 表示清除显式覆盖。
- * @returns 写后 fresh 回读的 ci_delivery（含 stored/global/effective）。
- */
-export async function updatePrdCiPolicy(params: {
-  repoId: string;
-  prdPath: string;
-  value: CiRepairPolicy;
-}): Promise<BacklogCiDelivery> {
-  const encodedPath = encodePrdPath(params.prdPath);
-  return patch(`${BASE_PATH}/prds/${encodedPath}/ci-policy`, {
-    repo_id: params.repoId,
-    value: params.value,
   });
 }
 

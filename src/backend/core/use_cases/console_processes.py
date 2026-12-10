@@ -5,7 +5,7 @@
 - 从白名单 ``RunnerProcessKind`` 枚举构建 ``kc`` argv —— 永不接受
   调用方传入的原始命令字符串，防注入且审计可枚举。
 - 校验目标仓库在 registry 中且 enabled。
-- 常驻类进程（daemon / review_daemon）按 ``(repo_id, kind)`` 去重。
+- 常驻类进程（daemon / memory_worker）按 ``(repo_id, kind)`` 去重。
 - 委托 ``IRunnerProcessSupervisor`` 完成 spawn / stop / 日志续读。
 """
 
@@ -99,8 +99,6 @@ def build_runner_argv(
     selector = ("--repo-id", repo_id)
     if kind is RunnerProcessKind.DAEMON:
         return (*command_prefix, "daemon", *launch_flags, *selector)
-    if kind is RunnerProcessKind.REVIEW_DAEMON:
-        return (*command_prefix, "supervise-daemon", *launch_flags, *selector)
     if kind is RunnerProcessKind.RUN_ONCE:
         # ``kc run`` 目标必填后的 Console 迁移（FR-7）：带 Issue 编号时定向
         # 执行（开始此 PRD 路径），否则显式 ``--all-ready`` 保留旧的捞队列
@@ -127,8 +125,6 @@ def build_runner_argv(
                 "issue instead (run_once with an issue_number)."
             )
         return (*command_prefix, "run", "--all-ready", *launch_flags, *selector)
-    if kind is RunnerProcessKind.REVIEW_ONCE:
-        return (*command_prefix, "supervise", *launch_flags, *selector)
     if kind is RunnerProcessKind.BLOCKED_CONTINUE:
         if issue_number is None or issue_number <= 0:
             raise ConsoleProcessError("blocked_continue requires a positive issue_number.")
@@ -232,7 +228,7 @@ def stop_repository_persistent_processes(
     supervisor: IRunnerProcessSupervisor,
     stop_timeout_seconds: int,
 ) -> RepositoryProcessStopResult:
-    """停止某仓库的全部常驻托管进程（daemon / review_daemon）。
+    """停止某仓库的全部常驻托管进程（daemon / memory_worker）。
 
     只处理仍处于 running 的记录：历史记录（exited / stopped / killed）不重复
     报告，也不产生无意义的 stop 调用。逐个 best effort：单个进程停止失败不阻断

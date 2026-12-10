@@ -35,16 +35,9 @@ from backend.infrastructure.config.toml_section_editor import update_toml_table_
 _AGENT_RUNNER_KEY = "agent_runner"
 _BACKLOG_KEY = "backlog"
 _AUTO_ADVANCE_KEY = "auto_advance"
-_POST_PR_SUPERVISOR_KEY = "post_pr_supervisor"
-_AUTO_REPAIR_CI_KEY = "auto_repair_ci"
 
 #: 写回目标表路径；``auto_advance`` 是唯一允许被本端口触碰的键。
 _BACKLOG_TABLE_PATH: tuple[str, ...] = (_AGENT_RUNNER_KEY, _BACKLOG_KEY)
-#: CI/CD 自动修复策略的写回目标表路径；``auto_repair_ci`` 同样单键放行。
-_POST_PR_SUPERVISOR_TABLE_PATH: tuple[str, ...] = (
-    _AGENT_RUNNER_KEY,
-    _POST_PR_SUPERVISOR_KEY,
-)
 
 
 class RepositorySettingsEditError(ValueError):
@@ -119,32 +112,6 @@ class TomlRepositoryAutopilotSettingsEditor:
         # 写前校验：现有配置必须已经合法，因此"只改一个 bool"之后必然仍合法。
         self._validate_existing_config(config_path)
         update_toml_table_keys(config_path, _BACKLOG_TABLE_PATH, {_AUTO_ADVANCE_KEY: enabled})
-
-    def read_auto_repair_ci(self, repo_root_path: Path) -> bool | None:
-        """读取 ``post_pr_supervisor.auto_repair_ci``；文件缺失或键未设置返回 ``None``。"""
-        config_path = self.config_source_path(repo_root_path)
-        if not config_path.is_file():
-            return None
-        return _read_bool_setting(
-            config_path=config_path,
-            table_path=(_AGENT_RUNNER_KEY, _POST_PR_SUPERVISOR_KEY),
-            key_name=_AUTO_REPAIR_CI_KEY,
-        )
-
-    def set_auto_repair_ci(self, repo_root_path: Path, enabled: bool) -> None:
-        """仅修改 ``[agent_runner.post_pr_supervisor].auto_repair_ci``（原子替换）。"""
-        config_path = self.config_source_path(repo_root_path)
-        if not config_path.is_file():
-            raise RepositorySettingsEditError(
-                f"目标仓库没有仓库本地配置（{config_path}），" "无法写回 CI/CD 自动修复设置。"
-            )
-        # 写前校验：现有配置必须已经合法，因此"只改一个 bool"之后必然仍合法。
-        self._validate_existing_config(config_path)
-        update_toml_table_keys(
-            config_path,
-            _POST_PR_SUPERVISOR_TABLE_PATH,
-            {_AUTO_REPAIR_CI_KEY: enabled},
-        )
 
     # ── 内部实现 ────────────────────────────────────────────────────────────
 

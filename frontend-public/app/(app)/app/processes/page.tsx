@@ -38,19 +38,12 @@ const LOG_POLL_INTERVAL_MS = 2500;
 
 const KIND_LABELS: Record<RunnerProcessKind, string> = {
   daemon: "daemon（实现队列）",
-  review_daemon: "supervise-daemon（PR 后监督）",
   memory_worker: "memory-worker（全机 loop 记忆）",
   run_once: "run（单轮）",
-  review_once: "supervise（单轮）",
   blocked_continue: "blocked-continue",
 };
 
-const STARTABLE_KINDS: RunnerProcessKind[] = [
-  "daemon",
-  "review_daemon",
-  "run_once",
-  "review_once",
-];
+const STARTABLE_KINDS: RunnerProcessKind[] = ["daemon", "run_once"];
 
 export default function ProcessesPage() {
   const [processes, setProcesses] = useState<RunnerProcessRecord[]>([]);

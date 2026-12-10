@@ -71,7 +71,7 @@ Issue 执行与交付区共享 claim 上下文，但阶段仍按各自触发条�
 
 | 触发入口分组 | 组内阶段 | 组说明 |
 |---|---|---|
-| **实现流水线**（`pipeline`） | 实现 / 修复 / 收尾 / 校验 / 审核 / 监督 | `kc run` / `daemon` 认领后共享同一 worktree 与 claim 上下文；修复、收尾按失败门禁触发，监督按配置与发布档位触发，也可由 `kc supervise` / `kc supervise-daemon` 单独驱动 |
+| **实现流水线**（`pipeline`） | 实现 / 修复 / 收尾 / 校验 / 审核 / 监督 | `kc run` / `daemon` 与工作流认领后共享同一 worktree 与 claim 上下文；修复、收尾按失败门禁触发，监督与 PR 修复由工作流独立节点接续 |
 | **讨论与内容生成**（`discussion_content`） | 辩论 / 内容生成 | 辩论在 Phase 0 就该 Issue 展开（此时 PRD 尚不存在）；内容生成横切 `kc issue create`、`kc issue create --from-prompt`、Phase 1 与开 Draft PR 四处 |
 | **独立入口**（`standalone`） | 决策 | `kc ask`，不在任何 Issue 流水线上（无 Issue / PRD 上下文） |
 
@@ -84,7 +84,7 @@ Issue 执行与交付区共享 claim 上下文，但阶段仍按各自触发条�
 | `closeout` | 实现流水线 | Phase 2，同一次认领内（交付门禁失败时） | `run_agent_execution_loop.py::_attempt_delivery_closeout` |
 | `verifier` | 实现流水线 | Phase 2，同一次认领内 | `run_verifier_agent.py::_choose_verifier_agent` |
 | `review` | 实现流水线 | Phase 2，同一次认领内（开 Draft PR 前） | `run_agent_once.py::resolve_reviewer_agent` |
-| `supervisor` | 实现流水线 | Phase 2 发布路径**或** `kc supervise` / `kc supervise-daemon` | `run_agent_once.py::resolve_supervisor_agent` |
+| `supervisor` | 实现流水线 | 发布路径与工作流 `supervisor` / `repair_pr` 节点 | `run_agent_once.py::resolve_supervisor_agent` |
 | `deliberate` | 讨论与内容生成 | **Phase 0**：每轮先扫 `agent/deliberate` Issue（此时 PRD 尚不存在） | `agent_runner_deliberation_issues.py::_process_single_deliberation_issue` |
 | `content_generation` | 讨论与内容生成 | **横切四个 target**，见下文 | `generated_prd_content.py::generate_prd_content` / `generated_content.py::generate_issue_content` / `generated_issue_prompt_content.py::generate_issue_prompt_content` / `generate_pr_content` |
 | `planner` | 独立入口 | `kc ask`，不在任何 Issue 流水线上 | `cli_parsed_commands/agent.py::run_ask_command` |
@@ -95,45 +95,35 @@ Issue 执行与交付区共享 claim 上下文，但阶段仍按各自触发条�
 可执行文件并指向 `kc agent setup`；回退链不参与判定，也不会替"这台机器没装"偷偷换人。
 完整口径与本机引导见 [Agent Runner 使用指南](agent-runner.md#agent-pre-run-gate)。
 
-### 三个入口
+### 两个入口
 
-**入口 A：`kc run` / `kc daemon` 的每轮三段式。** daemon 每轮依次执行
+**入口 A：`kc run` / `kc daemon` 与工作流。** daemon 每轮依次执行
 `process_deliberation_issues`（Phase 0）、`process_prd_rework_issues`（Phase 1）、
-`run_once`（Phase 2）：
+`run_once`（Phase 2），并接续持久工作流：
 
 - **Phase 0** 用 `deliberate` 在 Issue 评论区跑异步讨论，此时 PRD 还不存在；
 - 人手动把标签换成 `agent/rework-prd` 后，**Phase 1** 用 `content_generation` 的
   `prd_from_issue` target 把讨论落成 PRD；
-- **Phase 2** 才是实现流水线：`implementation` / `verifier` / `fix` / `closeout` /
-  `review` / `supervisor` 这六个阶段共享同一个 worktree 与同一次 claim 上下文；
+- **Phase 2** 是实现流水线：`implementation` / `verifier` / `fix` / `closeout` /
+  `review` / `supervisor` 共享同一个 worktree 与同一次 claim 上下文；
   `fix` / `closeout` 按失败门禁触发，`supervisor` 受 `post_pr_supervisor.enabled`
-  与发布档位控制（当前全局配置默认启用，`--direct-pr` 跳过）。因此 `executor`
-  和多数 `auto` 语义都以"本次实现者"为锚。
+  与发布档位控制（当前全局配置默认启用，`--direct-pr` 跳过）。PR 后的监督判定与
+  修复分别由 `runner.post_pr_supervisor` 和 `runner.repair_pr` 承担，不再有独立审查命令。
 
 完整流程见 [Agent Runner](agent-runner.md) 的「复杂需求：异步 Issue 评论讨论」一节，
 状态机见同页「状态流转与两阶段审查」一节。
 
-**入口 B：`kc supervise` / `kc supervise-daemon`。** 只驱动 `supervisor`（对已开 PR 的
-Issue 单独跑一轮），因此 `supervisor` 是唯一跨 A / B 两个入口的键。
-
-**入口 C：`kc ask`。** `planner` 的唯一消费点。它既没有 Issue 也没有 PRD 上下文，
+**入口 B：`kc ask`。** `planner` 的唯一消费点。它既没有 Issue 也没有 PRD 上下文，
 这正是它不支持 PRD 级覆盖的原因（见下文「PRD 层」）。
 
 > 结构性佐证：`attach_prd_lifecycle_overrides`（把 Issue 引用的 PRD 头部覆盖回填到
-> `IssueSummary`）在 `src/backend` 里恰好只有三个调用点：
->
-> - `_process_single_issue` —— 入口 A 的 Phase 2；
-> - `_process_review_candidate` —— 入口 B；
-> - `_process_single_deliberation_issue` —— 入口 A 的 Phase 0。
->
-> 这三处就是全部"既有 Issue、又能读到 PRD 覆盖"的处理循环。入口 C 与
-> `kc issue create` 不在其中，因为它们运行时还没有 Issue。
+> `IssueSummary`）由普通实现循环、工作流 PR 监督/修复与 Phase 0 讨论处理共同复用。
+> `kc ask` 与 `kc issue create` 不在其中，因为它们运行时还没有 Issue。
 
 ### 两个容易误判的键
 
-- **`supervisor` 可由不同入口单独触发**：发布路径显式把本次实现者传给
-  `resolve_supervisor_agent`，所以那里的 `auto` 沿用实现者；独立跑 `kc supervise` /
-  `kc supervise-daemon` 时拿不到实现者，`auto` 回落成按 Issue 标签路由。
+- **`supervisor` 的 `auto` 仍以本次实现者为锚**：发布与工作流路径显式把本次实现者传给
+  `resolve_supervisor_agent`；没有实现者上下文的旧 rework 路径按 Issue 标签回落。
 - **`content_generation` 是横切阶段，不是"流水线之外"**：四个 target 分别落在
   `kc issue create`（`issue_from_prd`）、`kc issue create --from-prompt`
   （`issue_from_prompt`，产物**不含 PRD 锚点**，因此提示词与回退模板都不能写出

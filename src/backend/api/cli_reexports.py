@@ -52,8 +52,6 @@ from backend.core.use_cases.backlog_actions import advance_backlog_queue
 from backend.core.use_cases.run_agent_repositories_once import (
     run_agent_repositories_once,
 )
-from backend.core.use_cases.review_daemon import run_review_daemon
-from backend.core.use_cases.review_once import review_once
 from backend.core.use_cases.repl_session import (  # noqa: E402,F401
     ReplSessionDeps,
     ReplSessionInputs,
@@ -133,7 +131,6 @@ __all__ = [
     "resolve_prd_paths",
     "resolve_repository_targets",
     "resolve_repository_targets",
-    "review_once",
     "run_agent_daemon",
     "run_agent_deliberation",
     "run_agent_repositories_once",
@@ -143,7 +140,6 @@ __all__ = [
     "run_loop_list_command",
     "run_loop_run_now_command",
     "run_repl_session",
-    "run_review_daemon",
     "sync_labels",
     "write_deliberation_outputs",
 ]

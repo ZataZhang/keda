@@ -86,7 +86,7 @@ Windows 原生支持**不需要 POSIX 进程组**的那部分能力；依赖进�
 | `kc init` / `kc issue` / `kc run` 等 CLI 基本面 | ✅ 支持 | 一次性执行不依赖进程组；`kc run` 的超时回收会退化为只终止直接子进程 |
 | `kc console` 面板 | ✅ 支持 | 固定监听 `127.0.0.1`，本机单用户信任边界不变 |
 | 系统托盘 App（`kc desktop install`） | ✅ 支持 | 与 macOS 菜单栏 App 共用同一份 `kc console` |
-| `kc daemon` / `kc supervise-daemon` | ❌ 暂不支持 | 依赖 `os.killpg` 整组回收 agent 子进程树 |
+| `kc daemon` | ❌ 暂不支持 | 依赖 `os.killpg` 整组回收 agent 子进程树 |
 | `kc preview` | ❌ 暂不支持 | 依赖独立进程组标识与整组终止 |
 | `kc eval` | 部分支持 | `suites`、`report` 可用；校准和真实执行需要 Linux/macOS 进程组 |
 | `kc container`（容器化 runner） | ❌ 暂不支持 | 依赖 POSIX uid/gid 与进程组 |

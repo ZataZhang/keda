@@ -384,8 +384,6 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
         "--workflow",
         "--json",
     },
-    # 单次 post-PR 值守入口仍由 CLI 保留，skill 文档以 `kc supervise` 引用。
-    ("supervise",): set(),
     ("pr", "aggregate"): {"--issue", "--dry-run"},
     ("daemon", "run"): {
         "--autopilot",
@@ -761,10 +759,8 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
     ("monitor", "refresh"): {"--repo-id", "--issue", "--pr"},
     # ``kc lifecycle`` 是只读查询；旗标集合取自 ``kc schema --json`` 的真实命令树。
     ("lifecycle",): {"--issue", "--repo-id", "--phase", "--reached", "--output", "--json"},
-    # `kc backlog ci` 子组（P1-FEAT-20260916-134008）：policy 的 --global 与
-    # --prd 互斥；status 的 --json 复用 Console ci_delivery DTO。
+    # `kc backlog ci` 子组：status 的 --json 复用 Console ci_delivery DTO。
     ("backlog", "ci", "status"): {"--prd", "--json", "--repo", "--repo-id"},
-    ("backlog", "ci", "policy"): {"--global", "--prd", "--repo", "--repo-id"},
     ("backlog", "ci", "repair"): {"--prd", "--dry-run", "--repo", "--repo-id"},
     ("agent", "doctor"): {
         "--all-profiles",

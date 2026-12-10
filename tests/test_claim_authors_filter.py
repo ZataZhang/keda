@@ -15,7 +15,7 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.use_cases.agent_runner_orchestrate import run_once
 from backend.core.use_cases.agent_runner_workflow import issue_matches_claim_authors
-from backend.core.use_cases.review_once import review_once
+from backend.core.use_cases.agent_runner_merge_queue import process_merge_queue
 from backend.engines.agent_runner.factory_config_builder import build_app_config_from_settings
 from backend.infrastructure.config.settings import AgentRunnerSettings
 from backend.infrastructure.github_client import GitHubCliClient
@@ -252,31 +252,30 @@ def test_run_once_defaults_to_own_issues_but_allows_explicit_target(
     assert processed_targeted == [504]
 
 
-def test_review_once_defaults_to_own_issues_via_at_me(tmp_path: Path) -> None:
-    """PR 监督自动轮询默认 ``@me`` 同样跳过他人未指派任务，避免跨机器/跨人互抢。"""
+def test_merge_queue_defaults_to_own_issues_via_at_me(tmp_path: Path) -> None:
+    """主 daemon 合并队列默认 ``@me`` 同样跳过他人未指派任务。"""
     other_issue = IssueSummary(
         504,
         "他人任务",
         "https://example.test/504",
         "",
-        ("agent/supervising",),
+        ("agent/automated-review-passed",),
         author="SevenYangCode",
     )
     fake_client = _AuthorAwareFakeGitHubClient(
         authenticated_login="ZataZhang",
         issues_by_number={504: other_issue},
-        review_candidates=[other_issue],
     )
+    fake_client.list_issues_by_label = lambda *_args, **_kwargs: [other_issue]
 
-    exit_code = review_once(
+    exit_code, outcomes = process_merge_queue(
         repo_path=tmp_path,
         config=AppConfig(),
-        dry_run=False,
-        agent="auto",
-        max_issues=5,
+        supervisor_agent="auto",
         github_client=fake_client,
         process_runner=FakeProcessRunner(),
     )
 
     assert exit_code == 0
+    assert outcomes == []
     assert not any(call["method"] == "comment_issue" for call in fake_client.calls)

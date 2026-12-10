@@ -26,7 +26,6 @@ import {
   RuntimeTaskBlockingReason,
   RuntimeTaskDuration,
   RuntimeTaskObservation,
-  RuntimeTaskWatch,
   isActiveRuntimeTask,
   runtimeStatusPresentation,
   runtimeTaskKey,
@@ -305,7 +304,6 @@ function CompanionTaskRow({
         <Badge variant={presentation.variant}>{presentation.label}</Badge>
         <RuntimeTaskExecutor task={task} />
         <RuntimeTaskPhase task={task} />
-        <RuntimeTaskWatch task={task} />
         <span className="font-medium text-slate-900 dark:text-slate-100">
           {task.repo_display_name ?? task.repo_id}#{task.issue_number}
         </span>

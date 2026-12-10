@@ -197,7 +197,7 @@ def _run_parsed_command(parsed: argparse.Namespace) -> int:
 
     Pre-dispatch validation runs here (deprecated flag warnings,
     ``--repo``/``--repo-id`` exclusivity, the cwd-based default for
-    daemon / supervise-daemon / logs), then the matching handler from
+    daemon / logs), then the matching handler from
     :mod:`backend.api.cli_parsed_commands` is invoked through
     :func:`dispatch_parsed_command`.
 
@@ -234,7 +234,7 @@ def _run_parsed_command(parsed: argparse.Namespace) -> int:
     # 以下解析与工厂创建也纳入 try：机器模式下任何失败都必须落成 stderr
     # envelope（PRD「任意命令在 JSON 模式下的失败」oracle），不能漏成裸 traceback。
     try:
-        # daemon / supervise-daemon 在未指定仓库时：
+        # daemon 在未指定仓库时：
         # 1. cwd 命中唯一 enabled 注册仓 → 仅处理该仓（与 --repo-id 等价）
         # 2. cwd 命中 disabled 注册仓 → 报错
         # 3. cwd 命中多个 enabled 注册仓 → 报错，要求显式选择
@@ -244,8 +244,6 @@ def _run_parsed_command(parsed: argparse.Namespace) -> int:
         )
         if not reads_failure_history and parsed.command in (
             "daemon",
-            "supervise-daemon",
-            "review-daemon",
             "logs",
         ):
             if (
@@ -355,7 +353,6 @@ from backend.api.cli_reexports import (  # noqa: E402,F401
     resolve_issue_from_prd_target,
     resolve_prd_paths,
     resolve_repository_targets,
-    review_once,
     run_agent_daemon,
     run_agent_deliberation,
     run_agent_repositories_once,
@@ -365,7 +362,6 @@ from backend.api.cli_reexports import (  # noqa: E402,F401
     run_loop_list_command,
     run_loop_run_now_command,
     run_repl_session,
-    run_review_daemon,
     sync_labels,
     write_deliberation_outputs,
 )

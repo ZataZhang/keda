@@ -102,7 +102,7 @@ def test_registry_list_skips_non_running_records() -> None:
         _make_record(
             process_id="def456",
             repo_id="keda-main",
-            kind=RunnerProcessKind.REVIEW_DAEMON.value,
+            kind=RunnerProcessKind.DAEMON.value,
             status="stopped",
         ),
     ]
@@ -680,15 +680,15 @@ def test_logs_command_follows_new_content_then_sigint(tmp_path: Path, capsys) ->
     assert "appended-line" in output
 
 
-def test_logs_command_kind_review_daemon(tmp_path: Path, capsys) -> None:
-    """--kind review_daemon is forwarded to the supervisor filter."""
+def test_logs_command_kind_daemon(tmp_path: Path, capsys) -> None:
+    """--kind daemon is forwarded to the supervisor filter."""
     log_dir = tmp_path / "logs"
     log_dir.mkdir()
-    log_file = _make_log_file(log_dir, "review-daemon-xyz.log", 4)
+    log_file = _make_log_file(log_dir, "daemon-xyz.log", 4)
     record = _make_process_record(
         process_id="xyz",
         repo_id="mixed-repo",
-        kind=RunnerProcessKind.REVIEW_DAEMON.value,
+        kind=RunnerProcessKind.DAEMON.value,
         log_path=str(log_file),
     )
 
@@ -696,7 +696,7 @@ def test_logs_command_kind_review_daemon(tmp_path: Path, capsys) -> None:
     supervisor = MagicMock()
     supervisor.list_processes.return_value = [
         _make_process_record(
-            process_id="daemon-only",
+            process_id="daemon-other",
             repo_id="mixed-repo",
             kind=RunnerProcessKind.DAEMON.value,
             log_path="",
@@ -705,7 +705,7 @@ def test_logs_command_kind_review_daemon(tmp_path: Path, capsys) -> None:
     ]
 
     parsed = _FakeArgs(
-        kind=RunnerProcessKind.REVIEW_DAEMON.value,
+        kind=RunnerProcessKind.DAEMON.value,
         lines=2,
         follow=False,
         repo_id="mixed-repo",
@@ -957,7 +957,7 @@ def test_daemon_status_json_reports_loaded_and_installed_versions() -> None:
     supervise = _make_process_record(
         process_id="p-review",
         repo_id="stale-repo",
-        kind=RunnerProcessKind.REVIEW_DAEMON.value,
+        kind=RunnerProcessKind.DAEMON.value,
         log_path="",
     )
 
@@ -977,9 +977,9 @@ def test_daemon_status_json_reports_loaded_and_installed_versions() -> None:
     assert by_process_id["p-fresh"]["version_status"] == "current"
     assert by_process_id["p-legacy"]["loaded_version"] is None
     assert by_process_id["p-legacy"]["version_status"] == "unknown"
-    # supervise-daemon 不上报版本：运行版本与状态为 null，已安装版本照常给出。
-    assert by_process_id["p-review"]["loaded_version"] is None
-    assert by_process_id["p-review"]["version_status"] is None
+    # 同一仓库的第二个主 daemon 记录也复用该仓库启动时版本。
+    assert by_process_id["p-review"]["loaded_version"] == "0.9.0"
+    assert by_process_id["p-review"]["version_status"] == "mismatch"
     assert by_process_id["p-review"]["installed_version"] == "0.9.1"
 
 
@@ -1538,10 +1538,10 @@ def test_registry_list_table_shows_runtime_source_and_warning_without_changing_j
         exit_code = _run_registry_list_command(MagicMock(), fmt="table")
 
     assert exit_code == 0
-    rendered_table = _render_table(printed[0])
-    assert "Runtime source: /Users/zata/code/keda-worktrees/fix-demo" in rendered_table
-    assert "Warning:" in rendered_table
-    assert "temporary worktree" in rendered_table
+    table_caption = printed[0].caption
+    assert "Runtime source: /Users/zata/code/keda-worktrees/fix-demo" in table_caption
+    assert "Warning:" in table_caption
+    assert "temporary worktree" in table_caption
 
     emitted: list[str] = []
     with (
@@ -1561,12 +1561,6 @@ def test_registry_list_table_shows_runtime_source_and_warning_without_changing_j
             "display_name": "Demo",
             "path": "/repos/demo",
             "daemon": {
-                "status": "stopped",
-                "process_ids": [],
-                "unmanaged_count": 0,
-                "managed": False,
-            },
-            "review_daemon": {
                 "status": "stopped",
                 "process_ids": [],
                 "unmanaged_count": 0,

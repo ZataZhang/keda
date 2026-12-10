@@ -281,7 +281,7 @@ def _audit_process_action(*, action: str, repo_id: str, detail: str) -> None:
 
 
 class RepositoryActionRequest(BaseModel):
-    """仓库级动作请求体（run_once / review_once）。"""
+    """仓库级动作请求体（run_once）。"""
 
     action: str = Field(min_length=1)
 

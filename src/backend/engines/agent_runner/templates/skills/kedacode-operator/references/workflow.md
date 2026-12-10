@@ -31,3 +31,9 @@ The read-only Console panels are in **Repositories → Lifecycle**. They show de
 ## Draft PR publication
 
 Use `runner.publish_pr` as the single Draft PR publication tool. Bind an upstream `agent.lifecycle` content-generation node's `pr_content` output to the tool's optional `pr_content` input when custom wording is needed. The tool performs Git push, closing-anchor completion, and idempotent PR create/reuse; it never calls an LLM. Without upstream content it reads `.kedacode/draft-pr-summary.md` when present, then uses the existing deterministic fallback if the summary is missing or empty. `runner.content_output` supports Issue and PRD artifacts only; `target = "draft_pr"` is no longer a valid content-output target.
+
+## Post-PR nodes in the built-in `delivery` workflow
+
+After `publish`, the built-in `delivery` template wires `wait_for_ci` → `supervisor` → `repair_pr` → `wait_for_ci`. The `supervisor` node uses `runner.post_pr_supervisor` and performs ONE read-only supervision judgment — it does not repair by itself. When that judgment asks for a repair (`repair_ci`, `repair_review`, `rebase`, `resolve_conflict`), the `repair_pr` node runs `runner.repair_pr`, which performs one repair/rebase/conflict resolution and pushes the commit, then the workflow returns to `wait_for_ci`.
+
+Auto-repair of a failed PR is therefore a property of the workflow topology: it happens exactly when the workflow connects the `repair_pr` node. There is no global or per-PRD auto-repair switch — remove or add that node/edge in the definition to change the behavior.

@@ -38,7 +38,6 @@ import { RuntimeTaskRun } from "./runtime-task-run";
 import {
   RuntimeTaskBlockingReason,
   RuntimeTaskObservation,
-  RuntimeTaskWatch,
   runtimeStatusPresentation,
   runtimeTaskPrLabel,
 } from "./runtime-task-list";
@@ -408,7 +407,6 @@ export function RuntimeTaskDetail({
                   : null}
               </Badge>
             ) : null}
-            <RuntimeTaskWatch task={task} />
             <span>{identity}</span>
             {issueUrl ? (
               <a

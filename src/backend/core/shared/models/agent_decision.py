@@ -17,8 +17,6 @@ class DecisionActionType(Enum):
     MARK_ISSUE_READY = "mark_issue_ready"
     RUN_ONCE_DRY_RUN = "run_once_dry_run"
     RUN_ONCE = "run_once"
-    REVIEW_ONCE_DRY_RUN = "review_once_dry_run"
-    REVIEW_ONCE = "review_once"
     NEEDS_CLARIFICATION = "needs_clarification"
     NO_OP = "no_op"
 
@@ -130,17 +128,11 @@ class ReplConfig:
     auto_confirm_commands: tuple[str, ...] = (
         "labels sync --dry-run",
         "run --dry-run",
-        "supervise --dry-run",
-        "review --dry-run",
         "ask --plan-only",
     )
     confirm_commands: tuple[str, ...] = (
         "run",
         "daemon",
-        "supervise",
-        "supervise-daemon",
-        "review",
-        "review-daemon",
         "issue create",
         "recover",
         "blocked-continue",

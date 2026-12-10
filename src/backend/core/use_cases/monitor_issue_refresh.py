@@ -440,7 +440,7 @@ def trigger_bound_monitor_issue_refresh(
 ) -> bool:
     """在当前执行上下文已绑定 Console 存储时，尽力刷新单条 Issue 快照。
 
-    用于 ``daemon`` / ``review_once`` / ``recover`` 在关键状态跃迁点（开始认领、
+    用于 ``daemon`` / ``recover`` 在关键状态跃迁点（开始认领、
     进入或离开 ``waiting_for_checks``、切换标签、运行结束）即时刷新单卡快照，
     异常仅记日志，绝不阻断主执行链。
 

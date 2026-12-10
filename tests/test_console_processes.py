@@ -436,11 +436,11 @@ def _process_record(
 
 
 def test_stop_repository_persistent_processes_filters_records() -> None:
-    """只停目标仓库仍在运行的 daemon / review_daemon。"""
+    """只停目标仓库仍在运行的主 daemon。"""
     supervisor = _RecordingSupervisor(
         [
             _process_record("p1", "repo-target", RunnerProcessKind.DAEMON, "running"),
-            _process_record("p2", "repo-target", RunnerProcessKind.REVIEW_DAEMON, "running"),
+            _process_record("p2", "repo-target", RunnerProcessKind.DAEMON, "running"),
             _process_record("p3", "repo-target", RunnerProcessKind.RUN_ONCE, "running"),
             _process_record("p4", "repo-target", RunnerProcessKind.DAEMON, "exited"),
             _process_record("p5", "repo-other", RunnerProcessKind.DAEMON, "running"),
@@ -464,7 +464,7 @@ def test_stop_repository_persistent_processes_reports_failures() -> None:
     supervisor = _RecordingSupervisor(
         [
             _process_record("p1", "repo-target", RunnerProcessKind.DAEMON, "running"),
-            _process_record("p2", "repo-target", RunnerProcessKind.REVIEW_DAEMON, "running"),
+            _process_record("p2", "repo-target", RunnerProcessKind.DAEMON, "running"),
         ],
         failing_process_ids={"p1"},
     )
@@ -493,12 +493,9 @@ def test_find_own_command_index() -> None:
 
 
 def test_parse_unmanaged_kind() -> None:
-    """Detect daemon and review-daemon subcommands, ignoring options."""
+    """只识别主 daemon；旧 review-daemon 不再归入运行时进程。"""
     assert _parse_unmanaged_kind(("uv", "run", "kc", "daemon", "--repo-id", "keda")) == "daemon"
-    assert (
-        _parse_unmanaged_kind(("kc", "review-daemon", "--repo-id", "keda", "--agent", "claude"))
-        == "review_daemon"
-    )
+    assert _parse_unmanaged_kind(("kc", "review-daemon", "--repo-id", "keda")) is None
     assert _parse_unmanaged_kind(("kc", "run", "--repo-id", "keda")) is None
     assert _parse_unmanaged_kind(("python", "-m", "backend.api.cli")) is None
 

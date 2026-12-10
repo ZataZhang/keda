@@ -33,7 +33,6 @@ import { PRD_CI_TAB_ID, PrdCiView } from "@/components/backlog/prd-ci-view";
 import { PrdStartOptionsSheet } from "@/components/backlog/prd-start-options-sheet";
 import { CreateIssueDialog } from "@/components/backlog/create-issue-dialog";
 import { BacklogAutopilotControl } from "@/components/backlog/backlog-autopilot-control";
-import { BacklogCiRepairControl } from "@/components/backlog/backlog-ci-repair-control";
 import { BacklogGraph } from "@/components/backlog/backlog-graph";
 import { BacklogList } from "@/components/backlog/backlog-list";
 import { BacklogTimeline } from "@/components/backlog/backlog-timeline";
@@ -46,20 +45,17 @@ import {
 import {
   enqueueBacklogPrdReady,
   fetchBacklogAutopilot,
-  fetchBacklogCiRepairGlobal,
   fetchBacklogPrds,
   fetchBacklogSettings,
   startGlobalBacklog,
   startBacklogPrd,
   stopGlobalBacklog,
   updateBacklogAutopilot,
-  updateBacklogCiRepairGlobal,
   updateBacklogSettings,
 } from "@/lib/api/backlog";
 import type {
   RegistryRepositoryEntry,
   BacklogAutopilotState,
-  BacklogCiRepairGlobalState,
   BacklogPrd,
   BacklogSettings,
   StartPrdLaunchOptions,
@@ -252,10 +248,6 @@ export default function BacklogPage() {
   const [autopilotLoading, setAutopilotLoading] = useState(true);
   const [autopilotSaving, setAutopilotSaving] = useState(false);
   const [policySaving, setPolicySaving] = useState(false);
-  // 全局 CI/CD 自动修复开关：与 Autopilot 并列、语义独立的仓库级偏好。
-  const [ciRepair, setCiRepair] = useState<BacklogCiRepairGlobalState | null>(null);
-  const [ciRepairLoading, setCiRepairLoading] = useState(true);
-  const [ciRepairSaving, setCiRepairSaving] = useState(false);
   // 「受管理仓库」栏收起偏好：默认展开，收起后记住选择（跨刷新）。
   const [repoPanelCollapsed, setRepoPanelCollapsed] = usePersistedBoolean(
     CONSOLE_REPO_PANEL_COLLAPSED_KEY,
@@ -403,30 +395,6 @@ export default function BacklogPage() {
     }
   }, [selectedRepoId]);
 
-  const loadCiRepair = useCallback(async () => {
-    if (!selectedRepoId) {
-      return;
-    }
-    try {
-      const loaded = await fetchBacklogCiRepairGlobal(selectedRepoId);
-      setCiRepair(loaded);
-    } catch (error) {
-      // 全局修复开关读取失败不阻塞 Backlog 页：保留旧值并提示一次。
-      toast.error(error instanceof Error ? error.message : "加载 CI/CD 自动修复状态失败。");
-    }
-  }, [selectedRepoId]);
-
-  useEffect(() => {
-    if (!selectedRepoId) {
-      return;
-    }
-    setCiRepairLoading(true);
-    void loadCiRepair().finally(() => setCiRepairLoading(false));
-    // 纯本地读，不跟 PRD 列表的 GitHub 刷新节奏走：配置在别处（CLI / 其他会话）
-    // 被改动后，页面必须在下一轮刷新里真实出现新值。
-    const timer = setInterval(() => void loadCiRepair(), LOCAL_POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [loadCiRepair, selectedRepoId]);
 
   useEffect(() => {
     if (!selectedRepoId) {
@@ -493,25 +461,6 @@ export default function BacklogPage() {
       return false;
     } finally {
       setPolicySaving(false);
-    }
-  }
-
-  async function handleToggleCiRepair(enabled: boolean) {
-    setCiRepairSaving(true);
-    try {
-      // 响应体是写后 fresh load 的生效配置，不做乐观 UI 覆盖。
-      const updated = await updateBacklogCiRepairGlobal({ repoId: selectedRepoId, enabled });
-      setCiRepair(updated);
-      toast.success(
-        enabled
-          ? "已保存：全局自动修复 CI/CD 开启，失败检查将按策略自动修复。"
-          : "已保存：全局自动修复 CI/CD 关闭，失败检查只作为问题展示。",
-      );
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "保存 CI/CD 自动修复设置失败。");
-      await loadCiRepair();
-    } finally {
-      setCiRepairSaving(false);
     }
   }
 
@@ -901,12 +850,7 @@ export default function BacklogPage() {
             onUpdatePolicy={(maxParallel) => handleUpdatePolicy(maxParallel)}
           />
 
-          <BacklogCiRepairControl
-            state={ciRepair}
-            loading={ciRepairLoading}
-            saving={ciRepairSaving}
-            onToggle={(enabled) => void handleToggleCiRepair(enabled)}
-          />
+
         </div>
 
         {/* 详情打开时默认占满主区域；左侧 Backlog 视图保持挂载，展开导航时可恢复原上下文。 */}

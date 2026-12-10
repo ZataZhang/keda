@@ -2,7 +2,7 @@
 
 支持的动作（白名单，未知动作一律拒绝）：
 
-- ``run_once`` / ``review_once``：为目标仓库启动一次性托管子进程。
+- ``run_once``：为目标仓库启动一次性托管子进程。
 - ``retry_failed``：将 failed Issue 的 label 翻转回 ready（与手工
   ``gh`` 操作等价，不绕过 workflow 状态机）。
 - ``retry_failed_with_executor``：确认失败调用账本后，保存一次性阶段执行器覆盖并重新排队。
@@ -64,7 +64,6 @@ _CONSOLE_ACTOR = "console"
 #: 仓库级动作 → 托管进程类型。
 REPOSITORY_ACTIONS: dict[str, RunnerProcessKind] = {
     "run_once": RunnerProcessKind.RUN_ONCE,
-    "review_once": RunnerProcessKind.REVIEW_ONCE,
 }
 
 #: Issue 级动作白名单。
@@ -140,7 +139,7 @@ def execute_repository_action(
     runner_command: Sequence[str],
     spawn_cwd: Path,
 ) -> ConsoleActionResult:
-    """执行一个仓库级动作（run_once / review_once）。
+    """执行一个仓库级动作（run_once）。
 
     Returns:
         ConsoleActionResult: 含被启动的一次性进程记录。

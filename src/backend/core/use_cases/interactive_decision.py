@@ -50,7 +50,6 @@ from backend.core.use_cases.run_agent_deliberation import (
 from backend.core.use_cases.run_agent_repositories_once import (
     run_agent_repositories_once,
 )
-from backend.core.use_cases.review_once import review_once
 
 _logger = logging.getLogger(__name__)
 
@@ -61,8 +60,6 @@ _ALLOWED_ACTION_TYPES: set[DecisionActionType] = {
     DecisionActionType.MARK_ISSUE_READY,
     DecisionActionType.RUN_ONCE_DRY_RUN,
     DecisionActionType.RUN_ONCE,
-    DecisionActionType.REVIEW_ONCE_DRY_RUN,
-    DecisionActionType.REVIEW_ONCE,
     DecisionActionType.NEEDS_CLARIFICATION,
     DecisionActionType.NO_OP,
 }
@@ -74,8 +71,6 @@ _ACTION_TYPE_TO_RISK: dict[DecisionActionType, DecisionRiskLevel] = {
     DecisionActionType.MARK_ISSUE_READY: DecisionRiskLevel.MEDIUM,
     DecisionActionType.RUN_ONCE_DRY_RUN: DecisionRiskLevel.LOW,
     DecisionActionType.RUN_ONCE: DecisionRiskLevel.HIGH,
-    DecisionActionType.REVIEW_ONCE_DRY_RUN: DecisionRiskLevel.LOW,
-    DecisionActionType.REVIEW_ONCE: DecisionRiskLevel.MEDIUM,
     DecisionActionType.NEEDS_CLARIFICATION: DecisionRiskLevel.LOW,
     DecisionActionType.NO_OP: DecisionRiskLevel.LOW,
 }
@@ -84,7 +79,6 @@ _ACTION_TYPE_REQUIRES_CONFIRMATION: set[DecisionActionType] = {
     DecisionActionType.CREATE_ISSUE_FROM_PRD,
     DecisionActionType.MARK_ISSUE_READY,
     DecisionActionType.RUN_ONCE,
-    DecisionActionType.REVIEW_ONCE,
 }
 
 _HIGH_RISK_ACTIONS: set[DecisionActionType] = {
@@ -96,7 +90,6 @@ _FORBIDDEN_ACTIONS: set[str] = {
     "git_merge",
     "git_reset",
     "daemon",
-    "review_daemon",
     "shell",
     "arbitrary_shell",
 }
@@ -672,34 +665,6 @@ def _execute_run_once(
     }
 
 
-def _execute_review_once(
-    action: DecisionAction,
-    context: RepositoryRunContext,
-    dry_run: bool,
-    process_runner: IProcessRunner,
-    github_client: IGitHubClient,
-) -> dict[str, str]:
-    agent = str(action.parameters.get("agent", "auto"))
-    max_issues = int(action.parameters.get("max_issues", 1))
-
-    exit_code = review_once(
-        repo_path=context.repo_path,
-        config=context.config,
-        dry_run=dry_run,
-        agent=agent,
-        max_issues=max_issues,
-        github_client=github_client,
-        process_runner=process_runner,
-        repo_id=context.repo_id,
-    )
-    status = "completed" if exit_code == 0 else "failed"
-    return {
-        "action_id": action.action_id,
-        "status": status,
-        "output": f"review_once exit_code={exit_code}",
-    }
-
-
 def _execute_run_deliberation(
     action: DecisionAction,
     context: RepositoryRunContext,
@@ -821,17 +786,6 @@ def execute_decision_plan(
                     process_runner=process_runner,
                     github_client_factory=github_client_factory,
                     content_generator=content_generator,
-                )
-            elif action.action_type in (
-                DecisionActionType.REVIEW_ONCE,
-                DecisionActionType.REVIEW_ONCE_DRY_RUN,
-            ):
-                result = _execute_review_once(
-                    action,
-                    context,
-                    dry_run=action.action_type == DecisionActionType.REVIEW_ONCE_DRY_RUN,
-                    process_runner=process_runner,
-                    github_client=github_client,
                 )
             elif action.action_type == DecisionActionType.RUN_DELIBERATION:
                 result = _execute_run_deliberation(action, context, config, deliberation_deps)
