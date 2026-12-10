@@ -477,3 +477,22 @@ def test_unreviewed_score_rows_are_written_for_deny_and_cancel() -> None:
             score_status=EvaluationScoreStatus.valid,
             rationale_summary="不应该发生",
         )
+
+
+def test_suite_optional_rationale_fields_are_normalized_and_legacy_compatible() -> None:
+    described_suite = parse_evaluation_suite(
+        SUITE_TEXT.replace(
+            "title: 演示评测集", "title: 演示评测集\ndescription: '  整体说明  '"
+        ).replace(
+            "prompt: 实现 FizzBuzz",
+            "prompt: 实现 FizzBuzz\n    rationale: '  防止回归  '\n    source: ' Issue #579 '",
+        ),
+        "suite.yaml",
+    )
+    legacy_suite = _suite()
+    assert described_suite.description == "整体说明"
+    assert described_suite.cases[0].rationale == "防止回归"
+    assert described_suite.cases[0].source == "Issue #579"
+    assert legacy_suite.description is None
+    assert legacy_suite.cases[0].rationale is None
+    assert legacy_suite.cases[0].source is None

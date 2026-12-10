@@ -212,6 +212,7 @@ async function mockEvaluationApi(
         suite_id: 'demo-suite',
         version: '1.0.0',
         title: '演示评测集',
+        description: '覆盖真实线上回归边界。',
         repo_path: '/tmp/demo-repo',
         base_ref: 'main',
         content_hash: 'sha-demo',
@@ -223,7 +224,15 @@ async function mockEvaluationApi(
               { case_id: 'case-h', prompt: '留出题', check_recipe: 'pytest', split: 'holdout' },
             ]
           : [
-              { case_id: 'case-a', prompt: '实现 FizzBuzz', check_recipe: 'pytest' },
+              {
+                case_id: 'case-a',
+                prompt: '实现 FizzBuzz',
+                check_recipe: 'pytest',
+                rationale:
+                  process.env.EVAL_UI_CASES_NEGATIVE_CONTROL === '1' ? '' : '避免旧行为回归。',
+                source: 'Issue #579',
+                split: 'dev',
+              },
             ],
         requires_calibration: calibration,
         calibration: { required: calibration, calibrated_count: 0, case_count: calibration ? 2 : 1, cases: [] },
@@ -380,6 +389,27 @@ async function openEvaluationsPage(page: Page) {
 }
 
 test.describe('Console 模型评测页', () => {
+  test('选择 suite 后展示说明与样本语义', async ({ page }, testInfo) => {
+    await mockEvaluationApi(page)
+    await openEvaluationsPage(page)
+    await page.selectOption('#evaluation-suite-select', 'demo-suite')
+
+    await expect(page.getByText('覆盖真实线上回归边界。')).toBeVisible()
+    const caseDetails = page.locator('section[aria-label="评测样本明细"]')
+    await expect(caseDetails).toContainText('样本明细（1）')
+    await expect(caseDetails.getByRole('heading', { name: /case-a/ })).toBeVisible()
+    await expect(caseDetails.getByText('来源：Issue #579')).toBeVisible()
+    await expect(caseDetails.getByText('意义：避免旧行为回归。')).toBeVisible()
+    await expect(caseDetails.getByText('判分：pytest')).toBeVisible()
+    await page.reload()
+    await expect(page.getByRole('heading', { name: '模型评测' })).toBeVisible()
+    await page.selectOption('#evaluation-suite-select', 'demo-suite')
+    await expect(caseDetails.getByText('意义：避免旧行为回归。')).toBeVisible()
+    await caseDetails.getByText('查看题目').click()
+    await expect(caseDetails.getByText('实现 FizzBuzz')).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('rv-3-ui-cases.png'), fullPage: true })
+  })
+
   test('非保留的 @ 前缀预设不会进入校准模式或自动包含留出集', async ({ page }) => {
     const state = await mockEvaluationApi(page, { calibration: true })
     await openEvaluationsPage(page)

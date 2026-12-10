@@ -1574,6 +1574,8 @@ export type EvaluationSuiteCase = {
   base_ref?: string | null;
   split?: "dev" | "holdout";
   check_targets?: string[];
+  rationale?: string | null;
+  source?: string | null;
 };
 
 /** 评测集派生的逐题校准状态。 */
@@ -1591,6 +1593,7 @@ export type EvaluationSuiteEntry = {
   suite_id?: string;
   version?: string;
   title?: string;
+  description?: string | null;
   repo_path?: string;
   base_ref?: string;
   content_hash?: string;

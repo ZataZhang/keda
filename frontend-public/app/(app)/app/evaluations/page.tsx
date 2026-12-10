@@ -328,35 +328,73 @@ export default function EvaluationsPage() {
             ) : null}
           </ConsoleToolbar>
           {selectedSuite ? (
-            <p className="rounded-lg bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-              {selectedSuite.title} · 仓库 {selectedSuite.repo_path} · 基线{" "}
-              {selectedSuite.base_ref} · 内容 hash{" "}
-              <code>{selectedSuite.content_hash?.slice(0, 12)}…</code>
-              {selectedSuite.calibration?.required ? (
-                <span className="ml-2 font-medium text-foreground">
-                  · {selectedSuite.calibration.calibrated_count}/{selectedSuite.calibration.case_count} 已校准
-                </span>
-              ) : null}
-              {selectedSuite.calibration?.required ? (
-                <span className="mt-2 block">
-                  {selectedSuite.calibration.cases
-                    .map((caseStatus) => `${caseStatus.case_id}：${caseStatus.calibrated ? "校准通过" : "未校准"}`)
-                    .join("；")}
-                </span>
-              ) : null}
-              {selectedSuite.calibration?.required ? (
-                <span className="mt-1 block" data-testid="evaluation-suite-calibration-summary">
-                  校准状态：{selectedSuite.calibration.calibrated_count}/{selectedSuite.calibration.case_count} 已校准
-                </span>
-              ) : null}
+            <div className="rounded-lg bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+              <p className="font-medium text-foreground">
+                {selectedSuite.title} · 仓库 {selectedSuite.repo_path} · 基线{" "}
+                {selectedSuite.base_ref} · 内容 hash{" "}
+                <code>{selectedSuite.content_hash?.slice(0, 12)}…</code>
+                {selectedSuite.calibration?.required ? (
+                  <span className="ml-2 font-medium text-foreground">
+                    · {selectedSuite.calibration.calibrated_count}/{selectedSuite.calibration.case_count} 已校准
+                  </span>
+                ) : null}
+                {selectedSuite.calibration?.required ? (
+                  <span className="mt-2 block">
+                    {selectedSuite.calibration.cases
+                      .map((caseStatus) => `${caseStatus.case_id}：${caseStatus.calibrated ? "校准通过" : "未校准"}`)
+                      .join("；")}
+                  </span>
+                ) : null}
+                {selectedSuite.calibration?.required ? (
+                  <span className="mt-1 block" data-testid="evaluation-suite-calibration-summary">
+                    校准状态：{selectedSuite.calibration.calibrated_count}/{selectedSuite.calibration.case_count} 已校准
+                  </span>
+                ) : null}
+              </p>
+              <p className="mt-2 whitespace-pre-wrap">
+                {selectedSuite.description || "暂无测试集说明。"}
+              </p>
+              <section className="mt-3 space-y-2" aria-label="评测样本明细">
+                <h3 className="font-semibold text-foreground">
+                  样本明细（{selectedSuite.cases?.length ?? 0}）
+                </h3>
+                {(selectedSuite.cases ?? []).map((evaluationCase) => (
+                  <article
+                    key={evaluationCase.case_id}
+                    className="rounded-md border bg-background p-3 text-foreground"
+                  >
+                    <h4 className="font-semibold">
+                      {evaluationCase.case_id}{" "}
+                      <span className="font-normal text-muted-foreground">
+                        · {evaluationCase.split ?? "dev"}
+                      </span>
+                    </h4>
+                    <p className="mt-1">
+                      判分：<code>{evaluationCase.check_recipe}</code>
+                    </p>
+                    <p className="mt-1">
+                      来源：{evaluationCase.source || "未记录"}
+                    </p>
+                    <p className="mt-1 whitespace-pre-wrap">
+                      意义：{evaluationCase.rationale || "未记录"}
+                    </p>
+                    <details className="mt-2">
+                      <summary className="cursor-pointer">查看题目</summary>
+                      <p className="mt-1 whitespace-pre-wrap">
+                        {evaluationCase.prompt}
+                      </p>
+                    </details>
+                  </article>
+                ))}
+              </section>
               {(suites ?? [])
                 .filter((entry) => !entry.valid)
                 .map((entry) => (
-                  <span key={entry.file} className="mt-1 block text-red-700 dark:text-red-400">
+                  <p key={entry.file} className="mt-1 text-red-700 dark:text-red-400">
                     {entry.file} 校验失败：{entry.errors.join("；")}
-                  </span>
+                  </p>
                 ))}
-            </p>
+            </div>
           ) : null}
 
           <div className="grid gap-4 lg:grid-cols-2">
