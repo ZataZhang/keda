@@ -226,3 +226,66 @@ def test_generated_pre_command_runs_in_real_shell(
     )
     assert "{{" not in rendered
     assert variables["state_read_error"] in rendered
+
+
+def test_generated_pre_command_skips_unchanged_fingerprint(
+    repository_context: RepositoryRunContext,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """队列 (number, updatedAt) 指纹未变化时将 needs_attention 置 0 跳过，变化后恢复触发。"""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    cache_home = tmp_path / "cache"
+    gh_script = fake_bin / "gh"
+    gh_script.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *custom/blocked*"--json number,updatedAt"*) printf "%s\\n" "$FP_BLOCKED" ;;\n'
+        '  *custom/failed*"--json number,updatedAt"*) printf "%s\\n" "$FP_FAILED" ;;\n'
+        '  *custom/blocked*) printf "%s\\n" "$COUNT_BLOCKED" ;;\n'
+        '  *) printf "%s\\n" "$COUNT_FAILED" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    gh_script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setenv("COUNT_BLOCKED", "1")
+    monkeypatch.setenv("COUNT_FAILED", "0")
+    monkeypatch.setenv("FP_BLOCKED", "240:2026-12-10T01:00:00Z")
+    monkeypatch.setenv("FP_FAILED", "")
+
+    recipe = parse_loop_recipe_text(
+        render_blocker_monitor_recipe(repository_context, loop_id="product-blockers"),
+        source_path=tmp_path / "recipe.md",
+    )
+    assert "不要把本巡检 Issue 自身标为 `custom/blocked`" in recipe.body_template
+
+    first_run = subprocess.run(
+        ["/bin/sh", "-c", recipe.pre_command],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert parse_pre_command_output(first_run.stdout)["needs_attention"] == "1"
+
+    second_run = subprocess.run(
+        ["/bin/sh", "-c", recipe.pre_command],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert parse_pre_command_output(second_run.stdout)["needs_attention"] == "0"
+
+    monkeypatch.setenv("FP_BLOCKED", "240:2026-12-10T02:00:00Z")
+    third_run = subprocess.run(
+        ["/bin/sh", "-c", recipe.pre_command],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert parse_pre_command_output(third_run.stdout)["needs_attention"] == "1"

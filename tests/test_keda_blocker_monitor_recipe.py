@@ -69,3 +69,4 @@ def test_blocker_monitor_renders_its_label_and_lists_the_full_queue() -> None:
     assert "loop/{loop_id}" not in rendered_recipe
     assert "`gh issue list` queries must pass `--limit 1000`" in rendered_recipe
     assert "direct-pr" in loop_recipe.labels
+    assert "do not put this patrol Issue itself into `agent/blocked`" in rendered_recipe

@@ -53,6 +53,10 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
         )
     labels = context.config.labels
     # 把 stderr 纳入失败诊断，归一化为单行；失败仍造票，但不把 unknown 当作空队列。
+    # 当队列非空且无读取错误时，用 (number, updatedAt) 指纹去重：目标未变化则置 needs_attention=0 跳过，
+    # 避免巡检单关闭后每 30 分钟对同一批待人工处理 Issue 重复造票。
+    fp_dir = "${XDG_CACHE_HOME:-$HOME/.cache}/kedacode/loop-fp"
+    fp_file = f"{fp_dir}/{shlex.quote(loop_id)}.fp"
     pre_command = (
         f"target={shlex.quote(github_repo)}; "
         "blocked=unknown; failed=unknown; state_read_error=none; "
@@ -67,6 +71,19 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
         'if [ "$state" = blocked ]; then blocked=$count; else failed=$count; fi; done; '
         'case "$blocked:$failed" in *unknown*) needs_attention=unknown;; '
         '*) needs_attention=$((blocked + failed));; esac; '
+        'if [ "$state_read_error" = none ] && [ "$needs_attention" != unknown ] && [ "$needs_attention" -gt 0 ]; then '
+        f'fp_b=$(gh issue list --repo "$target" --state open --label {shlex.quote(labels.blocked)} '
+        '--limit 1000 --json number,updatedAt '
+        "--jq 'sort_by(.number) | map(\"\\(.number):\\(.updatedAt)\") | join(\",\")' 2>/dev/null || true); "
+        f'fp_f=$(gh issue list --repo "$target" --state open --label {shlex.quote(labels.failed)} '
+        '--limit 1000 --json number,updatedAt '
+        "--jq 'sort_by(.number) | map(\"\\(.number):\\(.updatedAt)\") | join(\",\")' 2>/dev/null || true); "
+        'case "$fp_b$fp_f" in *:* ) '
+        f'fp="b=$fp_b|f=$fp_f"; fp_file={fp_file}; '
+        'if [ -f "$fp_file" ] && [ "$(cat "$fp_file" 2>/dev/null)" = "$fp" ]; then '
+        'needs_attention=0; '
+        'else mkdir -p "$(dirname "$fp_file")" && printf "%s" "$fp" > "$fp_file"; fi;; '
+        'esac; fi; '
         "printf 'blocked_count=%s\\nfailed_count=%s\\nneeds_attention=%s\\n' "
         '"$blocked" "$failed" "$needs_attention"; '
         "printf 'state_read_error='; "
@@ -108,11 +125,11 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
 
 先按下列条件决定如何收尾，再准备提交或 PR：
 
-- 两类队列均已成功读取，且无剩余工作、无需提交仓库修复：将处置摘要和诊断证据写入本巡检 Issue 正文，
-  关闭 Issue 并重新读取确认已关闭。保持本巡检工作区干净，然后结束。本轮结果留在 Issue 中；
-  即使收到 `no_commits` 重试提示，也不要为生成提交而创建证据文件、提交请求或 PR。
+- 两类队列均已成功读取，且无剩余工作或仅剩需人工决定的事项（已在原 Issue 留下证据与最小待决项）、无需提交仓库修复：
+  将处置摘要和诊断证据写入本巡检 Issue 正文，关闭本巡检 Issue 并重新读取确认已关闭（不要把本巡检 Issue 自身标为 `{labels.blocked}` 留给维护者二次清理）。
+  保持本巡检工作区干净，然后结束。本轮结果留在 Issue 中；即使收到 `no_commits` 重试提示，也不要为生成提交而创建证据文件、提交请求或 PR。
   初查限流但复查成功时，以复查结果为准。
-- 队列仍无法完整读取，或仍有待人工决定的事项：写明缺失证据或待决事项，保持本巡检 Issue 开启并标为
+- 队列本身仍无法完整读取（计数为 `unknown`）：写明缺失证据与错误诊断，保持本巡检 Issue 开启并标为
   `{labels.blocked}`，重新读取确认状态。读取失败不能视为空队列。
 - 确有需要交付的仓库修复：提交实际修复并走 Draft PR，保持本巡检 Issue 开启至交付。
   修复 PR 使用 `Closes #<本巡检 Issue>`，未完成的目标仅用 `Addresses` / `Related to` 关联。
@@ -132,8 +149,9 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
    执行失败须先修复根因并验证，再按恢复流程重新排队。禁止无依据地反复重试。
    恢复命令须在原任务对应 worktree 中执行，先核对 Issue 和分支，不能冒用本巡检的分支。
 4. 技术阻塞修复并验证后，用 `kc blocked-continue --repo-id {repo_selector} --issue <N>`
-   恢复原任务并读回状态。需要人工决定时，在原 Issue 留下证据和最小待决项，保留 blocked；
-   本巡检 Issue 也进入 blocked，等待维护者处理，不重复造票。
+   恢复原任务并读回状态。需要人工决定时，在原 Issue 留下证据和最小待决项，原 Issue 保留
+   `{labels.blocked}`；本巡检 Issue 写入处置摘要后直接关闭，不再额外挂起一个阻塞 Issue 占位
+   （后续由 `pre_command` 指纹去重避免对未变化的队列重复造票）。
 5. 将处置摘要写进本巡检 Issue 正文：目标 Issue/PR、根因、修复、验证结果、最新状态及
    待决事项。先与上一轮摘要比较；相同输入且无新进展时复用原摘要，不新增重复交接。
 
