@@ -37,6 +37,14 @@ FACADE_EXEMPT_COMMANDS = frozenset(
         "eval calibrate",
         "eval run",
         "eval report",
+        "employee create",
+        "employee list",
+        "employee show",
+        "employee send",
+        "employee history",
+        "employee webhook add",
+        "employee webhook list",
+        "employee webhook remove",
     }
 )
 

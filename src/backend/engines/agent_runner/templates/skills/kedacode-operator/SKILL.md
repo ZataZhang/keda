@@ -1,6 +1,6 @@
 ---
 name: kedacode-operator
-description: Use KedaCode (kc) CLI and hosted Runner: workflow configuration, recovery, 装环境、升级迁移、查 Agent 配置、建 issue、查 issue、查生命周期、查事件、看其他机器 (`kc peers`)、跑一次、看进度、谁该接手、卡住了、后台跑、托管 Runner/hosted runner、定时任务、CI 交付、浏览器. Read-only requests never start execution.
+description: Use KedaCode (kc) CLI and hosted Runner: workflow configuration, recovery, 装环境、升级迁移、查 Agent 配置、建 issue、查 issue、查生命周期、查事件、数字员工 (kc employee)、看其他机器 (`kc peers`)、跑一次、看进度、谁该接手、卡住了、后台跑、托管 Runner/hosted runner、定时任务、CI 交付、浏览器. Read-only requests never start execution.
 ---
 
 # KedaCode Operator
@@ -17,6 +17,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | 查 issue | 查 issue / issue list / 看看有哪些 Issue / 这个 PRD 有 issue 吗 | `${CODEBUDDY_SKILL_DIR}/references/issue-inspect.md` |
 | 查生命周期 | 当前到哪个 lifecycle / 哪些 Issue 已通过某个阶段 / 看 Issue 的生命周期时间线 | `${CODEBUDDY_SKILL_DIR}/references/lifecycle.md` |
 | 查事件 | 查本地执行事实 / 断点续读事件 / kc events | `${CODEBUDDY_SKILL_DIR}/references/events.md` |
+| 数字员工 | 数字员工 / 员工私聊 / 审片放行或返工 / kc employee / 入站出站 Webhook | `${CODEBUDDY_SKILL_DIR}/references/employees.md` |
 | 看其他机器 | 另一台机器在做什么 / 哪些机器在线 / kc peers / 同仓机器 | `${CODEBUDDY_SKILL_DIR}/references/peers.md` |
 | 跑一次或聚合已完成批次 | 跑一下 / 跑一次 / 执行这个 Issue / run this / 快速通道发 PR / 直接发 PR / 夜间任务总 PR / 聚合来源 PR / 重试批次 PR | `${CODEBUDDY_SKILL_DIR}/references/run-once.md` |
 | 看进度 | 看看 197 现在什么情况 / 到哪了 / 实时输出 / logs / tail / `/ps` | `${CODEBUDDY_SKILL_DIR}/references/watch.md` |

@@ -29,6 +29,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
+  Users,
 } from "lucide-react"
 
 // 导航项对齐 keda/frontend 吸收进来的 agent-runner 监控页面；
@@ -38,6 +39,7 @@ const navItems = [
   { href: "/app/processes", label: "Processes", icon: Activity },
   { href: "/app/repositories", label: "Repositories", icon: GitBranch },
   { href: "/app/nodes", label: "Nodes", icon: Boxes },
+  { href: "/app/employees", label: "Employees", icon: Users },
   { href: "/app/stats", label: "Stats", icon: BarChart3 },
   { href: "/app/evaluations", label: "Evaluations", icon: FlaskConical },
   { href: "/app/backlog", label: "Backlog", icon: Map },
