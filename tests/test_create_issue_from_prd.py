@@ -240,7 +240,7 @@ def test_create_issue_from_prd_materializes_prd_ref_issue_link(
     )
 
     create_calls = [c for c in fake_client.calls if c["method"] == "create_issue"]
-    assert "<!-- kc:depends-on #77 -->" in create_calls[0]["body"]
+    assert '<!-- kc:depends-on #77 mode="stack" -->' in create_calls[0]["body"]
 
 
 def test_create_issue_from_prd_missing_issue_link_fails_fast(

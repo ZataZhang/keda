@@ -31,7 +31,9 @@ from backend.core.shared.models.agent_runner import (
     GeneratedContentConfig,
     LabelConfig,
 )
-from backend.core.use_cases.agent_runner_dependencies import format_dependency_marker
+from backend.core.use_cases.agent_runner_dependencies import (
+    format_dependency_marker,
+)
 from backend.core.use_cases.agent_runner_validation import (
     build_issue_validation_section,
     resolve_pending_issue_evidence_relpath,

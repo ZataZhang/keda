@@ -757,3 +757,15 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
   - **验证分层（Hard Gate vs Advisory）**：仅对真正不可交付的项（分支冲突推不上去、基础构建/单测挂了、安全红线）保留硬阻塞；对外部测试环境/账号缺失、视觉截图未上传、非核心规范偏差等改为**照常产出 Draft PR + 高亮「未自动验证项」提醒 + 冻结自动重试**（不再由 `blocker-monitor` 反复唤醒空转）。
   - **Console 阻塞卡片一键人工接管闭环**：复用现有 `kc handoff`、`kc blocked-continue`、worktree 与内置终端，在阻塞/待人工卡片上提供 3 个明确动作：① **接管修复**（带着 worktree 与阻塞摘要直接进入终端或主 Agent 会话）；② **人工放行**（确认风险可控后跳过该提醒项继续交付，并记录为人工决策不回头补验）；③ **挂起 / 移出巡检**（环境未就绪的单子移出主列表与自动巡检）。
 - 启动条件：当前已完成策略层止血（摘除 `#148/#149/#150` 自动恢复、写入 `freshai` 巡检规则、清理 100% 失败的 fallback Agent）；待本轮稳定性验证收尾后，可单开小范围 PRD 落地 Console 阻塞卡片的 3 个接管动作。
+
+
+## 2026-12-09 16:20 · agent-controlled-publish-and-tool-node-verification <!-- idea-status: pending -->
+
+> 你说， 要不要让agent自己能够push ？ 只是让tool node 来检查它上一步是否成功？
+
+**AI 派生（非用户原话）**
+- 对话脉络：1. 排查 `keda#559`（PR #564）因 Post-PR 修复推送后 Runner 未同步更新证据分支、导致第二轮 Review 仍看到旧证据并耗尽 `2/2` 自动修复预算而阻塞；2. 用户由此反思：是否应该让 Agent 自己负责推送/发布动作，而让下游 Tool Node 只负责检查上一步是否成功，避免 Runner 编排遗漏导致死锁。
+- 核心边界与方向：
+  - **不直接放开裸 `git push`**：多 remote 仓库（如 `freshai` 的 `dw` / `dw-github` / `zata`）易推错远端或误用 `--force`，且证据分支与 PR 锚点评论手工操作易出错、也会绕过恢复账本。
+  - **受控发布 CLI + Tool Node 核验**：将发布与证据上传封装为受控命令（如 `kc evidence publish` / 受控发布子命令），允许 Agent 在修复完成后显式触发，同时复用恢复账本与安全护栏；下游 Tool Node 退化为纯核验节点（检查远端分支 HEAD 与证据锚点是否一致）。
+- 启动条件：当前已先修复 `pr_supervisor_repair.py` 在修复推送后自动调用 `publish_validation_evidence_best_effort` 止血（`40365f6e`）；后续演进自定义 workflow / Agent 自主交付编排时，可将该受控发布 CLI + 核验节点模式纳入设计。

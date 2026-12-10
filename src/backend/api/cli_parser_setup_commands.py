@@ -128,7 +128,11 @@ def add_setup_commands(subparsers: argparse._SubParsersAction) -> None:
         default=[],
         help="Upstream Issue number this Issue depends on (repeatable).",
     )
-    issue_create_parser.add_argument("--sequence", choices=("via-main", "stack"))
+    issue_create_parser.add_argument(
+        "--sequence",
+        choices=("via-main", "stack"),
+        help="Dependency strategy (default: stack for one upstream, via-main for multiple).",
+    )
     add_model_preset_options(issue_create_parser)
     add_machine_output_options(issue_create_parser)
     add_common_options(issue_create_parser)
@@ -143,7 +147,11 @@ def add_setup_commands(subparsers: argparse._SubParsersAction) -> None:
     dependency_set.set_defaults(command="issue dependencies set")
     dependency_set.add_argument("issue_number", type=int)
     dependency_set.add_argument("--depends-on", type=int, action="append", required=True)
-    dependency_set.add_argument("--sequence", choices=("via-main", "stack"), required=True)
+    dependency_set.add_argument(
+        "--sequence",
+        choices=("via-main", "stack"),
+        help="Dependency strategy (default: stack for one upstream, via-main for multiple).",
+    )
     add_machine_output_options(dependency_set)
     add_common_options(dependency_set)
 
