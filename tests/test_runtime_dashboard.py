@@ -1213,3 +1213,60 @@ def test_monitor_sync_writes_back_closed_state_preventing_failed_resurrection(tm
     assert task.issue_number == 504
     assert task.status is RuntimeTaskStatus.CLOSED
     assert task.last_outcome == "closed"
+
+
+def test_writeback_closed_state_for_issue_dropped_from_snapshot(tmp_path) -> None:
+    """Issue 标签被移除后脱离快照，回写仍应通过 GitHub 确认并补写 closed。"""
+    from dataclasses import dataclass
+    from backend.core.use_cases.monitor_snapshots import persist_monitoring_result
+    from backend.core.shared.models.agent_runner_config import IssueSummary
+
+    store = _store(tmp_path)
+    store.append_run(
+        RunRecord(
+            repo_id="keda",
+            repo_path="/tmp/keda",
+            issue_number=600,
+            trigger="cli_daemon",
+            agent="codex-nosandbox",
+            outcome="failed",
+            error_summary="old failure",
+            started_at=_iso(-120),
+            finished_at=_iso(-115),
+            duration_seconds=300,
+        )
+    )
+
+    @dataclass
+    class _FakeGitHub:
+        def get_issue(self, issue_number: int) -> IssueSummary:
+            return IssueSummary(
+                number=issue_number,
+                title="已关闭的任务",
+                url=f"https://example.test/issues/{issue_number}",
+                body="",
+                labels=(),
+                state="CLOSED",
+            )
+
+    # 快照为空：Issue 已脱离队列标签，不在 issues 也不在 tracked_issues。
+    persist_monitoring_result(
+        store,
+        {
+            "scanned_at": _iso(-10),
+            "repositories": [
+                {
+                    "repo_id": "keda",
+                    "display_name": "KEDA",
+                    "scanned_at": _iso(-10),
+                    "issues": [],
+                }
+            ],
+        },
+        github_client=_FakeGitHub(),  # type: ignore[arg-type]
+    )
+
+    task = _summary(store, ["keda"]).tasks[0]
+    assert task.issue_number == 600
+    assert task.status is RuntimeTaskStatus.CLOSED
+    assert task.last_outcome == "closed"

@@ -98,6 +98,20 @@ def _get_monitoring_dependencies() -> tuple[Callable[[Path], IGitHubClient], IPr
     return monitoring_client, cast(IProcessRunner, MonitoringProcessReads(create_process_runner()))
 
 
+def _monitor_github_client_for_repo(repo_id: str) -> IGitHubClient | None:
+    """为指定仓库创建只读 GitHub 客户端，供回写脱离快照的 Issue 终态。"""
+    try:
+        settings = load_fresh_agent_runner_settings()
+        contexts, _ = resolve_repository_targets_with_diagnostics(settings)
+        context = next((ctx for ctx in contexts if ctx.repo_id == repo_id), None)
+        if context is None:
+            return None
+        factory, _ = _get_monitoring_dependencies()
+        return factory(context.repo_path)
+    except Exception:  # noqa: BLE001 - 客户端创建失败不阻断快照持久化。
+        return None
+
+
 _OVERVIEW_CACHE_TTL_SECONDS = 30
 _OVERVIEW_CACHE = TTLResponseCache(ttl_seconds=_OVERVIEW_CACHE_TTL_SECONDS)
 
@@ -175,7 +189,10 @@ def _scan_repository_and_persist(repo_id: str) -> None:
             _record_monitor_sync_failure_best_effort(repo_id, str(sync_error))
             raise MonitorSyncError(f"Repository '{repo_id}' scan was incomplete: {sync_error}")
     report = persist_monitoring_result(
-        create_console_store(), payload, scan_started_ns=scan_started_ns
+        create_console_store(),
+        payload,
+        scan_started_ns=scan_started_ns,
+        github_client=_monitor_github_client_for_repo(repo_id),
     )
     if not report.ok:
         failed_detail = "; ".join(

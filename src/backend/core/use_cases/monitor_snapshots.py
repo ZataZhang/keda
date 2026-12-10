@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.interfaces.runner_console import (
     MONITOR_SYNC_INTERVAL_MAX_SECONDS,
     MONITOR_SYNC_INTERVAL_MIN_SECONDS,
@@ -81,6 +82,7 @@ def persist_monitoring_result(
     payload: Mapping[str, Any],
     *,
     scan_started_ns: int | None = None,
+    github_client: IGitHubClient | None = None,
 ) -> MonitorPersistReport:
     """把已构建好的 overview payload 写入本地快照。
 
@@ -94,6 +96,8 @@ def persist_monitoring_result(
         payload: ``GET /agent-runner/overview`` 同构的响应体，必须含
             ``repositories`` 列表。
         scan_started_ns: 全仓扫描开始时刻，用于保留扫描期间的新观察。
+        github_client: 可选的 GitHub 读取客户端，用于确认已脱离快照的
+            failed/blocked Issue 的真实远端状态并回写终态。
 
     Returns:
         MonitorPersistReport: 成功与失败的仓库清单。
@@ -126,6 +130,7 @@ def persist_monitoring_result(
                 repo_id=repo_id,
                 repository_payload=repository_payload,
                 scanned_at=scanned_at,
+                github_client=github_client,
             )
         persisted_repo_ids.append(repo_id)
     return MonitorPersistReport(
@@ -158,21 +163,27 @@ def _writeback_closed_issue_outcomes(
     repo_id: str,
     repository_payload: Mapping[str, Any],
     scanned_at: str,
+    github_client: IGitHubClient | None = None,
 ) -> None:
-    """将 GitHub 快照中已关闭 Issue 的终态回写到本地运行账本。
+    """将已关闭 Issue 的终态回写到本地运行账本。
 
-    避免已关闭 Issue 在脱离监控快照后，因本地账本 7 天窗口内残留的旧 ``failed``
-    记录而在看板活动列表中重新出现。写回失败仅记日志，不阻断快照持久化。
+    两路回写：
+    1. 快照中明确标记为 closed 的 Issue（原有路径）。
+    2. 运行账本中近期 failed/blocked、但已脱离快照的 Issue——通过 GitHub
+       客户端确认其真实状态后回写（修复标签先被移除导致 Issue 脱离快照、
+       回写永远不触发的 bug）。
+
+    写回失败仅记日志，不阻断快照持久化。
     """
+    snapshot_issue_numbers: set[int] = set()
     closed_issues: dict[int, Mapping[str, Any]] = {}
     for issue_entry in _iter_payload_issues(repository_payload):
         issue_number = issue_entry.get("number")
         if not isinstance(issue_number, int):
             continue
+        snapshot_issue_numbers.add(issue_number)
         if str(issue_entry.get("state") or "").lower() == "closed":
             closed_issues[issue_number] = issue_entry
-    if not closed_issues:
-        return
     try:
         try:
             reference_now = datetime.fromisoformat(scanned_at.replace("Z", "+00:00"))
@@ -193,13 +204,8 @@ def _writeback_closed_issue_outcomes(
     for run_record in recent_runs:
         if run_record.issue_number not in latest_by_issue:
             latest_by_issue[run_record.issue_number] = run_record
-    for issue_number, issue_entry in closed_issues.items():
-        latest = latest_by_issue.get(issue_number)
-        if latest is None or latest.outcome in {"completed", "closed"}:
-            continue
-        pr_snapshot = issue_entry.get("pr")
-        pr_merged = isinstance(pr_snapshot, Mapping) and pr_snapshot.get("merged") is True
-        target_outcome = "completed" if pr_merged else "closed"
+
+    def _append_closed_run(issue_number: int, latest: RunRecord, title: str, url: str) -> None:
         try:
             store.append_run(
                 RunRecord(
@@ -208,23 +214,73 @@ def _writeback_closed_issue_outcomes(
                     issue_number=issue_number,
                     trigger="monitor_sync",
                     agent="github-sync",
-                    outcome=target_outcome,
+                    outcome="closed",
                     error_summary=None,
                     started_at=scanned_at,
                     finished_at=scanned_at,
                     duration_seconds=0.0,
-                    issue_title=str(issue_entry.get("title") or latest.issue_title or ""),
-                    issue_url=str(issue_entry.get("url") or latest.issue_url or ""),
+                    issue_title=title or latest.issue_title or "",
+                    issue_url=url or latest.issue_url or "",
                 )
             )
         except Exception as exc:  # noqa: BLE001 - 单条回写失败不影响其余条目。
             _logger.warning(
-                "Failed to write back %s state for %s#%d: %s",
-                target_outcome,
-                repo_id,
-                issue_number,
-                exc,
+                "Failed to write back closed state for %s#%d: %s", repo_id, issue_number, exc
             )
+
+    for issue_number, issue_entry in closed_issues.items():
+        latest = latest_by_issue.get(issue_number)
+        if latest is None or latest.outcome in {"completed", "closed"}:
+            continue
+        pr_snapshot = issue_entry.get("pr")
+        pr_merged = isinstance(pr_snapshot, Mapping) and pr_snapshot.get("merged") is True
+        if pr_merged:
+            try:
+                store.append_run(
+                    RunRecord(
+                        repo_id=repo_id,
+                        repo_path=latest.repo_path,
+                        issue_number=issue_number,
+                        trigger="monitor_sync",
+                        agent="github-sync",
+                        outcome="completed",
+                        error_summary=None,
+                        started_at=scanned_at,
+                        finished_at=scanned_at,
+                        duration_seconds=0.0,
+                        issue_title=str(issue_entry.get("title") or latest.issue_title or ""),
+                        issue_url=str(issue_entry.get("url") or latest.issue_url or ""),
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                _logger.warning(
+                    "Failed to write back completed state for %s#%d: %s",
+                    repo_id,
+                    issue_number,
+                    exc,
+                )
+        else:
+            _append_closed_run(
+                issue_number,
+                latest,
+                str(issue_entry.get("title") or ""),
+                str(issue_entry.get("url") or ""),
+            )
+
+    if github_client is None:
+        return
+    for issue_number, latest in latest_by_issue.items():
+        if issue_number in snapshot_issue_numbers:
+            continue
+        if latest.outcome not in {"failed", "blocked"}:
+            continue
+        try:
+            remote_issue = github_client.get_issue(issue_number)
+        except Exception:  # noqa: BLE001 - 单条读取失败只跳过该行。
+            continue
+        if str(remote_issue.state).lower() != "closed":
+            continue
+        _append_closed_run(issue_number, latest, remote_issue.title, remote_issue.url)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
