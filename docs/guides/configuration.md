@@ -48,6 +48,10 @@
   - 默认情况下，创建 worktree 时会用 sqlite3 backup 把主仓库的 `.testmondata` 复制到新 worktree，作为增量测试（pytest-testmon）的种子缓存，让首次 `just test` 不必全量重跑。
   - 设为 `true` 后跳过该复制；种子复制失败只告警，不阻断创建。
   - 注意：带种子缓存的新 worktree 首次 `just test` 可能因增量选择而少跑或不跑测试，验证证据须按测试规范核对实际执行范围。
+- `WORKTREE_SKIP_SUBMODULES`
+  - 新 worktree 不会自动检出 submodule，目录为空时前端包管理器会把 `file:` 依赖当成空包并改写锁文件。因此含 `.gitmodules` 的仓库会在安装依赖前先执行 `git submodule update --init --recursive`；仓库没有 `.gitmodules` 时该步骤是无操作。
+  - 设为 `true` 后跳过该步骤并成功返回（依赖 submodule 的前端可能无法安装或构建）。
+  - 未设置该变量时，submodule 初始化失败会**终止整个 worktree 创建**（非零退出），并提示检查 submodule 仓库访问权限或设置本变量。
 
 创建完成后，`just worktree` 会检查新 worktree `.env.local` 的 `DATABASE_URL`：仅当声明了
 PostgreSQL 或 MySQL URL 时，才根据仓库名、分支名与短哈希生成唯一的数据库名，改写

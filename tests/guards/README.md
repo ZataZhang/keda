@@ -68,12 +68,14 @@ AI 代理默认不会设置该变量，因此会被 hook 拦下——这是"指�
 | `shared/prd_status_fixtures.py` | **测试辅助模块，非测试文件**（pytest 不收集）：看板两份守卫测试共用的真实 git 仓库 fixture 构造（主仓库、linked worktree、锁、归档 PRD、回拨提交时间）与单元格渲染辅助，只在此维护一份 |
 | `shared/test_prd_status.py` | PRD 状态看板的 worktree / 依赖 / 证据信号（`scripts/shared/just/prd_status.py` 及其拆出的 `prd_activity.py`、`prd_deps.py`、`prd_locator.py`）：清单进度与证据包取分支副本（archive → pending → 主仓库兜底、只认 slug 匹配的 worktree）、分支归档优先于锁信号（branch-archived）、无锁 worktree 的 `⚠ unlocked` 警告、活性 RUNNING / STALE 渲染，锁位置不冒充并不存在的分支（`@主仓库` / 归属标签）、DEPS 列的 hard / soft gate 与无法判定引用、`--detail` 摘要与清单进度同源 |
 | `shared/test_prd_status_acceptance.py` | PRD 状态看板的验收轴（`prd_acceptance.py` 的横幅读法、`prd_status.py` 的 AWAITING HUMAN 分区与归档月视图、`prd_activity.py` 的 waiting 渲染）：横幅取标记后首个状态词、不吃正文讨论、无横幅不做结构推断、旧称 `✅ 可归档` 按已验收读；**只有已归档的副本（主仓库归档，或分支里已归档、只差合并）且横幅为 `🧍 待人工验收` 才进该分区**，pending 里残留的 🧍 留在 PENDING，同名并存以 pending 为准、一个 PRD 只出现一次；归档月视图的 `⚠ 有未勾完的清单` 只表示异常；已归档待人工的记录 ACTIVITY 显示 `🧍 waiting <时长>`（从归档落地提交起算，有活跃锁时仍显示锁状态，过期锁只附 `· stale lock` 提示） |
+| `shared/test_prune_worktree_branches.py` | `just worktree --prune` 的分支分类（`scripts/shared/worktree/merge.sh`）：已并入 base 的分支走默认清理；未并入 base 但全部提交可由某个 remote-tracking ref 到达、无活动 upstream、未在任何 worktree 检出的分支**默认即删除本地引用**（远端引用保留，不需要 `--force`）；upstream `[gone]` 且远端无引用包含其提交的分支才需要 `--force`；无 upstream 且无远端副本的本地独有分支只列为待人工核验 |
 | `shared/test_quality_flag_hooks.py` | quality / test flag hook 行为（`scripts/shared/hooks/`） |
 | `shared/test_release_script.py` | release 归档排除规则（`scripts/shared/release.py`） |
 | `shared/test_run_jscpd_duplication_check.py` | jscpd 增量重复检查 hook 逻辑（`hooks/shared/run_jscpd_duplication_check.py`） |
 | `shared/test_setup_copied_database.py` | Worktree 专用数据库派生与建库脚本契约（严格模式不静默回退共享库、日志不吐凭据） |
 | `shared/test_sync_template.py` | template sync 脚本（`scripts/shared/template/sync_template.sh`），含 upstream-owned 清单契约 |
 | `shared/test_whats_new_manifest.py` | what's-new manifest 构建脚本（`scripts/build/build_whats_new_manifest.py`） |
+| `shared/test_worktree_submodule_init.py` | 新 worktree 的 submodule 检出（`scripts/shared/worktree/create.sh` 的 `init_worktree_submodules`）：含 `.gitmodules` 必须先检出 submodule；无 `.gitmodules` 为无操作；`WORKTREE_SKIP_SUBMODULES=true` 跳过并成功返回；初始化失败必须非零退出并给出可操作提示 |
 
 ### 根目录（项目自有，不随 sync 分发）
 

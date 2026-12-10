@@ -44,6 +44,10 @@ kc workflow respond <run-id> --decision approved --repo .
 
 HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /api/v1/agent-runner/workflow-runs/{run_id}` 详情，以及 `POST /api/v1/agent-runner/workflow-runs/{run_id}/respond`（JSON: `{"decision":"rework","feedback":"..."}`）。Console 展示仍为只读，不提供审片表单。
 
+- 列表端点支持 `repo_id`、`workflow_id`、`state`、`standalone`、`limit` 查询参数：`standalone=true|false` 按是否绑定 Issue 过滤；`limit` 默认 100，合法区间 1–1000，超出返回 422；`state` 是自由字符串，取 `pending` / `running` / `waiting` / `needs_reconciliation` / `succeeded` / `failed` / `cancelled`，拼错时静默返回空列表。结果按 `created_at DESC, run_id DESC` 排序。
+- `respond` 返回 404 表示运行不存在，或其所属仓库未注册 / 未启用；返回 409 表示该运行当前没有等待中的 `wait.human_review` 节点、正由另一个本机进程推进，或等待节点状态已变化（需重新查询运行）。`decision` 只接受 `approved` / `rework`，多余字段会被拒绝。
+- `kc workflow run` / `kc workflow respond` 的退出码：`succeeded` → `0`；`waiting` / `pending` / `running` → `5`；`failed` → `1`；**`needs_reconciliation` 与 `cancelled` 目前也返回 `0`**，不代表运行完成，脚本必须用 `kc workflow run-show <run-id>` 读取真实状态，不能只看退出码。
+
 首批内置模板为 `delivery` 和 `discussion`。讨论模板先认领 Issue，再等待讨论标记。标记到达后，辩论节点按仓库配置运行多 Agent 讨论，在 Issue 发布澄清问题。维护者移除讨论标签并添加 PRD 返工标签后，综合意见与最新评论传入 Issue 正文生成，更新原讨论 Issue 的正文后，其地址与正文传入 PRD 生成。返工节点把 PRD 发布到该 Issue 的 Draft PR，回填 PRD 路径，移除返工标签并进入待执行队列。内容生成 Agent 使用只读配置，创建 Issue 与写入 PRD 由后续工具节点执行。交付模板先在干净的已提交工作树上检查验证证据并重跑验证命令，再将实现节点实际使用的 Agent 传给独立证据验证器作为排除项。Console 人工接管会终止该验证，并将 Issue 交给人工处理。独立证据门禁拒绝且工作树仍干净时，原实现 Agent 收到验证反馈并最多修复两轮，修复后重新检查。仅允许可收尾的门禁错误进入专用收尾。规范 PRD 的归档或收尾产生提交后，回到验证节点。PR 前审核复用仓库的审核与修复策略，审核产生的新提交回到验证节点。发布前核对 Git HEAD 仍与独立验证提交一致，并要求工作树干净。发布节点从运行记录读取独立验证结论，核对远端 PR 的 HEAD 后写入通过标签或黄色警告，再返回 PR 编号供 CI 等待使用，检查结束后按仓库配置进入 PR 后监督，先确认同一个开放 PR 和提交，再调用既有监督与修复策略。能力目录列出可用的 Agent、工具与等待节点、参数、输入输出和恢复约定。
 
 ## 创建与修改定义
@@ -101,6 +105,7 @@ kc workflow resume --run <run-id> --repo . --json
 ```
 
 定义版本、节点激活、尝试、有效 Agent 配置、checkpoint 和输出写入本机 Console SQLite。启动时传入的一次性实现预设与模型覆盖会随运行持久保存，接续时继续使用该快照；普通阶段配置仍按阶段刷新。监控与人工等待使用持久 checkpoint；常驻 daemon 会接续已到期的等待节点。普通队列和崩溃对账跳过本轮由持久工作流推进的 Issue。显式 `resume` 可要求立即查询等待节点；对于中断的工具节点，适配器先读取已保存目标和恢复账本。对未决 Draft PR 创建，远端查询失败会保留待核对状态，查询恢复前不会再次创建。未知 Agent 调用不会自动重放，需先核对会话与工作树。
+`wait.human_review` 的等待**没有到期时间**（`resume_after` 与 `deadline` 都设在约 10 年后），因此 daemon 不会自动接续它；显式 `kc workflow resume` 虽会强制认领该运行，但重跑节点只会重新挂起同一个人工等待。**只有 `kc workflow respond` 或 `POST .../respond` 能推进人工等待节点。**
 
 ## Console 查看
 

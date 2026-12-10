@@ -482,7 +482,7 @@ run_worktree_prune() {
             fi
 
             if git branch -D -- "$branch_name"; then
-                echo "✅ 已删除本地分支 $branch_name；远端引用 $mirror_remote_ref 保留。"
+                echo "✅ 已删除本地分支 ${branch_name}；远端引用 ${mirror_remote_ref} 保留。"
                 deleted_branches+=("$branch_name")
             else
                 failed_branches+=("$branch_name")

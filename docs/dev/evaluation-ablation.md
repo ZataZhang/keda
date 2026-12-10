@@ -39,7 +39,8 @@ GitHub 客户端用本地夹具，远端为本地 bare Git 仓库；模型执行
 `tasks/evaluation-suites/keda-behavior-v2.yaml` 新增 10 个未纳入此前 25 题的
 任务，来源范围为 Keda 的公开历史。按任务分为 3 个小范围修复、
 4 个模块集成问题和 3 个跨模块行为。具体提交、来源路径、分层和人工复核状态
-保存在同级 `.d/provenance.json`。
+保存在同级 `.d/provenance.json`。此后 `1.3.0` 另增 1 题 `monitor-closed-dropped`
+（小范围修复，来源 `f4c0834a`），当前共 11 题。
 
 这些描述由 Agent 从公开变更提炼，**不称为人工审核数据或从未泄漏的测试集**。
 它们进入调试或模型实跑后就是开发集；后续比较仍需预先保留新的任务。
