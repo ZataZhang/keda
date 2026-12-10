@@ -263,6 +263,11 @@ eval_app = typer.Typer(
     no_args_is_help=True,
     context_settings=_HELP_CONTEXT,
 )
+employee_app = typer.Typer(
+    help="创建数字员工、私聊派发任务并管理双向 Webhook。",
+    no_args_is_help=True,
+    context_settings=_HELP_CONTEXT,
+)
 container_app.add_typer(auth_app, name="auth")
 app.add_typer(labels_app, name="labels")
 app.add_typer(issue_app, name="issue")
@@ -287,6 +292,7 @@ app.add_typer(skill_app, name="skill")
 app.add_typer(preview_app, name="preview")
 app.add_typer(evidence_app, name="evidence")
 app.add_typer(eval_app, name="eval")
+app.add_typer(employee_app, name="employee")
 app.add_typer(monitor_app, name="monitor")
 
 RepoOption = Annotated[str | None, typer.Option("--repo", help="Target repository path.")]
@@ -500,6 +506,7 @@ from backend.api import (  # noqa: E402,F401
     cli_typer_peers,
     cli_typer_evidence,
     cli_typer_eval,
+    cli_typer_employee,
     cli_typer_events,
     cli_typer_schema,
 )
