@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Annotated, Literal
 
 import typer
@@ -18,8 +17,6 @@ from backend.core.use_cases.agent_runner_factory import (
     open_read_only_console_store,
 )
 from backend.core.use_cases.fact_events import follow_fact_events, list_fact_events
-
-_logger = logging.getLogger(__name__)
 
 
 @app.command("events", help="以 NDJSON 或紧凑文本读取本地只读事实流。")
@@ -76,10 +73,10 @@ def events_command(
     )
     try:
         console_settings = get_agent_runner_settings().console
-        store = open_read_only_console_store(console_settings.history_db_path)
+        store_path = console_settings.history_db_path
         if follow:
             event_stream = follow_fact_events(
-                store=store,
+                store=lambda: open_read_only_console_store(store_path),
                 cursor=cursor,
                 query=query,
                 interval=interval,
@@ -87,6 +84,7 @@ def events_command(
                 timeout=timeout,
             )
         else:
+            store = open_read_only_console_store(store_path)
             if max_events is not None or timeout is not None:
                 raise ValueError("--max-events 和 --timeout 只能与 --follow 一起使用")
             event_stream = iter(list_fact_events(store=store, cursor=cursor, query=query))
@@ -109,7 +107,6 @@ def events_command(
         )
         raise typer.Exit(code=exit_code) from error
     except Exception as error:  # noqa: BLE001 - CLI 错误不输出 traceback 或部分事件。
-        _logger.exception("读取本地事件账本失败")
         exit_code = render_cli_error(
             CliError("读取本地事件账本失败。", code=ExitCode.GENERAL), fmt="text"
         )

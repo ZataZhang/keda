@@ -154,10 +154,98 @@ def test_events_cli_handles_empty_database_and_invalid_cursor(tmp_path, monkeypa
     assert invalid_limit_result.stdout == ""
 
 
+def test_events_cursor_paginates_same_source_out_of_id_order(tmp_path, monkeypatch) -> None:
+    """每条已输出游标都能续读乱序 ID，最终事件恰好出现一次。"""
+    database_path = tmp_path / "out-of-order.db"
+    sqlite_store = SqliteConsoleStore(database_path)
+    for action in ("first", "second", "third"):
+        sqlite_store.append_audit(
+            AuditEntry("2026-12-09T10:00:00+00:00", "test", action, "repo", 1, "{}", "ok", None)
+        )
+    with sqlite_store._connection() as connection:
+        connection.execute(
+            "UPDATE audit_logs SET occurred_at = ? WHERE id = 1", ("2026-12-09T10:00:02+00:00",)
+        )
+        connection.execute(
+            "UPDATE audit_logs SET occurred_at = ? WHERE id = 2", ("2026-12-09T10:00:01+00:00",)
+        )
+    monkeypatch.setattr(
+        cli_typer_events, "open_read_only_console_store", lambda _path: sqlite_store
+    )
+    monkeypatch.setattr(
+        cli_typer_events,
+        "get_agent_runner_settings",
+        lambda: SimpleNamespace(console=SimpleNamespace(history_db_path=str(database_path))),
+    )
+    cli_runner = CliRunner()
+    all_actions: list[str] = []
+    next_cursor = None
+    while True:
+        args = ["events", "--limit", "1"]
+        if next_cursor:
+            args.extend(["--cursor", next_cursor])
+        result = cli_runner.invoke(app, args)
+        assert result.exit_code == 0, result.stderr
+        if not result.stdout:
+            break
+        payload = json.loads(result.stdout)
+        all_actions.append(payload["event_type"])
+        next_cursor = payload["cursor"]
+    assert all_actions == ["third", "second", "first"]
+
+
+def test_events_reads_legacy_lifecycle_schema_without_mutating_it(tmp_path, monkeypatch) -> None:
+    """旧生命周期表缺少 status 时仍可只读投影，且查询不改数据库。"""
+    database_path = tmp_path / "legacy.db"
+    writable_store = SqliteConsoleStore(database_path)
+    writable_store.upsert_lifecycle_run(
+        PrdLifecycleRunRecord(
+            run_id="legacy-run",
+            repo_id="repo",
+            prd_path="tasks/legacy.md",
+            issue_number=7,
+            trigger="manual",
+            started_at="2026-12-09T10:00:00+00:00",
+            finished_at=None,
+            outcome=None,
+            history_complete=True,
+        )
+    )
+    writable_store.append_lifecycle_event(
+        PrdLifecycleEventRecord(
+            run_id="legacy-run",
+            event_key="started",
+            event_type="started",
+            phase="implementation",
+            actor="runner",
+            occurred_at="2026-12-09T10:00:00+00:00",
+            detail_json="{}",
+            status="running",
+        )
+    )
+    with writable_store._connection() as connection:
+        connection.execute("ALTER TABLE prd_lifecycle_events DROP COLUMN status")
+    before_read = database_path.read_bytes()
+    readonly_store = SqliteConsoleStore(database_path, read_only=True)
+    monkeypatch.setattr(
+        cli_typer_events, "open_read_only_console_store", lambda _path: readonly_store
+    )
+    monkeypatch.setattr(
+        cli_typer_events,
+        "get_agent_runner_settings",
+        lambda: SimpleNamespace(console=SimpleNamespace(history_db_path=str(database_path))),
+    )
+
+    result = CliRunner().invoke(app, ["events", "--type", "started"])
+
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout)["payload"]["status"] == ""
+    assert database_path.read_bytes() == before_read
+
+
 def test_follow_cli_observes_event_written_by_separate_connection(tmp_path) -> None:
     """--follow 从另一 SQLite 连接感知新行并按 max-events 退出。"""
     database_path = tmp_path / "follow.db"
-    SqliteConsoleStore(database_path)
     isolated_config_path = tmp_path / "config.toml"
     isolated_config_path.write_text(
         "[agent_runner.console]\nhistory_db_path = " + json.dumps(str(database_path)) + "\n",
@@ -175,15 +263,15 @@ def test_follow_cli_observes_event_written_by_separate_connection(tmp_path) -> N
     process_env["KEDACODE_CONFIG"] = str(isolated_config_path)
     written_at_path = tmp_path / "written-at.txt"
     follow_process = subprocess.Popen(
-        ["kc", "events", "--follow", "--max-events", "1", "--timeout", "15", "--interval", "0.05"],
+        ["kc", "events", "--follow", "--max-events", "1", "--timeout", "20", "--interval", "0.05"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         env=process_env,
     )
     try:
-        # 先让真实 CLI 完成冷启动，再写入事件，确保计时只覆盖跟随延迟。
-        time.sleep(5)
+        # 账本起初不存在；独立写进程首次创建数据库并落盘事件。
+        time.sleep(1.5)
         subprocess.run(
             [sys.executable, "-c", write_script, str(database_path), str(written_at_path)],
             check=True,
@@ -191,7 +279,8 @@ def test_follow_cli_observes_event_written_by_separate_connection(tmp_path) -> N
             capture_output=True,
             text=True,
         )
-        follow_stdout, follow_stderr = follow_process.communicate(timeout=3)
+        # 全量套件同机高负载时 kc 冷启动可能超过 5 秒，退出预算需留足余量。
+        follow_stdout, follow_stderr = follow_process.communicate(timeout=15)
         follow_elapsed_seconds = monotonic() - float(written_at_path.read_text(encoding="utf-8"))
     except BaseException:
         follow_process.kill()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 
 @dataclass(frozen=True)
@@ -15,13 +16,14 @@ class _EventRow:
     source_id: int
     occurred_at: str
     event: dict[str, object]
+    sort_time: datetime
 
 
 @dataclass(frozen=True)
 class _FactEventProjection:
     """与 core 事件模型同构的基础设施投影。"""
 
-    cursor: dict[str, int]
+    cursor: dict[str, object]
     event_id: str
     event_type: str
     source: str
@@ -59,32 +61,38 @@ class FactEventStoreMixin:
                 except sqlite3.OperationalError as error:
                     if "no such table" not in str(error).lower():
                         raise
-        rows.sort(key=lambda row: (row.occurred_at, row.source, row.source_id))
-        page_rows = rows[: getattr(query, "limit")]
+        seen_by_source = {
+            "invocation": set(getattr(cursor, "invocation_seen", ())),
+            "prd_lifecycle": set(getattr(cursor, "prd_seen", ())),
+            "audit": set(getattr(cursor, "audit_seen", ())),
+        }
+        rows = [row for row in rows if row.source_id not in seen_by_source[row.source]]
+        rows.sort(key=lambda row: (row.sort_time, row.source, row.source_id))
         watermarks = {
             "invocation": getattr(cursor, "invocation_id"),
             "prd_lifecycle": getattr(cursor, "prd_id"),
             "audit": getattr(cursor, "audit_id"),
         }
-        source_remaining_ids = {
-            source_name: [row.source_id for row in rows if row.source == source_name]
-            for source_name in watermarks
-        }
-        source_consumed_ids: dict[str, list[int]] = {source_name: [] for source_name in watermarks}
+        seen_ids = {key: set(value) for key, value in seen_by_source.items()}
         events: list[_FactEventProjection] = []
-        for event_index, event_row in enumerate(page_rows):
-            # 同一来源可能存在晚到的旧时间戳行；不能用 max(id) 跨过未排序消费的行。
-            # 每个源只有在消费到它此前已知行集合的末尾时才推进连续高水位。
-            watermarks[event_row.source] = event_row.source_id
-            source_remaining_ids[event_row.source].remove(event_row.source_id)
-            source_consumed_ids[event_row.source].append(event_row.source_id)
-            if not source_remaining_ids[event_row.source]:
-                watermarks[event_row.source] = max(source_consumed_ids[event_row.source])
+        for event_row in rows:
+            matches_query = _matches_query(event_row, query)
+            if matches_query and len(events) >= getattr(query, "limit"):
+                break
+            seen_ids[event_row.source].add(event_row.source_id)
+            while watermarks[event_row.source] + 1 in seen_ids[event_row.source]:
+                watermarks[event_row.source] += 1
+                seen_ids[event_row.source].remove(watermarks[event_row.source])
             next_cursor = {
                 "invocation_id": watermarks["invocation"],
                 "prd_id": watermarks["prd_lifecycle"],
                 "audit_id": watermarks["audit"],
+                "invocation_seen": tuple(sorted(seen_ids["invocation"])),
+                "prd_seen": tuple(sorted(seen_ids["prd_lifecycle"])),
+                "audit_seen": tuple(sorted(seen_ids["audit"])),
             }
+            if not matches_query:
+                continue
             event = event_row.event
             events.append(
                 _FactEventProjection(
@@ -102,43 +110,15 @@ class FactEventStoreMixin:
         return events
 
 
-def _filters(query: object) -> tuple[str, list[object]]:
-    """构造可复用的参数化 SQL 过滤条件。"""
-    clauses: list[str] = []
-    parameters: list[object] = []
-    for column, value in (
-        ("repo_id", getattr(query, "repo_id")),
-        ("issue_number", getattr(query, "issue_number")),
-        ("run_id", getattr(query, "run_id")),
-        ("event_type", getattr(query, "event_type")),
-    ):
-        if value is not None:
-            clauses.append(f"{column} = ?")
-            parameters.append(value)
-    since_value = getattr(query, "since")
-    if since_value is not None:
-        clauses.append("julianday(occurred_at) >= julianday(?)")
-        parameters.append(since_value)
-    return (" AND " + " AND ".join(clauses) if clauses else ""), parameters
-
-
 def _invocation_rows(
     connection: sqlite3.Connection, watermark: int, query: object
 ) -> list[_EventRow]:
     """读取 Agent 调用账本中的新增行。"""
-    where_filters, filter_parameters = _filters(query)
-    where_filters = (
-        where_filters.replace("repo_id =", "e.repo_id =")
-        .replace("issue_number =", "e.issue_number =")
-        .replace("run_id =", "e.run_id =")
-        .replace("event_type =", "e.event_type =")
-        .replace("julianday(occurred_at)", "julianday(e.occurred_at)")
-    )
     event_rows = connection.execute(
         "SELECT e.id, e.run_id, e.event_type, e.repo_id, e.issue_number, e.phase, "
         "e.role, e.agent, e.invocation_id, e.occurred_at, e.detail_json "
-        "FROM agent_invocation_events e WHERE e.id > ?" + where_filters,
-        [watermark, *filter_parameters],
+        "FROM agent_invocation_events e WHERE e.id > ?",
+        [watermark],
     )
     return [
         _row(
@@ -165,17 +145,15 @@ def _lifecycle_rows(
     connection: sqlite3.Connection, watermark: int, query: object
 ) -> list[_EventRow]:
     """读取 PRD 生命周期账本中的新增行。"""
-    where_filters, filter_parameters = _filters(query)
+    columns = {
+        column[1] for column in connection.execute("PRAGMA table_info(prd_lifecycle_events)")
+    }
+    status_projection = "e.status" if "status" in columns else "'' AS status"
     event_rows = connection.execute(
         "SELECT e.id, e.run_id, e.event_type, e.phase, e.actor, e.occurred_at, "
-        "e.detail_json, e.status, r.repo_id, r.issue_number FROM prd_lifecycle_events e "
-        "JOIN prd_lifecycle_runs r ON r.run_id = e.run_id WHERE e.id > ?"
-        + where_filters.replace("repo_id =", "r.repo_id =")
-        .replace("issue_number =", "r.issue_number =")
-        .replace("run_id =", "e.run_id =")
-        .replace("event_type =", "e.event_type =")
-        .replace("julianday(occurred_at)", "julianday(e.occurred_at)"),
-        [watermark, *filter_parameters],
+        f"e.detail_json, {status_projection}, r.repo_id, r.issue_number FROM prd_lifecycle_events e "
+        "JOIN prd_lifecycle_runs r ON r.run_id = e.run_id WHERE e.id > ?",
+        [watermark],
     )
     return [
         _row(
@@ -201,11 +179,10 @@ def _audit_rows(connection: sqlite3.Connection, watermark: int, query: object) -
     """读取 Console 审计账本中的新增行。"""
     if getattr(query, "run_id") is not None:
         return []
-    where_filters, filter_parameters = _filters(query)
     event_rows = connection.execute(
         "SELECT id, occurred_at, actor, action, repo_id, issue_number, params_json, result, detail "
-        "FROM audit_logs WHERE id > ?" + where_filters.replace("event_type =", "action ="),
-        [watermark, *filter_parameters],
+        "FROM audit_logs WHERE id > ?",
+        [watermark],
     )
     return [
         _row(
@@ -248,7 +225,33 @@ def _row(
         "run_id": run_id,
         "payload": payload,
     }
-    return _EventRow(source, source_id, occurred_at, event)
+    sort_time = _utc_time(occurred_at)
+    event["occurred_at"] = sort_time.isoformat()
+    return _EventRow(source, source_id, occurred_at, event, sort_time)
+
+
+def _matches_query(event_row: _EventRow, query: object) -> bool:
+    """在稳定排序与游标收集后应用维度过滤。"""
+    event = event_row.event
+    return all(
+        (expected is None or actual == expected)
+        for expected, actual in (
+            (getattr(query, "repo_id"), event["repo_id"]),
+            (getattr(query, "issue_number"), event["issue_number"]),
+            (getattr(query, "run_id"), event["run_id"]),
+            (getattr(query, "event_type"), event["event_type"]),
+        )
+    ) and (
+        getattr(query, "since") is None or event_row.sort_time >= _utc_time(getattr(query, "since"))
+    )
+
+
+def _utc_time(timestamp: str) -> datetime:
+    """将带偏移时间归一化为 UTC；历史墙钟时间按 UTC 解释。"""
+    parsed_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    if parsed_time.tzinfo is None:
+        parsed_time = parsed_time.replace(tzinfo=timezone.utc)
+    return parsed_time.astimezone(timezone.utc)
 
 
 def _json_object(raw_json: str) -> dict[str, object]:

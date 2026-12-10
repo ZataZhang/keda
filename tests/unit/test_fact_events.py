@@ -14,6 +14,13 @@ def test_fact_event_cursor_round_trips_all_watermarks() -> None:
     assert FactEventCursor.decode(original_cursor.encode()) == original_cursor
 
 
+def test_fact_event_cursor_round_trips_out_of_order_consumption() -> None:
+    """游标保留时间排序先消费的高 ID，直到低 ID 连续前缀补齐。"""
+    original_cursor = FactEventCursor(audit_id=0, audit_seen=(2,))
+
+    assert FactEventCursor.decode(original_cursor.encode()) == original_cursor
+
+
 @pytest.mark.parametrize("invalid_cursor", ["invalid_token", "", "e30", "eyJ2IjoyfQ"])
 def test_fact_event_cursor_rejects_invalid_payloads(invalid_cursor: str) -> None:
     """非法编码、缺失字段和未知版本均返回明确错误。"""

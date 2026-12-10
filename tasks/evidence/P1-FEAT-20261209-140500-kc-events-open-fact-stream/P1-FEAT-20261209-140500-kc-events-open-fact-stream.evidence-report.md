@@ -1,23 +1,38 @@
-## 人审导航 / Human Review Navigation
+# Executor Evidence — `kc events` NDJSON + Cursor
 
-请审阅两项仍需需求方决定的行为：信封字段与游标续读，以及 `--follow` 的有界轮询。以下 transcript 来自真实 `kc` 子进程和隔离 SQLite 账本；示例行包含 `schema_version: "1"`、UTC `occurred_at`、事件身份、来源、payload 与续读游标。
+This report is tracked with the implementation. The companion `rv-events-contract.txt` and `rv-events-follow.txt` files are local ignored artifacts; reproducible capture scripts are tracked beside them.
 
-- 人工预期：事件以单行 NDJSON 输出；把游标传回后不重复消费，账本无新增时为零行。
-- 呈递物：[`rv-events-contract.txt`](rv-events-contract.txt)。打开命令：`open "tasks/evidence/P1-FEAT-20261209-140500-kc-events-open-fact-stream/rv-events-contract.txt"`。
-- follow 断言：另一进程写入后真实 CLI 在 2 秒内输出一条新事件并以 0 退出；见 [`rv-events-follow.txt`](rv-events-follow.txt) 和 `tests/integration/test_cli_events.py::test_follow_cli_observes_event_written_by_separate_connection`。
-- 人工答复：请在 PRD §9.1 对两项 Human-Confirmed 分别勾选，或指出需要调整的行为。
+## Real CLI contract
 
-## 机器验证结果
+Command: `uv run python tasks/evidence/P1-FEAT-20261209-140500-kc-events-open-fact-stream/scripts/capture_events.py`
 
-| Oracle | 结果 | 证据 |
-|---|---|---|
-| `rv-events-contract` | PASS：真实 `kc` 进程输出合法 NDJSON，游标续读为空。 | `rv-events-contract.txt` |
-| `rv-events-follow` | PASS：真实命令与独立写入进程组合验证；从写入进程确认落盘到输出耗时 0.616 秒，小于 2 秒；空闲跟随超时以 0 退出且 stdout 为空。 | `rv-events-follow.txt` 与集成测试 `test_follow_cli_observes_event_written_by_separate_connection` |
-| `rv-events-filter-and-edge` | PASS：空库零行；非法游标和 `--limit 0` 非零退出且 stdout 为空；过滤及 text 渲染由集成测试验证。 | `rv-events-filter-and-edge.txt` 与集成测试 |
-| `rv-lint-and-core-tests` | PASS：`just test` 通过（3 passed，testmon 选择受影响的集成模块），`just lint --full` 通过，`just test all` 通过（6198 passed、3 skipped）。事件/输出/skill 聚焦套件 61 passed。 | `just test all` 完整套件结果；`just test` 与 `just lint --full` 命令结果。 |
+The script creates a disposable SQLite ledger with 1 invocation, 1 lifecycle, and 8 audit events, including audit ID 2 timestamped before ID 1. It invokes the real `kc events --limit 5` process, resumes each page using its last cursor, and ends with an empty page. Result: 10 unique event IDs, all 3 sources present, UTC output in chronological order. Page sizes: 5, 5, 0. The individual page commands, NDJSON rows, and cursor strings are in the generated companion transcript.
 
-其他验证：`SKIP=check-test-flag uv run pre-commit run --all-files --show-diff-on-failure` 全部通过；`uv run python hooks/shared/check_architecture.py` 通过，扫描 603 个文件；`uv run mkdocs build` 成功，只有仓库既有的未入导航页面提示。
+## Real follow contract
 
-## 限制与后续
+Command: `uv run python tasks/evidence/P1-FEAT-20261209-140500-kc-events-open-fact-stream/scripts/capture_follow.py`
 
-执行侧的自动化命令已通过。此报告记录执行证据，不代替独立 verifier 或人审。Human-Confirmed 项仍由需求方作答。
+It runs `kc events --follow --max-events 1 --timeout 5` with the default interval while the configured database does not exist, then a separate writer creates the database and appends the first fact. Result: exit 0; output latency 0.728s. An idle follower with the same command exits 0, stdout empty, in 6.347s including CLI startup. The full event line and measured timings are in the generated companion transcript.
+
+The integration test `tests/integration/test_cli_events.py::test_follow_cli_observes_event_written_by_separate_connection` covers the same first-creation path with independent processes.
+
+## Read-only and error boundaries
+
+- Real `kc events --format text` attached to a PTY with a missing ledger: exit 0, stdout 0 bytes, stderr 0 bytes; no setup prompt appeared.
+- Real `kc events` against a corrupt SQLite file: exit 1, stdout 0 bytes, stderr `error: 读取本地事件账本失败。`.
+- A legacy lifecycle table without `status` is readable via read-only mode and leaves the database bytes unchanged.
+- Filters, invalid cursor, zero limit, and empty database are covered by `tests/integration/test_cli_events.py`.
+
+## Checks run
+
+- `uv run pytest --no-testmon tests/unit/test_fact_events.py tests/integration/test_cli_events.py tests/guards/shared/test_view_launch_entry.py -q`: 14 passed.
+- `SKIP=check-test-flag just lint --full`: passed; the skip was needed because this branch's test flag was stale after source edits.
+- `SKIP=check-test-flag just test`: passed, 5 testmon-selected tests. Focused event tests above were run without testmon.
+- `tests/test_agent_runner_run_once.py::test_run_once_git_mv_prd_before_commit`: passed.
+- `just lint --reuse`: jscpd passed; pylint duplicate-code scan did not finish in 90 seconds and was interrupted. Architecture, guidelines consistency, and max-file-lines subchecks passed.
+- `just lint --full` without the `SKIP` override is blocked by the stale test flag, not by a source lint error.
+- The older local viewer guard was updated for the required boundary: recipes live in root `justfile`, never `justfile.shared`.
+
+## Independent verifier
+
+No independent verifier ran in this execution. Executor evidence is not an independent PASS. The archived PRD remains in validation-blocked status until the runner performs its verifier-owned gate.

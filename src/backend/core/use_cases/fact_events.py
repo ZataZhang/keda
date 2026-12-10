@@ -87,7 +87,8 @@ def follow_fact_events(
     current_cursor = cursor
     yielded_event_count = 0
     while deadline is None or time.monotonic() < deadline:
-        event_page = list_fact_events(store=store, cursor=current_cursor, query=query)
+        active_store = store() if callable(store) else store
+        event_page = list_fact_events(store=active_store, cursor=current_cursor, query=query)
         for event in event_page:
             yield event
             yielded_event_count += 1

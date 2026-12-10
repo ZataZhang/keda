@@ -15,6 +15,9 @@ class FactEventCursor:
     invocation_id: int = 0
     prd_id: int = 0
     audit_id: int = 0
+    invocation_seen: tuple[int, ...] = ()
+    prd_seen: tuple[int, ...] = ()
+    audit_seen: tuple[int, ...] = ()
 
     def encode(self) -> str:
         """将游标编码为不透明 Base64URL 令牌。
@@ -23,7 +26,13 @@ class FactEventCursor:
             str: 无填充 Base64URL 编码的版本化游标。
         """
         cursor_payload = json.dumps(
-            {"v": 1, "inv": self.invocation_id, "prd": self.prd_id, "audit": self.audit_id},
+            {
+                "v": 2,
+                "inv": self.invocation_id,
+                "prd": self.prd_id,
+                "audit": self.audit_id,
+                "seen": [list(self.invocation_seen), list(self.prd_seen), list(self.audit_seen)],
+            },
             separators=(",", ":"),
             sort_keys=True,
         ).encode("utf-8")
@@ -48,12 +57,26 @@ class FactEventCursor:
                 (token + padding).encode("ascii"), altchars=b"-_", validate=True
             )
             payload = json.loads(decoded_bytes)
-            if set(payload) != {"v", "inv", "prd", "audit"} or payload["v"] != 1:
+            if payload.get("v") == 1 and set(payload) == {"v", "inv", "prd", "audit"}:
+                seen = [[], [], []]
+            elif payload.get("v") == 2 and set(payload) == {"v", "inv", "prd", "audit", "seen"}:
+                seen = payload["seen"]
+                if (
+                    not isinstance(seen, list)
+                    or len(seen) != 3
+                    or any(
+                        not isinstance(values, list)
+                        or any(type(value) is not int or value < 1 for value in values)
+                        for values in seen
+                    )
+                ):
+                    raise ValueError("游标消费集合非法")
+            else:
                 raise ValueError("未知游标格式")
             watermark_values = (payload["inv"], payload["prd"], payload["audit"])
             if any(type(value) is not int or value < 0 for value in watermark_values):
                 raise ValueError("游标高水位必须是非负整数")
-            return cls(*watermark_values)
+            return cls(*watermark_values, *(tuple(values) for values in seen))
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
             raise ValueError("无效的事件游标") from error
 

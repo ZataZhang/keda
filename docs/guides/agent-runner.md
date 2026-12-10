@@ -2317,14 +2317,12 @@ JSON 输出每行一个 `IssueWithPulls` 对象，字段稳定：`repo?`、`numb
 - 单仓调用失败（gh 不可用、网络错误）→ 退出码非零，错误信息包含 repo 路径和错误原因
 - 全仓模式下某仓 API 失败不影响其他仓，最终退出码非零，stderr 含该仓错误
 
-## kc lifecycle
-
 ## kc events 只读事实流
 
 `kc events` 把本机 `console_store` 已落盘的 Agent 调用、PRD 生命周期与审计事件输出为一行一条的 NDJSON。它仅查询 SQLite，不启动 Console 或 daemon，也不写入事实表。
 
 ```bash
-# 最近 5 条；occurred_at 保持 UTC 偏移
+# 按时间升序读取最早的 5 条；occurred_at 保持 UTC 偏移
 kc events --limit 5
 
 # 从任意一条事件携带的游标续读
@@ -2338,6 +2336,8 @@ kc events --follow --interval 1 --max-events 1 --timeout 5
 ```
 
 信封含 `schema_version`、不透明 Base64URL `cursor`、`event_id`、`event_type`、来源、UTC `occurred_at`、仓库 / Issue / run 身份和结构化 `payload`。`--limit` 默认 50 且至少为 1；`--interval` 必须大于 0。`--max-events` 与 `--timeout` 仅用于 `--follow`。空账本输出零行并成功；无效游标或参数返回非零状态并写明原因。
+
+## kc lifecycle
 
 `kc lifecycle` 从本机 console 生命周期账本只读查询 Issue 的当前阶段与事件时间线。默认列出账本中所有有关联 Issue 的记录，不访问 GitHub，也不设置时间范围；指定 `--repo-id` 可缩小到单仓。
 

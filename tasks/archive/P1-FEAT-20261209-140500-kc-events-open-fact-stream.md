@@ -3,7 +3,7 @@
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/567
 
 > 🚦 **交付前置**：无前置阻塞（`Delivery Dependencies: none`），独立可交付；与 `#561`（数字员工 ADE MVP）互补，可作为其底层事件信封参考。
-> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 2 项 Human-Confirmed 未确认，证据包见 §9。
+> ⏸️ **验收状态**：验证阻塞 — 执行侧代码修复已完成，但独立 verifier 尚未运行；证据包见 §9。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 §2 的确认框属于用户，确认后即可进入实施。
@@ -174,7 +174,7 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 - [x] `rv-events-filter-and-edge` 通过 — `tasks/evidence/P1-FEAT-20261209-140500-kc-events-open-fact-stream/rv-events-filter-and-edge.txt`
 - [x] `rv-lint-and-core-tests`（`just test`、`just lint --full`）通过 — `tasks/evidence/P1-FEAT-20261209-140500-kc-events-open-fact-stream/P1-FEAT-20261209-140500-kc-events-open-fact-stream.evidence-report.md`
 - [x] `kedacode-operator` skill 与 `docs/` 已同步
-- [~] Independent verifier PASS — runner-owned gate: runner 独立验证
+- [ ] Independent verifier PASS — runner-owned gate: runner 独立验证（执行侧未运行，待 runner 接手）
 
 ---
 
@@ -189,7 +189,7 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 ## 11. Risks & Mitigations
 
-- **三表合并排序的边界时钟偏移**：不同表记录的 `occurred_at` 可能存在毫秒级相近值。缓解：以 `(occurred_at, source_rank, source_id)` 确定性排序，游标记录三张表各自已消费的最大整数 `id`（单调自增），确保即使时钟微抖也绝不重复或漏读。
+- **三表合并排序与同源 ID 乱序**：不同表记录的 `occurred_at` 可能存在偏移或精度差异，同源行的时间也可能不按 ID 单调。缓解：按 UTC 归一化时间、来源与 ID 稳定排序；游标记录每源连续消费前缀及前缀外已消费 ID，避免时间排序跨过未消费行。
 - **长 JSON 行在 Agent 上下文中过大**：缓解：默认 `--limit 50`，且 `payload` 直接透出精简结构化字段，不嵌入大段原始日志正文。
 
 ---
@@ -203,8 +203,8 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 ## 13. Final Reconciliation
 
 - Status: Awaiting human acceptance after executor validation
-- Validation blocker: N/A — all executor-owned checklist items are complete. The independent verifier verdict remains INCONCLUSIVE until the runner performs its independent verification gate.
-- Validation follow-up: Runner performs independent verification against the final tree; human reviews and answers both §9.1 Human-Confirmed items.
+- Validation blocker: 当前执行环境没有独立 verifier 入口；执行侧测试不能替代 PRD 要求的独立 PASS。
+- Validation follow-up: runner 在最终代码树执行独立验证并更新 §9、Verifier Report 与 banner；取得 PASS 后再进入待人工验收路径。
 
 ## Change Log
 
