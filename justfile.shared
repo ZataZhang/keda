@@ -471,7 +471,7 @@ worktree arg1 arg2="" arg3="" arg4="" arg5="":
         exit 0
     fi
 
-    # Default: create/enter worktree (auto-skip interactive shell when non-TTY)
+    # Default: create/enter worktree (auto-skip interactive shell when non-TTY, CI, or AI agent)
     branch_name="{{arg1}}"
     worktree_command=(./scripts/shared/worktree/create.sh "$branch_name")
     enter_shell_value="auto"
@@ -576,7 +576,12 @@ worktree arg1 arg2="" arg3="" arg4="" arg5="":
     "${worktree_command[@]}"
 
     if [ "$enter_shell_value" = "auto" ]; then
-        if [ -t 0 ] && [ -t 1 ]; then
+        if [ -n "${CI:-}" ] || [ -z "${TERM:-}" ] || [ "${TERM}" = "dumb" ] \
+            || [ -n "${NONINTERACTIVE:-}" ] || [ -n "${ANTIGRAVITY_AGENT:-}" ] \
+            || [ -n "${CLAUDECODE:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] \
+            || [ -n "${CODEX_CI:-}" ] || [ -n "${CURSOR_AGENT:-}" ]; then
+            enter_shell_value="false"
+        elif [ -t 0 ] && [ -t 1 ]; then
             enter_shell_value="true"
         else
             enter_shell_value="false"
