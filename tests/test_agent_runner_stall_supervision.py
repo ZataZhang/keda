@@ -167,7 +167,7 @@ def _supervision_request(
         or StallSupervisorConfig(
             enabled=True,
             check_interval_seconds=_TICK_SECONDS,
-            stalled_after_seconds=0,
+            stalled_after_seconds=1,
         ),
         process_runner=runner,
         worktree_path=worktree,
@@ -750,7 +750,7 @@ def test_non_actionable_verdicts_leave_the_writer_running(
         worktree=worktree_path,
         writer_argv=writer_argv,
         request=request,
-        runtime_seconds=0.5,
+        runtime_seconds=1.5,
     )
 
     assert not isinstance(outcome, AgentStallCancelledError), outcome
@@ -776,7 +776,7 @@ def test_unprovable_ownership_hands_off_without_signalling_anything(
         diagnose=_verdict_diagnose([], _STALLED_ANSWER),
     )
     marker = tmp_path / "unproven.json"
-    argv = [*writer_argv, str(marker), "0.6"]
+    argv = [*writer_argv, str(marker), "1.5"]
 
     def _invoke() -> CommandResult:
         # 关键：不带 attempt_key，因此没有可取消的登记条目。
@@ -862,7 +862,7 @@ def test_stalled_verdict_after_the_attempt_ended_never_cancels(
 
     def _invoke() -> CommandResult:
         result = runner.run(
-            [*writer_argv, str(marker), "0.05"],
+            [*writer_argv, str(marker), "1.2"],
             cwd=worktree_path,
             check=False,
             capture_output=False,
@@ -903,7 +903,7 @@ def test_one_diagnosis_per_stalled_window(
         worktree=worktree_path,
         writer_argv=writer_argv,
         request=request,
-        runtime_seconds=1.0,
+        runtime_seconds=1.5,
     )
 
     assert len(diagnose_calls) == 1
@@ -1075,7 +1075,7 @@ def test_audit_lines_are_replayed_in_the_calling_thread(
             worktree=worktree_path,
             writer_argv=writer_argv,
             request=request,
-            runtime_seconds=0.4,
+            runtime_seconds=1.5,
         )
     finally:
         supervision_logger.removeHandler(handler)

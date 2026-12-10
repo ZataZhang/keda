@@ -2,8 +2,10 @@
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/561
 
-> 🚦 **交付前置**：依赖 [P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md](P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md)（`#555`，正在实施中，需复用其无 Issue `WorkflowRun` 与 `wait.human_review` 契约）。
-> ⏳ **验收状态**：Part A 已确认，待前置 `#555` 合并后进入实施。
+> ⛔ **交付前置**：排在 [P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md](P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md)（`#555`）之后开工；先实施会迫使本功能猜测无 Issue `WorkflowRun` 与 `wait.human_review` 契约并重复造轮子。
+> 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
+> ⏸️ **验收状态**：验证阻塞 — 执行侧验证尚未完成，前置契约与后续工作见 §13 Final Reconciliation。
+> 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 §2 的确认框属于用户，确认后即可进入实施。
 
@@ -169,15 +171,28 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 ### Human-Confirmed
 
-- [ ] 确认在 Console「数字员工」页面中创建员工、私聊派发任务、查看图文产物汇报并插话返工/放行的交互符合预期（`rv-1`）
-- [ ] 确认 ADE 对外契约（HTTP / SSE / CLI / Webhook）清晰可用，能支撑外部数字员工产品接入（`rv-2`）
+人审待确认事项见文末唯一事实源 `## Acceptance Checklist`。
 
 ### Executor-Owned
 
-- [ ] `rv-1`：Console 真实用户流（创建员工 → 私聊派活 → 图文汇报 → 插话返工 → 放行 → 重启持久化）验证通过
-- [ ] `rv-2`：Webhook HMAC 验签、重试隔离与外部 HTTP 回调驱动闭环验证通过
-- [ ] `rv-3`：Virtual Actor Mailbox 串行/休眠与负向边界验证通过
-- [ ] `just test`、`just lint`、`frontend-public` `pnpm typecheck && pnpm lint && pnpm build` 全部通过，且 `kedacode-operator` skill 与 `docs/` 已同步
+执行侧验证状态见文末唯一事实源 `## Acceptance Checklist`。
+
+## Acceptance Checklist
+
+### Human-Confirmed
+
+- [ ] 确认在 Console「数字员工」页面中创建员工、私聊派发任务、查看图文产物汇报并插话返工/放行的交互符合预期（§9.2 Human-Confirmed 第 1 项；rv-1）
+- [ ] 确认 ADE 对外契约（HTTP / SSE / CLI / Webhook）清晰可用，能支撑外部数字员工产品接入（§9.2 Human-Confirmed 第 2 项；rv-2）
+
+### Executor-Owned
+
+- [ ] rv-1：Console 真实用户流（创建员工 → 私聊派活 → 图文汇报 → 插话返工 → 放行 → 重启持久化）通过；证据 `tasks/evidence/P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp/rv-1-console-flow.png` 与 `.txt`
+- [ ] rv-2：Incoming/Outgoing Webhook HMAC、幂等、重试隔离和外部 HTTP 回调闭环通过；证据 `tasks/evidence/P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp/rv-2-webhook-closure.txt`
+- [ ] rv-3：Virtual Actor Mailbox 串行/休眠、负向 HTTP 4xx 与 CLI 非零退出码通过；证据 `tasks/evidence/P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp/rv-3-actor-boundaries.txt`
+- [x] `just test all` 与 `just lint --full` 通过；证据：evidence report 记录 `just test all` 6187 passed / 3 skipped 与 `just lint --full` 通过，测试标记绑定最终实现树 `e130b74aed3361bcf02c99b0714ddc6cef541abe`
+- [ ] `frontend-public` `pnpm typecheck && pnpm lint && pnpm build` 通过，且 packaged skill 与 `docs/`、`mkdocs.yml` 已同步；证据待功能实现后补充
+- [~] 独立 verifier 对 R2/R3 oracle、负控与证据链复核 PASS — runner-owned gate: runner 独立 verifier
+- [~] PR 发布、PR evidence surface 与归档门禁 — runner-owned gate: runner 发布/归档流程
 
 ---
 
@@ -212,3 +227,53 @@ Part A 供需求方审阅行为与选择。Part B 供执行器实施。§1 与 �
 
 - **2026-12-09**：按用户确认的产品形态（ADE 双向兼容定位、Console 第一方参考客户端、Virtual Actor 按需唤醒、HTTP/CLI/Webhook 推送、切面 1 先行）创建 PRD 初稿，待用户在 Part A §1 与 §2 确认。
 - **2026-12-09**：按用户确认将 Webhook 扩展为双向契约（补齐 Incoming Webhook 入站事件触发员工 Mailbox + 幂等去重，与 Outgoing 推送形成完整闭环）。
+
+### Final Reconciliation
+
+- Part A / behavior: 保留已确认的原始行为、双向 Webhook 选择与自然语言路由选择；未改弱任何用户可见、安全或范围要求。
+- Existing contracts: 当前代码存在基础 `WorkflowExecutionService`，但没有本 PRD 所依赖的 `wait.human_review` 响应契约；`#555` 上游 PRD 仍位于 `tasks/pending/`。
+- Acceptance state: rv-1..rv-3 与前端构建/文档同步门禁仍为 `[ ]`，不代表 Issue #561 功能已实现或验证通过；`just test all` 与 `just lint --full` 已有当前实现树证据并勾选；Human-Confirmed 两项仍由人决定；verifier/发布项为 `[~]` runner-owned gates。
+- Validation blocker: #555 尚未落地，且当前 worktree 无 Employee/Channel/Actor/API/CLI/Console 实现，无法执行 PRD 的真实入口验证。此前全量测试故障已通过修正零秒阈值的测试夹具解决。
+- Validation follow-up: #555 合并后，在本 PRD worktree 实现剩余范围、运行 §7.6 rv-1..rv-3、Console 前端 typecheck/lint/build 与文档同步门禁，并补齐 `tasks/evidence/P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp/` 证据，再由 runner 复核归档资格。
+
+## Change Log
+
+### 修复机器验收清单并记录前置阻塞
+- Type: doc / validation
+- Before: PRD 缺少独立 `## Acceptance Checklist`，验收横幅将功能描述为待 #555 后实施，未声明当前实现状态。
+- After: 补入 Human-Confirmed 与 Executor-Owned 分组及 rv-1..rv-3 证据目标；标记 runner-owned verifier/发布项为 `[~]`；当前横幅为 `⏸️ 验证阻塞`，反映实现与验证仍未完成。
+- Reason: Issue #561 recovery 的交付检查因缺少 Acceptance Checklist 失败；当前 worktree 尚无员工实现，且 #555 PRD 仍在 pending，当前代码也未提供 `wait.human_review`。
+- Impact: 只修复 PRD 交付契约，不声称功能实现或验证完成；实现仍须等 #555 契约可用后进行。
+- Review: 已与 PRD skill Machine Contract v6 的分组、checkbox、Change Log 格式核对；待后续实现和验证复核。
+
+### Recovery 验证阻塞记录
+- Type: validation / dependency
+- Before: 缺少 Acceptance Checklist，且实现仍未开始。
+- After: 保持 rv-1..rv-3 与交付门禁为未完成；显式记录 #555 尚未合并且本 worktree 缺少工作流等待/响应契约。
+- Reason: 未满足 §8 hard dependency，不能安全实现或执行真实入口 oracle。
+- Impact: 功能实现及验证仍是 executor-owned 工作，不得归档或宣称完成。
+- Review: 阻塞由当前仓库状态核实；依赖合并后恢复实现与证据采集。
+
+### 记录全量测试中的进程监督用例失败
+- Type: validation / evidence
+- Before: 全量测试门禁尚未运行。
+- After: 记录 `just test all` 在 `tests/test_agent_runner_stall_supervision.py::test_a_second_diagnosis_chance_after_a_failed_one` 失败；单项复跑 1 passed，整个相关模块 67 passed。
+- Reason: recovery 收到全量测试失败输出，必须先诊断并保留未解决门禁，不得把临近测试通过当作全量通过。
+- Impact: 全量测试项仍保持 `[ ]`；目前失败仅在高负载全量运行出现（失败现场报告 load average 12.735/39.256/51.207，记录 9 个 kc daemon），需在资源较空闲时重跑全量；若复现则继续修复根因。
+- Review: 当前 Issue #561 改动仅限 PRD/证据文档；失败测试源文件无本次 diff。定向单测与同模块通过不证明全量门禁通过。
+
+### 修复 stall-supervision 测试的零秒启动竞态
+- Type: test / validation
+- Before: 测试夹具将 `stalled_after_seconds` 设为不受生产配置支持的 0 秒；监督线程可能在 writer 子进程创建 marker 前就判定停滞并终止进程，导致全量运行随机出现 marker 超时。
+- After: 测试夹具采用生产允许的最小 1 秒窗口；依赖达到诊断窗口的测试延长 writer 运行时间，保留原有诊断、交班和取消断言。
+- Reason: Recovery 3 再次复现同一 marker 超时，并在 stall-supervision 模块中观察到 3 个相关失败；移除零秒的启动竞态后，定向 8 项、整个模块 67 项和全量套件均通过。
+- Impact: 仅稳定自动化测试时序，不修改生产监督器行为、Issue #561 产品范围或验收标准。
+- Review: `just test all` 最终通过，6187 passed / 3 skipped；完整日志摘要及失败历史见同目录 evidence report。
+
+### 按最终证据拆分并更新自动门禁清单
+- Type: acceptance / evidence
+- Before: `just test`、lint、前端 typecheck/lint/build 与 packaged skill/docs 同步合并在一个未勾选项中，无法区分已验证与待实现部分。
+- After: 将 Python 全量测试和 lint 独立为已验证项并勾选；前端构建与文档同步保留为单独未完成项。
+- Reason: Recovery 3 最终 `just test all` 与 `just lint --full` 已通过，需让清单准确反映证据，同时不把尚未交付的前端与产品行为标成完成。
+- Impact: Acceptance Checklist 现有要求未删除或放宽；仅分拆门禁并记录已实际执行的结果。
+- Review: evidence report 记录 6187 passed / 3 skipped、lint 通过和 tree SHA；清单计数与阻塞横幅重新核对。
