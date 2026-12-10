@@ -237,6 +237,41 @@ def reconcile_runtime_task(
                     status_reason="PR 已创建，等待下一轮监督推进",
                     waiting_reason="supervisor",
                 )
+            # 实现运行结束后监督继续复用 Issue 生命周期，未必另写 started / claimed。
+            # 用本轮明确的审查阶段事件建立窗口，不能仅凭残留 supervising 标签推断。
+            review_starts = [
+                event_time
+                for event in session_events
+                if event.event_type in {"implementation_completed", "review_started"}
+                if (event_time := parse_runtime_timestamp(event.occurred_at)) is not None
+                and recorded_finish is not None
+                and event_time >= recorded_finish
+            ]
+            if (
+                lifecycle_run is not None
+                and not lifecycle_run.finished_at
+                and session_terminal is None
+                and derive_current_phase(lifecycle_run, session_events).value == "reviewing"
+                and review_starts
+            ):
+                review_start = max(review_starts)
+                return replace(
+                    task,
+                    status_reason="实现已完成，PR 监督或修复阶段尚未收口；不代表进程存活",
+                    started_at=review_start.isoformat(timespec="seconds"),
+                    finished_at=None,
+                    invocation_run_id=None,
+                    duration_seconds=max(
+                        0.0, (context.reference_time - review_start).total_seconds()
+                    ),
+                    last_outcome=None,
+                    last_error_summary=None,
+                    agent=None,
+                    preset=None,
+                    model=None,
+                    attempt_number=None,
+                    phase="reviewing",
+                )
         return replace(
             task,
             status=RuntimeTaskStatus.UNKNOWN,

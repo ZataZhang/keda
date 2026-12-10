@@ -382,7 +382,7 @@ run 详情：`run`、`results`（逐候选执行）、`scores`（逐评审评分
 
 任务摘要只读本地快照、账本与进程内证据分支索引后立即返回；缺失或过期的证据分支索引在 HTTP 响应后后台刷新。`Review` 可用性会在后续看板轮询中更新，不会让首屏等待 `git ls-remote`。
 
-当 Issue 保持 `agent/supervising`、最近动作是 `wait_for_checks`、最近执行成功结束且生命周期账本可用时，任务状态显示为 `waiting`，等待原因是 `recheck`；若发现更新的未收口生命周期会话，则仍显示为 `running`。完整规则见[运行看板状态说明](../guides/agent-runner.md#runtime-dashboard-status)。
+当 Issue 保持 `agent/supervising`、最近动作是 `wait_for_checks`、最近执行成功结束且生命周期账本可用时，任务状态显示为 `waiting`，等待原因是 `ci`；实现成功后有本轮审查阶段事件且生命周期仍处于审查中时，`agent/supervising` 也保持 `running`，清空旧实现轮次的结束时间与执行器信息；若发现更新的未收口生命周期会话，则仍显示为 `running`。完整规则见[运行看板状态说明](../guides/agent-runner.md#runtime-dashboard-status)。
 
 周期或手动监控扫描会把近 7 天未收口生命周期记录中的 Issue 一并纳入当前状态补扫，即使它没有对应的运行记录；因此 GitHub 已关闭状态可以覆盖残留的本地运行生命周期。
 
