@@ -65,13 +65,14 @@
 - `uv run python hooks/shared/check_guidelines_consistency.py` — 通过。
 - `git diff --check` — 通过。
 - `just test all` — 见本轮最终验证结果（修复前 1 failed / 6236 passed）。
+- 2026-12-11 修复时间夹具后：`tests/test_agent_runner_console_api.py` — `46 passed`；冻结 `2026-12-11 22:30 UTC` 的边界回归通过。本机全量 `just test` 仍受 PTY 资源限制（29 个 `out of pty devices`），待 CI 复核；夹具修复提交 `b12d00e0`。
 - 浏览器冒烟：未运行，本轮不涉及路由、鉴权或页面行为。
 
 ## Remaining unverified / 遗留
 
-- **两个代码缺陷（本轮只记录、未修）**：
-  - `scripts/shared/view/zview` 向 `launch.py` 传 `--global`，而 `launch.py` 不接受该参数（实测 `unrecognized arguments: --global`，exit 2），该入口当前不可用；
-  - `src/backend/core/use_cases/pr_supervisor_repair.py` 调用 `publish_validation_evidence_best_effort(...)` 时未传必填 keyword-only `head_sha`，`TypeError` 被外层 `except Exception` 吞成告警，post-PR 修复后的证据刷新实际从不执行。
+- **两个代码缺陷（本轮只记录、未修，已建开放跟踪）**：
+  - `scripts/shared/view/zview` 向 `launch.py` 传 `--global`，而 `launch.py` 不接受该参数（实测 `unrecognized arguments: --global`，exit 2），该入口当前不可用 — 跟踪 #598；
+  - `src/backend/core/use_cases/pr_supervisor_repair.py` 调用 `publish_validation_evidence_best_effort(...)` 时未传必填 keyword-only `head_sha`，`TypeError` 被外层 `except Exception` 吞成告警，post-PR 修复后的证据刷新实际从不执行 — 跟踪 #599。
 - `docs/guides/agent-runner.md` 第 655 行起的 ```toml 代码块缺少收尾围栏，导致其后约 110 行（含「Agent 执行超时」小节与表格）被渲染成代码块；属既存缺陷、不在本轮 20 提交范围内，未修改。
 - `src/backend/core/shared/models/runtime_task.py` 中 `waiting_reason` 的 docstring 与前端 `types.ts` 仍缺 `supervisor`（生产文件，本轮不改）。
 - `docs/ai-standards/alembic.md` 未列入 `mkdocs.yml` 导航（既存，超出本轮范围）。
@@ -79,8 +80,8 @@
 
 ## Next human action
 
-审阅本轮 Draft PR 的 30 处文档修复与 4 行 worktree 脚本兼容性修复；确认两个代码缺陷是否另开 Issue 追踪。合并 PR 不代表全量 docs 同步完成——剩余历史范围由后续 nightly 继续携带。
+审阅本轮 Draft PR 的 30 处文档修复与 4 行 worktree 脚本兼容性修复；两个代码缺陷已建开放跟踪：#598（zview）与 #599（head_sha），不在本 PR 范围内修复。合并 PR 不代表全量 docs 同步完成——剩余历史范围由后续 nightly 继续携带。
 
 ## Issue 关闭条件
 
-本轮所选 scope（docs）已交付：20 个待查提交完成行为级检查、发现已修复或已记录、文档构建与守卫通过。合并后即可关闭 Issue #595；未修的代码缺陷与未确认的历史范围不阻塞关闭，但须由后续任务追踪。
+本轮所选 scope（docs）已交付：20 个待查提交完成行为级检查、发现已修复或已记录、文档构建与守卫通过。合并后即可关闭 Issue #595；未修的代码缺陷已由 #598 / #599 追踪，与未确认的历史范围一样不阻塞关闭，仍由后续任务继续携带。
