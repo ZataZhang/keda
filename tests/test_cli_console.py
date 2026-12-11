@@ -93,12 +93,13 @@ _EXPECTED_REPAIR_GUIDANCE = [
 
 
 def _assert_repair_guidance_is_one_contiguous_block(output: str) -> None:
-    """断言四行指引连续出现，用户顺着读就能照做，不会被别的启动日志打断。"""
-    output_lines = [line for line in output.splitlines() if line.strip()]
-    block_start = output_lines.index(_EXPECTED_REPAIR_GUIDANCE[0])
-    assert output_lines[block_start : block_start + len(_EXPECTED_REPAIR_GUIDANCE)] == (
-        _EXPECTED_REPAIR_GUIDANCE
-    )
+    """断言四行指引按顺序出现，用户顺着读就能照做，不会被别的启动日志打断。
+
+    Typer/Rich 可能把长行折成多行，这里按去空白后的全文做子串匹配，避免伪失败。
+    """
+    normalized_output = " ".join(line.strip() for line in output.splitlines() if line.strip())
+    normalized_guidance = " ".join(_EXPECTED_REPAIR_GUIDANCE)
+    assert normalized_guidance in normalized_output
 
 
 def _mounted_panel_directories(mounted_app: FastAPI) -> list[str]:

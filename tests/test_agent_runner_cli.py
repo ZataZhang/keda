@@ -560,7 +560,7 @@ def test_main_daemon_interval_override(monkeypatch) -> None:
 
 
 def test_main_daemon_status_shows_managed_and_unmanaged(capsys, monkeypatch) -> None:
-    """daemon status should list running managed and unmanaged processes."""
+    """daemon status --json 应列出托管与未托管的 running 进程及 log_path。"""
     from backend.api.cli import main
 
     monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
@@ -618,24 +618,26 @@ def test_main_daemon_status_shows_managed_and_unmanaged(capsys, monkeypatch) -> 
             return_value=mock_editor,
         ),
     ):
-        exit_code = main(["daemon", "status", "--repo-id", "repo"])
+        exit_code = main(["daemon", "status", "--repo-id", "repo", "--json"])
 
     captured = capsys.readouterr()
-    output = _strip_ansi(captured.out)
+    rows = json.loads(captured.out)
     assert exit_code == 0
-    assert "abc123" in output
-    assert "managed running" in output
-    assert "unmanaged-5678" in output
-    assert "unmanaged running" in output
-    assert "1234" in output
-    assert "5678" in output
-    assert "/usr/bin/kc" in output
-    assert "log_path" in output
-    assert "/tmp/log" in output
+    assert len(rows) == 2
+    managed_row = next(row for row in rows if row["managed"])
+    unmanaged_row = next(row for row in rows if not row["managed"])
+    assert managed_row["process_id"] == "abc123"
+    assert managed_row["pid"] == 1234
+    assert managed_row["log_path"] == "/tmp/log"
+    assert managed_row["executable"] == "kc"
+    assert unmanaged_row["process_id"] == "unmanaged-5678"
+    assert unmanaged_row["pid"] == 5678
+    assert unmanaged_row["log_path"] == ""
+    assert unmanaged_row["executable"] == "/usr/bin/kc"
 
 
 def test_main_daemon_status_shows_dash_for_unmanaged_log_path(capsys, monkeypatch) -> None:
-    """Unmanaged processes with empty log_path should show '-' in the table."""
+    """未托管进程 log_path 为空时，--json 应透出空字符串（表格占位见 test_cli_registry）。"""
     from backend.api.cli import main
 
     monkeypatch.setenv("KEDACODE_SKIP_GH_AUTH_CHECK", "1")
@@ -681,13 +683,14 @@ def test_main_daemon_status_shows_dash_for_unmanaged_log_path(capsys, monkeypatc
             return_value=mock_editor,
         ),
     ):
-        exit_code = main(["daemon", "status", "--repo-id", "repo"])
+        exit_code = main(["daemon", "status", "--repo-id", "repo", "--json"])
 
     captured = capsys.readouterr()
-    output = _strip_ansi(captured.out)
+    rows = json.loads(captured.out)
     assert exit_code == 0
-    assert "log_path" in output
-    assert "-" in output
+    assert len(rows) == 1
+    assert rows[0]["process_id"] == "unmanaged-9999"
+    assert rows[0]["log_path"] == ""
 
 
 def test_main_daemon_status_empty(capsys, monkeypatch) -> None:
