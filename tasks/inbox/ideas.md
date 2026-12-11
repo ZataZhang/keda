@@ -769,3 +769,33 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
   - **不直接放开裸 `git push`**：多 remote 仓库（如 `freshai` 的 `dw` / `dw-github` / `zata`）易推错远端或误用 `--force`，且证据分支与 PR 锚点评论手工操作易出错、也会绕过恢复账本。
   - **受控发布 CLI + Tool Node 核验**：将发布与证据上传封装为受控命令（如 `kc evidence publish` / 受控发布子命令），允许 Agent 在修复完成后显式触发，同时复用恢复账本与安全护栏；下游 Tool Node 退化为纯核验节点（检查远端分支 HEAD 与证据锚点是否一致）。
 - 启动条件：当前已先修复 `pr_supervisor_repair.py` 在修复推送后自动调用 `publish_validation_evidence_best_effort` 止血（`40365f6e`）；后续演进自定义 workflow / Agent 自主交付编排时，可将该受控发布 CLI + 核验节点模式纳入设计。
+
+## 2026-12-11 09:48 · digital-employee-scope-cut (idea-20261211094800-4fb3f2) <!-- idea-status: pending -->
+
+> 我最近曾经想过做数字员工 ， 我项目里面也有prd 但是我后面又暂缓了， 因为我突然感觉做的有点重了， 数字员工这东西可能是一个伪需求， 或者说部分是个伪需求， 因为人和大模型之间是有本质区别的
+>
+> 同意，然后一个身份的表现形式是什么 ？    当然我自己已经有概念了， 我想要听听你的想法
+
+**AI 派生（非用户原话）**
+- 对话脉络：1. `P2-FEAT-20261209-114100` 群组协作 PRD 已于 2026-12-10 因拟人化陷阱、伪共识污染记忆、旁观变微管理等原因移入 `tasks/hold/`；2. 2026-12-11 用户补上根因判断——人和大模型存在本质区别，数字员工整体或部分是伪需求，并确认按「只保留身份 + 收件箱 + 消息流」瘦身、把评测与数字员工叙事解绑。
+- 本质区别（AI 归纳）：无后果承担 → 无真实分歧，多 Agent 讨论产出伪共识；无连续自我 → 行为一致性靠工程护栏而非人设；无内生动机 → 主动性必须由外部事件触发；无社会位置 → 可替代动作但不能替代岗位，责任无法转移。
+- 三层切分（AI 归纳）：L1 可寻址的常驻通道（真，`kc employee` 已落地）；L2 岗位记忆（半真，价值在检索命中率与评测闭环）；L3 组织结构（伪，群/分工/旁观/自主决策解的是人的约束，照搬只继承成本）。
+- 收敛结论：暂缓 L3；员工之间走轻量委派，只传任务单与交付物，不建多轮对话群；评测只作为 RSI 的发动机，不再作为数字员工方向的论据。ROADMAP 后续规划已于同日同步改写。
+- 待澄清：身份的「表现形式」——用户已自有概念，待与其版本对齐后再决定是否单独开 PRD。
+- 重新评估条件：轻量委派实跑后确认「单次委派不够用、必须围绕模糊需求多轮来回」，届时修订 held PRD 并移回 `tasks/pending/`。
+- 关联上下文：[群组协作 PRD（hold）](../hold/P2-FEAT-20261209-114100-digital-employee-group-collaboration.md)、[ADE MVP（已归档交付）](../archive/P1-FEAT-20261209-114000-digital-employee-ade-actor-mvp.md)、[ROADMAP](../../ROADMAP.md)、`2026-12-08 16:05 · digital-employee-chat-groups-and-memory`。
+
+## 2026-12-11 09:57 · agent-shared-context-no-groups (idea-20261211095704-6c5f45) <!-- idea-status: pending -->
+
+> 你说的我同意，这个主要做的是一类任务的沉淀，最终的决策者还是人，而且还有一个概念， 人需要建群是因为人没有共享上下文，但是agent不存在这个问题， 任何一个agnet 其实是可以检索另外一个agent 的所有记忆和上下文的
+
+**AI 派生（非用户原话）**
+- 对话脉络：承接同日 `09:48 · digital-employee-scope-cut`。用户补充两点：1. 身份主要沉淀「一类任务」，最终决策者仍是人；2. 人建群的前提是信息不对称，而 agent 可以检索彼此的记忆与上下文，所以这个前提不成立。
+- 收敛结论（AI 归纳）：
+  - **群聊没有功能位**：群解决「信息同步 + 判断对齐」两件事；信息同步可被检索替代，判断对齐不可替代且本该归人。所以不是「少建群」，是 agent 之间不存在群的用途。
+  - **可检索不等于共享注意力**：agent 共享的是可寻址，不是「在场」。省掉的是会议这个同步仪式，复杂度从协调迁移到检索与路由（谁查、查什么、查到什么程度）。
+  - **读共享、写隔离**：跨身份读默认放开，跨身份写必须经 owner；共享记忆必须带 provenance（哪次任务、哪份产物、谁批的），否则错误结论会以事实身份扩散。
+  - **身份收紧为两坐标**：一类任务 × 一个人工审批人；两者相同即同一身份，不同即两个。
+  - **多轮的替代物**不是小群，是结构化任务单 + 带来源交付物 + 审批账本；传递完仍需多轮，说明任务没定义清楚，该回到人。边界：探索性任务确实要多轮，但形态是人机，不是 agent 对 agent。
+- 代码现状（AI 核对）：`loop_memory_scopes` 按 `(repository_identity, scope_id)` 寻址，`get_loop_memory_view` 换一个 scope_id 即可读；写入只落各自 scope。所以「写隔离」天然成立，缺的是跨身份读取的显式入口与来源标注。
+- 关联上下文：`2026-12-11 09:48 · digital-employee-scope-cut`、[ROADMAP](../../ROADMAP.md)、[数字员工指南](../../docs/guides/digital-employees.md)、[memory scope 存储](../../src/backend/infrastructure/persistence/console_store_memory_scope.py)。

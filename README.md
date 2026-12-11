@@ -14,9 +14,9 @@
   <a href="https://pypi.org/project/kedacode/"><img src="https://img.shields.io/pypi/v/kedacode?style=flat-square" alt="PyPI"></a>
 </p>
 
-> **面向 AI Agent 与数字员工的开放 Agent IDE（命令行工程执行底座）。**
+> **面向 AI Agent 的开放 Agent IDE（命令行工程执行底座）。**
 >
-> `kc` 把 GitHub Issue 变成确定性、可隔离、可验证的本地工程流水线：自动创建隔离 worktree、驱动 Claude / Codex / Kimi 等多模型执行实现与修复、运行浏览器取证与独立校验、推分支开 Draft PR 并持续监督 CI 与评论变化。上层既可以直接配合 KedaCode 内置 Console（`kc console`）和参考工作流使用，也可以由**任意外部 Agent / 数字员工（Bring Your Own Agent）**通过标准化 CLI 与 `--json` 机器接口驱动——`kc` 专注产出客观事实与可靠交付，由上层 Agent 负责决策、沟通与汇报。
+> `kc` 把 GitHub Issue 变成确定性、可隔离、可验证的本地工程流水线：自动创建隔离 worktree、驱动 Claude / Codex / Kimi 等多模型执行实现与修复、运行浏览器取证与独立校验、推分支开 Draft PR 并持续监督 CI 与评论变化。上层既可以直接配合 KedaCode 内置 Console（`kc console`）和参考工作流使用，也可以由**任意外部 Agent（Bring Your Own Agent）**通过标准化 CLI 与 `--json` 机器接口驱动——`kc` 专注产出客观事实与可靠交付，由上层 Agent 负责决策、沟通与汇报。
 >
 > 装什么、敲什么：`uv tool install kedacode` 之后主命令是 `kc`，也可以直接敲包名 `kedacode`（两者完全等价，见下方安装一节）；不想安装时可用 `uvx --from kedacode kc <命令>` 临时运行。从旧版 IAR 升级的迁移步骤见 `docs/guides/migrating-from-iar.md`。
 >
@@ -40,7 +40,7 @@
 | **可量化配对评测** | `kc eval` | 校准题库、运行本地等时限模型/工作流对照并汇总通过率、Token 与费用，作为工作流迭代与 RSI（递归自我改进）的客观尺子。 |
 | **持久化与后台记忆** | `kc memory` / `kc loop` | 支持定时任务 Loop 与独立后台 `memory_worker` 经验沉淀，同 Loop 日常经验自动生效、支持版本回滚与人工例外纠偏。 |
 | **浏览器取证与录屏** | `kc browser` / `kc evidence` | 为受管 Agent 提供宿主浏览器操作、截图与录屏证据能力，并内置交付前证据完整性校验。 |
-| **开放 CLI 与管理面板** | `kc schema --json` / `kc console` | 所有核心命令支持 `--json` 机器输出与结构化错误信封，方便外部 Agent / 数字员工集成；同时提供开箱即用的 Web Console 与桌面菜单栏 App。 |
+| **开放 CLI 与管理面板** | `kc schema --json` / `kc console` | 所有核心命令支持 `--json` 机器输出与结构化错误信封，方便主 Agent 与外部 Agent 集成；同时提供开箱即用的 Web Console 与桌面菜单栏 App。 |
 
 ### Agent 生命周期
 
@@ -55,7 +55,7 @@
 | **收尾（`closeout`）** | 交付门禁失败 | 处理阻碍交付的问题。 |
 | **校验（`verifier`）** | 发布前的验证阶段 | 独立复核实现结果与验证证据，作为质量门禁。 |
 | **审核（`review`）** | 创建 Draft PR 之前 | 做代码审查，检查 findings 并推动问题收敛。 |
-| **监督（`supervisor`）** | 发布链创建 Draft PR 后，或显式运行 `kc supervise` | 与创建 Draft PR 前的代码审核（`review`）分开：它检查 PR 变更、CI 和讨论，决定等待、修复 / rebase、请求人工输入或转交人工审查，本身不合并 PR。发布链内的调用受 `post_pr_supervisor.enabled` 和发布档位控制（本仓库默认配置启用，`--direct-pr` 会跳过）；常驻进程不会由 `kc run` 自动常驻启动，可运行 `kc supervise-daemon`；通过 `kc registry start` 启动托管进程时默认会一并启动，想跳过可用 `--no-supervise-daemon`。 |
+| **监督（`supervisor`）** | 发布链创建 Draft PR 后由 `kc daemon` 接续 | 与创建 Draft PR 前的代码审核（`review`）分开：它检查 PR 变更、CI 和讨论，决定等待、修复 / rebase、请求人工输入或转交人工审查，本身不合并 PR。发布链内的调用受 `post_pr_supervisor.enabled` 和发布档位控制（本仓库默认配置启用，`--direct-pr` 会跳过）；PR 值守已内置在 `kc daemon` 中，随主守护进程一起运行，不需要单独启动。 |
 
 #### 讨论与内容生成
 
@@ -290,10 +290,8 @@ kc run
 kc run --all
 
 # Daemon 模式轮询（默认每 120 秒处理当前仓库；加 --all 处理所有启用仓库）
+# PR 值守已内置在 daemon 中，随主守护进程一起运行
 kc daemon
-
-# Post-PR supervisor daemon 模式轮询（默认每 120 秒处理当前仓库；加 --all 处理所有启用仓库）
-kc supervise-daemon
 
 # 只监控单个仓库
 kc daemon --repo-id keda

@@ -92,6 +92,6 @@
 ## 关联
 
 - [ROADMAP](https://github.com/ZataZhang/keda/blob/main/ROADMAP.md)：北极星是“验收通过率相当的前提下，降低每次合格交付的成本”。
-- [Agent 评测方案与 Agent Teams](agent-improvement.md)。
+- [Agent 评测方案与多角色协作验证](agent-improvement.md)。
 - [评测集维护指南](https://github.com/ZataZhang/keda/blob/main/tasks/evaluation-suites/README.md)。
 - 现有的 memory / skill 蒸馏是提示词与经验级，不是权重级，与本策略不冲突。

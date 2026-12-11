@@ -1,6 +1,6 @@
 # 产品边界
 
-KedaCode 以 `kc` CLI 为核心，编排从 GitHub Issue 到 PR 的本地交付。人和拥有相应权限的外部 Agent 都可以调用同一套命令，通过机器可读输出、语义退出码和运行时自省跟进结果。执行任务时可按阶段选用已接入的 Agent CLI。命令与状态流转见 [Agent Runner 指南](../guides/agent-runner.md)，执行器接入原则见 [Agent 选型](../architecture/agent-selection.md)，分层与职责见[系统架构](../architecture/system-design.md)。
+KedaCode 以 `kc` CLI 为核心，编排从 GitHub Issue 到 PR 的本地交付。人和拥有相应权限的外部 Agent 都可以调用同一套命令，通过机器可读输出、语义退出码和运行时自省跟进结果。执行任务时可按阶段选用已接入的 Agent CLI。命令与状态流转见 [Agent Runner 指南](../guides/agent-runner.md)，执行器接入原则见 [Agent 选型](../architecture/agent-selection.md)，分层与职责见[系统架构](../architecture/system-design.md)。产品定位不以「数字员工」或组织模拟为卖点：员工形态只提供稳定身份、收件箱与消息流，跨身份协作只传任务单与交付物。
 
 ## CLI 优先与前端插件
 

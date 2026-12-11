@@ -13,6 +13,6 @@
 
 ## 查当前工作
 
-- 战略工作目标见 [Roadmap](https://github.com/ZataZhang/keda/blob/main/ROADMAP.md)，设计细节见[产品边界](product-boundaries.md)和 [Agent 评测方案与 Agent Teams](agent-improvement.md)。
+- 战略工作目标见 [Roadmap](https://github.com/ZataZhang/keda/blob/main/ROADMAP.md)，设计细节见[产品边界](product-boundaries.md)和 [Agent 评测方案与多角色协作验证](agent-improvement.md)。
 - 具体任务看[待交付 PRD](https://github.com/ZataZhang/keda/tree/main/tasks/pending)、[暂缓 PRD](https://github.com/ZataZhang/keda/tree/main/tasks/hold)和[归档 PRD](https://github.com/ZataZhang/keda/tree/main/tasks/archive)。任务依赖和人工验收状态看对应 PRD。
 - 尚未形成任务的想法进入 [Idea Inbox](../guides/idea-inbox.md)。后续调整路线图时，只在工作目标或投入顺序变化时更新根目录正文。
