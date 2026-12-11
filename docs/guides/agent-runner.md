@@ -652,6 +652,8 @@ kc skill install             # 安装/刷新全部用户级 Skill
 
 生成内容节选（完整且随版本演进的字段以 `kc init --dry-run` 输出为准；回归测试会校验除 `generated_content` 外的所有仓库级配置字段均被渲染）：
 
+> 注意：下面 `[agent_runner.git].remote` 的注释写的是「推送分支和创建 PR 时使用」，但**创建 Draft PR 的目标仓库并不由它决定**：`gh pr create` 会显式传 `--repo`，取 `[agent_runner.repository].github_repo`；未配置时取 `git remote -v` 中第一个可解析的远端。多 remote 仓库必须显式配置 `github_repo`，否则分支推到本 remote、PR 却可能开到另一个仓库。
+
 ```toml
 # KedaCode 本地仓库配置
 # `kc init` 会写入仓库级配置的默认值（generated_content 除外，见文末示例）；这些值
@@ -4091,8 +4093,8 @@ Claude stream (Issue #23: https://github.com/owner/example-repo/issues/23) still
 起止标记共用同一段身份前缀，因此并发场景下靠 `invocation=` 归属，不靠"上下相邻"推断：
 
 ```text
-[kc-invocation-start] invocation=inv-3f9a1c7b2d40 run=keda-main#issue-242#20261008T015223Z-a91f4c0b7e33 issue=242 attempt=1 phase=implementation role=implementer executor=claude model_requested=claude-sonnet-4-5 retry_of=- retry_reason=- log=agent-runner/issues/keda-main/issue-242-20261008-015223.log
-[kc-invocation-end] invocation=inv-3f9a1c7b2d40 run=keda-main#issue-242#20261008T015223Z-a91f4c0b7e33 issue=242 attempt=1 phase=implementation role=implementer executor=claude outcome=ok exit_code=0 duration_s=1843.207 model_requested=claude-sonnet-4-5 model_reported=claude-sonnet-4-5-20250929 model_source=executor_report retry_of=- failure_category=-
+[kc-invocation-start] invocation=inv-3f9a1c7b2d40 run=keda-main#issue-242#20261008T015223Z-a91f4c0b7e33 issue=242 attempt=1 phase=implementation role=implementer executor=claude model_requested=claude-sonnet-4-5 effort_requested=未下发 retry_of=- retry_reason=- log=agent-runner/issues/keda-main/issue-242-20261008-015223.log
+[kc-invocation-end] invocation=inv-3f9a1c7b2d40 run=keda-main#issue-242#20261008T015223Z-a91f4c0b7e33 issue=242 attempt=1 phase=implementation role=implementer executor=claude outcome=ok exit_code=0 duration_s=1843.207 model_requested=claude-sonnet-4-5 effort_requested=未下发 model_reported=claude-sonnet-4-5-20250929 model_source=executor_report retry_of=- failure_category=-
 ```
 
 身份字段：
@@ -4107,7 +4109,7 @@ Claude stream (Issue #23: https://github.com/owner/example-repo/issues/23) still
 | `role=` | 该阶段承担的角色（`implementer` / `fixer` / `reviewer` / `verifier` / `supervisor` / `content_generator` / `unspecified`），由 `phase` 派生 |
 | `executor=` | **实际执行**这次调用的 agent 名（回退后就是回退到的那个，不是配置里原本想要的那个） |
 
-所有字段一律 `key=value` 且不含空格，缺失统一渲染成 `-`（`model_requested=` / `model_reported=` 例外，见下文），因此可以直接 `grep -o 'phase=[^ ]*'` 之类逐字段取值。
+所有字段一律 `key=value` 且不含空格，缺失统一渲染成 `-`（`model_requested=` / `effort_requested=` / `model_reported=` 例外，见下文），因此可以直接 `grep -o 'phase=[^ ]*'` 之类逐字段取值。
 
 ### 模型三态：请求的、自报的、来源
 
@@ -4116,6 +4118,7 @@ Claude stream (Issue #23: https://github.com/owner/example-repo/issues/23) still
 | 字段 | 取值 |
 |---|---|
 | `model_requested=` | 本次调用下发的模型；没有下发时显示 `未下发` |
+| `effort_requested=` | 本次调用下发的思考强度（来自 preset）；没有下发时显示 `未下发` |
 | `model_reported=` | 执行器从自己的输出流里自报的模型；没报时显示 `未提供` |
 | `model_source=` | 只有两种：`executor_report`（自报拿到了）或 `unknown`（没拿到） |
 
@@ -4348,7 +4351,7 @@ per-repo overview JSON 与 `scanned_at`），因此即使 `gh` 慢或断网也�
 
 - 循环由 `kc console` 的 FastAPI lifespan 启动与回收（进程内唯一），导入路由模块不会产生任何线程。
 - 每个周期对当前启用仓库做一次全量扫描（仍走 `GET /overview` 的同一套构建逻辑），把**已经构建好的** payload 直接写回快照，不为写库重复扫描。
-- 两次全量扫描之间，调度器每 20 秒对**活跃任务**做一次 ETag 条件轮询：对每个活跃 Issue 及其关联 PR head 的 check-runs 发带 `If-None-Match` 的条件请求，`304` 不消耗 GitHub 限流配额；任一目标变化时只对该 Issue 触发一次定向刷新（等同于卡片上的「同步此任务」），不做全仓扫描。首次见到的目标只记录 ETag、不触发刷新。该短轮询同样受自动同步开关约束，关闭后不再运行。
+- 两次全量扫描之间，调度器每 20 秒对**活跃任务**做一次 ETag 条件轮询：对每个活跃 Issue 及其关联 PR head 的 check-runs 发带 `If-None-Match` 的条件请求，`304` 不消耗 GitHub 限流配额；任一目标变化时只对该 Issue 触发一次定向刷新（等同于卡片上的「同步此任务」），不做全仓扫描。首次见到的目标只记录 ETag、不触发刷新。该短轮询同样受自动同步开关约束，关闭后不再运行。活跃态按标签**字面量** `agent/running` / `agent/supervising` 判定，不读取仓库自定义的标签名；每轮最多探测 20 个目标（按快照顺序截断），超出部分该轮不轮询；20 秒间隔固定、不可配置（与 `sync_interval_seconds` 无关）。自定义了 running / supervising 标签名的仓库不会命中该轮询，只能靠全仓周期同步。
 - 同一仓库同一时刻只允许一次扫描：周期同步与手动远端同步共用一个按仓库协调器，不同仓库可并行。
 - 全新环境没有快照时，由后端幂等触发一次首扫，前端只显示"尚未同步/正在同步"并轮询结果，不会重复创建扫描任务。
 - 同步或写库失败时保留该仓库的旧快照、其余仓库照常更新，失败进入 job/批次状态并记日志，不伪装成刷新成功。
@@ -4369,7 +4372,7 @@ PATCH  /api/v1/agent-runner/console/monitor/settings   {sync_enabled, sync_inter
 `sync_interval_seconds` 合法区间为 300–3600 秒（5 分钟下限），两个字段都必填。下限不是
 随手取的：每轮同步包含队列、评论、关联 PR 与检查状态等多次 GitHub REST 查询，实际调用量随
 Issue 数量、关联 PR、分页和重试变化，并与 daemon 和其他 kc 操作共享 API 配额。20 秒活跃任务
-轮询走条件请求，未变化时 `304` 不耗配额，但变化的目标会触发真实 REST 读取，估算配额时须计入。保存成功后后端立即唤醒
+轮询走条件请求，未变化时 `304` 不耗配额，但变化的目标会触发真实 REST 读取，估算配额时须计入。全仓扫描写库时还会对**已脱离快照**、且本机近 14 天最近一次运行仍是 failed / blocked 的 Issue 逐个读一次 GitHub Issue 状态（数量只受这类 Issue 数量限制，**不受扫描表里「最多补扫 20 个」约束**），估算配额时同样须计入。保存成功后后端立即唤醒
 调度循环，按新间隔重算下一次运行时间；关闭自动同步后不再有任何后台扫描，手动远端同步仍可用。
 这份设置是全局的：它同时约束 Dashboard 概览与 Backlog 列表两条后台同步循环
 （见「Backlog（待办队列）→ 本地快照与后台刷新」），两条循环共享设置但各自独立调度。
@@ -4460,6 +4463,8 @@ kc monitor refresh --repo-id keda --issue 448 --pr 451
 
 点击「立即远端同步」或等待周期同步时，Console 也会补查全仓扫描未覆盖、仍显示为开放状态的单条观察，并刷新其已知 PR。补查失败会保留该条旧观察，其他 Issue 仍可完成同步。
 
+此外，`kc run` / `kc daemon` 每条 Issue 处理结束（无论成功、跳过、失败还是阻塞）与 `kc recover` 收尾结束时，只要当前进程已绑定 Console 存储，都会对该 Issue 再做一次定向刷新并覆盖本地单卡观察（读一次 Issue、快照中已知的 PR 状态与认领评论）。失败只记告警，不阻断主流程。这条路径由本机 CLI 进程直接写 `console.db`，与全仓同步周期和全仓「上次同步」时间无关，估算 GitHub 配额时须按每条处理过的 Issue 计入。
+
 
 #### 验收清单图片地址 {#review-image-paths}
 
@@ -4488,7 +4493,7 @@ PR 的入口，不再把「没有开放 PR」误显示成「从未交付 PR」�
 状态标签分桶，关闭状态优先于残留标签。`agent/blocked` 显示为「阻塞」，`agent/failed` 显示为
 「失败」；前者表示需要人工决策，后者表示本轮执行失败，两者应分别排查。「已完成」仅表示运行账本
 记录了成功终态。快照未收录该 Issue 或缺少可判定的状态标签时，本地运行账本记录的失败会直接显示为「失败」，
-无需等 GitHub 同步。本地账本记录了比上次失败和监控快照都更新的执行会话时，下一次刷新看板就显示「运行中」。
+无需等 GitHub 同步。本地账本记录了比上次失败和监控快照都更新的执行会话、**且该 Issue 仍在当前监控快照内**时，下一次刷新看板才显示「运行中」；快照未收录该 Issue 时保持账本终态（或「未知」）且不累计耗时。
 状态来源根据 Issue 关闭状态、当前监控标签或运行账本终态显示；阻塞任务优先显示最近一次阻塞型
 `post_pr_supervisor` 动作（`request_human_input`、`repair_pr_branch`、`rebase_pr_branch`、
 `resolve_conflict`）的事件摘要；缺少这类摘要时，回退显示远端最近一条 `## Agent Runner … Failed`
@@ -4808,8 +4813,11 @@ daemon 进程**即获得多项目并发——不同仓库的 Issue 同时执行�
   Issue 标题和 URL；升级前的历史记录没有这两项快照。
 - **历史口径（本地 SQLite）**：`run_once` 编排在每个 Issue 处理收尾时
   写入一条运行记录（outcome：completed / failed / blocked / deferred）。`deferred`
-  表示 GitHub API 暂不可用，任务会等待恢复后重试，不计为代码失败。CLI 直跑
-  与面板托管共用 `~/.kedacode/console.db`（`history_db_path` 可配）。
+  表示 GitHub API 暂不可用，任务会等待恢复后重试，不计为代码失败。此外**监控同步**（全仓扫描写库）
+  会为 GitHub 已关闭、且本机最近一条运行记录不是 `completed` / `closed` 的 Issue 追加一条回写记录：
+  `trigger=monitor_sync`、`agent=github-sync`、耗时 0、起止时间都等于扫描时间；快照内已关闭且关联 PR
+  已合并时 `outcome=completed`，其余（仅确认 Issue 关闭）`outcome=closed`。回写失败只记日志，不阻断快照持久化。
+  CLI 直跑与面板托管共用 `~/.kedacode/console.db`（`history_db_path` 可配）。
   `GET .../console/stats/history` 返回按天聚合趋势。
 - **执行器与调用归属**：运行详情可查看该 Issue 的运行时间、结果、触发方式、Agent、执行器与耗时，并打开单次 failed / blocked
   运行的失败详情。执行器列和调用时间线共用已持久化的调用会话，按实际调用开始顺序展示；
@@ -4849,6 +4857,9 @@ GET .../console/stats/prd-lifecycle?repo_id=&start_date=YYYY-MM-DD&end_date=YYYY
   未记录”计数中，并在全部仓库视图中按仓库分别显示，不会猜测其当时使用的配置。
 - **整项任务耗时单独统计**：按仓库和最终 `completed` / `failed` / `blocked` 结果
   分组；暂缓重试不计为交付失败。不把最终结果归给 `run_records.agent`，也不推导 Agent / 预设完成任务的概率。
+  注意：监控同步回写的 `monitor_sync` 记录（`agent=github-sync`、耗时 0）也在这张表里，其中 `outcome=completed`
+  的行会进入 `completed` 分组并以 0 秒计入 P50 / P90，`outcome=closed` 的行则计为"非完成"并可能把该 Issue
+  推过反复未完成阈值；解读耗时、完成率与反复未完成清单时须先排除 `agent=github-sync` 的行。
 - **全部仓库视图保留仓库列**：避免同名预设跨仓库合并。Agent 名称缺失时归入“未记录”。
 - **时间窗口按 UTC 日历日计算**：与运行趋势的日期边界一致；`days` 会截断到 1–365。
 - **数据缺失与读取错误分开呈现**：无样本时显示空态或 `—`；新统计端点读取失败时只
@@ -4865,7 +4876,7 @@ labels/comments/PR 与本地 worktree 仍是唯一事实来源；落库失败只
 
 ### PRD 生命周期账本与执行分析（Lifecycle Ledger）
 
-上面的 `run_records` 记录的是**单次 Issue run**（一次 runner 调用），
+上面的 `run_records` 记录的主要是**单次 Issue run**（一次 runner 调用），
 无法回答"一个 PRD 从排队到归档总共花了多久、卡在哪一步"。为此
 console SQLite 另加两张**追加式**账本表，把观测单位从"一次调用"提升到
 "一个 PRD 的完整生命周期"：
@@ -5003,7 +5014,9 @@ Settings →「成本估算」从下拉列表选择近一年实际调用过的�
   已计价金额只覆盖已有用量与价格的部分；价格覆盖率不等于调用采集完整率。
   历史渲染日志若未保留原始 usage，修复采集器不会自动恢复旧用量。
 - **默认模型快照**：内置输出协议与普通 Agent 进程路径会在启动前只读采集工具配置，
-  结束时通过 `model_config_snapshot` 保存模型标识、非敏感来源和别名标志；异常结束也
+  结束时通过 `model_config_snapshot` 保存模型标识、非敏感来源和别名标志，以及默认思考强度
+  （`reasoning_effort`，当前仅来自 Codex 用户 `config.toml` 的 `model_reasoning_effort`，其余执行器为空）；
+  异常结束也
   保留快照，不把配置值写进 `reported_model`，也不改变 `model_source` 的自报语义。
   归属优先级为执行器报告 → KC 明确下发 → 具体版本模型的配置快照。Stats 对第三类
   单独显示「含配置估价」及调用数。`sonnet`、`qmodel_latest`、`qfmodel` 等动态或
@@ -5063,7 +5076,7 @@ GET /api/v1/agent-runner/console/stats/prd-lifecycle?repo_id=&days=
 
 - `rows[]` 每行含 `invocation_id / run_id（所属执行会话）/ attempt_number / phase / role / executor /
   outcome / failure_category / started_at / finished_at / duration_seconds / requested_model /
-  reported_model / model_source / token_usage / retry_of / retry_reason / exit_code / log_locator`。
+  requested_reasoning_effort / reported_model / model_source / token_usage / retry_of / retry_reason / exit_code / log_locator`。
   `outcome` 沿用账本闭集（`ok / failed / timeout / error / unclosed / incomplete`）；未闭合的调用
   `finished_at` 与 `duration_seconds` 恒为空，**不补估算时长**；模型字段保持「KC 下发 / 执行器报告 /
   未提供」三态，失败与回退调用独立成行，不并入后续成功调用。
@@ -5375,7 +5388,7 @@ enabled = true               # 默认开启；关闭后合并队列 no-op
 
 1. **verifier 门禁**：普通 Issue 若需要 validation（`validation_required`）且 `autopilot.require_verifier_pass = true`，要求关联 PR 已带发布阶段写入的 `validation/verifier-passed` 标签；按 PR 编号回读，缺失或不可读则本轮跳过。Issue 上的同名标签不作为通过依据。带 `prd-auto-merge` 的单 PRD 按显式授权跳过独立 verifier，不伪造该标签。
 2. **签收清单**：若 `autopilot.auto_sign_off = true`，普通队列在 verifier 通过后签收；单 PRD 自动合并路径在仓库验证命令通过后签收并写审计评论。GitHub check 只检查 PR body 清单是否完成；清单必须对应已经实际完成的验证。这个 PR body 清单不等于 PRD 的 `Human-Confirmed` 清单。
-3. **rebase**：复用 `pr_supervisor.execute_rebase` 把 PR 分支 rebase 到最新 remote base；冲突走既有 conflict-resolution agent 路径。队列逐条 Issue 复用 PR 监督的 Agent 选择规则，优先使用显式 `--agent`，未指定时按 PRD 覆盖、生命周期与仓库配置及标签路由解析。失败→转 `agent/supervising`，本 PR 跳过。
+3. **rebase**：复用 `pr_supervisor.execute_rebase` 把 PR 分支 rebase 到最新 remote base；冲突走既有 conflict-resolution agent 路径。队列逐条 Issue 复用 PR 监督的 Agent 选择规则，优先使用显式 `--agent`，未指定时按 PRD 覆盖、生命周期与仓库配置及标签路由解析。与发布路径不同，队列解析 PRD 覆盖时**只读主检出**（`repo_path`）里的 PRD 文件、不回读任务分支：PRD 只存在于任务分支（`--publish-to-issue-branch`）或已在任务分支归档时本轮不生效，回落到仓库/全局矩阵与标签路由；队列也没有本次实现者上下文，`auto` 因此按 Issue 标签路由回落。PRD 锚点无效（已发布 marker 缺仓库内 Markdown PRD 锚点、路径越界等）同样按本步失败处理。失败→转 `agent/supervising`，本 PR 跳过。
 4. **全量验证**：在该 Issue 的 worktree 内调用 `agent_runner_git.run_verification(...)` 重跑 `runner.verification_commands`；红→转验证修复路径，本 PR 跳过不合并。
 5. **禁改路径终扫**：取 PR diff 文件清单，用 `safety.forbidden_path_patterns` 与 `safety.forbidden_path_exceptions` 做最终匹配（复用 `agent_runner_publish.is_forbidden_path(...)`）；命中且未命中例外→打 `agent/blocked` + 评论，永不自动合并。
 6. **PR 就绪与 checks**：本地验证及禁改路径终扫通过后，重新读取 Issue 的自动合并授权；只有 `prd-auto-merge` 路径还要求 PRD 锚点与开始时一致。再检查 `autopilot_hold`；任一未通过都保持 Draft。门禁仍通过时，若 PR 为 Draft，调用 `IGitHubClient.mark_pull_request_ready(pr_number)` 转为 Ready；重新读取 PR 状态，未确认 Ready 就保留 `agent/automated-review-passed` 并留待下一轮重试。Ready 转换后才轮询 checks，避免使用 Draft 时的旧状态快照；超时上限 `autopilot.merge_check_timeout_seconds`。GitHub branch protection 始终保留。
@@ -6457,7 +6470,9 @@ PR 值守状态独立探测本机托管及手动启动的监督进程，失败�
 值守运行中不代表当前正在执行任务，也不授予自动合并权限。
 已结束运行的 Agent 与耗时标注为上次运行，耗时不因残留运行标签继续累加。
 监控仍标记运行、但最近运行已经结束且没有更新的未收口运行窗口时，显示「状态未知」并说明冲突；
-若 `agent/supervising` 的最近动作是 `wait_for_checks`，则显示「等待 CI」。发现更新的未收口
+若 `agent/supervising` 的最近动作是 `wait_for_checks`，则显示「等待 CI」。`agent/supervising` 且最近执行
+成功结束、生命周期账本可用、但时间线上**还没有任何 PR 后监督动作**时（PR 刚创建、第一轮监督尚未落事件），
+状态为等待、等待原因是 `supervisor`，界面显示「待再次检查」，不再显示「状态未知」。发现更新的未收口
 生命周期会话时仍显示「运行中」，不会被旧的等待动作覆盖。
 监督修复的新认领晚于上一轮结束、且服务端评论更新时间对应的租约仍有效时，
 看板按新认领开启运行窗口，清空旧轮次的 Agent、模型、结果与耗时；同机认领也适用。
@@ -6480,6 +6495,8 @@ PR 值守状态独立探测本机托管及手动启动的监督进程，失败�
 监控快照同时确认 Issue 已关闭、关联 PR 已合并时，运行看板显示「已完成」。
 本机若仍有未收口的生命周期记录，任务详情的状态来源会提示这一点，原始事件与运行结束时间保持原样。
 仅确认 Issue 关闭时，显示「已关闭」。如需立即同步远端状态，可单独刷新该卡片。
+已脱离快照、但本机近 14 天最近一次运行仍是 failed / blocked 的 Issue 由全仓同步回写终态：这条路径只读 Issue
+状态、不读 PR，因此**只会判为「已关闭」，不会判为「已完成」**；单卡刷新不触发这条回写路径。
 
 缺少 Issue 监控快照的未收口生命周期记录显示为「未知」，不持续累计运行耗时。监控快照确认 Issue 已关闭后，关闭状态优先于旧会话。
 
@@ -6526,7 +6543,10 @@ Runner 管理的 GitHub 写入先保存稳定操作身份、目标与载荷摘�
 Issue 工作流标签可在重跑时反复切换。命中历史确认记录时，Runner 先检查 GitHub 上的当前标签，
 只有标签偏离目标状态时才重新写入。
 同一 Issue 和分支目标已有发送中或结果未知的草稿 PR 创建操作时，标题或描述变化只会记录新意图，
-必须先对账原操作才能发送新请求。
+必须先对账原操作才能发送新请求。该对账由 runner 自动完成，不需要人工介入：发送新创建前会先按旧 operation
+marker 在远端按 (head, base) 完整分页列出两次（间隔 1 秒）；命中 PR 时把旧记录置为已确认并复用该 PR，
+两次都确认远端没有对应 PR 时把旧记录置为已拒绝（Superseded）并补发新创建。对账失败或远端存在歧义 PR 时
+直接失败、不补发，交回人工处理。
 Issue 关联的 post-PR 修复分支推送和已关闭 Issue 的证据分支删除也记录在同一账本；删除使用
 观测到的远端 SHA 作为 lease，避免清理过程中删掉其他参与者刚更新的分支。未知 push 结果只
 查询远端 ref，不会仅凭失败输出重发。验证证据分支更新和 post-PR rebase 使用显式
@@ -6535,6 +6555,9 @@ Issue 关联的 post-PR 修复分支推送和已关闭 Issue 的证据分支删�
 需要人工处理或通知暂不可达时，runner 在本地保留包含失败步骤、已有成果、未决写入、尝试动作和
 恢复入口的报告。通知恢复后投递同一报告，不把失败通知记为成功，也不递归创建通知失败报告。
 恢复账本不可读时，报告会明确标记未决写入状态未知，要求恢复发布前先核对远端。
+进入 `needs_human` 交接时，runner 除本地报告与 Issue 评论外，还会把该 Issue 的 workflow 标签切到
+`agent/blocked`（`FATAL_STATE` 类别除外）；切标失败只记日志，不影响本地交接状态。交接后的 Issue 会被
+内置任务恢复巡检（blocker monitor）纳入指纹范围，且显式定向重跑前需要先 `kc blocked-continue --issue <N>`。
 常用入口保持不变：`kc run --issue <N>`、daemon 后续调度以及发布恢复 `kc recover --issue <N>`。
 
 运行看板与桌面小窗的阶段徽章只显示生命周期矩阵中的六个流水线节点：实现、修复、收尾、校验、审核、监督。节点来自最近一次实际 Agent 调用的阶段映射；粗粒度的「执行中」等生命周期状态不当作节点展示。调用阶段缺失或不属于这六项时，不显示阶段徽章，也不猜测下一步。
@@ -6593,4 +6616,4 @@ kc handoff --issue 530 --message "在 --json 输出里补充 delete_command 字�
 
 - 不会强行中断运行中的非交互子进程，回执明确返回 `effective_at: "next_handoff"` 与当前活跃 claim 信息；
 - 支持 `--dry-run`（校验并预览，退出码 `10`）、`--agent`、`--preset`、`--json`；
-- 执行循环在启动未使用覆盖提示词的首次实现代理调用前读取 Issue 评论，按评论顺序将待处理指令加入实现提示词，并应用最新的 Agent 覆盖。已有 `kc:handoff-consumed` 标记的指令会被过滤。当前执行路径没有自动写入该标记，因此后续符合条件的调用仍可能再次加入同一指令。
+- 执行循环在启动未使用覆盖提示词的首次实现代理调用前读取 Issue 评论，按评论顺序将待处理指令加入实现提示词，并应用最新的 Agent 覆盖。已有 `kc:handoff-consumed` 标记的指令会被过滤。当前执行路径没有自动写入该标记，因此后续符合条件的调用仍可能再次加入同一指令。`--preset` 只写入交接评论并回执，**当前执行路径不会应用预设覆盖**；要更换模型请改用模型预设或生命周期矩阵。

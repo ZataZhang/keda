@@ -54,7 +54,7 @@
 
 - KedaCode 管理的 `issue-<N>` 分支优先用 `kc worktree cleanup --dry-run` 预览；按[Agent Runner 清理说明](../guides/agent-runner.md#stale-issue-worktree)，仅回收 Issue 已关闭、远端分支已删除、worktree 干净，且分支已进入远端 base 或对应 PR 已合并的候选。确认计划后再运行 `kc worktree cleanup --yes`。
 - 不清理仍开放、正在执行或包含 WIP checkpoint 的 Issue 分支。不要用 `--force` 绕过 worktree 脏状态或合并检查；重跑时须保留 `issue-<N>` 分支上的 checkpoint。
-- 手工创建的普通分支优先用 `just worktree --prune --dry-run --base <默认分支>` 预览已并入 base 的本地分支及 worktree，再检查并执行。upstream 已删除但仍有独有提交的候选要逐个核验权威 PR 状态；未合并或状态不明时保留。
+- 手工创建的普通分支优先用 `just worktree --prune --dry-run --base <默认分支>` 预览再检查并执行。默认（不带 `--force`）清理两类候选：①已并入 base 的本地分支及 worktree；②**未并入 base、但其全部提交仍可由某个 remote-tracking ref 到达、且无活动 upstream、未在任何 worktree 检出**的分支——这类只删除本地引用（`git branch -D`），远端引用保留，**不需要 `--force`**。upstream 为 `[gone]` 且远端没有任何引用包含其提交的分支仍需 `--force`；无 upstream 且无远端副本的本地独有分支只列为待人工核验、不删除。执行前先 `git fetch --all --prune` 刷新远端引用，否则"远端保留"判定可能基于过期引用。
 - squash/rebase merge 若未被提交图识别，先确认 PR 已合并且改动已在默认分支，再检查 worktree 干净后清理本地 worktree 与分支。清理本地工作区时不要额外删除远端分支。
 
 ## PR 与 CI 的节奏

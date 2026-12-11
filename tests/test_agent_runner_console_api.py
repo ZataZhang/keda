@@ -868,11 +868,14 @@ def test_issue_cost_stats_reads_sqlite_and_console_http_with_repo_issue_key(
     """真实 Console HTTP 路由按仓库 + Issue 汇总重试与模型明细。"""
     from datetime import datetime, time, timedelta, timezone
 
-    from tests.support.relative_time import utc_days_ago
-
     store = console_environment["store"]
     now = utc_now()
-    started_at = [utc_days_ago(2) + timedelta(hours=index) for index in range(3)]
+    # 三条运行记录统一锚定在两天前的 UTC 正午，避免 22:00 后 +2h 跨入昨天，
+    # 污染下方按昨天查询的边界窗口断言。
+    two_days_ago_noon = datetime.combine(
+        now.date() - timedelta(days=2), time(12, 0), tzinfo=timezone.utc
+    )
+    started_at = [two_days_ago_noon + timedelta(hours=index) for index in range(3)]
     first_repo_runs = [
         RunRecord(
             repo_id="keda-main",

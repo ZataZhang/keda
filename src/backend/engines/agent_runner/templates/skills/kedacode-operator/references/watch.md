@@ -32,14 +32,15 @@ The same `kc logs --issue <N>` stream carries three structured markers. There is
 Start and end share one identity prefix, so attribution in concurrent runs comes from fields, never from adjacent lines:
 
 ```text
-[kc-invocation-start] invocation=inv-3f9a1c7b2d40 run=keda-main#issue-242#20261008T015223Z-a91f4c0b7e33 issue=242 attempt=1 phase=implementation role=implementer executor=claude model_requested=claude-sonnet-4-5 retry_of=- retry_reason=- log=agent-runner/issues/keda-main/issue-242-20261008-015223.log
-[kc-invocation-end] invocation=inv-3f9a1c7b2d40 run=keda-main#issue-242#20261008T015223Z-a91f4c0b7e33 issue=242 attempt=1 phase=implementation role=implementer executor=claude outcome=ok exit_code=0 duration_s=1843.207 model_requested=claude-sonnet-4-5 model_reported=claude-sonnet-4-5-20250929 model_source=executor_report retry_of=- failure_category=-
+[kc-invocation-start] invocation=inv-3f9a1c7b2d40 run=keda-main#issue-242#20261008T015223Z-a91f4c0b7e33 issue=242 attempt=1 phase=implementation role=implementer executor=claude model_requested=claude-sonnet-4-5 effort_requested=未下发 retry_of=- retry_reason=- log=agent-runner/issues/keda-main/issue-242-20261008-015223.log
+[kc-invocation-end] invocation=inv-3f9a1c7b2d40 run=keda-main#issue-242#20261008T015223Z-a91f4c0b7e33 issue=242 attempt=1 phase=implementation role=implementer executor=claude outcome=ok exit_code=0 duration_s=1843.207 model_requested=claude-sonnet-4-5 effort_requested=未下发 model_reported=claude-sonnet-4-5-20250929 model_source=executor_report retry_of=- failure_category=-
 ```
 
 Fields worth knowing:
 
-调用详情中的 `model_config_snapshot` 单独保存启动前默认配置的 `model_id`、`source`
-和 `is_alias`；`reported_model` / `model_source` 仍只表达执行器自报事实。没有自报或
+调用详情中的 `model_config_snapshot` 单独保存启动前默认配置的 `model_id`、`source`、
+`is_alias` 和 `reasoning_effort`（当前仅来自 Codex 用户 `config.toml` 的
+`model_reasoning_effort`，其余执行器为空）；`reported_model` / `model_source` 仍只表达执行器自报事实。没有自报或
 明确下发模型时，Stats 可按具体配置模型估价并披露来源；动态别名只提示待确认，仍归为
 未识别模型。快照不改变实际模型选择，不用于反推历史。配置源或覆盖参数不确定时会缺省。
 
@@ -53,6 +54,7 @@ Fields worth knowing:
 Model is recorded as **three separate facts**, and any missing link stays missing — it is never back-filled from the current config:
 
 - `model_requested=` — what was passed down; `未下发` when nothing was.
+- `effort_requested=` — the reasoning effort passed down for this call (from the preset); `未下发` when nothing was.
 - `model_reported=` — what the executor self-reported from its own output stream; `未提供` when it did not.
 - `model_source=` — only `executor_report` or `unknown`.
 

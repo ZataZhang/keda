@@ -84,7 +84,7 @@ Issue 执行与交付区共享 claim 上下文，但阶段仍按各自触发条�
 | `closeout` | 实现流水线 | Phase 2，同一次认领内（交付门禁失败时） | `run_agent_execution_loop.py::_attempt_delivery_closeout` |
 | `verifier` | 实现流水线 | Phase 2，同一次认领内 | `run_verifier_agent.py::_choose_verifier_agent` |
 | `review` | 实现流水线 | Phase 2，同一次认领内（开 Draft PR 前） | `run_agent_once.py::resolve_reviewer_agent` |
-| `supervisor` | 实现流水线 | 发布路径与工作流 `supervisor` / `repair_pr` 节点 | `run_agent_once.py::resolve_supervisor_agent` |
+| `supervisor` | 实现流水线 | 发布路径、工作流 `supervisor` / `repair_pr` 节点，以及合并队列每轮的 rebase 步骤 | `run_agent_once.py::resolve_supervisor_agent` |
 | `deliberate` | 讨论与内容生成 | **Phase 0**：每轮先扫 `agent/deliberate` Issue（此时 PRD 尚不存在） | `agent_runner_deliberation_issues.py::_process_single_deliberation_issue` |
 | `content_generation` | 讨论与内容生成 | **横切四个 target**，见下文 | `generated_prd_content.py::generate_prd_content` / `generated_content.py::generate_issue_content` / `generated_issue_prompt_content.py::generate_issue_prompt_content` / `generate_pr_content` |
 | `planner` | 独立入口 | `kc ask`，不在任何 Issue 流水线上 | `cli_parsed_commands/agent.py::run_ask_command` |
@@ -117,13 +117,14 @@ Issue 执行与交付区共享 claim 上下文，但阶段仍按各自触发条�
 这正是它不支持 PRD 级覆盖的原因（见下文「PRD 层」）。
 
 > 结构性佐证：`attach_prd_lifecycle_overrides`（把 Issue 引用的 PRD 头部覆盖回填到
-> `IssueSummary`）由普通实现循环、工作流 PR 监督/修复与 Phase 0 讨论处理共同复用。
+> `IssueSummary`）由普通实现循环、工作流 PR 监督/修复、合并队列 rebase 与 Phase 0 讨论处理共同复用。
 > `kc ask` 与 `kc issue create` 不在其中，因为它们运行时还没有 Issue。
+> 合并队列只从主检出读取 PRD 文件、不回读任务分支，PRD 只存在于任务分支或已在任务分支归档时覆盖不生效。
 
 ### 两个容易误判的键
 
 - **`supervisor` 的 `auto` 仍以本次实现者为锚**：发布与工作流路径显式把本次实现者传给
-  `resolve_supervisor_agent`；没有实现者上下文的旧 rework 路径按 Issue 标签回落。
+  `resolve_supervisor_agent`；没有实现者上下文的旧 rework 路径与**合并队列 rebase** 按 Issue 标签回落。
 - **`content_generation` 是横切阶段，不是"流水线之外"**：四个 target 分别落在
   `kc issue create`（`issue_from_prd`）、`kc issue create --from-prompt`
   （`issue_from_prompt`，产物**不含 PRD 锚点**，因此提示词与回退模板都不能写出

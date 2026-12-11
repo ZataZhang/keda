@@ -162,7 +162,7 @@ uv run python -m scripts.dataset_export --with-gh --repo keda --commits-repo ~/c
 `scripts/dataset_export/archive_daily.sh` 把"导出 → 归档 → 有变化就提交并推送"串成一次可定时执行的任务。**它是确定性脚本，不要用 `kc loop` 来跑**：`kc loop` 是"定时开 Issue、交给 Agent 走 PR 流程"，每天为一次归档启动一个 Agent 既浪费又不可靠。
 
 - 用一个**专用的只读工作树**（默认 `~/.kedacode/dataset-runner/keda`，固定在 `zata/main`）跑导出，不用你正在改的检出：你改到一半的代码不会让定时任务失败，它也不会碰你的工作区。这个工作树会出现在你仓库的 `git worktree list` 里。
-- 导出失败就不提交，不会把残缺数据写进归档；归档后默认顺手执行增量 `calibrate`（带 `--curation-dir`），只提交 `raw/`、`calibration/` 与 `MANIFEST.json`，`curation/` 是人工补全，由人手工提交。可用 `RUN_CALIBRATE=0` 关闭或用 `CALIBRATE_REPOS` / `CALIBRATE_JOBS` 覆盖校准配置。
+- 导出失败就不提交，不会把残缺数据写进归档；归档后默认顺手执行增量 `calibrate`（带 `--curation-dir`），只提交 `raw/`、`calibration/` 与 `MANIFEST.json`，`curation/` 是人工补全，由人手工提交。可用 `RUN_CALIBRATE=0` 关闭或用 `CALIBRATE_REPOS` / `CALIBRATE_JOBS` 覆盖校准配置。增量 `calibrate` 失败只告警、不阻塞归档提交；但**归档提交要求 `calibration/` 目录已存在**（首次成功校准才会创建它）：`RUN_CALIBRATE=0` 或首次校准提前失败时，`git add -A raw calibration MANIFEST.json` 会因 pathspec 匹配不到而中止整次归档，导出结果不会被提交。首次启用前请先手动跑一次 `calibrate` 建出 `calibration/`。
 - 运行锁防止重叠；锁里存 PID，进程已不在就当陈旧锁清掉。
 - **默认只归档本人名下的仓库，不含公司仓库，也不含会话记录**。要加入需要先单独确认；用环境变量 `COMMIT_REPOS`、`PR_REPOS`、`KEDA_RUN_REPO_IDS` 覆盖仓库列表，路径用 `KEDA_DIR`、`DATASET_DIR`、`RUNNER_DIR` 覆盖。
 
@@ -222,6 +222,7 @@ uv run python -m scripts.dataset_export.calibrate \
 ```
 
 - 默认只校准机器判定的候选题（`eval_ready`）；传入 `--curation-dir` 时会先叠加补全层，自动排除 `exclude: true` 的样本，并把人工复核定稿（`reviewed_by_human: true`）后满足条件的弱输入样本纳入默认校准队列。`--all` 校准全部未排除样本，`--sample-id` 指定样本，`--force` 重跑已有记录。同一对提交已有非 `error` 的记录时自动跳过。
+  注意 `--sample-id` 是精确指定：它**不做**排除与 `eval_ready` 过滤，被 `exclude: true` 排除的样本仍会被校准并写入 `calibration/<样本 id>.json`；排除只在默认队列与 `--all` 下生效。`--curation-dir` 指向的目录不存在时补全层被静默跳过。
 - 每个样本写一个 `calibration/<样本 id>.json`：`status`、`fail_to_pass`、`black_box_fail_to_pass`、`pass_to_pass`、`gold_failures`、两次运行的结果计数、被校准的两个提交。这是**运行事实**，不是人的判断，所以单独存放，不混进补全层。
 - **不碰源仓库**：用 `git archive` 把两个提交导出到临时目录，不建 worktree、不改任何引用；测试子进程的 `HOME` 指向临时目录，早期提交里会写 `~/.kedacode` 之类的测试也弄脏不了真实的本机状态。
 - 运行测试用 `uv run python -m pytest`（`--command` 可改），`-o addopts=` 清掉 `--testmon`，并加 `--continue-on-collection-errors`：改动前有的测试文件会因为找不到新增的名字而无法导入，不能让它中止整次运行，否则同一次改动里其他文件的行为测试也跑不出来。
@@ -238,7 +239,7 @@ uv run python -m scripts.dataset_export.calibrate \
 
 | 标签 | 含义 |
 |---|---|
-| `resolved` / `resolved_basis` | 可信的依据有两种：`pr_merged`（关联 PR 已合并）与 `on_default_branch`（提交已在默认分支上，用于会话与普通提交样本）；`run_completed` 只表示 runner 跑完，**不代表已合并**，仅在拿不到 PR 时作兜底，不算可信。 |
+| `resolved` / `resolved_basis` | 可信的依据有两种：`pr_merged`（关联 PR 已合并）与 `on_default_branch`（提交已在默认分支上，用于会话与普通提交样本）；`run_completed` 只表示运行记录是 `completed`，**不代表已合并**，仅在拿不到 PR 时作兜底，不算可信。注意 `completed` 记录也可能来自监控同步回写（`agent=github-sync`，Issue 已关闭且关联 PR 已合并），因此 `run_completed` 不严格等于"runner 跑完"。 |
 | `task_kind` | 标题含"巡检/巡查"的自动巡检为 `patrol`；Conventional Commits 的 `docs` / `chore` 类标题（归档 PRD、同步模板等）为 `maintenance`；其余为 `development`。只有 `development` 才可能 `eval_ready`。 |
 | `size_band` | `small`（≤5 文件且 ≤300 行）/ `medium`（≤30 文件且 ≤3000 行）/ `large`；规模未知为 `null`。 |
 | `merge_commit_count` | base..final 间的 merge commit 数；非 0 说明混入了别的分支的改动；提交对象不在本地时为 `null`（未核实）。 |

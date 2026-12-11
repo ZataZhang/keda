@@ -109,7 +109,7 @@ resolve_frontend_dependency_strategy() {
             echo "$configured_strategy"
             ;;
         *)
-            echo "⚠️ 未知的 WORKTREE_FRONTEND_STRATEGY: $configured_strategy，回退为 install-per-worktree。" >&2
+            echo "⚠️ 未知的 WORKTREE_FRONTEND_STRATEGY: ${configured_strategy}，回退为 install-per-worktree。" >&2
             echo "install-per-worktree"
             ;;
     esac
@@ -690,7 +690,7 @@ _resolve_checkout_source() {
     if local_branch_exists "$repo_root_path" "$source_name"; then
         if [ "$local_branch_name" != "$source_name" ]; then
             echo "❌ 本地分支 $source_name 已存在；要复用它，新 worktree 的分支名应与之一致。" >&2
-            echo "   请把第一个位置参数也写成 $source_name，或者改用 --new 创建另一个分支。" >&2
+            echo "   请把第一个位置参数也写成 ${source_name}，或者改用 --new 创建另一个分支。" >&2
             return 1
         fi
         WORKTREE_PLAN_MODE="CHECKOUT_LOCAL"
@@ -715,7 +715,7 @@ _resolve_checkout_source() {
     fi
 
     echo "❌ 找不到可 checkout 的分支: $source_name" >&2
-    echo "   尝试过: 本地 refs/heads/$source_name、各 remote 下的 $source_name、显式 <remote>/<branch> 形式。" >&2
+    echo "   尝试过: 本地 refs/heads/${source_name}、各 remote 下的 ${source_name}、显式 <remote>/<branch> 形式。" >&2
     echo "   先运行 \`git fetch\` 或检查分支名拼写。" >&2
     return 1
 }
