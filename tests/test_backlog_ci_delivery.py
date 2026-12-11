@@ -370,6 +370,14 @@ def test_removed_policy_api_routes_return_404(ci_environment) -> None:
     assert policy_response.status_code == 404
 
 
+def test_live_route_still_reports_method_not_allowed() -> None:
+    """已下线入口回 404，但仍在册的路径用错方法必须保持 405。"""
+    response = client.patch("/api/v1/agent-runner/backlog/prds/demo/ci")
+
+    assert response.status_code == 405
+    assert response.headers["allow"] == "GET"
+
+
 def test_api_manual_repair_idempotent(ci_environment) -> None:
     encoded = _encoded("tasks/pending/P1-FEAT-20260101-ci.md")
     first = client.post(

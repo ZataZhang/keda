@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Match, Mount
+from starlette.types import Scope
 
 from backend.api import static as static_assets
 from backend.api.backlog_sync import (
@@ -137,6 +139,23 @@ def create_app() -> FastAPI:
     return application
 
 
+class _ConsoleMount(Mount):
+    """Console SPA 兜底挂载；不接管 ``/api`` 路径。
+
+    ``/`` 挂载会对所有路径给出完整匹配，让已删除的 API 入口落到静态层变成
+    405（``StaticFiles`` 只处理 GET/HEAD），也会把「方法不允许」误报成其它
+    状态。``/api`` 下的请求交给 FastAPI 路由自己决定 404 还是 405。
+    """
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        """``/api`` 请求不匹配本挂载，其余路径照常交给 SPA。"""
+        if scope.get("type") == "http":
+            path = scope.get("path", "")
+            if path == "/api" or path.startswith("/api/"):
+                return Match.NONE, {}
+        return super().matches(scope)
+
+
 def _mount_console_static(application: FastAPI) -> None:
     """挂载随 wheel 分发的前端静态产物，源码模式缺产物时保留 API 服务。
 
@@ -156,10 +175,12 @@ def _mount_console_static(application: FastAPI) -> None:
             "or install a release wheel with the assets bundled."
         )
         return
-    application.mount(
-        "/",
-        StaticFiles(directory=str(console_panel_dir), html=True),
-        name="console",
+    application.router.routes.append(
+        _ConsoleMount(
+            "/",
+            app=StaticFiles(directory=str(console_panel_dir), html=True),
+            name="console",
+        )
     )
 
 
