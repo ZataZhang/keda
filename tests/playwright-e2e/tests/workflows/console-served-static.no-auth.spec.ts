@@ -8,7 +8,7 @@
  * Run with (PRD rv-5):
  *   PLAYWRIGHT_SKIP_STACK_BOOT=1 PLAYWRIGHT_STACK_MODE=dev \
  *   PLAYWRIGHT_BASE_URL=http://127.0.0.1:8765 \
- *   npm run test:no-auth -- console-served-static
+ *   pnpm test:no-auth -- console-served-static
  */
 import { expect, test } from '@playwright/test'
 

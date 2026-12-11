@@ -12,7 +12,7 @@
  * Run with（见 scripts/rv1_real_entry.sh 的一键封装）:
  *   KCFX_ROOT=/tmp/keda-prd-progress-rv1 PLAYWRIGHT_SKIP_STACK_BOOT=1 \
  *   PLAYWRIGHT_STACK_MODE=dev PLAYWRIGHT_BASE_URL=http://127.0.0.1:8391 \
- *   npm run test:no-auth -- backlog-prd-progress-real-entry
+ *   pnpm test:no-auth -- backlog-prd-progress-real-entry
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'

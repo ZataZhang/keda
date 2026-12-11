@@ -131,3 +131,6 @@ tasks/evidence/**
 # Tauri / Rust 构建产物与自动生成的 schema
 /desktop/src-tauri/target/
 /desktop/src-tauri/gen/schemas/
+
+# Playwright 子树统一用 pnpm，禁止 npm lockfile 回流
+tests/playwright-e2e/package-lock.json
