@@ -13,6 +13,8 @@ KedaCode 需要一个"启动 agent"来执行 issue。两个候选方案：
 
 **选方案 A：复用现有 CLI，不自建 agent。**
 
+编排层接入执行器走 `config.toml` 注册块与 `kc run` 等交付命令；主 Agent 在**即兴、流式、无 Issue**场景下也可**直连**同一套原生 CLI，而不必经 `kc agent exec` 包一层。路由原则见[产品边界 · 主 Agent 与执行器调用边界](../project/product-boundaries.md#主-agent-与执行器调用边界)。
+
 keda 的价值在编排层（issue 队列、worktree 隔离、标签路由、失败降级、多方辩论），不在 agent 内部（文件编辑、shell 执行、上下文压缩、沙箱）。agent 内部是另一个赛道的竞赛：
 
 | 维度 | 复用 CLI | 自建 (pi-agent-core) |

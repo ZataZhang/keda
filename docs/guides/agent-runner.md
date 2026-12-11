@@ -6342,6 +6342,12 @@ uv run kc agent exec --agent codex - --json < prompt.txt
 - **执行器与模型解析**：复用 `build_agent_invocation`、输出协议中继与超时保护。未传 `--agent` 和 `--preset` 时默认沿用 `implementation` 阶段配置的执行器；同时传入冲突的 `--agent` 与 `--preset` 会立即以退出码 `2` 报错。
 - **机读输出（`--json`）**：stdout 仅输出单个 JSON 对象，包含 `agent`、`profile`、`read_only`、`cwd`、`exit_code`、`text`、`stderr`、`duration_seconds`、`session_id`、`resumed_session_id`、`reported_model`、`preset`、`requested_model`、`requested_reasoning_effort` 与 `usage`（token 用量，不可用时为 `null`）。子进程非零退出时仍输出该 JSON 并透传退出码。
 
+#### 边界：不是通用 sub-agent 通道
+
+- **定位**：脱离 Issue/PR 的**单次批处理**调用；子进程运行期间不向 stdout 转发执行器流式增量，命令结束后才输出提取后的 `text`（`--json` 为单个 JSON 对象）。
+- **不是**：子智能体进度订阅、按领域内容每 30 秒增量汇报，或 Issue 交付链上的实时盯盘（后者用本页「前台进度事件（`kc run --progress`）」的 `KC_PROGRESS` 阶段事件，以及「查看单个 Issue 的实时输出（`kc logs --issue`）」）。
+- **需要流式或即兴调研**：主 Agent 优先**直连**原生 Agent CLI，或使用本页「原生执行器入口（`kc session` / `kc preview`）」把终端交给执行器；路由原则见[产品边界 · 主 Agent 与执行器调用边界](../project/product-boundaries.md#主-agent-与执行器调用边界)。
+
 ### 完整范例：pi
 
 pi（`@earendil-works/pi-coding-agent`）的注册块如下（内置默认已生效；写进 `config.toml` 只是为了作为出厂注册块的可抄写参考）：

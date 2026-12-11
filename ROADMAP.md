@@ -15,6 +15,8 @@ flowchart LR
     kc -->|跟进交付状态| github[GitHub Issue、PR 与 checks]
 ```
 
+即兴、流式或无 Issue 的任务由主 Agent 直连原生 Agent CLI 或自有工具；经 `kc` 的委派以 Issue 交付与改派为主。详见 [产品边界 · 主 Agent 与执行器调用边界](docs/project/product-boundaries.md#主-agent-与执行器调用边界)。
+
 ## 现在 · 稳定性验证与中途改派收尾
 
 复用现有的 [Issue 到 PR 交付链][runner]。`kc handoff` 中途改派原语、后台 Loop Memory 与 `main` CI 失败自动触发修复已陆续落地。内置 [Console][console-delivery] 继续作为默认前端，独立前端可以调用同一套 CLI。

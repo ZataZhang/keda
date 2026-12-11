@@ -151,6 +151,18 @@ local fixtures. A finished matrix may contain wrong answers or timeouts. Exit 1 
 failed calibration or missing/invalid benchmark data. Check per-cell logs before interpreting scores.
 Use unique output directories so earlier records remain available.
 
+## Orchestrator routing (kc vs native CLI)
+
+Authoritative rules live in the repository doc [产品边界 · 主 Agent 与执行器调用边界](docs/project/product-boundaries.md#主-agent-与执行器调用边界) when this skill ships inside the keda tree; otherwise treat the following as the operator contract.
+
+| Intent | Use | Never |
+|---|---|---|
+| Implement / fix / review / supervise an Issue | `kc run`, `kc handoff`, `kc logs --issue` | Start `kc run` for a read-only “what’s the status?” request |
+| Mid-run extra requirements or executor change | `kc handoff --issue <N> …` | Expect hot injection into a running `codex exec` / `kc agent exec` child |
+| Delivery phase heartbeat while you own the `kc run` process | `kc run --progress` (read stderr `KC_PROGRESS`) | Treat phase heartbeats as domain-level partial results |
+| Interactive streaming with the provider | Native agent CLI or `kc session` | `kc agent exec --json` when the user needs live partial output |
+| One-shot preset + terminal JSON + `session_id` | `kc agent exec --json` | Default to `agent exec` for open-ended research that needs streaming |
+
 ## Direct executor invocation (`kc agent exec`)
 
 Invoke any registered executor (such as `codex` or `claude`) directly in a working directory without GitHub Issue/PR workflow overhead:
@@ -159,6 +171,7 @@ Invoke any registered executor (such as `codex` or `claude`) directly in a worki
 - Pass `--agent <name>` or `--preset <name>` (omitting both falls back to the configured `implementation` agent; conflicting `--agent` and `--preset` exits `2`).
 - Pass the prompt as a positional argument, `-` for stdin, or omit it when stdin is piped.
 - Always pass `--json` for programmatic callers (`agent`, `profile`, `read_only`, `cwd`, `exit_code`, `text`, `stderr`, `duration_seconds`, `session_id`, `resumed_session_id`, `reported_model`, `preset`, `requested_model`, `requested_reasoning_effort`, `usage`).
+- **Not a sub-agent stream**: no incremental events during the call; for streaming or frequent partial updates, route via native CLI or `kc session` (see **Orchestrator routing** above).
 
 Examples:
 

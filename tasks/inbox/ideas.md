@@ -799,3 +799,13 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
   - **多轮的替代物**不是小群，是结构化任务单 + 带来源交付物 + 审批账本；传递完仍需多轮，说明任务没定义清楚，该回到人。边界：探索性任务确实要多轮，但形态是人机，不是 agent 对 agent。
 - 代码现状（AI 核对）：`loop_memory_scopes` 按 `(repository_identity, scope_id)` 寻址，`get_loop_memory_view` 换一个 scope_id 即可读；写入只落各自 scope。所以「写隔离」天然成立，缺的是跨身份读取的显式入口与来源标注。
 - 关联上下文：`2026-12-11 09:48 · digital-employee-scope-cut`、[ROADMAP](../../ROADMAP.md)、[数字员工指南](../../docs/guides/digital-employees.md)、[memory scope 存储](../../src/backend/infrastructure/persistence/console_store_memory_scope.py)。
+
+## 2026-12-11 17:50 · orchestrator-native-cli-routing (idea-20261211175000-a1b2c3) <!-- idea-status: pending -->
+
+> （决策已写入文档）主 Agent 即兴/流式任务直连原生 CLI，不在 kc 内补齐通用 sub-agent；`kc agent exec` 保持薄 RPC。
+
+**AI 派生（非用户原话）**
+- 对话脉络：讨论 `kc agent exec` 非流式、主 Agent 如何监控、`kc run --progress` 与 adhoc 委派边界；用户认可双轨决策并同意写入 `docs/project/product-boundaries.md`。
+- 文档落点：[产品边界 · 主 Agent 与执行器调用边界](../../docs/project/product-boundaries.md#主-agent-与执行器调用边界)、[agent-runner · agent exec 边界](../../docs/guides/agent-runner.md)、[kedacode-operator setup-and-config](../../src/backend/engines/agent_runner/templates/skills/kedacode-operator/references/setup-and-config.md)、[agent-selection](../../docs/architecture/agent-selection.md)、[ROADMAP](../../ROADMAP.md) 脚注。
+- 重新评估 `kc agent exec` 可选进度/流式机读协议的条件：生产里 adhoc 大量经 `agent exec`，且因无增量反馈导致重复 spawn、超时或 measurable 成本浪费。
+- 当前结论：不开 PRD；主线仍是 Issue 交付链 + handoff + 评测。
