@@ -91,6 +91,35 @@ class TestExtractUsageEvent:
         assert usage == TokenUsage(input_tokens=500, output_tokens=30)
         assert usage.total_tokens == 530
 
+    def test_result_camel_case_usage_maps_to_token_usage(self) -> None:
+        """claude-stream-json 系 result 常以 camelCase 报用量（Grok 等），与 mcode 口径一致。"""
+        line = _result_event_line(
+            {
+                "inputTokens": 96,
+                "outputTokens": 134,
+                "cacheReadTokens": 33664,
+                "cacheWriteTokens": 0,
+            }
+        )
+        usage = extract_usage_event(line)
+        assert usage == TokenUsage(
+            input_tokens=96,
+            output_tokens=134,
+            cache_read_input_tokens=33664,
+        )
+        assert usage.total_tokens == 33894
+
+    def test_snake_case_wins_over_camel_case_alias(self) -> None:
+        line = _result_event_line(
+            {
+                "input_tokens": 10,
+                "inputTokens": 999,
+                "outputTokens": 1,
+            }
+        )
+        usage = extract_usage_event(line)
+        assert usage == TokenUsage(input_tokens=10, output_tokens=1)
+
     def test_non_integer_fields_are_skipped(self) -> None:
         line = _result_event_line(
             {"input_tokens": "12", "output_tokens": True, "cache_read_input_tokens": -3}

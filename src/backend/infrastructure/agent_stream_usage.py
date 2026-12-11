@@ -1,7 +1,8 @@
 """agent 输出流中的旁路观测：token 用量与会话 id。
 
 从 agent CLI 的原始输出流解析官方自报的 usage 统计。支持 ``result.usage``、
-``assistant.message.usage``、Codex/mcode ``turn.completed.usage`` 与 dsh ``status(step_end).usage``，字段均须与 input / output / cache_read /
+``assistant.message.usage``（含通用 camelCase 别名）、Codex/mcode
+``turn.completed.usage`` 与 dsh ``status(step_end).usage``，字段均须与 input / output / cache_read /
 cache_creation 的语义一致；完整 assistant 消息按单次模型请求累计，最终结果用量作为
 兼容回退。形状不同或拿不到时宽容降级为"无数据"（``None``），绝不估算、绝不抛异常
 影响主流程。
@@ -31,6 +32,16 @@ _USAGE_FIELD_NAMES: tuple[str, ...] = (
     "cache_creation_input_tokens",
 )
 
+#: camelCase 别名 → snake_case（Anthropic / mcode / dsh step 互斥口径：input 不含
+# cache 命中）。用于 ``result`` / ``assistant.message`` 等未在事件分支里手写映射的
+# 用量块；snake_case 键优先，避免与 Codex ``turn.completed`` 分支的语义转换混用。
+_USAGE_CAMEL_FIELD_ALIASES: dict[str, str] = {
+    "inputTokens": "input_tokens",
+    "outputTokens": "output_tokens",
+    "cacheReadTokens": "cache_read_input_tokens",
+    "cacheWriteTokens": "cache_creation_input_tokens",
+}
+
 #: 会话 id 事件的廉价预检子串（JSON 文本里必然带该字段名）。
 _SESSION_ID_FIELD_NAME = "session_id"
 _KIMI_RESUME_HINT_RE = re.compile(r"To resume this session:\s*kimi\s+-r\s+([A-Za-z0-9_-]+)")
@@ -56,11 +67,24 @@ def extract_usage_event(line: str) -> TokenUsage | None:
     return parsed_event[1]
 
 
+def _coerce_standard_usage_field_names(usage_payload: dict[str, object]) -> dict[str, object]:
+    """把通用 camelCase 用量字段补齐为 snake_case（已有 snake_case 的不覆盖）。"""
+    coerced_payload = dict(usage_payload)
+    for camel_field_name, snake_field_name in _USAGE_CAMEL_FIELD_ALIASES.items():
+        if snake_field_name not in coerced_payload and camel_field_name in coerced_payload:
+            coerced_payload[snake_field_name] = coerced_payload[camel_field_name]
+    return coerced_payload
+
+
 def build_token_usage(usage_payload: object) -> TokenUsage | None:
     """把 usage dict 宽容地转成 :class:`TokenUsage`。
 
     Args:
         usage_payload: assistant 或 result 事件里的 ``usage`` 值；非 dict 直接 ``None``。
+            支持 snake_case 与通用 camelCase 别名（见
+            :data:`_USAGE_CAMEL_FIELD_ALIASES`）；Codex ``turn.completed`` 须在
+            调用方先做缓存语义转换，不得把含 ``cached_input_tokens`` 的原始块直传
+            本函数后指望别名逻辑修正。
 
     Returns:
         四个字段中至少一个为合法非负整数时返回实例（缺失字段记 0，与
@@ -69,6 +93,7 @@ def build_token_usage(usage_payload: object) -> TokenUsage | None:
     """
     if not isinstance(usage_payload, dict):
         return None
+    usage_payload = _coerce_standard_usage_field_names(usage_payload)
     field_values: dict[str, int] = {}
     for field_name in _USAGE_FIELD_NAMES:
         raw_value = usage_payload.get(field_name)
