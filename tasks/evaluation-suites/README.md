@@ -99,7 +99,7 @@ v2 suite 必须通过三次重复校准才能用于真实执行：每题 `@noop`
 
 ## 首批 suite `keda-history-v1` 来源映射
 
-`keda-history-v1.yaml` 的 12 题（8 dev + 4 holdout）冻结自 `keda-datasets` 数据版本 `c9cb2672364d4db26580498b490bf79e6d28e0b9`（`manifest_sha256` = `2a6585a1eeb3d9e273d133b76fa9e218d70df20166226caf50bb4577b768e5b0`）。初版 1.0.0 的 YAML 摘要为 `48792e3aecf3cae29dbacb77186634cbe084b867bd822c1ceb2a08d41050191e`，Console 内容摘要为 `5f78f39cd2d604f79b3c98c00e68025312446c2967ea3237be1c1c3fb3cdfbea`。下表与 `tasks/evidence/P1-FEAT-20261019-140531-m13-golden-eval-baseline/rv-2-seed-selection.json` 同源（更细的 source 文件摘要、gold patch 路径与逐题资料清单见该 JSON 与 suite YAML）。`base → final` 是冻结修复的提交范围，用于核对 gold patch 来源。Console 按当前版本单独进行三次 `@noop` / `@gold` 校准。
+`keda-history-v1.yaml` 的 12 题（8 dev + 4 holdout）冻结自 keda 已合并的历史修复，本目录是题库的唯一来源。初版 1.0.0 的 YAML 摘要为 `48792e3aecf3cae29dbacb77186634cbe084b867bd822c1ceb2a08d41050191e`，Console 内容摘要为 `5f78f39cd2d604f79b3c98c00e68025312446c2967ea3237be1c1c3fb3cdfbea`。下表与 `tasks/evidence/P1-FEAT-20261019-140531-m13-golden-eval-baseline/rv-2-seed-selection.json` 同源（更细的 source 文件摘要、gold patch 路径与逐题资料清单见该 JSON 与 suite YAML）。`base → final` 是冻结修复的提交范围，用于核对 gold patch 来源。Console 按当前版本单独进行三次 `@noop` / `@gold` 校准。
 
 1.1.0 保留各题的冻结基线和参考补丁。修订了 CI 判断、进程捕获、日志回退、短期记忆、失败交接、PR 文案和 Stats 接口七题。判分副本移到独立的 `tests/test_eval_*.py` 路径，让候选保留并可运行基线中已有的回归测试。日志回退使用真实 CLI 配置和当前日期，Stats HTTP 用例使用窗口内的记录，进程捕获补验后代持有管道时的实际等待上限。旧版实跑和新版按各自的判分材料保留。
 
@@ -124,7 +124,7 @@ v2 suite 必须通过三次重复校准才能用于真实执行：每题 `@noop`
 | `worktree-env-run-state` | `ZataZhang/keda#pr-189` | 原始 PR 描述；样本级 attempt/invocation/run 均为 0。无提示词/技能/预设调优记录，归 holdout。 | `13641cdce5cc095953f7f002659e030b6323ef11` → `ebc88c815cff2194c07c0a9f6637d3dccce20cd2` | 2026-10-04 | 本机预筛报告：1 个行为 fail-to-pass，gold 8 passed。 |
 | `token-usage-by-prd` | `ZataZhang/keda#pr-211` | 原始 Issue 正文；样本级 attempt/invocation/run 均为 0，属于 Stats 展示数据聚合，不影响提示词/技能/预设，归 holdout。 | `d486dbdc9f0a41a14b9a572425a11f9b7161c226` → `55c759ea9e3e13e2b76b41ba17a74704a764c05e` | 2026-10-06 | 数据集校准记录：黑盒失败目标 1；本 suite 扩展为 PRD 维度聚合与降级行为测试。 |
 
-公开材料只含 keda 已合并任务，私有数据集原始归档未复制进仓库。`candidate_hidden` 逐题列在 suite YAML；其中 `idea-local-wall-clock` 声明的 `docs/ai-standards/time-display.md` 在基线上不存在，删除为无操作。
+公开材料只含 keda 已合并任务，不含未公开的原始采集记录。`candidate_hidden` 逐题列在 suite YAML；其中 `idea-local-wall-clock` 声明的 `docs/ai-standards/time-display.md` 在基线上不存在，删除为无操作。
 
 ## 扩展 suite `keda-history-expanded-v1`
 
