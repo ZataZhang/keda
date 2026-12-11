@@ -70,7 +70,7 @@ const LIFECYCLE_STAGE_DEFINITIONS: LifecycleStageDefinition[] = [
   {
     key: "supervisor",
     label: "监督",
-    trigger: "Draft PR 创建后，或显式运行 kc supervise",
+    trigger: "Draft PR 创建后，由 kc daemon 接续",
     action: "持续检查 PR、CI 与讨论状态，决定后续处理。",
   },
 ];

@@ -3320,7 +3320,7 @@ def test_main_registry_start_single_repo(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`kc registry start --repo-id --with-supervise-daemon` starts daemon + supervise-daemon."""
+    """`kc registry start --repo-id` starts only the daemon; supervise-daemon is retired."""
     monkeypatch.chdir(tmp_path)
     repo_path = _init_bare_git_repository(tmp_path, "keda")
     config_path = tmp_path / "config.toml"

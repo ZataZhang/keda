@@ -401,6 +401,7 @@ def _parse_status_path(porcelain_line: str) -> str:
 
 def _derive_suggested_cli(
     *,
+    issue_number: int,
     primary_label: str,
     has_pr: bool,
     pr_dirty: bool,
@@ -426,16 +427,16 @@ def _derive_suggested_cli(
         "agent/blocked",
         "agent/failed",
     }:
-        _add("kc supervise --dry-run")
+        _add("kc daemon status")
     if pr_dirty:
-        _add("kc supervise")
+        _add("kc daemon status")
         _add("kc run --max-issues 1")
     if worktree_dirty and primary_label != "agent/running":
         _add("kc run --dry-run")
     if primary_label == "agent/failed":
         _add("kc run --dry-run")
     if primary_label == "agent/blocked":
-        _add("kc supervise")
+        _add(f"kc blocked-continue --issue {issue_number}")
     if primary_label == "agent/ready":
         _add("kc run --dry-run")
     return tuple(suggested)
@@ -516,7 +517,7 @@ def detect_anomalies(context: AnomalyDetectionContext) -> tuple[Anomaly, ...]:
                 type="pr_dirty_in_review",
                 severity="error",
                 message=("PR is dirty/conflicted while Issue is in review state."),
-                suggested_cli=("kc supervise", "kc run --max-issues 1"),
+                suggested_cli=("kc daemon status", "kc run --max-issues 1"),
             )
         )
 
@@ -681,6 +682,7 @@ def build_issue_snapshot(
         latest_event=latest_event,
         anomalies=anomalies,
         suggested_cli_commands=_derive_suggested_cli(
+            issue_number=issue.number,
             primary_label=primary_label,
             has_pr=pr_context is not None,
             pr_dirty=bool(pr_context is not None and pr_context.mergeable is False),

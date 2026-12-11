@@ -867,7 +867,7 @@ def run_post_pr_supervisor_cycle(
         supervisor_agent: Agent to use for supervision.
         cycle: Cycle number for event markers.
         builder_agent: 本次实现者（发布路径能拿到时传入）；回退候选里排除它以保证
-            监督独立性，``None`` 表示该入口拿不到 builder（如 ``kc supervise``）。
+            监督独立性，``None`` 表示该入口拿不到 builder（如 daemon 值守路径）。
 
     Returns:
         Supervisor action result.

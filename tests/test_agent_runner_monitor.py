@@ -318,7 +318,7 @@ def test_detect_anomalies_pr_dirty_in_review() -> None:
     )
     error = next(a for a in anomalies if a.type == "pr_dirty_in_review")
     assert error.severity == "error"
-    assert "kc supervise" in error.suggested_cli
+    assert "kc daemon status" in error.suggested_cli
 
 
 def test_detect_anomalies_dirty_worktree_mismatch() -> None:
@@ -464,7 +464,7 @@ def test_build_issue_snapshot_collects_timeline_pr_and_worktree() -> None:
     assert "pr_dirty_in_review" in types
     assert "event_label_mismatch" in types
     assert "kc labels sync" in snapshot.suggested_cli_commands
-    assert "kc supervise" in snapshot.suggested_cli_commands
+    assert "kc daemon status" in snapshot.suggested_cli_commands
 
 
 def test_build_issue_snapshot_falls_back_to_merged_pr() -> None:
@@ -1000,3 +1000,65 @@ def test_monitor_retains_declared_dependencies() -> None:
     snapshot = _minimal_issue_snapshot(dependency_issue, config=AppConfig())
     assert snapshot.dependency_issues == (198,)
     assert snapshot.dependency_sequence == "stack"
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {
+            "primary_label": "agent/automated-review-passed",
+            "has_pr": True,
+            "pr_dirty": True,
+            "worktree_dirty": False,
+            "event_label_mismatch": False,
+        },
+        {
+            "primary_label": "agent/blocked",
+            "has_pr": True,
+            "pr_dirty": False,
+            "worktree_dirty": True,
+            "event_label_mismatch": True,
+        },
+        {
+            "primary_label": "agent/ready",
+            "has_pr": False,
+            "pr_dirty": False,
+            "worktree_dirty": True,
+            "event_label_mismatch": False,
+        },
+        {
+            "primary_label": "agent/failed",
+            "has_pr": False,
+            "pr_dirty": False,
+            "worktree_dirty": True,
+            "event_label_mismatch": False,
+        },
+        {
+            "primary_label": "agent/supervising",
+            "has_pr": True,
+            "pr_dirty": False,
+            "worktree_dirty": False,
+            "event_label_mismatch": False,
+        },
+    ],
+)
+def test_suggested_cli_commands_resolve_to_registered_commands(
+    scenario: dict[str, Any],
+) -> None:
+    """建议命令必须能在真实 CLI 命令树里解析到，避免把已下线入口推给用户。"""
+    from backend.api.cli_schema import build_command_schema
+    from backend.api.cli_typer_app import app as cli_app
+    from backend.core.use_cases.agent_runner_monitor import _derive_suggested_cli
+
+    registered_paths = {
+        tuple(command["path"]) for command in build_command_schema(cli_app)["commands"]
+    }
+    for command in _derive_suggested_cli(issue_number=42, **scenario):
+        tokens = command.split()[1:]
+        assert tokens and tokens[0] != "kc", f"建议命令缺少 kc 前缀：{command}"
+        matched = (tokens[0],) in registered_paths or (
+            len(tokens) > 1
+            and not tokens[1].startswith("-")
+            and (tokens[0], tokens[1]) in registered_paths
+        )
+        assert matched, f"{command} 不是已注册的 kc 命令"

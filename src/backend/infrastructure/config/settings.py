@@ -436,7 +436,7 @@ class AgentRunnerSettings(BaseSettings):
             _retired_max_issues_warned = True
             _logger.warning(
                 "[agent_runner.runner] max_issues 已退役，不再参与任何计算：并行上限只看 "
-                "max_concurrent_issues；kc supervise / kc run 的批量请改用命令行 --max-issues。"
+                "max_concurrent_issues；kc run 的批量请改用命令行 --max-issues。"
                 "运行 kc config migrate 可删除该行。"
             )
         return cleaned_settings
