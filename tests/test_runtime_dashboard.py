@@ -267,6 +267,80 @@ def test_snapshot_pr_identity_is_exposed_for_row_links(tmp_path) -> None:
     assert tasks[12].pr_label_warning == warning_message
 
 
+def test_unobserved_tracked_issue_is_not_a_runtime_task(tmp_path) -> None:
+    """仅被本地单卡刷新、没有任何执行证据的未入队 Issue 不进入值守看板。"""
+    store = _store(tmp_path)
+    _seed_snapshot(
+        store,
+        "keda",
+        [],
+        tracked_issues=[_issue(9, labels=["status/backlog", "source/prd"])],
+    )
+
+    summary = _summary(store, ["keda"])
+
+    assert summary.tasks == ()
+    assert summary.status_counts["unknown"] == 0
+
+
+def test_tracked_issue_with_run_record_remains_a_runtime_task(tmp_path) -> None:
+    """``tracked_issues`` 里有运行记录的 Issue 仍要展示，即使当前已无生命周期标签。"""
+    store = _store(tmp_path)
+    _seed_snapshot(
+        store,
+        "keda",
+        [],
+        tracked_issues=[_issue(10, labels=["status/backlog"])],
+    )
+    store.append_run(
+        RunRecord(
+            repo_id="keda",
+            repo_path="/tmp/keda",
+            issue_number=10,
+            trigger="cli_run",
+            agent="qoder",
+            outcome="failed",
+            error_summary="历史错误",
+            started_at=_iso(-30),
+            finished_at=_iso(-20),
+            duration_seconds=600.0,
+        )
+    )
+
+    summary = _summary(store, ["keda"])
+    task = next(task for task in summary.tasks if task.issue_number == 10)
+
+    assert task.status is RuntimeTaskStatus.FAILED
+    assert summary.status_counts["failed"] == 1
+
+
+def test_tracked_issue_with_lifecycle_label_remains_a_runtime_task(tmp_path) -> None:
+    """有 ``agent/*`` 生命周期标签的 tracked Issue 仍进入值守看板。"""
+    store = _store(tmp_path)
+    _seed_snapshot(
+        store,
+        "keda",
+        [],
+        tracked_issues=[_issue(11, labels=["agent/ready"])],
+    )
+
+    summary = _summary(store, ["keda"])
+    task = next(task for task in summary.tasks if task.issue_number == 11)
+
+    assert task.status is RuntimeTaskStatus.WAITING
+
+
+def test_queue_issue_without_labels_remains_unknown(tmp_path) -> None:
+    """队列扫描命中的无标签 Issue 仍显示为未知，不按本地观察过滤。"""
+    store = _store(tmp_path)
+    _seed_snapshot(store, "keda", [_issue(12, labels=[])])
+
+    summary = _summary(store, ["keda"])
+    task = next(task for task in summary.tasks if task.issue_number == 12)
+
+    assert task.status is RuntimeTaskStatus.UNKNOWN
+
+
 def test_tracked_issue_state_marks_closed_task(tmp_path) -> None:
     """快照入账本外的 Issue 后，已关闭任务不再显示为「状态未知」。"""
     store = _store(tmp_path)

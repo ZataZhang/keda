@@ -264,6 +264,35 @@ def _overview_issues(overview_payload: Mapping[str, Any]) -> list[dict[str, Any]
     return entries
 
 
+def _has_runtime_evidence(
+    issue_entry: Mapping[str, Any],
+    *,
+    run_record: RunRecord | None,
+    lifecycle_run: PrdLifecycleRunRecord | None,
+) -> bool:
+    """判断 ``tracked_issues`` 条目是否有进入值守看板的执行证据。
+
+    本地单 Issue 刷新会把未入队 Issue 写进 ``tracked_issues``；若直接展示，
+    刚建好的 backlog Issue 会以「状态未知」占用活动任务列表。因此它必须命中
+    生命周期标签、运行 / 生命周期记录、PR、认领、异常、失败摘要或执行工作区之一。
+    """
+    labels = issue_entry.get("labels")
+    if isinstance(labels, (list, tuple)) and any(
+        isinstance(label, str) and label in _LABEL_STATUS_MAP for label in labels
+    ):
+        return True
+    worktree = issue_entry.get("worktree")
+    return bool(
+        run_record
+        or lifecycle_run
+        or issue_entry.get("pr")
+        or issue_entry.get("claim_holder")
+        or issue_entry.get("anomaly_types")
+        or issue_entry.get("latest_failure_summary")
+        or (isinstance(worktree, Mapping) and worktree.get("exists") is True)
+    )
+
+
 def _latest_run_by_issue(runs: Sequence[RunRecord]) -> dict[tuple[str, int], RunRecord]:
     """按 ``repo_id + issue_number`` 保留最近一次运行（``started_at`` 最晚）。"""
     latest: dict[tuple[str, int], RunRecord] = {}
@@ -893,16 +922,27 @@ def build_runtime_task_summary(
 
     for repo_snapshot in snapshot_overview.repositories:
         display_name = str(repo_snapshot.overview.get("display_name") or repo_snapshot.repo_id)
+        queue_issue_numbers = {
+            entry.get("number")
+            for entry in repo_snapshot.overview.get("issues") or ()
+            if isinstance(entry, Mapping) and isinstance(entry.get("number"), int)
+        }
         for issue_entry in _overview_issues(repo_snapshot.overview):
             issue_number = issue_entry.get("number")
             if not isinstance(issue_number, int):
                 continue
             key = (repo_snapshot.repo_id, issue_number)
+            run_record = runs_by_issue.get(key)
+            lifecycle_run = lifecycle_by_issue.get(key)
+            if issue_number not in queue_issue_numbers and not _has_runtime_evidence(
+                issue_entry, run_record=run_record, lifecycle_run=lifecycle_run
+            ):
+                continue
             task = _snapshot_task(
                 repo_snapshot=repo_snapshot,
                 repo_display_name=display_name,
                 issue_entry=issue_entry,
-                run_record=runs_by_issue.get(key),
+                run_record=run_record,
                 prd_path=prd_path_by_issue.get(key),
                 local_identity=effective_identity,
             )
