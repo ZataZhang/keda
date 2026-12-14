@@ -5055,7 +5055,10 @@ Issue 的 `attempt_records` 读取，按尝试编号及生命周期事件的精�
 `invocation_finished` 调用账本。结构化输出中，完整 `assistant.message.usage` 按单次
 模型请求累加；没有可用 assistant 用量时回退到最后一条 `result.usage`。两类字段都需
 符合 input / output / cache_read / cache_creation 的语义；不会把 assistant 请求用量与
-result 汇总重复相加。Codex 的 `turn.completed.usage` 按轮次累加；其中
+result 汇总重复相加。assistant 与 result 用量支持标准 snake_case 字段，也接受通用
+camelCase 别名：`inputTokens`、`outputTokens`、`cacheReadTokens` 和
+`cacheWriteTokens`；同一字段同时出现时优先采用 snake_case。Codex 的
+`turn.completed.usage` 按轮次累加；其中
 `cached_input_tokens` 已包含在 `input_tokens` 中，转为缓存读后从普通输入扣除，
 防止重复计费；`reasoning_output_tokens` 不额外相加。plain 输出不做渲染，
 若包含同形 assistant、result 或 Codex 事件也按此规则采集：
