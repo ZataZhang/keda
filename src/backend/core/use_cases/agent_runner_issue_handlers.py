@@ -72,6 +72,7 @@ from backend.core.use_cases.agent_runner_issue_snapshot import (
     IssueSnapshotRequest,
     record_issue_input_snapshot,
 )
+from backend.core.use_cases.agent_runner_local_commit_reuse import CheckpointNeedsContinuation
 from backend.core.use_cases.agent_runner_publication import (
     LocalCommitReuseRequest,
     PreVerifierDraftPublicationRequest,
@@ -552,7 +553,12 @@ def _process_ready_issue(
                 local_commit_reuse_request.repo_id,
                 local_commit_reuse_request.recovery_store,
             )
-    except (VerificationFailedError, PrdDeliveryError, ValidationEvidenceError) as exc:
+    except (
+        CheckpointNeedsContinuation,
+        VerificationFailedError,
+        PrdDeliveryError,
+        ValidationEvidenceError,
+    ) as exc:
         _logger.info(
             "Issue #%d has partial local commits not yet delivery-ready (%s); "
             "re-running agent to continue from committed progress.",

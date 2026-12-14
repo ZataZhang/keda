@@ -38,6 +38,7 @@ from backend.core.use_cases.agent_runner_git import (
 _logger = logging.getLogger(__name__)
 
 _COMMIT_REQUEST_RELATIVE_PATH = Path(".agent-runner/commit-request.json")
+WIP_CHECKPOINT_PREFIX = "[Agent][WIP] Issue #"
 # 提交规范（docs/ai-standards/tooling.md）：subject ≤72 字符，why 写在正文。
 _MAX_COMMIT_SUBJECT_LENGTH = 72
 # agent 可以一次写入 subject + body，总长度仍设上限，避免把整份报告塞进提交信息。
@@ -50,6 +51,7 @@ EMPTY_COMMIT_REQUEST_MESSAGE = "Agent requested a commit but produced no file ch
 __all__ = [
     "EMPTY_COMMIT_REQUEST_MESSAGE",
     "EmptyCommitRequestError",
+    "WIP_CHECKPOINT_PREFIX",
     "checkpoint_uncommitted_progress",
     "commit_requested_changes",
     "commit_runner_authored_paths",
@@ -613,7 +615,7 @@ def checkpoint_uncommitted_progress(
         return None
     process_runner.run(["git", "add", "--", *safe_paths], cwd=worktree_path)
     checkpoint_message = (
-        f"[Agent][WIP] Issue #{issue.number} checkpoint "
+        f"{WIP_CHECKPOINT_PREFIX}{issue.number} checkpoint "
         "(delivery gates not yet satisfied; not for merge)"
     )
     process_runner.run(

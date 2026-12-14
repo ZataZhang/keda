@@ -77,7 +77,8 @@ verification_commands = [
     "git diff --check",
     "just ci-local",
     "SKIP=check-test-flag uv run pre-commit run --all-files --show-diff-on-failure",
-    "just test all",
+    # 用本地核心档复用同一有效代码树的通过结果。main CI 负责全量测试。
+    "just test",
     "uv run mkdocs build --strict",
 ]
 # git add 后、git commit 前额外运行的 pre-commit 命令；失败转 Fix Agent

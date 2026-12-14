@@ -647,6 +647,8 @@ kc skill install             # 安装/刷新全部用户级 Skill
 
 ### 提交前验证命令自动探测
 
+Keda 仓库自身的 `.kedacode.toml` 使用 `just test` 跑本地核心测试。暂存前后都会保留配置的检查。分支、HEAD 和有效测试文件内容一致时，第二次 `just test` 可复用第一次的通过记录。改变代码后会重新测试。全量测试由主线 CI 执行，本地需要诊断时仍可显式运行 `just test all`。其他仓库沿用各自配置。
+
 `kc init` 不会写死验证命令，而是按目标仓库实际情况探测 `[agent_runner.runner].verification_commands` 与 `pre_commit_verification_command`（配置装配见 `src/backend/engines/agent_runner/repository_local.py`，命令探测见 `src/backend/engines/agent_runner/repository_local_verification.py`）。探测只生成纯 shell 字符串条目；浏览器 E2E 结构化条目（`kind = "browser_e2e"`）需运营者手工添加，形态与执行语义见下文"浏览器 E2E 验证命令形态"一节：
 
 - `verification_commands` 在 agent 请求 commit 后、staging 完成时运行；
@@ -889,7 +891,7 @@ runner 在 commit proxy 固定实现提交后复跑 RV，并确认 PRD 执行侧
 
 ### WIP checkpoint 不合并
 
-在实现阶段或 recovery 阶段，runner 可能调用 `checkpoint_uncommitted_progress` 把当前未提交进度保存为 `[Agent][WIP] Issue #N checkpoint` 形式的临时 commit，作为崩溃恢复点和跨 claim 续作的基础。这些 WIP checkpoint 不会被单独推送到远程分支上——它们只在本地分支存在，最终随功能 commit 一起被 push。
+在实现或恢复阶段，runner 可能通过 `checkpoint_uncommitted_progress` 把进度保存为 `[Agent][WIP] Issue #N checkpoint`，供下一名执行器续作。后续实现提交会保留这些历史。重试耗尽时仍可按下文的交班流程发布明确标注 WIP 的草稿。
 
 runner **不在 publish 前对 WIP checkpoint 做 squash**：
 
@@ -2729,13 +2731,13 @@ kc daemon --concurrency 3
 体量较大的 PRD 往往无法在单次 claim 的 `max_recovery_attempts` 轮内完成。为避免每次 claim 都从零开始、永远收敛不了，runner 在一轮实现失败（耗尽重试、交付门禁仍未通过）时，会把 Agent 已经产出的在途改动提交成一个 **WIP checkpoint**：
 
 - 提交信息形如 `[Agent][WIP] Issue #<N> checkpoint (delivery gates not yet satisfied; not for merge)`，使用 `git commit --no-verify`（在途工作可能还不过 lint），但仍执行 forbidden-path 安全校验，绝不提交 `.env` / `secrets/*` 等敏感文件。
-- checkpoint 只落在 Issue 本地分支 `issue-<N>` 上，**不会被推送或合入**：发布前的本地 commit 复用检查与 publication 仍会运行 `verification_commands`、PRD 交付门禁和 Realistic Validation 证据门禁。
+- 复用已有提交前，runner 沿任务分支的第一父提交查找最近一次非合并提交。同步主线不会让 WIP 变成可交付的实现。即使验证命令总是成功，或选择了直发，WIP 也不会被作为完成品发布。后台轮询和手动恢复发布沿用同一判断。
 
 下一次 claim（重新置为 `agent/ready` 后）会复用该分支：
 
-- 已有提交**已达交付标准**（验证通过、PRD 清单全勾、证据齐备）→ 直接发布，不再调用 Agent。
-- 已有提交**尚未达标**（典型：上一次的 WIP checkpoint）→ runner 不再硬失败，而是带着 “continue from committed progress” 的 prompt 重新调用 Agent，在已提交进度上补齐剩余工作。
-  - continuation prompt 会附带上一次失败的 failure summary 和原始 verification 输出（失败命令、exit code、stdout/stderr），让续作 agent 直接针对未通过的检查继续修复，而不是重新摸索。
+- 分支仍停在 Issue 记录的初始 PRD 发布提交时，直接启动实现，省去开工前的仓库验证。
+- 分支停在 WIP 时，下一名获准执行器会收到续作提示和已有的交班记录，保留前一轮的文件。
+- 后续有实现提交时，按原有门禁判断能否复用。满足要求可恢复发布，检查失败则带着失败摘要和可用的验证输出继续修复。
 - 无本地提交 → 全新实现。
 
 因此对体量大的 Issue，反复 `agent/failed → agent/ready` 会让进度逐轮累积，而不是空转；合并时这些 WIP commit 可通过 squash 收敛为干净历史。
