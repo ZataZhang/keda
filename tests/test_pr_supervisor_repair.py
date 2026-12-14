@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -210,7 +211,7 @@ def test_execute_repair_publishes_once_with_the_sha_sent_to_push(
         monkeypatch,
         attempts=[("committed", [_passing_result()])],
     )
-    evidence_snapshots = iter(({"old.txt": (1, 3)}, {"new.txt": (2, 3)}))
+    evidence_snapshots = iter(({"old.txt": "old-digest"}, {"new.txt": "new-digest"}))
     monkeypatch.setattr(
         pr_supervisor_repair,
         "_snapshot_repair_evidence",
@@ -266,7 +267,7 @@ def test_execute_repair_skips_unchanged_evidence_from_before_the_repair(
     )
     observed_shas = iter(("head-317", "desired-317"))
     monkeypatch.setattr(agent_runner_git, "get_head_sha", lambda *_args: next(observed_shas))
-    evidence_snapshot = {"old.txt": (1, 3)}
+    evidence_snapshot = {"old.txt": "old-digest"}
     monkeypatch.setattr(
         pr_supervisor_repair,
         "_snapshot_repair_evidence",
@@ -299,6 +300,85 @@ def test_execute_repair_skips_unchanged_evidence_from_before_the_repair(
     assert len(record.prompts) == 1
     assert len(mutation_requests) == 1
     assert publications == []
+
+
+def test_execute_repair_detects_same_size_evidence_change_with_restored_mtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """即使大小与 mtime 不变，也必须发现本轮材料内容被替换。"""
+    worktree_path = _repair_worktree(tmp_path)
+    evidence_dir = worktree_path / "tasks" / "evidence"
+    evidence_dir.mkdir(parents=True)
+    evidence_path = evidence_dir / "validation.txt"
+    evidence_path.write_text("old-value", encoding="utf-8")
+    original_stat = evidence_path.stat()
+    fake_runner = FakeProcessRunner()
+    github_client = FakeGitHubClient()
+    github_client._open_prs["issue-317"] = "https://github.com/example/repo/pull/317"
+    record = _install_repair_doubles(
+        monkeypatch,
+        attempts=[("committed", [_passing_result()])],
+    )
+
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "resolve_issue_evidence_dir",
+        lambda *_args, **_kwargs: evidence_dir,
+    )
+    original_snapshot = pr_supervisor_repair._snapshot_repair_evidence
+
+    snapshot_calls = 0
+
+    def snapshot_evidence(**kwargs: object) -> dict[str, str]:
+        nonlocal snapshot_calls
+        snapshot_calls += 1
+        if snapshot_calls == 2:
+            evidence_path.write_text("new-value", encoding="utf-8")
+            os.utime(
+                evidence_path,
+                ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
+            )
+            updated_stat = evidence_path.stat()
+            assert updated_stat.st_size == original_stat.st_size
+            assert updated_stat.st_mtime_ns == original_stat.st_mtime_ns
+        return original_snapshot(**kwargs)
+
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "_snapshot_repair_evidence",
+        snapshot_evidence,
+    )
+    observed_shas = iter(("head-317", "desired-317"))
+    monkeypatch.setattr(agent_runner_git, "get_head_sha", lambda *_args: next(observed_shas))
+    mutation_requests: list[object] = []
+    publications: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "mutate_git_ref_with_recovery",
+        lambda request: mutation_requests.append(request),
+    )
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "publish_validation_evidence_best_effort",
+        lambda **kwargs: publications.append(kwargs),
+    )
+
+    pr_supervisor_repair.execute_repair(
+        issue=_issue(),
+        worktree_path=worktree_path,
+        config=AppConfig(post_pr_supervisor=PostPrSupervisorConfig(max_repair_attempts=1)),
+        process_runner=fake_runner,
+        pr_branch="issue-317",
+        expected_head="head-317",
+        repair_agent="codex",
+        github_client=github_client,
+    )
+
+    assert evidence_path.read_text(encoding="utf-8") == "new-value"
+    assert len(record.prompts) == 1
+    assert len(mutation_requests) == 1
+    assert len(publications) == 1
 
 
 def test_execute_repair_retries_with_recovery_prompt_after_empty_commit_verification_failure(

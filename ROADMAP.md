@@ -76,7 +76,7 @@ flowchart LR
 [runner]: docs/guides/agent-runner.md
 [lease]: tasks/pending/P0-BUG-20261214-112143-resume-fenced-daemon-claims.md
 [quota]: tasks/pending/P1-BUG-20261214-112342-stop-retries-on-confirmed-executor-quota.md
-[evidence]: tasks/pending/P1-BUG-20261214-112741-refresh-post-repair-evidence-once.md
+[evidence]: tasks/archive/P1-BUG-20261214-112741-refresh-post-repair-evidence-once.md
 [design]: docs/architecture/runner-behavior-eval.md
 [replay]: tasks/archive/P1-FEAT-20261214-132650-replay-runner-recovery.md
 [progress]: tasks/pending/P1-BUG-20261214-132704-recover-checks-by-progress.md

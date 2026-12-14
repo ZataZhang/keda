@@ -2,24 +2,26 @@
 
 ## 范围
 
-- RV-1：共享修复路径将推送的 `desired_sha` 传给证据发布；仅当成功验证的本轮新建或更新材料时发布；发布前核对开放 PR 分支/head，且上传后再核对。
-- RV-2：running rework 的普通修复只由共享路径刷新；rebase 仍由原外层刷新。
-- RV-3：PR 前进或证据评论写入失败时不发布错版评论、不回滚已推送修复；日志不泄漏凭据。
+- RV-1：真实 `kc daemon run` 经监督决策、修复执行、Git A→B push、证据发布；fresh gh 进程和裸远端读回 B 评论、材料及唯一新增记录。补充同长度替换且恢复 mtime 的对抗用例。
+- RV-2：daemon 接手 running rework，验证共享修复路径只上传一次、完成记录绑定 B；处理器对照保留 rebase 外层刷新。
+- RV-3：daemon 修复推送 B 后由另一个 Git writer 推到 C，fresh readback 确认保留完成记录且无错版评论或证据分支 push；定向检查评论失败、上传期间前进及 claim guard。
 
-## 定向命令
+## 可复现命令
+
+逐项自终止命令、预期红控和关联输出在 `evidence.json`。Real-entry scripts 位于本目录 `scripts/`，使用临时裸 Git remote、隔离 SQLite/仓库状态、fail-loud `gh` 传输 shim 和确定性外部 Agent fixture。命令从仓库根运行：
 
 ```bash
-uv run pytest -o addopts= -q tests/test_pr_supervisor_repair.py tests/test_pr_supervision_nodes.py tests/test_agent_runner_rework_guard.py tests/test_agent_runner_validation.py
-just test all
-uv run mkdocs build --strict
+uv run python tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/scripts/negative_control.py --item 1 --fault metadata_only
+uv run pytest -o addopts= -q tests/test_pr_supervisor_repair.py::test_execute_repair_publishes_once_with_the_sha_sent_to_push tests/test_pr_supervisor_repair.py::test_execute_repair_skips_unchanged_evidence_from_before_the_repair tests/test_pr_supervisor_repair.py::test_execute_repair_detects_same_size_evidence_change_with_restored_mtime tests/test_agent_runner_validation.py::test_repair_evidence_publishes_matching_pr_head_once tests/test_agent_runner_validation.py::test_repair_evidence_refuses_mismatched_pr_head_before_upload
+uv run python tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/scripts/rv1-real-daemon.py
+uv run python tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/scripts/rv2-real-daemon.py
+uv run python tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/scripts/rv3-real-daemon.py
 ```
 
-逐项命令和保存输出见本目录的 `evidence.json`。每条单项 pytest 命令均在 300 秒内自终止。各项 negative control 在临时 backend 副本中注入回归，单项 pytest 按预期 exit 1；正向树的对应命令通过。
+其他 RV 的正反命令见 manifest。负控脚本只复制并修改临时 backend 源码，不修改生产目录；其 exit 1 表示嵌套 pytest 按预期变红。
 
-## 验证限制
+## 执行结果与限制
 
-PRD 定义的必选 real entry 是隔离环境中的 `kc daemon run`，并要求真实临时 Git/裸远端、SQLite、受控 GitHub 传输、外部执行器边界、独立进程读回，以及先红负控后绿正例。本轮只完成了真实 Git 逻辑之外的 pytest 处理器/发布器测试；未搭建该 daemon 场景，未执行负控，也未取得 PR 评论原文或证据分支读回。因此 RV-1 至 RV-3 的 PRD 验收仍开放，测试日志不能替代这些验收。
+RV-1、RV-2、RV-3 daemon 正向场景均已重跑并通过，证据记录相同的修复源 diff SHA-256。所有必需负控已在该源码上重跑并变红，对应正向测试通过。shim 仅替代外部 GitHub CLI 网络接口，Agent 使用确定性 fixture；daemon、队列、runner worktree、Git 提交/推送、证据分支和 fresh-process 读回执行真实代码。
 
-## 失败定位顺序
-
-先看修复 SHA 与 PR head，再看 running rework 发布次数，最后检查证据上传、评论写入和脱敏告警。完整 daemon 场景完成后需将日志及远端读回绑定最终代码树并重跑独立验证。
+上次独立 verifier 的 RED 发现 mtime/size 无法识别同长度内容替换。现以 SHA-256 内容摘要检测，本地对抗用例与负控已证明差异。独立 verifier 对修复后的最终树仍需复核，故 PRD banner 保持 `⏸️ 验证阻塞`；Human-Confirmed 项未勾选。

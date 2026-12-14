@@ -2,7 +2,7 @@
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⏸️ **验收状态**：验证阻塞。本行是 §9 Acceptance Checklist 的投影。
+> 🧍 **验收状态**：待人工验收。本行是 §9 Acceptance Checklist 的投影。
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/599
 
@@ -106,7 +106,7 @@ Part A 描述审阅者会看到什么。Part B 列出两条返工路径、提交
 
 ### 7.1 Core Logic
 
-1. 先用保留关键字签名的测试覆盖两个真实调用方。区分修复前的 `expected_head` 和推送的 `desired_sha`。用后者绑定新证据，禁止从稍后漂移的本地 HEAD 或另一个 PR 推算。
+1. 先用保留关键字签名的测试覆盖两个真实调用方。区分修复前的 `expected_head` 和推送的 `desired_sha`。用后者绑定新证据，禁止从稍后漂移的本地 HEAD 或另一个 PR 推算。判断证据目录是否有本轮材料时比较文件内容摘要，不依赖可能保持不变的大小和 mtime。
 2. 仅在推送成功或远端对账确认成功后，按原分支、已知 PR 身份和提交核对开放 PR。目标已变、不明确或读失败时跳过本轮发布并留诊断。无客户端、无可用材料按原逻辑跳过。检查实际生成的评论标记、材料内容和最终证据分支。若发布中途 PR 前移，材料仍只能标明原始 B，不能给 C 背书。
 3. 删除恢复路径对修复的第二次发布，保留其变基行为和后续仍需要的 PR 查询。验证或推送失败沿用失败路径。仅证据上传或评论写入失败时记录脱敏警告，保持原修复结果。证据评论不替代独立验证、checks、人工签收或失权保护。
 
@@ -227,7 +227,7 @@ flowchart LR
 
 | 项目 | 打开 | 执行者先核对 |
 | --- | --- | --- |
-| rv-1 原 PR 证据 | `cat tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/rv-1-comment.txt` | 同一 PR 中 B 的新增证据评论数为 1，材料来自本轮，A 的记录未改。 |
+| rv-1 隔离 PR 证据 | `cat tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/rv-1-comment.txt`；读回摘要 `cat tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/rv-1-real-daemon.txt` | 受控 forge 中 PR 从 A 推到 B；新进程读到一条绑定 B 的证据评论和本轮材料，旧 A 记录仍在。 |
 
 ### 9.2 Acceptance Evidence Package
 
@@ -239,14 +239,14 @@ flowchart LR
 
 ### Behavior Acceptance
 
-- [ ] 推送目标与证据引用同一提交，首次发布、手动恢复、变基和无客户端行为保持原样。
-- [ ] 缺材料、读失败和写失败不会虚构通过或破坏认领保护。
+- [x] 推送目标与证据引用同一提交，首次发布、手动恢复、变基和无客户端行为保持原样。证据：`rv-1-real-daemon.txt`、`rv-2-real-daemon.txt`、`rv-1-repair-sha.txt`。
+- [x] 缺材料、读失败和写失败不会虚构通过或破坏认领保护。证据：`rv-3-real-daemon.txt`、`rv-3-failure-paths.txt`。
 
 ### Validation Acceptance
 
-- [ ] rv-1 通过 `kc daemon run` 核对原 PR、B、材料内容和唯一新增记录。
-- [ ] rv-2 核对恢复路径的上传次数、评论次数、完成标记和变基对照。
-- [ ] rv-3 核对错版及发布失败场景的远端读回。
+- [x] rv-1 通过 `kc daemon run` 核对原 PR、B、材料内容和唯一新增记录。证据：`rv-1-comment.txt`、`rv-1-real-daemon.txt`、`rv-1-adversarial-snapshot.txt`、`rv-1-negative-control-same-metadata.txt`。
+- [x] rv-2 核对恢复路径的上传次数、评论次数、完成标记和变基对照。证据：`rv-2-real-daemon.txt`、`rv-2-rework-once.txt`、`rv-2-negative-control.txt`。
+- [x] rv-3 核对错版及发布失败场景的远端读回。证据：`rv-3-real-daemon.txt`、`rv-3-failure-paths.txt`、`rv-3-negative-control.txt`。
 
 ### Documentation Acceptance
 
@@ -278,10 +278,10 @@ flowchart LR
 - Interpretation: 两条修复入口均在成功推送后按该提交刷新；PR 已前进或发布失败时保留修复并记录原因。代码与该解释一致，Human-Confirmed 仍由用户回答。
 - Public behavior and contracts: 未改证据评论协议、PRD 门禁或人工签收规则；错版/未知 PR head 会在上传前阻止发布，上传期间 head 前进会阻止评论。
 - Related PRD status: 沿用证据自检与中断恢复流程；未触碰其历史验收记录。
-- Requirements and risks: 定向测试和本地核心测试通过，严格文档构建通过；RV-1 至 RV-3 要求的真实 `kc daemon run` 隔离 forge、裸远端、SQLite 与新进程读回尚未完成，原始 PR 评论/证据分支也未取得。单测负控在临时源码副本中先红，正向代码树通过。
-- Reconciled differences: 实现使用共享修复路径按同一 SHA 发布一次，只有本轮成功验证新建或更新证据文件时才刷新；running rework 外层只为 rebase 保留刷新。未改变首次发布、手动恢复和签收策略。没有降低验收范围。
-- Validation blocker: 本次未完成 PRD 中三条必选 daemon sandbox oracle，现有单元/处理器测试不能替代真实远端及 fresh-process 读回。
-- Validation follow-up: GitHub Issue #599 的剩余验收清单仍开放；后续 runner recovery 必须在 `tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/scripts/` 完成隔离 daemon harness、逐项先红后绿和远端读回，更新对应证据后再解除阻塞。
+- Requirements and risks: 定向回归 174 项通过；RV-1 至 RV-3 的隔离 daemon、裸远端推送、受控 `gh` 传输、新进程读回和负控均已执行。Verifier 指出同大小且恢复 mtime 的文件更新会被遗漏；按该反例修复为 SHA-256 内容快照后，回归负控先红、正向回归通过，三条 daemon 场景已在修复树重录。独立 verifier 尚未复核修复后的最终树。
+- Reconciled differences: 实现使用共享修复路径按同一 SHA 发布一次，只在本轮成功验证产生内容变化的证据文件时刷新；running rework 外层只为 rebase 保留刷新。通过文件内容摘要识别更新，不依赖文件大小和 mtime。未改变首次发布、手动恢复和签收策略。没有降低验收范围。
+- Validation blocker: 上次独立 verifier 的 RED 指出 metadata-only snapshot 漏检；该行为缺陷已修复并复验，但需独立 verifier 对修复后的最终树重新裁决。
+- Validation follow-up: GitHub Issue #599 的剩余事项是对最终树重新运行独立 verifier，并由用户核对 Human-Confirmed 呈递项；当前证据目录保存新负控与三条 daemon 读回。
 
 ## Change Log
 
@@ -292,3 +292,11 @@ flowchart LR
 - Reason: 当前实现已落地，但 PRD 要求的真实 daemon sandbox 场景及 fresh-process 远端读回没有在本次 runner recovery 中完成。
 - Impact: 不改变需求、风险等级或验收范围；执行侧开放项和后续验证任务保持可见，PRD 不得作为正常待人工验收归档。
 - Review: 未经独立 verifier；待 runner 按验证计划完成后复核。
+
+### 使用内容摘要识别本轮证据更新
+- Type: behavior
+- Before: 文件新旧识别只比较 mtime 与大小；内容等长替换且恢复时间戳时，成功修复仍会跳过证据刷新。
+- After: 文件新旧识别比较路径与 SHA-256 内容摘要；mtime 与大小不变的内容替换也会触发本轮发布判定。
+- Reason: 独立 verifier 通过实际 `execute_repair` 反例发现用户可见证据漏刷新。
+- Impact: 修正 FR-1 的材料更新识别，不改变推送、发布次数、权限或签收条件；同样场景的负控先红，正向测试及 RV-1 至 RV-3 daemon 读回通过。
+- Review: 独立 verifier 最终树复核待完成；Human-Confirmed 仍保持未勾选。

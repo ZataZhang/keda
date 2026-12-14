@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import subprocess
 from pathlib import Path
@@ -65,18 +66,21 @@ _logger = logging.getLogger(__name__)
 
 def _snapshot_repair_evidence(
     *, issue: IssueSummary, worktree_path: Path, config: AppConfig
-) -> dict[str, tuple[int, int]]:
-    """读取证据目录的文件身份，区分本轮新产物与旧材料。"""
+) -> dict[str, str]:
+    """读取证据文件内容摘要，区分本轮新产物与旧材料。"""
     evidence_dir = resolve_issue_evidence_dir(worktree_path, config, issue)
     if not evidence_dir.is_dir():
         return {}
-    evidence_snapshot: dict[str, tuple[int, int]] = {}
+    evidence_snapshot: dict[str, str] = {}
     for evidence_path in evidence_dir.rglob("*"):
         if not evidence_path.is_file() or evidence_path.is_symlink():
             continue
-        evidence_stat = evidence_path.stat()
         relative_path = evidence_path.relative_to(evidence_dir).as_posix()
-        evidence_snapshot[relative_path] = (evidence_stat.st_mtime_ns, evidence_stat.st_size)
+        content_digest = hashlib.sha256()
+        with evidence_path.open("rb") as evidence_file:
+            for content_chunk in iter(lambda: evidence_file.read(64 * 1024), b""):
+                content_digest.update(content_chunk)
+        evidence_snapshot[relative_path] = content_digest.hexdigest()
     return evidence_snapshot
 
 
@@ -136,7 +140,7 @@ def execute_repair(
     repair_candidates = build_agent_candidates(config, repair_agent)
     publishable_evidence_changed = False
     for attempt in range(1, max_attempts + 1):
-        evidence_before_attempt: dict[str, tuple[int, int]] | None = None
+        evidence_before_attempt: dict[str, str] | None = None
         if github_client is not None:
             try:
                 evidence_before_attempt = _snapshot_repair_evidence(
