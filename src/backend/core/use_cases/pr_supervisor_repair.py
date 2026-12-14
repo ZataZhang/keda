@@ -26,6 +26,7 @@ from backend.core.use_cases.agent_invocation_tracing import (
     RETRY_REASON_EXECUTOR_FALLBACK,
     link_next_invocation,
 )
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_feedback import (
     VerificationFailedError,
     build_repair_prompt,
@@ -40,6 +41,7 @@ from backend.core.use_cases.agent_runner_failure import (
     is_provider_capacity_failure,
 )
 from backend.core.use_cases.agent_runner_validation import (
+    list_evidence_upload_files,
     publish_validation_evidence_best_effort,
     resolve_issue_evidence_dir,
     resolve_issue_evidence_relpath,
@@ -72,10 +74,10 @@ def _snapshot_repair_evidence(
     if not evidence_dir.is_dir():
         return {}
     evidence_snapshot: dict[str, str] = {}
-    for evidence_path in evidence_dir.rglob("*"):
-        if not evidence_path.is_file() or evidence_path.is_symlink():
+    for relative_path in list_evidence_upload_files(worktree_path, config, issue):
+        evidence_path = evidence_dir / relative_path
+        if evidence_path.is_symlink():
             continue
-        relative_path = evidence_path.relative_to(evidence_dir).as_posix()
         content_digest = hashlib.sha256()
         with evidence_path.open("rb") as evidence_file:
             for content_chunk in iter(lambda: evidence_file.read(64 * 1024), b""):
@@ -135,6 +137,8 @@ def execute_repair(
     if github_client is not None and pr_url is None:
         try:
             pr_url = github_client.find_open_pr_by_head(pr_branch, require_success=True)
+        except ClaimLeaseLost:
+            raise
         except Exception as exc:  # noqa: BLE001 - 无法绑定原 PR 时仅跳过证据发布。
             _logger.warning(
                 "Cannot identify original PR for Issue #%d: %s",
@@ -157,7 +161,7 @@ def execute_repair(
     max_attempts = max(1, config.post_pr_supervisor.max_repair_attempts)
     verification_results: list[CommandResult] = []
     repair_candidates = build_agent_candidates(config, repair_agent)
-    publishable_evidence_changed = False
+    changed_files: frozenset[str] = frozenset()
     for attempt in range(1, max_attempts + 1):
         evidence_before_attempt: dict[str, str] | None = None
         if github_client is not None and pr_url:
@@ -282,9 +286,10 @@ def execute_repair(
                 evidence_after_attempt = _snapshot_repair_evidence(
                     issue=issue, worktree_path=worktree_path, config=config
                 )
-                publishable_evidence_changed = any(
-                    evidence_before_attempt.get(path) != digest
+                changed_files = frozenset(
+                    path
                     for path, digest in evidence_after_attempt.items()
+                    if evidence_before_attempt.get(path) != digest
                 )
             except OSError as exc:
                 _logger.warning(
@@ -320,7 +325,7 @@ def execute_repair(
         if not pr_url:
             return verification_results
         try:
-            if not publishable_evidence_changed:
+            if not changed_files:
                 _logger.info(
                     "Skipping post-repair evidence publication for Issue #%d: "
                     "no new or changed evidence was produced in the successful repair attempt.",
@@ -333,11 +338,14 @@ def execute_repair(
                     config=config,
                     github_client=github_client,
                     process_runner=process_runner,
+                    repair_files=changed_files,
                     pr_url=pr_url,
                     head_sha=desired_sha,
                     expected_branch=pr_branch,
                     require_matching_head=True,
                 )
+        except ClaimLeaseLost:
+            raise
         except Exception as exc:  # noqa: BLE001 - best-effort 证据发布不阻断修复推送结果。
             _logger.warning(
                 "Issue #%d post-repair evidence publication failed (non-fatal): %s",

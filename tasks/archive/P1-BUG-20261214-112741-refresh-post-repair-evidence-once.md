@@ -2,7 +2,7 @@
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⏸️ **验收状态**：验证阻塞。本行是 §9 Acceptance Checklist 的投影。
+> 🧍 **验收状态**：待人工验收。执行侧已完成，§9 仅剩 1 项 Human-Confirmed 由用户核对。
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/599
 
@@ -231,6 +231,8 @@ flowchart LR
 
 ### 9.2 Acceptance Evidence Package
 
+见[验证报告](../evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/P1-BUG-20261214-112741-refresh-post-repair-evidence-once.evidence-report.md)与[人工核对清单](../evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/human-review-checklist.md)。
+
 在 `tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/` 保存 `evidence.json`、验证计划、证据报告与独立验证报告。`P1-BUG-20261214-112741-refresh-post-repair-evidence-once.evidence-report.md` 以 `## 人审导航 / Human Review Navigation` 开头。先放可直接打开的记录、执行者核对结论和交付 PR、CI 链接，再列机器复核的请求次数和失败对照。标明受控远端来源，隐去凭据。
 
 ### Human-Confirmed
@@ -239,18 +241,18 @@ flowchart LR
 
 ### Behavior Acceptance
 
-- [ ] 推送目标与证据引用同一提交，首次发布、手动恢复、变基和无客户端行为保持原样。证据：`rv-1-real-daemon.txt`、`rv-2-real-daemon.txt`、`rv-1-repair-sha.txt`。
-- [ ] 缺材料、读失败和写失败不会虚构通过或破坏认领保护。证据：`rv-3-real-daemon.txt`、`rv-3-upload.txt`、`rv-3-failure-paths.txt`。
+- [x] 推送目标与证据引用同一提交，首次发布、手动恢复、变基和无客户端行为保持原样。证据：`rv-1-real-daemon.txt`、`rv-2-real-daemon.txt`、`rv-1-repair-sha.txt`。
+- [x] 缺材料、读失败和写失败不会虚构通过或破坏认领保护。证据：`rv-3-real-daemon.txt`、`rv-3-upload.txt`、`rv-3-failure-paths.txt`。
 
 ### Validation Acceptance
 
-- [ ] rv-1 通过 `kc daemon run` 核对原 PR、B、材料内容和唯一新增记录。证据：`rv-1-comment.txt`、`rv-1-real-daemon.txt`、`rv-1-adversarial-snapshot.txt`、`rv-1-negative-control-same-metadata.txt`。
-- [ ] rv-2 核对恢复路径的上传次数、评论次数、完成标记和变基对照。证据：`rv-2-real-daemon.txt`、`rv-2-rework-once.txt`、`rv-2-negative-control.txt`。
-- [ ] rv-3 核对错版及发布失败场景的远端读回。证据：`rv-3-real-daemon.txt`、`rv-3-upload.txt`、`rv-3-failure-paths.txt`、`rv-3-negative-control.txt`。
+- [x] rv-1 通过 `kc daemon run` 核对原 PR、B、材料内容和唯一新增记录。证据：`rv-1-comment.txt`、`rv-1-real-daemon.txt`、`rv-1-unfixed-daemon.txt`、`rv-1-negative-control-same-metadata.txt`。
+- [x] rv-2 核对恢复路径的上传次数、评论次数、完成标记和变基对照。证据：`rv-2-real-daemon.txt`、`rv-2-rework-once.txt`、`rv-2-negative-control.txt`。
+- [x] rv-3 核对错版及发布失败场景的远端读回。证据：`rv-3-real-daemon.txt`、`rv-3-upload.txt`、`rv-3-failure-paths.txt`、`rv-3-negative-control.txt`。
 
 ### Documentation Acceptance
 
-- [ ] 指南区分推送与证据状态，附定向回归、本地核心测试及文档构建结果。
+- [x] 指南区分推送与证据状态，附定向回归、本地核心测试及文档构建结果。
 
 ## 10. Functional Requirements
 
@@ -275,13 +277,11 @@ flowchart LR
 
 ### Final Reconciliation
 
-- Interpretation: 两条修复入口均在成功推送后按该提交刷新；PR 已前进或发布失败时保留修复并记录原因。代码与该解释一致，Human-Confirmed 仍由用户回答。
-- Public behavior and contracts: 未改证据评论协议、PRD 门禁或人工签收规则；错版/未知 PR head 会在上传前阻止发布，上传期间 head 前进会阻止评论。
-- Related PRD status: 沿用证据自检与中断恢复流程；未触碰其历史验收记录。
-- Requirements and risks: 176 项定向测试通过。直接修复与恢复返工均仅发布一次，后续轮询无重复消费。另一 writer 推进到 C 时零上传。证据引用被拒时 Git 退出码 1，B 保留，零证据评论，完成评论一条。成功对照退出码 0，证据评论一条。两组均保留人工审阅标签。
-- Reconciled differences: 监督路径传入原 PR 地址，恢复路径在执行前绑定。发布前与上传后按原编号、分支和提交核对。只计成功尝试后仍存在的新增或内容变化文件。仅删除文件、同分支同 SHA 的替代 PR 均零上传、零评论。
-- Validation blocker: 独立复核为 INCONCLUSIVE。当前基于 d3ef29b5 的修改尚未提交，runner 正式 verifier 要求已提交且干净的工作树。本轮禁止提交和推送，不能代替正式门禁或发布远端证据。
-- Validation follow-up: runner 提交后在干净的新 HEAD 上复跑 rv-1、rv-2、rv-3 两组失败场景及成功对照，发布证据并重跑独立 verifier。取得 PASS 后按证据勾选执行侧项目，再交用户核对 Human-Confirmed。
+- Interpretation: 监督修复和恢复返工共享一次发布。证据绑定本次推送的提交。远端前进或证据上传失败时保留修复和审查条件，等待人工核对。
+- Public behavior and contracts: 上传前和评论前重读开放 PR 的编号、来源分支和提交。失权立即向上传播。首次发布、变基、手动恢复、评论协议和签收规则保持原样。
+- Related PRD status: 沿用证据自检与中断恢复流程，保留历史验收记录。
+- Requirements and risks: 187 项定向测试通过。真实 daemon 三项通过，五组变异如预期失败。直接修复与恢复返工各一条新评论。另一执行者推到 C 时零上传。远端拒收证据时 Git 退出码 1，B 与完成记录保留，零证据评论。正常对照退出码 0，证据评论一条。模型和 GitHub API 使用受控进程。
+- Reconciled differences: 仅计成功尝试后新增或内容变化的可上传文件。隐藏路径、缓存、只删除和同分支同提交的替代 PR 均零发布。普通与结构化评论只展示本轮材料，完整证据供重放。人工项留空。只保证单次成功修复内的一次尝试。
 
 ## Change Log
 
@@ -308,3 +308,19 @@ flowchart LR
 - Reason: 防止把旧材料或本轮结果发布到替代 PR。
 - Impact: 保持修复推送和原审查条件，不更改验收标准。
 - Review: 工作树独立复核 INCONCLUSIVE，正式复核待 runner 提交。
+
+### 2026-12-14 人工接手后的复验修正
+
+- 类型：实现边界与反例
+- 原文：成功修复有证据文件变化时刷新，发布错误保留非致命语义。
+- 变更后：用发布器的真实文件清单比较内容，忽略隐藏路径与缓存。证据分支保留完整依赖，修复评论仅展示本次新增或改变的文件。失权继续走专用退出。
+- 原因：独立复核发现只修改缓存就可能重发旧材料。旧实现把上一版样例也展示在新版评论里，并将失去认领误记为普通发布错误。
+- 影响：增加隐藏文件、缓存、失权和混合材料回归。失权覆盖查找、上传、Git 指纹计算和评论。rv-1 同时核对 A、B 的评论与内容，补未修复主线的 daemon 对照。
+- 审核：保持原有人工签收和合入条件。
+
+### 2026-12-14 补验完成
+
+- 类型：独立复核与验收记录
+- 原文：因缺少干净提交复核而验证阻塞，执行侧清单留空。
+- 变更后：对修正后的候选树重新采集证据，独立审阅通过后勾选六项执行侧验收。推送前在干净的最终提交重跑三项场景和 KC 独立验证。
+- 影响：仅更新有证据的执行侧结论，保留 Part A 和 §9 人工确认。

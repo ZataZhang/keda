@@ -1493,7 +1493,7 @@ def test_repair_evidence_publishes_matching_pr_head_once(
         validation_publication,
         "publish_validation_evidence_artifacts",
         lambda **kwargs: artifact_uploads.append(kwargs)
-        or EvidenceUpload("evidence/issue-42", "evidence-commit", ("rv-1.txt",)),
+        or EvidenceUpload("evidence/issue-42", "evidence-commit", ("rv-1.txt", "old.txt")),
     )
 
     upload = publish_validation_evidence(
@@ -1506,6 +1506,7 @@ def test_repair_evidence_publishes_matching_pr_head_once(
         head_sha="repair-sha",
         require_matching_head=True,
         expected_branch="task/42",
+        repair_files=frozenset({"rv-1.txt"}),
     )
 
     comments = [call for call in fake_client.calls if call["method"] == "comment_pr"]
@@ -1513,6 +1514,8 @@ def test_repair_evidence_publishes_matching_pr_head_once(
     assert len(artifact_uploads) == 1
     assert len(comments) == 1
     assert "head=repair-sha" in comments[0]["body"]
+    assert "rv-1.txt" in comments[0]["body"] and "old.txt" not in comments[0]["body"]
+    assert upload.file_names == ("rv-1.txt", "old.txt")
 
 
 def test_repair_evidence_rechecks_pr_head_after_upload_before_comment(
@@ -2819,8 +2822,10 @@ def test_render_structured_evidence_comment_groups_by_item(
     assert "`zh-CN`" in comment
 
 
+@pytest.mark.parametrize("repair_only", [False, True])
 def test_build_evidence_comment_uses_structured_rendering(
     tmp_path: Path,
+    repair_only: bool,
 ) -> None:
     """build_evidence_comment delegates to the structured renderer for marked Issues."""
     evidence_dir = tmp_path / ".iar" / "evidence"
@@ -2841,10 +2846,13 @@ def test_build_evidence_comment_uses_structured_rendering(
         issue_body=_STRUCTURED_ISSUE_BODY,
         base_sha="b" * 40,
         patch_id="c" * 40,
+        repair_files=frozenset({"rv-1-run.txt"}) if repair_only else None,
     )
 
     assert "### RV-1" in comment
-    assert "### RV-2" in comment
+    assert ("### RV-2" in comment) is not repair_only
+    assert ("rv-2-serve.txt" in comment) is not repair_only
+    assert ("count=1" if repair_only else "count=2") in comment
     assert "语言" in comment
     assert "version=2" in comment
     assert "PR 改动指纹（patch-id）" in comment
@@ -3475,3 +3483,52 @@ def test_ensure_validation_evidence_ready_keeps_closeout_kind_for_all_closeout_f
     assert "Frontend changes were made but no visual evidence" in error_text
     assert "version must be 1, got 2" in error_text
     assert exc_info.value.kind is DeliveryGateFailureKind.FRONTEND_VISUAL_EVIDENCE_MISSING
+
+
+@pytest.mark.parametrize("stage", ["before", "upload", "after", "identity", "comment"])
+def test_evidence_publisher_preserves_lease_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """即便普通错误被降级，认领失效仍必须越过所有发布封装。"""
+    from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+
+    worktree_path, _ = _evidence_worktree(tmp_path)
+    client = FakeGitHubClient()
+    url = "https://github.com/example/repo/pull/7"
+    context = PullRequestContext(
+        pr_url=url, branch="task/42", head_sha="a" * 40, base_sha="b" * 40, number=7
+    )
+    operations = []
+
+    def check(phase: str) -> None:
+        operations.append(phase)
+        if phase == stage:
+            raise ClaimLeaseLost("superseded")
+
+    def inspect(*args: object, **kwargs: object) -> PullRequestContext:
+        check("after" if operations else "before")
+        return context
+
+    def upload(**kwargs: object) -> EvidenceUpload:
+        check("upload")
+        return EvidenceUpload("evidence/issue-42", "commit", ("rv-1.txt",))
+
+    monkeypatch.setattr(client, "get_pull_request_context", inspect)
+    monkeypatch.setattr(client, "comment_pr", lambda *_: check("comment"))
+    monkeypatch.setattr(validation_publication, "publish_validation_evidence_artifacts", upload)
+    runner = FakeProcessRunner()
+    if stage == "identity":
+        monkeypatch.setattr(runner, "run", lambda *args, **kwargs: check("identity"))
+    with pytest.raises(ClaimLeaseLost, match="superseded"):
+        validation_publication.publish_validation_evidence_best_effort(
+            issue=_issue(),
+            worktree_path=worktree_path,
+            config=_legacy_config(),
+            github_client=client,
+            process_runner=runner,
+            pr_url=url,
+            head_sha=context.head_sha,
+            require_matching_head=True,
+            expected_branch="task/42",
+        )
+    assert operations[-1] == stage

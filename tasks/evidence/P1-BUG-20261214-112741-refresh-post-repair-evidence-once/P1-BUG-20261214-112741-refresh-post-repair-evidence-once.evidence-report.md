@@ -1,32 +1,24 @@
 ## 人审导航 / Human Review Navigation
 
-| 项目 | 本地呈递物 | 打开 | 当前核对状态 |
-|---|---|---|---|
-| rv-1 隔离 PR 的真实评论 | [rv-1-comment.txt](rv-1-comment.txt) | `cat tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/rv-1-comment.txt` | 真实 KedaCode daemon 经受控 forge shim 生成评论；评论指向远端 B 和本轮材料。该仓库/PR 是隔离 fixture，不是真实 GitHub PR。 |
-| rv-1 daemon 与远端读回 | [rv-1-real-daemon.txt](rv-1-real-daemon.txt) | `cat tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/rv-1-real-daemon.txt` | A→B；B 证据评论 1 条；B 推送后证据分支 push 1 次；daemon 退出后新 gh 进程及裸远端读回材料。 |
+[PR #603](https://github.com/ZataZhang/keda/pull/603) · [CI 检查](https://github.com/ZataZhang/keda/pull/603/checks) · [人工核对步骤](human-review-checklist.md)
 
-尚无交付 PR 或 CI 链接。本次未录制 MP4：没有可安全展示的真实 GitHub 帐户 PR，隔离评论和远端读回文本是可直接检查的呈递物。Human-Confirmed 仍由用户核对。
+本轮验证关注修复推送之后发生了什么。对照同一次采集中的 [原始证据评论](rv-1-comment.txt) 与 [原 PR 的远端读回](rv-1-real-daemon.txt)，可核对修复提交 B、唯一的新增记录和本轮独有的内容。交付 PR 的代码版本见最新证据评论第一行，评论里展示的示例提交来自隔离仓库。
 
-## 执行者核对
+| 场景 | 观察到的行为 | 原始记录 |
+| --- | --- | --- |
+| 直接修复 A → B | 修复推送后证据分支只写一次，新增一条对应 B 的评论，初始评论仍保留，B 的评论只展示本轮内容 | [rv-1](rv-1-real-daemon.txt) |
+| 恢复中的返工 | 共享修复逻辑发布一次，完成记录一次，下一轮没有再消费同一请求。变基仍从原入口发布 | [rv-2](rv-2-real-daemon.txt) 与[路径对照](rv-2-rework-once.txt) |
+| 另一执行者将 PR 从 B 推到 C | 独立进程读回 C 的父提交为 B。该修复的证据分支写入和评论均为零。完成记录保留 B | [rv-3 版本前进](rv-3-real-daemon.txt) |
+| 远端拒收证据引用 | 裸远端拒收组 Git 退出码为 1，证据评论为零。正常对照退出码为 0，评论一条。两组均保留修复 B、完成记录与原审查条件 | [rv-3 拒收及正常对照](rv-3-upload.txt) |
 
-- RV-1 定向日志：[rv-1-repair-sha.txt](rv-1-repair-sha.txt)（7 passed）。新增对抗回归将 `old-value` 替换为同长度 `new-value` 并恢复原 mtime，仍观察到一次发布调用。负控：[rv-1-negative-control-same-metadata.txt](rv-1-negative-control-same-metadata.txt) 在临时 backend 副本把内容摘要固定后按预期变红。
-- RV-2 定向日志：[rv-2-rework-once.txt](rv-2-rework-once.txt)（2 passed）；[rv-2-real-daemon.txt](rv-2-real-daemon.txt) 从 daemon 后新进程读回一次 B 评论、一次证据分支 push 和完成记录。重复外层发布负控：[rv-2-negative-control.txt](rv-2-negative-control.txt) 按预期变红。
-- RV-3 定向日志：[rv-3-failure-paths.txt](rv-3-failure-paths.txt)（3 passed）；[rv-3-real-daemon.txt](rv-3-real-daemon.txt) 覆盖另一 writer 推进到 C 后不发错版证据。移除上传后 head 检查负控：[rv-3-negative-control.txt](rv-3-negative-control.txt) 按预期变红。
-- RV-3 拒收及成功对照见 [rv-3-upload.txt](rv-3-upload.txt)，复跑脚本见 [rv3-upload.py](scripts/rv3-upload.py)。在两套独立仓库上运行真实 daemon，仅拒收组的裸远端 update hook 拒绝 refs/heads/kc-evidence/issue-73。用 Git Trace2 按同一进程的 start 和 exit 事件读取退出码。
+### 验证来源和负控
 
-| 新进程读回 | 拒收 | 正常对照 |
-|---|---|---|
-| 远端修复 B，父提交均为各自的 A | caabe13c33ec0197c82316c8c25ac15bf514ef98 | 101b3ca5232f36461da9227c45de911cc36004ce |
-| 证据推送次数、退出码、远端证据引用 | 1、1、不存在 | 1、0、存在 |
-| 证据评论、绑定 B 的完成评论 | 0、1 | 1、1 |
-| daemon 发布告警 | 只读对账后结果未知，未重发 | 无 |
+真实 `kc daemon run` 经过监督决策、返工、独立工作区、SQLite 账本和本地 Git 远端。仅外部模型、GitHub CLI 网络响应使用受控进程，拒收由裸远端的 update hook 实际触发。进程结束后用独立 gh 进程与裸远端读回。各组仓库独立，提交不可跨组对比。未模拟所有网络故障或跨仓并发竞态。
 
-两组 Issue 标签均为 agent/automated-review-passed 和 human/awaiting-review，PR 保持开放、未合并、无标签，审查正文未改，受控 gh 返回零项检查。拒收没有额外批准。rv-3 竞态组另核实 C 的父提交是 B，告警同时包含 B 与 C。rv-2 在完成后又观察一轮空闲队列，执行器总计运行一次。
+`kc evidence check` 三项通过。直接发布、恢复返工与失败路径定向检查分别为 14、2、8 项。四份相关测试文件共 187 项通过。本地核心测试首次冷跑中有一项事件跟随耗时超出 2 秒上限 9 毫秒，未改变断言。单独重跑四次通过，随后两次增量核心测试分别通过 212 和 194 项。严格文档构建、全量 lint 和复用检查通过。五组变异负控均按预期失败，涵盖漏传提交、错误复用旧材料、等长改写恢复时间、重复刷新、上传后未复核版本。在未修复的主线 e8252497 启动相同 daemon，[B 的评论为零](rv-1-unfixed-daemon.txt)，日志显示缺少 head_sha。另存的两份历史失败样本仅供追溯。
 
-## 最终实现与独立复核
+### 交付版本
 
-基准 d3ef29b56c7aa8ddabcf6982acbbb998fd626d8f，三份 daemon 记录和拒收对照的实现差异 SHA-256 均为 de362e14d2d5515a2f89147ce3a3853e46fd9abdaa982cf95677b9373b03d9e7。复算命令如下。
+KC 在提交 `1908d592` 修复了原 PR 绑定。生成该提交的旧执行器仍然漏传 `head_sha`，所以此前证据停在 `4ee75391`。随后在独立工作区同步主线 `e8252497`，合并导航词条，复验并按 PR #603 的实际提交刷新证据。针对隐藏路径与缓存、失去认领、混合材料补了回归。仅新增、改写本轮可上传材料才刷新，普通和结构化评论均核对过。分支保留完整重放依赖。人工确认仍待完成。
 
-    git diff --binary d3ef29b56c7aa8ddabcf6982acbbb998fd626d8f -- src/backend/core/use_cases/pr_supervisor_repair.py src/backend/core/use_cases/pr_supervision_nodes.py tests/test_pr_supervisor_repair.py | shasum -a 256
-
-176 项定向测试通过，覆盖同分支同 HEAD 替代 PR、仅删除后仍有旧材料、等长改写并恢复时间戳。五组变异负控均按预期失败。严格文档构建通过。独立复核为 INCONCLUSIVE，待 runner 提交后复跑并发布证据。
+改动源文件和回归测试的提交身份、各次场景的 Git 引用及读回结果见证据分支。最终提交由干净工作树复跑，原始记录里的宿主路径已脱敏。

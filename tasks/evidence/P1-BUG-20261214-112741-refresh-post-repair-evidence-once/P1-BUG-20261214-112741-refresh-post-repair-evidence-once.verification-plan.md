@@ -12,7 +12,7 @@
 
 ```bash
 uv run python tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/scripts/negative_control.py --item 1 --fault metadata_only
-uv run pytest -o addopts= -q tests/test_pr_supervisor_repair.py::test_execute_repair_publishes_once_with_the_sha_sent_to_push tests/test_pr_supervisor_repair.py::test_execute_repair_skips_unchanged_evidence_from_before_the_repair tests/test_pr_supervisor_repair.py::test_execute_repair_detects_same_size_evidence_change_with_restored_mtime tests/test_agent_runner_validation.py::test_repair_evidence_publishes_matching_pr_head_once tests/test_agent_runner_validation.py::test_repair_evidence_refuses_mismatched_pr_head_before_upload
+uv run pytest -o addopts= -q tests/test_pr_supervisor_repair.py::test_execute_repair_publishes_once_with_the_sha_sent_to_push tests/test_pr_supervisor_repair.py::test_execute_repair_skips_unchanged_evidence_from_before_the_repair tests/test_pr_supervisor_repair.py::test_execute_repair_detects_same_size_evidence_change_with_restored_mtime tests/test_agent_runner_validation.py::test_repair_evidence_publishes_matching_pr_head_once tests/test_agent_runner_validation.py::test_repair_evidence_refuses_mismatched_pr_head_before_upload tests/test_pr_supervisor_repair.py::test_repair_preserves_claim_loss tests/test_agent_runner_validation.py::test_build_evidence_comment_uses_structured_rendering
 uv run python tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/scripts/rv1-real-daemon.py
 uv run python tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/scripts/rv2-real-daemon.py
 uv run python tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/scripts/rv3-real-daemon.py
@@ -21,8 +21,10 @@ uv run python tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence
 
 其他 RV 的正反命令见 manifest。负控脚本只复制并修改临时 backend 源码，不修改生产目录；其 exit 1 表示嵌套 pytest 按预期变红。
 
-## 执行结果与限制
+## 判定与限制
 
-RV-1、RV-2、RV-3 daemon 正向场景均已重跑并通过，证据记录相同的修复源 diff SHA-256。所有必需负控已在该源码上重跑并变红，对应正向测试通过。shim 仅替代外部 GitHub CLI 网络接口，Agent 使用确定性 fixture；daemon、队列、runner worktree、Git 提交/推送、证据分支和 fresh-process 读回执行真实代码。
+三个场景均读取脚本执行时的宿主提交、提交树和修复相关源码及测试的差异摘要。最终复跑要求工作区干净，摘要对应空差异。A、B、C 由场景的临时仓库生成，不能当成交付 PR 的提交。每次重放只比较本次生成的引用。
 
-独立工作树复核为 INCONCLUSIVE。正式复核须在 runner 提交后的干净 HEAD 复跑。执行侧与人工清单均留空。
+第一组同时核对 A 的旧材料仍在、B 的评论恰好一条且没有 A 的原文。另用 e8252497 重跑直接修复，观察缺少 head_sha 的警告与 B 评论缺失。第二组保留变基对照。第三组在上传前后、指纹计算和评论时注入认领失效，核对失权异常传回调用方。使用独立二次读取确认竞态结果。
+
+外部 GitHub 和模型由受控进程代替。验证使用真实 daemon、SQLite、runner 工作区、Git 及裸远端。独立复核见同目录 verifier-report，人工项保留给用户。
