@@ -32,6 +32,7 @@ from backend.core.use_cases.agent_runner_evidence_snapshot import (
     snapshot_evidence_dir,
 )
 from backend.core.use_cases.agent_runner_failure import is_provider_capacity_failure
+from backend.core.use_cases.agent_runner_git import resolve_branch_base
 from backend.core.use_cases.agent_runner_issue_control import (
     VerifierCancelledByHumanError,
     VerifierRunHandle,
@@ -120,7 +121,16 @@ def run_verifier_agent(
         VerifierCancelledByHumanError: 人工接管取消了本次 verifier（部分输出
             已落盘、无 verdict）。
     """
-    prompt = build_verifier_prompt(issue, builder_sha, manifest)
+    # 与创建 PR 使用同一目标分支，工作树的分叉起点可能不同。
+    comparison_base = (None, None)
+    if config is not None:
+        try:
+            comparison_base = resolve_branch_base(
+                worktree_path, process_runner, git=config.git, head_ref=builder_sha
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            _logger.warning("Could not determine PR scope for Issue #%d: %s", issue.number, exc)
+    prompt = build_verifier_prompt(issue, builder_sha, manifest, comparison_base=comparison_base)
     try:
         result = run_agent_with_prompt_resilient(
             verifier_agent,

@@ -22,7 +22,7 @@ import hashlib
 import json
 import logging
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +31,7 @@ from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models import product_identity
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
+from backend.core.use_cases.agent_runner_git import resolve_branch_base
 from backend.core.use_cases.issue_workspace import resolve_issue_branch, related_issue
 
 _logger = logging.getLogger(__name__)
@@ -101,20 +102,8 @@ def _sha256_hex(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _run_git_line(request: IssueSnapshotRequest, args: list[str]) -> str | None:
-    """在工作目录执行只读 git 命令，失败或无输出返回 ``None``。"""
-    result = request.process_runner.run(["git", *args], cwd=request.worktree_path, check=False)
-    output = result.stdout.strip() if result.return_code == 0 else ""
-    return output or None
-
-
-def _candidate_base_refs(request: IssueSnapshotRequest) -> list[str]:
-    """按优先级列出可作为"代码起点基线"的引用。
-
-    ``stack`` 排序时基线是上游 Issue 的分支；否则是配置的基线分支。远程引用优先，
-    因为工作目录是从刷新后的远程引用分叉出来的。
-    """
-    remote = request.config.git.remote
+def build_issue_snapshot(request: IssueSnapshotRequest) -> IssueInputSnapshot:
+    """用认领时已在内存里的 Issue 与工作目录 git 状态构造快照。"""
     declaration = parse_dependency_marker(request.issue.body)
     if declaration is not None and declaration.sequence == "stack" and declaration.issue_numbers:
         branch_name = resolve_issue_branch(
@@ -122,27 +111,16 @@ def _candidate_base_refs(request: IssueSnapshotRequest) -> list[str]:
         )
     else:
         branch_name = request.config.worktree.base_branch or request.config.git.base_branch
-    return [f"{remote}/{branch_name}", branch_name]
-
-
-def _resolve_base(request: IssueSnapshotRequest) -> tuple[str | None, str | None]:
-    """返回 ``(base_sha, base_ref)``：工作目录 HEAD 与基线的分叉点。
-
-    复用旧工作目录时 HEAD 可能含上次留下的提交，因此起点取分叉点而不是 HEAD；
-    所有候选引用都解析不出时返回 ``(None, None)``。
-    """
-    for base_ref in _candidate_base_refs(request):
-        if _run_git_line(request, ["rev-parse", "--verify", "--quiet", base_ref]) is None:
-            continue
-        merge_base = _run_git_line(request, ["merge-base", "HEAD", base_ref])
-        if merge_base is not None:
-            return merge_base, base_ref
-    return None, None
-
-
-def build_issue_snapshot(request: IssueSnapshotRequest) -> IssueInputSnapshot:
-    """用认领时已在内存里的 Issue 与工作目录 git 状态构造快照。"""
-    base_sha, base_ref = _resolve_base(request)
+    head_result = request.process_runner.run(
+        ["git", "rev-parse", "HEAD"], cwd=request.worktree_path, check=False
+    )
+    head_sha = head_result.stdout.strip() if head_result.return_code == 0 else ""
+    base_sha, base_ref = resolve_branch_base(
+        request.worktree_path,
+        request.process_runner,
+        git=replace(request.config.git, base_branch=branch_name),
+        head_ref=head_sha or "HEAD",
+    )
     issue = request.issue
     return IssueInputSnapshot(
         schema_version=SNAPSHOT_SCHEMA_VERSION,
@@ -156,7 +134,7 @@ def build_issue_snapshot(request: IssueSnapshotRequest) -> IssueInputSnapshot:
         state=issue.state,
         url=issue.url,
         base_sha=base_sha,
-        head_sha=_run_git_line(request, ["rev-parse", "HEAD"]),
+        head_sha=head_sha or None,
         base_ref=base_ref,
     )
 

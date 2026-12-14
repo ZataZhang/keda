@@ -7,8 +7,8 @@ PR-Native Acceptance 结构（唯一 PRD 路径、"合并即接受"声明、证�
 
 本模块提供四段能力，全部是纯函数 + 文件读取，无网络与副作用：
 
-1. **教学**（prompt 注入）：把 skill 的发布契约参考文本注入 draft PR 的
-   agent prompt（调用侧包装 config，见 :mod:`agent_runner_publish`）。
+1. **教学**（prompt 注入）：按预算把归档路径和发布要求注入 draft PR 的
+   agent prompt，供工作流和直接发布共用。
 2. **确定性正文补锚点**：fallback body 与 ``body_template`` 渲染结果由代码而非
    agent 产出，没有"教学"可言，缺锚点由代码直接补齐（PRD 引用 + "合并即接受"
    声明）。agent 撰写的正文不走这一步。
@@ -37,10 +37,11 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from backend.core.shared.markdown_code_fence import strip_code_fences
+from backend.core.shared.markdown_code_fence import strip_code_fences, strip_inline_code
+from backend.core.shared.models.agent_runner import GeneratedContentConfig
 from backend.core.shared.prd_skill_location import resolve_prd_skill_path
 from backend.core.use_cases.agent_runner_feedback import (
     extract_prd_path,
@@ -111,13 +112,24 @@ def load_prd_publish_contract(explicit_skill_path: Path | None = None) -> str | 
     return contract_text.strip() or None
 
 
-def build_contract_prompt_prefix(contract_text: str) -> str:
+def build_contract_prompt_prefix(
+    contract_text: str, *, issue_body: str | None = None, max_chars: int | None = None
+) -> str:
     """构建注入 draft PR agent prompt 的发布契约教学段。
 
-    教学只加要求、不改既有输出约束：``Closes #N`` 首行锚点仍由 config prompt
-    与 ``_validate_pr_body`` 把关，本段不重复声明以免漂移。
+    Args:
+        contract_text: 由本机 PRD skill 读取的可选参考全文。
+        issue_body: 当前 Issue 的描述，用于解析真实的归档路径。
+        max_chars: 留给这段说明的字符数。空间不足时先舍弃参考全文。
+
+    Returns:
+        约束与可选参考文本。预算极小时保留原配置任务所需空间。
     """
-    return "\n".join(
+    prd_path = extract_prd_path(issue_body or "")
+    target = (resolve_prd_archive_path(prd_path) or prd_path) if prd_path else None
+    if issue_body is not None and not target:
+        return ""
+    instructions = "\n".join(
         [
             "The PR body you produce must satisfy the repository's PR-Native "
             "Acceptance contract (from the prd skill).",
@@ -135,11 +147,53 @@ def build_contract_prompt_prefix(contract_text: str) -> str:
             "3. Never pre-tick the Realistic Validation sign-off checklist; "
             "those items are for human review.",
             "",
-            "--- prd skill publish contract reference ---",
-            contract_text,
-            "--- end of reference ---",
+            "Return the finished PR text using the supplied context. The working directory "
+            "is empty. Do not narrate plans or use tools.",
         ]
     )
+    if target:
+        instructions = f"Required PRD line: - PRD: {target}\n{instructions}"
+    if max_chars is not None and len(instructions) > max_chars:
+        return ""
+    reference = (
+        f"\n\n--- prd skill publish contract reference ---\n{contract_text}"
+        "\n--- end of reference ---"
+    )
+    if contract_text and (max_chars is None or len(instructions) + len(reference) <= max_chars):
+        return instructions + reference
+    return instructions
+
+
+def with_pr_body_contract(
+    config: GeneratedContentConfig, issue_body: str
+) -> GeneratedContentConfig:
+    """为直接发布与工作流预生成配置相同的 PRD 验收提示。
+
+    Args:
+        config: 已解析的内容生成配置。
+        issue_body: 当前任务正文，含可选的 PRD 路径。
+
+    Returns:
+        注入发布要求后的配置。无需注入或预算不足时保留原配置。
+    """
+    target = config.draft_pr
+    if not (
+        config.enabled
+        and target.enabled
+        and target.mode == "agent"
+        and extract_prd_path(issue_body)
+    ):
+        return config
+    # 至少给实际任务留一半输入。参考文档和 PRD 路径按字面量处理，不参与模板求值。
+    teaching = build_contract_prompt_prefix(
+        load_prd_publish_contract() or "",
+        issue_body=issue_body,
+        max_chars=config.max_input_chars // 2,
+    )
+    if not teaching:
+        return config
+    literal_prefix = teaching.replace("{", "{{").replace("}", "}}")
+    return replace(config, draft_pr=replace(target, prompt=f"{literal_prefix}\n\n{target.prompt}"))
 
 
 def find_pr_body_contract_violations(pr_body: str, issue_body: str) -> list[str]:
@@ -165,7 +219,7 @@ def find_pr_body_contract_violations(pr_body: str, issue_body: str) -> list[str]
         accepted_prd_paths.append(archive_relative_path)
     if not any(accepted_prd_path in scannable_body for accepted_prd_path in accepted_prd_paths):
         violations.append("prd-link")
-    if not _MERGE_ACCEPTANCE_MARKER_PATTERN.search(scannable_body):
+    if not _has_merge_acceptance_version(scannable_body, 1):
         violations.append("merge-acceptance")
     return violations
 
@@ -393,9 +447,11 @@ def parse_aggregate_source_marker(pr_body: str) -> AggregateSourceDeclaration | 
 
 def _has_merge_acceptance_version(pr_body: str, version: int) -> bool:
     """正文是否携带指定 ``version`` 的合并即接受 marker（v1 / v2 分别判定）。"""
+    # 诊断块会在行内代码中引用缺失的 marker，不能让示例成为验收声明。
+    outside_examples = strip_inline_code(pr_body)
     return any(
         int(match.group("version")) == version
-        for match in _MERGE_ACCEPTANCE_MARKER_PATTERN.finditer(pr_body)
+        for match in _MERGE_ACCEPTANCE_MARKER_PATTERN.finditer(outside_examples)
     )
 
 

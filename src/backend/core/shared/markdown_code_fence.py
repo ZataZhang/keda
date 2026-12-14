@@ -27,6 +27,18 @@ def _closes_open_fence(candidate_fence: str, open_fence: str) -> bool:
     return candidate_fence[0] == open_fence[0] and len(candidate_fence) >= len(open_fence)
 
 
+def strip_inline_code(markdown_text: str) -> str:
+    """去掉行内代码示例，避免将示例中的关闭引用和验收声明当作正文。
+
+    Args:
+        markdown_text: 已剔除围栏代码的 Markdown 文本。
+
+    Returns:
+        不含反引号包裹示例的正文。
+    """
+    return re.sub(r"(`+).*?\1", "", markdown_text, flags=re.DOTALL)
+
+
 def strip_code_fences(markdown_text: str) -> str:
     """把围栏代码块（含定界行）替换成等长空白，保持行号与字符偏移不变。
 

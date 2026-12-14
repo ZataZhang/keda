@@ -108,6 +108,8 @@ def build_verifier_prompt(
     issue: IssueSummary,
     builder_sha: str,
     manifest: EvidenceManifest,
+    *,
+    comparison_base: tuple[str | None, str | None] = (None, None),
 ) -> str:
     """Assemble the independent-verifier prompt.
 
@@ -115,6 +117,20 @@ def build_verifier_prompt(
     入口命令 / 负控 / 期望失败),并下达"从意图独立出题、亲自跑真实入口、对抗
     证伪、跑负控、给 verdict"的指令;明令不许信 builder 的绿,确认不了即 red。
     """
+    base_sha, base_ref = comparison_base
+    if base_sha and base_ref:
+        scope = (
+            f"PR scope against {base_ref} uses merge base {base_sha}. "
+            f"Inspect `git diff --name-status {base_sha} {builder_sha} --` and "
+            f"`git diff {base_sha} {builder_sha} --`. Check the entire contribution, "
+            "including earlier commits and merge resolutions. Exclude changes already in the target."
+        )
+    else:
+        scope = (
+            "PR base unavailable. Establish the target and merge base independently before "
+            "attributing unrelated changes. Report uncertainty if the range cannot be established."
+        )
+
     oracle_lines: list[str] = []
     for block in manifest.items:
         oracle_lines.append(f"- Item {block.item_number} ({block.item_name}):")
@@ -161,6 +177,10 @@ def build_verifier_prompt(
             f"it at commit {builder_sha} in this worktree. Your job is NOT to trust",
             "their work — it is to independently decide whether the feature actually",
             "does what was asked, and to try to prove it does NOT.",
+            "",
+            scope,
+            "A diff against the first parent (HEAD^) can include upstream work or omit earlier "
+            "issue commits. It does not establish PR scope.",
             "",
             "What it is supposed to do (derive your OWN checks from this; do not just",
             "re-run the builder's tests):",

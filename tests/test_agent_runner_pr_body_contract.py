@@ -253,9 +253,9 @@ def _fake_runner_for(branch: str):
 @pytest.fixture(autouse=True)
 def _hide_host_prd_skill(monkeypatch: pytest.MonkeyPatch) -> None:
     """默认让发布契约参考文本不可达，避免 agent 模式测试读到宿主机上真实安装的 prd skill。"""
-    from backend.core.use_cases import agent_runner_publish as publish_module
+    from backend.core.use_cases import agent_runner_pr_body_contract as contract
 
-    monkeypatch.setattr(publish_module, "load_prd_publish_contract", lambda: None)
+    monkeypatch.setattr(contract, "load_prd_publish_contract", lambda: None)
 
 
 def _draft_pr_app_config(*, mode: str, **target_overrides: str):
@@ -372,6 +372,106 @@ def test_create_draft_pr_no_annotation_for_issues_without_prd(tmp_path: Path) ->
     assert has_contract_annotation(published_body) is False
 
 
+@pytest.mark.parametrize(
+    "reference",
+    ["Reference only. " * 1800, "JSON: {literal}", None],
+    ids=["long", "literal", "absent"],
+)
+def test_draft_pr_keeps_task_when_skill_reference_exceeds_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reference: str | None
+) -> None:
+    """超长的发布契约不能挤掉 Issue 身份、交付事实与实际写作任务。"""
+    from backend.core.use_cases import agent_runner_pr_body_contract as contract
+    from tests.conftest import FakeContentGenerator
+
+    issue = _publish_issue(42, _ISSUE_BODY_WITH_PRD)
+    config = _draft_pr_app_config(
+        mode="agent",
+        output="markdown",
+        prompt="Write PR #{issue_number} for {issue_title}. {issue_body}",
+    )
+    monkeypatch.setattr(contract, "load_prd_publish_contract", lambda: reference)
+    generator = FakeContentGenerator(response=_COMPLIANT_BODY)
+    call = _published_pr_call(issue, config, tmp_path, content_generator=generator)
+    (prompt,) = generator.prompts
+    assert len(prompt) <= config.generated_content.max_input_chars
+    if reference and "{literal}" in reference:
+        assert reference in prompt
+    assert "Write PR #42 for Test Feature." in prompt
+    assert "Some description." in prompt and _ARCHIVED_PRD_PATH in prompt
+    assert MERGE_ACCEPTANCE_MARKER_TEXT in prompt
+    assert not has_contract_annotation(call["body"])
+
+
+def test_workflow_draft_pr_keeps_contract_in_upstream_generation(tmp_path: Path) -> None:
+    """工作流在发布前已生成正文，生成节点本身也须收到归档路径和验收要求。"""
+    from types import SimpleNamespace
+
+    from backend.engines.agent_runner.workflow_generated_content import (
+        WorkflowContentRequest,
+        generate_workflow_content,
+    )
+    from tests.conftest import FakeContentGenerator
+
+    generator = FakeContentGenerator(response=_COMPLIANT_BODY)
+    runtime = SimpleNamespace(
+        issue=_publish_issue(42, _ISSUE_BODY_WITH_PRD),
+        content_generator=generator,
+        process_runner=_fake_runner_for("issue-42"),
+    )
+    config = _draft_pr_app_config(
+        mode="agent", output="markdown", prompt="Write PR #{issue_number}"
+    )
+    request = WorkflowContentRequest(runtime, config, tmp_path, {"agent": "kimi"}, None)
+    context = SimpleNamespace(
+        node=SimpleNamespace(parameters={"content_target": "draft_pr"}), inputs={}
+    )
+    outcome = generate_workflow_content(context, request)
+
+    (prompt,) = generator.prompts
+    assert _ARCHIVED_PRD_PATH in prompt and MERGE_ACCEPTANCE_MARKER_TEXT in prompt
+    assert "Write PR #42" in prompt
+    assert outcome.outputs["pr_content"]["source"] == "agent"
+
+
+def test_contract_instructions_do_not_displace_unrelated_or_tiny_requests() -> None:
+    """无 PRD 或预算不足时，不截断生成任务来塞入不完整的教学段。"""
+    for description in ("", _ISSUE_BODY_WITHOUT_PRD):
+        assert build_contract_prompt_prefix("reference", issue_body=description) == ""
+    assert (
+        build_contract_prompt_prefix("reference", issue_body=_ISSUE_BODY_WITH_PRD, max_chars=20)
+        == ""
+    )
+
+
+def test_agent_progress_message_uses_factual_pr_body(tmp_path: Path) -> None:
+    """#603 的开场白不应单独成为 PR 正文，也不消耗第二轮生成。"""
+    from tests.conftest import FakeContentGenerator
+
+    issue = _publish_issue(42, _ISSUE_BODY_WITH_PRD)
+    config = _draft_pr_app_config(mode="agent", output="markdown", prompt="Write PR.")
+    generator = FakeContentGenerator(
+        response="Let me check the working directory for the Issue/PRD context first."
+    )
+    call = _published_pr_call(issue, config, tmp_path, content_generator=generator)
+    body = call["body"]
+    assert len(generator.prompts) == 1
+    assert "Let me check" not in body and "## Validation" in body
+    assert _ARCHIVED_PRD_PATH in body and MERGE_ACCEPTANCE_MARKER_TEXT in body
+    assert not has_contract_annotation(body)
+    assert "Closes #42" in body
+
+
+def test_contract_diagnostic_cannot_satisfy_its_own_missing_marker() -> None:
+    """诊断文字和行内示例不代表合并授权。"""
+    warning = build_contract_annotation_block(["prd-link", "merge-acceptance"])
+    for body in (warning, f"Example: `{MERGE_ACCEPTANCE_MARKER_TEXT}`"):
+        assert find_pr_body_contract_violations(body, _ISSUE_BODY_WITH_PRD) == [
+            "prd-link",
+            "merge-acceptance",
+        ]
+
+
 def test_create_draft_pr_injects_contract_teaching_into_agent_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -382,14 +482,14 @@ def test_create_draft_pr_injects_contract_teaching_into_agent_prompt(
         GeneratedContentConfig,
         GeneratedContentTargetConfig,
     )
-    from backend.core.use_cases import agent_runner_publish as publish_module
+    from backend.core.use_cases import agent_runner_pr_body_contract as contract
     from backend.core.use_cases.agent_runner_publish import create_draft_pr
     from tests.conftest import FakeGitHubClient
 
     skill_path = _write_skill(tmp_path, with_reference=True)
     contract_text = load_prd_publish_contract(skill_path)
     assert contract_text is not None
-    monkeypatch.setattr(publish_module, "load_prd_publish_contract", lambda: contract_text)
+    monkeypatch.setattr(contract, "load_prd_publish_contract", lambda: contract_text)
 
     captured_prompts: list[str] = []
 

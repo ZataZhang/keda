@@ -104,6 +104,68 @@ def test_snapshot_records_original_body_and_fork_point_not_head(
     assert snapshot.labels == ("agent/ready", "bug")
 
 
+@pytest.mark.parametrize("target", ["remote", "local", "absent"])
+def test_snapshot_and_verifier_use_pr_scope_after_sync(
+    issue_branch_repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """复现 #603 同步主线，要求验证器看到整个 PR，排除仅属于主线的改动。"""
+    from functools import partial
+
+    from backend.core.shared.models.agent_runner import CommandResult, GitConfig, WorktreeConfig
+    from backend.core.use_cases import run_verifier_agent as verifier
+    from backend.core.use_cases.run_verifier_agent import format_verifier_verdict_marker
+    from tests.test_run_verifier_agent import _manifest
+
+    repo, original = issue_branch_repo
+    git = partial(_git, repo)
+    (repo / "repair.txt").write_text("own", encoding="utf-8")
+    git("add", "repair.txt")
+    create_commit(repo, "repair")
+    git("checkout", "-b", "release", original)
+    (repo / "upstream.txt").write_text("upstream", encoding="utf-8")
+    git("add", "upstream.txt")
+    base = create_commit(repo, "already shipped")
+    git("checkout", "issue-7")
+    git("merge", "--no-ff", "--no-edit", "release")
+    head = git("rev-parse", "HEAD")
+    if target == "remote":
+        git("update-ref", "refs/remotes/team/release", base)
+        git("branch", "-f", "release", original)
+    elif target == "absent":
+        git("branch", "-D", "release")
+
+    prompts: list[str] = []
+
+    def capture(agent: str, prompt: str, *_args, **_kwargs) -> CommandResult:
+        prompts.append(prompt)
+        return CommandResult((agent,), 0, format_verifier_verdict_marker("green"), "")
+
+    monkeypatch.setattr(verifier, "run_agent_with_prompt_resilient", capture)
+    config = AppConfig(
+        git=GitConfig(remote="team", base_branch="release"),
+        worktree=WorktreeConfig(base_branch="release"),
+    )
+    issue = _issue()
+    runner = SubprocessRunner()
+    snapshot = build_issue_snapshot(
+        IssueSnapshotRequest(
+            issue=issue, repo_id="demo", worktree_path=repo, config=config, process_runner=runner
+        )
+    )
+    assert snapshot.base_sha == (None if target == "absent" else base)
+    verifier.run_verifier_agent(issue, repo, head, _manifest(), "kimi", runner, config=config)
+    (prompt,) = prompts
+    assert "first parent" in prompt
+    if target == "absent":
+        assert "PR base unavailable" in prompt
+        assert f"git diff --name-status {original}" not in prompt
+    else:
+        assert f"git diff --name-status {base} {head} --" in prompt
+        assert ("team/release" if target == "remote" else "release") in prompt
+        assert git("diff", "--name-only", base, head) == "repair.txt"
+        assert git("diff", "--name-only", "HEAD^1", head) == "upstream.txt"
+
+
 def test_unchanged_body_is_not_appended_and_edited_body_is_appended_without_touching_old_lines(
     issue_branch_repo: tuple[Path, str], tmp_path: Path
 ) -> None:

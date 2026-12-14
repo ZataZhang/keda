@@ -38,7 +38,7 @@ from backend.core.shared.interfaces.agent_runner import (
     IContentGenerator,
     IProcessRunner,
 )
-from backend.core.shared.markdown_code_fence import strip_code_fences
+from backend.core.shared.markdown_code_fence import strip_code_fences, strip_inline_code
 from backend.core.shared.models.agent_model_preset import ModelSelection
 from backend.core.shared.models.agent_runner import (
     GeneratedContentConfig,
@@ -422,7 +422,7 @@ def _visible_pr_text(body: str) -> str:
     """排除不会被 GitHub 识别为关闭引用的注释和代码。"""
     without_fences = strip_code_fences(body)
     without_comments = re.sub(r"<!--.*?-->", "", without_fences, flags=re.DOTALL)
-    return re.sub(r"(`+).*?\1", "", without_comments, flags=re.DOTALL)
+    return strip_inline_code(without_comments)
 
 
 def ensure_pr_closing_anchor(body: str, issue_number: int) -> str:
@@ -626,6 +626,7 @@ def _parse_markdown_output(output_text: str) -> tuple[str, str]:
 # 包进一层 `````markdown`` 围栏。这类包装行既不是标题也不是正文，需要在解析前剥离。
 _PREAMBLE_LEAD = re.compile(
     r"^(?:here(?:'s| is)\b|sure\b|certainly\b|okay\b|of course\b|below is\b|"
+    r"let me (?:first )?(?:check|inspect|read|look|review|explore|examine|gather)\b|"
     r"the following\b|i(?:'ll| will)\b|as requested\b)",
     re.IGNORECASE,
 )
