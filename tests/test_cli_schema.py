@@ -37,6 +37,7 @@ FACADE_EXEMPT_COMMANDS = frozenset(
         "eval calibrate",
         "eval run",
         "eval report",
+        "eval replay",
         "employee create",
         "employee list",
         "employee show",
@@ -170,6 +171,17 @@ def test_eval_schema_exposes_output_directory_and_repeated_cases(schema: dict[st
     assert options["--case"]["type"] == "text" and options["--case"]["multiple"]
     assert options["--output"]["enum"] == ["table", "json"]
     assert entries["eval report"]["arguments"][0]["name"] == "run_dir"
+    replay = {option["name"]: option for option in entries["eval replay"]["options"]}
+    assert {flag for flag, option in replay.items() if option["required"]} == {
+        "--suite",
+        "--baseline",
+        "--candidate",
+        "--output-dir",
+    }
+    assert replay["--output-dir"]["type"] == "path"
+    assert replay["--output"]["enum"] == ["table", "json"]
+    assert replay["--json"]["type"] == "boolean"
+    assert "--live" not in replay and "--calibration" not in replay
 
 
 def test_argparse_facade_matches_typer_machine_flags(schema: dict[str, Any]) -> None:

@@ -1,5 +1,7 @@
 # Keda 与原生 Codex 的三组对照
 
+比较两个本地 Keda 版本的恢复决策可直接使用[离线故障回放](../architecture/runner-behavior-eval.md)，不调用真实模型。
+
 这个开发工具用于回答两个问题：相同时间预算下 Keda 的交付效果如何，以及其中
 pre-PR 审查的增量收益有多大。入口为 `kc eval`（从源码运行可用 `uv run kc eval`）。
 当前运行器支持 macOS/Linux；它使用 POSIX 进程组终止超时的原生 Codex。

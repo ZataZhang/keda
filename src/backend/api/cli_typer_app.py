@@ -552,7 +552,19 @@ def main(argv: list[str] | None = None) -> int:
         parent == "daemon" and child == "failures" for parent, child in zip(args, args[1:])
     )
     reads_events = bool(args) and args[0] == "events"
-    if not reads_failure_history and not reads_events:
+    # 根选项可能位于子命令前，不能把其他命令参数里的 eval replay 当作回放。
+    offset = 0
+    while offset < len(args):
+        option, separator, _ = args[offset].partition("=")
+        if option not in {"--repo", "--repo-id", "--config", "--agent"}:
+            break
+        offset += 1 if separator else 2
+    if args[offset : offset + 1] == ["--"]:
+        offset += 1
+    offline = (
+        reads_failure_history or reads_events or args[offset : offset + 2] == ["eval", "replay"]
+    )
+    if not offline:
         maybe_prompt_for_desktop_app_setup(args)
         if maybe_prompt_for_completion_setup(args):
             return 0
@@ -581,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     # 启动更新检查（Issue #264）：内部自带全部跳过判定——机器模式、补全协议、
     # --help、非 TTY、显式关闭都在这条路径上原样不发生。
-    if not reads_failure_history and not reads_events:
+    if not offline:
         startup_update_check(args)
         # 随包操作技能仅在版本变化时自动刷新，且不阻断命令。
         startup_skill_sync(args)

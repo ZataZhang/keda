@@ -146,3 +146,62 @@ def test_kc_eval_calibration_and_report(tmp_path, tiny_evaluation_repo):
     assert not refusal.stdout
     assert "--live" in json.loads(refusal.stderr)["message"]
     assert not (tmp_path / "live").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="回放依赖 POSIX 进程组")
+def test_replay_rejects_unknown_source_without_reusing_output(tmp_path, tiny_evaluation_repo):
+    """非 Keda 提交不能回退到当前安装，机器输出必须只有一份。"""
+    output = tmp_path / "report"
+    args = (
+        "replay",
+        "--suite",
+        "recovery-behavior",
+        "--baseline",
+        "HEAD",
+        "--output-dir",
+        str(output),
+        "--json",
+        "--candidate",
+    )
+    invalid_ref = _kc(tiny_evaluation_repo, *args, "missing")
+    assert invalid_ref.returncode == 2 and not output.exists()
+    invalid_source = _kc(tiny_evaluation_repo, *args, "main")
+    assert invalid_source.returncode == 1
+    report = json.loads(invalid_source.stdout)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert len(report["cases"]) == 8
+    assert report == json.loads((output / "report.json").read_text(encoding="utf-8"))
+    conflict = _kc(tiny_evaluation_repo, *args, "main")
+    assert conflict.returncode == 5
+    assert report == json.loads((output / "report.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("args", "offline"),
+    [
+        (["eval", "replay"], True),
+        (["--repo", "local", "--repo-id=fixture", "eval", "replay"], True),
+        (["eval", "run"], False),
+        (["agent", "exec", "--", "eval", "replay"], False),
+    ],
+)
+def test_only_replay_skips_interactive_startup(monkeypatch, args, offline):
+    """复现未设置关闭变量的交互入口，在分发前捕获可能联网或写个人配置的调用。"""
+    from backend.api import cli_typer_app
+
+    monkeypatch.delenv("KEDACODE_NO_UPDATE_CHECK", raising=False)
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+    calls = []
+    hooks = (
+        "maybe_prompt_for_desktop_app_setup",
+        "maybe_prompt_for_completion_setup",
+        "maybe_prompt_for_agent_setup",
+        "startup_update_check",
+        "startup_skill_sync",
+    )
+    for name in hooks:
+        monkeypatch.setattr(cli_typer_app, name, lambda argv, hook=name: calls.append(hook))
+    monkeypatch.setattr(cli_typer_app, "app", lambda **options: calls.append("dispatch"))
+    assert cli_typer_app.main(args) == 0
+    assert calls == (["dispatch"] if offline else [*hooks, "dispatch"])
