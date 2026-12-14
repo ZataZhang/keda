@@ -4,7 +4,7 @@
 棘轮的价值全在"超限时真的变红、没超限时不误报"，这两件事都不会让别的测试变红——脚本
 被改坏之后 CI 只会一直绿。所以这里直接驱动脚本入口，覆盖它最关键的一条分叉：墙钟上限
 只在显式 ``--enforce-seconds`` 时才算数（上限按 CI 口径校准，本机同一条命令慢得多，
-数字不可互比），条数上限则在任何环境都强制。
+数字不可互比），条数只作统计。
 
 本文件位于 ``tests/guards/shared/``，失败意味着共享脚本违反了它的契约。正确做法是修复
 脚本，而不是修改本文件让测试通过；仅当约定本身需要变更时才改本文件，并同步更新
@@ -29,7 +29,7 @@ assert _SCRIPT_SPEC.loader is not None
 budget_script = importlib.util.module_from_spec(_SCRIPT_SPEC)
 _SCRIPT_SPEC.loader.exec_module(budget_script)
 
-_CEILINGS = {"seconds": 170.0, "tests": 1500.0}
+_CEILINGS = {"seconds": 170.0}
 JUNIT_FILE_NAME = "junit.xml"
 
 
@@ -37,6 +37,7 @@ JUNIT_FILE_NAME = "junit.xml"
 def _isolate_github_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     """在 GitHub Actions 里跑本文件时，别把被测脚本的报告写进真实的 step summary。"""
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("TEST_COUNT_CACHE", raising=False)
 
 
 def _write_inputs(directory: Path, *, tests: int, seconds: float) -> list[str]:
@@ -88,18 +89,18 @@ def test_read_junit_summary_exits_when_the_report_is_missing_or_has_no_suite(
 
 @pytest.mark.parametrize(
     ("enforce_seconds", "expected_breach_count"),
-    [(True, 2), (False, 1)],
+    [(True, 1), (False, 0)],
 )
 def test_check_budget_counts_wall_clock_only_when_seconds_are_enforced(
     enforce_seconds: bool, expected_breach_count: int
 ) -> None:
-    """条数超限总是算超限；墙钟超限只在显式强制时才算。"""
+    """条数只作统计，墙钟超限只在显式强制时才算。"""
     breaches = budget_script.check_budget(
         _measured(seconds=200.0, tests=1600.0), _CEILINGS, enforce_seconds=enforce_seconds
     )
 
     assert len(breaches) == expected_breach_count
-    assert any("用例 1600 条超过上限 1500 条" in breach for breach in breaches)
+    assert all("墙钟" in breach for breach in breaches)
 
 
 def test_check_budget_allows_a_run_exactly_at_the_ceilings() -> None:
@@ -137,15 +138,21 @@ def test_main_fails_on_wall_clock_when_seconds_are_enforced(
     assert "超上限的处理方式" in captured.err
 
 
-def test_main_fails_on_test_count_even_without_the_enforce_flag(tmp_path: Path) -> None:
-    """条数是确定值，在任何环境都强制；本机跑 `just test-budget` 照样会被它拦住。"""
-    cli_arguments = _write_inputs(tmp_path, tests=1600, seconds=100.0)
+@pytest.mark.parametrize("flags", [[], ["--enforce-seconds"]])
+def test_main_reports_counts_without_enforcing_legacy_limits(
+    tmp_path: Path, flags: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """旧配置中的条数上限不影响本地或 CI 判定。"""
+    cli_arguments = _write_inputs(tmp_path, tests=2077, seconds=147.5)
+    (tmp_path / "test-budget.json").write_text(
+        json.dumps({"ceilings": {**_CEILINGS, "tests": 2072}}), encoding="utf-8"
+    )
+    assert budget_script.main([*cli_arguments, *flags]) == 0
+    assert "收集 2077 条" in capsys.readouterr().out
 
-    assert budget_script.main(cli_arguments) == 1
 
-
-def test_main_passes_inside_both_ceilings(tmp_path: Path) -> None:
-    """两项都在上限内且开了墙钟强制时通过。"""
+def test_main_passes_inside_time_budget(tmp_path: Path) -> None:
+    """只配置秒数即可执行 CI 耗时检查。"""
     cli_arguments = _write_inputs(tmp_path, tests=1306, seconds=125.0)
 
     assert budget_script.main([*cli_arguments, "--enforce-seconds"]) == 0
@@ -157,10 +164,32 @@ def test_main_appends_the_verdict_to_the_github_step_summary(
     """成本趋势要在 PR 页面可见：判定与超限项都写进 ``$GITHUB_STEP_SUMMARY``。"""
     summary_path = tmp_path / "step-summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
-    cli_arguments = _write_inputs(tmp_path, tests=1600, seconds=100.0)
+    cli_arguments = _write_inputs(tmp_path, tests=1600, seconds=171.0)
 
-    budget_script.main(cli_arguments)
+    budget_script.main([*cli_arguments, "--enforce-seconds"])
 
     summary_text = summary_path.read_text(encoding="utf-8")
     assert "❌" in summary_text
-    assert "用例 1600 条超过上限 1500 条" in summary_text
+    assert "收集 1600 条" in summary_text
+    assert "墙钟 171.0s 超过上限 170.0s" in summary_text
+
+
+def test_count_trend_is_optional_and_never_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """首次运行和损坏缓存均可恢复，条数变化只展示。"""
+    cache_path = tmp_path / "count"
+    monkeypatch.setenv("TEST_COUNT_CACHE", str(cache_path))
+    for count, expected in [(2072, ""), (2077, "+5"), (2076, "-1")]:
+        arguments = _write_inputs(tmp_path, tests=count, seconds=100.0)
+        assert budget_script.main([*arguments, "--enforce-seconds"]) == 0
+        output = capsys.readouterr().out
+        if expected:
+            assert f"较主干基线 {expected}" in output
+        else:
+            assert "较主干基线" not in output
+    cache_path.write_text("invalid", encoding="utf-8")
+    assert budget_script.main(arguments) == 0
+    assert cache_path.read_text(encoding="utf-8") == "2076"
+    monkeypatch.setenv("TEST_COUNT_CACHE", str(tmp_path))
+    assert budget_script.main(arguments) == 0

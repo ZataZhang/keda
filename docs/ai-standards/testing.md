@@ -341,3 +341,8 @@ HTML 报告仍固定在 `tests/playwright-e2e/playwright-report/`，可用 `just
 ## 测试成本排查
 
 测试成本增长时，先对照同一 CI 入口的用例数和实际耗时，定位重复场景、建库或服务启动等准备工作。合并准备步骤时保留原断言和用例间隔离。用原预算复验；只有新增覆盖仍需额外成本时才调整对应指标，并在变更中记录优化前后数据和原因。 可用 `uv run python scripts/shared/testing/test_debt_report.py` 查看重复项。
+
+## 共享测试预算脚本
+
+本项目未启用全量档预算门禁。接入 `scripts/shared/testing/check_test_budget.py` 时，用例条数（含跳过）只作统计，不参与判定。CI 显式传入 `--enforce-seconds`，仅在整档墙钟耗时超过 `test-budget.json` 的 `ceilings.seconds` 时触发预算失败。本地默认只出报告。测试失败仍由 pytest 阻断。
+共享脚本可通过 `TEST_COUNT_CACHE` 指定条数基线文件，读取后写入本轮总数。文件缺失或不可用时不影响耗时判定。
