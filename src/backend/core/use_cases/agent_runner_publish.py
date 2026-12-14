@@ -43,9 +43,8 @@ from backend.core.use_cases.coordination_heartbeat import active_coordination_he
 from backend.core.use_cases.agent_runner_pr_body_contract import (
     append_missing_contract_anchors,
     build_contract_annotation_block,
-    build_contract_prompt_prefix,
     find_pr_body_contract_violations,
-    load_prd_publish_contract,
+    with_pr_body_contract,
 )
 from backend.core.use_cases.agent_runner_pr_fallback import build_pr_fallback_body
 from backend.core.use_cases.agent_runner_recovery import build_operation_intent, operation_marker
@@ -595,22 +594,6 @@ def create_draft_pr(
     prd_content_generation_agent = effective_prd_overrides(issue).get("content_generation")
     if prd_content_generation_agent:
         gc_config = replace(gc_config, lifecycle_default_agent=prd_content_generation_agent)
-    # prd skill 发布契约教学：agent 模式生成前把契约参考注入 prompt（调用侧包装
-    # config，generated_content 保持与 skill 解耦）。skill 不可达时静默跳过教学，
-    # 发布端软门仍会照常校验并标注。
-    if gc_config.enabled and gc_config.draft_pr.enabled and gc_config.draft_pr.mode == "agent":
-        publish_contract_text = load_prd_publish_contract()
-        if publish_contract_text:
-            gc_config = replace(
-                gc_config,
-                draft_pr=replace(
-                    gc_config.draft_pr,
-                    prompt=(
-                        f"{build_contract_prompt_prefix(publish_contract_text)}\n\n"
-                        f"{gc_config.draft_pr.prompt}"
-                    ),
-                ),
-            )
     pr_title = fallback_title
     pr_body = fallback_body
     is_agent_authored_body = False
@@ -628,7 +611,7 @@ def create_draft_pr(
         )
 
         generated = generate_pr_content(
-            config=gc_config,
+            config=with_pr_body_contract(gc_config, issue.body),
             context=gc_context,
             fallback_title=fallback_title,
             fallback_body=fallback_body,

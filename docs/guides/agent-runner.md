@@ -511,23 +511,34 @@ prompt**（带长度上限，缺省 20 000 字符）。超过上限会尾部截�
 - PRD/讨论沉淀的上下文一步到位地到达写代码阶段，避免"PRD 全在 Issue 评论里、实现阶段只剩几行指针"的丢失。
 - 内联受长度上限保护，且 PRD 文件缺失时优雅回退到原有指针文案。
 
+## 验证器如何判断 PR 改动范围
+
+验证器以 `git.base_branch` 为 PR 目标分支，优先读取 `git.remote` 对应的本地远程跟踪引用，
+缺少该引用时再读取本地同名分支。它先固定目标提交，再计算目标与待审提交的共同祖先。
+验证提示包含分支来源和两个固定 SHA，可直接复核 `git diff --name-status <共同祖先> <待审提交> --`。
+整个过程只读本地 Git 引用，不主动联网刷新远端。
+
+例如，修复分支合入了当天的主线更新。只用 `HEAD^1` 比较会把主线已有的文件列为本次改动，
+也可能漏掉修复分支更早的提交。按共同祖先比较会保留修复自身的改动和冲突解决结果。
+若缺少目标引用、历史不全或无法计算共同祖先，提示会说明范围未确定，要求验证器先独立核实。
+这不会替代验收场景、反例或人工签收。
+
 ## PR body 契约（prd skill PR-Native Acceptance）
 
 runner 发布的 draft PR 正文要对齐 prd skill `references/pr-evidence-and-merge-acceptance.md`
 要求的 PR-Native Acceptance 结构。契约只作用于 Issue body 带 `PRD path:` 锚点的
-PRD 交付；无 PRD 的轻量 Issue 不新增要求。实现分四层，全部落在
-`agent_runner_pr_body_contract.py`：
+PRD 交付；无 PRD 的轻量 Issue 不新增要求。四个环节共用
+`agent_runner_pr_body_contract.py` 中的契约规则。
 
-1. **prompt 教学**：draft PR 正文以 agent 模式生成时，`create_draft_pr` 会把 skill
-   的发布契约参考文本注入生成 prompt（调用侧包装 config，`generated_content`
-   与 skill 解耦）。教学要求 agent 在正文里写 `- PRD: <relative prd path>` 行和
-   `<!-- kc:merge-acceptance version=1 -->`（"合并即接受"声明）hidden marker。
-   PRD 由 runner 在本 PR 里归档，所以 PRD 行指向 `tasks/archive/` 下的位置（文件名取自
-   Issue 的 `PRD path:` 锚点）；声明句说的是"合并即接受所列人审决策与可见结果，并授权
-   合并后在该 PRD 上补记验收记录"（authorizes post-merge acceptance recording），
-   不再是"授权合并后归档"。skill 或参考文档不可达时静默跳过教学。
+1. **生成上下文**。带 PRD 的 Issue 在直接发布和工作流提前生成正文时，共用同一套提示。
+   提示中包含实际归档路径、合并验收声明的写法和保留未签收清单的要求。
+   发布要求与参考文档最多使用 `max_input_chars` 的一半，
+   其余留给实际生成任务。完整参考文档放不下或不可用时，只发送精简要求。连精简要求也
+   放不下时，保留原生成任务。参考中的花括号按原文传递。若 Markdown 输出仅有可识别的
+   开场白，例如 “Let me check the working directory…”，沿用模板或仓库事实正文兜底，
+   无需再调用一次模型。正常正文仍须满足契约。
 2. **确定性正文补锚点**：正文不是 agent 写的——`fallback` 兜底正文（生成关闭、
-   agent 失败，或产出不含 `Closes #N`）与 `template` 渲染出的 `body_template`
+   agent 失败，或清理后正文为空）与 `template` 渲染出的 `body_template`
    （含 `fallback = "template"` 的中间兜底）——教学无从谈起，由
    `append_missing_contract_anchors` 在末尾直接补一个
    `## Human Acceptance And PRD Archive` 小节：`- PRD: <归档路径>` 行（Issue 路径不在
@@ -537,7 +548,8 @@ PRD 交付；无 PRD 的轻量 Issue 不新增要求。实现分四层，全部�
    树与验证树一致。形态取自 skill 参考文档，只指向 PRD，不内联决策与可见结果清单。小节
    标题与 marker 被合并队列与测试钉住，沿用旧名不改。只补缺失的锚点，重复执行不变。
 3. **发布端软门**：正文（补锚点之后）做可 grep 锚点校验（`prd-link` 认 PRD 的归档
-   路径，也认 Issue 记录的 pending 路径，存量 PR 与人手写的正文不会因此被标注）；缺失时**不阻断发布**，
+   路径，也认 Issue 记录的 pending 路径）。单个 PRD 的合并声明使用 v1。围栏和行内代码中的
+   示例或告警内引用的标记不算授权。缺失时**不阻断发布**，
    而是在正文末尾追加 `<!-- kc:pr-contract version=1 missing=... -->` 标注块，列出
    缺失锚点并说明合并队列将拒绝自动合并。经第 2 层之后仍缺锚点的只剩
    **agent 撰写的正文无视了教学**——标注正好暴露这个信号，agent 正文不会被静默

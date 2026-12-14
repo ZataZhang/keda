@@ -7,6 +7,7 @@ from pathlib import Path
 from backend.core.shared.models.agent_model_preset import ModelSelection
 from backend.core.shared.models.agent_runner import AppConfig
 from backend.core.use_cases.agent_runner_feedback import extract_prd_path
+from backend.core.use_cases.agent_runner_pr_body_contract import with_pr_body_contract
 from backend.core.use_cases.agent_runner_pr_fallback import build_pr_fallback_body
 from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
 from backend.core.use_cases.create_issue_from_prd_helpers import extract_acceptance_items
@@ -79,6 +80,8 @@ def generate_workflow_content(
     prd_anchor = extract_prd_path(issue.body) if target in {"issue", "issue_body"} else None
     target_name = content_target_name(target, issue.body)
     settings = config.generated_content
+    if target_name == "draft_pr":
+        settings = with_pr_body_contract(settings, issue.body)
     target_settings = getattr(settings, target_name)
     if context_text and target_name == "issue_from_prd":
         # 目标提示是 format 模板，绑定值中的花括号须保持字面量。

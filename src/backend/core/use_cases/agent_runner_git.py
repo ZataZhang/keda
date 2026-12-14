@@ -10,6 +10,7 @@ from backend.core.shared.models.agent_runner import (
     AppConfig,
     BrowserE2EVerificationCommand,
     CommandResult,
+    GitConfig,
 )
 from backend.core.use_cases.agent_runner_e2e_browser import run_browser_e2e_verification_command
 
@@ -25,6 +26,7 @@ __all__ = [
     "list_git_remotes",
     "list_stageable_paths",
     "pop_worktree_stash",
+    "resolve_branch_base",
     "run_verification",
     "stash_worktree_changes",
 ]
@@ -47,6 +49,46 @@ class _GitStatusEntry:
 
     rename_source_path: str | None
     """重命名/复制的源路径；其他状态为 ``None``。"""
+
+
+def resolve_branch_base(
+    worktree_path: Path,
+    process_runner: IProcessRunner,
+    *,
+    git: GitConfig,
+    head_ref: str,
+) -> tuple[str | None, str | None]:
+    """按远程跟踪分支、本地分支的顺序解析任务与目标分支的共同祖先。
+
+    Args:
+        worktree_path: 本地工作树。
+        process_runner: 执行只读 Git 命令的进程端口。
+        git: 目标远端及分支。
+        head_ref: 本次快照的 HEAD 或已固定的待审提交。
+
+    Returns:
+        共同祖先的对象名和所用分支。无法确认时两者均为空。
+    """
+    for namespace, name in (
+        ("remotes", f"{git.remote}/{git.base_branch}"),
+        ("heads", git.base_branch),
+    ):
+        ref = f"refs/{namespace}/{name}"
+        resolved = process_runner.run(
+            ["git", "rev-parse", "--verify", "--quiet", ref], cwd=worktree_path, check=False
+        )
+        if resolved.return_code or not resolved.stdout.strip():
+            continue
+        # 固定已读到的目标。远程存在但历史不全时，不用更旧的本地分支猜测范围。
+        ancestor = process_runner.run(
+            ["git", "merge-base", "--", head_ref, resolved.stdout.strip()],
+            cwd=worktree_path,
+            check=False,
+        )
+        if not ancestor.return_code and ancestor.stdout.strip():
+            return ancestor.stdout.strip(), name
+        break
+    return None, None
 
 
 def get_head_sha(worktree_path: Path, process_runner: IProcessRunner) -> str:
