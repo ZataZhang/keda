@@ -200,8 +200,8 @@ jobs:
           echo "KEDACODE_PRD_SKILL_PATH=$skills_root/prd/SKILL.md" >> "$GITHUB_ENV"
 
       # PR 跑轻量档、main 跑全量档：PR 只跑受改动影响的测试，main 兜底全量，红了由
-      # report-main-failure 开 Issue。改动无法可靠映射到测试（非 src/backend、tests
-      # 下的 Python，或命中依赖锁 / conftest 等全局影响面）时 PR 也直接跑全量。
+      # report-main-failure 开 Issue。纯 MkDocs 导航改动由下方严格文档构建覆盖。
+      # 其他无法映射的改动或依赖锁 / conftest 等全局影响面仍让 PR 跑全量。
       - name: Choose test tier
         id: test_tier
         env:
