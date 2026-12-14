@@ -112,7 +112,7 @@ nav:
   - 项目方向:
       - 产品边界: project/product-boundaries.md
       - 可验证交付与数据资产策略: project/verifiable-delivery-strategy.md
-      - Agent 评测方案与 Agent Teams: project/agent-improvement.md
+      - 交付可靠性与 Agent 评测: project/agent-improvement.md
       - 路线历史: project/roadmap-history.md
   - 开发者:
       - 评测与测试: dev/evaluation.md

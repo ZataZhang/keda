@@ -17,6 +17,8 @@ KedaCode 以 `kc` CLI 为核心，编排从 GitHub Issue 到 PR 的本地交付�
 - **隔离交付。** Runner 在独立 worktree 实现和验证，按发布档位创建 Draft PR。Supervisor 随 PR、CI 和讨论变化继续监督，在 `agent/supervising` 内完成对账、修复或 rebase，遇到需要人工决策的情况交回维护者。
 - **任务与战略各有入口。** Console 的 Backlog 管待办和执行状态。项目的工作目标在[仓库根目录的 Roadmap](https://github.com/ZataZhang/keda/blob/main/ROADMAP.md)。
 
+<a id="主-agent-与执行器调用边界"></a>
+
 ## 主 Agent 与执行器调用边界
 
 日期：2026-12-11

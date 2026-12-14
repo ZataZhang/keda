@@ -2,34 +2,48 @@
 
 KedaCode 的方向是把 `kc` 做成主 Agent 按需调用的协作 CLI。简单任务由主 Agent 直接完成。需要委派实现、独立审查或跨工具交接时，主 Agent 通过 `kc` 调用 Claude、Codex 等子 Agent，并在执行中调整分工。衡量收益的标准是 **在验收通过率相当的前提下，降低每次合格交付的成本**。
 
-我们要构建一个可量化、可迭代、能从真实任务中成长的 Agent harness：把交付中遇到的难题沉淀为评测题，用验收通过率、成本和人工接管次数衡量每次工作流改动的效果。
+当前最值得降低的成本是**任务中断后，维护者必须查日志、换执行器或手动恢复的时间**。把真实故障做成可重复的评测题，同时核对交付质量、费用和被迫接管次数。
 
-更新于 2026-12-11。下图虚线表示当前与后续演进的关键能力。
+更新于 2026-12-14。实线表示已有路径，虚线表示本轮计划补齐的行为。
 
 ```mermaid
 flowchart LR
     main[主 Agent] -->|直接完成| result[简单任务结果]
-    main -.->|委派、查询、改派| kc[kc CLI]
-    kc -.->|实现与局部返工| implement[实现 Agent]
-    kc -.->|审查指定提交| review[审查 Agent]
-    kc -->|跟进交付状态| github[GitHub Issue、PR 与 checks]
+    main -->|委派、查询、改派| kc[kc CLI]
+    kc -->|实现与局部返工| implement[实现 Agent]
+    kc -->|审查指定提交| review[审查 Agent]
+    kc <-->|读取认领与交付状态、回写结果| github[GitHub Issue、PR 与 checks]
+    kc --> recovery[运行记录、检查点与恢复对账]
+    recovery -.->|自停后核对归属并重新认领| kc
+    kc -.->|确认额度耗尽后切换或停止| candidates[当前阶段获准的执行器]
+    kc -.->|修复后按新提交刷新一次证据| github
 ```
 
 即兴、流式或无 Issue 的任务由主 Agent 直连原生 Agent CLI 或自有工具；经 `kc` 的委派以 Issue 交付与改派为主。详见 [产品边界 · 主 Agent 与执行器调用边界](docs/project/product-boundaries.md#主-agent-与执行器调用边界)。
 
-## 现在 · 稳定性验证与中途改派收尾
+## 现在 · 减少任务中断后的人工接管
 
-复用现有的 [Issue 到 PR 交付链][runner]。`kc handoff` 中途改派原语、后台 Loop Memory 与 `main` CI 失败自动触发修复已陆续落地。内置 [Console][console-delivery] 继续作为默认前端，独立前端可以调用同一套 CLI。
+复用现有的 [Issue 到 PR 交付链][runner]、后台 Loop Memory 和 `main` CI 失败自动修复。内置 [Console][console-delivery] 继续作为默认前端。恢复时先核对谁还能写、已有工作走到了哪一步。人工已接管、接受、合并或关闭的任务按原决定收尾。
 
-当前聚焦**稳定性验证**：用一个真实 Issue 走通以下闭环并归档 PRD：
+12 月 1 日至 14 日上午，本机 5 个仓库的 120 次运行涉及 80 个 Issue，其中 42 个曾失败或阻塞。13 次认领失效集中在 Keda 以外两个仓库的 4 个 Issue，均紧邻唤醒。一次中断可能重复出现，也可能自行恢复。详见[样本范围、代码复核与接管统计][improvement]。
 
-1. 主 Agent 委派实现。实现 Agent 开 PR 后，独立的审查 Agent 针对指定提交给出意见。
-2. 审查期间，用户追加一条需求。主 Agent 通过 `kc handoff` 随时查询进度、补充要求或改派，并确认调整在下一次交接点生效。
-3. 实现 Agent 保留仍然适用的改动，针对受影响部分返工。新提交触发对应的复审，PR 上可以核对新增要求、修复提交和最终审查结论。
+| 优先级与执行入口 | 为什么现在做 | 如何认定完成 |
+| --- | --- | --- |
+| P0 [失去认领后的安全恢复][lease] | 旧执行已停，守护进程仍存活，任务可能长时间无人继续。 | 有人接手时旧执行不再写。无人接手且租期届满后，重新认领并复用进度。已有同版本 PR 时只补交接。 |
+| P1 [明确额度耗尽就停止原地重试][quota] | 当前分类器漏掉历史中文限额提示，末位监督者还可能反复调用。 | 同轮同一候选只调用一次。按已有授权切换或报告实际原因，普通崩溃仍可重试。 |
+| P1 [修复后按新提交刷新证据][evidence] · [#599](https://github.com/ZataZhang/keda/issues/599) | 直接修复漏传提交，恢复返工已有一次刷新。 | 两个入口在有有效材料时各发布一次。错版不发，发布失败保留推送结果与原审查条件。 |
 
-## 下一步 · 以配对评测为核心竞争力，驱动工作流迭代
+**先处理认领恢复**。两项 P1 可独立交付，均无上游前置。各项按自身 PRD 的真实入口场景做正反验证和独立复核。同步记录接下来的 20 个开发任务作为首批观察样本，巡检单列。修复验收和实际接管改善分别报告。
 
-**可量化、可校准的评测体系是 Keda 的核心竞争力**，也是后续 RSI（递归自我改进）的发动机。评测的价值不依赖任何拟人形态，也不为数字员工方向做担保。沿用[现有配对评测][comparison]的题集、判分方法与 `2026-12-08` 首轮基线，在真实 GitHub 任务上补测中途追加需求场景，按[评测方案][improvement]记录费用。两组使用同一份 PRD、相同的模型选择、工具权限和时间上限，在相同阶段收到同一条追加需求，按相同标准验收。原生 Claude 或 Codex 组也可使用自己的子 Agent。
+**巡检与看板先观察现行版本**。巡检自阻塞、单条状态刷新和部分快照关闭回写已有改动。只有新证据表明同一问题重复打扰人、误派工或遗漏接手时，才扩展功能。跨任务共享额度冷却需要先识别实际额度池和恢复条件。
+
+## 下一步 · 用配对评测决定哪些工作值得委派
+
+[`kc handoff` 已验收归档][handoff]。本轮故障回放通过且有接管基线后，沿用[现有配对评测][comparison]的题集、判分方法与 2026-12-08 首轮基线，补测真实 GitHub 任务中的中途追加需求。
+
+1. 两组使用同一份 PRD、模型选择、工具权限和时间上限。原生 Claude 或 Codex 组也可使用自己的子 Agent。
+2. 实现者开 PR，独立审查者核对指定提交。两组在相同阶段收到同一条追加需求。Keda 组用 `kc logs --issue <N>` 查进度，用 `kc handoff` 补充要求或改派，核对下一次交接的消费记录。
+3. 复用仍适用的改动，局部返工。核对新增要求、修复提交和针对新提交的复审结论，按相同标准验收。按[评测方案][improvement]记录费用和主动处理时间。
 
 **每次合格交付的模型成本 = 同批全部尝试的模型费用 ÷ 合格交付数。** 费用计入主 Agent 协调、子 Agent 实现与审查、失败、重试和返工。报告费用覆盖率，费用缺失时单列已知费用。另报端到端耗时、人工接管次数和人工处理时间。只有在重复任务中通过率相当、单位成本稳定下降，且等待和人工投入均可接受时，才扩大使用范围。
 
@@ -43,6 +57,10 @@ flowchart LR
 [产品边界与候选方向][boundaries] · [路线历史][history]
 
 [runner]: docs/guides/agent-runner.md
+[lease]: tasks/pending/P0-BUG-20261214-112143-resume-fenced-daemon-claims.md
+[quota]: tasks/pending/P1-BUG-20261214-112342-stop-retries-on-confirmed-executor-quota.md
+[evidence]: tasks/pending/P1-BUG-20261214-112741-refresh-post-repair-evidence-once.md
+[handoff]: tasks/archive/P1-FEAT-20261208-110500-kc-handoff-midrun-reassignment.md
 [comparison]: docs/dev/evaluation-ablation.md
 [console-delivery]: tasks/archive/P1-FEAT-20260910-111901-iar-console-bundled-web-terminal.md
 [improvement]: docs/project/agent-improvement.md
