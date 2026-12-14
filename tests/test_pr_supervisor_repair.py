@@ -16,6 +16,7 @@ from backend.core.shared.models.agent_runner import (
     CommandResult,
     IssueSummary,
     PostPrSupervisorConfig,
+    PullRequestContext,
 )
 from backend.core.use_cases.agent_runner_commit import EmptyCommitRequestError
 from backend.core.use_cases.agent_runner_feedback import VerificationFailedError
@@ -253,11 +254,13 @@ def test_execute_repair_publishes_once_with_the_sha_sent_to_push(
     assert publications[0]["require_matching_head"] is True
 
 
+@pytest.mark.parametrize("scenario", ["unchanged", "delete_only", "replacement_pr"])
 def test_execute_repair_skips_unchanged_evidence_from_before_the_repair(
+    scenario: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """不得把修复前已有的 evidence 目录重新标成新验证结果。"""
+    """仅删除、无变化或同分支同提交的替代 PR 均不得上传或评论。"""
     worktree_path = _repair_worktree(tmp_path)
     github_client = FakeGitHubClient()
     github_client._open_prs["issue-317"] = "https://github.com/example/repo/pull/317"
@@ -267,23 +270,45 @@ def test_execute_repair_skips_unchanged_evidence_from_before_the_repair(
     )
     observed_shas = iter(("head-317", "desired-317"))
     monkeypatch.setattr(agent_runner_git, "get_head_sha", lambda *_args: next(observed_shas))
-    evidence_snapshot = {"old.txt": "old-digest"}
-    monkeypatch.setattr(
-        pr_supervisor_repair,
-        "_snapshot_repair_evidence",
-        lambda **_kwargs: evidence_snapshot,
-    )
+    evidence_dir = worktree_path / "evidence"
+    evidence_dir.mkdir()
+    retained = evidence_dir / "old.txt"
+    retained.write_text("old", encoding="utf-8")
+    removed = evidence_dir / "removed.txt"
+    removed.write_text("obsolete", encoding="utf-8")
+    monkeypatch.setattr(pr_supervisor_repair, "resolve_issue_evidence_dir", lambda *_: evidence_dir)
+    original_commit = pr_supervisor_repair.commit_requested_changes
+
+    def commit_changes(*args, **kwargs):
+        if scenario == "delete_only":
+            removed.unlink()
+        elif scenario == "replacement_pr":
+            retained.write_text("new", encoding="utf-8")
+        return original_commit(*args, **kwargs)
+
+    def push_repair(request):
+        number = 318 if scenario == "replacement_pr" else 317
+        url = f"https://github.com/example/repo/pull/{number}"
+        github_client._open_prs["issue-317"] = url
+        github_client.set_pr_context(
+            "issue-317",
+            PullRequestContext(
+                pr_url=url,
+                branch="issue-317",
+                head_sha=request.desired_sha,
+                base_sha="base",
+                number=number,
+            ),
+        )
+        mutation_requests.append(request)
+
     mutation_requests: list[object] = []
-    publications: list[dict[str, object]] = []
+    uploads: list[object] = []
+    monkeypatch.setattr(pr_supervisor_repair, "commit_requested_changes", commit_changes)
+    monkeypatch.setattr(pr_supervisor_repair, "mutate_git_ref_with_recovery", push_repair)
     monkeypatch.setattr(
-        pr_supervisor_repair,
-        "mutate_git_ref_with_recovery",
-        lambda request: mutation_requests.append(request),
-    )
-    monkeypatch.setattr(
-        pr_supervisor_repair,
-        "publish_validation_evidence_best_effort",
-        lambda **kwargs: publications.append(kwargs),
+        "backend.core.use_cases.agent_runner_validation_publication.publish_validation_evidence_artifacts",
+        lambda **kwargs: uploads.append(kwargs),
     )
 
     pr_supervisor_repair.execute_repair(
@@ -299,7 +324,14 @@ def test_execute_repair_skips_unchanged_evidence_from_before_the_repair(
 
     assert len(record.prompts) == 1
     assert len(mutation_requests) == 1
-    assert publications == []
+    assert uploads == []
+    assert not any(
+        call["method"] in {"comment_issue", "comment_pr"} for call in github_client.calls
+    )
+    if scenario == "replacement_pr":
+        assert any(call["method"] == "get_pull_request_context" for call in github_client.calls)
+    else:
+        assert retained.read_text(encoding="utf-8") == "old"
 
 
 def test_execute_repair_detects_same_size_evidence_change_with_restored_mtime(
