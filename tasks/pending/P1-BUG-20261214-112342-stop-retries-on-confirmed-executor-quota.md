@@ -1,5 +1,7 @@
 # PRD: 执行器明确报出额度耗尽时停止原地重试
 
+- GitHub Issue: https://github.com/ZataZhang/keda/issues/611
+
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
 > ⬜ **验收状态**：未开工。本行是 §9 Acceptance Checklist 的投影。
