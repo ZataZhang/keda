@@ -35,8 +35,7 @@ DEFAULT_BUDGET_PATH = PROJECT_ROOT / "test-budget.json"
 DEFAULT_JUNIT_PATH = PROJECT_ROOT / ".test-budget-junit.xml"
 BUDGET_BREACH_GUIDANCE = (
     "超上限的处理方式\n\n"
-    "先运行 `uv run python scripts/shared/testing/test_debt_report.py`，"
-    "对照本次变更和 CI 全量 pytest 的最慢阶段，"
+    "先运行 `just test-debt`，对照本次变更和 CI 的 `Run local test suite` 最慢阶段，"
     "查找重复场景或反复启动的昂贵夹具。保留回归覆盖，瘦身后用原上限核对各 CI 环境的墙钟耗时。\n\n"
     "只有新增能力仍需额外成本时，才调整对应上限。在 PR 中说明已尝试的优化、实测结果和新增覆盖。"
 )
@@ -169,7 +168,7 @@ def _count_trend(count: int) -> str:
 
 
 def _format_report(
-    measured: dict[str, float], ceilings: dict[str, float], *, enforce_seconds: bool
+    measured: dict[str, float], ceilings: dict[str, float] | None, *, enforce_seconds: bool
 ) -> str:
     """生成人类可读的成本报告文本。
 
@@ -182,10 +181,17 @@ def _format_report(
         多行报告字符串，含耗时占比与用例统计。
     """
     seconds_note = "" if enforce_seconds else "  仅供参考：上限按 CI 口径校准，只在 CI 强制"
+    timing = f"  墙钟 {measured['seconds']:8.1f}s"
+    if ceilings is None:
+        timing += "（未配置 test-budget.json，仅统计）"
+    else:
+        timing += (
+            f" / 上限 {ceilings['seconds']:8.1f}s "
+            f"({measured['seconds'] / ceilings['seconds'] * 100:5.1f}%){seconds_note}"
+        )
     lines = [
-        '全量测试档成本（`pytest tests/ -m "not slow and not real_api and not redis"`）：',
-        f"  墙钟 {measured['seconds']:8.1f}s / 上限 {ceilings['seconds']:8.1f}s "
-        f"({measured['seconds'] / ceilings['seconds'] * 100:5.1f}%){seconds_note}",
+        "测试耗时与用例统计",
+        timing,
         f"  收集 {measured['tests']:.0f} 条（含跳过，仅统计）",
         f"  失败 {measured['failures']:.0f} / 错误 {measured['errors']:.0f} / "
         f"跳过 {measured['skipped']:.0f}",
@@ -248,7 +254,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--budget-file",
-        default=str(DEFAULT_BUDGET_PATH),
         help="成本上限配置路径（默认 test-budget.json）",
     )
     parser.add_argument(
@@ -269,12 +274,19 @@ def main(argv: list[str] | None = None) -> int:
         0 表示成本在上限内；1 表示超限；2 表示输入不可用。
     """
     args = build_parser().parse_args(argv)
-    ceilings = load_ceilings(_resolve_path(args.budget_file))
+    budget_path = _resolve_path(args.budget_file) if args.budget_file else DEFAULT_BUDGET_PATH
+    # 无预算的新项目可先看本地实测。显式指定的文件和 CI 门禁仍须严格校验。
+    required = args.enforce_seconds or args.budget_file is not None or budget_path.exists()
+    ceilings = load_ceilings(budget_path) if required else None
     measured = read_junit_summary(_resolve_path(args.junit_xml))
     report_text = _format_report(measured, ceilings, enforce_seconds=args.enforce_seconds)
     if trend := _count_trend(int(measured["tests"])):
         report_text += f"\n  收集数变化 {trend}"
-    breaches = check_budget(measured, ceilings, enforce_seconds=args.enforce_seconds)
+    breaches = (
+        check_budget(measured, ceilings, enforce_seconds=args.enforce_seconds)
+        if ceilings is not None
+        else []
+    )
     print(report_text)
     _append_step_summary(report_text, breaches, enforce_seconds=args.enforce_seconds)
     if breaches:

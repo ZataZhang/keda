@@ -193,3 +193,18 @@ def test_count_trend_is_optional_and_never_blocks(
     assert cache_path.read_text(encoding="utf-8") == "2076"
     monkeypatch.setenv("TEST_COUNT_CACHE", str(tmp_path))
     assert budget_script.main(arguments) == 0
+
+
+def test_unconfigured_project_reports_locally_but_requires_a_budget_for_ci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """无预算时仅默认本地报告可用，显式文件路径及强制检查仍须有效。"""
+    arguments = _write_inputs(tmp_path, tests=4, seconds=10)
+    missing = tmp_path / "absent.json"
+    monkeypatch.setattr(budget_script, "DEFAULT_BUDGET_PATH", missing)
+    assert budget_script.main(arguments[2:]) == 0
+    assert "10.0s" in capsys.readouterr().out
+    for flags in (["--enforce-seconds"], ["--budget-file", str(missing)]):
+        with pytest.raises(SystemExit) as failure:
+            budget_script.main([*arguments[2:], *flags])
+        assert failure.value.code == 2

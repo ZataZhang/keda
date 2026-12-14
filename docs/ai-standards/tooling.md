@@ -108,6 +108,11 @@ CI 只是异步门禁，不要守着它等。三条约定：
 
 仓库根目录下的 `just` 入口被拆分为两层，分别由模板上游和派生项目自己拥有：
 
+- 五条测试命令由模板的 `justfile.shared` 和 `scripts/shared/testing/` 维护。同步时保留项目自己的 pytest 参数、测试名单与预算，避免在根 `justfile` 重复定义同名命令。
+- `just test-changed` 按改动选取测试，文件名映射属于启发式匹配。无匹配时回退本项目核心名单，未生成名单且没有选中测试时只提示，不代表测试通过。
+- `just test-core-refresh` 会运行项目默认测试集并生成 `tests/core_set.txt` 和 `.test_durations.json`，可先用 `--dry-run` 预览。`just test-tier-report` 依赖这份耗时基线。刷新不会自动改变 `just test` 的默认范围。
+- `just test-debt` 分析重复和耗时。`just test-budget [junit]` 可读取已有 JUnit，省略路径会先运行测试。
+- 默认未配置 `test-budget.json` 时，本地只显示 JUnit 实测值。显式指定预算文件或启用 `--enforce-seconds` 时仍要求文件有效。定向补跑、名单刷新和预算采集沿用项目的 `JUST_FULL_TEST_FLAGS`，避免增量插件再次过滤选集。
 - `justfile.shared`：模板上游维护的共享 recipe 集合，由 `just sync-template` 同步。所有项目无关的脚手架命令（`sync`、`lint`、`test`、`docs-serve`、`clean`、`release`、`check`、`codex-notify`、`staged_changes`、`worktree`、`implement`、`sync-template`、`e2e`、`e2e-install`、`export-env-encrypted` 以及内部 `_check-completion`）都在这里。**不要手改这个文件**——改了下次 `just sync-template` 会提示覆盖。
 - `justfile`：项目私有入口，第一行启用 `set allow-duplicate-recipes` 后通过 `import 'justfile.shared'` 引入共享层，之后只保留与项目结构耦合、仅模板维护者使用，或会触达本机 AI 工具目录的 recipe：`default`、`run`、`down`、`frontend`、`ops`、`sync-local-skills`、`copy`。派生项目可以自由增删此文件中的 recipe，`just sync-template` 默认会跳过它。
 

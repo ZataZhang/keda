@@ -272,6 +272,28 @@ def test_src_change_maps_only_into_the_test_dirs_of_its_layer(fake_repo: Path) -
     assert selected_tests == ["tests/engines/test_sandbox_engine.py"]
 
 
+def test_src_change_maps_into_a_test_dir_named_after_its_layer(fake_repo: Path) -> None:
+    """按层建测试目录的项目（tests/api、tests/core）也要能映射到。"""
+    _write_repo_files(
+        fake_repo,
+        {
+            "src/backend/api/billing_router.py": "",
+            "tests/api/test_billing_router.py": _test_module_source(1),
+            "src/backend/core/quota_service.py": "",
+            "tests/core/test_quota_service.py": _test_module_source(1),
+        },
+    )
+
+    selected_tests, _needs_full_run, _reasons = tiers.select_changed_tests(
+        ["src/backend/api/billing_router.py", "src/backend/core/quota_service.py"]
+    )
+
+    assert selected_tests == [
+        "tests/api/test_billing_router.py",
+        "tests/core/test_quota_service.py",
+    ]
+
+
 @pytest.mark.parametrize(
     "changed_source",
     ["src/backend/api/main.py", "src/backend/api/db.py", "src/backend/api/utils.py"],
@@ -740,3 +762,21 @@ def test_ci_tier_falls_back_to_full_unless_every_change_maps_to_tests(
     """除单独验证的导航改动外，轻量档只接受指定目录的非全局 Python 改动。"""
     tier, _reasons = tiers.ci_test_tier(change_paths)
     assert tier == expected_tier
+
+
+def test_flat_and_package_test_layouts(fake_repo: Path) -> None:
+    """根目录只匹配直属测试，非分层包也覆盖单元、集成及 CLI 测试。"""
+    paths = [
+        "tests/test_billing.py",
+        "tests/unit/test_billing.py",
+        "tests/integration/test_billing.py",
+        "tests/cli/test_billing.py",
+    ]
+    _write_repo_files(
+        fake_repo,
+        {name: _test_module_source(1) for name in [*paths, "tests/other/test_billing.py"]},
+    )
+    selected, _, _ = tiers.select_changed_tests(["src/package/billing.py"])
+    assert selected == sorted(paths)
+    selected, _, _ = tiers.select_changed_tests(["src/backend/core/billing.py"])
+    assert selected == [paths[0]]

@@ -134,3 +134,6 @@ tasks/evidence/**
 
 # Playwright 子树统一用 pnpm，禁止 npm lockfile 回流
 tests/playwright-e2e/package-lock.json
+
+# just test-budget 的本地报告
+/.test-budget-junit.xml

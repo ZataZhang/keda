@@ -1364,6 +1364,86 @@ sync-template flags="":
     set -euo pipefail
     ./scripts/sync_template.sh {{flags}}
 
+# ── 测试分层：名单维护与预算门禁 ──────────────────────────────────────────────
+
+# 按实测耗时重算本地核心档名单（tests/core_set.txt）与耗时基线
+# （.test_durations.json）。会跑一次全量本地档。
+# 用例变慢、名单超预算、或新增文件想让本地档看到时执行；生成物需一并提交。
+# --budget / --avg-cap 只管这一次刷新（名单头部会记下实际用的值）；守卫仍按
+# test_tiers.py 里的默认值判，所以它们只能收紧，放宽出来的名单会被守卫判红。
+# 要永久改预算，在项目和 CI 统一设置 JUST_CORE_BUDGET_SECONDS。
+# 钉住（pytest.mark.core）的文件先占预算；它们合计超出预算时刷新报错且不写盘，耗时报告
+# 留在报错里给出的临时路径上，撤掉标记后可直接用它重算，不必再跑一遍全量。
+# Usage:
+#   just test-core-refresh
+#   just test-core-refresh --dry-run          # 只看会怎么变，不写盘
+#   just test-core-refresh --budget 12        # 本次收紧串行预算（秒），默认 16
+test-core-refresh *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{justfile_directory()}}"
+    report_file="$(mktemp)"
+    echo "🔍 采集项目默认测试集耗时（tests/）..."
+    PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} ${JUST_FULL_TEST_FLAGS:-}" \
+        uv run pytest tests/ -q --no-header -p no:cacheprovider --durations=0 \
+        | tee "$report_file"
+    uv run python scripts/shared/testing/test_tiers.py refresh \
+        --durations-output "$report_file" {{args}}
+    rm -f "$report_file"
+
+# 只跑与当前工作区变更相关的测试：src/backend/<layer> 的改动按层映射到 tests/<layer>
+# 并做名词根匹配，改动的测试文件本身直接入选，且**不设预算**。用于验掉 `just test`
+# 结尾点名的、超出补跑预算没跑的相关文件，或核心档覆盖不到的定点回归；它不写
+# just test 标记，提交前仍需 `just test`。
+# Usage:
+#   just test-changed
+test-changed:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{justfile_directory()}}"
+    selected_output="$(uv run python scripts/shared/testing/test_tiers.py changed --fallback-core)"
+    if [ -z "$selected_output" ]; then
+        echo "没有映射到相关测试，改跑 just test 或 just test all。"
+        exit 0
+    fi
+    # 选择器用空格连接路径，空输出已在上面处理，无需再对数组判空。
+    read -r -a selected_paths <<< "$selected_output"
+    echo "🔍 变更相关测试：${#selected_paths[@]} 个路径"
+    PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} ${JUST_FULL_TEST_FLAGS:-}" \
+        uv run pytest "${selected_paths[@]}" -q --no-header -p no:cacheprovider
+
+# 打印最慢测试文件与本地档成员，辅助「哪些用例该退出本地档」的判断。
+# Usage:
+#   just test-tier-report
+#   just test-tier-report 40
+test-tier-report top="15":
+    cd "{{justfile_directory()}}" && uv run python scripts/shared/testing/test_tiers.py report --top {{top}}
+
+# 从 JUnit 汇总全量档耗时与用例数。本地只报告，CI 通过 --enforce-seconds 检查耗时。
+# Usage:
+#   just test-budget                      # 跑全量档生成 junit 并检查
+#   just test-budget .test-budget-junit.xml   # 只检查已有 junit
+test-budget junit="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{justfile_directory()}}"
+    junit_path="{{junit}}"
+    if [ -z "$junit_path" ]; then
+        junit_path=".test-budget-junit.xml"
+        echo "🔍 运行项目默认测试集生成 junit（tests/）..."
+        PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} ${JUST_FULL_TEST_FLAGS:-}" \
+            uv run pytest tests/ -q --no-header -p no:cacheprovider --junit-xml="$junit_path"
+    fi
+    uv run python scripts/shared/testing/check_test_budget.py --junit-xml "$junit_path"
+
+# 测试瘦身证据：tests/ 内部的重复用例块 + 最贵重复文件 + 最慢文件榜。
+# 只出证据不改代码——删或合并用例等于削弱安全网，需要逐条人审。
+# Usage:
+#   just test-debt
+#   just test-debt 25
+test-debt top="12":
+    cd "{{justfile_directory()}}" && uv run python scripts/shared/testing/test_debt_report.py --top {{top}}
+
 # Run tests after `just lint --full` (usage: just test [local|all|real])
 #   just test        - Run local tests (no API keys needed; skip if code unchanged)
 #   just test all    - Run all tests
