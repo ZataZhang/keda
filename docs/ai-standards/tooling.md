@@ -25,7 +25,7 @@
 | `just console-sync` | 重新构建 frontend-public 静态导出并同步到 `src/backend/api/static/console/`，让 `kc console`（8313）面板立即用上新构建；**仅前端改动**硬刷新浏览器即可、无需重启进程。若本次还改了后端路由/接口，静态前端是按请求读盘的、会立刻变新，但 FastAPI 路由在进程启动时就已固定——必须重启 `kc console`，否则新端点返回 404 而旧界面已被替换。 |
 | `just down` | 按当前 Git worktree 保存的端口停止本地开发服务 |
 | `just copy <new-dir>` | 派生新项目；随机分配三个互不重叠的端口避免多副本端口冲突，并根据新项目名自动生成独立 PostgreSQL 数据库 |
-| `just worktree <branch>` | 仅能从 Git primary worktree 创建；自动分配端口；复制主仓库 `.testmondata` 作为增量测试种子（`WORKTREE_SKIP_TESTMON_SEED=true` 跳过）；`.env.local` 声明了 PostgreSQL/MySQL `DATABASE_URL` 时创建专用空库并执行迁移（否则跳过），开发与 E2E 共用该 Worktree 的数据库；CI/AI/非交互环境默认跳过子 shell（也可显式传 `enter_shell=false`） |
+| `just worktree <branch>` | 仅能从 Git primary worktree 创建；自动分配端口；`.env.local` 声明了 PostgreSQL/MySQL `DATABASE_URL` 时创建专用空库并执行迁移（否则跳过），开发与 E2E 共用该 Worktree 的数据库；CI/AI/非交互环境默认跳过子 shell（也可显式传 `enter_shell=false`） |
 | `just worktree -o <worktree-name>` | 打开已有 worktree；名称接受分支全名、分支最后一段、PRD slug、PRD 文件名（可带 `.md`）与 `tasks/pending/....md` 路径，歧义时报错列候选、未命中时列可用 worktree |
 | `just test` | 运行本地测试 |
 | `just view [路径]` | 打开本机只读文件与改动查看器；可查看改动、暂存文件或交给系统默认应用打开，详见[查看器指南](../guides/file-viewer.md) |
@@ -41,6 +41,18 @@
 | `just prd heartbeat <prd-file>` | 续期当前会话持有的执行锁；锁丢失或归属不符时警告并非零退出 |
 | `just prd release <prd-file> [--force]` | 释放执行锁；归属不符需显式 `--force` |
 | `just prd review <prd-file> [--print]` | 打开该 PRD 的人工审查清单（证据目录分支副本优先，交互 HTML 优先于 Markdown）：未完成 Human-Confirmed 项、9.1 人读呈递区与人工待决事项的集中页；无清单时回退打开证据报告，两者皆无时列出证据目录现状 |
+
+## 工作树的增量测试缓存
+
+启用 pytest-testmon 的项目在本机默认范围的 `just test` 通过后，将一份 SQLite 快照原子写入
+Git 公共目录的 `worktree-testmon.sqlite`。每个仓库只保留一份，删除来源工作树不会删除快照。
+新工作树按修改时间从这份快照和主目录的 `.testmondata` 中选取兼容的副本。使用目标环境中
+testmon 2.2 的 `TestmonData._init_for_local_run` 和 `fetch_or_create_environment` 的比对口径，
+检查默认环境的 Python 版本、依赖和测试记录。不会改写环境标识、覆盖目标现有缓存或复制测试通过标记。
+
+没有兼容快照时首次运行会重新采集。缓存操作失败不阻止创建工作树或改变测试结果。
+`WORKTREE_SKIP_TESTMON_SEED=true` 关闭快照读写，自定义 `TESTMON_DATAFILE` 时也不参与共享。
+未安装 testmon 的项目不发布快照，仍保留原先从主目录复制已有 SQLite 缓存的行为。
 
 ## 并行会话的 Worktree 隔离
 

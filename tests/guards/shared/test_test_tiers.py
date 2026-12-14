@@ -90,14 +90,14 @@ def _script_git_changes(
 ) -> None:
     """让 ``_run_git`` 只回放这几类变更，与 ``changed_working_paths`` 发起的命令一一对应。"""
     scripted_outputs = {
-        ("diff", "--name-only", "HEAD"): diff_against_head,
-        ("diff", "--name-only", "--cached"): staged,
-        ("ls-files", "--others", "--exclude-standard"): untracked,
-        ("diff", "--name-only", "HEAD^1", "HEAD"): diff_against_base,
+        ("diff", "-z", "--name-only", "HEAD"): diff_against_head,
+        ("diff", "-z", "--name-only", "--cached"): staged,
+        ("ls-files", "-z", "--others", "--exclude-standard"): untracked,
+        ("diff", "-z", "--name-only", "HEAD^1", "HEAD"): diff_against_base,
     }
 
-    def _replay_git(*git_arguments: str) -> str:
-        return "\n".join(scripted_outputs.get(git_arguments, ()))
+    def _replay_git(*git_arguments: str, check: bool = False) -> str:
+        return "\0".join(scripted_outputs.get(git_arguments, ()))
 
     monkeypatch.setattr(tiers, "_run_git", _replay_git)
 
@@ -617,6 +617,97 @@ def test_refresh_aborts_when_pinned_files_alone_exceed_the_budget(
     assert not tiers.BASELINE_PATH.exists()
 
 
+_MKDOCS_BASE = (
+    "site_name: 示例\n"
+    "markdown_extensions: [!!python/name:example.format '']\n"
+    "nav:\n  - 首页: index.md\n"
+    "plugins: [search]\n"
+)
+_MKDOCS_RENAMED = _MKDOCS_BASE.replace("首页", "主页")
+
+
+@pytest.mark.parametrize(
+    ("current_config", "other_paths", "expected_tier"),
+    [
+        (_MKDOCS_RENAMED, [], "light"),
+        (
+            _MKDOCS_RENAMED.replace("plugins:", "  - 指南: guide.md\nplugins:"),
+            [_ADMIN_ROUTER_SOURCE],
+            "light",
+        ),
+        (_MKDOCS_RENAMED, ["uv.lock"], "full"),
+        (_MKDOCS_RENAMED, ["justfile"], "full"),
+        (_MKDOCS_RENAMED.replace("search", "other"), [], "full"),
+        (_MKDOCS_RENAMED.replace("example.format", "example.other"), [], "full"),
+        (_MKDOCS_BASE.replace("示例", "新站点"), [], "full"),
+        (_MKDOCS_RENAMED + "nav: [other.md]\n", [], "full"),
+        (_MKDOCS_RENAMED.replace("nav:", "other:"), [], "full"),
+        ("nav: invalid", [], "full"),
+        ("nav: [", [], "full"),
+    ],
+)
+def test_ci_only_exempts_isolated_mkdocs_navigation(
+    fake_repo: Path, current_config: str, other_paths: list[str], expected_tier: str
+) -> None:
+    """导航前后的构建配置和其他路径都要独立判定，未知结构回退全量。"""
+    _write_repo_files(fake_repo, {"mkdocs.yml": current_config})
+    with pytest.MonkeyPatch.context() as patches:
+        patches.setattr(tiers, "_run_git", lambda *args: _MKDOCS_BASE)
+        tier, _ = tiers.ci_test_tier(["mkdocs.yml", *other_paths])
+    assert tier == expected_tier
+
+
+def test_nav_referenced_by_a_plugin_is_not_an_isolated_change(
+    fake_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """即使文本差异只在导航内部，也不能忽略通过别名改变的插件参数。"""
+    baseline = "nav: &pages [index.md]\nplugins: [{example: {pages: *pages}}]\n"
+    monkeypatch.setattr(tiers, "_run_git", lambda *args: baseline)
+    _write_repo_files(fake_repo, {"mkdocs.yml": baseline.replace("index.md", "other.md")})
+    assert tiers.ci_test_tier(["mkdocs.yml"])[0] == "full"
+
+
+def test_ci_tier_reads_real_pr_base_and_preserves_deleted_config(
+    fake_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """用两次临时提交复现干净的 PR 检出，再检查删除配置和丢失基线。"""
+    for git_variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(git_variable, raising=False)
+    monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "HEAD^1")
+    tiers._run_git("init", "--quiet", check=True)
+    for config in (_MKDOCS_BASE, _MKDOCS_RENAMED):
+        _write_repo_files(fake_repo, {"mkdocs.yml": config, "docs/导航.md": config})
+        tiers._run_git("add", "mkdocs.yml", "docs", check=True)
+        tiers._run_git(
+            "-c",
+            "user.name=guard",
+            "-c",
+            "user.email=guard@example.com",
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            "docs",
+            check=True,
+        )
+    assert tiers.main(["ci-tier"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "tier=light\n"
+    assert "仅修改导航" in captured.err
+
+    (fake_repo / "mkdocs.yml").unlink()
+    assert tiers.main(["ci-tier"]) == 0
+    assert capsys.readouterr().out == "tier=full\n"
+    monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "missing-base")
+    _write_repo_files(fake_repo, {"mkdocs.yml": _MKDOCS_RENAMED})
+    assert tiers.main(["ci-tier"]) == 0
+    assert capsys.readouterr().out == "tier=full\n"
+
+    monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "HEAD")
+    tiers._run_git("mv", "mkdocs.yml", "docs/config.md", check=True)
+    assert tiers.main(["ci-tier"]) == 0
+    assert capsys.readouterr().out == "tier=full\n"
+
+
 def test_base_ref_adds_committed_changes_for_a_clean_ci_checkout(
     fake_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -646,6 +737,6 @@ def test_base_ref_adds_committed_changes_for_a_clean_ci_checkout(
 def test_ci_tier_falls_back_to_full_unless_every_change_maps_to_tests(
     change_paths: list[str], expected_tier: str
 ) -> None:
-    """只有改动全是 src/backend 或 tests 下的 Python 且不碰全局影响面时才走轻量档。"""
+    """除单独验证的导航改动外，轻量档只接受指定目录的非全局 Python 改动。"""
     tier, _reasons = tiers.ci_test_tier(change_paths)
     assert tier == expected_tier

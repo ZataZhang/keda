@@ -1544,6 +1544,13 @@ test type="local": _check-completion
         exit "$pytest_exit_code"
     fi
 
+    # 只复用本地默认范围的成功测试。缓存失败不得影响测试结果或提交标记。
+    if [ "$is_ci" -eq 0 ] && [ "{{type}}" = local ] && [ "${local_test_target:-}" = tests/ ] \
+        && [ -f .testmondata ] && [ -f scripts/shared/worktree/testmon_seed.py ]; then
+        uv run --no-sync python scripts/shared/worktree/testmon_seed.py publish \
+            || echo "⚠️ 更新 testmon 预热快照失败，下次建工作树时可能需要重新采集。"
+    fi
+
     # Write flag after tests pass, binding branch, HEAD and effective tree.
     # Effective tree includes only files that may enter test/lint, excluding
     # docs, images and other unrelated types so .md edits don't trigger retest.

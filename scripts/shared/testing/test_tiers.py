@@ -36,6 +36,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import yaml
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 CORE_SET_PATH = PROJECT_ROOT / "tests" / "core_set.txt"
 BASELINE_PATH = PROJECT_ROOT / ".test_durations.json"
@@ -77,8 +79,7 @@ GLOBAL_IMPACT_PREFIXES = ("src/backend/shared/", "tests/fixtures/")
 
 # 设置后 ``changed_working_paths`` 额外采集 ``git diff <基线> HEAD``，供 CI 的 PR 轻量档使用。
 BASE_REF_ENV_VAR = "TEST_TIERS_BASE_REF"
-# PR 轻量档只在改动全部落在这两处 Python 代码时成立：其余文件（justfile、模板、迁移、
-# 脚本、workflow 等）没有可靠的"改动 → 测试"映射，宁可跑全量也不给假绿。
+# 除了由严格文档构建覆盖的导航改动，轻量档仅接受以下目录里的 Python 文件。
 CI_LIGHT_TIER_PREFIXES = ("src/backend/", "tests/")
 
 STOPWORD_TOKENS = frozenset(
@@ -125,21 +126,14 @@ def _relative_display(path: Path) -> str:
         return str(path)
 
 
-def _run_git(*arguments: str) -> str:
-    """执行 git 命令并返回 stdout，失败时返回空串。
-
-    Args:
-        *arguments: 传给 ``git`` 的参数序列。
-
-    Returns:
-        命令标准输出；仓库不可用或命令非零退出时为空串。
-    """
+def _run_git(*arguments: str, check: bool = False) -> str:
+    """返回 Git 标准输出。失败时默认返回空串，CI 采集改动时向上抛错。"""
     completed = subprocess.run(
         ["git", *arguments],
         cwd=PROJECT_ROOT,
         capture_output=True,
-        text=True,
-        check=False,
+        encoding="utf-8",
+        check=check,
     )
     return completed.stdout if completed.returncode == 0 else ""
 
@@ -444,17 +438,16 @@ def _tokenize(path_stem: str) -> set[str]:
     return words
 
 
-def changed_working_paths() -> list[str]:
-    """收集当前工作区里所有算作代码变更的文件。
+def changed_working_paths(*, for_ci: bool = False) -> list[str]:
+    """按本地选测、CI 分档和提交门禁共用的排除规则收集变更。
 
-    本函数是"什么算改动"的唯一实现：``tests/conftest.py`` 的本地档并集、
-    ``just test-changed`` 的映射、以及提交门禁的排除口径都必须走同一份判断，否则
-    三处对"改了什么"的理解会各自漂移——而仓库的重复检测 hook 也会把复制的那份挑出来。
+    Args:
+        for_ci: CI 判档时保留删除记录，且不能把采集失败当作没有改动。
 
     Returns:
-        相对仓库根的路径列表，已剔除纯文档/图片类文件与不存在的文件。
+        相对仓库根的路径列表，已剔除纯文档和图片。
     """
-    diff_commands = [
+    path_commands = [
         ("diff", "--name-only", "HEAD"),
         ("diff", "--name-only", "--cached"),
     ]
@@ -462,21 +455,21 @@ def changed_working_paths() -> list[str]:
     # 这段也算进来，PR 轻量档与本地档因此共用同一份"什么算改动"。
     base_ref = os.environ.get(BASE_REF_ENV_VAR, "").strip()
     if base_ref:
-        diff_commands.append(("diff", "--name-only", base_ref, "HEAD"))
+        path_commands.append(("diff", "--name-only", base_ref, "HEAD"))
+    # 直接读取原始路径，防止 Git 给中文文档路径加引号后绕过后缀过滤。
+    path_commands.append(("ls-files", "--others", "--exclude-standard"))
     raw_paths = set()
-    for diff_args in diff_commands:
-        raw_paths.update(filter(None, _run_git(*diff_args).splitlines()))
-    raw_paths.update(
-        filter(None, _run_git("ls-files", "--others", "--exclude-standard").splitlines())
-    )
-    change_paths: list[str] = []
-    for candidate in sorted(raw_paths):
-        if TEST_EXCLUDED_SUFFIX_PATTERN.search(candidate):
-            continue
-        if not (PROJECT_ROOT / candidate).is_file():
-            continue
-        change_paths.append(candidate)
-    return change_paths
+    for command, *arguments in path_commands:
+        # CI 需要同时看到重命名前后的路径，尤其是配置移入文档目录的情况。
+        flags = ("-z", "--no-renames") if for_ci and command == "diff" else ("-z",)
+        raw_paths.update(_run_git(command, *flags, *arguments, check=for_ci).split("\0"))
+    return [
+        path
+        for path in sorted(raw_paths)
+        if path
+        and not TEST_EXCLUDED_SUFFIX_PATTERN.search(path)
+        and (for_ci or (PROJECT_ROOT / path).is_file())
+    ]
 
 
 def changed_test_paths(change_paths: list[str] | None = None) -> list[str]:
@@ -500,16 +493,12 @@ def changed_test_paths(change_paths: list[str] | None = None) -> list[str]:
     )
 
 
-def _is_global_impact(change_path: str) -> bool:
-    """判断单个变更路径是否属于「影响面无法收窄」的类别。
-
-    Args:
-        change_path: 相对仓库根的变更路径。
-
-    Returns:
-        命中全局影响清单时为 True。
-    """
-    return change_path in GLOBAL_IMPACT_PATHS or change_path.startswith(GLOBAL_IMPACT_PREFIXES)
+def _has_global_impact(change_paths: list[str]) -> bool:
+    """本地映射和 CI 分档共用全局影响清单，判档时无需扫描整个测试目录。"""
+    return any(
+        path in GLOBAL_IMPACT_PATHS or path.startswith(GLOBAL_IMPACT_PREFIXES)
+        for path in change_paths
+    )
 
 
 def select_changed_tests(change_paths: list[str]) -> tuple[list[str], bool, list[str]]:
@@ -532,7 +521,7 @@ def select_changed_tests(change_paths: list[str]) -> tuple[list[str], bool, list
     test_files = _existing_test_files()
     selected: set[str] = set()
     reasons: list[str] = []
-    needs_full_run = any(_is_global_impact(change_path) for change_path in change_paths)
+    needs_full_run = _has_global_impact(change_paths)
     if needs_full_run:
         reasons.append(
             "变更命中全局影响面（conftest / pytest.ini / shared / 依赖锁），本地档需配全量复核"
@@ -563,11 +552,38 @@ def select_changed_tests(change_paths: list[str]) -> tuple[list[str], bool, list
     return sorted(selected), needs_full_run, reasons
 
 
+def _mkdocs_outside_nav(source: str) -> tuple[str, str]:
+    """只解析节点位置，不构造 !!python/name 等对象。别名可能把导航改动传给插件。"""
+    root = yaml.compose(source, Loader=yaml.SafeLoader)
+    if not isinstance(root, yaml.MappingNode) or any(
+        isinstance(token, yaml.tokens.AliasToken)
+        for token in yaml.scan(source, Loader=yaml.SafeLoader)
+    ):
+        raise ValueError("无法独立比较顶层导航")
+    (nav,) = [value for key, value in root.value if key.value == "nav"]
+    if not isinstance(nav, yaml.SequenceNode) or nav.tag != "tag:yaml.org,2002:seq":
+        raise ValueError("顶层 nav 必须是列表")
+    return source[: nav.start_mark.index], source[nav.end_mark.index :]
+
+
+def _is_mkdocs_nav_only_change() -> bool:
+    """对照 PR 基线和实际检出内容，任一端缺失或无法解析时保留全量检查。"""
+    base_ref = os.environ.get(BASE_REF_ENV_VAR, "").strip() or "HEAD"
+    try:
+        config_path = PROJECT_ROOT / "mkdocs.yml"
+        if config_path.is_symlink():
+            return False
+        previous = _run_git("show", f"{base_ref}:mkdocs.yml")
+        current = config_path.read_text(encoding="utf-8")
+        return previous != current and _mkdocs_outside_nav(previous) == _mkdocs_outside_nav(current)
+    except (OSError, ValueError, yaml.YAMLError, RecursionError):
+        return False
+
+
 def ci_test_tier(change_paths: list[str]) -> tuple[str, list[str]]:
     """决定 CI 的 PR 检查跑轻量档还是全量档。
 
-    轻量档 = 本地核心档口径（名单 ∪ 改动测试 ∪ src 映射测试），全量档由合入 main 后的
-    CI 兜底。只要有一个改动无法可靠映射到测试，就整体回退全量档。
+    严格文档构建覆盖纯导航改动。其余文件仍按原有影响面判定。
 
     Args:
         change_paths: 相对仓库根的变更文件列表（已剔除文档类文件）。
@@ -575,16 +591,21 @@ def ci_test_tier(change_paths: list[str]) -> tuple[str, list[str]]:
     Returns:
         ``(档位, 原因列表)``，档位为 ``"light"`` 或 ``"full"``。
     """
-    _selected, needs_full_run, _reasons = select_changed_tests(change_paths)
-    if needs_full_run:
+    if _has_global_impact(change_paths):
         return "full", ["变更命中全局影响面（conftest / pytest.ini / shared / 依赖锁）"]
-    unmapped_paths = [
-        change_path
-        for change_path in change_paths
-        if not (change_path.endswith(".py") and change_path.startswith(CI_LIGHT_TIER_PREFIXES))
-    ]
-    if unmapped_paths:
-        return "full", [f"{change_path} 无法映射到测试" for change_path in unmapped_paths]
+    reasons = []
+    for change_path in change_paths:
+        if change_path.endswith(".py") and change_path.startswith(CI_LIGHT_TIER_PREFIXES):
+            continue
+        if change_path == "mkdocs.yml":
+            if not _is_mkdocs_nav_only_change():
+                reasons.append("mkdocs.yml 无法确认仅修改顶层导航")
+        else:
+            reasons.append(f"{change_path} 无法映射到测试")
+    if reasons:
+        return "full", reasons
+    if "mkdocs.yml" in change_paths:
+        return "light", ["mkdocs.yml 仅修改导航，由严格文档构建验证"]
     return "light", [f"{len(change_paths)} 个改动均可映射到测试"]
 
 
@@ -822,14 +843,11 @@ def _handle_changed(args: argparse.Namespace) -> int:
 
 
 def _handle_ci_tier(_args: argparse.Namespace) -> int:
-    """处理 ``ci-tier``：向 stdout 打印 ``tier=light|full``，原因写 stderr。
-
-    输出格式可直接追加进 ``$GITHUB_OUTPUT``。
-
-    Returns:
-        进程退出码。
-    """
-    tier, reasons = ci_test_tier(changed_working_paths())
+    """stdout 只写供 ``$GITHUB_OUTPUT`` 使用的档位，原因写入 stderr。"""
+    try:
+        tier, reasons = ci_test_tier(changed_working_paths(for_ci=True))
+    except (OSError, subprocess.CalledProcessError, UnicodeError):
+        tier, reasons = "full", ["无法可靠采集 Git 改动，回退全量档"]
     for reason in reasons[:12]:
         print(f"  · {reason}", file=sys.stderr)
     print(f"tier={tier}")

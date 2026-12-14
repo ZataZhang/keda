@@ -112,9 +112,13 @@ PR 上反复跑全量（约 6 分钟）会把每次小改动的反馈拉长、�
 测试，全量放到合入 main 之后：
 
 - `Choose test tier` 步骤调用 `scripts/shared/testing/test_tiers.py ci-tier`，以
-  `TEST_TIERS_BASE_REF=HEAD^1`（PR 合并提交的第一父提交，即目标分支）为基线收集改动。改动
-  **全部**是 `src/backend/` 或 `tests/` 下的 Python 文件、且不碰全局影响面（`tests/conftest.py`、
-  `pyproject.toml`、`uv.lock`、`src/backend/shared/` 等）时走轻量档，否则走全量档。
+  `TEST_TIERS_BASE_REF=HEAD^1`（PR 合并提交的第一父提交，即目标分支）为基线收集改动。
+  排除文档和图片后，`src/backend/` 或 `tests/` 下的 Python 文件可走轻量档。命中全局影响面
+  （`tests/conftest.py`、`pyproject.toml`、`uv.lock`、`src/backend/shared/` 等）仍走全量档。
+- 根目录 `mkdocs.yml` 仅修改已有的顶层 `nav` 列表时，可单独或与上述轻量改动一起走轻量档。
+  两档都运行 `uv run mkdocs build --strict`。插件、主题、扩展等配置变化，新增或删除配置文件，
+  以及无法可靠比较的情况（基线缺失、YAML 解析失败、别名、重复导航键）均回退全量档。
+  其他无法映射的文件仍会触发全量档。CI 保留删除记录，本地选测只选现存文件。
 - 轻量档用 testmon 选测试：main 全量档以 `--testmon-noselect` 全跑并记录依赖数据，存进
   Actions cache（`testmon-main-<sha>`）；PR 恢复最近一份，再以 `--testmon` 只跑受影响的用例。
   缓存缺失时 testmon 没有基线、会自动全跑，只是慢、不会漏测。轻量档**不能带 `-m`**：带了
