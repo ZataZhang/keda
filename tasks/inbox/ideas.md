@@ -647,7 +647,7 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 待澄清：具体交付点是代码、Draft PR、合并还是部署；后台验证失败后报告并等待，还是按预算自动修复。此前“默认最多两轮修复”为 AI 建议，尚未确认。
 - 当前主需求边界：CLI 创建和管理节点与工作流，覆盖现有全部能力，工具支持监控、恢复与审计。该范围继续推进，交付顺序变体另行讨论。
 
-## 2026-12-02 13:09 · remote-ssh-and-docker-control <!-- idea-status: abandoned -->
+## 2026-12-02 13:09 · remote-ssh-and-docker-control (idea-legacy-15b09ef512d1-1) <!-- idea-status: abandoned -->
 
 > 现在keda 支持机器之间的 ssh 连接吗 ？
 
@@ -674,7 +674,7 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 建议观察窗口（AI 建议）：约一周后或积累足够同类调用时复查；样本不足则延长观察，尚未创建自动提醒。
 - 边界：本次仅调配置与记录复查任务；403 重复重试、收尾工作范围及恢复策略问题另行处理。证据基线位于 `~/.kedacode/process-logs/freshai/daemon-140ae2cd85cc.log` 及 freshai 的 `logs/agent-runner/issues/freshai/`。
 
-## 2026-12-06 13:12 · task-milestone-feedback-thread <!-- idea-status: pending -->
+## 2026-12-06 13:12 · task-milestone-feedback-thread (idea-legacy-629e34ae5306-1) <!-- idea-status: pending -->
 
 > 但是这个我其实还想到一个缺口，就是当前我们交互方案和实际工作之间有很大的差别， 我们人做工作的时候 ， 没做一部分任务会做反馈，但是这个就几乎没有反馈， 一直到任务完成，这个反馈我可以不看但是要有，而我有时候看了你的反馈，我才好知道要不要让你改行为， 你觉得呢？
 >
@@ -689,7 +689,7 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 待澄清：现阶段阶段性反馈的默认落点是 GitHub Issue/PR 评论、Console 任务详情，还是两者同步；触发反馈的具体里程碑节点清单。
 
 
-## 2026-12-06 16:01 · digital-employee-tiered-memory-promotion <!-- idea-status: pending -->
+## 2026-12-06 16:01 · digital-employee-tiered-memory-promotion (idea-legacy-c35fe4362dc3-1) <!-- idea-status: pending -->
 
 > 我觉得应该改成true ， 因为未来我要做数字员工的， 这个按理不能每次都要我审核
 >
@@ -704,7 +704,7 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 关联上下文：`#508`（PR `#509`，已合并 `17854a66`）、`#510`（Draft PR `#516` / `P1-FEAT-20261204-110547-kc-loop-memory-background-learning.md`），并与 `2026-12-06 13:12 · task-milestone-feedback-thread` 同属数字员工演进脉络。
 
 
-## 2026-12-08 14:29 · eval-driven-rsi-and-cost-baseline <!-- idea-status: pending -->
+## 2026-12-08 14:29 · eval-driven-rsi-and-cost-baseline (idea-legacy-146141593914-1) <!-- idea-status: pending -->
 
 > 我感觉我们的这套评测才是keda 的核心竞争力， 评测做好了 你才能方便改进， 并且做到后续的RSI和 数字员工
 >
@@ -728,7 +728,7 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 关联上下文：PR `#535` / `#537` / `#539`（`kc handoff`）、PR `#531`（Issue `#530` 中途改派实测）、[ROADMAP.md](../../ROADMAP.md)、[evaluation-ablation.md](../../docs/dev/evaluation-ablation.md)。
 
 
-## 2026-12-08 16:05 · digital-employee-chat-groups-and-memory <!-- idea-status: pending -->
+## 2026-12-08 16:05 · digital-employee-chat-groups-and-memory (idea-legacy-d636da1271f5-1) <!-- idea-status: pending -->
 
 > 对的， 我想要的是一个 聊天群组那样的东西， 我创建的数字员工就是一个单独的， 然后我可以给他们发布任务，比如我可以拉一个群组，也可以私聊一个员工， 然后他们自己之间也可以有一个小的群组 ，他们基于我给他们的任务， 自己去做决策
 >
@@ -747,7 +747,7 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 启动条件：先完成当前阶段的「稳定性验证 + `kc eval` 配对评测成本收益验证 + FreshAI 跨仓复用」，再逐步长出单员工异步图文反馈流与多员工群聊组织。
 
 
-## 2026-12-09 01:20 · validation-advisory-and-console-human-takeover <!-- idea-status: pending -->
+## 2026-12-09 01:20 · validation-advisory-and-console-human-takeover (idea-legacy-7be3986a0697-1) <!-- idea-status: pending -->
 
 > 我们的定位既然是Agent的IDE，那是不是可以把验证这一块改成只提醒不阻塞呢？或者其他方法可能我也没想好，那像这种阻塞，按理说最好是让人介入去修复这个问题。但是现在好像也没有这样的机制，那怎么办呢？
 
@@ -759,7 +759,7 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 启动条件：当前已完成策略层止血（摘除 `#148/#149/#150` 自动恢复、写入 `freshai` 巡检规则、清理 100% 失败的 fallback Agent）；待本轮稳定性验证收尾后，可单开小范围 PRD 落地 Console 阻塞卡片的 3 个接管动作。
 
 
-## 2026-12-09 16:20 · agent-controlled-publish-and-tool-node-verification <!-- idea-status: pending -->
+## 2026-12-09 16:20 · agent-controlled-publish-and-tool-node-verification (idea-legacy-4a71423e0621-1) <!-- idea-status: pending -->
 
 > 你说， 要不要让agent自己能够push ？ 只是让tool node 来检查它上一步是否成功？
 
@@ -809,3 +809,69 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 文档落点：[产品边界 · 主 Agent 与执行器调用边界](../../docs/project/product-boundaries.md#主-agent-与执行器调用边界)、[agent-runner · agent exec 边界](../../docs/guides/agent-runner.md)、[kedacode-operator setup-and-config](../../src/backend/engines/agent_runner/templates/skills/kedacode-operator/references/setup-and-config.md)、[agent-selection](../../docs/architecture/agent-selection.md)、[ROADMAP](../../ROADMAP.md) 脚注。
 - 重新评估 `kc agent exec` 可选进度/流式机读协议的条件：生产里 adhoc 大量经 `agent exec`，且因无增量反馈导致重复 spawn、超时或 measurable 成本浪费。
 - 当前结论：不开 PRD；主线仍是 Issue 交付链 + handoff + 评测。
+
+## 2026-12-14 10:16 · tool-node-recovery (idea-20261214101610-351e23) <!-- idea-status: pending -->
+
+> 我们不是分了不同的node ，我感觉这类的tool node 都应该具备这样的能力吧
+
+**AI 派生（非用户原话）**
+- 背景：[ZataTree #27](https://github.com/ZataZhang/ZataTree/issues/27) 已生成通过验证的提交，[PR #28](https://github.com/ZataZhang/ZataTree/pull/28) 的 head 与检查点一致。读取 Issue 评论超时后任务进入 agent/failed，后续每日任务因前一张票未关闭而跳过。
+- 收敛结论：工具声明操作能否安全重试及如何核对副作用，框架统一管理有限退避、检查点和到期唤醒。只读瞬时故障可重试，写入结果未知时先对账，无法确认时保留现场。权限或参数错误直接报告。
+- 首步：对照 workflow_execution.py 的 retry_budget 和中断恢复逻辑，检查旧 runner 的 Direct PR 交接路径。复现读取评论超时后恢复，验证 daemon 重启后能接续原 PR，不重复创建 PR 或调用已完成的编码 Agent。超时异常丢失分类的具体分支待复现。
+
+## 2026-12-14 13:14 · eval-governed-self-improvement (idea-20261214131402-8aba9b) <!-- idea-status: pending -->
+
+> 你说的对，3个，同时eval 保证可验证
+>
+> 我同意你的观点
+
+**AI 派生（非用户原话）**
+- 对话脉络延续 `2026-12-08 14:29 · eval-driven-rsi-and-cost-baseline`。用户希望减少任务失败后的人工接管。复盘 #599 后，用户确认自主交付、自我改进和数字员工协作三个方向都要发展，Eval 贯穿其中。随后讨论了由谁决定系统可以修改什么，用户认可下述治理方向。
+- Keda 可在已有授权内从实际失败中提取可复现案例，提出改进、实现候选方案、运行新旧版本对照并提交 PR。维护者保留修改核心目标、扩大权限和变更评测标准的决定权。候选方案不得自行改变评判自身的题目、判分规则或通过阈值。
+- Eval 比较不同策略的效果。具体交付仍须核对真实入口、目标提交和独立验收证据。评测通过不授予自动合并、部署或新增预算的权限。
+- 建议先回放 #599 中工作树未变、相同检查反复失败的情形。固定任务与预算，比较重复验证次数、实际交付结果和被迫接管时间。再加入环境已恢复的对照，确保能继续交付。具体自动生效范围与回滚条件待定。
+
+## 2026-12-14 15:00 · standalone-workflow-memory-eval (idea-20261214150022-c2e418) <!-- idea-status: in_progress -->
+
+> 是的， 人应该尽量不要在中间介入，减少人的中途接管
+>
+> 是的，不过经验沉淀应该是异步的吧， 不在这个流程里面
+>
+> 同意，而且我最近在做 kc 的eval ，是不是要把记忆的这个一套也要能被eval 给验证
+
+**AI 派生（非用户原话）**
+- 对话脉络：从 EP01 多轮选题返工讨论到独立工作流。核查发现现有记忆登记依赖 Loop 工单，既有开发题对照又明确关闭了记忆。延续 2026-12-14 13:14 的评测方向。
+- 方案：让独立工作流按需接入现有后台学习。用同一份历史、不同的新任务检验经验迁移，按相同探测题成对比较读取开关。单列误用、成本和被迫接管，避免把写入成功当成任务收益。
+
+## 2026-12-15 01:18 · 跨项目同类缺陷检查（Keda Checks） (idea-20261215011805-0a12a4) <!-- idea-status: pending -->
+
+> 我突然想到我们的这个keda存在一个价值，就是我们沉淀发现一个错误，那我们在一个新的项目上面，就可以不要再犯这个错误。你理解我的意思吗？那这个其实是可能一个跨项目的沉淀。甚至可能是我A公司做的一些东西，那我这个东西甚至可以卖给B公司。你觉得呢？
+>
+> 我觉得可能这并不仅仅是一个记忆，而是一个检查点。那应该要让AI检查这些事情。对不对？
+
+**AI 派生（非用户原话）**
+- 背景：TransMaster 本地 MinIO 与生产阿里云 OSS 的寻址方式有差异。本地测试通过，仍需核对目标环境下的链接生成与预签名下载。
+- 产品假设：一次修复后提炼适用条件、反例与验证方法，让 AI 主动排查其他已授权仓库，并在新项目相关变更时复用。报告区分发现缺陷、通过、证据不足和不适用，给出可核对的依据。
+- 首轮建议：先手写一条 S3 检查点，在另一仓库的历史缺陷版本和正确实现上做盲测。固定模型和预算，对比常规审查、通用提示和专项检查点，记录额外发现、误报和复核成本。可沿用 2026-12-14 15:00 工作流记忆评测的配对方法。
+- 待验证：团队是否愿为跨仓排查和复验付费。企业经验默认私有，跨企业授权与交易留作后续探索。
+
+## 2026-12-15 03:26 · 按代码变更选择检查点（Keda Checks） (idea-20261215032644-7c4088) <!-- idea-status: pending -->
+
+> 我在想，如果是这样，那积累了比如说10万条的Checklist，那我们是不是可以通过决策模型去判断我们有一次的修改是不是符合这个检查？
+
+**AI 派生（非用户原话）**
+- 关联：延续 2026-12-15 01:18「跨项目同类缺陷检查」（idea-20261215011805-0a12a4）。10 万条是设想的规模。
+- 核心问题：针对一次变更，先结合修改意图、依赖和部署环境选出适用的检查点，再由 Agent 核对实现是否满足要求并给出证据。选择时兼顾风险与执行预算。
+- 首轮建议：用历史缺陷和正确实现做对照，在小规模检查库中比较全量检查与按需选择。分别记录该选却漏选、已选却未检出、误报和成本，并抽查被跳过的条目。
+- 待验证：先用现有模型和检索建立基线，根据漏检、延迟和成本决定是否训练专用决策模型。
+
+## 2026-12-15 03:35 · 模型变强后，Keda 应该保留什么（Checks 与 Eval） (idea-20261215033512-358acc) <!-- idea-status: pending -->
+
+> 但是我有个害怕的点，就是大模型会不会哪天发展到它什么都知道？
+
+**AI 派生（非用户原话）**
+- 关联：延续 2026-12-15 01:18「跨项目同类缺陷检查」（idea-20261215011805-0a12a4）和 03:26「按代码变更选择检查点」（idea-20261215032644-7c4088）。
+- 战略风险：模型可能掌握通用工程知识，编程工具也可能集成跨仓记忆、规则选择与验证。检查点数量不能证明 Keda 有长期价值。
+- 沉淀方向：保留可跨模型复用的真实工程案例，记录业务约束、部署环境、故障触发条件、修复过程、验证方法、结果证据与上线反馈。同一案例可用于生成检查点、回归测试和模型评测题。
+- 验证建议：模型升级时，用留出的历史故障和正确实现，固定环境、权限与预算，对照开启和关闭专项检查的结果。比较漏检、误报、人工复核时间和每次合格交付成本。若某项可选检查在目标模型和场景下持续没有额外收益，建议停用并保留案例供以后复测。企业明确要求的必检项仍按约定执行。
+- 长期判断：即使基础模型继续进步，也要能用真实结果回答，Keda 帮团队多发现了哪些问题、节省了多少工作，以及哪些环节已经可以省去。
