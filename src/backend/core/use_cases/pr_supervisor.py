@@ -40,7 +40,6 @@ from backend.core.use_cases.agent_runner_failure import (
     is_provider_capacity_failure,
 )
 
-# 补丁 3 / 补丁 4 的实现按职责拆到同级子模块（整文件 1000 非空行硬上限）：
 # pr_supervisor_diff.py 负责 diff 分层，pr_supervisor_findings.py 负责跨 cycle finding。
 from backend.core.use_cases.pr_supervisor_diff import (
     _build_layered_diff,
@@ -55,6 +54,7 @@ from backend.core.use_cases.pr_supervisor_messages import (
     build_conflict_resolution_prompt,
     build_supervisor_result_comment,
 )
+from backend.core.use_cases.pr_supervisor_crash import SupervisorCrashStats
 from backend.core.use_cases.pr_supervisor_repair import execute_repair
 from backend.core.use_cases.agent_invocation_tracing import (
     PHASE_SUPERVISOR,
@@ -917,6 +917,7 @@ def run_post_pr_supervisor_cycle(
     )
     response_text = ""
     crash_exit_code: int | None = None
+    crash_stats = SupervisorCrashStats()
     chosen_agent = supervisor_agent
     result: CommandResult | None = None
     for candidate_index, candidate_agent in enumerate(supervisor_candidates):
@@ -924,6 +925,7 @@ def run_post_pr_supervisor_cycle(
         candidate_model_selection = drop_model_selection_for_agent(candidate_agent, model_selection)
         candidate_crash_exit_code: int | None = None
         for attempt in range(1, max_attempts + 1):
+            crash_stats.record_invocation()
             # 候选前进过就是换执行器回退；同一候选内的 attempt 前进是原地重试。
             # 两种都新建独立 invocation 并以 retry_of 关联，绝不合并成一条记录。
             if candidate_index > 0:
@@ -966,12 +968,16 @@ def run_post_pr_supervisor_cycle(
                     break
                 candidate_crash_exit_code = exc.returncode
                 # 额度/限流在同一 agent 上重试无意义：直接顺延下一个候选。
-                if is_provider_capacity_failure(exc) and not is_last_candidate:
+                if is_provider_capacity_failure(exc):
+                    chosen_agent = candidate_agent
+                    crash_stats.record_capacity_failure(candidate_agent, attempt, is_last_candidate)
                     _logger.warning(
-                        "Supervisor agent '%s' provider is out of capacity for Issue #%d; "
-                        "switching to the next candidate.",
+                        "Supervisor agent '%s' provider is out of capacity for Issue #%d; %s.",
                         candidate_agent,
                         issue.number,
+                        "ending the candidate chain"
+                        if is_last_candidate
+                        else "switching to the next candidate",
                     )
                     break
                 _logger.warning(
@@ -1031,13 +1037,7 @@ def run_post_pr_supervisor_cycle(
 
     if crash_exit_code is not None:
         raw_action_result = SupervisorActionResult(
-            action="mark_failed",
-            summary=(
-                "Supervisor agent infrastructure failure: the agent process "
-                f"exited with code {crash_exit_code} and produced no JSON "
-                f"decision after {max_attempts} attempt(s); this is likely an "
-                "API or network error rather than a review decision."
-            ),
+            action="mark_failed", summary=crash_stats.failure_summary(crash_exit_code)
         )
     else:
         raw_action_result = parse_supervisor_action(response_text)

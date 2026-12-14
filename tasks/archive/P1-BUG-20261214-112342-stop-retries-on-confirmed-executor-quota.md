@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⬜ **验收状态**：未开工。本行是 §9 Acceptance Checklist 的投影。
+> ⏸️ **验收状态**：验证阻塞。本行是 §9 Acceptance Checklist 的投影。
 
 Part A 核对切换条件。Part B 说明错误识别、现有候选选择与隔离验证。
 
@@ -242,7 +242,7 @@ flowchart LR
 
 ### Documentation Acceptance
 
-- [ ] 指南明确同轮边界，保留定向测试、本地核心测试与文档构建结果。
+- [x] 指南明确同轮边界，保留定向测试、本地核心测试与文档构建结果。
 
 ## 10. Functional Requirements
 
@@ -268,8 +268,44 @@ flowchart LR
 
 ### Final Reconciliation
 
-- Interpretation: 待核对同轮切换范围。
-- Public behavior and contracts: 待核对分类和退出语义。
-- Related PRD status: 待核对原回退链。
-- Requirements and risks: 待核对最终树证据。
-- Reconciled differences: 未开工，尚未对账。
+- Interpretation: 实现限于当前轮次，复用已授权候选、切换预算和监督决定优先级。
+- Public behavior and contracts: 未改公共 CLI 字段；真实额度沿现有 provider-capacity 路径处理，监督终态摘要只报告实际调用次数。
+- Related PRD status: 沿用既有执行器回退链与分域恢复，不新增跨任务状态。
+- Requirements and risks: 分类与监督用例、基线负控、本地核心测试、定向测试、ci-local 和严格文档构建均已运行；rv-1 隔离 `kc run` 与 SQLite 新进程读回已通过执行侧验证，仍待独立 verifier；rv-2 daemon 和 rv-3 干扰/有效决定真实入口仍未完成。
+- Reconciled differences: 已拆出监督崩溃统计模块，使 `pr_supervisor.py` 保持在 1000 非空行上限；无行为范围变更。
+- Validation blocker: rv-1 已通过隔离真实 `kc run`、Git/SQLite 与新进程尝试账本读回；仍缺 verifier 独立复核。rv-2 未通过指定的 `kc daemon run` 真实入口、末位/零切换预算与普通崩溃对照，rv-3 未通过 Issue 2056 干扰文本、普通重试和有效监督决定的完整发布后流程。现有 use-case 红绿证据不能替代这些剩余入口验证。
+- Validation follow-up: 继续 GitHub Issue #611 的 PRD 验证工作：先由独立 verifier 复核 rv-1 的 `rv-1-real-cli.txt` 与脚本；再按 `tasks/evidence/P1-BUG-20261214-112342-stop-retries-on-confirmed-executor-quota/P1-BUG-20261214-112342-stop-retries-on-confirmed-executor-quota.verification-plan.md` 补齐 rv-2 与 rv-3 隔离真实入口、SQLite/PR 状态新进程读回及负控，通过后仅勾选有证据的 executor-owned 项。
+
+## Change Log
+
+### 完成实现并登记真实入口验证阻塞
+- Type: evidence / implementation
+- Before: banner 为 `⬜ 未开工`；PRD 没有实现结果或验证结论。
+- After: 实现 mcode 中文 Token Plan 额度分类、监督末位额度立即终止与实际调用次数摘要；登记 use-case 层 red/green 证据及尚未完成的真实入口验证。
+- Reason: 完成剩余实现，并明确区分已执行的组件证据和必选真实入口验收。
+- Impact: 不改变候选权限、切换预算、有效监督决定或其他失败策略；rv-1 至 rv-3 保持未勾选，状态为 `⏸️ 验证阻塞`。
+- Review: executor recorded; awaiting isolated real-entry validation and independent verifier.
+
+### 记录文档验收证据
+- Type: evidence
+- Before: Documentation Acceptance 尚未勾选。
+- After: 根据更新后的执行器指南、定向测试、本地核心档与严格文档构建记录，勾选 Documentation Acceptance。
+- Reason: 该项要求的边界说明和验证结果均已实际完成并收录在证据报告。
+- Impact: 仅解决文档验收项；Behavior Acceptance 与 rv-1 至 rv-3 的真实入口验收仍保持未完成。
+- Review: executor evidence recorded; independent verifier still pending.
+
+### 记录 rv-1 隔离真实 CLI 证据
+- Type: evidence
+- Before: rv-1 仅有分类 use-case 探针，CLI 与 SQLite 状态读回仍阻塞。
+- After: 隔离 `kc run` 中 mcode 调用一次后切到 codex；新进程读回一条 `provider_capacity` 尝试，codex 保留并完成 mcode 已有工作。rv-1 等待独立 verifier 复核。
+- Reason: 提升首个候选切换验收的入口保真度，并保存可复跑的负控与修复后输出。
+- Impact: 不改变实现范围或验收标准；rv-2、rv-3 及人审项继续未完成，状态仍为验证阻塞。
+- Review: executor evidence recorded; independent verifier and remaining realistic scenarios pending.
+
+### 修正验证阻塞字段名
+- Type: evidence
+- Before: Final Reconciliation 使用 `Validation Follow-up`，未匹配 PRD Machine Contract 要求的规范字段名。
+- After: 更正为 `Validation follow-up`，并保留具体阻塞项与后续验证步骤。
+- Reason: 使验证阻塞状态可由 PRD 检查器正确识别。
+- Impact: 仅修正字段标签大小写，不改变验收范围、证据要求或状态。
+- Review: executor recorded; archive-readiness checker rerun required.

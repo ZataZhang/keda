@@ -2682,6 +2682,8 @@ Issue 执行失败后会被标记为 `agent/failed`，runner 不会再自动处�
    分类时不会把子进程命令行或结构化流式输出中的 `[agent tool]` 工具调用当成失败原因；多行工具事件的每一行都会带上该标记，空行和命令中看似错误的文本也属于工具调用。路径中的 Issue 编号也不按 HTTP 状态码匹配。超时仍按超时处理，捕获到的真实供应商错误仍参与容量判断。
 5. **不切换的情况**：安全违规（禁改路径、分支异常）等不可恢复错误换谁都失败，runner 直接停止、不浪费配额。依赖环境阻塞同理：失败能归因到 worktree 依赖准备记录里的缺失可执行文件（或验证命令以 127 / `command not found` 结束）时，缺的是**主机工具链**而不是某个 agent 的能力，runner 不换人，直接落 `agent/blocked`。
 
+mcode 的 `mcode exec failed: ... 已达到 Token Plan 用量上限` 属于执行器真实额度错误；仅从本次调用捕获的错误输出识别，不扫描工具引用或 Issue 编号。它会立即跳过当前候选余下重试，沿现有候选顺序和切换预算继续；监督阶段若没有有效决定且已无候选，则立即结束本轮，并在摘要分别报告末位候选调用次数与候选链总调用次数。普通网络错误仍按原崩溃重试策略执行。
+
 `agent_fallback_order` 默认包含 `["claude", "kimi", "codex"]`，主 agent 失败后会依次尝试链中的下一个可用 agent。未安装的 agent（命令不存在）会被自动跳过。将 `agent_fallback_order` 设为空列表即可关闭跨 agent fallback，回退到单 agent 行为。所有尝试（含跨 agent）都会汇总进失败评论的 **Attempt History** 表，表格包含 **Started (UTC)**（本轮开始时间）、**Agent**（执行 agent）、**Duration**（耗时）和 **Detail**（失败摘要）列；同时每轮 attempt 会实时写入本地 SQLite 运行历史库的 `attempt_records` 表，并更新 GitHub Issue 上一条带 `<!-- kc:attempt-history -->` marker 的增量评论。该实时评论按 `(repo_id, issue_number)` 从 SQLite 轨迹整表重渲染，因此跨 agent fallback 和重新 claim 都会**追加**到同一张表，不会把上一个 agent 的历史行覆盖掉；轨迹超过 50 行时只保留最近 50 行，并在表格上方注明 `Older attempts omitted`。
 
 配置示例见上文 `[agent_runner.runner]`：`agent_fallback_order` / `max_agent_switches` / `transient_retry_attempts` / `transient_retry_delay_seconds` / `timeout_resume_attempts`。

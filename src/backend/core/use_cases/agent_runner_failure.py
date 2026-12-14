@@ -457,6 +457,13 @@ _PROVIDER_CAPACITY_HINT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# mcode 的中文 Token Plan 提示只在自身失败前缀之后才是额度信号；裸中文、
+# 工具引用、Issue 编号和成功输出不能触发执行器切换。
+_MCODE_TOKEN_PLAN_LIMIT_PATTERN = re.compile(
+    r"mcode exec failed:.*?已达到\s*Token Plan\s*用量上限",
+    re.IGNORECASE | re.DOTALL,
+)
+
 #: Transient network / transport signatures. These are worth retrying with the
 #: same agent because re-issuing the request frequently succeeds.
 _TRANSIENT_HINT_PATTERN = re.compile(
@@ -528,7 +535,11 @@ def is_provider_capacity_failure(exc: BaseException) -> bool:
     Returns:
         ``True`` when the exception text matches a provider-capacity signature.
     """
-    return _PROVIDER_CAPACITY_HINT_PATTERN.search(_failure_text(exc)) is not None
+    failure_text = _failure_text(exc)
+    return (
+        _PROVIDER_CAPACITY_HINT_PATTERN.search(failure_text) is not None
+        or _MCODE_TOKEN_PLAN_LIMIT_PATTERN.search(failure_text) is not None
+    )
 
 
 def is_transient_failure(exc: BaseException) -> bool:

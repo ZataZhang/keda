@@ -3123,10 +3123,17 @@ class _SupervisorDispatchRunner(FakeProcessRunner):
 
     _AGENT_BINS = ("codex", "claude", "kimi", "qoder", "codebuddy", "pi", "opencode")
 
-    def __init__(self, *, crashing: set[str], decision_stdout: str) -> None:
+    def __init__(
+        self,
+        *,
+        crashing: set[str],
+        decision_stdout: str,
+        crash_output: str = "API Error: 400 Invalid request Error",
+    ) -> None:
         super().__init__()
         self._crashing = crashing
         self._decision_stdout = decision_stdout
+        self._crash_output = crash_output
 
     def run(
         self,
@@ -3148,7 +3155,7 @@ class _SupervisorDispatchRunner(FakeProcessRunner):
             raise subprocess.CalledProcessError(
                 returncode=1,
                 cmd=list(command),
-                output="API Error: 400 Invalid request Error",
+                output=self._crash_output,
                 stderr="",
             )
         if agent in self._AGENT_BINS:
@@ -3200,6 +3207,40 @@ def test_run_post_pr_supervisor_cycle_advances_to_next_candidate_after_crash_bud
     assert result.summary == "LGTM"
     # codex 用满 2 次尝试预算后才换 claude。
     assert _supervisor_agent_calls(runner) == ["codex", "codex", "claude"]
+
+
+def test_run_post_pr_supervisor_cycle_stops_last_candidate_on_quota_without_crash_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """末位候选明确报额度耗尽后只调用一次并报告实际调用数。"""
+    issue = IssueSummary(number=1, title="T", url="U", body="B", labels=())
+    runner = _SupervisorDispatchRunner(
+        crashing={"kimi", "claude"},
+        decision_stdout="{}",
+        crash_output="mcode exec failed: The run failed: 已达到 Token Plan 用量上限 (2056)",
+    )
+    _patch_supervisor_sleep(monkeypatch)
+    config = AppConfig(
+        runner=RunnerConfig(agent_fallback_order=("claude",), max_agent_switches=1),
+        post_pr_supervisor=PostPrSupervisorConfig(max_agent_crash_retries=5),
+    )
+
+    result = run_post_pr_supervisor_cycle(
+        issue=issue,
+        worktree_path=Path("."),
+        config=config,
+        github_client=FakeGitHubClient(),
+        process_runner=runner,
+        pr_context=_make_supervised_pr_context(),
+        supervisor_agent="kimi",
+        cycle=1,
+    )
+
+    assert result.action == "mark_failed"
+    assert "provider quota exhausted" in result.summary
+    assert "1 actual invocation(s) on that candidate" in result.summary
+    assert "2 invocation(s) across the candidate chain" in result.summary
+    assert _supervisor_agent_calls(runner) == ["kimi", "claude"]
 
 
 def test_run_post_pr_supervisor_cycle_excludes_builder_from_candidates(
