@@ -604,6 +604,33 @@ def test_is_provider_capacity_failure_matches_capacity_errors(message: str) -> N
     assert is_provider_capacity_failure(RuntimeError(message))
 
 
+def test_is_provider_capacity_failure_matches_mcode_token_plan_error() -> None:
+    """mcode 明确报出的中文 Token Plan 用量上限属于额度错误。"""
+    error = subprocess.CalledProcessError(
+        1,
+        ["mcode", "exec"],
+        output="mcode exec failed: The run failed: 已达到 Token Plan 用量上限 (2056)",
+    )
+
+    assert is_provider_capacity_failure(error)
+    assert not is_transient_failure(error)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "[agent tool] output: mcode exec failed: 已达到 Token Plan 用量上限 (2056)",
+        "mcode exec failed: request failed with code 2056",
+        "ordinary process failure: 已达到 Token Plan 用量上限 (2056)",
+    ],
+)
+def test_mcode_token_plan_detection_rejects_noise_and_bare_code(output: str) -> None:
+    """工具引用、裸错误码及缺少 mcode 失败语境的提示不触发切换。"""
+    error = subprocess.CalledProcessError(1, ["mcode", "exec"], output=output)
+
+    assert not is_provider_capacity_failure(error)
+
+
 def test_provider_capacity_takes_precedence_over_transient() -> None:
     """A 429 must classify as capacity, never as a retryable transient error."""
     exc = RuntimeError("429 too many requests")
