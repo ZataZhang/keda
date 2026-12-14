@@ -2,7 +2,7 @@
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> 🧍 **验收状态**：待人工验收。执行侧已完成，§9 仅剩 1 项 Human-Confirmed 由用户核对。
+> ✅ **验收状态**：已验收。项目负责人确认 §9 的决定后合并了 [PR #603](https://github.com/ZataZhang/keda/pull/603)，合并内容与已验证版本一致。
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/599
 
@@ -237,7 +237,7 @@ flowchart LR
 
 ### Human-Confirmed
 
-- [ ] 核对 rv-1 的证据评论与新提交，并认可发布失败时保留修复及原签收条件。
+- [x] 核对 rv-1 的证据评论与新提交，并认可发布失败时保留修复及原签收条件。见[签收与合并](https://github.com/ZataZhang/keda/pull/603)、[对应证据](https://github.com/ZataZhang/keda/pull/603#issuecomment-7696019893)。
 
 ### Behavior Acceptance
 
@@ -324,3 +324,13 @@ flowchart LR
 - 原文：因缺少干净提交复核而验证阻塞，执行侧清单留空。
 - 变更后：对修正后的候选树重新采集证据，独立审阅通过后勾选六项执行侧验收。推送前在干净的最终提交重跑三项场景和 KC 独立验证。
 - 影响：仅更新有证据的执行侧结论，保留 Part A 和 §9 人工确认。
+
+### 2026-12-14 合并后记录验收
+
+- 类型：人工验收记录
+- 原文：执行侧已完成，待核对修复后的证据评论及发布失败的处理。
+- 变更后：项目负责人确认三项验证结果及失败处理决定，在 [PR #603](https://github.com/ZataZhang/keda/pull/603) 完成签收并合并。勾选 §9 的一项人工确认，验收状态更新为已验收。
+- 合并事件：`ZataZhang` 于 2026-12-14 20:03:27（UTC+08:00）使用合并提交方式合入。合并提交为 [`21a4b462b0a0c56531faf551e56d1d0e71dc7095`](https://github.com/ZataZhang/keda/commit/21a4b462b0a0c56531faf551e56d1d0e71dc7095)。
+- 版本核对：已验证提交 `91841bd218ae4a64bea23c984a585f4158923322` 与合并提交的完整 Git 树均为 `0e04b8d42ba7caf68ee8245d60a7a19125baebe0`。排除本任务的 PRD 与证据记录后，两者的 Git 树均为 `6df51f4c7b4b68cbcf388a74cb42ffa27a0b41ee`。
+- 证据：独立验证器 [GREEN](https://github.com/ZataZhang/keda/blob/39bba1e275655838ecd1102c0f33acb74f556eb5/verifier-response.txt)，三项演练均通过。[PR 检查](https://github.com/ZataZhang/keda/pull/603/checks) 中最新的 13 项通过，2 项按配置跳过。[证据清单](https://github.com/ZataZhang/keda/blob/39bba1e275655838ecd1102c0f33acb74f556eb5/evidence.json) 的 SHA-256 为 `9d06f4d278b80ebec0890fc86368d8e2fecf06c4a2b3873fcaa401d3b3797963`。
+- 影响：仅记录已完成的验收，保持历史决策、需求与实现不变。
