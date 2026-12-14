@@ -134,6 +134,16 @@ For an initialized repository, run `kc agent setup --local --dry-run --json` fro
 
 ## 本地评测
 
+For an offline comparison on macOS/Linux, use
+`kc eval replay --suite recovery-behavior --baseline main --candidate HEAD --output-dir ./replay-result --json`.
+Use only trusted local commits with compatible dependencies. `--repo PATH` selects the source checkout.
+Uncommitted edits are excluded. The output directory must be new.
+Each cell runs real Issue orchestration with controlled agent and check responses, a local GitHub fixture
+and a bare Git remote. This does not call a live model or sandbox untrusted code.
+Read `verdict` and per-case `evidence` in `report.json`. Exit 0 includes `REGRESSION`, `NO_GAIN`
+and `IMPROVED`. Missing evidence yields `INCONCLUSIVE` and a nonzero exit unless regression is already
+proven. Never infer permission to adopt, publish or merge from an offline result.
+
 Use `kc eval suites --json` to inspect versioned suites in the selected checkout. Pass `--repo <path>`
 when running from outside it. Reading suites or a report does not start model calls.
 

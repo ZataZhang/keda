@@ -608,6 +608,15 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
         "--output",
     },
     ("eval", "report"): {"--json", "--output"},
+    ("eval", "replay"): {
+        "--suite",
+        "--baseline",
+        "--candidate",
+        "--output-dir",
+        "--repo",
+        "--json",
+        "--output",
+    },
     ("evidence", "prune"): {
         "--all",
         "--apply",

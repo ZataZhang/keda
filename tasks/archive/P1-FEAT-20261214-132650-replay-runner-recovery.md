@@ -2,7 +2,7 @@
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⬜ **验收状态**：未开工。本行是 §9 Acceptance Checklist 的投影。
+> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 1 项 Human-Confirmed 未确认，证据包见 §9。
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/602
 
@@ -112,6 +112,7 @@ Part A 说明怎样读对照结果。Part B 规定如何隔离两个版本、复
 
 ```text
 src/backend/
+├── api/cli_typer_app.py [修改] 【总结】回放在分发前跳过首次设置、更新检查及 Skill 同步。
 ├── api/cli_typer_eval.py [修改] 【总结】注册离线子命令，解析输入并映射输出与退出码。
 ├── core/use_cases/model_benchmark/ [扩展] 【总结】分离评测器与受测版本，调度、观察、判分和报告。
 ├── engines/model_evaluation/ [复用] 【总结】本地 GitHub 与执行器边界按调用提供受控响应。
@@ -257,18 +258,18 @@ rv-2 至 rv-4 由独立 verifier 复核，不要求人工逐条重跑。
 
 ### Behavior Acceptance
 
-- [ ] 两个实际源码版本使用同一评测器、六组场景、固定预算和独立环境，未改变生产恢复。
-- [ ] 候选改写自己的题目、跳过验证或产生迟到写入均不能获得改进结论。
+- [x] 两个实际源码版本使用同一评测器、六组场景、固定预算和独立环境，未改变生产恢复。
+- [x] 候选改写自己的题目、跳过验证或产生迟到写入均不能获得改进结论。
 
 ### Validation Acceptance
 
-- [ ] rv-1 和 rv-4 真实 CLI 发现错误候选，无线上副作用。
-- [ ] rv-3 缺证据与版本错配均非零退出，真实被测失败另计。
-- [ ] rv-2 同版复测逐题一致，交换版本后错误跟随实际源码。
+- [x] rv-1 和 rv-4 真实 CLI 发现错误候选，无线上副作用。
+- [x] rv-3 缺证据与版本错配均非零退出，真实被测失败另计。
+- [x] rv-2 同版复测逐题一致，交换版本后错误跟随实际源码。
 
 ### Documentation Acceptance
 
-- [ ] 已核对 CLI 自省、随包 Skill、平台说明、导航、旧评测回归和文档构建。
+- [x] 已核对 CLI 自省、随包 Skill、平台说明、导航、旧评测回归和文档构建。
 
 ## 10. Functional Requirements
 
@@ -296,8 +297,8 @@ rv-2 至 rv-4 由独立 verifier 复核，不要求人工逐条重跑。
 
 ### Final Reconciliation
 
-- Interpretation: 待核对退化例及对照结果。
-- Public behavior and contracts: 待核对最终命令、输出和退出语义。
-- Related PRD status: 待核对下游依赖和路线图。
-- Requirements and risks: 待核对隔离、来源与反例证据。
-- Reconciled differences: 未开工，尚未对账。
+- Interpretation: rv-1 核对了相同的两次失败输入。候选把持续故障的检查从 5 次降到 2 次，却放弃基线第 3 次本可恢复的任务，结果为 REGRESSION。交付退化是否应优先于成本收益留给人审。
+- Public behavior and contracts: macOS/Linux 的 `kc eval replay` 接受 `recovery-behavior`、两个本地 Git 引用和独占输出目录。支持可选 `--repo`、`--json` 和 `--output json`。完整比较包括 REGRESSION 退出 0，INCONCLUSIVE 退出 1。现有校准和实时评测入口不变。
+- Related PRD status: 仅本实现分支归档。下游 `P1-BUG-20261214-132704-recover-checks-by-progress` 仍须等待本项合入 main，未启动。#599 和既有恢复策略不变。
+- Requirements and risks: 独立 verifier 在实际检查、暂存树、裸仓、草稿、进程身份和接管写入记录上复核 rv-1 至 rv-4，结果 PASS。受控响应和可信本地代码不能证明对恶意代码的隔离或线上人工时间节约。接管后仍继续本地工作的既有问题另行处理。
+- Reconciled differences: 首次复核发现真实终端启动时仍可能联网或写个人配置。加入顶层启动豁免和真实 TTY 探针后重新回放 160 格。只读诊断单独计数，提交后复用暂存树时额外检查为 0。登记 Typer 原生命令并测试实际选项。人工确认项保持未勾选，等待维护者审阅。

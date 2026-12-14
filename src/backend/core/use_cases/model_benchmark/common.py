@@ -63,18 +63,19 @@ class CellSpec:
         return self.run.output / f"r{self.repeat}" / self.case_id / self.arm
 
 
-def git(repo: Path, *arguments: str) -> str:
+def git(repo: Path, *arguments: str, env: dict[str, str] | None = None) -> str:
     """在指定本地仓库调用 Git，保留正文中的空白。
 
     Args:
         repo: 命令工作目录。
         arguments: 固定 argv 参数。
+        env: 隔离回放可显式传入最小环境。
 
     Returns:
         Git 的 UTF-8 标准输出。
     """
     return subprocess.check_output(
-        ["git", *arguments], cwd=repo, text=True, encoding="utf-8", stderr=subprocess.PIPE
+        ["git", *arguments], cwd=repo, env=env, text=True, encoding="utf-8", stderr=subprocess.PIPE
     )
 
 
@@ -123,13 +124,17 @@ def run_logged_process(
         except subprocess.TimeoutExpired:
             timed_out = True
         finally:
-            # uv 之类的包装器可能先退出；归还控制权前回收整个评测进程组。
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
+            reap_process_group(process)
     return process.returncode, timed_out
+
+
+def reap_process_group(process: subprocess.Popen) -> None:
+    """包装进程可能先退出，归还控制权前回收整个评测进程组。"""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
 
 
 def load_case(spec: CellSpec) -> tuple[EvaluationSuite, EvaluationSuiteCase]:
@@ -248,8 +253,19 @@ def runner_fingerprint(_root: Path | None = None) -> str:
     Returns:
         源代码与评测脚本的 SHA-256 摘要。
     """
+    return package_fingerprint(Path(__file__).resolve().parents[3])
+
+
+def package_fingerprint(package: Path) -> str:
+    """对指定后端源码快照使用与已加载评测器相同的摘要算法。
+
+    Args:
+        package: 后端包目录。
+
+    Returns:
+        Python 源码路径及内容的 SHA-256 摘要。
+    """
     digest = hashlib.sha256()
-    package = Path(__file__).resolve().parents[3]
     for path in sorted(package.rglob("*.py")):
         digest.update(str(path.relative_to(package)).encode("utf-8"))
         digest.update(path.read_bytes())

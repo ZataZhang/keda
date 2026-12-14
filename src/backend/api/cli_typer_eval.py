@@ -22,6 +22,7 @@ from backend.api.cli_output import (
 )
 from backend.api.cli_typer_app import JsonOutputOption, OutputOption, eval_app
 from backend.core.shared.models.platform_support import UnsupportedPlatformFeatureError
+from backend.core.use_cases.model_benchmark.replay import ReplayRequest, run_replay, render_report
 from backend.core.use_cases.model_benchmark.matrix import (
     DEFAULT_PRESET,
     DEFAULT_SUITE,
@@ -275,4 +276,29 @@ def eval_report_command(
     except _ERRORS as failure:
         return _eval_error(failure, fmt)
     _show_summary(summary, root, fmt)
+    return int(ExitCode.SUCCESS)
+
+
+@eval_app.command("replay")
+def eval_replay_command(
+    suite: Suite,
+    baseline: Annotated[str, typer.Option("--baseline", help="可信基线的本地 Git 引用。")],
+    candidate: Annotated[str, typer.Option("--candidate", help="可信候选的本地 Git 引用。")],
+    output_dir: OutputDirectory,
+    repo: RepoPath = None,
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """离线对照两份已提交源码的故障恢复行为（macOS/Linux）。"""
+    fmt = _output_format(output, as_json)
+    try:
+        report = run_replay(
+            ReplayRequest(repo or Path.cwd(), baseline, candidate, output_dir, suite),
+            progress=lambda message: typer.echo(message, err=True),
+        )
+    except _ERRORS as failure:
+        return _eval_error(failure, fmt)
+    emit(report, fmt=fmt, human_renderer=lambda: typer.echo(render_report(report), nl=False))
+    if report["verdict"] == "INCONCLUSIVE":
+        raise typer.Exit(code=int(ExitCode.GENERAL))
     return int(ExitCode.SUCCESS)

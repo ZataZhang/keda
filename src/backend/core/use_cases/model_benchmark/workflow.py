@@ -32,6 +32,7 @@ from backend.infrastructure.config.agent_runner_repository_settings import (
     load_agent_runner_local_settings,
 )
 from backend.infrastructure.persistence.console_store import SqliteConsoleStore
+from backend.core.use_cases.model_benchmark.lifecycle import isolated_config
 from backend.core.use_cases.model_benchmark.common import (
     ALTERNATE_REVIEW_ARM,
     CellSpec,
@@ -112,6 +113,12 @@ def build_config(spec: CellSpec) -> AppConfig:
         and review_selection != spec.run.alternate_review_model
     ):
         raise ValueError("替代审查预设已改变，请另建评测")
+    config = isolated_config(
+        config,
+        ("git diff --check", f"{shlex.quote(sys.executable)} -m compileall -q src/backend"),
+        recoveries=1,
+        seconds=spec.run.seconds,
+    )
     return replace(
         config,
         lifecycle_presets=replace(
@@ -121,38 +128,6 @@ def build_config(spec: CellSpec) -> AppConfig:
                 for key in LIFECYCLE_AGENT_KEYS
             },
         ),
-        lifecycle_config_loader=None,
-        git=replace(config.git, remote="origin", base_branch="main"),
-        worktree=replace(
-            config.worktree,
-            create_command="git switch -c issue-{issue_number} {base_branch}",
-            reuse_command="pwd",
-            path_command="pwd",
-            provision_database=False,
-            base_branch="main",
-        ),
-        runner=replace(
-            config.runner,
-            verification_commands=(
-                "git diff --check",
-                f"{shlex.quote(sys.executable)} -m compileall -q src/backend",
-            ),
-            pre_commit_verification_command=None,
-            agent_fallback_order=(),
-            agent_fallback_candidates=(),
-            max_agent_switches=0,
-            max_recovery_attempts=1,
-            transient_retry_attempts=0,
-            timeout_resume_attempts=0,
-            recovery_retry_delay_seconds=0,
-            timeout_seconds=spec.run.seconds,
-        ),
-        memory=replace(config.memory, enabled=False),
-        autopilot=replace(config.autopilot, enabled=False),
-        generated_content=replace(config.generated_content, enabled=False),
-        safety=replace(config.safety, auto_merge=False),
-        stall_supervisor=replace(config.stall_supervisor, enabled=False),
-        post_pr_supervisor=replace(config.post_pr_supervisor, enabled=False),
         pre_pr_review=replace(
             config.pre_pr_review,
             enabled=spec.arm in ("keda-review", ALTERNATE_REVIEW_ARM),
