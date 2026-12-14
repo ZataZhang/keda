@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+import backend.core.use_cases.agent_runner_validation_publication as validation_publication
 
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -1431,6 +1432,147 @@ def test_publish_validation_evidence_binds_stable_pr_identity(tmp_path: Path) ->
     assert marker.patch_id == patch_id
 
 
+def test_repair_evidence_refuses_mismatched_pr_head_before_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """修复发布在上传前核对 PR 分支与提交，错版或未知目标均不写证据。"""
+    worktree_path, _evidence_dir = _evidence_worktree(tmp_path)
+    fake_client = FakeGitHubClient()
+    fake_client.set_pr_context(
+        "task/42",
+        PullRequestContext(
+            pr_url="https://github.com/example/repo/pull/7",
+            branch="task/42",
+            head_sha="advanced-sha",
+            base_sha="base-sha",
+            number=7,
+        ),
+    )
+    upload_calls: list[object] = []
+    monkeypatch.setattr(
+        validation_publication,
+        "publish_validation_evidence_artifacts",
+        lambda **kwargs: upload_calls.append(kwargs),
+    )
+
+    with pytest.raises(RuntimeError, match="expected branch task/42 at head repair-sha"):
+        publish_validation_evidence(
+            issue=_issue(),
+            worktree_path=worktree_path,
+            config=_legacy_config(),
+            github_client=fake_client,
+            process_runner=FakeProcessRunner(),
+            pr_url="https://github.com/example/repo/pull/7",
+            head_sha="repair-sha",
+            require_matching_head=True,
+            expected_branch="task/42",
+        )
+
+    assert upload_calls == []
+    assert not any(call["method"] == "comment_pr" for call in fake_client.calls)
+
+
+def test_repair_evidence_publishes_matching_pr_head_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR 分支和 SHA 匹配时仅发布一条绑定该 SHA 的证据评论。"""
+    worktree_path, _evidence_dir = _evidence_worktree(tmp_path)
+    fake_client = FakeGitHubClient()
+    fake_client.set_pr_context(
+        "task/42",
+        PullRequestContext(
+            pr_url="https://github.com/example/repo/pull/7",
+            branch="task/42",
+            head_sha="repair-sha",
+            base_sha="base-sha",
+            number=7,
+        ),
+    )
+    artifact_uploads: list[object] = []
+    monkeypatch.setattr(
+        validation_publication,
+        "publish_validation_evidence_artifacts",
+        lambda **kwargs: artifact_uploads.append(kwargs)
+        or EvidenceUpload("evidence/issue-42", "evidence-commit", ("rv-1.txt", "old.txt")),
+    )
+
+    upload = publish_validation_evidence(
+        issue=_issue(),
+        worktree_path=worktree_path,
+        config=_legacy_config(),
+        github_client=fake_client,
+        process_runner=FakeProcessRunner(),
+        pr_url="https://github.com/example/repo/pull/7",
+        head_sha="repair-sha",
+        require_matching_head=True,
+        expected_branch="task/42",
+        repair_files=frozenset({"rv-1.txt"}),
+    )
+
+    comments = [call for call in fake_client.calls if call["method"] == "comment_pr"]
+    assert upload is not None
+    assert len(artifact_uploads) == 1
+    assert len(comments) == 1
+    assert "head=repair-sha" in comments[0]["body"]
+    assert "rv-1.txt" in comments[0]["body"] and "old.txt" not in comments[0]["body"]
+    assert upload.file_names == ("rv-1.txt", "old.txt")
+
+
+def test_repair_evidence_rechecks_pr_head_after_upload_before_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """上传期间 PR 前进时只留下不可引用的证据提交，不发布错版评论。"""
+    worktree_path, _evidence_dir = _evidence_worktree(tmp_path)
+    fake_client = FakeGitHubClient()
+    expected_context = PullRequestContext(
+        pr_url="https://github.com/example/repo/pull/7",
+        branch="task/42",
+        head_sha="repair-sha",
+        base_sha="base-sha",
+        number=7,
+    )
+    advanced_context = PullRequestContext(
+        pr_url=expected_context.pr_url,
+        branch="task/42",
+        head_sha="later-sha",
+        base_sha="base-sha",
+        number=7,
+    )
+    fake_client.set_pr_context("task/42", expected_context)
+    original_get_context = fake_client.get_pull_request_context
+    context_reads = 0
+
+    def advance_after_upload(branch: str, *, require_success: bool = False):
+        nonlocal context_reads
+        context_reads += 1
+        if context_reads == 2:
+            fake_client.set_pr_context("task/42", advanced_context)
+        return original_get_context(branch, require_success=require_success)
+
+    fake_client.get_pull_request_context = advance_after_upload  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        validation_publication,
+        "publish_validation_evidence_artifacts",
+        lambda **kwargs: EvidenceUpload("evidence/issue-42", "evidence-commit", ("rv-1.txt",)),
+    )
+
+    with pytest.raises(RuntimeError, match="expected branch task/42 at head repair-sha"):
+        publish_validation_evidence(
+            issue=_issue(),
+            worktree_path=worktree_path,
+            config=_legacy_config(),
+            github_client=fake_client,
+            process_runner=FakeProcessRunner(),
+            pr_url="https://github.com/example/repo/pull/7",
+            head_sha="repair-sha",
+            require_matching_head=True,
+            expected_branch="task/42",
+        )
+
+    assert context_reads == 2
+    assert not any(call["method"] == "comment_pr" for call in fake_client.calls)
+
+
 def test_publish_validation_evidence_skips_when_not_required(
     tmp_path: Path,
 ) -> None:
@@ -1491,7 +1633,7 @@ def test_publish_validation_evidence_best_effort_swallows_comment_failure(
 
     class _EdgeErrorOnCommentClient(FakeGitHubClient):
         def comment_pr(self, pr_number: int, body: str) -> None:
-            raise RuntimeError('non-200 OK status code: 499  body: ""')
+            raise RuntimeError('non-200 OK status code: 499 token=secret-value-12345 body: ""')
 
     caplog.set_level(logging.WARNING, logger="backend.core.use_cases.agent_runner_validation")
 
@@ -1508,6 +1650,8 @@ def test_publish_validation_evidence_best_effort_swallows_comment_failure(
     assert upload is None
     assert "non-fatal" in caplog.text
     assert "Issue #42" in caplog.text
+    assert "secret-value-12345" not in caplog.text
+    assert "token=[redacted]" in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -2678,8 +2822,10 @@ def test_render_structured_evidence_comment_groups_by_item(
     assert "`zh-CN`" in comment
 
 
+@pytest.mark.parametrize("repair_only", [False, True])
 def test_build_evidence_comment_uses_structured_rendering(
     tmp_path: Path,
+    repair_only: bool,
 ) -> None:
     """build_evidence_comment delegates to the structured renderer for marked Issues."""
     evidence_dir = tmp_path / ".iar" / "evidence"
@@ -2700,10 +2846,13 @@ def test_build_evidence_comment_uses_structured_rendering(
         issue_body=_STRUCTURED_ISSUE_BODY,
         base_sha="b" * 40,
         patch_id="c" * 40,
+        repair_files=frozenset({"rv-1-run.txt"}) if repair_only else None,
     )
 
     assert "### RV-1" in comment
-    assert "### RV-2" in comment
+    assert ("### RV-2" in comment) is not repair_only
+    assert ("rv-2-serve.txt" in comment) is not repair_only
+    assert ("count=1" if repair_only else "count=2") in comment
     assert "语言" in comment
     assert "version=2" in comment
     assert "PR 改动指纹（patch-id）" in comment
@@ -3334,3 +3483,52 @@ def test_ensure_validation_evidence_ready_keeps_closeout_kind_for_all_closeout_f
     assert "Frontend changes were made but no visual evidence" in error_text
     assert "version must be 1, got 2" in error_text
     assert exc_info.value.kind is DeliveryGateFailureKind.FRONTEND_VISUAL_EVIDENCE_MISSING
+
+
+@pytest.mark.parametrize("stage", ["before", "upload", "after", "identity", "comment"])
+def test_evidence_publisher_preserves_lease_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """即便普通错误被降级，认领失效仍必须越过所有发布封装。"""
+    from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+
+    worktree_path, _ = _evidence_worktree(tmp_path)
+    client = FakeGitHubClient()
+    url = "https://github.com/example/repo/pull/7"
+    context = PullRequestContext(
+        pr_url=url, branch="task/42", head_sha="a" * 40, base_sha="b" * 40, number=7
+    )
+    operations = []
+
+    def check(phase: str) -> None:
+        operations.append(phase)
+        if phase == stage:
+            raise ClaimLeaseLost("superseded")
+
+    def inspect(*args: object, **kwargs: object) -> PullRequestContext:
+        check("after" if operations else "before")
+        return context
+
+    def upload(**kwargs: object) -> EvidenceUpload:
+        check("upload")
+        return EvidenceUpload("evidence/issue-42", "commit", ("rv-1.txt",))
+
+    monkeypatch.setattr(client, "get_pull_request_context", inspect)
+    monkeypatch.setattr(client, "comment_pr", lambda *_: check("comment"))
+    monkeypatch.setattr(validation_publication, "publish_validation_evidence_artifacts", upload)
+    runner = FakeProcessRunner()
+    if stage == "identity":
+        monkeypatch.setattr(runner, "run", lambda *args, **kwargs: check("identity"))
+    with pytest.raises(ClaimLeaseLost, match="superseded"):
+        validation_publication.publish_validation_evidence_best_effort(
+            issue=_issue(),
+            worktree_path=worktree_path,
+            config=_legacy_config(),
+            github_client=client,
+            process_runner=runner,
+            pr_url=url,
+            head_sha=context.head_sha,
+            require_matching_head=True,
+            expected_branch="task/42",
+        )
+    assert operations[-1] == stage

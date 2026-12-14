@@ -838,19 +838,19 @@ def _process_running_rework(
             ),
         )
 
-    # 修复后刷新验证证据：新 head 需要新证据与新一轮人工签收
-    # best-effort：见 publish_validation_evidence_best_effort docstring。
-    rework_pr_url = github_client.find_open_pr_by_head(pr_branch)
-    if rework_pr_url is not None:
-        publish_validation_evidence_best_effort(
-            issue=issue,
-            worktree_path=worktree_path,
-            config=config,
-            github_client=github_client,
-            process_runner=process_runner,
-            pr_url=rework_pr_url,
-            head_sha=get_head_sha(worktree_path, process_runner),
-        )
+    # 修复提交已由 execute_repair 在确认推送后发布对应证据；变基不经过该共享修复路径。
+    if action == "rebase_pr_branch":
+        rework_pr_url = github_client.find_open_pr_by_head(pr_branch)
+        if rework_pr_url is not None:
+            publish_validation_evidence_best_effort(
+                issue=issue,
+                worktree_path=worktree_path,
+                config=config,
+                github_client=github_client,
+                process_runner=process_runner,
+                pr_url=rework_pr_url,
+                head_sha=get_head_sha(worktree_path, process_runner),
+            )
 
     # 标记为 supervising 并获取 PR 上下文
     transition_issue_workflow_state(github_client, issue.number, config, config.labels.supervising)

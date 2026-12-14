@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -15,10 +16,12 @@ from backend.core.shared.models.agent_runner import (
     CommandResult,
     IssueSummary,
     PostPrSupervisorConfig,
+    PullRequestContext,
 )
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_commit import EmptyCommitRequestError
 from backend.core.use_cases.agent_runner_feedback import VerificationFailedError
-from tests.conftest import FakeProcessRunner
+from tests.conftest import FakeGitHubClient, FakeProcessRunner
 
 _PUSH_COMMAND = ("git", "push", "origin", "issue-317")
 _RESET_COMMAND = ("git", "reset", "--mixed")
@@ -195,6 +198,232 @@ def test_execute_repair_verifies_and_returns_after_empty_commit_request(
     assert record.verified_worktrees == [worktree_path]
     # 验证通过的干净 tree 既不需要 unstage，也不需要多跑一轮修复者。
     assert _commands(fake_runner) == [_PUSH_COMMAND]
+
+
+def test_execute_repair_publishes_once_with_the_sha_sent_to_push(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """证据发布使用同一 desired SHA，且调用完整的发布器关键字契约。"""
+    worktree_path = _repair_worktree(tmp_path)
+    fake_runner = FakeProcessRunner()
+    github_client = FakeGitHubClient()
+    github_client._open_prs["issue-317"] = "https://github.com/example/repo/pull/317"
+    record = _install_repair_doubles(
+        monkeypatch,
+        attempts=[("committed", [_passing_result()])],
+    )
+    evidence_snapshots = iter(({"old.txt": "old-digest"}, {"new.txt": "new-digest"}))
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "_snapshot_repair_evidence",
+        lambda **_kwargs: next(evidence_snapshots),
+    )
+    observed_shas = iter(("head-317", "desired-317"))
+    monkeypatch.setattr(agent_runner_git, "get_head_sha", lambda *_args: next(observed_shas))
+    mutation_requests: list[object] = []
+    publications: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "mutate_git_ref_with_recovery",
+        lambda request: mutation_requests.append(request),
+    )
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "publish_validation_evidence_best_effort",
+        lambda **kwargs: publications.append(kwargs),
+    )
+
+    result = pr_supervisor_repair.execute_repair(
+        issue=_issue(),
+        worktree_path=worktree_path,
+        config=AppConfig(post_pr_supervisor=PostPrSupervisorConfig(max_repair_attempts=1)),
+        process_runner=fake_runner,
+        pr_branch="issue-317",
+        expected_head="head-317",
+        repair_agent="codex",
+        github_client=github_client,
+    )
+
+    assert result == [_passing_result()]
+    assert len(record.prompts) == 1
+    assert len(mutation_requests) == 1
+    assert mutation_requests[0].desired_sha == "desired-317"
+    assert len(publications) == 1
+    assert publications[0]["head_sha"] == mutation_requests[0].desired_sha
+    assert publications[0]["expected_branch"] == "issue-317"
+    assert publications[0]["require_matching_head"] is True
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "unchanged",
+        "delete_only",
+        "replacement_pr",
+        ".DS_Store",
+        ".cache/a.txt",
+        "__pycache__/helper.pyc",
+    ],
+)
+def test_execute_repair_skips_unchanged_evidence_from_before_the_repair(
+    scenario: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """仅删除、无变化或同分支同提交的替代 PR 均不得上传或评论。"""
+    worktree_path = _repair_worktree(tmp_path)
+    github_client = FakeGitHubClient()
+    github_client._open_prs["issue-317"] = "https://github.com/example/repo/pull/317"
+    record = _install_repair_doubles(
+        monkeypatch,
+        attempts=[("committed", [_passing_result()])],
+    )
+    observed_shas = iter(("head-317", "desired-317"))
+    monkeypatch.setattr(agent_runner_git, "get_head_sha", lambda *_args: next(observed_shas))
+    evidence_dir = pr_supervisor_repair.resolve_issue_evidence_dir(
+        worktree_path, AppConfig(), _issue()
+    )
+    evidence_dir.mkdir(parents=True)
+    retained = evidence_dir / "old.txt"
+    retained.write_text("old", encoding="utf-8")
+    removed = evidence_dir / "removed.txt"
+    removed.write_text("obsolete", encoding="utf-8")
+    original_commit = pr_supervisor_repair.commit_requested_changes
+
+    def commit_changes(*args, **kwargs):
+        if scenario == "delete_only":
+            removed.unlink()
+        elif scenario.startswith((".", "__pycache__")):
+            hidden = evidence_dir / scenario
+            hidden.parent.mkdir(exist_ok=True)
+            hidden.write_text("not evidence", encoding="utf-8")
+        elif scenario == "replacement_pr":
+            retained.write_text("new", encoding="utf-8")
+        return original_commit(*args, **kwargs)
+
+    def push_repair(request):
+        number = 318 if scenario == "replacement_pr" else 317
+        url = f"https://github.com/example/repo/pull/{number}"
+        github_client._open_prs["issue-317"] = url
+        github_client.set_pr_context(
+            "issue-317",
+            PullRequestContext(
+                pr_url=url,
+                branch="issue-317",
+                head_sha=request.desired_sha,
+                base_sha="base",
+                number=number,
+            ),
+        )
+        mutation_requests.append(request)
+
+    mutation_requests: list[object] = []
+    uploads: list[object] = []
+    monkeypatch.setattr(pr_supervisor_repair, "commit_requested_changes", commit_changes)
+    monkeypatch.setattr(pr_supervisor_repair, "mutate_git_ref_with_recovery", push_repair)
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_validation_publication.publish_validation_evidence_artifacts",
+        lambda **kwargs: uploads.append(kwargs),
+    )
+
+    pr_supervisor_repair.execute_repair(
+        issue=_issue(),
+        worktree_path=worktree_path,
+        config=AppConfig(post_pr_supervisor=PostPrSupervisorConfig(max_repair_attempts=1)),
+        process_runner=FakeProcessRunner(),
+        pr_branch="issue-317",
+        expected_head="head-317",
+        repair_agent="codex",
+        github_client=github_client,
+    )
+
+    assert len(record.prompts) == 1
+    assert len(mutation_requests) == 1
+    assert uploads == []
+    assert not any(
+        call["method"] in {"comment_issue", "comment_pr"} for call in github_client.calls
+    )
+    if scenario == "replacement_pr":
+        assert any(call["method"] == "get_pull_request_context" for call in github_client.calls)
+    else:
+        assert retained.read_text(encoding="utf-8") == "old"
+
+
+def test_execute_repair_detects_same_size_evidence_change_with_restored_mtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """即使大小与 mtime 不变，也必须发现本轮材料内容被替换。"""
+    worktree_path = _repair_worktree(tmp_path)
+    evidence_dir = pr_supervisor_repair.resolve_issue_evidence_dir(
+        worktree_path, AppConfig(), _issue()
+    )
+    evidence_dir.mkdir(parents=True)
+    evidence_path = evidence_dir / "validation.txt"
+    evidence_path.write_text("old-value", encoding="utf-8")
+    original_stat = evidence_path.stat()
+    fake_runner = FakeProcessRunner()
+    github_client = FakeGitHubClient()
+    github_client._open_prs["issue-317"] = "https://github.com/example/repo/pull/317"
+    record = _install_repair_doubles(
+        monkeypatch,
+        attempts=[("committed", [_passing_result()])],
+    )
+
+    original_snapshot = pr_supervisor_repair._snapshot_repair_evidence
+
+    snapshot_calls = 0
+
+    def snapshot_evidence(**kwargs: object) -> dict[str, str]:
+        nonlocal snapshot_calls
+        snapshot_calls += 1
+        if snapshot_calls == 2:
+            evidence_path.write_text("new-value", encoding="utf-8")
+            os.utime(
+                evidence_path,
+                ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
+            )
+            updated_stat = evidence_path.stat()
+            assert updated_stat.st_size == original_stat.st_size
+            assert updated_stat.st_mtime_ns == original_stat.st_mtime_ns
+        return original_snapshot(**kwargs)
+
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "_snapshot_repair_evidence",
+        snapshot_evidence,
+    )
+    observed_shas = iter(("head-317", "desired-317"))
+    monkeypatch.setattr(agent_runner_git, "get_head_sha", lambda *_args: next(observed_shas))
+    mutation_requests: list[object] = []
+    publications: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "mutate_git_ref_with_recovery",
+        lambda request: mutation_requests.append(request),
+    )
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "publish_validation_evidence_best_effort",
+        lambda **kwargs: publications.append(kwargs),
+    )
+
+    pr_supervisor_repair.execute_repair(
+        issue=_issue(),
+        worktree_path=worktree_path,
+        config=AppConfig(post_pr_supervisor=PostPrSupervisorConfig(max_repair_attempts=1)),
+        process_runner=fake_runner,
+        pr_branch="issue-317",
+        expected_head="head-317",
+        repair_agent="codex",
+        github_client=github_client,
+    )
+
+    assert evidence_path.read_text(encoding="utf-8") == "new-value"
+    assert len(record.prompts) == 1
+    assert len(mutation_requests) == 1
+    assert len(publications) == 1
 
 
 def test_execute_repair_retries_with_recovery_prompt_after_empty_commit_verification_failure(
@@ -376,3 +605,41 @@ def test_execute_repair_keeps_recovery_loop_when_index_reset_fails(
 
     assert verification_results == [passing_result]
     assert _commands(fake_runner) == [_RESET_COMMAND, _PUSH_COMMAND]
+
+
+@pytest.mark.parametrize("stage", ["lookup", "publish"])
+def test_repair_preserves_claim_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """原 PR 查找与推送后的发布失权都要退出，不能写返工完成。"""
+    client = FakeGitHubClient()
+    client._open_prs["issue-317"] = "https://github.com/example/repo/pull/317"
+    record = _install_repair_doubles(monkeypatch, attempts=[("committed", [_passing_result()])])
+    snapshots = iter(({}, {"rv-1.txt": "new"}))
+    monkeypatch.setattr(
+        pr_supervisor_repair, "_snapshot_repair_evidence", lambda **kwargs: next(snapshots)
+    )
+    mutations = []
+    monkeypatch.setattr(pr_supervisor_repair, "mutate_git_ref_with_recovery", mutations.append)
+
+    def transfer(*args: object, **kwargs: object) -> None:
+        raise ClaimLeaseLost("superseded")
+
+    if stage == "lookup":
+        monkeypatch.setattr(client, "find_open_pr_by_head", transfer)
+    else:
+        monkeypatch.setattr(
+            pr_supervisor_repair, "publish_validation_evidence_best_effort", transfer
+        )
+    with pytest.raises(ClaimLeaseLost, match="superseded"):
+        pr_supervisor_repair.execute_repair(
+            issue=_issue(),
+            worktree_path=_repair_worktree(tmp_path),
+            config=AppConfig(),
+            process_runner=FakeProcessRunner(),
+            pr_branch="issue-317",
+            expected_head="head-317",
+            repair_agent="codex",
+            github_client=client,
+        )
+    assert len(mutations) == len(record.prompts) == int(stage == "publish")

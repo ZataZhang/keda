@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TypedDict, Unpack
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
-from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, PullRequestContext
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_git_recovery import (
     GitRefMutationRequest,
     mutate_git_ref_with_recovery,
@@ -35,6 +38,7 @@ from backend.core.use_cases.agent_runner_validation_identity import (
     format_validation_evidence_marker,
 )
 from backend.core.use_cases.agent_runner_video_evidence import VIDEO_EVIDENCE_SUFFIXES
+from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 
 _logger = logging.getLogger(__name__)
 _EVIDENCE_MARKER_PATTERN = re.compile(
@@ -298,6 +302,7 @@ def build_evidence_comment(
     evidence_dir: Path | None = None,
     base_sha: str | None = None,
     patch_id: str | None = None,
+    repair_files: frozenset[str] | None = None,
 ) -> str:
     """Build the PR evidence comment with embedded images and quoted text.
 
@@ -309,9 +314,17 @@ def build_evidence_comment(
         evidence_dir: 已解析的证据目录（按任务子目录）；为 ``None`` 时使用
             配置根目录，保持旧调用方行为。
         base_sha: 可选的 PR base 快照；与 ``patch_id`` 同时提供时写入 v2 marker。
+        repair_files: 仅展示本轮修复产生的材料。缺省时展示完整证据。
         patch_id: 可选的 PR 改动稳定指纹；与 ``base_sha`` 同时提供时写入 v2 marker。
     """
     from backend.core.use_cases.agent_runner_validation import evidence_dir_path
+
+    if repair_files is not None:
+        refreshed = tuple(name for name in upload.file_names if name in repair_files)
+        if not refreshed:
+            raise RuntimeError("No refreshed evidence found in the upload.")
+        # 完整上传保留重放依赖。只对展示用的副本筛选本轮材料。
+        upload = replace(upload, file_names=refreshed)
 
     if has_structured_evidence_marker(issue_body):
         from backend.core.use_cases.agent_runner_validation import (
@@ -326,6 +339,19 @@ def build_evidence_comment(
             config=config,
             evidence_dir=evidence_dir,
         )
+        if repair_files is not None:
+            fresh_names = frozenset(upload.file_names)
+            fresh_items = []
+            for entry in report.items:
+                files = tuple(file for file in entry.files if file.file_name in fresh_names)
+                if files:
+                    fresh_items.append(replace(entry, files=files))
+            demo = report.primary_demo
+            if demo and demo.file not in fresh_names:
+                demo = None
+            if not fresh_items and demo is None:
+                raise RuntimeError("No refreshed evidence matches the validation manifest.")
+            report = replace(report, items=tuple(fresh_items), primary_demo=demo)
         return render_structured_evidence_comment(
             report=report,
             upload=upload,
@@ -442,6 +468,45 @@ def parse_latest_evidence_marker(
     return None
 
 
+@dataclass(frozen=True)
+class _EvidenceTarget:
+    """同一次推送的发布目标。上传前和评论前使用同一份身份。"""
+
+    number: int
+    head_sha: str
+    branch: str | None
+
+    def require_match(self, client: IGitHubClient, phase: str) -> PullRequestContext:
+        """重新读取开放 PR，拒绝身份未知或不再匹配的目标。"""
+        try:
+            if self.branch is None:
+                current = client.get_pull_request_context_by_number(
+                    self.number, require_success=True
+                )
+            else:
+                current = client.get_pull_request_context(self.branch, require_success=True)
+        except ClaimLeaseLost:
+            raise
+        except Exception as context_exc:  # noqa: BLE001 - 无法确认目标时停止发布。
+            raise RuntimeError(
+                f"Cannot verify PR #{self.number} head before evidence {phase}: {context_exc}"
+            ) from context_exc
+        if (
+            current is None
+            or current.number != self.number
+            or current.head_sha != self.head_sha
+            or (self.branch is not None and current.branch != self.branch)
+        ):
+            actual_head = current.head_sha if current is not None else "unavailable"
+            actual_branch = current.branch if current is not None else "unavailable"
+            raise RuntimeError(
+                f"Skipping evidence {phase} for PR #{self.number}: expected branch "
+                f"{self.branch or 'any'} at head {self.head_sha}, found {actual_branch} at "
+                f"{actual_head}."
+            )
+        return current
+
+
 def publish_validation_evidence(
     *,
     issue: IssueSummary,
@@ -451,13 +516,25 @@ def publish_validation_evidence(
     process_runner: IProcessRunner,
     pr_url: str,
     head_sha: str,
+    require_matching_head: bool = False,
+    expected_branch: str | None = None,
+    repair_files: frozenset[str] | None = None,
 ) -> EvidenceUpload | None:
-    """Upload evidence and post the PR evidence comment.
+    """上传完整证据。提供 repair_files 时仅在评论中展示本轮材料。
 
     Returns:
         EvidenceUpload；有验证证据或人审材料并上传成功时返回证据分支信息。
     """
     from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_dir
+
+    pr_number = parse_pr_number(pr_url)
+    if pr_number is None:
+        raise RuntimeError(f"Cannot post validation evidence: unparsable PR URL {pr_url!r}")
+    target = (
+        _EvidenceTarget(pr_number, head_sha, expected_branch) if require_matching_head else None
+    )
+    if target is not None:
+        target.require_match(github_client, "publication")
 
     upload = publish_validation_evidence_artifacts(
         issue=issue,
@@ -468,18 +545,20 @@ def publish_validation_evidence(
     )
     if upload is None:
         return None
-    pr_number = parse_pr_number(pr_url)
-    if pr_number is None:
-        raise RuntimeError(f"Cannot post validation evidence: unparsable PR URL {pr_url!r}")
     base_sha: str | None = None
     patch_id: str | None = None
-    try:
-        pr_context = github_client.get_pull_request_context_by_number(pr_number)
-    except Exception as context_exc:  # noqa: BLE001 - v1 marker remains compatible.
-        _logger.warning(
-            "Could not read PR #%d context for evidence identity: %s", pr_number, context_exc
-        )
-        pr_context = None
+    if target is None:
+        try:
+            pr_context = github_client.get_pull_request_context_by_number(pr_number)
+        except ClaimLeaseLost:
+            raise
+        except Exception as context_exc:  # noqa: BLE001 - v1 marker remains compatible.
+            _logger.warning(
+                "Could not read PR #%d context for evidence identity: %s", pr_number, context_exc
+            )
+            pr_context = None
+    else:
+        pr_context = target.require_match(github_client, "comment")
     if pr_context is not None and pr_context.head_sha == head_sha:
         fingerprint = compute_pr_change_fingerprint(
             PrChangeFingerprintRequest(
@@ -502,12 +581,21 @@ def publish_validation_evidence(
             pr_url=pr_url,
             head_sha=head_sha,
             issue_body=issue.body,
+            repair_files=repair_files,
             evidence_dir=resolve_issue_evidence_dir(worktree_path, config, issue),
             base_sha=base_sha,
             patch_id=patch_id,
         ),
     )
     return upload
+
+
+class _RepairPublicationOptions(TypedDict, total=False):
+    """透传修复特有选项，保留所有入口必填的 head_sha。"""
+
+    require_matching_head: bool
+    expected_branch: str | None
+    repair_files: frozenset[str] | None
 
 
 def publish_validation_evidence_best_effort(
@@ -519,8 +607,9 @@ def publish_validation_evidence_best_effort(
     process_runner: IProcessRunner,
     pr_url: str,
     head_sha: str,
+    **repair_options: Unpack[_RepairPublicationOptions],
 ) -> EvidenceUpload | None:
-    """尽力发布证据评论；失败只记录日志，绝不向上抛异常。
+    """尽力发布证据评论。普通发布失败仅记录日志，认领失效必须向上传播。
 
     证据评论是审计信息的镶边，真正的门禁是 PR body 里的 checklist 与
     verifier/checks 标签——评论本身发不出去（例如 GitHub 边缘偶发的瞬时
@@ -540,11 +629,14 @@ def publish_validation_evidence_best_effort(
             process_runner=process_runner,
             pr_url=pr_url,
             head_sha=head_sha,
+            **repair_options,
         )
+    except ClaimLeaseLost:
+        raise
     except Exception as exc:  # noqa: BLE001 - best-effort by design, see docstring.
         _logger.warning(
             "Failed to publish validation evidence for Issue #%d (non-fatal): %s",
             issue.number,
-            exc,
+            sanitize_detail_text(str(exc)),
         )
         return None

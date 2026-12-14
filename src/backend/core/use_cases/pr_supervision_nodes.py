@@ -417,6 +417,7 @@ def execute_pr_rework_once(
             expected_head=pr_context.head_sha,
             repair_agent=repair_agent,
             github_client=github_client,
+            pr_url=pr_context.pr_url,
             findings=decision.findings,
             model_selection=None,
         )

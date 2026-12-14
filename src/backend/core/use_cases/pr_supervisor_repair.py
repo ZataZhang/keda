@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import subprocess
 from pathlib import Path
@@ -25,6 +26,7 @@ from backend.core.use_cases.agent_invocation_tracing import (
     RETRY_REASON_EXECUTOR_FALLBACK,
     link_next_invocation,
 )
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_feedback import (
     VerificationFailedError,
     build_repair_prompt,
@@ -39,9 +41,12 @@ from backend.core.use_cases.agent_runner_failure import (
     is_provider_capacity_failure,
 )
 from backend.core.use_cases.agent_runner_validation import (
+    list_evidence_upload_files,
     publish_validation_evidence_best_effort,
+    resolve_issue_evidence_dir,
     resolve_issue_evidence_relpath,
 )
+from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 from backend.core.shared.models.agent_model_preset import ModelSelection
 from backend.core.use_cases.agent_runner_git_recovery import (
     GitRefMutationRequest,
@@ -61,6 +66,26 @@ from backend.core.use_cases.run_agent_once import (
 _logger = logging.getLogger(__name__)
 
 
+def _snapshot_repair_evidence(
+    *, issue: IssueSummary, worktree_path: Path, config: AppConfig
+) -> dict[str, str]:
+    """读取证据文件内容摘要，区分本轮新产物与旧材料。"""
+    evidence_dir = resolve_issue_evidence_dir(worktree_path, config, issue)
+    if not evidence_dir.is_dir():
+        return {}
+    evidence_snapshot: dict[str, str] = {}
+    for relative_path in list_evidence_upload_files(worktree_path, config, issue):
+        evidence_path = evidence_dir / relative_path
+        if evidence_path.is_symlink():
+            continue
+        content_digest = hashlib.sha256()
+        with evidence_path.open("rb") as evidence_file:
+            for content_chunk in iter(lambda: evidence_file.read(64 * 1024), b""):
+                content_digest.update(content_chunk)
+        evidence_snapshot[relative_path] = content_digest.hexdigest()
+    return evidence_snapshot
+
+
 def execute_repair(
     *,
     issue: IssueSummary,
@@ -71,6 +96,7 @@ def execute_repair(
     expected_head: str,
     repair_agent: str,
     github_client: IGitHubClient | None = None,
+    pr_url: str | None = None,
     findings: tuple[FindingDetail, ...] = (),
     model_selection: ModelSelection | None = None,
 ) -> list[CommandResult]:
@@ -89,6 +115,8 @@ def execute_repair(
         pr_branch: PR 分支名称。
         expected_head: 修复前预期的 HEAD SHA。
         repair_agent: 执行修复的 Agent。
+        pr_url: 监督者已确认的原 PR 地址。恢复返工时在执行前按分支查找。
+        model_selection: 修复使用的模型选择。
         findings: 本轮要修复的具体问题清单。
 
     Returns:
@@ -106,6 +134,24 @@ def execute_repair(
     if current_branch != pr_branch:
         raise RuntimeError(f"Repair aborted: on branch {current_branch}, expected {pr_branch}")
 
+    if github_client is not None and pr_url is None:
+        try:
+            pr_url = github_client.find_open_pr_by_head(pr_branch, require_success=True)
+        except ClaimLeaseLost:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 无法绑定原 PR 时仅跳过证据发布。
+            _logger.warning(
+                "Cannot identify original PR for Issue #%d: %s",
+                issue.number,
+                sanitize_detail_text(str(exc)),
+            )
+        if not pr_url:
+            _logger.warning(
+                "Skipping post-repair evidence for Issue #%d: no original PR on %s.",
+                issue.number,
+                pr_branch,
+            )
+
     repair_prompt = build_repair_prompt(
         issue=issue,
         worktree_path=worktree_path,
@@ -115,7 +161,21 @@ def execute_repair(
     max_attempts = max(1, config.post_pr_supervisor.max_repair_attempts)
     verification_results: list[CommandResult] = []
     repair_candidates = build_agent_candidates(config, repair_agent)
+    changed_files: frozenset[str] = frozenset()
     for attempt in range(1, max_attempts + 1):
+        evidence_before_attempt: dict[str, str] | None = None
+        if github_client is not None and pr_url:
+            try:
+                evidence_before_attempt = _snapshot_repair_evidence(
+                    issue=issue, worktree_path=worktree_path, config=config
+                )
+            except OSError as exc:
+                _logger.warning(
+                    "Could not inspect pre-repair evidence for Issue #%d; post-repair "
+                    "publication will be skipped: %s",
+                    issue.number,
+                    sanitize_detail_text(str(exc)),
+                )
         for candidate_index, candidate_agent in enumerate(repair_candidates):
             if candidate_index > 0:
                 link_next_invocation(RETRY_REASON_EXECUTOR_FALLBACK)
@@ -221,6 +281,23 @@ def execute_repair(
                 ),
             )
             continue
+        if github_client is not None and evidence_before_attempt is not None:
+            try:
+                evidence_after_attempt = _snapshot_repair_evidence(
+                    issue=issue, worktree_path=worktree_path, config=config
+                )
+                changed_files = frozenset(
+                    path
+                    for path, digest in evidence_after_attempt.items()
+                    if evidence_before_attempt.get(path) != digest
+                )
+            except OSError as exc:
+                _logger.warning(
+                    "Could not inspect post-repair evidence for Issue #%d; post-repair "
+                    "publication will be skipped: %s",
+                    issue.number,
+                    sanitize_detail_text(str(exc)),
+                )
         break
     else:
         ensure_verification_passed(verification_results)
@@ -231,6 +308,7 @@ def execute_repair(
             cwd=worktree_path,
         )
     else:
+        desired_sha = get_head_sha(worktree_path, process_runner)
         mutate_git_ref_with_recovery(
             GitRefMutationRequest(
                 issue=issue,
@@ -239,28 +317,40 @@ def execute_repair(
                 github_client=github_client,
                 remote_name=config.git.remote,
                 target_ref=f"refs/heads/{pr_branch}",
-                desired_sha=get_head_sha(worktree_path, process_runner),
+                desired_sha=desired_sha,
             )
         )
         # 修复推送完成后，尽力同步最新验证证据到证据分支并刷新 PR 证据评论，
         # 避免下一轮审查仍看到修复前的旧证据导致空耗自动修复轮次。
+        if not pr_url:
+            return verification_results
         try:
-            find_open_pr = getattr(github_client, "find_open_pr_by_head", None)
-            pr_url = find_open_pr(pr_branch) if callable(find_open_pr) else None
-            if pr_url:
+            if not changed_files:
+                _logger.info(
+                    "Skipping post-repair evidence publication for Issue #%d: "
+                    "no new or changed evidence was produced in the successful repair attempt.",
+                    issue.number,
+                )
+            else:
                 publish_validation_evidence_best_effort(
                     issue=issue,
                     worktree_path=worktree_path,
                     config=config,
                     github_client=github_client,
                     process_runner=process_runner,
+                    repair_files=changed_files,
                     pr_url=pr_url,
+                    head_sha=desired_sha,
+                    expected_branch=pr_branch,
+                    require_matching_head=True,
                 )
+        except ClaimLeaseLost:
+            raise
         except Exception as exc:  # noqa: BLE001 - best-effort 证据发布不阻断修复推送结果。
             _logger.warning(
                 "Issue #%d post-repair evidence publication failed (non-fatal): %s",
                 issue.number,
-                exc,
+                sanitize_detail_text(str(exc)),
             )
 
     return verification_results

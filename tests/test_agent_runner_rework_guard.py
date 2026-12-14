@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -158,3 +159,76 @@ def test_same_head_rework_completion_has_its_own_comment_identity() -> None:
     assert completion != previous_completion
     assert parse_latest_pending_rework_marker(comments + [completion]) is None
     assert parse_latest_pending_rework_marker(comments + ["unrelated comment"]) == pending
+
+
+@pytest.mark.parametrize(
+    ("action", "expected_outer_publications"),
+    [("repair_pr_branch", 0), ("rebase_pr_branch", 1)],
+)
+def test_running_rework_publishes_repair_in_shared_path_and_keeps_rebase_refresh(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    expected_outer_publications: int,
+) -> None:
+    """running 修复不重复发布，rebase 仍保留原有外层刷新。"""
+    import backend.core.use_cases.agent_runner_issue_handlers as issue_handlers
+
+    config = AppConfig()
+    issue = IssueSummary(
+        number=1,
+        title="T",
+        url="U",
+        body="B",
+        labels=(config.labels.running,),
+    )
+    github_client = FakeGitHubClient()
+    github_client._open_prs["issue-1"] = "https://github.com/example/repo/pull/1"
+    process_runner = FakeProcessRunner()
+    worktree_path = tmp_path / "issue-1"
+    worktree_path.mkdir()
+    publications: list[dict[str, object]] = []
+    monkeypatch.setattr(issue_handlers, "arbitrate_first_claim", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        issue_handlers, "_find_worktree_path_for_issue", lambda *_args: worktree_path
+    )
+    monkeypatch.setattr(issue_handlers, "_ensure_worktree_branch", lambda *_args: None)
+    monkeypatch.setattr(issue_handlers, "get_current_branch", lambda *_args: "issue-1")
+    monkeypatch.setattr(issue_handlers, "get_head_sha", lambda *_args: "repair-sha")
+    monkeypatch.setattr(issue_handlers, "choose_agent", lambda *_args: "codex")
+    monkeypatch.setattr(issue_handlers, "resolve_repair_agent", lambda *_args, **_kwargs: "codex")
+    monkeypatch.setattr(issue_handlers, "_load_previous_findings", lambda *_args: ())
+    monkeypatch.setattr(
+        issue_handlers, "execute_repair", lambda **_kwargs: [CommandResult(("check",), 0, "", "")]
+    )
+    monkeypatch.setattr(
+        issue_handlers, "execute_rebase", lambda **_kwargs: [CommandResult(("check",), 0, "", "")]
+    )
+    monkeypatch.setattr(issue_handlers, "transition_issue_workflow_state", lambda *_args: None)
+    monkeypatch.setattr(
+        issue_handlers,
+        "publish_validation_evidence_best_effort",
+        lambda **kwargs: publications.append(kwargs),
+    )
+
+    issue_handlers._process_running_rework(
+        issue=issue,
+        repo_path=tmp_path,
+        config=config,
+        agent="codex",
+        github_client=github_client,
+        process_runner=process_runner,
+        marker=ReviewEventMarker(
+            version=1,
+            phase="post_pr_rework_requested",
+            cycle=1,
+            head_sha="repair-sha",
+            pr_branch="issue-1",
+            action=action,
+        ),
+        supervisor_owned=True,
+    )
+
+    assert len(publications) == expected_outer_publications
+    if publications:
+        assert publications[0]["head_sha"] == "repair-sha"

@@ -36,7 +36,7 @@ flowchart LR
 | --- | --- | --- |
 | P0 [失去认领后的安全恢复][lease] | 旧执行已停，守护进程仍存活，任务可能长时间无人继续。 | 有人接手时旧执行不再写。无人接手且租期届满后，重新认领并复用进度。已有同版本 PR 时只补交接。 |
 | P1 [明确额度耗尽就停止原地重试][quota] | 当前分类器漏掉历史中文限额提示，末位监督者还可能反复调用。 | 同轮同一候选只调用一次。按已有授权切换或报告实际原因，普通崩溃仍可重试。 |
-| P1 [修复后按新提交刷新证据][evidence] · [#599](https://github.com/ZataZhang/keda/issues/599) | 直接修复漏传提交，恢复返工已有一次刷新。 | 两个入口在有有效材料时各发布一次。错版不发，发布失败保留推送结果与原审查条件。 |
+| P1 [修复后按新提交刷新证据][evidence] · [#599](https://github.com/ZataZhang/keda/issues/599) | [PR #603](https://github.com/ZataZhang/keda/pull/603) 已补漏传、重复刷新与失权回归，待人工核对。 | 两个入口在有有效材料时各发布一次。错版不发，发布失败保留推送结果与原审查条件。 |
 | P1 [系统行为 Eval][replay] · [#602](https://github.com/ZataZhang/keda/issues/602) · [#607 已合入](https://github.com/ZataZhang/keda/pull/607) | 持续失败和稍后恢复可以有完全相同的前两轮表现。只看重试次数会奖励提前放弃。 | `kc eval replay` 已识别提前停止、跳检和接管后写入。独立复核通过，可用于比较恢复策略。 |
 | P1 [按进展恢复检查][progress] · 固定回放已通过 | 同一故障仅改变耗时就可能耗尽重试。 | 固定回放中持续故障从 5 次检查降到 3 次，延迟恢复仍能交付，接管后停止追加检查。线上接管率待观察。 |
 
@@ -76,7 +76,7 @@ flowchart LR
 [runner]: docs/guides/agent-runner.md
 [lease]: tasks/pending/P0-BUG-20261214-112143-resume-fenced-daemon-claims.md
 [quota]: tasks/pending/P1-BUG-20261214-112342-stop-retries-on-confirmed-executor-quota.md
-[evidence]: tasks/pending/P1-BUG-20261214-112741-refresh-post-repair-evidence-once.md
+[evidence]: tasks/archive/P1-BUG-20261214-112741-refresh-post-repair-evidence-once.md
 [design]: docs/architecture/runner-behavior-eval.md
 [replay]: tasks/archive/P1-FEAT-20261214-132650-replay-runner-recovery.md
 [progress]: tasks/archive/P1-BUG-20261214-132704-recover-checks-by-progress.md

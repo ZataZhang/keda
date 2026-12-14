@@ -11,6 +11,7 @@ from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_runner import CommandResult
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 
 _logger = logging.getLogger(__name__)
 _FULL_SHA_PATTERN = re.compile(r"^[a-f0-9]{40}$")
@@ -181,6 +182,8 @@ def _run_git_command(
             input_text=input_text,
             timeout=timeout,
         )
+    except ClaimLeaseLost:
+        raise
     except Exception as command_exc:  # noqa: BLE001 - 指纹无法计算时不得沿用旧结论。
         command_name = " ".join(command[:2])
         _logger.warning(

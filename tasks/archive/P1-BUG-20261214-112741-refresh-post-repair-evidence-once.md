@@ -2,7 +2,7 @@
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⬜ **验收状态**：未开工。本行是 §9 Acceptance Checklist 的投影。
+> 🧍 **验收状态**：待人工验收。执行侧已完成，§9 仅剩 1 项 Human-Confirmed 由用户核对。
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/599
 
@@ -106,7 +106,7 @@ Part A 描述审阅者会看到什么。Part B 列出两条返工路径、提交
 
 ### 7.1 Core Logic
 
-1. 先用保留关键字签名的测试覆盖两个真实调用方。区分修复前的 `expected_head` 和推送的 `desired_sha`。用后者绑定新证据，禁止从稍后漂移的本地 HEAD 或另一个 PR 推算。
+1. 先用保留关键字签名的测试覆盖两个真实调用方。区分修复前的 `expected_head` 和推送的 `desired_sha`。用后者绑定新证据，禁止从稍后漂移的本地 HEAD 或另一个 PR 推算。判断证据目录是否有本轮材料时比较文件内容摘要，不依赖可能保持不变的大小和 mtime。
 2. 仅在推送成功或远端对账确认成功后，按原分支、已知 PR 身份和提交核对开放 PR。目标已变、不明确或读失败时跳过本轮发布并留诊断。无客户端、无可用材料按原逻辑跳过。检查实际生成的评论标记、材料内容和最终证据分支。若发布中途 PR 前移，材料仍只能标明原始 B，不能给 C 背书。
 3. 删除恢复路径对修复的第二次发布，保留其变基行为和后续仍需要的 PR 查询。验证或推送失败沿用失败路径。仅证据上传或评论写入失败时记录脱敏警告，保持原修复结果。证据评论不替代独立验证、checks、人工签收或失权保护。
 
@@ -168,7 +168,7 @@ flowchart LR
   must_cross: "daemon → 监督决策 → execute_pr_rework_once → 实际修复与推送 → 发布 → PR 评论"
   forbidden_bypasses: "不替换发布器或拼接预期评论，不手填新 SHA，不把返工完成评论当证据。"
   fresh_state_probe: "独立进程拉取分支和材料，读回全部评论，比较 PR、提交、次数和材料内容。"
-  final_tree_evidence: "rv-1-comment.txt 保留最终 tree、A、B、评论原文与材料校验。发布或绑定逻辑变化后重录。"
+  final_tree_evidence: "rv-1-comment.txt 与 rv-1-real-daemon.txt 保留最终 tree、A、B、评论原文与材料校验。发布或绑定逻辑变化后重录。"
   negative_control: "同一场景先跑未修复树，确认修复确实推送。"
   expected_fail: "基线出现缺少 head_sha 的警告，找不到对应 B 的证据评论。"
 - id: rv-2
@@ -184,7 +184,7 @@ flowchart LR
   must_cross: "队列 → running_rework → _process_running_rework → 推送 → 证据发布与返工完成"
   forbidden_bypasses: "禁止直接调用修复函数，禁止按内容去重后再计数，不能从直接监督路径替代。"
   fresh_state_probe: "新进程分别核对上传请求数、评论数、完成标记和下一轮对同一请求的处理。"
-  final_tree_evidence: "rv-2-resume.log 含最终 tree、两类写入和下一轮结果。队列或处理器变化后重跑。"
+  final_tree_evidence: "rv-2-real-daemon.txt 含最终 tree、两类写入和下一轮结果。队列或处理器变化后重跑。"
   negative_control: "仅补 head_sha 而保留两个调用点的隔离对照，另跑原有变基路径。"
   expected_fail: "重复发布、漏掉原变基刷新、残留缺参警告或再次消费同一返工请求均失败。"
 - id: rv-3
@@ -200,7 +200,7 @@ flowchart LR
   must_cross: "确认修复推送 → 重读 PR → 版本核对或上传失败 → 保留原审查条件"
   forbidden_bypasses: "不人为抛出内部异常，不伪造通过标签，不跳过推送。"
   fresh_state_probe: "在新进程检查 B 仍在历史中、没有错版证据或额外修复，日志可说明原因。"
-  final_tree_evidence: "rv-3-failure.log 绑定最终 tree、两组远端读回与处置。异常处理改动后重跑。"
+  final_tree_evidence: "rv-3-real-daemon.txt 与 rv-3-upload.txt 绑定最终 tree、两组远端读回与处置。异常处理改动后重跑。"
   negative_control: "恢复 PR 匹配和上传能力后，在独立初始状态重跑。"
   expected_fail: "正常对照也没有证据，或失败样例出现错版发布、回滚和额外批准，均失败。"
 ```
@@ -227,9 +227,11 @@ flowchart LR
 
 | 项目 | 打开 | 执行者先核对 |
 | --- | --- | --- |
-| rv-1 原 PR 证据 | `cat tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/rv-1-comment.txt` | 同一 PR 中 B 的新增证据评论数为 1，材料来自本轮，A 的记录未改。 |
+| rv-1 隔离 PR 证据 | `cat tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/rv-1-comment.txt`；读回摘要 `cat tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/rv-1-real-daemon.txt` | 受控 forge 中 PR 从 A 推到 B；新进程读到一条绑定 B 的证据评论和本轮材料，旧 A 记录仍在。 |
 
 ### 9.2 Acceptance Evidence Package
+
+见[验证报告](../evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/P1-BUG-20261214-112741-refresh-post-repair-evidence-once.evidence-report.md)与[人工核对清单](../evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/human-review-checklist.md)。
 
 在 `tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/` 保存 `evidence.json`、验证计划、证据报告与独立验证报告。`P1-BUG-20261214-112741-refresh-post-repair-evidence-once.evidence-report.md` 以 `## 人审导航 / Human Review Navigation` 开头。先放可直接打开的记录、执行者核对结论和交付 PR、CI 链接，再列机器复核的请求次数和失败对照。标明受控远端来源，隐去凭据。
 
@@ -239,18 +241,18 @@ flowchart LR
 
 ### Behavior Acceptance
 
-- [ ] 推送目标与证据引用同一提交，首次发布、手动恢复、变基和无客户端行为保持原样。
-- [ ] 缺材料、读失败和写失败不会虚构通过或破坏认领保护。
+- [x] 推送目标与证据引用同一提交，首次发布、手动恢复、变基和无客户端行为保持原样。证据：`rv-1-real-daemon.txt`、`rv-2-real-daemon.txt`、`rv-1-repair-sha.txt`。
+- [x] 缺材料、读失败和写失败不会虚构通过或破坏认领保护。证据：`rv-3-real-daemon.txt`、`rv-3-upload.txt`、`rv-3-failure-paths.txt`。
 
 ### Validation Acceptance
 
-- [ ] rv-1 通过 `kc daemon run` 核对原 PR、B、材料内容和唯一新增记录。
-- [ ] rv-2 核对恢复路径的上传次数、评论次数、完成标记和变基对照。
-- [ ] rv-3 核对错版及发布失败场景的远端读回。
+- [x] rv-1 通过 `kc daemon run` 核对原 PR、B、材料内容和唯一新增记录。证据：`rv-1-comment.txt`、`rv-1-real-daemon.txt`、`rv-1-unfixed-daemon.txt`、`rv-1-negative-control-same-metadata.txt`。
+- [x] rv-2 核对恢复路径的上传次数、评论次数、完成标记和变基对照。证据：`rv-2-real-daemon.txt`、`rv-2-rework-once.txt`、`rv-2-negative-control.txt`。
+- [x] rv-3 核对错版及发布失败场景的远端读回。证据：`rv-3-real-daemon.txt`、`rv-3-upload.txt`、`rv-3-failure-paths.txt`、`rv-3-negative-control.txt`。
 
 ### Documentation Acceptance
 
-- [ ] 指南区分推送与证据状态，附定向回归、本地核心测试及文档构建结果。
+- [x] 指南区分推送与证据状态，附定向回归、本地核心测试及文档构建结果。
 
 ## 10. Functional Requirements
 
@@ -275,8 +277,50 @@ flowchart LR
 
 ### Final Reconciliation
 
-- Interpretation: 待核对两种入口和失败行为。
-- Public behavior and contracts: 待核对证据标记与签收条件。
-- Related PRD status: 待核对关联 Issue 和既有证据流程。
-- Requirements and risks: 待核对最终树证据。
-- Reconciled differences: 未开工，尚未对账。
+- Interpretation: 监督修复和恢复返工共享一次发布。证据绑定本次推送的提交。远端前进或证据上传失败时保留修复和审查条件，等待人工核对。
+- Public behavior and contracts: 上传前和评论前重读开放 PR 的编号、来源分支和提交。失权立即向上传播。首次发布、变基、手动恢复、评论协议和签收规则保持原样。
+- Related PRD status: 沿用证据自检与中断恢复流程，保留历史验收记录。
+- Requirements and risks: 187 项定向测试通过。真实 daemon 三项通过，五组变异如预期失败。直接修复与恢复返工各一条新评论。另一执行者推到 C 时零上传。远端拒收证据时 Git 退出码 1，B 与完成记录保留，零证据评论。正常对照退出码 0，证据评论一条。模型和 GitHub API 使用受控进程。
+- Reconciled differences: 仅计成功尝试后新增或内容变化的可上传文件。隐藏路径、缓存、只删除和同分支同提交的替代 PR 均零发布。普通与结构化评论只展示本轮材料，完整证据供重放。人工项留空。只保证单次成功修复内的一次尝试。
+
+## Change Log
+
+### 记录实现进度与真实验证阻塞
+- Type: evidence
+- Before: `⬜ 未开工`；最终对账尚未执行。
+- After: `⏸️ 验证阻塞`；文档与定向验证已完成，RV-1 至 RV-3 保持未勾。
+- Reason: 当前实现已落地，但 PRD 要求的真实 daemon sandbox 场景及 fresh-process 远端读回没有在本次 runner recovery 中完成。
+- Impact: 不改变需求、风险等级或验收范围；执行侧开放项和后续验证任务保持可见，PRD 不得作为正常待人工验收归档。
+- Review: 未经独立 verifier；待 runner 按验证计划完成后复核。
+
+### 使用内容摘要识别本轮证据更新
+- Type: behavior
+- Before: 文件新旧识别只比较 mtime 与大小；内容等长替换且恢复时间戳时，成功修复仍会跳过证据刷新。
+- After: 文件新旧识别比较路径与 SHA-256 内容摘要；mtime 与大小不变的内容替换也会触发本轮发布判定。
+- Reason: 独立 verifier 通过实际 `execute_repair` 反例发现用户可见证据漏刷新。
+- Impact: 修正 FR-1 的材料更新识别，不改变推送、发布次数、权限或签收条件；同样场景的负控先红，正向测试及 RV-1 至 RV-3 daemon 读回通过。
+- Review: 独立 verifier 最终树复核待完成；Human-Confirmed 仍保持未勾选。
+
+### 审查后绑定原 PR 并补验远端拒收
+- Type: behavior
+- Before: 推送后才查找 PR，快照仅删除也触发刷新，拒收缺少真实记录，验收状态与独立报告不一致。
+- After: 修复前绑定 PR，仅新增或改写触发发布。补录真实 daemon 的 Git 拒收及成功对照，恢复验证阻塞和执行侧空框。
+- Reason: 防止把旧材料或本轮结果发布到替代 PR。
+- Impact: 保持修复推送和原审查条件，不更改验收标准。
+- Review: 工作树独立复核 INCONCLUSIVE，正式复核待 runner 提交。
+
+### 2026-12-14 人工接手后的复验修正
+
+- 类型：实现边界与反例
+- 原文：成功修复有证据文件变化时刷新，发布错误保留非致命语义。
+- 变更后：用发布器的真实文件清单比较内容，忽略隐藏路径与缓存。证据分支保留完整依赖，修复评论仅展示本次新增或改变的文件。失权继续走专用退出。
+- 原因：独立复核发现只修改缓存就可能重发旧材料。旧实现把上一版样例也展示在新版评论里，并将失去认领误记为普通发布错误。
+- 影响：增加隐藏文件、缓存、失权和混合材料回归。失权覆盖查找、上传、Git 指纹计算和评论。rv-1 同时核对 A、B 的评论与内容，补未修复主线的 daemon 对照。
+- 审核：保持原有人工签收和合入条件。
+
+### 2026-12-14 补验完成
+
+- 类型：独立复核与验收记录
+- 原文：因缺少干净提交复核而验证阻塞，执行侧清单留空。
+- 变更后：对修正后的候选树重新采集证据，独立审阅通过后勾选六项执行侧验收。推送前在干净的最终提交重跑三项场景和 KC 独立验证。
+- 影响：仅更新有证据的执行侧结论，保留 Part A 和 §9 人工确认。
