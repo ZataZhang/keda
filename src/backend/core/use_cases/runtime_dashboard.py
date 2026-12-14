@@ -62,6 +62,7 @@ from backend.core.use_cases.runtime_task_observation import (
     parse_runtime_timestamp,
     reconcile_runtime_task,
     reconcile_newer_claim,
+    resolve_blocking_reason,
 )
 
 _logger = logging.getLogger(__name__)
@@ -89,11 +90,6 @@ _OUTCOME_STATUS_MAP: dict[str, RuntimeTaskStatus] = {
     "failed": RuntimeTaskStatus.FAILED,
     "deferred": RuntimeTaskStatus.DEFERRED,
 }
-
-#: 当前 Issue 处于阻塞时，可作为直接原因展示的 PR 监督动作。
-_BLOCKING_SUPERVISOR_ACTIONS = frozenset(
-    {"request_human_input", "repair_pr_branch", "rebase_pr_branch", "resolve_conflict"}
-)
 
 #: ``unavailable_sources`` 的取值：前端据此把对应面板标为不可用。
 SOURCE_MONITOR_SNAPSHOT = "monitor_snapshot"
@@ -361,27 +357,6 @@ def _latest_timeline_action(issue_entry: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _latest_blocking_summary(issue_entry: Mapping[str, Any]) -> str | None:
-    """取当前阻塞可用的最近监督摘要或远端失败摘要。"""
-    timeline = issue_entry.get("timeline")
-    if isinstance(timeline, list):
-        for event_entry in reversed(timeline):
-            if not isinstance(event_entry, dict):
-                continue
-            if event_entry.get("phase") != "post_pr_supervisor":
-                continue
-            if event_entry.get("action") in _BLOCKING_SUPERVISOR_ACTIONS:
-                summary = event_entry.get("summary")
-                if isinstance(summary, str) and summary.strip():
-                    return summary.strip()
-            break
-
-    remote_failure_summary = issue_entry.get("latest_failure_summary")
-    if isinstance(remote_failure_summary, str) and remote_failure_summary.strip():
-        return remote_failure_summary.strip()
-    return None
-
-
 def _pr_observation(issue_entry: Mapping[str, Any]) -> tuple[str | None, int | None, bool | None]:
     """读取监控快照中的 PR 链接、编号和草稿状态。"""
     raw_pr = issue_entry.get("pr")
@@ -458,11 +433,11 @@ def _snapshot_task(
                 status = RuntimeTaskStatus.UNKNOWN
                 status_reason = "监控快照没有可判定的生命周期标签"
 
-    blocking_reason = None
-    if status is RuntimeTaskStatus.BLOCKED:
-        blocking_reason = _latest_blocking_summary(issue_entry)
-        if not blocking_reason and run_record and run_record.outcome == "blocked":
-            blocking_reason = run_record.error_summary
+    blocking_reason = (
+        resolve_blocking_reason(issue_entry, run_record)
+        if status is RuntimeTaskStatus.BLOCKED
+        else None
+    )
 
     waiting_reason = None
     if status is RuntimeTaskStatus.WAITING:

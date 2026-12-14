@@ -7,7 +7,11 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
-from backend.core.shared.interfaces.runner_console import IPrdLifecycleStore, PrdLifecycleRunRecord
+from backend.core.shared.interfaces.runner_console import (
+    IPrdLifecycleStore,
+    PrdLifecycleRunRecord,
+    RunRecord,
+)
 from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStatus
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLease, classify_remote_lease
 from backend.core.use_cases.agent_runner_lifecycle import derive_current_phase, is_terminal_event
@@ -15,6 +19,43 @@ from backend.core.use_cases.prd_invocation_detail import invocation_run_from_det
 
 SOURCE_PRD_LIFECYCLE = "prd_lifecycle"
 _logger = logging.getLogger(__name__)
+
+
+#: 当前 Issue 处于阻塞时，可作为直接原因展示的 PR 监督动作。
+_BLOCKING_SUPERVISOR_ACTIONS = frozenset(
+    {"request_human_input", "repair_pr_branch", "rebase_pr_branch", "resolve_conflict"}
+)
+
+
+def resolve_blocking_reason(
+    issue_entry: Mapping[str, object], run_record: RunRecord | None
+) -> str | None:
+    """从监控快照和本地终态读取当前阻塞原因。
+
+    Args:
+        issue_entry: 当前阻塞任务的监控快照，含监督事件和恢复报告摘要。
+        run_record: 最近一条运行记录，报告未送达时用于补充本机阻塞诊断。
+
+    Returns:
+        监督摘要、远端故障或本机阻塞原因，缺少匹配证据时返回空值。
+    """
+    timeline = issue_entry.get("timeline")
+    if isinstance(timeline, list):
+        for event_entry in reversed(timeline):
+            if not isinstance(event_entry, dict):
+                continue
+            if event_entry.get("phase") != "post_pr_supervisor":
+                continue
+            if event_entry.get("action") in _BLOCKING_SUPERVISOR_ACTIONS:
+                summary = event_entry.get("summary")
+                if isinstance(summary, str) and summary.strip():
+                    return summary.strip()
+            break
+
+    remote_failure_summary = issue_entry.get("latest_failure_summary")
+    if isinstance(remote_failure_summary, str) and remote_failure_summary.strip():
+        return remote_failure_summary.strip()
+    return run_record.error_summary if run_record and run_record.outcome == "blocked" else None
 
 
 @dataclass(frozen=True)

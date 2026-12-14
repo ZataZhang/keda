@@ -10,7 +10,6 @@ from unittest.mock import Mock
 import pytest
 
 from backend.core.shared.models.agent_runner import AppConfig, RunnerConfig
-from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 from backend.core.use_cases import agent_runner_orchestration_runtime as runtime
 from backend.core.use_cases.agent_runner_events import parse_latest_failure_summary
 from backend.engines.agent_runner.persistence.github_api_budget_json import JsonGitHubApiBudget
@@ -39,34 +38,31 @@ def test_daemon_resumes_publication_after_long_rate_limit(
         budget.record_rate_limited("rest", reset_at)
         budget.ensure_available("rest")
 
+    # 直接替换分派模块内的依赖，避免入口同步后把替身遗留给下一条任务。
     implementation = Mock(side_effect=reach_publication)
     publication = Mock(return_value=None)
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", implementation)
-    monkeypatch.setattr(orchestrate, "_process_running_publish_recovery", publication)
-    monkeypatch.setattr(
-        orchestrate, "_has_existing_local_commit_ready_for_publish", lambda **kw: True
-    )
+    monkeypatch.setattr(runtime, "_process_ready_issue", implementation)
+    monkeypatch.setattr(runtime, "_process_running_publish_recovery", publication)
+    monkeypatch.setattr(runtime, "_has_existing_local_commit_ready_for_publish", lambda **kw: True)
 
     def run_pass() -> None:
         store = SqliteRunnerRecoveryStore(database)
         monkeypatch.setattr(client, "recovery_store", store, raising=False)
-        assert (
-            orchestrate.run_once(
-                repo_path=tmp_path,
-                config=AppConfig(runner=RunnerConfig(agent_fallback_order=("codex",))),
-                dry_run=False,
-                agent="auto",
-                max_issues=1,
-                github_client=client,
-                process_runner=FakeProcessRunner(
-                    responses={git_remote_command(): git_remote_result("origin")}
-                ),
-                repo_id="example",
-                run_trigger="console_daemon",
-                run_history_store=history,
-            )
-            == 0
+        request = runtime.RunOnceRequest(
+            repo_path=tmp_path,
+            config=AppConfig(runner=RunnerConfig(agent_fallback_order=("codex",))),
+            dry_run=False,
+            agent="auto",
+            max_issues=1,
+            github_client=client,
+            process_runner=FakeProcessRunner(
+                responses={git_remote_command(): git_remote_result("origin")}
+            ),
+            repo_id="example",
+            run_trigger="console_daemon",
+            run_history_store=history,
         )
+        assert runtime.run_once(request) == 0
 
     run_pass()
     key = "repo:example:issue:29"
