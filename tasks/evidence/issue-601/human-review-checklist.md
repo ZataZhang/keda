@@ -13,14 +13,13 @@ Issue: https://github.com/ZataZhang/keda/issues/601
 - Source: `src/backend/infrastructure/agent_stream_usage.py` (`_USAGE_CAMEL_FIELD_ALIASES`, `_coerce_standard_usage_field_names`).
 - Change: `docs/guides/agent-runner.md`, “Token 用量统计与会话续接”.
 - Full docs audit and limitations: [doc-check-record.md](doc-check-record.md).
-- Full build output: [mkdocs-build.log](mkdocs-build.log).
 
 ## Commands run
 
 - `just lint --reuse` — passed.
 - `uv lock --check` — passed.
 - `git diff --check` — passed.
-- `uv run mkdocs build --strict` — exited 0; see the log for existing warnings.
+- `uv run mkdocs build --strict` — exited 0. The [audit verification section](doc-check-record.md#verification) lists the existing build notices.
 
 ## Not verified
 

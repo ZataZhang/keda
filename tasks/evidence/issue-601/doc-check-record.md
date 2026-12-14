@@ -42,8 +42,7 @@
 - `just lint --reuse` — passed (copy-paste duplication, pylint duplicate code, architecture, guideline consistency, max file lines).
 - `uv lock --check` — passed (`Resolved 129 packages`).
 - `git diff --check` — passed.
-- `uv run mkdocs build --strict` — exited 0; full output: [mkdocs-build.log](mkdocs-build.log). Existing output includes unnav pages under prototypes, missing Black/Ruff signature formatter notice, and a broken Chinese anchor in `docs/project/product-boundaries.md`; these are outside this finding and were not changed.
-- The first attempt to redirect the build log failed because `tasks/evidence/issue-601/` did not yet exist; after creating the directory, the documented build command above passed and its full output was captured.
+- `uv run mkdocs build --strict` — exited 0. The build reported prototype pages missing from navigation, a missing Black/Ruff signature formatter and a missing Chinese anchor in `docs/project/product-boundaries.md`. These pre-existing notices were outside the scope of the token usage fix.
 - No tests run; change is documentation-only and makes no executable behavior change.
 - Not verified: the older docs history before `1214a96b` remains unconfirmed because no valid checkpoint is available. No production behavior was re-tested; the implementation was inspected as the source of truth.
 
