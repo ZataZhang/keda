@@ -702,7 +702,7 @@ def build_issue_snapshot(
             config_labels=config.labels,
             github_client=github_client,
         ),
-        latest_failure_summary=parse_latest_failure_summary(comments),
+        latest_failure_summary=parse_latest_failure_summary(comments, issue_number=issue.number),
     )
 
 

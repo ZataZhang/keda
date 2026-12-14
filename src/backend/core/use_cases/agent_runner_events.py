@@ -25,6 +25,14 @@ _EVENT_MARKER_PATTERN = re.compile(
     r"\s*-->"
 )
 
+_RECOVERY_HEADING_PATTERN = re.compile(
+    r"# Agent Runner Issue #(\d+) 恢复报告[ \t]*\r?$", re.MULTILINE
+)
+_RECOVERY_STEP_PATTERN = re.compile(r"^- 失败步骤：`([\w-]+)` / `([\w-]+)`\s*$", re.MULTILINE)
+_RECOVERY_DIAGNOSTIC_PATTERN = re.compile(r"^- 诊断：[ \t]*([^\r\n]+)", re.MULTILINE)
+_PENDING_DRAFT_PATTERN = re.compile(
+    r"^- `draft_pull_request_create` [^\r\n]+：`(pending|unknown|in_flight)`", re.MULTILINE
+)
 _FAILURE_HEADING_PATTERN = re.compile(
     r"##[ \t]+(Agent Runner\b[^\n]*\b(?:Failed|Blocked))[ \t]*$", re.MULTILINE
 )
@@ -154,9 +162,45 @@ def parse_latest_event_marker(comments: list[str]) -> ReviewEventMarker | None:
     return None
 
 
-def parse_latest_failure_summary(comments: list[str]) -> str | None:
+def sanitize_recovery_diagnostic(diagnostic: str) -> str:
+    """移除常见凭据形式并限制恢复报告中的诊断长度。
+
+    Args:
+        diagnostic: 写入报告或从历史评论取出的诊断。
+
+    Returns:
+        脱敏后的诊断文本。
+    """
+    sanitized = re.sub(
+        r"(?i)(authorization:\s*bearer\s+|(?:gh[pousr]_|github_pat_))[A-Za-z0-9_./-]+",
+        "[REDACTED]",
+        diagnostic,
+    )
+    return sanitized[:1500]
+
+
+def _recovery_summary(report_body: str) -> str | None:
+    """只显示报告中的故障和待确认的发布步骤，省略操作键及恢复命令。"""
+    step = _RECOVERY_STEP_PATTERN.search(report_body)
+    diagnostic = _RECOVERY_DIAGNOSTIC_PATTERN.search(report_body)
+    if not step or not diagnostic or not diagnostic.group(1).strip():
+        return None
+    category = step.group(2)
+    detail = sanitize_recovery_diagnostic(diagnostic.group(1).strip())
+    if _PENDING_DRAFT_PATTERN.search(report_body):
+        if detail.startswith("Could not claim GitHub operation "):
+            detail = "草稿 PR 创建操作未确认，请先核对分支差异和已有 PR。"
+        else:
+            detail = f"草稿 PR 创建操作未确认。{detail}"
+    return f"{step.group(1)} / {category} · {detail}"[:_FAILURE_SUMMARY_MAX_LENGTH]
+
+
+def parse_latest_failure_summary(
+    comments: list[str], *, issue_number: int | None = None
+) -> str | None:
     """取最近一条 Runner 失败或阻塞评论的原因摘要。
 
+    恢复报告与普通失败按评论顺序取最新一条有效诊断。
     失败评论由出错的那台机器发出、不带 ``kc:event`` 标记，因此不进事件时间线。
     阻塞评论取 Reason 段落，忽略后续恢复命令；失败评论取标题加首个代码块中的一行说明；Realistic Validation 重执行失败时优先取
     门禁的失败总述，否则取最后一条错误行（``error:`` / ``fatal:`` 或 ``XxxError:``，
@@ -165,12 +209,20 @@ def parse_latest_failure_summary(comments: list[str]) -> str | None:
 
     Args:
         comments: Issue 评论正文，按时间从旧到新排列。
+        issue_number: 仅接受属于这条 Issue 的恢复报告。
 
     Returns:
         截断到 300 字符的摘要；没有失败评论时为 ``None``。
     """
     for comment_body in reversed(comments):
         stripped_body = (comment_body or "").lstrip()
+        recovery_heading = _RECOVERY_HEADING_PATTERN.match(stripped_body)
+        if recovery_heading and (
+            issue_number is None or recovery_heading.group(1) == str(issue_number)
+        ):
+            summary = _recovery_summary(stripped_body)
+            if summary:
+                return summary
         heading_match = _FAILURE_HEADING_PATTERN.match(stripped_body)
         if heading_match is None:
             continue

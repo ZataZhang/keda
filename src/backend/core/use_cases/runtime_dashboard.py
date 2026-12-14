@@ -76,6 +76,7 @@ _LABEL_STATUS_MAP: dict[str, RuntimeTaskStatus] = {
     "agent/ready": RuntimeTaskStatus.WAITING,
     "agent/waiting": RuntimeTaskStatus.WAITING,
     "agent/review": RuntimeTaskStatus.WAITING,
+    "human/awaiting-review": RuntimeTaskStatus.WAITING,
     "agent/automated-review-passed": RuntimeTaskStatus.WAITING,
     "agent/blocked": RuntimeTaskStatus.BLOCKED,
     "agent/failed": RuntimeTaskStatus.FAILED,
@@ -224,7 +225,7 @@ def _is_before_runtime_window(started_at: str | None, window_start: datetime) ->
 
 
 def status_for_labels(labels: Sequence[str]) -> RuntimeTaskStatus | None:
-    """按监控标签推断生命周期分桶；没有已知 `agent/*` 标签时返回 ``None``。
+    """按监控标签推断生命周期分桶；没有已知状态标签时返回 ``None``。
 
     同时命中多个标签时取「最需要盯」的那个，避免一个 Issue 在标签切换窗口内
     被显示成较宽松的状态。
@@ -457,9 +458,11 @@ def _snapshot_task(
                 status = RuntimeTaskStatus.UNKNOWN
                 status_reason = "监控快照没有可判定的生命周期标签"
 
-    blocking_reason = (
-        _latest_blocking_summary(issue_entry) if status is RuntimeTaskStatus.BLOCKED else None
-    )
+    blocking_reason = None
+    if status is RuntimeTaskStatus.BLOCKED:
+        blocking_reason = _latest_blocking_summary(issue_entry)
+        if not blocking_reason and run_record and run_record.outcome == "blocked":
+            blocking_reason = run_record.error_summary
 
     waiting_reason = None
     if status is RuntimeTaskStatus.WAITING:
