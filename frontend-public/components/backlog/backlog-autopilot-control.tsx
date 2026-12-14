@@ -134,7 +134,7 @@ export function BacklogAutopilotControl({
 
       <span className="text-slate-400">·</span>
 
-      <span className="flex items-center gap-2" data-testid="backlog-concurrency">
+      <span className="flex min-w-0 flex-wrap items-center gap-2" data-testid="backlog-concurrency">
         <span
           className="text-slate-500"
           title="页面设置只保存在这台电脑的管理终端里，不修改 .kedacode.toml，其他电脑不受影响"

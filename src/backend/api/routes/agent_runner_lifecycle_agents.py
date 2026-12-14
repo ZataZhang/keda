@@ -512,7 +512,11 @@ def update_agent_fallback_candidates(request: UpdateFallbackCandidatesRequest) -
 @router.get("/agent-runner/agent-labels")
 def get_agent_labels(repo_id: str | None = None) -> dict:
     """返回各已注册 agent 的路由标签名 / 颜色 / 描述。"""
-    return {"labels": build_agent_labels_view(_fallback_order_config(repo_id))}
+    config = _fallback_order_config(repo_id)
+    return {
+        "labels": build_agent_labels_view(config),
+        "defaults": build_agent_labels_view(config, defaults=True),
+    }
 
 
 class AgentLabelEntry(BaseModel):

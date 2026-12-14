@@ -21,6 +21,9 @@ from backend.api.serialization import serialize_api_value as _serialize
 from backend.core.shared.models.model_evaluation import EvaluationRunCreateRequest
 from backend.core.use_cases.model_evaluation_runtime import (
     EvaluationActionError,
+    get_experiment,
+    list_experiments,
+    prepare_with_agent,
     cancel_run,
     create_run,
     delete_run,
@@ -51,6 +54,51 @@ def _raise_http(exc: EvaluationActionError) -> NoReturn:
     raise HTTPException(status_code=status_code, detail=str(exc))
 
 
+class CandidateBudget(BaseModel):
+    """每次调用假设的用量和可选的整次评测提醒金额。"""
+
+    input_tokens: int = Field(ge=0, le=10**9)
+    output_tokens: int = Field(ge=0, le=10**9)
+    cache_read_input_tokens: int = Field(default=0, ge=0, le=10**9)
+    cache_creation_input_tokens: int = Field(default=0, ge=0, le=10**9)
+    limit_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+
+class AgentPreparation(BaseModel):
+    """由用户显式授权的一次规划请求，不启动候选和评审。"""
+
+    suite_id: str
+    case_id: str
+    planner: str
+    confirmed: bool = False
+
+
+@router.post("/agent-runner/console/evaluation/prepare", status_code=201)
+def prepare_evaluation(request: AgentPreparation) -> dict:
+    """规划一次公开单题并创建待执行记录。"""
+    if not request.confirmed:
+        raise HTTPException(status_code=400, detail="需要先确认模型调用")
+    try:
+        return _serialize(prepare_with_agent(request.suite_id, request.case_id, request.planner))
+    except EvaluationActionError as exc:
+        _raise_http(exc)
+
+
+@router.get("/agent-runner/console/evaluation/experiments")
+def evaluation_experiments() -> dict:
+    """列出由 kc eval 登记的本机对照实验。"""
+    return {"experiments": list_experiments()}
+
+
+@router.get("/agent-runner/console/evaluation/experiments/{experiment_id}")
+def evaluation_experiment(experiment_id: str) -> dict:
+    """读取指定实验的精简版报告。"""
+    try:
+        return get_experiment(experiment_id)
+    except EvaluationActionError as exc:
+        _raise_http(exc)
+
+
 class CreateRunRequest(BaseModel):
     """创建评测 run 的请求体（冻结快照，不执行）。"""
 
@@ -59,6 +107,8 @@ class CreateRunRequest(BaseModel):
     judge_presets: list[str] = Field(default_factory=list)
     repeats: int = Field(default=1, ge=1, le=5)
     include_holdout: bool = False
+    case_id: str | None = None
+    budget: CandidateBudget | None = None
 
 
 class ConsentRequest(BaseModel):
@@ -106,6 +156,8 @@ def create_evaluation_run(request: CreateRunRequest) -> dict:
                 judge_presets=request.judge_presets,
                 repeats=request.repeats,
                 include_holdout=request.include_holdout,
+                case_id=request.case_id,
+                budget=request.budget.model_dump(exclude_none=True) if request.budget else None,
             )
         )
     except EvaluationActionError as exc:

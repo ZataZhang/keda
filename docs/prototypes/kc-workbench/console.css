@@ -1,0 +1,618 @@
+.studio {
+  flex-direction: column;
+}
+.studio .content {
+  padding: 12px clamp(18px, 3vw, 50px) 92px;
+  overflow: auto;
+  flex: 1;
+  width: 100%;
+  margin-inline: auto;
+  max-width: 1560px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.studio .bar,
+.studio .actions,
+.studio .finder,
+.studio .bar label,
+.studio .content button,
+.studio .totals,
+.studio .formgrid,
+.studio .dependency,
+.studio .timeline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.studio .bar {
+  margin: 18px 0;
+  gap: 12px;
+}
+.studio .bar strong {
+  font-size: 15px;
+  font-weight: 600;
+  margin-right: auto;
+}
+.studio .finder {
+  color: var(--dim);
+  min-width: 185px;
+  flex: 1;
+  max-width: 430px;
+  margin-right: auto;
+}
+.studio .content :where(button, input:not([type="checkbox"]), select, .finder) {
+  padding: 7px 11px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  min-height: 35px;
+  max-width: 100%;
+  color: var(--ink);
+}
+.studio .content .finder input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  min-height: 0;
+  outline: none;
+}
+.studio .content .finder:focus-within {
+  border-color: var(--accent);
+}
+.studio .content .primary {
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 500;
+}
+.studio .content button:not(:disabled):hover {
+  background: var(--selection);
+  color: var(--accent);
+}
+.studio .content .tabs {
+  margin: 8px 0 20px;
+  overflow: auto;
+  gap: 24px;
+}
+.studio .content .tabs button {
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  flex: none;
+  padding: 11px 1px;
+  color: var(--dim);
+}
+.studio .content .tabs button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.studio .content button:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+.studio input {
+  accent-color: var(--accent);
+}
+.studio .content .link,
+.studio .content .actions button {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-weight: 550;
+  text-align: left;
+  min-height: 26px;
+}
+.studio .content .actions button,
+.studio a {
+  color: var(--accent);
+  font-weight: 500;
+}
+.studio .content .link:hover,
+.studio a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.studio .matrix {
+  overflow: auto;
+  margin: 16px 0 22px;
+  max-width: 100%;
+}
+.studio table {
+  width: 100%;
+  white-space: nowrap;
+  text-align: left;
+}
+.studio th,
+.studio td {
+  padding: 15px 17px;
+  border-block: 1px solid var(--line);
+}
+.studio th {
+  background: var(--surface);
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 500;
+  padding-block: 10px;
+}
+.studio tbody tr:hover {
+  background: var(--surface);
+}
+.studio td {
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio p,
+.studio summary,
+.studio .bar > span {
+  color: var(--dim);
+  line-height: 1.8;
+}
+.studio p {
+  margin: 12px 0;
+}
+.studio h2 {
+  font-size: 19px;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+  margin: 24px 0 12px;
+}
+.studio summary {
+  cursor: pointer;
+}
+.studio .timeline {
+  display: grid;
+  grid-template-columns: minmax(130px, 1fr) 2fr 70px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.studio .segments {
+  display: flex;
+  gap: 2px;
+  height: 15px;
+}
+.studio .segments i {
+  background: var(--bar);
+  border-radius: 2px;
+}
+.studio .segments i:nth-child(even) {
+  background: var(--accent);
+}
+.studio .totals {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  color: var(--dim);
+  margin: 28px 0;
+  font-size: 12px;
+}
+.studio .totals b {
+  display: block;
+  font-size: clamp(19px, 2vw, 28px);
+  font-weight: 550;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  margin-top: 4px;
+}
+.studio .formgrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  padding: 19px 0;
+  border-bottom: 1px solid var(--line);
+}
+.studio .formgrid label,
+.studio .inside > label {
+  display: grid;
+  gap: 8px;
+  color: var(--dim);
+  min-width: 0;
+}
+.studio .prefs {
+  max-width: 820px;
+}
+.studio dialog {
+  margin: 0 0 0 auto;
+  height: 100dvh;
+  max-height: none;
+  width: min(510px, 100%);
+  max-width: 100%;
+  color: var(--ink);
+  background: var(--paper);
+  border-left: 1px solid var(--line);
+}
+.studio dialog::backdrop {
+  background: #0b0d1729;
+}
+.studio .inside {
+  padding: 22px;
+}
+.studio .inside > button,
+.studio .inside > input {
+  margin-top: 16px;
+}
+.studio .inside > input {
+  display: block;
+  width: 100%;
+}
+.studio pre {
+  background: var(--surface);
+  padding: 18px;
+  font-size: 12px;
+  line-height: 1.9;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 15px 0;
+}
+#shell aside nav {
+  overflow: auto;
+}
+#shell aside.opened {
+  max-height: calc(100dvh - 55px);
+}
+@media (max-width: 650px) {
+  .studio .totals {
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  .studio .formgrid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .studio .bar {
+    gap: 8px;
+  }
+  .studio .timeline {
+    grid-template-columns: 1fr 70px;
+  }
+  .studio .timeline .link {
+    grid-column: span 2;
+  }
+  .studio .content .tabs {
+    gap: 15px;
+  }
+  .studio .matrix td,
+  .studio .matrix th {
+    padding: 11px;
+  }
+  .studio .content .finder {
+    width: 100%;
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+.studio .content .link {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 650px) {
+  .studio .matrix table,
+  .studio .matrix tbody,
+  .studio .matrix tr {
+    display: block;
+  }
+  .studio .matrix thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .studio .matrix tr {
+    padding: 12px 0;
+    border-top: 1px solid var(--line);
+  }
+  .studio .matrix td {
+    display: grid;
+    grid-template-columns: 30% 1fr;
+    align-items: center;
+    gap: 9px;
+    max-width: none;
+    border: 0;
+    padding: 4px 1px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .studio .matrix td:before {
+    content: attr(data-field);
+    color: var(--dim);
+    font-size: 12px;
+  }
+  .studio .matrix td:first-child {
+    font-weight: 600;
+  }
+  .studio .matrix td .link {
+    justify-self: start;
+  }
+  .studio .bar:has(input[type="date"]) > select {
+    width: 100%;
+  }
+  .studio .bar label:has(input[type="date"]) {
+    width: calc(50% - 4px);
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .studio .bar input[type="date"] {
+    min-width: 0;
+    flex: 1;
+    padding: 7px 4px;
+  }
+}
+.usage {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(310px, 1fr);
+  gap: 32px;
+  padding-block: 20px;
+  border-block: 1px solid var(--line);
+  --secondary: #248b85;
+  --plot-height: 102px;
+}
+.dark .usage {
+  --secondary: #53bcb3;
+}
+.usage section {
+  min-width: 0;
+}
+.usage-heading,
+.usage-heading > div,
+.days {
+  display: flex;
+  align-items: center;
+}
+.usage-heading {
+  justify-content: space-between;
+  min-height: 30px;
+  margin-bottom: 12px;
+}
+.usage-heading span,
+.usage small,
+.studio .usage .days button {
+  color: var(--dim);
+  font-size: 12px;
+}
+.studio .usage button {
+  border: 0;
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.studio .usage button[aria-pressed="true"],
+.studio .ledger-heading button {
+  color: var(--accent);
+  background: var(--selection);
+}
+.days {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.studio .usage .days button {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 68px;
+  padding: 5px 2px;
+}
+.days span {
+  display: flex;
+  flex-direction: column-reverse;
+  height: var(--plot-height);
+  width: min(50%, 40px);
+  justify-content: flex-start;
+}
+.usage i {
+  display: block;
+}
+.series-Codex {
+  background: var(--accent);
+}
+.series-Claude {
+  background: var(--secondary);
+}
+.days span i:last-child,
+.days span i:first-child:only-child {
+  border-radius: 3px 3px 0 0;
+}
+.studio .usage .agent-share {
+  display: grid;
+  grid-template-columns: 8px auto 1fr auto 52px;
+  gap: 9px;
+  text-align: left;
+  width: 100%;
+  padding: 10px 7px;
+  margin-top: 14px;
+  font-size: 13px;
+}
+.agent-share > i {
+  height: 8px;
+  border-radius: 50%;
+}
+.agent-share b {
+  text-align: right;
+  font-weight: 500;
+}
+.agent-share div {
+  grid-column: 1/-1;
+  background: var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.agent-share div i {
+  height: 5px;
+}
+.studio .ledger-heading button {
+  min-height: 26px;
+  padding: 4px 8px;
+  border: 0;
+  font-size: 12px;
+}
+.studio .ledger-heading + .matrix td:nth-last-child(-n + 3),
+.studio .ledger-heading + .matrix th:nth-last-child(-n + 3) {
+  text-align: right;
+}
+@container (max-width:1000px) {
+  .usage {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  .usage {
+    --plot-height: 72px;
+  }
+  .studio .usage .agent-share {
+    margin-top: 0;
+  }
+}
+@media (max-width: 650px) {
+  .studio .ledger-heading + .matrix td:nth-last-child(-n + 3) {
+    text-align: left;
+  }
+  .studio .ledger-heading strong {
+    width: 100%;
+  }
+  .studio .ledger-heading select {
+    margin-left: auto;
+  }
+  .studio .usage .days button {
+    min-width: 62px;
+  }
+  .studio .usage .agent-share {
+    gap: 6px;
+    font-size: 12px;
+  }
+}
+.studio .usage .daily-title {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.studio .usage .peak-day {
+  color: var(--dim);
+  font-weight: 400;
+  padding: 3px 7px;
+}
+.studio .usage .days button:not([aria-pressed="true"]):not(:hover) {
+  background: transparent;
+}
+.days {
+  background:
+    linear-gradient(var(--line), var(--line)) center calc(100% - 28px) / 100% 1px no-repeat,
+    linear-gradient(var(--surface), var(--surface)) center / 100% 1px no-repeat;
+}
+.studio .usage .days button[aria-pressed="true"] {
+  font-weight: 600;
+  color: var(--accent);
+}
+.studio .usage .days button small {
+  line-height: 18px;
+}
+.studio .usage section + section {
+  border-left: 1px solid var(--line);
+  padding-left: 25px;
+}
+.studio .issue-amount {
+  display: inline-block;
+  min-width: 65px;
+  text-align: right;
+  font-weight: 550;
+  position: relative;
+}
+.issue-amount i {
+  position: absolute;
+  right: 0;
+  bottom: -4px;
+  height: 2px;
+  background: var(--bar);
+  border-radius: 1px;
+}
+@container (max-width:1000px) {
+  .studio .usage section + section {
+    border-left: none;
+    padding-left: 0;
+  }
+}
+@container (max-width:550px) {
+  .studio .usage .daily-title {
+    gap: 0;
+    flex-direction: column;
+    align-items: start;
+  }
+  .studio .usage .peak-day {
+    padding-inline: 0;
+  }
+  .studio .issue-amount {
+    justify-self: start;
+    text-align: left;
+    min-width: 52px;
+  }
+  .issue-amount i {
+    left: 0;
+  }
+}
+@container (max-width:385px) {
+  .agent-average {
+    display: none;
+  }
+}
+.studio .count-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-right: auto;
+}
+.studio .count-filters button {
+  font-size: 12px;
+  color: var(--dim);
+  border: 0;
+  gap: 6px;
+}
+.studio .count-filters small {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.studio .count-filters button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--selection);
+  font-weight: 600;
+}
+@container (max-width:850px) {
+  .studio .count-filters {
+    width: 100%;
+  }
+  .studio .count-filters button {
+    padding: 5px;
+    gap: 3px;
+  }
+}
+.studio .job-tools {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.studio .job-tools .finder {
+  margin: 0;
+  max-width: 320px;
+}
+.studio .job-tools strong {
+  margin-right: 8px;
+}
+.studio .job-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.studio .job-status svg {
+  width: 14px;
+  height: 14px;
+}
+.studio .job-log {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+  padding: 14px;
+}
+.studio .log-filter {
+  margin-bottom: 15px;
+}
+.studio .actions {
+  white-space: nowrap;
+}

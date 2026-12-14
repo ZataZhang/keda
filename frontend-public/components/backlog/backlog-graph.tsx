@@ -24,7 +24,7 @@ interface GraphEdge {
 }
 
 interface BacklogGraphProps {
-  prds: BacklogPrd[];
+  context?:Set<string>;prds: BacklogPrd[];
   onOpenContent: (prd: BacklogPrd) => void;
 }
 
@@ -57,7 +57,7 @@ function buildNodePlacements(levels: BacklogPrd[][]): GraphNodePlacement[] {
  * @param props.prds - 当前仓库可见的 PRD 列表。
  * @param props.onOpenContent - 点击节点时打开 PRD 原文的回调。
  */
-export function BacklogGraph({ prds, onOpenContent }: BacklogGraphProps) {
+export function BacklogGraph({ context,prds, onOpenContent }: BacklogGraphProps) {
   if (prds.length === 0) {
     return <p className="text-sm text-slate-500">暂无 PRD。</p>;
   }
@@ -131,8 +131,9 @@ export function BacklogGraph({ prds, onOpenContent }: BacklogGraphProps) {
           key={placement.prd.prd_path}
           type="button"
           data-testid="prd-open-content"
+          data-context={context?.has(placement.prd.prd_path)||undefined}
           data-prd-path={placement.prd.prd_path}
-          className="absolute flex flex-col justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-left shadow-sm transition-colors hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-slate-500"
+          className="absolute data-[context=true]:border-dashed data-[context=true]:border-muted-foreground flex flex-col justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-left shadow-sm transition-colors hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-slate-500"
           style={{
             left: placement.x,
             top: placement.y,
@@ -142,7 +143,7 @@ export function BacklogGraph({ prds, onOpenContent }: BacklogGraphProps) {
           onClick={() => onOpenContent(placement.prd)}
         >
           <span className="truncate text-sm font-medium" title={placement.prd.title}>
-            {placement.prd.title}
+            {placement.prd.issue_number?"#"+placement.prd.issue_number+" · ":""}{placement.prd.title}
           </span>
           <Badge variant={STATE_VARIANTS[placement.prd.state]} className="w-fit">
             {STATE_LABELS[placement.prd.state]}

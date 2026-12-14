@@ -226,6 +226,7 @@ export function RuntimeTaskHumanReviewPage({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [zoomedSrc, images]);
 
+  const remoteImageFailed = readableState?.source.startsWith("iar-evidence/") && failedImages.size > 0;
   const zoomIndex = zoomedSrc === null ? -1 : images.indexOf(zoomedSrc);
 
   /**
@@ -248,14 +249,14 @@ export function RuntimeTaskHumanReviewPage({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl rounded-lg bg-white p-4 shadow-xl dark:bg-slate-900"
+        className="w-full max-w-4xl rounded-lg bg-background p-4 shadow-xl"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="mb-3 flex items-center justify-between gap-3 text-sm">
-          <span className="font-medium text-slate-900 dark:text-slate-100">
+          <span className="font-medium text-foreground">
             {identity} {state.status === "ready" ? "人工验收" : "交付证据"}
             {readableState ? (
-              <span className="ml-2 text-xs font-normal text-slate-500">
+              <span className="ml-2 text-xs font-normal text-muted-foreground">
                 {readableState.path}
                 {readableState.source !== "local" ? ` · 来自 ${readableState.source}` : ""}
               </span>
@@ -264,17 +265,17 @@ export function RuntimeTaskHumanReviewPage({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md border border-slate-200 px-2 py-0.5 text-xs dark:border-slate-700"
+            className="rounded-md border border-border px-2 py-0.5 text-xs"
           >
             关闭
           </button>
         </div>
         {state.status === "loading" ? (
-          <p className="py-8 text-center text-sm text-slate-500">正在读取证据…</p>
+          <p className="py-8 text-center text-sm text-muted-foreground">正在读取证据…</p>
         ) : null}
-        {state.status === "error" ? (
+        {state.status === "error" || remoteImageFailed ? (
           <div className="py-8 text-center" role="alert" data-testid="runtime-task-evidence-error">
-            <p className="mb-3 text-sm text-red-600">{state.message}</p>
+            <p className="mb-3 text-sm text-red-600">{state.status === "error" ? state.message : "读取证据图片失败，请重试。"}</p>
             <button
               type="button"
               onClick={() => {
@@ -284,7 +285,7 @@ export function RuntimeTaskHumanReviewPage({
               className="rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground hover:bg-muted"
               data-testid="runtime-task-evidence-retry"
             >
-              重试
+              {remoteImageFailed ? "刷新远端证据" : "重试"}
             </button>
           </div>
         ) : null}
@@ -353,7 +354,7 @@ export function RuntimeTaskHumanReviewPage({
                   const resolved = typeof src === "string" ? src : "";
                   if (!resolved || failedImages.has(resolved)) {
                     return (
-                      <span className="rounded-md border border-slate-200 px-2 py-1 text-sm text-slate-600">
+                      <span className="rounded-md border border-border px-2 py-1 text-sm text-muted-foreground">
                         {alt ? `${alt}：` : ""}图片加载失败
                         {resolved ? (
                           <button
@@ -378,7 +379,7 @@ export function RuntimeTaskHumanReviewPage({
                     <img
                       src={resolved}
                       alt={alt ?? ""}
-                      className="max-w-full cursor-zoom-in rounded-md border border-slate-200"
+                      className="max-w-full cursor-zoom-in rounded-md border border-border"
                       onError={() => markImageFailed(resolved)}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -412,7 +413,7 @@ export function RuntimeTaskHumanReviewPage({
             <button
               type="button"
               aria-label="上一张"
-              className="absolute left-6 rounded-full bg-white/90 p-2 text-slate-900 shadow hover:bg-white"
+              className="absolute left-6 rounded-full bg-white/90 p-2 text-foreground shadow hover:bg-white"
               onClick={(event) => {
                 event.stopPropagation();
                 setZoomedSrc(images[(zoomIndex - 1 + images.length) % images.length]);
@@ -426,13 +427,13 @@ export function RuntimeTaskHumanReviewPage({
             src={zoomedSrc}
             onError={() => markImageFailed(zoomedSrc)}
             alt=""
-            className="max-h-[90vh] max-w-full cursor-zoom-out rounded-md bg-white shadow-2xl"
+            className="max-h-[90vh] max-w-full cursor-zoom-out rounded-md bg-background shadow-2xl"
           />
           {images.length > 1 && zoomIndex >= 0 ? (
             <button
               type="button"
               aria-label="下一张"
-              className="absolute right-6 rounded-full bg-white/90 p-2 text-slate-900 shadow hover:bg-white"
+              className="absolute right-6 rounded-full bg-white/90 p-2 text-foreground shadow hover:bg-white"
               onClick={(event) => {
                 event.stopPropagation();
                 setZoomedSrc(images[(zoomIndex + 1) % images.length]);

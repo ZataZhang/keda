@@ -278,7 +278,7 @@ async function mockEvaluationApi(
     if (path === '/suites') return fulfill(route, 200, suites)
     if (path === '/presets') return fulfill(route, 200, presets)
     if (path === '/runs' && method === 'GET') return fulfill(route, 200, { runs: state.runs })
-    if (path === '/runs' && method === 'POST') {
+    if ((path === '/runs' || path === '/prepare') && method === 'POST') {
       const created = buildRun({
         run_id: 'eval-created01',
         ...(body as Record<string, unknown>),
@@ -300,7 +300,7 @@ async function mockEvaluationApi(
       const awaiting = run.status === 'awaiting_judge_consent'
       return fulfill(route, 200, {
         run,
-        results: awaiting ? RESULTS : [],
+        results: awaiting || run.run_id === 'eval-history' ? RESULTS : [],
         scores: awaiting
           ? AWAITING_SCORES
           : run.status === 'completed'
@@ -389,9 +389,56 @@ async function openEvaluationsPage(page: Page) {
 }
 
 test.describe('Console 模型评测页', () => {
+  test('从公开题进入单题历史，筛选后可复用配置且不会启动运行', async ({ page }) => {
+    const state = await mockEvaluationApi(page)
+    state.runs = [buildRun({ run_id: 'eval-history', status: 'completed', started_at: '2026-10-13T00:00:00Z' })]
+    await openEvaluationsPage(page)
+    const library = page.getByRole('region', { name: '数据集' })
+    await library.getByRole('checkbox').check()
+    await expect(page.locator('#evaluation-suite-select')).not.toBeAttached()
+    await expect(library.getByText('实现 FizzBuzz')).not.toBeAttached()
+    const question = library.getByRole('button', { name: /case-a/ })
+    await question.click()
+    const preview = page.getByRole('dialog')
+    await expect(preview).toContainText('实现 FizzBuzz')
+    await page.keyboard.press('Escape')
+    await expect(question).toBeFocused()
+    await question.click()
+    await preview.getByText('查看单题历史').click()
+    await expect(page).toHaveURL(/sample=case-a/)
+    await page.reload()
+    await page.getByRole('button', { name: '表现分析' }).click()
+    await expect(page.getByRole('region', { name: '表现分析' })).toContainText('tree-dem')
+    await page.getByText('仅看未通过').click()
+    await expect(page.getByText('仅看未通过')).toContainText('1 条')
+    await page.getByRole('button', { name: '复用配置' }).click()
+    await expect(page.locator('#evaluation-suite-select')).toHaveValue('demo-suite')
+    expect(state.requests.every(request => request.method === 'GET')).toBe(true)
+  })
+
+  test('切换视图保留题库搜索，历史按需加载并记住显示列', async ({ page }) => {
+    const state = await mockEvaluationApi(page)
+    await openEvaluationsPage(page)
+    const search = page.getByRole('searchbox', { name: '搜索数据集' })
+    await search.fill('case-a')
+    await expect(page.getByRole('button', { name: /case-a/ })).toBeVisible()
+    expect(state.requests.some(request => request.path.startsWith('/runs/'))).toBe(false)
+    await page.getByRole('button', { name: '运行历史' }).click()
+    await page.getByRole('button', { name: '显示列' }).click()
+    await page.getByRole('menuitemcheckbox', { name: '创建时间' }).click()
+    await page.keyboard.press('Escape')
+    await page.reload()
+    await expect(page.getByRole('columnheader', { name: '运行 ID' })).toBeVisible()
+    await expect(page.getByRole('columnheader', { name: '创建时间' })).not.toBeAttached()
+    await page.goBack()
+    await expect(search).toHaveValue('case-a')
+    expect(state.requests.every(request => request.method === 'GET')).toBe(true)
+  })
+
   test('选择 suite 后展示说明与样本语义', async ({ page }, testInfo) => {
     await mockEvaluationApi(page)
     await openEvaluationsPage(page)
+    await page.getByRole('button', { name: '手动创建' }).click()
     await page.selectOption('#evaluation-suite-select', 'demo-suite')
 
     await expect(page.getByText('覆盖真实线上回归边界。')).toBeVisible()
@@ -413,6 +460,7 @@ test.describe('Console 模型评测页', () => {
   test('非保留的 @ 前缀预设不会进入校准模式或自动包含留出集', async ({ page }) => {
     const state = await mockEvaluationApi(page, { calibration: true })
     await openEvaluationsPage(page)
+    await page.getByRole('button', { name: '手动创建' }).click()
     await page.selectOption('#evaluation-suite-select', 'demo-suite')
     await page.getByRole('checkbox', { name: '执行预设 @foo' }).click()
 
@@ -435,6 +483,7 @@ test.describe('Console 模型评测页', () => {
   test('校准候选自动包含留出集并显示完整矩阵', async ({ page }) => {
     const state = await mockEvaluationApi(page, { calibration: true })
     await openEvaluationsPage(page)
+    await page.getByRole('button', { name: '手动创建' }).click()
     await page.selectOption('#evaluation-suite-select', 'demo-suite')
     await page.getByRole('checkbox', { name: '执行预设 @noop' }).click()
 
@@ -461,6 +510,7 @@ test.describe('Console 模型评测页', () => {
     await page.getByRole('link', { name: 'Evaluations' }).click()
     await expect(page.getByRole('heading', { name: '模型评测' })).toBeVisible()
 
+    await page.getByRole('button', { name: '手动创建' }).click()
     await page.selectOption('#evaluation-suite-select', 'demo-suite')
     await expect(page.getByText('演示评测集 · 仓库 /tmp/demo-repo')).toBeVisible()
     await page.getByRole('checkbox', { name: '执行预设 alpha' }).click()
@@ -501,6 +551,7 @@ test.describe('Console 模型评测页', () => {
     const state = await mockEvaluationApi(page)
     await openEvaluationsPage(page)
 
+    await page.getByRole('button', { name: '运行历史' }).click()
     await page.locator('tr', { hasText: 'eval-await01' }).click()
     const detail = page.getByTestId('evaluation-run-detail')
     await expect(detail).toContainText('待授权评审')
@@ -535,6 +586,7 @@ test.describe('Console 模型评测页', () => {
       body: { detail: "授权请求的 manifest hash 与 run 冻结值不一致，请重新预览后授权。" },
     }
     await openEvaluationsPage(page)
+    await page.getByRole('button', { name: '运行历史' }).click()
     await page.locator('tr', { hasText: 'eval-await01' }).click()
     await page
       .getByTestId('evaluation-run-detail')
@@ -551,4 +603,144 @@ test.describe('Console 模型评测页', () => {
     // run 未被改写：仍处于待授权。
     await expect(page.getByTestId('evaluation-run-detail')).toContainText('待授权评审')
   })
+})
+
+test('单题重跑只创建当前失败题和预设，不启动也不外发', async ({ page }) => {
+  const state = await mockEvaluationApi(page)
+  await openEvaluationsPage(page)
+  await page.getByRole('button', { name: '运行历史' }).click()
+  await page.locator('tr', { hasText: 'eval-await01' }).click()
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '单题重跑' }).click()
+  await expect.poll(() => state.requests.filter(request => request.method === 'POST')).toEqual([
+    expect.objectContaining({ path: '/runs', body: {
+      suite_id: 'demo-suite', case_id: 'case-a', execution_presets: ['beta'],
+      judge_presets: [], repeats: 1, include_holdout: false,
+    } }),
+  ])
+})
+
+async function importExperiment(page: Page, manifest: object, records: object[]) {
+  await page.getByRole('region', { name: '对照实验' }).locator('input[type=file]').setInputFiles([
+    { name: 'manifest.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(manifest)) },
+    { name: 'summary.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({records})) },
+  ])
+}
+
+test('独立三组对照读取计划，缺测留空且不上传报告', async ({ page }) => {
+  const state = await mockEvaluationApi(page)
+  await openEvaluationsPage(page)
+  await page.getByRole('button', { name: '对照实验' }).click()
+  const comparison = page.getByRole('region', { name: '对照实验' })
+  await expect(comparison).toContainText('对照实验 · 3 组')
+  await expect(comparison).toContainText('protocol-cancellation')
+  await comparison.getByRole('button', { name: '总费用' }).click()
+  await expect(comparison).toContainText('仓库基线没有完整费用')
+  await comparison.getByText('输出 Token 试算').click()
+  await comparison.getByLabel(/输出单价/).fill('10')
+  await expect(comparison).toContainText('仅输出 $0.038360')
+  const arms = ['native','keda-no-review','keda-review']
+  const schedule = arms.map(arm => ({ arm, case: 'case-a', repeat: 1 }))
+  const manifest = { arms, schedule, suite_id: 'one', suite_version: '1', created_at: '2026-11-01T10:00:00Z' }
+  const records = schedule.slice(0,2).map(cell => ({ ...cell, score: { valid: true, accepted: true },
+    execution: { seconds: 3, agent_calls: [{ usage: { output_tokens: 42 } }] } }))
+  await importExperiment(page, manifest, records)
+  await expect(comparison).toContainText('未完成')
+  await comparison.getByRole('button', { name: '输出 Token' }).click()
+  await expect(comparison.getByText('42', {exact: true})).toHaveCount(2)
+  const fourth = {arm: 'keda-review-alternate', case: 'case-a', repeat: 1}
+  await importExperiment(page, {...manifest, arms: [...arms, fourth.arm], schedule: [...schedule, fourth]}, records)
+  await expect(comparison).toContainText('对照实验 · 4 组')
+  await expect(comparison.getByRole('columnheader', {name: /替代审查/})).toBeVisible()
+  expect(state.requests.every(request => request.method === 'GET')).toBe(true)
+})
+
+test('三组成本包含失败和审查，不重复算缓存，缺价与零通过分开显示', async ({ page }) => {
+  await mockEvaluationApi(page)
+  await page.route('**/console/model-pricing', route => route.fulfill({json: {models: [{
+    model_id: 'test-model', input_usd_per_million: 2, output_usd_per_million: 5,
+    cache_read_usd_per_million: 1, cache_creation_usd_per_million: 3,
+  }]}}))
+  await page.goto('/app/evaluations/?section=history&run=eval-await01')
+  await expect(page.getByTestId('evaluation-run-detail')).toBeVisible()
+  await page.getByRole('button', { name: '对照实验' }).click()
+  await expect(page.getByText('同题对比')).not.toBeAttached()
+  const arms = ['native', 'keda-no-review', 'keda-review']
+  const schedule = arms.flatMap(arm => [1, 2].map(repeat => ({arm, case: 'sample', repeat})))
+  const manifest = {arms, schedule, suite_id: 'demo', suite_version: '1', created_at: '2026-11-01T10:00:00Z'}
+  const records = schedule.map(cell => ({
+    ...cell, score: {valid: true, accepted: cell.arm === 'native' ? cell.repeat === 1 : cell.arm === 'keda-review'},
+    execution: {agent_calls: cell.arm === 'native'
+      ? [{model: 'test-model', turn_usages: [{input_tokens: 100, cached_input_tokens: 40, output_tokens: 10}]}]
+      : [{model: 'test-model', usage: {input_tokens: 60, cache_read_input_tokens: 40, output_tokens: 10}},
+         {cost_usd: 0.001}, ...(cell.arm === 'keda-review' ? [{model: 'unknown', usage: {input_tokens: 5, output_tokens: 1}}] : [])]},
+  }))
+  await importExperiment(page, manifest, records)
+  const report = page.getByRole('region', { name: '对照实验' })
+  await report.getByRole('button', {name: '总费用'}).click()
+  const amounts = report.locator('tbody td strong')
+  await expect(amounts).toHaveText(['约 $0.000420', '约 $0.002420', '—'])
+  await report.getByRole('button', {name: '每次通过成本'}).click()
+  await expect(amounts).toHaveText(['约 $0.000420', '无通过', '—'])
+  await importExperiment(page, manifest, schedule.map(cell => ({
+    ...cell, score: {valid: true, accepted: true}, execution: {agent_calls: [{cost_usd: 0.04}]},
+  })))
+  await expect(amounts).toHaveText(['$0.040000', '$0.040000', '$0.040000'])
+})
+
+test('预算覆盖候选与评审，显示超额提醒，创建不启动', async ({page}) => {
+  const state = await mockEvaluationApi(page)
+  await page.route('**/console/model-pricing', route => route.fulfill({json:{models:['gpt-a','model-judge'].map(model_id=>({
+    model_id,input_usd_per_million:2,output_usd_per_million:10,cache_read_usd_per_million:1,cache_creation_usd_per_million:4,
+  }))}}))
+  await openEvaluationsPage(page)
+  await page.getByRole('button',{name:'手动创建'}).click()
+  await page.selectOption('#evaluation-suite-select','demo-suite')
+  await page.getByRole('checkbox',{name:'执行预设 alpha'}).check()
+  const budget=page.getByRole('region',{name:'评测预算'})
+  await budget.getByLabel('未缓存输入').fill('1000')
+  await budget.getByLabel('输出').fill('100')
+  await budget.getByLabel('预算提醒',{exact:false}).fill('0.005')
+  await expect(budget).toContainText('$0.006000')
+  await expect(budget).toContainText('超出提醒金额')
+  await page.getByTestId('evaluation-create').click()
+  await expect(page.getByTestId('evaluation-run-detail')).toBeVisible()
+  expect(state.requests.filter(r=>r.method==='POST')).toEqual([
+    expect.objectContaining({path:'/runs',body:expect.objectContaining({budget:expect.objectContaining({limit_usd:0.005,input_tokens:1000})})}),
+  ])
+})
+
+test('第四组自动发现和冻结价格优先于当前价',async({page})=>{
+  await mockEvaluationApi(page)
+  const arms=['native','keda-no-review','keda-review','keda-review-alternate']
+  const schedule=arms.map(arm=>({arm,case:'sample',repeat:1}))
+  const price={model_id:'m',input_usd_per_million:1,output_usd_per_million:2,cache_read_usd_per_million:0,cache_creation_usd_per_million:0}
+  await page.route('**/console/model-pricing',route=>route.fulfill({json:{models:[{...price,input_usd_per_million:999}]}}))
+  const created_at='2026-11-01T10:00:00Z'
+  await page.route('**/evaluation/experiments',route=>route.fulfill({json:{experiments:[{experiment_id:'sample',suite_id:'test',created_at,preset:'pre'}]}}))
+  await page.route('**/evaluation/experiments/sample',route=>route.fulfill({json:{
+    plan:{suite_id:'test',suite_version:'1',created_at,arms,schedule,prices:[price],alternate_review_model:{preset_name:'alt'}},
+    records:schedule.map(cell=>({...cell,score:{valid:true,accepted:true},execution:{agent_calls:[{model:'m',usage:{input_tokens:100,output_tokens:0}}]}})),
+  }}))
+  await page.goto('/app/evaluations/?section=experiment')
+  await page.getByLabel('实验来源').selectOption('sample')
+  await expect(page.getByText('替代审查 · alt')).toBeVisible()
+  await page.getByRole('button',{name:'总费用'}).click()
+  await expect(page.getByText('约 $0.000100',{exact:true})).toHaveCount(4)
+})
+
+test('规划 Agent 取消不调用，确认仅提交一次规划', async ({page})=>{
+  const state=await mockEvaluationApi(page)
+  await openEvaluationsPage(page)
+  await page.getByRole('button',{name:/case-a/}).click()
+  const plan=page.getByRole('button',{name:'让 Agent 创建'})
+  page.once('dialog',dialog=>dialog.dismiss())
+  await plan.click()
+  expect(state.requests.filter(r=>r.method==='POST')).toHaveLength(0)
+  page.once('dialog',dialog=>dialog.accept())
+  await plan.click()
+  await expect.poll(()=>state.requests.filter(r=>r.method==='POST')).toEqual([expect.objectContaining({
+    path:'/prepare',body:{suite_id:'demo-suite',case_id:'case-a',planner:'judge-1',confirmed:true},
+  })])
+  await expect(page.getByTestId('evaluation-run-detail')).toBeVisible()
 })

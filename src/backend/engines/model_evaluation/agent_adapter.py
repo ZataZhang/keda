@@ -136,8 +136,8 @@ def usage_of(result: Any) -> dict[str, Any] | None:
     for key in (
         "input_tokens",
         "output_tokens",
-        "cache_read_tokens",
-        "cache_creation_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
         "total_tokens",
     ):
         value = getattr(usage, key, None)

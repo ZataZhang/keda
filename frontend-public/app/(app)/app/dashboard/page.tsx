@@ -1,30 +1,30 @@
 "use client"
 
 import { ConsolePage, ConsolePageHeader, ConsoleToolbar, consoleTabClassName } from "@/components/layout/console-page";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense,useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/badge";
+import {IssueActionBar,RepoCard,SummaryStrip,LoadingSkeleton,getRepoIdFromSlot,type RepoSlot,type RepoRefreshState} from "@/components/dashboard/repository-monitor";
+import {runWithLimit} from "@/lib/run-with-limit";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+
 import { Skeleton } from "@/components/ui/skeleton";
 import { IssueDetail } from "@/components/agent-runner/issue-detail";
 import { ConsoleIssueDetail } from "@/components/agent-runner/console-issue-detail";
 import type { IssueLabelsChangedInfo } from "@/components/agent-runner/issue-label-editor";
 import { MonitorSettingsPanel } from "@/components/agent-runner/monitor-settings-panel";
 import { DashboardSyncControl } from "@/components/dashboard/dashboard-sync-control";
-import { RepositoryOverview } from "@/components/agent-runner/repository-overview";
 import type { IssueScope } from "@/components/agent-runner/repository-overview";
 import { RunnerStatusBar } from "@/components/agent-runner/runner-status-bar";
 import { ConsoleLoopsPanel } from "@/components/dashboard/console-loops-panel";
 import { RuntimeTaskDetail } from "@/components/dashboard/runtime-task-detail";
-import { RuntimeTaskList } from "@/components/dashboard/runtime-task-list";
+import { TaskJump } from "@/components/dashboard/task-jump";
+import { TaskWorkspace } from "@/components/dashboard/task-workspace";
 import {
-  RuntimeRequestErrorNotice,
+  RuntimeRequestErrorNotice, classifyConsoleRequestError, describeConsoleRequestFailure,
   type RuntimeBoardLoadError,
 } from "@/components/dashboard/runtime-request-error";
-import { ApiRequestError } from "@/lib/api/client";
 import { formatLocalDateTime } from "@/lib/utils";
 import { confirmAction } from "@/lib/confirm-action";
 import {
@@ -50,7 +50,6 @@ import type {
   IssueMonitoringSnapshot,
   MonitorSnapshotsResponse,
   RepositoryCompletionStats,
-  RepositoryMonitoringOverview,
   RuntimeTaskEntry,
   RuntimeTaskSummary,
   UnreachableRepository,
@@ -75,69 +74,7 @@ type RefreshState =
   | { kind: "idle" }
   | { kind: "syncing"; jobId: string; startedAt: number; scope: "all" | string };
 
-/** Display state for a per-repository card refresh button. */
-type RepoRefreshState =
-  | { kind: "idle" }
-  | { kind: "loading"; startedAt: number }
-  | { kind: "ready" }
-  | { kind: "error"; message: string };
-
-const STUCK_THRESHOLD_SECONDS = 120;
-
-/** Per-repository slot — one card on the dashboard. */
-type RepoSlot =
-  /** 当前启用但本地还没有快照：显示"尚未同步"占位卡，等待后端首扫。 */
-  | { kind: "missing"; repoId: string }
-  | { kind: "ready"; repository: RepositoryMonitoringOverview };
-
-/** Concurrency-limited async helper: at most `limit` tasks run concurrently. */
-async function runWithLimit<T>(
-  items: T[],
-  limit: number,
-  worker: (item: T) => Promise<void>,
-): Promise<void> {
-  let index = 0;
-  const launch = async () => {
-    while (index < items.length) {
-      const current = index++;
-      await worker(items[current]);
-    }
-  };
-  const launchers = Array.from({ length: Math.min(limit, items.length) }, () => launch());
-  await Promise.all(launchers);
-}
-
-/** Repository id for a slot — missing slots carry the id without a payload. */
-function getRepoIdFromSlot(slot: RepoSlot): string {
-  if (slot.kind === "ready") return slot.repository.repo_id;
-  return slot.repoId;
-}
-
-/** 把控制台请求错误分成连接失败、HTTP 错误和未分类错误。 */
-function classifyConsoleRequestError(error: unknown): RuntimeBoardLoadError {
-  if (error instanceof ApiRequestError) {
-    return error.status === undefined
-      ? { kind: "connection", detail: error.message }
-      : { kind: "http", status: error.status, detail: error.message };
-  }
-  return {
-    kind: "unknown",
-    detail: error instanceof Error ? error.message : String(error),
-  };
-}
-
-/** 将控制台请求错误转成带操作语境的提示，保留底层错误供排查。 */
-function describeConsoleRequestFailure(error: unknown, operation: string): string {
-  const requestError = classifyConsoleRequestError(error);
-  if (requestError.kind === "connection") {
-    return `${operation}没有收到本机 Console 的响应。请确认 Console 仍在运行后重试。`;
-  }
-  if (requestError.kind === "http") {
-    return `${operation}失败（HTTP ${requestError.status}）：${requestError.detail}`;
-  }
-  return `${operation}失败：${requestError.detail || "未知错误"}`;
-}
-
+/** 任务工作台与仓库监控共用本机状态和操作入口。 */
 export default function DashboardPage() {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [selectedIssueNumber, setSelectedIssueNumber] = useState<number | null>(
@@ -708,6 +645,7 @@ export default function DashboardPage() {
     return lookup;
   }, [completionStats]);
 
+  /** 确认后对选中的 Issue 发起恢复操作。 */
   async function handleIssueAction(
     action: "retry_failed" | "blocked_continue" | "recover_failed_publish",
   ) {
@@ -737,6 +675,7 @@ export default function DashboardPage() {
     }
   }
 
+  /** 确认在指定阶段更换执行器并续跑。 */
   async function handleRuntimeRetryWithExecutor(
     task: RuntimeTaskEntry,
     lifecycleStage: string,
@@ -784,9 +723,58 @@ export default function DashboardPage() {
       ? new Date(state.scannedAt).getTime() + syncIntervalMinutes * 60_000
       : null;
 
+  const desktopControls=(
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={companionPending}
+              data-testid="dashboard-open-companion"
+              onClick={() => void handleOpenCompanion()}
+            >
+              {companionPending
+                ? "开启中…"
+                : companionState?.window_exists
+                  ? "聚焦独立窗口"
+                  : "开启独立窗口"}
+            </Button>
+            <span className="sr-only" data-testid="dashboard-menubar-hint">
+              macOS 菜单栏 / Windows 托盘模式请先启动 KedaCode，再点击对应图标。
+            </span>
+            {companionState ? (
+              <span
+                className="text-xs text-slate-500"
+                data-testid="dashboard-companion-hint"
+              >
+                {companionState.hint}
+              </span>
+            ) : null}
+            {companionState?.companion_url ? (
+              <a
+                className="font-mono text-[11px] text-slate-400 underline"
+                href={companionState.companion_url}
+                target="_blank"
+                rel="noreferrer"
+                data-testid="dashboard-companion-url"
+              >
+                {companionState.companion_url}
+              </a>
+            ) : null}
+            {companionError ? (
+              <span
+                className="text-xs text-red-700 dark:text-red-300"
+                data-testid="dashboard-companion-error"
+              >
+                {companionError}
+              </span>
+            ) : null}
+          </div>
+
+  );
   return (
-    <ConsolePage>
-      <ConsolePageHeader title="Agent Runner 管理终端" description="查看各仓库 Issue 的运行状态与异常。" />
+    <ConsolePage className="runtime-console">
+      <Suspense><TaskJump summary={runtimeSummary} choose={setSelectedTask} setView={setView}/></Suspense>
+      <ConsolePageHeader title="Agent Runner 管理终端" description={view==="runtime"?undefined:"查看各仓库 Issue 的运行状态与异常。"} />
       <ConsoleToolbar className="border-b border-border" aria-label="看板视图与同步操作">
           <div
             className="flex items-center gap-1"
@@ -853,55 +841,10 @@ export default function DashboardPage() {
       ) : null}
 
       <RunnerStatusBar />
+      {view==="runtime"&&!runtimeSummary&&desktopControls}
 
       {view === "runtime" ? (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={companionPending}
-              data-testid="dashboard-open-companion"
-              onClick={() => void handleOpenCompanion()}
-            >
-              {companionPending
-                ? "开启中…"
-                : companionState?.window_exists
-                  ? "聚焦独立窗口"
-                  : "开启独立窗口"}
-            </Button>
-            <span className="text-xs text-slate-500" data-testid="dashboard-menubar-hint">
-              macOS 菜单栏 / Windows 托盘模式请先启动 KedaCode，再点击对应图标。
-            </span>
-            {companionState ? (
-              <span
-                className="text-xs text-slate-500"
-                data-testid="dashboard-companion-hint"
-              >
-                {companionState.hint}
-              </span>
-            ) : null}
-            {companionState?.companion_url ? (
-              <a
-                className="font-mono text-[11px] text-slate-400 underline"
-                href={companionState.companion_url}
-                target="_blank"
-                rel="noreferrer"
-                data-testid="dashboard-companion-url"
-              >
-                {companionState.companion_url}
-              </a>
-            ) : null}
-            {companionError ? (
-              <span
-                className="text-xs text-red-700 dark:text-red-300"
-                data-testid="dashboard-companion-error"
-              >
-                {companionError}
-              </span>
-            ) : null}
-          </div>
-
           {runtimeError ? (
             <RuntimeRequestErrorNotice
               error={runtimeError}
@@ -912,37 +855,8 @@ export default function DashboardPage() {
           ) : null}
 
           {runtimeSummary ? (
-            <>
-            <RuntimeTaskList
-              tasks={runtimeSummary.tasks}
-              selectedKey={selectedTask?.task_key ?? null}
-              onSelect={setSelectedTask}
-              unavailableSources={runtimeSummary.unavailable_sources}
-              syncStatus={runtimeSummary.sync_status}
-              missingRepoIds={runtimeSummary.missing_repo_ids}
-              truncated={runtimeSummary.truncated}
-            />
-
-            {/* 详情按需从右侧抽屉打开：长列表不再为它预留空白栏。 */}
-            <Sheet
-              open={selectedTask !== null}
-              onOpenChange={(open) => {
-                if (!open) {
-                  setSelectedTask(null);
-                }
-              }}
-            >
-              <SheetContent
-                side="right"
-                className="w-[min(760px,96vw)] p-0 sm:max-w-[760px]"
-                data-testid="runtime-task-detail-sheet"
-              >
-                <SheetHeader className="sr-only">
-                  <SheetTitle>任务详情</SheetTitle>
-                  <SheetDescription>任务状态、阶段说明与实时输出</SheetDescription>
-                </SheetHeader>
-                {selectedTask ? (
-                  <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <TaskWorkspace desktopControls={desktopControls} summary={runtimeSummary} selected={selectedTask} choose={setSelectedTask}>
+              {selectedTask && (
                     <RuntimeTaskDetail
                       key={selectedTask.task_key}
                       task={selectedTask}
@@ -956,11 +870,8 @@ export default function DashboardPage() {
                           : null
                       }
                     />
-                  </div>
-                ) : null}
-              </SheetContent>
-            </Sheet>
-            </>
+              )}
+            </TaskWorkspace>
           ) : runtimeError ? null : (
             <Skeleton className="h-40" />
           )}
@@ -1101,285 +1012,5 @@ export default function DashboardPage() {
         </>
       ) : null}
     </ConsolePage>
-  );
-}
-
-/** 渲染单仓库远端同步按钮及其运行状态。 */
-function RepoRefreshButton({
-  repoId,
-  state,
-  onRefresh,
-}: {
-  repoId: string;
-  state: RepoRefreshState | undefined;
-  onRefresh: (repoId: string) => void;
-}) {
-  const kind = state?.kind ?? "idle";
-  if (kind === "loading") {
-    return (
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled
-        data-testid={`dashboard-refresh-repo-${repoId}`}
-      >
-        同步中…
-      </Button>
-    );
-  }
-  if (kind === "error") {
-    return (
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() => onRefresh(repoId)}
-        data-testid={`dashboard-refresh-repo-${repoId}`}
-      >
-        重试
-      </Button>
-    );
-  }
-  return (
-    <Button
-      size="sm"
-      variant="ghost"
-      onClick={() => onRefresh(repoId)}
-      data-testid={`dashboard-refresh-repo-${repoId}`}
-    >
-      {kind === "ready" ? "✓ 已同步" : "远端同步"}
-    </Button>
-  );
-}
-
-function IssueActionBar({
-  issue,
-  pending,
-  onAction,
-}: {
-  issue: IssueMonitoringSnapshot;
-  pending: boolean;
-  onAction: (
-    action: "retry_failed" | "blocked_continue" | "recover_failed_publish",
-  ) => void;
-}) {
-  const isFailed = issue.primary_label.includes("failed");
-  const isBlocked = issue.primary_label.includes("blocked");
-  if (!isFailed && !isBlocked) return null;
-  return (
-    <div className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-800 dark:bg-amber-950">
-      <span className="text-xs text-amber-800 dark:text-amber-200">
-        {isFailed
-          ? "该 Issue 处于 failed 状态，可重试（label 翻转回 ready）或恢复发布。"
-          : "该 Issue 处于 blocked 状态，可继续（启动 blocked-continue 进程）。"}
-      </span>
-      <Button
-        size="sm"
-        variant="outline"
-        className="ml-auto"
-        disabled={pending}
-        data-testid="issue-retry-failed"
-        onClick={() => onAction(isFailed ? "retry_failed" : "blocked_continue")}
-      >
-        {pending ? "执行中…" : isFailed ? "重试" : "继续"}
-      </Button>
-      {isFailed ? (
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={pending}
-          data-testid="issue-recover-publish"
-          onClick={() => onAction("recover_failed_publish")}
-        >
-          {pending ? "执行中…" : "恢复发布"}
-        </Button>
-      ) : null}
-    </div>
-  );
-}
-
-function CompletionSummaryStrip({
-  stats,
-}: {
-  stats: RepositoryCompletionStats | undefined;
-}) {
-  if (!stats || stats.total_tracked === 0) return null;
-  const percent =
-    stats.completion_rate !== null
-      ? `${Math.round(stats.completion_rate * 100)}%`
-      : "—";
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-      <span className="font-medium text-slate-700 dark:text-slate-300">
-        完成率 {percent}
-      </span>
-      <span>✓ {stats.completed}</span>
-      <span className="text-red-600 dark:text-red-400">✗ {stats.failed}</span>
-      <span className="text-amber-600 dark:text-amber-400">
-        ⛔ {stats.blocked}
-      </span>
-      <span>进行中 {stats.open_in_pipeline}</span>
-    </div>
-  );
-}
-
-function RepoCard({
-  slot,
-  stats,
-  selectedIssueNumber,
-  onSelectIssue,
-  onRefresh,
-  repoRefreshState,
-  issueScope,
-  onScopeChange,
-  allIssues,
-  onSelectConsoleIssue,
-  onRepoAction,
-  repoActionPendingKey,
-}: {
-  slot: RepoSlot;
-  stats: RepositoryCompletionStats | undefined;
-  selectedIssueNumber: number | null;
-  onSelectIssue: (repoId: string, issue: IssueMonitoringSnapshot) => void;
-  onRefresh: (repoId: string) => void;
-  repoRefreshState: RepoRefreshState | undefined;
-  issueScope: IssueScope;
-  onScopeChange: (repoId: string, scope: IssueScope) => void;
-  allIssues: ConsoleIssueEntry[] | null;
-  onSelectConsoleIssue: (repoId: string, entry: ConsoleIssueEntry) => void;
-  onRepoAction: (repoId: string, action: "run_once") => void;
-  repoActionPendingKey: string | null;
-}) {
-  const repoId = getRepoIdFromSlot(slot);
-  const repoActionBusy = repoActionPendingKey?.startsWith(`${repoId}:`) ?? false;
-
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between gap-2 px-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className="font-mono text-xs text-slate-700 dark:text-slate-300"
-            data-testid="dashboard-repo-header"
-          >
-            {repoId}
-          </span>
-          {slot.kind === "ready" ? (
-            <CompletionSummaryStrip stats={stats} />
-          ) : null}
-        </div>
-        <div className="flex items-center gap-1">
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 px-2 text-xs"
-            disabled={slot.kind !== "ready" || repoActionBusy}
-            data-testid={`dashboard-run-once-${repoId}`}
-            onClick={() => onRepoAction(repoId, "run_once")}
-          >
-            {repoActionPendingKey === `${repoId}:run_once` ? "启动中…" : "跑一轮"}
-          </Button>
-          <RepoRefreshButton
-            repoId={repoId}
-            state={repoRefreshState}
-            onRefresh={onRefresh}
-          />
-        </div>
-      </div>
-      {slot.kind === "ready" ? (
-        <RepositoryOverview
-          repository={slot.repository}
-          onSelectIssue={(issue) => onSelectIssue(repoId, issue)}
-          selectedIssueNumber={selectedIssueNumber}
-          issueScope={issueScope}
-          onScopeChange={(scope) => onScopeChange(repoId, scope)}
-          allIssues={allIssues}
-          onSelectConsoleIssue={(entry) => onSelectConsoleIssue(repoId, entry)}
-        />
-      ) : (
-        <Card data-testid={`dashboard-repo-missing-${repoId}`}>
-          <CardContent className="flex items-center gap-3 py-6">
-            <Skeleton className="h-10 w-10 rounded-full" />
-            <div className="flex-1 space-y-2">
-              <Skeleton className="h-3 w-2/3" />
-              <Skeleton className="h-3 w-1/2" />
-            </div>
-            <span className="text-xs text-slate-500">尚未同步，等待后台扫描…</span>
-          </CardContent>
-        </Card>
-      )}
-    </div>
-  );
-}
-
-function SummaryStrip({
-  repositoryCount,
-  loadedCount,
-  issueCount,
-  anomalyCount,
-  scannedAt,
-}: {
-  repositoryCount: number;
-  loadedCount: number;
-  issueCount: number;
-  anomalyCount: number;
-  scannedAt: string;
-}) {
-  const allLoaded = loadedCount >= repositoryCount && repositoryCount > 0;
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-      <Badge variant={allLoaded ? "ready" : "warning"}>
-        仓库 {loadedCount}/{repositoryCount}
-      </Badge>
-      <Badge variant="default">活跃 Issue {issueCount}</Badge>
-      <Badge
-        variant={anomalyCount > 0 ? "warning" : "ready"}
-        className="text-xs"
-      >
-        异常 {anomalyCount}
-      </Badge>
-      <span className="ml-auto font-mono text-[11px] text-slate-400">
-        {scannedAt ? `scanned_at ${formatLocalDateTime(scannedAt)}` : "等待首批结果…"}
-      </span>
-    </div>
-  );
-}
-
-function LoadingSkeleton() {
-  const [elapsed, setElapsed] = useState(0);
-
-  useEffect(() => {
-    const timer = setInterval(() => setElapsed((e) => e + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const remaining = Math.max(0, 15 - elapsed);
-  const isStuck = elapsed > STUCK_THRESHOLD_SECONDS;
-
-  return (
-    <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-      <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs text-slate-500">
-          <span>正在扫描仓库状态，请稍候…</span>
-          <span className="font-mono">
-            {remaining > 0
-              ? `预计还需 ${remaining} 秒`
-              : isStuck
-                ? "用时较长，可点击「立即远端同步」切换异步模式"
-                : "即将完成，请稍候…"}
-          </span>
-        </div>
-        <Skeleton className="h-64" />
-      </div>
-      <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs text-slate-500">
-          <span>加载 Issue 详情与事件时间线…</span>
-          {isStuck ? (
-            <span className="text-amber-600 dark:text-amber-400">
-              首次加载 7 个仓库需要较长时间
-            </span>
-          ) : null}
-        </div>
-        <Skeleton className="h-64" />
-      </div>
-    </div>
   );
 }

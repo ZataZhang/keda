@@ -1,5 +1,7 @@
 "use client"
 
+import { TokenColumns } from "./token-columns"
+
 import Link from "next/link"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -334,6 +336,7 @@ export function TokenUsageSection({
   )
 }
 
+/** 展示估价指标的标题和金额。 */
 function CostMetric({
   label,
   value,
@@ -354,6 +357,7 @@ function CostMetric({
   )
 }
 
+/** 按计价覆盖情况显示估算金额。 */
 function CostValue({
   estimate,
 }: {
@@ -405,6 +409,7 @@ function CostValue({
   )
 }
 
+/** 将已记录的模型费用按需求归集。 */
 function buildCostsByPrd(
   modelUsageByPrd: PrdModelTokenUsageEntry[],
   pricingModels: ModelTokenPricing[]
@@ -424,6 +429,7 @@ function buildCostsByPrd(
   )
 }
 
+/** 组合仓库与需求路径，区分同名需求。 */
 function makePrdKey(
   repoId: string | null,
   prdPath: string | null,
@@ -432,6 +438,7 @@ function makePrdKey(
   return JSON.stringify([repoId ?? "", prdPath ?? "", issueNumber ?? ""])
 }
 
+/** 计算缓存命中率，分母为零时不展示。 */
 function cacheHitRate(row: TokenUsageTotals): number | null {
   const inputSide =
     row.input_tokens +
@@ -440,11 +447,13 @@ function cacheHitRate(row: TokenUsageTotals): number | null {
   return inputSide > 0 ? row.cache_read_input_tokens / inputSide : null
 }
 
+/** 提取需求文件名用于表格展示。 */
 function prdBasename(prdPath: string): string {
   const segments = prdPath.split("/")
   return segments[segments.length - 1] || prdPath
 }
 
+/** 按执行器展示用量和费用。 */
 function TokenUsageTable({
   title,
   rows,
@@ -469,10 +478,7 @@ function TokenUsageTable({
           <tr>
             <th className="px-3 py-2 font-medium">分组</th>
             <th className="px-3 py-2 text-right font-medium">总量</th>
-            <th className="px-3 py-2 text-right font-medium">输入</th>
-            <th className="px-3 py-2 text-right font-medium">输出</th>
-            <th className="px-3 py-2 text-right font-medium">缓存读</th>
-            <th className="px-3 py-2 text-right font-medium">缓存写</th>
+            <TokenColumns />
             <th className="px-3 py-2 text-right font-medium">命中率</th>
             <th className="px-3 py-2 text-right font-medium">调用数</th>
             {modelUsageByGroup ? (
@@ -526,6 +532,7 @@ function TokenUsageTable({
   )
 }
 
+/** 按需求展示用量和费用。 */
 function PrdTokenUsageTable({
   rows,
   costsByPrd,
@@ -568,10 +575,7 @@ function PrdTokenUsageTable({
               <th className="px-3 py-2 font-medium">PRD</th>
               <th className="px-3 py-2 text-right font-medium">总量</th>
               <th className="px-3 py-2 text-right font-medium">估算费用</th>
-              <th className="px-3 py-2 text-right font-medium">输入</th>
-              <th className="px-3 py-2 text-right font-medium">输出</th>
-              <th className="px-3 py-2 text-right font-medium">缓存读</th>
-              <th className="px-3 py-2 text-right font-medium">缓存写</th>
+              <TokenColumns />
               <th className="px-3 py-2 text-right font-medium">命中率</th>
               <th className="px-3 py-2 text-right font-medium">调用数</th>
               <th className="px-3 py-2 text-right font-medium">执行次数</th>

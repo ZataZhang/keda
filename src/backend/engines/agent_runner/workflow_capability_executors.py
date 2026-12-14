@@ -104,6 +104,7 @@ from backend.engines.agent_runner.workflow_pr_content import build_prepared_pr_c
 from backend.engines.agent_runner.workflow_local_capabilities import (
     run_local_command,
     run_standalone_agent,
+    workflow_usage_output,
     standalone_agent_config,
     wait_for_human_review,
 )
@@ -380,6 +381,7 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             output_payload["verified_sha"] = context.inputs["verified_sha"]
         if role_name in {"content_generation", "planner"}:
             output_payload.update(parsed_agent_output)
+        output_payload.update(workflow_usage_output(agent_result))
         return WorkflowExecutionOutcome(
             result=result,
             outputs=output_payload,

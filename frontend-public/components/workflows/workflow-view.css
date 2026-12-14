@@ -1,0 +1,147 @@
+.workflow-board {
+  background-image: radial-gradient(var(--border) 0.85px, transparent 1px);
+  background-size: 16px 16px;
+  cursor: grab;
+  user-select: none;
+  overscroll-behavior: contain;
+  --main: var(--muted-foreground);
+  --branch: var(--color-amber-700);
+  --return: var(--primary);
+  --tool: var(--color-emerald-700);
+  --wait: var(--color-sky-700);
+  &:active {
+    cursor: grabbing;
+  }
+  & .topology-map {
+    width: 100%;
+    height: auto;
+    min-width: calc(960px * var(--board-scale, 1));
+  }
+  & .wire.main {
+    color: var(--main);
+  }
+  & .wire.branch {
+    color: var(--branch);
+  }
+  & .wire.return {
+    color: var(--return);
+  }
+  & .return path {
+    stroke-dasharray: 6 4;
+  }
+  & .fill-main {
+    fill: var(--main);
+  }
+  & .fill-return {
+    fill: var(--return);
+  }
+  & .fill-branch {
+    fill: var(--branch);
+  }
+  & .wire rect {
+    fill: var(--background);
+  }
+  & .wire text {
+    font-size: 14px;
+  }
+  & .graph-block {
+    cursor: pointer;
+    color: var(--primary);
+    outline: none;
+  }
+  & .wait {
+    color: var(--wait);
+  }
+  & .tool,
+  & .wire.traced,
+  & .recorded.state-3 {
+    color: var(--tool);
+  }
+  & .graph-box {
+    fill: var(--card);
+    stroke: var(--border);
+    stroke-width: 1.5;
+  }
+  & .graph-block:is(:hover, :focus-visible, .recorded) .graph-box {
+    stroke: currentColor;
+    stroke-width: 2;
+  }
+  & .graph-block[aria-current] .graph-box {
+    stroke-width: 4;
+  }
+  & .recorded.state-0 {
+    color: var(--destructive);
+  }
+  & .recorded.state-1 {
+    color: var(--branch);
+  }
+  & .recorded.state-2 {
+    color: var(--wait);
+  }
+  & .graph-block.unknown:not(:hover, :focus-visible) {
+    opacity: 0.52;
+  }
+  & .kind-tile {
+    fill: currentColor;
+    fill-opacity: 0.1;
+  }
+  & .graph-title,
+  & .graph-caption {
+    fill: var(--foreground);
+    font-size: 15px;
+    font-weight: 600;
+  }
+  & .graph-key,
+  & .graph-note {
+    fill: var(--muted-foreground);
+    font-size: 13px;
+    font-family: var(--font-mono), monospace;
+  }
+  & .recorded .graph-key {
+    fill: currentColor;
+  }
+}
+.dark .workflow-board {
+  --branch: var(--color-amber-400);
+  --tool: var(--color-emerald-400);
+  --wait: var(--color-sky-400);
+}
+.workflow-table {
+  min-width: 640px;
+  width: 100%;
+  text-align: left;
+  font-size: 0.875rem;
+  & tr {
+    border-bottom: 1px solid var(--border);
+  }
+  & th {
+    background: var(--muted);
+    font-weight: 500;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  & td,
+  & th {
+    padding: 0.75rem 1rem;
+  }
+  & td {
+    overflow-wrap: anywhere;
+  }
+  & tbody tr:hover {
+    background: color-mix(in srgb, var(--muted) 55%, transparent);
+  }
+  & a,
+  & button {
+    color: var(--primary);
+    text-align: left;
+  }
+  & a:hover,
+  & button:hover {
+    text-decoration: underline;
+  }
+  & small {
+    display: block;
+    color: var(--muted-foreground);
+    font-family: monospace;
+  }
+}

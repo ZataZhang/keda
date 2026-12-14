@@ -43,7 +43,7 @@ async function mockDesignReads(page: Page) {
     else if (pathname.endsWith('/agent-labels')) payload = { labels: [{ agent: 'codex', label: 'codex', label_color: '7C3AED', label_description: '代码执行器' }] }
     else if (pathname.endsWith('/lifecycle-settings')) payload = {
       scope: 'global', repo_id: null, agents: [], agent_availability: [], lifecycles: [], presets: [],
-      fallback: { candidates: [], max_agent_switches: 0 }, field_source_vocabulary: {},
+      fallback: { candidates: [], max_agent_switches: 0 }, content_generation_timeouts: { max_seconds: 86400, targets: [] }, field_source_vocabulary: {},
     }
     else if (pathname.endsWith('/version')) payload = { version: 'unknown' }
     await route.fulfill(payload ? { json: payload } : { status: 503, json: { detail: 'Read fixture unavailable' } })
@@ -76,7 +76,7 @@ test('theme controls share primary color and compact toolbar sizing', async ({ p
   const repositoryFilter = page.getByRole('combobox', { name: '统计仓库筛选' })
   await expect(repositoryFilter).toHaveCSS('height', '32px')
   await expect(repositoryFilter).toHaveCSS('border-radius', '8px')
-  const firstTab = page.getByRole('tab', { name: '总览', exact: true })
+  const firstTab = page.getByRole('tab', { name: '按 Issue', exact: true })
   await expect(firstTab).toHaveAttribute('aria-selected', 'true')
   const activeColor = await firstTab.evaluate((element) => getComputedStyle(element).color)
   const primaryColor = await firstTab.evaluate((element) => {
@@ -90,14 +90,14 @@ test('theme controls share primary color and compact toolbar sizing', async ({ p
   expect(activeColor).toBe(primaryColor)
 })
 
-test('stats section tabs stay inside main and track its scroll position', async ({ page }) => {
+test('stats navigation stays inside main while jumping to PRD details', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
   await mockDesignReads(page)
   await page.goto('/app/stats/')
   const navigation = page.getByTestId('stats-section-tabs')
   const main = page.getByRole('main')
-  await page.getByRole('tab', { name: 'PRD 执行分析', exact: true }).click()
-  await expect(page.getByRole('tab', { name: 'PRD 执行分析', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await page.getByRole('link', { name: 'PRD 执行分析', exact: true }).click()
+  await expect(page.locator('#stats-section-prd-execution')).toBeInViewport()
   await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
   await expect.poll(async () => (await navigation.boundingBox())!.y).toBeCloseTo(0, 0)
   expect((await navigation.boundingBox())!.x).toBeGreaterThanOrEqual(256)
@@ -105,7 +105,7 @@ test('stats section tabs stay inside main and track its scroll position', async 
   await main.hover()
   await page.mouse.wheel(0, -10000)
   await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(0)
-  await expect(page.getByRole('tab', { name: '总览', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: '按 Issue', exact: true })).toHaveAttribute('aria-selected', 'true')
 })
 
 test('compact page headers and contained content work on narrow screens', async ({ page }) => {

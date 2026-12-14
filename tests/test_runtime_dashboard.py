@@ -258,7 +258,11 @@ def test_snapshot_pr_identity_is_exposed_for_row_links(tmp_path) -> None:
         **_issue(9, labels=["agent/running"], anomaly_types=["label_pr_mismatch"]),
         "anomalies": [{"type": "label_pr_mismatch", "message": warning_message}],
     }
-    pr_identity = {"url": "https://github.com/example/repo/pull/42", "number": 42}
+    pr_identity = {
+        "url": "https://github.com/example/repo/pull/42",
+        "number": 42,
+        "head_sha": "a123456",
+    }
     _seed_snapshot(
         store,
         "keda",
@@ -274,6 +278,8 @@ def test_snapshot_pr_identity_is_exposed_for_row_links(tmp_path) -> None:
     tasks = {task.issue_number: task for task in summary.tasks}
     assert tasks[9].pr_url == "https://github.com/example/repo/pull/42"
     assert tasks[9].pr_number == 42
+    assert tasks[9].head_sha == "a123456"
+    assert tasks[10].head_sha is None
     assert tasks[10].pr_url is None
     assert tasks[10].pr_number is None
     assert tasks[9].pr_is_draft is None

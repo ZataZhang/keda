@@ -87,6 +87,7 @@ def list_workflow_runs(
     state: str | None = None,
     standalone: bool | None = None,
     limit: int = 100,
+    offset: int = 0,
 ) -> dict[str, object]:
     """列出本地工作流任务，可按工作流、状态或独立运行筛选。"""
     try:
@@ -96,6 +97,7 @@ def list_workflow_runs(
             state=state,
             standalone=standalone,
             limit=limit,
+            offset=offset,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

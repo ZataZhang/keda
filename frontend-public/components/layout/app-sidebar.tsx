@@ -1,5 +1,7 @@
 "use client"
 
+import { useEffect, useRef } from "react"
+import { ConsoleSearch } from "./console-search"
 import Image from "next/image"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
@@ -20,6 +22,7 @@ import {
   Activity,
   BarChart3,
   Boxes,
+  Workflow,
   FlaskConical,
   GitBranch,
   LayoutDashboard,
@@ -39,6 +42,7 @@ const navItems = [
   { href: "/app/processes", label: "Processes", icon: Activity },
   { href: "/app/repositories", label: "Repositories", icon: GitBranch },
   { href: "/app/nodes", label: "Nodes", icon: Boxes },
+  { href: "/app/workflows", label: "Workflows", icon: Workflow },
   { href: "/app/employees", label: "Employees", icon: Users },
   { href: "/app/stats", label: "Stats", icon: BarChart3 },
   { href: "/app/evaluations", label: "Evaluations", icon: FlaskConical },
@@ -50,6 +54,14 @@ const navItems = [
 /** 共享侧栏导航；桌面端保持窗口高度，菜单过长时在侧栏内滚动。 */
 export function AppSidebar() {
   const pathname = usePathname()
+  const nav = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (window.matchMedia("(max-width: 767px)").matches) {
+      nav.current
+        ?.querySelector('[aria-current="page"]')
+        ?.scrollIntoView({ inline: "center", block: "nearest" })
+    }
+  }, [pathname])
   const { theme, setTheme } = useTheme()
   // 收起偏好跨页面、跨刷新记忆：纯展示选择，不影响路由与数据。
   const [collapsed, setCollapsed] = usePersistedBoolean(CONSOLE_NAV_COLLAPSED_KEY)
@@ -70,13 +82,7 @@ export function AppSidebar() {
       >
         {collapsed ? null : (
           <>
-            <Image
-              src={kedaAppIcon}
-              alt=""
-              aria-hidden="true"
-              unoptimized
-              className="size-6 shrink-0"
-            />
+            <Image src={kedaAppIcon} alt="" aria-hidden="true" unoptimized className="size-6 shrink-0" />
             <span className="font-semibold text-sidebar-foreground">KedaCode</span>
             <div className="flex-1" />
           </>
@@ -97,15 +103,10 @@ export function AppSidebar() {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuLabel>配色风格</DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              value={theme ?? "light"}
-              onValueChange={setTheme}
-            >
+            <DropdownMenuRadioGroup value={theme ?? "light"} onValueChange={setTheme}>
               <DropdownMenuRadioItem value="light">浅色</DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="dark">深色</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="system">
-                跟随系统
-              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="system">跟随系统</DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -121,16 +122,23 @@ export function AppSidebar() {
           {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
         </Button>
       </div>
-      <nav className="flex-1 p-3 md:min-h-0 md:overflow-y-auto">
-        <ul className="space-y-1">
+      <nav
+        ref={nav}
+        className="flex-1 max-md:flex max-md:min-w-0 max-md:gap-2 max-md:overflow-x-auto max-md:p-2 md:min-h-0 md:overflow-y-auto md:p-3"
+      >
+        <ConsoleSearch pages={navItems} collapsed={collapsed} />
+        <ul className="max-md:flex max-md:gap-1 md:space-y-1">
           {navItems.map((item) => (
             <li key={item.href}>
               <Link
                 href={item.href}
+                aria-current={
+                  pathname === item.href || pathname?.startsWith(`${item.href}/`) ? "page" : undefined
+                }
                 // 收起态的图标对屏幕阅读器仍要可辨：title 同时充当原生悬停提示。
                 title={collapsed ? item.label : undefined}
                 className={cn(
-                  "flex items-center rounded-lg py-2 text-sm font-medium transition-colors",
+                  "flex items-center rounded-lg py-2 text-sm font-medium whitespace-nowrap transition-colors max-md:min-w-9",
                   collapsed ? "justify-center px-0" : "gap-3 px-3",
                   pathname === item.href || pathname?.startsWith(`${item.href}/`)
                     ? "bg-sidebar-primary text-sidebar-primary-foreground"

@@ -14,11 +14,12 @@ const BASE_PATH = "/v1/agent-runner";
  * @param repoId - 可选的仓库注册 ID。
  * @returns 最近工作流运行摘要。
  */
-export async function fetchWorkflowRuns(repoId?: string): Promise<WorkflowRunSummary[]> {
+export async function fetchWorkflowRuns(repoId?: string, offset = 0): Promise<WorkflowRunSummary[]> {
   const searchParams = new URLSearchParams();
   if (repoId) {
     searchParams.set("repo_id", repoId);
   }
+  if (offset) searchParams.set("offset", String(offset));
   const queryString = searchParams.toString();
   const response = await get<{ runs: WorkflowRunSummary[] }>(
     `${BASE_PATH}/workflow-runs${queryString ? `?${queryString}` : ""}`,

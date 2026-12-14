@@ -586,6 +586,7 @@ class TestTimeline:
         with bound_invocation_trace_context(_context(store)), pytest.raises(UnknownProfileError):
             _run_content_generator(generator, "custom", "prompt", tmp_path, 1)
         (row,) = build_invocation_timeline(self._events(store))
+        assert row.log_attempt_id == "issue-7-20261008-000000.log"
         assert row.outcome == OUTCOME_ERROR
         assert row.failure_category == "missing_profile"
         assert row.profile == "generate"

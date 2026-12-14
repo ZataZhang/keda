@@ -1,5 +1,6 @@
 "use client";
 
+import { ApiRequestError } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
 import { formatLocalDateTime } from "@/lib/utils";
 
@@ -76,4 +77,29 @@ export function RuntimeRequestErrorNotice({
       </Button>
     </div>
   );
+}
+
+/** 把控制台请求错误分成连接失败、HTTP 错误和未分类错误。 */
+export function classifyConsoleRequestError(error: unknown): RuntimeBoardLoadError {
+  if (error instanceof ApiRequestError) {
+    return error.status === undefined
+      ? { kind: "connection", detail: error.message }
+      : { kind: "http", status: error.status, detail: error.message };
+  }
+  return {
+    kind: "unknown",
+    detail: error instanceof Error ? error.message : String(error),
+  };
+}
+
+/** 将控制台请求错误转成带操作语境的提示，保留底层错误供排查。 */
+export function describeConsoleRequestFailure(error: unknown, operation: string): string {
+  const requestError = classifyConsoleRequestError(error);
+  if (requestError.kind === "connection") {
+    return `${operation}没有收到本机 Console 的响应。请确认 Console 仍在运行后重试。`;
+  }
+  if (requestError.kind === "http") {
+    return `${operation}失败（HTTP ${requestError.status}）：${requestError.detail}`;
+  }
+  return `${operation}失败：${requestError.detail || "未知错误"}`;
 }

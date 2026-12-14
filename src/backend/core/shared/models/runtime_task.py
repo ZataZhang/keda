@@ -77,6 +77,7 @@ class RuntimeTask:
         pr_url: 该 Issue 关联 PR 的网页链接；尚无 PR 时为 ``None``。
         pr_number: PR 编号；链接无法解析编号时为 ``None``。
         pr_is_draft: PR 草稿状态；未观测到时为 ``None``。
+        head_sha: 监控快照记录的关联 PR 最新提交。
         pr_label_warning: PR 与 Issue 标签不一致的原因；未确认时为空。
         status: 生命周期分桶。
         status_reason: 当前分桶的直接来源，例如监控标签或 Issue 关闭状态。
@@ -160,6 +161,7 @@ class RuntimeTask:
     executor_basis: str | None = None
     executor_role: str | None = None
     local_run_superseded: bool = False
+    head_sha: str | None = None
 
     @property
     def task_key(self) -> str:

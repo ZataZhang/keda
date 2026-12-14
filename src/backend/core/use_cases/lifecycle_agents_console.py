@@ -311,8 +311,19 @@ def validate_agent_fallback_order_update(
     return normalized_order, max_agent_switches
 
 
-def build_agent_labels_view(config: AppConfig) -> list[dict[str, str]]:
-    """构建「Agent 标签设置」编辑视图。"""
+def build_agent_labels_view(config: AppConfig, *, defaults: bool = False) -> list[dict[str, str]]:
+    """构建标签编辑视图，自定义执行器没有内置值时保留原配置。
+
+    Args:
+        config: 生效的执行器注册表配置。
+        defaults: 是否读取注册表中的内置默认标签。
+
+    Returns:
+        各执行器的路由标签、颜色与描述。
+    """
+    from backend.core.shared.models.agent_spec import BUILTIN_AGENT_SPECS
+
+    specs = BUILTIN_AGENT_SPECS if defaults else config.agents
     return [
         {
             "agent": agent_name,
@@ -320,7 +331,8 @@ def build_agent_labels_view(config: AppConfig) -> list[dict[str, str]]:
             "label_color": agent_spec.label_color,
             "label_description": agent_spec.label_description,
         }
-        for agent_name, agent_spec in config.agents.items()
+        for agent_name, agent_spec in specs.items()
+        if agent_name in config.agents
     ]
 
 

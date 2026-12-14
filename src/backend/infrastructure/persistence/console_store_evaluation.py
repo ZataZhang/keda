@@ -25,6 +25,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+CREATE_EXPERIMENT_HISTORY = """
+CREATE TABLE IF NOT EXISTS evaluation_experiment (
+    experiment_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    report_json TEXT NOT NULL
+)
+"""
+
 CREATE_EVALUATION_RUN = """
 CREATE TABLE IF NOT EXISTS evaluation_run (
     run_id TEXT PRIMARY KEY,
@@ -200,6 +208,33 @@ class EvaluationScoreRow:
 
 class EvaluationStoreMixin:
     """``IEvaluationStore`` 的 SQLite 实现（鸭子类型，不 import core）。"""
+
+    def save_experiment(self, experiment_id: str, report: dict[str, Any]) -> None:
+        """按实验标识幂等保存脱敏后的矩阵，不引用外部产物路径。"""
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO evaluation_experiment VALUES (?, ?, ?)",
+                (experiment_id, report["plan"]["created_at"], json.dumps(report, allow_nan=False)),
+            )
+
+    def list_experiments(self) -> list[dict[str, Any]]:
+        """按时间列出本机实验摘要，不批量返回调用明细。"""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT experiment_id, created_at, json_extract(report_json, '$.plan.suite_id') AS suite_id, "
+                "json_extract(report_json, '$.plan.implementation_model.preset_name') AS preset "
+                "FROM evaluation_experiment ORDER BY created_at DESC, experiment_id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_experiment(self, experiment_id: str) -> dict[str, Any] | None:
+        """只从本机账本读取已归档报告。"""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT report_json FROM evaluation_experiment WHERE experiment_id = ?",
+                (experiment_id,),
+            ).fetchone()
+        return json.loads(row["report_json"]) if row else None
 
     def save_evaluation_run(self, run: Any) -> None:
         """插入或整体覆盖一个 run 快照行（入参为 core 或镜像记录均可）。"""

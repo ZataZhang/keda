@@ -1031,3 +1031,140 @@ test.describe('desktop companion page (mocked API)', () => {
   await expect(page.getByTestId('runtime-task-row-keda-main-21')).toContainText('等待上游 Issue 关闭')
   await expect(page.getByTestId('runtime-task-row-keda-main-21')).toContainText('依赖：#198')
 })
+
+test('分栏保留任务选择，窄屏自动切回抽屉', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mockBoardApi(page)
+  await page.goto('/app/dashboard/')
+  await page.getByRole('button', { name: '分栏', exact: true }).click()
+  await page.getByRole('button', { name: /keda-main#21/ }).first().click()
+  const split = page.getByRole('region', { name: '分栏任务详情' })
+  await expect(split.getByTestId('runtime-task-detail')).toBeVisible()
+  await split.getByRole('button', { name: '展开详情' }).click()
+  await expect(page.getByTestId('runtime-task-detail-sheet')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(split.getByTestId('runtime-task-detail')).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 840 })
+  await expect(page.getByTestId('runtime-task-detail-sheet')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('runtime-task-detail')).toHaveCount(0)
+})
+
+test('分栏按当前排序切换任务，保留页签并按需加载本机账本', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mockBoardApi(page)
+  await page.route('**/console/stats/issues?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get('repo_id')).toBe('keda-main')
+    expect(params.get('include_github')).toBe('false')
+    return route.fulfill({ json: { repositories: [] } })
+  })
+  await page.route('**/model-pricing', route => route.fulfill({ json: { models: [] } }))
+  await page.goto('/app/dashboard/?view=split')
+  const detail = page.getByRole('region', { name: '分栏任务详情' })
+  await expect(detail.getByTestId('execution-timeline')).toContainText('2m 00s')
+  await detail.getByRole('button', { name: '交付证据' }).click()
+  await page.keyboard.press('j')
+  await expect(detail.getByRole('heading', { name: 'Broken Issue' })).toBeVisible()
+  await expect(detail.getByText(/暂无可打开/)).toBeVisible()
+  await detail.getByRole('button', { name: '成本' }).click()
+  await expect(detail).toContainText('期间没有该任务的执行用量')
+  await page.keyboard.press('k')
+  await expect(detail.getByRole('heading', { name: 'Running Issue' })).toBeVisible()
+  await expect(detail.getByRole('button', { name: '成本' })).toHaveAttribute('aria-pressed', 'true')
+  const separator = page.getByRole('separator', { name: '调整任务分栏' })
+  await separator.press('ArrowRight')
+  await expect(separator).toHaveAttribute('aria-valuenow', '40')
+  await page.getByRole('button', { name: '看板控制' }).click()
+  await expect(page.getByTestId('dashboard-view-monitor')).toBeVisible()
+})
+
+test('保存组合搜索，命令面板打开筛选外任务后仍保留视图', async ({ page }) => {
+  await mockBoardApi(page)
+  await page.goto('/app/dashboard/?view=split')
+  await page.route(TASKS_ENDPOINT + '?refresh_evidence=false', route => route.fulfill({ json: tasksPayload() }))
+  const search = page.getByTestId('runtime-task-search')
+  await search.fill('keda codex')
+  await page.getByRole('button', { name: '视图', exact: true }).click()
+  await page.getByLabel('视图名称').fill('我的运行')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await page.reload()
+  await page.getByRole('button', { name: '视图', exact: true }).click()
+  await page.getByRole('button', { name: '我的运行', exact: true }).click()
+  await expect(search).toHaveValue('keda codex')
+  await page.keyboard.press('Control+k')
+  await page.getByRole('dialog').getByRole('searchbox').fill('claude 19')
+  await expect(page.getByRole('dialog').getByRole('link', { name: /Broken Issue/ })).toBeVisible()
+  await page.getByRole('dialog').getByRole('searchbox').press('Enter')
+  const detail = page.getByRole('region', { name: '分栏任务详情' })
+  await expect(detail).toContainText('筛选外')
+  await expect(detail).toContainText('Broken Issue')
+  await expect(search).toHaveValue('keda codex')
+  await search.press('Enter')
+  await expect(detail).toContainText('Running Issue')
+})
+
+test('日志查找可往返定位，保留原始内容', async ({ page }) => {
+  await mockBoardApi(page)
+  const content = 'commit a\n通过\nCOMMIT b'
+  await page.route('**/api/v1/agent-runner/console/repositories/*/issues/*/logs*', route =>
+    route.fulfill({ json: { status: 'ok', content, next_offset: content.length, attempt_id: 'history.log', eof: true } }),
+  )
+  await page.goto('/app/dashboard/?view=split')
+  await page.getByRole('button', { name: /keda-main#19/ }).click()
+  await page.getByRole('button', { name: '日志', exact: true }).click()
+  await page.getByTestId('prd-issue-output-full-log-tab').click()
+  const output = page.getByTestId('prd-issue-output-content')
+  const search = page.getByRole('searchbox', { name: '查找当前日志' })
+  await search.fill('commit')
+  await expect(output.locator('mark')).toHaveText('commit')
+  await search.press('Enter')
+  await expect(output.locator('mark')).toHaveText('COMMIT')
+  await search.press('Shift+Enter')
+  await expect(output.locator('mark')).toHaveText('commit')
+  expect(await output.textContent()).toBe(content)
+})
+
+test('阶段打开日志后可以定位范围外的错误并从全局搜索直达日志', async ({ page }) => {
+  await mockBoardApi(page)
+  const content = '[Runner] prepare\n[code] phase=implement pass\n[Runner] error: invalid'
+  await page.route('**/api/v1/agent-runner/console/repositories/*/issues/*/logs*', route =>
+    route.fulfill({ json: { status: 'ok', content, next_offset: content.length, attempt_id: 'run.log', eof: true } }))
+  await page.route(TASKS_ENDPOINT + '?refresh_evidence=false', route => route.fulfill({ json: tasksPayload() }))
+  await page.goto('/app/dashboard/?view=split')
+  await page.getByTestId('execution-timeline').getByRole('button').first().click()
+  await expect(page.getByLabel('日志阶段')).toHaveValue('implement')
+  await page.getByRole('button', { name: '定位错误' }).click()
+  await expect(page.getByTestId('prd-issue-output-content').locator('mark')).toHaveText('error')
+  await page.keyboard.press('Control+k')
+  await page.getByRole('dialog').getByRole('searchbox').fill('19 执行日志')
+  await page.getByRole('dialog').getByRole('link', { name: /19.*执行日志/ }).click()
+  await expect(page.getByRole('dialog')).toContainText('Broken Issue')
+  await expect(page.getByRole('dialog').getByLabel('日志阶段')).toBeVisible()
+})
+
+test('回放链接按调用 ID 跨块定位历史尝试，同阶段重试不混入', async ({ page }) => {
+  await mockBoardApi(page)
+  const attempt = 'issue-21-20261215-101000.log'
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: { attempts: [], invocations: [{
+    invocation_id: 'inv-2', phase: 'implement', executor: 'codex', log_attempt_id: attempt,
+    started_at: RUNNING_TASK.started_at, duration_seconds: 2, outcome: 'ok',
+  }] } }))
+  await page.route('**/api/v1/agent-runner/console/repositories/*/issues/*/logs*', route => {
+    const params = new URL(route.request().url()).searchParams
+    if (params.get('attempt_id') !== attempt) return route.fulfill({ json: { status: 'no_attempt' } })
+    const first = params.get('offset') === '0'
+    const content = first ? '[kc-invocation-start] invocation=inv-1 phase=implement\n别的尝试\n[kc-invocation-start] invocation=inv-2 phase=implement\n' :
+      '真实调用正文\n[kc-invocation-end] invocation=inv-2 phase=implement\n后续任务'
+    return route.fulfill({ json: { status: 'ok', attempt_id: attempt, latest_attempt_id: 'new.log',
+      content, next_offset: first ? 50 : 100, eof: !first } })
+  })
+  await page.goto('/app/dashboard/?task=keda-main%2321&panel=logs&invocation=inv-2')
+  const output = page.getByTestId('prd-issue-output-content')
+  await expect(output).toContainText('真实调用正文')
+  await expect(output).not.toContainText('别的尝试')
+  await expect(output).not.toContainText('后续任务')
+  await page.getByRole('button', { name: '全部日志', exact: true }).click()
+  await expect(output).toContainText('别的尝试')
+})

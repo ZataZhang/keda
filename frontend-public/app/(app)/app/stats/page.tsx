@@ -1,11 +1,10 @@
 "use client"
 
+import { useConsoleFilters } from "@/lib/console-filters"
 import { useEffect, useMemo, useState } from "react"
 
 import { AgentPerformanceSection } from "@/components/stats/agent-performance-section"
-import {
-  IssueCostLedgerSection,
-} from "@/components/stats/issue-cost-ledger-section"
+import { IssueCostLedgerSection } from "@/components/stats/issue-cost-ledger-section"
 import {
   ModelPricingOverviewSection,
   RepositoryStatusSection,
@@ -21,19 +20,11 @@ import {
   consoleTabClassName,
 } from "@/components/layout/console-page"
 import { Badge } from "@/components/ui/badge"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Skeleton } from "@/components/ui/skeleton"
-import {
-  formatLifecycleDuration,
-  PHASE_LABELS,
-} from "@/components/backlog/prd-lifecycle-format"
+import { RecentActivity } from "@/components/stats/recent-activity"
+import { formatLifecycleDuration, PHASE_LABELS } from "@/components/backlog/prd-lifecycle-format"
 import {
   fetchAgentPerformanceStats,
   fetchIssueCostStats,
@@ -78,14 +69,23 @@ const STATS_SECTION_IDS = {
 
 /** 统计页默认显示 Issue 账本，辅助视图与既有诊断入口共用筛选状态。 */
 export default function StatsPage() {
-  const [activeView, setActiveView] = useState<StatsViewKey>("issues")
-  const [repositoryId, setRepositoryId] = useState("")
-  const [startDate, setStartDate] = useState(getDefaultStartDate)
-  const [endDate, setEndDate] = useState(getUtcToday)
+  const { read, update } = useConsoleFilters()
+  const activeView = STATS_VIEWS.find((view) => view.key === read("view"))?.key ?? "issues"
+  const repositoryId = read("repo")
+  const startDate = read("from") === "-" ? "" : read("from") || getDefaultStartDate()
+  const endDate = read("to") === "-" ? "" : read("to") || getUtcToday()
+  const resetSlice = { day: "", agent: "", issue: "" }
+  const setActiveView = (view: StatsViewKey) => update({ view }, true)
+  const setRepositoryId = (repo: string) => update({ ...resetSlice, repo }, true)
+  const setStartDate = (date: string) => update({ ...resetSlice, from: date || "-" })
+  const setEndDate = (date: string) => update({ ...resetSlice, to: date || "-" })
+  const statuses: IssueLedgerStatus[] = ["blocked", "failed", "in_progress", "completed", "unknown"]
+  const issueStatusFilter = statuses.find((status) => status === read("status")) ?? "all"
+  const setIssueStatusFilter = (status: IssueLedgerStatus | "all") => update({ ...resetSlice, status })
   const [issueStatsQueryState, setIssueStatsQueryState] = useState<IssueStatsQueryState | null>(null)
   const [modelPricing, setModelPricing] = useState<ModelTokenPricing[]>([])
   const [modelPricingError, setModelPricingError] = useState<string | null>(null)
-  const [issueStatusFilter, setIssueStatusFilter] = useState<IssueLedgerStatus | "all">("all")
+
   const [diagnosticQueryState, setDiagnosticQueryState] = useState<DiagnosticQueryState | null>(null)
 
   const dateRangeError = useMemo(() => {
@@ -97,10 +97,8 @@ export default function StatsPage() {
 
   const issueStatsFilterKey = `${startDate}|${endDate}`
   const currentIssueStatsQueryState =
-    issueStatsQueryState?.filterKey === issueStatsFilterKey
-      ? issueStatsQueryState
-      : null
-  const issueStats = dateRangeError ? null : currentIssueStatsQueryState?.stats ?? null
+    issueStatsQueryState?.filterKey === issueStatsFilterKey ? issueStatsQueryState : null
+  const issueStats = dateRangeError ? null : (currentIssueStatsQueryState?.stats ?? null)
   const issueStatsLoading = !dateRangeError && currentIssueStatsQueryState === null
   const issueStatsError = dateRangeError ?? currentIssueStatsQueryState?.error ?? null
 
@@ -180,8 +178,7 @@ export default function StatsPage() {
           agentResult.status === "rejected"
             ? errorMessage(agentResult.reason, "无法读取 Agent 执行表现。")
             : null,
-        lifecycleStats:
-          lifecycleResult.status === "fulfilled" ? lifecycleResult.value : null,
+        lifecycleStats: lifecycleResult.status === "fulfilled" ? lifecycleResult.value : null,
         lifecycleError:
           lifecycleResult.status === "rejected"
             ? errorMessage(lifecycleResult.reason, "无法加载 PRD 生命周期统计。")
@@ -196,30 +193,36 @@ export default function StatsPage() {
   const selectedRepositories = useMemo(
     () =>
       (issueStats?.repositories ?? []).filter(
-        (repository) => !repositoryId || repository.repo_id === repositoryId,
+        (repository) => !repositoryId || repository.repo_id === repositoryId
       ),
-    [issueStats?.repositories, repositoryId],
+    [issueStats?.repositories, repositoryId]
   )
   const selectedIssueStats = useMemo(
     () =>
       issueStats
-        ? { ...issueStats, repo_id: repositoryId || null, repositories: selectedRepositories, unlinked_invocation_count: repositoryId ? selectedRepositories.reduce((sum, repository) => sum + (repository.unlinked_invocation_count ?? 0), 0) : issueStats.unlinked_invocation_count }
+        ? {
+            ...issueStats,
+            repo_id: repositoryId || null,
+            repositories: selectedRepositories,
+            unlinked_invocation_count: repositoryId
+              ? selectedRepositories.reduce(
+                  (sum, repository) => sum + (repository.unlinked_invocation_count ?? 0),
+                  0
+                )
+              : issueStats.unlinked_invocation_count,
+          }
         : null,
-    [issueStats, repositoryId, selectedRepositories],
+    [issueStats, repositoryId, selectedRepositories]
   )
   const selectedIssues = useMemo(
     () => selectedRepositories.flatMap((repository) => repository.issues),
-    [selectedRepositories],
+    [selectedRepositories]
   )
   const selectedDiagnostics =
-    diagnosticQueryState?.filterKey === diagnosticFilterKey
-      ? diagnosticQueryState
-      : null
+    diagnosticQueryState?.filterKey === diagnosticFilterKey ? diagnosticQueryState : null
 
   const chooseRepositoryStatus = (repoId: string, status: IssueLedgerStatus) => {
-    setRepositoryId(repoId)
-    setIssueStatusFilter(status)
-    setActiveView("issues")
+    update({ ...resetSlice, repo: repoId, status, view: "issues" }, true)
   }
 
   return (
@@ -269,8 +272,15 @@ export default function StatsPage() {
         <span className="text-xs text-muted-foreground">按 UTC 日历日筛选本机账本</span>
       </ConsoleToolbar>
 
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b">
-        <ConsoleSectionTabs role="tablist" aria-label="统计视图" className="static -mx-4 min-w-0 flex-1 border-0 px-4 pt-0 lg:-mx-6 lg:px-6">
+      <div
+        data-testid="stats-section-tabs"
+        className="sticky top-0 z-20 flex flex-wrap items-end justify-between gap-3 border-b bg-background"
+      >
+        <ConsoleSectionTabs
+          role="tablist"
+          aria-label="统计视图"
+          className="static -mx-4 min-w-0 flex-1 border-0 px-4 pt-0 lg:-mx-6 lg:px-6"
+        >
           {STATS_VIEWS.map((view) => {
             const isActive = activeView === view.key
             return (
@@ -291,14 +301,35 @@ export default function StatsPage() {
           })}
         </ConsoleSectionTabs>
         <div className="flex items-center gap-3 pb-2 text-xs text-muted-foreground">
-          <a className="hover:text-foreground hover:underline" href={`#${STATS_SECTION_IDS.agentPerformance}`}>Agent 表现</a>
+          <a href="/app/settings/?tab=cost" className="text-primary hover:underline">
+            调整估算单价 ↗
+          </a>
+          <a
+            className="hover:text-foreground hover:underline"
+            href={`#${STATS_SECTION_IDS.agentPerformance}`}
+          >
+            Agent 表现
+          </a>
           <span aria-hidden="true">/</span>
-          <a className="hover:text-foreground hover:underline" href={`#${STATS_SECTION_IDS.prdExecution}`}>PRD 执行分析</a>
+          <a className="hover:text-foreground hover:underline" href={`#${STATS_SECTION_IDS.prdExecution}`}>
+            PRD 执行分析
+          </a>
+          <a className="hover:text-foreground hover:underline" href="#recent-activity">
+            近期运行
+          </a>
         </div>
       </div>
 
-      {dateRangeError ? <p className="text-sm text-red-700 dark:text-red-300" role="alert">{dateRangeError}</p> : null}
-      <div id="stats-view-panel" role="tabpanel" aria-label={STATS_VIEWS.find((view) => view.key === activeView)?.label}>
+      {dateRangeError ? (
+        <p className="text-sm text-red-700 dark:text-red-300" role="alert">
+          {dateRangeError}
+        </p>
+      ) : null}
+      <div
+        id="stats-view-panel"
+        role="tabpanel"
+        aria-label={STATS_VIEWS.find((view) => view.key === activeView)?.label}
+      >
         {activeView === "trend" ? (
           <UsageTrendSection
             stats={selectedIssueStats}
@@ -321,7 +352,11 @@ export default function StatsPage() {
         ) : null}
         {activeView === "issues" || activeView === "trend" ? (
           <IssueCostLedgerSection
-            issues={activeView === "trend" ? selectedIssues.filter((issue) => issue.period_run_count > 0) : selectedIssues}
+            issues={
+              activeView === "trend"
+                ? selectedIssues.filter((issue) => issue.period_run_count > 0)
+                : selectedIssues
+            }
             pricingModels={modelPricing}
             loading={issueStatsLoading}
             error={issueStats ? null : issueStatsError}
@@ -336,7 +371,11 @@ export default function StatsPage() {
         ) : null}
         {activeView === "pricing" ? (
           <div className="space-y-4">
-            <ModelPricingOverviewSection stats={selectedIssueStats} pricingModels={modelPricing} pricingError={modelPricingError} />
+            <ModelPricingOverviewSection
+              stats={selectedIssueStats}
+              pricingModels={modelPricing}
+              pricingError={modelPricingError}
+            />
             {selectedDiagnostics?.lifecycleStats ? (
               <TokenUsageSection
                 stats={selectedDiagnostics.lifecycleStats}
@@ -344,7 +383,17 @@ export default function StatsPage() {
                 pricingError={modelPricingError}
               />
             ) : (
-              <Card><CardHeader><CardTitle className="text-sm">用量分组明细</CardTitle><CardDescription>{selectedDiagnostics?.lifecycleError ?? "正在读取流程、Agent 与 PRD 分组…"}</CardDescription></CardHeader><CardContent><Skeleton className="h-24" /></CardContent></Card>
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">用量分组明细</CardTitle>
+                  <CardDescription>
+                    {selectedDiagnostics?.lifecycleError ?? "正在读取流程、Agent 与 PRD 分组…"}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Skeleton className="h-24" />
+                </CardContent>
+              </Card>
             )}
           </div>
         ) : null}
@@ -362,20 +411,24 @@ export default function StatsPage() {
           <CardHeader>
             <CardTitle className="text-sm">PRD 执行分析</CardTitle>
             <CardDescription>
-              以完整 PRD 生命周期为口径（非单次 runner 调用），使用上方相同的仓库与日期范围；进行中记录与无法关联 PRD 的旧记录不进入完成分位数。
+              以完整 PRD 生命周期为口径（非单次 runner
+              调用），使用上方相同的仓库与日期范围；进行中记录与无法关联 PRD 的旧记录不进入完成分位数。
             </CardDescription>
           </CardHeader>
           <CardContent>
             {selectedDiagnostics?.lifecycleStats ? (
               <PrdLifecycleDetails stats={selectedDiagnostics.lifecycleStats} />
             ) : selectedDiagnostics?.lifecycleError ? (
-              <p className="text-sm text-red-700 dark:text-red-300" role="alert">{selectedDiagnostics.lifecycleError}</p>
+              <p className="text-sm text-red-700 dark:text-red-300" role="alert">
+                {selectedDiagnostics.lifecycleError}
+              </p>
             ) : (
               <Skeleton className="h-24" />
             )}
           </CardContent>
         </Card>
       </section>
+      <RecentActivity repositoryId={repositoryId} />
     </ConsolePage>
   )
 }
@@ -384,39 +437,90 @@ export default function StatsPage() {
 function PrdLifecycleDetails({ stats }: { stats: PrdLifecycleStats }) {
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6" data-testid="stats-prd-lifecycle-metrics">
+      <div
+        className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6"
+        data-testid="stats-prd-lifecycle-metrics"
+      >
         <LifecycleMetricTile label="已完成 PRD 数" value={String(stats.completed_runs)} />
-        <LifecycleMetricTile label="平均端到端" value={formatLifecycleDuration(stats.average_end_to_end_seconds)} />
-        <LifecycleMetricTile label="中位数" value={formatLifecycleDuration(stats.median_end_to_end_seconds)} />
+        <LifecycleMetricTile
+          label="平均端到端"
+          value={formatLifecycleDuration(stats.average_end_to_end_seconds)}
+        />
+        <LifecycleMetricTile
+          label="中位数"
+          value={formatLifecycleDuration(stats.median_end_to_end_seconds)}
+        />
         <LifecycleMetricTile label="P90" value={formatLifecycleDuration(stats.p90_end_to_end_seconds)} />
-        <LifecycleMetricTile label="平均阻塞" value={formatLifecycleDuration(stats.average_blocked_seconds)} />
+        <LifecycleMetricTile
+          label="平均阻塞"
+          value={formatLifecycleDuration(stats.average_blocked_seconds)}
+        />
         <LifecycleMetricTile label="阶段瓶颈" value={formatBottleneck(stats)} />
       </div>
       {stats.runs.length === 0 ? (
-        <p className="text-sm text-slate-500" data-testid="stats-prd-lifecycle-empty">所选范围内暂无 PRD 生命周期记录。</p>
+        <p className="text-sm text-slate-500" data-testid="stats-prd-lifecycle-empty">
+          所选范围内暂无 PRD 生命周期记录。
+        </p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead><tr className="bg-muted/40 text-xs text-muted-foreground"><th className="rounded-l-lg px-3 py-3 font-medium">PRD</th><th className="px-3 py-3 font-medium">Issue</th><th className="px-3 py-3 font-medium">当前阶段</th><th className="px-3 py-3 font-medium">端到端</th><th className="px-3 py-3 font-medium">执行</th><th className="px-3 py-3 font-medium">等待</th><th className="px-3 py-3 font-medium">阻塞</th><th className="rounded-r-lg px-3 py-3 font-medium">完整性</th></tr></thead>
+            <thead>
+              <tr className="bg-muted/40 text-xs text-muted-foreground">
+                <th className="rounded-l-lg px-3 py-3 font-medium">PRD</th>
+                <th className="px-3 py-3 font-medium">Issue</th>
+                <th className="px-3 py-3 font-medium">当前阶段</th>
+                <th className="px-3 py-3 font-medium">端到端</th>
+                <th className="px-3 py-3 font-medium">执行</th>
+                <th className="px-3 py-3 font-medium">等待</th>
+                <th className="px-3 py-3 font-medium">阻塞</th>
+                <th className="rounded-r-lg px-3 py-3 font-medium">完整性</th>
+              </tr>
+            </thead>
             <tbody>
               {stats.runs.map((run) => (
                 <tr key={run.run_id} className="border-b last:border-b-0">
-                  <td className="max-w-[280px] truncate px-3 py-3 font-medium" title={run.prd_path}>{prdBasename(run.prd_path)}</td>
-                  <td className="px-3 py-3 font-mono text-xs">{run.issue_number ? `#${run.issue_number}` : "—"}</td>
-                  <td className="px-3 py-3 text-xs">{run.in_progress ? "进行中" : (PHASE_LABELS[run.current_phase] ?? run.current_phase)}</td>
-                  <td className="px-3 py-3 text-xs">{formatLifecycleDuration(run.durations.end_to_end_seconds)}</td>
-                  <td className="px-3 py-3 text-xs">{formatLifecycleDuration(run.durations.active_seconds)}</td>
-                  <td className="px-3 py-3 text-xs">{formatLifecycleDuration(run.durations.waiting_seconds)}</td>
-                  <td className="px-3 py-3 text-xs">{formatLifecycleDuration(run.durations.blocked_seconds)}</td>
-                  <td className="px-3 py-3 text-xs">{run.history_complete ? <span className="text-emerald-700 dark:text-emerald-400">完整</span> : <Badge variant="warning" className="text-[10px]">不完整</Badge>}</td>
+                  <td className="max-w-[280px] truncate px-3 py-3 font-medium" title={run.prd_path}>
+                    {prdBasename(run.prd_path)}
+                  </td>
+                  <td className="px-3 py-3 font-mono text-xs">
+                    {run.issue_number ? `#${run.issue_number}` : "—"}
+                  </td>
+                  <td className="px-3 py-3 text-xs">
+                    {run.in_progress ? "进行中" : (PHASE_LABELS[run.current_phase] ?? run.current_phase)}
+                  </td>
+                  <td className="px-3 py-3 text-xs">
+                    {formatLifecycleDuration(run.durations.end_to_end_seconds)}
+                  </td>
+                  <td className="px-3 py-3 text-xs">
+                    {formatLifecycleDuration(run.durations.active_seconds)}
+                  </td>
+                  <td className="px-3 py-3 text-xs">
+                    {formatLifecycleDuration(run.durations.waiting_seconds)}
+                  </td>
+                  <td className="px-3 py-3 text-xs">
+                    {formatLifecycleDuration(run.durations.blocked_seconds)}
+                  </td>
+                  <td className="px-3 py-3 text-xs">
+                    {run.history_complete ? (
+                      <span className="text-emerald-700 dark:text-emerald-400">完整</span>
+                    ) : (
+                      <Badge variant="warning" className="text-[10px]">
+                        不完整
+                      </Badge>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      <p className="rounded-lg bg-muted/30 px-3 py-2 text-xs text-muted-foreground" data-testid="stats-prd-lifecycle-disclosure">
-        未关联 PRD 的旧记录 {stats.unlinked_run_count} 条（已排除出分位数）；观测不完整的 run {stats.incomplete_run_count} 条。
+      <p
+        className="rounded-lg bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+        data-testid="stats-prd-lifecycle-disclosure"
+      >
+        未关联 PRD 的旧记录 {stats.unlinked_run_count} 条（已排除出分位数）；观测不完整的 run{" "}
+        {stats.incomplete_run_count} 条。
       </p>
     </div>
   )
@@ -463,5 +567,10 @@ function prdBasename(prdPath: string): string {
 
 /** 展示 PRD 生命周期统计页的单项指标。 */
 function LifecycleMetricTile({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-xl border bg-muted/20 p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-lg font-semibold tabular-nums">{value}</p></div>
+  return (
+    <div className="rounded-xl border bg-muted/20 p-3">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="mt-1 text-lg font-semibold tabular-nums">{value}</p>
+    </div>
+  )
 }

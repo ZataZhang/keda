@@ -357,19 +357,6 @@ def _latest_timeline_action(issue_entry: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _pr_observation(issue_entry: Mapping[str, Any]) -> tuple[str | None, int | None, bool | None]:
-    """读取监控快照中的 PR 链接、编号和草稿状态。"""
-    raw_pr = issue_entry.get("pr")
-    if not isinstance(raw_pr, Mapping):
-        return None, None, None
-    raw_url = raw_pr.get("url")
-    raw_number = raw_pr.get("number")
-    pr_url = raw_url if isinstance(raw_url, str) and raw_url else None
-    pr_number = raw_number if isinstance(raw_number, int) else None
-    raw_draft = raw_pr.get("is_draft")
-    return pr_url, pr_number, raw_draft if isinstance(raw_draft, bool) else None
-
-
 def _snapshot_task(
     *,
     repo_snapshot: MonitorSnapshotOverview,
@@ -390,7 +377,12 @@ def _snapshot_task(
     if not isinstance(issue_number, int):
         return None
     labels = tuple(label for label in (issue_entry.get("labels") or ()) if isinstance(label, str))
-    pr_url, pr_number, pr_is_draft = _pr_observation(issue_entry)
+    snapshot_pr = issue_entry.get("pr")
+    pr = snapshot_pr if isinstance(snapshot_pr, Mapping) else {}
+    pr_url = pr.get("url")
+    pr_number = pr.get("number")
+    head_sha = pr.get("head_sha")
+    pr_is_draft = pr.get("is_draft")
     raw_anomaly_types = issue_entry.get("anomaly_types")
     anomaly_types = (
         tuple(
@@ -491,9 +483,10 @@ def _snapshot_task(
         repo_display_name=repo_display_name,
         issue_title=title if isinstance(title, str) and title else None,
         issue_url=url if isinstance(url, str) and url else None,
-        pr_url=pr_url,
-        pr_number=pr_number,
-        pr_is_draft=pr_is_draft,
+        pr_url=pr_url if isinstance(pr_url, str) and pr_url else None,
+        pr_number=pr_number if isinstance(pr_number, int) else None,
+        head_sha=head_sha if isinstance(head_sha, str) else None,
+        pr_is_draft=pr_is_draft if isinstance(pr_is_draft, bool) else None,
         pr_label_warning=pr_label_warning,
         status=status,
         status_reason=status_reason,

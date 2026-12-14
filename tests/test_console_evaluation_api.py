@@ -244,6 +244,34 @@ def test_create_then_start_schedules_execution_only(harness: Any) -> None:
     assert harness.scheduled["judging"] == []
 
 
+def test_single_case_creates_only_requested_candidate(harness: Any) -> None:
+    """只冻结指定的单题，拒绝扩大范围，不排程调用。"""
+    suite_text = SUITE_TEXT + "  - id: case-b\n    prompt: 第二题\n    check_recipe: pytest\n"
+    (harness.suites_dir / "demo.yaml").write_text(suite_text, encoding="utf-8")
+    payload = {"suite_id": "demo-suite", "case_id": "case-b", "execution_presets": ["alpha"]}
+    response = client.post(f"{API_BASE}/runs", json=payload)
+    assert response.status_code == 201, response.text
+    assert response.json()["case_ids"] == ["case-b"]
+    assert response.json()["estimated_candidate_executions"] == 1
+    assert response.json()["status"] == "created"
+    for invalid in ({"case_id": "unknown"}, {"repeats": 2}, {"judge_presets": ["judge-1"]}):
+        assert client.post(f"{API_BASE}/runs", json={**payload, **invalid}).status_code == 400
+    assert harness.scheduled == {"execution": [], "judging": []}
+
+
+def test_create_rejects_unsupported_effort_before_scheduling(harness: Any) -> None:
+    """缺少推理档模板时在创建阶段报错，不消耗候选执行。"""
+    settings = evaluation_service.load_fresh_agent_runner_settings()
+    settings.agents = {}
+    settings.presets["low"] = AgentRunnerPresetSettings(agent="codex", reasoning_effort="low")
+    response = client.post(
+        f"{API_BASE}/runs", json={"suite_id": "demo-suite", "execution_presets": ["low"]}
+    )
+    assert response.status_code == 400
+    assert "reasoning_effort_args" in response.text
+    assert harness.scheduled == {"execution": [], "judging": []}
+
+
 def test_create_run_maps_validation_failures_to_http_semantics(harness: Any) -> None:
     unknown_suite = client.post(
         f"{API_BASE}/runs",
@@ -391,3 +419,133 @@ def test_consent_deny_finishes_run_with_unauthorized_scores(harness: Any) -> Non
     scores = harness.store.list_evaluation_scores(run_id)
     assert [row.score_status for row in scores] == [EvaluationScoreStatus.unauthorized.value]
     assert [row.dimension_scores for row in scores] == [{}]
+
+
+def test_budget_and_cache_pricing_are_frozen(harness: Any) -> None:
+    """确认候选、评审快照和缓存用量在改价后仍可追溯。"""
+    from backend.core.shared.models.agent_runner_execution import TokenUsage
+    from backend.engines.model_evaluation.agent_adapter import usage_of
+
+    usage = TokenUsage(100, 10, 40, 20)
+    assert usage_of(SimpleNamespace(token_usage=usage)) == {
+        "input_tokens": 100,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 40,
+        "cache_creation_input_tokens": 20,
+        "total_tokens": 170,
+    }
+    prices = [
+        {
+            "model_id": name,
+            "input_usd_per_million": 1.0,
+            "output_usd_per_million": 4.0,
+            "cache_read_usd_per_million": 0.1,
+            "cache_creation_usd_per_million": 2.0,
+        }
+        for name in ("gpt-alpha", "model-judge")
+    ]
+    harness.store.save_model_pricing_payload(prices, updated_at="2026-01-01T00:00:00Z")
+    response = client.post(
+        f"{API_BASE}/runs",
+        json={
+            "suite_id": "demo-suite",
+            "execution_presets": ["alpha"],
+            "judge_presets": ["judge-1"],
+            "budget": {"input_tokens": 100, "output_tokens": 10, "limit_usd": 0.5},
+        },
+    )
+    assert response.status_code == 201, response.text
+    harness.store.save_model_pricing_payload([], updated_at="2026-01-02T00:00:00Z")
+    frozen = client.get(f"{API_BASE}/runs/{response.json()['run_id']}").json()["run"]
+    assert frozen["execution_preset_snapshots"][0]["price_snapshot"] == prices[0]
+    assert frozen["judge_preset_snapshots"][0]["price_snapshot"] == prices[1]
+    assert frozen["execution_preset_snapshots"][0]["budget"]["limit_usd"] == 0.5
+
+
+def test_agent_plans_only_after_confirmation(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """规划仅允许已注册预设，拒绝未授权调用和留出题。"""
+    prompts = []
+
+    def choose_preset(**options: Any) -> Any:
+        prompts.append(options["payload_text"])
+        return SimpleNamespace(error_status=None, response_text="alpha")
+
+    monkeypatch.setattr(judge_client, "invoke_judge", choose_preset)
+    request = {"suite_id": "demo-suite", "case_id": "case-a", "planner": "judge-1"}
+    assert client.post(f"{API_BASE}/prepare", json=request).status_code == 400
+    request["confirmed"] = True
+    assert (
+        client.post(f"{API_BASE}/prepare", json={**request, "case_id": "unknown"}).status_code
+        == 400
+    )
+    assert not prompts
+    response = client.post(f"{API_BASE}/prepare", json=request)
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "created"
+    assert response.json()["judge_preset_snapshots"] == []
+    assert len(prompts) == 1 and "FizzBuzz" not in prompts[0]
+    assert not any(harness.scheduled.values())
+
+
+def test_console_experiment_history_excludes_payload(harness: Any) -> None:
+    """CLI 登记同一矩阵两次不重复，第四组与单价可读，原始输出不可读。"""
+    from backend.core.use_cases.model_benchmark.console_report import register_experiment
+
+    arms = ["native", "keda-no-review", "keda-review", "keda-review-alternate"]
+    schedule = [{"case": "case-a", "repeat": 1, "arm": arm} for arm in arms]
+    plan = {
+        "suite_id": "demo",
+        "suite_version": "1",
+        "created_at": "2026-10-01T00:00:00Z",
+        "arms": arms,
+        "schedule": schedule,
+        "secret": "PRIVATE",
+        "implementation_model": {"preset_name": "alpha"},
+    }
+    records = [
+        {
+            **cell,
+            "score": {"accepted": True, "valid": True, "message": "PRIVATE"},
+            "execution": {"agent_calls": [{"model": "m", "cost_usd": 0.2, "prompt": "PRIVATE"}]},
+        }
+        for cell in schedule
+    ]
+    for _ in range(2):
+        register_experiment(plan, records, {"m": {"model_id": "m"}})
+    index = client.get(f"{API_BASE}/experiments").json()["experiments"]
+    assert len(index) == 1
+    response = client.get(f"{API_BASE}/experiments/{index[0]['experiment_id']}")
+    assert "PRIVATE" not in response.text
+    assert len(response.json()["records"]) == 4
+    assert response.json()["plan"]["prices"] == [{"model_id": "m"}]
+    assert client.get(f"{API_BASE}/experiments/unknown").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("status", "reply", "expected"),
+    [
+        (None, "429 额度已用尽", "额度不足"),
+        (EvaluationScoreStatus.provider_error, "insufficient_quota", "额度不足"),
+        (EvaluationScoreStatus.provider_error, "HTTP 429", "请求受限"),
+        (EvaluationScoreStatus.timeout, "timed out", "超时"),
+        (EvaluationScoreStatus.provider_error, "other", "服务调用失败"),
+        (None, "wrong-preset", "未返回有效预设"),
+    ],
+)
+def test_planning_errors_are_safe(harness, monkeypatch, status, reply, expected):
+    """服务端拒绝即使被 CLI 当作成功输出，也不泄露响应或误建任务。"""
+    outcome = SimpleNamespace(error_status=status, response_text=f"{reply} private-detail")
+    monkeypatch.setattr(judge_client, "invoke_judge", lambda **kwargs: outcome)
+    response = client.post(
+        f"{API_BASE}/prepare",
+        json={
+            "suite_id": "demo-suite",
+            "case_id": "case-a",
+            "planner": "judge-1",
+            "confirmed": True,
+        },
+    )
+    assert response.status_code == 400
+    assert expected in response.json()["detail"]
+    assert "private-detail" not in response.text
+    assert not any(harness.scheduled.values())

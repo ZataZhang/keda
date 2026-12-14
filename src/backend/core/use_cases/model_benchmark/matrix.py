@@ -19,6 +19,8 @@ from pathlib import Path
 from statistics import median
 from unittest.mock import patch
 
+from backend.core.shared.prd_machine_contract import PrdSkillPreflightError
+from backend.core.use_cases.generated_prd_content import ensure_prd_machine_contract_available
 from backend.core.use_cases.agent_invocation import build_agent_invocation
 from backend.core.shared.models.platform_support import require_posix_process_groups
 from backend.engines.model_evaluation import service, workspace
@@ -34,6 +36,7 @@ from backend.core.use_cases.model_benchmark.common import (
     save_json,
     score_case,
 )
+from backend.core.use_cases.model_benchmark.console_report import register_experiment
 from backend.core.use_cases.model_benchmark.workflow import (
     benchmark_model,
     build_config,
@@ -455,7 +458,11 @@ def run_benchmark(
             or not is_calibrated(summarize(approved, write=False)["records"], selected)
         ):
             raise ValueError("缺少与当前题目内容和基线相符的三次有效正负校准")
-        spec = _freeze_models(spec, selected[0])
+        try:
+            skill_path = ensure_prd_machine_contract_available().absolute()
+        except PrdSkillPreflightError as error:
+            raise ValueError(f"PRD 规范预检失败，未启动模型：{error}") from error
+        spec = _freeze_models(replace(spec, prd_skill_path=skill_path), selected[0])
         if spec.alternate_review_model is not None:
             arms = (*arms, ALTERNATE_REVIEW_ARM)
 
@@ -503,6 +510,18 @@ def run_benchmark(
             ],
         },
     )
+    prices = {}
+    if not calibrating:
+        try:
+            prices = service.frozen_prices(
+                {
+                    selection.model
+                    for selection in (spec.implementation_model, spec.alternate_review_model)
+                    if selection is not None
+                }
+            )
+        except Exception:  # noqa: BLE001 - 本机账本故障不能中断或覆盖独立实验结果
+            logging.getLogger(__name__).warning("无法冻结本机价格，保留实验原始用量", exc_info=True)
     started = time.monotonic()
     total = len(schedule)
     completed = 0
@@ -592,6 +611,12 @@ def run_benchmark(
                     )
                 _submit_next(pool)
     summary = summarize(output)
+    if not calibrating:
+        try:
+            plan = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            register_experiment(plan, summary["records"], prices)
+        except Exception:  # noqa: BLE001 - 本机账本故障不能中断或覆盖独立实验结果
+            logging.getLogger(__name__).warning("登记失败，可手动导入本次对照报告", exc_info=True)
     success = summary["complete"] and (
         is_calibrated(summary["records"], selected)
         if calibrating

@@ -495,6 +495,8 @@ class EvaluationRunCreateRequest:
     judge_presets: list[str]
     repeats: int = 1
     include_holdout: bool = False
+    case_id: str | None = None
+    budget: dict[str, int | float] | None = None
 
 
 @dataclass(frozen=True)
