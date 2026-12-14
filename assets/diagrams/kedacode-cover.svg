@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="390" viewBox="0 0 1200 390" role="img" aria-labelledby="title desc">
+  <title id="title">KedaCode · Agent Delivery CLI</title>
+  <desc id="desc">左侧是 kc run 命令示例，右侧是带有 KedaCode 标志的三层芯片，线路连接四周。</desc>
+  <defs>
+    <radialGradient id="sky" cx="75%" cy="50%" r="72%">
+      <stop stop-color="#202658"/><stop offset=".56" stop-color="#10182e"/><stop offset="1" stop-color="#080e1a"/>
+    </radialGradient>
+    <linearGradient id="edge" x2="1" y2=".3">
+      <stop stop-color="#67efd5"/><stop offset=".52" stop-color="#94cbff"/><stop offset="1" stop-color="#ad91ff"/>
+    </linearGradient>
+    <linearGradient id="face" x2=".82" y2="1">
+      <stop stop-color="#276474"/><stop offset=".44" stop-color="#172e4b"/><stop offset="1" stop-color="#312965"/>
+    </linearGradient>
+    <linearGradient id="depth">
+      <stop stop-color="#255468"/><stop offset=".49" stop-color="#0c182c"/><stop offset=".51" stop-color="#302859"/><stop offset="1" stop-color="#5955a6"/>
+    </linearGradient>
+    <pattern id="grid" width="68" height="34" patternUnits="userSpaceOnUse">
+      <path d="M0 17 34 0 68 17 34 34Z" fill="none" stroke="#97bffd" stroke-opacity=".1"/>
+      <circle cx="34" r="1.6" fill="#9bbfff" opacity=".42"/>
+    </pattern>
+    <linearGradient id="fade"><stop stop-color="white" stop-opacity="0"/><stop offset="1" stop-color="white"/></linearGradient>
+    <mask id="wireFade" maskUnits="userSpaceOnUse" x="-430" y="-200" width="450" height="450"><rect x="-330" y="-200" width="100" height="450" fill="url(#fade)"/><rect x="-230" y="-200" width="230" height="450" fill="white"/></mask>
+    <mask id="right"><path fill="url(#fade)" d="M430 0h380v390H430z"/><path fill="white" d="M810 0h390v390H810z"/></mask>
+    <filter id="glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <clipPath id="frame"><rect width="1200" height="390" rx="24"/></clipPath>
+    <path id="tile" d="M-160-9-18-80Q0-89 18-80L160-9Q178 0 160 9L18 80Q0 89-18 80L-160 9Q-178 0-160-9Z"/>
+    <g id="chip">
+      <path d="M-169 0v17q0 5 9 9l142 71q18 9 36 0l142-71q9-4 9-9V0Z" fill="url(#depth)" stroke="#7896de"/>
+      <use xlink:href="#tile" y="15" fill="none" stroke="currentColor" stroke-width="7" filter="url(#glow)"/>
+      <use xlink:href="#tile" y="14" fill="none" stroke="currentColor" stroke-width="2"/>
+      <use xlink:href="#tile" fill="url(#face)" stroke="url(#edge)" stroke-width="2"/>
+      <use xlink:href="#tile" transform="scale(.91)" fill="none" stroke="#c6edff" opacity=".3" stroke-dasharray="3 5"/>
+      <path d="m-136 28 23 11.5m6 3 8 4m-46-23 3 1.5" stroke="#aeffef" stroke-width="3"/>
+    </g>
+    <g id="tracks" fill="none" stroke-linejoin="round">
+      <path d="M-100 0-230-65h-68l-110-55M-100 17-230-48h-68l-110-55M-123 39l-89-44h-60l-145 72M-82 61l-141 70h-68l-101 51M-55 72l-153 76h-65l-100 50M-65-25l-185-93v-35" stroke="currentColor" stroke-opacity=".43" stroke-width="1.5"/>
+      <path d="M-100 17-230-48h-68l-55-27.5M-82 61l-141 70h-68l-46 23M-123 39l-89-44h-60" stroke="currentColor" stroke-width="2"/>
+      <g stroke="currentColor" stroke-width="2.5" fill="#14243b">
+        <circle cx="-298" cy="-48" r="5"/><circle cx="-272" cy="-5" r="5"/><circle cx="-223" cy="131" r="5"/>
+      </g>
+      <path d="m-233-109-17-9v-18m-39 139-26 13m55 132h39" stroke="currentColor" stroke-width="4"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="390" fill="url(#sky)"/>
+    <rect width="1200" height="390" fill="url(#grid)" mask="url(#right)"/>
+    <g transform="translate(887 179)">
+      <use xlink:href="#tracks" color="#61edd6" mask="url(#wireFade)"/>
+      <use xlink:href="#tracks" transform="scale(-1 1)" color="#ab94ff"/>
+      <use xlink:href="#chip" y="76" color="#a678ff"/>
+      <use xlink:href="#chip" y="16" color="#82afff"/>
+      <use xlink:href="#chip" y="-44" color="#62ffdf"/>
+      <g transform="translate(0 -44) scale(1 .56) rotate(-45) scale(.282) translate(-512 -512)" fill="none" stroke="#a0ffea" stroke-width="48" stroke-linejoin="round">
+        <path d="M570 290H410c-66 0-120 54-120 120v204c0 66 54 120 120 120h204c66 0 120-54 120-120V454M469 567V459h108"/>
+      </g>
+    </g>
+    <g font-family="Menlo,Consolas,monospace">
+      <path d="M68 76h32" stroke="#67eed3" stroke-width="4"/>
+      <text x="116" y="83" fill="#86eedb" font-size="21" letter-spacing="3">AGENT DELIVERY CLI</text>
+      <text x="60" y="206" font-size="112" font-family="Arial,Helvetica,sans-serif" font-weight="bold" letter-spacing="-6" fill="#f5f8ff">Keda<tspan fill="url(#edge)">Code</tspan></text>
+      <rect x="68" y="258" width="425" height="68" rx="13" fill="#080f20" stroke="#36455e" stroke-width="1.5"/>
+      <text x="92" y="301" font-size="27" fill="#edf6ff"><tspan fill="#75eed6">$</tspan> kc run <tspan fill="#afbbff">--issue</tspan> 42</text>
+      <path d="M443 279h13v27h-13z" fill="#71f0d8"/>
+    </g>
+  </g>
+</svg>
