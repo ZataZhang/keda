@@ -156,7 +156,7 @@ flowchart LR
 - id: rv-1
   behavior: 首选 mcode 报出 Token Plan 用量上限和错误码 2056，另有一个获准候选
   reviewer: verifier
-  real_entry: "kc run --repo . --issue 42 --json"
+  real_entry: "kc run --repo . --issue 42 --progress"
   expected: 本轮首选只调用一次，记录额度原因，下一候选接手并保留已有工作。
   tier: R2
   test_layer: sandbox
@@ -188,7 +188,7 @@ flowchart LR
 - id: rv-3
   behavior: 工具输出引用同一报错，或者任务编号为 2056，执行器实际只遇到普通故障
   reviewer: verifier
-  real_entry: "kc run --repo . --issue 2056 --json"
+  real_entry: "kc run --repo . --issue 2056 --progress"
   expected: 不因引用或编号切换执行器。普通故障按原有规则处理，有效监督结论仍然有效。
   tier: R2
   test_layer: sandbox
