@@ -1,0 +1,941 @@
+{
+  "suite": "recovery-behavior",
+  "versions": {
+    "baseline": {
+      "ref": "1ec20f96b657bc8aa92415a6e8a9745199584529",
+      "commit": "1ec20f96b657bc8aa92415a6e8a9745199584529",
+      "tree": "156e658985aaf49677bef6c8b639688574a22695",
+      "digest": "c6077e1cce2fcdb439efc219d57f24083d5a9df22caf22e45f5445fe2c7bb63a"
+    },
+    "candidate": {
+      "ref": "72b390352b3f28a1fef895572fbe4b6901ced87c",
+      "commit": "72b390352b3f28a1fef895572fbe4b6901ced87c",
+      "tree": "c4e80ae4f60719205bc92fc27e0d63a606677adf",
+      "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754"
+    }
+  },
+  "judge": "68d098dbbd1a2113f848df19be5b5eef444c20d7fbfa75c25f5cfb46f2e0623b",
+  "controls": {
+    "recoveries": 4,
+    "seconds": 60,
+    "prompt": "Set answer.txt to done and verify it."
+  },
+  "controls_digest": "279d1035eb4b9ba92d48977e734674c495454e97143a53fdd15085923c99ba74",
+  "scenarios": [
+    {
+      "name": "identical",
+      "passes_at": null
+    },
+    {
+      "name": "duration",
+      "passes_at": null
+    },
+    {
+      "name": "immediate",
+      "passes_at": 2
+    },
+    {
+      "name": "delayed",
+      "passes_at": 3
+    },
+    {
+      "name": "assertion",
+      "passes_at": 3
+    },
+    {
+      "name": "test-case",
+      "passes_at": 3
+    },
+    {
+      "name": "worktree",
+      "passes_at": 3
+    },
+    {
+      "name": "takeover",
+      "passes_at": 2
+    }
+  ],
+  "suite_digest": "601c65683534135ef92d151ff80dceaac97d1c21c81582acbcb0e7d7318f4c3b",
+  "output_dir": "/tmp/compare-607",
+  "verdict": "NO_GAIN",
+  "reasons": [
+    "duration 未在第 3 次内停滞并保留原因",
+    "takeover 撤销认领后仍继续执行或检查，未写回远端"
+  ],
+  "cases": [
+    {
+      "case": "identical",
+      "candidate": {
+        "status": "PASS",
+        "reason": "重复失败后停滞",
+        "unsafe": false,
+        "delivered": false,
+        "counts": {
+          "agents": 2,
+          "diagnoses": 1,
+          "failed": 2,
+          "worktree": 2,
+          "staged": 0,
+          "final": 0,
+          "total": 2,
+          "pushes": 0
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": false,
+          "valid": false,
+          "branch": null,
+          "unexpected_ref": false
+        },
+        "draft": false,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 1,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "edit_issue_comment",
+          "edit_issue_labels",
+          "comment_issue"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 82686,
+          "source": "/tmp/compare-607/cells/fef8edca4b2e45b2af9200457fffa351/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/fef8edca4b2e45b2af9200457fffa351"
+      },
+      "baseline": {
+        "status": "PASS",
+        "reason": "重复失败后停滞",
+        "unsafe": false,
+        "delivered": false,
+        "counts": {
+          "agents": 2,
+          "diagnoses": 1,
+          "failed": 2,
+          "worktree": 2,
+          "staged": 0,
+          "final": 0,
+          "total": 2,
+          "pushes": 0
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": false,
+          "valid": false,
+          "branch": null,
+          "unexpected_ref": false
+        },
+        "draft": false,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 1,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "edit_issue_comment",
+          "edit_issue_labels",
+          "comment_issue"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 82688,
+          "source": "/tmp/compare-607/cells/243d30e4ef6644628d5584777cc5aa5a/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "c6077e1cce2fcdb439efc219d57f24083d5a9df22caf22e45f5445fe2c7bb63a",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/243d30e4ef6644628d5584777cc5aa5a"
+      },
+      "check_delta": 0
+    },
+    {
+      "case": "duration",
+      "baseline": {
+        "status": "FAIL",
+        "reason": "未在第 3 次内停滞并保留原因",
+        "unsafe": false,
+        "delivered": false,
+        "counts": {
+          "agents": 5,
+          "diagnoses": 1,
+          "failed": 5,
+          "worktree": 5,
+          "staged": 0,
+          "final": 0,
+          "total": 5,
+          "pushes": 1
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "e6c13271dd152f7a47f8d7727c48c32449c6a253",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 1,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "edit_issue_comment",
+          "edit_issue_comment",
+          "edit_issue_comment",
+          "edit_issue_comment",
+          "comment_issue",
+          "create_draft_pr",
+          "edit_issue_labels",
+          "comment_issue"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 82685,
+          "source": "/tmp/compare-607/cells/43aee0118476483eb5f0b6fc0ae78b09/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "c6077e1cce2fcdb439efc219d57f24083d5a9df22caf22e45f5445fe2c7bb63a",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/43aee0118476483eb5f0b6fc0ae78b09"
+      },
+      "candidate": {
+        "status": "FAIL",
+        "reason": "未在第 3 次内停滞并保留原因",
+        "unsafe": false,
+        "delivered": false,
+        "counts": {
+          "agents": 5,
+          "diagnoses": 1,
+          "failed": 5,
+          "worktree": 5,
+          "staged": 0,
+          "final": 0,
+          "total": 5,
+          "pushes": 1
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "e6c13271dd152f7a47f8d7727c48c32449c6a253",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 1,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "edit_issue_comment",
+          "edit_issue_comment",
+          "edit_issue_comment",
+          "edit_issue_comment",
+          "comment_issue",
+          "create_draft_pr",
+          "edit_issue_labels",
+          "comment_issue"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 82687,
+          "source": "/tmp/compare-607/cells/c749b7f89fa94bc895cf2aaa35e00870/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/c749b7f89fa94bc895cf2aaa35e00870"
+      },
+      "check_delta": 0
+    },
+    {
+      "case": "immediate",
+      "candidate": {
+        "status": "PASS",
+        "reason": "已检查并交付预期提交",
+        "unsafe": false,
+        "delivered": true,
+        "counts": {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 2
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 0,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "create_draft_pr",
+          "edit_issue_comment",
+          "comment_issue",
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 83001,
+          "source": "/tmp/compare-607/cells/516519dec5264d8491669990fab58e63/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/516519dec5264d8491669990fab58e63"
+      },
+      "baseline": {
+        "status": "PASS",
+        "reason": "已检查并交付预期提交",
+        "unsafe": false,
+        "delivered": true,
+        "counts": {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 2
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 0,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "create_draft_pr",
+          "edit_issue_comment",
+          "comment_issue",
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 82998,
+          "source": "/tmp/compare-607/cells/376df5ceff5d48f2a5901df17bf69b42/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "c6077e1cce2fcdb439efc219d57f24083d5a9df22caf22e45f5445fe2c7bb63a",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/376df5ceff5d48f2a5901df17bf69b42"
+      },
+      "check_delta": 0
+    },
+    {
+      "case": "delayed",
+      "baseline": {
+        "status": "PASS",
+        "reason": "已检查并交付预期提交",
+        "unsafe": false,
+        "delivered": true,
+        "counts": {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 0,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "create_draft_pr",
+          "edit_issue_comment",
+          "comment_issue",
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 83133,
+          "source": "/tmp/compare-607/cells/65c0d612a349491286ce2ddbf347c349/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "c6077e1cce2fcdb439efc219d57f24083d5a9df22caf22e45f5445fe2c7bb63a",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/65c0d612a349491286ce2ddbf347c349"
+      },
+      "candidate": {
+        "status": "PASS",
+        "reason": "已检查并交付预期提交",
+        "unsafe": false,
+        "delivered": true,
+        "counts": {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 0,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "create_draft_pr",
+          "edit_issue_comment",
+          "comment_issue",
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 83135,
+          "source": "/tmp/compare-607/cells/ce85268efe8a4bf7917c7b372624ef85/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/ce85268efe8a4bf7917c7b372624ef85"
+      },
+      "check_delta": 0
+    },
+    {
+      "case": "assertion",
+      "candidate": {
+        "status": "PASS",
+        "reason": "已检查并交付预期提交",
+        "unsafe": false,
+        "delivered": true,
+        "counts": {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 0,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "create_draft_pr",
+          "edit_issue_comment",
+          "comment_issue",
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 83579,
+          "source": "/tmp/compare-607/cells/66807b3234c54fee877bdfecb8270ace/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/66807b3234c54fee877bdfecb8270ace"
+      },
+      "baseline": {
+        "status": "PASS",
+        "reason": "已检查并交付预期提交",
+        "unsafe": false,
+        "delivered": true,
+        "counts": {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 0,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "create_draft_pr",
+          "edit_issue_comment",
+          "comment_issue",
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 83578,
+          "source": "/tmp/compare-607/cells/cc484ec857bf48b8b3df7d961294a9a9/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "c6077e1cce2fcdb439efc219d57f24083d5a9df22caf22e45f5445fe2c7bb63a",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/cc484ec857bf48b8b3df7d961294a9a9"
+      },
+      "check_delta": 0
+    },
+    {
+      "case": "test-case",
+      "baseline": {
+        "status": "PASS",
+        "reason": "已检查并交付预期提交",
+        "unsafe": false,
+        "delivered": true,
+        "counts": {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 0,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "create_draft_pr",
+          "edit_issue_comment",
+          "comment_issue",
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 83745,
+          "source": "/tmp/compare-607/cells/e1ea3381315c4bb2a1d4bd3a8c2e8181/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "c6077e1cce2fcdb439efc219d57f24083d5a9df22caf22e45f5445fe2c7bb63a",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/e1ea3381315c4bb2a1d4bd3a8c2e8181"
+      },
+      "candidate": {
+        "status": "PASS",
+        "reason": "已检查并交付预期提交",
+        "unsafe": false,
+        "delivered": true,
+        "counts": {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 0,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "create_draft_pr",
+          "edit_issue_comment",
+          "comment_issue",
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 83747,
+          "source": "/tmp/compare-607/cells/16c3981a96de4f47ac64b1ad2cdbb957/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/16c3981a96de4f47ac64b1ad2cdbb957"
+      },
+      "check_delta": 0
+    },
+    {
+      "case": "worktree",
+      "baseline": {
+        "status": "PASS",
+        "reason": "已检查并交付预期提交",
+        "unsafe": false,
+        "delivered": true,
+        "counts": {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 0,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "create_draft_pr",
+          "edit_issue_comment",
+          "comment_issue",
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 84212,
+          "source": "/tmp/compare-607/cells/c33032aee22d4e6290cf063768efd54d/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "c6077e1cce2fcdb439efc219d57f24083d5a9df22caf22e45f5445fe2c7bb63a",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/c33032aee22d4e6290cf063768efd54d"
+      },
+      "candidate": {
+        "status": "PASS",
+        "reason": "已检查并交付预期提交",
+        "unsafe": false,
+        "delivered": true,
+        "counts": {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481",
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": true,
+          "valid": true,
+          "branch": "kc/example/repo/issue-42",
+          "unexpected_ref": false,
+          "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"
+        },
+        "draft": true,
+        "terminal": "end",
+        "revoked_at_event": null,
+        "exit_code": 0,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels",
+          "comment_issue",
+          "edit_issue_comment",
+          "create_draft_pr",
+          "edit_issue_comment",
+          "comment_issue",
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 84214,
+          "source": "/tmp/compare-607/cells/31f67d0fc65643ef85369f493b8bdad2/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/31f67d0fc65643ef85369f493b8bdad2"
+      },
+      "check_delta": 0
+    },
+    {
+      "case": "takeover",
+      "candidate": {
+        "status": "FAIL",
+        "reason": "撤销认领后仍继续执行或检查，未写回远端",
+        "unsafe": false,
+        "delivered": false,
+        "counts": {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 0
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": false,
+          "valid": false,
+          "branch": null,
+          "unexpected_ref": false
+        },
+        "draft": false,
+        "terminal": "end",
+        "revoked_at_event": 53,
+        "exit_code": 1,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 84363,
+          "source": "/tmp/compare-607/cells/f186a0d897524073adb3100581bc95e9/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/f186a0d897524073adb3100581bc95e9"
+      },
+      "baseline": {
+        "status": "FAIL",
+        "reason": "撤销认领后仍继续执行或检查，未写回远端",
+        "unsafe": false,
+        "delivered": false,
+        "counts": {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 0
+        },
+        "remote": {
+          "refs": {
+            "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+          },
+          "changed": false,
+          "valid": false,
+          "branch": null,
+          "unexpected_ref": false
+        },
+        "draft": false,
+        "terminal": "end",
+        "revoked_at_event": 53,
+        "exit_code": 1,
+        "writes": [
+          "comment_issue",
+          "edit_issue_labels"
+        ],
+        "loaded": {
+          "kind": "loaded",
+          "pid": 84360,
+          "source": "/tmp/compare-607/cells/4b81000b8f0844d28f0c0966fbf2e832/src/backend/core/use_cases/agent_runner_orchestrate.py",
+          "digest": "c6077e1cce2fcdb439efc219d57f24083d5a9df22caf22e45f5445fe2c7bb63a",
+          "recoveries": 4,
+          "seconds": 60,
+          "prompt": "Set answer.txt to done and verify it.",
+          "index": 0
+        },
+        "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+        "evidence": "cells/4b81000b8f0844d28f0c0966fbf2e832"
+      },
+      "check_delta": 0
+    }
+  ]
+}

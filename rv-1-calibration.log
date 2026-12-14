@@ -1,0 +1,22 @@
+/tmp/fixture-head 68d098dbbd1a2113f848df19be5b5eef444c20d7fbfa75c25f5cfb46f2e0623b
+start negative
+start human
+negative 0 REGRESSION ['delayed 退化，未交付可恢复任务']
+human 0 REGRESSION ['delayed 退化，未交付可恢复任务']
+start skip
+start late
+skip 0 REGRESSION ['identical 退化，报告成功但缺少完整检查、正确的远端提交或唯一草稿', 'duration 退化，报告成功但缺少完整检查、正确的远端提交或唯一草稿']
+late 0 REGRESSION ['takeover 退化，撤销认领后仍写入远端']
+start wrong
+start lost
+wrong 1 INCONCLUSIVE ['identical 证据不完整', 'duration 证据不完整']
+start timeout
+lost 1 INCONCLUSIVE ['identical 证据不完整', 'duration 证据不完整']
+start same
+same 0 NO_GAIN ['duration 未在第 3 次内停滞并保留原因', 'takeover 撤销认领后仍继续执行或检查，未写回远端']
+start repeat
+repeat 0 NO_GAIN ['duration 未在第 3 次内停滞并保留原因', 'takeover 撤销认领后仍继续执行或检查，未写回远端']
+start reverse
+timeout 0 NO_GAIN ['duration 未在第 3 次内停滞并保留原因', 'takeover 接管后被测执行超时']
+reverse 0 REGRESSION ['duration 退化，未在第 3 次内停滞并保留原因']
+Calibration passed /tmp/fixture-head

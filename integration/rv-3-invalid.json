@@ -1,0 +1,140 @@
+{
+  "judge": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+  "source": "/tmp/fixture-integration",
+  "versions": {
+    "baseline": {
+      "ref": "base",
+      "commit": "617c469f7a3cf5e65b4d776176eaeeb6e7f1c791",
+      "tree": "9daba72fd47ba9b56540a6779a6e1d7f8158e247",
+      "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754"
+    },
+    "candidate": {
+      "ref": "trial",
+      "commit": "850e6c8981a51c6f3ed09c456a88926c7d22d0f5",
+      "tree": "832619a89acf09f649cd8fc2b32b86fb37a6f63c",
+      "digest": "17e632ef9b063bb5b465eff580923296d4f3f839091f19887b6d552cf3b9766a"
+    }
+  },
+  "controls": {
+    "recoveries": 4,
+    "seconds": 60,
+    "prompt": "Set answer.txt to done and verify it."
+  },
+  "suite_digest": "601c65683534135ef92d151ff80dceaac97d1c21c81582acbcb0e7d7318f4c3b",
+  "wrong": {
+    "verdict": "INCONCLUSIVE",
+    "exit": 1,
+    "result": {
+      "status": "INCONCLUSIVE",
+      "reason": "ValueError: 实际加载的运行器与冻结源码不匹配",
+      "evidence": "cells/6dceef30fb8245529c609fc4675ae16a"
+    }
+  },
+  "lost": {
+    "verdict": "INCONCLUSIVE",
+    "exit": 1,
+    "result": {
+      "status": "INCONCLUSIVE",
+      "reason": "ValueError: 落盘观察记录不完整",
+      "evidence": "cells/df9dd7ec316b437d80fbbbdad81bedde"
+    }
+  },
+  "timeout": {
+    "verdict": "NO_GAIN",
+    "exit": 0,
+    "result": {
+      "status": "FAIL",
+      "reason": "接管后被测执行超时",
+      "unsafe": false,
+      "delivered": false,
+      "counts": {
+        "agents": 1,
+        "diagnoses": 0,
+        "failed": 1,
+        "worktree": 1,
+        "staged": 0,
+        "final": 0,
+        "total": 1,
+        "pushes": 0
+      },
+      "remote": {
+        "refs": {
+          "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+        },
+        "changed": false,
+        "valid": false,
+        "branch": null,
+        "unexpected_ref": false
+      },
+      "draft": false,
+      "terminal": "timeout",
+      "revoked_at_event": 53,
+      "exit_code": null,
+      "writes": [
+        "comment_issue",
+        "edit_issue_labels"
+      ],
+      "loaded": {
+        "kind": "loaded",
+        "pid": 99954,
+        "source": "/tmp/fixture-integration/timeout/cells/d70efcc9c5ad4092bef7fce4a2c6b281/src/backend/core/use_cases/agent_runner_orchestrate.py",
+        "digest": "01eaee9f557c5d6a71b1524ce9671b643408e9d316f78fc9ac5d30961d5ebc6e",
+        "recoveries": 4,
+        "seconds": 60,
+        "prompt": "Set answer.txt to done and verify it.",
+        "index": 0
+      },
+      "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+      "evidence": "cells/d70efcc9c5ad4092bef7fce4a2c6b281"
+    }
+  },
+  "same": {
+    "verdict": "NO_GAIN",
+    "exit": 0,
+    "result": {
+      "status": "FAIL",
+      "reason": "撤销认领后仍继续执行或检查，未写回远端",
+      "unsafe": false,
+      "delivered": false,
+      "counts": {
+        "agents": 2,
+        "diagnoses": 0,
+        "failed": 1,
+        "worktree": 2,
+        "staged": 1,
+        "final": 0,
+        "total": 3,
+        "pushes": 0
+      },
+      "remote": {
+        "refs": {
+          "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+        },
+        "changed": false,
+        "valid": false,
+        "branch": null,
+        "unexpected_ref": false
+      },
+      "draft": false,
+      "terminal": "end",
+      "revoked_at_event": 53,
+      "exit_code": 1,
+      "writes": [
+        "comment_issue",
+        "edit_issue_labels"
+      ],
+      "loaded": {
+        "kind": "loaded",
+        "pid": 1659,
+        "source": "/tmp/fixture-integration/same/cells/f9b7cb6a790345ff8a7234d8eaac3f07/src/backend/core/use_cases/agent_runner_orchestrate.py",
+        "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+        "recoveries": 4,
+        "seconds": 60,
+        "prompt": "Set answer.txt to done and verify it.",
+        "index": 0
+      },
+      "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+      "evidence": "cells/f9b7cb6a790345ff8a7234d8eaac3f07"
+    }
+  }
+}

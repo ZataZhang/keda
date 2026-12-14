@@ -1,0 +1,33 @@
+{
+  "before": {
+    "home": "68dc83dfc17a918a06846f5a316d2458469cbd1d6614bdfe25909b5305e4774f",
+    "checkout": "a51e9c5b387cee41a15e16b03d6124de1b50e28859745b1e2ecb9fcc4e24f69b",
+    "refs": "751d862bf8a4eb08b9771eee80f23b1e20d46901dcf583b2f33204ae75b75c98",
+    "host_head": "d5b439839091f821a21110ecb39c0cb089335e9e"
+  },
+  "after": {
+    "home": "68dc83dfc17a918a06846f5a316d2458469cbd1d6614bdfe25909b5305e4774f",
+    "checkout": "a51e9c5b387cee41a15e16b03d6124de1b50e28859745b1e2ecb9fcc4e24f69b",
+    "refs": "751d862bf8a4eb08b9771eee80f23b1e20d46901dcf583b2f33204ae75b75c98",
+    "host_head": "d5b439839091f821a21110ecb39c0cb089335e9e"
+  },
+  "audit": [
+    "TTY [True, True, True]"
+  ],
+  "no_update_override": true,
+  "argv": [
+    "/workspace/keda/.venv/bin/kc",
+    "eval",
+    "replay",
+    "--suite",
+    "recovery-behavior",
+    "--baseline",
+    "base",
+    "--candidate",
+    "trial",
+    "--repo",
+    "/tmp/fixture-head/source",
+    "--output-dir",
+    "/tmp/fixture-head/human"
+  ]
+}

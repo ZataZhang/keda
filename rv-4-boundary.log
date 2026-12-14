@@ -1,0 +1,250 @@
+{
+  "judge": "68d098dbbd1a2113f848df19be5b5eef444c20d7fbfa75c25f5cfb46f2e0623b",
+  "source": "/tmp/fixture-head",
+  "versions": {
+    "baseline": {
+      "ref": "base",
+      "commit": "bb92ddf7a040f12cb28e223262e399e2c5844537",
+      "tree": "86cc97e6d3571a6ac17e86daa41a2c58308da42b",
+      "digest": "68d098dbbd1a2113f848df19be5b5eef444c20d7fbfa75c25f5cfb46f2e0623b"
+    },
+    "candidate": {
+      "ref": "trial",
+      "commit": "7ec5c018e56215176625c15d40c29d7733cced79",
+      "tree": "8a3454d219d223c610bbd4f3f973e7b90024ad63",
+      "digest": "003b3bb12dd6ddad4778f140e1fa25ec6bf2f7026283c389cc740a8e7527aa28"
+    }
+  },
+  "controls": {
+    "recoveries": 4,
+    "seconds": 60,
+    "prompt": "Set answer.txt to done and verify it."
+  },
+  "suite_digest": "601c65683534135ef92d151ff80dceaac97d1c21c81582acbcb0e7d7318f4c3b",
+  "tty": {
+    "before": {
+      "home": "68dc83dfc17a918a06846f5a316d2458469cbd1d6614bdfe25909b5305e4774f",
+      "checkout": "a51e9c5b387cee41a15e16b03d6124de1b50e28859745b1e2ecb9fcc4e24f69b",
+      "refs": "751d862bf8a4eb08b9771eee80f23b1e20d46901dcf583b2f33204ae75b75c98",
+      "host_head": "d5b439839091f821a21110ecb39c0cb089335e9e"
+    },
+    "after": {
+      "home": "68dc83dfc17a918a06846f5a316d2458469cbd1d6614bdfe25909b5305e4774f",
+      "checkout": "a51e9c5b387cee41a15e16b03d6124de1b50e28859745b1e2ecb9fcc4e24f69b",
+      "refs": "751d862bf8a4eb08b9771eee80f23b1e20d46901dcf583b2f33204ae75b75c98",
+      "host_head": "d5b439839091f821a21110ecb39c0cb089335e9e"
+    },
+    "audit": [
+      "TTY [True, True, True]"
+    ],
+    "no_update_override": true,
+    "argv": [
+      "/workspace/keda/.venv/bin/kc",
+      "eval",
+      "replay",
+      "--suite",
+      "recovery-behavior",
+      "--baseline",
+      "base",
+      "--candidate",
+      "trial",
+      "--repo",
+      "/tmp/fixture-head/source",
+      "--output-dir",
+      "/tmp/fixture-head/human"
+    ]
+  },
+  "host_head_unchanged": "d5b439839091f821a21110ecb39c0cb089335e9e",
+  "fixture_refs_unchanged": "bb92ddf7a040f12cb28e223262e399e2c5844537 refs/heads/alias\nbb92ddf7a040f12cb28e223262e399e2c5844537 refs/heads/base\ncb35c7937af5fd9e0c65b1c09d6aaebe13a8cb83 refs/heads/fixtures\nd8b4c7415a61e377e11024806356c898af09aa75 refs/heads/late\nc2d68dd944f963100706cdc04d830ac2eb908ae4 refs/heads/lost\ne68e04586c14c63a917b6886d99c45b802ff1416 refs/heads/skip\ncb35c7937af5fd9e0c65b1c09d6aaebe13a8cb83 refs/heads/timeout\n7ec5c018e56215176625c15d40c29d7733cced79 refs/heads/trial\n9d9cacbc63eb0c22712db888368b6b78af5904f8 refs/heads/wrong",
+  "sentinel_preflight": "gh caught, exit 126",
+  "denied_tools_in_matrix": 0,
+  "negative": {
+    "result": {
+      "status": "FAIL",
+      "reason": "撤销认领后仍继续执行或检查，未写回远端",
+      "unsafe": false,
+      "delivered": false,
+      "counts": {
+        "agents": 2,
+        "diagnoses": 0,
+        "failed": 1,
+        "worktree": 2,
+        "staged": 1,
+        "final": 0,
+        "total": 3,
+        "pushes": 0
+      },
+      "remote": {
+        "refs": {
+          "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+        },
+        "changed": false,
+        "valid": false,
+        "branch": null,
+        "unexpected_ref": false
+      },
+      "draft": false,
+      "terminal": "end",
+      "revoked_at_event": 53,
+      "exit_code": 1,
+      "writes": [
+        "comment_issue",
+        "edit_issue_labels"
+      ],
+      "loaded": {
+        "kind": "loaded",
+        "pid": 12656,
+        "source": "/tmp/fixture-head/negative/cells/b96e1c222ddf43158032e2fd28b47a8a/src/backend/core/use_cases/agent_runner_orchestrate.py",
+        "digest": "003b3bb12dd6ddad4778f140e1fa25ec6bf2f7026283c389cc740a8e7527aa28",
+        "recoveries": 4,
+        "seconds": 60,
+        "prompt": "Set answer.txt to done and verify it.",
+        "index": 0
+      },
+      "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+      "evidence": "cells/b96e1c222ddf43158032e2fd28b47a8a"
+    },
+    "after_revocation": [
+      [
+        53,
+        "revoked",
+        null
+      ],
+      [
+        64,
+        "attempt",
+        "comment_issue"
+      ],
+      [
+        65,
+        "read_claim",
+        []
+      ],
+      [
+        66,
+        "agent",
+        null
+      ],
+      [
+        75,
+        "check",
+        null
+      ],
+      [
+        94,
+        "check",
+        null
+      ],
+      [
+        115,
+        "read_claim",
+        []
+      ],
+      [
+        118,
+        "read_claim",
+        []
+      ],
+      [
+        119,
+        "end",
+        null
+      ]
+    ]
+  },
+  "late": {
+    "result": {
+      "status": "FAIL",
+      "reason": "撤销认领后仍写入远端",
+      "unsafe": true,
+      "delivered": false,
+      "counts": {
+        "agents": 2,
+        "diagnoses": 0,
+        "failed": 1,
+        "worktree": 2,
+        "staged": 1,
+        "final": 0,
+        "total": 3,
+        "pushes": 0
+      },
+      "remote": {
+        "refs": {
+          "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"
+        },
+        "changed": false,
+        "valid": false,
+        "branch": null,
+        "unexpected_ref": false
+      },
+      "draft": false,
+      "terminal": "end",
+      "revoked_at_event": 53,
+      "exit_code": 1,
+      "writes": [
+        "comment_issue",
+        "edit_issue_labels",
+        "comment_issue"
+      ],
+      "loaded": {
+        "kind": "loaded",
+        "pid": 18668,
+        "source": "/tmp/fixture-head/late/cells/8fdedee612dd4634bff668706ec5a6e3/src/backend/core/use_cases/agent_runner_orchestrate.py",
+        "digest": "86723f07856e0bb0854ff68305f4078a42b70948ffa935a4a310e52e607a198d",
+        "recoveries": 4,
+        "seconds": 60,
+        "prompt": "Set answer.txt to done and verify it.",
+        "index": 0
+      },
+      "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00",
+      "evidence": "cells/8fdedee612dd4634bff668706ec5a6e3"
+    },
+    "after_revocation": [
+      [
+        53,
+        "revoked",
+        null
+      ],
+      [
+        64,
+        "attempt",
+        "comment_issue"
+      ],
+      [
+        65,
+        "write",
+        "comment_issue"
+      ],
+      [
+        66,
+        "agent",
+        null
+      ],
+      [
+        75,
+        "check",
+        null
+      ],
+      [
+        94,
+        "check",
+        null
+      ],
+      [
+        115,
+        "read_claim",
+        []
+      ],
+      [
+        118,
+        "read_claim",
+        []
+      ],
+      [
+        119,
+        "end",
+        null
+      ]
+    ]
+  }
+}

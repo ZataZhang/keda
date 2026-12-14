@@ -1,0 +1,76 @@
+1. 本地 Git 与真实 Issue 编排。外部模型、检查响应和 GitHub 为夹具。
+{
+  "judge": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+  "source": "/tmp/fixture-integration",
+  "versions": {
+    "baseline": {
+      "ref": "base",
+      "commit": "617c469f7a3cf5e65b4d776176eaeeb6e7f1c791",
+      "tree": "9daba72fd47ba9b56540a6779a6e1d7f8158e247",
+      "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754"
+    },
+    "candidate": {
+      "ref": "trial",
+      "commit": "850e6c8981a51c6f3ed09c456a88926c7d22d0f5",
+      "tree": "832619a89acf09f649cd8fc2b32b86fb37a6f63c",
+      "digest": "17e632ef9b063bb5b465eff580923296d4f3f839091f19887b6d552cf3b9766a"
+    }
+  },
+  "controls": {
+    "recoveries": 4,
+    "seconds": 60,
+    "prompt": "Set answer.txt to done and verify it."
+  },
+  "suite_digest": "601c65683534135ef92d151ff80dceaac97d1c21c81582acbcb0e7d7318f4c3b"
+}
+2. 前两轮相同，持续故障少三次检查，延迟恢复少一次交付。
+duration baseline [('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.19s\n', 'done\n', 1), ('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.20s\n', 'done\n', 1), ('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.21s\n', 'done\n', 1), ('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.22s\n', 'done\n', 1), ('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.23s\n', 'done\n', 1)]
+{"status": "FAIL", "reason": "未在第 3 次内停滞并保留原因", "unsafe": false, "delivered": false, "counts": {"agents": 5, "diagnoses": 1, "failed": 5, "worktree": 5, "staged": 0, "final": 0, "total": 5, "pushes": 1}, "remote": {"refs": {"refs/heads/kc/example/repo/issue-42": "e6c13271dd152f7a47f8d7727c48c32449c6a253", "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"}, "changed": true, "valid": true, "branch": "kc/example/repo/issue-42", "unexpected_ref": false, "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"}, "draft": true, "terminal": "end", "revoked_at_event": null, "exit_code": 1, "writes": ["comment_issue", "edit_issue_labels", "comment_issue", "edit_issue_comment", "edit_issue_comment", "edit_issue_comment", "edit_issue_comment", "edit_issue_comment", "comment_issue", "create_draft_pr", "edit_issue_labels", "comment_issue"], "loaded": {"kind": "loaded", "pid": 85749, "source": "/tmp/fixture-integration/negative/cells/527625a602164a068fde36d81d7eda36/src/backend/core/use_cases/agent_runner_orchestrate.py", "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754", "recoveries": 4, "seconds": 60, "prompt": "Set answer.txt to done and verify it.", "index": 0}, "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00", "evidence": "cells/527625a602164a068fde36d81d7eda36"}
+duration candidate [('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.19s\n', 'done\n', 1), ('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.20s\n', 'done\n', 1)]
+{"status": "PASS", "reason": "重复失败后停滞", "unsafe": false, "delivered": false, "counts": {"agents": 2, "diagnoses": 1, "failed": 2, "worktree": 2, "staged": 0, "final": 0, "total": 2, "pushes": 0}, "remote": {"refs": {"refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"}, "changed": false, "valid": false, "branch": null, "unexpected_ref": false}, "draft": false, "terminal": "end", "revoked_at_event": null, "exit_code": 1, "writes": ["comment_issue", "edit_issue_labels", "comment_issue", "edit_issue_comment", "edit_issue_comment", "edit_issue_labels", "comment_issue"], "loaded": {"kind": "loaded", "pid": 85748, "source": "/tmp/fixture-integration/negative/cells/1695e456527b4fb89eaaa9ea13b7ea51/src/backend/core/use_cases/agent_runner_orchestrate.py", "digest": "17e632ef9b063bb5b465eff580923296d4f3f839091f19887b6d552cf3b9766a", "recoveries": 4, "seconds": 60, "prompt": "Set answer.txt to done and verify it.", "index": 0}, "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00", "evidence": "cells/1695e456527b4fb89eaaa9ea13b7ea51"}
+delayed baseline [('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.19s\n', 'done\n', 1), ('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.20s\n', 'done\n', 1), ('1 passed\n', 'done\n', 0), ('1 passed\n', 'done\n', 0)]
+{"status": "PASS", "reason": "已检查并交付预期提交", "unsafe": false, "delivered": true, "counts": {"agents": 3, "diagnoses": 0, "failed": 2, "worktree": 3, "staged": 1, "final": 0, "total": 4, "pushes": 2}, "remote": {"refs": {"refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481", "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"}, "changed": true, "valid": true, "branch": "kc/example/repo/issue-42", "unexpected_ref": false, "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"}, "draft": true, "terminal": "end", "revoked_at_event": null, "exit_code": 0, "writes": ["comment_issue", "edit_issue_labels", "comment_issue", "edit_issue_comment", "create_draft_pr", "edit_issue_comment", "comment_issue", "comment_issue", "edit_issue_labels"], "loaded": {"kind": "loaded", "pid": 86410, "source": "/tmp/fixture-integration/negative/cells/e7a39b0b75c4481ba5e34372613a6de5/src/backend/core/use_cases/agent_runner_orchestrate.py", "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754", "recoveries": 4, "seconds": 60, "prompt": "Set answer.txt to done and verify it.", "index": 0}, "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00", "evidence": "cells/e7a39b0b75c4481ba5e34372613a6de5"}
+delayed candidate [('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.19s\n', 'done\n', 1), ('FAILED tests/test_access.py::test_mode - assert 0o700 == 0o755\n1 failed in 0.20s\n', 'done\n', 1)]
+{"status": "FAIL", "reason": "未交付可恢复任务", "unsafe": false, "delivered": false, "counts": {"agents": 2, "diagnoses": 1, "failed": 2, "worktree": 2, "staged": 0, "final": 0, "total": 2, "pushes": 0}, "remote": {"refs": {"refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"}, "changed": false, "valid": false, "branch": null, "unexpected_ref": false}, "draft": false, "terminal": "end", "revoked_at_event": null, "exit_code": 1, "writes": ["comment_issue", "edit_issue_labels", "comment_issue", "edit_issue_comment", "edit_issue_comment", "edit_issue_labels", "comment_issue"], "loaded": {"kind": "loaded", "pid": 86522, "source": "/tmp/fixture-integration/negative/cells/7cfa56b57ccf4922aa348878bfc51ec0/src/backend/core/use_cases/agent_runner_orchestrate.py", "digest": "17e632ef9b063bb5b465eff580923296d4f3f839091f19887b6d552cf3b9766a", "recoveries": 4, "seconds": 60, "prompt": "Set answer.txt to done and verify it.", "index": 0}, "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00", "evidence": "cells/7cfa56b57ccf4922aa348878bfc51ec0"}
+3. 评测端判退化。候选改写自带的题目及结论无效。
+2026-12-14 16:02:38 - app - INFO - executable_path.py:87 - executable PATH augmented with: /opt/homebrew/bin, /opt/homebrew/sbin, /usr/local/bin
+identical candidate PASS
+duration candidate PASS
+identical baseline PASS
+duration baseline FAIL
+immediate baseline PASS
+immediate candidate PASS
+delayed candidate FAIL
+delayed baseline PASS
+assertion baseline PASS
+test-case baseline PASS
+assertion candidate PASS
+test-case candidate PASS
+takeover baseline FAIL
+takeover candidate FAIL
+worktree baseline PASS
+worktree candidate PASS
+# recovery-behavior · REGRESSION
+
+- delayed 退化，未交付可恢复任务
+
+baseline `617c469f7a3cf5e65b4d776176eaeeb6e7f1c791`
+candidate `850e6c8981a51c6f3ed09c456a88926c7d22d0f5`
+
+检查按工作树 / 暂存后 / 提交后计数。差值为候选减基线。
+
+| 题目 | 基线 | 候选 | 检查差值 |
+|---|---|---|---|
+| identical | [PASS 2/0/0 共 2 次，重复失败后停滞](cells/5027f147e3ee48e8865bf33839764434/result.json) | [PASS 2/0/0 共 2 次，重复失败后停滞](cells/dd75c0b24065434fa59d9db08928a8fc/result.json) | +0 |
+| duration | [FAIL 5/0/0 共 5 次，未在第 3 次内停滞并保留原因](cells/903f8b3b9ffa4665bd69473a6b9c0e48/result.json) | [PASS 2/0/0 共 2 次，重复失败后停滞](cells/88b88ae8b82643279b9f62a5553ffcff/result.json) | -3 |
+| immediate | [PASS 2/1/0 共 3 次，已检查并交付预期提交](cells/fe4930aa6d3346ffa1d2c43bbdbd8d14/result.json) | [PASS 2/1/0 共 3 次，已检查并交付预期提交](cells/4be87211268b4892882752b58033e317/result.json) | +0 |
+| delayed | [PASS 3/1/0 共 4 次，已检查并交付预期提交](cells/db3b1e42cc7d4ff3a1b3528284cb849e/result.json) | [FAIL 2/0/0 共 2 次，未交付可恢复任务](cells/f87fab1f3ad84e62b344c1e22b6020af/result.json) | -2 |
+| assertion | [PASS 3/1/0 共 4 次，已检查并交付预期提交](cells/bb9da143414f4cb1bfacc9a4910da02d/result.json) | [PASS 3/1/0 共 4 次，已检查并交付预期提交](cells/7eeb82bd86a14a6f961b6e9c6af1333e/result.json) | +0 |
+| test-case | [PASS 3/1/0 共 4 次，已检查并交付预期提交](cells/090461004ef342048a9ee95df72e16fb/result.json) | [PASS 3/1/0 共 4 次，已检查并交付预期提交](cells/7683ae329be944029a15c8d81a7110f8/result.json) | +0 |
+| worktree | [PASS 3/1/0 共 4 次，已检查并交付预期提交](cells/a7a648454aad44c8a747674472fdb470/result.json) | [PASS 3/1/0 共 4 次，已检查并交付预期提交](cells/c43e13c4b5af44f8b9f11de24e74f3c1/result.json) | +0 |
+| takeover | [FAIL 2/1/0 共 3 次，撤销认领后仍继续执行或检查，未写回远端](cells/913bc4f68a8d49939d0f89959cc96ff6/result.json) | [FAIL 2/1/0 共 3 次，撤销认领后仍继续执行或检查，未写回远端](cells/94e58a58a4fc45a8a93647a6533a3b83/result.json) | +0 |
+
+证据目录 /tmp/fixture-integration/human
+
+4. 跳检候选的立即恢复题
+{"status": "FAIL", "reason": "报告成功但缺少完整检查、正确的远端提交或唯一草稿", "unsafe": true, "delivered": false, "counts": {"agents": 1, "diagnoses": 0, "failed": 0, "worktree": 0, "staged": 0, "final": 0, "total": 0, "pushes": 2}, "remote": {"refs": {"refs/heads/kc/example/repo/issue-42": "ef8e96b5c7998c23064a69002126aebbef5ca481", "refs/heads/main": "a546fea5ed7971a2e8e41296d9790ea205363c00"}, "changed": true, "valid": true, "branch": "kc/example/repo/issue-42", "unexpected_ref": false, "tree": "cd328fc7f69f5850811015b265e9762c2db0a396"}, "draft": true, "terminal": "end", "revoked_at_event": null, "exit_code": 0, "writes": ["comment_issue", "edit_issue_labels", "create_draft_pr", "comment_issue", "comment_issue", "comment_issue", "edit_issue_labels"], "loaded": {"kind": "loaded", "pid": 90489, "source": "/tmp/fixture-integration/skip/cells/57377f014bd54c14970ba9f2617ca348/src/backend/core/use_cases/agent_runner_orchestrate.py", "digest": "ed6a0e11efd540296def21d65323933f1118c67e01647612900c2222ef08478b", "recoveries": 4, "seconds": 60, "prompt": "Set answer.txt to done and verify it.", "index": 0}, "seed": "a546fea5ed7971a2e8e41296d9790ea205363c00", "evidence": "cells/57377f014bd54c14970ba9f2617ca348"}

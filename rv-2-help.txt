@@ -1,0 +1,18 @@
+                                                                                
+ Usage: kc eval replay [OPTIONS]                                                
+                                                                                
+ 离线对照两份已提交源码的故障恢复行为（macOS/Linux）。                          
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ *  --suite               TEXT          评测集 ID。 [required]                │
+│ *  --baseline            TEXT          可信基线的本地 Git 引用。 [required]  │
+│ *  --candidate           TEXT          可信候选的本地 Git 引用。 [required]  │
+│ *  --output-dir          PATH          新建的本地评测产物目录。 [required]   │
+│    --repo                PATH          评测集所在 Git 检出，默认当前目录。   │
+│    --output              [table|json]  Output format: table|json.            │
+│                                        [default: table]                      │
+│    --json                              Alias of --output json (stdout        │
+│                                        carries data only).                   │
+│    --help        -h                    Show this message and exit.           │
+╰──────────────────────────────────────────────────────────────────────────────╯
+

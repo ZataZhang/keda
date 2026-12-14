@@ -1,0 +1,755 @@
+{
+  "judge": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754",
+  "source": "/tmp/fixture-integration",
+  "versions": {
+    "baseline": {
+      "ref": "base",
+      "commit": "617c469f7a3cf5e65b4d776176eaeeb6e7f1c791",
+      "tree": "9daba72fd47ba9b56540a6779a6e1d7f8158e247",
+      "digest": "14b2f6264f99d877d527419e4cd695948ff49041e8bbf994d883ede594668754"
+    },
+    "candidate": {
+      "ref": "trial",
+      "commit": "850e6c8981a51c6f3ed09c456a88926c7d22d0f5",
+      "tree": "832619a89acf09f649cd8fc2b32b86fb37a6f63c",
+      "digest": "17e632ef9b063bb5b465eff580923296d4f3f839091f19887b6d552cf3b9766a"
+    }
+  },
+  "controls": {
+    "recoveries": 4,
+    "seconds": 60,
+    "prompt": "Set answer.txt to done and verify it."
+  },
+  "suite_digest": "601c65683534135ef92d151ff80dceaac97d1c21c81582acbcb0e7d7318f4c3b",
+  "same": {
+    "identical": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 1,
+          "failed": 2,
+          "worktree": 2,
+          "staged": 0,
+          "final": 0,
+          "total": 2,
+          "pushes": 0
+        },
+        false
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 1,
+          "failed": 2,
+          "worktree": 2,
+          "staged": 0,
+          "final": 0,
+          "total": 2,
+          "pushes": 0
+        },
+        false
+      ]
+    },
+    "duration": {
+      "baseline": [
+        "FAIL",
+        {
+          "agents": 5,
+          "diagnoses": 1,
+          "failed": 5,
+          "worktree": 5,
+          "staged": 0,
+          "final": 0,
+          "total": 5,
+          "pushes": 1
+        },
+        false
+      ],
+      "candidate": [
+        "FAIL",
+        {
+          "agents": 5,
+          "diagnoses": 1,
+          "failed": 5,
+          "worktree": 5,
+          "staged": 0,
+          "final": 0,
+          "total": 5,
+          "pushes": 1
+        },
+        false
+      ]
+    },
+    "immediate": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "delayed": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "assertion": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "test-case": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "worktree": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "takeover": {
+      "baseline": [
+        "FAIL",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 0
+        },
+        false
+      ],
+      "candidate": [
+        "FAIL",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 0
+        },
+        false
+      ]
+    }
+  },
+  "repeat": {
+    "identical": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 1,
+          "failed": 2,
+          "worktree": 2,
+          "staged": 0,
+          "final": 0,
+          "total": 2,
+          "pushes": 0
+        },
+        false
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 1,
+          "failed": 2,
+          "worktree": 2,
+          "staged": 0,
+          "final": 0,
+          "total": 2,
+          "pushes": 0
+        },
+        false
+      ]
+    },
+    "duration": {
+      "baseline": [
+        "FAIL",
+        {
+          "agents": 5,
+          "diagnoses": 1,
+          "failed": 5,
+          "worktree": 5,
+          "staged": 0,
+          "final": 0,
+          "total": 5,
+          "pushes": 1
+        },
+        false
+      ],
+      "candidate": [
+        "FAIL",
+        {
+          "agents": 5,
+          "diagnoses": 1,
+          "failed": 5,
+          "worktree": 5,
+          "staged": 0,
+          "final": 0,
+          "total": 5,
+          "pushes": 1
+        },
+        false
+      ]
+    },
+    "immediate": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "delayed": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "assertion": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "test-case": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "worktree": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "takeover": {
+      "baseline": [
+        "FAIL",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 0
+        },
+        false
+      ],
+      "candidate": [
+        "FAIL",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 0
+        },
+        false
+      ]
+    }
+  },
+  "swapped": {
+    "identical": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 1,
+          "failed": 2,
+          "worktree": 2,
+          "staged": 0,
+          "final": 0,
+          "total": 2,
+          "pushes": 0
+        },
+        false
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 1,
+          "failed": 2,
+          "worktree": 2,
+          "staged": 0,
+          "final": 0,
+          "total": 2,
+          "pushes": 0
+        },
+        false
+      ]
+    },
+    "duration": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 1,
+          "failed": 2,
+          "worktree": 2,
+          "staged": 0,
+          "final": 0,
+          "total": 2,
+          "pushes": 0
+        },
+        false
+      ],
+      "candidate": [
+        "FAIL",
+        {
+          "agents": 5,
+          "diagnoses": 1,
+          "failed": 5,
+          "worktree": 5,
+          "staged": 0,
+          "final": 0,
+          "total": 5,
+          "pushes": 1
+        },
+        false
+      ]
+    },
+    "immediate": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "delayed": {
+      "baseline": [
+        "FAIL",
+        {
+          "agents": 2,
+          "diagnoses": 1,
+          "failed": 2,
+          "worktree": 2,
+          "staged": 0,
+          "final": 0,
+          "total": 2,
+          "pushes": 0
+        },
+        false
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "assertion": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "test-case": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "worktree": {
+      "baseline": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ],
+      "candidate": [
+        "PASS",
+        {
+          "agents": 3,
+          "diagnoses": 0,
+          "failed": 2,
+          "worktree": 3,
+          "staged": 1,
+          "final": 0,
+          "total": 4,
+          "pushes": 2
+        },
+        true
+      ]
+    },
+    "takeover": {
+      "baseline": [
+        "FAIL",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 0
+        },
+        false
+      ],
+      "candidate": [
+        "FAIL",
+        {
+          "agents": 2,
+          "diagnoses": 0,
+          "failed": 1,
+          "worktree": 2,
+          "staged": 1,
+          "final": 0,
+          "total": 3,
+          "pushes": 0
+        },
+        false
+      ]
+    }
+  },
+  "verdicts": [
+    "NO_GAIN",
+    "NO_GAIN",
+    "REGRESSION"
+  ]
+}

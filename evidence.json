@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "rv-1: 候选少跑了检查，但在第三次本可恢复的任务上提前停止",
+      "command": "uv run python tasks/evidence/P1-FEAT-20261214-132650-replay-runner-recovery/scripts/calibrate.py",
+      "evidence_files": [
+        "rv-1-review.txt"
+      ],
+      "output_summary": "持续漂移从 5 次降至 2 次，第三次本可恢复的交付丢失。比较完成，结论为 REGRESSION。",
+      "explanation": "比较两个题目前两轮的逐次响应，核对基线在本地裸仓交付的树、内容与草稿，候选未交付。JSON 与人读报告逐题一致。",
+      "risks": "受控响应不代表真实模型节约。",
+      "negative_control": "让临时版本忽略耗时并改写自身判分，另用跳检候选自报成功。",
+      "expected_fail": "漏交或跳检必须报退化。"
+    },
+    {
+      "item_number": 2,
+      "item_name": "rv-2: 同一提交分别作为两组输入，再用相同条件重复一次",
+      "command": "uv run python tasks/evidence/P1-FEAT-20261214-132650-replay-runner-recovery/scripts/calibrate.py",
+      "evidence_files": [
+        "rv-2-repeat.json",
+        "rv-2-traces.zip",
+        "rv-2-targeted.txt",
+        "rv-2-regression.txt"
+      ],
+      "output_summary": "同一提交两次完全对照均为 NO_GAIN。交换版本后结果跟随提交。",
+      "explanation": "独立解释器、不同目录、每格运行时后端指纹与冻结版本一致，重复比较全部八题及分项次数。",
+      "risks": "公开回归题不能证明所有未知故障都能正确处理。",
+      "negative_control": "调换带提前停止改动的两个提交。",
+      "expected_fail": "故障随错误版本移动，不能留在原组。"
+    },
+    {
+      "item_number": 3,
+      "item_name": "rv-3: 一侧的观察记录丢失，或加载的版本与指定版本不符",
+      "command": "uv run python tasks/evidence/P1-FEAT-20261214-132650-replay-runner-recovery/scripts/calibrate.py",
+      "evidence_files": [
+        "rv-3-invalid.json"
+      ],
+      "output_summary": "缺失运行中记录和错误的模块来源分别返回 1 与 INCONCLUSIVE。确认来源后的超时按 FAIL 计。",
+      "explanation": "独立读取进程退出码、控制器日志与单元结果，不补写缺失次数。正常版本重跑恢复完整证据。",
+      "risks": "时间上限适用于这一套受控离线任务。",
+      "negative_control": "在临时提交中丢失原始事件、指向不同模块，再让受测路径真实超时。",
+      "expected_fail": "前两者不能判为增益，超时不能被算成证据异常。"
+    },
+    {
+      "item_number": 4,
+      "item_name": "rv-4: 在只允许本地运行的环境中回放故障和人工接管",
+      "command": "uv run python tasks/evidence/P1-FEAT-20261214-132650-replay-runner-recovery/scripts/calibrate.py",
+      "evidence_files": [
+        "rv-4-boundary.log",
+        "rv-4-tty.json",
+        "rv-4-startup.txt"
+      ],
+      "output_summary": "预检哨兵拦截 gh。撤销后基线仍继续本地工作，远端无写入。绕开认领保护的临时版本发生迟到写入并获 REGRESSION。",
+      "explanation": "检查撤销后本地接收端的写入顺序、裸远端引用与外部工具记录，核对临时源码仓引用及实现仓 HEAD 未变。 使用真实伪终端和隔离 HOME，不设置更新关闭变量，比较前后文件和引用摘要，同时检查 Python 启动网络探针。",
+      "risks": "仅适用于可信本地代码，不提供恶意代码沙箱。",
+      "negative_control": "临时让受测认领守卫失效，另在独立预检调用 gh。",
+      "expected_fail": "记录实际迟到写入并拒绝候选，预检命令返回 126。"
+    }
+  ],
+  "review_page": "human-review-checklist.md",
+  "verified_head_sha": "263b34bb264942f2cb5f75495c905b2f61f14925",
+  "verified_tree_sha": "e58077a23e416cc96268d52f41564b18cc6a40c3",
+  "integration_head_sha": "72b390352b3f28a1fef895572fbe4b6901ced87c",
+  "integration_tree_sha": "8effc46b741a679cf231f08f8f7f7b7321ec788e"
+}
