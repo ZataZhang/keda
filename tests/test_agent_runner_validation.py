@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+import backend.core.use_cases.agent_runner_validation_publication as validation_publication
 
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -1431,6 +1432,144 @@ def test_publish_validation_evidence_binds_stable_pr_identity(tmp_path: Path) ->
     assert marker.patch_id == patch_id
 
 
+def test_repair_evidence_refuses_mismatched_pr_head_before_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """修复发布在上传前核对 PR 分支与提交，错版或未知目标均不写证据。"""
+    worktree_path, _evidence_dir = _evidence_worktree(tmp_path)
+    fake_client = FakeGitHubClient()
+    fake_client.set_pr_context(
+        "task/42",
+        PullRequestContext(
+            pr_url="https://github.com/example/repo/pull/7",
+            branch="task/42",
+            head_sha="advanced-sha",
+            base_sha="base-sha",
+            number=7,
+        ),
+    )
+    upload_calls: list[object] = []
+    monkeypatch.setattr(
+        validation_publication,
+        "publish_validation_evidence_artifacts",
+        lambda **kwargs: upload_calls.append(kwargs),
+    )
+
+    with pytest.raises(RuntimeError, match="expected branch task/42 at head repair-sha"):
+        publish_validation_evidence(
+            issue=_issue(),
+            worktree_path=worktree_path,
+            config=_legacy_config(),
+            github_client=fake_client,
+            process_runner=FakeProcessRunner(),
+            pr_url="https://github.com/example/repo/pull/7",
+            head_sha="repair-sha",
+            require_matching_head=True,
+            expected_branch="task/42",
+        )
+
+    assert upload_calls == []
+    assert not any(call["method"] == "comment_pr" for call in fake_client.calls)
+
+
+def test_repair_evidence_publishes_matching_pr_head_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR 分支和 SHA 匹配时仅发布一条绑定该 SHA 的证据评论。"""
+    worktree_path, _evidence_dir = _evidence_worktree(tmp_path)
+    fake_client = FakeGitHubClient()
+    fake_client.set_pr_context(
+        "task/42",
+        PullRequestContext(
+            pr_url="https://github.com/example/repo/pull/7",
+            branch="task/42",
+            head_sha="repair-sha",
+            base_sha="base-sha",
+            number=7,
+        ),
+    )
+    artifact_uploads: list[object] = []
+    monkeypatch.setattr(
+        validation_publication,
+        "publish_validation_evidence_artifacts",
+        lambda **kwargs: artifact_uploads.append(kwargs)
+        or EvidenceUpload("evidence/issue-42", "evidence-commit", ("rv-1.txt",)),
+    )
+
+    upload = publish_validation_evidence(
+        issue=_issue(),
+        worktree_path=worktree_path,
+        config=_legacy_config(),
+        github_client=fake_client,
+        process_runner=FakeProcessRunner(),
+        pr_url="https://github.com/example/repo/pull/7",
+        head_sha="repair-sha",
+        require_matching_head=True,
+        expected_branch="task/42",
+    )
+
+    comments = [call for call in fake_client.calls if call["method"] == "comment_pr"]
+    assert upload is not None
+    assert len(artifact_uploads) == 1
+    assert len(comments) == 1
+    assert "head=repair-sha" in comments[0]["body"]
+
+
+def test_repair_evidence_rechecks_pr_head_after_upload_before_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """上传期间 PR 前进时只留下不可引用的证据提交，不发布错版评论。"""
+    worktree_path, _evidence_dir = _evidence_worktree(tmp_path)
+    fake_client = FakeGitHubClient()
+    expected_context = PullRequestContext(
+        pr_url="https://github.com/example/repo/pull/7",
+        branch="task/42",
+        head_sha="repair-sha",
+        base_sha="base-sha",
+        number=7,
+    )
+    advanced_context = PullRequestContext(
+        pr_url=expected_context.pr_url,
+        branch="task/42",
+        head_sha="later-sha",
+        base_sha="base-sha",
+        number=7,
+    )
+    fake_client.set_pr_context("task/42", expected_context)
+    original_get_context = fake_client.get_pull_request_context
+    context_reads = 0
+
+    def advance_after_upload(branch: str, *, require_success: bool = False):
+        nonlocal context_reads
+        context_reads += 1
+        if context_reads == 2:
+            fake_client.set_pr_context("task/42", advanced_context)
+        return original_get_context(branch, require_success=require_success)
+
+    fake_client.get_pull_request_context = advance_after_upload  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        validation_publication,
+        "publish_validation_evidence_artifacts",
+        lambda **kwargs: EvidenceUpload("evidence/issue-42", "evidence-commit", ("rv-1.txt",)),
+    )
+
+    with pytest.raises(RuntimeError, match="expected branch task/42 at head repair-sha"):
+        publish_validation_evidence(
+            issue=_issue(),
+            worktree_path=worktree_path,
+            config=_legacy_config(),
+            github_client=fake_client,
+            process_runner=FakeProcessRunner(),
+            pr_url="https://github.com/example/repo/pull/7",
+            head_sha="repair-sha",
+            require_matching_head=True,
+            expected_branch="task/42",
+        )
+
+    assert context_reads == 2
+    assert not any(call["method"] == "comment_pr" for call in fake_client.calls)
+
+
 def test_publish_validation_evidence_skips_when_not_required(
     tmp_path: Path,
 ) -> None:
@@ -1491,7 +1630,7 @@ def test_publish_validation_evidence_best_effort_swallows_comment_failure(
 
     class _EdgeErrorOnCommentClient(FakeGitHubClient):
         def comment_pr(self, pr_number: int, body: str) -> None:
-            raise RuntimeError('non-200 OK status code: 499  body: ""')
+            raise RuntimeError('non-200 OK status code: 499 token=secret-value-12345 body: ""')
 
     caplog.set_level(logging.WARNING, logger="backend.core.use_cases.agent_runner_validation")
 
@@ -1508,6 +1647,8 @@ def test_publish_validation_evidence_best_effort_swallows_comment_failure(
     assert upload is None
     assert "non-fatal" in caplog.text
     assert "Issue #42" in caplog.text
+    assert "secret-value-12345" not in caplog.text
+    assert "token=[redacted]" in caplog.text
 
 
 # ---------------------------------------------------------------------------

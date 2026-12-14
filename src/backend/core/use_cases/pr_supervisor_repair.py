@@ -40,8 +40,10 @@ from backend.core.use_cases.agent_runner_failure import (
 )
 from backend.core.use_cases.agent_runner_validation import (
     publish_validation_evidence_best_effort,
+    resolve_issue_evidence_dir,
     resolve_issue_evidence_relpath,
 )
+from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 from backend.core.shared.models.agent_model_preset import ModelSelection
 from backend.core.use_cases.agent_runner_git_recovery import (
     GitRefMutationRequest,
@@ -59,6 +61,23 @@ from backend.core.use_cases.run_agent_once import (
 )
 
 _logger = logging.getLogger(__name__)
+
+
+def _snapshot_repair_evidence(
+    *, issue: IssueSummary, worktree_path: Path, config: AppConfig
+) -> dict[str, tuple[int, int]]:
+    """读取证据目录的文件身份，区分本轮新产物与旧材料。"""
+    evidence_dir = resolve_issue_evidence_dir(worktree_path, config, issue)
+    if not evidence_dir.is_dir():
+        return {}
+    evidence_snapshot: dict[str, tuple[int, int]] = {}
+    for evidence_path in evidence_dir.rglob("*"):
+        if not evidence_path.is_file() or evidence_path.is_symlink():
+            continue
+        evidence_stat = evidence_path.stat()
+        relative_path = evidence_path.relative_to(evidence_dir).as_posix()
+        evidence_snapshot[relative_path] = (evidence_stat.st_mtime_ns, evidence_stat.st_size)
+    return evidence_snapshot
 
 
 def execute_repair(
@@ -115,7 +134,21 @@ def execute_repair(
     max_attempts = max(1, config.post_pr_supervisor.max_repair_attempts)
     verification_results: list[CommandResult] = []
     repair_candidates = build_agent_candidates(config, repair_agent)
+    publishable_evidence_changed = False
     for attempt in range(1, max_attempts + 1):
+        evidence_before_attempt: dict[str, tuple[int, int]] | None = None
+        if github_client is not None:
+            try:
+                evidence_before_attempt = _snapshot_repair_evidence(
+                    issue=issue, worktree_path=worktree_path, config=config
+                )
+            except OSError as exc:
+                _logger.warning(
+                    "Could not inspect pre-repair evidence for Issue #%d; post-repair "
+                    "publication will be skipped: %s",
+                    issue.number,
+                    sanitize_detail_text(str(exc)),
+                )
         for candidate_index, candidate_agent in enumerate(repair_candidates):
             if candidate_index > 0:
                 link_next_invocation(RETRY_REASON_EXECUTOR_FALLBACK)
@@ -221,6 +254,19 @@ def execute_repair(
                 ),
             )
             continue
+        if github_client is not None and evidence_before_attempt is not None:
+            try:
+                evidence_after_attempt = _snapshot_repair_evidence(
+                    issue=issue, worktree_path=worktree_path, config=config
+                )
+                publishable_evidence_changed = evidence_after_attempt != evidence_before_attempt
+            except OSError as exc:
+                _logger.warning(
+                    "Could not inspect post-repair evidence for Issue #%d; post-repair "
+                    "publication will be skipped: %s",
+                    issue.number,
+                    sanitize_detail_text(str(exc)),
+                )
         break
     else:
         ensure_verification_passed(verification_results)
@@ -231,6 +277,7 @@ def execute_repair(
             cwd=worktree_path,
         )
     else:
+        desired_sha = get_head_sha(worktree_path, process_runner)
         mutate_git_ref_with_recovery(
             GitRefMutationRequest(
                 issue=issue,
@@ -239,12 +286,19 @@ def execute_repair(
                 github_client=github_client,
                 remote_name=config.git.remote,
                 target_ref=f"refs/heads/{pr_branch}",
-                desired_sha=get_head_sha(worktree_path, process_runner),
+                desired_sha=desired_sha,
             )
         )
         # 修复推送完成后，尽力同步最新验证证据到证据分支并刷新 PR 证据评论，
         # 避免下一轮审查仍看到修复前的旧证据导致空耗自动修复轮次。
         try:
+            if not publishable_evidence_changed:
+                _logger.info(
+                    "Skipping post-repair evidence publication for Issue #%d: "
+                    "no new or changed evidence was produced in the successful repair attempt.",
+                    issue.number,
+                )
+                return verification_results
             find_open_pr = getattr(github_client, "find_open_pr_by_head", None)
             pr_url = find_open_pr(pr_branch) if callable(find_open_pr) else None
             if pr_url:
@@ -255,12 +309,15 @@ def execute_repair(
                     github_client=github_client,
                     process_runner=process_runner,
                     pr_url=pr_url,
+                    head_sha=desired_sha,
+                    expected_branch=pr_branch,
+                    require_matching_head=True,
                 )
         except Exception as exc:  # noqa: BLE001 - best-effort 证据发布不阻断修复推送结果。
             _logger.warning(
                 "Issue #%d post-repair evidence publication failed (non-fatal): %s",
                 issue.number,
-                exc,
+                sanitize_detail_text(str(exc)),
             )
 
     return verification_results

@@ -2,7 +2,7 @@
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⬜ **验收状态**：未开工。本行是 §9 Acceptance Checklist 的投影。
+> ⏸️ **验收状态**：验证阻塞。本行是 §9 Acceptance Checklist 的投影。
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/599
 
@@ -250,7 +250,7 @@ flowchart LR
 
 ### Documentation Acceptance
 
-- [ ] 指南区分推送与证据状态，附定向回归、本地核心测试及文档构建结果。
+- [x] 指南区分推送与证据状态，附定向回归、本地核心测试及文档构建结果。
 
 ## 10. Functional Requirements
 
@@ -275,8 +275,20 @@ flowchart LR
 
 ### Final Reconciliation
 
-- Interpretation: 待核对两种入口和失败行为。
-- Public behavior and contracts: 待核对证据标记与签收条件。
-- Related PRD status: 待核对关联 Issue 和既有证据流程。
-- Requirements and risks: 待核对最终树证据。
-- Reconciled differences: 未开工，尚未对账。
+- Interpretation: 两条修复入口均在成功推送后按该提交刷新；PR 已前进或发布失败时保留修复并记录原因。代码与该解释一致，Human-Confirmed 仍由用户回答。
+- Public behavior and contracts: 未改证据评论协议、PRD 门禁或人工签收规则；错版/未知 PR head 会在上传前阻止发布，上传期间 head 前进会阻止评论。
+- Related PRD status: 沿用证据自检与中断恢复流程；未触碰其历史验收记录。
+- Requirements and risks: 定向测试和本地核心测试通过，严格文档构建通过；RV-1 至 RV-3 要求的真实 `kc daemon run` 隔离 forge、裸远端、SQLite 与新进程读回尚未完成，原始 PR 评论/证据分支也未取得。单测负控在临时源码副本中先红，正向代码树通过。
+- Reconciled differences: 实现使用共享修复路径按同一 SHA 发布一次，只有本轮成功验证新建或更新证据文件时才刷新；running rework 外层只为 rebase 保留刷新。未改变首次发布、手动恢复和签收策略。没有降低验收范围。
+- Validation blocker: 本次未完成 PRD 中三条必选 daemon sandbox oracle，现有单元/处理器测试不能替代真实远端及 fresh-process 读回。
+- Validation follow-up: GitHub Issue #599 的剩余验收清单仍开放；后续 runner recovery 必须在 `tasks/evidence/P1-BUG-20261214-112741-refresh-post-repair-evidence-once/scripts/` 完成隔离 daemon harness、逐项先红后绿和远端读回，更新对应证据后再解除阻塞。
+
+## Change Log
+
+### 记录实现进度与真实验证阻塞
+- Type: evidence
+- Before: `⬜ 未开工`；最终对账尚未执行。
+- After: `⏸️ 验证阻塞`；文档与定向验证已完成，RV-1 至 RV-3 保持未勾。
+- Reason: 当前实现已落地，但 PRD 要求的真实 daemon sandbox 场景及 fresh-process 远端读回没有在本次 runner recovery 中完成。
+- Impact: 不改变需求、风险等级或验收范围；执行侧开放项和后续验证任务保持可见，PRD 不得作为正常待人工验收归档。
+- Review: 未经独立 verifier；待 runner 按验证计划完成后复核。

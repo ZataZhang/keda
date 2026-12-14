@@ -18,7 +18,7 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.use_cases.agent_runner_commit import EmptyCommitRequestError
 from backend.core.use_cases.agent_runner_feedback import VerificationFailedError
-from tests.conftest import FakeProcessRunner
+from tests.conftest import FakeGitHubClient, FakeProcessRunner
 
 _PUSH_COMMAND = ("git", "push", "origin", "issue-317")
 _RESET_COMMAND = ("git", "reset", "--mixed")
@@ -195,6 +195,110 @@ def test_execute_repair_verifies_and_returns_after_empty_commit_request(
     assert record.verified_worktrees == [worktree_path]
     # 验证通过的干净 tree 既不需要 unstage，也不需要多跑一轮修复者。
     assert _commands(fake_runner) == [_PUSH_COMMAND]
+
+
+def test_execute_repair_publishes_once_with_the_sha_sent_to_push(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """证据发布使用同一 desired SHA，且调用完整的发布器关键字契约。"""
+    worktree_path = _repair_worktree(tmp_path)
+    fake_runner = FakeProcessRunner()
+    github_client = FakeGitHubClient()
+    github_client._open_prs["issue-317"] = "https://github.com/example/repo/pull/317"
+    record = _install_repair_doubles(
+        monkeypatch,
+        attempts=[("committed", [_passing_result()])],
+    )
+    evidence_snapshots = iter(({"old.txt": (1, 3)}, {"new.txt": (2, 3)}))
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "_snapshot_repair_evidence",
+        lambda **_kwargs: next(evidence_snapshots),
+    )
+    observed_shas = iter(("head-317", "desired-317"))
+    monkeypatch.setattr(agent_runner_git, "get_head_sha", lambda *_args: next(observed_shas))
+    mutation_requests: list[object] = []
+    publications: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "mutate_git_ref_with_recovery",
+        lambda request: mutation_requests.append(request),
+    )
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "publish_validation_evidence_best_effort",
+        lambda **kwargs: publications.append(kwargs),
+    )
+
+    result = pr_supervisor_repair.execute_repair(
+        issue=_issue(),
+        worktree_path=worktree_path,
+        config=AppConfig(post_pr_supervisor=PostPrSupervisorConfig(max_repair_attempts=1)),
+        process_runner=fake_runner,
+        pr_branch="issue-317",
+        expected_head="head-317",
+        repair_agent="codex",
+        github_client=github_client,
+    )
+
+    assert result == [_passing_result()]
+    assert len(record.prompts) == 1
+    assert len(mutation_requests) == 1
+    assert mutation_requests[0].desired_sha == "desired-317"
+    assert len(publications) == 1
+    assert publications[0]["head_sha"] == mutation_requests[0].desired_sha
+    assert publications[0]["expected_branch"] == "issue-317"
+    assert publications[0]["require_matching_head"] is True
+
+
+def test_execute_repair_skips_unchanged_evidence_from_before_the_repair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """不得把修复前已有的 evidence 目录重新标成新验证结果。"""
+    worktree_path = _repair_worktree(tmp_path)
+    github_client = FakeGitHubClient()
+    github_client._open_prs["issue-317"] = "https://github.com/example/repo/pull/317"
+    record = _install_repair_doubles(
+        monkeypatch,
+        attempts=[("committed", [_passing_result()])],
+    )
+    observed_shas = iter(("head-317", "desired-317"))
+    monkeypatch.setattr(agent_runner_git, "get_head_sha", lambda *_args: next(observed_shas))
+    evidence_snapshot = {"old.txt": (1, 3)}
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "_snapshot_repair_evidence",
+        lambda **_kwargs: evidence_snapshot,
+    )
+    mutation_requests: list[object] = []
+    publications: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "mutate_git_ref_with_recovery",
+        lambda request: mutation_requests.append(request),
+    )
+    monkeypatch.setattr(
+        pr_supervisor_repair,
+        "publish_validation_evidence_best_effort",
+        lambda **kwargs: publications.append(kwargs),
+    )
+
+    pr_supervisor_repair.execute_repair(
+        issue=_issue(),
+        worktree_path=worktree_path,
+        config=AppConfig(post_pr_supervisor=PostPrSupervisorConfig(max_repair_attempts=1)),
+        process_runner=FakeProcessRunner(),
+        pr_branch="issue-317",
+        expected_head="head-317",
+        repair_agent="codex",
+        github_client=github_client,
+    )
+
+    assert len(record.prompts) == 1
+    assert len(mutation_requests) == 1
+    assert publications == []
 
 
 def test_execute_repair_retries_with_recovery_prompt_after_empty_commit_verification_failure(

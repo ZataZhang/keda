@@ -35,6 +35,7 @@ from backend.core.use_cases.agent_runner_validation_identity import (
     format_validation_evidence_marker,
 )
 from backend.core.use_cases.agent_runner_video_evidence import VIDEO_EVIDENCE_SUFFIXES
+from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 
 _logger = logging.getLogger(__name__)
 _EVIDENCE_MARKER_PATTERN = re.compile(
@@ -451,6 +452,8 @@ def publish_validation_evidence(
     process_runner: IProcessRunner,
     pr_url: str,
     head_sha: str,
+    require_matching_head: bool = False,
+    expected_branch: str | None = None,
 ) -> EvidenceUpload | None:
     """Upload evidence and post the PR evidence comment.
 
@@ -458,6 +461,38 @@ def publish_validation_evidence(
         EvidenceUpload；有验证证据或人审材料并上传成功时返回证据分支信息。
     """
     from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_dir
+
+    pr_number = parse_pr_number(pr_url)
+    if pr_number is None:
+        raise RuntimeError(f"Cannot post validation evidence: unparsable PR URL {pr_url!r}")
+    pr_context = None
+    if require_matching_head:
+        try:
+            if expected_branch is None:
+                pr_context = github_client.get_pull_request_context_by_number(
+                    pr_number, require_success=True
+                )
+            else:
+                pr_context = github_client.get_pull_request_context(
+                    expected_branch, require_success=True
+                )
+        except Exception as context_exc:  # noqa: BLE001 - strict repair publication needs identity.
+            raise RuntimeError(
+                f"Cannot verify PR #{pr_number} head before evidence publication: {context_exc}"
+            ) from context_exc
+        if (
+            pr_context is None
+            or pr_context.number != pr_number
+            or pr_context.head_sha != head_sha
+            or (expected_branch is not None and pr_context.branch != expected_branch)
+        ):
+            actual_head = pr_context.head_sha if pr_context is not None else "unavailable"
+            actual_branch = pr_context.branch if pr_context is not None else "unavailable"
+            raise RuntimeError(
+                f"Skipping evidence publication for PR #{pr_number}: expected branch "
+                f"{expected_branch or 'any'} at head {head_sha}, found {actual_branch} at "
+                f"{actual_head}."
+            )
 
     upload = publish_validation_evidence_artifacts(
         issue=issue,
@@ -468,18 +503,44 @@ def publish_validation_evidence(
     )
     if upload is None:
         return None
-    pr_number = parse_pr_number(pr_url)
-    if pr_number is None:
-        raise RuntimeError(f"Cannot post validation evidence: unparsable PR URL {pr_url!r}")
     base_sha: str | None = None
     patch_id: str | None = None
-    try:
-        pr_context = github_client.get_pull_request_context_by_number(pr_number)
-    except Exception as context_exc:  # noqa: BLE001 - v1 marker remains compatible.
-        _logger.warning(
-            "Could not read PR #%d context for evidence identity: %s", pr_number, context_exc
-        )
-        pr_context = None
+    if not require_matching_head:
+        try:
+            pr_context = github_client.get_pull_request_context_by_number(pr_number)
+        except Exception as context_exc:  # noqa: BLE001 - v1 marker remains compatible.
+            _logger.warning(
+                "Could not read PR #%d context for evidence identity: %s", pr_number, context_exc
+            )
+            pr_context = None
+    else:
+        try:
+            if expected_branch is None:
+                latest_context = github_client.get_pull_request_context_by_number(
+                    pr_number, require_success=True
+                )
+            else:
+                latest_context = github_client.get_pull_request_context(
+                    expected_branch, require_success=True
+                )
+        except Exception as context_exc:  # noqa: BLE001 - head may have advanced during upload.
+            raise RuntimeError(
+                f"Cannot verify PR #{pr_number} head before evidence comment: {context_exc}"
+            ) from context_exc
+        if (
+            latest_context is None
+            or latest_context.number != pr_number
+            or latest_context.head_sha != head_sha
+            or (expected_branch is not None and latest_context.branch != expected_branch)
+        ):
+            actual_head = latest_context.head_sha if latest_context is not None else "unavailable"
+            actual_branch = latest_context.branch if latest_context is not None else "unavailable"
+            raise RuntimeError(
+                f"Skipping evidence comment for PR #{pr_number}: expected branch "
+                f"{expected_branch or 'any'} at head {head_sha}, found {actual_branch} at "
+                f"{actual_head}."
+            )
+        pr_context = latest_context
     if pr_context is not None and pr_context.head_sha == head_sha:
         fingerprint = compute_pr_change_fingerprint(
             PrChangeFingerprintRequest(
@@ -519,6 +580,8 @@ def publish_validation_evidence_best_effort(
     process_runner: IProcessRunner,
     pr_url: str,
     head_sha: str,
+    require_matching_head: bool = False,
+    expected_branch: str | None = None,
 ) -> EvidenceUpload | None:
     """尽力发布证据评论；失败只记录日志，绝不向上抛异常。
 
@@ -540,11 +603,13 @@ def publish_validation_evidence_best_effort(
             process_runner=process_runner,
             pr_url=pr_url,
             head_sha=head_sha,
+            require_matching_head=require_matching_head,
+            expected_branch=expected_branch,
         )
     except Exception as exc:  # noqa: BLE001 - best-effort by design, see docstring.
         _logger.warning(
             "Failed to publish validation evidence for Issue #%d (non-fatal): %s",
             issue.number,
-            exc,
+            sanitize_detail_text(str(exc)),
         )
         return None
