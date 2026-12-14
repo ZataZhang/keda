@@ -37,10 +37,10 @@ flowchart LR
 | P0 [失去认领后的安全恢复][lease] | 旧执行已停，守护进程仍存活，任务可能长时间无人继续。 | 有人接手时旧执行不再写。无人接手且租期届满后，重新认领并复用进度。已有同版本 PR 时只补交接。 |
 | P1 [明确额度耗尽就停止原地重试][quota] | 当前分类器漏掉历史中文限额提示，末位监督者还可能反复调用。 | 同轮同一候选只调用一次。按已有授权切换或报告实际原因，普通崩溃仍可重试。 |
 | P1 [修复后按新提交刷新证据][evidence] · [#599](https://github.com/ZataZhang/keda/issues/599) | 直接修复漏传提交，恢复返工已有一次刷新。 | 两个入口在有有效材料时各发布一次。错版不发，发布失败保留推送结果与原审查条件。 |
-| P1 [系统行为 Eval][replay] · [#602](https://github.com/ZataZhang/keda/issues/602) · 分支待人工验收 | 持续失败和稍后恢复可以有完全相同的前两轮表现。只看重试次数会奖励提前放弃。 | `kc eval replay` 已识别提前停止、跳检和接管后写入。独立复核通过，等待人工确认和合入主线。 |
-| P1 [按进展恢复检查][progress] · 等待 Eval 合入 | 同一故障仅改变耗时就可能耗尽重试。 | 在配对回放中减少无效检查，保留延迟恢复、真实进展和接管停写。 |
+| P1 [系统行为 Eval][replay] · [#602](https://github.com/ZataZhang/keda/issues/602) · [#607 已合入](https://github.com/ZataZhang/keda/pull/607) | 持续失败和稍后恢复可以有完全相同的前两轮表现。只看重试次数会奖励提前放弃。 | `kc eval replay` 已识别提前停止、跳检和接管后写入。独立复核通过，可用于比较恢复策略。 |
+| P1 [按进展恢复检查][progress] · 固定回放已通过 | 同一故障仅改变耗时就可能耗尽重试。 | 固定回放中持续故障从 5 次检查降到 3 次，延迟恢复仍能交付，接管后停止追加检查。线上接管率待观察。 |
 
-**认领恢复仍为 P0**。额度和证据修复可独立交付。新评测工作先做[系统行为回放][design]，等评测器合入主线并能识别故意引入的退化，再修改恢复策略。#599 处理修复后的证据，执行期间遇到的重复检查另作评测素材。各项按自身 PRD 走真实入口和独立复核。
+**认领恢复仍为 P0**。额度和证据修复可独立交付。用主线冻结的[系统行为回放][design]对照恢复改动。先确认评测器能拒绝会丢失交付的候选，再比较检查成本。#599 处理修复后的证据，执行期间遇到的重复检查另作评测素材。各项按自身 PRD 走真实入口和独立复核。
 
 **对照通过后看真实结果**。沿用接下来 20 个开发任务的观察计划，巡检单列。分版本报告验收结果、被迫接管次数、主动处理时间和记录覆盖率。不能从多跑几遍同一道题推算节省的人工时间。
 
@@ -79,7 +79,7 @@ flowchart LR
 [evidence]: tasks/pending/P1-BUG-20261214-112741-refresh-post-repair-evidence-once.md
 [design]: docs/architecture/runner-behavior-eval.md
 [replay]: tasks/archive/P1-FEAT-20261214-132650-replay-runner-recovery.md
-[progress]: tasks/pending/P1-BUG-20261214-132704-recover-checks-by-progress.md
+[progress]: tasks/archive/P1-BUG-20261214-132704-recover-checks-by-progress.md
 [handoff]: tasks/archive/P1-FEAT-20261208-110500-kc-handoff-midrun-reassignment.md
 [comparison]: docs/dev/evaluation-ablation.md
 [console-delivery]: tasks/archive/P1-FEAT-20260910-111901-iar-console-bundled-web-terminal.md

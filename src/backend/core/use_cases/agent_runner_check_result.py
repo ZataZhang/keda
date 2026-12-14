@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
-from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
 
 from backend.core.shared.models.agent_runner import CommandResult
 
@@ -56,42 +58,113 @@ class CheckFailureAssessment:
 CheckFailureInput = subprocess.CalledProcessError | Sequence[CommandResult]
 
 
+_FailureParts = list[tuple[tuple[str, ...], int, str, str]]
+_PYTEST_FAILURE = re.compile(r"^FAILED [^\r\n]+\.py::\S+", re.MULTILINE)
+_PYTEST_SUMMARY = re.compile(
+    r"^(?:=+ )?[1-9][0-9]* failed(?:, [0-9]+ (?:passed|skipped|deselected|"
+    r"xfailed|xpassed|errors?|warnings?))* in "
+    r"(?P<duration>(?P<seconds>[0-9]{1,5})\.[0-9]{2}s"
+    r"(?: \((?P<clock>[0-9]{1,2}:[0-5][0-9]:[0-5][0-9])\))?)(?: =+)?\Z",
+    re.MULTILINE,
+)
+
+
+@dataclass
+class CheckFailureHistory:
+    """同一执行者的精确快照与最近一段仅耗时变化的连续失败。"""
+
+    snapshots: set[CheckFailureSnapshot] = field(default_factory=set)
+    last_timed_failure: tuple[str, CheckFailureSnapshot] | None = None
+    last_attempt: int = -1
+    streak: int = 0
+
+    def observe_timing(
+        self,
+        position: tuple[str, int],
+        timed_failure: CheckFailureSnapshot | None,
+    ) -> int:
+        """按阶段和尝试序号计数，跳过一轮或同轮进入修复都切断连续性。
+
+        Args:
+            position: 当前失败阶段及从零开始的尝试序号。
+            timed_failure: 仅去除可信耗时的快照；缺少依据时为空。
+
+        Returns:
+            当前连续失败次数，无可靠诊断时为零。
+        """
+        phase, attempt = position
+        key = (phase, timed_failure) if timed_failure else None
+        if key is not None and key == self.last_timed_failure and attempt == self.last_attempt + 1:
+            self.streak += 1
+        else:
+            self.streak = int(key is not None)
+        self.last_attempt = attempt
+        self.last_timed_failure = key
+        return self.streak
+
+
+def _without_pytest_duration(output: str) -> str:
+    """只消去带失败用例的 pytest 末行摘要中的秒数，断言和其余数字原样保留。"""
+    normalized = output.replace("\r\n", "\n").strip()
+    summary = _PYTEST_SUMMARY.search(normalized)
+    if not summary or not _PYTEST_FAILURE.search(normalized, 0, summary.start()):
+        return normalized
+    # pytest 的长任务还会显示截断至整秒的时长。两处数值矛盾时保留全部输出。
+    seconds = int(summary["seconds"])
+    if summary["clock"] and (seconds < 60 or summary["clock"] != str(timedelta(seconds=seconds))):
+        return normalized
+    start, end = summary.span("duration")
+    return normalized[:start] + "<duration>" + normalized[end:]
+
+
 def assess_check_failure(
     failure: CheckFailureInput,
     *,
     worktree_fingerprint: str | None,
-    previous_snapshots: Collection[CheckFailureSnapshot],
+    history: CheckFailureHistory,
+    position: tuple[str, int],
 ) -> CheckFailureAssessment:
-    """识别脚本声明的人工阻塞，或相同失败且工作树无进展的恢复循环。
+    """识别人工要求、精确重复及仅耗时变化的连续失败，记录本轮历史。
 
     Args:
-        failure: 外部命令异常，或验证命令返回的结果列表。
-        worktree_fingerprint: 当前工作树内容摘要；读取失败时传入 ``None``。
-        previous_snapshots: 本次执行中先前遇到的检查失败快照。
+        failure: 外部命令异常或验证结果。
+        worktree_fingerprint: 工作树内容摘要，读取失败时为空。
+        history: 当前执行者独占的检查记录。
+        position: 失败阶段与本轮尝试序号。
 
     Returns:
-        CheckFailureAssessment: 当前快照及可选的人工作用指令。
+        本次精确快照及可选的停止指令。
     """
     failure_parts = _failure_parts(failure)
-    snapshot = CheckFailureSnapshot(
-        failure_fingerprint=_fingerprint_failure_parts(failure_parts),
-        worktree_fingerprint=worktree_fingerprint,
-    )
+    exact_digest = _fingerprint_failure_parts(failure_parts)
+    snapshot = CheckFailureSnapshot(exact_digest, worktree_fingerprint)
     directive = _parse_human_action_directive(failure_parts)
     if directive is not None:
-        return CheckFailureAssessment(snapshot=snapshot, directive=directive)
+        return CheckFailureAssessment(snapshot, directive)
 
-    if worktree_fingerprint is not None and snapshot in previous_snapshots:
-        return CheckFailureAssessment(
-            snapshot=snapshot,
-            directive=_build_recovery_stalled_directive(failure_parts),
+    timed_failure = None
+    if worktree_fingerprint is not None:
+        if snapshot in history.snapshots:
+            return CheckFailureAssessment(
+                snapshot, _build_recovery_stalled_directive(failure_parts)
+            )
+        history.snapshots.add(snapshot)
+        timed_digest = _fingerprint_failure_parts(failure_parts, ignore_pytest_duration=True)
+        if timed_digest != exact_digest:
+            timed_failure = CheckFailureSnapshot(timed_digest, worktree_fingerprint)
+
+    streak = history.observe_timing(position, timed_failure)
+    if streak >= 3:
+        directive = _build_recovery_stalled_directive(
+            failure_parts,
+            reason=f"{position[0]} failed {streak} consecutive times with only pytest duration changing",
         )
-    return CheckFailureAssessment(snapshot=snapshot, directive=None)
+    return CheckFailureAssessment(snapshot, directive)
 
 
 def _failure_parts(
     failure: CheckFailureInput,
-) -> list[tuple[tuple[str, ...], int, str, str]]:
+) -> _FailureParts:
     """把两类子进程失败转成相同的指纹与输出输入形态。"""
     if isinstance(failure, subprocess.CalledProcessError):
         command_value = failure.cmd
@@ -132,15 +205,21 @@ def _as_text(output_value: object) -> str:
 
 
 def _fingerprint_failure_parts(
-    failure_parts: list[tuple[tuple[str, ...], int, str, str]],
+    failure_parts: _FailureParts, *, ignore_pytest_duration: bool = False
 ) -> str:
     """对命令、退出码和输出计算稳定摘要，不把原始命令写入观测日志。"""
+
+    def canonical_output(output: str) -> str:
+        if ignore_pytest_duration:
+            return _without_pytest_duration(output)
+        return output.replace("\r\n", "\n").strip()
+
     canonical_parts = [
         {
             "command": command_parts,
             "return_code": return_code,
-            "stdout": stdout_text.replace("\r\n", "\n").strip(),
-            "stderr": stderr_text.replace("\r\n", "\n").strip(),
+            "stdout": canonical_output(stdout_text),
+            "stderr": canonical_output(stderr_text),
         }
         for command_parts, return_code, stdout_text, stderr_text in failure_parts
     ]
@@ -154,7 +233,7 @@ def _fingerprint_failure_parts(
 
 
 def _parse_human_action_directive(
-    failure_parts: list[tuple[tuple[str, ...], int, str, str]],
+    failure_parts: _FailureParts,
 ) -> CheckActionDirective | None:
     """解析退出输出中最后一条有效的人工阻塞标记。"""
     for _, _, stdout_text, stderr_text in reversed(failure_parts):
@@ -190,15 +269,17 @@ def _parse_human_action_directive(
 
 
 def _build_recovery_stalled_directive(
-    failure_parts: list[tuple[tuple[str, ...], int, str, str]],
+    failure_parts: _FailureParts,
+    *,
+    reason: str = "the same failure recurred",
 ) -> CheckActionDirective:
     """为重复且工作树无进展的检查失败准备人工交接说明。"""
     _, return_code, _, _ = failure_parts[-1] if failure_parts else ((), 1, "", "")
     return CheckActionDirective(
         block_type="recovery_stalled",
         summary=(
-            f"An external check exited with status {return_code}; the same failure "
-            "recurred without worktree changes. Inspect the earlier attempt details for output."
+            f"An external check exited with status {return_code}; {reason} "
+            "without worktree changes. Inspect the earlier attempt details for output."
         ),
         next_action=(
             "Inspect the failed command and resolve or update the check before continuing; "

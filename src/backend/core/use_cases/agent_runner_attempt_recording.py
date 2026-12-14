@@ -11,6 +11,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, NoReturn
 
+from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
 from backend.core.shared.models.agent_model_preset import ModelSelection
 from backend.core.shared.models.agent_runner import (
     AttemptResult,
@@ -21,7 +22,7 @@ from backend.core.shared.models.agent_runner import (
 from backend.core.use_cases.agent_runner_check_result import (
     CheckActionDirective,
     CheckFailureInput,
-    CheckFailureSnapshot,
+    CheckFailureHistory,
     assess_check_failure,
 )
 from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
@@ -196,7 +197,7 @@ def _handle_external_check_failure(
     context: _AttemptRecordContext,
     failure: subprocess.CalledProcessError | VerificationFailedError,
     failure_phase: str,
-    seen_snapshots: set[CheckFailureSnapshot],
+    history: CheckFailureHistory,
 ) -> None:
     """处理检查异常，并在相同失败且工作树无变化时转人工。
 
@@ -204,8 +205,10 @@ def _handle_external_check_failure(
         context: 当前 attempt 的记录上下文。
         failure: 验证结果异常或子进程命令异常。
         failure_phase: 当前检查所在的生命周期阶段。
-        seen_snapshots: 本轮执行中已观察到的失败快照集合。
+        history: 本轮执行独占的失败快照和连续失败次数。
     """
+    # 检查执行期间可能已被接管，先停止旧执行，避免继续诊断或启动修复。
+    assert_active_runner_claim_owned()
     failure_input: CheckFailureInput = (
         failure.verification_results if isinstance(failure, VerificationFailedError) else failure
     )
@@ -223,9 +226,9 @@ def _handle_external_check_failure(
     assessment = assess_check_failure(
         failure_input,
         worktree_fingerprint=current_worktree_fingerprint,
-        previous_snapshots=seen_snapshots,
+        history=history,
+        position=(failure_phase, context.attempt_index),
     )
-    seen_snapshots.add(assessment.snapshot)
     if assessment.directive is not None:
         if assessment.directive.block_type == "recovery_stalled":
             _record_recovery_stalled(context, assessment.directive, failure_phase)
