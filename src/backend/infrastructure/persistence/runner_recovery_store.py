@@ -7,7 +7,7 @@ import os
 import socket
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import GitHubOperationOutcomeUnknownError
@@ -297,27 +297,16 @@ class SqliteRunnerRecoveryStore(IRunnerRecoveryStore):
                 "SELECT * FROM runner_recovery_runs WHERE run_key = ?",
                 (failure.run_key,),
             ).fetchone()
+            previous_run = (
+                _recovery_run_from_row(existing_row)
+                if existing_row is not None and existing_row["recovery_state"] == "waiting"
+                else None
+            )
             first_failure_at = (
-                _parse_datetime(existing_row["first_failure_at"])
-                if existing_row is not None
-                else failure.occurred_at
+                previous_run.first_failure_at if previous_run else failure.occurred_at
             )
-            starts_new_cycle = existing_row is not None and existing_row["recovery_state"] in {
-                "needs_human",
-                "completed",
-            }
-            if starts_new_cycle:
-                first_failure_at = failure.occurred_at
-            budget_deadline = (
-                _parse_datetime(existing_row["budget_deadline"])
-                if existing_row is not None and not starts_new_cycle
-                else first_failure_at + timedelta(seconds=failure.budget_seconds)
-            )
-            recovery_attempts = (
-                int(existing_row["recovery_attempts"]) + 1
-                if existing_row is not None and not starts_new_cycle
-                else 0
-            )
+            budget_deadline = failure.adjusted_budget_deadline(previous_run)
+            recovery_attempts = previous_run.recovery_attempts + 1 if previous_run else 0
             should_handoff = (
                 recovery_attempts >= failure.max_attempts
                 or failure.occurred_at >= budget_deadline

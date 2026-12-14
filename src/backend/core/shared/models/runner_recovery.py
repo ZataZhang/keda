@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 
@@ -107,6 +107,35 @@ class RecoveryFailureRecord:
     category: RecoveryFailureCategory
     error_summary: str
     report_path: str | None = None
+    rate_limit_reset_at: datetime | None = None
+
+    def adjusted_budget_deadline(self, previous_run: RecoveryRunRecord | None) -> datetime:
+        """从恢复计时中扣除明确的限流等待，重叠时段只扣一次。
+
+        Args:
+            previous_run: 同一恢复周期中仍在等待的记录，新周期传入空值。
+
+        Returns:
+            累计额外等待不超过一小时的截止时间。
+        """
+        started_at = previous_run.first_failure_at if previous_run else self.occurred_at
+        base_deadline = started_at + timedelta(seconds=self.budget_seconds)
+        deadline = previous_run.budget_deadline if previous_run else base_deadline
+        if (
+            self.category is not RecoveryFailureCategory.RATE_LIMITED
+            or self.rate_limit_reset_at is None
+            or self.occurred_at >= deadline
+        ):
+            return deadline
+        pause_start = self.occurred_at
+        if (
+            previous_run
+            and previous_run.failure_category is RecoveryFailureCategory.RATE_LIMITED
+            and previous_run.resume_at
+        ):
+            pause_start = max(pause_start, previous_run.resume_at)
+        extra_wait = max(self.rate_limit_reset_at - pause_start, timedelta())
+        return min(deadline + extra_wait, base_deadline + timedelta(hours=1))
 
 
 @dataclass(frozen=True)

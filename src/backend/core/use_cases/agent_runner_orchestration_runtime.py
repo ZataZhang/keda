@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import re
+import math
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -31,6 +31,7 @@ from backend.core.use_cases.agent_runner_blocked_claim import BlockedWorktreeCla
 from backend.core.use_cases.agent_runner_claim_arbitration import ClaimArbitrationLost
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_direct_pr_label import PublishStageSelection
+from backend.core.use_cases.agent_runner_events import sanitize_recovery_diagnostic
 from backend.core.use_cases.agent_runner_factory import RecoveryStorageError
 from backend.core.use_cases.agent_runner_failure_marking import (
     _mark_issue_blocked,
@@ -125,25 +126,21 @@ _RECOVERY_BUDGET_SECONDS = 30 * 60
 _RECOVERY_MAX_ATTEMPTS = 6
 
 
-def _sanitize_recovery_diagnostic(diagnostic: str) -> str:
-    """移除常见凭据形式并限制恢复报告中的诊断长度。"""
-    sanitized = re.sub(
-        r"(?i)(authorization:\s*bearer\s+|(?:gh[pousr]_|github_pat_))[A-Za-z0-9_./-]+",
-        "[REDACTED]",
-        diagnostic,
-    )
-    return sanitized[:1500]
-
-
-def _recovery_retry_after(
+def _recovery_schedule(
     *,
     category: RecoveryFailureCategory,
     occurred_at: datetime,
     previous_attempts: int,
     github_client: IGitHubClient,
-) -> datetime:
-    """优先遵从共享 API 预算中的服务端重置时间。"""
-    retry_delay_seconds = min(60 * (2**previous_attempts), 300)
+) -> tuple[datetime | None, datetime | None]:
+    """同时返回下次调度和明确的限流解除时间，普通退避仍占用恢复预算。"""
+    if category not in {
+        RecoveryFailureCategory.TRANSIENT_NETWORK,
+        RecoveryFailureCategory.RATE_LIMITED,
+        RecoveryFailureCategory.OUTCOME_UNKNOWN,
+    }:
+        return None, None
+    retry_at = occurred_at + timedelta(seconds=min(60 * (2**previous_attempts), 300))
     if category is RecoveryFailureCategory.RATE_LIMITED:
         api_budget = getattr(github_client, "_api_budget", None)
         pause_remaining_seconds = getattr(api_budget, "pause_remaining_seconds", None)
@@ -152,9 +149,14 @@ def _recovery_retry_after(
                 remaining_seconds = pause_remaining_seconds()
             except (OSError, ValueError):
                 remaining_seconds = 0
-            if isinstance(remaining_seconds, (int, float)) and remaining_seconds > 0:
-                retry_delay_seconds = max(retry_delay_seconds, remaining_seconds)
-    return occurred_at + timedelta(seconds=retry_delay_seconds)
+            if (
+                isinstance(remaining_seconds, (int, float))
+                and math.isfinite(remaining_seconds)
+                and remaining_seconds > 0
+            ):
+                reset_at = occurred_at + timedelta(seconds=remaining_seconds)
+                return max(retry_at, reset_at), reset_at
+    return retry_at, None
 
 
 def _local_recovery_report_path(
@@ -229,13 +231,13 @@ def _write_recovery_report(
             f"显式运行 `kc run --issue {issue.number}` 也会先对账未决写入。"
         )
     operation_lines = [
-        f"- `{record.intent.operation_kind}` `{_sanitize_recovery_diagnostic(record.intent.target)}`："
+        f"- `{record.intent.operation_kind}` `{sanitize_recovery_diagnostic(record.intent.target)}`："
         f"`{record.state.value}`，操作键 `{record.intent.operation_key}`"
         for record in unresolved_operations
     ] or ["- 无未决操作记录；仍需先确认远端目标状态。"]
     if storage_error is not None:
         operation_lines = ["- 恢复账本不可用，未决写入状态未知；请先核对远端。"]
-    diagnostic = _sanitize_recovery_diagnostic(storage_error or recovery_run.error_summary)
+    diagnostic = sanitize_recovery_diagnostic(storage_error or recovery_run.error_summary)
     report_text = "\n".join(
         [
             f"# Agent Runner Issue #{issue.number} 恢复报告",
@@ -246,7 +248,7 @@ def _write_recovery_report(
             "- 已完成成果：保留故障前已落盘的 worktree、commit 与通过验证的阶段；未持久化的内容不会被视为已完成。",
             "- 未知或未完成的对外写入：",
             *operation_lines,
-            "- 已尝试处理：单次 gh 调用最多 5 次 / 60 秒；恢复总预算最多 30 分钟、6 次调度恢复。",
+            "- 已尝试处理：单次 gh 调用最多 5 次 / 60 秒；最多 6 次调度恢复，计时 30 分钟，已知限流等待累计最多额外 60 分钟。",
             f"- 下一步：{next_step}",
             f"- 恢复入口：`kc run --issue {issue.number}`；发布恢复也可用 `kc recover --issue {issue.number}`。",
             "- 通知状态：待投递；本地报告已保存，通知成功前不会标记为已送达。",
@@ -444,6 +446,37 @@ def _process_single_issue(
             },
         )
 
+    def _record_interruption(
+        reason: str,
+        *,
+        event: LifecycleEventType = LifecycleEventType.BLOCKED,
+        head_sha: str | None = None,
+    ) -> None:
+        """同步本轮暂缓或阻塞终态，避免看板沿用之前的失败记录。"""
+        record_lifecycle_terminal(
+            store=run_history_store,
+            repo_id=effective_repo_id,
+            prd_path=lifecycle_prd_path,
+            issue_number=issue.number,
+            trigger=run_trigger,
+            event_type=event,
+            outcome=event.value,
+            actor="runner",
+            event_key=f"{event.value}:{run_started_at.isoformat()}",
+            detail={"error_summary": reason, "head_sha": head_sha},
+        )
+        _append_run_record_locked(
+            run_history_store=run_history_store,
+            repo_id=effective_repo_id,
+            repo_path=repo_path,
+            issue=issue,
+            trigger=run_trigger,
+            agent=selected_agent,
+            outcome=event.value,
+            error_summary=reason,
+            started_at=run_started_at,
+        )
+
     def _record_recovery_failure(
         exc: Exception,
     ) -> tuple[RecoveryRunRecord | None, Path | None]:
@@ -452,7 +485,7 @@ def _process_single_issue(
         if recovery_store is None:
             return None, None
         occurred_at = datetime.now(UTC)
-        safe_diagnostic = _sanitize_recovery_diagnostic(str(exc))
+        safe_diagnostic = sanitize_recovery_diagnostic(str(exc))
         if isinstance(exc, GitHubApiRateLimitError):
             category = RecoveryFailureCategory.RATE_LIMITED
         elif isinstance(exc, GitHubApiPermissionError):
@@ -474,20 +507,11 @@ def _process_single_issue(
                 if previous_run is not None and previous_run.recovery_state == "waiting"
                 else 0
             )
-            retry_after = (
-                _recovery_retry_after(
-                    category=category,
-                    occurred_at=occurred_at,
-                    previous_attempts=previous_attempts,
-                    github_client=github_client,
-                )
-                if category
-                in {
-                    RecoveryFailureCategory.TRANSIENT_NETWORK,
-                    RecoveryFailureCategory.RATE_LIMITED,
-                    RecoveryFailureCategory.OUTCOME_UNKNOWN,
-                }
-                else None
+            retry_after, rate_limit_reset_at = _recovery_schedule(
+                category=category,
+                occurred_at=occurred_at,
+                previous_attempts=previous_attempts,
+                github_client=github_client,
             )
             recovery_run = recovery_store.record_failure(
                 RecoveryFailureRecord(
@@ -496,6 +520,7 @@ def _process_single_issue(
                     issue_number=issue.number,
                     occurred_at=occurred_at,
                     retry_after=retry_after,
+                    rate_limit_reset_at=rate_limit_reset_at,
                     max_attempts=_RECOVERY_MAX_ATTEMPTS,
                     budget_seconds=_RECOVERY_BUDGET_SECONDS,
                     category=category,
@@ -513,7 +538,7 @@ def _process_single_issue(
         except RecoveryStorageError as store_error:
             storage_write_failed = True
             release_claim_on_exit = False
-            diagnostic = _sanitize_recovery_diagnostic(str(store_error))
+            diagnostic = sanitize_recovery_diagnostic(str(store_error))
             fallback_run = RecoveryRunRecord(
                 run_key=recovery_run_key,
                 repository_id=effective_repo_id,
@@ -868,6 +893,10 @@ def _process_single_issue(
             storage_write_failed = True
             release_claim_on_exit = False
         needs_human = recovery_run.recovery_state == "needs_human"
+        _record_interruption(
+            recovery_run.error_summary,
+            event=LifecycleEventType.BLOCKED if needs_human else LifecycleEventType.DEFERRED,
+        )
         output_view.update_status(issue.number, "blocked" if needs_human else "deferred")
         _logger.warning(
             "Issue #%d %s; recovery report: %s",
@@ -894,29 +923,7 @@ def _process_single_issue(
         )
         _logger.error("Blocked Issue #%d: %s", issue.number, exc)
         output_view.update_status(issue.number, "blocked")
-        record_lifecycle_terminal(
-            store=run_history_store,
-            repo_id=effective_repo_id,
-            prd_path=lifecycle_prd_path,
-            issue_number=issue.number,
-            trigger=run_trigger,
-            event_type=LifecycleEventType.BLOCKED,
-            outcome="blocked",
-            actor="runner",
-            event_key=f"blocked:{run_started_at.isoformat()}",
-            detail={"error_summary": str(exc), "head_sha": blocked_head_sha},
-        )
-        _append_run_record_locked(
-            run_history_store=run_history_store,
-            repo_id=effective_repo_id,
-            repo_path=repo_path,
-            issue=issue,
-            trigger=run_trigger,
-            agent=selected_agent,
-            outcome="blocked",
-            error_summary=str(exc),
-            started_at=run_started_at,
-        )
+        _record_interruption(str(exc), head_sha=blocked_head_sha)
         return 1
 
     except PrdActivityConflictError as exc:

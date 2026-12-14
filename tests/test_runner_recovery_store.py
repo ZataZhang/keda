@@ -25,6 +25,7 @@ from backend.core.shared.models.runner_recovery import (
     OperationState,
     RecoveryFailureCategory,
     RecoveryFailureRecord,
+    RecoveryRunRecord,
 )
 from backend.core.shared.models.agent_runner import CommandResult, IssueSummary
 from backend.core.shared.models.runner_recovery_policy import classify_recovery_failure
@@ -718,3 +719,56 @@ def test_repeatable_label_transitions_reapply_after_prior_confirmation(
 def _unexpected_send() -> str:
     """一旦状态分支错误地发送请求就令测试失败。"""
     raise AssertionError("operation must not be sent")
+
+
+def test_rate_limit_wait_is_bounded_across_restarts(tmp_path: Path) -> None:
+    """重复通知不重复抵扣，累计时长有上限，越过上限只能转人工。"""
+    db_path = tmp_path / "rate.db"
+    start = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    first = _failure(start, RecoveryFailureCategory.RATE_LIMITED)
+
+    def record(elapsed_minutes: int, reset_minutes: int) -> RecoveryRunRecord:
+        reset_at = start + timedelta(minutes=reset_minutes)
+        return SqliteRunnerRecoveryStore(db_path).record_failure(
+            replace(
+                first,
+                occurred_at=start + timedelta(minutes=elapsed_minutes),
+                retry_after=reset_at,
+                rate_limit_reset_at=reset_at,
+            )
+        )
+
+    assert record(0, 35).budget_deadline == start + timedelta(minutes=65)
+    assert record(1, 35).budget_deadline == start + timedelta(minutes=65)
+    assert record(35, 72).budget_deadline == start + timedelta(minutes=90)
+    exhausted = record(72, 90)
+    assert exhausted.recovery_state == "needs_human" and exhausted.resume_at is None
+    assert exhausted.recovery_attempts == 3
+    assert record(100, 130).budget_deadline == start + timedelta(minutes=160)
+
+
+def test_rate_limit_cannot_reset_retry_count_or_expired_budget(tmp_path: Path) -> None:
+    """到期后收到限流不能复活，正常轮询也不能绕过次数上限。"""
+    store = SqliteRunnerRecoveryStore(tmp_path / "rate.db")
+    start = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    failure = _failure(start, RecoveryFailureCategory.RATE_LIMITED)
+    initial = store.record_failure(failure)
+    assert initial.budget_deadline == start + timedelta(minutes=30)
+    late_reset = start + timedelta(minutes=40)
+    expired = store.record_failure(
+        replace(
+            failure,
+            occurred_at=initial.budget_deadline,
+            retry_after=late_reset,
+            rate_limit_reset_at=late_reset,
+        )
+    )
+    assert expired.recovery_state == "needs_human"
+    for attempt in range(7):
+        now = late_reset + timedelta(minutes=attempt)
+        reset_at = now + timedelta(minutes=1)
+        saved = store.record_failure(
+            replace(failure, occurred_at=now, retry_after=reset_at, rate_limit_reset_at=reset_at)
+        )
+        assert saved.recovery_attempts == attempt
+        assert saved.recovery_state == ("waiting" if attempt < 6 else "needs_human")

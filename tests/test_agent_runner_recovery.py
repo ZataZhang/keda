@@ -148,21 +148,21 @@ def test_validation_stage_is_saved_before_pre_verifier_publication(
 def test_rate_limit_recovery_uses_shared_reset_deadline() -> None:
     """恢复调度沿用服务端重置时间，避免限流窗口内反复探测。"""
     from backend.core.shared.models.runner_recovery import RecoveryFailureCategory
-    from backend.core.use_cases.agent_runner_orchestration_runtime import _recovery_retry_after
+    from backend.core.use_cases.agent_runner_orchestration_runtime import _recovery_schedule
 
     first_failure_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
     github_client = SimpleNamespace(
         _api_budget=SimpleNamespace(pause_remaining_seconds=lambda: 1800.0)
     )
 
-    retry_after = _recovery_retry_after(
+    retry_after, reset_at = _recovery_schedule(
         category=RecoveryFailureCategory.RATE_LIMITED,
         occurred_at=first_failure_at,
         previous_attempts=0,
         github_client=github_client,
     )
 
-    assert retry_after == first_failure_at + timedelta(seconds=1800)
+    assert retry_after == reset_at == first_failure_at + timedelta(seconds=1800)
 
 
 def test_corrupt_recovery_report_path_cannot_select_external_file(tmp_path: Path) -> None:

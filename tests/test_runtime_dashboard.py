@@ -122,6 +122,23 @@ def _summary(store: SqliteConsoleStore, repo_ids: list[str], **kwargs):
     )
 
 
+def _runtime_payload(tmp_path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    # 穿过生产 HTTP 路由与 JSON 序列化；仅替换 registry 和存储工厂，SQLite 重新打开读取。
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.api.routes import agent_runner_console_runtime as runtime_routes
+
+    monkeypatch.setattr(runtime_routes, "_enabled_repo_ids", lambda: ["keda"])
+    monkeypatch.setattr(runtime_routes, "create_console_store", lambda: _store(tmp_path))
+    runtime_app = FastAPI()
+    runtime_app.include_router(runtime_routes.router)
+    with TestClient(runtime_app) as runtime_client:
+        runtime_response = runtime_client.get("/agent-runner/console/runtime/tasks")
+    assert runtime_response.status_code == 200
+    return runtime_response.json()
+
+
 def test_parse_runtime_timestamp_keeps_unknown_as_none() -> None:
     """坏时间戳返回 ``None``，不允许被折算成 0 点或当前时间。"""
     assert parse_runtime_timestamp(None) is None
@@ -452,20 +469,7 @@ def test_local_failure_fills_missing_snapshot_status(
     elif snapshot_labels is None:
         assert historical_task.status_reason == f"缺少当前 Issue 状态；上次运行结果：{outcome}"
 
-    # 穿过生产 HTTP 路由与 JSON 序列化；仅替换 registry 和存储工厂，SQLite 重新打开读取。
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from backend.api.routes import agent_runner_console_runtime as runtime_routes
-
-    monkeypatch.setattr(runtime_routes, "_enabled_repo_ids", lambda: ["keda"])
-    monkeypatch.setattr(runtime_routes, "create_console_store", lambda: _store(tmp_path))
-    runtime_app = FastAPI()
-    runtime_app.include_router(runtime_routes.router)
-    with TestClient(runtime_app) as runtime_client:
-        runtime_response = runtime_client.get("/agent-runner/console/runtime/tasks")
-    assert runtime_response.status_code == 200
-    runtime_payload = runtime_response.json()
+    runtime_payload = _runtime_payload(tmp_path, monkeypatch)
     assert runtime_payload["status_counts"]["blocked"] == 0
     assert runtime_payload["tasks"][0]["status"] == expected_status.value
     assert runtime_payload["tasks"][0]["last_outcome"] == outcome
@@ -591,6 +595,21 @@ def _append_invocation(
                 detail_json=json.dumps(event_detail),
             )
         )
+
+
+def test_human_review_supersedes_an_unfinished_session(tmp_path) -> None:
+    """手动补发草稿后，单独的人审标签也能收住历史执行状态。"""
+    store = _store(tmp_path)
+    review = _issue(29, labels=["human/awaiting-review", "auto-merge"])
+    review["pr"] = {"number": 30, "is_draft": True, "url": "https://example.test/pull/30"}
+    _seed_snapshot(store, "keda", [], tracked_issues=[review])
+    _seed_running_lifecycle(store, 29)
+    [task] = _summary(store, ["keda"]).tasks
+    assert task.status is RuntimeTaskStatus.WAITING
+    assert task.waiting_reason == "human_review" and task.pr_number == 30
+    assert (
+        status_for_labels(["human/awaiting-review", "agent/blocked"]) is RuntimeTaskStatus.BLOCKED
+    )
 
 
 def _seed_running_lifecycle(store: SqliteConsoleStore, issue_number: int) -> str:
@@ -1344,3 +1363,62 @@ def test_writeback_closed_state_for_issue_dropped_from_snapshot(tmp_path) -> Non
     assert task.issue_number == 600
     assert task.status is RuntimeTaskStatus.CLOSED
     assert task.last_outcome == "closed"
+
+
+@pytest.mark.parametrize("reported", [True, False])
+def test_blocked_dashboard_prefers_recovery_report_and_falls_back_to_local_block(
+    tmp_path, reported: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """从监控评论到 SQLite 看板，未送达的报告可以回落到本轮阻塞诊断。"""
+    from dataclasses import asdict
+
+    from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+    from backend.core.use_cases.agent_runner_monitor import build_issue_snapshot
+    from tests.conftest import FakeGitHubClient, FakeProcessRunner
+
+    store = _store(tmp_path)
+    failure = (
+        "## Agent Runner Failed\n\n```text\nWorktree database setup failed (exit code 1).\n```"
+    )
+    report = (
+        "# Agent Runner Issue #255 恢复报告\n\n"
+        "- 失败步骤：`ready` / `semantic_rejected`\n"
+        "- 诊断：No commits between main and issue-255\n"
+        "- 下一步：check the branch"
+    )
+    snapshot = build_issue_snapshot(
+        issue=IssueSummary(
+            number=255,
+            title="巡检",
+            url="https://github.com/example/repo/issues/255",
+            labels=("agent/blocked",),
+            body="",
+        ),
+        config=AppConfig(),
+        github_client=FakeGitHubClient(),
+        process_runner=FakeProcessRunner(),
+        repo_path=tmp_path,
+        comments=[failure, report] if reported else [],
+    )
+    _seed_snapshot(store, "keda", [asdict(snapshot)])
+    store.append_run(
+        RunRecord(
+            repo_id="keda",
+            repo_path=str(tmp_path),
+            issue_number=255,
+            trigger="console_daemon",
+            agent="codex",
+            outcome="failed" if reported else "blocked",
+            error_summary="Worktree database setup failed" if reported else "permission denied",
+            started_at=_iso(-20),
+            finished_at=_iso(-10),
+            duration_seconds=600.0,
+        )
+    )
+    task = _runtime_payload(tmp_path, monkeypatch)["tasks"][0]
+    assert task["status"] == "blocked"
+    assert task["blocking_reason"] == (
+        "ready / semantic_rejected · No commits between main and issue-255"
+        if reported
+        else "permission denied"
+    )

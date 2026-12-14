@@ -1763,6 +1763,9 @@ def test_run_once_preserves_permission_handoff_when_notification_fails(
     """权限拒绝须停止执行并保留本地报告，即使 GitHub 评论失败。"""
     from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
+    from backend.infrastructure.persistence.console_store import SqliteConsoleStore
+
+    history = SqliteConsoleStore(tmp_path / "console.db")
     recovery_store_path = tmp_path / "runner.db"
     recovery_store = SqliteRunnerRecoveryStore(recovery_store_path)
     if recovery_store_unavailable:
@@ -1798,6 +1801,7 @@ def test_run_once_preserves_permission_handoff_when_notification_fails(
         github_client=fake_client,
         process_runner=_preflight_ok_runner(),
         repo_id="owner/repo",
+        run_history_store=history,
     )
 
     assert exit_code == 1
@@ -1816,6 +1820,9 @@ def test_run_once_preserves_permission_handoff_when_notification_fails(
         assert recovery_run.recovery_state == "needs_human"
         assert recovery_run.failure_category.value == "auth"
         assert notification_bodies == [report_text]
+        [blocked_run] = history.list_recent_runs(repo_id="owner/repo")
+        assert blocked_run.outcome == "blocked"
+        assert blocked_run.error_summary == "GitHub API permission denied"
     assert all("agent/failed" not in labels for labels in _label_transitions(fake_client))
 
 
