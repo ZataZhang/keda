@@ -70,7 +70,7 @@ nav:
       - 部署指南: guides/deployment.md
       - 发布流程: guides/release-process.md
       - Agent Runner:
-          - Agent Runner、检查恢复、无改动收尾、worktree 清理、值守看板、发布恢复、PR 验证范围与证据: guides/agent-runner.md
+          - Agent Runner、检查恢复、WIP 续作、无改动收尾、worktree 清理、值守看板、发布恢复、PR 验证范围与证据: guides/agent-runner.md
           - 可配置工作流: guides/configurable-workflows.md
           - 数字员工（ADE）: guides/digital-employees.md
       - 目标仓库 Issue 与 PR 模板: guides/repository-templates.md

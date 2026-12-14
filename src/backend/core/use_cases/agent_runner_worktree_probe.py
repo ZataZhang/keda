@@ -104,7 +104,7 @@ def _has_existing_local_commit_ready_for_publish(
     检测条件：
     1. 存在 worktree 目录
     2. 有超过 base 分支的提交
-    3. 工作区干净（无未提交变更）
+    3. 工作区干净（无未提交变更），且不是暂存进度或初始 PRD
 
     Args:
         issue: Issue 对象
@@ -117,13 +117,16 @@ def _has_existing_local_commit_ready_for_publish(
     """
     try:
         worktree_path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
-        from backend.core.use_cases.agent_runner_publication import (
+        from backend.core.use_cases.agent_runner_local_commit_reuse import (
             _count_local_commits_since_base,
+            unfinished_commit,
         )
 
-        return _count_local_commits_since_base(
-            worktree_path, config, process_runner
-        ) > 0 and not has_changes(worktree_path, process_runner)
+        return (
+            _count_local_commits_since_base(worktree_path, config, process_runner) > 0
+            and not has_changes(worktree_path, process_runner)
+            and unfinished_commit(issue, worktree_path, process_runner) is None
+        )
     except Exception as exc:  # noqa: BLE001 - candidate probing must not fail polling.
         _logger.info(
             "Skipping existing local commit probe for Issue #%d: %s",

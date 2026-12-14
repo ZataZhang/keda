@@ -18,7 +18,10 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
-from backend.core.use_cases.agent_runner_local_commit_reuse import _count_local_commits_since_base
+from backend.core.use_cases.agent_runner_local_commit_reuse import (
+    _count_local_commits_since_base,
+    unfinished_commit,
+)
 from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -518,6 +521,13 @@ def _recover_publish_issue_owned(
         raise PublishRecoveryError(
             f"Cannot confirm any commits ahead of {configured_remote}/{config.git.base_branch}. "
             "Check the base ref and Issue delivery requirements before publishing.",
+            worktree_path=worktree_path,
+        )
+
+    pending = unfinished_commit(recovered_issue, worktree_path, process_runner)
+    if pending is not None:
+        raise PublishRecoveryError(
+            f"Cannot publish a {pending.value}. Resume implementation for Issue #{issue_number}.",
             worktree_path=worktree_path,
         )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -19,6 +20,7 @@ from backend.core.shared.models.agent_runner import (
     IssueSummary,
 )
 from backend.core.shared.models.publish_stage import PublishStage
+from backend.core.use_cases.agent_runner_commit import WIP_CHECKPOINT_PREFIX
 from backend.core.use_cases.agent_runner_recovery import (
     find_reusable_validation_stage,
     persist_validation_stage_success,
@@ -27,6 +29,7 @@ from backend.core.use_cases.agent_runner_recovery import (
 from backend.core.use_cases.agent_runner_validation import (
     ensure_validation_evidence_ready,
 )
+from backend.core.use_cases.issue_prd_publication import parse_prd_publication_metadata
 from backend.core.use_cases.run_agent_once import (
     ensure_prd_delivery_ready,
     ensure_verification_passed,
@@ -36,6 +39,51 @@ from backend.core.use_cases.run_agent_once import (
 )
 
 _logger = logging.getLogger("backend.core.use_cases.agent_runner_publication")
+
+
+class UnfinishedCommit(Enum):
+    """仍需执行器接手的提交，不能作为完成品恢复发布。"""
+
+    CHECKPOINT = "WIP checkpoint"
+    PRD = "initial PRD publication"
+
+
+class CheckpointNeedsContinuation(RuntimeError):
+    """要求下一候选在已有快照上续作，保留原始失败上下文。"""
+
+
+def unfinished_commit(
+    issue: IssueSummary, worktree_path: Path, process_runner: IProcessRunner
+) -> UnfinishedCommit | None:
+    """识别任务分支上最近一次非合并提交的用途。
+
+    同步主线不会完成任务。沿第一父提交查找，避免主线提交遮住快照，
+    也避免已被后续实现取代的旧快照永久阻止恢复。
+
+    Args:
+        issue: 提供初始 PRD 发布时记录的提交标识。
+        worktree_path: 任务工作树。
+        process_runner: Git 命令执行器。
+
+    Returns:
+        已知的未完成类型。其他提交仍须走原有交付检查。
+    """
+    revision = process_runner.run(
+        ["git", "log", "-1", "--first-parent", "--no-merges", "--format=%H%x00%s", "HEAD"],
+        cwd=worktree_path,
+    )
+    commit_sha, _, subject = revision.stdout.partition("\x00")
+    if subject.startswith(WIP_CHECKPOINT_PREFIX):
+        return UnfinishedCommit.CHECKPOINT
+    publication = parse_prd_publication_metadata(issue.body)
+    if (
+        publication is not None
+        and publication.state == "published"
+        and publication.commit_sha
+        and commit_sha.startswith(publication.commit_sha)
+    ):
+        return UnfinishedCommit.PRD
+    return None
 
 
 def _count_local_commits_since_base(
@@ -135,6 +183,13 @@ def _reuse_local_commit(request: LocalCommitReuseRequest) -> AgentCommitResult |
     from backend.core.use_cases.agent_runner_publish import validate_safe_changes
 
     validate_safe_changes(worktree_path, config, process_runner)
+    pending = unfinished_commit(issue, worktree_path, process_runner)
+    if pending is UnfinishedCommit.PRD:
+        return None
+    if pending is UnfinishedCommit.CHECKPOINT:
+        raise CheckpointNeedsContinuation(
+            "The prior executor saved a WIP checkpoint. Continue the unfinished work."
+        )
     verification_results: list[CommandResult] = []
     if not request.publish_stage.skips_review_and_repo_verification:
         stage_context = (
