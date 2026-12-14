@@ -58,6 +58,7 @@ def execute_journaled_write(
 
     Raises:
         GitHubApiRateLimitError: GitHub 限流，账本保留可稍后再试的状态。
+        GitHubApiUnavailableError: 未发送或对账确认未生效的写入已耗尽补发预算。
         GitHubOperationInProgressError: 同一操作仍由本机另一进程发送。
         GitHubOperationOutcomeUnknownError: 远端事实仍不能证明写入结果。
         RuntimeError: 账本出现拒绝或身份冲突。
@@ -68,6 +69,8 @@ def execute_journaled_write(
 
     operation_record = recovery_store.begin_operation(intent)
     retry_deadline = time.monotonic() + _WRITE_RETRY_BUDGET_SECONDS
+    first_write_error: str | None = None
+    send_count = 0
 
     def _resolve_unknown_operation_reference(
         remote_reference: str | None,
@@ -123,7 +126,8 @@ def execute_journaled_write(
                     continue
             raise RuntimeError(
                 f"GitHub operation {intent.operation_key} was previously rejected; "
-                "a changed payload requires a new operation identity."
+                "a changed payload requires a new operation identity. "
+                f"{operation_record.last_error or ''}"
             )
         if operation_record.state is OperationState.IN_FLIGHT:
             raise GitHubOperationInProgressError(
@@ -147,7 +151,7 @@ def execute_journaled_write(
                     intent.operation_key,
                     [OperationState.UNKNOWN],
                     OperationState.PENDING,
-                    last_error=reconcile_diagnostic,
+                    last_error=operation_record.last_error or reconcile_diagnostic,
                 )
                 continue
             raise GitHubOperationOutcomeUnknownError(
@@ -174,10 +178,13 @@ def execute_journaled_write(
                 )
                 raise
             try:
+                send_count += 1
                 remote_reference = send()
             except Exception as write_error:  # noqa: BLE001 - 保留故障类别并严格记账。
                 raw_diagnostic = str(write_error)
                 safe_error = _sanitize_diagnostic(raw_diagnostic)
+                if first_write_error is None:
+                    first_write_error = safe_error
                 failure_decision = classify_recovery_failure(
                     diagnostic_text=raw_diagnostic,
                     is_write=True,
@@ -195,14 +202,14 @@ def execute_journaled_write(
                         intent.operation_key,
                         [OperationState.IN_FLIGHT],
                         OperationState.PENDING,
-                        last_error=safe_error,
+                        last_error=first_write_error,
                     )
                     if attempt_number < _MAX_WRITE_ATTEMPTS and time.monotonic() < retry_deadline:
                         time.sleep(_write_retry_delay(attempt_number, retry_deadline))
                         continue
                     raise GitHubApiUnavailableError(
                         "GitHub write was not sent after "
-                        f"{attempt_number} bounded attempts: {safe_error}"
+                        f"{send_count} bounded attempts. First error: {first_write_error}"
                     ) from write_error
                 if failure_decision.result_certainty == "rejected":
                     recovery_store.transition_operation(
@@ -232,12 +239,21 @@ def execute_journaled_write(
                 if confirmed_reference:
                     return confirmed_reference
                 if safe_to_retry_after_confirmed_absence and should_retry:
-                    recovery_store.transition_operation(
+                    reset_pending = recovery_store.transition_operation(
                         intent.operation_key,
                         [OperationState.UNKNOWN],
                         OperationState.PENDING,
-                        last_error="Fresh read proved the desired state is absent.",
+                        last_error=first_write_error,
                     )
+                    # 只有成功对账并重置状态才算可补发，抢占失败仍按并发路径处理。
+                    if reset_pending and (
+                        attempt_number == _MAX_WRITE_ATTEMPTS or time.monotonic() >= retry_deadline
+                    ):
+                        raise GitHubApiUnavailableError(
+                            f"GitHub {intent.operation_kind} retry budget exhausted after "
+                            f"{send_count} sends. Remote state confirmed absent. "
+                            f"First error: {first_write_error}"
+                        ) from write_error
                     continue
                 raise GitHubOperationOutcomeUnknownError(
                     "GitHub write outcome remains unknown after read-only reconciliation; "

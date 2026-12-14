@@ -2884,7 +2884,11 @@ agent/blocked ── 人工处理 + blocked-continue ──→ agent/running ─
 
 ### 与 pre-PR review 和 post-PR supervisor 的关系
 
-`kc recover` 只做发布收尾：校验 worktree 干净、校验分支、push、创建或复用 Draft PR、更新 Issue label 和 comment。push 与普通 runner 发布共用严格恢复账本：发送前记录操作意图，结果不确定时查询远端 ref；只有确认目标 commit 尚未到达且可安全快进时才补发。它不会运行 pre-PR review（因为恢复路径要求本地 commit 已经由正常 runner 路径完成过 pre-PR review）。
+`kc recover` 只做发布收尾。推送前会校验工作区干净、分支归属正确，并确认相对本地远端跟踪分支
+有独有提交（`git rev-list --count <remote>/<base>..HEAD` 大于零）。如果分支只落后于基线或无法确认提交数，
+先检查基线引用和工单交付要求。已有可发布提交时，Runner 推送后创建或复用 Draft PR，更新 Issue 标签和评论。
+推送与普通 Runner 共用严格恢复账本，结果不确定时先查询远端引用，确认目标提交尚未到达且可安全快进后才补发。
+恢复路径沿用正常执行时已完成的 pre-PR review。
 
 新建 Draft PR 时，正文复用正常发布路径的 `create_draft_pr` 用例，因此和正常发布一致：内容生成（LLM 正文）+ contract anchors + validation checklist + contract block。内容生成需要内容生成器（`run_recover_command` 装配），生成失败时按 `generated_content` 配置退回 template / fallback。仅当 `get_issue` 失败、拿不到 Issue 标题与正文上下文时才退回确定性极简正文（`Recovered by issue-agent-runner.`）。复用已存在的 PR 时不会改写其正文。
 
@@ -3991,7 +3995,9 @@ daemon 软门禁与合并队列自动勾选共用同一份 marker 契约，一�
 - attempt history 记录 `UNCOMMITTED_CHANGES`、`NO_COMMITS`、`VERIFICATION_FAILED`、`AGENT_ERROR`、`UNRECOVERABLE`、`HUMAN_ACTION_REQUIRED`、`RECOVERY_STALLED` 等失败类别；不可恢复错误与检查明确要求人类决定的阻塞会立即终止 recovery loop
 - 每轮尝试的结果都会记录在 `AttemptResult` 中，包含执行 agent、起止时间、耗时与失败生命周期阶段；runner 会实时把结果写入本地 SQLite `attempt_records` 表，再用 `IRunHistoryStore.list_issue_attempts` 读回该 Issue 的完整轨迹（跨 agent、跨 claim）渲染 GitHub Issue 上带 `<!-- kc:attempt-history -->` marker 的增量评论。内存中的 attempt 列表每次换 agent 或重新 claim 都会从 1 重新计数，只能代表本轮，因此不作为渲染源（仅在没有配置 SQLite 存储时兜底）。最终失败评论中的「Attempt History」表格展示 attempt_number、started_at、agent、failure_type、recovered、duration、detail，便于人工 review 时追踪 Agent 的修复轨迹；由于 attempt_number 只在本轮内递增，整表会混排多轮（例如 `claude 1..6` 后紧跟 `kimi 1..2`），因此表格用 **Started (UTC)** 列给出时间锚点（`YYYY-MM-DD HH:MMZ`；缺失渲染为 `-`，无法解析则原样回显），并在表格下方固定附一行说明"编号在每次换 agent 与每次重新 claim 时从 1 重新开始"，避免被误读成编号错乱；Detail 列取每次失败输出的最后一行有效内容（实际报错几乎总在末尾），而不是从头截断的样板文字
 - 失败评论会识别已知错误签名：命中 Claude API 用量限额（429 / usage limit）时，在评论顶部输出加粗的 Root cause 摘要并带上限额重置时间；`CalledProcessError` 的命令回显只保留命令名（如 `claude`），不会把完整 agent prompt 打进评论
-- 如果 Agent 没有产生任何新 commit 且工作区也没有未提交变更，runner 会 fresh read Issue 状态。无 PRD 的 Issue 确认已关闭时按「无改动完成」结束；若 Issue 在本次执行开始后转为 open / `agent/blocked`，则按人工交接结束，跳过 no-commit recovery、验证和 PR 发布，并保留 `agent/blocked`。普通 open/no-change 仍走原 `no_commits` 失败流程；状态读取失败、执行前已经 blocked、存在 commit 或工作区不干净时都不能借此提前结束。该状态判定由 `tests/test_agent_runner_closed_noop.py` 与 `tests/test_agent_runner_workflow.py` 覆盖。
+- 普通 Issue 明确允许无改动关单时，Agent 完成要求的检查、确认无待发布工作后，在原 Issue 记录检查范围、证据和限制，关闭并重新读取确认。此时跳过本地人审清单、提交请求和 PR 摘要。检查受阻时保留 Issue 并说明原因。
+- 如果 Agent 没有产生任何新 commit 且工作区也没有未提交变更，Runner 会重新读取 Issue。无 PRD 的 Issue 确认已关闭时按「无改动完成」结束。若 Issue 在本次执行开始后转为 open / `agent/blocked`，则按人工交接结束，跳过重试、验证和 PR 发布，并保留 `agent/blocked`。
+- 其他情况仍须正常交付。提交代理处理完后若 HEAD 未前进，Runner 在提前发布 Draft PR 和启动独立验证前进入失败恢复。普通 open/no-change 记为 `no_commits`，重试时重新核对工单约定。读取状态失败、执行前已经 blocked 或工作区不干净均不能视为完成。已有提交仍走原有复用流程。
   无 PRD 闭合和新 blocked 路径的 `kc run` 集成验证由 `tests/test_agent_runner_recovery.py` 覆盖：`test_run_once_completes_recovery_or_hands_off_no_change_issue[closed-noop]` 确认闭合收敛不建 PR，`[blocked-noop]` 确认 blocked 状态保留且不重试、不发 PR；`test_recovery_loop_exhausted_raises_max_retries` 确认干净树但状态仍 open 时 fresh read 被问过、门禁不放行，Issue 照旧 `no_commits` + `agent/failed`。三点容易读错的口径：
     - 「worktree 没有变更」按 `git status --porcelain` 判定，**含未跟踪文件**（只被 `.gitignore` 排除的 runner 产物如 `.agent-runner/` 不计入）。巡查 Agent 若在关闭 Issue 后留下了任何未跟踪产物，本轮仍按 `uncommitted_changes` / `no_commits` 失败，不会冒充「无改动完成」。
     - fresh read 依赖执行请求上的 `github_client`，该字段是**必填**：漏传的调用面在构造 `AgentExecutionRequest` 时直接抛 `TypeError`，而不是静默退回旧的 no-commit 失败行为（仓库不跑静态类型检查，所以兜底的是构造期报错与测试）。
@@ -6550,6 +6556,9 @@ Runner 管理的 GitHub 写入先保存稳定操作身份、目标与载荷摘�
 并交给人。该账本不覆盖任意 Agent shell 写请求，也不声称提供 GitHub exactly-once 保证。
 Issue 工作流标签可在重跑时反复切换。命中历史确认记录时，Runner 先检查 GitHub 上的当前标签，
 只有标签偏离目标状态时才重新写入。
+创建 PR 遇到明确的 GraphQL 无提交拒绝时，Runner 保留诊断并停止补发。写入结果不明确时，
+只有在操作允许重试且对账确认目标不存在时才补发。补发耗尽会报告发送次数和本轮首次脱敏错误，
+与其他进程正在发送同一操作的情况分开处理。
 同一 Issue 和分支目标已有发送中或结果未知的草稿 PR 创建操作时，标题或描述变化只会记录新意图，
 必须先对账原操作才能发送新请求。该对账由 runner 自动完成，不需要人工介入：发送新创建前会先按旧 operation
 marker 在远端按 (head, base) 完整分页列出两次（间隔 1 秒）；命中 PR 时把旧记录置为已确认并复用该 PR，

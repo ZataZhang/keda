@@ -21,11 +21,15 @@ from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases import run_agent_execution_loop as execution_loop
 from backend.core.use_cases.agent_runner_failure import IssueBlockedDuringNoChangeError
 from backend.core.use_cases.run_agent_once import MaxRetriesExceededError
+from backend.infrastructure.process_runner import SubprocessRunner
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
 from tests.support.agent_runner import (
     config_with_review_disabled,
+    create_commit,
+    init_git_repo,
     make_prd_issue,
     make_ready_issue,
+    run_git,
 )
 
 #: 与 :func:`_patch_clean_run` 布置的 HEAD 一致，用来判定「HEAD 没有前进」。
@@ -54,6 +58,7 @@ def _request(
         expected_branch=f"issue-{issue.number}",
         repo_id="test/keda",
         github_client=github_client,
+        before_verifier_callback=lambda: pytest.fail("无提交时不应调用提前发布回调"),
     )
 
 
@@ -143,6 +148,51 @@ def test_issue_still_open_without_changes_still_fails(
     assert attempt.failure_type is FailureType.NO_COMMITS
     assert attempt.failure_phase == "agent"
     assert validation_calls == ["verification"]
+
+
+def test_ignored_commit_request_can_recover_by_confirmed_closure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """真实 Git 忽略交接文件后，重试可按工单约定关单，全程不触发发布。"""
+    worktree = init_git_repo(tmp_path / "issue-123")
+    (worktree / ".gitignore").write_text(".agent-runner/\n.kedacode/\n", encoding="utf-8")
+    run_git(worktree, "add", ".gitignore")
+    before_sha = create_commit(worktree, "initial")
+    run_git(worktree, "switch", "-c", "issue-123")
+    github_client = FakeGitHubClient()
+    issue = replace(make_ready_issue(), body="If no defect is found, report evidence and close.")
+    request = replace(
+        _request(issue=issue, github_client=github_client, worktree_path=worktree),
+        before_sha=before_sha,
+        config=config_with_review_disabled(worktree, "git diff --check", max_recovery_attempts=1),
+        process_runner=SubprocessRunner(),
+    )
+
+    def leave_ignored_metadata(*_args: object, **_kwargs: object) -> CommandResult:
+        for relative_path in (".agent-runner/commit-request.json", ".kedacode/draft-pr-summary.md"):
+            output_path = worktree / relative_path
+            output_path.parent.mkdir(exist_ok=True)
+            output_path.write_text('{"commit_message":"review"}', encoding="utf-8")
+        return CommandResult(("codex",), 0, "", "")
+
+    def close_on_retry(
+        _agent: str, prompt: str, *_args: object, **_kwargs: object
+    ) -> CommandResult:
+        assert "explicitly authorizes closing without changes" in prompt
+        assert "Make the requested code changes" not in prompt
+        github_client.close_issue(issue.number)
+        return CommandResult(("codex",), 0, "", "")
+
+    monkeypatch.setattr(execution_loop, "run_agent", leave_ignored_metadata)
+    monkeypatch.setattr(execution_loop, "run_agent_with_prompt_resilient", close_on_retry)
+    completion = execution_loop.run_agent_until_committed(request)
+    assert completion.issue_closed_without_changes
+    assert [attempt.failure_type for attempt in completion.attempt_results] == [
+        FailureType.NO_COMMITS,
+        FailureType.SUCCESS,
+    ]
+    assert run_git(worktree, "rev-parse", "HEAD").strip() == before_sha
 
 
 def test_newly_blocked_issue_without_changes_hands_off_before_validation(

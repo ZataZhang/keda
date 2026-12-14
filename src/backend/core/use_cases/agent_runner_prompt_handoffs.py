@@ -21,6 +21,28 @@ def extract_prd_path(issue_body: str) -> str | None:
     return None
 
 
+def no_change_closeout_rules(issue: IssueSummary) -> tuple[str, ...]:
+    """提供普通 Issue 在明确授权下的无改动收尾指引。
+
+    Args:
+        issue: 本轮执行的工单。
+
+    Returns:
+        可追加到执行或恢复提示的规则，PRD 任务返回空元组。
+    """
+    if extract_prd_path(issue.body) is not None:
+        return ()
+    return (
+        "No-change completion: Re-read this Issue. Only if it explicitly authorizes closing "
+        "without changes, all required checks are complete, the worktree is clean and "
+        "no work remains to publish, follow these steps instead of the default handoff: "
+        "Record the scope, evidence and limitations on this Issue, close it and read it back "
+        "to confirm CLOSED. Skip the local review checklist, commit request and PR summary. "
+        "Otherwise complete the requested work or report the blocker and leave the Issue open. "
+        "Never invent changes to satisfy a retry.",
+    )
+
+
 def build_human_review_prompt_line(issue: IssueSummary, *, evidence_dir: str) -> str:
     """为无 PRD 的普通 Issue 构造人审页交付指令。"""
     if extract_prd_path(issue.body) is not None:

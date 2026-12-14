@@ -35,6 +35,9 @@ _HTTP_STATUS_PATTERN = re.compile(
     r"(?:http\s+|non-200 OK status code:\s*)(\d{3})\b",
     re.IGNORECASE,
 )
+_EMPTY_PR_PATTERN = re.compile(
+    r"\bGraphQL:\s*No commits between [^\r\n]+ \(createPullRequest\)", re.IGNORECASE
+)
 _FATAL_STATE_PATTERN = re.compile(
     r"(?:database is locked|database disk image is malformed|recovery record conflict|"
     r"no such table|readonly database|disk i/o error|database or disk is full|"
@@ -140,7 +143,9 @@ def classify_recovery_failure(
             "只读请求连接中断，可以安全重试。",
         )
 
-    if effective_status_code is not None and 400 <= effective_status_code <= 499:
+    if (effective_status_code is not None and 400 <= effective_status_code <= 499) or (
+        is_write and _EMPTY_PR_PATTERN.search(diagnostic_text)
+    ):
         return RecoveryDecision(
             RecoveryFailureCategory.SEMANTIC_REJECTED,
             RecoveryAction.STOP,

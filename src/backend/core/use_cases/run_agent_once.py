@@ -114,6 +114,7 @@ from backend.core.use_cases.agent_runner_feedback import (
     resolve_prd_archive_path,
     truncate_recovery_output,
 )
+from backend.core.use_cases.agent_runner_prompt_handoffs import no_change_closeout_rules
 from backend.core.use_cases.agent_runner_git import (
     get_active_rebase_target,
     get_current_branch,
@@ -320,6 +321,7 @@ def build_blocked_continuation_prompt(
         [
             "",
             "Proceed with the remaining implementation, verification, and commit as normal.",
+            *no_change_closeout_rules(issue),
         ]
     )
     return "\n".join(lines)

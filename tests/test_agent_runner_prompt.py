@@ -14,6 +14,7 @@ from backend.core.shared.models.agent_runner import (
     PromptConfig,
 )
 from backend.core.use_cases.run_agent_once import (
+    build_blocked_continuation_prompt,
     build_recovery_prompt,
     build_prompt,
     extract_prd_path,
@@ -76,6 +77,10 @@ def test_build_prompt_uses_config_template_and_appends_summary_handoff() -> None
     prompt = build_prompt(issue, Path("/worktree"), prompt_config)
     assert prompt.startswith("Issue #42: Custom\nCustom body\n\nDraft PR summary handoff:")
     assert ".kedacode/draft-pr-summary.md" in prompt
+    for rendered in (prompt, build_blocked_continuation_prompt(issue, Path("/worktree"), ())):
+        assert "explicitly authorizes closing without changes" in rendered
+        assert "read it back to confirm CLOSED" in rendered
+        assert "Skip the local review checklist" in rendered
 
 
 def test_build_prompt_replaces_all_placeholders() -> None:
@@ -99,6 +104,15 @@ def test_build_prompt_replaces_all_placeholders() -> None:
     assert "path=/wt" in prompt
     assert "body=PRD path: `docs/prd.md`" in prompt
     assert "prd=Also read the canonical PRD at `docs/prd.md`" in prompt
+    assert "No-change completion" not in prompt
+    assert "No-change completion" not in build_recovery_prompt(
+        issue,
+        Path("/wt"),
+        recovery_attempt=1,
+        max_recovery_attempts=1,
+        failure_type="no_commits",
+        failure_summary="No new commit.",
+    )
 
 
 def test_build_recovery_prompt_includes_failure_context() -> None:
