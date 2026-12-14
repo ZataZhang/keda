@@ -70,8 +70,8 @@ nav:
       - 部署指南: guides/deployment.md
       - 发布流程: guides/release-process.md
       - Agent Runner:
-          - Agent Runner、检查恢复、WIP 续作、无改动收尾、worktree 清理、值守看板阻塞原因、限流与发布恢复、PR 验证范围与证据: guides/agent-runner.md
-          - 可配置工作流: guides/configurable-workflows.md
+          - Agent Runner、检查恢复、WIP 续作、无改动收尾、worktree 清理、Console 工作台、模型评测与进程管理、值守看板阻塞原因、限流与发布恢复、PR 验证范围与证据: guides/agent-runner.md
+          - 可配置工作流、版本对比、节点统计与运行回放: guides/configurable-workflows.md
           - 数字员工（ADE）: guides/digital-employees.md
       - 目标仓库 Issue 与 PR 模板: guides/repository-templates.md
       - Issue 分支与工作区归属: guides/issue-workspaces.md
@@ -92,6 +92,7 @@ nav:
   - 原型演示:
       - 概览: prototypes/index.md
       - Prototype Hub: prototypes/hub.html
+      - 任务工作台与 Console 八页 v0.16: prototypes/kc-workbench/prototype.md
       - Agent Runner 值守看板顶部改版: prototypes/runner-watchboard/prototype.md
       - Console 运行时看板与模型评测基线: prototypes/prd-lifecycle-observability.md
       - 生命周期与执行器统一设置: prototypes/lifecycle-agent-matrix.md
@@ -116,7 +117,7 @@ nav:
       - 交付可靠性与 Agent 评测: project/agent-improvement.md
       - 路线历史: project/roadmap-history.md
   - 开发者:
-      - 评测与测试: dev/evaluation.md
+      - 评测、模型计价与预算: dev/evaluation.md
       - 评测集说明与样本意义: dev/evaluation-suite-rationale.md
-      - 等时限评测 CLI: dev/evaluation-ablation.md
+      - 等时限评测 CLI 与多组成本对比: dev/evaluation-ablation.md
       - 候选快照隔离: dev/evaluation-snapshot-isolation.md

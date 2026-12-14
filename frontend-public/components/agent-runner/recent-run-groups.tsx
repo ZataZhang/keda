@@ -60,14 +60,14 @@ export function RecentRunGroups({
         return (
           <details
             key={groupKey}
-            className="rounded-md border border-slate-200 dark:border-slate-700"
+            className="rounded-md border border-border"
           >
             <summary className="cursor-pointer px-3 py-3 text-sm marker:text-slate-400">
               <span className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <span className="font-medium">
                   {group.repoId} · Issue #{group.issueNumber}
                 </span>
-                <span className="basis-full pl-5 text-xs text-slate-600 dark:text-slate-300">
+                <span className="basis-full pl-5 text-xs text-muted-foreground">
                   {runWithIssueMetadata.issue_title ? (
                     runWithIssueMetadata.issue_url ? (
                       <a
@@ -90,19 +90,19 @@ export function RecentRunGroups({
                     <span>历史记录未保存任务标题</span>
                   )}
                 </span>
-                <span className="text-xs text-slate-500">
+                <span className="text-xs text-muted-foreground">
                   最近 {group.runs.length} 次运行
                 </span>
                 <OutcomeBadge outcome={latestRun.outcome} />
-                <span className="text-xs text-slate-500">
+                <span className="text-xs text-muted-foreground">
                   最近运行：{formatLocalDateTime(latestRun.started_at)}
                 </span>
               </span>
             </summary>
-            <div className="overflow-x-auto border-t border-slate-100 px-3 dark:border-slate-800">
+            <div className="overflow-x-auto border-t border-border px-3">
               <table className="w-full text-left text-sm">
                 <thead>
-                  <tr className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-700">
+                  <tr className="border-b border-border text-xs text-muted-foreground">
                     <th className="py-2 pr-3">运行时间</th>
                     <th className="py-2 pr-3">结果</th>
                     <th className="py-2 pr-3">触发</th>
@@ -115,9 +115,9 @@ export function RecentRunGroups({
                   {group.runs.map((run, index) => (
                     <tr
                       key={run.record_id ?? `${run.started_at}-${index}`}
-                      className="border-b border-slate-100 last:border-0 dark:border-slate-800"
+                      className="border-b border-border last:border-0"
                     >
-                      <td className="py-2 pr-3 font-mono text-[11px] text-slate-500">
+                      <td className="py-2 pr-3 font-mono text-[11px] text-muted-foreground">
                         {formatLocalDateTime(run.started_at)}
                       </td>
                       <td className="py-2 pr-3">
@@ -128,7 +128,7 @@ export function RecentRunGroups({
                           onClick={() => onSelectRun(run)}
                         >
                           <OutcomeBadge outcome={run.outcome} />
-                          <span className="text-xs text-slate-600 underline underline-offset-2 dark:text-slate-300">
+                          <span className="text-xs text-muted-foreground underline underline-offset-2">
                             查看详情
                           </span>
                         </button>
@@ -136,7 +136,7 @@ export function RecentRunGroups({
                       <td className="py-2 pr-3 text-xs">{run.trigger}</td>
                       <td className="py-2 pr-3 text-xs">{run.agent}</td>
                       <td className="py-2 pr-3 text-xs">
-                        {run.executors.length > 0
+                        {run.executors?.length
                           ? run.executors
                               .map((executorName) => EXECUTOR_LABELS.get(executorName) ?? executorName)
                               .join(" → ")

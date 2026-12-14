@@ -227,7 +227,7 @@ export function RunDetailDialog({
           {run !== null && (
             run.issue_title || run.issue_url ? (
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                <p className="font-medium text-slate-800 dark:text-slate-100">
+                <p className="font-medium text-foreground">
                   {run.issue_title || "任务标题未记录"}
                 </p>
                 {run.issue_url && (
@@ -243,7 +243,7 @@ export function RunDetailDialog({
                 )}
               </div>
             ) : (
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-muted-foreground">
                 这条历史记录生成时未保存任务标题和 GitHub 链接。
               </p>
             )
@@ -252,7 +252,7 @@ export function RunDetailDialog({
 
         {run !== null && (
           <div className="space-y-4">
-            <section className="rounded-md border border-slate-200 p-3 dark:border-slate-800">
+            <section className="rounded-md border border-border p-3">
               <div className="mb-3 flex flex-wrap items-center gap-2">
                 <Badge
                   variant={
@@ -265,26 +265,26 @@ export function RunDetailDialog({
                 >
                   {RUN_OUTCOME_LABELS[run.outcome]}
                 </Badge>
-                <span className="text-xs text-slate-600 dark:text-slate-300">
+                <span className="text-xs text-muted-foreground">
                   触发方式：{run.trigger}
                 </span>
-                <span className="text-xs text-slate-600 dark:text-slate-300">
+                <span className="text-xs text-muted-foreground">
                   Agent：{run.agent || "未记录"}
                 </span>
-                <span className="text-xs text-slate-600 dark:text-slate-300">
+                <span className="text-xs text-muted-foreground">
                   总耗时：{formatLifecycleDuration(run.duration_seconds)}
                 </span>
               </div>
 
               <dl className="mb-3 grid gap-2 text-xs sm:grid-cols-2">
                 <div>
-                  <dt className="text-slate-500">开始时间</dt>
+                  <dt className="text-muted-foreground">开始时间</dt>
                   <dd className="mt-0.5 font-mono">
                     {formatLocalDateTime(run.started_at)}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500">结束时间</dt>
+                  <dt className="text-muted-foreground">结束时间</dt>
                   <dd className="mt-0.5 font-mono">
                     {formatLocalDateTime(run.finished_at)}
                   </dd>
@@ -302,18 +302,18 @@ export function RunDetailDialog({
                   <h3 className="mt-1 text-sm font-semibold text-slate-950 dark:text-slate-50">
                     {failureExplanation.title}
                   </h3>
-                  <p className="mt-1 text-sm leading-6 text-slate-700 dark:text-slate-200">
+                  <p className="mt-1 text-sm leading-6 text-foreground">
                     {failureExplanation.explanation}
                   </p>
                   {failureExplanation.nextStep && (
-                    <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+                    <p className="mt-2 text-xs text-muted-foreground">
                       建议处理：{failureExplanation.nextStep}
                     </p>
                   )}
                 </div>
               ) : (
                 <div>
-                  <h3 className="mb-1 text-xs font-semibold text-slate-500">
+                  <h3 className="mb-1 text-xs font-semibold text-muted-foreground">
                     运行结果
                   </h3>
                   <p className="whitespace-pre-wrap break-words text-sm">
@@ -328,11 +328,11 @@ export function RunDetailDialog({
               )}
 
               {run.error_summary && (
-                <details className="mt-3 rounded border border-slate-200 px-3 py-2 dark:border-slate-700">
-                  <summary className="cursor-pointer text-xs font-medium text-slate-600 dark:text-slate-300">
+                <details className="mt-3 rounded border border-border px-3 py-2">
+                  <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
                     查看系统原始错误记录
                   </summary>
-                  <pre className="mt-2 whitespace-pre-wrap break-words text-xs leading-5 text-slate-600 dark:text-slate-300">
+                  <pre className="mt-2 whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">
                     {run.error_summary}
                   </pre>
                 </details>
@@ -342,11 +342,11 @@ export function RunDetailDialog({
             <section className="space-y-2">
               <div>
                 <h3 className="text-sm font-semibold">Agent 执行时间线</h3>
-                <p className="mt-1 text-xs leading-5 text-slate-500">
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">
                   按开始时间排列。每张卡片只表示该次 Agent 进程是否正常退出；整次运行结果和失败原因请看上方。
                 </p>
                 {invocationDetails.length > 0 && (
-                  <p className="mt-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <p className="mt-1 text-xs font-medium text-muted-foreground">
                     已记录 {invocationDetails.length} 次调用
                     {hasRecordedInvocationDuration
                       ? ` · Agent 调用累计耗时${hasUnrecordedInvocationDuration ? "至少" : ""} ${formatLifecycleDuration(recordedInvocationSeconds)}`
@@ -355,7 +355,7 @@ export function RunDetailDialog({
                 )}
               </div>
               {isLoading && (
-                <p className="text-sm text-slate-500">正在加载 Agent 调用…</p>
+                <p className="text-sm text-muted-foreground">正在加载 Agent 调用…</p>
               )}
               {loadError !== null && (
                 <p role="alert" className="text-sm text-red-700 dark:text-red-300">
@@ -363,7 +363,7 @@ export function RunDetailDialog({
                 </p>
               )}
               {!isLoading && loadError === null && invocationDetails.length === 0 && (
-                <p className="rounded-md border border-slate-200 p-3 text-sm text-slate-600 dark:border-slate-800 dark:text-slate-300">
+                <p className="rounded-md border border-border p-3 text-sm text-muted-foreground">
                   没有保存 Agent 调用明细。若任务在 Agent 启动前失败，这是正常情况；否则可能是历史记录不完整。
                 </p>
               )}
@@ -380,16 +380,16 @@ export function RunDetailDialog({
                 return (
                   <article
                     key={invocationDetail.invocation_id}
-                    className="rounded-md border border-slate-200 p-3 dark:border-slate-800"
+                    className="rounded-md border border-border p-3"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
-                        <p className="text-xs text-slate-500">第 {index + 1} 次调用</p>
+                        <p className="text-xs text-muted-foreground">第 {index + 1} 次调用</p>
                         <h4 className="mt-0.5 text-sm font-semibold">
                           {INVOCATION_PHASE_LABELS[invocationDetail.phase] ??
                             invocationDetail.phase}
                         </h4>
-                        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                        <p className="mt-1 text-xs text-muted-foreground">
                           {invocationDetail.executor || "Agent 未记录"}
                           {invocationDetail.role
                             ? ` · ${INVOCATION_ROLE_LABELS[invocationDetail.role] ?? invocationDetail.role}`
@@ -403,25 +403,25 @@ export function RunDetailDialog({
 
                     <dl className="mt-3 grid gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
                       <div>
-                        <dt className="text-slate-500">这次调用耗时</dt>
+                        <dt className="text-muted-foreground">这次调用耗时</dt>
                         <dd className="mt-0.5 font-medium">
                           {formatLifecycleDuration(invocationDetail.duration_seconds)}
                         </dd>
                       </div>
                       <div>
-                        <dt className="text-slate-500">模型</dt>
+                        <dt className="text-muted-foreground">模型</dt>
                         <dd className="mt-0.5 break-words font-medium">
                           {describeInvocationModel(invocationDetail)}
                         </dd>
                       </div>
                       <div>
-                        <dt className="text-slate-500">思考强度</dt>
+                        <dt className="text-muted-foreground">思考强度</dt>
                         <dd className="mt-0.5 break-words font-medium">
                           {describeInvocationReasoningEffort(invocationDetail)}
                         </dd>
                       </div>
                       <div>
-                        <dt className="text-slate-500">开始时间</dt>
+                        <dt className="text-muted-foreground">开始时间</dt>
                         <dd className="mt-0.5 font-mono">
                           {invocationDetail.started_at
                             ? formatLocalDateTime(invocationDetail.started_at)
@@ -429,7 +429,7 @@ export function RunDetailDialog({
                         </dd>
                       </div>
                       <div>
-                        <dt className="text-slate-500">结束时间</dt>
+                        <dt className="text-muted-foreground">结束时间</dt>
                         <dd className="mt-0.5 font-mono">
                           {invocationDetail.finished_at
                             ? formatLocalDateTime(invocationDetail.finished_at)
@@ -442,22 +442,22 @@ export function RunDetailDialog({
               })}
               {!isLoading && loadError === null &&
                 invocationDetails.length > 0 && attemptDetails.length === 0 && (
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-muted-foreground">
                     本次没有保存完整的生命周期阶段统计；上方只列出了已记录的 Agent 调用，不能据此拆分运行总耗时。
                   </p>
                 )}
             </section>
 
             {attemptDetails.length > 0 && (
-              <details className="rounded-md border border-slate-200 dark:border-slate-800">
+              <details className="rounded-md border border-border">
                 <summary className="cursor-pointer px-3 py-3 text-sm font-medium">
                   重试与生命周期阶段明细（技术记录）
                 </summary>
-                <div className="space-y-2 border-t border-slate-200 p-3 dark:border-slate-800">
+                <div className="space-y-2 border-t border-border p-3">
                   {attemptDetails.map((attemptDetail, index) => (
                     <article
                       key={`${attemptDetail.agent}-${attemptDetail.attempt_number}-${attemptDetail.started_at}-${index}`}
-                      className="rounded-md bg-slate-50 p-3 dark:bg-slate-900"
+                      className="rounded-md bg-muted/50 p-3"
                     >
                       <div className="mb-2 flex flex-wrap items-center gap-2">
                         <Badge
@@ -469,16 +469,16 @@ export function RunDetailDialog({
                         >
                           {attemptDetail.agent || "未知 Agent"} · {attemptDetail.failure_type}
                         </Badge>
-                        <span className="text-xs text-slate-500">
+                        <span className="text-xs text-muted-foreground">
                           第 {attemptDetail.attempt_number} 次 · 耗时：
                           {formatLifecycleDuration(attemptDetail.duration_seconds)}
                         </span>
-                        <span className="text-xs text-slate-500">
+                        <span className="text-xs text-muted-foreground">
                           {attemptDetail.failure_type === "success" ? "完成时间" : "结束时间"}：
                           {formatLocalDateTime(attemptDetail.finished_at)}
                         </span>
                         {attemptDetail.failure_type !== "success" && (
-                          <span className="text-xs text-slate-500">
+                          <span className="text-xs text-muted-foreground">
                             失败阶段：
                             {attemptDetail.failure_phase
                               ? (LIFECYCLE_PHASE_LABELS[attemptDetail.failure_phase] ??
@@ -488,15 +488,15 @@ export function RunDetailDialog({
                         )}
                       </div>
 
-                      <dl className="mb-3 grid gap-2 rounded bg-white p-2 text-xs dark:bg-slate-950 sm:grid-cols-2">
+                      <dl className="mb-3 grid gap-2 rounded bg-background p-2 text-xs sm:grid-cols-2">
                         <div>
-                          <dt className="text-slate-500">生效模型</dt>
+                          <dt className="text-muted-foreground">生效模型</dt>
                           <dd className="mt-0.5 break-all font-medium">
                             {attemptDetail.model || "未记录"}
                           </dd>
                         </div>
                         <div>
-                          <dt className="text-slate-500">模型预设</dt>
+                          <dt className="text-muted-foreground">模型预设</dt>
                           <dd className="mt-0.5 break-all font-medium">
                             {attemptDetail.preset || "未使用或未记录"}
                           </dd>
@@ -504,7 +504,7 @@ export function RunDetailDialog({
                       </dl>
 
                       {attemptDetail.phase_durations?.length ? (
-                        <div className="mb-3 divide-y divide-slate-200 rounded border border-slate-200 px-2 dark:divide-slate-700 dark:border-slate-700">
+                        <div className="mb-3 divide-y divide-border rounded border border-border px-2">
                           {attemptDetail.phase_durations.map((phaseDuration) => (
                             <div
                               key={phaseDuration.name}
@@ -514,14 +514,14 @@ export function RunDetailDialog({
                                 {LIFECYCLE_PHASE_LABELS[phaseDuration.name] ??
                                   phaseDuration.name}
                               </span>
-                              <span className="shrink-0 font-mono text-slate-600 dark:text-slate-300">
+                              <span className="shrink-0 font-mono text-muted-foreground">
                                 {formatLifecycleDuration(phaseDuration.seconds)}
                               </span>
                             </div>
                           ))}
                         </div>
                       ) : (
-                        <p className="mb-3 text-xs text-slate-500">
+                        <p className="mb-3 text-xs text-muted-foreground">
                           这条尝试没有保存阶段耗时。
                         </p>
                       )}

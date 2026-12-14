@@ -1,8 +1,15 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { TokenColumns } from "./token-columns"
+
+import { useMemo, useEffect } from "react"
 import { ChevronDown, ChevronRight } from "lucide-react"
 
+import Link from "next/link"
+import { sliceIssues } from "./ledger-slice"
+import { useConsoleFilters } from "@/lib/console-filters"
+import { includesTerms } from "@/lib/console-search"
+import { ExecutionUsageChart, estimateLedgerUsage } from "./execution-usage-chart"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -15,7 +22,6 @@ import { sumTokenUsageTotals } from "@/lib/token-usage"
 import { formatLocalDateTime } from "@/lib/utils"
 import type { IssueCostStatsIssue, ModelTokenPricing } from "@/lib/api/types"
 
-type IssueCostSortKey = "recent" | "cost" | "tokens" | "runs"
 type IssueStatusFilter = "all" | "blocked" | "failed" | "in_progress" | "completed" | "unknown"
 
 const ISSUE_STATUS_LABELS: Record<IssueStatusFilter, string> = {
@@ -27,7 +33,10 @@ const ISSUE_STATUS_LABELS: Record<IssueStatusFilter, string> = {
   unknown: "未知",
 }
 
-const ISSUE_STATUS_BADGES: Record<Exclude<IssueStatusFilter, "all">, "blocked" | "failed" | "running" | "ready" | "default"> = {
+const ISSUE_STATUS_BADGES: Record<
+  Exclude<IssueStatusFilter, "all">,
+  "blocked" | "failed" | "running" | "ready" | "default"
+> = {
   blocked: "blocked",
   failed: "failed",
   in_progress: "running",
@@ -67,41 +76,71 @@ export function IssueCostLedgerSection({
   truncatedRunHistory: boolean
   unlinkedInvocationCount: number
 }) {
-  const [searchQuery, setSearchQuery] = useState("")
-  const [sortKey, setSortKey] = useState<IssueCostSortKey>("recent")
-  const [expandedIssueKey, setExpandedIssueKey] = useState<string | null>(null)
-  const [expandedPanel, setExpandedPanel] = useState<"executions" | "models">("executions")
+  const { read, update } = useConsoleFilters()
+  const searchQuery = read("q"),
+    sortKey = read("sort") || "recent",
+    expandedIssueKey = read("issue")
+  const day = read("day"),
+    agent = read("agent"),
+    tokens = read("unit") === "tokens"
+  const expandedPanel = read("detail") === "models" ? "models" : "executions"
+  const setExpandedPanel = (name: string) => update({ detail: name === "models" ? name : "" })
+  useEffect(() => {
+    if (loading || !expandedIssueKey) return
+    const position = window.history.state?.ledgerPosition
+    if (!position || position.key !== location.search) return
+    const frame = requestAnimationFrame(() => {
+      const main = document.querySelector("main")
+      if (main) main.scrollTop = position.main
+      window.scrollTo(0, position.page)
+      window.history.replaceState({ ...window.history.state, ledgerPosition: null }, "")
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [expandedIssueKey, loading, issues.length])
 
-  const visibleIssues = useMemo(() => {
+  const matchedIssues = useMemo(() => {
     const normalizedSearch = searchQuery.trim().toLocaleLowerCase()
-    return issues
-      .filter((issue) => {
-        const matchesSearch =
-          normalizedSearch.length === 0 ||
-          `${issue.issue_number} ${issue.title} ${issue.repository_name} ${issue.repo_id}`
-            .toLocaleLowerCase()
-            .includes(normalizedSearch)
-        const matchesStatus =
-          statusFilter === "all" || issue.status_filters.includes(statusFilter)
-        return matchesSearch && matchesStatus
-      })
-      .sort((leftIssue, rightIssue) => {
+    return issues.filter((issue) => {
+      const matchesSearch = includesTerms(normalizedSearch, [
+        "#" + issue.issue_number,
+        issue.title,
+        issue.repository_name,
+        issue.repo_id,
+        ...issue.executions.map((run) => run.agent),
+      ])
+      const matchesStatus = statusFilter === "all" || issue.status_filters.includes(statusFilter)
+      return matchesSearch && matchesStatus
+    })
+  }, [issues, searchQuery, statusFilter])
+  const visibleIssues = useMemo(
+    () =>
+      [...sliceIssues(matchedIssues, day, agent)].sort((leftIssue, rightIssue) => {
         if (sortKey === "cost") {
           const leftCost = getIssueCost(leftIssue, pricingModels)
           const rightCost = getIssueCost(rightIssue, pricingModels)
           return rightCost - leftCost || compareRecentExecution(leftIssue, rightIssue)
         }
         if (sortKey === "tokens") {
-          return rightIssue.totals.total_tokens - leftIssue.totals.total_tokens ||
+          return (
+            rightIssue.totals.total_tokens - leftIssue.totals.total_tokens ||
             compareRecentExecution(leftIssue, rightIssue)
+          )
         }
         if (sortKey === "runs") {
-          return rightIssue.period_run_count - leftIssue.period_run_count ||
+          return (
+            rightIssue.period_run_count - leftIssue.period_run_count ||
             compareRecentExecution(leftIssue, rightIssue)
+          )
         }
         return compareRecentExecution(leftIssue, rightIssue)
-      })
-  }, [issues, pricingModels, searchQuery, sortKey, statusFilter])
+      }),
+    [matchedIssues, day, agent, pricingModels, sortKey]
+  )
+  const amounts = visibleIssues.map((issue) => estimateLedgerUsage(issue.model_usage, pricingModels))
+  const maximum = matchedIssues
+    .map((issue) => estimateLedgerUsage(issue.model_usage, pricingModels))
+    .reduce((value, a) => Math.max(value, tokens ? a.tokenCount : a.costUsd), 0)
+  const subtotal = amounts.reduce((sum, a) => sum + (tokens ? a.tokenCount : a.costUsd), 0)
 
   return (
     <Card className="gap-4" data-testid="stats-issue-ledger">
@@ -114,8 +153,8 @@ export function IssueCostLedgerSection({
           <Input
             className="h-8 min-w-48 flex-1 text-sm sm:max-w-sm"
             value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            placeholder="搜索 Issue 标题或编号"
+            onChange={(event) => update({ q: event.target.value })}
+            placeholder="搜索 Issue、仓库或执行器"
             aria-label="搜索 Issue 标题或编号"
           />
           <NativeSelect
@@ -125,13 +164,15 @@ export function IssueCostLedgerSection({
             aria-label="Issue 状态筛选"
           >
             {Object.entries(ISSUE_STATUS_LABELS).map(([statusKey, statusLabel]) => (
-              <option key={statusKey} value={statusKey}>{statusLabel}</option>
+              <option key={statusKey} value={statusKey}>
+                {statusLabel}
+              </option>
             ))}
           </NativeSelect>
           <NativeSelect
             className="h-8 min-w-36"
             value={sortKey}
-            onChange={(event) => setSortKey(event.target.value as IssueCostSortKey)}
+            onChange={(event) => update({ sort: event.target.value })}
             aria-label="Issue 排序方式"
           >
             <option value="recent">最近执行</option>
@@ -143,19 +184,56 @@ export function IssueCostLedgerSection({
       </CardHeader>
       <CardContent className="space-y-3">
         {unlinkedInvocationCount > 0 || truncatedRunHistory ? (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200" role="status" data-testid="stats-issue-coverage-warning">
+          <div
+            className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+            role="status"
+            data-testid="stats-issue-coverage-warning"
+          >
             {unlinkedInvocationCount > 0 ? (
               <p>{unlinkedInvocationCount} 条调用记录无法关联到期间内的执行，未分摊到 Issue。</p>
             ) : null}
             {truncatedRunHistory ? <p>运行历史达到读取上限，当前账本可能不完整。</p> : null}
           </div>
         ) : null}
-        {error ? <p className="rounded-lg border border-red-200 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:text-red-300" role="alert">Issue 账本读取失败：{error}</p> : null}
+        {error ? (
+          <p
+            className="rounded-lg border border-red-200 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:text-red-300"
+            role="alert"
+          >
+            Issue 账本读取失败：{error}
+          </p>
+        ) : null}
+        {!error && (
+          <ExecutionUsageChart
+            issues={matchedIssues}
+            prices={pricingModels}
+            selection={{ day, agent, tokens }}
+            change={update}
+          />
+        )}
+        {(day || agent) && (
+          <div className="flex items-center gap-4 text-sm">
+            <Button size="sm" variant="secondary" onClick={() => update({ agent: "", day: "" })}>
+              {day || agent} ×
+            </Button>
+            {visibleIssues.length} 项 · 已知小计{" "}
+            {amounts.some((a) => (tokens ? a.usageCount : a.pricedTokenCount))
+              ? tokens
+                ? formatTokenCount(subtotal) + " Token"
+                : formatUsdCost(subtotal)
+              : "—"}
+          </div>
+        )}
         {loading && issues.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground">正在读取 Issue 账本…</p>
         ) : visibleIssues.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground" data-testid="stats-issue-ledger-empty">
-            {issues.length === 0 ? "当前仓库没有可显示的 workflow Issue 或期间运行记录。" : "没有符合搜索和状态条件的 Issue。"}
+          <p
+            className="py-8 text-center text-sm text-muted-foreground"
+            data-testid="stats-issue-ledger-empty"
+          >
+            {issues.length === 0
+              ? "当前仓库没有可显示的 workflow Issue 或期间运行记录。"
+              : "没有符合搜索和状态条件的 Issue。"}
           </p>
         ) : (
           <div className="overflow-x-auto rounded-lg border">
@@ -173,18 +251,23 @@ export function IssueCostLedgerSection({
                 </tr>
               </thead>
               <tbody>
-                {visibleIssues.map((issue) => {
+                {visibleIssues.map((issue, index) => {
                   const issueKey = `${issue.repo_id}#${issue.issue_number}`
                   const isExpanded = expandedIssueKey === issueKey
                   return (
                     <IssueLedgerRows
+                      proportion={
+                        maximum
+                          ? (tokens ? amounts[index].tokenCount : amounts[index].costUsd) / maximum
+                          : 0
+                      }
                       key={issueKey}
                       issue={issue}
                       isExpanded={isExpanded}
                       expandedPanel={expandedPanel}
                       pricingModels={pricingModels}
                       onToggle={() => {
-                        setExpandedIssueKey(isExpanded ? null : issueKey)
+                        update({ issue: isExpanded ? "" : issueKey })
                         setExpandedPanel("executions")
                       }}
                       onPanelChange={setExpandedPanel}
@@ -202,6 +285,7 @@ export function IssueCostLedgerSection({
 
 /** 绘制一条 Issue 汇总行及其可展开的执行、模型详情。 */
 function IssueLedgerRows({
+  proportion,
   issue,
   isExpanded,
   expandedPanel,
@@ -209,6 +293,7 @@ function IssueLedgerRows({
   onToggle,
   onPanelChange,
 }: {
+  proportion: number
   issue: IssueCostStatsIssue
   isExpanded: boolean
   expandedPanel: "executions" | "models"
@@ -230,40 +315,115 @@ function IssueLedgerRows({
             onClick={onToggle}
             data-testid={`stats-issue-expand-${issue.repo_id}-${issue.issue_number}`}
           >
-            {isExpanded ? <ChevronDown aria-hidden="true" size={14} /> : <ChevronRight aria-hidden="true" size={14} />}
+            {isExpanded ? (
+              <ChevronDown aria-hidden="true" size={14} />
+            ) : (
+              <ChevronRight aria-hidden="true" size={14} />
+            )}
           </Button>
         </td>
         <td className="px-3 py-2 font-medium">{issue.repository_name}</td>
         <td className="px-3 py-2 font-mono text-xs">
           {issue.issue_url ? (
-            <a href={issue.issue_url} target="_blank" rel="noreferrer" onClick={handleExternalLinkClick} className="text-sky-700 hover:underline dark:text-sky-300">
+            <a
+              href={issue.issue_url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={handleExternalLinkClick}
+              className="text-sky-700 hover:underline dark:text-sky-300"
+            >
               #{issue.issue_number}
             </a>
-          ) : `#${issue.issue_number}`}
+          ) : (
+            `#${issue.issue_number}`
+          )}
         </td>
-        <td className="max-w-[300px] truncate px-3 py-2" title={issue.title || undefined}>{issue.title || "—"}</td>
+        <td className="max-w-[300px] truncate px-3 py-2" title={issue.title || undefined}>
+          {issue.title || "—"}
+        </td>
         <td className="px-3 py-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant={ISSUE_STATUS_BADGES[status] ?? "default"}>{ISSUE_STATUS_LABELS[status] ?? "未知"}</Badge>
-            {!issue.period_data_available ? <span className="text-[11px] leading-4 text-muted-foreground">无期间数据</span> : null}
+            <Badge variant={ISSUE_STATUS_BADGES[status] ?? "default"}>
+              {ISSUE_STATUS_LABELS[status] ?? "未知"}
+            </Badge>
+            {!issue.period_data_available ? (
+              <span className="text-[11px] leading-4 text-muted-foreground">无期间数据</span>
+            ) : null}
           </div>
         </td>
         <td className="px-3 py-2 text-right tabular-nums">{issue.period_run_count}</td>
         <td className="px-3 py-2 text-right tabular-nums">{formatTokenCount(issue.totals.total_tokens)}</td>
-        <td className="px-3 py-2 text-right font-medium tabular-nums">{formatIssueCost(issue, pricingModels)}</td>
+        <td className="px-3 py-2 text-right font-medium tabular-nums">
+          {formatIssueCost(issue, pricingModels)}
+          <span
+            className="mt-1 ml-auto block h-1 rounded bg-primary/60"
+            style={{ width: proportion * 100 + "%" }}
+          />
+        </td>
       </tr>
       {isExpanded ? (
         <tr className="border-t bg-muted/10">
           <td colSpan={8} className="px-4 py-3">
-            <div id={`stats-issue-expansion-${issue.repo_id}-${issue.issue_number}`} data-testid={`stats-issue-expansion-${issue.repo_id}-${issue.issue_number}`}>
-              <div className="mb-3 flex gap-1 border-b" role="tablist" aria-label={`${issue.repo_id} Issue #${issue.issue_number} 明细`}>
-                <button type="button" role="tab" aria-selected={expandedPanel === "executions"} className={detailTabClass(expandedPanel === "executions")} onClick={() => onPanelChange("executions")} data-testid="stats-issue-detail-tab-executions">执行记录</button>
-                <button type="button" role="tab" aria-selected={expandedPanel === "models"} className={detailTabClass(expandedPanel === "models")} onClick={() => onPanelChange("models")} data-testid="stats-issue-detail-tab-models">模型用量</button>
+            <div
+              id={`stats-issue-expansion-${issue.repo_id}-${issue.issue_number}`}
+              data-testid={`stats-issue-expansion-${issue.repo_id}-${issue.issue_number}`}
+            >
+              <div
+                className="mb-3 flex gap-1 border-b"
+                role="tablist"
+                aria-label={`${issue.repo_id} Issue #${issue.issue_number} 明细`}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={expandedPanel === "executions"}
+                  className={detailTabClass(expandedPanel === "executions")}
+                  onClick={() => onPanelChange("executions")}
+                  data-testid="stats-issue-detail-tab-executions"
+                >
+                  执行记录
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={expandedPanel === "models"}
+                  className={detailTabClass(expandedPanel === "models")}
+                  onClick={() => onPanelChange("models")}
+                  data-testid="stats-issue-detail-tab-models"
+                >
+                  模型用量
+                </button>
               </div>
+              <Link
+                onClick={() =>
+                  window.history.replaceState(
+                    {
+                      ...window.history.state,
+                      ledgerPosition: {
+                        main: document.querySelector("main")?.scrollTop ?? 0,
+                        page: window.scrollY,
+                        key: location.search,
+                      },
+                    },
+                    ""
+                  )
+                }
+                className="mb-3 inline-block text-xs text-primary hover:underline"
+                href={{
+                  pathname: "/app/dashboard/",
+                  query: { task: issue.repo_id + "#" + issue.issue_number },
+                }}
+              >
+                查看当前任务 ↗
+              </Link>
               {expandedPanel === "executions" ? (
                 <ExecutionUsageTable issue={issue} pricingModels={pricingModels} />
               ) : (
-                <ModelUsageTable modelUsage={issue.model_usage} pricingModels={pricingModels} emptyLabel="当前 Issue 没有可关联的模型用量；无法关联的记录不会分摊到 Issue。" />
+                <ModelUsageTable
+                  modelUsage={issue.model_usage}
+                  pricingModels={pricingModels}
+                  emptyLabel="当前 Issue 没有可关联的模型用量；无法关联的记录不会分摊到 Issue。"
+                />
               )}
             </div>
           </td>
@@ -274,37 +434,97 @@ function IssueLedgerRows({
 }
 
 /** 展示 Issue 期间内的执行结果、Token、估价与缺失 usage。 */
-function ExecutionUsageTable({ issue, pricingModels }: { issue: IssueCostStatsIssue; pricingModels: ModelTokenPricing[] }) {
+function ExecutionUsageTable({
+  issue,
+  pricingModels,
+}: {
+  issue: IssueCostStatsIssue
+  pricingModels: ModelTokenPricing[]
+}) {
   if (issue.executions.length === 0) {
-    return <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">该 Issue 在所选期间没有本机运行记录。</p>
+    return (
+      <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">
+        该 Issue 在所选期间没有本机运行记录。
+      </p>
+    )
   }
   return (
     <div className="overflow-x-auto rounded-lg border">
       <table className="w-full min-w-[620px] text-left text-sm" data-testid="stats-issue-executions">
-        <thead className="bg-muted/30 text-xs text-muted-foreground"><tr><th className="px-3 py-2 font-medium">执行</th><th className="px-3 py-2 font-medium">结果</th><th className="px-3 py-2 font-medium">开始时间</th><th className="px-3 py-2 text-right font-medium">Token</th><th className="px-3 py-2 text-right font-medium">费用（USD）</th></tr></thead>
+        <thead className="bg-muted/30 text-xs text-muted-foreground">
+          <tr>
+            <th className="px-3 py-2 font-medium">执行</th>
+            <th className="px-3 py-2 font-medium">结果</th>
+            <th className="px-3 py-2 font-medium">开始时间</th>
+            <th className="px-3 py-2 text-right font-medium">Token</th>
+            <th className="px-3 py-2 text-right font-medium">费用（USD）</th>
+          </tr>
+        </thead>
         <tbody>
           {issue.executions.map((execution, index) => {
-            const executionTotals = sumTokenUsageTotals(execution.model_usage.map((modelUsage) => modelUsage.totals))
-            const executionEstimate = estimateModelUsageCost(Object.fromEntries(execution.model_usage.map((modelUsage) => [modelUsage.model_id, modelUsage.totals])), pricingModels)
-            const outcomeLabel = execution.outcome === "completed" ? "已完成" : execution.outcome === "failed" ? "失败" : execution.outcome === "blocked" ? "阻塞" : execution.outcome
-            const outcomeVariant = execution.outcome === "completed" ? "ready" : execution.outcome === "failed" ? "failed" : execution.outcome === "blocked" ? "blocked" : "default"
+            const executionTotals = sumTokenUsageTotals(
+              execution.model_usage.map((modelUsage) => modelUsage.totals)
+            )
+            const executionEstimate = estimateLedgerUsage(execution.model_usage, pricingModels)
+            const outcomeLabel =
+              execution.outcome === "completed"
+                ? "已完成"
+                : execution.outcome === "failed"
+                  ? "失败"
+                  : execution.outcome === "blocked"
+                    ? "阻塞"
+                    : execution.outcome
+            const outcomeVariant =
+              execution.outcome === "completed"
+                ? "ready"
+                : execution.outcome === "failed"
+                  ? "failed"
+                  : execution.outcome === "blocked"
+                    ? "blocked"
+                    : "default"
             const baseCostLabel = formatEstimate(executionEstimate)
-            const costLabel = (execution.missing_usage_count > 0 || issue.truncated) && executionEstimate.pricedTokenCount > 0 && executionEstimate.unpricedModelIds.length === 0
-              ? `${baseCostLabel} · 部分计价`
-              : baseCostLabel
+            const costLabel =
+              (execution.missing_usage_count > 0 || issue.truncated) &&
+              executionEstimate.pricedTokenCount > 0 &&
+              executionEstimate.unpricedModelIds.length === 0
+                ? `${baseCostLabel} · 部分计价`
+                : baseCostLabel
             return (
               <tr key={execution.execution_id} className="border-t" data-testid="stats-issue-execution-row">
-                <td className="px-3 py-2.5 font-mono text-xs">#{index + 1}<span className="ml-2 text-muted-foreground">{execution.agent}</span></td>
-                <td className="px-3 py-2.5"><Badge variant={outcomeVariant}>{outcomeLabel}</Badge>{execution.error_summary ? <span className="ml-2 text-xs text-muted-foreground" title={execution.error_summary}>{execution.error_summary}</span> : null}</td>
-                <td className="px-3 py-2.5 text-xs tabular-nums" title={execution.started_at}>{formatLocalDateTime(execution.started_at)}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{formatTokenCount(executionTotals.total_tokens)}{execution.missing_usage_count > 0 ? <span className="ml-1 text-[11px] leading-4 text-amber-700 dark:text-amber-400">用量缺失 {execution.missing_usage_count}</span> : null}</td>
+                <td className="px-3 py-2.5 font-mono text-xs">
+                  #{index + 1}
+                  <span className="ml-2 text-muted-foreground">{execution.agent}</span>
+                </td>
+                <td className="px-3 py-2.5">
+                  <Badge variant={outcomeVariant}>{outcomeLabel}</Badge>
+                  {execution.error_summary ? (
+                    <span className="ml-2 text-xs text-muted-foreground" title={execution.error_summary}>
+                      {execution.error_summary}
+                    </span>
+                  ) : null}
+                </td>
+                <td className="px-3 py-2.5 text-xs tabular-nums" title={execution.started_at}>
+                  {formatLocalDateTime(execution.started_at)}
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums">
+                  {formatTokenCount(executionTotals.total_tokens)}
+                  {execution.missing_usage_count > 0 ? (
+                    <span className="ml-1 text-[11px] leading-4 text-amber-700 dark:text-amber-400">
+                      用量缺失 {execution.missing_usage_count}
+                    </span>
+                  ) : null}
+                </td>
                 <td className="px-3 py-2.5 text-right text-xs font-medium tabular-nums">{costLabel}</td>
               </tr>
             )
           })}
         </tbody>
       </table>
-      {issue.truncated ? <p className="border-t px-3 py-2 text-xs text-amber-800 dark:text-amber-300">调用历史达到读取上限，本 Issue 明细可能不完整。</p> : null}
+      {issue.truncated ? (
+        <p className="border-t px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+          调用历史达到读取上限，本 Issue 明细可能不完整。
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -320,24 +540,56 @@ export function ModelUsageTable({
   emptyLabel: string
 }) {
   if (modelUsage.length === 0) {
-    return <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">{emptyLabel}</p>
+    return (
+      <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">
+        {emptyLabel}
+      </p>
+    )
   }
   return (
     <div className="overflow-x-auto rounded-lg border">
       <table className="w-full min-w-[760px] text-left text-sm" data-testid="stats-issue-model-usage">
-        <thead className="bg-muted/30 text-xs text-muted-foreground"><tr><th className="px-3 py-2 font-medium">模型</th><th className="px-3 py-2 text-right font-medium">输入</th><th className="px-3 py-2 text-right font-medium">输出</th><th className="px-3 py-2 text-right font-medium">缓存读</th><th className="px-3 py-2 text-right font-medium">缓存写</th><th className="px-3 py-2 text-right font-medium">Token 总量</th><th className="px-3 py-2 text-right font-medium">估算费用（USD）</th></tr></thead>
+        <thead className="bg-muted/30 text-xs text-muted-foreground">
+          <tr>
+            <th className="px-3 py-2 font-medium">模型</th>
+            <TokenColumns />
+            <th className="px-3 py-2 text-right font-medium">Token 总量</th>
+            <th className="px-3 py-2 text-right font-medium">估算费用（USD）</th>
+          </tr>
+        </thead>
         <tbody>
           {modelUsage.map((usageRow) => {
             const estimate = estimateModelUsageCost({ [usageRow.model_id]: usageRow.totals }, pricingModels)
             return (
               <tr key={usageRow.model_id} className="border-t">
-                <td className="px-3 py-2.5 font-medium">{usageRow.model_id === "unknown" ? <Badge variant="warning">未识别模型</Badge> : usageRow.model_id}{usageRow.configuration_fallback_count > 0 ? <span className="ml-2 text-xs font-normal text-muted-foreground">含配置估价</span> : null}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{formatTokenCount(usageRow.totals.input_tokens)}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{formatTokenCount(usageRow.totals.output_tokens)}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{formatTokenCount(usageRow.totals.cache_read_input_tokens)}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{formatTokenCount(usageRow.totals.cache_creation_input_tokens)}</td>
-                <td className="px-3 py-2.5 text-right font-semibold tabular-nums">{formatTokenCount(usageRow.totals.total_tokens)}</td>
-                <td className="px-3 py-2.5 text-right text-xs font-medium tabular-nums">{formatEstimate(estimate)}</td>
+                <td className="px-3 py-2.5 font-medium">
+                  {usageRow.model_id === "unknown" ? (
+                    <Badge variant="warning">未识别模型</Badge>
+                  ) : (
+                    usageRow.model_id
+                  )}
+                  {usageRow.configuration_fallback_count > 0 ? (
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">含配置估价</span>
+                  ) : null}
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums">
+                  {formatTokenCount(usageRow.totals.input_tokens)}
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums">
+                  {formatTokenCount(usageRow.totals.output_tokens)}
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums">
+                  {formatTokenCount(usageRow.totals.cache_read_input_tokens)}
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums">
+                  {formatTokenCount(usageRow.totals.cache_creation_input_tokens)}
+                </td>
+                <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
+                  {formatTokenCount(usageRow.totals.total_tokens)}
+                </td>
+                <td className="px-3 py-2.5 text-right text-xs font-medium tabular-nums">
+                  {formatEstimate(estimate)}
+                </td>
               </tr>
             )
           })}
@@ -348,9 +600,9 @@ export function ModelUsageTable({
 }
 
 /** 格式化 Issue 的估价，并区分无估价与部分计价。 */
-function formatIssueCost(issue: IssueCostStatsIssue, pricingModels: ModelTokenPricing[]): string {
+export function formatIssueCost(issue: IssueCostStatsIssue, pricingModels: ModelTokenPricing[]): string {
   if (!issue.period_data_available || issue.totals.usage_count === 0) return "暂无估价"
-  const estimate = estimateModelUsageCost(Object.fromEntries(issue.model_usage.map((modelUsage) => [modelUsage.model_id, modelUsage.totals])), pricingModels)
+  const estimate = estimateLedgerUsage(issue.model_usage, pricingModels)
   if (estimate.tokenCount === 0) return "用量上报为 0"
   if (estimate.unpricedModelIds.length > 0 && estimate.pricedTokenCount === 0) return "暂无估价"
   const isPartial = estimate.unpricedModelIds.length > 0 || issue.missing_usage_count > 0 || issue.truncated
@@ -367,7 +619,7 @@ function formatEstimate(estimate: ReturnType<typeof estimateModelUsageCost>): st
 
 /** 返回可确认的 Issue 费用，用于费用排序。 */
 function getIssueCost(issue: IssueCostStatsIssue, pricingModels: ModelTokenPricing[]): number {
-  return estimateModelUsageCost(Object.fromEntries(issue.model_usage.map((modelUsage) => [modelUsage.model_id, modelUsage.totals])), pricingModels).costUsd
+  return estimateLedgerUsage(issue.model_usage, pricingModels).costUsd
 }
 
 /** 按最新执行时间降序排列，时间相同时按 Issue 编号排序。 */

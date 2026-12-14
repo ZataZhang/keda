@@ -46,6 +46,7 @@ class RunSpec:
     review_preset: str | None = None
     implementation_model: ModelSelection | None = None
     alternate_review_model: ModelSelection | None = None
+    prd_skill_path: Path | None = None
 
 
 @dataclass(frozen=True)

@@ -617,6 +617,10 @@ def test_old_workflow_run_table_migrates_without_losing_issue_history(tmp_path: 
         }
         foreign_key_errors = connection.execute("PRAGMA foreign_key_check").fetchall()
     assert migrated_run is not None
+    assert migrated_store.list_runs(limit=1, offset=0) == (migrated_run,)
+    assert not migrated_store.list_runs(limit=1, offset=1)
+    with pytest.raises(ValueError, match="offset"):
+        migrated_store.list_runs(offset=-1)
     assert migrated_run.issue_number == 555
     assert issue_number_column[3] == 0
     assert migrated_run.frozen_definition == workflow_definition
@@ -653,12 +657,19 @@ def test_standalone_content_agent_maps_and_exposes_structured_output(
     """独立内容节点使用与 Issue 运行相同的结构化结果规则。"""
     from backend.engines.agent_runner import workflow_local_capabilities
 
+    from backend.core.shared.models.agent_runner_execution import TokenUsage
+
     target, response, result, output_key = case
     monkeypatch.setattr(
         workflow_local_capabilities,
         "run_agent_with_prompt",
         lambda *args, **kwargs: SimpleNamespace(
-            stdout=response, stderr="", return_code=0, output_protocol="plain"
+            stdout=response,
+            stderr="",
+            return_code=0,
+            output_protocol="plain",
+            token_usage=TokenUsage(input_tokens=10, output_tokens=2),
+            reported_model="sample",
         ),
     )
     node = WorkflowNode(
@@ -678,6 +689,7 @@ def test_standalone_content_agent_maps_and_exposes_structured_output(
         context, {"role": "content_generation", "agent": "stub"}, SimpleNamespace(), object()
     )
     assert outcome.result == result
+    assert outcome.outputs["invocation_usage"]["totals"]["total_tokens"] == 12
     if output_key is not None:
         assert output_key in outcome.outputs
 

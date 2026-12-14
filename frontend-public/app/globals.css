@@ -248,3 +248,41 @@
 .prd-markdown hr {
   border-color: var(--border);
 }
+
+/* 分栏默认保留任务区高度，可从看板控制展开原有同步和监控入口。 */
+.runtime-console:has([data-task-focus="true"]) > :is([data-slot="console-page-header"], [aria-label="看板视图与同步操作"], [data-testid="runner-status-bar"]) {
+  display: none;
+}
+
+/* 小屏保留用户选择的字段，按行排列，避免桌面列宽把标题和外链推到屏外。 */
+@media (width < 48rem) {
+  .runtime-console [data-testid="runner-status-bar"] {
+    height: 2.5rem;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .runtime-console [data-testid="runner-status-bar"] > * {
+    flex-shrink: 0;
+  }
+  .task-grid-head,
+  .task-grid-body {
+    min-width: 0 !important;
+  }
+  .task-grid-head,
+  .task-row-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .task-grid-head [role="separator"],
+  .task-grid-head > :not([data-fields~="status"], [data-fields~="origin"]) {
+    display: none;
+  }
+  .task-row-grid {
+    row-gap: 0.625rem;
+    padding-block: 1rem;
+    overflow-wrap: anywhere;
+  }
+  .task-row-grid :is([data-field="title"], [data-field="links"], [data-field="labels"]) {
+    grid-column: 1 / -1;
+  }
+}

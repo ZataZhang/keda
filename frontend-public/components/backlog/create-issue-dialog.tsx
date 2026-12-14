@@ -18,9 +18,12 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import type { BacklogPrd } from "@/lib/api/types";
+import { NativeSelect } from "@/components/ui/native-select";
 import { createIssueFromPrompt } from "@/lib/api/console";
 
 interface CreateIssueDialogProps {
+  candidates?: BacklogPrd[];
   repoId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -41,13 +44,17 @@ const ISSUE_TYPES = ["feature", "bug"] as const;
 export function CreateIssueDialog({
   repoId,
   open,
+  candidates,
   onOpenChange,
   onCreated,
 }: CreateIssueDialogProps) {
+  const [priority, rank] = useState(""),
+    [parent, depend] = useState("");
   const [prompt, setPrompt] = useState("");
   const [issueType, setIssueType] = useState<(typeof ISSUE_TYPES)[number]>("feature");
   const [submitting, setSubmitting] = useState(false);
 
+  /** 根据当前提示词提交建单请求。 */
   async function submit() {
     const text = prompt.trim();
     if (!text) {
@@ -57,12 +64,16 @@ export function CreateIssueDialog({
     setSubmitting(true);
     try {
       const created = await createIssueFromPrompt(repoId, {
-        prompt_text: text,
+        prompt_text: [text, priority && "建议优先级：" + priority, parent && "交付前置：" + parent]
+          .filter(Boolean)
+          .join("\n"),
         issue_type: issueType,
       });
       toast.success(`已创建 Issue #${created.number}（未入队）。`);
       onCreated?.(created.number, created.issue_url);
       setPrompt("");
+      rank("");
+      depend("");
       setIssueType("feature");
       onOpenChange(false);
     } catch (error: unknown) {
@@ -101,9 +112,7 @@ export function CreateIssueDialog({
               id="issue-type"
               className="h-8 rounded-md border border-slate-200 bg-white px-2 text-sm dark:border-slate-800 dark:bg-slate-950"
               value={issueType}
-              onChange={(event) =>
-                setIssueType(event.target.value as (typeof ISSUE_TYPES)[number])
-              }
+              onChange={(event) => setIssueType(event.target.value as (typeof ISSUE_TYPES)[number])}
             >
               {ISSUE_TYPES.map((type) => (
                 <option key={type} value={type}>
@@ -112,17 +121,49 @@ export function CreateIssueDialog({
               ))}
             </select>
           </div>
+          {candidates && (
+            <>
+              <p className="text-xs text-muted-foreground">
+                目标仓库 {repoId} · 以下信息写入需求描述，调度依赖以生成的 PRD 为准。
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <NativeSelect
+                  aria-label="建议优先级"
+                  value={priority}
+                  onChange={(e) => rank(e.target.value)}
+                >
+                  <option value="">不指定优先级</option>
+                  {["P0", "P1", "P2", "P3"].map((value) => (
+                    <option key={value}>{value}</option>
+                  ))}
+                </NativeSelect>
+                <NativeSelect
+                  className="min-w-0 flex-1"
+                  aria-label="交付前置"
+                  value={parent}
+                  onChange={(e) => depend(e.target.value)}
+                >
+                  <option value="">无前置任务</option>
+                  {candidates.map((prd) => (
+                    <option
+                      key={prd.prd_path}
+                      value={prd.issue_number ? "#" + prd.issue_number : prd.prd_path}
+                    >
+                      {prd.issue_number ? "#" + prd.issue_number + " " : ""}
+                      {prd.title}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+            </>
+          )}
         </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
             取消
           </Button>
-          <Button
-            data-testid="create-issue-submit"
-            onClick={() => void submit()}
-            disabled={submitting}
-          >
+          <Button data-testid="create-issue-submit" onClick={() => void submit()} disabled={submitting}>
             {submitting ? "创建中…" : "创建 Issue"}
           </Button>
         </DialogFooter>

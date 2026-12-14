@@ -98,6 +98,7 @@ class BuildRunSnapshotInput:
     execution_presets: Mapping[str, Mapping[str, Any]]
     repeats: int = 1
     include_holdout: bool = False
+    case_id: str | None = None
     calibrated_case_ids: Sequence[str] = ()
     calibrated_case_bases: Mapping[str, Mapping[str, str]] | None = None
 
@@ -168,6 +169,16 @@ def build_run_snapshot(
         for case in suite.cases
         if calibration_run or include_holdout or case.split != "holdout"
     ]
+    if request.case_id is not None:
+        if calibration_run or include_holdout or judge_preset_names:
+            problems.append("单题重跑仅允许公开开发题，不接受校准、留出题或评审")
+        if len(execution_preset_names) != 1 or repeats != 1:
+            problems.append("单题重跑仅允许一个执行预设和一次执行")
+        selected_cases = [
+            case
+            for case in selected_cases
+            if case.case_id == request.case_id and case.split == "dev"
+        ]
     if not selected_cases:
         problems.append("所选评测范围没有可执行题目")
     if calibration_run and not suite.requires_calibration:

@@ -240,6 +240,8 @@ cases:
     )
 
     def fake_execute_cell(cell):
+        if cell.arm not in ("noop", "gold"):
+            assert cell.run.prd_skill_path == skill_path
         time.sleep(0.12)
         record = {
             "case": cell.case_id,
@@ -282,3 +284,44 @@ cases:
     assert any(line.startswith("[eval] 开始 hb-fixture") for line in rendered)
     assert any(line.startswith("[eval] 心跳 ") and "运行中：" in line for line in rendered)
     assert any("[6/6] 完成 task-one" in line for line in rendered)
+
+    # 保留真实调度、汇总和持久化，仅替换模型进程与本机数据库位置。
+    from dataclasses import replace
+    from backend.core.shared.models.agent_model_preset import ModelSelection
+    from backend.infrastructure.persistence.console_store import SqliteConsoleStore
+
+    store = SqliteConsoleStore(tmp_path / "console.db")
+    monkeypatch.setattr(matrix_module.service, "create_console_store", lambda: store)
+    selection = ModelSelection(
+        agent="codex", model="test", reasoning_effort="low", preset_name="mock"
+    )
+    monkeypatch.setattr(
+        matrix_module,
+        "_freeze_models",
+        lambda spec, _: replace(spec, implementation_model=selection),
+    )
+    request = matrix_module.BenchmarkRequest(
+        mode="run",
+        repo=repo,
+        output=tmp_path / "comparison",
+        suite="hb-fixture",
+        concurrency=2,
+        live=True,
+        calibration=tmp_path / "out",
+    )
+    skill_path = tmp_path / "prd" / "SKILL.md"
+    monkeypatch.setenv("KEDACODE_PRD_SKILL_PATH", str(skill_path))
+    with pytest.raises(ValueError, match="PRD 规范预检失败"):
+        matrix_module.run_benchmark(request)
+    assert not request.output.exists()
+    from tests.test_prd_skill_preflight import _skill_fixture
+    from backend.core.shared.prd_machine_contract import SUPPORTED_MACHINE_CONTRACT_VERSIONS
+
+    _skill_fixture(
+        tmp_path, f"Machine-Contract-Version: {max(SUPPORTED_MACHINE_CONTRACT_VERSIONS)}\n"
+    )
+    _, successful = matrix_module.run_benchmark(request)
+    assert successful
+    index = store.list_experiments()
+    assert len(index) == 1 and index[0]["preset"] == "mock"
+    assert len(store.get_experiment(index[0]["experiment_id"])["records"]) == 3

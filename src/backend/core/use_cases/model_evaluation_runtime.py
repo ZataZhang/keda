@@ -11,6 +11,9 @@ from __future__ import annotations
 
 from backend.engines.model_evaluation.service import (
     EvaluationActionError,
+    get_experiment,
+    list_experiments,
+    prepare_with_agent,
     cancel_run,
     create_run,
     delete_run,
@@ -26,6 +29,9 @@ from backend.engines.model_evaluation.service import (
 
 __all__ = [
     "EvaluationActionError",
+    "get_experiment",
+    "list_experiments",
+    "prepare_with_agent",
     "cancel_run",
     "create_run",
     "delete_run",

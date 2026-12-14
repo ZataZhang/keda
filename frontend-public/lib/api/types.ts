@@ -356,6 +356,7 @@ export type RunAttemptDetailEntry = {
 };
 
 export type RunInvocationDetailEntry = {
+  log_attempt_id?: string | null;
   profile?: string | null;
   failure_category?: string | null;
   invocation_id: string;
@@ -1274,6 +1275,7 @@ export type AgentLabelEntry = {
 
 /** agent 标签列表视图。 */
 export type AgentLabelsView = {
+  defaults?: AgentLabelEntry[];
   labels: AgentLabelEntry[];
 };
 
@@ -1607,6 +1609,9 @@ export type EvaluationSuiteEntry = {
 
 /** run 内冻结的执行/评审预设快照。 */
 export type EvaluationPresetSnapshot = {
+  agent_timeout_seconds?: number;
+  price_snapshot?: ModelTokenPricing | null;
+  budget?: Pick<TokenUsageTotals, "input_tokens"|"output_tokens"|"cache_read_input_tokens"|"cache_creation_input_tokens"> & {limit_usd?:number};
   preset_name: string;
   agent?: string;
   model?: string | null;
@@ -1809,6 +1814,7 @@ export type RuntimePipelineStage =
  * 走现有 progress 契约取数，避免出现第二份检测实现。
  */
 export type RuntimeTaskEntry = {
+  head_sha?: string | null;
   /** 等待原因来自最近监督动作与当前标签；缺失时保守显示待再次检查。 */
   dependency_issues?: number[];
   dependency_sequence?: "via-main" | "stack" | null;

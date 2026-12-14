@@ -915,6 +915,12 @@ test.describe('console pages smoke (mocked API)', () => {
     await expect(page.getByRole('heading', { name: '项目接入' })).toBeVisible()
     await expect(page.getByText('/Users/me/code/keda')).toBeVisible()
     await expect(page.getByText('retry_failed')).toBeVisible()
+    await page.getByRole('link', { name: /进程 · 1 运行中/ }).click()
+    await expect(page.getByLabel('按仓库筛选进程')).toHaveValue('keda-main')
+    await page.getByLabel('搜索进程').fill('4242')
+    await expect(page.getByText('4242', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '显示全部仓库' }).click()
+    await expect(page.getByLabel('按仓库筛选进程')).toHaveValue('')
   })
 
   test('add repository picks a directory instead of typing a path', async ({

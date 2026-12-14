@@ -373,7 +373,9 @@ def _execute_cell(context: _EvaluationCellContext) -> None:
                     prompt=case.prompt,
                     worktree_path=worktree_path,
                     settings=settings,
-                    timeout_seconds=settings.evaluation.agent_timeout_seconds,
+                    timeout_seconds=preset_snapshot.get(
+                        "agent_timeout_seconds", settings.evaluation.agent_timeout_seconds
+                    ),
                 )
             restore_scoring_files = outcome.ok and suite is not None and suite.requires_calibration
             if restore_scoring_files:

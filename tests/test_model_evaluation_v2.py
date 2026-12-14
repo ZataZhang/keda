@@ -115,6 +115,13 @@ def _snapshot_kwargs(**overrides: Any) -> dict[str, Any]:
     }
 
 
+def test_single_case_preserves_calibration_and_excludes_holdout() -> None:
+    """单题模式不能绕过题目校准或留出题边界。"""
+    for overrides in ({"case_id": "case-1"}, {"case_id": "case-0", "calibrated_case_ids": []}):
+        with pytest.raises(evaluation_rules.EvaluationValidationError):
+            evaluation_rules.build_run_snapshot(**_snapshot_kwargs(**overrides))
+
+
 def test_legacy_suite_remains_single_run_without_calibration() -> None:
     suite = parse_evaluation_suite(
         "id: old\nversion: 1.0.0\nrepo_path: /tmp/repo\nbase_ref: main\n"

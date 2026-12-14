@@ -1,0 +1,67 @@
+[
+  {
+    "date": "2026-12-08",
+    "suite": "keda-behavior-v2",
+    "version": "v1.2.1",
+    "caseId": "init-lock-ignore",
+    "preset": "codex-terra-medium",
+    "scores": [
+      "1/1 · 113.0s · 3,836",
+      "1/1 · 130.7s · 3,952",
+      "1/1 · 357.9s · 8,643"
+    ],
+    "notes": "审查前已通过，keda-review 无增量收益"
+  },
+  {
+    "date": "2026-12-08",
+    "suite": "keda-behavior-v2",
+    "version": "v1.2.1",
+    "caseId": "monitor-partial-read",
+    "preset": "codex-terra-medium",
+    "scores": [
+      "1/1 · 310.7s",
+      "1/1 · 229.5s",
+      "1/1 · 377.6s"
+    ],
+    "notes": "keda-no-review 快于 native 26%"
+  },
+  {
+    "date": "2026-12-08",
+    "suite": "keda-behavior-v2",
+    "version": "v1.2.1",
+    "caseId": "protocol-cancellation",
+    "preset": "codex-terra-medium",
+    "scores": [
+      "1/1 · 334.7s · 6,208",
+      "1/1 · 307.5s",
+      "1/1 · 526.4s · 8,623"
+    ],
+    "notes": "审查前已通过，keda-no-review 最优"
+  },
+  {
+    "date": "2026-12-08",
+    "suite": "keda-behavior-v2",
+    "version": "v1.2.1",
+    "caseId": "protocol-cancellation",
+    "preset": "codex-luna-max",
+    "scores": [
+      "—（中止）",
+      "—（中止）",
+      "1/1 · 1,190.3s · 54,598"
+    ],
+    "notes": "max 推理档输出 Token 暴增 6.3 倍"
+  },
+  {
+    "date": "2026-12-08",
+    "suite": "keda-behavior-v2",
+    "version": "v1.2.1",
+    "caseId": "protocol-cancellation",
+    "preset": "codex-luna-low",
+    "scores": [
+      "1/1 · 198.9s · 5,797",
+      "1/1 · 585.6s · 10,287",
+      "1/1 · 466.2s · 12,852"
+    ],
+    "notes": "相比 luna-max 输出直降 76%、快 2.5 倍"
+  }
+]

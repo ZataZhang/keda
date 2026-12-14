@@ -1,7 +1,14 @@
 "use client"
 
-import { ConsolePage, ConsolePageHeader, ConsoleSectionTabs, consoleTabClassName } from "@/components/layout/console-page";
+import {
+  ConsolePage,
+  ConsolePageHeader,
+  ConsoleSectionTabs,
+  consoleTabClassName,
+} from "@/components/layout/console-page"
 import { useRouter } from "next/navigation"
+import { useConsoleFilters } from "@/lib/console-filters"
+import Link from "next/link"
 import { useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { AgentLabelsEditor } from "@/components/agent-runner/agent-labels-editor"
@@ -22,7 +29,10 @@ const SETTINGS_TABS: { id: SettingsTabId; label: string }[] = [
 export default function SettingsPage() {
   const router = useRouter()
   const [user, setUser] = useState<UserSession | null>(null)
-  const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>("agents")
+  const { read, update } = useConsoleFilters()
+  const activeSettingsTab = SETTINGS_TABS.find((tab) => tab.id === read("tab"))?.id ?? "agents"
+  const [agentDirty, markAgent] = useState(false),
+    [costDirty, markCost] = useState(false)
   const settingsTablistRef = useRef<HTMLElement | null>(null)
   const [hostedMode, setHostedMode] = useState(false)
 
@@ -47,7 +57,7 @@ export default function SettingsPage() {
     if (nextTab === activeSettingsTab) {
       return
     }
-    setActiveSettingsTab(nextTab)
+    update({ tab: nextTab }, true)
     const pageScroller = settingsTablistRef.current?.closest("main")
     if (pageScroller instanceof HTMLElement) {
       pageScroller.scrollTo({ top: 0, behavior: "smooth" })
@@ -55,16 +65,19 @@ export default function SettingsPage() {
   }
 
   if (!user) {
-    return (
-      <div className="flex h-64 items-center justify-center text-muted-foreground">
-        加载中…
-      </div>
-    )
+    return <div className="flex h-64 items-center justify-center text-muted-foreground">加载中…</div>
   }
 
   return (
     <ConsolePage data-testid="settings-page">
-      <ConsolePageHeader title="设置" description={<>{user.display_name} · {user.email}</>} />
+      <ConsolePageHeader
+        title="设置"
+        description={
+          <>
+            {user.display_name} · {user.email}
+          </>
+        }
+      />
 
       <ConsoleSectionTabs
         ref={settingsTablistRef}
@@ -85,6 +98,9 @@ export default function SettingsPage() {
             className={consoleTabClassName(activeSettingsTab === tab.id)}
           >
             {tab.label}
+            {((tab.id === "agents" && agentDirty) || (tab.id === "cost" && costDirty)) && (
+              <span title="未保存" className="ml-1 inline-block size-1.5 rounded-full bg-primary" />
+            )}
           </button>
         ))}
       </ConsoleSectionTabs>
@@ -101,7 +117,10 @@ export default function SettingsPage() {
         <h2 className="mb-3 text-sm font-semibold">Agent 管理</h2>
 
         <div className="space-y-6">
-          <AgentLabelsEditor />
+          <Link href="/app/settings/lifecycle/" className="text-sm text-primary hover:underline">
+            管理执行预设与模型 ↗
+          </Link>
+          <AgentLabelsEditor onDirty={markAgent} />
         </div>
       </section>
 
@@ -120,7 +139,7 @@ export default function SettingsPage() {
             价格只影响统计页的本机估算，不会更改 Agent 配置或供应商账单。
           </p>
         </div>
-        <ModelPricingEditor />
+        <ModelPricingEditor onDirty={markCost} />
       </section>
 
       <section

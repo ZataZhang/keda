@@ -3,6 +3,8 @@
 
 // Backlog 页面：左侧受管理仓库栏 + 右侧 PRD 画布（依赖图/时间轴/列表）。
 
+import {BacklogNeighbors,useBacklogFilter} from "@/components/backlog/backlog-filter"
+import {useConsoleFilters} from "@/lib/console-filters"
 import { ConsolePage, ConsolePageHeader, ConsoleToolbar } from "@/components/layout/console-page";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
@@ -195,6 +197,7 @@ function SnapshotRefreshControl(props: {
   );
 }
 
+/** 按仓库查看需求、依赖与自动执行状态。 */
 export default function BacklogPage() {
   const [prds, setPrds] = useState<BacklogPrd[]>([]);
   const [loading, setLoading] = useState(true);
@@ -223,7 +226,7 @@ export default function BacklogPage() {
       }
     >(),
   );
-  const [includeArchived, setIncludeArchived] = useState(false);
+  const {read,update}=useConsoleFilters();const includeArchived=read("archived")==="1";
   const {
     repositories,
     selectedRepoId,
@@ -270,7 +273,7 @@ export default function BacklogPage() {
       try {
         const response = await fetchBacklogPrds({
           repoId: selectedRepoId,
-          includeArchived,
+          includeArchived:true,
           forceRefresh,
           signal,
         });
@@ -333,7 +336,7 @@ export default function BacklogPage() {
         return [];
       }
     },
-    [selectedRepoId, includeArchived],
+    [selectedRepoId],
   );
 
   useEffect(() => {
@@ -421,6 +424,7 @@ export default function BacklogPage() {
     return () => clearInterval(timer);
   }, [loadAutopilot, selectedRepoId]);
 
+  /** 切换当前仓库的自动执行开关。 */
   async function handleToggleAutopilot(enabled: boolean) {
     setAutopilotSaving(true);
     try {
@@ -464,6 +468,7 @@ export default function BacklogPage() {
     }
   }
 
+  /** 切换需求视图并同步选择。 */
   async function handleViewChange(nextView: BacklogView) {
     setView(nextView);
     // 后端 PATCH /backlog/settings 的 default_view 仅接受 timeline/list（路由层
@@ -495,6 +500,7 @@ export default function BacklogPage() {
     }
   }
 
+  /** 按所选执行选项启动当前需求。 */
   async function handleStart(prd: BacklogPrd, options?: StartPrdLaunchOptions) {
     setStartingPath(prd.prd_path);
     try {
@@ -550,6 +556,7 @@ export default function BacklogPage() {
     }
   }
 
+  /** 启动全局自动执行。 */
   async function handleStartGlobal() {
     setGlobalStarting(true);
     try {
@@ -568,6 +575,7 @@ export default function BacklogPage() {
     }
   }
 
+  /** 停止全局自动执行。 */
   async function handleStopGlobal() {
     try {
       await stopGlobalBacklog(selectedRepoId);
@@ -578,9 +586,7 @@ export default function BacklogPage() {
     }
   }
 
-  const visiblePrds = includeArchived
-    ? prds
-    : prds.filter((prd) => prd.status === "pending");
+  const filters=useBacklogFilter(prds,includeArchived);const visiblePrds=filters.visible;
 
   /** 打开 PRD 详情，并在每次选择时默认收起左侧导航。 */
   function handleSelectPrd(prd: BacklogPrd) {
@@ -765,7 +771,7 @@ export default function BacklogPage() {
             <input
               type="checkbox"
               checked={includeArchived}
-              onChange={(event) => setIncludeArchived(event.target.checked)}
+              onChange={(event) => update({archived:event.target.checked?"1":""})}
             />
             显示已归档
           </label>
@@ -801,18 +807,19 @@ export default function BacklogPage() {
               {globalControlsExpanded ? "收起全局设置" : "显示全局设置"}
             </Button>
           ) : null}
-          <SnapshotRefreshControl
+          {selectedRepoId && <SnapshotRefreshControl
             scannedAt={snapshotScannedAt}
             stale={snapshotStale}
             loadFailed={snapshotLoadFailed}
             refreshing={snapshotRefreshing}
             nextRefreshAt={nextRefreshAt}
             onRefresh={() => triggerRefreshRef.current()}
-          />
+          />}
           <div className="flex-1" />
           <Button
             size="sm"
             variant="outline"
+            disabled={!selectedRepoId}
             onClick={() => setCreateIssueOpen(true)}
             data-testid="backlog-create-issue"
           >
@@ -829,7 +836,7 @@ export default function BacklogPage() {
             size="sm"
             variant="outline"
             onClick={() => void handleStopGlobal()}
-            disabled={globalStarting}
+            disabled={globalStarting || !selectedRepoId}
           >
             停止全局调度
           </Button>
@@ -871,7 +878,9 @@ export default function BacklogPage() {
               !showPrdList && "hidden",
             )}
           >
-            {loading ? (
+            {filters.toolbar}
+            {view==="graph"&&filters.context.size>0&&<p className="mb-3 text-xs text-muted-foreground">另含 {filters.context.size} 个筛选范围外的前置任务，虚线标记。</p>}
+            {!reposLoading && !selectedRepoId ? (<a className="text-sm text-primary hover:underline" href="/app/repositories/">先接入并启用仓库，再查看 Backlog ↗</a>) : loading ? (
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
                 <Skeleton className="h-40" />
                 <Skeleton className="h-40" />
@@ -888,7 +897,7 @@ export default function BacklogPage() {
                 正在同步…
               </div>
             ) : view === "graph" ? (
-              <BacklogGraph prds={visiblePrds} onOpenContent={handleSelectPrd} />
+              <BacklogGraph context={filters.context} prds={filters.graph} onOpenContent={handleSelectPrd} />
             ) : view === "timeline" ? (
               <BacklogTimeline
                 prds={visiblePrds}
@@ -959,6 +968,7 @@ export default function BacklogPage() {
                   关闭
                 </Button>
               </div>
+              <BacklogNeighbors current={selectedPrd} prds={prds} open={handleSelectPrd}/>
               <PrdDetail
                 key={selectedPrd.prd_path}
                 repoId={selectedRepoId}
@@ -1003,10 +1013,10 @@ export default function BacklogPage() {
         />
       ) : null}
 
-      <CreateIssueDialog
+      <CreateIssueDialog key={selectedRepoId} candidates={prds} onCreated={()=>{filters.clear();void loadData(undefined,true)}}
         repoId={selectedRepoId}
-        open={createIssueOpen}
-        onOpenChange={setCreateIssueOpen}
+        open={createIssueOpen||Boolean(selectedRepoId&&read("create")==="issue")}
+        onOpenChange={(open)=>{setCreateIssueOpen(open);if(!open)update({create:""})}}
       />
     </>
   );

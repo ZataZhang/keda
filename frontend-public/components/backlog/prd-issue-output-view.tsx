@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { useLogContext, type LogScope } from "./log-context";
 import { Button } from "@/components/ui/button";
 import { fetchIssueLog } from "@/lib/api/console";
 import type { IssueLogChunk } from "@/lib/api/types";
@@ -23,6 +24,7 @@ interface PrdIssueOutputViewProps {
   repoId: string;
   issueNumber: number;
   /** 历史查看只读取一次，不跟随新尝试或轮询。 */
+  scope?: LogScope;
   mode?: "live" | "history";
 }
 
@@ -37,44 +39,50 @@ interface PrdIssueOutputViewProps {
 export function PrdIssueOutputView(props: PrdIssueOutputViewProps) {
   return (
     <IssueOutputSession
-      key={`${props.repoId}:${props.issueNumber}:${props.mode ?? "live"}`}
+      key={`${props.repoId}:${props.issueNumber}:${props.mode ?? "live"}:${props.scope?.attempt}:${props.scope?.invocation}`}
       {...props}
     />
   );
 }
 
 /** 按仓库、Issue 和查看模式重建缓冲，避免切换后保留上一份输出。 */
-function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutputViewProps) {
+function IssueOutputSession({ scope, repoId, issueNumber, mode = "live" }: PrdIssueOutputViewProps) {
+  const pinned = scope?.attempt;
   const historical = mode === "history";
   const logIdentity = `${repoId}:${issueNumber}`;
   const [logContent, setLogContent] = useState("");
   const [logViewSelection, setLogViewSelection] = useState<{
     identity: string;
     mode: IssueLogViewMode;
-  }>(() => ({ identity: logIdentity, mode: "latest" }));
+  }>(() => ({ identity: logIdentity, mode: scope?.phase || scope?.invocation ? "full" : "latest" }));
   const [paused, setPaused] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [attemptId, setAttemptId] = useState<string | null>(null);
+  const [attemptId, setAttemptId] = useState<string | null>(pinned ?? null);
   const offsetRef = useRef(0);
   const attemptIdRef = useRef<string | null>(null);
   const containerRef = useRef<HTMLPreElement | null>(null);
   const fullLogFollowRef = useRef(true);
   const logViewMode = logViewSelection.identity === logIdentity ? logViewSelection.mode : "latest";
-  const latestOutput = logContent
-    .split("\n")
-    .filter((line) => line.length > 0)
-    .slice(-LATEST_OUTPUT_LINE_LIMIT)
-    .reverse()
-    .join("\n");
+  const search = useLogContext({
+    raw: logContent,
+    scope,
+    identity: repoId + "#" + issueNumber,
+    latest: logViewMode === "latest" ? LATEST_OUTPUT_LINE_LIMIT : 0,
+    showFull: () => selectLogView("full"),
+  });
 
   useEffect(() => {
     // 切换 PRD / Issue 时重置状态，避免把上一个 Issue 的偏移拼到当前内容。
     // ref 重置可以同步做；state 重置必须异步（React 禁止在 effect 体内同步
     // setState，会把渲染级联放大）。
     offsetRef.current = 0;
-    attemptIdRef.current = null;
+    attemptIdRef.current = pinned ?? null;
     fullLogFollowRef.current = true;
     let cancelled = false;
+    let reading = false;
+    let complete = false;
+    let suffix = "";
+    const endMarker = scope?.invocation ? "[kc-invocation-end] invocation=" + scope.invocation + " " : "";
 
     /**
      * 拉取一次 Issue 日志块并按状态机更新视图。
@@ -83,10 +91,12 @@ function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutp
      * 暂停、卸载或切换 Issue 时直接短路。
      */
     async function pollLog() {
-      if (cancelled || paused) {
+      if (cancelled || paused || reading || complete) {
         return;
       }
       try {
+        reading = true;
+        const previousOffset = offsetRef.current;
         const chunk: IssueLogChunk = await fetchIssueLog({
           repoId,
           issueNumber,
@@ -114,6 +124,11 @@ function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutp
           return;
         }
         if (chunk.status === "attempt_gone") {
+          if (pinned) {
+            complete = true;
+            setNotice("所选调用的尝试日志已清理。");
+            return;
+          }
           setNotice(
             chunk.latest_attempt_id && chunk.latest_attempt_id !== attemptIdRef.current
               ? `当前尝试已不可用，已切换到最新尝试 ${chunk.latest_attempt_id}。`
@@ -136,6 +151,7 @@ function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutp
         // 检测是否出现了新尝试（重试/新执行）。
         if (
           !historical &&
+          !pinned &&
           chunk.latest_attempt_id &&
           chunk.attempt_id &&
           chunk.latest_attempt_id !== chunk.attempt_id
@@ -161,14 +177,26 @@ function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutp
         } else {
           offsetRef.current = chunk.next_offset;
         }
+        if (pinned && endMarker) {
+          complete = (suffix + chunk.content).includes(endMarker);
+          suffix = (suffix + chunk.content).slice(-endMarker.length);
+        }
+        if (pinned && !complete && !chunk.eof && chunk.next_offset > previousOffset) {
+          if (chunk.next_offset < 8 * 1024 * 1024) {
+            window.setTimeout(() => void pollLog(), 0);
+          } else {
+            complete = true;
+            setNotice("已读取 8 MiB，日志较大，请在本机查看完整文件。");
+          }
+        }
       } catch (error) {
         if (!cancelled) {
           setNotice(
-            error instanceof Error
-              ? `读取 Issue 输出失败：${error.message}`
-              : "读取 Issue 输出失败。",
+            error instanceof Error ? `读取 Issue 输出失败：${error.message}` : "读取 Issue 输出失败。",
           );
         }
+      } finally {
+        reading = false;
       }
     }
 
@@ -178,16 +206,17 @@ function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutp
       cancelled = true;
       clearInterval(timer);
     };
-  }, [repoId, issueNumber, paused, historical]);
+  }, [repoId, issueNumber, paused, historical, pinned, scope?.invocation]);
 
   useEffect(() => {
+    if (search.query) return;
     const container = containerRef.current;
     if (container && logViewMode === "latest") {
       container.scrollTop = 0;
     } else if (container && fullLogFollowRef.current) {
       container.scrollTop = container.scrollHeight;
     }
-  }, [logContent, logViewMode]);
+  }, [logContent, logViewMode, search.query]);
 
   const selectLogView = (mode: IssueLogViewMode) => {
     setLogViewSelection({ identity: logIdentity, mode });
@@ -195,7 +224,7 @@ function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutp
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="prd-issue-output">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <div className="flex flex-wrap items-center gap-2">
           <span data-testid="prd-issue-output-attempt">
             {attemptId
@@ -205,10 +234,7 @@ function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutp
                 : "等待第一次输出…"}
           </span>
           {notice ? (
-            <span
-              className="text-amber-600 dark:text-amber-400"
-              data-testid="prd-issue-output-notice"
-            >
+            <span className="text-amber-600 dark:text-amber-400" data-testid="prd-issue-output-notice">
               {notice}
             </span>
           ) : null}
@@ -226,7 +252,7 @@ function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutp
       </div>
       {/* 行前缀 [HH:MM:SS] 由 runner 机器写入，缺日期与时区信息，浏览器无法
           可靠换算，故原样展示、不做时区转换（见 docs/guides/agent-runner.md）。 */}
-      <p className="text-xs text-slate-400" data-testid="prd-issue-output-tz-note">
+      <p className="text-xs text-muted-foreground" data-testid="prd-issue-output-tz-note">
         行首时间 [HH:MM:SS] 为 runner 机器的本地墙钟，不含时区，未做浏览器时区换算。
       </p>
       <div className="flex w-fit border-b border-border" role="group" aria-label="日志视图">
@@ -260,9 +286,10 @@ function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutp
           完整日志
         </Button>
       </div>
+      {search.controls}
       <pre
         ref={containerRef}
-        className="min-h-0 flex-1 overflow-auto rounded-md border border-slate-200 bg-slate-50 p-3 text-xs break-all whitespace-pre-wrap dark:border-slate-800 dark:bg-slate-950"
+        className="min-h-0 flex-1 overflow-auto rounded-md border border-border bg-muted/50 p-3 text-xs break-all whitespace-pre-wrap"
         aria-label={logViewMode === "latest" ? "Issue 最新输出" : "Issue 完整日志"}
         onScroll={(event) => {
           if (logViewMode !== "full") {
@@ -274,7 +301,7 @@ function IssueOutputSession({ repoId, issueNumber, mode = "live" }: PrdIssueOutp
         }}
         data-testid="prd-issue-output-content"
       >
-        {(logViewMode === "latest" ? latestOutput : logContent) || "（暂无输出）"}
+        {search.output || "（暂无输出）"}
       </pre>
     </div>
   );

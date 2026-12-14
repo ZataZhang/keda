@@ -1,0 +1,163 @@
+.modes,
+.table-tools,
+.gridbox td span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.modes button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--line);
+}
+.layout .filters {
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.filters select,
+.table-tools select,
+.gridbox select {
+  font-size: 12px;
+  max-width: 100%;
+  color: var(--dim);
+}
+.table-view:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.table-tools {
+  padding: 15px 22px;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--dim);
+  flex-wrap: wrap;
+}
+.table-tools span {
+  margin-right: auto;
+}
+.table-tools button {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 5px 9px;
+}
+.gridbox {
+  overflow: auto;
+  min-height: 0;
+  background: var(--paper);
+  scrollbar-width: thin;
+}
+.gridbox table {
+  table-layout: fixed;
+  border-spacing: 0;
+  border-collapse: separate;
+  font-size: 13px;
+  width: max-content;
+  min-width: 100%;
+}
+.gridbox :is(td, th) {
+  padding: 14px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+.gridbox th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 500;
+  border-top: 1px solid var(--line);
+}
+.gridbox th span {
+  position: absolute;
+  right: 0;
+  top: 25%;
+  height: 50%;
+  width: 7px;
+  border-right: 1px solid var(--line);
+  cursor: col-resize;
+  touch-action: none;
+}
+.gridbox th span:hover {
+  border-right: 2px solid var(--accent);
+}
+.gridbox td div,
+.gridbox td button {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.gridbox td div + div {
+  color: var(--dim);
+  font-size: 12px;
+}
+.gridbox tbody tr {
+  cursor: pointer;
+}
+.gridbox tbody tr:hover {
+  background: var(--selection);
+}
+.gridbox td button {
+  font-weight: 550;
+}
+.gridbox td button:hover {
+  text-decoration: underline;
+}
+[data-testid="runtime-row-fields-menu"] {
+  max-height: 90dvh;
+  max-width: min(30rem, 96vw);
+  background: var(--paper);
+  color: var(--ink);
+  z-index: 1001;
+}
+[data-testid="runtime-row-fields-menu"] button {
+  cursor: pointer;
+}
+@media (max-width: 600px) {
+  .table-tools {
+    padding: 12px;
+    gap: 9px;
+  }
+  .tools label {
+    font-size: 12px;
+  }
+}
+.peek .divider {
+  display: none;
+}
+.peek .detail {
+  position: absolute;
+  right: 0;
+  inset-block: 0;
+  width: min(690px, 100%);
+  background: var(--paper);
+  z-index: 5;
+  box-shadow: -12px 0 42px #080a1514;
+}
+.layout .shade,
+.layout .shade:hover {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: #10172925;
+}
+.gridbox tr td:first-child,
+.gridbox tr th:first-child {
+  padding-left: 18px;
+}
+.gridbox th {
+  z-index: 1;
+}
+.table-view[hidden],
+.rows[hidden] {
+  display: none;
+}
+@media (max-width: 500px) {
+  .filters select {
+    max-width: 80px;
+  }
+  .filters button {
+    padding: 5px;
+  }
+}

@@ -11,6 +11,7 @@
 //
 // 任一来源读失败只影响它自己的面板，不会把整页打成错误态。
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -408,6 +409,7 @@ export function RuntimeTaskDetail({
               </Badge>
             ) : null}
             <span>{identity}</span>
+            <Link className="text-xs text-primary hover:underline" href={{pathname:"/app/workflows/",query:{repo:task.repo_id,issue:task.issue_number,tab:"runs"}}}>工作流记录</Link>
             {issueUrl ? (
               <a
                 href={issueUrl}

@@ -1,6 +1,14 @@
 (() => {
   const prototypeRegistry = [
     {
+      id: 'kc-workbench', title: '任务工作台与 Console 八页', project: 'keda', module: 'Console / Dashboard', system: 'Keda Console',
+      form: 'code-native', version: 'v0.16', updatedAt: '2026-12-15', availability: 'available', validationLevel: 'interactive prototype',
+      primaryFlow: '浏览内置工作流的分支与回路，逐条核对节点条件，或回放任务样例。',
+      description: '评审任务表格、分栏、Backlog、Nodes、Workflows、进程、仓库、成本、评测和设置。点标题展开，点行内其他位置预览。',
+      preview: './kc-workbench/assets/overview.png', entry: './kc-workbench/index.html', source: './kc-workbench/prototype.md',
+      provenance: ['./kc-workbench/assets/overview.source.md', './kc-workbench/assets/log.source.md', './kc-workbench/assets/table.source.md', './kc-workbench/assets/backlog.source.md', './kc-workbench/assets/processes.source.md', './kc-workbench/assets/repositories.source.md', './kc-workbench/assets/stats.source.md', './kc-workbench/assets/evaluations.source.md', './kc-workbench/assets/settings.source.md', './kc-workbench/assets/commands.source.md', './kc-workbench/assets/views.source.md', './kc-workbench/assets/cost.source.md', './kc-workbench/assets/shortcuts.source.md', './kc-workbench/assets/search.source.md', './kc-workbench/assets/recover.source.md', './kc-workbench/assets/ledger.source.md', './kc-workbench/assets/dependencies.source.md', './kc-workbench/assets/process-error.source.md', './kc-workbench/assets/check-failure.source.md', './kc-workbench/assets/rate-preview.source.md', './kc-workbench/assets/evaluation-case.source.md', './kc-workbench/assets/evaluation-history.source.md', './kc-workbench/assets/evaluation-repos.source.md', './kc-workbench/assets/evaluation-compare.source.md', './kc-workbench/assets/evaluation-analysis.source.md', './kc-workbench/assets/nodes.source.md', './kc-workbench/assets/workflows.source.md', './kc-workbench/assets/workflow-list.source.md', './kc-workbench/assets/workflow-delivery.source.md', './kc-workbench/assets/workflow-discussion.source.md'], relationships: [],
+    },
+    {
       id: 'kc-loop-memory', title: 'Loop 持续记忆与后台学习', project: 'keda', module: 'Console / 定时任务', system: 'Keda Console',
       form: 'image-state', version: 'v0.2', updatedAt: '2026-12-04', availability: 'available', validationLevel: '设计草图（浏览器未验证）',
       primaryFlow: '静态查看记忆详情、编辑与冲突三个局部状态；不提供产品交互。',

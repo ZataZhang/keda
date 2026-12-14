@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 import re
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -10,6 +11,7 @@ from pathlib import Path
 from backend.core.shared.interfaces.agent_runner import IProcessRunner, WORKFLOW_CHILD_ENV_PROFILE
 from backend.core.shared.models.agent_model_preset import resolve_model_selection
 from backend.core.shared.models.agent_runner import AppConfig
+from backend.core.shared.models.agent_runner_execution import CommandResult
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
 from backend.core.shared.models.workflow import (
     is_safe_workflow_env_allowlist,
@@ -84,6 +86,26 @@ def standalone_agent_config(
     }
 
 
+def workflow_usage_output(agent_result: CommandResult) -> dict[str, object]:
+    """从进程结果保留可计价用量，覆盖同名的模型自由输出。
+
+    Args:
+        agent_result: 已解析协议的进程执行结果。
+
+    Returns:
+        与本次节点激活绑定的模型及实报用量，缺测时不填零。
+    """
+    usage = getattr(agent_result, "token_usage", None)
+    return {
+        "invocation_usage": {
+            "reported_model": getattr(agent_result, "reported_model", None),
+            "totals": {**asdict(usage), "total_tokens": usage.total_tokens, "usage_count": 1},
+        }
+        if usage is not None
+        else None,
+    }
+
+
 def run_standalone_agent(
     context: WorkflowExecutionContext,
     effective_agent_config: dict[str, object],
@@ -131,6 +153,7 @@ def run_standalone_agent(
         result=result_name,
         outputs={
             **(parsed_output if role_name == "content_generation" else {}),
+            **workflow_usage_output(agent_result),
             "response": response_text,
             "success": result_name == "success",
             "ready": result_name == "ready",
@@ -153,7 +176,11 @@ def run_local_command(
         raise ValueError("tool.command argv 必须是非空字符串数组。")
     argv = tuple(_resolve_command_argument(argument, context.inputs) for argument in raw_argv)
     timeout_seconds = context.node.parameters.get("timeout_seconds", 300)
-    if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 3600:
+    if (
+        not isinstance(timeout_seconds, int)
+        or isinstance(timeout_seconds, bool)
+        or not 1 <= timeout_seconds <= 3600
+    ):
         raise ValueError("tool.command timeout_seconds 必须在 1 到 3600 秒之间。")
     cwd_value = context.node.parameters.get("cwd", ".")
     if not isinstance(cwd_value, str) or not is_safe_workflow_relative_path(cwd_value):

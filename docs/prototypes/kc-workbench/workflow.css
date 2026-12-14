@@ -1,0 +1,397 @@
+#shell aside nav {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.flow-entry,
+.wf .bar a,
+.wf-kind,
+.wf-canvas small,
+.wf-attempt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.flow-entry {
+  margin-left: auto;
+  margin-right: 16px;
+  font-size: 12px;
+  color: var(--accent);
+}
+.wf .wf-title {
+  display: grid;
+  gap: 5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.wf b,
+.wf-cap h3 {
+  font-weight: 550;
+}
+.wf .wf-title:hover b {
+  color: var(--accent);
+}
+.wf small,
+.wf-kind,
+.wf-cap code,
+.wf-detail code {
+  font-size: 12px;
+  color: var(--dim);
+  font-weight: 400;
+}
+.wf-kind svg {
+  width: 15px;
+  height: 15px;
+}
+.wf-kind.agent {
+  color: var(--accent);
+}
+.wf-kind.wait {
+  color: var(--dim);
+  font-style: italic;
+}
+.wf-cards,
+.wf-inspect {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr));
+  gap: 14px;
+}
+.wf-cards section,
+.wf-inspect section,
+.wf-blocked {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 19px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wf-cards section {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+}
+.wf-cards .wf-title {
+  margin: 16px 0 0;
+  font-size: 15px;
+}
+.wf-cards section > small {
+  margin-top: auto;
+}
+.wf-cap {
+  overflow-wrap: anywhere;
+}
+.wf-cap details,
+.wf-attempt {
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+}
+.wf-cap summary {
+  cursor: pointer;
+}
+.wf h3,
+.wf-cap h3 {
+  font-size: 13px;
+  margin: 20px 0 8px;
+}
+.wf-attempt {
+  width: 100%;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.wf-attempt span {
+  color: var(--dim);
+}
+.wf-canvas {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: center;
+  padding: 52px 20px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: radial-gradient(var(--line) 0.85px, transparent 1px) 0 0 / 14px 14px;
+  background-color: var(--surface);
+}
+.wf-canvas > a,
+.wf-canvas > div {
+  display: grid;
+  gap: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px;
+  flex: 1;
+  max-width: 218px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wf-canvas > a b {
+  color: var(--ink);
+  font-size: 15px;
+}
+.wf-canvas > svg {
+  color: var(--dim);
+  flex: none;
+}
+.wf-canvas > a:hover,
+.wf-canvas > a[aria-current] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--selection);
+}
+.wf-canvas > a[aria-current] b {
+  color: var(--accent);
+}
+.wf-canvas > div {
+  color: var(--dim);
+}
+.wf-lines {
+  margin: 16px 0;
+  line-height: 2.1;
+  font:
+    12px/2.1 ui-monospace,
+    monospace;
+}
+.wf-lines div {
+  display: grid;
+  grid-template-columns: 62px 1fr;
+}
+.wf-warning {
+  padding: 10px 14px;
+  background: var(--surface);
+  border-left: 2px solid var(--accent);
+}
+.wf-blocked {
+  background: var(--surface);
+}
+@container (max-width: 1050px) {
+  .wf-canvas {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    padding: 16px;
+  }
+  .wf-canvas > a,
+  .wf-canvas > div {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    max-width: none;
+    padding: 10px 14px;
+  }
+  .wf-canvas small {
+    margin-left: auto;
+  }
+  .wf-canvas > svg {
+    transform: rotate(90deg);
+    margin: auto;
+  }
+}
+@container (max-width: 480px) {
+  .wf-canvas {
+    padding: 10px;
+  }
+  .wf-canvas > a,
+  .wf-canvas > div {
+    gap: 6px;
+  }
+  .wf-canvas > a b {
+    font-size: 13px;
+  }
+  .wf-canvas .wf-kind {
+    font-size: 0;
+    gap: 0;
+  }
+  .wf .catalog-mode {
+    flex-wrap: wrap;
+  }
+}
+.studio .wf-versions td {
+  white-space: normal;
+  line-height: 1.9;
+}
+@container (max-width: 520px) {
+  .studio .wf-stepbar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .studio .wf-stepbar button {
+    justify-content: center;
+  }
+  .studio .wf-stepbar a {
+    justify-self: end;
+  }
+}
+.studio .topology.expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: var(--paper);
+  padding: 0 20px;
+  display: flex;
+  flex-direction: column;
+}
+.topology .bar > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.topology .bar .actions {
+  margin-left: auto;
+  gap: 7px;
+}
+.studio .topology .actions button {
+  color: var(--ink);
+  padding: 7px;
+}
+.topology .bar .replay-tools {
+  margin-left: 0;
+}
+.topology .actions span {
+  color: var(--dim);
+  min-width: 40px;
+  text-align: center;
+}
+.graph-window {
+  overflow: auto;
+  max-height: calc(100dvh - 208px);
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(var(--line) 0.85px, transparent 1px) 0 0 / 16px 16px,
+    var(--surface);
+  cursor: grab;
+  user-select: none;
+  overscroll-behavior: contain;
+}
+.graph-window:active {
+  cursor: grabbing;
+}
+.topology.expanded .graph-window {
+  flex: 1;
+  max-height: none;
+}
+.graph-window > div {
+  margin: auto;
+}
+.studio .graph-window svg.topology-map {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: none;
+}
+.topology-map {
+  --main: #75849b;
+  --branch: #bc711a;
+  --return: var(--accent);
+  --tool: #168576;
+  --wait: #b47312;
+}
+.dark .topology-map {
+  --main: #98a7bd;
+  --branch: #efb361;
+  --tool: #52c9b5;
+  --wait: #efb361;
+}
+.topology-map .wire.main {
+  color: var(--main);
+}
+.topology-map .wire.branch {
+  color: var(--branch);
+}
+.topology-map .wire.return {
+  color: var(--return);
+}
+.topology-map .return path {
+  stroke-dasharray: 6 4;
+}
+.topology-map .fill-main {
+  fill: var(--main);
+}
+.topology-map .fill-branch {
+  fill: var(--branch);
+}
+.topology-map .fill-return {
+  fill: var(--return);
+}
+.wire rect {
+  fill: var(--surface);
+}
+.wire text {
+  font-size: 14px;
+  font-weight: 500;
+}
+.graph-block {
+  color: var(--accent);
+  cursor: pointer;
+  outline: none;
+}
+.graph-block.wait {
+  color: var(--wait);
+}
+.graph-block.tool {
+  color: var(--tool);
+}
+.graph-box {
+  fill: var(--paper);
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+.graph-block:is(:hover, :focus-visible) .graph-box {
+  stroke: currentColor;
+  stroke-width: 2.5;
+}
+.graph-block .kind-tile {
+  fill: currentColor;
+  fill-opacity: 0.11;
+}
+.graph-block .graph-title,
+.graph-caption {
+  font-size: 15px;
+  font-weight: 600;
+  fill: var(--ink);
+}
+.graph-block .graph-key,
+.graph-note {
+  font-size: 13px;
+  fill: var(--dim);
+  font-family: ui-monospace, monospace;
+}
+.studio .content .graph-hop {
+  width: 100%;
+  justify-content: space-between;
+  margin: 6px 0;
+}
+@container (max-width:680px) {
+  .graph-window {
+    max-height: 65dvh;
+  }
+  .topology .bar .actions {
+    margin-left: 0;
+  }
+}
+.topology-map .graph-block.unknown {
+  opacity: 0.47;
+}
+.topology-map .recorded {
+  color: var(--tool);
+}
+.topology-map .recorded.state-0 {
+  color: #cf4747;
+}
+.topology-map .recorded:is(.state-1, .state-2) {
+  color: var(--accent);
+}
+.recorded .graph-key {
+  fill: currentColor;
+  font-weight: 600;
+}
+.recorded .graph-box {
+  stroke: currentColor;
+}
+.recorded[aria-current] .graph-box {
+  stroke-width: 3.5;
+}
+.topology-map .wire.traced {
+  color: var(--tool);
+}

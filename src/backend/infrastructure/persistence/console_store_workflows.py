@@ -221,8 +221,11 @@ class SqliteWorkflowRunStore(IWorkflowRunStore):
         state: str | None = None,
         standalone: bool | None = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> tuple[WorkflowRun, ...]:
         """按工作流、状态或独立运行标志列出最近运行。"""
+        if not 0 <= offset <= 2**63 - 1:
+            raise ValueError("工作流运行列表 offset 必须是非负整数。")
         if not 1 <= limit <= 1000:
             raise ValueError("工作流运行列表 limit 必须在 1 到 1000 之间。")
         filters: list[str] = []
@@ -242,8 +245,8 @@ class SqliteWorkflowRunStore(IWorkflowRunStore):
         with self._connection() as connection:
             rows = connection.execute(
                 f"SELECT * FROM workflow_runs {where_clause} "
-                "ORDER BY created_at DESC, run_id DESC LIMIT ?",
-                (*parameters, limit),
+                "ORDER BY created_at DESC, run_id DESC LIMIT ? OFFSET ?",
+                (*parameters, limit, offset),
             ).fetchall()
         return tuple(_workflow_run_from_row(row) for row in rows)
 

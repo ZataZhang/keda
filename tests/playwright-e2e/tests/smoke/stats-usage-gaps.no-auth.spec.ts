@@ -50,6 +50,7 @@ test('missing usage and zero reports cannot look like a complete free bill', asy
     await route.fulfill({ json: payload })
   })
   await page.goto('/app/stats/')
+  await page.getByRole('tab', { name: '模型与计价' }).click()
   const section = page.getByTestId('stats-token-usage')
   await expect(section).toBeVisible()
   await expect(page.getByTestId('stats-token-usage-gaps')).toContainText('codex 118 次')

@@ -45,6 +45,7 @@ from backend.infrastructure.persistence.console_store_evaluation import (
     CREATE_EVALUATION_RESULT,
     CREATE_EVALUATION_RESULT_V16,
     CREATE_EVALUATION_RUN,
+    CREATE_EXPERIMENT_HISTORY,
     CREATE_EVALUATION_SCORE,
     EvaluationStoreMixin,
 )
@@ -362,6 +363,7 @@ class SqliteConsoleStore(
         # 若只挂在版本分支上会被整体跳过，对应表读写随即命中 "no such table"。
         # 接管控制表与单次执行器覆盖表不占用版本号，建表恒在版本门之外。
         connection.execute(_CREATE_MODEL_PRICING_SETTINGS)
+        connection.execute(CREATE_EXPERIMENT_HISTORY)
         connection.execute(CREATE_ISSUE_RUN_CONTROL)
         connection.execute(CREATE_ISSUE_RETRY_OVERRIDES)
         # 记忆队列表与接管控制表一样在版本门外幂等创建，避免共享 SQLite

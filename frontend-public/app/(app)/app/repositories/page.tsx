@@ -6,22 +6,30 @@
 // registry（config.toml 的 [agent_runner.repositories.*]）仍是事实来源，
 // 本页只是它的受控编辑器；写回保留文件注释与格式。
 
-import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-import { toast } from "sonner";
+import {
+  OperationsHeader,
+  useProcessMonitor,
+  RepositoryProcesses,
+  daemonFor,
+  processState,
+} from "@/components/operations/process-monitor"
+import { includesTerms } from "@/lib/console-search"
+import { useCallback, useEffect, useState } from "react"
+import Link from "next/link"
+import { toast } from "sonner"
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import {
   DirectoryPickerDialog,
   type DirectorySelection,
-} from "@/components/agent-runner/directory-picker-dialog";
-import { RepositoriesWorkspaceTabs } from "@/components/agent-runner/repositories-workspace-tabs";
-import { ConsolePage, ConsolePageHeader } from "@/components/layout/console-page";
-import { confirmAction } from "@/lib/confirm-action";
-import { formatLocalDateTime } from "@/lib/utils";
+} from "@/components/agent-runner/directory-picker-dialog"
+import { RepositoriesWorkspaceTabs } from "@/components/agent-runner/repositories-workspace-tabs"
+import { ConsolePage, ConsolePageHeader } from "@/components/layout/console-page"
+import { confirmAction } from "@/lib/confirm-action"
+import { formatLocalDateTime } from "@/lib/utils"
 import {
   addRegistryRepository,
   batchAddRepositories,
@@ -30,232 +38,253 @@ import {
   fetchRegistryRepositories,
   removeRegistryRepository,
   setRegistryRepositoryEnabled,
-} from "@/lib/api/console";
-import type {
-  AuditEntry,
-  DiscoveredRepositoryEntry,
-  RegistryRepositoryEntry,
-} from "@/lib/api/types";
+} from "@/lib/api/console"
+import type { AuditEntry, DiscoveredRepositoryEntry, RegistryRepositoryEntry } from "@/lib/api/types"
 
+/** 发现本地仓库并维护接入配置。 */
 export default function RepositoriesPage() {
-  const [repositories, setRepositories] = useState<RegistryRepositoryEntry[]>([]);
-  const [audits, setAudits] = useState<AuditEntry[]>([]);
-  const [newRepoId, setNewRepoId] = useState("");
-  const [newRepoPath, setNewRepoPath] = useState("");
-  const [newDisplayName, setNewDisplayName] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [scanRoot, setScanRoot] = useState("");
-  const [discovered, setDiscovered] = useState<DiscoveredRepositoryEntry[]>([]);
-  const [selectedDiscovered, setSelectedDiscovered] = useState<Set<string>>(
-    new Set(),
-  );
-  const [scanning, setScanning] = useState(false);
-  const [syncing, setSyncing] = useState(false);
+  const [repositories, setRepositories] = useState<RegistryRepositoryEntry[]>([])
+  const monitor = useProcessMonitor()
+  const filtered = repositories.filter((entry) => {
+    const state = processState(daemonFor(monitor.records, entry.repo_id))
+    return (
+      (!monitor.status || monitor.status === state) &&
+      includesTerms(monitor.query, [
+        entry.repo_id,
+        entry.display_name ?? "",
+        entry.path,
+        ...monitor.records.filter((row) => row.repo_id === entry.repo_id).map((row) => String(row.pid)),
+      ])
+    )
+  })
+  const [audits, setAudits] = useState<AuditEntry[]>([])
+  const [newRepoId, setNewRepoId] = useState("")
+  const [newRepoPath, setNewRepoPath] = useState("")
+  const [newDisplayName, setNewDisplayName] = useState("")
+  const [submitting, setSubmitting] = useState(false)
+  const [scanRoot, setScanRoot] = useState("")
+  const [discovered, setDiscovered] = useState<DiscoveredRepositoryEntry[]>([])
+  const [selectedDiscovered, setSelectedDiscovered] = useState<Set<string>>(new Set())
+  const [scanning, setScanning] = useState(false)
+  const [syncing, setSyncing] = useState(false)
   // 目录选择器当前要回填哪个输入框；null 表示未打开。
-  const [pickerTarget, setPickerTarget] = useState<"newRepo" | "scanRoot" | null>(
-    null,
-  );
+  const [pickerTarget, setPickerTarget] = useState<"newRepo" | "scanRoot" | null>(null)
 
   const refresh = useCallback(async () => {
     try {
-      setRepositories(await fetchRegistryRepositories());
+      setRepositories(await fetchRegistryRepositories())
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "无法加载仓库 registry。",
-      );
+      toast.error(error instanceof Error ? error.message : "无法加载仓库 registry。")
     }
     try {
-      setAudits(await fetchAuditLog(50));
+      setAudits(await fetchAuditLog(50))
     } catch {
-      setAudits([]);
+      setAudits([])
     }
-  }, []);
+  }, [])
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    void refresh()
+  }, [refresh])
 
+  /** 提交手动填写的仓库配置。 */
   async function handleAdd() {
     if (!newRepoId || !newRepoPath) {
-      toast.warning("repo_id 和路径均为必填。");
-      return;
+      toast.warning("repo_id 和路径均为必填。")
+      return
     }
-    setSubmitting(true);
+    setSubmitting(true)
     try {
       await addRegistryRepository({
         repo_id: newRepoId,
         path: newRepoPath,
         display_name: newDisplayName || undefined,
-      });
-      toast.success(`已添加仓库 ${newRepoId} 并写回 config.toml。`);
-      setNewRepoId("");
-      setNewRepoPath("");
-      setNewDisplayName("");
-      await refresh();
+      })
+      toast.success(`已添加仓库 ${newRepoId} 并写回 config.toml。`)
+      setNewRepoId("")
+      setNewRepoPath("")
+      setNewDisplayName("")
+      await refresh()
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "添加仓库失败。");
+      toast.error(error instanceof Error ? error.message : "添加仓库失败。")
     } finally {
-      setSubmitting(false);
+      setSubmitting(false)
     }
   }
 
+  /** 扫描指定目录下的候选仓库。 */
   async function handleScan() {
     if (!scanRoot) {
-      toast.warning("请输入扫描根目录。");
-      return;
+      toast.warning("请输入扫描根目录。")
+      return
     }
-    setScanning(true);
-    setSelectedDiscovered(new Set());
+    setScanning(true)
+    setSelectedDiscovered(new Set())
     try {
-      const entries = await discoverRepositories(scanRoot);
-      setDiscovered(entries);
+      const entries = await discoverRepositories(scanRoot)
+      setDiscovered(entries)
       if (entries.length === 0) {
-        toast.info("未找到已初始化 KedaCode 的 git 仓库。");
+        toast.info("未找到已初始化 KedaCode 的 git 仓库。")
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "扫描失败。");
+      toast.error(error instanceof Error ? error.message : "扫描失败。")
     } finally {
-      setScanning(false);
+      setScanning(false)
     }
   }
 
+  /** 切换单个扫描结果的选中状态。 */
   function toggleDiscoveredSelection(repoId: string) {
     setSelectedDiscovered((previous) => {
-      const next = new Set(previous);
+      const next = new Set(previous)
       if (next.has(repoId)) {
-        next.delete(repoId);
+        next.delete(repoId)
       } else {
-        next.add(repoId);
+        next.add(repoId)
       }
-      return next;
-    });
+      return next
+    })
   }
 
+  /** 选中尚未接入的扫描结果。 */
   function selectAllUnregistered() {
     const unregistered = discovered
       .filter((entry) => !entry.already_registered)
-      .map((entry) => entry.repo_id);
-    setSelectedDiscovered(new Set(unregistered));
+      .map((entry) => entry.repo_id)
+    setSelectedDiscovered(new Set(unregistered))
   }
 
+  /** 批量接入已选仓库。 */
   async function handleSyncSelected() {
-    const selectedEntries = discovered.filter((entry) =>
-      selectedDiscovered.has(entry.repo_id),
-    );
+    const selectedEntries = discovered.filter((entry) => selectedDiscovered.has(entry.repo_id))
     if (selectedEntries.length === 0) {
-      toast.warning("请先勾选要同步的仓库。");
-      return;
+      toast.warning("请先勾选要同步的仓库。")
+      return
     }
-    setSyncing(true);
+    setSyncing(true)
     try {
-      const result = await batchAddRepositories(selectedEntries);
-      const messages: string[] = [];
+      const result = await batchAddRepositories(selectedEntries)
+      const messages: string[] = []
       if (result.added.length > 0) {
-        messages.push(`已添加 ${result.added.length} 个`);
+        messages.push(`已添加 ${result.added.length} 个`)
       }
       if (result.skipped.length > 0) {
-        messages.push(`跳过 ${result.skipped.length} 个已注册`);
+        messages.push(`跳过 ${result.skipped.length} 个已注册`)
       }
       if (result.errors.length > 0) {
-        messages.push(`${result.errors.length} 个失败`);
+        messages.push(`${result.errors.length} 个失败`)
       }
-      toast.success(messages.join("，") || "同步完成。");
-      setSelectedDiscovered(new Set());
-      await refresh();
+      toast.success(messages.join("，") || "同步完成。")
+      setSelectedDiscovered(new Set())
+      await refresh()
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "同步失败。");
+      toast.error(error instanceof Error ? error.message : "同步失败。")
     } finally {
-      setSyncing(false);
+      setSyncing(false)
     }
   }
 
+  /** 切换仓库的启用状态。 */
   async function handleToggle(entry: RegistryRepositoryEntry) {
-    const verb = entry.enabled ? "停用" : "启用";
-    const confirmed = await confirmAction(`确认${verb}仓库 ${entry.repo_id}？`);
+    const verb = entry.enabled ? "停用" : "启用"
+    const confirmed = await confirmAction(`确认${verb}仓库 ${entry.repo_id}？`)
     if (!confirmed) {
-      return;
+      return
     }
     try {
-      await setRegistryRepositoryEnabled(entry.repo_id, !entry.enabled);
-      toast.success(`仓库 ${entry.repo_id} 已${verb}。`);
-      await refresh();
+      await setRegistryRepositoryEnabled(entry.repo_id, !entry.enabled)
+      toast.success(`仓库 ${entry.repo_id} 已${verb}。`)
+      await refresh()
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : `${verb}失败。`);
+      toast.error(error instanceof Error ? error.message : `${verb}失败。`)
     }
   }
 
+  /** 从接入配置中移除指定仓库。 */
   async function handleRemove(entry: RegistryRepositoryEntry) {
     const confirmed = await confirmAction(
       `确认移除仓库 ${entry.repo_id} 的注册？\n\n` +
         "只会停止它的 daemon 并从 config.toml 删除注册条目；" +
-        "本地仓库目录不会被删除，需要时请自行在外部处理。",
-    );
+        "本地仓库目录不会被删除，需要时请自行在外部处理。"
+    )
     if (!confirmed) {
-      return;
+      return
     }
     try {
-      await removeRegistryRepository(entry.repo_id);
-      toast.success(`已移除仓库 ${entry.repo_id} 的注册，本地仓库未改动。`);
-      await refresh();
+      await removeRegistryRepository(entry.repo_id)
+      toast.success(`已移除仓库 ${entry.repo_id} 的注册，本地仓库未改动。`)
+      await refresh()
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "移除失败。");
+      toast.error(error instanceof Error ? error.message : "移除失败。")
     }
   }
 
   /** 把目录选择器的结果回填到对应输入框。 */
   function handleDirectorySelected(selection: DirectorySelection) {
     if (pickerTarget === "scanRoot") {
-      setScanRoot(selection.path);
-      return;
+      setScanRoot(selection.path)
+      return
     }
-    setNewRepoPath(selection.path);
+    setNewRepoPath(selection.path)
     // 用户已手填过的值优先，选择器只补空缺，避免覆盖输入。
-    setNewRepoId((current) => current || selection.suggestedRepoId);
-    setNewDisplayName((current) => current || selection.suggestedDisplayName);
+    setNewRepoId((current) => current || selection.suggestedRepoId)
+    setNewDisplayName((current) => current || selection.suggestedDisplayName)
   }
 
   return (
     <ConsolePage>
-      <ConsolePageHeader title="项目接入" description={<> registry 写回 <code>config.toml</code>，注释与格式保留。添加前会校验
-          路径存在、为 git 仓库且未被其他条目占用；移除只删除注册条目，不删除本地仓库。 </>} />
+      <ConsolePageHeader
+        title="项目接入"
+        description={
+          <>
+            {" "}
+            registry 写回 <code>config.toml</code>，注释与格式保留。添加前会校验 路径存在、为 git
+            仓库且未被其他条目占用；移除只删除注册条目，不删除本地仓库。{" "}
+          </>
+        }
+      />
       <RepositoriesWorkspaceTabs activeTab="list" />
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">已注册仓库</CardTitle>
+          <CardTitle className="text-sm">
+            已注册仓库 · {filtered.length} / {repositories.length}
+          </CardTitle>
+          {monitor.toolbar(true)}
         </CardHeader>
         <CardContent>
-          {repositories.length === 0 ? (
+          {repositories.length && !filtered.length ? (
+            <p>没有匹配的仓库。</p>
+          ) : repositories.length === 0 ? (
             <p className="text-sm text-slate-500">
               registry 为空。未注册仓库时，runner 默认以当前仓库为目标。
             </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-700">
-                    <th className="py-2 pr-3">repo_id</th>
-                    <th className="py-2 pr-3">路径</th>
-                    <th className="py-2 pr-3">显示名</th>
-                    <th className="py-2 pr-3">状态</th>
-                    <th className="py-2 pr-3">操作</th>
-                  </tr>
-                </thead>
+                <OperationsHeader
+                  columns={["repo_id", "路径", "显示名", "状态", "最近 daemon / 进程", "操作"]}
+                />
                 <tbody>
-                  {repositories.map((entry) => (
-                    <tr
-                      key={entry.repo_id}
-                      className="border-b border-slate-100 dark:border-slate-800"
-                    >
+                  {filtered.map((entry) => (
+                    <tr key={entry.repo_id} className="border-b border-slate-100 dark:border-slate-800">
                       <td className="py-2 pr-3 font-medium">
                         <Link
                           href={`/app/repositories/lifecycle/?scope=repository&repo_id=${encodeURIComponent(entry.repo_id)}`}
-                          className="cursor-pointer text-primary underline decoration-primary/50 underline-offset-4 hover:decoration-primary focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="cursor-pointer text-primary underline decoration-primary/50 underline-offset-4 hover:decoration-primary focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                           aria-label={`配置仓库 ${entry.display_name ?? entry.repo_id} 的执行器与模型`}
                           title="配置此仓库的执行器与模型"
                         >
                           {entry.repo_id}
                         </Link>
+                        {entry.enabled && (
+                          <Link
+                            className="ml-2 text-xs text-primary hover:underline"
+                            href={{ pathname: "/app/workflows/", query: { repo: entry.repo_id } }}
+                          >
+                            工作流
+                          </Link>
+                        )}
                       </td>
                       <td className="py-2 pr-3 font-mono text-xs">
                         {entry.path}
@@ -271,20 +300,15 @@ export default function RepositoriesPage() {
                           {entry.enabled ? "enabled" : "disabled"}
                         </Badge>
                       </td>
+                      <td className="min-w-36 py-3 pr-3">
+                        <RepositoryProcesses records={monitor.records} repo={entry.repo_id} />
+                      </td>
                       <td className="py-2 pr-3">
                         <div className="flex gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => void handleToggle(entry)}
-                          >
+                          <Button size="sm" variant="outline" onClick={() => void handleToggle(entry)}>
                             {entry.enabled ? "停用" : "启用"}
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => void handleRemove(entry)}
-                          >
+                          <Button size="sm" variant="outline" onClick={() => void handleRemove(entry)}>
                             移除
                           </Button>
                         </div>
@@ -328,14 +352,9 @@ export default function RepositoriesPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-slate-500">
                   共发现 {discovered.length} 个仓库，其中{" "}
-                  {discovered.filter((entry) => entry.already_registered).length}{" "}
-                  个已注册。
+                  {discovered.filter((entry) => entry.already_registered).length} 个已注册。
                 </p>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => selectAllUnregistered()}
-                >
+                <Button size="sm" variant="outline" onClick={() => selectAllUnregistered()}>
                   全选未注册
                 </Button>
               </div>
@@ -348,8 +367,7 @@ export default function RepositoriesPage() {
                           type="checkbox"
                           checked={
                             selectedDiscovered.size ===
-                            discovered.filter((entry) => !entry.already_registered)
-                              .length
+                            discovered.filter((entry) => !entry.already_registered).length
                           }
                           onChange={(event) =>
                             event.target.checked
@@ -366,10 +384,7 @@ export default function RepositoriesPage() {
                   </thead>
                   <tbody>
                     {discovered.map((entry) => (
-                      <tr
-                        key={entry.repo_id}
-                        className="border-b border-slate-100 dark:border-slate-800"
-                      >
+                      <tr key={entry.repo_id} className="border-b border-slate-100 dark:border-slate-800">
                         <td className="py-2 pr-3">
                           <input
                             type="checkbox"
@@ -380,9 +395,7 @@ export default function RepositoriesPage() {
                         </td>
                         <td className="py-2 pr-3 font-medium">{entry.repo_id}</td>
                         <td className="py-2 pr-3 font-mono text-xs">{entry.path}</td>
-                        <td className="py-2 pr-3">
-                          {entry.display_name ?? "—"}
-                        </td>
+                        <td className="py-2 pr-3">{entry.display_name ?? "—"}</td>
                         <td className="py-2 pr-3">
                           <Badge variant={entry.already_registered ? "default" : "ready"}>
                             {entry.already_registered ? "已注册" : "未注册"}
@@ -470,9 +483,7 @@ export default function RepositoriesPage() {
                   <code>{audit.action}</code>
                   {audit.repo_id ? <span>{audit.repo_id}</span> : null}
                   {audit.issue_number ? <span>#{audit.issue_number}</span> : null}
-                  {audit.detail ? (
-                    <span className="text-slate-500">{audit.detail}</span>
-                  ) : null}
+                  {audit.detail ? <span className="text-slate-500">{audit.detail}</span> : null}
                 </li>
               ))}
             </ul>
@@ -484,16 +495,12 @@ export default function RepositoriesPage() {
         open={pickerTarget !== null}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) {
-            setPickerTarget(null);
+            setPickerTarget(null)
           }
         }}
-        initialPath={
-          pickerTarget === "scanRoot"
-            ? scanRoot || undefined
-            : newRepoPath || undefined
-        }
+        initialPath={pickerTarget === "scanRoot" ? scanRoot || undefined : newRepoPath || undefined}
         onSelect={handleDirectorySelected}
       />
     </ConsolePage>
-  );
+  )
 }

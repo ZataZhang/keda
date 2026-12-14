@@ -868,6 +868,7 @@ class InvocationTimelineRow:
     model_config_snapshot: dict[str, object] | None = None
     profile: str | None = None
     failure_category: str | None = None
+    log_attempt_id: str | None = None
 
 
 def build_invocation_timeline(
@@ -912,10 +913,12 @@ def build_invocation_timeline(
             outcome = OUTCOME_INCOMPLETE if process_confirmed_exited else OUTCOME_UNCLOSED
             finished_at = None
             duration_seconds = None
+        log_locator = start_detail.get("log_locator") or finish_detail.get("log_locator")
         model_config_snapshot = finish_detail.get("model_config_snapshot")
         rows.append(
             InvocationTimelineRow(
                 invocation_id=invocation_id,
+                log_attempt_id=Path(log_locator).name if isinstance(log_locator, str) else None,
                 phase=start_event.phase,
                 role=start_event.role,
                 executor=start_event.agent,

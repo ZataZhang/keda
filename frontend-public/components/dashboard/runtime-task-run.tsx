@@ -18,11 +18,7 @@ import { isDependencyWaitingRuntimeTask, isQueuedRuntimeTask } from "@/lib/runti
 
 import { RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
 import { RuntimeTaskDuration, RuntimeTaskObservation } from "./runtime-task-list";
-import {
-  RuntimeTaskPhase,
-  RuntimeTaskPhaseDescription,
-  runtimePhaseLabel,
-} from "./runtime-task-phase";
+import { RuntimeTaskPhase, RuntimeTaskPhaseDescription, runtimePhaseLabel } from "./runtime-task-phase";
 
 const INVOCATION_REFRESH_MS = 5_000;
 
@@ -38,7 +34,10 @@ export function RuntimeTaskRun({ task }: { task: RuntimeTaskEntry }) {
     <>
       {isQueuedRuntimeTask(task) ? (
         <p className="text-sm text-muted-foreground" data-testid="runtime-task-queued-notice">
-          {isDependencyWaitingRuntimeTask(task) ? "等待上游依赖满足，本轮尚未开始。" : "等待 Runner 认领，本轮尚未开始。"}历史记录不代表本轮执行结果。
+          {isDependencyWaitingRuntimeTask(task)
+            ? "等待上游依赖满足，本轮尚未开始。"
+            : "等待 Runner 认领，本轮尚未开始。"}
+          历史记录不代表本轮执行结果。
         </p>
       ) : null}
       {!hasRunRecord ? (
@@ -69,88 +68,13 @@ export function RuntimeTaskRun({ task }: { task: RuntimeTaskEntry }) {
 }
 
 /** 展示已选定运行窗口的错误、调用与输出；历史输出只读取一次。 */
-function RuntimeTaskRunContent({
-  task,
-  historical,
-}: {
-  task: RuntimeTaskEntry;
-  historical: boolean;
-}) {
+function RuntimeTaskRunContent({ task, historical }: { task: RuntimeTaskEntry; historical: boolean }) {
   const [invocationsOpen, setInvocationsOpen] = useState(true);
-  const [invocationResult, setInvocationResult] = useState<{
-    key: string;
-    rows: RunInvocationDetailEntry[] | null;
-    error: string | null;
-  } | null>(null);
-  const {
-    started_at: startedAt,
-    finished_at: finishedAt,
-    invocation_run_id: invocationRunId,
-  } = task;
-  const invocationKey = JSON.stringify([
-    task.repo_id,
-    task.issue_number,
-    invocationRunId ?? [startedAt, finishedAt],
-  ]);
-  const currentResult = invocationResult?.key === invocationKey ? invocationResult : null;
-  const invocations = currentResult?.rows ?? null;
-  const invocationError = currentResult?.error ?? null;
-  const liveInvocations = !historical && task.status === "running" && !finishedAt;
-  const hasRunWindow = Boolean(startedAt && (finishedAt || liveInvocations));
-
-  useEffect(() => {
-    if (!invocationsOpen || !startedAt || (!finishedAt && !liveInvocations)) {
-      return;
-    }
-    const controller = new AbortController();
-    let refreshTimer: number | undefined;
-    const readInvocations = async () => {
-      try {
-        const details = await fetchRunExecutionDetails({
-          repoId: task.repo_id,
-          issueNumber: task.issue_number,
-          startedAt,
-          finishedAt: finishedAt ?? undefined,
-          invocationRunId,
-          signal: controller.signal,
-        });
-        if (!controller.signal.aborted) {
-          setInvocationResult({
-            key: invocationKey,
-            rows: details.invocations,
-            error: null,
-          });
-        }
-      } catch (error: unknown) {
-        if (!controller.signal.aborted) {
-          setInvocationResult({
-            key: invocationKey,
-            rows: null,
-            error: error instanceof Error ? error.message : "结构化调用读取失败",
-          });
-        }
-      } finally {
-        if (liveInvocations && !controller.signal.aborted) {
-          refreshTimer = window.setTimeout(() => void readInvocations(), INVOCATION_REFRESH_MS);
-        }
-      }
-    };
-    void readInvocations();
-    return () => {
-      controller.abort();
-      window.clearTimeout(refreshTimer);
-    };
-  }, [
+  const { invocations, invocationError, hasRunWindow, startedAt } = useTaskInvocations(
+    task,
+    historical,
     invocationsOpen,
-    liveInvocations,
-    task.repo_id,
-    task.issue_number,
-    startedAt,
-    finishedAt,
-    invocationRunId,
-    invocationKey,
-  ]);
-
+  );
   return (
     <div className="flex min-h-0 flex-col gap-3" data-testid="runtime-task-run-content">
       {historical ? (
@@ -180,8 +104,7 @@ function RuntimeTaskRunContent({
           data-testid="runtime-task-diagnosed-failure"
         >
           上次运行失败阶段：
-          {task.failure_stage ? runtimePhaseLabel(task.failure_stage) : "未知"}。
-          {task.failure_reason}
+          {task.failure_stage ? runtimePhaseLabel(task.failure_stage) : "未知"}。{task.failure_reason}
         </p>
       ) : null}
       <div className="flex flex-wrap gap-x-4 gap-y-1">
@@ -287,4 +210,79 @@ function RuntimeTaskRunContent({
       </div>
     </div>
   );
+}
+
+/** 详情与分栏共用调用窗口、实时轮询与过期响应隔离规则。 */
+export function useTaskInvocations(task: RuntimeTaskEntry, historical: boolean, invocationsOpen: boolean) {
+  const [invocationResult, setInvocationResult] = useState<{
+    key: string;
+    rows: RunInvocationDetailEntry[] | null;
+    error: string | null;
+  } | null>(null);
+  const { started_at: startedAt, finished_at: finishedAt, invocation_run_id: invocationRunId } = task;
+  const invocationKey = JSON.stringify([
+    task.repo_id,
+    task.issue_number,
+    invocationRunId ?? [startedAt, finishedAt],
+  ]);
+  const currentResult = invocationResult?.key === invocationKey ? invocationResult : null;
+  const invocations = currentResult?.rows ?? null;
+  const invocationError = currentResult?.error ?? null;
+  const liveInvocations = !historical && task.status === "running" && !finishedAt;
+  const hasRunWindow = Boolean(startedAt && (finishedAt || liveInvocations));
+
+  useEffect(() => {
+    if (!invocationsOpen || !startedAt || (!finishedAt && !liveInvocations)) {
+      return;
+    }
+    const controller = new AbortController();
+    let refreshTimer: number | undefined;
+    const readInvocations = async () => {
+      try {
+        const details = await fetchRunExecutionDetails({
+          repoId: task.repo_id,
+          issueNumber: task.issue_number,
+          startedAt,
+          finishedAt: finishedAt ?? undefined,
+          invocationRunId,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setInvocationResult({
+            key: invocationKey,
+            rows: details.invocations,
+            error: null,
+          });
+        }
+      } catch (error: unknown) {
+        if (!controller.signal.aborted) {
+          setInvocationResult({
+            key: invocationKey,
+            rows: null,
+            error: error instanceof Error ? error.message : "结构化调用读取失败",
+          });
+        }
+      } finally {
+        if (liveInvocations && !controller.signal.aborted) {
+          refreshTimer = window.setTimeout(() => void readInvocations(), INVOCATION_REFRESH_MS);
+        }
+      }
+    };
+    void readInvocations();
+    return () => {
+      controller.abort();
+      window.clearTimeout(refreshTimer);
+    };
+  }, [
+    invocationsOpen,
+    liveInvocations,
+    task.repo_id,
+    task.issue_number,
+    startedAt,
+    finishedAt,
+    invocationRunId,
+    invocationKey,
+  ]);
+
+  return { invocations, invocationError, hasRunWindow, startedAt };
 }

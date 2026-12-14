@@ -9,6 +9,9 @@ import { expect, test } from '../../fixtures/session.fixture'
 
 test.describe('smoke: backlog page', () => {
   test.beforeEach(async ({ page }) => {
+    await page.route('**/api/v1/agent-runner/repositories', route => route.fulfill({
+      json: { repositories: [{ repo_id: 'keda-main', path: '/tmp/keda', enabled: true, display_name: 'Keda', path_exists: true }] },
+    }))
     await page.route('/api/v1/agent-runner/backlog/prds*', async (route) => {
       await route.fulfill({
         status: 200,
@@ -98,6 +101,16 @@ test.describe('smoke: backlog page', () => {
     await expect(page.getByText('Alpha Feature')).toBeVisible()
     await expect(page.getByText('Beta Feature')).toBeVisible()
     await expect(page.locator('.error-banner')).not.toBeVisible()
+  })
+
+  test('前置筛选与关键词在刷新后保留', async ({ page }) => {
+    await page.goto('/app/backlog/')
+    await page.getByLabel('前置条件', { exact: true }).selectOption('waiting')
+    await page.getByLabel('搜索 Backlog').fill('Beta')
+    await page.reload()
+    await expect(page.getByLabel('搜索 Backlog')).toHaveValue('Beta')
+    await expect(page.getByText('Beta Feature')).toBeVisible()
+    await expect(page.getByLabel('前置条件', { exact: true })).toHaveValue('waiting')
   })
 
   test('archived PRD appears when include archived is checked', async ({ page }) => {

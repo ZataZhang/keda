@@ -1,37 +1,29 @@
-"use client";
+"use client"
 
-import { useEffect, useState } from "react";
+import { Suspense } from "react"
 
-import { ResourceErrorAlert } from "@/components/agent-runner/resource-error-alert";
-import { WorkflowCapabilityCatalog } from "@/components/agent-runner/workflow-capability-catalog";
-import { ConsolePage, ConsolePageHeader } from "@/components/layout/console-page";
-import { Skeleton } from "@/components/ui/skeleton";
-import type { WorkflowCapabilityEntry } from "@/lib/api/types";
-import { fetchWorkflowCapabilities } from "@/lib/api/workflows";
+import { ResourceErrorAlert } from "@/components/agent-runner/resource-error-alert"
+import { WorkflowCapabilityCatalog } from "@/components/agent-runner/workflow-capability-catalog"
+import { ConsolePage, ConsolePageHeader } from "@/components/layout/console-page"
+import { Skeleton } from "@/components/ui/skeleton"
+import { WorkflowScope, useDirectoryRoute } from "@/components/workflows/workflow-directory"
+import { useWorkflowDirectory } from "@/components/workflows/workflow-data"
+import "@/components/workflows/workflow-view.css"
 
-/** 渲染已注册 Agent / Tool / Wait 节点能力的只读目录页。 */
+/** 节点目录和定义引用使用相同的仓库范围。 */
 export default function NodesPage() {
-  const [capabilities, setCapabilities] = useState<WorkflowCapabilityEntry[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let isCancelled = false;
-    fetchWorkflowCapabilities()
-      .then((loadedCapabilities) => {
-        if (!isCancelled) {
-          setCapabilities(loadedCapabilities);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!isCancelled) {
-          setLoadError(error instanceof Error ? error.message : "节点能力加载失败");
-        }
-      });
-    return () => {
-      isCancelled = true;
-    };
-  }, []);
-
+  return (
+    <Suspense fallback={<Skeleton className="h-32" />}>
+      <Directory />
+    </Suspense>
+  )
+}
+/** 展示当前范围的能力列表与引用。 */
+function Directory() {
+  const { params, repo, update } = useDirectoryRoute()
+  const { capabilities: resource, definitions, repositories } = useWorkflowDirectory(repo)
+  const capabilities = resource?.value
+  const loadError = resource?.error
   return (
     <ConsolePage>
       <ConsolePageHeader
@@ -40,11 +32,27 @@ export default function NodesPage() {
       />
       {loadError ? (
         <ResourceErrorAlert message={loadError} testId="nodes-load-error" />
-      ) : capabilities === null ? (
+      ) : !capabilities ? (
         <Skeleton className="h-32 w-full" data-testid="nodes-loading" />
       ) : (
-        <WorkflowCapabilityCatalog capabilities={capabilities} />
+        <>
+          <WorkflowScope
+            repositories={repositories?.value}
+            repo={repo}
+            onChange={(repo) => update({ repo })}
+          />
+          {(repositories?.error || definitions?.error) && (
+            <p role="alert">仓库或定义加载失败 · {repositories?.error || definitions?.error}</p>
+          )}
+          <WorkflowCapabilityCatalog
+            capabilities={capabilities}
+            definitions={definitions?.value}
+            repo={repo}
+            capabilityId={params.get("capability")}
+            select={(capability) => update({ capability })}
+          />
+        </>
       )}
     </ConsolePage>
-  );
+  )
 }

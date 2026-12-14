@@ -340,6 +340,15 @@ def test_agent_labels_write_and_duplicate_rejection(console_env: dict) -> None:
     assert response.status_code == 200
     config_text = console_env["config_path"].read_text(encoding="utf-8")
     assert "[agent_runner.agents.claude]" in config_text
+    label_view = client.get("/api/v1/agent-runner/agent-labels").json()
+    assert (
+        next(entry["label"] for entry in label_view["labels"] if entry["agent"] == "claude")
+        == "agent/cc"
+    )
+    assert (
+        next(entry["label"] for entry in label_view["defaults"] if entry["agent"] == "claude")
+        != "agent/cc"
+    )
     assert 'label = "agent/cc"' in config_text
     assert 'label_color = "BFDADC"' in config_text
 

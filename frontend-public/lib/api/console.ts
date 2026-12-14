@@ -23,6 +23,7 @@ import type {
   DiscoveredRepositoryEntry,
   EvaluationJudgePreview,
   EvaluationPresetOptions,
+  EvaluationPresetSnapshot,
   EvaluationRun,
   EvaluationRunDetail,
   EvaluationSuiteEntry,
@@ -49,6 +50,7 @@ const BASE_PATH = "/v1/agent-runner";
 
 // ── 托管进程 ────────────────────────────────────────────────────────────────
 
+/** 读取 Console 托管进程列表。 */
 export async function fetchProcesses(): Promise<RunnerProcessRecord[]> {
   const response = await get<{ processes: RunnerProcessRecord[] }>(
     `${BASE_PATH}/console/processes`,
@@ -56,6 +58,7 @@ export async function fetchProcesses(): Promise<RunnerProcessRecord[]> {
   return response.processes;
 }
 
+/** 按指定仓库和启动参数创建托管进程。 */
 export async function startProcess(params: {
   repo_id: string;
   kind: RunnerProcessKind;
@@ -63,6 +66,7 @@ export async function startProcess(params: {
   return post<RunnerProcessRecord>(`${BASE_PATH}/console/processes`, params);
 }
 
+/** 请求停止指定托管进程。 */
 export async function stopProcess(
   processId: string,
 ): Promise<RunnerProcessRecord> {
@@ -71,6 +75,7 @@ export async function stopProcess(
   );
 }
 
+/** 读取指定进程的日志片段。 */
 export async function fetchProcessLog(
   processId: string,
   offset: number,
@@ -122,6 +127,7 @@ export async function fetchIssueLog(params: {
 
 // ── 白名单动作 ──────────────────────────────────────────────────────────────
 
+/** 发起仓库级操作并返回处理结果。 */
 export async function executeRepositoryAction(
   repoId: string,
   action: "run_once",
@@ -132,6 +138,7 @@ export async function executeRepositoryAction(
   );
 }
 
+/** 发起单个 Issue 的操作并返回处理结果。 */
 export async function executeIssueAction(
   repoId: string,
   issueNumber: number,
@@ -308,6 +315,7 @@ export async function fetchLaunchOptions(
 
 // ── 统计 / 历史 / 审计 ──────────────────────────────────────────────────────
 
+/** 查询任务完成统计。 */
 export async function fetchCompletionStats(): Promise<
   RepositoryCompletionStats[]
 > {
@@ -347,6 +355,7 @@ export async function fetchIssueCostStats(params: {
   );
 }
 
+/** 读取指定范围内的运行历史趋势。 */
 export async function fetchRunHistoryTrend(params: {
   repoId?: string;
   days?: number;
@@ -446,6 +455,7 @@ export async function saveModelPricingSettings(
   });
 }
 
+/** 按查询条件获取最近运行。 */
 export async function fetchRecentRuns(params: {
   repoId?: string;
   limit?: number;
@@ -542,6 +552,7 @@ export async function closeDesktopCompanionWindow(): Promise<DesktopCompanionSta
   );
 }
 
+/** 按数量上限读取最近的审计记录。 */
 export async function fetchAuditLog(limit = 100): Promise<AuditEntry[]> {
   const response = await get<{ audits: AuditEntry[] }>(
     `${BASE_PATH}/console/audit?limit=${limit}`,
@@ -580,6 +591,7 @@ export async function fetchConsoleContext(): Promise<ConsoleContext> {
   return get<ConsoleContext>(`${BASE_PATH}/console/context`);
 }
 
+/** 读取已接入仓库及其启用状态。 */
 export async function fetchRegistryRepositories(): Promise<
   RegistryRepositoryEntry[]
 > {
@@ -589,6 +601,7 @@ export async function fetchRegistryRepositories(): Promise<
   return response.repositories;
 }
 
+/** 向接入配置添加单个仓库。 */
 export async function addRegistryRepository(params: {
   repo_id: string;
   path: string;
@@ -597,6 +610,7 @@ export async function addRegistryRepository(params: {
   return post<RegistryRepositoryEntry>(`${BASE_PATH}/repositories`, params);
 }
 
+/** 在指定目录中查找可接入的仓库。 */
 export async function discoverRepositories(
   scanRoot: string,
 ): Promise<DiscoveredRepositoryEntry[]> {
@@ -620,6 +634,7 @@ export async function browseDirectories(
   return get<DirectoryBrowseResult>(`${BASE_PATH}/repositories/browse${query}`);
 }
 
+/** 将所选仓库批量写入接入配置。 */
 export async function batchAddRepositories(
   repositories: DiscoveredRepositoryEntry[],
 ): Promise<BatchAddRepositoriesResult> {
@@ -628,6 +643,7 @@ export async function batchAddRepositories(
   });
 }
 
+/** 设置已接入仓库是否启用。 */
 export async function setRegistryRepositoryEnabled(
   repoId: string,
   enabled: boolean,
@@ -674,10 +690,12 @@ export async function fetchEvaluationRuns(): Promise<EvaluationRun[]> {
 /** 创建评测 run：校验并冻结快照，不启动任何执行。 */
 export function createEvaluationRun(params: {
   suite_id: string;
+  budget?: EvaluationPresetSnapshot["budget"];
   execution_presets: string[];
   judge_presets: string[];
   repeats: number;
   include_holdout: boolean;
+  case_id?: string;
 }): Promise<EvaluationRun> {
   return post<EvaluationRun>(`${BASE_PATH}/console/evaluation/runs`, params);
 }
@@ -810,4 +828,19 @@ export async function patchConsoleLoopMemorySettings(
     `${BASE_PATH}/console/loops/${encodeURIComponent(loopId)}/memory/settings`,
     payload,
   );
+}
+
+/** 请求一次禁工具的规划，不执行候选。 */
+export function prepareEvaluation(params: {suite_id:string;case_id:string;planner:string;confirmed:true}):Promise<EvaluationRun>{
+ return post(`${BASE_PATH}/console/evaluation/prepare`,params)
+}
+
+/** 查询命令行登记的对照实验。 */
+export function listExperiments(): Promise<{experiments:{experiment_id:string;created_at:string;suite_id:string;preset:string}[]}>{
+ return get(`${BASE_PATH}/console/evaluation/experiments`)
+}
+
+/** 读取一份脱敏的对照报告。 */
+export function getExperiment(id:string):Promise<{plan:Record<string,unknown>;records:unknown[]}>{
+ return get(`${BASE_PATH}/console/evaluation/experiments/${encodeURIComponent(id)}`)
 }

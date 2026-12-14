@@ -35,49 +35,40 @@ type Layout = typeof DEFAULT
 const STORAGE_KEY = "keda.runtime.column-layout.v1"
 const REQUIRED = new Set<Field>(["status", "origin", "title", "links", "time"])
 
+/** 本机布局与保存的视图共用同一套字段迁移规则。 */
+function normalizeLayout(stored: unknown): Layout {
+  if (!Array.isArray(stored)) return DEFAULT
+  const columns = new Map<Field, Layout[number]>()
+  for (const entry of stored) {
+    if (
+      !entry ||
+      !FIELDS.includes(entry.field) ||
+      columns.has(entry.field) ||
+      typeof entry.stacked !== "boolean" ||
+      typeof entry.visible !== "boolean"
+    )
+      continue
+    const { field, stacked, visible } = entry
+    columns.set(field, { field, stacked, visible: REQUIRED.has(field) || visible })
+  }
+  for (const column of DEFAULT) {
+    if (!columns.has(column.field)) columns.set(column.field, column)
+  }
+  return [...columns.values()]
+}
+
 /** 保存字段的排列、显示状态和与上一项同列的选择。 */
 export function useRuntimeColumnLayout() {
   const [layout, setLayout] = useState(() => {
     try {
-      const parsedLayout: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null")
-      if (!Array.isArray(parsedLayout)) return DEFAULT
-        const savedByField = new Map<Field, { field: Field; stacked: boolean; visible: boolean }>(
-        parsedLayout
-          .filter((entry): entry is { field: Field; stacked: boolean; visible: boolean } =>
-            entry && FIELDS.includes(entry.field) && typeof entry.stacked === "boolean" && typeof entry.visible === "boolean",
-          )
-          .map((entry) => [entry.field, entry]),
-      )
-      const orderedFields = parsedLayout
-        .filter((entry): entry is { field: Field; stacked: boolean; visible: boolean } =>
-          entry && FIELDS.includes(entry.field) && typeof entry.stacked === "boolean" && typeof entry.visible === "boolean",
-        )
-        .map((entry) => entry.field)
-      const uniqueOrderedFields = [...new Set(orderedFields)]
-      for (const field of FIELDS) {
-        if (!uniqueOrderedFields.includes(field)) uniqueOrderedFields.push(field)
-      }
-      return uniqueOrderedFields.map((field) => {
-        const savedEntry = savedByField.get(field)
-        return savedEntry && (!REQUIRED.has(field) || savedEntry.visible)
-          ? { field, stacked: savedEntry.stacked, visible: savedEntry.visible }
-          : DEFAULT.find((entry) => entry.field === field)!
-      })
+      return normalizeLayout(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null"))
     } catch {
       return DEFAULT
     }
   })
   /** 立即应用新的布局并写入本机偏好。 */
   function save(next: Layout) {
-    const entriesByField = new Map(next.map((entry) => [entry.field, entry]))
-    const sanitizedLayout = next
-      .filter((entry, index) => FIELDS.includes(entry.field) && next.findIndex((candidate) => candidate.field === entry.field) === index)
-      .map((entry) => REQUIRED.has(entry.field) && !entry.visible
-        ? { ...entry, visible: true }
-        : entry)
-    for (const field of FIELDS) {
-      if (!entriesByField.has(field)) sanitizedLayout.push(DEFAULT.find((entry) => entry.field === field)!)
-    }
+    const sanitizedLayout = normalizeLayout(next)
     setLayout(sanitizedLayout)
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitizedLayout))
@@ -127,17 +118,12 @@ export function RuntimeColumnSettings({
         data-testid="runtime-row-fields-menu"
       >
         <DialogTitle>任务列表布局</DialogTitle>
-        <DialogDescription>
-          用箭头调整字段顺序。勾选「同列」可将字段叠放在上一项下方。
-        </DialogDescription>
+        <DialogDescription>用箭头调整字段顺序。勾选「同列」可将字段叠放在上一项下方。</DialogDescription>
         <div className="divide-y overflow-y-auto">
           {layout.map((entry, index) => {
             const name = FIELD_LABELS[entry.field]
             return (
-              <div
-                key={entry.field}
-                className="flex items-center gap-2 py-1.5 text-sm"
-              >
+              <div key={entry.field} className="flex items-center gap-2 py-1.5 text-sm">
                 <label className="flex flex-1 items-center gap-2">
                   <input
                     type="checkbox"
@@ -145,13 +131,7 @@ export function RuntimeColumnSettings({
                     disabled={REQUIRED.has(entry.field)}
                     data-testid={`runtime-row-field-${entry.field}`}
                     onChange={() =>
-                      save(
-                        layout.map((row) =>
-                          row === entry
-                            ? { ...row, visible: !row.visible }
-                            : row
-                        )
-                      )
+                      save(layout.map((row) => (row === entry ? { ...row, visible: !row.visible } : row)))
                     }
                   />
                   {name}
@@ -163,13 +143,7 @@ export function RuntimeColumnSettings({
                     checked={entry.stacked}
                     disabled={!index}
                     onChange={() =>
-                      save(
-                        layout.map((row) =>
-                          row === entry
-                            ? { ...row, stacked: !row.stacked }
-                            : row
-                        )
-                      )
+                      save(layout.map((row) => (row === entry ? { ...row, stacked: !row.stacked } : row)))
                     }
                   />
                   同列
@@ -183,11 +157,7 @@ export function RuntimeColumnSettings({
                     className="rounded border p-1 disabled:opacity-30"
                     onClick={() => move(index, offset)}
                   >
-                    {offset < 0 ? (
-                      <ArrowUp size={15} />
-                    ) : (
-                      <ArrowDown size={15} />
-                    )}
+                    {offset < 0 ? <ArrowUp size={15} /> : <ArrowDown size={15} />}
                   </button>
                 ))}
               </div>
@@ -198,7 +168,11 @@ export function RuntimeColumnSettings({
           type="button"
           onClick={() => {
             save(DEFAULT)
-            try { localStorage.removeItem(STORAGE_KEY) } catch { /* 存储不可用时保留会话内默认值。 */ }
+            try {
+              localStorage.removeItem(STORAGE_KEY)
+            } catch {
+              /* 存储不可用时保留会话内默认值。 */
+            }
             onResetLayout?.()
           }}
           className="self-start text-xs underline"

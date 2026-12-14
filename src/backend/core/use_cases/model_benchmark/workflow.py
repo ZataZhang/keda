@@ -15,6 +15,7 @@ from functools import wraps
 from pathlib import Path
 from unittest.mock import patch
 
+from backend.core.shared.prd_skill_location import resolve_prd_skill_path
 from backend.core.shared.models import product_identity
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_model_preset import ModelSelection, resolve_model_selection
@@ -311,7 +312,13 @@ def run_keda(spec: CellSpec, prompt: str) -> dict:
         with (
             patch.dict(
                 os.environ,
-                {"KEDACODE_CONFIG": str(isolated_config), "KEDACODE_NO_UPDATE_CHECK": "1"},
+                {
+                    "KEDACODE_CONFIG": str(isolated_config),
+                    "KEDACODE_NO_UPDATE_CHECK": "1",
+                    "KEDACODE_PRD_SKILL_PATH": str(
+                        resolve_prd_skill_path(spec.run.prd_skill_path).absolute()
+                    ),
+                },
             ),
             patch.object(product_identity, "state_home", lambda home_path=None: state_dir),
         ):
