@@ -2,7 +2,7 @@
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⬜ **验收状态**：未开工。本行是 §9 Acceptance Checklist 的投影。
+> ⏸️ **验收状态**：验证阻塞。本行是 §9 Acceptance Checklist 的投影。
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/602
 
@@ -296,8 +296,20 @@ rv-2 至 rv-4 由独立 verifier 复核，不要求人工逐条重跑。
 
 ### Final Reconciliation
 
-- Interpretation: 待核对退化例及对照结果。
-- Public behavior and contracts: 待核对最终命令、输出和退出语义。
-- Related PRD status: 待核对下游依赖和路线图。
-- Requirements and risks: 待核对隔离、来源与反例证据。
-- Reconciled differences: 未开工，尚未对账。
+- Interpretation: 本轮已确认现有 CLI 不包含 `eval replay`，因此退化例与同版对照均未执行。
+- Public behavior and contracts: `uv run kc eval replay ... --json` 返回退出码 2 和 `No such command 'replay'.`；PRD 规定的输出与退出契约尚未实现。
+- Related PRD status: 下游恢复策略 PRD 仍以前置依赖引用本 PRD；本轮未改变依赖关系。
+- Requirements and risks: 未找到双源码隔离回放、六组场景执行器或成功证据。`tasks/evidence/P1-FEAT-20261214-132650-replay-runner-recovery/evidence.json` 记录四个 RV 的阻塞输出，不构成通过证据。
+- Reconciled differences: 实现状态仍未开工；不得将本轮的 CLI 缺失诊断视为功能交付。
+- Validation blocker: `kc eval replay` 子命令与真实行为执行器缺失，导致 rv-1 至 rv-4、负控、正向复验、旧评测回归和文档核对均未完成；对应执行侧验收项保持未勾选。
+- Validation follow-up: 在此 Issue worktree 实现 CLI 与真实双版本隔离回放，随后逐项运行 PRD §7.6 的 rv-1 至 rv-4 负控和正向验证，补齐证据并重新执行交付 gate。
+
+## Change Log
+
+### Record validation blocker and evidence manifest
+- Type: evidence
+- Before: Acceptance Status 为未开工，Final Reconciliation 未记录本轮 CLI 探测结果，且 PRD evidence manifest 缺失。
+- After: 状态投影为验证阻塞；Final Reconciliation 记录真实 CLI 缺失和可执行跟进；四项 RV 的 CLI 阻塞记录与结构化 manifest 已保存于 evidence 目录。
+- Reason: 真实命令返回 `No such command 'replay'.`，当前没有可用于功能验收的正向行为证据。
+- Impact: 未改变功能范围或降低验收要求；所有未证明的执行侧清单仍保持未勾选，验证 debt 明确保留。
+- Review: 阻塞记录已按本轮实测填写；功能实现及其正向/负向验证仍待完成。
