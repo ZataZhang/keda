@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from backend.core.shared.models.agent_runner import (
     AppConfig,
+    CommandResult,
     GeneratedContentConfig,
     GeneratedContentTargetConfig,
     LabelConfig,
@@ -25,8 +27,15 @@ from backend.core.use_cases.recover_publish import (
     validate_worktree_clean,
 )
 from backend.infrastructure.persistence.runner_recovery_store import SqliteRunnerRecoveryStore
+from backend.infrastructure.process_runner import SubprocessRunner
 from tests.conftest import FakeContentGenerator, FakeGitHubClient, FakeProcessRunner
-from tests.support.agent_runner import confirm_legacy_workspace
+from tests.support.agent_runner import (
+    confirm_legacy_workspace,
+    create_commit,
+    init_bare_git_repo,
+    init_git_repo,
+    run_git,
+)
 
 
 def _make_config(*, supervisor_enabled: bool = False) -> AppConfig:
@@ -55,6 +64,7 @@ def _make_process_runner_with_worktree(
     if worktree_path.is_dir():
         confirm_legacy_workspace(worktree_path.parent, worktree_path, 42)
     responses = {
+        ("git", "rev-list", "--count", "origin/main..HEAD"): CommandResult(("git",), 0, "1\n", ""),
         # Tests pair this runner with ``path_command=f"echo {worktree_path}"``;
         # register the same argv -> stdout so path resolution reads the real
         # worktree instead of failing on unregistered (empty) output.
@@ -338,6 +348,34 @@ class TestValidateBranchSafety:
 
 class TestRecoverPublishIssue:
     """Tests for recover_publish_issue."""
+
+    def test_behind_only_branch_cannot_be_published(self, tmp_path: Path) -> None:
+        """分支落后于 base 两个提交时，恢复不得推送分支或创建 PR。"""
+        remote = init_bare_git_repo(tmp_path / "remote.git")
+        worktree = init_git_repo(tmp_path / "issue-42")
+        confirm_legacy_workspace(tmp_path, worktree, 42)
+        run_git(worktree, "remote", "add", "origin", str(remote))
+        (worktree / ".gitignore").write_text(".agent-runner/\n", encoding="utf-8")
+        run_git(worktree, "add", ".gitignore")
+        start = create_commit(worktree, "initial")
+        create_commit(worktree, "main change")
+        create_commit(worktree, "next change")
+        run_git(worktree, "push", "origin", "main")
+        run_git(worktree, "switch", "-c", "issue-42", start)
+        config = _make_config()
+        github_client = FakeGitHubClient()
+        with pytest.raises(PublishRecoveryError, match="commits ahead of origin/main"):
+            recover_publish_issue(
+                request=PublishRecoveryRequest(issue_number=42),
+                repo_path=tmp_path,
+                config=replace(
+                    config, worktree=replace(config.worktree, path_command=f"echo {worktree}")
+                ),
+                github_client=github_client,
+                process_runner=SubprocessRunner(),
+            )
+        assert not run_git(remote, "branch", "--list", "issue-42")
+        assert not any(call["method"] == "create_draft_pr" for call in github_client.calls)
 
     def test_push_uses_strict_recovery_ledger(self, tmp_path: Path) -> None:
         """手动发布恢复的 git push 也必须经严格副作用账本。"""

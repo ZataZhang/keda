@@ -18,6 +18,7 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+from backend.core.use_cases.agent_runner_local_commit_reuse import _count_local_commits_since_base
 from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -510,6 +511,14 @@ def _recover_publish_issue_owned(
             f"Update [agent_runner.git].remote in config.toml.",
             worktree_path=worktree_path,
             failure_category=PublishFailureCategory.PUSH.value,
+        )
+
+    # 恢复没有本轮提交前的 SHA。仅落后于基线的分支也会有不同的 HEAD。
+    if _count_local_commits_since_base(worktree_path, config, process_runner) <= 0:
+        raise PublishRecoveryError(
+            f"Cannot confirm any commits ahead of {configured_remote}/{config.git.base_branch}. "
+            "Check the base ref and Issue delivery requirements before publishing.",
+            worktree_path=worktree_path,
         )
 
     # 第四步：将分支推送到配置的远端（-u 建立上游跟踪）。

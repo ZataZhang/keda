@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from backend.core.shared.interfaces.agent_runner import GitHubOperationOutcomeUnknownError
+from backend.core.shared.interfaces.agent_runner import (
+    GitHubApiUnavailableError,
+    GitHubOperationInProgressError,
+    GitHubOperationOutcomeUnknownError,
+)
 from backend.core.shared.interfaces.runner_console import RunRecord
 from backend.core.shared.interfaces.runner_claim_guard import (
     clear_active_runner_claim_guard,
@@ -402,6 +407,69 @@ def test_known_not_sent_failure_can_retry_but_unknown_failure_cannot(
 
     assert unknown_sends == 1
     assert store.get_operation(unknown_intent.operation_key).state is OperationState.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "expected_sends", "expected_state"),
+    [
+        (
+            "GraphQL: No commits between main and issue-73 (createPullRequest)",
+            1,
+            OperationState.REJECTED,
+        ),
+        ("HTTP 422: Validation Failed", 1, OperationState.REJECTED),
+        ("HTTP 502: first failure", 5, OperationState.PENDING),
+        ("unexpected EOF", 5, OperationState.PENDING),
+    ],
+)
+def test_draft_write_preserves_first_failure_after_confirmed_absence(
+    tmp_path: Path, diagnostic: str, expected_sends: int, expected_state: OperationState
+) -> None:
+    """明确拒绝只发送一次，安全补发耗尽时保留首次诊断，不能误报并发。"""
+    store = SqliteRunnerRecoveryStore(tmp_path / "console.db")
+    intent = replace(_intent(), operation_kind="draft_pull_request_create")
+    calls: list[str] = []
+
+    def fail_write() -> str:
+        calls.append("send")
+        if len(calls) == 1:
+            raise RuntimeError(diagnostic)
+        raise RuntimeError("connection reset on retry")
+
+    with pytest.raises(RuntimeError) as failure:
+        execute_journaled_write(
+            recovery_store=store,
+            intent=intent,
+            send=fail_write,
+            reconcile=lambda: calls.append("read"),
+            reconcile_after_absence=lambda: calls.append("confirm"),
+            safe_to_retry_after_confirmed_absence=True,
+        )
+
+    record = store.get_operation(intent.operation_key)
+    assert record is not None and record.state is expected_state
+    assert record.last_error == diagnostic
+    assert diagnostic in str(failure.value)
+    if expected_state is OperationState.REJECTED:
+        assert calls == ["send"]
+    else:
+        assert calls == ["send", "read", "confirm"] * expected_sends
+        assert type(failure.value) is GitHubApiUnavailableError
+        assert f"retry budget exhausted after {expected_sends} sends" in str(failure.value)
+
+
+def test_actual_in_flight_write_remains_a_conflict(tmp_path: Path) -> None:
+    """另一个发送者仍持有操作时不补发。"""
+    store = SqliteRunnerRecoveryStore(tmp_path / "console.db")
+    intent = _intent()
+    store.begin_operation(intent)
+    assert store.transition_operation(
+        intent.operation_key, [OperationState.PENDING], OperationState.IN_FLIGHT
+    )
+    with pytest.raises(GitHubOperationInProgressError, match="still in flight"):
+        execute_journaled_write(
+            recovery_store=store, intent=intent, send=_unexpected_send, reconcile=lambda: None
+        )
 
 
 def test_journaled_write_rechecks_claim_before_sending(tmp_path: Path) -> None:

@@ -799,7 +799,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                         )
                 if fix_succeeded:
                     # Fix Agent repaired the failure and the runner committed it.
-                    # Fall through to Phase 5 to record success.
+                    # 修复提交仍须通过后续交付验证。
                     _logger.info(
                         "Fix Agent repaired staged verification failure for "
                         "Issue #%d; runner committed the fix.",
@@ -900,6 +900,36 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                 )
                 continue
 
+        # 提交代理结束后再判断。没有新提交时，禁止进入会写远端的验证回调。
+        after_sha = get_head_sha(worktree_path, process_runner)
+        if before_sha == after_sha:
+            has_uncommitted = has_changes(worktree_path, process_runner)
+            failure_type = classify_failure(
+                before_sha=before_sha,
+                after_sha=after_sha,
+                has_uncommitted=has_uncommitted,
+                agent_result=CommandResult(("",), 0, "", ""),
+                verification_results=verification_results,
+                exc=None,
+            )
+            attempt_phases.mark_failure_phase("agent")
+            _record_attempt(
+                attempt_record_context,
+                failure_type=failure_type,
+                detail="Agent produced no git commits.",
+            )
+            if attempt_index >= max_recovery_attempts:
+                raise MaxRetriesExceededError(attempt_results)
+            recovery_failure_type = failure_type.value
+            recovery_failure_summary = "The previous attempt produced no git commits."
+            _logger.warning(
+                "Agent produced no git commits for Issue #%d; asking agent to recover (%d/%d).",
+                issue.number,
+                attempt_index + 1,
+                max_recovery_attempts,
+            )
+            continue
+
         # Phase 4.5: commit proxy 已固定代码树，先重验 RV，再做独立复验。
         # RED 仍回到同一条 bounded recovery 循环，避免把未提交工作树当作
         # builder SHA 对应的交付物。
@@ -982,55 +1012,20 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                 )
                 continue
 
-        # Phase 5: 检查 agent 是否实际产生了 commit
-        after_sha = get_head_sha(worktree_path, process_runner)
-        if before_sha != after_sha:
-            _record_attempt(
-                attempt_record_context,
-                failure_type=FailureType.SUCCESS,
-                detail="Agent produced commits and passed verification.",
-                recovered=attempt_index > 0,
-            )
-            mark_agent_session_complete(
-                worktree_path,
-                agent_name=selected_agent,
-                scope=AgentSessionScope(
-                    issue_number=issue.number,
-                    phase=PHASE_IMPLEMENTATION,
-                ),
-            )
-            return AgentCommitResult(final_verification_results, attempt_results, verifier_verdict)
-
-        # Agent 没有产生任何变更：进入 recovery 要求实际修改代码
-        has_uncommitted = has_changes(worktree_path, process_runner)
-        failure_type = classify_failure(
-            before_sha=before_sha,
-            after_sha=after_sha,
-            has_uncommitted=has_uncommitted,
-            agent_result=CommandResult(("",), 0, "", ""),
-            verification_results=verification_results,
-            exc=None,
-        )
-        attempt_phases.mark_failure_phase("agent")
         _record_attempt(
             attempt_record_context,
-            failure_type=failure_type,
-            detail="Agent produced no git commits.",
+            failure_type=FailureType.SUCCESS,
+            detail="Agent produced commits and passed verification.",
+            recovered=attempt_index > 0,
         )
-        if attempt_index >= max_recovery_attempts:
-            raise MaxRetriesExceededError(attempt_results)
-        recovery_failure_type = failure_type.value
-        recovery_failure_summary = "\n".join(
-            [
-                "The previous attempt produced no git commits.",
-                "Make the requested code changes and write a valid commit request JSON.",
-            ]
+        mark_agent_session_complete(
+            worktree_path,
+            agent_name=selected_agent,
+            scope=AgentSessionScope(
+                issue_number=issue.number,
+                phase=PHASE_IMPLEMENTATION,
+            ),
         )
-        _logger.warning(
-            "Agent produced no git commits for Issue #%d; asking agent to recover (%d/%d).",
-            issue.number,
-            attempt_index + 1,
-            max_recovery_attempts,
-        )
+        return AgentCommitResult(final_verification_results, attempt_results, verifier_verdict)
 
     raise MaxRetriesExceededError(attempt_results)

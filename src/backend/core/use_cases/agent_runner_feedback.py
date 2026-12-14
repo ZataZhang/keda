@@ -20,6 +20,7 @@ from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_runner import (
     DEFAULT_VALIDATION_EVIDENCE_DIR,
     CommandResult,
+    FailureType,
     FindingDetail,
     IssueSummary,
     MemoryConfig,
@@ -41,6 +42,7 @@ from backend.core.use_cases.agent_runner_prompt_handoffs import (
     _draft_pr_summary_instruction,
     build_human_review_prompt_line as build_human_review_prompt_line,
     extract_prd_path,
+    no_change_closeout_rules,
 )
 from backend.core.use_cases.agent_runner_structured_evidence import (
     build_structured_evidence_prompt_suffix,
@@ -272,11 +274,10 @@ def build_prompt(
     skill_store: ISkillStore | None = None,
     pending_handoffs_section: str = "",
 ) -> str:
-    """Build the prompt sent to the local AI agent from a template.
+    """用阶段模板构造提示，执行阶段在自定义模板后也补充交付约定。
 
-    ``{dependency_context_block}`` 由 worktree 内 runner 落盘的依赖准备诊断
-    （``.agent-runner/dependency-preparation.json``）渲染而来；没准备过或无记录时渲染
-    为空串，prompt 与改动前逐字一致。模板里没有该占位符时（自定义模板）自动忽略。
+    ``{dependency_context_block}`` 来自 ``.agent-runner/dependency-preparation.json``，
+    缺少诊断时为空，模板未引用时忽略。
 
     Args:
         issue: 当前处理的 Issue。
@@ -325,6 +326,7 @@ def build_prompt(
             (
                 rendered_prompt,
                 _draft_pr_summary_instruction(include_browser_smoke=include_browser_smoke),
+                *no_change_closeout_rules(issue),
             )
         )
     if pending_handoffs_section.strip():
@@ -915,16 +917,14 @@ def build_recovery_prompt(
     skill_store: ISkillStore | None = None,
     evidence_dir: str = DEFAULT_VALIDATION_EVIDENCE_DIR,
 ) -> str:
-    """Build a prompt that asks the agent to repair a failed attempt.
+    """构造恢复提示，无提交时提醒 Agent 重新核对工单的交付条件。
 
     Args:
         evidence_dir: 当前 Issue 的证据目录仓库相对路径（调用方用
             ``resolve_issue_evidence_relpath`` 计算）；缺省为配置默认值。
     """
-    prd_path = extract_prd_path(issue.body)
-    if prd_path:
-        # PRD 演进规则已随 :func:`_build_prd_context_block` 内嵌，此处不重复拼接，
-        # 保证契约指针与归档归属规则在同一 prompt 里各只出现一次。
+    no_commits = failure_type == FailureType.NO_COMMITS.value
+    if extract_prd_path(issue.body):
         prd_context_block = _build_prd_context_block(issue, worktree_path)
         prd_line = f"Re-check the canonical PRD below.\n\n{prd_context_block}"
     else:
@@ -1009,8 +1009,9 @@ def build_recovery_prompt(
             "other command that mutates the git index; the runner handles staging and commits.",
             "- If the failure involves a stale verification/test flag, re-run the relevant "
             "verification commands after any file changes and before requesting a commit.",
-            "- After fixing the issue, write or update "
+            "- For repository changes, write or update "
             "`.agent-runner/commit-request.json` as JSON with `commit_message`.",
+            *(no_change_closeout_rules(issue) if no_commits else ()),
             "- Finish with a concise summary, tests run, and remaining risk.",
         ]
     )
