@@ -412,6 +412,11 @@ def merge_repository_config(
     """
     agents = _merge_agents(global_config.agents, repo_settings.agents)
     labels = _merge_label_config(global_config.labels, repo_settings.labels, agent_registry=agents)
+    default_workflow_id = (
+        repo_settings.workflow.default
+        if repo_settings.workflow is not None
+        else global_config.default_workflow_id
+    )
     git = _merge_optional_model(global_config.git, repo_settings.git)
     worktree = _merge_optional_model(global_config.worktree, repo_settings.worktree)
     runner = _merge_optional_model(global_config.runner, repo_settings.runner)
@@ -462,6 +467,7 @@ def merge_repository_config(
     return AppConfig(
         agents=agents,
         labels=labels,
+        default_workflow_id=default_workflow_id,
         git=git,
         worktree=worktree,
         runner=runner,

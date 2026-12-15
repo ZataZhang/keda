@@ -130,6 +130,8 @@ def _process_routed_issue(
                 )
                 loop_view: LoopMemoryView | None = None
                 process_kwargs = dict(routing.process_kwargs)
+                for internal_option in ("prd_target", "takeover_requested", "aggregate_pr"):
+                    process_kwargs.pop(internal_option, None)
                 loop_state_store = process_kwargs.pop("loop_state_store", None)
                 app_config = process_kwargs.get("config")
                 memory_store = routing.run_history_store
@@ -169,6 +171,62 @@ def _process_routed_issue(
                 with bound_invocation_trace_context(trace_context):
                     with bound_loop_memory_view(loop_view):
                         with lifecycle_progress_scope(progress_sink):
+                            if issue_kind == "ready" and not routing.process_kwargs.get(
+                                "prd_target"
+                            ):
+                                from backend.core.use_cases.agent_runner_factory import (
+                                    create_workflow_definition_service,
+                                )
+                                from backend.core.use_cases.workflow_selection import (
+                                    resolve_issue_workflow,
+                                    start_selected_issue_workflow,
+                                )
+
+                                workflow_selection = resolve_issue_workflow(
+                                    repository_root=Path(routing.process_kwargs["repo_path"]),
+                                    config=process_kwargs["config"],
+                                    issue=issue,
+                                    github_client=routing.github_client,
+                                    definition_service=create_workflow_definition_service(),
+                                )
+                                if workflow_selection is not None:
+                                    publish_stage = routing.process_kwargs.get("publish_stage")
+                                    publish_stage_value = getattr(
+                                        publish_stage, "value", publish_stage
+                                    )
+                                    if (
+                                        routing.process_kwargs.get("aggregate_pr")
+                                        or routing.process_kwargs.get("takeover_requested")
+                                        or publish_stage_value != "normal"
+                                    ):
+                                        _logger.error(
+                                            "Issue #%d selected workflow %s, which cannot be "
+                                            "combined with aggregate, publish bypass, or takeover options.",
+                                            issue.number,
+                                            workflow_selection.definition.id,
+                                        )
+                                        return 1
+                                    commit_result = scoped_runner.run(
+                                        ["git", "rev-parse", "HEAD"],
+                                        cwd=Path(routing.process_kwargs["repo_path"]),
+                                        check=False,
+                                    )
+                                    current_commit = (
+                                        commit_result.stdout.strip()
+                                        if commit_result.return_code == 0
+                                        else None
+                                    )
+                                    return start_selected_issue_workflow(
+                                        repository_id=routing.effective_repo_id,
+                                        repository_root=Path(routing.process_kwargs["repo_path"]),
+                                        config=process_kwargs["config"],
+                                        issue=issue,
+                                        github_client=routing.github_client,
+                                        process_runner=scoped_runner,
+                                        content_generator=process_kwargs.get("content_generator"),
+                                        current_commit=current_commit,
+                                        selection=workflow_selection,
+                                    )
                             return routing.process_issue(
                                 issue,
                                 issue_kind,

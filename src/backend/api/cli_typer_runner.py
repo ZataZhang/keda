@@ -121,7 +121,7 @@ def run_command(
         typer.Option(
             "--workflow",
             metavar="ID",
-            help="Run this workflow definition for the targeted Issue.",
+            help="Override workflow selection for this targeted Issue run (single Issue only).",
         ),
     ] = None,
     all_ready: Annotated[

@@ -39,7 +39,7 @@ from backend.infrastructure.config.gitea_settings import GiteaInstanceSettings
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 # 有意不写入脚手架的 section：写入会把代码默认值钉死在各仓库，之后默认值升级传不过去。
-SCAFFOLD_OMITTED_SECTIONS = frozenset({"generated_content"})
+SCAFFOLD_OMITTED_SECTIONS = frozenset({"generated_content", "workflow"})
 
 
 @pytest.fixture(autouse=True)
@@ -915,6 +915,8 @@ def test_ensure_gitignore_inserts_block_when_missing(tmp_path: Path) -> None:
     assert result.block_updated is False
     assert result.entries_added == (
         ".kedacode/",
+        "!.kedacode/workflows/",
+        "!.kedacode/workflows/*.json",
         ".agent-runner/",
         ".kc-worktrees/",
         ".kedacode.local.toml",
@@ -959,6 +961,8 @@ def test_ensure_gitignore_skips_patterns_already_outside_block(
     assert result.block_inserted is True
     assert result.entries_added == (
         ".kedacode/",
+        "!.kedacode/workflows/",
+        "!.kedacode/workflows/*.json",
         ".kc-worktrees/",
         ".kedacode.local.toml",
         "*.toml.lock",
@@ -1056,7 +1060,8 @@ def test_ensure_gitignore_does_not_insert_empty_block_when_all_external(
     repo_path.mkdir()
     gitignore = repo_path / ".gitignore"
     gitignore.write_text(
-        ".kedacode/\n.agent-runner/\n.kc-worktrees/\n.kedacode.local.toml\n*.toml.lock\n"
+        ".kedacode/\n!.kedacode/workflows/\n!.kedacode/workflows/*.json\n"
+        ".agent-runner/\n.kc-worktrees/\n.kedacode.local.toml\n*.toml.lock\n"
         "tasks/evidence/**\n!tasks/evidence/**/\n!tasks/evidence/**/*.md\n",
         encoding="utf-8",
     )
@@ -1069,6 +1074,8 @@ def test_ensure_gitignore_does_not_insert_empty_block_when_all_external(
     assert result.entries_added == ()
     assert set(result.entries_skipped_external) == {
         ".kedacode/",
+        "!.kedacode/workflows/",
+        "!.kedacode/workflows/*.json",
         ".agent-runner/",
         ".kc-worktrees/",
         ".kedacode.local.toml",

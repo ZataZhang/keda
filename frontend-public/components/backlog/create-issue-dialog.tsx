@@ -4,7 +4,7 @@
 //
 // 建完即停在未入队态，不自动打就绪标签——入队时机留给用户在标签面板显式决定。
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { BacklogPrd } from "@/lib/api/types";
 import { NativeSelect } from "@/components/ui/native-select";
-import { createIssueFromPrompt } from "@/lib/api/console";
+import { createIssueFromPrompt, fetchLaunchOptions } from "@/lib/api/console";
 
 interface CreateIssueDialogProps {
   candidates?: BacklogPrd[];
@@ -52,7 +52,33 @@ export function CreateIssueDialog({
     [parent, depend] = useState("");
   const [prompt, setPrompt] = useState("");
   const [issueType, setIssueType] = useState<(typeof ISSUE_TYPES)[number]>("feature");
+  const [workflowSelection, setWorkflowSelection] = useState({ repoId, workflowId: "" });
+  const workflowId = workflowSelection.repoId === repoId ? workflowSelection.workflowId : "";
+  const [workflowOptions, setWorkflowOptions] = useState<string[]>([]);
+  const [defaultWorkflowId, setDefaultWorkflowId] = useState<string | null>(null);
+  const [workflowLoadError, setWorkflowLoadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void fetchLaunchOptions(repoId).then(
+      (options) => {
+        if (!active) return;
+        setWorkflowOptions(options.workflows);
+        setDefaultWorkflowId(options.default_workflow_id);
+        setWorkflowLoadError(null);
+      },
+      (error: unknown) => {
+        if (active) {
+          setWorkflowLoadError(error instanceof Error ? error.message : "无法读取工作流选项。");
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [open, repoId]);
 
   /** 根据当前提示词提交建单请求。 */
   async function submit() {
@@ -68,6 +94,7 @@ export function CreateIssueDialog({
           .filter(Boolean)
           .join("\n"),
         issue_type: issueType,
+        workflow_id: workflowId || null,
       });
       toast.success(`已创建 Issue #${created.number}（未入队）。`);
       onCreated?.(created.number, created.issue_url);
@@ -75,6 +102,7 @@ export function CreateIssueDialog({
       rank("");
       depend("");
       setIssueType("feature");
+      setWorkflowSelection({ repoId, workflowId: "" });
       onOpenChange(false);
     } catch (error: unknown) {
       toast.error(error instanceof Error ? error.message : "创建 Issue 失败。");
@@ -120,6 +148,32 @@ export function CreateIssueDialog({
                 </option>
               ))}
             </select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="issue-workflow">工作流</Label>
+            <NativeSelect
+              id="issue-workflow"
+              aria-label="工作流"
+              value={workflowId}
+              onChange={(event) =>
+                setWorkflowSelection({ repoId, workflowId: event.target.value })
+              }
+              disabled={Boolean(workflowLoadError)}
+            >
+              <option value="">
+                跟随仓库默认{defaultWorkflowId ? ` · ${defaultWorkflowId}` : "（原流程）"}
+              </option>
+              {workflowOptions.map((workflow) => (
+                <option key={workflow} value={workflow}>
+                  {workflow}
+                </option>
+              ))}
+            </NativeSelect>
+            {workflowLoadError ? (
+              <p role="alert" className="text-xs text-red-700 dark:text-red-300">
+                {workflowLoadError}
+              </p>
+            ) : null}
           </div>
           {candidates && (
             <>

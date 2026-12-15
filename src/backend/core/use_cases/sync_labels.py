@@ -29,4 +29,19 @@ def sync_labels(
             标签提供颜色与描述；``None`` 时实现回落内置注册表。
     """
     github_client.sync_labels(labels_config, agent_registry)
+    from backend.core.use_cases.agent_runner_factory import (
+        create_workflow_definition_service,
+    )
+
+    repository_root = getattr(github_client, "repo_path", None)
+    workflow_labels = (
+        [
+            f"kc:workflow/{definition.id}"
+            for definition, _source in create_workflow_definition_service().list(repository_root)
+        ]
+        if repository_root is not None
+        else []
+    )
+    if workflow_labels:
+        github_client.sync_workflow_labels(workflow_labels)
     _logger.info("Labels synchronized.")

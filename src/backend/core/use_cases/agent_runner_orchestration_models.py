@@ -54,6 +54,9 @@ class RunOnceRequest:
     #: 定向目标 Issue 编号（``kc run --issue``）。非 ``None`` 时只处理该
     #: Issue（仍走依赖门禁与 claim）；``None`` 保持"按优先级捞队列"行为。
     target_issue: int | None = None
+    #: PRD 路径入口沿用既有生命周期，不读取仓库工作流默认值。
+    prd_target: bool = False
+    takeover_requested: bool = False
     #: 发布档位（``kc run --fast-merge`` / ``--direct-pr``）：本次运行执行 agent
     #: 之后还剩多少门禁与第二个 agent。``NORMAL`` 即默认全量路径；daemon 与其余
     #: 调用方传的仍是 ``NORMAL``（默认值），但它是**调用侧请求档位**——认领后

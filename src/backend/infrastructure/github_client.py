@@ -19,6 +19,8 @@ The actual ``gh`` command construction lives in focused helper modules:
   static label spec table.
 - :mod:`backend.infrastructure.github_issue_ops` — ``gh issue ...``
   invocations.
+- :mod:`backend.infrastructure.github_workflow_ops` — workflow label and
+  authorization queries.
 - :mod:`backend.infrastructure.github_pr_ops` — ``gh pr ...`` invocations.
 
 The class methods below are 1-line delegations to those helpers. They
@@ -670,6 +672,12 @@ class GitHubCliClient:
         """Create or update standard labels."""
         sync_labels(self, labels, agent_registry)
 
+    def sync_workflow_labels(self, label_names: Sequence[str]) -> None:
+        """为当前仓库定义的工作流创建可供 Issue 绑定的标签。"""
+        from backend.infrastructure.github_workflow_ops import sync_workflow_labels
+
+        sync_workflow_labels(self, label_names)
+
     # --- issue delegations ---------------------------------------------
 
     def list_ready_issues(self, ready_label: str, limit: int) -> list[IssueSummary]:
@@ -763,6 +771,16 @@ class GitHubCliClient:
             无返回值。
         """
         edit_issue_labels(self, issue_number, add=add, remove=remove)
+
+    def get_issue_label_actor_permission(
+        self, issue_number: int, label_name: str
+    ) -> tuple[str, str] | None:
+        """核实当前工作流标签最近一次添加者及其仓库写权限。"""
+        from backend.infrastructure.github_workflow_ops import (
+            get_issue_label_actor_permission,
+        )
+
+        return get_issue_label_actor_permission(self, issue_number, label_name)
 
     def comment_issue(self, issue_number: int, body: str) -> None:
         """向 Issue 发布 Markdown 评论。

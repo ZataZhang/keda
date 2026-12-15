@@ -719,6 +719,23 @@ def test_update_issue_labels_in_set_fresh_read(tmp_path: Path) -> None:
     assert "agent/failed" not in snapshot.labels
 
 
+def test_update_issue_labels_can_clear_a_stale_workflow_override(tmp_path: Path) -> None:
+    """即使定义已删除，维护者仍能移除失效覆盖并恢复仓库默认选择。"""
+    context = _context(tmp_path)
+    client = FakeGitHubClient()
+    client.set_issue_labels(9, ("kc:workflow/removed-definition",))
+
+    snapshot = update_issue_labels(
+        issue_number=9,
+        add=[],
+        remove=["kc:workflow/removed-definition"],
+        context=context,
+        github_client=client,
+    )
+
+    assert "kc:workflow/removed-definition" not in snapshot.labels
+
+
 def test_update_issue_labels_conflicting_add_remove(tmp_path: Path) -> None:
     """同一标签既加又删属于自相矛盾，拒绝且不写入。"""
     context = _context(tmp_path)

@@ -2,6 +2,21 @@
 
 `kc workflow` 管理仓库级 JSON 工作流定义。新建或复制定义只影响后续启动的运行；每个运行会冻结定义正文、revision 与摘要，之后更新文件不会改写已有运行。工作流也可以不绑定 GitHub Issue，作为本地持久任务运行。
 
+## 仓库默认与工单覆盖
+
+仓库可在根目录 `.kedacode.toml` 中选默认流程：
+
+```toml
+[agent_runner.workflow]
+default = "secure"
+```
+
+共享定义保存在 `.kedacode/workflows/<id>.json`。`kc init` 会忽略该目录中的运行态，同时放行 JSON 定义进入 Git；旧仓库重新运行 `kc init` 更新托管的 `.gitignore` 规则。运行 `kc labels sync` 后，Console 标签编辑器会列出当前仓库可用的 `kc:workflow/<id>` 标签。
+
+普通 ready Issue 的新运行按以下顺序选流程：本次 `kc run --workflow <id>`、唯一且添加者具有仓库写权限的 `kc:workflow/<id>` 标签、仓库默认、原生命周期。正文中的 `<!-- kc:workflow id="..." -->` 仅是建议，不会授权。Console 建单可选择工作流；标签编辑器可设置覆盖或选择“恢复仓库默认”。多个覆盖标签、无法验证标签添加者/权限、默认定义缺失或无效时，该 Issue 停止并报错，不回退到原流程；同批其他仓库/Issue 继续处理。
+
+显式工作流参数仍只适用于单 Issue，且只影响本次运行。PRD 路径、独立工作流和既有运行恢复不读取当前默认项。dry-run 会显示解析出的 ID 与来源，不启动运行。工作流详情的 `selection_source` 为 `manual`、`issue_label`、`repository_default` 或 `unknown`；旧运行显示来源未知，不按当前配置推断。
+
 ## 在 Console 查流程与回放
 
 - 在 **Workflows → 工作流** 按仓库、工作流 ID、版本、节点名或能力 ID 查找定义。每项定义只有一个流程图入口，表格中的节点数和图来自同一份定义。全局目录展示服务端默认目录下的定义，跨仓库运行按工作流 ID 计数。如需区分同名工作流，请先选择仓库。

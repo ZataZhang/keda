@@ -783,6 +783,8 @@ class AppConfig:
     # [agent_runner.agents.*] 段经 factory 映射与两层合并覆盖此字段。
     agents: dict[str, AgentSpec] = field(default_factory=lambda: dict(BUILTIN_AGENT_SPECS))
     labels: LabelConfig = LabelConfig()
+    # 仓库默认选择的持久工作流；None 时维持原生命周期。
+    default_workflow_id: str | None = None
     git: GitConfig = GitConfig()
     worktree: WorktreeConfig = WorktreeConfig()
     runner: RunnerConfig = RunnerConfig()

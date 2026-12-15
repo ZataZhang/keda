@@ -390,6 +390,33 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
 
     def _claim_issue(self, _context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """使用现有 GitHub 评论投标与认领仲裁。"""
+        if _context.run.selection_source in {"issue_label", "repository_default"}:
+            from backend.core.use_cases.agent_runner_factory import (
+                create_workflow_definition_service,
+            )
+            from backend.core.use_cases.workflow_selection import resolve_issue_workflow
+
+            runtime_issue = self._runtime.issue
+            github_client = self._runtime.github_client
+            if runtime_issue is None or github_client is None:
+                raise RuntimeError("所选工作流缺少 Issue 或 GitHub 客户端，已拒绝认领。")
+            fresh_issue = github_client.get_issue(runtime_issue.number)
+            current_selection = resolve_issue_workflow(
+                repository_root=self._runtime.repository_root,
+                config=self._runtime.config,
+                issue=fresh_issue,
+                github_client=github_client,
+                definition_service=create_workflow_definition_service(),
+            )
+            if (
+                current_selection is None
+                or current_selection.definition.id != _context.run.workflow_id
+                or current_selection.source != _context.run.selection_source
+            ):
+                raise RuntimeError(
+                    f"Issue #{runtime_issue.number} 的工作流选择在启动前发生变化；"
+                    "本次未认领，请重新调度。"
+                )
         selected_agent = self._runtime.config.runner.default_agent
         arbitrate_first_claim(
             issue_number=self._runtime.issue.number,

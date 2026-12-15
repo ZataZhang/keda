@@ -100,6 +100,7 @@ class WorkflowExecutionService:
         issue_number: int | None = None,
         workflow_definition: WorkflowDefinition,
         trigger_inputs: dict[str, object],
+        selection_source: str = "unknown",
         explicit_invocation_overrides: dict[str, object] | None = None,
         current_commit: str | None = None,
     ) -> WorkflowRun:
@@ -111,6 +112,7 @@ class WorkflowExecutionService:
             repository_id=repository_id,
             issue_number=issue_number,
             workflow_id=workflow_definition.id,
+            selection_source=selection_source,
             revision=workflow_definition.revision,
             definition_digest=_definition_digest(workflow_definition),
             frozen_definition=workflow_definition,

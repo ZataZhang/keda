@@ -383,6 +383,8 @@ def run_run_command(ctx: ParsedCommandContext) -> int:
             target_issue=target_issue,
             publish_stage=publish_stage,
             aggregate_pr=aggregate_pr,
+            prd_target=bool(prd_path),
+            takeover_requested=takeover,
             progress_callback=(
                 progress_stream.emit_lifecycle_event if progress_stream is not None else None
             ),
@@ -564,6 +566,7 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
             "url": issue.url,
             "labels": list(issue.labels),
         },
+        selection_source="manual",
         explicit_invocation_overrides=invocation_overrides,
         current_commit=current_commit,
     )

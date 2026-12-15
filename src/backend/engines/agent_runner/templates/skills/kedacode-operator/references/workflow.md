@@ -1,5 +1,7 @@
 # Configurable workflows
 
+For newly queued Issue work, `.kedacode.toml` may set `[agent_runner.workflow] default = "<id>"`. Selection order is invocation `--workflow`, a single authorized `kc:workflow/<id>` Issue label, repository default, then the legacy lifecycle. `kc labels sync` creates labels for current workflow definitions. Issue body workflow markers are suggestions only. If an explicit selection cannot be authorized or its definition is missing/invalid, that Issue fails closed; it never falls through to the legacy lifecycle. Existing runs resume their frozen definitions. PRD-path runs and standalone workflows retain their existing behavior.
+
 Use `kc workflow list --json` to inspect repository definitions and `kc run --issue <N> --workflow <id>` to start one for a single Issue.
 
 ## Inspect and edit

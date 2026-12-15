@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：无上游依赖。结构化声明见 §8 Delivery Dependencies。
 >
-> ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。真实 GitHub / Console / daemon 验证所需的隔离测试仓库与不同权限身份尚未提供；详见 §13 Final Reconciliation。
 
 Part A 用于确认行为，Part B 供实现与复验。2026-12-15 用户在会话中确认 §1 与 §2 两项建议并要求入队 kc，授权实施。保留用户勾选框原状，交付验收另行记录。
 
@@ -129,15 +129,17 @@ default = "standard"
 ```text
 .
 ├── src/backend/
-│   ├── core/shared/models/agent_runner_config.py [修改]【总结】声明可选仓库默认值并接入配置读写。
-│   ├── core/use_cases/workflow_definitions.py [修改]【总结】复用当前仓库定义校验，约束可选 ID。
-│   ├── core/use_cases/run_agent_repositories_once.py [修改]【总结】将新任务交给共用选择逻辑，隔离已有运行。
+│   ├── core/shared/models/agent_runner_config.py、workflow.py [修改]【总结】声明可选仓库默认值并记录运行选择来源。
+│   ├── core/use_cases/workflow_selection.py [新增]【总结】集中解析覆盖/默认、入口约束并启动持久运行。
+│   ├── core/use_cases/workflow_definitions.py [复用]【总结】沿用定义发现与校验，不新增注册中心。
+│   ├── core/use_cases/run_agent_repositories_once.py、agent_runner_orchestration_queue_pass.py、agent_runner_orchestration_routing.py [修改]【总结】普通新任务复用选择器，保留既有运行恢复与准入。
 │   ├── core/use_cases/run_agent_daemon.py [核对]【总结】确认后台领取与恢复互斥，不新增循环。
-│   ├── core/use_cases/issue_label_actions.py [修改]【总结】让标签白名单与 kc labels sync 识别本仓库可选定义，限制普通编辑绕过授权。
+│   ├── core/use_cases/issue_label_actions.py、sync_labels.py [修改]【总结】为当前仓库定义同步标签，约束新增并允许清理失效覆盖。
 │   ├── core/use_cases/console_issue_creation.py [修改]【总结】完成授权选择后才允许进入队列。
 │   ├── api/cli_parsed_commands/runner.py [修改]【总结】复用启动逻辑，保留显式参数限制。
 │   ├── api/routes/agent_runner_console_issues.py [修改]【总结】提供选项、授权校验、冲突回读和审计。
-│   └── engines/agent_runner/templates/skills/kedacode-operator/SKILL.md [修改]【总结】同步选择与排错说明。
+│   ├── engines/agent_runner/workflow_capability_executors.py、infrastructure/persistence/console_store_workflows.py [修改]【总结】认领前复核并持久化来源，旧记录读取为 unknown。
+│   └── engines/agent_runner/templates/skills/kedacode-operator/references/workflow.md [修改]【总结】同步选择与排错说明。
 ├── frontend-public/components/
 │   ├── backlog/create-issue-dialog.tsx [修改]【总结】新增可清除的流程选择。
 │   ├── agent-runner/issue-label-editor.tsx [修改]【总结】显示并修改现有 Issue 覆盖。
@@ -279,7 +281,7 @@ No interactive prototype file changes in this PRD.
 2. 创建覆盖，清除另一张工单的覆盖，再查看外部作者的建议。
 3. 移除默认定义，观察单项报错、另一仓库继续，修复后重试。
 
-实施后通过 `just prd review tasks/pending/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection.md` 打开本地报告。当前无执行证据。
+实施后通过 `just prd review tasks/pending/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection.md` 打开本地报告。现有 rv-1 / rv-2 HTML 仍标为 BLOCKED；另已从运行中的 frontend-public + backend 打开真实 Backlog 创建弹窗并保存默认跟随与显式 `delivery` 选择截图。截图只证明真实页面上的创建选择控件可见，不证明 Issue 创建、标签授权、GitHub 持久化或调度结果。rv-1 / rv-2 / rv-3 的验收仍未执行。
 
 | 入口 | 复核重点 |
 |---|---|
@@ -309,7 +311,7 @@ rv-3 的竞争日志、旧库兼容和构建结果由验证者检查，异常时
 - [ ] rv-1 通过真实浏览器和 GitHub 授权正反例，附同视口对照。
 - [ ] rv-2 通过真实 CLI、批量及 daemon，含错误隔离和未配置回归。
 - [ ] rv-3 通过重启和竞争认领，核对无重复副作用。
-- [ ] just test 及前端相关检查通过，最终树证据经独立验证者复核。
+- [~] just test 及前端相关检查通过，最终树证据经独立验证者复核。— runner-owned gate: 独立 verifier 绑定最终提交树并复核本地/前端检查。
 
 ### Documentation Acceptance
 
@@ -317,7 +319,7 @@ rv-3 的竞争日志、旧库兼容和构建结果由验证者检查，异常时
 
 ### Delivery Readiness
 
-- [ ] 核对证据与最终树、完成 Final Reconciliation 并按验收状态归档。
+- [~] 核对证据与最终树、完成 Final Reconciliation 并按验收状态归档。— runner-owned gate: 最终提交树核对与 PRD 归档状态由 runner 在提交阶段确认。
 
 ## 10. Functional Requirements
 
@@ -344,8 +346,28 @@ rv-3 的竞争日志、旧库兼容和构建结果由验证者检查，异常时
 
 ### Final Reconciliation
 
-- Interpretation: 待核对最终样例与两项决策。
-- Public behavior and contracts: 待核对配置、授权、CLI、Console 和 daemon。
-- Related PRD status: 待复核并行认领与工作流变更。
-- Requirements and risks: 待逐条比对 FR-1 至 FR-4 及真实入口证据。
-- Reconciled differences: 尚未实施。
+- Interpretation: 实现保留六行样例与既定优先级；手动选择、受控标签、仓库默认及原流程的解析已接入，共用启动路径保留原准入与认领边界。正文标记不参与选择。真实跨仓库与授权样例仍未验证。
+- Public behavior and contracts: 新增 `.kedacode.toml` 的 `agent_runner.workflow.default`、共享 `.kedacode/workflows/*.json` 白名单、Console 创建/标签编辑选择、CLI 来源输出及运行详情来源字段。来源使用既有 invocation metadata 持久化，旧运行回读为 `unknown`，未新增数据库列。
+- Related PRD status: #458 的持久工作流存储与恢复能力被复用；本次本地测试未替代与认领恢复相关变更的真实跨进程复验。
+- Requirements and risks: FR-1 至 FR-4 已有代码与定向测试覆盖；`just test`、前端类型/ lint、架构与复用检查通过。权限判定、跨仓隔离、Console 真实入口、daemon 重启与竞争仍属于高风险未验证项，Acceptance Checklist 保持未勾选。
+- Reconciled differences: 选择来源存入现有 invocation metadata 以兼容旧 SQLite schema；Console 工作流标签更新携带预期标签快照，冲突时回读；失效定义标签仍可移除。没有变更用户确认的范围或 oracle。
+- Validation blocker: 当前 `gh auth status --hostname github.com` 仅显示一个已登录身份 `ZataZhang`。只发现一个专用私有验证仓库 `kedacode-validation-sandbox`，其中已有 `agent/ready` Issue #16；没有第二隔离仓库、独立队列配置或外部作者/低权限身份。为避免 `kc daemon run --all` 触及该既存测试任务，rv-1 的授权正反例和真实 Console 流程、rv-2 的双仓 CLI/批量/daemon 混排、rv-3 的真实等待/重启/竞争均未执行；红色负控与绿色通过结果均未取得。工作区当前 HEAD 为 `395355a3a7b96752363a386d7baef0735d278c08`，未提交工作树尚无最终提交树身份。
+- Validation follow-up: Issue #620 后续恢复尝试需先提供第二份专用隔离 GitHub 测试仓库、独立队列配置和可用于外部作者/维护者权限对照的身份，再按 §7.6 逐项执行真实入口、先负控后正常路径、生成 rv-1/rv-2 人读呈递和 rv-3 重启日志，并由独立 verifier 对最终提交树复核后再解决本清单。
+
+## Change Log
+
+### Add real-entry screenshots for workflow selection UI
+- Type: evidence
+- Before: evidence package had no screenshot or recording; the real Backlog creation dialog had not been visually captured.
+- After: recorded the running Backlog dialog with repository-default selection and explicit `delivery` selection; documented that these images prove UI rendering only.
+- Reason: preserve the visible frontend result through the real application entry point without claiming the blocked GitHub, authorization, persistence, or dispatch validations passed.
+- Impact: executor-owned validation items remain open; Delivery Readiness is marked `[~]` because final-tree review and archive state are runner-owned. The blocked banner remains required pending the isolated repositories and permission identities listed in Final Reconciliation.
+- Review: local screenshots in the evidence report; runner and human review remain pending.
+
+### Record implementation and blocked realistic validation
+- Type: evidence / implementation
+- Before: 验收状态为未开工，§13 Final Reconciliation 尚未核对。
+- After: 记录已实现的选择、配置、Console/CLI、运行来源持久化与本地验证；验收状态改为验证阻塞，保留所有未证明的 Acceptance Checklist 项。
+- Reason: 完成实现审阅后确认功能代码与定向检查已完成，但当前只有一个 GitHub 身份，无法执行 PRD 要求的隔离双仓、授权正反例、真实 Console 和 daemon 重启验证。
+- Impact: 不改变任何用户行为预期或验证要求；要求补齐真实 RV 和独立验证后再解决执行侧清单。
+- Review: 执行器记录，待 runner 独立 verifier 与人审。

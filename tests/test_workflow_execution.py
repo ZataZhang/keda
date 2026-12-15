@@ -631,6 +631,32 @@ def test_old_workflow_run_table_migrates_without_losing_issue_history(tmp_path: 
     print("RV3_MIGRATION: delivery run + execution + attempt rows identical; foreign keys valid")
 
 
+def test_workflow_selection_source_survives_sqlite_reload(tmp_path: Path) -> None:
+    """持久化选择来源可在新存储实例读取，旧记录默认保持 unknown。"""
+    workflow_definition = JsonWorkflowDefinitionRepository().get_builtin_template("delivery")
+    workflow_run = WorkflowRun(
+        run_id="selected-run",
+        repository_id="repo-1",
+        issue_number=42,
+        workflow_id=workflow_definition.id,
+        selection_source="repository_default",
+        revision=workflow_definition.revision,
+        definition_digest="selected-digest",
+        frozen_definition=workflow_definition,
+        explicit_invocation_overrides={"workflow_selection_source": "repository_default"},
+        state=WorkflowRunState.PENDING,
+        created_at="2026-12-15T00:00:00+00:00",
+        updated_at="2026-12-15T00:00:00+00:00",
+    )
+    store = SqliteWorkflowRunStore(tmp_path / "selection-source.db")
+
+    store.create_run(workflow_run, initial_executions=[])
+    reloaded = SqliteWorkflowRunStore(tmp_path / "selection-source.db").get_run("selected-run")
+
+    assert reloaded is not None
+    assert reloaded.selection_source == "repository_default"
+
+
 @pytest.mark.parametrize(
     "case",
     [
