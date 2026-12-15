@@ -53,6 +53,7 @@ from backend.core.use_cases.agent_runner_attempt_recording import (
     _classify_and_record_gate_failure,
     _emit_agent_usage,
     _handle_external_check_failure,
+    _observe_validation_timeout,
     _record_attempt,
 )
 from backend.core.use_cases.agent_runner_delivery_closeout import (
@@ -84,6 +85,7 @@ from backend.core.use_cases.agent_runner_session_store import (
     resolve_resumable_session_id,
 )
 from backend.core.use_cases.agent_runner_validation import (
+    ValidationCommandFailure,
     ensure_no_misplaced_evidence_helpers,
     ensure_validation_commands_pass,
     ensure_validation_evidence_ready,
@@ -979,6 +981,14 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                         request, "verify", verifier_verdict.agent, verifier_verdict.token_usage
                     )
             except ValidationEvidenceError as exc:
+                if (
+                    current_failure_phase == "rv_reexec"
+                    and isinstance(exc, ValidationCommandFailure)
+                    and attempt_index < max_recovery_attempts
+                ):
+                    _observe_validation_timeout(
+                        attempt_record_context, check_history, exc.timeout_snapshot, exc
+                    )
                 attempt_phases.mark_failure_phase(current_failure_phase)
                 failure_type = _classify_and_record_gate_failure(
                     attempt_record_context,

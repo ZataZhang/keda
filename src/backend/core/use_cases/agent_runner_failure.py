@@ -100,10 +100,15 @@ class MaxRetriesExceededError(AgentRunnerAttemptError):
         Args:
             attempt_results: 用尽重试时的历次尝试结果。
         """
-        super().__init__(
-            f"Failed after {len(attempt_results)} attempts.",
-            attempt_results,
-        )
+        super().__init__(self._message(attempt_results), attempt_results)
+
+    @staticmethod
+    def _message(attempt_results: list[AttemptResult]) -> str:
+        return f"Failed after {len(attempt_results)} attempts."
+
+    def __str__(self) -> str:
+        """外层可能合并多轮尝试，按当前记录生成摘要。"""
+        return self._message(self.attempt_results)
 
 
 class RecoveryStalledError(AgentRunnerAttemptError):

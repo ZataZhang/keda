@@ -166,8 +166,53 @@ def test_continue_is_one_attempt_with_original_gates(request_context, monkeypatc
     assert len(diagnosis_calls) == 1
     assert requests[-1].config.runner.max_recovery_attempts == 0
     assert requests[-1].publish_stage == request_context.publish_stage
+    assert "Recovery checklist:" in requests[-1].prompt_override
+    assert "fresh evidence" in requests[-1].prompt_override
     assert "repair login assertion" in requests[-1].prompt_override
     assert "Dashboard" in requests[-1].prompt_override
+
+
+@pytest.mark.parametrize("has_record", [True, False])
+def test_retry_reports_only_fresh_evidence(request_context, monkeypatch, has_record):
+    """六次历史加一次追加失败，缺失新证据时不能回填旧诊断。"""
+    original = _failure().attempt_results[0]
+    previous = [replace(original, attempt_number=number) for number in range(1, 7)]
+    timeout = replace(
+        original,
+        failure_phase="evidence",
+        detail="Realistic Validation evidence check failed.\n"
+        "Realistic Validation item 1 timed out when keda re-ran its command (>300s): "
+        "demo serve. token=private-value",
+    )
+    failures = iter([previous, [timeout] if has_record else []])
+
+    def execute(_request):
+        raise MaxRetriesExceededError(next(failures))
+
+    monkeypatch.setattr(
+        diagnosis,
+        "diagnose_delivery_recovery",
+        lambda *_: diagnosis.RecoveryDecision("continue", "setup", "missing SDK", "install SDK"),
+    )
+    with pytest.raises(diagnosis.DiagnosedRecoveryError) as caught:
+        diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+    reported = caught.value
+    assert "missing SDK" in reported.attempt_results[5].detail
+    assert "missing SDK" not in str(reported)
+    assert "private-value" not in str(reported)
+    if has_record:
+        assert "Failed after 7 attempts." in str(reported)
+        assert "item 1 timed out" in reported.decision.evidence
+        assert "(>300s): demo serve" in reported.decision.evidence
+        assert "自行退出" in reported.decision.next_action
+        assert reported.attempt_results[-1].attempt_number == 1
+        # 外层候选调度器会在异常构造完成后合并上一个执行器的记录。
+        reported.attempt_results = [replace(original, agent="previous"), *reported.attempt_results]
+        assert "Failed after 8 attempts." in str(reported)
+    else:
+        assert "Failed after 6 attempts." in str(reported)
+        assert "待确认" in reported.decision.evidence
+        assert "action=uncertain" not in reported.attempt_results[-1].detail
 
 
 @pytest.mark.parametrize("action, expected_calls", [("switch", 2), ("uncertain", 1)])

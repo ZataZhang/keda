@@ -14,6 +14,7 @@ import { estimateModelUsageCost, formatUsdCost } from "@/lib/model-pricing"
 import { ModelUsageTable, formatIssueCost } from "@/components/stats/issue-cost-ledger-section"
 import type { LogScope } from "@/components/backlog/log-context"
 import { PrdIssueOutputView } from "@/components/backlog/prd-issue-output-view"
+import { RecoveryDetails, recoverySummary } from "./recovery-summary"
 import { ExecutionTimeline } from "./execution-timeline"
 import { runtimePhaseLabel } from "./runtime-task-phase"
 import { runtimeStatusPresentation } from "./runtime-task-presentation"
@@ -201,6 +202,7 @@ export function TaskInspector({
   const status = runtimeStatusPresentation(task.status, task.waiting_reason)
   const historical = task.status !== "running" || Boolean(task.finished_at || task.last_outcome)
   const queued = isQueuedRuntimeTask(task)
+  const recovery = !task.blocking_reason && !task.sync_error && recoverySummary(task)
   const problem =
     task.blocking_reason || task.sync_error || (!queued && (task.failure_reason || task.last_error_summary))
   const [scope, selectScope] = useState<LogScope>()
@@ -313,9 +315,13 @@ export function TaskInspector({
                 {task.status === "completed" && <CheckCircle2 className="size-4 text-emerald-600" />}
                 {problem ? "需要关注" : status.label}
               </p>
-              <p className="break-words whitespace-pre-wrap text-muted-foreground">
-                {problem || task.status_reason || runtimePhaseLabel(task.phase)}
-              </p>
+              {recovery ? (
+                <RecoveryDetails summary={recovery} />
+              ) : (
+                <p className="break-words whitespace-pre-wrap text-muted-foreground">
+                  {problem || task.status_reason || runtimePhaseLabel(task.phase)}
+                </p>
+              )}
               <Button
                 size="sm"
                 variant="outline"

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -29,6 +30,7 @@ from backend.core.shared.models.agent_runner import (
     DeliveryGateFailureKind,
 )
 from backend.core.use_cases import agent_runner_evidence_assertions
+from backend.core.use_cases.agent_runner_check_result import CheckFailureSnapshot
 from backend.core.use_cases.agent_runner_feedback import format_result_for_recovery
 from backend.core.use_cases.agent_runner_structured_evidence import (
     EvidenceBlock,
@@ -293,6 +295,32 @@ class EvidenceCheckReport:
         lines.append(f"Result: {self.summary_text()}")
         return "\n".join(lines)
 
+    def timeout_snapshot(
+        self, tree_fingerprint: str | None, oracle_digest: str
+    ) -> CheckFailureSnapshot | None:
+        """仅对输入可确认且所有失败项均超时的复跑生成连续性快照。
+
+        Args:
+            tree_fingerprint: 干净工作树的 Git 内容标识，未知时为空。
+            oracle_digest: 当前验收脚本目录摘要。
+
+        Returns:
+            包含全部检查定义、结果状态及超时预算的快照，无法判定时返回空。
+        """
+        failures = self.failed_item_results
+        if (
+            not tree_fingerprint
+            or not failures
+            or any(failure.status != STATUS_TIMEOUT for failure in failures)
+        ):
+            return None
+        # 保留每个断言和失败项的位置，不让实际耗时、日志及证据时间戳影响比较。
+        checks = tuple((result.block, result.status) for result in self.item_results)
+        inputs = (self.request.timeout_seconds, oracle_digest, checks)
+        return CheckFailureSnapshot(
+            hashlib.sha256(repr(inputs).encode("utf-8")).hexdigest(), tree_fingerprint
+        )
+
     def render_gate_failure(self) -> str:
         """渲染交付门禁的聚合失败消息（一次列出全部未通过项）。"""
         if self.manifest_failures:
@@ -409,7 +437,10 @@ def _format_timeout_detail(block: EvidenceBlock, request: EvidenceCheckRequest) 
         f"Realistic Validation item {block.item_number} timed out when keda "
         f"re-ran its command (>{request.timeout_seconds}s): `{block.command}`. "
         "The reproducible command must be a self-terminating check that probes "
-        "the real entry point and exits, not a long-running server."
+        "the real entry point and exits, not a long-running server. "
+        "Check where it stalled. If it only starts a service, connect to it or start it "
+        "from a bounded test, exercise the real workflow, assert the result, clean up "
+        "resources started by the test and exit. Re-run the check before resubmitting."
         f"{local_timeout_note}"
     )
 

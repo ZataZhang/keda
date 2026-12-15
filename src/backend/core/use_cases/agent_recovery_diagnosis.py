@@ -15,6 +15,8 @@ from backend.core.shared.models.agent_runner import AgentCommitResult
 from backend.core.use_cases.agent_invocation import resolve_profile_spec
 from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+from backend.core.use_cases.agent_runner_events import sanitize_recovery_diagnostic
+from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
 from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
 from backend.core.use_cases.agent_runner_failure import (
@@ -69,7 +71,10 @@ class DiagnosedRecoveryError(MaxRetriesExceededError):
         """保留诊断、原失败历史和供外层展示的原因。"""
         super().__init__(failure.attempt_results)
         self.decision = decision
-        self.args = (f"{failure}\n{decision.render()}",)
+
+    def __str__(self) -> str:
+        """在外层合并候选执行器的历史后再统计次数。"""
+        return f"{super().__str__()}\n{self.decision.render()}"
 
 
 class DiagnosedStalledRecoveryError(RecoveryStalledError):
@@ -79,7 +84,13 @@ class DiagnosedStalledRecoveryError(RecoveryStalledError):
         """保存原停滞指令、历史和恢复决定。"""
         super().__init__(failure.directive, failure.attempt_results)
         self.decision = decision
-        self.args = (f"{failure}\n{decision.render()}",)
+
+    def __str__(self) -> str:
+        """保留停滞原因并展示本次执行链的总尝试数。"""
+        return (
+            f"{self.directive.summary} (累计 {len(self.attempt_results)} 次尝试)\n"
+            f"{self.decision.render()}"
+        )
 
 
 def _to_valid_recovery_decision(payload: object) -> RecoveryDecision | None:
@@ -187,7 +198,8 @@ def diagnose_delivery_recovery(
         + ", ".join(RECOVERY_FIELDS)
         + "；action 只能为："
         + ", ".join(RECOVERY_ACTIONS)
-        + "；其余字段必须为非空字符串。evidence 引用实际文件/日志，next_action 写具体下一步。"
+        + "；其余字段必须为非空字符串。evidence 引用实际文件/日志，"
+        + "next_action 按优先级列出修复清单，每项写明验证方法。"
         + f"\nIssue #{request.issue.number}，当前执行器 {request.selected_agent}。"
         + f"\n原始失败：{failure}\n"
         + "\n\n".join(attempt.detail for attempt in failure.attempt_results)[-24000:]
@@ -287,14 +299,38 @@ def execute_with_recovery_diagnosis(
                 )
             )
         except (MaxRetriesExceededError, RecoveryStalledError) as retry_failure:
+            # 先取追加轮的证据，避免空记录误用上一轮诊断。
+            latest = retry_failure.attempt_results[-1] if retry_failure.attempt_results else None
+            evidence = "追加尝试未记录失败详情，原因待确认。"
+            timeout_line = ""
+            if latest:
+                # 聚合报告的开头是通用说明，优先保留具体超时项及其命令。
+                timeout_line = next(
+                    (
+                        line
+                        for line in latest.detail.splitlines()
+                        if line.startswith("Realistic Validation item ") and "timed out" in line
+                    ),
+                    "",
+                )
+                detail = sanitize_detail_text(
+                    sanitize_recovery_diagnostic(timeout_line or latest.detail)
+                )
+                phase = latest.failure_phase or latest.failure_type.value
+                evidence = f"{phase} · {detail or evidence}"
             retry_failure.attempt_results = failure.attempt_results + retry_failure.attempt_results
             exhausted = RecoveryDecision(
                 "uncertain",
-                "诊断建议的追加修复仍失败，停止自动恢复。",
-                decision.evidence,
-                "检查追加尝试的失败原因，未确认人工障碍。",
+                "诊断后追加 1 次尝试仍失败，停止自动恢复。",
+                evidence,
+                "排查验收超时，确认检查执行了业务断言并能自行退出。"
+                if timeout_line
+                else "根据追加尝试的结果核查未通过项，先前诊断未经复核的部分仍待确认。",
             )
-            _record_decision(request, retry_failure, exhausted)
+            if latest:
+                _record_decision(request, retry_failure, exhausted)
+            else:
+                _logger.warning("Issue #%d: %s", request.issue.number, exhausted.render())
             _raise_diagnosed_failure(retry_failure, exhausted)
         return replace(
             recovered, attempt_results=failure.attempt_results + recovered.attempt_results

@@ -18,6 +18,7 @@ import { isDependencyWaitingRuntimeTask, isQueuedRuntimeTask } from "@/lib/runti
 
 import { RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
 import { RuntimeTaskDuration, RuntimeTaskObservation } from "./runtime-task-list";
+import { recoverySummary, RecoveryDetails } from "./recovery-summary";
 import { RuntimeTaskPhase, RuntimeTaskPhaseDescription, runtimePhaseLabel } from "./runtime-task-phase";
 
 const INVOCATION_REFRESH_MS = 5_000;
@@ -69,6 +70,7 @@ export function RuntimeTaskRun({ task }: { task: RuntimeTaskEntry }) {
 
 /** 展示已选定运行窗口的错误、调用与输出；历史输出只读取一次。 */
 function RuntimeTaskRunContent({ task, historical }: { task: RuntimeTaskEntry; historical: boolean }) {
+  const recovery = historical && recoverySummary(task);
   const [invocationsOpen, setInvocationsOpen] = useState(true);
   const { invocations, invocationError, hasRunWindow, startedAt } = useTaskInvocations(
     task,
@@ -83,7 +85,9 @@ function RuntimeTaskRunContent({ task, historical }: { task: RuntimeTaskEntry; h
           <RuntimeTaskPhaseDescription task={task} historical />
         </>
       ) : null}
-      {historical && task.last_error_summary ? (
+      {recovery ? (
+        <RecoveryDetails summary={recovery} />
+      ) : historical && task.last_error_summary ? (
         <p
           className="break-words whitespace-pre-wrap text-amber-800 dark:text-amber-300"
           data-testid="runtime-task-error-summary"
@@ -112,7 +116,7 @@ function RuntimeTaskRunContent({ task, historical }: { task: RuntimeTaskEntry; h
         {task.agent ? <span>执行器：{task.agent}</span> : null}
         {task.preset ? <span>Preset：{task.preset}</span> : null}
         {task.model ? <span>最近上报模型：{task.model}</span> : null}
-        <span>尝试：{task.attempt_number ?? "—"}</span>
+        {recovery ? null : <span>尝试：{task.attempt_number ?? "—"}</span>}
         <span>
           开始：
           {task.started_at ? formatLocalDateTime(task.started_at) : "未知"}

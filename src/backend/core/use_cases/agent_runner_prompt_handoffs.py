@@ -9,6 +9,17 @@ from backend.core.shared.models.agent_runner import IssueSummary
 _DRAFT_PR_SUMMARY_RELPATH = ".kedacode/draft-pr-summary.md"
 
 
+RECOVERY_CHECKLIST = (
+    "Recovery checklist:",
+    "- [ ] Prioritize the latest failed check. Break the proposed next actions into "
+    "individual tasks and verify each against the current worktree and effective settings.",
+    "- [ ] Re-run the failing check. For external dependencies, distinguish local client "
+    "setup from service availability and verify the configured endpoint without secrets.",
+    "- [ ] Report each task's outcome, fresh evidence and remaining blockers. "
+    "Mark unverified earlier diagnoses as unknown.",
+)
+
+
 def extract_prd_path(issue_body: str) -> str | None:
     """从 Issue 正文提取规范的相对 PRD 路径。"""
     for match in re.finditer(
