@@ -355,7 +355,22 @@ export type RunAttemptDetailEntry = {
   }>;
 };
 
+export type InvocationNode = {
+  source: "runner" | "workflow" | "inferred" | "unknown";
+  workflow_id: string | null;
+  node_id: string | null;
+  capability_id: string | null;
+  workflow_run_id?: string | null;
+  execution_id?: string | null;
+  attempt_id?: string | null;
+};
+
 export type RunInvocationDetailEntry = {
+  node_identity?: InvocationNode | null;
+  token_usage?: TokenUsageTotals | null;
+  reasoning_tokens?: number | null;
+  session_id?: string | null;
+  exit_code?: number | null;
   log_attempt_id?: string | null;
   profile?: string | null;
   failure_category?: string | null;
@@ -1168,6 +1183,7 @@ export type WorkflowRunSummary = {
 };
 
 export type WorkflowRunDetail = {
+  invocations?: RunInvocationDetailEntry[] | null;
   run: {
     run_id: string;
     repository_id: string;
@@ -2012,4 +2028,16 @@ export type ConsoleLoopMemorySource = {
   kind: string;
   source_run_id: string;
   occurred_at: string;
+};
+
+/** 已注册任务的只读配方和合并策略。 */
+export type ConsoleLoopDetail = {
+  loop: ConsoleLoopEntry;
+  body: string | null;
+  recipe_labels: string[];
+  recipe_error: string | null;
+  auto_merge: boolean;
+  autopilot: boolean;
+  auto_merge_label: string;
+  prd_auto_merge_label: string;
 };

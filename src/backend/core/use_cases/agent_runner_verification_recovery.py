@@ -15,6 +15,7 @@ from backend.core.shared.models.agent_runner import (
     CommandResult,
     IssueSummary,
 )
+from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.agent_invocation_tracing import PHASE_VERIFICATION_RECOVERY
 from backend.core.use_cases.agent_runner_commit import (
     commit_requested_changes,
@@ -49,6 +50,7 @@ def has_staged_changes(worktree_path: Path, process_runner: IProcessRunner) -> b
     return result.return_code != 0
 
 
+@runner_step("verification_recovery")
 def run_recovery_after_verification_failure(
     *,
     issue: IssueSummary,

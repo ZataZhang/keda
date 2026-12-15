@@ -23,6 +23,7 @@ from backend.core.shared.models.agent_spec import (
     AGENT_PROFILE_DELIBERATE,
     AGENT_PROFILE_RUN,
 )
+from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.agent_invocation_tracing import PHASE_REVIEW_REPAIR
 from backend.core.use_cases.agent_review_prompts import REPAIR_VALIDATION_GUIDANCE
 from backend.core.use_cases.agent_runner_feedback import (
@@ -102,6 +103,7 @@ def build_commit_request_reminder_prompt(
     return base_prompt + opening + "\n\nFindings that must be addressed:\n" + findings_block
 
 
+@runner_step("review_repair")
 def run_review_repair_agent(
     *,
     issue: IssueSummary,

@@ -33,6 +33,7 @@ export interface IssueLabelsChangedInfo {
 }
 
 interface IssueLabelEditorProps {
+  fallback?: React.ReactNode;
   repoId: string;
   issueNumber: number;
   /** 标签读取/写回后的回调，用于父级同步展示（如全量列表行与详情头的标签）。 */
@@ -45,15 +46,12 @@ interface IssueLabelEditorProps {
  * 集合外的既有标签只读展示；写回后以后端 fresh read 结果刷新界面，
  * 保证页面状态与 GitHub 实际状态一致。
  *
+ * @param props.fallback - 实时标签未就绪时显示的快照。
  * @param props.repoId - 仓库 ID。
  * @param props.issueNumber - Issue 编号。
  * @param props.onLabelsChanged - 标签读取/写回后的状态汇报（load/write）。
  */
-export function IssueLabelEditor({
-  repoId,
-  issueNumber,
-  onLabelsChanged,
-}: IssueLabelEditorProps) {
+export function IssueLabelEditor({ fallback, repoId, issueNumber, onLabelsChanged }: IssueLabelEditorProps) {
   const [snapshot, setSnapshot] = useState<IssueLabelSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -78,6 +76,7 @@ export function IssueLabelEditor({
     void load();
   }, [load]);
 
+  /** 提交标准标签变更并同步最新标签。 */
   async function submit(add: string[], remove: string[]) {
     setPending(true);
     try {
@@ -99,22 +98,24 @@ export function IssueLabelEditor({
 
   if (error) {
     return (
-      <div className="flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
-        标签加载失败：{error}
-        <Button size="sm" variant="outline" onClick={() => void load()}>
-          重试
-        </Button>
-      </div>
+      <>
+        {" "}
+        {fallback}
+        <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+          标签加载失败：{error}
+          <Button size="sm" variant="outline" onClick={() => void load()}>
+            重试
+          </Button>
+        </div>
+      </>
     );
   }
   if (!snapshot) {
-    return <Skeleton className="h-6 w-full" />;
+    return fallback ?? <Skeleton className="h-6 w-full" />;
   }
 
   const allowed = new Set(snapshot.allowed_labels);
-  const addable = snapshot.allowed_labels.filter(
-    (label) => !snapshot.labels.includes(label),
-  );
+  const addable = snapshot.allowed_labels.filter((label) => !snapshot.labels.includes(label));
 
   return (
     <div className="flex flex-wrap items-center gap-1.5" data-testid="issue-label-editor">
@@ -137,9 +138,7 @@ export function IssueLabelEditor({
           </Badge>
         );
       })}
-      {snapshot.labels.length === 0 ? (
-        <span className="text-xs text-slate-500">当前没有标签。</span>
-      ) : null}
+      {snapshot.labels.length === 0 ? <span className="text-xs text-slate-500">当前没有标签。</span> : null}
       {addable.length > 0 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -150,15 +149,12 @@ export function IssueLabelEditor({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             <DropdownMenuLabel className="max-w-64 text-xs font-normal text-muted-foreground">
-              候选项与 `kc labels sync` 同源；其中在途状态、直发档位与 validation
-              签收标签会被 daemon、依赖判定和验证门禁立即消费，点击即写入 GitHub。
+              候选项与 `kc labels sync` 同源；其中在途状态、直发档位与 validation 签收标签会被
+              daemon、依赖判定和验证门禁立即消费，点击即写入 GitHub。
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             {addable.map((label) => (
-              <DropdownMenuItem
-                key={label}
-                onSelect={() => void submit([label], [])}
-              >
+              <DropdownMenuItem key={label} onSelect={() => void submit([label], [])}>
                 {prettyLabel(label)}
               </DropdownMenuItem>
             ))}

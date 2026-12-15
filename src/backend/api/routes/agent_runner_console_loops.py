@@ -19,10 +19,10 @@ from backend.core.shared.interfaces.runner_console import RunnerProcessKind
 from backend.core.shared.models.loop import LoopFireResult, LoopTask
 from backend.core.use_cases.agent_runner_factory import (
     build_app_config,
+    create_console_store,
     create_content_generator,
     create_github_client,
     create_loop_clock,
-    create_console_store,
     create_process_runner,
     create_process_supervisor,
     load_fresh_agent_runner_settings,
@@ -39,6 +39,7 @@ from backend.core.use_cases.loop_memory import (
     revise_loop_memory_entry,
     update_loop_memory_settings,
 )
+from backend.core.use_cases.loop_recipe import preview_registered_recipe
 
 router = APIRouter(tags=["agent-runner-console-loops"])
 
@@ -146,14 +147,18 @@ def _memory_scope(loop_task: LoopTask) -> tuple[ILoopMemoryStore, object]:
     return memory_store, scope
 
 
-def _memory_scope_for_loop(loop_id: str):
-    """只从本机 loop 注册表解析目标 scope。"""
-    state_store = _create_loop_state_store()
+def _registered_loop(loop_id: str, state_store: ILoopStateStore) -> LoopTask:
+    """从本机注册表按 ID 查找任务。"""
     state_store.load()
     loop_task = state_store.get_task(loop_id)
     if loop_task is None:
         raise HTTPException(status_code=404, detail=f"Loop '{loop_id}' is not registered.")
-    return _memory_scope(loop_task)
+    return loop_task
+
+
+def _memory_scope_for_loop(loop_id: str):
+    """只从本机 loop 注册表解析目标 scope。"""
+    return _memory_scope(_registered_loop(loop_id, _create_loop_state_store()))
 
 
 def _memory_view_response(memory_store, scope, loop_id: str) -> dict[str, Any]:
@@ -211,6 +216,43 @@ def list_console_loops() -> dict[str, Any]:
     state_store = _create_loop_state_store()
     loop_tasks = list_loops(state_store=state_store)
     return {"loops": [_serialize_loop_task(loop_task) for loop_task in loop_tasks]}
+
+
+@router.get("/agent-runner/console/loops/{loop_id}/detail")
+def get_console_loop_detail(loop_id: str) -> dict[str, Any]:
+    """按需查看任务模板和 Runner 合并设置，禁止客户端传入文件路径。
+
+    Args:
+        loop_id: 本机已注册的任务 ID。
+
+    Returns:
+        注册配置、合并策略与未渲染的任务正文，正文不可用时仍返回注册信息。
+
+    Raises:
+        HTTPException: 注册表中没有此任务。
+    """
+    task = _registered_loop(loop_id, _create_loop_state_store())
+    config = build_app_config()
+    result = {
+        "loop": _serialize_loop_task(task),
+        "auto_merge": config.safety.auto_merge,
+        "autopilot": config.autopilot.enabled,
+        "auto_merge_label": config.labels.auto_merge,
+        "prd_auto_merge_label": config.labels.prd_auto_merge,
+        "body": None,
+        "recipe_labels": [],
+        "recipe_error": None,
+    }
+    try:
+        recipe = preview_registered_recipe(
+            task, _resolve_loop_repo_path(task), agents=config.agents
+        )
+    except (OSError, ValueError, RuntimeError, HTTPException):
+        result["recipe_error"] = "无法预览配方，请检查仓库、文件路径及配方中的任务和仓库 ID。"
+    else:
+        result["body"] = recipe.body_template
+        result["recipe_labels"] = list(recipe.all_labels())
+    return result
 
 
 @router.get("/agent-runner/console/loops/{loop_id}/memory")
@@ -283,10 +325,7 @@ def update_console_loop_enabled(loop_id: str, payload: LoopEnabledPayload) -> di
 def run_console_loop_now(loop_id: str) -> dict[str, Any]:
     """立即手动触发一次指定定时循环任务。"""
     state_store = _create_loop_state_store()
-    state_store.load()
-    target_task = state_store.get_task(loop_id)
-    if target_task is None:
-        raise HTTPException(status_code=404, detail=f"Loop '{loop_id}' is not registered.")
+    target_task = _registered_loop(loop_id, state_store)
     repo_path = _resolve_loop_repo_path(target_task)
     process_runner = create_process_runner()
     github_client = create_github_client(repo_path, process_runner)

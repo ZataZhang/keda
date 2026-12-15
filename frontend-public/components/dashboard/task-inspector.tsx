@@ -2,16 +2,11 @@
 
 import { useState, useEffect, type ReactNode } from "react"
 import Link from "next/link"
-import { ArrowUpRight, CheckCircle2, Clock3, Terminal, GitPullRequest } from "lucide-react"
+import { CheckCircle2, Clock3, Terminal, GitPullRequest } from "lucide-react"
 import { fetchIssueCostStats, fetchModelPricingSettings } from "@/lib/api/console"
-import type {
-  RunInvocationDetailEntry,
-  RuntimeTaskEntry,
-  IssueCostStatsIssue,
-  ModelTokenPricing,
-} from "@/lib/api/types"
+import type { RuntimeTaskEntry, IssueCostStatsIssue, ModelTokenPricing } from "@/lib/api/types"
 import { formatLocalDateTime } from "@/lib/utils"
-import { formatTaskDuration, isQueuedRuntimeTask } from "@/lib/runtime-task"
+import { isQueuedRuntimeTask } from "@/lib/runtime-task"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { consoleTabClassName } from "@/components/layout/console-page"
@@ -19,7 +14,7 @@ import { estimateModelUsageCost, formatUsdCost } from "@/lib/model-pricing"
 import { ModelUsageTable, formatIssueCost } from "@/components/stats/issue-cost-ledger-section"
 import type { LogScope } from "@/components/backlog/log-context"
 import { PrdIssueOutputView } from "@/components/backlog/prd-issue-output-view"
-import { invocationOutcomeBadge } from "@/components/backlog/prd-lifecycle-format"
+import { ExecutionTimeline } from "./execution-timeline"
 import { runtimePhaseLabel } from "./runtime-task-phase"
 import { runtimeStatusPresentation } from "./runtime-task-presentation"
 import { RuntimeTaskHumanReviewPage } from "./runtime-task-evidence-page"
@@ -29,109 +24,6 @@ import { useTaskInvocations } from "./runtime-task-run"
 type TaskProps = { task: RuntimeTaskEntry }
 const panels = ["执行过程", "日志", "交付证据", "成本", "状态与操作"] as const
 export type TaskPanel = (typeof panels)[number]
-
-/** 用真实调用的起止位置绘制阶段耗时，缺失起点的行仅展示已有耗时。 */
-function ExecutionTimeline({
-  task,
-  historical,
-  openLog,
-}: {
-  openLog: (run: RunInvocationDetailEntry) => void
-  task: RuntimeTaskEntry
-  historical: boolean
-}) {
-  const { invocations, invocationError, hasRunWindow } = useTaskInvocations(task, historical, true)
-  const rows = (invocations ?? []).map((run) => {
-    const time = Date.parse(run.started_at ?? "")
-    const end = Date.parse(run.finished_at ?? "")
-    const duration =
-      run.duration_seconds ?? (Number.isFinite(end - time) ? Math.max(0, (end - time) / 1000) : null)
-    return { run, time, duration }
-  })
-  const timed = rows.filter((row) => Number.isFinite(row.time))
-  const start = Math.min(...timed.map((row) => row.time))
-  const span = Math.max(1, ...timed.map((row) => (row.time - start) / 1000 + (row.duration ?? 0)))
-  return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-        <h3 className="mr-auto text-sm font-semibold text-foreground">
-          {historical ? "历史调用" : "阶段耗时"}
-        </h3>
-        <Link
-          className="flex items-center gap-1 text-primary hover:underline"
-          href={{
-            pathname: "/app/workflows/",
-            query: { tab: "runs", repo: task.repo_id, issue: task.issue_number },
-          }}
-        >
-          查看工作流
-          <ArrowUpRight className="size-3.5" />
-        </Link>
-        <span className="tabular-nums">{formatTaskDuration(task.duration_seconds)}</span>
-      </div>
-      {invocationError ? (
-        <p role="alert">{invocationError}</p>
-      ) : !hasRunWindow || !rows.length ? (
-        <p className="border-y py-5 text-sm text-muted-foreground">
-          {!hasRunWindow
-            ? "缺少可查询的运行时间范围。"
-            : invocations
-              ? "该运行没有结构化调用记录。"
-              : "读取调用记录中…"}
-        </p>
-      ) : (
-        <div className="divide-y text-xs tabular-nums" data-testid="execution-timeline">
-          {timed.length > 0 && (
-            <div className="mr-16 ml-[34%] flex justify-between pb-2 text-muted-foreground">
-              {[0, 0.25, 0.5, 0.75, 1].map((r) => (
-                <span key={r}>{formatTaskDuration(Math.round(span * r))}</span>
-              ))}
-            </div>
-          )}
-          {rows.map(({ run, time, duration }) => {
-            const outcome = invocationOutcomeBadge(run.outcome)
-            return (
-              <button
-                type="button"
-                onClick={() => openLog(run)}
-                key={run.invocation_id}
-                className="grid w-full grid-cols-[34%_1fr_4rem] items-center text-left hover:bg-muted"
-                title={formatLocalDateTime(run.started_at) + " · " + run.executor + " · " + outcome.label}
-              >
-                <div className="min-w-0 py-3 pr-2">
-                  <div className="truncate font-medium">{runtimePhaseLabel(run.phase)}</div>
-                  <span className="text-muted-foreground">
-                    {run.executor} · {outcome.label}
-                  </span>
-                </div>
-                <div className="relative grid h-full grid-cols-4 items-center border-r">
-                  {[1, 2, 3, 4].map((n) => (
-                    <div key={n} className="h-full border-l border-border/70" />
-                  ))}
-                  {Number.isFinite(time) && duration !== null && (
-                    <div
-                      className={
-                        "absolute h-3 min-w-px rounded-sm " +
-                        (run.outcome === "failed" || run.failure_category
-                          ? "bg-destructive"
-                          : "bg-primary/70")
-                      }
-                      style={{
-                        left: (time - start) / 10 / span + "%",
-                        width: (duration / span) * 100 + "%",
-                      }}
-                    />
-                  )}
-                </div>
-                <span className="text-right text-muted-foreground">{formatTaskDuration(duration)}</span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-    </section>
-  )
-}
 
 /** 按需读取本地账本并显式说明统计窗口，不把整段用量当作当前调用的费用。 */
 function TaskLedger({ task }: TaskProps) {
@@ -249,7 +141,11 @@ function TaskLedger({ task }: TaskProps) {
       <Link
         href={{
           pathname: "/app/stats/",
-          query: { repo: repoId, q: "#" + issueNumber, issue: repoId + "#" + issueNumber },
+          query: {
+            repo: repoId,
+            q: "#" + issueNumber,
+            issue: repoId + "#" + issueNumber,
+          },
         }}
         className="text-primary"
       >
@@ -313,7 +209,7 @@ export function TaskInspector({
   const [history, show] = useState(false)
   return (
     <article
-      className="min-w-0 space-y-6 px-5 py-6 xl:px-8"
+      className="min-w-0 space-y-4 px-5 py-4 xl:px-8"
       data-testid={panel === "状态与操作" ? undefined : "runtime-task-detail"}
     >
       <header className="space-y-3">
@@ -321,7 +217,7 @@ export function TaskInspector({
         <h2 className="text-xl leading-snug font-semibold break-words xl:text-2xl">
           {task.issue_title || runtimeTaskKey(task)}
         </h2>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground empty:hidden">
           {task.agent && (
             <span className="flex items-center gap-1">
               <Terminal className="size-4" />
@@ -396,6 +292,8 @@ export function TaskInspector({
             )
           ) : (
             <ExecutionTimeline
+              key={invocation}
+              initialInvocation={invocation}
               task={task}
               historical={historical}
               openLog={(run) => {
@@ -410,7 +308,7 @@ export function TaskInspector({
             />
           )}
           {panel === "执行过程" && (
-            <div className="space-y-3 border-t pt-5 text-sm">
+            <div className="space-y-2 border-t pt-4 text-sm">
               <p className="flex items-center gap-2 font-medium">
                 {task.status === "completed" && <CheckCircle2 className="size-4 text-emerald-600" />}
                 {problem ? "需要关注" : status.label}
@@ -418,8 +316,12 @@ export function TaskInspector({
               <p className="break-words whitespace-pre-wrap text-muted-foreground">
                 {problem || task.status_reason || runtimePhaseLabel(task.phase)}
               </p>
-              <Button size="sm" variant="outline" onClick={() => select(problem ? "日志" : "状态与操作")}>
-                {problem ? "查看日志" : "查看任务详情"}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => select(problem && task.started_at ? "日志" : "状态与操作")}
+              >
+                {problem && task.started_at ? "查看日志" : "查看状态与操作"}
               </Button>
             </div>
           )}

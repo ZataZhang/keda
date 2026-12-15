@@ -25,6 +25,7 @@ from backend.core.shared.models.loop import (
     LoopOutput,
     LoopRecipe,
     LoopSchedule,
+    LoopTask,
 )
 
 # ---------------------------------------------------------------------------
@@ -227,6 +228,34 @@ def _validate_recipe_fields(
 # ---------------------------------------------------------------------------
 # Public API: parse_loop_recipe
 # ---------------------------------------------------------------------------
+
+
+def preview_registered_recipe(
+    task: LoopTask, repo_path: Path, *, agents: Mapping[str, AgentSpec]
+) -> LoopRecipe:
+    """只读解析目标仓库中的注册配方，不渲染变量或执行命令。
+
+    Args:
+        task: 注册表中的任务。
+        repo_path: 任务所属仓库的根目录。
+        agents: 当前可用的执行器注册表。
+
+    Returns:
+        已核对身份的配方。
+
+    Raises:
+        ValueError: 文件不属于目标仓库、过大、解析失败或任务身份不符。
+        OSError: 注册文件不可读。
+    """
+    source = task.recipe_path.resolve(strict=True)
+    if not source.is_relative_to(repo_path.resolve()) or source.suffix.lower() != ".md":
+        raise ValueError("配方必须是仓库内的 Markdown 文件")
+    if not source.is_file() or source.stat().st_size > 1024 * 1024:
+        raise ValueError("配方不是可预览的普通文件")
+    recipe = parse_loop_recipe(source, agents=agents)
+    if recipe.id != task.id or recipe.repo_id != task.repo_id:
+        raise ValueError("配方与注册身份不符")
+    return recipe
 
 
 def parse_loop_recipe(

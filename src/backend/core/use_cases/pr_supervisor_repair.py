@@ -14,6 +14,7 @@ from backend.core.shared.models.agent_runner import (
     FindingDetail,
     IssueSummary,
 )
+from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.agent_candidate_fallback import build_agent_candidates
 from backend.core.use_cases.agent_invocation import (
     ModelNotSupportedError,
@@ -86,6 +87,7 @@ def _snapshot_repair_evidence(
     return evidence_snapshot
 
 
+@runner_step("supervisor_repair")
 def execute_repair(
     *,
     issue: IssueSummary,

@@ -5,11 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Literal, Protocol
+from typing import Literal, Protocol
 
 from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.workflow import (
@@ -23,6 +23,7 @@ from backend.core.shared.models.workflow import (
     WorkflowRunState,
 )
 from backend.core.use_cases.workflow_definitions import validate_workflow_definition
+from backend.core.use_cases.workflow_invocations import trace_workflow_attempt
 
 
 class WorkflowOutcomeUnknownError(RuntimeError):
@@ -87,11 +88,14 @@ class WorkflowExecutionService:
         store: IWorkflowRunStore,
         capabilities: Mapping[str, WorkflowCapability],
         executors: Mapping[str, IWorkflowCapabilityExecutor],
+        *,
+        invocation_store: object | None = None,
     ) -> None:
         """绑定严格存储、能力描述目录与代码执行适配器。"""
         self._store = store
         self._capabilities = capabilities
         self._executors = executors
+        self._invocation_store = invocation_store
 
     def start_run(
         self,
@@ -332,7 +336,8 @@ class WorkflowExecutionService:
                 plan.invocation_id,
             )
             try:
-                outcome = plan.execute()
+                with trace_workflow_attempt(workflow_run, attempt, node.id, self._invocation_store):
+                    outcome = plan.execute()
             except WorkflowOutcomeUnknownError as exc:
                 self._store.mark_needs_reconciliation(
                     execution.execution_id,

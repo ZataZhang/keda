@@ -20,6 +20,7 @@ from backend.core.shared.models.agent_runner import (
     SupervisorActionResult,
 )
 from backend.core.shared.models.pull_request_url import parse_pull_request_number
+from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.agent_candidate_fallback import build_agent_candidates
 from backend.core.use_cases.agent_runner_merge_authorization import (
     issue_carries_prd_auto_merge_label,
@@ -842,6 +843,7 @@ def execute_rebase(
     return verification_results
 
 
+@runner_step("supervisor")
 def run_post_pr_supervisor_cycle(
     *,
     issue: IssueSummary,

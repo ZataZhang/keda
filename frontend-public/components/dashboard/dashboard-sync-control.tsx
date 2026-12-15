@@ -74,7 +74,7 @@ export function DashboardSyncControl(props: {
         : `立即远端同步 · ${formatCountdown(remainingSeconds)}`;
 
   return (
-    <div className="grid w-[240px] grid-cols-[3fr_1fr] items-stretch">
+    <div className="grid w-[212px] grid-cols-[1fr_36px] items-stretch">
       <Button
         size="sm"
         variant="outline"

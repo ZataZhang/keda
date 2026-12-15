@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 
-import { Badge } from "@/components/ui/badge";
+import { Popover } from "radix-ui";
+import { ChevronDown } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { fetchRunnerHealth, fetchRunnerStatus } from "@/lib/api/agentRunner";
 import type { RunnerHealthStatus, RunnerStatusSummary } from "@/lib/api/types";
@@ -48,7 +49,7 @@ export function RunnerStatusBar() {
   }, []);
 
   if (state.kind === "loading") {
-    return <Skeleton className="h-7 w-full" data-testid="runner-status-bar" />;
+    return <Skeleton className="h-7 w-32" data-testid="runner-status-bar" />;
   }
   if (state.kind === "error") {
     return (
@@ -66,39 +67,65 @@ export function RunnerStatusBar() {
   const degraded = health !== null && health.status === "degraded";
   const enabledRepos = status.repositories.filter((repo) => repo.enabled);
 
+  const healthy = ghOk && !degraded;
+  const healthText = !health ? "健康探测失败" : healthy ? "gh 正常" : "gh 降级";
   return (
-    <div
-      className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300"
-      data-testid="runner-status-bar"
-    >
-      <span className="font-medium text-slate-700 dark:text-slate-200">Runner</span>
-      {health === null ? (
-        <Badge variant="warning">健康探测失败</Badge>
-      ) : (
-        <Badge variant={ghOk && !degraded ? "ready" : "warning"}>
-          {ghOk && !degraded ? "gh 正常" : "gh 降级"}
-        </Badge>
-      )}
-      <Badge variant={status.daemon_mode ? "running" : "default"}>
-        {status.daemon_mode ? "daemon 模式" : "前台模式"}
-      </Badge>
-      <span>仓库 {enabledRepos.length}</span>
-      <span className="text-slate-400">|</span>
-      <span>
-        默认并行上限 {status.config.max_concurrent_issues} · 默认 agent{" "}
-        <code className="font-mono">{status.config.default_agent}</code>
-      </span>
-      <span>
-        标签 <code className="font-mono">{status.config.ready_label}</code> →{" "}
-        <code className="font-mono">{status.config.running_label}</code>
-      </span>
-      <span>
-        全局自动合并 {status.config.auto_merge ? "开" : "关"} · autopilot{" "}
-        {status.config.autopilot_enabled ? "开" : "关"}
-      </span>
-      <span className="ml-auto font-mono text-[11px] text-slate-400">
-        {status.config.remote}:{status.config.base_branch}
-      </span>
-    </div>
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          data-testid="runner-status-bar"
+          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted aria-expanded:bg-muted"
+        >
+          <span
+            aria-hidden
+            className={
+              healthy
+                ? "size-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                : "size-1.5 rounded-full bg-amber-600 dark:bg-amber-400"
+            }
+          />
+          Runner · {healthText} · {enabledRepos.length} 个仓库
+          <ChevronDown className="size-3.5" />
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          align="start"
+          sideOffset={6}
+          collisionPadding={12}
+          aria-label="Runner 状态"
+          className="z-50 w-80 max-w-[calc(100vw-24px)] rounded-lg border bg-popover p-4 text-sm text-popover-foreground shadow-md"
+        >
+          <strong>Runner 状态</strong>
+          <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-right text-xs break-all [&>dt]:text-left [&>dt]:text-muted-foreground">
+            <dt>运行模式</dt>
+            <dd>{status.daemon_mode ? "daemon 模式" : "前台模式"}</dd>
+            <dt>默认并行上限</dt>
+            <dd>{status.config.max_concurrent_issues}</dd>
+            <dt>默认 Agent</dt>
+            <dd>
+              <code>{status.config.default_agent}</code>
+            </dd>
+            <dt>标签</dt>
+            <dd>
+              <code>
+                {status.config.ready_label} → {status.config.running_label}
+              </code>
+            </dd>
+            <dt>全局自动合并</dt>
+            <dd>{status.config.auto_merge ? "开" : "关"}</dd>
+            <dt>autopilot</dt>
+            <dd>{status.config.autopilot_enabled ? "开" : "关"}</dd>
+            <dt>远端分支</dt>
+            <dd>
+              <code>
+                {status.config.remote}:{status.config.base_branch}
+              </code>
+            </dd>
+          </dl>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

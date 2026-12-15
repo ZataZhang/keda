@@ -20,6 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from backend.core.shared.models.browser_session import BROWSER_GUIDANCE
+from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.browser_runtime_composition import browser_host_session
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -337,6 +338,7 @@ def _build_verification_commands_summary(
     return "\n".join(f"- `{describe_verification_command(command)}`" for command in commands)
 
 
+@runner_step("implementation")
 def run_agent(
     agent_name: str,
     issue: IssueSummary,
@@ -390,6 +392,7 @@ def run_agent(
     )
 
 
+@runner_step("fix")
 def run_fix_agent(
     agent_name: str,
     issue: IssueSummary,

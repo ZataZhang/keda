@@ -4,16 +4,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
 from fastapi import APIRouter, HTTPException
 from fastapi.encoders import jsonable_encoder
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.use_cases.agent_runner_factory import (
     create_workflow_definition_service,
     create_workflow_run_store,
     load_fresh_agent_runner_settings,
+    open_read_only_console_store,
     resolve_repository_targets_with_diagnostics,
 )
+from backend.core.use_cases.workflow_invocations import workflow_invocations
 
 router = APIRouter(tags=["agent-runner-workflows"])
 
@@ -113,6 +115,14 @@ def get_workflow_run(run_id: str) -> dict[str, object]:
         raise HTTPException(status_code=404, detail=f"找不到工作流运行 {run_id}。")
     return {
         "run": jsonable_encoder(workflow_run),
+        "invocations": jsonable_encoder(
+            workflow_invocations(
+                workflow_run,
+                lambda: open_read_only_console_store(
+                    load_fresh_agent_runner_settings().console.history_db_path
+                ),
+            )
+        ),
         "executions": jsonable_encoder(workflow_store.list_executions(run_id)),
         "attempts": jsonable_encoder(workflow_store.list_attempts(run_id)),
     }
@@ -191,6 +201,6 @@ __all__ = [
     "get_workflow_run",
     "list_workflow_runs",
     "list_workflows",
-    "router",
     "respond_to_workflow_run",
+    "router",
 ]

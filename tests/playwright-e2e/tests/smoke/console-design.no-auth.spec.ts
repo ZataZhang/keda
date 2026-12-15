@@ -6,7 +6,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
 const PAGES = [
-  ['dashboard', 'Agent Runner 管理终端'], ['processes', '托管进程'],
+  ['dashboard', '任务中心'], ['processes', '托管进程'],
   ['repositories', '项目接入'], ['stats', '统计与成本'],
   ['evaluations', '模型评测'], ['ideas', 'Idea Inbox'],
   ['settings', '设置'], ['settings/lifecycle', '生命周期与模型设置'], ['backlog', 'Backlog'],
@@ -62,7 +62,7 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(heading).toHaveCSS('font-size', '20px')
       await expect(heading).toHaveCSS('font-weight', '600')
       const box = await heading.boundingBox()
-      expect(box!.x).toBe(280)
+      expect(box!.x).toBe(184 + 24)
       expect(box!.y).toBe(24)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
       await page.screenshot({ path: `/tmp/keda-design-${theme}-${path.replace('/', '-')}.png`, animations: 'disabled' })
@@ -100,7 +100,7 @@ test('stats navigation stays inside main while jumping to PRD details', async ({
   await expect(page.locator('#stats-section-prd-execution')).toBeInViewport()
   await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
   await expect.poll(async () => (await navigation.boundingBox())!.y).toBeCloseTo(0, 0)
-  expect((await navigation.boundingBox())!.x).toBeGreaterThanOrEqual(256)
+  expect((await navigation.boundingBox())!.x).toBeGreaterThanOrEqual((await main.boundingBox())!.x)
   await expect(page.getByRole('complementary').getByRole('link', { name: 'Dashboard', exact: true })).toBeInViewport()
   await main.hover()
   await page.mouse.wheel(0, -10000)
