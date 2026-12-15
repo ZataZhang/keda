@@ -141,7 +141,6 @@ def start_selected_issue_workflow(
             "labels": list(issue.labels),
         },
         selection_source=selection.source,
-        explicit_invocation_overrides={"workflow_selection_source": selection.source},
         current_commit=current_commit,
     )
     completed_run = execution_service.process_run(workflow_run.run_id, repository_root)

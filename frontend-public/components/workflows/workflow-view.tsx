@@ -1,5 +1,6 @@
 "use client"
 
+import { linkedInvocations, LinkedInvocations, legacyInvocation } from "./linked-invocations"
 import { type CSSProperties, useState, useRef, useEffect } from "react"
 import Link from "next/link"
 import { Minus, Plus, Scan, Maximize, Minimize } from "lucide-react"
@@ -52,9 +53,7 @@ export function playbackAt(
       previous &&
       run.frozen_definition.edges.some(
         (edge) =>
-          edge.source === previous.node_id &&
-          edge.on_result === previous.result &&
-          edge.target === step.node
+          edge.source === previous.node_id && edge.on_result === previous.result && edge.target === step.node
       )
     )
       path.add(transitionKey(previous.node_id, step.node))
@@ -92,9 +91,11 @@ export function WorkflowView({
     const duration = call.finished_at ? Date.parse(call.finished_at) - Date.parse(call.started_at) : NaN
     return duration >= 0 ? [duration / 1000] : []
   })
-  const invocation = calls
-    .filter((call) => call.execution_id === current?.execution_id && call.invocation_id)
-    .sort((a, b) => b.attempt_index - a.attempt_index)[0]?.invocation_id
+  const invocation = legacyInvocation(
+    calls
+      .filter((call) => call.execution_id === current?.execution_id && call.invocation_id)
+      .sort((a, b) => b.attempt_index - a.attempt_index)[0]?.invocation_id
+  )
   const replay = detail ? playbackAt(detail, index, jump) : undefined
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
@@ -162,11 +163,7 @@ export function WorkflowView({
             <Button size="sm" variant="outline" disabled={!index} onClick={() => jump(index - 1)}>
               上一步
             </Button>
-            <NativeSelect
-              aria-label="回放阶段"
-              value={index}
-              onChange={(e) => jump(Number(e.target.value))}
-            >
+            <NativeSelect aria-label="回放阶段" value={index} onChange={(e) => jump(Number(e.target.value))}>
               {executions.map((execution, i) => (
                 <option key={execution.execution_id} value={i}>
                   {i + 1}/{executions.length} ·{" "}
@@ -228,11 +225,7 @@ export function WorkflowView({
             (full ? "flex-1" : "max-h-[70dvh]")
           }
           onPointerDown={(e) => {
-            if (
-              e.button !== 0 ||
-              e.pointerType === "touch" ||
-              (e.target as Element).closest(".graph-block")
-            )
+            if (e.button !== 0 || e.pointerType === "touch" || (e.target as Element).closest(".graph-block"))
               return
             const box = e.currentTarget
             box.setPointerCapture(e.pointerId)
@@ -258,6 +251,13 @@ export function WorkflowView({
           </p>
         )}
       </section>
+      {detail && current && (
+        <LinkedInvocations
+          calls={calls
+            .filter((c) => c.execution_id === current.execution_id)
+            .flatMap((c) => linkedInvocations(detail, c))}
+        />
+      )}
       {detail && current && <WorkflowExecutions runDetail={detail} selectedId={current.execution_id} />}
       <WorkflowNodeDetail
         open={!!node}

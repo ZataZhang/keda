@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -200,3 +201,31 @@ def test_run_console_loop_now_delegates_to_fire_loop(monkeypatch, tmp_path: Path
 
     missing_response = client.post("/api/v1/agent-runner/console/loops/unknown/run")
     assert missing_response.status_code == 404
+
+
+def test_loop_detail_reads_only_matching_registered_recipe(monkeypatch, tmp_path: Path) -> None:
+    """查看正文不触发运行，拒绝跨仓库路径和替换过身份的配方。"""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    source = repo / "daily-tech-news.md"
+    task = replace(_sample_loop_task(), recipe_path=source)
+    client = _build_test_client(monkeypatch, _InMemoryLoopStateStore([task]))
+    monkeypatch.setattr(agent_runner_console_loops, "_resolve_loop_repo_path", lambda _: repo)
+    recipe = (
+        "---\nid: daily-tech-news\nrepo_id: zatatree\nschedule: 17 17 * * *\n"
+        "labels: [auto-merge]\npre_command: exit 1\n---\nRead {{date}}"
+    )
+    source.write_text(recipe, encoding="utf-8")
+    url = "/api/v1/agent-runner/console/loops/daily-tech-news/detail"
+    detail = client.get(url).json()
+    assert detail["body"].strip() == "Read {{date}}"
+    assert "auto-merge" in detail["recipe_labels"]
+    assert detail["loop"]["fire_count"] == 1
+    assert client.get(url.replace("daily-tech-news", "unknown")).status_code == 404
+    source.write_text(recipe.replace("daily-tech-news", "other"), encoding="utf-8")
+    assert client.get(url).json()["body"] is None
+    monkeypatch.setattr(
+        agent_runner_console_loops, "_resolve_loop_repo_path", lambda _: repo / "other"
+    )
+    source.write_text(recipe, encoding="utf-8")
+    assert client.get(url).json()["recipe_error"]

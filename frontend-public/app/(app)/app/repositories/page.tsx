@@ -6,19 +6,21 @@
 // registry（config.toml 的 [agent_runner.repositories.*]）仍是事实来源，
 // 本页只是它的受控编辑器；写回保留文件注释与格式。
 
-import {
-  OperationsHeader,
-  useProcessMonitor,
-  RepositoryProcesses,
-  daemonFor,
-  processState,
-} from "@/components/operations/process-monitor"
+import { useProcessMonitor, daemonFor, processState } from "@/components/operations/process-monitor"
 import { includesTerms } from "@/lib/console-search"
 import { useCallback, useEffect, useState } from "react"
-import Link from "next/link"
 import { toast } from "sonner"
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { FolderSearch, History, Plus } from "lucide-react"
+import { RegistryTable } from "@/components/agent-runner/registry-table"
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -57,7 +59,9 @@ export default function RepositoriesPage() {
       ])
     )
   })
-  const [audits, setAudits] = useState<AuditEntry[]>([])
+  const [panel, setPanel] = useState<"scan" | "add" | "audit" | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
   const [newRepoId, setNewRepoId] = useState("")
   const [newRepoPath, setNewRepoPath] = useState("")
   const [newDisplayName, setNewDisplayName] = useState("")
@@ -73,13 +77,12 @@ export default function RepositoriesPage() {
   const refresh = useCallback(async () => {
     try {
       setRepositories(await fetchRegistryRepositories())
+      setLoadError(false)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "无法加载仓库 registry。")
-    }
-    try {
-      setAudits(await fetchAuditLog(50))
-    } catch {
-      setAudits([])
+      setLoadError(true)
+      toast.error(error instanceof Error ? error.message : "无法加载仓库列表。")
+    } finally {
+      setLoading(false)
     }
   }, [])
 
@@ -104,6 +107,7 @@ export default function RepositoriesPage() {
       setNewRepoId("")
       setNewRepoPath("")
       setNewDisplayName("")
+      setPanel((current) => (current === "add" ? null : current))
       await refresh()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "添加仓库失败。")
@@ -119,6 +123,7 @@ export default function RepositoriesPage() {
       return
     }
     setScanning(true)
+    setDiscovered([])
     setSelectedDiscovered(new Set())
     try {
       const entries = await discoverRepositories(scanRoot)
@@ -146,11 +151,13 @@ export default function RepositoriesPage() {
     })
   }
 
+  const allSelected =
+    selectedDiscovered.size > 0 &&
+    selectedDiscovered.size === discovered.filter((entry) => !entry.already_registered).length
+
   /** 选中尚未接入的扫描结果。 */
   function selectAllUnregistered() {
-    const unregistered = discovered
-      .filter((entry) => !entry.already_registered)
-      .map((entry) => entry.repo_id)
+    const unregistered = discovered.filter((entry) => !entry.already_registered).map((entry) => entry.repo_id)
     setSelectedDiscovered(new Set(unregistered))
   }
 
@@ -174,7 +181,19 @@ export default function RepositoriesPage() {
       if (result.errors.length > 0) {
         messages.push(`${result.errors.length} 个失败`)
       }
-      toast.success(messages.join("，") || "同步完成。")
+      if (result.errors.length) {
+        toast.warning(messages.join("，"))
+        const registered = new Set([...result.added.map((repo) => repo.repo_id), ...result.skipped])
+        setDiscovered((previous) =>
+          previous.map((repo) =>
+            registered.has(repo.repo_id) ? { ...repo, already_registered: true } : repo
+          )
+        )
+      } else {
+        toast.success(messages.join("，") || "同步完成。")
+        setDiscovered([])
+        setPanel((current) => (current === "scan" ? null : current))
+      }
       setSelectedDiscovered(new Set())
       await refresh()
     } catch (error) {
@@ -222,7 +241,7 @@ export default function RepositoriesPage() {
   /** 把目录选择器的结果回填到对应输入框。 */
   function handleDirectorySelected(selection: DirectorySelection) {
     if (pickerTarget === "scanRoot") {
-      setScanRoot(selection.path)
+      changeRoot(selection.path)
       return
     }
     setNewRepoPath(selection.path)
@@ -231,266 +250,234 @@ export default function RepositoriesPage() {
     setNewDisplayName((current) => current || selection.suggestedDisplayName)
   }
 
+  /** 更换目录时清空上一目录的扫描结果，防止误同步。 */
+  function changeRoot(path: string) {
+    setScanRoot(path)
+    setSelectedDiscovered(new Set())
+    setDiscovered([])
+  }
+
   return (
     <ConsolePage>
-      <ConsolePageHeader
-        title="项目接入"
-        description={
-          <>
-            {" "}
-            registry 写回 <code>config.toml</code>，注释与格式保留。添加前会校验 路径存在、为 git
-            仓库且未被其他条目占用；移除只删除注册条目，不删除本地仓库。{" "}
-          </>
-        }
-      />
-      <RepositoriesWorkspaceTabs activeTab="list" />
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <ConsolePageHeader title="项目接入" />
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Sheet open={panel === "audit"} onOpenChange={(open) => setPanel(open ? "audit" : null)}>
+            <SheetTrigger asChild>
+              <Button size="sm" variant="ghost">
+                <History />
+                审计日志
+              </Button>
+            </SheetTrigger>
+            <SheetContent className="w-full sm:max-w-xl">
+              <SheetHeader>
+                <SheetTitle>审计日志</SheetTitle>
+                <SheetDescription>最近 50 条操作记录</SheetDescription>
+              </SheetHeader>
+              <AuditHistory />
+            </SheetContent>
+          </Sheet>
+          <Sheet open={panel === "scan"} onOpenChange={(open) => setPanel(open ? "scan" : null)}>
+            <SheetTrigger asChild>
+              <Button size="sm" variant="outline">
+                <FolderSearch />
+                扫描本地
+              </Button>
+            </SheetTrigger>
+            <SheetContent className="w-full sm:max-w-3xl">
+              <SheetHeader>
+                <SheetTitle>扫描本地 KedaCode 仓库</SheetTitle>
+                <SheetDescription>
+                  从根目录发现仓库，勾选后同步到 config.toml。已注册仓库会自动跳过。
+                </SheetDescription>
+              </SheetHeader>
+              <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-4 pb-6">
+                <fieldset disabled={scanning || syncing} className="min-w-0 space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      aria-label="扫描根目录"
+                      className="min-w-44 flex-1"
+                      placeholder="扫描根目录，如 /Users/zata/code"
+                      value={scanRoot}
+                      onChange={(event) => changeRoot(event.target.value)}
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setPickerTarget("scanRoot")}
+                      data-testid="repositories-scan-root-picker"
+                    >
+                      选择目录…
+                    </Button>
+                    <Button size="sm" onClick={() => void handleScan()} disabled={scanning}>
+                      {scanning ? "扫描中…" : "扫描"}
+                    </Button>
+                  </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-sm">
-            已注册仓库 · {filtered.length} / {repositories.length}
-          </CardTitle>
-          {monitor.toolbar(true)}
-        </CardHeader>
-        <CardContent>
-          {repositories.length && !filtered.length ? (
-            <p>没有匹配的仓库。</p>
-          ) : repositories.length === 0 ? (
-            <p className="text-sm text-slate-500">
-              registry 为空。未注册仓库时，runner 默认以当前仓库为目标。
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <OperationsHeader
-                  columns={["repo_id", "路径", "显示名", "状态", "最近 daemon / 进程", "操作"]}
-                />
-                <tbody>
-                  {filtered.map((entry) => (
-                    <tr key={entry.repo_id} className="border-b border-slate-100 dark:border-slate-800">
-                      <td className="py-2 pr-3 font-medium">
-                        <Link
-                          href={`/app/repositories/lifecycle/?scope=repository&repo_id=${encodeURIComponent(entry.repo_id)}`}
-                          className="cursor-pointer text-primary underline decoration-primary/50 underline-offset-4 hover:decoration-primary focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                          aria-label={`配置仓库 ${entry.display_name ?? entry.repo_id} 的执行器与模型`}
-                          title="配置此仓库的执行器与模型"
+                  {discovered.length > 0 && (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-slate-500">
+                          共发现 {discovered.length} 个仓库，其中{" "}
+                          {discovered.filter((entry) => entry.already_registered).length} 个已注册。
+                        </p>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            allSelected ? setSelectedDiscovered(new Set()) : selectAllUnregistered()
+                          }
                         >
-                          {entry.repo_id}
-                        </Link>
-                        {entry.enabled && (
-                          <Link
-                            className="ml-2 text-xs text-primary hover:underline"
-                            href={{ pathname: "/app/workflows/", query: { repo: entry.repo_id } }}
-                          >
-                            工作流
-                          </Link>
-                        )}
-                      </td>
-                      <td className="py-2 pr-3 font-mono text-xs">
-                        {entry.path}
-                        {!entry.path_exists ? (
-                          <Badge variant="warning" className="ml-2 text-[10px]">
-                            路径不存在
-                          </Badge>
-                        ) : null}
-                      </td>
-                      <td className="py-2 pr-3">{entry.display_name ?? "—"}</td>
-                      <td className="py-2 pr-3">
-                        <Badge variant={entry.enabled ? "ready" : "default"}>
-                          {entry.enabled ? "enabled" : "disabled"}
-                        </Badge>
-                      </td>
-                      <td className="min-w-36 py-3 pr-3">
-                        <RepositoryProcesses records={monitor.records} repo={entry.repo_id} />
-                      </td>
-                      <td className="py-2 pr-3">
-                        <div className="flex gap-2">
-                          <Button size="sm" variant="outline" onClick={() => void handleToggle(entry)}>
-                            {entry.enabled ? "停用" : "启用"}
-                          </Button>
-                          <Button size="sm" variant="outline" onClick={() => void handleRemove(entry)}>
-                            移除
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-sm">扫描本地 KedaCode 仓库</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              className="w-72"
-              placeholder="扫描根目录，如 /Users/zata/code"
-              value={scanRoot}
-              onChange={(event) => setScanRoot(event.target.value)}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setPickerTarget("scanRoot")}
-              data-testid="repositories-scan-root-picker"
-            >
-              选择目录…
+                          {allSelected ? "取消选择" : "全选未注册"}
+                        </Button>
+                      </div>
+                      <div className="divide-y border-y text-sm">
+                        {discovered.map((entry) => (
+                          <label key={entry.repo_id} className="flex items-center gap-3 py-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`选择 ${entry.repo_id}`}
+                              checked={selectedDiscovered.has(entry.repo_id)}
+                              disabled={entry.already_registered}
+                              onChange={() => toggleDiscoveredSelection(entry.repo_id)}
+                            />
+                            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                              <span className="font-medium">{entry.repo_id}</span>
+                              {entry.display_name && entry.display_name !== entry.repo_id && (
+                                <span className="ml-2 text-xs text-muted-foreground">
+                                  {entry.display_name}
+                                </span>
+                              )}
+                              <span className="block text-xs text-muted-foreground">{entry.path}</span>
+                            </span>
+                            <Badge variant={entry.already_registered ? "default" : "ready"}>
+                              {entry.already_registered ? "已注册" : "未注册"}
+                            </Badge>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="flex justify-end">
+                        <Button
+                          size="sm"
+                          onClick={() => void handleSyncSelected()}
+                          disabled={syncing || selectedDiscovered.size === 0}
+                        >
+                          {syncing ? "同步中…" : `同步选中仓库 (${selectedDiscovered.size})`}
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </fieldset>
+              </div>
+            </SheetContent>
+          </Sheet>
+          <Sheet open={panel === "add"} onOpenChange={(open) => setPanel(open ? "add" : null)}>
+            <SheetTrigger asChild>
+              <Button size="sm">
+                <Plus />
+                添加仓库
+              </Button>
+            </SheetTrigger>
+            <SheetContent className="w-full sm:max-w-md">
+              <SheetHeader>
+                <SheetTitle>添加仓库</SheetTitle>
+                <SheetDescription>
+                  选择本地 Git 仓库后自动补全名称。路径须存在且未被占用，写入 config.toml
+                  时保留原有注释和格式。
+                </SheetDescription>
+              </SheetHeader>
+              <form
+                className="min-h-0 overflow-y-auto px-4 pb-6"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void handleAdd()
+                }}
+              >
+                <fieldset disabled={submitting} className="min-w-0 space-y-5 text-sm">
+                  <div className="space-y-2">
+                    <label htmlFor="registry-path">本地路径</label>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id="registry-path"
+                        className="min-w-0 flex-1"
+                        placeholder="本地路径，如 /Users/me/code/foo"
+                        value={newRepoPath}
+                        onChange={(event) => setNewRepoPath(event.target.value)}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setPickerTarget("newRepo")}
+                        data-testid="repositories-add-path-picker"
+                      >
+                        选择目录…
+                      </Button>
+                    </div>
+                  </div>
+                  <label className="grid gap-2">
+                    仓库 ID
+                    <Input
+                      placeholder="repo_id（小写-连字符）"
+                      value={newRepoId}
+                      onChange={(event) => setNewRepoId(event.target.value)}
+                    />
+                  </label>
+                  <label className="grid gap-2">
+                    显示名
+                    <Input
+                      placeholder="显示名（可选）"
+                      value={newDisplayName}
+                      onChange={(event) => setNewDisplayName(event.target.value)}
+                    />
+                  </label>
+                  <Button size="sm" type="submit">
+                    {submitting ? "校验中…" : "校验并添加"}
+                  </Button>
+                </fieldset>
+              </form>
+            </SheetContent>
+          </Sheet>
+        </div>
+      </div>
+      <RepositoriesWorkspaceTabs activeTab="list" />
+      <section className="@container min-w-0 space-y-3" aria-label="仓库列表">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <span className="text-sm font-medium">
+            已注册仓库{" "}
+            <span className="ml-1 text-muted-foreground tabular-nums">
+              {filtered.length} / {repositories.length}
+            </span>
+          </span>
+          <div className="min-w-0 grow basis-80 space-y-2">{monitor.toolbar()}</div>
+        </div>
+        {loadError && (
+          <p role="alert" className="text-sm text-destructive">
+            仓库列表读取失败。
+            <Button size="sm" variant="ghost" onClick={() => void refresh()}>
+              重试
             </Button>
-            <Button size="sm" onClick={() => void handleScan()} disabled={scanning}>
-              {scanning ? "扫描中…" : "扫描"}
-            </Button>
-          </div>
-
-          {discovered.length > 0 && (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-slate-500">
-                  共发现 {discovered.length} 个仓库，其中{" "}
-                  {discovered.filter((entry) => entry.already_registered).length} 个已注册。
-                </p>
-                <Button size="sm" variant="outline" onClick={() => selectAllUnregistered()}>
-                  全选未注册
-                </Button>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-700">
-                      <th className="py-2 pr-3">
-                        <input
-                          type="checkbox"
-                          checked={
-                            selectedDiscovered.size ===
-                            discovered.filter((entry) => !entry.already_registered).length
-                          }
-                          onChange={(event) =>
-                            event.target.checked
-                              ? selectAllUnregistered()
-                              : setSelectedDiscovered(new Set())
-                          }
-                        />
-                      </th>
-                      <th className="py-2 pr-3">repo_id</th>
-                      <th className="py-2 pr-3">路径</th>
-                      <th className="py-2 pr-3">显示名</th>
-                      <th className="py-2 pr-3">状态</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {discovered.map((entry) => (
-                      <tr key={entry.repo_id} className="border-b border-slate-100 dark:border-slate-800">
-                        <td className="py-2 pr-3">
-                          <input
-                            type="checkbox"
-                            checked={selectedDiscovered.has(entry.repo_id)}
-                            disabled={entry.already_registered}
-                            onChange={() => toggleDiscoveredSelection(entry.repo_id)}
-                          />
-                        </td>
-                        <td className="py-2 pr-3 font-medium">{entry.repo_id}</td>
-                        <td className="py-2 pr-3 font-mono text-xs">{entry.path}</td>
-                        <td className="py-2 pr-3">{entry.display_name ?? "—"}</td>
-                        <td className="py-2 pr-3">
-                          <Badge variant={entry.already_registered ? "default" : "ready"}>
-                            {entry.already_registered ? "已注册" : "未注册"}
-                          </Badge>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="flex justify-end">
-                <Button
-                  size="sm"
-                  onClick={() => void handleSyncSelected()}
-                  disabled={syncing || selectedDiscovered.size === 0}
-                >
-                  {syncing ? "同步中…" : `同步选中仓库 (${selectedDiscovered.size})`}
-                </Button>
-              </div>
-            </>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-sm">添加仓库</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-wrap items-center gap-2">
-          <Input
-            className="w-40"
-            placeholder="repo_id（小写-连字符）"
-            value={newRepoId}
-            onChange={(event) => setNewRepoId(event.target.value)}
+          </p>
+        )}
+        {loading ? (
+          <p role="status">读取仓库中…</p>
+        ) : !repositories.length ? (
+          !loadError && (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              暂无已注册仓库，Runner 默认使用当前仓库。
+            </p>
+          )
+        ) : !filtered.length ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">没有匹配的仓库。</p>
+        ) : (
+          <RegistryTable
+            repositories={filtered}
+            records={monitor.records}
+            onToggle={handleToggle}
+            onRemove={handleRemove}
           />
-          <Input
-            className="w-72"
-            placeholder="本地路径，如 /Users/me/code/foo"
-            value={newRepoPath}
-            onChange={(event) => setNewRepoPath(event.target.value)}
-          />
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setPickerTarget("newRepo")}
-            data-testid="repositories-add-path-picker"
-          >
-            选择目录…
-          </Button>
-          <Input
-            className="w-40"
-            placeholder="显示名（可选）"
-            value={newDisplayName}
-            onChange={(event) => setNewDisplayName(event.target.value)}
-          />
-          <Button size="sm" onClick={() => void handleAdd()} disabled={submitting}>
-            {submitting ? "校验中…" : "校验并添加"}
-          </Button>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-sm">审计日志</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {audits.length === 0 ? (
-            <p className="text-sm text-slate-500">暂无审计记录。</p>
-          ) : (
-            <ul className="space-y-1 text-xs">
-              {audits.map((audit, index) => (
-                <li
-                  key={`${audit.occurred_at}-${index}`}
-                  className="flex flex-wrap items-center gap-2 border-b border-slate-100 py-1.5 dark:border-slate-800"
-                >
-                  <span className="font-mono text-[11px] text-slate-400">
-                    {formatLocalDateTime(audit.occurred_at)}
-                  </span>
-                  <Badge
-                    variant={audit.result === "accepted" ? "ready" : "warning"}
-                    className="text-[10px]"
-                  >
-                    {audit.result}
-                  </Badge>
-                  <code>{audit.action}</code>
-                  {audit.repo_id ? <span>{audit.repo_id}</span> : null}
-                  {audit.issue_number ? <span>#{audit.issue_number}</span> : null}
-                  {audit.detail ? <span className="text-slate-500">{audit.detail}</span> : null}
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
-
+        )}
+      </section>
       <DirectoryPickerDialog
         open={pickerTarget !== null}
         onOpenChange={(nextOpen) => {
@@ -502,5 +489,63 @@ export default function RepositoriesPage() {
         onSelect={handleDirectorySelected}
       />
     </ConsolePage>
+  )
+}
+
+/** 打开审计侧栏后才读取最近的操作。 */
+function AuditHistory() {
+  const [audits, setAudits] = useState<AuditEntry[]>()
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    let active = true
+    fetchAuditLog(50)
+      .then((records) => {
+        if (active) setAudits(records)
+      })
+      .catch(() => {
+        if (active) setError(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+  if (error)
+    return (
+      <p role="alert" className="px-4 text-sm text-destructive">
+        读取审计日志失败，请重新打开。
+      </p>
+    )
+  if (!audits)
+    return (
+      <p role="status" className="px-4 text-sm text-muted-foreground">
+        读取审计日志中…
+      </p>
+    )
+  return (
+    <div className="min-h-0 overflow-y-auto px-4 pb-6 [overflow-wrap:anywhere]">
+      {audits.length === 0 ? (
+        <p className="text-sm text-muted-foreground">暂无审计记录。</p>
+      ) : (
+        <ul className="space-y-1 text-xs">
+          {audits.map((audit, index) => (
+            <li
+              key={`${audit.occurred_at}-${index}`}
+              className="flex flex-wrap items-center gap-2 border-b py-3"
+            >
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {formatLocalDateTime(audit.occurred_at)}
+              </span>
+              <Badge variant={audit.result === "accepted" ? "ready" : "warning"} className="text-[10px]">
+                {audit.result}
+              </Badge>
+              <code>{audit.action}</code>
+              {audit.repo_id ? <span>{audit.repo_id}</span> : null}
+              {audit.issue_number ? <span>#{audit.issue_number}</span> : null}
+              {audit.detail ? <span className="basis-full text-muted-foreground">{audit.detail}</span> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }

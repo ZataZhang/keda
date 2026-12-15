@@ -4,7 +4,7 @@ import { ConsolePage, ConsolePageHeader, ConsoleToolbar, consoleTabClassName } f
 import { Suspense,useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import {IssueActionBar,RepoCard,SummaryStrip,LoadingSkeleton,getRepoIdFromSlot,type RepoSlot,type RepoRefreshState} from "@/components/dashboard/repository-monitor";
+import {IssueActionBar,RepoCard,MonitorList,LoadingSkeleton,getRepoIdFromSlot,type RepoSlot,type RepoRefreshState} from "@/components/dashboard/repository-monitor";
 import {runWithLimit} from "@/lib/run-with-limit";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -134,6 +134,18 @@ export default function DashboardPage() {
   );
   const [companionPending, setCompanionPending] = useState(false);
   const [companionError, setCompanionError] = useState<string | null>(null);
+
+  const issuePane = useRef<HTMLDivElement>(null);
+  const monitorStart = useRef<HTMLDivElement>(null);
+  /** 单栏窗口选中后直接定位详情，避免在仓库列表下方寻找。 */
+  function revealIssue() {
+    if (window.matchMedia("(max-width: 1279px)").matches) {
+      requestAnimationFrame(() => {
+        issuePane.current?.focus({ preventScroll: true });
+        issuePane.current?.scrollIntoView({ block: "start" });
+      });
+    }
+  }
 
   const refreshAbortRef = useRef<AbortController | null>(null);
 
@@ -724,10 +736,11 @@ export default function DashboardPage() {
       : null;
 
   const desktopControls=(
-          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 text-muted-foreground">
             <Button
               size="sm"
-              variant="outline"
+              variant="ghost"
+              className="text-xs"
               disabled={companionPending}
               data-testid="dashboard-open-companion"
               onClick={() => void handleOpenCompanion()}
@@ -743,7 +756,7 @@ export default function DashboardPage() {
             </span>
             {companionState ? (
               <span
-                className="text-xs text-slate-500"
+                className={companionState.status === "idle" ? "sr-only" : "text-xs text-muted-foreground"}
                 data-testid="dashboard-companion-hint"
               >
                 {companionState.hint}
@@ -772,9 +785,34 @@ export default function DashboardPage() {
 
   );
   return (
-    <ConsolePage className="runtime-console">
+    <ConsolePage className="runtime-console gap-2">
       <Suspense><TaskJump summary={runtimeSummary} choose={setSelectedTask} setView={setView}/></Suspense>
-      <ConsolePageHeader title="Agent Runner 管理终端" description={view==="runtime"?undefined:"查看各仓库 Issue 的运行状态与异常。"} />
+      <div className="board-heading flex flex-wrap items-start gap-x-3 gap-y-2">
+        <ConsolePageHeader title="任务中心" />
+        <RunnerStatusBar />
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
+          <span
+            className="text-xs tabular-nums text-muted-foreground"
+            data-testid="dashboard-last-sync"
+          >
+            {state.kind === "ready" && state.scannedAt
+              ? `上次同步 ${formatLocalDateTime(state.scannedAt)}`
+              : "尚未同步"}
+            {syncIntervalMinutes === null
+              ? ""
+              : ` · 每 ${syncIntervalMinutes} 分钟同步`}
+          </span>
+          <div className="ml-auto">
+            <DashboardSyncControl
+              nextRefreshAt={nextAutoSyncAt}
+              refreshStartedAt={refreshStartedAt}
+              settingsOpen={settingsOpen}
+              onRefresh={() => void handleRefreshAll()}
+              onToggleSettings={() => setSettingsOpen((open) => !open)}
+            />
+          </div>
+        </div>
+      </div>
       <ConsoleToolbar className="border-b border-border" aria-label="看板视图与同步操作">
           <div
             className="flex items-center gap-1"
@@ -806,26 +844,7 @@ export default function DashboardPage() {
               定时任务
             </button>
           </div>
-          <span
-            className="font-mono text-xs text-slate-500"
-            data-testid="dashboard-last-sync"
-          >
-            {state.kind === "ready" && state.scannedAt
-              ? `上次同步 ${formatLocalDateTime(state.scannedAt)}`
-              : "尚未同步"}
-            {syncIntervalMinutes === null
-              ? ""
-              : ` · 看板同步：每 ${syncIntervalMinutes} 分钟`}
-          </span>
-          <div className="ml-auto">
-            <DashboardSyncControl
-              nextRefreshAt={nextAutoSyncAt}
-              refreshStartedAt={refreshStartedAt}
-              settingsOpen={settingsOpen}
-              onRefresh={() => void handleRefreshAll()}
-              onToggleSettings={() => setSettingsOpen((open) => !open)}
-            />
-          </div>
+          {view === "runtime" && desktopControls}
       </ConsoleToolbar>
 
       {settingsOpen ? (
@@ -840,8 +859,6 @@ export default function DashboardPage() {
         />
       ) : null}
 
-      <RunnerStatusBar />
-      {view==="runtime"&&!runtimeSummary&&desktopControls}
 
       {view === "runtime" ? (
         <div className="space-y-3">
@@ -855,7 +872,7 @@ export default function DashboardPage() {
           ) : null}
 
           {runtimeSummary ? (
-            <TaskWorkspace desktopControls={desktopControls} summary={runtimeSummary} selected={selectedTask} choose={setSelectedTask}>
+            <TaskWorkspace summary={runtimeSummary} selected={selectedTask} choose={setSelectedTask}>
               {selectedTask && (
                     <RuntimeTaskDetail
                       key={selectedTask.task_key}
@@ -937,38 +954,45 @@ export default function DashboardPage() {
 
       {view === "monitor" && state.kind === "ready" ? (
         <>
-          <SummaryStrip
-            repositoryCount={state.repos.length}
-            loadedCount={readySlots.length}
-            issueCount={totalIssues}
-            anomalyCount={totalAnomalies}
-            scannedAt={state.scannedAt}
-          />
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            <div className="space-y-4">
-              {state.repos.map((slot, i) => (
+          <div ref={monitorStart} tabIndex={-1} className="flex flex-wrap items-center gap-x-5 gap-y-1 py-2 text-xs text-muted-foreground tabular-nums">
+            <span>已同步仓库 <strong className="text-foreground">{readySlots.length} / {state.repos.length}</strong></span>
+            <span>活跃 Issue <strong className="text-foreground">{totalIssues}</strong></span>
+            <span>异常 <strong className={totalAnomalies ? "text-amber-700 dark:text-amber-400" : "text-foreground"}>{totalAnomalies}</strong></span>
+          </div>
+          <MonitorList
+            slots={state.repos}
+            selectedRepoId={selectedIssueRepoId}
+            renderRepo={(slot) => {
+              const id = getRepoIdFromSlot(slot);
+              return (
                 <RepoCard
-                  key={i}
+                  key={id}
                   slot={slot}
-                  stats={statsByRepoId[getRepoIdFromSlot(slot)]}
-                  selectedIssueNumber={selectedIssueNumber}
+                  stats={statsByRepoId[id]}
+                  selectedIssueNumber={selectedIssueRepoId === id ? selectedIssueNumber : null}
                   onSelectIssue={(repoId, issue) => {
                     setSelectedRepoId(repoId);
                     setSelectedEntry(null);
                     setSelectedIssueNumber(issue.number);
+                    revealIssue();
                   }}
                   onRefresh={(id) => void handleRefreshRepo(id)}
-                  repoRefreshState={repoRefresh[getRepoIdFromSlot(slot)]}
-                  issueScope={repoScope[getRepoIdFromSlot(slot)] ?? "monitoring"}
+                  repoRefreshState={repoRefresh[id]}
+                  issueScope={repoScope[id] ?? "monitoring"}
                   onScopeChange={(id, scope) => void handleScopeChange(id, scope)}
-                  allIssues={allIssuesByRepo[getRepoIdFromSlot(slot)] ?? null}
-                  onSelectConsoleIssue={handleSelectConsoleIssue}
+                  allIssues={allIssuesByRepo[id] ?? null}
+                  onSelectConsoleIssue={(id, entry) => { handleSelectConsoleIssue(id, entry); revealIssue(); }}
                   onRepoAction={(id, action) => void handleRepoAction(id, action)}
                   repoActionPendingKey={repoActionPending}
                 />
-              ))}
-            </div>
-            <div className="min-h-[24rem]">
+              );
+            }}
+          >
+            <div ref={issuePane} tabIndex={-1} className="min-w-0 scroll-mt-3 xl:sticky xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:self-start xl:overflow-auto">
+              <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+                <Button className="xl:hidden" size="sm" variant="ghost" onClick={() => { monitorStart.current?.focus(); monitorStart.current?.scrollIntoView({block:"start"}); }}>↑ 返回仓库列表</Button>
+                {selectedIssueRepoId && selectedIssueNumber && <span className="truncate">{selectedIssueRepoId} #{selectedIssueNumber}</span>}
+              </div>
               {selectedIssue ? (
                 <div className="space-y-2">
                   <IssueActionBar
@@ -997,7 +1021,7 @@ export default function DashboardPage() {
                   </CardHeader>
                   <CardContent>
                     <p className="text-sm text-slate-500">
-                      点击左侧 Issue 行查看事件时间线和异常。
+                      点击 Issue 标题查看事件时间线和异常。
                     </p>
                   </CardContent>
                 </Card>
@@ -1008,7 +1032,7 @@ export default function DashboardPage() {
                 </p>
               ) : null}
             </div>
-          </div>
+          </MonitorList>
         </>
       ) : null}
     </ConsolePage>

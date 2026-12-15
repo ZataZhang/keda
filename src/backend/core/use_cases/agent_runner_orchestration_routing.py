@@ -182,13 +182,21 @@ def _process_routed_issue(
                                     start_selected_issue_workflow,
                                 )
 
-                                workflow_selection = resolve_issue_workflow(
-                                    repository_root=Path(routing.process_kwargs["repo_path"]),
-                                    config=process_kwargs["config"],
-                                    issue=issue,
-                                    github_client=routing.github_client,
-                                    definition_service=create_workflow_definition_service(),
-                                )
+                                try:
+                                    workflow_selection = resolve_issue_workflow(
+                                        repository_root=Path(routing.process_kwargs["repo_path"]),
+                                        config=process_kwargs["config"],
+                                        issue=issue,
+                                        github_client=routing.github_client,
+                                        definition_service=create_workflow_definition_service(),
+                                    )
+                                except (ValueError, FileNotFoundError) as exc:
+                                    _logger.error(
+                                        "Workflow selection failed for Issue #%d: %s",
+                                        issue.number,
+                                        exc,
+                                    )
+                                    return 1
                                 if workflow_selection is not None:
                                     publish_stage = routing.process_kwargs.get("publish_stage")
                                     publish_stage_value = getattr(

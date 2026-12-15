@@ -108,7 +108,7 @@ export function ConsoleSearch({
     <>
       <Button
         variant="outline"
-        className="shrink-0 max-md:size-9 md:mb-2 md:w-full"
+        className="shrink-0 border-border bg-transparent text-muted-foreground shadow-none max-md:size-9 md:mb-3 md:w-full md:px-2"
         aria-label="搜索页面与任务"
         title="⌘ K / Ctrl K"
         onClick={() => toggle(true)}

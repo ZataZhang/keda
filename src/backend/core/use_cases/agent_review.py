@@ -17,6 +17,7 @@ from backend.core.shared.models.agent_runner import (
     IssueSummary,
 )
 from backend.core.shared.models.agent_spec import AGENT_PROFILE_RUN
+from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.agent_candidate_fallback import build_agent_candidates
 from backend.core.use_cases.agent_review_comment import (
     build_pre_pr_review_result_comment,
@@ -233,6 +234,7 @@ def _read_commit_request_decision(request_path: Path) -> ReviewerDecision | None
     return _finalize_decision_counts(decision)
 
 
+@runner_step("review")
 def run_pre_pr_review(
     *,
     issue: IssueSummary,

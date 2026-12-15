@@ -8,23 +8,24 @@
 
 ![真实 Backlog 创建 Issue 弹窗：默认跟随仓库流程（real app entry · UI rendering only）](rv-1-create-issue-workflow.png)
 
-本地图片：`open "/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-620/tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-1-create-issue-workflow.png"`
+本地图片：`open "tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-1-create-issue-workflow.png"`
 
 显式 `delivery` 选择状态：
 
 ![真实 Backlog 创建 Issue 弹窗：显式选择 delivery（real app entry · UI rendering only）](rv-1-create-issue-workflow-selected.png)
 
-本地图片：`open "/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-620/tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-1-create-issue-workflow-selected.png"`
+本地图片：`open "tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-1-create-issue-workflow-selected.png"`
 
-| 呈递项 | 绝对路径 | 打开命令 | 预期值与当前实况 |
-|---|---|---|---|
-| 创建弹窗真实入口截图 | `/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-620/tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-1-create-issue-workflow-selected.png` | `open "/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-620/tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-1-create-issue-workflow-selected.png"` | 真实 Backlog 页面显示显式 `delivery` 选择；仅证明 UI 渲染，不证明写入、权限或调度。默认状态见同目录 `rv-1-create-issue-workflow.png`。 |
-| rv-1.html 维护者选择与正文建议 | `/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-620/tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-1-maintainer-selection.html` | `open "/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-620/tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-1-maintainer-selection.html"` | 预期 fast-fix/standard 与未授权拒绝；实际未执行，呈递页明确 BLOCKED。真实 UI 截图已补，但完整 RV 未执行。 |
-| rv-2.html 双仓来源与错误隔离 | `/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-620/tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-2-two-repositories.html` | `open "/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-620/tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-2-two-repositories.html"` | 预期甲 standard、乙 secure，缺失定义隔离；实际未执行，呈递页明确 BLOCKED。尚无真实截图。 |
-| rv-3 daemon 恢复 | `/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-620/tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-3-auth-preflight.txt` | `open "/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-620/tasks/evidence/P1-FEAT-20261215-135337-repository-and-issue-workflow-selection/rv-3-auth-preflight.txt"` | 预期原 run ID/digest 冻结且新运行读新默认；实际仅完成身份预检，未执行 daemon 场景。 |
+## 单仓 GitHub 沙盒实测
 
-Issue: [#620](https://github.com/ZataZhang/keda/issues/620)。当前尚无 PR 或 CI 链接。执行器已核对本地测试与实现；真实入口结果未核对，不能据此接受产品行为。未录制主演示视频，因为没有可用的真实隔离 Console/GitHub 场景。
+[Issue #620](https://github.com/ZataZhang/keda/issues/620) · [PR #622](https://github.com/ZataZhang/keda/pull/622)
 
-## 证据说明
+隔离本地状态与队列后，使用维护者身份执行下列用例。截图和运行日志留在本地。测试工单已关闭，临时队列与工作流标签已删除。
 
-`rv-1-auth-preflight.txt`、`rv-2-auth-preflight.txt`、`rv-3-auth-preflight.txt` 各自只包含相应条目的 `gh auth status --hostname github.com` 输出。GitHub CLI 把 token 值遮蔽为星号；证据中未记录任何密钥。该输出不是 RV 通过证据，只记录了导致阻塞的身份条件。
+| 沙盒工单 | 操作与结果 |
+|---|---|
+| #33 | 默认预览为 fast-fix / issue_label，手动指定 secure 后预览和 SQLite 回读均为 manual，原标签未改。 |
+| #34、#35 | 正文建议未改变 standard / repository_default。等待期间更改默认值并移除旧定义，重启后新任务选择 secure，旧运行 92f2b380-e3ae-4950-9749-b754c0eff3df 保留摘要前缀 47fbc18c638e 并成功响应。 |
+| #36、#37 | 同批缺失默认定义的 #36 报错且保持就绪，#37 仍按 fast-fix / issue_label 进入等待并成功响应。 |
+
+以上结果未覆盖低权限身份、真实 Console 写入回读、两个仓库混排及并发竞争。各项 RV 仍待完整复验。

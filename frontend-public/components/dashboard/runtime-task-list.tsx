@@ -9,9 +9,10 @@
 
 import { matchesRuntimeTask } from "@/lib/runtime-task";
 import { RuntimeTaskExecutor } from "./runtime-task-executor";
+import { TaskLabels } from "./task-labels";
 import { TaskPreview, TaskViews, MatchedText } from "./task-browser";
 import { useEffect, useRef, useMemo, useState, type ReactNode } from "react";
-import { Play } from "lucide-react";
+import { FileCheck2, Play, Search } from "lucide-react";
 import {
   FIELD_LABELS,
   RuntimeColumnSettings,
@@ -56,18 +57,31 @@ const STATUS_FILTERS: RuntimeTaskStatus[] = [
 ];
 
 const DEFAULT_WIDTHS: Record<Field, number> = {
-  status: 80,
-  origin: 100,
-  title: 250,
-  phase: 80,
-  outcome: 70,
-  machine: 155,
-  agent: 125,
-  duration: 105,
-  started: 145,
-  labels: 125,
-  links: 125,
+  status: 78,
+  origin: 110,
+  title: 200,
+  phase: 68,
+  outcome: 68,
+  machine: 130,
+  agent: 130,
+  duration: 94,
+  started: 94,
+  labels: 84,
+  links: 126,
   time: 70,
+};
+
+const NARROW_WIDTHS: Record<Field, number> = {
+  ...DEFAULT_WIDTHS,
+  origin: 102,
+  title: 182,
+  phase: 64,
+  outcome: 64,
+  machine: 115,
+  agent: 115,
+  duration: 88,
+  started: 88,
+  links: 120,
 };
 
 /** 运行结果文案在行内与详情说明中共用。 */
@@ -104,6 +118,8 @@ function runtimeTaskTime(task: RuntimeTaskEntry): string {
 }
 
 interface RuntimeTaskListProps {
+  viewButtons?: ReactNode;
+  children?: ReactNode;
   onVisible: (rows: RuntimeTaskEntry[]) => void;
   compact?: boolean;
   paneWidth?: number;
@@ -131,6 +147,8 @@ interface RuntimeTaskListProps {
  * @returns 任务列表面板。
  */
 export function RuntimeTaskList({
+  viewButtons,
+  children,
   tasks,
   selectedKey,
   onSelect,
@@ -168,7 +186,8 @@ export function RuntimeTaskList({
   });
   const { layout, save, groups: original } = useRuntimeColumnLayout();
   const { widths, startResize, changeWidth, resetWidths, saveWidths } = useRuntimeColumnWidths();
-  const { groups, container, adaptive, toggle } = useTaskFit(original, DEFAULT_WIDTHS, widths);
+  const { groups, container, adaptive, toggle, narrow } = useTaskFit(original, DEFAULT_WIDTHS, widths);
+  const columnSizes = narrow ? NARROW_WIDTHS : DEFAULT_WIDTHS;
   useEffect(() => {
     const apply = () => {
       setStatusFilter("blocked");
@@ -180,7 +199,7 @@ export function RuntimeTaskList({
   }, []);
   const columnKeys = groups.map((group) => group.join("+"));
   const tableColumnWidths = groups.map(
-    (group, index) => widths[columnKeys[index]] ?? Math.max(...group.map((field) => DEFAULT_WIDTHS[field])),
+    (group, index) => widths[columnKeys[index]] ?? Math.max(...group.map((field) => columnSizes[field])),
   );
   const tableColumns = tableColumnWidths
     .map((width, index) =>
@@ -215,7 +234,7 @@ export function RuntimeTaskList({
     return counts;
   }, [statusMatchedTasks]);
 
-  const visibleTasks = useMemo(() => {
+  const sortedTasks = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const filteredTasks = statusMatchedTasks.filter((task) => {
       if (originFilter !== "all" && runtimeTaskOrigin(task) !== originFilter) return false;
@@ -239,9 +258,25 @@ export function RuntimeTaskList({
     return orderedTasks;
   }, [statusMatchedTasks, originFilter, query, sortState]);
 
+  // 分栏按表格的实际状态文案分组，同组保留原始顺序，键盘导航也使用屏幕顺序。
+  const { visibleTasks, headings } = useMemo(() => {
+    const headings = new Map<number, string>();
+    if (!compact || sortState.field !== "status") return { visibleTasks: sortedTasks, headings };
+    const buckets = new Map<string, RuntimeTaskEntry[]>();
+    for (const task of sortedTasks) {
+      const label = runtimeStatusPresentation(task.status, task.waiting_reason).label;
+      const bucket = buckets.get(label);
+      if (bucket) bucket.push(task);
+      else buckets.set(label, [task]);
+    }
+    const visibleTasks: RuntimeTaskEntry[] = [];
+    for (const [label, rows] of buckets) {
+      headings.set(visibleTasks.length, label + " · " + rows.length);
+      visibleTasks.push(...rows);
+    }
+    return { visibleTasks, headings };
+  }, [compact, sortState.field, sortedTasks]);
   useEffect(() => onVisible(visibleTasks), [visibleTasks, onVisible]);
-  const visibleCounts = new Map<string, number>();
-  for (const row of visibleTasks) visibleCounts.set(row.status, (visibleCounts.get(row.status) ?? 0) + 1);
   const terms = [...new Set(query.trim().split(/\s+/).filter(Boolean))];
   const hasFilters = terms.length > 0 || statusFilter !== "active" || originFilter !== "all";
   /** 保存用户选择的排序字段和方向。 */
@@ -282,7 +317,7 @@ export function RuntimeTaskList({
         <NativeSelect
           value={statusFilter}
           onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
-          className="h-8 w-full border-0 bg-transparent px-0 text-xs shadow-none"
+          className="h-6 w-full border-0 bg-transparent px-0 text-xs shadow-none"
           data-testid="runtime-status-filter"
         >
           <option value="active">活动 · {tasks.filter(isActiveRuntimeTask).length}</option>
@@ -301,7 +336,7 @@ export function RuntimeTaskList({
         <NativeSelect
           value={originFilter}
           onChange={(event) => setOriginFilter(event.target.value as typeof originFilter)}
-          className="h-8 w-full border-0 bg-transparent px-0 text-xs shadow-none"
+          className="h-6 w-full border-0 bg-transparent px-0 text-xs shadow-none"
           data-testid="runtime-origin-filter"
         >
           <option value="all">来源 · 全部 {statusMatchedTasks.length}</option>
@@ -317,22 +352,22 @@ export function RuntimeTaskList({
 
   return (
     <div className="flex min-h-0 flex-col gap-3" data-testid="runtime-task-list">
-      <section
-        className={
-          compact ? "min-w-0 bg-muted/25" : "min-w-0 overflow-hidden rounded-lg border border-border bg-card"
-        }
-        aria-label="任务列表"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-3">
-          <h2 className={compact ? "sr-only" : "text-sm font-semibold text-foreground max-md:sr-only"}>
-            任务列表{" "}
+      <section className="@container min-w-0 bg-card" aria-label="任务列表">
+        <div className="flex flex-wrap items-center gap-2 border-b py-2" data-testid="task-toolbar">
+          {viewButtons && <div className="flex gap-1">{viewButtons}</div>}
+          <h2 className="text-xs whitespace-nowrap max-md:sr-only">
+            <span className="sr-only">任务列表</span>
             <span className="ml-1 font-normal text-muted-foreground tabular-nums">
               {visibleTasks.length} / {tasks.length}
             </span>
           </h2>
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <label className="min-w-36 flex-1">
+            <label className="relative min-w-40 flex-1 max-md:basis-full">
               <span className="sr-only">搜索仓库、Issue 号、Loop 或标题</span>
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden
+              />
               <Input
                 ref={input}
                 type="search"
@@ -346,8 +381,9 @@ export function RuntimeTaskList({
                 }}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="搜索任务、仓库、执行器或标签"
-                className="h-8 w-full bg-background"
+                placeholder="搜索任务、仓库或标签"
+                title="搜索任务、仓库、执行器或标签"
+                className="h-8 w-full bg-background pl-8 text-sm"
                 data-testid="runtime-task-search"
               />
             </label>
@@ -401,12 +437,12 @@ export function RuntimeTaskList({
               />
             )}
             <label className="flex items-center gap-1 text-xs text-muted-foreground">
-              排序
+              <span className="hidden @[58rem]:inline">排序</span>
               <NativeSelect
                 aria-label="任务排序字段"
                 value={sortState.field}
                 onChange={(event) => updateSort(event.target.value as typeof sortState.field)}
-                className="h-8 w-28"
+                className="h-8 w-24 text-xs"
                 data-testid="runtime-task-sort-field"
               >
                 <option value="status">状态</option>
@@ -461,142 +497,163 @@ export function RuntimeTaskList({
             </button>
           </div>
         )}
-        <div ref={container} className="overflow-x-auto" data-testid="runtime-task-table-scroll">
-          {compact ? (
-            <div className="grid grid-cols-2 gap-3 border-b px-3 py-1">
-              {filterHeaders.status}
-              {filterHeaders.origin}
-            </div>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={resetWidths}
-                className="hidden self-end px-3 py-1 text-xs text-muted-foreground md:block"
-              >
-                恢复默认列宽
-              </button>
-
-              <div
-                className="task-grid-head grid items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
-                style={{ gridTemplateColumns: tableColumns, minWidth: tableMinWidth }}
-                data-testid="runtime-task-table-head"
-              >
-                {groups.map((group, index) => (
-                  <div
-                    key={columnKeys[index]}
-                    className="relative min-w-0 pr-2"
-                    data-fields={group.join(" ")}
-                  >
-                    {group.map((field) => (
-                      <div key={field} className={filterHeaders[field] ? undefined : "max-md:hidden"}>
-                        {filterHeaders[field] ?? FIELD_LABELS[field]}
-                      </div>
-                    ))}
-                    <span
-                      role="separator"
-                      aria-orientation="vertical"
-                      aria-label={`调整${group.map((field) => FIELD_LABELS[field]).join("、")}列宽`}
-                      aria-valuemin={64}
-                      aria-valuemax={1600}
-                      aria-valuenow={Math.round(tableColumnWidths[index])}
-                      title="拖动或使用左右方向键调整列宽；双击恢复默认"
-                      tabIndex={0}
-                      onPointerDown={(event) => startResize(event, columnKeys[index])}
-                      onKeyDown={(event) => {
-                        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-                          event.preventDefault();
-                          changeWidth(
-                            columnKeys[index],
-                            event.currentTarget.parentElement!.getBoundingClientRect().width +
-                              (event.key === "ArrowRight" ? 16 : -16),
-                          );
-                        }
-                      }}
-                      onDoubleClick={resetWidths}
-                      className="absolute top-0 -right-1 h-full w-2 cursor-col-resize touch-none border-r border-border hover:border-primary focus:border-primary"
-                    />
-                  </div>
-                ))}
+        <div
+          className={
+            compact
+              ? "grid h-[calc(100dvh-12rem)] min-h-96 overflow-hidden rounded-b-lg border border-t-0"
+              : undefined
+          }
+          style={
+            compact
+              ? { gridTemplateColumns: "minmax(310px," + paneWidth + "%) 7px minmax(0,1fr)" }
+              : undefined
+          }
+        >
+          <div
+            ref={container}
+            className={compact ? "min-w-0 overflow-auto bg-muted/25" : "overflow-x-auto"}
+            data-testid="runtime-task-table-scroll"
+          >
+            {compact ? (
+              <div className="sticky top-0 z-10 grid grid-cols-2 gap-3 border-b bg-card px-3 py-1">
+                {filterHeaders.status}
+                {filterHeaders.origin}
               </div>
-            </>
-          )}
-          {syncStatus === "pending_first_sync" ? (
-            <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="runtime-degraded">
-              尚未获得可用的首次监控快照，任务列表还不能反映真实运行；请到「仓库监控」查看同步状态。
-            </p>
-          ) : null}
-          {unavailableSourceMessages.length > 0 ? (
-            <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="runtime-source-partial">
-              看板数据不完整：{unavailableSourceMessages.join("；")}
-            </p>
-          ) : null}
-          {missingRepoIds.length > 0 ? (
-            <p className="text-xs text-slate-500" data-testid="runtime-missing-repos">
-              尚无监控快照的仓库：{missingRepoIds.join("、")}。
-            </p>
-          ) : null}
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={resetWidths}
+                  className={cn(
+                    "hidden px-3 py-1 text-xs text-muted-foreground",
+                    Object.keys(widths).length > 0 && "md:block",
+                  )}
+                >
+                  恢复默认列宽
+                </button>
 
-          {visibleTasks.length === 0 ? (
-            <div className="p-6 text-center text-sm text-muted-foreground" data-testid="runtime-task-empty">
-              {tasks.length === 0
-                ? syncStatus === "pending_first_sync"
-                  ? "等待首次同步后显示任务。"
-                  : "当前没有已注册仓库的运行任务。"
-                : statusFilter === "active" && !query.trim()
-                  ? "当前没有活动任务；可切换「全部」「已完成」或「已关闭」查看历史。"
-                  : "没有符合筛选条件的任务。"}
-              <FilterRecovery
-                terms={terms}
-                tasks={tasks}
-                matched={statusMatchedTasks}
-                status={statusFilter}
-                origin={originFilter}
-                change={(patch) => {
-                  if (patch.query !== undefined) setQuery(patch.query);
-                  if (patch.allStatuses) setStatusFilter("all");
-                  if (patch.allOrigins) setOriginFilter("all");
-                  input.current?.focus();
-                }}
-              />
-            </div>
-          ) : (
-            <ul
-              className="task-grid-body min-h-0 divide-y divide-border overflow-y-auto"
-              style={{ minWidth: compact ? 0 : tableMinWidth }}
-            >
-              {visibleTasks.map((task, index) =>
-                compact ? (
-                  <li key={runtimeTaskKey(task)}>
-                    {sortState.field === "status" && visibleTasks[index - 1]?.status !== task.status && (
-                      <div className="flex gap-2 border-b bg-muted/60 px-5 py-2 text-xs text-muted-foreground">
-                        <span>{STATUS_PRESENTATION[task.status]?.label ?? task.status}</span>
-                        <span>{visibleCounts.get(task.status)}</span>
-                      </div>
-                    )}
-                    <TaskPreview
-                      task={task}
+                <div
+                  className="task-grid-head grid items-center gap-2 border-b border-border bg-muted/40 px-3 py-1 text-xs text-muted-foreground"
+                  style={{ gridTemplateColumns: tableColumns, minWidth: tableMinWidth }}
+                  data-testid="runtime-task-table-head"
+                >
+                  {groups.map((group, index) => (
+                    <div
+                      key={columnKeys[index]}
+                      className="relative min-w-0 pr-1"
+                      data-fields={group.join(" ")}
+                    >
+                      {group.map((field) => (
+                        <div key={field} className={filterHeaders[field] ? undefined : "max-md:hidden"}>
+                          {filterHeaders[field] ?? FIELD_LABELS[field]}
+                        </div>
+                      ))}
+                      <span
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label={`调整${group.map((field) => FIELD_LABELS[field]).join("、")}列宽`}
+                        aria-valuemin={64}
+                        aria-valuemax={1600}
+                        aria-valuenow={Math.round(tableColumnWidths[index])}
+                        title="拖动或使用左右方向键调整列宽；双击恢复默认"
+                        tabIndex={0}
+                        onPointerDown={(event) => startResize(event, columnKeys[index])}
+                        onKeyDown={(event) => {
+                          if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                            event.preventDefault();
+                            changeWidth(
+                              columnKeys[index],
+                              event.currentTarget.parentElement!.getBoundingClientRect().width +
+                                (event.key === "ArrowRight" ? 16 : -16),
+                            );
+                          }
+                        }}
+                        onDoubleClick={resetWidths}
+                        className="absolute top-0 -right-1 h-full w-2 cursor-col-resize touch-none border-r border-border hover:border-primary focus:border-primary"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+            {syncStatus === "pending_first_sync" ? (
+              <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="runtime-degraded">
+                尚未获得可用的首次监控快照，任务列表还不能反映真实运行；请到「仓库监控」查看同步状态。
+              </p>
+            ) : null}
+            {unavailableSourceMessages.length > 0 ? (
+              <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="runtime-source-partial">
+                看板数据不完整：{unavailableSourceMessages.join("；")}
+              </p>
+            ) : null}
+            {missingRepoIds.length > 0 ? (
+              <p className="text-xs text-slate-500" data-testid="runtime-missing-repos">
+                尚无监控快照的仓库：{missingRepoIds.join("、")}。
+              </p>
+            ) : null}
+
+            {visibleTasks.length === 0 ? (
+              <div className="p-6 text-center text-sm text-muted-foreground" data-testid="runtime-task-empty">
+                {tasks.length === 0
+                  ? syncStatus === "pending_first_sync"
+                    ? "等待首次同步后显示任务。"
+                    : "当前没有已注册仓库的运行任务。"
+                  : statusFilter === "active" && !query.trim()
+                    ? "当前没有活动任务；可切换「全部」「已完成」或「已关闭」查看历史。"
+                    : "没有符合筛选条件的任务。"}
+                <FilterRecovery
+                  terms={terms}
+                  tasks={tasks}
+                  matched={statusMatchedTasks}
+                  status={statusFilter}
+                  origin={originFilter}
+                  change={(patch) => {
+                    if (patch.query !== undefined) setQuery(patch.query);
+                    if (patch.allStatuses) setStatusFilter("all");
+                    if (patch.allOrigins) setOriginFilter("all");
+                    input.current?.focus();
+                  }}
+                />
+              </div>
+            ) : (
+              <ul
+                className="task-grid-body min-h-0 divide-y divide-border overflow-y-auto"
+                style={{ minWidth: compact ? 0 : tableMinWidth }}
+              >
+                {visibleTasks.map((task, index) =>
+                  compact ? (
+                    <li key={runtimeTaskKey(task)}>
+                      {headings.has(index) && (
+                        <div className="flex gap-2 border-b bg-muted/60 px-5 py-2 text-xs text-muted-foreground">
+                          {headings.get(index)}
+                        </div>
+                      )}
+                      <TaskPreview
+                        showStatus={sortState.field !== "status"}
+                        task={task}
+                        query={query}
+                        identity={runtimeTaskKey(task)}
+                        current={runtimeTaskKey(task) === selectedKey}
+                        onSelect={() => onSelect(task)}
+                      />
+                    </li>
+                  ) : (
+                    <RuntimeTaskRow
                       query={query}
-                      identity={runtimeTaskKey(task)}
-                      current={runtimeTaskKey(task) === selectedKey}
-                      onSelect={() => onSelect(task)}
+                      key={runtimeTaskKey(task)}
+                      task={task}
+                      selected={runtimeTaskKey(task) === selectedKey}
+                      onSelect={onSelect}
+                      groups={groups}
+                      tableColumns={tableColumns}
+                      relatedTasks={tasks}
                     />
-                  </li>
-                ) : (
-                  <RuntimeTaskRow
-                    query={query}
-                    key={runtimeTaskKey(task)}
-                    task={task}
-                    selected={runtimeTaskKey(task) === selectedKey}
-                    onSelect={onSelect}
-                    groups={groups}
-                    tableColumns={tableColumns}
-                    relatedTasks={tasks}
-                  />
-                ),
-              )}
-            </ul>
-          )}
+                  ),
+                )}
+              </ul>
+            )}
+          </div>
+          {children}
         </div>
       </section>
       {truncated ? (
@@ -655,6 +712,10 @@ function RuntimeTaskRow({
       : task.status === "failed"
         ? task.failure_reason || task.last_error_summary || task.status_reason || "查看失败原因"
         : task.status_reason || "查看任务详情";
+  const redundantSummary =
+    !query &&
+    (taskSummary.startsWith("当前监控标签") ||
+      (task.status === "completed" && taskSummary === "运行账本终态：completed"));
   const observedAt = runtimeTaskTime(task);
   const observedAtLabel = observedAt ? formatLocalDateTime(observedAt) : null;
   const showRunInfo = !isQueuedRuntimeTask(task);
@@ -684,21 +745,35 @@ function RuntimeTaskRow({
         onClick={() => onSelect(task)}
         className="block w-full min-w-0 text-left"
       >
-        <span className="block text-[11px] leading-4 font-semibold text-muted-foreground">
+        <span
+          className="block truncate text-[11px] leading-4 font-semibold text-muted-foreground"
+          title={identity}
+        >
           <MatchedText text={identity} query={query} />
+          {task.head_sha && redundantSummary && (
+            <span aria-hidden="true" className="ml-2 hidden font-mono font-normal md:inline">
+              {task.head_sha.slice(0, 8)}
+            </span>
+          )}
         </span>
         <strong
-          className="block text-sm leading-5 font-medium break-words text-foreground"
+          className="block text-sm leading-5 font-medium break-words text-foreground md:line-clamp-2"
           title={task.issue_title ?? undefined}
         >
           <MatchedText query={query} text={task.issue_title ?? "（账本未记录标题）"} />
         </strong>
-        <span className="block text-[11px] leading-4 break-words text-muted-foreground" title={taskSummary}>
+        <span
+          className={cn(
+            "block text-[11px] leading-4 break-words text-muted-foreground md:truncate",
+            redundantSummary && "md:sr-only",
+          )}
+          title={taskSummary}
+        >
           <MatchedText text={taskSummary} query={query} />{" "}
           {task.head_sha && <MatchedText text={task.head_sha.slice(0, 10)} query={query} />}
         </span>
         {task.dependency_issues?.length ? (
-          <span className="mt-1 block text-xs text-primary">
+          <span className="block text-xs text-primary md:[&>span]:truncate">
             依赖：
             {task.dependency_issues.map((number) => `#${number}`).join("、")}
             <RuntimeTaskDependencyPolicy task={task} />
@@ -725,42 +800,37 @@ function RuntimeTaskRow({
     machine: !showRunInfo ? (
       "本轮未开始"
     ) : task.executor_host ? (
-      <RuntimeTaskExecutor task={task} className="max-w-full break-all whitespace-normal" />
+      <RuntimeTaskExecutor task={task} className="block max-w-full truncate rounded-md" />
     ) : (
-      "执行机器：未知"
+      <>
+        <span className="md:sr-only">执行机器：</span>未知
+      </>
     ),
-    agent: showRunInfo ? <MatchedText text={`最近执行：${task.agent ?? "未知"}`} query={query} /> : "—",
-    duration: showRunInfo && task.duration_seconds != null ? <RuntimeTaskDuration task={task} /> : "—",
-    started: showRunInfo && task.started_at ? `开始：${formatLocalDateTime(task.started_at)}` : "—",
-    labels: (
-      <span className="flex min-w-0 flex-wrap items-start gap-1">
-        {task.labels.length
-          ? task.labels.map((label) => {
-              const color = task.label_colors?.[label];
-              const backgroundColor = color && /^[0-9a-f]{6}$/i.test(color) ? `#${color}` : undefined;
-              return (
-                <span
-                  key={label}
-                  title={label}
-                  className="max-w-full truncate rounded-full border bg-muted px-2 py-0.5 text-[11px] leading-4 font-medium"
-                  style={
-                    backgroundColor
-                      ? {
-                          backgroundColor,
-                          color: labelTextColor(backgroundColor),
-                        }
-                      : undefined
-                  }
-                >
-                  <MatchedText text={label} query={query} />
-                </span>
-              );
-            })
-          : "—"}
-      </span>
+    agent: showRunInfo ? (
+      <>
+        <span className="md:sr-only">最近执行：</span>
+        <MatchedText text={task.agent ?? "未知"} query={query} />
+      </>
+    ) : (
+      "—"
     ),
+    duration:
+      showRunInfo && task.duration_seconds != null ? <RuntimeTaskDuration task={task} compact /> : "—",
+    started:
+      showRunInfo && task.started_at ? (
+        <span title={formatLocalDateTime(task.started_at)} className="block truncate tabular-nums">
+          <span className="md:sr-only">开始：</span>
+          {formatLocalDateTime(task.started_at).slice(5, 16)}
+        </span>
+      ) : (
+        "—"
+      ),
+    labels: <TaskLabels task={task} query={query} />,
     links: (
-      <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="runtime-task-links">
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-1 text-[11px] [&>span>a]:px-1.5 [&>span>button]:px-1"
+        data-testid="runtime-task-links"
+      >
         <RuntimeTaskDependencies task={task} tasks={relatedTasks} showPolicy={false} />
         {issueUrl ? (
           <ExternalLinkPill
@@ -770,16 +840,6 @@ function RuntimeTaskRow({
             linkTestId="runtime-task-issue-link"
             copyTestId="runtime-task-issue-copy"
             description={`Issue #${task.issue_number}`}
-          />
-        ) : null}
-        {prUrl ? (
-          <ExternalLinkPill
-            href={prUrl}
-            label={runtimeTaskPrLabel(task)}
-            tone="pr"
-            linkTestId="runtime-task-pr-link"
-            copyTestId="runtime-task-pr-copy"
-            description={task.pr_number ? `PR #${task.pr_number}` : "PR"}
           />
         ) : null}
         {evidenceUrl ? (
@@ -797,12 +857,23 @@ function RuntimeTaskRow({
           <button
             type="button"
             onClick={() => setReviewPageOpen(true)}
-            className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
+            className="inline-flex size-6 items-center justify-center rounded-md border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-900"
             title="查看该任务的交付证据"
             data-testid="runtime-task-evidence-page"
           >
-            查看证据
+            <FileCheck2 size={14} aria-hidden />
+            <span className="sr-only">查看证据</span>
           </button>
+        ) : null}
+        {prUrl ? (
+          <ExternalLinkPill
+            href={prUrl}
+            label={runtimeTaskPrLabel(task)}
+            tone="pr"
+            linkTestId="runtime-task-pr-link"
+            copyTestId="runtime-task-pr-copy"
+            description={task.pr_number ? `PR #${task.pr_number}` : "PR"}
+          />
         ) : null}
       </div>
     ),
@@ -826,12 +897,20 @@ function RuntimeTaskRow({
         <div
           data-testid="runtime-task-row-metadata"
           style={{ gridTemplateColumns: tableColumns }}
-          className="task-row-grid grid min-w-0 items-center gap-2 px-3 py-2 text-sm"
+          className="task-row-grid grid min-w-0 items-center gap-2 px-3 py-1.5 text-sm"
         >
           {groups.map((group) => (
-            <div key={group.join("+")} className="flex min-w-0 flex-col items-start gap-1 max-md:contents">
+            <div key={group.join("+")} className="flex min-w-0 flex-col items-start gap-0.5 max-md:contents">
               {group.map((field) => (
-                <div key={field} data-field={field} className="w-full min-w-0 text-xs text-muted-foreground">
+                <div
+                  key={field}
+                  data-field={field}
+                  className={cn(
+                    "w-full min-w-0 text-xs text-muted-foreground",
+                    field === "agent" && "md:truncate",
+                  )}
+                  title={field === "agent" && showRunInfo ? (task.agent ?? undefined) : undefined}
+                >
                   {cells[field]}
                 </div>
               ))}
@@ -912,16 +991,19 @@ export function evidenceVideoUrl(task: RuntimeTaskEntry): string {
 export function RuntimeTaskDuration({
   task,
   historical = false,
+  compact = false,
 }: {
   task: RuntimeTaskEntry;
   historical?: boolean;
+  compact?: boolean;
 }) {
   if (!historical && isQueuedRuntimeTask(task)) return null;
   if (task.duration_seconds === null) return null;
   const label = task.finished_at ? "上次运行耗时" : task.status === "running" ? "本轮耗时" : "记录耗时";
   return (
-    <span>
-      {label}：{formatLifecycleDuration(task.duration_seconds)}
+    <span title={label}>
+      <span className={compact ? "md:sr-only" : undefined}>{label}：</span>
+      {formatLifecycleDuration(task.duration_seconds)}
     </span>
   );
 }
@@ -998,13 +1080,4 @@ export function RuntimeTaskObservation({
       {lastOutcome ? `上次运行结果：${OUTCOME_LABELS[lastOutcome] ?? lastOutcome}` : ""}
     </span>
   );
-}
-
-/** 根据标签底色的相对亮度选择对比度更高的文字。 */
-function labelTextColor(hex: string): string {
-  const [red, green, blue] = [1, 3, 5].map((offset) => {
-    const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.179 ? "#000" : "#fff";
 }

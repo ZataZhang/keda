@@ -54,6 +54,7 @@ function LoopMemorySheet({ loop }: { loop: ConsoleLoopEntry }) {
     }
   }, [loop.id]);
 
+  /** 打开面板时读取当前任务的记忆。 */
   function handleSheetOpenChange(nextOpen: boolean) {
     setOpen(nextOpen);
     if (nextOpen) void refresh();
@@ -156,7 +157,7 @@ function LoopMemorySheet({ loop }: { loop: ConsoleLoopEntry }) {
     <>
       <Sheet open={open} onOpenChange={handleSheetOpenChange}>
         <SheetTrigger asChild>
-          <Button size="sm" variant="outline" data-testid={`loop-memory-open-${loop.id}`}>
+          <Button size="sm" variant="ghost" className="px-2 text-xs" data-testid={`loop-memory-open-${loop.id}`}>
             <BookOpenText size={13} aria-hidden /> 记忆
           </Button>
         </SheetTrigger>

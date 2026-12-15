@@ -20,7 +20,7 @@ Create a custom definition without copying a template with `kc workflow apply --
 
 ## Run and resume
 
-`kc run --issue <N> --workflow <id>` requires a single open Issue and preserves the normal repository, authentication, and claim checks. It refuses to create a workflow run while Issue dependencies are unsatisfied. Do not combine it with `--all-ready`, a PRD path, dry-run, `--fast-merge`, or `--direct-pr`. Existing `kc run` without `--workflow` continues to use the default lifecycle.
+`kc run --issue <N> --workflow <id>` requires a single open Issue and preserves the normal repository, authentication, and claim checks. It refuses to create a workflow run while Issue dependencies are unsatisfied. Do not combine it with `--all-ready`, a PRD path, `--takeover`, `--fast-merge`, `--aggregate-pr`, or `--direct-pr`. Use `--dry-run --json` to preview an explicit selection without starting a run (exit 10). Without an explicit override, new ready Issues use the authorized label, repository default, then legacy lifecycle.
 
 Use `kc workflow resume --run <run-id>` to continue a saved run. A pending or waiting run may return exit code `5`; this is not a completed run. A daemon can continue due waiting nodes while it is running. Unknown Agent outcomes are not replayed automatically; inspect the saved session and worktree before deciding how to proceed. Tool recovery first checks the saved target and existing external-operation ledger.
 

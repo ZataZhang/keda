@@ -47,6 +47,7 @@ from backend.core.shared.models.agent_runner import (
     GeneratedPrContent,
 )
 from backend.core.shared.models.agent_spec import AGENT_PROFILE_GENERATE, AGENT_PROFILE_JUDGE
+from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.agent_invocation_tracing import (
     PHASE_CONTENT_GENERATION,
     InvocationStartRequest,
@@ -476,6 +477,7 @@ def _resolve_generation_agent(
     return _DEFAULT_AUTO_AGENT
 
 
+@runner_step("content_generation")
 def _run_content_generator(
     generator: IContentGenerator,
     agent_name: str,

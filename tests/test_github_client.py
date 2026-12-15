@@ -130,7 +130,10 @@ def test_sync_workflow_labels_creates_unique_sorted_labels(tmp_path: Path) -> No
     assert all("--force" in call for call in create_calls)
 
 
-def test_issue_workflow_label_permission_uses_latest_addition_event(tmp_path: Path) -> None:
+@pytest.mark.parametrize("timestamp", ["2026-12-15T00:00:00Z", "2026-12-14T00:00:00Z", None])
+def test_issue_workflow_label_permission_uses_latest_addition_event(
+    tmp_path: Path, timestamp: str | None
+) -> None:
     """授权检查按最近标签添加事件查询该操作者当前仓库权限。"""
     event_command = (
         "gh",
@@ -161,7 +164,7 @@ def test_issue_workflow_label_permission_uses_latest_addition_event(tmp_path: Pa
                             {
                                 "event": "labeled",
                                 "label": {"name": "kc:workflow/fast-fix"},
-                                "created_at": "2026-12-15T00:00:00Z",
+                                "created_at": timestamp,
                                 "actor": {"login": "new-maintainer"},
                             },
                         ]
@@ -181,6 +184,10 @@ def test_issue_workflow_label_permission_uses_latest_addition_event(tmp_path: Pa
 
     result = get_issue_label_actor_permission(github_client, 17, "kc:workflow/fast-fix")
 
+    if timestamp is None:
+        assert result is None
+        assert len(runner.calls) == 1
+        return
     assert result == ("new-maintainer", "maintain")
     assert permission_command in [tuple(call) for call in runner.calls]
 

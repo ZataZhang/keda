@@ -3,7 +3,7 @@
 import { IconAlertTriangle, IconExternalLink } from "@tabler/icons-react";
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+
 import { cn } from "@/lib/utils";
 import type { IssueMonitoringSnapshot } from "@/lib/api/types";
 
@@ -15,45 +15,41 @@ interface IssueListProps {
   selectedIssueNumber: number | null;
 }
 
-export function IssueList({
-  issues,
-  onSelect,
-  selectedIssueNumber,
-}: IssueListProps) {
+/** 在窄栏中为 PR 和异常保留完整的一行。 */
+export function IssueList({ issues, onSelect, selectedIssueNumber }: IssueListProps) {
   return (
-    <ul className="divide-y divide-slate-200 overflow-hidden rounded-md border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+    <ul className="@container divide-y">
       {issues.map((issue) => (
         <li
           key={issue.number}
           className={cn(
-            "flex items-center gap-3 bg-white px-3 py-2 text-sm transition-colors dark:bg-slate-950",
-            selectedIssueNumber === issue.number
-              ? "bg-slate-50 dark:bg-slate-900"
-              : "hover:bg-slate-50 dark:hover:bg-slate-900",
+            "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-sm px-2 py-2 @[45rem]:grid-cols-[minmax(0,1fr)_auto_auto]",
+            selectedIssueNumber === issue.number ? "bg-primary/5" : "hover:bg-muted/60",
           )}
         >
-          <Button
-            variant="ghost"
-            size="sm"
-            className="flex-1 justify-start gap-2 px-1"
+          <button
+            type="button"
+            aria-current={selectedIssueNumber === issue.number ? "true" : undefined}
+            className="flex min-w-0 items-baseline gap-2 text-left text-sm hover:text-primary"
+            title={issue.title}
             onClick={() => onSelect(issue)}
           >
-            <span className="font-mono text-xs text-slate-500">#{issue.number}</span>
-            <span className="truncate text-left text-slate-900 dark:text-slate-100">
-              {issue.title}
-            </span>
-          </Button>
-          <Badge variant={variantForLabel(issue.primary_label)}>
-            {issue.primary_label.replace(/^agent\//, "")}
-          </Badge>
-          <PrSummary issue={issue} />
-          <AnomalyIndicator issue={issue} />
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">#{issue.number}</span>
+            <span className="line-clamp-2 break-words">{issue.title}</span>
+          </button>
+          <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center gap-2 @[45rem]:col-span-1 @[45rem]:col-start-2 @[45rem]:row-start-1">
+            <Badge className="max-w-full break-all" variant={variantForLabel(issue.primary_label)}>
+              {issue.primary_label.replace(/^agent\//, "")}
+            </Badge>
+            <PrSummary issue={issue} />
+            <AnomalyIndicator issue={issue} />
+          </div>
           {issue.url ? (
             <a
               href={issue.url}
               target="_blank"
               rel="noreferrer"
-              className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+              className="col-start-2 row-start-1 text-muted-foreground hover:text-primary @[45rem]:col-start-3"
               aria-label={`打开 Issue #${issue.number}`}
             >
               <IconExternalLink className="size-4" />
@@ -65,6 +61,7 @@ export function IssueList({
   );
 }
 
+/** 呈现关联 PR 的草稿和检查状态。 */
 function PrSummary({ issue }: { issue: IssueMonitoringSnapshot }) {
   if (!issue.pr) {
     return (
@@ -77,32 +74,32 @@ function PrSummary({ issue }: { issue: IssueMonitoringSnapshot }) {
   return (
     <span
       className={cn(
-        "rounded-md border px-1.5 py-0.5 text-[11px] font-mono",
+        "rounded-md border px-1.5 py-0.5 text-[11px] whitespace-nowrap tabular-nums",
         state.classes,
       )}
       title={state.tooltip}
     >
-      PR #{issue.pr.number ?? "?"}{issue.pr.is_draft === true ? " · draft" : ""} {state.label}
+      PR #{issue.pr.number ?? "?"}
+      {issue.pr.is_draft === true ? " · draft" : ""} {state.label}
     </span>
   );
 }
 
+/** 优先显示合并冲突和检查故障。 */
 function describePrState(issue: IssueMonitoringSnapshot) {
   const mergeable = issue.pr?.mergeable;
   if (mergeable === false) {
     return {
       label: "DIRTY",
       tooltip: "PR 当前不可合并，可能存在冲突。",
-      classes:
-        "border-red-300 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200",
+      classes: "border-red-300 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200",
     };
   }
   if (issue.pr?.checks_state === "FAILURE") {
     return {
       label: "checks FAIL",
       tooltip: "PR 状态检查存在失败项。",
-      classes:
-        "border-red-300 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200",
+      classes: "border-red-300 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200",
     };
   }
   if (issue.pr?.checks_state === "PENDING") {
@@ -121,6 +118,7 @@ function describePrState(issue: IssueMonitoringSnapshot) {
   };
 }
 
+/** 标出异常数量和最高严重程度。 */
 function AnomalyIndicator({ issue }: { issue: IssueMonitoringSnapshot }) {
   if (!issue.has_anomaly) {
     return null;

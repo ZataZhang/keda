@@ -32,7 +32,12 @@ _LEGACY_GITIGNORE_BLOCK_FOOTER = "# <<< iar <<<"
 GITIGNORE_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "# KedaCode runner state (worktree-local)",
-        (".kedacode/", "!.kedacode/workflows/", "!.kedacode/workflows/*.json"),
+        (
+            ".kedacode/*",
+            "!.kedacode/workflows/",
+            ".kedacode/workflows/*",
+            "!.kedacode/workflows/*.json",
+        ),
     ),
     ("# Agent runner state (worktree-local)", (".agent-runner/",)),
     ("# KedaCode-managed git worktrees (host-local)", (".kc-worktrees/",)),

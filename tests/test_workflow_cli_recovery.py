@@ -307,6 +307,34 @@ def test_cli_standalone_verifier_uses_deliberate_profile(workflow_cli: _Workflow
     assert completed.returncode == 0, completed.stderr
     assert json.loads(completed.stdout)["executions"][0]["result"] == "approved"
 
+    with sqlite3.connect(workflow_cli.database) as database:
+        events = database.execute(
+            "SELECT invocation_id, detail_json FROM agent_invocation_events ORDER BY id"
+        ).fetchall()
+        attempt = database.execute(
+            "SELECT attempt_id, execution_id, invocation_id FROM workflow_node_attempts"
+        ).fetchone()
+    assert len(events) == 2
+    assert events[0][0] == events[1][0] != attempt[2]
+    identity = json.loads(events[0][1])["node_identity"]
+    assert identity == json.loads(events[1][1])["node_identity"]
+    assert identity["workflow_id"] == "review-profile"
+    assert identity["node_id"] == "review"
+    assert identity["capability_id"] == "agent.lifecycle"
+    assert identity["attempt_id"] == attempt[0]
+    assert identity["execution_id"] == attempt[1]
+
+    from backend.core.use_cases.workflow_invocations import workflow_invocations
+    from backend.infrastructure.persistence.console_store import SqliteConsoleStore
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+    run = SqliteWorkflowRunStore(workflow_cli.database).get_run(identity["workflow_run_id"])
+    assert run is not None
+    calls = workflow_invocations(
+        run, lambda: SqliteConsoleStore(workflow_cli.database, read_only=True)
+    )
+    assert calls is not None and [call.invocation_id for call in calls] == [events[0][0]]
+
 
 def test_issue_bound_resume_keeps_authentication_and_heartbeat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

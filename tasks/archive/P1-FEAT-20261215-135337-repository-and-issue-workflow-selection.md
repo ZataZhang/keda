@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：无上游依赖。结构化声明见 §8 Delivery Dependencies。
 >
-> ⏸️ **验收状态**：验证阻塞。真实 GitHub / Console / daemon 验证所需的隔离测试仓库与不同权限身份尚未提供；详见 §13 Final Reconciliation。
+> ⏸️ **验收状态**：验证阻塞。已验证单仓 GitHub 和 daemon 主路径，仍缺双仓、权限对照与完整浏览器验收；详见 §13 Final Reconciliation。
 
 Part A 用于确认行为，Part B 供实现与复验。2026-12-15 用户在会话中确认 §1 与 §2 两项建议并要求入队 kc，授权实施。保留用户勾选框原状，交付验收另行记录。
 
@@ -252,7 +252,7 @@ No interactive prototype file changes in this PRD.
   reviewer: verifier
   behavior: 等待人工响应时更改默认流程并重启调度器
   expected: 原运行沿用冻结版本，下一张新工单使用新默认值
-  real_entry: 'kc daemon run --all → kc workflow respond --run <run-id> --decision approved --repo . → 重启同一 daemon'
+  real_entry: 'kc daemon run --all → kc workflow respond <run-id> --decision approved --repo . → 重启同一 daemon'
   test_layer: sandbox
   required_for_acceptance: true
   mock_boundary: 仅固定外部 Agent，真实等待、重启、竞争认领及数据库
@@ -349,9 +349,9 @@ rv-3 的竞争日志、旧库兼容和构建结果由验证者检查，异常时
 - Interpretation: 实现保留六行样例与既定优先级；手动选择、受控标签、仓库默认及原流程的解析已接入，共用启动路径保留原准入与认领边界。正文标记不参与选择。真实跨仓库与授权样例仍未验证。
 - Public behavior and contracts: 新增 `.kedacode.toml` 的 `agent_runner.workflow.default`、共享 `.kedacode/workflows/*.json` 白名单、Console 创建/标签编辑选择、CLI 来源输出及运行详情来源字段。来源使用既有 invocation metadata 持久化，旧运行回读为 `unknown`，未新增数据库列。
 - Related PRD status: #458 的持久工作流存储与恢复能力被复用；本次本地测试未替代与认领恢复相关变更的真实跨进程复验。
-- Requirements and risks: FR-1 至 FR-4 已有代码与定向测试覆盖；`just test`、前端类型/ lint、架构与复用检查通过。权限判定、跨仓隔离、Console 真实入口、daemon 重启与竞争仍属于高风险未验证项，Acceptance Checklist 保持未勾选。
+- Requirements and risks: FR-1 至 FR-4 已有代码与定向测试覆盖；`just test`、前端类型/ lint、架构与复用检查通过。外部作者权限、跨仓隔离、Console 写入与竞争认领仍属于高风险未验证项，Acceptance Checklist 保持未勾选。
 - Reconciled differences: 选择来源存入现有 invocation metadata 以兼容旧 SQLite schema；Console 工作流标签更新携带预期标签快照，冲突时回读；失效定义标签仍可移除。没有变更用户确认的范围或 oracle。
-- Validation blocker: 当前 `gh auth status --hostname github.com` 仅显示一个已登录身份 `ZataZhang`。只发现一个专用私有验证仓库 `kedacode-validation-sandbox`，其中已有 `agent/ready` Issue #16；没有第二隔离仓库、独立队列配置或外部作者/低权限身份。为避免 `kc daemon run --all` 触及该既存测试任务，rv-1 的授权正反例和真实 Console 流程、rv-2 的双仓 CLI/批量/daemon 混排、rv-3 的真实等待/重启/竞争均未执行；红色负控与绿色通过结果均未取得。工作区当前 HEAD 为 `395355a3a7b96752363a386d7baef0735d278c08`，未提交工作树尚无最终提交树身份。
+- Validation blocker: 单仓沙盒已验证手动选择、标签、默认值、错误隔离和重启恢复。仅有维护者身份及一个专用测试仓库，未完成低权限对照、双仓混排、浏览器写入回读、并发认领和修复后的独立复验。
 - Validation follow-up: Issue #620 后续恢复尝试需先提供第二份专用隔离 GitHub 测试仓库、独立队列配置和可用于外部作者/维护者权限对照的身份，再按 §7.6 逐项执行真实入口、先负控后正常路径、生成 rv-1/rv-2 人读呈递和 rv-3 重启日志，并由独立 verifier 对最终提交树复核后再解决本清单。
 
 ## Change Log

@@ -103,7 +103,16 @@ def build_token_usage(usage_payload: object) -> TokenUsage | None:
         field_values[field_name] = raw_value
     if not field_values:
         return None
+    details = usage_payload.get("output_tokens_details")
+    reasoning = usage_payload.get("reasoning_output_tokens")
+    if reasoning is None and isinstance(details, dict):
+        reasoning = details.get("reasoning_tokens")
     return TokenUsage(
+        reasoning_tokens=(
+            reasoning
+            if type(reasoning) is int and 0 <= reasoning <= field_values.get("output_tokens", -1)
+            else None
+        ),
         input_tokens=field_values.get("input_tokens", 0),
         output_tokens=field_values.get("output_tokens", 0),
         cache_read_input_tokens=field_values.get("cache_read_input_tokens", 0),
@@ -167,6 +176,8 @@ def _extract_stream_usage_event(line: str) -> tuple[str, TokenUsage] | None:
                 "input_tokens": input_tokens - cached_tokens,
                 "cache_read_input_tokens": cached_tokens,
                 "output_tokens": turn_usage.get("output_tokens"),
+                "reasoning_output_tokens": turn_usage.get("reasoning_output_tokens"),
+                "output_tokens_details": turn_usage.get("output_tokens_details"),
             }
     elif event_type == "status" and event_payload.get("phase") == "step_end":
         # dsh：用量在 ``status`` + ``phase=step_end`` 的 camelCase usage 里，三类
@@ -289,7 +300,17 @@ class StreamUsageCollector:
             event_type, parsed_usage = parsed_usage_event
             if event_type in ("assistant", "turn.completed", "status"):
                 previous_usage = self._assistant_usage or TokenUsage()
+                # 有任意一轮未报告时，不能把其余轮次的推理量当作完整值。
+                reasoning = parsed_usage.reasoning_tokens
+                if self._assistant_usage is not None:
+                    previous = previous_usage.reasoning_tokens
+                    reasoning = (
+                        previous + reasoning
+                        if previous is not None and reasoning is not None
+                        else None
+                    )
                 self._assistant_usage = TokenUsage(
+                    reasoning_tokens=reasoning,
                     input_tokens=previous_usage.input_tokens + parsed_usage.input_tokens,
                     output_tokens=previous_usage.output_tokens + parsed_usage.output_tokens,
                     cache_read_input_tokens=(

@@ -249,22 +249,53 @@
   border-color: var(--border);
 }
 
-/* 分栏默认保留任务区高度，可从看板控制展开原有同步和监控入口。 */
-.runtime-console:has([data-task-focus="true"]) > :is([data-slot="console-page-header"], [aria-label="看板视图与同步操作"], [data-testid="runner-status-bar"]) {
-  display: none;
+/* 控制台沿用工作台原型的纸白底色、灰色导航和紫色选中态。 */
+.console-shell {
+  --background: #fff;
+  --card: var(--background);
+  --foreground: #202126;
+  --card-foreground: var(--foreground);
+  --muted-foreground: #686c77;
+  --muted: #f2f3f6;
+  --secondary: #f2f3f6;
+  --border: #e6e7eb;
+  --input: var(--border);
+  --sidebar: #f7f8fa;
+  --sidebar-foreground: var(--foreground);
+  --sidebar-accent: #eeedfc;
+  --primary: #6455cd;
+  --ring: var(--primary);
 }
-
+.dark .console-shell {
+  --background: #191a1d;
+  --foreground: #e8e8ec;
+  --muted-foreground: #a6a7b2;
+  --muted: #25262b;
+  --secondary: #25262b;
+  --border: #303136;
+  --sidebar: #141518;
+  --sidebar-accent: #302c48;
+  --primary: #b6abff;
+}
+.runtime-console :is(button, input, select):not(:focus-visible) {
+  box-shadow: none;
+}
+.runtime-console .task-grid-head {
+  background: var(--sidebar);
+}
+.runtime-console .task-row-grid [data-slot="badge"] {
+  border-color: transparent;
+}
+.runtime-console .task-row-grid [data-field="phase"] [data-slot="badge"] {
+  padding: 0;
+  color: var(--muted-foreground);
+  background: transparent;
+}
+.runtime-console .task-row-grid [data-field="status"] [data-slot="badge"] {
+  padding-inline: 0.375rem;
+}
 /* 小屏保留用户选择的字段，按行排列，避免桌面列宽把标题和外链推到屏外。 */
 @media (width < 48rem) {
-  .runtime-console [data-testid="runner-status-bar"] {
-    height: 2.5rem;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    white-space: nowrap;
-  }
-  .runtime-console [data-testid="runner-status-bar"] > * {
-    flex-shrink: 0;
-  }
   .task-grid-head,
   .task-grid-body {
     min-width: 0 !important;

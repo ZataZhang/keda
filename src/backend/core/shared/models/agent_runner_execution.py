@@ -67,12 +67,14 @@ class TokenUsage:
         output_tokens: 输出（下传）token 数。
         cache_read_input_tokens: 缓存命中（复用已缓存前缀）的输入 token 数。
         cache_creation_input_tokens: 首次写入缓存的输入 token 数。
+        reasoning_tokens: 输出中明确报告的推理子集，不重复计费。
     """
 
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_input_tokens: int = 0
     cache_creation_input_tokens: int = 0
+    reasoning_tokens: int | None = None
 
     @property
     def total_tokens(self) -> int:

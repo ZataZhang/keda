@@ -14,6 +14,7 @@ import type {
   ConsoleContext,
   ConsoleCreatedIssue,
   ConsoleIssueEntry,
+  ConsoleLoopDetail,
   ConsoleLoopEntry,
   ConsoleLoopMemory,
   ConsoleLoopRunResult,
@@ -847,4 +848,9 @@ export function listExperiments(): Promise<{experiments:{experiment_id:string;cr
 /** 读取一份脱敏的对照报告。 */
 export function getExperiment(id:string):Promise<{plan:Record<string,unknown>;records:unknown[]}>{
  return get(`${BASE_PATH}/console/evaluation/experiments/${encodeURIComponent(id)}`)
+}
+
+/** 仅在打开详情时读取已注册任务的正文。 */
+export function fetchConsoleLoopDetail(loopId: string): Promise<ConsoleLoopDetail> {
+  return get<ConsoleLoopDetail>(`${BASE_PATH}/console/loops/${encodeURIComponent(loopId)}/detail`);
 }

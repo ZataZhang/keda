@@ -64,18 +64,28 @@ def get_issue_label_actor_permission(
     matching_events = [
         event
         for event in events
-        if event.get("event") == "labeled"
+        if event.get("event") in {"labeled", "unlabeled"}
         and (event.get("label") or {}).get("name") == label_name
-        and isinstance(event.get("created_at"), str)
     ]
+    if any(
+        not isinstance(event.get("created_at"), str) or not event["created_at"]
+        for event in matching_events
+    ):
+        return None
     latest_event = (
-        max(matching_events, key=lambda event: event["created_at"]) if matching_events else None
+        max(reversed(matching_events), key=lambda event: event["created_at"])
+        if matching_events
+        else None
     )
-    latest_actor = (latest_event or {}).get("actor") or {}
+    if latest_event is None or latest_event["event"] != "labeled":
+        return None
+    latest_actor = latest_event.get("actor") or {}
     label_actor = latest_actor.get("login")
     if not isinstance(label_actor, str) or not label_actor:
         return None
 
+    if latest_actor.get("type") == "Bot" or label_actor.endswith("[bot]"):
+        return None
     permission_result = client._run_with_retry(
         [
             "gh",

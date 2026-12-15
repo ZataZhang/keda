@@ -1,6 +1,6 @@
 "use client"
 import { useState, useEffect, useRef, type ReactNode } from "react"
-import { ChevronDown, ChevronUp, Maximize2, X, Table2, Columns2 } from "lucide-react"
+import { ChevronDown, ChevronUp, Maximize2, X, Table2, ChartGantt, Columns2 } from "lucide-react"
 import { Sheet, SheetContent, SheetHeader, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Button } from "@/components/ui/button"
 import { usePersistedBoolean } from "@/lib/console-ui-prefs"
@@ -14,7 +14,6 @@ interface WorkspaceProps {
   selected: RuntimeTaskEntry | null
   choose: (task: RuntimeTaskEntry | null) => void
   children: ReactNode
-  desktopControls: ReactNode
 }
 
 const sizeKey = "iar.console.taskPaneWidth"
@@ -22,11 +21,14 @@ const sizeKey = "iar.console.taskPaneWidth"
 const clamp = (value: number) => Math.max(32, Math.min(50, value))
 
 /** 保留同一列表和筛选状态，窄窗口自动改用原有详情抽屉。 */
-export function TaskWorkspace({ summary, selected, choose, children, desktopControls }: WorkspaceProps) {
+export function TaskWorkspace({ summary, selected, choose, children }: WorkspaceProps) {
   const [split, setSplit] = usePersistedBoolean("iar.console.runtimeSplit")
   const [wide, setWide] = useState(false)
   const [expanded, expand] = useState(false)
-  const [target, setTarget] = useState<{ key: string; invocation: string } | null>(null)
+  const [target, setTarget] = useState<{
+    key: string
+    invocation: string
+  } | null>(null)
   const [panel, select] = useState<TaskPanel>("执行过程")
   const [visible, setVisible] = useState<RuntimeTaskEntry[]>([])
   const [width, resize] = useState(() => {
@@ -36,7 +38,6 @@ export function TaskWorkspace({ summary, selected, choose, children, desktopCont
       return 38
     }
   })
-  const [controls, showControls] = useState(false)
   const container = useRef<HTMLDivElement>(null)
   const dismissed = useRef(false)
   const taskId = selected ? runtimeTaskKey(selected) : ""
@@ -67,6 +68,7 @@ export function TaskWorkspace({ summary, selected, choose, children, desktopCont
         ["cost", "成本"],
         ["evidence", "交付证据"],
         ["overview", "执行过程"],
+        ["timeline", "执行过程"],
       ])
       const destination = requested && destinations.get(requested)
       if (destination) {
@@ -74,7 +76,10 @@ export function TaskWorkspace({ summary, selected, choose, children, desktopCont
         const invocation = url.searchParams.get("invocation")
         setTarget(
           invocation
-            ? { key: url.searchParams.get("task") ?? url.searchParams.get("logTask") ?? "", invocation }
+            ? {
+                key: url.searchParams.get("task") ?? url.searchParams.get("logTask") ?? "",
+                invocation,
+              }
             : null
         )
         url.searchParams.delete("invocation")
@@ -96,7 +101,7 @@ export function TaskWorkspace({ summary, selected, choose, children, desktopCont
     }
   }, [setSplit, choose])
   useEffect(() => {
-    const media = window.matchMedia("(min-width: 1180px)")
+    const media = window.matchMedia("(min-width: 1024px)")
     const sync = () => setWide(media.matches)
     sync()
     const preference = new URLSearchParams(location.search).get("view")
@@ -106,9 +111,7 @@ export function TaskWorkspace({ summary, selected, choose, children, desktopCont
   }, [setSplit])
   const alongside = wide && split
   const inline = alongside && !expanded
-  const index = selected
-    ? visible.findIndex((task) => runtimeTaskKey(task) === runtimeTaskKey(selected))
-    : -1
+  const index = selected ? visible.findIndex((task) => runtimeTaskKey(task) === runtimeTaskKey(selected)) : -1
   useEffect(() => {
     if (inline && !selected && !dismissed.current && visible[0]) choose(visible[0])
   }, [inline, selected, visible, choose])
@@ -137,11 +140,7 @@ export function TaskWorkspace({ summary, selected, choose, children, desktopCont
         (event.target as Element)?.closest("pre,[role=menu],button[aria-haspopup]")
       )
         return
-      const delta = ["j", "ArrowDown"].includes(event.key)
-        ? 1
-        : ["k", "ArrowUp"].includes(event.key)
-          ? -1
-          : 0
+      const delta = ["j", "ArrowDown"].includes(event.key) ? 1 : ["k", "ArrowUp"].includes(event.key) ? -1 : 0
       if (!delta || index < 0 || !visible[index + delta]) return
       event.preventDefault()
       choose(visible[index + delta])
@@ -196,8 +195,16 @@ export function TaskWorkspace({ summary, selected, choose, children, desktopCont
         <ChevronDown />
       </Button>
       {!alongside && (
-        <Button size="sm" variant="outline" onClick={() => expand(!expanded)}>
-          {expanded ? "任务操作" : "详细视图"}
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            if (!expanded) select("执行过程")
+            expand(!expanded)
+          }}
+        >
+          {!expanded && <ChartGantt />}
+          {expanded ? "任务操作" : "执行时间线"}
         </Button>
       )}
       {inline && (
@@ -228,82 +235,54 @@ export function TaskWorkspace({ summary, selected, choose, children, desktopCont
       {children}
     </TaskInspector>
   )
-  return (
-    <section className="min-w-0 space-y-3" data-task-focus={alongside && !controls ? "true" : undefined}>
-      <div className="flex flex-wrap items-center gap-2">
-        <h1 className="mr-1 text-base font-semibold">任务中心</h1>
-        {wide &&
-          ["表格", "分栏"].map((label, i) => (
-            <Button
-              size="sm"
-              variant={split === !!i ? "secondary" : "ghost"}
-              key={label}
-              aria-pressed={split === !!i}
-              onClick={() => {
-                const url = new URL(location.href)
-                url.searchParams.delete("view")
-                window.history.replaceState(null, "", url)
-                dismissed.current = false
-                setSplit(!!i)
-                expand(false)
-                if (!i) choose(null)
-              }}
-            >
-              {i ? <Columns2 /> : <Table2 />}
-              {label}
-            </Button>
-          ))}
-        {alongside && (
-          <Button
-            className="ml-auto"
-            size="sm"
-            variant="ghost"
-            aria-expanded={controls}
-            onClick={() => showControls(!controls)}
-          >
-            {controls ? "收起看板控制" : "看板控制"}
-            <ChevronDown />
-          </Button>
-        )}
-        {(!alongside || controls) && desktopControls}
-      </div>
-      <div
-        ref={container}
-        style={
-          alongside ? { gridTemplateColumns: "minmax(310px," + width + "%) 7px minmax(0,1fr)" } : undefined
-        }
-        className={
-          alongside
-            ? "grid min-h-[480px] overflow-hidden rounded-lg border bg-card " +
-              (controls ? "h-[calc(100dvh-16rem)]" : "h-[calc(100dvh-6rem)]")
-            : ""
-        }
+  const viewButtons =
+    wide &&
+    ["表格", "分栏"].map((label, i) => (
+      <Button
+        size="sm"
+        variant={split === !!i ? "secondary" : "ghost"}
+        key={label}
+        aria-pressed={split === !!i}
+        onClick={() => {
+          const url = new URL(location.href)
+          url.searchParams.delete("view")
+          window.history.replaceState(null, "", url)
+          dismissed.current = false
+          setSplit(!!i)
+          expand(false)
+          if (!i) choose(null)
+        }}
       >
-        <div className={alongside ? "min-w-0 overflow-auto" : ""}>
-          <RuntimeTaskList
-            paneWidth={width}
-            restorePane={(split, width) => {
-              setSplit(split)
-              saveWidth(width)
-              expand(false)
-              const url = new URL(location.href)
-              url.searchParams.delete("view")
-              window.history.replaceState(null, "", url)
-            }}
-            tasks={summary.tasks}
-            selectedKey={selected ? runtimeTaskKey(selected) : null}
-            onVisible={setVisible}
-            onSelect={(task) => {
-              select("执行过程")
-              choose(task)
-            }}
-            unavailableSources={summary.unavailable_sources}
-            syncStatus={summary.sync_status}
-            missingRepoIds={summary.missing_repo_ids}
-            truncated={summary.truncated}
-            compact={alongside}
-          />
-        </div>
+        {i ? <Columns2 /> : <Table2 />}
+        {label}
+      </Button>
+    ))
+  return (
+    <section className="min-w-0" ref={container}>
+      <RuntimeTaskList
+        viewButtons={viewButtons}
+        paneWidth={width}
+        restorePane={(split, width) => {
+          setSplit(split)
+          saveWidth(width)
+          expand(false)
+          const url = new URL(location.href)
+          url.searchParams.delete("view")
+          window.history.replaceState(null, "", url)
+        }}
+        tasks={summary.tasks}
+        selectedKey={selected ? runtimeTaskKey(selected) : null}
+        onVisible={setVisible}
+        onSelect={(task) => {
+          select("执行过程")
+          choose(task)
+        }}
+        unavailableSources={summary.unavailable_sources}
+        syncStatus={summary.sync_status}
+        missingRepoIds={summary.missing_repo_ids}
+        truncated={summary.truncated}
+        compact={alongside}
+      >
         {alongside && (
           <div
             role="separator"
@@ -346,7 +325,7 @@ export function TaskWorkspace({ summary, selected, choose, children, desktopCont
             )}
           </section>
         )}
-      </div>
+      </RuntimeTaskList>
       {!!selected && !inline && (
         <Sheet
           open
