@@ -22,6 +22,7 @@ from backend.core.shared.models.agent_runner import (
 from backend.core.use_cases.agent_runner_check_result import (
     CheckActionDirective,
     CheckFailureInput,
+    CheckFailureSnapshot,
     CheckFailureHistory,
     assess_check_failure,
 )
@@ -235,10 +236,30 @@ def _handle_external_check_failure(
         _record_human_action_required(context, assessment.directive, failure_phase)
 
 
+def _observe_validation_timeout(
+    context: _AttemptRecordContext,
+    history: CheckFailureHistory,
+    snapshot: CheckFailureSnapshot | None,
+    failure: Exception,
+) -> None:
+    """给延迟恢复保留第三次实跑，连续无进展后进入既有停滞诊断。"""
+    assert_active_runner_claim_owned()
+    phase = "rv_reexec"
+    streak = history.observe_timing((phase, context.attempt_index), snapshot)
+    if streak >= 3:
+        directive = CheckActionDirective(
+            "recovery_stalled",
+            f"相同验收项连续 {streak} 次超时，代码和验收脚本未变化。",
+            "核对服务可用性和验收命令的退出条件，按最新证据选择恢复路径。",
+        )
+        _record_recovery_stalled(context, directive, phase, str(failure))
+
+
 def _record_recovery_stalled(
     context: _AttemptRecordContext,
     directive: CheckActionDirective,
     failure_phase: str,
+    failure_detail: str = "",
 ) -> NoReturn:
     """记录当前 Agent 无进展并交给编排层尝试备用 Agent。
 
@@ -246,11 +267,13 @@ def _record_recovery_stalled(
         context: 当前 attempt 的记录上下文。
         directive: 相同检查失败的停滞说明。
         failure_phase: 发生停滞的生命周期阶段。
+        failure_detail: 供恢复诊断检查的原始门禁详情。
     """
     context.attempt_phases.mark_failure_phase(failure_phase)
     _record_attempt(
         context,
         failure_type=FailureType.RECOVERY_STALLED,
-        detail=f"Recovery stalled ({directive.block_type}): {directive.summary}",
+        detail=f"Recovery stalled ({directive.block_type}): {directive.summary}"
+        + (f"\n{failure_detail}" if failure_detail else ""),
     )
     raise RecoveryStalledError(directive, context.attempt_results)
