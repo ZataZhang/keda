@@ -34,6 +34,10 @@
 3. 若涉及后端新功能，再读 `docs/architecture/system-design.md`
 4. 若涉及 Playwright，再读 `tests/playwright-e2e/README.md`
 
+## Git 交付
+
+用户要求提交或交付改动时，先读 [Tooling](tooling.md) 的「对话中的 PR 交付与数据留存」和[对话中的 PR 交付](../guides/ai-pr.md)。默认通过 PR 合入远端目标分支。用户明确限定交付范围时，以该范围为准。
+
 ## Checks
 
 实现或审查变更时先看[共享 Checks 索引](checks/index.md)和项目的 `docs/checks/index.md`（若有），只读命中的主题。修复并验证故障后，按索引评估复用价值。项目特有检查留在本仓库，可共享的通用检查自动回传本地模板并同步当前项目。

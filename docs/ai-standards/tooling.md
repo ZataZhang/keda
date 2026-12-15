@@ -69,6 +69,22 @@ testmon 2.2 的 `TestmonData._init_for_local_run` 和 `fetch_or_create_environme
 - 手工创建的普通分支优先用 `just worktree --prune --dry-run --base <默认分支>` 预览再检查并执行。默认（不带 `--force`）清理两类候选：①已并入 base 的本地分支及 worktree；②**未并入 base、但其全部提交仍可由某个 remote-tracking ref 到达、且无活动 upstream、未在任何 worktree 检出**的分支——这类只删除本地引用（`git branch -D`），远端引用保留，**不需要 `--force`**。upstream 为 `[gone]` 且远端没有任何引用包含其提交的分支仍需 `--force`；无 upstream 且无远端副本的本地独有分支只列为待人工核验、不删除。执行前先 `git fetch --all --prune` 刷新远端引用，否则"远端保留"判定可能基于过期引用。
 - squash/rebase merge 若未被提交图识别，先确认 PR 已合并且改动已在默认分支，再检查 worktree 干净后清理本地 worktree 与分支。清理本地工作区时不要额外删除远端分支。
 
+## 对话中的 PR 交付与数据留存
+
+用户明确要求提交或交付本次改动时，默认按[对话中的 PR 交付](../guides/ai-pr.md)执行完整流程，直到确认 PR 已合入远端目标分支或遇到具体阻塞。只要求修改或验证时，不主动启动 Git 交付。
+用户明确限制范围时，在指定步骤停止。例如仅本地提交时不调用 `just ai pr`，也不推送或创建 Issue/PR。
+
+在独立 worktree 中实现，避免切换用户当前分支或覆盖其工作区。由当前 Agent 准备上下文文件，再从该 worktree 调用 `just ai pr`。相关原话与 AI 整理分开，需求来源和真实验收状态必须如实填写。
+没有 `just` 时，按 PR 指南用原生 `git worktree` 建立隔离目录；自动 PR 脚本仍要求 `just test`，不能把直接运行
+Python 脚本当作免除该依赖的方式。
+默认 `auto`，用户可选择仅创建或合并前确认；不因有权限就忽略未完成的真实验证。
+多轮修复复用同一 Issue/PR 并追加观察，合并后才发现失败则创建关联修复 PR。长期数据整理约定见
+[Agent 数据集构建](../guides/agent-dataset.md)。
+本地检查、GitHub CI、Agent 报告的真实入口验证和人工验收分别记录，不写笼统的总体 passed。
+评论只概述本轮变化，完整上下文折叠保存；未明确提供人工验收时，不自动声称用户已验收。
+
+本仓库的 `just ai pr` 在远端合并后还会尝试切换本地默认分支。如果默认分支已在主工作树检出或本地历史分叉，先核对远端 PR 的合并状态。已合并时只按「本地分支与 Worktree 清理」收尾，不重复提交或建 PR，不改动用户的主工作树。
+
 ## PR 与 CI 的节奏
 
 CI 只是异步门禁，不要守着它等。三条约定：
