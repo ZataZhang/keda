@@ -99,3 +99,23 @@ def test_daemon_without_merge_queue_stage_does_not_process(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     assert _run_daemon_polls(monkeypatch, tmp_path, merge_queue_stage=None) == ([], [])
+
+
+def test_ci_resume_shares_interval_and_does_not_block_merge_queue(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """普通发布的 CI 接续失败不影响合并队列，也不会每轮重试。"""
+    from unittest.mock import Mock
+
+    from backend.core.use_cases.supervisor_ci_resume import SupervisorCiResume
+
+    resume = Mock(side_effect=RuntimeError("temporary outage"))
+    monkeypatch.setattr(SupervisorCiResume, "schedule", resume)
+    process_calls, _ = _run_daemon_polls(
+        monkeypatch,
+        tmp_path,
+        merge_queue_stage=DaemonMergeQueueStage(interval_seconds=3600),
+        poll_rounds=3,
+    )
+    resume.assert_called_once()
+    assert len(process_calls) == 1

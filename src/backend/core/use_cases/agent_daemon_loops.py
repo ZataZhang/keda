@@ -31,8 +31,7 @@ _logger = logging.getLogger(__name__)
 class DaemonMergeQueueStage:
     """daemon 内置的合并队列推进阶段：按间隔推进 Autopilot 合并队列。
 
-    PR 后监督已完全节点化（工作流的 ``supervisor`` / ``repair_pr`` 节点负责），
-    daemon 只保留合并队列推进职责。
+    同一间隔也用于普通发布等待 CI 的接续，持久工作流仍由原节点处理。
 
     Attributes:
         interval_seconds: 同一仓库两次合并队列推进之间的最小间隔秒数。

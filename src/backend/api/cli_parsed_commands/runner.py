@@ -788,8 +788,7 @@ def run_daemon_command(ctx: ParsedCommandContext) -> int:
             # 启动时解析一次版本并随状态文件原样写出：daemon 一直跑启动时的代码，
             # 运行中重新读磁盘会在升级后谎报成新版本，掩盖「该重启了」。
             loaded_version=daemon_loaded_version,
-            # daemon 内置的合并队列推进：PR 后监督已完全节点化，daemon 只按间隔
-            # 推进 Autopilot 合并队列。
+            # 普通发布的 CI 接续与 Autopilot 合并队列共用轮询间隔。
             merge_queue_stage=DaemonMergeQueueStage(
                 interval_seconds=ctx.runner_settings.daemon.review_interval_seconds,
             ),
