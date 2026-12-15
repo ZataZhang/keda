@@ -54,6 +54,11 @@ nav:
       - 安装与升级: getting-started/installation.md
   - AI 规范:
       - 概览: ai-standards/index.md
+      - 共享 Checks:
+          - 选用、记录与维护: ai-standards/checks/index.md
+          - S3 兼容对象存储: ai-standards/checks/storage/s3.md
+          - 重试与故障恢复: ai-standards/checks/reliability/recovery.md
+          - Alembic 数据库迁移: ai-standards/checks/database/alembic.md
       - 架构规范: ai-standards/architecture.md
       - Alembic 迁移: ai-standards/alembic.md
       - 代码复用规范: ai-standards/code-reuse.md
@@ -65,6 +70,10 @@ nav:
       - 测试规范与 CI 分档: ai-standards/testing.md
       - 工具与共享测试命令: ai-standards/tooling.md
       - 时间显示与时区: ai-standards/time-display.md
+  - Keda Checks:
+      - 项目索引: checks/index.md
+      - 执行循环与交接: checks/runner/execution.md
+      - 试用记录: checks/trials.md
   - 使用指南:
       - 配置说明: guides/configuration.md
       - 部署指南: guides/deployment.md

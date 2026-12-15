@@ -34,6 +34,10 @@
 3. 若涉及后端新功能，再读 `docs/architecture/system-design.md`
 4. 若涉及 Playwright，再读 `tests/playwright-e2e/README.md`
 
+## Checks
+
+实现或审查变更时先看[共享 Checks 索引](checks/index.md)和项目的 `docs/checks/index.md`（若有），只读命中的主题。修复并验证故障后，按索引评估复用价值。项目特有检查留在本仓库，可共享的通用检查自动回传本地模板并同步当前项目。
+
 ## Standards Map
 
 - [Architecture](architecture.md)
