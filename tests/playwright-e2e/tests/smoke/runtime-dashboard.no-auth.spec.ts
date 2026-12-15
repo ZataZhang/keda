@@ -200,10 +200,29 @@ test.describe('runtime board (mocked API)', () => {
     await page.screenshot({ path: '/tmp/keda-sidebar-long-list-fixed.png', animations: 'disabled' })
 
     await sidebar.getByRole('button', { name: '收起导航栏', exact: true }).click()
-    await expect(sidebar).toHaveCSS('width', '56px')
+    await expect(sidebar).toHaveCSS('width', '60px')
     await expect(sidebar.getByRole('link', { name: 'Settings', exact: true })).toBeInViewport()
     await expect(page.getByTestId('runtime-task-row-keda-main-539')).toBeInViewport()
     await page.screenshot({ path: '/tmp/keda-sidebar-collapsed-fixed.png', animations: 'disabled' })
+  })
+
+  test('1060px 看板两种侧栏宽度均能直接访问关联列与搜索', async ({ page }) => {
+    await page.setViewportSize({ width: 1060, height: 950 })
+    await mockBoardApi(page)
+    await page.goto('/app/dashboard/')
+    const sidebar = page.getByRole('complementary')
+    const table = page.getByTestId('runtime-task-table-scroll')
+    await expect(sidebar).toHaveCSS('width', '60px')
+    for (const width of [60, 184]) {
+      if (width === 184) await sidebar.getByRole('button', { name: '展开导航栏' }).click()
+      await expect(sidebar).toHaveCSS('width', width + 'px')
+      await expect(page.getByTestId('runtime-task-pr-copy')).toBeInViewport()
+      await expect.poll(() => table.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+      await expect(page.getByTestId('runtime-task-search')).toBeVisible()
+    }
+    await page.reload()
+    await expect(sidebar).toHaveCSS('width', '184px')
+    await expect(page.getByRole('heading', { name: '任务中心' })).toBeVisible()
   })
 
   test('short desktop windows scroll only the sidebar menu and keep its controls visible', async ({ page }) => {
@@ -219,7 +238,7 @@ test.describe('runtime board (mocked API)', () => {
     await expect.poll(() => menu.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
     await expect(sidebar.getByRole('link', { name: 'Settings', exact: true })).toBeInViewport()
     await expect(sidebar.getByRole('button', { name: '选择配色风格', exact: true })).toBeInViewport()
-    await expect(sidebar.getByRole('button', { name: '收起导航栏', exact: true })).toBeInViewport()
+    await expect(sidebar.getByRole('button', { name: '展开导航栏', exact: true })).toBeInViewport()
     expect(await main.evaluate((element) => element.scrollTop)).toBe(0)
     expect(await page.evaluate(() => window.scrollY)).toBe(0)
     await page.screenshot({ path: '/tmp/keda-sidebar-short-window-fixed.png', animations: 'disabled' })
@@ -409,9 +428,12 @@ test.describe('runtime board (mocked API)', () => {
     await page.getByRole('checkbox', { name: '开始时间与上一项同列' }).check()
     await page.getByRole('checkbox', { name: '执行耗时与上一项同列' }).check()
     await page.keyboard.press('Escape')
-    const agent = metadata.getByText('最近执行：claude')
-    const started = metadata.getByText(/^开始：/)
-    const duration = metadata.getByText(/^上次运行耗时：/)
+    const agent = metadata.locator('[data-field="agent"]')
+    const started = metadata.locator('[data-field="started"]')
+    const duration = metadata.locator('[data-field="duration"]')
+    await expect(agent).toContainText('最近执行：claude')
+    await expect(started).toContainText('开始：')
+    await expect(duration).toContainText('上次运行耗时：')
     const group = agent.locator('..')
     await expect(group).toContainText('执行机器：未知')
     const boxes = await Promise.all([agent, started, duration].map(field => field.boundingBox()))
@@ -424,6 +446,35 @@ test.describe('runtime board (mocked API)', () => {
     await expect(headers.getByRole('separator')).toHaveCount(12)
     await title.click()
     await expect(page.getByTestId('runtime-task-detail-sheet')).toBeVisible()
+  })
+
+  test('自适应表格给长标题留两行，保留执行器、证据与复制入口', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await mockBoardApi(page, { tasks: { tasks: [{
+      ...RUNNING_TASK, agent: 'codex-nosandbox', evidence_page_available: true,
+      issue_title: '优化工作台任务列表的执行器、关联链接、展示密度以及多个仓库的长标题阅读体验',
+      labels: ['type/feature', 'status/backlog', 'agent/running', 'auto-merge'],
+    }] } })
+    await page.goto('/app/dashboard')
+    const row = page.getByTestId('runtime-task-row-keda-main-21')
+    const head = page.getByTestId('runtime-task-table-head')
+    await expect(head.locator('[data-fields="machine agent"]')).toBeVisible()
+    await expect(head.locator('[data-fields="duration started"]')).toBeVisible()
+    const title = row.locator('[data-field="title"] strong')
+    await expect(title).toHaveCSS('height', '40px')
+    const agent = row.locator('[data-field="agent"]')
+    expect(await agent.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy()
+    const issue = row.getByTestId('runtime-task-issue-link')
+    const evidence = row.getByRole('button', { name: '查看证据' })
+    const centers = await Promise.all([issue, evidence].map(async el => {
+      const box = await el.boundingBox()
+      return box!.y + box!.height / 2
+    }))
+    expect(Math.abs(centers[0] - centers[1])).toBeLessThan(2)
+    await expect(row.getByTestId('runtime-task-pr-copy')).toBeVisible()
+    await expect(row.getByTestId('runtime-task-issue-copy')).toBeVisible()
+    await page.getByRole('button', { name: '自适应' }).click()
+    await expect(head.getByRole('separator')).toHaveCount(12)
   })
 
   test('mixed active tasks remain readable together', async ({ page }) => {
@@ -622,7 +673,19 @@ test.describe('runtime board (mocked API)', () => {
 
     await expect(page.getByTestId('runtime-task-table-head')).toBeVisible()
     await expect(page.getByTestId('runtime-task-row-keda-main-24')).toContainText('Loop · nightly-check')
-    await expect(page.getByText('loop/nightly-check', { exact: true })).toHaveCSS('background-color', 'rgb(29, 118, 219)')
+    const row = page.getByTestId('runtime-task-row-keda-main-24')
+    const labels = row.getByRole('button', { name: /查看全部 2 个标签/ })
+    await expect(labels).toContainText('+1')
+    await labels.click()
+    const popup = page.getByRole('dialog', { name: '任务标签' })
+    await expect(popup.getByText('loop/nightly-check', { exact: true })).toHaveCSS('background-color', 'rgb(29, 118, 219)')
+    await page.keyboard.press('Escape')
+    await expect(labels).toBeFocused()
+    await expect(page.getByTestId('runtime-task-detail-sheet')).not.toBeAttached()
+    const search = page.getByTestId('runtime-task-search')
+    await search.fill('nightly-check')
+    await expect(labels).toContainText('loop/nightly-check')
+    await search.clear()
     const originFilter = page.getByTestId('runtime-origin-filter')
     await originFilter.selectOption('PRD')
     await expect(page.getByTestId('runtime-task-origin')).toHaveText(['PRD'])
@@ -1032,6 +1095,66 @@ test.describe('desktop companion page (mocked API)', () => {
   await expect(page.getByTestId('runtime-task-row-keda-main-21')).toContainText('依赖：#198')
 })
 
+test('分栏保持顶部控件位置，按等待原因分组并说明缺少的时间记录', async ({ page }) => {
+  await page.setViewportSize({ width: 1072, height: 950 })
+  const tasks = ['human_review', 'ci', 'dependency', 'human_review'].map((waiting_reason, index) => ({
+    ...RUNNING_TASK, task_key: 'keda-main#' + (30 + index), issue_number: 30 + index,
+    status: 'waiting', waiting_reason, started_at: null, duration_seconds: null,
+  }))
+  await mockBoardApi(page, { tasks: { tasks } })
+  await page.goto('/app/dashboard/?view=table')
+  const sidebar = page.getByRole('complementary')
+  await sidebar.getByRole('button', { name: '展开导航栏' }).click()
+  await expect(sidebar).toHaveCSS('width', '184px')
+  const toolbar = page.getByTestId('task-toolbar')
+  const split = toolbar.getByRole('button', { name: '分栏', exact: true })
+  const search = page.getByTestId('runtime-task-search')
+  const sort = page.getByTestId('runtime-task-sort-field')
+  await search.fill('keda')
+  const before = await split.boundingBox()
+  expect((await sort.boundingBox())!.y).toBe((await search.boundingBox())!.y)
+  await split.click()
+  await expect(page.getByTestId('dashboard-view-monitor')).toBeVisible()
+  await expect(page.getByTestId('runner-status-bar')).toBeVisible()
+  await expect(search).toHaveValue('keda')
+  expect(await split.boundingBox()).toEqual(before)
+  expect((await sort.boundingBox())!.y).toBe((await search.boundingBox())!.y)
+  for (const heading of ['待人工评审 · 2', '等待 CI · 1', '等待依赖 · 1']) {
+    await expect(page.getByText(heading, { exact: true })).toBeVisible()
+  }
+  await expect(page.getByText(/未记录开始时间/)).toBeVisible()
+  await page.keyboard.press('j')
+  await expect(page.locator('[data-task-key="keda-main#33"]')).toHaveAttribute('aria-current', 'true')
+  await toolbar.getByRole('button', { name: '表格', exact: true }).click()
+  await expect(search).toHaveValue('keda')
+  expect(await split.boundingBox()).toEqual(before)
+})
+
+test('1060px 表格和分栏都能查看执行时间线并打开阶段日志', async ({ page }) => {
+  await page.setViewportSize({ width: 1060, height: 950 })
+  await mockBoardApi(page)
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: { attempts: [], invocations: [{
+    invocation_id: 'late-start', phase: 'implement', role: 'executor', executor: 'codex', outcome: 'completed',
+    started_at: '2026-06-11T09:50:00+00:00', duration_seconds: 120,
+  }] } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const sheet = page.getByTestId('runtime-task-detail-sheet')
+  await sheet.getByRole('button', { name: '执行时间线' }).click()
+  await expect(sheet.getByTestId('execution-timeline')).toContainText('2m 00s')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '分栏', exact: true }).click()
+  const detail = page.getByRole('region', { name: '分栏任务详情' })
+  const timeline = detail.getByTestId('execution-timeline')
+  await expect(timeline).toBeInViewport()
+  await expect(timeline).toContainText('30m 00s')
+  await expect(timeline.locator('button [style]').first()).toHaveAttribute('style', /left: 50%/)
+  await expect.poll(() => detail.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await timeline.getByRole('button').first().click()
+  await detail.getByRole('button', { name: /查看本次日志/ }).click()
+  await expect(detail.getByRole('button', { name: '日志', exact: true })).toHaveAttribute('aria-pressed', 'true')
+})
+
 test('分栏保留任务选择，窄屏自动切回抽屉', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await mockBoardApi(page)
@@ -1075,7 +1198,7 @@ test('分栏按当前排序切换任务，保留页签并按需加载本机账�
   const separator = page.getByRole('separator', { name: '调整任务分栏' })
   await separator.press('ArrowRight')
   await expect(separator).toHaveAttribute('aria-valuenow', '40')
-  await page.getByRole('button', { name: '看板控制' }).click()
+  await expect(page.getByTestId('runner-status-bar')).toBeVisible()
   await expect(page.getByTestId('dashboard-view-monitor')).toBeVisible()
 })
 
@@ -1134,6 +1257,7 @@ test('阶段打开日志后可以定位范围外的错误并从全局搜索直�
   await page.route(TASKS_ENDPOINT + '?refresh_evidence=false', route => route.fulfill({ json: tasksPayload() }))
   await page.goto('/app/dashboard/?view=split')
   await page.getByTestId('execution-timeline').getByRole('button').first().click()
+  await page.getByRole('button', { name: /查看本次日志/ }).click()
   await expect(page.getByLabel('日志阶段')).toHaveValue('implement')
   await page.getByRole('button', { name: '定位错误' }).click()
   await expect(page.getByTestId('prd-issue-output-content').locator('mark')).toHaveText('error')
@@ -1167,4 +1291,56 @@ test('回放链接按调用 ID 跨块定位历史尝试，同阶段重试不混�
   await expect(output).not.toContainText('后续任务')
   await page.getByRole('button', { name: '全部日志', exact: true }).click()
   await expect(output).toContainText('别的尝试')
+})
+
+
+test('时间线区分上报与配置，重叠调用不重复计时，缺价不补零', async ({ page }) => {
+  await mockBoardApi(page)
+  const usage = { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 500,
+    cache_creation_input_tokens: 0, total_tokens: 1700, usage_count: 1 }
+  const call = { phase: 'implementation', executor: 'codex', role: 'executor', outcome: 'ok',
+    started_at: '2026-06-11T09:35:00+00:00', duration_seconds: 120, token_usage: usage }
+  await page.route('**/model-pricing', route => route.fulfill({ json: { models: [
+    { model_id: 'sample-1', input_usd_per_million: 1, output_usd_per_million: 5,
+      cache_read_usd_per_million: 0.1, cache_creation_usd_per_million: 1 },
+  ] } }))
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: { attempts: [], invocations: [
+    { ...call, invocation_id: 'i1', reported_model: 'sample-1', requested_model: 'alias', requested_reasoning_effort: 'high', reasoning_tokens: 80 },
+    { ...call, invocation_id: 'i2', model_config_snapshot: { model_id: 'sample-2', is_alias: false, reasoning_effort: 'medium' } },
+    { ...call, invocation_id: 'i3', token_usage: null },
+  ] } }))
+  await page.goto('/app/dashboard/?view=split')
+  const timeline = page.getByTestId('execution-timeline')
+  await expect(page.getByText(/已计价 1.3 次/)).toBeVisible()
+  await expect(page.getByText('调用耗时').locator('..')).toContainText('2m 00s')
+  const firstRow = timeline.getByRole('button').first()
+  const bar = firstRow.getByTestId('invocation-bar')
+  const tip = page.getByRole('tooltip')
+  await firstRow.hover()
+  await page.waitForTimeout(300) // 超过速览延迟，空白网格不应弹出。
+  await expect(tip).toBeHidden()
+  await bar.hover()
+  await expect(tip).toContainText('high')
+  await expect(tip).toContainText('$0.002050')
+  await firstRow.hover({ position: { x: 8, y: 12 } })
+  await expect(tip).toBeHidden()
+  await bar.hover({ position: { x: 2, y: -2 } })
+  await expect(tip).toBeVisible()
+  await firstRow.click()
+  const detail = page.getByTestId('call-detail')
+  await expect(detail).toContainText('执行器报告：sample-1')
+  await expect(detail).toContainText('1,700')
+  await expect(detail.getByText('80')).toBeVisible()
+  await page.getByRole('button', { name: '调用明细', exact: true }).click()
+  const table = page.getByRole('table').filter({ hasText: 'sample-2' })
+  await expect(table).toContainText('无用量记录')
+  await table.getByRole('button').nth(1).click()
+  await expect(detail).toContainText('仅配置快照')
+  await expect(detail).toContainText('未计价')
+})
+
+test('从节点运行记录进入任务时间线后定位指定调用', async ({page})=>{
+  await mockBoardApi(page)
+  await page.goto('/app/dashboard/?task=keda-main%2321&panel=timeline&invocation=inv-1')
+  await expect(page.getByTestId('call-detail')).toBeVisible()
 })

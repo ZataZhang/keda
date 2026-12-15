@@ -23,6 +23,7 @@ from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.agent_candidate_fallback import (
     build_agent_candidates,
     effective_fallback_candidates,
@@ -78,6 +79,7 @@ from backend.core.use_cases.run_agent_once import (
 _logger = logging.getLogger(__name__)
 
 
+@runner_step("verification")
 def run_verifier_agent(
     issue: IssueSummary,
     worktree_path: Path,

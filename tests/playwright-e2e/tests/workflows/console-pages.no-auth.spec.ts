@@ -326,7 +326,7 @@ async function mockConsoleApi(page: Page): Promise<void> {
   await page.route('**/api/v1/agent-runner/console/audit**', (route) =>
     route.fulfill({ json: AUDITS }),
   )
-  await page.route('**/api/v1/agent-runner/console/runtime/tasks', (route) =>
+  await page.route('**/api/v1/agent-runner/console/runtime/tasks*', (route) =>
     route.fulfill({ json: RUNTIME_TASKS }),
   )
   await page.route(
@@ -534,13 +534,136 @@ test.describe('console pages smoke (mocked API)', () => {
     // 默认视图是值守看板；本用例断言的是仓库卡片视图的队列与完成度，先切过去。
     await page.getByTestId('dashboard-view-monitor').click()
     await expect(
-      page.getByRole('heading', { name: 'Agent Runner 管理终端' }),
+      page.getByRole('heading', { name: '任务中心' }),
     ).toBeVisible()
     await expect(page.getByText('完成率 70%')).toBeVisible()
     await expect(page.getByText('个已注册仓库无法访问')).toBeVisible()
     // failed Issue 选中后出现「重试」操作条（用 testid 精确锁定操作条本身：
     // 标签面板读取失败时也会渲染一个同名「重试」按钮）。
     await expect(page.getByTestId('issue-retry-failed')).toBeVisible()
+  })
+
+  test('仓库监控按异常排序，筛选隔离同号 Issue，窄屏可返回列表', async ({ page }) => {
+    await page.setViewportSize({ width: 1072, height: 950 })
+    await mockConsoleApi(page)
+    const base = MONITORING_SNAPSHOTS.repositories[0]
+    const empty = { ...base, repo_id: 'idle', overview: { ...base.overview, repo_id: 'idle', display_name: 'Idle', issues: [] } }
+    const alert = { ...base, repo_id: 'alerts', overview: {
+      ...base.overview, repo_id: 'alerts', display_name: 'Alerts', anomaly_count: 1,
+      anomaly_summary: { warning: 1, error: 0 },
+      queue_counts: { 'agent/failed': 1, 'agent/ready': 0 },
+      issues: [{ ...base.overview.issues[0], title: 'Review this change' }],
+    } }
+    await page.route('**/api/v1/agent-runner/overview/snapshots', route => route.fulfill({
+      json: { ...MONITORING_SNAPSHOTS, repositories: [empty, base, alert] },
+    }))
+    await page.goto('/app/dashboard/')
+    await page.getByTestId('dashboard-view-monitor').click()
+    const list = page.getByTestId('monitor-list')
+    const headers = list.getByTestId('dashboard-repo-header')
+    await expect(headers.first()).toContainText('Alerts')
+    const alerts = list.getByTestId('monitor-repo-alerts')
+    await alerts.getByText('环境与队列').click()
+    await expect(alerts.getByText('failed 1', { exact: true })).toBeVisible()
+    await expect(alerts.getByText('ready 0', { exact: true })).toBeVisible()
+    await expect(headers.last()).toHaveAttribute('aria-expanded', 'false')
+    await headers.last().click()
+    await expect(page.getByTestId('dashboard-issue-scope-idle')).toBeVisible()
+    await expect(list.locator('button[aria-current=true]')).toHaveCount(1)
+    await list.getByRole('button', { name: /需关注/ }).click()
+    await expect(headers).toHaveCount(1)
+    await expect(page.getByTestId('issue-retry-failed')).toHaveCount(0)
+    await list.getByRole('button', { name: /Review this change/ }).click()
+    const back = page.getByRole('button', { name: /返回仓库列表/ })
+    await expect(back).toBeInViewport()
+    await expect(page.getByText('alerts #19', { exact: true })).toBeVisible()
+    await back.click()
+    await list.getByRole('searchbox').fill('no-match')
+    await list.getByRole('button', { name: '清空筛选' }).click()
+    await expect(headers).toHaveCount(3)
+  })
+
+  test('监控详情区分检查失败和未知合并状态，标签仅展示一次', async ({ page }) => {
+    await mockConsoleApi(page)
+    const base = MONITORING_SNAPSHOTS.repositories[0]
+    const issue = {
+      ...base.overview.issues[0],
+      pr: { number: 20, url: '', checks_state: 'FAILURE', mergeable: null, checks_summary: ['Build failed'] },
+      anomalies: [{ type: 'event_label_mismatch', severity: 'warning', message: 'Event mismatch' }],
+      timeline: [{ phase: 'implementation_complete', cycle: 1, comment_index: 0 }],
+    }
+    await page.route('**/api/v1/agent-runner/overview/snapshots', route => route.fulfill({
+      json: { ...MONITORING_SNAPSHOTS, repositories: [{ ...base, overview: { ...base.overview, issues: [issue] } }] },
+    }))
+    await page.route('**/console/repositories/keda-main/issues/19/labels', route => route.fulfill({
+      json: { issue_number: 19, labels: issue.labels, allowed_labels: issue.labels },
+    }))
+    await page.goto('/app/dashboard/')
+    await page.getByTestId('dashboard-view-monitor').click()
+    const detail = page.getByTestId('monitor-issue-detail')
+    await expect(detail.getByTestId('issue-label-editor')).toBeVisible()
+    await expect(detail.getByText('failed', { exact: true })).toHaveCount(1)
+    await expect(detail.getByText('检查失败')).toBeVisible()
+    await expect(detail.getByText('合并状态未知')).toBeVisible()
+    await detail.getByText(/检查明细/).click()
+    await expect(detail.getByText('Build failed')).toBeVisible()
+    await detail.getByText(/最近一次流程记录/).click()
+    await expect(detail.getByText(/Event mismatch/)).toBeVisible()
+    await expect(detail.getByText('实现完成')).toBeVisible()
+  })
+
+  test('定时任务展开可核对计划与跳过原文，筛选搜索不触发运行', async ({ page }) => {
+    await mockConsoleApi(page)
+    const reason = 'previous Issue #19 is still open'
+    const loop = { id: 'weekly', repo_id: 'demo', agent: 'codex', enabled: true, labels: ['auto-merge'],
+      schedule_kind: 'cron', schedule_expression: '30 9 * * 1', timezone_name: 'Asia/Shanghai',
+      output: 'issue', managed_by: 'agent-daemon', fire_count: 3, last_skip_reason: reason }
+    const writes: string[] = []
+    let reads = 0
+    await page.route('**/console/loops**', route => {
+      if (route.request().method() !== 'GET') writes.push(route.request().method())
+      if (route.request().url().endsWith('/weekly/detail')) {
+        reads++
+        return route.fulfill({ json: { loop, body: '检查 {{repo}}', recipe_labels: [],
+          auto_merge: false, autopilot: true, auto_merge_label: 'auto-merge', prd_auto_merge_label: 'prd-auto-merge' } })
+      }
+      if (route.request().url().endsWith('/watch/detail')) return route.fulfill({ status: 404 })
+      return route.fulfill({ json: { loops: [loop, { ...loop, id: 'watch', enabled: false,
+        schedule_kind: 'interval', schedule_expression: '30m', last_skip_reason: null }] } })
+    })
+    await page.goto('/app/dashboard/')
+    await page.getByTestId('dashboard-view-loops').click()
+    const weekly = page.getByTestId('loop-row-weekly')
+    await expect(weekly.getByText('每周一 09:30')).toBeVisible()
+    await expect(weekly.getByText('自动合并')).toBeVisible()
+    expect(reads).toBe(0)
+    await weekly.getByTestId('loop-detail-open-weekly').click()
+    const drawer = page.getByRole('dialog')
+    await expect(drawer.getByText('检查 {{repo}}')).toBeVisible()
+    await expect(drawer.getByText(/全局自动合并 关/)).toBeVisible()
+    await drawer.getByRole('tab', { name: '执行配置' }).click()
+    await expect(drawer.getByText('auto-merge')).toBeVisible()
+    await drawer.getByRole('tab', { name: '触发记录' }).click()
+    await expect(drawer.getByText(reason)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(drawer).toBeHidden()
+    await weekly.getByRole('button', { name: '等待 Issue #19 关闭' }).click()
+    await expect(weekly.getByText(/cron:30 9/)).toBeVisible()
+    await expect(weekly.getByTestId('loop-skip-reason-weekly')).toContainText(reason)
+    await page.getByTestId('loops-filter-paused').click()
+    await expect(weekly).toHaveCount(0)
+    await page.getByTestId('loop-detail-open-watch').click()
+    await expect(drawer.getByText(/无法加载详情/)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(drawer).toBeHidden()
+    await expect(page.getByTestId('loop-row-watch').getByText('每 30 分钟', { exact: true })).toBeVisible()
+    await page.getByTestId('loops-filter-all').click()
+    await page.getByTestId('loops-search-input').fill('#19')
+    await expect(page.getByTestId('loops-list').getByRole('listitem')).toHaveCount(1)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(weekly.getByTestId('loop-run-weekly')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    expect(writes).toEqual([])
   })
 
   test('retry action asks for confirmation and posts whitelisted action', async ({
@@ -584,8 +707,79 @@ test.describe('console pages smoke (mocked API)', () => {
     await page.goto('/app/processes')
     await expect(page.getByRole('heading', { name: '托管进程' })).toBeVisible()
     await expect(page.getByText('4242')).toBeVisible()
-    await expect(page.getByRole('button', { name: '停止' })).toBeVisible()
+    await page.getByRole('button', { name: '管理进程 4242' }).click()
+    await expect(page.getByRole('menuitem', { name: '停止' })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: '重启' })).toBeVisible()
   })
+
+  test('processes separate live tasks, logs and paginated history', async ({ page }) => {
+    await mockConsoleApi(page)
+    const live = PROCESSES.processes[0]
+    const past = Array.from({ length: 53 }, (_, index) => ({
+      ...live, process_id: 'past-' + index, pid: 6000 + index, status: 'exited',
+      stopped_at: '2026-06-11T11:00:00+00:00', exit_code: 1,
+    }))
+    await page.route('**/console/processes', route =>
+      route.fulfill({ json: { processes: [live, ...past] } }))
+    await page.route('**/console/processes/abc123/logs**', route =>
+      route.fulfill({ json: { content: 'log-4242', next_offset: 8, eof: true } }))
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/app/processes')
+    const rows = page.getByTestId('process-row')
+    await expect(rows).toHaveCount(1)
+    await rows.getByRole('button', { name: /PID 4242/ }).click()
+    const detail = page.getByRole('dialog')
+    await detail.getByText('仓库任务', { exact: true }).first().click()
+    await expect(detail.getByRole('link', { name: /Running Issue/ })).toHaveAttribute('href', /panel=timeline/)
+    await detail.getByText('日志', { exact: true }).first().click()
+    await expect(detail.getByText('log-4242')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.getByText('需关注', { exact: false }).first().click()
+    await expect(rows).toHaveCount(0)
+    await page.getByText('运行历史', { exact: false }).first().click()
+    await expect(rows).toHaveCount(50)
+    await page.getByLabel('下一页').click()
+    await expect(rows).toHaveCount(3)
+    await page.getByLabel('搜索进程').fill('6001')
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText('6001')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  })
+
+  for (const stopped of [true, false]) {
+    test('process restart requires confirmed stop ' + stopped, async ({ page }) => {
+      await mockConsoleApi(page)
+      const calls: string[] = []
+      let current = PROCESSES.processes[0]
+      await page.route('**/console/processes/abc123/stop', route => {
+        calls.push('stop')
+        return route.fulfill({ json: { ...current, status: stopped ? 'stopped' : 'running' } })
+      })
+      await page.route('**/console/processes', route => {
+        if (route.request().method() === 'GET')
+          return route.fulfill({ json: { processes: [current] } })
+        calls.push('start')
+        expect(route.request().postDataJSON()).toEqual({ repo_id: 'keda-main', kind: 'daemon' })
+        current = { ...current, process_id: 'replacement', pid: 5151 }
+        return route.fulfill({ json: current })
+      })
+      await page.goto('/app/processes')
+      page.once('dialog', dialog => void dialog.accept())
+      if (stopped) {
+        await page.getByRole('button', { name: '管理进程 4242' }).click()
+        await page.getByRole('menuitem', { name: '重启' }).click()
+        await expect(page.getByText('5151', { exact: true })).toBeVisible()
+        expect(calls).toEqual(['stop', 'start'])
+      } else {
+        await expect(page.getByText('4242')).toBeVisible()
+        await page.getByRole('button', { name: '批量管理' }).click()
+        await page.getByText('全选筛选结果').click()
+        await page.getByRole('button', { name: /重启守护进程/ }).click()
+        await expect(page.getByRole('alert').filter({ hasText: '未确认原进程已停止' })).toBeVisible()
+        expect(calls).toEqual(['stop'])
+      }
+    })
+  }
 
   test('processes page starts daemons for every repo that lacks one', async ({
     page,
@@ -635,7 +829,8 @@ test.describe('console pages smoke (mocked API)', () => {
 
     page.once('dialog', (dialog) => void dialog.accept())
     await page.goto('/app/processes')
-    await page.getByRole('button', { name: '全部仓库启动 daemon' }).click()
+    await page.getByRole('button', { name: '启动进程' }).click()
+    await page.getByRole('button', { name: '启动缺失的守护进程' }).click()
 
     // keda-main 已有在跑 daemon、disabled-repo 未启用，都该被跳过。
     await expect.poll(() => startedBodies, { timeout: 5_000 }).toEqual([
@@ -914,7 +1109,9 @@ test.describe('console pages smoke (mocked API)', () => {
     await page.goto('/app/repositories')
     await expect(page.getByRole('heading', { name: '项目接入' })).toBeVisible()
     await expect(page.getByText('/Users/me/code/keda')).toBeVisible()
+    await page.getByRole('button', { name: '审计日志' }).click()
     await expect(page.getByText('retry_failed')).toBeVisible()
+    await page.keyboard.press('Escape')
     await page.getByRole('link', { name: /进程 · 1 运行中/ }).click()
     await expect(page.getByLabel('按仓库筛选进程')).toHaveValue('keda-main')
     await page.getByLabel('搜索进程').fill('4242')
@@ -923,12 +1120,47 @@ test.describe('console pages smoke (mocked API)', () => {
     await expect(page.getByLabel('按仓库筛选进程')).toHaveValue('')
   })
 
+  test('仓库列表在窄屏保留筛选、工作流、更多操作和扫描选择', async ({page}) => {
+    await mockConsoleApi(page)
+    const repo = { ...REGISTRY.repositories[0], repo_id: 'zata-code-template-rust', path: '/repo/' + 'long'.repeat(30) }
+    await page.route('**/agent-runner/repositories', route => route.fulfill({json:{repositories:[repo, ...REGISTRY.repositories]}}))
+    await page.route('**/agent-runner/repositories/discover?*', route => route.fulfill({json:{repositories:[{...repo,already_registered:false}]}}))
+    await page.goto('/app/repositories/')
+    const table=page.getByTestId('registry-table')
+    const more=table.getByRole('button',{name:'更多操作 zata-code-template-rust'})
+    for (const width of [1440,1049,888,390]) {
+      await page.setViewportSize({width,height:900})
+      await expect(more).toBeInViewport()
+      await expect.poll(()=>table.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1)
+    }
+    await expect(table.getByRole('link',{name:'工作流'}).first()).toHaveAttribute('href', /repo=zata-code-template-rust/)
+    await more.click()
+    await expect(page.getByRole('menuitem',{name:'停用'})).toBeVisible()
+    let confirmed = false
+    page.once('dialog',async dialog=>{confirmed=dialog.message().includes(repo.repo_id);await dialog.dismiss()})
+    await page.getByRole('menuitem',{name:'移除'}).click()
+    await expect.poll(()=>confirmed).toBe(true)
+    await expect(more).toBeVisible()
+    await page.getByLabel('搜索仓库',{exact:true}).fill('zata-code')
+    await expect(table.locator('tbody tr')).toHaveCount(1)
+    await page.getByRole('button',{name:'扫描本地'}).click()
+    await page.getByLabel('扫描根目录').fill('/repo')
+    await page.getByRole('button',{name:'扫描',exact:true}).click()
+    await page.getByRole('button',{name:'全选未注册'}).click()
+    await expect(page.getByRole('checkbox',{name:'选择 zata-code-template-rust'})).toBeChecked()
+    await page.getByLabel('扫描根目录').fill('/other')
+    await expect(page.getByRole('checkbox')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(page.getByLabel('搜索仓库',{exact:true})).toHaveValue('zata-code')
+  })
+
   test('add repository picks a directory instead of typing a path', async ({
     page,
   }) => {
     await mockConsoleApi(page)
     await page.goto('/app/repositories')
 
+    await page.getByRole('button', { name: '添加仓库' }).click()
     await page.getByTestId('repositories-add-path-picker').click()
     await expect(page.getByTestId('directory-picker-dialog')).toBeVisible()
 

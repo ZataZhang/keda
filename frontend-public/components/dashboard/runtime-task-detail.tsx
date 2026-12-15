@@ -26,13 +26,13 @@ import { openExternalUrl } from "@/lib/open-external";
 import type {
   BacklogPrdProgress,
   AgentAvailabilityEntry,
-  AnomalyType,
   RuntimeTaskEntry,
 } from "@/lib/api/types";
 import { cn, formatLocalDateTime } from "@/lib/utils";
 import { isQueuedRuntimeTask } from "@/lib/runtime-task";
 
 import { RuntimeTaskPhaseDescription, RuntimeTaskPhase } from "./runtime-task-phase";
+import { ANOMALY_DESCRIPTIONS } from "@/components/agent-runner/label-variant";
 import { RuntimeTaskExecutor, RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
 import { RuntimeTaskDependencies } from "./runtime-task-dependencies";
 import { RuntimeTaskRun } from "./runtime-task-run";
@@ -66,13 +66,6 @@ function describeImpactUnavailability(progress: BacklogPrdProgress): string | un
     `影响树暂不可用（${progress.impact_status}）`
   );
 }
-
-const ANOMALY_DESCRIPTIONS: Record<AnomalyType, string> = {
-  label_pr_mismatch: "关联 PR 已转为 Ready，Issue 标签尚未切到对应阶段",
-  pr_dirty_in_review: "Issue 正在等待审核，但关联 PR 存在合并冲突",
-  dirty_worktree_mismatch: "执行工作区有未提交改动，Issue 标签显示未在运行",
-  event_label_mismatch: "最近一次流程记录与 Issue 当前标签不一致",
-};
 
 interface RuntimeTaskAnomaliesProps {
   /** 当前监控快照中的任务摘要。 */

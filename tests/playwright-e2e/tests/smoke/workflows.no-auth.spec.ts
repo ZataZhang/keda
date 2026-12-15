@@ -88,6 +88,7 @@ test('节点统计区分重试费用并定位到同一节点的第一次激活',
   })
   const attempts = ['failed', 'succeeded'].map((state, index) => ({
     execution_id: '0', attempt_id: String(index), attempt_index: index + 1, state,
+    invocation_id: 'invoke-' + index, effective_agent_config: {agent:'codex', reasoning_effort:'high'},
     started_at: run.created_at, finished_at: '2026-12-10T00:00:02Z',
   }))
   const totals = { input_tokens: 1000, output_tokens: 0, cache_read_input_tokens: 0,
@@ -100,9 +101,11 @@ test('节点统计区分重试费用并定位到同一节点的第一次激活',
     cache_read_usd_per_million: 0, cache_creation_usd_per_million: 0,
   }] } }))
   await page.goto('/app/nodes/?capability=runner.claim')
-  await page.getByRole('button', { name: '查看近期执行统计' }).click()
+  await page.getByRole('button', { name: '使用详情' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('50.0%')
+  await expect(dialog.getByText(/mock · 思考 high · 1,000 Token/)).toHaveCount(1)
+  await expect(dialog.getByRole('link', { name: /查看本次调用/ }).last()).toHaveAttribute('href', /panel=timeline&invocation=invoke-1/)
   await dialog.getByRole('button', { name: '加载更早的运行' }).click()
   await expect(dialog).toContainText('已读取 101 次运行')
   await expect(dialog.getByRole('button', { name: '加载更早的运行' })).toHaveCount(0)
@@ -124,4 +127,21 @@ test('重复激活累计已完成耗时并指向本次调用和任务面板', as
   await expect(page.getByRole('link', { name: /本次调用日志/ })).toHaveAttribute('href', /invocation=inv-1/)
   await expect(page.getByRole('link', { name: /交付证据/ })).toHaveAttribute('href', /panel=evidence/)
   await expect(page.getByRole('link', { name: /任务成本/ })).toHaveAttribute('href', /panel=cost/)
+})
+
+test('工作流尝试只列出本次真实调用，保留重试且不跳转到计划 ID', async ({page}) => {
+  const attempt = {execution_id:'0',attempt_id:'a',attempt_index:1,state:'succeeded',
+    invocation_id:'workflow:0:1',started_at:run.created_at,finished_at:run.created_at}
+  const invocations = ['a','a','b'].map((attempt_id,index) => ({
+    invocation_id:'inv-real-'+index,executor:'local',outcome:'ok',started_at:run.created_at,
+    node_identity:{source:'workflow',workflow_id:'demo',workflow_run_id:run.run_id,
+      capability_id:start.capability,node_id:start.id,execution_id:'0',attempt_id},
+  }))
+  await page.route('**/workflow-runs/run-1', route => route.fulfill({json:{run,executions,attempts:[attempt],invocations}}))
+  await page.goto('/app/workflows/?tab=runs&run=run-1&execution=0')
+  await page.getByText('实际调用 · 2').click()
+  await expect(page.getByText('inv-real-0')).toBeVisible()
+  await expect(page.getByText('inv-real-1')).toBeVisible()
+  await expect(page.getByText('inv-real-2')).toHaveCount(0)
+  await expect(page.locator('a[href*="invocation=workflow"]')).toHaveCount(0)
 })

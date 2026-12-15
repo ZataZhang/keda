@@ -909,3 +909,17 @@ def test_protocol_routed_agent_honors_verifier_takeover_cancel_check(
             output_protocol=output_protocol,
             cancel_check=lambda: True,
         )
+
+
+def test_reasoning_is_an_optional_subset_of_output() -> None:
+    """只累计完整上报的推理量，不重复计入输出。"""
+    collector = StreamUsageCollector()
+    for _ in range(2):
+        collector.observe_line(
+            '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":6,'
+            '"reasoning_output_tokens":4}}'
+        )
+    assert collector.usage == TokenUsage(input_tokens=20, output_tokens=12, reasoning_tokens=8)
+    assert collector.usage.total_tokens == 32
+    collector.observe_line('{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}')
+    assert collector.usage.reasoning_tokens is None

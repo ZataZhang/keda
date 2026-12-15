@@ -27,7 +27,7 @@ export function rememberTask(key: string) {
   } catch {}
 }
 
-/** 保留用户手动合列与列宽，仅在表格放不下时将相邻小列成对排列。 */
+/** 优先给标题留出阅读空间，按语义合列，保留手动组合和列宽。 */
 export function useTaskFit(
   original: Field[][],
   sizes: Record<Field, number>,
@@ -42,36 +42,50 @@ export function useTaskFit(
     return () => observer.disconnect()
   }, [])
   const groups = original.slice()
-  const size = (group: Field[]) =>
-    widths[group.join("+")] ?? Math.max(...group.map((field) => sizes[field]))
-  if (adaptive && width >= 830 && original.every((group) => group.length === 1)) {
-    for (const first of [
-      "started",
-      "phase",
-      "agent",
-      "machine",
-      "duration",
-      "labels",
-      "links",
-    ] as Field[]) {
-      if (groups.reduce((total, group) => total + size(group) + 8, 16) <= width) break
+  const size = (group: Field[]) => widths[group.join("+")] ?? Math.max(...group.map((field) => sizes[field]))
+  const fit = adaptive && width > 0 && original.every((group) => group.length === 1)
+  // 窄桌面按关联含义排成七列。自定义排序、隐藏或拖宽过的列沿用原布局。
+  if (
+    fit &&
+    width < 970 &&
+    !original.some(([field]) => field !== "title" && field !== "links" && widths[field]) &&
+    original.flat().join() === Object.keys(sizes).join()
+  ) {
+    const narrowGroups: Field[][] = [
+      ["status", "time"],
+      ["origin", "labels"],
+      ["title"],
+      ["phase", "outcome"],
+      ["machine", "agent"],
+      ["duration", "started"],
+      ["links"],
+    ]
+    return { groups: narrowGroups, container, adaptive, toggle, narrow: width < 878 }
+  }
+  if (fit) {
+    const pairs: [Field, Field][] = [
+      ["phase", "outcome"],
+      ["machine", "agent"],
+      ["duration", "started"],
+      ["labels", "time"],
+    ]
+    for (const [first, second] of pairs) {
+      // 标题列会吸收剩余宽度。仅在未手动指定宽度时为它预留约两行的空间。
+      const required = groups.reduce((total, group) => {
+        const preferred = group[0] === "title" && !widths.title ? Math.max(370, size(group)) : size(group)
+        return total + preferred + 8
+      }, 16)
+      if (required <= width) break
       const i = groups.findIndex((group) => group[0] === first)
-      const left = groups[i],
-        right = groups[i + 1]
-      if (
-        !left ||
-        !right ||
-        left.length > 1 ||
-        right.length > 1 ||
-        right.includes("title") ||
-        widths[left[0]] ||
-        widths[right[0]]
-      )
-        continue
-      groups.splice(i, 2, [...left, ...right])
+      const j = groups.findIndex((group) => group[0] === second)
+      if (i < 0 || j <= i || widths[first] || widths[second]) continue
+      // 仅允许最近时间越过关联列，不移动用户重新排序的其他字段。
+      if (j !== i + 1 && !(first === "labels" && j === i + 2 && groups[i + 1][0] === "links")) continue
+      groups[i] = [first, second]
+      groups.splice(j, 1)
     }
   }
-  return { groups, container, adaptive, toggle }
+  return { groups, container, adaptive, toggle, narrow: false }
 }
 
 /** 只推荐撤掉一个条件后能实际找回的任务。 */

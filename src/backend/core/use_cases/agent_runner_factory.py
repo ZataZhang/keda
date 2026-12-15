@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from backend.engines.agent_runner.factories import (
     RecoveryStorageError,
     open_read_only_console_store,
@@ -89,7 +91,13 @@ def create_workflow_execution_service(
     runtime: WorkflowRuntimeContext,
 ) -> WorkflowExecutionService:
     """装配使用现有 Agent、工具和持久账本的节点调度器。"""
+    try:
+        invocation_store = create_console_store()
+    except Exception:  # noqa: BLE001 - 旁路观测故障不得中断执行或回放。
+        logging.getLogger(__name__).warning("工作流调用账本不可用", exc_info=True)
+        invocation_store = None
     return WorkflowExecutionService(
+        invocation_store=invocation_store,
         store=create_workflow_run_store(),
         capabilities=workflow_capability_catalog(),
         executors=create_workflow_capability_executors(runtime),

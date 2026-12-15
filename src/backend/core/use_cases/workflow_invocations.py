@@ -1,0 +1,81 @@
+"""把冻结的工作流尝试与实际进程调用关联，避免使用计划标识推测调用。"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+
+from backend.core.shared.models.workflow import WorkflowNodeAttempt, WorkflowRun
+from backend.core.use_cases.agent_invocation_tracing import (
+    InvocationTimelineRow,
+    InvocationTraceContext,
+    bound_invocation_trace_context,
+    build_invocation_timeline,
+    resolve_invocation_store,
+)
+from backend.core.use_cases.invocation_node import InvocationNode, workflow_node
+
+_logger = logging.getLogger(__name__)
+
+
+def _ledger_id(run: WorkflowRun) -> str:
+    """隔离工作流和普通任务的账本键。"""
+    return f"workflow:{run.run_id}"
+
+
+@contextmanager
+def trace_workflow_attempt(
+    run: WorkflowRun,
+    attempt: WorkflowNodeAttempt,
+    node_id: str,
+    store: object | None,
+) -> Iterator[None]:
+    """绑定一次激活尝试的真实身份，允许同一次尝试产生零到多条调用。"""
+    node = next(node for node in run.frozen_definition.nodes if node.id == node_id)
+    identity = InvocationNode(
+        source="workflow",
+        workflow_id=run.workflow_id,
+        node_id=node.id,
+        capability_id=node.capability,
+        workflow_run_id=run.run_id,
+        execution_id=attempt.execution_id,
+        attempt_id=attempt.attempt_id,
+    )
+    trace = InvocationTraceContext(
+        repo_id=run.repository_id,
+        run_id=_ledger_id(run),
+        issue_number=run.issue_number,
+        store=resolve_invocation_store(store),
+    )
+    with workflow_node(identity), bound_invocation_trace_context(trace if trace.store else None):
+        yield
+
+
+def workflow_invocations(
+    run: WorkflowRun, open_store: Callable[[], object]
+) -> list[InvocationTimelineRow] | None:
+    """读取当前冻结运行的调用；观测不可用时保留原有的执行回放能力。"""
+    try:
+        store = resolve_invocation_store(open_store())
+        if store is None:
+            return None
+        events = store.list_invocation_events(run_id=_ledger_id(run))
+        rows = build_invocation_timeline(
+            [
+                event
+                for event in events
+                if event.repo_id == run.repository_id and event.issue_number == run.issue_number
+            ]
+        )
+        return [
+            row
+            for row in rows
+            if row.node_identity
+            and row.node_identity.source == "workflow"
+            and row.node_identity.workflow_run_id == run.run_id
+            and row.node_identity.workflow_id == run.workflow_id
+        ]
+    except Exception:  # noqa: BLE001 - 旁路观测故障不得中断执行或回放。
+        _logger.warning("无法读取工作流调用账本 %s", run.run_id, exc_info=True)
+        return None

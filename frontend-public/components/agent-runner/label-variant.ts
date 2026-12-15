@@ -1,3 +1,4 @@
+import type { AnomalyType } from "@/lib/api/types";
 // Maps a workflow `agent/*` label to a UI badge variant.
 import type { BadgeVariant } from "@/components/ui/badge";
 
@@ -24,3 +25,11 @@ export function prettyLabel(label: string): string {
   }
   return label;
 }
+
+/** 看板和监控详情共用的异常说明。 */
+export const ANOMALY_DESCRIPTIONS: Record<AnomalyType, string> = {
+  label_pr_mismatch: "关联 PR 已转为 Ready，Issue 标签尚未切到对应阶段",
+  pr_dirty_in_review: "Issue 正在等待审核，但关联 PR 存在合并冲突",
+  dirty_worktree_mismatch: "执行工作区有未提交改动，Issue 标签显示未在运行",
+  event_label_mismatch: "最近一次流程记录与 Issue 当前标签不一致",
+};

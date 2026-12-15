@@ -280,7 +280,8 @@ class TestStartFinish:
                     stdout="",
                     stderr="",
                     reported_model="claude-sonnet-4-5-20250929",
-                    token_usage=TokenUsage(10, 20, 30, 40),
+                    token_usage=TokenUsage(10, 20, 30, 40, reasoning_tokens=7),
+                    session_id="session-71",
                 ),
             )
 
@@ -307,6 +308,11 @@ class TestStartFinish:
             "cache_read_input_tokens": 30,
             "cache_creation_input_tokens": 40,
         }
+        (row,) = build_invocation_timeline(store.events)
+        assert row.token_usage and row.token_usage.total_tokens == 100
+        assert row.reasoning_tokens == 7
+        assert row.session_id == "session-71"
+        assert row.exit_code == 0
         assert finished_detail["token_usage_source"] == MODEL_SOURCE_EXECUTOR_REPORT
         assert isinstance(finished_detail["duration_seconds"], float)
         assert finished_detail["duration_seconds"] >= 0.0
@@ -739,3 +745,27 @@ class TestConcurrencyIsolation:
             assert event.run_id == f"run-issue-{event.issue_number}"
             per_issue[event.issue_number] += 1
         assert per_issue == {7: 40, 9: 40}
+
+
+def test_runner_step_identity_is_scoped_and_legacy_only_inferred() -> None:
+    """原生步骤只覆盖匹配的实际调用，退出作用域或历史缺字段不会升级成精确记录。"""
+    from backend.core.use_cases.invocation_node import read_node, runner_step
+
+    store = _FakeInvocationStore()
+    with bound_invocation_trace_context(_context(store)):
+        with runner_step("implementation"):
+            observed = start_invocation(_request())
+            start_invocation(_request(phase=PHASE_REVIEW))
+        start_invocation(_request())
+        finish_invocation(
+            observed, result=CommandResult(command=("agent",), return_code=0, stdout="", stderr="")
+        )
+    rows = build_invocation_timeline(store.events)
+    assert [row.node_identity.source for row in rows] == ["runner", "unknown", "unknown"]
+    assert rows[0].node_identity.capability_id == "agent.lifecycle"
+    assert rows[0].node_identity.node_id == "implement"
+    assert _details(store)[0]["node_identity"] == _details(store)[-1]["node_identity"]
+    assert read_node({"phase": "implementation"}, "implementation").source == "inferred"
+    assert read_node({}, "implementation").source == "unknown"
+    assert read_node({}, "custom").source == "unknown"
+    assert read_node({"node_identity": {}}, "implementation").source == "unknown"

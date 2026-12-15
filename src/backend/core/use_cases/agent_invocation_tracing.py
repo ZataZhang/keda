@@ -41,12 +41,13 @@ from backend.core.shared.interfaces.runner_console import (
     IInvocationEventStore,
     InvocationEventRecord,
 )
-from backend.core.shared.models.agent_runner import CommandResult
-from backend.core.shared.models.agent_runner_progress import RunProgressEvent
 from backend.core.shared.models.agent_model_observation import (
     AGENT_MODEL_CONFIG_SNAPSHOT_ATTR,
     AgentModelConfigSnapshot,
 )
+from backend.core.shared.models.agent_runner import CommandResult
+from backend.core.shared.models.agent_runner_progress import RunProgressEvent
+from backend.core.shared.models.backlog import TokenUsageTotals
 from backend.core.use_cases.agent_invocation import UnknownProfileError
 from backend.core.use_cases.agent_runner_failure import AgentUnavailableError
 from backend.core.use_cases.agent_runner_lifecycle_progress import (
@@ -54,6 +55,8 @@ from backend.core.use_cases.agent_runner_lifecycle_progress import (
     has_lifecycle_progress_sink,
 )
 from backend.core.use_cases.agent_runner_output_routing import active_issue_log_binding
+from backend.core.use_cases.agent_runner_token_stats import _totals_from_payload
+from backend.core.use_cases.invocation_node import InvocationNode, current_node, read_node
 
 _logger = logging.getLogger(__name__)
 
@@ -483,6 +486,7 @@ class InvocationStartRequest:
     requested_model: str | None = None
     requested_reasoning_effort: str | None = None
     resumed_session_id: str | None = None
+    node_identity: InvocationNode | None = None
 
 
 @dataclass(frozen=True)
@@ -543,7 +547,7 @@ def _append_event(
                 detail_json=json.dumps(detail, ensure_ascii=False, sort_keys=True),
             )
         )
-    except Exception:  # noqa: BLE001 - 旁路观测：任何存储故障都不得影响业务结果。
+    except Exception:  # noqa: BLE001 - 旁路观测故障不得中断执行或回放。
         _logger.warning(
             "Failed to persist agent invocation event (run=%s invocation=%s type=%s).",
             context.run_id,
@@ -572,6 +576,7 @@ def _identity_fields(
         "role": resolve_phase_role(request.phase),
         "executor": sanitize_identifier(request.agent_name, fallback="unknown"),
         "profile": request.profile,
+        "node_identity": asdict(request.node_identity) if request.node_identity else None,
     }
 
 
@@ -612,7 +617,7 @@ def start_invocation(request: InvocationStartRequest) -> InvocationObservation |
     if context is None:
         return None
     phase = request.phase if request.phase in KNOWN_PHASES else PHASE_UNSPECIFIED
-    effective_request = request if phase == request.phase else replace(request, phase=phase)
+    effective_request = replace(request, phase=phase, node_identity=current_node(phase))
     # 消费一次即清空：替代关系只对紧接着的这一次调用成立，不能顺延给后面的调用。
     retry_of = context.pending_retry_of
     retry_reason = context.pending_retry_reason
@@ -782,6 +787,8 @@ def finish_invocation(
         "duration_seconds": duration_seconds,
         "outcome": outcome,
         "exit_code": exit_code,
+        "session_id": sanitize_identifier(getattr(result, "session_id", None), fallback="") or None,
+        "reasoning_tokens": getattr(token_usage, "reasoning_tokens", None),
         "failure_category": failure_category,
         "token_usage": (
             {
@@ -861,6 +868,7 @@ class InvocationTimelineRow:
     finished_at: str | None
     duration_seconds: float | None
     outcome: str
+    node_identity: InvocationNode | None = None
     requested_model: str | None = None
     requested_reasoning_effort: str | None = None
     reported_model: str | None = None
@@ -869,6 +877,10 @@ class InvocationTimelineRow:
     profile: str | None = None
     failure_category: str | None = None
     log_attempt_id: str | None = None
+    token_usage: TokenUsageTotals | None = None
+    reasoning_tokens: int | None = None
+    session_id: str | None = None
+    exit_code: int | None = None
 
 
 def build_invocation_timeline(
@@ -915,11 +927,24 @@ def build_invocation_timeline(
             duration_seconds = None
         log_locator = start_detail.get("log_locator") or finish_detail.get("log_locator")
         model_config_snapshot = finish_detail.get("model_config_snapshot")
+        usage = _totals_from_payload(finish_detail.get("token_usage"))
+        reasoning = finish_detail.get("reasoning_tokens")
+        exit_code = finish_detail.get("exit_code")
         rows.append(
             InvocationTimelineRow(
+                token_usage=usage,
+                reasoning_tokens=(
+                    reasoning
+                    if usage and type(reasoning) is int and 0 <= reasoning <= usage.output_tokens
+                    else None
+                ),
+                session_id=sanitize_identifier(finish_detail.get("session_id"), fallback="")
+                or None,
+                exit_code=exit_code if type(exit_code) is int else None,
                 invocation_id=invocation_id,
                 log_attempt_id=Path(log_locator).name if isinstance(log_locator, str) else None,
                 phase=start_event.phase,
+                node_identity=read_node(start_detail, start_event.phase),
                 role=start_event.role,
                 executor=start_event.agent,
                 retry_of=(str(start_detail["retry_of"]) if start_detail.get("retry_of") else None),

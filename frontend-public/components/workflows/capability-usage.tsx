@@ -1,5 +1,8 @@
 "use client"
 import { useEffect, useState, useRef } from "react"
+import { NodeCalls } from "./node-calls"
+import { linkedInvocations, LinkedInvocations, legacyInvocation } from "./linked-invocations"
+import { describeCall } from "@/lib/invocation-summary"
 import Link from "next/link"
 import { fetchWorkflowRunDetail, fetchWorkflowRuns } from "@/lib/api/workflows"
 import { fetchModelPricingSettings } from "@/lib/api/console"
@@ -10,12 +13,10 @@ import type { WorkflowRunDetail, ModelTokenPricing, TokenUsageTotals } from "@/l
 import { stateName, workflowName } from "./workflow-data"
 import { Button } from "@/components/ui/button"
 
-/** 只按运行时定义归属节点。重试分开计数，费用只归入产出用量的成功调用。 */
-function usageRows(detail: WorkflowRunDetail, capability: string, prices: ModelTokenPricing[]) {
+/** 只按运行时定义归属节点。重试分开计数，优先汇总实际调用费用，旧记录回退到成功尝试的产出用量。 */
+function usageRows(detail: WorkflowRunDetail, prices: ModelTokenPricing[]) {
   const { run, executions, attempts } = detail
-  const nodeIds = new Set(
-    run.frozen_definition.nodes.filter((node) => node.capability === capability).map((node) => node.id)
-  )
+  const nodeIds = new Map(run.frozen_definition.nodes.map((node) => [node.id, node.capability]))
   return executions
     .filter((execution) => nodeIds.has(execution.node_id))
     .flatMap((execution) => {
@@ -28,7 +29,12 @@ function usageRows(detail: WorkflowRunDetail, capability: string, prices: ModelT
         .filter((call) => call.state === "succeeded")
         .sort((a, b) => b.attempt_index - a.attempt_index)[0]
       return calls.map((call) => {
-        const model = usage?.reported_model || call.effective_agent_config?.model
+        const actual = linkedInvocations(detail, call)
+        const measured = actual.filter((row) => row.token_usage)
+        const fees = measured.flatMap((row) => describeCall(row, prices).cost ?? [])
+        const config = call.effective_agent_config
+        const model = (call === last && usage?.reported_model) || config?.model
+        const tokens = call === last ? usage?.totals?.total_tokens : undefined
         const estimate =
           call === last && typeof model === "string" && usage?.totals
             ? estimateModelUsageCost({ [model]: usage.totals }, prices)
@@ -40,18 +46,38 @@ function usageRows(detail: WorkflowRunDetail, capability: string, prices: ModelT
           run,
           call,
           node: execution.node_id,
+          capability: nodeIds.get(execution.node_id)!,
+          actual,
+          tokens: measured.length
+            ? measured.reduce((sum, row) => sum + row.token_usage!.total_tokens, 0)
+            : tokens,
+          configLabel: [
+            config?.agent,
+            typeof model === "string" &&
+              model &&
+              (call === last && usage?.reported_model ? "上报模型 " : "配置模型 ") + model,
+            config?.reasoning_effort && "思考 " + config.reasoning_effort,
+          ]
+            .filter((v) => typeof v === "string" && v)
+            .join(" · "),
           duration: Number.isFinite(duration) && duration >= 0 ? duration : null,
-          cost: estimate?.pricedTokenCount ? estimate.costUsd : null,
+          cost: measured.length
+            ? fees.length
+              ? fees.reduce((a, b) => a + b, 0)
+              : null
+            : estimate?.pricedTokenCount
+              ? estimate.costUsd
+              : null,
         }
       })
     })
 }
 
 /** 打开统计后按当前仓库读取近期轨迹，未闭合与结果未知的尝试不进入成功率。 */
-export function CapabilityUsage({ capability, repo }: { capability: string; repo?: string }) {
+export function useWorkflowReport(repo?: string) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
-  const [day, chooseDay] = useState("")
+
   const active = useRef(true)
   useEffect(() => {
     active.current = true
@@ -88,13 +114,13 @@ export function CapabilityUsage({ capability, repo }: { capability: string; repo
         seen.add(run.run_id)
         try {
           const detail = await fetchWorkflowRunDetail(run.run_id)
-          rows.push(...usageRows(detail, capability, prices))
+          rows.push(...usageRows(detail, prices))
         } catch {
           missing++
         }
       })
       if (!active.current) return
-      if (!append) chooseDay("")
+
       setReport({
         rows: rows.sort((a, b) => Date.parse(b.call.started_at) - Date.parse(a.call.started_at)),
         prices,
@@ -110,7 +136,18 @@ export function CapabilityUsage({ capability, repo }: { capability: string; repo
       if (active.current) setPending(false)
     }
   }
-  const all = report?.rows ?? []
+  const initialLoad = useRef(load)
+  useEffect(() => {
+    void initialLoad.current(false)
+  }, [])
+  return { report, pending, error, load }
+}
+
+/** 展示当前节点的尝试和可追溯用量。 */
+export function CapabilityUsage({ capability, repo }: { capability: string; repo?: string }) {
+  const { report, pending, error, load } = useWorkflowReport(repo)
+  const [day, chooseDay] = useState("")
+  const all = report?.rows.filter((row) => row.capability === capability) ?? []
   const days = new Map<string, { total: number; closed: number; passed: number }>()
   for (const { call } of all) {
     const key = formatLocalDateTime(call.started_at).slice(0, 10)
@@ -124,10 +161,21 @@ export function CapabilityUsage({ capability, repo }: { capability: string; repo
   const closed = rows.filter((row) => ["succeeded", "failed"].includes(row.call.state))
   const success = closed.filter((row) => row.call.state === "succeeded").length
   const times = rows.flatMap((row) => (row.duration === null ? [] : [row.duration]))
+  const tokens = rows.flatMap((row) => (typeof row.tokens === "number" ? [row.tokens] : []))
   const prices = rows.flatMap((row) => (row.cost === null ? [] : [row.cost]))
   return (
     <section className="space-y-2 px-4 text-xs">
-      <Button size="sm" variant="outline" disabled={pending} onClick={() => void load(false)}>
+      <NodeCalls capability={capability} repo={repo ?? ""} />
+      <h3 className="pt-4 text-sm font-semibold">工作流尝试</h3>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={pending}
+        onClick={() => {
+          chooseDay("")
+          void load(false)
+        }}
+      >
         {pending ? "正在读取运行…" : report ? "刷新执行统计" : "查看近期执行统计"}
       </Button>
       {report?.more && (
@@ -176,12 +224,16 @@ export function CapabilityUsage({ capability, repo }: { capability: string; repo
               })}
             </div>
           )}
-          <div className="grid grid-cols-3 gap-2 border-y py-3">
+          <div className="grid grid-cols-2 gap-2 border-y py-3 sm:grid-cols-4">
             {[
               ["成功率", closed.length ? ((100 * success) / closed.length).toFixed(1) + "%" : "—"],
               [
                 "平均耗时",
                 times.length ? (times.reduce((a, b) => a + b, 0) / times.length).toFixed(1) + "s" : "—",
+              ],
+              [
+                "已知 Token",
+                tokens.length ? tokens.reduce((sum, t) => sum + t, 0).toLocaleString("en-US") : "—",
               ],
               ["已知估价", prices.length ? formatUsdCost(prices.reduce((a, b) => a + b, 0)) : "—"],
             ].map(([label, value]) => (
@@ -197,29 +249,55 @@ export function CapabilityUsage({ capability, repo }: { capability: string; repo
             {report.missing ? `${report.missing} 条运行读取失败。` : ""}
             {!report.pricing && "单价加载失败。"}
           </p>
-          <div className="max-h-60 overflow-y-auto">
-            {rows.map(({ run, call, node, duration, cost }) => (
-              <Link
-                className="flex flex-wrap justify-between gap-1 border-b py-2 hover:text-primary"
-                key={call.attempt_id}
-                href={{
-                  pathname: "/app/workflows/",
-                  query: {
-                    repo: run.repository_id,
-                    run: run.run_id,
-                    execution: call.execution_id,
-                    tab: "runs",
-                  },
-                }}
-              >
-                <span>
-                  {workflowName(run.workflow_id)} · {node} · {formatLocalDateTime(call.started_at)}
-                </span>
-                <span>
-                  {stateName(call.state)}　{duration === null ? "—" : duration.toFixed(1) + "s"}　
-                  {cost === null ? "—" : formatUsdCost(cost)}
-                </span>
-              </Link>
+          {!rows.length && <p>已读取的运行中暂无该能力的尝试记录。</p>}
+          <div className="divide-y [overflow-wrap:anywhere]">
+            {rows.map(({ run, call, node, duration, cost, tokens, configLabel, actual }) => (
+              <div className="space-y-1.5 py-3" key={run.run_id + "/" + call.attempt_id}>
+                <Link
+                  className="flex flex-wrap justify-between gap-1 font-medium hover:text-primary"
+                  href={{
+                    pathname: "/app/workflows/",
+                    query: {
+                      repo: run.repository_id,
+                      run: run.run_id,
+                      execution: call.execution_id,
+                      tab: "runs",
+                    },
+                  }}
+                >
+                  <span>
+                    <span className="text-primary">回放 ↗ </span>
+                    {workflowName(run.workflow_id)} · {node} · 尝试 {call.attempt_index} ·{" "}
+                    {formatLocalDateTime(call.started_at)}
+                  </span>
+                  <span>
+                    {stateName(call.state)}　{duration === null ? "—" : duration.toFixed(1) + "s"}　
+                    {cost === null ? "—" : formatUsdCost(cost)}
+                  </span>
+                </Link>
+                <p className="text-muted-foreground">
+                  {run.repository_id} · {configLabel && configLabel + " · "}
+                  {tokens == null ? "Token 未记录" : tokens.toLocaleString("en-US") + " Token"}
+                </p>
+                <LinkedInvocations calls={actual} />
+                <div className="flex flex-wrap gap-3 text-primary">
+                  {run.issue_number != null && (
+                    <Link
+                      href={{
+                        pathname: "/app/dashboard/",
+                        query: {
+                          task: run.repository_id + "#" + run.issue_number,
+                          panel: "timeline",
+                          invocation: legacyInvocation(call.invocation_id),
+                        },
+                      }}
+                    >
+                      #{run.issue_number} ·{" "}
+                      {legacyInvocation(call.invocation_id) ? "查看本次调用" : "执行时间线"}
+                    </Link>
+                  )}
+                </div>
+              </div>
             ))}
           </div>
         </>

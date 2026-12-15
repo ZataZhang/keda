@@ -32,6 +32,7 @@ from backend.core.shared.models.agent_runner import (
 from backend.core.shared.prd_change_log import parse_prd_change_log
 from backend.core.shared.prd_checklist import CHECKBOX_RE, parse_prd_checklist
 from backend.core.shared.prd_machine_contract import PRD_MACHINE_CONTRACT_POINTER
+from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.agent_runner_feedback import (
     PRD_ARCHIVE_OWNERSHIP_RULE,
     RUNNER_OWNED_CHECKLIST_ITEM_RULE,
@@ -505,6 +506,7 @@ def build_closeout_prompt(context: CloseoutPromptContext) -> str:
     )
 
 
+@runner_step("closeout")
 def run_closeout_agent(
     agent_name: str,
     config: AppConfig,

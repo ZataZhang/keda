@@ -14,6 +14,7 @@ from backend.core.shared.models.agent_runner import (
     CommandResult,
     FailureType,
 )
+from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.agent_execution_request import (
     AgentExecutionRequest as AgentExecutionRequest,
 )
@@ -322,7 +323,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
         try:
             if attempt_index == 0:
                 if prompt_override is not None:
-                    with attempt_phases.measure("agent"):
+                    with runner_step("implementation"), attempt_phases.measure("agent"):
                         agent_command_result = run_agent_with_prompt_resilient(
                             selected_agent,
                             prompt_override,
@@ -381,7 +382,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                 recovery_timeout = (
                     config.runner.recovery_timeout_seconds or config.runner.timeout_seconds
                 )
-                with attempt_phases.measure("agent"):
+                with runner_step("fix"), attempt_phases.measure("agent"):
                     agent_command_result = run_agent_with_prompt_resilient(
                         selected_agent,
                         recovery_prompt,

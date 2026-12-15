@@ -2,11 +2,11 @@
 
 import { useEffect, useState, useRef, useCallback } from "react"
 import Link from "next/link"
+import { toast } from "sonner"
 import { fetchProcesses, fetchProcessLog } from "@/lib/api/console"
 import type { RunnerProcessRecord, RunnerProcessKind } from "@/lib/api/types"
 import { useLogSearch } from "@/components/backlog/log-search"
 import { useConsoleFilters } from "@/lib/console-filters"
-import { includesTerms } from "@/lib/console-search"
 import { Badge, type BadgeVariant } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -20,7 +20,7 @@ export const KIND_LABELS: Record<RunnerProcessKind, string> = {
   run_once: "run（单轮）",
   blocked_continue: "blocked-continue",
 }
-const labels = {
+export const processLabels = {
   running: "运行中",
   stopped: "手动停止",
   failed: "异常退出",
@@ -28,7 +28,7 @@ const labels = {
   unknown: "退出码未知",
   none: "无记录",
 }
-const tones: Record<keyof typeof labels, BadgeVariant> = {
+const tones: Record<keyof typeof processLabels, BadgeVariant> = {
   running: "ready",
   stopped: "default",
   failed: "error",
@@ -38,7 +38,7 @@ const tones: Record<keyof typeof labels, BadgeVariant> = {
 }
 
 /** 异常退出与人工停止分别归类，未知退出码不判为成功。 */
-export function processState(record?: RunnerProcessRecord): keyof typeof labels {
+export function processState(record?: RunnerProcessRecord): keyof typeof processLabels {
   if (!record) return "none"
   if (record.status === "running" || record.status === "stopped") return record.status
   if (record.status === "killed") return "failed"
@@ -55,7 +55,7 @@ export function daemonFor(rows: RunnerProcessRecord[], repo: string) {
 /** 统一展示仓库与进程的运行状态。 */
 export function ProcessBadge({ record }: { record?: RunnerProcessRecord }) {
   const status = processState(record)
-  return <Badge variant={tones[status]}>{labels[status]}</Badge>
+  return <Badge variant={tones[status]}>{processLabels[status]}</Badge>
 }
 
 /** 保留最后一次成功快照并标记读取故障，手动刷新使较早的请求失效。 */
@@ -93,66 +93,45 @@ export function useProcessMonitor() {
     status = read("status"),
     repo = read("repo")
   const records = rows ?? []
-  const visible = records.filter(
-    (row) =>
-      (!repo || row.repo_id === repo) &&
-      (!status || status === processState(row)) &&
-      includesTerms(query, [
-        row.repo_id,
-        row.kind,
-        KIND_LABELS[row.kind],
-        String(row.pid),
-        row.process_id,
-        labels[processState(row)],
-      ])
-  )
   const selected = records.find((row) => row.process_id === read("log"))
   return {
     records,
-    visible,
+    read,
+    selected,
+    error,
+    loading: rows === null && !error,
     repo,
     status,
     query,
     ready: rows !== null && !error,
     refresh,
     update,
-    toolbar: (directory = false) => (
+    toolbar: () => (
       <>
         <ConsoleToolbar>
           <Input
             type="search"
-            className="min-w-40 flex-1"
-            aria-label={directory ? "搜索仓库" : "搜索进程"}
-            placeholder={directory ? "搜索仓库、路径或 PID" : "搜索仓库、进程类型或 PID"}
+            className="min-w-52 flex-1"
+            aria-label="搜索仓库"
+            placeholder="搜索仓库、路径或 PID"
             value={query}
             onChange={(e) => update({ q: e.target.value })}
           />
           <NativeSelect
-            aria-label={directory ? "最近 daemon 状态" : "进程状态"}
+            className="w-full @[25rem]:w-auto"
+            aria-label="最近 daemon 状态"
             value={status}
             onChange={(e) => update({ status: e.target.value })}
           >
-            <option value="">{directory ? "全部 daemon 状态" : "全部状态"}</option>
-            {Object.entries(labels)
-              .filter(([key]) => directory || key !== "none")
+            <option value="">全部守护进程状态</option>
+            {Object.entries(processLabels)
+
               .map(([key, label]) => (
                 <option key={key} value={key}>
                   {label}
                 </option>
               ))}
           </NativeSelect>
-          {!directory && (
-            <NativeSelect
-              aria-label="按仓库筛选进程"
-              value={repo}
-              onChange={(e) => update({ repo: e.target.value }, true)}
-            >
-              <option value="">全部仓库</option>
-              {[...new Set([repo, ...records.map((r) => r.repo_id)])].filter(Boolean).map((id) => (
-                <option key={id}>{id}</option>
-              ))}
-            </NativeSelect>
-          )}
           {(query || status || repo) && (
             <Button size="sm" variant="ghost" onClick={() => update({ repo: "", status: "", q: "" })}>
               {repo ? "显示全部仓库" : "清空筛选"}
@@ -186,18 +165,18 @@ export function RepositoryProcesses({ records, repo }: { records: RunnerProcessR
   const { update } = useConsoleFilters()
   const count = records.filter((row) => row.repo_id === repo && row.status === "running").length
   return (
-    <div className="flex flex-wrap items-center gap-2 text-xs">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
       <ProcessBadge record={latest} />
       {latest && (
         <button
-          className="text-primary hover:underline"
+          className="whitespace-nowrap text-muted-foreground hover:text-primary hover:underline"
           onClick={() => update({ log: latest.process_id }, true)}
         >
           日志 · PID {latest.pid}
         </button>
       )}
       <Link
-        className="text-primary hover:underline"
+        className="basis-full text-muted-foreground hover:text-primary hover:underline"
         href={{ pathname: "/app/processes/", query: { repo } }}
       >
         进程 · {count} 运行中 ↗
@@ -207,15 +186,28 @@ export function RepositoryProcesses({ records, repo }: { records: RunnerProcessR
 }
 
 /** 独立日志会话保留历史 PID，重启后展示对应的新 PID。 */
-function ProcessLog({
-  record,
-  running,
-  close,
-}: {
-  record: RunnerProcessRecord
-  running?: RunnerProcessRecord
-  close: () => void
-}) {
+type LogProps = { record: RunnerProcessRecord; running?: RunnerProcessRecord }
+
+/** 仓库列表保留直接打开日志的入口。 */
+function ProcessLog({ record, running, close }: LogProps & { close: () => void }) {
+  return (
+    <Sheet open onOpenChange={(open) => !open && close()}>
+      <SheetContent side="right" className="w-full sm:max-w-2xl">
+        <SheetHeader>
+          <SheetTitle className="text-sm">
+            {record
+              ? `日志：${record.repo_id} / ${KIND_LABELS[record.kind]}（${record.process_id}）`
+              : "日志"}
+          </SheetTitle>
+        </SheetHeader>
+        <ProcessLogContent record={record} running={running} />
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+/** 按进程 ID 续读日志，切换进程时由父组件重置读取位置。 */
+export function ProcessLogContent({ record, running }: LogProps) {
   const id = record.process_id
   const [paused, pause] = useState(false),
     [error, report] = useState("")
@@ -274,51 +266,42 @@ function ProcessLog({
   }, [logContent, search.query])
 
   return (
-    <Sheet open onOpenChange={(open) => !open && close()}>
-      <SheetContent side="right" className="w-full sm:max-w-2xl">
-        <SheetHeader>
-          <SheetTitle className="text-sm">
-            {record
-              ? `日志：${record.repo_id} / ${KIND_LABELS[record.kind]}（${record.process_id}）`
-              : "日志"}
-          </SheetTitle>
-        </SheetHeader>
-        {/* 行首 [HH:MM:SS] 由 runner 机器写入，不含日期/时区，浏览器无法可靠
+    <>
+      {/* 行首 [HH:MM:SS] 由 runner 机器写入，不含日期/时区，浏览器无法可靠
             换算，原样展示不做转换（见 docs/guides/agent-runner.md）。 */}
-        <p className="px-4 pb-2 text-xs text-slate-400">
-          行首时间 [HH:MM:SS] 为 runner 机器的本地墙钟，不含时区，未做浏览器时区换算。
-        </p>
-        <div className="flex flex-wrap items-center gap-3 px-4 text-xs">
-          <ProcessBadge record={record} /> PID {record.pid}
-          {running && running.process_id !== id && <span>当前运行 PID {running.pid}</span>}
-          <Button size="sm" variant="outline" onClick={() => pause(!paused)}>
-            {paused ? "继续跟随" : "暂停跟随"}
-          </Button>
-        </div>
-        <div className="px-4">{search.controls}</div>
-        {error && <p role="alert">{error}</p>}
-        <pre
-          ref={containerRef}
-          className="mx-4 mb-4 h-[80vh] overflow-auto rounded-md bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-100"
+      <p className="px-4 pb-2 text-xs text-slate-400">
+        行首时间 [HH:MM:SS] 为 runner 机器的本地墙钟，不含时区，未做浏览器时区换算。
+      </p>
+      <div className="flex flex-wrap items-center gap-3 px-4 text-xs">
+        <ProcessBadge record={record} /> PID {record.pid}
+        {running && running.process_id !== id && <span>当前运行 PID {running.pid}</span>}
+        <Button size="sm" variant="outline" onClick={() => pause(!paused)}>
+          {paused ? "继续跟随" : "暂停跟随"}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!logContent}
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(logContent)
+              toast.success("已复制当前日志")
+            } catch {
+              toast.error("复制失败，请手动选择日志复制。")
+            }
+          }}
         >
-          {search.output || "（暂无输出）"}
-        </pre>
-      </SheetContent>
-    </Sheet>
-  )
-}
-
-/** 进程记录和仓库列表共用列标题样式。 */
-export function OperationsHeader({ columns }: { columns: string[] }) {
-  return (
-    <thead>
-      <tr className="border-b text-xs text-muted-foreground">
-        {columns.map((label) => (
-          <th scope="col" key={label} className="py-2 pr-3 whitespace-nowrap">
-            {label}
-          </th>
-        ))}
-      </tr>
-    </thead>
+          复制日志
+        </Button>
+      </div>
+      <div className="px-4">{search.controls}</div>
+      {error && <p role="alert">{error}</p>}
+      <pre
+        ref={containerRef}
+        className="mx-4 mb-4 min-h-0 flex-1 overflow-auto rounded-md bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-100"
+      >
+        {search.output || "（暂无输出）"}
+      </pre>
+    </>
   )
 }

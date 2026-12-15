@@ -159,6 +159,7 @@ export function MatchedText({ text, query }: { text: string; query: string }) {
 
 /** 紧凑任务行保留仓库、执行器、状态与耗时。 */
 export function TaskPreview({
+  showStatus,
   task,
   identity,
   query,
@@ -166,6 +167,7 @@ export function TaskPreview({
   onSelect,
 }: {
   task: RuntimeTaskEntry
+  showStatus: boolean
   identity: string
   query: string
   current: boolean
@@ -212,6 +214,7 @@ export function TaskPreview({
           <span className="mr-auto">
             <MatchedText text={identity} query={query} />
           </span>
+          {showStatus && <span>{status.label}</span>}
           {agent && <MatchedText text={agent} query={query} />}
           <span className="tabular-nums">{formatTaskDuration(task.duration_seconds)}</span>
         </span>

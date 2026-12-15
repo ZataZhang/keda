@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ConsoleSearch } from "./console-search"
 import Image from "next/image"
 import Link from "next/link"
@@ -64,26 +64,36 @@ export function AppSidebar() {
   }, [pathname])
   const { theme, setTheme } = useTheme()
   // 收起偏好跨页面、跨刷新记忆：纯展示选择，不影响路由与数据。
-  const [collapsed, setCollapsed] = usePersistedBoolean(CONSOLE_NAV_COLLAPSED_KEY)
+  const [narrow, setNarrow] = useState(false)
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 768px) and (max-width: 1179px)")
+    const sync = () => setNarrow(media.matches)
+    sync()
+    media.addEventListener("change", sync)
+    return () => media.removeEventListener("change", sync)
+  }, [])
+  const [collapsed, setCollapsed] = usePersistedBoolean(CONSOLE_NAV_COLLAPSED_KEY, narrow)
 
   return (
     <aside
       className={cn(
         // 窄屏（<md）侧栏改为顶部整宽导航条，把横向空间让给内容；md 起恢复左侧栏。
         "flex shrink-0 flex-col border-b bg-sidebar transition-[width] duration-200 md:h-full md:min-h-0 md:border-r md:border-b-0",
-        collapsed ? "w-full md:w-14" : "w-full md:w-64"
+        collapsed ? "w-full md:w-[60px]" : "w-full md:w-[184px]"
       )}
     >
       <div
         className={cn(
-          "flex h-14 shrink-0 items-center border-b",
-          collapsed ? "justify-center px-2" : "gap-2 px-4"
+          "flex shrink-0 items-center",
+          collapsed ? "h-14 justify-center gap-1 md:h-auto md:flex-col md:gap-2 md:py-3" : "h-14 gap-1 px-2"
         )}
       >
-        {collapsed ? null : (
+        {collapsed ? (
+          <Image src={kedaAppIcon} alt="KedaCode" unoptimized className="mb-1 hidden size-6 md:block" />
+        ) : (
           <>
             <Image src={kedaAppIcon} alt="" aria-hidden="true" unoptimized className="size-6 shrink-0" />
-            <span className="font-semibold text-sidebar-foreground">KedaCode</span>
+            <span className="text-sm font-semibold text-sidebar-foreground">KedaCode</span>
             <div className="flex-1" />
           </>
         )}
@@ -92,13 +102,13 @@ export function AppSidebar() {
             <Button
               type="button"
               variant="ghost"
-              size={collapsed ? "icon-sm" : "sm"}
+              size="icon-sm"
               className="shrink-0"
               aria-label="选择配色风格"
               title="选择配色风格"
             >
               <Palette className="size-4" />
-              {collapsed ? <span className="sr-only">主题</span> : "主题"}
+              <span className="sr-only">主题</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -124,7 +134,7 @@ export function AppSidebar() {
       </div>
       <nav
         ref={nav}
-        className="flex-1 max-md:flex max-md:min-w-0 max-md:gap-2 max-md:overflow-x-auto max-md:p-2 md:min-h-0 md:overflow-y-auto md:p-3"
+        className="flex-1 max-md:flex max-md:min-w-0 max-md:gap-2 max-md:overflow-x-auto max-md:p-2 md:min-h-0 md:overflow-y-auto md:p-2.5"
       >
         <ConsoleSearch pages={navItems} collapsed={collapsed} />
         <ul className="max-md:flex max-md:gap-1 md:space-y-1">
@@ -138,14 +148,14 @@ export function AppSidebar() {
                 // 收起态的图标对屏幕阅读器仍要可辨：title 同时充当原生悬停提示。
                 title={collapsed ? item.label : undefined}
                 className={cn(
-                  "flex items-center rounded-lg py-2 text-sm font-medium whitespace-nowrap transition-colors max-md:min-w-9",
+                  "flex items-center rounded-md py-2 text-[13px] font-medium whitespace-nowrap transition-colors max-md:min-w-9",
                   collapsed ? "justify-center px-0" : "gap-3 px-3",
                   pathname === item.href || pathname?.startsWith(`${item.href}/`)
-                    ? "bg-sidebar-primary text-sidebar-primary-foreground"
-                    : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                    ? "bg-sidebar-accent text-primary"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
                 )}
               >
-                <item.icon className="size-4" />
+                <item.icon className="size-[18px] shrink-0" />
                 {collapsed ? <span className="sr-only">{item.label}</span> : item.label}
               </Link>
             </li>
