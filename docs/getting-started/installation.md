@@ -237,6 +237,7 @@ Hosted Runner 也可选择启用 Linux 虚拟桌面：`[agent_runner.hosted].des
 ## 排错
 
 - `command -v kc` 没命中：把 `~/.local/bin` 加入 `PATH`，或在新 shell 中重试。
+- 多个 Git 工作树与可编辑安装并存时，`kc --version` 相同也可能加载不同工作树的源码。先用 `command -v kc`（macOS/Linux）或 `Get-Command kc`（Windows PowerShell）查看当前终端的 `kc` 入口。再到目标工作树根目录运行 `uv run python -c "import backend; print(backend.__file__)"`，确认项目环境加载的源码路径。该路径不能确定全局 `kc` 的位置。用 `uv run kc --version` 查看目标项目的版本。
 - macOS GUI 终端未继承 `PATH`：在 shell rc 中显式追加 `export PATH="$HOME/.local/bin:$PATH"`。
 - 安装器报 Python 版本过低：升级到 Python >= 3.11，或使用 `uv python install 3.12` 后重试。
 - `kc` 启动即报 `kc cannot start: the Python module '…' is not installed`：kc 的依赖变了（常见于源码可编辑安装 `git pull` 之后）但运行环境没有重装。按提示里的命令重装即可，例如 uv tool 可编辑安装执行 `uv tool install --reinstall --editable <源码目录>`，在源码仓库自己的 `.venv` 里则执行 `uv sync`。
