@@ -33,6 +33,7 @@ from backend.core.use_cases.agent_daemon_pacing import (
     format_usage_summary,
     next_poll_interval,
 )
+from backend.core.use_cases.supervisor_ci_resume import SupervisorCiResume
 from backend.core.use_cases.agent_runner_merge_queue import (
     process_merge_queue,
     record_merge_queue_outcomes,
@@ -834,14 +835,19 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                 )
                 _run_hosted_issue_log_cleanup(context)
 
-            # Phase 3: 合并队列推进。PR 后监督已完全节点化（工作流的
-            # ``supervisor`` / ``repair_pr`` 节点负责），daemon 只负责按间隔推进
-            # Autopilot 合并队列。
+            # 普通发布没有持久工作流节点，独立接续等待 CI 的监督，不依赖自动合并开关。
             if request.merge_queue_stage is not None and _merge_queue_stage_due(
                 request.merge_queue_stage,
                 context.repo_id,
                 last_merge_queue_monotonic_by_repo,
             ):
+                try:
+                    if disk_admission_gate is None or disk_admission_gate():
+                        SupervisorCiResume(
+                            context, github_client, process_runner, request.agent
+                        ).schedule(execution_slots, execution_ceiling, workflow_issues)
+                except Exception:
+                    _logger.exception("Could not resume CI supervision for '%s'.", context.repo_id)
                 _run_daemon_merge_queue_stage(
                     request,
                     context=context,
