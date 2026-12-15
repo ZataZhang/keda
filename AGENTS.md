@@ -5,6 +5,8 @@
 
 ## Read Order
 
+若仓库根目录存在 `AGENTS.local.md`，先读取本机补充指令，再结合共享规范执行。
+
 任何任务都先读：
 
 1. `docs/ai-standards/index.md` — 规范地图与权威关系
@@ -13,6 +15,10 @@
 
 KedaCode 以 `kc` CLI 为核心，目标是降低每次合格交付的成本，减少中途人工接管。
 涉及功能设计、架构取舍或优先级时，补读 [ROADMAP.md](ROADMAP.md)。具体交付范围以当前 Issue 或 PRD 为准。
+
+## 仓库职责
+
+本仓库负责 kc CLI、本地 Console、Workflow、调度和云服务客户端。账号服务、计费、权益判定和团队存储由云端维护。涉及云端协作、数据同步或跨仓库任务时，先读[跨仓库开发指南](docs/guides/cross-repository-development.md)。核对当前 Git 根目录和目标仓库，公开材料只包含可公开的契约。
 
 ## When To Read Which Standard
 
