@@ -39,6 +39,7 @@ from backend.core.use_cases.agent_runner_prd_delivery_gate import (
     _validate_prd_checklist,
 )
 from backend.core.use_cases.agent_runner_prompt_handoffs import (
+    RECOVERY_CHECKLIST,
     _draft_pr_summary_instruction,
     build_human_review_prompt_line as build_human_review_prompt_line,
     extract_prd_path,
@@ -1000,6 +1001,7 @@ def build_recovery_prompt(
             render_dependency_context_section(worktree_path),
             "Recovery rules:",
             *_VERIFICATION_TRIAGE_RULES,
+            *RECOVERY_CHECKLIST,
             "- Inspect the current worktree and fix the failure.",
             "- Only modify files inside the current worktree.",
             "- Before requesting a commit, re-check project conventions "

@@ -625,6 +625,41 @@ test.describe('runtime board (mocked API)', () => {
     await expect(page.getByTestId('runtime-task-anomalies')).not.toContainText('label_pr_mismatch')
   })
 
+  test('验收超时按本次累计次数展示，原始诊断按需展开', async ({ page }) => {
+    const raw = [
+      'Failed after 7 attempts.',
+      '[kc-recovery-decision] action=uncertain',
+      '原因：诊断后追加 1 次尝试仍失败，停止自动恢复。',
+      '证据：rv_reexec · Realistic Validation item 1 timed out when keda re-ran its command (>300s): `demo serve`. Check where it stalled.',
+      '下一步：排查验收超时，确认检查执行了业务断言并能自行退出。',
+    ].join('\n')
+    await mockBoardApi(page, { tasks: { tasks: [{ ...FAILED_TASK, last_error_summary: raw }] } })
+    await page.goto('/app/dashboard')
+    const row = page.getByTestId('runtime-task-row-keda-main-19')
+    await expect(row).toContainText('RV-1 验收超时（300 秒） · 累计 7 次（含追加 1 次）')
+    await expect(row).not.toContainText('kc-recovery-decision')
+    await row.getByText('Broken Issue').click()
+    const detail = page.getByTestId('recovery-details')
+    await expect(detail).toContainText('验收命令 · demo serve')
+    await expect(detail).toContainText('确认检查执行了业务断言')
+    await expect(detail.locator('details p')).toBeHidden()
+    await detail.getByText('原始诊断').click()
+    await expect(detail.locator('details p')).toHaveText(raw)
+    await page.getByRole('button', { name: '执行时间线', exact: true }).click()
+    await expect(detail).toContainText('累计 7 次（含追加 1 次）')
+    await expect(detail).toContainText('验收命令 · demo serve')
+  })
+
+  test('旧追加失败不把单轮编号和旧故障当作最终结论', async ({ page }) => {
+    const raw = 'Failed after 1 attempts.\n[kc-recovery-decision] action=uncertain\n原因：诊断建议的追加修复仍失败，停止自动恢复。\n证据：missing SDK\n下一步：复核日志。'
+    await mockBoardApi(page, { tasks: { tasks: [{ ...FAILED_TASK, last_error_summary: raw }] } })
+    await page.goto('/app/dashboard')
+    const row = page.getByTestId('runtime-task-row-keda-main-19')
+    await expect(row).toContainText('旧记录未确认最新原因')
+    await expect(row).not.toContainText('累计 1 次')
+    await expect(row).not.toContainText('missing SDK')
+  })
+
   test('long failure details scroll inside the task drawer', async ({ page }) => {
     await mockBoardApi(page, {
       tasks: {

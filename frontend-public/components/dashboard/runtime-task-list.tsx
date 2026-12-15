@@ -8,6 +8,7 @@
 // 单独呈现，避免「列表为空」被读成「一切正常」。
 
 import { matchesRuntimeTask } from "@/lib/runtime-task";
+import { recoveryHeadline, recoverySummary } from "./recovery-summary";
 import { RuntimeTaskExecutor } from "./runtime-task-executor";
 import { TaskLabels } from "./task-labels";
 import { TaskPreview, TaskViews, MatchedText } from "./task-browser";
@@ -703,6 +704,7 @@ function RuntimeTaskRow({
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [reviewPageOpen, setReviewPageOpen] = useState(false);
   const evidenceUrl = task.evidence_video_available ? evidenceVideoUrl(task) : null;
+  const recovery = recoverySummary(task);
   const taskSummary = isQueuedRuntimeTask(task)
     ? isDependencyWaitingRuntimeTask(task)
       ? "本轮尚未开始，等待上游依赖满足。"
@@ -710,7 +712,9 @@ function RuntimeTaskRow({
     : task.status === "blocked"
       ? task.blocking_reason?.trim() || task.status_reason || "查看阻塞原因"
       : task.status === "failed"
-        ? task.failure_reason || task.last_error_summary || task.status_reason || "查看失败原因"
+        ? recovery
+          ? recoveryHeadline(recovery)
+          : task.failure_reason || task.last_error_summary || task.status_reason || "查看失败原因"
         : task.status_reason || "查看任务详情";
   const redundantSummary =
     !query &&

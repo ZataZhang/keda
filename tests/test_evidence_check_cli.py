@@ -155,6 +155,8 @@ def test_check_marks_local_timeout_and_continues_other_items(tmp_path: Path) -> 
     human_output = invocation.output
     assert "TIMEOUT" in human_output
     assert "delivery gate limit is 300s" in human_output
+    assert "assert the result" in human_output
+    assert "resources started by the test" in human_output
     assert "PASSED" in human_output
     assert "Result: 1/2 passed, 1 timed out" in human_output
 

@@ -46,6 +46,7 @@ from backend.core.shared.models.repository_paths import (
     LEGACY_REPOSITORY_STATE_DIR_NAME,
     resolve_repository_state_path,
 )
+from backend.core.use_cases.agent_runner_check_result import CheckFailureSnapshot
 from backend.core.use_cases.agent_runner_evidence_format import (
     VISUAL_EVIDENCE_SUFFIXES,
     collect_evidence_coverage_problems,
@@ -908,10 +909,10 @@ def ensure_validation_commands_pass(
         error_type = (
             ValidationEvidenceError if report.manifest_failures else ValidationCommandFailure
         )
-        raise error_type(
-            report.render_gate_failure(),
-            kind=report.gate_failure_kind,
-        )
+        failure = error_type(report.render_gate_failure(), kind=report.gate_failure_kind)
+        if isinstance(failure, ValidationCommandFailure):
+            failure.timeout_snapshot = report.timeout_snapshot(tree_fingerprint, oracle_digest)
+        raise failure
 
     if newly_passed:
         cache_entries.update(newly_passed)
@@ -938,6 +939,8 @@ def format_validation_evidence_detail(message: str) -> str:
 
 class ValidationCommandFailure(ValidationEvidenceError):
     """标识真实验收命令重跑失败，可交给当前提交的恢复 Agent。"""
+
+    timeout_snapshot: CheckFailureSnapshot | None = None
 
 
 def format_validation_evidence_failure(
