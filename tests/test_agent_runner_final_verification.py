@@ -194,7 +194,7 @@ def test_execution_loop_commits_before_verifier_gate(
     monkeypatch.setattr(verifier_module, "run_verifier_gate", _verify)
     verification_request = _request(tmp_path, verified_sha=None)
 
-    commit_result = execution_loop.run_agent_until_committed(
+    commit_result = execution_loop.run_commit_workflow(
         execution_loop.AgentExecutionRequest(
             selected_agent="codex",
             issue=verification_request.issue,

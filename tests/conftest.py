@@ -894,7 +894,7 @@ def _isolate_github_api_budget(tmp_path_factory: pytest.TempPathFactory) -> Iter
 def _isolate_issue_snapshot_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """把认领快照指到临时家目录，测试不会写进真实的本机状态目录。
 
-    ``_process_ready_issue`` 在认领路径上会追加任务输入快照；不隔离的话，任何驱动该
+    ``run_delivery_graph`` 在认领路径上会追加任务输入快照；不隔离的话，任何驱动该
     处理器的测试都会在开发机真实的 ``~/.kedacode/dataset/`` 下留下假 Issue 的快照。
     显式传入 ``home_path`` 的用例不受影响。
     """

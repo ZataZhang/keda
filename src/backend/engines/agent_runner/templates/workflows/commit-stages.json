@@ -1,0 +1,118 @@
+{
+  "id": "commit-stages",
+  "revision": "builtin-v1",
+  "trigger": "owned_worktree",
+  "nodes": [
+    {
+      "id": "prepare",
+      "name": "确认任务基线",
+      "kind": "tool",
+      "capability": "delivery.prepare",
+      "max_activations": 1000
+    },
+    {
+      "id": "implement",
+      "name": "实现或按失败证据修复",
+      "kind": "agent",
+      "capability": "delivery.implement",
+      "max_activations": 1000
+    },
+    {
+      "id": "check",
+      "name": "仓库验证",
+      "kind": "tool",
+      "capability": "delivery.check",
+      "max_activations": 1000
+    },
+    {
+      "id": "prd",
+      "name": "PRD 交付检查",
+      "kind": "tool",
+      "capability": "delivery.prd",
+      "max_activations": 1000
+    },
+    {
+      "id": "evidence",
+      "name": "验证证据检查",
+      "kind": "tool",
+      "capability": "delivery.evidence",
+      "max_activations": 1000
+    },
+    {
+      "id": "commit",
+      "name": "受控提交和分支检查",
+      "kind": "tool",
+      "capability": "delivery.commit",
+      "max_activations": 1000
+    },
+    {
+      "id": "verifier",
+      "name": "固定提交复验",
+      "kind": "agent",
+      "capability": "delivery.verifier",
+      "max_activations": 1000
+    }
+  ],
+  "edges": [
+    {
+      "source": "prepare",
+      "on_result": "passed",
+      "target": "implement"
+    },
+    {
+      "source": "implement",
+      "on_result": "passed",
+      "target": "check"
+    },
+    {
+      "source": "check",
+      "on_result": "passed",
+      "target": "prd"
+    },
+    {
+      "source": "prd",
+      "on_result": "passed",
+      "target": "evidence"
+    },
+    {
+      "source": "evidence",
+      "on_result": "passed",
+      "target": "commit"
+    },
+    {
+      "source": "commit",
+      "on_result": "passed",
+      "target": "verifier"
+    },
+    {
+      "source": "implement",
+      "on_result": "retry",
+      "target": "implement"
+    },
+    {
+      "source": "check",
+      "on_result": "retry",
+      "target": "implement"
+    },
+    {
+      "source": "prd",
+      "on_result": "retry",
+      "target": "implement"
+    },
+    {
+      "source": "evidence",
+      "on_result": "retry",
+      "target": "implement"
+    },
+    {
+      "source": "commit",
+      "on_result": "retry",
+      "target": "implement"
+    },
+    {
+      "source": "verifier",
+      "on_result": "retry",
+      "target": "implement"
+    }
+  ]
+}

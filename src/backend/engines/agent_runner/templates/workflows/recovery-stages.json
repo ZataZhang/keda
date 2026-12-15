@@ -1,0 +1,37 @@
+{
+  "id": "recovery",
+  "revision": "builtin-v1",
+  "trigger": "issue",
+  "nodes": [
+    {
+      "id": "claim",
+      "name": "核对发布交接",
+      "kind": "tool",
+      "capability": "delivery.claim"
+    },
+    {
+      "id": "reuse",
+      "name": "核验可发布提交",
+      "kind": "tool",
+      "capability": "delivery.reuse"
+    },
+    {
+      "id": "publish",
+      "name": "执行发布子图",
+      "kind": "tool",
+      "capability": "delivery.publish"
+    }
+  ],
+  "edges": [
+    {
+      "source": "claim",
+      "target": "reuse",
+      "on_result": "passed"
+    },
+    {
+      "source": "reuse",
+      "on_result": "passed",
+      "target": "publish"
+    }
+  ]
+}

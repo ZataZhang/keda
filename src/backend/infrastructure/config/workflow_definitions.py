@@ -220,3 +220,26 @@ class JsonWorkflowDefinitionRepository(IWorkflowDefinitionRepository):
 
 
 __all__ = ["JsonWorkflowDefinitionRepository"]
+
+
+def load_delivery_steps(name: str) -> WorkflowDefinition:
+    """只读取包内由持有工作树的执行入口绑定的阶段图。"""
+    if name not in {
+        "commit",
+        "delivery",
+        "rework",
+        "recovery",
+        "blocked",
+        "publication",
+        "prd-rework",
+        "aggregate",
+        "discussion",
+        "validation",
+    }:
+        raise ValueError(f"未知交付图：{name}")
+    path = (
+        files("backend.engines.agent_runner.templates")
+        .joinpath("workflows")
+        .joinpath(f"{name}-stages.json")
+    )
+    return WorkflowDefinition.model_validate_json(path.read_text(encoding="utf-8"))

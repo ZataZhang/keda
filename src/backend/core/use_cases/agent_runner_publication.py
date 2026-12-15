@@ -669,7 +669,7 @@ def _handoff_published_pr(
     run_supervisor: bool,
 ) -> None:
     """持有监督权后公布交接状态，避免值守线程抢跑并覆盖标签。"""
-    from backend.core.use_cases.agent_runner_supervisor import _run_supervisor_with_repair_loop
+    from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
 
     issue = request.issue
     config = request.config
@@ -714,7 +714,7 @@ def _handoff_published_pr(
         supervisor_agent = resolve_supervisor_agent(
             issue, supervisor_config, "auto", fallback_agent=request.selected_agent
         )
-        _run_supervisor_with_repair_loop(
+        start_published_pr_supervision(
             issue=issue,
             worktree_path=request.worktree_path,
             config=supervisor_config,
@@ -741,6 +741,7 @@ def _finish_implementation_publication(
     publish_stage: PublishStage = PublishStage.NORMAL,
     direct_pr_label: str | None = None,
     repo_id: str | None = None,
+    recovered: bool = False,
 ) -> None:
     """完成新实现的发布流程（完整路径）。
 
@@ -753,6 +754,7 @@ def _finish_implementation_publication(
     6. 启动 PR 后监督循环（或直接进入 review 标签）
 
     Args:
+        recovered: 复用旧提交时不能沿用实现阶段的验证基线。
         issue: Issue 对象
         worktree_path: worktree 目录
         config: 应用配置
@@ -793,104 +795,140 @@ def _finish_implementation_publication(
         github_client=github_client,
     )
 
-    # 步骤 0: 评论实现完成信息
-    github_client.comment_issue(
-        issue.number,
-        build_implementation_complete_comment(
-            agent=selected_agent,
-            branch=expected_branch,
-            head_sha=after_sha,
-            verification_results=verification_results,
-            attempt_results=commit_result.attempt_results,
-        ),
-    )
-
-    # 步骤 2: verifier 前已经尽力发布 Draft PR；再次 push 确认当前分支可见。
-    # 后续 reviewer 修复也通过 push_callback 走同一条路径，并先清除旧 verifier 标签。
-    push_request = _PushChangesRequest(
-        issue=issue,
-        worktree_path=worktree_path,
-        config=config,
-        github_client=github_client,
-        process_runner=process_runner,
-        expected_branch=expected_branch,
-    )
-    _push_changes_with_recovery_context(push_request)
-    record_active_loop_memory_fact({"submission_status": "pushed"})
-
-    push_callback = _make_push_callback(push_request)
-
-    # 步骤 3: 审核后仅对改变的 HEAD 重新取 RV 与 verifier 结论（快速通道跳过）。
     final_verification_request = FinalVerificationRequest(
         issue=issue,
         worktree_path=worktree_path,
         config=config,
         process_runner=process_runner,
         selected_agent=selected_agent,
-        verified_sha=after_sha,
+        verified_sha=None if recovered else after_sha,
         verifier_verdict=commit_result.verifier_verdict,
         publish_stage=publish_stage,
         repo_id=repo_id,
     )
-    reviewed_pr = _review_verify_create_pr_with_takeover_handoff(
-        _PublicationReviewRequest(
-            verification_request=final_verification_request,
-            github_client=github_client,
-            expected_branch=expected_branch,
-            verification_results=verification_results,
-            push_callback=push_callback,
-            content_generator=content_generator,
-        )
-    )
-    if reviewed_pr is None:
-        # 人工接管（Issue #278）：交班已完成，发布流程到此为止。
-        record_active_loop_memory_fact({"publication_status": "submitted_unpublished"})
-        return
-    if _publish_verified_pr(reviewed_pr) is False:
-        # PR 已被外部合并/关闭或 HEAD 漂移：不切换 Issue 标签、不启动后续阶段。
-        record_active_loop_memory_fact({"publication_status": "external_state_changed"})
-        return
-    record_active_loop_memory_fact(
-        {
-            "publication_status": "published",
-            "pr_url": reviewed_pr.pr_url,
-            "published_head_sha": get_head_sha(worktree_path, process_runner),
-        }
-    )
 
-    # 直发标签的消费点：Draft PR 已确认（同仓、同 Issue 分支、同 head、正文带指认本
-    # Issue 的 `kc:direct-pr` marker）才移除标签。放在 workflow 标签切换之前——删除
-    # 失败时 Issue 仍停在 running，下一轮认领会确认同一个 PR 并只补清理，而不是重复
-    # 构建或重复建 PR。
-    consume_label_after_publication(
-        DirectPrLabelPublicationRequest(
-            github_client=github_client,
-            issue_number=issue.number,
-            direct_pr_label=direct_pr_label,
-            candidate=DirectPrPublicationCandidate(
-                branch=reviewed_pr.branch, head=get_head_sha(worktree_path, process_runner)
+    push_callback: Callable[[], None] | None = None
+    reviewed_pr: _VerifiedPrPublication | None = None
+    published = False
+
+    def push() -> str:
+        nonlocal push_callback
+        # 步骤 0: 评论实现完成信息
+        github_client.comment_issue(
+            issue.number,
+            build_implementation_complete_comment(
+                agent=selected_agent,
+                branch=expected_branch,
+                head_sha=after_sha,
+                verification_results=verification_results,
+                attempt_results=commit_result.attempt_results,
             ),
-            pr_url=reviewed_pr.pr_url,
         )
-    )
 
-    _handoff_published_pr(
-        final_verification_request,
-        github_client,
-        reviewed_pr.branch,
-        run_supervisor=_should_run_post_pr_supervisor(config, publish_stage, issue.number),
-    )
+        # 步骤 2: verifier 前已经尽力发布 Draft PR；再次 push 确认当前分支可见。
+        # 后续 reviewer 修复也通过 push_callback 走同一条路径，并先清除旧 verifier 标签。
+        push_request = _PushChangesRequest(
+            issue=issue,
+            worktree_path=worktree_path,
+            config=config,
+            github_client=github_client,
+            process_runner=process_runner,
+            expected_branch=expected_branch,
+        )
+        _push_changes_with_recovery_context(push_request)
+        record_active_loop_memory_fact({"submission_status": "pushed"})
 
-    if direct_pr_label is not None:
-        complete_direct_pr_round(github_client, issue)
+        push_callback = _make_push_callback(push_request)
 
-    _logger.info(
-        "Published Issue #%d from %s at %s after implementation head %s.",
-        issue.number,
-        reviewed_pr.branch,
-        get_head_sha(worktree_path, process_runner),
-        after_sha,
+        # 步骤 3: 审核后仅对改变的 HEAD 重新取 RV 与 verifier 结论（快速通道跳过）。
+        return "passed"
+
+    def review() -> str:
+        nonlocal reviewed_pr
+        if push_callback is None:
+            raise RuntimeError("尚未完成推送。")
+        reviewed_pr = _review_verify_create_pr_with_takeover_handoff(
+            _PublicationReviewRequest(
+                verification_request=final_verification_request,
+                github_client=github_client,
+                expected_branch=expected_branch,
+                verification_results=verification_results,
+                push_callback=push_callback,
+                content_generator=content_generator,
+            )
+        )
+        if reviewed_pr is None:
+            # 人工接管（Issue #278）：交班已完成，发布流程到此为止。
+            record_active_loop_memory_fact({"publication_status": "submitted_unpublished"})
+            return "closed"
+        return "passed"
+
+    def publish() -> str:
+        nonlocal published
+        if reviewed_pr is None:
+            raise RuntimeError("缺少已审核的 PR。")
+        if _publish_verified_pr(reviewed_pr) is False:
+            # PR 已被外部合并/关闭或 HEAD 漂移：不切换 Issue 标签、不启动后续阶段。
+            record_active_loop_memory_fact({"publication_status": "external_state_changed"})
+            return "closed"
+        record_active_loop_memory_fact(
+            {
+                "publication_status": "published",
+                "pr_url": reviewed_pr.pr_url,
+                "published_head_sha": get_head_sha(worktree_path, process_runner),
+            }
+        )
+
+        # 直发标签的消费点：Draft PR 已确认（同仓、同 Issue 分支、同 head、正文带指认本
+        # Issue 的 `kc:direct-pr` marker）才移除标签。放在 workflow 标签切换之前——删除
+        # 失败时 Issue 仍停在 running，下一轮认领会确认同一个 PR 并只补清理，而不是重复
+        # 构建或重复建 PR。
+        consume_label_after_publication(
+            DirectPrLabelPublicationRequest(
+                github_client=github_client,
+                issue_number=issue.number,
+                direct_pr_label=direct_pr_label,
+                candidate=DirectPrPublicationCandidate(
+                    branch=reviewed_pr.branch, head=get_head_sha(worktree_path, process_runner)
+                ),
+                pr_url=reviewed_pr.pr_url,
+            )
+        )
+
+        published = True
+        return "passed"
+
+    from backend.core.use_cases.workflow_bound_steps import DeliveryTarget, run_bound_steps
+
+    run_bound_steps(
+        "publication",
+        {"push": push, "review": review, "publish": publish},
+        request=DeliveryTarget(issue, worktree_path, repo_id, expected_branch, after_sha),
     )
+    if not published or reviewed_pr is None:
+        return
+    from backend.core.use_cases.workflow_bound_steps import after_delivery
+
+    def handoff() -> None:
+        _handoff_published_pr(
+            final_verification_request,
+            github_client,
+            reviewed_pr.branch,
+            run_supervisor=_should_run_post_pr_supervisor(config, publish_stage, issue.number),
+        )
+
+        if direct_pr_label is not None:
+            complete_direct_pr_round(github_client, issue)
+
+        _logger.info(
+            "Published Issue #%d from %s at %s after implementation head %s.",
+            issue.number,
+            reviewed_pr.branch,
+            get_head_sha(worktree_path, process_runner),
+            after_sha,
+        )
+
+    after_delivery(handoff)
 
 
 def _finish_existing_commit_publication_from_request(
@@ -963,119 +1001,18 @@ def _finish_existing_commit_publication(
         repo_id: 稳定仓库标识（Issue #278），透传给 verdict 发布前的
             merged/HEAD 复核；``None`` 时复核照常但过期结论不落闸。
     """
-    verification_results = commit_result.verification_results
-    head_sha = get_head_sha(worktree_path, process_runner)
-    record_active_loop_memory_fact(
-        {
-            "head_sha": head_sha,
-            "verification_status": (
-                "passed"
-                if verification_results
-                and all(result.return_code == 0 for result in verification_results)
-                else "incomplete_or_failed"
-            ),
-        }
-    )
-    _persist_verified_stage_before_publication(
+    _finish_implementation_publication(
         issue=issue,
         worktree_path=worktree_path,
         config=config,
-        process_runner=process_runner,
-        commit_result=commit_result,
-        publish_stage=publish_stage,
-        repo_id=repo_id,
-        github_client=github_client,
-    )
-
-    # 步骤 1: 评论实现完成信息（attempt_results 会显示 recovered=True）
-    github_client.comment_issue(
-        issue.number,
-        build_implementation_complete_comment(
-            agent=selected_agent,
-            branch=expected_branch,
-            head_sha=head_sha,
-            verification_results=verification_results,
-            attempt_results=commit_result.attempt_results,
-        ),
-    )
-
-    # 步骤 2: verifier 前已经尽力发布 Draft PR；再次 push 确认当前分支可见。
-    push_request = _PushChangesRequest(
-        issue=issue,
-        worktree_path=worktree_path,
-        config=config,
+        selected_agent=selected_agent,
         github_client=github_client,
         process_runner=process_runner,
         expected_branch=expected_branch,
-    )
-    _push_changes_with_recovery_context(push_request)
-    record_active_loop_memory_fact({"submission_status": "pushed"})
-
-    push_callback = _make_push_callback(push_request)
-
-    # 步骤 3: 复用提交也要审核，并在最终 HEAD 上取得复核结论（快速通道跳过）。
-    final_verification_request = FinalVerificationRequest(
-        issue=issue,
-        worktree_path=worktree_path,
-        config=config,
-        process_runner=process_runner,
-        selected_agent=selected_agent,
-        verified_sha=None,
-        verifier_verdict=commit_result.verifier_verdict,
+        commit_result=commit_result,
+        content_generator=content_generator,
         publish_stage=publish_stage,
+        direct_pr_label=direct_pr_label,
         repo_id=repo_id,
-    )
-    reviewed_pr = _review_verify_create_pr_with_takeover_handoff(
-        _PublicationReviewRequest(
-            verification_request=final_verification_request,
-            github_client=github_client,
-            expected_branch=expected_branch,
-            verification_results=verification_results,
-            push_callback=push_callback,
-            content_generator=content_generator,
-        )
-    )
-    if reviewed_pr is None:
-        # 人工接管（Issue #278）：交班已完成，恢复发布流程到此为止。
-        record_active_loop_memory_fact({"publication_status": "submitted_unpublished"})
-        return
-    if _publish_verified_pr(reviewed_pr) is False:
-        # PR 已被外部合并/关闭或 HEAD 漂移：不切换 Issue 标签、不启动后续阶段。
-        record_active_loop_memory_fact({"publication_status": "external_state_changed"})
-        return
-    record_active_loop_memory_fact(
-        {
-            "publication_status": "published",
-            "pr_url": reviewed_pr.pr_url,
-            "published_head_sha": get_head_sha(worktree_path, process_runner),
-        }
-    )
-    # 恢复路径同样只在确认同次 PR 之后消费标签（判据与完整路径完全一致）。
-    consume_label_after_publication(
-        DirectPrLabelPublicationRequest(
-            github_client=github_client,
-            issue_number=issue.number,
-            direct_pr_label=direct_pr_label,
-            candidate=DirectPrPublicationCandidate(
-                branch=reviewed_pr.branch, head=get_head_sha(worktree_path, process_runner)
-            ),
-            pr_url=reviewed_pr.pr_url,
-        )
-    )
-
-    _handoff_published_pr(
-        final_verification_request,
-        github_client,
-        reviewed_pr.branch,
-        run_supervisor=_should_run_post_pr_supervisor(config, publish_stage, issue.number),
-    )
-
-    if direct_pr_label is not None:
-        complete_direct_pr_round(github_client, issue)
-
-    _logger.info(
-        "Recovered publication for Issue #%d from %s at %s.",
-        issue.number,
-        reviewed_pr.branch,
-        get_head_sha(worktree_path, process_runner),
+        recovered=True,
     )

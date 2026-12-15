@@ -85,16 +85,11 @@ def test_shutdown_during_unparseable_review_keeps_issue_running(
             verification_results=[],
         )
 
-    def _run_with_agent_fallback(*, process_for_agent, **kwargs: object) -> str:
-        process_for_agent(agent="codex")
-        return "codex"
-
-    monkeypatch.setattr(runtime, "_process_running_publish_recovery", _run_review_stage)
-    monkeypatch.setattr(runtime, "run_issue_with_agent_fallback", _run_with_agent_fallback)
+    monkeypatch.setattr(runtime, "run_publication_recovery_graph", _run_review_stage)
     routed_runner = _OutputRoutedProcessRunner(_ShutdownReviewRunner(), lambda _chunk: None)
     reset_agent_daemon_stopping()
     try:
-        exit_code = runtime._process_single_issue(
+        exit_code = runtime.run_issue_workflow(
             issue,
             "running_publish_recovery",
             repo_path=tmp_path,
@@ -142,15 +137,10 @@ def test_shutdown_does_not_swallow_a_real_environment_block(
         mark_agent_daemon_stopping()
         raise DependencyEnvironmentBlockedError("Missing host dependency.", ())
 
-    def _run_with_agent_fallback(*, process_for_agent, **_kwargs: object) -> str:
-        process_for_agent(agent="codex")
-        return "codex"
-
-    monkeypatch.setattr(runtime, "_process_running_publish_recovery", _raise_environment_block)
-    monkeypatch.setattr(runtime, "run_issue_with_agent_fallback", _run_with_agent_fallback)
+    monkeypatch.setattr(runtime, "run_publication_recovery_graph", _raise_environment_block)
     reset_agent_daemon_stopping()
     try:
-        exit_code = runtime._process_single_issue(
+        exit_code = runtime.run_issue_workflow(
             issue,
             "running_publish_recovery",
             repo_path=tmp_path,

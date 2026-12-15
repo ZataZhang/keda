@@ -565,7 +565,7 @@ def finalize_verifier_takeover(
 ) -> None:
     """取消确认后的交班：PR fresh-read、清理过期标签、转 review 并补人工待办、写交接评论。
 
-    调用点在 ``_process_ready_issue`` / ``_process_blocked_resolution`` 捕获
+    调用点在 ``run_delivery_graph`` / ``run_blocked_graph`` 捕获
     :class:`VerifierCancelledByHumanError` 处——此时进程树已终止、控制行已
     ``taken_over``（gate 内 ``confirm_takeover`` 完成 CAS + 落闸）。本函数只做
     GitHub 侧事实的收敛，逐段 best-effort，任何一步失败都**不上抛**：闸门与

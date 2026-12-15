@@ -138,6 +138,19 @@ class WorkflowDefinitionService:
         """
         return self.get(repository_root, workflow_id)[0]
 
+    def builtin(self, template_id: str) -> WorkflowDefinition:
+        """只读加载随包模板，避免仓库同名定义遮蔽内置默认。
+
+        Args:
+            template_id: 随包模板标识。
+
+        Returns:
+            已通过能力目录校验的定义。
+        """
+        definition = self._repository.get_builtin_template(template_id)
+        validate_workflow_definition(definition, self._capabilities)
+        return definition
+
     def create(self, request: CreateWorkflowRequest) -> WorkflowDefinition:
         """从只读内置模板创建独立仓库副本。
 
@@ -154,7 +167,7 @@ class WorkflowDefinitionService:
             )
         ):
             raise FileExistsError(f"工作流 ID {request.workflow_id} 已存在。")
-        builtin_definition = self._repository.get_builtin_template(request.template_id)
+        builtin_definition = self.builtin(request.template_id)
         copied_definition = WorkflowDefinition.model_validate(
             builtin_definition.model_dump(mode="json")
             | {"id": request.workflow_id, "revision": "pending"}

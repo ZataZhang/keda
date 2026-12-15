@@ -14,6 +14,7 @@ import pytest
 
 from backend.core.shared.models.agent_runner import AppConfig, RepositoryRunContext
 from backend.core.use_cases.daemon_execution_slots import DaemonExecutionSlots
+from tests.workflow_queue_support import stub_queue_implementation
 from tests.conftest import FakeGitHubClient
 from tests.test_agent_runner_orchestrate import _make_ready_issue, _preflight_ok_runner
 
@@ -105,16 +106,15 @@ def test_run_once_fills_only_free_slots_and_skips_in_flight_issues(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """上限 3、本机已有 #1 在跑：只再领 2 个，且绝不再领 #1，提交后立即返回。"""
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     release_event = threading.Event()
     started_issue_numbers: list[int] = []
 
-    def _blocking_process_ready_issue(*, issue, **_kwargs: object) -> None:
+    def _blocking_implementation(*, issue, **_kwargs: object) -> None:
         started_issue_numbers.append(issue.number)
         release_event.wait(_WAIT_SECONDS)
 
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", _blocking_process_ready_issue)
+    stub_queue_implementation(monkeypatch, _blocking_implementation)
     slots = DaemonExecutionSlots(REPO_ID)
     slots.submit(1, lambda: 0 if release_event.wait(_WAIT_SECONDS) else 1)
     fake_client = FakeGitHubClient()
@@ -137,12 +137,10 @@ def test_run_once_counts_in_flight_when_running_label_lags(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """GitHub 上数到 0 个 running（标签还没写上），本机在执行数仍计入上限。"""
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     release_event = threading.Event()
-    monkeypatch.setattr(
-        orchestrate,
-        "_process_ready_issue",
+    stub_queue_implementation(
+        monkeypatch,
         lambda **_kwargs: release_event.wait(_WAIT_SECONDS) and None,
     )
     slots = DaemonExecutionSlots(REPO_ID)
@@ -170,16 +168,15 @@ def test_daemon_backfills_a_new_issue_while_a_long_issue_is_running(
 ) -> None:
     """上限 2：#1 一直在跑时，下一次轮询领取新进入就绪队列的 #2；#3 等空位。"""
     import backend.core.use_cases.run_agent_daemon as daemon_module
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     release_event = threading.Event()
     started_issue_numbers: list[int] = []
 
-    def _blocking_process_ready_issue(*, issue, **_kwargs: object) -> None:
+    def _blocking_implementation(*, issue, **_kwargs: object) -> None:
         started_issue_numbers.append(issue.number)
         release_event.wait(_WAIT_SECONDS)
 
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", _blocking_process_ready_issue)
+    stub_queue_implementation(monkeypatch, _blocking_implementation)
     monkeypatch.setattr(daemon_module, "process_prd_rework_issues", lambda **_kwargs: None)
 
     fake_client = FakeGitHubClient()

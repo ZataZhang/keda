@@ -399,9 +399,16 @@ def create_prd_from_issue(
     Raises:
         Exception: 当 PRD 生成、写入、commit 或发布失败时，原样抛出异常。
     """
+    prepared = prepare_issue_prd(request, github_client)
+    return publish_issue_prd(request, github_client, prepared)
+
+
+def prepare_issue_prd(
+    request: CreatePrdFromIssueRequest, github_client: IGitHubClient
+) -> PreparedPrd:
+    """生成待交付的 PRD，保留原有文本用于写入前复核。"""
     issue = request.issue
     repo_path = request.repo_path
-    labels_config = request.config.labels
     # PRD 落地基准目录：提供 worktree 时写入 worktree（再 commit 进 issue 分支 +
     # 开 draft PR）；否则写入主仓库目录（仅生成、不发布——供隔离单测）。
     base_path = request.worktree_path or repo_path
@@ -417,7 +424,6 @@ def create_prd_from_issue(
             raise ValueError("工作流 PRD 必须位于目标工作树的 tasks/pending 目录。")
         prd_path.parent.mkdir(parents=True, exist_ok=True)
     existing_prd_text = _extract_existing_prd_text(prd_path)
-    is_rewrite = bool(existing_prd_text)
 
     comments = github_client.list_issue_comments(issue.number)
     gc_config = request.generated_content_config
@@ -427,7 +433,7 @@ def create_prd_from_issue(
             raise ValueError("生成后 PRD 已被修改，需要重新生成。")
         prd_text = prepared.text
         prd_source = prepared.source
-        is_rewrite = bool(prepared.previous_text)
+        existing_prd_text = prepared.previous_text
     elif gc_config is not None and gc_config.enabled:
         gc_context = build_prd_context(
             issue=issue,
@@ -450,6 +456,30 @@ def create_prd_from_issue(
         prd_text = _build_fallback_prd(issue)
         prd_source = "fallback"
 
+    return PreparedPrd(
+        prd_path.relative_to(base_path.resolve()).as_posix(),
+        prd_text,
+        prd_source,
+        existing_prd_text,
+    )
+
+
+def publish_issue_prd(
+    request: CreatePrdFromIssueRequest, github_client: IGitHubClient, prepared: PreparedPrd
+) -> Path:
+    """确认 PRD 基线后发布工单分支，最后写回正文、标签和评论。"""
+    issue = request.issue
+    labels_config = request.config.labels
+    base_path = (request.worktree_path or request.repo_path).resolve()
+    prd_path = (base_path / prepared.relative_path).resolve()
+    if not prd_path.is_relative_to(base_path) or _extract_existing_prd_text(prd_path) not in {
+        prepared.previous_text,
+        prepared.text,
+    }:
+        raise ValueError("生成后 PRD 已被修改或路径越界，需要重新生成。")
+    prd_text = prepared.text
+    prd_source = prepared.source
+    is_rewrite = bool(prepared.previous_text)
     prd_path.write_text(prd_text, encoding="utf-8")
     _logger.info("%s PRD at %s", "Rewrote" if is_rewrite else "Created", prd_path)
 
@@ -479,7 +509,7 @@ def create_prd_from_issue(
     labels_to_add = ["source/prd"]
     if request.queue_ready:
         labels_to_add.append(labels_config.ready)
-        if prepared is not None:
+        if request.prepared is not None:
             labels_to_remove.append(labels_config.running)
 
     github_client.edit_issue_labels(

@@ -17,6 +17,8 @@ relabels or generates the PRD itself.
 from __future__ import annotations
 
 import logging
+from backend.core.shared.interfaces.workflow import WorkflowIssueActiveError
+from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -185,6 +187,7 @@ def process_deliberation_issues(
     max_issues: int = 1,
     stale_rounds_before_hint: int = 3,
     clock: Callable[[], float] = time.monotonic,
+    repo_id: str | None = None,
     issue_admission_check: Callable[[], bool] | None = None,
 ) -> None:
     """Drive one Phase 0 pass over Issues labelled ``agent/deliberate``.
@@ -247,12 +250,16 @@ def process_deliberation_issues(
             # 引用的 PRD 文件头部回填，否则 PRD 的 ``deliberate`` 覆盖不会生效。
             issue = attach_prd_lifecycle_overrides(issue, repo_path)
             _process_single_deliberation_issue(
+                repo_path=repo_path,
+                repo_id=repo_id,
                 issue=issue,
                 config=config,
                 github_client=github_client,
                 transcript_runner=transcript_runner,
                 stale_rounds_before_hint=stale_rounds_before_hint,
             )
+        except (WorkflowIssueActiveError, WorkflowOutcomeUnknownError) as exc:
+            _logger.warning("讨论 #%d 正被处理或需要核对：%s", issue.number, exc)
         except Exception as exc:  # noqa: BLE001 - isolate per-Issue failures.
             _logger.exception("Deliberation phase failed for Issue #%d", issue.number)
             _mark_deliberation_failed(
@@ -269,7 +276,7 @@ def process_deliberation_issues(
             )
 
 
-def run_deliberation_phase(
+def dispatch_discussion_workflows(
     *,
     repo_path: Path,
     config: AppConfig,
@@ -283,6 +290,7 @@ def run_deliberation_phase(
     """执行一个仓库的 Phase 0，并隔离该阶段的异常。"""
     try:
         process_deliberation_issues(
+            repo_id=repo_id,
             repo_path=repo_path,
             config=config,
             github_client=github_client,
@@ -297,6 +305,8 @@ def run_deliberation_phase(
 
 def _process_single_deliberation_issue(
     *,
+    repo_path: Path,
+    repo_id: str | None,
     issue: IssueSummary,
     config: AppConfig,
     github_client: IGitHubClient,
@@ -352,26 +362,44 @@ def _process_single_deliberation_issue(
     )
 
     deliberate_selection = resolve_lifecycle_model_selection("deliberate", config, issue=issue)
-    result = run_agent_deliberation(
-        request=request,
-        config=deliberation_config,
-        transcript_runner=transcript_runner,
-        event_sink=_record_event,
-        target_repo_path=_repo_path_from_config(config),
-        output_view=None,
-        synthesis_prompt_builder=_build_question_list_synthesis_prompt,
-        model_selection=deliberate_selection,
-    )
+    from backend.core.use_cases.workflow_bound_steps import DeliveryTarget, run_bound_steps
 
-    include_soft_hint = next_cycle >= stale_rounds_before_hint
-    comment_body = _format_question_list_comment(
-        result.recommendation or _format_fallback_question_list(result),
-        cycle=next_cycle,
-        issue_comments_count_after_post=len(comments) + 1,
-        include_soft_hint=include_soft_hint,
-        label_config=config.labels,
+    result = None
+
+    def discuss() -> str:
+        nonlocal result
+        result = run_agent_deliberation(
+            request=request,
+            config=deliberation_config,
+            transcript_runner=transcript_runner,
+            event_sink=_record_event,
+            target_repo_path=_repo_path_from_config(config),
+            output_view=None,
+            synthesis_prompt_builder=_build_question_list_synthesis_prompt,
+            model_selection=deliberate_selection,
+        )
+
+        return "passed"
+
+    def ask() -> str:
+        if result is None:
+            raise RuntimeError("讨论未生成回复。")
+        include_soft_hint = next_cycle >= stale_rounds_before_hint
+        comment_body = _format_question_list_comment(
+            result.recommendation or _format_fallback_question_list(result),
+            cycle=next_cycle,
+            issue_comments_count_after_post=len(comments) + 1,
+            include_soft_hint=include_soft_hint,
+            label_config=config.labels,
+        )
+        github_client.comment_issue(issue.number, comment_body)
+        return "passed"
+
+    run_bound_steps(
+        "discussion",
+        {"discuss": discuss, "ask": ask},
+        request=DeliveryTarget(issue, repo_path, repo_id),
     )
-    github_client.comment_issue(issue.number, comment_body)
 
 
 def _format_fallback_question_list(result) -> str:

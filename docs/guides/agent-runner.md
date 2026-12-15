@@ -1400,7 +1400,7 @@ git branch -d issue-<number>
 
 ### 显式配置工作流
 
-默认 `kc run` 与 daemon 继续执行现有生命周期管线。需要按定义执行时，可显式使用 `kc run --issue <N> --workflow <id>`；该入口只接受单个 Issue，不能与 PRD 路径、队列轮询或 `--fast-merge` / `--direct-pr` 旧旁路旗标组合。FAST / DIRECT 的原有语义只适用于旧入口，工作流模式必须在定义中表达所需步骤。
+普通 ready 工单由 `kc run` 与 daemon 按工单覆盖、仓库默认、内置 `delivery` 的顺序选择。未设置时无需创建仓库文件。需要按定义执行时，可显式使用 `kc run --issue <N> --workflow <id>`；该入口只接受单个 Issue，不能与 PRD 路径、队列轮询或 `--fast-merge` / `--direct-pr` 旧旁路旗标组合。FAST / DIRECT 的原有语义只适用于旧入口，工作流模式必须在定义中表达所需步骤。
 
 `kc workflow` 提供内置模板复制、节点增改、连接、校验、运行查询与续跑。完整命令、revision 冲突处理和 Console 的只读查看方式见[可配置工作流指南](configurable-workflows.md)。
 

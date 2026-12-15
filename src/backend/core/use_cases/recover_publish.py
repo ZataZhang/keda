@@ -395,7 +395,7 @@ def _recover_publish_issue_owned(
     """
     from backend.core.use_cases.agent_runner_git import has_changes
     from backend.core.use_cases.agent_runner_supervisor import (
-        _run_supervisor_with_repair_loop,
+        start_published_pr_supervision,
     )
     from backend.core.use_cases.run_agent_once import (
         get_head_sha,
@@ -735,7 +735,7 @@ def _recover_publish_issue_owned(
                 )
                 raise dirty_exc
 
-            _run_supervisor_with_repair_loop(
+            start_published_pr_supervision(
                 issue=issue,
                 worktree_path=worktree_path,
                 config=config,

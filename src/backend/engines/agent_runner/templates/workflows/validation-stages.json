@@ -1,0 +1,26 @@
+{
+  "id": "validation",
+  "revision": "builtin-v1",
+  "trigger": "issue",
+  "nodes": [
+    {
+      "id": "check",
+      "name": "核对验收项和当前提交",
+      "kind": "tool",
+      "capability": "delivery.check"
+    },
+    {
+      "id": "audit",
+      "name": "同步验证标签和审计记录",
+      "kind": "tool",
+      "capability": "delivery.audit"
+    }
+  ],
+  "edges": [
+    {
+      "source": "check",
+      "target": "audit",
+      "on_result": "passed"
+    }
+  ]
+}

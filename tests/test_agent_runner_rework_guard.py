@@ -1,7 +1,7 @@
 """Tests for guarding post-PR rework claims on running issues.
 
 Covers ``_guard_running_issue_is_rework`` stale-head rejection and
-``_process_running_rework`` blocking when the rework worktree is gone."""
+``run_rework_graph`` blocking when the rework worktree is gone."""
 
 from __future__ import annotations
 
@@ -64,11 +64,11 @@ def test_guard_running_issue_is_rework_rejects_stale_head() -> None:
     assert marker is None
 
 
-def test_process_running_rework_blocks_when_worktree_missing(
+def test_run_rework_graph_blocks_when_worktree_missing(
     tmp_path: Path,
 ) -> None:
     """Missing rework worktree must transition Issue to blocked with recovery note."""
-    from backend.core.use_cases.agent_runner_orchestrate import _process_running_rework
+    from backend.core.use_cases.agent_runner_orchestrate import run_rework_graph
 
     config = AppConfig()
     issue = IssueSummary(
@@ -100,7 +100,7 @@ def test_process_running_rework_blocks_when_worktree_missing(
         action="repair_pr_branch",
     )
 
-    _process_running_rework(
+    run_rework_graph(
         issue=issue,
         repo_path=tmp_path,
         config=AppConfig(worktree=WorktreeConfig(path_command=f"echo {missing_path}")),
@@ -172,7 +172,7 @@ def test_running_rework_publishes_repair_in_shared_path_and_keeps_rebase_refresh
     expected_outer_publications: int,
 ) -> None:
     """running 修复不重复发布，rebase 仍保留原有外层刷新。"""
-    import backend.core.use_cases.agent_runner_issue_handlers as issue_handlers
+    import backend.core.use_cases.workflow_rework as issue_handlers
 
     config = AppConfig()
     issue = IssueSummary(
@@ -211,7 +211,7 @@ def test_running_rework_publishes_repair_in_shared_path_and_keeps_rebase_refresh
         lambda **kwargs: publications.append(kwargs),
     )
 
-    issue_handlers._process_running_rework(
+    issue_handlers.run_rework_graph(
         issue=issue,
         repo_path=tmp_path,
         config=config,

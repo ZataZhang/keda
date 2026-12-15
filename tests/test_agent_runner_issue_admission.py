@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -15,6 +15,7 @@ from tests.conftest import FakeGitHubClient, FakeProcessRunner
 
 @pytest.mark.parametrize(("admitted", "expected_exit_code"), [(False, 0), (True, 17)])
 def test_process_issue_respects_optional_admission_check(
+    monkeypatch: pytest.MonkeyPatch,
     admitted: bool,
     expected_exit_code: int,
 ) -> None:
@@ -39,12 +40,15 @@ def test_process_issue_respects_optional_admission_check(
         labels=("agent/ready",),
     )
     issue_processor = Mock(return_value=17)
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_orchestration_runtime.run_issue_workflow",
+        issue_processor,
+    )
 
     exit_code = _process_issue_if_admitted(
         issue,
         "ready",
         request=request,
-        process_issue=issue_processor,
         github_client=github_client,
         process_runner=process_runner,
     )
@@ -54,6 +58,8 @@ def test_process_issue_respects_optional_admission_check(
         issue_processor.assert_called_once_with(
             issue,
             "ready",
+            selection=ANY,
+            prd_target=False,
             github_client=github_client,
             process_runner=process_runner,
         )

@@ -20,9 +20,6 @@ from backend.core.use_cases.agent_runner_dependencies import (
     mark_dependency_waiting,
     parse_dependency_marker,
 )
-from backend.core.use_cases.agent_runner_issue_admission import (
-    _process_issue_if_admitted,
-)
 from backend.core.use_cases.agent_runner_lifecycle import (
     LifecycleEventType,
     _parse_detail,
@@ -173,6 +170,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
 
         try:
             runtime.process_validation_gate(
+                repo_id=request.repo_id,
                 repo_path=repo_path,
                 config=config,
                 github_client=github_client,
@@ -473,27 +471,13 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             )
         for issue, issue_kind in issues_to_process:
             selected_agent = runtime.choose_agent(issue, config, agent)
-            workflow_preview = ""
-            if issue_kind == "ready" and not request.prd_target:
-                from backend.core.use_cases.agent_runner_factory import (
-                    create_workflow_definition_service,
-                )
-                from backend.core.use_cases.workflow_selection import resolve_issue_workflow
+            from backend.core.use_cases.workflow_selection import select_queue_workflow
 
-                try:
-                    selection = resolve_issue_workflow(
-                        repository_root=repo_path,
-                        config=config,
-                        issue=issue,
-                        github_client=github_client,
-                        definition_service=create_workflow_definition_service(),
-                    )
-                    if selection is not None:
-                        workflow_preview = (
-                            f" workflow={selection.definition.id} source={selection.source}"
-                        )
-                except Exception as selection_error:  # noqa: BLE001 - 预览明确显示冲突。
-                    workflow_preview = f" workflow-selection-error={selection_error}"
+            try:
+                selection = select_queue_workflow(request, issue, issue_kind)
+                workflow_preview = f" workflow={selection.definition.id} source={selection.source}"
+            except Exception as selection_error:  # noqa: BLE001 - 预览明确显示冲突。
+                workflow_preview = f" workflow-selection-error={selection_error}"
             _logger.info(
                 "DRY RUN: would process Issue #%d (%s) with %s: %s [priority=%s]%s",
                 issue.number,
@@ -543,11 +527,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
         run_history_store=run_history_store,
         progress_callback=request.progress_callback,
         process_kwargs=process_kwargs,
-        process_issue=partial(
-            _process_issue_if_admitted,
-            request=request,
-            process_issue=runtime._process_single_issue,
-        ),
+        request=request,
     )
     process_routed = partial(_process_routed_issue, routing=routing)
 

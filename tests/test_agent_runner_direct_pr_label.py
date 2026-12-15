@@ -273,7 +273,7 @@ def test_batch_claims_resolve_their_own_stage(
     monkeypatch.setattr(handlers, "_finish_implementation_publication", _fake_finish)
 
     for number in (11, 12):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_issue(number, body="Example body"),
             repo_path=Path("."),
             config=config_with_review_disabled(),
@@ -350,7 +350,7 @@ def test_prd_anchored_issue_is_refused_before_the_agent_runs(
     )
 
     with pytest.raises(DirectPrNotEligibleError) as error:
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_issue(labels=("agent/ready", "direct-pr"), body=_PRD_ANCHORED_BODY),
             repo_path=Path("."),
             config=config_with_review_disabled(),
@@ -587,7 +587,7 @@ def test_label_survives_an_execution_failure(
     _patch_ready_handler(monkeypatch, run_agent=_crash)
 
     with pytest.raises(RuntimeError):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_issue(labels=("agent/ready", "direct-pr")),
             repo_path=Path("."),
             config=config_with_review_disabled(),
@@ -613,7 +613,7 @@ def test_claim_loser_neither_establishes_a_stage_nor_consumes(
     monkeypatch.setattr(handlers, "arbitrate_first_claim", _lose)
 
     with pytest.raises(ClaimArbitrationLost):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_issue(labels=("agent/ready", "direct-pr")),
             repo_path=Path("."),
             config=config_with_review_disabled(),
@@ -629,13 +629,13 @@ def test_claim_loser_neither_establishes_a_stage_nor_consumes(
 
 def test_publication_consumes_the_label_on_both_recovery_paths() -> None:
     """首跑发布与「已有本地 commit」恢复发布都必须消费标签，漏一条就会重复直发。"""
-    for factory in (
-        publication._finish_implementation_publication,
-        publication._finish_existing_commit_publication,
-    ):
-        source = inspect.getsource(factory)
-        assert "consume_label_after_publication(" in source, f"{factory.__name__} 没有消费直发标签"
-        assert "direct_pr_label" in source, f"{factory.__name__} 没有接收待消费标签名"
+    shared = inspect.getsource(publication._finish_implementation_publication)
+    recovery = inspect.getsource(publication._finish_existing_commit_publication)
+    assert "_finish_implementation_publication(" in recovery
+    assert "direct_pr_label=direct_pr_label" in recovery
+    assert shared.count("consume_label_after_publication(") == 1
+    assert "direct_pr_label=direct_pr_label" in shared
+    assert shared.index("_publish_verified_pr(") < shared.index("consume_label_after_publication(")
 
 
 # ---------------------------------------------------------------------------
@@ -909,7 +909,7 @@ def _patch_ready_handler(
     *,
     run_agent: Any,
 ) -> None:
-    """把 ``_process_ready_issue`` 的 worktree / git / agent 调用打桩。
+    """把 ``run_delivery_graph`` 的 worktree / git / agent 调用打桩。
 
     本组测试要证的是「认领后确立档位 → 发布后消费标签」这条跨机器协议，而不是 agent
     执行本身，因此只保留标签读写、认领仲裁与档位解析这些真实环节。
@@ -919,7 +919,7 @@ def _patch_ready_handler(
     monkeypatch.setattr(handlers, "get_head_sha", lambda *a, **k: _HEAD)
     monkeypatch.setattr(handlers, "get_current_branch", lambda *a, **k: _BRANCH)
     monkeypatch.setattr(handlers, "_reuse_existing_local_commit", lambda *a, **k: None)
-    monkeypatch.setattr(run_agent_execution_loop, "execute_agent_request", run_agent)
+    monkeypatch.setattr(run_agent_execution_loop, "run_commit_with_diagnosis", run_agent)
     monkeypatch.setattr(
         handlers,
         "arbitrate_first_claim",

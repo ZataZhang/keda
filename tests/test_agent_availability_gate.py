@@ -253,7 +253,7 @@ def test_ready_issue_entry_blocks_before_claim(
     monkeypatch.setattr(handlers, "arbitrate_first_claim", _claim)
 
     def _run_entry() -> None:
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=issue,
             repo_path=Path("."),
             config=config,

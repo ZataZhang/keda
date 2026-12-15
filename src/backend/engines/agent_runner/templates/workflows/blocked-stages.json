@@ -1,0 +1,48 @@
+{
+  "id": "blocked",
+  "revision": "builtin-v1",
+  "trigger": "issue",
+  "nodes": [
+    {
+      "id": "claim",
+      "name": "核对解阻认领",
+      "kind": "tool",
+      "capability": "delivery.claim"
+    },
+    {
+      "id": "prepare",
+      "name": "校验工作树和续作上下文",
+      "kind": "tool",
+      "capability": "delivery.prepare"
+    },
+    {
+      "id": "implement",
+      "name": "执行提交子图",
+      "kind": "tool",
+      "capability": "delivery.implement"
+    },
+    {
+      "id": "publish",
+      "name": "执行发布子图",
+      "kind": "tool",
+      "capability": "delivery.publish"
+    }
+  ],
+  "edges": [
+    {
+      "source": "claim",
+      "target": "prepare",
+      "on_result": "passed"
+    },
+    {
+      "source": "prepare",
+      "on_result": "passed",
+      "target": "implement"
+    },
+    {
+      "source": "implement",
+      "on_result": "passed",
+      "target": "publish"
+    }
+  ]
+}

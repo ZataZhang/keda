@@ -1,4 +1,4 @@
-"""Tests for the ``run_agent_until_committed`` escalation ladder.
+"""Tests for the ``run_commit_workflow`` escalation ladder.
 
 Covers the Fix Agent / Recovery Agent escalation and the timeout
 budget each stage runs under."""
@@ -21,7 +21,7 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.use_cases.run_agent_execution_loop import (
     AgentExecutionRequest,
-    execute_agent_request,
+    run_commit_with_diagnosis,
 )
 from backend.core.use_cases.run_agent_once import MaxRetriesExceededError
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
@@ -31,7 +31,7 @@ from tests.support.agent_runner import (
 )
 
 
-def test_run_agent_until_committed_enters_recovery_after_timeout(
+def test_run_commit_workflow_enters_recovery_after_timeout(
     tmp_path: Path,
 ) -> None:
     """TimeoutExpired during agent execution should be caught and retried."""
@@ -79,7 +79,7 @@ def test_run_agent_until_committed_enters_recovery_after_timeout(
     )
 
     with pytest.raises(MaxRetriesExceededError):
-        execute_agent_request(
+        run_commit_with_diagnosis(
             AgentExecutionRequest(
                 selected_agent="claude",
                 issue=issue,
@@ -155,7 +155,7 @@ def test_run_fix_agent_falls_back_to_timeout_seconds(tmp_path: Path) -> None:
     assert fake_runner.timeouts == [100]
 
 
-def test_run_agent_until_committed_calls_fix_agent_before_recovery(
+def test_run_commit_workflow_calls_fix_agent_before_recovery(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Staged verification failure should trigger Fix Agent before full recovery."""
@@ -254,7 +254,7 @@ def test_run_agent_until_committed_calls_fix_agent_before_recovery(
     )
 
     with caplog.at_level(logging.INFO, logger="backend.core.use_cases.run_agent_once"):
-        result = execute_agent_request(
+        result = run_commit_with_diagnosis(
             AgentExecutionRequest(
                 selected_agent="claude",
                 issue=issue,
@@ -275,7 +275,7 @@ def test_run_agent_until_committed_calls_fix_agent_before_recovery(
     assert "Fix Agent repaired staged verification failure for Issue #1" in caplog.text
 
 
-def test_run_agent_until_committed_skips_fix_agent_when_disabled(
+def test_run_commit_workflow_skips_fix_agent_when_disabled(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """fix_agent_enabled=False should escalate staged failures without a Fix Agent."""
@@ -345,7 +345,7 @@ def test_run_agent_until_committed_skips_fix_agent_when_disabled(
 
     with caplog.at_level(logging.INFO, logger="backend.core.use_cases.run_agent_once"):
         with pytest.raises(MaxRetriesExceededError):
-            execute_agent_request(
+            run_commit_with_diagnosis(
                 AgentExecutionRequest(
                     selected_agent="claude",
                     issue=issue,
@@ -365,7 +365,7 @@ def test_run_agent_until_committed_skips_fix_agent_when_disabled(
     assert "Starting Fix Agent" not in caplog.text
 
 
-def test_run_agent_until_committed_recovery_uses_recovery_timeout_seconds(
+def test_run_commit_workflow_recovery_uses_recovery_timeout_seconds(
     tmp_path: Path,
 ) -> None:
     """Recovery agent invocations should use recovery_timeout_seconds."""
@@ -433,7 +433,7 @@ def test_run_agent_until_committed_recovery_uses_recovery_timeout_seconds(
     )
 
     with pytest.raises(MaxRetriesExceededError):
-        execute_agent_request(
+        run_commit_with_diagnosis(
             AgentExecutionRequest(
                 selected_agent="claude",
                 issue=issue,

@@ -252,7 +252,7 @@ def test_checkpoint_uncommitted_progress_survives_archived_prd(tmp_path: Path) -
     assert not run_git(worktree_path, "status", "--porcelain").strip()
 
 
-def test_process_ready_issue_continues_from_partial_commit(
+def test_run_delivery_graph_continues_from_partial_commit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """已有部分提交但门禁未过时，应重跑 agent 续作（带 continuation prompt），不硬失败。"""
@@ -275,13 +275,13 @@ def test_process_ready_issue_continues_from_partial_commit(
 
     captured: dict[str, object] = {}
 
-    def _fake_run_agent_until_committed(**kwargs: object) -> AgentCommitResult:
+    def _fake_run_commit_workflow(**kwargs: object) -> AgentCommitResult:
         captured["called"] = True
         captured["prompt_override"] = getattr(kwargs.get("request"), "prompt_override", None)
         return AgentCommitResult(verification_results=[], attempt_results=[])
 
     monkeypatch.setattr(
-        run_agent_execution_loop, "execute_agent_request", _fake_run_agent_until_committed
+        run_agent_execution_loop, "run_commit_with_diagnosis", _fake_run_commit_workflow
     )
 
     finish_called: dict[str, bool] = {}
@@ -291,7 +291,7 @@ def test_process_ready_issue_continues_from_partial_commit(
 
     monkeypatch.setattr(handlers, "_finish_implementation_publication", _fake_finish)
 
-    handlers._process_ready_issue(
+    handlers.run_delivery_graph(
         issue=issue,
         repo_path=Path("."),
         config=config_with_review_disabled(worktree_path),
@@ -307,10 +307,10 @@ def test_process_ready_issue_continues_from_partial_commit(
     assert finish_called.get("yes") is True
 
 
-def test_process_ready_issue_checkpoints_on_failure(
+def test_run_delivery_graph_checkpoints_on_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """run_agent_until_committed 耗尽重试时，应 checkpoint 在途进度后再抛出。"""
+    """run_commit_workflow 耗尽重试时，应 checkpoint 在途进度后再抛出。"""
     from backend.core.use_cases import agent_runner_issue_handlers as handlers
     from backend.core.use_cases import run_agent_execution_loop, run_agent_once
     from backend.core.use_cases.run_agent_once import MaxRetriesExceededError
@@ -327,7 +327,7 @@ def test_process_ready_issue_checkpoints_on_failure(
     def _raise_max(**_kwargs: object) -> None:
         raise MaxRetriesExceededError([])
 
-    monkeypatch.setattr(run_agent_execution_loop, "execute_agent_request", _raise_max)
+    monkeypatch.setattr(run_agent_execution_loop, "run_commit_with_diagnosis", _raise_max)
 
     checkpoint_called: dict[str, object] = {}
 
@@ -345,7 +345,7 @@ def test_process_ready_issue_checkpoints_on_failure(
     monkeypatch.setattr(run_agent_once, "checkpoint_uncommitted_progress", _fake_checkpoint)
 
     with pytest.raises(MaxRetriesExceededError):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=issue,
             repo_path=Path("."),
             config=config_with_review_disabled(worktree_path),
@@ -515,7 +515,7 @@ def test_next_claim_reflows_latest_handoff_record_into_continuation_prompt(
 ) -> None:
     """rv-2 真实链路：Issue 评论 → marker 解析 → latest-wins → 截断 → continuation prompt。
 
-    本 PRD 的主要收益跨的就是这条 claim 边界，所以取证必须走 ``_process_ready_issue``
+    本 PRD 的主要收益跨的就是这条 claim 边界，所以取证必须走 ``run_delivery_graph``
     的真实入口，而不是直接调用 prompt 构造函数：上一轮耗尽时写下的交接记录，要能被
     接手的新 claim 从 Issue 上读回并注入 prompt；同时过期记录与 agent 的 claim 评论
     都不能混进来。
@@ -559,16 +559,16 @@ def test_next_claim_reflows_latest_handoff_record_into_continuation_prompt(
 
     captured: dict[str, object] = {}
 
-    def _fake_run_agent_until_committed(**kwargs: object) -> AgentCommitResult:
+    def _fake_run_commit_workflow(**kwargs: object) -> AgentCommitResult:
         captured["prompt_override"] = getattr(kwargs.get("request"), "prompt_override", None)
         return AgentCommitResult(verification_results=[], attempt_results=[])
 
     monkeypatch.setattr(
-        run_agent_execution_loop, "execute_agent_request", _fake_run_agent_until_committed
+        run_agent_execution_loop, "run_commit_with_diagnosis", _fake_run_commit_workflow
     )
     monkeypatch.setattr(handlers, "_finish_implementation_publication", lambda **k: None)
 
-    handlers._process_ready_issue(
+    handlers.run_delivery_graph(
         issue=issue,
         repo_path=Path("."),
         config=config_with_review_disabled(worktree_path),
@@ -612,16 +612,16 @@ def test_next_claim_without_any_handoff_record_continues_without_context(
 
     captured: dict[str, object] = {}
 
-    def _fake_run_agent_until_committed(**kwargs: object) -> AgentCommitResult:
+    def _fake_run_commit_workflow(**kwargs: object) -> AgentCommitResult:
         captured["prompt_override"] = getattr(kwargs.get("request"), "prompt_override", None)
         return AgentCommitResult(verification_results=[], attempt_results=[])
 
     monkeypatch.setattr(
-        run_agent_execution_loop, "execute_agent_request", _fake_run_agent_until_committed
+        run_agent_execution_loop, "run_commit_with_diagnosis", _fake_run_commit_workflow
     )
     monkeypatch.setattr(handlers, "_finish_implementation_publication", lambda **k: None)
 
-    handlers._process_ready_issue(
+    handlers.run_delivery_graph(
         issue=issue,
         repo_path=Path("."),
         config=config_with_review_disabled(worktree_path),

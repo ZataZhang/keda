@@ -309,7 +309,7 @@ def test_ready_handler_records_snapshot_after_claim_and_before_agent_starts(monk
     )
 
     with pytest.raises(Exception):  # noqa: B017 - 只关心事件顺序，不关心中止后的错误包装
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_label_issue(),
             repo_path=Path("."),
             config=config_with_review_disabled(),
@@ -332,7 +332,7 @@ def test_claim_loser_writes_no_snapshot(monkeypatch) -> None:
     monkeypatch.setattr(handlers, "arbitrate_first_claim", lose)
 
     with pytest.raises(ClaimArbitrationLost):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_label_issue(),
             repo_path=Path("."),
             config=config_with_review_disabled(),
@@ -379,7 +379,7 @@ def test_ready_handler_continues_after_snapshot_failure(
     )
 
     with caplog.at_level(logging.WARNING), pytest.raises(_StopAfterAgentStarted):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_label_issue(),
             repo_path=Path("."),
             config=config_with_review_disabled(),

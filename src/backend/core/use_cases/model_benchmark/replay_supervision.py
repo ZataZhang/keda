@@ -117,14 +117,29 @@ def run_supervision(request, runner_factory) -> dict:
             }
         else:
             from backend.core.use_cases import agent_runner_supervisor as supervisor
-            from backend.core.use_cases.pr_supervision_nodes import PrSupervisionDecision
+            from backend.core.use_cases.pr_supervision_nodes import (
+                DECISION_APPROVED,
+                PrSupervisionDecision,
+            )
 
             approval = PrSupervisionDecision(
-                decision=supervisor.DECISION_APPROVED,
+                decision=DECISION_APPROVED,
                 head_sha=client.pr.head_sha,
                 pr_branch=client.pr.branch,
             )
-            stack.enter_context(patch.object(supervisor, "evaluate_pr_supervision_once", review))
+            # 冻结包可能仍由旧监督循环调用模型，新版改由工作流能力调用。
+            if hasattr(supervisor, "start_published_pr_supervision"):
+                stack.enter_context(
+                    patch(
+                        "backend.engines.agent_runner.workflow_capability_supervision."
+                        "evaluate_pr_supervision_once",
+                        review,
+                    )
+                )
+            else:
+                stack.enter_context(
+                    patch.object(supervisor, "evaluate_pr_supervision_once", review)
+                )
             stack.enter_context(
                 patch.object(
                     daemon.DaemonExecutionSlots, "submit", lambda self, number, callback: callback()

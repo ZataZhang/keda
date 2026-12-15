@@ -31,6 +31,7 @@ class PrdReworkRequest:
     process_runner: IProcessRunner
     content_generator: IContentGenerator | None = None
     max_issues: int = 1
+    repo_id: str | None = None
 
 
 @dataclass(frozen=True)

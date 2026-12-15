@@ -107,7 +107,7 @@ def test_fresh_dependency_stops_ready_handler_before_publication(monkeypatch) ->
         handlers, "arbitrate_first_claim", lambda **_kwargs: SimpleNamespace(comment_id=91)
     )
     with pytest.raises(DirectPrNotEligibleError, match="unresolved dependencies"):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_issue(body="snapshot without dependency"),
             repo_path=Path("."),
             config=config_with_review_disabled(),
@@ -134,7 +134,7 @@ def test_claim_loser_cannot_write_a_round_checkpoint(monkeypatch) -> None:
 
     monkeypatch.setattr(handlers, "arbitrate_first_claim", lose)
     with pytest.raises(ClaimArbitrationLost):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_issue(),
             repo_path=Path("."),
             config=config_with_review_disabled(),

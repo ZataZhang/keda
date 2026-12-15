@@ -32,7 +32,7 @@ from backend.core.use_cases.agent_runner_closeout import (
 )
 from backend.core.use_cases.run_agent_execution_loop import (
     AgentExecutionRequest,
-    execute_agent_request,
+    run_commit_with_diagnosis,
 )
 from backend.core.use_cases.run_agent_once import MaxRetriesExceededError
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
@@ -220,8 +220,8 @@ def _tick_checklist_and_touch_source(worktree_path: Path) -> None:
 
 
 def _run_loop(worktree_path: Path, config: AppConfig, fake_runner: FakeProcessRunner):
-    """Drive ``execute_agent_request`` against the closeout fixture."""
-    return execute_agent_request(
+    """Drive ``run_commit_with_diagnosis`` against the closeout fixture."""
+    return run_commit_with_diagnosis(
         AgentExecutionRequest(
             selected_agent="claude",
             issue=_make_issue(),
@@ -443,7 +443,7 @@ def test_substantive_gate_failures_never_reach_the_closeout_layer(tmp_path: Path
     fake_runner = _CloseoutScenarioRunner(worktree_path, _tick_checklist_with_change_log)
 
     with pytest.raises(MaxRetriesExceededError) as error_info:
-        execute_agent_request(
+        run_commit_with_diagnosis(
             AgentExecutionRequest(
                 selected_agent="claude",
                 issue=issue,

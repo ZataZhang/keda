@@ -1,27 +1,17 @@
-"""Issue 状态处理器：按 Issue 所处状态分派到对应的处理路径。
-
-本模块承接原先落在 ``agent_runner_orchestrate.py`` 的四个分派处理器：
-
-- :func:`_process_ready_issue` —— 新 Issue → 完整 Agent 执行 → 评审 → 发布
-- :func:`_process_running_rework` —— 已运行 Issue → 检出 rework 标记 → 修复 → 评审
-- :func:`_process_running_publish_recovery` —— 已运行 Issue → 有本地 commit → 直接评审 → 发布
-- :func:`_process_blocked_resolution` —— ``agent/blocked`` Issue → 在既有 worktree 上继续解阻
-
-调用方是 :mod:`backend.core.use_cases.agent_runner_orchestration_runtime` 的
-派发层；它按名字从 ``agent_runner_orchestrate`` 的命名空间取这些处理器与协作者
-（见 :data:`RUNTIME_DEPENDENCY_NAMES` 与
-``agent_runner_orchestrate._orchestration_runtime_module``），因此本模块的
-运行时依赖保持可替换：orchestrate 在每次派发前把它们同步过来。
-"""
+"""绑定内置交付、恢复和返修图的工单操作。"""
 
 from __future__ import annotations
+from backend.core.use_cases.workflow_rework import run_rework_graph
 
-from backend.core.use_cases.agent_runner_events import rework_request_key
+
+from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
+from backend.core.use_cases.workflow_selection import WorkflowSelection
+from backend.core.use_cases.workflow_bound_steps import DeliveryTarget, run_bound_steps
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 
 import logging
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -89,29 +79,19 @@ from backend.core.use_cases.agent_runner_recovery_selection import (
     finish_direct_pr_handoff,
     resolve_recovery_selection,
 )
-from backend.core.use_cases.agent_runner_rework import build_missing_worktree_comment
-from backend.core.use_cases.agent_runner_supervisor import _run_supervisor_with_repair_loop
 from backend.core.use_cases.agent_runner_validation import (
     ValidationEvidenceError,
-    publish_validation_evidence_best_effort,
 )
 from backend.core.use_cases.agent_runner_workflow import (
     transition_issue_workflow_state,
 )
 from backend.core.use_cases.agent_runner_worktree_branch import _ensure_worktree_branch
 from backend.core.use_cases.agent_runner_worktree_probe import _find_worktree_path_for_issue
-from backend.core.use_cases.pr_supervisor import (
-    execute_rebase,
-    execute_repair,
-)
-from backend.core.use_cases.pr_supervisor_findings import _load_previous_findings
-from backend.core.use_cases.pr_supervisor_messages import build_rebase_repair_complete_comment
 from backend.core.use_cases.run_agent_once import (
     choose_agent,
     create_or_reuse_worktree,
     get_head_sha,
     resolve_implementation_model_selection,
-    resolve_repair_agent,
 )
 
 _logger = logging.getLogger(__name__)
@@ -160,10 +140,10 @@ def _skip_publication_for_closed_no_change(
 
 __all__ = [
     "_guard_blocked_issue_has_resolution",
-    "_process_blocked_resolution",
-    "_process_ready_issue",
-    "_process_running_publish_recovery",
-    "_process_running_rework",
+    "run_blocked_graph",
+    "run_delivery_graph",
+    "run_publication_recovery_graph",
+    "run_rework_graph",
 ]
 
 # 在被派发前由 ``agent_runner_orchestrate._orchestration_runtime_module``
@@ -182,10 +162,8 @@ RUNTIME_DEPENDENCY_NAMES = (
     "_reuse_existing_local_commit",
     "arbitrate_first_claim",
     "publish_draft_pr_before_verifier",
-    "_run_supervisor_with_repair_loop",
     "choose_agent",
     "create_or_reuse_worktree",
-    "execute_rebase",
     "get_current_branch",
     "get_head_sha",
 )
@@ -210,7 +188,110 @@ def _resume_direct_pr_handoff(
     )
 
 
-def _process_blocked_resolution(
+def _implement_in_owned_worktree(
+    *, request: AgentExecutionRequest, agent: str, selection_issue: IssueSummary
+) -> tuple[AgentCommitResult, str]:
+    """候选只接手已认领的实现工作树，不重新认领、建树或发布。"""
+    from backend.core.use_cases.agent_runner_orchestrate import run_issue_with_agent_fallback
+    from backend.core.use_cases.run_agent_execution_loop import run_commit_with_diagnosis
+
+    result: AgentCommitResult | None = None
+
+    def implement(
+        *,
+        agent: str,
+        config: AppConfig = request.config,
+        fallback_preset: str | None = None,
+        **_callbacks: object,
+    ) -> None:
+        nonlocal result
+        selection = request.model_selection
+        if fallback_preset or agent != request.selected_agent:
+            selection = resolve_implementation_model_selection(
+                agent, config, issue=request.issue, fallback_preset=fallback_preset
+            )
+        candidate = replace(request, selected_agent=agent, config=config, model_selection=selection)
+        result = run_commit_with_diagnosis(request=candidate)
+
+    used = run_issue_with_agent_fallback(
+        issue=selection_issue,
+        config=request.config,
+        agent=agent,
+        process_for_agent=implement,
+        on_attempt_recorded=request.on_attempt_recorded,
+        on_agent_usage=request.on_agent_usage,
+    )
+    if result is None:
+        raise RuntimeError("实现阶段没有返回提交或关闭结论。")
+    return result, used
+
+
+@dataclass(frozen=True)
+class _VerifiedDelivery:
+    """由交付图产生的已核验提交与本轮发布授权。"""
+
+    selected_agent: str
+    commit_result: AgentCommitResult
+    direct_pr_label: str | None
+    repo_id: str | None
+
+
+def _publish_delivery(
+    draft: PreVerifierDraftPublicationRequest, verified: _VerifiedDelivery, *, recovered: bool
+) -> str:
+    """所有入口都从同一工作树与档位上下文发布。"""
+    finish = (
+        _finish_existing_commit_publication if recovered else _finish_implementation_publication
+    )
+    finish(
+        issue=draft.issue,
+        worktree_path=draft.worktree_path,
+        config=draft.config,
+        selected_agent=verified.selected_agent,
+        github_client=draft.github_client,
+        process_runner=draft.process_runner,
+        expected_branch=draft.expected_branch,
+        commit_result=verified.commit_result,
+        content_generator=draft.content_generator,
+        publish_stage=draft.publish_stage,
+        direct_pr_label=verified.direct_pr_label,
+        repo_id=verified.repo_id,
+    )
+    return "passed"
+
+
+def _claim_recovery(
+    selection: PublishStageSelectionRequest,
+    target: DeliveryTarget,
+    process_runner: IProcessRunner,
+    *,
+    agent: str,
+    cleanup_only: bool = False,
+) -> PublishStageDecision | None:
+    """先核对已发布的直发轮次，再为确需继续的工作仲裁认领。"""
+    if not target.expected_branch:
+        raise ValueError("恢复交付需要已核对的分支。")
+    return resolve_recovery_selection(
+        RecoverySelectionRequest(
+            selection=selection,
+            claim=lambda: arbitrate_first_claim(
+                issue_number=selection.issue.number,
+                github_client=selection.github_client,
+                config=selection.config,
+                selected_agent=agent,
+            ),
+            candidate=lambda: DirectPrPublicationCandidate(
+                target.expected_branch, get_head_sha(target.worktree_path, process_runner)
+            ),
+            handoff=lambda decision, candidate: _resume_direct_pr_handoff(
+                selection.github_client, decision, candidate, selection.config
+            ),
+            cleanup_only=cleanup_only,
+        )
+    )
+
+
+def run_blocked_graph(
     *,
     issue: IssueSummary,
     repo_path: Path,
@@ -226,7 +307,7 @@ def _process_blocked_resolution(
     publish_stage: PublishStage = PublishStage.NORMAL,
     stage_selection: PublishStageSelection | None = None,
     repo_id: str | None = None,
-) -> None:
+) -> str:
     """处理带 blocked_resolution marker 的 blocked Issue。
 
     在现有 worktree 上发送 continuation prompt，让 Agent 继续完成剩余任务。
@@ -252,12 +333,9 @@ def _process_blocked_resolution(
         finalize_verifier_takeover,
     )
     from backend.core.use_cases.agent_runner_publish import validate_safe_changes
-    from backend.core.use_cases.run_agent_execution_loop import (
-        AgentExecutionRequest,
-        execute_agent_request,
-    )
     from backend.core.use_cases.run_agent_once import build_blocked_continuation_prompt
 
+    selection_issue = issue
     selected_agent = choose_agent(issue, config, agent)
     # implementation 阶段绑定的模型选择：换人（CLI --agent 显式指定 / 回退链
     # 换候选）在 drop 里丢弃并记日志，模型 flag 绝不跨 CLI 注入；回退链条轮到
@@ -283,120 +361,135 @@ def _process_blocked_resolution(
     lock_path = worktree_claim_lock_path(worktree_path)
     _acquire_blocked_claim_lock(lock_path, issue.number)
     try:
-        stage_decision = resolve_recovery_selection(
-            RecoverySelectionRequest(
-                selection=PublishStageSelectionRequest(
+        stage_decision = None
+        pre_verifier_publication = None
+        continuation_prompt = ""
+        before_sha = ""
+
+        def claim() -> str:
+            nonlocal stage_decision, issue, publish_stage
+            target = DeliveryTarget(issue, worktree_path, repo_id, current_branch)
+            stage_decision = _claim_recovery(
+                PublishStageSelectionRequest(
                     publish_stage, issue, config, github_client, stage_selection
                 ),
-                claim=lambda: arbitrate_first_claim(
-                    issue_number=issue.number,
-                    github_client=github_client,
-                    config=config,
-                    selected_agent=selected_agent,
-                ),
-                candidate=lambda: DirectPrPublicationCandidate(
-                    current_branch, get_head_sha(worktree_path, process_runner)
-                ),
-                handoff=lambda decision, candidate: _resume_direct_pr_handoff(
-                    github_client, decision, candidate, config
-                ),
+                target,
+                process_runner,
+                agent=selected_agent,
+                cleanup_only=False,
             )
-        )
-        if stage_decision is None:
-            return
-        issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)
-        publish_stage = stage_decision.publish_stage
-        pre_verifier_publication = PreVerifierDraftPublicationRequest(
-            issue=issue,
-            worktree_path=worktree_path,
-            config=config,
-            github_client=github_client,
-            process_runner=process_runner,
-            expected_branch=current_branch,
-            publish_stage=publish_stage,
-            content_generator=content_generator,
-        )
-        # worktree 必须是 clean 的
-        if has_changes(worktree_path, process_runner):
-            raise RuntimeError(
-                "Blocked resolution aborted: worktree has uncommitted changes. "
-                "Please commit or stash them before continuing."
-            )
+            if stage_decision is None:
+                return "closed"
+            issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)
+            publish_stage = stage_decision.publish_stage
+            return "passed"
 
-        # 再次检查无 forbidden paths
-        validate_safe_changes(worktree_path, config, process_runner)
-
-        # 构建并发送 continuation prompt
-        continuation_prompt = build_blocked_continuation_prompt(
-            issue,
-            worktree_path,
-            marker.blocked_paths,
-            issue_comments=github_client.list_issue_comments(issue.number),
-        )
-        before_sha = get_head_sha(worktree_path, process_runner)
-
-        try:
-            commit_result = execute_agent_request(
-                request=AgentExecutionRequest(
-                    selected_agent=selected_agent,
-                    issue=issue,
-                    worktree_path=worktree_path,
-                    config=config,
-                    process_runner=process_runner,
-                    before_sha=before_sha,
-                    expected_branch=current_branch,
-                    prompt_override=continuation_prompt,
-                    on_attempt_recorded=on_attempt_recorded,
-                    on_agent_usage=on_agent_usage,
-                    before_verifier_callback=partial(
-                        publish_draft_pr_before_verifier, pre_verifier_publication
-                    ),
-                    model_selection=implementation_model_selection,
-                    publish_stage=publish_stage,
-                    repo_id=repo_id,
-                    github_client=github_client,
-                )
-            )
-        except VerifierCancelledByHumanError:
-            # 人工接管（Issue #278）：解阻续作路径与首跑同样交班——verifier
-            # 进程树已回收、控制行已落闸，收敛 GitHub 事实后正常返回。
-            finalize_verifier_takeover(
-                repo_id=repo_id,
+        def prepare() -> str:
+            nonlocal pre_verifier_publication, continuation_prompt, before_sha
+            pre_verifier_publication = PreVerifierDraftPublicationRequest(
                 issue=issue,
+                worktree_path=worktree_path,
                 config=config,
                 github_client=github_client,
+                process_runner=process_runner,
                 expected_branch=current_branch,
+                publish_stage=publish_stage,
+                content_generator=content_generator,
             )
-            _logger.info(
-                "Issue #%d: verifier during blocked resolution taken over by a human.",
-                issue.number,
+            # worktree 必须是 clean 的
+            if has_changes(worktree_path, process_runner):
+                raise RuntimeError(
+                    "Blocked resolution aborted: worktree has uncommitted changes. "
+                    "Please commit or stash them before continuing."
+                )
+
+            # 再次检查无 forbidden paths
+            validate_safe_changes(worktree_path, config, process_runner)
+
+            # 构建并发送 continuation prompt
+            continuation_prompt = build_blocked_continuation_prompt(
+                issue,
+                worktree_path,
+                marker.blocked_paths,
+                issue_comments=github_client.list_issue_comments(issue.number),
             )
-            return
+            before_sha = get_head_sha(worktree_path, process_runner)
+            return "passed"
 
-        if _skip_publication_for_closed_no_change(issue, commit_result):
-            return
+        commit_result = None
 
-        # 完成发布流程
-        _finish_implementation_publication(
-            issue=issue,
-            worktree_path=worktree_path,
-            config=config,
-            selected_agent=selected_agent,
-            github_client=github_client,
-            process_runner=process_runner,
-            expected_branch=current_branch,
-            commit_result=commit_result,
-            content_generator=content_generator,
-            publish_stage=publish_stage,
-            direct_pr_label=stage_decision.direct_pr_label,
-            repo_id=repo_id,
+        def implement() -> str:
+            nonlocal selected_agent, commit_result
+            try:
+                commit_result, selected_agent = _implement_in_owned_worktree(
+                    selection_issue=selection_issue,
+                    agent=agent,
+                    request=AgentExecutionRequest(
+                        selected_agent=selected_agent,
+                        issue=issue,
+                        worktree_path=worktree_path,
+                        config=config,
+                        process_runner=process_runner,
+                        before_sha=before_sha,
+                        expected_branch=current_branch,
+                        prompt_override=continuation_prompt,
+                        on_attempt_recorded=on_attempt_recorded,
+                        on_agent_usage=on_agent_usage,
+                        before_verifier_callback=partial(
+                            publish_draft_pr_before_verifier, pre_verifier_publication
+                        ),
+                        model_selection=implementation_model_selection,
+                        publish_stage=publish_stage,
+                        repo_id=repo_id,
+                        github_client=github_client,
+                    ),
+                )
+            except VerifierCancelledByHumanError:
+                # 人工接管（Issue #278）：解阻续作路径与首跑同样交班——verifier
+                # 进程树已回收、控制行已落闸，收敛 GitHub 事实后正常返回。
+                finalize_verifier_takeover(
+                    repo_id=repo_id,
+                    issue=issue,
+                    config=config,
+                    github_client=github_client,
+                    expected_branch=current_branch,
+                )
+                _logger.info(
+                    "Issue #%d: verifier during blocked resolution taken over by a human.",
+                    issue.number,
+                )
+                return "closed"
+
+            if _skip_publication_for_closed_no_change(issue, commit_result):
+                return "closed"
+
+            # 完成发布流程
+            return "passed"
+
+        def publish() -> str:
+            return _publish_delivery(
+                pre_verifier_publication,
+                _VerifiedDelivery(
+                    selected_agent, commit_result, stage_decision.direct_pr_label, repo_id
+                ),
+                recovered=False,
+            )
+
+        run_bound_steps(
+            "blocked",
+            {"claim": claim, "prepare": prepare, "implement": implement, "publish": publish},
+            request=DeliveryTarget(issue, worktree_path, repo_id, current_branch),
         )
+
     finally:
         _release_blocked_claim_lock(lock_path)
+    return selected_agent
 
 
-def _process_ready_issue(
+def run_delivery_graph(
     *,
+    selection: WorkflowSelection | None = None,
+    prd_target: bool = False,
     publish_stage: PublishStage = PublishStage.NORMAL,
     stage_selection: PublishStageSelection | None = None,
     issue: IssueSummary,
@@ -411,7 +504,7 @@ def _process_ready_issue(
     on_attempt_recorded: Callable[[AttemptResult, list[AttemptResult]], None] | None = None,
     on_agent_usage: Callable[[str, str, TokenUsage], None] | None = None,
     repo_id: str | None = None,
-) -> None:
+) -> str:
     """处理 ready 状态的 Issue（完整实现路径）。
 
     ready Issue 是新 claim 的 Issue，需要完整处理：
@@ -438,10 +531,6 @@ def _process_ready_issue(
         VerifierCancelledByHumanError,
         finalize_verifier_takeover,
     )
-    from backend.core.use_cases.run_agent_execution_loop import (
-        AgentExecutionRequest,
-        execute_agent_request,
-    )
     from backend.core.use_cases.run_agent_once import (
         MaxRetriesExceededError,
         PrdDeliveryError,
@@ -451,6 +540,7 @@ def _process_ready_issue(
         checkpoint_uncommitted_progress,
     )
 
+    selection_issue = issue
     selected_agent = choose_agent(issue, config, agent)
     # implementation 阶段绑定的模型选择：换人（CLI --agent 显式指定 / 回退链
     # 换候选）在 drop 里丢弃并记日志，模型 flag 绝不跨 CLI 注入；回退链条轮到
@@ -463,435 +553,307 @@ def _process_ready_issue(
     )
     # 启动前门禁（FR-5）：在投递认领标记、建 worktree 之前确认配置层解析出的阶段
     # agent 在本机可执行。配置指向没装的 CLI 是配置错误，必须在 GitHub 上留下认领
-    # 痕迹之前停下。判定只看配置解析结果、不看 ``agent``：本函数会被回退阶梯按候选
-    # 逐个调用，候选没装属于运行时失败（起进程时 FileNotFoundError → AgentUnavailableError），
-    # 由阶梯跳过，不是配置错误。显式 ``--agent`` 由仓库轮询入口的那次预检负责。
+    # 痕迹之前停下。后续候选只接手实现阶段。
     assert_run_gate(config)
 
-    # 步骤 1: 声明 Issue —— 真 CAS：先投递认领标记，回读后确认最早认领者才切 running。
-    # 落败方不碰标签、worktree 或 agent，由派发层按 skip 处理。
-    claim_bid = arbitrate_first_claim(
-        issue_number=issue.number,
-        github_client=github_client,
-        config=config,
-        selected_agent=selected_agent,
-        on_won=on_claimed,
-    )
-
-    # 档位决定在认领之后做：只有赢家需要确立档位，落败方（ClaimArbitrationLost 已在
-    # 上面抛出）不会因一次只读解析去碰标签。Issue 上的直发标签把「这次要直发」这个
-    # 选择带给任何认领方，准入规则与 CLI 入口同源于 core。
-    if stage_selection is None or stage_selection.decision is None:
-        reset_unstarted_direct_pr_selection(github_client, issue)
-    stage_decision = resolve_claim_publish_stage(
-        PublishStageSelectionRequest(publish_stage, issue, config, github_client, stage_selection)
-    )
-
-    # 步骤 2: 准备 worktree
-    worktree_path = create_or_reuse_worktree(repo_path, issue, config, process_runner)
-    before_sha = get_head_sha(worktree_path, process_runner)
-    expected_branch = get_current_branch(worktree_path, process_runner)
-
-    # 认领成功、工作目录就绪后、Agent 启动前：留存任务输入快照（只追加、失败只告警）。
-    record_issue_input_snapshot(
-        IssueSnapshotRequest(
-            issue=issue,
-            repo_id=repo_id or repo_path.name,
-            worktree_path=worktree_path,
-            config=config,
-            process_runner=process_runner,
-        )
-    )
-
-    if _resume_direct_pr_handoff(
-        github_client,
-        stage_decision,
-        DirectPrPublicationCandidate(expected_branch, before_sha),
-        config,
-    ):
-        return
-    admit_claimed_selection(
-        PublishStageSelectionRequest(publish_stage, issue, config, github_client, stage_selection),
-        stage_decision,
-        claim_bid.comment_id,
-    )
-    issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)
-    publish_stage = stage_decision.publish_stage
-    local_commit_reuse_request = LocalCommitReuseRequest(
-        issue,
-        worktree_path,
-        config,
-        process_runner,
-        publish_stage,
-        repo_id or repo_path.name,
-        getattr(github_client, "recovery_store", None),
-    )
-    pre_verifier_publication = PreVerifierDraftPublicationRequest.from_local_commit_reuse(
-        local_commit_reuse_request,
-        github_client,
-        expected_branch,
-        content_generator,
-    )
-
-    # 步骤 3: 检查恢复路径
-    #
-    # 已有本地提交分三种情况：
-    # - 完全达到交付标准 → 直接发布，不调用 agent。
-    # - 存在提交但门禁未过（上一次 claim 的 WIP checkpoint / 部分进度）→ 不硬失败，
-    #   在已提交进度上重跑 agent 续作（continuation prompt）。
-    # - 无本地提交 → 全新实现。
+    claim_bid = None
+    stage_decision = None
+    worktree_path = repo_path
+    before_sha = ""
+    expected_branch = ""
+    local_commit_reuse_request = None
+    pre_verifier_publication = None
+    commit_result = None
     continuation_prompt: str | None = None
-    try:
-        if publish_stage is PublishStage.DIRECT:
-            commit_result = _reuse_local_commit(local_commit_reuse_request)
-        else:
-            commit_result = _reuse_existing_local_commit(
-                issue,
-                worktree_path,
-                config,
-                process_runner,
-                local_commit_reuse_request.repo_id,
-                local_commit_reuse_request.recovery_store,
-            )
-    except (
-        CheckpointNeedsContinuation,
-        VerificationFailedError,
-        PrdDeliveryError,
-        ValidationEvidenceError,
-    ) as exc:
-        _logger.info(
-            "Issue #%d has partial local commits not yet delivery-ready (%s); "
-            "re-running agent to continue from committed progress.",
-            issue.number,
-            exc.__class__.__name__,
-        )
-        commit_result = None
-        verification_results: list[CommandResult] | None = None
-        failure_summary = str(exc)
-        if isinstance(exc, VerificationFailedError):
-            verification_results = exc.verification_results
-        continuation_prompt = build_progress_continuation_prompt(
-            issue,
-            worktree_path,
-            failure_summary=failure_summary,
-            verification_results=verification_results,
-            previous_failure_context=_read_previous_failure_context(issue, github_client),
-        )
 
-    if commit_result is not None:
-        # 有已存在的本地 commit 且已达交付标准 → 恢复路径
-        publish_draft_pr_before_verifier(pre_verifier_publication)
-        _finish_existing_commit_publication(
-            issue=issue,
-            worktree_path=worktree_path,
-            config=config,
-            selected_agent=selected_agent,
-            github_client=github_client,
-            process_runner=process_runner,
-            expected_branch=expected_branch,
-            commit_result=commit_result,
-            content_generator=content_generator,
-            publish_stage=publish_stage,
-            direct_pr_label=stage_decision.direct_pr_label,
-            repo_id=repo_id,
-        )
-        return
-
-    # 步骤 4: 无可发布的本地 commit → Agent 执行（首跑，或在 checkpoint 上续作）。
-    #
-    # 失败前把 agent 的在途进度提交成 WIP checkpoint，使其能被下一次 claim 复用、
-    # 继续推进；否则体量较大的 PRD 会在每次 claim 从零开始、永远收敛不了。
-    try:
-        new_commit_result = execute_agent_request(
-            request=AgentExecutionRequest(
-                selected_agent=selected_agent,
-                issue=issue,
-                worktree_path=worktree_path,
-                config=config,
-                process_runner=process_runner,
-                before_sha=before_sha,
-                expected_branch=expected_branch,
-                prompt_override=continuation_prompt,
-                on_attempt_recorded=on_attempt_recorded,
-                on_agent_usage=on_agent_usage,
-                before_verifier_callback=partial(
-                    publish_draft_pr_before_verifier, pre_verifier_publication
-                ),
-                model_selection=implementation_model_selection,
-                publish_stage=publish_stage,
-                repo_id=repo_id,
-                github_client=github_client,
-            )
-        )
-    except VerifierCancelledByHumanError:
-        # 人工接管（Issue #278）：verifier 进程树已回收、控制行已落闸，交班
-        # 收敛 GitHub 侧事实后**正常返回**——不 checkpoint、不写失败交接、
-        # 也不进换 agent 回退：人被接管不是一次可由下一个 agent 修复的失败。
-        finalize_verifier_takeover(
-            repo_id=repo_id,
-            issue=issue,
-            config=config,
-            github_client=github_client,
-            expected_branch=expected_branch,
-        )
-        _logger.info(
-            "Issue #%d: independent verifier taken over by a human; run handed off "
-            "to manual review.",
-            issue.number,
-        )
-        return
-    except (
-        MaxRetriesExceededError,
-        ProviderCapacityError,
-        KeyboardInterrupt,
-    ) as in_flight_failure_exc:
-        # 切换 agent 前、或被 Ctrl-C / SIGINT 优雅打断时,先把在途进度 checkpoint：
-        # 让 fallback 链上的下一个 agent、或重新 claim 时能在已提交进度上续作,而不是
-        # 从零重来。KeyboardInterrupt 同样 checkpoint 后再抛出,让中断照常退出。
-        # best-effort：checkpoint 自身异常不得掩盖原始失败/中断（禁改路径已被
-        # checkpoint 内部隔离,不再整块放弃）。
-        checkpoint_sha: str | None = None
-        try:
-            checkpoint_sha = checkpoint_uncommitted_progress(
-                issue,
-                worktree_path,
-                config,
-                process_runner,
-                expected_branch=expected_branch,
-            )
-        except Exception as checkpoint_exc:  # noqa: BLE001 - 不能掩盖原始失败
-            _logger.warning(
-                "Failed to checkpoint in-progress work for Issue #%d: %s",
-                issue.number,
-                checkpoint_exc,
-            )
-        else:
-            if checkpoint_sha is not None:
-                _logger.info(
-                    "Checkpointed in-progress work for Issue #%d at %s "
-                    "for the next claim to continue.",
-                    issue.number,
-                    checkpoint_sha,
+    def claim() -> str:
+        nonlocal claim_bid, stage_decision
+        if selection is not None and not prd_target:
+            fresh = github_client.get_issue(issue.number)
+            if fresh.state.upper() != "OPEN" or any(
+                label.startswith("kc:workflow/") for label in fresh.labels
+            ):
+                from backend.core.use_cases.agent_runner_claim_arbitration import (
+                    ClaimArbitrationLost,
                 )
 
-        # 交接只属于"这一轮没通过验收"，所以显式收窄到 MaxRetriesExceededError：
-        # ProviderCapacityError 是限流/容量，不代表本轮工作未通过；KeyboardInterrupt
-        # 是用户主动中断，且它根本没有 attempt_results。挂在整个 except 元组上会让
-        # 一次 Ctrl-C 发出一条假的失败结论、甚至一个 Draft PR，并因访问
-        # attempt_results 抛 AttributeError 把用户的中断变成一条假故障。
-        if isinstance(in_flight_failure_exc, MaxRetriesExceededError):
-            _record_failure_handoff(
-                issue=issue,
-                worktree_path=worktree_path,
-                config=config,
-                github_client=github_client,
-                process_runner=process_runner,
-                failure_exc=in_flight_failure_exc,
-                checkpoint_sha=checkpoint_sha,
-                expected_branch=expected_branch,
-                content_generator=content_generator,
-            )
-        raise
-
-    if _skip_publication_for_closed_no_change(issue, new_commit_result):
-        return
-
-    # 步骤 5: 完成发布流程
-    _finish_implementation_publication(
-        issue=issue,
-        worktree_path=worktree_path,
-        config=config,
-        selected_agent=selected_agent,
-        github_client=github_client,
-        process_runner=process_runner,
-        expected_branch=expected_branch,
-        commit_result=new_commit_result,
-        content_generator=content_generator,
-        publish_stage=publish_stage,
-        direct_pr_label=stage_decision.direct_pr_label,
-        repo_id=repo_id,
-    )
-
-
-def _process_running_rework(
-    *,
-    issue: IssueSummary,
-    repo_path: Path,
-    config: AppConfig,
-    agent: str,
-    github_client: IGitHubClient,
-    process_runner: IProcessRunner,
-    marker: ReviewEventMarker,
-    repo_id: str | None = None,
-    supervisor_owned: bool = False,
-    **kwargs: object,
-) -> None:
-    """处理带 rework 标记的 Issue。
-
-    runner 恢复旧的 ``agent/running`` 返工时，生命周期仍走 runner 状态；Supervisor
-    自己恢复或执行修复时，始终保持 ``agent/supervising``，并把后续复审留给下一轮。
-
-    Args:
-        issue: Issue 对象
-        repo_path: 仓库根目录
-        config: 应用配置
-        agent: Agent 覆盖
-        github_client: GitHub 客户端
-        process_runner: 进程运行器
-        marker: 事件标记（包含动作类型和分支信息）
-        repo_id: 稳定仓库标识（Issue #278），透传给 rework 后的监督循环做
-            人工接管闸门（``autopilot_hold``）检查。
-        supervisor_owned: 是否由 post-PR supervisor 执行；为真时不进入 running，也不
-            在当前 review pass 内再次启动 supervisor cycle。
-    """
-    pr_branch = marker.pr_branch
-    if pr_branch is None:
-        raise RuntimeError("Rework marker missing pr_branch")
-
-    if supervisor_owned:
-        supervisor_agent = choose_agent(issue, config, agent)
-        arbitrate_first_claim(
+                raise ClaimArbitrationLost("工单状态或工作流标签已变化，本次不认领。")
+        # 步骤 1: 声明 Issue —— 真 CAS：先投递认领标记，回读后确认最早认领者才切 running。
+        # 落败方不碰标签、worktree 或 agent，由派发层按 skip 处理。
+        claim_bid = arbitrate_first_claim(
             issue_number=issue.number,
             github_client=github_client,
             config=config,
-            selected_agent=supervisor_agent,
-            target_label=config.labels.supervising,
+            selected_agent=selected_agent,
+            on_won=on_claimed,
         )
 
-    # 定位 worktree；缺失时进入 blocked 并给出可操作的恢复说明。
-    try:
-        worktree_path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
-    except FileNotFoundError as exc:
-        message = str(exc)
-        prefix = "(path_command output): "
-        suffix = ". path_command return_code="
-        expected_path = message
-        if prefix in message and suffix in message:
-            expected_path = message.split(prefix, 1)[1].split(suffix, 1)[0]
-        github_client.comment_issue(
-            issue.number,
-            build_missing_worktree_comment(
+        # 档位决定在认领之后做：只有赢家需要确立档位，落败方（ClaimArbitrationLost 已在
+        # 上面抛出）不会因一次只读解析去碰标签。Issue 上的直发标签把「这次要直发」这个
+        # 选择带给任何认领方，准入规则与 CLI 入口同源于 core。
+        if stage_selection is None or stage_selection.decision is None:
+            reset_unstarted_direct_pr_selection(github_client, issue)
+        stage_decision = resolve_claim_publish_stage(
+            PublishStageSelectionRequest(
+                publish_stage, issue, config, github_client, stage_selection
+            )
+        )
+        return "passed"
+
+    def prepare() -> str:
+        nonlocal \
+            worktree_path, \
+            before_sha, \
+            expected_branch, \
+            issue, \
+            publish_stage, \
+            local_commit_reuse_request, \
+            pre_verifier_publication
+        # 步骤 2: 准备 worktree
+        worktree_path = create_or_reuse_worktree(repo_path, issue, config, process_runner)
+        before_sha = get_head_sha(worktree_path, process_runner)
+        expected_branch = get_current_branch(worktree_path, process_runner)
+
+        # 认领成功、工作目录就绪后、Agent 启动前：留存任务输入快照（只追加、失败只告警）。
+        record_issue_input_snapshot(
+            IssueSnapshotRequest(
                 issue=issue,
-                pr_branch=pr_branch,
-                expected_path=expected_path,
-            ),
-        )
-        transition_issue_workflow_state(github_client, issue.number, config, config.labels.blocked)
-        return
-
-    # worktree 可能因上一次 runner 在 rebase 中途中断而停在 detached HEAD；
-    # 先治愈回目标分支再校验，避免对中断状态直接硬失败、把 Issue 打成 failed。
-    _ensure_worktree_branch(worktree_path, pr_branch, issue, config, process_runner)
-
-    current_branch = get_current_branch(worktree_path, process_runner)
-    if current_branch != pr_branch:
-        raise RuntimeError(f"Rework aborted: on branch {current_branch}, expected {pr_branch}")
-
-    expected_head = marker.head_sha or get_head_sha(worktree_path, process_runner)
-    action = marker.action or "repair_pr_branch"
-    supervisor_agent = choose_agent(issue, config, agent)
-    # rework 路径拿不到本次实现者，``repair_agent='executor'`` 会按 Issue 标签
-    # 回落（解析器内部记录来源）；findings 取跨 cycle 落盘的未解决清单。
-    repair_agent = resolve_repair_agent(
-        config.post_pr_supervisor.repair_agent,
-        issue=issue,
-        config=config,
-        reviewing_agent=supervisor_agent,
-    )
-
-    # 执行修复或 rebase
-    if action == "rebase_pr_branch":
-        verification_results = execute_rebase(
-            issue=issue,
-            worktree_path=worktree_path,
-            config=config,
-            process_runner=process_runner,
-            pr_branch=pr_branch,
-            expected_head=expected_head,
-            supervisor_agent=supervisor_agent,
-            github_client=github_client,
-        )
-        rebase_sha = get_head_sha(worktree_path, process_runner)
-        github_client.comment_issue(
-            issue.number,
-            build_rebase_repair_complete_comment(
-                action=action,
-                head_sha=rebase_sha,
-                verification_passed=all(result.return_code == 0 for result in verification_results),
-                rework_request_key=rework_request_key(marker),
-            ),
-        )
-    else:
-        verification_results = execute_repair(
-            issue=issue,
-            worktree_path=worktree_path,
-            config=config,
-            process_runner=process_runner,
-            pr_branch=pr_branch,
-            expected_head=expected_head,
-            repair_agent=repair_agent,
-            github_client=github_client,
-            findings=_load_previous_findings(worktree_path, config, issue.number),
-        )
-        repair_sha = get_head_sha(worktree_path, process_runner)
-        github_client.comment_issue(
-            issue.number,
-            build_rebase_repair_complete_comment(
-                action=action,
-                head_sha=repair_sha,
-                verification_passed=all(result.return_code == 0 for result in verification_results),
-                rework_request_key=rework_request_key(marker),
-            ),
-        )
-
-    # 修复提交已由 execute_repair 在确认推送后发布对应证据；变基不经过该共享修复路径。
-    if action == "rebase_pr_branch":
-        rework_pr_url = github_client.find_open_pr_by_head(pr_branch)
-        if rework_pr_url is not None:
-            publish_validation_evidence_best_effort(
-                issue=issue,
+                repo_id=repo_id or repo_path.name,
                 worktree_path=worktree_path,
                 config=config,
-                github_client=github_client,
                 process_runner=process_runner,
-                pr_url=rework_pr_url,
-                head_sha=get_head_sha(worktree_path, process_runner),
             )
-
-    # 标记为 supervising 并获取 PR 上下文
-    transition_issue_workflow_state(github_client, issue.number, config, config.labels.supervising)
-
-    # Review daemon 的这次调用已经是 supervisor 触发的 repair。让下一轮按 PR/head/check
-    # 变化重新评审，避免在同一调用栈里重复启动 cycle 或把返工转交给 runner。
-    if supervisor_owned:
-        return
-
-    # 修复后再次运行监督循环
-    if config.post_pr_supervisor.enabled:
-        pr_context = github_client.get_pull_request_context(pr_branch)
-        if pr_context is None:
-            _logger.warning(
-                "Deferring post-rework supervisor for Issue #%d branch %s: "
-                "complete PR context is unavailable.",
-                issue.number,
-                pr_branch,
-            )
-            return
-        _run_supervisor_with_repair_loop(
-            issue=issue,
-            worktree_path=worktree_path,
-            config=config,
-            github_client=github_client,
-            process_runner=process_runner,
-            pr_context=pr_context,
-            supervisor_agent=supervisor_agent,
-            repo_id=repo_id,
         )
-    else:
-        transition_issue_workflow_state(github_client, issue.number, config, config.labels.review)
+
+        if _resume_direct_pr_handoff(
+            github_client,
+            stage_decision,
+            DirectPrPublicationCandidate(expected_branch, before_sha),
+            config,
+        ):
+            return "closed"
+        admit_claimed_selection(
+            PublishStageSelectionRequest(
+                publish_stage, issue, config, github_client, stage_selection
+            ),
+            stage_decision,
+            claim_bid.comment_id,
+        )
+        issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)
+        publish_stage = stage_decision.publish_stage
+        local_commit_reuse_request = LocalCommitReuseRequest(
+            issue,
+            worktree_path,
+            config,
+            process_runner,
+            publish_stage,
+            repo_id or repo_path.name,
+            getattr(github_client, "recovery_store", None),
+        )
+        pre_verifier_publication = PreVerifierDraftPublicationRequest.from_local_commit_reuse(
+            local_commit_reuse_request,
+            github_client,
+            expected_branch,
+            content_generator,
+        )
+        return "passed"
+
+    def reuse() -> str:
+        nonlocal commit_result, continuation_prompt
+        # 步骤 3: 检查恢复路径
+        #
+        # 已有本地提交分三种情况：
+        # - 完全达到交付标准 → 直接发布，不调用 agent。
+        # - 存在提交但门禁未过（上一次 claim 的 WIP checkpoint / 部分进度）→ 不硬失败，
+        #   在已提交进度上重跑 agent 续作（continuation prompt）。
+        # - 无本地提交 → 全新实现。
+        continuation_prompt = None
+        try:
+            if publish_stage is PublishStage.DIRECT:
+                commit_result = _reuse_local_commit(local_commit_reuse_request)
+            else:
+                commit_result = _reuse_existing_local_commit(
+                    issue,
+                    worktree_path,
+                    config,
+                    process_runner,
+                    local_commit_reuse_request.repo_id,
+                    local_commit_reuse_request.recovery_store,
+                )
+        except (
+            CheckpointNeedsContinuation,
+            VerificationFailedError,
+            PrdDeliveryError,
+            ValidationEvidenceError,
+        ) as exc:
+            _logger.info(
+                "Issue #%d has partial local commits not yet delivery-ready (%s); "
+                "re-running agent to continue from committed progress.",
+                issue.number,
+                exc.__class__.__name__,
+            )
+            commit_result = None
+            verification_results: list[CommandResult] | None = None
+            failure_summary = str(exc)
+            if isinstance(exc, VerificationFailedError):
+                verification_results = exc.verification_results
+            continuation_prompt = build_progress_continuation_prompt(
+                issue,
+                worktree_path,
+                failure_summary=failure_summary,
+                verification_results=verification_results,
+                previous_failure_context=_read_previous_failure_context(issue, github_client),
+            )
+        return "reuse" if commit_result is not None else "passed"
+
+    def existing() -> str:
+        # 有已存在的本地 commit 且已达交付标准 → 恢复路径
+        publish_draft_pr_before_verifier(pre_verifier_publication)
+        return _publish_delivery(
+            pre_verifier_publication,
+            _VerifiedDelivery(
+                selected_agent, commit_result, stage_decision.direct_pr_label, repo_id
+            ),
+            recovered=True,
+        )
+
+    def implement() -> str:
+        nonlocal selected_agent, commit_result
+        # 步骤 4: 无可发布的本地 commit → Agent 执行（首跑，或在 checkpoint 上续作）。
+        #
+        # 失败前把 agent 的在途进度提交成 WIP checkpoint，使其能被下一次 claim 复用、
+        # 继续推进；否则体量较大的 PRD 会在每次 claim 从零开始、永远收敛不了。
+        try:
+            commit_result, selected_agent = _implement_in_owned_worktree(
+                selection_issue=selection_issue,
+                agent=agent,
+                request=AgentExecutionRequest(
+                    selected_agent=selected_agent,
+                    issue=issue,
+                    worktree_path=worktree_path,
+                    config=config,
+                    process_runner=process_runner,
+                    before_sha=before_sha,
+                    expected_branch=expected_branch,
+                    prompt_override=continuation_prompt,
+                    on_attempt_recorded=on_attempt_recorded,
+                    on_agent_usage=on_agent_usage,
+                    before_verifier_callback=partial(
+                        publish_draft_pr_before_verifier, pre_verifier_publication
+                    ),
+                    model_selection=implementation_model_selection,
+                    publish_stage=publish_stage,
+                    repo_id=repo_id,
+                    github_client=github_client,
+                ),
+            )
+        except VerifierCancelledByHumanError:
+            # 人工接管（Issue #278）：verifier 进程树已回收、控制行已落闸，交班
+            # 收敛 GitHub 侧事实后**正常返回**——不 checkpoint、不写失败交接、
+            # 也不进换 agent 回退：人被接管不是一次可由下一个 agent 修复的失败。
+            finalize_verifier_takeover(
+                repo_id=repo_id,
+                issue=issue,
+                config=config,
+                github_client=github_client,
+                expected_branch=expected_branch,
+            )
+            _logger.info(
+                "Issue #%d: independent verifier taken over by a human; run handed off "
+                "to manual review.",
+                issue.number,
+            )
+            return "closed"
+        except (
+            MaxRetriesExceededError,
+            ProviderCapacityError,
+            KeyboardInterrupt,
+        ) as in_flight_failure_exc:
+            # 切换 agent 前、或被 Ctrl-C / SIGINT 优雅打断时,先把在途进度 checkpoint：
+            # 让 fallback 链上的下一个 agent、或重新 claim 时能在已提交进度上续作,而不是
+            # 从零重来。KeyboardInterrupt 同样 checkpoint 后再抛出,让中断照常退出。
+            # best-effort：checkpoint 自身异常不得掩盖原始失败/中断（禁改路径已被
+            # checkpoint 内部隔离,不再整块放弃）。
+            checkpoint_sha: str | None = None
+            try:
+                checkpoint_sha = checkpoint_uncommitted_progress(
+                    issue,
+                    worktree_path,
+                    config,
+                    process_runner,
+                    expected_branch=expected_branch,
+                )
+            except Exception as checkpoint_exc:  # noqa: BLE001 - 不能掩盖原始失败
+                _logger.warning(
+                    "Failed to checkpoint in-progress work for Issue #%d: %s",
+                    issue.number,
+                    checkpoint_exc,
+                )
+            else:
+                if checkpoint_sha is not None:
+                    _logger.info(
+                        "Checkpointed in-progress work for Issue #%d at %s "
+                        "for the next claim to continue.",
+                        issue.number,
+                        checkpoint_sha,
+                    )
+
+            # 交接只属于"这一轮没通过验收"，所以显式收窄到 MaxRetriesExceededError：
+            # ProviderCapacityError 是限流/容量，不代表本轮工作未通过；KeyboardInterrupt
+            # 是用户主动中断，且它根本没有 attempt_results。挂在整个 except 元组上会让
+            # 一次 Ctrl-C 发出一条假的失败结论、甚至一个 Draft PR，并因访问
+            # attempt_results 抛 AttributeError 把用户的中断变成一条假故障。
+            if isinstance(in_flight_failure_exc, MaxRetriesExceededError):
+                _record_failure_handoff(
+                    issue=issue,
+                    worktree_path=worktree_path,
+                    config=config,
+                    github_client=github_client,
+                    process_runner=process_runner,
+                    failure_exc=in_flight_failure_exc,
+                    checkpoint_sha=checkpoint_sha,
+                    expected_branch=expected_branch,
+                    content_generator=content_generator,
+                )
+            raise
+
+        if _skip_publication_for_closed_no_change(issue, commit_result):
+            return "closed"
+
+        # 步骤 5: 完成发布流程
+        return "passed"
+
+    def publish() -> str:
+        return _publish_delivery(
+            pre_verifier_publication,
+            _VerifiedDelivery(
+                selected_agent, commit_result, stage_decision.direct_pr_label, repo_id
+            ),
+            recovered=False,
+        )
+
+    run_bound_steps(
+        "delivery",
+        {
+            "claim": claim,
+            "prepare": prepare,
+            "reuse": reuse,
+            "existing": existing,
+            "implement": implement,
+            "publish": publish,
+        },
+        request=DeliveryTarget(
+            issue,
+            repo_path,
+            repo_id,
+            prd_target=prd_target,
+            definition=selection.definition if selection else None,
+        ),
+    )
+    return selected_agent
 
 
-def _process_running_publish_recovery(
+def run_publication_recovery_graph(
     *,
     issue: IssueSummary,
     repo_path: Path,
@@ -938,73 +900,84 @@ def _process_running_publish_recovery(
     lock_path = worktree_claim_lock_path(worktree_path)
     _acquire_blocked_claim_lock(lock_path, issue.number)
     try:
-        _ensure_worktree_branch(worktree_path, expected_branch, issue, config, process_runner)
+        stage_decision = None
+        commit_result = None
 
-        # 共享恢复选择先交接已发布轮次，再对新工作应用 fresh 准入。
-        stage_decision = resolve_recovery_selection(
-            RecoverySelectionRequest(
-                selection=PublishStageSelectionRequest(
+        def claim() -> str:
+            nonlocal stage_decision, issue, publish_stage
+            _ensure_worktree_branch(worktree_path, expected_branch, issue, config, process_runner)
+
+            # 共享恢复选择先交接已发布轮次，再对新工作应用 fresh 准入。
+            target = DeliveryTarget(issue, worktree_path, repo_id, expected_branch)
+            stage_decision = _claim_recovery(
+                PublishStageSelectionRequest(
                     publish_stage, issue, config, github_client, stage_selection
                 ),
-                claim=lambda: arbitrate_first_claim(
-                    issue_number=issue.number,
-                    github_client=github_client,
-                    config=config,
-                    selected_agent=selected_agent,
-                ),
-                candidate=lambda: DirectPrPublicationCandidate(
-                    expected_branch, get_head_sha(worktree_path, process_runner)
-                ),
-                handoff=lambda decision, candidate: _resume_direct_pr_handoff(
-                    github_client, decision, candidate, config
-                ),
+                target,
+                process_runner,
+                agent=selected_agent,
                 cleanup_only=cleanup_only,
             )
-        )
-        if stage_decision is None:
-            return
-        issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)
-        publish_stage = stage_decision.publish_stage
-        local_commit_reuse_request = LocalCommitReuseRequest(
-            issue,
-            worktree_path,
-            config,
-            process_runner,
-            publish_stage,
-            repo_id or repo_path.name,
-            getattr(github_client, "recovery_store", None),
-        )
-        # 检查是否有可复用的本地 commit
-        if publish_stage is PublishStage.DIRECT:
-            commit_result = _reuse_local_commit(local_commit_reuse_request)
-        else:
-            commit_result = _reuse_existing_local_commit(
+            if stage_decision is None:
+                return "closed"
+            issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)
+            publish_stage = stage_decision.publish_stage
+            return "passed"
+
+        def reuse() -> str:
+            nonlocal commit_result
+            local_commit_reuse_request = LocalCommitReuseRequest(
                 issue,
                 worktree_path,
                 config,
                 process_runner,
-                local_commit_reuse_request.repo_id,
-                local_commit_reuse_request.recovery_store,
+                publish_stage,
+                repo_id or repo_path.name,
+                getattr(github_client, "recovery_store", None),
             )
-        if commit_result is None:
-            raise RuntimeError(
-                f"Issue #{issue.number} has no clean local commit ready for publication."
+            # 检查是否有可复用的本地 commit
+            if publish_stage is PublishStage.DIRECT:
+                commit_result = _reuse_local_commit(local_commit_reuse_request)
+            else:
+                commit_result = _reuse_existing_local_commit(
+                    issue,
+                    worktree_path,
+                    config,
+                    process_runner,
+                    local_commit_reuse_request.repo_id,
+                    local_commit_reuse_request.recovery_store,
+                )
+            if commit_result is None:
+                raise RuntimeError(
+                    f"Issue #{issue.number} has no clean local commit ready for publication."
+                )
+
+            # 完成发布流程（恢复路径）
+            return "passed"
+
+        def publish() -> str:
+            return _publish_delivery(
+                PreVerifierDraftPublicationRequest(
+                    issue,
+                    worktree_path,
+                    config,
+                    github_client,
+                    process_runner,
+                    expected_branch,
+                    publish_stage,
+                    content_generator,
+                ),
+                _VerifiedDelivery(
+                    selected_agent, commit_result, stage_decision.direct_pr_label, repo_id
+                ),
+                recovered=True,
             )
 
-        # 完成发布流程（恢复路径）
-        _finish_existing_commit_publication(
-            issue=issue,
-            worktree_path=worktree_path,
-            config=config,
-            selected_agent=selected_agent,
-            github_client=github_client,
-            process_runner=process_runner,
-            expected_branch=expected_branch,
-            commit_result=commit_result,
-            content_generator=content_generator,
-            publish_stage=publish_stage,
-            direct_pr_label=stage_decision.direct_pr_label,
-            repo_id=repo_id,
+        run_bound_steps(
+            "recovery",
+            {"claim": claim, "reuse": reuse, "publish": publish},
+            request=DeliveryTarget(issue, worktree_path, repo_id, expected_branch),
         )
+
     finally:
         _release_blocked_claim_lock(lock_path)

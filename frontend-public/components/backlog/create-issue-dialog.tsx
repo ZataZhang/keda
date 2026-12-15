@@ -161,7 +161,7 @@ export function CreateIssueDialog({
               disabled={Boolean(workflowLoadError)}
             >
               <option value="">
-                跟随仓库默认{defaultWorkflowId ? ` · ${defaultWorkflowId}` : "（原流程）"}
+                跟随仓库默认{defaultWorkflowId ? ` · ${defaultWorkflowId}` : "（内置交付）"}
               </option>
               {workflowOptions.map((workflow) => (
                 <option key={workflow} value={workflow}>

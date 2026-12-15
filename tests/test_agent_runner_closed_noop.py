@@ -117,7 +117,7 @@ def test_closed_issue_without_changes_is_success_before_validation(
 
     monkeypatch.setattr(execution_loop, "run_agent", _close_issue_after_agent)
 
-    result = execution_loop.run_agent_until_committed(
+    result = execution_loop.run_commit_workflow(
         _request(issue=issue, github_client=github_client, worktree_path=tmp_path)
     )
 
@@ -140,7 +140,7 @@ def test_issue_still_open_without_changes_still_fails(
     _patch_downstream_gates(monkeypatch)
 
     with pytest.raises(MaxRetriesExceededError) as error_info:
-        execution_loop.run_agent_until_committed(
+        execution_loop.run_commit_workflow(
             _request(issue=issue, github_client=github_client, worktree_path=tmp_path)
         )
 
@@ -186,7 +186,7 @@ def test_ignored_commit_request_can_recover_by_confirmed_closure(
 
     monkeypatch.setattr(execution_loop, "run_agent", leave_ignored_metadata)
     monkeypatch.setattr(execution_loop, "run_agent_with_prompt_resilient", close_on_retry)
-    completion = execution_loop.run_agent_until_committed(request)
+    completion = execution_loop.run_commit_workflow(request)
     assert completion.issue_closed_without_changes
     assert [attempt.failure_type for attempt in completion.attempt_results] == [
         FailureType.NO_COMMITS,
@@ -215,7 +215,7 @@ def test_newly_blocked_issue_without_changes_hands_off_before_validation(
         IssueBlockedDuringNoChangeError,
         match="moved to the blocked state",
     ) as error_info:
-        execution_loop.run_agent_until_committed(
+        execution_loop.run_commit_workflow(
             _request(issue=issue, github_client=github_client, worktree_path=tmp_path)
         )
 
@@ -237,7 +237,7 @@ def test_preexisting_blocked_label_does_not_suppress_no_commit_failure(
     _patch_downstream_gates(monkeypatch)
 
     with pytest.raises(MaxRetriesExceededError) as error_info:
-        execution_loop.run_agent_until_committed(
+        execution_loop.run_commit_workflow(
             _request(issue=issue, github_client=github_client, worktree_path=tmp_path)
         )
 
@@ -262,7 +262,7 @@ def test_issue_state_read_failure_keeps_failing_closed(
         caplog.at_level(logging.WARNING, logger=_LOOP_LOGGER),
         pytest.raises(MaxRetriesExceededError) as error_info,
     ):
-        execution_loop.run_agent_until_committed(
+        execution_loop.run_commit_workflow(
             _request(issue=issue, github_client=github_client, worktree_path=tmp_path)
         )
 
@@ -286,7 +286,7 @@ def test_closed_issue_with_changes_does_not_take_the_noop_gate(
     monkeypatch.setattr(execution_loop, "commit_requested_changes", lambda *_a, **_k: [])
 
     with pytest.raises(MaxRetriesExceededError) as error_info:
-        execution_loop.run_agent_until_committed(
+        execution_loop.run_commit_workflow(
             _request(issue=issue, github_client=github_client, worktree_path=tmp_path)
         )
 
@@ -307,7 +307,7 @@ def test_prd_issue_does_not_take_the_closed_noop_gate(
     _patch_downstream_gates(monkeypatch)
 
     with pytest.raises(MaxRetriesExceededError) as error_info:
-        execution_loop.run_agent_until_committed(
+        execution_loop.run_commit_workflow(
             _request(issue=issue, github_client=github_client, worktree_path=tmp_path)
         )
 
@@ -356,14 +356,14 @@ def test_ready_issue_skips_publication_for_closed_no_change_result(
         captured.update(kwargs)
         return AgentCommitResult([], [], issue_closed_without_changes=True)
 
-    monkeypatch.setattr(execution_loop, "execute_agent_request", _closed_no_change_result)
+    monkeypatch.setattr(execution_loop, "run_commit_with_diagnosis", _closed_no_change_result)
     monkeypatch.setattr(
         handlers,
         "_finish_implementation_publication",
         lambda **_kwargs: pytest.fail("closed no-change Issues must not create a PR"),
     )
 
-    handlers._process_ready_issue(
+    handlers.run_delivery_graph(
         issue=issue,
         repo_path=Path("."),
         config=config,

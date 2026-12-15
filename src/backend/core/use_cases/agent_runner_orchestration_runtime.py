@@ -1,13 +1,16 @@
 """Agent Runner 的单轮队列调度实现。"""
 
 from __future__ import annotations
+from backend.core.use_cases.agent_runner_recovery_report import (
+    _local_recovery_report_path,
+    _write_recovery_report,
+)
+
 
 import math
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from pathlib import Path
-from urllib.parse import urlparse
 
 from backend.core.shared.interfaces.agent_runner import (
     GitHubApiPermissionError,
@@ -18,6 +21,13 @@ from backend.core.shared.interfaces.agent_runner import (
 from backend.core.shared.interfaces.runner_claim_guard import clear_active_runner_claim_guard
 from backend.core.shared.models.agent_runner import TokenUsage
 from backend.core.shared.models.publish_stage import PublishStage
+from backend.core.shared.models.workflow import WorkflowRunState
+from backend.core.shared.interfaces.workflow import WorkflowIssueActiveError
+from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
+from backend.core.use_cases.workflow_selection import (
+    WorkflowSelection,
+    start_selected_issue_workflow,
+)
 from backend.core.shared.models.runner_recovery import (
     RecoveryFailureCategory,
     RecoveryFailureRecord,
@@ -64,12 +74,11 @@ from backend.core.use_cases.agent_runner_orchestrate import (
     _guard_running_issue_is_rework,
     _logger,
     _persist_attempt_result,
-    _process_blocked_resolution,
-    _process_ready_issue,
-    _process_running_publish_recovery,
-    _process_running_rework,
+    run_blocked_graph,
+    run_delivery_graph,
+    run_publication_recovery_graph,
+    run_rework_graph,
     choose_agent,
-    run_issue_with_agent_fallback,
 )
 from backend.core.use_cases.agent_runner_orchestration_models import (
     RunOnceRequest,
@@ -112,10 +121,10 @@ __all__ = [
 ]
 
 RUNTIME_DEPENDENCY_NAMES = (
-    "_process_ready_issue",
-    "_process_running_rework",
-    "_process_blocked_resolution",
-    "_process_running_publish_recovery",
+    "run_delivery_graph",
+    "run_rework_graph",
+    "run_blocked_graph",
+    "run_publication_recovery_graph",
     "choose_agent",
     "_find_worktree_path_for_issue",
     "_worktree_needs_rebase_recovery",
@@ -159,132 +168,7 @@ def _recovery_schedule(
     return retry_at, None
 
 
-def _local_recovery_report_path(
-    *,
-    repo_path: Path,
-    issue_number: int,
-    stored_path: str | None = None,
-) -> Path | None:
-    """只接受仓库内固定位置的报告，防止损坏记录把任意文件作为通知正文。"""
-    expected_path = repo_path / ".agent-runner" / "recovery" / f"issue-{issue_number}.md"
-    if stored_path:
-        candidate_path = Path(stored_path)
-        if not candidate_path.is_absolute():
-            candidate_path = repo_path / candidate_path
-        if candidate_path.resolve(strict=False) != expected_path.resolve(strict=False):
-            return None
-    try:
-        repository_root = repo_path.resolve(strict=True)
-        report_parent = expected_path.parent.resolve(strict=False)
-        if not report_parent.is_relative_to(repository_root) or expected_path.is_symlink():
-            return None
-    except OSError:
-        return None
-    return expected_path
-
-
-def _write_recovery_report(
-    *,
-    repo_path: Path,
-    issue: IssueSummary,
-    issue_kind: str,
-    recovery_run: RecoveryRunRecord,
-    recovery_store: object,
-    storage_error: str | None = None,
-) -> tuple[Path, str]:
-    """持久化可执行的本地故障交接报告。"""
-    issue_path_parts = [part for part in urlparse(issue.url).path.split("/") if part]
-    if len(issue_path_parts) >= 4 and issue_path_parts[-2] == "issues":
-        operation_repository_id = "/".join(issue_path_parts[-4:-2])
-    else:
-        operation_repository_id = recovery_run.repository_id
-    run_key = f"repo:{operation_repository_id}:issue:{issue.number}"
-    unresolved_operations = []
-    if storage_error is None:
-        list_unresolved = getattr(recovery_store, "list_unresolved_operations", None)
-        if callable(list_unresolved):
-            unresolved_operations = list_unresolved(run_key)
-    report_path = _local_recovery_report_path(
-        repo_path=repo_path,
-        issue_number=issue.number,
-    )
-    if report_path is None:
-        raise OSError("本地恢复报告路径不在仓库内或经过符号链接。")
-    if storage_error is not None:
-        status_line = "⏸️ 本地恢复账本不可用；已停止后续外部写入。"
-        next_step = (
-            "修复本机存储空间或 SQLite 文件后，先核对 GitHub 上的现存对象，"
-            f"再使用 `kc run --issue {issue.number}` 继续。"
-        )
-    elif recovery_run.recovery_state == "needs_human":
-        status_line = "⏸️ 自动恢复预算耗尽或需要人工处理；业务写入已停止。"
-        next_step = _recovery_next_step(recovery_run.failure_category, issue.number)
-    else:
-        resume_at_utc = (
-            recovery_run.resume_at.astimezone(UTC).isoformat()
-            if recovery_run.resume_at
-            else "下次 daemon 调度"
-        )
-        status_line = f"⏳ 暂停至 {resume_at_utc} UTC；现有成果与操作账本已保留。"
-        next_step = (
-            "daemon 到期后会从失败阶段继续；"
-            f"显式运行 `kc run --issue {issue.number}` 也会先对账未决写入。"
-        )
-    operation_lines = [
-        f"- `{record.intent.operation_kind}` `{sanitize_recovery_diagnostic(record.intent.target)}`："
-        f"`{record.state.value}`，操作键 `{record.intent.operation_key}`"
-        for record in unresolved_operations
-    ] or ["- 无未决操作记录；仍需先确认远端目标状态。"]
-    if storage_error is not None:
-        operation_lines = ["- 恢复账本不可用，未决写入状态未知；请先核对远端。"]
-    diagnostic = sanitize_recovery_diagnostic(storage_error or recovery_run.error_summary)
-    report_text = "\n".join(
-        [
-            f"# Agent Runner Issue #{issue.number} 恢复报告",
-            "",
-            f"- 状态：{status_line}",
-            f"- 失败步骤：`{issue_kind}` / `{recovery_run.failure_category.value}`",
-            f"- 诊断：{diagnostic}",
-            "- 已完成成果：保留故障前已落盘的 worktree、commit 与通过验证的阶段；未持久化的内容不会被视为已完成。",
-            "- 未知或未完成的对外写入：",
-            *operation_lines,
-            "- 已尝试处理：单次 gh 调用最多 5 次 / 60 秒；最多 6 次调度恢复，计时 30 分钟，已知限流等待累计最多额外 60 分钟。",
-            f"- 下一步：{next_step}",
-            f"- 恢复入口：`kc run --issue {issue.number}`；发布恢复也可用 `kc recover --issue {issue.number}`。",
-            "- 通知状态：待投递；本地报告已保存，通知成功前不会标记为已送达。",
-        ]
-    )
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = report_path.with_suffix(f"{report_path.suffix}.tmp")
-    temp_path.write_text(report_text, encoding="utf-8")
-    temp_path.replace(report_path)
-    return report_path, report_text
-
-
-def _recovery_next_step(category: RecoveryFailureCategory, issue_number: int) -> str:
-    """根据故障类别给出人工可执行的恢复建议。"""
-    if category is RecoveryFailureCategory.AUTH:
-        return (
-            "检查 `gh auth status`、组织 SSO 与仓库写权限；恢复权限后先查看未决操作，"
-            f"再运行 `kc run --issue {issue_number}`。"
-        )
-    if category is RecoveryFailureCategory.OUTCOME_UNKNOWN:
-        return (
-            "按操作键核对 GitHub 对端对象；确认已创建则保留现状，确认未创建且目标可安全补发后，"
-            f"运行 `kc run --issue {issue_number}`。"
-        )
-    if category is RecoveryFailureCategory.FATAL_STATE:
-        return (
-            "检查恢复 SQLite 文件和磁盘状态；先备份现场并核对未知写入，修复存储后再运行 "
-            f"`kc run --issue {issue_number}`。"
-        )
-    return (
-        "检查 GitHub 服务状态、网络与限流恢复时间；故障恢复后运行 "
-        f"`kc run --issue {issue_number}`，runner 会先对账未决操作。"
-    )
-
-
-def _process_single_issue(
+def run_issue_workflow(
     issue: IssueSummary,
     issue_kind: str,
     *,
@@ -299,6 +183,8 @@ def _process_single_issue(
     effective_repo_id: str,
     output_view: IRunnerLiveView,
     publish_stage: PublishStage = PublishStage.NORMAL,
+    selection: WorkflowSelection | None = None,
+    prd_target: bool = False,
 ) -> int:
     """Process one discovered Issue end-to-end.
 
@@ -620,7 +506,12 @@ def _process_single_issue(
 
     prd_activity_lease = PrdActivityLease(repo_path, lifecycle_prd_path, issue, selected_agent)
 
+    claimed = issue_kind != "ready"
+
     def _on_issue_claimed() -> None:
+        nonlocal claimed
+        claimed = True
+        _record_started_and_claimed_events()
         if retry_override_claim is not None:
             retry_override_claim.consume()
         prd_activity_lease.start()
@@ -689,34 +580,110 @@ def _process_single_issue(
             ):
                 output_view.update_status(issue.number, "deferred")
                 return 0
-        _record_started_and_claimed_events()
         # Ready Issue 先完成 claim election，再取得 PRD 锁。并发的 daemon 与
         # 定向 run 只有赢家会持锁，落败者不会误报失败或释放赢家的锁。
         if issue_kind != "ready":
+            _record_started_and_claimed_events()
             prd_activity_lease.start()
-        if issue_kind == "ready":
-            try:
-                used_agent = run_issue_with_agent_fallback(
+        if selection is None:
+            from backend.core.use_cases.workflow_selection import (
+                recovery_workflow,
+                resolve_issue_workflow,
+            )
+            from backend.core.use_cases.agent_runner_factory import (
+                create_workflow_definition_service,
+            )
+
+            selection = (
+                recovery_workflow(issue_kind)
+                if issue_kind != "ready"
+                else resolve_issue_workflow(
+                    repository_root=repo_path,
                     issue=issue,
                     config=config,
-                    agent=agent,
-                    process_for_agent=partial(
-                        _process_ready_issue,
-                        issue=issue,
-                        repo_path=repo_path,
-                        config=config,
-                        github_client=github_client,
-                        process_runner=process_runner,
-                        content_generator=content_generator,
-                        publish_stage=publish_stage,
-                        stage_selection=stage_selection,
-                        repo_id=effective_repo_id,
-                        on_claimed=_on_issue_claimed,
-                    ),
+                    github_client=github_client,
+                    definition_service=create_workflow_definition_service(),
+                    prd_target=prd_target,
+                )
+            )
+        if selection.source != "builtin_default":
+            from dataclasses import asdict
+            from backend.core.shared.models.agent_runner_config import CLI_PRESET_NAME
+            from backend.core.use_cases.agent_runner_factory import WorkflowRuntimeContext
+
+            overrides: dict[str, object] = {"agent": selected_agent}
+            startup_preset = config.agent_presets.get(CLI_PRESET_NAME)
+            if startup_preset is not None:
+                overrides["resolved_preset"] = asdict(startup_preset)
+            runtime = WorkflowRuntimeContext(
+                repository_id=effective_repo_id,
+                repository_root=repo_path,
+                config=config,
+                issue=issue,
+                github_client=github_client,
+                process_runner=process_runner,
+                recovery_store=recovery_store,
+                content_generator=content_generator,
+                on_claimed=_on_issue_claimed,
+                supervision_locked=True,
+            )
+            try:
+                workflow_run = start_selected_issue_workflow(
+                    runtime, selection, overrides, prd_target=prd_target
+                )
+            except Exception as exc:
+                if isinstance(exc, (ClaimArbitrationLost, ClaimLeaseLost)):
+                    raise
+                if not claimed and not isinstance(exc, WorkflowIssueActiveError):
+                    _logger.error("Issue #%d workflow admission failed: %s", issue.number, exc)
+                    return 1
+                try:
+                    path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
+                except Exception:  # noqa: BLE001 - 诊断不可掩盖原始执行错误。
+                    path = None
+                if path is not None:
+                    attributed = escalate_dependency_environment_failure(exc, path)
+                    if attributed is not exc:
+                        raise attributed from exc
+                raise
+            if workflow_run.state != WorkflowRunState.SUCCEEDED:
+                output_view.update_status(issue.number, workflow_run.state.value)
+                _logger.info(
+                    "Issue #%d workflow %s: %s",
+                    issue.number,
+                    workflow_run.run_id,
+                    workflow_run.state.value,
+                )
+                return int(
+                    workflow_run.state
+                    in {
+                        WorkflowRunState.FAILED,
+                        WorkflowRunState.NEEDS_RECONCILIATION,
+                        WorkflowRunState.CANCELLED,
+                    }
+                )
+        elif selection.definition.id == "delivery":
+            try:
+                used_agent = run_delivery_graph(
+                    selection=selection,
+                    prd_target=prd_target,
+                    issue=issue,
+                    repo_path=repo_path,
+                    config=config,
+                    github_client=github_client,
+                    process_runner=process_runner,
+                    content_generator=content_generator,
+                    publish_stage=publish_stage,
+                    stage_selection=stage_selection,
+                    repo_id=effective_repo_id,
+                    on_claimed=_on_issue_claimed,
+                    agent=selected_agent,
                     on_attempt_recorded=_on_attempt_recorded,
                     on_agent_usage=_emit_agent_usage_event,
                 )
             except Exception as execution_exc:
+                if not claimed:
+                    raise
                 # 依赖准备是「可恢复的准备 + 诊断」，绝不提前终止 Issue；因此当执行
                 # 确实失败且能归因到记录在案的环境缺口（缺可执行文件 / 验证命令 127）
                 # 时，改判为可恢复阻塞，而不是 agent/failed。
@@ -739,7 +706,7 @@ def _process_single_issue(
                 if dependency_block_exc is not execution_exc:
                     raise dependency_block_exc from execution_exc
                 raise
-        elif issue_kind == "running_rework":
+        elif selection.definition.id == "rework":
             _, marker = _guard_running_issue_is_rework(issue, config, github_client)
             if marker is None:
                 output_view.update_status(issue.number, "skipped")
@@ -757,22 +724,17 @@ def _process_single_issue(
                 event_key=f"rework:{issue.number}:{marker.phase}:{marker.cycle}",
                 detail={"marker_phase": marker.phase, "cycle": marker.cycle},
             )
-            used_agent = run_issue_with_agent_fallback(
+            run_rework_graph(
                 issue=issue,
+                repo_path=repo_path,
                 config=config,
-                agent=agent,
-                process_for_agent=partial(
-                    _process_running_rework,
-                    issue=issue,
-                    repo_path=repo_path,
-                    config=config,
-                    github_client=github_client,
-                    process_runner=process_runner,
-                    marker=marker,
-                    repo_id=effective_repo_id,
-                ),
+                github_client=github_client,
+                process_runner=process_runner,
+                marker=marker,
+                repo_id=effective_repo_id,
+                agent=selected_agent,
             )
-        elif issue_kind == "blocked_resolution":
+        elif selection.definition.id == "blocked":
             marker = _guard_blocked_issue_has_resolution(issue, github_client)
             if marker is None:
                 output_view.update_status(issue.number, "skipped")
@@ -807,45 +769,37 @@ def _process_single_issue(
                 occurred_at=run_started_at.isoformat(timespec="seconds"),
                 detail={"issue_kind": issue_kind},
             )
-            used_agent = run_issue_with_agent_fallback(
+            used_agent = run_blocked_graph(
                 issue=issue,
+                repo_path=repo_path,
                 config=config,
-                agent=agent,
-                process_for_agent=partial(
-                    _process_blocked_resolution,
-                    issue=issue,
-                    repo_path=repo_path,
-                    config=config,
-                    github_client=github_client,
-                    process_runner=process_runner,
-                    content_generator=content_generator,
-                    marker=marker,
-                    publish_stage=publish_stage,
-                    stage_selection=stage_selection,
-                    repo_id=effective_repo_id,
-                ),
+                github_client=github_client,
+                process_runner=process_runner,
+                content_generator=content_generator,
+                marker=marker,
+                publish_stage=publish_stage,
+                stage_selection=stage_selection,
+                repo_id=effective_repo_id,
+                agent=selected_agent,
                 on_attempt_recorded=_on_attempt_recorded,
                 on_agent_usage=_emit_agent_usage_event,
             )
-        else:
-            used_agent = run_issue_with_agent_fallback(
+        elif selection.definition.id == "recovery":
+            run_publication_recovery_graph(
+                cleanup_only=issue_kind == "direct_pr_cleanup",
                 issue=issue,
+                repo_path=repo_path,
                 config=config,
-                agent=agent,
-                process_for_agent=partial(
-                    _process_running_publish_recovery,
-                    cleanup_only=issue_kind == "direct_pr_cleanup",
-                    issue=issue,
-                    repo_path=repo_path,
-                    config=config,
-                    github_client=github_client,
-                    process_runner=process_runner,
-                    content_generator=content_generator,
-                    publish_stage=publish_stage,
-                    stage_selection=stage_selection,
-                    repo_id=effective_repo_id,
-                ),
+                github_client=github_client,
+                process_runner=process_runner,
+                content_generator=content_generator,
+                publish_stage=publish_stage,
+                stage_selection=stage_selection,
+                repo_id=effective_repo_id,
+                agent=selected_agent,
             )
+        else:
+            raise ValueError("没有匹配的内置图绑定。")
         _logger.info("Completed Issue #%d: %s", issue.number, issue.title)
         output_view.update_status(issue.number, "completed")
         record_lifecycle_event(
@@ -926,6 +880,14 @@ def _process_single_issue(
         _record_interruption(str(exc), head_sha=blocked_head_sha)
         return 1
 
+    except WorkflowIssueActiveError as exc:
+        output_view.update_status(issue.number, "skipped")
+        _logger.info("%s", exc)
+        return 0
+    except WorkflowOutcomeUnknownError as exc:
+        output_view.update_status(issue.number, "needs_reconciliation")
+        _logger.warning("Issue #%d 需要核对，暂停自动操作：%s", issue.number, exc)
+        return 1
     except PrdActivityConflictError as exc:
         # Fresh lock means another execution path owns the PRD. Skip without
         # marking the shared Issue failed or changing the holder's workflow label.
@@ -969,6 +931,9 @@ def _process_single_issue(
     except Exception as exc:  # noqa: BLE001 - report queue failures and continue.
         if _skip_issue_on_daemon_shutdown(issue.number, output_view):
             return 0
+        if not claimed:
+            _logger.error("Issue #%d 尚未认领，未修改工单：%s", issue.number, exc)
+            return 1
         _mark_issue_failed(
             issue=issue,
             config=config,

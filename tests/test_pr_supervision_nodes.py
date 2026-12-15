@@ -232,6 +232,8 @@ def test_workflow_supervisor_without_repair_edge_blocks_real_adapter(tmp_path: P
     github.set_issue_labels(issue.number, issue.labels)
     github.set_pr_context("issue-1", _pr_context(config))
     runtime = SimpleNamespace(
+        supervision_locked=False,
+        published_pr=None,
         config=config,
         issue=issue,
         repository_id="owner/repo",
@@ -243,7 +245,13 @@ def test_workflow_supervisor_without_repair_edge_blocks_real_adapter(tmp_path: P
     definition = SimpleNamespace(edges=())
     context = SimpleNamespace(
         node=SimpleNamespace(id="supervisor"),
-        run=SimpleNamespace(frozen_definition=definition),
+        execution=SimpleNamespace(activation_index=1),
+        run=SimpleNamespace(
+            frozen_definition=definition,
+            selection_source="manual",
+            current_commit=None,
+            trigger_inputs={},
+        ),
         inputs={"external_id": 7, "builder_agent": "codex"},
     )
     with (

@@ -1,0 +1,26 @@
+{
+  "id": "discussion",
+  "revision": "builtin-v1",
+  "trigger": "issue",
+  "nodes": [
+    {
+      "id": "discuss",
+      "name": "生成讨论问题",
+      "kind": "tool",
+      "capability": "delivery.discuss"
+    },
+    {
+      "id": "ask",
+      "name": "回复并等待用户",
+      "kind": "tool",
+      "capability": "delivery.ask"
+    }
+  ],
+  "edges": [
+    {
+      "source": "discuss",
+      "target": "ask",
+      "on_result": "passed"
+    }
+  ]
+}

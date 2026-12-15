@@ -1,0 +1,37 @@
+{
+  "id": "rework",
+  "revision": "builtin-v1",
+  "trigger": "issue",
+  "nodes": [
+    {
+      "id": "prepare",
+      "name": "核对返修分支",
+      "kind": "tool",
+      "capability": "delivery.prepare"
+    },
+    {
+      "id": "repair",
+      "name": "返修或变基",
+      "kind": "tool",
+      "capability": "delivery.repair"
+    },
+    {
+      "id": "handoff",
+      "name": "提交返修证据并交接",
+      "kind": "tool",
+      "capability": "delivery.handoff"
+    }
+  ],
+  "edges": [
+    {
+      "source": "prepare",
+      "target": "repair",
+      "on_result": "passed"
+    },
+    {
+      "source": "repair",
+      "target": "handoff",
+      "on_result": "passed"
+    }
+  ]
+}

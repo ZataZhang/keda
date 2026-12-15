@@ -197,7 +197,7 @@ def test_direct_pr_skips_every_runner_gate(
     _patch_execution_loop(monkeypatch, committed=committed, gate_calls=gate_calls)
 
     with caplog.at_level(logging.INFO):
-        result = execution_loop.run_agent_until_committed(
+        result = execution_loop.run_commit_workflow(
             _execution_request(execution_loop, tmp_path, publish_stage=PublishStage.DIRECT)
         )
 
@@ -218,7 +218,7 @@ def test_fast_merge_still_runs_phase_2_and_evidence_gates(
     gate_calls: list[str] = []
     _patch_execution_loop(monkeypatch, committed=committed, gate_calls=gate_calls)
 
-    execution_loop.run_agent_until_committed(
+    execution_loop.run_commit_workflow(
         _execution_request(execution_loop, tmp_path, publish_stage=PublishStage.FAST)
     )
 
@@ -487,24 +487,17 @@ def test_direct_pr_skips_post_pr_supervisor() -> None:
 
 
 def test_post_pr_supervisor_call_sites_pass_publish_stage() -> None:
-    """两个发布收尾函数都必须把 ``publish_stage`` 传进监督判定（调用点接线钉）。
-
-    只测判定函数本身不够：某个调用点漏传参数会静默回退成 NORMAL 档，直发档
-    在建完 Draft PR 之后又多跑一次监督 agent，违背「只剩机械步骤」。该断言钉住
-    两个调用点的源码形态，漏传即红。
-    """
+    """两条路径共用发布图，恢复路径必须透传档位并重新核验提交。"""
     import inspect
-
     from backend.core.use_cases import agent_runner_publication as publication
 
-    for factory in (
-        publication._finish_implementation_publication,
-        publication._finish_existing_commit_publication,
-    ):
-        source = inspect.getsource(factory)
-        assert (
-            "_should_run_post_pr_supervisor(config, publish_stage" in source
-        ), f"{factory.__name__} 未把 publish_stage 传给 post-PR supervisor 判定"
+    recovered = inspect.getsource(publication._finish_existing_commit_publication)
+    assert "_finish_implementation_publication(" in recovered
+    assert "publish_stage=publish_stage" in recovered
+    assert "recovered=True" in recovered
+    shared = inspect.getsource(publication._finish_implementation_publication)
+    assert "_should_run_post_pr_supervisor(config, publish_stage" in shared
+    assert "verified_sha=None if recovered else after_sha" in shared
 
 
 # ---------------------------------------------------------------------------

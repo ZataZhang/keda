@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from backend.core.shared.models.agent_model_preset import (
     ModelSelection,
     resolve_model_selection,
 )
-from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, PullRequestContext
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,9 @@ class WorkflowRuntimeContext:
     process_runner: IProcessRunner
     recovery_store: IRunnerRecoveryStore | None = None
     content_generator: IContentGenerator | None = None
+    on_claimed: Callable[[], None] | None = None
+    supervision_locked: bool = False
+    published_pr: PullRequestContext | None = None
 
 
 def restore_workflow_implementation_preset(

@@ -22,9 +22,21 @@ default = "secure"
 
 运行 `kc labels sync` 后，Console 标签编辑器会列出当前仓库可用的 `kc:workflow/<id>` 标签。
 
-普通 ready Issue 的新运行按以下顺序选流程：本次 `kc run --workflow <id>`、唯一且添加者具有仓库写权限的 `kc:workflow/<id>` 标签、仓库默认、原生命周期。正文中的 `<!-- kc:workflow id="..." -->` 仅是建议，不会授权。Console 建单可选择工作流；标签编辑器可设置覆盖或选择“恢复仓库默认”。多个覆盖标签、无法验证标签添加者/权限、默认定义缺失或无效时，该 Issue 停止并报错，不回退到原流程；同批其他仓库/Issue 继续处理。
+普通 ready Issue 的新运行按以下顺序选流程：本次 `kc run --workflow <id>`、唯一且添加者具有仓库写权限的 `kc:workflow/<id>` 标签、仓库默认、随包内置的 `delivery`。无配置时直接加载内置定义，不生成仓库文件。正文中的 `<!-- kc:workflow id="..." -->` 仅是建议，不会授权。Console 建单可选择工作流；标签编辑器可设置覆盖或选择“恢复仓库默认”。多个覆盖标签、无法验证标签添加者/权限、默认定义缺失或无效时，该 Issue 停止并报错，不回退到内置流程；同批其他仓库/Issue 继续处理。
 
-显式工作流参数仍只适用于单 Issue，且只影响本次运行。PRD 路径、独立工作流和既有运行恢复不读取当前默认项。dry-run 会显示解析出的 ID 与来源，不启动运行。工作流详情的 `selection_source` 为 `manual`、`issue_label`、`repository_default` 或 `unknown`；旧运行显示来源未知，不按当前配置推断。
+显式工作流参数仍只适用于单 Issue，且只影响本次运行。PRD 定向交付使用内置模板。独立工作流按指定定义执行。已有运行恢复时读取冻结快照，同仓库同工单有未结束的运行时拒绝重复启动。dry-run 会显示解析出的 ID 与来源，不启动运行。工作流详情的 `selection_source` 为 `manual`、`issue_label`、`repository_default`、`builtin_default`、`publication_recovery` 或 `unknown`；旧运行显示来源未知，不按当前配置推断。
+
+### 内置交付的运行记录
+
+未配置流程时，`delivery` 主运行持有工单。它先认领、准备工作树、核对本地提交，再按结果进入实现或复用已有提交。遇到无变更关闭、人工接管或已交接的直发 PR 时，不重复发布。PRD 定向、返修、解阻和恢复发布只开放对应的内置入口。
+
+- `commit-stages` 记录实现、仓库检查、PRD 检查、证据检查、提交和复验。失败返修沿图中的重试边执行，沿用仓库的恢复预算。
+- `publication` 记录推送、审核和发布。两个子图都在 `trigger_inputs.parent_run_id` 中记录主运行 ID，并在 `trigger_inputs.issue_number` 保留工单号。主运行结束后才启动独立的 `pr-supervision`，来源为 `publication_recovery`。交付完成后仍可能有 CI 等待。GitHub 摘要只列失败或待完成项，成功时为空很常见，跳过的检查也不能据此当作已执行。监督要求继续等待时，相同 PR、提交和未变化的检查结果不会立即触发重复审查。
+- `discussion` 在回复问题后停止，等用户回复才处理下一轮。`validation` 按当前 PR 的 HEAD 核对验收项和证据。`aggregate` 记录成员编号，任一成员失败就停止，不生成总 PR。
+
+内置交付依赖本轮认领和工作树，私有步骤不能直接用于仓库 JSON。显式选择名为 `delivery` 的流程仍按公开模板或仓库定义执行，可通过来源和冻结版本区分。仓库已有同名文件不会替换未配置时的内置图。
+
+若原进程退出，无法确认的在途操作进入 `needs_reconciliation`。请先检查运行详情、工作树、分支 HEAD 和远端 PR。此时同工单不能新开运行，不能把重启 daemon 当成重试。工作树绑定的步骤不会在新进程中自动重放。
 
 ## 在 Console 查流程与回放
 
@@ -136,7 +148,7 @@ rm -f "$definition_file"
 
 ## 启动与接续
 
-`kc run --issue <N> --workflow <id>` 走明确单 Issue 入口；支持 `--dry-run --json` 预览，退出码为 10。显式指定时不能搭配 `--all-ready`、PRD 路径、接管或发布旁路旗标。普通运行和 daemon 逐张选择，未配置时使用原生命周期。启动前使用普通定向运行的认领准入，并读取 Issue 依赖状态。目标已关闭、被他处占用、阻塞未解除或上游依赖未满足时，不创建工作流运行。退出码 `0` 表示运行完成，`5` 表示等待或运行状态冲突，其他失败保持非零。
+`kc run --issue <N> --workflow <id>` 走明确单 Issue 入口；支持 `--dry-run --json` 预览，退出码为 10。显式指定时不能搭配 `--all-ready`、PRD 路径、接管或发布旁路旗标。普通运行和 daemon 逐张选择，未配置时使用内置 `delivery`。启动前使用普通定向运行的认领准入，并读取 Issue 依赖状态。目标已关闭、被他处占用、阻塞未解除或上游依赖未满足时，不创建工作流运行。退出码 `0` 表示运行完成，`5` 表示等待或运行状态冲突，其他失败保持非零。
 
 ```bash
 kc run --issue 123 --workflow secure-delivery --repo . --json

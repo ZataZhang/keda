@@ -15,6 +15,10 @@ from backend.core.shared.models.workflow import (
 )
 
 
+class WorkflowIssueActiveError(ValueError):
+    """同一仓库的工单已有活动工作流。"""
+
+
 class WorkflowRevisionConflict(RuntimeError):
     """工作流内容版本与调用方预期版本不一致。"""
 

@@ -1,0 +1,37 @@
+{
+  "id": "aggregate",
+  "revision": "builtin-v1",
+  "trigger": "batch",
+  "nodes": [
+    {
+      "id": "join",
+      "name": "核对所有成员交付结果",
+      "kind": "tool",
+      "capability": "delivery.join"
+    },
+    {
+      "id": "sources",
+      "name": "核验来源分支和 PR",
+      "kind": "tool",
+      "capability": "delivery.sources"
+    },
+    {
+      "id": "publish",
+      "name": "验证聚合树并发布总 PR",
+      "kind": "tool",
+      "capability": "delivery.publish"
+    }
+  ],
+  "edges": [
+    {
+      "source": "join",
+      "target": "sources",
+      "on_result": "passed"
+    },
+    {
+      "source": "sources",
+      "target": "publish",
+      "on_result": "passed"
+    }
+  ]
+}

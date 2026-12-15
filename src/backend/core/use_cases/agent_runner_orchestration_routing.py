@@ -32,6 +32,9 @@ from backend.core.use_cases.agent_runner_output_routing import (
     issue_output_routing,
 )
 
+from backend.core.use_cases.agent_runner_orchestration_models import RunOnceRequest
+from backend.core.use_cases.agent_runner_issue_admission import _process_issue_if_admitted
+
 _logger = logging.getLogger("backend.core.use_cases.agent_runner_orchestration_runtime")
 
 
@@ -48,7 +51,7 @@ class _IssueRoutingContext:
     run_history_store: IRunHistoryStore | None
     progress_callback: Callable[[RunProgressEvent], None] | None
     process_kwargs: dict[str, Any]
-    process_issue: Callable[..., int]
+    request: RunOnceRequest
 
 
 def _mirror_to_console(chunk: str) -> None:
@@ -171,73 +174,10 @@ def _process_routed_issue(
                 with bound_invocation_trace_context(trace_context):
                     with bound_loop_memory_view(loop_view):
                         with lifecycle_progress_scope(progress_sink):
-                            if issue_kind == "ready" and not routing.process_kwargs.get(
-                                "prd_target"
-                            ):
-                                from backend.core.use_cases.agent_runner_factory import (
-                                    create_workflow_definition_service,
-                                )
-                                from backend.core.use_cases.workflow_selection import (
-                                    resolve_issue_workflow,
-                                    start_selected_issue_workflow,
-                                )
-
-                                try:
-                                    workflow_selection = resolve_issue_workflow(
-                                        repository_root=Path(routing.process_kwargs["repo_path"]),
-                                        config=process_kwargs["config"],
-                                        issue=issue,
-                                        github_client=routing.github_client,
-                                        definition_service=create_workflow_definition_service(),
-                                    )
-                                except (ValueError, FileNotFoundError) as exc:
-                                    _logger.error(
-                                        "Workflow selection failed for Issue #%d: %s",
-                                        issue.number,
-                                        exc,
-                                    )
-                                    return 1
-                                if workflow_selection is not None:
-                                    publish_stage = routing.process_kwargs.get("publish_stage")
-                                    publish_stage_value = getattr(
-                                        publish_stage, "value", publish_stage
-                                    )
-                                    if (
-                                        routing.process_kwargs.get("aggregate_pr")
-                                        or routing.process_kwargs.get("takeover_requested")
-                                        or publish_stage_value != "normal"
-                                    ):
-                                        _logger.error(
-                                            "Issue #%d selected workflow %s, which cannot be "
-                                            "combined with aggregate, publish bypass, or takeover options.",
-                                            issue.number,
-                                            workflow_selection.definition.id,
-                                        )
-                                        return 1
-                                    commit_result = scoped_runner.run(
-                                        ["git", "rev-parse", "HEAD"],
-                                        cwd=Path(routing.process_kwargs["repo_path"]),
-                                        check=False,
-                                    )
-                                    current_commit = (
-                                        commit_result.stdout.strip()
-                                        if commit_result.return_code == 0
-                                        else None
-                                    )
-                                    return start_selected_issue_workflow(
-                                        repository_id=routing.effective_repo_id,
-                                        repository_root=Path(routing.process_kwargs["repo_path"]),
-                                        config=process_kwargs["config"],
-                                        issue=issue,
-                                        github_client=routing.github_client,
-                                        process_runner=scoped_runner,
-                                        content_generator=process_kwargs.get("content_generator"),
-                                        current_commit=current_commit,
-                                        selection=workflow_selection,
-                                    )
-                            return routing.process_issue(
+                            return _process_issue_if_admitted(
                                 issue,
                                 issue_kind,
+                                request=routing.request,
                                 github_client=routing.github_client,
                                 process_runner=scoped_runner,
                                 output_view=routing.output_view,
