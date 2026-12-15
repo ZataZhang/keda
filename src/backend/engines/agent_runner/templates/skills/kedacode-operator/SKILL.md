@@ -27,7 +27,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | 后台跑 | 守护进程 / 并行上限 / 同 HEAD 阻塞 / `kc daemon failures` | `${CODEBUDDY_SKILL_DIR}/references/daemon.md` |
 | 托管 Runner | hosted runner / 托管 Console / `kc container gc` / `kc-computer` | `${CODEBUDDY_SKILL_DIR}/references/hosted-runner.md` |
 | CI 交付 | CI 状态 / checks 怎么样 / 自动修复 / 修一下 CI / backlog ci | `${CODEBUDDY_SKILL_DIR}/references/ci.md` |
-| 装环境与查 Agent 配置 | kc eval / `kc eval replay` 离线比较可信本地提交的恢复行为（macOS 与 Linux，先读 verdict） / kc config migrate / kc init / kc skill install / kc skill repair-operator / kc desktop install / agent doctor / kc agent exec / kc agent lifecycle / kc agent preset / kc agent fallback / kc agent list / kc agent setup / kc agent add / kc session / kc repl / kc preview | `${CODEBUDDY_SKILL_DIR}/references/setup-and-config.md` |
+| 装环境与查 Agent 配置 | kc eval / `kc eval replay` 离线比较可信本地提交的恢复行为与 CI 接续（macOS 与 Linux，先读 verdict） / kc config migrate / kc init / kc skill install / kc skill repair-operator / kc desktop install / agent doctor / kc agent exec / kc agent lifecycle / kc agent preset / kc agent fallback / kc agent list / kc agent setup / kc agent add / kc session / kc repl / kc preview | `${CODEBUDDY_SKILL_DIR}/references/setup-and-config.md` |
 
 Use the repository guide and live `--help` for command details. `--dry-run` only previews. The old `iar` command is no longer installed. Use `kc` or `kedacode` in scripts and CI.
 

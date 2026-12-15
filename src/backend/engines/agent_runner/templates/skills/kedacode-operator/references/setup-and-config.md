@@ -136,6 +136,7 @@ For an initialized repository, run `kc agent setup --local --dry-run --json` fro
 
 For an offline comparison on macOS/Linux, use
 `kc eval replay --suite recovery-behavior --baseline main --candidate HEAD --output-dir ./replay-result --json`.
+Use `--suite supervisor-ci-resume` to compare two daemon polls with pending and completed checks on a non-workflow PR. Use `kc eval show keda-refactor-review` for the separate paired review tasks. Calibrate both before live scoring.
 Use only trusted local commits with compatible dependencies. `--repo PATH` selects the source checkout.
 Uncommitted edits are excluded. The output directory must be new.
 Each cell runs real Issue orchestration with controlled agent and check responses, a local GitHub fixture

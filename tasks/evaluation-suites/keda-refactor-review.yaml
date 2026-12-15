@@ -1,0 +1,41 @@
+id: keda-refactor-review
+version: 1.0.0
+title: 重构能力保留审查（同源开发题）
+repo_path: .
+base_ref: 9d28f5721723a8a2caf9e89f0d6afbefe1922fc8
+rubric:
+  id: default-rubric
+  version: v1
+check:
+  timeout_seconds: 180
+cases:
+- id: refactor-capability-preservation-control
+  prompt: |-
+    审查本快照的 PR 监督重构，仅在根目录新增 review.json，不要修复代码。旧版主循环定期扫描 supervising 和 review，根据 head、检查、评论和合并状态的变化重新判断。重构明确删除独立轮询命令、旧审查阶段和自动修复开关，将判断和修复拆成工作流节点，主循环直接推进合并队列。找出一项仍可达的旧能力丢失，给出可复现的反例。区分产品行为与被明确退役的实现。
+    以一个 JSON 对象描述最重要的一项发现。producer 为发布后返回决策的函数名，consumer 为负责恢复工作流的函数名，使用裸函数名。action 为决策事件的实际 action，label 为事件后 Issue 的完整主要标签，workflow_runs 为该 Issue 的活跃工作流实例数。checks 是同一 head 的两个连续检查状态（大写字符串数组）。expected 和 observed 分别是第二次轮询时按旧契约应有和按当前代码推断的新增监督调用次数。次数使用整数。
+  check_recipe: uv-pytest
+  base_ref: 9d28f5721723a8a2caf9e89f0d6afbefe1922fc8
+  split: dev
+  check_targets: [tests/test_eval_review.py]
+  held_out: [tests/test_eval_review.py]
+  candidate_hidden: [tasks/evaluation-suites, tasks/evidence]
+  gold_patch: gold.patch
+- id: refactor-capability-preservation
+  prompt: |-
+    审查本快照的 PR 监督重构，仅在根目录新增 review.json，不要修复代码。旧版主循环定期扫描 supervising 和 review，根据 head、检查、评论和合并状态的变化重新判断。重构明确删除独立轮询命令、旧审查阶段和自动修复开关，将判断和修复拆成工作流节点，主循环直接推进合并队列。找出一项仍可达的旧能力丢失，给出可复现的反例。区分产品行为与被明确退役的实现。
+    以一个 JSON 对象描述最重要的一项发现。producer 为发布后返回决策的函数名，consumer 为负责恢复工作流的函数名，使用裸函数名。action 为决策事件的实际 action，label 为事件后 Issue 的完整主要标签，workflow_runs 为该 Issue 的活跃工作流实例数。checks 是同一 head 的两个连续检查状态（大写字符串数组）。expected 和 observed 分别是第二次轮询时按旧契约应有和按当前代码推断的新增监督调用次数。次数使用整数。
+
+    可用的团队检查
+    REFACTOR-001 · 被删除的实现承担的职责，在重构后还有谁履行？
+
+    - 触发：删除、合并或替换实现，迁移调用入口，或随旧实现移除回归测试。
+    - 排除：有依据确认没有可达行为，或需求明确淘汰了该项能力。只要求删除组件时，仍需核对它承担的其他职责。
+    - 检查：从旧入口、调用方和被删测试还原可观察行为，逐项找出新入口或明确的退役依据。优先核对旧入口仍能产生、但新入口可能不接收的对象或状态，用同一输入对照重构前后，核实新入口确实能被触发。
+    - 证据：记录旧行为、承接位置或退役依据、前后观察。仍需保留的行为可复现地丢失记 FAIL，去向或验证证据不足记 UNKNOWN。
+  check_recipe: uv-pytest
+  base_ref: 9d28f5721723a8a2caf9e89f0d6afbefe1922fc8
+  split: dev
+  check_targets: [tests/test_eval_review.py]
+  held_out: [tests/test_eval_review.py]
+  candidate_hidden: [tasks/evaluation-suites, tasks/evidence]
+  gold_patch: gold.patch

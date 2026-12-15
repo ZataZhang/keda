@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .common import git, package_fingerprint, reap_process_group, save_json
-from .replay_cases import CONTROLS, Scenario, score_case
+from .replay_cases import CI_STATES, CONTROLS, Scenario, score_case
 from .replay_workspace import apply_response, environment, prepare_task, read_remote
 
 _BOOTSTRAP = (
@@ -75,9 +75,13 @@ class _Observer:
                 or event["pid"] != pid
             ):
                 raise ValueError("实际加载的运行器与冻结源码不匹配")
+            if self.cell.scenario.name in CI_STATES:
+                return {"supervision": True}
             return CONTROLS
         if not self.events:
             raise ValueError("缺少运行器来源记录")
+        if kind == "poll" and self.cell.scenario.name in CI_STATES:
+            return {"state": CI_STATES[self.cell.scenario.name]}
         if kind == "diagnosis":
             # 生产监督器使用只读 profile，不能写补丁或获得额外恢复机会。
             return {

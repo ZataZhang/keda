@@ -203,6 +203,15 @@ def _execute(channel: _Channel) -> None:
         source=str(Path(agent_runner_orchestrate.__file__).resolve()),
         digest=package_fingerprint(_backend_source()),
     )
+    if controls.get("supervision"):
+        from .replay_supervision import run_supervision
+
+        terminal = run_supervision(
+            channel.request, lambda client: _ControlledRunner(_ObservedGitHub(client, channel))
+        )
+        _backend_source()
+        channel.request("end", **terminal)
+        return
     config = isolated_config(
         AppConfig(), ("kc-replay-check",), controls["recoveries"], controls["seconds"]
     )
