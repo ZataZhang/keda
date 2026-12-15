@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="318" viewBox="0 0 1000 318" role="img" aria-labelledby="title desc" font-family="Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <title id="title">KedaCode · Issue 到 Draft PR</title>
+  <desc id="desc">认领 Issue 后在独立工作树实现并验证。验证失败时可修复再验，通过后创建 Draft PR。中途可用 kc handoff 补充要求。</desc>
+  <style>
+    .traveller,.echo { opacity:0 }
+    @media (prefers-reduced-motion: no-preference) {
+      .traveller { opacity:1; animation: route 8s ease-in-out infinite }
+      .echo { animation: ping 8s ease-out infinite; animation-delay:var(--at) }
+      .branch { animation: dash 2s linear infinite }
+      @keyframes dash { to { stroke-dashoffset:-36 } }
+      @keyframes route {
+        0%,4% { transform:translateX(0) }
+        20%,24% { transform:translateX(194px) }
+        40%,44% { transform:translateX(388px) }
+        60%,64% { transform:translateX(582px) }
+        80%,100% { transform:translateX(776px) }
+      }
+      @keyframes ping {
+        0% { opacity:1; stroke-width:4; r:45px }
+        15%,100% { opacity:0; stroke-width:1; r:71px }
+      }
+    }
+  </style>
+  <defs>
+    <radialGradient id="light">
+      <stop stop-color="#ffffff"/><stop offset=".24" stop-color="#80fcff" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#63bfff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bg" x2="1" y2=".35">
+      <stop stop-color="#081420"/><stop offset=".55" stop-color="#101d36"/><stop offset="1" stop-color="#191737"/>
+    </linearGradient>
+    <linearGradient id="rail" gradientUnits="userSpaceOnUse" x2="1000">
+      <stop stop-color="#66f1cf"/><stop offset=".54" stop-color="#83baff"/><stop offset="1" stop-color="#bf98ff"/>
+    </linearGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#a7caff" opacity=".15"/></pattern>
+    <rect id="panel" width="1000" height="318" rx="24"/>
+    <g id="station">
+      <circle r="55" fill="currentColor" opacity=".08"/>
+      <circle r="46" fill="#0d192d" stroke="currentColor" stroke-width="2.5"/>
+      <circle r="51" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="24 56.11" opacity=".7"/>
+    </g>
+    <path id="arrow" d="m-9-8 10 8-10 8" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </defs>
+  <use xlink:href="#panel" fill="url(#bg)"/>
+  <use xlink:href="#panel" fill="url(#dots)"/>
+  <g fill="none" stroke-width="3">
+    <path d="M112 126H888" stroke="url(#rail)"/>
+    <path d="M112 126H888" stroke="url(#rail)" stroke-width="13" opacity=".09"/>
+    <path class="branch" d="M112 77V60Q112 41 131 41H254 M449 41H480Q500 41 500 61V78" stroke="#6ce4d1" stroke-dasharray="6 6"/>
+    <path d="M727 162 777 212V253Q777 276 754 276H672 M502 276H419Q396 276 396 253V220L467 162" stroke="#91baff"/>
+    <use xlink:href="#arrow" transform="translate(500 74) rotate(90)" stroke="#6ce4d1"/>
+    <use xlink:href="#arrow" transform="translate(465 163) rotate(-36)" stroke="#91baff"/>
+    <use xlink:href="#arrow" transform="translate(220 126)" stroke="#62ebce"/>
+    <use xlink:href="#arrow" transform="translate(414 126)" stroke="#76cfe9"/>
+    <use xlink:href="#arrow" transform="translate(608 126)" stroke="#8abaff"/>
+    <use xlink:href="#arrow" transform="translate(802 126)" stroke="#b198ff"/>
+  </g>
+  <text x="350" y="50" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="27" fill="#81f4dd">kc handoff</text>
+  <text x="587" y="286" text-anchor="middle" font-size="26" fill="#abd2ff">修复后复验</text>
+  <g class="traveller">
+    <circle cx="112" cy="126" r="21" fill="url(#light)"/>
+    <circle cx="112" cy="126" r="6" fill="#fff"/>
+  </g>
+  <g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(112 126)" color="#6eefce">
+      <circle class="echo" style="--at:0.0s" r="46" stroke="currentColor" fill="none"/>
+      <use xlink:href="#station"/>
+      <circle r="20" stroke="currentColor"/><circle r="6" fill="currentColor"/>
+    </g>
+    <g transform="translate(306 126)" color="#76dce6">
+      <circle class="echo" style="--at:1.6s" r="46" stroke="currentColor" fill="none"/>
+      <use xlink:href="#station"/>
+      <path d="M-21-15H-6L0-8H21V16H-21Z" stroke="currentColor"/>
+    </g>
+    <g transform="translate(500 126)" color="#85c2ff">
+      <circle class="echo" style="--at:3.2s" r="46" stroke="currentColor" fill="none"/>
+      <use xlink:href="#station"/>
+      <path d="m-12-12-12 12 12 12m24-24 12 12-12 12M5-19-5 19" stroke="currentColor"/>
+    </g>
+    <g transform="translate(694 126)" color="#9cadff">
+      <circle class="echo" style="--at:4.8s" r="46" stroke="currentColor" fill="none"/>
+      <use xlink:href="#station"/>
+      <path d="M0-23 20-15V-2Q20 13 0 24Q-20 13-20-2V-15ZM-9 0-2 7 10-7" stroke="currentColor"/>
+    </g>
+    <g transform="translate(888 126)" color="#c1a1ff" stroke="currentColor">
+      <circle class="echo" style="--at:6.4s" r="46" stroke="currentColor" fill="none"/>
+      <use xlink:href="#station" stroke="none"/>
+      <circle cx="-15" cy="-15" r="5"/><circle cx="-15" cy="16" r="5"/><circle cx="16" cy="16" r="5"/>
+      <path d="M-15-10V11M16 11V-5Q16-15 6-15H0M7-22 0-15 7-8"/>
+    </g>
+  </g>
+  <g text-anchor="middle" fill="#edf6ff" font-size="30" font-weight="bold">
+    <text x="112" y="223">Issue</text><text x="306" y="223">独立工作树</text>
+    <text x="500" y="223">实现</text><text x="694" y="223">验证</text><text x="888" y="223">Draft PR</text>
+  </g>
+</svg>

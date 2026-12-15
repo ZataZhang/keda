@@ -1,7 +1,34 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="390" viewBox="0 0 1200 390" role="img" aria-labelledby="title desc">
   <title id="title">KedaCode · Agent Delivery CLI</title>
   <desc id="desc">左侧是 kc run 命令示例，右侧是带有 KedaCode 标志的三层芯片，线路连接四周。</desc>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .top { animation: lift 6s ease-in-out infinite }
+      .middle { animation: drift 6s ease-in-out -.35s infinite }
+      .cursor { animation: blink 1.4s steps(1) infinite }
+      .data { animation: signal 3.6s linear infinite }
+      .return { animation: signal 4.5s linear -2s infinite reverse }
+      .halo { animation: pulse 6s ease-in-out infinite }
+      .rim { animation: trace 7s linear infinite }
+      @keyframes lift { 0%,100% { transform:translateY(4px) } 50% { transform:translateY(-15px) } }
+      @keyframes drift { 0%,100% { transform:translateY(2px) } 50% { transform:translateY(-6px) } }
+      @keyframes blink { 52% { opacity:.15 } }
+      @keyframes pulse { 0%,100% { opacity:.42 } 50% { opacity:.95 } }
+      @keyframes signal { to { stroke-dashoffset:-300 } }
+      @keyframes trace { to { stroke-dashoffset:-720 } }
+    }
+  </style>
   <defs>
+    <radialGradient id="bloom">
+      <stop stop-color="#49efdf" stop-opacity=".6"/>
+      <stop offset=".53" stop-color="#448dff" stop-opacity=".29"/>
+      <stop offset="1" stop-color="#7e58ff" stop-opacity="0"/>
+    </radialGradient>
+    <g id="packets" fill="none" stroke-linecap="round" stroke-width="4">
+      <path class="data" stroke-dasharray="28 272" d="M-335-66.5-298-48H-230L-100 17"/>
+      <path class="return" stroke-dasharray="6 294" d="M-340 29-272-5H-212L-123 39"/>
+      <path class="data" stroke-dasharray="14 286" style="animation-delay:-1s" d="M-337 154-291 131H-223L-82 61"/>
+    </g>
     <radialGradient id="sky" cx="75%" cy="50%" r="72%">
       <stop stop-color="#202658"/><stop offset=".56" stop-color="#10182e"/><stop offset="1" stop-color="#080e1a"/>
     </radialGradient>
@@ -47,13 +74,19 @@
     <rect width="1200" height="390" fill="url(#sky)"/>
     <rect width="1200" height="390" fill="url(#grid)" mask="url(#right)"/>
     <g transform="translate(887 179)">
+      <ellipse class="halo" cx="0" cy="9" rx="320" ry="232" fill="url(#bloom)"/>
       <use xlink:href="#tracks" color="#61edd6" mask="url(#wireFade)"/>
       <use xlink:href="#tracks" transform="scale(-1 1)" color="#ab94ff"/>
+      <use xlink:href="#packets" stroke="#acfff0" mask="url(#wireFade)"/>
+      <use xlink:href="#packets" stroke="#e2d4ff" transform="scale(-1 1)"/>
       <use xlink:href="#chip" y="76" color="#a678ff"/>
-      <use xlink:href="#chip" y="16" color="#82afff"/>
-      <use xlink:href="#chip" y="-44" color="#62ffdf"/>
-      <g transform="translate(0 -44) scale(1 .56) rotate(-45) scale(.282) translate(-512 -512)" fill="none" stroke="#a0ffea" stroke-width="48" stroke-linejoin="round">
-        <path d="M570 290H410c-66 0-120 54-120 120v204c0 66 54 120 120 120h204c66 0 120-54 120-120V454M469 567V459h108"/>
+      <use class="middle" xlink:href="#chip" y="16" color="#82afff"/>
+      <g class="top">
+        <use xlink:href="#chip" y="-44" color="#62ffdf"/>
+        <use class="rim" xlink:href="#tile" y="-44" stroke="#cbfffc" stroke-width="4" stroke-dasharray="68 292" fill="none"/>
+        <g transform="translate(0 -44) scale(1 .56) rotate(-45) scale(.282) translate(-512 -512)" fill="none" stroke="#a0ffea" stroke-width="48" stroke-linejoin="round">
+          <path d="M570 290H410c-66 0-120 54-120 120v204c0 66 54 120 120 120h204c66 0 120-54 120-120V454M469 567V459h108"/>
+        </g>
       </g>
     </g>
     <g font-family="Menlo,Consolas,monospace">
@@ -62,7 +95,7 @@
       <text x="60" y="206" font-size="112" font-family="Arial,Helvetica,sans-serif" font-weight="bold" letter-spacing="-6" fill="#f5f8ff">Keda<tspan fill="url(#edge)">Code</tspan></text>
       <rect x="68" y="258" width="425" height="68" rx="13" fill="#080f20" stroke="#36455e" stroke-width="1.5"/>
       <text x="92" y="301" font-size="27" fill="#edf6ff"><tspan fill="#75eed6">$</tspan> kc run <tspan fill="#afbbff">--issue</tspan> 42</text>
-      <path d="M443 279h13v27h-13z" fill="#71f0d8"/>
+      <path class="cursor" d="M443 279h13v27h-13z" fill="#71f0d8"/>
     </g>
   </g>
 </svg>
