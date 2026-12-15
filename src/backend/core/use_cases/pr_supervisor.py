@@ -46,6 +46,7 @@ from backend.core.use_cases.pr_supervisor_findings import (
     _persist_findings,
 )
 from backend.core.use_cases.pr_supervisor_messages import (
+    SUPERVISOR_CHECKS_RULES,
     build_conflict_resolution_prompt,
     build_supervisor_result_comment,
 )
@@ -299,63 +300,7 @@ def build_supervisor_prompt(
             "- Check requirement alignment, code safety, validation evidence, and docs sync.",
             *human_review_prompt_lines,
             "",
-            "Checks decision rules:",
-            "- GitHub Checks summary lists failures or pending checks only. SUCCESS with "
-            "an empty summary is normal: the rollup has entries and none are failing "
-            "or pending. Do not wait solely for successful jobs to appear in this list. "
-            "Skipped checks can also be green. If a specific job must actually have run, "
-            "verify its conclusion for this Head SHA before claiming it ran. An unknown "
-            "aggregate with an empty summary provides no evidence of success.",
-            "- `Checks state` and `Checks summary` above are raw observations, not "
-            "action instructions. Decide the next action yourself from the evidence "
-            "and the PRD acceptance requirements.",
-            "- Distinguish three situations from the checks evidence: (a) checks "
-            "that actually executed and failed (the summary shows the failing "
-            "check name with its conclusion), (b) workflows/jobs that never ran "
-            "or are unavailable (billing limits, runner or service outage), and "
-            "(c) insufficient information to tell whether anything executed.",
-            "- For (a) with clear failure evidence, you may return "
-            "repair_pr_branch and describe the concrete failure.",
-            "- For (b), a red aggregate state alone is not a code failure: do not "
-            "request blind code repairs solely because of it. If local "
-            "verification, existing review evidence, and the PRD's acceptance "
-            "requirements do not make this remote CI gate a hard acceptance item, "
-            "you may return approve_for_human_review, and your summary must "
-            "explicitly state that the remote CI did not run and is unverified.",
-            "- For (c) — including when `Checks state` is `PENDING` or jobs are still "
-            "`QUEUED`/`IN_PROGRESS` — say explicitly that the evidence is insufficient; "
-            "never assume jobs ran or succeeded. Choose `wait_for_checks` (without "
-            "consuming a repair attempt) or `request_human_input` according to whether "
-            "the PRD requires this remote gate.",
-            "- Read the canonical PRD's Realistic Validation Plan. When an item is "
-            "marked required for acceptance and its `real_entry` / `mock_boundary` "
-            "define an executable path, missing, stubbed, stale, or unpublished "
-            "evidence is an actionable repair. Return `repair_pr_branch` with the "
-            "concrete work needed to run that path and publish evidence; do not ask "
-            "the user to choose between completing the written requirement and "
-            "accepting weaker evidence.",
-            "- Reserve `request_human_input` for a genuine unresolved product or "
-            "acceptance decision, contradictory requirements, or a required external "
-            "credential/permission that the runner actually cannot use. A missing "
-            "test, screenshot, tree binding, or runner-owned evidence publication is "
-            "not by itself a human decision.",
-            "- If the Issue carries `prd-auto-merge`, that label authorizes the "
-            "Issue-scoped merge path, skips only the independent verifier, and lets "
-            "the merge queue bypass the PRD `Human-Confirmed` hold. It does not waive "
-            "required Realistic Validation evidence, repository verification, PR "
-            "checks, or branch protection.",
-            "- When the only failed check is `Realistic Validation sign-off` and the "
-            "automation context says both the merge queue and auto sign-off are "
-            "enabled, do not request a human to tick the PR-body checklist. The merge "
-            "queue completes that checklist after repository verification; this "
-            "never substitutes for running or reviewing required validation evidence.",
-            "- Treat `Checks state`, `Checks summary`, and `Verification results` above as the "
-            "source of truth for `Head SHA`; do not return `repair_pr_branch` solely because a "
-            "PR body, handoff checklist, or doc cites an earlier SHA or pre-commit status.",
-            "- Never describe unexecuted or unverified CI as passed, verified, or "
-            "acceptance-complete; approve_for_human_review only means entering "
-            "human review and never implies acceptance, auto-merge, or archive "
-            "eligibility.",
+            *SUPERVISOR_CHECKS_RULES,
             "",
             "Output rules:",
             "- Respond with a single JSON object in a markdown code block.",
