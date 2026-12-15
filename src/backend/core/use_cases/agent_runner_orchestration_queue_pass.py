@@ -473,13 +473,35 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             )
         for issue, issue_kind in issues_to_process:
             selected_agent = runtime.choose_agent(issue, config, agent)
+            workflow_preview = ""
+            if issue_kind == "ready" and not request.prd_target:
+                from backend.core.use_cases.agent_runner_factory import (
+                    create_workflow_definition_service,
+                )
+                from backend.core.use_cases.workflow_selection import resolve_issue_workflow
+
+                try:
+                    selection = resolve_issue_workflow(
+                        repository_root=repo_path,
+                        config=config,
+                        issue=issue,
+                        github_client=github_client,
+                        definition_service=create_workflow_definition_service(),
+                    )
+                    if selection is not None:
+                        workflow_preview = (
+                            f" workflow={selection.definition.id} source={selection.source}"
+                        )
+                except Exception as selection_error:  # noqa: BLE001 - 预览明确显示冲突。
+                    workflow_preview = f" workflow-selection-error={selection_error}"
             _logger.info(
-                "DRY RUN: would process Issue #%d (%s) with %s: %s [priority=%s]",
+                "DRY RUN: would process Issue #%d (%s) with %s: %s [priority=%s]%s",
                 issue.number,
                 issue_kind,
                 selected_agent,
                 issue.title,
                 issue_priority(issue) or "unset (after P3)",
+                workflow_preview,
             )
             if issue_kind == "blocked_resolution":
                 marker = _guard_blocked_issue_has_resolution(issue, github_client)
@@ -500,6 +522,9 @@ def run_queue_pass(request: RunOnceRequest) -> int:
         "run_trigger": run_trigger,
         "effective_repo_id": effective_repo_id,
         "publish_stage": request.publish_stage,
+        "prd_target": request.prd_target,
+        "takeover_requested": request.takeover_requested,
+        "aggregate_pr": request.aggregate_pr,
     }
 
     # 串行（并行上限 1）时只有一个 Issue 在跑，它的输出同时镜像到启动终端；每个

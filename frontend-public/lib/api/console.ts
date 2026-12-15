@@ -274,7 +274,11 @@ export async function fetchIssueLabels(
 export async function updateIssueLabels(
   repoId: string,
   issueNumber: number,
-  payload: { add: string[]; remove: string[] },
+  payload: {
+    add: string[];
+    remove: string[];
+    expected_workflow_labels?: string[];
+  },
 ): Promise<IssueLabelSnapshot> {
   return put<IssueLabelSnapshot>(
     `${BASE_PATH}/console/repositories/${encodeURIComponent(repoId)}/issues/${issueNumber}/labels`,
@@ -292,7 +296,7 @@ export async function updateIssueLabels(
  */
 export async function createIssueFromPrompt(
   repoId: string,
-  payload: { prompt_text: string; issue_type?: string },
+  payload: { prompt_text: string; issue_type?: string; workflow_id?: string | null },
 ): Promise<ConsoleCreatedIssue> {
   return post<ConsoleCreatedIssue>(
     `${BASE_PATH}/console/repositories/${encodeURIComponent(repoId)}/issues`,

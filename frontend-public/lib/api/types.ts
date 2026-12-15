@@ -1189,6 +1189,7 @@ export type WorkflowRunDetail = {
     repository_id: string;
     issue_number: number | null;
     workflow_id: string;
+    selection_source: string;
     revision: string;
     definition_digest: string;
     frozen_definition: WorkflowDefinitionView;
@@ -1487,6 +1488,8 @@ export type LaunchOptionsView = {
   repo_id: string;
   agents: string[];
   presets: string[];
+  workflows: string[];
+  default_workflow_id: string | null;
 };
 
 /**

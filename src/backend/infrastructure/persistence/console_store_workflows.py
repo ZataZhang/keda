@@ -746,16 +746,21 @@ def _execution_from_row(row: sqlite3.Row) -> WorkflowNodeExecution:
 
 def _workflow_run_from_row(row: sqlite3.Row) -> WorkflowRun:
     """解析 SQLite 工作流运行行。"""
+    invocation_overrides = json.loads(row["invocation_overrides_json"])
+    selection_source = invocation_overrides.get("workflow_selection_source", "unknown")
+    if not isinstance(selection_source, str):
+        selection_source = "unknown"
     return WorkflowRun(
         run_id=row["run_id"],
         repository_id=row["repository_id"],
         issue_number=row["issue_number"],
         workflow_id=row["workflow_id"],
+        selection_source=selection_source,
         revision=row["revision"],
         definition_digest=row["definition_digest"],
         frozen_definition=json.loads(row["frozen_definition_json"]),
         trigger_inputs=json.loads(row["trigger_inputs_json"]),
-        explicit_invocation_overrides=json.loads(row["invocation_overrides_json"]),
+        explicit_invocation_overrides=invocation_overrides,
         state=WorkflowRunState(row["state"]),
         created_at=row["created_at"],
         updated_at=row["updated_at"],

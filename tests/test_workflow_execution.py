@@ -631,6 +631,29 @@ def test_old_workflow_run_table_migrates_without_losing_issue_history(tmp_path: 
     print("RV3_MIGRATION: delivery run + execution + attempt rows identical; foreign keys valid")
 
 
+@pytest.mark.parametrize("source", ["manual", "repository_default", "issue_label", "unknown"])
+def test_workflow_selection_source_survives_sqlite_reload(tmp_path: Path, source: str) -> None:
+    """从真实启动路径写入，重开 SQLite 后不依赖调用者重复注入来源。"""
+    db_path = tmp_path / "selection-source.db"
+    service = WorkflowExecutionService(
+        SqliteWorkflowRunStore(db_path), workflow_capability_catalog(), {}
+    )
+    overrides = {"agent": "test"}
+    run = service.start_run(
+        repository_id="repo-1",
+        issue_number=42,
+        workflow_definition=JsonWorkflowDefinitionRepository().get_builtin_template("delivery"),
+        trigger_inputs={},
+        selection_source=source,
+        explicit_invocation_overrides=overrides,
+    )
+    reloaded = SqliteWorkflowRunStore(db_path).get_run(run.run_id)
+    assert reloaded is not None
+    assert reloaded.selection_source == source
+    assert reloaded.explicit_invocation_overrides["agent"] == "test"
+    assert overrides == {"agent": "test"}
+
+
 @pytest.mark.parametrize(
     "case",
     [

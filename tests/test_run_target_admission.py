@@ -524,3 +524,26 @@ def test_cli_takeover_cannot_override_a_live_remote_lease(
 
     assert exit_code == int(ExitCode.CONFLICT)
     assert runs == []
+
+
+def test_workflow_preview_does_not_claim_or_create_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """单 Issue 显式工作流可预览，且不写队列或运行快照。"""
+    import json
+
+    client = _client()
+    with (
+        _cli_patches(client, live_daemon_pid=None, repo_path=tmp_path),
+        patch(
+            "backend.core.use_cases.agent_runner_factory.create_workflow_execution_service"
+        ) as create_service,
+    ):
+        code = _main(
+            ["run", "--issue", "7", "--workflow", "delivery", "--dry-run", "--json"], monkeypatch
+        )
+    assert code == int(ExitCode.DRY_RUN_OK)
+    preview = json.loads(capsys.readouterr().out)
+    assert (preview["workflow_id"], preview["selection_source"]) == ("delivery", "manual")
+    create_service.assert_not_called()
+    assert not client.list_issue_comments(7)

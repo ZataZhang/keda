@@ -62,7 +62,18 @@ def allowed_label_names(context: RepositoryRunContext) -> tuple[str, ...]:
     Returns:
         允许写入的标签名元组；agent 路由标签按注册表派生，与同步路径同口径。
     """
-    return tuple(sorted(standard_label_names(context.config.labels, context.config.agents)))
+    from backend.core.use_cases.agent_runner_factory import create_workflow_definition_service
+
+    workflow_labels = (
+        f"kc:workflow/{definition.id}"
+        for definition, _source in create_workflow_definition_service().list(context.repo_path)
+    )
+    return tuple(
+        sorted(
+            set(standard_label_names(context.config.labels, context.config.agents))
+            | set(workflow_labels)
+        )
+    )
 
 
 def _require_positive_issue(issue_number: int) -> None:
@@ -118,6 +129,7 @@ def update_issue_labels(
     context: RepositoryRunContext,
     github_client: IGitHubClient,
     observe_issue: Callable[[IssueSummary], None] | None = None,
+    expected_workflow_labels: Sequence[str] | None = None,
 ) -> IssueLabelSnapshot:
     """在已同步标签集内增删标签，写回后以 GitHub 的 fresh read 返回状态。
 
@@ -137,6 +149,13 @@ def update_issue_labels(
         IssueLabelNotAllowedError: 任一标签不在允许集合内（此时 GitHub 零变化）。
     """
     _require_positive_issue(issue_number)
+    if expected_workflow_labels is not None:
+        current_issue = github_client.get_issue(issue_number)
+        current_workflow_labels = tuple(
+            sorted(label for label in current_issue.labels if label.startswith("kc:workflow/"))
+        )
+        if current_workflow_labels != tuple(sorted(expected_workflow_labels)):
+            raise IssueLabelActionError("工作流覆盖已被其他操作修改；请重新读取 Issue 标签后重试。")
     add_names = _normalized_names(add, "add")
     remove_names = _normalized_names(remove, "remove")
 
@@ -147,7 +166,13 @@ def update_issue_labels(
         )
 
     allowed = set(allowed_label_names(context))
-    out_of_set = sorted((set(add_names) | set(remove_names)) - allowed)
+    unrecognized_additions = set(add_names) - allowed
+    unrecognized_removals = {
+        label
+        for label in remove_names
+        if label not in allowed and not label.startswith("kc:workflow/")
+    }
+    out_of_set = sorted(unrecognized_additions | unrecognized_removals)
     if out_of_set:
         raise IssueLabelNotAllowedError(
             f"标签不在本仓库已同步的标准标签集内：{', '.join(out_of_set)}。"

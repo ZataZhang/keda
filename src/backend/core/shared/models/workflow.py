@@ -109,6 +109,7 @@ class WorkflowRun(BaseModel):
     repository_id: str
     issue_number: int | None = None
     workflow_id: str
+    selection_source: str = "unknown"
     revision: str
     definition_digest: str
     frozen_definition: WorkflowDefinition

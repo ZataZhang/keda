@@ -43,7 +43,7 @@ def add_runner_commands(subparsers: argparse._SubParsersAction) -> None:
         "--workflow",
         default=None,
         metavar="ID",
-        help="Run this frozen workflow definition for the targeted Issue.",
+        help="Override workflow selection for this targeted Issue run (single Issue only).",
     )
     run_parser.add_argument(
         "--all-ready",

@@ -383,6 +383,8 @@ def run_run_command(ctx: ParsedCommandContext) -> int:
             target_issue=target_issue,
             publish_stage=publish_stage,
             aggregate_pr=aggregate_pr,
+            prd_target=bool(prd_path),
+            takeover_requested=takeover,
             progress_callback=(
                 progress_stream.emit_lifecycle_event if progress_stream is not None else None
             ),
@@ -450,11 +452,10 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
         "direct_pr",
         "aggregate_pr",
         "takeover",
-        "dry_run",
     )
     if any(getattr(parsed, option_name, False) for option_name in incompatible_options):
         raise CliError(
-            "--workflow cannot be combined with --fast-merge, --direct-pr, --aggregate-pr, --takeover, or --dry-run.",
+            "--workflow cannot be combined with --fast-merge, --direct-pr, --aggregate-pr, or --takeover.",
             code=ExitCode.USAGE,
         )
     contexts = _resolve_cli_repository_targets(
@@ -516,6 +517,21 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
                 f"Issue #{issue.number} is waiting on dependencies: {blockers}.",
                 code=ExitCode.CONFLICT,
             )
+    if parsed.dry_run:
+        preview = {
+            "dry_run": True,
+            "target_issue": issue.number,
+            "workflow_id": workflow_definition.id,
+            "selection_source": "manual",
+        }
+        if ctx.output_format == OUTPUT_FORMAT_JSON:
+            emit(preview, fmt=OUTPUT_FORMAT_JSON)
+        else:
+            console.print(
+                f"Would run Issue #{issue.number} with workflow={workflow_definition.id} "
+                "source=manual"
+            )
+        return int(ExitCode.DRY_RUN_OK)
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
     from backend.core.use_cases.agent_onboarding import assert_run_gate
     from backend.core.use_cases.agent_runner_publish import run_preflight_checks
@@ -564,6 +580,7 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
             "url": issue.url,
             "labels": list(issue.labels),
         },
+        selection_source="manual",
         explicit_invocation_overrides=invocation_overrides,
         current_commit=current_commit,
     )

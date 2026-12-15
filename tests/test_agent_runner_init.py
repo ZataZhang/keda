@@ -39,7 +39,7 @@ from backend.infrastructure.config.gitea_settings import GiteaInstanceSettings
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 # 有意不写入脚手架的 section：写入会把代码默认值钉死在各仓库，之后默认值升级传不过去。
-SCAFFOLD_OMITTED_SECTIONS = frozenset({"generated_content"})
+SCAFFOLD_OMITTED_SECTIONS = frozenset({"generated_content", "workflow"})
 
 
 @pytest.fixture(autouse=True)
@@ -914,7 +914,10 @@ def test_ensure_gitignore_inserts_block_when_missing(tmp_path: Path) -> None:
     assert result.block_inserted is True
     assert result.block_updated is False
     assert result.entries_added == (
-        ".kedacode/",
+        ".kedacode/*",
+        "!.kedacode/workflows/",
+        ".kedacode/workflows/*",
+        "!.kedacode/workflows/*.json",
         ".agent-runner/",
         ".kc-worktrees/",
         ".kedacode.local.toml",
@@ -958,7 +961,10 @@ def test_ensure_gitignore_skips_patterns_already_outside_block(
     text = gitignore.read_text(encoding="utf-8")
     assert result.block_inserted is True
     assert result.entries_added == (
-        ".kedacode/",
+        ".kedacode/*",
+        "!.kedacode/workflows/",
+        ".kedacode/workflows/*",
+        "!.kedacode/workflows/*.json",
         ".kc-worktrees/",
         ".kedacode.local.toml",
         "*.toml.lock",
@@ -1010,10 +1016,10 @@ def test_ensure_gitignore_updates_block_when_patterns_missing(
     text = gitignore.read_text(encoding="utf-8")
     assert result.block_inserted is False
     assert result.block_updated is True
-    assert ".kedacode/" in result.entries_added
+    assert ".kedacode/*" in result.entries_added
     assert ".agent-runner/" in result.entries_added
     assert ".kc-worktrees/" in result.entries_added
-    assert ".kedacode/" in text
+    assert ".kedacode/*" in text
     assert ".agent-runner/" in text
     assert ".kc-worktrees/" in text
     # 块里遗留的旧 IAR 条目会在原位更新时被移除。
@@ -1056,7 +1062,9 @@ def test_ensure_gitignore_does_not_insert_empty_block_when_all_external(
     repo_path.mkdir()
     gitignore = repo_path / ".gitignore"
     gitignore.write_text(
-        ".kedacode/\n.agent-runner/\n.kc-worktrees/\n.kedacode.local.toml\n*.toml.lock\n"
+        ".kedacode/*\n!.kedacode/workflows/\n.kedacode/workflows/*\n"
+        "!.kedacode/workflows/*.json\n"
+        ".agent-runner/\n.kc-worktrees/\n.kedacode.local.toml\n*.toml.lock\n"
         "tasks/evidence/**\n!tasks/evidence/**/\n!tasks/evidence/**/*.md\n",
         encoding="utf-8",
     )
@@ -1068,7 +1076,10 @@ def test_ensure_gitignore_does_not_insert_empty_block_when_all_external(
     assert result.block_updated is False
     assert result.entries_added == ()
     assert set(result.entries_skipped_external) == {
-        ".kedacode/",
+        ".kedacode/*",
+        "!.kedacode/workflows/",
+        ".kedacode/workflows/*",
+        "!.kedacode/workflows/*.json",
         ".agent-runner/",
         ".kc-worktrees/",
         ".kedacode.local.toml",
@@ -1397,3 +1408,24 @@ def test_iar_init_continues_when_remote_template_fetch_fails(
     assert label_sync_calls
     assert (skills_root / product_identity.OPERATOR_SKILL_NAME / "SKILL.md").is_file()
     assert not (skills_root / "prd").exists()
+
+
+def test_shared_definitions_are_visible_to_git(tmp_path: Path) -> None:
+    """用 Git 验证实际可跟踪文件范围，避免父目录规则吞掉例外。"""
+    root = _init_git_repository(tmp_path, "workflow-ignore")
+    ensure_gitignore_entries(GitignoreSyncOptions(repo_root_path=root))
+    for relative in (
+        "workflows/standard.json",
+        "workflows/log.txt",
+        "state/run.json",
+        "workflows/private/key.json",
+    ):
+        target = root / ".kedacode" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("{}", encoding="utf-8")
+    visible = subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard", "--", ".kedacode"],
+        cwd=root,
+        text=True,
+    )
+    assert visible.splitlines() == [".kedacode/workflows/standard.json"]

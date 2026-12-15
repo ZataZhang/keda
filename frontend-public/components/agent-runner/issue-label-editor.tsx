@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { NativeSelect } from "@/components/ui/native-select";
 import { fetchIssueLabels, updateIssueLabels } from "@/lib/api/console";
 import type { IssueLabelSnapshot } from "@/lib/api/types";
 
@@ -76,11 +77,16 @@ export function IssueLabelEditor({ fallback, repoId, issueNumber, onLabelsChange
     void load();
   }, [load]);
 
-  /** 提交标准标签变更并同步最新标签。 */
+  /** 按当前标签快照提交更新，覆盖冲突时重新读取远端状态。 */
   async function submit(add: string[], remove: string[]) {
     setPending(true);
     try {
-      const fresh = await updateIssueLabels(repoId, issueNumber, { add, remove });
+      const workflowLabels = snapshot?.labels.filter((label) => label.startsWith("kc:workflow/")) ?? [];
+      const fresh = await updateIssueLabels(repoId, issueNumber, {
+        add,
+        remove,
+        expected_workflow_labels: workflowLabels,
+      });
       setSnapshot(fresh);
       onLabelsChanged?.({
         repoId,
@@ -91,6 +97,9 @@ export function IssueLabelEditor({ fallback, repoId, issueNumber, onLabelsChange
       toast.success(`Issue #${issueNumber} 标签已更新。`);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "标签更新失败。");
+      if (err instanceof Error && err.message.includes("工作流覆盖已被其他操作修改")) {
+        await load();
+      }
     } finally {
       setPending(false);
     }
@@ -115,12 +124,50 @@ export function IssueLabelEditor({ fallback, repoId, issueNumber, onLabelsChange
   }
 
   const allowed = new Set(snapshot.allowed_labels);
-  const addable = snapshot.allowed_labels.filter((label) => !snapshot.labels.includes(label));
+  const workflowLabels = snapshot.labels.filter((label) => label.startsWith("kc:workflow/"));
+  const workflowChoices = snapshot.allowed_labels
+    .filter((label) => label.startsWith("kc:workflow/"))
+    .map((label) => label.slice("kc:workflow/".length));
+  const workflowConflict = workflowLabels.length > 1;
+  const addable = snapshot.allowed_labels.filter(
+    (label) => !snapshot.labels.includes(label) && !label.startsWith("kc:workflow/"),
+  );
 
   return (
     <div className="flex flex-wrap items-center gap-1.5" data-testid="issue-label-editor">
+      <div className="flex w-full items-center gap-2">
+        <label htmlFor="issue-workflow-override" className="text-xs text-muted-foreground">
+          工作流
+        </label>
+        <NativeSelect
+          id="issue-workflow-override"
+          aria-label="工作流覆盖"
+          value={workflowConflict ? "__conflict__" : workflowLabels[0]?.slice("kc:workflow/".length) ?? ""}
+          disabled={pending || workflowConflict}
+          onChange={(event) => {
+            const selectedId = event.target.value;
+            void submit(
+              selectedId ? [`kc:workflow/${selectedId}`] : [],
+              workflowLabels,
+            );
+          }}
+        >
+          <option value="">恢复仓库默认</option>
+          {workflowConflict ? <option value="__conflict__">存在多个覆盖，请重新读取</option> : null}
+          {workflowChoices.map((workflowId) => (
+            <option key={workflowId} value={workflowId}>
+              {workflowId}
+            </option>
+          ))}
+        </NativeSelect>
+        {workflowConflict ? (
+          <Button size="sm" variant="outline" onClick={() => void load()}>
+            重新读取冲突
+          </Button>
+        ) : null}
+      </div>
       {snapshot.labels.map((label) => {
-        const editable = allowed.has(label);
+        const editable = allowed.has(label) || label.startsWith("kc:workflow/");
         return (
           <Badge key={label} variant={variantForLabel(label)} className="text-xs">
             <span>{prettyLabel(label)}</span>

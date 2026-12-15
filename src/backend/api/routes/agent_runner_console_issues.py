@@ -153,6 +153,7 @@ class UpdateIssueLabelsRequest(BaseModel):
 
     add: list[str] = Field(default_factory=list)
     remove: list[str] = Field(default_factory=list)
+    expected_workflow_labels: list[str] | None = None
 
 
 @router.get("/agent-runner/console/repositories/{repo_id}/issues/{issue_number}/labels")
@@ -215,6 +216,7 @@ def put_console_issue_labels(
             context=context,
             github_client=github_client,
             observe_issue=observe_issue,
+            expected_workflow_labels=request.expected_workflow_labels,
         )
     except IssueLabelNotAllowedError as exc:
         _audit_write(result="rejected", reason=str(exc))
@@ -249,7 +251,18 @@ def get_console_launch_options(repo_id: str) -> dict:
     context = _resolve_enabled_context(repo_id)
     agent_names = sorted(context.config.agents)
     preset_names = sorted(context.config.agent_presets)
-    return {"repo_id": repo_id, "agents": agent_names, "presets": preset_names}
+    from backend.core.use_cases.agent_runner_factory import (
+        create_workflow_definition_service,
+    )
+
+    workflows = create_workflow_definition_service().list(context.repo_path)
+    return {
+        "repo_id": repo_id,
+        "agents": agent_names,
+        "presets": preset_names,
+        "workflows": [definition.id for definition, _source in workflows],
+        "default_workflow_id": context.config.default_workflow_id,
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -262,6 +275,7 @@ class CreateIssueFromPromptRequest(BaseModel):
 
     prompt_text: str = Field(min_length=1)
     issue_type: str = Field(default="feature", min_length=1)
+    workflow_id: str | None = None
 
 
 @router.post("/agent-runner/console/repositories/{repo_id}/issues", status_code=201)
@@ -271,7 +285,8 @@ def create_console_issue_from_prompt(repo_id: str, request: CreateIssueFromPromp
     成功与被拒的写入尝试都进审计日志。
     """
     attempt_detail = (
-        f"issue_type={request.issue_type} prompt={_truncate_prompt(request.prompt_text)}"
+        f"issue_type={request.issue_type} workflow_id={request.workflow_id or 'follow-default'} "
+        f"prompt={_truncate_prompt(request.prompt_text)}"
     )
 
     def _audit_write(*, issue_number: int | None, result: str, reason: str) -> None:
@@ -290,6 +305,7 @@ def create_console_issue_from_prompt(repo_id: str, request: CreateIssueFromPromp
             process_runner=create_process_runner(),
             prompt_text=request.prompt_text,
             issue_type=request.issue_type,
+            workflow_id=request.workflow_id,
         )
     except ValueError as exc:
         _audit_write(issue_number=None, result="rejected", reason=str(exc))

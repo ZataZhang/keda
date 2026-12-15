@@ -104,22 +104,27 @@ class WorkflowExecutionService:
         issue_number: int | None = None,
         workflow_definition: WorkflowDefinition,
         trigger_inputs: dict[str, object],
+        selection_source: str = "unknown",
         explicit_invocation_overrides: dict[str, object] | None = None,
         current_commit: str | None = None,
     ) -> WorkflowRun:
         """校验定义并原子保存冻结版本和入口节点。"""
         validate_workflow_definition(workflow_definition, self._capabilities)
         now = _utc_now()
+        invocation_overrides = dict(explicit_invocation_overrides or {})
+        if selection_source != "unknown":
+            invocation_overrides["workflow_selection_source"] = selection_source
         workflow_run = WorkflowRun(
             run_id=str(uuid.uuid4()),
             repository_id=repository_id,
             issue_number=issue_number,
             workflow_id=workflow_definition.id,
+            selection_source=selection_source,
             revision=workflow_definition.revision,
             definition_digest=_definition_digest(workflow_definition),
             frozen_definition=workflow_definition,
             trigger_inputs=trigger_inputs,
-            explicit_invocation_overrides=explicit_invocation_overrides or {},
+            explicit_invocation_overrides=invocation_overrides,
             state=WorkflowRunState.PENDING,
             created_at=now,
             updated_at=now,

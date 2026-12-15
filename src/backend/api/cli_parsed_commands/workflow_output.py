@@ -31,7 +31,8 @@ def render_workflow_run_result(payload: dict[str, object]) -> None:
     assert isinstance(run_payload, dict)
     console.print(
         f"Run {run_payload['run_id']} · workflow={run_payload['workflow_id']} "
-        f"revision={run_payload['revision']} · state={run_payload['state']}"
+        f"source={run_payload['selection_source']} revision={run_payload['revision']} "
+        f"· state={run_payload['state']}"
     )
     executions_payload = payload["executions"]
     assert isinstance(executions_payload, list)

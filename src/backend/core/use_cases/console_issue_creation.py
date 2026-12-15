@@ -147,6 +147,7 @@ def create_issue_from_prompt_for_console(
     prompt_text: str,
     issue_type: str = "feature",
     title_override: str | None = None,
+    workflow_id: str | None = None,
 ) -> ConsoleCreatedIssue:
     """用一句话需求在指定仓库建 Issue，不入队也不启动 runner。
 
@@ -166,11 +167,25 @@ def create_issue_from_prompt_for_console(
             agent 路由不可识别，或返回 URL 无法解析编号。
     """
     issue_type = _validated_issue_type(context, issue_type)
+    workflow_labels: tuple[str, ...] = ()
+    if workflow_id is not None:
+        from backend.core.use_cases.agent_runner_factory import (
+            create_workflow_definition_service,
+        )
+        from backend.core.use_cases.workflow_selection import _require_issue_entry
+
+        workflow_definition = create_workflow_definition_service().validate(
+            context.repo_path, workflow_id
+        )
+        _require_issue_entry(workflow_definition)
+        workflow_labels = (f"kc:workflow/{workflow_id}",)
     model_selection, content_generator = _resolve_content_generation_setup(context, process_runner)
     validation_config = context.config.validation
     from backend.core.use_cases.agent_runner_factory import create_github_client
 
     github_client = create_github_client(context.repo_path, process_runner)
+    if workflow_labels:
+        github_client.sync_workflow_labels(workflow_labels)
     issue_url = create_issue_from_prompt(
         request=IssueFromPromptRequest(
             repo_path=context.repo_path,
@@ -186,6 +201,7 @@ def create_issue_from_prompt_for_console(
             structured_evidence=validation_config.structured_evidence,
             evidence_dir=validation_config.evidence_dir,
             model_selection=model_selection,
+            extra_labels=workflow_labels,
         ),
         github_client=github_client,
         content_generator=content_generator,

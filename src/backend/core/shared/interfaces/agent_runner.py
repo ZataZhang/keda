@@ -536,6 +536,11 @@ class IGitHubClient(ABC):
         """
         ...
 
+    def sync_workflow_labels(self, label_names: Sequence[str]) -> None:
+        """同步仓库当前可选工作流标签；不支持此能力的客户端拒绝静默忽略。"""
+        if label_names:
+            raise NotImplementedError("GitHub client does not synchronize workflow labels.")
+
     @abstractmethod
     def list_ready_issues(self, ready_label: str, limit: int) -> list[IssueSummary]:
         """列出带有 ready 标签的开放 Issue。
@@ -578,6 +583,12 @@ class IGitHubClient(ABC):
             remove: 需要移除的标签名序列；默认空，表示不移除。
         """
         ...
+
+    def get_issue_label_actor_permission(
+        self, issue_number: int, label_name: str
+    ) -> tuple[str, str] | None:
+        """返回当前标签最近一次添加者及其仓库权限；实现不可验证时拒绝授权。"""
+        raise NotImplementedError("GitHub client does not verify Issue label authorization.")
 
     @abstractmethod
     def comment_issue(self, issue_number: int, body: str) -> None:

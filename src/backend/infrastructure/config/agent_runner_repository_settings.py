@@ -45,6 +45,20 @@ from backend.infrastructure.config.agent_runner_generated_content_settings impor
 logger = logging.getLogger("backend.infrastructure.config.agent_runner_settings")
 
 
+def _validate_github_repo_format(value: str | None) -> str | None:
+    """校验可选 GitHub 仓库标识必须是 ``owner/name``。"""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Invalid github_repo: must be a non-empty 'owner/name' string or null.")
+    if "/" not in value or value.startswith("/") or value.endswith("/"):
+        raise ValueError(f"Invalid github_repo {value!r}; expected 'owner/name' format.")
+    owner_part, _, name_part = value.partition("/")
+    if not owner_part or not name_part or "/" in name_part:
+        raise ValueError(f"Invalid github_repo {value!r}; expected 'owner/name' format.")
+    return value
+
+
 class AgentRunnerRepositoryMetadataSettings(BaseModel):
     """从仓库本地 KedaCode 配置读取的仓库身份信息。"""
 
@@ -72,17 +86,20 @@ class AgentRunnerRepositoryMetadataSettings(BaseModel):
         or trailing slash. ``None`` and empty string are accepted (the
         field is optional).
         """
-        if value is None:
-            return None
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(
-                "Invalid github_repo: must be a non-empty 'owner/name' string or null."
-            )
-        if "/" not in value or value.startswith("/") or value.endswith("/"):
-            raise ValueError(f"Invalid github_repo {value!r}; expected 'owner/name' format.")
-        owner_part, _, name_part = value.partition("/")
-        if not owner_part or not name_part or "/" in name_part:
-            raise ValueError(f"Invalid github_repo {value!r}; expected 'owner/name' format.")
+        return _validate_github_repo_format(value)
+
+
+class AgentRunnerWorkflowSettings(BaseModel):
+    """仓库本地工作流默认项。"""
+
+    default: str | None = None
+
+    @field_validator("default")
+    @classmethod
+    def _validate_default(cls, value: str | None) -> str | None:
+        """拒绝空白默认项，避免与未配置语义混淆。"""
+        if value is not None and not value.strip():
+            raise ValueError("workflow.default 不能是空字符串；删除该键以恢复原流程。")
         return value
 
 
@@ -90,6 +107,7 @@ class _AgentRunnerRepositoryOverrideSettings(BaseModel):
     """Optional Agent Runner overrides shared by registry and local config."""
 
     labels: AgentRunnerLabelSettings | None = None
+    workflow: AgentRunnerWorkflowSettings | None = None
     git: AgentRunnerGitSettings | None = None
     worktree: AgentRunnerWorktreeSettings | None = None
     runner: AgentRunnerRunnerSettings | None = None
@@ -145,18 +163,7 @@ class AgentRunnerRepositorySettings(_AgentRunnerRepositoryOverrideSettings):
     @classmethod
     def _validate_github_repo_format(cls, value: str | None) -> str | None:
         """Mirror the metadata-level validation for registry entries."""
-        if value is None:
-            return None
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(
-                "Invalid github_repo: must be a non-empty 'owner/name' string or null."
-            )
-        if "/" not in value or value.startswith("/") or value.endswith("/"):
-            raise ValueError(f"Invalid github_repo {value!r}; expected 'owner/name' format.")
-        owner_part, _, name_part = value.partition("/")
-        if not owner_part or not name_part or "/" in name_part:
-            raise ValueError(f"Invalid github_repo {value!r}; expected 'owner/name' format.")
-        return value
+        return _validate_github_repo_format(value)
 
 
 class AgentRunnerLocalSettings(_AgentRunnerRepositoryOverrideSettings):
@@ -403,6 +410,7 @@ def load_agent_runner_local_settings(
         github_repo=repository_metadata.github_repo,
         platform=repository_metadata.platform,
         labels=local_settings.labels,
+        workflow=local_settings.workflow,
         agents=local_settings.agents,
         git=local_settings.git,
         worktree=local_settings.worktree,

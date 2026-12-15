@@ -1,5 +1,7 @@
 # Configurable workflows
 
+For newly queued Issue work, `.kedacode.toml` may set `[agent_runner.workflow] default = "<id>"`. Selection order is invocation `--workflow`, a single authorized `kc:workflow/<id>` Issue label, repository default, then the legacy lifecycle. `kc labels sync` creates labels for current workflow definitions. Issue body workflow markers are suggestions only. If an explicit selection cannot be authorized or its definition is missing/invalid, that Issue fails closed; it never falls through to the legacy lifecycle. Existing runs resume their frozen definitions. PRD-path runs and standalone workflows retain their existing behavior.
+
 Use `kc workflow list --json` to inspect repository definitions and `kc run --issue <N> --workflow <id>` to start one for a single Issue.
 
 ## Inspect and edit
@@ -18,7 +20,7 @@ Create a custom definition without copying a template with `kc workflow apply --
 
 ## Run and resume
 
-`kc run --issue <N> --workflow <id>` requires a single open Issue and preserves the normal repository, authentication, and claim checks. It refuses to create a workflow run while Issue dependencies are unsatisfied. Do not combine it with `--all-ready`, a PRD path, dry-run, `--fast-merge`, or `--direct-pr`. Existing `kc run` without `--workflow` continues to use the default lifecycle.
+`kc run --issue <N> --workflow <id>` requires a single open Issue and preserves the normal repository, authentication, and claim checks. It refuses to create a workflow run while Issue dependencies are unsatisfied. Do not combine it with `--all-ready`, a PRD path, `--takeover`, `--fast-merge`, `--aggregate-pr`, or `--direct-pr`. Use `--dry-run --json` to preview an explicit selection without starting a run (exit 10). Without an explicit override, new ready Issues use the authorized label, repository default, then legacy lifecycle.
 
 Use `kc workflow resume --run <run-id>` to continue a saved run. A pending or waiting run may return exit code `5`; this is not a completed run. A daemon can continue due waiting nodes while it is running. Unknown Agent outcomes are not replayed automatically; inspect the saved session and worktree before deciding how to proceed. Tool recovery first checks the saved target and existing external-operation ledger.
 

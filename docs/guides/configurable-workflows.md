@@ -2,6 +2,30 @@
 
 `kc workflow` 管理仓库级 JSON 工作流定义。新建或复制定义只影响后续启动的运行；每个运行会冻结定义正文、revision 与摘要，之后更新文件不会改写已有运行。工作流也可以不绑定 GitHub Issue，作为本地持久任务运行。
 
+## 仓库默认与工单覆盖
+
+仓库可在根目录 `.kedacode.toml` 中选默认流程：
+
+```toml
+[agent_runner.workflow]
+default = "secure"
+```
+
+共享定义保存在 `.kedacode/workflows/<id>.json`。`kc init` 会忽略该目录中的运行态，同时放行 JSON 定义进入 Git；旧仓库若有单独的 `.kedacode/` 规则，请将该行替换为下面四行，保留其他运行态与私密文件的忽略规则。
+
+```gitignore
+.kedacode/*
+!.kedacode/workflows/
+.kedacode/workflows/*
+!.kedacode/workflows/*.json
+```
+
+运行 `kc labels sync` 后，Console 标签编辑器会列出当前仓库可用的 `kc:workflow/<id>` 标签。
+
+普通 ready Issue 的新运行按以下顺序选流程：本次 `kc run --workflow <id>`、唯一且添加者具有仓库写权限的 `kc:workflow/<id>` 标签、仓库默认、原生命周期。正文中的 `<!-- kc:workflow id="..." -->` 仅是建议，不会授权。Console 建单可选择工作流；标签编辑器可设置覆盖或选择“恢复仓库默认”。多个覆盖标签、无法验证标签添加者/权限、默认定义缺失或无效时，该 Issue 停止并报错，不回退到原流程；同批其他仓库/Issue 继续处理。
+
+显式工作流参数仍只适用于单 Issue，且只影响本次运行。PRD 路径、独立工作流和既有运行恢复不读取当前默认项。dry-run 会显示解析出的 ID 与来源，不启动运行。工作流详情的 `selection_source` 为 `manual`、`issue_label`、`repository_default` 或 `unknown`；旧运行显示来源未知，不按当前配置推断。
+
 ## 在 Console 查流程与回放
 
 - 在 **Workflows → 工作流** 按仓库、工作流 ID、版本、节点名或能力 ID 查找定义。每项定义只有一个流程图入口，表格中的节点数和图来自同一份定义。全局目录展示服务端默认目录下的定义，跨仓库运行按工作流 ID 计数。如需区分同名工作流，请先选择仓库。
@@ -112,7 +136,7 @@ rm -f "$definition_file"
 
 ## 启动与接续
 
-`kc run --issue <N> --workflow <id>` 走明确单 Issue 入口；本轮工作流模式不接受 `--all-ready`、PRD 路径、dry-run 或旧发布旁路旗标。普通 `kc run` 和既有 daemon 仍按默认生命周期执行。启动前使用普通定向运行的认领准入，并读取 Issue 依赖状态。目标已关闭、被他处占用、阻塞未解除或上游依赖未满足时，不创建工作流运行。退出码 `0` 表示运行完成，`5` 表示等待或运行状态冲突，其他失败保持非零。
+`kc run --issue <N> --workflow <id>` 走明确单 Issue 入口；支持 `--dry-run --json` 预览，退出码为 10。显式指定时不能搭配 `--all-ready`、PRD 路径、接管或发布旁路旗标。普通运行和 daemon 逐张选择，未配置时使用原生命周期。启动前使用普通定向运行的认领准入，并读取 Issue 依赖状态。目标已关闭、被他处占用、阻塞未解除或上游依赖未满足时，不创建工作流运行。退出码 `0` 表示运行完成，`5` 表示等待或运行状态冲突，其他失败保持非零。
 
 ```bash
 kc run --issue 123 --workflow secure-delivery --repo . --json

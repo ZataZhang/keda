@@ -30,7 +30,15 @@ _LEGACY_GITIGNORE_BLOCK_FOOTER = "# <<< iar <<<"
 # 段注释 -> 该段包含的 ignore 模式。结构化便于幂等地构建块,
 # 也让用户能一眼看出每条规则的作用域。
 GITIGNORE_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("# KedaCode runner state (worktree-local)", (".kedacode/",)),
+    (
+        "# KedaCode runner state (worktree-local)",
+        (
+            ".kedacode/*",
+            "!.kedacode/workflows/",
+            ".kedacode/workflows/*",
+            "!.kedacode/workflows/*.json",
+        ),
+    ),
     ("# Agent runner state (worktree-local)", (".agent-runner/",)),
     ("# KedaCode-managed git worktrees (host-local)", (".kc-worktrees/",)),
     ("# KedaCode personal overrides (never committed)", (".kedacode.local.toml",)),
