@@ -22,7 +22,6 @@
 
 - `AGENTS.md`
 - `CLAUDE.md`
-- `.cursor/commands/cursor.md`
 - `.github/copilot-instructions.md`
 - `.github/instructions/*.instructions.md`
 

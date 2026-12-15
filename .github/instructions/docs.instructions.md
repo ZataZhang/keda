@@ -1,5 +1,5 @@
 ---
-applyTo: "docs/**/*.md,mkdocs.yml,AGENTS.md,CLAUDE.md,.cursor/commands/cursor.md,.github/copilot-instructions.md"
+applyTo: "docs/**/*.md,mkdocs.yml,AGENTS.md,CLAUDE.md,.github/copilot-instructions.md"
 ---
 
 Use `docs/ai-standards/` as the canonical AI standards source. Keep adapter files short and avoid duplicating long guidance bodies.
