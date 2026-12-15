@@ -19,6 +19,7 @@ KedaCode 以 `kc` CLI 为核心，目标是降低每次合格交付的成本，�
 | 标准页 | 何时必须读 | 何时可以跳过 |
 |---|---|---|
 | `docs/ai-standards/index.md` | 任何任务开始时；需求、方案与任务规划讨论时核对其中的 ROI 原则 | 永远不跳过 |
+| [共享 Checks](docs/ai-standards/checks/index.md)、[Keda Checks](docs/checks/index.md) | 实现或审查变更时先看索引，按风险选条目，交付前核对证据。修复后按索引自动回传可共享的通用检查，汇报同步结果 | 纯问答、无行为描述变化的排版 |
 | `docs/ai-standards/prototyping.md` | 创建或修改 UI 原型、视觉概念图、图片状态、交互草图或 Prototype Hub 条目 | 只查看已有原型且不改原型资产或说明时 |
 | `docs/ai-standards/architecture.md` | 新增/修改 `src/backend/` 下的模块、调整跨层依赖、新增 engine 或 infrastructure 实现、新增对外 HTTP/CLI 入口 | 只改 `frontend-admin/`、文档、测试、构建脚本时 |
 | `docs/architecture/system-design.md` | 开始**任何**新的后端功能、新增四层之间的契约、改动 composition root、新增独立服务边界 | 已经只是小范围 bugfix 或参数调整，不动层间契约时 |
