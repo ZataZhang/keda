@@ -30,21 +30,15 @@ from backend.core.use_cases.agent_runner_commit import (
     remove_commit_request,
 )
 from backend.core.use_cases.agent_runner_git import has_rebase_metadata
-from backend.core.use_cases.agent_runner_feedback import (
-    build_recovery_prompt,
-)
-from backend.core.use_cases.agent_runner_validation import (
-    resolve_issue_evidence_relpath,
-)
+from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
+from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
 from backend.core.use_cases.agent_runner_failure import (
     format_recovery_failure_summary,
     is_provider_capacity_failure,
 )
 
 # pr_supervisor_diff.py 负责 diff 分层，pr_supervisor_findings.py 负责跨 cycle finding。
-from backend.core.use_cases.pr_supervisor_diff import (
-    _build_layered_diff,
-)
+from backend.core.use_cases.pr_supervisor_diff import _build_layered_diff
 from backend.core.use_cases.pr_supervisor_findings import (
     _build_previous_findings_section,
     _extract_supervisor_findings,
@@ -843,7 +837,7 @@ def execute_rebase(
     return verification_results
 
 
-@runner_step("supervisor")
+@runner_step(PHASE_SUPERVISOR)
 def run_post_pr_supervisor_cycle(
     *,
     issue: IssueSummary,
