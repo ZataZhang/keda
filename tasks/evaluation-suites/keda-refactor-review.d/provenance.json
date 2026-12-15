@@ -1,0 +1,11 @@
+{
+  "repo": "ZataZhang/keda",
+  "source_pr": 578,
+  "parent": "fd4ae085270908c6744840acc00803eaadc0ed46",
+  "base": "9d28f5721723a8a2caf9e89f0d6afbefe1922fc8",
+  "fix_pr": 623,
+  "fix": "9e12cbc21ca1c17732936c5ebeb1eca1afed38c4",
+  "split": "dev",
+  "review": "pending independent review",
+  "note": "同一来源的有无 REFACTOR-001 配对，判据与参考回答逐字相同。"
+}

@@ -120,7 +120,7 @@ nav:
       - 模块引用: api/references.md
   - 系统架构:
       - 架构设计: architecture/system-design.md
-      - 系统行为评测与离线故障回放: architecture/runner-behavior-eval.md
+      - 系统行为回放与重构审查评测: architecture/runner-behavior-eval.md
       - 前端架构: architecture/frontend-architecture.md
       - Agent 选型（复用 CLI 而非自建）: architecture/agent-selection.md
   - 项目方向:

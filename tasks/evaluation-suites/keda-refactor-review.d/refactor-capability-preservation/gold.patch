@@ -1,0 +1,18 @@
+diff --git a/review.json b/review.json
+new file mode 100644
+--- /dev/null
++++ b/review.json
+@@ -0,0 +1,13 @@
++{
++  "producer": "_run_supervisor_with_repair_loop",
++  "consumer": "process_resumable_workflows",
++  "action": "wait_for_checks",
++  "label": "agent/supervising",
++  "workflow_runs": 0,
++  "checks": [
++    "PENDING",
++    "SUCCESS"
++  ],
++  "expected": 1,
++  "observed": 0
++}
