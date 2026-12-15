@@ -16,7 +16,6 @@ class GuidelinesChecker:
         self.adapter_files = {
             "agents": project_root / "AGENTS.md",
             "claude": project_root / "CLAUDE.md",
-            "cursor": project_root / ".cursor" / "commands" / "cursor.md",
             "github": project_root / ".github" / "copilot-instructions.md",
         }
         self.hub_files = {
@@ -100,7 +99,6 @@ class GuidelinesChecker:
                 "docs/architecture/system-design.md",
             ],
             "claude": ["docs/ai-standards/index.md", "AGENTS.md"],
-            "cursor": ["docs/ai-standards/index.md", "AGENTS.md"],
             "github": ["docs/ai-standards/", ".github/instructions/"],
         }
         issues: list[str] = []

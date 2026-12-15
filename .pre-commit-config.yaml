@@ -63,7 +63,7 @@ repos:
         name: Check guidelines consistency
         entry: uv run python hooks/shared/check_guidelines_consistency.py
         language: system
-        files: ^(AGENTS\.md|CLAUDE\.md|\.cursor/commands/cursor\.md)$
+        files: ^(AGENTS\.md|CLAUDE\.md)$
         pass_filenames: false
       - id: archive-tasks
         name: Archive task markdown files
