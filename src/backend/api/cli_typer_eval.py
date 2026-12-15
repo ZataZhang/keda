@@ -289,7 +289,7 @@ def eval_replay_command(
     output: OutputOption = OutputFormat.table,
     as_json: JsonOutputOption = False,
 ) -> int:
-    """离线对照两份已提交源码的故障恢复行为（macOS/Linux）。"""
+    """离线对照两份提交，支持 recovery-behavior 和 supervisor-ci-resume（macOS/Linux）。"""
     fmt = _output_format(output, as_json)
     try:
         report = run_replay(

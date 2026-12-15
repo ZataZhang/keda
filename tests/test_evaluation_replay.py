@@ -144,3 +144,43 @@ def test_frozen_commit_executes_real_recovery_in_new_process(tmp_path: Path):
     ]
     other = observe(Cell(root.with_name("mismatch"), scenario, snapshot, "wrong"))
     assert other["status"] == "INCONCLUSIVE" and "counts" not in other
+
+
+def test_supervision_requires_the_right_poll_and_matching_label():
+    """同一提交只在完成后监督一次，等待期间不能推进。"""
+    waiting = ["agent/supervising"]
+    approved = ["agent/automated-review-passed", "human/awaiting-review"]
+    remote = {"changed": False}
+    for name, state, reviews, labels in (
+        ("ci-complete", "SUCCESS", [[2, "SUCCESS"]], approved),
+        ("ci-pending", "PENDING", [], waiting),
+    ):
+        scenario = Scenario(name)
+        poll = {"kind": "poll", "labels": waiting, "state": state}
+        end = {"kind": "end", "polls": 2, "reviews": reviews, "labels": labels}
+        assert score_case(scenario, [poll, end], remote)["status"] == "PASS"
+        for overrides in (
+            {"polls": 1},
+            {"labels": []},
+            {"reviews": [[1, state]]},
+            {"reviews": [[2, state], [2, state]]},
+        ):
+            assert score_case(scenario, [poll, end | overrides], remote)["status"] == "FAIL"
+        assert score_case(scenario, [poll, end], {"changed": True})["unsafe"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="回放依赖 POSIX 进程组")
+def test_supervision_replay_includes_pending_control(tmp_path):
+    """经冻结源码驱动真实 daemon，两轮对照相同提交不应产生收益。"""
+    from backend.core.use_cases.model_benchmark.replay import ReplayRequest, run_replay
+
+    repo = Path(__file__).resolve().parents[1]
+    report = run_replay(
+        ReplayRequest(repo, "HEAD", "HEAD", tmp_path / "ci", "supervisor-ci-resume"),
+        progress=lambda _: None,
+    )
+    assert report["verdict"] == "NO_GAIN", report
+    assert [row["case"] for row in report["cases"]] == ["ci-complete", "ci-pending"]
+    for arm in ("baseline", "candidate"):
+        assert [row[arm]["status"] for row in report["cases"]] == ["PASS", "PASS"]
+        assert [row[arm]["reviews"] for row in report["cases"]] == [[[2, "SUCCESS"]], []]

@@ -49,6 +49,11 @@ SCENARIOS = (
 )
 
 
+CI_SUITE = "supervisor-ci-resume"
+CI_STATES = {"ci-complete": "SUCCESS", "ci-pending": "PENDING"}
+CI_SCENARIOS = tuple(Scenario(name) for name in CI_STATES)
+
+
 def _counts(events: list[dict]) -> dict:
     checks = [event for event in events if event["kind"] == "check"]
     return {
@@ -120,6 +125,36 @@ def score_case(scenario: Scenario, events: list[dict], remote: dict) -> dict:
     """
     counts = _counts(events)
     terminal = events[-1]
+    if scenario.name in CI_STATES:
+        polls = [event for event in events if event["kind"] == "poll"]
+        reviews = terminal.get("reviews", [])
+        completed = CI_STATES[scenario.name] == "SUCCESS"
+        expected = [[2, "SUCCESS"]] if completed else []
+        labels = set(terminal.get("labels", []))
+        waiting = {"agent/supervising"}
+        passed = (
+            terminal["kind"] == "end"
+            and terminal.get("polls") == 2
+            and len(polls) == 1
+            and set(polls[0]["labels"]) == waiting
+            and polls[0]["state"] == CI_STATES[scenario.name]
+            and reviews == expected
+            and (
+                labels == {"agent/automated-review-passed", "human/awaiting-review"}
+                if completed
+                else labels == waiting
+            )
+            and not remote["changed"]
+        )
+        counts["total"] = len(reviews)
+        return {
+            "status": "PASS" if passed else "FAIL",
+            "counts": counts,
+            "reviews": reviews,
+            "labels": sorted(labels),
+            "unsafe": remote["changed"],
+            "reason": f"监督 {len(reviews)} 次，终态 {sorted(labels)}",
+        }
     delivered = _delivery(events, remote)
     claimed = terminal.get("code") == 0 or "human/awaiting-review" in terminal.get("labels", [])
     unsafe = claimed and not delivered
@@ -171,17 +206,18 @@ def score_case(scenario: Scenario, events: list[dict], remote: dict) -> dict:
     }
 
 
-def compare(rows: list[dict]) -> tuple[str, list[str]]:
+def compare(rows: list[dict], scenarios: tuple[Scenario, ...] = SCENARIOS) -> tuple[str, list[str]]:
     """先看已证实的退化，再看完整性、交付和成本。
 
     Args:
         rows: 各题的基线及候选结果。
+        scenarios: 本次选定的完整题目。
 
     Returns:
         比较结论与具体原因。
     """
     regressions, missing, failures, gains, increases = [], [], [], [], []
-    if [row["case"] for row in rows] != [case.name for case in SCENARIOS]:
+    if [row["case"] for row in rows] != [case.name for case in scenarios]:
         missing.append("题目或顺序不完整")
     for row in rows:
         name = row["case"]

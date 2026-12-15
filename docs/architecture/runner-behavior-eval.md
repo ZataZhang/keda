@@ -101,3 +101,35 @@ uv run kc eval replay --suite recovery-behavior \
 先用同版对照和故意退化的候选校准评测器。通过独立复核并合入主线后，才用它评价恢复改动。改动前后的题库和判分保持相同。候选可提议新增题，维护者单独审核题目、留出集、阈值和授权。若回放本身有误，先修评测器，再重跑两侧。
 
 真实效果沿用现有 20 个开发任务的观察计划，记录实际版本、是否被迫接手及时间覆盖率。一次运行的多个重试不算多份独立样本。出现漏交付或越权写入时退回已知策略并保留现场。离线结果不能替代单次交付的独立验收，也不授予自动合并、部署或扩大预算的权力。
+
+## CI 接续与重构审查评测 {#supervisor-ci-resume}
+
+[PR #578](https://github.com/ZataZhang/keda/pull/578) 退役了旧监督轮询。普通发布仍可能在 `wait_for_checks` 后退出，且没有可供工作流调度器接续的运行记录。[PR #623](https://github.com/ZataZhang/keda/pull/623) 补回了这条路径。以下两项评测共享同一故障来源。
+
+### 系统还会再次监督吗？
+
+在有完整历史的仓库根目录，用当前版评测器比较可信提交。macOS 和 Linux 可运行以下命令，每次选择全新输出目录。
+
+```bash
+out="$(mktemp -d)"
+uv run kc eval replay --suite supervisor-ci-resume \
+  --baseline fd4ae085 --candidate 9d28f572 --output-dir "$out/removed"
+uv run kc eval replay --suite supervisor-ci-resume \
+  --baseline 9d28f572 --candidate 9e12cbc2 --output-dir "$out/restored"
+```
+
+预期第一组为 REGRESSION，第二组为 IMPROVED。查看 report.json 的 verdict、每格 reviews 与 labels。退出码 0 也可能表示检测到退化。该内置套件通过 replay 选择，YAML 题库列表只列模型评测。
+
+两轮真实主循环从同一条记录了 PENDING 的等待事件开始。第一轮必须仍在 supervising。第二轮 CI 成功时，须恰好调用一次监督，并在模拟批准后转入人工审阅。持续等待时，不得调用监督或推进标签。固定普通任务队列和活跃工作流为空，使用本地 GitHub、干净工作树和同步执行槽替身。未覆盖真实网络、并发争用或缺少初始检查状态的旧事件。
+
+### 模型能否在重构时发现遗漏？
+
+```bash
+uv run kc eval show keda-refactor-review
+uv run kc eval calibrate --suite keda-refactor-review --output-dir "$out/calibration"
+uv run kc eval report "$out/calibration"
+```
+
+模型在 #578 的单提交快照中只提交 `review.json`。两题的输入、留出测试与参考答案相同，主问题 `refactor-capability-preservation` 多提供一条冻结的 REFACTOR-001，后缀 `-control` 为无检查对照。判分核对具体生产者函数、接续函数、等待状态、活跃实例数和检查变化前后的调用预期，拒绝改写 src 树。回答格式提供了调查线索，衡量的是定向诊断能力。两组均是已知故障开发题，不用于独立验收。
+
+空答案和参考答案的校准只验证判分器。[等时限实跑](../dev/evaluation-ablation.md) 时保持同一模型、预算和执行模式，按题号对照。不要将两题计为两个独立故障，也不要把历史人工审查结果当作本套件的模型成绩。
