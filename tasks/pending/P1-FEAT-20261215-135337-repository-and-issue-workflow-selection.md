@@ -1,5 +1,7 @@
 # PRD: 仓库默认 Workflow 与单个 Issue 的流程选择
 
+- GitHub Issue: https://github.com/ZataZhang/keda/issues/620
+
 > ✅ **交付前置**：无上游依赖。结构化声明见 §8 Delivery Dependencies。
 >
 > ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
