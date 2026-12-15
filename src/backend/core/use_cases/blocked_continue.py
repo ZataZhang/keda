@@ -19,7 +19,7 @@ from backend.core.use_cases.agent_runner_failure_marking import _mark_issue_bloc
 from backend.core.use_cases.agent_runner_orchestrate import (
     BlockedWorktreeClaimedError,
     _find_worktree_path_for_issue,
-    _process_blocked_resolution,
+    run_blocked_graph,
     refresh_runtime_dependencies,
 )
 from backend.core.use_cases.agent_runner_publish import validate_safe_changes
@@ -50,7 +50,7 @@ def blocked_continue_issue(
     1. 检查 worktree 是否干净，并确认禁止路径已处理。
     2. 写入 ``blocked_resolution_requested`` 标记评论。
     3. 尝试通过 CAS 将 Issue 从 ``agent/blocked`` 认领到 ``agent/running``。
-    4. 认领成功后启动 ``_process_blocked_resolution``。
+    4. 认领成功后启动 ``run_blocked_graph``。
 
     Args:
         issue_number: GitHub Issue 编号。
@@ -125,7 +125,7 @@ def blocked_continue_issue(
     # 会静默失效（拆分前同样位置是生效的）。
     refresh_runtime_dependencies()
     try:
-        _process_blocked_resolution(
+        run_blocked_graph(
             issue=issue,
             repo_path=repo_path,
             repo_id=repo_id,

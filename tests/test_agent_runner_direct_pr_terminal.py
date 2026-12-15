@@ -86,7 +86,7 @@ def test_direct_publication_completes_only_after_review_transition(
         assert pending is not None and not pending.handoff_complete and pending.pr_url == _URL
         assert "agent/running" in client.get_issue(_NUMBER).labels
         assert "direct-pr" not in client.get_issue(_NUMBER).labels
-        handlers._process_running_publish_recovery(
+        handlers.run_publication_recovery_graph(
             issue=client.get_issue(_NUMBER),
             repo_path=tmp_path,
             config=config,

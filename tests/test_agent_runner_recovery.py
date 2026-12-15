@@ -885,7 +885,7 @@ def _prepare_exhaustion_handler(
     failure_exc: BaseException,
     checkpoint_sha: str | None,
 ) -> dict[str, object]:
-    """把 ``_process_ready_issue`` 打到"agent 耗尽 → checkpoint → 交接"这一步。
+    """把 ``run_delivery_graph`` 打到"agent 耗尽 → checkpoint → 交接"这一步。
 
     沿用仓库既有的补丁中枢：执行请求打在 ``run_agent_execution_loop`` 上，
     checkpoint 延迟导入名打在 ``run_agent_once`` 上，模块级名字打在
@@ -906,7 +906,7 @@ def _prepare_exhaustion_handler(
     def _raise_exhausted(**_kwargs: object) -> None:
         raise failure_exc
 
-    monkeypatch.setattr(run_agent_execution_loop, "execute_agent_request", _raise_exhausted)
+    monkeypatch.setattr(run_agent_execution_loop, "run_commit_with_diagnosis", _raise_exhausted)
 
     def _fake_checkpoint(*_args: object, **_kwargs: object) -> str | None:
         return checkpoint_sha
@@ -989,7 +989,7 @@ def test_exhaustion_writes_failure_context_handoff_and_draft_pr(
     )
 
     with pytest.raises(MaxRetriesExceededError):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=issue,
             repo_path=Path("."),
             config=config_with_review_disabled(worktree_path),
@@ -1065,7 +1065,7 @@ def test_exhaustion_without_safe_commit_writes_handoff_but_publishes_nothing(
     )
 
     with pytest.raises(MaxRetriesExceededError):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=issue,
             repo_path=Path("."),
             config=config_with_review_disabled(worktree_path),
@@ -1112,7 +1112,7 @@ def test_handoff_publish_failure_does_not_mask_original_exhaustion(
     )
 
     with pytest.raises(MaxRetriesExceededError) as exc_info:
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=issue,
             repo_path=Path("."),
             config=config_with_review_disabled(worktree_path),
@@ -1161,7 +1161,7 @@ def test_capacity_and_interrupt_exhaustion_branch_have_zero_side_effects(
     )
 
     with pytest.raises(exception_type):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=issue,
             repo_path=Path("."),
             config=config_with_review_disabled(worktree_path),
@@ -1212,7 +1212,7 @@ def test_handoff_render_failure_still_preserves_original_exhaustion(
     )
 
     with pytest.raises(MaxRetriesExceededError) as exc_info:
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=issue,
             repo_path=Path("."),
             config=config_with_review_disabled(worktree_path),
@@ -1327,7 +1327,7 @@ def test_exhaustion_never_grants_the_verifier_passed_label(
     )
 
     with pytest.raises(MaxRetriesExceededError):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=issue,
             repo_path=Path("."),
             config=config_with_review_disabled(worktree_path),
@@ -1375,7 +1375,7 @@ def test_exhaustion_with_only_forbidden_changes_publishes_nothing(
     def _raise_exhausted(**_kwargs: object) -> None:
         raise MaxRetriesExceededError(_handoff_attempt_results(_VERIFIER_RED_DETAIL))
 
-    monkeypatch.setattr(run_agent_execution_loop, "execute_agent_request", _raise_exhausted)
+    monkeypatch.setattr(run_agent_execution_loop, "run_commit_with_diagnosis", _raise_exhausted)
 
     publish_calls: list[dict[str, object]] = []
 
@@ -1393,7 +1393,7 @@ def test_exhaustion_with_only_forbidden_changes_publishes_nothing(
     config = config_with_review_disabled(worktree_path)
 
     with pytest.raises(MaxRetriesExceededError):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=issue,
             repo_path=tmp_path,
             config=config,

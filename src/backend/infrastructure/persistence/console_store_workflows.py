@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from backend.core.shared.interfaces.workflow import IWorkflowRunStore
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore, WorkflowIssueActiveError
 from backend.core.shared.models.workflow import (
     WorkflowNodeAttempt,
     WorkflowNodeExecution,
@@ -82,6 +82,13 @@ CREATE TABLE IF NOT EXISTS workflow_run_claims (
     claimed_at TEXT NOT NULL
 )
 """
+
+
+_TERMINAL_RUN_STATES = (
+    WorkflowRunState.SUCCEEDED.value,
+    WorkflowRunState.FAILED.value,
+    WorkflowRunState.CANCELLED.value,
+)
 
 
 class SqliteWorkflowRunStore(IWorkflowRunStore):
@@ -177,6 +184,17 @@ class SqliteWorkflowRunStore(IWorkflowRunStore):
         """在一个事务中保存冻结定义和入口节点待办。"""
         run_payload = workflow_run.model_dump(mode="json")
         with self._transaction() as connection:
+            # 在 BEGIN IMMEDIATE 内检查，避免两个入口同时观察到空闲后重复建单。
+            if workflow_run.issue_number is not None:
+                active = connection.execute(
+                    "SELECT run_id FROM workflow_runs WHERE repository_id = ? "
+                    "AND issue_number = ? AND state NOT IN (?, ?, ?) LIMIT 1",
+                    (workflow_run.repository_id, workflow_run.issue_number, *_TERMINAL_RUN_STATES),
+                ).fetchone()
+                if active is not None:
+                    raise WorkflowIssueActiveError(
+                        f"Issue #{workflow_run.issue_number} 已有活动工作流 {active['run_id']}。"
+                    )
             connection.execute(
                 "INSERT INTO workflow_runs "
                 "(run_id, repository_id, issue_number, workflow_id, revision, definition_digest, "
@@ -252,16 +270,11 @@ class SqliteWorkflowRunStore(IWorkflowRunStore):
 
     def list_active_runs(self, repository_id: str) -> Sequence[WorkflowRun]:
         """列出后台调度器可扫描的未终结运行。"""
-        terminal_states = (
-            WorkflowRunState.SUCCEEDED.value,
-            WorkflowRunState.FAILED.value,
-            WorkflowRunState.CANCELLED.value,
-        )
         with self._connection() as connection:
             rows = connection.execute(
                 "SELECT * FROM workflow_runs WHERE repository_id = ? AND state NOT IN (?, ?, ?) "
                 "ORDER BY created_at, run_id",
-                (repository_id, *terminal_states),
+                (repository_id, *_TERMINAL_RUN_STATES),
             ).fetchall()
         return tuple(_workflow_run_from_row(row) for row in rows)
 

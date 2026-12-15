@@ -2182,12 +2182,12 @@ def test_evidence_branch_name_uses_prefix() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_run_agent_until_committed_fails_without_evidence(tmp_path: Path) -> None:
+def test_run_commit_workflow_fails_without_evidence(tmp_path: Path) -> None:
     """Missing evidence exhausts recovery and surfaces the gate failure."""
     from backend.core.shared.models.agent_runner import RunnerConfig
     from backend.core.use_cases.run_agent_execution_loop import (
         AgentExecutionRequest,
-        execute_agent_request,
+        run_commit_with_diagnosis,
     )
     from backend.core.use_cases.run_agent_once import MaxRetriesExceededError
 
@@ -2201,7 +2201,7 @@ def test_run_agent_until_committed_fails_without_evidence(tmp_path: Path) -> Non
     fake_runner = FakeProcessRunner()
 
     with pytest.raises(MaxRetriesExceededError) as exc_info:
-        execute_agent_request(
+        run_commit_with_diagnosis(
             AgentExecutionRequest(
                 selected_agent="claude",
                 issue=_issue(),

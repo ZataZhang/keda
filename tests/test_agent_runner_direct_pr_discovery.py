@@ -82,7 +82,7 @@ def test_unassociated_issue_does_not_gain_cleanup_discovery(
     )
     dispatched = []
     monkeypatch.setattr(
-        runtime, "_process_single_issue", lambda *args, **kwargs: dispatched.append(args)
+        runtime, "run_issue_workflow", lambda *args, **kwargs: dispatched.append(args)
     )
     monkeypatch.setattr(run_agent_once, "run_preflight_checks", lambda *_args: None)
     monkeypatch.setattr(runtime, "process_validation_gate", lambda **_kwargs: None)

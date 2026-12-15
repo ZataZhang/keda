@@ -134,6 +134,7 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             "runner.delivery_closeout": self._run_delivery_closeout,
             "runner.publish_pr": self._publish_pull_request,
             "runner.discussion_wait": self._wait_for_discussion,
+            "runner.pr_handoff": self._resume_published_pr,
             "runner.monitor_ci": self._monitor_pull_request,
             "runner.post_pr_supervisor": self._supervise_pull_request,
             "runner.repair_pr": self._repair_pull_request,
@@ -174,6 +175,10 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
                     effective_config,
                     agent_config,
                     self._runtime.process_runner,
+                )
+            elif effective_config["role"] == "implementation" and not context.inputs.get("builder"):
+                execution_callable = partial(
+                    self._implement_with_fallback, context, effective_config, agent_config
                 )
             else:
                 execution_callable = lambda: self._run_agent(  # noqa: E731 - 延迟调用真实 Agent。
@@ -265,6 +270,47 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             "instructions": instructions if isinstance(instructions, str) else "",
         }
 
+    def _implement_with_fallback(
+        self,
+        context: WorkflowExecutionContext,
+        primary: dict[str, object],
+        config: AppConfig,
+    ) -> WorkflowExecutionOutcome:
+        """仅在实现节点内切换执行器，不重复认领、验证或发布。"""
+        from backend.core.use_cases.agent_runner_orchestrate import run_issue_with_agent_fallback
+
+        result: WorkflowExecutionOutcome | None = None
+
+        def invoke(*, agent: str, fallback_preset: str | None = None, **options: object) -> None:
+            nonlocal result
+            candidate = primary
+            if agent != primary["agent"] or fallback_preset:
+                preset = (
+                    resolve_model_selection(fallback_preset, config) if fallback_preset else None
+                )
+                candidate = {
+                    **primary,
+                    "agent": agent,
+                    "model": preset.model if preset else None,
+                    "reasoning_effort": preset.reasoning_effort if preset else None,
+                    "preset": fallback_preset,
+                    "source": "fallback",
+                }
+            adjusted = options.get("config")
+            result = self._run_agent(
+                context, candidate, adjusted if isinstance(adjusted, AppConfig) else config
+            )
+
+        run_issue_with_agent_fallback(
+            issue=self._runtime.issue,
+            config=config,
+            agent=str(primary["agent"]),
+            process_for_agent=invoke,
+        )
+        if result is None:
+            raise RuntimeError("实现节点未返回执行结果。")
+        return result
+
     def _run_agent(
         self,
         context: WorkflowExecutionContext,
@@ -275,6 +321,21 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
         runtime = self._runtime
         issue_worktree = self._worktree()
         issue = attach_prd_lifecycle_overrides(runtime.issue, runtime.repository_root)
+        if context.node.id == "implement" and context.attempt_index == 1:
+            from backend.core.use_cases.agent_runner_issue_snapshot import (
+                IssueSnapshotRequest,
+                record_issue_input_snapshot,
+            )
+
+            record_issue_input_snapshot(
+                IssueSnapshotRequest(
+                    issue=issue,
+                    repo_id=runtime.repository_id,
+                    worktree_path=issue_worktree,
+                    config=runtime.config,
+                    process_runner=runtime.process_runner,
+                )
+            )
         agent_name = str(effective_agent_config["agent"])
         role_name = str(effective_agent_config["role"])
         model_selection = workflow_model_selection(effective_agent_config)
@@ -343,6 +404,13 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             response_text = extract_agent_response_text(agent_result)
             used_legacy_implementation_entry = False
         if agent_result.return_code != 0:
+            from backend.core.use_cases.agent_runner_failure import (
+                ProviderCapacityError,
+                is_provider_capacity_failure,
+            )
+
+            if is_provider_capacity_failure(RuntimeError(agent_result.stderr or response_text)):
+                raise ProviderCapacityError(f"{agent_name} 额度不足。", [])
             raise RuntimeError(f"Agent {agent_name} 返回退出码 {agent_result.return_code}。")
         if role_name not in {
             "content_generation",
@@ -390,7 +458,12 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
 
     def _claim_issue(self, _context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """使用现有 GitHub 评论投标与认领仲裁。"""
-        if _context.run.selection_source in {"issue_label", "repository_default"}:
+        if _context.run.selection_source in {
+            "issue_label",
+            "repository_default",
+            "builtin_default",
+            "manual",
+        }:
             from backend.core.use_cases.agent_runner_factory import (
                 create_workflow_definition_service,
             )
@@ -407,22 +480,29 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
                 issue=fresh_issue,
                 github_client=github_client,
                 definition_service=create_workflow_definition_service(),
+                manual_id=_context.run.workflow_id
+                if _context.run.selection_source == "manual"
+                else None,
+                prd_target=_context.run.trigger_inputs.get("prd_target") is True,
             )
             if (
-                current_selection is None
-                or current_selection.definition.id != _context.run.workflow_id
+                current_selection.definition != _context.run.frozen_definition
                 or current_selection.source != _context.run.selection_source
             ):
                 raise RuntimeError(
                     f"Issue #{runtime_issue.number} 的工作流选择在启动前发生变化；"
                     "本次未认领，请重新调度。"
                 )
-        selected_agent = self._runtime.config.runner.default_agent
+        selected_agent = str(
+            _context.run.explicit_invocation_overrides.get("agent")
+            or self._runtime.config.runner.default_agent
+        )
         arbitrate_first_claim(
             issue_number=self._runtime.issue.number,
             github_client=self._runtime.github_client,
             config=self._runtime.config,
             selected_agent=selected_agent,
+            on_won=self._runtime.on_claimed,
         )
         return WorkflowExecutionOutcome(
             result="claimed",
@@ -822,6 +902,7 @@ def create_workflow_capability_executors(
         "runner.delivery_closeout",
         "runner.publish_pr",
         "runner.discussion_wait",
+        "runner.pr_handoff",
         "runner.monitor_ci",
         "runner.post_pr_supervisor",
         "runner.repair_pr",

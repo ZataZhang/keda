@@ -32,8 +32,9 @@ def test_loop_state_store_is_only_used_for_memory_preregistration(monkeypatch) -
             "config": SimpleNamespace(memory=SimpleNamespace(enabled=False)),
             "repo_path": Path("/tmp/rv-fixture-repo"),
         },
-        process_issue=process_issue,
+        request=SimpleNamespace(),
     )
+    monkeypatch.setattr(routing_module, "_process_issue_if_admitted", process_issue)
     monkeypatch.setattr(routing_module, "build_invocation_trace_context", lambda **_kwargs: None)
     monkeypatch.setattr(
         routing_module,

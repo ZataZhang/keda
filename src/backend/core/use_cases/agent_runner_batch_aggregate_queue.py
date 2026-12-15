@@ -81,20 +81,29 @@ def complete_aggregate_queue(request: AggregateQueueCompletionRequest) -> int:
     """所有 Issue worker 完成后，仅在整批成功时执行聚合发布。"""
     if not request.run_request.aggregate_pr:
         return 1 if any(request.exit_codes) else 0
-    if any(request.exit_codes):
-        failed_issue_numbers = [
-            issue_number
-            for issue_number, exit_code in zip(
-                request.issue_numbers, request.exit_codes, strict=True
+    from backend.core.use_cases.workflow_bound_steps import DeliveryTarget, run_bound_steps
+
+    def join() -> str:
+        if (
+            len(request.issue_numbers) != len(request.exit_codes)
+            or len(set(request.issue_numbers)) < 2
+        ):
+            raise ValueError("聚合成员不完整。")
+        if any(request.exit_codes):
+            failed_issue_numbers = [
+                issue_number
+                for issue_number, exit_code in zip(
+                    request.issue_numbers, request.exit_codes, strict=True
+                )
+                if exit_code
+            ]
+            _logger.error(
+                "Aggregate batch stopped because these Issues failed: %s. "
+                "No total PR was created; source PRs remain available for repair.",
+                failed_issue_numbers,
             )
-            if exit_code
-        ]
-        _logger.error(
-            "Aggregate batch stopped because these Issues failed: %s. "
-            "No total PR was created; source PRs remain available for repair.",
-            failed_issue_numbers,
-        )
-        return 1
+            return "closed"
+        return "passed"
 
     from backend.core.use_cases.agent_runner_batch_aggregate import (
         BatchAggregateError,
@@ -107,7 +116,11 @@ def complete_aggregate_queue(request: AggregateQueueCompletionRequest) -> int:
 
     run_request = request.run_request
     effective_repo_id = run_request.repo_id or run_request.repo_path.name
-    try:
+    sources = ()
+    result = None
+
+    def resolve_sources() -> str:
+        nonlocal sources
         repo_identifier = resolve_batch_repo_identifier(
             repo_path=run_request.repo_path,
             repo_id=effective_repo_id,
@@ -123,6 +136,10 @@ def complete_aggregate_queue(request: AggregateQueueCompletionRequest) -> int:
                 repo_identifier=repo_identifier,
             )
         )
+        return "passed"
+
+    def publish() -> str:
+        nonlocal result
         result = aggregate_batch(
             BatchAggregateRequest(
                 repo_path=run_request.repo_path,
@@ -133,6 +150,16 @@ def complete_aggregate_queue(request: AggregateQueueCompletionRequest) -> int:
                 sources=sources,
             )
         )
+        return "passed"
+
+    try:
+        run_bound_steps(
+            "aggregate",
+            {"join": join, "sources": resolve_sources, "publish": publish},
+            request=DeliveryTarget(
+                None, run_request.repo_path, effective_repo_id, batch_members=request.issue_numbers
+            ),
+        )
     except BatchAggregateError as exc:
         _logger.error(
             "Aggregate batch failed during %s: %s%s",
@@ -140,6 +167,8 @@ def complete_aggregate_queue(request: AggregateQueueCompletionRequest) -> int:
             exc,
             f" Retry with `{exc.retry_command}`." if exc.retry_command else "",
         )
+        return 1
+    if result is None:
         return 1
     _logger.info(
         "Batch review entry: %s; source PRs closed=%s; Issues=%d, unique PRDs=%d; "

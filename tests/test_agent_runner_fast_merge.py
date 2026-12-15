@@ -140,7 +140,7 @@ def test_fast_merge_skips_phase_45_gates(
     _patch_execution_loop_gates(monkeypatch, committed=committed, gate_calls=gate_calls)
 
     with caplog.at_level(logging.INFO):
-        result = execution_loop.run_agent_until_committed(
+        result = execution_loop.run_commit_workflow(
             _execution_request(execution_loop, tmp_path, fast_merge=True)
         )
 
@@ -163,7 +163,7 @@ def test_default_run_still_executes_phase_45_gates(
     gate_calls: list[str] = []
     _patch_execution_loop_gates(monkeypatch, committed=committed, gate_calls=gate_calls)
 
-    result = execution_loop.run_agent_until_committed(
+    result = execution_loop.run_commit_workflow(
         _execution_request(execution_loop, tmp_path, fast_merge=False)
     )
 
@@ -192,7 +192,7 @@ def test_fast_merge_does_not_mask_builder_failure(
     no_retry_config = AppConfig(runner=RunnerConfig(max_recovery_attempts=0))
 
     with pytest.raises(MaxRetriesExceededError):
-        execution_loop.run_agent_until_committed(
+        execution_loop.run_commit_workflow(
             _execution_request(execution_loop, tmp_path, fast_merge=True, config=no_retry_config)
         )
 

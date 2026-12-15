@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+from contextlib import contextmanager, nullcontext
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 
-from backend.core.shared.models.agent_runner import FindingDetail
+from backend.core.shared.models.agent_runner import FindingDetail, AppConfig, IssueSummary
 from backend.core.use_cases.agent_runner_agent_selection import resolve_supervisor_agent
 from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
@@ -18,6 +20,7 @@ from backend.core.use_cases.pr_supervision_nodes import (
     DECISION_REPAIR_CI,
     DECISION_REPAIR_REVIEW,
     DECISION_RESOLVE_CONFLICT,
+    DECISION_WAIT_FOR_CHECKS,
     PrSupervisionDecision,
     evaluate_pr_supervision_once,
     execute_pr_rework_once,
@@ -73,6 +76,30 @@ class WorkflowSupervisionMixin:
             deadline=(now + timedelta(days=30)).isoformat(),
         )
 
+    def _resume_published_pr(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """只允许由已验证的发布交接入口或其冻结快照恢复监督。"""
+        runtime = self._runtime
+        if context.run.selection_source != "publication_recovery":
+            raise ValueError("只有已发布 PR 的恢复入口可发起监督交接。")
+        issue = runtime.issue
+        pr = runtime.published_pr or runtime.github_client.get_pull_request_context_by_number(
+            context.run.trigger_inputs["external_id"], require_success=True
+        )
+        if (
+            pr is None
+            or pr.head_sha != context.run.current_commit
+            or pr.branch != context.run.trigger_inputs["pr_branch"]
+        ):
+            raise WorkflowOutcomeUnknownError("交接 PR 与已确认的提交或分支不一致。")
+        if runtime.config.labels.supervising not in issue.labels:
+            transition_issue_workflow_state(
+                runtime.github_client,
+                issue.number,
+                runtime.config,
+                runtime.config.labels.supervising,
+            )
+        return WorkflowExecutionOutcome(result="confirmed", outputs={})
+
     def _monitor_pull_request(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """查询 checkpoint 中同一个 PR，并将处理中状态延迟到下次轮询。"""
         checkpoint = context.execution.checkpoint or {}
@@ -80,11 +107,27 @@ class WorkflowSupervisionMixin:
         if not isinstance(external_id, (str, int)):
             raise ValueError("runner.monitor_ci 需要 external_id PR 编号。")
         pr_number = int(external_id)
-        pull_request = self._runtime.github_client.get_pull_request_context_by_number(
-            pr_number, require_success=True
+        published = self._runtime.published_pr
+        # 刚在锁内判定等待时先交还调度权，不能在同一次推进中重复监督。
+        defer_poll = (
+            published is not None
+            and not checkpoint
+            and published.head_sha == context.run.current_commit
+        )
+        pull_request = (
+            published
+            if defer_poll
+            else self._runtime.github_client.get_pull_request_context_by_number(
+                pr_number, require_success=True
+            )
         )
         if pull_request is None:
-            raise ValueError(f"找不到 PR #{pr_number}。")
+            raise WorkflowOutcomeUnknownError(f"无法确认 PR #{pr_number}，请核对现有发布记录。")
+        expected_head = checkpoint.get("target_commit") or context.run.current_commit
+        if expected_head and pull_request.head_sha != expected_head:
+            raise WorkflowOutcomeUnknownError(
+                f"PR #{pr_number} 的 HEAD 已变化，无法将检查结果用于原提交，请核对。"
+            )
         checks_state = (pull_request.checks_state or "pending").lower()
         outputs: dict[str, object] = {
             "external_id": pr_number,
@@ -93,9 +136,28 @@ class WorkflowSupervisionMixin:
             "checks_summary": list(pull_request.checks_summary),
             "builder_agent": context.inputs.get("builder_agent"),
         }
-        if checks_state in {"success", "passed"}:
+        # 监督已看过相同的终态却仍要求等待时，下一次轮询必须有新证据才能再次付费。
+        previous = next(
+            (
+                step
+                for step in reversed(context.execution_history)
+                if step.execution_id != context.execution.execution_id
+            ),
+            None,
+        )
+        if (
+            previous is not None
+            and previous.result == DECISION_WAIT_FOR_CHECKS
+            and previous.outputs.get("external_id") == pr_number
+            and previous.outputs.get("head_sha") == pull_request.head_sha
+            and previous.outputs.get("reviewed_checks_state") == checks_state
+            and previous.outputs.get("reviewed_checks_summary") == outputs["checks_summary"]
+            and checkpoint.get("last_check_result", checks_state) == checks_state
+        ):
+            defer_poll = True
+        if not defer_poll and checks_state in {"success", "passed"}:
             return WorkflowExecutionOutcome(result="completed", outputs=outputs)
-        if checks_state in {"failure", "failed", "error", "cancelled"}:
+        if not defer_poll and checks_state in {"failure", "failed", "error", "cancelled"}:
             return WorkflowExecutionOutcome(result="failed", outputs=outputs)
         now = datetime.now(timezone.utc)
         return WorkflowExecutionOutcome(
@@ -119,41 +181,59 @@ class WorkflowSupervisionMixin:
             deadline=(now + timedelta(hours=24)).isoformat(),
         )
 
-    def _supervise_pull_request(
-        self, context: WorkflowExecutionContext
-    ) -> WorkflowExecutionOutcome:
-        """锁定指定 PR，执行**一次**监督判定，不修改分支。"""
+    @contextmanager
+    def _supervision_scope(self, config: AppConfig) -> Iterator[IssueSummary]:
+        """监督和返修共享同一把工单锁，已持锁的调用沿用现有租约。"""
         runtime = self._runtime
-        config = runtime.config.for_next_agent_stage()
-        if not config.post_pr_supervisor.enabled:
-            return WorkflowExecutionOutcome(result="skipped", outputs={})
-        pr_number = context.inputs.get("external_id")
-        builder_agent = context.inputs.get("builder_agent")
-        if not isinstance(pr_number, int) or not isinstance(builder_agent, str):
-            raise TypeError("PR 后监督需要上游 PR 编号与实际实现 Agent。")
         issue = attach_prd_lifecycle_overrides(
             runtime.issue,
             runtime.repository_root,
             process_runner=runtime.process_runner,
             git_remote=config.git.remote,
         )
-        with runtime.github_client.issue_supervision_lock(issue.number) as owns_supervision:
+        with (
+            nullcontext(True)
+            if runtime.supervision_locked
+            else runtime.github_client.issue_supervision_lock(issue.number)
+        ) as owns_supervision:
             if not owns_supervision:
                 raise RuntimeError("该 Issue 已由另一进程监督。")
-            worktree_path = self._worktree()
-            expected_branch = resolve_issue_branch(
-                runtime.repository_root, issue, worktree_path=worktree_path
-            )
-            pull_request = runtime.github_client.get_pull_request_context(
-                expected_branch, require_success=True
-            )
-            if pull_request is None or pull_request.number != pr_number:
-                raise RuntimeError("无法确认监督目标仍是该 Issue 的 PR。")
+            yield issue
+
+    def _supervise_pull_request(
+        self, context: WorkflowExecutionContext
+    ) -> WorkflowExecutionOutcome:
+        """锁定指定 PR，执行**一次**监督判定，不修改分支。"""
+        runtime = self._runtime
+        config = runtime.config.for_next_agent_stage()
+        imported = context.run.selection_source == "publication_recovery"
+        if not config.post_pr_supervisor.enabled and not imported:
+            return WorkflowExecutionOutcome(result="skipped", outputs={})
+        pr_number = context.inputs.get("external_id")
+        builder_agent = context.inputs.get("builder_agent")
+        if not isinstance(pr_number, int) or (not imported and not isinstance(builder_agent, str)):
+            raise TypeError("PR 后监督需要上游 PR 编号与实际实现 Agent。")
+        with self._supervision_scope(config) as issue:
             process_runner = runtime.process_runner
-            if get_head_sha(worktree_path, process_runner) != pull_request.head_sha or has_changes(
-                worktree_path, process_runner
-            ):
-                raise RuntimeError("PR 后监督需要与远端 PR 一致的干净工作树。")
+            if runtime.published_pr and context.execution.activation_index == 1:
+                worktree_path = runtime.repository_root
+                pull_request = runtime.published_pr
+            else:
+                worktree_path = self._worktree()
+                expected_branch = resolve_issue_branch(
+                    runtime.repository_root, issue, worktree_path=worktree_path
+                )
+                pull_request = runtime.github_client.get_pull_request_context(
+                    expected_branch, require_success=True
+                )
+                if pull_request is None or pull_request.number != pr_number:
+                    raise RuntimeError("无法确认监督目标仍是该 Issue 的 PR。")
+                if get_head_sha(
+                    worktree_path, process_runner
+                ) != pull_request.head_sha or has_changes(worktree_path, process_runner):
+                    raise RuntimeError("PR 后监督需要与远端 PR 一致的干净工作树。")
+            if context.run.current_commit and pull_request.head_sha != context.run.current_commit:
+                raise WorkflowOutcomeUnknownError("监督 PR 的提交已改变，必须重新核对。")
             try:
                 decision = evaluate_pr_supervision_once(
                     issue=issue,
@@ -162,11 +242,13 @@ class WorkflowSupervisionMixin:
                     github_client=runtime.github_client,
                     process_runner=process_runner,
                     pr_context=pull_request,
-                    supervisor_agent=resolve_supervisor_agent(
+                    supervisor_agent=context.run.trigger_inputs.get("supervisor_agent")
+                    or resolve_supervisor_agent(
                         issue, config, "auto", fallback_agent=builder_agent
                     ),
                     builder_agent=builder_agent,
                     repo_id=runtime.repository_id,
+                    cycle=context.execution.activation_index,
                 )
             except Exception as exc:
                 if is_unknown_workflow_write(exc):
@@ -182,6 +264,9 @@ class WorkflowSupervisionMixin:
             "findings": [dataclasses.asdict(finding) for finding in decision.findings],
             "summary": decision.summary,
         }
+        if decision.decision == DECISION_WAIT_FOR_CHECKS:
+            outputs["reviewed_checks_state"] = (pull_request.checks_state or "pending").lower()
+            outputs["reviewed_checks_summary"] = list(pull_request.checks_summary)
         if decision.needs_repair and not self._has_downstream_edge(context, decision.decision):
             # 工作流没有为「需要修复」接下游修复节点：按 FR-3 转人工，
             # 既不修改 PR 分支，也不让这一轮静默结束。
@@ -237,24 +322,20 @@ class WorkflowSupervisionMixin:
         if not isinstance(repair_action, str) or not repair_action:
             raise TypeError("PR 修复需要上游修复动作。")
         builder_agent = context.inputs.get("builder_agent")
-        issue = attach_prd_lifecycle_overrides(
-            runtime.issue,
-            runtime.repository_root,
-            process_runner=runtime.process_runner,
-            git_remote=config.git.remote,
-        )
-        with runtime.github_client.issue_supervision_lock(issue.number) as owns_supervision:
-            if not owns_supervision:
-                raise RuntimeError("该 Issue 已由另一进程监督。")
-            worktree_path = self._worktree()
-            pull_request = runtime.github_client.get_pull_request_context(
-                pr_branch, require_success=True
-            )
-            if pull_request is None or pull_request.number != pr_number:
-                raise RuntimeError("无法确认修复目标仍是该 Issue 的 PR。")
+        with self._supervision_scope(config) as issue:
             process_runner = runtime.process_runner
-            if get_head_sha(worktree_path, process_runner) != pull_request.head_sha:
-                raise RuntimeError("PR 修复需要与远端 PR 一致的工作树 HEAD。")
+            if runtime.published_pr and context.execution.activation_index == 1:
+                worktree_path = runtime.repository_root
+                pull_request = runtime.published_pr
+            else:
+                worktree_path = self._worktree()
+                pull_request = runtime.github_client.get_pull_request_context(
+                    pr_branch, require_success=True
+                )
+                if pull_request is None or pull_request.number != pr_number:
+                    raise RuntimeError("无法确认修复目标仍是该 Issue 的 PR。")
+                if get_head_sha(worktree_path, process_runner) != pull_request.head_sha:
+                    raise RuntimeError("PR 修复需要与远端 PR 一致的工作树 HEAD。")
             if pull_request.head_sha != head_sha:
                 raise RuntimeError("PR 修复的上游 head SHA 已过期，需要重新判定。")
             findings = tuple(
@@ -278,7 +359,8 @@ class WorkflowSupervisionMixin:
                     process_runner=process_runner,
                     pr_context=pull_request,
                     decision=decision,
-                    supervisor_agent=resolve_supervisor_agent(
+                    supervisor_agent=context.run.trigger_inputs.get("supervisor_agent")
+                    or resolve_supervisor_agent(
                         issue, config, "auto", fallback_agent=builder_agent
                     ),
                     executor_agent=builder_agent if isinstance(builder_agent, str) else None,
@@ -297,7 +379,13 @@ class WorkflowSupervisionMixin:
                 runtime.github_client, issue.number, config, config.labels.blocked
             )
             return WorkflowExecutionOutcome(result="blocked", outputs=outputs)
-        return WorkflowExecutionOutcome(result="repaired", outputs=outputs)
+        if runtime.published_pr:
+            refreshed = runtime.github_client.get_pull_request_context(pr_branch)
+            if refreshed is None or refreshed.head_sha != outcome.head_sha:
+                raise WorkflowOutcomeUnknownError("修复后尚无法核实 PR 的新提交。")
+        return WorkflowExecutionOutcome(
+            result="repaired", outputs=outputs, current_commit=outcome.head_sha
+        )
 
 
 #: 监督判定结论 → 修复节点动作的映射。

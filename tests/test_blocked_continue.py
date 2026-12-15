@@ -61,7 +61,7 @@ def test_blocked_continue_restores_blocked_state_when_repair_remains_blocked(
             [],
         )
 
-    monkeypatch.setattr(continuation, "_process_blocked_resolution", retry_repair)
+    monkeypatch.setattr(continuation, "run_blocked_graph", retry_repair)
     with pytest.raises(BlockedContinueError, match="远端沙箱仍拒绝访问"):
         blocked_continue_issue(
             issue_number=99,

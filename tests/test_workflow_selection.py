@@ -101,3 +101,48 @@ def test_unsafe_or_conflicting_issue_override_fails_closed(
             github_client=_GitHub(actor_permission),  # type: ignore[arg-type]
             definition_service=_Definitions(),  # type: ignore[arg-type]
         )
+
+
+def test_unconfigured_delivery_is_read_only_and_does_not_resolve_a_shadow(tmp_path: Path) -> None:
+    """默认模板不写工作区，仓库同名文件也不能覆盖随包定义。"""
+    from backend.core.use_cases.agent_runner_factory import create_workflow_definition_service
+
+    service = create_workflow_definition_service()
+    for shadow in (False, True):
+        if shadow:
+            path = tmp_path / ".kedacode/workflows/delivery.json"
+            path.parent.mkdir(parents=True)
+            path.write_text("invalid", encoding="utf-8")
+        selected = resolve_issue_workflow(
+            repository_root=tmp_path,
+            config=AppConfig(),
+            issue=_issue(),
+            github_client=_GitHub(),  # type: ignore[arg-type]
+            definition_service=service,
+        )
+        assert selected.source == "builtin_default"
+        assert selected.definition.id == "delivery"
+        assert selected.definition.nodes[0].capability == "delivery.claim"
+        assert selected.definition.revision != "builtin-v1"
+        if not shadow:
+            assert not list(tmp_path.iterdir())
+
+
+def test_prd_target_and_manual_selection_use_distinct_sources(tmp_path: Path) -> None:
+    """显式流程与 PRD 入口不继承队列覆盖。"""
+    from backend.core.use_cases.agent_runner_factory import create_workflow_definition_service
+
+    for prd_target, expected in [(True, "builtin_default"), (False, "manual")]:
+        github = _GitHub(None)
+        selection = resolve_issue_workflow(
+            repository_root=tmp_path,
+            config=AppConfig(default_workflow_id="missing"),
+            issue=_issue("kc:workflow/other"),
+            github_client=github,  # type: ignore[arg-type]
+            definition_service=create_workflow_definition_service(),
+            manual_id=None if prd_target else "delivery",
+            prd_target=prd_target,
+        )
+        assert selection.source == expected
+        assert selection.definition.id == "delivery"
+        assert not github.calls

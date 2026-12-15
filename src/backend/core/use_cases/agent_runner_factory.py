@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from backend.core.shared.models.workflow import WorkflowCapability
 
 from backend.engines.agent_runner.factories import (
     RecoveryStorageError,
@@ -70,8 +72,14 @@ from backend.engines.agent_runner.hosted_console_composition import (
     issue_hosted_bootstrap_code,
 )
 from backend.core.use_cases.workflow_definitions import WorkflowDefinitionService
-from backend.core.use_cases.workflow_execution import WorkflowExecutionService
-from backend.infrastructure.config.workflow_definitions import JsonWorkflowDefinitionRepository
+from backend.core.use_cases.workflow_execution import (
+    WorkflowExecutionService,
+    IWorkflowCapabilityExecutor,
+)
+from backend.infrastructure.config.workflow_definitions import (
+    JsonWorkflowDefinitionRepository,
+    load_delivery_steps,
+)
 from backend.infrastructure.github_etag_probe import probe_github_etag
 
 
@@ -91,6 +99,16 @@ def create_workflow_execution_service(
     runtime: WorkflowRuntimeContext,
 ) -> WorkflowExecutionService:
     """装配使用现有 Agent、工具和持久账本的节点调度器。"""
+    return create_workflow_engine(
+        workflow_capability_catalog(), create_workflow_capability_executors(runtime)
+    )
+
+
+def create_workflow_engine(
+    capabilities: Mapping[str, WorkflowCapability],
+    executors: Mapping[str, IWorkflowCapabilityExecutor],
+) -> WorkflowExecutionService:
+    """为所有流程装配相同的运行存储与调用账本。"""
     try:
         invocation_store = create_console_store()
     except Exception:  # noqa: BLE001 - 旁路观测故障不得中断执行或回放。
@@ -99,8 +117,8 @@ def create_workflow_execution_service(
     return WorkflowExecutionService(
         invocation_store=invocation_store,
         store=create_workflow_run_store(),
-        capabilities=workflow_capability_catalog(),
-        executors=create_workflow_capability_executors(runtime),
+        capabilities=capabilities,
+        executors=executors,
     )
 
 
@@ -114,7 +132,9 @@ __all__ = [
     "open_read_only_console_store",
     "create_runner_recovery_store",
     "create_workflow_definition_service",
+    "load_delivery_steps",
     "create_workflow_execution_service",
+    "create_workflow_engine",
     "create_workflow_run_store",
     "create_content_generator",
     "create_event_sink",

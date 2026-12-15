@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from pathlib import Path
 
-from backend.core.shared.interfaces.agent_runner import (
-    IContentGenerator,
-    IGitHubClient,
-    IProcessRunner,
-)
+from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
-from backend.core.shared.models.workflow import WorkflowDefinition
+from backend.core.shared.models.workflow import WorkflowDefinition, WorkflowRun
 from backend.core.use_cases.workflow_definitions import WorkflowDefinitionService
+from backend.core.use_cases.workflow_bound_steps import builtin_delivery_definition
+
+if TYPE_CHECKING:
+    from backend.core.use_cases.agent_runner_orchestration_models import RunOnceRequest
+    from backend.core.use_cases.agent_runner_factory import WorkflowRuntimeContext
 
 _WORKFLOW_LABEL_PREFIX = "kc:workflow/"
 _WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
@@ -33,8 +35,10 @@ def resolve_issue_workflow(
     issue: IssueSummary,
     github_client: IGitHubClient,
     definition_service: WorkflowDefinitionService,
-) -> WorkflowSelection | None:
-    """按工单覆盖、仓库默认顺序解析新 Issue 的持久工作流。
+    manual_id: str | None = None,
+    prd_target: bool = False,
+) -> WorkflowSelection:
+    """按显式选择、工单覆盖、仓库默认和内置模板解析新 Issue 的持久工作流。
 
     Args:
         repository_root: 目标仓库根目录。
@@ -42,13 +46,21 @@ def resolve_issue_workflow(
         issue: 从 GitHub 读取的当前工单。
         github_client: 当前仓库 GitHub 客户端。
         definition_service: 工作流定义读取与验证服务。
+        manual_id: 本次明确指定的工作流。
+        prd_target: PRD 定向入口只使用内置交付模板。
 
     Returns:
-        命中时返回定义与来源；无配置时返回 ``None``，由调用方沿用原生命周期。
+        已验证的定义与来源。
 
     Raises:
         ValueError: 标签冲突、标签未经授权或配置的定义无效。
     """
+    if prd_target:
+        return WorkflowSelection(builtin_delivery_definition(), "builtin_default")
+    if manual_id is not None:
+        definition = definition_service.validate(repository_root, manual_id)
+        _require_issue_entry(definition, issue.number)
+        return WorkflowSelection(definition, "manual")
     workflow_labels = sorted(
         label for label in issue.labels if label.startswith(_WORKFLOW_LABEL_PREFIX)
     )
@@ -80,7 +92,7 @@ def resolve_issue_workflow(
 
     default_workflow_id = getattr(config, "default_workflow_id", None)
     if default_workflow_id is None:
-        return None
+        return WorkflowSelection(builtin_delivery_definition(), "builtin_default")
     definition = definition_service.validate(repository_root, default_workflow_id)
     _require_issue_entry(definition, issue.number)
     return WorkflowSelection(definition=definition, source="repository_default")
@@ -98,39 +110,86 @@ def _require_issue_entry(definition: WorkflowDefinition, issue_number: int | Non
         )
 
 
-def start_selected_issue_workflow(
-    *,
-    repository_id: str,
-    repository_root: Path,
-    config: AppConfig,
-    issue: IssueSummary,
-    github_client: IGitHubClient,
-    process_runner: IProcessRunner,
-    content_generator: IContentGenerator | None,
-    current_commit: str | None,
-    selection: WorkflowSelection,
-) -> int:
-    """冻结选择并推进 Issue 绑定的持久工作流。"""
-    from backend.core.use_cases.agent_runner_factory import (
-        WorkflowRuntimeContext,
-        create_runner_recovery_store,
-        create_workflow_execution_service,
-    )
-    from backend.core.shared.models.workflow import WorkflowRunState
+def recovery_workflow(issue_kind: str) -> WorkflowSelection:
+    """已认领任务只能从已核实的恢复场景进入，未知场景拒绝发布。"""
+    names = {
+        "running_publish_recovery": "recovery",
+        "direct_pr_cleanup": "recovery",
+        "blocked_resolution": "blocked",
+        "running_rework": "rework",
+    }
+    if issue_kind not in names:
+        raise ValueError(f"未知工单恢复场景：{issue_kind}")
+    return WorkflowSelection(builtin_delivery_definition(names[issue_kind]), "builtin_default")
 
-    runtime_context = WorkflowRuntimeContext(
-        repository_id=repository_id,
-        repository_root=repository_root,
-        config=config,
+
+def select_queue_workflow(
+    request: RunOnceRequest, issue: IssueSummary, issue_kind: str = "ready"
+) -> WorkflowSelection:
+    """预览与实际调度共用队列选择和参数冲突判定。
+
+    Args:
+        request: 已解析的队列请求。
+        issue: 当前工单快照。
+
+    Returns:
+        完成定义校验和入口约束检查的选择。
+    """
+    from backend.core.use_cases.agent_runner_factory import create_workflow_definition_service
+    from backend.core.shared.models.publish_stage import PublishStage
+
+    if issue_kind != "ready":
+        return recovery_workflow(issue_kind)
+
+    selection = resolve_issue_workflow(
+        repository_root=request.repo_path,
+        config=request.config,
         issue=issue,
-        github_client=github_client,
-        process_runner=process_runner,
-        recovery_store=create_runner_recovery_store(),
-        content_generator=content_generator,
+        github_client=request.github_client,
+        definition_service=create_workflow_definition_service(),
+        prd_target=request.prd_target,
     )
-    execution_service = create_workflow_execution_service(runtime_context)
-    workflow_run = execution_service.start_run(
-        repository_id=repository_id,
+    if selection.source != "builtin_default" and (
+        request.aggregate_pr
+        or request.takeover_requested
+        or request.publish_stage != PublishStage.NORMAL
+    ):
+        raise ValueError(
+            f"Issue #{issue.number} 选择的工作流 {selection.definition.id} "
+            "不能与聚合发布、发布旁路或接管同时使用。"
+        )
+    return selection
+
+
+def start_selected_issue_workflow(
+    runtime: WorkflowRuntimeContext,
+    selection: WorkflowSelection,
+    invocation_overrides: dict[str, object] | None = None,
+    *,
+    prd_target: bool = False,
+) -> WorkflowRun:
+    """从同一入口冻结工单、选择和调用覆盖，再推进持久运行。
+
+    Args:
+        runtime: 已完成准入检查的工单运行环境。
+        selection: 经校验的工作流与来源。
+        invocation_overrides: 此次执行的显式配置。
+        prd_target: 是否由 PRD 路径定向启动。
+
+    Returns:
+        首次推进后的持久运行。
+    """
+    from backend.core.use_cases.agent_runner_factory import create_workflow_execution_service
+
+    issue = runtime.issue
+    if issue is None:
+        raise ValueError("启动工单工作流需要 Issue。")
+    commit_result = runtime.process_runner.run(
+        ["git", "rev-parse", "HEAD"], cwd=runtime.repository_root, check=False
+    )
+    service = create_workflow_execution_service(runtime)
+    workflow_run = service.start_run(
+        repository_id=runtime.repository_id,
         issue_number=issue.number,
         workflow_definition=selection.definition,
         trigger_inputs={
@@ -139,19 +198,17 @@ def start_selected_issue_workflow(
             "body": issue.body,
             "url": issue.url,
             "labels": list(issue.labels),
+            "prd_target": prd_target,
         },
         selection_source=selection.source,
-        current_commit=current_commit,
+        explicit_invocation_overrides=invocation_overrides,
+        current_commit=commit_result.stdout.strip() if commit_result.return_code == 0 else None,
     )
-    completed_run = execution_service.process_run(workflow_run.run_id, repository_root)
-    if completed_run.state in {
-        WorkflowRunState.SUCCEEDED,
-        WorkflowRunState.WAITING,
-        WorkflowRunState.PENDING,
-        WorkflowRunState.RUNNING,
-    }:
-        return 0
-    return 1
+    return service.process_run(
+        workflow_run.run_id,
+        runtime.repository_root,
+        propagate_failure=runtime.on_claimed is not None,
+    )
 
 
 __all__ = ["WorkflowSelection", "resolve_issue_workflow", "start_selected_issue_workflow"]

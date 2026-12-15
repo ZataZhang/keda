@@ -551,10 +551,10 @@ def test_runner_reads_published_branch_prd_before_selecting_agent_and_creates_wo
             on_claimed()
         worktree_paths.append(create_or_reuse_worktree(repo_path, issue, config, process_runner))
 
-    original_issue_handler = orchestration_runtime._process_ready_issue
-    orchestration_runtime._process_ready_issue = _stub_ready_issue
+    original_issue_handler = orchestration_runtime.run_delivery_graph
+    orchestration_runtime.run_delivery_graph = _stub_ready_issue
     try:
-        result = orchestration_runtime._process_single_issue(
+        result = orchestration_runtime.run_issue_workflow(
             issue,
             "ready",
             repo_path=clean_repo_path,
@@ -569,7 +569,7 @@ def test_runner_reads_published_branch_prd_before_selecting_agent_and_creates_wo
             output_view=NoOpRunnerLiveView(),
         )
     finally:
-        orchestration_runtime._process_ready_issue = original_issue_handler
+        orchestration_runtime.run_delivery_graph = original_issue_handler
 
     assert result == 0
     assert not (clean_repo_path / prd_relative_path).exists()

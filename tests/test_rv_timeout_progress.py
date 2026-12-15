@@ -87,12 +87,12 @@ def test_real_validation_timeout_progress(tmp_path, monkeypatch, scenario, passe
         process_runner=runner,
     )
     if passes_at:
-        result = execution.run_agent_until_committed(request)
+        result = execution.run_commit_workflow(request)
         assert result.verifier_verdict is not None
         assert runner.probes == passes_at
     else:
         with pytest.raises(RecoveryStalledError) as caught:
-            execution.run_agent_until_committed(request)
+            execution.run_commit_workflow(request)
         assert "连续 3 次超时" in str(caught.value)
         assert runner.probes == len(caught.value.attempt_results) == 3
         assert "demo run" in caught.value.attempt_results[-1].detail

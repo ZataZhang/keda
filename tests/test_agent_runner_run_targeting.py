@@ -370,7 +370,7 @@ def test_run_once_claim_arbitration_lost_skips_without_marking_failed(
 ) -> None:
     """领取仲裁落败的 Issue 被安静跳过（返回 0），绝不标 failed、不改任何标签。
 
-    回归护点：``_process_single_issue`` 的 ``except ClaimArbitrationLost`` 处理器
+    回归护点：``run_issue_workflow`` 的 ``except ClaimArbitrationLost`` 处理器
     排在兜底 ``except Exception``（会标 failed）之前——输掉竞争不是执行失败，
     把赢家的 ``agent/running`` 覆盖成 ``agent/failed`` 会让该 Issue 被永久卡死。
     """
@@ -387,6 +387,11 @@ def test_run_once_claim_arbitration_lost_skips_without_marking_failed(
     monkeypatch.setattr(runtime, "process_validation_gate", lambda **k: None)
     # 补丁中枢是 orchestrate：派发时会把它的 arbitrate_first_claim 同步给 issue_handlers，
     # 直接补丁 issue_handlers 会被覆盖，仲裁不落败就会走到 worktree 创建。
+    # 同步目标也要由 fixture 恢复，防止下一项直接调用内置图时仍使用这个仲裁结果。
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_issue_handlers.arbitrate_first_claim",
+        _lose_arbitration,
+    )
     monkeypatch.setattr(orchestrate, "arbitrate_first_claim", _lose_arbitration)
 
     config = AppConfig()

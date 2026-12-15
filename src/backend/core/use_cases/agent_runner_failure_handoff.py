@@ -6,7 +6,7 @@
 以及续作 prompt 回灌用的上一轮交接读取。
 
 调用方是 :mod:`backend.core.use_cases.agent_runner_issue_handlers` 的
-``_process_ready_issue`` 耗尽分支；测试替换本模块协作者（如
+``run_delivery_graph`` 耗尽分支；测试替换本模块协作者（如
 ``publish_changes``、``format_failure_context_comment``）时，补丁点是**本模块**
 ——函数在这些名字上的全局解析发生在这里。
 """

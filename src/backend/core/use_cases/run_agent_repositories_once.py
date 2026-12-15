@@ -132,6 +132,9 @@ def run_agent_repositories_once(
                     context.repo_id,
                     exc,
                 )
+                # 无法确认已有执行归属，不能把读取失败当作可领取。
+                aggregated_exit_code = 1
+                continue
 
         # Phase 0: Asynchronous Issue-comment deliberation on Issues opted in
         # via ``agent/deliberate``. Skipped when no transcript runner factory
@@ -139,10 +142,10 @@ def run_agent_repositories_once(
         # previous behaviour.
         if not dry_run and transcript_runner_factory is not None:
             from backend.core.use_cases.agent_runner_deliberation_issues import (
-                run_deliberation_phase,
+                dispatch_discussion_workflows,
             )
 
-            run_deliberation_phase(
+            dispatch_discussion_workflows(
                 repo_path=context.repo_path,
                 config=context.config,
                 github_client=github_client,
@@ -155,6 +158,7 @@ def run_agent_repositories_once(
         if not dry_run:
             try:
                 process_prd_rework_issues(
+                    repo_id=context.repo_id,
                     repo_path=context.repo_path,
                     config=context.config,
                     github_client=github_client,
@@ -242,11 +246,37 @@ def process_resumable_workflows(
         if active_run.state is WorkflowRunState.NEEDS_RECONCILIATION:
             continue
         # 在途调用的结果未知，不能只凭进程退出重新执行；已提交的后继待办可接续。
-        if active_run.state is WorkflowRunState.RUNNING and any(
-            execution.state is WorkflowNodeState.RUNNING
-            for execution in workflow_store.list_executions(active_run.run_id)
-        ):
-            continue
+        if active_run.state is WorkflowRunState.RUNNING:
+            running = [
+                step
+                for step in workflow_store.list_executions(active_run.run_id)
+                if step.state is WorkflowNodeState.RUNNING
+            ]
+            if running:
+                # 仅在原进程的运行认领已失效时接手标记，不能重放不确定的外部动作。
+                if getattr(
+                    active_run, "selection_source", None
+                ) == "builtin_default" and workflow_store.claim_run(active_run.run_id):
+                    try:
+                        attempts = workflow_store.list_attempts(active_run.run_id)
+                        for step in running:
+                            attempt_id = next(
+                                (
+                                    attempt.attempt_id
+                                    for attempt in attempts
+                                    if attempt.execution_id == step.execution_id
+                                    and attempt.state == "running"
+                                ),
+                                None,
+                            )
+                            workflow_store.mark_needs_reconciliation(
+                                step.execution_id,
+                                "原执行进程已退出，请核对工作树及远端操作。",
+                                attempt_id=attempt_id,
+                            )
+                    finally:
+                        workflow_store.release_run(active_run.run_id)
+                continue
         try:
             workflow_runtime = WorkflowRuntimeContext(
                 repository_id=context.repo_id,

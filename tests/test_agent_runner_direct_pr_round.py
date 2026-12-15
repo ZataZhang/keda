@@ -365,7 +365,7 @@ def _forbid_builder(monkeypatch: pytest.MonkeyPatch) -> None:
     def reject_builder(**kwargs):
         pytest.fail("Published Direct PR recovery invoked the builder")
 
-    monkeypatch.setattr(run_agent_execution_loop, "execute_agent_request", reject_builder)
+    monkeypatch.setattr(run_agent_execution_loop, "run_commit_with_diagnosis", reject_builder)
     monkeypatch.setattr(
         handlers, "arbitrate_first_claim", lambda **kwargs: SimpleNamespace(comment_id=999)
     )
@@ -407,14 +407,14 @@ def test_claim_entries_only_handoff_published_round_after_body_change(
         "process_runner": process_runner,
     }
     if entry == "blocked":
-        handlers._process_blocked_resolution(
+        handlers.run_blocked_graph(
             **arguments,
             marker=ReviewEventMarker(version=1, phase="blocked_resolution_requested", cycle=1),
         )
     elif entry == "running":
-        handlers._process_running_publish_recovery(**arguments)
+        handlers.run_publication_recovery_graph(**arguments)
     else:
-        handlers._process_ready_issue(**arguments)
+        handlers.run_delivery_graph(**arguments)
 
     fresh_client = _DurableGitHub(client.storage)
     completed = read_direct_pr_round(fresh_client, fresh_client.get_issue(_NUMBER))

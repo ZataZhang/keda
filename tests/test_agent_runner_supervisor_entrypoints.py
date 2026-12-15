@@ -18,7 +18,7 @@ from backend.core.shared.models.agent_runner import (
     SupervisorActionResult,
 )
 from backend.core.use_cases import (
-    agent_runner_issue_handlers,
+    workflow_rework,
     pr_supervisor as pr_supervisor_module,
     agent_runner_orchestrate,
     agent_runner_publication,
@@ -71,7 +71,7 @@ def test_publication_defers_supervisor_without_full_pr_context(
             return_value=("issue-1", "https://github.com/example/repo/pull/1"),
         ),
         patch.object(agent_runner_publication, "get_head_sha", return_value="publish-sha"),
-        patch.object(agent_runner_supervisor, "_run_supervisor_with_repair_loop") as run_supervisor,
+        patch.object(agent_runner_supervisor, "start_published_pr_supervision") as run_supervisor,
     ):
         finish_publication(
             issue=_make_issue(),
@@ -190,23 +190,21 @@ def test_running_rework_defers_supervisor_without_full_pr_context(
 
     with (
         patch.object(
-            agent_runner_issue_handlers,
+            workflow_rework,
             "_find_worktree_path_for_issue",
             return_value=tmp_path,
         ),
         patch.object(
-            agent_runner_issue_handlers,
+            workflow_rework,
             "get_current_branch",
             return_value="issue-1",
         ),
-        patch.object(agent_runner_issue_handlers, "choose_agent", return_value="codex"),
-        patch.object(agent_runner_issue_handlers, "execute_rebase", return_value=[]),
-        patch.object(agent_runner_issue_handlers, "get_head_sha", return_value="after-sha"),
-        patch.object(
-            agent_runner_issue_handlers, "_run_supervisor_with_repair_loop"
-        ) as run_supervisor,
+        patch.object(workflow_rework, "choose_agent", return_value="codex"),
+        patch.object(workflow_rework, "execute_rebase", return_value=[]),
+        patch.object(workflow_rework, "get_head_sha", return_value="after-sha"),
+        patch.object(workflow_rework, "start_published_pr_supervision") as run_supervisor,
     ):
-        agent_runner_issue_handlers._process_running_rework(
+        workflow_rework.run_rework_graph(
             issue=_make_issue(),
             repo_path=tmp_path,
             config=config,
@@ -233,20 +231,20 @@ def test_running_rework_without_supervisor_does_not_require_pr_context(
 
     with (
         patch.object(
-            agent_runner_issue_handlers,
+            workflow_rework,
             "_find_worktree_path_for_issue",
             return_value=tmp_path,
         ),
         patch.object(
-            agent_runner_issue_handlers,
+            workflow_rework,
             "get_current_branch",
             return_value="issue-1",
         ),
-        patch.object(agent_runner_issue_handlers, "choose_agent", return_value="codex"),
-        patch.object(agent_runner_issue_handlers, "execute_rebase", return_value=[]),
-        patch.object(agent_runner_issue_handlers, "get_head_sha", return_value="after-sha"),
+        patch.object(workflow_rework, "choose_agent", return_value="codex"),
+        patch.object(workflow_rework, "execute_rebase", return_value=[]),
+        patch.object(workflow_rework, "get_head_sha", return_value="after-sha"),
     ):
-        agent_runner_issue_handlers._process_running_rework(
+        workflow_rework.run_rework_graph(
             issue=_make_issue(),
             repo_path=tmp_path,
             config=config,
@@ -272,25 +270,23 @@ def test_supervisor_owned_rework_stays_supervising_and_skips_inline_rereview(
 
     with (
         patch.object(
-            agent_runner_issue_handlers,
+            workflow_rework,
             "_find_worktree_path_for_issue",
             return_value=tmp_path,
         ),
-        patch.object(agent_runner_issue_handlers, "_ensure_worktree_branch"),
+        patch.object(workflow_rework, "_ensure_worktree_branch"),
         patch.object(
-            agent_runner_issue_handlers,
+            workflow_rework,
             "get_current_branch",
             return_value="issue-1",
         ),
-        patch.object(agent_runner_issue_handlers, "choose_agent", return_value="codex"),
-        patch.object(agent_runner_issue_handlers, "execute_rebase", return_value=[]),
-        patch.object(agent_runner_issue_handlers, "get_head_sha", return_value="after-sha"),
-        patch.object(agent_runner_issue_handlers, "arbitrate_first_claim") as arbitrate,
-        patch.object(
-            agent_runner_issue_handlers, "_run_supervisor_with_repair_loop"
-        ) as run_supervisor,
+        patch.object(workflow_rework, "choose_agent", return_value="codex"),
+        patch.object(workflow_rework, "execute_rebase", return_value=[]),
+        patch.object(workflow_rework, "get_head_sha", return_value="after-sha"),
+        patch.object(workflow_rework, "arbitrate_first_claim") as arbitrate,
+        patch.object(workflow_rework, "start_published_pr_supervision") as run_supervisor,
     ):
-        agent_runner_issue_handlers._process_running_rework(
+        workflow_rework.run_rework_graph(
             issue=IssueSummary(
                 number=1,
                 title="T",
@@ -349,7 +345,7 @@ def test_supervisor_loop_defers_after_rework_when_pr_context_refresh_fails(
         patch.object(pr_supervision_nodes, "execute_rebase", return_value=[]),
         patch.object(pr_supervision_nodes, "get_head_sha", return_value="after-sha"),
     ):
-        agent_runner_supervisor._run_supervisor_with_repair_loop(
+        agent_runner_supervisor.start_published_pr_supervision(
             issue=_make_issue(),
             worktree_path=tmp_path,
             config=config,
@@ -438,7 +434,7 @@ def test_supervisor_loop_forwards_executor_agent_as_builder_for_fallback(
         "run_post_pr_supervisor_cycle",
         return_value=SupervisorActionResult(action="wait_for_checks"),
     ) as supervisor_cycle:
-        agent_runner_supervisor._run_supervisor_with_repair_loop(
+        agent_runner_supervisor.start_published_pr_supervision(
             issue=_make_issue(),
             worktree_path=tmp_path,
             config=AppConfig(),

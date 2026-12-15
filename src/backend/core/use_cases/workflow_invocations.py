@@ -42,10 +42,19 @@ def trace_workflow_attempt(
         execution_id=attempt.execution_id,
         attempt_id=attempt.attempt_id,
     )
+    issue_number = run.issue_number
+    if (
+        issue_number is None
+        and run.selection_source == "builtin_default"
+        and "parent_run_id" in run.trigger_inputs
+    ):
+        parent_issue = run.trigger_inputs.get("issue_number")
+        if isinstance(parent_issue, int):
+            issue_number = parent_issue
     trace = InvocationTraceContext(
         repo_id=run.repository_id,
         run_id=_ledger_id(run),
-        issue_number=run.issue_number,
+        issue_number=issue_number,
         store=resolve_invocation_store(store),
     )
     with workflow_node(identity), bound_invocation_trace_context(trace if trace.store else None):

@@ -105,6 +105,7 @@ def test_resumed_implementation_uses_frozen_one_shot_preset() -> None:
             },
         ),
         node=node,
+        inputs={},
         execution=SimpleNamespace(execution_id="implementation-attempt"),
         attempt_index=2,
     )
@@ -631,7 +632,9 @@ def test_old_workflow_run_table_migrates_without_losing_issue_history(tmp_path: 
     print("RV3_MIGRATION: delivery run + execution + attempt rows identical; foreign keys valid")
 
 
-@pytest.mark.parametrize("source", ["manual", "repository_default", "issue_label", "unknown"])
+@pytest.mark.parametrize(
+    "source", ["manual", "builtin_default", "repository_default", "issue_label", "unknown"]
+)
 def test_workflow_selection_source_survives_sqlite_reload(tmp_path: Path, source: str) -> None:
     """从真实启动路径写入，重开 SQLite 后不依赖调用者重复注入来源。"""
     db_path = tmp_path / "selection-source.db"
@@ -1339,3 +1342,45 @@ def test_workflow_publication_rejects_stale_stored_verdict(
     )
     with pytest.raises(RuntimeError, match="验证结论已过期"):
         adapter._publish_pull_request(context)
+
+
+def test_two_entry_points_cannot_start_the_same_active_issue(tmp_path: Path) -> None:
+    """两个进程使用不同连接时仍以仓库和工单为归属边界。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    path = tmp_path / "race.db"
+    services = [
+        WorkflowExecutionService(SqliteWorkflowRunStore(path), workflow_capability_catalog(), {})
+        for _ in range(2)
+    ]
+    template = JsonWorkflowDefinitionRepository().get_builtin_template("delivery")
+    barrier = Barrier(2)
+
+    def start(index: int) -> str:
+        barrier.wait(timeout=10)
+        try:
+            return (
+                services[index]
+                .start_run(
+                    repository_id="repo",
+                    issue_number=45,
+                    workflow_definition=template,
+                    trigger_inputs={},
+                    selection_source=("manual", "builtin_default")[index],
+                )
+                .run_id
+            )
+        except ValueError as exc:
+            assert "已有活动工作流" in str(exc)
+            return ""
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winners = [run_id for run_id in pool.map(start, (0, 1)) if run_id]
+    store = SqliteWorkflowRunStore(path)
+    assert len(winners) == 1
+    assert [run.run_id for run in store.list_active_runs("repo")] == winners
+    assert len(store.list_executions(winners[0])) == 1
+    services[0].start_run(
+        repository_id="another", issue_number=45, workflow_definition=template, trigger_inputs={}
+    )

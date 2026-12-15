@@ -133,6 +133,7 @@ def _emit_validation_event(
 def _gate_single_issue(
     *,
     repo_path: Path,
+    repo_id: str | None = None,
     issue: IssueSummary,
     config: AppConfig,
     github_client: IGitHubClient,
@@ -157,135 +158,160 @@ def _gate_single_issue(
         return
     head_sha = pr_context.head_sha
     checklist_state = parse_validation_checklist_state(pr_context.body)
-    if checklist_state is None:
-        # 正文里有当前契约读不懂的签收区块（旧前缀或残缺 marker）时不能按"没有清单"
-        # 放行：CI 门禁与自动勾选同样匹配不到它，三方都静默空转。此处 fail closed。
-        unreadable_marker = find_unrecognized_validation_block_marker(pr_context.body)
-        if unreadable_marker is None:
-            return
-        _logger.warning(
-            "Issue #%d PR body carries an unreadable sign-off block marker %r; "
-            "keeping validation pending.",
-            issue.number,
-            unreadable_marker,
-        )
-        _mark_validation_pending(issue=issue, config=config, github_client=github_client)
-        _emit_validation_event(
-            on_validation,
-            issue,
-            LifecycleEventType.VALIDATION_FAILED,
-            f"validation_failed:{head_sha}",
-            {
-                "head_sha": head_sha,
-                "reason": "unreadable_sign_off_block_marker",
-                "marker": unreadable_marker,
-            },
-        )
+    from backend.core.use_cases.workflow_bound_steps import DeliveryTarget, run_bound_steps
+
+    if (
+        checklist_state is None
+        and find_unrecognized_validation_block_marker(pr_context.body) is None
+    ):
         return
-    if checklist_state.total == 0:
-        return
-    _emit_validation_event(
-        on_validation,
-        issue,
-        LifecycleEventType.VALIDATION_STARTED,
-        f"validation_started:{head_sha}",
-        {"head_sha": head_sha, "total": checklist_state.total},
-    )
-    if checklist_state.unchecked_count > 0:
-        _ensure_issue_validation_labels(
-            issue=issue, config=config, github_client=github_client, target_passed=False
-        )
-        _emit_validation_event(
-            on_validation,
-            issue,
-            LifecycleEventType.VALIDATION_FAILED,
-            f"validation_failed:{head_sha}",
-            {"head_sha": head_sha, "unchecked_count": checklist_state.unchecked_count},
-        )
+    if checklist_state is not None and checklist_state.total == 0:
         return
 
-    pr_comments = github_client.list_pr_comments(pr_context.number)
-    evidence_marker = parse_latest_evidence_marker(pr_comments)
-    current_patch_id: str | None = None
-    if isinstance(evidence_marker, EvidenceMarkerV2):
-        if evidence_marker.head_sha != pr_context.head_sha:
-            current_patch_id = compute_pr_change_fingerprint(
-                PrChangeFingerprintRequest(
-                    repo_path=repo_path,
-                    remote=config.git.remote,
-                    base_sha=pr_context.base_sha,
-                    head_sha=pr_context.head_sha,
-                    process_runner=process_runner,
-                )
+    def check() -> str:
+        if checklist_state is None:
+            # 正文里有当前契约读不懂的签收区块（旧前缀或残缺 marker）时不能按"没有清单"
+            # 放行：CI 门禁与自动勾选同样匹配不到它，三方都静默空转。此处 fail closed。
+            unreadable_marker = find_unrecognized_validation_block_marker(pr_context.body)
+            if unreadable_marker is None:
+                return "closed"
+            _logger.warning(
+                "Issue #%d PR body carries an unreadable sign-off block marker %r; "
+                "keeping validation pending.",
+                issue.number,
+                unreadable_marker,
             )
-            if current_patch_id is None:
-                _mark_validation_pending(issue=issue, config=config, github_client=github_client)
-                _emit_validation_event(
-                    on_validation,
-                    issue,
-                    LifecycleEventType.VALIDATION_FAILED,
-                    f"validation_failed:{head_sha}",
-                    {"head_sha": head_sha, "reason": "evidence_identity_unavailable"},
-                )
-                return
-        evidence_stale = (
-            evidence_marker.head_sha != pr_context.head_sha
-            and current_patch_id != evidence_marker.patch_id
-        )
-    else:
-        evidence_stale = (
-            evidence_marker is not None and evidence_marker.head_sha != pr_context.head_sha
-        )
-
-    if evidence_stale and evidence_marker is not None:
-        github_client.update_pull_request_body(
-            pr_context.number, reset_validation_checklist(pr_context.body)
-        )
-        github_client.comment_pr(
-            pr_context.number,
-            build_validation_reset_comment(
-                head_sha=pr_context.head_sha,
-                evidence_head=evidence_marker.head_sha,
-                evidence_patch_id=(
-                    evidence_marker.patch_id
-                    if isinstance(evidence_marker, EvidenceMarkerV2)
-                    else None
-                ),
-                current_patch_id=current_patch_id,
-            ),
-        )
-        _mark_validation_pending(issue=issue, config=config, github_client=github_client)
+            _mark_validation_pending(issue=issue, config=config, github_client=github_client)
+            _emit_validation_event(
+                on_validation,
+                issue,
+                LifecycleEventType.VALIDATION_FAILED,
+                f"validation_failed:{head_sha}",
+                {
+                    "head_sha": head_sha,
+                    "reason": "unreadable_sign_off_block_marker",
+                    "marker": unreadable_marker,
+                },
+            )
+            return "closed"
+        if checklist_state.total == 0:
+            return "closed"
         _emit_validation_event(
             on_validation,
             issue,
-            LifecycleEventType.VALIDATION_FAILED,
-            f"validation_failed:{head_sha}",
-            {"head_sha": head_sha, "reason": "evidence_stale"},
+            LifecycleEventType.VALIDATION_STARTED,
+            f"validation_started:{head_sha}",
+            {"head_sha": head_sha, "total": checklist_state.total},
         )
-        return
+        if checklist_state.unchecked_count > 0:
+            _ensure_issue_validation_labels(
+                issue=issue, config=config, github_client=github_client, target_passed=False
+            )
+            _emit_validation_event(
+                on_validation,
+                issue,
+                LifecycleEventType.VALIDATION_FAILED,
+                f"validation_failed:{head_sha}",
+                {"head_sha": head_sha, "unchecked_count": checklist_state.unchecked_count},
+            )
+            return "closed"
 
-    _ensure_issue_validation_labels(
-        issue=issue, config=config, github_client=github_client, target_passed=True
-    )
-    audit_marker = parse_latest_event_marker_for_phases(
-        issue_comments, {"validation_passed", "validation_reset"}
-    )
-    already_audited = (
-        audit_marker is not None
-        and audit_marker.phase == "validation_passed"
-        and audit_marker.head_sha == pr_context.head_sha
-    )
-    if not already_audited:
-        github_client.comment_issue(
-            issue.number,
-            build_validation_passed_comment(head_sha=pr_context.head_sha, pr_url=pr_context.pr_url),
+        pr_comments = github_client.list_pr_comments(pr_context.number)
+        evidence_marker = parse_latest_evidence_marker(pr_comments)
+        current_patch_id: str | None = None
+        if isinstance(evidence_marker, EvidenceMarkerV2):
+            if evidence_marker.head_sha != pr_context.head_sha:
+                current_patch_id = compute_pr_change_fingerprint(
+                    PrChangeFingerprintRequest(
+                        repo_path=repo_path,
+                        remote=config.git.remote,
+                        base_sha=pr_context.base_sha,
+                        head_sha=pr_context.head_sha,
+                        process_runner=process_runner,
+                    )
+                )
+                if current_patch_id is None:
+                    _mark_validation_pending(
+                        issue=issue, config=config, github_client=github_client
+                    )
+                    _emit_validation_event(
+                        on_validation,
+                        issue,
+                        LifecycleEventType.VALIDATION_FAILED,
+                        f"validation_failed:{head_sha}",
+                        {"head_sha": head_sha, "reason": "evidence_identity_unavailable"},
+                    )
+                    return "closed"
+            evidence_stale = (
+                evidence_marker.head_sha != pr_context.head_sha
+                and current_patch_id != evidence_marker.patch_id
+            )
+        else:
+            evidence_stale = (
+                evidence_marker is not None and evidence_marker.head_sha != pr_context.head_sha
+            )
+
+        if evidence_stale and evidence_marker is not None:
+            github_client.update_pull_request_body(
+                pr_context.number, reset_validation_checklist(pr_context.body)
+            )
+            github_client.comment_pr(
+                pr_context.number,
+                build_validation_reset_comment(
+                    head_sha=pr_context.head_sha,
+                    evidence_head=evidence_marker.head_sha,
+                    evidence_patch_id=(
+                        evidence_marker.patch_id
+                        if isinstance(evidence_marker, EvidenceMarkerV2)
+                        else None
+                    ),
+                    current_patch_id=current_patch_id,
+                ),
+            )
+            _mark_validation_pending(issue=issue, config=config, github_client=github_client)
+            _emit_validation_event(
+                on_validation,
+                issue,
+                LifecycleEventType.VALIDATION_FAILED,
+                f"validation_failed:{head_sha}",
+                {"head_sha": head_sha, "reason": "evidence_stale"},
+            )
+            return "closed"
+
+        return "passed"
+
+    def audit() -> str:
+        _ensure_issue_validation_labels(
+            issue=issue, config=config, github_client=github_client, target_passed=True
         )
-    _emit_validation_event(
-        on_validation,
-        issue,
-        LifecycleEventType.VALIDATION_PASSED,
-        f"validation_passed:{head_sha}",
-        {"head_sha": head_sha},
+        audit_marker = parse_latest_event_marker_for_phases(
+            issue_comments, {"validation_passed", "validation_reset"}
+        )
+        already_audited = (
+            audit_marker is not None
+            and audit_marker.phase == "validation_passed"
+            and audit_marker.head_sha == pr_context.head_sha
+        )
+        if not already_audited:
+            github_client.comment_issue(
+                issue.number,
+                build_validation_passed_comment(
+                    head_sha=pr_context.head_sha, pr_url=pr_context.pr_url
+                ),
+            )
+        _emit_validation_event(
+            on_validation,
+            issue,
+            LifecycleEventType.VALIDATION_PASSED,
+            f"validation_passed:{head_sha}",
+            {"head_sha": head_sha},
+        )
+        return "passed"
+
+    run_bound_steps(
+        "validation",
+        {"check": check, "audit": audit},
+        request=DeliveryTarget(issue, repo_path, repo_id, pr_branch, head_sha),
     )
 
 
@@ -347,6 +373,7 @@ def process_validation_gate(
     github_client: IGitHubClient,
     process_runner: IProcessRunner,
     max_issues: int = 20,
+    repo_id: str | None = None,
     on_validation: ValidationLifecycleCallback | None = None,
 ) -> None:
     """跨 review 阶段 Issue 运行验证软门禁。
@@ -365,6 +392,7 @@ def process_validation_gate(
     for review_issue in review_issues:
         try:
             _gate_single_issue(
+                repo_id=repo_id,
                 repo_path=repo_path,
                 issue=review_issue,
                 config=config,

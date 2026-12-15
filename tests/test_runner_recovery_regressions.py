@@ -41,8 +41,8 @@ def test_daemon_resumes_publication_after_long_rate_limit(
     # 直接替换分派模块内的依赖，避免入口同步后把替身遗留给下一条任务。
     implementation = Mock(side_effect=reach_publication)
     publication = Mock(return_value=None)
-    monkeypatch.setattr(runtime, "_process_ready_issue", implementation)
-    monkeypatch.setattr(runtime, "_process_running_publish_recovery", publication)
+    monkeypatch.setattr(runtime, "run_delivery_graph", implementation)
+    monkeypatch.setattr(runtime, "run_publication_recovery_graph", publication)
     monkeypatch.setattr(runtime, "_has_existing_local_commit_ready_for_publish", lambda **kw: True)
 
     def run_pass() -> None:

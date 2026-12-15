@@ -168,7 +168,7 @@ def _run_loop(
             detail=build_attempt_event_detail(result),
         )
 
-    execution_loop_module.run_agent_until_committed(
+    execution_loop_module.run_commit_workflow(
         execution_loop_module.AgentExecutionRequest(
             selected_agent="claude",
             issue=issue,

@@ -122,7 +122,7 @@ def test_execution_entry_routes_diagnosis(request_context, monkeypatch, action):
     def fail(_request):
         raise _failure()
 
-    monkeypatch.setattr(execution_loop, "run_agent_until_committed", fail)
+    monkeypatch.setattr(execution_loop, "run_commit_workflow", fail)
     monkeypatch.setattr(
         diagnosis,
         "diagnose_delivery_recovery",
@@ -130,7 +130,7 @@ def test_execution_entry_routes_diagnosis(request_context, monkeypatch, action):
     )
     expected = HumanActionRequiredError if action == "human" else diagnosis.DiagnosedRecoveryError
     with pytest.raises(expected) as caught:
-        execution_loop.execute_agent_request(request_context)
+        execution_loop.run_commit_with_diagnosis(request_context)
     assert "Dashboard" in caught.value.attempt_results[0].detail
     assert f"action={action}" in caught.value.attempt_results[0].detail
 

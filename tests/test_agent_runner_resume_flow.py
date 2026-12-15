@@ -2,7 +2,7 @@
 
 被测边界（真实）：假 agent 子进程按 claude stream-json 信封自报 ``session_id`` →
 ``SubprocessRunner`` 观测 → ``CommandResult.session_id`` → worktree 局部会话记录 →
-领取侧 :func:`backend.core.use_cases.run_agent_execution_loop.execute_agent_request` 解析
+领取侧 :func:`backend.core.use_cases.run_agent_execution_loop.run_commit_with_diagnosis` 解析
 首轮续传 → :func:`build_agent_invocation` 展开 ``resume_args`` → 第二次真实子进程
 argv。被替代的只有 agent CLI 本身；执行循环的门禁按
 ``test_agent_token_usage_flow.py`` 的既有模式替身为 no-op。
@@ -161,7 +161,7 @@ def _run_claims(
 
     for _ in range(2):
         try:
-            execution_loop_module.execute_agent_request(
+            execution_loop_module.run_commit_with_diagnosis(
                 execution_loop_module.AgentExecutionRequest(
                     selected_agent="claude",
                     issue=_ISSUE,

@@ -1,0 +1,37 @@
+{
+  "id": "prd-rework",
+  "revision": "builtin-v1",
+  "trigger": "issue",
+  "nodes": [
+    {
+      "id": "workspace",
+      "name": "准备 PRD 工作树",
+      "kind": "tool",
+      "capability": "delivery.workspace"
+    },
+    {
+      "id": "generate",
+      "name": "生成或改写 PRD",
+      "kind": "tool",
+      "capability": "delivery.generate"
+    },
+    {
+      "id": "publish",
+      "name": "发布并更新工单",
+      "kind": "tool",
+      "capability": "delivery.publish"
+    }
+  ],
+  "edges": [
+    {
+      "source": "workspace",
+      "target": "generate",
+      "on_result": "passed"
+    },
+    {
+      "source": "generate",
+      "target": "publish",
+      "on_result": "passed"
+    }
+  ]
+}

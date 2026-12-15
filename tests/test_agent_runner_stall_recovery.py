@@ -128,7 +128,7 @@ def _run_stalled_recovery(
         github_client=FakeGitHubClient(),
         prompt_override="Implement the requested change.",
     )
-    execution_loop.run_agent_until_committed(request)
+    execution_loop.run_commit_workflow(request)
     return prompts, gate_order, verifier_calls, recoveries, committed
 
 

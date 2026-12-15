@@ -265,6 +265,16 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             recovery="poll_same_issue_and_marker_after_restart",
         ),
         WorkflowCapability(
+            id="runner.pr_handoff",
+            version="1",
+            name="接续已发布的 PR",
+            kind=WorkflowNodeKind.TOOL,
+            description="核对已发布工单的监督交接，不创建 PR。",
+            inputs={"issue_number": "required:工单编号"},
+            outputs={"confirmed": "已核对 PR 身份"},
+            recovery="reconcile_existing_pr",
+        ),
+        WorkflowCapability(
             id="runner.post_pr_supervisor",
             version="2",
             name="PR 后监督",

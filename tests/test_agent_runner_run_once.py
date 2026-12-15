@@ -176,8 +176,13 @@ def test_run_once_no_new_commits_fails(tmp_path: Path) -> None:
     assert len(failure_comment_calls) == 1
 
 
-def test_run_once_success(tmp_path: Path) -> None:
+def test_run_once_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """run_once should succeed through pre-PR review and supervisor approval."""
+    from backend.core.use_cases import agent_runner_factory
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+    store = SqliteWorkflowRunStore(tmp_path / "workflows.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
     fake_client = FakeGitHubClient()
     issue = make_ready_issue()
     fake_client.list_ready_issues = lambda ready_label, limit: [issue]
@@ -281,6 +286,21 @@ def test_run_once_success(tmp_path: Path) -> None:
 
     assert exit_code == 0
     # Labels: ready -> running -> supervising -> review
+    runs = {run.workflow_id: run for run in store.list_runs()}
+    assert set(runs) == {"delivery", "commit-stages", "publication", "pr-supervision"}
+    delivery = runs["delivery"]
+    assert delivery.issue_number == issue.number
+    assert delivery.selection_source == "builtin_default"
+    assert not store.list_active_runs(delivery.repository_id)
+    for child in ("commit-stages", "publication"):
+        assert runs[child].trigger_inputs["parent_run_id"] == delivery.run_id
+    for graph, path in {
+        "delivery": ["claim", "prepare", "reuse", "implement", "publish"],
+        "commit-stages": ["prepare", "implement", "check", "prd", "evidence", "commit", "verifier"],
+        "publication": ["push", "review", "publish"],
+    }.items():
+        assert [step.node_id for step in store.list_executions(runs[graph].run_id)] == path
+
     label_calls = [c for c in fake_client.calls if c["method"] == "edit_issue_labels"]
     added_labels = [label for c in label_calls for label in c.get("add", [])]
     assert config.labels.review in added_labels

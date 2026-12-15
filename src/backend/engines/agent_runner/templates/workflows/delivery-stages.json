@@ -1,0 +1,70 @@
+{
+  "id": "delivery",
+  "revision": "builtin-v1",
+  "trigger": "issue",
+  "nodes": [
+    {
+      "id": "claim",
+      "name": "认领工单",
+      "kind": "tool",
+      "capability": "delivery.claim"
+    },
+    {
+      "id": "prepare",
+      "name": "准备工作树及发布档位",
+      "kind": "tool",
+      "capability": "delivery.prepare"
+    },
+    {
+      "id": "reuse",
+      "name": "核对本地提交",
+      "kind": "tool",
+      "capability": "delivery.reuse"
+    },
+    {
+      "id": "existing",
+      "name": "复用已验证提交",
+      "kind": "tool",
+      "capability": "delivery.existing"
+    },
+    {
+      "id": "implement",
+      "name": "执行提交子图",
+      "kind": "tool",
+      "capability": "delivery.implement"
+    },
+    {
+      "id": "publish",
+      "name": "执行发布子图",
+      "kind": "tool",
+      "capability": "delivery.publish"
+    }
+  ],
+  "edges": [
+    {
+      "source": "claim",
+      "target": "prepare",
+      "on_result": "passed"
+    },
+    {
+      "source": "prepare",
+      "target": "reuse",
+      "on_result": "passed"
+    },
+    {
+      "source": "reuse",
+      "on_result": "reuse",
+      "target": "existing"
+    },
+    {
+      "source": "reuse",
+      "on_result": "passed",
+      "target": "implement"
+    },
+    {
+      "source": "implement",
+      "on_result": "passed",
+      "target": "publish"
+    }
+  ]
+}

@@ -10,9 +10,9 @@
 6. **事后监督** — 可选的 PR 后监督循环（修复冲突、重新构建等）
 
 Issue 有三条处理路径：
-- `_process_ready_issue`: 新 Issue → 完整 Agent 执行 → 评审 → 发布
-- `_process_running_rework`: 已运行 Issue → 检测到 rework 标记 → 执行修复 → 评审
-- `_process_running_publish_recovery`: 已运行 Issue → 有本地 commit → 直接评审 → 发布
+- `run_delivery_graph`: 新 Issue → 完整 Agent 执行 → 评审 → 发布
+- `run_rework_graph`: 已运行 Issue → 检测到 rework 标记 → 执行修复 → 评审
+- `run_publication_recovery_graph`: 已运行 Issue → 有本地 commit → 直接评审 → 发布
 """
 
 from __future__ import annotations
@@ -106,10 +106,10 @@ from backend.core.use_cases.agent_runner_failure_marking import (
 )
 from backend.core.use_cases.agent_runner_issue_handlers import (
     _guard_blocked_issue_has_resolution,
-    _process_blocked_resolution,
-    _process_ready_issue,
-    _process_running_publish_recovery,
-    _process_running_rework,
+    run_blocked_graph,
+    run_delivery_graph,
+    run_publication_recovery_graph,
+    run_rework_graph,
 )
 from backend.core.use_cases.agent_runner_worktree_probe import (
     _has_existing_local_commit_ready_for_publish,
@@ -135,7 +135,7 @@ from backend.core.use_cases.agent_runner_git import (
     get_current_branch,
 )
 from backend.core.use_cases.agent_runner_supervisor import (
-    _run_supervisor_with_repair_loop,
+    start_published_pr_supervision,
 )
 from backend.core.use_cases.agent_runner_worktree_branch import (
     _ensure_worktree_branch,
@@ -165,14 +165,14 @@ __all__ = [
     "_has_existing_local_commit_ready_for_publish",
     "_mark_issue_blocked",
     "_mark_issue_failed",
-    "_process_blocked_resolution",
-    "_process_ready_issue",
-    "_process_running_publish_recovery",
-    "_process_running_rework",
+    "run_blocked_graph",
+    "run_delivery_graph",
+    "run_publication_recovery_graph",
+    "run_rework_graph",
     "_release_blocked_claim_lock",
     "_reuse_existing_local_commit",
     "publish_draft_pr_before_verifier",
-    "_run_supervisor_with_repair_loop",
+    "start_published_pr_supervision",
     "_worktree_needs_rebase_recovery",
     "choose_agent",
     "create_or_reuse_worktree",
@@ -213,7 +213,7 @@ def refresh_runtime_dependencies() -> None:
     协作者（见各自的 ``RUNTIME_DEPENDENCY_NAMES``）。因此测试与集成方在**本模块**
     上替换依赖后，必须先经过一次同步，替换才会对这些模块生效。
 
-    派发路径（``run_once`` / ``process_prd_rework_issues`` / ``_process_single_issue``）
+    派发路径（``run_once`` / ``process_prd_rework_issues`` / ``run_issue_workflow``）
     会经由 :func:`_orchestration_runtime_module` 自动同步；**其它直接调用状态处理器
     的入口必须在调用前显式调用本函数**，否则那些补丁会静默失效——这与拆分前
     "补丁打在本模块即生效"的语义不一致。当前已知的这类入口：
@@ -231,6 +231,7 @@ def process_prd_rework_issues(
     process_runner: IProcessRunner,
     content_generator: IContentGenerator | None = None,
     max_issues: int = 1,
+    repo_id: str | None = None,
 ) -> None:
     """处理标记为 PRD rework 的 Issue。"""
     from backend.core.use_cases import agent_runner_orchestration_prd_rework as rework_module
@@ -244,6 +245,7 @@ def process_prd_rework_issues(
             process_runner=process_runner,
             content_generator=content_generator,
             max_issues=max_issues,
+            repo_id=repo_id,
         )
     )
 
@@ -379,7 +381,7 @@ def _persist_attempt_result(
 
     This is the incremental persistence callback wired into
     :attr:`AgentExecutionRequest.on_attempt_recorded` and driven by
-    :func:`run_agent_execution_loop.run_agent_until_committed`. Failures are
+    :func:`run_agent_execution_loop.run_commit_workflow`. Failures are
     logged and swallowed so the runner state machine is never blocked by the
     side-channel storage.
 
@@ -618,16 +620,6 @@ def _append_run_record_locked(**kwargs: object) -> None:
     """
     with _RUN_HISTORY_LOCK:
         append_run_record(**kwargs)
-
-
-def _process_single_issue(
-    issue: IssueSummary,
-    issue_kind: str,
-    **kwargs: object,
-) -> int:
-    """处理单个已发现 Issue。"""
-    module = _orchestration_runtime_module()
-    return module._process_single_issue(issue, issue_kind, **kwargs)
 
 
 def run_once(

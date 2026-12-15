@@ -125,7 +125,13 @@ export function WorkflowRunDetailPanel({ repoId }: { repoId?: string }) {
                     ? "工单覆盖"
                     : runDetail.run.selection_source === "unknown"
                       ? "历史运行（来源未知）"
-                      : runDetail.run.selection_source}
+                      : runDetail.run.selection_source === "builtin_default"
+                        ? "内置默认"
+                        : runDetail.run.selection_source === "publication_recovery"
+                          ? "发布后监督"
+                          : runDetail.run.selection_source === "manual"
+                          ? "手动指定"
+                          : runDetail.run.selection_source}
               </p>
               <p>
                 <span className="text-muted-foreground">状态：</span>

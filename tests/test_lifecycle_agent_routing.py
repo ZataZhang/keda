@@ -206,7 +206,7 @@ def _run_loop_with_fix_failure(
     _patch_loop_passthrough_gates(monkeypatch)
 
     with pytest.raises(Exception):
-        execution_loop_module.run_agent_until_committed(
+        execution_loop_module.run_commit_workflow(
             execution_loop_module.AgentExecutionRequest(
                 selected_agent="codex",
                 issue=_ISSUE,
@@ -446,7 +446,7 @@ def test_closeout_agent_uses_matrix_value(tmp_path: Path, monkeypatch: pytest.Mo
     )
 
     with pytest.raises(Exception):
-        execution_loop_module.run_agent_until_committed(
+        execution_loop_module.run_commit_workflow(
             execution_loop_module.AgentExecutionRequest(
                 selected_agent="codex",
                 issue=_ISSUE,
@@ -519,7 +519,7 @@ def test_orchestration_entry_attaches_prd_overrides() -> None:
     """接线守卫：编排入口必须把 PRD 覆盖回填到 Issue。
 
     实现 / 审核 / 监督三个阶段依赖 Issue 上回填的 ``lifecycle_overrides``；若
-    ``_process_single_issue`` 不再调用 ``attach_prd_lifecycle_overrides``，这三个阶段
+    ``run_issue_workflow`` 不再调用 ``attach_prd_lifecycle_overrides``，这三个阶段
     的 PRD 级覆盖会静默失效（round-2 复核的 R4：此前只有注入字段的测试，没有接线测试）。
     """
     import ast
@@ -532,7 +532,7 @@ def test_orchestration_entry_attaches_prd_overrides() -> None:
     target_function = next(
         node
         for node in ast.walk(module_tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_process_single_issue"
+        if isinstance(node, ast.FunctionDef) and node.name == "run_issue_workflow"
     )
     called_names = {
         call.func.id
@@ -551,7 +551,7 @@ def test_blocked_resolution_claim_keeps_prd_overrides(
 
     上面的 AST 守卫只看得到「入口调过 attach」，看不出快照替换把回填字段抹掉：
     ``claim_blocked_issue`` 返回的是 ``get_issue`` 的结果，两个 lifecycle 字段恒为默认
-    空值。实现（``_process_blocked_resolution`` 用交接的 Issue 重跑 ``choose_agent``）、
+    空值。实现（``run_blocked_graph`` 用交接的 Issue 重跑 ``choose_agent``）、
     review（``resolve_reviewer_agent(issue, ...)``）与监督（
     ``resolve_lifecycle_agent("supervisor", ..., issue=issue)``）都只读 Issue 上回填的
     字段、没有显式 prd_overrides 入参，被抹掉后是静默回落到默认 agent 而不是报错。
@@ -592,19 +592,12 @@ def test_blocked_resolution_claim_keeps_prd_overrides(
     def _capture_blocked_resolution(**kwargs: object) -> None:
         handed_off_issues.append(kwargs["issue"])
 
-    def _run_first_candidate(*, process_for_agent, **_kwargs: object) -> str:
-        process_for_agent(agent="claude")
-        return "claude"
-
     monkeypatch.setattr(
-        orchestration_runtime_module, "_process_blocked_resolution", _capture_blocked_resolution
-    )
-    monkeypatch.setattr(
-        orchestration_runtime_module, "run_issue_with_agent_fallback", _run_first_candidate
+        orchestration_runtime_module, "run_blocked_graph", _capture_blocked_resolution
     )
 
     assert (
-        orchestration_runtime_module._process_single_issue(
+        orchestration_runtime_module.run_issue_workflow(
             discovered_issue,
             "blocked_resolution",
             repo_path=repo_path,

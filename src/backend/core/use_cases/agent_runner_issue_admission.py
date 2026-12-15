@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from typing import Any
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
@@ -45,10 +44,15 @@ def _process_issue_if_admitted(
     issue_kind: str,
     *,
     request: RunOnceRequest,
-    process_issue: Callable[..., int],
     **process_kwargs: Any,
 ) -> int:
     """准入通过后委托给单 Issue 处理流程。"""
     if not _is_issue_admitted(request, issue):
         return 0
-    return process_issue(issue, issue_kind, **process_kwargs)
+    from backend.core.use_cases.workflow_selection import select_queue_workflow
+    from backend.core.use_cases.agent_runner_orchestration_runtime import run_issue_workflow
+
+    selection = select_queue_workflow(request, issue, issue_kind)
+    return run_issue_workflow(
+        issue, issue_kind, selection=selection, prd_target=request.prd_target, **process_kwargs
+    )

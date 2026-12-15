@@ -49,7 +49,7 @@ from backend.core.use_cases.agent_runner_orchestrate import (
     process_prd_rework_issues,
     run_once,
 )
-from backend.core.use_cases.agent_runner_deliberation_issues import run_deliberation_phase
+from backend.core.use_cases.agent_runner_deliberation_issues import dispatch_discussion_workflows
 from backend.core.use_cases.backlog_actions import advance_backlog_queue
 from backend.core.use_cases.backlog_concurrency import (
     CEILING_SOURCE_CLI_OVERRIDE,
@@ -674,7 +674,7 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
             # when no transcript runner factory was injected so existing
             # callers (tests, ad-hoc scripts) keep their previous behaviour.
             if transcript_runner_factory is not None:
-                run_deliberation_phase(
+                dispatch_discussion_workflows(
                     repo_path=context.repo_path,
                     config=context.config,
                     github_client=github_client,
@@ -689,6 +689,7 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                 # Phase 1: PRD rework before normal ready-issue execution.
                 if disk_admission_gate is None or disk_admission_gate():
                     process_prd_rework_issues(
+                        repo_id=context.repo_id,
                         repo_path=context.repo_path,
                         config=context.config,
                         github_client=github_client,

@@ -17,7 +17,7 @@ from backend.core.use_cases.agent_runner_agent_selection import resolve_supervis
 from backend.core.use_cases.agent_runner_events import parse_latest_event_marker
 from backend.core.use_cases.agent_runner_git import get_current_branch, get_head_sha, has_changes
 from backend.core.use_cases.agent_runner_issue_control import autopilot_hold_blocks
-from backend.core.use_cases.agent_runner_supervisor import _run_supervisor_with_repair_loop
+from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
 from backend.core.use_cases.agent_runner_workflow import workflow_state_labels
 from backend.core.use_cases.daemon_execution_slots import DaemonExecutionSlots
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
@@ -121,7 +121,7 @@ class SupervisorCiResume:
                 return 0
             issue = attach_prd_lifecycle_overrides(issue, path, process_runner=self.process_runner)
             config = config.for_next_agent_stage()
-            _run_supervisor_with_repair_loop(
+            start_published_pr_supervision(
                 issue=issue,
                 worktree_path=path,
                 config=config,

@@ -58,6 +58,7 @@ from backend.core.use_cases.worktree_dependency_context import (
 )
 from backend.infrastructure.persistence.runner_recovery_store import SqliteRunnerRecoveryStore
 from backend.infrastructure.process_runner import SubprocessRunner
+from tests.workflow_queue_support import stub_queue_implementation
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
 
 
@@ -352,7 +353,7 @@ def test_run_once_execution_uses_the_same_priority_order_as_dry_run(
         selected_issue_numbers.append(issue.number)
         return 0
 
-    monkeypatch.setattr(runtime, "_process_single_issue", capture_selected_issue)
+    monkeypatch.setattr(runtime, "run_issue_workflow", capture_selected_issue)
 
     assert (
         run_once(
@@ -813,7 +814,7 @@ def test_running_publish_recovery_holds_worktree_lock_around_heal(
         lambda **k: events.append("publish"),
     )
 
-    handlers._process_running_publish_recovery(
+    handlers.run_publication_recovery_graph(
         issue=issue,
         repo_path=Path("."),
         config=AppConfig(),
@@ -1616,14 +1617,13 @@ def test_persist_attempt_result_notes_omitted_older_attempts(tmp_path: Path) -> 
 
 def test_run_once_switches_agent_on_provider_capacity(monkeypatch) -> None:
     """run_once wires the fallback chain: capacity on agent 1 switches to agent 2."""
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     fake_client = FakeGitHubClient()
     issue = _make_ready_issue(123, "Example", "", ("agent/ready", "agent/codex"))
     fake_client.list_ready_issues = lambda ready_label, limit: [issue]
     seen_agents: list[str] = []
 
-    def _fake_process_ready_issue(*, agent: str, **_kwargs: object) -> None:
+    def _fake_implementation(*, agent: str, **_kwargs: object) -> None:
         seen_agents.append(agent)
         if agent == "codex":
             raise ProviderCapacityError(
@@ -1631,7 +1631,7 @@ def test_run_once_switches_agent_on_provider_capacity(monkeypatch) -> None:
                 [_attempt("codex at capacity", FailureType.PROVIDER_CAPACITY)],
             )
 
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", _fake_process_ready_issue)
+    stub_queue_implementation(monkeypatch, _fake_implementation)
     config = AppConfig(runner=RunnerConfig(agent_fallback_order=("codex", "claude")))
 
     exit_code = run_once(
@@ -1652,18 +1652,17 @@ def test_run_once_marks_failed_with_merged_history_when_all_agents_fail(
     monkeypatch,
 ) -> None:
     """When every fallback agent fails, the comment merges per-agent history."""
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     fake_client = FakeGitHubClient()
     issue = _make_ready_issue(123, "Example", "", ("agent/ready", "agent/codex"))
     fake_client.list_ready_issues = lambda ready_label, limit: [issue]
 
-    def _fake_process_ready_issue(*, agent: str, **_kwargs: object) -> None:
+    def _fake_implementation(*, agent: str, **_kwargs: object) -> None:
         raise MaxRetriesExceededError(
             [_attempt(f"{agent} executor crashed", FailureType.AGENT_ERROR)]
         )
 
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", _fake_process_ready_issue)
+    stub_queue_implementation(monkeypatch, _fake_implementation)
     config = AppConfig(runner=RunnerConfig(agent_fallback_order=("codex", "claude")))
 
     exit_code = run_once(
@@ -1723,10 +1722,8 @@ def _run_issue_that_crashes_on_missing_pnpm(
 ) -> int:
     """走真实 run_once 派发：Agent 执行阶段缺 pnpm 可执行文件时的失败归属。
 
-    补丁点在中枢 ``orchestrate``（派发时同步给 runtime），让
-    ``_process_ready_issue`` 抛出与 subprocess 一致的 :class:`FileNotFoundError`。
+    让工作流实现节点抛出与 subprocess 一致的 :class:`FileNotFoundError`。
     """
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     issue = _make_ready_issue(123, "Example", "", ("agent/ready", "agent/codex"))
     fake_client.list_ready_issues = lambda ready_label, limit: [issue]
@@ -1735,7 +1732,7 @@ def _run_issue_that_crashes_on_missing_pnpm(
         del agent
         raise _missing_tool_error()
 
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", _raise_missing_tool)
+    stub_queue_implementation(monkeypatch, _raise_missing_tool)
     config = AppConfig(
         runner=RunnerConfig(agent_fallback_order=("codex",)),
         worktree=WorktreeConfig(path_command="echo wt-{issue_number}"),
@@ -1761,7 +1758,6 @@ def test_run_once_preserves_permission_handoff_when_notification_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, recovery_store_unavailable: bool
 ) -> None:
     """权限拒绝须停止执行并保留本地报告，即使 GitHub 评论失败。"""
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     from backend.infrastructure.persistence.console_store import SqliteConsoleStore
 
@@ -1790,7 +1786,7 @@ def test_run_once_preserves_permission_handoff_when_notification_fails(
         notification_bodies.append(body)
         raise OSError("GitHub notification unavailable")
 
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", reject_publication)
+    stub_queue_implementation(monkeypatch, reject_publication)
     monkeypatch.setattr(fake_client, "comment_issue", reject_notification)
     exit_code = run_once(
         repo_path=tmp_path,
@@ -1877,7 +1873,6 @@ def test_run_once_parallel_runs_issues_concurrently(monkeypatch, tmp_path) -> No
     passing proves both the raised claim limit (max(max_issues, concurrency)) and
     real parallelism.
     """
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     fake_client = FakeGitHubClient()
     issues = [_make_ready_issue(n, f"I{n}", "", ("agent/ready",)) for n in (1, 2, 3)]
@@ -1885,14 +1880,14 @@ def test_run_once_parallel_runs_issues_concurrently(monkeypatch, tmp_path) -> No
     barrier = threading.Barrier(3, timeout=5)
     reached: list[int] = []
 
-    def _fake_process_ready_issue(*, agent: str, issue, **_kwargs: object) -> None:
+    def _fake_implementation(*, agent: str, issue, **_kwargs: object) -> None:
         try:
             barrier.wait()
             reached.append(issue.number)
         except threading.BrokenBarrierError:  # pragma: no cover - failure path
             pass
 
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", _fake_process_ready_issue)
+    stub_queue_implementation(monkeypatch, _fake_implementation)
 
     exit_code = run_once(
         repo_path=tmp_path,
@@ -1912,17 +1907,16 @@ def test_run_once_parallel_runs_issues_concurrently(monkeypatch, tmp_path) -> No
 
 def test_run_once_parallel_aggregates_exit_code(monkeypatch, tmp_path) -> None:
     """One failing issue makes the whole parallel pass return exit code 1."""
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     fake_client = FakeGitHubClient()
     issues = [_make_ready_issue(n, f"I{n}", "", ("agent/ready",)) for n in (1, 2)]
     fake_client.list_ready_issues = lambda ready_label, limit: list(issues)
 
-    def _fake_process_ready_issue(*, agent: str, issue, **_kwargs: object) -> None:
+    def _fake_implementation(*, agent: str, issue, **_kwargs: object) -> None:
         if issue.number == 2:
             raise MaxRetriesExceededError([_attempt("boom", FailureType.NO_COMMITS)])
 
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", _fake_process_ready_issue)
+    stub_queue_implementation(monkeypatch, _fake_implementation)
 
     exit_code = run_once(
         repo_path=tmp_path,
@@ -1941,16 +1935,15 @@ def test_run_once_parallel_aggregates_exit_code(monkeypatch, tmp_path) -> None:
 
 def test_run_once_parallel_writes_per_issue_logs(monkeypatch, tmp_path) -> None:
     """Parallel passes write one log file per Issue under logs/agent-runner/issues."""
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     fake_client = FakeGitHubClient()
     issues = [_make_ready_issue(n, f"I{n}", "", ("agent/ready",)) for n in (1, 2)]
     fake_client.list_ready_issues = lambda ready_label, limit: list(issues)
 
-    def _fake_process_ready_issue(*, agent: str, issue, **_kwargs: object) -> None:
+    def _fake_implementation(*, agent: str, issue, **_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", _fake_process_ready_issue)
+    stub_queue_implementation(monkeypatch, _fake_implementation)
 
     run_once(
         repo_path=tmp_path,
@@ -1976,16 +1969,15 @@ def test_run_once_sequential_default_writes_per_issue_logs(monkeypatch, tmp_path
     ``logs/agent-runner/issues/<repo_id>/``，供第二终端 / Console 按 Issue
     续读；原启动终端的可读输出经 console_sink 原样保留。
     """
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     fake_client = FakeGitHubClient()
     issues = [_make_ready_issue(n, f"I{n}", "", ("agent/ready",)) for n in (1, 2)]
     fake_client.list_ready_issues = lambda ready_label, limit: list(issues)
 
-    def _fake_process_ready_issue(*, agent: str, issue, **_kwargs: object) -> None:
+    def _fake_implementation(*, agent: str, issue, **_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", _fake_process_ready_issue)
+    stub_queue_implementation(monkeypatch, _fake_implementation)
 
     run_once(
         repo_path=tmp_path,
@@ -2007,12 +1999,11 @@ def test_run_once_sequential_default_writes_per_issue_logs(monkeypatch, tmp_path
 
 def test_run_once_log_base_overrides_repo_path_logs(monkeypatch, tmp_path) -> None:
     """显式 ``log_base`` 时 per-Issue 日志落在该目录，而不是 ``repo_path/logs``。"""
-    from backend.core.use_cases import agent_runner_orchestrate as orchestrate
 
     fake_client = FakeGitHubClient()
     issues = [_make_ready_issue(1, "I1", "", ("agent/ready",))]
     fake_client.list_ready_issues = lambda ready_label, limit: list(issues)
-    monkeypatch.setattr(orchestrate, "_process_ready_issue", lambda **_kwargs: None)
+    stub_queue_implementation(monkeypatch, lambda **_kwargs: None)
     checkout_path = tmp_path / "checkout"
     checkout_path.mkdir()
     registered_logs = tmp_path / "registered" / "logs"

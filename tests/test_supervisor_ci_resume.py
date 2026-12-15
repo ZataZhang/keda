@@ -12,7 +12,7 @@ from backend.core.shared.models.agent_runner import (
     RepositoryRunContext,
 )
 from backend.core.use_cases import supervisor_ci_resume as resume
-from backend.core.use_cases import agent_runner_supervisor as supervisor
+from backend.engines.agent_runner import workflow_capability_supervision as supervisor
 from backend.core.use_cases import agent_runner_worktree_probe as probe
 from backend.core.use_cases.agent_runner_events import format_event_marker
 from backend.core.use_cases.daemon_execution_slots import DaemonExecutionSlots
@@ -154,3 +154,56 @@ def test_resume_skips_unsafe_or_unchanged_candidates(waiting, case, monkeypatch)
     else:
         slots.submit.assert_not_called()
     evaluate.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["SUCCESS", "FAILURE"])
+def test_wait_for_checks_requires_new_evidence_after_resume(waiting, state):
+    """同一提交的终态没有变化时不能在一次推进中反复触发监督。"""
+    recovery, client, pr, _, evaluate = waiting
+    observed = replace(pr, checks_state=state)
+    client.set_pr_context(pr.branch, observed)
+    evaluate.return_value = replace(
+        evaluate.return_value, decision=supervisor.DECISION_WAIT_FOR_CHECKS
+    )
+    monitor = supervisor.WorkflowSupervisionMixin()
+    monitor._runtime = Mock(
+        published_pr=observed,
+        github_client=client,
+        config=recovery.context.config,
+        issue=client.get_issue(601),
+        repository_root=recovery.context.repo_path,
+        repository_id="example",
+        supervision_locked=True,
+    )
+    decision = monitor._supervise_pull_request(
+        Mock(
+            inputs={"external_id": pr.number, "builder_agent": "codex"},
+            run=Mock(
+                current_commit=pr.head_sha,
+                selection_source="publication_recovery",
+                trigger_inputs={"supervisor_agent": "codex"},
+            ),
+            execution=Mock(activation_index=1),
+        )
+    )
+    previous = Mock(execution_id="supervision", result=decision.result, outputs=decision.outputs)
+    monitor._runtime.published_pr = None
+    execution = Mock(execution_id="poll", checkpoint=None)
+    context = Mock(
+        inputs={"external_id": pr.number},
+        execution=execution,
+        execution_history=(previous, execution),
+        run=Mock(current_commit=pr.head_sha),
+    )
+    same = monitor._monitor_pull_request(context)
+    assert same.state == "waiting"
+    execution.checkpoint = same.checkpoint
+    assert monitor._monitor_pull_request(context).state == "waiting"
+    client.set_pr_context(pr.branch, replace(pr, checks_state="PENDING"))
+    pending = monitor._monitor_pull_request(context)
+    assert pending.state == "waiting"
+    execution.checkpoint = pending.checkpoint
+    client.set_pr_context(pr.branch, observed)
+    assert monitor._monitor_pull_request(context).result == (
+        "completed" if state == "SUCCESS" else "failed"
+    )

@@ -484,25 +484,26 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
         create_content_generator,
         create_runner_recovery_store,
         create_workflow_definition_service,
-        create_workflow_execution_service,
         create_workflow_run_store,
     )
+    from backend.core.use_cases.workflow_selection import (
+        resolve_issue_workflow,
+        start_selected_issue_workflow,
+    )
 
-    definition_service = create_workflow_definition_service()
-    workflow_definition = definition_service.validate(repository_context.repo_path, workflow_id)
-    entry_nodes = [
-        workflow_node
-        for workflow_node in workflow_definition.nodes
-        if not any(edge.target == workflow_node.id for edge in workflow_definition.edges)
-    ]
-    if len(entry_nodes) != 1 or entry_nodes[0].capability != "runner.claim":
-        raise CliError(
-            "A runnable issue workflow must have exactly one entry node: runner.claim.",
-            code=ExitCode.USAGE,
-            suggestion="kc workflow create <id> --from delivery",
-        )
     github_client = ctx.github_client_factory(repository_context.repo_path)
     issue = github_client.get_issue(parsed.issue)
+    try:
+        selection = resolve_issue_workflow(
+            repository_root=repository_context.repo_path,
+            config=repository_context.config,
+            issue=issue,
+            github_client=github_client,
+            definition_service=create_workflow_definition_service(),
+            manual_id=workflow_id,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise CliError(str(exc), code=ExitCode.USAGE) from exc
     dependency_declaration = parse_dependency_marker(issue.body)
     if dependency_declaration is not None:
         dependency_verdict = evaluate_dependencies(
@@ -521,14 +522,14 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
         preview = {
             "dry_run": True,
             "target_issue": issue.number,
-            "workflow_id": workflow_definition.id,
-            "selection_source": "manual",
+            "workflow_id": selection.definition.id,
+            "selection_source": selection.source,
         }
         if ctx.output_format == OUTPUT_FORMAT_JSON:
             emit(preview, fmt=OUTPUT_FORMAT_JSON)
         else:
             console.print(
-                f"Would run Issue #{issue.number} with workflow={workflow_definition.id} "
+                f"Would run Issue #{issue.number} with workflow={selection.definition.id} "
                 "source=manual"
             )
         return int(ExitCode.DRY_RUN_OK)
@@ -552,15 +553,6 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
         recovery_store=create_runner_recovery_store(),
         content_generator=content_generator,
     )
-    execution_service = create_workflow_execution_service(runtime_context)
-    current_commit_result = ctx.process_runner.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=repository_context.repo_path,
-        check=False,
-    )
-    current_commit = (
-        current_commit_result.stdout.strip() if current_commit_result.return_code == 0 else None
-    )
     invocation_overrides = {
         key: getattr(parsed, key)
         for key in ("agent", "preset", "model", "reasoning_effort")
@@ -569,26 +561,10 @@ def _run_configurable_workflow(ctx: ParsedCommandContext, workflow_id: str) -> i
     startup_preset = runtime_config.agent_presets.get(CLI_PRESET_NAME)
     if startup_preset is not None:
         invocation_overrides["resolved_preset"] = asdict(startup_preset)
-    workflow_run = execution_service.start_run(
-        repository_id=repository_context.repo_id,
-        issue_number=issue.number,
-        workflow_definition=workflow_definition,
-        trigger_inputs={
-            "issue_number": issue.number,
-            "title": issue.title,
-            "body": issue.body,
-            "url": issue.url,
-            "labels": list(issue.labels),
-        },
-        selection_source="manual",
-        explicit_invocation_overrides=invocation_overrides,
-        current_commit=current_commit,
-    )
     heartbeat = _start_coordination_heartbeat(ctx, contexts, role="run")
     try:
-        workflow_run = execution_service.process_run(
-            workflow_run.run_id,
-            repository_context.repo_path,
+        workflow_run = start_selected_issue_workflow(
+            runtime_context, selection, invocation_overrides
         )
     finally:
         heartbeat.stop()

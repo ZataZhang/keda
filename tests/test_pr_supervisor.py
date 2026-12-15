@@ -509,6 +509,7 @@ def test_build_supervisor_prompt_includes_context() -> None:
         branch="issue-1",
         head_sha="abc123",
         base_sha="def456",
+        checks_state="SUCCESS",
     )
     fake_runner = FakeProcessRunner(
         responses={
@@ -532,6 +533,9 @@ def test_build_supervisor_prompt_includes_context() -> None:
         base_sha_remote="remote-sha",
     )
     assert "Post-PR Supervisor Review for Issue #1" in prompt
+    assert "Checks state: SUCCESS" in prompt
+    assert "Do not wait solely for successful jobs" in prompt
+    assert "Skipped checks can also be green" in prompt
     assert "issue-1" in prompt
     assert "abc123" in prompt
     assert "remote-sha" in prompt
@@ -1587,7 +1591,7 @@ def test_execute_rebase_conflict_agent_no_commit_request(tmp_path: Path) -> None
 def test_dirty_worktree_before_supervisor_stash_fails_blocked(tmp_path: Path) -> None:
     """When auto-stash fails, dirty worktree still moves the Issue to blocked."""
     from backend.core.use_cases.agent_runner_supervisor import (
-        _run_supervisor_with_repair_loop,
+        start_published_pr_supervision,
     )
 
     issue = IssueSummary(number=1, title="T", url="U", body="B", labels=())
@@ -1634,7 +1638,7 @@ def test_dirty_worktree_before_supervisor_stash_fails_blocked(tmp_path: Path) ->
     config = AppConfig()
     fake_client._issue_labels[issue.number] = ("agent/supervising",)
 
-    _run_supervisor_with_repair_loop(
+    start_published_pr_supervision(
         issue=issue,
         worktree_path=worktree_path,
         config=config,
@@ -1663,7 +1667,7 @@ def test_dirty_worktree_before_supervisor_auto_stash_and_approve(
 ) -> None:
     """Dirty worktree is auto-stashed, supervisor approves, and changes are restored."""
     from backend.core.use_cases.agent_runner_supervisor import (
-        _run_supervisor_with_repair_loop,
+        start_published_pr_supervision,
     )
 
     issue = IssueSummary(number=1, title="T", url="U", body="B", labels=())
@@ -1722,7 +1726,7 @@ def test_dirty_worktree_before_supervisor_auto_stash_and_approve(
     config = AppConfig()
     fake_client._issue_labels[issue.number] = ("agent/supervising",)
 
-    _run_supervisor_with_repair_loop(
+    start_published_pr_supervision(
         issue=issue,
         worktree_path=worktree_path,
         config=config,
@@ -1760,7 +1764,7 @@ def test_dirty_worktree_before_supervisor_auto_stash_and_approve(
 def test_dirty_worktree_after_approve_blocks_review(tmp_path: Path) -> None:
     """Read-only supervisor leaving uncommitted changes must not enter review."""
     from backend.core.use_cases.agent_runner_supervisor import (
-        _run_supervisor_with_repair_loop,
+        start_published_pr_supervision,
     )
 
     issue = IssueSummary(number=1, title="T", url="U", body="B", labels=())
@@ -1818,7 +1822,7 @@ def test_dirty_worktree_after_approve_blocks_review(tmp_path: Path) -> None:
     config = AppConfig()
     fake_client._issue_labels[issue.number] = ("agent/supervising",)
 
-    _run_supervisor_with_repair_loop(
+    start_published_pr_supervision(
         issue=issue,
         worktree_path=worktree_path,
         config=config,
@@ -1845,7 +1849,7 @@ def test_dirty_worktree_after_approve_blocks_review(tmp_path: Path) -> None:
 def test_supervisor_loop_waits_for_pending_checks_once(tmp_path: Path) -> None:
     """An agent-chosen wait_for_checks keeps supervising and writes one audit comment."""
     from backend.core.use_cases.agent_runner_supervisor import (
-        _run_supervisor_with_repair_loop,
+        start_published_pr_supervision,
     )
 
     issue = IssueSummary(
@@ -1902,7 +1906,7 @@ def test_supervisor_loop_waits_for_pending_checks_once(tmp_path: Path) -> None:
         checks_summary=("ci/build (status=IN_PROGRESS)",),
     )
 
-    _run_supervisor_with_repair_loop(
+    start_published_pr_supervision(
         issue=issue,
         worktree_path=worktree_path,
         config=AppConfig(),
@@ -1928,7 +1932,7 @@ def test_supervisor_loop_keeps_agent_approval_under_failed_checks(tmp_path: Path
     动作分发，全程不得按 checks 状态改写。
     """
     from backend.core.use_cases.agent_runner_supervisor import (
-        _run_supervisor_with_repair_loop,
+        start_published_pr_supervision,
     )
 
     issue = IssueSummary(
@@ -1987,7 +1991,7 @@ def test_supervisor_loop_keeps_agent_approval_under_failed_checks(tmp_path: Path
         checks_summary=("ci/build (status=COMPLETED, conclusion=FAILURE)",),
     )
 
-    _run_supervisor_with_repair_loop(
+    start_published_pr_supervision(
         issue=issue,
         worktree_path=worktree_path,
         config=AppConfig(),
@@ -2010,7 +2014,7 @@ def test_supervisor_loop_keeps_agent_approval_under_failed_checks(tmp_path: Path
 def test_supervisor_loop_keeps_agent_approval_under_pending_checks(tmp_path: Path) -> None:
     """PENDING checks must not rewrite an agent approval into wait_for_checks."""
     from backend.core.use_cases.agent_runner_supervisor import (
-        _run_supervisor_with_repair_loop,
+        start_published_pr_supervision,
     )
 
     issue = IssueSummary(
@@ -2068,7 +2072,7 @@ def test_supervisor_loop_keeps_agent_approval_under_pending_checks(tmp_path: Pat
         checks_summary=("ci/build (status=IN_PROGRESS)",),
     )
 
-    _run_supervisor_with_repair_loop(
+    start_published_pr_supervision(
         issue=issue,
         worktree_path=worktree_path,
         config=AppConfig(),

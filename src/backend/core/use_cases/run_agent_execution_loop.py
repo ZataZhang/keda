@@ -1,12 +1,16 @@
-"""Agent 执行、验证与 recovery 状态机。"""
+"""实现、检查、证据、受控提交与复验的单步操作。"""
 
 from __future__ import annotations
+from backend.core.use_cases.workflow_commit_baseline import (
+    _commit_prd_context,
+    _has_only_non_code_changes,
+)
+
 import subprocess
 import time
 from dataclasses import replace
+from collections.abc import Callable
 from datetime import datetime, timezone
-from pathlib import Path
-from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
 from backend.core.shared.models.agent_runner import (
     AgentCommitResult,
@@ -33,7 +37,6 @@ from backend.core.use_cases.run_agent_once import (
     commit_requested_changes,
     ensure_prd_delivery_ready,
     ensure_verification_passed,
-    extract_prd_path,
     failed_verification_results,
     format_agent_execution_failure,
     format_recovery_failure_summary,
@@ -95,10 +98,6 @@ from backend.core.use_cases.agent_runner_validation import (
     warn_legacy_evidence_helpers,
 )
 from backend.core.use_cases.lifecycle_agent_resolution import (
-    PRD_OVERRIDE_BLOCK_PRESETS,
-    effective_prd_overrides,
-    effective_prd_preset_overrides,
-    parse_prd_lifecycle_overrides,
     resolve_lifecycle_agent,
     resolve_lifecycle_model_selection,
 )
@@ -108,47 +107,6 @@ from backend.core.use_cases.agent_runner_recovery import (
     resolve_validation_stage_context,
 )
 from backend.core.use_cases.run_agent_once import drop_model_selection_for_agent
-
-
-def _has_only_non_code_changes(
-    worktree_path: Path,
-    before_sha: str,
-    process_runner: IProcessRunner,
-) -> bool:
-    """判断本轮工作区与提交是否仅包含纯 Markdown 文档改动（无代码/配置变更）。"""
-    changed_paths: set[str] = set()
-    try:
-        status_result = process_runner.run(
-            ["git", "status", "--porcelain"],
-            cwd=worktree_path,
-            check=False,
-        )
-        if status_result.return_code != 0:
-            return False
-        for raw_line in status_result.stdout.splitlines():
-            if len(raw_line) < 4:
-                continue
-            path_part = raw_line[3:].strip()
-            if " -> " in path_part:
-                path_part = path_part.split(" -> ", 1)[1].strip()
-            if path_part:
-                changed_paths.add(path_part)
-        current_sha = get_head_sha(worktree_path, process_runner)
-        if current_sha != before_sha:
-            diff_result = process_runner.run(
-                ["git", "diff", "--name-only", f"{before_sha}..{current_sha}"],
-                cwd=worktree_path,
-                check=False,
-            )
-            if diff_result.return_code != 0:
-                return False
-            for raw_line in diff_result.stdout.splitlines():
-                stripped = raw_line.strip()
-                if stripped:
-                    changed_paths.add(stripped)
-    except Exception:  # noqa: BLE001 - 无法确定改动范围时保守执行完整验证。
-        return False
-    return bool(changed_paths) and all(path.lower().endswith(".md") for path in changed_paths)
 
 
 def _complete_validation_before_verifier(request: AgentExecutionRequest) -> None:
@@ -195,7 +153,7 @@ def _attempt_resume_session_id(request: AgentExecutionRequest, *, attempt_index:
     )
 
 
-def execute_agent_request(request: AgentExecutionRequest) -> AgentCommitResult:
+def run_commit_with_diagnosis(request: AgentExecutionRequest) -> AgentCommitResult:
     """补齐首轮会话续传信息并执行 Agent recovery 状态机。
 
     Args:
@@ -222,32 +180,46 @@ def execute_agent_request(request: AgentExecutionRequest) -> AgentCommitResult:
     )
     from backend.core.use_cases.agent_recovery_diagnosis import execute_with_recovery_diagnosis
 
-    return execute_with_recovery_diagnosis(request_with_resume_session, run_agent_until_committed)
+    return execute_with_recovery_diagnosis(request_with_resume_session, run_commit_workflow)
 
 
-def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResult:
-    """Run the agent, recover failed verification, and return final checks.
-
-    这是一个带 recovery 重试的状态机循环。每次尝试包含以下阶段：
-    1. 运行 agent（首次）或发送 recovery prompt（重试）
-    2. 运行验证命令（lint / test）
-    3. 检查 PRD 交付状态（归档 pending PRD）
-    4. 通过 commit proxy 提交变更
-
-    任意阶段失败后，如果还有剩余重试次数，会构造 recovery prompt
-    让 agent 在下一次尝试中修复问题。所有尝试记录都写入 attempt_results，
-    最终随失败评论一起发布到 GitHub Issue。
+def run_commit_workflow(request: AgentExecutionRequest) -> AgentCommitResult:
+    """使用工作流推进提交前的各个阶段，返回通过验证的提交。
 
     Args:
-        request: Agent 执行请求，携带所选 agent、Issue、worktree、配置、命令执行器、
-            执行前 HEAD SHA、期望分支，以及用于 fresh read Issue 状态的 GitHub 客户端。
+        request: 已取得执行权的任务输入和仓库依赖。
 
     Returns:
-        AgentCommitResult，包含最终验证结果和尝试历史。
+        交付或无变更关闭的记录。
+    """
+    from backend.core.use_cases.workflow_bound_steps import run_bound_steps
 
-    Raises:
-        UnrecoverableError: 遇到安全违规（forbidden paths、分支异常）不可恢复。
-        MaxRetriesExceededError: 所有重试次数耗尽仍未成功。
+    def prepare() -> str:
+        if not request.expected_branch:
+            raise ValueError("受控提交需要明确目标分支。")
+        return "passed"
+
+    stages = {"prepare": prepare, **bind_commit_steps(request)}
+    result = run_bound_steps(
+        "commit",
+        stages,
+        request=request,
+    )
+    if not isinstance(result, AgentCommitResult):
+        raise MaxRetriesExceededError([])
+    return result
+
+
+def bind_commit_steps(
+    request: AgentExecutionRequest,
+) -> dict[str, Callable[[], str | AgentCommitResult]]:
+    """绑定本次工作树的单步能力，图中的边负责恢复方向。
+
+    Args:
+        request: 已核实的提交基线、预算、执行器和暂存区上下文。
+
+    Returns:
+        阶段名到单步操作的映射。
     """
     selected_agent = request.selected_agent
     issue = request.issue
@@ -259,27 +231,9 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
     prompt_override = request.prompt_override
     max_recovery_attempts = max(0, config.runner.max_recovery_attempts)
     recovery_retry_delay_seconds = max(0, config.runner.recovery_retry_delay_seconds)
-    prd_relative_path = extract_prd_path(issue.body)
-    prd_baseline_content = (
-        (worktree_path / prd_relative_path).read_text(encoding="utf-8")
-        if prd_relative_path is not None and (worktree_path / prd_relative_path).exists()
-        else None
+    prd_relative_path, prd_baseline_content, prd_overrides, prd_preset_overrides = (
+        _commit_prd_context(request)
     )
-    # PRD 文件头部 lifecycle_agents 覆盖块（PRD 级，最高优先级）。优先用 Issue 上
-    # 已回填的那份（编排入口从 PRD 解析）；缺失时回退到就地解析上面读出的文本。
-    prd_overrides = effective_prd_overrides(issue, None)
-    if not prd_overrides and prd_baseline_content is not None:
-        prd_overrides = parse_prd_lifecycle_overrides(
-            prd_baseline_content, prd_path=prd_relative_path
-        )
-    # PRD 头部 lifecycle_presets 覆盖块（阶段 -> 预设，PRD 级）；合并/回退同上面一套。
-    prd_preset_overrides = effective_prd_preset_overrides(issue, None)
-    if not prd_preset_overrides and prd_baseline_content is not None:
-        prd_preset_overrides = parse_prd_lifecycle_overrides(
-            prd_baseline_content,
-            prd_path=prd_relative_path,
-            block_name=PRD_OVERRIDE_BLOCK_PRESETS,
-        )
     # 实现阶段绑定的模型选择：显式换人（CLI --agent / 回退）时在此丢弃，保证 fix/closeout 继承有效选择。
     model_selection = drop_model_selection_for_agent(selected_agent, request.model_selection)
     publish_stage = request.publish_stage
@@ -290,8 +244,22 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
     verifier_verdict = None  # set after the commit proxy fixes the reviewed tree
     check_history = CheckFailureHistory()
 
-    # Recovery 重试循环：第 0 次是正常执行，后续是 recovery
-    for attempt_index in range(max_recovery_attempts + 1):
+    attempt_index = -1
+    attempt_phases = AttemptPhaseTimer()
+    attempt_record_context: _AttemptRecordContext | None = None
+    agent_command_result: CommandResult | None = None
+    verification_results: list[CommandResult] = []
+    delivery_gates_revalidated = False
+
+    def implement() -> str | AgentCommitResult:
+        nonlocal \
+            recovery_failure_type, \
+            recovery_failure_summary, \
+            attempt_index, \
+            attempt_phases, \
+            attempt_record_context, \
+            agent_command_result
+        attempt_index += 1
         if attempt_index > 0:
             emit_fix(request.issue, request.repo_id, attempt_index)
             wait_before_recovery_attempt(
@@ -318,7 +286,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
         )
 
         # Phase 1: 运行 agent 或 recovery prompt
-        agent_command_result: CommandResult | None = None
+        agent_command_result = None
         # 本轮要续传的会话（None = 全新会话）。声明了续传能力的 agent 才拿得到，
         # 其余一律 None，argv 与本特性之前逐字节一致。
         resume_session_id = _attempt_resume_session_id(request, attempt_index=attempt_index)
@@ -448,8 +416,16 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                 attempt_index + 1,
                 max_recovery_attempts,
             )
-            continue
+            return "retry"
+        return "passed"
 
+    def check() -> str | AgentCommitResult:
+        nonlocal \
+            recovery_failure_type, \
+            recovery_failure_summary, \
+            attempt_record_context, \
+            verification_results, \
+            final_verification_results
         # Phase 1 成功结束：把 agent 自报的 token 用量回填进 attempt 记录上下文，
         # 供后续任何分支（成功或失败）记录 attempt 时一并落账。
         attempt_record_context = replace(
@@ -576,8 +552,11 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                 attempt_index + 1,
                 max_recovery_attempts,
             )
-            continue
+            return "retry"
+        return "passed"
 
+    def prd() -> str | AgentCommitResult:
+        nonlocal recovery_failure_type, recovery_failure_summary, delivery_gates_revalidated
         # Phase 3: 检查 PRD 交付（归档已完成 PRD）
         # 收尾流程会整体重跑完整门禁链；重跑通过后 Phase 3.5 不必再跑一遍相同的
         # 三道门禁（RV 命令复跑在脏工作区下不走缓存，跑两遍是纯浪费）。
@@ -619,8 +598,12 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                     attempt_index + 1,
                     max_recovery_attempts,
                 )
-                continue
+                return "retry"
+        return "passed"
 
+    def evidence() -> str | AgentCommitResult:
+        nonlocal delivery_gates_revalidated
+        nonlocal recovery_failure_type, recovery_failure_summary
         # Phase 3.5: 提交前检查证据与脚本位置。RV 命令留到 commit proxy 后
         # 对固定的代码树运行一次，避免在脏工作区反复执行。
         evidence_gate_failure: ValidationEvidenceError | None = None
@@ -681,8 +664,11 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                 attempt_index + 1,
                 max_recovery_attempts,
             )
-            continue
+            return "retry"
+        return "passed"
 
+    def commit() -> str | AgentCommitResult:
+        nonlocal recovery_failure_type, recovery_failure_summary, final_verification_results
         # Phase 4: Commit proxy — agent 通过 commit-request 文件请求提交
         if has_changes(worktree_path, process_runner):
             _logger.warning(
@@ -826,7 +812,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                         attempt_index + 1,
                         max_recovery_attempts,
                     )
-                    continue
+                    return "retry"
             except (RuntimeError, subprocess.CalledProcessError) as exc:
                 if isinstance(exc, subprocess.CalledProcessError):
                     _handle_external_check_failure(
@@ -891,7 +877,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                     attempt_index + 1,
                     max_recovery_attempts,
                 )
-                continue
+                return "retry"
 
         # 提交代理结束后再判断。没有新提交时，禁止进入会写远端的验证回调。
         after_sha = get_head_sha(worktree_path, process_runner)
@@ -921,8 +907,11 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                 attempt_index + 1,
                 max_recovery_attempts,
             )
-            continue
+            return "retry"
+        return "passed"
 
+    def verifier() -> str | AgentCommitResult:
+        nonlocal recovery_failure_type, recovery_failure_summary, verifier_verdict
         # Phase 4.5: commit proxy 已固定代码树，先重验 RV，再做独立复验。
         # RED 仍回到同一条 bounded recovery 循环，避免把未提交工作树当作
         # builder SHA 对应的交付物。
@@ -1011,7 +1000,7 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
                     attempt_index + 1,
                     max_recovery_attempts,
                 )
-                continue
+                return "retry"
 
         _record_attempt(
             attempt_record_context,
@@ -1029,4 +1018,11 @@ def run_agent_until_committed(request: AgentExecutionRequest) -> AgentCommitResu
         )
         return AgentCommitResult(final_verification_results, attempt_results, verifier_verdict)
 
-    raise MaxRetriesExceededError(attempt_results)
+    return {
+        "implement": implement,
+        "check": check,
+        "prd": prd,
+        "evidence": evidence,
+        "commit": commit,
+        "verifier": verifier,
+    }

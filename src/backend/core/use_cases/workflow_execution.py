@@ -156,6 +156,7 @@ class WorkflowExecutionService:
         force_waiting: bool = False,
         explicit_resume: bool = False,
         fail_if_claimed: bool = False,
+        propagate_failure: bool = False,
     ) -> WorkflowRun:
         """在同机单运行认领内推进工作流，等待节点到期后可由后台接续。"""
         if max_nodes < 1:
@@ -175,6 +176,7 @@ class WorkflowExecutionService:
                 repository_root,
                 max_nodes=max_nodes,
                 force_waiting=force_waiting,
+                propagate_failure=propagate_failure,
             )
         finally:
             self._store.release_run(run_id)
@@ -257,6 +259,7 @@ class WorkflowExecutionService:
         *,
         max_nodes: int,
         force_waiting: bool,
+        propagate_failure: bool = False,
     ) -> WorkflowRun:
         """运行已由当前进程认领的工作流节点。"""
         for _node_number in range(max_nodes):
@@ -300,6 +303,12 @@ class WorkflowExecutionService:
                 continue
             executor = self._executors.get(node.capability)
             if executor is None:
+                if node.capability.startswith("delivery."):
+                    self._store.mark_needs_reconciliation(
+                        execution.execution_id,
+                        "原执行进程已退出，需核对工作树、分支及远端写入结果。",
+                    )
+                    continue
                 self._finish_without_executor(workflow_run, execution, node)
                 continue
             known_executions = self._store.list_executions(run_id)
@@ -334,6 +343,11 @@ class WorkflowExecutionService:
                 failed_attempt = self._store.start_attempt(execution.execution_id, None, None)
                 self._store.finish_attempt(failed_attempt.attempt_id, "failed", str(exc))
                 self._handle_execution_failure(workflow_run, execution, node, str(exc))
+                if (
+                    propagate_failure
+                    and self._store.get_run(run_id).state == WorkflowRunState.FAILED
+                ):
+                    raise
                 continue
             attempt = self._store.start_attempt(
                 execution.execution_id,
@@ -343,6 +357,13 @@ class WorkflowExecutionService:
             try:
                 with trace_workflow_attempt(workflow_run, attempt, node.id, self._invocation_store):
                     outcome = plan.execute()
+            except KeyboardInterrupt:
+                self._store.mark_needs_reconciliation(
+                    execution.execution_id,
+                    "用户中断了正在执行的操作，请核对工作树和远端结果。",
+                    attempt_id=attempt.attempt_id,
+                )
+                raise
             except WorkflowOutcomeUnknownError as exc:
                 self._store.mark_needs_reconciliation(
                     execution.execution_id,
@@ -353,6 +374,11 @@ class WorkflowExecutionService:
             except Exception as exc:  # noqa: BLE001 - retry policy is persisted per node.
                 self._store.finish_attempt(attempt.attempt_id, "failed", str(exc))
                 self._handle_execution_failure(workflow_run, execution, node, str(exc))
+                if (
+                    propagate_failure
+                    and self._store.get_run(run_id).state == WorkflowRunState.FAILED
+                ):
+                    raise
                 continue
             self._record_outcome(workflow_run, execution, node, outcome, attempt.attempt_id)
         return self._store.get_run(run_id) or _missing_run(run_id)

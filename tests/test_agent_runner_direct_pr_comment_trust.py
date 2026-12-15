@@ -152,7 +152,7 @@ def test_started_checkpoint_trust_controls_actual_builder_stage(monkeypatch, tmp
         handlers, "arbitrate_first_claim", lambda **_kwargs: SimpleNamespace(comment_id=91)
     )
     with pytest.raises(RuntimeError, match="builder boundary captured"):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_issue(),
             repo_path=tmp_path,
             config=config_with_review_disabled(),
@@ -196,7 +196,7 @@ def test_trusted_read_failure_never_becomes_empty_checkpoint(monkeypatch, tmp_pa
         handlers, "arbitrate_first_claim", lambda **_kwargs: SimpleNamespace(comment_id=91)
     )
     with pytest.raises(DirectPrRoundError):
-        handlers._process_ready_issue(
+        handlers.run_delivery_graph(
             issue=_issue(),
             repo_path=tmp_path,
             config=config_with_review_disabled(),
