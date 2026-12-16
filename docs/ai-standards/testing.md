@@ -123,7 +123,7 @@ PR 上反复跑全量（约 6 分钟）会把每次小改动的反馈拉长、�
   `tests/playwright-e2e/tests/smoke/` 下的免登录 spec 和 Issue 559 的两个 CJS 测试脚本，可同时修改文档与导航。
   只要还有后端、依赖锁、构建配置或其他未覆盖的改动，就按全量档处理。严格文档构建始终执行。
   专项档用 `--no-testmon` 运行 Console CLI、分档、本地 CI 和缓存守卫。涉及 Console 或 Playwright 的 PR
-  还在 Frontend Build 中复用静态产物，启动隔离 Console，运行 Chromium 免登录冒烟测试和 Issue 559 真实入口测试。
+  还在 Frontend Build（Ubuntu 24.04）中复用静态产物，启动隔离 Console，运行 Chromium 免登录冒烟测试和 Issue 559 真实入口测试。
   浏览器回归包含模拟 API，账本样例由 SQLite 接口测试生成，Issue 同步使用受控 GitHub 响应。
 - 轻量档用 testmon 选测试：main 全量档以 `--testmon-noselect` 全跑并记录依赖数据，存进
   Actions cache（`testmon-main-<sha>`）；PR 恢复最近一份，再以 `--testmon` 只跑受影响的用例。

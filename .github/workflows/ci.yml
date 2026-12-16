@@ -20,7 +20,8 @@ env:
 jobs:
   frontend-build:
     name: Frontend Build
-    runs-on: ubuntu-latest
+    # Playwright 1.60 不支持 Ubuntu 26.04，升级浏览器依赖后再评估跟随 latest。
+    runs-on: ubuntu-24.04
     # frontend-admin 已冻结（无业务开发，页面为模板脚手架），不再进入 CI；
     # 目录与本地 just 命令保留，复活时需先补依赖升级再重新接入矩阵。
     defaults:
