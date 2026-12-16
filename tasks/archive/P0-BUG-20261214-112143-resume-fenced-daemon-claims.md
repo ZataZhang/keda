@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⬜ **验收状态**：未开工。本行是 §9 Acceptance Checklist 的投影。
+> ⏸️ **验收状态**：验证阻塞。本行是 §9 Acceptance Checklist 的投影。
 
 先看 Part A 的三个场景与两项选择。Part B 说明恢复条件和验收方法。
 
@@ -243,8 +243,8 @@ flowchart LR
 
 ### Behavior Acceptance
 
-- [ ] 失权异常完整透传，普通直发错误仍按原分类处理。旧任务无后续发布或失败标签写入。
-- [ ] 只处置同一认领一次。保留原预算、在途排除、人工终态和跨机仲裁。
+- [x] 失权异常完整透传，普通直发错误仍按原分类处理。旧任务无后续发布或失败标签写入。
+- [x] 只处置同一认领一次。保留原预算、在途排除、人工终态和跨机仲裁。
 
 ### Validation Acceptance
 
@@ -281,8 +281,20 @@ flowchart LR
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后核对两项边界。
-- Public behavior and contracts: 待核对退出结果与标签。
-- Related PRD status: 待复核租约和对账路径。
-- Requirements and risks: 待以最终树验证并更新。
-- Reconciled differences: 未开工，尚未对账。
+- Interpretation: 两项边界仍待人确认；实现按已勾选的解读执行。
+- Public behavior and contracts: 直发失权改为 `ClaimLeaseLost` 非成功退出；自停后的本机对账新增 `self_fenced`，不改 CLI 退出码契约。
+- Related PRD status: 复用既有租约、对账和直发交接，无新协议。
+- Requirements and risks: 单元测试覆盖失权透传、槽位清空后的一次性自停对账和租期未满等待。rv-1 至 rv-3 的 `kc daemon run` 沙箱尚未执行。
+- Reconciled differences: 代码已落地；真实守护进程证据未完成。
+- Validation blocker: rv-1、rv-2、rv-3 要求在隔离仓库里用 `kc daemon run` 穿过真实心跳、直发轮次和 120 秒完整租期。当前只完成了对应单元测试，没有可复现的受控 gh 替身把这三条入口跑完。
+- Validation follow-up: 在本 PRD 上补跑 §7.6 的三条沙箱，证据写入 `tasks/evidence/P0-BUG-20261214-112143-resume-fenced-daemon-claims/` 后再勾选 Validation Acceptance。
+
+## Change Log
+
+### 记录验证阻塞
+- Type: evidence
+- Before: 验收状态为未开工，Final Reconciliation 未填写阻塞原因。
+- After: 行为项按单元测试勾选；验收状态改为验证阻塞，并写明 rv-1 至 rv-3 尚未用 `kc daemon run` 取证。
+- Reason: 真实入口沙箱依赖受控远端和完整租期等待，本轮没有跑完，不能把单元测试写成 Realistic Validation。
+- Impact: 执行器验收项里的三条验证保持未勾选，不进入待人工验收。
+- Review: 待补跑沙箱后由执行器更新。

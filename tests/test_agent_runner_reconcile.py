@@ -298,6 +298,95 @@ class TestReconcileEngine:
         assert len(_reconcile_comments(github)) == 1
         assert "dead_pid" in _reconcile_comments(github)[0]
 
+    def test_live_pid_self_fence_waits_for_full_lease_then_runs_once(self, tmp_path: Path) -> None:
+        """守护进程仍在时，只在自停认领的完整租期过后处置一次。"""
+        import os
+
+        from backend.core.shared.models.agent_runner import DaemonConfig, RepositoryRunContext
+        from backend.core.shared.models.machine_identity import MachineIdentity
+        from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid
+        from backend.core.use_cases.coordination_heartbeat import CoordinationHeartbeat
+
+        config = AppConfig(daemon=DaemonConfig(presence_enabled=False, lease_ttl_seconds=120))
+        github = FakeGitHubClient()
+        github.repo_path = tmp_path
+        renewed_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+        github.set_issue_labels(7, (config.labels.running,))
+        claim_body = with_claim_lease(
+            "## Agent Runner Claimed\n"
+            + format_claim_marker(
+                socket.gethostname(),
+                os.getpid(),
+                started_at=datetime.now(timezone.utc),
+                agent="claude",
+            ),
+            machine_id="machine-fence",
+            ttl_seconds=120,
+            renewed_at=renewed_at,
+        )
+        github.comment_issue(7, claim_body)
+        github._issue_comment_updated_at[1] = renewed_at
+        github.set_list_issues_by_label_result([github.get_issue(7)])
+        heartbeat = CoordinationHeartbeat(
+            contexts=[RepositoryRunContext("repo", "Repository", tmp_path, config)],
+            machine_identity=MachineIdentity("machine-fence", datetime.now(timezone.utc)),
+            version="1.2.3",
+            role="daemon",
+            github_client_factory=lambda _repo_path: github,
+            lease_client_factory=lambda _repo_path: github,
+        )
+        heartbeat.start()
+        try:
+            heartbeat.register_claim(
+                github_client=github,
+                issue_number=7,
+                bid=ClaimBid(1, socket.gethostname(), os.getpid(), renewed_at, "claude"),
+                body=claim_body,
+                ttl_seconds=120,
+                config=config,
+            )
+            tracked = heartbeat._claims[("repo", 7)]
+            heartbeat._mark_claim_lost(tracked, 60.0)
+            heartbeat.release_claim(github_client=github, issue_number=7)
+            waiting = _run_reconcile(
+                tmp_path,
+                github,
+                config,
+                ttl_seconds=18_000,
+                machine_id="machine-fence",
+                repo_id="repo",
+                now=datetime.now(timezone.utc),
+            )
+            assert waiting == []
+            github._issue_comment_updated_at[1] = datetime.now(timezone.utc) - timedelta(
+                seconds=121
+            )
+            resumed = _run_reconcile(
+                tmp_path,
+                github,
+                config,
+                ttl_seconds=18_000,
+                machine_id="machine-fence",
+                repo_id="repo",
+                now=datetime.now(timezone.utc),
+            )
+            assert [item.disposition for item in resumed] == [StaleAttemptDisposition.REENQUEUE]
+            assert "self_fenced" in _reconcile_comments(github)[0]
+            github.edit_issue_labels(7, add=[config.labels.running])
+            github.set_list_issues_by_label_result([github.get_issue(7)])
+            replay = _run_reconcile(
+                tmp_path,
+                github,
+                config,
+                ttl_seconds=18_000,
+                machine_id="machine-fence",
+                repo_id="repo",
+                now=datetime.now(timezone.utc),
+            )
+            assert replay == []
+        finally:
+            heartbeat.stop()
+
     def test_replay_writes_no_second_comment(self, tmp_path: Path) -> None:
         """同一结论重放：不再追加评论，label 也不再抖动（FR-5）。"""
         config = AppConfig()

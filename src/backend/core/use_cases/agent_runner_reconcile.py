@@ -54,10 +54,12 @@ from backend.core.use_cases.agent_runner_stale_attempt import (
 )
 from backend.core.use_cases.agent_runner_session_store import load_agent_session_record
 from backend.core.use_cases.agent_runner_claim_lease import (
+    ClaimLease,
     classify_remote_lease,
     is_local_claim,
     latest_claim_record,
 )
+from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
 from backend.core.use_cases.agent_runner_worktree_probe import _find_worktree_path_for_issue
 from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
 
@@ -215,6 +217,14 @@ def _reconcile_one_issue(
             pid_alive=pass_context.pid_alive,
         )
         if stale_reason is None:
+            stale_reason = _self_fenced_stale_reason(
+                pass_context,
+                issue_number=issue.number,
+                comment_id=None if claim_record is None else claim_record.comment_id,
+                lease=lease,
+                updated_at=None if claim_record is None else claim_record.updated_at,
+            )
+        if stale_reason is None:
             return None
         remote_lease_expired = False
     else:
@@ -286,6 +296,14 @@ def _reconcile_one_issue(
         remote_last_renewed_at=remote_last_renewed_at,
         remote_lease_ttl_seconds=remote_lease_ttl_seconds,
     )
+    if outcome.applied and stale_reason == "self_fenced" and claim_record is not None:
+        heartbeat = active_coordination_heartbeat()
+        if heartbeat is not None and pass_context.repo_id is not None:
+            heartbeat.consume_exited_self_fence(
+                repo_id=pass_context.repo_id,
+                issue_number=issue.number,
+                comment_id=claim_record.comment_id,
+            )
     if outcome.applied:
         _logger.info(
             "Reconciled stale Issue #%d (claim pid %d on %s, reason=%s) as %s.",
@@ -296,6 +314,36 @@ def _reconcile_one_issue(
             decision.disposition.value,
         )
     return outcome
+
+
+def _self_fenced_stale_reason(
+    pass_context: _ReconcilePass,
+    *,
+    issue_number: int,
+    comment_id: int | None,
+    lease: ClaimLease | None,
+    updated_at: datetime | None,
+) -> str | None:
+    """本机进程仍在时，只用已退出且完整租期已过的同一条认领代替 PID 死亡。"""
+    if pass_context.repo_id is None or comment_id is None or lease is None or updated_at is None:
+        return None
+    heartbeat = active_coordination_heartbeat()
+    if heartbeat is None:
+        return None
+    fence = heartbeat.exited_self_fence(repo_id=pass_context.repo_id, issue_number=issue_number)
+    if fence is None:
+        return None
+    if fence.comment_id != comment_id or fence.machine_id != pass_context.machine_id:
+        heartbeat.consume_exited_self_fence(
+            repo_id=pass_context.repo_id,
+            issue_number=issue_number,
+            comment_id=fence.comment_id,
+        )
+        return None
+    lease_status = classify_remote_lease(updated_at=updated_at, lease=lease, now=pass_context.now)
+    if lease_status.state != "expired":
+        return None
+    return "self_fenced"
 
 
 def _latest_claim_detail(comments: list[str]) -> ClaimMarkerDetail | None:

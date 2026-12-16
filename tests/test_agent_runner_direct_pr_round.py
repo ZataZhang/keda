@@ -23,6 +23,7 @@ from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases import agent_runner_issue_handlers as handlers
 from backend.core.use_cases import run_agent_execution_loop
 from backend.core.use_cases.agent_runner_direct_pr_label import resolve_publish_stage
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_direct_pr_round import (
     DirectPrPublicationCandidate,
     DirectPrRoundError,
@@ -48,6 +49,28 @@ _ISSUE = IssueSummary(
     labels=("agent/running", "direct-pr", "test/preserve"),
 )
 _CANDIDATE = DirectPrPublicationCandidate(branch=_BRANCH, head=_HEAD)
+
+
+def test_save_selection_propagates_claim_lease_lost() -> None:
+    """保存直发进度时失去认领，必须走失权出口而不是普通直发错误。"""
+
+    class _LostClient(FakeGitHubClient):
+        def comment_issue(self, issue_number: int, body: str) -> None:
+            raise ClaimLeaseLost("checkpoint write lost the claim")
+
+    with pytest.raises(ClaimLeaseLost):
+        save_direct_pr_selection(_LostClient(), _ISSUE, "direct-pr", claim_comment_id=501)
+
+
+def test_save_selection_keeps_format_errors_as_direct_pr_errors() -> None:
+    """远端响应格式错误仍按直发错误分类。"""
+
+    class _BadClient(FakeGitHubClient):
+        def comment_issue(self, issue_number: int, body: str) -> None:
+            raise ValueError("unreadable checkpoint response")
+
+    with pytest.raises(DirectPrRoundError, match="unreadable checkpoint response"):
+        save_direct_pr_selection(_BadClient(), _ISSUE, "direct-pr", claim_comment_id=501)
 
 
 @dataclass
