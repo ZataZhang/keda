@@ -107,8 +107,17 @@ def create_workflow_execution_service(
     runtime: WorkflowRuntimeContext,
 ) -> WorkflowExecutionService:
     """装配使用现有 Agent、工具和持久账本的节点调度器。"""
+    from backend.core.use_cases.delivery_supervision import (
+        DeliverySupervision,
+        SUPERVISION_CAPABILITY,
+    )
+
     return create_workflow_engine(
-        workflow_capability_catalog(), create_workflow_capability_executors(runtime)
+        {**workflow_capability_catalog(), SUPERVISION_CAPABILITY.id: SUPERVISION_CAPABILITY},
+        {
+            **create_workflow_capability_executors(runtime),
+            SUPERVISION_CAPABILITY.id: DeliverySupervision(runtime),
+        },
     )
 
 

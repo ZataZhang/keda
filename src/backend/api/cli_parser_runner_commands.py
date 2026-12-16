@@ -211,7 +211,7 @@ def add_runner_commands(subparsers: argparse._SubParsersAction) -> None:
 
     recover_parser = subparsers.add_parser(
         "recover",
-        help="Resume a failed publish operation for an Issue.",
+        help="Recover interrupted Issue work, publication or PR supervision.",
     )
     recover_parser.add_argument(
         "--issue",

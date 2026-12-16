@@ -100,6 +100,7 @@ class _ReconcilePass:
     repo_id: str | None
     run_history_store: object | None
     invocation_run: str | None = None
+    confirm_recovery: Callable[[], None] | None = None
 
 
 def reconcile_stale_attempts(
@@ -118,6 +119,7 @@ def reconcile_stale_attempts(
     issue_number: int | None = None,
     repo_id: str | None = None,
     run_history_store: object | None = None,
+    confirm_recovery: Callable[[], None] | None = None,
 ) -> list[ReconcileOutcome]:
     """对账本仓库 ``agent/running`` 僵尸 attempt，逐个给出明确终态。
 
@@ -149,6 +151,7 @@ def reconcile_stale_attempts(
         machine_id=machine_id,
         repo_id=repo_id,
         run_history_store=run_history_store,
+        confirm_recovery=confirm_recovery,
     )
     outcomes: list[ReconcileOutcome] = []
     issue_candidates = (
@@ -530,6 +533,8 @@ def _apply_disposition(
             )
             skip_comment = True
 
+    if pass_context.confirm_recovery:
+        pass_context.confirm_recovery()
     if not skip_comment:
         comment_body = format_stale_attempt_comment(
             StaleAttemptReport(
@@ -546,6 +551,8 @@ def _apply_disposition(
             )
         )
         github_client.comment_issue(issue.number, comment_body)
+    if pass_context.confirm_recovery:
+        pass_context.confirm_recovery()
     if stale_reason == "dead_pid" and pass_context.invocation_run and pass_context.repo_id:
         close_session = getattr(pass_context.run_history_store, "close_interrupted_session", None)
         if close_session is not None:

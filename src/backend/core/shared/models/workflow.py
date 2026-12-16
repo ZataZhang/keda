@@ -103,6 +103,16 @@ class WorkflowDefinition(BaseModel):
 class WorkflowRun(BaseModel):
     """与定义 revision 绑定的运行快照。"""
 
+    @property
+    def is_supervision_child(self) -> bool:
+        """监督子运行只允许由持有工单的主图调度。"""
+        return (
+            self.workflow_id == "pr-supervision"
+            and self.selection_source == "builtin_default"
+            and self.issue_number is None
+            and bool(self.trigger_inputs.get("parent_run_id"))
+        )
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     run_id: str

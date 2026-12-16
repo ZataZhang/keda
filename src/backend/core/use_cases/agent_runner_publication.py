@@ -667,6 +667,7 @@ def _handoff_published_pr(
     branch: str,
     *,
     run_supervisor: bool,
+    delivery_run_id: str | None,
 ) -> None:
     """持有监督权后公布交接状态，避免值守线程抢跑并覆盖标签。"""
     from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
@@ -724,6 +725,7 @@ def _handoff_published_pr(
             supervisor_agent=supervisor_agent,
             executor_agent=request.selected_agent,
             repo_id=request.repo_id,
+            delivery_run_id=delivery_run_id,
         )
 
 
@@ -907,13 +909,14 @@ def _finish_implementation_publication(
     )
     if not published or reviewed_pr is None:
         return
-    from backend.core.use_cases.workflow_bound_steps import after_delivery
+    from backend.core.use_cases.workflow_bound_steps import bind_publication
 
-    def handoff() -> None:
+    def handoff(delivery_run_id: str | None) -> None:
         _handoff_published_pr(
             final_verification_request,
             github_client,
             reviewed_pr.branch,
+            delivery_run_id=delivery_run_id,
             run_supervisor=_should_run_post_pr_supervisor(config, publish_stage, issue.number),
         )
 
@@ -928,7 +931,7 @@ def _finish_implementation_publication(
             after_sha,
         )
 
-    after_delivery(handoff)
+    bind_publication(handoff)
 
 
 def _finish_existing_commit_publication_from_request(

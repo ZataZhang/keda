@@ -48,6 +48,8 @@ const results: Record<string, string> = {
   claimed: "已认领",
   success: "成功",
   passed: "通过",
+  supervise: "接续监督",
+  confirmed: "已确认",
   failed: "失败",
   approved: "批准",
   blocked: "阻塞",
@@ -57,7 +59,7 @@ const results: Record<string, string> = {
   created: "已创建",
   completed: "完成",
   wait_for_checks: "仍需等待",
-  unchanged_success: "同一提交仍通过",
+  unchanged_success: "仍通过",
   repair_ci: "修复 CI",
   repair_review: "修复审查问题",
   rebase: "变基",
@@ -173,6 +175,17 @@ const stageLayouts: Record<string, { positions: Positions; view: number[]; route
       "verifier-implement": ["M362 308V186", 362, 249, "return"],
     },
   },
+  "pr-supervision": {
+    positions: { handoff: [24, 24], supervisor: [302, 24], repair_pr: [580, 24], wait_for_ci: [302, 200], recheck: [580, 200], human_input: [858, 200] },
+    view: [1076, 360],
+    routes: {
+      "handoff-recheck": ["M121 104V324H677V280", 248, 324, "main"],
+      "supervisor-wait_for_ci": ["M358 104V200", 344, 148, "return"],
+      "wait_for_ci-supervisor": ["M446 200V104", 456, 128, "main"],
+      "repair_pr-wait_for_ci": ["M618 104V174H480V200", 555, 174, "return"],
+      "recheck-repair_pr": ["M738 200V104", 738, 152, "branch"],
+    },
+  },
   publication: {
     positions: { push: [24, 24], review: [302, 24], publish: [580, 24] },
     view: [798, 128],
@@ -189,7 +202,7 @@ export type DiagramBranch = {
 const headerHeight = 48
 
 /** 把展开组占用的空间和入口、出口一起纳入主图布局。坐标均为同一画布的逻辑像素。 */
-function expandedDelivery(develop: boolean, publish: boolean): (typeof stageLayouts)[string] {
+function expandedDelivery(develop: boolean, publish: boolean, hasSupervision: boolean, supervise: boolean): (typeof stageLayouts)[string] {
   const commit = stageLayouts["commit-stages"]
   const release = stageLayouts.publication
   const left = 88,
@@ -203,6 +216,11 @@ function expandedDelivery(develop: boolean, publish: boolean): (typeof stageLayo
   const targetX = left + release.positions.push[0]
   const targetY = releaseTop + (publish ? headerHeight + release.positions.push[1] : 0) + height / 2
   const reuseX = 644 + width / 2
+  const releaseEnd = releaseTop + (publish ? headerHeight + release.view[1] : height)
+  const reviewTop = releaseEnd + 76
+  const reviewY = reviewTop + (supervise ? headerHeight + 24 : 0) + height / 2
+  const releaseX = publish ? left + release.positions.publish[0] : targetX
+  const reviewEnd = reviewTop + (supervise ? headerHeight + stageLayouts["pr-supervision"].view[1] : height)
   return {
     positions: {
       claim: [left, 24],
@@ -211,9 +229,18 @@ function expandedDelivery(develop: boolean, publish: boolean): (typeof stageLayo
       existing: [922, 24],
       implement: [develop ? left : exitX, top],
       publish: [publish ? left : targetX, releaseTop],
+      ...(hasSupervision ? { supervise: [supervise ? left : targetX, reviewTop] as [number, number] } : {}),
     },
-    view: [left + commit.view[0] + 24, releaseTop + (publish ? headerHeight + release.view[1] : height) + 24],
+    view: [left + commit.view[0] + 24, (hasSupervision ? reviewEnd : releaseEnd) + 24],
     routes: {
+      "publish-supervise": [
+        `M${releaseX + width / 2} ${targetY + height / 2}V${releaseEnd + 24}H${rail}V${reviewY + 16}H${targetX}`,
+        releaseX, releaseEnd + 24, "main",
+      ],
+      "existing-supervise": [
+        `M1116 64H1176V${releaseEnd + 52}H66V${reviewY - 20}H${targetX}`,
+        948, releaseEnd + 52, "main",
+      ],
       "reuse-implement": develop
         ? [`M${reuseX} 104V142H${rail}V${entryY}H${entryX}`, 492, 142, "main"]
         : [`M${reuseX} 104V${exitY}H${exitX + width}`, 650, exitY, "main"],
@@ -246,17 +273,18 @@ export function WorkflowDiagram({
   const markerPrefix = useId()
   const develop = !!branches?.get("implement")?.expanded
   const publish = !!branches?.get("publish")?.expanded
+  const hasSupervision = flow.nodes.some((node) => node.capability === "delivery.supervise")
   const stage =
-    flow.id === "delivery" && (develop || publish)
-      ? expandedDelivery(develop, publish)
-      : flow.nodes.every((n) => n.capability.startsWith("delivery.")) && Object.hasOwn(stageLayouts, flow.id)
+    flow.id === "delivery" && (develop || publish || hasSupervision)
+      ? expandedDelivery(develop, publish, hasSupervision, !!branches?.get("supervise")?.expanded)
+      : (flow.id === "pr-supervision" || flow.nodes.every((n) => n.capability.startsWith("delivery."))) && Object.hasOwn(stageLayouts, flow.id)
         ? stageLayouts[flow.id]
         : undefined
   const compact = stage?.positions ?? layout[flow.id]
   const groups = flow.nodes.flatMap((node) => {
     const branch = branches?.get(node.id)
     if (!branch?.expanded) return []
-    const child = stageLayouts[node.id === "implement" ? "commit-stages" : "publication"]
+    const child = stageLayouts[node.id === "implement" ? "commit-stages" : node.id === "supervise" ? "pr-supervision" : "publication"]
     const [x, y] = compact[node.id]
     return [{ id: node.id, x, y, w: child.view[0], h: child.view[1] + headerHeight, branch }]
   })

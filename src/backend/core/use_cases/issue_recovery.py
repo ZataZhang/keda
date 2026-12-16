@@ -1,0 +1,283 @@
+"""按工单当前归属选择恢复路径，监督只重试原运行中的已知失败。"""
+
+from __future__ import annotations
+
+import socket
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
+from backend.core.shared.interfaces.runner_claim_guard import clear_active_runner_claim_guard
+from backend.core.shared.models.agent_runner import (
+    IssueSummary,
+    PublishRecoveryResult,
+    RepositoryRunContext,
+    PullRequestContext,
+)
+from backend.core.shared.models.workflow import WorkflowRun, WorkflowRunState, WorkflowNodeExecution
+from backend.core.use_cases import agent_runner_factory as factory
+from backend.core.use_cases.agent_runner_claim_arbitration import arbitrate_first_claim
+from backend.core.use_cases.agent_runner_claim_lease import (
+    _latest_trusted_claim,
+    classify_remote_lease,
+    assert_claim_still_owned,
+)
+from backend.core.use_cases.agent_runner_git import get_current_branch, get_head_sha, has_changes
+from backend.core.use_cases.agent_runner_issue_control import autopilot_hold_blocks
+from backend.core.use_cases.agent_runner_reclaim import is_pid_alive
+from backend.core.use_cases.agent_runner_reconcile import reconcile_stale_attempts
+from backend.core.use_cases.agent_runner_stale_attempt import StaleAttemptDisposition
+from backend.core.use_cases.agent_runner_workflow import (
+    workflow_state_labels,
+    transition_issue_workflow_state,
+)
+from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
+from backend.core.use_cases.issue_workspace import resolve_issue_branch
+
+
+def failed_supervision_step(run: WorkflowRun, *, automatic: bool) -> WorkflowNodeExecution | None:
+    """只接受内置图的唯一失败审核或修复节点，自动接续限于明确失权。"""
+    if run.workflow_id != "pr-supervision" or run.state != WorkflowRunState.FAILED:
+        return None
+    if not run.is_supervision_child and run.selection_source != "publication_recovery":
+        return None
+    store = factory.create_workflow_run_store()
+    failed = [
+        step
+        for step in store.list_executions(run.run_id)
+        if step.state == "failed" and step.result == "failed" and step.outputs.get("error_summary")
+    ]
+    if len(failed) != 1:
+        return None
+    step = failed[0]
+    capabilities = {node.id: node.capability for node in run.frozen_definition.nodes}
+    if capabilities.get(step.node_id) not in {"runner.repair_pr", "runner.post_pr_supervisor"}:
+        return None
+    if automatic:
+        number = run.issue_number or run.trigger_inputs.get("issue_number")
+        if step.outputs.get("error_summary") != (
+            f"Issue #{number} claim lease was lost while its agent was running."
+        ):
+            return None
+    return step
+
+
+@dataclass(frozen=True)
+class IssueRecovery:
+    """显式恢复及守护进程共用的单仓库恢复策略。"""
+
+    context: RepositoryRunContext
+    client: IGitHubClient
+    runner: IProcessRunner
+
+    def check_owner(self, issue: IssueSummary) -> int:
+        """核实旧认领已过期，返回用于二次核对的评论编号。"""
+        record, claim, lease = _latest_trusted_claim(self.client, issue.number)
+        if lease is None:
+            if claim.host != socket.gethostname() or is_pid_alive(claim.pid):
+                raise RuntimeError("无法确认原执行进程已退出。")
+        elif (
+            classify_remote_lease(
+                updated_at=record.updated_at, lease=lease, now=datetime.now(timezone.utc)
+            ).state
+            != "expired"
+        ):
+            raise RuntimeError("仍有有效认领，请等待原执行者释放。")
+        return record.comment_id
+
+    def recover_running(self, issue: IssueSummary) -> PublishRecoveryResult:
+        """沿用守护进程的会话、工作树和预算对账，按原路径排队。"""
+        previous = self.check_owner(issue)
+        labels = self.context.config.labels
+        failed = labels.failed in issue.labels
+
+        def confirm_recovery() -> None:
+            fresh = self.client.get_issue(issue.number)
+            if (
+                self.check_owner(issue) != previous
+                or fresh.state.lower() != "open"
+                or set(fresh.labels).intersection(workflow_state_labels(self.context.config))
+                != {labels.failed if failed else labels.running}
+                or autopilot_hold_blocks(repo_id=self.context.repo_id, issue_number=issue.number)
+            ):
+                raise RuntimeError("执行权或任务状态已变更，停止恢复。")
+
+        if failed:
+            confirm_recovery()
+            transition_issue_workflow_state(
+                self.client, issue.number, self.context.config, labels.ready
+            )
+            return PublishRecoveryResult(
+                issue.number, "", "", "", False, detail="已重新排队，继续实现和验证。"
+            )
+
+        outcomes = reconcile_stale_attempts(
+            repo_path=self.context.repo_path,
+            config=self.context.config,
+            github_client=self.client,
+            process_runner=self.runner,
+            issue_number=issue.number,
+            repo_id=self.context.repo_id,
+            run_history_store=factory.create_console_store(),
+            confirm_recovery=confirm_recovery,
+        )
+        if not outcomes or not outcomes[0].applied:
+            raise RuntimeError("未确认执行已中断，保留当前认领和工作树。")
+        outcome = outcomes[0]
+        if outcome.disposition == StaleAttemptDisposition.FAIL:
+            raise RuntimeError(f"无法自动接续，已标记失败。{outcome.reason}")
+        detail = (
+            "已排队，下一轮从原会话继续。"
+            if outcome.disposition == StaleAttemptDisposition.RESUME
+            else "已重新排队，Runner 将核对工作树和验证进度。"
+        )
+        return PublishRecoveryResult(issue.number, "", "", "", False, detail=detail)
+
+    def _verify_target(
+        self, issue: IssueSummary, run: WorkflowRun, path: Path
+    ) -> PullRequestContext:
+        config = self.context.config
+        fresh = self.client.get_issue(issue.number)
+        if (
+            fresh.state.lower() != "open"
+            or set(fresh.labels).intersection(workflow_state_labels(config))
+            != {config.labels.supervising}
+            or autopilot_hold_blocks(repo_id=self.context.repo_id, issue_number=issue.number)
+        ):
+            raise RuntimeError("任务已移交或监督状态已变化，停止恢复。")
+        branch = resolve_issue_branch(self.context.repo_path, fresh, worktree_path=path)
+        pr = self.client.get_pull_request_context(branch, require_success=True)
+        if (
+            not pr
+            or not pr.head_sha
+            or not pr.number
+            or pr.number != run.trigger_inputs.get("external_id")
+            or pr.branch != branch
+            or branch != run.trigger_inputs.get("pr_branch")
+            or pr.head_sha != run.current_commit
+            or get_current_branch(path, self.runner) != branch
+            or get_head_sha(path, self.runner) != pr.head_sha
+            or has_changes(path, self.runner)
+        ):
+            raise RuntimeError("原 PR、分支或提交已变化，或工作树有未提交修改，请先核对。")
+        return pr
+
+    def resume_supervision(
+        self, issue: IssueSummary, path: Path, expected_run: str | None
+    ) -> PublishRecoveryResult:
+        """持有工单锁和工作树锁时，重新仲裁并从原审核或修复节点接续。"""
+        config = self.context.config
+        store = factory.create_workflow_run_store()
+        run = store.latest_issue_workflow(self.context.repo_id, issue.number)
+        if (
+            not run
+            or (expected_run and run.run_id != expected_run)
+            or not config.post_pr_supervisor.enabled
+        ):
+            raise RuntimeError("没有匹配的监督运行或监督已停用。")
+        step = failed_supervision_step(run, automatic=expected_run is not None)
+        if not step or run.trigger_inputs.get("issue_number") != issue.number:
+            raise RuntimeError("未找到可安全恢复的失败监督节点，请检查工作流。")
+        attempts = [
+            a for a in store.list_attempts(run.run_id) if a.execution_id == step.execution_id
+        ]
+        if (
+            not attempts
+            or attempts[-1].state != "failed"
+            or len(attempts) > config.runner.max_recovery_attempts
+        ):
+            raise RuntimeError("节点结果不确定或恢复次数已用完。")
+        root = run
+        steps = [step]
+        if run.is_supervision_child:
+            parent = store.get_run(str(run.trigger_inputs["parent_run_id"]))
+            if (
+                not parent
+                or parent.workflow_id != "delivery"
+                or parent.state != "failed"
+                or parent.issue_number != issue.number
+                or parent.repository_id != run.repository_id
+                or parent.selection_source != "builtin_default"
+            ):
+                raise RuntimeError("无法确认监督子图所属的交付主运行。")
+            entries = [
+                entry
+                for entry in store.list_executions(parent.run_id)
+                if entry.node_id == "supervise"
+                and entry.state == "failed"
+                and entry.inputs.get("supervision_run_id") == run.run_id
+            ]
+            if len(entries) != 1:
+                raise RuntimeError("无法确认原监督入口。")
+            steps.extend(entries)
+            root = parent
+        previous = self.check_owner(issue)
+        pr = self._verify_target(issue, run, path)
+        if (
+            step.inputs.get("external_id") != pr.number
+            or step.inputs.get("head_sha", pr.head_sha) != pr.head_sha
+            or step.inputs.get("pr_branch", pr.branch) != pr.branch
+        ):
+            raise RuntimeError("失败节点与当前 PR 不匹配。")
+        heartbeat = active_coordination_heartbeat()
+        if not heartbeat:
+            raise RuntimeError("无法建立恢复认领，请检查协调心跳。")
+        runtime = factory.WorkflowRuntimeContext(
+            repository_id=self.context.repo_id,
+            repository_root=self.context.repo_path,
+            issue=issue,
+            config=config,
+            github_client=self.client,
+            process_runner=self.runner,
+            recovery_store=getattr(self.client, "recovery_store", None),
+            supervision_locked=True,
+            recovered_execution_id=step.execution_id,
+        )
+        service = factory.create_workflow_execution_service(runtime)
+
+        registered = False
+
+        def claim_and_retry() -> None:
+            nonlocal registered
+            if (
+                self.check_owner(issue) != previous
+                or store.latest_issue_workflow(self.context.repo_id, issue.number) != run
+            ):
+                raise RuntimeError("任务已由其他执行接手。")
+            bid = arbitrate_first_claim(
+                issue_number=issue.number,
+                github_client=self.client,
+                config=config,
+                selected_agent=str(
+                    run.trigger_inputs.get("supervisor_agent") or config.runner.default_agent
+                ),
+                target_label=config.labels.supervising,
+                on_won=lambda: self._verify_target(issue, run, path),
+            )
+            registered = True
+            assert_claim_still_owned(
+                github_client=self.client,
+                issue_number=issue.number,
+                own_comment_id=bid.comment_id,
+                machine_id=heartbeat.machine_id,
+            )
+            self._verify_target(issue, run, path)
+            store.retry_failed_steps(steps)
+
+        try:
+            result = service.process_run(
+                root.run_id, path, fail_if_claimed=True, before_dispatch=claim_and_retry
+            )
+        finally:
+            if registered:
+                clear_active_runner_claim_guard()
+                heartbeat.release_claim(github_client=self.client, issue_number=issue.number)
+        if result.state not in {WorkflowRunState.SUCCEEDED, WorkflowRunState.WAITING}:
+            raise RuntimeError(f"已尝试恢复，监督仍未完成（{result.state.value}）。")
+        detail = (
+            "监督已接续，等待检查。" if result.state == "waiting" else "监督已接续，原运行已完成。"
+        )
+        return PublishRecoveryResult(
+            issue.number, pr.branch, pr.head_sha, pr.pr_url, True, detail=detail
+        )

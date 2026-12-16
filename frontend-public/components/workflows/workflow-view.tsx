@@ -89,6 +89,7 @@ export function WorkflowView({
   const phases: Record<string, string> = {
     implement: "commit-stages",
     publish: "publication",
+    supervise: "pr-supervision",
   }
   // 仅替换画布文案，版本对比和节点契约保留原始冻结定义。
   const displayFlow = isDelivery
@@ -103,6 +104,7 @@ export function WorkflowView({
   const branchControls = new Map<string, DiagramBranch>()
   if (isDelivery) {
     for (const [id, childId] of Object.entries(phases)) {
+      if (!flow.nodes.some((node) => node.id === id)) continue
       const definition = directory?.find((def) => flowKey(def) === "system:" + childId)
       const runs = detail?.children?.filter((child) => child.workflow_id === childId) ?? []
       if (!definition && !runs.length) continue
@@ -387,7 +389,7 @@ function InlineFlow({
   const replay = detail ? playbackAt(detail, position ?? detail.executions.length - 1, jump) : undefined
   return (
     <>
-      <foreignObject width={childId === "commit-stages" ? 1076 : 798} height={48}>
+      <foreignObject width={childId === "publication" ? 798 : 1076} height={48}>
         <div className="flex h-full items-center gap-3 px-4 text-base">
           <button
             type="button"

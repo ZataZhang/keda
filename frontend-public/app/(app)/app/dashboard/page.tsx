@@ -118,7 +118,7 @@ export default function DashboardPage() {
   const [runtimeSummary, setRuntimeSummary] = useState<RuntimeTaskSummary | null>(
     null,
   );
-  const [runtimeError, setRuntimeError] = useState<RuntimeBoardLoadError | null>(null);
+  const [runtimeError, setRuntimeError] = useState<(RuntimeBoardLoadError & { syncedTaskKey?: string }) | null>(null);
   const [runtimeRetryPending, setRuntimeRetryPending] = useState(false);
   const [selectedTask, setSelectedTask] = useState<RuntimeTaskEntry | null>(null);
   // 已提交的「切换执行器续跑」（task_key + 阶段 + 执行器）：动作成功后该 Issue
@@ -148,16 +148,19 @@ export default function DashboardPage() {
   }
 
   const refreshAbortRef = useRef<AbortController | null>(null);
+  const runtimeReadId = useRef(0);
 
   /**
    * 读运行看板摘要：只走已注册仓库的 Console 观测路径，不掺托管进程日志。
    *
    * 失败只影响这块面板，仓库监控视图继续可用。
    */
-  const loadRuntimeSummary = useCallback(async (signal?: AbortSignal, refreshEvidence = true) => {
+  const loadRuntimeSummary = useCallback(async (signal?: AbortSignal, refreshEvidence = true, syncedTaskKey?: string) => {
+    // 轮询和多个单条同步共享摘要，迟到的旧响应不能覆盖新数据或错误。
+    const readId = ++runtimeReadId.current;
     try {
       const summary = await fetchRuntimeTasks(refreshEvidence);
-      if (signal?.aborted) return;
+      if (signal?.aborted || readId !== runtimeReadId.current) return;
       setRuntimeSummary(summary);
       // 选中项跟着新一轮摘要刷新（按 task_key 对位）：否则右侧详情的状态 /
       // 阶段 / 耗时停在点击那一刻，与左侧列表的实时行不一致。
@@ -175,9 +178,11 @@ export default function DashboardPage() {
         return refreshedTask && refreshedTask.status !== "failed" ? null : prev;
       });
       setRuntimeError(null);
+      return true;
     } catch (error: unknown) {
-      if (signal?.aborted) return;
-      setRuntimeError(classifyConsoleRequestError(error));
+      if (signal?.aborted || readId !== runtimeReadId.current) return;
+      setRuntimeError({ ...classifyConsoleRequestError(error), syncedTaskKey });
+      return false;
     }
   }, []);
 
@@ -660,26 +665,32 @@ export default function DashboardPage() {
   /** 确认后对选中的 Issue 发起恢复操作。 */
   async function handleIssueAction(
     action: "retry_failed" | "blocked_continue" | "recover_failed_publish",
+    task?: RuntimeTaskEntry,
   ) {
-    if (!selectedIssue || !selectedIssueRepoId) return;
+    const repoId = task?.repo_id ?? selectedIssueRepoId;
+    const number = task?.issue_number ?? selectedIssue?.number;
+    if (!number || !repoId) return;
     const verb =
       action === "retry_failed"
         ? "重试"
         : action === "blocked_continue"
           ? "继续"
-          : "恢复发布";
+          : "恢复任务";
     const confirmed = await confirmAction(
-      `确认对 Issue #${selectedIssue.number} 执行「${verb}」？`,
+      `确认对 ${repoId}#${number} 执行「${verb}」？` +
+        (action === "recover_failed_publish" ? "将核对认领和进度，可能重新排队、推送提交或继续 PR 监督。" : ""),
     );
     if (!confirmed) return;
     setActionPending(true);
     try {
       const result = await executeIssueAction(
-        selectedIssueRepoId,
-        selectedIssue.number,
+        repoId,
+        number,
         action,
       );
       toast.success(result.detail);
+      if (task) await loadRuntimeSummary(undefined, false, task.task_key);
+      else await handleRefreshRepo(repoId);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : `${verb}失败。`);
     } finally {
@@ -872,11 +883,18 @@ export default function DashboardPage() {
           ) : null}
 
           {runtimeSummary ? (
-            <TaskWorkspace summary={runtimeSummary} selected={selectedTask} choose={setSelectedTask}>
+            <TaskWorkspace
+              summary={runtimeSummary}
+              selected={selectedTask}
+              choose={setSelectedTask}
+              summaryFailureKey={runtimeError?.syncedTaskKey}
+              onIssueSynced={(key) => loadRuntimeSummary(undefined, false, key)}
+            >
               {selectedTask && (
                     <RuntimeTaskDetail
                       key={selectedTask.task_key}
                       task={selectedTask}
+                      onRecover={() => void handleIssueAction("recover_failed_publish", selectedTask)}
                       onRetryWithExecutor={(stage, executor) =>
                         void handleRuntimeRetryWithExecutor(selectedTask, stage, executor)
                       }
