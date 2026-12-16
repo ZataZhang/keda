@@ -64,6 +64,7 @@ nav:
           - 重试与故障恢复: ai-standards/checks/reliability/recovery.md
           - Alembic 数据库迁移: ai-standards/checks/database/alembic.md
           - 重构与行为保留: ai-standards/checks/engineering/refactoring.md
+          - 增量测试与专项覆盖: ai-standards/checks/engineering/test-selection.md
       - 架构规范: ai-standards/architecture.md
       - Alembic 迁移: ai-standards/alembic.md
       - 代码复用规范: ai-standards/code-reuse.md

@@ -587,18 +587,29 @@ def _is_mkdocs_nav_only_change() -> bool:
 
 
 def ci_test_tier(change_paths: list[str]) -> tuple[str, list[str]]:
-    """决定 CI 的 PR 检查跑轻量档还是全量档。
+    """按 PR 改动选择前端专项、Python 轻量或全量测试。
 
-    严格文档构建覆盖纯导航改动。其余文件仍按原有影响面判定。
+    前端专项需由项目 CI 显式声明覆盖范围。严格文档构建覆盖纯导航改动。
 
     Args:
         change_paths: 相对仓库根的变更文件列表（已剔除文档类文件）。
 
     Returns:
-        ``(档位, 原因列表)``，档位为 ``"light"`` 或 ``"full"``。
+        ``(档位, 原因列表)``，档位为 ``"frontend"``、``"light"`` 或 ``"full"``。
     """
     if _has_global_impact(change_paths):
         return "full", ["变更命中全局影响面（conftest / pytest.ini / shared / 依赖锁）"]
+    # 旧工作流只认识 light/full。仅在项目已接入专项检查时才产生新档位。
+    frontend_patterns = os.getenv("TEST_TIERS_FRONTEND_PATTERNS", "").splitlines()
+    sources = [path for path in change_paths if path != "mkdocs.yml"]
+    if frontend_patterns and sources:
+        try:
+            patterns = [re.compile(rule.strip()) for rule in frontend_patterns if rule.strip()]
+        except re.error:
+            return "full", ["前端路径正则无效，回退全量档"]
+        if all(any(pattern.fullmatch(path) for pattern in patterns) for path in sources):
+            if "mkdocs.yml" not in change_paths or _is_mkdocs_nav_only_change():
+                return "frontend", ["变更均由前端专项检查与严格文档构建覆盖"]
     reasons = []
     for change_path in change_paths:
         if change_path.endswith(".py") and change_path.startswith(CI_LIGHT_TIER_PREFIXES):
@@ -913,7 +924,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     changed_parser.set_defaults(handler=_handle_changed)
 
-    ci_tier_parser = subparsers.add_parser("ci-tier", help="判定 CI 的 PR 检查跑轻量档还是全量档")
+    ci_tier_parser = subparsers.add_parser("ci-tier", help="判定 CI 的 PR 测试档位")
     ci_tier_parser.set_defaults(handler=_handle_ci_tier)
 
     report_parser = subparsers.add_parser("report", help="打印最慢文件与本地档成员")

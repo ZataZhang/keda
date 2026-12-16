@@ -29,6 +29,18 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # 混合 PR 也要验证页面，不能因 Python 全量档而漏掉浏览器。
+      - name: Detect Console changes
+        id: console
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- frontend-public tests/playwright-e2e; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -55,6 +67,35 @@ jobs:
 
       - name: Build
         run: pnpm run build
+
+      - name: Set up uv for Console
+        if: steps.console.outputs.changed == 'true'
+        uses: astral-sh/setup-uv@v4
+
+      - name: Run Console browser regression
+        if: steps.console.outputs.changed == 'true'
+        working-directory: .
+        timeout-minutes: 10
+        env:
+          KC_ISSUE_COST_HTTP_FIXTURE: ${{ runner.temp }}/issue-cost.json
+          PLAYWRIGHT_SKIP_STACK_BOOT: "1"
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1:41899
+          PLAYWRIGHT_HEALTH_URL: http://127.0.0.1:41899/api/v1/agent-runner/health
+          PLAYWRIGHT_STACK_TIMEOUT_MS: "30000"
+        run: |
+          uv sync --all-extras --all-groups --frozen --python "$PYTHON_VERSION"
+          mkdir -p src/backend/api/static/console
+          cp -R frontend-public/out/. src/backend/api/static/console/
+          .venv/bin/python -m pytest --no-testmon -q tests/test_agent_runner_console_api.py::test_issue_cost_stats_reads_sqlite_and_console_http_with_repo_issue_key
+          test -s "$KC_ISSUE_COST_HTTP_FIXTURE"
+          cd tests/playwright-e2e
+          pnpm --ignore-workspace install --frozen-lockfile
+          pnpm --ignore-workspace exec playwright install --with-deps --only-shell chromium
+          HOME="$(mktemp -d)" ../../.venv/bin/kc console --no-browser --port 41899 > "$RUNNER_TEMP/console.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          pnpm --ignore-workspace exec playwright test tests/smoke --project=no-auth --workers=3 --reporter=list
+          node tests/workflows/issue-559-real-entry.cjs
 
   desktop-windows-check:
     # Tauri 的 Windows 专属代码（cfg(target_os = "windows")）在 macOS 开发机上
@@ -206,6 +247,11 @@ jobs:
         id: test_tier
         env:
           TEST_TIERS_BASE_REF: HEAD^1
+          # 每行匹配完整仓库路径，仅声明下方构建和浏览器测试实际覆盖的范围。
+          TEST_TIERS_FRONTEND_PATTERNS: |
+            frontend-public/(?:app|components|hooks|lib)/.+\.(?:tsx?|css)
+            tests/playwright-e2e/tests/smoke/.+\.no-auth\.spec\.ts
+            tests/playwright-e2e/tests/workflows/issue-559-(?:real-entry|fixture-gh)\.cjs
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "非 PR 事件，跑全量档"
@@ -251,7 +297,12 @@ jobs:
           set -o pipefail
           # 带 -m 时 testmon 会自动关闭选择（"selection automatically deactivated
           # because -m was used"），所以轻量档不能带 -m；仓库里也没有 expensive 标记的用例。
-          if [ "$TEST_TIER" = "light" ]; then
+          if [ "$TEST_TIER" = "frontend" ] && [ "$EVENT_NAME" = "pull_request" ]; then
+            uv run pytest --no-testmon -q --timeout=120 tests/test_cli_console.py \
+              tests/guards/shared/test_test_tiers.py tests/guards/shared/test_ci_local.py \
+              tests/guards/shared/test_worktree_testmon_seed.py 2>&1 | tee /tmp/pytest.log
+            exit 0
+          elif [ "$TEST_TIER" = "light" ]; then
             tier_flags=(--testmon)
           elif [ "$EVENT_NAME" = "push" ]; then
             tier_flags=(-m "not expensive" --testmon-noselect)

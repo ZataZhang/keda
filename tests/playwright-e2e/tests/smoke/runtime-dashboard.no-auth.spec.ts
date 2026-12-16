@@ -238,6 +238,7 @@ test.describe('runtime board (mocked API)', () => {
     const menu = sidebar.getByRole('navigation')
     const main = page.getByRole('main')
     await expect(menu).toHaveCSS('overflow-y', 'auto')
+    await expect(sidebar).toHaveCSS('width', '60px')
     await menu.hover()
     await page.mouse.wheel(0, 1000)
     await expect.poll(() => menu.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)

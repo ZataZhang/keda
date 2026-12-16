@@ -45,8 +45,8 @@
 ## 工作树的增量测试缓存
 
 启用 pytest-testmon 的项目在本机默认范围的 `just test` 通过后，将一份 SQLite 快照原子写入
-Git 公共目录的 `worktree-testmon.sqlite`。每个仓库只保留一份，删除来源工作树不会删除快照。
-新工作树按修改时间从这份快照和主目录的 `.testmondata` 中选取兼容的副本。使用目标环境中
+Git 公共目录的 `worktree-testmon-<环境摘要>.sqlite`。摘要来自 Python 版本和 testmon 识别的依赖清单。每个环境保留最近一份，删除来源工作树不影响复用。
+新工作树按修改时间从当前环境快照、旧版 `worktree-testmon.sqlite` 和主目录的 `.testmondata` 中选取兼容的副本。使用目标环境中
 testmon 2.2 的 `TestmonData._init_for_local_run` 和 `fetch_or_create_environment` 的比对口径，
 检查默认环境的 Python 版本、依赖和测试记录。不会改写环境标识、覆盖目标现有缓存或复制测试通过标记。
 
