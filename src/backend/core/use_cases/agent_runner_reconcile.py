@@ -289,7 +289,7 @@ def _reconcile_one_issue(
             dedupe_hash,
             decision.disposition.value,
         )
-        return _apply_disposition(
+        outcome = _apply_disposition(
             pass_context,
             issue=issue,
             claim=claim,
@@ -303,28 +303,23 @@ def _reconcile_one_issue(
             remote_last_renewed_at=remote_last_renewed_at,
             remote_lease_ttl_seconds=remote_lease_ttl_seconds,
         )
-
-    outcome = _apply_disposition(
-        pass_context,
-        issue=issue,
-        claim=claim,
-        decision=decision,
-        stale_reason=stale_reason,
-        dedupe_hash=dedupe_hash,
-        stale_attempt_seq=evidence.stale_attempt_count + 1,
-        attempt_history_excerpt=_latest_attempt_history_excerpt(comments),
-        remote_machine_id=remote_machine_id,
-        remote_last_renewed_at=remote_last_renewed_at,
-        remote_lease_ttl_seconds=remote_lease_ttl_seconds,
-    )
-    if outcome.applied and stale_reason == "self_fenced" and claim_record is not None:
-        heartbeat = active_coordination_heartbeat()
-        if heartbeat is not None and pass_context.repo_id is not None:
-            heartbeat.consume_exited_self_fence(
-                repo_id=pass_context.repo_id,
-                issue_number=issue.number,
-                comment_id=claim_record.comment_id,
-            )
+    else:
+        outcome = _apply_disposition(
+            pass_context,
+            issue=issue,
+            claim=claim,
+            decision=decision,
+            stale_reason=stale_reason,
+            dedupe_hash=dedupe_hash,
+            stale_attempt_seq=evidence.stale_attempt_count + 1,
+            attempt_history_excerpt=_latest_attempt_history_excerpt(comments),
+            remote_machine_id=remote_machine_id,
+            remote_last_renewed_at=remote_last_renewed_at,
+            remote_lease_ttl_seconds=remote_lease_ttl_seconds,
+        )
+    if outcome.applied and stale_reason == "self_fenced":
+        # 重放只补标签时也要核销自停。待返工仍保持 running，围栏不消掉队列会永远跳过。
+        _consume_self_fence(pass_context, issue.number, claim_record)
     if outcome.applied:
         _logger.info(
             "Reconciled stale Issue #%d (claim pid %d on %s, reason=%s) as %s.",
