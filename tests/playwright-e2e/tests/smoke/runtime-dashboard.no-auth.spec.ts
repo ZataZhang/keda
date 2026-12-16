@@ -1404,3 +1404,160 @@ test('从节点运行记录进入任务时间线后定位指定调用', async ({
   await page.goto('/app/dashboard/?task=keda-main%2321&panel=timeline&invocation=inv-1')
   await expect(page.getByTestId('call-detail')).toBeVisible()
 })
+
+test('没有 AI 调用时直接绘制节点时间线，待核对只标时刻', async ({ page }) => {
+  const task = { ...RUNNING_TASK, status: 'blocked', waiting_reason: 'needs_reconciliation',
+    invocation_run_id: 'workflow:root', duration_seconds: null }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  const step = { run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at,
+    activation_index: 1, attempt_index: 1, started_at: task.started_at, result: null,
+    updated_at: '2026-06-11T09:40:00Z', reason: null }
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: {
+    attempts: [], invocations: [], workflow_steps: [
+      { ...step, execution_id: 'a', node_id: 'claim', name: '认领工单', state: 'succeeded',
+        finished_at: '2026-06-11T09:36:00Z' },
+      { ...step, execution_id: 'b', node_id: 'prepare', name: '准备工作树', state: 'needs_reconciliation',
+        started_at: '2026-06-11T09:36:00Z', finished_at: null, reason: '原执行进程已退出' },
+    ],
+  } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const chart = page.getByTestId('execution-timeline')
+  await expect(chart).toContainText('原执行进程已退出')
+  await expect(chart.getByTestId('workflow-marker')).toHaveCount(3)
+  await expect(chart.getByTestId('workflow-bar')).toHaveAttribute('style', /width: 20%/)
+  await expect(chart).toContainText('5m 00s')
+  await chart.getByRole('button', { name: /结果待核对/ }).click()
+  const detail = page.getByTestId('workflow-detail')
+  await expect(detail).toContainText('准备工作树')
+  await expect(detail).toContainText('标记待核对')
+  await expect(detail).not.toContainText('结束')
+})
+
+test('节点与 AI 调用共用时间线，按运行和执行标识合并且保留调用详情', async ({ page }) => {
+  const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:root' }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  const step = { run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at,
+    activation_index: 1, attempt_index: 1, started_at: task.started_at, result: null,
+    updated_at: '2026-06-11T09:55:00Z', reason: null, state: 'succeeded',
+    node_id: 'implement', execution_id: 'a', finished_at: '2026-06-11T09:55:00Z' }
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: {
+    attempts: [], workflow_steps: [
+      { ...step, name: '开发子流程' },
+      { ...step, run_id: 'child', name: '开发节点', started_at: '2026-06-11T09:49:00Z' },
+      { ...step, execution_id: 'b', name: '提交检查', started_at: '2026-06-11T09:56:00Z', finished_at: null, state: 'running' },
+    ], invocations: [{
+      invocation_id: 'call', phase: 'implement', role: 'executor', executor: 'codex', outcome: 'completed',
+      started_at: '2026-06-11T09:50:00Z', duration_seconds: 120,
+      node_identity: { source: 'workflow', workflow_run_id: 'child', execution_id: 'a', node_id: 'implement' },
+    }],
+  } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const chart = page.getByTestId('execution-timeline')
+  await expect(chart).toHaveText(/工作流启动.*开发子流程.*编写代码.*提交检查/s)
+  await expect(chart.getByTestId('workflow-event')).toHaveCount(3)
+  await expect(chart.getByTestId('invocation-bar')).toHaveAttribute('style', /left: 50%/)
+  const originalUrl = page.url()
+  const node = chart.getByRole('button', { name: /开发子流程/ })
+  const detail = page.getByTestId('workflow-detail')
+  await node.click()
+  await expect(page).toHaveURL(originalUrl)
+  await expect(node).toHaveAttribute('aria-expanded', 'true')
+  await expect(detail).toContainText('20m 00s')
+  const nodeLink = detail.getByRole('link', { name: '查看节点', exact: true })
+  await expect(nodeLink).toHaveAttribute('href', /run=root&node=implement&execution=a&returnEvent=/)
+  await expect(detail.getByRole('link', { name: /查看本次工作流/ })).toHaveAttribute('href', /run=root/)
+  await node.click()
+  await expect(detail).toBeHidden()
+  await chart.getByRole('button', { name: /提交检查/ }).click()
+  await expect(detail).toContainText('提交检查')
+  await chart.getByRole('button', { name: /编写代码/ }).click()
+  await expect(detail).toBeHidden()
+  await expect(page.getByTestId('call-detail')).toContainText('开发节点')
+  const callNode = page.getByTestId('call-detail').getByRole('link', { name: '查看节点', exact: true })
+  await expect(callNode).toHaveAttribute('href', /run=child&node=implement&execution=a&returnCall=call/)
+  await callNode.click()
+  await expect(page).toHaveURL(/execution=a&returnCall=call/)
+  await page.goBack()
+  await expect(page.getByTestId('call-detail')).toContainText('开发节点')
+  await expect(page.getByTestId('call-detail')).toContainText('6m 00s')
+  await node.click()
+  await detail.getByRole('link', { name: /查看本次工作流/ }).click()
+  await page.getByRole('link', { name: /返回任务时间线/ }).click()
+  await expect(chart).toContainText('开发子流程')
+  await expect(node).toHaveAttribute('aria-expanded', 'true')
+  await expect(detail).toContainText('20m 00s')
+  await page.getByRole('link', { name: /查看工作流/ }).click()
+  await expect(page.getByRole('link', { name: /返回任务时间线/ })).toBeVisible()
+  await page.goBack()
+  await expect(chart).toContainText('开发子流程')
+})
+
+test('时间线按需读取调用原文，切换后不复用前一次内容', async ({ page }) => {
+  await mockBoardApi(page)
+  const requests: string[] = []
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: { attempts: [], invocations:
+    ['first','second'].map((id,index) => ({
+      invocation_id: id, phase: index ? 'fix' : 'implement', role: 'executor', executor: 'kimi',
+      started_at: RUNNING_TASK.started_at, outcome: 'completed', duration_seconds: 30,
+      node_identity: { source: 'workflow', workflow_run_id: 'child', execution_id: id, node_id: 'implement' },
+    })) } }))
+  await page.route('**/console/runs/invocation-content?*', route => {
+    const id = new URL(route.request().url()).searchParams.get('invocation_id')!
+    requests.push(id)
+    return route.fulfill({ json: id === 'first' ? { prompt: '输入甲', reply: '回复甲',
+      tools: [{ name: 'Read', arguments: 'example.md' }], tool_count: 1 } : { notice: '没有对应会话' } })
+  })
+  await page.route('**/agent-runner/workflow-runs/child', route => route.fulfill({ json: { executions: [
+    { execution_id: 'second', inputs: { name: '不应展示' }, outputs: {} },
+    { execution_id: 'first', inputs: { name: '节点参数甲' }, outputs: { result: '产物甲' } },
+  ] } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const rows = page.getByTestId('execution-timeline').getByRole('button')
+  const detail = page.getByTestId('call-detail')
+  await rows.first().click()
+  await expect(detail).toBeVisible()
+  expect(requests).toHaveLength(0)
+  const expand = (text: string) => detail.locator('summary').filter({ hasText: text }).click()
+  await expand('实际输入')
+  await expect(detail.getByText('输入甲')).toBeVisible()
+  await expand('Agent 最终回复')
+  await expect(detail.getByText('回复甲')).toBeVisible()
+  await expand('工具调用记录')
+  await expand('Read')
+  await expect(detail.getByText('example.md')).toBeVisible()
+  await expand('工作流节点输入输出')
+  await expect(detail).toContainText('节点参数甲')
+  await expect(detail).toContainText('产物甲')
+  await expect(detail).not.toContainText('不应展示')
+  await rows.nth(1).click()
+  await expand('实际输入')
+  await expect(detail).toContainText('没有对应会话')
+  await expect(detail).not.toContainText('输入甲')
+  expect(requests).toEqual(['first','second'])
+})
+
+test('时间线展示 Kimi 会话来源，型号精确报价优先于兼容单价', async ({ page }) => {
+  await mockBoardApi(page)
+  const basePrice = { model_id: 'kimi-k3.1-pro', input_usd_per_million: 2, output_usd_per_million: 10,
+    cache_read_usd_per_million: 0.2, cache_creation_usd_per_million: 2 }
+  const call = { phase: 'verification', executor: 'kimi', role: 'executor', outcome: 'ok',
+    started_at: '2026-06-11T09:35:00+00:00', duration_seconds: 120, invocation_id: 'kimi-call',
+    reported_model: 'kimi-code/k3.1-pro', session_usage_count: 19,
+    token_usage: { input_tokens: 131962, output_tokens: 13297, cache_read_input_tokens: 1637275,
+      cache_creation_input_tokens: 0, total_tokens: 1782534, usage_count: 1 } }
+  const models = [basePrice]
+  await page.route('**/model-pricing', route => route.fulfill({ json: { models } }))
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: { attempts: [], invocations: [call] } }))
+  for (const fee of ['$0.724349', '$0.856311']) {
+    await page.goto('/app/dashboard/?view=split')
+    await page.getByTestId('execution-timeline').getByRole('button').first().click()
+    const detail = page.getByTestId('call-detail')
+    await expect(detail).toContainText('19 条用量记录')
+    await expect(detail).toContainText('未单独上报')
+    await expect(detail).toContainText(fee)
+    models.push({ ...basePrice, model_id: call.reported_model, input_usd_per_million: 3 })
+  }
+})

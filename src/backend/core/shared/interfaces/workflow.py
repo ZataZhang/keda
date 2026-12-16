@@ -94,6 +94,17 @@ class IWorkflowDefinitionRepository(ABC):
 class IWorkflowRunStore(ABC):
     """工作流运行、节点激活和尝试的严格持久化端口。"""
 
+    def workflow_children(self, roots: Sequence[str]) -> dict[tuple[str, int, str], list[str]]:
+        """查找给定主运行的内置子图，未支持父子关系的存储返回空。
+
+        Args:
+            roots: 主运行编号。
+
+        Returns:
+            以仓库、工单和主运行编号为键的子运行列表。
+        """
+        return {}
+
     @abstractmethod
     def create_run(
         self,

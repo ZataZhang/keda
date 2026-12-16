@@ -1,6 +1,7 @@
 "use client"
 
 import { Suspense, useState } from "react"
+import { TimelineReturn } from "@/components/workflows/timeline-return"
 import { RefreshCw } from "lucide-react"
 import {
   ConsolePage,
@@ -17,25 +18,23 @@ import { WorkflowView } from "@/components/workflows/workflow-view"
 import { WorkflowScope, useDirectoryRoute } from "@/components/workflows/workflow-directory"
 import { includesTerms } from "@/lib/console-search"
 import {
+  flowKey,
+  readRun,
+  runKey,
   useResource,
   useWorkflowDirectory,
   workflowName,
   stateName,
 } from "@/components/workflows/workflow-data"
-import { fetchWorkflowRuns, fetchWorkflowRunDetail } from "@/lib/api/workflows"
+import { fetchWorkflowRuns } from "@/lib/api/workflows"
 import { formatLocalDateTime } from "@/lib/utils"
 import { Changes, VersionComparison } from "@/components/workflows/version-comparison"
-
-/** 未打开回放时跳过详情请求。 */
-async function readRun(id?: string) {
-  return id ? fetchWorkflowRunDetail(id) : null
-}
 
 /** 工作流目录和运行历史共用仓库筛选。 */
 function Workspace() {
   const { params, update, repo } = useDirectoryRoute()
   const [refresh, reload] = useState(0)
-  const { definitions, capabilities, repositories } = useWorkflowDirectory(repo, refresh)
+  const { definitions, capabilities, repositories } = useWorkflowDirectory(repo, refresh, true)
   const runs = useResource(fetchWorkflowRuns, repo || undefined, refresh)
   const runId = params.get("run") || ""
   const detail = useResource(readRun, runId, refresh)
@@ -51,7 +50,7 @@ function Workspace() {
   const entries = directory.filter(({ definition: f }) =>
     includesTerms(query, [
       f.id,
-      workflowName(f.id),
+      workflowName(flowKey(f)),
       f.revision,
       ...f.nodes.flatMap((n) => [n.id, n.name, n.capability]),
     ])
@@ -59,26 +58,36 @@ function Workspace() {
   const records = (runs?.value ?? []).filter(
     (row) =>
       (!state || row.state === state) &&
-      (!filter || row.workflow_id === filter) &&
-      (!issue || String(row.issue_number) === issue) &&
+      (!filter || runKey(row) === filter) &&
+      (!issue || String(row.display_issue_number ?? row.issue_number) === issue) &&
       includesTerms(query, [
         row.run_id,
         row.workflow_id,
-        workflowName(row.workflow_id),
+        workflowName(runKey(row)),
         row.repository_id,
-        row.issue_number ? "#" + row.issue_number : "独立运行",
+        (row.display_issue_number ?? row.issue_number)
+          ? "#" + (row.display_issue_number ?? row.issue_number)
+          : "独立运行",
         stateName(row.state),
       ])
   )
-  const active = directory.find((entry) => entry.definition.id === flowId)
-  const close = { compare: "", base: "", target: "", flow: "", node: "", run: "", execution: "" }
+  const active = directory.find((entry) => flowKey(entry.definition) === flowId)
+  const close = {
+    compare: "",
+    base: "",
+    target: "",
+    flow: "",
+    node: "",
+    run: "",
+    execution: "",
+  }
   const filters = { state: "", workflow: "", issue: "", search: "" }
   const current =
     run &&
     directory.find(
       (entry) =>
-        entry.definition.id === run.run.workflow_id &&
-        (repo === run.run.repository_id || entry.source === "builtin")
+        flowKey(entry.definition) === runKey(run.run) &&
+        (repo === run.run.repository_id || entry.source !== "repository")
     )?.definition
   const showing = !!(runId || flowId)
   const showHistory = (id: string) => update({ ...close, ...filters, tab: "runs", workflow: id }, true)
@@ -100,6 +109,7 @@ function Workspace() {
         ))}
       </ConsoleSectionTabs>
       <ConsoleToolbar>
+        <TimelineReturn />
         {showing ? (
           <Button size="sm" variant="outline" onClick={() => update(close, true)}>
             ← 返回{history ? "运行历史" : "工作流"}
@@ -130,8 +140,8 @@ function Workspace() {
                   {[
                     ...new Set([
                       filter,
-                      ...directory.map((e) => e.definition.id),
-                      ...(runs?.value ?? []).map((r) => r.workflow_id),
+                      ...directory.map((e) => flowKey(e.definition)),
+                      ...(runs?.value ?? []).map(runKey),
                     ]),
                   ]
                     .filter(Boolean)
@@ -198,7 +208,10 @@ function Workspace() {
             <div className="flex flex-wrap gap-3 text-sm">
               <strong>{stateName(run.run.state)}</strong>
               <span>
-                {run.run.repository_id} · {run.run.issue_number ? "#" + run.run.issue_number : "独立运行"}
+                {run.run.repository_id} ·{" "}
+                {(run.run.display_issue_number ?? run.run.issue_number)
+                  ? "#" + (run.run.display_issue_number ?? run.run.issue_number)
+                  : "独立运行"}
               </span>
               <code className="break-all">{run.run.run_id}</code>
               <span>{formatLocalDateTime(run.run.created_at)}</span>
@@ -206,14 +219,13 @@ function Workspace() {
             {current ? (
               <Changes current={current} frozen={run.run.frozen_definition} />
             ) : (
-              <p className="text-sm text-muted-foreground">
-                当前范围没有可对比的定义，仍可查看运行时快照。
-              </p>
+              <p className="text-sm text-muted-foreground">当前范围没有可对比的定义，仍可查看运行时快照。</p>
             )}
             <WorkflowView
               key={JSON.stringify([runId, params.get("execution")])}
               initialExecution={params.get("execution")}
               flow={run.run.frozen_definition}
+              openRun={(run) => update({ ...close, run }, true)}
               detail={run}
               selected={params.get("node") ?? ""}
               select={(node) => update({ node })}
@@ -241,6 +253,8 @@ function Workspace() {
             <WorkflowView
               key={flowId}
               flow={active.definition}
+              directory={directory.map((entry) => entry.definition)}
+              openFlow={(flow) => update({ ...close, flow }, true)}
               selected={params.get("node") ?? ""}
               select={(node) => update({ node })}
               capabilities={available}
@@ -275,33 +289,45 @@ function Workspace() {
                         <tr key={row.run_id}>
                           <td>
                             <button onClick={() => update({ run: row.run_id }, true)}>
-                              {workflowName(row.workflow_id)}
+                              {workflowName(runKey(row))}
                               <small>{row.run_id}</small>
                             </button>
                           </td>
                           <td>{row.repository_id}</td>
-                          <td>{row.issue_number ? "#" + row.issue_number : "独立运行"}</td>
+                          <td>
+                            {(row.display_issue_number ?? row.issue_number)
+                              ? "#" + (row.display_issue_number ?? row.issue_number)
+                              : "独立运行"}
+                          </td>
                           <td>{stateName(row.state)}</td>
                           <td className="whitespace-nowrap">{formatLocalDateTime(row.created_at)}</td>
                         </tr>
                       ))
                     : entries.map(({ definition: f, source }) => {
-                        const open = () => update({ flow: f.id }, true)
+                        const open = () => update({ flow: flowKey(f) }, true)
                         return (
-                          <tr key={f.id}>
+                          <tr key={flowKey(f)}>
                             <td>
                               <button onClick={open}>
-                                <b>{workflowName(f.id)}</b>
-                                {workflowName(f.id) !== f.id && <small>{f.id}</small>}
+                                <b>{workflowName(flowKey(f))}</b>
+                                {workflowName(flowKey(f)) !== f.id && <small>{f.id}</small>}
                               </button>
                             </td>
-                            <td>{source === "builtin" ? "内置" : "仓库"}</td>
+                            <td>
+                              {source === "system"
+                                ? ["commit-stages", "publication"].includes(f.id)
+                                  ? "系统子流程"
+                                  : "系统流程"
+                                : source === "builtin"
+                                  ? "内置模板"
+                                  : "仓库"}
+                            </td>
                             <td title={f.revision}>{revisionLabel(f.revision)}</td>
                             <td>{f.nodes.length}</td>
                             <td>
-                              <button onClick={() => showHistory(f.id)}>
+                              <button onClick={() => showHistory(flowKey(f))}>
                                 {runs?.value
-                                  ? runs.value.filter((r) => r.workflow_id === f.id).length + " 次"
+                                  ? runs.value.filter((r) => runKey(r) === flowKey(f)).length + " 次"
                                   : "—"}
                               </button>
                             </td>
@@ -309,7 +335,7 @@ function Workspace() {
                               <button onClick={open}>流程图</button>{" "}
                               <button
                                 className="ml-2"
-                                onClick={() => update({ flow: f.id, compare: "1" }, true)}
+                                onClick={() => update({ flow: flowKey(f), compare: "1" }, true)}
                               >
                                 版本对比
                               </button>

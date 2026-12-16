@@ -145,3 +145,61 @@ test('工作流尝试只列出本次真实调用，保留重试且不跳转到�
   await expect(page.getByText('inv-real-2')).toHaveCount(0)
   await expect(page.locator('a[href*="invocation=workflow"]')).toHaveCount(0)
 })
+
+test('主画布可同时展开两个子流程，节点契约使用各自的定义', async ({ page }) => {
+  const stage = (id: string) => ({ ...start, id, name: id, capability: 'delivery.' + id })
+  const chain = (id: string, ids: string[]) => ({
+    source: 'system', definition: {
+      id, nodes: ids.map(stage), revision: 'v1',
+      edges: ids.slice(1).map((target, i) => ({ source: ids[i], target, on_result: 'passed' })),
+    },
+  })
+  const root = chain('delivery', ['claim', 'prepare', 'reuse', 'implement', 'publish'])
+  root.definition.nodes.push(stage('existing'))
+  root.definition.edges.push({ source: 'reuse', target: 'existing', on_result: 'reuse' })
+  const workflows = [
+    root,
+    chain('commit-stages', ['prepare', 'implement', 'check', 'prd', 'evidence', 'commit', 'verifier']),
+    chain('publication', ['push', 'review', 'publish']),
+  ]
+  // 画布缩放和子图平移后，跨组连线两端必须落在真实节点边缘。
+  async function expectConnected(edge: string, source: string, target: string) {
+    const gaps = await page.locator(`[data-edge="${edge}"] > path`).evaluate((path, selectors) => {
+      const wire = path as SVGPathElement
+      return selectors.map((selector, index) => {
+        const point = wire.getPointAtLength(index * wire.getTotalLength()).matrixTransform(wire.getScreenCTM()!)
+        const box = document.querySelector(selector)!.getBoundingClientRect()
+        const dx = Math.abs(point.x - box.x - box.width / 2) - box.width / 2
+        const dy = Math.abs(point.y - box.y - box.height / 2) - box.height / 2
+        return Math.abs(Math.max(dx, dy))
+      })
+    }, [source, target])
+    expect(Math.max(...gaps)).toBeLessThan(1)
+  }
+  const entry = '.inline-flow[data-branch="implement"] [aria-label="prepare"] .graph-box'
+  const exit = '.inline-flow[data-branch="implement"] [aria-label="verifier"] .graph-box'
+  const push = '.inline-flow[data-branch="publish"] [aria-label="push"] .graph-box'
+  await page.route('**/agent-runner/workflows*', route => route.fulfill({ json: { workflows } }))
+  await page.goto('/app/workflows/?flow=system%3Adelivery')
+  const original = page.url()
+  const development = page.getByRole('button', { name: 'AI 开发与验证', exact: true })
+  await development.click()
+  await expect(development).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('.graph-block[data-branch="implement"]')).toHaveCount(0)
+  await expectConnected('reuse-implement', '[aria-label="reuse"] .graph-box', entry)
+  await expectConnected('implement-publish', exit, '.graph-block[data-branch="publish"] .graph-box')
+  await page.getByRole('button', { name: '代码审核与发布', exact: true }).press('Enter')
+  await expect(page.locator('.inline-flow')).toHaveCount(2)
+  await expectConnected('implement-publish', exit, push)
+  await page.getByRole('button', { name: 'check', exact: true }).click()
+  await expect(page.getByRole('dialog')).toContainText('delivery.check')
+  await page.keyboard.press('Escape')
+  await development.click()
+  await expect(page.locator('.inline-flow')).toHaveCount(1)
+  await expectConnected('implement-publish', '.graph-block[data-branch="implement"] .graph-box', push)
+  await page.getByRole('button', { name: /收起子流程/ }).click()
+  await expect(page.locator('.inline-flow')).toHaveCount(0)
+  await expectConnected('implement-publish', '.graph-block[data-branch="implement"] .graph-box',
+    '.graph-block[data-branch="publish"] .graph-box')
+  await expect(page).toHaveURL(original)
+})

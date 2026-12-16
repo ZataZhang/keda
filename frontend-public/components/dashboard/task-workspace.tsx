@@ -27,7 +27,9 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
   const [expanded, setExpanded] = useState(false)
   const [target, setTarget] = useState<{
     key: string
-    invocation: string
+    invocation?: string
+    event?: string
+    top?: number
   } | null>(null)
   const [panel, select] = useState<TaskPanel>("执行过程")
   const [visible, setVisible] = useState<RuntimeTaskEntry[]>([])
@@ -60,7 +62,8 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
       const view = url.searchParams.get("view")
       if (view === "table" || view === "split") {
         setSplit(view === "split")
-        if (view === "table" && !url.searchParams.has("task")) choose(null)
+        // TaskJump 可能已消费任务编号，仍有面板定位请求时保留该任务。
+        if (view === "table" && !url.searchParams.has("task") && !url.searchParams.has("panel")) choose(null)
       }
       const requested = url.searchParams.get("panel")
       const destinations = new Map<string, TaskPanel>([
@@ -74,14 +77,20 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
       if (destination) {
         setExpanded(requested !== "overview")
         const invocation = url.searchParams.get("invocation")
+        const event = url.searchParams.get("timelineEvent")
+        const top = parseInt(url.searchParams.get("timelineTop") ?? "", 10)
         setTarget(
-          invocation
+          invocation || event
             ? {
                 key: url.searchParams.get("task") ?? url.searchParams.get("logTask") ?? "",
-                invocation,
+                invocation: invocation || undefined,
+                event: event || undefined,
+                top: Number.isFinite(top) && top >= 0 ? top : undefined,
               }
             : null
         )
+        url.searchParams.delete("timelineEvent")
+        url.searchParams.delete("timelineTop")
         url.searchParams.delete("invocation")
         url.searchParams.delete("logTask")
         select(destination)
@@ -215,7 +224,7 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
         selected.started_at,
       ])}
       task={selected}
-      invocation={target?.key === runtimeTaskKey(selected) ? target.invocation : undefined}
+      timelineTarget={target?.key === taskId ? target : undefined}
       panel={panel}
       select={select}
     >
@@ -302,7 +311,11 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
             {selected ? (
               <>
                 {navigation}
-                <div key={runtimeTaskKey(selected)} className="min-h-0 flex-1 overflow-auto">
+                <div
+                  data-task-scroll="overview"
+                  key={runtimeTaskKey(selected)}
+                  className="min-h-0 flex-1 overflow-auto"
+                >
                   {inspector}
                 </div>
               </>
@@ -331,7 +344,11 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
               <SheetDescription>任务状态、阶段说明与实时输出</SheetDescription>
             </SheetHeader>
             <div className="pr-10">{navigation}</div>
-            <div key={runtimeTaskKey(selected)} className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div
+              data-task-scroll="timeline"
+              key={runtimeTaskKey(selected)}
+              className="min-h-0 flex-1 overflow-y-auto p-4"
+            >
               {inspector}
             </div>
           </SheetContent>

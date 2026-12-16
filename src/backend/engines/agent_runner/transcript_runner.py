@@ -90,7 +90,9 @@ class SubprocessTranscriptRunner:
             output_sink=output_sink,
             display_sink=display_sink,
         )
-        return protocol.relay(request)
+        from backend.infrastructure.agent_usage_runtime import run_with_usage
+
+        return run_with_usage(invocation.agent_name, cwd, lambda: protocol.relay(request))
 
 
 def create_transcript_runner(

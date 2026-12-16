@@ -33,6 +33,7 @@ from backend.core.shared.models import product_identity
 from backend.core.shared.models.agent_stall import AttemptOwnership, StallCancelOutcome
 from backend.core.shared.models.agent_runner_execution import CommandResult as CommandResult
 from backend.infrastructure.agent_model_config_snapshot import observe_process_model_config
+from backend.infrastructure.agent_usage_runtime import custom_usage_active
 from backend.infrastructure.agent_stream_usage import (
     StreamUsageCollector,
     _attach_stream_observations,
@@ -385,13 +386,24 @@ class SubprocessRunner:
         usage_collector: StreamUsageCollector | None = None
         if output_protocol is not None:
             usage_collector = StreamUsageCollector()
-        if output_protocol == CLAUDE_STREAM_JSON_PROTOCOL_ID:
+        custom_stream = (
+            custom_usage_active()
+            and not capture_output
+            and input_text is None
+            and output_protocol == PLAIN_PROTOCOL_ID
+        )
+        if output_protocol == CLAUDE_STREAM_JSON_PROTOCOL_ID or custom_stream:
             completed = run_filtered_claude_stream(
                 command,
                 cwd=cwd,
                 timeout=timeout,
                 inactivity_timeout=inactivity_timeout,
                 collect_stdout=True,
+                **(
+                    {"line_renderer": lambda line: line, "display_sink": output_sink}
+                    if custom_stream
+                    else {}
+                ),
                 label=label,
                 output_sink=output_sink,
                 usage_collector=usage_collector,
@@ -542,6 +554,7 @@ class SubprocessRunner:
             )
         if usage_collector is not None and output_protocol != CLAUDE_STREAM_JSON_PROTOCOL_ID:
             usage_collector.observe_text(stdout)
+            # 部分执行器把续传 ID 写进 stderr。自定义用量另从独立 stdout 取值。
             usage_collector.observe_text(stderr)
         token_usage = usage_collector.usage if usage_collector is not None else None
         reported_model = usage_collector.reported_model if usage_collector is not None else None

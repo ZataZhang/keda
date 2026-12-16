@@ -202,6 +202,8 @@ TOML 预览，`--write` 才写入全局配置。注册完先看 `kc agent list` 
 <name>` 把它选进生命周期阶段——两个命令的落点与手改 `config.toml` 完全相同，不引入第二份配置。
 可用性与阶段选择的完整口径见 [Agent Runner 使用指南](agent-runner.md#agent-availability)。
 
+注册后可用 `kc agent usage` 设定全局 `[agent_runner.usage_rules.<name>]`。可从标准输出或本机会话提取用量，支持离线试算。参见[用 CLI 配置 Token 采集](agent-runner.md#agent-usage)。
+
 ### 模型参数模板与命名预设
 
 - 注册块新增 `model_args` / `reasoning_effort_args`：声明该 agent 的模型与推理档 flag 语法

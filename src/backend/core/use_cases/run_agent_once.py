@@ -755,7 +755,11 @@ def run_agent_with_prompt(
         def _run_attempt() -> CommandResult:
             try:
                 with browser_host_session(worktree_path, enabled=browser_enabled):
-                    return process_runner.run(**run_kwargs)
+                    from backend.core.use_cases.agent_runner_factory import run_with_usage
+
+                    return run_with_usage(
+                        agent_name, worktree_path, lambda: process_runner.run(**run_kwargs)
+                    )
             except FileNotFoundError as exc:
                 # 进程边界兜底：PATH 的判定权留给 claim 之前的门禁与用户可见的
                 # ``kc agent setup``，这里只在真实起跑失败时把阶段、用途与可执行文件名

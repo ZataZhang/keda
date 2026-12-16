@@ -1,6 +1,6 @@
 "use client"
-import { useState } from "react"
-import { Bot, Wrench, Hourglass } from "lucide-react"
+import { type ReactNode, useId, useState } from "react"
+import { Bot, Wrench, Hourglass, Layers, ChevronDown, ChevronRight } from "lucide-react"
 import type { WorkflowDefinitionView } from "@/lib/api/types"
 import {
   layoutWorkflowDefinition,
@@ -43,6 +43,8 @@ function autoWire(edge: Transition, positions: Positions, route: WorkflowEdgeLay
   ]
 }
 const results: Record<string, string> = {
+  retry: "重试",
+  reuse: "复用",
   claimed: "已认领",
   success: "成功",
   passed: "通过",
@@ -114,11 +116,12 @@ const lanes: Record<string, Wire> = {
   "repair_pr-wait_for_ci": ["M137 578V660H735V578", 359, 660, "return"],
 }
 /** 内置布局优先使用预留的回路通道。 */
-function lineFor(edge: Transition, positions: Positions): Wire {
+function lineFor(edge: Transition, positions: Positions, routes = lanes): Wire {
   const [x, y] = positions[edge.source],
     [tx, ty] = positions[edge.target]
-  const manual = lanes[edge.source + "-" + edge.target]
+  const manual = routes[edge.source + "-" + edge.target]
   if (manual) return manual
+  if (x !== tx && y !== ty) return autoWire(edge, positions, { edgeIndex: 0, route: "main", labelOffsetY: 0 })
   if (x === tx)
     return [
       "M" + (x + width / 2) + " " + (y + height) + "V" + ty,
@@ -136,28 +139,139 @@ function lineFor(edge: Transition, positions: Positions): Wire {
   ]
 }
 
+// 系统交付图采用紧凑列距，开发子图折行并给每条返修边预留独立通道。
+const stageLayouts: Record<string, { positions: Positions; view: number[]; routes: Record<string, Wire> }> = {
+  delivery: {
+    positions: {
+      claim: [22, 97],
+      prepare: [278, 97],
+      reuse: [534, 97],
+      existing: [790, 22],
+      implement: [790, 172],
+      publish: [1046, 97],
+    },
+    view: [1262, 274],
+    routes: {},
+  },
+  "commit-stages": {
+    positions: {
+      prepare: [24, 106],
+      implement: [302, 106],
+      check: [580, 106],
+      prd: [858, 106],
+      evidence: [858, 308],
+      commit: [580, 308],
+      verifier: [302, 308],
+    },
+    view: [1076, 412],
+    routes: {
+      "implement-implement": ["M336 106V76H387V106", 361, 76, "return"],
+      "check-implement": ["M677 106V48H428V106", 552, 48, "return"],
+      "prd-implement": ["M955 106V20H468V106", 772, 20, "return"],
+      "evidence-implement": ["M895 308V218H468V186", 760, 218, "return"],
+      "commit-implement": ["M677 308V249H428V186", 552, 249, "return"],
+      "verifier-implement": ["M362 308V186", 362, 249, "return"],
+    },
+  },
+  publication: {
+    positions: { push: [24, 24], review: [302, 24], publish: [580, 24] },
+    view: [798, 128],
+    routes: {},
+  },
+}
+
+export type DiagramBranch = {
+  expanded: boolean
+  toggle: () => void
+  content: ReactNode
+}
+
+const headerHeight = 48
+
+/** 把展开组占用的空间和入口、出口一起纳入主图布局。坐标均为同一画布的逻辑像素。 */
+function expandedDelivery(develop: boolean, publish: boolean): (typeof stageLayouts)[string] {
+  const commit = stageLayouts["commit-stages"]
+  const release = stageLayouts.publication
+  const left = 88,
+    rail = 40,
+    top = 180
+  const entryX = left + commit.positions.prepare[0]
+  const entryY = top + headerHeight + commit.positions.prepare[1] + height / 2
+  const exitX = develop ? left + commit.positions.verifier[0] : 366
+  const exitY = develop ? top + headerHeight + commit.positions.verifier[1] + height / 2 : top + height / 2
+  const releaseTop = top + (develop ? headerHeight + commit.view[1] : height) + 52
+  const targetX = left + release.positions.push[0]
+  const targetY = releaseTop + (publish ? headerHeight + release.positions.push[1] : 0) + height / 2
+  const reuseX = 644 + width / 2
+  return {
+    positions: {
+      claim: [left, 24],
+      prepare: [366, 24],
+      reuse: [644, 24],
+      existing: [922, 24],
+      implement: [develop ? left : exitX, top],
+      publish: [publish ? left : targetX, releaseTop],
+    },
+    view: [left + commit.view[0] + 24, releaseTop + (publish ? headerHeight + release.view[1] : height) + 24],
+    routes: {
+      "reuse-implement": develop
+        ? [`M${reuseX} 104V142H${rail}V${entryY}H${entryX}`, 492, 142, "main"]
+        : [`M${reuseX} 104V${exitY}H${exitX + width}`, 650, exitY, "main"],
+      "implement-publish": [
+        `M${exitX} ${exitY}H${rail}V${targetY}H${targetX}`,
+        rail,
+        (exitY + targetY) / 2,
+        "main",
+      ],
+    },
+  }
+}
+
 const paths = { main: "主路径", branch: "异常分支", return: "回到上游" }
 /** 用定义中的节点和条件绘图，记录仅影响回放高亮。 */
 export function WorkflowDiagram({
   flow,
   open,
   replay,
+  branches,
+  embedded,
 }: {
   flow: WorkflowDefinitionView
   open: (id: string) => void
   replay?: Playback
+  branches?: Map<string, DiagramBranch>
+  embedded?: boolean
 }) {
   const [focus, highlight] = useState("")
-  const compact = layout[flow.id]
+  const markerPrefix = useId()
+  const develop = !!branches?.get("implement")?.expanded
+  const publish = !!branches?.get("publish")?.expanded
+  const stage =
+    flow.id === "delivery" && (develop || publish)
+      ? expandedDelivery(develop, publish)
+      : flow.nodes.every((n) => n.capability.startsWith("delivery.")) && Object.hasOwn(stageLayouts, flow.id)
+        ? stageLayouts[flow.id]
+        : undefined
+  const compact = stage?.positions ?? layout[flow.id]
+  const groups = flow.nodes.flatMap((node) => {
+    const branch = branches?.get(node.id)
+    if (!branch?.expanded) return []
+    const child = stageLayouts[node.id === "implement" ? "commit-stages" : "publication"]
+    const [x, y] = compact[node.id]
+    return [{ id: node.id, x, y, w: child.view[0], h: child.view[1] + headerHeight, branch }]
+  })
   const fixed =
-    Object.hasOwn(layout, flow.id) &&
+    (stage !== undefined || Object.hasOwn(layout, flow.id)) &&
     flow.nodes.length === Object.keys(compact).length &&
     flow.nodes.every((n) => Object.hasOwn(compact, n.id)) &&
     flow.edges.every((edge) => {
       const [x, y] = compact[edge.source],
         [tx, ty] = compact[edge.target]
       return (
-        Object.hasOwn(lanes, edge.source + "-" + edge.target) ||
+        (stage
+          ? Object.hasOwn(stage.routes, edge.source + "-" + edge.target)
+          : Object.hasOwn(lanes, edge.source + "-" + edge.target)) ||
+        (stage && tx > x && tx - x <= 280 && Math.abs(ty - y) < height) ||
         (y === ty && Math.abs(x - tx) <= 310) ||
         (x === tx && ty > y && ty - y <= 240)
       )
@@ -166,7 +280,7 @@ export function WorkflowDiagram({
   const positions: Positions = auto
     ? Object.fromEntries([...auto.positions].map(([id, p]) => [id, [p.x, p.y]]))
     : compact
-  const view = auto ? [auto.width, auto.height] : [1440, flow.id === "delivery" ? 866 : 700]
+  const view = auto ? [auto.width, auto.height] : (stage?.view ?? [1440, flow.id === "delivery" ? 866 : 700])
   const links = new Map<string, Transition & { outcomes: string[]; index: number }>()
   for (const [index, edge] of flow.edges.entries()) {
     const key = transitionKey(edge.source, edge.target)
@@ -182,17 +296,29 @@ export function WorkflowDiagram({
   return (
     <svg
       viewBox={"0 0 " + view.join(" ")}
-      style={{
-        minWidth: auto ? `calc(${Math.max(420, auto.width * 0.75)}px * var(--board-scale, 1))` : undefined,
-      }}
-      className="topology-map"
+      y={embedded ? headerHeight : undefined}
+      width={embedded ? view[0] : undefined}
+      height={embedded ? view[1] : undefined}
+      style={
+        embedded
+          ? undefined
+          : {
+              minWidth:
+                fixed && stage
+                  ? `calc(${view[0] * 0.69}px * var(--board-scale, 1))`
+                  : auto
+                    ? `calc(${Math.max(420, auto.width * 0.75)}px * var(--board-scale, 1))`
+                    : undefined,
+            }
+      }
+      className={embedded ? "embedded-map" : "topology-map"}
       aria-label={flow.id + "工作流"}
     >
       <defs>
         {Object.keys(paths).map((kind) => (
           <marker
             key={kind}
-            id={"arrow-" + kind}
+            id={markerPrefix + kind}
             markerUnits="userSpaceOnUse"
             markerWidth="10"
             markerHeight="10"
@@ -204,10 +330,13 @@ export function WorkflowDiagram({
           </marker>
         ))}
       </defs>
+      {groups.map(({ id, x, y, w, h }) => (
+        <rect key={id} data-branch={id} x={x} y={y} width={w} height={h} rx={14} className="group-frame" />
+      ))}
       {[...links].map(([key, edge]) => {
         const [d, x, centerY, kind] = auto
           ? autoWire(edge, positions, auto.edges[edge.index])
-          : lineFor(edge, positions)
+          : lineFor(edge, positions, stage?.routes)
         const y = edge.outcomes.length > 1 ? centerY - 18 : centerY
         const traced = replay?.path.has(key)
         const hot = traced || focus === edge.source || focus === edge.target
@@ -223,6 +352,7 @@ export function WorkflowDiagram({
         return (
           <g
             key={key}
+            data-edge={edge.source + "-" + edge.target}
             className={"wire " + kind + (traced ? " traced" : "")}
             opacity={focus && !hot ? 0.36 : replay && !hot ? 0.32 : 1}
           >
@@ -233,7 +363,7 @@ export function WorkflowDiagram({
               stroke="currentColor"
               strokeWidth={hot ? 3 : 1.8}
               strokeLinejoin="round"
-              markerEnd={"url(#arrow-" + kind + ")"}
+              markerEnd={"url(#" + markerPrefix + kind + ")"}
             />
             <rect x={x - size / 2} y={y - 11} width={size} height="22" rx="5" />
             <text x={x} y={y + 5} textAnchor="middle" fill="currentColor">
@@ -243,12 +373,33 @@ export function WorkflowDiagram({
         )
       })}
       {flow.nodes.map((node) => {
+        const group = groups.find((group) => group.id === node.id)
+        if (group)
+          return (
+            <g
+              key={node.id}
+              data-branch={node.id}
+              className="inline-flow"
+              transform={`translate(${group.x} ${group.y})`}
+            >
+              {group.branch.content}
+            </g>
+          )
         const [x, y] = positions[node.id]
         const recorded = replay?.nodes.get(node.id)
         const upcoming = !recorded && replay?.steps.find((step) => step.node === node.id)
         const available = recorded || upcoming
         const selected = replay?.current.node === node.id
-        const Icon = { agent: Bot, tool: Wrench, wait: Hourglass }[node.kind]
+        const branch = branches?.get(node.id)
+        const activate = () => {
+          if (available) replay?.jump(available.index)
+          if (branch) {
+            highlight("")
+            branch.toggle()
+          } else if (!available) open(node.id)
+        }
+        const Chevron = branch?.expanded ? ChevronDown : ChevronRight
+        const Icon = branch ? Layers : { agent: Bot, tool: Wrench, wait: Hourglass }[node.kind]
         return (
           <g
             className={
@@ -256,6 +407,8 @@ export function WorkflowDiagram({
               node.kind +
               (replay ? (recorded ? " recorded state-" + recorded.status : " unknown") : "")
             }
+            data-branch={branch ? node.id : undefined}
+            aria-expanded={branch?.expanded}
             aria-current={selected ? "step" : undefined}
             key={node.id}
             transform={"translate(" + x + " " + y + ")"}
@@ -267,19 +420,25 @@ export function WorkflowDiagram({
             onMouseLeave={() => highlight("")}
             onFocus={() => highlight(node.id)}
             onBlur={() => highlight("")}
-            onClick={() => (available ? replay?.jump(available.index) : open(node.id))}
+            onClick={activate}
             onKeyDown={(e) => {
               if (["Enter", " "].includes(e.key)) {
                 e.preventDefault()
-                if (available) replay?.jump(available.index)
-                else open(node.id)
+                activate()
               }
             }}
           >
             <rect width={width} height={height} rx="10" className="graph-box" />
             <rect x="13" y="13" width="28" height="28" rx="7" className="kind-tile" />
             <Icon x="18" y="18" width="18" height="18" />
-            <text x="48" y="33" className="graph-title">
+            {branch && <Chevron x="164" y="19" width="18" height="18" />}
+            <text
+              x="48"
+              y="33"
+              className="graph-title"
+              textLength={stage && node.name.length > 9 ? 136 : undefined}
+              lengthAdjust="spacingAndGlyphs"
+            >
               {short(node.name, 12)}
             </text>
             <text x="15" y="62" className="graph-key">
@@ -289,12 +448,16 @@ export function WorkflowDiagram({
                   ? upcoming
                     ? "尚未回放"
                     : "无记录"
-                  : short(node.id, 22)}
+                  : branch
+                    ? branch.expanded
+                      ? "收起子流程"
+                      : "展开子流程"
+                    : short(node.id, 22)}
             </text>
           </g>
         )
       })}
-      {fixed && flow.id === "delivery" && !replay && (
+      {fixed && !stage && flow.id === "delivery" && !replay && (
         <g transform="translate(45 259)">
           <text className="graph-caption" y="0">
             路径说明
@@ -305,7 +468,7 @@ export function WorkflowDiagram({
                 d="M0 0H50"
                 stroke="currentColor"
                 strokeWidth="2"
-                markerEnd={"url(#arrow-" + key + ")"}
+                markerEnd={"url(#" + markerPrefix + key + ")"}
               />
               <text x="68" y="5" className="graph-note">
                 {label}

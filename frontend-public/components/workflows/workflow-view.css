@@ -145,3 +145,31 @@
     font-family: monospace;
   }
 }
+
+.workflow-board {
+  & .delivery-canvas {
+    min-width: calc(871px * var(--board-scale, 1));
+  }
+  & [data-branch="implement"] {
+    --group-color: var(--primary);
+  }
+  & [data-branch="publish"] {
+    --group-color: var(--wait);
+  }
+  & .graph-block[data-branch]:not(.recorded),
+  & .inline-flow button[aria-expanded] {
+    color: var(--group-color);
+  }
+  & .graph-block[data-branch]:not(.recorded) .graph-box {
+    stroke: var(--group-color);
+    fill: color-mix(in srgb, var(--group-color) 5%, var(--card));
+  }
+  & .graph-block[aria-expanded="true"] .graph-box {
+    stroke-width: 3;
+  }
+  & .group-frame {
+    stroke: var(--group-color);
+    stroke-width: 1.5;
+    fill: color-mix(in srgb, var(--group-color) 5%, var(--background));
+  }
+}

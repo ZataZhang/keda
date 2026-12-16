@@ -23,6 +23,7 @@ from backend.core.shared.models.agent_runner import CommandResult
 from backend.engines.agent_runner.output_protocols.structured_json_lines import (
     relay_structured_json_lines,
 )
+from backend.infrastructure.agent_usage_runtime import capture_usage_line
 from backend.infrastructure.agent_stream_usage import StreamUsageCollector
 from backend.infrastructure.agent_model_config_snapshot import observe_relay_model_config
 from backend.infrastructure.logging.logger import logger
@@ -92,6 +93,7 @@ def _relay_events(
         if process.stdout is not None:
             for line in process.stdout:
                 # 原始行先交给用量采集器（渲染文本不是事件流，无法事后解析）。
+                capture_usage_line(line)
                 usage_collector.observe_line(line)
                 rendered_text = _render_line(line)
                 if rendered_text:

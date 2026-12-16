@@ -11,7 +11,7 @@ import {
 } from "@/components/backlog/prd-lifecycle-format";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { fetchRunExecutionDetails } from "@/lib/api/console";
+import { fetchRunExecutionDetails, type WorkflowStep } from "@/lib/api/console";
 import type { RuntimeTaskEntry, RunInvocationDetailEntry } from "@/lib/api/types";
 import { formatLocalDateTime } from "@/lib/utils";
 import { isDependencyWaitingRuntimeTask, isQueuedRuntimeTask } from "@/lib/runtime-task";
@@ -221,6 +221,7 @@ export function useTaskInvocations(task: RuntimeTaskEntry, historical: boolean, 
   const [invocationResult, setInvocationResult] = useState<{
     key: string;
     rows: RunInvocationDetailEntry[] | null;
+    steps?: WorkflowStep[] | null;
     error: string | null;
   } | null>(null);
   const { started_at: startedAt, finished_at: finishedAt, invocation_run_id: invocationRunId } = task;
@@ -233,10 +234,11 @@ export function useTaskInvocations(task: RuntimeTaskEntry, historical: boolean, 
   const invocations = currentResult?.rows ?? null;
   const invocationError = currentResult?.error ?? null;
   const liveInvocations = !historical && task.status === "running" && !finishedAt;
-  const hasRunWindow = Boolean(startedAt && (finishedAt || liveInvocations));
+  const pendingCheck = task.waiting_reason === "needs_reconciliation" && invocationRunId?.startsWith("workflow:");
+  const hasRunWindow = Boolean(startedAt && (finishedAt || liveInvocations || pendingCheck));
 
   useEffect(() => {
-    if (!invocationsOpen || !startedAt || (!finishedAt && !liveInvocations)) {
+    if (!invocationsOpen || !startedAt || !hasRunWindow) {
       return;
     }
     const controller = new AbortController();
@@ -255,6 +257,7 @@ export function useTaskInvocations(task: RuntimeTaskEntry, historical: boolean, 
           setInvocationResult({
             key: invocationKey,
             rows: details.invocations,
+            steps: details.workflow_steps,
             error: null,
           });
         }
@@ -279,6 +282,7 @@ export function useTaskInvocations(task: RuntimeTaskEntry, historical: boolean, 
     };
   }, [
     invocationsOpen,
+    hasRunWindow,
     liveInvocations,
     task.repo_id,
     task.issue_number,
@@ -288,5 +292,5 @@ export function useTaskInvocations(task: RuntimeTaskEntry, historical: boolean, 
     invocationKey,
   ]);
 
-  return { invocations, invocationError, hasRunWindow, startedAt };
+  return { invocations, invocationError, hasRunWindow, startedAt, steps: currentResult?.steps };
 }

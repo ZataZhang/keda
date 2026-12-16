@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from collections.abc import Sequence
@@ -109,12 +110,106 @@ WHERE w.run_id IS NULL AND r.invocation_run_id IS NULL
 """
 
 
-class InvocationEventStoreMixin:
+class WorkflowChildrenMixin:
+    """按交付引擎写入的根运行关系批量读取子运行。"""
+
+    def workflow_children(self, roots: Sequence[str]) -> dict[tuple[str, int, str], list[str]]:
+        """仅关联同仓库、同工单的内置子图，旧数据库没有工作流表时保持原查询。
+
+        Args:
+            roots: 不含账本前缀的根运行编号。
+
+        Returns:
+            仓库、工单和根运行对应的子运行编号。
+        """
+        children: dict[tuple[str, int, str], list[str]] = {}
+        if not roots:
+            return children
+        with self._connection() as connection:
+            if not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_runs'"
+            ).fetchone():
+                return children
+            # 引擎把所有子图直接挂在根运行上，不按时间窗口或工单号猜测父子关系。
+            for row in connection.execute(
+                """
+                SELECT p.repository_id, p.issue_number, p.run_id, c.run_id
+                FROM workflow_runs c JOIN workflow_runs p
+                  ON p.run_id = json_extract(c.trigger_inputs_json, '$.parent_run_id')
+                 AND p.repository_id = c.repository_id
+                 AND p.issue_number = json_extract(c.trigger_inputs_json, '$.issue_number')
+                WHERE c.issue_number IS NULL AND c.workflow_id IN ('commit-stages','publication')
+                  AND json_extract(c.invocation_overrides_json, '$.workflow_selection_source') = 'builtin_default'
+                  AND p.run_id IN (SELECT value FROM json_each(?))
+                ORDER BY c.created_at, c.run_id
+            """,
+                (json.dumps(list(roots)),),
+            ):
+                children.setdefault((row[0], row[1], row[2]), []).append(row[3])
+        return children
+
+
+class InvocationEventStoreMixin(WorkflowChildrenMixin):
     """为 :class:`SqliteConsoleStore` 补齐调用观测账本的读写方法。
 
     依赖宿主的 ``_connect()`` 与 ``_db_path`` 属性（鸭子类型，不引入继承耦合
     之外的状态）。
     """
+
+    def pending_workflow_checks(self, roots: Sequence[str]) -> set[tuple[str, int, str]]:
+        """返回待核对的运行身份，避免未收口的生命周期覆盖中断事实。
+
+        Args:
+            roots: 看板中仍显示活动的工作流编号。
+
+        Returns:
+            已进入待核对状态的仓库、工单及运行编号。
+        """
+        with self._connection() as connection:
+            return {
+                (row[0], row[1], row[2])
+                for row in connection.execute(
+                    "SELECT repository_id, issue_number, run_id FROM workflow_runs "
+                    "WHERE state='needs_reconciliation' AND issue_number IS NOT NULL "
+                    "AND run_id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(list(roots)),),
+                )
+            }
+
+    def workflow_steps(self, repo_id: str, issue_number: int, root: str) -> list[dict[str, object]]:
+        """只读取节点名称和时间状态，不把触发参数、提示词或运行配置带入时间线。
+
+        Args:
+            repo_id: 仓库编号。
+            issue_number: 当前工单号。
+            root: 本轮主运行编号。
+
+        Returns:
+            主运行及所属子图的节点尝试，未启动的待办不算执行记录。
+        """
+        children = self.workflow_children([root]).get((repo_id, issue_number, root), [])
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT r.run_id, r.workflow_id, r.created_at AS run_started_at,
+                       e.node_id, e.activation_index, e.execution_id,
+                       json_extract(n.value,'$.name') AS name, e.result,
+                       a.attempt_index, a.started_at, a.finished_at,
+                       CASE WHEN e.state='needs_reconciliation' AND (a.state='unknown' OR a.state IS NULL)
+                            THEN e.state ELSE coalesce(a.state,e.state) END AS state,
+                       e.updated_at, json_extract(e.checkpoint_json,'$.reconciliation_reason') AS reason
+                FROM workflow_runs r JOIN workflow_node_executions e USING (run_id)
+                JOIN json_each(r.frozen_definition_json, '$.nodes') n
+                  ON json_extract(n.value,'$.id') = e.node_id
+                LEFT JOIN workflow_node_attempts a USING (execution_id)
+                WHERE r.repository_id=? AND ((r.run_id=? AND r.issue_number=?)
+                    OR r.run_id IN (SELECT value FROM json_each(?)))
+                  AND (a.started_at IS NOT NULL OR e.state='needs_reconciliation')
+                ORDER BY coalesce(a.started_at,e.updated_at), e.rowid, a.attempt_index
+            """,
+                (repo_id, root, issue_number, json.dumps(children)),
+            )
+            return [dict(row) for row in rows]
 
     def append_invocation_event(self, event_record: InvocationEventRecord) -> bool:
         """追加一条调用观测事件，按 ``(run_id, event_key)`` 幂等；失败时抛出异常。"""
