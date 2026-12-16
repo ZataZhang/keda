@@ -1,6 +1,6 @@
 # PRD: 认领失效后安全交班，让仍在线的守护进程恢复无人接手的任务
 
-- GitHub Issue: https://github.com/ZataZhang/keda/issues/648
+- GitHub Issue: https://github.com/ZataZhang/keda/issues/652
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
