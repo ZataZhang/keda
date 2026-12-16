@@ -322,8 +322,17 @@ def test_interrupted_claim_without_agent_call(
 
 
 @pytest.mark.parametrize("legacy", [True, False])
-def test_publication_supervision_continuity(tmp_path: Path, legacy: bool) -> None:
+@pytest.mark.parametrize("retry_active", [True, False])
+def test_publication_supervision_continuity(
+    tmp_path: Path, legacy: bool, retry_active: bool
+) -> None:
     """监督修复推进提交后仍属于原 PR，重跑、其他分支和错误交接不得混入。"""
+    from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStatus
+    from backend.core.use_cases.runtime_task_observation import (
+        reconcile_newer_claim,
+        reconcile_workflow_checks,
+    )
+
     from backend.core.shared.models.workflow import WorkflowRun, WorkflowRunState
     from backend.core.use_cases.agent_runner_factory import load_delivery_steps
     from backend.core.use_cases.agent_runner_supervisor import supervision_graph
@@ -336,7 +345,14 @@ def test_publication_supervision_continuity(tmp_path: Path, legacy: bool) -> Non
         "pr-supervision": supervision_graph(),
     }
 
-    def save(key: str, kind: str, commit: str, **inputs: object) -> None:
+    def save(
+        key: str,
+        kind: str,
+        commit: str,
+        *,
+        state: WorkflowRunState = WorkflowRunState.SUCCEEDED,
+        **inputs: object,
+    ) -> None:
         at = f"2026-12-16T09:41:{key}+00:00"
         graph = graphs[kind]
         source = "publication_recovery" if kind == "pr-supervision" else "builtin_default"
@@ -348,7 +364,7 @@ def test_publication_supervision_continuity(tmp_path: Path, legacy: bool) -> Non
             revision=graph.revision,
             definition_digest="test",
             frozen_definition=graph,
-            state=WorkflowRunState.SUCCEEDED,
+            state=state,
             trigger_inputs={"issue_number": 652, **inputs},
             explicit_invocation_overrides={"workflow_selection_source": source},
             current_commit=commit,
@@ -373,7 +389,53 @@ def test_publication_supervision_continuity(tmp_path: Path, legacy: bool) -> Non
         external_id=653,
         **origin,
     )
-    save("07", "pr-supervision", "fixed", pr_branch="topic", external_id=653)
-    save("08", "delivery", "")
-    save("09", "pr-supervision", "base", pr_branch="topic", external_id=653)
-    assert store.workflow_children(["01", "08"]) == {("keda", 652, "01"): ["02", "06", "07"]}
+    history = SqliteConsoleStore(tmp_path / "timeline.db")
+    task = RuntimeTask(
+        repo_id="keda",
+        issue_number=652,
+        status=RuntimeTaskStatus.RUNNING,
+        started_at="2026-12-16T09:41:01+00:00",
+        invocation_run_id="workflow:01",
+        labels=("agent/supervising",),
+    )
+    save(
+        "07",
+        "pr-supervision",
+        "fixed",
+        state=WorkflowRunState.FAILED,
+        pr_branch="topic",
+        external_id=653,
+    )
+    (failed,) = reconcile_workflow_checks([task], history, set())
+    assert failed.status is RuntimeTaskStatus.FAILED
+    assert failed.finished_at == "2026-12-16T09:41:07+00:00"
+    assert failed.duration_seconds == 6
+    assert "PR 监督" in failed.status_reason
+    reclaimed = reconcile_newer_claim(
+        failed,
+        {
+            "claim_started_at": "2026-12-16T09:41:08+00:00",
+            "lease_updated_at": "2026-12-16T09:41:08+00:00",
+            "lease_ttl_seconds": 60,
+        },
+        reference_time=datetime.fromisoformat("2026-12-16T09:41:09+00:00"),
+    )
+    assert reclaimed.status is RuntimeTaskStatus.RUNNING
+    assert reclaimed.finished_at is None and reclaimed.invocation_run_id is None
+    save(
+        "08",
+        "pr-supervision",
+        "fixed",
+        state=WorkflowRunState.RUNNING if retry_active else WorkflowRunState.SUCCEEDED,
+        pr_branch="topic",
+        external_id=653,
+    )
+    assert reconcile_workflow_checks([task], history, set()) == [task]
+    if retry_active:
+        return
+    save("09", "delivery", "", state=WorkflowRunState.FAILED)
+    save("10", "pr-supervision", "base", pr_branch="topic", external_id=653)
+    assert store.workflow_children(["01", "09"]) == {("keda", 652, "01"): ["02", "06", "07", "08"]}
+    assert history.workflow_check_states(["01", "09"]) == {
+        ("keda", 652, "09"): ("failed", "2026-12-16T09:41:09+00:00", "delivery")
+    }

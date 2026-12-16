@@ -110,6 +110,64 @@ WHERE w.run_id IS NULL AND r.invocation_run_id IS NULL
 """
 
 
+_WORKFLOW_FAMILY_SQL = """
+WITH roots AS (
+    SELECT * FROM workflow_runs WHERE run_id IN (SELECT value FROM json_each(?))
+), direct AS (
+SELECT p.repository_id, p.issue_number, p.run_id AS root, c.run_id,
+       c.created_at, c.workflow_id, c.state, c.current_commit,
+       json_extract(c.trigger_inputs_json, '$.branch') AS branch,
+       p.created_at AS root_start, p.updated_at AS root_end,
+       p.workflow_id AS root_kind, p.state AS root_state
+FROM workflow_runs c JOIN roots p
+  ON p.run_id = json_extract(c.trigger_inputs_json, '$.parent_run_id')
+ AND p.repository_id = c.repository_id
+ AND p.issue_number = json_extract(c.trigger_inputs_json, '$.issue_number')
+WHERE c.issue_number IS NULL AND c.workflow_id IN ('commit-stages','publication','pr-supervision')
+  AND json_extract(c.invocation_overrides_json, '$.workflow_selection_source') = 'builtin_default'
+), supervision AS (
+    SELECT d.repository_id, d.issue_number, d.root, s.run_id, s.created_at,
+           json_extract(s.trigger_inputs_json, '$.external_id') AS pr,
+           json_extract(s.trigger_inputs_json, '$.delivery_run_id') AS origin,
+           d.current_commit AS published,
+           coalesce(json_extract(s.trigger_inputs_json, '$.published_head'),
+               (SELECT json_extract(e.outputs_json, '$.head_sha')
+                FROM workflow_node_executions e WHERE e.run_id=s.run_id
+                  AND e.node_id='supervisor' AND e.activation_index=1),
+               s.current_commit) AS initial_head
+    FROM direct d JOIN workflow_runs s
+      ON s.repository_id=d.repository_id AND s.issue_number=d.issue_number
+     AND s.workflow_id='pr-supervision'
+     AND json_extract(s.invocation_overrides_json, '$.workflow_selection_source')
+         = 'publication_recovery'
+     AND json_extract(s.trigger_inputs_json, '$.pr_branch')=d.branch
+     AND json_extract(s.trigger_inputs_json, '$.issue_number')=d.issue_number
+     AND json_type(s.trigger_inputs_json, '$.external_id')='integer'
+    WHERE d.workflow_id='publication' AND d.state='succeeded'
+      AND d.root_kind='delivery' AND d.root_state='succeeded'
+      AND NOT EXISTS (SELECT 1 FROM direct sub WHERE sub.root=d.root AND sub.workflow_id='pr-supervision')
+      AND d.branch<>'' AND s.created_at>=d.root_end
+      AND coalesce(json_extract(s.trigger_inputs_json, '$.delivery_run_id'), d.root)=d.root
+      AND NOT EXISTS (
+          SELECT 1 FROM workflow_runs newer
+          WHERE newer.repository_id=d.repository_id AND newer.issue_number=d.issue_number
+            AND newer.workflow_id='delivery' AND newer.run_id<>d.root
+            AND newer.created_at BETWEEN d.root_start AND s.created_at
+      )
+), handoff AS (
+    SELECT root, min(pr) AS pr, min(created_at) AS first_seen FROM supervision
+    WHERE pr>0 AND (origin=root OR (published<>'' AND initial_head=published))
+    GROUP BY root HAVING count(DISTINCT pr)=1
+), children AS (
+SELECT repository_id, issue_number, root, run_id, created_at FROM direct
+UNION
+SELECT s.repository_id, s.issue_number, s.root, s.run_id, s.created_at
+FROM supervision s JOIN handoff h USING (root, pr)
+WHERE s.created_at>=h.first_seen
+)
+"""
+
+
 class WorkflowChildrenMixin:
     """按交付引擎写入的根运行关系批量读取子运行。"""
 
@@ -132,59 +190,9 @@ class WorkflowChildrenMixin:
                 return children
             # 新运行按父子关系关联，旧版监督在主运行结束后独立接管。先核对发布分支与初始提交，再按同一 PR 接续。
             for row in connection.execute(
-                """
-                WITH direct AS (
-                SELECT p.repository_id, p.issue_number, p.run_id AS root, c.run_id,
-                       c.created_at, c.workflow_id, c.state, c.current_commit,
-                       json_extract(c.trigger_inputs_json, '$.branch') AS branch,
-                       p.created_at AS root_start, p.updated_at AS root_end,
-                       p.workflow_id AS root_kind, p.state AS root_state
-                FROM workflow_runs c JOIN workflow_runs p
-                  ON p.run_id = json_extract(c.trigger_inputs_json, '$.parent_run_id')
-                 AND p.repository_id = c.repository_id
-                 AND p.issue_number = json_extract(c.trigger_inputs_json, '$.issue_number')
-                WHERE c.issue_number IS NULL AND c.workflow_id IN ('commit-stages','publication','pr-supervision')
-                  AND json_extract(c.invocation_overrides_json, '$.workflow_selection_source') = 'builtin_default'
-                  AND p.run_id IN (SELECT value FROM json_each(?))
-                ), supervision AS (
-                    SELECT d.repository_id, d.issue_number, d.root, s.run_id, s.created_at,
-                           json_extract(s.trigger_inputs_json, '$.external_id') AS pr,
-                           json_extract(s.trigger_inputs_json, '$.delivery_run_id') AS origin,
-                           d.current_commit AS published,
-                           coalesce(json_extract(s.trigger_inputs_json, '$.published_head'),
-                               (SELECT json_extract(e.outputs_json, '$.head_sha')
-                                FROM workflow_node_executions e WHERE e.run_id=s.run_id
-                                  AND e.node_id='supervisor' AND e.activation_index=1),
-                               s.current_commit) AS initial_head
-                    FROM direct d JOIN workflow_runs s
-                      ON s.repository_id=d.repository_id AND s.issue_number=d.issue_number
-                     AND s.workflow_id='pr-supervision'
-                     AND json_extract(s.invocation_overrides_json, '$.workflow_selection_source')
-                         = 'publication_recovery'
-                     AND json_extract(s.trigger_inputs_json, '$.pr_branch')=d.branch
-                     AND json_extract(s.trigger_inputs_json, '$.issue_number')=d.issue_number
-                     AND json_type(s.trigger_inputs_json, '$.external_id')='integer'
-                    WHERE d.workflow_id='publication' AND d.state='succeeded'
-                      AND d.root_kind='delivery' AND d.root_state='succeeded'
-                      AND NOT EXISTS (SELECT 1 FROM direct sub WHERE sub.root=d.root AND sub.workflow_id='pr-supervision')
-                      AND d.branch<>'' AND s.created_at>=d.root_end
-                      AND coalesce(json_extract(s.trigger_inputs_json, '$.delivery_run_id'), d.root)=d.root
-                      AND NOT EXISTS (
-                          SELECT 1 FROM workflow_runs newer
-                          WHERE newer.repository_id=d.repository_id AND newer.issue_number=d.issue_number
-                            AND newer.workflow_id='delivery' AND newer.run_id<>d.root
-                            AND newer.created_at BETWEEN d.root_start AND s.created_at
-                      )
-                ), handoff AS (
-                    SELECT root, min(pr) AS pr, min(created_at) AS first_seen FROM supervision
-                    WHERE pr>0 AND (origin=root OR (published<>'' AND initial_head=published))
-                    GROUP BY root HAVING count(DISTINCT pr)=1
-                )
-                SELECT repository_id, issue_number, root, run_id, created_at FROM direct
-                UNION
-                SELECT s.repository_id, s.issue_number, s.root, s.run_id, s.created_at
-                FROM supervision s JOIN handoff h USING (root, pr)
-                WHERE s.created_at>=h.first_seen
+                _WORKFLOW_FAMILY_SQL
+                + """
+                SELECT * FROM children
                 ORDER BY created_at, run_id
             """,
                 (json.dumps(list(roots)),),
@@ -200,22 +208,34 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
     之外的状态）。
     """
 
-    def pending_workflow_checks(self, roots: Sequence[str]) -> set[tuple[str, int, str]]:
-        """返回待核对的运行身份，避免未收口的生命周期覆盖中断事实。
+    def workflow_check_states(
+        self, roots: Sequence[str]
+    ) -> dict[tuple[str, int, str], tuple[str, str, str]]:
+        """批量读取主运行及旧版发布交接后的最终状态。
 
         Args:
             roots: 看板中仍显示活动的工作流编号。
 
         Returns:
-            已进入待核对状态的仓库、工单及运行编号。
+            按仓库、工单和根运行编号索引的状态、更新时间与工作流名称。
         """
+        # 仅成功结束的旧主流程委托独立监督。新版子图可由父流程重试，以父流程为准。
         with self._connection() as connection:
             return {
-                (row[0], row[1], row[2])
+                (row[0], row[1], row[2]): (row[3], row[4], row[5])
                 for row in connection.execute(
-                    "SELECT repository_id, issue_number, run_id FROM workflow_runs "
-                    "WHERE state='needs_reconciliation' AND issue_number IS NOT NULL "
-                    "AND run_id IN (SELECT value FROM json_each(?))",
+                    _WORKFLOW_FAMILY_SQL
+                    + """
+                    SELECT r.repository_id, r.issue_number, r.run_id,
+                           w.state, w.updated_at, w.workflow_id
+                    FROM roots r JOIN workflow_runs w ON w.run_id = coalesce((
+                        SELECT c.run_id FROM children c JOIN workflow_runs s ON s.run_id=c.run_id
+                        WHERE c.root=r.run_id AND s.workflow_id='pr-supervision'
+                          AND s.issue_number IS NOT NULL
+                        ORDER BY c.created_at DESC, c.run_id DESC LIMIT 1
+                    ), r.run_id)
+                    WHERE r.issue_number IS NOT NULL AND w.state IN ('failed','needs_reconciliation')
+                    """,
                     (json.dumps(list(roots)),),
                 )
             }
