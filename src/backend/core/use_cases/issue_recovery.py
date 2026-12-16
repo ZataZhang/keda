@@ -17,7 +17,7 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.shared.models.workflow import WorkflowRun, WorkflowRunState, WorkflowNodeExecution
 from backend.core.use_cases import agent_runner_factory as factory
-from backend.core.use_cases.agent_runner_claim_arbitration import arbitrate_first_claim
+from backend.core.use_cases import agent_runner_claim_arbitration
 from backend.core.use_cases.agent_runner_claim_lease import (
     _latest_trusted_claim,
     classify_remote_lease,
@@ -245,7 +245,7 @@ class IssueRecovery:
                 or store.latest_issue_workflow(self.context.repo_id, issue.number) != run
             ):
                 raise RuntimeError("任务已由其他执行接手。")
-            bid = arbitrate_first_claim(
+            bid = agent_runner_claim_arbitration.arbitrate_first_claim(
                 issue_number=issue.number,
                 github_client=self.client,
                 config=config,

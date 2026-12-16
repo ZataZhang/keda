@@ -73,7 +73,7 @@ kc agent exec --agent demo --json "只回复 OK"
 
 - **init**：在目标 Git 仓库创建仓库本地 `.kedacode.toml` 配置
 - **labels sync**：在目标仓库创建或更新标准 labels（`agent/ready`、`agent/running`、`agent/supervising` 等）
-- **issue create**：从一个或多个 PRD Markdown 文件创建 GitHub Issue，**默认带上 `agent/ready` 直接进队列**（`--no-ready` 可只建 Issue 不排队），并默认在 ready 前发布 PRD；base branch 受保护时可显式用 `--publish-to-issue-branch` 发布到 `issue-<N>`，半完成发布可用 `--recover-issue <N>` 复用原 Issue；也可以用 `--from-prompt "<一句话需求>"` 直接开一条**没有 PRD** 的 Issue（与 PRD 路径参数互斥，生成的正文不含 PRD 锚点，验收小节靠 `--require-validation` 显式开启）
+- **issue create**：从一个或多个 PRD Markdown 文件创建 GitHub Issue，**默认带上 `agent/ready` 直接进队列**（`--no-ready` 可只建 Issue 不排队），并默认在 ready 前发布到任务分支；可用 `--publish-to-issue-branch` 显式覆盖直推配置，半完成发布可用 `--recover-issue <N>` 复用原 Issue；也可以用 `--from-prompt "<一句话需求>"` 直接开一条**没有 PRD** 的 Issue（与 PRD 路径参数互斥，生成的正文不含 PRD 锚点，验收小节靠 `--require-validation` 显式开启）
 - **run**：单次轮询执行，**目标必填**——`--issue <N>` 定向处理一个 Issue，或传 PRD 路径（解析其回链 Issue），或显式 `--all-ready` 按优先级处理整个 ready 队列（兼容旧命令 `run-once`；不传目标即用法错误）。可加 `--progress` 获取前台结构化进度事件。daemon 的互斥**只挡队列轮询**：同仓 daemon 在跑时 `--all-ready` 拒绝（`--takeover` 显式接管），`kc run --issue <N>` 照常执行——定向不要求 `agent/ready`，只按认领状态把关；租约仍有效的远端认领即使带 `--takeover` 也不能强制接手（见「显式定向的领取准入」）
 - **batch aggregate**：`kc run --all-ready --aggregate-pr --max-issues <N>` 显式把本轮至少两个已选 Issue 收为一批；分别运行现有任务流程后，只在全部成功时组合、验证并发布唯一总 Draft PR。跨多次运行时可用 `kc pr aggregate --issue <N> --issue <N>` 显式指定成员或重试聚合阶段。普通 `run`、daemon 和 loop 不自动汇总。**同一条聚合资格门对两个入口都一样**：成员 Issue 必须是 open 且已带 `agent/automated-review-passed`，且每个来源 PR 的必需 checks 必须已是 `SUCCESS`；刚发布完的 Issue 通常还停在 `agent/supervising`、Draft PR 的 checks 还是 PENDING，所以单次夜间 `kc run --all-ready --aggregate-pr` 常会在资格阶段被拒，需要等 checks 与标签落定后再补一次 `kc pr aggregate --issue ...`（见「批次聚合的资格门与两次调用」）。
 - **daemon**：常驻进程，按指定间隔循环执行 `run-once`；是**唯一**运行 Backlog 自动推进阶段的地方，可用 `--autopilot` / `--no-autopilot` 按次覆盖配置（只影响调度，不影响自动合并）。每轮领取 ready 队列后还会按 `daemon.review_interval_seconds` 推进一次 Autopilot 合并队列，只处理带 `agent/automated-review-passed`（配置项 `labels.review`）的 Issue；持久工作流由原节点接续。普通发布若最后一次监督明确返回 `wait_for_checks`，daemon 按相同间隔复查开放 PR。同一提交的检查状态变为成功或失败时，在现有干净工作树中重新监督。检查未结束、失败状态不变、已被人工接管或工作树与远端不一致时不启动监督。CI 通过不会直接批准或合并 PR。
@@ -3185,15 +3185,20 @@ uv run --project /path/to/keda kc issue create tasks/pending/feature-login.md \
 
 `kc issue create` 默认发布 PRD（`--publish-prd` 默认开启）。传入 `--no-publish-prd` 时只创建 Issue 并本地回写 PRD，不执行 `git add`、`git commit` 或 `git push`，转而通过交互式 prompt 询问是否发布。
 
-发布 PRD 时，命令会在 Issue URL 回写到目标 PRD 后执行 PRD-only 发布：只 `git add` 传入的 PRD 文件，只提交该 PRD 文件，然后 push 到 `config.toml` 中 `[agent_runner.git]` 配置的 remote。工作区其他未跟踪或已修改文件不会被加入这个 commit；如果 Git index 里已经 staged 了非目标 PRD 文件，命令会失败，避免把用户已有 staged changes 混入 PRD 发布 commit。
+升级后，未配置发布策略的 GitHub 仓库默认使用任务分支。CLI、Backlog 入队和自动推进遵循同一配置。若团队依赖直接推送，在允许直推的仓库的 `.kedacode.toml` 中设置：
 
-当发布 PRD 且传入 `--ready` 时，创建 Issue 的第一步不会带 `agent/ready`。只有 PRD commit push 成功后，命令才会通过 GitHub API 给 Issue 添加 `agent/ready`。如果 push 失败，命令返回失败，保留已创建但未 ready 的 backlog Issue，runner 不会领取它。
+```toml
+[agent_runner.prd]
+publish_strategy = "base_branch"
+```
 
-默认 Ready 发布要求当前分支等于 `[agent_runner.git].base_branch`，因为 runner 默认从 base branch 创建 worktree。若当前分支不是 base branch，命令会失败并提示切换到 base branch 或改用 `--no-ready`。
+`base_branch` 沿用原有 PRD 单文件提交、分支与暂存区检查。显式 `--publish-to-issue-branch` 覆盖仓库配置。默认的 `issue_branch` 策略不会向主分支推送，也不会在失败后改为直推。非 GitHub 远端无法生成 GitHub 固定链接，请显式选择其支持的发布方式。
 
-如果 base branch 受保护或用户明确要求任务分支发布，可传 `--publish-to-issue-branch`。命令会创建 Issue 后在隔离 Git worktree 中提交 PRD 和显式选中的配套文件，并以普通推送写入远端 `issue-<N>` 分支；不会向 base branch 推送。Issue 的 `agent/ready` 仍在 PRD 推送与固定提交链接写回成功后才添加。Issue 正文中的 `PRD path:` 机器锚点会保留，GitHub 链接固定到该次发布提交；runner 解析生命周期覆盖时使用 marker 中的提交 SHA，即使任务分支后来前进也不会读到新的 PRD 版本。若固定提交不可读取，runner 会阻断该 Issue，不回退到分支 tip。
-
-`--include` 可重复指定仓库相对路径。目录递归包含 Git 已跟踪文件和未被忽略的新文件，共享文件的本地修改会与目标分支做三方合并。冲突会保留远端原提交，Issue 等待恢复。处理冲突后，按错误提示对同一 Issue 运行 `--recover-issue <N>`，带上原配套文件清单。
+1. 用 `kc issue create tasks/pending/example.md --include docs/prototypes/example` 发布并入队。可重复指定 `--include`。选定材料在隔离工作树内相对共同祖先合并。修改已有需求无需先提交到主分支。出现冲突时保留原稿与远端，处理提示中的文件后重试。
+2. 只共享时添加 `--no-ready`。另一台设备可在仓库监控同步后打开「已发布 PRD」，或从 Issue 的固定链接查看需求、附件和提交差异。在原设备对同一路径明确使用 `--ready` 可继续入队。后续本地编辑不会自动替换发布版本。
+3. 创建请求发送前，本机 Git 元数据目录保存发布凭据。断网后在原仓库重新执行同一命令。已有唯一关联时复用 Issue；结果仍不确定时停止创建，先核对远端和原始材料。不要用 `--force` 重建。推送、固定提交链接与 Issue 回读均成功后才允许入队。
+4. 发布成功后尝试刷新本机单条快照，实际入队时通知本机 daemon。其他设备仍按各自的远端同步周期更新。发布凭据损坏、固定提交不可读或执行材料与发布版不符时停止，保留现场。
+5. 合并后 Backlog 根据关联工单和 PR 状态停止重复派工，不清理用户文件。用 `git diff HEAD -- tasks/pending/example.md` 查看已跟踪草稿，另用 `git status --short` 查找新增文件，核对归档后自行决定后续修订。
 
 Runner 识别到已发布 marker 后，会先验证 PRD 锚点；锚点缺失、指向仓库外或不是 Markdown 文件时会阻断该 Issue，不会静默跳过 PRD 覆盖并继续使用默认执行器。
 
@@ -3211,7 +3216,7 @@ kc issue create tasks/pending/example.md --recover-issue 42 \
 
 如果 PRD 发布阶段的 Git 命令失败，例如 `git commit` 被 pre-commit hook 拦截或 base branch 保护拒绝 push，`kc issue create` 会说明已创建 Issue 的状态，并给出包含原 Issue 编号的 `--recover-issue` 命令；终端和日志也会展示失败命令、退出码以及捕获到的 stdout/stderr，便于直接看到 hook 或 Git 返回的原始错误。
 
-Runner 新建 issue worktree 时，默认会同步 base branch 的远程 tracking ref 作为起点，使新分支基于最新远程提交，而非可能过期的本地 base branch。复用已存在的 worktree 时，runner 会在 agent 执行前自动将当前 worktree 分支与配置的远程同名分支做安全对齐：仅当 worktree 干净且本地分支是远程分支的祖先时执行 fast-forward；本地已有未发布 commit 时保留本地状态；worktree 脏或分支已分叉时显式失败，要求人工处理，而不是自动 rebase、merge 或 reset。
+已有发布分支时，Runner 优先接续该任务分支。无发布分支时，新建 issue worktree 默认会同步 base branch 的远程 tracking ref 作为起点，使新分支基于最新远程提交，而非可能过期的本地 base branch。复用已存在的 worktree 时，runner 会在 agent 执行前自动将当前 worktree 分支与配置的远程同名分支做安全对齐：仅当 worktree 干净且本地分支是远程分支的祖先时执行 fast-forward；本地已有未发布 commit 时保留本地状态；worktree 脏或分支已分叉时显式失败，要求人工处理，而不是自动 rebase、merge 或 reset。
 
 #### 4. 查看结果
 

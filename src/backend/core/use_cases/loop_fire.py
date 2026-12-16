@@ -37,7 +37,7 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.interfaces.loop_memory import LoopMemoryOccurrence
 from backend.core.shared.interfaces.loop_scheduler import ILoopClock, ILoopStateStore
-from backend.core.shared.models.agent_runner import LabelConfig
+from backend.core.shared.models.agent_runner import AppConfig, LabelConfig
 from backend.core.shared.models.agent_spec import AgentSpec
 from backend.core.shared.models.loop import (
     LoopFireResult,
@@ -82,6 +82,7 @@ class LoopFireDependencies:
     state_store: ILoopStateStore
     clock: ILoopClock
     content_generator: IContentGenerator | None = None
+    publication_config: AppConfig | None = None
     labels_config: LabelConfig | None = None
     agents: Mapping[str, AgentSpec] | None = None
     dry_run: bool = False
@@ -332,6 +333,7 @@ def fire_loop(
     state_store,
     clock: ILoopClock,
     content_generator: IContentGenerator | None = None,
+    publication_config: AppConfig | None = None,
     labels_config: LabelConfig | None = None,
     agents: Mapping[str, AgentSpec] | None = None,
     dry_run: bool = False,
@@ -350,6 +352,7 @@ def fire_loop(
         clock: Wall-clock abstraction.
         content_generator: Optional content generator passed through to
             :func:`create_issue_from_prd`.
+        publication_config: 目标仓库的 PRD 发布配置。
         labels_config: Optional label config; defaults to :class:`LabelConfig`.
         memory_enabled: Whether the target repository has loop memory enabled.
         agents: Optional effective agent registry (built-in + custom
@@ -511,6 +514,7 @@ def fire_loop(
         issue_title=issue_title,
         repo_path=repo_path,
         labels_config=effective_labels,
+        publication_config=publication_config or AppConfig(),
         extra_labels=tuple(_effective_extra_labels(task, recipe)),
         github_client=github_client,
         process_runner=process_runner,
@@ -598,6 +602,7 @@ def fire_loop_with_dependencies(
         clock=dependencies.clock,
         content_generator=dependencies.content_generator,
         labels_config=dependencies.labels_config,
+        publication_config=dependencies.publication_config,
         agents=dependencies.agents,
         dry_run=dependencies.dry_run if dry_run is None else dry_run,
         memory_enabled=memory_enabled,
@@ -612,6 +617,7 @@ def _create_loop_issue(
     issue_title: str,
     repo_path: Path,
     labels_config: LabelConfig,
+    publication_config: AppConfig,
     extra_labels: tuple[str, ...],
     github_client: IGitHubClient,
     process_runner: IProcessRunner,
@@ -655,8 +661,11 @@ def _create_loop_issue(
             labels_config=labels_config,
             force=False,
             publish_prd=task.publish_prd,
-            git_remote="origin",
-            git_base_branch="main",
+            publish_to_issue_branch=(
+                task.publish_prd and publication_config.prd_publish_strategy == "issue_branch"
+            ),
+            git_remote=publication_config.git.remote,
+            git_base_branch=publication_config.git.base_branch,
             generated_content_config=None,
             depends_on=(),
             parse_evidence_format_with_agent=False,

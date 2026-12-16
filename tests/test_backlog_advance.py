@@ -107,10 +107,14 @@ def advance(
     client: FakeGitHubClient,
     process_runner: FakeProcessRunner | None = None,
     dry_run: bool = False,
+    publish_strategy: str = "issue_branch",
 ):
     """Run one advance pass against the given fakes."""
+    context = build_context(repo_path)
     return advance_backlog_queue(
-        context=build_context(repo_path),
+        context=replace(
+            context, config=replace(context.config, prd_publish_strategy=publish_strategy)
+        ),
         github_client=client,
         store=store,
         process_runner=process_runner or FakeProcessRunner(),
@@ -388,6 +392,7 @@ def test_discovery_creates_issue_when_prd_has_no_link(tmp_path: Path) -> None:
         store=store,
         client=client,
         process_runner=git_publish_ready_runner(),
+        publish_strategy="base_branch",
     )
 
     assert [item.prd_path for item in report.started] == [discovered]

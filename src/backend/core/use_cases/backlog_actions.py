@@ -19,7 +19,6 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -27,7 +26,6 @@ from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
 from backend.core.shared.interfaces.runner_console import (
-    AuditEntry,
     IBacklogStore,
     IRunnerProcessSupervisor,
     BacklogQueueEntry,
@@ -48,9 +46,9 @@ from backend.core.shared.models.runner_launch import (
 from backend.core.shared.priority import priority_rank
 from backend.core.use_cases.agent_runner_lifecycle import (
     LifecycleEventType,
-    record_lifecycle_event,
     record_lifecycle_terminal,
 )
+from backend.core.use_cases.backlog_action_events import _audit, _now_iso, _record_lifecycle
 from backend.core.use_cases.console_processes import (
     ConsoleProcessError,
     start_runner_process,
@@ -59,6 +57,11 @@ from backend.core.use_cases.create_issue_from_prd import (
     IssueFromPrdRequest,
     create_issue_from_prd,
     parse_issue_number,
+)
+from backend.core.use_cases.issue_prd_publication import (
+    IssuePrdPublicationRequest,
+    parse_prd_publication_metadata,
+    recover_issue_prd_publication,
 )
 from backend.core.use_cases.backlog_prd_scanner import scan_backlog_prds
 from backend.core.use_cases.backlog_dependencies import evaluate_backlog_dependencies
@@ -106,67 +109,6 @@ def _issue_type_from_filename(filename: str) -> str:
     return mapping.get(type_token, "feature")
 
 
-def _now_iso() -> str:
-    """Return current UTC time as ISO8601 string."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _audit(
-    store: IBacklogStore,
-    *,
-    action: str,
-    repo_id: str,
-    prd_path: str,
-    issue_number: int | None,
-    result: str,
-    detail: str,
-) -> None:
-    """Append a backlog action audit entry."""
-    try:
-        store.append_audit(
-            AuditEntry(
-                occurred_at=_now_iso(),
-                actor="backlog",
-                action=action,
-                repo_id=repo_id,
-                issue_number=issue_number,
-                params_json=f'{{"prd_path": "{prd_path}"}}',
-                result=result,
-                detail=detail,
-            )
-        )
-    except Exception as exc:  # noqa: BLE001 - audit must not break actions.
-        _logger.warning("Failed to audit backlog action %s: %s", action, exc)
-
-
-def _record_lifecycle(
-    store: IBacklogStore,
-    *,
-    event_type: LifecycleEventType,
-    repo_id: str,
-    prd_path: str,
-    issue_number: int | None,
-    trigger: str,
-    detail: dict | None = None,
-) -> None:
-    """旁路记录 backlog 侧的 PRD 生命周期事件（失败不阻断动作）。
-
-    backlog 与 runner 共用同一个 console SQLite 文件，``store`` 同时具备
-    lifecycle 账本能力；这里只写“排队 / 启动 / 归档”等 backlog 拥有语义的
-    事件，runner 执行内部事件由 runner 自己写，避免同一事实两处猜测。
-    """
-    record_lifecycle_event(
-        store=store,
-        repo_id=repo_id,
-        prd_path=prd_path,
-        issue_number=issue_number,
-        trigger=trigger,
-        event_type=event_type,
-        actor="backlog",
-        detail=detail,
-    )
-
-
 def _create_issue_for_prd(
     prd: BacklogPrd,
     context: RepositoryRunContext,
@@ -175,7 +117,7 @@ def _create_issue_for_prd(
 ) -> int:
     """Create a GitHub Issue for a PRD and return its number.
 
-    Uses the publish-safe path so the PRD is pushed to the base branch before
+    Uses the repository publication strategy before
     ``agent/ready`` is added.
     """
     issue_type = _issue_type_from_filename(Path(prd.prd_path).name)
@@ -185,6 +127,7 @@ def _create_issue_for_prd(
         issue_type=issue_type,
         queue_ready=True,
         publish_prd=True,
+        publish_to_issue_branch=context.config.prd_publish_strategy == "issue_branch",
         git_remote=context.config.git.remote,
         git_base_branch=context.config.git.base_branch,
         generated_content_config=context.config.generated_content,
@@ -204,11 +147,32 @@ def _ensure_ready_label(
     prd: BacklogPrd,
     context: RepositoryRunContext,
     github_client: IGitHubClient,
+    process_runner: IProcessRunner,
 ) -> None:
-    """Add ``agent/ready`` to an existing Issue, removing ``agent/failed``."""
+    """先核实发布凭据，再允许对已关联的工单入队。"""
     if prd.issue_number is None:
         raise BacklogActionError(f"PRD {prd.prd_path} has no Issue to label.")
     labels_config = context.config.labels
+    issue = github_client.get_issue(prd.issue_number)
+    if issue.state.upper() != "OPEN":
+        raise BacklogActionError("已关闭的工单不能再次入队。")
+    metadata = parse_prd_publication_metadata(issue.body)
+    if metadata is not None:
+        recover_issue_prd_publication(
+            request=IssuePrdPublicationRequest(
+                repo_path=context.repo_path,
+                prd_path=Path(prd.prd_path),
+                issue_number=prd.issue_number,
+                git_remote=context.config.git.remote,
+                git_base_branch=context.config.git.base_branch,
+                queue_ready=True,
+                labels_config=labels_config,
+                automatic=True,
+            ),
+            github_client=github_client,
+            process_runner=process_runner,
+        )
+        return
     add_labels = [labels_config.ready]
     remove_labels = [labels_config.failed]
     github_client.edit_issue_labels(
@@ -370,7 +334,7 @@ def start_prd(
             raise BacklogActionError(f"创建 Issue 失败: {exc}") from exc
     else:
         try:
-            _ensure_ready_label(prd, context, github_client)
+            _ensure_ready_label(prd, context, github_client, process_runner)
         except Exception as exc:  # noqa: BLE001
             _audit(
                 store,
@@ -674,9 +638,39 @@ def _promote_prd_without_spawn(
     that already carry an Issue link.
     """
     if prd.issue_number is not None:
-        _ensure_ready_label(prd, context, github_client)
-        return prd.issue_number
-    return _create_issue_for_prd(prd, context, github_client, process_runner)
+        _ensure_ready_label(prd, context, github_client, process_runner)
+        number = prd.issue_number
+    else:
+        number = _create_issue_for_prd(prd, context, github_client, process_runner)
+    _notify_backlog_ready(context, github_client, number)
+    return number
+
+
+def _notify_backlog_ready(
+    context: RepositoryRunContext, client: IGitHubClient, number: int
+) -> None:
+    """通知失败不回滚远端已完成的入队，也不会创建新执行进程。"""
+    from backend.core.use_cases.agent_runner_factory import (
+        create_console_store,
+        get_agent_runner_settings,
+    )
+    from backend.core.use_cases.daemon_single_instance import daemon_lock_dir, request_daemon_wakeup
+    from backend.core.use_cases.monitor_issue_refresh import (
+        IssueRefreshTarget,
+        refresh_monitor_issue,
+    )
+
+    try:
+        refresh_monitor_issue(create_console_store(), client, IssueRefreshTarget(context, number))
+    except Exception as exc:  # noqa: BLE001 - 本机快照可由下一轮同步修复。
+        _logger.warning("本机快照刷新失败：%s", exc)
+    try:
+        settings = get_agent_runner_settings()
+        request_daemon_wakeup(
+            daemon_lock_dir(settings.console.process_registry_path), context.repo_id
+        )
+    except Exception as exc:  # noqa: BLE001 - 已入队，仍可等待普通轮询。
+        _logger.warning("本机 daemon 通知失败：%s", exc)
 
 
 def _assert_issue_not_running(

@@ -536,6 +536,7 @@ def _snapshot_task(
         last_outcome=run_record.outcome if run_record else None,
         last_error_summary=last_error_summary,
         prd_path=prd_path,
+        published_prd_url=issue_entry.get("published_prd_url"),
         labels=labels,
         label_colors=issue_entry.get("label_colors") or {},
         anomaly_types=anomaly_types,

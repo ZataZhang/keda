@@ -41,6 +41,17 @@ export function IssueList({ issues, onSelect, selectedIssueNumber }: IssueListPr
             <Badge className="max-w-full break-all" variant={variantForLabel(issue.primary_label)}>
               {issue.primary_label.replace(/^agent\//, "")}
             </Badge>
+            {issue.published_prd_url ? (
+              <a
+                href={issue.published_prd_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 text-xs text-primary underline"
+                aria-label={`打开 Issue #${issue.number} 的已发布需求`}
+              >
+                已发布 PRD
+              </a>
+            ) : null}
             <PrSummary issue={issue} />
             <AnomalyIndicator issue={issue} />
           </div>

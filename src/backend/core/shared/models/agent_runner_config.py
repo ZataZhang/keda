@@ -791,6 +791,7 @@ class AppConfig:
     memory: MemoryConfig = MemoryConfig()
     safety: SafetyConfig = SafetyConfig()
     autopilot: AutopilotConfig = AutopilotConfig()
+    prd_publish_strategy: str = "issue_branch"
     backlog: BacklogConfig = BacklogConfig()
     validation: ValidationConfig = ValidationConfig()
     prompts: PromptConfig = field(default_factory=PromptConfig)

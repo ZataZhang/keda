@@ -87,7 +87,16 @@ from backend.core.use_cases.generated_content import (
 )
 from backend.core.use_cases.issue_prd_companions import PublicationCompanions
 from backend.core.use_cases.issue_prd_github_link import append_prd_github_link
+from backend.core.use_cases.issue_prd_snapshot import (
+    find_submission,
+    load_snapshot,
+    prepare_snapshot,
+    reserve_submission,
+    snapshot_path,
+)
 from backend.core.use_cases.issue_prd_publication import (
+    IssuePrdPublicationRequest,
+    recover_issue_prd_publication,
     ensure_issue_prd_path_anchor,
     pending_prd_publication_marker,
     publish_prd_for_created_issue,
@@ -596,6 +605,49 @@ def create_issue_from_prd(
     # 2. 读取 PRD 并防止意外重复创建 Issue。
     # ------------------------------------------------------------------
     prd_text = absolute_prd_path.read_text(encoding="utf-8")
+    original_draft = prd_text
+    snapshot = None
+    receipt = None
+    if request.publish_to_issue_branch:
+        if process_runner is None:
+            raise ValueError("Issue branch publication requires a process runner.")
+        validate_issue_prd_path(request.repo_path, request.prd_path)
+        receipt = snapshot_path(
+            request.repo_path, request.git_remote, relative_prd_path, process_runner
+        )
+        previous = load_snapshot(receipt)
+        links = [line for line in prd_text.splitlines() if ISSUE_LINK_LINE_RE.match(line)]
+        if len(links) > 1:
+            raise ValueError("Multiple Issue links; resolve the PRD identity before publishing.")
+        existing = (
+            parse_issue_number(links[0])
+            if links
+            else find_submission(github_client, relative_prd_path, previous)
+        )
+        if existing is not None:
+            if request.depends_on or request.dependency_sequence:
+                raise ValueError("Use kc issue dependencies set to update an existing Issue.")
+            recovered = recover_issue_prd_publication(
+                request=IssuePrdPublicationRequest(
+                    repo_path=request.repo_path,
+                    prd_path=relative_prd_path,
+                    issue_number=existing,
+                    git_remote=request.git_remote,
+                    git_base_branch=request.git_base_branch,
+                    queue_ready=request.queue_ready,
+                    labels_config=request.labels_config,
+                    includes=request.includes,
+                    automatic=True,
+                ),
+                github_client=github_client,
+                process_runner=process_runner,
+            )
+            return recovered.issue_url
+        companions = PublicationCompanions.select(
+            request.repo_path, request.includes, relative_prd_path, process_runner
+        )
+        snapshot = prepare_snapshot(request, relative_prd_path, companions, process_runner)
+        prd_text = snapshot.merged_text
     if not request.force and any(ISSUE_LINK_LINE_RE.match(line) for line in prd_text.splitlines()):
         raise ValueError("PRD already has a GitHub Issue link. Use --force to replace it.")
 
@@ -649,14 +701,25 @@ def create_issue_from_prd(
 
         validate_dependency_selection(DependencyDeclaration(resolved_issues, sequence))
         gate_type = "hard"
-        prd_text = replace_delivery_fields(
-            prd_text,
-            DeliveryDependencyDeclaration(
-                depends_on_issues=resolved_issues,
-                gate_type=gate_type,
-                sequence=sequence,
-            ),
+        delivery = DeliveryDependencyDeclaration(
+            depends_on_issues=resolved_issues,
+            gate_type=gate_type,
+            sequence=sequence,
         )
+        prd_text = replace_delivery_fields(prd_text, delivery)
+        if snapshot is not None:
+            # 只把本次命令指定的依赖写回原稿，远端合入的其他内容仅用于发布。
+            revised = replace_delivery_fields(original_draft, delivery)
+            local_marker = parse_dependency_marker(revised)
+            if local_marker and request.dependency_sequence is not None:
+                from backend.core.use_cases.delivery_dependency_edit import (
+                    replace_dependency_marker,
+                )
+
+                revised = replace_dependency_marker(
+                    revised, replace(local_marker, sequence=sequence)
+                )
+            snapshot = replace(snapshot, original_draft=original_draft, revised_draft=revised)
     dependency_marker = ""
     if gate_type == "hard" and resolved_issues:
         dependency_marker = format_dependency_marker(
@@ -671,10 +734,6 @@ def create_issue_from_prd(
     if request.publish_to_issue_branch:
         if process_runner is None:
             raise ValueError("process_runner is required when publish_to_issue_branch=True.")
-        validate_issue_prd_path(request.repo_path, request.prd_path)
-        companions = PublicationCompanions.select(
-            request.repo_path, request.includes, relative_prd_path, process_runner
-        )
         validate_issue_branch_publication_target(
             repo_path=request.repo_path,
             git_remote=request.git_remote,
@@ -811,14 +870,38 @@ def create_issue_from_prd(
     # ------------------------------------------------------------------
     # 8. 创建 GitHub Issue。
     # ------------------------------------------------------------------
-    issue_url = github_client.create_issue(title=title, body=body, labels=labels)
+    if snapshot is not None and receipt is not None:
+        snapshot = replace(snapshot, merged_text=prd_text)
+        snapshot.validate_source(request.repo_path)
+        body = f"{body.rstrip()}\n\n{snapshot.marker}\n"
+        reserve_submission(receipt, snapshot)
+    try:
+        issue_url = github_client.create_issue(title=title, body=body, labels=labels)
+    except Exception as creation_error:
+        if snapshot is None:
+            raise
+        # 创建响应丢失只允许读回；空列表、错误归属和多个候选均不能触发第二次创建。
+        try:
+            matched = find_submission(github_client, relative_prd_path, snapshot)
+            if matched is None:
+                raise ValueError("Missing publication identity.")
+            observed = github_client.get_issue(matched)
+            if observed.body.strip() != body.strip() or observed.state.upper() != "OPEN":
+                raise ValueError("Remote Issue changed while reconciling create.")
+            issue_url = observed.url
+        except Exception as lookup_error:
+            raise RuntimeError(
+                f"PRD creation outcome unknown: {creation_error}. "
+                f"Retry the same PRD to reconcile without creating another Issue. {lookup_error}"
+            ) from lookup_error
 
     # ------------------------------------------------------------------
     # 9. 将 Issue URL 回写到 PRD。
     # ------------------------------------------------------------------
     if request.publish_to_issue_branch:
-        if request.dependency_sequence is not None or request.depends_on:
-            absolute_prd_path.write_text(prd_text, encoding="utf-8")
+        if snapshot is None or process_runner is None:
+            raise RuntimeError("Missing PRD publication snapshot.")
+        snapshot.validate_source(request.repo_path)
         issue_summary = IssueSummary(
             number=parse_issue_number(issue_url),
             title=title,
@@ -827,6 +910,7 @@ def create_issue_from_prd(
             labels=tuple(labels),
         )
         publish_prd_for_created_issue(
+            snapshot=snapshot,
             companions=companions,
             issue=issue_summary,
             absolute_prd_path=absolute_prd_path,
