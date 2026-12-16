@@ -2,7 +2,7 @@
 
 > ✅ **交付前置**：无上游依赖。结构化声明见 §8 Delivery Dependencies。
 >
-> ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
+> 🚧 **验收状态**：实现中，已有 CLI、Console 和受控评测，独立验收待完成。以 §9 Acceptance Checklist 为准。
 
 - Source Idea Refs: idea-20261214150022-c2e418
 
@@ -137,7 +137,7 @@ EP01 制作过程中，用户多次提醒“看不出省了什么”，直到换
 
 ### Proposed Solution Summary (实现机制)
 
-`kc workflow run-show` 提供精简事实，主 Agent 负责维护 Markdown。`kc workflow run` 只读绑定指定节点。`kc eval memory` 生成整体、单条和编排对照，`kc eval report` 离线重建。以下新增参数尚未实现。
+`kc workflow run-show` 提供精简事实，主 Agent 负责维护 Markdown。`kc workflow run` 只读绑定指定节点。`kc eval memory` 生成整体、单条和编排对照，`kc eval report` 离线重建。命令示例与当前实跑前置条件见 [评测指南](../../docs/dev/evaluation-ablation.md)。
 
 ### Alternatives Considered
 

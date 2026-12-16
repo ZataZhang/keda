@@ -22,17 +22,17 @@ from backend.api.cli_output import (
 )
 from backend.api.cli_typer_app import JsonOutputOption, OutputOption, eval_app
 from backend.core.shared.models.platform_support import UnsupportedPlatformFeatureError
-from backend.core.use_cases.model_benchmark.replay import ReplayRequest, run_replay, render_report
 from backend.core.use_cases.model_benchmark.matrix import (
     DEFAULT_PRESET,
     DEFAULT_SUITE,
     BenchmarkInputError,
     BenchmarkRequest,
-    list_benchmark_suites,
     get_benchmark_suite,
+    list_benchmark_suites,
     run_benchmark,
     summarize,
 )
+from backend.core.use_cases.model_benchmark.replay import ReplayRequest, render_report, run_replay
 
 RepoPath = Annotated[
     Path | None, typer.Option("--repo", help="评测集所在 Git 检出，默认当前目录。")
@@ -262,6 +262,64 @@ def eval_run_command(
     )
 
 
+@eval_app.command("memory")
+def eval_memory_command(
+    output_dir: OutputDirectory,
+    case: Annotated[
+        str | None, typer.Option("--case", help="matrix、ablation、review、revoke、compat 或单题。")
+    ] = None,
+    ablate_top: Annotated[int, typer.Option("--ablate-top", min=0)] = 0,
+    repeats: Annotated[int, typer.Option("--repeats", min=1, max=100)] = 1,
+    seconds: Annotated[int, typer.Option("--seconds", min=1, max=3600)] = 60,
+    live: Annotated[bool, typer.Option("--live")] = False,
+    calibration: Annotated[Path | None, typer.Option("--calibration")] = None,
+    preset: Annotated[str | None, typer.Option("--preset")] = None,
+    max_calls: Annotated[int | None, typer.Option("--max-calls", min=1)] = None,
+    holdout_evidence: Annotated[
+        Path | None, typer.Option("--holdout-evidence", help="另行复核用户提供的独立留出配对记录。")
+    ] = None,
+    register: Annotated[
+        bool, typer.Option("--register", help="将脱敏对照摘要登记到本机 Console。")
+    ] = False,
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """对照原生与工作流的记忆效果，默认离线使用合成样本。"""
+    from backend.core.use_cases.model_benchmark.memory import MemoryRequest, run_memory_eval
+
+    fmt = _output_format(output, as_json)
+    try:
+        summary = run_memory_eval(
+            MemoryRequest(
+                output=output_dir,
+                case=case,
+                ablate_top=ablate_top,
+                repeats=repeats,
+                seconds=seconds,
+                live=live,
+                calibration=calibration,
+                preset=preset,
+                register=register,
+                max_calls=max_calls,
+                holdout_evidence=holdout_evidence,
+            )
+        )
+    except _ERRORS as failure:
+        return _eval_error(failure, fmt)
+    return _emit_memory(summary, output_dir.expanduser(), fmt)
+
+
+def _emit_memory(summary: dict, root: Path, fmt: str) -> int:
+    emit(
+        summary,
+        fmt=fmt,
+        human_renderer=lambda: typer.echo((root / "report.md").read_text(encoding="utf-8")),
+    )
+    if not summary["complete"]:
+        raise typer.Exit(code=int(ExitCode.GENERAL))
+    return int(ExitCode.SUCCESS)
+
+
 @eval_app.command("report")
 def eval_report_command(
     run_dir: Annotated[Path, typer.Argument(help="已有的评测或校准产物目录。")],
@@ -272,6 +330,11 @@ def eval_report_command(
     fmt = _output_format(output, as_json)
     root = run_dir.expanduser().resolve()
     try:
+        from backend.core.use_cases.model_benchmark.memory import try_memory_report
+
+        memory_summary = try_memory_report(root)
+        if memory_summary is not None:
+            return _emit_memory(memory_summary, root, fmt)
         summary = summarize(root)
     except _ERRORS as failure:
         return _eval_error(failure, fmt)

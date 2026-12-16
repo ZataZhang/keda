@@ -16,15 +16,46 @@ from backend.api.cli_typer_app import (
 )
 
 
+@memory_app.command("list")
+def memory_list_command(
+    repo_id: RepoIdOption = None, repo: RepoOption = None, as_json: JsonOutputOption = False
+) -> int:
+    """列出当前仓库已绑定的工作流记忆来源。"""
+    return _run_typer_command("memory list", repo_id=repo_id, repo=repo, as_json=as_json)
+
+
+@memory_app.command("history")
+def memory_history_command(
+    memory_id: str,
+    repo_id: RepoIdOption = None,
+    repo: RepoOption = None,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """查看指定版本条目的调用历史。"""
+    return _run_typer_command(
+        "memory history", memory_id=memory_id, repo_id=repo_id, repo=repo, as_json=as_json
+    )
+
+
 @memory_app.command("show")
 def memory_show_command(
     repo_id: RepoIdOption = None,
     repo: RepoOption = None,
+    workflow: Annotated[str | None, typer.Option("--workflow")] = None,
+    run: Annotated[str | None, typer.Option("--run")] = None,
     loop: Annotated[str | None, typer.Option("--loop", help="Loop identifier.")] = None,
     as_json: JsonOutputOption = False,
 ) -> int:
-    """Show local loop memory and legacy project memory inventory."""
-    return _run_typer_command("memory show", repo_id=repo_id, repo=repo, loop=loop, as_json=as_json)
+    """查看指定工作流、运行或 Loop 的记忆。省略选择器时保留本地 Loop 与旧项目清单。"""
+    return _run_typer_command(
+        "memory show",
+        repo_id=repo_id,
+        repo=repo,
+        loop=loop,
+        workflow=workflow,
+        run=run,
+        as_json=as_json,
+    )
 
 
 @memory_app.command("update")

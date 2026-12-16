@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { NativeSelect } from "@/components/ui/native-select"
 import { revisionLabel } from "@/components/workflows/workflow-data"
+import { WorkflowMemoryPanel } from "@/components/workflows/memory-panel"
 import { WorkflowView } from "@/components/workflows/workflow-view"
 import { WorkflowScope, useDirectoryRoute } from "@/components/workflows/workflow-directory"
 import { includesTerms } from "@/lib/console-search"
@@ -221,6 +222,7 @@ function Workspace() {
             ) : (
               <p className="text-sm text-muted-foreground">当前范围没有可对比的定义，仍可查看运行时快照。</p>
             )}
+            <WorkflowMemoryPanel repo={run.run.repository_id} run={run.run.run_id}/>
             <WorkflowView
               key={JSON.stringify([runId, params.get("execution")])}
               initialExecution={params.get("execution")}
@@ -250,6 +252,7 @@ function Workspace() {
             {params.get("compare") && runs?.value && (
               <VersionComparison flow={active.definition} runs={runs.value} />
             )}
+            <WorkflowMemoryPanel repo={repo || ""} flow={flowId}/>
             <WorkflowView
               key={flowId}
               flow={active.definition}

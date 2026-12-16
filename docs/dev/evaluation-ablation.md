@@ -193,3 +193,32 @@ kc eval report /absolute/path/live --json
 优先取每次调用的 `cost_usd`，否则用「Stats → 模型与计价」当前单价和调用记录中的实际模型估算。使用估算时标“约”。
 原生逐轮输入先扣除缓存命中，Keda 汇总的输入已是非缓存部分。缺少调用、用量或价格时不会把已知部分当作总费用。
 历史表只保存部分输出 Token，可在「输出 Token」输入统一单价试算每次输出费用。它不包含输入和缓存，不代表实际账单。
+
+## 记忆效果与逐条消融 {#memory-eval}
+
+macOS 和 Linux 可在新目录运行隔离的合成任务。Windows 保留原工作流能力，实验依赖 POSIX 进程组。默认使用本地候选程序，不调用付费模型，不读取用户的笔记。
+
+```bash
+kc eval memory --output-dir ./memory-check --ablate-top 3 --register
+kc eval report ./memory-check
+```
+
+默认包含人审、撤回和无记忆运行。可用 `--case review`、`--case revoke`、`--case compat`、`--case matrix` 或 `--case ablation --ablate-top 3` 分开执行。只有显式加上 `--register` 才把摘要放入本机 Console 的「评测 → 记忆评测」。报告展示合成场景，开发题只检查复现和修改的顺序，不代表真实修复成功率。
+
+| 对照 | 回答的问题 |
+| --- | --- |
+| B − A、D − C | 在原生 Agent、工作流内分别加入相同经验有何变化？ |
+| C − A、D − B | 经验条件相同时，编排有何变化？ |
+| D − Dn | 在完整工作流中移除第 n 条后，原条目有何贡献？ |
+
+差值为同题同轮中前者独过数减后者独过数，再除以有效对数。缺臂、污染和未送达不参与配对，超时计失败。对照共用一次完整组。调用账本、逐题结果和已知费用覆盖率见 `summary.json`，已知单位成本以合格次数为分母。未知费用不能当作免费。复算使用原目录的清单、答案和记录校验值，不启动候选。报告缺少独立来源、真人接管与等待记录时，退役结论为未知，不自动修改文件或执行配置。
+
+真实模型试跑须有用户明确批准的调用预算、相同范围的离线校准目录和受信的隔离执行器。设置 `KC_MEMORY_EVAL_LIVE=1` 和 `KC_MEMORY_EVAL_ADAPTER`（可执行文件绝对路径），显式提供 `--live --calibration DIR --preset codex-luna-max --max-calls N --seconds 600 --repeats 3` 和相同消融参数。预算按题数 × 轮次 × 组数保守预留。适配器通过标准输入读取 JSON 的 prompt、model、effort、seconds，标准输出返回 JSON 的 artifact、model、effort、invocation_id 和可选的 input_tokens、output_tokens、cost_usd。每次启动限一次调用，由适配器负责凭据隔离、禁用历史会话和网络权限控制。独立临时目录不提供操作系统沙箱。
+
+### 另行复核已有的留出实验
+
+有独立留出记录时，可在生成报告时增加 `--holdout-evidence study.json`。这项判断与合成样本分开。文件由用户提供，程序校验结构和配对，无法证明来源独立性或预注册声明的真实性。输入仅使用匿名来源编号。原文件请自行保存，报告只保留摘要和结论。
+
+- 文件顶层填写 `model`、`scenario`、`candidate_arm`（B 省略工作流或 C 省略经验）、`preregistered` 和 `independent_holdout`（均为 true）、`min_sources`（至少 2）、`repeats`、`margin_pp` 和 `max_extra_wait_minutes`。
+- `pairs` 数组每项含 `source`、从 1 开始的 `repeat`、`baseline`（D）与 `candidate`。两侧均填写布尔值 `passed`、`required_ok`、`takeover` 以及非负数 `cost_usd`、`active_minutes`、`wait_minutes`。
+- 取各来源配对通过率差的最小值和最大值，描述来源间波动。跨过预定非劣界限或记录不全时为 unknown。出现明确退化时为 retain。只有各来源都达标，强制要求满足，合格单位成本、接管率、主动分钟不增加，平均等待在界限内时，才返回 review_removal 供人工复核。

@@ -105,17 +105,34 @@ class IWorkflowRunStore(ABC):
         """
         return {}
 
+    def memory_binding(self, run_id: str) -> dict | None:
+        """仅供执行服务按运行取得私有绑定。"""
+        return None
+
+    def record_memory_use(
+        self, execution_id: str, attempt_index: int, status: str, invocation_id: str | None
+    ) -> None:
+        """记录一次尝试的外部记忆使用状态。"""
+        raise NotImplementedError
+
+    def memory_history(self, repository_id: str, filters: dict) -> list[dict]:
+        """按仓库列出不含私有路径的使用事实。"""
+        return []
+
     @abstractmethod
     def create_run(
         self,
         workflow_run: WorkflowRun,
         initial_executions: Sequence[WorkflowNodeExecution],
+        *,
+        memory_binding: dict | None = None,
     ) -> WorkflowRun:
         """保存运行快照及其初始待办。
 
         Args:
             workflow_run: 已冻结工作流定义和版本的运行。
             initial_executions: 同一事务中创建的入口节点待办。
+            memory_binding: 显式选择的本机绑定。
 
         Returns:
             持久化后的运行。

@@ -36,6 +36,7 @@ FACADE_EXEMPT_COMMANDS = frozenset(
         "eval show",
         "eval calibrate",
         "eval run",
+        "eval memory",
         "eval report",
         "eval replay",
         "employee create",
@@ -170,6 +171,8 @@ def test_eval_schema_exposes_output_directory_and_repeated_cases(schema: dict[st
     assert options["--output-dir"]["type"] == "path"
     assert options["--case"]["type"] == "text" and options["--case"]["multiple"]
     assert options["--output"]["enum"] == ["table", "json"]
+    memory = {option["name"] for option in entries["eval memory"]["options"]}
+    assert {"--output-dir", "--live", "--calibration", "--max-calls", "--ablate-top"} <= memory
     assert entries["eval report"]["arguments"][0]["name"] == "run_dir"
     replay = {option["name"]: option for option in entries["eval replay"]["options"]}
     assert {flag for flag, option in replay.items() if option["required"]} == {

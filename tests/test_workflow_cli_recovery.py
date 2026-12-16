@@ -538,3 +538,87 @@ def test_standalone_agent_rejects_nonzero_result_even_with_success_marker(
         workflow_local_capabilities.run_standalone_agent(
             context, {"role": "content_generation", "agent": "stub"}, SimpleNamespace(), object()
         )
+
+
+@pytest.mark.parametrize("change", ["unchanged", "changed", "deleted"])
+def test_external_memory_delivery(workflow_cli: _WorkflowCli, change: str) -> None:
+    """真实 CLI 分离启动后只向获准节点发送原版，命令和账本不泄漏正文。"""
+    source = workflow_cli.repository.parent.resolve() / "personal.md"
+    source.write_text("## Guidance\nPRIVATE_ONLY_66", encoding="utf-8")
+    script = workflow_cli.repository / "capture.py"
+    script.write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "with Path('observed').open('a',encoding='utf-8') as stream:\n"
+        " print('PRIVATE_ONLY_66' in sys.argv[-1],file=stream)\n"
+        "print('KC_RESULT: approved')\n",
+        encoding="utf-8",
+    )
+    with workflow_cli.config.open("a", encoding="utf-8") as config:
+        config.write(
+            "\n[agent_runner.agents.reader]\n"
+            f"bin = {json.dumps(sys.executable)}\n"
+            'label = "agent/reader"\n'
+            "[agent_runner.agents.reader.profiles.deliberate]\n"
+            f"args = [{json.dumps(str(script))}]\n"
+            'prompt_delivery = "argv_tail"\noutput_protocol = "plain"\nread_only = true\n'
+        )
+    workflow_cli.apply(
+        "reading",
+        [
+            {
+                "id": node,
+                "name": node,
+                "kind": "agent",
+                "capability": "agent.lifecycle",
+                "parameters": {"role": "verifier", "agent": "reader"},
+            }
+            for node in ("allowed", "other")
+        ],
+        [{"source": "allowed", "on_result": "approved", "target": "other"}],
+    )
+    start = workflow_cli.call(
+        "run", "reading", "--detach", "--memory-file", str(source), "--memory-node", "allowed"
+    )
+    assert '"run_id"' in start.stdout, (start.stderr, start.stdout)
+    run_id = json.loads(start.stdout)["run"]["run_id"]
+    if change == "changed":
+        source.write_text("PRIVATE_ONLY_66 updated", encoding="utf-8")
+    elif change == "deleted":
+        source.unlink()
+    end = workflow_cli.call("resume", "--run", run_id)
+    assert end.returncode == 0, (end.stdout, end.stderr)
+    assert (workflow_cli.repository / "observed").read_text(encoding="utf-8").splitlines() == [
+        str(change == "unchanged"),
+        "False",
+    ]
+    facts = workflow_cli.call("run-show", run_id, "--facts")
+    assert facts.returncode == 0, (facts.stdout, facts.stderr)
+    assert str(source) not in facts.stdout and "PRIVATE_ONLY_66" not in facts.stdout
+    record = json.loads(facts.stdout)["memory"][0]
+    assert (
+        record["status"]
+        == {"unchanged": "delivered", "changed": "changed", "deleted": "unavailable"}[change]
+    )
+    for selector in (
+        ["list"],
+        ["show", "--run", run_id],
+        ["show", "--workflow", "reading"],
+        ["history", record["sections"][0]["memory_id"]],
+    ):
+        query = subprocess.run(
+            [
+                str(workflow_cli.executable),
+                "memory",
+                *selector,
+                "--repo",
+                str(workflow_cli.repository),
+                "--json",
+            ],
+            env=workflow_cli.environment,
+            cwd=workflow_cli.repository,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert query.returncode == 0, (query.stdout, query.stderr)
+        assert json.loads(query.stdout)["history"] == [record]

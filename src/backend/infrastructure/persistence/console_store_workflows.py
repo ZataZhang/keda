@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import socket
+import sqlite3
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from backend.core.shared.interfaces.workflow import IWorkflowRunStore, WorkflowIssueActiveError
@@ -105,6 +105,13 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
             connection.execute(_CREATE_WORKFLOW_EXECUTIONS)
             connection.execute(_CREATE_WORKFLOW_ATTEMPTS)
             connection.execute(_CREATE_WORKFLOW_RUN_CLAIMS)
+            connection.execute("""CREATE TABLE IF NOT EXISTS workflow_memory_bindings (
+                run_id TEXT PRIMARY KEY REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
+                binding_json TEXT NOT NULL)""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS workflow_memory_usage (
+                execution_id TEXT NOT NULL, attempt_index INTEGER NOT NULL, status TEXT NOT NULL,
+                invocation_id TEXT, PRIMARY KEY(execution_id,attempt_index),
+                FOREIGN KEY(execution_id) REFERENCES workflow_node_executions(execution_id) ON DELETE CASCADE)""")
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_workflow_exec_run_state "
                 "ON workflow_node_executions (run_id, state, created_at)"
@@ -181,6 +188,8 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         self,
         workflow_run: WorkflowRun,
         initial_executions: Sequence[WorkflowNodeExecution],
+        *,
+        memory_binding: dict | None = None,
     ) -> WorkflowRun:
         """在一个事务中保存冻结定义和入口节点待办。"""
         run_payload = workflow_run.model_dump(mode="json")
@@ -218,9 +227,66 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
                     workflow_run.current_commit,
                 ),
             )
+            if memory_binding is not None:
+                connection.execute(
+                    "INSERT INTO workflow_memory_bindings VALUES (?,?)",
+                    (workflow_run.run_id, _json_text(memory_binding)),
+                )
             for execution in initial_executions:
                 self._insert_execution(connection, execution)
         return workflow_run
+
+    def memory_binding(self, run_id: str) -> dict | None:
+        """只在实际调用前取得本机私有绑定。"""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT binding_json FROM workflow_memory_bindings WHERE run_id=?", (run_id,)
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def record_memory_use(
+        self, execution_id: str, attempt_index: int, status: str, invocation_id: str | None
+    ) -> None:
+        """将发送状态关联到本次节点尝试。"""
+        with self._transaction() as connection:
+            connection.execute(
+                "INSERT INTO workflow_memory_usage VALUES (?,?,?,?) "
+                "ON CONFLICT(execution_id,attempt_index) DO UPDATE SET status=excluded.status, invocation_id=excluded.invocation_id",
+                (execution_id, attempt_index, status, invocation_id),
+            )
+
+    def memory_history(self, repository_id: str, filters: dict) -> list[dict]:
+        """在存储边界剥离文件路径，并限定运行归属。"""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+              SELECT r.run_id,r.workflow_id,r.created_at,b.binding_json,
+                     a.attempt_id,u.invocation_id,u.node_id,COALESCE(u.status,'bound') AS status
+              FROM workflow_memory_bindings b JOIN workflow_runs r USING(run_id)
+              LEFT JOIN (SELECT m.*,e.run_id,e.node_id FROM workflow_memory_usage m
+                         JOIN workflow_node_executions e USING(execution_id)) u USING(run_id)
+              LEFT JOIN workflow_node_attempts a ON u.execution_id=a.execution_id AND u.attempt_index=a.attempt_index
+              WHERE r.repository_id=? AND (? IS NULL OR r.run_id=?) AND (? IS NULL OR r.workflow_id=?)
+              ORDER BY r.created_at DESC,a.started_at DESC
+            """,
+                (
+                    repository_id,
+                    filters.get("run_id"),
+                    filters.get("run_id"),
+                    filters.get("workflow_id"),
+                    filters.get("workflow_id"),
+                ),
+            ).fetchall()
+        history = []
+        for row in rows:
+            projection = dict(row)
+            binding = json.loads(projection.pop("binding_json"))
+            if binding["repository_key"] != filters["repository_key"]:
+                continue
+            history.append(
+                {**projection, **{key: binding[key] for key in ("version", "nodes", "sections")}}
+            )
+        return history
 
     def get_run(self, run_id: str) -> WorkflowRun | None:
         """读取冻结定义和当前运行状态。"""
@@ -664,8 +730,7 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         updated_at = _utc_now()
         with self._transaction() as connection:
             row = connection.execute(
-                "SELECT run_id FROM workflow_node_executions WHERE execution_id = ? "
-                "AND state = ?",
+                "SELECT run_id FROM workflow_node_executions WHERE execution_id = ? AND state = ?",
                 (execution_id, WorkflowNodeState.RUNNING.value),
             ).fetchone()
             if row is None:
@@ -865,7 +930,7 @@ def _json_text(value: object) -> str:
 
 def _utc_now() -> str:
     """返回带 UTC 偏移的机器时间戳。"""
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 __all__ = ["SqliteWorkflowRunStore"]

@@ -21,17 +21,17 @@ from backend.api.serialization import serialize_api_value as _serialize
 from backend.core.shared.models.model_evaluation import EvaluationRunCreateRequest
 from backend.core.use_cases.model_evaluation_runtime import (
     EvaluationActionError,
-    get_experiment,
-    list_experiments,
-    prepare_with_agent,
     cancel_run,
     create_run,
     delete_run,
+    get_experiment,
     get_judge_preview,
     get_run_detail,
+    list_experiments,
     list_preset_options,
     list_runs,
     list_suites,
+    prepare_with_agent,
     start_run,
     submit_consent,
 )
@@ -82,6 +82,14 @@ def prepare_evaluation(request: AgentPreparation) -> dict:
         return _serialize(prepare_with_agent(request.suite_id, request.case_id, request.planner))
     except EvaluationActionError as exc:
         _raise_http(exc)
+
+
+@router.get("/agent-runner/console/evaluation/memory")
+def list_memory_evaluations() -> dict:
+    """读取本机主动登记的记忆评测摘要。"""
+    from backend.core.use_cases.model_benchmark.memory import memory_reports
+
+    return {"reports": memory_reports()}
 
 
 @router.get("/agent-runner/console/evaluation/experiments")
