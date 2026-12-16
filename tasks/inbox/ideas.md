@@ -810,7 +810,7 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 重新评估 `kc agent exec` 可选进度/流式机读协议的条件：生产里 adhoc 大量经 `agent exec`，且因无增量反馈导致重复 spawn、超时或 measurable 成本浪费。
 - 当前结论：不开 PRD；主线仍是 Issue 交付链 + handoff + 评测。
 
-## 2026-12-14 10:16 · tool-node-recovery (idea-20261214101610-351e23) <!-- idea-status: pending -->
+## 2026-12-14 10:16 · tool-node-recovery (idea-20261214101610-351e23) <!-- idea-status: in_progress -->
 
 > 我们不是分了不同的node ，我感觉这类的tool node 都应该具备这样的能力吧
 
@@ -884,3 +884,13 @@ Attempt    Started (UTC)    Agent    Failure Type    Recovered    Duration    De
 - 背景：本次 Grok 盲测需要绕开 `kc eval run` 的 Codex 预设与启动校验，手工组织对照并核对结果。
 - 方向：让团队实际使用的其他执行器也能在相同题目、证据、权限和预算下参与评测。区分执行失败、模型漏检和判分偏差，便于按模型与场景判断 Check 的增量价值。
 - 边界：独立评估这项改进，优先考虑实际使用的模型，不要求覆盖所有模型或为个别模型规定调查步骤。
+省去。
+
+## 2026-12-15 15:14 · Checks 能否让 Agent 主动完成关键验证 (idea-20261215151444-f717b0) <!-- idea-status: pending -->
+
+> 同意的， 那我们要怎么优化？ 还有刚刚我们的探索是不是应该都记录下来
+
+**AI 派生（非用户原话）**
+- 关联：延续 2026-12-15 01:18 跨项目复用、03:26 按变更选择检查点和 03:35 模型升级后的淘汰机制。见[四轮实验记录与第五轮方案](../evidence/keda-checks/2026-12-15.md)。
+- 观察：新题已有同样的执行证据时，Max 加主题全文通过 5/9 对，只给证据通过 8/9 对。差异来自修复后误报。证据由人预选，三道新题来自同一仓库，尚不能判断 Checks 对自主取证或跨仓交付的价值。
+- 待验证：下一轮仅在规划阶段给实验组相关 Checks，两组同工具、同预算、自行取证。分别衡量想到、实际验证、正确裁决和每次合格交付的成本。先用现有文件试跑，再决定是否投入自动选择或缩减可选提示。
