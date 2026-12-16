@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 import re
 import subprocess
-from datetime import datetime, timedelta, timezone
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from backend.core.shared.interfaces.agent_runner import IProcessRunner, WORKFLOW_CHILD_ENV_PROFILE
+from backend.core.shared.interfaces.agent_runner import WORKFLOW_CHILD_ENV_PROFILE, IProcessRunner
 from backend.core.shared.models.agent_model_preset import resolve_model_selection
 from backend.core.shared.models.agent_runner import AppConfig
 from backend.core.shared.models.agent_runner_execution import CommandResult
@@ -24,6 +24,7 @@ from backend.core.use_cases.lifecycle_agent_resolution import (
     resolve_lifecycle_agent,
     resolve_lifecycle_model_selection,
 )
+from backend.core.use_cases.run_agent_once import run_agent_with_prompt
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
@@ -37,7 +38,6 @@ from backend.engines.agent_runner.workflow_capability_results import (
     workflow_agent_result,
 )
 from backend.engines.agent_runner.workflow_runtime import workflow_model_selection
-from backend.core.use_cases.run_agent_once import run_agent_with_prompt
 
 
 def standalone_agent_config(
@@ -126,6 +126,9 @@ def run_standalone_agent(
     role_name = str(effective_agent_config["role"])
     agent_name = str(effective_agent_config["agent"])
     prompt_text = build_workflow_agent_prompt(context, role_name)
+    delivery = getattr(context, "memory_delivery", None)
+    experience = delivery.prepare(current_config.memory.enabled) if delivery else ""
+    prompt_text += experience
     agent_result = run_agent_with_prompt(
         agent_name,
         prompt_text,
@@ -138,6 +141,10 @@ def run_standalone_agent(
         model_selection=workflow_model_selection(effective_agent_config),
         invocation_phase=PHASE_UNSPECIFIED,
     )
+    if delivery and delivery.status:
+        delivery.record(
+            "delivered" if experience and agent_result.return_code == 0 else delivery.status
+        )
     if agent_result.return_code != 0:
         raise RuntimeError(f"Agent {agent_name} 返回退出码 {agent_result.return_code}。")
     response_text = extract_agent_response_text(agent_result)
@@ -255,7 +262,7 @@ def wait_for_human_review(context: WorkflowExecutionContext) -> WorkflowExecutio
     review_prompt = context.node.parameters.get("prompt", "请检查工作流产物并选择通过或返工。")
     if not isinstance(review_prompt, str):
         raise ValueError("wait.human_review prompt 必须是字符串。")
-    waiting_until = datetime.now(timezone.utc) + timedelta(days=3650)
+    waiting_until = datetime.now(UTC) + timedelta(days=3650)
     return WorkflowExecutionOutcome(
         result="waiting",
         outputs={"prompt": review_prompt, "artifacts": context.inputs.get("artifacts", [])},

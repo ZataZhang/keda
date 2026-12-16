@@ -40,7 +40,7 @@ _最后更新：2026-12-14 15:00_
 
 ### 正式待办
 
-- **独立工作流异步记忆与配对评测**（来源 2026-12-14 15:00）。复用后台学习，验证跨任务纠错、旧经验误用、人工接管和合格交付成本。[P1 PRD](../pending/P1-FEAT-20261214-145135-standalone-workflow-memory-and-eval.md)
+- **用户自有记忆接入与跨任务效果评测**（来源 2026-12-14 15:00）。用户的主 Agent 复盘并维护经验，KedaCode 提供执行事实和使用记录。对照原生 Agent 与工作流，检验单条经验及编排是否仍有必要。[P1 PRD](../pending/P1-FEAT-20261214-145135-standalone-workflow-memory-and-eval.md)
 - **Tool Node 瞬时故障自动恢复与安全续跑**（来源 2026-12-14 10:16）。以 ZataTree #27 为回归场景，验证直发和工作流能继续原步骤，创建结果不明时先核对，避免重复派工或开 PR。[P1 BUG PRD](../pending/P1-BUG-20261214-141236-tool-node-transient-recovery.md)
 - **CLI 可配置节点与可恢复工作流** — 创建和管理节点与工作流，覆盖现有 Runner 能力，并支持监控、恢复和审计。（来源 2026-11-13 10:23、2026-11-19 23:15）。[工作流 PRD](../pending/P1-FEAT-20261126-214529-configurable-durable-workflows.md)
 - **Idea Inbox 双模型生成与复核** — 原升级的 `P1-FEAT-20261013-013037-two-stage-prd-generation` PRD 已于 2026-12-01 丢弃（来源 2026-10-12 19:19）。

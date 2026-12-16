@@ -6,7 +6,7 @@ import os
 import signal
 import sys
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from backend.api.cli_exit_codes import ExitCode
@@ -28,8 +28,8 @@ from backend.core.use_cases.agent_runner_factory import (
 from backend.core.use_cases.loop_memory import (
     MemoryEntryNotFoundError,
     MemoryRevisionConflictError,
-    repository_identity_for_path,
     loop_memory_view_payload,
+    repository_identity_for_path,
     revise_loop_memory_entry,
     save_loop_memory_note,
     update_loop_memory_settings,
@@ -57,6 +57,43 @@ def run_memory_command(ctx: ParsedCommandContext) -> int:
         return _worker_stop(ctx)
     if command == "memory process":
         return _process_once(ctx)
+
+    workflow_id = getattr(ctx.parsed, "workflow", None)
+    run_id = getattr(ctx.parsed, "run", None)
+    if command in {"memory list", "memory history"} or (
+        command == "memory show" and (workflow_id is not None or run_id is not None)
+    ):
+        from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+        from backend.core.use_cases.workflow_memory import memory_inventory
+
+        targets = _resolve_selected_contexts(ctx)
+        if (
+            len(targets) != 1
+            or sum(
+                value is not None
+                for value in (workflow_id, run_id, getattr(ctx.parsed, "loop", None))
+            )
+            > 1
+        ):
+            raise CliError(
+                "请选择一个仓库，--run、--loop 与 --workflow 互斥。", code=ExitCode.USAGE
+            )
+        selected_store = create_workflow_run_store()
+        repo_id = targets[0].repo_id
+        if run_id is not None:
+            selected_run = selected_store.get_run(run_id)
+            if selected_run is None or selected_run.repository_id != repo_id:
+                raise CliError("当前仓库没有该运行。", code=ExitCode.NOT_FOUND)
+        payload = memory_inventory(
+            selected_store,
+            repo_id,
+            targets[0].repo_path,
+            run_id=run_id,
+            workflow_id=workflow_id,
+            memory_id=getattr(ctx.parsed, "memory_id", None),
+        )
+        emit(payload, fmt=ctx.output_format, human_renderer=lambda: _render_inventory(payload))
+        return 0
 
     store = create_console_store()
     loop_state_store = create_loop_state_store()
@@ -143,7 +180,7 @@ def _ensure_loop_view(
             scope_id=loop_task.memory_scope_id,
             loop_id=loop_task.id,
             created_at=loop_task.created_at,
-            updated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            updated_at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
     )
     view = store.get_loop_memory_view(
@@ -179,6 +216,21 @@ def _show_memory(ctx: ParsedCommandContext, store, context, tasks, loop_id: str 
         }
     emit(payload, fmt=ctx.output_format, human_renderer=lambda: print(payload))
     return 0
+
+
+def _render_inventory(payload: dict) -> None:
+    """显示可复制的标识和送达证据。"""
+    if not payload["history"]:
+        print("暂无绑定记录，旧运行的送达情况未知。")
+    for row in payload["history"]:
+        print(
+            f"{row['workflow_id']} · {row['run_id']} · {row['node_id'] or ', '.join(row['nodes'])}"
+        )
+        print(f"  版本 {row['version']} · 调用 {row['invocation_id'] or '未知'}")
+        for section in row["sections"]:
+            print(
+                f"  {section['memory_id']} · {section['status']} · 约 {section['estimated_tokens']} Tokens"
+            )
 
 
 def _view_payload(view) -> dict[str, object]:
@@ -258,7 +310,7 @@ def _process_once(ctx: ParsedCommandContext) -> int:
             retry_deferred=True,
         ),
     )
-    payload = {"result": result, "processed_at": datetime.now(timezone.utc).isoformat()}
+    payload = {"result": result, "processed_at": datetime.now(UTC).isoformat()}
     emit(payload, fmt=ctx.output_format, human_renderer=lambda: print(payload))
     return 0
 

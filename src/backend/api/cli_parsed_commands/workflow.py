@@ -10,11 +10,11 @@ from backend.api import cli as _cli
 from backend.api.cli_console import console
 from backend.api.cli_exit_codes import ExitCode
 from backend.api.cli_output import CliError, emit
-from backend.api.cli_parsed_context import ParsedCommandContext
 from backend.api.cli_parsed_commands.workflow_output import (
     render_workflow_run_result,
     workflow_run_payload,
 )
+from backend.api.cli_parsed_context import ParsedCommandContext
 from backend.core.shared.models.workflow import WorkflowDefinition, WorkflowEdge, WorkflowNode
 from backend.core.use_cases.agent_runner_factory import (
     create_workflow_definition_service,
@@ -72,7 +72,41 @@ def run_workflow_command(ctx: ParsedCommandContext) -> int:
             workflow_run = run_store.get_run(ctx.parsed.run_id)
             if workflow_run is None:
                 raise FileNotFoundError(f"找不到工作流运行：{ctx.parsed.run_id}。")
-            payload = workflow_run_payload(run_store, workflow_run)
+            if workflow_run.repository_id != repository_contexts[0].repo_id:
+                raise FileNotFoundError("当前仓库没有该运行。")
+            if getattr(ctx.parsed, "facts", False):
+                from backend.core.use_cases.agent_runner_factory import open_read_only_console_store
+                from backend.core.use_cases.workflow_invocations import workflow_invocations
+                from backend.core.use_cases.workflow_memory import workflow_facts
+
+                payload = workflow_facts(
+                    run_store, workflow_run, repository_contexts[0].repo_id, repository_root
+                )
+                calls = workflow_invocations(
+                    workflow_run,
+                    lambda: open_read_only_console_store(
+                        ctx.runner_settings.console.history_db_path
+                    ),
+                )
+                payload["invocations"] = (
+                    None
+                    if calls is None
+                    else [
+                        {
+                            "invocation_id": call.invocation_id,
+                            "attempt_id": call.node_identity.attempt_id,
+                            "retry_of": call.retry_of,
+                            "outcome": call.outcome,
+                            "model": call.reported_model,
+                            "duration_seconds": call.duration_seconds,
+                            "tokens": call.token_usage.total_tokens if call.token_usage else None,
+                        }
+                        for call in calls
+                        if call.node_identity
+                    ]
+                )
+            else:
+                payload = workflow_run_payload(run_store, workflow_run)
         elif action == "respond":
             payload = _respond_to_standalone_workflow_run(ctx, repository_contexts)
         elif action == "capabilities":
@@ -171,7 +205,9 @@ def run_workflow_command(ctx: ParsedCommandContext) -> int:
     emit(
         payload,
         fmt=ctx.output_format,
-        human_renderer=lambda: _render_human_workflow_result(action, payload),
+        human_renderer=lambda: print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if action == "run-show" and getattr(ctx.parsed, "facts", False)
+        else _render_human_workflow_result(action, payload),
     )
     if action == "resume":
         resumed_state = payload["run"]["state"]
@@ -211,6 +247,7 @@ def _start_standalone_workflow_run(
         trigger_inputs = json.loads(raw_input)
     if not isinstance(trigger_inputs, dict):
         raise ValueError("workflow --input 必须是 JSON 对象或 @JSON 文件。")
+    from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
     from backend.core.use_cases.agent_runner_factory import (
         WorkflowRuntimeContext,
         create_content_generator,
@@ -218,8 +255,6 @@ def _start_standalone_workflow_run(
         create_workflow_definition_service,
         create_workflow_execution_service,
     )
-
-    from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
 
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
     runtime_context = WorkflowRuntimeContext(
@@ -237,7 +272,18 @@ def _start_standalone_workflow_run(
         ctx.parsed.workflow_id,
     )
     execution_service = create_workflow_execution_service(runtime_context)
+    from backend.core.use_cases.workflow_memory import bind_memory, repository_key
+
+    binding = bind_memory(
+        getattr(ctx.parsed, "memory_file", None),
+        getattr(ctx.parsed, "memory_node", None),
+        workflow_definition,
+        runtime_config.memory.enabled,
+    )
+    if binding:
+        binding["repository_key"] = repository_key(repository_context.repo_path)
     workflow_run = execution_service.start_run(
+        **({"memory_binding": binding, "selection_source": "standalone_cli"} if binding else {}),
         repository_id=repository_context.repo_id,
         issue_number=None,
         workflow_definition=workflow_definition,
@@ -269,14 +315,13 @@ def _respond_to_standalone_workflow_run(
     )
     if matching_context is None:
         raise ValueError("所选仓库与该工作流运行的所属仓库不一致。")
+    from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
     from backend.core.use_cases.agent_runner_factory import (
         WorkflowRuntimeContext,
         create_content_generator,
         create_runner_recovery_store,
         create_workflow_execution_service,
     )
-
-    from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
 
     runtime_config = _with_lifecycle_reload(matching_context, ctx).config
     github_client = None
@@ -398,6 +443,9 @@ def _render_human_workflow_result(action: str, payload: Any) -> None:
             )
         return
     if action in {"resume", "run", "run-show", "respond"}:
+        if "schema_version" in payload:
+            console.print_json(data=payload)
+            return
         render_workflow_run_result(payload)
         return
     if action == "runs":

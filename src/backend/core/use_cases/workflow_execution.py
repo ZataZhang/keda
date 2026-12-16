@@ -7,7 +7,7 @@ import json
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -24,6 +24,7 @@ from backend.core.shared.models.workflow import (
 )
 from backend.core.use_cases.workflow_definitions import validate_workflow_definition
 from backend.core.use_cases.workflow_invocations import trace_workflow_attempt
+from backend.core.use_cases.workflow_memory import MemoryDelivery
 
 
 class WorkflowOutcomeUnknownError(RuntimeError):
@@ -49,6 +50,7 @@ class WorkflowExecutionContext:
     repository_root: Path
     attempt_index: int
     execution_history: tuple[WorkflowNodeExecution, ...] = ()
+    memory_delivery: MemoryDelivery | None = None
     explicit_resume: bool = False
 
 
@@ -108,6 +110,7 @@ class WorkflowExecutionService:
         selection_source: str = "unknown",
         explicit_invocation_overrides: dict[str, object] | None = None,
         current_commit: str | None = None,
+        memory_binding: dict | None = None,
     ) -> WorkflowRun:
         """校验定义并原子保存冻结版本和入口节点。"""
         validate_workflow_definition(workflow_definition, self._capabilities)
@@ -146,6 +149,12 @@ class WorkflowExecutionService:
             for workflow_node in workflow_definition.nodes
             if workflow_node.id not in incoming_node_ids
         ]
+        if memory_binding is not None:
+            if issue_number is not None or selection_source != "standalone_cli":
+                raise ValueError("只有独立 CLI 运行可显式绑定记忆。")
+            return self._store.create_run(
+                workflow_run, initial_executions, memory_binding=memory_binding
+            )
         return self._store.create_run(workflow_run, initial_executions)
 
     def process_run(
@@ -354,11 +363,23 @@ class WorkflowExecutionService:
                 repository_root=repository_root,
                 attempt_index=len(prior_attempts) + 1,
                 execution_history=tuple(known_executions),
+                memory_delivery=MemoryDelivery(
+                    self._store,
+                    run_id,
+                    execution.execution_id,
+                    len(prior_attempts) + 1,
+                    node.id,
+                    repository_root,
+                )
+                if workflow_run.selection_source == "standalone_cli"
+                and workflow_run.issue_number is None
+                and node.capability == "agent.lifecycle"
+                else None,
                 explicit_resume=explicit_resume,
             )
             try:
                 plan = executor.prepare(context)
-            except Exception as exc:  # noqa: BLE001 - configuration failure has no side effect.
+            except Exception as exc:
                 failed_attempt = self._store.start_attempt(execution.execution_id, None, None)
                 self._store.finish_attempt(failed_attempt.attempt_id, "failed", str(exc))
                 self._handle_execution_failure(workflow_run, execution, node, str(exc))
@@ -390,7 +411,7 @@ class WorkflowExecutionService:
                     attempt_id=attempt.attempt_id,
                 )
                 continue
-            except Exception as exc:  # noqa: BLE001 - retry policy is persisted per node.
+            except Exception as exc:
                 self._store.finish_attempt(attempt.attempt_id, "failed", str(exc))
                 self._handle_execution_failure(workflow_run, execution, node, str(exc))
                 if (
@@ -776,12 +797,12 @@ def _parse_aware_datetime(value: str | None, *, field_name: str) -> datetime:
         raise ValueError(f"工作流 {field_name} 不是有效的 ISO 时间。") from exc
     if parsed_datetime.tzinfo is None:
         raise ValueError(f"工作流 {field_name} 必须包含时区偏移。")
-    return parsed_datetime.astimezone(timezone.utc)
+    return parsed_datetime.astimezone(UTC)
 
 
 def _deadline_has_passed(deadline: datetime | None) -> bool:
     """检查持久期限是否已经到达。"""
-    return deadline is not None and datetime.now(timezone.utc) >= deadline
+    return deadline is not None and datetime.now(UTC) >= deadline
 
 
 def _activation_counts(executions: Sequence[WorkflowNodeExecution]) -> dict[str, int]:
@@ -807,7 +828,7 @@ def _definition_digest(definition: WorkflowDefinition) -> str:
 
 def _utc_now() -> str:
     """返回带 UTC 偏移的机器时间戳。"""
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _missing_run(run_id: str) -> WorkflowRun:

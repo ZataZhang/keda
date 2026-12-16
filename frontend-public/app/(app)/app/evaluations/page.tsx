@@ -13,6 +13,7 @@ import {
   ConsoleSectionTabs,
   consoleTabClassName,
 } from "@/components/layout/console-page";
+import { MemoryEvaluationPanel } from "@/components/workflows/memory-panel";
 import { BudgetEditor, EvaluationPrices, emptyBudget } from "@/components/evaluations/evaluation-cost";
 import { ModelPricingEditor } from "@/components/agent-runner/model-pricing-editor";
 import { fetchModelPricingSettings } from "@/lib/api/console";
@@ -82,7 +83,7 @@ export default function EvaluationsPage() {
   const historyLink = ["run", "suite", "sample", "analysis", "history", "version", "preset", "date"].some(
     read
   );
-  const section = ["library", "history", "experiment", "create", "prices"].includes(requestedSection)
+  const section = ["library", "history", "experiment", "create", "prices", "memory"].includes(requestedSection)
     ? requestedSection
     : read("ablation") === "1"
       ? "experiment"
@@ -368,6 +369,7 @@ export default function EvaluationsPage() {
             ["library", "数据集", suites && validSuites.length],
             ["history", "运行历史", runs?.length],
             ["experiment", "对照实验", null],
+            ["memory", "记忆评测", null],
             ["prices", "模型价格", prices.length],
           ].map(([key, title, total]) => (
             <button
@@ -421,6 +423,7 @@ export default function EvaluationsPage() {
             ].flatMap((preset) => (preset.model ? [preset.model] : []))}
           />
         )}
+        {section === "memory" && <MemoryEvaluationPanel />}
         <AblationReport active={section === "experiment"} />
         {section === "history" && (
           <>

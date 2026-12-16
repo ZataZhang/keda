@@ -1,17 +1,17 @@
 ---
 name: kedacode-operator
-description: Use KedaCode (kc) CLI and hosted Runner: workflow configuration, recovery, 装环境、升级迁移、查 Agent 配置、建 issue、查 issue、查生命周期、查事件、数字员工 (kc employee)、看其他机器 (`kc peers`)、跑一次、看进度、谁该接手、卡住了、后台跑、托管 Runner/hosted runner、定时任务、CI 交付、浏览器. Read-only requests never start execution.
+description: Use KedaCode (kc) CLI and hosted Runner: workflow configuration, recovery, 用户自有记忆与效果评测, 装环境、升级迁移、查 Agent 配置、建 issue、查 issue、查生命周期、查事件、数字员工 (kc employee)、看其他机器 (`kc peers`)、跑一次、看进度、谁该接手、卡住了、后台跑、托管 Runner/hosted runner、定时任务、CI 交付、浏览器. Read-only requests never start execution.
 ---
 
 # KedaCode Operator
 
-Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below, read its reference, then act. Direct CLI requests route by command. Read-only requests never start execution. Model snapshots (`model_config_snapshot`) differ from executor reports; see watch for their source and estimates.
+Read the matching reference before acting. Route CLI requests by command. Read-only requests never start execution. Model snapshots (`model_config_snapshot`) differ from executor reports; see watch for their source and estimates.
 
 ## Routes
 
 | Route | The user may say | Read first |
-| 工作流 | 内置交付、仓库默认、Issue 覆盖、查看或接续工作流 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
 |---|---|---|
+| 工作流 | 授权回顾与记忆评测、内置交付、仓库默认、Issue 覆盖、查看或接续工作流 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
 | 浏览器 | 页面操作 / 截图 | `${CODEBUDDY_SKILL_DIR}/references/browser.md` |
 | 建 issue | 建 issue / 修改依赖策略 / issue create / issue dependencies set / PRD 发布与恢复 | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |
 | 查 issue | 查 issue / issue list / 看看有哪些 Issue / 这个 PRD 有 issue 吗 | `${CODEBUDDY_SKILL_DIR}/references/issue-inspect.md` |

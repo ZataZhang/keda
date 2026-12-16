@@ -32,8 +32,15 @@ from backend.api.cli_parsed_commands.agent import (
     run_repl_command,
     run_session_command,
 )
-from backend.api.cli_parsed_commands.agent_usage import run_agent_usage_command
 from backend.api.cli_parsed_commands.agent_exec import run_agent_exec_command
+from backend.api.cli_parsed_commands.agent_usage import run_agent_usage_command
+from backend.api.cli_parsed_commands.aggregate_pr import run_aggregate_pr_command
+from backend.api.cli_parsed_commands.backlog import (
+    run_backlog_advance_command,
+    run_backlog_ci_repair_command,
+    run_backlog_ci_status_command,
+)
+from backend.api.cli_parsed_commands.browser import run_browser_command
 from backend.api.cli_parsed_commands.config_migrate import run_config_migrate_command
 from backend.api.cli_parsed_commands.container import (
     run_container_auth_import_command,
@@ -48,16 +55,21 @@ from backend.api.cli_parsed_commands.init_workflow_takeover import (
     run_takeover_command,
     run_workflow_install_command,
 )
+from backend.api.cli_parsed_commands.issue_dependencies import run_issue_dependencies_set_command
 from backend.api.cli_parsed_commands.labels_issue import (
     run_issue_create_command,
     run_issue_list_command,
     run_labels_command,
 )
-from backend.api.cli_parsed_commands.issue_dependencies import run_issue_dependencies_set_command
 from backend.api.cli_parsed_commands.logs import run_logs_command
-from backend.api.cli_parsed_commands.peers import run_peers_command
 from backend.api.cli_parsed_commands.loop import run_loop_command
 from backend.api.cli_parsed_commands.memory import run_memory_command
+from backend.api.cli_parsed_commands.peers import run_peers_command
+from backend.api.cli_parsed_commands.preview import (
+    run_preview_start_command,
+    run_preview_status_command,
+    run_preview_stop_command,
+)
 from backend.api.cli_parsed_commands.registry import (
     run_registry_list_command,
     run_registry_reinit_command,
@@ -67,16 +79,6 @@ from backend.api.cli_parsed_commands.registry import (
     run_registry_stop_command,
     run_registry_sync_command,
 )
-from backend.api.cli_parsed_commands.backlog import run_backlog_advance_command
-from backend.api.cli_parsed_commands.backlog import run_backlog_ci_repair_command
-from backend.api.cli_parsed_commands.backlog import run_backlog_ci_status_command
-from backend.api.cli_parsed_commands.aggregate_pr import run_aggregate_pr_command
-from backend.api.cli_parsed_commands.preview import (
-    run_preview_start_command,
-    run_preview_status_command,
-    run_preview_stop_command,
-)
-from backend.api.cli_parsed_commands.browser import run_browser_command
 from backend.api.cli_parsed_commands.runner import (
     run_blocked_continue_command,
     run_daemon_command,
@@ -87,8 +89,8 @@ from backend.api.cli_parsed_commands.skill import (
     run_skill_install_command,
     run_skill_repair_operator_command,
 )
-from backend.api.cli_parsed_commands.worktree import run_worktree_command
 from backend.api.cli_parsed_commands.workflow import run_workflow_command
+from backend.api.cli_parsed_commands.worktree import run_worktree_command
 from backend.api.cli_parsed_context import ParsedCommandContext
 
 __all__ = ["ParsedCommandContext", "dispatch_parsed_command"]
@@ -168,6 +170,8 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "loop cancel": run_loop_command,
     "loop run": run_loop_command,
     "loop-daemon": run_loop_command,
+    "memory list": run_memory_command,
+    "memory history": run_memory_command,
     "memory show": run_memory_command,
     "memory update": run_memory_command,
     "memory disable": run_memory_command,

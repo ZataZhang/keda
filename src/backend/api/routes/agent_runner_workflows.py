@@ -101,6 +101,22 @@ def get_workflow(workflow_id: str, repo_id: str | None = None) -> dict[str, obje
     return {"definition": jsonable_encoder(definition), "source": source}
 
 
+@router.get("/agent-runner/workflow-memory")
+def workflow_memory_history(
+    repo_id: str, workflow_id: str | None = None, run_id: str | None = None
+) -> dict:
+    """查看已登记仓库的工作流记忆版本与送达事实。"""
+    from backend.core.use_cases.workflow_memory import memory_inventory
+
+    root = _repository_root_for(repo_id)
+    store = create_workflow_run_store()
+    if run_id is not None:
+        selected = store.get_run(run_id)
+        if selected is None or selected.repository_id != repo_id:
+            raise HTTPException(status_code=404, detail="当前仓库没有该运行。")
+    return memory_inventory(store, repo_id, root, workflow_id=workflow_id, run_id=run_id)
+
+
 @router.get("/agent-runner/workflow-runs")
 def list_workflow_runs(
     repo_id: str | None = None,

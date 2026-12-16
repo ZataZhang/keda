@@ -183,3 +183,22 @@ kc workflow resume --run <run-id> --repo . --json
 内容节点按生成目标读取 `generated_content.issue_from_prompt`、`issue_from_prd`、`prd_from_issue` 或 `draft_pr` 的 Agent、模板、超时和回退设置。
 
 发布自定义 Draft PR 时，可把生成节点的 `pr_content` 绑定到 `runner.publish_pr` 的 `pr_content` 输入，以沿用生成的标题和正文。`runner.publish_pr` 是纯工具节点：它执行 Git 推送、锚点补全与幂等创建或复用 PR，不会调用内容生成 Agent。未传入上游内容时，它优先读取 `.kedacode/draft-pr-summary.md`；该摘要缺失或为空时沿用确定性回退正文。需要额外润色时，在发布节点前显式串联一个 `agent.lifecycle` 内容生成节点。
+
+## 独立工作流使用用户的 Markdown
+
+可复用的经验由用户自己的 Agent 在获准后写入用户指定的文件。请求分析一次运行只产生建议。任务结束与周期回顾均由用户侧按需安排，默认关闭。kc 不分析聊天关键词，也不把人审意见自动保存成经验。
+
+以下示例假设已登记仓库 `sample`，其中工作流 `guide` 有独立 Agent 节点 `writer`。将路径替换成已确认可交给该 Agent 的文件。
+
+```bash
+kc workflow run guide --repo-id sample --memory-file "$HOME/notes/guide.md" --memory-node writer
+kc workflow run-show RUN_ID --repo-id sample --facts --json
+kc memory list --repo-id sample
+kc memory show --workflow guide --repo-id sample
+kc memory show --run RUN_ID --repo-id sample --json
+kc memory history MEMORY_ID --repo-id sample
+```
+
+文件与节点须成对指定，可重复传入 `--memory-node`。只接受普通 UTF-8 Markdown 文件，最大 256 KiB，不跟随链接，不加载外部引用。顶层二级标题分隔条目，前言单列，按顺序在约 2,000 Tokens 内整条选择。每次派发时核对版本与仓库，文件被删除、替换或记忆开关关闭后跳过。恢复原文件会再次满足原版本检查。已送达的内容无法从外部 Agent 撤回。每次新运行都要重新指定，旧 Loop 命令含义不变。
+
+本机运行库保留私有文件路径和版本，记忆查询只展示标识、节点、尝试、状态和估算量。不要把秘密交给执行器。Agent 进程可看到选中内容，也可能在自己的输出或日志里复述。使用 `--facts` 可获得精简的反馈和调用事实，外发前仍应检查。Console 中从工作流详情展开「记忆来源」，从运行详情展开「本次使用的记忆」。送达表示进程成功接收调用，是否改善交付请查看[记忆评测](../dev/evaluation-ablation.md#memory-eval)。

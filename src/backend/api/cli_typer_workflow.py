@@ -149,6 +149,23 @@ _register_workflow_command(
         parameters=(
             _workflow_argument("workflow_id", "Stable workflow identifier."),
             Parameter(
+                "memory_file",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=None,
+                annotation=Annotated[
+                    str | None, typer.Option("--memory-file", help="显式选择本机 Markdown 文件。")
+                ],
+            ),
+            Parameter(
+                "memory_node",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=None,
+                annotation=Annotated[
+                    list[str] | None,
+                    typer.Option("--memory-node", help="允许读取的独立 Agent 节点，可重复。"),
+                ],
+            ),
+            Parameter(
                 "input_json",
                 Parameter.POSITIONAL_OR_KEYWORD,
                 default=None,
@@ -199,7 +216,15 @@ _register_workflow_command(
         cli_name="workflow run-show",
         workflow_action="run-show",
         description="Show a persisted workflow run.",
-        parameters=(_workflow_argument("run_id", "Persisted workflow run ID."),),
+        parameters=(
+            _workflow_argument("run_id", "Persisted workflow run ID."),
+            Parameter(
+                "facts",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=False,
+                annotation=Annotated[bool, typer.Option("--facts", help="仅显示脱敏复盘事实。")],
+            ),
+        ),
     )
 )
 _register_workflow_command(
