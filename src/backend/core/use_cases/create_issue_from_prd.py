@@ -605,6 +605,7 @@ def create_issue_from_prd(
     # 2. 读取 PRD 并防止意外重复创建 Issue。
     # ------------------------------------------------------------------
     prd_text = absolute_prd_path.read_text(encoding="utf-8")
+    original_draft = prd_text
     snapshot = None
     receipt = None
     if request.publish_to_issue_branch:
@@ -700,14 +701,25 @@ def create_issue_from_prd(
 
         validate_dependency_selection(DependencyDeclaration(resolved_issues, sequence))
         gate_type = "hard"
-        prd_text = replace_delivery_fields(
-            prd_text,
-            DeliveryDependencyDeclaration(
-                depends_on_issues=resolved_issues,
-                gate_type=gate_type,
-                sequence=sequence,
-            ),
+        delivery = DeliveryDependencyDeclaration(
+            depends_on_issues=resolved_issues,
+            gate_type=gate_type,
+            sequence=sequence,
         )
+        prd_text = replace_delivery_fields(prd_text, delivery)
+        if snapshot is not None:
+            # 只把本次命令指定的依赖写回原稿，远端合入的其他内容仅用于发布。
+            revised = replace_delivery_fields(original_draft, delivery)
+            local_marker = parse_dependency_marker(revised)
+            if local_marker and request.dependency_sequence is not None:
+                from backend.core.use_cases.delivery_dependency_edit import (
+                    replace_dependency_marker,
+                )
+
+                revised = replace_dependency_marker(
+                    revised, replace(local_marker, sequence=sequence)
+                )
+            snapshot = replace(snapshot, original_draft=original_draft, revised_draft=revised)
     dependency_marker = ""
     if gate_type == "hard" and resolved_issues:
         dependency_marker = format_dependency_marker(

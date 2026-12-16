@@ -36,6 +36,8 @@ class PublicationSnapshot:
     prd_path: str
     merged_text: str
     queue_ready: bool
+    original_draft: str | None = None
+    revised_draft: str | None = None
 
     @property
     def marker(self) -> str:
@@ -43,11 +45,13 @@ class PublicationSnapshot:
         return f"<!-- kc:submission {self.token} -->"
 
     def validate_source(self, repo: Path, issue_url: str | None = None) -> None:
-        """只允许当前请求产生的链接回写，不消费后续草稿。"""
+        """只允许当前请求产生的依赖与链接回写，不消费后续草稿。"""
         text = (repo / self.prd_path).read_text(encoding="utf-8")
         if issue_url:
             text = text.replace(f"\n\n- GitHub Issue: {issue_url}\n", "\n", 1)
             text = text.removeprefix(f"- GitHub Issue: {issue_url}\n")
+            if self.original_draft is not None and text == self.revised_draft:
+                text = self.original_draft
         if _source_digest(repo, text, self.paths) != self.source_digest:
             raise ValueError(
                 f"{self.prd_path}: different content in draft or attachments; remote content was preserved."

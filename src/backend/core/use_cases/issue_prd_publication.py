@@ -468,6 +468,7 @@ def recover_issue_prd_publication(
     prd_text = absolute_prd_path.read_text(encoding="utf-8")
     _validate_or_restore_issue_link(
         prd_text=prd_text,
+        snapshot=snapshot,
         absolute_prd_path=absolute_prd_path,
         issue=issue,
         expected_repo_slug=github_repo_slug,
@@ -544,6 +545,7 @@ def publish_prd_for_created_issue(
                 f"'{relative_prd_path.as_posix()}'."
             )
         _validate_or_restore_issue_link(
+            snapshot=snapshot,
             prd_text=absolute_prd_path.read_text(encoding="utf-8"),
             absolute_prd_path=absolute_prd_path,
             issue=issue,
@@ -978,6 +980,7 @@ def _normalize_prd_anchor(prd_anchor: str) -> str:
 
 def _validate_or_restore_issue_link(
     *,
+    snapshot: PublicationSnapshot | None,
     prd_text: str,
     absolute_prd_path: Path,
     issue: IssueSummary,
@@ -990,6 +993,10 @@ def _validate_or_restore_issue_link(
         if ISSUE_LINK_LINE_RE.match(issue_line)
     ]
     if not issue_lines:
+        if snapshot and snapshot.revised_draft is not None:
+            if prd_text != snapshot.original_draft:
+                raise ValueError("Draft changed before dependency writeback.")
+            prd_text = snapshot.revised_draft
         write_issue_link(
             prd_text=prd_text,
             absolute_prd_path=absolute_prd_path,
