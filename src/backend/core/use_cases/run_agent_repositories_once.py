@@ -243,6 +243,8 @@ def process_resumable_workflows(
     workflow_store = create_workflow_run_store()
     active_runs = workflow_store.list_active_runs(context.repo_id)
     for active_run in active_runs:
+        if getattr(active_run, "is_supervision_child", False):
+            continue
         if active_run.state is WorkflowRunState.NEEDS_RECONCILIATION:
             continue
         # 在途调用的结果未知，不能只凭进程退出重新执行；已提交的后继待办可接续。

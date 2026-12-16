@@ -25,6 +25,7 @@ import {
   invocationOutcomeBadge,
 } from "@/components/backlog/prd-lifecycle-format"
 import { runtimePhaseLabel } from "./runtime-task-phase"
+import { InvocationFailure } from "./invocation-failure"
 import { InvocationContent, NodeContent } from "./invocation-content"
 import { runtimeTaskKey } from "./runtime-task-list"
 import { useTaskInvocations } from "./runtime-task-run"
@@ -233,6 +234,11 @@ export function ExecutionTimeline({
                           <div className="min-w-0">
                             <div className="font-medium [overflow-wrap:anywhere]">
                               {runtimePhaseLabel(run.phase)}
+                              {row.step?.step?.workflow_id === "pr-supervision" && !isFailed(run) && (
+                                <span className="ml-1 text-primary">
+                                  {row.step.step.result?.startsWith("repair_") ? "需修复" : row.step.status}
+                                </span>
+                              )}
                               {isFailed(run) && (
                                 <span className="ml-1 text-destructive">{outcome.label}</span>
                               )}
@@ -615,6 +621,9 @@ function CallDetail({
           </button>
         </div>
       </div>
+      {isFailed(run) && (
+        <InvocationFailure repo={task.repo_id} issue={task.issue_number} run={run} />
+      )}
       <div className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
         {nodeSource(run.node_identity)}
         {run.node_identity?.node_id && " · " + run.node_identity.node_id}

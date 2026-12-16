@@ -322,6 +322,7 @@ def execute_pr_rework_once(
     decision: PrSupervisionDecision,
     supervisor_agent: str,
     executor_agent: str | None = None,
+    resume_pending: bool = False,
 ) -> PrReworkOutcome:
     """执行一次 PR 修复 / 变基 / 解冲突并推送新提交。
 
@@ -338,6 +339,7 @@ def execute_pr_rework_once(
         pr_context: 当前 PR 上下文。
         decision: 上游判定结果；必须是修复类判定。
         supervisor_agent: supervisor Agent（``repair_agent=self`` 时也是修复者）。
+        resume_pending: 仅在重新认领原失败节点时复用未完成的同一修复请求。
         executor_agent: 本次实现者；``repair_agent='executor'`` 时作为修复者。
 
     Returns:
@@ -358,9 +360,16 @@ def execute_pr_rework_once(
         reviewing_agent=supervisor_agent,
         executor_agent=executor_agent,
     )
-    comments = github_client.list_issue_comments(issue.number)
+    comments = github_client.list_issue_comments(issue.number, require_success=True)
     repair_rounds = count_ci_repair_rounds(comments)
-    if repair_rounds >= max_repair:
+    pending_rework = parse_latest_pending_rework_marker(comments) if resume_pending else None
+    if pending_rework and (
+        pending_rework.head_sha != pr_context.head_sha
+        or pending_rework.pr_branch != pr_context.branch
+        or pending_rework.action != "repair_pr_branch"
+    ):
+        raise RuntimeError("待处理的返工请求与原任务不一致。")
+    if repair_rounds - int(pending_rework is not None) >= max_repair:
         reason = f"修复轮数已耗尽（{repair_rounds}/{max_repair}）；停止新的自动修复。"
         github_client.comment_issue(
             issue.number,
@@ -380,24 +389,25 @@ def execute_pr_rework_once(
             detail=reason,
         )
 
-    enqueued, enqueue_detail = enqueue_approved_auto_repair(
-        issue=issue,
-        pr_context=pr_context,
-        config=config,
-        github_client=github_client,
-        pr_branch=pr_context.branch,
-        execution_owner="supervisor",
-    )
-    if not enqueued:
-        return PrReworkOutcome(
-            applied=False,
-            head_sha=pr_context.head_sha,
-            detail=enqueue_detail,
+    if not pending_rework:
+        enqueued, enqueue_detail = enqueue_approved_auto_repair(
+            issue=issue,
+            pr_context=pr_context,
+            config=config,
+            github_client=github_client,
+            pr_branch=pr_context.branch,
+            execution_owner="supervisor",
         )
+        if not enqueued:
+            return PrReworkOutcome(
+                applied=False,
+                head_sha=pr_context.head_sha,
+                detail=enqueue_detail,
+            )
 
-    pending_rework = parse_latest_pending_rework_marker(
-        github_client.list_issue_comments(issue.number)
-    )
+        pending_rework = parse_latest_pending_rework_marker(
+            github_client.list_issue_comments(issue.number)
+        )
     if decision.decision == DECISION_REBASE:
         verification_results = execute_rebase(
             issue=issue,

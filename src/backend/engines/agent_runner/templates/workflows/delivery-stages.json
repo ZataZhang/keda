@@ -1,6 +1,6 @@
 {
   "id": "delivery",
-  "revision": "builtin-v1",
+  "revision": "builtin-v2",
   "trigger": "issue",
   "nodes": [
     {
@@ -38,6 +38,17 @@
       "name": "执行发布子图",
       "kind": "tool",
       "capability": "delivery.publish"
+    },
+    {
+      "id": "supervise",
+      "name": "执行监督子图",
+      "kind": "tool",
+      "capability": "delivery.supervise",
+      "inputs": {
+        "supervision_run_id": {
+          "source": "previous"
+        }
+      }
     }
   ],
   "edges": [
@@ -65,6 +76,16 @@
       "source": "implement",
       "on_result": "passed",
       "target": "publish"
+    },
+    {
+      "source": "existing",
+      "target": "supervise",
+      "on_result": "supervise"
+    },
+    {
+      "source": "publish",
+      "target": "supervise",
+      "on_result": "supervise"
     }
   ]
 }

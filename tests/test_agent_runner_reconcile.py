@@ -682,3 +682,79 @@ def test_reconciliation_only_closes_its_own_session(
     )
     events = store.list_lifecycle_events(run_id="repo#7")
     assert sum(event.event_type == "failed" for event in events) == int(should_close)
+
+
+@pytest.mark.parametrize("case", ["expired", "live", "done", "hold", "changed", "implementation"])
+def test_issue_recover_dispatches_without_publication(tmp_path, monkeypatch, case):
+    """定向恢复复用队列对账，任务已完成、有人持有或人工接管时不发布。"""
+    from backend.core.use_cases import (
+        recover_publish,
+        agent_runner_factory,
+        agent_runner_issue_control,
+    )
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+    config = AppConfig()
+    client = FakeGitHubClient()
+    now = datetime.now(timezone.utc)
+    _seed_remote_leased_claim(
+        client, config, lease_updated_at=now if case == "live" else now - timedelta(hours=1)
+    )
+    if case == "done":
+        client.set_issue_labels(7, (config.labels.review,))
+    monkeypatch.setattr(
+        agent_runner_factory,
+        "create_workflow_run_store",
+        lambda: SqliteWorkflowRunStore(tmp_path / "db"),
+    )
+    from backend.infrastructure.persistence.console_store import SqliteConsoleStore
+
+    history = SqliteConsoleStore(tmp_path / "history.db")
+    monkeypatch.setattr(agent_runner_factory, "create_console_store", lambda: history)
+    monkeypatch.setattr(
+        agent_runner_issue_control, "autopilot_hold_blocks", lambda **_: case == "hold"
+    )
+    monkeypatch.setattr(recover_publish, "resolve_existing_worktree", lambda *_: tmp_path)
+    monkeypatch.setattr(
+        recover_publish, "_recover_publish_issue_owned", lambda **_: pytest.fail("不应发布")
+    )
+
+    if case == "implementation":
+        from backend.core.use_cases.workflow_bound_steps import DeliveryTarget, run_bound_steps
+
+        def interrupted():
+            raise RuntimeError("验证中断")
+
+        with pytest.raises(RuntimeError, match="验证中断"):
+            run_bound_steps(
+                "delivery",
+                {
+                    key: interrupted if key == "implement" else lambda: "passed"
+                    for key in ("claim", "prepare", "reuse", "existing", "implement", "publish")
+                },
+                request=DeliveryTarget(client.get_issue(7), tmp_path, "demo"),
+            )
+        client.set_issue_labels(7, (config.labels.failed,))
+
+    def recover():
+        return recover_publish.recover_publish_issue(
+            request=recover_publish.PublishRecoveryRequest(
+                7, supervision_run_id="old" if case == "changed" else None
+            ),
+            repo_path=tmp_path,
+            config=config,
+            github_client=client,
+            process_runner=FakeProcessRunner(),
+            repo_id="demo",
+        )
+
+    if case in {"live", "hold", "changed"}:
+        with pytest.raises(recover_publish.PublishRecoveryError):
+            recover()
+        assert config.labels.running in client.get_issue(7).labels
+    elif case == "done":
+        assert "无需恢复" in recover().detail
+    else:
+        assert "排队" in recover().detail
+        assert config.labels.ready in client.get_issue(7).labels
+        assert "已经排队" in recover().detail

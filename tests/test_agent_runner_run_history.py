@@ -319,3 +319,61 @@ def test_interrupted_claim_without_agent_call(
     assert recorded["started_at"] == attempt.started_at
     assert recorded["name"] == "认领工单"
     assert client.get(url, params={**params, "issue_number": 2}).json()["workflow_steps"] == []
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_publication_supervision_continuity(tmp_path: Path, legacy: bool) -> None:
+    """监督修复推进提交后仍属于原 PR，重跑、其他分支和错误交接不得混入。"""
+    from backend.core.shared.models.workflow import WorkflowRun, WorkflowRunState
+    from backend.core.use_cases.agent_runner_factory import load_delivery_steps
+    from backend.core.use_cases.agent_runner_supervisor import supervision_graph
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+    store = SqliteWorkflowRunStore(tmp_path / "timeline.db")
+    graphs = {
+        "delivery": load_delivery_steps("delivery"),
+        "publication": load_delivery_steps("publication"),
+        "pr-supervision": supervision_graph(),
+    }
+
+    def save(key: str, kind: str, commit: str, **inputs: object) -> None:
+        at = f"2026-12-16T09:41:{key}+00:00"
+        graph = graphs[kind]
+        source = "publication_recovery" if kind == "pr-supervision" else "builtin_default"
+        run = WorkflowRun(
+            run_id=key,
+            repository_id="keda",
+            issue_number=None if kind == "publication" else 652,
+            workflow_id=kind,
+            revision=graph.revision,
+            definition_digest="test",
+            frozen_definition=graph,
+            state=WorkflowRunState.SUCCEEDED,
+            trigger_inputs={"issue_number": 652, **inputs},
+            explicit_invocation_overrides={"workflow_selection_source": source},
+            current_commit=commit,
+            created_at=at,
+            updated_at=at,
+        )
+        store.create_run(run, [])
+
+    save("01", "delivery", "")
+    save("02", "publication", "base", branch="topic", parent_run_id="01")
+    save("03", "pr-supervision", "base", pr_branch="other", external_id=653)
+    save("04", "pr-supervision", "other", pr_branch="topic", external_id=654)
+    save(
+        "05", "pr-supervision", "base", pr_branch="topic", external_id=653, delivery_run_id="wrong"
+    )
+    origin = {} if legacy else {"delivery_run_id": "01", "published_head": "base"}
+    save(
+        "06",
+        "pr-supervision",
+        "base" if legacy else "fixed",
+        pr_branch="topic",
+        external_id=653,
+        **origin,
+    )
+    save("07", "pr-supervision", "fixed", pr_branch="topic", external_id=653)
+    save("08", "delivery", "")
+    save("09", "pr-supervision", "base", pr_branch="topic", external_id=653)
+    assert store.workflow_children(["01", "08"]) == {("keda", 652, "01"): ["02", "06", "07"]}
