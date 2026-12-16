@@ -406,6 +406,13 @@ def _fallback_order_config(repo_id: str | None) -> AppConfig:
     return _global_config()
 
 
+def _fallback_editor(repo_id: str | None) -> Any:
+    """按读取范围选择写入文件，显式传入无效仓库时禁止回落到全局。"""
+    if repo_id is None:
+        return create_lifecycle_settings_editor(SCOPE_GLOBAL)
+    return create_lifecycle_settings_editor(SCOPE_REPOSITORY, _context_for(repo_id).repo_path)
+
+
 @router.get("/agent-runner/agent-fallback-order")
 def get_agent_fallback_order(repo_id: str | None = None) -> dict:
     """返回 ``[agent_runner.runner]`` 的跨 agent 回退顺序与最大切换次数。"""
@@ -424,14 +431,12 @@ class UpdateFallbackOrderRequest(BaseModel):
 def update_agent_fallback_order(request: UpdateFallbackOrderRequest) -> dict:
     """写回 ``[agent_runner.runner]`` 的 ``agent_fallback_order`` / ``max_agent_switches``。
 
-    这两个键是**机器级**配置（PRD FR-10：Settings 页编辑的就是全局 ``config.toml``），
-    因此无论 ``repo_id`` 是否给出，写入目标恒为 ``config.toml``；``repo_id`` 只用于
-    选取校验视角（仓库级注册的 agent 也会被认可）。
+    有 repo_id 时写该仓库的 .kedacode.toml，省略时写全局 config.toml。
 
     校验基线在写锁内取：顺序整段替换，若按锁外快照校验，并发写入者能在"校验通过"与
     落盘之间改走 agent 注册表，让这次写入落下一个解析不到的顺序。
     """
-    editor = create_lifecycle_settings_editor(SCOPE_GLOBAL)
+    editor = _fallback_editor(request.repo_id)
 
     def _validate_and_write() -> None:
         with editor.write_transaction():
@@ -478,13 +483,11 @@ def get_agent_fallback_candidates(repo_id: str | None = None) -> dict:
 def update_agent_fallback_candidates(request: UpdateFallbackCandidatesRequest) -> dict:
     """整体替换有序回退候选数组并写回候选步数预算。
 
-    与 ``agent_fallback_order`` 同理：候选是**机器级**配置，写入目标恒为全局
-    ``config.toml``；``repo_id`` 只用于选取校验视角（认可仓库级注册的 agent 与预设）。
-
+    候选与预算写入所选仓库，未指定仓库时写入全局。
     校验基线在写锁内取，理由与 ``agent_fallback_order`` 相同。
     """
     candidate_entries = [entry.model_dump() for entry in request.candidates]
-    editor = create_lifecycle_settings_editor(SCOPE_GLOBAL)
+    editor = _fallback_editor(request.repo_id)
 
     def _validate_and_write() -> None:
         with editor.write_transaction():

@@ -8,6 +8,7 @@
 | 重试、扣费、消息投递、外部超时、任务中断 | [重试与故障恢复](reliability/recovery.md) | RECOVERY-001 进展、002 幂等、003 未知结果、004 恢复、005 失败摘要 |
 | 迁移脚本、分支合并、旧数据、数据库方言、应用启动升级或迁移日志配置 | [Alembic 数据库迁移](database/alembic.md) | ALEMBIC-001 迁移链、002 数据兼容、003 宿主日志 |
 | 删除组件、替换实现、迁移入口、删除回归测试 | [重构与行为保留](engineering/refactoring.md) | REFACTOR-001 原有职责的去向 |
+| 多层配置、范围切换、继承与覆盖 | [配置读写范围](engineering/configuration-scope.md) | CONFIG-001 保存与回读隔离 |
 | 测试缓存共享、按路径选择 CI 测试 | [增量测试与专项覆盖](engineering/test-selection.md) | TEST-001 环境切换、002 专项覆盖与回退 |
 
 ## 设计原则

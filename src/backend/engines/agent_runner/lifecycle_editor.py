@@ -10,7 +10,7 @@
 - 有序回退候选 -> ``[[agent_runner.runner.agent_fallback_candidates]]``
   （数组表，整体替换，与 ``max_agent_switches`` 同批落盘）；
 - agent 回退顺序 -> ``[agent_runner.runner]`` 的 ``agent_fallback_order`` /
-  ``max_agent_switches``（``config.toml``）；
+  ``max_agent_switches``（由 scope 决定）；
 - agent 标签 -> ``[agent_runner.agents.<name>]`` 的 ``label`` /
   ``label_color`` / ``label_description``（``config.toml``）；
 - 自定义 agent 注册块 -> ``[agent_runner.agents.<name>]`` 与

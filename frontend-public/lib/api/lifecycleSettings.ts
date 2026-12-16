@@ -96,9 +96,9 @@ export async function fetchAgentFallbackCandidates(
 }
 
 /**
- * 整体替换有序回退候选数组并写回候选步数预算（候选为机器级配置）。
+ * 整体替换有序回退候选数组并写回候选步数预算。
  *
- * @param params - 完整期望候选数组、切换预算与可选仓库 id（仅选取校验视角）。
+ * @param params - 完整期望候选数组、切换预算与可选仓库 id（省略时写全局）。
  * @returns 写后重读的回退候选视图。
  */
 export async function updateAgentFallbackCandidates(params: {

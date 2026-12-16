@@ -330,8 +330,7 @@ def _fallback_candidate_view(config: AppConfig) -> list[dict[str, Any]]:
 def build_fallback_candidates_view(config: AppConfig) -> dict[str, Any]:
     """构建「执行器回退候选」编辑视图（有序候选、候选步数预算、可用 agent）。
 
-    候选数组是**机器级** :data:`SCOPE_GLOBAL` 事实源；``scope=repository`` 的合并
-    配置里若声明了仓库级候选，同样在此展开成 effective 视图，供页面/CLI 展示。
+    仓库视图展开合并后的生效候选，未声明仓库候选时继承全局链。
 
     Args:
         config: 用于解析有效候选与预设三元组的应用配置。
