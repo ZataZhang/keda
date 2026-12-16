@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="452" viewBox="0 0 1000 452" role="img" aria-labelledby="title desc" font-family="Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <title id="title">故障回放 · 为什么保留第 3 次检查</title>
+  <desc id="desc">同一 pytest 故障仅耗时不同，旧策略检查 5 次，新策略 3 次后停止。若第三次通过，后续复验和交付仍会继续。</desc>
+  <style>
+    .scan { opacity:0 }
+    @media (prefers-reduced-motion: no-preference) {
+      .scan { animation: compare 7s ease-in-out infinite }
+      .decision { animation: confirm 7s ease-in-out infinite }
+      @keyframes compare {
+        0%,100% { opacity:0 }
+        8%,21% { transform:translateX(0); opacity:1 }
+        34%,47% { transform:translateX(120px); opacity:1 }
+        60%,70% { transform:translateX(240px); opacity:1 }
+        85% { transform:translateX(240px); opacity:0 }
+      }
+      @keyframes confirm {
+        0%,50%,100% { fill-opacity:.08; stroke-opacity:.48 }
+        63%,78% { fill-opacity:.22; stroke-opacity:1 }
+      }
+    }
+  </style>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".35">
+      <stop stop-color="#081420"/><stop offset=".55" stop-color="#101d36"/><stop offset="1" stop-color="#191737"/>
+    </linearGradient>
+    <linearGradient id="rail" gradientUnits="userSpaceOnUse" x2="1000">
+      <stop stop-color="#66f1cf"/><stop offset=".54" stop-color="#83baff"/><stop offset="1" stop-color="#bf98ff"/>
+    </linearGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#a7caff" opacity=".15"/></pattern>
+    <rect id="panel" width="1000" height="452" rx="24"/>
+    <g id="failure">
+      <circle r="23" fill="#382835" stroke="#ffa693" stroke-width="2"/>
+      <path d="M-7-7 7 7M-7 7 7-7" stroke="#ffc1a9" stroke-width="4" stroke-linecap="round"/>
+    </g>
+    <g id="pair">
+      <path d="M284 0H524" stroke="#576785" stroke-width="3"/>
+      <use xlink:href="#failure" x="284"/><use xlink:href="#failure" x="404"/>
+    </g>
+  </defs>
+  <use xlink:href="#panel" fill="url(#bg)"/>
+  <use xlink:href="#panel" fill="url(#dots)"/>
+  <text x="42" y="58" fill="#f1f6ff" font-size="33" font-weight="bold">第 3 次检查，决定停还是继续</text>
+  <text x="952" y="55" text-anchor="end" font-size="22" fill="#8cf1dd" font-family="Menlo,Consolas,monospace">kc eval replay</text>
+  <path d="M42 85H958" stroke="url(#rail)" opacity=".5"/>
+  <g class="scan" fill="none" stroke="#add8ff" stroke-width="2">
+    <circle cx="284" cy="186" r="31"/><circle cx="284" cy="280" r="31"/><circle cx="284" cy="374" r="31"/>
+  </g>
+  <rect class="decision" x="480" y="100" width="88" height="314" rx="21" stroke="#92bfff" stroke-opacity=".48" fill="#8abeff" fill-opacity=".08"/>
+  <g fill="#aebfda" font-size="24" text-anchor="middle">
+    <text x="284" y="136">01</text><text x="404" y="136">02</text>
+    <text x="524" y="136" fill="#b0e2ff" font-weight="bold">03</text>
+    <text x="644" y="136">04</text><text x="764" y="136">05</text>
+  </g>
+  <g transform="translate(0 186)">
+    <use xlink:href="#pair"/>
+    <path d="M524 0H764" stroke="#576785" stroke-width="3"/>
+    <use xlink:href="#failure" x="524"/><use xlink:href="#failure" x="644"/><use xlink:href="#failure" x="764"/>
+  </g>
+  <g transform="translate(0 280)">
+    <use xlink:href="#pair"/><use xlink:href="#failure" x="524"/>
+    <path d="M558 0H797" stroke="#98aecb" stroke-width="2" stroke-dasharray="6 7"/>
+    <path d="M789-7 798 0 789 7" stroke="#98aecb" stroke-width="3" fill="none"/>
+  </g>
+  <g transform="translate(0 374)">
+    <use xlink:href="#pair"/>
+    <circle cx="524" r="30" fill="#55e8c7" opacity=".12"/>
+    <circle cx="524" r="23" fill="#124a49" stroke="#6dedd2" stroke-width="2"/>
+    <path d="m513 0 8 8 15-17M558 0H797M789-7 798 0 789 7" stroke="#7bf6d7" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+    <rect x="620" y="-24" width="116" height="48" rx="24" fill="#123939" stroke="#378d86"/>
+    <text x="678" y="9" fill="#9cf9e2" text-anchor="middle" font-size="25">复验通过</text>
+  </g>
+  <g font-size="28" fill="#e5edff">
+    <text x="42" y="196">原策略</text><text x="42" y="290">持续失败</text><text x="42" y="384">延迟恢复</text>
+    <g text-anchor="end" font-weight="bold">
+      <text x="954" y="196" fill="#ffc1a9">5 次耗尽</text><text x="954" y="290" fill="#b6ccff">3 次停止</text>
+      <text x="954" y="384" fill="#85f4da">交付 1 次</text>
+    </g>
+  </g>
+</svg>

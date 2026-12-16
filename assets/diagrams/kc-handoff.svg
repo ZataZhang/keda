@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="536" viewBox="0 0 1000 536" role="img" aria-labelledby="title desc" font-family="Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <title id="title">kc handoff · 改派时序</title>
+  <desc id="desc">原执行器运行期间，用户向 KedaCode 请求改派。写入 Issue 后返回回执。原执行器照常返回。若后续实现调用读取改派指令，KedaCode 将任务交给 Codex。</desc>
+  <style>
+    .transfer { opacity:0 }
+    @media (prefers-reduced-motion: no-preference) {
+      .transfer { animation: send 10s linear infinite; animation-delay:var(--at) }
+      @keyframes send {
+        0% { transform:translateX(0); opacity:0 }
+        1%,12% { opacity:1 }
+        13%,100% { transform:translateX(var(--distance)); opacity:0 }
+      }
+    }
+  </style>
+  <defs>
+    <g id="packet">
+      <circle r="15" fill="#7ffff1" opacity=".2"/>
+      <circle r="7" fill="#f1ffff"/>
+    </g>
+    <linearGradient id="bg" x2="1" y2=".35">
+      <stop stop-color="#081420"/><stop offset=".55" stop-color="#101d36"/><stop offset="1" stop-color="#191737"/>
+    </linearGradient>
+    <linearGradient id="rail" gradientUnits="userSpaceOnUse" x1="96" x2="895">
+      <stop stop-color="#66f1cf"/><stop offset=".54" stop-color="#83baff"/><stop offset="1" stop-color="#bf98ff"/>
+    </linearGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#a7caff" opacity=".15"/></pattern>
+    <rect id="panel" width="1000" height="536" rx="24"/>
+    <path id="arrow" d="m-11-9 12 9-12 9" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path id="lane" d="M0 84V500" fill="none" stroke="currentColor" stroke-dasharray="6 8" stroke-width="2"/>
+  </defs>
+  <use xlink:href="#panel" fill="url(#bg)"/>
+  <use xlink:href="#panel" fill="url(#dots)"/>
+  <g text-anchor="middle" font-size="29" font-weight="bold">
+    <text x="75" y="56" fill="#76efd7">你</text>
+    <text x="405" y="56" fill="#97caff">KedaCode</text>
+    <text x="691" y="56" fill="#cfbcff">原执行器</text>
+    <text x="916" y="56" fill="#76efd7">Codex</text>
+  </g>
+  <path d="M75 82H916" stroke="url(#rail)" stroke-width="2" opacity=".6"/>
+  <use xlink:href="#lane" x="75" color="#53acaa"/>
+  <use xlink:href="#lane" x="405" color="#668bd0"/>
+  <use xlink:href="#lane" x="691" color="#938ac4"/>
+  <use xlink:href="#lane" x="916" color="#53acaa"/>
+  <g fill="#cce7ff">
+    <circle cx="75" cy="82" r="6"/><circle cx="405" cy="82" r="6"/>
+    <circle cx="691" cy="82" r="6"/><circle cx="916" cy="82" r="6"/>
+  </g>
+  <rect x="680" y="106" width="22" height="203" rx="10" fill="#3d3768" stroke="#cfb7ff" stroke-width="2"/>
+  <rect x="905" y="455" width="22" height="50" rx="10" fill="#175147" stroke="#74ead3" stroke-width="2"/>
+  <g font-size="25" fill="#d4c5ff">
+    <text x="726" y="132">正在修复</text>
+    <text x="726" y="219">继续执行</text>
+  </g>
+  <g fill="none" stroke-width="3">
+    <path d="M75 153H401" stroke="#68e8ce"/><use xlink:href="#arrow" color="#68e8ce" x="401" y="153"/>
+    <path d="M405 236H79" stroke="#83baff" stroke-dasharray="9 6"/><use xlink:href="#arrow" transform="translate(79 236) rotate(180)" color="#83baff"/>
+    <path d="M680 309H409" stroke="#baa6ff" stroke-dasharray="9 6"/><use xlink:href="#arrow" transform="translate(409 309) rotate(180)" color="#baa6ff"/>
+    <path d="M405 466H901" stroke="#68e8ce"/><use xlink:href="#arrow" color="#68e8ce" x="901" y="466"/>
+  </g>
+  <path d="M35 368H247M753 368H965" stroke="#8196bb" stroke-width="2" stroke-dasharray="5 7"/>
+  <rect x="247" y="340" width="506" height="56" rx="28" fill="#1b3150" stroke="#749ac5"/>
+  <g font-size="27" text-anchor="middle" fill="#edf5ff">
+    <text x="240" y="135" fill="#8af1df">请求改派给 Codex</text>
+    <text x="240" y="218">确认已写入 Issue</text>
+    <text x="545" y="291">返回本轮结果</text>
+    <text x="500" y="378" fill="#c5deff">若后续实现调用读取改派指令</text>
+    <text x="653" y="446" fill="#8af1df">将任务和补充要求交给 Codex</text>
+  </g>
+  <g font-size="23" font-family="Menlo,Consolas,monospace">
+    <text x="105" y="445" fill="#b5ceed">kc handoff</text>
+    <text x="105" y="478" fill="#76efd7">--agent codex</text>
+  </g>
+  <use class="transfer" style="--at:0s;--distance:326px" xlink:href="#packet" x="75" y="153"/>
+  <use class="transfer" style="--at:2s;--distance:-326px" xlink:href="#packet" x="405" y="236"/>
+  <use class="transfer" style="--at:4s;--distance:-271px" xlink:href="#packet" x="680" y="309"/>
+  <use class="transfer" style="--at:7s;--distance:496px" xlink:href="#packet" x="405" y="466"/>
+</svg>

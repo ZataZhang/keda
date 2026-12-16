@@ -22,13 +22,13 @@
 
 你和主 Agent 都可以用 `kc` 把 GitHub Issue 交给 Claude Code 或 Codex。执行器在独立工作树里修改代码，完成后提交 Draft PR，供你核对测试结果和审查意见。
 
-<table>
-  <tr>
-    <td width="33%" align="center"><a href="#快速开始"><strong>kc run</strong></a><br>指定任务，隔离执行</td>
-    <td width="34%" align="center"><a href="#任务交接"><strong>kc handoff</strong></a><br>补充要求，中途改派</td>
-    <td width="33%" align="center"><a href="#评估交付效果"><strong>kc eval</strong></a><br>对照评测，核算成本</td>
-  </tr>
-</table>
+<img src="assets/diagrams/kc-delivery.svg" width="100%" alt="交付流程：认领 Issue，在独立工作树里实现和验证，失败可修复再验，通过后创建 Draft PR。中途可用 kc handoff 补充要求。">
+
+<p align="center">
+  <a href="#快速开始"><code>kc run</code> 指定任务</a> ·
+  <a href="#任务交接"><code>kc handoff</code> 中途改派</a> ·
+  <a href="#评估交付效果"><code>kc eval</code> 对照评测</a>
+</p>
 
 > **[自我淘汰型软件](#设计理念)** · 当模型变强，KedaCode 也要能证明哪些步骤已经可以省去。
 
@@ -145,24 +145,11 @@ kc handoff --issue 42 --message "请分别验证 MinIO 和 OSS 的预签名下�
 kc handoff --issue 42 --agent codex --message "请接手复核下载链接并补充验证证据"
 ```
 
-`kc handoff` 把指令记录到 Issue，供下一次交接读取。它不会把消息实时插入正在运行的 Agent 子进程。只想查进度时，使用日志或 Console 即可。
+### 改派何时生效？
 
-### 从认领到审查
+**收到回执时，改派指令已写入 Issue，原执行器仍会继续工作。** 只有后续符合条件的实现调用读取这条指令时，Codex 才会接手。`kc handoff` 本身不会中断当前调用，也不会自动启动新一轮复核。
 
-```mermaid
-flowchart LR
-    A([Issue]) --> B[独立工作树]
-    B --> C[实现与验证]
-    C -->|修复| B
-    C -->|通过| D[Draft PR]
-    D --> E[跟进 CI 和评论]
-    classDef input fill:#0f363b,stroke:#51d8c0,color:#d9fff8
-    classDef work fill:#192c49,stroke:#81aeec,color:#f0f6ff
-    classDef review fill:#322858,stroke:#b49aff,color:#f5f1ff
-    class A input
-    class B,C work
-    class D,E review
-```
+<img src="assets/diagrams/kc-handoff.svg" width="100%" alt="你向 KedaCode 请求改派并收到写入回执。原执行器照常返回结果。若后续实现调用读取改派指令，KedaCode 再把任务交给 Codex。">
 
 默认 PR 流程会创建 Draft PR。独立校验、审查和自动修复取决于仓库配置。守护进程中的监督器会跟进 CI 和评论，合并权限及自动化范围由仓库策略决定。详见 [Issue 交付指南](docs/guides/agent-runner.md)。
 
@@ -209,6 +196,18 @@ KedaCode 不追求让所有模型解决所有问题。我们关心的是，团�
 ## 评估交付效果
 
 我们关注**验收通过率相当时，每次合格交付需要多少成本**。模型费用要计入失败、重试和返工，另看端到端耗时、人工接管次数和主动处理时间。
+
+### 两次失败后，还值得再试一次吗？
+
+下面两种情况的前两次检查完全一样。同一个 pytest 用例报错，只有耗时在变。原策略可能用完 5 次检查预算。新策略在预算允许时再确认一次。
+
+<img src="assets/diagrams/kc-replay.svg" width="100%" alt="离线回放结果：持续失败时检查次数从 5 次降到 3 次。第 3 次恢复的任务仍能通过后续复验并交付一次。">
+
+**读图**　叉号表示检查失败，对勾表示恢复。第 3 次仍然失败时，新策略省下两次重复检查。若第 3 次恢复，任务仍可继续交付。
+
+这是[固定故障回放的结果](tasks/archive/P1-BUG-20261214-132704-recover-checks-by-progress.md#final-reconciliation)，仅适用于图中的场景。线上成本和人工接管率还要用真实任务衡量。
+
+### 如何复验
 
 - **比较交付方式。** 在有评测题集的源码仓库运行 `kc eval suites --json`。用[配对评测](docs/dev/evaluation-ablation.md)比较原生 Codex、开启或关闭 PR 前审查的 KedaCode，在相同时间预算下观察差异。
 - **比较故障恢复策略。** 在 macOS 或 Linux 上用 [`kc eval replay`](docs/architecture/runner-behavior-eval.md) 对两个可信的本地提交回放相同的故障序列，无需调用真实模型。回放能发现提前停止或重复检查，实际节省的人工时间还要回到真实任务中衡量。
