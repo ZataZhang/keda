@@ -4,7 +4,7 @@ const { spawn, spawnSync, execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const net = require('node:net')
 const path = require('node:path')
-const { chromium } = require('../../node_modules/playwright')
+const { chromium } = require('@playwright/test')
 
 const root = path.resolve(__dirname, '../../../..')
 const evidenceDirectory = path.join(root, 'tasks/evidence/issue-559')

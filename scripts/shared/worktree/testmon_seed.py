@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import sqlite3
@@ -65,7 +66,7 @@ def _copy_snapshot(
 
 
 def _shared_seed(root: Path) -> Path | None:
-    """仅在同一 Git 仓库内保留一份最近成功的快照，不依赖来源工作树继续存在。"""
+    """返回仓库公共目录下的旧版快照路径，兼作分环境快照的命名基准。"""
     common = subprocess.run(
         ["git", "rev-parse", "--git-common-dir"],
         cwd=root,
@@ -78,19 +79,23 @@ def _shared_seed(root: Path) -> Path | None:
     return (root / common.stdout.strip()).resolve() / "worktree-testmon.sqlite"
 
 
+def _environment_seed(shared: Path, signature: tuple[str, str]) -> Path:
+    """按 testmon 实际匹配的 Python 和依赖版本分开存放，文件名不暴露依赖清单。"""
+    digest = hashlib.sha256("\0".join(signature).encode("utf-8")).hexdigest()
+    return shared.with_name(f"{shared.stem}-{digest}{shared.suffix}")
+
+
 def _restore(primary: Path, target: Path) -> None:
-    """优先选择较新的兼容快照。没有插件的老工作树保留从主目录复制的行为。"""
+    """优先使用较新的兼容快照，兼容尚未按环境发布快照的旧工作树。"""
     if target.exists() or target.is_symlink():
         return
-    shared = _shared_seed(primary)
-    original = primary / ".testmondata"
-    candidates = [path for path in (original, shared) if path is not None and path.is_file()]
-    if not candidates:
-        return
     expected = _environment()
-    for source in sorted(candidates, key=lambda path: path.stat().st_mtime_ns, reverse=True):
-        if source == shared and expected is None:
-            continue
+    candidates = [primary / ".testmondata"]
+    shared = _shared_seed(primary)
+    if shared is not None and expected is not None:
+        candidates.extend((_environment_seed(shared, expected), shared))
+    sources = [path for path in candidates if path.is_file()]
+    for source in sorted(sources, key=lambda path: path.stat().st_mtime_ns, reverse=True):
         try:
             if _copy_snapshot(source, target, expected, publish=False):
                 print(f"✅ 已预热 .testmondata（{source.name}）。")
@@ -107,7 +112,10 @@ def _publish(root: Path) -> None:
     if not source.is_file() or shared is None:
         return
     expected = _environment()
-    if expected is not None and _copy_snapshot(source, shared, expected, publish=True):
+    if expected is None:
+        return
+    destination = _environment_seed(shared, expected)
+    if _copy_snapshot(source, destination, expected, publish=True):
         print("✅ 已更新本仓库的 testmon 预热快照。")
 
 

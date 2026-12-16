@@ -679,6 +679,27 @@ def test_ci_only_exempts_isolated_mkdocs_navigation(
     assert tier == expected_tier
 
 
+def test_frontend_tier_requires_explicit_coverage(
+    fake_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """仅已接入专项验证的项目可使用第三档，混改和无效规则保留全量。"""
+    variable = "TEST_TIERS_FRONTEND_PATTERNS"
+    sources = ["frontend-public/app/home/page.tsx", "tests/web/home.no-auth.spec.ts"]
+    monkeypatch.delenv(variable, raising=False)
+    assert tiers.ci_test_tier(sources)[0] == "full"
+    monkeypatch.setenv(variable, "[")
+    assert tiers.ci_test_tier(sources)[0] == "full"
+    monkeypatch.setenv(variable, "frontend-public/app/.+[.]tsx\ntests/web/.+[.]no-auth[.]spec[.]ts")
+    assert tiers.ci_test_tier(sources)[0] == "frontend"
+    for extra in ("src/backend/api/example.py", "uv.lock", "unknown", "tests/web/login.spec.ts"):
+        assert tiers.ci_test_tier([*sources, extra])[0] == "full"
+    monkeypatch.setattr(tiers, "_run_git", lambda *args: _MKDOCS_BASE)
+    _write_repo_files(fake_repo, {"mkdocs.yml": _MKDOCS_RENAMED})
+    assert tiers.ci_test_tier([*sources, "mkdocs.yml"])[0] == "frontend"
+    _write_repo_files(fake_repo, {"mkdocs.yml": _MKDOCS_RENAMED.replace("search", "other")})
+    assert tiers.ci_test_tier([*sources, "mkdocs.yml"])[0] == "full"
+
+
 def test_nav_referenced_by_a_plugin_is_not_an_isolated_change(
     fake_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -41,7 +41,7 @@ def shared_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     shared = tmp_path / "shared.sqlite"
     monkeypatch.setattr(seed, "_shared_seed", lambda root: shared)
     monkeypatch.setattr(seed, "_environment", lambda: _EXPECTED)
-    return shared
+    return seed._environment_seed(shared, _EXPECTED)
 
 
 def test_shared_seed_survives_source_cleanup(tmp_path: Path, shared_cache: Path) -> None:
@@ -93,3 +93,32 @@ def test_unreadable_candidate_falls_back_without_overwriting_target(
     seed._restore(tmp_path, target)
     assert target.read_bytes() == b"existing"
     assert not list(tmp_path.glob(".testmon-seed-*"))
+
+
+def test_alternating_environments_keep_both_snapshots(
+    tmp_path: Path, shared_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """两种工作树交替发布后，都能在没有主目录缓存时独立恢复。"""
+    source = tmp_path / ".testmondata"
+    signatures = (_EXPECTED, ("3.13.1", "example 1.2, optional 3.0"))
+    for signature in signatures:
+        monkeypatch.setattr(seed, "_environment", lambda current=signature: current)
+        _write_cache(source, signature)
+        seed._publish(tmp_path)
+        source.unlink()
+    assert shared_cache.is_file()
+    for signature in signatures:
+        monkeypatch.setattr(seed, "_environment", lambda current=signature: current)
+        target = tmp_path / "restored"
+        seed._restore(tmp_path, target)
+        with closing(sqlite3.connect(target)) as snapshot:
+            assert seed._is_compatible(snapshot, signature)
+        target.unlink()
+
+
+def test_legacy_seed_can_warm_first_environment(tmp_path: Path, shared_cache: Path) -> None:
+    """升级时即使主目录和新版缓存均缺失，仍能沿用旧版兼容快照。"""
+    _write_cache(tmp_path / "shared.sqlite", _EXPECTED)
+    seed._restore(tmp_path, tmp_path / "restored")
+    assert (tmp_path / "restored").is_file()
+    assert not shared_cache.exists()
