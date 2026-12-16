@@ -821,18 +821,18 @@ merge_check_timeout_seconds = 1800
 [agent_runner.validation]
 enabled = true
 evidence_dir = "tasks/evidence"
-branch_prefix = "iar-evidence/"
+branch_prefix = "kc-evidence/"
 # 逐项格式对账：第 n 条清单必须有 rv-<n>-* 证据，且条目点名的格式
 # （截图/pdf/txt/word/excel/csv/录屏）必须有对应后缀文件。
 # 设为 false 退化为仅要求证据目录非空；单个 PRD 可在 Realistic
 # Validation 小节写 "Evidence Format Waiver: <理由>" 按任务关闭。
 evidence_format_check = true
 # 使用 agent 解析 checklist item 的格式要求（claude/codex/kimi），
-# 物化为 iar:evidence-format marker。agent 不可用时回退到正则匹配。
+# 物化为 kc:evidence-format marker。agent 不可用时回退到正则匹配。
 parse_evidence_format_with_agent = true
 # 证据 prompt 与 PR 评论固定标签语言，默认中文；可改为 "en-US"。
 language = "zh-CN"
-# 是否为带 iar:structured-evidence marker 的新 Issue 要求 evidence.json manifest。
+# 是否为带 kc:structured-evidence marker 的新 Issue 要求 evidence.json manifest。
 structured_evidence = true
 # 前端改动（git diff 命中 frontend_paths）强制证据目录含真实视觉文件(图片/视频),否则门禁失败。
 # 判定按 diff 而非清单关键字,独立于 verifier;设为 false 按仓库关闭。
@@ -878,8 +878,8 @@ key_paths = []
 max_diff_chars = 6000
 # 是否把历轮未解决 findings 注入下个 cycle 的 supervisor prompt（补丁 4）
 previous_findings_injection_enabled = true
-# 跨 cycle finding artifact 落盘目录（worktree 相对路径，已被 .iar/ gitignore 排除）
-findings_artifact_dir = ".iar/state"
+# 跨 cycle finding artifact 落盘目录（worktree 相对路径，已被 .kedacode/ gitignore 排除）
+findings_artifact_dir = ".kedacode/state"
 
 # =============================================================================
 # Agent Runner Prompt Templates

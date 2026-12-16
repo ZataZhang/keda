@@ -327,8 +327,8 @@ _is_always_skipped() {
         main.py|justfile) return 0 ;;
         findings.md|progress.md|task_plan.md) return 0 ;;
         .DS_Store|.dockerignore|.gitignore) return 0 ;;
-        # 模板仓库专属工具配置与历史产物：.iar.toml 含模板仓库身份/remote，
-        # 派生项目需自建；.kedacode.toml 是 KedaCode（kc）工具改名后的配置
+        # 模板仓库专属工具配置与历史产物：.kedacode.toml 含模板仓库身份/remote，
+        # 派生项目需自建；.iar.toml 是改名前的配置
         # 文件名，两种命名都留在跳过名单；zata_code_template.zip 是含加密
         # .env.local 备份的过期产物。三者都不应同步进派生项目
         # （与 just copy 的排除名单一致）。

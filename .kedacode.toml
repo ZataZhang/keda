@@ -136,18 +136,18 @@ enabled = true
 # worktree 内证据目录根；保持默认 tasks/evidence 以启用按任务子目录隔离
 # （tasks/evidence/<prd-stem>/，无 PRD 的 Issue 用 issue-<N>/），
 # .md 文本报告经 .gitignore 白名单进版本库，原始产物被排除。
-# 显式配置其它值（如 legacy 的 .iar/evidence）会退回扁平目录，
+# 显式配置其它值（如 .kedacode/evidence）会退回扁平目录，
 # 任意 PRD 都会看到同一批文件。
 evidence_dir = "tasks/evidence"
 # orphan 证据分支前缀
-branch_prefix = "iar-evidence/"
+branch_prefix = "kc-evidence/"
 # 是否逐项检查证据文件格式
 evidence_format_check = true
 # 是否用 agent 解析 PRD 中的格式要求
 parse_evidence_format_with_agent = true
 # 证据 prompt 与 PR 评论的固定标签语言，如 zh-CN / en-US
 language = "zh-CN"
-# 是否要求带 iar:structured-evidence marker 的 Issue 提供 evidence.json manifest
+# 是否要求带 kc:structured-evidence marker 的 Issue 提供 evidence.json manifest
 structured_evidence = true
 # 是否要求每个结构化证据项提供 negative_control（红→绿判别力,默认开;关掉则回退旧行为）
 require_negative_control = true
