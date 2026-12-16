@@ -25,7 +25,9 @@ def _has_published_direct_pr_handoff(
         _logger.warning(
             "Cannot establish pending Direct PR handoff for Issue #%d: %s", issue.number, exc
         )
-        return False
+        # 暂时不可查不能等同于“没有已发布 PR”。保守地将候选留在交接
+        # 路径，后续严格轮次读取会保留故障并交给既有恢复账本处理。
+        return True
 
 
 def _is_issue_admitted(request: RunOnceRequest, issue: IssueSummary) -> bool:

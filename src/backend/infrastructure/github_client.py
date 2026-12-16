@@ -529,7 +529,20 @@ class GitHubCliClient:
                     exc.stderr.strip() if exc.stderr else str(exc),
                 )
                 time.sleep(retry_delay_seconds)
-        # pragma: no cover - loop always returns or raises before exhausting.
+        # 退避可能恰好耗尽总预算，导致循环顶部在下一次调用前退出。此时必须
+        # 保留瞬时故障类型；否则上层会把它当成普通命令失败，丢失延期语义。
+        if last_exc is not None and self._is_retryable_gh_error(last_exc):
+            if not check:
+                return CommandResult(
+                    command=tuple(command),
+                    return_code=last_exc.returncode,
+                    stdout=last_exc.stdout or "",
+                    stderr=last_exc.stderr or "",
+                )
+            failure_detail = (last_exc.stderr or last_exc.stdout or str(last_exc)).strip()
+            raise GitHubApiUnavailableError(
+                "GitHub API retry budget expired before recovery: " f"{failure_detail}"
+            ) from last_exc
         if last_exc is not None:
             raise last_exc
         raise GitHubApiUnavailableError(

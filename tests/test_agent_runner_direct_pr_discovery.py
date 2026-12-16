@@ -98,6 +98,20 @@ def test_unassociated_issue_does_not_gain_cleanup_discovery(
     assert client.create_count == 0
 
 
+def test_handoff_discovery_failure_fails_closed(tmp_path) -> None:
+    """读取待交接轮次失败时，候选不得退回普通实现与发布。"""
+    client = _published_storage(tmp_path / "github.json", label_present=False)
+    issue = client.get_issue(_NUMBER)
+
+    def fail_comment_read(*_args, **_kwargs):
+        raise RuntimeError("temporary read timeout")
+
+    client.list_issue_comments = fail_comment_read
+
+    assert runtime._has_published_direct_pr_handoff(client, issue) is True
+    assert client.create_count == 0
+
+
 @pytest.mark.parametrize("fault", ["completed", "removed", "mismatched"])
 def test_cleanup_discovery_cannot_turn_into_new_publication(tmp_path, monkeypatch, fault) -> None:
     """发现后关联变化，持锁恢复必须停止，不能重启发布或审查门禁。"""

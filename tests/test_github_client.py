@@ -1421,6 +1421,27 @@ def test_gh_command_retries_transient_result_when_check_is_false(tmp_path: Path)
     assert runner.attempts == 3
 
 
+def test_gh_retry_budget_exhausted_during_backoff_keeps_unavailable_type(
+    tmp_path: Path,
+) -> None:
+    """最后一次退避跨过总预算时仍保留可延期的瞬时故障类型。"""
+    runner = _FlakyProcessRunner(fail_count=1, error_text="unexpected EOF")
+    github_client = GitHubCliClient(tmp_path, runner)
+    clock_values = iter((100.0, 100.0, 100.0, 161.0))
+
+    with (
+        patch("backend.infrastructure.github_client.time.monotonic", side_effect=clock_values),
+        patch("backend.infrastructure.github_client.time.sleep"),
+        patch("backend.infrastructure.github_client._retry_delay_for_attempt", return_value=61.0),
+        pytest.raises(GitHubApiUnavailableError, match="unexpected EOF"),
+    ):
+        github_client._run_with_retry(
+            ["gh", "api", "repos/o/r/issues/10"], cwd=tmp_path, attempts=5
+        )
+
+    assert runner.attempts == 1
+
+
 def test_create_issue_retries_on_client_closed_request(tmp_path: Path) -> None:
     """create_issue should retry on HTTP 499 (client/edge closed the connection)."""
     runner = _FlakyProcessRunner(

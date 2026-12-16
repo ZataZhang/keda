@@ -4,7 +4,7 @@
 
 > 🟡 **交付前置**：建议先合入认领失效交班（`P0-BUG-20261214-112143-resume-fenced-daemon-claims`），无硬性阻塞。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⬜ **验收状态**：未开工。本行是 §9 Acceptance Checklist 的投影。
+> ⏸️ **验收状态**：验证阻塞。本行是 §9 Acceptance Checklist 的投影。
 
 - Source Idea Refs: idea-20261214101610-351e23
 
@@ -382,8 +382,20 @@ uv run mkdocs build --strict
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后逐项核对 §1 及 §2 的最终决定。
-- Public behavior and contracts: 待核对任务状态、旧定义、退出语义与报告。
-- Related PRD status: 待复查 #457、#458 和认领失效交班的实际落地范围。
-- Requirements and risks: 待以最终树证据复核 FR-1 至 FR-5 及 §12。
-- Reconciled differences: 待实施后回填已修正的差异。
+- Interpretation: 已实现退避耗尽时保留 GitHub 暂时不可用的类型，并让直发发现读取失败 fail-closed；其余 §1/§2 样例没有完成。
+- Public behavior and contracts: GitHub CLI `check=True` 的瞬时故障继续以 `GitHubApiUnavailableError` 暴露；`check=False` 保留失败结果。直发交接发现遇到读取异常时不再回落为普通实现。工作流持久等待、跨进程补交接与未决创建三分支尚未完成。
+- Related PRD status: 本次只复用既有恢复账本与工作流执行路径；没有验证 #457、#458 与 P0 认领失效交班的完整集成。
+- Requirements and risks: FR-1 的退避预算边界有定向回归；FR-2 至 FR-5 的跨入口安全恢复缺少实现与真实 CLI 证据，重复发布风险仍未排除。
+- Reconciled differences: 发现阶段采用保守 fail-closed，避免远端暂不可查时误派新实现。该改动不证明自动恢复已可用。
+- Validation blocker: rv-1/rv-2/rv-3 要求的隔离 `kc daemon run` / `kc run --workflow` 故障注入、跨重启读回、负向控制与绿态运行尚未执行，当前代码也未实现这些完整行为。
+- Validation follow-up: 继续完成 #659 的工作流安全等待、直发持久交接恢复和隔离真实入口场景；重新采集 `tasks/evidence/P1-BUG-20261214-141236-tool-node-transient-recovery/` 的 rv-1/rv-2/rv-3，并更新本清单及证据报告。
+
+## Change Log
+
+### Record partial recovery work and validation blocker
+- Type: evidence
+- Before: Acceptance Status 为未开工，Final Reconciliation 待实施后回填。
+- After: 状态标记为验证阻塞；记录已落地的窄修复、未完成要求和具体验证后续。
+- Reason: 本轮确认关键跨入口恢复行为和 §7.6 真实入口证据未完成，不能按正常验收路径归档。
+- Impact: 不改变 FR、范围或验收条件；所有未证明的 Acceptance Checklist 项保持未勾选。
+- Review: 执行记录，等待后续实现与独立验证。
