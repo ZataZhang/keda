@@ -38,7 +38,7 @@ def recover_command(
     repo_id: RepoIdOption = None,
     config: ConfigOption = None,
 ) -> int:
-    """Resume a failed publish operation for an Issue."""
+    """Recover interrupted Issue work, publication or PR supervision."""
     return _run_typer_repository_command(
         ctx,
         "recover",

@@ -146,7 +146,7 @@ test('工作流尝试只列出本次真实调用，保留重试且不跳转到�
   await expect(page.locator('a[href*="invocation=workflow"]')).toHaveCount(0)
 })
 
-test('主画布可同时展开两个子流程，节点契约使用各自的定义', async ({ page }) => {
+test('主画布可同时展开三个子流程，节点契约使用各自的定义', async ({ page }) => {
   const stage = (id: string) => ({ ...start, id, name: id, capability: 'delivery.' + id })
   const chain = (id: string, ids: string[]) => ({
     source: 'system', definition: {
@@ -154,11 +154,14 @@ test('主画布可同时展开两个子流程，节点契约使用各自的定�
       edges: ids.slice(1).map((target, i) => ({ source: ids[i], target, on_result: 'passed' })),
     },
   })
-  const root = chain('delivery', ['claim', 'prepare', 'reuse', 'implement', 'publish'])
+  const root = chain('delivery', ['claim', 'prepare', 'reuse', 'implement', 'publish', 'supervise'])
   root.definition.nodes.push(stage('existing'))
   root.definition.edges.push({ source: 'reuse', target: 'existing', on_result: 'reuse' })
+  root.definition.edges.push({ source: 'existing', target: 'supervise', on_result: 'supervise' })
+  const supervision = chain('pr-supervision', ['handoff', 'supervisor', 'repair_pr', 'wait_for_ci', 'recheck', 'human_input'])
+  supervision.definition.nodes[0].capability = 'runner.pr_handoff'
   const workflows = [
-    root,
+    root, supervision,
     chain('commit-stages', ['prepare', 'implement', 'check', 'prd', 'evidence', 'commit', 'verifier']),
     chain('publication', ['push', 'review', 'publish']),
   ]
@@ -191,6 +194,13 @@ test('主画布可同时展开两个子流程，节点契约使用各自的定�
   await page.getByRole('button', { name: '代码审核与发布', exact: true }).press('Enter')
   await expect(page.locator('.inline-flow')).toHaveCount(2)
   await expectConnected('implement-publish', exit, push)
+  const review = page.getByRole('button', { name: '监督与修复', exact: true })
+  await review.click()
+  await expect(page.locator('.inline-flow')).toHaveCount(3)
+  const handoff = '.inline-flow[data-branch="supervise"] [aria-label="handoff"] .graph-box'
+  await expectConnected('publish-supervise', '.inline-flow[data-branch="publish"] [aria-label="publish"] .graph-box', handoff)
+  await expectConnected('existing-supervise', '[aria-label="existing"] .graph-box', handoff)
+  await review.click()
   await page.getByRole('button', { name: 'check', exact: true }).click()
   await expect(page.getByRole('dialog')).toContainText('delivery.check')
   await page.keyboard.press('Escape')

@@ -794,7 +794,7 @@ def run_daemon_command(ctx: ParsedCommandContext) -> int:
 
 
 def run_recover_command(ctx: ParsedCommandContext) -> int:
-    """``kc recover``: resume a failed publish operation for an Issue."""
+    """``kc recover``: 恢复工单执行、发布或监督。"""
     from backend.core.use_cases.recover_publish import (
         PublishRecoveryError,
         PublishRecoveryRequest,
@@ -829,15 +829,18 @@ def run_recover_command(ctx: ParsedCommandContext) -> int:
             content_generator=content_generator,
             repo_id=context.repo_id,
         )
-    except PublishRecoveryError as exc:
+    except (PublishRecoveryError, RuntimeError) as exc:
         logger.error(
-            "Publish recovery failed (category=%s): %s",
-            exc.failure_category,
+            "Issue recovery failed (category=%s): %s",
+            getattr(exc, "failure_category", "ownership"),
             exc,
         )
         return 1
     finally:
         heartbeat.stop()
+    if result.detail:
+        console.print(f"Issue #{result.issue_number} {result.detail} {result.pr_url}".rstrip())
+        return 0
     logger.info(
         "Publish recovered for Issue #%d: %s",
         result.issue_number,

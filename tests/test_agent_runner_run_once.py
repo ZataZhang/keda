@@ -292,10 +292,13 @@ def test_run_once_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert delivery.issue_number == issue.number
     assert delivery.selection_source == "builtin_default"
     assert not store.list_active_runs(delivery.repository_id)
-    for child in ("commit-stages", "publication"):
+    for child in ("commit-stages", "publication", "pr-supervision"):
+        assert runs[child].issue_number is None
+        assert runs[child].repository_id == delivery.repository_id
         assert runs[child].trigger_inputs["parent_run_id"] == delivery.run_id
     for graph, path in {
-        "delivery": ["claim", "prepare", "reuse", "implement", "publish"],
+        "delivery": ["claim", "prepare", "reuse", "implement", "publish", "supervise"],
+        "pr-supervision": ["handoff", "supervisor"],
         "commit-stages": ["prepare", "implement", "check", "prd", "evidence", "commit", "verifier"],
         "publication": ["push", "review", "publish"],
     }.items():

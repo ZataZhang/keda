@@ -54,7 +54,7 @@ function IssueOutputSession({ scope, repoId, issueNumber, mode = "live" }: PrdIs
   const [logViewSelection, setLogViewSelection] = useState<{
     identity: string;
     mode: IssueLogViewMode;
-  }>(() => ({ identity: logIdentity, mode: scope?.phase || scope?.invocation ? "full" : "latest" }));
+  }>(() => ({ identity: logIdentity, mode: "latest" }));
   const [paused, setPaused] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [attemptId, setAttemptId] = useState<string | null>(pinned ?? null);

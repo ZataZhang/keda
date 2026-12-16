@@ -153,6 +153,9 @@
   & [data-branch="implement"] {
     --group-color: var(--primary);
   }
+  & [data-branch="supervise"] {
+    --group-color: var(--tool);
+  }
   & [data-branch="publish"] {
     --group-color: var(--wait);
   }

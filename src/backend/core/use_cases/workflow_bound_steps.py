@@ -14,6 +14,7 @@ from backend.core.shared.models.workflow import (
     WorkflowRunState,
 )
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
+from backend.core.use_cases.delivery_supervision import DeliverySupervision, SUPERVISION_CAPABILITY
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
@@ -28,17 +29,31 @@ class _DeliveryScope:
 
     run_id: str
     issue_number: int | None
-    handoffs: list[Callable[[], None]] = field(default_factory=list)
+    is_delivery: bool
+    supervision_run_id: str | None = None
+    supervision: DeliverySupervision | None = None
+    handoffs: list[Callable[[str | None], None]] = field(default_factory=list)
 
 
 _active_delivery: ContextVar[_DeliveryScope | None] = ContextVar("active_delivery", default=None)
 
 
-def after_delivery(handoff: Callable[[], None]) -> None:
-    """在顶层运行交还工单后再启动独立监督，避免同时持有两个运行。"""
+def bind_supervision(parent_id: str, child_id: str, executor: DeliverySupervision) -> None:
+    """将本次发布的监督运行交给主图的后继节点。"""
+    scope = _active_delivery.get()
+    if not scope or not scope.is_delivery or scope.run_id != parent_id or scope.supervision:
+        raise WorkflowOutcomeUnknownError("监督交接缺少唯一的交付主运行。")
+    scope.supervision_run_id = child_id
+    scope.supervision = executor
+
+
+def bind_publication(handoff: Callable[[str | None], None]) -> None:
+    """主图直接绑定监督子图，旧恢复入口仍在交还工单后接手。"""
     scope = _active_delivery.get()
     if scope is None:
-        handoff()
+        handoff(None)
+    elif scope.is_delivery:
+        handoff(scope.run_id)
     else:
         scope.handoffs.append(handoff)
 
@@ -67,6 +82,11 @@ class BoundDeliverySteps:
 
     def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
         """为持有租约的本次运行绑定一个操作。"""
+        scope = _active_delivery.get()
+        if context.node.capability == SUPERVISION_CAPABILITY.id:
+            if scope is None or scope.supervision is None:
+                raise WorkflowOutcomeUnknownError("缺少已绑定的监督运行。")
+            return scope.supervision.prepare(context)
         operation = self.operations[context.node.id]
 
         def execute() -> WorkflowExecutionOutcome:
@@ -85,6 +105,16 @@ class BoundDeliverySteps:
             if isinstance(outcome, AgentCommitResult):
                 self.result = outcome
                 outcome = "closed" if outcome.issue_closed_without_changes else "verified"
+            if (
+                scope
+                and scope.run_id == context.run.run_id
+                and scope.supervision_run_id
+                and context.node.id in {"publish", "existing"}
+                and outcome == "passed"
+            ):
+                return WorkflowExecutionOutcome(
+                    result="supervise", outputs={"supervision_run_id": scope.supervision_run_id}
+                )
             return WorkflowExecutionOutcome(result=outcome, outputs={})
 
         return WorkflowInvocationPlan(
@@ -111,6 +141,18 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
         )
         for node in graph.nodes
     }
+    if SUPERVISION_CAPABILITY.id in capabilities:
+        capabilities[SUPERVISION_CAPABILITY.id] = SUPERVISION_CAPABILITY
+        for key in ("delivery.existing", "delivery.publish"):
+            capabilities[key] = capabilities[key].model_copy(
+                update={
+                    "outputs": {
+                        **capabilities[key].outputs,
+                        "supervise": "接续监督",
+                        "supervision_run_id": "监督运行编号",
+                    }
+                }
+            )
     return capabilities
 
 
@@ -125,7 +167,7 @@ def builtin_delivery_definition(name: str = "delivery") -> WorkflowDefinition:
     graph = load_delivery_steps(name)
     validate_workflow_definition(graph, _delivery_capabilities(graph))
     expected_nodes = {
-        "delivery": {"claim", "prepare", "reuse", "existing", "implement", "publish"},
+        "delivery": {"claim", "prepare", "reuse", "existing", "implement", "publish", "supervise"},
         "blocked": {"claim", "prepare", "implement", "publish"},
         "recovery": {"claim", "reuse", "publish"},
         "rework": {"prepare", "repair", "handoff"},
@@ -162,7 +204,9 @@ def run_bound_steps(
         if request.definition != builtin_delivery_definition(name):
             raise ValueError("内置图在选定后发生变化，已停止认领。")
         graph = request.definition
-    if {node.id for node in graph.nodes} != operations.keys():
+    if {
+        node.id for node in graph.nodes if node.capability != SUPERVISION_CAPABILITY.id
+    } != operations.keys():
         raise ValueError(f"内置工作流 {name} 的步骤与执行器不匹配。")
     binding = BoundDeliverySteps(operations)
     if isinstance(request, AgentExecutionRequest):
@@ -216,7 +260,7 @@ def execute_bound_graph(
         selection_source="builtin_default",
         current_commit=request.before_sha,
     )
-    scope = parent or _DeliveryScope(run.run_id, issue_number)
+    scope = parent or _DeliveryScope(run.run_id, issue_number, graph.id == "delivery")
     token = _active_delivery.set(scope)
     try:
         finished = service.process_run(
@@ -224,11 +268,17 @@ def execute_bound_graph(
         )
     finally:
         _active_delivery.reset(token)
+    if (
+        scope.run_id == run.run_id
+        and scope.supervision_run_id
+        and finished.state == WorkflowRunState.WAITING
+    ):
+        return binding.result
     if finished.state != WorkflowRunState.SUCCEEDED:
         raise WorkflowOutcomeUnknownError(
             f"工作流 {finished.run_id} 尚未完成，请核对工作树和发布结果。"
         )
     if not parent:
         for handoff in scope.handoffs:
-            handoff()
+            handoff(None)
     return binding.result

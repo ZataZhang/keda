@@ -130,18 +130,62 @@ class WorkflowChildrenMixin:
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_runs'"
             ).fetchone():
                 return children
-            # 引擎把所有子图直接挂在根运行上，不按时间窗口或工单号猜测父子关系。
+            # 新运行按父子关系关联，旧版监督在主运行结束后独立接管。先核对发布分支与初始提交，再按同一 PR 接续。
             for row in connection.execute(
                 """
-                SELECT p.repository_id, p.issue_number, p.run_id, c.run_id
+                WITH direct AS (
+                SELECT p.repository_id, p.issue_number, p.run_id AS root, c.run_id,
+                       c.created_at, c.workflow_id, c.state, c.current_commit,
+                       json_extract(c.trigger_inputs_json, '$.branch') AS branch,
+                       p.created_at AS root_start, p.updated_at AS root_end,
+                       p.workflow_id AS root_kind, p.state AS root_state
                 FROM workflow_runs c JOIN workflow_runs p
                   ON p.run_id = json_extract(c.trigger_inputs_json, '$.parent_run_id')
                  AND p.repository_id = c.repository_id
                  AND p.issue_number = json_extract(c.trigger_inputs_json, '$.issue_number')
-                WHERE c.issue_number IS NULL AND c.workflow_id IN ('commit-stages','publication')
+                WHERE c.issue_number IS NULL AND c.workflow_id IN ('commit-stages','publication','pr-supervision')
                   AND json_extract(c.invocation_overrides_json, '$.workflow_selection_source') = 'builtin_default'
                   AND p.run_id IN (SELECT value FROM json_each(?))
-                ORDER BY c.created_at, c.run_id
+                ), supervision AS (
+                    SELECT d.repository_id, d.issue_number, d.root, s.run_id, s.created_at,
+                           json_extract(s.trigger_inputs_json, '$.external_id') AS pr,
+                           json_extract(s.trigger_inputs_json, '$.delivery_run_id') AS origin,
+                           d.current_commit AS published,
+                           coalesce(json_extract(s.trigger_inputs_json, '$.published_head'),
+                               (SELECT json_extract(e.outputs_json, '$.head_sha')
+                                FROM workflow_node_executions e WHERE e.run_id=s.run_id
+                                  AND e.node_id='supervisor' AND e.activation_index=1),
+                               s.current_commit) AS initial_head
+                    FROM direct d JOIN workflow_runs s
+                      ON s.repository_id=d.repository_id AND s.issue_number=d.issue_number
+                     AND s.workflow_id='pr-supervision'
+                     AND json_extract(s.invocation_overrides_json, '$.workflow_selection_source')
+                         = 'publication_recovery'
+                     AND json_extract(s.trigger_inputs_json, '$.pr_branch')=d.branch
+                     AND json_extract(s.trigger_inputs_json, '$.issue_number')=d.issue_number
+                     AND json_type(s.trigger_inputs_json, '$.external_id')='integer'
+                    WHERE d.workflow_id='publication' AND d.state='succeeded'
+                      AND d.root_kind='delivery' AND d.root_state='succeeded'
+                      AND NOT EXISTS (SELECT 1 FROM direct sub WHERE sub.root=d.root AND sub.workflow_id='pr-supervision')
+                      AND d.branch<>'' AND s.created_at>=d.root_end
+                      AND coalesce(json_extract(s.trigger_inputs_json, '$.delivery_run_id'), d.root)=d.root
+                      AND NOT EXISTS (
+                          SELECT 1 FROM workflow_runs newer
+                          WHERE newer.repository_id=d.repository_id AND newer.issue_number=d.issue_number
+                            AND newer.workflow_id='delivery' AND newer.run_id<>d.root
+                            AND newer.created_at BETWEEN d.root_start AND s.created_at
+                      )
+                ), handoff AS (
+                    SELECT root, min(pr) AS pr, min(created_at) AS first_seen FROM supervision
+                    WHERE pr>0 AND (origin=root OR (published<>'' AND initial_head=published))
+                    GROUP BY root HAVING count(DISTINCT pr)=1
+                )
+                SELECT repository_id, issue_number, root, run_id, created_at FROM direct
+                UNION
+                SELECT s.repository_id, s.issue_number, s.root, s.run_id, s.created_at
+                FROM supervision s JOIN handoff h USING (root, pr)
+                WHERE s.created_at>=h.first_seen
+                ORDER BY created_at, run_id
             """,
                 (json.dumps(list(roots)),),
             ):
@@ -194,8 +238,12 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
                 SELECT r.run_id, r.workflow_id, r.created_at AS run_started_at,
                        e.node_id, e.activation_index, e.execution_id,
                        json_extract(n.value,'$.name') AS name, e.result,
-                       a.attempt_index, a.started_at, a.finished_at,
-                       CASE WHEN e.state='needs_reconciliation' AND (a.state='unknown' OR a.state IS NULL)
+                       a.attempt_index, a.started_at,
+                       CASE WHEN e.state='waiting' AND json_extract(n.value,'$.capability') IN ('delivery.supervise','runner.monitor_ci')
+                            THEN NULL ELSE a.finished_at END AS finished_at,
+                       CASE WHEN json_extract(n.value,'$.capability') IN ('delivery.supervise','runner.monitor_ci')
+                            THEN e.state
+                            WHEN e.state='needs_reconciliation' AND (a.state='unknown' OR a.state IS NULL)
                             THEN e.state ELSE coalesce(a.state,e.state) END AS state,
                        e.updated_at, json_extract(e.checkpoint_json,'$.reconciliation_reason') AS reason
                 FROM workflow_runs r JOIN workflow_node_executions e USING (run_id)
@@ -205,6 +253,12 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
                 WHERE r.repository_id=? AND ((r.run_id=? AND r.issue_number=?)
                     OR r.run_id IN (SELECT value FROM json_each(?)))
                   AND (a.started_at IS NOT NULL OR e.state='needs_reconciliation')
+                  -- 每轮轮询成功只表示检查请求完成。时间线展示最新观察，回放仍保留全部尝试。
+                  AND (json_extract(n.value,'$.capability') NOT IN ('delivery.supervise','runner.monitor_ci')
+                       OR a.attempt_index IS NULL OR a.attempt_index = (
+                           SELECT max(last.attempt_index) FROM workflow_node_attempts last
+                           WHERE last.execution_id=e.execution_id
+                       ))
                 ORDER BY coalesce(a.started_at,e.updated_at), e.rowid, a.attempt_index
             """,
                 (repo_id, root, issue_number, json.dumps(children)),

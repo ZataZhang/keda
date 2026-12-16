@@ -112,6 +112,7 @@ class PublishRecoveryRequest:
 
     issue_number: int
     expected_branch: str | None = None
+    supervision_run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,7 @@ class PublishRecoveryResult:
     pr_url: str
     pr_reused: bool
     supervisor_action: str = ""
+    detail: str = ""
 
 
 # ---------------------------------------------------------------------------

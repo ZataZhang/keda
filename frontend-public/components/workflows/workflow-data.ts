@@ -31,7 +31,7 @@ export function useWorkflowDirectory(repo: string, refresh = 0, includeSystem = 
 
 /** 只读视图用私有能力区分同名图，保留 CLI 及持久化 ID。 */
 export function flowKey(flow: WorkflowDefinitionView) {
-  return flow.nodes.some((node) => node.capability.startsWith("delivery.")) ? "system:" + flow.id : flow.id
+  return flow.nodes.some((node) => node.capability.startsWith("delivery.") || (flow.id === "pr-supervision" && node.capability === "runner.pr_handoff")) ? "system:" + flow.id : flow.id
 }
 
 /** 旧响应缺少快照时仍允许按原 ID 查找。 */
@@ -42,6 +42,7 @@ export function runKey(run: WorkflowRunSummary) {
 const names = new Map([
   ["system:delivery", "代码交付主流程"],
   ["system:commit-stages", "AI 开发与验证"],
+  ["system:pr-supervision", "监督与修复"],
   ["system:publication", "代码审核与发布"],
   ["system:discussion", "内置讨论"],
   ["system:validation", "交付验收"],
