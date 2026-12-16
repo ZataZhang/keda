@@ -250,6 +250,17 @@ def _reconcile_one_issue(
         comments,
         remote_lease_expired=remote_lease_expired,
     )
+    if stale_reason == "self_fenced" and _pending_direct_pr_handoff(pass_context, issue):
+        # 已发布的直发轮次只补交接。这里消费自停记录，但不把 Issue 打回 ready，
+        # 避免完整租期结束后再派一次实现者。
+        _consume_self_fence(pass_context, issue.number, claim_record)
+        _logger.info(
+            "Issue #%d self-fence expired with a pending Direct PR "
+            "(reason=self_fenced); leaving labels for handoff only.",
+            issue.number,
+        )
+        return None
+
     decision = decide_stale_attempt_disposition(evidence)
     dedupe_hash = _reconcile_content_hash(
         issue_number=issue.number,
@@ -314,6 +325,38 @@ def _reconcile_one_issue(
             decision.disposition.value,
         )
     return outcome
+
+
+def _pending_direct_pr_handoff(pass_context: _ReconcilePass, issue: IssueSummary) -> bool:
+    """自停时若同轮 PR 已发布，后续只允许补交接。"""
+    from backend.core.use_cases.agent_runner_direct_pr_round import has_readonly_direct_pr_cleanup
+
+    try:
+        return has_readonly_direct_pr_cleanup(pass_context.github_client, issue)
+    except Exception as exc:  # noqa: BLE001 - 读不到 PR 时保留原处置，不把它当成待交接。
+        _logger.warning(
+            "Issue #%d direct PR handoff could not be confirmed during reconcile: %s",
+            issue.number,
+            exc,
+        )
+        return False
+
+
+def _consume_self_fence(
+    pass_context: _ReconcilePass,
+    issue_number: int,
+    claim_record: object,
+) -> None:
+    """完整租期已过后核销本机自停记录，避免下一轮重复接手。"""
+    heartbeat = active_coordination_heartbeat()
+    comment_id = getattr(claim_record, "comment_id", None)
+    if heartbeat is None or pass_context.repo_id is None or comment_id is None:
+        return
+    heartbeat.consume_exited_self_fence(
+        repo_id=pass_context.repo_id,
+        issue_number=issue_number,
+        comment_id=comment_id,
+    )
 
 
 def _self_fenced_stale_reason(
