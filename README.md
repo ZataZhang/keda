@@ -1,3 +1,5 @@
+[简体中文](README.md) · [English](README.en.md) · [社区讨论](https://github.com/ZataZhang/keda/discussions) · [贡献指南](CONTRIBUTING.md)
+
 <h1 align="center">
   <img src="assets/diagrams/kedacode-cover.svg" width="100%" alt="KedaCode · Agent Delivery CLI · kc run --issue 42">
 </h1>
@@ -226,6 +228,12 @@ KedaCode 不追求让所有模型解决所有问题。我们关心的是，团�
 | 组织复杂任务 | 从[想法收件箱](docs/guides/idea-inbox.md)整理 [PRD](docs/guides/prd-standard.md)，按需配置[工作流](docs/guides/configurable-workflows.md)与[审查流程](docs/guides/review-workflow.md)。 |
 | 定期执行与经验复用 | `kc loop` 管理[周期任务](docs/guides/loop.md)，`kc memory` 查看和管理本地 Loop 记忆。 |
 | 验证界面 | 在受管的可写 Agent 调用中使用 [`kc browser`](docs/guides/browser-validation.md) 操作浏览器并留存证据。 |
+
+## 社区与反馈
+
+欢迎使用中文或英文。安装和使用问题到 [Q&A](https://github.com/ZataZhang/keda/discussions/categories/q-a)，新想法到 [Ideas](https://github.com/ZataZhang/keda/discussions/categories/ideas)，工作流和交付故事可发到 [Show and tell](https://github.com/ZataZhang/keda/discussions/categories/show-and-tell)。也可以查看[公告](https://github.com/ZataZhang/keda/discussions/categories/announcements)或参与[综合讨论](https://github.com/ZataZhang/keda/discussions/categories/general)。
+
+有复现步骤或明确验收示例时，请[创建 Issue](https://github.com/ZataZhang/keda/issues/new/choose)。公开反馈前请先脱敏，疑似漏洞请[私下报告](SECURITY.md)。首次参与请参阅[贡献指南](CONTRIBUTING.md)和[社区行为准则](CODE_OF_CONDUCT.md)。
 
 ## 参与开发
 

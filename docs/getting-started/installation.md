@@ -4,6 +4,8 @@
 >
 > 刻意**不**提供 `keda` 命令：`bin/keda` 会与 CNCF KEDA 将来可能进入 homebrew-core 的同名 formula 抢符号链接，那时用户 `brew install` 会直接失败。
 
+安装遇到问题时，欢迎到 [KedaCode 问答区](https://github.com/ZataZhang/keda/discussions/categories/q-a) 提问。请提供系统、安装方式和脱敏后的报错，避免贴出令牌或完整环境配置。
+
 ## 最快路径
 
 **macOS（Homebrew）：**
