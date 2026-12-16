@@ -8,17 +8,30 @@ import pytest
 
 from backend.core.shared.models.agent_runner import (
     AppConfig,
+    CommandResult,
     PullRequestContext,
     RepositoryRunContext,
 )
 from backend.core.use_cases import supervisor_ci_resume as resume
 from backend.engines.agent_runner import workflow_capability_supervision as supervisor
 from backend.core.use_cases import agent_runner_worktree_probe as probe
-from backend.core.use_cases.agent_runner_events import format_event_marker
+from backend.core.use_cases.agent_runner_events import (
+    format_event_marker,
+    parse_latest_event_marker,
+)
 from backend.core.use_cases.daemon_execution_slots import DaemonExecutionSlots
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.pr_supervision_nodes import PrSupervisionDecision
-from tests.conftest import FakeGitHubClient
+from tests.conftest import FakeGitHubClient, FakeProcessRunner
+from backend.core.use_cases import agent_runner_factory, pr_supervision_nodes, pr_supervisor
+from backend.core.use_cases.agent_runner_supervisor import _supervision_graph
+from backend.core.use_cases.workflow_execution import (
+    WorkflowExecutionService,
+    WorkflowExecutionOutcome,
+    WorkflowInvocationPlan,
+)
+from backend.engines.agent_runner.workflow_capabilities import workflow_capability_catalog
+from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
 
 
 @pytest.fixture
@@ -111,6 +124,8 @@ def test_resume_skips_unsafe_or_unchanged_candidates(waiting, case, monkeypatch)
         )
     if case == "stale":
         client.set_pr_context(pr.branch, replace(pr, head_sha="c" * 40))
+    if case == "same":
+        client.set_pr_context(pr.branch, replace(pr, checks_state="FAILURE"))
     if case in {"same", "later"}:
         client.comment_issue(
             601,
@@ -119,7 +134,7 @@ def test_resume_skips_unsafe_or_unchanged_candidates(waiting, case, monkeypatch)
                 cycle=3,
                 action="wait_for_checks" if case == "same" else "approve_for_human_review",
                 head_sha=pr.head_sha,
-                checks_state="SUCCESS" if case == "same" else None,
+                checks_state="FAILURE" if case == "same" else None,
             ),
         )
     if case == "busy":
@@ -157,8 +172,8 @@ def test_resume_skips_unsafe_or_unchanged_candidates(waiting, case, monkeypatch)
 
 
 @pytest.mark.parametrize("state", ["SUCCESS", "FAILURE"])
-def test_wait_for_checks_requires_new_evidence_after_resume(waiting, state):
-    """同一提交的终态没有变化时不能在一次推进中反复触发监督。"""
+def test_wait_for_checks_defers_then_rechecks_only_success(waiting, state):
+    """相同成功允许下一轮复核，相同失败需要看到状态变化。"""
     recovery, client, pr, _, evaluate = waiting
     observed = replace(pr, checks_state=state)
     client.set_pr_context(pr.branch, observed)
@@ -193,11 +208,23 @@ def test_wait_for_checks_requires_new_evidence_after_resume(waiting, state):
         inputs={"external_id": pr.number},
         execution=execution,
         execution_history=(previous, execution),
-        run=Mock(current_commit=pr.head_sha),
+        node=Mock(id="wait_for_ci"),
+        run=Mock(
+            current_commit=pr.head_sha,
+            frozen_definition=Mock(
+                edges=(Mock(source="wait_for_ci", on_result="unchanged_success", target="recheck"),)
+            ),
+        ),
     )
     same = monitor._monitor_pull_request(context)
     assert same.state == "waiting"
     execution.checkpoint = same.checkpoint
+    resumed = monitor._monitor_pull_request(context)
+    if state == "SUCCESS":
+        assert resumed.result == "unchanged_success"
+    else:
+        assert resumed.state == "waiting"
+    context.run.frozen_definition.edges = ()
     assert monitor._monitor_pull_request(context).state == "waiting"
     client.set_pr_context(pr.branch, replace(pr, checks_state="PENDING"))
     pending = monitor._monitor_pull_request(context)
@@ -207,3 +234,131 @@ def test_wait_for_checks_requires_new_evidence_after_resume(waiting, state):
     assert monitor._monitor_pull_request(context).result == (
         "completed" if state == "SUCCESS" else "failed"
     )
+
+
+@pytest.mark.parametrize("reply", ["wait_for_checks", "approve_for_human_review", "interrupted"])
+def test_success_recheck_is_shared_and_bounded(waiting, monkeypatch, reply):
+    """从 #601 的事件走 daemon 和真实监督节点，重建调度器后不能重复付费。"""
+    recovery, client, pr, slots, _ = waiting
+    store = SqliteWorkflowRunStore(recovery.context.repo_path / "recheck.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    client._remote_base_sha = pr.base_sha
+    recovery = replace(recovery, process_runner=FakeProcessRunner())
+    monkeypatch.setattr(
+        supervisor,
+        "evaluate_pr_supervision_once",
+        pr_supervision_nodes.evaluate_pr_supervision_once,
+    )
+    monkeypatch.setattr(pr_supervision_nodes, "autopilot_hold_blocks", lambda **_: False)
+    monkeypatch.setattr(pr_supervision_nodes, "has_changes", lambda *_: False)
+    monkeypatch.setattr(supervisor, "autopilot_hold_blocks", lambda **_: False)
+    client.comment_issue(
+        601,
+        format_event_marker(
+            phase="post_pr_supervisor",
+            cycle=1,
+            head_sha=pr.head_sha,
+            action="ci_recheck_started" if reply == "interrupted" else "wait_for_checks",
+            checks_state="SUCCESS",
+        ),
+    )
+    agent = Mock(
+        return_value=CommandResult(
+            command=(),
+            return_code=0,
+            stdout='{"action":"' + reply + '","summary":"missing sign-off"}',
+            stderr="",
+        )
+    )
+    monkeypatch.setattr(pr_supervisor, "run_agent_with_prompt", agent)
+    recovery.schedule(slots, 1, frozenset())
+    callback = slots.submit.call_args.args[1]
+    assert callback() == 0
+    assert callback() == 0
+    replace(recovery).schedule(slots, 1, frozenset())
+    slots.submit.assert_called_once()
+    runs = store.list_runs(repository_id="example")
+    assert len(runs) == 1
+    steps = store.list_executions(runs[0].run_id)
+    expected = ["handoff", "supervisor" if reply == "interrupted" else "recheck"]
+    if reply == "wait_for_checks":
+        expected.append("human_input")
+        assert steps[-2].result == "wait_for_checks"
+    assert [step.node_id for step in steps] == expected
+    comments = client.list_issue_comments(601)
+    assert sum("action=ci_recheck_started" in body for body in comments) == 1
+    marker = parse_latest_event_marker(comments)
+    assert marker is not None
+    if reply == "interrupted":
+        agent.assert_not_called()
+    else:
+        agent.assert_called_once()
+        assert "One-time CI recheck" in agent.call_args.args[1]
+    labels = recovery.context.config.labels
+    if reply == "approve_for_human_review":
+        assert marker.action == reply
+        assert labels.review in client.get_issue(601).labels
+    else:
+        assert marker.action == "request_human_input"
+        assert labels.blocked in client.get_issue(601).labels
+        assert "需要人工介入" in comments[-1]
+        if reply == "wait_for_checks":
+            assert "missing sign-off" in comments[-1]
+
+
+def test_recheck_repair_uses_triggering_decision_after_restart(tmp_path):
+    """两轮判定结果不同，跨进程接续修复必须使用复核输出。"""
+    graph = _supervision_graph()
+    db_path = tmp_path / "review.db"
+    review = Mock()
+
+    def plan(result, **outputs):
+        return WorkflowInvocationPlan(
+            execute=lambda: WorkflowExecutionOutcome(result=result, outputs=outputs)
+        )
+
+    review.prepare.side_effect = [
+        plan("wait_for_checks", summary="旧结论"),
+        plan(
+            "repair_review",
+            summary="本轮问题",
+            head_sha="abc",
+            external_id=604,
+            repair_action="repair_pr_branch",
+            repair_scope="code_review",
+            findings=[],
+            pr_branch="issue-601",
+            builder_agent="codex",
+        ),
+    ]
+    handoff, checks, repair = Mock(), Mock(), Mock()
+    handoff.prepare.return_value = plan("confirmed")
+    checks.prepare.return_value = plan("unchanged_success")
+    repair.prepare.return_value = plan("blocked")
+    executors = {
+        "runner.pr_handoff": handoff,
+        "runner.post_pr_supervisor": review,
+        "runner.monitor_ci": checks,
+        "runner.repair_pr": repair,
+    }
+
+    def engine():
+        return WorkflowExecutionService(
+            SqliteWorkflowRunStore(db_path), workflow_capability_catalog(), executors
+        )
+
+    service = engine()
+    run = service.start_run(
+        repository_id="example",
+        issue_number=601,
+        workflow_definition=graph,
+        trigger_inputs={"issue_number": 601, "external_id": 604, "builder_agent": "codex"},
+    )
+    service.process_run(run.run_id, tmp_path, max_nodes=4)
+    repair.prepare.assert_not_called()
+    engine().process_run(run.run_id, tmp_path)
+    repair.prepare.assert_called_once()
+    assert repair.prepare.call_args.args[0].inputs["summary"] == "本轮问题"
+    assert [
+        step.node_id for step in SqliteWorkflowRunStore(db_path).list_executions(run.run_id)
+    ] == ["handoff", "supervisor", "wait_for_ci", "recheck", "repair_pr"]

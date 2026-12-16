@@ -316,6 +316,7 @@ class WorkflowExecutionService:
                 node.inputs,
                 trigger_inputs=workflow_run.trigger_inputs,
                 executions=known_executions,
+                previous_outputs=execution.inputs,
             )
             fingerprint = _stable_digest(resolved_inputs)
             execution = self._store.record_execution_inputs(
@@ -551,6 +552,7 @@ class WorkflowExecutionService:
                 target_node.inputs,
                 trigger_inputs=workflow_run.trigger_inputs,
                 executions=completion_history,
+                previous_outputs=completed_execution.outputs,
             )
             successors.append(
                 _new_execution(
@@ -660,6 +662,7 @@ def _resolve_bindings(
     *,
     trigger_inputs: Mapping[str, object],
     executions: Sequence[WorkflowNodeExecution],
+    previous_outputs: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """将 trigger 和上游节点输出引用解析成实际节点输入。"""
     latest_outputs: dict[str, dict[str, object]] = {}
@@ -672,6 +675,11 @@ def _resolve_bindings(
 
     def resolve(value: object, binding_name: str | None = None) -> object:
         if isinstance(value, Mapping):
+            if value == {"source": "previous"}:
+                # 调度时绑定触发边的输出，执行或重启后只读取该次激活已保存的输入。
+                if not binding_name or not previous_outputs or binding_name not in previous_outputs:
+                    raise ValueError(f"当前上游节点未产生所需输出 {binding_name}。")
+                return previous_outputs[binding_name]
             if value == {"source": "trigger"}:
                 if binding_name is not None and binding_name in trigger_inputs:
                     return trigger_inputs[binding_name]

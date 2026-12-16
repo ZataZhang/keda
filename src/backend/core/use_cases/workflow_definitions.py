@@ -460,6 +460,15 @@ def _validate_input_references(
     def find_references(value: object, binding_path: str) -> list[tuple[str, str]]:
         """递归提取结构化上游输出引用。"""
         if isinstance(value, Mapping):
+            if value == {"source": "previous"}:
+                parents = sorted(
+                    source for source, target in connected_node_pairs if target == node_id
+                )
+                if not parents or "." in binding_path or "[" in binding_path:
+                    raise WorkflowDefinitionError(
+                        f"节点 {node_id} 的 previous 输入必须是有上游的顶层字段。"
+                    )
+                return [(parent, binding_path) for parent in parents]
             if value.get("source") == "trigger" and set(value) == {"source"}:
                 return []
             if "node" in value or "output" in value:

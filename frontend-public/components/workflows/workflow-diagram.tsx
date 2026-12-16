@@ -54,7 +54,8 @@ const results: Record<string, string> = {
   ready: "就绪",
   created: "已创建",
   completed: "完成",
-  wait_for_checks: "继续等待",
+  wait_for_checks: "仍需等待",
+  unchanged_success: "同一提交仍通过",
   repair_ci: "修复 CI",
   repair_review: "修复审查问题",
   rebase: "变基",
@@ -80,6 +81,8 @@ const layout: Record<string, Positions> = {
     publish: [880, 498],
     wait_for_ci: [600, 498],
     supervisor: [320, 498],
+    recheck: [600, 746],
+    human_input: [880, 746],
     repair_pr: [40, 498],
   },
   discussion: {
@@ -105,6 +108,8 @@ const lanes: Record<string, Wire> = {
   "closeout-check": ["M1257 348V414H539V131H600", 1080, 414, "return"],
   "review-check": ["M1210 498V446H517V110H600", 846, 446, "return"],
   "gate-review": ["M1354 130H1396V472H1303V498", 1396, 302, "main"],
+  "wait_for_ci-recheck": ["M770 578V746", 770, 704, "branch"],
+  "recheck-repair_pr": ["M600 786H83V578", 342, 786, "branch"],
   "supervisor-wait_for_ci": ["M417 578V618H661V578", 535, 618, "return"],
   "repair_pr-wait_for_ci": ["M137 578V660H735V578", 359, 660, "return"],
 }
@@ -161,7 +166,7 @@ export function WorkflowDiagram({
   const positions: Positions = auto
     ? Object.fromEntries([...auto.positions].map(([id, p]) => [id, [p.x, p.y]]))
     : compact
-  const view = auto ? [auto.width, auto.height] : [1440, 700]
+  const view = auto ? [auto.width, auto.height] : [1440, flow.id === "delivery" ? 866 : 700]
   const links = new Map<string, Transition & { outcomes: string[]; index: number }>()
   for (const [index, edge] of flow.edges.entries()) {
     const key = transitionKey(edge.source, edge.target)

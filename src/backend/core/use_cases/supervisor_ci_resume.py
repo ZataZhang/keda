@@ -14,7 +14,7 @@ from backend.core.shared.models.agent_runner import (
     IssueSummary,
 )
 from backend.core.use_cases.agent_runner_agent_selection import resolve_supervisor_agent
-from backend.core.use_cases.agent_runner_events import parse_latest_event_marker
+from backend.core.use_cases.agent_runner_events import needs_ci_recheck, parse_latest_event_marker
 from backend.core.use_cases.agent_runner_git import get_current_branch, get_head_sha, has_changes
 from backend.core.use_cases.agent_runner_issue_control import autopilot_hold_blocks
 from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
@@ -38,11 +38,11 @@ class SupervisorCiResume:
     def _ready_pr(
         self, issue: IssueSummary, marker: ReviewEventMarker | None
     ) -> PullRequestContext | None:
-        """检查状态发生实质变化才再次付费审查，旧事件允许缺失 checks_state。"""
+        """接续变化的检查、成功后的单次复核或中断的复核交接。"""
         if (
             not marker
             or marker.phase != "post_pr_supervisor"
-            or marker.action != "wait_for_checks"
+            or marker.action not in {"wait_for_checks", "ci_recheck_started", "ci_recheck_waiting"}
             or not marker.head_sha
         ):
             return None
@@ -53,7 +53,11 @@ class SupervisorCiResume:
             and pr.branch == branch
             and pr.head_sha == marker.head_sha
             and pr.checks_state in {"SUCCESS", "FAILURE"}
-            and pr.checks_state != marker.checks_state
+            and (
+                pr.checks_state != marker.checks_state
+                or needs_ci_recheck(marker, pr.head_sha, pr.checks_state)
+                or marker.action in {"ci_recheck_started", "ci_recheck_waiting"}
+            )
         ):
             return pr
         return None

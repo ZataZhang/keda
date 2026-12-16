@@ -182,6 +182,7 @@ def evaluate_pr_supervision_once(
     builder_agent: str | None = None,
     repo_id: str | None = None,
     cycle: int = 1,
+    instructions: str = "",
 ) -> PrSupervisionDecision:
     """执行一次 PR 监督判定，**不修改** PR 分支。
 
@@ -199,6 +200,7 @@ def evaluate_pr_supervision_once(
         builder_agent: 本次实现者；用于排除监督候选，保证监督独立性。
         repo_id: 注册表仓库 ID；人工接管闸门按它查询，查不到按有闸门处理。
         cycle: 本次判定轮次编号，用于事件标记。
+        instructions: 当前工作流节点的补充审查要求。
 
     Returns:
         本次判定的结构化结果。
@@ -266,6 +268,7 @@ def evaluate_pr_supervision_once(
             pr_context=pr_context,
             supervisor_agent=supervisor_agent,
             builder_agent=builder_agent,
+            instructions=instructions,
             cycle=cycle,
         )
     finally:

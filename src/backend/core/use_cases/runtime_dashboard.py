@@ -345,13 +345,24 @@ def _timeline_phase(issue_entry: Mapping[str, Any]) -> str | None:
 
 
 def _latest_timeline_action(issue_entry: Mapping[str, Any]) -> str | None:
-    """取 Issue 时间线里最近一个带动作的事件。"""
+    """取最近动作，结合相同提交的最新检查状态区分等待 CI 和监督复核。"""
     timeline = issue_entry.get("timeline")
     if not isinstance(timeline, list):
         return None
     for entry in reversed(timeline):
         if isinstance(entry, dict):
             action = entry.get("action")
+            if action == "wait_for_checks":
+                checks_state = entry.get("checks_state")
+                pr = issue_entry.get("pr")
+                if (
+                    isinstance(pr, Mapping)
+                    and pr.get("head_sha")
+                    and pr["head_sha"] == entry.get("head_sha")
+                ):
+                    checks_state = pr.get("checks_state") or checks_state
+                if checks_state == "SUCCESS":
+                    return "ci_recheck"
             if isinstance(action, str) and action:
                 return action
     return None
@@ -431,6 +442,11 @@ def _snapshot_task(
         else None
     )
 
+    if (
+        status is RuntimeTaskStatus.BLOCKED
+        and _latest_timeline_action(issue_entry) == "request_human_input"
+    ):
+        status_reason = "需要人工介入"
     waiting_reason = None
     if status is RuntimeTaskStatus.WAITING:
         latest_action = _latest_timeline_action(issue_entry)
@@ -439,6 +455,9 @@ def _snapshot_task(
             status_reason = "等待上游依赖满足后由 Runner 重新评估"
         elif "agent/ready" in labels:
             waiting_reason = "queued"
+        elif latest_action in {"ci_recheck", "ci_recheck_started"}:
+            waiting_reason = "ci_recheck"
+            status_reason = "CI 已通过，等待监督复核"
         elif latest_action == "wait_for_checks":
             waiting_reason = "ci"
         elif "human/awaiting-review" in labels or latest_action == "approve_for_human_review":

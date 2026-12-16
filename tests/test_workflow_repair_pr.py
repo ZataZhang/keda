@@ -421,3 +421,9 @@ def test_builtin_delivery_wires_supervisor_to_repair_pr_and_back_to_wait() -> No
     assert routes["supervisor", "resolve_conflict"] == "repair_pr"
     assert routes["repair_pr", "repaired"] == "wait_for_ci"
     assert routes["supervisor", "wait_for_checks"] == "wait_for_ci"
+    assert routes["wait_for_ci", "unchanged_success"] == "recheck"
+    assert nodes_by_id["recheck"].capability == nodes_by_id["supervisor"].capability
+    assert routes["recheck", "wait_for_checks"] == "human_input"
+    for repair in ("repair_ci", "repair_review", "rebase", "resolve_conflict"):
+        assert routes["recheck", repair] == "repair_pr"
+    assert repair_node.inputs["summary"] == {"source": "previous"}
