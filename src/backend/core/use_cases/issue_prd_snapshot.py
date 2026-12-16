@@ -19,6 +19,7 @@ from backend.core.use_cases.create_issue_from_prd_helpers import (
     IssueFromPrdRequest,
 )
 from backend.core.use_cases.issue_prd_companions import PublicationCompanions
+from backend.core.use_cases.issue_prd_github_link import parse_github_slug_from_url
 
 _logger = logging.getLogger(__name__)
 
@@ -218,3 +219,53 @@ def _guarded_sections(text: str) -> list[str]:
         if re.match(r"## (?:[12489]|10|11|13)\.", section)
         or re.search(r"(?m)^- \[[ xX~]\]", section)
     ]
+
+
+def resolve_github_repo_slug(
+    repo_path: Path,
+    git_remote: str,
+    process_runner: IProcessRunner,
+) -> str:
+    """从指定 Git remote 读取 owner/repo，并确认其为 GitHub URL。"""
+    remote_config = process_runner.run(
+        ["git", "config", "--get", f"remote.{git_remote}.url"],
+        cwd=repo_path,
+        check=False,
+    )
+    if remote_config.return_code != 0:
+        raise ValueError(f"Git remote '{git_remote}' is not configured.")
+    github_repo_slug = parse_github_slug_from_url(remote_config.stdout.strip())
+    if not github_repo_slug:
+        raise ValueError(
+            f"Git remote '{git_remote}' must identify a GitHub owner/repository "
+            "to publish a pinned PRD link."
+        )
+    return github_repo_slug
+
+
+def validate_issue_branch_publication_target(
+    *,
+    repo_path: Path,
+    git_remote: str,
+    git_base_branch: str,
+    process_runner: IProcessRunner,
+) -> None:
+    """在创建 Issue 前确认 GitHub remote 和远端基础分支可用。"""
+    resolve_github_repo_slug(repo_path, git_remote, process_runner)
+    base_branch_probe = process_runner.run(
+        [
+            "git",
+            "ls-remote",
+            "--exit-code",
+            "--heads",
+            git_remote,
+            f"refs/heads/{git_base_branch}",
+        ],
+        cwd=repo_path,
+        check=False,
+    )
+    if base_branch_probe.return_code != 0 or not base_branch_probe.stdout.strip():
+        raise RuntimeError(
+            f"Could not resolve remote base branch '{git_remote}/{git_base_branch}': "
+            f"{base_branch_probe.stderr.strip()}"
+        )

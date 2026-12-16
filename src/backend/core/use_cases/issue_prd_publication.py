@@ -22,13 +22,14 @@ from backend.core.use_cases.create_issue_from_prd_helpers import (
 )
 from backend.core.use_cases.issue_prd_companions import PublicationCompanions
 from backend.core.use_cases.issue_prd_github_link import (
-    parse_github_slug_from_url,
     pin_prd_github_link,
 )
 from backend.core.use_cases.issue_prd_snapshot import (
     PublicationSnapshot,
     load_snapshot,
     snapshot_path,
+    resolve_github_repo_slug,
+    validate_issue_branch_publication_target,
 )
 from backend.core.use_cases.issue_workspace import issue_branch_name
 
@@ -346,7 +347,7 @@ def recover_issue_prd_publication(
     if issue.state.upper() != "OPEN":
         raise ValueError(f"Issue #{issue.number} is {issue.state.lower()} and cannot be recovered.")
 
-    github_repo_slug = _resolve_github_repo_slug(
+    github_repo_slug = resolve_github_repo_slug(
         request.repo_path, request.git_remote, process_runner
     )
     issue_repo_slug, issue_url_number = _parse_issue_url(issue.url)
@@ -528,7 +529,7 @@ def publish_prd_for_created_issue(
         RuntimeError: 发布失败，错误包含恢复入口。
     """
     try:
-        github_repo_slug = _resolve_github_repo_slug(repo_path, git_remote, process_runner)
+        github_repo_slug = resolve_github_repo_slug(repo_path, git_remote, process_runner)
         issue_repo_slug, issue_url_number = _parse_issue_url(issue.url)
         if issue_repo_slug.lower() != github_repo_slug.lower() or issue_url_number != issue.number:
             raise ValueError(
@@ -955,56 +956,6 @@ def _publish_prd_commit(
             check=False,
         )
         shutil.rmtree(temporary_worktree_path, ignore_errors=True)
-
-
-def _resolve_github_repo_slug(
-    repo_path: Path,
-    git_remote: str,
-    process_runner: IProcessRunner,
-) -> str:
-    """从指定 Git remote 读取 owner/repo，并确认其为 GitHub URL。"""
-    remote_config = process_runner.run(
-        ["git", "config", "--get", f"remote.{git_remote}.url"],
-        cwd=repo_path,
-        check=False,
-    )
-    if remote_config.return_code != 0:
-        raise ValueError(f"Git remote '{git_remote}' is not configured.")
-    github_repo_slug = parse_github_slug_from_url(remote_config.stdout.strip())
-    if not github_repo_slug:
-        raise ValueError(
-            f"Git remote '{git_remote}' must identify a GitHub owner/repository "
-            "to publish a pinned PRD link."
-        )
-    return github_repo_slug
-
-
-def validate_issue_branch_publication_target(
-    *,
-    repo_path: Path,
-    git_remote: str,
-    git_base_branch: str,
-    process_runner: IProcessRunner,
-) -> None:
-    """在创建 Issue 前确认 GitHub remote 和远端基础分支可用。"""
-    _resolve_github_repo_slug(repo_path, git_remote, process_runner)
-    base_branch_probe = process_runner.run(
-        [
-            "git",
-            "ls-remote",
-            "--exit-code",
-            "--heads",
-            git_remote,
-            f"refs/heads/{git_base_branch}",
-        ],
-        cwd=repo_path,
-        check=False,
-    )
-    if base_branch_probe.return_code != 0 or not base_branch_probe.stdout.strip():
-        raise RuntimeError(
-            f"Could not resolve remote base branch '{git_remote}/{git_base_branch}': "
-            f"{base_branch_probe.stderr.strip()}"
-        )
 
 
 def _parse_issue_url(issue_url: str) -> tuple[str, int]:

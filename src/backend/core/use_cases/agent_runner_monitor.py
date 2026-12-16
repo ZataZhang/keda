@@ -34,6 +34,7 @@ from backend.core.shared.models.agent_runner import (
     ReviewEventMarker,
 )
 from backend.core.shared.models.pull_request_url import parse_pull_request_number
+from backend.core.use_cases.agent_runner_queue_scan import collect_queue_issues
 from backend.core.use_cases.agent_runner_claim_lease import latest_claim_record
 from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
 from backend.core.use_cases.agent_runner_events import (
@@ -817,45 +818,6 @@ def _resolve_primary_label(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _collect_queue_issues(
-    *,
-    config: AppConfig,
-    github_client: IGitHubClient,
-    limit_per_label: int = 30,
-    scan_errors: list[str] | None = None,
-) -> list[IssueSummary]:
-    """Gather all candidate issues across queue labels.
-
-    Uses OR semantics (each label queried separately) so an Issue with any
-    of the configured queue labels is considered.
-    """
-    seen_numbers: set[int] = set()
-    collected: list[IssueSummary] = []
-    queue_labels = (
-        config.labels.ready,
-        config.labels.waiting,
-        config.labels.running,
-        config.labels.supervising,
-        config.labels.review,
-        config.labels.failed,
-        config.labels.blocked,
-    )
-    for label in queue_labels:
-        try:
-            issues = github_client.list_ready_issues(label, limit_per_label)
-        except Exception as exc:  # noqa: BLE001 - keep monitoring resilient.
-            _logger.info("Queue scan failed for label %s: %s", label, exc)
-            if scan_errors is not None:
-                scan_errors.append(f"标签 {label}：{exc}")
-            continue
-        for issue in issues:
-            if issue.number in seen_numbers:
-                continue
-            seen_numbers.add(issue.number)
-            collected.append(issue)
-    return collected
-
-
 def _check_gh_available(
     process_runner: IProcessRunner,
     cwd: Path,
@@ -995,7 +957,7 @@ def build_repository_overview(
 ) -> RepositoryMonitoringOverview:
     """Build a per-repository monitoring overview."""
     scan_errors: list[str] = []
-    queue_issues = _collect_queue_issues(
+    queue_issues = collect_queue_issues(
         config=config,
         github_client=github_client,
         scan_errors=scan_errors,
