@@ -331,7 +331,7 @@ HTML 报告仍固定在 `tests/playwright-e2e/playwright-report/`，可用 `just
 ```yaml
 - id: rv-1
   behavior: RV 命令含 [ -d x ] || true 兜底时，新版 kc 复跑必须抓到假绿灯
-  real_entry: "在临时 worktree 的 .iar/evidence/evidence.json 里声明 stdout_assertions:"
+  real_entry: "在临时 worktree 的 tasks/evidence/issue-<N>/evidence.json 里声明 stdout_assertions:"
               "{"pattern": "REAL_OUTPUT", "must_match": true}，命令写成 `[ -d /tmp/missing ] || true`，"
               "再跑 ensure_validation_commands_pass"
   expected: "抛 ValidationEvidenceError，消息含 pattern 与 source"

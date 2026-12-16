@@ -490,7 +490,7 @@ lease_ttl_seconds = 1200          # 新认领的租约时长，最小 120 秒
 worktree 清理器，删除 14 天前的 Issue 原始输出日志，并删除 SQLite 中超过 90 天的已完成
 run 与 attempt 摘要。日志清理只检查当前仓库 `logs/agent-runner/issues/<repo_id>/` 下的普通
 `.log` 文件，不跟随符号链接或越界 repo id。worktree 必须属于
-仓库的 `.iar-worktrees/`，对应 Issue 已关闭且不再带 `agent/running` 标签，远端分支已删除，
+仓库的 `.kc-worktrees/`，对应 Issue 已关闭且不再带 `agent/running` 标签，远端分支已删除，
 工作树干净并且分支已合并；自动流程固定 `force=False`。活动、dirty、未合并、远端仍存在或
 GitHub 状态无法读取的候选会保留并记录跳过原因。审计、队列、设置和活动状态不受摘要策略
 影响。托管维护还会在领取边界检查仓库所在文件系统的可用空间：低于 10 GiB 时保留当前
@@ -1271,7 +1271,7 @@ TOML 数组中可与字符串混排 inline table（注意：TOML inline table �
 [agent_runner.runner]
 verification_commands = [
     "git diff --check",
-    { kind = "browser_e2e", script = ".iar/evidence/scripts/admin-login-e2e.mjs", app_start = "just run frontend", ready_url = "http://localhost:5173/sign-in", ready_timeout_seconds = 60, timeout_seconds = 900, env_allow = ["E2E_APP_PORT"], artifacts = [ { path = ".iar/evidence/rv-1-admin-login.png", mime = "image/png", min_size = 50000, key_claim = "登录后的页面标题" }, { path = ".iar/evidence/rv-1-admin-login.trace.zip", mime = "application/zip" } ] },
+    { kind = "browser_e2e", script = ".kedacode/evidence/scripts/admin-login-e2e.mjs", app_start = "just run frontend", ready_url = "http://localhost:5173/sign-in", ready_timeout_seconds = 60, timeout_seconds = 900, env_allow = ["E2E_APP_PORT"], artifacts = [ { path = ".kedacode/evidence/rv-1-admin-login.png", mime = "image/png", min_size = 50000, key_claim = "登录后的页面标题" }, { path = ".kedacode/evidence/rv-1-admin-login.trace.zip", mime = "application/zip" } ] },
 ]
 ```
 

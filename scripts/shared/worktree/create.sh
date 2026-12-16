@@ -1054,6 +1054,7 @@ function ai_worktree() {
             -not -path "$repo_root_path/.uv-cache/*" \
             -not -path "$repo_root_path/site/*" \
             -not -path "$repo_root_path/.env.run-state" \
+            -not -path "*/.kc-worktrees/*" \
             -not -path "*/.iar-worktrees/*" \
             -not -path "*/node_modules/*"
     )
