@@ -112,6 +112,7 @@ export type ActiveVerifier = {
 };
 
 export type IssueMonitoringSnapshot = {
+  published_prd_url?: string | null;
   number: number;
   title: string;
   url: string;
@@ -1857,6 +1858,7 @@ export type RuntimeTaskEntry = {
   task_key: string;
   repo_display_name: string | null;
   issue_title: string | null;
+  published_prd_url?: string | null;
   issue_url: string | null;
   /** 已开 PR 的网页链接；尚未开 PR 或旧响应缺少该字段时为 null。 */
   pr_url?: string | null;

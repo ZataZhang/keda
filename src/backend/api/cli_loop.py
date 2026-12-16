@@ -67,6 +67,7 @@ class LoopFireContext:
     labels_config: LabelConfig | None = None
     agents: Mapping[str, AgentSpec] | None = None
     memory_enabled_resolver: Callable[[LoopTask], bool] | None = None
+    publication_config_resolver: Callable[[LoopTask], Any] | None = None
 
     def fire(
         self,
@@ -92,6 +93,9 @@ class LoopFireContext:
                 clock=self.clock,
                 content_generator=content_generator,
                 labels_config=self.labels_config,
+                publication_config=(
+                    self.publication_config_resolver(task) if self.publication_config_resolver else None
+                ),
                 agents=self.agents,
                 dry_run=dry_run,
             ),
@@ -550,6 +554,16 @@ def build_loop_cli_dependencies() -> dict[str, Any]:
     def _content_generator_factory(repo_path: Path):
         return create_content_generator(process_runner)
 
+    def _publication_config(task: LoopTask):
+        from backend.core.use_cases.agent_runner_factory import (
+            get_agent_runner_settings,
+            resolve_issue_from_prd_target,
+        )
+
+        return resolve_issue_from_prd_target(
+            get_agent_runner_settings(), repo_id=task.repo_id, cwd=_resolve_loop_repo_path_for_task(task)
+        ).config
+
     app_config = build_app_config()
     return {
         "state_store_factory": default_state_store,
@@ -558,6 +572,7 @@ def build_loop_cli_dependencies() -> dict[str, Any]:
             process_runner=process_runner,
             clock=create_loop_clock(),
             repo_resolver=_resolve_loop_repo_path_for_task,
+            publication_config_resolver=_publication_config,
             content_generator_factory=_content_generator_factory,
             labels_config=app_config.labels,
             agents=app_config.agents,

@@ -135,6 +135,7 @@ class IssueMonitoringSnapshot:
     #: 最近一条 ``## Agent Runner … Failed`` 评论的一行摘要；Issue 在其他机器上
     #: 失败时，本机运行账本没有记录，运行看板靠它显示失败原因。
     latest_failure_summary: str | None = None
+    published_prd_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -669,7 +670,10 @@ def build_issue_snapshot(
     anomalies = detect_anomalies(anomaly_context)
     has_anomaly = bool(anomalies)
 
+    from backend.core.use_cases.issue_prd_publication import published_prd_url
+
     return IssueMonitoringSnapshot(
+        published_prd_url=published_prd_url(issue),
         number=issue.number,
         title=issue.title,
         url=issue.url,
@@ -925,7 +929,10 @@ def _minimal_issue_snapshot(
     """
     labels = tuple(issue.labels)
     dependency_declaration = parse_dependency_marker(issue.body)
+    from backend.core.use_cases.issue_prd_publication import published_prd_url
+
     return IssueMonitoringSnapshot(
+        published_prd_url=published_prd_url(issue),
         number=issue.number,
         title=issue.title,
         url=issue.url,
@@ -1022,6 +1029,18 @@ def build_repository_overview(
         excluded_numbers={issue.number for issue in queue_issues},
         config=config,
     )
+    # 仅发布的需求没有工作流标签，其他机器也没有本机运行历史。
+    known_numbers = {issue.number for issue in (*queue_issues, *tracked_snapshots)}
+    try:
+        for shared in github_client.list_issues_by_label("source/prd", limit=10000, state="open"):
+            if shared.number in known_numbers or "state=published queue_ready=false" not in shared.body:
+                continue
+            observation = _minimal_issue_snapshot(shared, config)
+            if observation.published_prd_url:
+                tracked_snapshots.append(observation)
+                known_numbers.add(shared.number)
+    except Exception as exc:  # noqa: BLE001 - 补查失败不能丢弃已有队列观察。
+        _logger.warning("读取共享需求失败：%s", exc)
     queue_counts = _compute_queue_counts(queue_issues, config)
     anomaly_count = sum(1 for snap in issue_snapshots if snap.has_anomaly)
     anomaly_summary: dict[str, int] = {"warning": 0, "error": 0}

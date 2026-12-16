@@ -135,6 +135,7 @@ class RuntimeTask:
     model: str | None = None
     attempt_number: int | None = None
     prd_path: str | None = None
+    published_prd_url: str | None = None
     invocation_run_id: str | None = None
     started_at: str | None = None
     finished_at: str | None = None

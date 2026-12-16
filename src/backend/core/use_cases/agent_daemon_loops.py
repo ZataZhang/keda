@@ -18,7 +18,7 @@ from backend.core.shared.interfaces.github_api_budget import IGitHubApiBudget
 from backend.core.shared.interfaces.loop_scheduler import ILoopClock, ILoopStateStore
 from backend.core.shared.interfaces.runner_console import IBacklogStore, IRunHistoryStore
 from backend.core.shared.interfaces.runner_live_view import IRunnerLiveView
-from backend.core.shared.models.agent_runner import LabelConfig, RepositoryRunContext
+from backend.core.shared.models.agent_runner import AppConfig, LabelConfig, RepositoryRunContext
 from backend.core.shared.models.agent_spec import AgentSpec
 from backend.core.shared.models.loop import LoopManager
 from backend.core.use_cases.loop_fire import fire_loop
@@ -82,6 +82,7 @@ class AgentDaemonLoopPassRequest:
     process_runner: IProcessRunner
     clock: ILoopClock
     content_generator: IContentGenerator | None = None
+    publication_config: AppConfig | None = None
     labels_config: LabelConfig | None = None
     memory_enabled: bool = True
     agents: Mapping[str, AgentSpec] | None = None
@@ -120,6 +121,7 @@ def run_agent_daemon_loop_pass(
                 clock=request.clock,
                 content_generator=request.content_generator,
                 labels_config=request.labels_config,
+                publication_config=request.publication_config,
                 agents=request.agents,
                 dry_run=False,
                 memory_enabled=request.memory_enabled,

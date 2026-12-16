@@ -17,6 +17,7 @@ from backend.infrastructure.config.agent_runner_settings_models import (
     AgentRunnerAgentSettings,
     AgentRunnerAutopilotSettings,
     AgentRunnerBacklogSettings,
+    AgentRunnerPrdSettings,
     AgentRunnerDaemonSettings,
     AgentRunnerDeliberationSettings,
     AgentRunnerGitSettings,
@@ -114,6 +115,7 @@ class _AgentRunnerRepositoryOverrideSettings(BaseModel):
     memory: AgentRunnerMemorySettings | None = None
     safety: AgentRunnerSafetySettings | None = None
     autopilot: AgentRunnerAutopilotSettings | None = None
+    prd: AgentRunnerPrdSettings | None = None
     backlog: AgentRunnerBacklogSettings | None = None
     validation: AgentRunnerValidationSettings | None = None
     prompts: AgentRunnerPromptSettings | None = None
@@ -420,6 +422,7 @@ def load_agent_runner_local_settings(
         runner=local_settings.runner,
         safety=local_settings.safety,
         autopilot=local_settings.autopilot,
+        prd=local_settings.prd,
         backlog=local_settings.backlog,
         validation=local_settings.validation,
         prompts=local_settings.prompts,

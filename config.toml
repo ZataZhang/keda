@@ -681,6 +681,10 @@ deliberate = "agent/deliberate"
 direct_pr = "direct-pr"
 auto_merge = "auto-merge" # 通用 Issue 自动合并授权；不要求 PRD，不跳过验证门禁
 
+# PRD 默认发布到任务分支。仅允许直接推送的仓库可显式选择 base_branch。
+[agent_runner.prd]
+publish_strategy = "issue_branch"
+
 [agent_runner.git]
 remote = "zata"
 base_branch = "main"

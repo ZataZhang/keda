@@ -474,6 +474,9 @@ def merge_repository_config(
         memory=memory,
         safety=safety,
         autopilot=autopilot,
+        prd_publish_strategy=(
+            repo_settings.prd.publish_strategy if repo_settings.prd else global_config.prd_publish_strategy
+        ),
         backlog=backlog,
         validation=validation,
         prompts=prompts,

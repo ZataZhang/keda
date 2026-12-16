@@ -507,6 +507,12 @@ class AgentRunnerAutopilotSettings(BaseModel):
     merge_check_timeout_seconds: int = 1800
 
 
+class AgentRunnerPrdSettings(BaseModel):
+    """PRD 发布目标，默认不写入基础分支。"""
+
+    publish_strategy: Literal["issue_branch", "base_branch"] = "issue_branch"
+
+
 class AgentRunnerBacklogSettings(BaseModel):
     """Backlog 持续调度配置。
 
@@ -953,6 +959,7 @@ __all__ = (
     "AgentRunnerAgentSettings",
     "AgentRunnerAutopilotSettings",
     "AgentRunnerBacklogSettings",
+    "AgentRunnerPrdSettings",
     "AgentRunnerConsoleSettings",
     "AgentRunnerDaemonSettings",
     "AgentRunnerDeliberationProfileSettings",
