@@ -1,6 +1,6 @@
 "use client"
 import { useState, useEffect, useRef, type ReactNode } from "react"
-import { ChevronDown, ChevronUp, Maximize2, X, Table2, ChartGantt, Columns2 } from "lucide-react"
+import { ChevronDown, ChevronUp, Maximize2, X, Table2, Columns2 } from "lucide-react"
 import { Sheet, SheetContent, SheetHeader, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Button } from "@/components/ui/button"
 import { usePersistedBoolean } from "@/lib/console-ui-prefs"
@@ -24,7 +24,7 @@ const clamp = (value: number) => Math.max(32, Math.min(50, value))
 export function TaskWorkspace({ summary, selected, choose, children }: WorkspaceProps) {
   const [split, setSplit] = usePersistedBoolean("iar.console.runtimeSplit")
   const [wide, setWide] = useState(false)
-  const [expanded, expand] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const [target, setTarget] = useState<{
     key: string
     invocation: string
@@ -72,7 +72,7 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
       ])
       const destination = requested && destinations.get(requested)
       if (destination) {
-        if (requested !== "overview") expand(true)
+        setExpanded(requested !== "overview")
         const invocation = url.searchParams.get("invocation")
         setTarget(
           invocation
@@ -161,10 +161,10 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
   }
   /** 收回展开的详情时保留分栏选择。 */
   function close() {
-    if (expanded && alongside) expand(false)
-    else {
+    setExpanded(false)
+    if (!alongside) {
       dismissed.current = true
-      expand(false)
+      select("执行过程")
       choose(null)
     }
   }
@@ -194,22 +194,9 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
       >
         <ChevronDown />
       </Button>
-      {!alongside && (
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            if (!expanded) select("执行过程")
-            expand(!expanded)
-          }}
-        >
-          {!expanded && <ChartGantt />}
-          {expanded ? "任务操作" : "执行时间线"}
-        </Button>
-      )}
       {inline && (
         <>
-          <Button variant="ghost" size="icon-sm" aria-label="展开详情" onClick={() => expand(true)}>
+          <Button variant="ghost" size="icon-sm" aria-label="展开详情" onClick={() => setExpanded(true)}>
             <Maximize2 />
           </Button>
           <Button variant="ghost" size="icon-sm" aria-label="关闭详情" onClick={close}>
@@ -249,7 +236,7 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
           window.history.replaceState(null, "", url)
           dismissed.current = false
           setSplit(!!i)
-          expand(false)
+          setExpanded(false)
           if (!i) choose(null)
         }}
       >
@@ -265,7 +252,7 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
         restorePane={(split, width) => {
           setSplit(split)
           saveWidth(width)
-          expand(false)
+          setExpanded(false)
           const url = new URL(location.href)
           url.searchParams.delete("view")
           window.history.replaceState(null, "", url)
@@ -274,6 +261,7 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
         selectedKey={selected ? runtimeTaskKey(selected) : null}
         onVisible={setVisible}
         onSelect={(task) => {
+          setExpanded(false)
           select("执行过程")
           choose(task)
         }}
@@ -344,7 +332,7 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
             </SheetHeader>
             <div className="pr-10">{navigation}</div>
             <div key={runtimeTaskKey(selected)} className="min-h-0 flex-1 overflow-y-auto p-4">
-              {expanded ? inspector : children}
+              {inspector}
             </div>
           </SheetContent>
         </Sheet>

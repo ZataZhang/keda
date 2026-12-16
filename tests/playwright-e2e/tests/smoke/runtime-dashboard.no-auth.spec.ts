@@ -13,6 +13,11 @@ import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
 const TASKS_ENDPOINT = '**/api/v1/agent-runner/console/runtime/tasks'
+
+/** 在任务抽屉中切换到操作面板。 */
+async function openTaskActions(page: Page) {
+  await page.getByTestId('runtime-task-detail-sheet').getByRole('button', { name: '状态与操作', exact: true }).click()
+}
 const COMPANION_STATUS_ENDPOINT =
   '**/api/v1/agent-runner/console/desktop-companion/status'
 const PROGRESS_ENDPOINT =
@@ -293,6 +298,7 @@ test.describe('runtime board (mocked API)', () => {
     const unknownRow = page.getByTestId('runtime-task-row-keda-main-16')
     await expect(unknownRow).toContainText('最近运行已结束')
     await unknownRow.click()
+    await openTaskActions(page)
     await page.getByTestId('runtime-task-history-toggle').click()
     await expect(page.getByTestId('runtime-task-history')).toContainText('上次运行耗时：25m')
     await page.keyboard.press('Escape')
@@ -305,6 +311,7 @@ test.describe('runtime board (mocked API)', () => {
     const closedRow = page.getByTestId('runtime-task-row-keda-main-18')
     await expect(closedRow).toContainText('关闭原因未记录')
     await closedRow.click()
+    await openTaskActions(page)
     await page.getByTestId('runtime-task-history-toggle').click()
     await expect(page.getByTestId('runtime-task-history')).toContainText('上次运行结果：失败')
     await page.keyboard.press('Escape')
@@ -313,6 +320,7 @@ test.describe('runtime board (mocked API)', () => {
     await page.getByTestId('runtime-status-filter').selectOption('closed')
     await expect(closedRow).toBeVisible()
     await closedRow.click()
+    await openTaskActions(page)
     await expect(page.getByTestId('runtime-task-detail')).toContainText('关闭原因未记录')
     await page.screenshot({ path: '/tmp/keda-runtime-history-detail-fixed.png', fullPage: true, animations: 'disabled' })
     const sheet = page.getByTestId('runtime-task-detail-sheet')
@@ -349,6 +357,7 @@ test.describe('runtime board (mocked API)', () => {
     const row = page.getByTestId('runtime-task-row-keda-main-19')
     await expect(page.locator('html')).toHaveClass(/dark/)
     await row.click()
+    await openTaskActions(page)
     await expect(page.getByTestId('runtime-task-current').getByTestId('runtime-task-phase')).toContainText('最近阶段：实现')
     await page.keyboard.press('Escape')
     await expect(row).not.toContainText('接下来进入')
@@ -575,6 +584,7 @@ test.describe('runtime board (mocked API)', () => {
       [19, '其他机器 · host-b.local', '最近认领'],
     ] as const) {
       await page.getByTestId(`runtime-task-row-keda-main-${issue}`).click()
+      await openTaskActions(page)
       const executor = page.getByTestId('runtime-task-detail').getByTestId('runtime-task-executor')
       await expect(executor).toHaveText(machine)
       await expect(executor).toHaveAttribute('title', new RegExp(`^${role}`))
@@ -614,12 +624,14 @@ test.describe('runtime board (mocked API)', () => {
     await page.goto('/app/dashboard')
 
     await page.getByTestId('runtime-task-row-keda-main-21').click()
+    await openTaskActions(page)
     await expect(page.getByTestId('runtime-detail-pr-link')).toHaveText('PR #21 · draft')
     await expect(page.getByTestId('runtime-task-anomalies')).toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('runtime-task-detail-sheet')).toBeHidden()
 
     await page.getByTestId('runtime-task-row-keda-main-22').click()
+    await openTaskActions(page)
     await expect(page.getByTestId('runtime-detail-pr-link')).toHaveText('PR #22')
     await expect(page.getByTestId('runtime-task-anomalies')).toContainText(warning)
     await expect(page.getByTestId('runtime-task-anomalies')).not.toContainText('label_pr_mismatch')
@@ -639,13 +651,14 @@ test.describe('runtime board (mocked API)', () => {
     await expect(row).toContainText('RV-1 验收超时（300 秒） · 累计 7 次（含追加 1 次）')
     await expect(row).not.toContainText('kc-recovery-decision')
     await row.getByText('Broken Issue').click()
+    await openTaskActions(page)
     const detail = page.getByTestId('recovery-details')
     await expect(detail).toContainText('验收命令 · demo serve')
     await expect(detail).toContainText('确认检查执行了业务断言')
     await expect(detail.locator('details p')).toBeHidden()
     await detail.getByText('原始诊断').click()
     await expect(detail.locator('details p')).toHaveText(raw)
-    await page.getByRole('button', { name: '执行时间线', exact: true }).click()
+    await page.getByRole('button', { name: '执行过程', exact: true }).click()
     await expect(detail).toContainText('累计 7 次（含追加 1 次）')
     await expect(detail).toContainText('验收命令 · demo serve')
   })
@@ -671,6 +684,7 @@ test.describe('runtime board (mocked API)', () => {
     })
     await page.goto('/app/dashboard')
     await page.getByTestId('runtime-task-row-keda-main-19').click()
+    await openTaskActions(page)
 
     const drawer = page.getByTestId('runtime-task-detail-sheet')
     const log = drawer.getByTestId('runtime-task-error-summary')
@@ -758,6 +772,7 @@ test.describe('runtime board (mocked API)', () => {
     await page.goto('/app/dashboard')
 
     await page.getByTestId('runtime-task-row-keda-main-19').click()
+    await openTaskActions(page)
     const toggle = page.getByTestId('runtime-invocation-toggle')
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
     await expect(page.getByTestId('runtime-invocation-panel')).toBeVisible()
@@ -804,6 +819,7 @@ test.describe('runtime board (mocked API)', () => {
         await expect(row).not.toContainText(historicalLabel)
       }
       await row.click()
+      await openTaskActions(page)
       await expect(page.getByTestId('runtime-task-queued-notice')).toContainText('本轮尚未开始')
       await expect(page.getByTestId('runtime-task-history-toggle')).toHaveAttribute('aria-expanded', 'false')
       await expect(page.getByTestId('runtime-task-history')).toHaveText('查看历史运行记录')
@@ -878,6 +894,7 @@ test.describe('runtime board (mocked API)', () => {
     )
     await page.goto('/app/dashboard')
     await page.getByTestId('runtime-task-row-keda-main-19').click()
+    await openTaskActions(page)
     await expect(page.getByTestId('prd-issue-output-content')).toContainText('Previous run output')
     const readsBeforeRestart = runtimeReads
     currentTask = {
@@ -919,6 +936,7 @@ test.describe('runtime board (mocked API)', () => {
     })
     await page.goto('/app/dashboard')
     await page.getByTestId('runtime-task-row-keda-main-21').click()
+    await openTaskActions(page)
     const row = page.getByTestId('runtime-invocation-row')
     await expect(row).toContainText('未闭合')
     await expect(row).toContainText('KC 下发：gpt-6-luna')
@@ -933,6 +951,7 @@ test.describe('runtime board (mocked API)', () => {
 
     // 默认选中运行任务；这里显式点开无 PRD 的失败任务。
     await page.getByTestId('runtime-task-row-keda-main-19').click()
+    await openTaskActions(page)
     await expect(page.getByTestId('runtime-impact-no-prd')).toContainText('未关联 PRD')
     await expect(page.getByTestId('runtime-impact-bar')).toHaveCount(0)
   })
@@ -1175,7 +1194,11 @@ test('1060px 表格和分栏都能查看执行时间线并打开阶段日志', a
   await page.goto('/app/dashboard/?view=table')
   await page.getByTestId('runtime-task-row-metadata').first().click()
   const sheet = page.getByTestId('runtime-task-detail-sheet')
-  await sheet.getByRole('button', { name: '执行时间线' }).click()
+  await expect(sheet.getByTestId('execution-timeline')).toContainText('2m 00s')
+  await expect(sheet.getByRole('button', { name: /^(任务操作|执行时间线)$/ })).toHaveCount(0)
+  await openTaskActions(page)
+  await expect(sheet.getByTestId('execution-timeline')).toBeHidden()
+  await sheet.getByRole('button', { name: '执行过程', exact: true }).click()
   await expect(sheet.getByTestId('execution-timeline')).toContainText('2m 00s')
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '分栏', exact: true }).click()
@@ -1204,6 +1227,7 @@ test('分栏保留任务选择，窄屏自动切回抽屉', async ({ page }) => 
   await expect(split.getByTestId('runtime-task-detail')).toBeVisible()
   await page.setViewportSize({ width: 390, height: 840 })
   await expect(page.getByTestId('runtime-task-detail-sheet')).toBeVisible()
+  await expect(page.getByTestId('runtime-task-detail-sheet').getByRole('button', { name: '状态与操作', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('runtime-task-detail')).toHaveCount(0)
 })
