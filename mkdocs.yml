@@ -64,6 +64,7 @@ nav:
           - 重试与故障恢复: ai-standards/checks/reliability/recovery.md
           - Alembic 数据库迁移: ai-standards/checks/database/alembic.md
           - 重构与行为保留: ai-standards/checks/engineering/refactoring.md
+          - 配置读写范围: ai-standards/checks/engineering/configuration-scope.md
           - 增量测试与专项覆盖: ai-standards/checks/engineering/test-selection.md
       - 架构规范: ai-standards/architecture.md
       - Alembic 迁移: ai-standards/alembic.md
@@ -93,7 +94,7 @@ nav:
       - Agent 数据集构建: guides/agent-dataset.md
       - 目标仓库 Issue 与 PR 模板: guides/repository-templates.md
       - Issue 分支与工作区归属: guides/issue-workspaces.md
-      - 生命周期 Agent 矩阵与工作流图: guides/lifecycle-agent-matrix.md
+      - 生命周期 Agent 矩阵、执行器回退与工作流图: guides/lifecycle-agent-matrix.md
       - Agent 模型预设: guides/model-presets.md
       - PRD 编写规范: guides/prd-standard.md
       - 想法收集（Idea Inbox）: guides/idea-inbox.md

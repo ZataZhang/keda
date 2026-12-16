@@ -505,7 +505,7 @@ export function LifecycleSettingsPage({
     });
   }
 
-  /** 写回完整期望候选数组与预算（候选为机器级配置）。 */
+  /** 写回完整期望候选数组与预算。 */
   async function handleSaveFallback() {
     if (!view || !fallbackDirty || !viewMatchesSelection) {
       return;
@@ -519,7 +519,9 @@ export function LifecycleSettingsPage({
         repoId,
       });
       setView((current) =>
-        current ? { ...current, fallback: nextFallback } : current,
+        current && current.scope === view.scope && current.repo_id === view.repo_id
+          ? { ...current, fallback: nextFallback }
+          : current,
       );
       setCandidateDraft(null);
       setSwitchesDraft(null);
@@ -755,7 +757,10 @@ export function LifecycleSettingsPage({
           <CardTitle>执行器回退候选</CardTitle>
           <CardDescription>
             Issue 执行阶段按顺序尝试的候选队列。每个候选可选绑定「同一执行器」的命名预设；
-            未绑定时沿用执行器默认。候选是机器级配置，写入全局 config.toml。
+            未绑定时沿用执行器默认。
+            {currentView.scope === "repository"
+              ? "保存会将完整候选列表和最大切换次数写入该仓库的 .kedacode.toml。清空列表后重新继承全局候选。"
+              : "保存会更新全局 config.toml，影响继承这些设置的仓库。"}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -1055,7 +1060,7 @@ export function LifecycleSettingsPage({
       <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
         {view.scope === "global"
           ? "正在编辑：全局 config.toml。"
-          : `正在编辑：仓库 ${view.repo_id ?? ""}。生命周期矩阵、预设绑定和内容生成时限写入该仓库的 .kedacode.toml；仅「执行器回退」固定写入机器级 config.toml。`}{" "}
+          : `正在编辑：仓库 ${view.repo_id ?? ""} 的 .kedacode.toml。`}{" "}
         本页展示磁盘上的配置。Runner 在领取新任务，以及进入修复、收尾、校验、审核或监督阶段时读取最新的执行器设置。已开始的阶段继续使用启动时的执行器。
       </p>
       <p className="text-xs text-slate-500 dark:text-slate-400">
