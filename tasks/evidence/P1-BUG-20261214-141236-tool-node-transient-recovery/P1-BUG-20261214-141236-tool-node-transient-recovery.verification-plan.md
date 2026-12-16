@@ -2,12 +2,12 @@
 
 ## 状态
 
-⏸️ 验证阻塞。PRD 要求 rv-1、rv-2、rv-3 均通过隔离真实 `kc` 入口运行，且每项先做负向控制，再做修复后的绿态运行。本轮没有完成这些真实入口场景，因此不将定向 pytest 或文档构建替代为 RV 通过。
+⏸️ 验证阻塞。PRD §7.6 的三个真实入口 oracle 均要求负控和绿态；rv-1 仅完成分类子行为的红/绿，rv-1 跨重启交接仍阻塞。rv-2/rv-3 的核心行为缺口由真实隔离命令非零复现。
 
-| Item | 必需入口 | 本轮状态 | 缺失证据 |
-|---|---|---|---|
-| rv-1 | `kc daemon run`、外部 gh/Agent 边界替身、重启和新进程 SQLite 读回 | BLOCKED | A/B 场景、red/green、调用计数、原 PR 身份 |
-| rv-2 | `kc run --workflow` 与 daemon 接续 | BLOCKED | retry_budget 1/0 两组、尝试与上游计数、red/green |
-| rv-3 | `kc run --workflow`、外部请求历史和新进程读回 | BLOCKED | 匹配/冲突/持续失败、权限拒绝、重复请求负控 |
+| Item | 必需入口 | 本轮状态 | 已有证据 | 未完成内容 |
+|---|---|---|---|---|
+| rv-1 | `kc daemon run`、外部 gh/Agent 边界、进程重启及新进程 SQLite 读回 | BLOCKED | `rv-1-handoff.txt`：真实隔离 `kc run --direct-pr` 创建一个 PR；旧分类负控失败；当前树记录瞬时网络故障及延期时间 | daemon 重启、同轮 handoff 续跑、A/B 对照、原 PR/提交和实现/创建/留言各一次，以及错误 head 负控 |
+| rv-2 | 隔离 `kc run --workflow` 与 daemon 到期续跑 | BLOCKED | `rv-2-workflow.txt`：当前树真实 CLI 入口失败地探测了未配置 workflow | workflow retry_budget 1/0、自身激活与事务身份、提前唤醒、重复激活和上游调用计数 |
+| rv-3 | 隔离 `kc run --workflow`、外部请求历史及新进程读取 | BLOCKED | `rv-3-reconcile.txt`：写超时被分类为 `outcome_unknown/reconcile`，不会按读取重放 | 匹配/冲突/持续不可读、权限拒绝、认领丢失、创建请求数与 SQLite 新进程回读 |
 
-已执行的代码级验证：定向测试 `189 passed`；`just test` 核心档 `149 passed, 298 deselected`；`uv run mkdocs build --strict` 通过。它们只支持窄代码修复结论，不满足 §7.6。
+验证命令：`just lint --reuse`、`just lint --full`、`just test`、定向 `pytest`、`just ci-local`、`uv run mkdocs build --strict`。代码门禁通过；Realistic Validation 仍为阻塞。不得用单元测试替代 PRD 真实入口 oracle。

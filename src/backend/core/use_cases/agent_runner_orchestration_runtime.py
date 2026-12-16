@@ -1,11 +1,6 @@
 """Agent Runner 的单轮队列调度实现。"""
 
 from __future__ import annotations
-from backend.core.use_cases.agent_runner_recovery_report import (
-    _local_recovery_report_path,
-    _write_recovery_report,
-)
-
 
 import math
 from dataclasses import replace
@@ -19,20 +14,15 @@ from backend.core.shared.interfaces.agent_runner import (
     GitHubOperationOutcomeUnknownError,
 )
 from backend.core.shared.interfaces.runner_claim_guard import clear_active_runner_claim_guard
+from backend.core.shared.interfaces.workflow import WorkflowIssueActiveError
 from backend.core.shared.models.agent_runner import TokenUsage
 from backend.core.shared.models.publish_stage import PublishStage
-from backend.core.shared.models.workflow import WorkflowRunState
-from backend.core.shared.interfaces.workflow import WorkflowIssueActiveError
-from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
-from backend.core.use_cases.workflow_selection import (
-    WorkflowSelection,
-    start_selected_issue_workflow,
-)
 from backend.core.shared.models.runner_recovery import (
     RecoveryFailureCategory,
     RecoveryFailureRecord,
     RecoveryRunRecord,
 )
+from backend.core.shared.models.workflow import WorkflowRunState
 from backend.core.use_cases.agent_daemon_shutdown import (
     AgentDaemonShutdownInterrupt,
     _skip_issue_on_daemon_shutdown,
@@ -74,11 +64,11 @@ from backend.core.use_cases.agent_runner_orchestrate import (
     _guard_running_issue_is_rework,
     _logger,
     _persist_attempt_result,
+    choose_agent,
     run_blocked_graph,
     run_delivery_graph,
     run_publication_recovery_graph,
     run_rework_graph,
-    choose_agent,
 )
 from backend.core.use_cases.agent_runner_orchestration_models import (
     RunOnceRequest,
@@ -88,9 +78,15 @@ from backend.core.use_cases.agent_runner_prd_activity import (
     PrdActivityLease,
 )
 from backend.core.use_cases.agent_runner_recovery_policy import classify_recovery_failure
-from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
+from backend.core.use_cases.agent_runner_recovery_report import (
+    _local_recovery_report_path,
+    _write_recovery_report,
+)
 from backend.core.use_cases.agent_runner_validation_gate import process_validation_gate
-from backend.core.use_cases.agent_runner_workflow import claim_blocked_issue
+from backend.core.use_cases.agent_runner_workflow import (
+    claim_blocked_issue,
+    transition_issue_workflow_state,
+)
 from backend.core.use_cases.agent_runner_worktree_probe import (
     _has_existing_local_commit_ready_for_publish,
     _read_issue_worktree_head,
@@ -106,6 +102,11 @@ from backend.core.use_cases.monitor_issue_refresh import (
     bind_monitor_issue_refresh_context,
     reset_monitor_issue_refresh_context,
     trigger_bound_monitor_issue_refresh,
+)
+from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
+from backend.core.use_cases.workflow_selection import (
+    WorkflowSelection,
+    start_selected_issue_workflow,
 )
 from backend.core.use_cases.worktree_dependency_context import (
     escalate_dependency_environment_failure,
@@ -380,6 +381,11 @@ def run_issue_workflow(
             category = RecoveryFailureCategory.OUTCOME_UNKNOWN
         elif isinstance(exc, RecoveryStorageError) or "conflict" in safe_diagnostic.lower():
             category = RecoveryFailureCategory.FATAL_STATE
+        elif isinstance(exc, GitHubApiUnavailableError) and exc.is_write is False:
+            category = classify_recovery_failure(
+                diagnostic_text=safe_diagnostic,
+                is_write=False,
+            ).category
         else:
             category = classify_recovery_failure(
                 diagnostic_text=safe_diagnostic,
@@ -586,12 +592,12 @@ def run_issue_workflow(
             _record_started_and_claimed_events()
             prd_activity_lease.start()
         if selection is None:
+            from backend.core.use_cases.agent_runner_factory import (
+                create_workflow_definition_service,
+            )
             from backend.core.use_cases.workflow_selection import (
                 recovery_workflow,
                 resolve_issue_workflow,
-            )
-            from backend.core.use_cases.agent_runner_factory import (
-                create_workflow_definition_service,
             )
 
             selection = (
@@ -608,6 +614,7 @@ def run_issue_workflow(
             )
         if selection.source != "builtin_default":
             from dataclasses import asdict
+
             from backend.core.shared.models.agent_runner_config import CLI_PRESET_NAME
             from backend.core.use_cases.agent_runner_factory import WorkflowRuntimeContext
 

@@ -2981,6 +2981,7 @@ agent/blocked ── 人工处理 + blocked-continue ──→ agent/running ─
 
 - Agent 已执行完毕，本地 commit 已存在
 - 发布阶段因网络错误、GitHub CLI 认证过期或其他未被自动延期的 API 错误失败；明确的 GitHub API 限流会保留当前状态并由下一轮 daemon 重试
+- 读取 GitHub 超时会保留为可延期故障；只有进程实际运行到配置的超时边界时，退出码 124 才按超时处理，快速返回 124 仍是普通失败
 - Issue 失败 comment 中包含 `kc recover --issue <number>` 提示
 - 该本地 commit 已经由正常 runner 路径完成过配置启用的 pre-PR review，失败点只在 push、PR 创建或 label/comment 更新等发布收尾阶段
 

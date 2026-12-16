@@ -20,6 +20,7 @@ from backend.infrastructure.github_client import (
     GitHubCliClient,
     sanitize_github_body,
 )
+from backend.infrastructure.github_helpers import _github_command_write_hint
 from backend.infrastructure.github_workflow_ops import (
     get_issue_label_actor_permission,
     sync_workflow_labels,
@@ -1440,6 +1441,71 @@ def test_gh_retry_budget_exhausted_during_backoff_keeps_unavailable_type(
         )
 
     assert runner.attempts == 1
+
+
+def test_gh_fast_exit_124_is_not_classified_as_transient(tmp_path: Path) -> None:
+    """子进程快速主动返回 124 不能被当作网络超时。"""
+
+    class ImmediateExitRunner(FakeProcessRunner):
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            raise subprocess.CalledProcessError(124, list(command), output="", stderr="")
+
+    github_client = GitHubCliClient(tmp_path, ImmediateExitRunner())
+
+    with (
+        patch("backend.infrastructure.github_client.time.monotonic", return_value=100.0),
+        pytest.raises(subprocess.CalledProcessError, match="exit status 124"),
+    ):
+        github_client._run_with_retry(["gh", "api", "repos/o/r/issues/10"], cwd=tmp_path)
+
+
+def test_gh_actual_process_timeout_keeps_unavailable_type(tmp_path: Path) -> None:
+    """SubprocessRunner 实际 watchdog 超时应保留读取暂时不可用类型。"""
+
+    class TimeoutRunner(FakeProcessRunner):
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            raise subprocess.TimeoutExpired(command, timeout=kwargs.get("timeout", 1))
+
+    github_client = GitHubCliClient(tmp_path, TimeoutRunner())
+    with pytest.raises(GitHubApiUnavailableError, match="connection timed out") as error:
+        github_client._run_with_retry(["gh", "api", "repos/o/r/issues/10"], cwd=tmp_path)
+    assert error.value.is_write is False
+
+
+def test_gh_plain_124_near_deadline_is_not_inferred_to_be_timeout(tmp_path: Path) -> None:
+    """普通 124 即使耗时接近时限也不能靠时长猜成 watchdog 超时。"""
+    clock = {"now": 100.0}
+
+    class SlowExitRunner(FakeProcessRunner):
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            clock["now"] = 158.0
+            raise subprocess.CalledProcessError(124, list(command), output="", stderr="")
+
+    github_client = GitHubCliClient(tmp_path, SlowExitRunner())
+    with (
+        patch(
+            "backend.infrastructure.github_client.time.monotonic", side_effect=lambda: clock["now"]
+        ),
+        pytest.raises(subprocess.CalledProcessError, match="exit status 124"),
+    ):
+        github_client._run_with_retry(["gh", "api", "repos/o/r/issues/10"], cwd=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (["gh", "api", "-X", "GET", "repos/o/r/issues/10/comments", "-F", "per_page=100"], False),
+        (["gh", "api", "repos/o/r/pulls", "-F", "title=draft"], True),
+        (["gh", "api", "repos/o/r/pulls", "--input", "payload.json"], True),
+        (["gh", "api", "-X", "PATCH", "repos/o/r/issues/10", "-f", "state=closed"], True),
+        (["gh", "issue", "view", "10"], None),
+    ],
+)
+def test_github_api_write_hint_uses_explicit_method(
+    command: list[str], expected: bool | None
+) -> None:
+    """读取查询字段不能把 GET 误判成写入，非 API 命令保持未知。"""
+    assert _github_command_write_hint(command) is expected
 
 
 def test_create_issue_retries_on_client_closed_request(tmp_path: Path) -> None:

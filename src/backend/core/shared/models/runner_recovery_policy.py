@@ -21,7 +21,7 @@ _NOT_SENT_NETWORK_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _UNKNOWN_NETWORK_PATTERN = re.compile(
-    r"(?:unexpected\s+eof|\beof\b|connection reset|broken pipe|operation timed out|"
+    r"(?:i/o timeout|unexpected\s+eof|\beof\b|connection reset|broken pipe|operation timed out|"
     r"read tcp[^\n]*timed out|context deadline exceeded|outcome remains unknown|"
     r"read-only reconciliation failed)",
     re.IGNORECASE,

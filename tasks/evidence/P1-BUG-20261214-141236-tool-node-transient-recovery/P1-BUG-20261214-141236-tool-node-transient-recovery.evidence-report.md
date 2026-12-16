@@ -1,26 +1,31 @@
 ## 人审导航 / Human Review Navigation
 
+本次交付没有完成 PRD §9.1 要求的人审主演示。当前只有 rv-1 的隔离 CLI 分类探针，不足以作为验收演示；请将本包视作验证阻塞记录。
+
 | 项目 | 展示 | 核对 |
 |---|---|---|
-| rv-1 | [rv-1 阻塞记录](rv-1-handoff.txt)；本地查看：`cat tasks/evidence/P1-BUG-20261214-141236-tool-node-transient-recovery/rv-1-handoff.txt` | 当前不是通过证据。预期的 URL/head 一致、handoff false→true、builder/create 各一次均未观测。 |
+| rv-1 | [rv-1 隔离入口记录](rv-1-handoff.txt)；打开：`cat tasks/evidence/P1-BUG-20261214-141236-tool-node-transient-recovery/rv-1-handoff.txt` | 已交叉核对：工作树 `.venv/bin/kc` 执行真实隔离 CLI，负控复原旧分类后断言失败；当前分类记录 `transient_network` 与 `resume_at`。完整 daemon 重启交接未实现。 |
+| rv-2 | [rv-2 阻塞记录](rv-2-workflow.txt)；打开：`cat tasks/evidence/P1-BUG-20261214-141236-tool-node-transient-recovery/rv-2-workflow.txt` | 已交叉核对：真实 CLI 运行于临时仓库；所需 retry_budget 1/0 持久续跑尚未实现。 |
+| rv-3 | [rv-3 对账记录](rv-3-reconcile.txt)；打开：`cat tasks/evidence/P1-BUG-20261214-141236-tool-node-transient-recovery/rv-3-reconcile.txt` | 已交叉核对：写超时政策为 `outcome_unknown/reconcile`；真实远端匹配/冲突和新进程对账矩阵尚未执行。 |
 
-尚无可供主演示的成功结果；本轮未录制主演示视频。
+没有主演示成功结果，未录制主演示视频。
 
 ## 验证结果
 
-- 定向测试：`uv run pytest -o addopts= -q tests/test_github_client.py tests/test_agent_runner_direct_pr_round.py tests/test_agent_runner_direct_pr_discovery.py tests/test_runner_recovery_store.py tests/test_workflow_owned_delivery.py tests/test_workflow_execution.py tests/test_workflow_cli_recovery.py` — PASS，189 passed。
-- 核心档：`just test` — PASS，149 passed，298 deselected。第一次运行由 Ruff formatter 修改文件并被 lint 拦截；格式化后重跑通过。
-- 文档：`uv run mkdocs build --strict` — PASS；构建输出提示有既有 prototypes 页面未加入导航。
-- RV：rv-1、rv-2、rv-3 均 BLOCKED，见同名 `rv-*.txt`。这些文件是阻塞记录，不是行为通过证据。
+- 复用检查：`just lint --reuse` — PASS。
+- 完整 lint：`just lint --full` — PASS；先修正回归测试漏导入后，再由 `just test` 刷新测试与 lint 标记。
+- 核心测试：`just test` — PASS，96 passed，12 deselected。
+- 定向回归：`uv run pytest -o addopts= -q tests/test_github_client.py tests/test_runner_recovery_store.py` — PASS，93 passed。
+- 本地 CI 前置：`just ci-local` — PASS（uv lock、Alembic 单 head、最大文件行数；未涉及前端）。
+- 文档：`uv run mkdocs build --strict` — PASS；输出列出已有但未加入导航的 prototypes 页面。
+- 结构化证据自检：`uv run kc evidence check --evidence tasks/evidence/P1-BUG-20261214-141236-tool-node-transient-recovery` — 1/3 PASS，2 FAILED。rv-1 分类探针通过；rv-2 因缺失自定义工作流定义及 durable wait/resume 失败；rv-3 因完整新进程对账场景缺失失败。此结果符合验证阻塞状态，不是通过门禁。
 
-## 实现树
+## 实现树与证据边界
 
-实现树尚未提交；本报告不声明 PRD 验收完成，也不声明独立 verifier PASS。
+RV-1 文件只包含 rv-1 的负控和当前树隔离 CLI 输出；RV-2、rv-3 文件分别只包含对应阻塞结果。脚本均在 `scripts/`，不进入变更集。rv-1 探针记录 `kc` 可执行文件为本工作树 `.venv/bin/kc`，并记录其新 Python 进程中的后端模块路径。完成最终改动后应再次采集实现树与差异摘要。
 
-## Manifest 自检
+独立 verifier 尚未运行，状态 `INCONCLUSIVE`。该分支不声明 PRD 验收完成或人工验收就绪。
 
-`kc evidence check --evidence tasks/evidence/P1-BUG-20261214-141236-tool-node-transient-recovery` 已实际执行，结果 0/3 PASS、3 FAILED。rv-1 命令连接到当前仓库并因已有 daemon PID 冲突退出 5；rv-2/rv-3 因当前仓库 Issue #27 已关闭退出 3。此结果证明 manifest 当前命令没有满足隔离仓库要求，故不能申请验证通过。需要改为证据目录 `scripts/` 下可自包含的隔离场景命令，再执行负控和绿态验证。
+## 旧 runner 失败与本轮复跑
 
-## Runner 复跑原始失败
-
-`kc evidence check` 的实际复跑摘要：item 1 的 `kc daemon run --repo . --interval 2 --concurrency 1` 因当前仓库已有 daemon PID 61811 拒绝启动，exit 5；item 2 和 item 3 的 `kc run --repo . --issue 27 --workflow recovery-probe --json` 因 Issue #27 已关闭而退出 3。manifest 命令没有自建临时 HOME、仓库、bare remote 和文件 SQLite，也没有启动隔离 gh/Agent 边界，因此本轮结果是验证基础设施/命令配置不符合 oracle 的 INCONCLUSIVE，不是产品 PASS。修复 follow-up 必须将每项自包含命令及其脚本放入本证据目录后再请求验收。
+此前 manifest 命令复用当前仓库导致 daemon PID 冲突、Issue #27 已关闭；已由隔离临时仓库替换，避免复用主仓库状态。当前 manifest 自检的逐项复跑结果是 1/3 PASS、2 FAILED：失败项指向本次尚未实现的 acceptance 行为，而不是环境复用问题。
