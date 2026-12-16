@@ -877,7 +877,8 @@ def test_branch_publication_with_companions_bypasses_local_pre_commit_hook(
 
 
 def test_default_publication_shares_revision_before_queueing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """主分支已有旧版时，先共享新版与附件，再复用原工单入队。"""
     repo, remote = tmp_path / "repo", tmp_path / "remote.git"
@@ -895,7 +896,12 @@ def test_default_publication_shares_revision_before_queueing(
     (repo / "diagram.png").write_bytes(b"diagram")
     client = _StatefulGitHubClient()
 
-    assert _run_issue_cli(repo, client, monkeypatch, [relative, "--include", "diagram.png", "--no-ready"]) == 0
+    assert (
+        _run_issue_cli(
+            repo, client, monkeypatch, [relative, "--include", "diagram.png", "--no-ready"]
+        )
+        == 0
+    )
     assert "agent/ready" not in client._issue_labels[42]
     published = _remote_ref_sha(remote, "kc/example/repo/issue-42")
     assert "New version" in _run_git(remote, "show", f"{published}:{relative}").stdout
@@ -908,7 +914,8 @@ def test_default_publication_shares_revision_before_queueing(
 
 
 def test_default_publication_retries_rejected_push_without_recovery_flag(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """首次推送被拒后重试原命令，复用工单并延后入队。"""
     repo, remote = tmp_path / "repo", tmp_path / "remote.git"

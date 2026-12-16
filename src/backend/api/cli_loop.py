@@ -94,7 +94,9 @@ class LoopFireContext:
                 content_generator=content_generator,
                 labels_config=self.labels_config,
                 publication_config=(
-                    self.publication_config_resolver(task) if self.publication_config_resolver else None
+                    self.publication_config_resolver(task)
+                    if self.publication_config_resolver
+                    else None
                 ),
                 agents=self.agents,
                 dry_run=dry_run,
@@ -561,7 +563,9 @@ def build_loop_cli_dependencies() -> dict[str, Any]:
         )
 
         return resolve_issue_from_prd_target(
-            get_agent_runner_settings(), repo_id=task.repo_id, cwd=_resolve_loop_repo_path_for_task(task)
+            get_agent_runner_settings(),
+            repo_id=task.repo_id,
+            cwd=_resolve_loop_repo_path_for_task(task),
         ).config
 
     app_config = build_app_config()

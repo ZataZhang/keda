@@ -223,10 +223,14 @@ def _ensure_ready_label(
     if metadata is not None:
         recover_issue_prd_publication(
             request=IssuePrdPublicationRequest(
-                repo_path=context.repo_path, prd_path=Path(prd.prd_path),
-                issue_number=prd.issue_number, git_remote=context.config.git.remote,
-                git_base_branch=context.config.git.base_branch, queue_ready=True,
-                labels_config=labels_config, automatic=True,
+                repo_path=context.repo_path,
+                prd_path=Path(prd.prd_path),
+                issue_number=prd.issue_number,
+                git_remote=context.config.git.remote,
+                git_base_branch=context.config.git.base_branch,
+                queue_ready=True,
+                labels_config=labels_config,
+                automatic=True,
             ),
             github_client=github_client,
             process_runner=process_runner,
@@ -714,7 +718,10 @@ def _notify_backlog_ready(
         get_agent_runner_settings,
     )
     from backend.core.use_cases.daemon_single_instance import daemon_lock_dir, request_daemon_wakeup
-    from backend.core.use_cases.monitor_issue_refresh import IssueRefreshTarget, refresh_monitor_issue
+    from backend.core.use_cases.monitor_issue_refresh import (
+        IssueRefreshTarget,
+        refresh_monitor_issue,
+    )
 
     try:
         refresh_monitor_issue(create_console_store(), client, IssueRefreshTarget(context, number))
@@ -722,7 +729,9 @@ def _notify_backlog_ready(
         _logger.warning("本机快照刷新失败：%s", exc)
     try:
         settings = get_agent_runner_settings()
-        request_daemon_wakeup(daemon_lock_dir(settings.console.process_registry_path), context.repo_id)
+        request_daemon_wakeup(
+            daemon_lock_dir(settings.console.process_registry_path), context.repo_id
+        )
     except Exception as exc:  # noqa: BLE001 - 已入队，仍可等待普通轮询。
         _logger.warning("本机 daemon 通知失败：%s", exc)
 

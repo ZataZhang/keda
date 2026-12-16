@@ -455,14 +455,16 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
     # PRD 路径在这里把「没提」归一回原本的默认值，行为逐字不变。
     publish_prd = True if ctx.parsed.publish_prd is None else ctx.parsed.publish_prd
     issue_branch = publish_prd and (
-        getattr(ctx.parsed, "publish_to_issue_branch", False) or context.config.prd_publish_strategy == "issue_branch"
+        getattr(ctx.parsed, "publish_to_issue_branch", False)
+        or context.config.prd_publish_strategy == "issue_branch"
     )
     if getattr(ctx.parsed, "include", None) and not issue_branch:
         raise CliError("--include requires issue branch publication.", code=ExitCode.USAGE)
     if issue_branch:
         error_console.print(
             "PRD → Issue 任务分支。直推模式请在仓库配置中设置 "
-            "[agent_runner.prd] publish_strategy = 'base_branch'。", markup=False
+            "[agent_runner.prd] publish_strategy = 'base_branch'。",
+            markup=False,
         )
     force = bool(ctx.parsed.force)
 
@@ -475,9 +477,14 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
             _, relative_prd_path = _cli.resolve_prd_paths(context.repo_path, Path(prd_path_text))
             queue_ready_requested = True if ctx.parsed.ready is None else ctx.parsed.ready
             if issue_branch and ctx.parsed.ready is None:
-                prior = load_snapshot(snapshot_path(
-                    context.repo_path, context.config.git.remote, relative_prd_path, ctx.process_runner
-                ))
+                prior = load_snapshot(
+                    snapshot_path(
+                        context.repo_path,
+                        context.config.git.remote,
+                        relative_prd_path,
+                        ctx.process_runner,
+                    )
+                )
                 if prior:
                     queue_ready_requested = prior.queue_ready
             queue_ready_for_request = queue_ready_requested if publish_prd else False

@@ -48,15 +48,25 @@ class PublicationSnapshot:
             text = text.replace(f"\n\n- GitHub Issue: {issue_url}\n", "\n", 1)
             text = text.removeprefix(f"- GitHub Issue: {issue_url}\n")
         if _source_digest(repo, text, self.paths) != self.source_digest:
-            raise ValueError(f"{self.prd_path}: different content in draft or attachments; remote content was preserved.")
+            raise ValueError(
+                f"{self.prd_path}: different content in draft or attachments; remote content was preserved."
+            )
 
     def stage(self, target: Path, runner: IProcessRunner) -> None:
         """从预检树中只恢复显式选择的配套文件。"""
         if not self.paths:
             return
         runner.run(
-            ["git", "--literal-pathspecs", "restore", "--source=" + self.tree,
-             "--staged", "--worktree", "--", *self.paths],
+            [
+                "git",
+                "--literal-pathspecs",
+                "restore",
+                "--source=" + self.tree,
+                "--staged",
+                "--worktree",
+                "--",
+                *self.paths,
+            ],
             cwd=target,
         )
 
@@ -95,25 +105,35 @@ def reserve_submission(path: Path, snapshot: PublicationSnapshot) -> None:
         json.dump(asdict(snapshot), stream, ensure_ascii=False)
 
 
-def find_submission(client: IGitHubClient, relative: Path, snapshot: PublicationSnapshot | None) -> int | None:
+def find_submission(
+    client: IGitHubClient, relative: Path, snapshot: PublicationSnapshot | None
+) -> int | None:
     """远端按路径查重，未决请求只有原标记唯一匹配时才能接续。"""
     candidates = [
-        issue for issue in client.list_repository_items(state="open")
+        issue
+        for issue in client.list_repository_items(state="open")
         if "source/prd" in issue.labels and extract_prd_path(issue.body) == relative.as_posix()
     ]
     if not candidates and snapshot is None:
         return None
     if (
-        len(candidates) == 1 and snapshot and snapshot.marker in candidates[0].body
+        len(candidates) == 1
+        and snapshot
+        and snapshot.marker in candidates[0].body
         and "/issues/" in candidates[0].url
     ):
         return candidates[0].number
     numbers = ", ".join(f"#{issue.number}" for issue in candidates) or "unknown"
-    raise ValueError(f"{relative}: publication identity unresolved ({numbers}); check the original Issue before retrying.")
+    raise ValueError(
+        f"{relative}: publication identity unresolved ({numbers}); check the original Issue before retrying."
+    )
 
 
 def prepare_snapshot(
-    request: IssueFromPrdRequest, relative: Path, companions: PublicationCompanions, runner: IProcessRunner
+    request: IssueFromPrdRequest,
+    relative: Path,
+    companions: PublicationCompanions,
+    runner: IProcessRunner,
 ) -> PublicationSnapshot:
     """在创建 Issue 前按共同祖先合并，生成正文与附件使用同一份快照。"""
     repo = request.repo_path
@@ -122,8 +142,16 @@ def prepare_snapshot(
     digest = _source_digest(repo, original, companions.paths)
     token = uuid4().hex
     ref = f"refs/kc/prd-preflight/{token}"
-    runner.run(["git", "fetch", "--no-write-fetch-head", request.git_remote,
-                f"refs/heads/{request.git_base_branch}:{ref}"], cwd=repo)
+    runner.run(
+        [
+            "git",
+            "fetch",
+            "--no-write-fetch-head",
+            request.git_remote,
+            f"refs/heads/{request.git_base_branch}:{ref}",
+        ],
+        cwd=repo,
+    )
     try:
         base = runner.run(["git", "rev-parse", ref], cwd=repo).stdout.strip()
         with tempfile.TemporaryDirectory(prefix="kc-prd-plan-") as scratch:
@@ -137,7 +165,9 @@ def prepare_snapshot(
                     conflicts = runner.run(
                         ["git", "diff", "--name-only", "--diff-filter=U"], cwd=target, check=False
                     ).stdout.strip()
-                    raise ValueError(f"PRD merge conflict: {conflicts or name}. Both copies preserved. {exc}") from exc
+                    raise ValueError(
+                        f"PRD merge conflict: {conflicts or name}. Both copies preserved. {exc}"
+                    ) from exc
                 merged = target / name
                 if merged.resolve() != target.resolve() / name or not merged.is_file():
                     raise ValueError(f"Missing or unsafe merged PRD: {name}")
@@ -145,29 +175,46 @@ def prepare_snapshot(
                 if any(ISSUE_LINK_LINE_RE.match(line) for line in merged_text.splitlines()):
                     raise ValueError(f"{name}: remote PRD already links to another Issue.")
                 if merged_text != original:
-                    difference = "".join(difflib.unified_diff(
-                        original.splitlines(True), merged_text.splitlines(True),
-                        fromfile=f"local/{name}", tofile=f"published/{name}",
-                    ))
+                    difference = "".join(
+                        difflib.unified_diff(
+                            original.splitlines(True),
+                            merged_text.splitlines(True),
+                            fromfile=f"local/{name}",
+                            tofile=f"published/{name}",
+                        )
+                    )
                     _logger.warning("PRD 合并差异，保留本地原稿：\n%s", difference)
-                    ancestor = runner.run(["git", "merge-base", "HEAD", base], cwd=repo).stdout.strip()
-                    previous = runner.run(["git", "show", f"{ancestor}:{name}"], cwd=repo, check=False)
+                    ancestor = runner.run(
+                        ["git", "merge-base", "HEAD", base], cwd=repo
+                    ).stdout.strip()
+                    previous = runner.run(
+                        ["git", "show", f"{ancestor}:{name}"], cwd=repo, check=False
+                    )
                     if previous.return_code or (
-                        previous.stdout != original and _guarded_sections(original) != _guarded_sections(merged_text)
+                        previous.stdout != original
+                        and _guarded_sections(original) != _guarded_sections(merged_text)
                     ):
-                        raise ValueError(f"{name}: independent decision or acceptance changes require review.\n{difference}")
+                        raise ValueError(
+                            f"{name}: independent decision or acceptance changes require review.\n{difference}"
+                        )
                 tree = runner.run(["git", "write-tree"], cwd=target).stdout.strip()
             finally:
-                runner.run(["git", "worktree", "remove", "--force", str(target)], cwd=repo, check=False)
+                runner.run(
+                    ["git", "worktree", "remove", "--force", str(target)], cwd=repo, check=False
+                )
     finally:
         runner.run(["git", "update-ref", "-d", ref], cwd=repo, check=False)
-    snapshot = PublicationSnapshot(token, base, tree, digest, companions.paths, name, merged_text, request.queue_ready)
+    snapshot = PublicationSnapshot(
+        token, base, tree, digest, companions.paths, name, merged_text, request.queue_ready
+    )
     snapshot.validate_source(repo)
     return snapshot
 
 
 def _guarded_sections(text: str) -> list[str]:
     return [
-        section for section in re.split(r"(?m)(?=^## )", text)
-        if re.match(r"## (?:[12489]|10|11|13)\.", section) or re.search(r"(?m)^- \[[ xX~]\]", section)
+        section
+        for section in re.split(r"(?m)(?=^## )", text)
+        if re.match(r"## (?:[12489]|10|11|13)\.", section)
+        or re.search(r"(?m)^- \[[ xX~]\]", section)
     ]

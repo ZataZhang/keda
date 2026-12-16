@@ -1033,7 +1033,10 @@ def build_repository_overview(
     known_numbers = {issue.number for issue in (*queue_issues, *tracked_snapshots)}
     try:
         for shared in github_client.list_issues_by_label("source/prd", limit=10000, state="open"):
-            if shared.number in known_numbers or "state=published queue_ready=false" not in shared.body:
+            if (
+                shared.number in known_numbers
+                or "state=published queue_ready=false" not in shared.body
+            ):
                 continue
             observation = _minimal_issue_snapshot(shared, config)
             if observation.published_prd_url:

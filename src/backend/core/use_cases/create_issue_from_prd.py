@@ -611,25 +611,35 @@ def create_issue_from_prd(
         if process_runner is None:
             raise ValueError("Issue branch publication requires a process runner.")
         validate_issue_prd_path(request.repo_path, request.prd_path)
-        receipt = snapshot_path(request.repo_path, request.git_remote, relative_prd_path, process_runner)
+        receipt = snapshot_path(
+            request.repo_path, request.git_remote, relative_prd_path, process_runner
+        )
         previous = load_snapshot(receipt)
         links = [line for line in prd_text.splitlines() if ISSUE_LINK_LINE_RE.match(line)]
         if len(links) > 1:
             raise ValueError("Multiple Issue links; resolve the PRD identity before publishing.")
-        existing = parse_issue_number(links[0]) if links else find_submission(
-            github_client, relative_prd_path, previous
+        existing = (
+            parse_issue_number(links[0])
+            if links
+            else find_submission(github_client, relative_prd_path, previous)
         )
         if existing is not None:
             if request.depends_on or request.dependency_sequence:
                 raise ValueError("Use kc issue dependencies set to update an existing Issue.")
             recovered = recover_issue_prd_publication(
                 request=IssuePrdPublicationRequest(
-                    repo_path=request.repo_path, prd_path=relative_prd_path,
-                    issue_number=existing, git_remote=request.git_remote,
-                    git_base_branch=request.git_base_branch, queue_ready=request.queue_ready,
-                    labels_config=request.labels_config, includes=request.includes, automatic=True,
+                    repo_path=request.repo_path,
+                    prd_path=relative_prd_path,
+                    issue_number=existing,
+                    git_remote=request.git_remote,
+                    git_base_branch=request.git_base_branch,
+                    queue_ready=request.queue_ready,
+                    labels_config=request.labels_config,
+                    includes=request.includes,
+                    automatic=True,
                 ),
-                github_client=github_client, process_runner=process_runner,
+                github_client=github_client,
+                process_runner=process_runner,
             )
             return recovered.issue_url
         companions = PublicationCompanions.select(
@@ -871,7 +881,7 @@ def create_issue_from_prd(
             raise RuntimeError(
                 f"PRD creation outcome unknown: {creation_error}. "
                 f"Retry the same PRD to reconcile without creating another Issue. {lookup_error}"
-            ) from creation_error
+            ) from lookup_error
 
     # ------------------------------------------------------------------
     # 9. 将 Issue URL 回写到 PRD。

@@ -222,8 +222,10 @@ def published_prd_url(issue: IssueSummary) -> str | None:
             return None
         slug, number = _parse_issue_url(issue.url)
         path = _normalize_prd_anchor(extract_prd_path(issue.body) or "")
-        if number != issue.number or not path.endswith(".md") or not re.fullmatch(
-            r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", slug
+        if (
+            number != issue.number
+            or not path.endswith(".md")
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", slug)
         ):
             return None
         return f"https://github.com/{slug}/blob/{reference[1]}/{quote(path, safe='/')}"
@@ -249,20 +251,26 @@ def ensure_published_materials(issue: IssueSummary, worktree: Path, runner: IPro
         ["git", "diff-tree", "--no-commit-id", "-r", "--name-only", "-z", commit],
         cwd=worktree,
     ).stdout
-    attachments = issue.body.partition("<!-- kc:attachments -->")[2].partition("<!-- kc:end-attachments -->")[0]
+    attachments = issue.body.partition("<!-- kc:attachments -->")[2].partition(
+        "<!-- kc:end-attachments -->"
+    )[0]
     selected = tuple(unquote(path) for path in re.findall(r"(?m)^- \[(.+?)\]\(", attachments))
     if any(not path or Path(path).is_absolute() or ".." in Path(path).parts for path in selected):
         raise ValueError("Invalid published attachment path.")
     if (selected or "kc:companion-files " in issue.body) and (
-        f"<!-- kc:companion-files {PublicationCompanions(selected).fingerprint} -->" not in issue.body
+        f"<!-- kc:companion-files {PublicationCompanions(selected).fingerprint} -->"
+        not in issue.body
     ):
         raise ValueError("Attachment manifest does not match the publication.")
     paths = sorted({name, *selected, *(entry for entry in changed.split("\0") if entry)})
     if runner.run(
         ["git", "--literal-pathspecs", "diff", "--quiet", commit, "--", *paths],
-        cwd=worktree, check=False,
+        cwd=worktree,
+        check=False,
     ).return_code:
-        raise ValueError(f"Issue #{issue.number}: published materials differ from {commit}; review before execution.")
+        raise ValueError(
+            f"Issue #{issue.number}: published materials differ from {commit}; review before execution."
+        )
 
 
 def read_published_issue_prd_text(
@@ -363,17 +371,33 @@ def recover_issue_prd_publication(
     labels = request.labels_config or LabelConfig()
     if request.automatic and publication_metadata is None:
         raise ValueError("PRD already has a GitHub Issue link without a publication marker.")
-    if set(issue.labels).intersection({
-        labels.running, labels.supervising, labels.review, labels.human_review,
-        labels.waiting, labels.blocked, labels.failed,
-    }):
-        raise ValueError(f"Issue #{issue.number} has entered execution; publication cannot restart it.")
-    snapshot = load_snapshot(snapshot_path(
-        request.repo_path, request.git_remote, relative_prd_path, process_runner
-    ))
-    if snapshot and (snapshot.marker not in issue.body or snapshot.prd_path != relative_prd_path.as_posix()):
+    if set(issue.labels).intersection(
+        {
+            labels.running,
+            labels.supervising,
+            labels.review,
+            labels.human_review,
+            labels.waiting,
+            labels.blocked,
+            labels.failed,
+        }
+    ):
+        raise ValueError(
+            f"Issue #{issue.number} has entered execution; publication cannot restart it."
+        )
+    snapshot = load_snapshot(
+        snapshot_path(request.repo_path, request.git_remote, relative_prd_path, process_runner)
+    )
+    if snapshot and (
+        snapshot.marker not in issue.body or snapshot.prd_path != relative_prd_path.as_posix()
+    ):
         raise ValueError("Local publication identity does not match the remote Issue.")
-    if snapshot and request.automatic and publication_metadata and publication_metadata.state == "published":
+    if (
+        snapshot
+        and request.automatic
+        and publication_metadata
+        and publication_metadata.state == "published"
+    ):
         # 自动接续也必须检验原始材料，不能借旧链接提交新草稿。
         snapshot.validate_source(request.repo_path, issue.url)
     elif snapshot:
@@ -381,16 +405,34 @@ def recover_issue_prd_publication(
             snapshot.validate_source(request.repo_path, issue.url)
         except ValueError:
             # 显式处理未发布的附件冲突时，允许同一清单内修订附件。正文不得替换。
-            if request.automatic or not request.includes or not publication_metadata or publication_metadata.state != "pending":
+            if (
+                request.automatic
+                or not request.includes
+                or not publication_metadata
+                or publication_metadata.state != "pending"
+            ):
                 raise
-            if absolute_prd_path.read_text(encoding="utf-8") != render_issue_link(snapshot.merged_text, issue.url):
+            if absolute_prd_path.read_text(encoding="utf-8") != render_issue_link(
+                snapshot.merged_text, issue.url
+            ):
                 raise
             # 保留显式确认前的路径清单，稍后只合并原选择内的附件。
             snapshot = replace(snapshot, tree="")
-    if not snapshot and request.automatic and publication_metadata and publication_metadata.state == "pending" and "kc:submission " in issue.body:
-        raise ValueError("Resume this pending publication from the original checkout with its frozen materials.")
+    if (
+        not snapshot
+        and request.automatic
+        and publication_metadata
+        and publication_metadata.state == "pending"
+        and "kc:submission " in issue.body
+    ):
+        raise ValueError(
+            "Resume this pending publication from the original checkout with its frozen materials."
+        )
     companions = PublicationCompanions.select(
-        request.repo_path, request.includes or (snapshot.paths if snapshot and request.automatic else ()), relative_prd_path, process_runner
+        request.repo_path,
+        request.includes or (snapshot.paths if snapshot and request.automatic else ()),
+        relative_prd_path,
+        process_runner,
     )
     manifests = re.findall(
         r"^<!-- kc:companion-files ([0-9a-f]{64}) -->$", issue.body, re.MULTILINE
@@ -404,12 +446,16 @@ def recover_issue_prd_publication(
         companions = PublicationCompanions()
         if snapshot is None and request.automatic:
             frozen = read_published_issue_prd_text(
-                issue=issue, repo_path=request.repo_path,
-                git_remote=request.git_remote, process_runner=process_runner,
+                issue=issue,
+                repo_path=request.repo_path,
+                git_remote=request.git_remote,
+                process_runner=process_runner,
             )
             draft = absolute_prd_path.read_text(encoding="utf-8")
             if draft != frozen and render_issue_link(draft, issue.url) != frozen:
-                raise ValueError("Local draft differs from the published PRD. Review the pinned version first.")
+                raise ValueError(
+                    "Local draft differs from the published PRD. Review the pinned version first."
+                )
     if request.queue_ready is not None:
         queue_ready = request.queue_ready
     elif publication_metadata is not None:
@@ -577,7 +623,9 @@ def _publish_and_finalize_issue_prd(
                 ),
             )
         if not publication_is_current and not (
-            current_metadata and current_metadata.state == "published" and expected_previous_text is None
+            current_metadata
+            and current_metadata.state == "published"
+            and expected_previous_text is None
         ):
             pending_issue_body = _replace_publication_marker(
                 issue.body,
@@ -586,12 +634,21 @@ def _publish_and_finalize_issue_prd(
             if pending_issue_body != issue.body:
                 github_client.edit_issue_body(issue.number, pending_issue_body)
                 issue = replace(issue, body=pending_issue_body)
-        if current_metadata and current_metadata.state == "published" and expected_previous_text is None:
+        if (
+            current_metadata
+            and current_metadata.state == "published"
+            and expected_previous_text is None
+        ):
             fixed = read_published_issue_prd_text(
-                issue=issue, repo_path=repo_path, git_remote=git_remote, process_runner=process_runner
+                issue=issue,
+                repo_path=repo_path,
+                git_remote=git_remote,
+                process_runner=process_runner,
             )
             if fixed != prd_text:
-                raise PrdPublicationConflictError("PRD has different content; remote content was preserved.")
+                raise PrdPublicationConflictError(
+                    "PRD has different content; remote content was preserved."
+                )
         commit_sha = _publish_prd_commit(
             repo_path=repo_path,
             relative_prd_path=relative_prd_path,
@@ -646,8 +703,10 @@ def _publish_and_finalize_issue_prd(
             ]
             if "<!-- kc:attachments -->" not in published_issue_body:
                 published_issue_body = (
-                    published_issue_body.rstrip() + "\n\n<!-- kc:attachments -->\n"
-                    + "\n".join(attachment_lines) + "\n<!-- kc:end-attachments -->\n"
+                    published_issue_body.rstrip()
+                    + "\n\n<!-- kc:attachments -->\n"
+                    + "\n".join(attachment_lines)
+                    + "\n<!-- kc:end-attachments -->\n"
                 )
         if snapshot and snapshot.marker not in published_issue_body:
             raise PrdPublicationConflictError("Missing original publication identity.")
@@ -655,11 +714,14 @@ def _publish_and_finalize_issue_prd(
             github_client.edit_issue_body(issue.number, published_issue_body)
         confirmed = github_client.get_issue(issue.number)
         if (
-            confirmed.state.upper() != "OPEN" or confirmed.url != issue.url
+            confirmed.state.upper() != "OPEN"
+            or confirmed.url != issue.url
             or confirmed.body.strip().splitlines() != published_issue_body.strip().splitlines()
             or set(confirmed.labels) != set(issue.labels)
         ):
-            raise PrdPublicationConflictError("Issue changed during publication; ready was not granted.")
+            raise PrdPublicationConflictError(
+                "Issue changed during publication; ready was not granted."
+            )
         if queue_ready and labels_config.ready not in confirmed.labels:
             github_client.edit_issue_labels(issue.number, add=[labels_config.ready])
         elif not queue_ready and labels_config.ready in confirmed.labels:
@@ -765,7 +827,11 @@ def _publish_prd_commit(
                 )
             remote_prd_text = worktree_prd_path.read_text(encoding="utf-8")
             prepared_base = snapshot is not None and not branch_already_exists
-            if not prepared_base and remote_prd_text != prd_text and remote_prd_text != expected_previous_text:
+            if (
+                not prepared_base
+                and remote_prd_text != prd_text
+                and remote_prd_text != expected_previous_text
+            ):
                 raise PrdPublicationConflictError(
                     f"Remote {git_remote}/{issue_branch} has different content at "
                     f"'{relative_prd_path.as_posix()}'; remote content was preserved."
@@ -776,12 +842,24 @@ def _publish_prd_commit(
                     ["git", "merge-base", "--is-ancestor", snapshot.base, base_sha], cwd=repo_path
                 )
                 changed = process_runner.run(
-                    ["git", "--literal-pathspecs", "diff", "--quiet", snapshot.base, base_sha,
-                     "--", snapshot.prd_path, *snapshot.paths],
-                    cwd=repo_path, check=False,
+                    [
+                        "git",
+                        "--literal-pathspecs",
+                        "diff",
+                        "--quiet",
+                        snapshot.base,
+                        base_sha,
+                        "--",
+                        snapshot.prd_path,
+                        *snapshot.paths,
+                    ],
+                    cwd=repo_path,
+                    check=False,
                 )
                 if changed.return_code:
-                    raise PrdPublicationConflictError("Base materials changed during publication. Review before retrying.")
+                    raise PrdPublicationConflictError(
+                        "Base materials changed during publication. Review before retrying."
+                    )
             if branch_already_exists and not worktree_prd_path.exists():
                 # 旧任务分支可能已有配套资源；仅在基线也无主文档时允许安全新增。
                 prior = process_runner.run(
@@ -789,7 +867,9 @@ def _publish_prd_commit(
                     cwd=repo_path,
                 )
                 if prior.stdout:
-                    raise PrdPublicationConflictError("PRD removed on the task branch; refusing to recreate it.")
+                    raise PrdPublicationConflictError(
+                        "PRD removed on the task branch; refusing to recreate it."
+                    )
                 companions.stage(repo_path, temporary_worktree_path, process_runner)
             elif not branch_already_exists:
                 if snapshot.tree:
@@ -841,11 +921,20 @@ def _publish_prd_commit(
                 cwd=temporary_worktree_path,
             )
         remote_tip = process_runner.run(
-            ["git", "ls-remote", "--exit-code", "--heads", git_remote, f"refs/heads/{issue_branch}"],
+            [
+                "git",
+                "ls-remote",
+                "--exit-code",
+                "--heads",
+                git_remote,
+                f"refs/heads/{issue_branch}",
+            ],
             cwd=repo_path,
         ).stdout.split()
         if not remote_tip or remote_tip[0] != published_commit_sha:
-            raise PrdPublicationConflictError("Task branch changed before publication was confirmed.")
+            raise PrdPublicationConflictError(
+                "Task branch changed before publication was confirmed."
+            )
         return published_commit_sha
     finally:
         if worktree_added:
