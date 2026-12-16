@@ -250,16 +250,26 @@ def _reconcile_one_issue(
         comments,
         remote_lease_expired=remote_lease_expired,
     )
-    if stale_reason == "self_fenced" and _pending_direct_pr_handoff(pass_context, issue):
-        # 已发布的直发轮次只补交接。这里消费自停记录，但不把 Issue 打回 ready，
-        # 避免完整租期结束后再派一次实现者。
-        _consume_self_fence(pass_context, issue.number, claim_record)
-        _logger.info(
-            "Issue #%d self-fence expired with a pending Direct PR "
-            "(reason=self_fenced); leaving labels for handoff only.",
-            issue.number,
-        )
-        return None
+    if stale_reason == "self_fenced":
+        pending_handoff = _pending_direct_pr_handoff(pass_context, issue)
+        if pending_handoff is None:
+            # 读不到关联 PR 时不能改标签或重新入队，下一轮对账再试。
+            _logger.warning(
+                "Issue #%d self-fence expired but the Direct PR read failed; "
+                "leaving labels unchanged.",
+                issue.number,
+            )
+            return None
+        if pending_handoff:
+            # 已发布的直发轮次只补交接。这里消费自停记录，但不把 Issue 打回 ready，
+            # 避免完整租期结束后再派一次实现者。
+            _consume_self_fence(pass_context, issue.number, claim_record)
+            _logger.info(
+                "Issue #%d self-fence expired with a pending Direct PR "
+                "(reason=self_fenced); leaving labels for handoff only.",
+                issue.number,
+            )
+            return None
 
     decision = decide_stale_attempt_disposition(evidence)
     dedupe_hash = _reconcile_content_hash(
@@ -327,19 +337,23 @@ def _reconcile_one_issue(
     return outcome
 
 
-def _pending_direct_pr_handoff(pass_context: _ReconcilePass, issue: IssueSummary) -> bool:
-    """自停时若同轮 PR 已发布，后续只允许补交接。"""
+def _pending_direct_pr_handoff(pass_context: _ReconcilePass, issue: IssueSummary) -> bool | None:
+    """自停时若同轮 PR 已发布，后续只允许补交接。
+
+    Returns:
+        True 表示只补交接，False 表示没有待交接的 PR，None 表示这次没读到、现场保持不变。
+    """
     from backend.core.use_cases.agent_runner_direct_pr_round import has_readonly_direct_pr_cleanup
 
     try:
         return has_readonly_direct_pr_cleanup(pass_context.github_client, issue)
-    except Exception as exc:  # noqa: BLE001 - 读不到 PR 时保留原处置，不把它当成待交接。
+    except Exception as exc:  # noqa: BLE001 - 读不到 PR 时不得改写成重新入队。
         _logger.warning(
             "Issue #%d direct PR handoff could not be confirmed during reconcile: %s",
             issue.number,
             exc,
         )
-        return False
+        return None
 
 
 def _consume_self_fence(
