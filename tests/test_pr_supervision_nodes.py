@@ -244,7 +244,7 @@ def test_workflow_supervisor_without_repair_edge_blocks_real_adapter(tmp_path: P
     adapter = WorkflowCapabilityAdapter("runner.post_pr_supervisor", runtime)
     definition = SimpleNamespace(edges=())
     context = SimpleNamespace(
-        node=SimpleNamespace(id="supervisor"),
+        node=SimpleNamespace(id="supervisor", parameters={}),
         execution=SimpleNamespace(activation_index=1),
         run=SimpleNamespace(
             frozen_definition=definition,

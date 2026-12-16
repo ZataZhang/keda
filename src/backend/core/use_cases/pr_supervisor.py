@@ -29,6 +29,11 @@ from backend.core.use_cases.agent_runner_commit import (
     read_commit_request,
     remove_commit_request,
 )
+from backend.core.use_cases.agent_runner_events import (
+    format_event_marker,
+    needs_ci_recheck,
+    parse_latest_event_marker,
+)
 from backend.core.use_cases.agent_runner_git import has_rebase_metadata
 from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
 from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
@@ -801,6 +806,7 @@ def run_post_pr_supervisor_cycle(
     cycle: int,
     builder_agent: str | None = None,
     model_selection: ModelSelection | None = None,
+    instructions: str = "",
 ) -> SupervisorActionResult:
     """Run a single post-PR supervisor cycle.
 
@@ -813,13 +819,23 @@ def run_post_pr_supervisor_cycle(
         pr_context: PR context.
         supervisor_agent: Agent to use for supervision.
         cycle: Cycle number for event markers.
+        instructions: 工作流中当前监督节点的补充审查要求。
         builder_agent: 本次实现者（发布路径能拿到时传入）；回退候选里排除它以保证
             监督独立性，``None`` 表示该入口拿不到 builder（如 daemon 值守路径）。
 
     Returns:
         Supervisor action result.
     """
-    issue_comments = github_client.list_issue_comments(issue.number)
+    issue_comments = github_client.list_issue_comments(issue.number, require_success=True)
+    previous = parse_latest_event_marker(issue_comments)
+    # 新旧入口共用 Issue 监督锁。先记录复核，再调用 Agent，重启后不能重复消费。
+    recheck = needs_ci_recheck(previous, pr_context.head_sha, pr_context.checks_state)
+    interrupted = bool(
+        previous
+        and previous.phase == "post_pr_supervisor"
+        and previous.head_sha == pr_context.head_sha
+        and previous.action in {"ci_recheck_started", "ci_recheck_waiting"}
+    )
     # PR URL 中解析 PR number；Issue 与 PR 通常一一对应，但 PR 评论需单独拉取
     pr_comments: list[str] = []
     pr_number = parse_pull_request_number(pr_context.pr_url)
@@ -849,6 +865,22 @@ def run_post_pr_supervisor_cycle(
         previous_findings=previous_findings,
     )
 
+    if recheck:
+        reservation = (
+            format_event_marker(
+                phase="post_pr_supervisor",
+                cycle=cycle,
+                head_sha=pr_context.head_sha,
+                action="ci_recheck_started",
+                checks_state="SUCCESS",
+            )
+            + "\n\nCI 已通过，开始一次监督复核。"
+        )
+        github_client.comment_issue(issue.number, reservation)
+        issue_comments.append(reservation)
+    if instructions:
+        supervisor_prompt += "\n" + instructions
+
     # agent 非零退出且 stdout 中识别不到任何 JSON 决策时，视为基础设施级
     # 崩溃（API / 网络错误）：先在**同一个 agent** 上做有限重试（指数退避扛分钟级
     # 中断）；预算耗尽仍不可用才按 agent_fallback_order 顺延下一个候选（额度/限流
@@ -867,7 +899,7 @@ def run_post_pr_supervisor_cycle(
     crash_stats = SupervisorCrashStats()
     chosen_agent = supervisor_agent
     result: CommandResult | None = None
-    for candidate_index, candidate_agent in enumerate(supervisor_candidates):
+    for candidate_index, candidate_agent in enumerate(() if interrupted else supervisor_candidates):
         is_last_candidate = candidate_index == len(supervisor_candidates) - 1
         candidate_model_selection = drop_model_selection_for_agent(candidate_agent, model_selection)
         candidate_crash_exit_code: int | None = None
@@ -982,7 +1014,12 @@ def run_post_pr_supervisor_cycle(
             supervisor_candidates[candidate_index + 1],
         )
 
-    if crash_exit_code is not None:
+    if interrupted:
+        raw_action_result = SupervisorActionResult(
+            action="request_human_input",
+            summary="CI 复核已启动但没有记录结果，需要人工介入核对，避免重复调用。",
+        )
+    elif crash_exit_code is not None:
         raw_action_result = SupervisorActionResult(
             action="mark_failed", summary=crash_stats.failure_summary(crash_exit_code)
         )
@@ -1009,7 +1046,9 @@ def run_post_pr_supervisor_cycle(
     )
 
     comment_body = build_supervisor_result_comment(
-        action=action_result.action,
+        action="ci_recheck_waiting"
+        if recheck and action_result.action == "wait_for_checks"
+        else action_result.action,
         supervisor=chosen_agent,
         summary=f"[repair_scope={action_result.repair_scope}] {action_result.summary}",
         findings_counts=action_result.findings_counts,

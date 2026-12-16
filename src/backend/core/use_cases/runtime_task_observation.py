@@ -264,6 +264,13 @@ def reconcile_runtime_task(
             and task.last_outcome == "completed"
             and SOURCE_PRD_LIFECYCLE not in context.unavailable_sources
         ):
+            if latest_supervisor_action in {"ci_recheck", "ci_recheck_started"}:
+                return replace(
+                    task,
+                    status=RuntimeTaskStatus.WAITING,
+                    status_reason="CI 已通过，等待监督复核",
+                    waiting_reason="ci_recheck",
+                )
             if latest_supervisor_action == "wait_for_checks":
                 return replace(
                     task,

@@ -162,6 +162,29 @@ def parse_latest_event_marker(comments: list[str]) -> ReviewEventMarker | None:
     return None
 
 
+def needs_ci_recheck(
+    marker: ReviewEventMarker | None, head_sha: str | None, checks_state: str | None
+) -> bool:
+    """判断当前提交是否需要接续成功后仍要求等待的监督。
+
+    Args:
+        marker: 最近一条有效事件。
+        head_sha: 当前 PR 提交。
+        checks_state: 当前检查聚合状态。
+
+    Returns:
+        同一提交的两次观测均成功且监督仍在等待时为真。
+    """
+    return bool(
+        head_sha
+        and marker
+        and marker.phase == "post_pr_supervisor"
+        and marker.action == "wait_for_checks"
+        and marker.head_sha == head_sha
+        and marker.checks_state == checks_state == "SUCCESS"
+    )
+
+
 def sanitize_recovery_diagnostic(diagnostic: str) -> str:
     """移除常见凭据形式并限制恢复报告中的诊断长度。
 

@@ -27,13 +27,16 @@ from tests.test_runtime_dashboard import (
         (-101, False, "repair_pr_branch", "unknown"),
         (-100, True, "repair_pr_branch", "unknown"),
         (-100, False, "wait_for_checks", "waiting"),
+        (-100, False, "wait_for_checks", "waiting", "SUCCESS"),
+        (-100, False, "ci_recheck_started", "waiting", "SUCCESS"),
     ],
 )
 def test_supervision_continues_after_implementation_finishes(
     tmp_path, monkeypatch, scenario
 ) -> None:
     """真实 SQLite 与 HTTP 路由覆盖实现结束后继续监督修复及终态边界。"""
-    review_offset, terminal, action, expected_status = scenario
+    review_offset, terminal, action, expected_status = scenario[:4]
+    checks_state = scenario[4] if len(scenario) > 4 else None
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -47,7 +50,9 @@ def test_supervision_continues_after_implementation_finishes(
             _issue(
                 7,
                 labels=["agent/supervising"],
-                timeline=[{"phase": "post_pr_supervisor", "action": action}],
+                timeline=[
+                    {"phase": "post_pr_supervisor", "action": action, "checks_state": checks_state}
+                ],
             )
         ],
     )
@@ -127,5 +132,11 @@ def test_supervision_continues_after_implementation_finishes(
     assert response.status_code == 200
     http_task = response.json()["tasks"][0]
     assert http_task["status"] == expected_status
+    if expected_status == "waiting":
+        if checks_state == "SUCCESS":
+            assert http_task["waiting_reason"] == "ci_recheck"
+            assert http_task["status_reason"] == "CI 已通过，等待监督复核"
+        else:
+            assert http_task["waiting_reason"] == "ci"
     assert http_task["finished_at"] == task.finished_at
     assert http_task["unclosed_invocation_executor"] == task.unclosed_invocation_executor

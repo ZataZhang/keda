@@ -9,7 +9,10 @@ from datetime import datetime, timedelta, timezone
 
 from backend.core.shared.models.agent_runner import FindingDetail, AppConfig, IssueSummary
 from backend.core.use_cases.agent_runner_agent_selection import resolve_supervisor_agent
+from backend.core.use_cases.agent_runner_events import needs_ci_recheck, parse_latest_event_marker
+from backend.core.use_cases.agent_runner_issue_control import autopilot_hold_blocks
 from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
+from backend.core.use_cases.pr_supervisor_messages import build_supervisor_result_comment
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecycle_overrides
 from backend.core.use_cases.pr_supervision_nodes import (
@@ -98,7 +101,64 @@ class WorkflowSupervisionMixin:
                 runtime.config,
                 runtime.config.labels.supervising,
             )
+        marker = parse_latest_event_marker(
+            runtime.github_client.list_issue_comments(issue.number, require_success=True)
+        )
+        if needs_ci_recheck(marker, pr.head_sha, pr.checks_state) and self._has_downstream_edge(
+            context, "unchanged_success"
+        ):
+            return WorkflowExecutionOutcome(result="unchanged_success", outputs={})
         return WorkflowExecutionOutcome(result="confirmed", outputs={})
+
+    def _request_human_input(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
+        """在监督锁内核对提交与接管状态，记录交接原因并停止自动执行。"""
+        runtime = self._runtime
+        client = runtime.github_client
+        config = runtime.config
+        head_sha = context.inputs["head_sha"]
+        if not head_sha or (context.run.current_commit and head_sha != context.run.current_commit):
+            raise WorkflowOutcomeUnknownError("人工交接的审查提交与工作流不一致。")
+        with self._supervision_scope(config) as issue:
+            current = client.get_issue(issue.number)
+            pr = client.get_pull_request_context_by_number(
+                context.inputs["external_id"], require_success=True
+            )
+            if not pr or pr.head_sha != head_sha:
+                raise WorkflowOutcomeUnknownError("人工交接前 PR 提交或检查状态已变化。")
+            if (
+                current.state.lower() != "open"
+                or config.labels.supervising not in current.labels
+                or autopilot_hold_blocks(repo_id=runtime.repository_id, issue_number=issue.number)
+            ):
+                raise WorkflowOutcomeUnknownError("工单已退出自动监督，停止写入人工交接。")
+            comments = client.list_issue_comments(issue.number, require_success=True)
+            marker = parse_latest_event_marker(comments)
+            if (
+                not marker
+                or marker.phase != "post_pr_supervisor"
+                or marker.checks_state != pr.checks_state
+                or marker.head_sha != head_sha
+                or marker.action
+                not in {"wait_for_checks", "ci_recheck_waiting", "request_human_input"}
+            ):
+                raise WorkflowOutcomeUnknownError("监督记录已变化，需要核对人工交接。")
+            summary = str(context.node.parameters["reason"]) + str(context.inputs["summary"] or "")
+            if marker.action != "request_human_input":
+                client.comment_issue(
+                    issue.number,
+                    build_supervisor_result_comment(
+                        action="request_human_input",
+                        supervisor="workflow",
+                        summary=summary,
+                        findings_counts={},
+                        verification_status="",
+                        head_sha=head_sha,
+                        cycle=marker.cycle,
+                        checks_state=marker.checks_state,
+                    ),
+                )
+            transition_issue_workflow_state(client, issue.number, config, config.labels.blocked)
+        return WorkflowExecutionOutcome(result="blocked", outputs={"summary": summary})
 
     def _monitor_pull_request(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """查询 checkpoint 中同一个 PR，并将处理中状态延迟到下次轮询。"""
@@ -136,7 +196,7 @@ class WorkflowSupervisionMixin:
             "checks_summary": list(pull_request.checks_summary),
             "builder_agent": context.inputs.get("builder_agent"),
         }
-        # 监督已看过相同的终态却仍要求等待时，下一次轮询必须有新证据才能再次付费。
+        # 相同失败仍需新证据。成功后先交还调度权，下一轮由监督节点核对持久化复核记录。
         previous = next(
             (
                 step
@@ -154,6 +214,12 @@ class WorkflowSupervisionMixin:
             and previous.outputs.get("reviewed_checks_summary") == outputs["checks_summary"]
             and checkpoint.get("last_check_result", checks_state) == checks_state
         ):
+            if (
+                checkpoint
+                and checks_state in {"success", "passed"}
+                and self._has_downstream_edge(context, "unchanged_success")
+            ):
+                return WorkflowExecutionOutcome(result="unchanged_success", outputs=outputs)
             defer_poll = True
         if not defer_poll and checks_state in {"success", "passed"}:
             return WorkflowExecutionOutcome(result="completed", outputs=outputs)
@@ -215,7 +281,11 @@ class WorkflowSupervisionMixin:
             raise TypeError("PR 后监督需要上游 PR 编号与实际实现 Agent。")
         with self._supervision_scope(config) as issue:
             process_runner = runtime.process_runner
-            if runtime.published_pr and context.execution.activation_index == 1:
+            if (
+                runtime.published_pr
+                and context.execution.activation_index == 1
+                and runtime.published_pr.head_sha == context.run.current_commit
+            ):
                 worktree_path = runtime.repository_root
                 pull_request = runtime.published_pr
             else:
@@ -247,6 +317,7 @@ class WorkflowSupervisionMixin:
                         issue, config, "auto", fallback_agent=builder_agent
                     ),
                     builder_agent=builder_agent,
+                    instructions=str(context.node.parameters.get("instructions", "")),
                     repo_id=runtime.repository_id,
                     cycle=context.execution.activation_index,
                 )

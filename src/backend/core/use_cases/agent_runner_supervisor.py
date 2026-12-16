@@ -21,7 +21,15 @@ def _supervision_graph() -> WorkflowDefinition:
     from backend.core.use_cases.agent_runner_factory import create_workflow_definition_service
 
     template = create_workflow_definition_service().builtin("delivery")
-    retained = {"supervisor", "repair_pr", "wait_for_ci"}
+    # 只投影发布后的子图，复核和人工交接沿用模板选择的目标。
+    retained = {"wait_for_ci"}
+    pending = list(retained)
+    while pending:
+        source = pending.pop()
+        for edge in template.edges:
+            if edge.source == source and edge.target != "publish" and edge.target not in retained:
+                retained.add(edge.target)
+                pending.append(edge.target)
     entry = WorkflowNode(
         id="handoff",
         name="接续已发布的 PR",
@@ -32,7 +40,7 @@ def _supervision_graph() -> WorkflowDefinition:
     nodes = [entry]
     for node in template.nodes:
         if node.id in retained:
-            if node.id in {"supervisor", "wait_for_ci"}:
+            if node.capability in {"runner.post_pr_supervisor", "runner.monitor_ci"}:
                 node = node.model_copy(
                     update={"inputs": {key: {"source": "trigger"} for key in node.inputs}}
                 )
@@ -44,6 +52,11 @@ def _supervision_graph() -> WorkflowDefinition:
         nodes=tuple(nodes),
         edges=(
             WorkflowEdge(source="handoff", on_result="confirmed", target="supervisor"),
+            *(
+                edge.model_copy(update={"source": "handoff"})
+                for edge in template.edges
+                if edge.source == "wait_for_ci" and edge.on_result == "unchanged_success"
+            ),
             *(
                 edge
                 for edge in template.edges

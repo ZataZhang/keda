@@ -32,6 +32,9 @@ export function runtimeStatusPresentation(
   if (status === "waiting" && waitingReason === "claim_sync") {
     return { ...STATUS_PRESENTATION.waiting, label: "等待认领同步" }
   }
+  if (status === "waiting" && waitingReason === "ci_recheck") {
+    return { ...STATUS_PRESENTATION.waiting, label: "等待监督复核" }
+  }
   if (status === "waiting" && waitingReason === "ci") {
     return { ...STATUS_PRESENTATION.waiting, label: "等待 CI" }
   }
