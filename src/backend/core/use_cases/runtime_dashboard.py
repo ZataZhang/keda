@@ -61,6 +61,7 @@ from backend.core.use_cases.runtime_task_observation import (
     RuntimeObservationContext,
     parse_runtime_timestamp,
     reconcile_runtime_task,
+    reconcile_workflow_checks,
     reconcile_newer_claim,
     resolve_blocking_reason,
 )
@@ -1049,6 +1050,7 @@ def build_runtime_task_summary(
         )
         for task in tasks
     ]
+    tasks = reconcile_workflow_checks(tasks, run_history_store, unavailable_sources)
     tasks.sort(key=_task_sort_key)
     truncated = len(tasks) > max_rows
     visible_tasks = tuple(tasks[:max_rows])

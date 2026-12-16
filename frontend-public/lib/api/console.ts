@@ -476,6 +476,30 @@ export async function fetchRecentRuns(params: {
   return response.runs;
 }
 
+/** 主运行与明确关联的子运行所记录的节点尝试。 */
+export type WorkflowStep = {
+  run_id: string;
+  workflow_id: string;
+  run_started_at: string;
+  node_id: string;
+  execution_id: string;
+  name: string;
+  activation_index: number;
+  attempt_index: number | null;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string;
+  state: string;
+  result: string | null;
+  reason: string | null;
+};
+
+type RunExecutionDetails = {
+  attempts: RunAttemptDetailEntry[];
+  invocations: RunInvocationDetailEntry[];
+  workflow_steps?: WorkflowStep[] | null;
+};
+
 /**
  * 读取所选运行记录时间窗口内持久化的 Agent 尝试。
  *
@@ -495,10 +519,7 @@ export async function fetchRunExecutionDetails(params: {
   recordId?: number | null;
   invocationRunId?: string | null;
   signal?: AbortSignal;
-}): Promise<{
-  attempts: RunAttemptDetailEntry[];
-  invocations: RunInvocationDetailEntry[];
-}> {
+}): Promise<RunExecutionDetails> {
   const searchParams = new URLSearchParams({
     repo_id: params.repoId,
     issue_number: String(params.issueNumber),
@@ -513,10 +534,7 @@ export async function fetchRunExecutionDetails(params: {
   if (params.finishedAt !== undefined) {
     searchParams.set("finished_at", params.finishedAt);
   }
-  return get<{
-    attempts: RunAttemptDetailEntry[];
-    invocations: RunInvocationDetailEntry[];
-  }>(
+  return get<RunExecutionDetails>(
     `${BASE_PATH}/console/runs/attempts?${searchParams.toString()}`,
     { signal: params.signal },
   );
@@ -853,4 +871,19 @@ export function getExperiment(id:string):Promise<{plan:Record<string,unknown>;re
 /** 仅在打开详情时读取已注册任务的正文。 */
 export function fetchConsoleLoopDetail(loopId: string): Promise<ConsoleLoopDetail> {
   return get<ConsoleLoopDetail>(`${BASE_PATH}/console/loops/${encodeURIComponent(loopId)}/detail`);
+}
+
+/** 按调用身份读取本机可见消息，不传递会话文件路径。 */
+export function fetchInvocationContent(params: {
+  repo_id: string;
+  issue_number: number;
+  invocation_id: string;
+}) {
+  return get<{
+    notice?: string;
+    prompt?: string;
+    reply?: string;
+    tool_count?: number;
+    tools?: { name: string; arguments: string }[];
+  }>(`${BASE_PATH}/console/runs/invocation-content`, { params });
 }

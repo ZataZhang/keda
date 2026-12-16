@@ -34,7 +34,7 @@ from backend.core.use_cases.agent_runner_token_stats import (
     _empty_totals,
     _list_window_runs,
     _merge_totals,
-    _parse_detail_json,
+    _finish_detail,
     _run_events,
     _sum_totals,
     _totals_from_payload,
@@ -265,8 +265,7 @@ def _read_invocation_usage_records(
             if not matching_run_windows:
                 continue
             run_record = max(matching_run_windows, key=lambda run_window: run_window[1])[0]
-            detail_json = getattr(invocation_event, "detail_json", "") or ""
-            detail = _parse_detail_json(detail_json)
+            detail = _finish_detail(invocation_event)
             usage_totals = _totals_from_payload(detail.get("token_usage"))
             if usage_totals is None:
                 agent_name = str(getattr(invocation_event, "agent", "") or "unknown")

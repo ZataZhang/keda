@@ -332,6 +332,21 @@ def add_session_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     add_machine_output_options(agent_setup_parser)
 
+    usage_parser = agent_subparsers.add_parser("usage", help="Configure agent token collection.")
+    usage_commands = usage_parser.add_subparsers(dest="usage_command", required=True)
+    for action in ("template", "show", "test", "set", "reset"):
+        usage_command = usage_commands.add_parser(action)
+        usage_command.set_defaults(command=f"agent usage {action}")
+        usage_command.add_argument("name")
+        if action in {"test", "set"}:
+            usage_command.add_argument("--rule", required=action == "set")
+        if action == "test":
+            usage_command.add_argument("--sample", required=True)
+        if action in {"set", "reset"}:
+            usage_command.add_argument("--write", action="store_true")
+            usage_command.add_argument("--yes", action="store_true")
+        add_machine_output_options(usage_command)
+
     agent_add_parser = agent_subparsers.add_parser(
         "add",
         help="Register a custom agent (prints the TOML block; --write persists it).",

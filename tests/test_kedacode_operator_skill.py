@@ -679,6 +679,11 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
         "--json",
         "--output",
     },
+    ("agent", "usage", "template"): {"--json", "--output"},
+    ("agent", "usage", "show"): {"--json", "--output"},
+    ("agent", "usage", "test"): {"--rule", "--sample", "--json", "--output"},
+    ("agent", "usage", "set"): {"--rule", "--write", "--yes", "--json", "--output"},
+    ("agent", "usage", "reset"): {"--write", "--yes", "--json", "--output"},
     ("agent", "add"): {
         "--bin",
         "--arg",

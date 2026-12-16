@@ -225,12 +225,14 @@ def _read_repository_toml(config_path: Path) -> dict[str, Any]:
         raise ValueError(f"Invalid KedaCode local config at {config_path}: {exc}") from exc
 
 
-def _reject_repository_gitea_instances(
+def _reject_machine_only_settings(
     repository_toml_data: dict[str, Any],
     config_path: Path,
 ) -> None:
-    """拒绝仓库或个人覆盖文件指定 Gitea 地址与令牌变量。"""
+    """禁止仓库和个人覆盖文件指定本机凭据来源或会话读取规则。"""
     agent_runner_section = repository_toml_data.get("agent_runner")
+    if isinstance(agent_runner_section, dict) and "usage_rules" in agent_runner_section:
+        raise ValueError("[agent_runner.usage_rules] is machine-only; use kc agent usage set")
     if isinstance(agent_runner_section, dict) and "gitea_instances" in agent_runner_section:
         raise ValueError(
             f"Invalid KedaCode local config at {config_path}: "
@@ -299,7 +301,7 @@ def _apply_local_override(
     if override_path is None:
         return repository_toml_data
     override_toml_data = _read_repository_toml(override_path)
-    _reject_repository_gitea_instances(override_toml_data, override_path)
+    _reject_machine_only_settings(override_toml_data, override_path)
     override_agent_runner_section = override_toml_data.get("agent_runner", {})
     if not isinstance(override_agent_runner_section, dict):
         raise ValueError(
@@ -369,7 +371,7 @@ def load_agent_runner_local_settings(
         return None
 
     repository_toml_data = _read_repository_toml(local_config_path)
-    _reject_repository_gitea_instances(repository_toml_data, local_config_path)
+    _reject_machine_only_settings(repository_toml_data, local_config_path)
     local_toml_data = _apply_local_override(repository_toml_data, resolved_repo_path)
 
     agent_runner_section = local_toml_data.get("agent_runner")

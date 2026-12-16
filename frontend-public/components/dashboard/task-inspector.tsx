@@ -5,12 +5,13 @@ import Link from "next/link"
 import { CheckCircle2, Clock3, Terminal, GitPullRequest } from "lucide-react"
 import { fetchIssueCostStats, fetchModelPricingSettings } from "@/lib/api/console"
 import type { RuntimeTaskEntry, IssueCostStatsIssue, ModelTokenPricing } from "@/lib/api/types"
+import { describeCall } from "@/lib/invocation-summary"
 import { formatLocalDateTime } from "@/lib/utils"
 import { isQueuedRuntimeTask } from "@/lib/runtime-task"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { consoleTabClassName } from "@/components/layout/console-page"
-import { estimateModelUsageCost, formatUsdCost } from "@/lib/model-pricing"
+import { estimateModelUsageCost, formatUsdCost, modelPriceIndex } from "@/lib/model-pricing"
 import { ModelUsageTable, formatIssueCost } from "@/components/stats/issue-cost-ledger-section"
 import type { LogScope } from "@/components/backlog/log-context"
 import { PrdIssueOutputView } from "@/components/backlog/prd-issue-output-view"
@@ -27,7 +28,7 @@ const panels = ["执行过程", "日志", "交付证据", "成本", "状态与�
 export type TaskPanel = (typeof panels)[number]
 
 /** 按需读取本地账本并显式说明统计窗口，不把整段用量当作当前调用的费用。 */
-function TaskLedger({ task }: TaskProps) {
+function TaskLedger({ task, historical }: TaskProps & { historical: boolean }) {
   const [ledger, setLedger] = useState<{
     issue?: IssueCostStatsIssue
     prices: ModelTokenPricing[]
@@ -69,6 +70,11 @@ function TaskLedger({ task }: TaskProps) {
     }
   }, [repoId, issueNumber])
   const issue = ledger?.issue
+  const { invocations, invocationError, hasRunWindow } = useTaskInvocations(
+    task, historical, !!ledger && !issue
+  )
+  const prices = modelPriceIndex(ledger?.prices ?? [])
+  const used = invocations?.filter((run) => run.token_usage)
   return (
     <section className="min-w-0 space-y-4 text-sm">
       <p className="text-muted-foreground">当前 Issue · 最近 30 个 UTC 自然日 · 本机账本</p>
@@ -96,7 +102,7 @@ function TaskLedger({ task }: TaskProps) {
               </div>
               <div className="space-y-2 text-xs">
                 {issue.model_usage.map((usage) => {
-                  const price = ledger.prices.find((p) => p.model_id === usage.model_id)
+                  const price = prices.get(usage.model_id)
                   if (!price) return null
                   const costs = [
                     usage.totals.input_tokens * price.input_usd_per_million,
@@ -132,6 +138,33 @@ function TaskLedger({ task }: TaskProps) {
                 emptyLabel="暂无可关联用量。"
               />
             </>
+          ) : invocationError ? (
+            <p role="alert">{invocationError}</p>
+          ) : hasRunWindow && !invocations ? (
+            <p>正在读取本次运行…</p>
+          ) : used?.length ? (
+            <div className="space-y-2">
+              <p className="font-medium">本次运行 · {used.length}/{invocations?.length} 次调用有用量记录</p>
+              <p className="text-xs text-muted-foreground">
+                近 30 天账本未关联此任务。以下仅列出本次运行的已知用量，费用按本机当前单价估算。
+              </p>
+              {used.map((run) => {
+                const call = describeCall(run, ledger.pricingError ? null : ledger.prices)
+                return (
+                  <div key={run.invocation_id} className="flex justify-between gap-3 border-t py-2 text-xs">
+                    <div className="min-w-0 [overflow-wrap:anywhere]">
+                      {runtimePhaseLabel(run.phase)} · {call.model || run.executor}
+                    </div>
+                    <div className="shrink-0 text-right tabular-nums">
+                      {call.fee}
+                      <p className="text-muted-foreground">
+                        {run.token_usage?.total_tokens.toLocaleString("en-US")} Token
+                      </p>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
           ) : (
             <p>期间没有该任务的执行用量。</p>
           )}
@@ -189,22 +222,24 @@ function TaskEvidence({ task }: TaskProps) {
 /** 连续浏览时保留当前栏目，各任务的日志和账本在身份变化时重新挂载。 */
 export function TaskInspector({
   task,
-  invocation,
+  timelineTarget,
   panel,
   select,
   children,
 }: TaskProps & {
-  invocation?: string
+  timelineTarget?: { invocation?: string; event?: string; top?: number }
   panel: TaskPanel
   select: (name: TaskPanel) => void
   children: ReactNode
 }) {
+  const invocation = timelineTarget?.invocation
   const status = runtimeStatusPresentation(task.status, task.waiting_reason)
   const historical = task.status !== "running" || Boolean(task.finished_at || task.last_outcome)
   const queued = isQueuedRuntimeTask(task)
   const recovery = !task.blocking_reason && !task.sync_error && recoverySummary(task)
   const problem =
     task.blocking_reason || task.sync_error || (!queued && (task.failure_reason || task.last_error_summary))
+  const showProblemLog = problem && task.started_at && task.waiting_reason !== "needs_reconciliation"
   const [scope, selectScope] = useState<LogScope>()
   const linked = useTaskInvocations(task, historical, !!invocation && !scope && panel === "日志")
   const call = linked.invocations?.find((row) => row.invocation_id === invocation)
@@ -255,7 +290,7 @@ export function TaskInspector({
       {panel === "状态与操作" ? (
         children
       ) : panel === "成本" ? (
-        <TaskLedger task={task} />
+        <TaskLedger task={task} historical={historical} />
       ) : panel === "交付证据" ? (
         <TaskEvidence task={task} />
       ) : (
@@ -294,8 +329,8 @@ export function TaskInspector({
             )
           ) : (
             <ExecutionTimeline
-              key={invocation}
-              initialInvocation={invocation}
+              key={invocation ?? timelineTarget?.event}
+              initialTarget={timelineTarget}
               task={task}
               historical={historical}
               openLog={(run) => {
@@ -325,9 +360,9 @@ export function TaskInspector({
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => select(problem && task.started_at ? "日志" : "状态与操作")}
+                onClick={() => select(showProblemLog ? "日志" : "状态与操作")}
               >
-                {problem && task.started_at ? "查看日志" : "查看状态与操作"}
+                {showProblemLog ? "查看日志" : "查看状态与操作"}
               </Button>
             </div>
           )}

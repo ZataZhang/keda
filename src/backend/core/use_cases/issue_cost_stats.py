@@ -12,7 +12,7 @@ from backend.core.use_cases.agent_runner_invocation_token_stats import (
 )
 from backend.core.use_cases.agent_runner_token_stats import (
     _combine_totals,
-    _parse_detail_json,
+    _finish_detail,
     _totals_from_payload,
 )
 
@@ -222,7 +222,7 @@ def build_issue_cost_ledger(*, store: object, query: IssueCostQuery) -> IssueCos
                         str(getattr(invocation_event, "event_key", "")),
                     )
                 )
-                detail = _parse_detail_json(getattr(invocation_event, "detail_json", "") or "")
+                detail = _finish_detail(invocation_event)
                 token_totals = _totals_from_payload(detail.get("token_usage"))
                 if token_totals is None:
                     execution_usage.missing_usage_count += 1
@@ -279,7 +279,7 @@ def build_issue_cost_ledger(*, store: object, query: IssueCostQuery) -> IssueCos
             unlinked_invocation_count += 1
             repo = str(getattr(event, "repo_id", "") or "")
             unlinked_counts_by_repo[repo] = unlinked_counts_by_repo.get(repo, 0) + 1
-            detail = _parse_detail_json(getattr(event, "detail_json", "") or "")
+            detail = _finish_detail(event)
             totals = _totals_from_payload(detail.get("token_usage"))
             if totals is None:
                 unlinked_missing_usage_by_repo[repo] = (

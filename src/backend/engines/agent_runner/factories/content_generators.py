@@ -42,6 +42,7 @@ from backend.core.use_cases.agent_invocation import (
 )
 from backend.core.shared.models.agent_model_preset import resolve_model_selection
 from backend.infrastructure.child_env import memory_worker_child_environment
+from backend.infrastructure.agent_usage_runtime import run_with_usage
 from backend.infrastructure.process_runner import SubprocessRunner
 
 
@@ -65,6 +66,15 @@ class _ContentInvocationRunner:
         quiet_output: bool = False,
     ) -> CommandResult:
         """运行调用并按 profile 选择结构化协议或普通子进程。"""
+        return run_with_usage(
+            invocation.agent_name,
+            invocation.cwd,
+            lambda: self._invoke(invocation, prompt, timeout=timeout, quiet_output=quiet_output),
+        )
+
+    def _invoke(
+        self, invocation: AgentInvocation, prompt: str, *, timeout: int | None, quiet_output: bool
+    ) -> CommandResult:
         if invocation.output_protocol != PLAIN_PROTOCOL_ID:
             protocol = self._protocol_registry.resolve(invocation.output_protocol)
             return protocol.relay(

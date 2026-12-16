@@ -32,6 +32,7 @@ from backend.api.cli_parsed_commands.agent import (
     run_repl_command,
     run_session_command,
 )
+from backend.api.cli_parsed_commands.agent_usage import run_agent_usage_command
 from backend.api.cli_parsed_commands.agent_exec import run_agent_exec_command
 from backend.api.cli_parsed_commands.config_migrate import run_config_migrate_command
 from backend.api.cli_parsed_commands.container import (
@@ -144,6 +145,11 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "agent exec": run_agent_exec_command,
     "agent presets": run_agent_presets_command,
     "agent setup": run_agent_setup_command,
+    "agent usage template": run_agent_usage_command,
+    "agent usage test": run_agent_usage_command,
+    "agent usage set": run_agent_usage_command,
+    "agent usage show": run_agent_usage_command,
+    "agent usage reset": run_agent_usage_command,
     "agent add": run_agent_add_command,
     "agent lifecycle list": run_agent_lifecycle_list_command,
     "agent lifecycle set": run_agent_lifecycle_set_command,

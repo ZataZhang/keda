@@ -5,15 +5,19 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from fastapi.encoders import jsonable_encoder
 
+from backend.api.loopback_request_guard import LOOPBACK_HOSTS
+from backend.core.use_cases.invocation_content import load_invocation_content
 from backend.core.use_cases.agent_runner_factory import create_console_store
 from backend.core.use_cases.agent_runner_run_history import (
     RunAttemptWindow,
     load_run_attempt_details,
     load_run_executor_summaries,
     load_run_invocation_details,
+    load_workflow_steps,
 )
 
 router = APIRouter(tags=["agent-runner-console-runs"])
@@ -78,6 +82,11 @@ def list_console_run_attempts(
         open_window=finished_at is None,
     )
     return {
+        **(
+            {"workflow_steps": load_workflow_steps(run_history_store, run_window)}
+            if run_window.invocation_run_id and run_window.invocation_run_id.startswith("workflow:")
+            else {}
+        ),
         "attempts": jsonable_encoder(attempts),
         "invocations": jsonable_encoder(invocations),
     }
@@ -92,3 +101,22 @@ def _parse_timestamp(timestamp: str) -> datetime | None:
     if parsed_timestamp.tzinfo is None:
         return None
     return parsed_timestamp
+
+
+@router.get("/agent-runner/console/runs/invocation-content")
+def get_invocation_content(
+    request: Request, repo_id: str, issue_number: int, invocation_id: str
+) -> JSONResponse:
+    """限定本机同源控制台按调用标识读取可见消息，禁止缓存。"""
+    if (
+        not request.client
+        or request.client.host not in LOOPBACK_HOSTS
+        or request.url.hostname not in LOOPBACK_HOSTS
+        or request.headers.get("sec-fetch-site") not in (None, "same-origin")
+        or request.headers.get("origin") not in (None, str(request.base_url).rstrip("/"))
+    ):
+        raise HTTPException(status_code=403, detail="仅本机 Console 可读取会话原文。")
+    return JSONResponse(
+        load_invocation_content(repo_id, issue_number, invocation_id),
+        headers={"Cache-Control": "private, no-store"},
+    )

@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.workflow import WorkflowNodeAttempt, WorkflowRun
 from backend.core.use_cases.agent_invocation_tracing import (
     InvocationTimelineRow,
@@ -22,6 +23,27 @@ _logger = logging.getLogger(__name__)
 def _ledger_id(run: WorkflowRun) -> str:
     """隔离工作流和普通任务的账本键。"""
     return f"workflow:{run.run_id}"
+
+
+def workflow_issue_number(run: WorkflowRun) -> int | None:
+    """读取实际工单号，子运行不占用主运行的工单认领字段。
+
+    Args:
+        run: 工作流运行快照。
+
+    Returns:
+        所属工单号，独立运行返回空。
+    """
+    issue_number = run.issue_number
+    if (
+        issue_number is None
+        and run.selection_source == "builtin_default"
+        and "parent_run_id" in run.trigger_inputs
+    ):
+        parent_issue = run.trigger_inputs.get("issue_number")
+        if isinstance(parent_issue, int):
+            issue_number = parent_issue
+    return issue_number
 
 
 @contextmanager
@@ -42,23 +64,59 @@ def trace_workflow_attempt(
         execution_id=attempt.execution_id,
         attempt_id=attempt.attempt_id,
     )
-    issue_number = run.issue_number
-    if (
-        issue_number is None
-        and run.selection_source == "builtin_default"
-        and "parent_run_id" in run.trigger_inputs
-    ):
-        parent_issue = run.trigger_inputs.get("issue_number")
-        if isinstance(parent_issue, int):
-            issue_number = parent_issue
     trace = InvocationTraceContext(
         repo_id=run.repository_id,
         run_id=_ledger_id(run),
-        issue_number=issue_number,
+        issue_number=workflow_issue_number(run),
         store=resolve_invocation_store(store),
     )
     with workflow_node(identity), bound_invocation_trace_context(trace if trace.store else None):
         yield
+
+
+def workflow_child_progress(
+    workflow_run: WorkflowRun, workflow_store: IWorkflowRunStore
+) -> list[dict[str, object]]:
+    """读取主运行的子流程进度，不受最近运行列表分页限制。
+
+    Args:
+        workflow_run: 当前运行快照。
+        workflow_store: 工作流运行存储。
+
+    Returns:
+        每次子运行的最近节点及已完成步骤。
+    """
+    run_id = workflow_run.run_id
+    children = []
+    if workflow_run.issue_number is not None and workflow_run.selection_source == "builtin_default":
+        linked = workflow_store.workflow_children([run_id])
+        for child_id in linked.get(
+            (workflow_run.repository_id, workflow_run.issue_number, run_id), []
+        ):
+            child = workflow_store.get_run(child_id)
+            if child is None:
+                continue
+            steps = workflow_store.list_executions(child_id)
+            latest = steps[-1] if steps else None
+            children.append(
+                {
+                    "run_id": child_id,
+                    "workflow_id": child.workflow_id,
+                    "state": child.state,
+                    "node_id": latest.node_id if latest else None,
+                    "node_name": next(
+                        (
+                            node.name
+                            for node in child.frozen_definition.nodes
+                            if latest and node.id == latest.node_id
+                        ),
+                        None,
+                    ),
+                    "activation": latest.activation_index if latest else None,
+                    "completed": sum(step.state == "succeeded" for step in steps),
+                }
+            )
+    return children
 
 
 def workflow_invocations(
@@ -74,7 +132,8 @@ def workflow_invocations(
             [
                 event
                 for event in events
-                if event.repo_id == run.repository_id and event.issue_number == run.issue_number
+                if event.repo_id == run.repository_id
+                and event.issue_number == workflow_issue_number(run)
             ]
         )
         return [

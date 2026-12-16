@@ -55,7 +55,11 @@ from backend.core.use_cases.agent_runner_lifecycle_progress import (
     has_lifecycle_progress_sink,
 )
 from backend.core.use_cases.agent_runner_output_routing import active_issue_log_binding
-from backend.core.use_cases.agent_runner_token_stats import _totals_from_payload
+from backend.core.use_cases.agent_runner_token_stats import (
+    _totals_from_payload,
+    _finish_detail,
+    _parse_detail_json,
+)
 from backend.core.use_cases.invocation_node import InvocationNode, current_node, read_node
 
 _logger = logging.getLogger(__name__)
@@ -758,7 +762,10 @@ def finish_invocation(
     model_source = (
         MODEL_SOURCE_EXECUTOR_REPORT if reported_model is not None else MODEL_SOURCE_UNKNOWN
     )
-    token_usage = result.token_usage if result is not None else None
+    token_usage = (
+        result.token_usage if result is not None else getattr(exc, "agent_token_usage", None)
+    )
+    usage_observation = getattr(result if result is not None else exc, "usage_observation", None)
     model_config_snapshot = (
         getattr(result, "model_config_snapshot", None)
         if result is not None
@@ -801,7 +808,14 @@ def finish_invocation(
             else None
         ),
         # 用量只可能来自执行器自报的输出流；拿不到就是没有，不估算。
-        "token_usage_source": (MODEL_SOURCE_EXECUTOR_REPORT if token_usage is not None else None),
+        **({"usage_observation": usage_observation} if usage_observation else {}),
+        "token_usage_source": (
+            usage_observation["source"]
+            if usage_observation and token_usage
+            else MODEL_SOURCE_EXECUTOR_REPORT
+            if token_usage is not None
+            else None
+        ),
         "internal_agent_coverage": context.internal_agent_coverage,
         "log_locator": context.log_locator,
         "before_commit": None,
@@ -878,6 +892,7 @@ class InvocationTimelineRow:
     failure_category: str | None = None
     log_attempt_id: str | None = None
     token_usage: TokenUsageTotals | None = None
+    session_usage_count: int | None = None
     reasoning_tokens: int | None = None
     session_id: str | None = None
     exit_code: int | None = None
@@ -913,9 +928,9 @@ def build_invocation_timeline(
             finishes.setdefault(event.invocation_id, event)
     rows: list[InvocationTimelineRow] = []
     for invocation_id, start_event in starts.items():
-        start_detail = _parse_detail(start_event.detail_json)
+        start_detail = _parse_detail_json(start_event.detail_json)
         finish_event = finishes.get(invocation_id)
-        finish_detail = _parse_detail(finish_event.detail_json) if finish_event else {}
+        finish_detail = _finish_detail(finish_event) if finish_event else {}
         if finish_event is not None:
             outcome = str(finish_detail.get("outcome") or OUTCOME_ERROR)
             finished_at = finish_event.occurred_at
@@ -933,6 +948,7 @@ def build_invocation_timeline(
         rows.append(
             InvocationTimelineRow(
                 token_usage=usage,
+                session_usage_count=finish_detail.get("session_usage_count"),
                 reasoning_tokens=(
                     reasoning
                     if usage and type(reasoning) is int and 0 <= reasoning <= usage.output_tokens
@@ -989,15 +1005,6 @@ def describe_unclosed_invocations(rows: Sequence[InvocationTimelineRow]) -> list
     return [
         row.invocation_id for row in rows if row.outcome in (OUTCOME_UNCLOSED, OUTCOME_INCOMPLETE)
     ]
-
-
-def _parse_detail(detail_json: str) -> dict[str, Any]:
-    """解析事件 detail；损坏行降级为空字典，不让整条时间线失败。"""
-    try:
-        parsed = json.loads(detail_json)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 __all__ = [

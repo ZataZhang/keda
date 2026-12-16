@@ -20,6 +20,7 @@ from backend.core.shared.models.workflow import (
     WorkflowRun,
     WorkflowRunState,
 )
+from backend.infrastructure.persistence.console_store_invocations import WorkflowChildrenMixin
 
 _CREATE_WORKFLOW_RUNS = """
 CREATE TABLE IF NOT EXISTS workflow_runs (
@@ -91,7 +92,7 @@ _TERMINAL_RUN_STATES = (
 )
 
 
-class SqliteWorkflowRunStore(IWorkflowRunStore):
+class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
     """与 Console 历史和恢复账本共用文件的严格工作流存储。"""
 
     def __init__(self, db_path: str | Path) -> None:

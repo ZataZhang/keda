@@ -62,6 +62,95 @@ agent_app.add_typer(fallback_app, name="fallback")
 fallback_app.add_typer(candidate_app, name="candidate")
 candidate_app.add_typer(candidate_preset_app, name="preset")
 
+UsageWrite = Annotated[bool, typer.Option("--write", help="Persist this change.")]
+UsageConfirm = Annotated[bool, typer.Option("--yes", help="Skip confirmation.")]
+usage_app = typer.Typer(
+    help="Configure and test token collection without Console.",
+    no_args_is_help=True,
+    context_settings=_HELP_CONTEXT,
+)
+agent_app.add_typer(usage_app, name="usage")
+
+
+@usage_app.command("template")
+def agent_usage_template(
+    name: str, output: OutputOption = OutputFormat.table, as_json: JsonOutputOption = False
+) -> int:
+    """Print an editable TOML template: stdout-jsonl, session-jsonl or kimi."""
+    return _run_typer_command(
+        "agent usage template", name=name, output=_enum_value(output), as_json=as_json
+    )
+
+
+@usage_app.command("show")
+def agent_usage_show(
+    name: str, output: OutputOption = OutputFormat.table, as_json: JsonOutputOption = False
+) -> int:
+    """Show the active token collection rule or automatic mode."""
+    return _run_typer_command(
+        "agent usage show", name=name, output=_enum_value(output), as_json=as_json
+    )
+
+
+@usage_app.command("test")
+def agent_usage_test(
+    name: str,
+    sample: Annotated[str, typer.Option("--sample")],
+    rule: Annotated[str | None, typer.Option("--rule")] = None,
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """Parse a JSONL sample offline. Pass --sample - for stdin."""
+    return _run_typer_command(
+        "agent usage test",
+        name=name,
+        sample=sample,
+        rule=rule,
+        output=_enum_value(output),
+        as_json=as_json,
+    )
+
+
+@usage_app.command("set")
+def agent_usage_set(
+    name: str,
+    rule: Annotated[str, typer.Option("--rule")],
+    write: UsageWrite = False,
+    yes: UsageConfirm = False,
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """Preview or save a global token collection rule."""
+    return _run_typer_command(
+        "agent usage set",
+        name=name,
+        rule=rule,
+        write=write,
+        yes=yes,
+        output=_enum_value(output),
+        as_json=as_json,
+    )
+
+
+@usage_app.command("reset")
+def agent_usage_reset(
+    name: str,
+    write: UsageWrite = False,
+    yes: UsageConfirm = False,
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """Preview or restore automatic token collection."""
+    return _run_typer_command(
+        "agent usage reset",
+        name=name,
+        write=write,
+        yes=yes,
+        output=_enum_value(output),
+        as_json=as_json,
+    )
+
+
 ReadScopeOption = Annotated[
     str,
     typer.Option(

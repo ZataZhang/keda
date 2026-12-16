@@ -102,6 +102,7 @@ class AgentExecResult:
     requested_model: str | None = None
     requested_reasoning_effort: str | None = None
     token_usage: TokenUsage | None = None
+    usage_observation: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为稳定的机读字典（供 ``--json`` 输出）。
@@ -109,7 +110,7 @@ class AgentExecResult:
         Returns:
             包含执行结果、会话标识、模型观测与用量的 JSON 友好字典。
         """
-        usage_payload: dict[str, int] | None = None
+        usage_payload: dict[str, int | None] | None = None
         if self.token_usage is not None:
             usage_payload = {
                 "input_tokens": self.token_usage.input_tokens,
@@ -118,7 +119,10 @@ class AgentExecResult:
                 "cache_creation_input_tokens": self.token_usage.cache_creation_input_tokens,
                 "total_tokens": self.token_usage.total_tokens,
             }
+            if self.usage_observation is not None:
+                usage_payload["reasoning_tokens"] = self.token_usage.reasoning_tokens
         return {
+            **({"usage_observation": self.usage_observation} if self.usage_observation else {}),
             "agent": self.agent,
             "profile": self.profile,
             "read_only": self.read_only,
@@ -238,17 +242,23 @@ def execute_agent_direct(
         else config.runner.inactivity_timeout_seconds
     )
 
-    command_result = process_runner.run(
-        invocation.argv,
-        cwd=resolved_cwd,
-        check=False,
-        timeout=effective_timeout,
-        inactivity_timeout=effective_inactivity_timeout,
-        capture_output=True,
-        input_text=stdin_prompt,
-        label=f"agent exec ({resolved_agent})",
-        output_sink=output_sink,
-        output_protocol=invocation.output_protocol,
+    from backend.core.use_cases.agent_runner_factory import run_with_usage
+
+    command_result = run_with_usage(
+        resolved_agent,
+        resolved_cwd,
+        lambda: process_runner.run(
+            invocation.argv,
+            cwd=resolved_cwd,
+            check=False,
+            timeout=effective_timeout,
+            inactivity_timeout=effective_inactivity_timeout,
+            capture_output=True,
+            input_text=stdin_prompt,
+            label=f"agent exec ({resolved_agent})",
+            output_sink=output_sink,
+            output_protocol=invocation.output_protocol,
+        ),
     )
 
     response_text = extract_agent_response_text(command_result)
@@ -270,4 +280,5 @@ def execute_agent_direct(
             model_selection.reasoning_effort if model_selection is not None else None
         ),
         token_usage=command_result.token_usage,
+        usage_observation=command_result.usage_observation,
     )

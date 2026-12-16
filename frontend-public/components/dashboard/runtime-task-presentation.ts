@@ -29,6 +29,9 @@ export function runtimeStatusPresentation(
   label: string
   variant: BadgeVariant
 } {
+  if (status === "blocked" && waitingReason === "needs_reconciliation") {
+    return { ...STATUS_PRESENTATION.blocked, label: "待核对" }
+  }
   if (status === "waiting" && waitingReason === "claim_sync") {
     return { ...STATUS_PRESENTATION.waiting, label: "等待认领同步" }
   }
