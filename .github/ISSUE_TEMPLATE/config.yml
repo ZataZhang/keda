@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "Usage questions · 使用求助"
+    url: https://github.com/ZataZhang/keda/discussions/categories/q-a
+    about: "Ask about installation, setup or a workflow. 安装、配置和使用问题请到这里。"
+  - name: "Ideas · 想法讨论"
+    url: https://github.com/ZataZhang/keda/discussions/categories/ideas
+    about: "Explore an idea before defining a task. 先讨论尚未明确范围的需求。"
+  - name: "Private security report · 私密安全报告"
+    url: https://github.com/ZataZhang/keda/security/advisories/new
+    about: "Report vulnerabilities privately. 请勿公开漏洞或敏感信息。"

@@ -1,0 +1,27 @@
+name: "Bug report · 缺陷报告"
+description: "Report a reproducible problem. 提供可复现的问题。"
+body:
+  - type: markdown
+    attributes:
+      value: "Remove secrets and private data. [Report vulnerabilities privately](https://github.com/ZataZhang/keda/security/advisories/new). 请先脱敏，疑似漏洞请私下报告。"
+  - type: textarea
+    id: environment
+    attributes:
+      label: "Environment · 环境"
+      placeholder: "kc --version, OS, installation method, agent CLI"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: "Steps to reproduce · 复现步骤"
+      description: "Include the command or Console actions and a minimal test case. 请附命令或界面操作及最小示例。"
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: "Expected and actual results · 预期与实际结果"
+      description: "Where did the run stop? Did you need to intervene? 任务停在哪一步，是否需要人工接管？"
+    validations:
+      required: true

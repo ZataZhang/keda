@@ -1,0 +1,20 @@
+name: "Scoped improvement · 具体改进"
+description: "Describe a change with a testable outcome. 提出有明确验收示例的改进。"
+body:
+  - type: markdown
+    attributes:
+      value: "For open questions, start in [Ideas](https://github.com/ZataZhang/keda/discussions/categories/ideas). 请先脱敏，开放性问题可先到 Ideas 讨论。"
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Current workflow and obstacle · 当前操作与困难"
+      description: "What did you try? Include an existing discussion link if available. 可附相关讨论链接。"
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: "Desired outcome · 期望结果"
+      description: "Give one example with an action and an observable result. 请提供一个可验证的操作和结果。"
+    validations:
+      required: true
