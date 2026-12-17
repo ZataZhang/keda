@@ -113,16 +113,17 @@ def test_handoff_discovery_failure_fails_closed(tmp_path) -> None:
     assert client.create_count == 0
 
 
+@pytest.mark.parametrize("review_label", ["agent/automated-review-passed", "human/awaiting-review"])
 def test_review_issue_resumes_handoff_after_direct_label_was_consumed(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, review_label
 ) -> None:
-    """review 状态下已消费 direct-pr 标签的未完成轮次只补交接。"""
+    """两种审阅状态下已消费 direct-pr 标签的未完成轮次只补交接。"""
     client = _published_storage(tmp_path / "github.json", label_present=False)
-    client.set_issue_labels(_NUMBER, ("agent/automated-review-passed", "test/preserve"))
+    client.set_issue_labels(_NUMBER, (review_label, "test/preserve"))
     client.set_issue_body(_NUMBER, "The direct publication handoff was interrupted.")
     client.list_ready_issues = lambda *_args: []
     client.list_review_candidate_issues = lambda labels, _limit: (
-        [client.get_issue(_NUMBER)] if "agent/automated-review-passed" in labels else []
+        [client.get_issue(_NUMBER)] if review_label in labels else []
     )
     _forbid_builder(monkeypatch)
     monkeypatch.setattr(run_agent_once, "run_preflight_checks", lambda *_args: None)
@@ -146,7 +147,7 @@ def test_review_issue_resumes_handoff_after_direct_label_was_consumed(
     record = read_direct_pr_round(client, client.get_issue(_NUMBER))
     assert result == 0
     assert record is not None and record.handoff_complete and record.pr_url == _URL
-    assert "agent/automated-review-passed" in client.get_issue(_NUMBER).labels
+    assert review_label in client.get_issue(_NUMBER).labels
     assert "direct-pr" not in client.get_issue(_NUMBER).labels
     assert client.create_count == 0
     assert not any(list(command)[:2] == ["git", "push"] for command in process_runner.calls)

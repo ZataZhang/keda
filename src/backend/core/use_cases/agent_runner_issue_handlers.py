@@ -176,14 +176,23 @@ def _resume_direct_pr_handoff(
     config: AppConfig,
 ) -> bool:
     """已发布轮次只补标签与 workflow 交接，不启动 builder 或新的门禁。"""
+    review_labels = {config.labels.review, config.labels.human_review}
+
+    def transition() -> None:
+        # 交接状态标签可能已在上次进程退出前写入。只补轮次完成标记时保留
+        # 已生效的人工/自动审阅状态，避免重算并覆盖当时的审阅授权。
+        if review_labels.intersection(decision.issue.labels):
+            return
+        transition_issue_workflow_state(
+            github_client, decision.issue.number, config, config.labels.review
+        )
+
     return finish_direct_pr_handoff(
         DirectPrHandoffRequest(
             github_client,
             decision,
             candidate,
-            lambda: transition_issue_workflow_state(
-                github_client, decision.issue.number, config, config.labels.review
-            ),
+            transition,
         )
     )
 

@@ -386,9 +386,9 @@ uv run mkdocs build --strict
 - Public behavior and contracts: GitHub CLI `check=True` 的瞬时故障继续以 `GitHubApiUnavailableError` 暴露；`check=False` 保留失败结果。PR 查找调用透传只读瞬时异常；发布能力遇到未决写入时按原账本等待并只读核对，只有安全判据确认后才复用；权限拒绝、冲突或预算耗尽停止。未声明的工具仍不获额外重放权限。直发发现读取错误 fail-closed，待交接同轮可由 review 队列恢复。
 - Related PRD status: 本次只复用既有恢复账本与工作流执行路径；没有验证 #457、#458 与 P0 认领失效交班的完整集成。
 - Requirements and risks: FR-1 与 rv-1 的真实超时、重启交接及防重复断言有证据；rv-2 的 retry_budget 1/0、截止前不唤醒、原 execution_id 和输入指纹有证据；rv-3 有操作键持久化、响应丢失后匹配复用、冲突/权限/读故障/失权停写断言。适配器共用安全判据、声明未覆盖能力、完整时间边界与独立验证仍待确认。
-- Reconciled differences: review 状态候选扫描用于找回标签已消费的未完成直发轮次，仅在同轮 PR 核验成功后进入 cleanup-only 恢复；对已完成操作身份的远端状态不得通过人工回退模拟崩溃窗口。
-- Validation blocker: rv-1/rv-2/rv-3 隔离真实入口已在当前实现树通过，manifest 自检 3/3 PASS。仍未完成完整时间边界、未声明工具、错误 head 与重复请求负控、并发认领和截止时间断言；无主演示录屏。当前执行环境没有可调用的独立 verifier 入口，因此不能取得要求的 verifier PASS。上述缺口使验证验收与交付就绪保持未完成。
-- Validation follow-up: 由 runner 启动独立 verifier 对最终树和三项证据复核，并安排主演示录屏；补齐时间边界、未声明工具、错误 head/重复请求、并发认领及截止时间的可区分断言后重采受影响证据。完成后再更新证据报告、清单与 §13；本次只记录已执行的 3/3 RV、定向测试和本地门禁，不代勾任何验收项。
+- Reconciled differences: review 与 human-review 状态候选扫描均可找回标签已消费的未完成直发轮次；同轮 PR 核验成功后进入 cleanup-only 恢复，并保留已经生效的审阅状态。对已完成操作身份的远端状态不得通过人工回退模拟崩溃窗口。
+- Validation blocker: rv-1/rv-2/rv-3 隔离真实入口已由 manifest 自检复跑通过（3/3）；在修复后 rv-1 B 又实际命中“审阅状态已切换、完成标记未写入”的窗口并通过。定向测试 211 passed、`just test` 156 passed、严格文档构建通过。仍未完成完整时间边界、未声明工具、错误 head 与重复请求负控、并发认领和截止时间断言；无主演示录屏。当前执行环境没有可调用的独立 verifier 入口，因此不能取得要求的 verifier PASS。上述缺口使验证验收与交付就绪保持未完成。
+- Validation follow-up: 由 runner 启动独立 verifier 对最终树和三项证据复核，并安排主演示录屏；补齐时间边界、未声明工具、错误 head/重复请求、并发认领及截止时间的可区分断言后重采受影响证据。完成后再更新证据报告、清单与 §13；Acceptance Checklist 保持未勾选。
 
 ## Change Log
 
@@ -439,3 +439,11 @@ uv run mkdocs build --strict
 - Reason: runner 门禁曾发现 rv-2 的工作流截止时间过短，以及 rv-3 对混合请求日志格式的假设；已分别扩大隔离场景截止时间和过滤非 CLI 日志记录，重新采集并经门禁复跑通过。
 - Impact: 不改变产品范围或验收条件。完整时间边界、未声明工具、错误 head/重复请求负控、并发认领/截止时间、主演示录屏及独立 verifier 仍未完成。
 - Review: executor-side evidence only；独立 verifier 未运行，不声明 PASS。
+
+### Preserve human-review state during interrupted direct-PR handoff
+- Type: behavior
+- Before: 真实交接中断探针只在 `direct-pr` 标签删除后阻塞，未到达 PRD 指定的审阅状态已切换窗口；恢复队列也只扫描自动审阅标签。
+- After: 隔离替身在审阅标签已写入且 `agent/running` 已移除后阻塞。恢复队列扫描自动与人工审阅状态，并在 cleanup-only 恢复时保留已生效的审阅标签；rv-1 B 通过，原 PR/head、创建次数与实现调用次数不变。
+- Reason: 旧探针没有验证 PRD 要求的崩溃窗口；按真实状态复跑发现人工审阅标签未进入 cleanup-only 队列，且重算状态可能改变已生效审阅授权。
+- Impact: 不改变 PRD 的范围、公共入口或状态授权；只找回可信同轮未完成交接，并保留已有审阅状态。所有 Acceptance Checklist 项仍未勾选。
+- Review: 最终实现树的三项 Realistic Validation 门禁 3/3 PASS；独立 verifier 与扩展负控矩阵仍待执行。

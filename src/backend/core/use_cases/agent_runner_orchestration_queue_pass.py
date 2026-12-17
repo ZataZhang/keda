@@ -447,7 +447,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
     remaining = effective_max_issues - len(issues_to_process)
     if remaining > 0 and target_issue_summary is None:
         review_candidates = github_client.list_review_candidate_issues(
-            [config.labels.review], remaining
+            list(dict.fromkeys((config.labels.review, config.labels.human_review))), remaining
         )
         for issue in review_candidates:
             if issue.number in excluded_issue_numbers or not issue_matches_claim_authors(
