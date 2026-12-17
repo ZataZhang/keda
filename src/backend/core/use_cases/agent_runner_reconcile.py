@@ -167,6 +167,7 @@ def reconcile_stale_attempts(
         if issue_number is not None
         else github_client.list_issues_by_label(config.labels.running, limit)
     )
+    _discard_inactive_fences(pass_context, issue_candidates, issue_number, exclude_issue_numbers)
     for issue in issue_candidates:
         if issue_number is not None and config.labels.running not in issue.labels:
             continue
@@ -192,6 +193,41 @@ def reconcile_stale_attempts(
         if outcome is not None:
             outcomes.append(outcome)
     return outcomes
+
+
+def _discard_inactive_fences(
+    context: _ReconcilePass,
+    candidates: list[IssueSummary],
+    target: int | None,
+    excluded: frozenset[int],
+) -> None:
+    """列表可能被截断，只有直接读回关闭或移除 running 才撤销旧记录。"""
+    heartbeat = active_coordination_heartbeat()
+    if heartbeat is None or context.repo_id is None:
+        return
+    running = {
+        issue.number
+        for issue in candidates
+        if issue.state.upper() == "OPEN" and context.config.labels.running in issue.labels
+    }
+    for fence in heartbeat.exited_self_fences(context.repo_id):
+        if target is not None and target != fence.issue_number:
+            continue
+        if fence.issue_number in running or fence.issue_number in excluded:
+            continue
+        try:
+            fresh = context.github_client.get_issue(fence.issue_number)
+        except Exception as exc:  # noqa: BLE001 - 读失败时保留自停事实，留待下轮确认。
+            _logger.warning("Cannot confirm fenced Issue #%d: %s", fence.issue_number, exc)
+            continue
+        if fresh.state.upper() == "CLOSED" or (
+            fresh.state.upper() == "OPEN" and context.config.labels.running not in fresh.labels
+        ):
+            heartbeat.consume_exited_self_fence(
+                repo_id=context.repo_id,
+                issue_number=fence.issue_number,
+                comment_id=fence.comment_id,
+            )
 
 
 def _has_live_recovery_owner(worktree_path: Path, pid_alive: Callable[[int], bool]) -> bool:
@@ -227,7 +263,18 @@ def _reconcile_one_issue(
             )
         )
 
+    heartbeat = active_coordination_heartbeat()
+    fence = (
+        heartbeat.exited_self_fence(repo_id=pass_context.repo_id, issue_number=issue.number)
+        if heartbeat is not None and pass_context.repo_id is not None
+        else None
+    )
     latest_record = latest_trusted()
+    # 远端接手后仍可能保留 running。仅核销读取前的旧记录，避免误删并发产生的自停。
+    if heartbeat and fence and latest_record and latest_record[0].comment_id > fence.comment_id:
+        heartbeat.consume_exited_self_fence(
+            repo_id=fence.repo_id, issue_number=issue.number, comment_id=fence.comment_id
+        )
     claim = latest_record[1] if latest_record is not None else _latest_claim_detail(comments)
     if claim is None:
         # 拿不到归属信息就无法证明它死了，保守跳过（与既有 reclaim 同一护栏）。
@@ -389,10 +436,9 @@ def _reconcile_one_issue(
             remote_last_renewed_at=remote_last_renewed_at,
             remote_lease_ttl_seconds=remote_lease_ttl_seconds,
         )
-    if outcome.applied and stale_reason == "self_fenced":
+    if outcome.applied:
         # 重放只补标签时也要核销自停。待返工仍保持 running，围栏不消掉队列会永远跳过。
         _consume_self_fence(pass_context, issue.number, claim_record)
-    if outcome.applied:
         _logger.info(
             "Reconciled stale Issue #%d (claim pid %d on %s, reason=%s) as %s.",
             issue.number,
@@ -458,11 +504,6 @@ def _self_fenced_stale_reason(
     if fence is None:
         return None
     if fence.comment_id != comment_id or fence.machine_id != pass_context.machine_id:
-        heartbeat.consume_exited_self_fence(
-            repo_id=pass_context.repo_id,
-            issue_number=issue_number,
-            comment_id=fence.comment_id,
-        )
         return None
     lease_status = classify_remote_lease(updated_at=updated_at, lease=lease, now=pass_context.now)
     if lease_status.state != "expired":

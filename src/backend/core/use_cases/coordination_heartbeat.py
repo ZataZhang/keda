@@ -360,6 +360,20 @@ class CoordinationHeartbeat:
             claim = self._claims.get((repo_id, issue_number))
             return claim.lost if claim is not None else False
 
+    def exited_self_fences(self, repo_id: str) -> tuple[ExitedSelfFence, ...]:
+        """在锁内复制指定仓库的自停记录，供对账在锁外确认已离开队列的工单。
+
+        Args:
+            repo_id: 当前对账仓库。
+
+        Returns:
+            仅包含该仓库已退出执行槽的认领快照。
+        """
+        with self._lock:
+            return tuple(
+                fence for fence in self._exited_fences.values() if fence.repo_id == repo_id
+            )
+
     def exited_self_fence(self, *, repo_id: str, issue_number: int) -> ExitedSelfFence | None:
         """返回已离开执行槽的本机自停事实；仍在执行或未自停时为空。
 

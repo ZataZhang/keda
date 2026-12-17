@@ -458,7 +458,8 @@ class TestReconcileEngine:
         finally:
             heartbeat.stop()
 
-    def test_label_replay_consumes_self_fence_for_pending_rework(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("case", ["replay", "remote", "closed", "relabeled", "unreadable"])
+    def test_pending_rework_self_fence_lifecycle(self, tmp_path: Path, case: str) -> None:
         """对账评论已写入但标签失败时，重放成功后仍核销自停，待返工不会被队列永久跳过。"""
         from backend.core.shared.models.agent_runner import DaemonConfig, RepositoryRunContext
         from backend.core.shared.models.machine_identity import MachineIdentity
@@ -527,6 +528,30 @@ class TestReconcileEngine:
             tracked = heartbeat._claims[("repo", 7)]
             heartbeat._mark_claim_lost(tracked, 60.0)
             heartbeat.release_claim(github_client=github, issue_number=7)
+            if case != "replay":
+                if case == "remote":
+                    _seed_remote_leased_claim(
+                        github, config, lease_updated_at=renewed_at, ttl_seconds=120
+                    )
+                    github._issue_comment_updated_at[3] = renewed_at
+                else:
+                    github.set_list_issues_by_label_result([])
+                    if case == "closed":
+                        github.close_issue(7)
+                    elif case == "relabeled":
+                        github.set_issue_labels(7, ())
+                    else:
+                        github.set_get_issue_error(RuntimeError("read failed"))
+                outcomes = _run_reconcile(
+                    tmp_path, github, config, machine_id="machine-fence", repo_id="repo"
+                )
+                assert _self_fence_waiting_for_lease("repo", 7) == (case == "unreadable")
+                if case == "remote":
+                    assert outcomes[0].applied
+                    assert config.labels.running in github.get_issue(7).labels
+                else:
+                    assert outcomes == []
+                return
             with pytest.MonkeyPatch.context() as monkeypatch:
                 monkeypatch.setattr(
                     "backend.core.use_cases.agent_runner_reconcile.transition_issue_workflow_state",
