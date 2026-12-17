@@ -48,6 +48,12 @@ from backend.core.shared.models.agent_model_observation import (
 from backend.core.shared.models.agent_runner import CommandResult
 from backend.core.shared.models.agent_runner_progress import RunProgressEvent
 from backend.core.shared.models.backlog import TokenUsageTotals
+from backend.core.use_cases.agent_capacity_signals import (
+    ProviderCapacityKind,
+    detect_provider_capacity_signal,
+    extract_command_output_text,
+    extract_failure_output_text,
+)
 from backend.core.use_cases.agent_invocation import UnknownProfileError
 from backend.core.use_cases.agent_runner_failure import AgentUnavailableError
 from backend.core.use_cases.agent_runner_lifecycle_progress import (
@@ -165,6 +171,8 @@ INTERNAL_AGENT_COVERAGE_UNOBSERVED = "unobserved"
 
 FAILURE_TIMEOUT = "timeout"
 FAILURE_NONZERO_EXIT = "nonzero_exit"
+FAILURE_QUOTA_LIMIT = ProviderCapacityKind.QUOTA_LIMIT.value
+FAILURE_BALANCE_EXHAUSTED = ProviderCapacityKind.BALANCE_EXHAUSTED.value
 FAILURE_AGENT_UNAVAILABLE = "agent_unavailable"
 FAILURE_OS_ERROR = "os_error"
 FAILURE_RUNTIME_ERROR = "runtime_error"
@@ -222,11 +230,16 @@ def normalize_reported_model(raw_model: object) -> str | None:
     return normalized or None
 
 
-def classify_invocation_failure(exc: BaseException) -> str:
-    """把失败异常归类到闭集失败类别；**不**读取异常文本。
+def classify_invocation_failure(
+    exc: BaseException,
+    *,
+    agent_name: str | None = None,
+) -> str:
+    """把失败异常归类到闭集失败类别，绝不透出异常原文。
 
-    异常 message 可能内嵌完整 argv（``argv_tail`` 投递时即整段提示词）与捕获
-    输出，因此只按类型归类。
+    ``CalledProcessError`` 额外通过 :func:`detect_provider_capacity_signal`
+    检查已剥离命令行与 ``[agent tool]`` 行的输出，以便将余额不足与用量上限
+    归入闭集 ``balance_exhausted`` / ``quota_limit``；其他情形只按异常类型归类。
     """
     if isinstance(exc, subprocess.TimeoutExpired):
         return FAILURE_TIMEOUT
@@ -238,6 +251,12 @@ def classify_invocation_failure(exc: BaseException) -> str:
         # 起跑边界把 FileNotFoundError 收敛成领域异常后，观测口径仍是"agent 不可用"。
         return FAILURE_AGENT_UNAVAILABLE
     if isinstance(exc, subprocess.CalledProcessError):
+        capacity_signal = detect_provider_capacity_signal(
+            extract_failure_output_text(exc),
+            agent_name=agent_name,
+        )
+        if capacity_signal is not None:
+            return capacity_signal.kind.value
         return FAILURE_NONZERO_EXIT
     if isinstance(exc, OSError):
         return FAILURE_OS_ERROR
@@ -745,7 +764,7 @@ def finish_invocation(
     failure_category: str | None = None
     exit_code: int | None = None
     if exc is not None:
-        failure_category = classify_invocation_failure(exc)
+        failure_category = classify_invocation_failure(exc, agent_name=request.agent_name)
         outcome = OUTCOME_TIMEOUT if failure_category == FAILURE_TIMEOUT else OUTCOME_ERROR
         exit_code = getattr(exc, "returncode", None)
         if not isinstance(exit_code, int) or isinstance(exit_code, bool):
@@ -754,7 +773,13 @@ def finish_invocation(
         exit_code = result.return_code
         outcome = OUTCOME_OK if result.return_code == 0 else OUTCOME_FAILED
         if outcome == OUTCOME_FAILED:
-            failure_category = FAILURE_NONZERO_EXIT
+            capacity_signal = detect_provider_capacity_signal(
+                extract_command_output_text(result.stdout, result.stderr),
+                agent_name=request.agent_name,
+            )
+            failure_category = (
+                capacity_signal.kind.value if capacity_signal is not None else FAILURE_NONZERO_EXIT
+            )
     else:
         outcome = OUTCOME_ERROR
         failure_category = FAILURE_UNKNOWN

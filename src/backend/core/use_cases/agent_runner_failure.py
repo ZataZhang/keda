@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,6 +18,13 @@ from backend.core.shared.models.agent_runner import (
     CommandResult,
     FailureType,
     PublishFailureCategory,
+)
+from backend.core.shared.models.agent_spec import AgentSpec
+from backend.core.use_cases.agent_capacity_signals import (
+    ProviderCapacityKind,
+    ProviderCapacitySignal,
+    detect_provider_capacity_signal,
+    extract_failure_output_text,
 )
 from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
 from backend.core.use_cases.agent_runner_failure_format import (
@@ -51,11 +58,14 @@ __all__ = [
     "IssueBlockedDuringNoChangeError",
     "MaxRetriesExceededError",
     "ProviderCapacityError",
+    "ProviderCapacityKind",
+    "ProviderCapacitySignal",
     "PublishFailureError",
     "RecoveryStalledError",
     "UnrecoverableError",
     "build_publish_failure_comment_body",
     "classify_failure",
+    "detect_provider_capacity_signal",
     "detect_usage_limit_root_cause",
     "format_agent_execution_failure",
     "format_attempt_duration",
@@ -439,36 +449,6 @@ def classify_failure(
     return FailureType.SUCCESS
 
 
-#: Provider capacity / rate-limit signatures. A superset of the usage-limit
-#: hint above: these mean the same agent will keep failing until the provider
-#: window resets, so the runner should switch agents rather than retry.
-#:
-#: ``usage limit`` **不加** "exceeded/reached" 限定：codex 的原文是
-#: "You've hit your usage limit."，旧写法认不出它，于是同一句额度耗尽在 builder
-#: 路径里被判成普通 AGENT_ERROR（只重试不换 agent）、在 verifier 路径里直接把
-#: Issue 判死。判定只作用于 agent 调用的异常文本（``detect_provider_errors``
-#: 仅在该调用点开启），所以放宽到裸 "usage limit" 不会误伤验证输出。
-#: 数字状态码排除 Issue 编号和路径，但保留 ``HTTP-529`` 等原有错误格式。
-_PROVIDER_CAPACITY_HINT_PATTERN = re.compile(
-    r"usage limit"
-    r"|daily count exceeded"
-    r"|insufficient_quota"
-    r"|request rejected \(429\)"
-    r"|(?<!issue-)(?<![\w/#\\])429\b"
-    r"|too many requests"
-    r"|rate.?limit"
-    r"|overloaded"
-    r"|(?<!issue-)(?<![\w/#\\])529\b",
-    re.IGNORECASE,
-)
-
-# mcode 的中文 Token Plan 提示只在自身失败前缀之后才是额度信号；裸中文、
-# 工具引用、Issue 编号和成功输出不能触发执行器切换。
-_MCODE_TOKEN_PLAN_LIMIT_PATTERN = re.compile(
-    r"mcode exec failed:.*?已达到\s*Token Plan\s*用量上限",
-    re.IGNORECASE | re.DOTALL,
-)
-
 #: Transient network / transport signatures. These are worth retrying with the
 #: same agent because re-issuing the request frequently succeeds.
 _TRANSIENT_HINT_PATTERN = re.compile(
@@ -498,52 +478,34 @@ _TRANSIENT_HINT_PATTERN = re.compile(
 )
 
 
-def _failure_text(exc: BaseException) -> str:
-    """返回可供失败特征匹配的异常文本。
+def is_provider_capacity_failure(
+    exc: BaseException,
+    *,
+    agent_name: str | None = None,
+    agent_specs: Mapping[str, AgentSpec] | None = None,
+) -> bool:
+    """Return whether ``exc`` indicates the provider is at capacity or out of balance.
 
-    子进程异常的默认字符串会包含命令行；超时保留其性质，但不读取命令行。
-    结构化流式输出为工具调用的每一行都加标记；这些行可能包含工作树路径或
-    提示词，不属于失败原因。
-    """
-    if isinstance(exc, subprocess.TimeoutExpired):
-        failure_text_parts = ["timed out"]
-    elif isinstance(exc, subprocess.CalledProcessError):
-        failure_text_parts = []
-    else:
-        failure_text_parts = [str(exc)]
-    for attribute_name in ("output", "stderr"):
-        attribute_value = getattr(exc, attribute_name, None)
-        if attribute_value:
-            output_text = (
-                attribute_value.decode("utf-8", errors="replace")
-                if isinstance(attribute_value, bytes)
-                else str(attribute_value)
-            )
-            failure_text_parts.extend(
-                line
-                for line in output_text.splitlines()
-                if not line.lstrip().startswith("[agent tool]")
-            )
-    return "\n".join(failure_text_parts)
-
-
-def is_provider_capacity_failure(exc: BaseException) -> bool:
-    """Return whether ``exc`` indicates the provider is at capacity.
-
-    Capacity failures (429 usage limit, 529 overloaded, rate limiting) keep
-    failing on the same agent until the provider window resets. The escalation
-    ladder treats this as a signal to switch agents.
+    Capacity failures (429 usage limit, 529 overloaded, rate limiting,
+    insufficient balance) keep failing on the same agent until the provider
+    window resets or the account is topped up. The escalation ladder treats
+    this as a signal to switch agents.
 
     Args:
         exc: The exception raised by an agent invocation.
+        agent_name: 可选的当前执行器名；未指定时检查全部已注册 spec 的规则。
+        agent_specs: 可选的已加载 ``AgentSpec`` 映射。
 
     Returns:
-        ``True`` when the exception text matches a provider-capacity signature.
+        ``True`` when the exception text matches a provider-capacity or balance signature.
     """
-    failure_text = _failure_text(exc)
     return (
-        _PROVIDER_CAPACITY_HINT_PATTERN.search(failure_text) is not None
-        or _MCODE_TOKEN_PLAN_LIMIT_PATTERN.search(failure_text) is not None
+        detect_provider_capacity_signal(
+            extract_failure_output_text(exc),
+            agent_name=agent_name,
+            agent_specs=agent_specs,
+        )
+        is not None
     )
 
 
@@ -565,7 +527,7 @@ def is_transient_failure(exc: BaseException) -> bool:
     """
     if is_provider_capacity_failure(exc):
         return False
-    return _TRANSIENT_HINT_PATTERN.search(_failure_text(exc)) is not None
+    return _TRANSIENT_HINT_PATTERN.search(extract_failure_output_text(exc)) is not None
 
 
 def can_fallback_after_recovery(exc: AgentRunnerAttemptError) -> bool:

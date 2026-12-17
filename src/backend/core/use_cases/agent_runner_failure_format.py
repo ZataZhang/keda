@@ -12,6 +12,10 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+from backend.core.use_cases.agent_capacity_signals import (
+    ProviderCapacityKind,
+    detect_provider_capacity_signal,
+)
 from backend.core.shared.models.agent_runner import (
     AttemptResult,
     CommandResult,
@@ -48,17 +52,6 @@ _ATTEMPT_NUMBER_SCOPE_NOTE = (
     "_`Attempt` counts within one agent run: it restarts at 1 on every agent "
     "switch and every re-claim, so use `Started` to tell consecutive runs apart. "
     "Rows are ordered oldest-first._"
-)
-
-_USAGE_LIMIT_HINT_PATTERN = re.compile(
-    r"usage limit|insufficient_quota|request rejected \(429\)",
-    re.IGNORECASE,
-)
-#: 两种重置时刻写法都要能取到：Claude 的 "resets at <ISO 时间戳>"（单个 token）
-#: 与 codex 的 "try again at Oct 5th, 2026 10:24 AM"（带空格的自然语言）。
-_USAGE_LIMIT_RESET_AT_PATTERN = re.compile(
-    r"resets\s+at\s+(?P<iso>\S+)" r"|try again\s+at\s+(?P<prose>[^\n]+)",
-    re.IGNORECASE,
 )
 
 #: Workflow labels that represent a completed implementation phase. When a
@@ -120,24 +113,28 @@ def _is_rebase_head_mismatch_failure(failure_text: str) -> bool:
 
 
 def detect_usage_limit_root_cause(failure_text: str) -> str | None:
-    """Return a human-readable root-cause line for API usage limit failures.
+    """Return a human-readable root-cause line for API usage limit or balance failures.
 
     Args:
         failure_text: Combined exception messages and attempt details to inspect.
 
     Returns:
         A Markdown summary line with the reset time when available,
-        or None when no usage-limit signature is found.
+        or None when no usage-limit or balance signature is found.
     """
-    if _USAGE_LIMIT_HINT_PATTERN.search(failure_text) is None:
+    signal = detect_provider_capacity_signal(failure_text)
+    if signal is None:
         return None
-    reset_match = _USAGE_LIMIT_RESET_AT_PATTERN.search(failure_text)
-    if reset_match is not None:
-        reset_at = (reset_match.group("iso") or reset_match.group("prose") or "").strip()
-        reset_at = reset_at.rstrip(".,;)")
+    if signal.kind is ProviderCapacityKind.BALANCE_EXHAUSTED:
+        return (
+            "**Root cause:** the agent provider account has insufficient balance. "
+            "Retries will keep failing until the account is topped up or switched "
+            "to another executor."
+        )
+    if signal.reset_at is not None:
         return (
             "**Root cause:** the agent provider's usage limit is exhausted. "
-            f"The limit resets at `{reset_at}`; retries before then will fail the same way."
+            f"The limit resets at `{signal.reset_at}`; retries before then will fail the same way."
         )
     return (
         "**Root cause:** the agent provider's usage limit is exhausted. "

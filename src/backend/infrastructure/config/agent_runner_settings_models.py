@@ -1,5 +1,6 @@
 """Agent Runner 基础设置模型。"""
 
+import re
 import sys
 from pathlib import Path
 from typing import Literal
@@ -149,6 +150,34 @@ class AgentRunnerAgentProfileSettings(BaseModel):
     read_only_enforced: bool | None = None
 
 
+class AgentRunnerAgentCapacityRulesSettings(BaseModel):
+    """`[agent_runner.agents.<name>.capacity_rules]` 段：agent 专属额度/余额/恢复时间规则。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    quota_limit_patterns: list[str] | None = None
+    balance_exhausted_patterns: list[str] | None = None
+    reset_at_patterns: list[str] | None = None
+
+    @field_validator("quota_limit_patterns", "balance_exhausted_patterns", "reset_at_patterns")
+    @classmethod
+    def _validate_regex_patterns(cls, patterns: list[str] | None) -> list[str] | None:
+        """在配置加载期校验正则表达式合法性，避免运行期才因语法错误崩掉。"""
+        if patterns is None:
+            return None
+        validated: list[str] = []
+        for pattern in patterns:
+            normalized = pattern.strip()
+            if not normalized:
+                raise ValueError("capacity_rules pattern must be a non-empty regex string")
+            try:
+                re.compile(normalized)
+            except re.error as exc:
+                raise ValueError(f"invalid capacity_rules regex {normalized!r}: {exc}") from exc
+            validated.append(normalized)
+        return validated
+
+
 class AgentRunnerAgentSettings(BaseModel):
     """`[agent_runner.agents.<name>]` 注册块。
 
@@ -180,6 +209,7 @@ class AgentRunnerAgentSettings(BaseModel):
     # provider，没有提示词投递与输出协议可言（见 core 的 INTERACTIVE_PROFILE_ID）。
     # 未声明即代表该 agent 不支持交互入口，裸 ``kc`` fail-fast，不猜、不降级。
     interactive: AgentRunnerAgentProfileSettings | None = None
+    capacity_rules: AgentRunnerAgentCapacityRulesSettings | None = None
 
 
 class AgentRunnerPresetSettings(BaseModel):
@@ -955,6 +985,7 @@ class AgentRunnerDeliberationSettings(BaseModel):
 
 
 __all__ = (
+    "AgentRunnerAgentCapacityRulesSettings",
     "AgentRunnerAgentProfileSettings",
     "AgentRunnerAgentSettings",
     "AgentRunnerAutopilotSettings",

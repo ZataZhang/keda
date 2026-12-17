@@ -28,9 +28,17 @@ from backend.core.use_cases.run_agent_once import (
     resolve_agent_fallback_candidate_specs,
     resolve_repair_agent,
 )
+from backend.core.shared.models.agent_spec import AgentCapacityRules, AgentSpec
+from backend.core.use_cases.agent_capacity_signals import (
+    ProviderCapacityKind,
+    detect_provider_capacity_signal,
+)
 from backend.core.use_cases.agent_runner_failure import (
     is_provider_capacity_failure,
     is_transient_failure,
+)
+from backend.infrastructure.config.agent_runner_settings_models import (
+    AgentRunnerAgentCapacityRulesSettings,
 )
 from backend.infrastructure.process_runner import CommandFailedError
 from backend.core.use_cases.agent_runner_feedback import (
@@ -613,6 +621,75 @@ def test_is_transient_failure_matches_network_errors(message: str) -> None:
 def test_is_provider_capacity_failure_matches_capacity_errors(message: str) -> None:
     """Capacity / rate-limit signatures are classified as provider capacity."""
     assert is_provider_capacity_failure(RuntimeError(message))
+
+
+def test_is_provider_capacity_failure_matches_mcode_insufficient_balance() -> None:
+    """mcode 报出 insufficient balance (1008) 时应归为余额不足，不再原地重试。"""
+    error = subprocess.CalledProcessError(
+        4,
+        ["mcode", "exec"],
+        output="[agent error] failed\n",
+        stderr=(
+            "mcode exec failed: The run failed: insufficient balance (1008). "
+            "Retry after the connection recovers.\n"
+        ),
+    )
+
+    signal = detect_provider_capacity_signal(
+        "mcode exec failed: The run failed: insufficient balance (1008).",
+        agent_name="mcode",
+    )
+    assert signal is not None
+    assert signal.kind is ProviderCapacityKind.BALANCE_EXHAUSTED
+    assert signal.reset_at is None
+    assert is_provider_capacity_failure(error, agent_name="mcode")
+    assert not is_transient_failure(error)
+    root_cause = detect_usage_limit_root_cause(
+        "mcode exec failed: The run failed: insufficient balance (1008)."
+    )
+    assert root_cause is not None
+    assert "insufficient balance" in root_cause.lower()
+
+
+def test_custom_agent_spec_capacity_rules_and_reset_at_extraction() -> None:
+    """新增 agent 在 AgentSpec.capacity_rules 声明规则后可直接生效并提取恢复时间。"""
+    custom_specs = {
+        "custom-cli": AgentSpec(
+            bin="custom-cli",
+            label="agent/custom-cli",
+            label_color="1F6FEB",
+            label_description="Custom CLI",
+            capacity_rules=AgentCapacityRules(
+                quota_limit_patterns=(r"custom-cli:\s*window cap reached",),
+                reset_at_patterns=(r"next window:\s*(?P<reset_at>[^\n]+)",),
+            ),
+        ),
+    }
+
+    signal = detect_provider_capacity_signal(
+        "custom-cli: window cap reached; next window: 2026-12-18T00:00:00Z.",
+        agent_name="custom-cli",
+        agent_specs=custom_specs,
+    )
+    assert signal is not None
+    assert signal.kind is ProviderCapacityKind.QUOTA_LIMIT
+    assert signal.reset_at == "2026-12-18T00:00:00Z"
+
+    # 未匹配该 agent 规则的普通报错不能被误判。
+    assert (
+        detect_provider_capacity_signal(
+            "custom-cli: syntax error in patch",
+            agent_name="custom-cli",
+            agent_specs=custom_specs,
+        )
+        is None
+    )
+
+
+def test_capacity_rules_settings_rejects_invalid_regex() -> None:
+    """配置加载期应拒绝语法错误的 capacity_rules 正则。"""
+    with pytest.raises(ValueError, match="invalid capacity_rules regex"):
+        AgentRunnerAgentCapacityRulesSettings(quota_limit_patterns=["[unclosed"])
 
 
 def test_is_provider_capacity_failure_matches_mcode_token_plan_error() -> None:
