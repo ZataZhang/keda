@@ -120,6 +120,15 @@ def test_run_invocations_remain_isolated_at_same_second_and_over_issue_limit(
                 )
             )
 
+    history_response = client.get(
+        "/api/v1/agent-runner/console/runs/issue-history",
+        params={"repo_id": "keda-main", "issue_number": 314},
+    )
+    assert history_response.status_code == 200
+    sessions = history_response.json()["runs"]
+    assert [session["invocations"][0]["executor"] for session in sessions] == ["codex", "claude"]
+    assert all(len(session["invocations"]) == 1 for session in sessions)
+
     with store._connection() as connection:
         connection.execute(
             """
@@ -252,6 +261,23 @@ def test_delivery_child_timeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             "invocation_run_id": f"workflow:{root.run_id}",
         },
     ).json()["invocations"]
+    with history._connection() as connection:
+        connection.execute("UPDATE workflow_runs SET state='failed' WHERE run_id=?", (root.run_id,))
+        connection.commit()
+    retry = start("delivery")
+    start("delivery", repo="other")
+    start("delivery", issue=653)
+    response = client.get(
+        f"{api}/console/runs/issue-history", params={"repo_id": "keda", "issue_number": 652}
+    )
+    assert response.status_code == 200
+    groups = response.json()["runs"]
+    assert [group["run_id"] for group in groups] == [
+        f"workflow:{retry.run_id}",
+        f"workflow:{root.run_id}",
+    ]
+    assert groups[0]["invocations"] == []
+    assert groups[1]["invocations"] == timeline
     assert timeline[0]["executor"] == "delivery"
     assert sorted(row["executor"] for row in timeline[1:]) == ["commit-stages", "diagnosis"]
 

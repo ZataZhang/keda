@@ -313,6 +313,37 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
                 )
             }
 
+    def issue_workflow_history(self, repo_id: str, issue_number: int) -> list[dict[str, str]]:
+        """读取本机该工单的工作流时间范围及状态，不返回配置或触发参数。"""
+        with self._connection() as connection:
+            if not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_runs'"
+            ).fetchone():
+                return []
+            rows = connection.execute(
+                """
+                SELECT r.run_id, workflow_id, created_at, updated_at, state,
+                       coalesce((
+                         SELECT json_extract(n.value, '$.name')
+                         FROM workflow_node_executions e
+                         JOIN json_each(r.frozen_definition_json, '$.nodes') n
+                           ON json_extract(n.value, '$.id') = e.node_id
+                         WHERE e.run_id=r.run_id AND e.state='failed' AND r.state='failed'
+                         ORDER BY e.updated_at DESC LIMIT 1
+                       ), '') AS failed_node,
+                       CASE WHEN EXISTS (
+                         SELECT 1 FROM workflow_node_executions e
+                         WHERE e.run_id=r.run_id AND e.node_id='reuse'
+                           AND e.state='succeeded' AND e.result='reuse'
+                       ) THEN 'reuse' ELSE '' END AS reuse_result
+                FROM workflow_runs r WHERE repository_id=? AND issue_number=?
+                AND json_extract(trigger_inputs_json, '$.parent_run_id') IS NULL
+                ORDER BY created_at DESC, run_id
+                """,
+                (repo_id, issue_number),
+            )
+            return [dict(row) for row in rows]
+
     def workflow_steps(self, repo_id: str, issue_number: int, root: str) -> list[dict[str, object]]:
         """只读取节点名称和时间状态，不把触发参数、提示词或运行配置带入时间线。
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,7 @@ from backend.core.use_cases.agent_invocation_tracing import (
     InvocationTimelineRow,
     active_invocation_trace_context,
     build_invocation_timeline,
+    resolve_invocation_store,
 )
 from backend.core.use_cases.loop_memory import finish_active_loop_memory_run
 
@@ -44,6 +46,7 @@ __all__ = [
     "append_run_record",
     "load_run_attempt_details",
     "load_run_invocation_details",
+    "load_issue_execution_history",
     "load_workflow_steps",
     "load_run_executor_summaries",
     "load_issue_attempt_trail",
@@ -287,6 +290,70 @@ def load_run_attempt_details(
         if rendered_attempt is not None:
             matching_attempts.append(rendered_attempt)
     return matching_attempts
+
+
+def load_issue_execution_history(
+    store: IRunHistoryStore, repo_id: str, issue_number: int
+) -> list[dict[str, object]]:
+    """按根工作流合并本机同仓同号调用，保留无调用的轮次与旧版独立会话。
+
+    Args:
+        store: 本机运行账本。
+        repo_id: 注册仓库标识。
+        issue_number: 工单编号。
+
+    Returns:
+        最新在前的执行轮次，未关联工作流的旧会话仅提供调用时间范围。
+    """
+    roots = store.issue_workflow_history(repo_id, issue_number)
+    families = store.workflow_children([root["run_id"] for root in roots])
+    owners = {
+        f"workflow:{child}": f"workflow:{root}"
+        for (repo, issue, root), children in families.items()
+        if (repo, issue) == (repo_id, issue_number)
+        for child in children
+    }
+    groups = {
+        f"workflow:{root['run_id']}": root
+        for root in roots
+        if f"workflow:{root['run_id']}" not in owners
+    }
+    ledger = resolve_invocation_store(store)
+    if ledger is None:
+        raise RuntimeError("调用账本不可用")
+    sessions: dict[str, list[InvocationEventRecord]] = {}
+    for event in ledger.list_issue_invocation_events(
+        repo_id=repo_id, issue_number=issue_number, limit=sys.maxsize
+    ):
+        sessions.setdefault(event.run_id, []).append(event)
+    calls: dict[str, list[InvocationTimelineRow]] = {}
+    for session, events in sessions.items():
+        owner = owners.get(session, session)
+        if session.startswith("workflow:") and owner not in groups:
+            continue
+        calls.setdefault(owner, []).extend(build_invocation_timeline(events))
+        if owner not in groups:
+            groups[owner] = {
+                "created_at": events[0].occurred_at,
+                "updated_at": events[-1].occurred_at,
+                "state": "legacy",
+                "workflow_id": "",
+            }
+    return [
+        {
+            "run_id": key,
+            "started_at": root["created_at"],
+            "updated_at": root["updated_at"],
+            "state": root["state"],
+            "workflow_id": root["workflow_id"],
+            "failed_node": root.get("failed_node") or None,
+            "reused_commit": root.get("reuse_result") == "reuse",
+            "invocations": sorted(calls.get(key, []), key=lambda call: call.started_at or ""),
+        }
+        for key, root in sorted(
+            groups.items(), key=lambda pair: pair[1]["created_at"], reverse=True
+        )
+    ]
 
 
 def load_workflow_steps(
