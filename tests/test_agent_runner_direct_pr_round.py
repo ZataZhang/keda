@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextvars import copy_context
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.core.shared.interfaces.runner_claim_guard import set_active_runner_claim_guard
 from backend.core.shared.models.agent_runner import (
     AppConfig,
     CommandResult,
@@ -71,6 +73,31 @@ def test_save_selection_keeps_format_errors_as_direct_pr_errors() -> None:
 
     with pytest.raises(DirectPrRoundError, match="unreadable checkpoint response"):
         save_direct_pr_selection(_BadClient(), _ISSUE, "direct-pr", claim_comment_id=501)
+
+
+@pytest.mark.parametrize("update", [False, True], ids=["selection", "update"])
+@pytest.mark.parametrize("lost", [False, True], ids=["owned", "fenced"])
+def test_checkpoint_timeout_rechecks_ownership(monkeypatch, update: bool, lost: bool) -> None:
+    """选择和更新写入超时后，只有已自停的执行才走失权出口。"""
+    client = FakeGitHubClient()
+    if update:
+        save_direct_pr_selection(client, _ISSUE, "direct-pr", claim_comment_id=501)
+
+    def verify_owner() -> None:
+        if lost:
+            raise ClaimLeaseLost("heartbeat stopped")
+
+    def timeout(*args) -> None:
+        set_active_runner_claim_guard(verify_owner)
+        raise TimeoutError("write timed out")
+
+    monkeypatch.setattr(client, "edit_issue_comment" if update else "comment_issue", timeout)
+    expected = ClaimLeaseLost if lost else DirectPrRoundError
+    with pytest.raises(expected, match="heartbeat stopped" if lost else "write timed out"):
+        if update:
+            copy_context().run(prepare_direct_pr_publication, client, _ISSUE, _CANDIDATE)
+        else:
+            copy_context().run(save_direct_pr_selection, client, _ISSUE, "direct-pr")
 
 
 @dataclass
@@ -382,13 +409,15 @@ def _published_storage(storage: Path, *, label_present: bool = True) -> _Durable
     return _DurableGitHub(storage)
 
 
-def _forbid_builder(monkeypatch: pytest.MonkeyPatch) -> None:
+def _forbid_builder(monkeypatch: pytest.MonkeyPatch, *, simulate_claim: bool = True) -> None:
     """恢复已成功 PR 时不允许任何新构建调用。"""
 
     def reject_builder(**kwargs):
         pytest.fail("Published Direct PR recovery invoked the builder")
 
     monkeypatch.setattr(run_agent_execution_loop, "run_commit_with_diagnosis", reject_builder)
+    if not simulate_claim:
+        return
     monkeypatch.setattr(
         handlers, "arbitrate_first_claim", lambda **kwargs: SimpleNamespace(comment_id=999)
     )
@@ -415,7 +444,9 @@ def test_claim_entries_only_handoff_published_round_after_body_change(
     """三个实际 handler 都恢复同轮 PR，当前 PRD 或已删除标签不触发新门禁。"""
     entry, label_present, supervisor_enabled = case
     client = _published_storage(tmp_path / "github.json", label_present=label_present)
-    _forbid_builder(monkeypatch)
+    if entry == "blocked":
+        client.edit_issue_labels(_NUMBER, add=("agent/blocked",), remove=("agent/running",))
+    _forbid_builder(monkeypatch, simulate_claim=entry != "blocked")
     monkeypatch.setattr(handlers, "create_or_reuse_worktree", lambda *args: tmp_path)
     monkeypatch.setattr(handlers, "_find_worktree_path_for_issue", lambda *args: tmp_path)
     monkeypatch.setattr(handlers, "_ensure_worktree_branch", lambda *args: None)

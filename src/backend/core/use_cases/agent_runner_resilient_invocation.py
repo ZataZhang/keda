@@ -70,9 +70,9 @@ def run_agent_with_prompt_resilient(
     agent_config = forwarded_options.get("config")
     if not isinstance(agent_config, AppConfig):
         agent_config = AppConfig()
-    raw_phase = forwarded_options.get(
-        "session_phase",
-        forwarded_options.get("invocation_phase", run_agent_once_module.PHASE_UNSPECIFIED),
+    # 与调用边界的落盘规则一致，显式传入 None 也沿用本次调用阶段。
+    raw_phase = forwarded_options.get("session_phase") or forwarded_options.get(
+        "invocation_phase", run_agent_once_module.PHASE_UNSPECIFIED
     )
     session_scope = run_agent_once_module.AgentSessionScope(
         issue_number=(
@@ -80,7 +80,6 @@ def run_agent_with_prompt_resilient(
         ),
         phase=raw_phase if isinstance(raw_phase, str) else run_agent_once_module.PHASE_UNSPECIFIED,
     )
-    current_prompt = prompt
     for retry_index in range(max_retries + 1):
         if retry_index > 0:
             # 原地瞬态重试是**新的一次实际进程调用**：新建 invocation 并用 retry_of
@@ -90,7 +89,7 @@ def run_agent_with_prompt_resilient(
             try:
                 return run_agent_once_module.run_agent_with_prompt(
                     agent_name,
-                    current_prompt,
+                    prompt,
                     worktree_path,
                     process_runner,
                     **forwarded_options,
@@ -128,7 +127,7 @@ def run_agent_with_prompt_resilient(
                 run_agent_once_module.link_next_invocation(
                     run_agent_once_module.RETRY_REASON_TIMEOUT_RESUME
                 )
-                current_prompt = run_agent_once_module._TIMEOUT_CONTINUATION_PROMPT
+                forwarded_options["timeout_resume"] = True
                 forwarded_options["resume_session_id"] = timeout_session_id
             except InterruptedError:
                 # 人工接管取消（Issue #278）：InterruptedError 是 OSError 子类，

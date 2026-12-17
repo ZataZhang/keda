@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⏸️ **验收状态**：验证阻塞。本行是 §9 Acceptance Checklist 的投影。
+> 🧍 **验收状态**：待人工验收。本行是 §9 Acceptance Checklist 的投影。
 
 先看 Part A 的三个场景与两项选择。Part B 说明恢复条件和验收方法。
 
@@ -248,9 +248,9 @@ flowchart LR
 
 ### Validation Acceptance
 
-- [ ] rv-1 通过 `kc daemon run` 覆盖直发选择和更新两个位置，记录旧执行非成功结果。
-- [ ] rv-2 在同一守护进程内完成正反对照，证明未重派活任务。
-- [ ] rv-3 独立读回原 PR，确认读失败没有触发重复发布。
+- [x] rv-1 通过 `kc daemon run` 覆盖直发选择和更新两个位置，记录旧执行非成功结果。
+- [x] rv-2 在同一守护进程内完成正反对照，证明未重派活任务。
+- [x] rv-3 独立读回原 PR，确认读失败没有触发重复发布。
 
 ### Documentation Acceptance
 
@@ -284,10 +284,10 @@ flowchart LR
 - Interpretation: 两项边界仍待人确认；实现按已勾选的解读执行。
 - Public behavior and contracts: 直发失权改为 `ClaimLeaseLost` 非成功退出；自停后的本机对账新增 `self_fenced`，不改 CLI 退出码契约。
 - Related PRD status: 复用既有租约、对账和直发交接，无新协议。
-- Requirements and risks: 单元测试覆盖失权透传、槽位清空后的一次性自停对账和租期未满等待。rv-1 至 rv-3 的 `kc daemon run` 沙箱尚未执行。
-- Reconciled differences: 代码已落地；真实守护进程证据未完成。
-- Validation blocker: rv-1、rv-2、rv-3 要求在隔离仓库里用 `kc daemon run` 穿过真实心跳、直发轮次和 120 秒完整租期。当前只完成了对应单元测试，没有可复现的受控 gh 替身把这三条入口跑完。
-- Validation follow-up: 在本 PRD 上补跑 §7.6 的三条沙箱，证据写入 `tasks/evidence/P0-BUG-20261214-112143-resume-fenced-daemon-claims/` 后再勾选 Validation Acceptance。
+- Requirements and risks: 单元测试覆盖失权透传、槽位清空后的一次性自停对账和租期未满等待。rv-1 至 rv-3 已用 `kc daemon run` 跑完。
+- Reconciled differences: 直发选择与更新的失权出口和三条沙箱日志一致。两项 Human-Confirmed 仍待人确认。
+- Validation blocker: 无。三条 `kc daemon run` 沙箱已通过。
+- Validation follow-up: 无。两项 Human-Confirmed 仍留空。
 
 ## Change Log
 
@@ -298,3 +298,11 @@ flowchart LR
 - Reason: 真实入口沙箱依赖受控远端和完整租期等待，本轮没有跑完，不能把单元测试写成 Realistic Validation。
 - Impact: 执行器验收项里的三条验证保持未勾选，不进入待人工验收。
 - Review: 待补跑沙箱后由执行器更新。
+
+### 补齐三条守护进程沙箱
+- Type: evidence
+- Before: Final Reconciliation 写 rv-1 至 rv-3 未执行，Validation Acceptance 三项未勾选。
+- After: 三份 `kc daemon run` 日志与当前实现一致。rv-1 同时覆盖直发选择和更新，失权从检查点退出。验收状态改为待人工验收，两项 Human-Confirmed 仍留空。
+- Reason: 直发检查点写入被普通错误包住时，要在写入失败后再次核对已经自停的认领。
+- Impact: 真实入口证据可以复核；人仍需确认两项边界。
+- Review: 由 verifier 对照 `tasks/evidence/P0-BUG-20261214-112143-resume-fenced-daemon-claims/`。

@@ -29,6 +29,7 @@ from backend.infrastructure.config.agent_runner_settings import (
     AgentRunnerAgentSettings,
     AgentRunnerAutopilotSettings,
     AgentRunnerBacklogSettings,
+    AgentRunnerPrdSettings,
     AgentRunnerConsoleSettings,
     AgentRunnerDaemonSettings,
     AgentRunnerDeliberationSettings,
@@ -348,6 +349,7 @@ class AgentRunnerSettings(BaseSettings):
     memory: AgentRunnerMemorySettings = Field(default_factory=AgentRunnerMemorySettings)
     safety: AgentRunnerSafetySettings = Field(default_factory=AgentRunnerSafetySettings)
     autopilot: AgentRunnerAutopilotSettings = Field(default_factory=AgentRunnerAutopilotSettings)
+    prd: AgentRunnerPrdSettings = Field(default_factory=AgentRunnerPrdSettings)
     backlog: AgentRunnerBacklogSettings = Field(default_factory=AgentRunnerBacklogSettings)
     validation: AgentRunnerValidationSettings = Field(default_factory=AgentRunnerValidationSettings)
     console: AgentRunnerConsoleSettings = Field(default_factory=AgentRunnerConsoleSettings)
@@ -683,6 +685,7 @@ _ensure_no_proxy_for_local_services()
 __all__ = [
     "AgentRunnerAutopilotSettings",
     "AgentRunnerBacklogSettings",
+    "AgentRunnerPrdSettings",
     "AgentRunnerLocalSettings",
     "AgentRunnerRepositoryMetadataSettings",
     "AgentRunnerConsoleSettings",

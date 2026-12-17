@@ -361,6 +361,13 @@ def write_issue_link(
         force: 是否替换已有的 Issue URL。
     """
 
+    absolute_prd_path.write_text(
+        render_issue_link(prd_text, issue_url, force=force), encoding="utf-8"
+    )
+
+
+def render_issue_link(prd_text: str, issue_url: str, *, force: bool = False) -> str:
+    """生成包含工单链接的发布文本，允许本地草稿与合并结果分开保留。"""
     link_line = f"- GitHub Issue: {issue_url}"
     updated_lines: list[str] = []
     link_written = False
@@ -380,7 +387,7 @@ def write_issue_link(
         # 未找到 H1 标题 —— 安全起见前置插入。
         updated_lines.insert(0, link_line)
 
-    absolute_prd_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+    return "\n".join(updated_lines) + "\n"
 
 
 # ---------------------------------------------------------------------------

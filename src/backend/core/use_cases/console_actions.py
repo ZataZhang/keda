@@ -8,8 +8,7 @@
 - ``retry_failed_with_executor``：确认失败调用账本后，保存一次性阶段执行器覆盖并重新排队。
 - ``blocked_continue``：启动一次性 ``kc blocked-continue`` 托管子进程
   （agent 执行耗时长，必须进程隔离，不能在 API 进程内跑）。
-- ``recover_failed_publish``：复用 CLI ``kc recover`` 的既有恢复用例，把已提交
-  但推送/建 PR 失败的发布收尾（不重跑 agent、不产生新提交）。
+- ``recover_failed_publish``：兼容原动作名，复用 CLI ``kc recover`` 恢复执行、发布或监督。
 
 所有动作（含被拒绝与出错的）都写入审计日志。
 """
@@ -53,7 +52,6 @@ from backend.core.use_cases.runtime_failure_diagnosis import (
     diagnose_runtime_failure,
 )
 from backend.core.use_cases.recover_publish import (
-    PublishRecoveryError,
     recover_publish_issue,
 )
 
@@ -362,7 +360,7 @@ def _execute_recover_failed_publish(
     github_client: IGitHubClient,
     process_runner: IProcessRunner,
 ) -> str:
-    """恢复失败的发布：直接调用 CLI ``kc recover`` 背后的同一个用例。
+    """按当前进度恢复任务，直接调用 CLI ``kc recover`` 背后的同一个用例。
 
     PR 正文生成与 CLI 一致地传入内容生成器；生成器工厂只在真的执行恢复时才取，
     避免其他动作无谓地把 engines 装配层拉进调用路径。
@@ -379,10 +377,13 @@ def _execute_recover_failed_publish(
             content_generator=create_content_generator(process_runner, config=context.config),
             repo_id=context.repo_id,
         )
-    except PublishRecoveryError as exc:
+    except RuntimeError as exc:
+        category = getattr(exc, "failure_category", "ownership")
         raise ConsoleActionError(
-            f"Issue #{issue_number} 发布恢复失败（{exc.failure_category}）：{exc}"
+            f"Issue #{issue_number} 任务恢复失败（{category}）：{exc}"
         ) from exc
+    if recovery_result.detail:
+        return f"Issue #{issue_number} {recovery_result.detail} {recovery_result.pr_url}".rstrip()
     reused_suffix = "（复用已有 PR）" if recovery_result.pr_reused else ""
     return (
         f"Issue #{issue_number} 发布已恢复：{recovery_result.pr_url}{reused_suffix}，"

@@ -15,6 +15,10 @@ from backend.core.shared.models.agent_runner import (
     TokenUsage,
 )
 from backend.core.shared.models.publish_stage import PublishStage
+from backend.core.use_cases.agent_runner_session_store import (
+    AgentSessionScope,
+    resolve_resumable_session_id,
+)
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,15 @@ class AgentExecutionRequest:
     fast_merge: bool | None = None
     #: 稳定的仓库 registry id；兼容调用未提供时才回退到 worktree 名。
     repo_id: str | None = None
+
+    def latest_implementation_session(self) -> str | None:
+        """按当前工单、执行器与剩余预算读取最新可续传的实施会话。"""
+        return resolve_resumable_session_id(
+            self.worktree_path,
+            config=self.config,
+            agent_name=self.selected_agent,
+            scope=AgentSessionScope(issue_number=self.issue.number),
+        )
 
     def __post_init__(self) -> None:
         """把 ``fast_merge`` 布尔收进 :attr:`publish_stage`，并回填其派生视图。"""

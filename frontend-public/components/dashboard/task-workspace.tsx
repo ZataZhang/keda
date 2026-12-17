@@ -1,6 +1,8 @@
 "use client"
 import { useState, useEffect, useRef, type ReactNode } from "react"
-import { ChevronDown, ChevronUp, Maximize2, X, Table2, Columns2 } from "lucide-react"
+import { ChevronDown, ChevronUp, Maximize2, RefreshCw, X, Table2, Columns2 } from "lucide-react"
+import { toast } from "sonner"
+import { refreshIssueSnapshot } from "@/lib/api/agentRunner"
 import { Sheet, SheetContent, SheetHeader, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Button } from "@/components/ui/button"
 import { usePersistedBoolean } from "@/lib/console-ui-prefs"
@@ -13,6 +15,8 @@ interface WorkspaceProps {
   summary: RuntimeTaskSummary
   selected: RuntimeTaskEntry | null
   choose: (task: RuntimeTaskEntry | null) => void
+  summaryFailureKey?: string
+  onIssueSynced: (key: string) => Promise<boolean | undefined>
   children: ReactNode
 }
 
@@ -21,13 +25,15 @@ const sizeKey = "iar.console.taskPaneWidth"
 const clamp = (value: number) => Math.max(32, Math.min(50, value))
 
 /** 保留同一列表和筛选状态，窄窗口自动改用原有详情抽屉。 */
-export function TaskWorkspace({ summary, selected, choose, children }: WorkspaceProps) {
+export function TaskWorkspace({ summary, selected, choose, summaryFailureKey, onIssueSynced, children }: WorkspaceProps) {
   const [split, setSplit] = usePersistedBoolean("iar.console.runtimeSplit")
   const [wide, setWide] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [target, setTarget] = useState<{
     key: string
-    invocation: string
+    invocation?: string
+    event?: string
+    top?: number
   } | null>(null)
   const [panel, select] = useState<TaskPanel>("执行过程")
   const [visible, setVisible] = useState<RuntimeTaskEntry[]>([])
@@ -41,6 +47,27 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
   const container = useRef<HTMLDivElement>(null)
   const dismissed = useRef(false)
   const taskId = selected ? runtimeTaskKey(selected) : ""
+  // 手动同步期间仍可切换任务，各自保留加载与失败状态。
+  const [syncs, setSyncs] = useState<Record<string, "pending" | { error: string }>>({})
+  const sync = syncs[taskId]
+  const syncing = sync === "pending"
+  async function syncIssue(task: RuntimeTaskEntry) {
+    const key = runtimeTaskKey(task)
+    setSyncs((current) => ({ ...current, [key]: "pending" }))
+    try {
+      await refreshIssueSnapshot(task.repo_id, task.issue_number)
+      const loaded = await onIssueSynced(key)
+      setSyncs((current) => {
+        const next = { ...current }
+        delete next[key]
+        return next
+      })
+      if (loaded) toast.success(`${task.repo_display_name || task.repo_id} #${task.issue_number} 已同步`)
+    } catch (error) {
+      const message = (error instanceof Error && error.message) || "单条同步失败。"
+      setSyncs((current) => ({ ...current, [key]: { error: message } }))
+    }
+  }
   const previous = useRef("")
   useEffect(() => {
     if (taskId) rememberTask(taskId)
@@ -60,7 +87,8 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
       const view = url.searchParams.get("view")
       if (view === "table" || view === "split") {
         setSplit(view === "split")
-        if (view === "table" && !url.searchParams.has("task")) choose(null)
+        // TaskJump 可能已消费任务编号，仍有面板定位请求时保留该任务。
+        if (view === "table" && !url.searchParams.has("task") && !url.searchParams.has("panel")) choose(null)
       }
       const requested = url.searchParams.get("panel")
       const destinations = new Map<string, TaskPanel>([
@@ -74,14 +102,20 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
       if (destination) {
         setExpanded(requested !== "overview")
         const invocation = url.searchParams.get("invocation")
+        const event = url.searchParams.get("timelineEvent")
+        const top = parseInt(url.searchParams.get("timelineTop") ?? "", 10)
         setTarget(
-          invocation
+          invocation || event
             ? {
                 key: url.searchParams.get("task") ?? url.searchParams.get("logTask") ?? "",
-                invocation,
+                invocation: invocation || undefined,
+                event: event || undefined,
+                top: Number.isFinite(top) && top >= 0 ? top : undefined,
               }
             : null
         )
+        url.searchParams.delete("timelineEvent")
+        url.searchParams.delete("timelineTop")
         url.searchParams.delete("invocation")
         url.searchParams.delete("logTask")
         select(destination)
@@ -170,9 +204,21 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
   }
   const navigation = selected && (
     <div className="flex flex-wrap items-center gap-1 border-b px-4 py-2 text-xs text-muted-foreground">
-      <span className="mr-auto min-w-0 truncate">
+      <span className="min-w-0 flex-1 truncate">
         {selected.repo_display_name || selected.repo_id}　/　Issue #{selected.issue_number}
       </span>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label="同步此任务"
+        title={syncing ? "同步中…" : "同步此任务"}
+        aria-busy={syncing}
+        disabled={syncing}
+        data-testid="dashboard-refresh-selected-issue"
+        onClick={() => void syncIssue(selected)}
+      >
+        <RefreshCw className={syncing ? "motion-safe:animate-spin" : undefined} />
+      </Button>
       <Button
         size="icon-sm"
         variant="ghost"
@@ -204,6 +250,16 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
           </Button>
         </>
       )}
+      {!sync && summaryFailureKey === taskId && (
+        <span role="alert" className="basis-full text-destructive">
+          Issue 已同步，但任务摘要读取失败。暂时保留上次数据，稍后自动重试。
+        </span>
+      )}
+      {typeof sync === "object" && (
+        <span role="alert" className="basis-full break-words text-destructive">
+          同步失败，保留上次数据：{sync.error}
+        </span>
+      )}
     </div>
   )
   const inspector = selected && (
@@ -215,7 +271,7 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
         selected.started_at,
       ])}
       task={selected}
-      invocation={target?.key === runtimeTaskKey(selected) ? target.invocation : undefined}
+      timelineTarget={target?.key === taskId ? target : undefined}
       panel={panel}
       select={select}
     >
@@ -302,7 +358,11 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
             {selected ? (
               <>
                 {navigation}
-                <div key={runtimeTaskKey(selected)} className="min-h-0 flex-1 overflow-auto">
+                <div
+                  data-task-scroll="overview"
+                  key={runtimeTaskKey(selected)}
+                  className="min-h-0 flex-1 overflow-auto"
+                >
                   {inspector}
                 </div>
               </>
@@ -331,7 +391,11 @@ export function TaskWorkspace({ summary, selected, choose, children }: Workspace
               <SheetDescription>任务状态、阶段说明与实时输出</SheetDescription>
             </SheetHeader>
             <div className="pr-10">{navigation}</div>
-            <div key={runtimeTaskKey(selected)} className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div
+              data-task-scroll="timeline"
+              key={runtimeTaskKey(selected)}
+              className="min-h-0 flex-1 overflow-y-auto p-4"
+            >
               {inspector}
             </div>
           </SheetContent>

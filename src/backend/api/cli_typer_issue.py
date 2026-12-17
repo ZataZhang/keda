@@ -139,14 +139,14 @@ def issue_create_command(
         bool | None,
         typer.Option(
             "--publish-prd/--no-publish-prd",
-            help="Publish the PRD before ready (default: on).",
+            help="Publish before ready (default: issue_branch; configure [agent_runner.prd] publish_strategy for base_branch).",
         ),
     ] = None,
     publish_to_issue_branch: Annotated[
         bool,
         typer.Option(
             "--publish-to-issue-branch",
-            help="Publish the PRD to issue-<N> in an isolated Git worktree.",
+            help="Explicitly use the isolated Issue branch, overriding the repository strategy.",
         ),
     ] = False,
     include: Annotated[

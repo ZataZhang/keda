@@ -454,17 +454,19 @@ def test_custom_remote_via_env(tmp_path: Path) -> None:
     assert wt_sha.stdout.strip() == remote_sha
 
 
-def test_env_copy_skips_iar_worktrees_and_node_modules(tmp_path: Path) -> None:
-    """.env files under .iar-worktrees/ and node_modules/ must not leak into new worktrees."""
+def test_env_copy_skips_managed_worktrees_and_node_modules(tmp_path: Path) -> None:
+    """新旧任务工作树和 node_modules 中的环境文件都不能复制到新工作树。"""
     local_path = tmp_path / "local"
     local_repo = _git_init(local_path)
     _commit(local_repo, "initial")
 
     (local_path / ".env").write_text("ROOT_ENV=1\n", encoding="utf-8")
 
-    iar_issue_worktree_path = local_path / ".iar-worktrees" / "issue-7"
-    iar_issue_worktree_path.mkdir(parents=True)
-    (iar_issue_worktree_path / ".env").write_text("IAR_ENV=1\n", encoding="utf-8")
+    managed_roots = (".kc-worktrees", ".iar-worktrees")
+    for directory_name in managed_roots:
+        issue_path = local_path / directory_name / "issue-7"
+        issue_path.mkdir(parents=True)
+        (issue_path / ".env").write_text("TASK_ENV=1\n", encoding="utf-8")
 
     node_modules_package_path = local_path / "frontend" / "node_modules" / "some-pkg"
     node_modules_package_path.mkdir(parents=True)
@@ -483,7 +485,8 @@ def test_env_copy_skips_iar_worktrees_and_node_modules(tmp_path: Path) -> None:
     assert copied_root_env_path.is_file()
     assert copied_root_env_path.read_text(encoding="utf-8") == "ROOT_ENV=1\n"
 
-    assert not (worktree_path / ".iar-worktrees").exists()
+    for directory_name in managed_roots:
+        assert not (worktree_path / directory_name).exists()
     assert not (worktree_path / "frontend" / "node_modules").exists()
 
 

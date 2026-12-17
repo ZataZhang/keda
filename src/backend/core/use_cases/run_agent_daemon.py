@@ -592,6 +592,7 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                             clock=loop_clock,
                             content_generator=content_generator,
                             labels_config=context.config.labels,
+                            publication_config=context.config,
                             memory_enabled=context.config.memory.enabled,
                             agents=context.config.agents,
                         )

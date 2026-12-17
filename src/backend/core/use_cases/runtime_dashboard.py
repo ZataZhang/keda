@@ -61,6 +61,7 @@ from backend.core.use_cases.runtime_task_observation import (
     RuntimeObservationContext,
     parse_runtime_timestamp,
     reconcile_runtime_task,
+    reconcile_workflow_checks,
     reconcile_newer_claim,
     resolve_blocking_reason,
 )
@@ -535,6 +536,7 @@ def _snapshot_task(
         last_outcome=run_record.outcome if run_record else None,
         last_error_summary=last_error_summary,
         prd_path=prd_path,
+        published_prd_url=issue_entry.get("published_prd_url"),
         labels=labels,
         label_colors=issue_entry.get("label_colors") or {},
         anomaly_types=anomaly_types,
@@ -1041,6 +1043,7 @@ def build_runtime_task_summary(
             for task in tasks
         ]
 
+    tasks = reconcile_workflow_checks(tasks, run_history_store, unavailable_sources)
     tasks = [
         reconcile_newer_claim(
             task,

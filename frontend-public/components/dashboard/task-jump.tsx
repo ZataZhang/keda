@@ -25,10 +25,13 @@ export function TaskJump({
       setView("runtime")
       choose(task)
     } else toast.info("当前任务快照未包含该任务。")
-    if (task && url.searchParams.has("invocation")) url.searchParams.set("logTask", key)
+    if (task && (url.searchParams.has("invocation") || url.searchParams.has("timelineEvent")))
+      url.searchParams.set("logTask", key)
     if (!task) {
       url.searchParams.delete("panel")
       url.searchParams.delete("invocation")
+      url.searchParams.delete("timelineEvent")
+      url.searchParams.delete("timelineTop")
     }
     url.searchParams.delete("task")
     window.history.replaceState(null, "", url)

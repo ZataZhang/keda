@@ -1,5 +1,5 @@
 "use client"
-import { useResource, revisionLabel } from "./workflow-data"
+import { flowKey, runKey, useResource, revisionLabel } from "./workflow-data"
 import { fetchWorkflowRunDetail } from "@/lib/api/workflows"
 import { formatLocalDateTime } from "@/lib/utils"
 import { NativeSelect } from "@/components/ui/native-select"
@@ -81,7 +81,7 @@ export function VersionComparison({
 }) {
   const { params, update, repo } = useDirectoryRoute()
   const matching = runs.filter(
-    (run) => run.workflow_id === flow.id && (!repo || run.repository_id === repo)
+    (run) => runKey(run) === flowKey(flow) && (!repo || run.repository_id === repo)
   )
   const base = matching.find((run) => run.run_id === params.get("base")) ?? matching[0]
   const targets = matching.filter((run) => run.repository_id === base?.repository_id && run !== base)

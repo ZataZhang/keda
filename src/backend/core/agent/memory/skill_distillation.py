@@ -10,6 +10,7 @@ from pathlib import Path
 
 from backend.core.agent.memory.protocols import ISkillStore, SkillRecord
 from backend.core.shared.models.agent_runner import IssueSummary, MemoryConfig
+from backend.core.shared.security.visible_text import redact_sensitive_values
 
 _logger = logging.getLogger(__name__)
 
@@ -30,20 +31,6 @@ _REQUIRED_SECTIONS = (
     "Verification",
     "Pitfalls",
     "Evidence",
-)
-_SECRET_ASSIGNMENT_PATTERN = re.compile(
-    r"(?i)['\"]?([a-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|"
-    r"authorization|token|password|passwd|secret|private[_-]?key)[a-z0-9_.-]*)['\"]?"
-    r"(\s*[:=]\s*)"
-    r"(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
-)
-_BEARER_CREDENTIAL_PATTERN = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
-_COMMON_TOKEN_PATTERN = re.compile(
-    r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|"
-    r"github_pat_[A-Za-z0-9_]{16,}|AIza[A-Za-z0-9_-]{30,}|(?:AKIA|ASIA)[A-Z0-9]{16})\b"
-)
-_PRIVATE_KEY_BLOCK_PATTERN = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----"
 )
 
 
@@ -110,22 +97,22 @@ def build_skill_distillation_prompt(evidence: SkillDistillationEvidence) -> str:
         "## Evidence\n<指出哪些观测支持上述方法；不要使用 Issue 编号>",
         "",
         "<Issue title>",
-        _bound_source_text(_redact_sensitive_values(issue.title), 500),
+        _bound_source_text(redact_sensitive_values(issue.title), 500),
         "",
         "<Issue body>",
-        _bound_source_text(_redact_sensitive_values(issue.body), 5_000),
+        _bound_source_text(redact_sensitive_values(issue.body), 5_000),
         "",
         "<Attempt history>",
-        _bound_source_text(_redact_sensitive_values(evidence.attempt_history), 12_000),
+        _bound_source_text(redact_sensitive_values(evidence.attempt_history), 12_000),
         "",
         "<Final solution recorded by the runner>",
-        _bound_source_text(_redact_sensitive_values(evidence.final_solution), 4_000),
+        _bound_source_text(redact_sensitive_values(evidence.final_solution), 4_000),
         "",
         "<Committed change evidence>",
-        _bound_source_text(_redact_sensitive_values(evidence.change_evidence), 24_000),
+        _bound_source_text(redact_sensitive_values(evidence.change_evidence), 24_000),
         "",
         "<Verification results>",
-        _bound_source_text(_redact_sensitive_values(evidence.verification_evidence), 3_000),
+        _bound_source_text(redact_sensitive_values(evidence.verification_evidence), 3_000),
         "",
         "<Configured agent fallback order>",
         ", ".join(evidence.agent_fallback_order) or "No explicit fallback order configured.",
@@ -135,18 +122,10 @@ def build_skill_distillation_prompt(evidence: SkillDistillationEvidence) -> str:
             [
                 "",
                 "<Existing draft to refine>",
-                _bound_source_text(_redact_sensitive_values(evidence.previous_draft), 8_000),
+                _bound_source_text(redact_sensitive_values(evidence.previous_draft), 8_000),
             ]
         )
     return "\n".join(sections).strip()
-
-
-def _redact_sensitive_values(source_text: str) -> str:
-    """清除常见凭据后再把 Issue 或代码证据交给生成器。"""
-    source_text = _PRIVATE_KEY_BLOCK_PATTERN.sub("[REDACTED PRIVATE KEY]", source_text)
-    source_text = _BEARER_CREDENTIAL_PATTERN.sub(r"\1 [REDACTED]", source_text)
-    source_text = _SECRET_ASSIGNMENT_PATTERN.sub(r"\1\2[REDACTED]", source_text)
-    return _COMMON_TOKEN_PATTERN.sub("[REDACTED]", source_text)
 
 
 def _bound_source_text(source_text: str, max_chars: int) -> str:
@@ -182,7 +161,7 @@ def distill_skill(
         return None
     if not issue.title or not generated_body.strip():
         return None
-    safe_generated_body = _redact_sensitive_values(generated_body).strip()
+    safe_generated_body = redact_sensitive_values(generated_body).strip()
     if safe_generated_body == "INSUFFICIENT_EVIDENCE":
         return None
 

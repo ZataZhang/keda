@@ -112,6 +112,7 @@ export type ActiveVerifier = {
 };
 
 export type IssueMonitoringSnapshot = {
+  published_prd_url?: string | null;
   number: number;
   title: string;
   url: string;
@@ -368,6 +369,7 @@ export type InvocationNode = {
 export type RunInvocationDetailEntry = {
   node_identity?: InvocationNode | null;
   token_usage?: TokenUsageTotals | null;
+  session_usage_count?: number | null;
   reasoning_tokens?: number | null;
   session_id?: string | null;
   exit_code?: number | null;
@@ -1156,7 +1158,7 @@ export type WorkflowDefinitionView = {
 /** 定义读取接口返回的来源和内容。 */
 export type WorkflowDefinitionEntry = {
   definition: WorkflowDefinitionView;
-  source: "builtin" | "repository";
+  source: "builtin" | "repository" | "system";
 };
 
 /** 能力目录中的输入、输出和恢复语义。 */
@@ -1174,6 +1176,8 @@ export type WorkflowCapabilityEntry = {
 
 /** 持久化工作流运行详情。 */
 export type WorkflowRunSummary = {
+  display_issue_number?: number | null;
+  frozen_definition?: WorkflowDefinitionView;
   run_id: string;
   repository_id: string;
   issue_number: number | null;
@@ -1183,8 +1187,19 @@ export type WorkflowRunSummary = {
 };
 
 export type WorkflowRunDetail = {
+  children?: {
+    run_id: string;
+    workflow_id: string;
+    state: string;
+    node_id: string | null;
+    node_name: string | null;
+    activation: number | null;
+    completed: number;
+  }[];
   invocations?: RunInvocationDetailEntry[] | null;
   run: {
+    display_issue_number?: number | null;
+    trigger_inputs?: { parent_run_id?: string };
     run_id: string;
     repository_id: string;
     issue_number: number | null;
@@ -1837,12 +1852,13 @@ export type RuntimeTaskEntry = {
   /** 等待原因来自最近监督动作与当前标签；缺失时保守显示待再次检查。 */
   dependency_issues?: number[];
   dependency_sequence?: "via-main" | "stack" | null;
-  waiting_reason?: "queued" | "dependency" | "human_review" | "ci" | "ci_recheck" | "claim_sync" | "recheck" | null;
+  waiting_reason?: "queued" | "dependency" | "human_review" | "ci" | "ci_recheck" | "claim_sync" | "recheck" | "needs_reconciliation" | null;
   repo_id: string;
   issue_number: number;
   task_key: string;
   repo_display_name: string | null;
   issue_title: string | null;
+  published_prd_url?: string | null;
   issue_url: string | null;
   /** 已开 PR 的网页链接；尚未开 PR 或旧响应缺少该字段时为 null。 */
   pr_url?: string | null;

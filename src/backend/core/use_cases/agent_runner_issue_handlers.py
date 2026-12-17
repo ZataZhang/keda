@@ -35,7 +35,11 @@ from backend.core.use_cases.agent_runner_blocked_claim import (
     _release_blocked_claim_lock,
     worktree_claim_lock_path,
 )
-from backend.core.use_cases.agent_runner_claim_arbitration import arbitrate_first_claim
+from backend.core.use_cases.agent_runner_claim_arbitration import (
+    ClaimArbitrationLost,
+    ClaimBid,
+    arbitrate_first_claim,
+)
 from backend.core.use_cases.agent_onboarding import assert_run_gate
 from backend.core.use_cases.agent_runner_direct_pr_label import (
     PublishStageDecision,
@@ -83,6 +87,7 @@ from backend.core.use_cases.agent_runner_validation import (
     ValidationEvidenceError,
 )
 from backend.core.use_cases.agent_runner_workflow import (
+    claim_blocked_issue,
     transition_issue_workflow_state,
 )
 from backend.core.use_cases.agent_runner_worktree_branch import _ensure_worktree_branch
@@ -267,6 +272,7 @@ def _claim_recovery(
     *,
     agent: str,
     cleanup_only: bool = False,
+    existing_bid: ClaimBid | None = None,
 ) -> PublishStageDecision | None:
     """先核对已发布的直发轮次，再为确需继续的工作仲裁认领。"""
     if not target.expected_branch:
@@ -274,7 +280,8 @@ def _claim_recovery(
     return resolve_recovery_selection(
         RecoverySelectionRequest(
             selection=selection,
-            claim=lambda: arbitrate_first_claim(
+            claim=lambda: existing_bid
+            or arbitrate_first_claim(
                 issue_number=selection.issue.number,
                 github_client=selection.github_client,
                 config=selection.config,
@@ -302,6 +309,7 @@ def run_blocked_graph(
     process_runner: IProcessRunner,
     content_generator: IContentGenerator | None = None,
     marker: ReviewEventMarker,
+    on_claimed: Callable[[], None] | None = None,
     on_attempt_recorded: Callable[[AttemptResult, list[AttemptResult]], None] | None = None,
     on_agent_usage: Callable[[str, str, TokenUsage], None] | None = None,
     publish_stage: PublishStage = PublishStage.NORMAL,
@@ -323,6 +331,7 @@ def run_blocked_graph(
         github_client: GitHub 客户端
         process_runner: 进程运行器
         content_generator: 可选的 AI 内容生成器
+        on_claimed: 工作树和工单均认领成功后登记本次执行。
         marker: blocked_resolution_requested 事件标记
         repo_id: 稳定的仓库 registry id，用于短期记忆分区。
         publish_stage: 发布档位：FAST / DIRECT 跳过 Phase 4.5 的 RV 重跑与 verifier；
@@ -350,17 +359,17 @@ def run_blocked_graph(
     # 定位 worktree 并确认分支
     worktree_path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
     expected_branch = resolve_issue_branch(repo_path, issue, worktree_path=worktree_path)
-    _ensure_worktree_branch(worktree_path, expected_branch, issue, config, process_runner)
-    current_branch = get_current_branch(worktree_path, process_runner)
-    if current_branch != expected_branch:
-        raise RuntimeError(
-            f"Blocked resolution aborted: on branch {current_branch}, expected {expected_branch}"
-        )
-
     # 原子锁：防止多个 runner 同时处理同一个 blocked Issue 的 worktree
     lock_path = worktree_claim_lock_path(worktree_path)
     _acquire_blocked_claim_lock(lock_path, issue.number)
     try:
+        _ensure_worktree_branch(worktree_path, expected_branch, issue, config, process_runner)
+        current_branch = get_current_branch(worktree_path, process_runner)
+        if current_branch != expected_branch:
+            raise RuntimeError(
+                f"Blocked resolution aborted: on branch {current_branch}, expected {expected_branch}"
+            )
+
         stage_decision = None
         pre_verifier_publication = None
         continuation_prompt = ""
@@ -368,6 +377,13 @@ def run_blocked_graph(
 
         def claim() -> str:
             nonlocal stage_decision, issue, publish_stage
+            blocked_claim = claim_blocked_issue(github_client, issue.number, config, selected_agent)
+            if blocked_claim is None:
+                raise ClaimArbitrationLost("解除阻塞时工单已由其他执行器接手或不再可执行。")
+            snapshot, bid = blocked_claim
+            issue = _adopt_fresh_issue_snapshot(snapshot, issue)
+            if on_claimed is not None:
+                on_claimed()
             target = DeliveryTarget(issue, worktree_path, repo_id, current_branch)
             stage_decision = _claim_recovery(
                 PublishStageSelectionRequest(
@@ -376,6 +392,7 @@ def run_blocked_graph(
                 target,
                 process_runner,
                 agent=selected_agent,
+                existing_bid=bid,
                 cleanup_only=False,
             )
             if stage_decision is None:
@@ -573,10 +590,6 @@ def run_delivery_graph(
             if fresh.state.upper() != "OPEN" or any(
                 label.startswith("kc:workflow/") for label in fresh.labels
             ):
-                from backend.core.use_cases.agent_runner_claim_arbitration import (
-                    ClaimArbitrationLost,
-                )
-
                 raise ClaimArbitrationLost("工单状态或工作流标签已变化，本次不认领。")
         # 步骤 1: 声明 Issue —— 真 CAS：先投递认领标记，回读后确认最早认领者才切 running。
         # 落败方不碰标签、worktree 或 agent，由派发层按 skip 处理。
@@ -865,6 +878,7 @@ def run_publication_recovery_graph(
     publish_stage: PublishStage = PublishStage.NORMAL,
     stage_selection: PublishStageSelection | None = None,
     cleanup_only: bool = False,
+    on_claimed: Callable[[], None] | None = None,
     repo_id: str | None = None,
     **kwargs: object,
 ) -> None:
@@ -883,6 +897,7 @@ def run_publication_recovery_graph(
         content_generator: 可选的 AI 内容生成器
         publish_stage: 发布档位：FAST / DIRECT 跳过发布前的最终 RV / verifier 复核；
             PRD_AUTO_MERGE 仍重跑 RV，只跳过 verifier。
+        on_claimed: 恢复图成功取得执行权后登记本次执行。
         cleanup_only: 仅补既有 PR 交接；关联失效时拒绝转成普通发布。
         repo_id: 稳定仓库标识（Issue #278），透传给恢复发布路径做 verdict
             发布守卫与 PR 后监督的人工接管闸门检查。
@@ -918,6 +933,8 @@ def run_publication_recovery_graph(
                 agent=selected_agent,
                 cleanup_only=cleanup_only,
             )
+            if on_claimed is not None:
+                on_claimed()
             if stage_decision is None:
                 return "closed"
             issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)

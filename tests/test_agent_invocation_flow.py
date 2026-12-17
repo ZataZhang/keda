@@ -53,6 +53,7 @@ from backend.core.use_cases.agent_invocation_tracing import (
     OUTCOME_ERROR,
     OUTCOME_OK,
     OUTCOME_TIMEOUT,
+    PHASE_FIX,
     PHASE_IMPLEMENTATION,
     PHASE_REVIEW,
     RETRY_REASON_TRANSIENT,
@@ -213,6 +214,7 @@ class _InvocationRunHarness:
         self,
         *,
         phase: str = PHASE_IMPLEMENTATION,
+        session_phase: str | None = None,
         profile: str = AGENT_PROFILE_RUN,
         prompt: str = "implement the thing",
         model_selection: ModelSelection | None = None,
@@ -250,6 +252,7 @@ class _InvocationRunHarness:
                     transient_retry_attempts=transient_retry_attempts,
                     model_selection=model_selection,
                     invocation_phase=phase,
+                    session_phase=session_phase,
                     invocation_attempt=1,
                 )
 
@@ -532,6 +535,31 @@ class TestFailuresAndTimeoutsRecordOutcome:
         assert details[2]["resumed_session_id"] == "sess-timeout"
         assert details[3]["outcome"] == OUTCOME_OK
 
+    def test_timeout_resume_rejected_restores_task(self, tmp_path: Path) -> None:
+        """超时后续传没起跑，第三次进程拿到完整原任务。"""
+        harness = _InvocationRunHarness(
+            tmp_path, script_body=_silent_script_body(), name="timeout-rejected"
+        )
+
+        class RejectResume(_TimeoutSessionRunner):
+            def run(self, command, *, timeout=None):
+                if not self.calls:
+                    return super().run(command, timeout=timeout)
+                self.calls.append(list(command))
+                return CommandResult(
+                    command=tuple(command),
+                    return_code=1 if "--resume" in command else 0,
+                    stdout="",
+                    stderr="",
+                )
+
+        process_runner = RejectResume(succeed_after_resume=False)
+        harness.invoke(timeout_seconds=7, process_runner=process_runner)
+        first, resume, fresh = process_runner.calls
+        assert "execution timeout" in resume[-1]
+        assert "--resume" not in fresh
+        assert fresh[-1] == first[-1] == "implement the thing"
+
     def test_timeout_resume_budget_stops_repeated_timeouts(self, tmp_path: Path) -> None:
         harness = _InvocationRunHarness(
             tmp_path,
@@ -551,7 +579,10 @@ class TestFailuresAndTimeoutsRecordOutcome:
             OUTCOME_TIMEOUT,
         ]
 
-    def test_timeout_resume_budget_survives_session_id_rotation(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("phase", [PHASE_IMPLEMENTATION, PHASE_FIX])
+    def test_timeout_resume_budget_survives_session_id_rotation(
+        self, tmp_path: Path, phase
+    ) -> None:
         harness = _InvocationRunHarness(
             tmp_path,
             script_body=_silent_script_body(),
@@ -563,9 +594,15 @@ class TestFailuresAndTimeoutsRecordOutcome:
         )
 
         with pytest.raises(subprocess.TimeoutExpired):
-            harness.invoke(timeout_seconds=7, process_runner=process_runner)
+            harness.invoke(
+                timeout_seconds=7,
+                process_runner=process_runner,
+                phase=phase,
+                session_phase=PHASE_IMPLEMENTATION,
+            )
 
         assert len(process_runner.calls) == 2
+        assert all(event.phase == phase for event in harness.events())
         record = load_agent_session_record(harness.worktree, "claude")
         assert record is not None
         assert record.session_id == "sess-timeout-1"
@@ -604,3 +641,58 @@ class TestFailuresAndTimeoutsRecordOutcome:
         with pytest.raises(subprocess.CalledProcessError):
             harness.invoke(transient_retry_attempts=0)
         assert len(harness.events()) == 2
+
+
+def test_custom_usage_persists_before_cli_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """过滤前的原始事件进入调用账本，删除规则后仍能由新进程查询。"""
+    import sys
+    from datetime import datetime, timezone
+
+    from backend.core.shared.interfaces.runner_console import PrdLifecycleRunRecord
+    from backend.infrastructure.agent_usage_rules import save_rule, usage_template
+
+    config = tmp_path / "config.toml"
+    monkeypatch.setenv("KEDACODE_CONFIG", str(config))
+    script = """import json
+for a,b,c in [(18,3,8),(7,2,2)]:
+    print(json.dumps({"type":"step.done","model":"demo-v1","usage":{"in":a,"out":b,"hit":c,"write":0,"think":1}}))
+print(json.dumps({"type":"result","result":"OK","usage":{"input_tokens":999,"output_tokens":42}}))
+"""
+    harness = _InvocationRunHarness(tmp_path, script_body=script)
+    config.write_text(
+        f"[agent_runner.console]\nhistory_db_path={json.dumps(str(harness.db_path))}\n",
+        encoding="utf-8",
+    )
+    save_rule("claude", usage_template("stdout-jsonl"))
+    harness.store.upsert_lifecycle_run(
+        PrdLifecycleRunRecord(
+            run_id="usage-cli",
+            repo_id=_REPO_ID,
+            prd_path="tasks/example.md",
+            issue_number=_ISSUE_NUMBER,
+            trigger="cli_run",
+            started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            finished_at=None,
+            outcome="running",
+            history_complete=True,
+        )
+    )
+    harness.invoke()
+    save_rule("claude", None)
+    detail = harness.details()[-1]
+    assert detail["usage_observation"]["matched"] == 2
+    assert detail["token_usage"]["input_tokens"] == 15
+    assert detail["reasoning_tokens"] == 2
+    binary = Path(sys.executable).with_name("kc.exe" if sys.platform == "win32" else "kc")
+    query = subprocess.run(
+        [str(binary), "tokens", "--repo-id", _REPO_ID, "--issue", str(_ISSUE_NUMBER), "--json"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=20,
+    )
+    totals = json.loads(query.stdout)["token_usage"]["by_agent"]["claude"]
+    assert (totals["usage_count"], totals["total_tokens"]) == (1, 30)

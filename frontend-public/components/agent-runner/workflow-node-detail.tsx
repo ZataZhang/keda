@@ -1,5 +1,7 @@
 "use client"
 
+import {Suspense} from "react"
+import {TimelineReturn} from "@/components/workflows/timeline-return"
 import Link from "next/link"
 import type {
   WorkflowCapabilityEntry,
@@ -43,6 +45,7 @@ export function WorkflowNodeDetail({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="w-full overflow-y-auto sm:max-w-xl">
         <SheetHeader>
+          <Suspense><div className="empty:hidden"><TimelineReturn/></div></Suspense>
           <SheetTitle>{node.name}</SheetTitle>
           <SheetDescription>
             {definition.id} · {node.kind} · {node.id} · revision {definition.revision}

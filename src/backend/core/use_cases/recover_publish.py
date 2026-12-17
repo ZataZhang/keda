@@ -875,10 +875,110 @@ def recover_publish_issue(
             raise PublishRecoveryError(
                 f"Could not read Issue #{request.issue_number}: {exc}"
             ) from exc
+        from backend.core.shared.models.agent_runner import RepositoryRunContext
+        from backend.core.use_cases.agent_runner_issue_control import autopilot_hold_blocks
+        from backend.core.use_cases.agent_runner_workflow import (
+            workflow_state_labels,
+            LEGACY_REVIEW_LABEL,
+        )
+        from backend.core.use_cases.issue_recovery import IssueRecovery
+        from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+
+        labels = set(recovery_issue.labels).intersection(workflow_state_labels(config))
+        if request.supervision_run_id and labels != {config.labels.supervising}:
+            raise PublishRecoveryError("监督状态已变化，已取消自动恢复。")
+        reviewed = labels in ({config.labels.review}, {LEGACY_REVIEW_LABEL})
+        if recovery_issue.state.lower() == "closed" or (repo_id and reviewed):
+            return PublishRecoveryResult(
+                request.issue_number, "", "", "", False, detail="任务已关闭或移交审核，无需恢复。"
+            )
+        if labels == {config.labels.ready}:
+            return PublishRecoveryResult(
+                request.issue_number, "", "", "", False, detail="任务已经排队，无需重复恢复。"
+            )
+        if len(labels) > 1 or config.labels.blocked in labels:
+            raise PublishRecoveryError("任务状态冲突或已阻塞，请先核对状态。")
+        routed = bool(labels.intersection({config.labels.running, config.labels.supervising}))
+        if labels == {config.labels.running}:
+            from backend.core.use_cases.agent_runner_direct_pr_round import (
+                has_readonly_direct_pr_cleanup,
+            )
+
+            if has_readonly_direct_pr_cleanup(github_client, recovery_issue):
+                routed = False
+        if routed and not repo_id:
+            raise PublishRecoveryError("恢复执行需要明确的仓库标识。")
+        if repo_id and autopilot_hold_blocks(repo_id=repo_id, issue_number=request.issue_number):
+            raise PublishRecoveryError("任务已由人工接管，停止自动恢复。")
+        retry_implementation = False
+        if repo_id:
+            store = create_workflow_run_store()
+            latest = store.latest_issue_workflow(repo_id, request.issue_number)
+            if any(
+                run.issue_number == request.issue_number
+                and not (
+                    labels == {config.labels.supervising}
+                    and latest == run
+                    and run.workflow_id == "pr-supervision"
+                    and run.selection_source == "publication_recovery"
+                    and run.state == "needs_reconciliation"
+                )
+                for run in store.list_active_runs(repo_id)
+            ):
+                raise PublishRecoveryError("已有活动工作流或未核对的外部操作，请先检查原运行。")
+            if (
+                latest
+                and latest.workflow_id == "pr-supervision"
+                and config.labels.supervising not in labels
+            ):
+                raise PublishRecoveryError(
+                    "原 PR 已进入监督，当前标签不匹配，停止恢复以免再次发布。"
+                )
+            if (
+                latest
+                and labels == {config.labels.failed}
+                and latest.workflow_id == "delivery"
+                and latest.state == "failed"
+            ):
+                failed_steps = [
+                    step for step in store.list_executions(latest.run_id) if step.state == "failed"
+                ]
+                retry_implementation = (
+                    latest.selection_source == "builtin_default"
+                    and len(failed_steps) == 1
+                    and failed_steps[0].node_id == "implement"
+                )
+                if not retry_implementation and not any(
+                    step.node_id in {"publish", "existing"} for step in failed_steps
+                ):
+                    raise PublishRecoveryError("上次交付未进入发布阶段，请核对失败节点。")
+                routed = routed or retry_implementation
         worktree_path = resolve_existing_worktree(repo_path, recovery_issue, config, process_runner)
         lock_path = worktree_claim_lock_path(worktree_path)
         _acquire_blocked_claim_lock(lock_path, request.issue_number)
         try:
+            if routed and repo_id:
+                recovery = IssueRecovery(
+                    RepositoryRunContext(repo_id, repo_id, repo_path, config),
+                    github_client,
+                    process_runner,
+                )
+                try:
+                    if request.expected_branch:
+                        validate_branch_safety(
+                            worktree_path=worktree_path,
+                            issue_number=request.issue_number,
+                            config=config,
+                            process_runner=process_runner,
+                            expected_branch=request.expected_branch,
+                        )
+                    if config.labels.running in labels or retry_implementation:
+                        return recovery.recover_running(recovery_issue)
+                    return recovery.resume_supervision(
+                        recovery_issue, worktree_path, request.supervision_run_id
+                    )
+                except Exception as exc:
+                    raise PublishRecoveryError(str(exc), failure_category="resume") from exc
             return _recover_publish_issue_owned(
                 request=request,
                 repo_path=repo_path,

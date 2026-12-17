@@ -22,7 +22,6 @@ from backend.core.shared.models.agent_runner import (
 from backend.core.use_cases.agent_runner_check_result import (
     CheckActionDirective,
     CheckFailureInput,
-    CheckFailureSnapshot,
     CheckFailureHistory,
     assess_check_failure,
 )
@@ -43,6 +42,7 @@ from backend.core.use_cases.run_agent_once import (
 )
 
 if TYPE_CHECKING:
+    from backend.core.use_cases.agent_runner_validation import ValidationCommandFailure
     from backend.core.use_cases.run_agent_execution_loop import AgentExecutionRequest
 
 
@@ -236,20 +236,42 @@ def _handle_external_check_failure(
         _record_human_action_required(context, assessment.directive, failure_phase)
 
 
-def _observe_validation_timeout(
+def _record_missing_commit(
+    context: _AttemptRecordContext, has_uncommitted: bool, results: list[CommandResult]
+) -> FailureType:
+    """按原基线记录无产出或提交代理处理后仍无提交的尝试。"""
+    before_sha = context.request.before_sha
+    failure_type = classify_failure(
+        before_sha=before_sha,
+        after_sha=before_sha,
+        has_uncommitted=has_uncommitted,
+        agent_result=CommandResult(("",), 0, "", ""),
+        verification_results=results,
+        exc=None,
+    )
+    context.attempt_phases.mark_failure_phase("agent")
+    _record_attempt(
+        context,
+        failure_type=failure_type,
+        detail="Agent produced no git commits.",
+    )
+    return failure_type
+
+
+def _observe_validation_progress(
     context: _AttemptRecordContext,
     history: CheckFailureHistory,
-    snapshot: CheckFailureSnapshot | None,
-    failure: Exception,
+    failure: ValidationCommandFailure,
+    stalled_after: int,
 ) -> None:
-    """给延迟恢复保留第三次实跑，连续无进展后进入既有停滞诊断。"""
+    """按复验节点的连续失败阈值进入停滞诊断，输入发生变化时重新计数。"""
     assert_active_runner_claim_owned()
     phase = "rv_reexec"
-    streak = history.observe_timing((phase, context.attempt_index), snapshot)
-    if streak >= 3:
+    streak = history.observe_timing((phase, context.attempt_index), failure.progress_snapshot)
+    if streak >= stalled_after:
         directive = CheckActionDirective(
             "recovery_stalled",
-            f"相同验收项连续 {streak} 次超时，代码和验收脚本未变化。",
+            f"相同验收项连续 {streak} 次{'超时' if failure.only_timeouts else '以相同输出失败'}，代码和验收脚本未变化。",
             "核对服务可用性和验收命令的退出条件，按最新证据选择恢复路径。",
         )
         _record_recovery_stalled(context, directive, phase, str(failure))

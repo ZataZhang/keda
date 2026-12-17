@@ -37,8 +37,7 @@ from backend.core.use_cases.agent_runner_orchestration_models import (
     RunOnceRequest,
 )
 from backend.core.use_cases.agent_runner_orchestration_routing import (
-    _IssueRoutingContext,
-    _mirror_to_console,
+    issue_routing_context,
     _process_routed_issue,
 )
 from backend.core.use_cases.agent_runner_workflow import issue_matches_claim_authors
@@ -130,7 +129,6 @@ def run_queue_pass(request: RunOnceRequest) -> int:
     max_issues = request.max_issues
     github_client = request.github_client
     process_runner = request.process_runner
-    content_generator = request.content_generator
     run_history_store = request.run_history_store
     run_trigger = request.run_trigger
     repo_id = request.repo_id
@@ -502,39 +500,13 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                     )
         return 0
 
-    process_kwargs = {
-        "repo_path": repo_path,
-        "config": config,
-        "agent": agent,
-        "content_generator": content_generator,
-        "run_history_store": run_history_store,
-        "loop_state_store": request.loop_state_store,
-        "run_trigger": run_trigger,
-        "effective_repo_id": effective_repo_id,
-        "publish_stage": request.publish_stage,
-        "prd_target": request.prd_target,
-        "takeover_requested": request.takeover_requested,
-        "aggregate_pr": request.aggregate_pr,
-    }
-
     # 串行（并行上限 1）时只有一个 Issue 在跑，它的输出同时镜像到启动终端；每个
     # Issue 的可见输出都落到 ``logs/agent-runner/issues/<repo_id>/`` 下的 per-Issue
     # 文件，行首带 ``[HH:MM:SS]``（Issue #223）。并行时输出分流到实时看板的独立列，
     # 互不交错。观测上下文绑在 contextvar 上，每个线程的调用身份天然隔离。
     is_serial = concurrency <= 1
     active_view = NoOpRunnerLiveView() if is_serial else (output_view or NoOpRunnerLiveView())
-    routing = _IssueRoutingContext(
-        effective_repo_id=effective_repo_id,
-        log_base=request.log_base or repo_path / "logs",
-        output_view=active_view,
-        console_sink=_mirror_to_console if is_serial else None,
-        github_client=github_client,
-        process_runner=process_runner,
-        run_history_store=run_history_store,
-        progress_callback=request.progress_callback,
-        process_kwargs=process_kwargs,
-        request=request,
-    )
+    routing = issue_routing_context(request, active_view, mirror=is_serial)
     process_routed = partial(_process_routed_issue, routing=routing)
 
     # daemon 补位模式：提交到常驻执行名单后立即返回，下一次轮询再清理与补位。

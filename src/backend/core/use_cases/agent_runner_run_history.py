@@ -44,6 +44,7 @@ __all__ = [
     "append_run_record",
     "load_run_attempt_details",
     "load_run_invocation_details",
+    "load_workflow_steps",
     "load_run_executor_summaries",
     "load_issue_attempt_trail",
 ]
@@ -288,6 +289,30 @@ def load_run_attempt_details(
     return matching_attempts
 
 
+def load_workflow_steps(
+    store: IRunHistoryStore | None, window: RunAttemptWindow
+) -> list[dict[str, object]] | None:
+    """仅按明确的工作流会话查询节点，禁止按工单号回捞旧运行。
+
+    Args:
+        store: 当前运行账本。
+        window: 详情页请求的运行身份。
+
+    Returns:
+        节点记录；来源不可用时返回空值，保留独立的 AI 调用读取结果。
+    """
+    key = window.invocation_run_id
+    if not key or not key.startswith("workflow:") or store is None:
+        return []
+    try:
+        return store.workflow_steps(
+            window.repo_id, window.issue_number, key.removeprefix("workflow:")
+        )
+    except Exception as exc:  # noqa: BLE001 - 工作流观测不可用时保留调用明细。
+        _logger.warning("读取工作流节点失败：%s", exc)
+        return None
+
+
 def load_run_invocation_details(
     *,
     run_history_store: IRunHistoryStore | None,
@@ -370,6 +395,22 @@ def _load_run_invocation_timelines(
     if run_history_store is None or not lookups:
         return [[] for _ in run_windows]
     try:
+        roots = [
+            key.removeprefix("workflow:")
+            for *_, key in lookups
+            if key and key.startswith("workflow:")
+        ]
+        children = run_history_store.workflow_children(roots) if roots else {}
+        child_sessions = {
+            (repo, issue, f"workflow:{root}"): [f"workflow:{child}" for child in child_ids]
+            for (repo, issue, root), child_ids in children.items()
+        }
+        lookups += [
+            (repo, issue, start, end, child)
+            for repo, issue, start, end, key in lookups
+            if key
+            for child in child_sessions.get((repo, issue, key), [])
+        ]
         invocation_events, peer_runs = run_history_store.read_run_invocation_events(lookups)
     except Exception as read_error:  # noqa: BLE001 - 旁路读取失败不阻断 Stats。
         _logger.warning("Failed to read run invocations: %s", read_error)
@@ -380,11 +421,7 @@ def _load_run_invocation_timelines(
         if event.issue_number is not None:
             sessions.setdefault((event.repo_id, event.issue_number, event.run_id), []).append(event)
 
-    linked_sessions = {
-        (window.repo_id, window.issue_number, window.invocation_run_id)
-        for window in run_windows
-        if window is not None and window.invocation_run_id is not None
-    }
+    linked_sessions = {(repo, issue, key) for repo, issue, _, _, key in lookups if key}
     legacy_windows: dict[tuple[str, int], set[RunAttemptWindow]] = {}
     for window in [*run_windows, *(RunAttemptWindow.from_record(run) for run in peer_runs)]:
         if window is not None and window.invocation_run_id is None:
@@ -404,9 +441,27 @@ def _load_run_invocation_timelines(
     for window in run_windows:
         selected_events: list[InvocationEventRecord] = []
         if window is not None and window.invocation_run_id is not None:
-            selected_events = sessions.get(
-                (window.repo_id, window.issue_number, window.invocation_run_id), []
-            )
+            session_key = (window.repo_id, window.issue_number, window.invocation_run_id)
+            selected_events = sessions.get(session_key, [])
+            if session_key in child_sessions:
+                # 调用编号只在各自会话内配对，再按开始时间稳定合并。
+                rows = build_invocation_timeline(selected_events)
+                for child in child_sessions[session_key]:
+                    rows.extend(
+                        build_invocation_timeline(
+                            sessions.get((window.repo_id, window.issue_number, child), [])
+                        )
+                    )
+                timelines.append(
+                    sorted(
+                        rows,
+                        key=lambda row: (
+                            _parse_attempt_timestamp(row.started_at or "")
+                            or datetime.min.replace(tzinfo=timezone.utc)
+                        ),
+                    )
+                )
+                continue
         elif window is not None and len(legacy_sessions.get(window, [])) == 1:
             selected_events = legacy_sessions[window][0]
         timelines.append(build_invocation_timeline(selected_events))

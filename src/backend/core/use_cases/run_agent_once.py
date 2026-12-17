@@ -42,6 +42,7 @@ from backend.core.shared.models.agent_spec import (
     PROMPT_DELIVERY_STDIN,
 )
 from backend.core.use_cases.agent_invocation import (
+    AgentInvocation,
     UnknownAgentError,
     build_agent_invocation,
     resolve_profile_spec,
@@ -471,6 +472,7 @@ def run_agent_with_prompt(
     invocation_attempt: int | None = None,
     cancel_check: Callable[[], bool] | None = None,
     session_phase: str | None = None,
+    timeout_resume: bool = False,
 ) -> CommandResult:
     """Run an agent with a prepared prompt.
 
@@ -496,6 +498,7 @@ def run_agent_with_prompt(
         cancel_check: 可选人工接管取消探针（Issue #278）。非 ``None`` 时透传给
             ``process_runner.run``：探针为真即终止本次 agent 进程树并抛
             ``InterruptedError``；默认 ``None`` 时 run_kwargs 与本参数之前一致。
+        timeout_resume: 超时续传时仅向原会话发送简短指令，新会话仍收到完整任务。
         session_phase: 可选持久会话作用域；调用观测仍使用 ``invocation_phase``。
 
     停滞监督（Issue #256）在**这里**接入，因为本函数是唯一真实进程边界：只有
@@ -523,8 +526,7 @@ def run_agent_with_prompt(
         getattr(process_runner, "supports_browser_host", False)
         and not resolve_profile_spec(agent_name, profile, effective_config).read_only
     )
-    if browser_enabled:
-        prompt = f"{prompt}\n\n{BROWSER_GUIDANCE}"
+    guidance = f"\n\n{BROWSER_GUIDANCE}" if browser_enabled else ""
 
     def _run_stall_diagnosis(diagnosis: StallDiagnosisRequest) -> str:
         """跑一次只读诊断：走被诊断 agent 声明的 generate profile，取回作答文本。
@@ -671,29 +673,25 @@ def run_agent_with_prompt(
                 exc,
             )
 
-    def _invoke(resume_id: str | None) -> CommandResult:
-        """按给定的续传会话 id 组装并执行一次调用。
-
-        每次进入本函数就是一次**实际进程调用**，因此单独发一对 started/finished
-        观测事件：续传没起跑后改跑全新会话的那次是第二条记录，以 ``retry_of``
-        关联第一条，而不是把两条压成一条。
-        """
+    def _prepare(resume_id: str | None) -> tuple[AgentInvocation, str]:
+        """将命令和 stdin 绑定到同一份提示词。"""
+        attempt_prompt = (
+            _TIMEOUT_CONTINUATION_PROMPT if timeout_resume and resume_id else prompt
+        ) + guidance
         attempt_invocation = build_agent_invocation(
             agent_name,
             profile,
-            prompt,
+            attempt_prompt,
             worktree_path,
             effective_config,
             model_selection=model_selection,
             resume_session_id=resume_id,
         )
-        if resume_id is not None and attempt_invocation.resumed_session_id is None:
-            # 请求了续传但 agent 没声明这个能力：静默回落全新会话。
-            _logger.info(
-                "Session resume requested for agent '%s' but it declares no resume "
-                "capability; falling back to a fresh session.",
-                agent_name,
-            )
+        return attempt_invocation, attempt_prompt
+
+    def _invoke(attempt_invocation: AgentInvocation, attempt_prompt: str) -> CommandResult:
+        """每次实际进程调用单独记录观测与会话。"""
+        resume_id = attempt_invocation.resumed_session_id
         observation = start_invocation(
             InvocationStartRequest(
                 agent_name=agent_name,
@@ -728,7 +726,7 @@ def run_agent_with_prompt(
             # 这个参数，默认调用路径的 argv 与 run_kwargs 必须逐字节不变。
             run_kwargs["cancel_check"] = cancel_check
         if attempt_invocation.prompt_delivery == PROMPT_DELIVERY_STDIN:
-            run_kwargs["input_text"] = prompt
+            run_kwargs["input_text"] = attempt_prompt
         # 监督上下文每次进入都新建：attempt_key 唯一到"这一次真实进程调用"，
         # 因此遗留 observer 不可能在后续 recovery 轮次里找到可取消的同名进程。
         stall_request = _build_stall_supervision_request()
@@ -755,7 +753,11 @@ def run_agent_with_prompt(
         def _run_attempt() -> CommandResult:
             try:
                 with browser_host_session(worktree_path, enabled=browser_enabled):
-                    return process_runner.run(**run_kwargs)
+                    from backend.core.use_cases.agent_runner_factory import run_with_usage
+
+                    return run_with_usage(
+                        agent_name, worktree_path, lambda: process_runner.run(**run_kwargs)
+                    )
             except FileNotFoundError as exc:
                 # 进程边界兜底：PATH 的判定权留给 claim 之前的门禁与用户可见的
                 # ``kc agent setup``，这里只在真实起跑失败时把阶段、用途与可执行文件名
@@ -837,9 +839,13 @@ def run_agent_with_prompt(
         白扔掉已经取得的进度——也不能把一次续传失败烧成一个废弃的 recovery 轮次
         （PRD FR-4）。
         """
+        invocation, resume_prompt = _prepare(resume_id)
+        if invocation.resumed_session_id is None:
+            _logger.info("Agent '%s' cannot resume this profile; starting fresh.", agent_name)
+            return _invoke(*_prepare(None))
         failure_detail: str
         try:
-            resumed_result = _invoke(resume_id)
+            resumed_result = _invoke(invocation, resume_prompt)
         except Exception as exc:
             if _session_id_from_exception(exc) is not None:
                 raise
@@ -860,10 +866,10 @@ def run_agent_with_prompt(
         # 重跑是**新的一次实际进程调用**：先声明替代关系，观测侧才会把它以
         # retry_of 挂到刚才那次没起跑的续传调用上。
         link_next_invocation(RETRY_REASON_RESUME_NOT_STARTED)
-        return _invoke(None)
+        return _invoke(*_prepare(None))
 
     result = (
-        _invoke(resume_session_id)
+        _invoke(*_prepare(None))
         if resume_session_id is None
         else _invoke_resumable(resume_session_id)
     )

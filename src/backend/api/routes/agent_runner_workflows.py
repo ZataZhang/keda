@@ -9,13 +9,20 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.use_cases.agent_runner_factory import (
+    DELIVERY_STEP_NAMES,
     create_workflow_definition_service,
     create_workflow_run_store,
+    load_delivery_steps,
     load_fresh_agent_runner_settings,
     open_read_only_console_store,
     resolve_repository_targets_with_diagnostics,
 )
-from backend.core.use_cases.workflow_invocations import workflow_invocations
+from backend.core.use_cases.workflow_definitions import with_workflow_revision
+from backend.core.use_cases.workflow_invocations import (
+    workflow_child_progress,
+    workflow_invocations,
+    workflow_issue_number,
+)
 
 router = APIRouter(tags=["agent-runner-workflows"])
 
@@ -54,13 +61,25 @@ def get_workflow_capabilities() -> dict[str, object]:
 
 
 @router.get("/agent-runner/workflows")
-def list_workflows(repo_id: str | None = None) -> dict[str, object]:
+def list_workflows(repo_id: str | None = None, include_system: bool = False) -> dict[str, object]:
     """返回内置模板及目标仓库定义，来源与 revision 随定义一并返回。"""
     definition_service = create_workflow_definition_service()
     try:
         workflow_rows = definition_service.list(_repository_root_for(repo_id))
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # 只读目录按需展示私有图，不能让建单和配置入口把它们作为可选模板。
+    if include_system:
+        from backend.core.use_cases.agent_runner_supervisor import supervision_graph
+
+        workflow_rows = (
+            [
+                (with_workflow_revision(load_delivery_steps(name)), "system")
+                for name in DELIVERY_STEP_NAMES
+            ]
+            + [(with_workflow_revision(supervision_graph()), "system")]
+            + list(workflow_rows)
+        )
     return {
         "workflows": [
             {"definition": jsonable_encoder(definition), "source": source}
@@ -103,7 +122,12 @@ def list_workflow_runs(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"runs": jsonable_encoder(workflow_runs)}
+    return {
+        "runs": [
+            {**jsonable_encoder(run), "display_issue_number": workflow_issue_number(run)}
+            for run in workflow_runs
+        ]
+    }
 
 
 @router.get("/agent-runner/workflow-runs/{run_id}")
@@ -114,7 +138,11 @@ def get_workflow_run(run_id: str) -> dict[str, object]:
     if workflow_run is None:
         raise HTTPException(status_code=404, detail=f"找不到工作流运行 {run_id}。")
     return {
-        "run": jsonable_encoder(workflow_run),
+        "children": jsonable_encoder(workflow_child_progress(workflow_run, workflow_store)),
+        "run": {
+            **jsonable_encoder(workflow_run),
+            "display_issue_number": workflow_issue_number(workflow_run),
+        },
         "invocations": jsonable_encoder(
             workflow_invocations(
                 workflow_run,

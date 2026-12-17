@@ -125,6 +125,7 @@ class CommandResult:
     session_id: str | None = None
     reported_model: str | None = None
     model_config_snapshot: AgentModelConfigSnapshot | None = None
+    usage_observation: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)

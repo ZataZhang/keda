@@ -31,10 +31,15 @@ export async function fetchWorkflowRuns(repoId?: string, offset = 0): Promise<Wo
  * 从工作流定义 API 读取流程列表。
  *
  * @param repoId - 仓库视角 ID；省略时只读内置模板。
+ * @param includeSystem - 同时列出只读的系统流程。
  * @returns 带来源标记的工作流定义。
  */
-export async function fetchWorkflowDefinitions(repoId?: string): Promise<WorkflowDefinitionEntry[]> {
+export async function fetchWorkflowDefinitions(
+  repoId?: string,
+  includeSystem = false,
+): Promise<WorkflowDefinitionEntry[]> {
   const searchParams = new URLSearchParams();
+  if (includeSystem) searchParams.set("include_system", "true");
   if (repoId) {
     searchParams.set("repo_id", repoId);
   }

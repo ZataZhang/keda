@@ -8,6 +8,7 @@ from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.use_cases.agent_execution_request import (
     AgentExecutionRequest as AgentExecutionRequest,
 )
+from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
 from backend.core.use_cases.lifecycle_agent_resolution import (
     PRD_OVERRIDE_BLOCK_PRESETS,
     effective_prd_overrides,
@@ -25,6 +26,8 @@ def _commit_prd_context(request: AgentExecutionRequest):
     worktree_path = request.worktree_path
     issue = request.issue
     prd_relative_path = extract_prd_path(issue.body)
+    if prd_relative_path:
+        prd_relative_path = resolve_runner_prd_reference(worktree_path, prd_relative_path)
     prd_baseline_content = (
         (worktree_path / prd_relative_path).read_text(encoding="utf-8")
         if prd_relative_path is not None and (worktree_path / prd_relative_path).exists()

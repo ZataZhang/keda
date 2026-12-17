@@ -243,6 +243,8 @@ def process_resumable_workflows(
     workflow_store = create_workflow_run_store()
     active_runs = workflow_store.list_active_runs(context.repo_id)
     for active_run in active_runs:
+        if getattr(active_run, "is_supervision_child", False):
+            continue
         if active_run.state is WorkflowRunState.NEEDS_RECONCILIATION:
             continue
         # 在途调用的结果未知，不能只凭进程退出重新执行；已提交的后继待办可接续。
@@ -254,10 +256,18 @@ def process_resumable_workflows(
             ]
             if running:
                 # 仅在原进程的运行认领已失效时接手标记，不能重放不确定的外部动作。
-                if getattr(
-                    active_run, "selection_source", None
-                ) == "builtin_default" and workflow_store.claim_run(active_run.run_id):
+                from backend.core.use_cases.issue_recovery import ORPHANED_SUPERVISION
+
+                source = getattr(active_run, "selection_source", None)
+                standalone = (
+                    source == "publication_recovery" and active_run.workflow_id == "pr-supervision"
+                )
+                if (source == "builtin_default" or standalone) and workflow_store.claim_run(
+                    active_run.run_id
+                ):
                     try:
+                        if standalone and workflow_store.get_run(active_run.run_id) != active_run:
+                            continue
                         attempts = workflow_store.list_attempts(active_run.run_id)
                         for step in running:
                             attempt_id = next(
@@ -271,7 +281,9 @@ def process_resumable_workflows(
                             )
                             workflow_store.mark_needs_reconciliation(
                                 step.execution_id,
-                                "原执行进程已退出，请核对工作树及远端操作。",
+                                ORPHANED_SUPERVISION
+                                if standalone
+                                else "原执行进程已退出，请核对工作树及远端操作。",
                                 attempt_id=attempt_id,
                             )
                     finally:

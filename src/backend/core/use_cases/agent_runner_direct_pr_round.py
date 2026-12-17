@@ -14,6 +14,7 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.models.agent_runner import IssueSummary
 from backend.core.shared.models.pull_request_url import parse_pull_request_number
+from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_dependencies import parse_direct_pr_marker
 
@@ -197,6 +198,8 @@ def save_direct_pr_selection(
         return persisted
     except Exception as exc:
         _reraise_claim_lease_lost(exc)
+        # 写入期间心跳可能已经自停。这时要交出失权，而不是把超时或拒绝包成普通直发错误。
+        assert_active_runner_claim_owned()
         raise DirectPrRoundError(
             f"Cannot persist Direct PR choice for Issue #{issue.number}: {exc}"
         ) from exc
@@ -217,6 +220,7 @@ def _save_round(github_client: IGitHubClient, record: DirectPrRound) -> DirectPr
             raise ValueError("updated publication checkpoint was not visible")
     except Exception as exc:
         _reraise_claim_lease_lost(exc)
+        assert_active_runner_claim_owned()
         raise DirectPrRoundError(f"Cannot update Direct PR round {record.round}: {exc}") from exc
     return record
 

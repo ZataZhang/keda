@@ -20,6 +20,7 @@ from backend.core.shared.models.workflow import (
     WorkflowRun,
     WorkflowRunState,
 )
+from backend.infrastructure.persistence.console_store_invocations import WorkflowChildrenMixin
 
 _CREATE_WORKFLOW_RUNS = """
 CREATE TABLE IF NOT EXISTS workflow_runs (
@@ -91,7 +92,7 @@ _TERMINAL_RUN_STATES = (
 )
 
 
-class SqliteWorkflowRunStore(IWorkflowRunStore):
+class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
     """与 Console 历史和恢复账本共用文件的严格工作流存储。"""
 
     def __init__(self, db_path: str | Path) -> None:
@@ -267,6 +268,50 @@ class SqliteWorkflowRunStore(IWorkflowRunStore):
                 (*parameters, limit, offset),
             ).fetchall()
         return tuple(_workflow_run_from_row(row) for row in rows)
+
+    def latest_issue_workflow(self, repository_id: str, issue_number: int) -> WorkflowRun | None:
+        """只读本工单最近的主运行或监督子图，避免跨轮次回放旧失败。"""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM workflow_runs WHERE repository_id = ? AND "
+                "(issue_number = ? OR (issue_number IS NULL AND workflow_id = 'pr-supervision' "
+                "AND json_extract(trigger_inputs_json, '$.issue_number') = ?)) "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (repository_id, issue_number, issue_number),
+            ).fetchone()
+        return _workflow_run_from_row(row) if row else None
+
+    def retry_failed_steps(self, steps: Sequence[WorkflowNodeExecution]) -> None:
+        """同一事务重排已核对的失败节点及父图入口，保留各次尝试。"""
+        now = _utc_now()
+        with self._transaction() as connection:
+            for step in steps:
+                if step.state not in {"failed", "needs_reconciliation"}:
+                    raise RuntimeError("节点不处于可核对重试的状态。")
+                if connection.execute(
+                    "SELECT 1 FROM workflow_runs AS current JOIN workflow_runs AS other "
+                    "ON current.repository_id = other.repository_id AND current.issue_number = other.issue_number "
+                    "WHERE current.run_id = ? AND other.run_id != current.run_id "
+                    "AND other.state NOT IN (?, ?, ?)",
+                    (step.run_id, *_TERMINAL_RUN_STATES),
+                ).fetchone():
+                    raise RuntimeError("已有其他工作流接手。")
+                changed = connection.execute(
+                    "UPDATE workflow_node_executions SET state='pending', result=NULL, "
+                    "outputs_json='{}', updated_at=? WHERE execution_id=? AND run_id=? "
+                    "AND state=? AND updated_at=?",
+                    (now, step.execution_id, step.run_id, step.state.value, step.updated_at),
+                ).rowcount
+                if (
+                    changed != 1
+                    or connection.execute(
+                        "UPDATE workflow_runs SET state='pending', updated_at=? "
+                        "WHERE run_id=? AND state=?",
+                        (now, step.run_id, step.state.value),
+                    ).rowcount
+                    != 1
+                ):
+                    raise RuntimeError("失败节点状态已变化，请重新读取任务。")
 
     def list_active_runs(self, repository_id: str) -> Sequence[WorkflowRun]:
         """列出后台调度器可扫描的未终结运行。"""

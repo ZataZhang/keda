@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 from backend.core.shared.interfaces.runner_console import (
     IPrdLifecycleStore,
+    IRunHistoryStore,
     PrdLifecycleRunRecord,
     RunRecord,
 )
@@ -334,6 +335,77 @@ def reconcile_runtime_task(
     return task
 
 
+def reconcile_workflow_checks(
+    tasks: list[RuntimeTask], store: IRunHistoryStore | None, unavailable: set[str]
+) -> list[RuntimeTask]:
+    """按本轮工作流事实纠正未收口会话，不推断退出时刻或改写工作流。
+
+    Args:
+        tasks: 已协调监控及生命周期的看板任务。
+        store: 只读运行账本。
+        unavailable: 本轮不可用的观测来源。
+
+    Returns:
+        按同仓库同工单的当前工作流纠正失败或待核对状态。
+    """
+    candidates = {
+        index: (task.repo_id, task.issue_number, task.invocation_run_id.removeprefix("workflow:"))
+        for index, task in enumerate(tasks)
+        if task.status is RuntimeTaskStatus.RUNNING
+        and not task.finished_at
+        and task.executor_is_local is not False
+        and task.invocation_run_id
+        and task.invocation_run_id.startswith("workflow:")
+    }
+    if not candidates or store is None:
+        return tasks
+    try:
+        states = store.workflow_check_states([key[2] for key in candidates.values()])
+    except Exception as exc:  # noqa: BLE001 - 工作流旁路读取不能中断整个看板。
+        _logger.warning("读取工作流状态失败：%s", exc)
+        unavailable.add("workflow_runs")
+        return tasks
+    reason = "工作流执行结果待核对。请先检查工作树、提交和远端操作，避免重复执行。"
+    reconciled = tasks.copy()
+    for index, key in candidates.items():
+        if key not in states:
+            continue
+        task = tasks[index]
+        state, updated_at, workflow = states[key]
+        role = "last_claim" if task.executor_role else None
+        if state == "needs_reconciliation":
+            reconciled[index] = replace(
+                task,
+                status=RuntimeTaskStatus.BLOCKED,
+                waiting_reason="needs_reconciliation",
+                status_reason=reason,
+                blocking_reason=reason,
+                duration_seconds=None,
+                phase=None,
+                executor_role=role,
+            )
+        elif state == "failed":
+            start = parse_runtime_timestamp(task.started_at)
+            finish = parse_runtime_timestamp(updated_at)
+            if finish is None or (start and finish < start):
+                continue
+            label = "PR 监督工作流" if workflow == "pr-supervision" else "工作流"
+            failure = f"{label}执行失败，请查看时间线中的失败节点和日志。"
+            reconciled[index] = replace(
+                task,
+                status=RuntimeTaskStatus.FAILED,
+                status_reason=failure,
+                last_error_summary=failure,
+                last_outcome="failed",
+                finished_at=updated_at,
+                duration_seconds=(finish - start).total_seconds() if start else None,
+                phase=None,
+                waiting_reason=None,
+                executor_role=role,
+            )
+    return reconciled
+
+
 def reconcile_newer_claim(
     task: RuntimeTask, claim_holder: object, *, reference_time: datetime
 ) -> RuntimeTask:
@@ -347,8 +419,12 @@ def reconcile_newer_claim(
     Returns:
         新认领开启独立窗口；有效租约显示运行，缺失或过期时说明待同步原因。
     """
+    # 本机工作流失败后，同机也可能已重新认领，租约应与刚补齐的结束时间比较。
+    failed_workflow = task.status is RuntimeTaskStatus.FAILED and (
+        task.invocation_run_id or ""
+    ).startswith("workflow:")
     if (
-        task.status is not RuntimeTaskStatus.UNKNOWN
+        (task.status is not RuntimeTaskStatus.UNKNOWN and not failed_workflow)
         or task.sync_error
         or not {"agent/running", "agent/supervising"}.intersection(task.labels)
         or not isinstance(claim_holder, Mapping)

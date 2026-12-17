@@ -380,6 +380,27 @@ class IRunHistoryStore(ABC):
         """
         return []
 
+    def workflow_check_states(
+        self, roots: Sequence[str]
+    ) -> dict[tuple[str, int, str], tuple[str, str, str]]:
+        """按仓库、工单与根运行批量读取状态、更新时间和工作流名称。"""
+        return {}
+
+    def workflow_steps(self, repo_id: str, issue_number: int, root: str) -> list[dict[str, object]]:
+        """读取指定工作流的只读节点时间线。"""
+        return []
+
+    def workflow_children(self, roots: Sequence[str]) -> dict[tuple[str, int, str], list[str]]:
+        """按仓库和工单列出指定根运行的内置子运行。
+
+        Args:
+            roots: 根运行编号。
+
+        Returns:
+            以仓库、工单、根运行编号为键的子运行列表。
+        """
+        return {}
+
     def read_run_invocation_events(
         self, lookups: Sequence[RunInvocationLookup]
     ) -> tuple[list[InvocationEventRecord], list[RunRecord]]:

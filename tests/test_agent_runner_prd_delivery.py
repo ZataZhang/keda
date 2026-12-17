@@ -25,7 +25,10 @@ from backend.core.use_cases.run_agent_once import (
     ensure_prd_delivery_ready,
     resolve_prd_archive_path,
 )
-from backend.core.use_cases.agent_runner_feedback import assert_prd_archived_for_publish
+from backend.core.use_cases.agent_runner_commit import describe_commit_failure, read_commit_request
+from backend.core.use_cases.agent_runner_feedback import (
+    assert_prd_archived_for_publish,
+)
 from tests.conftest import FakeProcessRunner
 from tests.support.agent_runner import (
     ACCEPTED_BANNER,
@@ -612,6 +615,12 @@ def test_delivery_archives_explicitly_blocked_validation_real_git(tmp_path: Path
 
     assert run_git(tmp_path, "status", "--porcelain").splitlines() == [_ARCHIVE_RENAME_STATUS]
     archived_prd_text = (tmp_path / _ARCHIVE_RELATIVE_PATH).read_text(encoding="utf-8")
+    with pytest.raises(RuntimeError) as caught:
+        read_commit_request(tmp_path, make_prd_issue())
+    detail = describe_commit_failure(tmp_path, "tasks/pending/example.md", caught.value)
+    assert detail.startswith("PRD Validation blocker: 真实栈缺少启动配置")
+    assert "resume-validation.md" in detail
+    assert "without a commit request" in detail
     assert VALIDATION_BLOCKED_BANNER in archived_prd_text
     assert "- [ ] rv-2: executor-owned item 2" in archived_prd_text
 

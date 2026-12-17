@@ -6,10 +6,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, ReviewEventMarker
 from backend.core.use_cases.agent_runner_merge_authorization import can_auto_merge_issue
 from backend.core.use_cases.agent_runner_events import _parse_event_marker
+
+if TYPE_CHECKING:
+    from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid
 
 LEGACY_REVIEW_LABEL = "agent/review"
 
@@ -261,41 +266,42 @@ def claim_blocked_issue(
     github_client: IGitHubClient,
     issue_number: int,
     config: AppConfig,
-) -> IssueSummary | None:
-    """尝试竞争认领一个 blocked Issue，将其切换到 running。
-
-    采用读-检查-写模式（best-effort CAS）：先读取当前 labels，确认仍是
-    blocked；然后执行 transition；最后重新读取 labels，确认已成功切换为
-    running 且不再包含 blocked。二次确认失败时返回 ``None``，成功时返回认领后的
-    Issue 快照，供后续执行状态判定使用。
-
-    .. note::
-        这不是真正的 compare-and-swap。在极高并发下存在 TOCTOU 窗口：
-        两个 runner 可能同时读取到 blocked 状态并同时写入 running。
-        二次读取确认可将该窗口缩到极小，但无法彻底消除。后续应通过
-        ``If-Match`` ETag 实现真正的原子 label 更新。
+    selected_agent: str,
+) -> tuple[IssueSummary, ClaimBid] | None:
+    """持锁后仲裁解除阻塞，返回最新工单和同一次认领的凭据。
 
     Args:
-        github_client: GitHub 客户端
-        issue_number: Issue 编号
-        config: 应用配置
+        github_client: 工单端口。
+        issue_number: 工单编号。
+        config: 当前仓库配置。
+        selected_agent: 实际执行器。
 
     Returns:
-        成功认领后的 Issue 快照；状态竞争失败时返回 ``None``。快照只含 GitHub 侧
-        字段，不含编排入口从 PRD 头部回填的 ``lifecycle_overrides`` /
-        ``lifecycle_preset_overrides``，已回填过覆盖的调用方接管快照时必须把这两个
-        字段带过去。
+        赢家的工单快照及投标；标签已改变时返回空。
+
+    Raises:
+        ClaimArbitrationLost: 无法证明本进程赢得认领。
     """
-    issue_before = github_client.get_issue(issue_number)
-    if config.labels.blocked not in issue_before.labels:
-        return None
+    from backend.core.use_cases.agent_runner_claim_arbitration import arbitrate_first_claim
 
-    transition_issue_workflow_state(github_client, issue_number, config, config.labels.running)
-
-    issue_after = github_client.get_issue(issue_number)
+    before = github_client.get_issue(issue_number)
     if (
-        config.labels.running in issue_after.labels
-        and config.labels.blocked not in issue_after.labels
+        before.state.upper() != "OPEN"
+        or config.labels.blocked not in before.labels
+        or config.labels.running in before.labels
     ):
-        return issue_after
+        return None
+    bid = arbitrate_first_claim(
+        issue_number=issue_number,
+        github_client=github_client,
+        config=config,
+        selected_agent=selected_agent,
+    )
+    after = github_client.get_issue(issue_number)
+    if (
+        after.state.upper() == "OPEN"
+        and config.labels.running in after.labels
+        and config.labels.blocked not in after.labels
+    ):
+        return after, bid
     return None

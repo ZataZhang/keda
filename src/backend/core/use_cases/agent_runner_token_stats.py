@@ -42,6 +42,21 @@ def _parse_detail_json(detail_json: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _finish_detail(event) -> dict:
+    """时间线与成本汇总共享同一用量来源，已有账本优先。"""
+    detail = _parse_detail_json(getattr(event, "detail_json", "") or "")
+    if (
+        getattr(event, "agent", "") == "kimi"
+        and detail.get("session_id")
+        and detail.get("token_usage") is None
+        and not detail.get("usage_observation")
+    ):
+        from backend.core.use_cases.invocation_content import _supplement_kimi_usage
+
+        _supplement_kimi_usage(event, detail)
+    return detail
+
+
 def _empty_totals() -> TokenUsageTotals:
     """返回全零的汇总行（新增分组的初始值）。"""
     return TokenUsageTotals()

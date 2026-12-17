@@ -77,8 +77,16 @@ from backend.core.use_cases.workflow_execution import (
     IWorkflowCapabilityExecutor,
 )
 from backend.infrastructure.config.workflow_definitions import (
+    DELIVERY_STEP_NAMES,
     JsonWorkflowDefinitionRepository,
     load_delivery_steps,
+)
+from backend.infrastructure import agent_usage_rules
+from backend.infrastructure.agent_usage_runtime import run_with_usage
+from backend.infrastructure.agent_session_content import (
+    SessionWindow,
+    read_kimi_usage,
+    read_visible_turn,
 )
 from backend.infrastructure.github_etag_probe import probe_github_etag
 
@@ -99,8 +107,17 @@ def create_workflow_execution_service(
     runtime: WorkflowRuntimeContext,
 ) -> WorkflowExecutionService:
     """装配使用现有 Agent、工具和持久账本的节点调度器。"""
+    from backend.core.use_cases.delivery_supervision import (
+        DeliverySupervision,
+        SUPERVISION_CAPABILITY,
+    )
+
     return create_workflow_engine(
-        workflow_capability_catalog(), create_workflow_capability_executors(runtime)
+        {**workflow_capability_catalog(), SUPERVISION_CAPABILITY.id: SUPERVISION_CAPABILITY},
+        {
+            **create_workflow_capability_executors(runtime),
+            SUPERVISION_CAPABILITY.id: DeliverySupervision(runtime),
+        },
     )
 
 
@@ -123,6 +140,11 @@ def create_workflow_engine(
 
 
 __all__ = [
+    "agent_usage_rules",
+    "run_with_usage",
+    "SessionWindow",
+    "read_kimi_usage",
+    "read_visible_turn",
     "RecoveryStorageError",
     "build_app_config",
     "build_app_config_from_settings",
@@ -132,6 +154,7 @@ __all__ = [
     "open_read_only_console_store",
     "create_runner_recovery_store",
     "create_workflow_definition_service",
+    "DELIVERY_STEP_NAMES",
     "load_delivery_steps",
     "create_workflow_execution_service",
     "create_workflow_engine",

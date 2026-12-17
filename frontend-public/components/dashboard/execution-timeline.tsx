@@ -1,9 +1,17 @@
 "use client"
 
-import { useEffect, useState, useRef } from "react"
+import { useEffect, useState, useRef, type ReactNode } from "react"
 import { nodeSource } from "@/lib/node-identity"
+import { useRouter } from "next/navigation"
 import Link from "next/link"
-import { ArrowUpRight } from "lucide-react"
+import { ArrowUpRight, Bot } from "lucide-react"
+import {
+  TimelineAxis,
+  TimelineTrack,
+  WorkflowRow,
+  workflowEvents,
+  type WorkflowEvent,
+} from "./workflow-timeline"
 import { fetchModelPricingSettings } from "@/lib/api/console"
 import type { RunInvocationDetailEntry, RuntimeTaskEntry, ModelTokenPricing } from "@/lib/api/types"
 import { formatTaskDuration } from "@/lib/runtime-task"
@@ -17,6 +25,9 @@ import {
   invocationOutcomeBadge,
 } from "@/components/backlog/prd-lifecycle-format"
 import { runtimePhaseLabel } from "./runtime-task-phase"
+import { InvocationFailure } from "./invocation-failure"
+import { InvocationContent, NodeContent } from "./invocation-content"
+import { runtimeTaskKey } from "./runtime-task-list"
 import { useTaskInvocations } from "./runtime-task-run"
 
 /** 用真实调用的起止位置绘制阶段耗时，缺失起点的行仅展示已有耗时。 */
@@ -24,17 +35,31 @@ export function ExecutionTimeline({
   task,
   historical,
   openLog,
-  initialInvocation,
+  initialTarget,
 }: {
-  initialInvocation?: string
+  initialTarget?: { invocation?: string; event?: string; top?: number }
   openLog: (run: RunInvocationDetailEntry) => void
   task: RuntimeTaskEntry
   historical: boolean
 }) {
-  const { invocations, invocationError, hasRunWindow } = useTaskInvocations(task, historical, true)
-  const [table, setTable] = useState(false)
+  const initialInvocation = initialTarget?.invocation
+  const container = useRef<HTMLElement>(null)
+  const { invocations, invocationError, hasRunWindow, steps } = useTaskInvocations(task, historical, true)
+  const workflowId = task.invocation_run_id?.startsWith("workflow:")
+    ? task.invocation_run_id.slice("workflow:".length)
+    : undefined
+  const pending = task.waiting_reason === "needs_reconciliation"
+  const [view, setView] = useState("时间线")
+  const events = workflowId && steps?.length ? workflowEvents(steps, workflowId) : []
   const [preview, setPreview] = useState<string>()
-  const [selected, setSelected] = useState(initialInvocation)
+  const [selection, setSelection] = useState<{ kind: "call" | "event"; id: string } | undefined>(
+    initialInvocation
+      ? { kind: "call", id: initialInvocation }
+      : initialTarget?.event
+        ? { kind: "event", id: initialTarget.event }
+        : undefined
+  )
+  const selected = selection?.kind === "call" ? selection.id : undefined
   const [prices, setPrices] = useState<ModelTokenPricing[] | null>()
   const hasUsage = invocations?.some((run) => !!run.token_usage)
   useEffect(() => {
@@ -58,7 +83,27 @@ export function ExecutionTimeline({
       run.duration_seconds ?? (Number.isFinite(end - time) ? Math.max(0, (end - time) / 1000) : null)
     return { run, time, duration, ...describeCall(run, prices) }
   })
-  const timed = rows.filter((row) => Number.isFinite(row.time))
+  // 只折叠能唯一关联到同一轮执行的节点，保留多次调用和所有核对事件。
+  const matches = new Map<string, typeof events>()
+  for (const event of events) {
+    if (!event.execution) continue
+    const key = event.run + "/" + event.execution
+    const group = matches.get(key) ?? []
+    group.push(event)
+    matches.set(key, group)
+  }
+  const merged = new Set<string>()
+  const calls = rows.map((row) => {
+    const node = row.run.node_identity
+    const group = matches.get(node?.workflow_run_id + "/" + node?.execution_id)
+    const step = group?.length === 1 && Number.isFinite(row.time) ? group[0] : undefined
+    if (step) merged.add(step.id)
+    return { ...row, step }
+  })
+  const timeline = [...events.filter((event) => !merged.has(event.id)), ...calls].sort(
+    (a, b) => (Number.isFinite(a.time) ? a.time : Infinity) - (Number.isFinite(b.time) ? b.time : Infinity)
+  )
+  const timed = [...events, ...rows].filter((row) => Number.isFinite(row.time))
   // 用整次运行作刻度，保留首次调用前和最后一次调用后的空白。
   const runStart = Date.parse(task.started_at ?? "")
   const runEnd = Date.parse(task.finished_at ?? "")
@@ -71,85 +116,90 @@ export function ExecutionTimeline({
     (elapsed ?? 0) + (Number.isFinite(runStart) ? (runStart - start) / 1000 : 0),
     ...timed.map((row) => (row.time - start) / 1000 + (row.duration ?? 0))
   )
-  const active = rows.find((row) => row.run.invocation_id === selected)
-  const select = (id: string) => setSelected(id === selected ? undefined : id)
+  const active = calls.find((row) => row.run.invocation_id === selected)
+  const activeEvent =
+    selection?.kind === "event"
+      ? events.find((event) => event.id === selection.id && !merged.has(event.id))
+      : undefined
+  const restored = useRef(false)
+  useEffect(() => {
+    if (restored.current || initialTarget?.top == null || !(active || activeEvent)) return
+    const pane = container.current?.closest<HTMLElement>("[data-task-scroll]")
+    if (pane) {
+      pane.scrollTop = initialTarget.top
+      restored.current = true
+    }
+  }, [active, activeEvent, initialTarget])
+  const select = (id: string) => setSelection(id === selected ? undefined : { kind: "call", id })
   return (
-    <section className="space-y-4">
+    <section ref={container} className="space-y-4">
       <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
         <h3 className="mr-auto text-sm font-semibold text-foreground">
-          {historical ? "执行时间线 · 历史调用" : "执行时间线 · 阶段耗时"}
+          {pending ? "执行时间线 · 待核对" : historical ? "执行时间线 · 历史调用" : "执行时间线 · 阶段耗时"}
         </h3>
-        <Link
-          className="flex items-center gap-1 text-primary hover:underline"
-          href={{
-            pathname: "/app/workflows/",
-            query: {
-              tab: "runs",
-              repo: task.repo_id,
-              issue: task.issue_number,
-            },
-          }}
-        >
-          查看工作流
-          <ArrowUpRight className="size-3.5" />
-        </Link>
-        <span className="tabular-nums">{formatTaskDuration(elapsed)}</span>
+        <TaskWorkflowLink task={task} run={workflowId} />
+        {!pending && <span className="tabular-nums">{formatTaskDuration(elapsed)}</span>}
       </div>
-      {invocationError ? (
-        <p role="alert">{invocationError}</p>
-      ) : !hasRunWindow || !rows.length ? (
-        <p className="rounded-md bg-muted/60 px-3 py-3 text-sm text-muted-foreground">
-          {!hasRunWindow
-            ? !task.started_at
-              ? "未记录开始时间，无法还原执行阶段。可在「状态与操作」查看任务来源和当前状态。"
-              : "尚未记录结束时间，无法确定这次运行的范围。可切换到「日志」查看已有输出。"
-            : invocations
-              ? "本次运行没有阶段记录。可切换到「日志」查看已有输出。"
-              : "读取调用记录中…"}
-        </p>
+      {steps === null && <p role="alert">工作流步骤暂时无法读取。</p>}
+      {invocationError && <p role="alert">{invocationError}</p>}
+      {!timeline.length ? (
+        invocationError ? null : (
+          <p className="rounded-md bg-muted/60 px-3 py-3 text-sm text-muted-foreground">
+            {steps?.length || pending
+              ? "本次运行尚无 AI 调用记录。"
+              : !hasRunWindow
+                ? !task.started_at
+                  ? "未记录开始时间，无法还原执行阶段。可在「状态与操作」查看任务来源和当前状态。"
+                  : "尚未记录结束时间，无法确定这次运行的范围。可切换到「日志」查看已有输出。"
+                : invocations
+                  ? "本次运行没有阶段记录。可切换到「日志」查看已有输出。"
+                  : "读取调用记录中…"}
+          </p>
+        )
       ) : (
         <>
-          <Summary rows={rows} start={runStart} elapsed={elapsed} />
+          {rows.length > 0 && <Summary rows={rows} start={runStart} elapsed={elapsed} />}
           <div className="flex items-center gap-1 text-xs">
-            {["时间线", "调用明细"].map((name, index) => (
+            {["时间线", "调用明细"].map((name) => (
               <button
                 type="button"
                 key={name}
-                aria-pressed={table === !!index}
-                onClick={() => setTable(!!index)}
+                disabled={name === "调用明细" && !rows.length}
+                aria-pressed={(rows.length ? view : "时间线") === name}
+                onClick={() => {
+                  setView(name)
+                  if (name === "调用明细" && selection?.kind === "event") setSelection(undefined)
+                }}
                 className="rounded-md px-2.5 py-1.5 text-muted-foreground hover:bg-muted aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
               >
                 {name}
               </button>
             ))}
-            <span className="ml-auto text-muted-foreground">{rows.length} 次调用</span>
+            <span className="ml-auto text-muted-foreground">
+              {events.length > 0 && steps?.length + " 次节点尝试 · "}
+              {rows.length} 次调用
+            </span>
           </div>
-          {table ? (
+          {view === "调用明细" && rows.length > 0 ? (
             <CallTable rows={rows} selected={selected} select={select} />
           ) : (
             <TooltipProvider delayDuration={180} disableHoverableContent>
               <div className="@container divide-y text-xs tabular-nums" data-testid="execution-timeline">
-                {timed.length > 0 && (
-                  <div className="relative mr-16 ml-[34%] h-6 text-muted-foreground">
-                    {[0, 0.25, 0.5, 0.75, 1].map((r) => (
-                      <span
-                        key={r}
-                        style={{ left: r * 100 + "%" }}
-                        className={
-                          "absolute -translate-x-1/2 whitespace-nowrap first:translate-x-0 last:-translate-x-full " +
-                          (r === 0.25 || r === 0.75
-                            ? "hidden @[36rem]:block"
-                            : r === 0.5
-                              ? "hidden @[23rem]:block"
-                              : "")
+                {timed.length > 0 && <TimelineAxis span={span} />}
+                {timeline.map((row) => {
+                  if ("at" in row)
+                    return (
+                      <WorkflowRow
+                        key={row.id}
+                        event={row}
+                        start={start}
+                        span={span}
+                        chosen={activeEvent === row}
+                        onSelect={() =>
+                          setSelection(activeEvent === row ? undefined : { kind: "event", id: row.id })
                         }
-                      >
-                        {formatTaskDuration(span * r)}
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {rows.map((row) => {
+                      />
+                    )
                   const { run, time, duration, model, effort } = row
                   const chosen = active === row
                   const offset = (time - start) / 10 / span
@@ -177,19 +227,43 @@ export function ExecutionTimeline({
                         aria-expanded={chosen}
                         className="grid w-full grid-cols-[34%_1fr_4rem] items-center text-left hover:bg-muted aria-expanded:bg-primary/5"
                       >
-                        <div className="min-w-0 py-3 pr-2">
-                          <div className="font-medium [overflow-wrap:anywhere]">
-                            {runtimePhaseLabel(run.phase)}
-                            {isFailed(run) && <span className="ml-1 text-destructive">{outcome.label}</span>}
+                        <div className="flex min-w-0 items-center gap-2 py-3 pr-2">
+                          {events.length > 0 && (
+                            <Bot className="hidden size-4 shrink-0 text-primary @[26rem]:block" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-medium [overflow-wrap:anywhere]">
+                              {runtimePhaseLabel(run.phase)}
+                              {row.step?.step?.workflow_id === "pr-supervision" && !isFailed(run) && (
+                                <span className="ml-1 text-primary">
+                                  {row.step.step.result?.startsWith("repair_") ? "需修复" : row.step.status}
+                                </span>
+                              )}
+                              {isFailed(run) && (
+                                <span className="ml-1 text-destructive">{outcome.label}</span>
+                              )}
+                            </div>
+                            <span className="block [overflow-wrap:anywhere] text-muted-foreground">
+                              {row.caption || run.executor + " · " + outcome.label}
+                            </span>
                           </div>
-                          <span className="block [overflow-wrap:anywhere] text-muted-foreground">
-                            {row.caption || run.executor + " · " + outcome.label}
-                          </span>
                         </div>
-                        <div className="relative grid h-full grid-cols-4 items-center overflow-hidden border-r">
-                          {[1, 2, 3, 4].map((n) => (
-                            <div key={n} className="h-full border-l border-border/70" />
-                          ))}
+                        <TimelineTrack>
+                          {row.step && row.step.duration !== null && (
+                            <span
+                              className="absolute h-5 rounded-sm bg-primary/10"
+                              style={{
+                                left: (row.step.time - start) / 10 / span + "%",
+                                width: (row.step.duration / span) * 100 + "%",
+                              }}
+                            />
+                          )}
+                          {Number.isFinite(time) && duration === null && (
+                            <span
+                              className={"absolute size-2.5 rounded-full " + barColor(run)}
+                              style={{ left: "clamp(0px, calc(" + offset + "% - 5px), calc(100% - 10px))" }}
+                            />
+                          )}
                           {Number.isFinite(time) && duration !== null && (
                             <TooltipTrigger asChild>
                               <span
@@ -212,7 +286,7 @@ export function ExecutionTimeline({
                               />
                             </TooltipTrigger>
                           )}
-                        </div>
+                        </TimelineTrack>
                         <span className="text-right text-muted-foreground">
                           {formatTaskDuration(duration)}
                         </span>
@@ -228,6 +302,9 @@ export function ExecutionTimeline({
                         </div>
                         <Facts
                           values={{
+                            ...(row.step
+                              ? { 节点: row.step.label, 节点耗时: formatTaskDuration(row.step.duration) }
+                              : {}),
                             模型: model || "未报告",
                             思考强度: effort || "未记录",
                             执行器: run.executor,
@@ -246,6 +323,7 @@ export function ExecutionTimeline({
           {initialInvocation && selected === initialInvocation && invocations && !active && (
             <p className="text-xs text-muted-foreground">当前任务时间范围内未找到指定调用。</p>
           )}
+          {activeEvent && <WorkflowDetail key={activeEvent.id} event={activeEvent} task={task} />}
           {active && <CallDetail key={active.run.invocation_id} row={active} task={task} openLog={openLog} />}
         </>
       )}
@@ -254,6 +332,7 @@ export function ExecutionTimeline({
 }
 
 type Row = ReturnType<typeof describeCall> & {
+  step?: WorkflowEvent
   run: RunInvocationDetailEntry
   time: number
   duration: number | null
@@ -347,12 +426,165 @@ function usageFacts(row: Row) {
   return {
     "输入（非缓存）": number(usage?.input_tokens),
     输出: number(usage?.output_tokens),
-    其中推理: number(row.run.reasoning_tokens),
+    其中推理:
+      row.run.session_usage_count && row.run.reasoning_tokens == null
+        ? "未单独上报"
+        : number(row.run.reasoning_tokens),
     缓存读取: number(usage?.cache_read_input_tokens),
     缓存写入: number(usage?.cache_creation_input_tokens),
     "总 Token": number(usage?.total_tokens),
     估算费用: row.fee,
   }
+}
+
+/** 节点和调用详情共用同一位置和滚动行为。 */
+function TimelineDetail({ testId, children }: { testId: string; children: ReactNode }) {
+  const panel = useRef<HTMLElement>(null)
+  useEffect(() => {
+    panel.current?.scrollIntoView({ block: "nearest" })
+  }, [])
+  return (
+    <section ref={panel} data-testid={testId} className="space-y-3 rounded-lg border p-4 text-sm">
+      {children}
+    </section>
+  )
+}
+
+/** 同一次运行的节点回放与全图共用返回目标，浏览器后退也能恢复原选择。 */
+function TaskWorkflowLink({
+  task,
+  run,
+  origin,
+  node,
+  execution,
+}: {
+  task: RuntimeTaskEntry
+  run?: string
+  origin?: { event?: string; call?: string }
+  node?: string
+  execution?: string
+}) {
+  const router = useRouter()
+  const anchor = useRef<HTMLAnchorElement>(null)
+  const returnTask = runtimeTaskKey(task)
+  const query = new URLSearchParams({
+    tab: "runs",
+    repo: task.repo_id,
+    issue: String(task.issue_number),
+    returnTask,
+  })
+  if (run) query.set("run", run)
+  if (node && execution) {
+    query.set("node", node)
+    query.set("execution", execution)
+  }
+  if (origin?.event) query.set("returnEvent", origin.event)
+  if (origin?.call) query.set("returnCall", origin.call)
+  const path = "/app/workflows/?"
+  return (
+    <Link
+      ref={anchor}
+      prefetch={false}
+      href={path + query}
+      onNavigate={(navigation) => {
+        const url = new URL(window.location.href)
+        const pane = anchor.current?.closest<HTMLElement>("[data-task-scroll]")
+        const panel = pane?.dataset.taskScroll ?? "timeline"
+        url.searchParams.set("task", returnTask)
+        url.searchParams.set("panel", panel)
+        if (origin?.event) url.searchParams.set("timelineEvent", origin.event)
+        if (origin?.call) url.searchParams.set("invocation", origin.call)
+        const destination = new URLSearchParams(query)
+        destination.set("returnPanel", panel)
+        if (origin && pane) {
+          const top = String(Math.round(pane.scrollTop))
+          url.searchParams.set("timelineTop", top)
+          destination.set("returnTop", top)
+        }
+        navigation.preventDefault()
+        window.history.replaceState(window.history.state, "", url)
+        router.push(path + destination)
+      }}
+      className="flex items-center gap-1 text-xs text-primary hover:underline"
+    >
+      {execution ? "查看节点" : origin ? "查看本次工作流" : "查看工作流"}
+      <ArrowUpRight className="size-3.5" />
+    </Link>
+  )
+}
+
+/** 只有可定位到执行实例的节点才显示精确入口。 */
+function DetailLinks({
+  task,
+  run,
+  node,
+  execution,
+  origin,
+}: {
+  task: RuntimeTaskEntry
+  run: string
+  node?: string | null
+  execution?: string | null
+  origin: { call?: string; event?: string }
+}) {
+  return (
+    <>
+      {node && execution && (
+        <TaskWorkflowLink task={task} run={run} origin={origin} node={node} execution={execution} />
+      )}
+      <TaskWorkflowLink task={task} run={run} origin={origin} />
+    </>
+  )
+}
+
+/** 展示选中的节点尝试，核对时间与执行结束时间分开。 */
+function WorkflowDetail({ event, task }: { event: WorkflowEvent; task: RuntimeTaskEntry }) {
+  const { step } = event
+  const pending = step?.state === "needs_reconciliation"
+  const reason = event.reason || step?.reason
+  return (
+    <TimelineDetail testId="workflow-detail">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong>
+          {step?.name ?? event.label} · {pending ? "待核对" : event.status}
+        </strong>
+        <div className="flex flex-wrap gap-3">
+          <DetailLinks
+            task={task}
+            run={event.run}
+            origin={{ event: event.id }}
+            node={step?.node_id}
+            execution={step?.execution_id}
+          />
+        </div>
+      </div>
+      <Facts
+        values={{
+          工作流: event.workflowId ?? "—",
+          ...(step
+            ? {
+                节点: step.node_id,
+                激活次数: String(step.activation_index),
+                尝试序号: step.attempt_index?.toString() ?? "—",
+                开始: formatLocalDateTime(step.started_at),
+                ...(pending
+                  ? { 标记待核对: formatLocalDateTime(step.updated_at) }
+                  : { 结束: formatLocalDateTime(step.finished_at) }),
+                耗时: formatTaskDuration(event.duration),
+              }
+            : { 启动时间: formatLocalDateTime(event.at) }),
+        }}
+      />
+      <NodeContent run={event.run} execution={step?.execution_id} />
+      {reason && <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">{reason}</p>}
+      <details className="border-t pt-3">
+        <summary className="cursor-pointer text-xs font-medium">运行标识</summary>
+        <div className="pt-3">
+          <Facts values={{ 运行ID: event.run, ...(step ? { 执行ID: step.execution_id } : {}) }} />
+        </div>
+      </details>
+    </TimelineDetail>
+  )
 }
 
 /** 单次调用可直接跳转到对应日志尝试。 */
@@ -366,20 +598,32 @@ function CallDetail({
   openLog: (run: RunInvocationDetailEntry) => void
 }) {
   const { run } = row
-  const panel = useRef<HTMLElement>(null)
-  useEffect(() => {
-    panel.current?.scrollIntoView({ block: "nearest" })
-  }, [])
+  const identity = run.node_identity
+  const workflowRun = identity?.workflow_run_id ?? row.step?.run
   return (
-    <section ref={panel} data-testid="call-detail" className="space-y-3 rounded-lg border p-4 text-sm">
+    <TimelineDetail testId="call-detail">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <strong>
           {runtimePhaseLabel(run.phase)} · {invocationOutcomeBadge(run.outcome).label}
         </strong>
-        <button className="text-xs text-primary hover:underline" onClick={() => openLog(run)}>
-          查看本次日志 ↗
-        </button>
+        <div className="flex flex-wrap gap-3">
+          {workflowRun && (
+            <DetailLinks
+              task={task}
+              run={workflowRun}
+              origin={{ call: run.invocation_id }}
+              node={identity?.node_id ?? row.step?.step?.node_id}
+              execution={identity?.execution_id ?? row.step?.execution}
+            />
+          )}
+          <button className="text-xs text-primary hover:underline" onClick={() => openLog(run)}>
+            查看本次日志 ↗
+          </button>
+        </div>
       </div>
+      {isFailed(run) && (
+        <InvocationFailure repo={task.repo_id} issue={task.issue_number} run={run} />
+      )}
       <div className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
         {nodeSource(run.node_identity)}
         {run.node_identity?.node_id && " · " + run.node_identity.node_id}
@@ -397,13 +641,33 @@ function CallDetail({
       </div>
       <Facts
         values={{
+          ...(row.step
+            ? {
+                工作流节点: row.step.label,
+                节点状态: row.step.status,
+                节点耗时: formatTaskDuration(row.step.duration),
+              }
+            : {}),
           模型: describeInvocationModel(run),
           思考强度: describeInvocationReasoningEffort(run),
           执行器: run.executor,
           耗时: formatTaskDuration(row.duration),
         }}
       />
+      <InvocationContent
+        repo={task.repo_id}
+        issue={task.issue_number}
+        invocation={run.invocation_id}
+        finished={run.finished_at}
+      />
+      <NodeContent run={workflowRun} execution={identity?.execution_id ?? row.step?.execution} />
       <div className="border-t pt-3">
+        <p className="mb-2 text-xs font-medium">Token 用量与费用</p>
+        {run.session_usage_count ? (
+          <p className="mb-2 text-xs text-muted-foreground">
+            来自 Kimi 本机会话 · {run.session_usage_count} 条用量记录
+          </p>
+        ) : null}
         <Facts values={usageFacts(row)} />
       </div>
       <p className="text-xs text-muted-foreground">
@@ -434,7 +698,7 @@ function CallDetail({
           />
         </div>
       </details>
-    </section>
+    </TimelineDetail>
   )
 }
 

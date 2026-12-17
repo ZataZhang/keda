@@ -64,6 +64,7 @@ nav:
           - 重试与故障恢复: ai-standards/checks/reliability/recovery.md
           - Alembic 数据库迁移: ai-standards/checks/database/alembic.md
           - 重构与行为保留: ai-standards/checks/engineering/refactoring.md
+          - 配置读写范围: ai-standards/checks/engineering/configuration-scope.md
           - 增量测试与专项覆盖: ai-standards/checks/engineering/test-selection.md
       - 架构规范: ai-standards/architecture.md
       - Alembic 迁移: ai-standards/alembic.md
@@ -86,14 +87,14 @@ nav:
       - 部署指南: guides/deployment.md
       - 发布流程: guides/release-process.md
       - Agent Runner:
-          - Agent Runner、验收超时、检查恢复与失败诊断、CI 等待接续与监督复核、WIP 续作、无改动收尾、worktree 清理、Console 工作台、模型评测、进程监控与批量管理、项目接入与仓库监控、定时任务详情与自动合并标签、值守看板任务表、分栏状态、默认执行时间线、调用速览与费用、限流与发布恢复、PR 验证范围与证据: guides/agent-runner.md
-          - 工作流、内置交付、仓库默认与 Issue 覆盖、版本对比、节点实例与使用详情、执行配置、运行分析与回放: guides/configurable-workflows.md
+          - Agent Runner、CLI 用量采集、验收超时、重复失败与恢复诊断、CI 等待接续与监督复核、WIP 续作、无改动收尾、worktree 清理、Console 工作台、模型评测、进程监控与批量管理、项目接入与仓库监控、定时任务详情与自动合并标签、值守看板任务表、单任务同步与分栏状态、续跑认领、执行时间线与发布后监督失败状态、日志最新输出与失败原因、调用原文与工具记录、节点详情与待核对状态、调用速览、Kimi 本机用量与费用、限流与发布恢复、认领失效后的交接、任务恢复与 PR 监督中断核对及接续、任务分支入队与跨设备查看、PR 验证范围与证据: guides/agent-runner.md
+          - 工作流、交付主流程与监督子流程回放、仓库默认与 Issue 覆盖、版本对比、节点实例与使用详情、执行配置、运行分析与回放: guides/configurable-workflows.md
           - 数字员工（ADE）: guides/digital-employees.md
       - PR 交付与 Worktree 隔离: guides/ai-pr.md
       - Agent 数据集构建: guides/agent-dataset.md
       - 目标仓库 Issue 与 PR 模板: guides/repository-templates.md
       - Issue 分支与工作区归属: guides/issue-workspaces.md
-      - 生命周期 Agent 矩阵与工作流图: guides/lifecycle-agent-matrix.md
+      - 生命周期 Agent 矩阵、执行器回退与工作流图: guides/lifecycle-agent-matrix.md
       - Agent 模型预设: guides/model-presets.md
       - PRD 编写规范: guides/prd-standard.md
       - 想法收集（Idea Inbox）: guides/idea-inbox.md

@@ -14,6 +14,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from backend.infrastructure.agent_usage_runtime import capture_usage_line
 from backend.infrastructure.agent_stream_usage import StreamUsageCollector
 
 
@@ -243,6 +244,7 @@ def run_filtered_claude_stream(
         if process.stdout is not None:
             for output_line in process.stdout:
                 watchdog.note_output()
+                capture_usage_line(output_line)
                 if usage_collector is not None:
                     usage_collector.observe_line(output_line)
                 rendered_text = (

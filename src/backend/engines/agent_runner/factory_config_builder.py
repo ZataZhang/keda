@@ -779,6 +779,7 @@ def build_app_config_from_settings(
             auto_sign_off=autopilot_settings.auto_sign_off,
             merge_check_timeout_seconds=autopilot_settings.merge_check_timeout_seconds,
         ),
+        prd_publish_strategy=agent_runner_settings.prd.publish_strategy,
         backlog=BacklogConfig(auto_advance=backlog_settings.auto_advance),
         validation=ValidationConfig(
             enabled=validation_settings.enabled,

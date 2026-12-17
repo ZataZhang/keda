@@ -1,5 +1,15 @@
 import type { ModelTokenPricing, TokenUsageTotals } from "@/lib/api/types"
 
+/** 优先使用精确报价，兼容 Kimi 会话与本机价格表的不同型号标识。 */
+export function modelPriceIndex(prices: ModelTokenPricing[]) {
+  const index = new Map(prices.map((price) => [price.model_id, price]))
+  const pro = index.get("kimi-k3.1-pro")
+  if (pro && !index.has("kimi-code/k3.1-pro")) {
+    index.set("kimi-code/k3.1-pro", pro)
+  }
+  return index
+}
+
 export type ModelCostEstimate = {
   costUsd: number
   usageCount: number
@@ -19,9 +29,7 @@ export function estimateModelUsageCost(
   usageByModel: Record<string, TokenUsageTotals>,
   modelPrices: ModelTokenPricing[]
 ): ModelCostEstimate {
-  const priceByModelId = new Map(
-    modelPrices.map((modelPrice) => [modelPrice.model_id, modelPrice])
-  )
+  const priceByModelId = modelPriceIndex(modelPrices)
   let costUsd = 0
   let usageCount = 0
   let tokenCount = 0

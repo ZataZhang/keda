@@ -341,6 +341,7 @@ def run_console_loop_now(loop_id: str) -> dict[str, Any]:
             clock=create_loop_clock(),
             content_generator=content_generator,
             memory_enabled=_loop_memory_enabled(target_task),
+            publication_config=app_config,
             labels_config=app_config.labels,
             agents=app_config.agents,
         )
