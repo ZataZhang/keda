@@ -17,6 +17,7 @@ from backend.core.shared.models.pull_request_url import parse_pull_request_numbe
 from backend.core.use_cases.agent_runner_dependencies import parse_direct_pr_marker
 
 _ROUND_MARKER = re.compile(r"<!-- kc:direct-pr-round (\{[^\n]*\}) -->")
+_RUNNER_OPERATION_MARKER = re.compile(r"\n\n<!-- kc:runner-operation id=[0-9a-f]{64} -->$")
 
 
 class DirectPrRoundError(RuntimeError):
@@ -199,6 +200,8 @@ def _save_round(github_client: IGitHubClient, record: DirectPrRound) -> DirectPr
         persisted_body = next(
             (body for comment_id, body in entries if comment_id == record.comment_id), None
         )
+        if persisted_body is not None:
+            persisted_body = _RUNNER_OPERATION_MARKER.sub("", persisted_body)
         if persisted_body != expected_body:
             raise ValueError("updated publication checkpoint was not visible")
     except Exception as exc:

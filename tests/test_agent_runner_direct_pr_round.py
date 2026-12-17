@@ -142,7 +142,10 @@ class _DurableGitHub(FakeGitHubClient):
             raise RuntimeError("checkpoint write failed")
         if self.faults.ignore_comment_update:
             return
-        super().edit_issue_comment(comment_id, body)
+        super().edit_issue_comment(
+            comment_id,
+            body + "\n\n<!-- kc:runner-operation id=" + "a" * 64 + " -->",
+        )
         self._persist()
 
     def create_draft_pr(

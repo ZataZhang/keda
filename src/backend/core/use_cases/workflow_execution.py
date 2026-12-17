@@ -11,6 +11,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, Protocol
 
+from backend.core.shared.interfaces.agent_runner import (
+    GitHubApiPermissionError,
+    GitHubApiUnavailableError,
+)
 from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
@@ -21,6 +25,7 @@ from backend.core.shared.models.workflow import (
     WorkflowNodeState,
     WorkflowRun,
     WorkflowRunState,
+    WorkflowWaitingCheckpoint,
 )
 from backend.core.use_cases.workflow_definitions import validate_workflow_definition
 from backend.core.use_cases.workflow_invocations import trace_workflow_attempt
@@ -71,6 +76,8 @@ class WorkflowInvocationPlan:
     execute: Callable[[], WorkflowExecutionOutcome]
     effective_agent_config: dict[str, object] | None = None
     invocation_id: str | None = None
+    retry_transient_reads: bool = False
+    reconcile_unknown_writes: bool = False
 
 
 class IWorkflowCapabilityExecutor(Protocol):
@@ -366,15 +373,37 @@ class WorkflowExecutionService:
                 )
                 raise
             except WorkflowOutcomeUnknownError as exc:
-                self._store.mark_needs_reconciliation(
-                    execution.execution_id,
-                    str(exc),
-                    attempt_id=attempt.attempt_id,
+                deferred = (
+                    plan.reconcile_unknown_writes
+                    and not _has_exception_cause(exc, GitHubApiPermissionError)
+                    and self._defer_recovery_checkpoint(
+                        workflow_run,
+                        execution,
+                        node,
+                        attempt.attempt_id,
+                        str(exc),
+                        checkpoint_kind="reconcile_runner_external_operation",
+                    )
                 )
+                if not deferred:
+                    self._store.mark_needs_reconciliation(
+                        execution.execution_id,
+                        str(exc),
+                        attempt_id=attempt.attempt_id,
+                    )
                 continue
             except Exception as exc:  # noqa: BLE001 - retry policy is persisted per node.
-                self._store.finish_attempt(attempt.attempt_id, "failed", str(exc))
-                self._handle_execution_failure(workflow_run, execution, node, str(exc))
+                deferred = (
+                    plan.retry_transient_reads
+                    and isinstance(exc, GitHubApiUnavailableError)
+                    and exc.is_write is False
+                    and self._defer_recovery_checkpoint(
+                        workflow_run, execution, node, attempt.attempt_id, str(exc)
+                    )
+                )
+                if not deferred:
+                    self._store.finish_attempt(attempt.attempt_id, "failed", str(exc))
+                    self._handle_execution_failure(workflow_run, execution, node, str(exc))
                 if (
                     propagate_failure
                     and self._store.get_run(run_id).state == WorkflowRunState.FAILED
@@ -502,13 +531,15 @@ class WorkflowExecutionService:
                 return
             resume_after = min(resume_after, deadline)
             self._store.save_waiting_checkpoint(
-                execution.execution_id,
-                outcome.checkpoint,
-                resume_after.isoformat(),
-                deadline.isoformat(),
-                outcome.result,
-                outcome.outputs,
-                attempt_id=attempt_id,
+                WorkflowWaitingCheckpoint(
+                    execution_id=execution.execution_id,
+                    checkpoint=outcome.checkpoint,
+                    resume_after=resume_after.isoformat(),
+                    deadline=deadline.isoformat(),
+                    result=outcome.result,
+                    outputs=outcome.outputs,
+                    attempt_id=attempt_id,
+                )
             )
             return
 
@@ -598,7 +629,7 @@ class WorkflowExecutionService:
         node: WorkflowNode,
         error_summary: str,
     ) -> None:
-        """按节点 retry_budget 重试同一激活，耗尽后走 failed 分支。"""
+        """Agent 激活按预算重试；未声明安全策略的工具直接走 failed 分支。"""
         attempt_count = len(
             [
                 attempt
@@ -606,10 +637,52 @@ class WorkflowExecutionService:
                 if attempt.execution_id == execution.execution_id
             ]
         )
-        if attempt_count <= node.retry_budget:
+        if node.kind is not WorkflowNodeKind.TOOL and attempt_count <= node.retry_budget:
             self._store.retry_execution(execution.execution_id)
             return
         self._finish_known_failure(workflow_run, execution, node, error_summary)
+
+    def _defer_recovery_checkpoint(
+        self,
+        workflow_run: WorkflowRun,
+        execution: WorkflowNodeExecution,
+        node: WorkflowNode,
+        attempt_id: str,
+        error_summary: str,
+        *,
+        checkpoint_kind: str = "transient_read_retry",
+    ) -> bool:
+        """将有明确重试许可的只读瞬时故障写入同一激活的等待事务。"""
+        attempt_count = sum(
+            attempt.execution_id == execution.execution_id
+            for attempt in self._store.list_attempts(workflow_run.run_id)
+        )
+        if attempt_count > node.retry_budget:
+            return False
+        now = datetime.now(timezone.utc)
+        deadline = _effective_deadline(node, execution)
+        if deadline is None:
+            started_at = _parse_aware_datetime(
+                execution.created_at, field_name="execution.created_at"
+            )
+            deadline = started_at + timedelta(seconds=30 * 60)
+        if now >= deadline:
+            return False
+        resume_after = min(now + timedelta(seconds=5), deadline)
+        self._store.save_waiting_checkpoint(
+            WorkflowWaitingCheckpoint(
+                execution_id=execution.execution_id,
+                checkpoint={"kind": checkpoint_kind, "error_summary": error_summary},
+                resume_after=resume_after.isoformat(),
+                deadline=deadline.isoformat(),
+                result="waiting",
+                outputs={"error_summary": error_summary},
+                attempt_id=attempt_id,
+                attempt_state="failed",
+                error_summary=error_summary,
+            )
+        )
+        return True
 
     def _finish_without_executor(
         self,
@@ -784,6 +857,18 @@ def _stable_digest(value: object) -> str:
 def _definition_digest(definition: WorkflowDefinition) -> str:
     """冻结摘要同时包含 revision 和实际定义正文。"""
     return _stable_digest(definition.model_dump(mode="json"))
+
+
+def _has_exception_cause(error: BaseException, cause_type: type[BaseException]) -> bool:
+    """沿异常链检查是否包含需要立即停止的明确拒绝。"""
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        if isinstance(current, cause_type):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
+    return False
 
 
 def _utc_now() -> str:

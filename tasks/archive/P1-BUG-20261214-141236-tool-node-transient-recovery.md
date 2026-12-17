@@ -382,13 +382,13 @@ uv run mkdocs build --strict
 
 ### Final Reconciliation
 
-- Interpretation: 已实现退避耗尽时保留 GitHub 暂时不可用的类型，并让直发发现读取失败 fail-closed；其余 §1/§2 样例没有完成。
-- Public behavior and contracts: GitHub CLI `check=True` 的瞬时故障继续以 `GitHubApiUnavailableError` 暴露；`check=False` 保留失败结果。直发交接发现遇到读取异常时不再回落为普通实现。工作流持久等待、跨进程补交接与未决创建三分支尚未完成。
+- Interpretation: rv-1 A/B 的隔离真实入口已通过：实际评论读取超时在重启后补完同轮交接；交接标签删除已生效而响应未返回时终止 daemon，重启后只补完成标记。rv-2 两个预算场景也已通过真实 kc CLI 与新 daemon：预算 1 到期后恢复同一发布激活，预算 0 不追加尝试。rv-3 的匹配、marker 冲突、持续不可读、权限拒绝与认领失权场景已通过隔离入口。
+- Public behavior and contracts: GitHub CLI `check=True` 的瞬时故障继续以 `GitHubApiUnavailableError` 暴露；`check=False` 保留失败结果。PR 查找调用透传只读瞬时异常；发布能力遇到未决写入时按原账本等待并只读核对，只有安全判据确认后才复用；权限拒绝、冲突或预算耗尽停止。未声明的工具仍不获额外重放权限。直发发现读取错误 fail-closed，待交接同轮可由 review 队列恢复。
 - Related PRD status: 本次只复用既有恢复账本与工作流执行路径；没有验证 #457、#458 与 P0 认领失效交班的完整集成。
-- Requirements and risks: FR-1 的退避预算边界有定向回归；FR-2 至 FR-5 的跨入口安全恢复缺少实现与真实 CLI 证据，重复发布风险仍未排除。
-- Reconciled differences: 发现阶段采用保守 fail-closed，避免远端暂不可查时误派新实现。该改动不证明自动恢复已可用。
-- Validation blocker: rv-1/rv-2/rv-3 要求的隔离 `kc daemon run` / `kc run --workflow` 故障注入、跨重启读回、负向控制与绿态运行尚未执行，当前代码也未实现这些完整行为。
-- Validation follow-up: 继续完成 #659 的工作流安全等待、直发持久交接恢复和隔离真实入口场景；重新采集 `tasks/evidence/P1-BUG-20261214-141236-tool-node-transient-recovery/` 的 rv-1/rv-2/rv-3，并更新本清单及证据报告。
+- Requirements and risks: FR-1 与 rv-1 的真实超时、重启交接及防重复断言有证据；rv-2 的 retry_budget 1/0、截止前不唤醒、原 execution_id 和输入指纹有证据；rv-3 有操作键持久化、响应丢失后匹配复用、冲突/权限/读故障/失权停写断言。适配器共用安全判据、声明未覆盖能力、完整时间边界与独立验证仍待确认。
+- Reconciled differences: review 状态候选扫描用于找回标签已消费的未完成直发轮次，仅在同轮 PR 核验成功后进入 cleanup-only 恢复；对已完成操作身份的远端状态不得通过人工回退模拟崩溃窗口。
+- Validation blocker: rv-1/rv-2/rv-3 隔离真实入口已在当前实现树通过，manifest 自检 3/3 PASS。仍未完成完整时间边界、未声明工具、错误 head 与重复请求负控、并发认领和截止时间断言；无主演示录屏。当前执行环境没有可调用的独立 verifier 入口，因此不能取得要求的 verifier PASS。上述缺口使验证验收与交付就绪保持未完成。
+- Validation follow-up: 由 runner 启动独立 verifier 对最终树和三项证据复核，并安排主演示录屏；补齐时间边界、未声明工具、错误 head/重复请求、并发认领及截止时间的可区分断言后重采受影响证据。完成后再更新证据报告、清单与 §13；本次只记录已执行的 3/3 RV、定向测试和本地门禁，不代勾任何验收项。
 
 ## Change Log
 
@@ -399,3 +399,43 @@ uv run mkdocs build --strict
 - Reason: 本轮确认关键跨入口恢复行为和 §7.6 真实入口证据未完成，不能按正常验收路径归档。
 - Impact: 不改变 FR、范围或验收条件；所有未证明的 Acceptance Checklist 项保持未勾选。
 - Review: 执行记录，等待后续实现与独立验证。
+
+### Record rv-1 real daemon recovery evidence
+- Type: evidence
+- Before: Final Reconciliation 记载 rv-1 跨重启交接场景尚未执行。
+- After: 记录 rv-1 A/B 隔离真实 daemon 场景通过；Acceptance Checklist 仍保持未勾选，整体状态仍为验证阻塞。
+- Reason: B 场景改为在标签删除已远端生效、响应尚未返回时终止真实 daemon；重启后同一 PR/head 的轮次完成，创建、实现和留言各一次。完整 rv-2/rv-3 与 verifier 仍未完成。
+- Impact: 不改变验收条件或产品范围，仅更新已执行证据及剩余 blocker。
+- Review: 执行证据已更新，等待剩余验证与独立复核。
+
+### Record rv-2 durable workflow retry evidence
+- Type: evidence
+- Before: Final Reconciliation 记载 retry_budget 1/0 的真实 CLI 续跑尚未验证；发布查找异常也可能被包装为普通失败。
+- After: PR 查找只读瞬时故障可由共享执行器分类；隔离 kc CLI 场景证明预算 1 到期后沿用原 execution_id、预算 0 不追加发布尝试。Acceptance Checklist 仍保持未勾选，整体仍为验证阻塞。
+- Reason: 修复 `create_draft_pr` 将 `GitHubApiUnavailableError` 包装为 `DraftPRCreationError` 的路径；该包装丢失只读恢复类别。RV-2 记录了截止前不唤醒、跨 daemon 续跑与单 PR 结果。
+- Impact: 不改变验收条件或产品范围，仅修复故障类型透传并更新已执行证据。
+- Review: 定向回归通过，等待 rv-3、manifest 自检和独立复核。
+
+### Record rv-3 uncertain publication reconciliation evidence
+- Type: evidence
+- Before: Final Reconciliation 记载创建响应丢失后的真实入口对账矩阵尚未执行；工作流引擎对发布节点未知写入使用待核对终态。
+- After: `runner.publish_pr` 能在原 retry budget 内保存未知写入等待，并在 daemon 恢复后以原执行身份重入适配器；隔离场景覆盖匹配复用、marker 冲突、持续读取失败、权限拒绝和认领失权。所有 Acceptance Checklist 项仍保持未勾选，等待最终树复验和独立 verifier。
+- Reason: 只有声明了现有发布账本核对能力的适配器可以启用该续入；未声明工具和未知 Agent 调用不变。匹配须确认 operation key，不能仅凭 PR 存在推断成功。
+- Impact: 不改变 FR、产品范围、预算或安全边界；修复等待路径并记录实际执行证据。
+- Review: 定向用例和独立隔离场景通过，最终证据自检及 verifier 待执行。
+
+### Resume verified handoff from an unknown bound publish state
+- Type: behavior
+- Before: 内置绑定图的发布子图进入 `needs_reconciliation` 后会被持久工作流排除；即使可信 Direct PR 轮次已记录同轮 PR 且仅缺交接完成标记，daemon 也无法发现该 cleanup-only 工作。
+- After: 周期调度只对可信同轮 PR 核验成功的未完成直发交接释放工作流排除，由现有队列以 cleanup-only 路由补完；其他未知工作流仍留在排除/待核对状态。RV-1 B 真实进程中断场景通过，清单保持未勾选等待最终证据与独立复核。
+- Reason: 主图和发布子图可能在交接回调完成前失去进程。必须沿用现有同轮 PR、head 与认领核验，只补缺失动作，不能重跑发布。
+- Impact: 不改变公开入口、数据模型或一般 `needs_reconciliation` 策略；仅释放有可信 PR 证据的直发交接候选。
+- Review: 新增工作流排除回归，RV-1 B 隔离 `kc daemon run` 重启验证通过。
+
+### Record final realistic validation and remaining review blockers
+- Type: evidence
+- Before: rv-2/rv-3 真实入口与门禁复跑未确认；Final Reconciliation 的证据状态尚未对齐本轮执行结果。
+- After: rv-1/rv-2/rv-3 的隔离命令均由 `kc evidence check` 复跑并通过，定向测试 210 passed，`just ci-local`、严格文档构建与 pre-commit 通过。Acceptance Checklist 保持未勾选，横幅仍为验证阻塞。
+- Reason: runner 门禁曾发现 rv-2 的工作流截止时间过短，以及 rv-3 对混合请求日志格式的假设；已分别扩大隔离场景截止时间和过滤非 CLI 日志记录，重新采集并经门禁复跑通过。
+- Impact: 不改变产品范围或验收条件。完整时间边界、未声明工具、错误 head/重复请求负控、并发认领/截止时间、主演示录屏及独立 verifier 仍未完成。
+- Review: executor-side evidence only；独立 verifier 未运行，不声明 PASS。

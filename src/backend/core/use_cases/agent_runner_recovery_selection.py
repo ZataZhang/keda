@@ -15,6 +15,7 @@ from backend.core.use_cases.agent_runner_direct_pr_label import (
     ensure_prd_auto_merge_admission,
     finish_label_cleanup_if_already_published,
     resolve_claim_publish_stage,
+    resolve_publish_stage,
 )
 from backend.core.use_cases.agent_runner_direct_pr_round import (
     DirectPrPublicationCandidate,
@@ -55,10 +56,29 @@ def resolve_recovery_selection(request: RecoverySelectionRequest) -> PublishStag
         RuntimeError: 只补交接请求在持锁后不能再证明原成功轮次。
     """
     selection = request.selection
-    decision = resolve_claim_publish_stage(selection)
+    decision = (
+        resolve_publish_stage(
+            requested_stage=PublishStage.DIRECT,
+            issue=selection.issue,
+            config=selection.config,
+            github_client=selection.github_client,
+        )
+        if request.cleanup_only
+        else resolve_claim_publish_stage(selection)
+    )
     if decision.publish_stage is PublishStage.DIRECT:
         claim_bid = request.claim()
-        decision = resolve_claim_publish_stage(replace(selection, issue=decision.issue))
+        fresh_selection = replace(selection, issue=decision.issue)
+        decision = (
+            resolve_publish_stage(
+                requested_stage=PublishStage.DIRECT,
+                issue=fresh_selection.issue,
+                config=fresh_selection.config,
+                github_client=fresh_selection.github_client,
+            )
+            if request.cleanup_only
+            else resolve_claim_publish_stage(fresh_selection)
+        )
         if request.handoff(decision, request.candidate()):
             return None
         if request.cleanup_only:
@@ -113,12 +133,17 @@ def finish_direct_pr_handoff(request: DirectPrHandoffRequest) -> bool:
     if pr_url is None:
         return False
     request.transition()
-    request.github_client.comment_issue(
-        decision.issue.number,
-        build_draft_pr_created_comment(
-            pr_url=pr_url, branch=candidate.branch, head_sha=candidate.head
-        ),
+    handoff_comment = build_draft_pr_created_comment(
+        pr_url=pr_url, branch=candidate.branch, head_sha=candidate.head
     )
+    existing_comments = request.github_client.list_issue_comment_entries(
+        decision.issue.number,
+        trusted_only=True,
+        body_contains="kc:event",
+        require_success=True,
+    )
+    if not any(body == handoff_comment for _, body in existing_comments):
+        request.github_client.comment_issue(decision.issue.number, handoff_comment)
     complete_direct_pr_round(request.github_client, decision.issue)
     return True
 

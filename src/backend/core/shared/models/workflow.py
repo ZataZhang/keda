@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from pathlib import PurePath, PureWindowsPath
 from enum import StrEnum
 from typing import Literal
@@ -156,6 +157,21 @@ class WorkflowNodeAttempt(BaseModel):
     error_summary: str | None = None
     started_at: str
     finished_at: str | None = None
+
+
+@dataclass(frozen=True)
+class WorkflowWaitingCheckpoint:
+    """一次节点等待事务及其可选失败尝试。"""
+
+    execution_id: str
+    checkpoint: dict[str, object]
+    resume_after: str
+    deadline: str
+    result: str
+    outputs: dict[str, object]
+    attempt_id: str | None = None
+    attempt_state: Literal["succeeded", "failed"] = "succeeded"
+    error_summary: str | None = None
 
 
 def workflow_definition_digest(definition: WorkflowDefinition) -> str:

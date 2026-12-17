@@ -19,6 +19,7 @@ from backend.core.shared.models.workflow import (
     WorkflowNodeState,
     WorkflowRun,
     WorkflowRunState,
+    WorkflowWaitingCheckpoint,
 )
 from backend.infrastructure.persistence.console_store_invocations import WorkflowChildrenMixin
 
@@ -609,16 +610,10 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         return tuple(_execution_from_row(row) for row in rows)
 
     def save_waiting_checkpoint(
-        self,
-        execution_id: str,
-        checkpoint: dict[str, object],
-        resume_after: str,
-        deadline: str,
-        result: str,
-        outputs: dict[str, object],
-        attempt_id: str | None = None,
+        self, waiting_checkpoint: WorkflowWaitingCheckpoint
     ) -> WorkflowNodeExecution:
         """同一事务落盘调用结果、外部目标与游标后释放执行权。"""
+        execution_id = waiting_checkpoint.execution_id
         updated_at = _utc_now()
         with self._transaction() as connection:
             row = connection.execute(
@@ -628,11 +623,16 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
             ).fetchone()
             if row is None:
                 raise RuntimeError("等待节点没有持有执行权，无法保存 checkpoint。")
-            if attempt_id is not None:
+            if waiting_checkpoint.attempt_id is not None:
                 changed_attempt = connection.execute(
-                    "UPDATE workflow_node_attempts SET state = 'succeeded', finished_at = ? "
+                    "UPDATE workflow_node_attempts SET state = ?, error_summary = ?, finished_at = ? "
                     "WHERE attempt_id = ? AND state = 'running'",
-                    (updated_at, attempt_id),
+                    (
+                        waiting_checkpoint.attempt_state,
+                        waiting_checkpoint.error_summary,
+                        updated_at,
+                        waiting_checkpoint.attempt_id,
+                    ),
                 ).rowcount
                 if changed_attempt != 1:
                     raise RuntimeError("节点尝试不存在或已结束，不能提交等待状态。")
@@ -642,11 +642,11 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
                 "WHERE execution_id = ?",
                 (
                     WorkflowNodeState.WAITING.value,
-                    _json_text(checkpoint),
-                    resume_after,
-                    deadline,
-                    result,
-                    _json_text(outputs),
+                    _json_text(waiting_checkpoint.checkpoint),
+                    waiting_checkpoint.resume_after,
+                    waiting_checkpoint.deadline,
+                    waiting_checkpoint.result,
+                    _json_text(waiting_checkpoint.outputs),
                     updated_at,
                     execution_id,
                 ),

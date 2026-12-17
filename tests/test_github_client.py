@@ -20,6 +20,7 @@ from backend.infrastructure.github_client import (
     GitHubCliClient,
     sanitize_github_body,
 )
+from backend.infrastructure.github_pr_ops import _request_rest_json
 from backend.infrastructure.github_helpers import _github_command_write_hint
 from backend.infrastructure.github_workflow_ops import (
     get_issue_label_actor_permission,
@@ -1751,6 +1752,26 @@ def test_list_pull_requests_for_issue_empty_when_no_prs(tmp_path: Path) -> None:
 
     assert pulls == []
     assert fake_runner.calls == [list(command)]
+
+
+def test_pull_request_rest_read_failure_preserves_read_only_recovery_semantics(
+    tmp_path: Path,
+) -> None:
+    """PR REST 查询耗尽瞬时重试时仍明确标记为只读故障。"""
+    runner = FakeProcessRunner()
+    github_client = GitHubCliClient(tmp_path, runner)
+    github_client._run_with_retry = lambda *_args, **_kwargs: CommandResult(
+        command=("gh", "api"),
+        return_code=1,
+        stdout="",
+        stderr="i/o timeout: injected pull request lookup outage",
+    )
+
+    with patch("backend.infrastructure.github_client.time.sleep"):
+        with pytest.raises(GitHubApiUnavailableError) as captured:
+            _request_rest_json(github_client, "repos/owner/repo/pulls?state=open")
+
+    assert captured.value.is_write is False
 
 
 def test_list_issues_by_label_omits_label_flag_when_none(tmp_path: Path) -> None:

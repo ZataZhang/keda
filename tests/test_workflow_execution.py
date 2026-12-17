@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from datetime import datetime, timezone
 import json
 import sqlite3
+import time
 from types import SimpleNamespace
 
 import pytest
 
+from backend.core.shared.interfaces.agent_runner import GitHubApiUnavailableError
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
     WorkflowDefinition,
@@ -868,6 +871,210 @@ def test_waiting_checkpoint_survives_store_recreation_and_finishes(tmp_path: Pat
     ]
     assert [attempt.invocation_id for attempt in attempts] == ["invocation-1", "invocation-2"]
     assert all(attempt.effective_agent_config is not None for attempt in attempts)
+
+
+def test_publish_tool_read_failure_waits_before_reusing_same_activation(tmp_path: Path) -> None:
+    """显式许可的发布读取故障持久等待，未声明许可的工具不重放。"""
+    capability = WorkflowCapability(
+        id="runner.publish_pr",
+        version="1",
+        name="发布",
+        kind=WorkflowNodeKind.TOOL,
+        description="创建或复用 Draft PR。",
+        outputs={"completed": "完成", "waiting": "等待", "failed": "失败"},
+        recovery="reconcile_runner_external_operation_before_retry",
+    )
+    definition = WorkflowDefinition(
+        id="publish-recovery",
+        revision="revision-1",
+        trigger="test",
+        nodes=(
+            WorkflowNode(
+                id="publish",
+                name="发布 PR",
+                kind=WorkflowNodeKind.TOOL,
+                capability=capability.id,
+                retry_budget=1,
+                budget_seconds=60,
+            ),
+        ),
+    )
+
+    class _PublishExecutor:
+        def __init__(self, *, allow_transient_reads: bool) -> None:
+            self.calls = 0
+            self.allow_transient_reads = allow_transient_reads
+
+        def prepare(self, _context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            def execute() -> WorkflowExecutionOutcome:
+                self.calls += 1
+                if self.calls == 1:
+                    raise GitHubApiUnavailableError("read timeout", is_write=False)
+                return WorkflowExecutionOutcome(result="completed", outputs={})
+
+            return WorkflowInvocationPlan(
+                execute=execute,
+                retry_transient_reads=self.allow_transient_reads,
+            )
+
+    safe_executor = _PublishExecutor(allow_transient_reads=True)
+    database_path = tmp_path / "publish-recovery.db"
+    first_store = SqliteWorkflowRunStore(database_path)
+    first_service = WorkflowExecutionService(
+        first_store, {capability.id: capability}, {capability.id: safe_executor}
+    )
+    workflow_run = first_service.start_run(
+        repository_id="repo-1",
+        issue_number=27,
+        workflow_definition=definition,
+        trigger_inputs={"issue_number": 27},
+    )
+    waiting_run = first_service.process_run(workflow_run.run_id, tmp_path, max_nodes=1)
+    first_execution = first_store.list_executions(workflow_run.run_id)[0]
+    first_attempt = first_store.list_attempts(workflow_run.run_id)[0]
+    assert waiting_run.state is WorkflowRunState.WAITING
+    assert first_execution.state.value == "waiting"
+    assert first_execution.checkpoint == {
+        "kind": "transient_read_retry",
+        "error_summary": "read timeout",
+    }
+    assert first_attempt.state == "failed"
+    assert first_attempt.error_summary == "read timeout"
+
+    second_store = SqliteWorkflowRunStore(database_path)
+    second_service = WorkflowExecutionService(
+        second_store, {capability.id: capability}, {capability.id: safe_executor}
+    )
+    assert (
+        second_service.process_run(workflow_run.run_id, tmp_path).state is WorkflowRunState.WAITING
+    )
+    resume_after = datetime.fromisoformat(first_execution.resume_after)
+    remaining_seconds = max(0.0, (resume_after - datetime.now(timezone.utc)).total_seconds())
+    time.sleep(remaining_seconds + 0.05)
+    completed_run = second_service.process_run(workflow_run.run_id, tmp_path)
+    attempts = second_store.list_attempts(workflow_run.run_id)
+    executions = second_store.list_executions(workflow_run.run_id)
+    assert completed_run.state is WorkflowRunState.SUCCEEDED
+    assert len(executions) == 1
+    assert executions[0].execution_id == first_execution.execution_id
+    assert executions[0].input_fingerprint == first_execution.input_fingerprint
+    assert [attempt.state for attempt in attempts] == ["failed", "succeeded"]
+    assert safe_executor.calls == 2
+
+    unsafe_executor = _PublishExecutor(allow_transient_reads=False)
+    unsafe_store = SqliteWorkflowRunStore(tmp_path / "unsafe-publish.db")
+    unsafe_service = WorkflowExecutionService(
+        unsafe_store, {capability.id: capability}, {capability.id: unsafe_executor}
+    )
+    unsafe_run = unsafe_service.start_run(
+        repository_id="repo-1",
+        issue_number=28,
+        workflow_definition=definition,
+        trigger_inputs={"issue_number": 28},
+    )
+    assert unsafe_service.process_run(unsafe_run.run_id, tmp_path).state is WorkflowRunState.FAILED
+    assert unsafe_executor.calls == 1
+    assert len(unsafe_store.list_attempts(unsafe_run.run_id)) == 1
+
+
+def test_declared_publish_reconciler_waits_for_unknown_write_without_replaying_others(
+    tmp_path: Path,
+) -> None:
+    """仅声明发布账本核对的适配器可持久等待未知写入，未声明能力仍走核对态。"""
+    capability = WorkflowCapability(
+        id="runner.publish_pr",
+        version="1",
+        name="发布",
+        kind=WorkflowNodeKind.TOOL,
+        description="对账后创建或复用 Draft PR。",
+        outputs={"completed": "完成", "waiting": "等待", "failed": "失败"},
+        recovery="reconcile_runner_external_operation_before_retry",
+    )
+    definition = WorkflowDefinition(
+        id="unknown-write-recovery",
+        revision="revision-1",
+        trigger="test",
+        nodes=(
+            WorkflowNode(
+                id="publish",
+                name="发布 PR",
+                kind=WorkflowNodeKind.TOOL,
+                capability=capability.id,
+                retry_budget=1,
+                budget_seconds=60,
+            ),
+        ),
+    )
+
+    class _Reconciler:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def prepare(self, _context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            def execute() -> WorkflowExecutionOutcome:
+                self.calls += 1
+                if self.calls == 1:
+                    raise WorkflowOutcomeUnknownError(
+                        "create response lost; reconcile operation key"
+                    )
+                return WorkflowExecutionOutcome(
+                    result="completed", outputs={"pr_url": "https://example.test/pr/1"}
+                )
+
+            return WorkflowInvocationPlan(execute=execute, reconcile_unknown_writes=True)
+
+    database_path = tmp_path / "unknown-write.db"
+    first_store = SqliteWorkflowRunStore(database_path)
+    reconciler = _Reconciler()
+    first_service = WorkflowExecutionService(
+        first_store, {capability.id: capability}, {capability.id: reconciler}
+    )
+    run = first_service.start_run(
+        repository_id="repo-1",
+        issue_number=27,
+        workflow_definition=definition,
+        trigger_inputs={"issue_number": 27},
+    )
+    waiting = first_service.process_run(run.run_id, tmp_path, max_nodes=1)
+    execution = first_store.list_executions(run.run_id)[0]
+    assert waiting.state is WorkflowRunState.WAITING
+    assert execution.state.value == "waiting"
+    assert execution.checkpoint["kind"] == "reconcile_runner_external_operation"
+
+    second_store = SqliteWorkflowRunStore(database_path)
+    second_service = WorkflowExecutionService(
+        second_store, {capability.id: capability}, {capability.id: reconciler}
+    )
+    resume_after = datetime.fromisoformat(execution.resume_after)
+    time.sleep(max(0.0, (resume_after - datetime.now(timezone.utc)).total_seconds()) + 0.05)
+    completed = second_service.process_run(run.run_id, tmp_path)
+    attempts = second_store.list_attempts(run.run_id)
+    assert completed.state is WorkflowRunState.SUCCEEDED
+    assert len(second_store.list_executions(run.run_id)) == 1
+    assert [attempt.state for attempt in attempts] == ["failed", "succeeded"]
+    assert reconciler.calls == 2
+
+    class _UndeclaredReconciler(_Reconciler):
+        def prepare(self, _context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            return WorkflowInvocationPlan(
+                execute=lambda: _raise_unknown_outcome(),
+                reconcile_unknown_writes=False,
+            )
+
+    undeclared = _UndeclaredReconciler()
+    unsafe_store = SqliteWorkflowRunStore(tmp_path / "undeclared-unknown-write.db")
+    unsafe_service = WorkflowExecutionService(
+        unsafe_store, {capability.id: capability}, {capability.id: undeclared}
+    )
+    unsafe_run = unsafe_service.start_run(
+        repository_id="repo-1",
+        issue_number=28,
+        workflow_definition=definition,
+        trigger_inputs={"issue_number": 28},
+    )
+    unsafe_result = unsafe_service.process_run(unsafe_run.run_id, tmp_path)
+    assert unsafe_result.state is WorkflowRunState.NEEDS_RECONCILIATION
+    assert len(unsafe_store.list_attempts(unsafe_run.run_id)) == 1
 
 
 def test_waiting_budget_expiry_routes_to_failed_result(tmp_path: Path) -> None:

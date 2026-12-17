@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from backend.core.shared.interfaces.agent_runner import (
+    GitHubApiPermissionError,
     GitHubApiRateLimitError,
     GitHubApiUnavailableError,
     GitHubOperationOutcomeUnknownError,
@@ -545,6 +546,16 @@ def create_draft_pr(
 
     try:
         existing_pr_url = github_client.find_open_pr_by_head(branch)
+    except (GitHubApiPermissionError, GitHubApiRateLimitError):
+        raise
+    except GitHubApiUnavailableError as exc:
+        if _list_unresolved_draft_pr_operations(
+            github_client, issue, branch, config.git.base_branch
+        ):
+            raise GitHubOperationOutcomeUnknownError(
+                f"Issue #{issue.number} cannot check the unresolved Draft PR creation: {exc}"
+            ) from exc
+        raise
     except Exception as exc:
         if _list_unresolved_draft_pr_operations(
             github_client, issue, branch, config.git.base_branch

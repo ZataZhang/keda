@@ -103,7 +103,8 @@ def _request_rest_json(
             )
         if failure_decision.category is RecoveryFailureCategory.TRANSIENT_NETWORK:
             raise GitHubApiUnavailableError(
-                f"GitHub API read remained unavailable after bounded retries: {diagnostic_text}"
+                f"GitHub API read remained unavailable after bounded retries: {diagnostic_text}",
+                is_write=False,
             )
         raise RuntimeError(diagnostic_text)
     if not result.stdout.strip():

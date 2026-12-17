@@ -1,13 +1,27 @@
 # 验证计划
 
-## 状态
+## 当前状态
 
-⏸️ 验证阻塞。PRD §7.6 的三个真实入口 oracle 均要求负控和绿态；rv-1 仅完成分类子行为的红/绿，rv-1 跨重启交接仍阻塞。rv-2/rv-3 的核心行为缺口由真实隔离命令非零复现。
+⏸️ 验证阻塞。执行侧三项 Realistic Validation 已由 manifest 门禁复跑 3/3 PASS；PRD §9 仍有未完成的覆盖与独立审查要求。
 
-| Item | 必需入口 | 本轮状态 | 已有证据 | 未完成内容 |
-|---|---|---|---|---|
-| rv-1 | `kc daemon run`、外部 gh/Agent 边界、进程重启及新进程 SQLite 读回 | BLOCKED | `rv-1-handoff.txt`：真实隔离 `kc run --direct-pr` 创建一个 PR；旧分类负控失败；当前树记录瞬时网络故障及延期时间 | daemon 重启、同轮 handoff 续跑、A/B 对照、原 PR/提交和实现/创建/留言各一次，以及错误 head 负控 |
-| rv-2 | 隔离 `kc run --workflow` 与 daemon 到期续跑 | BLOCKED | `rv-2-workflow.txt`：当前树真实 CLI 入口失败地探测了未配置 workflow | workflow retry_budget 1/0、自身激活与事务身份、提前唤醒、重复激活和上游调用计数 |
-| rv-3 | 隔离 `kc run --workflow`、外部请求历史及新进程读取 | BLOCKED | `rv-3-reconcile.txt`：写超时被分类为 `outcome_unknown/reconcile`，不会按读取重放 | 匹配/冲突/持续不可读、权限拒绝、认领丢失、创建请求数与 SQLite 新进程回读 |
+| Item | 真实入口 | 当前结果 | 未完成内容 |
+|---|---|---|---|
+| rv-1 | 隔离 `kc run`、`kc daemon run`、真实重启和 SQLite/远端新进程读回 | PASS：A 评论读取超时延期后恢复；B 标签转换已应用、响应未返回时终止并重启；旧分类负控红、当前实现绿 | §9 还要求错误 head 负控；需作为独立场景执行并证明不新增成功留言。 |
+| rv-2 | 隔离 `kc run --workflow` 和重启 daemon | PASS：预算 1 到期前不唤醒、到期后原 activation 两次尝试；预算 0 一次失败且无 PR | 已有证据涵盖核心两组发布预算，完整时间边界与截止时间矩阵仍待补。 |
+| rv-3 | 隔离 `kc run --workflow`、创建请求历史、daemon 和新进程 SQLite 读回 | PASS：响应丢失后匹配复用；marker 冲突、持续不可读、403、认领失权停止；每组仅一次创建 | 还需独立重复创建请求负控及更完整的预算耗尽/截止时间边界断言。 |
 
-验证命令：`just lint --reuse`、`just lint --full`、`just test`、定向 `pytest`、`just ci-local`、`uv run mkdocs build --strict`。代码门禁通过；Realistic Validation 仍为阻塞。不得用单元测试替代 PRD 真实入口 oracle。
+## 其余验收要求
+
+- 未声明恢复权限的工具与同引擎故障分类已有定向单元测试，但 PRD 所述完整共享策略和未声明能力隔离尚未由独立 verifier 审查。
+- 需要补跑 124 普通退出、真实子进程超时、退避耗尽、截止边界、并发认领/失权以及不满足安全条件时的可区分反例，并将命令与失败形态写入 manifest。
+- 主演示视频尚未录制。
+- 当前执行环境没有可调用的独立 verifier 入口；因此没有独立结论，不能把 executor 结果提升为 verifier PASS。
+
+## 已执行验证
+
+- PRD 定向 pytest：210 passed。
+- `just ci-local`、strict mkdocs build、全文件 pre-commit：通过。
+- `just test` 检查到有效的 HEAD/tree 测试标记并跳过；本轮不报告为新运行通过。
+- manifest 自检对三条自终止真实入口命令执行复跑，均 PASS 且单项小于 300 秒。
+
+上述结果限于报告列出的最终树和隔离状态化替身。后续改动代码、断言、PRD 或报告后，应重采绑定最终树的证据。

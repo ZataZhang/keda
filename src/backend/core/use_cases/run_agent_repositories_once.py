@@ -242,8 +242,26 @@ def process_resumable_workflows(
 
     workflow_store = create_workflow_run_store()
     active_runs = workflow_store.list_active_runs(context.repo_id)
+    direct_handoff_recovery_issues: set[int] = set()
     for active_run in active_runs:
         if active_run.state is WorkflowRunState.NEEDS_RECONCILIATION:
+            if active_run.issue_number is not None:
+                try:
+                    from backend.core.use_cases.agent_runner_issue_admission import (
+                        _has_published_direct_pr_handoff,
+                    )
+
+                    handoff_issue = github_client.get_issue(active_run.issue_number)
+                    if _has_published_direct_pr_handoff(github_client, handoff_issue):
+                        # 只释放经过可信同轮 PR 核验的交接候选；普通未知工具写入仍留在
+                        # 工作流排除集合中，不允许队列把它当作新任务重新运行。
+                        direct_handoff_recovery_issues.add(active_run.issue_number)
+                except Exception as exc:  # noqa: BLE001 - 对账不明时继续 fail-closed。
+                    _logger.warning(
+                        "Could not verify a direct PR handoff for Issue #%d: %s",
+                        active_run.issue_number,
+                        exc,
+                    )
             continue
         # 在途调用的结果未知，不能只凭进程退出重新执行；已提交的后继待办可接续。
         if active_run.state is WorkflowRunState.RUNNING:
@@ -301,5 +319,8 @@ def process_resumable_workflows(
         except Exception:  # noqa: BLE001 - 单条运行失败时，其余工作流仍可调度。
             _logger.exception("Could not dispatch workflow run %s.", active_run.run_id)
     return frozenset(
-        active_run.issue_number for active_run in active_runs if active_run.issue_number is not None
+        active_run.issue_number
+        for active_run in active_runs
+        if active_run.issue_number is not None
+        and active_run.issue_number not in direct_handoff_recovery_issues
     )
