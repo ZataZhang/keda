@@ -14,12 +14,11 @@ import {
   workflowEvents,
   type WorkflowEvent,
 } from "./workflow-timeline"
-import { fetchModelPricingSettings } from "@/lib/api/console"
-import type { RunInvocationDetailEntry, RuntimeTaskEntry, ModelTokenPricing } from "@/lib/api/types"
+import { CallSummary, useCallPrices } from "./call-summary"
+import type { RunInvocationDetailEntry, RuntimeTaskEntry } from "@/lib/api/types"
 import { formatTaskDuration } from "@/lib/runtime-task"
 import { formatLocalDateTime } from "@/lib/utils"
 import { describeCall } from "@/lib/invocation-summary"
-import { formatUsdCost } from "@/lib/model-pricing"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   describeInvocationModel,
@@ -77,22 +76,7 @@ export function ExecutionTimeline({
         : undefined
   )
   const selected = selection?.kind === "call" ? selection.id : undefined
-  const [prices, setPrices] = useState<ModelTokenPricing[] | null>()
-  const hasUsage = invocations?.some((run) => !!run.token_usage)
-  useEffect(() => {
-    if (!hasUsage) return
-    let active = true
-    fetchModelPricingSettings()
-      .then((settings) => {
-        if (active) setPrices(settings.models)
-      })
-      .catch(() => {
-        if (active) setPrices(null)
-      })
-    return () => {
-      active = false
-    }
-  }, [hasUsage])
+  const prices = useCallPrices(invocations)
   const recorded = (invocations ?? []).map((run) => {
     const time = Date.parse(run.started_at ?? "")
     const end = Date.parse(run.finished_at ?? "")
@@ -426,36 +410,10 @@ function coveredSeconds(rows: Row[], start: number, elapsed: number | null) {
 /** 部分计价只汇总已知金额，明确标出覆盖范围。 */
 function Summary({ rows, start, elapsed }: { rows: Row[]; start: number; elapsed: number | null }) {
   const covered = coveredSeconds(rows, start, elapsed)
-  const used = rows.filter((row) => row.run.token_usage)
-  const priced = rows.filter((row) => row.cost != null)
-  const count = (n: number) => (n && n !== rows.length ? " (" + n + "/" + rows.length + ")" : "")
-  const facts = {
+  return <CallSummary rows={rows} metrics={{
     调用耗时: formatTaskDuration(covered),
     调用间隙: formatTaskDuration(covered != null && elapsed != null ? elapsed - covered : null),
-    ["Token" + count(used.length)]: used.length
-      ? used.reduce((sum, row) => sum + (row.run.token_usage?.total_tokens ?? 0), 0).toLocaleString("en-US")
-      : "—",
-    ["估算费用" + count(priced.length)]: priced.length
-      ? formatUsdCost(priced.reduce((sum, row) => sum + (row.cost ?? 0), 0))
-      : "—",
-  }
-  return (
-    <div className="@container space-y-2">
-      <dl className="grid grid-cols-2 gap-3 rounded-lg bg-muted/50 p-3 tabular-nums @[27rem]:grid-cols-4">
-        {Object.entries(facts).map(([label, value]) => (
-          <div key={label}>
-            <dt className="text-xs text-muted-foreground">{label}</dt>
-            <dd className="mt-1 text-sm font-semibold">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {(used.length !== rows.length || priced.length !== rows.length) && (
-        <p className="text-xs text-muted-foreground">
-          用量已记录 {used.length}/{rows.length} 次 · 已计价 {priced.length}/{rows.length} 次，仅汇总已知值。
-        </p>
-      )}
-    </div>
-  )
+  }} />
 }
 
 /** 兼顾窄侧栏和长标识符。 */

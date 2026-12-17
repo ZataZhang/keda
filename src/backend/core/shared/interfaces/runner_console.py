@@ -403,6 +403,10 @@ class IRunHistoryStore(ABC):
         """
         return {}
 
+    def issue_workflow_history(self, repo_id: str, issue_number: int) -> list[dict[str, str]]:
+        """读取本机该工单的工作流时间范围及状态，不返回配置或触发参数。"""
+        return []
+
     def workflow_steps(self, repo_id: str, issue_number: int, root: str) -> list[dict[str, object]]:
         """读取指定工作流的只读节点时间线。"""
         return []

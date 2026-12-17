@@ -14,6 +14,7 @@ from backend.core.use_cases.invocation_content import load_invocation_content
 from backend.core.use_cases.agent_runner_factory import create_console_store
 from backend.core.use_cases.agent_runner_run_history import (
     RunAttemptWindow,
+    load_issue_execution_history,
     load_run_attempt_details,
     load_run_executor_summaries,
     load_run_invocation_details,
@@ -37,6 +38,12 @@ def list_console_runs(repo_id: str | None = None, limit: int = 100) -> dict:
     for run_payload, executor_names in zip(run_payloads, executor_summaries, strict=True):
         run_payload["executors"] = executor_names
     return {"runs": run_payloads}
+
+
+@router.get("/agent-runner/console/runs/issue-history")
+def list_issue_execution_history(repo_id: str, issue_number: Annotated[int, Query(gt=0)]) -> dict:
+    """按仓库和工单读取历次执行概要，节点详情仍按单轮读取。"""
+    return {"runs": load_issue_execution_history(create_console_store(), repo_id, issue_number)}
 
 
 @router.get("/agent-runner/console/runs/attempts")

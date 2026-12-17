@@ -16,7 +16,7 @@ import { ModelUsageTable, formatIssueCost } from "@/components/stats/issue-cost-
 import type { LogScope } from "@/components/backlog/log-context"
 import { PrdIssueOutputView } from "@/components/backlog/prd-issue-output-view"
 import { RecoveryDetails, recoverySummary } from "./recovery-summary"
-import { ExecutionTimeline } from "./execution-timeline"
+import { IssueExecutions } from "./issue-executions"
 import { runtimePhaseLabel } from "./runtime-task-phase"
 import { runtimeStatusPresentation } from "./runtime-task-presentation"
 import { RuntimeTaskHumanReviewPage } from "./runtime-task-evidence-page"
@@ -328,7 +328,7 @@ export function TaskInspector({
               <p>没有可关联的日志。</p>
             )
           ) : (
-            <ExecutionTimeline
+            <IssueExecutions
               key={invocation ?? timelineTarget?.event}
               initialTarget={timelineTarget}
               task={task}
