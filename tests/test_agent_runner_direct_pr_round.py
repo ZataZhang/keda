@@ -359,13 +359,15 @@ def _published_storage(storage: Path, *, label_present: bool = True) -> _Durable
     return _DurableGitHub(storage)
 
 
-def _forbid_builder(monkeypatch: pytest.MonkeyPatch) -> None:
+def _forbid_builder(monkeypatch: pytest.MonkeyPatch, *, simulate_claim: bool = True) -> None:
     """恢复已成功 PR 时不允许任何新构建调用。"""
 
     def reject_builder(**kwargs):
         pytest.fail("Published Direct PR recovery invoked the builder")
 
     monkeypatch.setattr(run_agent_execution_loop, "run_commit_with_diagnosis", reject_builder)
+    if not simulate_claim:
+        return
     monkeypatch.setattr(
         handlers, "arbitrate_first_claim", lambda **kwargs: SimpleNamespace(comment_id=999)
     )
@@ -392,7 +394,9 @@ def test_claim_entries_only_handoff_published_round_after_body_change(
     """三个实际 handler 都恢复同轮 PR，当前 PRD 或已删除标签不触发新门禁。"""
     entry, label_present, supervisor_enabled = case
     client = _published_storage(tmp_path / "github.json", label_present=label_present)
-    _forbid_builder(monkeypatch)
+    if entry == "blocked":
+        client.edit_issue_labels(_NUMBER, add=("agent/blocked",), remove=("agent/running",))
+    _forbid_builder(monkeypatch, simulate_claim=entry != "blocked")
     monkeypatch.setattr(handlers, "create_or_reuse_worktree", lambda *args: tmp_path)
     monkeypatch.setattr(handlers, "_find_worktree_path_for_issue", lambda *args: tmp_path)
     monkeypatch.setattr(handlers, "_ensure_worktree_branch", lambda *args: None)

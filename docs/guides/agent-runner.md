@@ -2950,17 +2950,19 @@ agent/running ── forbidden path 拦截 ──→ agent/blocked ── blocke
    - 校验 worktree 干净（无未提交变更）
    - 校验 pending diff 不再包含 forbidden paths
    - 写入 `blocked_resolution_requested` marker comment
-   - 通过 label CAS（compare-and-swap）竞争认领：将 `agent/blocked` 切换为 `agent/running`
-   - 认领成功后发送 continuation prompt，让 Agent 继续完成剩余任务
+   - 取得本机工单锁和工作树锁，通过认领评论仲裁。赢家把 `agent/blocked` 切换为 `agent/running`，启用协调时登记新租约并续租。
+   - 认领成功后发送 continuation prompt，让 Agent 继续完成剩余任务。
 
 ### 竞争安全
 
-多个 runner 同时处理同一个 blocked Issue 时，只有第一个成功执行 label CAS 的 runner 会继续。其他 runner 会收到明确提示并跳过。即使 `kc blocked-continue` 只写了 marker 但 CAS 被其他进程抢占，后续 `kc run` 轮询时也会检测到该 marker 并完成认领。
+手动续跑和后台轮询共用单工单执行入口。只有取得执行权后，Runner 才把“开始”和“已认领”关联到恢复工作流，供看板加载时间线。争锁失败的扫描跳过，不覆盖正在执行的会话。旧版本已经产生的空记录不会自动回填。
 
-认领函数 `claim_blocked_issue(github_client, issue_number, config)` 的返回值就是这场竞争的裁决，签名是 `-> IssueSummary | None`（旧版返回 `bool`）：认领成功返回**认领之后的 Issue 新鲜快照**，认领前的标签不含 blocked、或二次确认发现标签没翻成 `agent/running` 时返回 `None`，调用方据此跳过而不是抛错。两条容易被读错的口径：
+对账扫描跳过本机仍在使用的工作树。在写对账评论和更改标签前都会复查工单状态和最新认领。遇到新持有者或已续租的远端认领，停止回收。
+
+`claim_blocked_issue` 成功后返回最新工单快照和认领凭据，直发阶段复用同一次认领。交接时注意以下两点。
 
 - 新鲜快照是「无改动交接」的判定基线。巡查（patrol）类 Issue 本来就是带着 `agent/blocked` 进来的，若继续拿认领前的旧状态当基线，本轮重新被阻塞会被 `is_issue_newly_blocked` 判成「执行前就 blocked」而漏判，Issue 照旧落进 no-commit 失败流程。daemon 的 `blocked_resolution` 分支因此把认领后的快照交给后续执行（`kc blocked-continue` 入口拿的是同一个返回值）。
-- 快照来自 `get_issue`，只带 GitHub 侧字段，**不含**编排入口从 PRD 头部回填的 `lifecycle_overrides` / `lifecycle_preset_overrides`。daemon 在分派前已经调过 `attach_prd_lifecycle_overrides`，接管快照时必须把这两个字段带过去：实现（`_process_blocked_resolution` 会用交接的 Issue 重跑 `choose_agent`）、review（`resolve_reviewer_agent(issue, ...)`）与监督（`resolve_lifecycle_agent("supervisor", ..., issue=issue)`）都只读 Issue 上的回填字段、没有显式 PRD 入参，丢了就静默回落到仓库 / 全局矩阵而不是报错。覆盖见 `tests/test_lifecycle_agent_routing.py::test_blocked_resolution_claim_keeps_prd_overrides`。`kc blocked-continue` 这条 CLI 入口不经过 daemon 编排，Issue 从未被回填 PRD 覆盖，因此接管快照没有信息损失，其阶段绑定沿用仓库 / 全局矩阵。
+- GitHub 快照不包含 PRD 的阶段设置。接管时保留编排入口从 PRD 回填的 `lifecycle_overrides` 和 `lifecycle_preset_overrides`，显式指定的执行器仍按原有优先级选择。
 
 ### 与 run 兜底路径的关系
 
@@ -2978,7 +2980,7 @@ agent/blocked ── 人工处理 + blocked-continue ──→ agent/running ─
 
 ### 注意事项
 
-- `blocked-continue` 只处理 commit 阶段的 forbidden 拦截，不处理 publish 阶段的拦截
+- `blocked-continue` 用于处理完阻塞原因后在原工作树续跑。已完成实现、只需恢复发布的任务使用发布恢复流程。
 - 继续执行后如果 Agent 再次触发 forbidden 拦截，会重新回到 `agent/blocked`
 - worktree 不干净时 `blocked-continue` 会失败，必须先提交或 stash 所有变更
 - 被拦截的文件路径会写入 `blocked_resolution_requested` marker，供 continuation prompt 引用

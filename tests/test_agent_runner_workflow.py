@@ -138,33 +138,13 @@ def test_find_latest_unconsumed_marker_blocked_resolution() -> None:
 
 def test_claim_blocked_issue_success() -> None:
     fake_client = FakeGitHubClient()
-    call_count = 0
-
-    def _get_issue_with_blocked(number: int):
-        nonlocal call_count
-        call_count += 1
-        from backend.core.shared.models.agent_runner import IssueSummary
-
-        if call_count <= 2:
-            return IssueSummary(
-                number=number,
-                title=f"Issue #{number}",
-                url=f"https://github.com/example/repo/issues/{number}",
-                body="",
-                labels=("agent/blocked", "agent/codex"),
-            )
-        return IssueSummary(
-            number=number,
-            title=f"Issue #{number}",
-            url=f"https://github.com/example/repo/issues/{number}",
-            body="",
-            labels=("agent/running", "agent/codex"),
-        )
-
-    fake_client.get_issue = _get_issue_with_blocked
+    fake_client.set_issue_labels(1, ("agent/blocked", "agent/codex"))
     config = AppConfig()
-
-    claimed_issue_snapshot = claim_blocked_issue(fake_client, 1, config)
+    claim = claim_blocked_issue(fake_client, 1, config, "codex")
+    assert claim is not None
+    claimed_issue_snapshot, bid = claim
+    assert bid.agent == "codex"
+    assert len(fake_client.list_issue_comments(1)) == 1
     assert claimed_issue_snapshot is not None
     assert config.labels.running in claimed_issue_snapshot.labels
     assert config.labels.blocked not in claimed_issue_snapshot.labels
@@ -202,7 +182,7 @@ def test_claim_blocked_issue_fails_when_not_blocked() -> None:
     fake_client.get_issue = _get_issue_running
     config = AppConfig()
 
-    claimed_issue_snapshot = claim_blocked_issue(fake_client, 1, config)
+    claimed_issue_snapshot = claim_blocked_issue(fake_client, 1, config, "codex")
     assert claimed_issue_snapshot is None
     label_calls = [c for c in fake_client.calls if c["method"] == "edit_issue_labels"]
     assert len(label_calls) == 0

@@ -868,8 +868,10 @@ def run_blocked_continue_command(ctx: ParsedCommandContext) -> int:
         )
     context = contexts[0]
     github_client = _cli.create_github_client(context.repo_path, ctx.process_runner)
+    heartbeat = _start_coordination_heartbeat(ctx, contexts, role="recover")
     try:
         claimed = blocked_continue_issue(
+            run_history_store=_create_run_history_store_or_none(),
             issue_number=ctx.parsed.issue,
             repo_path=context.repo_path,
             repo_id=context.repo_id,
@@ -887,6 +889,8 @@ def run_blocked_continue_command(ctx: ParsedCommandContext) -> int:
         logger.error("blocked-continue failed: %s", exc)
         error_console.print(f"[red]blocked-continue failed:[/] {exc}")
         return 1
+    finally:
+        heartbeat.stop()
 
 
 __all__ = [
