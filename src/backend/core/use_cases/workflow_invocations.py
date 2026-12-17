@@ -10,7 +10,7 @@ from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.workflow import WorkflowNodeAttempt, WorkflowRun
 from backend.core.use_cases.agent_invocation_tracing import (
     InvocationTimelineRow,
-    InvocationTraceContext,
+    build_invocation_trace_context,
     bound_invocation_trace_context,
     build_invocation_timeline,
     resolve_invocation_store,
@@ -64,12 +64,12 @@ def trace_workflow_attempt(
         execution_id=attempt.execution_id,
         attempt_id=attempt.attempt_id,
     )
-    trace = InvocationTraceContext(
+    trace = build_invocation_trace_context(
         repo_id=run.repository_id,
-        run_id=_ledger_id(run),
         issue_number=workflow_issue_number(run),
-        store=resolve_invocation_store(store),
+        run_history_store=store,
     )
+    trace.run_id = _ledger_id(run)
     with workflow_node(identity), bound_invocation_trace_context(trace if trace.store else None):
         yield
 

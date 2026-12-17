@@ -491,7 +491,21 @@ def test_delivery_owns_wait_and_resumes_once(waiting, tmp_path, monkeypatch, reu
     assert published == [604] and evaluate.call_count == 2
 
 
-@pytest.mark.parametrize("mode", ["legacy", "child", "live", "changed", "ordinary", "review"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "legacy",
+        "child",
+        "live",
+        "changed",
+        "ordinary",
+        "review",
+        "orphan",
+        "dirty",
+        "moved",
+        "leased",
+    ],
+)
 def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
     """从丢失租约的原节点接续，保留审核意见且不重复登记修复。"""
     from datetime import datetime, timedelta, timezone
@@ -604,13 +618,61 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
         assert len(store.list_attempts(run.run_id)) == 3
         heartbeat.register_claim.assert_not_called()
         return
+    interrupted = mode in {"orphan", "dirty", "moved", "leased"}
+    if interrupted:
+        from backend.core.use_cases.run_agent_repositories_once import process_resumable_workflows
+        from backend.core.use_cases.agent_invocation_tracing import active_invocation_trace_context
+
+        def interrupt(**kwargs):
+            trace = active_invocation_trace_context()
+            assert trace.run_id == f"workflow:{run.run_id}"
+            assert "issue-601-" in trace.log_locator
+            raise SystemExit(17)
+
+        repair.side_effect = interrupt
+        with pytest.raises(SystemExit):
+            callback()
+        assert store.claim_run(run.run_id)
+
+        def scan():
+            return process_resumable_workflows(
+                context=context,
+                github_client=client,
+                process_runner=recovery.process_runner,
+                content_generator=None,
+            )
+
+        assert scan() == {601}
+        assert store.get_run(run.run_id).state == "running"
+        store.release_run(run.run_id)
+        assert scan() == {601}
+        assert store.get_run(run.run_id).state == "needs_reconciliation"
+        assert store.list_attempts(run.run_id)[-1].state == "unknown"
+        if mode != "leased":
+            client._issue_comment_updated_at[client.list_issue_comment_entries(601)[-1][0]] = old
+        if mode == "dirty":
+            monkeypatch.setattr(issue_recovery, "has_changes", lambda *_: True)
+        if mode == "moved":
+            client.set_pr_context(pr.branch, replace(pr, head_sha="c" * 40))
+        slots.submit.reset_mock()
+        recovery.schedule(slots, 1, scan())
+        slots.submit.assert_called_once()
+        callback = slots.submit.call_args.args[1]
+        repair.side_effect = [[]]
+        if mode != "orphan":
+            assert callback() == 1
+            assert store.get_run(run.run_id).state == "needs_reconciliation"
+            assert repair.call_count == 2
+            return
     assert callback() == 0
+    logs = list((tmp_path / "logs/agent-runner/issues/example").glob("issue-601-*.log"))
+    assert "接续 Issue #601" in logs[-1].read_text(encoding="utf-8")
     assert store.get_run(run.run_id).state in {"waiting", "succeeded"}
     assert len(store.list_runs(repository_id=context.repo_id)) == (2 if mode == "child" else 1)
-    assert repair.call_count == (0 if mode == "review" else 2)
+    assert repair.call_count == (0 if mode == "review" else 2 + int(interrupted))
     assert sum("post_pr_rework_requested" in body for body in client.list_issue_comments(601)) == (
         0 if mode == "review" else 1
     )
     assert any(attempt.attempt_index == 2 for attempt in store.list_attempts(run.run_id))
     assert callback() == 1
-    heartbeat.register_claim.assert_called_once()
+    assert heartbeat.register_claim.call_count == 1 + int(interrupted)
