@@ -21,11 +21,15 @@ from backend.core.shared.models.agent_runner import (
     IssueSummary,
 )
 from backend.core.shared.models.publish_stage import PublishStage
+from backend.core.shared.prd_checklist import parse_prd_checklist
+from backend.core.shared.prd_contract_client import PrdContractError
 from backend.core.use_cases.agent_runner_feedback import (
+    _read_prd_text,
     VerificationFailedError,
     ensure_verification_passed,
     failed_verification_results,
 )
+from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
 from backend.core.use_cases.agent_runner_git import (
     get_current_branch,
     get_head_sha,
@@ -51,11 +55,13 @@ EMPTY_COMMIT_REQUEST_MESSAGE = "Agent requested a commit but produced no file ch
 __all__ = [
     "EMPTY_COMMIT_REQUEST_MESSAGE",
     "EmptyCommitRequestError",
+    "MissingCommitRequestError",
     "WIP_CHECKPOINT_PREFIX",
     "checkpoint_uncommitted_progress",
     "commit_requested_changes",
     "commit_runner_authored_paths",
     "default_commit_message",
+    "describe_commit_failure",
     "read_commit_request",
     "remove_commit_request",
     "sanitize_commit_message",
@@ -147,11 +153,44 @@ def sanitize_commit_message(raw_message: object, issue: IssueSummary) -> str:
     return _bounded_commit_message(subject, "\n".join(body_lines).strip())
 
 
+class MissingCommitRequestError(RuntimeError):
+    """执行器留下改动但没有提供提交请求。"""
+
+
+def describe_commit_failure(worktree_path: Path, prd_path: str | None, error: Exception) -> str:
+    """提交请求缺失时保留当前 PRD 明示的验证阻塞。
+
+    Args:
+        worktree_path: 当前任务的工作树。
+        prd_path: 任务引用的相对路径，可能已归档。
+        error: 提交代理抛出的异常。
+
+    Returns:
+        阻塞原因、后续动作及提交错误。无法确认阻塞时只返回提交诊断。
+    """
+    protocol_detail = f"The runner could not process the commit request.\n{error}"
+    if not prd_path or not isinstance(error, MissingCommitRequestError):
+        return protocol_detail
+    try:
+        relative_path = resolve_runner_prd_reference(worktree_path, prd_path)
+        content = _read_prd_text(worktree_path / relative_path)
+        if content is not None:
+            checklist = parse_prd_checklist(content)
+            if checklist.acceptance_status == "validation_blocked" and checklist.validation_blocker:
+                return (
+                    f"PRD Validation blocker: {checklist.validation_blocker}\n"
+                    f"Validation follow-up: {checklist.validation_follow_up}\n{protocol_detail}"
+                )
+    except (PrdContractError, ValueError, OSError):
+        pass
+    return protocol_detail
+
+
 def read_commit_request(worktree_path: Path, issue: IssueSummary) -> str:
     """Read the agent's restricted commit request file."""
     request_path = worktree_path / _COMMIT_REQUEST_RELATIVE_PATH
     if not request_path.is_file():
-        raise RuntimeError("Agent left uncommitted changes without a commit request.")
+        raise MissingCommitRequestError("Agent left uncommitted changes without a commit request.")
     with request_path.open("r", encoding="utf-8") as request_file:
         try:
             request_payload = json.load(request_file)
@@ -295,8 +334,7 @@ def worktree_change_fingerprint(
     )
     if head_result.return_code != 0:
         raise RuntimeError(
-            "Unable to inspect worktree HEAD for recovery progress: "
-            f"{head_result.stderr.strip()}"
+            f"Unable to inspect worktree HEAD for recovery progress: {head_result.stderr.strip()}"
         )
     fingerprint.update(head_result.stdout.strip().encode("utf-8"))
     fingerprint.update(_tracked_change_fingerprint(worktree_path, process_runner).encode("ascii"))

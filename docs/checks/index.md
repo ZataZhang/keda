@@ -7,6 +7,7 @@
 | 改派命令、回执、执行器选择、README 动画 | [HANDOFF-001](runner/execution.md#handoff-001) | 用户能区分指令已记录和执行器已接手吗？ |
 | 认领撤销、续期、执行权转移 | [HANDOFF-002](runner/execution.md#handoff-002) | 旧执行停止写回了吗？ |
 | pytest 失败判重、检查预算、提前停止 | [RETRY-001](runner/execution.md#retry-001) | 第三次才恢复的任务还能交付吗？ |
+| 工作流分支、节点参数、重试策略、Agent 指令 | [WORKFLOW-001](runner/execution.md#workflow-001) | 只改节点参数或连线，实际执行会随之改变吗？ |
 
 例如，修改备份端点时用共享的 [S3-001](../ai-standards/checks/storage/s3.md#s3-001) 核对 `scripts/backup_service/s3_client.py` 的实际请求。修改执行循环的停滞判断时，同时检查共享的 [RECOVERY-001](../ai-standards/checks/reliability/recovery.md#recovery-001) 和项目的 RETRY-001，同一次回放可为两条检查提供证据。
 

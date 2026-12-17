@@ -198,22 +198,26 @@ def test_delivery_child_timeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     root = start("delivery")
     child = start("commit", root.run_id)
+    diagnostic = start("diagnosis", root.run_id)
     for run in [
         child,
+        diagnostic,
         start("commit", "another"),
         start("commit", root.run_id, "other"),
         start("commit", root.run_id, issue=653),
         root,
     ]:
+        phase = "supervisor" if run == diagnostic else "implementation"
+        node_id = "diagnose" if run == diagnostic else "implement"
         history.append_invocation_event(
             InvocationEventRecord(
                 run_id=f"workflow:{run.run_id}",
                 event_key="start",
                 event_type="invocation_started",
-                invocation_id="same",
+                invocation_id="supervisor" if run == diagnostic else "same",
                 repo_id="keda",
                 issue_number=652,
-                phase="implementation",
+                phase=phase,
                 role="agent",
                 agent=run.workflow_id,
                 occurred_at="2026-10-10T06:01:00+00:00"
@@ -225,8 +229,8 @@ def test_delivery_child_timeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                             "source": "workflow",
                             "workflow_run_id": run.run_id,
                             "workflow_id": run.workflow_id,
-                            "node_id": "implement",
-                            "capability_id": "delivery.implement",
+                            "node_id": node_id,
+                            "capability_id": f"delivery.{node_id}",
                             "execution_id": "exec",
                             "attempt_id": "attempt",
                         }
@@ -235,7 +239,7 @@ def test_delivery_child_timeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             )
         )
     detail = client.get(f"{api}/workflow-runs/{root.run_id}").json()
-    assert [linked["run_id"] for linked in detail["children"]] == [child.run_id]
+    assert {linked["run_id"] for linked in detail["children"]} == {child.run_id, diagnostic.run_id}
     replay = client.get(f"{api}/workflow-runs/{child.run_id}").json()
     assert replay["run"]["display_issue_number"] == 652
     assert len(replay["invocations"]) == 1
@@ -248,7 +252,8 @@ def test_delivery_child_timeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             "invocation_run_id": f"workflow:{root.run_id}",
         },
     ).json()["invocations"]
-    assert [row["executor"] for row in timeline] == ["delivery", "commit-stages"]
+    assert timeline[0]["executor"] == "delivery"
+    assert sorted(row["executor"] for row in timeline[1:]) == ["commit-stages", "diagnosis"]
 
 
 def test_interrupted_claim_without_agent_call(

@@ -486,6 +486,7 @@ def test_build_recovery_prompt_no_prd_uses_fallback(tmp_path: Path) -> None:
         failure_summary="x",
     )
     assert "If the Issue references a PRD" in prompt
+    assert "Plain body" in prompt
 
 
 def test_build_progress_continuation_prompt_inlines_prd(tmp_path: Path) -> None:
@@ -530,3 +531,17 @@ def test_build_prd_context_block_handles_unicode_prd(tmp_path: Path) -> None:
     block = _build_prd_context_block(issue, tmp_path)
     assert "中文 PRD" in block
     assert "详细描述。" in block
+
+
+def test_recovery_follows_archived_prd_from_original_issue(tmp_path: Path) -> None:
+    """同一 Issue 归档后再次修复和续跑都读取归档副本。"""
+    _write_prd(tmp_path, "tasks/archive/feature.md", "remaining acceptance evidence")
+    issue = IssueSummary(12, "Feature", "url", "- PRD path: `tasks/pending/feature.md`", ())
+    for prompt in (
+        build_recovery_prompt(
+            issue, tmp_path, recovery_attempt=1, max_recovery_attempts=2, failure_summary="failed"
+        ),
+        build_progress_continuation_prompt(issue, tmp_path),
+    ):
+        assert "remaining acceptance evidence" in prompt
+        assert "Canonical PRD: `tasks/archive/feature.md`" in prompt

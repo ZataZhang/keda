@@ -1,6 +1,6 @@
 ---
 topic: KedaCode 执行循环
-tags: [runner, handoff, claim, pytest, retry, replay]
+tags: [runner, workflow, handoff, claim, pytest, retry, replay]
 scope: project
 ---
 
@@ -26,5 +26,12 @@ scope: project
 - 排除：仅调整测试报告展示，内容不参与判重或停止决策。
 - 检查：固定工作树、阶段与预算，让同一失败仅改变摘要耗时。一组持续失败，另一组第三次恢复。预算允许时保留第三次确认，恢复组仍须完成后续检查。逐字相同的输出另测。用例、断言值或工作树改变时不沿用旧计数。
 - 证据：运行 `uv run pytest --no-testmon -q tests/test_agent_runner_check_progress.py`，按[离线回放指南](../../architecture/runner-behavior-eval.md)比较检查阶段、次数与最终提交。提交回放不覆盖未提交改动。
+
+## WORKFLOW-001 · 执行策略是否由节点和工作流驱动？ {#workflow-001}
+
+- 触发：新增或修改执行顺序、条件分支、可调重试策略或 Agent 判断指令。
+- 排除：仅修改事实采集、工具实现、持久化、原子性或安全约束，且不改变策略。认领校验、只读限制等约束仍由程序强制执行。
+- 检查：沿一次实际运行追踪节点结果、连线和下一次激活。执行顺序和分支由工作流连线决定，可调阈值来自节点参数，需要理解上下文的判断交给 Agent 节点指令。核对执行器是否读取本轮冻结定义，是否在程序中另写了相同的策略。
+- 证据：固定代码、输入和预算，每次只改一处定义，启动新运行作对照。改连线看下一节点，改阈值看实际尝试次数，改指令看执行器收到的提示词。对比冻结快照和执行记录，仅看到界面或 JSON 已更新不足以判定通过。涉及重试时同时核对 [RETRY-001](#retry-001)。
 
 交接语义见[交接指南](../../guides/agent-runner.md)。回放在 macOS 或 Linux 上使用可信提交，历史样例见[试用记录](../trials.md)。

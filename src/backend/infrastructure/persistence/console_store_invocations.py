@@ -123,7 +123,7 @@ FROM workflow_runs c JOIN roots p
   ON p.run_id = json_extract(c.trigger_inputs_json, '$.parent_run_id')
  AND p.repository_id = c.repository_id
  AND p.issue_number = json_extract(c.trigger_inputs_json, '$.issue_number')
-WHERE c.issue_number IS NULL AND c.workflow_id IN ('commit-stages','publication','pr-supervision')
+WHERE c.issue_number IS NULL AND c.workflow_id IN ('commit-stages','diagnosis','publication','pr-supervision')
   AND json_extract(c.invocation_overrides_json, '$.workflow_selection_source') = 'builtin_default'
 ), supervision AS (
     SELECT d.repository_id, d.issue_number, d.root, s.run_id, s.created_at,

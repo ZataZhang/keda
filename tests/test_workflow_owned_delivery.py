@@ -82,3 +82,25 @@ def test_owned_graph_interrupt_does_not_publish(
     (run,) = store.list_runs()
     assert run.state == WorkflowRunState.NEEDS_RECONCILIATION
     assert [step.node_id for step in store.list_executions(run.run_id)] == ["push"]
+
+
+@pytest.mark.parametrize(
+    ("stage", "node_id", "invalid"),
+    [
+        ("commit", "check", -1),
+        ("commit", "verifier", 0),
+        ("commit", "verifier", True),
+        ("commit", "implement", "  "),
+        ("diagnosis", "diagnose", None),
+    ],
+)
+def test_invalid_stage_parameter_rejected_before_execution(stage, node_id, invalid):
+    """类型和取值范围由能力契约约束，缺失策略时不能静默回退。"""
+    graph = agent_runner_factory.load_delivery_steps(stage)
+    node = next(node for node in graph.nodes if node.id == node_id)
+    if invalid is None:
+        node.parameters.clear()
+    else:
+        node.parameters[next(iter(node.parameters))] = invalid
+    with pytest.raises(ValueError):
+        _delivery_capabilities(graph)

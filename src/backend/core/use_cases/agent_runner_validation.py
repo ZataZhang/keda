@@ -911,7 +911,10 @@ def ensure_validation_commands_pass(
         )
         failure = error_type(report.render_gate_failure(), kind=report.gate_failure_kind)
         if isinstance(failure, ValidationCommandFailure):
-            failure.timeout_snapshot = report.timeout_snapshot(tree_fingerprint, oracle_digest)
+            failure.only_timeouts = all(
+                result.status == "timeout" for result in report.failed_item_results
+            )
+            failure.progress_snapshot = report.progress_snapshot(tree_fingerprint, oracle_digest)
         raise failure
 
     if newly_passed:
@@ -940,7 +943,8 @@ def format_validation_evidence_detail(message: str) -> str:
 class ValidationCommandFailure(ValidationEvidenceError):
     """标识真实验收命令重跑失败，可交给当前提交的恢复 Agent。"""
 
-    timeout_snapshot: CheckFailureSnapshot | None = None
+    only_timeouts: bool = False
+    progress_snapshot: CheckFailureSnapshot | None = None
 
 
 def format_validation_evidence_failure(

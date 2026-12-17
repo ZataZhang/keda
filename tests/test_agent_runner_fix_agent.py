@@ -62,6 +62,10 @@ def test_run_commit_workflow_enters_recovery_after_timeout(
             output_protocol=None,
             attempt_key: str | None = None,
         ):
+            # 恢复快照的只读 Git 探测不消耗执行器尝试次数。
+            if command[0] == "git":
+                return super().run(command, cwd=cwd)
+            assert command[0] == "claude"
             self.attempts += 1
             raise subprocess.TimeoutExpired(cmd=list(command), timeout=timeout)
 

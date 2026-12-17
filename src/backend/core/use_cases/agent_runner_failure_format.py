@@ -158,7 +158,13 @@ def _summarize_attempt_detail(detail: str) -> str:
     ]
     if not informative_lines:
         return ""
-    summary = informative_lines[-1].replace("|", "\\|")
+    # 缺提交请求的协议错误排在末尾，保留 PRD 明示的实际阻塞。
+    primary = (
+        informative_lines[0]
+        if detail.startswith("PRD Validation blocker:")
+        else informative_lines[-1]
+    )
+    summary = primary.replace("|", "\\|")
     if len(summary) > _ATTEMPT_DETAIL_SUMMARY_MAX_LENGTH:
         return summary[: _ATTEMPT_DETAIL_SUMMARY_MAX_LENGTH - 1] + "…"
     return summary
@@ -544,7 +550,7 @@ def format_failure_context_comment(
             "ruling — re-verify against the PRD before acting on it.",
             "",
             "```bash",
-            f"gh issue edit {issue_number} " "--add-label agent/ready --remove-label agent/failed",
+            f"gh issue edit {issue_number} --add-label agent/ready --remove-label agent/failed",
             "```",
             "",
         ]

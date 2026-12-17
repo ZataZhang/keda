@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from backend.core.use_cases.prd_content_reader import _DEFAULT_PRD_DIRS
 from backend.core.shared.models.agent_runner import DeliveryDependencyDeclaration
 from backend.core.shared.models.backlog import (
     BacklogDependency,
@@ -34,9 +35,6 @@ from backend.core.use_cases.create_issue_from_prd import (
 )
 
 _logger = logging.getLogger(__name__)
-
-#: Default directories to scan, relative to the repository root.
-_DEFAULT_PRD_DIRS = ("tasks/pending", "tasks/archive")
 
 
 @dataclass(frozen=True)

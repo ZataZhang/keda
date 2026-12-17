@@ -43,6 +43,7 @@ from backend.core.use_cases.agent_runner_prompt_handoffs import (
     _draft_pr_summary_instruction,
     build_human_review_prompt_line as build_human_review_prompt_line,
     extract_prd_path,
+    resolve_runner_prd_reference,
     no_change_closeout_rules,
 )
 from backend.core.use_cases.agent_runner_structured_evidence import (
@@ -236,6 +237,7 @@ def _build_prd_context_block(
     if not prd_relative_path:
         return "If the Issue references a PRD, read it before editing."
 
+    prd_relative_path = resolve_runner_prd_reference(worktree_path, prd_relative_path)
     closeout_instruction = _build_prd_closeout_instruction(prd_relative_path)
     prd_path = worktree_path / prd_relative_path
     prd_text = _read_prd_text(prd_path)
@@ -929,7 +931,7 @@ def build_recovery_prompt(
         prd_context_block = _build_prd_context_block(issue, worktree_path)
         prd_line = f"Re-check the canonical PRD below.\n\n{prd_context_block}"
     else:
-        prd_line = "If the Issue references a PRD, re-check it if it affects the fix."
+        prd_line = f"Issue body:\n{issue.body}\nIf the Issue references a PRD, re-check it if it affects the fix."
 
     structured_evidence_line = ""
     if has_structured_evidence_marker(issue.body):
@@ -1041,11 +1043,9 @@ def build_progress_continuation_prompt(
     """
     prd_path = extract_prd_path(issue.body)
     if prd_path:
-        # PRD 演进规则已随 :func:`_build_prd_context_block` 内嵌，此处不重复拼接，
-        # 保证契约指针与归档归属规则在同一 prompt 里各只出现一次。
         prd_context_block = _build_prd_context_block(issue, worktree_path)
         prd_line = (
-            "The canonical PRD is inlined below. Use it and its Acceptance "
+            "Use the canonical PRD and its Acceptance "
             "Checklist to see which items are already done.\n\n"
             f"{prd_context_block}"
         )
