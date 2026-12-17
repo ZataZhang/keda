@@ -265,6 +265,54 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
                 )
             }
 
+    def latest_issue_reconciliations(
+        self, issues: Sequence[tuple[str, int]]
+    ) -> dict[tuple[str, int], tuple[str, str, str]]:
+        """按仓库与工单批量读取最近一轮仍处于待核对状态的根工作流。
+
+        仅当该工单最新一轮根工作流（不含子图）本身为 ``needs_reconciliation`` 时返回，
+        避免旧待核对覆盖后续新启动的运行。
+
+        Args:
+            issues: 需要检查的 ``(repo_id, issue_number)`` 列表。
+
+        Returns:
+            以 ``(repo_id, issue_number)`` 为键的 ``(run_id, created_at, updated_at)``。
+        """
+        unique_issues = list(dict.fromkeys(issues))
+        if not unique_issues:
+            return {}
+        with self._connection() as connection:
+            return {
+                (row[0], row[1]): (row[2], row[3], row[4])
+                for row in connection.execute(
+                    """
+                    WITH targets AS (
+                        SELECT json_extract(value, '$[0]') AS repository_id,
+                               CAST(json_extract(value, '$[1]') AS INTEGER) AS issue_number
+                        FROM json_each(?)
+                    ),
+                    ranked AS (
+                        SELECT r.repository_id, r.issue_number, r.run_id, r.state,
+                               r.created_at, r.updated_at,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY r.repository_id, r.issue_number
+                                   ORDER BY r.created_at DESC, r.rowid DESC
+                               ) AS rn
+                        FROM workflow_runs r
+                        JOIN targets t
+                          ON t.repository_id = r.repository_id
+                         AND t.issue_number = r.issue_number
+                        WHERE json_extract(r.trigger_inputs_json, '$.parent_run_id') IS NULL
+                    )
+                    SELECT repository_id, issue_number, run_id, created_at, updated_at
+                    FROM ranked
+                    WHERE rn = 1 AND state = 'needs_reconciliation'
+                    """,
+                    (json.dumps([[repo, num] for repo, num in unique_issues]),),
+                )
+            }
+
     def workflow_steps(self, repo_id: str, issue_number: int, root: str) -> list[dict[str, object]]:
         """只读取节点名称和时间状态，不把触发参数、提示词或运行配置带入时间线。
 

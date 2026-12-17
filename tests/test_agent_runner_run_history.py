@@ -444,3 +444,92 @@ def test_publication_supervision_continuity(
     assert history.workflow_check_states(["01", "09"]) == {
         ("keda", 652, "09"): ("failed", "2026-12-16T09:41:09+00:00", "delivery")
     }
+
+
+def test_queued_task_reconciles_latest_needs_reconciliation_workflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """claim 切标签前超时导致标签停留在 agent/ready 时，看板应按最新待核对根工作流纠正并露出时间线。"""
+    from dataclasses import replace
+
+    from fastapi.testclient import TestClient
+
+    from backend.api.app import app
+    from backend.api.routes import agent_runner_console_runs as console_run_routes
+    from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStatus
+    from backend.core.use_cases.runtime_task_observation import reconcile_workflow_checks
+    from backend.core.use_cases.workflow_bound_steps import (
+        _delivery_capabilities,
+        builtin_delivery_definition,
+    )
+    from backend.core.use_cases.workflow_execution import WorkflowExecutionService
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+    database = tmp_path / "console.db"
+    history = SqliteConsoleStore(database)
+    workflows = SqliteWorkflowRunStore(database)
+    graph = builtin_delivery_definition()
+    service = WorkflowExecutionService(workflows, _delivery_capabilities(graph), {})
+
+    reconcile_root = service.start_run(
+        repository_id="demo-app",
+        issue_number=229,
+        workflow_definition=graph,
+        selection_source="builtin_default",
+        trigger_inputs={"issue_number": 229},
+    )
+    claim_step = workflows.claim_next_execution(reconcile_root.run_id)
+    assert claim_step and claim_step.node_id == "claim"
+    claim_attempt = workflows.start_attempt(claim_step.execution_id, None, None)
+    workflows.mark_needs_reconciliation(
+        claim_step.execution_id,
+        "GitHub write outcome is unknown",
+        claim_attempt.attempt_id,
+    )
+
+    queued_task = RuntimeTask(
+        repo_id="demo-app",
+        issue_number=229,
+        status=RuntimeTaskStatus.WAITING,
+        waiting_reason="queued",
+        status_reason="当前监控标签：agent/ready",
+        labels=("agent/ready",),
+        started_at="2026-12-17T10:04:55+00:00",
+        finished_at="2026-12-17T11:11:22+00:00",
+        invocation_run_id="demo-app#issue-229#20261217T100455Z-old",
+    )
+    untouched = [
+        replace(queued_task, repo_id="other"),
+        replace(queued_task, issue_number=230),
+        replace(queued_task, executor_is_local=False),
+        replace(queued_task, sync_error="timeout"),
+    ]
+    blocked, *peers = reconcile_workflow_checks([queued_task, *untouched], history, set())
+    assert peers == untouched
+    assert blocked.status is RuntimeTaskStatus.BLOCKED
+    assert blocked.waiting_reason == "needs_reconciliation"
+    assert blocked.invocation_run_id == f"workflow:{reconcile_root.run_id}"
+    assert blocked.started_at == reconcile_root.created_at
+    assert blocked.finished_at is None
+    assert blocked.duration_seconds is None
+
+    monkeypatch.setattr(console_run_routes, "create_console_store", lambda: history)
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/agent-runner/console/runs/attempts",
+        params={
+            "repo_id": "demo-app",
+            "issue_number": 229,
+            "started_at": blocked.started_at,
+            "invocation_run_id": blocked.invocation_run_id,
+        },
+    ).json()
+    (recorded,) = response["workflow_steps"]
+    assert recorded["state"] == "needs_reconciliation"
+    assert recorded["reason"] == "GitHub write outcome is unknown"
+    assert recorded["name"] == "认领工单"
+
+    # 负控：核对并重排该待核对节点后，该根工作流不再处于 needs_reconciliation，看板不再覆盖 queued 状态。
+    reconciled_steps = workflows.list_executions(reconcile_root.run_id)
+    workflows.retry_failed_steps(reconciled_steps)
+    assert reconcile_workflow_checks([queued_task], history, set()) == [queued_task]

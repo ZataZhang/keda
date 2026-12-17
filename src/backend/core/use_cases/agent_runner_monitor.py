@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import re
-import shlex
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -40,6 +39,10 @@ from backend.core.use_cases.agent_runner_dependencies import parse_dependency_ma
 from backend.core.use_cases.agent_runner_events import (
     parse_latest_event_marker,
     parse_latest_failure_summary,
+)
+from backend.core.use_cases.issue_workspace import (
+    issue_branch_name,
+    resolve_issue_branch,
 )
 from backend.core.use_cases.worktree_path_output import parse_worktree_path_stdout
 
@@ -290,12 +293,20 @@ def parse_event_timeline(comments: Iterable[str]) -> list[EventTimelineEntry]:
 def _resolve_worktree_path_command(
     worktree_path_command: str,
     issue_number: int,
+    *,
+    issue_branch: str | None = None,
 ) -> list[str]:
     """Render and tokenize a worktree path_command template for an issue number."""
-    rendered = worktree_path_command.replace("{issue_number}", str(issue_number))
+    from backend.core.use_cases.agent_runner_worktree_create import format_command
+
     try:
-        return shlex.split(rendered)
+        return format_command(
+            worktree_path_command,
+            issue_number=issue_number,
+            issue_branch=issue_branch,
+        )
     except ValueError:
+        rendered = worktree_path_command.replace("{issue_number}", str(issue_number))
         return [rendered]
 
 
@@ -313,7 +324,11 @@ def _read_worktree_status(
     so a missing worktree does not break the whole monitoring view.
     """
     try:
-        path_command = _resolve_worktree_path_command(worktree_path_command, issue_number)
+        path_command = _resolve_worktree_path_command(
+            worktree_path_command,
+            issue_number,
+            issue_branch=expected_branch,
+        )
         path_result = process_runner.run(
             path_command,
             cwd=repo_path,
@@ -649,10 +664,16 @@ def build_issue_snapshot(
     timeline = tuple(parse_event_timeline(comments))
     latest_event = parse_latest_event_marker(comments)
     pr_context = _lookup_pr_context(issue, github_client, comments)
+    expected_branch = pr_context.branch if pr_context is not None else None
+    if expected_branch is None:
+        try:
+            expected_branch = resolve_issue_branch(repo_path, issue)
+        except ValueError as exc:
+            _logger.info("Issue branch lookup failed for Issue #%d: %s", issue.number, exc)
     worktree = _read_worktree_status(
         worktree_path_command=config.worktree.path_command,
         issue_number=issue.number,
-        expected_branch=pr_context.branch if pr_context is not None else None,
+        expected_branch=expected_branch,
         repo_path=repo_path,
         process_runner=process_runner,
     )
@@ -719,11 +740,23 @@ def _lookup_pr_context(
     require_success: bool = False,
 ) -> PullRequestContext | None:
     """查找关联 Issue 的开放 PR；开放 PR 不存在时回退到已合并 PR。"""
+    if comments is None:
+        if require_success:
+            comments = github_client.list_issue_comments(issue.number, require_success=True)
+        else:
+            comments = github_client.list_issue_comments(issue.number)
     pr_branch = _extract_pr_branch_from_issue(
         issue, github_client, comments, require_success=require_success
     )
     if pr_branch is None:
-        return None
+        # 首轮在发布评论前断网/失败时，评论中尚无 PR Branch 记录，但 Draft PR 可能已创建；
+        # 仅在已有评论活动且存在完整远端身份时回退按标准分支查询开放 PR，避免无谓消耗新工单配额。
+        if not comments or not issue.url:
+            return None
+        fallback_branch = issue_branch_name(issue)
+        if require_success:
+            return github_client.get_pull_request_context(fallback_branch, require_success=True)
+        return github_client.get_pull_request_context(fallback_branch)
     if require_success:
         pr_context = github_client.get_pull_request_context(pr_branch, require_success=True)
     else:
