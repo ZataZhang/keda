@@ -1658,7 +1658,11 @@ test('长时间线切换和收起节点与调用详情时保留当前阅读位�
   const chart = pane.getByTestId('execution-timeline')
   const call = chart.getByRole('button', { name: /编写代码/ })
   const node = chart.getByRole('button', { name: /任务阶段 4/ })
+  // 等待右侧抽屉滑入动画结束，避免首次 click 的 scrollIntoViewIfNeeded 因横向仍未入屏而垂直重居中。
+  await expect(pane).toBeInViewport({ ratio: 1 })
   await call.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await expect(call).toBeInViewport({ ratio: 1 })
+  await expect(node).toBeInViewport({ ratio: 1 })
   const top = await pane.evaluate(el => el.scrollTop)
   expect(top).toBeGreaterThan(0)
   const y = (await call.boundingBox())!.y
