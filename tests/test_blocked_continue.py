@@ -61,7 +61,9 @@ def test_blocked_continue_restores_blocked_state_when_repair_remains_blocked(
             [],
         )
 
-    monkeypatch.setattr(continuation, "run_blocked_graph", retry_repair)
+    from backend.core.use_cases import agent_runner_orchestration_runtime as runtime
+
+    monkeypatch.setattr(runtime, "run_blocked_graph", retry_repair)
     with pytest.raises(BlockedContinueError, match="远端沙箱仍拒绝访问"):
         blocked_continue_issue(
             issue_number=99,
@@ -232,3 +234,66 @@ def test_extract_blocked_paths_from_comments() -> None:
     paths = _extract_blocked_paths_from_comments(issue, fake_client)
     assert ".env" in paths
     assert "secrets/key" in paths
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_continuation_only_records_the_owned_workflow(tmp_path, monkeypatch, busy):
+    """续跑的生命周期指向实际图，争锁失败的恢复扫描不会创建空时间线。"""
+    import json
+    import os
+    from backend.core.shared.models.agent_runner import AgentCommitResult
+    from backend.core.use_cases import (
+        agent_runner_factory,
+        agent_runner_issue_handlers as handlers,
+        blocked_continue as continuation,
+    )
+    from backend.core.use_cases.agent_runner_blocked_claim import worktree_claim_lock_path
+    from backend.infrastructure.persistence.console_store import SqliteConsoleStore
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+    github = FakeGitHubClient()
+    github.set_issue_labels(99, ("agent/blocked",))
+    history = SqliteConsoleStore(tmp_path / "console.db")
+    workflows = SqliteWorkflowRunStore(tmp_path / "console.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: workflows)
+    monkeypatch.setattr(continuation, "refresh_runtime_dependencies", lambda: None)
+    for module in (continuation, handlers):
+        monkeypatch.setattr(module, "_find_worktree_path_for_issue", lambda *args: tmp_path)
+        monkeypatch.setattr(module, "resolve_issue_branch", lambda *args, **kwargs: "issue-99")
+    monkeypatch.setattr(handlers, "_ensure_worktree_branch", lambda *args: None)
+    monkeypatch.setattr(
+        handlers,
+        "_implement_in_owned_worktree",
+        lambda **kwargs: (
+            AgentCommitResult([], [], issue_closed_without_changes=True),
+            kwargs["agent"],
+        ),
+    )
+    if busy:
+        lock = worktree_claim_lock_path(tmp_path)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(str(os.getpid()), encoding="utf-8")
+    resumed = blocked_continue_issue(
+        issue_number=99,
+        repo_id="repo",
+        repo_path=tmp_path,
+        config=AppConfig(),
+        agent="codex",
+        github_client=github,
+        process_runner=_setup_worktree_runner(),
+        run_history_store=history,
+    )
+    events = history.list_lifecycle_events(run_id="repo#99")
+    claims = [body for body in github.list_issue_comments(99) if "<!-- kc:claim " in body]
+    if busy:
+        assert not resumed and not events and not claims
+        assert github.get_issue(99).labels == ("agent/blocked",)
+        return
+    assert resumed
+    (root,) = workflows.list_runs()
+    assert root.workflow_id == "blocked" and workflows.list_executions(root.run_id)
+    assert [event.event_type for event in events][:3] == ["started", "claimed", "unblocked"]
+    assert {json.loads(event.detail_json)["invocation_run"] for event in events} == {
+        f"workflow:{root.run_id}"
+    }
+    assert len(claims) == 1 and root.run_id in claims[0]

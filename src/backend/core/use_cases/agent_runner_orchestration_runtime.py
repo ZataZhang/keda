@@ -8,7 +8,6 @@ from backend.core.use_cases.agent_runner_recovery_report import (
 
 
 import math
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -90,7 +89,7 @@ from backend.core.use_cases.agent_runner_prd_activity import (
 from backend.core.use_cases.agent_runner_recovery_policy import classify_recovery_failure
 from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
 from backend.core.use_cases.agent_runner_validation_gate import process_validation_gate
-from backend.core.use_cases.agent_runner_workflow import claim_blocked_issue
+from backend.core.use_cases.agent_invocation_tracing import active_invocation_trace_context
 from backend.core.use_cases.agent_runner_worktree_probe import (
     _has_existing_local_commit_ready_for_publish,
     _read_issue_worktree_head,
@@ -506,15 +505,38 @@ def run_issue_workflow(
 
     prd_activity_lease = PrdActivityLease(repo_path, lifecycle_prd_path, issue, selected_agent)
 
-    claimed = issue_kind != "ready"
+    recovery_graph = issue_kind in {
+        "blocked_resolution",
+        "running_publish_recovery",
+        "direct_pr_cleanup",
+    }
+    claimed = issue_kind != "ready" and not recovery_graph
+    outer_trace = active_invocation_trace_context()
 
     def _on_issue_claimed() -> None:
         nonlocal claimed
         claimed = True
+        prd_activity_lease.start()
+        # 只有取得执行权的恢复主图才能成为看板和终态历史的会话。
+        if recovery_graph:
+            trace = active_invocation_trace_context()
+            if trace and outer_trace and trace.run_id.startswith("workflow:"):
+                outer_trace.run_id = trace.run_id
         _record_started_and_claimed_events()
+        if issue_kind == "blocked_resolution":
+            record_lifecycle_event(
+                store=run_history_store,
+                repo_id=effective_repo_id,
+                prd_path=lifecycle_prd_path,
+                issue_number=issue.number,
+                trigger=run_trigger,
+                event_type=LifecycleEventType.UNBLOCKED,
+                actor="runner",
+                occurred_at=run_started_at.isoformat(),
+                detail={"issue_kind": issue_kind},
+            )
         if retry_override_claim is not None:
             retry_override_claim.consume()
-        prd_activity_lease.start()
 
     stage_selection = PublishStageSelection()
     try:
@@ -582,9 +604,9 @@ def run_issue_workflow(
                 return 0
         # Ready Issue 先完成 claim election，再取得 PRD 锁。并发的 daemon 与
         # 定向 run 只有赢家会持锁，落败者不会误报失败或释放赢家的锁。
-        if issue_kind != "ready":
-            _record_started_and_claimed_events()
+        if claimed:
             prd_activity_lease.start()
+            _record_started_and_claimed_events()
         if selection is None:
             from backend.core.use_cases.workflow_selection import (
                 recovery_workflow,
@@ -739,37 +761,8 @@ def run_issue_workflow(
             if marker is None:
                 output_view.update_status(issue.number, "skipped")
                 return 0
-            claimed_issue_snapshot = claim_blocked_issue(github_client, issue.number, config)
-            if claimed_issue_snapshot is None:
-                _logger.info(
-                    "Issue #%d already claimed by another runner, skipping.",
-                    issue.number,
-                )
-                output_view.update_status(issue.number, "skipped")
-                return 0
-            # 认领后的新鲜快照是「无改动交接」判定的基线（标签已翻成 running），
-            # 但它来自 get_issue，不带入口处回填的 PRD 级 lifecycle 覆盖。直接整体
-            # 赋值会让 review / supervisor 这类只读 Issue 上覆盖字段的阶段静默丢绑定，
-            # 因此以新鲜快照为底、把三个覆盖字段带过来（含一次性执行器覆盖，后续阶段仍要生效）。
-            issue = replace(
-                claimed_issue_snapshot,
-                lifecycle_overrides=issue.lifecycle_overrides,
-                lifecycle_preset_overrides=issue.lifecycle_preset_overrides,
-                explicit_executor_overrides=issue.explicit_executor_overrides,
-            )
-            # 生命周期观测：阻塞 Issue 被重新领取，说明阻塞已解除并进入新一轮执行。
-            record_lifecycle_event(
-                store=run_history_store,
-                repo_id=effective_repo_id,
-                prd_path=lifecycle_prd_path,
-                issue_number=issue.number,
-                trigger=run_trigger,
-                event_type=LifecycleEventType.UNBLOCKED,
-                actor="runner",
-                occurred_at=run_started_at.isoformat(timespec="seconds"),
-                detail={"issue_kind": issue_kind},
-            )
             used_agent = run_blocked_graph(
+                on_claimed=_on_issue_claimed,
                 issue=issue,
                 repo_path=repo_path,
                 config=config,
@@ -786,6 +779,7 @@ def run_issue_workflow(
             )
         elif selection.definition.id == "recovery":
             run_publication_recovery_graph(
+                on_claimed=_on_issue_claimed,
                 cleanup_only=issue_kind == "direct_pr_cleanup",
                 issue=issue,
                 repo_path=repo_path,
@@ -876,6 +870,7 @@ def run_issue_workflow(
             exc=exc,
         )
         _logger.error("Blocked Issue #%d: %s", issue.number, exc)
+        output_view.log(str(exc))
         output_view.update_status(issue.number, "blocked")
         _record_interruption(str(exc), head_sha=blocked_head_sha)
         return 1

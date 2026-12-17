@@ -54,6 +54,40 @@ class _IssueRoutingContext:
     request: RunOnceRequest
 
 
+def issue_routing_context(
+    request: RunOnceRequest, output_view: IRunnerLiveView, *, mirror: bool
+) -> _IssueRoutingContext:
+    """为队列与手动续跑共用本机互斥、调用跟踪和输出路由。"""
+    effective_repo_id = request.repo_id or request.repo_path.name
+    process_kwargs = {
+        "repo_path": request.repo_path,
+        "config": request.config,
+        "agent": request.agent,
+        "content_generator": request.content_generator,
+        "run_history_store": request.run_history_store,
+        "loop_state_store": request.loop_state_store,
+        "run_trigger": request.run_trigger,
+        "effective_repo_id": effective_repo_id,
+        "publish_stage": request.publish_stage,
+        "prd_target": request.prd_target,
+        "takeover_requested": request.takeover_requested,
+        "aggregate_pr": request.aggregate_pr,
+    }
+
+    return _IssueRoutingContext(
+        effective_repo_id=effective_repo_id,
+        log_base=request.log_base or request.repo_path / "logs",
+        output_view=output_view,
+        console_sink=_mirror_to_console if mirror else None,
+        github_client=request.github_client,
+        process_runner=request.process_runner,
+        run_history_store=request.run_history_store,
+        progress_callback=request.progress_callback,
+        process_kwargs=process_kwargs,
+        request=request,
+    )
+
+
 def _mirror_to_console(chunk: str) -> None:
     """把串行执行的 Issue 输出镜像到启动终端。"""
     print(chunk, end="", flush=True)

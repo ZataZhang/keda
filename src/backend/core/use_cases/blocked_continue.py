@@ -14,16 +14,18 @@ from backend.core.use_cases.agent_runner_events import (
     format_event_marker,
 )
 from backend.core.use_cases.agent_runner_git import get_current_branch, has_changes
-from backend.core.use_cases.agent_runner_failure import HumanActionRequiredError
-from backend.core.use_cases.agent_runner_failure_marking import _mark_issue_blocked
 from backend.core.use_cases.agent_runner_orchestrate import (
-    BlockedWorktreeClaimedError,
     _find_worktree_path_for_issue,
-    run_blocked_graph,
     refresh_runtime_dependencies,
 )
 from backend.core.use_cases.agent_runner_publish import validate_safe_changes
-from backend.core.use_cases.agent_runner_workflow import claim_blocked_issue
+from backend.core.shared.interfaces.runner_console import IRunHistoryStore
+from backend.core.shared.interfaces.runner_live_view import NoOpRunnerLiveView
+from backend.core.use_cases.agent_runner_orchestration_models import RunOnceRequest
+from backend.core.use_cases.agent_runner_orchestration_routing import (
+    _process_routed_issue,
+    issue_routing_context,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -43,18 +45,19 @@ def blocked_continue_issue(
     github_client: IGitHubClient,
     process_runner: IProcessRunner,
     repo_id: str | None = None,
+    run_history_store: IRunHistoryStore | None = None,
 ) -> bool:
     """操作员解除阻塞后，从已有进度继续执行 Issue。
 
     流程如下：
     1. 检查 worktree 是否干净，并确认禁止路径已处理。
     2. 写入 ``blocked_resolution_requested`` 标记评论。
-    3. 尝试通过 CAS 将 Issue 从 ``agent/blocked`` 认领到 ``agent/running``。
-    4. 认领成功后启动 ``run_blocked_graph``。
+    3. 通过队列共用的单工单入口取得互斥锁，仲裁认领并记录执行。
 
     Args:
         issue_number: GitHub Issue 编号。
         repo_path: 仓库根目录。
+        run_history_store: 与队列共享的生命周期和执行历史存储。
         repo_id: 用于划分短期记忆目录的 registry 仓库标识。
         config: 应用配置。
         agent: Agent 覆盖值。
@@ -112,36 +115,45 @@ def blocked_continue_issue(
     github_client.comment_issue(issue_number, marker)
     _logger.info("Wrote blocked_resolution_requested marker for Issue #%d.", issue_number)
 
-    # CAS claim
-    claimed_issue_snapshot = claim_blocked_issue(github_client, issue_number, config)
-    if claimed_issue_snapshot is None:
-        _logger.info("Issue #%d already claimed by another runner.", issue_number)
-        return False
-    issue = claimed_issue_snapshot
-
-    # Proceed with blocked resolution
-    # 本入口不经过 daemon 派发，因此注入面不会自动刷新；状态处理器在自己模块的
-    # 命名空间里解析协作者，不刷新的话在 agent_runner_orchestrate 上打的补丁
-    # 会静默失效（拆分前同样位置是生效的）。
     refresh_runtime_dependencies()
-    try:
-        run_blocked_graph(
-            issue=issue,
-            repo_path=repo_path,
-            repo_id=repo_id,
-            config=config,
-            agent=agent,
-            github_client=github_client,
-            process_runner=process_runner,
-            marker=_build_marker_from_paths(blocked_paths),
+    view = _ContinuationView()
+    request = RunOnceRequest(
+        repo_path=repo_path,
+        repo_id=repo_id,
+        config=config,
+        agent=agent,
+        dry_run=False,
+        max_issues=1,
+        target_issue=issue_number,
+        github_client=github_client,
+        process_runner=process_runner,
+        run_history_store=run_history_store,
+        run_trigger="blocked_continue",
+    )
+    result = _process_routed_issue(
+        (issue, "blocked_resolution"),
+        routing=issue_routing_context(request, view, mirror=True),
+    )
+    if result:
+        raise BlockedContinueError(
+            f"Issue #{issue_number} continuation failed: {view.detail or view.status}"
         )
-    except BlockedWorktreeClaimedError:
-        _logger.info("Issue #%d worktree claimed by another runner.", issue_number)
-        return False
-    except HumanActionRequiredError as exc:
-        _mark_issue_blocked(issue=issue, config=config, github_client=github_client, exc=exc)
-        raise BlockedContinueError(str(exc)) from exc
-    return True
+    return view.status == "completed"
+
+
+class _ContinuationView(NoOpRunnerLiveView):
+    """区分执行成功与竞争跳过，两者在批量入口中退出码均为零。"""
+
+    status = "skipped"
+    detail = ""
+
+    def log(self, message: str) -> None:
+        """保留交付流程返回的具体阻塞原因。"""
+        self.detail = message
+
+    def update_status(self, issue_number: int, status: str) -> None:
+        """保留本次定向执行的最后状态。"""
+        self.status = status
 
 
 def _extract_blocked_paths_from_comments(
@@ -172,15 +184,3 @@ def _extract_blocked_paths_from_comments(
                         paths.append(path)
             return tuple(paths)
     return ()
-
-
-def _build_marker_from_paths(blocked_paths: tuple[str, ...]):
-    """Build a minimal ReviewEventMarker for blocked resolution."""
-    from backend.core.shared.models.agent_runner import ReviewEventMarker
-
-    return ReviewEventMarker(
-        version=1,
-        phase="blocked_resolution_requested",
-        cycle=1,
-        blocked_paths=blocked_paths,
-    )

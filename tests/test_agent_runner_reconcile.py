@@ -758,3 +758,43 @@ def test_issue_recover_dispatches_without_publication(tmp_path, monkeypatch, cas
         assert "排队" in recover().detail
         assert config.labels.ready in client.get_issue(7).labels
         assert "已经排队" in recover().detail
+
+
+@pytest.mark.parametrize("case", ["live_lock", "busy", "renew", "new_claim"])
+def test_expired_claim_cannot_displace_active_owner(tmp_path, monkeypatch, case):
+    """对账前已持锁、留痕前续租、留痕后换人都不能把执行中的任务放回队列。"""
+    from contextlib import nullcontext
+    from backend.core.use_cases.agent_runner_blocked_claim import worktree_claim_lock_path
+
+    config = AppConfig()
+    github = FakeGitHubClient()
+    now = datetime.now(timezone.utc)
+    _seed_remote_leased_claim(github, config, lease_updated_at=now - timedelta(hours=1))
+    if case == "live_lock":
+        lock = worktree_claim_lock_path(worktree_site(tmp_path, 7))
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(str(os.getpid()), encoding="utf-8")
+    elif case == "busy":
+        monkeypatch.setattr(github, "issue_supervision_lock", lambda number: nullcontext(False))
+    else:
+        records = github.list_issue_comment_records
+        reads = 0
+
+        def concurrent_update(*args, **kwargs):
+            nonlocal reads
+            reads += 1
+            if case == "renew" and reads == 2:
+                github._issue_comment_updated_at[1] = now
+            if case == "new_claim" and reads == 3:
+                github.comment_issue(
+                    7,
+                    format_claim_marker(
+                        socket.gethostname(), os.getpid(), started_at=now, agent="codex"
+                    ),
+                )
+            return records(*args, **kwargs)
+
+        monkeypatch.setattr(github, "list_issue_comment_records", concurrent_update)
+    assert _run_reconcile(tmp_path, github, config, machine_id="local-machine", now=now) == []
+    assert github.get_issue(7).labels == (config.labels.running,)
+    assert len(_reconcile_comments(github)) == int(case == "new_claim")
