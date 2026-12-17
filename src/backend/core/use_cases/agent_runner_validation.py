@@ -823,17 +823,24 @@ def ensure_validation_commands_pass(
             一次列出全部未通过项，非零退出与 stdout 断言失败会附带命令、
             退出码、stdout 和 stderr。
     """
+    from backend.core.use_cases.delivery_node_record import (
+        record_delivery_outputs,
+        record_evidence_report,
+    )
+
     if not config.validation.reexecute_commands:
+        record_delivery_outputs(rv_skipped="disabled")
         return
     if not validation_required(issue.body, config):
+        record_delivery_outputs(rv_skipped="not_required")
         return
     if not has_structured_evidence_marker(issue.body):
+        record_delivery_outputs(rv_skipped="no_structured_evidence")
         return
 
     # 延迟导入：只在真正复跑门禁时才需要整条自检编排（结构化证据解析 +
     # 断言模块）；放在函数内避免仅导入证据门禁的调用方在加载期拉起全部依赖。
     from backend.core.use_cases.agent_runner_evidence_check import (
-        STATUS_PASSED,
         EvidenceCheckRequest,
         run_evidence_check,
     )
@@ -894,16 +901,7 @@ def ensure_validation_commands_pass(
             record_pass=_record_passed_block if tree_fingerprint else None,
         ),
     )
-    for item_result in report.item_results:
-        if item_result.status != STATUS_PASSED:
-            continue
-        # 逐条记耗时：attempt 历史里的 ``rv_reexec`` 只有一个合计值，慢在哪一条
-        # 只能靠这条日志（例如一条 e2e 吃掉几百秒）。
-        _logger.info(
-            "Realistic Validation item %s re-executed in %.1fs.",
-            item_result.block.item_number,
-            item_result.duration_seconds,
-        )
+    record_evidence_report(report, _logger)
     if not report.passed:
         # 复跑失败 / 超时 / 断言未命中 = 行为没做对，保持真失败分类（收尾层不得接手）。
         error_type = (

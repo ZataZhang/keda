@@ -6,7 +6,9 @@ from backend.core.use_cases.workflow_commit_baseline import (
     _has_only_non_code_changes,
 )
 
+from collections.abc import Callable
 import subprocess
+from backend.core.use_cases.delivery_node_record import CommitInputs, record_delivery_outputs
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -113,19 +115,10 @@ from backend.core.use_cases.run_agent_once import drop_model_selection_for_agent
 
 def _complete_validation_before_verifier(request: AgentExecutionRequest) -> None:
     """完成验证并在预 verifier 外部写入前严格保存阶段结果。"""
-    ensure_validation_evidence_ready(
-        request.issue,
-        request.worktree_path,
-        request.config,
-        request.process_runner,
-    )
+    validation_args = (request.issue, request.worktree_path, request.config, request.process_runner)
+    ensure_validation_evidence_ready(*validation_args)
     emit_pre_verifier_progress(request.issue, request.repo_id)
-    ensure_validation_commands_pass(
-        request.issue,
-        request.worktree_path,
-        request.config,
-        request.process_runner,
-    )
+    ensure_validation_commands_pass(*validation_args)
     if request.repo_id and request.config.runner.verification_commands:
         stage_context = resolve_validation_stage_context(
             repository_id=request.repo_id,
@@ -191,12 +184,9 @@ def run_commit_workflow(request: AgentExecutionRequest) -> AgentCommitResult:
             raise ValueError("受控提交需要明确目标分支。")
         return "passed"
 
-    stages = {"prepare": prepare, **bind_commit_steps(request)}
-    result = run_bound_steps(
-        "commit",
-        stages,
-        request=request,
-    )
+    operations, stage_inputs = bind_commit_steps(request)
+    stages = {"prepare": prepare, **operations}
+    result = run_bound_steps("commit", stages, request=request, stage_inputs=stage_inputs)
     if not isinstance(result, AgentCommitResult):
         raise MaxRetriesExceededError([])
     return result
@@ -204,14 +194,14 @@ def run_commit_workflow(request: AgentExecutionRequest) -> AgentCommitResult:
 
 def bind_commit_steps(
     request: AgentExecutionRequest,
-) -> dict[str, DeliveryOperation]:
+) -> tuple[dict[str, DeliveryOperation], Callable[[str], dict[str, object]]]:
     """绑定本次工作树的单步能力，图中的边负责恢复方向。
 
     Args:
         request: 已核实的提交基线、预算、执行器和暂存区上下文。
 
     Returns:
-        阶段名到单步操作的映射。
+        阶段操作映射及调用前的输入快照提供器。
     """
     selected_agent = request.selected_agent
     issue = request.issue
@@ -242,6 +232,11 @@ def bind_commit_steps(
     agent_command_result: CommandResult | None = None
     verification_results: list[CommandResult] = []
     delivery_gates_revalidated = False
+
+    snapshot = CommitInputs(request, bool(prd_relative_path))
+
+    def stage_inputs(node_id: str) -> dict[str, object]:
+        return snapshot.for_node(node_id, attempt_index, recovery_failure_type)
 
     def implement(*, recovery_instructions: str) -> str | AgentCommitResult:
         nonlocal \
@@ -368,6 +363,8 @@ def bind_commit_steps(
                         session_phase=PHASE_IMPLEMENTATION,
                         invocation_attempt=attempt_index + 1,
                     )
+            if agent_command_result is not None:
+                record_delivery_outputs(exit_code=agent_command_result.return_code)
         except ClaimLeaseLost:
             # 认领已丢失时不得启动 recovery attempt；执行权已经交给新持有者。
             raise
@@ -525,6 +522,7 @@ def bind_commit_steps(
         # 直发档（--direct-pr）连 runner 自己的验证命令也不跑：结果恒为空，下面的
         # 失败分支自然不触发，门禁转移到 PR 上的 CI。
         if publish_stage.skips_review_and_repo_verification:
+            record_delivery_outputs(skipped="direct")
             _logger.info(
                 "Direct-pr track (PublishStage.DIRECT): skipping runner verification "
                 "commands for Issue #%d at attempt %d; CI on the Draft PR is the gate.",
@@ -533,6 +531,7 @@ def bind_commit_steps(
             )
             verification_results = []
         elif _has_only_non_code_changes(worktree_path, before_sha, process_runner):
+            record_delivery_outputs(skipped="documentation_only")
             _logger.info(
                 "Issue #%d attempt %d only modified Markdown documentation; "
                 "skipping full runner verification commands.",
@@ -545,6 +544,10 @@ def bind_commit_steps(
                 emit_verify(request.issue, request.repo_id)
                 verification_results = run_verification(worktree_path, config, process_runner)
         final_verification_results = verification_results
+        record_delivery_outputs(
+            command_count=len(verification_results),
+            exit_codes=[command.return_code for command in verification_results[:50]],
+        )
         try:
             ensure_verification_passed(verification_results)
         except VerificationFailedError as exc:
@@ -631,6 +634,7 @@ def bind_commit_steps(
         evidence_gate_failure: ValidationEvidenceError | None = None
         evidence_closeout_note = ""
         if publish_stage.skips_review_and_repo_verification:
+            record_delivery_outputs(skipped="direct")
             # 直发档：即使 Issue 正文带了验收段，证据门禁也一并跳过（FR-15）。
             _logger.info(
                 "Direct-pr track (PublishStage.DIRECT): skipping the validation "
@@ -638,7 +642,9 @@ def bind_commit_steps(
                 issue.number,
                 attempt_index + 1,
             )
-        elif not delivery_gates_revalidated:
+        elif delivery_gates_revalidated:
+            record_delivery_outputs(skipped="already_revalidated")
+        else:
             try:
                 with attempt_phases.measure("evidence"):
                     ensure_validation_evidence_ready(issue, worktree_path, config, process_runner)
@@ -909,6 +915,8 @@ def bind_commit_steps(
             return no_commits(
                 has_changes(worktree_path, process_runner), verification_results, "retry"
             )
+        snapshot.committed_sha = after_sha
+        record_delivery_outputs(commit_sha=after_sha)
         return "passed"
 
     def verifier(*, stalled_after: int) -> str | AgentCommitResult:
@@ -919,6 +927,7 @@ def bind_commit_steps(
         # FAST / DIRECT 跳过两道门禁；PRD_AUTO_MERGE 仍重跑证据与仓库命令，只跳过独立 verifier。
         # builder 失败 / 恢复循环照常。跳过必须留审计日志，来源记在档位解析日志里。
         if publish_stage.skips_rv_reexecution:
+            record_delivery_outputs(skipped=publish_stage.value)
             verifier_verdict = None
             stage_name, source_note, annotation_name = (
                 ("Fast-merge", "--fast-merge run flag", "fast-track")
@@ -947,6 +956,7 @@ def bind_commit_steps(
                 with attempt_phases.measure("rv_reexec"):
                     _complete_validation_before_verifier(request)
                 if publish_stage.skips_independent_verification:
+                    record_delivery_outputs(independent_review="skipped")
                     verifier_verdict = None
                     _logger.info(
                         "PRD auto-merge authorization: RV evidence and repository commands "
@@ -967,10 +977,12 @@ def bind_commit_steps(
                             repo_id=request.repo_id,
                         )
                 if verifier_verdict is not None:
+                    record_delivery_outputs(risk=verifier_verdict.risk)
                     _emit_agent_usage(
                         request, "verify", verifier_verdict.agent, verifier_verdict.token_usage
                     )
             except ValidationEvidenceError as exc:
+                record_delivery_outputs(failed_phase=current_failure_phase)
                 if (
                     current_failure_phase == "rv_reexec"
                     and isinstance(exc, ValidationCommandFailure)
@@ -1026,4 +1038,4 @@ def bind_commit_steps(
         "evidence": evidence,
         "commit": commit,
         "verifier": verifier,
-    }
+    }, stage_inputs

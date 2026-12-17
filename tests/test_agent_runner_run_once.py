@@ -176,13 +176,18 @@ def test_run_once_no_new_commits_fails(tmp_path: Path) -> None:
     assert len(failure_comment_calls) == 1
 
 
-def test_run_once_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """run_once should succeed through pre-PR review and supervisor approval."""
+def _workflow_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from backend.core.use_cases import agent_runner_factory
     from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
 
     store = SqliteWorkflowRunStore(tmp_path / "workflows.db")
     monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    return store
+
+
+def test_run_once_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """run_once should succeed through pre-PR review and supervisor approval."""
+    store = _workflow_store(tmp_path, monkeypatch)
     fake_client = FakeGitHubClient()
     issue = make_ready_issue()
     fake_client.list_ready_issues = lambda ready_label, limit: [issue]
@@ -302,7 +307,21 @@ def test_run_once_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         "commit-stages": ["prepare", "implement", "check", "prd", "evidence", "commit", "verifier"],
         "publication": ["push", "review", "publish"],
     }.items():
-        assert [step.node_id for step in store.list_executions(runs[graph].run_id)] == path
+        steps = store.list_executions(runs[graph].run_id)
+        assert [step.node_id for step in steps] == path
+        if graph == "commit-stages":
+            stages = {step.node_id: step for step in steps}
+            assert all(step.inputs["issue_number"] == issue.number for step in steps)
+            assert all(step.outputs["decision"] == step.result for step in steps)
+            assert stages["implement"].inputs["phase"] == "implementation"
+            assert stages["implement"].outputs["exit_code"] == 0
+            assert stages["commit"].outputs["commit_sha"] == "after-sha"
+            assert stages["verifier"].inputs["commit_sha"] == "after-sha"
+            assert stages["verifier"].inputs["recovery_attempt"] == 0
+            assert "body" not in stages["verifier"].inputs
+        if graph == "publication":
+            assert steps[0].outputs["pushed_sha"] == "after-sha"
+            assert steps[-1].outputs["publication_status"] == "published"
 
     label_calls = [c for c in fake_client.calls if c["method"] == "edit_issue_labels"]
     added_labels = [label for c in label_calls for label in c.get("add", [])]
@@ -555,8 +574,11 @@ def test_run_once_git_mv_prd_before_commit(tmp_path: Path) -> None:
     assert len(pr_calls) == 1
 
 
-def test_run_once_recovers_after_prd_delivery_failure(tmp_path: Path) -> None:
+def test_run_once_recovers_after_prd_delivery_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """run_once should recover when the pending PRD checklist is initially incomplete."""
+    store = _workflow_store(tmp_path, monkeypatch)
     fake_client = FakeGitHubClient()
     issue = make_prd_issue("tasks/pending/example.md")
     # 认领后读取真实正文，队列快照与 fresh API 的 PRD anchor 保持一致。
@@ -664,6 +686,16 @@ def test_run_once_recovers_after_prd_delivery_failure(tmp_path: Path) -> None:
     assert exit_code == 0
     commands = [tuple(command) for command in fake_runner.calls]
     agent_commands = [command for command in commands if command[:1] == ("codex",)]
+    commit_run = next(run for run in store.list_runs() if run.workflow_id == "commit-stages")
+    steps = store.list_executions(commit_run.run_id)
+    initial, repair = [step for step in steps if step.node_id == "implement"]
+    failed, passed = [step for step in steps if step.node_id == "prd"]
+    assert initial.inputs["recovery_attempt"] == 0
+    assert repair.inputs["recovery_attempt"] == 1
+    assert repair.inputs["phase"] == "fix"
+    assert repair.inputs["failure_type"] == failed.outputs["failure_type"]
+    assert failed.outputs["decision"] == "retry"
+    assert "failure_type" not in passed.outputs
     # 实现 → 收尾（本桩不修任何东西，门禁重跑仍红）→ 完整 recovery。
     assert len(agent_commands) == 3
     assert "Finish the delivery closeout" in agent_commands[1][-1]

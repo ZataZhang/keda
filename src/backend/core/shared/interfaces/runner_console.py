@@ -380,6 +380,10 @@ class IRunHistoryStore(ABC):
         """
         return []
 
+    def local_recovery_claims(self) -> dict[tuple[str, int], tuple[str, str, str, int]]:
+        """按仓库和工单返回本机唯一恢复主图的编号、开始时间、工单网址与进程号。"""
+        return {}
+
     def workflow_check_states(
         self, roots: Sequence[str]
     ) -> dict[tuple[str, int, str], tuple[str, str, str]]:

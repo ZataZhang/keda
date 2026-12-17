@@ -286,6 +286,7 @@ def get_runtime_tasks(
         run_history_store=store,
         prd_lifecycle_store=store,
         enabled_repo_ids=enabled_repo_ids,
+        repository_paths=repository_paths,
         evidence_media=lambda task: _evidence_media(
             repository_paths, task, evidence_branch_refresh_by_repo
         ),

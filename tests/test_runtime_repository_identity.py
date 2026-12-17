@@ -285,3 +285,105 @@ def test_unfinished_identity_is_checked_without_completed_run_rows(
         lifecycle_store=identity_store,
     )
     assert len(selection.lifecycle_runs) == expected_count
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "owned",
+        "released",
+        "missing_lock",
+        "other_pid",
+        "dead",
+        "foreign",
+        "finished",
+        "ambiguous",
+        "remote",
+        "newer_result",
+    ],
+)
+def test_local_resume_requires_matching_live_workflow_and_worktree(
+    identity_store: SqliteConsoleStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """旧快照仍排队时，只有同一工单唯一存活且持锁的恢复主图可替换旧时间线。"""
+    import os
+    from backend.core.shared.models.workflow import WorkflowRun, WorkflowRunState
+    from backend.core.use_cases.agent_runner_factory import load_delivery_steps
+    from backend.core.use_cases.agent_runner_blocked_claim import worktree_claim_lock_path
+    from backend.core.use_cases import runtime_local_resume
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+    workflows = SqliteWorkflowRunStore(tmp_path / "identity.db")
+    graph = load_delivery_steps("blocked")
+    root = WorkflowRun(
+        run_id="resume",
+        repository_id="freshai",
+        issue_number=141,
+        workflow_id="blocked",
+        revision=graph.revision,
+        definition_digest="resume",
+        frozen_definition=graph,
+        state=WorkflowRunState.SUCCEEDED if case == "finished" else WorkflowRunState.RUNNING,
+        trigger_inputs={
+            "issue_number": 141,
+            "url": FOREIGN_ISSUE_URL if case == "foreign" else CURRENT_ISSUE_URL,
+        },
+        explicit_invocation_overrides={"workflow_selection_source": "builtin_default"},
+        current_commit="base",
+        created_at=NEW_START,
+        updated_at=NEW_START,
+    )
+    workflows.create_run(root, [])
+    assert workflows.claim_run(root.run_id)
+    if case == "released":
+        workflows.release_run(root.run_id)
+    if case == "ambiguous":
+        # 正常入口会拒绝重复建单。在隔离旧库中构造两条同号记录，验证读端不会任选其一。
+        import sqlite3
+        from contextlib import closing
+
+        workflows.create_run(root.model_copy(update={"run_id": "another", "issue_number": 142}), [])
+        assert workflows.claim_run("another")
+        with closing(sqlite3.connect(tmp_path / "identity.db")) as connection, connection:
+            connection.execute("UPDATE workflow_runs SET issue_number=141 WHERE run_id='another'")
+    if case == "remote":
+        monkeypatch.setattr(runtime_local_resume.socket, "gethostname", lambda: "other-host")
+    if case == "dead":
+        monkeypatch.setattr(runtime_local_resume, "is_process_alive", lambda pid: False)
+    lock = worktree_claim_lock_path(tmp_path / ".kc-worktrees" / "issue-141")
+    lock.parent.mkdir(parents=True)
+    if case != "missing_lock":
+        lock.write_text(str(os.getpid() + int(case == "other_pid")), encoding="utf-8")
+    identity_store.append_run(
+        RunRecord(
+            repo_id="freshai",
+            repo_path=str(tmp_path),
+            issue_number=141,
+            trigger="cli_run",
+            agent="previous",
+            outcome="failed",
+            error_summary="上次失败",
+            started_at=OLD_START,
+            finished_at=NEW_FINISH if case == "newer_result" else OLD_FINISH,
+            duration_seconds=1800,
+            issue_url=CURRENT_ISSUE_URL,
+            invocation_run_id="previous",
+        )
+    )
+    paths = {"freshai": tmp_path}
+    before = _summary(identity_store).tasks[0]
+    task = _summary(identity_store, repository_paths=paths).tasks[0]
+    if case != "owned":
+        assert task == before
+        return
+    assert before.status is RuntimeTaskStatus.WAITING
+    assert task.status is RuntimeTaskStatus.RUNNING
+    assert task.invocation_run_id == "workflow:resume"
+    assert task.started_at == NEW_START and task.duration_seconds == 7200
+    assert (
+        task.finished_at is None and task.last_outcome is None and task.last_error_summary is None
+    )
+    assert task.waiting_reason is None and task.agent is None
+    assert task.labels == before.labels
+    workflows.release_run(root.run_id)
+    assert _summary(identity_store, repository_paths=paths).tasks[0] == before

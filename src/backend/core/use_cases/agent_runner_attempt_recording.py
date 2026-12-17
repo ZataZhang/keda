@@ -101,6 +101,12 @@ def _record_attempt(
     Returns:
         刚刚记录的 :class:`AttemptResult`。
     """
+    from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
+    if failure_type != FailureType.SUCCESS:
+        record_delivery_outputs(
+            failure_type=failure_type.value, failed_phase=context.attempt_phases.failure_phase
+        )
     effective_selection = context.effective_model_selection
     attempt_result_with_failure_phase = replace(
         _make_attempt_result(

@@ -22,6 +22,7 @@ from backend.core.shared.models.workflow import (
     WorkflowRun,
     WorkflowRunState,
 )
+from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.workflow_definitions import validate_workflow_definition
 from backend.core.use_cases.workflow_invocations import trace_workflow_attempt
 
@@ -72,6 +73,8 @@ class WorkflowInvocationPlan:
     execute: Callable[[], WorkflowExecutionOutcome]
     effective_agent_config: dict[str, object] | None = None
     invocation_id: str | None = None
+    recorded_inputs: dict[str, object] | None = None
+    failure_outputs: dict[str, object] | None = None
 
 
 class IWorkflowCapabilityExecutor(Protocol):
@@ -368,6 +371,11 @@ class WorkflowExecutionService:
                 ):
                     raise
                 continue
+            if plan.recorded_inputs:
+                snapshot = {**plan.recorded_inputs, **resolved_inputs}
+                execution = self._store.record_execution_inputs(
+                    execution.execution_id, snapshot, _stable_digest(snapshot)
+                )
             attempt = self._store.start_attempt(
                 execution.execution_id,
                 plan.effective_agent_config,
@@ -391,8 +399,12 @@ class WorkflowExecutionService:
                 )
                 continue
             except Exception as exc:  # noqa: BLE001 - retry policy is persisted per node.
-                self._store.finish_attempt(attempt.attempt_id, "failed", str(exc))
-                self._handle_execution_failure(workflow_run, execution, node, str(exc))
+                summary = str(exc)
+                if plan.failure_outputs is not None:
+                    summary = redact_sensitive_values(summary)[:1024] or type(exc).__name__
+                    execution = execution.model_copy(update={"outputs": plan.failure_outputs})
+                self._store.finish_attempt(attempt.attempt_id, "failed", summary)
+                self._handle_execution_failure(workflow_run, execution, node, summary)
                 if (
                     propagate_failure
                     and self._store.get_run(run_id).state == WorkflowRunState.FAILED
@@ -659,7 +671,7 @@ class WorkflowExecutionService:
                 node,
                 WorkflowExecutionOutcome(
                     result="failed",
-                    outputs={"error_summary": error_summary},
+                    outputs={**execution.outputs, "error_summary": error_summary},
                 ),
                 attempt_id=None,
             )

@@ -17,6 +17,7 @@ from backend.core.shared.models.workflow import (
     WorkflowRunState,
 )
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
+from backend.core.use_cases.delivery_node_record import capture_delivery_outputs
 from backend.core.use_cases.delivery_supervision import DeliverySupervision, SUPERVISION_CAPABILITY
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
@@ -94,6 +95,8 @@ class BoundDeliverySteps:
     result: AgentCommitResult | None = None
     implementation_config: dict[str, object] | None = None
 
+    stage_inputs: Callable[[str], dict[str, object]] | None = None
+
     def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
         """为持有租约的本次运行绑定一个操作。"""
         scope = _active_delivery.get()
@@ -102,6 +105,16 @@ class BoundDeliverySteps:
                 raise WorkflowOutcomeUnknownError("缺少已绑定的监督运行。")
             return scope.supervision.prepare(context)
         operation = self.operations[context.node.id]
+        inputs = {
+            key: context.run.trigger_inputs[key]
+            for key in ("issue_number", "branch")
+            if context.run.trigger_inputs.get(key) is not None
+        }
+        if context.run.current_commit:
+            inputs["baseline_sha"] = context.run.current_commit
+        if self.stage_inputs:
+            inputs.update(self.stage_inputs(context.node.id))
+        outputs: dict[str, object] = {}
 
         def execute() -> WorkflowExecutionOutcome:
             from backend.core.shared.interfaces.runner_claim_guard import (
@@ -111,7 +124,8 @@ class BoundDeliverySteps:
 
             assert_active_runner_claim_owned()
             try:
-                outcome = operation(**context.node.parameters)
+                with capture_delivery_outputs(outputs):
+                    outcome = operation(**context.node.parameters)
             except Exception as exc:
                 if is_unknown_workflow_write(exc):
                     raise WorkflowOutcomeUnknownError(str(exc)) from exc
@@ -126,13 +140,15 @@ class BoundDeliverySteps:
                 and context.node.id in {"publish", "existing"}
                 and outcome == "passed"
             ):
-                return WorkflowExecutionOutcome(
-                    result="supervise", outputs={"supervision_run_id": scope.supervision_run_id}
-                )
-            return WorkflowExecutionOutcome(result=outcome, outputs={})
+                outputs["supervision_run_id"] = scope.supervision_run_id
+                outcome = "supervise"
+            outputs["decision"] = outcome
+            return WorkflowExecutionOutcome(result=outcome, outputs=outputs)
 
         return WorkflowInvocationPlan(
             execute=execute,
+            recorded_inputs=inputs,
+            failure_outputs=outputs,
             effective_agent_config=self.implementation_config
             if context.node.id == "implement"
             else None,
@@ -216,6 +232,7 @@ def run_bound_steps(
     operations: dict[str, DeliveryOperation],
     *,
     request: AgentExecutionRequest | DeliveryTarget,
+    stage_inputs: Callable[[str], dict[str, object]] | None = None,
 ) -> AgentCommitResult | None:
     """执行受信任的工作树阶段，节点、尝试与结果使用标准运行存储。
 
@@ -223,6 +240,7 @@ def run_bound_steps(
         name: 随包阶段图名称。
         operations: 本轮已持有工作树的能力。
         request: 受控执行上下文。
+        stage_inputs: 调用前由节点提供的安全输入快照。
 
     Returns:
         最近一次验证通过的提交，或者没有提交的终态。
@@ -238,7 +256,7 @@ def run_bound_steps(
         node.id for node in graph.nodes if node.capability != SUPERVISION_CAPABILITY.id
     } != operations.keys():
         raise ValueError(f"内置工作流 {name} 的步骤与执行器不匹配。")
-    binding = BoundDeliverySteps(operations)
+    binding = BoundDeliverySteps(operations, stage_inputs=stage_inputs)
     if isinstance(request, AgentExecutionRequest):
         binding.implementation_config = {
             **(asdict(request.model_selection) if request.model_selection else {}),

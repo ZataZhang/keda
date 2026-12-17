@@ -813,6 +813,8 @@ def _finish_implementation_publication(
     reviewed_pr: _VerifiedPrPublication | None = None
     published = False
 
+    from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
     def push() -> str:
         nonlocal push_callback
         # 步骤 0: 评论实现完成信息
@@ -838,6 +840,7 @@ def _finish_implementation_publication(
             expected_branch=expected_branch,
         )
         _push_changes_with_recovery_context(push_request)
+        record_delivery_outputs(pushed_sha=after_sha)
         record_active_loop_memory_fact({"submission_status": "pushed"})
 
         push_callback = _make_push_callback(push_request)
@@ -898,6 +901,7 @@ def _finish_implementation_publication(
         )
 
         published = True
+        record_delivery_outputs(publication_status="published")
         return "passed"
 
     from backend.core.use_cases.workflow_bound_steps import DeliveryTarget, run_bound_steps
@@ -906,6 +910,7 @@ def _finish_implementation_publication(
         "publication",
         {"push": push, "review": review, "publish": publish},
         request=DeliveryTarget(issue, worktree_path, repo_id, expected_branch, after_sha),
+        stage_inputs=lambda _: {"publish_stage": publish_stage.value},
     )
     if not published or reviewed_pr is None:
         return

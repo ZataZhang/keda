@@ -1464,7 +1464,40 @@ test('没有 AI 调用时直接绘制节点时间线，待核对只标时刻', a
   await expect(detail).not.toContainText('结束')
 })
 
+test('时间线只为同一运行节点的未闭合调用实时计时', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-06-11T10:05:00Z'))
+  const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:root' }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  const call = {
+    invocation_id: 'current', phase: 'fix', role: 'fixer', executor: 'codex', outcome: 'unclosed',
+    started_at: '2026-06-11T10:04:30Z', finished_at: null, duration_seconds: null,
+    node_identity: { source: 'workflow', workflow_run_id: 'root', execution_id: 'live', node_id: 'fix' },
+  }
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: {
+    attempts: [], workflow_steps: [{
+      run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at, name: '修复节点',
+      node_id: 'fix', execution_id: 'live', activation_index: 1, attempt_index: 1, result: null,
+      started_at: '2026-06-11T10:04:00Z', finished_at: null, state: 'running',
+    }],
+    invocations: [call, { ...call, invocation_id: 'unmatched', phase: 'review', node_identity: null }],
+  } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const chart = page.getByTestId('execution-timeline')
+  const live = chart.getByRole('button', { name: /运行中/ })
+  await expect(live.getByTestId('invocation-bar')).toBeVisible()
+  await expect(live).toContainText('30s')
+  await expect(chart.getByTestId('invocation-bar')).toHaveCount(1)
+  await live.click()
+  const detail = page.getByTestId('call-detail')
+  await expect(detail).toContainText('结束运行中')
+  await page.clock.setFixedTime(new Date('2026-06-11T10:05:03Z'))
+  await expect(live).toContainText('33s')
+  await expect(detail).toContainText('33s')
+})
+
 test('节点与 AI 调用共用时间线，按运行和执行标识合并且保留调用详情', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-06-11T10:05:00Z'))
   const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:root' }
   await mockBoardApi(page, { tasks: { tasks: [task] } })
   const step = { run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at,
@@ -1488,6 +1521,13 @@ test('节点与 AI 调用共用时间线，按运行和执行标识合并且保�
   await expect(chart).toHaveText(/工作流启动.*开发子流程.*编写代码.*提交检查/s)
   await expect(chart.getByTestId('workflow-event')).toHaveCount(3)
   await expect(chart.getByTestId('invocation-bar')).toHaveAttribute('style', /left: 50%/)
+  const call = chart.getByRole('button', { name: /编写代码/ })
+  await expect(call.locator('time')).toHaveAttribute('datetime', '2026-06-11T09:50:00Z')
+  const running = chart.getByRole('button', { name: /提交检查/ })
+  await expect(running).toContainText('9m 00s')
+  await expect(running.getByTestId('workflow-bar')).toBeVisible()
+  await page.clock.setFixedTime(new Date('2026-06-11T10:05:02Z'))
+  await expect(running).toContainText('9m 02s')
   const originalUrl = page.url()
   const node = chart.getByRole('button', { name: /开发子流程/ })
   const detail = page.getByTestId('workflow-detail')
@@ -1505,6 +1545,8 @@ test('节点与 AI 调用共用时间线，按运行和执行标识合并且保�
   await chart.getByRole('button', { name: /编写代码/ }).click()
   await expect(detail).toBeHidden()
   await expect(page.getByTestId('call-detail')).toContainText('开发节点')
+  await expect(page.getByTestId('call-detail').getByText('开始', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('call-detail').getByText('结束', { exact: true })).toBeVisible()
   const callNode = page.getByTestId('call-detail').getByRole('link', { name: '查看节点', exact: true })
   await expect(callNode).toHaveAttribute('href', /run=child&node=implement&execution=a&returnCall=call/)
   await callNode.click()
@@ -1590,6 +1632,44 @@ test('时间线展示 Kimi 会话来源，型号精确报价优先于兼容单�
     await expect(detail).toContainText(fee)
     models.push({ ...basePrice, model_id: call.reported_model, input_usd_per_million: 3 })
   }
+})
+
+test('长时间线切换和收起节点与调用详情时保留当前阅读位置', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:root' }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: {
+    attempts: [],
+    invocations: [{
+      invocation_id: 'call', phase: 'implement', role: 'executor', executor: 'codex', outcome: 'completed',
+      started_at: '2026-06-11T09:38:00Z', duration_seconds: 120,
+    }],
+    workflow_steps: Array.from({ length: 18 }, (_, index) => ({
+      run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at,
+      activation_index: 1, attempt_index: 1, started_at: new Date(Date.parse(task.started_at) + index * 60000).toISOString(),
+      result: 'passed', updated_at: '2026-06-11T09:55:00Z', reason: null, state: 'succeeded',
+      node_id: 'step' + index, execution_id: 'execution' + index, name: '任务阶段 ' + index,
+      finished_at: '2026-06-11T09:55:00Z',
+    })),
+  } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const pane = page.locator('[data-task-scroll="timeline"]')
+  const chart = pane.getByTestId('execution-timeline')
+  const call = chart.getByRole('button', { name: /编写代码/ })
+  const node = chart.getByRole('button', { name: /任务阶段 4/ })
+  await call.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  const top = await pane.evaluate(el => el.scrollTop)
+  expect(top).toBeGreaterThan(0)
+  const y = (await call.boundingBox())!.y
+  for (const [row, expanded] of [[node, 'true'], [call, 'true'], [call, 'false']] as const) {
+    await row.click()
+    await expect(row).toHaveAttribute('aria-expanded', expanded)
+    await expect(call).toBeInViewport()
+    expect(await pane.evaluate(el => el.scrollTop)).toBe(top)
+    expect((await call.boundingBox())!.y).toBe(y)
+  }
+  await expect(pane.getByTestId('call-detail')).toBeHidden()
 })
 
 test('单任务同步在抽屉和分栏顶部可用，保留页签、节点和滚动位置', async ({ page }) => {

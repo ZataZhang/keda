@@ -180,3 +180,89 @@ def test_kimi_usage_only_sums_complete_turns(
     _write(wire, [record])
     _write(folder / "state.json", [{"id": session, "cwd": str(tmp_path / "other")}])
     assert "token_usage" not in _finish_detail(event)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["valid", "cwd", "id", "turn", "other_user", "unfinished", "duplicate", "symlink", "budget"],
+)
+def test_codex_resume_reads_only_the_closed_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """复用会话只能展示窗口内一轮的公开消息，不能展示环境、内部片段或工具输出。"""
+    from backend.infrastructure import agent_session_content
+
+    workspace = tmp_path / "worktree"
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    path = tmp_path / "sessions/2026/12/17" / f"rollout-example-{_SESSION}.jsonl"
+
+    def record(second: int, category: str, **payload: object) -> dict:
+        return {
+            "timestamp": f"1970-01-01T00:00:{second:02d}Z",
+            "type": category,
+            "payload": payload,
+        }
+
+    records = [
+        record(1, "session_meta", id="wrong" if case == "id" else _SESSION, cwd=str(workspace)),
+        record(2, "event_msg", type="task_complete", turn_id="old", last_agent_message="上一轮"),
+        record(10, "event_msg", type="task_started", turn_id="current"),
+        record(
+            11,
+            "response_item",
+            type="message",
+            role="user",
+            content=[{"type": "input_text", "text": "启动环境"}],
+        ),
+        record(
+            12, "turn_context", cwd=str(tmp_path if case == "cwd" else workspace), turn_id="current"
+        ),
+        record(
+            13,
+            "response_item",
+            type="message",
+            role="user",
+            content=[{"type": "input_text", "text": "当前任务"}],
+        ),
+        record(14, "response_item", type="reasoning", text="内部内容"),
+        record(15, "response_item", type="function_call", name="read", arguments="file"),
+        record(16, "response_item", type="function_call_output", output="文件原文"),
+        record(17, "response_item", type="custom_tool_call", name="edit", input="patch"),
+        record(
+            18,
+            "response_item",
+            type="message",
+            role="assistant",
+            phase="commentary",
+            content=[{"type": "output_text", "text": "进度"}],
+        ),
+        record(
+            19,
+            "event_msg",
+            type="task_complete",
+            turn_id="other" if case == "turn" else "current",
+            last_agent_message="最终结果",
+        ),
+        record(21, "event_msg", type="task_complete", turn_id="later", last_agent_message="下一轮"),
+    ]
+    if case == "other_user":
+        records.insert(6, records[5])
+    if case == "unfinished":
+        records.pop(-2)
+    _write(path, records)
+    if case == "duplicate":
+        _write(path.with_name(f"rollout-duplicate-{_SESSION}.jsonl"), records)
+    if case == "symlink":
+        original = path.rename(tmp_path / "outside")
+        path.symlink_to(original)
+    if case == "budget":
+        monkeypatch.setattr(agent_session_content, "MAX_BYTES", path.stat().st_size // 2)
+    turn = read_visible_turn(workspace, SessionWindow("codex", _SESSION, 10, 20))
+    if case != "valid":
+        assert turn is None
+        return
+    assert turn and (turn.prompt, turn.reply, turn.tools) == (
+        "当前任务",
+        "最终结果",
+        [("read", "file"), ("edit", "patch")],
+    )

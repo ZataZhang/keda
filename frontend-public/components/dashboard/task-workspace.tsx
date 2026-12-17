@@ -361,7 +361,7 @@ export function TaskWorkspace({ summary, selected, choose, summaryFailureKey, on
                 <div
                   data-task-scroll="overview"
                   key={runtimeTaskKey(selected)}
-                  className="min-h-0 flex-1 overflow-auto"
+                  className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]"
                 >
                   {inspector}
                 </div>
@@ -394,7 +394,7 @@ export function TaskWorkspace({ summary, selected, choose, summaryFailureKey, on
             <div
               data-task-scroll="timeline"
               key={runtimeTaskKey(selected)}
-              className="min-h-0 flex-1 overflow-y-auto p-4"
+              className="min-h-0 flex-1 overflow-y-auto p-4 [scrollbar-gutter:stable]"
             >
               {inspector}
             </div>
