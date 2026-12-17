@@ -254,7 +254,7 @@ flowchart LR
 
 ### Documentation Acceptance
 
-- [ ] 指南区分自停与过期回收，记录定向回归、本地核心测试及文档构建结果。
+- [x] 指南区分自停与过期回收，记录定向回归、本地核心测试及文档构建结果。
 
 ## 10. Functional Requirements
 
@@ -287,7 +287,7 @@ flowchart LR
 - Requirements and risks: 单元测试覆盖失权透传、槽位清空后的一次性自停对账和租期未满等待。rv-1 至 rv-3 已用 `kc daemon run` 跑完。
 - Reconciled differences: 直发选择与更新的失权出口和三条沙箱日志一致。两项 Human-Confirmed 仍待人确认。
 - Validation blocker: 无。三条 `kc daemon run` 沙箱已通过。
-- Validation follow-up: 无。两项 Human-Confirmed 仍留空。
+- Validation follow-up: 自动验证已完成，保留两项 Human-Confirmed 待验收。
 
 ## Change Log
 
@@ -306,3 +306,12 @@ flowchart LR
 - Reason: 直发检查点写入被普通错误包住时，要在写入失败后再次核对已经自停的认领。
 - Impact: 真实入口证据可以复核；人仍需确认两项边界。
 - Review: 由 verifier 对照 `tasks/evidence/P0-BUG-20261214-112143-resume-fenced-daemon-claims/`。
+
+### 补齐跨机接手与待返工的回归验证
+
+- Type: evidence
+- Before: 新持有者租约也过期时，旧的自停记录可能让队列一直跳过待返工任务。
+- After: 可信新认领替换旧记录，确认关闭或移除运行标签后清理。读取失败保留现场。
+- Reason: 独立复核指出旧记录的清理只覆盖了部分本机对账路径。
+- Impact: 三条新增失败用例已通过。五个生命周期用例、三条沙箱与五组对照的结果见同名证据目录。
+- Review: 独立复核通过，保留两项人工验收。
