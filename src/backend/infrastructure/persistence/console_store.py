@@ -301,6 +301,11 @@ class SqliteConsoleStore(
         with self._connection() as connection:
             self._migrate(connection)
 
+    @property
+    def db_path(self) -> Path:
+        """返回账本 SQLite 文件路径，供同级旁路目录定位。"""
+        return self._db_path
+
     def _connect(self) -> sqlite3.Connection:
         """新建一条连接，关闭责任在调用方。
 

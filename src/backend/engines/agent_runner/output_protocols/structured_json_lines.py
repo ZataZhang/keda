@@ -83,6 +83,9 @@ def relay_structured_json_lines(
         token_usage=usage_collector.usage,
         session_id=usage_collector.session_id,
         reported_model=usage_collector.reported_model,
+        observed_reply=usage_collector.observed_reply,
+        observed_tools=usage_collector.observed_tools,
+        observed_tool_count=usage_collector.observed_tool_count,
     )
 
 
