@@ -35,6 +35,8 @@ class FakeProcessRunner(_FakeProcessRunner):
         super().__init__(responses)
 
     def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+        if tuple(command) == ("git", "rev-parse", "HEAD"):
+            return CommandResult(tuple(command), 0, "a" * 40, "")
         if tuple(command) == ("git", "remote", "-v"):
             return CommandResult(
                 command=tuple(command),
@@ -307,6 +309,7 @@ def test_journaled_draft_pr_permission_denial_keeps_typed_failure(tmp_path: Path
         issue_number=73,
         operation_kind="draft_pull_request_create",
         target="repos/owner/repo/pulls:issue-73:main",
+        draft_head_sha="a" * 40,
         payload_text='["[Agent] draft","Recovery regression.","main","issue-73"]',
     )
     operation_record = recovery_store.get_operation(operation_intent.operation_key)

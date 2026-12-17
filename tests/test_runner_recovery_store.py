@@ -598,8 +598,9 @@ def test_changed_draft_payload_cannot_send_while_earlier_create_is_unresolved(
             operation_kind="draft_pull_request_create",
             target="repos/owner/repo/pulls:issue-73:main",
             payload_text=title,
+            draft_head_sha=sha,
         )
-        for title in ("Original title", "Revised title")
+        for title, sha in (("Original title", "a" * 40), ("Revised title", "b" * 40))
     )
     store.begin_operation(original_intent)
     store.begin_operation(revised_intent)

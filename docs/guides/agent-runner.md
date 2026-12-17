@@ -3026,7 +3026,7 @@ agent/blocked ── 人工处理 + blocked-continue ──→ agent/running ─
 推送与普通 Runner 共用严格恢复账本，结果不确定时先查询远端引用，确认目标提交尚未到达且可安全快进后才补发。
 恢复路径沿用正常执行时已完成的 pre-PR review。
 
-新建 Draft PR 时，正文复用正常发布路径的 `create_draft_pr` 用例，因此和正常发布一致：内容生成（LLM 正文）+ contract anchors + validation checklist + contract block。内容生成需要内容生成器（`run_recover_command` 装配），生成失败时按 `generated_content` 配置退回 template / fallback。仅当 `get_issue` 失败、拿不到 Issue 标题与正文上下文时才退回确定性极简正文（`Recovered by issue-agent-runner.`）。复用已存在的 PR 时不会改写其正文。
+新建 Draft PR 时，正文复用正常发布路径的 `create_draft_pr` 用例，因此和正常发布一致：内容生成（LLM 正文）+ contract anchors + validation checklist + contract block。内容生成需要内容生成器（`run_recover_command` 装配），生成失败时按 `generated_content` 配置退回 template / fallback。仅当 `get_issue` 失败、拿不到 Issue 标题与正文上下文时才退回确定性极简正文（`Recovered by issue-agent-runner.`）。复用已存在的 PR 时不会改写其正文。若存在未决创建，恢复时还须核对操作标记与创建时记录的 HEAD。远端提交不符、缺失或旧账本没有记录提交时，保留未决状态，不重复创建。
 
 **当 `post_pr_supervisor.enabled = true` 时**，成功恢复后会先进入 `agent/supervising` 并运行 post-PR supervisor；只有 supervisor `approve_for_human_review` 后，Issue 才会进入 `agent/automated-review-passed`。
 
