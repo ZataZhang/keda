@@ -184,6 +184,25 @@ class AgentProfileSpec:
 
 
 @dataclass(frozen=True)
+class AgentCapacityRules:
+    """单个 agent 特有的额度上限、余额不足与恢复时间识别规则。
+
+    全局通用规则（429 / 529 / usage limit / insufficient_quota / insufficient balance /
+    常见 ``resets at`` 写法）由失败分类器内置兜底；这里只声明该 CLI 独有的错误特征与
+    恢复时间提取表达式。新增 agent 时按需声明即可，留空表示仅使用通用兜底。
+
+    Attributes:
+        quota_limit_patterns: 匹配临时用量上限或限流的正则片段（不区分大小写、DOTALL）。
+        balance_exhausted_patterns: 匹配账户余额不足（需人工充值）的正则片段。
+        reset_at_patterns: 提取恢复时间文本的正则片段；支持命名分组 ``reset_at`` 或首个捕获组。
+    """
+
+    quota_limit_patterns: tuple[str, ...] = ()
+    balance_exhausted_patterns: tuple[str, ...] = ()
+    reset_at_patterns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class AgentSpec:
     """单个 agent 的声明式注册信息。
 
@@ -211,6 +230,7 @@ class AgentSpec:
         resume_args: 续传 argv 模板（含 ``{session_id}`` 占位符，如 claude 的
             ``("--resume", "{session_id}")``）；仅在 ``supports_resume=True``
             时被 ``build_agent_invocation`` 注入，未声明即不注入。
+        capacity_rules: 该 agent 特有的额度上限、余额不足与恢复时间识别规则。
     """
 
     bin: str
@@ -227,6 +247,7 @@ class AgentSpec:
     reasoning_effort_args: tuple[str, ...] = ()
     supports_resume: bool = False
     resume_args: tuple[str, ...] = ()
+    capacity_rules: AgentCapacityRules = field(default_factory=AgentCapacityRules)
 
     def user_skills_dir(self, user_home_path: Path) -> Path | None:
         """派生该 agent 的用户级 skills 目录（唯一派生规则）。
@@ -357,6 +378,9 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
         ),
         # Codex 续传用 `exec resume <session_id>` 子命令，见 profile.resume_tail_args。
         supports_resume=True,
+        capacity_rules=AgentCapacityRules(
+            reset_at_patterns=(r"try again\s+at\s+(?P<reset_at>[^\n]+)",),
+        ),
         profiles={
             AGENT_PROFILE_RUN: AgentProfileSpec(
                 args=(
@@ -477,6 +501,14 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
         # `kimi --session <id>` 与隐藏别名 `--resume <id>` 按 CLI 文档续传。
         supports_resume=True,
         resume_args=("--session", "{session_id}"),
+        # mcode 的中文 Token Plan 提示与余额不足报错均要求落在自身失败前缀之后，
+        # 避免把工具引用或普通进程输出误判为执行器额度/余额故障。
+        capacity_rules=AgentCapacityRules(
+            quota_limit_patterns=(r"mcode exec failed:.*?已达到\s*Token Plan\s*用量上限",),
+            balance_exhausted_patterns=(
+                r"mcode exec failed:.*?insufficient balance(?:\s*\(\d+\))?",
+            ),
+        ),
         profiles={
             AGENT_PROFILE_RUN: AgentProfileSpec(
                 args=(),
@@ -521,6 +553,14 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
         reasoning_effort_args=("--thinking", "{effort}"),
         supports_resume=True,
         resume_args=("--session", "{session_id}"),
+        # mcode 的中文 Token Plan 提示与余额不足报错均要求落在自身失败前缀之后，
+        # 避免把工具引用或普通进程输出误判为执行器额度/余额故障。
+        capacity_rules=AgentCapacityRules(
+            quota_limit_patterns=(r"mcode exec failed:.*?已达到\s*Token Plan\s*用量上限",),
+            balance_exhausted_patterns=(
+                r"mcode exec failed:.*?insufficient balance(?:\s*\(\d+\))?",
+            ),
+        ),
         profiles={
             AGENT_PROFILE_RUN: AgentProfileSpec(
                 args=("--approve", "--mode", "json"),
@@ -669,6 +709,14 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
         model_args=("--model", "{model}"),
         supports_resume=True,
         resume_args=("--session", "{session_id}"),
+        # mcode 的中文 Token Plan 提示与余额不足报错均要求落在自身失败前缀之后，
+        # 避免把工具引用或普通进程输出误判为执行器额度/余额故障。
+        capacity_rules=AgentCapacityRules(
+            quota_limit_patterns=(r"mcode exec failed:.*?已达到\s*Token Plan\s*用量上限",),
+            balance_exhausted_patterns=(
+                r"mcode exec failed:.*?insufficient balance(?:\s*\(\d+\))?",
+            ),
+        ),
         profiles={
             AGENT_PROFILE_RUN: AgentProfileSpec(
                 args=("run", "--dangerously-skip-permissions", "--format", "json"),
@@ -717,6 +765,14 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
         project_skills_dir=".minimax/skills",
         supports_resume=True,
         resume_args=("--session", "{session_id}"),
+        # mcode 的中文 Token Plan 提示与余额不足报错均要求落在自身失败前缀之后，
+        # 避免把工具引用或普通进程输出误判为执行器额度/余额故障。
+        capacity_rules=AgentCapacityRules(
+            quota_limit_patterns=(r"mcode exec failed:.*?已达到\s*Token Plan\s*用量上限",),
+            balance_exhausted_patterns=(
+                r"mcode exec failed:.*?insufficient balance(?:\s*\(\d+\))?",
+            ),
+        ),
         profiles={
             AGENT_PROFILE_RUN: AgentProfileSpec(
                 args=(
@@ -900,6 +956,7 @@ __all__ = [
     "PROMPT_DELIVERY_FLAG",
     "PROMPT_DELIVERY_NONE",
     "PROMPT_DELIVERY_STDIN",
+    "AgentCapacityRules",
     "AgentProfileSpec",
     "AgentSpec",
     "builtin_agent_names",

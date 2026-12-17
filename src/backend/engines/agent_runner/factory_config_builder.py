@@ -51,6 +51,7 @@ from backend.core.shared.models.agent_spec import (
     NON_INTERACTIVE_PROMPT_DELIVERIES,
     PROMPT_DELIVERIES,
     PROMPT_DELIVERY_NONE,
+    AgentCapacityRules,
     AgentProfileSpec,
     AgentSpec,
 )
@@ -65,6 +66,7 @@ from backend.infrastructure.config.agent_runner_settings import (
     AgentRunnerE2eVerificationCommandSettings,
 )
 from backend.infrastructure.config.settings import (
+    AgentRunnerAgentCapacityRulesSettings,
     AgentRunnerAgentProfileSettings,
     AgentRunnerAgentSettings,
     AgentRunnerDeliberationSettings,
@@ -452,6 +454,36 @@ def _merge_agent_settings(
             agent_name,
             agent_settings.interactive,
             base_spec.interactive if base_spec is not None else None,
+        ),
+        capacity_rules=_merge_capacity_rules_settings(
+            agent_settings.capacity_rules,
+            base_spec.capacity_rules if base_spec is not None else AgentCapacityRules(),
+        ),
+    )
+
+
+def _merge_capacity_rules_settings(
+    capacity_settings: AgentRunnerAgentCapacityRulesSettings | None,
+    base_rules: AgentCapacityRules,
+) -> AgentCapacityRules:
+    """把 ``[agent_runner.agents.<name>.capacity_rules]`` 覆盖合并到内置规则上。"""
+    if capacity_settings is None:
+        return base_rules
+    return AgentCapacityRules(
+        quota_limit_patterns=(
+            tuple(capacity_settings.quota_limit_patterns)
+            if capacity_settings.quota_limit_patterns is not None
+            else base_rules.quota_limit_patterns
+        ),
+        balance_exhausted_patterns=(
+            tuple(capacity_settings.balance_exhausted_patterns)
+            if capacity_settings.balance_exhausted_patterns is not None
+            else base_rules.balance_exhausted_patterns
+        ),
+        reset_at_patterns=(
+            tuple(capacity_settings.reset_at_patterns)
+            if capacity_settings.reset_at_patterns is not None
+            else base_rules.reset_at_patterns
         ),
     )
 

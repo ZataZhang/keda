@@ -37,7 +37,7 @@ from backend.core.shared.models.agent_runner import (
     RepositoryRunContext,
 )
 
-from backend.core.use_cases.agent_runner_failure import is_provider_capacity_failure
+from backend.core.use_cases.agent_capacity_signals import detect_provider_capacity_signal
 from backend.core.use_cases.runtime_task_observation import parse_runtime_timestamp
 
 _logger = logging.getLogger(__name__)
@@ -573,17 +573,17 @@ _NETWORK_FAILURE_PATTERN = re.compile(
     r"gateway time-?out|read timeout|timed out|\b50[234]\b|断连|连接中断|网络错误",
     re.IGNORECASE,
 )
-_PROVIDER_QUOTA_PATTERN = re.compile(
-    r"provider_capacity|quota|spend limit|usage limit|rate limit|\b429\b|"
-    r"resource.exhausted|credit.*(?:exhaust|insufficient)|配额|限流|额度",
+_PROVIDER_QUOTA_SUMMARY_LABEL_PATTERN = re.compile(
+    r"provider_capacity|balance_exhausted|quota_limit|配额|限流|额度|余额不足",
     re.IGNORECASE,
 )
 
 
 def _is_provider_capacity_summary(summary: str) -> bool:
     """检测历史摘要中的渠道额度与容量故障。"""
-    return bool(_PROVIDER_QUOTA_PATTERN.search(summary)) or is_provider_capacity_failure(
-        RuntimeError(summary)
+    return (
+        _PROVIDER_QUOTA_SUMMARY_LABEL_PATTERN.search(summary) is not None
+        or detect_provider_capacity_signal(summary) is not None
     )
 
 

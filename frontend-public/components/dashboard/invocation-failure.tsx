@@ -10,6 +10,15 @@ const categories: Record<string, string> = {
   agent_unavailable: "执行器不可用，请检查安装和配置。",
   os_error: "操作系统无法执行该命令。",
   runtime_error: "执行期间发生运行时错误。",
+  quota_limit: "上游服务达到用量上限或触发限流，请等待额度窗口重置或切换执行器。",
+  balance_exhausted: "上游服务账户余额不足，请充值或切换执行器。",
+}
+
+/** 从限流错误行中提取恢复时间，仅返回清理后的短文本。 */
+function extractResetAt(message: string): string | null {
+  const match = message.match(/resets\s+at\s+(\S+)|try again\s+at\s+([^\n]+)/i)
+  const raw = (match?.[1] ?? match?.[2] ?? "").trim().replace(/[.,;)]+$/, "")
+  return raw || null
 }
 
 /** 只展示可识别的诊断，避免把错误行里的凭据和提示词放到详情页。 */
@@ -18,9 +27,18 @@ function describeError(message: string) {
     return "OAuth 登录已过期，自动刷新失败。请在执行任务的机器上重新登录该执行器。"
   if (/failed to authenticate|authentication failed|invalid api key|unauthorized/i.test(message))
     return "身份验证失败，请检查执行器的登录状态或 API 密钥。"
-  if (/quota exceeded|insufficient quota|insufficient balance/i.test(message))
-    return "服务额度不足，请检查账户余额或用量限制。"
-  if (/rate limit|too many requests/i.test(message)) return "请求频率超限，请稍后重试。"
+  if (/insufficient\s+balance|credit(?:s)?\s+(?:exhausted|insufficient)/i.test(message))
+    return categories.balance_exhausted
+  if (
+    /usage limit|quota exceeded|insufficient[_\s]quota|daily count exceeded|spend limit|resource.exhausted|已达到\s*Token Plan\s*用量上限|request rejected \(429\)|rate.?limit|too many requests|\boverloaded\b/i.test(
+      message,
+    )
+  ) {
+    const resetAt = extractResetAt(message)
+    return resetAt
+      ? `上游服务达到用量上限或触发限流（预计恢复时间：${resetAt}），请等待重置或切换执行器。`
+      : categories.quota_limit
+  }
   if (/timed out|timeout/i.test(message)) return "请求超时。"
   if (/connection refused|connection reset/i.test(message)) return "连接被拒绝或中断。"
   if (/permission denied/i.test(message)) return "权限不足。"
@@ -44,8 +62,12 @@ async function readFailure(repoId: string, issueNumber: number, attemptId: strin
         if (inside) return marker[1] === "end" && marker[2] === invocation ? reason : null
         inside = marker[1] === "start" && marker[2] === invocation
       } else if (inside) {
-        const error = line.match(/^(?:\[\d\d:\d\d:\d\d\] )?\[agent error\] (.+)/)
-        if (error) reason = describeError(error[1]) ?? reason
+        const trimmed = line.trim()
+        if (!trimmed || /^(?:\[\d\d:\d\d:\d\d\] )?\[agent (?:tool|thinking)\]/.test(trimmed)) {
+          continue
+        }
+        const error = trimmed.match(/^(?:\[\d\d:\d\d:\d\d\] )?\[agent error\] (.+)/)
+        reason = describeError(error ? error[1] : trimmed) ?? reason
       }
     }
     if (chunk.eof || chunk.next_offset <= offset) break

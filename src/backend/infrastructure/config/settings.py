@@ -75,6 +75,7 @@ from backend.infrastructure.config.gitea_settings import (
 # settings_sources / agent_runner_settings 的命名空间里），而 AttributeError
 # 至少是响亮的。替换它们请直接打实现所在模块。
 from backend.infrastructure.config.agent_runner_settings import (
+    AgentRunnerAgentCapacityRulesSettings as AgentRunnerAgentCapacityRulesSettings,
     AgentRunnerAgentProfileSettings as AgentRunnerAgentProfileSettings,
     AgentRunnerDeliberationProfileSettings as AgentRunnerDeliberationProfileSettings,
 )
