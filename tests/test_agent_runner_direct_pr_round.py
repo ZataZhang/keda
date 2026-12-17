@@ -590,3 +590,90 @@ def test_delete_then_handoff_crash_recovers_even_without_label(
         call["method"] == "edit_issue_labels" and "direct-pr" in call["remove"]
         for call in restarted.calls
     )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "list_issue_comment_entries",
+        "comment_issue",
+        "edit_issue_comment",
+        "get_pull_request_context",
+        "find_open_pr_by_head",
+    ],
+)
+def test_direct_round_preserves_claim_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    """选择、读回与发布准备都必须让旧执行走失权出口。"""
+    client = _DurableGitHub(tmp_path / "github.json")
+    starting = operation in ("list_issue_comment_entries", "comment_issue")
+    if not starting:
+        save_direct_pr_selection(client, _ISSUE, "direct-pr", claim_comment_id=501)
+
+    def lose_lease(*args: object, **kwargs: object) -> None:
+        raise ClaimLeaseLost("superseded")
+
+    monkeypatch.setattr(client, operation, lose_lease)
+    with pytest.raises(ClaimLeaseLost, match="superseded"):
+        if starting:
+            save_direct_pr_selection(client, _ISSUE, "direct-pr", claim_comment_id=501)
+        else:
+            prepare_direct_pr_publication(client, _ISSUE, _CANDIDATE)
+    assert client.create_count == 0
+
+
+def test_incomplete_direct_checkpoint_is_not_absence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """检查点格式损坏或平台读取失败均不授权开启另一轮。"""
+    client = _DurableGitHub(tmp_path / "github.json")
+    client.comment_issue(_NUMBER, "<!-- kc:direct-pr-round incomplete -->")
+    with pytest.raises(DirectPrRoundError, match="malformed"):
+        read_direct_pr_round(client, _ISSUE)
+
+    def unavailable(
+        *args: object, require_success: bool = False, **kwargs: object
+    ) -> list[tuple[int, str]]:
+        if require_success:
+            raise RuntimeError("unavailable")
+        return []
+
+    monkeypatch.setattr(client, "list_issue_comment_entries", unavailable)
+    with pytest.raises(DirectPrRoundError, match="unavailable"):
+        save_direct_pr_selection(client, _ISSUE, "direct-pr", claim_comment_id=501)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("branch", None),
+        ("head", None),
+        ("abandoned", True),
+        ("prior_pr_absent", False),
+        ("pr_url", ""),
+    ],
+)
+def test_partial_publication_does_not_grant_a_new_round(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    """真实已发布轮次残缺时，不能沿用空选择或已放弃的语义重开一轮。"""
+    client = _published_storage(tmp_path / "github.json")
+    comment_id, body = next(
+        entry
+        for entry in client.list_issue_comment_entries(_NUMBER)
+        if "<!-- kc:direct-pr-round " in entry[1]
+    )
+    prefix, raw = body.split("<!-- kc:direct-pr-round ")
+    checkpoint = json.loads(raw.removesuffix(" -->"))
+    assert checkpoint["pr_url"] == _URL and checkpoint["head"] == _HEAD
+    if value is None:
+        del checkpoint[field]
+    else:
+        checkpoint[field] = value
+    client.edit_issue_comment(
+        comment_id, prefix + "<!-- kc:direct-pr-round " + json.dumps(checkpoint) + " -->"
+    )
+    with pytest.raises(DirectPrRoundError, match="inconsistent"):
+        save_direct_pr_selection(client, _ISSUE, "direct-pr", claim_comment_id=502)
+    assert len(client.list_issue_comment_entries(_NUMBER)) == 1

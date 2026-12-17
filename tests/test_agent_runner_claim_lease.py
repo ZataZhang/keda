@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid, form
 from backend.core.use_cases.agent_runner_claim_lease import (
     ClaimLeaseLost,
     assert_claim_still_owned,
+    can_resume_running_issue,
     classify_remote_lease,
     is_local_claim,
     parse_claim_lease,
@@ -207,3 +209,24 @@ def test_comment_record_timestamp_is_aware() -> None:
     record = IssueCommentRecord(1, "comment", NOW, "writer")
 
     assert record.updated_at.utcoffset() == timedelta(0)
+
+
+def test_running_queue_respects_another_holder_and_incomplete_claims() -> None:
+    """未经对账的运行中入口拒绝活跃异主、同机其他进程和残缺认领。"""
+    client = FakeGitHubClient()
+    assert can_resume_running_issue(client, 42, "local")
+    for machine, pid, allowed in [
+        ("peer", os.getpid(), False),
+        ("local", os.getpid() + 1, False),
+        ("local", os.getpid(), True),
+    ]:
+        comment = with_claim_lease(
+            format_claim_comment(ClaimBid(0, "host", pid, NOW, "claude")),
+            machine_id=machine,
+            ttl_seconds=120,
+            renewed_at=NOW,
+        )
+        client.comment_issue(42, comment)
+        assert can_resume_running_issue(client, 42, "local") is allowed
+    client.comment_issue(42, "<!-- kc:claim broken -->")
+    assert not can_resume_running_issue(client, 42, "local")
