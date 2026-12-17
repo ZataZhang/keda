@@ -33,8 +33,13 @@ from backend.core.shared.models.runner_recovery_policy import classify_recovery_
 from backend.core.shared.models.runner_recovery_operations import (
     build_operation_intent,
     execute_journaled_write,
+    matches_draft_head,
 )
-from backend.core.shared.models.runner_recovery import OperationState, RecoveryFailureCategory
+from backend.core.shared.models.runner_recovery import (
+    OperationIntent,
+    OperationState,
+    RecoveryFailureCategory,
+)
 from backend.infrastructure.github_helpers import sanitize_github_body
 from backend.infrastructure.github_issue_ops import list_issue_comment_entries
 from backend.infrastructure.github_operation_recovery import (
@@ -266,6 +271,11 @@ def create_draft_pr(
         repository_id=owner_repo,
         issue_number=issue_number,
         operation_kind="draft_pull_request_create",
+        draft_head_sha=(
+            client._run_with_retry(["git", "rev-parse", "HEAD"], cwd=cwd).stdout.strip()
+            if recovery_store is not None
+            else None
+        ),
         target=f"repos/{owner_repo}/pulls:{branch}:{base_branch}",
         payload_text=json.dumps(
             [title, safe_body, base_branch, branch], ensure_ascii=False, separators=(",", ":")
@@ -314,8 +324,9 @@ def create_draft_pr(
 
         def _match_remote_pr_by_marker(
             remote_prs: list[dict[str, Any]],
-            target_marker: str,
+            creation: OperationIntent,
         ) -> str | None:
+            target_marker = operation_marker(creation.operation_key)
             matching_prs = [
                 raw_pr for raw_pr in remote_prs if target_marker in str(raw_pr.get("body", ""))
             ]
@@ -328,6 +339,9 @@ def create_draft_pr(
                         "creation outcome is ambiguous."
                     )
                 return None
+            head = matching_prs[0].get("head")
+            if not isinstance(head, dict) or not matches_draft_head(creation, head.get("sha")):
+                raise RuntimeError("Draft PR head does not match the original creation commit.")
             pr_url = matching_prs[0].get("html_url")
             if not isinstance(pr_url, str) or not pr_url.startswith("https://"):
                 raise RuntimeError("Matched Draft PR lacks an authoritative URL.")
@@ -336,7 +350,7 @@ def create_draft_pr(
         def reconcile_pr_creation() -> str | None:
             if not marker:
                 return None
-            return _match_remote_pr_by_marker(_list_remote_prs_for_head_base(), marker)
+            return _match_remote_pr_by_marker(_list_remote_prs_for_head_base(), intent)
 
         def confirm_pr_creation_absence() -> str | None:
             # 第二次完整分页核对用于吸收服务端短暂的 PR 可见性延迟。
@@ -360,8 +374,7 @@ def create_draft_pr(
                 try:
                     remote_prs = _list_remote_prs_for_head_base()
                     for prior_op in prior_unknown_ops:
-                        prior_marker = operation_marker(prior_op.intent.operation_key)
-                        matched_url = _match_remote_pr_by_marker(remote_prs, prior_marker)
+                        matched_url = _match_remote_pr_by_marker(remote_prs, prior_op.intent)
                         if matched_url:
                             recovery_store.transition_operation(
                                 prior_op.intent.operation_key,
@@ -374,8 +387,9 @@ def create_draft_pr(
                     time.sleep(1)
                     confirmed_remote_prs = _list_remote_prs_for_head_base()
                     for prior_op in prior_unknown_ops:
-                        prior_marker = operation_marker(prior_op.intent.operation_key)
-                        matched_url = _match_remote_pr_by_marker(confirmed_remote_prs, prior_marker)
+                        matched_url = _match_remote_pr_by_marker(
+                            confirmed_remote_prs, prior_op.intent
+                        )
                         if matched_url:
                             recovery_store.transition_operation(
                                 prior_op.intent.operation_key,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import time
 from collections.abc import Callable
 
@@ -137,8 +138,10 @@ def execute_journaled_write(
             try:
                 remote_reference = reconcile()
             except Exception as reconcile_error:  # noqa: BLE001 - 只读对账失败仍是未知。
-                remote_reference = None
-                reconcile_diagnostic = _sanitize_diagnostic(str(reconcile_error))
+                raise GitHubOperationOutcomeUnknownError(
+                    "GitHub write outcome remains unknown after read-only reconciliation; "
+                    + _sanitize_diagnostic(str(reconcile_error))
+                ) from reconcile_error
             else:
                 reconcile_diagnostic = "远端尚未暴露可确认的对象。"
             should_retry, confirmed_reference = _resolve_unknown_operation_reference(
@@ -334,6 +337,15 @@ def _sanitize_diagnostic(diagnostic_text: str) -> str:
     return sanitized_text[:1000]
 
 
+def matches_draft_head(intent: OperationIntent, remote_sha: object) -> bool:
+    """仅接受与创建载荷一起持久化的完整提交，旧摘要没有可验证的提交。"""
+    return (
+        isinstance(remote_sha, str)
+        and re.fullmatch(r"[0-9a-f]{40}", remote_sha) is not None
+        and intent.payload_digest.endswith(f":{remote_sha}")
+    )
+
+
 def build_operation_intent(
     *,
     repository_id: str,
@@ -342,6 +354,7 @@ def build_operation_intent(
     target: str,
     payload_text: str,
     payload_revision: int = 1,
+    draft_head_sha: str | None = None,
 ) -> OperationIntent:
     """根据明确的业务语义构造稳定副作用身份。
 
@@ -352,11 +365,17 @@ def build_operation_intent(
         target: 远端资源及预期状态。
         payload_text: 规范化后的载荷；仅计算摘要，不写入账本。
         payload_revision: 载荷修订号。
+        draft_head_sha: 创建草稿时的本地提交，与摘要一起参与操作身份计算。
 
     Returns:
         同一工作内容跨重启保持一致的操作意图。
     """
     payload_digest = hashlib.sha256(payload_text.encode("utf-8")).hexdigest()
+    if draft_head_sha is not None:
+        if not re.fullmatch(r"[0-9a-f]{40}", draft_head_sha):
+            raise ValueError("Invalid Draft PR head SHA")
+        # 保持 target 不变，让同一分支不同提交的创建仍共享发送互斥保护。
+        payload_digest = f"{payload_digest}:{draft_head_sha}"
     identity_json = json.dumps(
         [repository_id, issue_number, operation_kind, target, payload_digest, payload_revision],
         ensure_ascii=False,

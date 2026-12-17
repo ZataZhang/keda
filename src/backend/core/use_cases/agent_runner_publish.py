@@ -49,6 +49,7 @@ from backend.core.use_cases.agent_runner_pr_body_contract import (
     with_pr_body_contract,
 )
 from backend.core.use_cases.agent_runner_pr_fallback import build_pr_fallback_body
+from backend.core.shared.models.runner_recovery_operations import matches_draft_head
 from backend.core.use_cases.agent_runner_recovery import build_operation_intent, operation_marker
 from backend.core.use_cases.agent_runner_validation import (
     build_validation_checklist_block,
@@ -755,6 +756,7 @@ def _confirm_existing_draft_pr_operation(
     if (
         pull_request_context is None
         or pull_request_context.pr_url != existing_pr_url
+        or not matches_draft_head(matching_records[0].intent, pull_request_context.head_sha)
         or operation_marker(matching_records[0].intent.operation_key)
         not in pull_request_context.body
     ):
