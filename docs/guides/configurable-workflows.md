@@ -24,7 +24,7 @@ default = "secure"
 
 普通 ready Issue 的新运行按以下顺序选流程：本次 `kc run --workflow <id>`、唯一且添加者具有仓库写权限的 `kc:workflow/<id>` 标签、仓库默认、随包内置的 `delivery`。无配置时直接加载内置定义，不生成仓库文件。正文中的 `<!-- kc:workflow id="..." -->` 仅是建议，不会授权。Console 建单可选择工作流；标签编辑器可设置覆盖或选择“恢复仓库默认”。多个覆盖标签、无法验证标签添加者/权限、默认定义缺失或无效时，该 Issue 停止并报错，不回退到内置流程；同批其他仓库/Issue 继续处理。
 
-显式工作流参数仍只适用于单 Issue，且只影响本次运行。PRD 定向交付使用内置模板。独立工作流按指定定义执行。已有运行恢复时读取冻结快照，同仓库同工单有未结束的运行时拒绝重复启动。dry-run 会显示解析出的 ID 与来源，不启动运行。工作流详情的 `selection_source` 为 `manual`、`issue_label`、`repository_default`、`builtin_default`、`publication_recovery` 或 `unknown`；旧运行显示来源未知，不按当前配置推断。
+显式工作流参数仍只适用于单 Issue，且只影响本次运行。PRD 定向交付使用内置模板。独立工作流按指定定义执行。已有运行恢复时读取冻结快照，同仓库同工单有未结束的运行时拒绝重复启动。唯一的互斥例外是内置直发恢复：同轮 PR 已可信核验、仅缺交接完成标记时，内部 cleanup-only 子运行可在旧 `needs_reconciliation` 记录保留的情况下补交接；其他声明式工作流及仍在执行或等待的运行保持互斥。dry-run 会显示解析出的 ID 与来源，不启动运行。工作流详情的 `selection_source` 为 `manual`、`issue_label`、`repository_default`、`builtin_default`、`publication_recovery` 或 `unknown`；旧运行显示来源未知，不按当前配置推断。
 
 ### 内置交付的运行记录
 

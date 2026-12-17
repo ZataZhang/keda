@@ -233,7 +233,7 @@ flowchart TD
 
 **rv-1 使用两个独立场景。** A 在创建后首次回读轮次时触发上述传输故障，验证原认领有效时的延期。B 在交接期间中断进程，验证回调丢失后的恢复。两组都用无工作流覆盖的内置直发，分别统计实现、创建和留言次数。
 
-场景 B 让外部 `gh` 在交接回调已将 Issue 标签切换到审阅状态、响应尚未返回时阻塞。独立连接读回主图与发布子图已成功，核对直发标签已移除、同轮 `handoff_complete=false`，再终止隔离的 daemon 及其子进程。若未命中该窗口，本次样本无效。重启后遵守原认领与租期限制，确认新进程从持久记录找到该轮，核对已生效的状态转换和原 PR 留言，只补完成标记。记录主子运行 ID、认领变化和实际写请求，重复轮询不得重复切换状态、留言或创建 PR。若实现调整了交接顺序，用等价的已发布、交接未完成窗口验证，并记录顺序变化。
+场景 B 让外部 `gh` 在交接回调已将 Issue 标签切换到审阅状态、响应尚未返回时阻塞。独立连接读回主图与发布子图已成功，核对直发标签已移除、同轮 `handoff_complete=false`，再终止隔离的 daemon 及其子进程。若未命中该窗口，本次样本无效。重启后遵守原认领与租期限制，确认新进程从持久记录找到该轮，核对已生效的状态转换和原 PR 留言，只补完成标记。原持有进程已退出时，恢复进程必须通过现有 CAS 仲裁重新取得合法认领；新的 `kc:claim` marker 应指向新持有者，不能复用已死亡进程的 marker。若原持有者仍有效或租期限制未满足，则必须等待且不得执行交接写入。记录主子运行 ID、认领变化和实际写请求，重复轮询不得重复切换状态、留言或创建 PR。若实现调整了交接顺序，用等价的已发布、交接未完成窗口验证，并记录顺序变化。
 
 ```yaml
 - id: rv-1
@@ -387,8 +387,8 @@ uv run mkdocs build --strict
 - Related PRD status: 本次只复用既有恢复账本与工作流执行路径；没有验证 #457、#458 与 P0 认领失效交班的完整集成。
 - Requirements and risks: FR-1 与 rv-1 的真实超时、重启交接及防重复断言有证据；rv-2 的 retry_budget 1/0、截止前不唤醒、原 execution_id 和输入指纹有证据；rv-3 有操作键持久化、响应丢失后匹配复用、冲突/权限/读故障/失权停写断言。适配器共用安全判据、声明未覆盖能力、完整时间边界与独立验证仍待确认。
 - Reconciled differences: review 与 human-review 状态候选扫描均可找回标签已消费的未完成直发轮次；同轮 PR 核验成功后进入 cleanup-only 恢复，并保留已经生效的审阅状态。对已完成操作身份的远端状态不得通过人工回退模拟崩溃窗口。
-- Validation blocker: rv-1/rv-2/rv-3 隔离真实入口已由 manifest 自检复跑通过（3/3）；在修复后 rv-1 B 又实际命中“审阅状态已切换、完成标记未写入”的窗口并通过。定向测试 211 passed、`just test` 156 passed、严格文档构建通过。仍未完成完整时间边界、未声明工具、错误 head 与重复请求负控、并发认领和截止时间断言；无主演示录屏。当前执行环境没有可调用的独立 verifier 入口，因此不能取得要求的 verifier PASS。上述缺口使验证验收与交付就绪保持未完成。
-- Validation follow-up: 由 runner 启动独立 verifier 对最终树和三项证据复核，并安排主演示录屏；补齐时间边界、未声明工具、错误 head/重复请求、并发认领及截止时间的可区分断言后重采受影响证据。完成后再更新证据报告、清单与 §13；Acceptance Checklist 保持未勾选。
+- Validation blocker: 最终树 `a05c8f70e63c4ae96947afde6a412cb2febcda87` 上，`kc evidence check --evidence tasks/evidence/P1-BUG-20261214-141236-tool-node-transient-recovery` 本轮复跑 3/3 PASS；定向测试 211 passed，`just test` 294 passed，严格文档构建退出 0（有既存未纳入导航的 prototype 页面提示）。rv-3 在先前完整门禁中曾偶发未进入 waiting/直接进入 failed，但单项重跑及后续完整复跑通过；需 verifier 判断该时序是否还需收敛。独立 verifier 上次 RED 指出重启 claim marker 不同；按 P0 fencing 规则这是旧 runner 退出后合法重新认领，已更正 oracle 并记录新旧 marker。尚未完成完整时间边界、未声明工具、错误 head 与重复请求负控、并发认领和截止时间断言；无主演示录屏；修复后的独立 verifier 尚未复核。故验证验收与交付就绪保持未完成。
+- Validation follow-up: runner 对最终树重新启动独立 verifier，特别复核旧 owner 退出后合法重新认领、旧 `needs_reconciliation` publication 与 cleanup-only run 共存、同一 round comment 的安全回读重试，以及 rv-3 初始对账时序；补齐时间边界、未声明工具、错误 head/重复请求、并发认领及截止时间的可区分断言后重采受影响证据，并安排主演示录屏。完成后再更新证据报告、清单与 §13；Acceptance Checklist 保持未勾选。
 
 ## Change Log
 
@@ -447,3 +447,27 @@ uv run mkdocs build --strict
 - Reason: 旧探针没有验证 PRD 要求的崩溃窗口；按真实状态复跑发现人工审阅标签未进入 cleanup-only 队列，且重算状态可能改变已生效审阅授权。
 - Impact: 不改变 PRD 的范围、公共入口或状态授权；只找回可信同轮未完成交接，并保留已有审阅状态。所有 Acceptance Checklist 项仍未勾选。
 - Review: 最终实现树的三项 Realistic Validation 门禁 3/3 PASS；独立 verifier 与扩展负控矩阵仍待执行。
+
+### Clarify claim ownership after runner restart
+- Type: validation
+- Before: rv-1 要求记录重启前后的认领变化，但没有明说已退出的持有进程不得沿用原 `kc:claim` marker；独立 verifier 将 marker 字面一致作为通过条件。
+- After: rv-1 明确要求恢复进程在旧持有进程退出后按现有 CAS 仲裁重新取得认领，并验证新 marker 指向新持有者；活跃持有者或未满足租期限制时不得提前接管或写交接。
+- Reason: 原 marker 标识具体持有进程。复用已退出进程的 marker 会绕过认领 fencing；正确的安全续跑沿用同一恢复记录和 PR 轮次，同时重新验证执行权。
+- Impact: 不改变产品范围、恢复预算或授权边界；将错误的 marker 字面连续性 oracle 修正为验证合法重新认领及未授权时停写。
+- Review: 依据现有 `resolve_recovery_selection` 的 claim-before-handoff 路径、rv-1 实际入口和 P0 认领失效交班规则修正；待新增认领时间线证据与独立 verifier 复核。
+
+### Resume cleanup-only handoff beside an unresolved publish run
+- Type: behavior
+- Before: 虽然调度器已为可信未完成直发交接释放 Issue 排除，但 SQLite 的同 Issue 唯一活动运行约束仍拒绝 cleanup-only 恢复图，因为旧发布运行必须保留为 `needs_reconciliation`。
+- After: 内置 `recovery` 图仅在调用明确标记 `direct_pr_cleanup_only` 且所有同 Issue 未终结运行均为 `needs_reconciliation` 时允许登记；普通新运行、其他未知运行、以及任何 pending/running/waiting 运行仍受互斥保护。Issue 身份保留在 cleanup run 中，远端写入仍需现有认领和同轮 PR 核验。
+- Reason: rv-1 B 在审阅状态切换后杀进程，真实重启命中旧发布运行阻塞，无法补写同轮完成标记。不能把旧未知运行改报成功，也不能让任意新工作绕过互斥。
+- Impact: 无新表、迁移、入口或一般 `needs_reconciliation` 恢复；仅为有可信 PR 证据的内置 cleanup-only handoff 开放独立记录。
+- Review: 新增 SQLite/内置图回归后定向测试通过；rv-1 与完整 realistic validation 门禁待重采。
+
+### Reconcile verifier claim finding and final evidence rerun
+- Type: validation
+- Before: 独立 verifier 要求 daemon 重启前后的 `kc:claim` marker 字面相同；rv-1 证据同时曾因 reviewer retry 中断/超时未复跑完成。cleanup-only recovery 也可能被旧 `needs_reconciliation` 发布运行与不确定的 round-comment 更新阻塞。
+- After: 按 P0 claim fencing 语义，rv-1 验证旧持有进程退出后新进程取得不同 claim marker，并按合法 CAS 继续；内置 cleanup-only run 仅在旧活动运行全部为 `needs_reconciliation` 时可登记；同一可信 DIRECT round comment 从 `handoff_complete=false` 到 `true` 的更新仅在 fresh read 确认同一评论身份及原状态后允许有限重试。最终 `kc evidence check` 通过 3/3，定向测试 211 passed、`just test` 294 passed、`mkdocs build --strict` 退出 0。
+- Reason: 保留执行权 fencing 和未知运行的审计记录，同时恢复已证明属于同一轮的缺失交接；验证失败后先从原始 rv-1/rv-3 输出定位并修复，不以命令退出码代替行为断言。
+- Impact: 不改变恢复预算、公共入口或一般未知运行策略；扩展仅限可信 cleanup-only 直发交接和可核实的 round marker 写入。Acceptance Checklist 仍未勾选。
+- Review: executor evidence 复跑通过。rv-3 门禁曾一次未落入 waiting 后又通过单项及完整重跑；修复后的独立 verifier、剩余负控矩阵和主演示仍待完成。

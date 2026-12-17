@@ -188,14 +188,23 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         with self._transaction() as connection:
             # 在 BEGIN IMMEDIATE 内检查，避免两个入口同时观察到空闲后重复建单。
             if workflow_run.issue_number is not None:
-                active = connection.execute(
-                    "SELECT run_id FROM workflow_runs WHERE repository_id = ? "
-                    "AND issue_number = ? AND state NOT IN (?, ?, ?) LIMIT 1",
+                active_runs = connection.execute(
+                    "SELECT run_id, state FROM workflow_runs WHERE repository_id = ? "
+                    "AND issue_number = ? AND state NOT IN (?, ?, ?)",
                     (workflow_run.repository_id, workflow_run.issue_number, *_TERMINAL_RUN_STATES),
-                ).fetchone()
-                if active is not None:
+                ).fetchall()
+                cleanup_only_recovery = (
+                    workflow_run.workflow_id == "recovery"
+                    and workflow_run.selection_source == "builtin_default"
+                    and workflow_run.trigger_inputs.get("direct_pr_cleanup_only") is True
+                )
+                can_run_verified_cleanup = cleanup_only_recovery and all(
+                    row["state"] == WorkflowRunState.NEEDS_RECONCILIATION.value
+                    for row in active_runs
+                )
+                if active_runs and not can_run_verified_cleanup:
                     raise WorkflowIssueActiveError(
-                        f"Issue #{workflow_run.issue_number} 已有活动工作流 {active['run_id']}。"
+                        f"Issue #{workflow_run.issue_number} 已有活动工作流 {active_runs[0]['run_id']}。"
                     )
             connection.execute(
                 "INSERT INTO workflow_runs "

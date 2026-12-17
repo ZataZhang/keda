@@ -1,5 +1,6 @@
 """工作树交付的停机、互斥及归属恢复测试。"""
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -100,6 +101,31 @@ def test_needs_reconciliation_run_releases_only_verified_direct_handoff(
         content_generator=None,
     )
     assert recovered_issues == frozenset()
+    assert store.get_run(run.run_id).state is WorkflowRunState.NEEDS_RECONCILIATION
+
+    operations = {
+        "claim": lambda: "closed",
+        "reuse": lambda: pytest.fail("Cleanup-only recovery must not inspect/reuse a commit."),
+        "publish": lambda: pytest.fail("Cleanup-only recovery must not publish."),
+    }
+    issue = replace(make_ready_issue(), number=42)
+    with pytest.raises(WorkflowIssueActiveError):
+        run_bound_steps(
+            "recovery",
+            operations,
+            request=DeliveryTarget(issue, tmp_path, "fixture"),
+        )
+
+    run_bound_steps(
+        "recovery",
+        operations,
+        request=DeliveryTarget(issue, tmp_path, "fixture", cleanup_only=True),
+    )
+    runs = store.list_runs()
+    assert len(runs) == 2
+    cleanup_run = next(saved_run for saved_run in runs if saved_run.run_id != run.run_id)
+    assert cleanup_run.state is WorkflowRunState.SUCCEEDED
+    assert cleanup_run.trigger_inputs["direct_pr_cleanup_only"] is True
     assert store.get_run(run.run_id).state is WorkflowRunState.NEEDS_RECONCILIATION
 
 

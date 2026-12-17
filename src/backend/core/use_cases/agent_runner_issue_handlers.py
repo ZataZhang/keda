@@ -985,7 +985,13 @@ def run_publication_recovery_graph(
         run_bound_steps(
             "recovery",
             {"claim": claim, "reuse": reuse, "publish": publish},
-            request=DeliveryTarget(issue, worktree_path, repo_id, expected_branch),
+            request=DeliveryTarget(
+                issue,
+                worktree_path,
+                repo_id,
+                expected_branch,
+                cleanup_only=cleanup_only,
+            ),
         )
 
     finally:

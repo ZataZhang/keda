@@ -55,6 +55,7 @@ class DeliveryTarget:
     prd_target: bool = False
     definition: WorkflowDefinition | None = None
     batch_members: tuple[int, ...] = ()
+    cleanup_only: bool = False
 
 
 @dataclass
@@ -207,6 +208,13 @@ def execute_bound_graph(
             "title": issue.title,
             "url": issue.url,
             "labels": list(issue.labels),
+            **(
+                {"direct_pr_cleanup_only": True}
+                if graph.id == "recovery"
+                and isinstance(request, DeliveryTarget)
+                and request.cleanup_only
+                else {}
+            ),
         }
     run = service.start_run(
         repository_id=request.repo_id or request.worktree_path.name,

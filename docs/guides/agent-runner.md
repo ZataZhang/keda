@@ -86,6 +86,8 @@ kc agent exec --agent demo --json "只回复 OK"
 
 若 daemon 没有恢复，先用 `kc logs --issue <N>` 查看本地恢复报告和失败原因；只有确认需要操作员重新发起时，才按报告指引使用 `kc run --issue <N>` 或 `kc recover --issue <N>`。不要通过移除失败标签、重新排队或手工重复创建来清除未决写入。
 
+直发 PR 已通过同轮标记、分支和提交核验，但交接回调在进程退出时未完成的场景，会由 daemon 重新取得 Issue 认领后只补交接。旧发布运行保留 `needs_reconciliation` 记录；仅当所有占用该 Issue 的运行都处于此状态时，可信的内置 cleanup-only 子运行才可并行登记。任一运行仍在执行或等待时，清理运行仍会被拒绝。
+
     如果监督在同一提交的 CI 已成功时仍返回 `wait_for_checks`，看板显示「等待监督复核」。成功时检查摘要为空是正常情况，摘要只列出失败或等待中的检查。`wait_for_ci` 在下一轮轮询允许一次复核，旧任务由 daemon 接续。两条路径在监督锁内共用 Issue 上的 `ci_recheck_started` 事件，复核前先记录，重启后不会重复调用。复核仍要求等待，或复核中断且没有结果时，转为 `request_human_input`（`agent/blocked`），在监督摘要中说明需要人工核对的证据。
 - **ask**：受限自然语言决策入口，默认只生成计划，确认后执行白名单动作
 - **worktree cleanup**：清理 GitHub Issue 已关闭、远端分支已删除但本地仍残留的 `issue-<number>` 分支和 KedaCode worktree
