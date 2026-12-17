@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -207,6 +208,30 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
     依赖宿主的 ``_connect()`` 与 ``_db_path`` 属性（鸭子类型，不引入继承耦合
     之外的状态）。
     """
+
+    def local_recovery_claims(self) -> dict[tuple[str, int], tuple[str, str, str, int]]:
+        """只列出本机持有且仍在运行的恢复主图，同工单有多个候选时不猜测归属。
+
+        Returns:
+            以仓库和工单为键的主图编号、开始时间、工单网址及持锁进程号。
+        """
+        with self._connection() as connection:
+            return {
+                (row[0], row[1]): (row[2], row[3], row[4], row[5])
+                for row in connection.execute(
+                    """
+                    SELECT r.repository_id, r.issue_number, r.run_id, r.created_at,
+                           json_extract(r.trigger_inputs_json, '$.url'), c.owner_pid
+                    FROM workflow_run_claims c JOIN workflow_runs r USING (run_id)
+                    WHERE c.owner_host = ? AND r.state = 'running'
+                      AND r.issue_number IS NOT NULL AND r.workflow_id IN ('blocked', 'recovery')
+                      AND json_extract(r.trigger_inputs_json, '$.parent_run_id') IS NULL
+                      AND json_extract(r.invocation_overrides_json, '$.workflow_selection_source') = 'builtin_default'
+                    GROUP BY r.repository_id, r.issue_number HAVING count(*) = 1
+                    """,
+                    (socket.gethostname(),),
+                )
+            }
 
     def workflow_check_states(
         self, roots: Sequence[str]

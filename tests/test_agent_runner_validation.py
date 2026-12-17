@@ -3196,13 +3196,21 @@ def test_ensure_validation_commands_pass_timeout_does_not_stop_remaining_items(
                 raise subprocess.TimeoutExpired(cmd=list(command), timeout=kwargs.get("timeout"))
             return CommandResult(command_tuple, 0, "", "")
 
-    runner = _TimeoutOnFirstRunner()
+    from backend.core.use_cases.delivery_node_record import capture_delivery_outputs
 
-    with pytest.raises(ValidationEvidenceError) as exc_info:
+    runner = _TimeoutOnFirstRunner()
+    outputs: dict[str, object] = {}
+    with capture_delivery_outputs(outputs), pytest.raises(ValidationEvidenceError) as exc_info:
         ensure_validation_commands_pass(
             _issue(body=_STRUCTURED_ISSUE_BODY), tmp_path, _legacy_config(), runner
         )
 
+    assert outputs["rv_item_count"] == 2
+    assert outputs["rv_failed_count"] == 1
+    checks = outputs["rv_items"]
+    assert isinstance(checks, list)
+    assert [check["status"] for check in checks] == ["timeout", "passed"]
+    assert "demo run" not in str(outputs)
     failure_text = str(exc_info.value)
     assert "timed out" in failure_text
     assert "Item 1" in failure_text
@@ -3532,3 +3540,57 @@ def test_evidence_publisher_preserves_lease_loss(
             expected_branch="task/42",
         )
     assert operations[-1] == stage
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+def test_bound_validation_snapshots_survive_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str
+) -> None:
+    """同一内置图先返修再通过，两次复验分别保存输入和安全结果。"""
+    from backend.core.use_cases import agent_runner_factory
+    from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
+    from backend.core.use_cases.workflow_bound_steps import run_bound_steps
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+    from tests.conftest import FakeGitHubClient
+
+    store = SqliteWorkflowRunStore(tmp_path / "workflow.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    _write_manifest(tmp_path / ".iar" / "evidence")
+    command = ("bash", "-lc", "demo run")
+    runner = FakeProcessRunner(
+        {command: CommandResult(command, 1, "", "token=private-value timed out after 105 seconds")}
+    )
+    request = AgentExecutionRequest(
+        selected_agent=agent,
+        issue=_issue(_STRUCTURED_ISSUE_BODY),
+        worktree_path=tmp_path,
+        config=_legacy_config(),
+        process_runner=runner,
+        before_sha="base",
+        expected_branch="issue-42",
+        github_client=FakeGitHubClient(),
+    )
+
+    def verify(**_parameters: object) -> str:
+        try:
+            ensure_validation_commands_pass(request.issue, tmp_path, request.config, runner)
+        except ValidationEvidenceError:
+            runner.responses[command] = CommandResult(command, 0, "", "")
+            return "retry"
+        return "verified"
+
+    stages = dict.fromkeys(
+        ("prepare", "implement", "check", "prd", "evidence", "commit"), lambda **_: "passed"
+    )
+    run_bound_steps("commit", {**stages, "verifier": verify}, request=request)
+    steps = store.list_executions(store.list_runs()[0].run_id)
+    first, second = [step for step in steps if step.node_id == "verifier"]
+    assert first.inputs["baseline_sha"] == "base"
+    assert first.outputs["decision"] == "retry"
+    assert first.outputs["rv_failed_count"] == 1
+    assert first.outputs["rv_items"][0]["reported_timeout_seconds"] == 105
+    assert "private-value" not in str(first.outputs)
+    assert second.outputs["decision"] == "verified"
+    assert second.outputs["rv_failed_count"] == 0
+    assert "reported_timeout_seconds" not in str(second.outputs)
+    assert all("rv_items" not in step.outputs for step in steps if step.node_id != "verifier")

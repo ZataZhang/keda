@@ -1,8 +1,10 @@
 """从调用账本定位本机会话，按需展示可见内容，不将原文写入账本。"""
 
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from backend.core.shared.interfaces.runner_console import InvocationEventRecord
+from backend.core.shared.models.agent_runner import RepositoryRunContext
 
 from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.agent_invocation_tracing import (
@@ -20,8 +22,11 @@ from backend.core.use_cases.agent_runner_factory import (
 from backend.core.use_cases.issue_workspace import local_issue_worktree_paths
 
 
-def _workspaces(repo_id: str, issue_number: int) -> list[Path]:
-    contexts = resolve_repository_targets(load_fresh_agent_runner_settings(), repo_id=repo_id)
+def _workspaces(
+    repo_id: str, issue_number: int, *, contexts: Sequence[RepositoryRunContext] | None = None
+) -> list[Path]:
+    if contexts is None:
+        contexts = resolve_repository_targets(load_fresh_agent_runner_settings(), repo_id=repo_id)
     return [
         workspace
         for context in contexts
@@ -92,14 +97,22 @@ def load_invocation_content(
     if len(rows) != 1:
         return {"notice": "未找到完整的调用记录。"}
     row = rows[0]
-    if row.executor not in {"kimi", "grok"}:
-        return {"notice": "该执行器尚不支持读取本机会话，可查看本次日志。"}
-    if not row.started_at or not row.finished_at or not row.session_id:
-        return {"notice": "调用未结束或没有记录会话 ID，暂时无法定位原文。"}
+    if not row.finished_at:
+        return {"notice": "尚未记录调用结束，结束后可查看本轮会话。"}
+    if not row.started_at or not row.session_id:
+        return {"notice": "缺少调用开始时间或会话 ID，无法定位本轮会话。"}
     try:
-        workspaces = _workspaces(repo_id, issue_number)
+        contexts = resolve_repository_targets(settings, repo_id=repo_id)
+        executor = row.executor
+        if executor not in {"kimi", "grok"}:
+            specs = [ctx.config.agents.get(executor) for ctx in contexts if ctx.repo_id == repo_id]
+            profile = specs[0].profiles.get("run") if len(specs) == 1 and specs[0] else None
+            if not profile or profile.output_protocol != "codex-json-lines":
+                return {"notice": "该执行器尚不支持读取本机会话，可查看本次日志。"}
+            executor = "codex"
+        workspaces = _workspaces(repo_id, issue_number, contexts=contexts)
         window = SessionWindow(
-            row.executor,
+            executor,
             row.session_id,
             datetime.fromisoformat(row.started_at).timestamp(),
             datetime.fromisoformat(row.finished_at).timestamp(),
