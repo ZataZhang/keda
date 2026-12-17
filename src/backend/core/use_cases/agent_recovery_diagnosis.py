@@ -5,19 +5,20 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, NoReturn
 
-from backend.core.shared.models.agent_runner import AgentCommitResult
+from backend.core.shared.models.agent_runner import AgentCommitResult, AttemptResult
 from backend.core.use_cases.agent_invocation import resolve_profile_spec
 from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_events import sanitize_recovery_diagnostic
 from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
+from backend.core.use_cases.agent_runner_recovery_context import recovery_context
 from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
 from backend.core.use_cases.agent_runner_failure import (
     HumanActionRequiredError,
@@ -53,11 +54,13 @@ class RecoveryDecision:
     reason: str
     evidence: str
     next_action: str
+    session_strategy: str = "fresh"
 
     def render(self) -> str:
         """输出用于日志、尝试历史和下一执行器交接的说明。"""
+        strategy = f" session_strategy={self.session_strategy}" if self.action == "continue" else ""
         return (
-            f"[kc-recovery-decision] action={self.action}\n"
+            f"[kc-recovery-decision] action={self.action}{strategy}\n"
             f"原因：{self.reason}\n证据：{self.evidence}\n下一步：{self.next_action}"
         )
 
@@ -103,7 +106,10 @@ def _to_valid_recovery_decision(payload: object) -> RecoveryDecision | None:
     action, reason, evidence, next_action = (value.strip()[:4000] for value in fields)
     if action not in RECOVERY_ACTIONS:
         return None
-    return RecoveryDecision(action, reason, evidence, next_action)
+    strategy = payload.get("session_strategy", "fresh") if action == "continue" else "fresh"
+    if strategy not in ("resume", "fresh"):
+        return None
+    return RecoveryDecision(action, reason, evidence, next_action, session_strategy=strategy)
 
 
 def _extract_last_recovery_decision(response_text: str) -> RecoveryDecision | None:
@@ -173,6 +179,27 @@ def diagnose_delivery_recovery(
     Returns:
         一次有超时上限的诊断决定；调用失败不推断成人工阻塞。
     """
+    from backend.core.use_cases.workflow_bound_steps import run_bound_steps
+
+    decision: RecoveryDecision | None = None
+
+    def diagnose(*, instructions: str) -> str:
+        nonlocal decision
+        decision = _run_readonly_diagnosis(request, failure, instructions)
+        return decision.action
+
+    run_bound_steps("diagnosis", {"diagnose": diagnose}, request=request)
+    if decision is None:
+        raise RuntimeError("诊断节点未执行，不能推断恢复决定。")
+    return decision
+
+
+def _run_readonly_diagnosis(
+    request: AgentExecutionRequest,
+    failure: MaxRetriesExceededError | RecoveryStalledError,
+    instructions: str,
+) -> RecoveryDecision:
+    """只读约束与输出协议由执行端保证，判断指引来自本轮节点。"""
     from backend.core.use_cases.lifecycle_agent_resolution import (
         resolve_lifecycle_agent,
         resolve_lifecycle_model_selection,
@@ -186,14 +213,7 @@ def diagnose_delivery_recovery(
     config = request.config
     prompt = (
         "你是交付恢复诊断员，只读检查现场，不修改文件、不执行有副作用的命令。"
-        "验证失败不等于执行器故障。读取失败命令对应的日志/证据、git diff 与历史尝试，"
-        "特别是 stdout/stderr 重定向后的证据文件。不得把一次登录失败或超时直接判成人工阻塞。"
-        "判断根因及是否存在新的可执行修复路径。"
-        "\ncontinue：当前执行器有未尝试过的具体修复路径，最多追加一次尝试；"
-        "\nswitch：代码或验证命令可修复，但当前执行器反复无效，说明为什么换人可能有效；"
-        "\nhuman：证据明确需要凭据、权限、外部操作或用户需求决定，说明具体人工动作；"
-        "\nuncertain：证据不足，明确未知项，不冒充人工阻塞。"
-        "\n预算耗尽本身不能作为 switch 或 human 的理由。不得放宽验收或绕过验证。"
+        f"\n{instructions}"
         "\n只返回一个 JSON 对象，字段："
         + ", ".join(RECOVERY_FIELDS)
         + "；action 只能为："
@@ -201,6 +221,7 @@ def diagnose_delivery_recovery(
         + "；其余字段必须为非空字符串。evidence 引用实际文件/日志，"
         + "next_action 按优先级列出修复清单，每项写明验证方法。"
         + f"\nIssue #{request.issue.number}，当前执行器 {request.selected_agent}。"
+        + f"\n{recovery_context(request, failure.attempt_results)}"
         + f"\n原始失败：{failure}\n"
         + "\n\n".join(attempt.detail for attempt in failure.attempt_results)[-24000:]
     )
@@ -269,7 +290,7 @@ def execute_with_recovery_diagnosis(
         if can_fallback_after_recovery(failure):
             raise
         decision = diagnose_delivery_recovery(request, failure)
-        summary = _record_decision(request, failure, decision)
+        _record_decision(request, failure, decision)
         if decision.action == "human":
             raise HumanActionRequiredError(
                 request.issue.number,
@@ -287,15 +308,20 @@ def execute_with_recovery_diagnosis(
             config=replace(
                 request.config, runner=replace(request.config.runner, max_recovery_attempts=0)
             ),
-            resume_session_id=None,
+            resume_session_id=(
+                request.latest_implementation_session()
+                if decision.session_strategy == "resume"
+                else None
+            ),
         )
         try:
             recovered = execute(
                 _with_recovery_prompt(
                     retry_request,
-                    "\n\n".join(attempt.detail for attempt in failure.attempt_results)[-24000:]
-                    + "\n"
-                    + summary,
+                    failure.attempt_results[-1].detail[-24000:]
+                    if failure.attempt_results
+                    else decision.render(),
+                    failure.attempt_results,
                 )
             )
         except (MaxRetriesExceededError, RecoveryStalledError) as retry_failure:
@@ -341,7 +367,7 @@ def _record_decision(
     request: AgentExecutionRequest,
     failure: MaxRetriesExceededError | RecoveryStalledError,
     decision: RecoveryDecision,
-) -> str:
+) -> None:
     """把恢复决定写入同一份日志和尝试历史，供后续交接复用。"""
     summary = decision.render()
     _logger.warning("Issue #%d: %s", request.issue.number, summary)
@@ -353,7 +379,6 @@ def _record_decision(
         )
         if request.on_attempt_recorded:
             request.on_attempt_recorded(failure.attempt_results[-1], failure.attempt_results)
-    return summary
 
 
 def _raise_diagnosed_failure(
@@ -366,7 +391,9 @@ def _raise_diagnosed_failure(
     raise DiagnosedRecoveryError(failure, decision) from failure
 
 
-def _with_recovery_prompt(request: AgentExecutionRequest, summary: str) -> AgentExecutionRequest:
+def _with_recovery_prompt(
+    request: AgentExecutionRequest, summary: str, attempts: Sequence[AttemptResult] = ()
+) -> AgentExecutionRequest:
     """同执行器追加与跨执行器交接共用原恢复提示词，保留原验收上下文。"""
     return replace(
         request,
@@ -377,7 +404,7 @@ def _with_recovery_prompt(request: AgentExecutionRequest, summary: str) -> Agent
             request.worktree_path,
             recovery_attempt=1,
             max_recovery_attempts=1,
-            failure_summary=summary,
+            failure_summary=summary + "\n\n" + recovery_context(request, attempts),
             evidence_dir=resolve_issue_evidence_relpath(request.config, request.issue),
         ),
     )

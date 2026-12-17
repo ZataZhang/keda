@@ -138,6 +138,17 @@ def test_format_attempt_history_empty() -> None:
     assert format_attempt_history([]) == ""
 
 
+def test_attempt_history_preserves_prd_blocker_before_protocol_failure() -> None:
+    """历史表应显示首行验证阻塞，保留其他错误的末行提取规则。"""
+    attempt = AttemptResult(
+        attempt_number=1,
+        failure_type=FailureType.UNCOMMITTED_CHANGES,
+        recovered=False,
+        detail="PRD Validation blocker: 缺少跨进程续跑证据\n未提供提交请求",
+    )
+    assert "缺少跨进程续跑证据" in format_attempt_history([attempt])
+
+
 def test_format_attempt_history_table() -> None:
     """format_attempt_history should render a markdown table."""
     results = [

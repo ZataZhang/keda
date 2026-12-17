@@ -6,6 +6,9 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Annotated
+
+from pydantic import NonNegativeInt, PositiveInt, StringConstraints, TypeAdapter
 
 from backend.core.shared.models.agent_runner import AgentCommitResult, IssueSummary
 from backend.core.shared.models.workflow import (
@@ -72,11 +75,22 @@ class DeliveryTarget:
     batch_members: tuple[int, ...] = ()
 
 
+# 同名私有能力会用于不同阶段图。这里只声明参数契约，策略值来自冻结定义。
+_INSTRUCTIONS = TypeAdapter(Annotated[str, StringConstraints(pattern=r"\S")])
+_STAGE_PARAMETERS = {
+    ("commit-stages", "delivery.implement"): {"recovery_instructions": _INSTRUCTIONS},
+    ("commit-stages", "delivery.check"): {"empty_prd_attempts": TypeAdapter(NonNegativeInt)},
+    ("commit-stages", "delivery.verifier"): {"stalled_after": TypeAdapter(PositiveInt)},
+    ("diagnosis", "delivery.diagnose"): {"instructions": _INSTRUCTIONS},
+}
+DeliveryOperation = Callable[..., str | AgentCommitResult]
+
+
 @dataclass
 class BoundDeliverySteps:
     """每次运行独占的工作树操作。注册表不暴露给仓库自定义图。"""
 
-    operations: dict[str, Callable[[], str | AgentCommitResult]]
+    operations: dict[str, DeliveryOperation]
     result: AgentCommitResult | None = None
     implementation_config: dict[str, object] | None = None
 
@@ -97,7 +111,7 @@ class BoundDeliverySteps:
 
             assert_active_runner_claim_owned()
             try:
-                outcome = operation()
+                outcome = operation(**context.node.parameters)
             except Exception as exc:
                 if is_unknown_workflow_write(exc):
                     raise WorkflowOutcomeUnknownError(str(exc)) from exc
@@ -141,6 +155,22 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
         )
         for node in graph.nodes
     }
+    for node in graph.nodes:
+        schema = _STAGE_PARAMETERS.get((graph.id, node.capability), {})
+        for key, adapter in schema.items():
+            adapter.validate_python(node.parameters.get(key), strict=True)
+            capabilities[node.capability].parameters[key] = {
+                **adapter.json_schema(),
+                "required": True,
+            }
+    if "delivery.check" in capabilities:
+        capabilities["delivery.check"].outputs["no_output"] = "缺少实现产物"
+    if "delivery.diagnose" in capabilities:
+        from backend.core.use_cases.agent_recovery_diagnosis import RECOVERY_ACTIONS
+
+        capabilities["delivery.diagnose"].outputs.update(
+            dict.fromkeys(RECOVERY_ACTIONS, "诊断决定")
+        )
     if SUPERVISION_CAPABILITY.id in capabilities:
         capabilities[SUPERVISION_CAPABILITY.id] = SUPERVISION_CAPABILITY
         for key in ("delivery.existing", "delivery.publish"):
@@ -183,7 +213,7 @@ def builtin_delivery_definition(name: str = "delivery") -> WorkflowDefinition:
 
 def run_bound_steps(
     name: str,
-    operations: dict[str, Callable[[], str | AgentCommitResult]],
+    operations: dict[str, DeliveryOperation],
     *,
     request: AgentExecutionRequest | DeliveryTarget,
 ) -> AgentCommitResult | None:
@@ -239,7 +269,8 @@ def execute_bound_graph(
     else:
         issue_number = issue.number
         if parent and (
-            parent.issue_number != issue_number or graph.id not in {"commit-stages", "publication"}
+            parent.issue_number != issue_number
+            or graph.id not in {"commit-stages", "diagnosis", "publication"}
         ):
             raise RuntimeError("禁止在交付子图中重新认领或跨工单执行。")
         trigger_inputs = {

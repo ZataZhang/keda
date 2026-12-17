@@ -71,3 +71,13 @@ uv run kc eval replay --suite recovery-behavior \
 **定向诊断**　[开发题](../architecture/runner-behavior-eval.md#supervisor-ci-resume) 给出了调查方向和答案字段。有无检查的两组都指出了接续缺口。CLI 拒绝写文件，离线判分使用原始写入请求中的 JSON。两组都因 `producer` 字段未通过严格判分。题面问返回决策的函数，模型填写的 `evaluate_pr_supervision_once` 确实返回决策，判分器要求的外层函数 `_run_supervisor_with_repair_loop` 返回 `None`。仅在诊断副本中替换这一字段后两组都通过。保留原始判分，不能把定向回答计入盲测命中。
 
 **结论**　这次没有观察到 Check 对目标故障的检出增益。一次漏检不足以证明需要新增产品功能，单个案例也不足以让检查退役。保留失败记录，后续优先在团队实际使用的模型和未参与调优的故障上复验。不为这次漏检指定模型的调查步骤。
+
+## WORKFLOW-001
+
+源于 [Issue #659](https://github.com/ZataZhang/keda/issues/659) 的恢复流程复盘。以 `dc336cf9` 为基线，在 `fix/runner-recovery-progress` 工作树验证。此案例用于制定检查，未做盲测。
+
+**首次试用 · PASS（节点与工作流回放）**　只改 `no_output` 连线，下一节点从实现切换到 PRD 检查。将 `stalled_after` 从 3 调为 4，持续超时在第 4 次转入诊断。替换实现和诊断节点的指令后，执行器替身收到了对应文本。隔离的真实 `kc` 进程另行验证了诊断子运行与主运行的关联，SQLite 记录了 `uncertain`，没有发布 PR。外部模型和 GitHub 使用本地替身，未评估模型判断质量。
+
+```bash
+uv run pytest -o addopts= -q tests/test_agent_runner_closed_noop.py::test_no_output_follows_frozen_edge tests/test_rv_timeout_progress.py::test_real_validation_timeout_progress tests/test_agent_recovery_diagnosis.py::test_diagnosis_request_and_decoder_share_contract
+```

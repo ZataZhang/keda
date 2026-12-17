@@ -294,6 +294,21 @@ def test_closed_issue_with_changes_does_not_take_the_noop_gate(
     assert not any(call["method"] == "get_issue" for call in github_client.calls)
 
 
+def test_open_prd_without_output_retries_before_verification(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """首轮没有实现产物时直接请求恢复，不交给只能改文档的收尾代理。"""
+    validation_calls: list[str] = []
+    _patch_clean_run(monkeypatch, validation_calls)
+    request = _request(
+        issue=make_prd_issue(), github_client=FakeGitHubClient(), worktree_path=tmp_path
+    )
+    with pytest.raises(MaxRetriesExceededError) as caught:
+        execution_loop.run_commit_workflow(request)
+    assert caught.value.attempt_results[-1].failure_type is FailureType.NO_COMMITS
+    assert validation_calls == []
+
+
 def test_prd_issue_does_not_take_the_closed_noop_gate(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -375,3 +390,56 @@ def test_ready_issue_skips_publication_for_closed_no_change_result(
     request = captured["request"]
     assert isinstance(request, execution_loop.AgentExecutionRequest)
     assert request.github_client is github_client
+
+
+@pytest.mark.parametrize("route", ["implement", "prd", "disabled"])
+def test_no_output_follows_frozen_edge(monkeypatch, tmp_path, route):
+    """只改节点参数或连线，验证下一步确实由本轮工作流驱动。"""
+    from backend.core.use_cases import agent_runner_factory
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+    store = SqliteWorkflowRunStore(tmp_path / "steps.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    graph = agent_runner_factory.load_delivery_steps("commit").model_copy(deep=True)
+    by_id = {node.id: node for node in graph.nodes}
+    by_id["implement"].parameters["recovery_instructions"] = "按回放修复第一项"
+    if route == "disabled":
+        by_id["check"].parameters["empty_prd_attempts"] = 0
+    elif route == "prd":
+        graph = graph.model_copy(
+            update={
+                "edges": tuple(
+                    edge.model_copy(update={"target": "prd"})
+                    if edge.on_result == "no_output"
+                    else edge
+                    for edge in graph.edges
+                )
+            }
+        )
+    monkeypatch.setattr(agent_runner_factory, "load_delivery_steps", lambda name: graph)
+    calls = []
+    _patch_clean_run(monkeypatch, calls)
+    request = _request(
+        issue=make_prd_issue(), github_client=FakeGitHubClient(), worktree_path=tmp_path
+    )
+    config = replace(request.config, runner=replace(request.config.runner, max_recovery_attempts=1))
+
+    def repair(agent, prompt, *args, **kwargs):
+        assert "按回放修复第一项" in prompt
+        assert kwargs["invocation_phase"] == "fix"
+        assert kwargs["session_phase"] == "implementation"
+        assert "Recovery snapshot" in prompt
+        raise LookupError("received repair")
+
+    def prd(*args, **kwargs):
+        raise LookupError("received prd")
+
+    monkeypatch.setattr(execution_loop, "run_agent_with_prompt_resilient", repair)
+    monkeypatch.setattr(execution_loop, "ensure_prd_delivery_ready", prd)
+    expected = "repair" if route == "implement" else "prd"
+    with pytest.raises(LookupError, match="received " + expected):
+        execution_loop.run_commit_workflow(replace(request, config=config))
+    (run,) = store.list_runs()
+    steps = store.list_executions(run.run_id)
+    assert steps[2].result == ("passed" if route == "disabled" else "no_output")
+    assert calls == (["verification"] if route == "disabled" else [])

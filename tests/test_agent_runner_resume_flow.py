@@ -47,7 +47,7 @@ _ISSUE = IssueSummary(
 )
 
 
-def _write_fake_agent(worktree: Path, audit_path: Path) -> Path:
+def _write_fake_agent(worktree: Path, audit_path: Path, *, rotate: bool = False) -> Path:
     """生成"把 argv 记进审计文件、按 claude 信封自报会话 id"的假 agent。"""
     script = worktree / "fake_resume_agent.py"
     script_body = (
@@ -56,6 +56,9 @@ def _write_fake_agent(worktree: Path, audit_path: Path) -> Path:
         "resumed = '--resume' in sys.argv\n"
         "resumed_session_id = sys.argv[sys.argv.index('--resume') + 1] if resumed else None\n"
         "session_id = resumed_session_id or 'sess-fresh'\n"
+        f"if resumed and {rotate!r}:\n"
+        "    session_id = 'rotated'\n"
+        "    open('progress.txt', 'w', encoding='utf-8').close()\n"
         "with open(argv_audit, 'a', encoding='utf-8') as audit_file:\n"
         "    audit_file.write(json.dumps("
         "{'argv': sys.argv, 'resumed': resumed, "
@@ -301,3 +304,33 @@ class TestAttemptResumeSelection:
             )
             is None
         )
+
+
+def test_repair_session_rotation_reaches_next_attempt(tmp_path, monkeypatch):
+    """真实子进程在修复时轮换会话，第三轮必须接续新编号并看到工作树进展。"""
+    _patch_loop_gates(monkeypatch)
+    worktree = _prepare_worktree(tmp_path)
+    audit_path = tmp_path / "argv.jsonl"
+    script = _write_fake_agent(worktree, audit_path, rotate=True)
+    config = AppConfig(
+        runner=RunnerConfig(max_recovery_attempts=2, recovery_retry_delay_seconds=0),
+        agents={**BUILTIN_AGENT_SPECS, "claude": _claude_like_spec(script, supports_resume=True)},
+    )
+    request = execution_loop_module.AgentExecutionRequest(
+        selected_agent="claude",
+        issue=_ISSUE,
+        worktree_path=worktree,
+        config=config,
+        process_runner=SubprocessRunner(),
+        expected_branch="issue-7",
+        github_client=FakeGitHubClient(),
+        before_sha=subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=worktree, text=True
+        ).strip(),
+    )
+    with pytest.raises(run_agent_once_module.MaxRetriesExceededError):
+        execution_loop_module.run_commit_workflow(request)
+    calls = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
+    assert [call["resumed_session_id"] for call in calls] == [None, "sess-fresh", "rotated"]
+    assert "progress.txt" not in calls[1]["argv"][-1]
+    assert "progress.txt" in calls[2]["argv"][-1]
