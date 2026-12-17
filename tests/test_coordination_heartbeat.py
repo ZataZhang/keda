@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -127,8 +128,11 @@ def test_concurrent_entry_points_retain_one_process_heartbeat(tmp_path: Path) ->
     assert active_coordination_heartbeat() is None
 
 
-def test_half_ttl_self_fence_does_not_start_another_renewal(tmp_path: Path) -> None:
-    """连续半个 TTL 没有续期成功后，先自停而不再发送一次租约请求。"""
+@pytest.fixture
+def tracked_renewal(
+    tmp_path: Path,
+) -> Iterator[tuple[CoordinationHeartbeat, FailingRenewalClient, RegisteredAttemptRunner]]:
+    """登记带子进程的租约，读归属走原逻辑，编辑请求只记录次数。"""
     repo_path = tmp_path.resolve()
     config = AppConfig(daemon=DaemonConfig(presence_enabled=False, lease_ttl_seconds=120))
     repository_context = RepositoryRunContext("repo", "Repository", repo_path, config)
@@ -170,17 +174,58 @@ def test_half_ttl_self_fence_does_not_start_another_renewal(tmp_path: Path) -> N
             attempt_key="attempt-42",
             worktree_path=repo_path,
         )
-        claim = heartbeat._claims[("repo", 42)]
-        claim.last_renewed_monotonic = time.monotonic() - 61
-        claim.last_renewal_attempt_monotonic = time.monotonic() - 61
-
-        heartbeat._renew_if_due(claim, time.monotonic())
-
-        assert heartbeat.claim_was_lost(issue_number=42, worktree_path=repo_path)
-        assert runner.cancelled == ["attempt-42"]
-        assert client.renewal_attempts == 0
+        yield heartbeat, client, runner
     finally:
         heartbeat.stop()
+
+
+def test_half_ttl_self_fence_does_not_start_another_renewal(
+    tmp_path: Path, tracked_renewal: tuple
+) -> None:
+    """连续半个 TTL 没有续期成功后，先自停而不再发送一次租约请求。"""
+    repo_path = tmp_path.resolve()
+    heartbeat, client, runner = tracked_renewal
+    claim = heartbeat._claims[("repo", 42)]
+    claim.last_renewed_monotonic = time.monotonic() - 61
+    claim.last_renewal_attempt_monotonic = time.monotonic() - 61
+    heartbeat._renew_if_due(claim, time.monotonic())
+    assert heartbeat.claim_was_lost(issue_number=42, worktree_path=repo_path)
+    assert runner.cancelled == ["attempt-42"]
+    assert client.renewal_attempts == 0
+
+
+@pytest.mark.parametrize("event", ["transfer", "invalid", "slow", "retry"])
+def test_renewal_rechecks_authority_and_elapsed_time(
+    tracked_renewal: tuple, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """读取归属、等待超时和一次失败后的每个心跳均不能直接触发写入。"""
+    heartbeat, client, runner = tracked_renewal
+    claim = heartbeat._claims[("repo", 42)]
+    initial = claim.last_renewed_monotonic
+    if event == "transfer":
+        client.comment_issue(42, claim.body.replace("machine-b", "machine-c"))
+    elif event == "invalid":
+        client.comment_issue(42, "<!-- kc:claim damaged -->")
+    elif event == "slow":
+        original = client.list_issue_comment_records
+
+        def read_after_sleep(*args: object, **kwargs: object) -> list:
+            claim.last_renewed_at -= timedelta(seconds=61)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(client, "list_issue_comment_records", read_after_sleep)
+    else:
+        claim.last_renewed_at -= timedelta(seconds=13)
+
+    heartbeat._renew_if_due(claim, initial + 13)
+    assert client.renewal_attempts == int(event == "retry")
+    assert claim.lost is (event == "slow")
+    assert runner.cancelled == (["attempt-42"] if event == "slow" else [])
+    if event == "retry":
+        heartbeat._renew_if_due(claim, initial + 14)
+        assert client.renewal_attempts == 1
+        heartbeat._renew_if_due(claim, initial + 26)
+        assert client.renewal_attempts == 2
 
 
 def test_publish_fence_fails_closed_when_the_claim_is_not_registered(tmp_path: Path) -> None:

@@ -113,12 +113,15 @@ def read_direct_pr_round(github_client: IGitHubClient, issue: IssueSummary) -> D
     """
     try:
         entries = github_client.list_issue_comment_entries(
-            issue.number, trusted_only=True, body_contains="<!-- kc:direct-pr-round "
+            issue.number,
+            trusted_only=True,
+            body_contains="<!-- kc:direct-pr-round ",
+            require_success=True,
         )
         for comment_id, comment_body in reversed(entries):
             matched = _ROUND_MARKER.search(comment_body)
             if not matched:
-                continue
+                raise ValueError("malformed Direct PR checkpoint")
             payload = json.loads(matched.group(1))
             if (
                 payload.pop("version") != 1
@@ -148,6 +151,14 @@ def read_direct_pr_round(github_client: IGitHubClient, issue: IssueSummary) -> D
                 or (record.pr_url is not None and not isinstance(record.pr_url, str))
             ):
                 raise ValueError("publication checkpoint has invalid identity or checkpoint fields")
+            has_candidate = bool(record.branch and record.head and record.prior_pr_absent)
+            if (
+                bool(record.branch or record.head or record.prior_pr_absent) != has_candidate
+                or (record.abandoned and has_candidate)
+                or (record.pr_url is not None and (not has_candidate or not record.pr_url))
+                or (record.handoff_complete and not record.pr_url)
+            ):
+                raise ValueError("inconsistent Direct PR publication checkpoint")
             return record
     except (GitHubApiRateLimitError, GitHubApiUnavailableError):
         raise
@@ -211,7 +222,10 @@ def _save_round(github_client: IGitHubClient, record: DirectPrRound) -> DirectPr
         expected_body = _round_body(record)
         github_client.edit_issue_comment(record.comment_id, expected_body)
         entries = github_client.list_issue_comment_entries(
-            record.issue, trusted_only=True, body_contains="<!-- kc:direct-pr-round "
+            record.issue,
+            trusted_only=True,
+            body_contains="<!-- kc:direct-pr-round ",
+            require_success=True,
         )
         persisted_body = next(
             (body for comment_id, body in entries if comment_id == record.comment_id), None

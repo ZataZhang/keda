@@ -16,6 +16,8 @@ from backend.core.shared.interfaces.agent_runner import (
     IGitHubClient,
     IProcessRunner,
 )
+from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
 from backend.core.shared.models.agent_runner import AppConfig, GeneratedPrContent, IssueSummary
 from backend.core.shared.models.agent_runner_progress import RunProgressEvent
@@ -545,6 +547,8 @@ def create_draft_pr(
 
     try:
         existing_pr_url = github_client.find_open_pr_by_head(branch)
+    except ClaimLeaseLost:
+        raise
     except Exception as exc:
         if _list_unresolved_draft_pr_operations(
             github_client, issue, branch, config.git.base_branch
@@ -665,11 +669,13 @@ def create_draft_pr(
             cwd=worktree_path,
             issue_number=issue.number,
         )
-    except (GitHubApiRateLimitError, GitHubApiUnavailableError):
+    except (ClaimLeaseLost, GitHubApiRateLimitError, GitHubApiUnavailableError):
         raise
     except Exception as exc:
         raise DraftPRCreationError(str(exc)) from exc
     if active_direct_round:
+        # 创建请求在途时可能已经自停，不能再用后续的关联读取错误覆盖失权。
+        assert_active_runner_claim_owned()
         persisted_round = read_direct_pr_round(github_client, issue)
         if persisted_round is None:
             raise DraftPRCreationError(
@@ -740,6 +746,8 @@ def _confirm_existing_draft_pr_operation(
         )
     try:
         pull_request_context = github_client.get_pull_request_context(branch, require_success=True)
+    except ClaimLeaseLost:
+        raise
     except Exception as exc:
         raise GitHubOperationOutcomeUnknownError(
             f"Issue #{issue.number} cannot confirm the existing Draft PR: {exc}"

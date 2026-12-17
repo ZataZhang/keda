@@ -513,59 +513,28 @@ class CoordinationHeartbeat:
                 claims_snapshot = list(self._claims.values())
                 repo_ids_snapshot = list(self._contexts)
             for claim in claims_snapshot:
-                self._renew_if_due(claim, monotonic_now)
+                self._renew_if_due(claim, time.monotonic())
             for repo_id in repo_ids_snapshot:
                 last_refreshed = self._last_presence_refresh.get(repo_id, 0.0)
                 if monotonic_now - last_refreshed >= PRESENCE_UPDATE_INTERVAL_SECONDS:
                     self._refresh_presence(repo_id, process_state="online")
 
-    def _renew_if_due(self, claim: _TrackedClaim, monotonic_now: float) -> None:
-        """续期单条认领，并在连续失败或休眠超过半个 TTL 时自停。"""
-        renewal_interval = max(1.0, claim.ttl_seconds / 10 * self._renew_interval_scale)
-        wall_now = datetime.now(timezone.utc)
-        wall_elapsed_since_success = max(0.0, (wall_now - claim.last_renewed_at).total_seconds())
-        elapsed_since_success = max(
+    def _may_renew(self, claim: _TrackedClaim, monotonic_now: float) -> bool:
+        """在读归属前后复核登记与两个时钟，避免网络等待跨过自停期限。"""
+        elapsed = max(
             monotonic_now - claim.last_renewed_monotonic,
-            wall_elapsed_since_success,
+            (datetime.now(timezone.utc) - claim.last_renewed_at).total_seconds(),
         )
-        elapsed_since_attempt = max(
-            monotonic_now - claim.last_renewal_attempt_monotonic,
-            wall_elapsed_since_success,
-        )
+        with self._lock:
+            if self._claims.get((claim.repo_id, claim.issue_number)) is not claim:
+                return False
+            if not claim.lost and elapsed < claim.ttl_seconds / 2:
+                return True
         if claim.lost:
             self._terminate_attempts(claim)
-            return
-        if elapsed_since_success >= claim.ttl_seconds / 2:
-            self._mark_claim_lost(claim, elapsed_since_success)
-            return
-        if elapsed_since_attempt < renewal_interval:
-            return
-        claim.last_renewal_attempt_monotonic = monotonic_now
-        try:
-            renewed_at = datetime.now(timezone.utc)
-            updated_body = with_claim_lease(
-                claim.body,
-                machine_id=self.machine_id,
-                ttl_seconds=claim.ttl_seconds,
-                renewed_at=renewed_at,
-            )
-            claim.github_client.edit_issue_comment(claim.comment_id, updated_body)
-        except Exception as exc:  # noqa: BLE001 - failure is accumulated via monotonic age.
-            if elapsed_since_success >= claim.ttl_seconds / 2:
-                self._mark_claim_lost(claim, elapsed_since_success)
-            _logger.warning(
-                "Lease renewal failed for Issue #%d; retrying until its self-fence: %s",
-                claim.issue_number,
-                exc,
-            )
-            return
-        with self._lock:
-            claim.body = updated_body
-            claim.last_renewed_monotonic = time.monotonic()
-            claim.last_renewal_attempt_monotonic = claim.last_renewed_monotonic
-            claim.last_renewed_at = renewed_at
-        if claim.refresh_monitor is not None:
-            claim.refresh_monitor()
+        else:
+            self._mark_claim_lost(claim, elapsed)
+        return False
 
     def _mark_claim_lost(self, claim: _TrackedClaim, elapsed_since_success: float) -> None:
         """标记这条认领已自停。对账要等执行槽释放后才能读到。"""
@@ -578,6 +547,56 @@ class CoordinationHeartbeat:
             elapsed_since_success,
         )
         self._terminate_attempts(claim)
+
+    def _renew_if_due(self, claim: _TrackedClaim, monotonic_now: float) -> None:
+        """到期先确认仍持有原认领。无法确认时不写，达到半租期则自停。"""
+        if not self._may_renew(claim, monotonic_now):
+            return
+        renewal_interval = max(1.0, claim.ttl_seconds / 10 * self._renew_interval_scale)
+        elapsed_since_attempt = monotonic_now - claim.last_renewal_attempt_monotonic
+        if claim.last_renewal_attempt_monotonic == claim.last_renewed_monotonic:
+            # 首次唤醒时单调时钟可能没有推进；失败后仍按正常间隔重试，避免每秒读写。
+            elapsed_since_attempt = max(
+                elapsed_since_attempt,
+                (datetime.now(timezone.utc) - claim.last_renewed_at).total_seconds(),
+            )
+        if elapsed_since_attempt < renewal_interval:
+            return
+        claim.last_renewal_attempt_monotonic = monotonic_now
+        try:
+            assert_claim_still_owned(
+                github_client=claim.github_client,
+                issue_number=claim.issue_number,
+                own_comment_id=claim.comment_id,
+                machine_id=self.machine_id,
+            )
+            if not self._may_renew(claim, time.monotonic()):
+                return
+            renewed_at = datetime.now(timezone.utc)
+            updated_body = with_claim_lease(
+                claim.body,
+                machine_id=self.machine_id,
+                ttl_seconds=claim.ttl_seconds,
+                renewed_at=renewed_at,
+            )
+            claim.github_client.edit_issue_comment(claim.comment_id, updated_body)
+        except Exception as exc:  # noqa: BLE001 - 归属未明或续期失败，按最后成功时间自停。
+            if self._may_renew(claim, time.monotonic()):
+                _logger.warning(
+                    "Lease renewal failed for Issue #%d; retrying until its self-fence: %s",
+                    claim.issue_number,
+                    exc,
+                )
+            return
+        with self._lock:
+            if self._claims.get((claim.repo_id, claim.issue_number)) is not claim:
+                return
+            claim.body = updated_body
+            claim.last_renewed_monotonic = time.monotonic()
+            claim.last_renewal_attempt_monotonic = claim.last_renewed_monotonic
+            claim.last_renewed_at = renewed_at
+        if claim.refresh_monitor is not None:
+            claim.refresh_monitor()
 
     @staticmethod
     def _terminate_attempts(claim: _TrackedClaim) -> None:

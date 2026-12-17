@@ -8,6 +8,7 @@ from functools import partial
 
 from backend.core.shared.interfaces.runner_live_view import NoOpRunnerLiveView
 from backend.core.use_cases import agent_runner_orchestration_runtime as runtime
+from backend.core.use_cases.agent_runner_claim_lease import can_resume_running_issue
 from backend.core.use_cases.agent_runner_batch_aggregate_queue import (
     AggregateQueueCompletionRequest,
     check_aggregate_candidate_shortfall,
@@ -360,6 +361,9 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                         fallback_exc,
                     )
                     running_candidates = []
+        from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
+
+        heartbeat = active_coordination_heartbeat()
         for issue in running_candidates:
             if issue.number in excluded_issue_numbers:
                 continue
@@ -375,6 +379,15 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                     issue.number,
                 )
                 continue
+            if heartbeat is not None and target_issue_summary is None:
+                try:
+                    if config.labels.human_review in issue.labels or not can_resume_running_issue(
+                        github_client, issue.number, heartbeat.machine_id
+                    ):
+                        continue
+                except Exception as exc:  # noqa: BLE001 - 归属不明时仅推迟当前任务。
+                    _logger.warning("Cannot verify running Issue #%d: %s", issue.number, exc)
+                    continue
             if runtime._has_published_direct_pr_handoff(github_client, issue):
                 issues_to_process.append((issue, "direct_pr_cleanup"))
                 continue
