@@ -23,6 +23,10 @@ from backend.core.shared.interfaces.agent_runner import (
     AGENT_SESSION_ID_ATTR_NAME,
 )
 from backend.core.shared.models.agent_runner import TokenUsage
+from backend.infrastructure.invocation_content_sidecar import (
+    MAX_SIDECAR_TOOL_COUNT,
+    extract_stream_content_observation,
+)
 
 #: usage dict 里的 token 字段名与 :class:`TokenUsage` 字段一一对应。
 _USAGE_FIELD_NAMES: tuple[str, ...] = (
@@ -289,6 +293,9 @@ class StreamUsageCollector:
         self._assistant_usage: TokenUsage | None = None
         self._session_id: str | None = None
         self._reported_model: str | None = None
+        self._observed_reply: str | None = None
+        self._observed_tools: list[tuple[str, str]] = []
+        self._observed_tool_count: int = 0
 
     def observe_line(self, line: str) -> None:
         """观察一行原始输出；解析失败静默跳过。"""
@@ -336,6 +343,17 @@ class StreamUsageCollector:
             parsed_model = None
         if parsed_model is not None:
             self._reported_model = parsed_model
+        try:
+            reply_text, observed_tools = extract_stream_content_observation(line)
+        except Exception:  # pragma: no cover  # noqa: BLE001 - 防御性兜底：同上
+            reply_text, observed_tools = None, []
+        if reply_text:
+            self._observed_reply = reply_text
+        if observed_tools:
+            self._observed_tool_count += len(observed_tools)
+            remaining_slots = MAX_SIDECAR_TOOL_COUNT - len(self._observed_tools)
+            if remaining_slots > 0:
+                self._observed_tools.extend(observed_tools[:remaining_slots])
 
     def observe_text(self, text: str) -> None:
         """逐行观察一段原始输出文本。"""
@@ -368,6 +386,21 @@ class StreamUsageCollector:
         消费方必须把它展示为"未提供"，不得回填配置值。
         """
         return self._reported_model
+
+    @property
+    def observed_reply(self) -> str | None:
+        """最近一次观察到的完整可见回复；未观察到时为 ``None``。"""
+        return self._observed_reply
+
+    @property
+    def observed_tools(self) -> tuple[tuple[str, str], ...]:
+        """观察到的工具调用摘要列表（上限受旁路配置约束）。"""
+        return tuple(self._observed_tools)
+
+    @property
+    def observed_tool_count(self) -> int:
+        """整条流中观察到的工具调用总次数。"""
+        return self._observed_tool_count
 
 
 def parse_usage_from_plain_stdout(stdout: str) -> TokenUsage | None:

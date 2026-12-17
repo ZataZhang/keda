@@ -31,7 +31,7 @@ import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -514,6 +514,7 @@ class InvocationStartRequest:
     requested_reasoning_effort: str | None = None
     resumed_session_id: str | None = None
     node_identity: InvocationNode | None = None
+    prompt_text: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -703,6 +704,10 @@ def start_invocation(request: InvocationStartRequest) -> InvocationObservation |
         occurred_at=started_at,
         detail=detail,
     )
+    if effective_request.prompt_text:
+        from backend.core.use_cases.invocation_content import record_invocation_prompt
+
+        record_invocation_prompt(context.store, invocation_id, effective_request.prompt_text)
     context.last_started_invocation_id = invocation_id
     _logger.info(
         "%s %s model_requested=%s effort_requested=%s retry_of=%s retry_reason=%s log=%s",
@@ -857,6 +862,14 @@ def finish_invocation(
         request=request,
         occurred_at=finished_at,
         detail=detail,
+    )
+    from backend.core.use_cases.invocation_content import record_invocation_result
+
+    record_invocation_result(
+        context.store,
+        observation.invocation_id,
+        prompt_text=request.prompt_text,
+        result=result,
     )
     _logger.info(
         "%s %s outcome=%s exit_code=%s duration_s=%s model_requested=%s effort_requested=%s "

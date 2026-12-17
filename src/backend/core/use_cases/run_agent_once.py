@@ -705,6 +705,7 @@ def run_agent_with_prompt(
                     model_selection.reasoning_effort if model_selection is not None else None
                 ),
                 resumed_session_id=attempt_invocation.resumed_session_id,
+                prompt_text=attempt_prompt,
             )
         )
         run_kwargs: dict[str, object] = {

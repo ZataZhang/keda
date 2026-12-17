@@ -88,6 +88,12 @@ from backend.infrastructure.agent_session_content import (
     read_kimi_usage,
     read_visible_turn,
 )
+from backend.infrastructure.invocation_content_sidecar import (
+    InvocationSidecarContent,
+    read_invocation_sidecar,
+    resolve_sidecar_root,
+    write_invocation_sidecar,
+)
 from backend.infrastructure.github_etag_probe import probe_github_etag
 
 
@@ -143,8 +149,12 @@ __all__ = [
     "agent_usage_rules",
     "run_with_usage",
     "SessionWindow",
+    "InvocationSidecarContent",
+    "read_invocation_sidecar",
     "read_kimi_usage",
     "read_visible_turn",
+    "resolve_sidecar_root",
+    "write_invocation_sidecar",
     "RecoveryStorageError",
     "build_app_config",
     "build_app_config_from_settings",

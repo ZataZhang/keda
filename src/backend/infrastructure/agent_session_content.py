@@ -197,6 +197,24 @@ def _grok(root: Path, workspace: Path, window: SessionWindow) -> VisibleTurn | N
     return turn
 
 
+def _is_codex_injected_user_message(payload: dict, message_text: str) -> bool:
+    """判断 Codex 会话里的 user 消息是否为框架注入的指令或环境上下文。"""
+    metadata = payload.get("internal_chat_message_metadata_passthrough")
+    if isinstance(metadata, dict):
+        content_kinds = metadata.get("content_item_kinds")
+        if (
+            isinstance(content_kinds, list)
+            and content_kinds
+            and all(isinstance(kind, str) for kind in content_kinds)
+            and "user.text" not in content_kinds
+        ):
+            return True
+    stripped_text = message_text.lstrip()
+    return stripped_text.startswith("# AGENTS.md instructions for ") or stripped_text.startswith(
+        "<environment_context>"
+    )
+
+
 def _codex(root: Path, workspace: Path, window: SessionWindow) -> VisibleTurn | None:
     """按调用窗口截取唯一完整回合。续跑文件跨多轮，不能直接取末尾回复。"""
     if not re.fullmatch(_UUID, window.session) or window.start >= window.end:
@@ -272,11 +290,14 @@ def _codex(root: Path, workspace: Path, window: SessionWindow) -> VisibleTurn | 
             elif category == "response_item" and confirmed and not complete:
                 kind = payload["type"]
                 if kind == "message" and payload["role"] == "user":
-                    if prompt is not None:
-                        return None
-                    prompt = "\n".join(
+                    user_text = "\n".join(
                         part["text"] for part in payload["content"] if part["type"] == "input_text"
                     )
+                    if _is_codex_injected_user_message(payload, user_text):
+                        continue
+                    if prompt is not None:
+                        return None
+                    prompt = user_text
                 elif (
                     kind == "message"
                     and payload["role"] == "assistant"
