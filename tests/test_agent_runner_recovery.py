@@ -165,6 +165,23 @@ def test_rate_limit_recovery_uses_shared_reset_deadline() -> None:
     assert retry_after == reset_at == first_failure_at + timedelta(seconds=1800)
 
 
+def test_wrapped_transient_github_read_is_not_an_implementation_failure() -> None:
+    """直发交接把暂时读失败包进业务异常后，仍要识别为可重试的远端故障。"""
+    from backend.core.shared.interfaces.agent_runner import GitHubApiUnavailableError
+    from backend.core.use_cases.agent_runner_direct_pr_round import DirectPrRoundError
+    from backend.core.use_cases.agent_runner_orchestration_runtime import (
+        _is_transient_github_failure,
+    )
+
+    try:
+        raise DirectPrRoundError(
+            "Cannot confirm Direct PR publication"
+        ) from GitHubApiUnavailableError("connection reset")
+    except DirectPrRoundError as wrapped:
+        assert _is_transient_github_failure(wrapped)
+    assert not _is_transient_github_failure(DirectPrRoundError("malformed checkpoint"))
+
+
 def test_corrupt_recovery_report_path_cannot_select_external_file(tmp_path: Path) -> None:
     """损坏的账本路径和指向仓库外的符号链接都不能作为 GitHub 通知正文。"""
     from backend.core.use_cases.agent_runner_orchestration_runtime import (

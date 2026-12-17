@@ -379,3 +379,65 @@ def test_claim_self_fences_on_wall_clock_elapsed_during_sleep(
 
     assert tracked_claim.lost is True
     assert runner.cancelled == ["attempt-sleep-1"]
+
+
+def test_exited_self_fence_waits_for_an_empty_slot(tmp_path: Path) -> None:
+    """自停事实只在执行槽和子任务都清空后才给对账，普通释放不会留下。"""
+    repository_path = tmp_path.resolve()
+    config = AppConfig(daemon=DaemonConfig(presence_enabled=False, lease_ttl_seconds=120))
+    repository_context = RepositoryRunContext("repo", "Repository", repository_path, config)
+    client = FakeGitHubClient()
+    client.repo_path = repository_path
+    runner = RegisteredAttemptRunner()
+    heartbeat = CoordinationHeartbeat(
+        contexts=[repository_context],
+        machine_identity=MachineIdentity("machine-fence", datetime.now(timezone.utc)),
+        version="1.2.3",
+        role="run",
+        github_client_factory=lambda _repo_path: client,
+        lease_client_factory=lambda _repo_path: client,
+    )
+    bid = ClaimBid(9, "host-fence", 321, datetime.now(timezone.utc), "claude")
+    heartbeat.start()
+    try:
+        heartbeat.register_claim(
+            github_client=client,
+            issue_number=9,
+            bid=bid,
+            body="claim",
+            ttl_seconds=120,
+            config=config,
+        )
+        heartbeat.register_attempt(
+            config=config,
+            issue_number=9,
+            process_runner=runner,  # type: ignore[arg-type]
+            attempt_key="attempt-9",
+            worktree_path=repository_path,
+        )
+        claim = heartbeat._claims[("repo", 9)]
+        heartbeat._mark_claim_lost(claim, 60.0)
+        heartbeat.release_claim(github_client=client, issue_number=9)
+        assert heartbeat.exited_self_fence(repo_id="repo", issue_number=9) is None
+        heartbeat.unregister_attempt(
+            config=config,
+            issue_number=9,
+            attempt_key="attempt-9",
+            worktree_path=repository_path,
+        )
+        fence = heartbeat.exited_self_fence(repo_id="repo", issue_number=9)
+        assert fence is not None
+        assert fence.comment_id == 9
+        heartbeat.register_claim(
+            github_client=client,
+            issue_number=9,
+            bid=ClaimBid(10, "host-fence", 321, datetime.now(timezone.utc), "claude"),
+            body="next",
+            ttl_seconds=120,
+            config=config,
+        )
+        assert heartbeat.exited_self_fence(repo_id="repo", issue_number=9) is None
+        heartbeat.release_claim(github_client=client, issue_number=9)
+        assert heartbeat.exited_self_fence(repo_id="repo", issue_number=9) is None
+    finally:
+        heartbeat.stop()

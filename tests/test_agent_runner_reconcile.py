@@ -298,6 +298,295 @@ class TestReconcileEngine:
         assert len(_reconcile_comments(github)) == 1
         assert "dead_pid" in _reconcile_comments(github)[0]
 
+    def test_live_pid_self_fence_waits_for_full_lease_then_runs_once(self, tmp_path: Path) -> None:
+        """守护进程仍在时，只在自停认领的完整租期过后处置一次。"""
+        import os
+
+        from backend.core.shared.models.agent_runner import DaemonConfig, RepositoryRunContext
+        from backend.core.shared.models.machine_identity import MachineIdentity
+        from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid
+        from backend.core.use_cases.coordination_heartbeat import CoordinationHeartbeat
+
+        config = AppConfig(daemon=DaemonConfig(presence_enabled=False, lease_ttl_seconds=120))
+        github = FakeGitHubClient()
+        github.repo_path = tmp_path
+        renewed_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+        github.set_issue_labels(7, (config.labels.running,))
+        claim_body = with_claim_lease(
+            "## Agent Runner Claimed\n"
+            + format_claim_marker(
+                socket.gethostname(),
+                os.getpid(),
+                started_at=datetime.now(timezone.utc),
+                agent="claude",
+            ),
+            machine_id="machine-fence",
+            ttl_seconds=120,
+            renewed_at=renewed_at,
+        )
+        github.comment_issue(7, claim_body)
+        github._issue_comment_updated_at[1] = renewed_at
+        github.set_list_issues_by_label_result([github.get_issue(7)])
+        heartbeat = CoordinationHeartbeat(
+            contexts=[RepositoryRunContext("repo", "Repository", tmp_path, config)],
+            machine_identity=MachineIdentity("machine-fence", datetime.now(timezone.utc)),
+            version="1.2.3",
+            role="daemon",
+            github_client_factory=lambda _repo_path: github,
+            lease_client_factory=lambda _repo_path: github,
+        )
+        heartbeat.start()
+        try:
+            heartbeat.register_claim(
+                github_client=github,
+                issue_number=7,
+                bid=ClaimBid(1, socket.gethostname(), os.getpid(), renewed_at, "claude"),
+                body=claim_body,
+                ttl_seconds=120,
+                config=config,
+            )
+            tracked = heartbeat._claims[("repo", 7)]
+            heartbeat._mark_claim_lost(tracked, 60.0)
+            heartbeat.release_claim(github_client=github, issue_number=7)
+            waiting = _run_reconcile(
+                tmp_path,
+                github,
+                config,
+                ttl_seconds=18_000,
+                machine_id="machine-fence",
+                repo_id="repo",
+                now=datetime.now(timezone.utc),
+            )
+            assert waiting == []
+            github._issue_comment_updated_at[1] = datetime.now(timezone.utc) - timedelta(
+                seconds=121
+            )
+            resumed = _run_reconcile(
+                tmp_path,
+                github,
+                config,
+                ttl_seconds=18_000,
+                machine_id="machine-fence",
+                repo_id="repo",
+                now=datetime.now(timezone.utc),
+            )
+            assert [item.disposition for item in resumed] == [StaleAttemptDisposition.REENQUEUE]
+            assert "self_fenced" in _reconcile_comments(github)[0]
+            github.edit_issue_labels(7, add=[config.labels.running])
+            github.set_list_issues_by_label_result([github.get_issue(7)])
+            replay = _run_reconcile(
+                tmp_path,
+                github,
+                config,
+                ttl_seconds=18_000,
+                machine_id="machine-fence",
+                repo_id="repo",
+                now=datetime.now(timezone.utc),
+            )
+            assert replay == []
+        finally:
+            heartbeat.stop()
+
+    def test_unreadable_direct_pr_during_self_fence_keeps_labels(self, tmp_path: Path) -> None:
+        """完整租期后读不到直发 PR 时不重新入队，也不改 running 标签。"""
+        from unittest.mock import patch
+
+        from backend.core.shared.interfaces.agent_runner import GitHubApiUnavailableError
+        from backend.core.shared.models.agent_runner import DaemonConfig, RepositoryRunContext
+        from backend.core.shared.models.machine_identity import MachineIdentity
+        from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid
+        from backend.core.use_cases.coordination_heartbeat import CoordinationHeartbeat
+
+        config = AppConfig(daemon=DaemonConfig(presence_enabled=False, lease_ttl_seconds=120))
+        github = FakeGitHubClient()
+        github.repo_path = tmp_path
+        renewed_at = datetime.now(timezone.utc) - timedelta(seconds=121)
+        github.set_issue_labels(7, (config.labels.running,))
+        claim_body = with_claim_lease(
+            "## Agent Runner Claimed\n"
+            + format_claim_marker(
+                socket.gethostname(),
+                os.getpid(),
+                started_at=datetime.now(timezone.utc),
+                agent="claude",
+            ),
+            machine_id="machine-fence",
+            ttl_seconds=120,
+            renewed_at=renewed_at,
+        )
+        github.comment_issue(7, claim_body)
+        github._issue_comment_updated_at[1] = renewed_at
+        github.set_list_issues_by_label_result([github.get_issue(7)])
+        heartbeat = CoordinationHeartbeat(
+            contexts=[RepositoryRunContext("repo", "Repository", tmp_path, config)],
+            machine_identity=MachineIdentity("machine-fence", datetime.now(timezone.utc)),
+            version="1.2.3",
+            role="daemon",
+            github_client_factory=lambda _repo_path: github,
+            lease_client_factory=lambda _repo_path: github,
+        )
+        heartbeat.start()
+        try:
+            heartbeat.register_claim(
+                github_client=github,
+                issue_number=7,
+                bid=ClaimBid(1, socket.gethostname(), os.getpid(), renewed_at, "claude"),
+                body=claim_body,
+                ttl_seconds=120,
+                config=config,
+            )
+            tracked = heartbeat._claims[("repo", 7)]
+            heartbeat._mark_claim_lost(tracked, 60.0)
+            heartbeat.release_claim(github_client=github, issue_number=7)
+            with patch(
+                "backend.core.use_cases.agent_runner_direct_pr_round.has_readonly_direct_pr_cleanup",
+                side_effect=GitHubApiUnavailableError("connection reset"),
+            ):
+                kept = _run_reconcile(
+                    tmp_path,
+                    github,
+                    config,
+                    ttl_seconds=18_000,
+                    machine_id="machine-fence",
+                    repo_id="repo",
+                    now=datetime.now(timezone.utc),
+                )
+            assert kept == []
+            assert config.labels.running in github.get_issue(7).labels
+            assert config.labels.ready not in github.get_issue(7).labels
+            assert _reconcile_comments(github) == []
+        finally:
+            heartbeat.stop()
+
+    @pytest.mark.parametrize("case", ["replay", "remote", "closed", "relabeled", "unreadable"])
+    def test_pending_rework_self_fence_lifecycle(self, tmp_path: Path, case: str) -> None:
+        """对账评论已写入但标签失败时，重放成功后仍核销自停，待返工不会被队列永久跳过。"""
+        from backend.core.shared.models.agent_runner import DaemonConfig, RepositoryRunContext
+        from backend.core.shared.models.machine_identity import MachineIdentity
+        from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid
+        from backend.core.use_cases.agent_runner_events import format_event_marker
+        from backend.core.use_cases.agent_runner_orchestration_queue_pass import (
+            _self_fence_waiting_for_lease,
+        )
+        from backend.core.use_cases.agent_runner_reconcile import transition_issue_workflow_state
+        from backend.core.use_cases.coordination_heartbeat import CoordinationHeartbeat
+
+        config = AppConfig(daemon=DaemonConfig(presence_enabled=False, lease_ttl_seconds=120))
+        github = FakeGitHubClient()
+        github.repo_path = tmp_path
+        renewed_at = datetime.now(timezone.utc) - timedelta(seconds=121)
+        github.set_issue_labels(7, (config.labels.running,))
+        claim_body = with_claim_lease(
+            "## Agent Runner Claimed\n"
+            + format_claim_marker(
+                socket.gethostname(),
+                os.getpid(),
+                started_at=datetime.now(timezone.utc),
+                agent="claude",
+            ),
+            machine_id="machine-fence",
+            ttl_seconds=120,
+            renewed_at=renewed_at,
+        )
+        github.comment_issue(7, claim_body)
+        github.comment_issue(
+            7,
+            format_event_marker(
+                phase="post_pr_rework_requested",
+                cycle=1,
+                action="repair_pr_branch",
+            ),
+        )
+        github._issue_comment_updated_at[1] = renewed_at
+        github.set_list_issues_by_label_result([github.get_issue(7)])
+        heartbeat = CoordinationHeartbeat(
+            contexts=[RepositoryRunContext("repo", "Repository", tmp_path, config)],
+            machine_identity=MachineIdentity("machine-fence", datetime.now(timezone.utc)),
+            version="1.2.3",
+            role="daemon",
+            github_client_factory=lambda _repo_path: github,
+            lease_client_factory=lambda _repo_path: github,
+        )
+        heartbeat.start()
+        attempts = {"count": 0}
+
+        def fail_label_once(*args: object, **kwargs: object) -> object:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RuntimeError("label write failed")
+            return transition_issue_workflow_state(*args, **kwargs)
+
+        try:
+            heartbeat.register_claim(
+                github_client=github,
+                issue_number=7,
+                bid=ClaimBid(1, socket.gethostname(), os.getpid(), renewed_at, "claude"),
+                body=claim_body,
+                ttl_seconds=120,
+                config=config,
+            )
+            tracked = heartbeat._claims[("repo", 7)]
+            heartbeat._mark_claim_lost(tracked, 60.0)
+            heartbeat.release_claim(github_client=github, issue_number=7)
+            if case != "replay":
+                if case == "remote":
+                    _seed_remote_leased_claim(
+                        github, config, lease_updated_at=renewed_at, ttl_seconds=120
+                    )
+                    github._issue_comment_updated_at[3] = renewed_at
+                else:
+                    github.set_list_issues_by_label_result([])
+                    if case == "closed":
+                        github.close_issue(7)
+                    elif case == "relabeled":
+                        github.set_issue_labels(7, ())
+                    else:
+                        github.set_get_issue_error(RuntimeError("read failed"))
+                outcomes = _run_reconcile(
+                    tmp_path, github, config, machine_id="machine-fence", repo_id="repo"
+                )
+                assert _self_fence_waiting_for_lease("repo", 7) == (case == "unreadable")
+                if case == "remote":
+                    assert outcomes[0].applied
+                    assert config.labels.running in github.get_issue(7).labels
+                else:
+                    assert outcomes == []
+                return
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                monkeypatch.setattr(
+                    "backend.core.use_cases.agent_runner_reconcile.transition_issue_workflow_state",
+                    fail_label_once,
+                )
+                failed = _run_reconcile(
+                    tmp_path,
+                    github,
+                    config,
+                    ttl_seconds=18_000,
+                    machine_id="machine-fence",
+                    repo_id="repo",
+                    now=datetime.now(timezone.utc),
+                )
+                assert failed == []
+                assert len(_reconcile_comments(github)) == 1
+                assert heartbeat.exited_self_fence(repo_id="repo", issue_number=7) is not None
+                assert _self_fence_waiting_for_lease("repo", 7)
+                replay = _run_reconcile(
+                    tmp_path,
+                    github,
+                    config,
+                    ttl_seconds=18_000,
+                    machine_id="machine-fence",
+                    repo_id="repo",
+                    now=datetime.now(timezone.utc),
+                )
+                assert replay[0].applied is True
+            assert heartbeat.exited_self_fence(repo_id="repo", issue_number=7) is None
+            assert not _self_fence_waiting_for_lease("repo", 7)
+            assert config.labels.running in github.get_issue(7).labels
+            assert len(_reconcile_comments(github)) == 1
+        finally:
+            heartbeat.stop()
+
     def test_replay_writes_no_second_comment(self, tmp_path: Path) -> None:
         """同一结论重放：不再追加评论，label 也不再抖动（FR-5）。"""
         config = AppConfig()

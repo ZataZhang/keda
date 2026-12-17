@@ -926,6 +926,23 @@ def run_issue_workflow(
     except Exception as exc:  # noqa: BLE001 - report queue failures and continue.
         if _skip_issue_on_daemon_shutdown(issue.number, output_view):
             return 0
+        if _has_cause(exc, ClaimLeaseLost):
+            # 业务层把失权包进发布错误时，仍然只放弃交付，不写 agent/failed。
+            _logger.warning(
+                "Issue #%d claim lease lost; abandoning delivery: %s", issue.number, exc
+            )
+            output_view.update_status(issue.number, "failed")
+            return 1
+        if _is_transient_github_failure(exc):
+            # 直发交接的瞬时读失败被包进业务异常后，仍要留下现场，不能写成实现失败。
+            _logger.warning(
+                "Deferred Issue #%d after a transient GitHub read; "
+                "leaving the publication scene: %s",
+                issue.number,
+                exc,
+            )
+            output_view.update_status(issue.number, "deferred")
+            return 0
         if not claimed:
             _logger.error("Issue #%d 尚未认领，未修改工单：%s", issue.number, exc)
             return 1
@@ -969,6 +986,25 @@ def run_issue_workflow(
         heartbeat = active_coordination_heartbeat()
         if heartbeat is not None and release_claim_on_exit and not storage_write_failed:
             heartbeat.release_claim(github_client=github_client, issue_number=issue.number)
+
+
+def _has_cause(
+    exc: BaseException, expected: type[BaseException] | tuple[type[BaseException], ...]
+) -> bool:
+    """沿 cause 链查找被业务异常包住的原始失败。"""
+    current: BaseException | None = exc
+    for _ in range(8):
+        if current is None:
+            return False
+        if isinstance(current, expected):
+            return True
+        current = current.__cause__
+    return False
+
+
+def _is_transient_github_failure(exc: BaseException) -> bool:
+    """识别被业务异常包住的限流或暂时读失败。"""
+    return _has_cause(exc, (GitHubApiUnavailableError, GitHubApiRateLimitError))
 
 
 def run_once(request: RunOnceRequest) -> int:

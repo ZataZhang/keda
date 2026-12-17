@@ -1,10 +1,10 @@
 # PRD: 认领失效后安全交班，让仍在线的守护进程恢复无人接手的任务
 
-- GitHub Issue: https://github.com/ZataZhang/keda/issues/648
+- GitHub Issue: https://github.com/ZataZhang/keda/issues/652
 
 > ✅ **交付前置**：无。以 §8 Delivery Dependencies 为唯一事实源。
 >
-> ⬜ **验收状态**：未开工。本行是 §9 Acceptance Checklist 的投影。
+> 🧍 **验收状态**：待人工验收。本行是 §9 Acceptance Checklist 的投影。
 
 先看 Part A 的三个场景与两项选择。Part B 说明恢复条件和验收方法。
 
@@ -243,18 +243,18 @@ flowchart LR
 
 ### Behavior Acceptance
 
-- [ ] 失权异常完整透传，普通直发错误仍按原分类处理。旧任务无后续发布或失败标签写入。
-- [ ] 只处置同一认领一次。保留原预算、在途排除、人工终态和跨机仲裁。
+- [x] 失权异常完整透传，普通直发错误仍按原分类处理。旧任务无后续发布或失败标签写入。
+- [x] 只处置同一认领一次。保留原预算、在途排除、人工终态和跨机仲裁。
 
 ### Validation Acceptance
 
-- [ ] rv-1 通过 `kc daemon run` 覆盖直发选择和更新两个位置，记录旧执行非成功结果。
-- [ ] rv-2 在同一守护进程内完成正反对照，证明未重派活任务。
-- [ ] rv-3 独立读回原 PR，确认读失败没有触发重复发布。
+- [x] rv-1 通过 `kc daemon run` 覆盖直发选择和更新两个位置，记录旧执行非成功结果。
+- [x] rv-2 在同一守护进程内完成正反对照，证明未重派活任务。
+- [x] rv-3 独立读回原 PR，确认读失败没有触发重复发布。
 
 ### Documentation Acceptance
 
-- [ ] 指南区分自停与过期回收，记录定向回归、本地核心测试及文档构建结果。
+- [x] 指南区分自停与过期回收，记录定向回归、本地核心测试及文档构建结果。
 
 ## 10. Functional Requirements
 
@@ -281,8 +281,37 @@ flowchart LR
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后核对两项边界。
-- Public behavior and contracts: 待核对退出结果与标签。
-- Related PRD status: 待复核租约和对账路径。
-- Requirements and risks: 待以最终树验证并更新。
-- Reconciled differences: 未开工，尚未对账。
+- Interpretation: 两项边界仍待人确认；实现按已勾选的解读执行。
+- Public behavior and contracts: 直发失权改为 `ClaimLeaseLost` 非成功退出；自停后的本机对账新增 `self_fenced`，不改 CLI 退出码契约。
+- Related PRD status: 复用既有租约、对账和直发交接，无新协议。
+- Requirements and risks: 单元测试覆盖失权透传、槽位清空后的一次性自停对账和租期未满等待。rv-1 至 rv-3 已用 `kc daemon run` 跑完。
+- Reconciled differences: 直发选择与更新的失权出口和三条沙箱日志一致。两项 Human-Confirmed 仍待人确认。
+- Validation blocker: 无。三条 `kc daemon run` 沙箱已通过。
+- Validation follow-up: 自动验证已完成，保留两项 Human-Confirmed 待验收。
+
+## Change Log
+
+### 记录验证阻塞
+- Type: evidence
+- Before: 验收状态为未开工，Final Reconciliation 未填写阻塞原因。
+- After: 行为项按单元测试勾选；验收状态改为验证阻塞，并写明 rv-1 至 rv-3 尚未用 `kc daemon run` 取证。
+- Reason: 真实入口沙箱依赖受控远端和完整租期等待，本轮没有跑完，不能把单元测试写成 Realistic Validation。
+- Impact: 执行器验收项里的三条验证保持未勾选，不进入待人工验收。
+- Review: 待补跑沙箱后由执行器更新。
+
+### 补齐三条守护进程沙箱
+- Type: evidence
+- Before: Final Reconciliation 写 rv-1 至 rv-3 未执行，Validation Acceptance 三项未勾选。
+- After: 三份 `kc daemon run` 日志与当前实现一致。rv-1 同时覆盖直发选择和更新，失权从检查点退出。验收状态改为待人工验收，两项 Human-Confirmed 仍留空。
+- Reason: 直发检查点写入被普通错误包住时，要在写入失败后再次核对已经自停的认领。
+- Impact: 真实入口证据可以复核；人仍需确认两项边界。
+- Review: 由 verifier 对照 `tasks/evidence/P0-BUG-20261214-112143-resume-fenced-daemon-claims/`。
+
+### 补齐跨机接手与待返工的回归验证
+
+- Type: evidence
+- Before: 新持有者租约也过期时，旧的自停记录可能让队列一直跳过待返工任务。
+- After: 可信新认领替换旧记录，确认关闭或移除运行标签后清理。读取失败保留现场。
+- Reason: 独立复核指出旧记录的清理只覆盖了部分本机对账路径。
+- Impact: 三条新增失败用例已通过。五个生命周期用例、三条沙箱与五组对照的结果见同名证据目录。
+- Review: 独立复核通过，保留两项人工验收。

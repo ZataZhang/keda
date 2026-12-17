@@ -369,6 +369,12 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                 continue
             if len(issues_to_process) >= effective_max_issues:
                 break
+            if _self_fence_waiting_for_lease(effective_repo_id, issue.number):
+                _logger.info(
+                    "Skipping Issue #%d: self-fenced claim is waiting for the full lease to expire.",
+                    issue.number,
+                )
+                continue
             if runtime._has_published_direct_pr_handoff(github_client, issue):
                 issues_to_process.append((issue, "direct_pr_cleanup"))
                 continue
@@ -525,3 +531,13 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             exit_codes=tuple(results),
         )
     )
+
+
+def _self_fence_waiting_for_lease(repo_id: str, issue_number: int) -> bool:
+    """本机已自停但完整租期未核销时，禁止运行中的 Issue 被提前接手。"""
+    from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
+
+    heartbeat = active_coordination_heartbeat()
+    if heartbeat is None:
+        return False
+    return heartbeat.exited_self_fence(repo_id=repo_id, issue_number=issue_number) is not None
