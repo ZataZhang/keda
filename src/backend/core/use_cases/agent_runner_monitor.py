@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import re
-import shlex
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -41,6 +40,13 @@ from backend.core.use_cases.agent_runner_events import (
     parse_latest_event_marker,
     parse_latest_failure_summary,
 )
+from backend.core.use_cases.agent_runner_monitor_pr import (
+    _extract_pr_branch_from_issue as _extract_pr_branch_from_issue,
+)
+from backend.core.use_cases.agent_runner_monitor_pr import (
+    _lookup_pr_context as _lookup_pr_context,
+)
+from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.worktree_path_output import parse_worktree_path_stdout
 
 if TYPE_CHECKING:
@@ -290,12 +296,20 @@ def parse_event_timeline(comments: Iterable[str]) -> list[EventTimelineEntry]:
 def _resolve_worktree_path_command(
     worktree_path_command: str,
     issue_number: int,
+    *,
+    issue_branch: str | None = None,
 ) -> list[str]:
     """Render and tokenize a worktree path_command template for an issue number."""
-    rendered = worktree_path_command.replace("{issue_number}", str(issue_number))
+    from backend.core.use_cases.agent_runner_worktree_create import format_command
+
     try:
-        return shlex.split(rendered)
+        return format_command(
+            worktree_path_command,
+            issue_number=issue_number,
+            issue_branch=issue_branch,
+        )
     except ValueError:
+        rendered = worktree_path_command.replace("{issue_number}", str(issue_number))
         return [rendered]
 
 
@@ -313,7 +327,11 @@ def _read_worktree_status(
     so a missing worktree does not break the whole monitoring view.
     """
     try:
-        path_command = _resolve_worktree_path_command(worktree_path_command, issue_number)
+        path_command = _resolve_worktree_path_command(
+            worktree_path_command,
+            issue_number,
+            issue_branch=expected_branch,
+        )
         path_result = process_runner.run(
             path_command,
             cwd=repo_path,
@@ -649,10 +667,16 @@ def build_issue_snapshot(
     timeline = tuple(parse_event_timeline(comments))
     latest_event = parse_latest_event_marker(comments)
     pr_context = _lookup_pr_context(issue, github_client, comments)
+    expected_branch = pr_context.branch if pr_context is not None else None
+    if expected_branch is None:
+        try:
+            expected_branch = resolve_issue_branch(repo_path, issue)
+        except ValueError as exc:
+            _logger.info("Issue branch lookup failed for Issue #%d: %s", issue.number, exc)
     worktree = _read_worktree_status(
         worktree_path_command=config.worktree.path_command,
         issue_number=issue.number,
-        expected_branch=pr_context.branch if pr_context is not None else None,
+        expected_branch=expected_branch,
         repo_path=repo_path,
         process_runner=process_runner,
     )
@@ -709,86 +733,6 @@ def build_issue_snapshot(
         ),
         latest_failure_summary=parse_latest_failure_summary(comments, issue_number=issue.number),
     )
-
-
-def _lookup_pr_context(
-    issue: IssueSummary,
-    github_client: IGitHubClient,
-    comments: list[str] | None = None,
-    *,
-    require_success: bool = False,
-) -> PullRequestContext | None:
-    """查找关联 Issue 的开放 PR；开放 PR 不存在时回退到已合并 PR。"""
-    pr_branch = _extract_pr_branch_from_issue(
-        issue, github_client, comments, require_success=require_success
-    )
-    if pr_branch is None:
-        return None
-    if require_success:
-        pr_context = github_client.get_pull_request_context(pr_branch, require_success=True)
-    else:
-        pr_context = github_client.get_pull_request_context(pr_branch)
-    if pr_context is not None:
-        return pr_context
-    if require_success:
-        has_open_pr = github_client.find_open_pr_by_head(pr_branch, require_success=True)
-    else:
-        has_open_pr = github_client.find_open_pr_by_head(pr_branch)
-    if has_open_pr:
-        # 只记录 PR 存在，草稿状态保持未知。
-        return PullRequestContext(
-            pr_url="",
-            branch=pr_branch,
-            head_sha="",
-            base_sha="",
-            mergeable=None,
-        )
-    merged_pr_url = github_client.find_merged_pr_by_head(pr_branch, require_success=require_success)
-    if not merged_pr_url:
-        return None
-    merged_pr_number = _extract_pr_number(merged_pr_url)
-    if merged_pr_number is not None:
-        merged_pr_context = github_client.get_pull_request_context_by_number(
-            merged_pr_number, require_success=require_success
-        )
-        if merged_pr_context is not None:
-            return merged_pr_context
-    return PullRequestContext(
-        pr_url=merged_pr_url,
-        branch=pr_branch,
-        head_sha="",
-        base_sha="",
-        mergeable=None,
-        number=merged_pr_number,
-        is_draft=False,
-    )
-
-
-def _extract_pr_branch_from_issue(
-    issue: IssueSummary,
-    github_client: IGitHubClient,
-    comments: list[str] | None = None,
-    *,
-    require_success: bool = False,
-) -> str | None:
-    """解析与 Issue 关联的 PR 分支。"""
-    if comments is None:
-        if require_success:
-            comments = github_client.list_issue_comments(issue.number, require_success=True)
-        else:
-            comments = github_client.list_issue_comments(issue.number)
-    for comment_body in reversed(comments):
-        marker = parse_latest_event_marker([comment_body])
-        if marker is not None and marker.pr_branch:
-            return marker.pr_branch
-        for branch_pattern in (
-            r"PR Branch:\s*`([^`]+)`",
-            r"Branch:\s*`([^`]+)`",
-        ):
-            branch_match = re.search(branch_pattern, comment_body)
-            if branch_match:
-                return branch_match.group(1)
-    return None
 
 
 def _resolve_primary_label(

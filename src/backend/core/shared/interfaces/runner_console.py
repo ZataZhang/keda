@@ -390,6 +390,19 @@ class IRunHistoryStore(ABC):
         """按仓库、工单与根运行批量读取状态、更新时间和工作流名称。"""
         return {}
 
+    def latest_issue_reconciliations(
+        self, issues: Sequence[tuple[str, int]]
+    ) -> dict[tuple[str, int], tuple[str, str, str]]:
+        """按仓库与工单批量读取最近一轮仍处于待核对状态的根工作流。
+
+        Args:
+            issues: 需要检查的 ``(repo_id, issue_number)`` 列表。
+
+        Returns:
+            以 ``(repo_id, issue_number)`` 为键的 ``(run_id, created_at, updated_at)``。
+        """
+        return {}
+
     def workflow_steps(self, repo_id: str, issue_number: int, root: str) -> list[dict[str, object]]:
         """读取指定工作流的只读节点时间线。"""
         return []

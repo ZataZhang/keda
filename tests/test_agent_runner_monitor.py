@@ -1062,3 +1062,97 @@ def test_suggested_cli_commands_resolve_to_registered_commands(
             and (tokens[0], tokens[1]) in registered_paths
         )
         assert matched, f"{command} 不是已注册的 kc 命令"
+
+
+def test_build_issue_snapshot_falls_back_to_scoped_pr_and_worktree(tmp_path: Path) -> None:
+    """首轮创建 Draft PR 后在发评论前失败时，监控仍应按 scoped 分支查到 PR 和真实 worktree。"""
+    from unittest.mock import MagicMock
+
+    from backend.core.shared.models.agent_runner import (
+        AppConfig,
+        CommandResult,
+        IssueSummary,
+        PullRequestContext,
+        WorktreeConfig,
+    )
+    from backend.core.use_cases.agent_runner_monitor import build_issue_snapshot
+
+    scoped_branch = "kc/acme/demo-app/issue-229"
+    worktree_dir = tmp_path / ".kc-worktrees" / scoped_branch
+    worktree_dir.mkdir(parents=True)
+
+    issue = IssueSummary(
+        number=229,
+        title="feat(admin): batch MCP grants",
+        url="https://github.com/acme/demo-app/issues/229",
+        body="",
+        labels=("agent/ready",),
+    )
+    pr_context = PullRequestContext(
+        pr_url="https://github.com/acme/demo-app/pull/231",
+        branch=scoped_branch,
+        head_sha="c8bd9b29",
+        base_sha="c65119d8",
+        mergeable=True,
+        number=231,
+        is_draft=True,
+    )
+
+    github_client = MagicMock()
+    github_client.list_issue_comments.return_value = ["## Agent Runner Claimed\n"]
+    github_client.get_pull_request_context.side_effect = (
+        lambda branch, **_kwargs: pr_context if branch == scoped_branch else None
+    )
+
+    seen_commands: list[list[str]] = []
+
+    def _run_process(command: list[str], cwd: Path, check: bool = True) -> CommandResult:
+        seen_commands.append(list(command))
+        if command[:3] == ["kc", "worktree", "path"]:
+            assert command == ["kc", "worktree", "path", "--branch", scoped_branch]
+            return CommandResult(
+                command=command, return_code=0, stdout=f"{worktree_dir}\n", stderr=""
+            )
+        if command == ["git", "branch", "--show-current"]:
+            return CommandResult(
+                command=command, return_code=0, stdout=f"{scoped_branch}\n", stderr=""
+            )
+        if command == ["git", "rev-parse", "HEAD"]:
+            return CommandResult(command=command, return_code=0, stdout="c8bd9b29\n", stderr="")
+        if command == ["git", "status", "--porcelain"]:
+            return CommandResult(command=command, return_code=0, stdout="", stderr="")
+        raise AssertionError(f"Unexpected command: {command}")
+
+    process_runner = MagicMock()
+    process_runner.run.side_effect = _run_process
+    config = AppConfig(
+        worktree=WorktreeConfig(path_command="kc worktree path --branch issue-{issue_number}")
+    )
+
+    snapshot = build_issue_snapshot(
+        issue=issue,
+        config=config,
+        github_client=github_client,
+        process_runner=process_runner,
+        repo_path=tmp_path,
+    )
+
+    assert snapshot.pr is not None
+    assert snapshot.pr["number"] == 231
+    assert snapshot.pr["branch"] == scoped_branch
+    assert snapshot.worktree.exists is True
+    assert snapshot.worktree.path == str(worktree_dir)
+    assert snapshot.worktree.branch == scoped_branch
+
+    # 负控：0 评论的新 Issue 不触发回退 PR 查询，避免额外 GitHub API 开销。
+    fresh_github = MagicMock()
+    fresh_github.list_issue_comments.return_value = []
+    fresh_snapshot = build_issue_snapshot(
+        issue=issue,
+        config=config,
+        github_client=fresh_github,
+        process_runner=process_runner,
+        repo_path=tmp_path,
+    )
+    assert fresh_snapshot.pr is None
+    fresh_github.get_pull_request_context.assert_not_called()
