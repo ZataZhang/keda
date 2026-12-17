@@ -14,6 +14,7 @@ const RUNTIME_PHASE_LABELS: Record<string, string> = {
   closeout: "收尾",
   verifier: "校验",
   review: "审核",
+  stall_diagnosis: "停滞诊断",
   supervisor: "监督审核",
   supervisor_repair: "监督修复",
   implement: "编写代码",

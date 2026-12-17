@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from backend.core.shared.models.browser_session import BROWSER_GUIDANCE
-from backend.core.use_cases.invocation_node import runner_step
+from backend.core.use_cases.invocation_node import current_node, runner_step, workflow_node
 from backend.core.use_cases.browser_runtime_composition import browser_host_session
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -51,7 +51,7 @@ from backend.core.use_cases.agent_invocation_tracing import (
     PHASE_FIX,
     PHASE_IMPLEMENTATION,
     PHASE_REVIEW,
-    PHASE_SUPERVISOR,
+    PHASE_STALL_DIAGNOSIS,
     PHASE_UNSPECIFIED,
     RETRY_REASON_RESUME_NOT_STARTED,
     RETRY_REASON_TIMEOUT_RESUME as RETRY_REASON_TIMEOUT_RESUME,
@@ -528,6 +528,8 @@ def run_agent_with_prompt(
     )
     guidance = f"\n\n{BROWSER_GUIDANCE}" if browser_enabled else ""
 
+    # 在被检查的调用线程捕获节点，只在巡检线程执行诊断时恢复该身份。
+    @workflow_node(current_node(invocation_phase))
     def _run_stall_diagnosis(diagnosis: StallDiagnosisRequest) -> str:
         """跑一次只读诊断：走被诊断 agent 声明的 generate profile，取回作答文本。
 
@@ -545,7 +547,7 @@ def run_agent_with_prompt(
             inactivity_timeout_seconds=diagnosis.inactivity_timeout_seconds,
             profile=AGENT_PROFILE_GENERATE,
             issue=issue,
-            invocation_phase=PHASE_SUPERVISOR,
+            invocation_phase=PHASE_STALL_DIAGNOSIS,
         )
         return extract_agent_response_text(diagnosis_result)
 

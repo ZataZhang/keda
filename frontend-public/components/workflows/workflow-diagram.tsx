@@ -274,12 +274,18 @@ export function WorkflowDiagram({
   const develop = !!branches?.get("implement")?.expanded
   const publish = !!branches?.get("publish")?.expanded
   const hasSupervision = flow.nodes.some((node) => node.capability === "delivery.supervise")
-  const stage =
-    flow.id === "delivery" && (develop || publish || hasSupervision)
+  const blocked = flow.id === "blocked" && (develop || publish)
+  const stage = blocked || (flow.id === "delivery" && (develop || publish || hasSupervision))
       ? expandedDelivery(develop, publish, hasSupervision, !!branches?.get("supervise")?.expanded)
       : (flow.id === "pr-supervision" || flow.nodes.every((n) => n.capability.startsWith("delivery."))) && Object.hasOwn(stageLayouts, flow.id)
         ? stageLayouts[flow.id]
         : undefined
+  if (blocked && stage) {
+    // 解阻交付从准备直接进入提交，复用交付图的子图入口和出口。
+    const { prepare, reuse, implement, publish: release } = stage.positions
+    stage.positions = { claim: prepare, prepare: reuse, implement, publish: release }
+    stage.routes["prepare-implement"] = stage.routes["reuse-implement"]
+  }
   const compact = stage?.positions ?? layout[flow.id]
   const groups = flow.nodes.flatMap((node) => {
     const branch = branches?.get(node.id)
@@ -359,7 +365,7 @@ export function WorkflowDiagram({
         ))}
       </defs>
       {groups.map(({ id, x, y, w, h }) => (
-        <rect key={id} data-branch={id} x={x} y={y} width={w} height={h} rx={14} className="group-frame" />
+        <rect key={id} data-active={replay?.current.node === id} data-branch={id} x={x} y={y} width={w} height={h} rx={14} className="group-frame" />
       ))}
       {[...links].map(([key, edge]) => {
         const [d, x, centerY, kind] = auto
@@ -420,7 +426,7 @@ export function WorkflowDiagram({
         const selected = replay?.current.node === node.id
         const branch = branches?.get(node.id)
         const activate = () => {
-          if (available) replay?.jump(available.index)
+          if (available && !branch) replay?.jump(available.index)
           if (branch) {
             highlight("")
             branch.toggle()

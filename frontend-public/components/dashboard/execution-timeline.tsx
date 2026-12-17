@@ -9,6 +9,7 @@ import {
   TimelineAxis,
   TimelineTrack,
   WorkflowRow,
+  timelineLabelClass,
   workflowEvents,
   type WorkflowEvent,
 } from "./workflow-timeline"
@@ -201,6 +202,7 @@ export function ExecutionTimeline({
                       />
                     )
                   const { run, time, duration, model, effort } = row
+                  const owner = row.step?.run ?? run.node_identity?.workflow_run_id
                   const chosen = active === row
                   const offset = (time - start) / 10 / span
                   const outcome = invocationOutcomeBadge(run.outcome)
@@ -227,13 +229,14 @@ export function ExecutionTimeline({
                         aria-expanded={chosen}
                         className="grid w-full grid-cols-[34%_1fr_4rem] items-center text-left hover:bg-muted aria-expanded:bg-primary/5"
                       >
-                        <div className="flex min-w-0 items-center gap-2 py-3 pr-2">
+                        <div className={timelineLabelClass(!!workflowId && !!owner && owner !== workflowId)}>
                           {events.length > 0 && (
                             <Bot className="hidden size-4 shrink-0 text-primary @[26rem]:block" />
                           )}
                           <div className="min-w-0">
                             <div className="font-medium [overflow-wrap:anywhere]">
                               {runtimePhaseLabel(run.phase)}
+                              {run.phase === "stall_diagnosis" && row.step && " · " + row.step.label}
                               {row.step?.step?.workflow_id === "pr-supervision" && !isFailed(run) && (
                                 <span className="ml-1 text-primary">
                                   {row.step.step.result?.startsWith("repair_") ? "需修复" : row.step.status}
@@ -249,7 +252,7 @@ export function ExecutionTimeline({
                           </div>
                         </div>
                         <TimelineTrack>
-                          {row.step && row.step.duration !== null && (
+                          {run.phase !== "stall_diagnosis" && row.step && row.step.duration !== null && (
                             <span
                               className="absolute h-5 rounded-sm bg-primary/10"
                               style={{
@@ -347,7 +350,7 @@ function isFailed(run: RunInvocationDetailEntry) {
 function barColor(run: RunInvocationDetailEntry) {
   if (isFailed(run)) return "bg-destructive"
   if (/repair|fix|recovery/.test(run.phase)) return "bg-amber-500"
-  if (/review|supervis|verification/.test(run.phase)) return "bg-sky-500"
+  if (/review|supervis|verification|stall_diagnosis/.test(run.phase)) return "bg-sky-500"
   return "bg-primary/75"
 }
 
@@ -474,6 +477,7 @@ function TaskWorkflowLink({
     returnTask,
   })
   if (run) query.set("run", run)
+  if (run && !origin && !execution) query.set("focus", "current")
   if (node && execution) {
     query.set("node", node)
     query.set("execution", execution)
