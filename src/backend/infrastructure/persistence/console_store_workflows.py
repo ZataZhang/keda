@@ -286,6 +286,8 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         now = _utc_now()
         with self._transaction() as connection:
             for step in steps:
+                if step.state not in {"failed", "needs_reconciliation"}:
+                    raise RuntimeError("节点不处于可核对重试的状态。")
                 if connection.execute(
                     "SELECT 1 FROM workflow_runs AS current JOIN workflow_runs AS other "
                     "ON current.repository_id = other.repository_id AND current.issue_number = other.issue_number "
@@ -297,15 +299,15 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
                 changed = connection.execute(
                     "UPDATE workflow_node_executions SET state='pending', result=NULL, "
                     "outputs_json='{}', updated_at=? WHERE execution_id=? AND run_id=? "
-                    "AND state='failed' AND updated_at=?",
-                    (now, step.execution_id, step.run_id, step.updated_at),
+                    "AND state=? AND updated_at=?",
+                    (now, step.execution_id, step.run_id, step.state.value, step.updated_at),
                 ).rowcount
                 if (
                     changed != 1
                     or connection.execute(
                         "UPDATE workflow_runs SET state='pending', updated_at=? "
-                        "WHERE run_id=? AND state='failed'",
-                        (now, step.run_id),
+                        "WHERE run_id=? AND state=?",
+                        (now, step.run_id, step.state.value),
                     ).rowcount
                     != 1
                 ):

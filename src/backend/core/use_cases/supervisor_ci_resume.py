@@ -76,7 +76,7 @@ class SupervisorCiResume:
             busy = slots.in_flight_issue_numbers()
             if len(busy) >= ceiling:
                 break
-            if issue.number in workflow_issues or issue.number in busy:
+            if issue.number in busy:
                 continue
             try:
                 from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
@@ -85,12 +85,21 @@ class SupervisorCiResume:
                 run = create_workflow_run_store().latest_issue_workflow(
                     self.context.repo_id, issue.number
                 )
-                if run and run.workflow_id == "pr-supervision" and run.state == "failed":
+                if (
+                    run
+                    and run.workflow_id == "pr-supervision"
+                    and (
+                        run.state == "needs_reconciliation"
+                        or (run.state == "failed" and issue.number not in workflow_issues)
+                    )
+                ):
                     if failed_supervision_step(run, automatic=True):
                         slots.submit(
                             issue.number,
                             partial(self._recover_interrupted, issue.number, run.run_id),
                         )
+                    continue
+                if issue.number in workflow_issues:
                     continue
                 marker = parse_latest_event_marker(
                     self.github_client.list_issue_comments(issue.number, require_success=True)

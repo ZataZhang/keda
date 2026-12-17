@@ -915,7 +915,15 @@ def recover_publish_issue(
             store = create_workflow_run_store()
             latest = store.latest_issue_workflow(repo_id, request.issue_number)
             if any(
-                run.issue_number == request.issue_number for run in store.list_active_runs(repo_id)
+                run.issue_number == request.issue_number
+                and not (
+                    labels == {config.labels.supervising}
+                    and latest == run
+                    and run.workflow_id == "pr-supervision"
+                    and run.selection_source == "publication_recovery"
+                    and run.state == "needs_reconciliation"
+                )
+                for run in store.list_active_runs(repo_id)
             ):
                 raise PublishRecoveryError("已有活动工作流或未核对的外部操作，请先检查原运行。")
             if (
