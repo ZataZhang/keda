@@ -98,11 +98,19 @@ export function workflowEvents(steps: WorkflowStep[], root: string) {
     .map((event) => {
       const time = Date.parse(event.at)
       const duration = event.end >= time ? (event.end - time) / 1000 : null
-      return { ...event, workflowId: event.step?.workflow_id ?? first?.workflow_id, time, duration }
+      return { ...event, isChild: event.run !== root, workflowId: event.step?.workflow_id ?? first?.workflow_id, time, duration }
     })
 }
 
 export type WorkflowEvent = ReturnType<typeof workflowEvents>[number]
+
+/** 只缩进子图的名称列，保持所有耗时条与刻度对齐。 */
+export function timelineLabelClass(child: boolean) {
+  const base = "flex min-w-0 items-center gap-2 py-3 pr-2"
+  return child
+    ? base + " relative ml-1.5 border-l border-primary/30 pl-3 before:absolute before:left-0 before:w-2 before:border-t before:border-primary/30"
+    : base
+}
 
 /** 工作流事件与调用使用同一个起点和跨度。 */
 export function WorkflowRow({
@@ -144,7 +152,7 @@ export function WorkflowRow({
         onClick={onSelect}
         className="grid w-full grid-cols-[34%_1fr_4rem] items-center text-left hover:bg-muted aria-expanded:bg-primary/5"
       >
-        <div className="flex min-w-0 items-center gap-2 py-3 pr-2">
+        <div className={timelineLabelClass(event.isChild)}>
           <Icon className={"hidden size-4 shrink-0 @[26rem]:block " + tone} />
           <div className="min-w-0">
             <div className="font-medium [overflow-wrap:anywhere]">{event.label}</div>

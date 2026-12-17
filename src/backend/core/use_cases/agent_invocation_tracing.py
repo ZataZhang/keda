@@ -86,6 +86,7 @@ PHASE_VERIFICATION = "verification"
 PHASE_VERIFICATION_RECOVERY = "verification_recovery"
 PHASE_REBASE_RECOVERY = "rebase_recovery"
 PHASE_CLOSEOUT = "closeout"
+PHASE_STALL_DIAGNOSIS = "stall_diagnosis"
 PHASE_SUPERVISOR = "supervisor"
 PHASE_SUPERVISOR_REPAIR = "supervisor_repair"
 PHASE_CONTENT_GENERATION = "content_generation"
@@ -102,6 +103,7 @@ KNOWN_PHASES: frozenset[str] = frozenset(
         PHASE_VERIFICATION_RECOVERY,
         PHASE_REBASE_RECOVERY,
         PHASE_CLOSEOUT,
+        PHASE_STALL_DIAGNOSIS,
         PHASE_SUPERVISOR,
         PHASE_SUPERVISOR_REPAIR,
         PHASE_CONTENT_GENERATION,
@@ -119,6 +121,7 @@ _PHASE_ROLE: dict[str, str] = {
     PHASE_VERIFICATION_RECOVERY: "fixer",
     PHASE_REBASE_RECOVERY: "implementer",
     PHASE_CLOSEOUT: "implementer",
+    PHASE_STALL_DIAGNOSIS: "supervisor",
     PHASE_SUPERVISOR: "supervisor",
     PHASE_SUPERVISOR_REPAIR: "implementer",
     PHASE_CONTENT_GENERATION: "content_generator",
@@ -133,6 +136,7 @@ _PHASE_PROGRESS_DETAIL: dict[str, str] = {
     PHASE_REVIEW: "正在运行独立审查 Agent",
     PHASE_REVIEW_REPAIR: "实现 Agent 正在处理审查发现；当前为自动处理中，无需人工介入",
     PHASE_CLOSEOUT: "实现 Agent 正在执行交付收尾",
+    PHASE_STALL_DIAGNOSIS: "正在检查当前 Agent 是否停滞",
     PHASE_SUPERVISOR: "后台监督 Agent 正在检查已发布 PR",
     PHASE_SUPERVISOR_REPAIR: "实现 Agent 正在修复监督发现；当前为自动处理中，无需人工介入",
     PHASE_CONTENT_GENERATION: "正在生成交付文案",
@@ -1040,6 +1044,7 @@ __all__ = [
     "PHASE_REBASE_RECOVERY",
     "PHASE_REVIEW",
     "PHASE_REVIEW_REPAIR",
+    "PHASE_STALL_DIAGNOSIS",
     "PHASE_SUPERVISOR",
     "PHASE_SUPERVISOR_REPAIR",
     "PHASE_UNSPECIFIED",

@@ -11,7 +11,9 @@ import { WorkflowNodeDetail } from "@/components/agent-runner/workflow-node-deta
 import { WorkflowExecutions } from "@/components/agent-runner/workflow-run-detail"
 import type { WorkflowDefinitionView, WorkflowCapabilityEntry, WorkflowRunDetail } from "@/lib/api/types"
 import { WorkflowDiagram, transitionKey, type DiagramBranch, type Playback } from "./workflow-diagram"
-import { readRun, useResource, flowKey, revisionLabel, stateName, workflowName } from "./workflow-data"
+import { phases, readBranches, replaySteps } from "./replay-steps"
+import { useResource, flowKey, revisionLabel, stateName, workflowName } from "./workflow-data"
+import { ReplayControls } from "./replay-controls"
 import "./workflow-view.css"
 
 type ViewProps = {
@@ -19,6 +21,7 @@ type ViewProps = {
   capabilities: WorkflowCapabilityEntry[]
   selected: string
   select: (node: string) => void
+  focusCurrent?: boolean
   initialExecution?: string | null
   openRun?: (id: string) => void
   directory?: WorkflowDefinitionView[]
@@ -76,21 +79,36 @@ export function WorkflowView({
   openFlow,
   directory,
   initialExecution,
+  focusCurrent,
   repo,
 }: ViewProps) {
-  const [position, jump] = useState<number | null>(() => {
-    const index = detail?.executions.findIndex((execution) => execution.execution_id === initialExecution)
-    return index !== undefined && index >= 0 ? index : null
-  })
+  const [position, setPosition] = useState<number | null>(null)
+  const [contract, setContract] = useState("")
   const issue = detail?.run.display_issue_number ?? detail?.run.issue_number
   const parent =
     detail?.run.selection_source === "builtin_default" && detail.run.trigger_inputs?.parent_run_id
-  const isDelivery = flowKey(flow) === "system:delivery"
-  const phases: Record<string, string> = {
-    implement: "commit-stages",
-    publish: "publication",
-    supervise: "pr-supervision",
-  }
+  const isDelivery = flowKey(flow) === "system:delivery" || (!!detail && flowKey(flow) === "system:blocked")
+  const idsToRead = isDelivery
+    ? (detail?.children
+        ?.filter((child) => Object.values(phases).includes(child.workflow_id))
+        .map((child) => child.run_id) ?? [])
+    : []
+  const resource = useResource(readBranches, JSON.stringify(idsToRead))
+  const children = resource?.value ?? []
+  const loading = idsToRead.length > 0 && !resource
+  const directParent =
+    initialExecution &&
+    detail?.executions.some((step) => step.execution_id === initialExecution && phases[step.node_id])
+  const entries = detail ? replaySteps(detail, children, directParent ? initialExecution : null) : []
+  const target = entries.findIndex(({ step }) => step.execution_id === initialExecution)
+  const running = entries.findIndex(({ step }) => step.state === "running")
+  const index = Math.min(
+    position ?? (target >= 0 ? target : running >= 0 ? running : entries.length - 1),
+    entries.length - 1
+  )
+  const entry = entries[index]
+  const current = entry?.step
+  const owner = entry?.owner
   // 仅替换画布文案，版本对比和节点契约保留原始冻结定义。
   const displayFlow = isDelivery
     ? {
@@ -100,7 +118,24 @@ export function WorkflowView({
         ),
       }
     : flow
-  const [expanded, setExpanded] = useState<string[]>([])
+  const [expanded, setExpanded] = useState<string[]>(() =>
+    detail && !initialExecution && isDelivery
+      ? Object.keys(phases).filter((id) =>
+          detail?.children?.some((child) => child.workflow_id === phases[id])
+        )
+      : []
+  )
+  /** 跳转到本次激活并展开对应的子图。 */
+  function jump(next: number) {
+    const destination = entries[next]
+    if (!destination) return
+    setPosition(next)
+    setContract("")
+    if (destination.branch)
+      setExpanded((previous) =>
+        previous.includes(destination.branch) ? previous : [...previous, destination.branch]
+      )
+  }
   const branchControls = new Map<string, DiagramBranch>()
   if (isDelivery) {
     for (const [id, childId] of Object.entries(phases)) {
@@ -117,6 +152,14 @@ export function WorkflowView({
         toggle,
         content: (
           <InlineFlow
+            snapshots={children}
+            cursor={entries
+              .slice(0, index + 1)
+              .reverse()
+              .find((step) => step.branch === id)}
+            navigate={(runId, local) =>
+              jump(entries.findIndex((step) => step.owner.run.run_id === runId && step.localIndex === local))
+            }
             definition={definition}
             runs={runs}
             childId={childId}
@@ -134,30 +177,67 @@ export function WorkflowView({
   const [full, expand] = useState(false)
   const viewport = useRef<HTMLDivElement>(null),
     drag = useRef<number[] | null>(null)
-  const node = flow.nodes.find((n) => n.id === selected)
-  const executions = detail?.executions ?? []
-  const index = Math.min(position ?? executions.length - 1, executions.length - 1)
-  const current = executions[index]
-  const activations = executions.slice(0, index + 1).filter((step) => step.node_id === current?.node_id)
-  const ids = new Set(activations.map((step) => step.execution_id))
-  const calls = detail?.attempts.filter((call) => ids.has(call.execution_id)) ?? []
-  const seconds = calls.flatMap((call) => {
+  const contractFlow = contract && owner ? owner.run.frozen_definition : flow
+  const node = contractFlow.nodes.find((n) => n.id === (contract || selected))
+  const located = useRef("")
+  useEffect(() => {
+    const board = viewport.current
+    if (
+      !board ||
+      loading ||
+      !current ||
+      (!focusCurrent && !entry.branch && position === null) ||
+      located.current === current.execution_id
+    )
+      return
+    const target = entry.branch
+      ? board.querySelector(
+          '.inline-flow[data-branch="' + CSS.escape(entry.branch) + '"] [aria-current="step"]'
+        )
+      : board.querySelector('[aria-current="step"]:not(.inline-flow *)')
+    if (!target) return
+    located.current = current.execution_id
+    const bounds = board.getBoundingClientRect()
+    const rect = target.getBoundingClientRect()
+    board.scrollBy({
+      left: rect.left + rect.width / 2 - bounds.left - bounds.width / 2,
+      top: rect.top + rect.height / 2 - bounds.top - bounds.height / 2,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    })
+  }, [focusCurrent, current, entry?.branch, expanded, position, loading])
+  const calls = owner?.attempts.filter((call) => call.execution_id === current?.execution_id) ?? []
+  const activations = owner?.executions.slice(0, entry.localIndex + 1)
+    .filter((step) => step.node_id === current?.node_id) ?? []
+  const observed = new Set(activations.map((step) => step.execution_id))
+  const durations = owner?.attempts.filter((call) => observed.has(call.execution_id)).flatMap((call) => {
     const duration = call.finished_at ? Date.parse(call.finished_at) - Date.parse(call.started_at) : NaN
-    return duration >= 0 ? [duration / 1000] : []
-  })
+    return duration >= 0 ? [{ id: call.execution_id, seconds: duration / 1000 }] : []
+  }) ?? []
+  const seconds = durations.filter((attempt) => attempt.id === current?.execution_id).map((attempt) => attempt.seconds)
   const invocation = legacyInvocation(
     calls
       .filter((call) => call.execution_id === current?.execution_id && call.invocation_id)
       .sort((a, b) => b.attempt_index - a.attempt_index)[0]?.invocation_id
   )
-  const replay = detail ? playbackAt(detail, index, jump) : undefined
+  const replay =
+    detail && entry
+      ? playbackAt(detail, entry.rootIndex, (rootIndex) =>
+          jump(entries.findIndex((step) => step.rootIndex === rootIndex))
+        )
+      : undefined
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !selected) expand(false)
+      if (
+        event.key === "Escape" &&
+        !selected &&
+        !contract &&
+        !document.querySelector('[role="dialog"], select:focus')
+      )
+        expand(false)
     }
     window.addEventListener("keydown", escape)
     return () => window.removeEventListener("keydown", escape)
-  }, [selected])
+  }, [selected, contract])
   /** 缩放时保持可视区域中心。 */
   function resize(next: number) {
     const box = viewport.current
@@ -236,39 +316,31 @@ export function WorkflowView({
               </Button>
             </div>
           ))}
-        {current && (
-          <ConsoleToolbar>
-            <Button size="sm" variant="outline" disabled={!index} onClick={() => jump(index - 1)}>
-              上一步
-            </Button>
-            <NativeSelect aria-label="回放阶段" value={index} onChange={(e) => jump(Number(e.target.value))}>
-              {executions.map((execution, i) => (
-                <option key={execution.execution_id} value={i}>
-                  {i + 1}/{executions.length} ·{" "}
-                  {displayFlow.nodes.find((n) => n.id === execution.node_id)?.name ?? execution.node_id} ·
-                  激活 {execution.activation_index} · {stateName(execution.state)}
-                </option>
-              ))}
-            </NativeSelect>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={index === executions.length - 1}
-              onClick={() => jump(index + 1)}
-            >
-              下一步
-            </Button>
-            <Button size="sm" variant="link" onClick={() => select(current.node_id)}>
-              节点契约
-            </Button>
-          </ConsoleToolbar>
+        {loading && <p role="status">正在读取子流程步骤…</p>}
+        {!loading && children.length < idsToRead.length && (
+          <p role="alert">部分子流程读取失败，回放可能不完整，请刷新重试。</p>
         )}
-        {detail && current && (
+        {current && !loading && (
+          <ReplayControls
+            entries={entries}
+            index={index}
+            full={full}
+            jump={jump}
+            contract={() => (entry.branch ? setContract(current.node_id) : select(current.node_id))}
+            duration={
+              seconds.length
+                ? seconds.reduce((total, value) => total + value, 0).toFixed(1) + "s"
+                : "耗时未记录"
+            }
+          />
+        )}
+        {owner && current && !loading && (
           <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+            {activations.length > 1 && (
+              <span>已回放 {activations.length} 次激活 · 累计耗时 {durations.length ? durations.reduce((sum, attempt) => sum + attempt.seconds, 0).toFixed(1) + "s" : "—"}</span>
+            )}
             <span>
-              当前节点 · 已回放 {activations.length} 次激活 · 已记录耗时{" "}
-              {seconds.length ? seconds.reduce((total, value) => total + value, 0).toFixed(1) + "s" : "—"}（
-              {seconds.length}/{calls.length} 次尝试）
+              {seconds.length}/{calls.length} 次尝试已记录耗时
             </span>
             {issue &&
               [
@@ -282,7 +354,7 @@ export function WorkflowView({
                   href={{
                     pathname: "/app/dashboard/",
                     query: {
-                      task: detail.run.repository_id + "#" + issue,
+                      task: owner.run.repository_id + "#" + issue,
                       panel,
                       ...(panel === "logs" && invocation ? { invocation } : {}),
                     },
@@ -338,24 +410,29 @@ export function WorkflowView({
             图中使用启动时冻结的定义。
           </p>
         )}
+        {!full && owner && current && !loading && (
+          <LinkedInvocations
+            calls={calls
+              .filter((c) => c.execution_id === current.execution_id)
+              .flatMap((c) => linkedInvocations(owner, c))}
+          />
+        )}
+        {!full && owner && current && !loading && (
+          <WorkflowExecutions runDetail={owner} selectedId={current.execution_id} />
+        )}
       </section>
-      {detail && current && (
-        <LinkedInvocations
-          calls={calls
-            .filter((c) => c.execution_id === current.execution_id)
-            .flatMap((c) => linkedInvocations(detail, c))}
-        />
-      )}
-      {detail && current && <WorkflowExecutions runDetail={detail} selectedId={current.execution_id} />}
       <WorkflowNodeDetail
         open={!!node}
         node={node ?? null}
-        definition={flow}
+        definition={contractFlow}
         capability={capabilities.find((c) => c.id === node?.capability) ?? null}
         onOpenChange={(open) => {
-          if (!open) select("")
+          if (!open) {
+            setContract("")
+            select("")
+          }
         }}
-        onSelect={select}
+        onSelect={contract ? setContract : select}
         repoId={repo}
       />
     </>
@@ -364,6 +441,9 @@ export function WorkflowView({
 
 /** 子图在主画布内独立选中节点，不覆盖主图路由、缩放或回放位置。 */
 function InlineFlow({
+  snapshots,
+  cursor,
+  navigate,
   definition,
   runs,
   close,
@@ -374,19 +454,22 @@ function InlineFlow({
   openRun,
 }: Pick<ViewProps, "capabilities" | "repo" | "openFlow" | "openRun"> & {
   definition?: WorkflowDefinitionView
+  snapshots: WorkflowRunDetail[]
+  cursor?: ReturnType<typeof replaySteps>[number]
+  navigate: (runId: string, local: number) => void
   runs: NonNullable<WorkflowRunDetail["children"]>
   close: () => void
   childId: string
 }) {
-  const [picked, pick] = useState("")
-  const runId = (runs.find((run) => run.run_id === picked) ?? runs.at(-1))?.run_id
-  const resource = useResource(readRun, runId)
-  const detail = resource?.value
+  const runId = cursor?.owner.run.run_id ?? runs[0]?.run_id
+  const detail = snapshots.find((snapshot) => snapshot.run.run_id === runId)
   const flow = runId ? detail?.run.frozen_definition : definition
   const [selected, select] = useState("")
-  const [position, jump] = useState<number>()
   const node = flow?.nodes.find((n) => n.id === selected)
-  const replay = detail ? playbackAt(detail, position ?? detail.executions.length - 1, jump) : undefined
+  const replay =
+    detail && cursor
+      ? playbackAt(detail, cursor.localIndex, (i) => navigate(detail.run.run_id, i))
+      : undefined
   return (
     <>
       <foreignObject width={childId === "publication" ? 798 : 1076} height={48}>
@@ -411,8 +494,7 @@ function InlineFlow({
               aria-label="子运行"
               value={runId}
               onChange={(event) => {
-                pick(event.target.value)
-                jump(undefined)
+                navigate(event.target.value, 0)
                 select("")
               }}
             >
@@ -423,7 +505,7 @@ function InlineFlow({
               ))}
             </NativeSelect>
           )}
-          {!flow && <span role="status">{resource?.error ?? "正在读取子流程…"}</span>}
+          {!flow && <span role="status">{"正在读取子流程…"}</span>}
           {openFlow && flow && (
             <Button size="sm" variant="link" onClick={() => openFlow(flowKey(flow))}>
               单独查看 ↗
@@ -448,7 +530,7 @@ function InlineFlow({
             replay && {
               ...replay,
               jump: (index) => {
-                jump(index)
+                replay.jump(index)
                 select(replay.steps[index].node)
               },
             }

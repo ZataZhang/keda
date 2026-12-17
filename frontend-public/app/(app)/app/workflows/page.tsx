@@ -80,6 +80,7 @@ function Workspace() {
     node: "",
     run: "",
     execution: "",
+    focus: "",
   }
   const filters = { state: "", workflow: "", issue: "", search: "" }
   const current =
@@ -222,7 +223,8 @@ function Workspace() {
               <p className="text-sm text-muted-foreground">当前范围没有可对比的定义，仍可查看运行时快照。</p>
             )}
             <WorkflowView
-              key={JSON.stringify([runId, params.get("execution")])}
+              key={JSON.stringify([runId, params.get("execution"), params.get("focus")])}
+              focusCurrent={params.get("focus") === "current" && !params.get("execution")}
               initialExecution={params.get("execution")}
               flow={run.run.frozen_definition}
               openRun={(run) => update({ ...close, run }, true)}

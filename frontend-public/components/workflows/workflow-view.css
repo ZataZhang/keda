@@ -170,6 +170,10 @@
   & .graph-block[aria-expanded="true"] .graph-box {
     stroke-width: 3;
   }
+  & .group-frame[data-active="true"] {
+    stroke-width: 3;
+    stroke: var(--primary);
+  }
   & .group-frame {
     stroke: var(--group-color);
     stroke-width: 1.5;
