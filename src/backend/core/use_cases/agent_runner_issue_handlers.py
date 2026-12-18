@@ -785,21 +785,10 @@ def run_delivery_graph(
         from backend.core.shared.interfaces.runner_claim_guard import (
             assert_active_runner_claim_owned,
         )
-        from backend.core.use_cases.agent_runner_factory import load_delivery_steps
-        from backend.core.use_cases.workflow_definitions import with_workflow_revision
 
         assert continuation and previous
         fresh = github_client.get_issue(issue.number)
-        if (
-            config.labels.ready not in fresh.labels
-            or config.labels.running in fresh.labels
-            or continuation.child.frozen_definition
-            != with_workflow_revision(load_delivery_steps("commit"))
-            or store.latest_issue_workflow(repo_id, issue.number) != previous
-            or interrupted_delivery(store, previous) != continuation
-            or publish_stage != PublishStage.NORMAL
-        ):
-            raise WorkflowOutcomeUnknownError("工单已被接管或交付定义发生变化。")
+        continuation.validate_claim(fresh, config, publish_stage)
         issue = _adopt_fresh_issue_snapshot(fresh, issue)
         worktree_path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
         lock_path = worktree_claim_lock_path(worktree_path)

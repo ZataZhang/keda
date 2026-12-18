@@ -20,7 +20,10 @@ from backend.core.shared.models.agent_runner import (
     FailureType,
 )
 from backend.core.use_cases.invocation_node import runner_step
-from backend.core.use_cases.workflow_bound_steps import DeliveryOperation
+from backend.core.use_cases.workflow_bound_steps import (
+    DeliveryOperation,
+    run_commit_workflow as run_commit_workflow,
+)
 from backend.core.use_cases.agent_execution_request import (
     AgentExecutionRequest as AgentExecutionRequest,
 )
@@ -144,52 +147,12 @@ def _attempt_resume_session_id(request: AgentExecutionRequest, *, attempt_index:
 
 
 def run_commit_with_diagnosis(request: AgentExecutionRequest) -> AgentCommitResult:
-    """补齐首轮会话续传信息并执行 Agent recovery 状态机。
-
-    Args:
-        request: Agent 执行请求；若未指定首轮会话 id，则从 worktree 记录中解析。
-
-    Returns:
-        AgentCommitResult: 最终验证结果、attempt 历史及 verifier 结论。
-
-    Raises:
-        RuntimeError: 执行或 recovery 遇到无法继续的错误。
-    """
-    request_with_resume_session = (
-        request
-        if request.resume_session_id is not None
-        else replace(
-            request,
-            resume_session_id=request.latest_implementation_session(),
-        )
-    )
+    """补齐原会话后，在诊断流程中执行提交图。"""
     from backend.core.use_cases.agent_recovery_diagnosis import execute_with_recovery_diagnosis
 
-    return execute_with_recovery_diagnosis(request_with_resume_session, run_commit_workflow)
-
-
-def run_commit_workflow(request: AgentExecutionRequest) -> AgentCommitResult:
-    """使用工作流推进提交前的各个阶段，返回通过验证的提交。
-
-    Args:
-        request: 已取得执行权的任务输入和仓库依赖。
-
-    Returns:
-        交付或无变更关闭的记录。
-    """
-    from backend.core.use_cases.workflow_bound_steps import run_bound_steps
-
-    def prepare() -> str:
-        if not request.expected_branch:
-            raise ValueError("受控提交需要明确目标分支。")
-        return "passed"
-
-    operations, stage_inputs = bind_commit_steps(request)
-    stages = {"prepare": prepare, **operations}
-    result = run_bound_steps("commit", stages, request=request, stage_inputs=stage_inputs)
-    if not isinstance(result, AgentCommitResult):
-        raise MaxRetriesExceededError([])
-    return result
+    if request.resume_session_id is None:
+        request = replace(request, resume_session_id=request.latest_implementation_session())
+    return execute_with_recovery_diagnosis(request, run_commit_workflow)
 
 
 def bind_commit_steps(

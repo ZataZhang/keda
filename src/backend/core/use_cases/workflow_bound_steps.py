@@ -444,3 +444,28 @@ def execute_bound_graph(
         for handoff in scope.handoffs:
             handoff(None)
     return binding.result
+
+
+def run_commit_workflow(request: AgentExecutionRequest) -> AgentCommitResult:
+    """使用工作流推进提交前的各个阶段，返回通过验证的提交。
+
+    Args:
+        request: 已取得执行权的任务输入和仓库依赖。
+
+    Returns:
+        交付或无变更关闭的记录。
+    """
+    from backend.core.use_cases.run_agent_execution_loop import bind_commit_steps
+    from backend.core.use_cases.run_agent_once import MaxRetriesExceededError
+
+    def prepare() -> str:
+        if not request.expected_branch:
+            raise ValueError("受控提交需要明确目标分支。")
+        return "passed"
+
+    operations, stage_inputs = bind_commit_steps(request)
+    stages = {"prepare": prepare, **operations}
+    result = run_bound_steps("commit", stages, request=request, stage_inputs=stage_inputs)
+    if not isinstance(result, AgentCommitResult):
+        raise MaxRetriesExceededError([])
+    return result

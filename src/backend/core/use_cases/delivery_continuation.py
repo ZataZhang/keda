@@ -8,6 +8,8 @@ from hashlib import sha256
 from pathlib import Path
 
 from backend.core.shared.interfaces.workflow import IWorkflowRunStore
+from backend.core.shared.models.agent_runner import IssueSummary, AppConfig
+from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.shared.models.workflow import WorkflowNodeExecution, WorkflowRun
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
 from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
@@ -38,6 +40,27 @@ class DeliveryContinuation:
     child: WorkflowRun
     step: WorkflowNodeExecution
     interruptions: int
+
+    def validate_claim(
+        self, fresh: IssueSummary, config: AppConfig, publish_stage: PublishStage
+    ) -> None:
+        """认领前确认工单仍可领取且原图未被替换。"""
+        from backend.core.use_cases.agent_runner_factory import (
+            load_delivery_steps,
+            create_workflow_run_store,
+        )
+        from backend.core.use_cases.workflow_definitions import with_workflow_revision
+
+        store = create_workflow_run_store()
+        if (
+            config.labels.ready not in fresh.labels
+            or config.labels.running in fresh.labels
+            or self.child.frozen_definition != with_workflow_revision(load_delivery_steps("commit"))
+            or store.latest_issue_workflow(self.root.repository_id, fresh.number) != self.root
+            or interrupted_delivery(store, self.root) != self
+            or publish_stage != PublishStage.NORMAL
+        ):
+            raise WorkflowOutcomeUnknownError("工单已被接管或交付定义发生变化。")
 
     def validate_workspace(self, request: AgentExecutionRequest) -> None:
         """恢复前及重新认领后都核对原分支、提交、档位、执行器和会话。"""
