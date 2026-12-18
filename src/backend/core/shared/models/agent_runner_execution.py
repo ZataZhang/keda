@@ -213,6 +213,8 @@ class FailureType(Enum):
     SUCCESS = "success"
     UNCOMMITTED_CHANGES = "uncommitted_changes"
     NO_COMMITS = "no_commits"
+    INVESTIGATION_INCOMPLETE = "investigation_incomplete"
+    ENVIRONMENT_BLOCKED = "environment_blocked"
     VERIFICATION_FAILED = "verification_failed"
     AGENT_ERROR = "agent_error"
     TRANSIENT = "transient"

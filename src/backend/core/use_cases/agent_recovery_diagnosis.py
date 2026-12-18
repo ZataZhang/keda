@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, NoReturn
 
-from backend.core.shared.models.agent_runner import AgentCommitResult, AttemptResult
+from backend.core.shared.models.agent_runner import AgentCommitResult, AttemptResult, FailureType
 from backend.core.use_cases.agent_invocation import resolve_profile_spec
 from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
@@ -220,6 +220,8 @@ def _run_readonly_diagnosis(
         + ", ".join(RECOVERY_ACTIONS)
         + "；其余字段必须为非空字符串。evidence 引用实际文件/日志，"
         + "next_action 按优先级列出修复清单，每项写明验证方法。"
+        + "遇到调查未完成或环境阻塞时，核对已完成的检查与具体失败原因。仅在有新动作时继续，"
+        + "优先在 continue 决策中附加 session_strategy=resume 续用原会话，禁止为了提交制造无关改动。"
         + f"\nIssue #{request.issue.number}，当前执行器 {request.selected_agent}。"
         + f"\n{recovery_context(request, failure.attempt_results)}"
         + f"\n原始失败：{failure}\n"
@@ -324,6 +326,9 @@ def execute_with_recovery_diagnosis(
                     failure.attempt_results,
                 )
             )
+        except HumanActionRequiredError as blocked:
+            blocked.attempt_results = failure.attempt_results + blocked.attempt_results
+            raise
         except (MaxRetriesExceededError, RecoveryStalledError) as retry_failure:
             # 先取追加轮的证据，避免空记录误用上一轮诊断。
             latest = retry_failure.attempt_results[-1] if retry_failure.attempt_results else None
@@ -345,6 +350,16 @@ def execute_with_recovery_diagnosis(
                 phase = latest.failure_phase or latest.failure_type.value
                 evidence = f"{phase} · {detail or evidence}"
             retry_failure.attempt_results = failure.attempt_results + retry_failure.attempt_results
+            if latest and latest.failure_type == FailureType.ENVIRONMENT_BLOCKED:
+                raise HumanActionRequiredError(
+                    request.issue.number,
+                    CheckActionDirective(
+                        latest.failure_type.value,
+                        evidence,
+                        "确认依赖或服务可用后继续原任务，先复核上次未完成的检查。",
+                    ),
+                    retry_failure.attempt_results,
+                ) from retry_failure
             exhausted = RecoveryDecision(
                 "uncertain",
                 "诊断后追加 1 次尝试仍失败，停止自动恢复。",

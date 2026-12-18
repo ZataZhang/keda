@@ -458,3 +458,39 @@ def test_continue_rechecks_current_session(
         return AgentCommitResult([], [])
 
     diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+
+
+def test_environment_block_after_targeted_retry_keeps_history(request_context, monkeypatch):
+    """追加尝试仍无法启动验证环境时，保留新证据并停止自动重跑。"""
+    calls = []
+
+    def execute(current):
+        calls.append(current)
+        if len(calls) == 1:
+            raise _failure()
+        raise MaxRetriesExceededError(
+            [
+                AttemptResult(
+                    1,
+                    FailureType.ENVIRONMENT_BLOCKED,
+                    False,
+                    "vite UND_ERR_SOCKET",
+                    failure_phase="agent",
+                )
+            ]
+        )
+
+    monkeypatch.setattr(
+        diagnosis,
+        "diagnose_delivery_recovery",
+        lambda *_: diagnosis.RecoveryDecision(
+            "continue", "check service", "local log", "retry vite"
+        ),
+    )
+    with pytest.raises(HumanActionRequiredError) as blocked:
+        diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+    assert len(calls) == 2
+    assert len(blocked.value.attempt_results) == 2
+    assert blocked.value.directive.block_type == "environment_blocked"
+    assert "UND_ERR_SOCKET" in blocked.value.directive.summary
+    assert "Dashboard" not in blocked.value.directive.summary

@@ -75,3 +75,10 @@ class AgentExecutionRequest:
         if self.fast_merge and self.publish_stage is PublishStage.NORMAL:
             object.__setattr__(self, "publish_stage", PublishStage.FAST)
         object.__setattr__(self, "fast_merge", self.publish_stage is PublishStage.FAST)
+
+
+def attempt_resume_session_id(request: AgentExecutionRequest, *, attempt_index: int) -> str | None:
+    """首轮仅用注入会话 id，recovery 轮次读回 worktree 最新可续传会话。"""
+    if attempt_index == 0:
+        return request.resume_session_id
+    return request.latest_implementation_session()

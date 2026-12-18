@@ -26,6 +26,7 @@ from backend.core.use_cases.workflow_bound_steps import (
 )
 from backend.core.use_cases.agent_execution_request import (
     AgentExecutionRequest as AgentExecutionRequest,
+    attempt_resume_session_id as _attempt_resume_session_id,
 )
 from backend.core.use_cases.agent_runner_check_result import CheckFailureHistory
 from backend.core.use_cases.run_agent_once import (
@@ -55,6 +56,7 @@ from backend.core.use_cases.run_agent_once import (
     wait_before_recovery_attempt,
 )
 from backend.core.use_cases.agent_invocation_tracing import PHASE_FIX, PHASE_IMPLEMENTATION
+from backend.core.use_cases.agent_runner_progress_report import ProgressReport, read_progress_report
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_attempt_recording import (
     _AttemptRecordContext,
@@ -139,13 +141,6 @@ def _complete_validation_before_verifier(request: AgentExecutionRequest) -> None
         request.before_verifier_callback()
 
 
-def _attempt_resume_session_id(request: AgentExecutionRequest, *, attempt_index: int) -> str | None:
-    """首轮仅用注入会话 id，recovery 轮次读回 worktree 最新可续传会话。"""
-    if attempt_index == 0:
-        return request.resume_session_id
-    return request.latest_implementation_session()
-
-
 def run_commit_with_diagnosis(request: AgentExecutionRequest) -> AgentCommitResult:
     """补齐原会话后，在诊断流程中执行提交图。"""
     from backend.core.use_cases.agent_recovery_diagnosis import execute_with_recovery_diagnosis
@@ -183,11 +178,12 @@ def bind_commit_steps(
     model_selection = drop_model_selection_for_agent(selected_agent, request.model_selection)
     publish_stage = request.publish_stage
     recovery_failure_summary = ""
-    recovery_failure_type: str = "verification_failed"
+    recovery_failure_type = "verification_failed"
     final_verification_results: list[CommandResult] = []
     attempt_results: list[AttemptResult] = []
     verifier_verdict = None  # set after the commit proxy fixes the reviewed tree
     check_history = CheckFailureHistory()
+    progress_history = CheckFailureHistory()
 
     attempt_index = -1
     attempt_phases = AttemptPhaseTimer()
@@ -207,6 +203,7 @@ def bind_commit_steps(
         attempt_record_context = _AttemptRecordContext(
             request=request,
             attempt_index=attempt_index,
+            progress_history=progress_history if attempt_index < max_recovery_attempts else None,
             attempt_phases=attempt_phases,
             attempt_started_mono=attempt_started_mono,
             attempt_started_iso=attempt_started_iso,
@@ -400,19 +397,20 @@ def bind_commit_steps(
             return "retry"
         return "passed"
 
-    def no_commits(has_uncommitted: bool, results: list[CommandResult], outcome: str) -> str:
+    def no_commits(
+        has_uncommitted: bool,
+        results: list[CommandResult],
+        outcome: str,
+        report: ProgressReport | None = None,
+    ) -> str:
         nonlocal recovery_failure_type, recovery_failure_summary
-        failure_type = _record_missing_commit(attempt_record_context, has_uncommitted, results)
+        failure_type = _record_missing_commit(
+            attempt_record_context, has_uncommitted, results, report
+        )
         if attempt_index >= max_recovery_attempts:
             raise MaxRetriesExceededError(attempt_results)
         recovery_failure_type = failure_type.value
-        recovery_failure_summary = "The previous attempt produced no git commits."
-        _logger.warning(
-            "Agent produced no git commits for Issue #%d; asking agent to recover (%d/%d).",
-            issue.number,
-            attempt_index + 1,
-            max_recovery_attempts,
-        )
+        recovery_failure_summary = attempt_results[-1].detail
         return outcome
 
     def check(*, empty_prd_attempts: int) -> str | AgentCommitResult:
@@ -442,6 +440,8 @@ def bind_commit_steps(
             status_read_purpose = "closure" if prd_relative_path is None else "blocked status"
             try:
                 latest_issue = request.github_client.get_issue(issue.number)
+            except ClaimLeaseLost:
+                raise
             except Exception as exc:  # noqa: BLE001 - 读取失败时必须 fail-closed
                 _logger.warning(
                     "Could not confirm Issue #%d %s after a no-change run; "
@@ -484,9 +484,7 @@ def bind_commit_steps(
                         ),
                     )
                     _logger.info(
-                        "Issue #%d closed during execution with no changes; skipping validation "
-                        "and publication.",
-                        issue.number,
+                        "Issue #%d closed without changes; skipping publication.", issue.number
                     )
                     return AgentCommitResult(
                         verification_results=[],
@@ -494,6 +492,10 @@ def bind_commit_steps(
                         verifier_verdict=None,
                         issue_closed_without_changes=True,
                     )
+
+                report = read_progress_report(agent_command_result)
+                if report and latest_issue.state.upper() == "OPEN":
+                    return no_commits(False, [], "retry", report)
 
                 # 缺少交付物时由冻结图决定后继，不启动文档收尾。
                 if (

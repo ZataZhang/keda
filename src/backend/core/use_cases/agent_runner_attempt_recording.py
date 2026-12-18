@@ -23,13 +23,17 @@ from backend.core.use_cases.agent_runner_check_result import (
     CheckActionDirective,
     CheckFailureInput,
     CheckFailureHistory,
+    CheckFailureSnapshot,
     assess_check_failure,
 )
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
 from backend.core.use_cases.agent_runner_failure import (
     HumanActionRequiredError,
+    MaxRetriesExceededError,
     RecoveryStalledError,
 )
+from backend.core.use_cases.agent_runner_progress_report import ProgressReport
 from backend.core.use_cases.agent_runner_memory import _persist_short_term_memory
 from backend.core.use_cases.run_agent_once import (
     AttemptPhaseTimer,
@@ -64,6 +68,7 @@ class _AttemptRecordContext:
     repo_id: str
     #: Phase 1 agent 调用自报的 token 用量；调用失败（无结果对象）时为 None。
     token_usage: TokenUsage | None = None
+    progress_history: CheckFailureHistory | None = None
     #: 本 attempt 生效的模型选择（已按执行 agent 校验；绑定被丢弃后为 ``None``）。
     effective_model_selection: ModelSelection | None = None
 
@@ -200,6 +205,19 @@ def _record_human_action_required(
     )
 
 
+def _progress_fingerprint(context: _AttemptRecordContext) -> str | None:
+    """读取失败时保留原预算，禁止把缺少指纹视为没有进展。"""
+    try:
+        return worktree_change_fingerprint(
+            context.request.worktree_path, context.request.process_runner
+        )
+    except ClaimLeaseLost:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 进度诊断不可替代原检查结果。
+        _logger.warning("Unable to fingerprint the worktree for recovery: %s", exc)
+        return None
+
+
 def _handle_external_check_failure(
     context: _AttemptRecordContext,
     failure: subprocess.CalledProcessError | VerificationFailedError,
@@ -219,20 +237,9 @@ def _handle_external_check_failure(
     failure_input: CheckFailureInput = (
         failure.verification_results if isinstance(failure, VerificationFailedError) else failure
     )
-    try:
-        current_worktree_fingerprint = worktree_change_fingerprint(
-            context.request.worktree_path,
-            context.request.process_runner,
-        )
-    except Exception as fingerprint_exc:  # noqa: BLE001 - 诊断降级不能替代门禁结果。
-        _logger.warning(
-            "Unable to fingerprint the worktree after an external check failure: %s",
-            fingerprint_exc,
-        )
-        current_worktree_fingerprint = None
     assessment = assess_check_failure(
         failure_input,
-        worktree_fingerprint=current_worktree_fingerprint,
+        worktree_fingerprint=_progress_fingerprint(context),
         history=history,
         position=(failure_phase, context.attempt_index),
     )
@@ -242,10 +249,44 @@ def _handle_external_check_failure(
         _record_human_action_required(context, assessment.directive, failure_phase)
 
 
+def _check_agent_progress(context: _AttemptRecordContext, report: ProgressReport | None) -> None:
+    """连续两次没有新证据时提前诊断，不靠改写下一步重置预算。"""
+    assert_active_runner_claim_owned()
+    if report and report.kind == FailureType.HUMAN_ACTION_REQUIRED:
+        directive = CheckActionDirective(report.kind.value, report.detail, report.next_action)
+        _record_human_action_required(context, directive, "agent")
+    if context.progress_history is None:
+        return
+    tree = _progress_fingerprint(context)
+    if tree is None:
+        return
+    snapshot = CheckFailureSnapshot(report.evidence if report else "", tree)
+    if context.progress_history.observe_timing(("agent", context.attempt_index), snapshot) >= 2:
+        if not report:
+            # 空输出仍走原耗尽交接，保留失败上下文和未提交工作检查。
+            context.attempt_phases.mark_failure_phase("agent")
+            _record_attempt(
+                context,
+                failure_type=FailureType.NO_COMMITS,
+                detail="Agent produced no git commits. 连续两次没有新的检查证据，提前诊断。",
+            )
+            raise MaxRetriesExceededError(context.attempt_results)
+        directive = CheckActionDirective("recovery_stalled", report.detail, report.next_action)
+        _record_recovery_stalled(context, directive, "agent")
+
+
 def _record_missing_commit(
-    context: _AttemptRecordContext, has_uncommitted: bool, results: list[CommandResult]
+    context: _AttemptRecordContext,
+    has_uncommitted: bool,
+    results: list[CommandResult],
+    report: ProgressReport | None = None,
 ) -> FailureType:
     """按原基线记录无产出或提交代理处理后仍无提交的尝试。"""
+    if report is not None:
+        _check_agent_progress(context, report)
+        context.attempt_phases.mark_failure_phase("agent")
+        _record_attempt(context, failure_type=report.kind, detail=report.detail)
+        return report.kind
     before_sha = context.request.before_sha
     failure_type = classify_failure(
         before_sha=before_sha,
@@ -255,6 +296,8 @@ def _record_missing_commit(
         verification_results=results,
         exc=None,
     )
+    if not has_uncommitted and failure_type == FailureType.NO_COMMITS:
+        _check_agent_progress(context, None)
     context.attempt_phases.mark_failure_phase("agent")
     _record_attempt(
         context,
