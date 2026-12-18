@@ -153,6 +153,9 @@
   & [data-branch="implement"] {
     --group-color: var(--primary);
   }
+  & [data-branch="supervise"] {
+    --group-color: var(--tool);
+  }
   & [data-branch="publish"] {
     --group-color: var(--wait);
   }
@@ -166,6 +169,10 @@
   }
   & .graph-block[aria-expanded="true"] .graph-box {
     stroke-width: 3;
+  }
+  & .group-frame[data-active="true"] {
+    stroke-width: 3;
+    stroke: var(--primary);
   }
   & .group-frame {
     stroke: var(--group-color);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from backend.core.shared.models.runner_recovery_operations import draft_pr_key
 from datetime import UTC, datetime
 from fnmatch import fnmatch
 from pathlib import Path
@@ -17,6 +18,8 @@ from backend.core.shared.interfaces.agent_runner import (
     IGitHubClient,
     IProcessRunner,
 )
+from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
 from backend.core.shared.models.agent_runner import AppConfig, GeneratedPrContent, IssueSummary
 from backend.core.shared.models.agent_runner_progress import RunProgressEvent
@@ -546,7 +549,7 @@ def create_draft_pr(
 
     try:
         existing_pr_url = github_client.find_open_pr_by_head(branch)
-    except (GitHubApiPermissionError, GitHubApiRateLimitError):
+    except (ClaimLeaseLost, GitHubApiPermissionError, GitHubApiRateLimitError):
         raise
     except GitHubApiUnavailableError as exc:
         if _list_unresolved_draft_pr_operations(
@@ -571,6 +574,7 @@ def create_draft_pr(
             branch=branch,
             base_branch=config.git.base_branch,
             existing_pr_url=existing_pr_url,
+            expected_head=direct_candidate.head,
         )
         _emit_publication_progress(
             issue,
@@ -676,11 +680,13 @@ def create_draft_pr(
             cwd=worktree_path,
             issue_number=issue.number,
         )
-    except (GitHubApiRateLimitError, GitHubApiUnavailableError):
+    except (ClaimLeaseLost, GitHubApiRateLimitError, GitHubApiUnavailableError):
         raise
     except Exception as exc:
         raise DraftPRCreationError(str(exc)) from exc
     if active_direct_round:
+        # 创建请求在途时可能已经自停，不能再用后续的关联读取错误覆盖失权。
+        assert_active_runner_claim_owned()
         persisted_round = read_direct_pr_round(github_client, issue)
         if persisted_round is None:
             raise DraftPRCreationError(
@@ -735,8 +741,9 @@ def _confirm_existing_draft_pr_operation(
     branch: str,
     base_branch: str,
     existing_pr_url: str,
+    expected_head: str,
 ) -> None:
-    """仅在远端正文带匹配标记时确认此前结果未知的 PR 创建。"""
+    """核对远端地址、分支、操作标记和原始提交后确认未决创建。"""
     recovery_store = getattr(github_client, "recovery_store", None)
     if not isinstance(recovery_store, IRunnerRecoveryStore):
         return
@@ -751,12 +758,19 @@ def _confirm_existing_draft_pr_operation(
         )
     try:
         pull_request_context = github_client.get_pull_request_context(branch, require_success=True)
+    except ClaimLeaseLost:
+        raise
     except Exception as exc:
         raise GitHubOperationOutcomeUnknownError(
             f"Issue #{issue.number} cannot confirm the existing Draft PR: {exc}"
         ) from exc
     if (
         pull_request_context is None
+        or not expected_head
+        or pull_request_context.branch != branch
+        or pull_request_context.head_sha != expected_head
+        or draft_pr_key(matching_records[0].intent, expected_head)
+        != matching_records[0].intent.operation_key
         or pull_request_context.pr_url != existing_pr_url
         or operation_marker(matching_records[0].intent.operation_key)
         not in pull_request_context.body

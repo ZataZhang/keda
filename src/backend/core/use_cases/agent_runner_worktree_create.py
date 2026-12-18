@@ -37,7 +37,10 @@ from backend.core.use_cases.agent_runner_worktree_branch import (
     _ensure_worktree_branch,
     _reconcile_worktree_with_remote_branch,
 )
-from backend.core.use_cases.issue_prd_publication import published_issue_prd_branch
+from backend.core.use_cases.issue_prd_publication import (
+    ensure_published_materials,
+    published_issue_prd_branch,
+)
 from backend.core.use_cases.worktree_database import (
     WorktreeDatabaseProvisionRequest,
     provision_worktree_database,
@@ -313,6 +316,7 @@ def create_or_reuse_worktree(
             ", ".join(str(env_path) for env_path in copied_env_paths),
         )
     _reconcile_worktree_with_remote_branch(worktree_path, config, process_runner)
+    ensure_published_materials(issue, worktree_path, process_runner)
     if config.worktree.provision_database:
         provision_worktree_database(
             WorktreeDatabaseProvisionRequest(

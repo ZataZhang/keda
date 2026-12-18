@@ -11,6 +11,7 @@ import pytest
 
 from backend.core.shared.interfaces.agent_runner import (
     GitHubApiPermissionError,
+    GitHubOperationOutcomeUnknownError,
     GitHubApiUnavailableError,
 )
 from backend.core.shared.models.agent_runner import CommandResult, LabelConfig
@@ -231,6 +232,8 @@ def test_journaled_draft_pr_create_uses_supplied_worktree_directory(tmp_path: Pa
         def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
             command_tuple = tuple(command)
             self.cwd_by_command.append((command_tuple, cwd))
+            if command_tuple == ("git", "rev-parse", "HEAD"):
+                return CommandResult(command_tuple, 0, "a" * 40, "")
             if command_tuple == ("git", "branch", "--show-current"):
                 return CommandResult(
                     command=command_tuple,
@@ -281,6 +284,8 @@ def test_journaled_draft_pr_permission_denial_keeps_typed_failure(tmp_path: Path
     class DeniedCreateRunner(FakeProcessRunner):
         def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
             command_tuple = tuple(command)
+            if command_tuple == ("git", "rev-parse", "HEAD"):
+                return CommandResult(command_tuple, 0, "a" * 40, "")
             if command_tuple == ("git", "branch", "--show-current"):
                 return CommandResult(command_tuple, 0, "issue-73\n", "")
             if command_tuple[:3] == ("gh", "pr", "create"):
@@ -307,19 +312,23 @@ def test_journaled_draft_pr_permission_denial_keeps_typed_failure(tmp_path: Path
     operation_intent = build_operation_intent(
         repository_id="owner/repo",
         issue_number=73,
+        payload_revision=2,
         operation_kind="draft_pull_request_create",
         target="repos/owner/repo/pulls:issue-73:main",
         payload_text='["[Agent] draft","Recovery regression.","main","issue-73"]',
     )
-    operation_record = recovery_store.get_operation(operation_intent.operation_key)
+    from backend.core.shared.models.runner_recovery_operations import draft_pr_key
+
+    operation_record = recovery_store.get_operation(draft_pr_key(operation_intent, "a" * 40))
     assert operation_record is not None
     assert operation_record.state is OperationState.REJECTED
 
 
-def test_journaled_draft_pr_retries_after_confirmed_remote_absence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("remote_head", [None, "a" * 40, "b" * 40])
+def test_journaled_draft_pr_reconciles_before_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote_head: str | None
 ) -> None:
-    """Draft PR 创建遇断连记为 UNKNOWN 后，二次对账确认远端无 PR 应自动补发。"""
+    """Draft PR 创建遇断连记为 UNKNOWN 后，仅确认远端无 PR 时补发，提交变化时停止。"""
     monkeypatch.setattr("backend.infrastructure.github_pr_ops.time.sleep", lambda _s: None)
     monkeypatch.setattr(
         "backend.core.shared.models.runner_recovery_operations.time.sleep", lambda _s: None
@@ -332,13 +341,25 @@ def test_journaled_draft_pr_retries_after_confirmed_remote_absence(
 
         def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
             command_tuple = tuple(command)
+            if command_tuple == ("git", "rev-parse", "HEAD"):
+                return CommandResult(command_tuple, 0, "a" * 40, "")
             if command_tuple == ("git", "branch", "--show-current"):
                 return CommandResult(command_tuple, 0, "issue-222\n", "")
             if command_tuple[:2] == ("gh", "api") and any(
                 "repos/owner/repo/pulls?" in arg for arg in command_tuple
             ):
+                if remote_head is not None:
+                    remote_pr = {
+                        "head": {"sha": remote_head},
+                        "body": self.pr_body,
+                        "html_url": "https://github.com/owner/repo/pull/222",
+                    }
+                    return CommandResult(command_tuple, 0, json.dumps([[remote_pr]]), "")
                 return CommandResult(command_tuple, 0, "[]\n", "")
             if command_tuple[:3] == ("gh", "pr", "create"):
+                self.pr_body = Path(
+                    command_tuple[command_tuple.index("--body-file") + 1]
+                ).read_text(encoding="utf-8")
                 self.pr_create_attempts += 1
                 if self.pr_create_attempts == 1:
                     return CommandResult(command_tuple, 1, "", "HTTP 502: Bad Gateway")
@@ -351,16 +372,22 @@ def test_journaled_draft_pr_retries_after_confirmed_remote_absence(
     recovery_store = SqliteRunnerRecoveryStore(tmp_path / "runner.db")
     github_client = GitHubCliClient(tmp_path, process_runner, recovery_store=recovery_store)
 
-    pr_url = github_client.create_draft_pr(
-        title="[Agent] fix #222",
-        body="Draft PR body.",
-        base_branch="main",
-        cwd=tmp_path,
-        issue_number=222,
-    )
+    def create():
+        return github_client.create_draft_pr(
+            title="[Agent] fix #222",
+            body="Draft PR body.",
+            base_branch="main",
+            cwd=tmp_path,
+            issue_number=222,
+        )
 
-    assert pr_url == "https://github.com/owner/repo/pull/222"
-    assert process_runner.pr_create_attempts == 2
+    if remote_head == "b" * 40:
+        with pytest.raises(GitHubOperationOutcomeUnknownError):
+            create()
+        assert process_runner.pr_create_attempts == 1
+        return
+    assert create() == "https://github.com/owner/repo/pull/222"
+    assert process_runner.pr_create_attempts == (2 if remote_head is None else 1)
 
 
 def test_journaled_draft_pr_supersedes_prior_unknown_after_confirmed_absence(
@@ -372,6 +399,8 @@ def test_journaled_draft_pr_supersedes_prior_unknown_after_confirmed_absence(
     class EmptyRemoteThenCreateRunner(FakeProcessRunner):
         def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
             command_tuple = tuple(command)
+            if command_tuple == ("git", "rev-parse", "HEAD"):
+                return CommandResult(command_tuple, 0, "a" * 40, "")
             if command_tuple == ("git", "branch", "--show-current"):
                 return CommandResult(command_tuple, 0, "issue-222\n", "")
             if command_tuple[:2] == ("gh", "api") and any(

@@ -126,6 +126,9 @@ class CommandResult:
     reported_model: str | None = None
     model_config_snapshot: AgentModelConfigSnapshot | None = None
     usage_observation: dict[str, object] | None = None
+    observed_reply: str | None = None
+    observed_tools: tuple[tuple[str, str], ...] = ()
+    observed_tool_count: int = 0
 
 
 @dataclass(frozen=True)

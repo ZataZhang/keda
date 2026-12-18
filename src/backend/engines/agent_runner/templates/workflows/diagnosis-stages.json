@@ -1,0 +1,17 @@
+{
+  "id": "diagnosis",
+  "revision": "builtin-v2",
+  "trigger": "owned_worktree",
+  "nodes": [
+    {
+      "id": "diagnose",
+      "name": "只读诊断交付失败",
+      "kind": "agent",
+      "capability": "delivery.diagnose",
+      "parameters": {
+        "instructions": "验证失败不等于执行器故障。读取失败命令对应的日志/证据、git diff 与历史尝试，特别是 stdout/stderr 重定向后的证据文件。不得把一次登录失败或超时直接判成人工阻塞。判断根因及是否存在新的可执行修复路径。区分缺少提交请求与真正未完成的行为。以原任务和验收标准为准，核对最近一次有效进展、当前阻塞和已尝试的修复。给出能从现有工作树安全继续的具体操作及验证方法。对结果未知的外部写入先只读核对，避免重复执行。没有新的安全恢复路径时，说明停止原因和仍需确认的证据。\ncontinue：当前执行器有未尝试过的具体修复路径，最多追加一次尝试。此时额外返回 session_strategy 字段，原会话仍有可用上下文时选 resume，反复沿用错误假设或上下文已失效时选 fresh，理由写入 reason；\nswitch：代码或验证命令可修复，但当前执行器反复无效，说明为什么换人可能有效；\nhuman：证据明确需要凭据、权限、外部操作或用户需求决定，说明具体人工动作；\nuncertain：证据不足，明确未知项，不冒充人工阻塞。\n预算耗尽本身不能作为 switch 或 human 的理由。不得放宽验收或绕过验证。"
+      }
+    }
+  ],
+  "edges": []
+}

@@ -836,6 +836,16 @@ function RuntimeTaskRow({
         data-testid="runtime-task-links"
       >
         <RuntimeTaskDependencies task={task} tasks={relatedTasks} showPolicy={false} />
+        {task.published_prd_url ? (
+          <ExternalLinkPill
+            href={task.published_prd_url}
+            label="已发布 PRD"
+            tone="issue"
+            linkTestId="runtime-task-published-prd"
+            copyTestId="runtime-task-published-prd-copy"
+            description="入队时固定的需求版本"
+          />
+        ) : null}
         {issueUrl ? (
           <ExternalLinkPill
             href={issueUrl}

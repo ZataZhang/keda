@@ -31,7 +31,9 @@ from backend.core.use_cases.agent_invocation_tracing import (
     COVERAGE_REASON_STORE_WRITE_FAILED,
     EVENT_INVOCATION_FINISHED,
     EVENT_INVOCATION_STARTED,
+    FAILURE_BALANCE_EXHAUSTED,
     FAILURE_NONZERO_EXIT,
+    FAILURE_QUOTA_LIMIT,
     FAILURE_TIMEOUT,
     INVOCATION_COVERAGE_INCOMPLETE_MARKER,
     INVOCATION_END_MARKER,
@@ -176,6 +178,34 @@ class TestSanitization:
         assert classify_invocation_failure(OSError("boom")) == "os_error"
         assert classify_invocation_failure(RuntimeError("boom")) == "runtime_error"
         assert classify_invocation_failure(ValueError("boom")) == "unknown"
+
+    def test_failure_categories_classify_provider_capacity_into_closed_set(self) -> None:
+        """余额不足与用量上限落入闭集分类，不透出原文且不被工具行干扰。"""
+        balance_exc = subprocess.CalledProcessError(
+            4,
+            ["mcode", "exec", _SECRET_PROMPT],
+            stderr="mcode exec failed: The run failed: insufficient balance (1008).",
+        )
+        assert (
+            classify_invocation_failure(balance_exc, agent_name="mcode")
+            == FAILURE_BALANCE_EXHAUSTED
+        )
+
+        quota_exc = subprocess.CalledProcessError(
+            1,
+            ["mcode", "exec"],
+            output="mcode exec failed: The run failed: 已达到 Token Plan 用量上限 (2056)",
+        )
+        assert classify_invocation_failure(quota_exc, agent_name="mcode") == FAILURE_QUOTA_LIMIT
+
+        tool_noise_exc = subprocess.CalledProcessError(
+            1,
+            ["mcode", "exec"],
+            output="[agent tool] output: mcode exec failed: insufficient balance (1008).",
+        )
+        assert (
+            classify_invocation_failure(tool_noise_exc, agent_name="mcode") == FAILURE_NONZERO_EXIT
+        )
 
     def test_unknown_phase_falls_back_to_unspecified(self) -> None:
         assert resolve_phase_role("totally-made-up") == "unspecified"

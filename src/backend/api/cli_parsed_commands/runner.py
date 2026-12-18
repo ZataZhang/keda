@@ -794,7 +794,7 @@ def run_daemon_command(ctx: ParsedCommandContext) -> int:
 
 
 def run_recover_command(ctx: ParsedCommandContext) -> int:
-    """``kc recover``: resume a failed publish operation for an Issue."""
+    """``kc recover``: 恢复工单执行、发布或监督。"""
     from backend.core.use_cases.recover_publish import (
         PublishRecoveryError,
         PublishRecoveryRequest,
@@ -829,15 +829,18 @@ def run_recover_command(ctx: ParsedCommandContext) -> int:
             content_generator=content_generator,
             repo_id=context.repo_id,
         )
-    except PublishRecoveryError as exc:
+    except (PublishRecoveryError, RuntimeError) as exc:
         logger.error(
-            "Publish recovery failed (category=%s): %s",
-            exc.failure_category,
+            "Issue recovery failed (category=%s): %s",
+            getattr(exc, "failure_category", "ownership"),
             exc,
         )
         return 1
     finally:
         heartbeat.stop()
+    if result.detail:
+        console.print(f"Issue #{result.issue_number} {result.detail} {result.pr_url}".rstrip())
+        return 0
     logger.info(
         "Publish recovered for Issue #%d: %s",
         result.issue_number,
@@ -865,8 +868,10 @@ def run_blocked_continue_command(ctx: ParsedCommandContext) -> int:
         )
     context = contexts[0]
     github_client = _cli.create_github_client(context.repo_path, ctx.process_runner)
+    heartbeat = _start_coordination_heartbeat(ctx, contexts, role="recover")
     try:
         claimed = blocked_continue_issue(
+            run_history_store=_create_run_history_store_or_none(),
             issue_number=ctx.parsed.issue,
             repo_path=context.repo_path,
             repo_id=context.repo_id,
@@ -884,6 +889,8 @@ def run_blocked_continue_command(ctx: ParsedCommandContext) -> int:
         logger.error("blocked-continue failed: %s", exc)
         error_console.print(f"[red]blocked-continue failed:[/] {exc}")
         return 1
+    finally:
+        heartbeat.stop()
 
 
 __all__ = [

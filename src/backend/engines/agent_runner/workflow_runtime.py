@@ -37,6 +37,7 @@ class WorkflowRuntimeContext:
     on_claimed: Callable[[], None] | None = None
     supervision_locked: bool = False
     published_pr: PullRequestContext | None = None
+    recovered_execution_id: str | None = None
 
 
 def restore_workflow_implementation_preset(

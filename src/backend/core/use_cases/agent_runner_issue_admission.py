@@ -32,6 +32,16 @@ def _has_published_direct_pr_handoff(
 
 def _is_issue_admitted(request: RunOnceRequest, issue: IssueSummary) -> bool:
     """在领取或启动 worker 前检查可选资源准入门。"""
+    from backend.core.use_cases.issue_prd_publication import parse_prd_publication_metadata
+
+    try:
+        publication = parse_prd_publication_metadata(issue.body)
+    except ValueError as exc:
+        _logger.warning("Issue #%d 发布凭据无效：%s", issue.number, exc)
+        return False
+    if publication and publication.state != "published":
+        _logger.warning("Issue #%d 发布尚未完成，暂不认领。", issue.number)
+        return False
     if request.issue_admission_check is None or request.issue_admission_check():
         return True
     _logger.warning(

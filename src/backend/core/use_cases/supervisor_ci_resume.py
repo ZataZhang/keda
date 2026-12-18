@@ -76,9 +76,31 @@ class SupervisorCiResume:
             busy = slots.in_flight_issue_numbers()
             if len(busy) >= ceiling:
                 break
-            if issue.number in workflow_issues or issue.number in busy:
+            if issue.number in busy:
                 continue
             try:
+                from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+                from backend.core.use_cases.issue_recovery import failed_supervision_step
+
+                run = create_workflow_run_store().latest_issue_workflow(
+                    self.context.repo_id, issue.number
+                )
+                if (
+                    run
+                    and run.workflow_id == "pr-supervision"
+                    and (
+                        run.state == "needs_reconciliation"
+                        or (run.state == "failed" and issue.number not in workflow_issues)
+                    )
+                ):
+                    if failed_supervision_step(run, automatic=True):
+                        slots.submit(
+                            issue.number,
+                            partial(self._recover_interrupted, issue.number, run.run_id),
+                        )
+                    continue
+                if issue.number in workflow_issues:
+                    continue
                 marker = parse_latest_event_marker(
                     self.github_client.list_issue_comments(issue.number, require_success=True)
                 )
@@ -88,6 +110,27 @@ class SupervisorCiResume:
                 _logger.exception(
                     "Cannot check CI for Issue #%d; retrying next pass.", issue.number
                 )
+
+    def _recover_interrupted(self, number: int, run_id: str) -> int:
+        """自动接续只允许预检时看见的那一轮监督，禁止降级到发布。"""
+        from backend.core.use_cases.recover_publish import (
+            PublishRecoveryRequest,
+            recover_publish_issue,
+        )
+
+        try:
+            recover_publish_issue(
+                request=PublishRecoveryRequest(number, supervision_run_id=run_id),
+                repo_path=self.context.repo_path,
+                config=self.context.config,
+                github_client=self.github_client,
+                process_runner=self.process_runner,
+                repo_id=self.context.repo_id,
+            )
+        except RuntimeError as exc:
+            _logger.info("Issue #%d 暂未恢复监督：%s", number, exc)
+            return 1
+        return 0
 
     def _resume(self, number: int, marker: ReviewEventMarker) -> int:
         """锁内重新核实权限、事件、开放 PR 与本机工作树，禁止用旧结果批准新提交。"""

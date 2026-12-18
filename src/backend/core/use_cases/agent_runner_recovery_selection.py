@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
+from backend.core.shared.models.agent_runner import IssueSummary
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid
 from backend.core.use_cases.agent_runner_direct_pr_label import (
@@ -170,3 +171,30 @@ def admit_claimed_selection(
             decision.direct_pr_label,
             claim_comment_id=claim_comment_id,
         )
+
+
+def adopt_fresh_issue_snapshot(
+    fresh_issue: IssueSummary,
+    previous_issue: IssueSummary,
+) -> IssueSummary:
+    """采用认领后的新鲜 Issue 快照，但保留随 Issue 流动的本地覆盖字段。
+
+    fresh 读取的目的是刷新标签 / 状态 / 正文，**不是**丢掉本地附加的覆盖：
+    PRD 级 ``lifecycle_agents`` / ``lifecycle_presets`` 覆盖与一次性显式执行器
+    覆盖（Console「换执行器续跑」）都随 Issue 流动。直接整体赋值会让 review /
+    supervisor / verifier 这类按覆盖字段选执行器的阶段静默丢绑定——一次性覆盖
+    尤其致命：用户选的执行器会被阶段预设绑定遮蔽，等于没选。
+
+    Args:
+        fresh_issue: 认领后从 GitHub fresh 读取的 Issue 快照。
+        previous_issue: 认领前携带本地覆盖字段的 Issue。
+
+    Returns:
+        带新鲜标签 / 状态、且保留本地覆盖字段的 Issue。
+    """
+    return replace(
+        fresh_issue,
+        lifecycle_overrides=previous_issue.lifecycle_overrides,
+        lifecycle_preset_overrides=previous_issue.lifecycle_preset_overrides,
+        explicit_executor_overrides=previous_issue.explicit_executor_overrides,
+    )

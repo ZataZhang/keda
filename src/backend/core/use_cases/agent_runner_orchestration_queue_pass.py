@@ -8,6 +8,7 @@ from functools import partial
 
 from backend.core.shared.interfaces.runner_live_view import NoOpRunnerLiveView
 from backend.core.use_cases import agent_runner_orchestration_runtime as runtime
+from backend.core.use_cases.agent_runner_claim_lease import can_resume_running_issue
 from backend.core.use_cases.agent_runner_batch_aggregate_queue import (
     AggregateQueueCompletionRequest,
     check_aggregate_candidate_shortfall,
@@ -37,8 +38,7 @@ from backend.core.use_cases.agent_runner_orchestration_models import (
     RunOnceRequest,
 )
 from backend.core.use_cases.agent_runner_orchestration_routing import (
-    _IssueRoutingContext,
-    _mirror_to_console,
+    issue_routing_context,
     _process_routed_issue,
 )
 from backend.core.use_cases.agent_runner_workflow import issue_matches_claim_authors
@@ -130,7 +130,6 @@ def run_queue_pass(request: RunOnceRequest) -> int:
     max_issues = request.max_issues
     github_client = request.github_client
     process_runner = request.process_runner
-    content_generator = request.content_generator
     run_history_store = request.run_history_store
     run_trigger = request.run_trigger
     repo_id = request.repo_id
@@ -362,6 +361,9 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                         fallback_exc,
                     )
                     running_candidates = []
+        from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
+
+        heartbeat = active_coordination_heartbeat()
         for issue in running_candidates:
             if issue.number in excluded_issue_numbers:
                 continue
@@ -371,6 +373,21 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                 continue
             if len(issues_to_process) >= effective_max_issues:
                 break
+            if _self_fence_waiting_for_lease(effective_repo_id, issue.number):
+                _logger.info(
+                    "Skipping Issue #%d: self-fenced claim is waiting for the full lease to expire.",
+                    issue.number,
+                )
+                continue
+            if heartbeat is not None and target_issue_summary is None:
+                try:
+                    if config.labels.human_review in issue.labels or not can_resume_running_issue(
+                        github_client, issue.number, heartbeat.machine_id
+                    ):
+                        continue
+                except Exception as exc:  # noqa: BLE001 - 归属不明时仅推迟当前任务。
+                    _logger.warning("Cannot verify running Issue #%d: %s", issue.number, exc)
+                    continue
             if runtime._has_published_direct_pr_handoff(github_client, issue):
                 issues_to_process.append((issue, "direct_pr_cleanup"))
                 continue
@@ -514,39 +531,13 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                     )
         return 0
 
-    process_kwargs = {
-        "repo_path": repo_path,
-        "config": config,
-        "agent": agent,
-        "content_generator": content_generator,
-        "run_history_store": run_history_store,
-        "loop_state_store": request.loop_state_store,
-        "run_trigger": run_trigger,
-        "effective_repo_id": effective_repo_id,
-        "publish_stage": request.publish_stage,
-        "prd_target": request.prd_target,
-        "takeover_requested": request.takeover_requested,
-        "aggregate_pr": request.aggregate_pr,
-    }
-
     # 串行（并行上限 1）时只有一个 Issue 在跑，它的输出同时镜像到启动终端；每个
     # Issue 的可见输出都落到 ``logs/agent-runner/issues/<repo_id>/`` 下的 per-Issue
     # 文件，行首带 ``[HH:MM:SS]``（Issue #223）。并行时输出分流到实时看板的独立列，
     # 互不交错。观测上下文绑在 contextvar 上，每个线程的调用身份天然隔离。
     is_serial = concurrency <= 1
     active_view = NoOpRunnerLiveView() if is_serial else (output_view or NoOpRunnerLiveView())
-    routing = _IssueRoutingContext(
-        effective_repo_id=effective_repo_id,
-        log_base=request.log_base or repo_path / "logs",
-        output_view=active_view,
-        console_sink=_mirror_to_console if is_serial else None,
-        github_client=github_client,
-        process_runner=process_runner,
-        run_history_store=run_history_store,
-        progress_callback=request.progress_callback,
-        process_kwargs=process_kwargs,
-        request=request,
-    )
+    routing = issue_routing_context(request, active_view, mirror=is_serial)
     process_routed = partial(_process_routed_issue, routing=routing)
 
     # daemon 补位模式：提交到常驻执行名单后立即返回，下一次轮询再清理与补位。
@@ -571,3 +562,13 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             exit_codes=tuple(results),
         )
     )
+
+
+def _self_fence_waiting_for_lease(repo_id: str, issue_number: int) -> bool:
+    """本机已自停但完整租期未核销时，禁止运行中的 Issue 被提前接手。"""
+    from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
+
+    heartbeat = active_coordination_heartbeat()
+    if heartbeat is None:
+        return False
+    return heartbeat.exited_self_fence(repo_id=repo_id, issue_number=issue_number) is not None

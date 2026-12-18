@@ -25,10 +25,12 @@ from backend.infrastructure.config.agent_runner_repository_settings import (
     logger as logger,
 )
 from backend.infrastructure.config.agent_runner_settings_models import (
+    AgentRunnerAgentCapacityRulesSettings as AgentRunnerAgentCapacityRulesSettings,
     AgentRunnerAgentProfileSettings as AgentRunnerAgentProfileSettings,
     AgentRunnerAgentSettings as AgentRunnerAgentSettings,
     AgentRunnerAutopilotSettings as AgentRunnerAutopilotSettings,
     AgentRunnerBacklogSettings as AgentRunnerBacklogSettings,
+    AgentRunnerPrdSettings as AgentRunnerPrdSettings,
     AgentRunnerConsoleSettings as AgentRunnerConsoleSettings,
     AgentRunnerDaemonSettings as AgentRunnerDaemonSettings,
     AgentRunnerDeliberationProfileSettings as AgentRunnerDeliberationProfileSettings,
@@ -59,10 +61,12 @@ from backend.infrastructure.config.agent_runner_settings_models import (
 )
 
 __all__ = (
+    "AgentRunnerAgentCapacityRulesSettings",
     "AgentRunnerAgentProfileSettings",
     "AgentRunnerAgentSettings",
     "AgentRunnerAutopilotSettings",
     "AgentRunnerBacklogSettings",
+    "AgentRunnerPrdSettings",
     "AgentRunnerConsoleSettings",
     "AgentRunnerDaemonSettings",
     "AgentRunnerDeliberationProfileSettings",

@@ -14,6 +14,8 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.models.agent_runner import IssueSummary
 from backend.core.shared.models.pull_request_url import parse_pull_request_number
+from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_dependencies import parse_direct_pr_marker
 
 _ROUND_MARKER = re.compile(r"<!-- kc:direct-pr-round (\{[^\n]*\}) -->")
@@ -22,6 +24,17 @@ _RUNNER_OPERATION_MARKER = re.compile(r"\n\n<!-- kc:runner-operation id=[0-9a-f]
 
 class DirectPrRoundError(RuntimeError):
     """无法证明本轮发布关联时保留标签，拒绝创建或完整成功。"""
+
+
+def _reraise_claim_lease_lost(exc: BaseException) -> None:
+    """失权沿原因链原样抛出，普通格式错误和网络错误仍由调用方包装。"""
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        if isinstance(current, ClaimLeaseLost):
+            raise current
+        seen.add(id(current))
+        current = current.__cause__
 
 
 @dataclass(frozen=True)
@@ -101,12 +114,15 @@ def read_direct_pr_round(github_client: IGitHubClient, issue: IssueSummary) -> D
     """
     try:
         entries = github_client.list_issue_comment_entries(
-            issue.number, trusted_only=True, body_contains="<!-- kc:direct-pr-round "
+            issue.number,
+            trusted_only=True,
+            body_contains="<!-- kc:direct-pr-round ",
+            require_success=True,
         )
         for comment_id, comment_body in reversed(entries):
             matched = _ROUND_MARKER.search(comment_body)
             if not matched:
-                continue
+                raise ValueError("malformed Direct PR checkpoint")
             payload = json.loads(matched.group(1))
             if (
                 payload.pop("version") != 1
@@ -136,10 +152,19 @@ def read_direct_pr_round(github_client: IGitHubClient, issue: IssueSummary) -> D
                 or (record.pr_url is not None and not isinstance(record.pr_url, str))
             ):
                 raise ValueError("publication checkpoint has invalid identity or checkpoint fields")
+            has_candidate = bool(record.branch and record.head and record.prior_pr_absent)
+            if (
+                bool(record.branch or record.head or record.prior_pr_absent) != has_candidate
+                or (record.abandoned and has_candidate)
+                or (record.pr_url is not None and (not has_candidate or not record.pr_url))
+                or (record.handoff_complete and not record.pr_url)
+            ):
+                raise ValueError("inconsistent Direct PR publication checkpoint")
             return record
     except (GitHubApiRateLimitError, GitHubApiUnavailableError):
         raise
     except Exception as exc:
+        _reraise_claim_lease_lost(exc)
         raise DirectPrRoundError(
             f"Cannot read Direct PR checkpoint for Issue #{issue.number}: {exc}"
         ) from exc
@@ -184,6 +209,9 @@ def save_direct_pr_selection(
             raise ValueError("written publication checkpoint was not visible")
         return persisted
     except Exception as exc:
+        _reraise_claim_lease_lost(exc)
+        # 写入期间心跳可能已经自停。这时要交出失权，而不是把超时或拒绝包成普通直发错误。
+        assert_active_runner_claim_owned()
         raise DirectPrRoundError(
             f"Cannot persist Direct PR choice for Issue #{issue.number}: {exc}"
         ) from exc
@@ -195,7 +223,10 @@ def _save_round(github_client: IGitHubClient, record: DirectPrRound) -> DirectPr
         expected_body = _round_body(record)
         github_client.edit_issue_comment(record.comment_id, expected_body)
         entries = github_client.list_issue_comment_entries(
-            record.issue, trusted_only=True, body_contains="<!-- kc:direct-pr-round "
+            record.issue,
+            trusted_only=True,
+            body_contains="<!-- kc:direct-pr-round ",
+            require_success=True,
         )
         persisted_body = next(
             (body for comment_id, body in entries if comment_id == record.comment_id), None
@@ -205,6 +236,8 @@ def _save_round(github_client: IGitHubClient, record: DirectPrRound) -> DirectPr
         if persisted_body != expected_body:
             raise ValueError("updated publication checkpoint was not visible")
     except Exception as exc:
+        _reraise_claim_lease_lost(exc)
+        assert_active_runner_claim_owned()
         raise DirectPrRoundError(f"Cannot update Direct PR round {record.round}: {exc}") from exc
     return record
 
@@ -237,6 +270,7 @@ def lookup_associated_direct_pr(
         context = github_client.get_pull_request_context(candidate.branch, require_success=True)
         existing_url = github_client.find_open_pr_by_head(candidate.branch)
     except Exception as exc:
+        _reraise_claim_lease_lost(exc)
         raise DirectPrRoundError(f"Cannot confirm Direct PR publication: {exc}") from exc
     if context is None:
         if existing_url is not None or record.pr_url is not None:
@@ -331,6 +365,7 @@ def prepare_direct_pr_publication(
         )
         previous_url = github_client.find_open_pr_by_head(candidate.branch)
     except Exception as exc:
+        _reraise_claim_lease_lost(exc)
         raise DirectPrRoundError(f"Cannot establish absence of a previous PR: {exc}") from exc
     if previous_context is not None or previous_url is not None:
         raise DirectPrRoundError(

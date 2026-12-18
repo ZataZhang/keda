@@ -225,6 +225,7 @@ __all__ = ["JsonWorkflowDefinitionRepository"]
 DELIVERY_STEP_NAMES = (
     "delivery",
     "commit",
+    "diagnosis",
     "publication",
     "discussion",
     "validation",

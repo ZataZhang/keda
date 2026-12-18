@@ -20,8 +20,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { explainImpactStatus } from "@/components/backlog/prd-progress-strip";
 import { fetchLifecycleSettings } from "@/lib/api/lifecycleSettings";
 import { fetchPrdProgress } from "@/lib/api/backlog";
-import { refreshIssueSnapshot } from "@/lib/api/agentRunner";
-import { toast } from "sonner";
 import { openExternalUrl } from "@/lib/open-external";
 import type {
   BacklogPrdProgress,
@@ -287,6 +285,7 @@ interface RuntimeTaskDetailProps {
   /** 当前选中任务。 */
   task: RuntimeTaskEntry;
   /** 用户选择新执行器后请求后端按该生命周期阶段续跑。 */
+  onRecover?: () => void;
   onRetryWithExecutor?: (stage: string, executor: string) => void;
   /** 阶段执行器续跑请求是否正在提交。 */
   retryPending?: boolean;
@@ -304,6 +303,7 @@ interface RuntimeTaskDetailProps {
  */
 export function RuntimeTaskDetail({
   task,
+  onRecover,
   onRetryWithExecutor,
   retryPending = false,
   executorSwitchQueued = null,
@@ -318,24 +318,6 @@ export function RuntimeTaskDetail({
   const identity = `${task.repo_display_name ?? task.repo_id}#${task.issue_number}`;
   const issueUrl = task.issue_url;
   const prUrl = task.pr_url;
-  const [issueRefreshPending, setIssueRefreshPending] = useState(false);
-  const [issueRefreshError, setIssueRefreshError] = useState<string | null>(null);
-
-  /** 按仓库与 Issue 身份定向刷新远端状态。 */
-  async function refreshCurrentIssue() {
-    setIssueRefreshPending(true);
-    setIssueRefreshError(null);
-    try {
-      await refreshIssueSnapshot(task.repo_id, task.issue_number);
-      toast.success(`Issue #${task.issue_number} 已同步`);
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "单条同步失败。";
-      setIssueRefreshError(message);
-      toast.error(`单条同步失败：${message}`);
-    } finally {
-      setIssueRefreshPending(false);
-    }
-  }
 
   /** 读取该阶段可切换且尚未失败过的执行器。 */
   async function openExecutorChooser() {
@@ -371,12 +353,6 @@ export function RuntimeTaskDetail({
     <div className={cn("flex min-h-0 flex-col gap-3", className)} data-testid="runtime-task-detail">
       <Card data-testid="runtime-task-current">
         <CardHeader className="pb-2">
-          <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" disabled={issueRefreshPending} data-testid="dashboard-refresh-selected-issue" onClick={() => void refreshCurrentIssue()}>
-              {issueRefreshPending ? "同步中…" : "同步此任务"}
-            </Button>
-            {issueRefreshError ? <span role="alert" className="text-xs text-red-600">同步失败，保留上次数据：{issueRefreshError}</span> : null}
-          </div>
           <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
             <Badge variant={presentation.variant}>{presentation.label}</Badge>
             <RuntimeTaskExecutor task={task} />
@@ -445,6 +421,16 @@ export function RuntimeTaskDetail({
           <RuntimeTaskObservation task={task} showLastOutcome={false} />
           <RuntimeTaskMemorySnapshot task={task} />
           <RuntimeTaskDependencies task={task} />
+          {onRecover && !task.sync_error &&
+            (task.status === "running" || task.status === "failed" || task.waiting_reason === "claim_sync") ? (
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="outline" disabled={retryPending} onClick={onRecover}
+                  data-testid="runtime-task-recover">
+                  {retryPending ? "处理中…" : "恢复任务"}
+                </Button>
+                <span className="text-muted-foreground">先核对执行权，已有执行者时不会重复启动。</span>
+              </div>
+            ) : null}
           {task.status === "failed" && task.failure_stage && onRetryWithExecutor ? (
             <div className="rounded-md border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950">
               <p className="text-sm text-amber-900 dark:text-amber-100">

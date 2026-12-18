@@ -87,15 +87,16 @@ export function IssueActionBar({
 }) {
   const isFailed = issue.primary_label.includes("failed")
   const isBlocked = issue.primary_label.includes("blocked")
-  if (!isFailed && !isBlocked) return null
+  const inProgress = /(?:running|supervising)$/.test(issue.primary_label)
+  if (!isFailed && !isBlocked && !inProgress) return null
   return (
     <div className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-800 dark:bg-amber-950">
       <span className="text-xs text-amber-800 dark:text-amber-200">
-        {isFailed
+        {inProgress ? "恢复前将核对执行权和原任务进度。" : isFailed
           ? "该 Issue 处于 failed 状态，可重试（label 翻转回 ready）或恢复发布。"
           : "该 Issue 处于 blocked 状态，可继续（启动 blocked-continue 进程）。"}
       </span>
-      <Button
+      {!inProgress && <Button
         size="sm"
         variant="outline"
         className="ml-auto"
@@ -104,8 +105,8 @@ export function IssueActionBar({
         onClick={() => onAction(isFailed ? "retry_failed" : "blocked_continue")}
       >
         {pending ? "执行中…" : isFailed ? "重试" : "继续"}
-      </Button>
-      {isFailed ? (
+      </Button>}
+      {isFailed || inProgress ? (
         <Button
           size="sm"
           variant="outline"
@@ -113,7 +114,7 @@ export function IssueActionBar({
           data-testid="issue-recover-publish"
           onClick={() => onAction("recover_failed_publish")}
         >
-          {pending ? "执行中…" : "恢复发布"}
+          {pending ? "执行中…" : "恢复任务"}
         </Button>
       ) : null}
     </div>

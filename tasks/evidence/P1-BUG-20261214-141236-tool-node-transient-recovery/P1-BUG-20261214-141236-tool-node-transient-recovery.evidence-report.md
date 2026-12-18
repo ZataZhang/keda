@@ -24,3 +24,12 @@
 已证明的范围为 §7.6 的三项隔离真实入口场景及各自负控；第三方 GitHub/Agent 响应由状态化替身模拟。尚未证明完整时间边界矩阵、声明未覆盖工具、错误 head 与重复请求的独立反例、并发认领和截止时间断言。未运行独立 verifier，状态保持 `INCONCLUSIVE`；当前执行环境没有可调用的 verifier 入口。PRD 所有验收项仍未勾选，不能据此声称已验收。
 
 RV 输出记录 `HEAD` 与工作树差异摘要。证据文件由门禁最后重采；在最终报告/PRD内容稳定后需再次复采，以使摘要对应最终树。历史 runner 错误曾使用当前仓库造成 daemon 冲突和 closed Issue；当前脚本锁定本工作树 `.venv/bin/kc`，在临时 HOME、Git 仓库、bare remote 与 SQLite 中执行，未复用主仓库状态。
+
+## 2026-12-18 接管后复验
+
+合入主线 f96bd8e7 后使用隔离仓库、真实 kc CLI、daemon、SQLite 和 Git bare remote 复测。GitHub 与 Agent 由有状态替身提供。旧版独立验证的 RED 针对 8b0f2351，以下为修复后的本地复验，未补录视频或声明独立验证通过。
+
+- rv-1 评论读取超时后本地登记等待，重启后重新取得认领并完成同一次交接。提交 9269da68457422dc999d82b1c88ceb44d3122c25，前后均为 1 个 PR，1 次创建请求、1 次 Agent 调用。旧分类器负控得到 semantic_rejected 且没有续跑时间。交接窗口中断重启也通过。
+- rv-2 重试预算 1 时同一执行先失败后成功，仅创建 1 个 PR。预算 0 时仅失败一次，未创建 PR。
+- rv-3 六个独立场景均仅发送 1 次创建。匹配时成功并确认。冲突、不可读及外部推送改变 PR 提交时均进入 needs_reconciliation，创建记录保持 unknown。权限拒绝与失去认领时停止，均未确认。错误提交反例执行 ID 为 2f3a77ff-b34b-4ed8-8ff7-a8362ac2e1a1。
+- 持久回归用例见 tests/test_draft_pr_reconciliation.py、tests/test_github_client.py 和 tests/test_runner_recovery_regressions.py。覆盖本地和远端一起前进、缺失提交、旧操作身份、确认远端不存在后才补发及真实失权。

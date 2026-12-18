@@ -60,6 +60,14 @@ def _failure():
 @pytest.mark.parametrize("action", diagnosis.RECOVERY_ACTIONS)
 def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypatch, action):
     """替换传输而保留真实提示词、模型路由与响应解析，字段来自消费契约。"""
+    from backend.core.use_cases import agent_runner_factory
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+    store = SqliteWorkflowRunStore(request_context.worktree_path / "diagnosis.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    graph = agent_runner_factory.load_delivery_steps("diagnosis").model_copy(deep=True)
+    graph.nodes[0].parameters["instructions"] += " 核对独立场景记录。"
+    monkeypatch.setattr(agent_runner_factory, "load_delivery_steps", lambda name: graph)
     observed = []
     monkeypatch.setattr(
         diagnosis,
@@ -71,6 +79,8 @@ def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypat
         observed.append(kwargs)
         assert cwd == request_context.worktree_path
         assert "rv-4-green.txt" in prompt
+        assert graph.nodes[0].parameters["instructions"] in prompt
+        assert "核对独立场景记录" in prompt
         assert "Dashboard" in prompt
         assert all(key in prompt for key in diagnosis.RECOVERY_FIELDS)
         assert all(value in prompt for value in diagnosis.RECOVERY_ACTIONS)
@@ -85,6 +95,10 @@ def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypat
     monkeypatch.setattr(invocation, "run_agent_with_prompt", respond)
     decision = diagnosis.diagnose_delivery_recovery(request_context, _failure())
     assert decision.action == action
+    (run,) = store.list_runs()
+    assert run.workflow_id == "diagnosis"
+    assert run.frozen_definition.nodes == graph.nodes
+    assert store.list_executions(run.run_id)[0].result == action
     assert observed[0]["profile"] == "generate"
     assert observed[0]["invocation_phase"] == "supervisor"
     assert observed[0]["timeout_seconds"] > 0
@@ -168,7 +182,8 @@ def test_continue_is_one_attempt_with_original_gates(request_context, monkeypatc
     assert requests[-1].publish_stage == request_context.publish_stage
     assert "Recovery checklist:" in requests[-1].prompt_override
     assert "fresh evidence" in requests[-1].prompt_override
-    assert "repair login assertion" in requests[-1].prompt_override
+    assert requests[-1].prompt_override.count("repair login assertion") == 1
+    assert requests[-1].resume_session_id is None
     assert "Dashboard" in requests[-1].prompt_override
 
 
@@ -395,3 +410,51 @@ def test_parse_recovery_decision_uses_last_valid_object_and_ignores_noise():
     decision = diagnosis.parse_recovery_decision(raw_output)
     assert decision.action == "human"
     assert decision.evidence == "auth.log:12"
+
+
+@pytest.mark.parametrize(
+    ("strategy", "issue_number", "consumed", "expected"),
+    [
+        ("resume", 182, 0, "latest"),
+        ("resume", 99, 0, None),
+        ("resume", 182, 1, None),
+        ("fresh", 182, 0, None),
+    ],
+)
+def test_continue_rechecks_current_session(
+    request_context, monkeypatch, strategy, issue_number, consumed, expected
+):
+    """追加轮仅可使用原执行结束时仍有资格的最新会话。"""
+    from backend.core.use_cases.agent_runner_session_store import (
+        AgentSessionScope,
+        save_agent_session_record,
+    )
+
+    decision = diagnosis.parse_recovery_decision(
+        json.dumps(
+            {
+                "action": "continue",
+                "reason": "new evidence",
+                "evidence": "run.log",
+                "next_action": "check result",
+                "session_strategy": strategy,
+            }
+        )
+    )
+    monkeypatch.setattr(diagnosis, "diagnose_delivery_recovery", lambda *_: decision)
+
+    def execute(current):
+        if current.prompt_override is None:
+            save_agent_session_record(
+                current.worktree_path,
+                agent_name=current.selected_agent,
+                session_id="latest",
+                scope=AgentSessionScope(issue_number=issue_number),
+                timeout_resume_count=consumed,
+            )
+            raise _failure()
+        assert current.resume_session_id == expected
+        assert current.prompt_override.count("[kc-recovery-decision]") == 1
+        return AgentCommitResult([], [])
+
+    diagnosis.execute_with_recovery_diagnosis(request_context, execute)

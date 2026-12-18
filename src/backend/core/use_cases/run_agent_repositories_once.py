@@ -12,8 +12,8 @@ from backend.core.shared.interfaces.agent_runner import (
     IGitHubClient,
     IProcessRunner,
 )
-from backend.core.shared.interfaces.runner_console import IRunHistoryStore
 from backend.core.shared.interfaces.loop_scheduler import ILoopStateStore
+from backend.core.shared.interfaces.runner_console import IRunHistoryStore
 from backend.core.shared.models.agent_runner import RepositoryRunContext
 from backend.core.shared.models.agent_runner_progress import RunProgressEvent
 from backend.core.shared.models.publish_stage import PublishStage
@@ -239,11 +239,14 @@ def process_resumable_workflows(
         create_workflow_execution_service,
         create_workflow_run_store,
     )
+    from backend.core.use_cases.delivery_continuation import ORPHANED_DELIVERY, interrupted_delivery
 
     workflow_store = create_workflow_run_store()
     active_runs = workflow_store.list_active_runs(context.repo_id)
     direct_handoff_recovery_issues: set[int] = set()
     for active_run in active_runs:
+        if getattr(active_run, "is_supervision_child", False):
+            continue
         if active_run.state is WorkflowRunState.NEEDS_RECONCILIATION:
             if active_run.issue_number is not None:
                 try:
@@ -272,10 +275,18 @@ def process_resumable_workflows(
             ]
             if running:
                 # 仅在原进程的运行认领已失效时接手标记，不能重放不确定的外部动作。
-                if getattr(
-                    active_run, "selection_source", None
-                ) == "builtin_default" and workflow_store.claim_run(active_run.run_id):
+                from backend.core.use_cases.issue_recovery import ORPHANED_SUPERVISION
+
+                source = getattr(active_run, "selection_source", None)
+                standalone = (
+                    source == "publication_recovery" and active_run.workflow_id == "pr-supervision"
+                )
+                if (source == "builtin_default" or standalone) and workflow_store.claim_run(
+                    active_run.run_id
+                ):
                     try:
+                        if workflow_store.get_run(active_run.run_id) != active_run:
+                            continue
                         attempts = workflow_store.list_attempts(active_run.run_id)
                         for step in running:
                             attempt_id = next(
@@ -289,12 +300,17 @@ def process_resumable_workflows(
                             )
                             workflow_store.mark_needs_reconciliation(
                                 step.execution_id,
-                                "原执行进程已退出，请核对工作树及远端操作。",
+                                ORPHANED_SUPERVISION if standalone else ORPHANED_DELIVERY,
                                 attempt_id=attempt_id,
                             )
                     finally:
                         workflow_store.release_run(active_run.run_id)
                 continue
+        if getattr(
+            active_run, "selection_source", None
+        ) == "builtin_default" and active_run.trigger_inputs.get("parent_run_id"):
+            # 只有父节点能恢复子图使用的工作树、执行器和发布绑定。
+            continue
         try:
             workflow_runtime = WorkflowRuntimeContext(
                 repository_id=context.repo_id,
@@ -318,9 +334,12 @@ def process_resumable_workflows(
             )
         except Exception:  # noqa: BLE001 - 单条运行失败时，其余工作流仍可调度。
             _logger.exception("Could not dispatch workflow run %s.", active_run.run_id)
-    return frozenset(
-        active_run.issue_number
-        for active_run in active_runs
-        if active_run.issue_number is not None
-        and active_run.issue_number not in direct_handoff_recovery_issues
-    )
+    protected = {run.issue_number for run in active_runs if run.issue_number is not None}
+    for active_run in active_runs:
+        if getattr(active_run, "workflow_id", None) != "delivery" or not active_run.issue_number:
+            continue
+        current = workflow_store.get_run(active_run.run_id)
+        if current and interrupted_delivery(workflow_store, current):
+            # 仅放行到已有失联对账和仲裁入口；原运行仍占用工单，不能创建新图。
+            protected.discard(active_run.issue_number)
+    return frozenset(protected - direct_handoff_recovery_issues)

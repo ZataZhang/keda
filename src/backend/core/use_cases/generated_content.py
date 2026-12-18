@@ -526,6 +526,7 @@ def _run_content_generator(
             requested_reasoning_effort=(
                 model_selection.reasoning_effort if model_selection is not None else None
             ),
+            prompt_text=prompt,
         )
     )
     try:

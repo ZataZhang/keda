@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -127,8 +128,11 @@ def test_concurrent_entry_points_retain_one_process_heartbeat(tmp_path: Path) ->
     assert active_coordination_heartbeat() is None
 
 
-def test_half_ttl_self_fence_does_not_start_another_renewal(tmp_path: Path) -> None:
-    """连续半个 TTL 没有续期成功后，先自停而不再发送一次租约请求。"""
+@pytest.fixture
+def tracked_renewal(
+    tmp_path: Path,
+) -> Iterator[tuple[CoordinationHeartbeat, FailingRenewalClient, RegisteredAttemptRunner]]:
+    """登记带子进程的租约，读归属走原逻辑，编辑请求只记录次数。"""
     repo_path = tmp_path.resolve()
     config = AppConfig(daemon=DaemonConfig(presence_enabled=False, lease_ttl_seconds=120))
     repository_context = RepositoryRunContext("repo", "Repository", repo_path, config)
@@ -170,17 +174,58 @@ def test_half_ttl_self_fence_does_not_start_another_renewal(tmp_path: Path) -> N
             attempt_key="attempt-42",
             worktree_path=repo_path,
         )
-        claim = heartbeat._claims[("repo", 42)]
-        claim.last_renewed_monotonic = time.monotonic() - 61
-        claim.last_renewal_attempt_monotonic = time.monotonic() - 61
-
-        heartbeat._renew_if_due(claim, time.monotonic())
-
-        assert heartbeat.claim_was_lost(issue_number=42, worktree_path=repo_path)
-        assert runner.cancelled == ["attempt-42"]
-        assert client.renewal_attempts == 0
+        yield heartbeat, client, runner
     finally:
         heartbeat.stop()
+
+
+def test_half_ttl_self_fence_does_not_start_another_renewal(
+    tmp_path: Path, tracked_renewal: tuple
+) -> None:
+    """连续半个 TTL 没有续期成功后，先自停而不再发送一次租约请求。"""
+    repo_path = tmp_path.resolve()
+    heartbeat, client, runner = tracked_renewal
+    claim = heartbeat._claims[("repo", 42)]
+    claim.last_renewed_monotonic = time.monotonic() - 61
+    claim.last_renewal_attempt_monotonic = time.monotonic() - 61
+    heartbeat._renew_if_due(claim, time.monotonic())
+    assert heartbeat.claim_was_lost(issue_number=42, worktree_path=repo_path)
+    assert runner.cancelled == ["attempt-42"]
+    assert client.renewal_attempts == 0
+
+
+@pytest.mark.parametrize("event", ["transfer", "invalid", "slow", "retry"])
+def test_renewal_rechecks_authority_and_elapsed_time(
+    tracked_renewal: tuple, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """读取归属、等待超时和一次失败后的每个心跳均不能直接触发写入。"""
+    heartbeat, client, runner = tracked_renewal
+    claim = heartbeat._claims[("repo", 42)]
+    initial = claim.last_renewed_monotonic
+    if event == "transfer":
+        client.comment_issue(42, claim.body.replace("machine-b", "machine-c"))
+    elif event == "invalid":
+        client.comment_issue(42, "<!-- kc:claim damaged -->")
+    elif event == "slow":
+        original = client.list_issue_comment_records
+
+        def read_after_sleep(*args: object, **kwargs: object) -> list:
+            claim.last_renewed_at -= timedelta(seconds=61)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(client, "list_issue_comment_records", read_after_sleep)
+    else:
+        claim.last_renewed_at -= timedelta(seconds=13)
+
+    heartbeat._renew_if_due(claim, initial + 13)
+    assert client.renewal_attempts == int(event == "retry")
+    assert claim.lost is (event == "slow")
+    assert runner.cancelled == (["attempt-42"] if event == "slow" else [])
+    if event == "retry":
+        heartbeat._renew_if_due(claim, initial + 14)
+        assert client.renewal_attempts == 1
+        heartbeat._renew_if_due(claim, initial + 26)
+        assert client.renewal_attempts == 2
 
 
 def test_publish_fence_fails_closed_when_the_claim_is_not_registered(tmp_path: Path) -> None:
@@ -379,3 +424,65 @@ def test_claim_self_fences_on_wall_clock_elapsed_during_sleep(
 
     assert tracked_claim.lost is True
     assert runner.cancelled == ["attempt-sleep-1"]
+
+
+def test_exited_self_fence_waits_for_an_empty_slot(tmp_path: Path) -> None:
+    """自停事实只在执行槽和子任务都清空后才给对账，普通释放不会留下。"""
+    repository_path = tmp_path.resolve()
+    config = AppConfig(daemon=DaemonConfig(presence_enabled=False, lease_ttl_seconds=120))
+    repository_context = RepositoryRunContext("repo", "Repository", repository_path, config)
+    client = FakeGitHubClient()
+    client.repo_path = repository_path
+    runner = RegisteredAttemptRunner()
+    heartbeat = CoordinationHeartbeat(
+        contexts=[repository_context],
+        machine_identity=MachineIdentity("machine-fence", datetime.now(timezone.utc)),
+        version="1.2.3",
+        role="run",
+        github_client_factory=lambda _repo_path: client,
+        lease_client_factory=lambda _repo_path: client,
+    )
+    bid = ClaimBid(9, "host-fence", 321, datetime.now(timezone.utc), "claude")
+    heartbeat.start()
+    try:
+        heartbeat.register_claim(
+            github_client=client,
+            issue_number=9,
+            bid=bid,
+            body="claim",
+            ttl_seconds=120,
+            config=config,
+        )
+        heartbeat.register_attempt(
+            config=config,
+            issue_number=9,
+            process_runner=runner,  # type: ignore[arg-type]
+            attempt_key="attempt-9",
+            worktree_path=repository_path,
+        )
+        claim = heartbeat._claims[("repo", 9)]
+        heartbeat._mark_claim_lost(claim, 60.0)
+        heartbeat.release_claim(github_client=client, issue_number=9)
+        assert heartbeat.exited_self_fence(repo_id="repo", issue_number=9) is None
+        heartbeat.unregister_attempt(
+            config=config,
+            issue_number=9,
+            attempt_key="attempt-9",
+            worktree_path=repository_path,
+        )
+        fence = heartbeat.exited_self_fence(repo_id="repo", issue_number=9)
+        assert fence is not None
+        assert fence.comment_id == 9
+        heartbeat.register_claim(
+            github_client=client,
+            issue_number=9,
+            bid=ClaimBid(10, "host-fence", 321, datetime.now(timezone.utc), "claude"),
+            body="next",
+            ttl_seconds=120,
+            config=config,
+        )
+        assert heartbeat.exited_self_fence(repo_id="repo", issue_number=9) is None
+        heartbeat.release_claim(github_client=client, issue_number=9)
+        assert heartbeat.exited_self_fence(repo_id="repo", issue_number=9) is None
+    finally:
+        heartbeat.stop()

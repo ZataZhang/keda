@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -77,16 +76,16 @@ from backend.core.use_cases.agent_runner_prd_activity import (
     PrdActivityConflictError,
     PrdActivityLease,
 )
-from backend.core.use_cases.agent_runner_recovery_policy import classify_recovery_failure
+from backend.core.use_cases.agent_runner_recovery_policy import classify_recovery_failure, has_cause
 from backend.core.use_cases.agent_runner_recovery_report import (
     _local_recovery_report_path,
     _write_recovery_report,
 )
 from backend.core.use_cases.agent_runner_validation_gate import process_validation_gate
 from backend.core.use_cases.agent_runner_workflow import (
-    claim_blocked_issue,
     transition_issue_workflow_state,
 )
+from backend.core.use_cases.agent_invocation_tracing import active_invocation_trace_context
 from backend.core.use_cases.agent_runner_worktree_probe import (
     _has_existing_local_commit_ready_for_publish,
     _read_issue_worktree_head,
@@ -366,6 +365,8 @@ def run_issue_workflow(
 
     def _record_recovery_failure(
         exc: Exception,
+        *,
+        local_only: bool = False,
     ) -> tuple[RecoveryRunRecord | None, Path | None]:
         """严格保存外部故障预算与人工交接报告。"""
         nonlocal storage_write_failed, release_claim_on_exit
@@ -484,7 +485,8 @@ def run_issue_workflow(
             saved_path,
         )
         if (
-            recovery_run.recovery_state == "needs_human"
+            not local_only
+            and recovery_run.recovery_state == "needs_human"
             and recovery_run.failure_category is not RecoveryFailureCategory.FATAL_STATE
         ):
             release_claim_on_exit = False
@@ -512,15 +514,42 @@ def run_issue_workflow(
 
     prd_activity_lease = PrdActivityLease(repo_path, lifecycle_prd_path, issue, selected_agent)
 
-    claimed = issue_kind != "ready"
+    recovery_graph = issue_kind in {
+        "blocked_resolution",
+        "running_publish_recovery",
+        "direct_pr_cleanup",
+    }
+    claimed = issue_kind != "ready" and not recovery_graph
+    outer_trace = active_invocation_trace_context()
 
     def _on_issue_claimed() -> None:
         nonlocal claimed
         claimed = True
+        prd_activity_lease.start()
+        # 认领成功后，首次交付、原节点接续和返工都将终态记录关联到实际主图。
+        trace = active_invocation_trace_context()
+        if (
+            trace
+            and outer_trace
+            and trace.run_id.startswith("workflow:")
+            and (trace.repo_id, trace.issue_number) == (effective_repo_id, issue.number)
+        ):
+            outer_trace.run_id = trace.run_id
         _record_started_and_claimed_events()
+        if issue_kind == "blocked_resolution":
+            record_lifecycle_event(
+                store=run_history_store,
+                repo_id=effective_repo_id,
+                prd_path=lifecycle_prd_path,
+                issue_number=issue.number,
+                trigger=run_trigger,
+                event_type=LifecycleEventType.UNBLOCKED,
+                actor="runner",
+                occurred_at=run_started_at.isoformat(),
+                detail={"issue_kind": issue_kind},
+            )
         if retry_override_claim is not None:
             retry_override_claim.consume()
-        prd_activity_lease.start()
 
     stage_selection = PublishStageSelection()
     try:
@@ -588,9 +617,9 @@ def run_issue_workflow(
                 return 0
         # Ready Issue 先完成 claim election，再取得 PRD 锁。并发的 daemon 与
         # 定向 run 只有赢家会持锁，落败者不会误报失败或释放赢家的锁。
-        if issue_kind != "ready":
-            _record_started_and_claimed_events()
+        if claimed:
             prd_activity_lease.start()
+            _record_started_and_claimed_events()
         if selection is None:
             from backend.core.use_cases.agent_runner_factory import (
                 create_workflow_definition_service,
@@ -746,37 +775,8 @@ def run_issue_workflow(
             if marker is None:
                 output_view.update_status(issue.number, "skipped")
                 return 0
-            claimed_issue_snapshot = claim_blocked_issue(github_client, issue.number, config)
-            if claimed_issue_snapshot is None:
-                _logger.info(
-                    "Issue #%d already claimed by another runner, skipping.",
-                    issue.number,
-                )
-                output_view.update_status(issue.number, "skipped")
-                return 0
-            # 认领后的新鲜快照是「无改动交接」判定的基线（标签已翻成 running），
-            # 但它来自 get_issue，不带入口处回填的 PRD 级 lifecycle 覆盖。直接整体
-            # 赋值会让 review / supervisor 这类只读 Issue 上覆盖字段的阶段静默丢绑定，
-            # 因此以新鲜快照为底、把三个覆盖字段带过来（含一次性执行器覆盖，后续阶段仍要生效）。
-            issue = replace(
-                claimed_issue_snapshot,
-                lifecycle_overrides=issue.lifecycle_overrides,
-                lifecycle_preset_overrides=issue.lifecycle_preset_overrides,
-                explicit_executor_overrides=issue.explicit_executor_overrides,
-            )
-            # 生命周期观测：阻塞 Issue 被重新领取，说明阻塞已解除并进入新一轮执行。
-            record_lifecycle_event(
-                store=run_history_store,
-                repo_id=effective_repo_id,
-                prd_path=lifecycle_prd_path,
-                issue_number=issue.number,
-                trigger=run_trigger,
-                event_type=LifecycleEventType.UNBLOCKED,
-                actor="runner",
-                occurred_at=run_started_at.isoformat(timespec="seconds"),
-                detail={"issue_kind": issue_kind},
-            )
             used_agent = run_blocked_graph(
+                on_claimed=_on_issue_claimed,
                 issue=issue,
                 repo_path=repo_path,
                 config=config,
@@ -793,6 +793,7 @@ def run_issue_workflow(
             )
         elif selection.definition.id == "recovery":
             run_publication_recovery_graph(
+                on_claimed=_on_issue_claimed,
                 cleanup_only=issue_kind == "direct_pr_cleanup",
                 issue=issue,
                 repo_path=repo_path,
@@ -883,6 +884,7 @@ def run_issue_workflow(
             exc=exc,
         )
         _logger.error("Blocked Issue #%d: %s", issue.number, exc)
+        output_view.log(str(exc))
         output_view.update_status(issue.number, "blocked")
         _record_interruption(str(exc), head_sha=blocked_head_sha)
         return 1
@@ -910,6 +912,19 @@ def run_issue_workflow(
         return 0
 
     except ClaimLeaseLost as exc:
+        # 归属读取超时仍须停止交付，只保存本地等待，接续时重新仲裁。
+        cause = exc.__cause__
+        if (
+            publish_stage is PublishStage.DIRECT
+            and isinstance(cause, GitHubApiUnavailableError)
+            and cause.is_write is False
+        ):
+            release_claim_on_exit = False
+            recovery_run, _ = _record_recovery_failure(cause, local_only=True)
+            if recovery_run is not None and recovery_run.recovery_state == "waiting":
+                _record_interruption(recovery_run.error_summary, event=LifecycleEventType.DEFERRED)
+                output_view.update_status(issue.number, "deferred")
+                return 0
         # 租约失效时标签归新持有者；只交班，不写失败评论或工作流标签，但本进程放弃交付不能返回成功 0。
         _logger.warning("Issue #%d claim lease lost; abandoning delivery: %s", issue.number, exc)
         output_view.update_status(issue.number, "failed")
@@ -937,6 +952,23 @@ def run_issue_workflow(
         return 1
     except Exception as exc:  # noqa: BLE001 - report queue failures and continue.
         if _skip_issue_on_daemon_shutdown(issue.number, output_view):
+            return 0
+        if has_cause(exc, ClaimLeaseLost):
+            # 业务层把失权包进发布错误时，仍然只放弃交付，不写 agent/failed。
+            _logger.warning(
+                "Issue #%d claim lease lost; abandoning delivery: %s", issue.number, exc
+            )
+            output_view.update_status(issue.number, "failed")
+            return 1
+        if _is_transient_github_failure(exc):
+            # 直发交接的瞬时读失败被包进业务异常后，仍要留下现场，不能写成实现失败。
+            _logger.warning(
+                "Deferred Issue #%d after a transient GitHub read; "
+                "leaving the publication scene: %s",
+                issue.number,
+                exc,
+            )
+            output_view.update_status(issue.number, "deferred")
             return 0
         if not claimed:
             _logger.error("Issue #%d 尚未认领，未修改工单：%s", issue.number, exc)
@@ -981,6 +1013,11 @@ def run_issue_workflow(
         heartbeat = active_coordination_heartbeat()
         if heartbeat is not None and release_claim_on_exit and not storage_write_failed:
             heartbeat.release_claim(github_client=github_client, issue_number=issue.number)
+
+
+def _is_transient_github_failure(exc: BaseException) -> bool:
+    """识别被业务异常包住的限流或暂时读失败。"""
+    return has_cause(exc, (GitHubApiUnavailableError, GitHubApiRateLimitError))
 
 
 def run_once(request: RunOnceRequest) -> int:

@@ -59,6 +59,16 @@ class _TrackedClaim:
     refresh_monitor: Callable[[], None] | None = None
 
 
+@dataclass(frozen=True)
+class ExitedSelfFence:
+    """本机心跳已自停、执行槽已清空、且能绑定到一条认领评论的事实。"""
+
+    repo_id: str
+    issue_number: int
+    comment_id: int
+    machine_id: str
+
+
 class CoordinationHeartbeat:
     """维护一个 kc 进程的状态评论与租约评论。"""
 
@@ -110,6 +120,8 @@ class CoordinationHeartbeat:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._claims: dict[tuple[str, int], _TrackedClaim] = {}
+        self._draining_claims: dict[tuple[str, int], _TrackedClaim] = {}
+        self._exited_fences: dict[tuple[str, int], ExitedSelfFence] = {}
         self._presence_comment_ids: dict[str, int] = {}
         self._last_presence_refresh: dict[str, float] = {}
 
@@ -147,6 +159,9 @@ class CoordinationHeartbeat:
                 return
             _ACTIVE_HEARTBEAT_REFERENCE_COUNT = 0
             self._stop_event.set()
+            with self._lock:
+                self._draining_claims.clear()
+                self._exited_fences.clear()
             if self._thread is not None:
                 self._thread.join(timeout=5)
             for repo_id, context in self._contexts.items():
@@ -245,6 +260,8 @@ class CoordinationHeartbeat:
                 )
                 return
             now_monotonic = time.monotonic()
+            self._draining_claims.pop(claim_key, None)
+            self._exited_fences.pop(claim_key, None)
             self._claims[claim_key] = _TrackedClaim(
                 repo_id=repo_context.repo_id,
                 repo_path=repo_context.repo_path,
@@ -272,8 +289,18 @@ class CoordinationHeartbeat:
     def release_claim(self, *, github_client: IGitHubClient, issue_number: int) -> None:
         """停止续期并清除状态板上的任务引用。"""
         repo_context = self._context_for_client(github_client)
+        claim_key = (repo_context.repo_id, issue_number)
         with self._lock:
-            self._claims.pop((repo_context.repo_id, issue_number), None)
+            claim = self._claims.pop(claim_key, None)
+            if claim is None:
+                pass
+            elif not claim.lost:
+                self._draining_claims.pop(claim_key, None)
+                self._exited_fences.pop(claim_key, None)
+            elif claim.attempt_keys:
+                self._draining_claims[claim_key] = claim
+            else:
+                self._publish_exited_fence(claim)
         self._refresh_presence(repo_context.repo_id, process_state="online")
 
     def register_attempt(
@@ -310,10 +337,19 @@ class CoordinationHeartbeat:
         repo_id = self._resolve_claim_repo_id(config, issue_number, worktree_path)
         if repo_id is None:
             return
+        claim_key = (repo_id, issue_number)
         with self._lock:
-            claim = self._claims.get((repo_id, issue_number))
+            claim = self._claims.get(claim_key)
             if claim is not None:
                 claim.attempt_keys.pop(attempt_key, None)
+                return
+            draining_claim = self._draining_claims.get(claim_key)
+            if draining_claim is None:
+                return
+            draining_claim.attempt_keys.pop(attempt_key, None)
+            if not draining_claim.attempt_keys:
+                self._draining_claims.pop(claim_key, None)
+                self._publish_exited_fence(draining_claim)
 
     def claim_was_lost(self, *, issue_number: int, worktree_path: Path) -> bool:
         """查询该 attempt 所属认领是否已触发本机自我隔离。"""
@@ -323,6 +359,58 @@ class CoordinationHeartbeat:
         with self._lock:
             claim = self._claims.get((repo_id, issue_number))
             return claim.lost if claim is not None else False
+
+    def exited_self_fences(self, repo_id: str) -> tuple[ExitedSelfFence, ...]:
+        """在锁内复制指定仓库的自停记录，供对账在锁外确认已离开队列的工单。
+
+        Args:
+            repo_id: 当前对账仓库。
+
+        Returns:
+            仅包含该仓库已退出执行槽的认领快照。
+        """
+        with self._lock:
+            return tuple(
+                fence for fence in self._exited_fences.values() if fence.repo_id == repo_id
+            )
+
+    def exited_self_fence(self, *, repo_id: str, issue_number: int) -> ExitedSelfFence | None:
+        """返回已离开执行槽的本机自停事实；仍在执行或未自停时为空。
+
+        Args:
+            repo_id: 认领所属仓库标识。
+            issue_number: Issue 编号。
+
+        Returns:
+            可对账的自停事实；没有则返回 ``None``。
+        """
+        with self._lock:
+            return self._exited_fences.get((repo_id, issue_number))
+
+    def consume_exited_self_fence(
+        self, *, repo_id: str, issue_number: int, comment_id: int
+    ) -> None:
+        """对账已使用这条自停事实后删除，避免同一认领再次派工。
+
+        Args:
+            repo_id: 认领所属仓库标识。
+            issue_number: Issue 编号。
+            comment_id: 必须与登记的认领评论一致才会删除。
+        """
+        claim_key = (repo_id, issue_number)
+        with self._lock:
+            fence = self._exited_fences.get(claim_key)
+            if fence is not None and fence.comment_id == comment_id:
+                self._exited_fences.pop(claim_key, None)
+
+    def _publish_exited_fence(self, claim: _TrackedClaim) -> None:
+        """把已确认自停且没有子任务的认领交给同进程对账。"""
+        self._exited_fences[(claim.repo_id, claim.issue_number)] = ExitedSelfFence(
+            repo_id=claim.repo_id,
+            issue_number=claim.issue_number,
+            comment_id=claim.comment_id,
+            machine_id=self.machine_id,
+        )
 
     def _resolve_claim_repo_id_for_path(self, issue_number: int, worktree_path: Path) -> str | None:
         """按 attempt worktree 定位同编号认领。"""
@@ -346,10 +434,15 @@ class CoordinationHeartbeat:
     ) -> str | None:
         """按配置或 worktree 路径定位对应的在途认领。"""
         mapped_repo_id = self._repo_id_by_config_id.get(id(config))
-        if mapped_repo_id is not None and (mapped_repo_id, issue_number) in self._claims:
+        if mapped_repo_id is not None and (
+            (mapped_repo_id, issue_number) in self._claims
+            or (mapped_repo_id, issue_number) in self._draining_claims
+        ):
             return mapped_repo_id
         matching_claims = [
-            claim for claim in self._claims.values() if claim.issue_number == issue_number
+            claim
+            for claim in (*self._claims.values(), *self._draining_claims.values())
+            if claim.issue_number == issue_number
         ]
         if worktree_path is not None:
             resolved_worktree = worktree_path.resolve()
@@ -420,43 +513,65 @@ class CoordinationHeartbeat:
                 claims_snapshot = list(self._claims.values())
                 repo_ids_snapshot = list(self._contexts)
             for claim in claims_snapshot:
-                self._renew_if_due(claim, monotonic_now)
+                self._renew_if_due(claim, time.monotonic())
             for repo_id in repo_ids_snapshot:
                 last_refreshed = self._last_presence_refresh.get(repo_id, 0.0)
                 if monotonic_now - last_refreshed >= PRESENCE_UPDATE_INTERVAL_SECONDS:
                     self._refresh_presence(repo_id, process_state="online")
 
-    def _renew_if_due(self, claim: _TrackedClaim, monotonic_now: float) -> None:
-        """续期单条认领，并在连续失败或休眠超过半个 TTL 时自停。"""
-        renewal_interval = max(1.0, claim.ttl_seconds / 10 * self._renew_interval_scale)
-        wall_now = datetime.now(timezone.utc)
-        wall_elapsed_since_success = max(0.0, (wall_now - claim.last_renewed_at).total_seconds())
-        elapsed_since_success = max(
+    def _may_renew(self, claim: _TrackedClaim, monotonic_now: float) -> bool:
+        """在读归属前后复核登记与两个时钟，避免网络等待跨过自停期限。"""
+        elapsed = max(
             monotonic_now - claim.last_renewed_monotonic,
-            wall_elapsed_since_success,
+            (datetime.now(timezone.utc) - claim.last_renewed_at).total_seconds(),
         )
-        elapsed_since_attempt = max(
-            monotonic_now - claim.last_renewal_attempt_monotonic,
-            wall_elapsed_since_success,
-        )
+        with self._lock:
+            if self._claims.get((claim.repo_id, claim.issue_number)) is not claim:
+                return False
+            if not claim.lost and elapsed < claim.ttl_seconds / 2:
+                return True
         if claim.lost:
             self._terminate_attempts(claim)
+        else:
+            self._mark_claim_lost(claim, elapsed)
+        return False
+
+    def _mark_claim_lost(self, claim: _TrackedClaim, elapsed_since_success: float) -> None:
+        """标记这条认领已自停。对账要等执行槽释放后才能读到。"""
+        with self._lock:
+            claim.lost = True
+        _logger.warning(
+            "Issue #%d claim lease lost after %.1fs without a successful renewal; "
+            "terminating its agent and abandoning delivery.",
+            claim.issue_number,
+            elapsed_since_success,
+        )
+        self._terminate_attempts(claim)
+
+    def _renew_if_due(self, claim: _TrackedClaim, monotonic_now: float) -> None:
+        """到期先确认仍持有原认领。无法确认时不写，达到半租期则自停。"""
+        if not self._may_renew(claim, monotonic_now):
             return
-        if elapsed_since_success >= claim.ttl_seconds / 2:
-            with self._lock:
-                claim.lost = True
-            _logger.warning(
-                "Issue #%d claim lease lost after %.1fs without a successful renewal; "
-                "terminating its agent and abandoning delivery.",
-                claim.issue_number,
-                elapsed_since_success,
+        renewal_interval = max(1.0, claim.ttl_seconds / 10 * self._renew_interval_scale)
+        elapsed_since_attempt = monotonic_now - claim.last_renewal_attempt_monotonic
+        if claim.last_renewal_attempt_monotonic == claim.last_renewed_monotonic:
+            # 首次唤醒时单调时钟可能没有推进；失败后仍按正常间隔重试，避免每秒读写。
+            elapsed_since_attempt = max(
+                elapsed_since_attempt,
+                (datetime.now(timezone.utc) - claim.last_renewed_at).total_seconds(),
             )
-            self._terminate_attempts(claim)
-            return
         if elapsed_since_attempt < renewal_interval:
             return
         claim.last_renewal_attempt_monotonic = monotonic_now
         try:
+            assert_claim_still_owned(
+                github_client=claim.github_client,
+                issue_number=claim.issue_number,
+                own_comment_id=claim.comment_id,
+                machine_id=self.machine_id,
+            )
+            if not self._may_renew(claim, time.monotonic()):
+                return
             renewed_at = datetime.now(timezone.utc)
             updated_body = with_claim_lease(
                 claim.body,
@@ -465,24 +580,17 @@ class CoordinationHeartbeat:
                 renewed_at=renewed_at,
             )
             claim.github_client.edit_issue_comment(claim.comment_id, updated_body)
-        except Exception as exc:  # noqa: BLE001 - failure is accumulated via monotonic age.
-            if elapsed_since_success >= claim.ttl_seconds / 2:
-                with self._lock:
-                    claim.lost = True
+        except Exception as exc:  # noqa: BLE001 - 归属未明或续期失败，按最后成功时间自停。
+            if self._may_renew(claim, time.monotonic()):
                 _logger.warning(
-                    "Issue #%d claim lease lost after %.1fs without a successful renewal; "
-                    "terminating its agent and abandoning delivery.",
+                    "Lease renewal failed for Issue #%d; retrying until its self-fence: %s",
                     claim.issue_number,
-                    elapsed_since_success,
+                    exc,
                 )
-                self._terminate_attempts(claim)
-            _logger.warning(
-                "Lease renewal failed for Issue #%d; retrying until its self-fence: %s",
-                claim.issue_number,
-                exc,
-            )
             return
         with self._lock:
+            if self._claims.get((claim.repo_id, claim.issue_number)) is not claim:
+                return
             claim.body = updated_body
             claim.last_renewed_monotonic = time.monotonic()
             claim.last_renewal_attempt_monotonic = claim.last_renewed_monotonic

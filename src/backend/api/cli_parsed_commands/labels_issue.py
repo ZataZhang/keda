@@ -22,6 +22,7 @@ from backend.api.cli_parsed_context import ParsedCommandContext
 from backend.api import cli as _cli
 from backend.core.use_cases.agent_runner_factory import create_console_store, logger
 from backend.core.use_cases.create_issue_from_prd import parse_issue_number
+from backend.core.use_cases.issue_prd_snapshot import load_snapshot, snapshot_path
 from backend.core.use_cases.daemon_single_instance import (
     daemon_lock_dir,
     request_daemon_wakeup,
@@ -115,16 +116,8 @@ def _require_issue_create_source(
             code=ExitCode.USAGE,
             suggestion='kc issue create --from-prompt "<一句话需求>"',
         )
-    if getattr(parsed, "include", None) and (
-        from_prompt is not None
-        or not (
-            getattr(parsed, "publish_to_issue_branch", False)
-            or getattr(parsed, "recover_issue", None)
-        )
-    ):
-        raise CliError(
-            "--include requires --publish-to-issue-branch or --recover-issue.", code=ExitCode.USAGE
-        )
+    if getattr(parsed, "include", None) and from_prompt is not None:
+        raise CliError("--include requires a PRD file.", code=ExitCode.USAGE)
     if from_prompt is None:
         if getattr(parsed, "require_validation", False):
             raise CliError(
@@ -380,6 +373,13 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
                 )
                 error_console.print(detail, markup=False)
             return ExitCode.GENERAL
+        _notify_created_issue_locally(
+            ctx=ctx,
+            context=context,
+            github_client=github_client,
+            issue_url=recovered_publication.issue_url,
+            ready=recovered_publication.ready,
+        )
         if machine_mode:
             emit_json(
                 {
@@ -454,7 +454,18 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
     # 需要把「没提」和「显式 --no-publish-prd」区分开（后者是矛盾指令，要报错），
     # PRD 路径在这里把「没提」归一回原本的默认值，行为逐字不变。
     publish_prd = True if ctx.parsed.publish_prd is None else ctx.parsed.publish_prd
-    queue_ready_requested = True if ctx.parsed.ready is None else ctx.parsed.ready
+    issue_branch = publish_prd and (
+        getattr(ctx.parsed, "publish_to_issue_branch", False)
+        or context.config.prd_publish_strategy == "issue_branch"
+    )
+    if getattr(ctx.parsed, "include", None) and not issue_branch:
+        raise CliError("--include requires issue branch publication.", code=ExitCode.USAGE)
+    if issue_branch:
+        error_console.print(
+            "PRD → Issue 任务分支。直推模式请在仓库配置中设置 "
+            "[agent_runner.prd] publish_strategy = 'base_branch'。",
+            markup=False,
+        )
     force = bool(ctx.parsed.force)
 
     failed_prd_paths: list[str] = []
@@ -462,9 +473,21 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
         # publish_prd 默认开启；仅当用户显式 --no-publish-prd 时，
         # 先把 queue_ready 压成 False，避免 Issue 还没发布就已经 ready，
         # runner 在 worktree 里读到过时 PRD。交互式 prompt 在 push 成功后再补 ready。
-        queue_ready_for_request = queue_ready_requested if publish_prd else False
         try:
             _, relative_prd_path = _cli.resolve_prd_paths(context.repo_path, Path(prd_path_text))
+            queue_ready_requested = True if ctx.parsed.ready is None else ctx.parsed.ready
+            if issue_branch and ctx.parsed.ready is None:
+                prior = load_snapshot(
+                    snapshot_path(
+                        context.repo_path,
+                        context.config.git.remote,
+                        relative_prd_path,
+                        ctx.process_runner,
+                    )
+                )
+                if prior:
+                    queue_ready_requested = prior.queue_ready
+            queue_ready_for_request = queue_ready_requested if publish_prd else False
             issue_url = _cli.create_issue_from_prd(
                 request=_cli.IssueFromPrdRequest(
                     repo_path=context.repo_path,
@@ -477,9 +500,7 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
                     force=force,
                     includes=tuple(getattr(ctx.parsed, "include", ()) or ()),
                     publish_prd=publish_prd,
-                    publish_to_issue_branch=bool(
-                        getattr(ctx.parsed, "publish_to_issue_branch", False)
-                    ),
+                    publish_to_issue_branch=issue_branch,
                     git_remote=context.config.git.remote,
                     git_base_branch=context.config.git.base_branch,
                     generated_content_config=gc_config,

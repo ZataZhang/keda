@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -171,6 +172,7 @@ class EvidenceCheckItemResult:
     assertion_failures: tuple[agent_runner_evidence_assertions.StdoutAssertionFailure, ...] = ()
     detail: str = ""
     evidence_references: tuple[str, ...] = ()
+    output_digest: str = ""
 
     @property
     def passed(self) -> bool:
@@ -295,10 +297,10 @@ class EvidenceCheckReport:
         lines.append(f"Result: {self.summary_text()}")
         return "\n".join(lines)
 
-    def timeout_snapshot(
+    def progress_snapshot(
         self, tree_fingerprint: str | None, oracle_digest: str
     ) -> CheckFailureSnapshot | None:
-        """仅对输入可确认且所有失败项均超时的复跑生成连续性快照。
+        """仅对输入可确认且全为超时或全为非零退出的复跑生成连续性快照。
 
         Args:
             tree_fingerprint: 干净工作树的 Git 内容标识，未知时为空。
@@ -311,11 +313,20 @@ class EvidenceCheckReport:
         if (
             not tree_fingerprint
             or not failures
-            or any(failure.status != STATUS_TIMEOUT for failure in failures)
+            or not (
+                all(failure.status == STATUS_TIMEOUT for failure in failures)
+                or all(
+                    failure.failure_kind == FAILURE_KIND_NONZERO_EXIT and failure.output_digest
+                    for failure in failures
+                )
+            )
         ):
             return None
         # 保留每个断言和失败项的位置，不让实际耗时、日志及证据时间戳影响比较。
-        checks = tuple((result.block, result.status) for result in self.item_results)
+        checks = tuple(
+            (result.block, result.status, result.exit_code, result.output_digest)
+            for result in self.item_results
+        )
         inputs = (self.request.timeout_seconds, oracle_digest, checks)
         return CheckFailureSnapshot(
             hashlib.sha256(repr(inputs).encode("utf-8")).hexdigest(), tree_fingerprint
@@ -469,7 +480,17 @@ def _run_single_block(
             detail=_format_timeout_detail(block, request),
         )
     if command_result.return_code != 0:
+        # 仅消去本项目日志前缀的墙钟时间，保留断言值、PID 和完整未截断输出。
+        outputs = tuple(
+            re.sub(
+                r"(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?= - backend\.)",
+                "",
+                stream,
+            )
+            for stream in (command_result.stdout, command_result.stderr)
+        )
         return EvidenceCheckItemResult(
+            output_digest=hashlib.sha256(repr(outputs).encode("utf-8")).hexdigest(),
             block=block,
             status=STATUS_FAILED,
             failure_kind=FAILURE_KIND_NONZERO_EXIT,

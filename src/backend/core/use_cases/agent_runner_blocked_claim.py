@@ -15,6 +15,11 @@ class BlockedWorktreeClaimedError(RuntimeError):
     """Raised when another runner is already processing the blocked worktree."""
 
 
+def read_claim_owner_pid(lock_path: Path) -> int:
+    """读取工作树锁的首行进程号，交给调用端决定如何处理损坏或缺失的锁。"""
+    return int(lock_path.read_text(encoding="utf-8").strip().splitlines()[0])
+
+
 def _acquire_blocked_claim_lock(lock_path: Path, issue_number: int) -> None:
     """Acquire an atomic filesystem lock for blocked issue processing.
 
@@ -35,8 +40,7 @@ def _acquire_blocked_claim_lock(lock_path: Path, issue_number: int) -> None:
         pass
 
     try:
-        raw_text = lock_path.read_text(encoding="utf-8").strip()
-        owner_pid = int(raw_text.splitlines()[0])
+        owner_pid = read_claim_owner_pid(lock_path)
     except (OSError, ValueError, IndexError):
         owner_pid = None
 
@@ -77,8 +81,7 @@ def _release_blocked_claim_lock(lock_path: Path) -> None:
         lock_path: Path to the lock file under the target worktree.
     """
     try:
-        raw_text = lock_path.read_text(encoding="utf-8").strip()
-        owner_pid = int(raw_text.splitlines()[0])
+        owner_pid = read_claim_owner_pid(lock_path)
         if owner_pid == os.getpid():
             lock_path.unlink()
     except (OSError, ValueError, IndexError):

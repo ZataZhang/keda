@@ -26,7 +26,7 @@ _PRD_ANCHOR_LINE_RE = re.compile(r"(?m)^(\s*(?:[-*]\s+)?PRD path:\s*`([^`]+)`)(.
 # git@github.com:owner/repo.git | ssh://git@github.com/owner/repo.git |
 # https://github.com/owner/repo.git | git://github.com/owner/repo.git
 _GITHUB_URL_SLUG_RE = re.compile(
-    r"(?:git@github\.com:|ssh://git@github\.com/|https?://github\.com/|git://github\.com/)"
+    r"(?:git@github\.com:|ssh://git@(?:ssh\.)?github\.com(?::\d+)?/|https?://github\.com/|git://github\.com/)"
     r"(?P<owner>[^/\s]+)/(?P<repo>[^/\s]+?)(?:\.git)?/?\s*$"
 )
 

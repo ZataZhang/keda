@@ -31,7 +31,7 @@ import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -48,6 +48,12 @@ from backend.core.shared.models.agent_model_observation import (
 from backend.core.shared.models.agent_runner import CommandResult
 from backend.core.shared.models.agent_runner_progress import RunProgressEvent
 from backend.core.shared.models.backlog import TokenUsageTotals
+from backend.core.use_cases.agent_capacity_signals import (
+    ProviderCapacityKind,
+    detect_provider_capacity_signal,
+    extract_command_output_text,
+    extract_failure_output_text,
+)
 from backend.core.use_cases.agent_invocation import UnknownProfileError
 from backend.core.use_cases.agent_runner_failure import AgentUnavailableError
 from backend.core.use_cases.agent_runner_lifecycle_progress import (
@@ -86,6 +92,7 @@ PHASE_VERIFICATION = "verification"
 PHASE_VERIFICATION_RECOVERY = "verification_recovery"
 PHASE_REBASE_RECOVERY = "rebase_recovery"
 PHASE_CLOSEOUT = "closeout"
+PHASE_STALL_DIAGNOSIS = "stall_diagnosis"
 PHASE_SUPERVISOR = "supervisor"
 PHASE_SUPERVISOR_REPAIR = "supervisor_repair"
 PHASE_CONTENT_GENERATION = "content_generation"
@@ -102,6 +109,7 @@ KNOWN_PHASES: frozenset[str] = frozenset(
         PHASE_VERIFICATION_RECOVERY,
         PHASE_REBASE_RECOVERY,
         PHASE_CLOSEOUT,
+        PHASE_STALL_DIAGNOSIS,
         PHASE_SUPERVISOR,
         PHASE_SUPERVISOR_REPAIR,
         PHASE_CONTENT_GENERATION,
@@ -119,6 +127,7 @@ _PHASE_ROLE: dict[str, str] = {
     PHASE_VERIFICATION_RECOVERY: "fixer",
     PHASE_REBASE_RECOVERY: "implementer",
     PHASE_CLOSEOUT: "implementer",
+    PHASE_STALL_DIAGNOSIS: "supervisor",
     PHASE_SUPERVISOR: "supervisor",
     PHASE_SUPERVISOR_REPAIR: "implementer",
     PHASE_CONTENT_GENERATION: "content_generator",
@@ -133,6 +142,7 @@ _PHASE_PROGRESS_DETAIL: dict[str, str] = {
     PHASE_REVIEW: "正在运行独立审查 Agent",
     PHASE_REVIEW_REPAIR: "实现 Agent 正在处理审查发现；当前为自动处理中，无需人工介入",
     PHASE_CLOSEOUT: "实现 Agent 正在执行交付收尾",
+    PHASE_STALL_DIAGNOSIS: "正在检查当前 Agent 是否停滞",
     PHASE_SUPERVISOR: "后台监督 Agent 正在检查已发布 PR",
     PHASE_SUPERVISOR_REPAIR: "实现 Agent 正在修复监督发现；当前为自动处理中，无需人工介入",
     PHASE_CONTENT_GENERATION: "正在生成交付文案",
@@ -161,6 +171,8 @@ INTERNAL_AGENT_COVERAGE_UNOBSERVED = "unobserved"
 
 FAILURE_TIMEOUT = "timeout"
 FAILURE_NONZERO_EXIT = "nonzero_exit"
+FAILURE_QUOTA_LIMIT = ProviderCapacityKind.QUOTA_LIMIT.value
+FAILURE_BALANCE_EXHAUSTED = ProviderCapacityKind.BALANCE_EXHAUSTED.value
 FAILURE_AGENT_UNAVAILABLE = "agent_unavailable"
 FAILURE_OS_ERROR = "os_error"
 FAILURE_RUNTIME_ERROR = "runtime_error"
@@ -218,11 +230,16 @@ def normalize_reported_model(raw_model: object) -> str | None:
     return normalized or None
 
 
-def classify_invocation_failure(exc: BaseException) -> str:
-    """把失败异常归类到闭集失败类别；**不**读取异常文本。
+def classify_invocation_failure(
+    exc: BaseException,
+    *,
+    agent_name: str | None = None,
+) -> str:
+    """把失败异常归类到闭集失败类别，绝不透出异常原文。
 
-    异常 message 可能内嵌完整 argv（``argv_tail`` 投递时即整段提示词）与捕获
-    输出，因此只按类型归类。
+    ``CalledProcessError`` 额外通过 :func:`detect_provider_capacity_signal`
+    检查已剥离命令行与 ``[agent tool]`` 行的输出，以便将余额不足与用量上限
+    归入闭集 ``balance_exhausted`` / ``quota_limit``；其他情形只按异常类型归类。
     """
     if isinstance(exc, subprocess.TimeoutExpired):
         return FAILURE_TIMEOUT
@@ -234,6 +251,12 @@ def classify_invocation_failure(exc: BaseException) -> str:
         # 起跑边界把 FileNotFoundError 收敛成领域异常后，观测口径仍是"agent 不可用"。
         return FAILURE_AGENT_UNAVAILABLE
     if isinstance(exc, subprocess.CalledProcessError):
+        capacity_signal = detect_provider_capacity_signal(
+            extract_failure_output_text(exc),
+            agent_name=agent_name,
+        )
+        if capacity_signal is not None:
+            return capacity_signal.kind.value
         return FAILURE_NONZERO_EXIT
     if isinstance(exc, OSError):
         return FAILURE_OS_ERROR
@@ -491,6 +514,7 @@ class InvocationStartRequest:
     requested_reasoning_effort: str | None = None
     resumed_session_id: str | None = None
     node_identity: InvocationNode | None = None
+    prompt_text: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -680,6 +704,10 @@ def start_invocation(request: InvocationStartRequest) -> InvocationObservation |
         occurred_at=started_at,
         detail=detail,
     )
+    if effective_request.prompt_text:
+        from backend.core.use_cases.invocation_content import record_invocation_prompt
+
+        record_invocation_prompt(context.store, invocation_id, effective_request.prompt_text)
     context.last_started_invocation_id = invocation_id
     _logger.info(
         "%s %s model_requested=%s effort_requested=%s retry_of=%s retry_reason=%s log=%s",
@@ -741,7 +769,7 @@ def finish_invocation(
     failure_category: str | None = None
     exit_code: int | None = None
     if exc is not None:
-        failure_category = classify_invocation_failure(exc)
+        failure_category = classify_invocation_failure(exc, agent_name=request.agent_name)
         outcome = OUTCOME_TIMEOUT if failure_category == FAILURE_TIMEOUT else OUTCOME_ERROR
         exit_code = getattr(exc, "returncode", None)
         if not isinstance(exit_code, int) or isinstance(exit_code, bool):
@@ -750,7 +778,13 @@ def finish_invocation(
         exit_code = result.return_code
         outcome = OUTCOME_OK if result.return_code == 0 else OUTCOME_FAILED
         if outcome == OUTCOME_FAILED:
-            failure_category = FAILURE_NONZERO_EXIT
+            capacity_signal = detect_provider_capacity_signal(
+                extract_command_output_text(result.stdout, result.stderr),
+                agent_name=request.agent_name,
+            )
+            failure_category = (
+                capacity_signal.kind.value if capacity_signal is not None else FAILURE_NONZERO_EXIT
+            )
     else:
         outcome = OUTCOME_ERROR
         failure_category = FAILURE_UNKNOWN
@@ -828,6 +862,14 @@ def finish_invocation(
         request=request,
         occurred_at=finished_at,
         detail=detail,
+    )
+    from backend.core.use_cases.invocation_content import record_invocation_result
+
+    record_invocation_result(
+        context.store,
+        observation.invocation_id,
+        prompt_text=request.prompt_text,
+        result=result,
     )
     _logger.info(
         "%s %s outcome=%s exit_code=%s duration_s=%s model_requested=%s effort_requested=%s "
@@ -1040,6 +1082,7 @@ __all__ = [
     "PHASE_REBASE_RECOVERY",
     "PHASE_REVIEW",
     "PHASE_REVIEW_REPAIR",
+    "PHASE_STALL_DIAGNOSIS",
     "PHASE_SUPERVISOR",
     "PHASE_SUPERVISOR_REPAIR",
     "PHASE_UNSPECIFIED",

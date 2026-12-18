@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import socket
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,9 +55,16 @@ from backend.core.use_cases.agent_runner_stale_attempt import (
 )
 from backend.core.use_cases.agent_runner_session_store import load_agent_session_record
 from backend.core.use_cases.agent_runner_claim_lease import (
+    ClaimLease,
+    ClaimLeaseLost,
     classify_remote_lease,
     is_local_claim,
     latest_claim_record,
+)
+from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
+from backend.core.use_cases.agent_runner_blocked_claim import (
+    read_claim_owner_pid,
+    worktree_claim_lock_path,
 )
 from backend.core.use_cases.agent_runner_worktree_probe import _find_worktree_path_for_issue
 from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
@@ -100,6 +108,7 @@ class _ReconcilePass:
     repo_id: str | None
     run_history_store: object | None
     invocation_run: str | None = None
+    confirm_recovery: Callable[[], None] | None = None
 
 
 def reconcile_stale_attempts(
@@ -118,6 +127,7 @@ def reconcile_stale_attempts(
     issue_number: int | None = None,
     repo_id: str | None = None,
     run_history_store: object | None = None,
+    confirm_recovery: Callable[[], None] | None = None,
 ) -> list[ReconcileOutcome]:
     """对账本仓库 ``agent/running`` 僵尸 attempt，逐个给出明确终态。
 
@@ -149,6 +159,7 @@ def reconcile_stale_attempts(
         machine_id=machine_id,
         repo_id=repo_id,
         run_history_store=run_history_store,
+        confirm_recovery=confirm_recovery,
     )
     outcomes: list[ReconcileOutcome] = []
     issue_candidates = (
@@ -156,19 +167,78 @@ def reconcile_stale_attempts(
         if issue_number is not None
         else github_client.list_issues_by_label(config.labels.running, limit)
     )
+    _discard_inactive_fences(pass_context, issue_candidates, issue_number, exclude_issue_numbers)
     for issue in issue_candidates:
         if issue_number is not None and config.labels.running not in issue.labels:
             continue
         if issue.state.upper() != "OPEN" or issue.number in exclude_issue_numbers:
             continue
         try:
-            outcome = _reconcile_one_issue(pass_context, issue)
+            # 显式 recover 在入口已持有同一把监督锁，后台扫描不能越过本机执行者。
+            lock = (
+                nullcontext(True)
+                if confirm_recovery
+                else github_client.issue_supervision_lock(issue.number)
+            )
+            with lock as owns_issue:
+                if not owns_issue:
+                    continue
+                outcome = _reconcile_one_issue(pass_context, issue)
+        except ClaimLeaseLost as exc:
+            _logger.info("Issue #%d: %s", issue.number, exc)
+            continue
         except Exception as exc:  # noqa: BLE001 - 单个 Issue 对账失败不得中断整轮扫描。
             _logger.error("Reconcile pass failed for Issue #%d: %s", issue.number, exc)
             continue
         if outcome is not None:
             outcomes.append(outcome)
     return outcomes
+
+
+def _discard_inactive_fences(
+    context: _ReconcilePass,
+    candidates: list[IssueSummary],
+    target: int | None,
+    excluded: frozenset[int],
+) -> None:
+    """列表可能被截断，只有直接读回关闭或移除 running 才撤销旧记录。"""
+    heartbeat = active_coordination_heartbeat()
+    if heartbeat is None or context.repo_id is None:
+        return
+    running = {
+        issue.number
+        for issue in candidates
+        if issue.state.upper() == "OPEN" and context.config.labels.running in issue.labels
+    }
+    for fence in heartbeat.exited_self_fences(context.repo_id):
+        if target is not None and target != fence.issue_number:
+            continue
+        if fence.issue_number in running or fence.issue_number in excluded:
+            continue
+        try:
+            fresh = context.github_client.get_issue(fence.issue_number)
+        except Exception as exc:  # noqa: BLE001 - 读失败时保留自停事实，留待下轮确认。
+            _logger.warning("Cannot confirm fenced Issue #%d: %s", fence.issue_number, exc)
+            continue
+        if fresh.state.upper() == "CLOSED" or (
+            fresh.state.upper() == "OPEN" and context.config.labels.running not in fresh.labels
+        ):
+            heartbeat.consume_exited_self_fence(
+                repo_id=context.repo_id,
+                issue_number=fence.issue_number,
+                comment_id=fence.comment_id,
+            )
+
+
+def _has_live_recovery_owner(worktree_path: Path, pid_alive: Callable[[int], bool]) -> bool:
+    """读取旧版续跑锁，正在创建或暂时无法读取时保守延后一轮。"""
+    try:
+        owner = read_claim_owner_pid(worktree_claim_lock_path(worktree_path))
+    except FileNotFoundError:
+        return False
+    except (ValueError, OSError, IndexError):
+        return True
+    return owner > 0 and pid_alive(owner)
 
 
 def _reconcile_one_issue(
@@ -182,13 +252,29 @@ def _reconcile_one_issue(
         时返回 ``None``，调用方据此不记录任何动作。
     """
     comments = list(pass_context.github_client.list_issue_comments(issue.number))
-    comment_records = pass_context.github_client.list_issue_comment_records(
-        issue.number,
-        trusted_only=True,
-        body_contains="<!-- kc:claim ",
-        require_success=True,
+
+    def latest_trusted():
+        return latest_claim_record(
+            pass_context.github_client.list_issue_comment_records(
+                issue.number,
+                trusted_only=True,
+                body_contains="<!-- kc:claim ",
+                require_success=True,
+            )
+        )
+
+    heartbeat = active_coordination_heartbeat()
+    fence = (
+        heartbeat.exited_self_fence(repo_id=pass_context.repo_id, issue_number=issue.number)
+        if heartbeat is not None and pass_context.repo_id is not None
+        else None
     )
-    latest_record = latest_claim_record(comment_records)
+    latest_record = latest_trusted()
+    # 远端接手后仍可能保留 running。仅核销读取前的旧记录，避免误删并发产生的自停。
+    if heartbeat and fence and latest_record and latest_record[0].comment_id > fence.comment_id:
+        heartbeat.consume_exited_self_fence(
+            repo_id=fence.repo_id, issue_number=issue.number, comment_id=fence.comment_id
+        )
     claim = latest_record[1] if latest_record is not None else _latest_claim_detail(comments)
     if claim is None:
         # 拿不到归属信息就无法证明它死了，保守跳过（与既有 reclaim 同一护栏）。
@@ -215,6 +301,14 @@ def _reconcile_one_issue(
             pid_alive=pass_context.pid_alive,
         )
         if stale_reason is None:
+            stale_reason = _self_fenced_stale_reason(
+                pass_context,
+                issue_number=issue.number,
+                comment_id=None if claim_record is None else claim_record.comment_id,
+                lease=lease,
+                updated_at=None if claim_record is None else claim_record.updated_at,
+            )
+        if stale_reason is None:
             return None
         remote_lease_expired = False
     else:
@@ -233,13 +327,69 @@ def _reconcile_one_issue(
         remote_last_renewed_at = lease.renewed_at.astimezone(timezone.utc).isoformat()
         remote_lease_ttl_seconds = lease.ttl_seconds
 
+    # 兼容旧版手动续跑：只有工作树锁，未登记监督锁和新认领。
+    probe = _probe_worktree(pass_context, issue)
+    worktree_path = probe[2]
+    original_confirmation = pass_context.confirm_recovery
+    if (
+        not original_confirmation
+        and worktree_path
+        and _has_live_recovery_owner(worktree_path, pass_context.pid_alive)
+    ):
+        return None
+
+    def confirm_stale_claim() -> None:
+        if original_confirmation:
+            original_confirmation()
+        fresh = pass_context.github_client.get_issue(issue.number)
+        if fresh.state.upper() != "OPEN" or pass_context.config.labels.running not in fresh.labels:
+            raise ClaimLeaseLost("工单状态已改变，停止旧认领对账。")
+        latest = latest_trusted()
+        if claim_record is None and latest is None:
+            bodies = pass_context.github_client.list_issue_comments(issue.number)
+            if _latest_claim_detail(list(bodies)) == claim:
+                return
+        elif claim_record and latest:
+            current = latest[0]
+            unchanged = (
+                current.comment_id == claim_record.comment_id and current.body == claim_record.body
+            )
+            if unchanged and (
+                not remote_lease_expired or current.updated_at == claim_record.updated_at
+            ):
+                return
+        raise ClaimLeaseLost("已换人认领或续租，停止旧认领对账。")
+
+    pass_context = replace(pass_context, confirm_recovery=confirm_stale_claim)
     evidence = _collect_stale_attempt_evidence(
         pass_context,
         issue,
         claim,
         comments,
+        probe=probe,
         remote_lease_expired=remote_lease_expired,
     )
+    if stale_reason == "self_fenced":
+        pending_handoff = _pending_direct_pr_handoff(pass_context, issue)
+        if pending_handoff is None:
+            # 读不到关联 PR 时不能改标签或重新入队，下一轮对账再试。
+            _logger.warning(
+                "Issue #%d self-fence expired but the Direct PR read failed; "
+                "leaving labels unchanged.",
+                issue.number,
+            )
+            return None
+        if pending_handoff:
+            # 已发布的直发轮次只补交接。这里消费自停记录，但不把 Issue 打回 ready，
+            # 避免完整租期结束后再派一次实现者。
+            _consume_self_fence(pass_context, issue.number, claim_record)
+            _logger.info(
+                "Issue #%d self-fence expired with a pending Direct PR "
+                "(reason=self_fenced); leaving labels for handoff only.",
+                issue.number,
+            )
+            return None
+
     decision = decide_stale_attempt_disposition(evidence)
     dedupe_hash = _reconcile_content_hash(
         issue_number=issue.number,
@@ -258,7 +408,7 @@ def _reconcile_one_issue(
             dedupe_hash,
             decision.disposition.value,
         )
-        return _apply_disposition(
+        outcome = _apply_disposition(
             pass_context,
             issue=issue,
             claim=claim,
@@ -272,21 +422,23 @@ def _reconcile_one_issue(
             remote_last_renewed_at=remote_last_renewed_at,
             remote_lease_ttl_seconds=remote_lease_ttl_seconds,
         )
-
-    outcome = _apply_disposition(
-        pass_context,
-        issue=issue,
-        claim=claim,
-        decision=decision,
-        stale_reason=stale_reason,
-        dedupe_hash=dedupe_hash,
-        stale_attempt_seq=evidence.stale_attempt_count + 1,
-        attempt_history_excerpt=_latest_attempt_history_excerpt(comments),
-        remote_machine_id=remote_machine_id,
-        remote_last_renewed_at=remote_last_renewed_at,
-        remote_lease_ttl_seconds=remote_lease_ttl_seconds,
-    )
+    else:
+        outcome = _apply_disposition(
+            pass_context,
+            issue=issue,
+            claim=claim,
+            decision=decision,
+            stale_reason=stale_reason,
+            dedupe_hash=dedupe_hash,
+            stale_attempt_seq=evidence.stale_attempt_count + 1,
+            attempt_history_excerpt=_latest_attempt_history_excerpt(comments),
+            remote_machine_id=remote_machine_id,
+            remote_last_renewed_at=remote_last_renewed_at,
+            remote_lease_ttl_seconds=remote_lease_ttl_seconds,
+        )
     if outcome.applied:
+        # 重放只补标签时也要核销自停。待返工仍保持 running，围栏不消掉队列会永远跳过。
+        _consume_self_fence(pass_context, issue.number, claim_record)
         _logger.info(
             "Reconciled stale Issue #%d (claim pid %d on %s, reason=%s) as %s.",
             issue.number,
@@ -296,6 +448,67 @@ def _reconcile_one_issue(
             decision.disposition.value,
         )
     return outcome
+
+
+def _pending_direct_pr_handoff(pass_context: _ReconcilePass, issue: IssueSummary) -> bool | None:
+    """自停时若同轮 PR 已发布，后续只允许补交接。
+
+    Returns:
+        True 表示只补交接，False 表示没有待交接的 PR，None 表示这次没读到、现场保持不变。
+    """
+    from backend.core.use_cases.agent_runner_direct_pr_round import has_readonly_direct_pr_cleanup
+
+    try:
+        return has_readonly_direct_pr_cleanup(pass_context.github_client, issue)
+    except Exception as exc:  # noqa: BLE001 - 读不到 PR 时不得改写成重新入队。
+        _logger.warning(
+            "Issue #%d direct PR handoff could not be confirmed during reconcile: %s",
+            issue.number,
+            exc,
+        )
+        return None
+
+
+def _consume_self_fence(
+    pass_context: _ReconcilePass,
+    issue_number: int,
+    claim_record: object,
+) -> None:
+    """完整租期已过后核销本机自停记录，避免下一轮重复接手。"""
+    heartbeat = active_coordination_heartbeat()
+    comment_id = getattr(claim_record, "comment_id", None)
+    if heartbeat is None or pass_context.repo_id is None or comment_id is None:
+        return
+    heartbeat.consume_exited_self_fence(
+        repo_id=pass_context.repo_id,
+        issue_number=issue_number,
+        comment_id=comment_id,
+    )
+
+
+def _self_fenced_stale_reason(
+    pass_context: _ReconcilePass,
+    *,
+    issue_number: int,
+    comment_id: int | None,
+    lease: ClaimLease | None,
+    updated_at: datetime | None,
+) -> str | None:
+    """本机进程仍在时，只用已退出且完整租期已过的同一条认领代替 PID 死亡。"""
+    if pass_context.repo_id is None or comment_id is None or lease is None or updated_at is None:
+        return None
+    heartbeat = active_coordination_heartbeat()
+    if heartbeat is None:
+        return None
+    fence = heartbeat.exited_self_fence(repo_id=pass_context.repo_id, issue_number=issue_number)
+    if fence is None:
+        return None
+    if fence.comment_id != comment_id or fence.machine_id != pass_context.machine_id:
+        return None
+    lease_status = classify_remote_lease(updated_at=updated_at, lease=lease, now=pass_context.now)
+    if lease_status.state != "expired":
+        return None
+    return "self_fenced"
 
 
 def _latest_claim_detail(comments: list[str]) -> ClaimMarkerDetail | None:
@@ -313,6 +526,7 @@ def _collect_stale_attempt_evidence(
     claim: ClaimMarkerDetail,
     comments: list[str],
     *,
+    probe: tuple[bool, str, Path | None],
     remote_lease_expired: bool = False,
 ) -> StaleAttemptEvidence:
     """把四类证据源汇成判定输入快照（取证侧只做读取，不做决策）。"""
@@ -328,7 +542,7 @@ def _collect_stale_attempt_evidence(
             pending_rework=parse_latest_pending_rework_marker(comments) is not None,
             remote_lease_expired=True,
         )
-    worktree_resolvable, worktree_detail, worktree_path = _probe_worktree(pass_context, issue)
+    worktree_resolvable, worktree_detail, worktree_path = probe
     resume_capable, session_id = _probe_session_resume(
         pass_context,
         claim_agent=claim.agent,
@@ -530,6 +744,8 @@ def _apply_disposition(
             )
             skip_comment = True
 
+    if pass_context.confirm_recovery:
+        pass_context.confirm_recovery()
     if not skip_comment:
         comment_body = format_stale_attempt_comment(
             StaleAttemptReport(
@@ -546,6 +762,8 @@ def _apply_disposition(
             )
         )
         github_client.comment_issue(issue.number, comment_body)
+    if pass_context.confirm_recovery:
+        pass_context.confirm_recovery()
     if stale_reason == "dead_pid" and pass_context.invocation_run and pass_context.repo_id:
         close_session = getattr(pass_context.run_history_store, "close_interrupted_session", None)
         if close_session is not None:

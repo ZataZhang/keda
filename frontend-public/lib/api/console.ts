@@ -485,6 +485,7 @@ export type WorkflowStep = {
   execution_id: string;
   name: string;
   activation_index: number;
+  attempt_id?: string | null;
   attempt_index: number | null;
   started_at: string | null;
   finished_at: string | null;
@@ -886,4 +887,21 @@ export function fetchInvocationContent(params: {
     tool_count?: number;
     tools?: { name: string; arguments: string }[];
   }>(`${BASE_PATH}/console/runs/invocation-content`, { params });
+}
+
+export type IssueExecution = {
+  failed_node: string | null;
+  reused_commit: boolean;
+  run_id: string;
+  started_at: string;
+  updated_at: string;
+  state: string;
+  workflow_id: string;
+  invocations: RunInvocationDetailEntry[];
+};
+
+/** 获取同一仓库工单的全部本地执行轮次，节点明细按需加载。 */
+export function fetchIssueExecutions(repoId: string, issueNumber: number, signal: AbortSignal) {
+  const params = new URLSearchParams({ repo_id: repoId, issue_number: String(issueNumber) });
+  return get<{ runs: IssueExecution[] }>(`${BASE_PATH}/console/runs/issue-history?${params}`, { signal });
 }

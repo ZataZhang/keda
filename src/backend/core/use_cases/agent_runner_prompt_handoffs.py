@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
+
+from backend.core.use_cases.prd_content_reader import (
+    PrdContentError,
+    resolve_prd_content_reference_path,
+)
 
 from backend.core.shared.models.agent_runner import IssueSummary
 
@@ -30,6 +36,32 @@ def extract_prd_path(issue_body: str) -> str | None:
         if prd_path and "/" in prd_path and not any(char.isspace() for char in prd_path):
             return prd_path
     return None
+
+
+def resolve_runner_prd_reference(worktree: Path, reference: str) -> str:
+    """解析执行工作树的 PRD 引用，兼容仓库自定义目录。
+
+    Args:
+        worktree: 当前工作树。
+        reference: Issue 中的原始路径。
+
+    Returns:
+        可在工作树内读取的相对路径，缺少文件时保留原指针。
+
+    Raises:
+        ValueError: 路径越界或不安全。
+    """
+    candidate = Path(reference)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise ValueError("PRD 引用必须是仓库内的相对路径")
+    if not (worktree / candidate).resolve().is_relative_to(worktree.resolve()):
+        raise ValueError("PRD 引用超出当前工作树")
+    if candidate.parts[:2] == ("tasks", "pending") and candidate.suffix == ".md":
+        try:
+            return resolve_prd_content_reference_path(worktree, reference)
+        except PrdContentError as exc:
+            raise ValueError(str(exc)) from exc
+    return reference
 
 
 def no_change_closeout_rules(issue: IssueSummary) -> tuple[str, ...]:

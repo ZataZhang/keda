@@ -1319,6 +1319,7 @@ test('阶段打开日志后可以定位范围外的错误并从全局搜索直�
   await page.getByTestId('execution-timeline').getByRole('button').first().click()
   await page.getByRole('button', { name: /查看本次日志/ }).click()
   await expect(page.getByLabel('日志阶段')).toHaveValue('implement')
+  await expect(page.getByRole('button', { name: '最新输出' })).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('button', { name: '定位错误' }).click()
   await expect(page.getByTestId('prd-issue-output-content').locator('mark')).toHaveText('error')
   await page.keyboard.press('Control+k')
@@ -1326,6 +1327,31 @@ test('阶段打开日志后可以定位范围外的错误并从全局搜索直�
   await page.getByRole('dialog').getByRole('link', { name: /19.*执行日志/ }).click()
   await expect(page.getByRole('dialog')).toContainText('Broken Issue')
   await expect(page.getByRole('dialog').getByLabel('日志阶段')).toBeVisible()
+})
+
+test('失败详情仅解释当前调用的错误，跨块识别且不展示凭据', async ({ page }) => {
+  await mockBoardApi(page)
+  const attempt = 'issue-21-20261215-101000.log'
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: { attempts: [], invocations: [{
+    invocation_id: 'inv-fix', phase: 'fix', executor: 'claude', log_attempt_id: attempt,
+    started_at: RUNNING_TASK.started_at, duration_seconds: 1, outcome: 'error',
+    failure_category: 'nonzero_exit', exit_code: 1,
+  }] } }))
+  await page.route('**/api/v1/agent-runner/console/repositories/*/issues/*/logs*', route => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get('attempt_id')).toBe(attempt)
+    const first = params.get('offset') === '0'
+    const content = first
+      ? '[agent error] permission denied\n[kc-invocation-start] invocation=inv-fix phase=fix\n[17:26:30] [agent error] Failed to authenticate: OAuth ses'
+      : 'sion expired and could not be refreshed token=private-example\n[kc-invocation-end] invocation=inv-fix phase=fix\n[agent error] rate limit'
+    return route.fulfill({ json: { status: 'ok', attempt_id: attempt, content, next_offset: first ? 128 : 256, eof: !first } })
+  })
+  await page.goto('/app/dashboard/?view=split')
+  await page.getByTestId('execution-timeline').getByRole('button').first().click()
+  const detail = page.getByTestId('call-detail')
+  await expect(detail).toContainText('退出码 1')
+  await expect(detail).toContainText('OAuth 登录已过期')
+  await expect(detail).not.toContainText('private-example')
 })
 
 test('回放链接按调用 ID 跨块定位历史尝试，同阶段重试不混入', async ({ page }) => {
@@ -1347,6 +1373,10 @@ test('回放链接按调用 ID 跨块定位历史尝试，同阶段重试不混�
   await page.goto('/app/dashboard/?task=keda-main%2321&panel=logs&invocation=inv-2')
   const output = page.getByTestId('prd-issue-output-content')
   await expect(output).toContainText('真实调用正文')
+  await expect(output).toHaveAttribute('aria-label', 'Issue 最新输出')
+  await expect(output).toHaveText(/^\[kc-invocation-end\]/)
+  await page.getByRole('button', { name: '完整日志' }).click()
+  await expect(output).toHaveText(/^\[kc-invocation-start\]/)
   await expect(output).not.toContainText('别的尝试')
   await expect(output).not.toContainText('后续任务')
   await page.getByRole('button', { name: '全部日志', exact: true }).click()
@@ -1434,7 +1464,40 @@ test('没有 AI 调用时直接绘制节点时间线，待核对只标时刻', a
   await expect(detail).not.toContainText('结束')
 })
 
+test('时间线只为同一运行节点的未闭合调用实时计时', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-06-11T10:05:00Z'))
+  const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:root' }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  const call = {
+    invocation_id: 'current', phase: 'fix', role: 'fixer', executor: 'codex', outcome: 'unclosed',
+    started_at: '2026-06-11T10:04:30Z', finished_at: null, duration_seconds: null,
+    node_identity: { source: 'workflow', workflow_run_id: 'root', execution_id: 'live', node_id: 'fix' },
+  }
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: {
+    attempts: [], workflow_steps: [{
+      run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at, name: '修复节点',
+      node_id: 'fix', execution_id: 'live', activation_index: 1, attempt_index: 1, result: null,
+      started_at: '2026-06-11T10:04:00Z', finished_at: null, state: 'running',
+    }],
+    invocations: [call, { ...call, invocation_id: 'unmatched', phase: 'review', node_identity: null }],
+  } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const chart = page.getByTestId('execution-timeline')
+  const live = chart.getByRole('button', { name: /运行中/ })
+  await expect(live.getByTestId('invocation-bar')).toBeVisible()
+  await expect(live).toContainText('30s')
+  await expect(chart.getByTestId('invocation-bar')).toHaveCount(1)
+  await live.click()
+  const detail = page.getByTestId('call-detail')
+  await expect(detail).toContainText('结束运行中')
+  await page.clock.setFixedTime(new Date('2026-06-11T10:05:03Z'))
+  await expect(live).toContainText('33s')
+  await expect(detail).toContainText('33s')
+})
+
 test('节点与 AI 调用共用时间线，按运行和执行标识合并且保留调用详情', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-06-11T10:05:00Z'))
   const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:root' }
   await mockBoardApi(page, { tasks: { tasks: [task] } })
   const step = { run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at,
@@ -1458,6 +1521,13 @@ test('节点与 AI 调用共用时间线，按运行和执行标识合并且保�
   await expect(chart).toHaveText(/工作流启动.*开发子流程.*编写代码.*提交检查/s)
   await expect(chart.getByTestId('workflow-event')).toHaveCount(3)
   await expect(chart.getByTestId('invocation-bar')).toHaveAttribute('style', /left: 50%/)
+  const call = chart.getByRole('button', { name: /编写代码/ })
+  await expect(call.locator('time')).toHaveAttribute('datetime', '2026-06-11T09:50:00Z')
+  const running = chart.getByRole('button', { name: /提交检查/ })
+  await expect(running).toContainText('9m 00s')
+  await expect(running.getByTestId('workflow-bar')).toBeVisible()
+  await page.clock.setFixedTime(new Date('2026-06-11T10:05:02Z'))
+  await expect(running).toContainText('9m 02s')
   const originalUrl = page.url()
   const node = chart.getByRole('button', { name: /开发子流程/ })
   const detail = page.getByTestId('workflow-detail')
@@ -1475,6 +1545,8 @@ test('节点与 AI 调用共用时间线，按运行和执行标识合并且保�
   await chart.getByRole('button', { name: /编写代码/ }).click()
   await expect(detail).toBeHidden()
   await expect(page.getByTestId('call-detail')).toContainText('开发节点')
+  await expect(page.getByTestId('call-detail').getByText('开始', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('call-detail').getByText('结束', { exact: true })).toBeVisible()
   const callNode = page.getByTestId('call-detail').getByRole('link', { name: '查看节点', exact: true })
   await expect(callNode).toHaveAttribute('href', /run=child&node=implement&execution=a&returnCall=call/)
   await callNode.click()
@@ -1560,4 +1632,241 @@ test('时间线展示 Kimi 会话来源，型号精确报价优先于兼容单�
     await expect(detail).toContainText(fee)
     models.push({ ...basePrice, model_id: call.reported_model, input_usd_per_million: 3 })
   }
+})
+
+test('长时间线切换和收起节点与调用详情时保留当前阅读位置', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:root' }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: {
+    attempts: [],
+    invocations: [{
+      invocation_id: 'call', phase: 'implement', role: 'executor', executor: 'codex', outcome: 'completed',
+      started_at: '2026-06-11T09:38:00Z', duration_seconds: 120,
+    }],
+    workflow_steps: Array.from({ length: 18 }, (_, index) => ({
+      run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at,
+      activation_index: 1, attempt_index: 1, started_at: new Date(Date.parse(task.started_at) + index * 60000).toISOString(),
+      result: 'passed', updated_at: '2026-06-11T09:55:00Z', reason: null, state: 'succeeded',
+      node_id: 'step' + index, execution_id: 'execution' + index, name: '任务阶段 ' + index,
+      finished_at: '2026-06-11T09:55:00Z',
+    })),
+  } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const pane = page.locator('[data-task-scroll="timeline"]')
+  const chart = pane.getByTestId('execution-timeline')
+  const call = chart.getByRole('button', { name: /编写代码/ })
+  const node = chart.getByRole('button', { name: /任务阶段 4/ })
+  // 等待右侧抽屉滑入动画结束，避免首次 click 的 scrollIntoViewIfNeeded 因横向仍未入屏而垂直重居中。
+  await expect(pane).toBeInViewport({ ratio: 1 })
+  await call.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await expect(call).toBeInViewport({ ratio: 1 })
+  await expect(node).toBeInViewport({ ratio: 1 })
+  const top = await pane.evaluate(el => el.scrollTop)
+  expect(top).toBeGreaterThan(0)
+  const y = (await call.boundingBox())!.y
+  for (const [row, expanded] of [[node, 'true'], [call, 'true'], [call, 'false']] as const) {
+    await row.click()
+    await expect(row).toHaveAttribute('aria-expanded', expanded)
+    await expect(call).toBeInViewport()
+    expect(await pane.evaluate(el => el.scrollTop)).toBe(top)
+    expect((await call.boundingBox())!.y).toBe(y)
+  }
+  await expect(pane.getByTestId('call-detail')).toBeHidden()
+})
+
+test('单任务同步在抽屉和分栏顶部可用，保留页签、节点和滚动位置', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 640 })
+  const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:root' }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  const calls: string[] = []
+  await page.route('**/api/v1/agent-runner/repositories/*/issues/*/refresh', async route => {
+    calls.push(route.request().method() + ' ' + new URL(route.request().url()).pathname)
+    if (calls.length > 1) return route.fulfill({ status: 502, json: { detail: '同步暂不可用' } })
+    task.issue_title = 'Updated Issue'
+    await route.fulfill({ json: { status: 'refreshed', repo_id: task.repo_id, issue_number: '21' } })
+  })
+  await page.route(TASKS_ENDPOINT + '?refresh_evidence=false', route =>
+    route.fulfill({ json: tasksPayload({ tasks: [task] }) }))
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: {
+    attempts: [], invocations: [],
+    workflow_steps: Array.from({ length: 15 }, (_, index) => ({
+      run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at,
+      activation_index: 1, attempt_index: 1, started_at: task.started_at, result: 'passed',
+      updated_at: '2026-06-11T09:55:00Z', reason: null, state: 'succeeded',
+      node_id: 'step' + index, execution_id: 'execution' + index, name: '任务阶段 ' + index,
+      finished_at: '2026-06-11T09:55:00Z',
+    })),
+  } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const sheet = page.getByTestId('runtime-task-detail-sheet')
+  const node = sheet.getByRole('button', { name: /任务阶段 14/ })
+  await node.click()
+  await expect(sheet.getByTestId('workflow-detail')).toBeInViewport()
+  const scroll = sheet.locator('[data-task-scroll]')
+  const top = await scroll.evaluate(el => el.scrollTop)
+  expect(top).toBeGreaterThan(0)
+  const refresh = page.getByRole('button', { name: '同步此任务' })
+  await expect(refresh).toBeInViewport()
+  await refresh.click()
+  await expect(sheet.getByRole('heading', { name: 'Updated Issue' })).toBeAttached()
+  await expect(node).toHaveAttribute('aria-expanded', 'true')
+  expect(await scroll.evaluate(el => el.scrollTop)).toBe(top)
+  expect(calls).toEqual(['POST /api/v1/agent-runner/repositories/keda-main/issues/21/refresh'])
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '分栏', exact: true }).click()
+  const pane = page.getByRole('region', { name: '分栏任务详情' })
+  await pane.getByRole('button', { name: '状态与操作', exact: true }).click()
+  await refresh.click()
+  await expect(pane.getByRole('alert').filter({ hasText: '同步失败，保留上次数据' })).toBeVisible()
+  await expect(pane.getByRole('button', { name: '状态与操作', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(pane.getByRole('heading', { name: 'Updated Issue' }).first()).toBeVisible()
+  await expect(refresh).toBeEnabled()
+})
+
+test('切换任务并发同步时，先发后到的摘要不能覆盖新状态', async ({ page }) => {
+  await mockBoardApi(page)
+  await page.route('**/api/v1/agent-runner/repositories/*/issues/*/refresh', route =>
+    route.fulfill({ json: { status: 'refreshed' } }))
+  const summary = TASKS_ENDPOINT + '?refresh_evidence=false'
+  await page.route(summary, route => route.fulfill({ json: tasksPayload({
+    tasks: [RUNNING_TASK, { ...FAILED_TASK, issue_title: '最新任务标题' }],
+  }) }))
+  let release!: () => void
+  const suspended = new Promise<void>(resolve => { release = resolve })
+  await page.route(summary, async route => {
+    await suspended
+    await route.fulfill({ json: tasksPayload() })
+  }, { times: 1 })
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-keda-main-21').click()
+  const refresh = page.getByRole('button', { name: '同步此任务' })
+  const first = page.waitForRequest(summary)
+  await refresh.click()
+  const request = await first
+  await expect(refresh).toBeDisabled()
+  await page.getByRole('button', { name: '下一项任务' }).click()
+  await expect(refresh).toBeEnabled()
+  await refresh.click()
+  const title = page.getByRole('heading', { name: '最新任务标题' })
+  await expect(title).toBeVisible()
+  release()
+  await (await request.response())!.finished()
+  await page.getByRole('button', { name: '上一项任务' }).click()
+  await expect(refresh).toBeEnabled()
+  await page.getByRole('button', { name: '下一项任务' }).click()
+  await expect(title).toBeVisible({ timeout: 2000 })
+})
+
+test('同步后摘要失败时显示部分成功并保留原有详情', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await mockBoardApi(page)
+  await page.route('**/api/v1/agent-runner/repositories/keda-main/issues/21/refresh', route =>
+    route.fulfill({ json: { status: 'refreshed' } }))
+  await page.route(TASKS_ENDPOINT + '?refresh_evidence=false', route => route.fulfill({ status: 503 }))
+  await page.goto('/app/dashboard/?task=keda-main%2321')
+  const refresh = page.getByRole('button', { name: '同步此任务' })
+  await expect(refresh).toBeInViewport()
+  await refresh.click()
+  await expect(page.getByTestId('runtime-task-detail-sheet')).toContainText('已同步，但任务摘要读取失败', { timeout: 3000 })
+  await expect(page.getByRole('heading', { name: RUNNING_TASK.issue_title })).toBeVisible()
+  await expect(refresh).toBeEnabled()
+})
+
+test('恢复任务仅向当前抽屉的仓库和工单发送一次确认请求', async ({ page }) => {
+  await mockBoardApi(page)
+  const requests: string[] = []
+  await page.route('**/api/v1/agent-runner/console/repositories/*/issues/*/actions', route => {
+    requests.push(new URL(route.request().url()).pathname)
+    expect(route.request().postDataJSON()).toEqual({ action: 'recover_failed_publish' })
+    return route.fulfill({ json: { result: 'accepted', detail: '监督已接续' } })
+  })
+  await page.route(TASKS_ENDPOINT + '?refresh_evidence=false', route => route.fulfill({ json: tasksPayload() }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-keda-main-21').click()
+  await openTaskActions(page)
+  const recover = page.getByTestId('runtime-task-recover')
+  page.once('dialog', dialog => dialog.dismiss())
+  await recover.click()
+  expect(requests).toEqual([])
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('keda-main#21')
+    await dialog.accept()
+  })
+  await recover.click()
+  await expect.poll(() => requests).toEqual(['/api/v1/agent-runner/console/repositories/keda-main/issues/21/actions'])
+  await expect(recover).toBeEnabled()
+})
+
+test('同一节点中断接续时，每次调用只关联对应的尝试', async ({ page }) => {
+  const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:root' }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  const attempts = ['first', 'second'].map((attempt_id, index) => ({
+    attempt_id, execution_id: 'same-node', attempt_index: index + 1,
+    started_at: index ? '2026-06-11T09:50:00Z' : '2026-06-11T09:42:00Z',
+    finished_at: index ? '2026-06-11T09:55:00Z' : '2026-06-11T09:46:00Z',
+    state: index ? 'succeeded' : 'interrupted',
+  }))
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: {
+    attempts: [],
+    workflow_steps: attempts.map(attempt => ({
+      ...attempt, run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at,
+      node_id: 'implement', name: '实现节点', activation_index: 1, updated_at: attempt.finished_at,
+    })),
+    invocations: attempts.map(attempt => ({
+      invocation_id: attempt.attempt_id, phase: 'implement', role: 'executor', executor: 'codex',
+      outcome: attempt.state === 'interrupted' ? 'unclosed' : 'completed',
+      started_at: attempt.started_at, finished_at: attempt.finished_at,
+      node_identity: { source: 'workflow', workflow_run_id: 'root', execution_id: attempt.execution_id,
+        node_id: 'implement', attempt_id: attempt.attempt_id },
+    })),
+  } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const chart = page.getByTestId('execution-timeline')
+  await expect(chart.getByTestId('workflow-event')).toHaveCount(1)
+  const group = chart.getByTestId('attempt-group')
+  const summary = group.getByRole('button', { name: /实现节点.*2 次尝试/ })
+  await expect(summary).toHaveAttribute('aria-expanded', 'false')
+  await expect(summary).toContainText('9m 00s')
+  const segments = summary.getByTestId('attempt-segment')
+  await expect(segments).toHaveCount(2)
+  expect(await segments.evaluateAll(bars => bars[0].getBoundingClientRect().right < bars[1].getBoundingClientRect().left)).toBe(true)
+  await summary.click()
+  await expect(chart.getByRole('button', { name: /编写代码 · 已中断/ })).toHaveCount(1)
+  await expect(chart.getByRole('button', { name: /编写代码 · 接续/ })).toHaveCount(1)
+})
+
+test('同一工单的历史工作流共用时间轴，节点和调用按时间排序', async ({ page }) => {
+  const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:last' }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  const runs = ['last', 'first'].map((id, index) => ({
+    run_id: 'workflow:' + id, workflow_id: 'delivery', state: 'failed',
+    started_at: index ? '2026-06-10T09:40:00Z' : '2026-06-11T09:40:00Z',
+    updated_at: index ? '2026-06-10T09:45:00Z' : '2026-06-11T09:45:00Z',
+    invocations: [{ invocation_id: id, phase: 'implement', role: 'executor', executor: 'codex',
+      started_at: index ? '2026-06-10T09:41:00Z' : '2026-06-11T09:41:00Z',
+      duration_seconds: 60, outcome: 'completed' }],
+  }))
+  await page.route('**/console/runs/issue-history**', route => route.fulfill({ json: { runs } }))
+  await page.route(ATTEMPTS_ENDPOINT, route => {
+    const key = new URL(route.request().url()).searchParams.get('invocation_run_id')
+    const run = runs.find(entry => entry.run_id === key)!
+    return route.fulfill({ json: { invocations: run.invocations, attempts: [], workflow_steps: [{
+      run_id: run.run_id.slice(9), workflow_id: 'delivery', run_started_at: run.started_at,
+      node_id: 'prepare', execution_id: 'shared', name: key === 'workflow:first' ? '早期准备' : '后续准备',
+      activation_index: 1, attempt_index: 1, started_at: run.started_at, finished_at: run.updated_at,
+      state: 'succeeded', result: 'passed', updated_at: run.updated_at,
+    }] } })
+  })
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const panel = page.getByTestId('runtime-task-detail-sheet')
+  await expect(panel.getByTestId('execution-timeline')).toHaveText(/早期准备.*编写代码.*后续准备.*编写代码/s)
+  await expect(panel).not.toContainText(/全部执行|本轮执行|第 \d+ 轮/)
+  await expect(panel).toContainText('累计执行时长10m')
+  await panel.getByRole('button', { name: '调用明细' }).click()
+  await expect(panel.locator('tbody tr')).toHaveCount(2)
 })

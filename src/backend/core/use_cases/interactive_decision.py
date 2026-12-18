@@ -600,6 +600,10 @@ def _execute_create_issue_from_prd(
     request = IssueFromPrdRequest(
         repo_path=context.repo_path,
         prd_path=prd_path,
+        publish_prd=True,
+        publish_to_issue_branch=context.config.prd_publish_strategy == "issue_branch",
+        git_remote=context.config.git.remote,
+        git_base_branch=context.config.git.base_branch,
         issue_type=issue_type,
         queue_ready=ready,
         issue_agent=agent,
@@ -625,7 +629,13 @@ def _execute_mark_issue_ready(
     context: RepositoryRunContext,
     github_client: IGitHubClient,
 ) -> dict[str, str]:
+    from backend.core.use_cases.issue_prd_publication import parse_prd_publication_metadata
+
     issue_number = int(action.parameters.get("issue_number", 0))
+    issue = github_client.get_issue(issue_number)
+    publication = parse_prd_publication_metadata(issue.body)
+    if issue.state.upper() != "OPEN" or (publication and publication.state != "published"):
+        raise ValueError("工单已关闭或 PRD 尚未发布，无法入队。")
     github_client.edit_issue_labels(
         issue_number,
         add=[context.config.labels.ready],

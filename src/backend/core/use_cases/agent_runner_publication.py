@@ -667,6 +667,7 @@ def _handoff_published_pr(
     branch: str,
     *,
     run_supervisor: bool,
+    delivery_run_id: str | None,
 ) -> None:
     """持有监督权后公布交接状态，避免值守线程抢跑并覆盖标签。"""
     from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
@@ -724,6 +725,7 @@ def _handoff_published_pr(
             supervisor_agent=supervisor_agent,
             executor_agent=request.selected_agent,
             repo_id=request.repo_id,
+            delivery_run_id=delivery_run_id,
         )
 
 
@@ -811,6 +813,8 @@ def _finish_implementation_publication(
     reviewed_pr: _VerifiedPrPublication | None = None
     published = False
 
+    from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
     def push() -> str:
         nonlocal push_callback
         # 步骤 0: 评论实现完成信息
@@ -836,6 +840,7 @@ def _finish_implementation_publication(
             expected_branch=expected_branch,
         )
         _push_changes_with_recovery_context(push_request)
+        record_delivery_outputs(pushed_sha=after_sha)
         record_active_loop_memory_fact({"submission_status": "pushed"})
 
         push_callback = _make_push_callback(push_request)
@@ -896,6 +901,7 @@ def _finish_implementation_publication(
         )
 
         published = True
+        record_delivery_outputs(publication_status="published")
         return "passed"
 
     from backend.core.use_cases.workflow_bound_steps import DeliveryTarget, run_bound_steps
@@ -904,16 +910,18 @@ def _finish_implementation_publication(
         "publication",
         {"push": push, "review": review, "publish": publish},
         request=DeliveryTarget(issue, worktree_path, repo_id, expected_branch, after_sha),
+        stage_inputs=lambda _: {"publish_stage": publish_stage.value},
     )
     if not published or reviewed_pr is None:
         return
-    from backend.core.use_cases.workflow_bound_steps import after_delivery
+    from backend.core.use_cases.workflow_bound_steps import bind_publication
 
-    def handoff() -> None:
+    def handoff(delivery_run_id: str | None) -> None:
         _handoff_published_pr(
             final_verification_request,
             github_client,
             reviewed_pr.branch,
+            delivery_run_id=delivery_run_id,
             run_supervisor=_should_run_post_pr_supervisor(config, publish_stage, issue.number),
         )
 
@@ -928,7 +936,7 @@ def _finish_implementation_publication(
             after_sha,
         )
 
-    after_delivery(handoff)
+    bind_publication(handoff)
 
 
 def _finish_existing_commit_publication_from_request(

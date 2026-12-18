@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import re
-import shlex
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -34,12 +33,20 @@ from backend.core.shared.models.agent_runner import (
     ReviewEventMarker,
 )
 from backend.core.shared.models.pull_request_url import parse_pull_request_number
+from backend.core.use_cases.agent_runner_queue_scan import collect_queue_issues
 from backend.core.use_cases.agent_runner_claim_lease import latest_claim_record
 from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
 from backend.core.use_cases.agent_runner_events import (
     parse_latest_event_marker,
     parse_latest_failure_summary,
 )
+from backend.core.use_cases.agent_runner_monitor_pr import (
+    _extract_pr_branch_from_issue as _extract_pr_branch_from_issue,
+)
+from backend.core.use_cases.agent_runner_monitor_pr import (
+    _lookup_pr_context as _lookup_pr_context,
+)
+from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.worktree_path_output import parse_worktree_path_stdout
 
 if TYPE_CHECKING:
@@ -135,6 +142,7 @@ class IssueMonitoringSnapshot:
     #: 最近一条 ``## Agent Runner … Failed`` 评论的一行摘要；Issue 在其他机器上
     #: 失败时，本机运行账本没有记录，运行看板靠它显示失败原因。
     latest_failure_summary: str | None = None
+    published_prd_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -288,12 +296,20 @@ def parse_event_timeline(comments: Iterable[str]) -> list[EventTimelineEntry]:
 def _resolve_worktree_path_command(
     worktree_path_command: str,
     issue_number: int,
+    *,
+    issue_branch: str | None = None,
 ) -> list[str]:
     """Render and tokenize a worktree path_command template for an issue number."""
-    rendered = worktree_path_command.replace("{issue_number}", str(issue_number))
+    from backend.core.use_cases.agent_runner_worktree_create import format_command
+
     try:
-        return shlex.split(rendered)
+        return format_command(
+            worktree_path_command,
+            issue_number=issue_number,
+            issue_branch=issue_branch,
+        )
     except ValueError:
+        rendered = worktree_path_command.replace("{issue_number}", str(issue_number))
         return [rendered]
 
 
@@ -311,7 +327,11 @@ def _read_worktree_status(
     so a missing worktree does not break the whole monitoring view.
     """
     try:
-        path_command = _resolve_worktree_path_command(worktree_path_command, issue_number)
+        path_command = _resolve_worktree_path_command(
+            worktree_path_command,
+            issue_number,
+            issue_branch=expected_branch,
+        )
         path_result = process_runner.run(
             path_command,
             cwd=repo_path,
@@ -647,10 +667,16 @@ def build_issue_snapshot(
     timeline = tuple(parse_event_timeline(comments))
     latest_event = parse_latest_event_marker(comments)
     pr_context = _lookup_pr_context(issue, github_client, comments)
+    expected_branch = pr_context.branch if pr_context is not None else None
+    if expected_branch is None:
+        try:
+            expected_branch = resolve_issue_branch(repo_path, issue)
+        except ValueError as exc:
+            _logger.info("Issue branch lookup failed for Issue #%d: %s", issue.number, exc)
     worktree = _read_worktree_status(
         worktree_path_command=config.worktree.path_command,
         issue_number=issue.number,
-        expected_branch=pr_context.branch if pr_context is not None else None,
+        expected_branch=expected_branch,
         repo_path=repo_path,
         process_runner=process_runner,
     )
@@ -669,7 +695,10 @@ def build_issue_snapshot(
     anomalies = detect_anomalies(anomaly_context)
     has_anomaly = bool(anomalies)
 
+    from backend.core.use_cases.issue_prd_publication import published_prd_url
+
     return IssueMonitoringSnapshot(
+        published_prd_url=published_prd_url(issue),
         number=issue.number,
         title=issue.title,
         url=issue.url,
@@ -706,86 +735,6 @@ def build_issue_snapshot(
     )
 
 
-def _lookup_pr_context(
-    issue: IssueSummary,
-    github_client: IGitHubClient,
-    comments: list[str] | None = None,
-    *,
-    require_success: bool = False,
-) -> PullRequestContext | None:
-    """查找关联 Issue 的开放 PR；开放 PR 不存在时回退到已合并 PR。"""
-    pr_branch = _extract_pr_branch_from_issue(
-        issue, github_client, comments, require_success=require_success
-    )
-    if pr_branch is None:
-        return None
-    if require_success:
-        pr_context = github_client.get_pull_request_context(pr_branch, require_success=True)
-    else:
-        pr_context = github_client.get_pull_request_context(pr_branch)
-    if pr_context is not None:
-        return pr_context
-    if require_success:
-        has_open_pr = github_client.find_open_pr_by_head(pr_branch, require_success=True)
-    else:
-        has_open_pr = github_client.find_open_pr_by_head(pr_branch)
-    if has_open_pr:
-        # 只记录 PR 存在，草稿状态保持未知。
-        return PullRequestContext(
-            pr_url="",
-            branch=pr_branch,
-            head_sha="",
-            base_sha="",
-            mergeable=None,
-        )
-    merged_pr_url = github_client.find_merged_pr_by_head(pr_branch, require_success=require_success)
-    if not merged_pr_url:
-        return None
-    merged_pr_number = _extract_pr_number(merged_pr_url)
-    if merged_pr_number is not None:
-        merged_pr_context = github_client.get_pull_request_context_by_number(
-            merged_pr_number, require_success=require_success
-        )
-        if merged_pr_context is not None:
-            return merged_pr_context
-    return PullRequestContext(
-        pr_url=merged_pr_url,
-        branch=pr_branch,
-        head_sha="",
-        base_sha="",
-        mergeable=None,
-        number=merged_pr_number,
-        is_draft=False,
-    )
-
-
-def _extract_pr_branch_from_issue(
-    issue: IssueSummary,
-    github_client: IGitHubClient,
-    comments: list[str] | None = None,
-    *,
-    require_success: bool = False,
-) -> str | None:
-    """解析与 Issue 关联的 PR 分支。"""
-    if comments is None:
-        if require_success:
-            comments = github_client.list_issue_comments(issue.number, require_success=True)
-        else:
-            comments = github_client.list_issue_comments(issue.number)
-    for comment_body in reversed(comments):
-        marker = parse_latest_event_marker([comment_body])
-        if marker is not None and marker.pr_branch:
-            return marker.pr_branch
-        for branch_pattern in (
-            r"PR Branch:\s*`([^`]+)`",
-            r"Branch:\s*`([^`]+)`",
-        ):
-            branch_match = re.search(branch_pattern, comment_body)
-            if branch_match:
-                return branch_match.group(1)
-    return None
-
-
 def _resolve_primary_label(
     labels: tuple[str, ...],
     config_labels: LabelConfig,
@@ -811,45 +760,6 @@ def _resolve_primary_label(
 # ─────────────────────────────────────────────────────────────────────────────
 # Repository overview
 # ─────────────────────────────────────────────────────────────────────────────
-
-
-def _collect_queue_issues(
-    *,
-    config: AppConfig,
-    github_client: IGitHubClient,
-    limit_per_label: int = 30,
-    scan_errors: list[str] | None = None,
-) -> list[IssueSummary]:
-    """Gather all candidate issues across queue labels.
-
-    Uses OR semantics (each label queried separately) so an Issue with any
-    of the configured queue labels is considered.
-    """
-    seen_numbers: set[int] = set()
-    collected: list[IssueSummary] = []
-    queue_labels = (
-        config.labels.ready,
-        config.labels.waiting,
-        config.labels.running,
-        config.labels.supervising,
-        config.labels.review,
-        config.labels.failed,
-        config.labels.blocked,
-    )
-    for label in queue_labels:
-        try:
-            issues = github_client.list_ready_issues(label, limit_per_label)
-        except Exception as exc:  # noqa: BLE001 - keep monitoring resilient.
-            _logger.info("Queue scan failed for label %s: %s", label, exc)
-            if scan_errors is not None:
-                scan_errors.append(f"标签 {label}：{exc}")
-            continue
-        for issue in issues:
-            if issue.number in seen_numbers:
-                continue
-            seen_numbers.add(issue.number)
-            collected.append(issue)
-    return collected
 
 
 def _check_gh_available(
@@ -925,7 +835,10 @@ def _minimal_issue_snapshot(
     """
     labels = tuple(issue.labels)
     dependency_declaration = parse_dependency_marker(issue.body)
+    from backend.core.use_cases.issue_prd_publication import published_prd_url
+
     return IssueMonitoringSnapshot(
+        published_prd_url=published_prd_url(issue),
         number=issue.number,
         title=issue.title,
         url=issue.url,
@@ -988,7 +901,7 @@ def build_repository_overview(
 ) -> RepositoryMonitoringOverview:
     """Build a per-repository monitoring overview."""
     scan_errors: list[str] = []
-    queue_issues = _collect_queue_issues(
+    queue_issues = collect_queue_issues(
         config=config,
         github_client=github_client,
         scan_errors=scan_errors,
@@ -1022,6 +935,21 @@ def build_repository_overview(
         excluded_numbers={issue.number for issue in queue_issues},
         config=config,
     )
+    # 仅发布的需求没有工作流标签，其他机器也没有本机运行历史。
+    known_numbers = {issue.number for issue in (*queue_issues, *tracked_snapshots)}
+    try:
+        for shared in github_client.list_issues_by_label("source/prd", limit=10000, state="open"):
+            if (
+                shared.number in known_numbers
+                or "state=published queue_ready=false" not in shared.body
+            ):
+                continue
+            observation = _minimal_issue_snapshot(shared, config)
+            if observation.published_prd_url:
+                tracked_snapshots.append(observation)
+                known_numbers.add(shared.number)
+    except Exception as exc:  # noqa: BLE001 - 补查失败不能丢弃已有队列观察。
+        _logger.warning("读取共享需求失败：%s", exc)
     queue_counts = _compute_queue_counts(queue_issues, config)
     anomaly_count = sum(1 for snap in issue_snapshots if snap.has_anomaly)
     anomaly_summary: dict[str, int] = {"warning": 0, "error": 0}

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from backend.api.cli import main
+from backend.api.cli_parsed_commands import labels_issue
 from backend.core.shared.models.agent_runner import (
     AppConfig,
     GeneratedContentConfig,
@@ -32,6 +35,7 @@ from backend.core.use_cases.issue_prd_publication import (
     validate_issue_prd_path,
 )
 from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecycle_overrides
+from backend.infrastructure.persistence.console_store import SqliteConsoleStore
 from backend.infrastructure.process_runner import SubprocessRunner
 from tests.conftest import FakeGitHubClient
 
@@ -124,7 +128,6 @@ def _run_issue_cli(
 ) -> int:
     """通过真实 kc CLI 路由命令，保留 Git 子进程与 GitHub 测试替身。"""
     from backend.api import cli
-    from backend.api.cli_parsed_commands import labels_issue
 
     repo_context = RepositoryRunContext(
         repo_id="example/repo",
@@ -132,14 +135,13 @@ def _run_issue_cli(
         repo_path=repo_path,
         config=_cli_context(repo_path),
     )
-    # 该测试验证 PRD 发布，不应写入本机 Console 数据库或唤醒真实 daemon。
-    monkeypatch.setattr(labels_issue, "create_console_store", lambda: object())
-    monkeypatch.setattr(labels_issue, "refresh_monitor_issue", lambda *_args: None)
+    # 保留真实单条刷新，只隔离本机 Console 和 daemon 锁目录。
     monkeypatch.setattr(
         labels_issue,
-        "request_daemon_wakeup",
-        lambda _lock_dir, _repo_id: False,
+        "create_console_store",
+        lambda: SqliteConsoleStore(repo_path.parent / "console.db"),
     )
+    monkeypatch.setattr(labels_issue, "daemon_lock_dir", lambda _: repo_path.parent / "locks")
     monkeypatch.chdir(repo_path)
     monkeypatch.setattr(cli, "resolve_issue_from_prd_target", lambda *args, **kwargs: repo_context)
     monkeypatch.setattr(cli, "require_repository_initialized", lambda *args, **kwargs: None)
@@ -258,6 +260,8 @@ def test_recovery_reuses_issue_is_idempotent_and_rejects_remote_conflict(
     )
     github_client = _StatefulGitHubClient()
 
+    wakeup = Mock(return_value=True)
+    monkeypatch.setattr(labels_issue, "request_daemon_wakeup", wakeup)
     failed_exit_code = _run_issue_cli(
         repo_path,
         github_client,
@@ -266,6 +270,9 @@ def test_recovery_reuses_issue_is_idempotent_and_rejects_remote_conflict(
     )
     failed_output = capsys.readouterr()
     assert failed_exit_code != 0
+    console_path = tmp_path / "console.db"
+    assert SqliteConsoleStore(console_path).get_monitor_issue_refresh("example/repo", 42) is None
+    wakeup.assert_not_called()
     assert "Issue #42" in f"{failed_output.out}\n{failed_output.err}"
     assert "Resume this Issue with:" in caplog.text
     assert "--recover-issue 42" in caplog.text
@@ -287,9 +294,24 @@ def test_recovery_reuses_issue_is_idempotent_and_rejects_remote_conflict(
     recovery_args = ["tasks/pending/feature.md", "--recover-issue", "42"]
     first_recovery = _run_issue_cli(repo_path, github_client, monkeypatch, recovery_args)
     assert first_recovery == 0
+    observed = SqliteConsoleStore(console_path).get_monitor_issue_refresh("example/repo", 42)
+    assert observed is not None
+    assert "agent/ready" in json.loads(observed.payload_json)["issue"]["labels"]
+    wakeup.assert_called_once_with(tmp_path / "locks", "example/repo")
     initial_issue_branch_sha = _remote_ref_sha(remote_path, "kc/example/repo/issue-42")
     second_recovery = _run_issue_cli(repo_path, github_client, monkeypatch, recovery_args)
     assert second_recovery == 0
+    wakeup.reset_mock()
+    assert (
+        _run_issue_cli(
+            repo_path, github_client, monkeypatch, [*recovery_args, "--no-ready", "--json"]
+        )
+        == 0
+    )
+    unqueued = SqliteConsoleStore(console_path).get_monitor_issue_refresh("example/repo", 42)
+    assert unqueued is not None
+    assert "agent/ready" not in json.loads(unqueued.payload_json)["issue"]["labels"]
+    wakeup.assert_not_called()
     assert _remote_ref_sha(remote_path, "kc/example/repo/issue-42") == initial_issue_branch_sha
 
     prd_path.write_text(
@@ -298,8 +320,12 @@ def test_recovery_reuses_issue_is_idempotent_and_rejects_remote_conflict(
     )
     conflict_exit_code = _run_issue_cli(repo_path, github_client, monkeypatch, recovery_args)
     conflict_output = capsys.readouterr()
-    conflict_text = f"{conflict_output.out}\n{conflict_output.err}"
+    conflict_text = " ".join(f"{conflict_output.out}\n{conflict_output.err}".split())
     assert conflict_exit_code != 0
+    wakeup.assert_not_called()
+    assert (
+        SqliteConsoleStore(console_path).get_monitor_issue_refresh("example/repo", 42) == unqueued
+    )
     assert "different content" in conflict_text
     assert "remote content was preserved" in conflict_text
     assert _remote_ref_sha(remote_path, "kc/example/repo/issue-42") == initial_issue_branch_sha
@@ -799,7 +825,7 @@ def test_invalid_include_fails_before_creating_issue(
     (repo / "private.txt").touch()
     client = _StatefulGitHubClient()
     for arguments in (
-        ["--include", "README.md"],
+        ["--no-publish-prd", "--include", "README.md"],
         ["--publish-to-issue-branch", "--include", "private.txt"],
         ["--publish-to-issue-branch", "--include", "../remote.git"],
         ["--publish-to-issue-branch", "--include", "missing"],
@@ -847,4 +873,63 @@ def test_branch_publication_with_companions_bypasses_local_pre_commit_hook(
     assert _run_git(remote, "show", f"{sha}:docs/prototypes/hub.js").stdout == (
         "export const items = [];\n"
     )
+    assert "agent/ready" in client._issue_labels[42]
+
+
+def test_default_publication_shares_revision_before_queueing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """主分支已有旧版时，先共享新版与附件，再复用原工单入队。"""
+    repo, remote = tmp_path / "repo", tmp_path / "remote.git"
+    _create_git_remote(repo, remote)
+    relative = "tasks/pending/revision.md"
+    draft = repo / relative
+    draft.parent.mkdir(parents=True)
+    draft.write_text("# PRD: Revision\n\nOld version\n", encoding="utf-8")
+    _run_git(repo, "add", relative)
+    _run_git(repo, "commit", "-m", "seed published draft")
+    _run_git(repo, "push", "origin", "main")
+    base_sha = _remote_ref_sha(remote, "main")
+    _set_protected_branch_hook(remote)
+    draft.write_text("# PRD: Revision\n\nNew version\n", encoding="utf-8")
+    (repo / "diagram.png").write_bytes(b"diagram")
+    client = _StatefulGitHubClient()
+
+    assert (
+        _run_issue_cli(
+            repo, client, monkeypatch, [relative, "--include", "diagram.png", "--no-ready"]
+        )
+        == 0
+    )
+    assert "agent/ready" not in client._issue_labels[42]
+    published = _remote_ref_sha(remote, "kc/example/repo/issue-42")
+    assert "New version" in _run_git(remote, "show", f"{published}:{relative}").stdout
+    assert _run_git(remote, "show", f"{published}:diagram.png").stdout == "diagram"
+    assert _run_issue_cli(repo, client, monkeypatch, [relative, "--ready"]) == 0
+    assert "agent/ready" in client._issue_labels[42]
+    assert published in client._issue_get_bodies[42]
+    assert sum(call["method"] == "create_issue" for call in client.calls) == 1
+    assert _remote_ref_sha(remote, "main") == base_sha
+
+
+def test_default_publication_retries_rejected_push_without_recovery_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """首次推送被拒后重试原命令，复用工单并延后入队。"""
+    repo, remote = tmp_path / "repo", tmp_path / "remote.git"
+    _create_git_remote(repo, remote)
+    _set_protected_branch_hook(remote, reject_issue_branch=True)
+    relative = "tasks/pending/retry.md"
+    draft = repo / relative
+    draft.parent.mkdir(parents=True)
+    draft.write_text("# PRD: Retry\n", encoding="utf-8")
+    client = _StatefulGitHubClient()
+
+    assert _run_issue_cli(repo, client, monkeypatch, [relative]) != 0
+    assert "agent/ready" not in client._issue_labels[42]
+    _set_protected_branch_hook(remote)
+    assert _run_issue_cli(repo, client, monkeypatch, [relative]) == 0
+    assert sum(call["method"] == "create_issue" for call in client.calls) == 1
     assert "agent/ready" in client._issue_labels[42]

@@ -134,3 +134,43 @@ def test_report_reuses_redaction_and_omits_recovery_instructions() -> None:
         "- 下一步：kc run --issue 29"
     )
     assert parse_latest_failure_summary([report]) == "ready / auth · [REDACTED]"
+
+
+@pytest.mark.parametrize("transient", [True, False])
+def test_direct_pr_claim_read_interruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transient: bool
+) -> None:
+    """认领读取短暂不可用时只写本地等待，真实失权时不安排重试。"""
+    client = FakeGitHubClient()
+    store = SqliteRunnerRecoveryStore(tmp_path / "runner.db")
+    monkeypatch.setattr(client, "recovery_store", store, raising=False)
+    issue = make_ready_issue()
+
+    def interrupt(**_kwargs: object) -> None:
+        if transient:
+            raise runtime.ClaimLeaseLost("unverified") from runtime.GitHubApiUnavailableError(
+                "i/o timeout", is_write=False
+            )
+        raise runtime.ClaimLeaseLost("superseded")
+
+    monkeypatch.setattr(runtime, "run_delivery_graph", interrupt)
+    result = runtime.run_issue_workflow(
+        issue,
+        "ready",
+        repo_path=tmp_path,
+        config=AppConfig(runner=RunnerConfig(agent_fallback_order=("codex",))),
+        agent="codex",
+        github_client=client,
+        process_runner=FakeProcessRunner(),
+        content_generator=None,
+        run_history_store=None,
+        run_trigger="cli",
+        effective_repo_id="example",
+        output_view=Mock(),
+        publish_stage=runtime.PublishStage.DIRECT,
+    )
+    saved = store.get_run(f"repo:example:issue:{issue.number}")
+    if transient:
+        assert result == 0 and saved is not None and saved.recovery_state == "waiting"
+    else:
+        assert result == 1 and saved is None

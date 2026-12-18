@@ -70,10 +70,16 @@ def list_workflows(repo_id: str | None = None, include_system: bool = False) -> 
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     # 只读目录按需展示私有图，不能让建单和配置入口把它们作为可选模板。
     if include_system:
-        workflow_rows = [
-            (with_workflow_revision(load_delivery_steps(name)), "system")
-            for name in DELIVERY_STEP_NAMES
-        ] + list(workflow_rows)
+        from backend.core.use_cases.agent_runner_supervisor import supervision_graph
+
+        workflow_rows = (
+            [
+                (with_workflow_revision(load_delivery_steps(name)), "system")
+                for name in DELIVERY_STEP_NAMES
+            ]
+            + [(with_workflow_revision(supervision_graph()), "system")]
+            + list(workflow_rows)
+        )
     return {
         "workflows": [
             {"definition": jsonable_encoder(definition), "source": source}

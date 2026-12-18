@@ -1,30 +1,34 @@
 "use client"
 
 import { useEffect, useState, useRef, type ReactNode } from "react"
+import type { IssueExecution, WorkflowStep } from "@/lib/api/console"
 import { nodeSource } from "@/lib/node-identity"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
-import { ArrowUpRight, Bot } from "lucide-react"
+import { ArrowUpRight, Bot, ChevronRight } from "lucide-react"
 import {
   TimelineAxis,
+  TimelineStart,
   TimelineTrack,
   WorkflowRow,
+  timelineLabelClass,
   workflowEvents,
   type WorkflowEvent,
 } from "./workflow-timeline"
-import { fetchModelPricingSettings } from "@/lib/api/console"
-import type { RunInvocationDetailEntry, RuntimeTaskEntry, ModelTokenPricing } from "@/lib/api/types"
+import { CallSummary, useCallPrices } from "./call-summary"
+import type { RunInvocationDetailEntry, RuntimeTaskEntry } from "@/lib/api/types"
 import { formatTaskDuration } from "@/lib/runtime-task"
 import { formatLocalDateTime } from "@/lib/utils"
 import { describeCall } from "@/lib/invocation-summary"
-import { formatUsdCost } from "@/lib/model-pricing"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import {
+  formatLifecycleDuration,
   describeInvocationModel,
   describeInvocationReasoningEffort,
   invocationOutcomeBadge,
 } from "@/components/backlog/prd-lifecycle-format"
 import { runtimePhaseLabel } from "./runtime-task-phase"
+import { InvocationFailure } from "./invocation-failure"
 import { InvocationContent, NodeContent } from "./invocation-content"
 import { runtimeTaskKey } from "./runtime-task-list"
 import { useTaskInvocations } from "./runtime-task-run"
@@ -35,7 +39,9 @@ export function ExecutionTimeline({
   historical,
   openLog,
   initialTarget,
+  history,
 }: {
+  history?: { runs: IssueExecution[]; steps: Map<string, WorkflowStep[]>; seconds: number }
   initialTarget?: { invocation?: string; event?: string; top?: number }
   openLog: (run: RunInvocationDetailEntry) => void
   task: RuntimeTaskEntry
@@ -43,13 +49,41 @@ export function ExecutionTimeline({
 }) {
   const initialInvocation = initialTarget?.invocation
   const container = useRef<HTMLElement>(null)
-  const { invocations, invocationError, hasRunWindow, steps } = useTaskInvocations(task, historical, true)
+  const fallback = useTaskInvocations(task, historical, !history)
+  const { hasRunWindow } = fallback
+  const invocationError = !history && fallback.invocationError
+  const invocations = history
+    ? history.runs.flatMap(run => run.invocations).sort((a,b) => Date.parse(a.started_at ?? "") - Date.parse(b.started_at ?? ""))
+    : fallback.invocations
+  const steps = history ? Array.from(history.steps.values()).flat() : fallback.steps
   const workflowId = task.invocation_run_id?.startsWith("workflow:")
     ? task.invocation_run_id.slice("workflow:".length)
     : undefined
   const pending = task.waiting_reason === "needs_reconciliation"
   const [view, setView] = useState("时间线")
-  const events = workflowId && steps?.length ? workflowEvents(steps, workflowId) : []
+  const tracking =
+    !historical &&
+    !pending &&
+    task.status === "running" &&
+    !task.finished_at &&
+    !!steps?.some((step) => step.state === "running" && !step.finished_at)
+  const [clock, setClock] = useState<number | null>(null)
+  useEffect(() => {
+    if (!tracking) return
+    const tick = () => setClock(Date.now())
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => window.clearInterval(timer)
+  }, [tracking, workflowId])
+  const now = tracking ? clock : null
+  const events = history
+    ? history.runs.slice().reverse().flatMap(run => {
+        const root = run.run_id.replace(/^workflow:/, "")
+        const records = history.steps.get(run.run_id) ?? []
+        return workflowEvents(records, root, run.run_id === task.invocation_run_id ? now : null)
+          .map(event => event.step ? event : { ...event, label: run.workflow_id === "blocked" ? "阻塞恢复" : event.label })
+      })
+    : workflowId && steps?.length ? workflowEvents(steps, workflowId, now) : []
   const [preview, setPreview] = useState<string>()
   const [selection, setSelection] = useState<{ kind: "call" | "event"; id: string } | undefined>(
     initialInvocation
@@ -59,23 +93,8 @@ export function ExecutionTimeline({
         : undefined
   )
   const selected = selection?.kind === "call" ? selection.id : undefined
-  const [prices, setPrices] = useState<ModelTokenPricing[] | null>()
-  const hasUsage = invocations?.some((run) => !!run.token_usage)
-  useEffect(() => {
-    if (!hasUsage) return
-    let active = true
-    fetchModelPricingSettings()
-      .then((settings) => {
-        if (active) setPrices(settings.models)
-      })
-      .catch(() => {
-        if (active) setPrices(null)
-      })
-    return () => {
-      active = false
-    }
-  }, [hasUsage])
-  const rows = (invocations ?? []).map((run) => {
+  const prices = useCallPrices(invocations)
+  const recorded = (invocations ?? []).map((run) => {
     const time = Date.parse(run.started_at ?? "")
     const end = Date.parse(run.finished_at ?? "")
     const duration =
@@ -92,44 +111,246 @@ export function ExecutionTimeline({
     matches.set(key, group)
   }
   const merged = new Set<string>()
-  const calls = rows.map((row) => {
+  const rows = recorded.map((row) => {
     const node = row.run.node_identity
     const group = matches.get(node?.workflow_run_id + "/" + node?.execution_id)
-    const step = group?.length === 1 && Number.isFinite(row.time) ? group[0] : undefined
+    const candidates = node?.attempt_id && group?.some((event) => event.step?.attempt_id)
+      ? group.filter((event) => event.step?.attempt_id === node.attempt_id)
+      : group
+    const step = candidates?.length === 1 && Number.isFinite(row.time) ? candidates[0] : undefined
     if (step) merged.add(step.id)
-    return { ...row, step }
+    // 单独的未闭合记录不能证明调用仍存活，必须核对本次节点执行。
+    const live =
+      !!step?.live &&
+      row.time >= step.time &&
+      row.run.outcome === "unclosed" &&
+      !row.run.finished_at &&
+      row.duration === null &&
+      now !== null &&
+      now >= row.time
+    return {
+      ...row,
+      step,
+      live,
+      duration: live ? (now - row.time) / 1000 : row.duration,
+    }
   })
-  const timeline = [...events.filter((event) => !merged.has(event.id)), ...calls].sort(
+  const timeline = [...events.filter((event) => !merged.has(event.id)), ...rows].sort(
     (a, b) => (Number.isFinite(a.time) ? a.time : Infinity) - (Number.isFinite(b.time) ? b.time : Infinity)
   )
   const timed = [...events, ...rows].filter((row) => Number.isFinite(row.time))
   // 用整次运行作刻度，保留首次调用前和最后一次调用后的空白。
-  const runStart = Date.parse(task.started_at ?? "")
+  const runStart = Date.parse(history?.runs.at(-1)?.started_at ?? task.started_at ?? "")
   const runEnd = Date.parse(task.finished_at ?? "")
   const start = Math.min(Number.isFinite(runStart) ? runStart : Infinity, ...timed.map((row) => row.time))
-  const elapsed =
-    task.duration_seconds ??
-    (Number.isFinite(runEnd - runStart) ? Math.max(0, (runEnd - runStart) / 1000) : null)
+  const elapsed = history ? (Math.max(...history.runs.map(run => Date.parse(run.updated_at))) - runStart) / 1000 :
+    now !== null && now >= runStart
+      ? (now - runStart) / 1000
+      : (task.duration_seconds ??
+        (Number.isFinite(runEnd - runStart) ? Math.max(0, (runEnd - runStart) / 1000) : null))
   const span = Math.max(
     1,
     (elapsed ?? 0) + (Number.isFinite(runStart) ? (runStart - start) / 1000 : 0),
     ...timed.map((row) => (row.time - start) / 1000 + (row.duration ?? 0))
   )
-  const active = calls.find((row) => row.run.invocation_id === selected)
+  const active = rows.find((row) => row.run.invocation_id === selected)
   const activeEvent =
     selection?.kind === "event"
       ? events.find((event) => event.id === selection.id && !merged.has(event.id))
       : undefined
   const restored = useRef(false)
   useEffect(() => {
-    if (restored.current || initialTarget?.top == null || !(active || activeEvent)) return
+    // 只为链接带入的目标定位一次，手动切换详情时保留用户正在看的行。
+    if (restored.current || !initialTarget || !(active || activeEvent)) return
     const pane = container.current?.closest<HTMLElement>("[data-task-scroll]")
-    if (pane) {
+    if (!pane) return
+    restored.current = true
+    if (initialTarget.top != null) {
       pane.scrollTop = initialTarget.top
-      restored.current = true
+    } else if (
+      (active && active.run.invocation_id === initialTarget.invocation) ||
+      (activeEvent && activeEvent.id === initialTarget.event)
+    ) {
+      container.current?.querySelector("[data-timeline-detail]")?.scrollIntoView({ block: "nearest" })
     }
   }, [active, activeEvent, initialTarget])
-  const select = (id: string) => setSelection(id === selected ? undefined : { kind: "call", id })
+  // 末行之后紧跟详情，仅在主动打开末行时露出详情，保留中途阅读和刷新时的位置。
+  const revealLast = useRef(false)
+  useEffect(() => {
+    if (!revealLast.current) return
+    revealLast.current = false
+    container.current?.querySelector("[data-timeline-detail]")?.scrollIntoView({ block: "nearest" })
+  }, [selection])
+  const select = (id: string) => {
+    const last = timeline.at(-1)
+    revealLast.current = id !== selected && !!last && !("at" in last) && last.run.invocation_id === id
+    setSelection(id === selected ? undefined : { kind: "call", id })
+  }
+  const [opened, setOpened] = useState(new Set<string>())
+  type Row = (typeof timeline)[number]
+  const eventOf = (row: Row) => ("at" in row ? row : row.step)!
+  // 按运行和激活归组，核对事件与独立返工仍留在原位。
+  const groupKey = (row: Row) => {
+    const event = eventOf(row)
+    return event?.execution && (event.continued || event.step?.state === "interrupted")
+      ? event.run + "/" + event.execution
+      : ""
+  }
+  const groups = new Map<string, Row[]>()
+  for (const row of timeline) {
+    const key = groupKey(row)
+    if (!key) continue
+    const entries = groups.get(key) ?? []
+    entries.push(row)
+    groups.set(key, entries)
+  }
+  const renderRow = (row: Row) => {
+
+    if ("at" in row)
+      return (
+        <WorkflowRow
+          key={row.id}
+          event={row}
+          start={start}
+          span={span}
+          chosen={activeEvent === row}
+          onSelect={() => {
+            revealLast.current = activeEvent !== row && timeline.at(-1) === row
+            setSelection(activeEvent === row ? undefined : { kind: "event", id: row.id })
+          }}
+        />
+      )
+    const { run, time, duration, model, effort } = row
+    const owner = row.step?.run ?? run.node_identity?.workflow_run_id
+    const chosen = active === row
+    const offset = (time - start) / 10 / span
+    const outcome = invocationOutcomeBadge(run.outcome)
+    return (
+      <Tooltip
+        key={run.invocation_id}
+        open={preview === run.invocation_id}
+        onOpenChange={(open) =>
+          setPreview((current) =>
+            open ? run.invocation_id : current === run.invocation_id ? undefined : current
+          )
+        }
+      >
+        <button
+          type="button"
+          onFocus={(event) => {
+            if (event.currentTarget.matches(":focus-visible")) setPreview(run.invocation_id)
+          }}
+          onBlur={() => setPreview(undefined)}
+          onClick={() => {
+            setPreview(undefined)
+            select(run.invocation_id)
+          }}
+          aria-expanded={chosen}
+          className="grid w-full grid-cols-[34%_1fr_4rem] items-center text-left hover:bg-muted aria-expanded:bg-primary/5"
+        >
+          <div className={timelineLabelClass(row.step?.isChild ?? (!!workflowId && !!owner && owner !== workflowId))}>
+            {events.length > 0 && (
+              <Bot className="hidden size-4 shrink-0 text-primary @[26rem]:block" />
+            )}
+            <div
+              className="min-w-0"
+            >
+              <div className="font-medium [overflow-wrap:anywhere]">
+                {runtimePhaseLabel(run.phase)}
+                {row.step?.step?.state === "interrupted" && " · 已中断"}
+                {row.step?.continued && " · 接续"}
+                {run.phase === "stall_diagnosis" && row.step && " · " + row.step.label}
+                {row.step?.step?.workflow_id === "pr-supervision" && !isFailed(run) && (
+                  <span className="ml-1 text-primary">
+                    {row.step.step.result?.startsWith("repair_") ? "需修复" : row.step.status}
+                  </span>
+                )}
+                {isFailed(run) && (
+                  <span className="ml-1 text-destructive">{outcome.label}</span>
+                )}
+              </div>
+              <span className="block [overflow-wrap:anywhere] text-muted-foreground">
+                <TimelineStart at={run.started_at} />
+                {" · "}
+                {row.caption || run.executor + " · " + (row.live ? "运行中" : outcome.label)}
+              </span>
+            </div>
+          </div>
+          <TimelineTrack>
+            {run.phase !== "stall_diagnosis" && row.step && row.step.duration !== null && (
+              <span
+                className="absolute h-5 rounded-sm bg-primary/10"
+                style={{
+                  left: (row.step.time - start) / 10 / span + "%",
+                  width: (row.step.duration / span) * 100 + "%",
+                }}
+              />
+            )}
+            {Number.isFinite(time) && duration === null && (
+              <span
+                className={"absolute size-2.5 rounded-full " + barColor(run)}
+                style={{
+                  left: "clamp(0px, calc(" + offset + "% - 5px), calc(100% - 10px))",
+                }}
+              />
+            )}
+            {Number.isFinite(time) && duration !== null && (
+              <TooltipTrigger asChild>
+                <span
+                  data-testid="invocation-bar"
+                  className={
+                    "absolute h-3 min-w-[4px] rounded-sm after:absolute after:-inset-1 " +
+                    barColor(run) +
+                    (chosen
+                      ? " ring-2 ring-foreground/20 ring-inset"
+                      : active
+                        ? " opacity-40"
+                        : "")
+                  }
+                  style={{
+                    left: offset + "%",
+                    // 靠近末端的短调用向内收，确保最窄也能显示完整色块。
+                    marginLeft: `min(0px, calc(${100 - offset}% - 4px))`,
+                    width: (duration / span) * 100 + "%",
+                  }}
+                />
+              </TooltipTrigger>
+            )}
+          </TimelineTrack>
+          <span className="text-right text-muted-foreground">
+            {formatTaskDuration(duration)}
+            {row.live && <span className="block text-primary">运行中</span>}
+          </span>
+        </button>
+        <TooltipContent
+          className="z-[80] w-64 max-w-[90vw] p-3 shadow-lg"
+          sideOffset={4}
+          collisionPadding={10}
+        >
+          <div className="mb-2 flex justify-between gap-2 font-semibold">
+            <span>{runtimePhaseLabel(run.phase)}</span>
+            {formatTaskDuration(duration)}
+          </div>
+          <Facts
+            values={{
+              ...(row.step
+                ? {
+                    节点: row.step.label,
+                    节点耗时: formatTaskDuration(row.step.duration),
+                  }
+                : {}),
+              模型: model || "未报告",
+              思考强度: effort || "未记录",
+              执行器: run.executor,
+              状态: row.live ? "运行中" : outcome.label,
+              ...usageFacts(row),
+            }}
+          />
+          <p className="mt-2 opacity-75">点击{chosen ? "收起" : "展开"}详情</p>
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
   return (
     <section ref={container} className="space-y-4">
       <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
@@ -137,7 +358,7 @@ export function ExecutionTimeline({
           {pending ? "执行时间线 · 待核对" : historical ? "执行时间线 · 历史调用" : "执行时间线 · 阶段耗时"}
         </h3>
         <TaskWorkflowLink task={task} run={workflowId} />
-        {!pending && <span className="tabular-nums">{formatTaskDuration(elapsed)}</span>}
+        {!pending && <span className="tabular-nums">{history && "时间跨度 "}{history ? formatLifecycleDuration(elapsed) : formatTaskDuration(elapsed)}</span>}
       </div>
       {steps === null && <p role="alert">工作流步骤暂时无法读取。</p>}
       {invocationError && <p role="alert">{invocationError}</p>}
@@ -157,7 +378,7 @@ export function ExecutionTimeline({
         )
       ) : (
         <>
-          {rows.length > 0 && <Summary rows={rows} start={runStart} elapsed={elapsed} />}
+          {rows.length > 0 && (history ? <CallSummary rows={rows} metrics={{ 累计执行时长: formatLifecycleDuration(history.seconds), 模型调用: rows.length + " 次" }} /> : <Summary rows={rows} start={runStart} elapsed={elapsed} />)}
           <div className="flex items-center gap-1 text-xs">
             {["时间线", "调用明细"].map((name) => (
               <button
@@ -186,129 +407,50 @@ export function ExecutionTimeline({
               <div className="@container divide-y text-xs tabular-nums" data-testid="execution-timeline">
                 {timed.length > 0 && <TimelineAxis span={span} />}
                 {timeline.map((row) => {
-                  if ("at" in row)
-                    return (
-                      <WorkflowRow
-                        key={row.id}
-                        event={row}
-                        start={start}
-                        span={span}
-                        chosen={activeEvent === row}
-                        onSelect={() =>
-                          setSelection(activeEvent === row ? undefined : { kind: "event", id: row.id })
-                        }
-                      />
-                    )
-                  const { run, time, duration, model, effort } = row
-                  const chosen = active === row
-                  const offset = (time - start) / 10 / span
-                  const outcome = invocationOutcomeBadge(run.outcome)
+                  const key = groupKey(row)
+                  const group = key && groups.get(key)
+                  if (!group || group.length < 2) return renderRow(row)
+                  if (group[0] !== row) return null
+                  const segments = Array.from(new Set(group.map(eventOf)))
+                  const first = segments[0]
+                  const last = segments[segments.length - 1]
+                  const duration = segments.some(segment => segment.duration === null)
+                    ? null
+                    : segments.reduce((sum, segment) => sum + (segment.duration ?? 0), 0)
+                  const expanded = opened.has(key) || group.some(entry => entry === active || entry === activeEvent)
                   return (
-                    <Tooltip
-                      key={run.invocation_id}
-                      open={preview === run.invocation_id}
-                      onOpenChange={(open) =>
-                        setPreview((current) =>
-                          open ? run.invocation_id : current === run.invocation_id ? undefined : current
-                        )
-                      }
-                    >
-                      <button
-                        type="button"
-                        onFocus={(event) => {
-                          if (event.currentTarget.matches(":focus-visible")) setPreview(run.invocation_id)
-                        }}
-                        onBlur={() => setPreview(undefined)}
-                        onClick={() => {
-                          setPreview(undefined)
-                          select(run.invocation_id)
-                        }}
-                        aria-expanded={chosen}
+                    <div key={key} data-testid="attempt-group">
+                      <button type="button" aria-expanded={expanded}
                         className="grid w-full grid-cols-[34%_1fr_4rem] items-center text-left hover:bg-muted aria-expanded:bg-primary/5"
-                      >
-                        <div className="flex min-w-0 items-center gap-2 py-3 pr-2">
-                          {events.length > 0 && (
-                            <Bot className="hidden size-4 shrink-0 text-primary @[26rem]:block" />
-                          )}
-                          <div className="min-w-0">
-                            <div className="font-medium [overflow-wrap:anywhere]">
-                              {runtimePhaseLabel(run.phase)}
-                              {isFailed(run) && (
-                                <span className="ml-1 text-destructive">{outcome.label}</span>
-                              )}
-                            </div>
-                            <span className="block [overflow-wrap:anywhere] text-muted-foreground">
-                              {row.caption || run.executor + " · " + outcome.label}
-                            </span>
+                        onClick={() => {
+                          if (expanded && group.some(entry => entry === active || entry === activeEvent)) setSelection(undefined)
+                          const next = new Set(opened)
+                          if (expanded) next.delete(key)
+                          else next.add(key)
+                          setOpened(next)
+                        }}>
+                        <div className={timelineLabelClass(first.isChild)}>
+                          <ChevronRight className={"size-4 shrink-0 " + (expanded ? "rotate-90" : "")} />
+                          <div>
+                            <div className="font-medium">{first.step?.name}</div>
+                            <div className="text-muted-foreground">{segments.length} 次尝试 · 中断后接续</div>
                           </div>
                         </div>
                         <TimelineTrack>
-                          {row.step && row.step.duration !== null && (
-                            <span
-                              className="absolute h-5 rounded-sm bg-primary/10"
-                              style={{
-                                left: (row.step.time - start) / 10 / span + "%",
-                                width: (row.step.duration / span) * 100 + "%",
-                              }}
-                            />
-                          )}
-                          {Number.isFinite(time) && duration === null && (
-                            <span
-                              className={"absolute size-2.5 rounded-full " + barColor(run)}
-                              style={{ left: "clamp(0px, calc(" + offset + "% - 5px), calc(100% - 10px))" }}
-                            />
-                          )}
-                          {Number.isFinite(time) && duration !== null && (
-                            <TooltipTrigger asChild>
-                              <span
-                                data-testid="invocation-bar"
-                                className={
-                                  "absolute h-3 min-w-[4px] rounded-sm after:absolute after:-inset-1 " +
-                                  barColor(run) +
-                                  (chosen
-                                    ? " ring-2 ring-foreground/20 ring-inset"
-                                    : active
-                                      ? " opacity-40"
-                                      : "")
-                                }
-                                style={{
-                                  left: offset + "%",
-                                  // 靠近末端的短调用向内收，确保最窄也能显示完整色块。
-                                  marginLeft: `min(0px, calc(${100 - offset}% - 4px))`,
-                                  width: (duration / span) * 100 + "%",
-                                }}
-                              />
-                            </TooltipTrigger>
-                          )}
+                          {segments.map(segment => (
+                            <span key={segment.id} data-testid="attempt-segment"
+                              title={segment.label + " · " + formatTaskDuration(segment.duration)}
+                              className={"absolute h-3 min-w-px rounded-sm " + (segment.step?.state === "interrupted" ? "bg-amber-500" : "bg-primary")}
+                              style={{left: (segment.time - start) / 10 / span + "%", width: (segment.duration ?? 0) * 100 / span + "%"}} />
+                          ))}
                         </TimelineTrack>
-                        <span className="text-right text-muted-foreground">
+                        <div className="text-right">
                           {formatTaskDuration(duration)}
-                        </span>
-                      </button>
-                      <TooltipContent
-                        className="z-[80] w-64 max-w-[90vw] p-3 shadow-lg"
-                        sideOffset={4}
-                        collisionPadding={10}
-                      >
-                        <div className="mb-2 flex justify-between gap-2 font-semibold">
-                          <span>{runtimePhaseLabel(run.phase)}</span>
-                          {formatTaskDuration(duration)}
+                          <div className="text-muted-foreground">{last.status}</div>
                         </div>
-                        <Facts
-                          values={{
-                            ...(row.step
-                              ? { 节点: row.step.label, 节点耗时: formatTaskDuration(row.step.duration) }
-                              : {}),
-                            模型: model || "未报告",
-                            思考强度: effort || "未记录",
-                            执行器: run.executor,
-                            状态: outcome.label,
-                            ...usageFacts(row),
-                          }}
-                        />
-                        <p className="mt-2 opacity-75">点击{chosen ? "收起" : "展开"}详情</p>
-                      </TooltipContent>
-                    </Tooltip>
+                      </button>
+                      {expanded && <div className="divide-y bg-muted/30">{group.map(renderRow)}</div>}
+                    </div>
                   )
                 })}
               </div>
@@ -326,6 +468,7 @@ export function ExecutionTimeline({
 }
 
 type Row = ReturnType<typeof describeCall> & {
+  live: boolean
   step?: WorkflowEvent
   run: RunInvocationDetailEntry
   time: number
@@ -341,7 +484,7 @@ function isFailed(run: RunInvocationDetailEntry) {
 function barColor(run: RunInvocationDetailEntry) {
   if (isFailed(run)) return "bg-destructive"
   if (/repair|fix|recovery/.test(run.phase)) return "bg-amber-500"
-  if (/review|supervis|verification/.test(run.phase)) return "bg-sky-500"
+  if (/review|supervis|verification|stall_diagnosis/.test(run.phase)) return "bg-sky-500"
   return "bg-primary/75"
 }
 
@@ -367,36 +510,10 @@ function coveredSeconds(rows: Row[], start: number, elapsed: number | null) {
 /** 部分计价只汇总已知金额，明确标出覆盖范围。 */
 function Summary({ rows, start, elapsed }: { rows: Row[]; start: number; elapsed: number | null }) {
   const covered = coveredSeconds(rows, start, elapsed)
-  const used = rows.filter((row) => row.run.token_usage)
-  const priced = rows.filter((row) => row.cost != null)
-  const count = (n: number) => (n && n !== rows.length ? " (" + n + "/" + rows.length + ")" : "")
-  const facts = {
+  return <CallSummary rows={rows} metrics={{
     调用耗时: formatTaskDuration(covered),
     调用间隙: formatTaskDuration(covered != null && elapsed != null ? elapsed - covered : null),
-    ["Token" + count(used.length)]: used.length
-      ? used.reduce((sum, row) => sum + (row.run.token_usage?.total_tokens ?? 0), 0).toLocaleString("en-US")
-      : "—",
-    ["估算费用" + count(priced.length)]: priced.length
-      ? formatUsdCost(priced.reduce((sum, row) => sum + (row.cost ?? 0), 0))
-      : "—",
-  }
-  return (
-    <div className="@container space-y-2">
-      <dl className="grid grid-cols-2 gap-3 rounded-lg bg-muted/50 p-3 tabular-nums @[27rem]:grid-cols-4">
-        {Object.entries(facts).map(([label, value]) => (
-          <div key={label}>
-            <dt className="text-xs text-muted-foreground">{label}</dt>
-            <dd className="mt-1 text-sm font-semibold">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {(used.length !== rows.length || priced.length !== rows.length) && (
-        <p className="text-xs text-muted-foreground">
-          用量已记录 {used.length}/{rows.length} 次 · 已计价 {priced.length}/{rows.length} 次，仅汇总已知值。
-        </p>
-      )}
-    </div>
-  )
+  }} />
 }
 
 /** 兼顾窄侧栏和长标识符。 */
@@ -433,12 +550,8 @@ function usageFacts(row: Row) {
 
 /** 节点和调用详情共用同一位置和滚动行为。 */
 function TimelineDetail({ testId, children }: { testId: string; children: ReactNode }) {
-  const panel = useRef<HTMLElement>(null)
-  useEffect(() => {
-    panel.current?.scrollIntoView({ block: "nearest" })
-  }, [])
   return (
-    <section ref={panel} data-testid={testId} className="space-y-3 rounded-lg border p-4 text-sm">
+    <section data-timeline-detail data-testid={testId} className="space-y-3 rounded-lg border p-4 text-sm">
       {children}
     </section>
   )
@@ -468,6 +581,7 @@ function TaskWorkflowLink({
     returnTask,
   })
   if (run) query.set("run", run)
+  if (run && !origin && !execution) query.set("focus", "current")
   if (node && execution) {
     query.set("node", node)
     query.set("execution", execution)
@@ -563,7 +677,9 @@ function WorkflowDetail({ event, task }: { event: WorkflowEvent; task: RuntimeTa
                 开始: formatLocalDateTime(step.started_at),
                 ...(pending
                   ? { 标记待核对: formatLocalDateTime(step.updated_at) }
-                  : { 结束: formatLocalDateTime(step.finished_at) }),
+                  : {
+                      结束: event.live ? "运行中" : formatLocalDateTime(step.finished_at),
+                    }),
                 耗时: formatTaskDuration(event.duration),
               }
             : { 启动时间: formatLocalDateTime(event.at) }),
@@ -574,7 +690,12 @@ function WorkflowDetail({ event, task }: { event: WorkflowEvent; task: RuntimeTa
       <details className="border-t pt-3">
         <summary className="cursor-pointer text-xs font-medium">运行标识</summary>
         <div className="pt-3">
-          <Facts values={{ 运行ID: event.run, ...(step ? { 执行ID: step.execution_id } : {}) }} />
+          <Facts
+            values={{
+              运行ID: event.run,
+              ...(step ? { 执行ID: step.execution_id } : {}),
+            }}
+          />
         </div>
       </details>
     </TimelineDetail>
@@ -598,7 +719,7 @@ function CallDetail({
     <TimelineDetail testId="call-detail">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <strong>
-          {runtimePhaseLabel(run.phase)} · {invocationOutcomeBadge(run.outcome).label}
+          {runtimePhaseLabel(run.phase)} · {row.live ? "运行中" : invocationOutcomeBadge(run.outcome).label}
         </strong>
         <div className="flex flex-wrap gap-3">
           {workflowRun && (
@@ -615,6 +736,7 @@ function CallDetail({
           </button>
         </div>
       </div>
+      {isFailed(run) && <InvocationFailure repo={task.repo_id} issue={task.issue_number} run={run} />}
       <div className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
         {nodeSource(run.node_identity)}
         {run.node_identity?.node_id && " · " + run.node_identity.node_id}
@@ -623,7 +745,10 @@ function CallDetail({
             className="ml-2 text-primary hover:underline"
             href={{
               pathname: "/app/nodes/",
-              query: { repo: task.repo_id, capability: run.node_identity.capability_id },
+              query: {
+                repo: task.repo_id,
+                capability: run.node_identity.capability_id,
+              },
             }}
           >
             {run.node_identity.capability_id} ↗
@@ -642,6 +767,8 @@ function CallDetail({
           模型: describeInvocationModel(run),
           思考强度: describeInvocationReasoningEffort(run),
           执行器: run.executor,
+          开始: formatLocalDateTime(run.started_at),
+          结束: row.live ? "运行中" : formatLocalDateTime(run.finished_at),
           耗时: formatTaskDuration(row.duration),
         }}
       />
@@ -674,8 +801,6 @@ function CallDetail({
         <div className="pt-3">
           <Facts
             values={{
-              开始: formatLocalDateTime(run.started_at),
-              结束: formatLocalDateTime(run.finished_at),
               退出码: String(run.exit_code ?? "—"),
               角色: run.role,
               执行预设: run.profile || "—",
@@ -731,7 +856,9 @@ function CallTable({
                 >
                   {runtimePhaseLabel(run.phase)}
                 </button>
-                <div className="text-muted-foreground">{run.executor}</div>
+                <div className="text-muted-foreground">
+                  <TimelineStart at={run.started_at} /> · {run.executor}
+                </div>
               </td>
               <td className="p-2">
                 {model || "—"}

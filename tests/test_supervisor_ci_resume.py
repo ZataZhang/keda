@@ -24,7 +24,7 @@ from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.pr_supervision_nodes import PrSupervisionDecision
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
 from backend.core.use_cases import agent_runner_factory, pr_supervision_nodes, pr_supervisor
-from backend.core.use_cases.agent_runner_supervisor import _supervision_graph
+from backend.core.use_cases.agent_runner_supervisor import supervision_graph
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionService,
     WorkflowExecutionOutcome,
@@ -308,7 +308,7 @@ def test_success_recheck_is_shared_and_bounded(waiting, monkeypatch, reply):
 
 def test_recheck_repair_uses_triggering_decision_after_restart(tmp_path):
     """两轮判定结果不同，跨进程接续修复必须使用复核输出。"""
-    graph = _supervision_graph()
+    graph = supervision_graph()
     db_path = tmp_path / "review.db"
     review = Mock()
 
@@ -362,3 +362,317 @@ def test_recheck_repair_uses_triggering_decision_after_restart(tmp_path):
     assert [
         step.node_id for step in SqliteWorkflowRunStore(db_path).list_executions(run.run_id)
     ] == ["handoff", "supervisor", "wait_for_ci", "recheck", "repair_pr"]
+
+
+@pytest.mark.parametrize(("reuse", "expired"), [(False, False), (True, False), (False, True)])
+def test_delivery_owns_wait_and_resumes_once(waiting, tmp_path, monkeypatch, reuse, expired):
+    """两种发布路径都只恢复原监督子图，不再执行发布。"""
+    import sqlite3
+    from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
+    from backend.core.use_cases.run_agent_repositories_once import process_resumable_workflows
+    from backend.core.use_cases.workflow_bound_steps import (
+        DeliveryTarget,
+        bind_publication,
+        run_bound_steps,
+    )
+    from backend.engines.agent_runner.workflow_capability_executors import WorkflowCapabilityAdapter
+
+    recovery, client, pr, _, evaluate = waiting
+    context = recovery.context
+    issue = client.get_issue(601)
+    from backend.infrastructure.persistence.console_store import SqliteConsoleStore
+
+    db = tmp_path / "delivery.db"
+    store = SqliteWorkflowRunStore(db)
+    monkeypatch.setattr(
+        agent_runner_factory, "create_workflow_run_store", lambda: SqliteWorkflowRunStore(db)
+    )
+    monkeypatch.setattr(agent_runner_factory, "create_console_store", lambda: None)
+    monkeypatch.setattr(WorkflowCapabilityAdapter, "_worktree", lambda self: tmp_path)
+    monkeypatch.setattr(supervisor, "get_head_sha", lambda *_: pr.head_sha)
+    monkeypatch.setattr(supervisor, "has_changes", lambda *_: False)
+    pending_pr = replace(pr, checks_state="PENDING")
+    client.set_pr_context(pr.branch, pending_pr)
+    evaluate.side_effect = [
+        replace(evaluate.return_value, decision=supervisor.DECISION_WAIT_FOR_CHECKS),
+        replace(evaluate.return_value, decision=supervisor.DECISION_BLOCKED)
+        if expired
+        else evaluate.return_value,
+    ]
+    published = []
+
+    def publish():
+        published.append(pr.number)
+        bind_publication(
+            lambda parent: start_published_pr_supervision(
+                issue=issue,
+                worktree_path=tmp_path,
+                config=context.config,
+                github_client=client,
+                process_runner=recovery.process_runner,
+                pr_context=pending_pr,
+                supervisor_agent="codex",
+                repo_id=context.repo_id,
+                delivery_run_id=parent,
+            )
+        )
+        return "passed"
+
+    run_bound_steps(
+        "delivery",
+        {
+            "claim": lambda: "passed",
+            "prepare": lambda: "passed",
+            "reuse": lambda: "reuse" if reuse else "passed",
+            "existing": publish,
+            "implement": lambda: "passed",
+            "publish": publish,
+        },
+        request=DeliveryTarget(issue, tmp_path, context.repo_id),
+    )
+    active = store.list_active_runs(context.repo_id)
+    assert len(active) == 2
+    parent, child = sorted(active, key=lambda run: run.workflow_id)
+    assert parent.state == child.state == "waiting"
+    history = SqliteConsoleStore(db)
+
+    def polling_steps():
+        return [
+            step
+            for step in history.workflow_steps(context.repo_id, 601, parent.run_id)
+            if step["node_id"] in {"supervise", "wait_for_ci"}
+        ]
+
+    assert len(polling_steps()) == 2
+    assert all(step["state"] == "waiting" and not step["finished_at"] for step in polling_steps())
+    assert parent.issue_number == 601 and child.is_supervision_child
+    from backend.core.use_cases.workflow_execution import WorkflowResumeBlockedError
+
+    with pytest.raises(WorkflowResumeBlockedError, match=parent.run_id):
+        WorkflowExecutionService(store, {}, {}).process_run(
+            child.run_id, tmp_path, explicit_resume=True
+        )
+    assert store.workflow_children([parent.run_id]) == {
+        (context.repo_id, 601, parent.run_id): [child.run_id]
+    }
+    assert store.list_executions(parent.run_id)[-1].checkpoint == {
+        "supervision_run_id": child.run_id
+    }
+
+    def tick():
+        return process_resumable_workflows(
+            context=context,
+            github_client=client,
+            process_runner=recovery.process_runner,
+            content_generator=None,
+        )
+
+    client.set_pr_context(pr.branch, pr)
+    assert tick() == {601}
+    assert evaluate.call_count == 1
+    with sqlite3.connect(db) as connection:
+        if expired:
+            connection.execute(
+                "UPDATE workflow_node_executions SET deadline='2000-01-01T00:00:00+00:00' WHERE state='waiting'"
+            )
+        connection.execute(
+            "UPDATE workflow_node_executions SET resume_after='2000-01-01T00:00:00+00:00' WHERE state='waiting'"
+        )
+    assert tick() == {601}
+    assert not tick()
+    expected = "failed" if expired else "succeeded"
+    assert store.get_run(parent.run_id).state == store.get_run(child.run_id).state == expected
+    # CI 等待超时沿冻结图的 failed 边交回监督判定，父运行接收最终结论。
+    checks = next(
+        step for step in store.list_executions(child.run_id) if step.node_id == "wait_for_ci"
+    )
+    assert checks.result == ("failed" if expired else "completed")
+    assert len(polling_steps()) == 2
+    assert published == [604] and evaluate.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "legacy",
+        "child",
+        "live",
+        "changed",
+        "ordinary",
+        "review",
+        "orphan",
+        "dirty",
+        "moved",
+        "leased",
+    ],
+)
+def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
+    """从丢失租约的原节点接续，保留审核意见且不重复登记修复。"""
+    from datetime import datetime, timedelta, timezone
+    from backend.core.use_cases import (
+        issue_recovery,
+        recover_publish,
+        agent_runner_claim_arbitration,
+    )
+    from backend.core.use_cases.agent_runner_claim_lease import with_claim_lease, ClaimLeaseLost
+    from backend.core.use_cases.agent_runner_reclaim import format_claim_marker
+    from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
+    from backend.core.use_cases.workflow_bound_steps import (
+        DeliveryTarget,
+        bind_publication,
+        run_bound_steps,
+    )
+    from backend.engines.agent_runner.workflow_capability_executors import WorkflowCapabilityAdapter
+
+    recovery, client, pr, slots, evaluate = waiting
+    context = recovery.context
+    store = SqliteWorkflowRunStore(tmp_path / "recover.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    from backend.infrastructure.persistence.console_store import SqliteConsoleStore
+
+    history = SqliteConsoleStore(tmp_path / "history.db")
+    monkeypatch.setattr(agent_runner_factory, "create_console_store", lambda: history)
+    monkeypatch.setattr(recover_publish, "resolve_existing_worktree", lambda *_: tmp_path)
+    monkeypatch.setattr(WorkflowCapabilityAdapter, "_worktree", lambda self: tmp_path)
+    for module in (issue_recovery, supervisor, pr_supervision_nodes):
+        monkeypatch.setattr(module, "get_head_sha", lambda *_: pr.head_sha, raising=False)
+        monkeypatch.setattr(module, "has_changes", lambda *_: False, raising=False)
+    monkeypatch.setattr(issue_recovery, "get_current_branch", lambda *_: pr.branch)
+    issue = client.get_issue(601)
+    old = datetime.now(timezone.utc) - timedelta(hours=1)
+    client.comment_issue(
+        601,
+        with_claim_lease(
+            format_claim_marker("old", 88, started_at=old),
+            machine_id="old",
+            ttl_seconds=300,
+            renewed_at=old,
+        ),
+    )
+    if mode != "live":
+        client._issue_comment_updated_at[client.list_issue_comment_entries(601)[-1][0]] = old
+    heartbeat = Mock(machine_id="local")
+    heartbeat.prepare_claim_comment.side_effect = lambda base_comment, config: (
+        with_claim_lease(
+            base_comment, machine_id="local", ttl_seconds=300, renewed_at=datetime.now(timezone.utc)
+        ),
+        300,
+    )
+    for module in (issue_recovery, agent_runner_claim_arbitration):
+        monkeypatch.setattr(module, "active_coordination_heartbeat", lambda: heartbeat)
+    monkeypatch.setattr(agent_runner_claim_arbitration, "current_machine_id", lambda: "local")
+    lost = ClaimLeaseLost("Issue #601 claim lease was lost while its agent was running.")
+    repair = Mock(side_effect=[RuntimeError("普通失败") if mode == "ordinary" else lost, []])
+    monkeypatch.setattr(pr_supervision_nodes, "execute_repair", repair)
+    evaluate.side_effect = [
+        lost
+        if mode == "review"
+        else replace(
+            evaluate.return_value, decision=supervisor.DECISION_REPAIR_REVIEW, summary="原审核意见"
+        ),
+        evaluate.return_value,
+    ]
+
+    def launch(parent=None):
+        start_published_pr_supervision(
+            issue=issue,
+            worktree_path=tmp_path,
+            config=context.config,
+            github_client=client,
+            process_runner=recovery.process_runner,
+            pr_context=pr,
+            supervisor_agent="codex",
+            executor_agent="codex",
+            repo_id=context.repo_id,
+            delivery_run_id=parent,
+        )
+
+    def publish():
+        bind_publication(launch)
+        return "passed"
+
+    with pytest.raises(RuntimeError, match="lease was lost|普通失败"):
+        if mode == "child":
+            run_bound_steps(
+                "delivery",
+                {
+                    key: publish if key == "publish" else lambda: "passed"
+                    for key in ("claim", "prepare", "reuse", "existing", "implement", "publish")
+                },
+                request=DeliveryTarget(issue, tmp_path, context.repo_id),
+            )
+        else:
+            launch()
+    run = store.latest_issue_workflow(context.repo_id, 601)
+    assert run.state == "failed"
+    if mode == "changed":
+        client.set_pr_context(pr.branch, replace(pr, head_sha="c" * 40))
+    recovery.schedule(slots, 1, frozenset())
+    if mode == "ordinary":
+        slots.submit.assert_not_called()
+        return
+    slots.submit.assert_called_once()
+    callback = slots.submit.call_args.args[1]
+    if mode in {"live", "changed"}:
+        assert callback() == 1
+        assert len(store.list_attempts(run.run_id)) == 3
+        heartbeat.register_claim.assert_not_called()
+        return
+    interrupted = mode in {"orphan", "dirty", "moved", "leased"}
+    if interrupted:
+        from backend.core.use_cases.run_agent_repositories_once import process_resumable_workflows
+        from backend.core.use_cases.agent_invocation_tracing import active_invocation_trace_context
+
+        def interrupt(**kwargs):
+            trace = active_invocation_trace_context()
+            assert trace.run_id == f"workflow:{run.run_id}"
+            assert "issue-601-" in trace.log_locator
+            raise SystemExit(17)
+
+        repair.side_effect = interrupt
+        with pytest.raises(SystemExit):
+            callback()
+        assert store.claim_run(run.run_id)
+
+        def scan():
+            return process_resumable_workflows(
+                context=context,
+                github_client=client,
+                process_runner=recovery.process_runner,
+                content_generator=None,
+            )
+
+        assert scan() == {601}
+        assert store.get_run(run.run_id).state == "running"
+        store.release_run(run.run_id)
+        assert scan() == {601}
+        assert store.get_run(run.run_id).state == "needs_reconciliation"
+        assert store.list_attempts(run.run_id)[-1].state == "unknown"
+        if mode != "leased":
+            client._issue_comment_updated_at[client.list_issue_comment_entries(601)[-1][0]] = old
+        if mode == "dirty":
+            monkeypatch.setattr(issue_recovery, "has_changes", lambda *_: True)
+        if mode == "moved":
+            client.set_pr_context(pr.branch, replace(pr, head_sha="c" * 40))
+        slots.submit.reset_mock()
+        recovery.schedule(slots, 1, scan())
+        slots.submit.assert_called_once()
+        callback = slots.submit.call_args.args[1]
+        repair.side_effect = [[]]
+        if mode != "orphan":
+            assert callback() == 1
+            assert store.get_run(run.run_id).state == "needs_reconciliation"
+            assert repair.call_count == 2
+            return
+    assert callback() == 0
+    logs = list((tmp_path / "logs/agent-runner/issues/example").glob("issue-601-*.log"))
+    assert "接续 Issue #601" in logs[-1].read_text(encoding="utf-8")
+    assert store.get_run(run.run_id).state in {"waiting", "succeeded"}
+    assert len(store.list_runs(repository_id=context.repo_id)) == (2 if mode == "child" else 1)
+    assert repair.call_count == (0 if mode == "review" else 2 + int(interrupted))
+    assert sum("post_pr_rework_requested" in body for body in client.list_issue_comments(601)) == (
+        0 if mode == "review" else 1
+    )
+    assert any(attempt.attempt_index == 2 for attempt in store.list_attempts(run.run_id))
+    assert callback() == 1
+    assert heartbeat.register_claim.call_count == 1 + int(interrupted)

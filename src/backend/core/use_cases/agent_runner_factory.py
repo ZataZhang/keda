@@ -88,6 +88,12 @@ from backend.infrastructure.agent_session_content import (
     read_kimi_usage,
     read_visible_turn,
 )
+from backend.infrastructure.invocation_content_sidecar import (
+    InvocationSidecarContent,
+    read_invocation_sidecar,
+    resolve_sidecar_root,
+    write_invocation_sidecar,
+)
 from backend.infrastructure.github_etag_probe import probe_github_etag
 
 
@@ -107,8 +113,17 @@ def create_workflow_execution_service(
     runtime: WorkflowRuntimeContext,
 ) -> WorkflowExecutionService:
     """装配使用现有 Agent、工具和持久账本的节点调度器。"""
+    from backend.core.use_cases.delivery_supervision import (
+        DeliverySupervision,
+        SUPERVISION_CAPABILITY,
+    )
+
     return create_workflow_engine(
-        workflow_capability_catalog(), create_workflow_capability_executors(runtime)
+        {**workflow_capability_catalog(), SUPERVISION_CAPABILITY.id: SUPERVISION_CAPABILITY},
+        {
+            **create_workflow_capability_executors(runtime),
+            SUPERVISION_CAPABILITY.id: DeliverySupervision(runtime),
+        },
     )
 
 
@@ -134,8 +149,12 @@ __all__ = [
     "agent_usage_rules",
     "run_with_usage",
     "SessionWindow",
+    "InvocationSidecarContent",
+    "read_invocation_sidecar",
     "read_kimi_usage",
     "read_visible_turn",
+    "resolve_sidecar_root",
+    "write_invocation_sidecar",
     "RecoveryStorageError",
     "build_app_config",
     "build_app_config_from_settings",

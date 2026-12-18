@@ -82,7 +82,10 @@ class WorkflowSupervisionMixin:
     def _resume_published_pr(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """只允许由已验证的发布交接入口或其冻结快照恢复监督。"""
         runtime = self._runtime
-        if context.run.selection_source != "publication_recovery":
+        if (
+            context.run.selection_source != "publication_recovery"
+            and not context.run.is_supervision_child
+        ):
             raise ValueError("只有已发布 PR 的恢复入口可发起监督交接。")
         issue = runtime.issue
         pr = runtime.published_pr or runtime.github_client.get_pull_request_context_by_number(
@@ -272,7 +275,9 @@ class WorkflowSupervisionMixin:
         """锁定指定 PR，执行**一次**监督判定，不修改分支。"""
         runtime = self._runtime
         config = runtime.config.for_next_agent_stage()
-        imported = context.run.selection_source == "publication_recovery"
+        imported = context.run.selection_source == "publication_recovery" or (
+            context.run.selection_source == "builtin_default" and context.run.is_supervision_child
+        )
         if not config.post_pr_supervisor.enabled and not imported:
             return WorkflowExecutionOutcome(result="skipped", outputs={})
         pr_number = context.inputs.get("external_id")
@@ -435,6 +440,7 @@ class WorkflowSupervisionMixin:
                         issue, config, "auto", fallback_agent=builder_agent
                     ),
                     executor_agent=builder_agent if isinstance(builder_agent, str) else None,
+                    resume_pending=runtime.recovered_execution_id == context.execution.execution_id,
                 )
             except Exception as exc:
                 if is_unknown_workflow_write(exc):

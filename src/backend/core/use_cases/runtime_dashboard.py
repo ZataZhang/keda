@@ -21,6 +21,7 @@ import socket
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from backend.core.shared.interfaces.runner_console import (
@@ -56,6 +57,7 @@ from backend.core.use_cases.runtime_history_identity import (
     can_attach_runtime_history,
     select_runtime_history,
 )
+from backend.core.use_cases.runtime_local_resume import reconcile_local_resumes
 from backend.core.use_cases.runtime_task_observation import (
     SOURCE_PRD_LIFECYCLE,
     RuntimeObservationContext,
@@ -536,6 +538,7 @@ def _snapshot_task(
         last_outcome=run_record.outcome if run_record else None,
         last_error_summary=last_error_summary,
         prd_path=prd_path,
+        published_prd_url=issue_entry.get("published_prd_url"),
         labels=labels,
         label_colors=issue_entry.get("label_colors") or {},
         anomaly_types=anomaly_types,
@@ -821,25 +824,23 @@ def build_runtime_task_summary(
     max_rows: int = RUNTIME_TASK_MAX_ROWS,
     evidence_media: Callable[[RuntimeTask], EvidenceMedia | None] | None = None,
     local_identity: LocalMachineIdentity | None = None,
+    repository_paths: Mapping[str, Path] | None = None,
 ) -> RuntimeTaskSummary:
     """组装运行态任务摘要。
 
     Args:
+        repository_paths: 注册仓库路径，用于核对本机续跑工作树锁。
         snapshot_overview: 按当前 registry 过滤后的监控快照读路径结果。
-        run_history_store: 运行 / attempt 账本端口及可选 invocation 读能力；``None`` 记为不可用来源。
-        prd_lifecycle_store: PRD 生命周期账本端口；``None`` 记为不可用来源。
-        enabled_repo_ids: 当前注册且启用的仓库标识。**账本按仓库逐个读取**，
-            因此已注销或停用仓库的历史运行不会带着旧 Issue 身份回到看板上。
-        now: 推算耗时与时间窗的参考时间，注入以便单测确定性。
-        max_rows: 摘要行数上限，超出时截断并置 ``truncated=True``。
-        evidence_media: 解析某个任务的本地证据（视频与人审页）；未接线时两者都
-            记为没有，按钮自然不出现。
-        local_identity: 判断认领是否来自本机的身份，注入以便单测确定性；
-            默认读取本机机器编号与主机名。
+        run_history_store: 运行、尝试与调用账本，缺失时披露来源不可用。
+        prd_lifecycle_store: PRD 生命周期账本，缺失时披露来源不可用。
+        enabled_repo_ids: 仅逐仓读取已注册且启用的仓库，隔离已注销仓库的历史。
+        now: 计算时间窗和耗时的参考时间。
+        max_rows: 摘要行数上限，超出时置 truncated。
+        evidence_media: 本机证据入口查询，缺失时隐藏入口。
+        local_identity: 区分本机和远端认领的机器编号与主机名。
 
     Returns:
-        RuntimeTaskSummary: 任务摘要与数据来源可用性披露。改动树触达读数不在其中，
-        展示侧按 ``prd_path`` 走现有 progress 契约取数。
+        任务摘要及不可用来源。改动树仍通过 PRD progress 接口查询。
     """
     reference_time = (now or datetime.now(UTC)).astimezone(UTC)
     # 只有遇到带认领的条目才读取本机身份，避免无认领时也去碰机器身份文件。
@@ -858,7 +859,6 @@ def build_runtime_task_summary(
         unavailable_sources.add(SOURCE_RUN_HISTORY)
     else:
         try:
-            # 逐仓库扫描而不是整表读取：注册边界由读取路径本身保证。
             for repo_id in allowed_repo_ids:
                 runs.extend(
                     run_history_store.list_recent_runs(repo_id=repo_id, limit=_RUN_SCAN_LIMIT)
@@ -1042,6 +1042,7 @@ def build_runtime_task_summary(
             for task in tasks
         ]
 
+    tasks = reconcile_workflow_checks(tasks, run_history_store, unavailable_sources)
     tasks = [
         reconcile_newer_claim(
             task,
@@ -1050,7 +1051,7 @@ def build_runtime_task_summary(
         )
         for task in tasks
     ]
-    tasks = reconcile_workflow_checks(tasks, run_history_store, unavailable_sources)
+    tasks = reconcile_local_resumes(tasks, run_history_store, repository_paths, observation_context)
     tasks.sort(key=_task_sort_key)
     truncated = len(tasks) > max_rows
     visible_tasks = tuple(tasks[:max_rows])

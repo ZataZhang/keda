@@ -589,12 +589,22 @@ def test_blocked_resolution_claim_keeps_prd_overrides(
     )
     handed_off_issues: list[IssueSummary] = []
 
-    def _capture_blocked_resolution(**kwargs: object) -> None:
-        handed_off_issues.append(kwargs["issue"])
+    from backend.core.use_cases import agent_runner_issue_handlers as handlers
+    from backend.core.shared.models.agent_runner import AgentCommitResult
+    from backend.core.use_cases import agent_runner_factory
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
 
-    monkeypatch.setattr(
-        orchestration_runtime_module, "run_blocked_graph", _capture_blocked_resolution
-    )
+    def _capture_blocked_resolution(*, request, agent, **kwargs):
+        handed_off_issues.append(request.issue)
+        return AgentCommitResult([], [], issue_closed_without_changes=True), agent
+
+    store = SqliteWorkflowRunStore(tmp_path / "workflow.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    monkeypatch.setattr(handlers, "_find_worktree_path_for_issue", lambda *args: repo_path)
+    monkeypatch.setattr(handlers, "_ensure_worktree_branch", lambda *args: None)
+    monkeypatch.setattr(handlers, "get_current_branch", lambda *args: "issue-9")
+    monkeypatch.setattr(handlers, "resolve_issue_branch", lambda *args, **kwargs: "issue-9")
+    monkeypatch.setattr(handlers, "_implement_in_owned_worktree", _capture_blocked_resolution)
 
     assert (
         orchestration_runtime_module.run_issue_workflow(

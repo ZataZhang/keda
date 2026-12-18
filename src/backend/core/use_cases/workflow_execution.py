@@ -27,6 +27,7 @@ from backend.core.shared.models.workflow import (
     WorkflowRunState,
     WorkflowWaitingCheckpoint,
 )
+from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.workflow_definitions import validate_workflow_definition
 from backend.core.use_cases.workflow_invocations import trace_workflow_attempt
 
@@ -54,6 +55,8 @@ class WorkflowExecutionContext:
     repository_root: Path
     attempt_index: int
     execution_history: tuple[WorkflowNodeExecution, ...] = ()
+    explicit_resume: bool = False
+    checkpoint_verifier: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +81,8 @@ class WorkflowInvocationPlan:
     invocation_id: str | None = None
     retry_transient_reads: bool = False
     reconcile_unknown_writes: bool = False
+    recorded_inputs: dict[str, object] | None = None
+    failure_outputs: dict[str, object] | None = None
 
 
 class IWorkflowCapabilityExecutor(Protocol):
@@ -154,6 +159,25 @@ class WorkflowExecutionService:
         ]
         return self._store.create_run(workflow_run, initial_executions)
 
+    def reopen_delivery(self, run: WorkflowRun) -> None:
+        """持有原运行认领后，新建一次返工激活，旧节点的失败结果保持不变。"""
+        history = self._store.list_executions(run.run_id)
+        if (
+            not history
+            or history[-1].state != WorkflowNodeState.FAILED
+            or history[-1].node_id != "implement"
+        ):
+            raise WorkflowResumeBlockedError("交付失败位置已变化，不能开始新一轮实现。")
+        self._store.reopen_delivery(
+            run,
+            _new_execution(
+                run_id=run.run_id,
+                node_id="claim",
+                activation_index=_activation_counts(history).get("claim", 0) + 1,
+                inputs={},
+            ),
+        )
+
     def process_run(
         self,
         run_id: str,
@@ -162,7 +186,9 @@ class WorkflowExecutionService:
         max_nodes: int = 100,
         force_waiting: bool = False,
         explicit_resume: bool = False,
+        owner_run_id: str | None = None,
         fail_if_claimed: bool = False,
+        before_dispatch: Callable[[], None] | None = None,
         propagate_failure: bool = False,
     ) -> WorkflowRun:
         """在同机单运行认领内推进工作流，等待节点到期后可由后台接续。"""
@@ -171,17 +197,34 @@ class WorkflowExecutionService:
         workflow_run = self._store.get_run(run_id)
         if workflow_run is None:
             raise FileNotFoundError(f"找不到工作流运行：{run_id}。")
+        if (
+            workflow_run.is_supervision_child
+            and owner_run_id != workflow_run.trigger_inputs["parent_run_id"]
+        ):
+            raise WorkflowResumeBlockedError(
+                f"请恢复交付主运行 {workflow_run.trigger_inputs['parent_run_id']}。"
+            )
+        if (
+            workflow_run.selection_source == "builtin_default"
+            and workflow_run.workflow_id in {"commit-stages", "publication", "diagnosis"}
+            and workflow_run.trigger_inputs.get("parent_run_id")
+            and owner_run_id != workflow_run.trigger_inputs["parent_run_id"]
+        ):
+            raise WorkflowResumeBlockedError("内置交付子图只能由原主工作流接续。")
         if not self._store.claim_run(run_id):
             if fail_if_claimed:
                 raise WorkflowRunClaimedError(f"工作流运行 {run_id} 正由另一个本机进程推进。")
             return workflow_run
         try:
+            if before_dispatch is not None:
+                before_dispatch()
             if explicit_resume:
                 self._prepare_explicit_resume_claimed(workflow_run)
             return self._process_claimed_run(
                 run_id,
                 repository_root,
                 max_nodes=max_nodes,
+                explicit_resume=explicit_resume,
                 force_waiting=force_waiting,
                 propagate_failure=propagate_failure,
             )
@@ -266,6 +309,7 @@ class WorkflowExecutionService:
         *,
         max_nodes: int,
         force_waiting: bool,
+        explicit_resume: bool = False,
         propagate_failure: bool = False,
     ) -> WorkflowRun:
         """运行已由当前进程认领的工作流节点。"""
@@ -294,7 +338,10 @@ class WorkflowExecutionService:
             )
             if node is None:
                 raise RuntimeError(f"冻结定义缺少执行节点 {execution.node_id}。")
-            if _deadline_has_passed(_effective_deadline(node, execution)):
+            # 监督子图拥有 CI 期限，主节点须接收其超时终态，避免遗留等待中的子运行。
+            if node.capability != "delivery.supervise" and _deadline_has_passed(
+                _effective_deadline(node, execution)
+            ):
                 self._record_outcome(
                     workflow_run,
                     execution,
@@ -344,6 +391,10 @@ class WorkflowExecutionService:
                 repository_root=repository_root,
                 attempt_index=len(prior_attempts) + 1,
                 execution_history=tuple(known_executions),
+                checkpoint_verifier=lambda key=execution.execution_id: self._store.checkpoint_verifier(
+                    key
+                ),
+                explicit_resume=explicit_resume,
             )
             try:
                 plan = executor.prepare(context)
@@ -357,6 +408,11 @@ class WorkflowExecutionService:
                 ):
                     raise
                 continue
+            if plan.recorded_inputs:
+                snapshot = {**plan.recorded_inputs, **resolved_inputs}
+                execution = self._store.record_execution_inputs(
+                    execution.execution_id, snapshot, _stable_digest(snapshot)
+                )
             attempt = self._store.start_attempt(
                 execution.execution_id,
                 plan.effective_agent_config,
@@ -393,17 +449,21 @@ class WorkflowExecutionService:
                     )
                 continue
             except Exception as exc:  # noqa: BLE001 - retry policy is persisted per node.
+                summary = str(exc)
+                if plan.failure_outputs is not None:
+                    summary = redact_sensitive_values(summary)[:1024] or type(exc).__name__
+                    execution = execution.model_copy(update={"outputs": plan.failure_outputs})
                 deferred = (
                     plan.retry_transient_reads
                     and isinstance(exc, GitHubApiUnavailableError)
                     and exc.is_write is False
                     and self._defer_recovery_checkpoint(
-                        workflow_run, execution, node, attempt.attempt_id, str(exc)
+                        workflow_run, execution, node, attempt.attempt_id, summary
                     )
                 )
                 if not deferred:
-                    self._store.finish_attempt(attempt.attempt_id, "failed", str(exc))
-                    self._handle_execution_failure(workflow_run, execution, node, str(exc))
+                    self._store.finish_attempt(attempt.attempt_id, "failed", summary)
+                    self._handle_execution_failure(workflow_run, execution, node, summary)
                 if (
                     propagate_failure
                     and self._store.get_run(run_id).state == WorkflowRunState.FAILED
@@ -431,6 +491,14 @@ class WorkflowExecutionService:
         ]
         resumable_executions: list[WorkflowNodeExecution] = []
         for execution in interrupted_executions:
+            if (
+                workflow_run.selection_source == "builtin_default"
+                and workflow_run.workflow_id in {"delivery", "blocked"}
+                and execution.node_id != "supervise"
+            ):
+                raise WorkflowResumeBlockedError(
+                    "内置交付必须先核实工单认领、工作树及原子图，请从工单恢复入口接续。"
+                )
             node = node_by_id.get(execution.node_id)
             if node is None:
                 raise WorkflowResumeBlockedError(
@@ -714,7 +782,7 @@ class WorkflowExecutionService:
                 node,
                 WorkflowExecutionOutcome(
                     result="failed",
-                    outputs={"error_summary": error_summary},
+                    outputs={**execution.outputs, "error_summary": error_summary},
                 ),
                 attempt_id=None,
             )
@@ -809,7 +877,8 @@ def _effective_deadline(
 ) -> datetime | None:
     """计算节点声明截止时间与激活预算中更早的 UTC 期限。"""
     candidate_deadlines: list[datetime] = []
-    for deadline_text in (execution.deadline, declared_deadline):
+    prior_deadline = None if node.capability == "delivery.supervise" else execution.deadline
+    for deadline_text in (prior_deadline, declared_deadline):
         if deadline_text is not None:
             candidate_deadlines.append(_parse_aware_datetime(deadline_text, field_name="deadline"))
     if node.budget_seconds is not None:

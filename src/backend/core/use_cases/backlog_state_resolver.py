@@ -49,6 +49,8 @@ def _state_from_labels(
     """Map Issue labels and PR state to a backlog state."""
     if issue_state.upper() == "CLOSED" and pr_merged:
         return BacklogPrdState.MERGED
+    if issue_state.upper() == "CLOSED":
+        return BacklogPrdState.BLOCKED
     primary = _resolve_primary_label(labels, labels_config)
     mapping = {
         labels_config.ready: BacklogPrdState.READY,
@@ -209,6 +211,23 @@ def resolve_backlog_states(
             BacklogPrdState.ARCHIVED,
         }:
             state = BacklogPrdState.WAITING
+
+        from backend.core.use_cases.issue_prd_publication import parse_prd_publication_metadata
+
+        try:
+            publication = parse_prd_publication_metadata(issue.body)
+        except ValueError as exc:
+            publication = None
+            state = BacklogPrdState.BLOCKED
+            block_reason = f"发布凭据无效：{exc}"
+        if publication and not publication.queue_ready and state == BacklogPrdState.NOT_STARTED:
+            block_reason = "仅发布，等待明确入队。"
+        if issue.state.upper() == "CLOSED" and not pr_merged:
+            state = BacklogPrdState.BLOCKED
+            block_reason = "工单已关闭，尚未确认合并。保留本地草稿，停止自动派工。"
+        elif pr_merged and prd.status == "pending":
+            state = BacklogPrdState.MERGED
+            block_reason = f"关联 PR 已合并。请核对归档与本地草稿差异：{prd.prd_path}"
 
         # Use merged URL as PR context URL for the review/merged action.
         if pr_merged and merged_url and pr_context is not None:

@@ -95,6 +95,14 @@ class IWorkflowDefinitionRepository(ABC):
 class IWorkflowRunStore(ABC):
     """工作流运行、节点激活和尝试的严格持久化端口。"""
 
+    def reopen_delivery(self, run: WorkflowRun, activation: WorkflowNodeExecution) -> None:
+        """在原运行上追加返工入口，保留此前失败的节点和尝试。"""
+        raise NotImplementedError
+
+    def checkpoint_verifier(self, execution_id: str) -> None:
+        """仅在验证前置操作已返回、当前激活仍在运行时保存恢复边界。"""
+        raise NotImplementedError
+
     def workflow_children(self, roots: Sequence[str]) -> dict[tuple[str, int, str], list[str]]:
         """查找给定主运行的内置子图，未支持父子关系的存储返回空。
 
