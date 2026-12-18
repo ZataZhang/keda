@@ -1799,3 +1799,42 @@ test('恢复任务仅向当前抽屉的仓库和工单发送一次确认请求',
   await expect.poll(() => requests).toEqual(['/api/v1/agent-runner/console/repositories/keda-main/issues/21/actions'])
   await expect(recover).toBeEnabled()
 })
+
+test('同一节点中断接续时，每次调用只关联对应的尝试', async ({ page }) => {
+  const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:root' }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  const attempts = ['first', 'second'].map((attempt_id, index) => ({
+    attempt_id, execution_id: 'same-node', attempt_index: index + 1,
+    started_at: index ? '2026-06-11T09:50:00Z' : '2026-06-11T09:42:00Z',
+    finished_at: index ? '2026-06-11T09:55:00Z' : '2026-06-11T09:46:00Z',
+    state: index ? 'succeeded' : 'interrupted',
+  }))
+  await page.route(ATTEMPTS_ENDPOINT, route => route.fulfill({ json: {
+    attempts: [],
+    workflow_steps: attempts.map(attempt => ({
+      ...attempt, run_id: 'root', workflow_id: 'delivery', run_started_at: task.started_at,
+      node_id: 'implement', name: '实现节点', activation_index: 1, updated_at: attempt.finished_at,
+    })),
+    invocations: attempts.map(attempt => ({
+      invocation_id: attempt.attempt_id, phase: 'implement', role: 'executor', executor: 'codex',
+      outcome: attempt.state === 'interrupted' ? 'unclosed' : 'completed',
+      started_at: attempt.started_at, finished_at: attempt.finished_at,
+      node_identity: { source: 'workflow', workflow_run_id: 'root', execution_id: attempt.execution_id,
+        node_id: 'implement', attempt_id: attempt.attempt_id },
+    })),
+  } }))
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const chart = page.getByTestId('execution-timeline')
+  await expect(chart.getByTestId('workflow-event')).toHaveCount(1)
+  const group = chart.getByTestId('attempt-group')
+  const summary = group.getByRole('button', { name: /实现节点.*2 次尝试/ })
+  await expect(summary).toHaveAttribute('aria-expanded', 'false')
+  await expect(summary).toContainText('9m 00s')
+  const segments = summary.getByTestId('attempt-segment')
+  await expect(segments).toHaveCount(2)
+  expect(await segments.evaluateAll(bars => bars[0].getBoundingClientRect().right < bars[1].getBoundingClientRect().left)).toBe(true)
+  await summary.click()
+  await expect(chart.getByRole('button', { name: /编写代码 · 已中断/ })).toHaveCount(1)
+  await expect(chart.getByRole('button', { name: /编写代码 · 接续/ })).toHaveCount(1)
+})

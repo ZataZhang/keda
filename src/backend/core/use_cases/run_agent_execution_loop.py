@@ -20,7 +20,10 @@ from backend.core.shared.models.agent_runner import (
     FailureType,
 )
 from backend.core.use_cases.invocation_node import runner_step
-from backend.core.use_cases.workflow_bound_steps import DeliveryOperation
+from backend.core.use_cases.workflow_bound_steps import (
+    DeliveryOperation,
+    run_commit_workflow as run_commit_workflow,
+)
 from backend.core.use_cases.agent_execution_request import (
     AgentExecutionRequest as AgentExecutionRequest,
 )
@@ -144,52 +147,12 @@ def _attempt_resume_session_id(request: AgentExecutionRequest, *, attempt_index:
 
 
 def run_commit_with_diagnosis(request: AgentExecutionRequest) -> AgentCommitResult:
-    """补齐首轮会话续传信息并执行 Agent recovery 状态机。
-
-    Args:
-        request: Agent 执行请求；若未指定首轮会话 id，则从 worktree 记录中解析。
-
-    Returns:
-        AgentCommitResult: 最终验证结果、attempt 历史及 verifier 结论。
-
-    Raises:
-        RuntimeError: 执行或 recovery 遇到无法继续的错误。
-    """
-    request_with_resume_session = (
-        request
-        if request.resume_session_id is not None
-        else replace(
-            request,
-            resume_session_id=request.latest_implementation_session(),
-        )
-    )
+    """补齐原会话后，在诊断流程中执行提交图。"""
     from backend.core.use_cases.agent_recovery_diagnosis import execute_with_recovery_diagnosis
 
-    return execute_with_recovery_diagnosis(request_with_resume_session, run_commit_workflow)
-
-
-def run_commit_workflow(request: AgentExecutionRequest) -> AgentCommitResult:
-    """使用工作流推进提交前的各个阶段，返回通过验证的提交。
-
-    Args:
-        request: 已取得执行权的任务输入和仓库依赖。
-
-    Returns:
-        交付或无变更关闭的记录。
-    """
-    from backend.core.use_cases.workflow_bound_steps import run_bound_steps
-
-    def prepare() -> str:
-        if not request.expected_branch:
-            raise ValueError("受控提交需要明确目标分支。")
-        return "passed"
-
-    operations, stage_inputs = bind_commit_steps(request)
-    stages = {"prepare": prepare, **operations}
-    result = run_bound_steps("commit", stages, request=request, stage_inputs=stage_inputs)
-    if not isinstance(result, AgentCommitResult):
-        raise MaxRetriesExceededError([])
-    return result
+    if request.resume_session_id is None:
+        request = replace(request, resume_session_id=request.latest_implementation_session())
+    return execute_with_recovery_diagnosis(request, run_commit_workflow)
 
 
 def bind_commit_steps(
@@ -235,6 +198,41 @@ def bind_commit_steps(
 
     snapshot = CommitInputs(request, bool(prd_relative_path))
 
+    def begin_attempt() -> None:
+        nonlocal attempt_phases, attempt_record_context
+        attempt_started_mono = time.monotonic()
+        attempt_phases = AttemptPhaseTimer()
+        attempt_started_iso = datetime.now(timezone.utc).isoformat()
+        attempt_repo_id = request.repo_id or _resolve_repo_id(issue, worktree_path)
+        attempt_record_context = _AttemptRecordContext(
+            request=request,
+            attempt_index=attempt_index,
+            attempt_phases=attempt_phases,
+            attempt_started_mono=attempt_started_mono,
+            attempt_started_iso=attempt_started_iso,
+            attempt_results=attempt_results,
+            repo_id=attempt_repo_id,
+            effective_model_selection=model_selection,
+        )
+
+    resumed_step = request.resume_step
+    if resumed_step:
+        recovery = int(resumed_step.inputs["recovery_attempt"])
+        max_recovery_attempts = (
+            min(max_recovery_attempts, int(resumed_step.inputs["max_recovery_attempts"]))
+            - request.interruptions
+        )
+        attempt_index = recovery - int(resumed_step.node_id == "implement")
+        if resumed_step.node_id == "implement":
+            recovery_failure_type = str(
+                resumed_step.inputs.get("failure_type", recovery_failure_type)
+            )
+            recovery_failure_summary = "上次执行中断，请在原会话和工作树上继续此前未完成的修复。"
+        else:
+            begin_attempt()
+            if resumed_step.node_id == "verifier":
+                snapshot.committed_sha = str(resumed_step.inputs["commit_sha"])
+
     def stage_inputs(node_id: str) -> dict[str, object]:
         return snapshot.for_node(node_id, attempt_index, recovery_failure_type)
 
@@ -257,20 +255,7 @@ def bind_commit_steps(
             )
             assert_active_runner_claim_owned()
 
-        attempt_started_mono = time.monotonic()
-        attempt_phases = AttemptPhaseTimer()
-        attempt_started_iso = datetime.now(timezone.utc).isoformat()
-        attempt_repo_id = request.repo_id or _resolve_repo_id(issue, worktree_path)
-        attempt_record_context = _AttemptRecordContext(
-            request=request,
-            attempt_index=attempt_index,
-            attempt_phases=attempt_phases,
-            attempt_started_mono=attempt_started_mono,
-            attempt_started_iso=attempt_started_iso,
-            attempt_results=attempt_results,
-            repo_id=attempt_repo_id,
-            effective_model_selection=model_selection,
-        )
+        begin_attempt()
 
         # Phase 1: 运行 agent 或 recovery prompt
         agent_command_result = None
@@ -952,9 +937,16 @@ def bind_commit_steps(
             current_failure_phase = "rv_reexec"
             try:
                 from backend.core.use_cases.run_verifier_agent import run_verifier_gate
+                from backend.core.use_cases.workflow_bound_steps import checkpoint_verifier
 
-                with attempt_phases.measure("rv_reexec"):
-                    _complete_validation_before_verifier(request)
+                if not (
+                    resumed_step
+                    and resumed_step.node_id == "verifier"
+                    and attempt_index == resumed_step.inputs["recovery_attempt"]
+                ):
+                    with attempt_phases.measure("rv_reexec"):
+                        _complete_validation_before_verifier(request)
+                    checkpoint_verifier()
                 if publish_stage.skips_independent_verification:
                     record_delivery_outputs(independent_review="skipped")
                     verifier_verdict = None

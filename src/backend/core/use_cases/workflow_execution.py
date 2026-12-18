@@ -51,6 +51,7 @@ class WorkflowExecutionContext:
     attempt_index: int
     execution_history: tuple[WorkflowNodeExecution, ...] = ()
     explicit_resume: bool = False
+    checkpoint_verifier: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +152,25 @@ class WorkflowExecutionService:
         ]
         return self._store.create_run(workflow_run, initial_executions)
 
+    def reopen_delivery(self, run: WorkflowRun) -> None:
+        """持有原运行认领后，新建一次返工激活，旧节点的失败结果保持不变。"""
+        history = self._store.list_executions(run.run_id)
+        if (
+            not history
+            or history[-1].state != WorkflowNodeState.FAILED
+            or history[-1].node_id != "implement"
+        ):
+            raise WorkflowResumeBlockedError("交付失败位置已变化，不能开始新一轮实现。")
+        self._store.reopen_delivery(
+            run,
+            _new_execution(
+                run_id=run.run_id,
+                node_id="claim",
+                activation_index=_activation_counts(history).get("claim", 0) + 1,
+                inputs={},
+            ),
+        )
+
     def process_run(
         self,
         run_id: str,
@@ -177,6 +197,13 @@ class WorkflowExecutionService:
             raise WorkflowResumeBlockedError(
                 f"请恢复交付主运行 {workflow_run.trigger_inputs['parent_run_id']}。"
             )
+        if (
+            workflow_run.selection_source == "builtin_default"
+            and workflow_run.workflow_id in {"commit-stages", "publication", "diagnosis"}
+            and workflow_run.trigger_inputs.get("parent_run_id")
+            and owner_run_id != workflow_run.trigger_inputs["parent_run_id"]
+        ):
+            raise WorkflowResumeBlockedError("内置交付子图只能由原主工作流接续。")
         if not self._store.claim_run(run_id):
             if fail_if_claimed:
                 raise WorkflowRunClaimedError(f"工作流运行 {run_id} 正由另一个本机进程推进。")
@@ -357,6 +384,9 @@ class WorkflowExecutionService:
                 repository_root=repository_root,
                 attempt_index=len(prior_attempts) + 1,
                 execution_history=tuple(known_executions),
+                checkpoint_verifier=lambda key=execution.execution_id: self._store.checkpoint_verifier(
+                    key
+                ),
                 explicit_resume=explicit_resume,
             )
             try:
@@ -432,6 +462,14 @@ class WorkflowExecutionService:
         ]
         resumable_executions: list[WorkflowNodeExecution] = []
         for execution in interrupted_executions:
+            if (
+                workflow_run.selection_source == "builtin_default"
+                and workflow_run.workflow_id in {"delivery", "blocked"}
+                and execution.node_id != "supervise"
+            ):
+                raise WorkflowResumeBlockedError(
+                    "内置交付必须先核实工单认领、工作树及原子图，请从工单恢复入口接续。"
+                )
             node = node_by_id.get(execution.node_id)
             if node is None:
                 raise WorkflowResumeBlockedError(

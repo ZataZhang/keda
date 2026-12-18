@@ -485,6 +485,7 @@ export type WorkflowStep = {
   execution_id: string;
   name: string;
   activation_index: number;
+  attempt_id?: string | null;
   attempt_index: number | null;
   started_at: string | null;
   finished_at: string | null;

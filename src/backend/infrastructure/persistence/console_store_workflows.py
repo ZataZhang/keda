@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import socket
+import sqlite3
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -704,6 +704,51 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
                 (execution_id,),
             ).fetchone()
         return _execution_from_row(updated_row)
+
+    def reopen_delivery(self, run: WorkflowRun, activation: WorkflowNodeExecution) -> None:
+        """在原运行上追加返工入口，保留此前失败的节点和尝试。"""
+        if (
+            run.state != "failed"
+            or run.workflow_id != "delivery"
+            or not run.issue_number
+            or activation.run_id != run.run_id
+            or activation.node_id != "claim"
+        ):
+            raise ValueError("只能从失败的交付主运行开始返工。")
+        with self._transaction() as connection:
+            changed = connection.execute(
+                "UPDATE workflow_runs SET state='pending', updated_at=? "
+                "WHERE run_id=? AND state='failed' AND updated_at=? AND run_id=("
+                "SELECT run_id FROM workflow_runs WHERE repository_id=? AND issue_number=? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1) "
+                "AND NOT EXISTS (SELECT 1 FROM workflow_runs WHERE repository_id=? "
+                "AND issue_number=? AND state NOT IN (?, ?, ?))",
+                (
+                    activation.created_at,
+                    run.run_id,
+                    run.updated_at,
+                    run.repository_id,
+                    run.issue_number,
+                    run.repository_id,
+                    run.issue_number,
+                    *_TERMINAL_RUN_STATES,
+                ),
+            ).rowcount
+            if changed != 1:
+                raise WorkflowIssueActiveError("交付已由其他运行接手，禁止重开旧工作流。")
+            self._insert_execution(connection, activation)
+
+    def checkpoint_verifier(self, execution_id: str) -> None:
+        """仅在验证前置操作已返回、当前激活仍在运行时保存恢复边界。"""
+        with self._transaction() as connection:
+            changed = connection.execute(
+                "UPDATE workflow_node_executions SET checkpoint_json = "
+                "json_set(coalesce(checkpoint_json, '{}'), '$.verification_ready', 1) "
+                "WHERE execution_id=? AND node_id='verifier' AND state='running'",
+                (execution_id,),
+            ).rowcount
+            if changed != 1:
+                raise RuntimeError("验证节点已失去执行权。")
 
     def mark_needs_reconciliation(
         self, execution_id: str, reason: str, attempt_id: str | None = None

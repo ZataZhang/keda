@@ -14,11 +14,17 @@ from backend.core.shared.models.agent_runner import AgentCommitResult, IssueSumm
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
     WorkflowDefinition,
+    WorkflowRun,
     WorkflowRunState,
 )
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
+from backend.core.use_cases.delivery_continuation import (
+    DeliveryContinuation,
+    execution_identity,
+    workspace_identity,
+)
 from backend.core.use_cases.delivery_node_record import capture_delivery_outputs
-from backend.core.use_cases.delivery_supervision import DeliverySupervision, SUPERVISION_CAPABILITY
+from backend.core.use_cases.delivery_supervision import SUPERVISION_CAPABILITY, DeliverySupervision
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
@@ -34,12 +40,21 @@ class _DeliveryScope:
     run_id: str
     issue_number: int | None
     is_delivery: bool
+    execution_id: str | None = None
+    checkpoint_verifier: Callable[[], None] | None = None
     supervision_run_id: str | None = None
     supervision: DeliverySupervision | None = None
     handoffs: list[Callable[[str | None], None]] = field(default_factory=list)
 
 
 _active_delivery: ContextVar[_DeliveryScope | None] = ContextVar("active_delivery", default=None)
+
+
+def checkpoint_verifier() -> None:
+    """仅对持久交付图记录已完成的验证前置操作。"""
+    scope = _active_delivery.get()
+    if scope and scope.checkpoint_verifier:
+        scope.checkpoint_verifier()
 
 
 def bind_supervision(parent_id: str, child_id: str, executor: DeliverySupervision) -> None:
@@ -74,6 +89,9 @@ class DeliveryTarget:
     prd_target: bool = False
     definition: WorkflowDefinition | None = None
     batch_members: tuple[int, ...] = ()
+    continuation: DeliveryContinuation | None = None
+    reconnect: Callable[[], None] | None = None
+    rework: WorkflowRun | None = None
 
 
 # 同名私有能力会用于不同阶段图。这里只声明参数契约，策略值来自冻结定义。
@@ -123,6 +141,12 @@ class BoundDeliverySteps:
             from backend.engines.agent_runner.workflow_runtime import is_unknown_workflow_write
 
             assert_active_runner_claim_owned()
+            if scope:
+                if context.run.run_id == scope.run_id:
+                    scope.execution_id = context.execution.execution_id
+                scope.checkpoint_verifier = (
+                    context.checkpoint_verifier if context.node.id == "verifier" else None
+                )
             try:
                 with capture_delivery_outputs(outputs):
                     outcome = operation(**context.node.parameters)
@@ -227,6 +251,28 @@ def builtin_delivery_definition(name: str = "delivery") -> WorkflowDefinition:
     return with_workflow_revision(graph)
 
 
+def failed_delivery_for_rework(request: DeliveryTarget) -> WorkflowRun | None:
+    """只对同一远端工单最近的实现失败开启返工，不回放发布、监督及已终止的旧轮次。"""
+    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+
+    if not request.repo_id or not request.issue or not request.issue.url:
+        return None
+    store = create_workflow_run_store()
+    run = store.latest_issue_workflow(request.repo_id, request.issue.number)
+    if (
+        not run
+        or run.state != "failed"
+        or run.selection_source != "builtin_default"
+        or run.workflow_id != "delivery"
+        or run.trigger_inputs.get("url") != request.issue.url
+    ):
+        return None
+    history = store.list_executions(run.run_id)
+    if not history or history[-1].node_id != "implement" or history[-1].state != "failed":
+        return None
+    return run
+
+
 def run_bound_steps(
     name: str,
     operations: dict[str, DeliveryOperation],
@@ -258,6 +304,18 @@ def run_bound_steps(
         raise ValueError(f"内置工作流 {name} 的步骤与执行器不匹配。")
     binding = BoundDeliverySteps(operations, stage_inputs=stage_inputs)
     if isinstance(request, AgentExecutionRequest):
+        if name == "commit" and stage_inputs:
+            from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
+
+            def commit_inputs(node: str) -> dict[str, object]:
+                inputs = stage_inputs(node)
+                if node == "check":
+                    inputs["worktree_digest"] = worktree_change_fingerprint(
+                        request.worktree_path, request.process_runner
+                    )
+                return inputs
+
+            binding.stage_inputs = commit_inputs
         binding.implementation_config = {
             **(asdict(request.model_selection) if request.model_selection else {}),
             "agent": request.selected_agent,
@@ -292,7 +350,20 @@ def execute_bound_graph(
         ):
             raise RuntimeError("禁止在交付子图中重新认领或跨工单执行。")
         trigger_inputs = {
-            **({"parent_run_id": parent.run_id} if parent else {}),
+            **(
+                {"parent_run_id": parent.run_id, "parent_execution_id": parent.execution_id}
+                if parent
+                else {}
+            ),
+            **(
+                {
+                    "agent": request.selected_agent,
+                    "worktree": workspace_identity(request.worktree_path),
+                    "execution_identity": execution_identity(request),
+                }
+                if isinstance(request, AgentExecutionRequest)
+                else {}
+            ),
             "issue_number": issue_number,
             "branch": request.expected_branch,
             "prd_target": isinstance(request, DeliveryTarget) and request.prd_target,
@@ -301,19 +372,61 @@ def execute_bound_graph(
             "url": issue.url,
             "labels": list(issue.labels),
         }
-    run = service.start_run(
-        repository_id=request.repo_id or request.worktree_path.name,
-        issue_number=None if parent else issue_number,
-        workflow_definition=with_workflow_revision(graph),
-        trigger_inputs=trigger_inputs,
-        selection_source="builtin_default",
-        current_commit=request.before_sha,
-    )
+    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+
+    reconnect = None
+    if isinstance(request, DeliveryTarget) and request.continuation:
+        run = request.continuation.root
+        reconnect = request.reconnect
+        if not reconnect or parent or run.frozen_definition != with_workflow_revision(graph):
+            raise WorkflowOutcomeUnknownError("主工作流定义不匹配，暂停接续。")
+    elif isinstance(request, DeliveryTarget) and request.rework:
+        run = request.rework
+        if parent or run.frozen_definition != with_workflow_revision(graph):
+            raise WorkflowOutcomeUnknownError("原交付工作流定义已变化，停止返工。")
+
+        def reconnect() -> None:
+            service.reopen_delivery(run)
+    elif isinstance(request, AgentExecutionRequest) and request.resume_step:
+        store = create_workflow_run_store()
+        step = request.resume_step
+        run = store.get_run(step.run_id)
+        if (
+            not run
+            or not parent
+            or graph.id != "commit-stages"
+            or run.frozen_definition != with_workflow_revision(graph)
+            or run.trigger_inputs.get("parent_run_id") != parent.run_id
+            or run.trigger_inputs.get("parent_execution_id") != parent.execution_id
+        ):
+            raise WorkflowOutcomeUnknownError("提交子图与原节点不匹配。")
+
+        def reconnect() -> None:
+            pending = [
+                node for node in store.list_executions(step.run_id) if node.state == "pending"
+            ]
+            if len(pending) != 1 or pending[0].execution_id != step.execution_id:
+                raise WorkflowOutcomeUnknownError("原提交节点已变化，停止接续。")
+    else:
+        run = service.start_run(
+            repository_id=request.repo_id or request.worktree_path.name,
+            issue_number=None if parent else issue_number,
+            workflow_definition=with_workflow_revision(graph),
+            trigger_inputs=trigger_inputs,
+            selection_source="builtin_default",
+            current_commit=request.before_sha,
+        )
     scope = parent or _DeliveryScope(run.run_id, issue_number, graph.id == "delivery")
     token = _active_delivery.set(scope)
     try:
         finished = service.process_run(
-            run.run_id, request.worktree_path, max_nodes=10000, propagate_failure=True
+            run.run_id,
+            request.worktree_path,
+            max_nodes=10000,
+            propagate_failure=True,
+            before_dispatch=reconnect,
+            fail_if_claimed=True,
+            owner_run_id=parent.run_id if parent else None,
         )
     finally:
         _active_delivery.reset(token)
@@ -331,3 +444,28 @@ def execute_bound_graph(
         for handoff in scope.handoffs:
             handoff(None)
     return binding.result
+
+
+def run_commit_workflow(request: AgentExecutionRequest) -> AgentCommitResult:
+    """使用工作流推进提交前的各个阶段，返回通过验证的提交。
+
+    Args:
+        request: 已取得执行权的任务输入和仓库依赖。
+
+    Returns:
+        交付或无变更关闭的记录。
+    """
+    from backend.core.use_cases.run_agent_execution_loop import bind_commit_steps
+    from backend.core.use_cases.run_agent_once import MaxRetriesExceededError
+
+    def prepare() -> str:
+        if not request.expected_branch:
+            raise ValueError("受控提交需要明确目标分支。")
+        return "passed"
+
+    operations, stage_inputs = bind_commit_steps(request)
+    stages = {"prepare": prepare, **operations}
+    result = run_bound_steps("commit", stages, request=request, stage_inputs=stage_inputs)
+    if not isinstance(result, AgentCommitResult):
+        raise MaxRetriesExceededError([])
+    return result

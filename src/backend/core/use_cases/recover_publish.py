@@ -913,9 +913,17 @@ def recover_publish_issue(
         retry_implementation = False
         if repo_id:
             store = create_workflow_run_store()
+            from backend.core.use_cases.delivery_continuation import interrupted_delivery
+
             latest = store.latest_issue_workflow(repo_id, request.issue_number)
             if any(
                 run.issue_number == request.issue_number
+                and not (
+                    routed
+                    and labels == {config.labels.running}
+                    and latest == run
+                    and interrupted_delivery(store, run)
+                )
                 and not (
                     labels == {config.labels.supervising}
                     and latest == run
@@ -945,8 +953,8 @@ def recover_publish_issue(
                 ]
                 retry_implementation = (
                     latest.selection_source == "builtin_default"
-                    and len(failed_steps) == 1
-                    and failed_steps[0].node_id == "implement"
+                    and bool(failed_steps)
+                    and failed_steps[-1].node_id == "implement"
                 )
                 if not retry_implementation and not any(
                     step.node_id in {"publish", "existing"} for step in failed_steps
