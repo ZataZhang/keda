@@ -17,18 +17,16 @@ export type LogScope = {
 const errorPattern =
   /\b(?:error|exception|fatal|failed|failure|panic|timeout|traceback)\b|错误|失败|异常|超时/i
 
-/** 在原始日志中保留行号，反序或过滤后仍能复制命中点前后的原文。 */
+/** 在原始日志中保留行号，过滤后仍能复制命中点前后的原文。 */
 export function useLogContext({
   raw,
   scope,
   identity,
-  latest,
   showFull,
 }: {
   raw: string
   scope?: LogScope
   identity: string
-  latest: number
   showFull: () => void
 }) {
   const [phase, setPhase] = useState(scope?.phase ?? "")
@@ -53,12 +51,7 @@ export function useLogContext({
   const filtered = selected.filter(
     ({ text }) => (bounded || contains(text, phase)) && contains(text, source)
   )
-  const visible = latest
-    ? filtered
-        .filter((row) => row.text)
-        .slice(-latest)
-        .reverse()
-    : filtered
+  const visible = filtered
   const text = visible.map((row) => row.text).join("\n")
   const search = useLogSearch(text)
   const error = lines.findLast((row) => errorPattern.test(row.text))
@@ -97,6 +90,7 @@ export function useLogContext({
   }
   return {
     ...search,
+    text,
     output: !text && raw && (phase || source) ? "此范围没有匹配行，请切回全部日志。" : search.output,
     controls: (
       <>
@@ -151,7 +145,7 @@ export function useLogContext({
                 : "仅匹配含阶段或来源标记的原始日志行。"}
           </p>
         )}
-        {search.controls}
+        <div onFocus={showFull}>{search.controls}</div>
       </>
     ),
   }
