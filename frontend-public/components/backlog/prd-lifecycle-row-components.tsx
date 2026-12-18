@@ -84,6 +84,8 @@ const ATTEMPT_FAILURE_SOURCE_LABELS: Record<string, string> = {
   forbidden_blocked: "命中禁止路径",
   human_action_required: "需要人工处理",
   no_commits: "未产生提交",
+  environment_blocked: "环境阻塞",
+  investigation_incomplete: "调查未完成",
   provider_capacity: "供应商容量不足",
   recovery_stalled: "恢复无进展",
   stale_attempt: "上一次运行记录过期",

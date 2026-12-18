@@ -47,7 +47,9 @@ _ISSUE = IssueSummary(
 )
 
 
-def _write_fake_agent(worktree: Path, audit_path: Path, *, rotate: bool = False) -> Path:
+def _write_fake_agent(
+    worktree: Path, audit_path: Path, *, rotate: bool = False, response: str = "done"
+) -> Path:
     """生成"把 argv 记进审计文件、按 claude 信封自报会话 id"的假 agent。"""
     script = worktree / "fake_resume_agent.py"
     script_body = (
@@ -66,7 +68,7 @@ def _write_fake_agent(worktree: Path, audit_path: Path, *, rotate: bool = False)
         "sys.stdout.write(json.dumps("
         "{'type': 'system', 'subtype': 'init', 'session_id': session_id}) + '\\n')\n"
         "sys.stdout.write(json.dumps("
-        "{'type': 'result', 'result': 'done', 'session_id': session_id}) + '\\n')\n"
+        "{'type': 'result', 'result': " + repr(response) + ", 'session_id': session_id}) + '\\n')\n"
     )
     script.write_text(script_body, encoding="utf-8")
     return script
@@ -334,3 +336,46 @@ def test_repair_session_rotation_reaches_next_attempt(tmp_path, monkeypatch):
     assert [call["resumed_session_id"] for call in calls] == [None, "sess-fresh", "rotated"]
     assert "progress.txt" not in calls[1]["argv"][-1]
     assert "progress.txt" in calls[2]["argv"][-1]
+
+
+def test_environment_recovery_real_process(tmp_path, monkeypatch):
+    """隔离子进程返回环境阻塞，原会话只重试一次后诊断，绝不发布。"""
+    from backend.core.use_cases.agent_runner_failure import RecoveryStalledError
+    from backend.core.shared.models.agent_runner import FailureType
+
+    worktree = _prepare_worktree(tmp_path)
+    # 保留真实 git status，与已接入仓库相同，仅忽略 Runner 本机会话与短期记忆。
+    (worktree / ".git/info/exclude").write_text(
+        ".kedacode/agent-runner/sessions/\n.kedacode/memory/short_term/\n", encoding="utf-8"
+    )
+    audit = tmp_path / "calls.jsonl"
+    response = 'KC_PROGRESS {"status":"environment_blocked","reason":"vite download","evidence":"UND_ERR_SOCKET","next":"check network"}'
+    script = _write_fake_agent(tmp_path, audit, response=response)
+    config = AppConfig(
+        runner=RunnerConfig(max_recovery_attempts=5, recovery_retry_delay_seconds=0),
+        agents={**BUILTIN_AGENT_SPECS, "claude": _claude_like_spec(script, supports_resume=True)},
+    )
+    request = execution_loop_module.AgentExecutionRequest(
+        selected_agent="claude",
+        issue=_ISSUE,
+        worktree_path=worktree,
+        config=config,
+        process_runner=SubprocessRunner(),
+        expected_branch="issue-7",
+        github_client=FakeGitHubClient(),
+        before_sha=subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=worktree, text=True
+        ).strip(),
+    )
+    monkeypatch.setattr(
+        execution_loop_module,
+        "run_verification",
+        lambda *a, **kw: pytest.fail("不应验证未改动的基线"),
+    )
+    with pytest.raises(RecoveryStalledError) as failure:
+        execution_loop_module.run_commit_workflow(request)
+    first, second = map(json.loads, audit.read_text(encoding="utf-8").splitlines())
+    assert "KC_PROGRESS" in first["argv"][-1]
+    assert second["resumed_session_id"] == "sess-fresh"
+    assert "UND_ERR_SOCKET" in second["argv"][-1]
+    assert failure.value.attempt_results[0].failure_type == FailureType.ENVIRONMENT_BLOCKED

@@ -20,7 +20,6 @@ from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_runner import (
     DEFAULT_VALIDATION_EVIDENCE_DIR,
     CommandResult,
-    FailureType,
     FindingDetail,
     IssueSummary,
     MemoryConfig,
@@ -38,6 +37,7 @@ from backend.core.use_cases.agent_runner_prd_delivery_gate import (
     _validate_prd_change_log,
     _validate_prd_checklist,
 )
+from backend.core.use_cases.agent_runner_progress_report import PROGRESS_RULE
 from backend.core.use_cases.agent_runner_prompt_handoffs import (
     RECOVERY_CHECKLIST,
     _draft_pr_summary_instruction,
@@ -330,6 +330,7 @@ def build_prompt(
                 rendered_prompt,
                 _draft_pr_summary_instruction(include_browser_smoke=include_browser_smoke),
                 *no_change_closeout_rules(issue),
+                PROGRESS_RULE,
             )
         )
     if pending_handoffs_section.strip():
@@ -926,7 +927,6 @@ def build_recovery_prompt(
         evidence_dir: 当前 Issue 的证据目录仓库相对路径（调用方用
             ``resolve_issue_evidence_relpath`` 计算）；缺省为配置默认值。
     """
-    no_commits = failure_type == FailureType.NO_COMMITS.value
     if extract_prd_path(issue.body):
         prd_context_block = _build_prd_context_block(issue, worktree_path)
         prd_line = f"Re-check the canonical PRD below.\n\n{prd_context_block}"
@@ -1015,8 +1015,9 @@ def build_recovery_prompt(
             "verification commands after any file changes and before requesting a commit.",
             "- For repository changes, write or update "
             "`.agent-runner/commit-request.json` as JSON with `commit_message`.",
-            *(no_change_closeout_rules(issue) if no_commits else ()),
-            "- Finish with a concise summary, tests run, and remaining risk.",
+            *no_change_closeout_rules(issue),
+            "- On completion summarize the changes, tests run, and remaining risk.",
+            PROGRESS_RULE,
         ]
     )
 

@@ -4155,7 +4155,16 @@ daemon 软门禁与合并队列自动勾选共用同一份 marker 契约，一�
 - 失败评论会识别已知错误签名：命中 Claude API 用量限额（429 / usage limit）时，在评论顶部输出加粗的 Root cause 摘要并带上限额重置时间；`CalledProcessError` 的命令回显只保留命令名（如 `claude`），不会把完整 agent prompt 打进评论
 - 普通 Issue 明确允许无改动关单时，Agent 完成要求的检查、确认无待发布工作后，在原 Issue 记录检查范围、证据和限制，关闭并重新读取确认。此时跳过本地人审清单、提交请求和 PR 摘要。检查受阻时保留 Issue 并说明原因。
 - 如果 Agent 没有产生任何新 commit 且工作区也没有未提交变更，Runner 会重新读取 Issue。无 PRD 的 Issue 确认已关闭时按「无改动完成」结束。若 Issue 在本次执行开始后转为 open / `agent/blocked`，则按人工交接结束，跳过重试、验证和 PR 发布，并保留 `agent/blocked`。
-- 其他情况仍须正常交付。提交代理处理完后若 HEAD 未前进，Runner 在提前发布 Draft PR 和启动独立验证前进入失败恢复。普通 open/no-change 记为 `no_commits`，重试时重新核对工单约定。读取状态失败、执行前已经 blocked 或工作区不干净均不能视为完成。已有提交仍走原有复用流程。
+- **调查未完成与环境阻塞**。执行器正常退出、HEAD 未前进、工作树干净且回读 Issue 仍开放时，可以通过最终回复的最后一行报告未完成状态。Runner 直接把检查结果、原因和下一步交给恢复流程，跳过这次空工作树的仓库验证与发布。示例（单行）：
+
+  ```text
+  KC_PROGRESS {"status":"environment_blocked","reason":"依赖下载中断","evidence":"vite 下载返回 UND_ERR_SOCKET","next":"检查网络，启动后端并验证会话切换"}
+  ```
+
+  `investigating` 表示调查未完成，`environment_blocked` 表示环境受阻，`verification_failed` 表示执行器自查未通过，`human_required` 转人工处理。开放工单上的 `no_change` 只提示复核收尾条件。只有任务明确允许且检查完整时，执行器才应先记录证据并关闭 Issue。Runner 不会根据自报结果关单、授予验证通过或创建 PR。不要在报告中包含凭据。
+
+  沿用原工作树、可续传的实施会话、重试间隔与预算。同一次提交子图执行中，连续两次检查证据和工作树指纹相同（包括两次均缺少报告），仍有重试额度时提前进入只读诊断。只有诊断允许继续时才追加一次针对性尝试。追加后仍报告环境阻塞时，保留最新证据并转入人工阻塞，等待确认依赖或服务可用。已有人工阻塞、认领失效和预算耗尽规则仍生效。自报证据按脱敏后的文本比较，替换措辞可能影响判定，不能替代实际验收。
+- 其他情况仍须正常交付。提交代理处理完后若 HEAD 未前进，Runner 在提前发布 Draft PR 和启动独立验证前进入失败恢复。普通 open/no-change 未返回有效进度报告时记为 `no_commits`，重试时重新核对工单约定。读取状态失败、执行前已经 blocked 或工作区不干净均不能视为完成。已有提交仍走原有复用流程。
   无 PRD 闭合和新 blocked 路径的 `kc run` 集成验证由 `tests/test_agent_runner_recovery.py` 覆盖：`test_run_once_completes_recovery_or_hands_off_no_change_issue[closed-noop]` 确认闭合收敛不建 PR，`[blocked-noop]` 确认 blocked 状态保留且不重试、不发 PR；`test_recovery_loop_exhausted_raises_max_retries` 确认干净树但状态仍 open 时 fresh read 被问过、门禁不放行，Issue 照旧 `no_commits` + `agent/failed`。三点容易读错的口径：
     - 「worktree 没有变更」按 `git status --porcelain` 判定，**含未跟踪文件**（只被 `.gitignore` 排除的 runner 产物如 `.agent-runner/` 不计入）。巡查 Agent 若在关闭 Issue 后留下了任何未跟踪产物，本轮仍按 `uncommitted_changes` / `no_commits` 失败，不会冒充「无改动完成」。
     - fresh read 依赖执行请求上的 `github_client`，该字段是**必填**：漏传的调用面在构造 `AgentExecutionRequest` 时直接抛 `TypeError`，而不是静默退回旧的 no-commit 失败行为（仓库不跑静态类型检查，所以兜底的是构造期报错与测试）。

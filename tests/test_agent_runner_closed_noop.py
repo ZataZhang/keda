@@ -443,3 +443,96 @@ def test_no_output_follows_frozen_edge(monkeypatch, tmp_path, route):
     steps = store.list_executions(run.run_id)
     assert steps[2].result == ("passed" if route == "disabled" else "no_output")
     assert calls == (["verification"] if route == "disabled" else [])
+
+
+def _progress_result(status: str, evidence: str = "vite fetch UND_ERR_SOCKET") -> CommandResult:
+    """构造真实执行器末行协议，保留工具调用前缀。"""
+    import json
+
+    payload = {
+        "status": status,
+        "reason": "依赖下载失败 token=secret-value",
+        "evidence": evidence,
+        "next": "核对网络后继续验证会话切换",
+    }
+    return CommandResult(
+        ("codex",), 0, "tool output\nKC_PROGRESS " + json.dumps(payload) + "\n", ""
+    )
+
+
+def test_environment_stall_resumes_session_before_diagnosis(monkeypatch, tmp_path):
+    """回放 #272，重复阻塞提前诊断，不验证空树或要求重复提交。"""
+    from backend.core.use_cases.agent_runner_failure import RecoveryStalledError
+
+    checks = []
+    _patch_clean_run(monkeypatch, checks)
+    issue = make_ready_issue()
+    request = replace(
+        _request(issue=issue, github_client=FakeGitHubClient(), worktree_path=tmp_path),
+        config=config_with_review_disabled(
+            tmp_path, max_recovery_attempts=5, recovery_retry_delay_seconds=0
+        ),
+    )
+    monkeypatch.setattr(type(request), "latest_implementation_session", lambda self: "session-272")
+    monkeypatch.setattr(
+        execution_loop,
+        "run_agent",
+        lambda *a, **kw: _progress_result("investigating", "已检查最近五个提交"),
+    )
+    prompts = []
+
+    def resume(agent, prompt, *args, **kwargs):
+        assert kwargs["resume_session_id"] == "session-272"
+        prompts.append(prompt)
+        return _progress_result("environment_blocked")
+
+    monkeypatch.setattr(execution_loop, "run_agent_with_prompt_resilient", resume)
+    with pytest.raises(RecoveryStalledError) as failure:
+        execution_loop.run_commit_workflow(request)
+    assert [r.failure_type for r in failure.value.attempt_results] == [
+        FailureType.INVESTIGATION_INCOMPLETE,
+        FailureType.ENVIRONMENT_BLOCKED,
+        FailureType.RECOVERY_STALLED,
+    ]
+    assert len(prompts) == 2 and "已检查最近五个提交" in prompts[0]
+    assert "UND_ERR_SOCKET" in prompts[1] and "secret-value" not in prompts[1]
+    assert "核对网络后继续验证会话切换" in str(failure.value)
+    assert not checks
+
+
+@pytest.mark.parametrize("status", ["no_change", "verification_failed", "human_required"])
+def test_report_alone_never_closes_issue(monkeypatch, tmp_path, status):
+    """Agent 报告不能代替真实闭合，显式人工请求不消耗重试预算。"""
+    from backend.core.use_cases.agent_runner_failure import HumanActionRequiredError
+
+    client = FakeGitHubClient()
+    checks = []
+    _patch_clean_run(monkeypatch, checks)
+    monkeypatch.setattr(execution_loop, "run_agent", lambda *a, **kw: _progress_result(status))
+    expected = HumanActionRequiredError if status == "human_required" else MaxRetriesExceededError
+    with pytest.raises(expected) as failure:
+        execution_loop.run_commit_workflow(
+            _request(issue=make_ready_issue(), github_client=client, worktree_path=tmp_path)
+        )
+    assert "UND_ERR_SOCKET" in failure.value.attempt_results[0].detail
+    assert not checks
+    assert not any(call["method"] == "close_issue" for call in client.calls)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "KC_PROGRESS {",
+        "KC_PROGRESS []",
+        'KC_PROGRESS {"status":"no_change"}',
+        'KC_PROGRESS {"status":"success","reason":"ok","next":"close","evidence":"done"}',
+    ],
+)
+def test_progress_rejects_invalid_output(text):
+    """示例、无效输出及非零退出均无权改变交付路径。"""
+    from backend.core.use_cases.agent_runner_progress_report import read_progress_report
+
+    result = _progress_result("human_required")
+    assert read_progress_report(replace(result, stdout=text)) is None
+    assert read_progress_report(replace(result, stdout=result.stdout + "not final")) is None
+    assert read_progress_report(replace(result, return_code=1)) is None
