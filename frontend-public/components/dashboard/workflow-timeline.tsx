@@ -1,3 +1,4 @@
+import { formatLifecycleDuration } from "@/components/backlog/prd-lifecycle-format"
 import type { ReactNode } from "react"
 import { CircleAlert, CircleCheck, Play, Workflow } from "lucide-react"
 import { stateName } from "@/components/workflows/workflow-data"
@@ -18,7 +19,7 @@ export function TimelineAxis({ span }: { span: number }) {
             (r === 0.25 || r === 0.75 ? "hidden @[36rem]:block" : r === 0.5 ? "hidden @[23rem]:block" : "")
           }
         >
-          {formatTaskDuration(span * r)}
+          {span >= 3600 ? formatLifecycleDuration(span * r) : formatTaskDuration(span * r)}
         </span>
       ))}
     </div>
