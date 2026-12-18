@@ -4,7 +4,7 @@ import { useEffect, useState, useRef, type ReactNode } from "react"
 import { nodeSource } from "@/lib/node-identity"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
-import { ArrowUpRight, Bot } from "lucide-react"
+import { ArrowUpRight, Bot, ChevronRight } from "lucide-react"
 import {
   TimelineAxis,
   TimelineStart,
@@ -97,7 +97,10 @@ export function ExecutionTimeline({
   const rows = recorded.map((row) => {
     const node = row.run.node_identity
     const group = matches.get(node?.workflow_run_id + "/" + node?.execution_id)
-    const step = group?.length === 1 && Number.isFinite(row.time) ? group[0] : undefined
+    const candidates = node?.attempt_id && group?.some((event) => event.step?.attempt_id)
+      ? group.filter((event) => event.step?.attempt_id === node.attempt_id)
+      : group
+    const step = candidates?.length === 1 && Number.isFinite(row.time) ? candidates[0] : undefined
     if (step) merged.add(step.id)
     // 单独的未闭合记录不能证明调用仍存活，必须核对本次节点执行。
     const live =
@@ -155,6 +158,170 @@ export function ExecutionTimeline({
     }
   }, [active, activeEvent, initialTarget])
   const select = (id: string) => setSelection(id === selected ? undefined : { kind: "call", id })
+  const [opened, setOpened] = useState(new Set<string>())
+  type Row = (typeof timeline)[number]
+  const eventOf = (row: Row) => ("at" in row ? row : row.step)!
+  // 按运行和激活归组，核对事件与独立返工仍留在原位。
+  const groupKey = (row: Row) => {
+    const event = eventOf(row)
+    return event?.execution && (event.continued || event.step?.state === "interrupted")
+      ? event.run + "/" + event.execution
+      : ""
+  }
+  const groups = new Map<string, Row[]>()
+  for (const row of timeline) {
+    const key = groupKey(row)
+    if (!key) continue
+    const entries = groups.get(key) ?? []
+    entries.push(row)
+    groups.set(key, entries)
+  }
+  const renderRow = (row: Row) => {
+
+    if ("at" in row)
+      return (
+        <WorkflowRow
+          key={row.id}
+          event={row}
+          start={start}
+          span={span}
+          chosen={activeEvent === row}
+          onSelect={() =>
+            setSelection(activeEvent === row ? undefined : { kind: "event", id: row.id })
+          }
+        />
+      )
+    const { run, time, duration, model, effort } = row
+    const owner = row.step?.run ?? run.node_identity?.workflow_run_id
+    const chosen = active === row
+    const offset = (time - start) / 10 / span
+    const outcome = invocationOutcomeBadge(run.outcome)
+    return (
+      <Tooltip
+        key={run.invocation_id}
+        open={preview === run.invocation_id}
+        onOpenChange={(open) =>
+          setPreview((current) =>
+            open ? run.invocation_id : current === run.invocation_id ? undefined : current
+          )
+        }
+      >
+        <button
+          type="button"
+          onFocus={(event) => {
+            if (event.currentTarget.matches(":focus-visible")) setPreview(run.invocation_id)
+          }}
+          onBlur={() => setPreview(undefined)}
+          onClick={() => {
+            setPreview(undefined)
+            select(run.invocation_id)
+          }}
+          aria-expanded={chosen}
+          className="grid w-full grid-cols-[34%_1fr_4rem] items-center text-left hover:bg-muted aria-expanded:bg-primary/5"
+        >
+          <div className={timelineLabelClass(!!workflowId && !!owner && owner !== workflowId)}>
+            {events.length > 0 && (
+              <Bot className="hidden size-4 shrink-0 text-primary @[26rem]:block" />
+            )}
+            <div
+              className="min-w-0"
+            >
+              <div className="font-medium [overflow-wrap:anywhere]">
+                {runtimePhaseLabel(run.phase)}
+                {row.step?.step?.state === "interrupted" && " · 已中断"}
+                {row.step?.continued && " · 接续"}
+                {run.phase === "stall_diagnosis" && row.step && " · " + row.step.label}
+                {row.step?.step?.workflow_id === "pr-supervision" && !isFailed(run) && (
+                  <span className="ml-1 text-primary">
+                    {row.step.step.result?.startsWith("repair_") ? "需修复" : row.step.status}
+                  </span>
+                )}
+                {isFailed(run) && (
+                  <span className="ml-1 text-destructive">{outcome.label}</span>
+                )}
+              </div>
+              <span className="block [overflow-wrap:anywhere] text-muted-foreground">
+                <TimelineStart at={run.started_at} />
+                {" · "}
+                {row.caption || run.executor + " · " + (row.live ? "运行中" : outcome.label)}
+              </span>
+            </div>
+          </div>
+          <TimelineTrack>
+            {run.phase !== "stall_diagnosis" && row.step && row.step.duration !== null && (
+              <span
+                className="absolute h-5 rounded-sm bg-primary/10"
+                style={{
+                  left: (row.step.time - start) / 10 / span + "%",
+                  width: (row.step.duration / span) * 100 + "%",
+                }}
+              />
+            )}
+            {Number.isFinite(time) && duration === null && (
+              <span
+                className={"absolute size-2.5 rounded-full " + barColor(run)}
+                style={{
+                  left: "clamp(0px, calc(" + offset + "% - 5px), calc(100% - 10px))",
+                }}
+              />
+            )}
+            {Number.isFinite(time) && duration !== null && (
+              <TooltipTrigger asChild>
+                <span
+                  data-testid="invocation-bar"
+                  className={
+                    "absolute h-3 min-w-[4px] rounded-sm after:absolute after:-inset-1 " +
+                    barColor(run) +
+                    (chosen
+                      ? " ring-2 ring-foreground/20 ring-inset"
+                      : active
+                        ? " opacity-40"
+                        : "")
+                  }
+                  style={{
+                    left: offset + "%",
+                    // 靠近末端的短调用向内收，确保最窄也能显示完整色块。
+                    marginLeft: `min(0px, calc(${100 - offset}% - 4px))`,
+                    width: (duration / span) * 100 + "%",
+                  }}
+                />
+              </TooltipTrigger>
+            )}
+          </TimelineTrack>
+          <span className="text-right text-muted-foreground">
+            {formatTaskDuration(duration)}
+            {row.live && <span className="block text-primary">运行中</span>}
+          </span>
+        </button>
+        <TooltipContent
+          className="z-[80] w-64 max-w-[90vw] p-3 shadow-lg"
+          sideOffset={4}
+          collisionPadding={10}
+        >
+          <div className="mb-2 flex justify-between gap-2 font-semibold">
+            <span>{runtimePhaseLabel(run.phase)}</span>
+            {formatTaskDuration(duration)}
+          </div>
+          <Facts
+            values={{
+              ...(row.step
+                ? {
+                    节点: row.step.label,
+                    节点耗时: formatTaskDuration(row.step.duration),
+                  }
+                : {}),
+              模型: model || "未报告",
+              思考强度: effort || "未记录",
+              执行器: run.executor,
+              状态: row.live ? "运行中" : outcome.label,
+              ...usageFacts(row),
+            }}
+          />
+          <p className="mt-2 opacity-75">点击{chosen ? "收起" : "展开"}详情</p>
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
   return (
     <section ref={container} className="space-y-4">
       <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
@@ -211,146 +378,50 @@ export function ExecutionTimeline({
               <div className="@container divide-y text-xs tabular-nums" data-testid="execution-timeline">
                 {timed.length > 0 && <TimelineAxis span={span} />}
                 {timeline.map((row) => {
-                  if ("at" in row)
-                    return (
-                      <WorkflowRow
-                        key={row.id}
-                        event={row}
-                        start={start}
-                        span={span}
-                        chosen={activeEvent === row}
-                        onSelect={() =>
-                          setSelection(activeEvent === row ? undefined : { kind: "event", id: row.id })
-                        }
-                      />
-                    )
-                  const { run, time, duration, model, effort } = row
-                  const owner = row.step?.run ?? run.node_identity?.workflow_run_id
-                  const chosen = active === row
-                  const offset = (time - start) / 10 / span
-                  const outcome = invocationOutcomeBadge(run.outcome)
+                  const key = groupKey(row)
+                  const group = key && groups.get(key)
+                  if (!group || group.length < 2) return renderRow(row)
+                  if (group[0] !== row) return null
+                  const segments = Array.from(new Set(group.map(eventOf)))
+                  const first = segments[0]
+                  const last = segments[segments.length - 1]
+                  const duration = segments.some(segment => segment.duration === null)
+                    ? null
+                    : segments.reduce((sum, segment) => sum + (segment.duration ?? 0), 0)
+                  const expanded = opened.has(key) || group.some(entry => entry === active || entry === activeEvent)
                   return (
-                    <Tooltip
-                      key={run.invocation_id}
-                      open={preview === run.invocation_id}
-                      onOpenChange={(open) =>
-                        setPreview((current) =>
-                          open ? run.invocation_id : current === run.invocation_id ? undefined : current
-                        )
-                      }
-                    >
-                      <button
-                        type="button"
-                        onFocus={(event) => {
-                          if (event.currentTarget.matches(":focus-visible")) setPreview(run.invocation_id)
-                        }}
-                        onBlur={() => setPreview(undefined)}
-                        onClick={() => {
-                          setPreview(undefined)
-                          select(run.invocation_id)
-                        }}
-                        aria-expanded={chosen}
+                    <div key={key} data-testid="attempt-group">
+                      <button type="button" aria-expanded={expanded}
                         className="grid w-full grid-cols-[34%_1fr_4rem] items-center text-left hover:bg-muted aria-expanded:bg-primary/5"
-                      >
-                        <div className={timelineLabelClass(!!workflowId && !!owner && owner !== workflowId)}>
-                          {events.length > 0 && (
-                            <Bot className="hidden size-4 shrink-0 text-primary @[26rem]:block" />
-                          )}
-                          <div
-                            className="min-w-0"
-                          >
-                            <div className="font-medium [overflow-wrap:anywhere]">
-                              {runtimePhaseLabel(run.phase)}
-                              {run.phase === "stall_diagnosis" && row.step && " · " + row.step.label}
-                              {row.step?.step?.workflow_id === "pr-supervision" && !isFailed(run) && (
-                                <span className="ml-1 text-primary">
-                                  {row.step.step.result?.startsWith("repair_") ? "需修复" : row.step.status}
-                                </span>
-                              )}
-                              {isFailed(run) && (
-                                <span className="ml-1 text-destructive">{outcome.label}</span>
-                              )}
-                            </div>
-                            <span className="block [overflow-wrap:anywhere] text-muted-foreground">
-                              <TimelineStart at={run.started_at} />
-                              {" · "}
-                              {row.caption || run.executor + " · " + (row.live ? "运行中" : outcome.label)}
-                            </span>
+                        onClick={() => {
+                          if (expanded && group.some(entry => entry === active || entry === activeEvent)) setSelection(undefined)
+                          const next = new Set(opened)
+                          if (expanded) next.delete(key)
+                          else next.add(key)
+                          setOpened(next)
+                        }}>
+                        <div className={timelineLabelClass(first.isChild)}>
+                          <ChevronRight className={"size-4 shrink-0 " + (expanded ? "rotate-90" : "")} />
+                          <div>
+                            <div className="font-medium">{first.step?.name}</div>
+                            <div className="text-muted-foreground">{segments.length} 次尝试 · 中断后接续</div>
                           </div>
                         </div>
                         <TimelineTrack>
-                          {run.phase !== "stall_diagnosis" && row.step && row.step.duration !== null && (
-                            <span
-                              className="absolute h-5 rounded-sm bg-primary/10"
-                              style={{
-                                left: (row.step.time - start) / 10 / span + "%",
-                                width: (row.step.duration / span) * 100 + "%",
-                              }}
-                            />
-                          )}
-                          {Number.isFinite(time) && duration === null && (
-                            <span
-                              className={"absolute size-2.5 rounded-full " + barColor(run)}
-                              style={{
-                                left: "clamp(0px, calc(" + offset + "% - 5px), calc(100% - 10px))",
-                              }}
-                            />
-                          )}
-                          {Number.isFinite(time) && duration !== null && (
-                            <TooltipTrigger asChild>
-                              <span
-                                data-testid="invocation-bar"
-                                className={
-                                  "absolute h-3 min-w-[4px] rounded-sm after:absolute after:-inset-1 " +
-                                  barColor(run) +
-                                  (chosen
-                                    ? " ring-2 ring-foreground/20 ring-inset"
-                                    : active
-                                      ? " opacity-40"
-                                      : "")
-                                }
-                                style={{
-                                  left: offset + "%",
-                                  // 靠近末端的短调用向内收，确保最窄也能显示完整色块。
-                                  marginLeft: `min(0px, calc(${100 - offset}% - 4px))`,
-                                  width: (duration / span) * 100 + "%",
-                                }}
-                              />
-                            </TooltipTrigger>
-                          )}
+                          {segments.map(segment => (
+                            <span key={segment.id} data-testid="attempt-segment"
+                              title={segment.label + " · " + formatTaskDuration(segment.duration)}
+                              className={"absolute h-3 min-w-px rounded-sm " + (segment.step?.state === "interrupted" ? "bg-amber-500" : "bg-primary")}
+                              style={{left: (segment.time - start) / 10 / span + "%", width: (segment.duration ?? 0) * 100 / span + "%"}} />
+                          ))}
                         </TimelineTrack>
-                        <span className="text-right text-muted-foreground">
+                        <div className="text-right">
                           {formatTaskDuration(duration)}
-                          {row.live && <span className="block text-primary">运行中</span>}
-                        </span>
-                      </button>
-                      <TooltipContent
-                        className="z-[80] w-64 max-w-[90vw] p-3 shadow-lg"
-                        sideOffset={4}
-                        collisionPadding={10}
-                      >
-                        <div className="mb-2 flex justify-between gap-2 font-semibold">
-                          <span>{runtimePhaseLabel(run.phase)}</span>
-                          {formatTaskDuration(duration)}
+                          <div className="text-muted-foreground">{last.status}</div>
                         </div>
-                        <Facts
-                          values={{
-                            ...(row.step
-                              ? {
-                                  节点: row.step.label,
-                                  节点耗时: formatTaskDuration(row.step.duration),
-                                }
-                              : {}),
-                            模型: model || "未报告",
-                            思考强度: effort || "未记录",
-                            执行器: run.executor,
-                            状态: row.live ? "运行中" : outcome.label,
-                            ...usageFacts(row),
-                          }}
-                        />
-                        <p className="mt-2 opacity-75">点击{chosen ? "收起" : "展开"}详情</p>
-                      </TooltipContent>
-                    </Tooltip>
+                      </button>
+                      {expanded && <div className="divide-y bg-muted/30">{group.map(renderRow)}</div>}
+                    </div>
                   )
                 })}
               </div>

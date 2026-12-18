@@ -361,12 +361,17 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
                 """
                 SELECT r.run_id, r.workflow_id, r.created_at AS run_started_at,
                        e.node_id, e.activation_index, e.execution_id,
-                       json_extract(n.value,'$.name') AS name, e.result,
-                       a.attempt_index, a.started_at,
+                       json_extract(n.value,'$.name') AS name,
+                       CASE WHEN a.state='unknown' THEN NULL ELSE e.result END AS result,
+                       a.attempt_id, a.attempt_index, a.started_at,
                        CASE WHEN e.state='waiting' AND json_extract(n.value,'$.capability') IN ('delivery.supervise','runner.monitor_ci')
                             THEN NULL ELSE a.finished_at END AS finished_at,
                        CASE WHEN json_extract(n.value,'$.capability') IN ('delivery.supervise','runner.monitor_ci')
                             THEN e.state
+                            WHEN a.state='unknown' AND EXISTS (
+                                SELECT 1 FROM workflow_node_attempts later
+                                WHERE later.execution_id=e.execution_id AND later.attempt_index>a.attempt_index
+                            ) THEN 'interrupted'
                             WHEN e.state='needs_reconciliation' AND (a.state='unknown' OR a.state IS NULL)
                             THEN e.state ELSE coalesce(a.state,e.state) END AS state,
                        e.updated_at, json_extract(e.checkpoint_json,'$.reconciliation_reason') AS reason

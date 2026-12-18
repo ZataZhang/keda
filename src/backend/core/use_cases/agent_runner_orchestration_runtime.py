@@ -517,11 +517,15 @@ def run_issue_workflow(
         nonlocal claimed
         claimed = True
         prd_activity_lease.start()
-        # 只有取得执行权的恢复主图才能成为看板和终态历史的会话。
-        if recovery_graph:
-            trace = active_invocation_trace_context()
-            if trace and outer_trace and trace.run_id.startswith("workflow:"):
-                outer_trace.run_id = trace.run_id
+        # 认领成功后，首次交付、原节点接续和返工都将终态记录关联到实际主图。
+        trace = active_invocation_trace_context()
+        if (
+            trace
+            and outer_trace
+            and trace.run_id.startswith("workflow:")
+            and (trace.repo_id, trace.issue_number) == (effective_repo_id, issue.number)
+        ):
+            outer_trace.run_id = trace.run_id
         _record_started_and_claimed_events()
         if issue_kind == "blocked_resolution":
             record_lifecycle_event(

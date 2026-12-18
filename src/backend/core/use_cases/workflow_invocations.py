@@ -10,9 +10,9 @@ from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.workflow import WorkflowNodeAttempt, WorkflowRun
 from backend.core.use_cases.agent_invocation_tracing import (
     InvocationTimelineRow,
-    build_invocation_trace_context,
     bound_invocation_trace_context,
     build_invocation_timeline,
+    build_invocation_trace_context,
     resolve_invocation_store,
 )
 from backend.core.use_cases.invocation_node import InvocationNode, workflow_node
@@ -47,6 +47,19 @@ def workflow_issue_number(run: WorkflowRun) -> int | None:
 
 
 @contextmanager
+def trace_workflow_run(run: WorkflowRun, store: object | None) -> Iterator[None]:
+    """恢复工单时先绑定原运行身份，重新仲裁不伪造节点尝试。"""
+    trace = build_invocation_trace_context(
+        repo_id=run.repository_id,
+        issue_number=workflow_issue_number(run),
+        run_history_store=store,
+    )
+    trace.run_id = _ledger_id(run)
+    with bound_invocation_trace_context(trace if trace.store else None):
+        yield
+
+
+@contextmanager
 def trace_workflow_attempt(
     run: WorkflowRun,
     attempt: WorkflowNodeAttempt,
@@ -64,13 +77,7 @@ def trace_workflow_attempt(
         execution_id=attempt.execution_id,
         attempt_id=attempt.attempt_id,
     )
-    trace = build_invocation_trace_context(
-        repo_id=run.repository_id,
-        issue_number=workflow_issue_number(run),
-        run_history_store=store,
-    )
-    trace.run_id = _ledger_id(run)
-    with workflow_node(identity), bound_invocation_trace_context(trace if trace.store else None):
+    with workflow_node(identity), trace_workflow_run(run, store):
         yield
 
 

@@ -15,6 +15,7 @@ from backend.core.shared.models.agent_runner import (
     TokenUsage,
 )
 from backend.core.shared.models.publish_stage import PublishStage
+from backend.core.shared.models.workflow import WorkflowNodeExecution
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
     resolve_resumable_session_id,
@@ -57,6 +58,8 @@ class AgentExecutionRequest:
     fast_merge: bool | None = None
     #: 稳定的仓库 registry id；兼容调用未提供时才回退到 worktree 名。
     repo_id: str | None = None
+    resume_step: WorkflowNodeExecution | None = None
+    interruptions: int = 0
 
     def latest_implementation_session(self) -> str | None:
         """按当前工单、执行器与剩余预算读取最新可续传的实施会话。"""
