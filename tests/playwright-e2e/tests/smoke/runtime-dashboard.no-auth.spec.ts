@@ -1838,3 +1838,35 @@ test('同一节点中断接续时，每次调用只关联对应的尝试', async
   await expect(chart.getByRole('button', { name: /编写代码 · 已中断/ })).toHaveCount(1)
   await expect(chart.getByRole('button', { name: /编写代码 · 接续/ })).toHaveCount(1)
 })
+
+test('同一工单的历史工作流共用时间轴，节点和调用按时间排序', async ({ page }) => {
+  const task = { ...RUNNING_TASK, invocation_run_id: 'workflow:last' }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  const runs = ['last', 'first'].map((id, index) => ({
+    run_id: 'workflow:' + id, workflow_id: 'delivery', state: 'failed',
+    started_at: index ? '2026-06-10T09:40:00Z' : '2026-06-11T09:40:00Z',
+    updated_at: index ? '2026-06-10T09:45:00Z' : '2026-06-11T09:45:00Z',
+    invocations: [{ invocation_id: id, phase: 'implement', role: 'executor', executor: 'codex',
+      started_at: index ? '2026-06-10T09:41:00Z' : '2026-06-11T09:41:00Z',
+      duration_seconds: 60, outcome: 'completed' }],
+  }))
+  await page.route('**/console/runs/issue-history**', route => route.fulfill({ json: { runs } }))
+  await page.route(ATTEMPTS_ENDPOINT, route => {
+    const key = new URL(route.request().url()).searchParams.get('invocation_run_id')
+    const run = runs.find(entry => entry.run_id === key)!
+    return route.fulfill({ json: { invocations: run.invocations, attempts: [], workflow_steps: [{
+      run_id: run.run_id.slice(9), workflow_id: 'delivery', run_started_at: run.started_at,
+      node_id: 'prepare', execution_id: 'shared', name: key === 'workflow:first' ? '早期准备' : '后续准备',
+      activation_index: 1, attempt_index: 1, started_at: run.started_at, finished_at: run.updated_at,
+      state: 'succeeded', result: 'passed', updated_at: run.updated_at,
+    }] } })
+  })
+  await page.goto('/app/dashboard/?view=table')
+  await page.getByTestId('runtime-task-row-metadata').first().click()
+  const panel = page.getByTestId('runtime-task-detail-sheet')
+  await expect(panel.getByTestId('execution-timeline')).toHaveText(/早期准备.*编写代码.*后续准备.*编写代码/s)
+  await expect(panel).not.toContainText(/全部执行|本轮执行|第 \d+ 轮/)
+  await expect(panel).toContainText('累计执行时长10m')
+  await panel.getByRole('button', { name: '调用明细' }).click()
+  await expect(panel.locator('tbody tr')).toHaveCount(2)
+})

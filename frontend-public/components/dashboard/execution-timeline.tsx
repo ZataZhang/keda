@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState, useRef, type ReactNode } from "react"
+import type { IssueExecution, WorkflowStep } from "@/lib/api/console"
 import { nodeSource } from "@/lib/node-identity"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
@@ -21,6 +22,7 @@ import { formatLocalDateTime } from "@/lib/utils"
 import { describeCall } from "@/lib/invocation-summary"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import {
+  formatLifecycleDuration,
   describeInvocationModel,
   describeInvocationReasoningEffort,
   invocationOutcomeBadge,
@@ -37,7 +39,9 @@ export function ExecutionTimeline({
   historical,
   openLog,
   initialTarget,
+  history,
 }: {
+  history?: { runs: IssueExecution[]; steps: Map<string, WorkflowStep[]>; seconds: number }
   initialTarget?: { invocation?: string; event?: string; top?: number }
   openLog: (run: RunInvocationDetailEntry) => void
   task: RuntimeTaskEntry
@@ -45,7 +49,13 @@ export function ExecutionTimeline({
 }) {
   const initialInvocation = initialTarget?.invocation
   const container = useRef<HTMLElement>(null)
-  const { invocations, invocationError, hasRunWindow, steps } = useTaskInvocations(task, historical, true)
+  const fallback = useTaskInvocations(task, historical, !history)
+  const { hasRunWindow } = fallback
+  const invocationError = !history && fallback.invocationError
+  const invocations = history
+    ? history.runs.flatMap(run => run.invocations).sort((a,b) => Date.parse(a.started_at ?? "") - Date.parse(b.started_at ?? ""))
+    : fallback.invocations
+  const steps = history ? Array.from(history.steps.values()).flat() : fallback.steps
   const workflowId = task.invocation_run_id?.startsWith("workflow:")
     ? task.invocation_run_id.slice("workflow:".length)
     : undefined
@@ -66,7 +76,14 @@ export function ExecutionTimeline({
     return () => window.clearInterval(timer)
   }, [tracking, workflowId])
   const now = tracking ? clock : null
-  const events = workflowId && steps?.length ? workflowEvents(steps, workflowId, now) : []
+  const events = history
+    ? history.runs.slice().reverse().flatMap(run => {
+        const root = run.run_id.replace(/^workflow:/, "")
+        const records = history.steps.get(run.run_id) ?? []
+        return workflowEvents(records, root, run.run_id === task.invocation_run_id ? now : null)
+          .map(event => event.step ? event : { ...event, label: run.workflow_id === "blocked" ? "阻塞恢复" : event.label })
+      })
+    : workflowId && steps?.length ? workflowEvents(steps, workflowId, now) : []
   const [preview, setPreview] = useState<string>()
   const [selection, setSelection] = useState<{ kind: "call" | "event"; id: string } | undefined>(
     initialInvocation
@@ -123,10 +140,10 @@ export function ExecutionTimeline({
   )
   const timed = [...events, ...rows].filter((row) => Number.isFinite(row.time))
   // 用整次运行作刻度，保留首次调用前和最后一次调用后的空白。
-  const runStart = Date.parse(task.started_at ?? "")
+  const runStart = Date.parse(history?.runs.at(-1)?.started_at ?? task.started_at ?? "")
   const runEnd = Date.parse(task.finished_at ?? "")
   const start = Math.min(Number.isFinite(runStart) ? runStart : Infinity, ...timed.map((row) => row.time))
-  const elapsed =
+  const elapsed = history ? (Math.max(...history.runs.map(run => Date.parse(run.updated_at))) - runStart) / 1000 :
     now !== null && now >= runStart
       ? (now - runStart) / 1000
       : (task.duration_seconds ??
@@ -231,7 +248,7 @@ export function ExecutionTimeline({
           aria-expanded={chosen}
           className="grid w-full grid-cols-[34%_1fr_4rem] items-center text-left hover:bg-muted aria-expanded:bg-primary/5"
         >
-          <div className={timelineLabelClass(!!workflowId && !!owner && owner !== workflowId)}>
+          <div className={timelineLabelClass(row.step?.isChild ?? (!!workflowId && !!owner && owner !== workflowId))}>
             {events.length > 0 && (
               <Bot className="hidden size-4 shrink-0 text-primary @[26rem]:block" />
             )}
@@ -341,7 +358,7 @@ export function ExecutionTimeline({
           {pending ? "执行时间线 · 待核对" : historical ? "执行时间线 · 历史调用" : "执行时间线 · 阶段耗时"}
         </h3>
         <TaskWorkflowLink task={task} run={workflowId} />
-        {!pending && <span className="tabular-nums">{formatTaskDuration(elapsed)}</span>}
+        {!pending && <span className="tabular-nums">{history && "时间跨度 "}{history ? formatLifecycleDuration(elapsed) : formatTaskDuration(elapsed)}</span>}
       </div>
       {steps === null && <p role="alert">工作流步骤暂时无法读取。</p>}
       {invocationError && <p role="alert">{invocationError}</p>}
@@ -361,7 +378,7 @@ export function ExecutionTimeline({
         )
       ) : (
         <>
-          {rows.length > 0 && <Summary rows={rows} start={runStart} elapsed={elapsed} />}
+          {rows.length > 0 && (history ? <CallSummary rows={rows} metrics={{ 累计执行时长: formatLifecycleDuration(history.seconds), 模型调用: rows.length + " 次" }} /> : <Summary rows={rows} start={runStart} elapsed={elapsed} />)}
           <div className="flex items-center gap-1 text-xs">
             {["时间线", "调用明细"].map((name) => (
               <button
