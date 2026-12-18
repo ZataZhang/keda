@@ -157,7 +157,18 @@ export function ExecutionTimeline({
       container.current?.querySelector("[data-timeline-detail]")?.scrollIntoView({ block: "nearest" })
     }
   }, [active, activeEvent, initialTarget])
-  const select = (id: string) => setSelection(id === selected ? undefined : { kind: "call", id })
+  // 末行之后紧跟详情，仅在主动打开末行时露出详情，保留中途阅读和刷新时的位置。
+  const revealLast = useRef(false)
+  useEffect(() => {
+    if (!revealLast.current) return
+    revealLast.current = false
+    container.current?.querySelector("[data-timeline-detail]")?.scrollIntoView({ block: "nearest" })
+  }, [selection])
+  const select = (id: string) => {
+    const last = timeline.at(-1)
+    revealLast.current = id !== selected && !!last && !("at" in last) && last.run.invocation_id === id
+    setSelection(id === selected ? undefined : { kind: "call", id })
+  }
   const [opened, setOpened] = useState(new Set<string>())
   type Row = (typeof timeline)[number]
   const eventOf = (row: Row) => ("at" in row ? row : row.step)!
@@ -186,9 +197,10 @@ export function ExecutionTimeline({
           start={start}
           span={span}
           chosen={activeEvent === row}
-          onSelect={() =>
+          onSelect={() => {
+            revealLast.current = activeEvent !== row && timeline.at(-1) === row
             setSelection(activeEvent === row ? undefined : { kind: "event", id: row.id })
-          }
+          }}
         />
       )
     const { run, time, duration, model, effort } = row
