@@ -72,6 +72,7 @@ from backend.core.use_cases.agent_runner_publication import (
     publish_draft_pr_before_verifier,
 )
 from backend.core.use_cases.agent_runner_recovery_selection import (
+    adopt_fresh_issue_snapshot as _adopt_fresh_issue_snapshot,
     DirectPrHandoffRequest,
     RecoverySelectionRequest,
     admit_claimed_selection,
@@ -103,33 +104,6 @@ from backend.core.use_cases.workflow_rework import run_rework_graph
 from backend.core.use_cases.workflow_selection import WorkflowSelection
 
 _logger = logging.getLogger(__name__)
-
-
-def _adopt_fresh_issue_snapshot(
-    fresh_issue: IssueSummary,
-    previous_issue: IssueSummary,
-) -> IssueSummary:
-    """采用认领后的新鲜 Issue 快照，但保留随 Issue 流动的本地覆盖字段。
-
-    fresh 读取的目的是刷新标签 / 状态 / 正文，**不是**丢掉本地附加的覆盖：
-    PRD 级 ``lifecycle_agents`` / ``lifecycle_presets`` 覆盖与一次性显式执行器
-    覆盖（Console「换执行器续跑」）都随 Issue 流动。直接整体赋值会让 review /
-    supervisor / verifier 这类按覆盖字段选执行器的阶段静默丢绑定——一次性覆盖
-    尤其致命：用户选的执行器会被阶段预设绑定遮蔽，等于没选。
-
-    Args:
-        fresh_issue: 认领后从 GitHub fresh 读取的 Issue 快照。
-        previous_issue: 认领前携带本地覆盖字段的 Issue。
-
-    Returns:
-        带新鲜标签 / 状态、且保留本地覆盖字段的 Issue。
-    """
-    return replace(
-        fresh_issue,
-        lifecycle_overrides=previous_issue.lifecycle_overrides,
-        lifecycle_preset_overrides=previous_issue.lifecycle_preset_overrides,
-        explicit_executor_overrides=previous_issue.explicit_executor_overrides,
-    )
 
 
 def _skip_publication_for_closed_no_change(
@@ -184,14 +158,23 @@ def _resume_direct_pr_handoff(
     config: AppConfig,
 ) -> bool:
     """已发布轮次只补标签与 workflow 交接，不启动 builder 或新的门禁。"""
+    review_labels = {config.labels.review, config.labels.human_review}
+
+    def transition() -> None:
+        # 交接状态标签可能已在上次进程退出前写入。只补轮次完成标记时保留
+        # 已生效的人工/自动审阅状态，避免重算并覆盖当时的审阅授权。
+        if review_labels.intersection(decision.issue.labels):
+            return
+        transition_issue_workflow_state(
+            github_client, decision.issue.number, config, config.labels.review
+        )
+
     return finish_direct_pr_handoff(
         DirectPrHandoffRequest(
             github_client,
             decision,
             candidate,
-            lambda: transition_issue_workflow_state(
-                github_client, decision.issue.number, config, config.labels.review
-            ),
+            transition,
         )
     )
 
@@ -1077,7 +1060,13 @@ def run_publication_recovery_graph(
         run_bound_steps(
             "recovery",
             {"claim": claim, "reuse": reuse, "publish": publish},
-            request=DeliveryTarget(issue, worktree_path, repo_id, expected_branch),
+            request=DeliveryTarget(
+                issue,
+                worktree_path,
+                repo_id,
+                expected_branch,
+                cleanup_only=cleanup_only,
+            ),
         )
 
     finally:

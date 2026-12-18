@@ -281,9 +281,9 @@ def run_queue_pass(request: RunOnceRequest) -> int:
         if len(issues_to_process) >= effective_max_issues:
             break
         declaration = parse_dependency_marker(issue.body)
-        if declaration is not None and runtime._has_published_direct_pr_handoff(
-            github_client, issue
-        ):
+        if (
+            "direct-pr" in issue.labels or declaration is not None
+        ) and runtime._has_published_direct_pr_handoff(github_client, issue):
             issues_to_process.append((issue, "direct_pr_cleanup"))
             processed_count += 1
             continue
@@ -457,6 +457,24 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                     issue.number,
                     config.labels.blocked,
                 )
+
+    # Direct PR 的标签删除与最终轮次标记是两个远端写入。若进程在删除标签并切到
+    # review 后退出，未完成的轮次只能从 review 队列找回；此通道只允许已发布同轮 PR
+    # 的清理流程，不会重新进入实现或发布图。
+    remaining = effective_max_issues - len(issues_to_process)
+    if remaining > 0 and target_issue_summary is None:
+        review_candidates = github_client.list_review_candidate_issues(
+            list(dict.fromkeys((config.labels.review, config.labels.human_review))), remaining
+        )
+        for issue in review_candidates:
+            if issue.number in excluded_issue_numbers or not issue_matches_claim_authors(
+                issue, config, github_client=github_client
+            ):
+                continue
+            if len(issues_to_process) >= effective_max_issues:
+                break
+            if runtime._has_published_direct_pr_handoff(github_client, issue):
+                issues_to_process.append((issue, "direct_pr_cleanup"))
 
     if request.aggregate_pr:
         candidate_shortfall_exit_code = check_aggregate_candidate_shortfall(len(issues_to_process))

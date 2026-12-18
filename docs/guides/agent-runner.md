@@ -85,6 +85,16 @@ kc agent exec --agent demo --json "只回复 OK"
 - **batch aggregate**：`kc run --all-ready --aggregate-pr --max-issues <N>` 显式把本轮至少两个已选 Issue 收为一批；分别运行现有任务流程后，只在全部成功时组合、验证并发布唯一总 Draft PR。跨多次运行时可用 `kc pr aggregate --issue <N> --issue <N>` 显式指定成员或重试聚合阶段。普通 `run`、daemon 和 loop 不自动汇总。**同一条聚合资格门对两个入口都一样**：成员 Issue 必须是 open 且已带 `agent/automated-review-passed`，且每个来源 PR 的必需 checks 必须已是 `SUCCESS`；刚发布完的 Issue 通常还停在 `agent/supervising`、Draft PR 的 checks 还是 PENDING，所以单次夜间 `kc run --all-ready --aggregate-pr` 常会在资格阶段被拒，需要等 checks 与标签落定后再补一次 `kc pr aggregate --issue ...`（见「批次聚合的资格门与两次调用」）。
 - **daemon**：常驻进程，按指定间隔循环执行 `run-once`；是**唯一**运行 Backlog 自动推进阶段的地方，可用 `--autopilot` / `--no-autopilot` 按次覆盖配置（只影响调度，不影响自动合并）。每轮领取 ready 队列后还会按 `daemon.review_interval_seconds` 推进一次 Autopilot 合并队列，只处理带 `agent/automated-review-passed`（配置项 `labels.review`）的 Issue；持久工作流由原节点接续。普通发布若最后一次监督明确返回 `wait_for_checks`，daemon 按相同间隔复查开放 PR。同一提交的检查状态变为成功或失败时，在现有干净工作树中重新监督。检查未结束、失败状态不变、已被人工接管或工作树与远端不一致时不启动监督。CI 通过不会直接批准或合并 PR。
 
+### 单次运行与后台恢复
+
+`kc run --issue <N>` 只推进这一次调用；若 GitHub 暂时不可读，安全的读取型发布步骤会把原节点、尝试预算和最早恢复时间写入本地 SQLite 后返回。该命令不会在退出后自行启动后台服务。已运行或之后重新启动的 `kc daemon run` 到期后继续原执行身份，不重跑已经完成的上游 Agent 步骤。工作流的 `retry_budget` 限制同一节点可再次调用的次数；预算为零时不会追加尝试。
+
+自动重试只用于能力适配器明确声明、且本次异常明确标记为只读的瞬时 GitHub 请求。普通命令退出码、权限拒绝、认证错误和结果未知的写入都不会因此获得重放权限。创建 PR 的响应丢失时，daemon 先按原操作身份查询远端：确认同一分支和提交后复用，发现归属冲突或无法在预算内确认时停止，不盲目再发创建请求。
+
+若 daemon 没有恢复，先用 `kc logs --issue <N>` 查看本地恢复报告和失败原因；只有确认需要操作员重新发起时，才按报告指引使用 `kc run --issue <N>` 或 `kc recover --issue <N>`。不要通过移除失败标签、重新排队或手工重复创建来清除未决写入。
+
+直发 PR 已通过同轮标记、分支和提交核验，但交接回调在进程退出时未完成的场景，会由 daemon 重新取得 Issue 认领后只补交接。旧发布运行保留 `needs_reconciliation` 记录；仅当所有占用该 Issue 的运行都处于此状态时，可信的内置 cleanup-only 子运行才可并行登记。任一运行仍在执行或等待时，清理运行仍会被拒绝。
+
     如果监督在同一提交的 CI 已成功时仍返回 `wait_for_checks`，看板显示「等待监督复核」。成功时检查摘要为空是正常情况，摘要只列出失败或等待中的检查。`wait_for_ci` 在下一轮轮询允许一次复核，旧任务由 daemon 接续。两条路径在监督锁内共用 Issue 上的 `ci_recheck_started` 事件，复核前先记录，重启后不会重复调用。复核仍要求等待，或复核中断且没有结果时，转为 `request_human_input`（`agent/blocked`），在监督摘要中说明需要人工核对的证据。
 - **ask**：受限自然语言决策入口，默认只生成计划，确认后执行白名单动作
 - **worktree cleanup**：清理 GitHub Issue 已关闭、远端分支已删除但本地仍残留的 `issue-<number>` 分支和 KedaCode worktree
@@ -3011,6 +3021,7 @@ agent/blocked ── 人工处理 + blocked-continue ──→ agent/running ─
 
 - Agent 已执行完毕，本地 commit 已存在
 - 发布阶段因网络错误、GitHub CLI 认证过期或其他未被自动延期的 API 错误失败；明确的 GitHub API 限流会保留当前状态并由下一轮 daemon 重试
+- 读取 GitHub 超时会保留为可延期故障；只有进程实际运行到配置的超时边界时，退出码 124 才按超时处理，快速返回 124 仍是普通失败
 - Issue 失败 comment 中包含 `kc recover --issue <number>` 提示
 - 该本地 commit 已经由正常 runner 路径完成过配置启用的 pre-PR review，失败点只在 push、PR 创建或 label/comment 更新等发布收尾阶段
 
@@ -6745,7 +6756,7 @@ Issue 工作流标签可在重跑时反复切换。命中历史确认记录时�
 与其他进程正在发送同一操作的情况分开处理。
 同一 Issue 和分支目标已有发送中或结果未知的草稿 PR 创建操作时，标题或描述变化只会记录新意图，
 必须先对账原操作才能发送新请求。该对账由 runner 自动完成，不需要人工介入：发送新创建前会先按旧 operation
-marker 在远端按 (head, base) 完整分页列出两次（间隔 1 秒）；命中 PR 时把旧记录置为已确认并复用该 PR，
+marker 在远端按 (head, base) 完整分页列出两次（间隔 1 秒）；命中 PR 时还需核对创建时绑定的提交、当前候选提交与远端 head SHA。三者一致才确认并复用，旧记录缺少提交证明或提交变化时保留待核对状态。
 两次都确认远端没有对应 PR 时把旧记录置为已拒绝（Superseded）并补发新创建。对账失败或远端存在歧义 PR 时
 直接失败、不补发，交回人工处理。
 Issue 关联的 post-PR 修复分支推送和已关闭 Issue 的证据分支删除也记录在同一账本；删除使用

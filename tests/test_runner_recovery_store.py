@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,31 +15,32 @@ from backend.core.shared.interfaces.agent_runner import (
     GitHubOperationInProgressError,
     GitHubOperationOutcomeUnknownError,
 )
-from backend.core.shared.interfaces.runner_console import RunRecord
 from backend.core.shared.interfaces.runner_claim_guard import (
     clear_active_runner_claim_guard,
     set_active_runner_claim_guard,
 )
+from backend.core.shared.interfaces.runner_console import RunRecord
+from backend.core.shared.models.agent_runner import CommandResult, IssueSummary
 from backend.core.shared.models.runner_recovery import (
     OperationIntent,
     OperationState,
+    RecoveryAction,
     RecoveryFailureCategory,
     RecoveryFailureRecord,
     RecoveryRunRecord,
 )
-from backend.core.shared.models.agent_runner import CommandResult, IssueSummary
-from backend.core.shared.models.runner_recovery_policy import classify_recovery_failure
 from backend.core.shared.models.runner_recovery_operations import build_operation_intent
+from backend.core.shared.models.runner_recovery_policy import classify_recovery_failure
 from backend.core.use_cases.agent_runner_git_recovery import (
     GitRefMutationRequest,
     mutate_git_ref_with_recovery,
 )
 from backend.core.use_cases.agent_runner_recovery import execute_journaled_write
+from backend.infrastructure.persistence.console_store import SqliteConsoleStore
 from backend.infrastructure.persistence.runner_recovery_store import (
     RecoveryOperationIdentityConflict,
     SqliteRunnerRecoveryStore,
 )
-from backend.infrastructure.persistence.console_store import SqliteConsoleStore
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
 
 
@@ -77,7 +78,7 @@ def test_recovery_budget_survives_store_reconstruction_and_auth_hands_off(
     """重建存储实例不会清零预算，权限拒绝立即转人工。"""
     db_path = tmp_path / "console.db"
     first_store = SqliteRunnerRecoveryStore(db_path)
-    first_failure_at = datetime(2026, 11, 27, tzinfo=timezone.utc)
+    first_failure_at = datetime(2026, 11, 27, tzinfo=UTC)
     first_record = first_store.record_failure(
         _failure(first_failure_at, RecoveryFailureCategory.TRANSIENT_NETWORK)
     )
@@ -634,6 +635,27 @@ def test_forbidden_status_distinguishes_rate_limit_from_permission(
     assert decision.category is expected_category
 
 
+@pytest.mark.parametrize(
+    ("is_write", "expected_category", "expected_action"),
+    [
+        (False, RecoveryFailureCategory.TRANSIENT_NETWORK, RecoveryAction.RETRY),
+        (True, RecoveryFailureCategory.OUTCOME_UNKNOWN, RecoveryAction.RECONCILE),
+    ],
+)
+def test_io_timeout_is_retryable_only_for_reads(
+    is_write: bool,
+    expected_category: RecoveryFailureCategory,
+    expected_action: RecoveryAction,
+) -> None:
+    """I/O timeout 对读取可延期重试，对写入必须核对远端结果。"""
+    decision = classify_recovery_failure(
+        diagnostic_text="i/o timeout: injected request outage", is_write=is_write
+    )
+
+    assert decision.category is expected_category
+    assert decision.action is expected_action
+
+
 def test_sqlite_transition_failure_is_not_swallowed(tmp_path: Path) -> None:
     """严格恢复事务失败会阻断副作用调用方。"""
     store = SqliteRunnerRecoveryStore(tmp_path / "console.db")
@@ -724,7 +746,7 @@ def _unexpected_send() -> str:
 def test_rate_limit_wait_is_bounded_across_restarts(tmp_path: Path) -> None:
     """重复通知不重复抵扣，累计时长有上限，越过上限只能转人工。"""
     db_path = tmp_path / "rate.db"
-    start = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 14, tzinfo=UTC)
     first = _failure(start, RecoveryFailureCategory.RATE_LIMITED)
 
     def record(elapsed_minutes: int, reset_minutes: int) -> RecoveryRunRecord:
@@ -750,7 +772,7 @@ def test_rate_limit_wait_is_bounded_across_restarts(tmp_path: Path) -> None:
 def test_rate_limit_cannot_reset_retry_count_or_expired_budget(tmp_path: Path) -> None:
     """到期后收到限流不能复活，正常轮询也不能绕过次数上限。"""
     store = SqliteRunnerRecoveryStore(tmp_path / "rate.db")
-    start = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 14, tzinfo=UTC)
     failure = _failure(start, RecoveryFailureCategory.RATE_LIMITED)
     initial = store.record_failure(failure)
     assert initial.budget_deadline == start + timedelta(minutes=30)

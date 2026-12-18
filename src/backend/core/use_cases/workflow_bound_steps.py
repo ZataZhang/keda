@@ -89,6 +89,7 @@ class DeliveryTarget:
     prd_target: bool = False
     definition: WorkflowDefinition | None = None
     batch_members: tuple[int, ...] = ()
+    cleanup_only: bool = False
     continuation: DeliveryContinuation | None = None
     reconnect: Callable[[], None] | None = None
     rework: WorkflowRun | None = None
@@ -371,6 +372,13 @@ def execute_bound_graph(
             "title": issue.title,
             "url": issue.url,
             "labels": list(issue.labels),
+            **(
+                {"direct_pr_cleanup_only": True}
+                if graph.id == "recovery"
+                and isinstance(request, DeliveryTarget)
+                and request.cleanup_only
+                else {}
+            ),
         }
     from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
 

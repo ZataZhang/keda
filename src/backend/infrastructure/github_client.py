@@ -37,32 +37,35 @@ import re
 import subprocess
 import time
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Sequence
 from urllib.parse import urlsplit
 
 from backend.core.shared.interfaces.agent_runner import (
+    GitHubApiPermissionError,
     GitHubApiRateLimitError,
     GitHubApiUnavailableError,
-    GitHubApiPermissionError,
 )
-from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
-from backend.core.shared.models.runner_recovery_operations import build_operation_intent
 from backend.core.shared.interfaces.github_api_budget import (
     API_KIND_GRAPHQL,
     API_KIND_REST,
     IGitHubApiBudget,
 )
+from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
 from backend.core.shared.models.agent_spec import AgentSpec
 from backend.core.shared.models.product_identity import state_home
+from backend.core.shared.models.runner_recovery_operations import (
+    build_operation_intent,
+    execute_journaled_write,
+)
 from backend.infrastructure.file_lock import file_lock
 from backend.infrastructure.github_helpers import (
     _GITHUB_API_RATE_LIMIT_PATTERN,
     _RETRYABLE_GH_ERROR_PATTERNS,
+    _github_command_write_hint,
     sanitize_github_body,
 )
 from backend.infrastructure.github_issue_ops import (
@@ -78,8 +81,8 @@ from backend.infrastructure.github_issue_ops import (
     list_issue_comments,
     list_issue_label_names,
     list_issues_by_label,
-    list_repository_items,
     list_ready_issues,
+    list_repository_items,
     list_review_candidate_issues,
     list_rework_prd_issues,
 )
@@ -91,7 +94,6 @@ from backend.infrastructure.github_models import (
     PullRequestContext,
     PullRequestSummary,
 )
-from backend.core.shared.models.runner_recovery_operations import execute_journaled_write
 from backend.infrastructure.github_operation_recovery import send_github_write_command
 from backend.infrastructure.github_pr_ops import (
     close_pull_request,
@@ -114,9 +116,7 @@ from backend.infrastructure.process_runner import CommandResult, SubprocessRunne
 
 _logger = logging.getLogger(__name__)
 
-# Re-export data shapes from :mod:`backend.infrastructure.github_models`
-# so existing ``from backend.infrastructure.github_client import GhAuthStatus``
-# imports continue to work after the line-split refactor.
+# Re-export data shapes for historical ``github_client`` imports.
 __all__ = [
     "GhAuthStatus",
     "GitHubCliClient",
@@ -130,7 +130,7 @@ __all__ = [
 # Number of attempts for transient GitHub CLI network failures.
 _MAX_GH_RETRIES = 5
 
-# 首次等待时长；后续按指数增长并加入抖动。
+# GitHub CLI 重试使用指数退避并加入抖动。
 _GH_RETRY_DELAY_SECONDS = 1.0
 _GH_RETRY_BUDGET_SECONDS = 60
 
@@ -346,14 +346,14 @@ class GitHubCliClient:
         """限流时让所有进程暂停到真实重置时间；读不到时用保守的固定时长。"""
         if self._api_budget is None:
             return
-        resume_at = datetime.now(timezone.utc) + _FALLBACK_RATE_LIMIT_PAUSE
+        resume_at = datetime.now(UTC) + _FALLBACK_RATE_LIMIT_PAUSE
         resources = self._fetch_rate_limit_resources()
         resource = (resources or {}).get(_RATE_LIMIT_RESOURCE_BY_KIND.get(api_kind, ""))
         if isinstance(resource, dict) and isinstance(resource.get("reset"), int):
-            resume_at = datetime.fromtimestamp(resource["reset"], tz=timezone.utc)
+            resume_at = datetime.fromtimestamp(resource["reset"], tz=UTC)
         try:
             self._api_budget.record_rate_limited(api_kind, resume_at)
-        except Exception:  # noqa: BLE001 - 记账失败不得盖住限流延期信号。
+        except Exception:  # noqa: BLE001 - 限流预算是旁路记录，不能遮蔽 API 错误。
             _logger.warning("Could not record the %s rate-limit pause.", api_kind, exc_info=True)
 
     def _probe_budget_if_due(self) -> None:
@@ -377,7 +377,7 @@ class GitHubCliClient:
                     api_kind,
                     remaining=remaining,
                     limit=limit,
-                    reset_at=datetime.fromtimestamp(reset, tz=timezone.utc),
+                    reset_at=datetime.fromtimestamp(reset, tz=UTC),
                 )
 
     def _run_with_retry(
@@ -451,7 +451,8 @@ class GitHubCliClient:
                             ).strip()
                             raise GitHubApiUnavailableError(
                                 "GitHub API remained unavailable after "
-                                f"{attempts} attempts: {failure_detail}"
+                                f"{attempts} attempts: {failure_detail}",
+                                is_write=_github_command_write_hint(command),
                             ) from last_exc
                         retry_delay_seconds = _retry_delay_for_attempt(attempt, retry_deadline)
                         _logger.warning(
@@ -467,8 +468,7 @@ class GitHubCliClient:
                         continue
                 return command_result
             except subprocess.TimeoutExpired as timeout_exc:
-                # 超时视为瞬时网络故障：统一转成 CalledProcessError，走下面同一套
-                # 重试与上层失败处理，避免调用方漏接 TimeoutExpired。
+                # TimeoutExpired 统一转成带原因的失败，继续走重试与上层分类。
                 exc = subprocess.CalledProcessError(
                     124,
                     list(command),
@@ -485,7 +485,8 @@ class GitHubCliClient:
                             stderr=f"gh command operation timed out after {effective_timeout}s",
                         )
                     raise GitHubApiUnavailableError(
-                        "GitHub API connection timed out after " f"{attempt} attempts: {exc.stderr}"
+                        f"GitHub API connection timed out after {attempt} attempts: {exc.stderr}",
+                        is_write=_github_command_write_hint(command),
                     ) from timeout_exc
                 retry_delay_seconds = _retry_delay_for_attempt(attempt, retry_deadline)
                 _logger.warning(
@@ -518,7 +519,8 @@ class GitHubCliClient:
                     failure_detail = (exc.stderr or exc.stdout or str(exc)).strip()
                     raise GitHubApiUnavailableError(
                         "GitHub API remained unavailable after "
-                        f"{attempt} attempts: {failure_detail}"
+                        f"{attempt} attempts: {failure_detail}",
+                        is_write=_github_command_write_hint(command),
                     ) from exc
                 retry_delay_seconds = _retry_delay_for_attempt(attempt, retry_deadline)
                 _logger.warning(
@@ -529,11 +531,26 @@ class GitHubCliClient:
                     exc.stderr.strip() if exc.stderr else str(exc),
                 )
                 time.sleep(retry_delay_seconds)
-        # pragma: no cover - loop always returns or raises before exhausting.
+        # 退避可能恰好耗尽总预算，导致循环顶部在下一次调用前退出。此时必须
+        # 保留瞬时故障类型；否则上层会把它当成普通命令失败，丢失延期语义。
+        if last_exc is not None and self._is_retryable_gh_error(last_exc):
+            if not check:
+                return CommandResult(
+                    command=tuple(command),
+                    return_code=last_exc.returncode,
+                    stdout=last_exc.stdout or "",
+                    stderr=last_exc.stderr or "",
+                )
+            failure_detail = (last_exc.stderr or last_exc.stdout or str(last_exc)).strip()
+            raise GitHubApiUnavailableError(
+                f"GitHub API retry budget expired before recovery: {failure_detail}",
+                is_write=_github_command_write_hint(command),
+            ) from last_exc
         if last_exc is not None:
             raise last_exc
         raise GitHubApiUnavailableError(
-            "GitHub API retry budget expired before the request could be attempted."
+            "GitHub API retry budget expired before the request could be attempted.",
+            is_write=_github_command_write_hint(command),
         )
 
     def _write_body_file(self, temp_dir: str, filename: str, body: str) -> Path:

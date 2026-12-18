@@ -12,6 +12,7 @@ to exist on the class as thin pass-throughs.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import logging
 import subprocess
@@ -30,8 +31,10 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.interfaces.runner_recovery import IRunnerRecoveryStore
 from backend.core.shared.models.runner_recovery_policy import classify_recovery_failure
+from backend.core.shared.models.runner_recovery import OperationIntent
 from backend.core.shared.models.runner_recovery_operations import (
     build_operation_intent,
+    draft_pr_key,
     execute_journaled_write,
 )
 from backend.core.shared.models.runner_recovery import OperationState, RecoveryFailureCategory
@@ -103,7 +106,8 @@ def _request_rest_json(
             )
         if failure_decision.category is RecoveryFailureCategory.TRANSIENT_NETWORK:
             raise GitHubApiUnavailableError(
-                f"GitHub API read remained unavailable after bounded retries: {diagnostic_text}"
+                f"GitHub API read remained unavailable after bounded retries: {diagnostic_text}",
+                is_write=False,
             )
         raise RuntimeError(diagnostic_text)
     if not result.stdout.strip():
@@ -271,6 +275,13 @@ def create_draft_pr(
             [title, safe_body, base_branch, branch], ensure_ascii=False, separators=(",", ":")
         ),
     )
+    expected_head = ""
+    if recovery_store is not None:
+        expected_head = client._run_with_retry(["git", "rev-parse", "HEAD"], cwd=cwd).stdout.strip()
+        if not expected_head:
+            raise RuntimeError("Cannot journal Draft PR without a commit.")
+        intent = replace(intent, payload_revision=2)
+        intent = replace(intent, operation_key=draft_pr_key(intent, expected_head))
     marker = operation_marker(intent.operation_key) if recovery_store is not None else ""
     request_body = f"{safe_body}\n\n{marker}" if marker else safe_body
     with tempfile.TemporaryDirectory(prefix="kc-pr-") as temp_dir:
@@ -314,8 +325,9 @@ def create_draft_pr(
 
         def _match_remote_pr_by_marker(
             remote_prs: list[dict[str, Any]],
-            target_marker: str,
+            target_intent: OperationIntent,
         ) -> str | None:
+            target_marker = operation_marker(target_intent.operation_key)
             matching_prs = [
                 raw_pr for raw_pr in remote_prs if target_marker in str(raw_pr.get("body", ""))
             ]
@@ -328,6 +340,11 @@ def create_draft_pr(
                         "creation outcome is ambiguous."
                     )
                 return None
+            remote_head = (matching_prs[0].get("head") or {}).get("sha")
+            if remote_head != expected_head or target_marker != operation_marker(
+                draft_pr_key(target_intent, expected_head)
+            ):
+                raise RuntimeError("Draft PR head cannot be matched to the original commit.")
             pr_url = matching_prs[0].get("html_url")
             if not isinstance(pr_url, str) or not pr_url.startswith("https://"):
                 raise RuntimeError("Matched Draft PR lacks an authoritative URL.")
@@ -336,7 +353,7 @@ def create_draft_pr(
         def reconcile_pr_creation() -> str | None:
             if not marker:
                 return None
-            return _match_remote_pr_by_marker(_list_remote_prs_for_head_base(), marker)
+            return _match_remote_pr_by_marker(_list_remote_prs_for_head_base(), intent)
 
         def confirm_pr_creation_absence() -> str | None:
             # 第二次完整分页核对用于吸收服务端短暂的 PR 可见性延迟。
@@ -360,8 +377,7 @@ def create_draft_pr(
                 try:
                     remote_prs = _list_remote_prs_for_head_base()
                     for prior_op in prior_unknown_ops:
-                        prior_marker = operation_marker(prior_op.intent.operation_key)
-                        matched_url = _match_remote_pr_by_marker(remote_prs, prior_marker)
+                        matched_url = _match_remote_pr_by_marker(remote_prs, prior_op.intent)
                         if matched_url:
                             recovery_store.transition_operation(
                                 prior_op.intent.operation_key,
@@ -374,8 +390,9 @@ def create_draft_pr(
                     time.sleep(1)
                     confirmed_remote_prs = _list_remote_prs_for_head_base()
                     for prior_op in prior_unknown_ops:
-                        prior_marker = operation_marker(prior_op.intent.operation_key)
-                        matched_url = _match_remote_pr_by_marker(confirmed_remote_prs, prior_marker)
+                        matched_url = _match_remote_pr_by_marker(
+                            confirmed_remote_prs, prior_op.intent
+                        )
                         if matched_url:
                             recovery_store.transition_operation(
                                 prior_op.intent.operation_key,

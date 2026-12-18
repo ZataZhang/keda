@@ -1,5 +1,6 @@
 """工作树交付的停机、互斥及归属恢复测试。"""
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -58,6 +59,74 @@ def test_orphaned_delivery_is_not_replayed(tmp_path: Path, monkeypatch: pytest.M
     assert [attempt.state for attempt in store.list_attempts(run.run_id)] == ["unknown"]
     with pytest.raises(WorkflowIssueActiveError):
         start()
+
+
+def test_needs_reconciliation_run_releases_only_verified_direct_handoff(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """未知工作流仍隔离；可信未完成直发交接可进入 cleanup-only 队列。"""
+    store = SqliteWorkflowRunStore(tmp_path / "runs.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    graph = builtin_delivery_definition()
+    service = WorkflowExecutionService(store, _delivery_capabilities(graph), {})
+    run = service.start_run(
+        repository_id="fixture",
+        issue_number=42,
+        workflow_definition=graph,
+        trigger_inputs={"issue_number": 42},
+        selection_source="builtin_default",
+    )
+    claim = store.claim_next_execution(run.run_id)
+    assert claim
+    attempt = store.start_attempt(claim.execution_id, None, None)
+    store.mark_needs_reconciliation(
+        claim.execution_id,
+        "主图成功后交接结果未知。",
+        attempt_id=attempt.attempt_id,
+    )
+
+    class _GitHub:
+        def get_issue(self, _issue_number: int):
+            return make_ready_issue()
+
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_issue_admission._has_published_direct_pr_handoff",
+        lambda _client, _issue: True,
+    )
+    recovered_issues = process_resumable_workflows(
+        context=SimpleNamespace(repo_id="fixture", repo_path=tmp_path, config=None),
+        github_client=_GitHub(),
+        process_runner=object(),
+        content_generator=None,
+    )
+    assert recovered_issues == frozenset()
+    assert store.get_run(run.run_id).state is WorkflowRunState.NEEDS_RECONCILIATION
+
+    operations = {
+        "claim": lambda: "closed",
+        "reuse": lambda: pytest.fail("Cleanup-only recovery must not inspect/reuse a commit."),
+        "publish": lambda: pytest.fail("Cleanup-only recovery must not publish."),
+    }
+    issue = replace(make_ready_issue(), number=42)
+    with pytest.raises(WorkflowIssueActiveError):
+        run_bound_steps(
+            "recovery",
+            operations,
+            request=DeliveryTarget(issue, tmp_path, "fixture"),
+        )
+
+    run_bound_steps(
+        "recovery",
+        operations,
+        request=DeliveryTarget(issue, tmp_path, "fixture", cleanup_only=True),
+    )
+    runs = store.list_runs()
+    assert len(runs) == 2
+    cleanup_run = next(saved_run for saved_run in runs if saved_run.run_id != run.run_id)
+    assert cleanup_run.state is WorkflowRunState.SUCCEEDED
+    assert cleanup_run.trigger_inputs["direct_pr_cleanup_only"] is True
+    assert store.get_run(run.run_id).state is WorkflowRunState.NEEDS_RECONCILIATION
 
 
 def test_owned_graph_interrupt_does_not_publish(

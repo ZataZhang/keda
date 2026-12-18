@@ -12,6 +12,7 @@ from backend.core.shared.models.workflow import (
     WorkflowNodeExecution,
     WorkflowRun,
     WorkflowRunState,
+    WorkflowWaitingCheckpoint,
 )
 
 
@@ -223,14 +224,7 @@ class IWorkflowRunStore(ABC):
 
     @abstractmethod
     def save_waiting_checkpoint(
-        self,
-        execution_id: str,
-        checkpoint: dict[str, object],
-        resume_after: str,
-        deadline: str,
-        result: str,
-        outputs: dict[str, object],
-        attempt_id: str | None = None,
+        self, waiting_checkpoint: WorkflowWaitingCheckpoint
     ) -> WorkflowNodeExecution:
         """原子保存等待位置和调用结果，再释放当前执行权。"""
 

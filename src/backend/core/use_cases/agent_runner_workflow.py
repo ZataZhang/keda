@@ -186,11 +186,12 @@ def transition_issue_workflow_state(
         target_label,
         human_review_required=human_review_required,
     )
-    github_client.edit_issue_labels(
-        issue_number,
-        add=new_labels,
-        remove=[label for label in issue.labels if label not in new_labels],
-    )
+    if set(new_labels) != set(issue.labels):
+        github_client.edit_issue_labels(
+            issue_number,
+            add=new_labels,
+            remove=[label for label in issue.labels if label not in new_labels],
+        )
     from backend.core.use_cases.monitor_issue_refresh import record_transitioned_monitor_issue
 
     record_transitioned_monitor_issue(issue, new_labels, claim_holder=claim_holder)

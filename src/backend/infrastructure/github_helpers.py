@@ -11,17 +11,13 @@ for backward compatibility with existing import paths.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
 
 from backend.infrastructure.github_models import (
     _BODY_TRUNCATION_MARKER,
     _MAX_GITHUB_BODY_LENGTH,
     PullRequestSummary,
 )
-
-if TYPE_CHECKING:
-    pass
-
 
 # C0 control characters (except tab/newline/carriage-return) and DEL trip
 # GitHub's request validation, which rejects the POST with a generic
@@ -66,6 +62,33 @@ _GITHUB_API_RATE_LIMIT_PATTERN = re.compile(
     r"HTTP\s+429|non-200 OK status code:\s*429|429\s+Too Many Requests)",
     re.IGNORECASE,
 )
+
+
+def _github_command_write_hint(command: Sequence[str]) -> bool | None:
+    """仅从明确的 ``gh api`` 方法推断远端操作性质。"""
+    if len(command) < 2 or command[0] != "gh" or command[1] != "api":
+        return None
+    method: str | None = None
+    has_field_argument = False
+    has_input_argument = False
+    arguments = iter(command[2:])
+    for argument in arguments:
+        if argument in {"-X", "--method"}:
+            method = next(arguments, "GET").upper()
+        elif argument == "--input":
+            has_input_argument = True
+            next(arguments, None)
+        elif argument in {
+            "-f",
+            "-F",
+            "--field",
+            "--raw-field",
+        }:
+            has_field_argument = True
+            next(arguments, None)
+    if method is not None:
+        return method != "GET"
+    return bool(has_field_argument or has_input_argument)
 
 
 #: Extracts the numeric comment ID from a GitHub issue comment URL.
@@ -277,6 +300,7 @@ __all__ = [
     "_check_entry_state",
     "_extract_comment_id_from_url",
     "_extract_rollup_entries",
+    "_github_command_write_hint",
     "_normalize_mergeable",
     "_parse_pr_summary",
     "sanitize_github_body",

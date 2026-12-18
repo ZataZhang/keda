@@ -494,7 +494,16 @@ class GitHubApiUnavailableError(RuntimeError):
 
     用例层捕获此异常后应保留 Issue 状态并记录为暂缓重试；不能把 GitHub
     服务中断记成 Agent 执行失败，也不能在无法读取远端状态时继续写入标签。
+
+    Args:
+        message: 脱敏后的故障摘要。
+        is_write: 明确已知该命令是否会写远端；未知时为 ``None``。
     """
+
+    def __init__(self, message: str, *, is_write: bool | None = None) -> None:
+        """保存故障摘要与已知的远端操作性质。"""
+        super().__init__(message)
+        self.is_write = is_write
 
 
 class GitHubOperationOutcomeUnknownError(GitHubApiUnavailableError):

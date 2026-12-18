@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from backend.core.shared.models.runner_recovery_operations import draft_pr_key
 from datetime import UTC, datetime
 from fnmatch import fnmatch
 from pathlib import Path
 from urllib.parse import urlparse
 
 from backend.core.shared.interfaces.agent_runner import (
+    GitHubApiPermissionError,
     GitHubApiRateLimitError,
     GitHubApiUnavailableError,
     GitHubOperationOutcomeUnknownError,
@@ -547,7 +549,15 @@ def create_draft_pr(
 
     try:
         existing_pr_url = github_client.find_open_pr_by_head(branch)
-    except ClaimLeaseLost:
+    except (ClaimLeaseLost, GitHubApiPermissionError, GitHubApiRateLimitError):
+        raise
+    except GitHubApiUnavailableError as exc:
+        if _list_unresolved_draft_pr_operations(
+            github_client, issue, branch, config.git.base_branch
+        ):
+            raise GitHubOperationOutcomeUnknownError(
+                f"Issue #{issue.number} cannot check the unresolved Draft PR creation: {exc}"
+            ) from exc
         raise
     except Exception as exc:
         if _list_unresolved_draft_pr_operations(
@@ -564,6 +574,7 @@ def create_draft_pr(
             branch=branch,
             base_branch=config.git.base_branch,
             existing_pr_url=existing_pr_url,
+            expected_head=direct_candidate.head,
         )
         _emit_publication_progress(
             issue,
@@ -730,8 +741,9 @@ def _confirm_existing_draft_pr_operation(
     branch: str,
     base_branch: str,
     existing_pr_url: str,
+    expected_head: str,
 ) -> None:
-    """仅在远端正文带匹配标记时确认此前结果未知的 PR 创建。"""
+    """核对远端地址、分支、操作标记和原始提交后确认未决创建。"""
     recovery_store = getattr(github_client, "recovery_store", None)
     if not isinstance(recovery_store, IRunnerRecoveryStore):
         return
@@ -754,6 +766,11 @@ def _confirm_existing_draft_pr_operation(
         ) from exc
     if (
         pull_request_context is None
+        or not expected_head
+        or pull_request_context.branch != branch
+        or pull_request_context.head_sha != expected_head
+        or draft_pr_key(matching_records[0].intent, expected_head)
+        != matching_records[0].intent.operation_key
         or pull_request_context.pr_url != existing_pr_url
         or operation_marker(matching_records[0].intent.operation_key)
         not in pull_request_context.body

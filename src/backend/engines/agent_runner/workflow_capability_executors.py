@@ -191,6 +191,8 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             execute=execution_callable,
             effective_agent_config=effective_config,
             invocation_id=invocation_id,
+            retry_transient_reads=self._capability_id == "runner.publish_pr",
+            reconcile_unknown_writes=self._capability_id == "runner.publish_pr",
         )
 
     def _effective_agent_config(

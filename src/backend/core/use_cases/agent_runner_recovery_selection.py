@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
+from backend.core.shared.models.agent_runner import IssueSummary
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid
 from backend.core.use_cases.agent_runner_direct_pr_label import (
@@ -15,6 +16,7 @@ from backend.core.use_cases.agent_runner_direct_pr_label import (
     ensure_prd_auto_merge_admission,
     finish_label_cleanup_if_already_published,
     resolve_claim_publish_stage,
+    resolve_publish_stage,
 )
 from backend.core.use_cases.agent_runner_direct_pr_round import (
     DirectPrPublicationCandidate,
@@ -55,10 +57,29 @@ def resolve_recovery_selection(request: RecoverySelectionRequest) -> PublishStag
         RuntimeError: 只补交接请求在持锁后不能再证明原成功轮次。
     """
     selection = request.selection
-    decision = resolve_claim_publish_stage(selection)
+    decision = (
+        resolve_publish_stage(
+            requested_stage=PublishStage.DIRECT,
+            issue=selection.issue,
+            config=selection.config,
+            github_client=selection.github_client,
+        )
+        if request.cleanup_only
+        else resolve_claim_publish_stage(selection)
+    )
     if decision.publish_stage is PublishStage.DIRECT:
         claim_bid = request.claim()
-        decision = resolve_claim_publish_stage(replace(selection, issue=decision.issue))
+        fresh_selection = replace(selection, issue=decision.issue)
+        decision = (
+            resolve_publish_stage(
+                requested_stage=PublishStage.DIRECT,
+                issue=fresh_selection.issue,
+                config=fresh_selection.config,
+                github_client=fresh_selection.github_client,
+            )
+            if request.cleanup_only
+            else resolve_claim_publish_stage(fresh_selection)
+        )
         if request.handoff(decision, request.candidate()):
             return None
         if request.cleanup_only:
@@ -113,12 +134,17 @@ def finish_direct_pr_handoff(request: DirectPrHandoffRequest) -> bool:
     if pr_url is None:
         return False
     request.transition()
-    request.github_client.comment_issue(
-        decision.issue.number,
-        build_draft_pr_created_comment(
-            pr_url=pr_url, branch=candidate.branch, head_sha=candidate.head
-        ),
+    handoff_comment = build_draft_pr_created_comment(
+        pr_url=pr_url, branch=candidate.branch, head_sha=candidate.head
     )
+    existing_comments = request.github_client.list_issue_comment_entries(
+        decision.issue.number,
+        trusted_only=True,
+        body_contains="kc:event",
+        require_success=True,
+    )
+    if not any(body == handoff_comment for _, body in existing_comments):
+        request.github_client.comment_issue(decision.issue.number, handoff_comment)
     complete_direct_pr_round(request.github_client, decision.issue)
     return True
 
@@ -145,3 +171,30 @@ def admit_claimed_selection(
             decision.direct_pr_label,
             claim_comment_id=claim_comment_id,
         )
+
+
+def adopt_fresh_issue_snapshot(
+    fresh_issue: IssueSummary,
+    previous_issue: IssueSummary,
+) -> IssueSummary:
+    """采用认领后的新鲜 Issue 快照，但保留随 Issue 流动的本地覆盖字段。
+
+    fresh 读取的目的是刷新标签 / 状态 / 正文，**不是**丢掉本地附加的覆盖：
+    PRD 级 ``lifecycle_agents`` / ``lifecycle_presets`` 覆盖与一次性显式执行器
+    覆盖（Console「换执行器续跑」）都随 Issue 流动。直接整体赋值会让 review /
+    supervisor / verifier 这类按覆盖字段选执行器的阶段静默丢绑定——一次性覆盖
+    尤其致命：用户选的执行器会被阶段预设绑定遮蔽，等于没选。
+
+    Args:
+        fresh_issue: 认领后从 GitHub fresh 读取的 Issue 快照。
+        previous_issue: 认领前携带本地覆盖字段的 Issue。
+
+    Returns:
+        带新鲜标签 / 状态、且保留本地覆盖字段的 Issue。
+    """
+    return replace(
+        fresh_issue,
+        lifecycle_overrides=previous_issue.lifecycle_overrides,
+        lifecycle_preset_overrides=previous_issue.lifecycle_preset_overrides,
+        explicit_executor_overrides=previous_issue.explicit_executor_overrides,
+    )

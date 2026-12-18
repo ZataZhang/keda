@@ -192,7 +192,10 @@ class _DurableGitHub(FakeGitHubClient):
             raise RuntimeError("checkpoint write failed")
         if self.faults.ignore_comment_update:
             return
-        super().edit_issue_comment(comment_id, body)
+        super().edit_issue_comment(
+            comment_id,
+            body + "\n\n<!-- kc:runner-operation id=" + "a" * 64 + " -->",
+        )
         self._persist()
 
     def create_draft_pr(
@@ -665,14 +668,15 @@ def test_partial_publication_does_not_grant_a_new_round(
         if "<!-- kc:direct-pr-round " in entry[1]
     )
     prefix, raw = body.split("<!-- kc:direct-pr-round ")
-    checkpoint = json.loads(raw.removesuffix(" -->"))
+    payload, suffix = raw.split(" -->", 1)
+    checkpoint = json.loads(payload)
     assert checkpoint["pr_url"] == _URL and checkpoint["head"] == _HEAD
     if value is None:
         del checkpoint[field]
     else:
         checkpoint[field] = value
     client.edit_issue_comment(
-        comment_id, prefix + "<!-- kc:direct-pr-round " + json.dumps(checkpoint) + " -->"
+        comment_id, prefix + "<!-- kc:direct-pr-round " + json.dumps(checkpoint) + " -->" + suffix
     )
     with pytest.raises(DirectPrRoundError, match="inconsistent"):
         save_direct_pr_selection(client, _ISSUE, "direct-pr", claim_comment_id=502)

@@ -243,6 +243,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "unknown": "结果待核对",
                 "pr_url": "已确认 Draft PR URL",
                 "pr_number": "已确认 Draft PR 编号",
+                "waiting": "发布工具因只读瞬时故障或未决写入而等待核对",
                 "failed": "发布工具失败或达到节点预算",
             },
             recovery="reconcile_runner_external_operation_before_retry",

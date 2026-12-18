@@ -1,11 +1,6 @@
 """Agent Runner 的单轮队列调度实现。"""
 
 from __future__ import annotations
-from backend.core.use_cases.agent_runner_recovery_report import (
-    _local_recovery_report_path,
-    _write_recovery_report,
-)
-
 
 import math
 from datetime import UTC, datetime, timedelta
@@ -18,20 +13,15 @@ from backend.core.shared.interfaces.agent_runner import (
     GitHubOperationOutcomeUnknownError,
 )
 from backend.core.shared.interfaces.runner_claim_guard import clear_active_runner_claim_guard
+from backend.core.shared.interfaces.workflow import WorkflowIssueActiveError
 from backend.core.shared.models.agent_runner import TokenUsage
 from backend.core.shared.models.publish_stage import PublishStage
-from backend.core.shared.models.workflow import WorkflowRunState
-from backend.core.shared.interfaces.workflow import WorkflowIssueActiveError
-from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
-from backend.core.use_cases.workflow_selection import (
-    WorkflowSelection,
-    start_selected_issue_workflow,
-)
 from backend.core.shared.models.runner_recovery import (
     RecoveryFailureCategory,
     RecoveryFailureRecord,
     RecoveryRunRecord,
 )
+from backend.core.shared.models.workflow import WorkflowRunState
 from backend.core.use_cases.agent_daemon_shutdown import (
     AgentDaemonShutdownInterrupt,
     _skip_issue_on_daemon_shutdown,
@@ -73,11 +63,11 @@ from backend.core.use_cases.agent_runner_orchestrate import (
     _guard_running_issue_is_rework,
     _logger,
     _persist_attempt_result,
+    choose_agent,
     run_blocked_graph,
     run_delivery_graph,
     run_publication_recovery_graph,
     run_rework_graph,
-    choose_agent,
 )
 from backend.core.use_cases.agent_runner_orchestration_models import (
     RunOnceRequest,
@@ -86,9 +76,15 @@ from backend.core.use_cases.agent_runner_prd_activity import (
     PrdActivityConflictError,
     PrdActivityLease,
 )
-from backend.core.use_cases.agent_runner_recovery_policy import classify_recovery_failure
-from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
+from backend.core.use_cases.agent_runner_recovery_policy import classify_recovery_failure, has_cause
+from backend.core.use_cases.agent_runner_recovery_report import (
+    _local_recovery_report_path,
+    _write_recovery_report,
+)
 from backend.core.use_cases.agent_runner_validation_gate import process_validation_gate
+from backend.core.use_cases.agent_runner_workflow import (
+    transition_issue_workflow_state,
+)
 from backend.core.use_cases.agent_invocation_tracing import active_invocation_trace_context
 from backend.core.use_cases.agent_runner_worktree_probe import (
     _has_existing_local_commit_ready_for_publish,
@@ -105,6 +101,11 @@ from backend.core.use_cases.monitor_issue_refresh import (
     bind_monitor_issue_refresh_context,
     reset_monitor_issue_refresh_context,
     trigger_bound_monitor_issue_refresh,
+)
+from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
+from backend.core.use_cases.workflow_selection import (
+    WorkflowSelection,
+    start_selected_issue_workflow,
 )
 from backend.core.use_cases.worktree_dependency_context import (
     escalate_dependency_environment_failure,
@@ -364,6 +365,8 @@ def run_issue_workflow(
 
     def _record_recovery_failure(
         exc: Exception,
+        *,
+        local_only: bool = False,
     ) -> tuple[RecoveryRunRecord | None, Path | None]:
         """严格保存外部故障预算与人工交接报告。"""
         nonlocal storage_write_failed, release_claim_on_exit
@@ -379,6 +382,11 @@ def run_issue_workflow(
             category = RecoveryFailureCategory.OUTCOME_UNKNOWN
         elif isinstance(exc, RecoveryStorageError) or "conflict" in safe_diagnostic.lower():
             category = RecoveryFailureCategory.FATAL_STATE
+        elif isinstance(exc, GitHubApiUnavailableError) and exc.is_write is False:
+            category = classify_recovery_failure(
+                diagnostic_text=safe_diagnostic,
+                is_write=False,
+            ).category
         else:
             category = classify_recovery_failure(
                 diagnostic_text=safe_diagnostic,
@@ -477,7 +485,8 @@ def run_issue_workflow(
             saved_path,
         )
         if (
-            recovery_run.recovery_state == "needs_human"
+            not local_only
+            and recovery_run.recovery_state == "needs_human"
             and recovery_run.failure_category is not RecoveryFailureCategory.FATAL_STATE
         ):
             release_claim_on_exit = False
@@ -612,12 +621,12 @@ def run_issue_workflow(
             prd_activity_lease.start()
             _record_started_and_claimed_events()
         if selection is None:
+            from backend.core.use_cases.agent_runner_factory import (
+                create_workflow_definition_service,
+            )
             from backend.core.use_cases.workflow_selection import (
                 recovery_workflow,
                 resolve_issue_workflow,
-            )
-            from backend.core.use_cases.agent_runner_factory import (
-                create_workflow_definition_service,
             )
 
             selection = (
@@ -634,6 +643,7 @@ def run_issue_workflow(
             )
         if selection.source != "builtin_default":
             from dataclasses import asdict
+
             from backend.core.shared.models.agent_runner_config import CLI_PRESET_NAME
             from backend.core.use_cases.agent_runner_factory import WorkflowRuntimeContext
 
@@ -902,6 +912,19 @@ def run_issue_workflow(
         return 0
 
     except ClaimLeaseLost as exc:
+        # 归属读取超时仍须停止交付，只保存本地等待，接续时重新仲裁。
+        cause = exc.__cause__
+        if (
+            publish_stage is PublishStage.DIRECT
+            and isinstance(cause, GitHubApiUnavailableError)
+            and cause.is_write is False
+        ):
+            release_claim_on_exit = False
+            recovery_run, _ = _record_recovery_failure(cause, local_only=True)
+            if recovery_run is not None and recovery_run.recovery_state == "waiting":
+                _record_interruption(recovery_run.error_summary, event=LifecycleEventType.DEFERRED)
+                output_view.update_status(issue.number, "deferred")
+                return 0
         # 租约失效时标签归新持有者；只交班，不写失败评论或工作流标签，但本进程放弃交付不能返回成功 0。
         _logger.warning("Issue #%d claim lease lost; abandoning delivery: %s", issue.number, exc)
         output_view.update_status(issue.number, "failed")
@@ -930,7 +953,7 @@ def run_issue_workflow(
     except Exception as exc:  # noqa: BLE001 - report queue failures and continue.
         if _skip_issue_on_daemon_shutdown(issue.number, output_view):
             return 0
-        if _has_cause(exc, ClaimLeaseLost):
+        if has_cause(exc, ClaimLeaseLost):
             # 业务层把失权包进发布错误时，仍然只放弃交付，不写 agent/failed。
             _logger.warning(
                 "Issue #%d claim lease lost; abandoning delivery: %s", issue.number, exc
@@ -992,23 +1015,9 @@ def run_issue_workflow(
             heartbeat.release_claim(github_client=github_client, issue_number=issue.number)
 
 
-def _has_cause(
-    exc: BaseException, expected: type[BaseException] | tuple[type[BaseException], ...]
-) -> bool:
-    """沿 cause 链查找被业务异常包住的原始失败。"""
-    current: BaseException | None = exc
-    for _ in range(8):
-        if current is None:
-            return False
-        if isinstance(current, expected):
-            return True
-        current = current.__cause__
-    return False
-
-
 def _is_transient_github_failure(exc: BaseException) -> bool:
     """识别被业务异常包住的限流或暂时读失败。"""
-    return _has_cause(exc, (GitHubApiUnavailableError, GitHubApiRateLimitError))
+    return has_cause(exc, (GitHubApiUnavailableError, GitHubApiRateLimitError))
 
 
 def run_once(request: RunOnceRequest) -> int:

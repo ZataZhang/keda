@@ -374,3 +374,18 @@ def build_operation_intent(
         payload_digest=payload_digest,
         payload_revision=payload_revision,
     )
+
+
+def draft_pr_key(intent: OperationIntent, head: str) -> str:
+    """按原始请求摘要和提交重算直发操作身份，旧账本缺少提交证明时禁止确认。"""
+    identity = [
+        intent.repository_id,
+        intent.issue_number,
+        intent.operation_kind,
+        intent.target,
+        intent.payload_digest,
+        intent.payload_revision,
+        head,
+    ]
+    encoded = json.dumps(identity, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

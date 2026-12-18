@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 import tempfile
 import time
@@ -49,6 +50,41 @@ if TYPE_CHECKING:
     pass
 
 _logger = logging.getLogger(__name__)
+_DIRECT_PR_ROUND_MARKER_PATTERN = re.compile(r"<!-- kc:direct-pr-round (\{.*?\}) -->")
+
+
+def _can_retry_direct_pr_handoff_edit(current_body: str, target_body: str) -> bool:
+    """只允许同一未完成直发轮次的完成标记在 fresh read 后收敛。"""
+    current_match = _DIRECT_PR_ROUND_MARKER_PATTERN.search(current_body)
+    target_match = _DIRECT_PR_ROUND_MARKER_PATTERN.search(target_body)
+    if current_match is None or target_match is None:
+        return False
+    try:
+        current = json.loads(current_match.group(1))
+        target = json.loads(target_match.group(1))
+    except json.JSONDecodeError:
+        return False
+    identity_fields = (
+        "repo",
+        "issue",
+        "round",
+        "branch",
+        "head",
+        "pr_url",
+        "prior_pr_absent",
+        "stage",
+        "label",
+    )
+    return (
+        target.get("stage") == "DIRECT"
+        and target.get("handoff_complete") is True
+        and target.get("abandoned") is False
+        and bool(target.get("pr_url"))
+        and bool(target.get("head"))
+        and current.get("handoff_complete") is False
+        and current.get("abandoned") is False
+        and all(current.get(field) == target.get(field) for field in identity_fields)
+    )
 
 
 class _ClientProtocol(Protocol):
@@ -810,7 +846,7 @@ def edit_issue_comment(client: _ClientProtocol, comment_id: int, body: str) -> N
 
         send_comment_edit = partial(send_github_write_command, client, command)
 
-        def reconcile_comment_edit() -> str | None:
+        def read_comment_body() -> str:
             result = client._run_with_retry(
                 ["gh", "api", endpoint],
                 cwd=client.repo_path,
@@ -819,11 +855,20 @@ def edit_issue_comment(client: _ClientProtocol, comment_id: int, body: str) -> N
             if result.return_code != 0:
                 raise RuntimeError(result.stderr.strip() or result.stdout.strip())
             raw_comment = json.loads(result.stdout or "{}")
-            return (
-                f"comment:{comment_id}"
-                if isinstance(raw_comment, dict) and raw_comment.get("body") == safe_body
-                else None
-            )
+            if not isinstance(raw_comment, dict) or not isinstance(raw_comment.get("body"), str):
+                raise RuntimeError(f"GitHub comment {comment_id} returned an invalid body.")
+            return raw_comment["body"]
+
+        def reconcile_comment_edit() -> str | None:
+            return f"comment:{comment_id}" if read_comment_body() == safe_body else None
+
+        retry_direct_pr_handoff = bool(
+            _DIRECT_PR_ROUND_MARKER_PATTERN.search(safe_body)
+            and '"handoff_complete": true' in safe_body.lower()
+        )
+
+        def can_retry_direct_pr_handoff() -> bool:
+            return _can_retry_direct_pr_handoff_edit(read_comment_body(), safe_body)
 
         if recovery_store is None:
             send_comment_edit()
@@ -839,6 +884,13 @@ def edit_issue_comment(client: _ClientProtocol, comment_id: int, body: str) -> N
                 ),
                 send=send_comment_edit,
                 reconcile=reconcile_comment_edit,
+                safe_to_retry_after_confirmed_absence=retry_direct_pr_handoff,
+                can_retry_after_absence=(
+                    can_retry_direct_pr_handoff if retry_direct_pr_handoff else None
+                ),
+                reconcile_after_absence=(
+                    reconcile_comment_edit if retry_direct_pr_handoff else None
+                ),
             )
 
 

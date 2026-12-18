@@ -19,6 +19,7 @@ from backend.core.shared.models.workflow import (
     WorkflowNodeState,
     WorkflowRun,
     WorkflowRunState,
+    WorkflowWaitingCheckpoint,
 )
 from backend.infrastructure.persistence.console_store_invocations import WorkflowChildrenMixin
 
@@ -187,14 +188,23 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         with self._transaction() as connection:
             # 在 BEGIN IMMEDIATE 内检查，避免两个入口同时观察到空闲后重复建单。
             if workflow_run.issue_number is not None:
-                active = connection.execute(
-                    "SELECT run_id FROM workflow_runs WHERE repository_id = ? "
-                    "AND issue_number = ? AND state NOT IN (?, ?, ?) LIMIT 1",
+                active_runs = connection.execute(
+                    "SELECT run_id, state FROM workflow_runs WHERE repository_id = ? "
+                    "AND issue_number = ? AND state NOT IN (?, ?, ?)",
                     (workflow_run.repository_id, workflow_run.issue_number, *_TERMINAL_RUN_STATES),
-                ).fetchone()
-                if active is not None:
+                ).fetchall()
+                cleanup_only_recovery = (
+                    workflow_run.workflow_id == "recovery"
+                    and workflow_run.selection_source == "builtin_default"
+                    and workflow_run.trigger_inputs.get("direct_pr_cleanup_only") is True
+                )
+                can_run_verified_cleanup = cleanup_only_recovery and all(
+                    row["state"] == WorkflowRunState.NEEDS_RECONCILIATION.value
+                    for row in active_runs
+                )
+                if active_runs and not can_run_verified_cleanup:
                     raise WorkflowIssueActiveError(
-                        f"Issue #{workflow_run.issue_number} 已有活动工作流 {active['run_id']}。"
+                        f"Issue #{workflow_run.issue_number} 已有活动工作流 {active_runs[0]['run_id']}。"
                     )
             connection.execute(
                 "INSERT INTO workflow_runs "
@@ -653,16 +663,10 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         return tuple(_execution_from_row(row) for row in rows)
 
     def save_waiting_checkpoint(
-        self,
-        execution_id: str,
-        checkpoint: dict[str, object],
-        resume_after: str,
-        deadline: str,
-        result: str,
-        outputs: dict[str, object],
-        attempt_id: str | None = None,
+        self, waiting_checkpoint: WorkflowWaitingCheckpoint
     ) -> WorkflowNodeExecution:
         """同一事务落盘调用结果、外部目标与游标后释放执行权。"""
+        execution_id = waiting_checkpoint.execution_id
         updated_at = _utc_now()
         with self._transaction() as connection:
             row = connection.execute(
@@ -672,11 +676,16 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
             ).fetchone()
             if row is None:
                 raise RuntimeError("等待节点没有持有执行权，无法保存 checkpoint。")
-            if attempt_id is not None:
+            if waiting_checkpoint.attempt_id is not None:
                 changed_attempt = connection.execute(
-                    "UPDATE workflow_node_attempts SET state = 'succeeded', finished_at = ? "
+                    "UPDATE workflow_node_attempts SET state = ?, error_summary = ?, finished_at = ? "
                     "WHERE attempt_id = ? AND state = 'running'",
-                    (updated_at, attempt_id),
+                    (
+                        waiting_checkpoint.attempt_state,
+                        waiting_checkpoint.error_summary,
+                        updated_at,
+                        waiting_checkpoint.attempt_id,
+                    ),
                 ).rowcount
                 if changed_attempt != 1:
                     raise RuntimeError("节点尝试不存在或已结束，不能提交等待状态。")
@@ -686,11 +695,11 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
                 "WHERE execution_id = ?",
                 (
                     WorkflowNodeState.WAITING.value,
-                    _json_text(checkpoint),
-                    resume_after,
-                    deadline,
-                    result,
-                    _json_text(outputs),
+                    _json_text(waiting_checkpoint.checkpoint),
+                    waiting_checkpoint.resume_after,
+                    waiting_checkpoint.deadline,
+                    waiting_checkpoint.result,
+                    _json_text(waiting_checkpoint.outputs),
                     updated_at,
                     execution_id,
                 ),

@@ -11,6 +11,7 @@ import pytest
 
 from backend.core.shared.interfaces.agent_runner import (
     GitHubApiPermissionError,
+    GitHubOperationOutcomeUnknownError,
     GitHubApiUnavailableError,
 )
 from backend.core.shared.models.agent_runner import CommandResult, LabelConfig
@@ -20,6 +21,8 @@ from backend.infrastructure.github_client import (
     GitHubCliClient,
     sanitize_github_body,
 )
+from backend.infrastructure.github_pr_ops import _request_rest_json
+from backend.infrastructure.github_helpers import _github_command_write_hint
 from backend.infrastructure.github_workflow_ops import (
     get_issue_label_actor_permission,
     sync_workflow_labels,
@@ -229,6 +232,8 @@ def test_journaled_draft_pr_create_uses_supplied_worktree_directory(tmp_path: Pa
         def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
             command_tuple = tuple(command)
             self.cwd_by_command.append((command_tuple, cwd))
+            if command_tuple == ("git", "rev-parse", "HEAD"):
+                return CommandResult(command_tuple, 0, "a" * 40, "")
             if command_tuple == ("git", "branch", "--show-current"):
                 return CommandResult(
                     command=command_tuple,
@@ -279,6 +284,8 @@ def test_journaled_draft_pr_permission_denial_keeps_typed_failure(tmp_path: Path
     class DeniedCreateRunner(FakeProcessRunner):
         def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
             command_tuple = tuple(command)
+            if command_tuple == ("git", "rev-parse", "HEAD"):
+                return CommandResult(command_tuple, 0, "a" * 40, "")
             if command_tuple == ("git", "branch", "--show-current"):
                 return CommandResult(command_tuple, 0, "issue-73\n", "")
             if command_tuple[:3] == ("gh", "pr", "create"):
@@ -305,19 +312,23 @@ def test_journaled_draft_pr_permission_denial_keeps_typed_failure(tmp_path: Path
     operation_intent = build_operation_intent(
         repository_id="owner/repo",
         issue_number=73,
+        payload_revision=2,
         operation_kind="draft_pull_request_create",
         target="repos/owner/repo/pulls:issue-73:main",
         payload_text='["[Agent] draft","Recovery regression.","main","issue-73"]',
     )
-    operation_record = recovery_store.get_operation(operation_intent.operation_key)
+    from backend.core.shared.models.runner_recovery_operations import draft_pr_key
+
+    operation_record = recovery_store.get_operation(draft_pr_key(operation_intent, "a" * 40))
     assert operation_record is not None
     assert operation_record.state is OperationState.REJECTED
 
 
-def test_journaled_draft_pr_retries_after_confirmed_remote_absence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("remote_head", [None, "a" * 40, "b" * 40])
+def test_journaled_draft_pr_reconciles_before_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote_head: str | None
 ) -> None:
-    """Draft PR 创建遇断连记为 UNKNOWN 后，二次对账确认远端无 PR 应自动补发。"""
+    """Draft PR 创建遇断连记为 UNKNOWN 后，仅确认远端无 PR 时补发，提交变化时停止。"""
     monkeypatch.setattr("backend.infrastructure.github_pr_ops.time.sleep", lambda _s: None)
     monkeypatch.setattr(
         "backend.core.shared.models.runner_recovery_operations.time.sleep", lambda _s: None
@@ -330,13 +341,25 @@ def test_journaled_draft_pr_retries_after_confirmed_remote_absence(
 
         def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
             command_tuple = tuple(command)
+            if command_tuple == ("git", "rev-parse", "HEAD"):
+                return CommandResult(command_tuple, 0, "a" * 40, "")
             if command_tuple == ("git", "branch", "--show-current"):
                 return CommandResult(command_tuple, 0, "issue-222\n", "")
             if command_tuple[:2] == ("gh", "api") and any(
                 "repos/owner/repo/pulls?" in arg for arg in command_tuple
             ):
+                if remote_head is not None:
+                    remote_pr = {
+                        "head": {"sha": remote_head},
+                        "body": self.pr_body,
+                        "html_url": "https://github.com/owner/repo/pull/222",
+                    }
+                    return CommandResult(command_tuple, 0, json.dumps([[remote_pr]]), "")
                 return CommandResult(command_tuple, 0, "[]\n", "")
             if command_tuple[:3] == ("gh", "pr", "create"):
+                self.pr_body = Path(
+                    command_tuple[command_tuple.index("--body-file") + 1]
+                ).read_text(encoding="utf-8")
                 self.pr_create_attempts += 1
                 if self.pr_create_attempts == 1:
                     return CommandResult(command_tuple, 1, "", "HTTP 502: Bad Gateway")
@@ -349,16 +372,22 @@ def test_journaled_draft_pr_retries_after_confirmed_remote_absence(
     recovery_store = SqliteRunnerRecoveryStore(tmp_path / "runner.db")
     github_client = GitHubCliClient(tmp_path, process_runner, recovery_store=recovery_store)
 
-    pr_url = github_client.create_draft_pr(
-        title="[Agent] fix #222",
-        body="Draft PR body.",
-        base_branch="main",
-        cwd=tmp_path,
-        issue_number=222,
-    )
+    def create():
+        return github_client.create_draft_pr(
+            title="[Agent] fix #222",
+            body="Draft PR body.",
+            base_branch="main",
+            cwd=tmp_path,
+            issue_number=222,
+        )
 
-    assert pr_url == "https://github.com/owner/repo/pull/222"
-    assert process_runner.pr_create_attempts == 2
+    if remote_head == "b" * 40:
+        with pytest.raises(GitHubOperationOutcomeUnknownError):
+            create()
+        assert process_runner.pr_create_attempts == 1
+        return
+    assert create() == "https://github.com/owner/repo/pull/222"
+    assert process_runner.pr_create_attempts == (2 if remote_head is None else 1)
 
 
 def test_journaled_draft_pr_supersedes_prior_unknown_after_confirmed_absence(
@@ -370,6 +399,8 @@ def test_journaled_draft_pr_supersedes_prior_unknown_after_confirmed_absence(
     class EmptyRemoteThenCreateRunner(FakeProcessRunner):
         def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
             command_tuple = tuple(command)
+            if command_tuple == ("git", "rev-parse", "HEAD"):
+                return CommandResult(command_tuple, 0, "a" * 40, "")
             if command_tuple == ("git", "branch", "--show-current"):
                 return CommandResult(command_tuple, 0, "issue-222\n", "")
             if command_tuple[:2] == ("gh", "api") and any(
@@ -1421,6 +1452,92 @@ def test_gh_command_retries_transient_result_when_check_is_false(tmp_path: Path)
     assert runner.attempts == 3
 
 
+def test_gh_retry_budget_exhausted_during_backoff_keeps_unavailable_type(
+    tmp_path: Path,
+) -> None:
+    """最后一次退避跨过总预算时仍保留可延期的瞬时故障类型。"""
+    runner = _FlakyProcessRunner(fail_count=1, error_text="unexpected EOF")
+    github_client = GitHubCliClient(tmp_path, runner)
+    clock_values = iter((100.0, 100.0, 100.0, 161.0))
+
+    with (
+        patch("backend.infrastructure.github_client.time.monotonic", side_effect=clock_values),
+        patch("backend.infrastructure.github_client.time.sleep"),
+        patch("backend.infrastructure.github_client._retry_delay_for_attempt", return_value=61.0),
+        pytest.raises(GitHubApiUnavailableError, match="unexpected EOF"),
+    ):
+        github_client._run_with_retry(
+            ["gh", "api", "repos/o/r/issues/10"], cwd=tmp_path, attempts=5
+        )
+
+    assert runner.attempts == 1
+
+
+def test_gh_fast_exit_124_is_not_classified_as_transient(tmp_path: Path) -> None:
+    """子进程快速主动返回 124 不能被当作网络超时。"""
+
+    class ImmediateExitRunner(FakeProcessRunner):
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            raise subprocess.CalledProcessError(124, list(command), output="", stderr="")
+
+    github_client = GitHubCliClient(tmp_path, ImmediateExitRunner())
+
+    with (
+        patch("backend.infrastructure.github_client.time.monotonic", return_value=100.0),
+        pytest.raises(subprocess.CalledProcessError, match="exit status 124"),
+    ):
+        github_client._run_with_retry(["gh", "api", "repos/o/r/issues/10"], cwd=tmp_path)
+
+
+def test_gh_actual_process_timeout_keeps_unavailable_type(tmp_path: Path) -> None:
+    """SubprocessRunner 实际 watchdog 超时应保留读取暂时不可用类型。"""
+
+    class TimeoutRunner(FakeProcessRunner):
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            raise subprocess.TimeoutExpired(command, timeout=kwargs.get("timeout", 1))
+
+    github_client = GitHubCliClient(tmp_path, TimeoutRunner())
+    with pytest.raises(GitHubApiUnavailableError, match="connection timed out") as error:
+        github_client._run_with_retry(["gh", "api", "repos/o/r/issues/10"], cwd=tmp_path)
+    assert error.value.is_write is False
+
+
+def test_gh_plain_124_near_deadline_is_not_inferred_to_be_timeout(tmp_path: Path) -> None:
+    """普通 124 即使耗时接近时限也不能靠时长猜成 watchdog 超时。"""
+    clock = {"now": 100.0}
+
+    class SlowExitRunner(FakeProcessRunner):
+        def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
+            clock["now"] = 158.0
+            raise subprocess.CalledProcessError(124, list(command), output="", stderr="")
+
+    github_client = GitHubCliClient(tmp_path, SlowExitRunner())
+    with (
+        patch(
+            "backend.infrastructure.github_client.time.monotonic", side_effect=lambda: clock["now"]
+        ),
+        pytest.raises(subprocess.CalledProcessError, match="exit status 124"),
+    ):
+        github_client._run_with_retry(["gh", "api", "repos/o/r/issues/10"], cwd=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (["gh", "api", "-X", "GET", "repos/o/r/issues/10/comments", "-F", "per_page=100"], False),
+        (["gh", "api", "repos/o/r/pulls", "-F", "title=draft"], True),
+        (["gh", "api", "repos/o/r/pulls", "--input", "payload.json"], True),
+        (["gh", "api", "-X", "PATCH", "repos/o/r/issues/10", "-f", "state=closed"], True),
+        (["gh", "issue", "view", "10"], None),
+    ],
+)
+def test_github_api_write_hint_uses_explicit_method(
+    command: list[str], expected: bool | None
+) -> None:
+    """读取查询字段不能把 GET 误判成写入，非 API 命令保持未知。"""
+    assert _github_command_write_hint(command) is expected
+
+
 def test_create_issue_retries_on_client_closed_request(tmp_path: Path) -> None:
     """create_issue should retry on HTTP 499 (client/edge closed the connection)."""
     runner = _FlakyProcessRunner(
@@ -1664,6 +1781,26 @@ def test_list_pull_requests_for_issue_empty_when_no_prs(tmp_path: Path) -> None:
 
     assert pulls == []
     assert fake_runner.calls == [list(command)]
+
+
+def test_pull_request_rest_read_failure_preserves_read_only_recovery_semantics(
+    tmp_path: Path,
+) -> None:
+    """PR REST 查询耗尽瞬时重试时仍明确标记为只读故障。"""
+    runner = FakeProcessRunner()
+    github_client = GitHubCliClient(tmp_path, runner)
+    github_client._run_with_retry = lambda *_args, **_kwargs: CommandResult(
+        command=("gh", "api"),
+        return_code=1,
+        stdout="",
+        stderr="i/o timeout: injected pull request lookup outage",
+    )
+
+    with patch("backend.infrastructure.github_client.time.sleep"):
+        with pytest.raises(GitHubApiUnavailableError) as captured:
+            _request_rest_json(github_client, "repos/owner/repo/pulls?state=open")
+
+    assert captured.value.is_write is False
 
 
 def test_list_issues_by_label_omits_label_flag_when_none(tmp_path: Path) -> None:
