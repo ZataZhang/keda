@@ -1259,7 +1259,7 @@ test.describe('backlog PRD issue live output (mocked API)', () => {
             status: 'ok',
             attempt_id: 'issue-42-20260929-100000.log',
             latest_attempt_id: 'issue-42-20260929-100000.log',
-            content: 'agent started\n',
+            content: '[10:00:00] agent started\n[10:00:01] [agent tool] command: echo hello\n',
             next_offset: 100,
             eof: true,
           }
@@ -1269,7 +1269,7 @@ test.describe('backlog PRD issue live output (mocked API)', () => {
             status: 'ok',
             attempt_id: 'issue-42-20260929-100000.log',
             latest_attempt_id: 'issue-42-20260929-100000.log',
-            content: incrementalPollCount === 1 ? 'agent finished\n' : '',
+            content: incrementalPollCount === 1 ? '[10:00:04] [agent tool] command execution: echo hello\n[10:00:05] agent finished\n' : '',
             next_offset: 200,
             eof: true,
           }
@@ -1293,16 +1293,26 @@ test.describe('backlog PRD issue live output (mocked API)', () => {
       page.getByTestId('prd-issue-output-content'),
     ).toContainText('agent finished', { timeout: 15_000 })
     await expect(
-      page.getByTestId('prd-issue-output-latest-tab'),
+      page.getByTestId('prd-issue-output-agent-tab'),
     ).toHaveAttribute('aria-pressed', 'true')
     const latestOutputText = await page
       .getByTestId('prd-issue-output-content')
       .innerText()
-    expect(latestOutputText.indexOf('agent finished')).toBeLessThan(
+    expect(latestOutputText.indexOf('agent finished')).toBeGreaterThan(
       latestOutputText.indexOf('agent started'),
     )
 
+    expect(latestOutputText).toContain('1 次工具调用')
+    expect(latestOutputText).not.toContain('echo hello')
+    await page.getByTestId('prd-issue-output-content').locator('summary').click()
+    const output = page.getByTestId('prd-issue-output-content')
+    await expect(output.locator('code')).toBeVisible()
+    await page.getByTestId('prd-issue-output-tools-tab').click()
+    await expect(output.locator('code')).toHaveText('echo hello')
+    await expect(output).toContainText('已结束 · 3 秒')
+    await expect(output).not.toContainText('agent started')
     await page.getByTestId('prd-issue-output-full-log-tab').click()
+    await expect(output).toContainText('command execution: echo hello')
     const fullLogText = await page
       .getByTestId('prd-issue-output-content')
       .innerText()
@@ -1394,6 +1404,6 @@ test.describe('backlog PRD issue live output (mocked API)', () => {
     ).toContainText('暂无可用输出', { timeout: 10_000 })
     await expect(
       page.getByTestId('prd-issue-output-content'),
-    ).toContainText('（暂无输出）')
+    ).toContainText('暂无 Agent 动态')
   })
 })

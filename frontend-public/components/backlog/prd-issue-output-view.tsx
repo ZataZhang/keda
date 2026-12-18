@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { AgentLogFeed } from "./agent-log-feed";
 import { useLogContext, type LogScope } from "./log-context";
 import { Button } from "@/components/ui/button";
 import { fetchIssueLog } from "@/lib/api/console";
@@ -16,9 +17,13 @@ import type { IssueLogChunk } from "@/lib/api/types";
 const LOG_POLL_INTERVAL_MS = 2500;
 // 防止超长日志拖垮页面，只保留尾部 ~200KB。
 const MAX_LOG_CHARS = 200_000;
-const LATEST_OUTPUT_LINE_LIMIT = 20;
+const views = [
+  ["agent", "Agent 动态", "agent"],
+  ["tools", "工具调用", "tools"],
+  ["full", "完整日志", "full-log"],
+] as const;
 
-type IssueLogViewMode = "latest" | "full";
+type IssueLogViewMode = (typeof views)[number][0];
 
 interface PrdIssueOutputViewProps {
   repoId: string;
@@ -54,20 +59,19 @@ function IssueOutputSession({ scope, repoId, issueNumber, mode = "live" }: PrdIs
   const [logViewSelection, setLogViewSelection] = useState<{
     identity: string;
     mode: IssueLogViewMode;
-  }>(() => ({ identity: logIdentity, mode: "latest" }));
+  }>(() => ({ identity: logIdentity, mode: "agent" }));
   const [paused, setPaused] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [attemptId, setAttemptId] = useState<string | null>(pinned ?? null);
   const offsetRef = useRef(0);
   const attemptIdRef = useRef<string | null>(null);
-  const containerRef = useRef<HTMLPreElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const fullLogFollowRef = useRef(true);
-  const logViewMode = logViewSelection.identity === logIdentity ? logViewSelection.mode : "latest";
+  const logViewMode = logViewSelection.identity === logIdentity ? logViewSelection.mode : "agent";
   const search = useLogContext({
     raw: logContent,
     scope,
     identity: repoId + "#" + issueNumber,
-    latest: logViewMode === "latest" ? LATEST_OUTPUT_LINE_LIMIT : 0,
     showFull: () => selectLogView("full"),
   });
 
@@ -209,16 +213,15 @@ function IssueOutputSession({ scope, repoId, issueNumber, mode = "live" }: PrdIs
   }, [repoId, issueNumber, paused, historical, pinned, scope?.invocation]);
 
   useEffect(() => {
-    if (search.query) return;
+    if (logViewMode === "full" && search.query) return;
     const container = containerRef.current;
-    if (container && logViewMode === "latest") {
-      container.scrollTop = 0;
-    } else if (container && fullLogFollowRef.current) {
+    if (container && fullLogFollowRef.current) {
       container.scrollTop = container.scrollHeight;
     }
   }, [logContent, logViewMode, search.query]);
 
   const selectLogView = (mode: IssueLogViewMode) => {
+    fullLogFollowRef.current = true;
     setLogViewSelection({ identity: logIdentity, mode });
   };
 
@@ -256,53 +259,44 @@ function IssueOutputSession({ scope, repoId, issueNumber, mode = "live" }: PrdIs
         行首时间 [HH:MM:SS] 为 runner 机器的本地墙钟，不含时区，未做浏览器时区换算。
       </p>
       <div className="flex w-fit border-b border-border" role="group" aria-label="日志视图">
-        <Button
-          size="sm"
-          variant="ghost"
-          className={`h-auto rounded-t-md rounded-b-none border-b-2 px-3 py-2 ${
-            logViewMode === "latest"
-              ? "border-b-primary text-primary"
-              : "border-b-transparent text-muted-foreground"
-          }`}
-          aria-pressed={logViewMode === "latest"}
-          title={`显示最近 ${LATEST_OUTPUT_LINE_LIMIT} 行，最新输出置顶`}
-          onClick={() => selectLogView("latest")}
-          data-testid="prd-issue-output-latest-tab"
-        >
-          最新输出
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          className={`h-auto rounded-t-md rounded-b-none border-b-2 px-3 py-2 ${
-            logViewMode === "full"
-              ? "border-b-primary text-primary"
-              : "border-b-transparent text-muted-foreground"
-          }`}
-          aria-pressed={logViewMode === "full"}
-          onClick={() => selectLogView("full")}
-          data-testid="prd-issue-output-full-log-tab"
-        >
-          完整日志
-        </Button>
+        {views.map(([mode, label, id]) => (
+          <Button
+            key={mode}
+            size="sm"
+            variant="ghost"
+            className={`h-auto rounded-t-md rounded-b-none border-b-2 px-3 py-2 ${
+              logViewMode === mode
+                ? "border-b-primary text-primary"
+                : "border-b-transparent text-muted-foreground"
+            }`}
+            aria-pressed={logViewMode === mode}
+            onClick={() => selectLogView(mode)}
+            data-testid={`prd-issue-output-${id}-tab`}
+          >
+            {label}
+          </Button>
+        ))}
       </div>
       {search.controls}
-      <pre
+      <div
         ref={containerRef}
-        className="min-h-0 flex-1 overflow-auto rounded-md border border-border bg-muted/50 p-3 text-xs break-all whitespace-pre-wrap"
-        aria-label={logViewMode === "latest" ? "Issue 最新输出" : "Issue 完整日志"}
+        className="min-h-0 max-h-[55vh] flex-1 overflow-auto rounded-md border border-border"
+        aria-label={`Issue ${views.find(([mode]) => mode === logViewMode)?.[1]}`}
         onScroll={(event) => {
-          if (logViewMode !== "full") {
-            return;
-          }
           const container = event.currentTarget;
           fullLogFollowRef.current =
             container.scrollHeight - container.scrollTop - container.clientHeight <= 24;
         }}
         data-testid="prd-issue-output-content"
       >
-        {search.output || "（暂无输出）"}
-      </pre>
+        {logViewMode === "full" ? (
+          <pre className="bg-muted/50 p-3 text-xs break-all whitespace-pre-wrap">
+            {search.output || "（暂无输出）"}
+          </pre>
+        ) : (
+          <AgentLogFeed text={search.text} toolsOnly={logViewMode === "tools"} />
+        )}
+      </div>
     </div>
   );
 }
