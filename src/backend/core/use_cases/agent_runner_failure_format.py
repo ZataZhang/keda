@@ -158,7 +158,7 @@ def _summarize_attempt_detail(detail: str) -> str:
     # 缺提交请求的协议错误排在末尾，保留 PRD 明示的实际阻塞。
     primary = (
         informative_lines[0]
-        if detail.startswith("PRD Validation blocker:")
+        if detail.startswith(("PRD Validation blocker:", "首要缺口"))
         else informative_lines[-1]
     )
     summary = primary.replace("|", "\\|")
@@ -449,6 +449,11 @@ def format_failure_context_comment(
         ),
         "",
         "## Agent Runner Handoff — Recovery Budget Exhausted",
+        *(
+            [_summarize_attempt_detail(last_gate_report)]
+            if last_gate_report.startswith("首要缺口")
+            else []
+        ),
         "",
         "This Issue's runner exhausted its recovery attempts without clearing the "
         "delivery gates. The record below is a **factual handoff** for the next "

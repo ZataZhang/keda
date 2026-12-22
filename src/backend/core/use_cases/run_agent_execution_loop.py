@@ -1,6 +1,7 @@
 """实现、检查、证据、受控提交与复验的单步操作。"""
 
 from __future__ import annotations
+from backend.core.use_cases.agent_runner_prd_claim import PrdClaim
 from backend.core.use_cases.workflow_commit_baseline import (
     _commit_prd_context,
     _has_only_non_code_changes,
@@ -387,7 +388,6 @@ def bind_commit_steps(
                 raise MaxRetriesExceededError(attempt_results) from exc
             recovery_failure_summary = format_agent_execution_failure(exc)
             recovery_failure_type = failure_type.value
-            recovery_failure_summary = format_agent_execution_failure(exc)
             _logger.warning(
                 "Agent command failed for Issue #%d; asking agent to recover (%d/%d).",
                 issue.number,
@@ -569,7 +569,6 @@ def bind_commit_steps(
 
     def prd() -> str | AgentCommitResult:
         nonlocal recovery_failure_type, recovery_failure_summary, delivery_gates_revalidated
-        # Phase 3: 检查 PRD 交付（归档已完成 PRD）
         # 收尾流程会整体重跑完整门禁链；重跑通过后 Phase 3.5 不必再跑一遍相同的
         # 三道门禁（RV 命令复跑在脏工作区下不走缓存，跑两遍是纯浪费）。
         delivery_gates_revalidated = False
@@ -580,6 +579,7 @@ def bind_commit_steps(
                     worktree_path,
                     process_runner,
                     prd_baseline_content=prd_baseline_content,
+                    claim=PrdClaim(request, request.recovery_prd_source),
                 )
         except PrdDeliveryError as exc:
             closeout_result = _attempt_delivery_closeout(

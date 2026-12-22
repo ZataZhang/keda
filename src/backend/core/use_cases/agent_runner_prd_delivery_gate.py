@@ -12,6 +12,10 @@ public ``PrdDeliveryError`` re-export keep working.
 
 from __future__ import annotations
 
+from collections import Counter
+
+from backend.core.shared.prd_contract_client import parse_prd_contract
+from backend.core.shared.prd_checklist import CHECKBOX_RE
 from backend.core.shared.models.agent_runner import (
     DeliveryGateError,
     DeliveryGateFailureKind,
@@ -166,6 +170,18 @@ def _validate_prd_checklist(
     _validate_acceptance_banner(checklist_result, prd_relative_path)
 
 
+def execution_responsibilities(content: str) -> Counter[str]:
+    """按原文和出现次数核对执行责任，不计人工项与原有后置项。"""
+    labels: Counter[str] = Counter()
+    for entry in parse_prd_contract(content)["checklist"]["items"]:
+        if entry.get("in_human_group") or entry["mark"] == "~":
+            continue
+        match = CHECKBOX_RE.match(entry["text"])
+        if match:
+            labels[match["label"].strip()] += 1
+    return labels
+
+
 def _validate_prd_change_log(
     *,
     file_content: str,
@@ -175,6 +191,14 @@ def _validate_prd_change_log(
     """当本轮修改 canonical PRD 时，要求附带完整 Change Log。"""
     if baseline_content is None or file_content == baseline_content:
         return
+    missing = execution_responsibilities(baseline_content) - execution_responsibilities(
+        file_content
+    )
+    if missing:
+        raise PrdDeliveryError(
+            f"{prd_relative_path} 缺失认领时的执行责任：{'、'.join(missing)[:1200]}。"
+            "恢复原项并完成可独立验证的实现；删除、转交和后置需有 Issue 授权发布修订。"
+        )
     baseline_entry_count = extract_prd_change_log_entry_count(baseline_content)
     change_log_result = parse_prd_change_log(file_content)
     if not change_log_result.section_found:

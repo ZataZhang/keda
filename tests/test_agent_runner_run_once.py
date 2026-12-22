@@ -452,6 +452,22 @@ def test_run_once_failure_removes_supervising_label(tmp_path: Path) -> None:
     assert final_labels.intersection(workflow_labels) == {config.labels.failed}
 
 
+def _claim_responses(worktree_path: Path):
+    """模拟目标分支与 Git 对象库，先于执行器写入固定 PRD 文本。"""
+    sha = "a" * 40
+    relative = "tasks/pending/example.md"
+    outputs = {
+        ("git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"): sha,
+        ("git", "merge-base", "--", "before-sha", sha): sha,
+        ("git", "merge-base", "--", "after-sha", sha): sha,
+        ("git", "show", f"{sha}:{relative}"): (worktree_path / relative).read_text(
+            encoding="utf-8"
+        ),
+        ("git", "status", "--porcelain", "-z"): " M file.txt\0",
+    }
+    return {command: CommandResult(command, 0, output, "") for command, output in outputs.items()}
+
+
 def test_run_once_git_mv_prd_before_commit(tmp_path: Path) -> None:
     """run_once should git mv a complete pending PRD before staging and committing."""
     fake_client = FakeGitHubClient()
@@ -541,6 +557,7 @@ def test_run_once_git_mv_prd_before_commit(tmp_path: Path) -> None:
     fake_runner = _PrdSuccessRunner()
     path_command, path_result = worktree_path_response(worktree_path)
     fake_runner.responses = {
+        **_claim_responses(worktree_path),
         path_command: path_result,
         ("git", "branch", "--show-current"): CommandResult(
             command=("git", "branch", "--show-current"),
@@ -666,6 +683,7 @@ def test_run_once_recovers_after_prd_delivery_failure(
     fake_runner = _PrdRecoveryRunner()
     path_command, path_result = worktree_path_response(worktree_path)
     fake_runner.responses = {
+        **_claim_responses(worktree_path),
         path_command: path_result,
         git_remote_command(): git_remote_result("origin"),
     }
@@ -857,6 +875,7 @@ def test_run_once_passes_prd_baseline_to_change_log_gate(tmp_path: Path) -> None
     fake_runner = _BaselinePassThroughRunner()
     path_command, path_result = worktree_path_response(worktree_path)
     fake_runner.responses = {
+        **_claim_responses(worktree_path),
         path_command: path_result,
         git_remote_command(): git_remote_result("origin"),
     }

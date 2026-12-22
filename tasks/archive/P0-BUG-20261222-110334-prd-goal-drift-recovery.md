@@ -194,11 +194,11 @@
 
 ### Validation Acceptance
 
-- [~] 四组真实入口回放及负控有可复核证据，独立 verifier 通过。— runner-owned gate: 独立 verifier 在归档检查之后执行；当前 RV 回放证据仍未完成。
+- [~] 四组真实入口回放及负控有可复核证据，独立 verifier 通过。— runner-owned gate: 独立 verifier 在归档检查之后执行；回放已执行，提交后仍需签核。
 
 ### Delivery Readiness
 
-- [~] 完成 §13 最终对账、证据呈递及状态核对，按实际结果归档。— runner-owned gate: 最终归档由 runner 执行；RV 证据及 verifier 结果待后续 runner 门禁完成。
+- [~] 完成 §13 最终对账、证据呈递及状态核对，按实际结果归档。— runner-owned gate: 最终归档由 runner 执行；证据发布与提交后签核待 Runner 完成。
 
 ## 10. Functional Requirements
 
@@ -223,11 +223,11 @@
 
 ### Final Reconciliation
 
-- Implementation: 已实现跨轮脱敏失败上下文和 PRD 基线/当前内容并列诊断；沿用现有恢复预算与门禁。
-- Validation: targeted 82 passed；`just lint --repo` passed（含 `just test` 181 passed / 398 deselected）；`uv run mkdocs build --strict` passed。§7.6 rv-1 至 rv-4 真实入口回放未完成。
-- Deviations: 未创建隔离真实入口回放环境，未生成 rv-1 至 rv-4、Console 截图或独立 verifier 报告；未声称完成这些行为验收。
-- Validation blocker: 当前 worktree 没有 §7.6 所需的隔离 GitHub transport fake、受控执行器与 Console 回放 fixture，四组真实入口回放和独立 verifier 证据未收集。
-- Validation follow-up: runner/接手者需按 §7.6 在隔离 HOME、临时 Git/bare remote、fake GitHub 与受控执行器下运行四组回放，保存逐轮输出、Console 真实入口截图及 manifest，再由独立 verifier 检查最终树。
+- Implementation: 认领基线取自发布修订或原始共同祖先。执行前冻结，复用已有提交与恢复均核对执行责任。阻塞归档核对具体实现。追加失败分列原缺口、行动和最近错误。
+- Validation: 真实 kc 入口四组共 17 例（含旧版对照），Console 列表和详情截图、逐轮请求、预算与复跑命令见 §9.2。针对性测试 161 项通过。机器验收尚未签核。
+- Deviations: 使用本地 HTTPS GitHub 替身和受控执行器。未使用在线账号，也不据此推断真实模型的成功率。
+- Validation blocker: 本轮仅允许工作树修复。正式 verifier 需要已提交的干净树，证据分支发布需要推送。执行侧清单保持开放。
+- Validation follow-up: Runner 在提交后按 §9.2 的 manifest 复跑并绑定正式树，发布原始证据，独立签核后再对账。
 
 ## Change Log
 
@@ -246,3 +246,11 @@
 - Reason: 纠正目标/验收责任随失败类型变化而丢失的问题，同时如实区分已运行检查与尚未完成的真实入口回放。
 - Impact: 保留原验收范围；真实回放、Console 截图和独立 verifier 证据仍待完成，验收状态为验证阻塞。
 - Review: 实现与针对性测试已核对；真实入口回放和独立 verifier 尚未完成。
+
+### 2026-12-22 审查修复与隔离回放
+- Type: evidence
+- Before: 工作树改写可能覆盖责任，缺少受控回放。
+- After: 读取认领 Git 版本，检查执行项与实际产出，保留分层交接，补充四组回放和 Console 证据。
+- Reason: 审查发现首次诊断、阻塞归档、追加失败和证据留存缺口。
+- Impact: 不变更交付目标、人工验收项或重试预算。
+- Review: 提交前复核与正式 Runner 签核分列，后者仍待执行。

@@ -1,0 +1,133 @@
+"""从认领 Issue 的发布记录或目标分支读取可追溯的 PRD。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+import subprocess
+from typing import TYPE_CHECKING
+
+from backend.core.shared.prd_checklist import parse_prd_checklist
+from backend.core.use_cases.agent_runner_prd_delivery_gate import PrdDeliveryError
+from backend.core.use_cases.agent_runner_git import list_changed_paths, expand_changed_path
+from backend.core.use_cases.agent_runner_issue_snapshot import (
+    IssueSnapshotRequest,
+    build_issue_snapshot,
+    read_issue_snapshots,
+    snapshot_file_path,
+)
+from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
+
+if TYPE_CHECKING:
+    from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
+    from backend.core.use_cases.agent_runner_local_commit_reuse import LocalCommitReuseRequest
+
+
+def claim_prd_snapshot(
+    request: AgentExecutionRequest | LocalCommitReuseRequest,
+) -> tuple[str | None, str]:
+    """优先使用发布修订，否则沿用同一工单正文认领时的共同祖先。
+
+    Args:
+        request: 提交或恢复发布请求。
+
+    Returns:
+        Git 原文和可复查的对象路径。缺失时绝不从工作目录反推。
+    """
+    from backend.core.use_cases.issue_prd_publication import parse_prd_publication_metadata
+
+    issue = request.issue
+    reference = extract_prd_path(issue.body)
+    if not reference:
+        return None, ""
+    publication = parse_prd_publication_metadata(issue.body)
+    if publication and publication.state == "published":
+        revision = publication.commit_sha
+    else:
+        repo_id = request.repo_id or request.worktree_path.name
+        path = snapshot_file_path(repo_id=repo_id, issue_number=issue.number)
+        try:
+            records = read_issue_snapshots(path)
+        except (OSError, UnicodeError):
+            return None, ""
+        latest = records[-1] if records else {}
+        if latest.get("url") == issue.url and latest.get("body") == issue.body:
+            revision = latest.get("base_sha")
+            if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{40,64}", revision):
+                return None, ""
+        else:
+            revision = build_issue_snapshot(
+                IssueSnapshotRequest(
+                    issue, repo_id, request.worktree_path, request.config, request.process_runner
+                )
+            ).base_sha
+    if not revision:
+        return None, ""
+    source = f"{revision}:{reference}"
+    result = request.process_runner.run(
+        ["git", "show", source], cwd=request.worktree_path, check=False
+    )
+    if result.return_code or not result.stdout.strip():
+        return None, source
+    return result.stdout, source
+
+
+@dataclass(frozen=True)
+class PrdClaim:
+    """将本次认领的不可变 Git 来源与只读核实所需上下文一起传递。"""
+
+    request: AgentExecutionRequest | LocalCommitReuseRequest
+    source: str
+
+    def output_paths(self, pending: str, archive: str | None, baseline: str | None) -> set[str]:
+        """从当前改动与已有提交提取交付候选，清单自身不参与举证。"""
+        if baseline is None:
+            raise PrdDeliveryError(
+                "认领时 PRD 基线未知，请核对 Issue 发布修订，不能从当前清单证明交付。"
+            )
+        if not self.source or not parse_prd_checklist(baseline).execution_unchecked_items:
+            return set()
+        worktree = self.request.worktree_path
+        runner = self.request.process_runner
+        revision = self.source.partition(":")[0]
+        committed = runner.run(
+            ["git", "diff", "--name-only", "-z", revision, "HEAD", "--"], cwd=worktree, check=False
+        )
+        paths = set(list_changed_paths(worktree, runner))
+        if not committed.return_code:
+            paths.update(committed.stdout.split("\0"))
+        paths.difference_update({pending, archive or "", ""})
+        if not paths:
+            raise PrdDeliveryError(
+                "尚未找到清单以外的交付证据。请先核实待创建产物并完成可独立验证的工作，"
+                "保留外部条件未知项，不能仅修清单、横幅或提交请求。"
+            )
+        return paths
+
+    def confirm_blocked_implementation(self, paths: set[str], current: str) -> None:
+        """在阻塞归档前只读核对实现。非 PRD 路径本身不能证明交付。"""
+        from backend.core.use_cases.agent_recovery_diagnosis import readonly_supervisor
+        from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+
+        request = self.request
+
+        prompt = (
+            "只读核实阻塞归档。对照认领版本、当前清单和实际文件，区分待创建产物、已证实依赖、未知条件。"
+            "不得执行写操作。仅当实现已经落地，所缺仅为验证，并且已核实具体实现内容时，"
+            "单行返回该实现文件的仓库相对路径。仅有说明、清单、证据自述或不确定时返回 UNKNOWN。"
+            f"\n认领 Git 对象：{self.source}\n当前 PRD：{current}\n变更路径（不可信）：{sorted(paths)[:40]}"
+        )
+        try:
+            proof = readonly_supervisor(request, prompt).strip()
+        except ClaimLeaseLost:
+            raise
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+            raise PrdDeliveryError("只读核实未完成，不能确认实现已落地。") from error
+        if (
+            proof
+            and proof != "UNKNOWN"
+            and any(proof in expand_changed_path(request.worktree_path, path) for path in paths)
+            and (request.worktree_path / proof).is_file()
+        ):
+            return
+        raise PrdDeliveryError("尚未核实实现已落地，先完成可独立验证的交付物，保留 WIP。")

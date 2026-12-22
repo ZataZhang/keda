@@ -161,6 +161,18 @@ class _CloseoutScenarioRunner(FakeProcessRunner):
         """Serve the git / verification / agent calls the execution loop makes."""
         command_tuple = tuple(command)
         self.calls.append(list(command))
+        if command_tuple[:3] == ("git", "rev-parse", "--verify") or command_tuple[:2] == (
+            "git",
+            "merge-base",
+        ):
+            return CommandResult(command_tuple, 0, "before-sha", "")
+        if command_tuple[:2] == ("git", "show"):
+            return CommandResult(
+                command_tuple,
+                0,
+                (self.worktree_path / _PRD_RELATIVE_PATH).read_text(encoding="utf-8"),
+                "",
+            )
         if command_tuple[:1] == ("claude",):
             # claude 的 run 用途经 stdin 投递，提示词不在 argv 里。
             prompt = input_text or ""

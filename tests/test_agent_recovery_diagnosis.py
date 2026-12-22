@@ -546,3 +546,54 @@ def test_environment_block_after_targeted_retry_keeps_history(request_context, m
     assert blocked.value.directive.block_type == "environment_blocked"
     assert "UND_ERR_SOCKET" in blocked.value.directive.summary
     assert "Dashboard" not in blocked.value.directive.summary
+
+
+@pytest.mark.parametrize("published", [True, False])
+def test_claim_snapshot_precedes_first_execution(request_context, monkeypatch, published):
+    """生产入口冻结发布版本，首次执行改写后诊断和追加执行沿用原文或未知。"""
+    relative = "tasks/pending/goal.md"
+    path = request_context.worktree_path / relative
+    path.parent.mkdir(parents=True)
+    original = "## Acceptance Checklist\n- [ ] offline export"
+    changed = original.replace("[ ]", "[~]")
+    path.write_text(changed, encoding="utf-8")
+    sha = "a" * 40
+    body = (
+        f"PRD path: `{relative}`\n"
+        f"<!-- kc:prd-publication version=1 state=published queue_ready=true branch=issue-182 commit={sha} -->"
+    )
+    request = replace(request_context, issue=replace(request_context.issue, body=body))
+    expected = original if published else None
+    snapshots = []
+
+    def run(command, **kwargs):
+        if command[:2] == ["git", "show"]:
+            assert not snapshots
+            assert command[2] == f"{sha}:{relative}"
+            return CommandResult(
+                tuple(command), int(not published), original if published else "", ""
+            )
+        return CommandResult(tuple(command), 0, "", "")
+
+    def execute(current):
+        snapshots.append(current.recovery_prd_baseline)
+        path.write_text("## Acceptance Checklist\n", encoding="utf-8")
+        raise _failure()
+
+    def diagnose(current, failure):
+        assert current.recovery_prd_baseline == expected
+        assert current.recovery_prd_source == f"{sha}:{relative}"
+        return diagnosis.RecoveryDecision(
+            "continue", "缺少账号，已完成导出", "sample.json ghp_privateToken", "管理员授权"
+        )
+
+    monkeypatch.setattr(request.process_runner, "run", run)
+    monkeypatch.setattr(execution_loop, "run_commit_workflow", execute)
+    monkeypatch.setattr(diagnosis, "diagnose_delivery_recovery", diagnose)
+    with pytest.raises(diagnosis.DiagnosedRecoveryError) as error:
+        execution_loop.run_commit_with_diagnosis(request)
+    assert snapshots == [expected, expected]
+    summary = str(error.value)
+    assert summary.startswith("首要缺口")
+    assert all(label in summary for label in ("缺少账号", "管理员授权", "最近错误", "sample.json"))
+    assert "privateToken" not in summary
