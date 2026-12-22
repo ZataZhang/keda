@@ -27,7 +27,8 @@
 | `just copy <new-dir>` | 派生新项目；随机分配三个互不重叠的端口避免多副本端口冲突，并根据新项目名自动生成独立 PostgreSQL 数据库 |
 | `just worktree <branch>` | 仅能从 Git primary worktree 创建；自动分配端口；`.env.local` 声明了 PostgreSQL/MySQL `DATABASE_URL` 时创建专用空库并执行迁移（否则跳过），开发与 E2E 共用该 Worktree 的数据库；CI/AI/非交互环境默认跳过子 shell（也可显式传 `enter_shell=false`） |
 | `just worktree -o <worktree-name>` | 打开已有 worktree；名称接受分支全名、分支最后一段、PRD slug、PRD 文件名（可带 `.md`）与 `tasks/pending/....md` 路径，歧义时报错列候选、未命中时列可用 worktree |
-| `just test` | 运行本地测试 |
+| `just test-core` | 迭代时跑快速回归，不写通过标记 |
+| `just test` | 本地交付时运行 lint 和 testmon 增量测试 |
 | `just view [路径]` | 打开本机只读文件与改动查看器；可查看改动、暂存文件或交给系统默认应用打开，详见[查看器指南](../guides/file-viewer.md) |
 | `just bench-test` | 验证 warm / after-edit 场景的 `just test` 是否满足 30 秒预算 |
 | `uv run mkdocs build` | 验证文档站点 |
@@ -277,13 +278,13 @@ uv run pre-commit run --show-diff-on-failure
 
 - `just lint --full`：先把未跟踪且未被 `.gitignore` 排除的文件传给 `uv run pre-commit run --files`，再运行 `uv run pre-commit run --all-files --show-diff-on-failure`，通过后写入 `.last_linted_commit`；manual 重复检测 hooks 不属于该模式。`--all-files` 只覆盖 Git 已知文件，不能替代前一趟；若 autofix 改写新文件，检查改动后重跑。
 - `just lint --reuse`：显式运行 manual 重复检测 hooks：`jscpd`、`pylint-duplicate-code`，并补跑 `check-architecture`、`check-guidelines-consistency`、`check-max-file-lines`。
-- `just lint --repo`：本地交付前总入口，串行执行 `just lint --full`、`just lint --reuse`、`just test`、`uv run mkdocs build --strict`，并在最后重新确认 full lint/test 标记。
+- `just lint --repo`：完整仓库检查入口，串行执行 `just lint --full`、`just lint --reuse`、`just test`、`uv run mkdocs build --strict`，并在最后重新确认 full lint/test 标记。
 
 推荐顺序：
 
 1. 本地迭代和提交前频繁运行 `just lint`。
 2. 修改复用边界、架构规则、AI 规范入口或疑似重复逻辑时运行 `just lint --reuse`。
-3. 交付、PRD 归档或合并前运行 `just lint --repo`；如果时间受限，至少运行 `just lint --full` 和相关测试。
+3. 普通本地交付运行 `just test` 和相关专项验证。PRD 归档、合并前或明确要求完整仓库检查时运行 `just lint --repo`。
 
 ## AI Adapter Sync
 

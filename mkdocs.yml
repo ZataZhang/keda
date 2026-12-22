@@ -68,7 +68,7 @@ nav:
           - 增量测试与专项覆盖: ai-standards/checks/engineering/test-selection.md
       - 架构规范: ai-standards/architecture.md
       - Alembic 迁移: ai-standards/alembic.md
-      - 代码复用规范: ai-standards/code-reuse.md
+      - 代码复用与按需重复检查: ai-standards/code-reuse.md
       - 命名规范: ai-standards/naming.md
       - 前端设计、品牌标识、页面骨架与滚动规范: ai-standards/frontend-design.md
       - 注释与 Docstring: ai-standards/comments-docstrings.md
