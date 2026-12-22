@@ -37,6 +37,7 @@ class AgentExecutionRequest:
     #: 漏传客户端的调用面应当在构造请求时直接报错，而不是静默退回 no-commit 失败行为。
     github_client: IGitHubClient
     prompt_override: str | None = None
+    recovery_prd_baseline: str | None = None
     on_attempt_recorded: Callable[[AttemptResult, list[AttemptResult]], None] | None = None
     #: 旁路观测回调：本 Issue 处理期间每次非 attempt 主体的 agent 调用
     #: （fix / closeout / verifier）产出可用 usage 时以 ``(flow, agent, usage)``

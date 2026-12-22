@@ -18,6 +18,7 @@ from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_events import sanitize_recovery_diagnostic
 from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
+from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
 from backend.core.use_cases.agent_runner_recovery_context import recovery_context
 from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
 from backend.core.use_cases.agent_runner_failure import (
@@ -211,6 +212,28 @@ def _run_readonly_diagnosis(
     )
 
     config = request.config
+    prd_path = extract_prd_path(request.issue.body)
+    if prd_path:
+        from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
+
+        prd_path = resolve_runner_prd_reference(request.worktree_path, prd_path)
+    current_prd = None
+    if prd_path:
+        try:
+            current_prd = (request.worktree_path / prd_path).read_text(encoding="utf-8")
+        except OSError:
+            current_prd = None
+    prd_baseline = request.recovery_prd_baseline
+    baseline_context = (
+        f"认领时 PRD 基线（{prd_path}）：\n{prd_baseline[-16000:]}"
+        if prd_baseline is not None
+        else "认领时 PRD 基线：未知；不可用当前 PRD 反推原始责任。"
+    )
+    current_context = (
+        f"当前 PRD（{prd_path}）：\n{current_prd[-16000:]}"
+        if current_prd is not None
+        else "当前 PRD：未找到或不可读，状态未知。"
+    )
     prompt = (
         "你是交付恢复诊断员，只读检查现场，不修改文件、不执行有副作用的命令。"
         f"\n{instructions}"
@@ -224,8 +247,13 @@ def _run_readonly_diagnosis(
         + "优先在 continue 决策中附加 session_strategy=resume 续用原会话，禁止为了提交制造无关改动。"
         + f"\nIssue #{request.issue.number}，当前执行器 {request.selected_agent}。"
         + f"\n{recovery_context(request, failure.attempt_results)}"
+        + f"\n{baseline_context}\n{current_context}"
         + f"\n原始失败：{failure}\n"
-        + "\n\n".join(attempt.detail for attempt in failure.attempt_results)[-24000:]
+        + "\n\n".join(
+            f"尝试 {attempt.attempt_number} · {attempt.failure_phase or attempt.failure_type.value}\n"
+            f"{sanitize_detail_text(sanitize_recovery_diagnostic(attempt.detail))}"
+            for attempt in failure.attempt_results[-8:]
+        )[-32000:]
     )
     try:
         supervisor_agent = resolve_lifecycle_agent(
@@ -307,6 +335,11 @@ def execute_with_recovery_diagnosis(
             _raise_diagnosed_failure(failure, decision)
         retry_request = replace(
             request,
+            recovery_prd_baseline=(
+                request.recovery_prd_baseline
+                if request.recovery_prd_baseline is not None
+                else _read_recovery_prd_baseline(request)
+            ),
             config=replace(
                 request.config, runner=replace(request.config.runner, max_recovery_attempts=0)
             ),
@@ -320,9 +353,13 @@ def execute_with_recovery_diagnosis(
             recovered = execute(
                 _with_recovery_prompt(
                     retry_request,
-                    failure.attempt_results[-1].detail[-24000:]
-                    if failure.attempt_results
-                    else decision.render(),
+                    "历次尝试摘要：\n"
+                    + "\n\n".join(
+                        f"尝试 {attempt.attempt_number} · "
+                        f"{attempt.failure_phase or attempt.failure_type.value}\n"
+                        f"{sanitize_detail_text(sanitize_recovery_diagnostic(attempt.detail))}"
+                        for attempt in failure.attempt_results[-8:]
+                    )[-24000:],
                     failure.attempt_results,
                 )
             )
@@ -394,6 +431,20 @@ def _record_decision(
         )
         if request.on_attempt_recorded:
             request.on_attempt_recorded(failure.attempt_results[-1], failure.attempt_results)
+
+
+def _read_recovery_prd_baseline(request: AgentExecutionRequest) -> str | None:
+    """在首次纠偏前捕获可追溯的当前 PRD，后续恢复沿用该快照。"""
+    prd_path = extract_prd_path(request.issue.body)
+    if not prd_path:
+        return None
+    from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
+
+    resolved_path = resolve_runner_prd_reference(request.worktree_path, prd_path)
+    try:
+        return (request.worktree_path / resolved_path).read_text(encoding="utf-8")
+    except OSError:
+        return None
 
 
 def _raise_diagnosed_failure(

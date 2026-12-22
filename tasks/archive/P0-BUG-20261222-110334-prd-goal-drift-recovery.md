@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：无，可独立开工。以 §8 Delivery Dependencies 为准。
 
-> ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
 
 ## Feature Overview (功能一览)
 
@@ -175,11 +175,11 @@
 
 ### Architecture Acceptance
 
-- [ ] 复用内置 PRD 路径，未引入并行调度或新的全局门禁。
+- [x] 复用内置 PRD 路径，未引入并行调度或新的全局门禁。
 
 ### Dependency Acceptance
 
-- [ ] 现有主线可以独立验证，已核对相关任务的复用点和接口变化。
+- [x] 现有主线可以独立验证，已核对相关任务的复用点和接口变化。
 
 ### Behavior Acceptance
 
@@ -190,15 +190,15 @@
 
 ### Documentation Acceptance
 
-- [ ] 恢复指南和导航已核对，示例说明失败摘要及接管动作。
+- [x] 恢复指南和导航已核对，示例说明失败摘要及接管动作。
 
 ### Validation Acceptance
 
-- [ ] 四组真实入口回放及负控有可复核证据，独立 verifier 通过。
+- [~] 四组真实入口回放及负控有可复核证据，独立 verifier 通过。— runner-owned gate: 独立 verifier 在归档检查之后执行；当前 RV 回放证据仍未完成。
 
 ### Delivery Readiness
 
-- [ ] 完成 §13 最终对账、证据呈递及状态核对，按实际结果归档。
+- [~] 完成 §13 最终对账、证据呈递及状态核对，按实际结果归档。— runner-owned gate: 最终归档由 runner 执行；RV 证据及 verifier 结果待后续 runner 门禁完成。
 
 ## 10. Functional Requirements
 
@@ -223,14 +223,26 @@
 
 ### Final Reconciliation
 
-- Implementation: 未开工
-- Validation: 待执行 §7.6
-- Deviations: 待对照最终实现
-- Validation blocker: 尚未验证
-- Validation follow-up: 交付时更新
+- Implementation: 已实现跨轮脱敏失败上下文和 PRD 基线/当前内容并列诊断；沿用现有恢复预算与门禁。
+- Validation: targeted 82 passed；`just lint --repo` passed（含 `just test` 181 passed / 398 deselected）；`uv run mkdocs build --strict` passed。§7.6 rv-1 至 rv-4 真实入口回放未完成。
+- Deviations: 未创建隔离真实入口回放环境，未生成 rv-1 至 rv-4、Console 截图或独立 verifier 报告；未声称完成这些行为验收。
+- Validation blocker: 当前 worktree 没有 §7.6 所需的隔离 GitHub transport fake、受控执行器与 Console 回放 fixture，四组真实入口回放和独立 verifier 证据未收集。
+- Validation follow-up: runner/接手者需按 §7.6 在隔离 HOME、临时 Git/bare remote、fake GitHub 与受控执行器下运行四组回放，保存逐轮输出、Console 真实入口截图及 manifest，再由独立 verifier 检查最终树。
 
 ## Change Log
 
 ### 2026-12-22 创建任务
+- Type: scope
+- Before: 未有本 PRD。
+- After: 根据脱敏失败回放定义恢复、收尾和交接要求，明确与通用工作流任务的分工。
+- Reason: 记录任务范围的来源。
+- Impact: 建立本 PRD 的原始需求基线。
+- Review: 已记录；原始需求由 Human-Confirmed 项保留给用户确认。
 
-根据脱敏失败回放定义恢复、收尾和交接要求，明确与通用工作流任务的分工。
+### 2026-12-22 验证状态与恢复基线更新
+- Type: evidence
+- Before: 恢复诊断未并列认领时 PRD 与当前 PRD，追加执行主要引用末轮失败。
+- After: 实现阶段补充认领时 PRD 快照与当前 PRD 的并列诊断，以及跨轮脱敏失败上下文；记录 targeted 检查结果，rv-1 至 rv-4 保持未勾选。
+- Reason: 纠正目标/验收责任随失败类型变化而丢失的问题，同时如实区分已运行检查与尚未完成的真实入口回放。
+- Impact: 保留原验收范围；真实回放、Console 截图和独立 verifier 证据仍待完成，验收状态为验证阻塞。
+- Review: 实现与针对性测试已核对；真实入口回放和独立 verifier 尚未完成。

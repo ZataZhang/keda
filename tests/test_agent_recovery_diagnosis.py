@@ -82,6 +82,7 @@ def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypat
         assert graph.nodes[0].parameters["instructions"] in prompt
         assert "核对独立场景记录" in prompt
         assert "Dashboard" in prompt
+        assert "尝试 1 · verification" in prompt
         assert all(key in prompt for key in diagnosis.RECOVERY_FIELDS)
         assert all(value in prompt for value in diagnosis.RECOVERY_ACTIONS)
         payload = dict(
@@ -102,6 +103,55 @@ def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypat
     assert observed[0]["profile"] == "generate"
     assert observed[0]["invocation_phase"] == "supervisor"
     assert observed[0]["timeout_seconds"] > 0
+
+
+def test_diagnosis_distinguishes_claim_prd_baseline_from_current_prd(request_context, monkeypatch):
+    """诊断并列认领快照与当前 PRD；缺少快照时不从当前清单臆造。"""
+    prd_relative = "tasks/pending/recovery.md"
+    prd_path = request_context.worktree_path / prd_relative
+    prd_path.parent.mkdir(parents=True)
+    prd_path.write_text("## Acceptance Checklist\n- [ ] original delivery", encoding="utf-8")
+    request_context = replace(
+        request_context,
+        issue=replace(request_context.issue, body=f"PRD path: `{prd_relative}`"),
+        recovery_prd_baseline="## Acceptance Checklist\n- [ ] original delivery",
+    )
+    from backend.core.use_cases import workflow_bound_steps
+
+    monkeypatch.setattr(workflow_bound_steps, "run_bound_steps", lambda *_args, **kwargs: None)
+    monkeypatch.setattr(
+        diagnosis, "resolve_profile_spec", lambda *_: AgentProfileSpec(read_only_enforced=True)
+    )
+    observed = []
+
+    def respond(_agent, prompt, *_args, **_kwargs):
+        observed.append(prompt)
+        return CommandResult(
+            ("supervisor",),
+            0,
+            json.dumps(
+                {
+                    "action": "continue",
+                    "reason": "evidence",
+                    "evidence": "prd",
+                    "next_action": "implement remaining",
+                }
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(invocation, "run_agent_with_prompt", respond)
+    decision = diagnosis._run_readonly_diagnosis(request_context, _failure(), "review goals")
+    assert decision.action == "continue"
+    assert_prd_prompt(observed[0])
+
+
+def assert_prd_prompt(instructions):
+    """断言诊断上下文保留原始责任、当前状态和未知语义。"""
+    assert "认领时 PRD 基线" in instructions
+    assert "- [ ] original delivery" in instructions
+    assert "当前 PRD" in instructions
+    return diagnosis.RecoveryDecision("continue", "evidence", "prd", "implement remaining")
 
 
 @pytest.mark.parametrize(
@@ -185,6 +235,8 @@ def test_continue_is_one_attempt_with_original_gates(request_context, monkeypatc
     assert requests[-1].prompt_override.count("repair login assertion") == 1
     assert requests[-1].resume_session_id is None
     assert "Dashboard" in requests[-1].prompt_override
+    assert "历次尝试摘要" in requests[-1].prompt_override
+    assert "尝试 1 · verification" in requests[-1].prompt_override
 
 
 @pytest.mark.parametrize("has_record", [True, False])
