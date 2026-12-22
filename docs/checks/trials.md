@@ -81,3 +81,7 @@ uv run kc eval replay --suite recovery-behavior \
 ```bash
 uv run pytest -o addopts= -q tests/test_agent_runner_closed_noop.py::test_no_output_follows_frozen_edge tests/test_rv_timeout_progress.py::test_real_validation_timeout_progress tests/test_agent_recovery_diagnosis.py::test_diagnosis_request_and_decoder_share_contract
 ```
+
+## RECOVERY-004
+
+已发布 PRD 续跑 · 选中 · 复现了首次执行的材料核对误拦截待办修改和已提交归档。通过 `uv run pytest -o addopts='' -q tests/test_issue_prd_resume.py` 在隔离 Git 仓库回放，核对原工作树、暂存状态、任务归属及其他发布材料。未调用外部模型或修改远端任务。
