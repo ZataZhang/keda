@@ -91,6 +91,17 @@
 CI 的 `ci.yml` 与手动触发的归档 workflow `cd.yml` 都会运行测试，因而应在测试前安装同一版本的 `just`：
 部分 guard test 会启动真实 Justfile recipe，仅有 Python 依赖的 runner 环境无法运行这些用例。
 
+### 迭代时的快速回归
+
+可用 `just test-core` 快速检查 CLI 退出码、模型预设、工作流选择和调用追踪。它读取
+`tests/core_set.txt`，通过共享的 `working_tree_test_plan` 加入本次新增或修改的测试文件
+和预算内的源码映射。映射默认按估算串行 10 秒选取，超出预算的文件会列出，可用
+`just test-changed` 补跑。改动的测试文件不受预算限制，实际墙钟时间也受机器负载影响。
+
+快速档用 `--no-testmon` 直接运行所选文件，避免二次筛选，不写 lint 或测试通过标记。
+普通交付仍用 `just test` 和相关专项验证。Keda 的默认档依靠 testmon，保留已预热的依赖关系，
+不混用模板的 xdist 并行参数。共享脚本、子进程入口和前端改动还需单独验证。
+
 优先使用仓库现有命令：
 
 - `just test`
@@ -277,7 +288,7 @@ HTML 报告仍固定在 `tests/playwright-e2e/playwright-report/`，可用 `just
 
 - 日常迭代先跑 `just lint`，确认 staged 变更与真实 pre-commit hook 一致。
 - 涉及复用边界、架构、AI 规范入口或重复风险时补跑 `just lint --reuse`。
-- 最终交付、PRD 归档或合并前跑 `just lint --repo`；若无法运行总入口，至少跑 `just lint --full`、`just lint --reuse`、`just test` 和受影响文档的 `uv run mkdocs build --strict`。
+- 普通本地交付运行 `just test` 和相关专项验证。文档受影响时运行 `uv run mkdocs build --strict`。PRD 归档、合并前或明确需要完整仓库检查时运行 `just lint --repo`。
 
 ## AI 实现后的验证证据
 

@@ -25,7 +25,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Badge } from "@/components/ui/badge";
 import { formatLifecycleDuration } from "@/components/backlog/prd-lifecycle-format";
-import type { RuntimeTaskEntry, RuntimeTaskStatus } from "@/lib/api/types";
+import type { RuntimeTaskEntry } from "@/lib/api/types";
 import { ExternalLinkPill } from "./external-link-pill";
 import { FilterRecovery, TaskShortcuts, useTaskFit } from "./task-tools";
 import { cn, formatLocalDateTime } from "@/lib/utils";
@@ -37,7 +37,7 @@ import {
 } from "@/lib/runtime-task";
 
 import { RuntimeTaskDependencies, RuntimeTaskDependencyPolicy } from "./runtime-task-dependencies";
-import { STATUS_PRESENTATION, runtimeStatusPresentation } from "./runtime-task-presentation";
+import { displayCounts, displayStatus, STATUS_PRESENTATION, runtimeStatusPresentation, type TaskDisplayStatus } from "./runtime-task-presentation";
 export { runtimeStatusPresentation } from "./runtime-task-presentation";
 
 import { useRuntimeColumnWidths } from "./runtime-column-widths";
@@ -46,7 +46,8 @@ import { RuntimeTaskHumanReviewPage } from "./runtime-task-evidence-page";
 import { runtimePhaseLabel } from "./runtime-task-phase";
 
 /** 状态列筛选选项：``all`` 加上后端可能给出的每个分桶。 */
-const STATUS_FILTERS: RuntimeTaskStatus[] = [
+const STATUS_FILTERS: TaskDisplayStatus[] = [
+  "taken_over",
   "running",
   "deferred",
   "blocked",
@@ -163,7 +164,7 @@ export function RuntimeTaskList({
   restorePane,
 }: RuntimeTaskListProps) {
   const input = useRef<HTMLInputElement>(null);
-  const [statusFilter, setStatusFilter] = useState<RuntimeTaskStatus | "all" | "active">("active");
+  const [statusFilter, setStatusFilter] = useState<TaskDisplayStatus | "all" | "active">("active");
   const [originFilter, setOriginFilter] = useState<"all" | ReturnType<typeof runtimeTaskOrigin>>("all");
   const [query, setQuery] = useState("");
   const [sortState, setSortState] = useState<{
@@ -212,20 +213,14 @@ export function RuntimeTaskList({
   const tableMinWidth =
     24 + tableColumnWidths.reduce((sum, width) => sum + width, 0) + (groups.length - 1) * 8;
 
-  const counts = useMemo(() => {
-    const bucket: Record<string, number> = {};
-    for (const task of tasks) {
-      bucket[task.status] = (bucket[task.status] ?? 0) + 1;
-    }
-    return bucket;
-  }, [tasks]);
+  const counts = useMemo(() => displayCounts(tasks), [tasks]);
 
   const statusMatchedTasks = useMemo(() => {
     return tasks.filter((task) => {
       if (statusFilter === "active") {
         return isActiveRuntimeTask(task);
       }
-      return statusFilter === "all" || task.status === statusFilter;
+      return statusFilter === "all" || displayStatus(task) === statusFilter;
     });
   }, [tasks, statusFilter]);
 
@@ -246,10 +241,10 @@ export function RuntimeTaskList({
     });
     // 状态升序沿用后端的状态优先级与同状态内的新近度；倒序只反转分组。
     if (sortState.field === "status" && sortState.direction === "asc") return filteredTasks;
-    const statusOrder = new Map(statusMatchedTasks.map((task, index) => [task.status, index]));
+    const statusOrder = new Map(statusMatchedTasks.map((task, index) => [displayStatus(task), index]));
     const orderedTasks = [...filteredTasks].sort((leftTask, rightTask) => {
       const values = {
-        status: statusOrder.get(leftTask.status)! - statusOrder.get(rightTask.status)!,
+        status: statusOrder.get(displayStatus(leftTask))! - statusOrder.get(displayStatus(rightTask))!,
         origin: runtimeTaskOrigin(leftTask).localeCompare(runtimeTaskOrigin(rightTask)),
         title: (leftTask.issue_title ?? "").localeCompare(rightTask.issue_title ?? ""),
         time: runtimeTaskTime(leftTask).localeCompare(runtimeTaskTime(rightTask)),
@@ -265,7 +260,7 @@ export function RuntimeTaskList({
     if (!compact || sortState.field !== "status") return { visibleTasks: sortedTasks, headings };
     const buckets = new Map<string, RuntimeTaskEntry[]>();
     for (const task of sortedTasks) {
-      const label = runtimeStatusPresentation(task.status, task.waiting_reason).label;
+      const label = runtimeStatusPresentation(displayStatus(task), task.waiting_reason).label;
       const bucket = buckets.get(label);
       if (bucket) bucket.push(task);
       else buckets.set(label, [task]);
@@ -695,7 +690,7 @@ function RuntimeTaskRow({
   query: string;
   relatedTasks: RuntimeTaskEntry[];
 }) {
-  const presentation = runtimeStatusPresentation(task.status, task.waiting_reason);
+  const presentation = runtimeStatusPresentation(displayStatus(task), task.waiting_reason);
   const loopId = extractLoopId(task.labels);
   const originLabel = loopId ? `Loop · ${loopId}` : runtimeTaskOrigin(task);
   const identity = `${task.repo_display_name ?? task.repo_id}#${task.issue_number}`;

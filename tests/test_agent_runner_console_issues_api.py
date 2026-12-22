@@ -218,3 +218,23 @@ def test_create_issue_from_prompt_rejects_unsynced_issue_type(issues_environment
     assert not [c for c in issues_environment["client"].calls if c["method"] == "create_issue"]
     audit = issues_environment["store"].audits[-1]
     assert (audit.action, audit.result) == ("create_issue_from_prompt", "rejected")
+
+
+def test_human_control_preserves_execution_labels_and_audits(issues_environment) -> None:
+    """从真实标签路由接管、拒绝重复操作并交还，同步保留原失败和授权标签。"""
+    github = issues_environment["client"]
+    original = ("agent/failed", "auto-merge")
+    github.set_issue_labels(13, original)
+    url = f"{PREFIX}/repositories/{REPO_ID}/issues/13/labels"
+    take = {"add": ["human/taken-over"], "remove": []}
+    response = client.put(url, json=take)
+    assert response.status_code == 200, response.text
+    assert set(response.json()["labels"]) == {*original, "human/taken-over"}
+    assert client.put(url, json=take).status_code == 400
+    returned = client.put(url, json={"add": [], "remove": take["add"]})
+    assert set(returned.json()["labels"]) == set(original)
+    assert [(entry.action, entry.result) for entry in issues_environment["store"].audits] == [
+        ("take_over_issue", "accepted"),
+        ("take_over_issue", "rejected"),
+        ("return_issue", "accepted"),
+    ]

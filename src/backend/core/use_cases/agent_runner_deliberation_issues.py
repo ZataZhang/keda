@@ -17,6 +17,7 @@ relabels or generates the PRD itself.
 from __future__ import annotations
 
 import logging
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.workflow import WorkflowIssueActiveError
 from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
 import time
@@ -229,7 +230,8 @@ def process_deliberation_issues(
         for issue in github_client.list_issues_by_label(
             config.labels.deliberate, limit=max_issues, state="open"
         )
-        if issue_matches_claim_authors(issue, config, github_client=github_client)
+        if not is_human_controlled(issue.labels)
+        and issue_matches_claim_authors(issue, config, github_client=github_client)
     ]
     if not issues:
         return

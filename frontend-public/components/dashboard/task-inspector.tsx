@@ -18,7 +18,7 @@ import { PrdIssueOutputView } from "@/components/backlog/prd-issue-output-view"
 import { RecoveryDetails, recoverySummary } from "./recovery-summary"
 import { IssueExecutions } from "./issue-executions"
 import { runtimePhaseLabel } from "./runtime-task-phase"
-import { runtimeStatusPresentation } from "./runtime-task-presentation"
+import { displayStatus, runtimeStatusPresentation } from "./runtime-task-presentation"
 import { RuntimeTaskHumanReviewPage } from "./runtime-task-evidence-page"
 import { evidenceVideoUrl, runtimeTaskKey } from "./runtime-task-list"
 import { useTaskInvocations } from "./runtime-task-run"
@@ -234,6 +234,7 @@ export function TaskInspector({
 }) {
   const invocation = timelineTarget?.invocation
   const status = runtimeStatusPresentation(task.status, task.waiting_reason)
+  const held = displayStatus(task) === "taken_over"
   const historical = task.status !== "running" || Boolean(task.finished_at || task.last_outcome)
   const queued = isQueuedRuntimeTask(task)
   const recovery = !task.blocking_reason && !task.sync_error && recoverySummary(task)
@@ -250,7 +251,8 @@ export function TaskInspector({
       data-testid={panel === "状态与操作" ? undefined : "runtime-task-detail"}
     >
       <header className="space-y-3">
-        <Badge variant={status.variant}>{status.label}</Badge>
+        {held && <Badge variant="review">人工已接管</Badge>}
+        <Badge variant={status.variant}>{held && "原状态 · "}{status.label}</Badge>
         <h2 className="text-xl leading-snug font-semibold break-words xl:text-2xl">
           {task.issue_title || runtimeTaskKey(task)}
         </h2>
@@ -348,7 +350,7 @@ export function TaskInspector({
             <div className="space-y-2 border-t pt-4 text-sm">
               <p className="flex items-center gap-2 font-medium">
                 {task.status === "completed" && <CheckCircle2 className="size-4 text-emerald-600" />}
-                {problem ? "需要关注" : status.label}
+                {held ? "接管前的执行情况" : problem ? "需要关注" : status.label}
               </p>
               {recovery ? (
                 <RecoveryDetails summary={recovery} />

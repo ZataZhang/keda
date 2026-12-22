@@ -180,6 +180,37 @@ async function mockBoardApi(
 }
 
 test.describe('runtime board (mocked API)', () => {
+  test('人工接管保留失败状态，交还后回到失败筛选', async ({ page }) => {
+    await mockBoardApi(page)
+    let labels = [...FAILED_TASK.labels]
+    await page.route(TASKS_ENDPOINT + '*', route =>
+      route.fulfill({ json: tasksPayload({ tasks: [{ ...FAILED_TASK, labels }] }) }))
+    await page.route('**/repositories/keda-main/issues/19/labels', route => {
+      const { add, remove } = route.request().postDataJSON()
+      labels = [...labels.filter(label => !remove.includes(label)), ...add]
+      return route.fulfill({ json: { labels } })
+    })
+    await page.route('**/repositories/keda-main/issues/19/refresh', route => route.fulfill({ json: {} }))
+    page.on('dialog', dialog => dialog.accept())
+    await page.goto('/app/dashboard')
+    const row = page.getByTestId('runtime-task-row-keda-main-19')
+    const filter = page.getByTestId('runtime-status-filter')
+    await row.getByText('Broken Issue').click()
+    await page.getByRole('button', { name: '人工接管', exact: true }).click()
+    await expect(page.getByText('原状态 · 失败')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await filter.selectOption('taken_over')
+    await expect(row).toContainText('人工已接管')
+    await expect(filter.locator('option[value=failed]')).toContainText('0')
+    await row.getByText('Broken Issue').click()
+    await page.getByRole('button', { name: '交还 Keda', exact: true }).click()
+    await expect(page.getByRole('button', { name: '人工接管', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await filter.selectOption('failed')
+    await expect(row).toContainText('失败')
+    expect(labels).toEqual(['agent/failed'])
+  })
+
   test('desktop sidebar stays visible while the long task list scrolls', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 })
     const longTasks = Array.from({ length: 40 }, (_, index) => ({

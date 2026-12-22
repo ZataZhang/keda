@@ -92,7 +92,7 @@ kc workflow show video-pipeline --repo .
 
 ### 完成证据检查
 
-`tool.completion_check` 只读取证据，不调用 Agent、不修改上游产物，也不自行决定返工。它必须与一个已经执行的生产节点连接，并通过 `baseline_ref` 输入显式引用该节点的同名输出。`tool.command` 会在生产命令执行前保存 HEAD、生产者执行标识和每个 `expected_outputs` 文件的 SHA-256；检查未声明在 `expected_outputs` 中的文件会因缺少基线而进入待对账，不会拿检查时的现场冒充起点。
+`tool.completion_check` 只读取证据，不调用 Agent、不修改上游产物，也不自行决定返工。它必须与一个已经执行的生产节点连接，并通过 `baseline_ref` 输入显式引用该节点的同名输出。`tool.command` 会在生产命令执行前保存 HEAD、生产者执行标识和每个 `expected_outputs` 文件的 SHA-256；`changed` / `changed_nonempty` 检查未声明在 `expected_outputs` 中的文件会因缺少基线而进入待对账，不会拿检查时的现场冒充起点。`exists` / `nonempty` 不依赖文件摘要基线。路径会先归一化，因此 `./report.md` 与 `report.md` 指向同一条件。
 
 ```json
 {
@@ -138,7 +138,7 @@ kc workflow show video-pipeline --repo .
 }
 ```
 
-注册表最多 64 项；`argv` 不使用 shell，也不支持输入占位符或 Agent 文本拼接。`cwd` 必须位于仓库内，超时为 1–300 秒，额外环境变量仍需白名单。本节点只接受 `read_only = true` 的命令，可能写文件的检查不属于此公开能力；不要通过命名命令绕过这一边界。
+注册表最多 64 项；`argv` 不使用 shell，也不支持输入占位符或 Agent 文本拼接。`cwd` 必须位于仓库内，超时为 1–300 秒，额外环境变量仍需白名单。本节点只接受 `read_only = true` 的命令，并始终在临时工作副本中执行：副本包含当前普通文件，保留空目录，排除 Git 元数据（包括工作树的 `.git` 指针文件）、`.kc-worktrees`、`.agent-runner`、依赖与构建产物、`.env*` 和符号链接，检查结束后销毁。命令在副本工作目录中的写入不会进入上游；临时副本不提供操作系统级沙箱，仍须信任并审查命令，避免通过绝对路径写入外部文件。可执行文件无法启动或副本不可用时，该条件为 `unknown`，并保留逐项输出。
 
 检查输出保存在节点的 `outputs.completion`，包含 `verdict`、逐项 `checks`、未满足项 `gaps` 和原样保留的 `baseline_ref`。每项记录条件 ID、状态、来源和脱敏摘要。优先级为 `unknown > blocked > incomplete > complete`，全部条件完整才进入 `success` 连线：
 

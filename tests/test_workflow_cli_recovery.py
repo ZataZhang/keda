@@ -345,7 +345,7 @@ def test_issue_bound_resume_keeps_authentication_and_heartbeat(
     from backend.core.use_cases import agent_runner_factory
 
     calls: list[object] = []
-    issue = object()
+    issue = SimpleNamespace(labels=("human/taken-over",))
     saved_run = SimpleNamespace(run_id="run", repository_id="repo", issue_number=42)
     store = SimpleNamespace(get_run=lambda run_id: saved_run)
     client = SimpleNamespace(get_issue=lambda number: calls.append(("issue", number)) or issue)
@@ -378,6 +378,11 @@ def test_issue_bound_resume_keeps_authentication_and_heartbeat(
         ),
     )
     monkeypatch.setattr(workflow, "workflow_run_payload", lambda store, run: {"run": run})
+    with pytest.raises(workflow.CliError, match="人工接管"):
+        workflow._resume_persisted_workflow_run(context, repository)
+    assert calls == ["init", "auth", ("issue", 42)]
+    calls.clear()
+    issue.labels = ()
     workflow._resume_persisted_workflow_run(context, repository)
     assert calls[:3] == ["init", "auth", ("issue", 42)]
     assert calls[3]["issue"] is issue

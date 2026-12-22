@@ -195,6 +195,30 @@ def _read_record(record_path: Path) -> dict[str, str] | None:
     return record
 
 
+def has_issue_workspace_binding(worktree_path: Path, issue: IssueSummary, branch: str) -> bool:
+    """核对工作树和 Git 元数据中已有的双向绑定，排除只有 PRD 链接的首次执行。
+
+    Args:
+        worktree_path: 当前任务工作树。
+        issue: 本次认领的任务。
+        branch: 发布标记指定的任务分支。
+
+    Returns:
+        两处归属记录是否都指向当前任务及其发布分支。
+    """
+    identity = issue_workspace_identity(issue)
+    if identity is None or branch not in issue_branch_candidates(issue):
+        return False
+    expected = {"issue_url": identity.issue_url, "branch": branch}
+    return all(
+        _read_record(record_path) == expected
+        for record_path in (
+            worktree_path / _WORKSPACE_RECORD,
+            _binding_path(worktree_path, identity),
+        )
+    )
+
+
 def validate_issue_workspace(
     worktree_path: Path, issue: IssueSummary, *, allow_unbound: bool = False
 ) -> None:

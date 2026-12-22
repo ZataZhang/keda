@@ -7,6 +7,7 @@ from contextlib import contextmanager, nullcontext
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.models.agent_runner import FindingDetail, AppConfig, IssueSummary
 from backend.core.use_cases.agent_runner_agent_selection import resolve_supervisor_agent
 from backend.core.use_cases.agent_runner_events import needs_ci_recheck, parse_latest_event_marker
@@ -130,6 +131,7 @@ class WorkflowSupervisionMixin:
                 raise WorkflowOutcomeUnknownError("人工交接前 PR 提交或检查状态已变化。")
             if (
                 current.state.lower() != "open"
+                or is_human_controlled(current.labels)
                 or config.labels.supervising not in current.labels
                 or autopilot_hold_blocks(repo_id=runtime.repository_id, issue_number=issue.number)
             ):
