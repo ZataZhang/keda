@@ -196,6 +196,49 @@ def test_time_token_and_turn_limits_stop_another_invocation() -> None:
     assert limited_turn.stop_reasons == ("max_turns",)
 
 
+def test_prior_goal_usage_only_consumes_run_level_token_budget() -> None:
+    """前一 Goal 的用量只计入运行总额度，不占用后一 Goal 的本地额度。"""
+
+    def context_with_prior_tokens(
+        run_budget: WorkflowRunBudget | None,
+    ) -> GoalBudgetContext:
+        context = _goal_context(
+            goal=WorkflowGoal(
+                objective="写周报", expected_outputs=("weekly.md",), token_budget=100
+            ),
+            run_budget=run_budget,
+        )
+        previous_execution = context.execution.model_copy(
+            update={
+                "execution_id": "previous-execution",
+                "outputs": {"goal": {"turn_count": 1, "usage": {"total_tokens": 100}}},
+            }
+        )
+        return GoalBudgetContext(
+            context.run,
+            context.node,
+            context.execution,
+            context.ownership_version,
+            (previous_execution,),
+        )
+
+    local_context = context_with_prior_tokens(None)
+    local_turn = record_goal_turn(
+        local_context,
+        initialize_goal_checkpoint(local_context),
+        _observation("local-first-turn", total_tokens=0),
+    )
+    assert local_turn.can_continue
+
+    run_context = context_with_prior_tokens(WorkflowRunBudget(tokens=100))
+    run_turn = record_goal_turn(
+        run_context,
+        initialize_goal_checkpoint(run_context),
+        _observation("run-first-turn", total_tokens=0),
+    )
+    assert run_turn.stop_reasons == ("tokens",)
+
+
 def test_duplicate_cumulative_usage_and_restart_preserve_high_water() -> None:
     """同一事件与相同累计值不重复扣减，重启后的更新保留期限和高水位。"""
     context = _goal_context()

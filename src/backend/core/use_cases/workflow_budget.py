@@ -264,15 +264,18 @@ def _limit_reasons(
     )
     prior_tokens, prior_turns = _prior_goal_totals(context)
     current_turns = int(checkpoint.get("turn_count", 0))
-    token_limits = [goal.token_budget]
-    if context.run.frozen_definition.run_budget is not None:
-        token_limits.append(context.run.frozen_definition.run_budget.tokens)
-    active_token_limits = [limit for limit in token_limits if limit is not None]
-    if active_token_limits and current_tokens + prior_tokens >= min(active_token_limits):
+    if goal.token_budget is not None and current_tokens >= goal.token_budget:
         reasons.append("tokens")
+    run_budget = context.run.frozen_definition.run_budget
+    if (
+        run_budget is not None
+        and run_budget.tokens is not None
+        and current_tokens + prior_tokens >= run_budget.tokens
+    ):
+        if "tokens" not in reasons:
+            reasons.append("tokens")
     if current_turns >= goal.max_turns:
         reasons.append("max_turns")
-    run_budget = context.run.frozen_definition.run_budget
     if (
         run_budget is not None
         and run_budget.max_turns is not None

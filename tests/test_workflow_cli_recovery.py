@@ -124,7 +124,11 @@ def test_late_writer_alive_blocks_replay_until_group_settles(workflow_cli: _Work
         "if marker.exists():\n"
         "    marker.unlink()\n"
         "    os.kill(os.getppid(), signal.SIGKILL)\n"
-        "    time.sleep(2)\n"
+        "Path('writer-waiting').write_text(str(os.getpid()), encoding='utf-8')\n"
+        "deadline = time.monotonic() + 20\n"
+        "while not Path('allow-write').exists():\n"
+        "    assert time.monotonic() < deadline, 'writer release timed out'\n"
+        "    time.sleep(0.05)\n"
         "entries = json.loads(ledger.read_text(encoding='utf-8')) if ledger.exists() else []\n"
         "entries.append({'operation_id': operation_id, 'writer_pid': os.getpid()})\n"
         "ledger.write_text(json.dumps(entries), encoding='utf-8')\n",
@@ -183,6 +187,11 @@ def test_late_writer_alive_blocks_replay_until_group_settles(workflow_cli: _Work
     crashed.wait(timeout=30)
     assert crashed.returncode != 0
     run_id = json.loads(workflow_cli.call("runs", "--standalone").stdout)["runs"][0]["run_id"]
+    writer_waiting = workflow_cli.repository / "writer-waiting"
+    wait_deadline = time.monotonic() + 10
+    while not writer_waiting.exists():
+        assert time.monotonic() < wait_deadline, "旧写入进程未进入等待点"
+        time.sleep(0.05)
 
     refused = workflow_cli.call("resume", "--run", run_id)
 
@@ -191,6 +200,7 @@ def test_late_writer_alive_blocks_replay_until_group_settles(workflow_cli: _Work
     assert refused_show["run"]["state"] == "needs_reconciliation"
     assert not ledger.exists() or json.loads(ledger.read_text(encoding="utf-8")) == []
     assert not successor.exists()
+    (workflow_cli.repository / "allow-write").write_text("1", encoding="utf-8")
 
     settled_deadline = time.monotonic() + 20
     while True:
@@ -730,6 +740,76 @@ def test_cli_goal_second_turn_delivers_and_preserves_usage(workflow_cli: _Workfl
     assert goal["last_attempt_id"] == persisted["attempts"][-1]["attempt_id"]
     assert json.loads((workflow_cli.repository / "goal-calls.txt").read_text(encoding="utf-8")) == 2
     assert "真实来源" in (workflow_cli.repository / "weekly.md").read_text(encoding="utf-8")
+
+
+def test_cli_connected_goals_have_independent_local_token_budgets(
+    workflow_cli: _WorkflowCli,
+) -> None:
+    """两个串联 Goal 各自获得本地 token 额度，前置用量只进入运行总量。"""
+    agent_script = workflow_cli.repository / "two_goal_fixture.py"
+    agent_script.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "counter = Path('goal-calls.txt')\n"
+        "call_count = int(counter.read_text(encoding='utf-8')) + 1 if counter.exists() else 1\n"
+        "counter.write_text(str(call_count), encoding='utf-8')\n"
+        "prompt = sys.argv[-1]\n"
+        "if 'first.md' in prompt:\n"
+        "    Path('first.md').write_text('first complete', encoding='utf-8')\n"
+        "if 'second.md' in prompt:\n"
+        "    Path('second.md').write_text('second complete', encoding='utf-8')\n"
+        "print(json.dumps({'type': 'result', 'session_id': f'session-{call_count}', "
+        "'usage': {'input_tokens': 90, 'output_tokens': 10}}))\n"
+        "print('KC_RESULT: success')\n",
+        encoding="utf-8",
+    )
+    with workflow_cli.config.open("a", encoding="utf-8") as config_file:
+        config_file.write(
+            "\n[agent_runner.agents.fixture]\n"
+            f"bin = {json.dumps(sys.executable)}\n"
+            'label = "agent/fixture"\n'
+            "[agent_runner.agents.fixture.profiles.run]\n"
+            f"args = [{json.dumps(str(agent_script))}]\n"
+            'prompt_delivery = "argv_tail"\noutput_protocol = "plain"\n'
+        )
+    goal_nodes = [
+        {
+            "id": node_id,
+            "name": node_id,
+            "kind": "agent",
+            "capability": "agent.lifecycle",
+            "parameters": {
+                "role": "implementation",
+                "agent": "fixture",
+                "goal": {
+                    "objective": f"complete {node_id}.md",
+                    "expected_outputs": [f"{node_id}.md"],
+                    "max_turns": 2,
+                    "token_budget": 100,
+                },
+            },
+        }
+        for node_id in ("first", "second")
+    ]
+    workflow_cli.apply(
+        "two-goal-local-budgets",
+        goal_nodes,
+        [{"source": "first", "on_result": "success", "target": "second"}],
+    )
+
+    completed = workflow_cli.call("run", "two-goal-local-budgets")
+
+    assert completed.returncode == 0, completed.stderr
+    run_id = json.loads(completed.stdout)["run"]["run_id"]
+    persisted = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    assert persisted["run"]["state"] == "succeeded"
+    assert [execution["state"] for execution in persisted["executions"]] == [
+        "succeeded",
+        "succeeded",
+    ]
+    assert (workflow_cli.repository / "goal-calls.txt").read_text(encoding="utf-8") == "2"
+    assert (workflow_cli.repository / "first.md").is_file()
+    assert (workflow_cli.repository / "second.md").is_file()
 
 
 def test_cli_goal_deadline_expiry_preserves_gap_without_new_attempt(
