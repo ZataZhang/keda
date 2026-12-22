@@ -28,6 +28,34 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
     custom_instructions = context.node.parameters.get("instructions", "")
     explicit_prompt = context.inputs.get("prompt", "")
     content_target = context.node.parameters.get("content_target")
+    raw_goal = context.node.parameters.get("goal")
+    goal_instruction = ""
+    if isinstance(raw_goal, dict):
+        goal_checkpoint = (context.execution.checkpoint or {}).get("goal_budget", {})
+        previous_gaps = (
+            goal_checkpoint.get("last_gaps", []) if isinstance(goal_checkpoint, dict) else []
+        )
+        goal_instruction = (
+            "本轮 Goal："
+            + json.dumps(
+                {
+                    "objective": raw_goal.get("objective"),
+                    "expected_outputs": raw_goal.get("expected_outputs", []),
+                    "checks": raw_goal.get("checks", []),
+                    "turn": context.attempt_index,
+                    "previous_gaps": previous_gaps,
+                    "allowed_actions": "仅在当前工作树读取并写入完成目标所需的普通文件",
+                    "remaining_turns": max(
+                        0,
+                        int(raw_goal.get("max_turns", 4)) - context.attempt_index + 1,
+                    ),
+                    "remaining_token_budget": raw_goal.get("token_budget", 90000),
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            + "\n必须产生可由声明条件核对的变化；只报告计划或声明完成不等于完成。"
+        )
     input_context = json.dumps(context.inputs, ensure_ascii=False, sort_keys=True, indent=2)
     trigger_context = (
         json.dumps(context.run.trigger_inputs, ensure_ascii=False, sort_keys=True, indent=2)
@@ -70,7 +98,35 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
             f"节点指令：\n{custom_instructions}",
             f"显式输入提示：\n{explicit_prompt}",
             f"已绑定输入与上游结果：\n{input_context}",
+            goal_instruction,
             "按照节点角色执行。只读审核节点不得修改文件；写入节点通过 .agent-runner/commit-request.json 请求提交，不要直接 git commit。",
             output_protocol,
+        )
+    )
+
+
+def build_workflow_goal_continuation_prompt(context: WorkflowExecutionContext) -> str:
+    """托管续传只发送当前缺口与剩余预算，不重复首轮材料。"""
+    raw_goal = context.node.parameters.get("goal", {})
+    checkpoint = (context.execution.checkpoint or {}).get("goal_budget", {})
+    usage = checkpoint.get("usage", {}) if isinstance(checkpoint, dict) else {}
+    used_tokens = usage.get("total_tokens", 0) if isinstance(usage, dict) else 0
+    remaining_budget = {
+        "turns": max(
+            0,
+            int(raw_goal.get("max_turns", 4)) - int(checkpoint.get("turn_count", 0)),
+        ),
+        "tokens": max(0, int(raw_goal.get("token_budget", 90000)) - int(used_tokens)),
+        "deadline": checkpoint.get("deadline"),
+    }
+    gaps = checkpoint.get("last_gaps", []) if isinstance(checkpoint, dict) else []
+    return (
+        "同一会话继续。首轮目标和材料已在会话中，不要重复已完成操作。"
+        "仅补齐下列完成证据缺口，完成后读回核对并回复 KC_RESULT: success；"
+        "无法安全完成时回复 KC_RESULT: needs_human。\n"
+        + json.dumps(
+            {"gaps": gaps, "remaining_budget": remaining_budget},
+            ensure_ascii=False,
+            sort_keys=True,
         )
     )

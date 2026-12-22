@@ -1,14 +1,28 @@
 # Agent 节点的 Goal 模式
 
-自定义工作流里的某个 Codex 节点经常只报告进度、留下未完成的文件时，可以在这个节点上设置 `parameters.goal`。Codex 会在同一线程里继续工作。上游节点不必重跑。省略整个 `goal` 字段就保持原有单次执行方式。
+自定义工作流的可写 `agent.lifecycle` 节点可以设置 `parameters.goal`，让一次节点激活在真实交付不完整时继续工作。上游节点不会因此重跑。省略整个 `goal` 字段就保持原有单次执行方式，即使助手只回复计划也不会自动追加调用。
+
+## 选择驱动
+
+`goal.strategy` 接受三个值：
+
+| 值 | 行为 |
+| --- | --- |
+| `native` | 旧 Goal 的默认值。使用执行器自己的原生目标事件；当前仅 Codex 标准 run 配置通过实测。 |
+| `managed` | 正常退出且证据不完整时，在原会话只发送缺口和剩余预算。当前 Codex 与 DeepSeek Harness（dsh）标准 run 配置通过实测。 |
+| `auto` | 先选已验证的原生能力，其次选已验证的托管能力；一次运行只使用一个驱动，不在运行中切换。 |
+
+系统在实际执行器、run 配置、续传参数和 CLI 版本解析后读取能力快照。只有 `verified` 才能选择。`supports_resume` 只是命令声明，不等于 Goal 已验证；只有声明但没有实测记录时，启动前报错且 Agent 调用次数为零。显式策略不可用也会报错，不会静默降级。版本或权限配置变化后必须重新核验。
+
+当前实测版本为 Codex CLI 0.179.0（原生与托管）和 dsh 0.2.2-rc.5（托管）。Claude Code 2.1.317 因真实 OAuth 会话过期仍标为 `unknown`，不能用于 Goal。其他执行器和其他版本同样保持未验证。
 
 ## 示例
 
-以下定义保存为 `report.json`。在已登录 Codex 的测试仓库中运行会调用模型并消耗额度。
+以下定义保存为 `goal-demo.json`。它使用 `auto`；在已登录 Codex 的隔离测试仓库中会调用真实模型并消耗额度。
 
 ```json
 {
-  "id": "report",
+  "id": "goal-demo",
   "revision": "pending",
   "trigger": "manual",
   "nodes": [
@@ -22,7 +36,8 @@
         "role": "writer",
         "agent": "codex",
         "goal": {
-          "objective": "根据输入的摘要写 report.md，保留核对编号，注明尚未部署。写完后读回核对。",
+          "strategy": "auto",
+          "objective": "根据输入摘要写 report.md，保留核对编号并注明尚未部署。",
           "expected_outputs": ["report.md"],
           "max_turns": 4,
           "token_budget": 90000
@@ -35,32 +50,42 @@
 ```
 
 ```bash
-kc workflow apply --create --file report.json --repo .
-kc workflow validate report --repo .
-kc workflow run report --input '{"摘要":"Q731 导出功能已合并，尚未部署"}' --repo .
-kc workflow runs --standalone --repo .
+kc workflow apply --create --file goal-demo.json --repo .
+kc workflow validate goal-demo --repo .
+kc workflow run goal-demo --input '{"摘要":"Q731 导出功能已合并，尚未部署"}' --repo . --json
+kc workflow run-show <run-id> --repo . --json
 ```
 
-用 `kc workflow run-show <run-id> --repo . --json` 在新进程中查看记录。Console 的节点中心用同一能力目录展示契约。配置沿用[工作流定义](configurable-workflows.md)和 CLI，未增加图形编辑控件。
+使用 dsh 的托管示例只需把 `agent` 改为 `dsh`、`strategy` 改为 `managed`。首轮收到目标、允许动作、验收条件和剩余预算；后续只收到当前缺口与剩余预算。续传返回的会话身份必须与首轮一致，否则进入待核对，不会另开会话碰运气。
 
 ## 配置与完成条件
 
 | 字段 | 要求和用途 |
 | --- | --- |
-| `goal.objective` | 必填，1 到 8000 个字符。与节点指令、输入和上游结果一起发送。 |
-| `goal.expected_outputs` | 必填，1 到 32 个不同的仓库相对文件名。用正斜线分隔，不支持模板、越界路径、符号链接、目录和运行态路径。 |
-| `goal.max_turns` | 默认 4，取值 1 到 20。按原生轮次观察并停止，补件共用此上限。 |
-| `goal.token_budget` | 默认 90000，取值 1 到 1000000。原生预算可能在单轮内超出，不能作为计费硬上限。 |
-| 节点 `budget_seconds` | 用本次激活剩余时间与 Runner 时限中较短的值，未指定时默认最多 900 秒。停止进程另留清理时间。 |
-| 节点 `retry_budget` | 须为 0（默认）。避免重放已有写入。 |
+| `goal.objective` | 必填，1 到 8000 个字符。 |
+| `goal.expected_outputs` | 0 到 32 个不同的仓库相对文件名；每项按 `changed_nonempty` 检查。 |
+| `goal.checks` | 可合并文件、Git、Issue 或批准的只读命令检查。`checks` 与 `expected_outputs` 合计至少一项。 |
+| `goal.max_turns` | 默认 4，取值 1 到 20。原生事件轮次或托管调用共用上限。 |
+| `goal.token_budget` | 默认 90000，取值 1 到 1000000。单轮可能超出，达到后不再发起下一轮。 |
+| `goal.no_progress_turns` | 默认 2。证据位置没有变化才计空转，回复措辞不刷新进展。 |
+| 节点 `budget_seconds` | 与运行期限和 Runner 时限取更早者；Goal 默认 900 秒。 |
+| 节点 `retry_budget` | 须为 0（默认），避免重放已有写入。 |
 
-执行时要求配置指向支持 App Server 原生 Goal 的 Codex 可执行文件，且 run 配置与内置 Codex 一致。使用 `workspace-write` 沙箱，无交互审批。支持独立工作流仓库或 Issue 工作树中的普通写入角色，沿用 Agent 和模型预设选择。审核、规划、内容生成、监督和收尾等专用角色不能启用。启动失败或不支持时不会静默切换工具。
+文件检查拒绝越界路径、模板、符号链接、目录和运行态路径。只有全部硬条件通过、驱动已经静止且计量可信时才返回 `success`。旧文件原样重写不算交付；需要验证字段值、测试结果或远端状态时，使用 `checks` 或独立检查节点。不要把发信、付款、发布等无法安全重复的操作放入 Goal。
 
-每次开始前读取声明文件的内容摘要。只有原生目标已完成、相关轮次都正常结束、全部声明文件本次新建或内容发生变化且非空时才返回 `success`。旧内容原样重写也算缺件。目标已报完成但缺件时，若还剩轮次、时间和可确认的额度，在原线程最多补做一次。检查仅证明文件变化和存在。需要验证字段值、测试结果或远端状态时，在成功边绑定独立检查节点。不要把发信、付款、发布等无法安全重复的操作放入目标。
+原生目标自报完成但缺件时，只在原线程纠正一次；纠正后仍缺件则记录 `missing_outputs` 并进入 `failed`，不会进入成功边。托管模式在正常退出且空闲时才按缺口续做。断连、会话身份不符、活动状态不清或计量不可信时进入 `needs_reconciliation`，禁止盲目重放。
 
-## 如何处理停止
+## 运行记录、停止与取消
 
-- `executions[].outputs.goal` 记录 `thread_id`、`turns`、`status`、`reason`、`tokens_used`、`corrected`、`verified_outputs` 与 `missing_outputs`。每轮结束不触发新的节点尝试。线程总用量走 `invocation_usage`，与目标预算口径不同，不能相加。
-- 缺件、执行失败等走 `failed`。额度不足、阻塞、超时、轮数耗尽或明确要求人工介入时停止并走 `needs_human`。不可把这些边无条件连回原写入节点。工作流未配置对应后继时运行会失败。
-- 超时或达到轮数上限时先尝试暂停活跃目标，再中断仍在运行的轮次。服务可能已经启动下一轮，轮数不构成对外部写入的硬限制。断连或无法确认结果时按已有 `needs_reconciliation` 机制核对工作树和会话，禁止盲目重放。没有新增跨进程自动恢复。
-- 需要循环多个节点时使用已有图回边和 `max_activations`。本模式只控制一个节点。真实模型验证覆盖 macOS 和 Codex CLI 0.179.0，其他平台及版本需要核对本机能力。
+`executions[].outputs.goal` 保存：
+
+- `requested_strategy`、`driver`、`selection_reason` 和两种候选的 `capabilities`；
+- `turn_count`、`check_verdict`、`checks`、`gaps`、`stop_reason` 与停止原因列表；
+- 脱敏会话引用、逐项用量和 `usage` 分栏；
+- 原生 `thread_id`、`turns`、`corrected`、`verified_outputs` 与 `missing_outputs`。
+
+托管追加发生在同一节点激活内，运行记录会有多次节点尝试，但不会新增激活。成功边只执行一次。托管每轮用量按唯一事件累加；原生线程累计与 Goal 预算口径分开，不能相加。缺少可信用量、累计倒退或身份不明时不会把缺失当作零。
+
+`kc workflow cancel <run-id> --repo . --json` 会停止自动续做并防止旧写入提交；取消不是暂停，之后不能恢复同一运行。超时或达到轮数上限时，原生适配器先尝试暂停目标，再中断活跃轮次。单轮预算不构成对外部写入的硬限制。
+
+需要多个节点循环时使用既有图回边和 `max_activations`。本模式只控制一个节点，Console 展示和 frontend-admin 均不变。

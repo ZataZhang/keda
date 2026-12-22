@@ -90,17 +90,119 @@ kc workflow show video-pipeline --repo .
 
 `tool.command` 使用非 shell 的参数数组执行，支持 `cwd`、1–3600 秒超时、最多 4096 字符的 stdout/stderr 尾部和预期产物校验。子进程默认使用安全白名单环境，只有系统基础变量与 `env_allowlist` 显式列出的额外变量会传入。参数和预期产物路径中的 `{{inputs.path.to.value}}` 从该节点解析后的输入映射取值；`cwd` 必须位于目标仓库内，产物目录可由输入指定。空命令会在定义校验时拒绝。
 
-## 独立运行与人工响应
+### 完成证据检查
+
+`tool.completion_check` 只读取证据，不调用 Agent、不修改上游产物，也不自行决定返工。它必须与一个已经执行的生产节点连接，并通过 `baseline_ref` 输入显式引用该节点的同名输出。`tool.command` 会在生产命令执行前保存 HEAD、生产者执行标识和每个 `expected_outputs` 文件的 SHA-256；检查未声明在 `expected_outputs` 中的文件会因缺少基线而进入待对账，不会拿检查时的现场冒充起点。
+
+```json
+{
+  "id": "check",
+  "name": "周报完成检查",
+  "kind": "tool",
+  "capability": "tool.completion_check",
+  "inputs": {"baseline_ref": {"node": "write", "output": "baseline_ref"}},
+  "parameters": {
+    "checks": [
+      {"id": "report", "type": "file", "path": "report.md", "rule": "changed_nonempty"},
+      {"id": "sections", "type": "command", "check_id": "weekly-sections"},
+      {"id": "commit", "type": "git"},
+      {"id": "issue", "type": "issue", "repository": "owner/repo", "number": 123, "state": "open"}
+    ]
+  }
+}
+```
+
+`checks` 必须有 1–32 项且 `id` 唯一，只接受以下条件及各自字段，不能混入其他参数：
+
+| 类型 | 必需字段 | 通过条件 |
+| --- | --- | --- |
+| `file` | `path`、`rule` | `exists` 要求普通文件存在；`nonempty` 还要求非空；`changed` 要求摘要相对基线变化；`changed_nonempty` 同时要求变化和非空。路径必须是仓库内相对路径，任何符号链接、路径逃逸或特殊文件都会被拒绝。 |
+| `git` | 无其他字段 | 基线 HEAD 与当前 HEAD 不同，且基线是当前 HEAD 的祖先。没有新提交是 `incomplete`；历史分叉或提交图不可读是 `unknown`。 |
+| `issue` | `repository`、`number`、`state` | 只读获取精确 owner/repo 和编号对应的 Issue，核对返回 URL 与 `open` / `closed` 状态。权限拒绝是 `blocked`；读取或身份无法确认是 `unknown`。独立运行仅在声明此条件时装配 Issue 客户端，因此需要正常 GitHub 认证，但不要求 Git 提交。 |
+| `command` | `check_id` | 只执行 `.kedacode/completion-checks.json` 中已批准的固定 argv；未批准或配置不可读是 `unknown`，非零退出或超时是 `incomplete`。 |
+
+命名命令示例：
+
+```json
+{
+  "schema_version": 1,
+  "checks": {
+    "weekly-sections": {
+      "argv": ["uv", "run", "python", "scripts/check_weekly.py", "report.md"],
+      "cwd": ".",
+      "timeout_seconds": 30,
+      "env_allowlist": [],
+      "read_only": true
+    }
+  }
+}
+```
+
+注册表最多 64 项；`argv` 不使用 shell，也不支持输入占位符或 Agent 文本拼接。`cwd` 必须位于仓库内，超时为 1–300 秒，额外环境变量仍需白名单。本节点只接受 `read_only = true` 的命令，可能写文件的检查不属于此公开能力；不要通过命名命令绕过这一边界。
+
+检查输出保存在节点的 `outputs.completion`，包含 `verdict`、逐项 `checks`、未满足项 `gaps` 和原样保留的 `baseline_ref`。每项记录条件 ID、状态、来源和脱敏摘要。优先级为 `unknown > blocked > incomplete > complete`，全部条件完整才进入 `success` 连线：
+
+| verdict | 节点结果与运行行为 |
+| --- | --- |
+| `complete` | `success`；仅由定义中的成功连线进入后继。 |
+| `incomplete` | `failed`；没有匹配失败连线时运行失败。检查节点本身不会自动返工。 |
+| `blocked` | `needs_human`；运行失败并等待人工处理，不走普通 `failed` 返工边。 |
+| `unknown` | 运行进入 `needs_reconciliation`，保存同一份 `outputs.completion`，不创建后继。该运行状态的 CLI 退出码仍可能是 0，必须读取 `run-show`，不能凭退出码判断完成。 |
+
+### Goal 轮次、运行预算与安全恢复
+
+未声明 `goal` 的 Agent 节点仍保持单次调用。旧 Goal 未写 `strategy` 时默认 `native`；新配置可显式选择 `native`、`managed` 或 `auto`。`auto` 只选一条已验证路径，原生优先、同会话托管其次，运行中不切换驱动；显式策略不可用或只有 `supports_resume` 声明而未实测时，在 Agent 调用前失败。当前 Codex 0.179.0 的原生和托管、dsh 0.2.2-rc.5 的托管通过实测，其他工具与版本需重新核验。每轮真实 Agent 退出都会读取完成证据：首轮缺件可以在同一激活内补做；默认连续两轮证据位置没有变化才停止，回复措辞、自报完成和日志长度不刷新进展。`expected_outputs` 中的每个文件都会成为 `changed_nonempty` 条件，并与 `checks` 共用上一节的真实证据源。完整配置和失败出口见 [Goal 模式](workflow-agent-goal.md)。
+
+```json
+{
+  "id": "goal-demo",
+  "revision": "pending",
+  "trigger": "manual",
+  "run_budget": {"seconds": 1800, "tokens": 90000, "max_turns": 4},
+  "nodes": [{
+    "id": "write",
+    "name": "撰写周报",
+    "kind": "agent",
+    "capability": "agent.lifecycle",
+    "budget_seconds": 900,
+    "parameters": {
+      "role": "implementation",
+      "agent": "codex",
+      "goal": {
+        "strategy": "auto",
+        "objective": "按本周合并记录写周报，列出来源。",
+        "expected_outputs": ["reports/weekly.md"],
+        "max_turns": 4,
+        "token_budget": 90000,
+        "no_progress_turns": 2
+      }
+    }
+  }],
+  "edges": []
+}
+```
+
+`run_budget` 的三个字段均可选，分别限制从运行创建时刻计算的绝对秒数、所有 Goal 的 token 总量和总轮次。节点 `budget_seconds` 继续有效；Goal 未配置时默认 900 秒。运行、节点和 Goal 中更早的约束先生效，暂停与重启不会延长截止。单轮可以超额，但达到时间、token、轮次或空转上限后不再发起下一轮。声明 token 预算而执行器没有可信计量、累计值倒退或计量形状无效时，运行进入 `needs_reconciliation`，不会把缺失当作零。
+
+运行详情的 `outputs.goal` 保存 `requested_strategy`、`driver`、`selection_reason`、`capabilities`、`turn_count`、`no_progress_count`、`deadline`、`gaps`、`stop_reasons`、`session_id` 和 `usage`。用量按来源与会话分栏：累计事件使用高水位，同一事件重放不重复扣减；可信增量按唯一事件累加。原生 Goal 与线程累计不得混为同一栏相加。托管追加只增加同一激活内的尝试数，成功后继仍只执行一次。`max_activations` 和既有分组限制仍然有效，正常早停不消耗节点 `retry_budget`。
+
+`tool.command` 默认仍不能安全恢复未知写入。需要跨进程核对时，额外声明 `reconcile_argv`，并在写入命令和查询命令中使用同一个 `{{operation_id}}` 占位符。系统在执行前保存版本化操作意图、基线、attempt 与所有权版本；查询命令必须只读，并输出精确匹配该标识的 JSON：`{"operation_id":"...","status":"committed"}` 或 `"status":"missing"`。已提交只补记结果，明确未发生才执行原命令；非零退出、超时、无效 JSON、身份不符或其他状态都进入待核对，禁止重放。没有该查询能力的旧中断记录保持只读处理。
+
+### 独立运行与人工响应
 
 `workflow run` 使用 `--input` JSON 对象或 `@file.json`，立即启动本地持久运行；`--detach` 只创建运行，稍后可用 `workflow resume --run <run-id>` 在新进程中续跑。独立运行不需要 GitHub 登录；绑定 Issue 的运行仍需仓库初始化和 GitHub 认证。要通过 HTTP API 和 Console 管理注册仓库的运行，请使用 `--repo-id <注册 ID>` 启动和续跑：`--repo <路径>` 使用的临时仓库 ID 可能与注册 ID 不同，导致 Console 列表与 HTTP 响应端点无法关联该运行。运行详情可在 CLI 查询，Console 按当前仓库列出最近运行，并显示节点产物路径。`wait.human_review` 会挂起运行，响应 `approved` 或带反馈的 `rework` 后沿定义连线继续执行。
 
 ```bash
 kc workflow run video-pipeline --input '{"topic":"测试短片"}' --repo .
+kc workflow run goal-demo --max-nodes 2 --repo . --json
 kc workflow runs --standalone --repo .
 kc workflow run-show <run-id> --repo .
+kc workflow cancel <run-id> --repo . --json
 kc workflow respond <run-id> --decision rework --feedback "字幕太快" --repo .
 kc workflow respond <run-id> --decision approved --repo .
 ```
+
+`--max-nodes <N>` 只限制本次前台进程推进的节点调用数，N 必须为正数，不提高任何持久预算；在等待边界退出后可由新进程 `resume`。`workflow cancel` 是人工接管入口：它把选中的运行置为 `cancelled`，记录 `manual_takeover`，将仍在途的尝试标为未知，并阻止旧执行者提交。重复取消幂等；之后 `resume` 返回非零且不会新增查询、写入或后继。取消不是暂停，也不会恢复为自动运行。
 
 HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /api/v1/agent-runner/workflow-runs/{run_id}` 详情，以及 `POST /api/v1/agent-runner/workflow-runs/{run_id}/respond`（JSON: `{"decision":"rework","feedback":"..."}`）。Console 展示仍为只读，不提供审片表单。
 

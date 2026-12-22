@@ -10,19 +10,21 @@
   - review: codex-terra-max
   - supervisor: codex-terra-medium
 
-> ⛔ **交付前置**：Stack 接续 05 执行预算与安全恢复，上游 PR 就绪后开工。
-> 以 §8 Delivery Dependencies 为准。
+> ⛔ **交付前置**：Stack 接续 #702（05 执行预算与安全恢复），上游 PR 就绪后开工；先交付本项会缺少预算与恢复边界。
+> 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 >
 > ⬜ **验收状态**：未开工。
 > 以 §9 Acceptance Checklist 为准。
 
-[六项计划](../workflow-agent-plan.md) · 01 / 06 · P0。先看 A 部分的行为和取舍，再按 B 部分实施。本计划按 P0 排期。首版沿用 P1 文件名以保留[原生 Goal 证据](../evidence/P1-FEAT-20261221-172830-workflow-agent-goal/P1-FEAT-20261221-172830-workflow-agent-goal.evidence-report.md)。原验证只覆盖 Codex 样本，跨工具扩展尚未验证。
+[六项计划](../workflow-agent-plan.md) · 01 / 06 · P0。先看 A 部分的行为和取舍，再按 B 部分实施。本计划按 P0 排期。首版沿用 P1 文件名以保留[原生 Goal 证据](../evidence/P1-FEAT-20261221-172830-workflow-agent-goal/P1-FEAT-20261221-172830-workflow-agent-goal.evidence-report.md)。本次已补充 Codex 双驱动与 dsh 非 Codex 托管的真实验证。
 
 ## Feature Overview (功能一览)
 
-首版 Codex 能在一次节点执行中继续工作。其他工具即使声明能恢复会话，也没有验证它们能否接着完成同一项交付。
+**现在**：首版 Codex 能在一次节点执行中继续工作，其他工具即使声明能恢复会话，也没有验证能否接着完成同一项交付。
 
-工作流作者为单个节点写明目标和交付条件。助手首轮只汇报计划时，系统能带着缺口继续做，其他节点不重跑。
+**改动**：工作流作者可为单个节点写明目标和交付条件；助手首轮只汇报计划时，系统在同一激活、同一会话内补缺口，其他节点不重跑。
+
+**范围**：仅显式配置 Goal 的可写节点生效；未配置时保留单次调用，不自动换模型、换工具或另开会话。
 
 - **保留单次默认值**（FR-1）
 - **按能力选择唯一驱动**（FR-2）
@@ -99,7 +101,7 @@
 
 ## 5. Repository Context And Architecture Fit
 
-`WorkflowGoal` 已限定 objective 1–8000 字符、expected_outputs 1–32 个、max_turns 默认 4 上限 20、token_budget 默认 90000 上限 1000000。当前只验证 Codex 标准 run 路径。`agent_spec.py` 的 supports_resume 和命令模板只给出候选。沿用独立工作流的上下文与工作树。
+`WorkflowGoal` 限定 objective 1–8000 字符、expected_outputs 与 checks 各最多 32 项且合计至少一项、max_turns 默认 4 上限 20、token_budget 默认 90000 上限 1000000。Codex 0.179.0 标准 run 的原生与托管路径、dsh 0.2.2-rc.5 标准 run 的托管路径已通过本次实测；`agent_spec.py` 的 supports_resume 和命令模板本身只给出未验证候选。沿用独立工作流的上下文与工作树。
 
 参考[相关既有设计](../archive/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md)与[共同契约](../workflow-agent-plan.md)。API 只调用 Core，Core 负责状态判断，Engine 适配工具，Infrastructure 承担协议与持久化。No frontend impact。本项仅交付执行或接口行为。Console 展示由 06 负责，frontend-admin 不变。
 
@@ -123,7 +125,7 @@
 
 先用首轮就交付文件的真实样本，确认成功后没有第二轮调用。原生工具明确给出目标完成事件，托管工具正常退出并空闲，两者均需证据通过。
 
-1. 在 `WorkflowCapabilityAdapter.prepare` 解析最终配置后读取能力快照。每项含状态 verified / unsupported / unknown、版本范围、依据与原因。原生需要目标事件、可停、可计量，托管需要同会话续传、可停、可计量。版本漂移重新核对，显式策略不可用就拒绝。首个候选 Claude Code，未过门槛继续标未知。
+1. 在 `WorkflowCapabilityAdapter.prepare` 解析最终配置后读取能力快照。每项含状态 verified / unsupported / unknown、版本范围、依据与原因。原生需要目标事件、可停、可计量，托管需要同会话续传、可停、可计量。版本漂移重新核对，显式策略不可用就拒绝。Claude Code 2.1.317 因 OAuth 过期继续标未知；Codex 0.179.0 原生与托管、dsh 0.2.2-rc.5 托管已通过真实门槛。没有实测声明的执行器标 unknown，已声明候选的配置漂移标 unsupported。
 2. 复用 `agent.lifecycle`、`build_agent_invocation`、工作树与提交边界。新定义允许 `goal.checks` 与旧文件列表合并，至少一条硬条件。调用前冻结基线和预算。调用后端口返回 session、turn、终止类型和可用用量，Core 决策，适配器不另跑外层循环。
 3. 原生观察空闲与完成事件，活跃时不得注入第二次续传。原生宣告完成但缺件时仅允许在原线程纠正一次，计入总轮次。托管通过 `resumed_session_id` 指定原会话，仅送缺口和剩余量。返回的身份不符、断连或活动状态不清按 05 待核对。检查通过且驱动静止才提交结果。
 4. 持久化 `outputs.goal` 的请求策略、实际驱动、选择依据、轮次、检查结论、停止原因和脱敏的会话引用。复用 05 的计数和取消，节点 retry_budget 为零。内部自动续传不依赖 03 的人工入口。
@@ -315,13 +317,15 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ## 9. Acceptance Checklist
 
-### 9.1 Human Review Surface
+### 9.1 人读呈递区（Human Review Surface）
 
-以下为计划交付物，实施验证后生成。D-01 对应 rv-1，人工关注会话标识与驱动计数。自动断言、失败轨迹与其他核对记录由执行方和独立复核方检查。
+无主演示：本项是 CLI 与持久记录行为，没有图形界面变更；人审直接读取真实运行文本。D-01 对应 rv-1，人工关注会话标识与驱动计数。自动断言、失败轨迹与其他核对记录由执行方和独立复核方检查，不列入人读表。
 
 | 场景 | 打开证据 | 核对要点 |
 | --- | --- | --- |
-| rv-1 · 让已验证的非 Codex 助手先报计划再补周报 | `cat tasks/evidence/P1-FEAT-20261221-172830-workflow-agent-goal/rv-1-review.txt` | 在同一次激活、同一会话内补齐文件，成功后下游只执行一次 |
+| rv-1 · 让已验证的非 Codex 助手先报计划再补周报 | `cat tasks/evidence/P1-FEAT-20261221-172830-workflow-agent-goal/rv-1-review.txt`；集中审查入口 `just prd review P1-FEAT-20261221-172830-workflow-agent-goal.md` | 在同一次激活、同一会话内补齐文件，成功后下游只执行一次 |
+
+### 9.2 Acceptance Evidence Package
 
 ### Human-Confirmed
 
@@ -340,10 +344,10 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ## 10. Functional Requirements
 
-- FR-1 **保留单次默认值**　缺少 `parameters.goal` 时原样运行。已有 Goal 缺少 `strategy` 时沿用 native。新配置显式写 auto、native 或 managed，禁止拼写错误或悄悄降级。
-- FR-2 **按能力选择唯一驱动**　解析最终执行器、版本、入口、配置档和权限。仅 verified 路径可选。先记录选择理由，运行中禁止自动换驱动。
-- FR-3 **首轮说明验收，后续只补缺口**　首轮提供目标、允许动作、验收和剩余预算。托管只在安全空闲且 incomplete 时原会话继续，完整交付才发 success。
-- FR-4 **验证第二个真实工具**　除 Codex 回归外，至少一个非 Codex 工具通过真实续传、身份、用量、取消和失败对照，记录可用版本与限制。
+- **FR-1**：**保留单次默认值**　缺少 `parameters.goal` 时原样运行。已有 Goal 缺少 `strategy` 时沿用 native。新配置显式写 auto、native 或 managed，禁止拼写错误或悄悄降级。
+- **FR-2**：**按能力选择唯一驱动**　解析最终执行器、版本、入口、配置档和权限。仅 verified 路径可选。先记录选择理由，运行中禁止自动换驱动。
+- **FR-3**：**首轮说明验收，后续只补缺口**　首轮提供目标、允许动作、验收和剩余预算。托管只在安全空闲且 incomplete 时原会话继续，完整交付才发 success。
+- **FR-4**：**验证第二个真实工具**　除 Codex 回归外，至少一个非 Codex 工具通过真实续传、身份、用量、取消和失败对照，记录可用版本与限制。
 
 ## 11. Non-Goals
 
@@ -400,3 +404,11 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 单个 Stack 节点只能直接接续一个上游分支。
 - Impact: 运行排期改为串行，原始功能范围和验收条件保持不变。
 - Review: 已确认使用 Stack 和本组模型分工，实际验收仍待实施。
+
+### 2026-12-23 · 实测驱动与交付格式对账
+- Type: evidence
+- Before: Claude Code 是首个托管候选但未通过门槛，Codex 仅记录原生路径，PRD 概述与 FR 格式落后于当前 Machine Contract。
+- After: Claude 保持 unknown；Codex 0.179.0 原生与托管、dsh 0.2.2-rc.5 托管通过真实入口，能力状态语义、指南、验证证据及 PRD 格式同步更新。
+- Reason: 真实 OAuth 失败不能把声明当实测；第二个工具必须同时证明续传、身份、用量、取消与失败对照。
+- Impact: 不改变 FR-1 至 FR-4 的行为范围；能力快照、测试、rv-1 至 rv-5 证据和人审材料以实际工具版本为准。
+- Review: 实施侧已核对，独立复核待完成。

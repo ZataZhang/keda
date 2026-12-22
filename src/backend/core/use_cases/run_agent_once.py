@@ -471,6 +471,7 @@ def run_agent_with_prompt(
     invocation_phase: str = PHASE_UNSPECIFIED,
     invocation_attempt: int | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    output_sink: Callable[[str], None] | None = None,
     session_phase: str | None = None,
     timeout_resume: bool = False,
 ) -> CommandResult:
@@ -498,6 +499,7 @@ def run_agent_with_prompt(
         cancel_check: 可选人工接管取消探针（Issue #278）。非 ``None`` 时透传给
             ``process_runner.run``：探针为真即终止本次 agent 进程树并抛
             ``InterruptedError``；默认 ``None`` 时 run_kwargs 与本参数之前一致。
+        output_sink: 可选的可读进度接收方；机器输出入口用它把进度与 stdout 分开。
         timeout_resume: 超时续传时仅向原会话发送简短指令，新会话仍收到完整任务。
         session_phase: 可选持久会话作用域；调用观测仍使用 ``invocation_phase``。
 
@@ -728,6 +730,8 @@ def run_agent_with_prompt(
             # 条件传递：与 inactivity_timeout 同理，老 FakeProcessRunner 签名里没有
             # 这个参数，默认调用路径的 argv 与 run_kwargs 必须逐字节不变。
             run_kwargs["cancel_check"] = cancel_check
+        if output_sink is not None:
+            run_kwargs["output_sink"] = output_sink
         if attempt_invocation.prompt_delivery == PROMPT_DELIVERY_STDIN:
             run_kwargs["input_text"] = attempt_prompt
         # 监督上下文每次进入都新建：attempt_key 唯一到"这一次真实进程调用"，

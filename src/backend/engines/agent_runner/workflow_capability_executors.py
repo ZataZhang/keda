@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import replace
 from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
@@ -95,6 +96,7 @@ from backend.engines.agent_runner.workflow_capability_supervision import (
 from backend.engines.agent_runner.workflow_content_output import (
     WorkflowContentOutputAdapter,
 )
+from backend.engines.agent_runner.workflow_completion_capabilities import run_completion_check
 from backend.engines.agent_runner.workflow_deliberation import WorkflowDeliberationAdapter
 from backend.engines.agent_runner.workflow_runtime import (
     WorkflowRuntimeContext,
@@ -104,8 +106,10 @@ from backend.engines.agent_runner.workflow_runtime import (
 )
 from backend.engines.agent_runner.workflow_pr_content import build_prepared_pr_content as _pr
 from backend.engines.agent_runner.workflow_local_capabilities import (
-    run_local_command,
+    StandaloneAgentDependencies,
+    prepare_local_command,
     run_standalone_agent,
+    run_standalone_goal,
     workflow_usage_output,
     standalone_agent_config,
     wait_for_human_review,
@@ -126,6 +130,8 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
 
     def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
         """在任何副作用前解析能力配置，并返回延迟执行计划。"""
+        if self._capability_id == "tool.command":
+            return prepare_local_command(context, self._runtime.process_runner)
         dispatchers: dict[str, Callable[[WorkflowExecutionContext], WorkflowExecutionOutcome]] = {
             "agent.lifecycle": self._run_agent,
             "runner.claim": self._claim_issue,
@@ -142,10 +148,11 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             "runner.post_pr_supervisor": self._supervise_pull_request,
             "runner.repair_pr": self._repair_pull_request,
         }
-        if self._capability_id == "tool.command":
+        if self._capability_id == "tool.completion_check":
             operation = partial(
-                run_local_command,
+                run_completion_check,
                 process_runner=self._runtime.process_runner,
+                github_client=self._runtime.github_client,
             )
         elif self._capability_id == "wait.human_review":
             operation = wait_for_human_review
@@ -174,9 +181,10 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
         if effective_config is not None:
             goal = workflow_goal(context.node)
             if goal is not None:
-                invocation = GoalInvocation(goal, effective_config, agent_config)
-                invocation.executable()
-                effective_config["goal"] = goal.model_dump()
+                invocation = GoalInvocation.resolve(
+                    context, effective_config, agent_config, self._runtime
+                )
+                effective_config["goal"] = invocation.public_config()
                 execution_callable = partial(self._run_goal, context, invocation)
             elif getattr(context.run, "issue_number", 1) is None:
                 execution_callable = lambda: run_standalone_agent(  # noqa: E731
@@ -244,13 +252,32 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             if runtime.issue is None or runtime.issue.number != context.run.issue_number:
                 raise ValueError("Goal 所属 Issue 与执行环境不一致。")
             issue, root = self._prepare_issue_agent(context)
-        outcome = run_workflow_goal(context, invocation, root, runtime.process_runner)
+        goal_context = replace(context, repository_root=root)
+        if invocation.driver == "native":
+            outcome = run_workflow_goal(goal_context, invocation, root, runtime.process_runner)
+        else:
+            goal_dependencies = StandaloneAgentDependencies(
+                config=invocation.config,
+                process_runner=runtime.process_runner,
+                github_client=runtime.github_client,
+                goal_mode=True,
+            )
+            outcome = run_standalone_goal(goal_context, invocation.effective, goal_dependencies)
+        goal_summary = outcome.outputs.get("goal")
+        if isinstance(goal_summary, dict):
+            outcome = replace(
+                outcome,
+                outputs={
+                    **outcome.outputs,
+                    "goal": {**goal_summary, **invocation.selection_output()},
+                },
+            )
         if issue is None or outcome.result != "success":
             return outcome
         _commit_if_requested(issue, root, runtime.config, runtime.process_runner)
         commit_sha, tree_hash = self._agent_revision(root)
-        return WorkflowExecutionOutcome(
-            result=outcome.result,
+        return replace(
+            outcome,
             current_commit=commit_sha,
             outputs={**outcome.outputs, "commit_sha": commit_sha, "tree_hash": tree_hash},
         )
@@ -936,6 +963,7 @@ def create_workflow_capability_executors(
     capability_ids = (
         "agent.lifecycle",
         "tool.command",
+        "tool.completion_check",
         "wait.human_review",
         "runner.claim",
         "runner.validation",
