@@ -59,7 +59,7 @@ const STATUS_FILTERS: TaskDisplayStatus[] = [
 ];
 
 const DEFAULT_WIDTHS: Record<Field, number> = {
-  status: 96,
+  status: 78,
   origin: 110,
   title: 200,
   phase: 68,
