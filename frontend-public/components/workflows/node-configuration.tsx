@@ -8,12 +8,17 @@ import {
 import { useResource, workflowName } from "./workflow-data"
 
 /** 复用生命周期矩阵的服务端解析结果。 */
-function fetchScope(repo?: string) {
+export function fetchScope(repo?: string) {
   return fetchLifecycleSettings(repo ? { scope: "repository", repoId: repo } : { scope: "global" })
 }
 
 const roles = new Map(
   Object.entries({
+    "delivery.implement": "implementation",
+    "delivery.verifier": "verifier",
+    "delivery.review": "review",
+    "delivery.diagnose": "supervisor",
+    "runner.repair_pr": "fix",
     "runner.pre_pr_review": "review",
     "runner.delivery_closeout": "closeout",
     "runner.post_pr_supervisor": "supervisor",
@@ -23,7 +28,7 @@ const roles = new Map(
 )
 
 /** 只对生命周期节点应用明确声明的预设与执行器覆盖。专用节点展示对应阶段的默认值。 */
-function describeNode(node: WorkflowNodeDefinition, settings: LifecycleSettingsView) {
+export function describeNode(node: WorkflowNodeDefinition, settings: LifecycleSettingsView) {
   const lifecycle = node.capability === "agent.lifecycle"
   const role = lifecycle ? node.parameters.role : roles.get(node.capability)
   const stage = settings.lifecycles.find((row) => row.key === role)
@@ -44,6 +49,7 @@ function describeNode(node: WorkflowNodeDefinition, settings: LifecycleSettingsV
   const model = presetName ? preset?.model : stage?.model
   const effort = presetName ? preset?.reasoning_effort : stage?.reasoning_effort
   return {
+    role: stage?.key,
     agent: explicit || base,
     model: conflict ? null : model,
     effort: conflict ? null : effort,

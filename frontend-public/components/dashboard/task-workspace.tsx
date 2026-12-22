@@ -116,6 +116,7 @@ export function TaskWorkspace({ summary, selected, choose, summaryFailureKey, on
       }
       const requested = url.searchParams.get("panel")
       const destinations = new Map<string, TaskPanel>([
+        ["config", "执行配置"],
         ["logs", "日志"],
         ["cost", "成本"],
         ["evidence", "交付证据"],

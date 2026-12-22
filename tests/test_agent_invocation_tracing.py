@@ -692,6 +692,7 @@ class TestTimeline:
         assert [row.executor for row in rows] == ["claude", "kimi"]
         assert rows[0].retry_of is None
         assert rows[1].retry_of == rows[0].invocation_id
+        assert rows[1].retry_reason == RETRY_REASON_EXECUTOR_FALLBACK
         assert describe_unclosed_invocations(rows) == []
 
     def test_corrupt_detail_degrades_to_minimal_row(self) -> None:
