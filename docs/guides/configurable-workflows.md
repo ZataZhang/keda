@@ -164,6 +164,8 @@ rm -f "$definition_file"
 
 `agent.lifecycle` 的 `content_target` 可选择 `issue`、`prompt_issue`、`issue_body`、`prd` 或 `draft_pr`。节点按目标输出结构化正文；PRD 节点还要输出 `tasks/pending/**/*.md` 下的仓库相对路径。路径在生成结果检查和写入时共用同一条规则校验。`runner.content_output` 只处理 Issue 内容与 PRD 文件；`prd` 目标只在 Issue worktree 内原子写入，并通过 runner 的受控提交入口记录成果提交。
 
+自定义工作流的可写 `agent.lifecycle` 可以设置 [Goal 模式](workflow-agent-goal.md)，在同一线程内继续执行并核对交付文件。默认保持单次调用。
+
 无 Issue 的 `agent.lifecycle` 节点会收到完整的 `--input` 触发数据，并按生命周期设置解析 Agent 和模型预设；节点显式指定的 Agent 优先，切换 Agent 时不会沿用其他 Agent 的模型参数。自定义角色（如 `security_review`）没有生命周期配置时使用实现阶段的默认 Agent。进程非零退出视为失败，即使输出含有成功标记。`content_generation` 使用所选 Agent 的 `generate` profile，`verifier`、`review`、`security_review`、`planner` 和 `deliberate` 使用 `deliberate` profile，其他角色使用 `run` profile；未配置对应 profile 时节点失败，不回退到可写 profile。profile 的实际只读约束取决于 Agent 的配置与实现。
 
 ## 启动与接续

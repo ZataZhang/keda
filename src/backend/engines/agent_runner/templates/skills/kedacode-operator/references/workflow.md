@@ -7,6 +7,10 @@ For implicit delivery, inspect the root `delivery` run and its `commit-stages`, 
 
 Use `kc workflow list --json` to inspect repository definitions and `kc run --issue <N> --workflow <id>` to start one for a single Issue.
 
+## Native Goal on one node
+
+For a writable custom `agent.lifecycle` node using the standard Codex run profile, opt in with `parameters.goal` containing `objective`, `expected_outputs` (relative file paths), optional `max_turns` (default 4) and `token_budget` (default 90000). Keep `retry_budget` at 0. Omit the whole goal to retain single execution. Use only for repeatable local work. Inspect `kc workflow run-show <run-id> --json` for `executions[].outputs.goal`, including `reason`, `turns` and `missing_outputs`. Require native completion plus new or changed nonempty files. Validate their contents separately. Reconcile uncertain writes before resuming.
+
 ## Inspect and edit
 
 ```bash

@@ -58,6 +58,16 @@ class WorkflowExecutionContext:
     explicit_resume: bool = False
     checkpoint_verifier: Callable[[], None] | None = None
 
+    def remaining_seconds(self) -> int | None:
+        """沿用激活截止时间，避免启动子进程时重置已消耗的预算。"""
+        deadline = _effective_deadline(self.node, self.execution)
+        if deadline is None:
+            return None
+        seconds = (deadline - datetime.now(timezone.utc)).total_seconds()
+        if seconds <= 0:
+            raise TimeoutError("节点执行预算已耗尽。")
+        return max(1, int(seconds))
+
 
 @dataclass(frozen=True)
 class WorkflowExecutionOutcome:

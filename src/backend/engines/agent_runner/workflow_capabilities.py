@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
+from backend.core.shared.models.workflow_goal import WorkflowGoal
 from backend.core.shared.models.workflow import WorkflowCapability, WorkflowNodeKind
 
 
@@ -35,6 +36,12 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "preset": {"type": "string", "required": False},
                 "agent": {"type": "string", "required": False},
                 "instructions": {"type": "string", "required": False},
+                "goal": {
+                    "type": "object",
+                    "required": False,
+                    "schema": WorkflowGoal.model_json_schema(),
+                    "description": "可选。Codex 原生多轮目标，核对本次写入的非空文件。默认单次执行。",
+                },
                 "content_target": {
                     "type": "string",
                     "required": False,
@@ -43,6 +50,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             },
             outputs={
                 "success": "Agent 调用完成",
+                "goal": "原生目标状态、线程、轮数、用量、文件核对和停止原因",
                 "plan": "独立问答 planner 已校验的计划",
                 "approved": "独立校验或审核通过",
                 "ready": "节点可以继续",
