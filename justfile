@@ -61,6 +61,10 @@ export JUST_FULL_TEST_FLAGS := "--no-testmon"
 # cacheprovider 提供的 `lf` 选项，禁用后直接 INTERNALERROR KeyError: 'lf'。
 export JUST_LOCAL_TEST_FLAGS := "--no-header"
 
+# 快速回归，不写提交标记，不受 testmon 二次筛选。
+test-core:
+    uv run python -m scripts.keda_core_tests
+
 # Default recipe (runs when you type `just`)
 default: _check-completion
     @just --list

@@ -1,0 +1,5 @@
+# Keda 的快速回归基线。仅用于 test-core 和 test-changed 的回退，不替代提交检查。
+tests/test_cli_exit_codes.py
+tests/test_agent_model_presets.py
+tests/test_workflow_selection.py
+tests/test_agent_invocation_tracing.py
