@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from datetime import datetime, timezone
 import json
 import sqlite3
-import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -47,6 +46,7 @@ from backend.engines.agent_runner.workflow_content_output import (
     _validate_prd_artifact_path,
 )
 from backend.infrastructure.config.workflow_definitions import JsonWorkflowDefinitionRepository
+from backend.infrastructure.persistence import console_store_workflows
 from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
 
 
@@ -955,10 +955,11 @@ def test_publish_tool_read_failure_waits_before_reusing_same_activation(tmp_path
     assert (
         second_service.process_run(workflow_run.run_id, tmp_path).state is WorkflowRunState.WAITING
     )
-    resume_after = datetime.fromisoformat(first_execution.resume_after)
-    remaining_seconds = max(0.0, (resume_after - datetime.now(timezone.utc)).total_seconds())
-    time.sleep(remaining_seconds + 0.05)
-    completed_run = second_service.process_run(workflow_run.run_id, tmp_path)
+    # 只推进领取节点时读取的时钟，仍由真实 SQLite 比较持久化的到期时间。
+    with patch.object(
+        console_store_workflows, "_utc_now", return_value=first_execution.resume_after
+    ):
+        completed_run = second_service.process_run(workflow_run.run_id, tmp_path)
     attempts = second_store.list_attempts(workflow_run.run_id)
     executions = second_store.list_executions(workflow_run.run_id)
     assert completed_run.state is WorkflowRunState.SUCCEEDED
@@ -1052,9 +1053,9 @@ def test_declared_publish_reconciler_waits_for_unknown_write_without_replaying_o
     second_service = WorkflowExecutionService(
         second_store, {capability.id: capability}, {capability.id: reconciler}
     )
-    resume_after = datetime.fromisoformat(execution.resume_after)
-    time.sleep(max(0.0, (resume_after - datetime.now(timezone.utc)).total_seconds()) + 0.05)
-    completed = second_service.process_run(run.run_id, tmp_path)
+    assert second_service.process_run(run.run_id, tmp_path).state is WorkflowRunState.WAITING
+    with patch.object(console_store_workflows, "_utc_now", return_value=execution.resume_after):
+        completed = second_service.process_run(run.run_id, tmp_path)
     attempts = second_store.list_attempts(run.run_id)
     assert completed.state is WorkflowRunState.SUCCEEDED
     assert len(second_store.list_executions(run.run_id)) == 1

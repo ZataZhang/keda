@@ -1490,15 +1490,19 @@ def test_gh_fast_exit_124_is_not_classified_as_transient(tmp_path: Path) -> None
 
 
 def test_gh_actual_process_timeout_keeps_unavailable_type(tmp_path: Path) -> None:
-    """SubprocessRunner 实际 watchdog 超时应保留读取暂时不可用类型。"""
+    """模拟 watchdog 超时，保留重试和最终读取暂时不可用的分类。"""
 
     class TimeoutRunner(FakeProcessRunner):
         def run(self, command, *, cwd, check=True, **kwargs):  # type: ignore[override]
             raise subprocess.TimeoutExpired(command, timeout=kwargs.get("timeout", 1))
 
     github_client = GitHubCliClient(tmp_path, TimeoutRunner())
-    with pytest.raises(GitHubApiUnavailableError, match="connection timed out") as error:
+    with (
+        patch("backend.infrastructure.github_client.time.sleep") as retry_wait,
+        pytest.raises(GitHubApiUnavailableError, match="connection timed out") as error,
+    ):
         github_client._run_with_retry(["gh", "api", "repos/o/r/issues/10"], cwd=tmp_path)
+    retry_wait.assert_called()
     assert error.value.is_write is False
 
 

@@ -1,4 +1,4 @@
-"""install-smoke 工作流里 console 探活步骤的行为契约测试。
+"""install-smoke 工作流里安装分档和 console 探活步骤的行为契约测试。
 
 这些探活步骤都在后台拉起 `kc console`，然后轮询健康检查端点。后台进程会继承
 步骤的 stdout 管道：如果步骤结束时不回收它，runner 必须等管道关闭才认为步骤
@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+from tests.support.agent_runner import create_commit, init_git_repo, run_git
 
 WORKFLOW_PATH = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "install-smoke.yml"
 PROBE_STEP_NAME = "Probe the installed console"
@@ -128,3 +130,47 @@ def test_console_probe_reaps_background_process(tmp_path: Path) -> None:
         os.kill(console_pid, signal.SIGKILL)
     orphan_message = f"后台 console 进程 {console_pid} 结束后仍然存活：缺少 EXIT trap 回收"
     assert console_reaped, orphan_message
+
+
+def test_install_scope_requires_known_changes_and_a_readable_base(tmp_path: Path) -> None:
+    """执行真实分档脚本，覆盖 PR、推送、定时运行和跨目录重命名。"""
+    workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["build-wheel"]["steps"]
+    script = next(step["run"] for step in steps if step.get("id") == "scope")
+    repo = init_git_repo(tmp_path / "repo")
+    output = tmp_path / "outputs"
+
+    def linux_only(base_sha: str, event: str = "push", ref: str = "refs/heads/main") -> bool:
+        output.write_text("", encoding="utf-8")
+        subprocess.run(
+            ["bash", "-e", "-c", script],
+            cwd=repo,
+            check=True,
+            env={
+                **os.environ,
+                "BASE_SHA": base_sha,
+                "GITHUB_EVENT_NAME": event,
+                "GITHUB_REF": ref,
+                "GITHUB_OUTPUT": str(output),
+            },
+        )
+        return "linux_only=true" in output.read_text(encoding="utf-8").splitlines()
+
+    (repo / "install.sh").write_text("echo ok", encoding="utf-8")
+    run_git(repo, "add", "install.sh")
+    base = create_commit(repo, "base")
+    (repo / "docs").mkdir()
+    (repo / "docs/help.md").write_text("help", encoding="utf-8")
+    run_git(repo, "add", "docs")
+    docs = create_commit(repo, "docs")
+    assert linux_only(base, "pull_request", "refs/pull/1/merge")
+    assert linux_only(base)
+    assert not linux_only("0" * 40)
+    assert not linux_only(base, "schedule")
+    assert not linux_only(base, "push", "refs/tags/v1")
+    run_git(repo, "mv", "install.sh", "docs/old.sh")
+    create_commit(repo, "move installer into docs")
+    assert not linux_only(docs)
+    run_git(repo, "rm", "docs/help.md")
+    create_commit(repo, "remove docs")
+    assert not linux_only(base)
