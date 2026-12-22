@@ -12,9 +12,8 @@
 
 ## 证据身份
 
-- 修复基线 HEAD：`c59aed9307053fca33933afce2dfe363a366de38`。
-- 产品代码、测试与产品文档差异 SHA-256（`git diff --binary -- src docs tests`）：`4858ea9508aae28444c894d47e92b5a128e90de52461834eaf2781d56817dcc1`。
-- rv-1 至 rv-5 记录完整工作树差异 `08be1c437e9587c2d637add6ca7750adca3c2e570dfdacb5051d1ad00d97e0ab`；rv-6 记录 `9d5e2a787b43e5ac3a1366067b881336bebc9041a640d38dda7d1075b113c9c5`。两者间只有验证计划等交付记录变化，上述产品差异未变。
+- 验证提交 `d958edf9bd123a8a9cebbebb52d2d97c2886fca7`，六份原始输出的工作区差异均为空。
+- 排除本任务 PRD 与证据目录后的 Git 树为 `e29e580af3e3c15c9fc2ca14d6adb75adea9ea67`。证据分支 `kc-evidence/issue-701` 的 rv-6 日志已将本机临时目录前缀替换为 `<TMPDIR>`。
 - 真实入口为当前工作树 `.venv/bin/kc` 的 `workflow apply --create`、`validate`、`run --json` 和另一进程 `run-show --json`。每个场景有独立临时 Git 仓库、HOME 和 SQLite，运行 ID 取自真实响应。
 
 ## 逐项结果
@@ -69,17 +68,17 @@
 - 隔离写入：命令在临时副本实际生成 `written-by-check.txt` 并输出 `isolated_exists=True`，上游同路径不存在；完成检查通过但不会把副本写入带入上游。
 - 路径与存在性：`./report.md` 和 `report.md` 共用基线键并进入成功分支；`exists` / `nonempty` 在 `expected_outputs=[]` 时也能通过。
 - 缺失可执行文件：逐项 `unknown`、运行 `needs_reconciliation`、成功后继 0，`outputs.completion` 完整可读。
-- 相关核心测试 155 passed，严格 MkDocs 构建通过。rv-6 在 54.8 秒完成；早先把整套重复检测塞进同一 RV 命令导致超时，已改为由独立 `just lint --reuse` 门禁另行验证，未用跳过检查换取通过。
+- 相关核心测试 155 passed，严格 MkDocs 构建通过。结构化复跑中 rv-6 在 56.1 秒完成；早先把整套重复检测塞进同一 RV 命令导致超时，已改为由独立 `just lint --reuse` 门禁另行验证，未用跳过检查换取通过。
 
 ## 自动验证记录
 
-- `.venv/bin/kc evidence check --evidence tasks/evidence/P0-FEAT-20261221-180531-workflow-completion-check`：此前 6/6 PASS；本轮修复后的 6 项复跑结果待后台门禁返回，本报告不提前记为通过。
+- `.venv/bin/kc evidence check --evidence tasks/evidence/P0-FEAT-20261221-180531-workflow-completion-check`：在干净的验证提交上复跑，6/6 PASS，无跳过或超时。
 - `uv run pytest -o addopts= -q tests/test_workflow_completion.py tests/test_workflow_execution.py tests/test_github_client.py tests/test_kedacode_operator_skill.py`：最终相关树 155 passed。
-- `just test`：实际执行 13 passed 并刷新测试标记，未使用 `no tests ran` 作为通过证据。
+- `just test`：提交前的工作树执行 918 项并全部通过。
 - 历史总核心档为 6640 passed、3 skipped；本轮新增边界由上述 155 条最终树定向回归覆盖。
 - `just lint --reuse`：jscpd、pylint duplicate-code、架构、规范一致性和文件行数检查均通过。
 - `git diff --check`：通过。
-- `mkdocs.yml` 已包含 `guides/configurable-workflows.md`，无需导航变更；无前端、数据库表或迁移变更。
+- `mkdocs.yml` 已包含 `guides/configurable-workflows.md`，已补充完成条件与证据检查导航；无前端、数据库表或迁移变更。
 
 ## Checks 记录
 
