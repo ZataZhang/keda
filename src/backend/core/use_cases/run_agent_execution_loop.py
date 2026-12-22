@@ -224,7 +224,7 @@ def bind_commit_steps(
             recovery_failure_type = str(
                 resumed_step.inputs.get("failure_type", recovery_failure_type)
             )
-            recovery_failure_summary = "上次执行中断，请在原会话和工作树上继续此前未完成的修复。"
+            recovery_failure_summary = "上次执行中断，请核对已有改动和验证记录后继续修复。"
         else:
             begin_attempt()
             if resumed_step.node_id == "verifier":

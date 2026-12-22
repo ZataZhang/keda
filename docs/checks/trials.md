@@ -86,4 +86,6 @@ uv run pytest -o addopts= -q tests/test_agent_runner_closed_noop.py::test_no_out
 
 ## RECOVERY-004
 
+**内置交付中断 · RECOVERY-004、009**　`tests/test_delivery_continuation.py` 在独立进程中分别中断首次实现和提交后复验退回的修复。重新扫描 SQLite 后，原节点只增加一次执行，旧会话未传递，新提示包含现场摘要。提交漂移、复验记录矛盾、归属不符和预算耗尽的对照均未重新认领。GitHub 和执行器使用替身，未改动线上执行权。
+
 已发布 PRD 续跑 · 选中 · 复现了首次执行的材料核对误拦截待办修改和已提交归档。通过 `uv run pytest -o addopts='' -q tests/test_issue_prd_resume.py` 在隔离 Git 仓库回放，核对原工作树、暂存状态、任务归属及其他发布材料。未调用外部模型或修改远端任务。

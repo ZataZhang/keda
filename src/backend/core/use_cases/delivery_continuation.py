@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
@@ -15,6 +14,7 @@ from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
 from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
 from backend.core.use_cases.agent_runner_git import get_current_branch, get_head_sha, has_changes
 from backend.core.use_cases.agent_runner_session_store import load_agent_session_record
+from backend.core.use_cases.issue_workspace import has_issue_workspace_binding
 from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
 
 ORPHANED_DELIVERY = "原执行进程已退出，请核对工作树及远端操作。"
@@ -40,6 +40,7 @@ class DeliveryContinuation:
     child: WorkflowRun
     step: WorkflowNodeExecution
     interruptions: int
+    expected_head: str
 
     def validate_claim(
         self, fresh: IssueSummary, config: AppConfig, publish_stage: PublishStage
@@ -66,7 +67,6 @@ class DeliveryContinuation:
         """恢复前及重新认领后都核对原分支、提交、档位、执行器和会话。"""
         inputs = self.step.inputs
         path = request.worktree_path
-        expected_head = inputs.get("commit_sha") or self.child.current_commit
         if (
             self.interruptions + int(inputs["recovery_attempt"])
             > request.config.runner.max_recovery_attempts
@@ -75,7 +75,7 @@ class DeliveryContinuation:
             or not request.expected_branch
             or request.expected_branch != self.child.trigger_inputs.get("branch")
             or get_current_branch(path, request.process_runner) != request.expected_branch
-            or get_head_sha(path, request.process_runner) != expected_head
+            or get_head_sha(path, request.process_runner) != self.expected_head
             or request.publish_stage.value != inputs.get("publish_stage")
             or request.selected_agent != self.child.trigger_inputs.get("agent")
             or workspace_identity(path) != self.child.trigger_inputs.get("worktree")
@@ -101,16 +101,56 @@ class DeliveryContinuation:
                 or has_changes(path, request.process_runner)
             ):
                 raise WorkflowOutcomeUnknownError("验证目标缺少已确认提交或存在未提交修改。")
-        elif self.step.node_id == "implement":
+        elif self.step.node_id == "implement" and not request.latest_implementation_session():
+            # 没有本轮会话时只允许在双向绑定的原工作树接手，不借用其他任务的记录。
             session = load_agent_session_record(path, request.selected_agent)
-            if (
-                not session
-                or session.issue_number != request.issue.number
-                or datetime.fromisoformat(session.updated_at)
-                < datetime.fromisoformat(self.step.created_at)
-                or request.latest_implementation_session() != session.session_id
+            if session and (
+                session.issue_number != request.issue.number
+                or session.agent_name != request.selected_agent
             ):
-                raise WorkflowOutcomeUnknownError("没有属于原执行的可续传会话，禁止重新启动编码。")
+                raise WorkflowOutcomeUnknownError("会话归属不符，保留原节点待核对。")
+            if not has_issue_workspace_binding(path, request.issue, request.expected_branch):
+                raise WorkflowOutcomeUnknownError("缺少原会话及可信工作树绑定，保留原节点待核对。")
+
+
+def _confirmed_head(
+    store: IWorkflowRunStore, child: WorkflowRun, step: WorkflowNodeExecution
+) -> str | None:
+    """区分图启动基线和已提交的修复起点，只信任同一子图中相互印证的记录。"""
+    if step.node_id == "verifier":
+        target = step.inputs.get("commit_sha")
+        return target if isinstance(target, str) else None
+
+    # 复验退回后可能又经历数轮检查失败，只采信最近一次提交与紧随的复验。
+    history = store.list_executions(child.run_id)
+    if not history or history[-1] != step:
+        return None
+    for index in range(len(history) - 2, -1, -1):
+        verifier = history[index]
+        if verifier.node_id == "commit" and verifier.result == "passed":
+            return None  # 提交没有配对的复验记录，不能退回启动基线。
+        if verifier.node_id != "verifier":
+            continue
+        if index == 0:
+            return None
+        commit = history[index - 1]
+        sha = commit.outputs.get("commit_sha")
+        previous_round = commit.inputs.get("recovery_attempt")
+        if (
+            commit.node_id != "commit"
+            or commit.state != "succeeded"
+            or commit.result != "passed"
+            or not isinstance(sha, str)
+            or verifier.state != "succeeded"
+            or verifier.result != "retry"
+            or verifier.inputs.get("commit_sha") != sha
+            or type(previous_round) is not int
+            or verifier.inputs.get("recovery_attempt") != previous_round
+            or not 0 <= previous_round < step.inputs["recovery_attempt"]
+        ):
+            return None
+        return sha
+    return child.current_commit
 
 
 def _interrupted_step(store: IWorkflowRunStore, run: WorkflowRun) -> WorkflowNodeExecution | None:
@@ -184,4 +224,7 @@ def interrupted_delivery(
     )
     if interruptions > maximum - recovery:
         return None
-    return DeliveryContinuation(root, entry, child, step, interruptions)
+    expected_head = _confirmed_head(store, child, step)
+    if not expected_head:
+        return None
+    return DeliveryContinuation(root, entry, child, step, interruptions, expected_head)
