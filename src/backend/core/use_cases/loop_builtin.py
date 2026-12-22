@@ -127,6 +127,7 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
 
 首次执行和重试都要按以下条件收尾。重试时先读回上轮结果，从未完成的步骤继续。
 只要仍有获授权且可执行的操作，就继续执行；仅查询、列出下一步或报告未完成不能结束巡检。
+只有巡检自身需要人工介入时才报告 `KC_PROGRESS` 的 `human_required`。目标任务需要人工决定时，在原任务交接或复用已有交接，继续处理其他目标。
 单个目标缺少日志不等于队列读取失败。若已有明确的人工待决项，且当前证据确认没有变化，
 在巡检摘要中注明证据缺口，沿用原交接并继续收尾，不重复留言或恢复目标。
 
@@ -151,7 +152,7 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
      立即停止跟进，不恢复、不重开、不重复交接。
    - 对每个关联 PR 比对当前 head SHA 和各项检查对应的 SHA。旧结果不能代表当前状态，
      当前检查未结束时等待，不重跑。
-   - 对照最新 Attempt History 和对应的 `kc logs`。缺少证据时记录缺失来源与补查方法，
+   - 对照最新 Attempt History 和对应的 `kc logs --repo-id {repo_selector} --issue <N>`。缺少证据时记录缺失来源与补查方法，
      不盲目恢复。仍在 `{labels.running}` 的任务交给停滞监控，不能仅凭日志沉默判定失败。
 2. 计数为 unknown 时，先复现并诊断 GitHub 访问故障，保留错误证据，不能据此重试任务。
 3. 对失败任务分类：发布收尾使用 `kc recover --repo-id {repo_selector} --issue <N>`；

@@ -104,6 +104,9 @@ def test_cli_template_registers_without_firing_or_overwriting(
     assert "不恢复、不重开、不重复交接" in recipe.body_template
     assert "各项检查对应的 SHA" in recipe.body_template
     assert "Attempt History" in recipe.body_template
+    assert "human_required" in recipe.body_template
+    for command in ("logs", "recover", "blocked-continue"):
+        assert f"kc {command} --repo-id product --issue <N>" in recipe.body_template
     assert "缺少证据时记录缺失来源" in recipe.body_template
     assert "相同输入且无新进展时复用原摘要" in recipe.body_template
     assert "technical-blocker" in cli_result.output

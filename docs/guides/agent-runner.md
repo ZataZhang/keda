@@ -2003,6 +2003,8 @@ kc logs -f
 
 #### 查看单个 Issue 的实时输出（`kc logs --issue`）
 
+按当前目录选择注册仓库时，CLI 和 Console 优先匹配当前 Git 根目录。未直接登记的工作树位于主仓的 `.kc-worktrees/` 或旧版 `.iar-worktrees/` 下，且 Git 双向指针确认归属时，可直接使用主仓的注册信息。例如在任务工作树的子目录中运行 `kc logs --issue 702`。普通工作树可显式传入 `--repo-id`。
+
 单次 `kc run` 或 daemon 处理某个 Issue 时，Agent 的可见输出会即时落到
 `logs/agent-runner/issues/<repo_id>/issue-<N>-<时间戳>.log`，根目录始终是
 **登记路径**：即使 `kc run --repo` 指向该仓库的另一个 checkout（如 git
