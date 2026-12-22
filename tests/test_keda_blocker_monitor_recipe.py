@@ -72,6 +72,9 @@ def test_blocker_monitor_renders_its_label_and_lists_the_full_queue() -> None:
 
     assert "loop/keda-blocker-monitor-30m" in rendered_recipe
     assert "resume the first unfinished step" in rendered_recipe
+    assert "human_required" in rendered_recipe
+    for command in ("logs", "recover", "blocked-continue"):
+        assert f"kc {command} --repo-id keda --issue <N>" in rendered_recipe
     assert "loop/{loop_id}" not in rendered_recipe
     assert "`gh issue list` queries must pass `--limit 1000`" in rendered_recipe
     assert "direct-pr" in loop_recipe.labels
