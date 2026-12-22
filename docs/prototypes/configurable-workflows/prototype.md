@@ -1,12 +1,23 @@
 # 基于实际 Console 的工作流原型
 
+## v1.3 · Agent Goal 配置和运行记录
+
+2026-12-21 更新。点 [Prototype Hub](../hub.html) 中的“可配置工作流与 Agent Goal”名称或缩略图直达[每周工作总结](index.html#goal)，点行内空白看详情。底部工具栏可返回 Hub、重置、切回旧版，侧栏的 Dashboard 和 Stats 通向已有原型。请用 HTTP 打开以加载共享外壳。
+
+- 目标入口为 `/app/workflows/`。在共享 Console 外壳内重新绘制工作流内容区，保留示例侧栏和导航。只演示作者已经选中“撰写周报”的状态。图上另外两个节点仅提供上下文。
+- 先切到 Claude Code 查看托管策略，再选仅原生或未验证的执行器，观察保存受限。改为单次执行会隐藏目标条件。切回自动并保存，查看新版本。Claude Code 续传是假设，未据此认定工具已支持。
+- 第一次打开运行记录时冻结当前示例版本，首轮只报告计划。可暂停、继续、取消并返回，也可演示完成或写入后断连。回到定义修改配置后，旧记录保持不变。从终态点重新演示才采用新版本。上限设为一轮或预算不超过 12,000 可重现提前停止。
+- [配置目标图](assets/goal.png) 和 [暂停目标图](assets/goal-run.png) 均为 `interactive prototype / component preview`。`goal.js` 和 `goal.css` 使用内存数据，刷新即重置。未连接生产 API、真实 Agent 或仓库。回执延迟、并发冲突、分叉和多节点回路详情仍以第 06 份 PRD 为准，不在此原型内。
+
+## v1.2 · 既有生命周期场景
+
 原型以当前真实入口 `/app/repositories/lifecycle/` 为底稿，复用浏览器渲染的 AppShell、AppSidebar、字体与样式、页面标题、仓库工作区导航、全局／仓库范围条、设置页签和生命周期矩阵卡片。初始两条流程直接使用当前页面的 React Flow DOM。
 
 形式为 code-native。验证层级为 `interactive prototype / component preview`。节点详情沿用实际 Sheet 标题结构与右侧抽屉外观，通过原型自己的 dialog 演示交互。
 
-从 [Prototype Hub](../hub.html) 的“CLI 可配置节点与可恢复工作流”条目进入，或打开 [原型页面](index.html)。Hub 中名称和缩略图直开，行内其他区域显示详情。底部评审 Dock 提供返回、说明、热点、重置和场景切换。
+从 [Prototype Hub](../hub.html) 的“可配置工作流与 Agent Goal”条目进入，或打开 [原型页面](index.html)。Hub 中名称和缩略图直开，行内其他区域显示详情。底部评审 Dock 提供返回、说明、热点、重置和场景切换。
 
-当前实施范围以 `P1-FEAT-20261126-214529-configurable-durable-workflows` PRD 为准。原型保留的“先交付后验证”探索画面只对应想法收件箱中的后续构想，不属于本次实施或验收要求。
+旧版场景的实施范围以 `P1-FEAT-20261126-214529-configurable-durable-workflows` PRD 为准。原型保留的“先交付后验证”探索画面只对应想法收件箱中的后续构想，不属于本次实施或验收要求。
 
 ## 基于实际页面的改动位置
 

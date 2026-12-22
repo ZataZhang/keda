@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>生命周期工作流 · 基于实际 Console 的目标原型</title>
     <link rel="stylesheet" href="../assets/prototype-chrome.css" />
+    <link rel="stylesheet" href="./goal.css" />
     <style>
       #workflow-prototype { display: grid; gap: 16px; min-width: 0; padding-bottom: 76px; color: var(--foreground); font-size: 14px; }
       #workflow-prototype > *, #actual-graphs, #actual-graphs > div, #lifecycle-matrix [data-slot="card-content"] { min-width: 0; max-width: 100%; }
@@ -103,10 +104,11 @@
       <a href="./prototype.md">原型说明</a>
       <button type="button" data-hotspot-toggle>可点击区域</button>
       <button type="button" data-prototype-reset>重置</button>
-      <label>演示场景<select id="scenario"><option value="config">实际页面与现有节点</option><option value="cli-added">CLI 添加节点后</option><option value="delivered">已交付待验证</option><option value="unknown">工具结果待核对</option><option value="monitor">监控等待与接续</option></select></label>
+      <label>演示场景<select id="scenario"><option value="goal">Goal 配置与监控</option><option value="config" selected>实际页面与现有节点</option><option value="cli-added">CLI 添加节点后</option><option value="delivered">已交付待验证</option><option value="unknown">工具结果待核对</option><option value="monitor">监控等待与接续</option></select></label>
     </nav>
     <script src="../assets/prototype-chrome.js"></script>
     <script src="../assets/prototype-hub.js"></script>
+    <script src="./goal.js"></script>
     <script src="./page-shell.js"></script>
   </body>
 </html>

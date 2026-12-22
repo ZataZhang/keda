@@ -1,0 +1,384 @@
+# PRD: 工作流目标配置与执行监控
+
+- GitHub Issue: https://github.com/ZataZhang/keda/issues/706
+
+- lifecycle_presets:
+  - implementation: kimi-k3-1-pro
+  - fix: kimi-k3-1-pro
+  - closeout: kimi-k3-1-pro
+  - verifier: codex-luna-max
+  - review: codex-terra-max
+  - supervisor: codex-terra-medium
+
+> ⛔ **交付前置**：Stack 接续 03 Agent 会话控制与人工接管，上游 PR 就绪后开工。
+> 以 §8 Delivery Dependencies 为准。
+>
+> ⬜ **验收状态**：未开工。
+> 以 §9 Acceptance Checklist 为准。
+
+[六项计划](../workflow-agent-plan.md) · 06 / 06 · P1。先看 A 部分的行为和取舍，再按 B 部分实施。
+
+## Feature Overview (功能一览)
+
+本地工作流页面能看定义和运行记录。目标策略、实际可用能力及停止原因还不能在这个页面完整配置和核实。
+
+作者在图上选中节点就能配置目标。值班人员从同一页面看清每轮缺口、剩余额度和可以执行的操作。
+
+- **在原页面配置目标**（FR-1）
+- **保存有版本保护**（FR-2）
+- **分开呈现三种计数**（FR-3）
+- **让操作结果可核对**（FR-4）
+
+行为样例见 §1，逐项要求见 §10。
+
+# Part A · 人审层 (Review Layer)
+
+## 1. Introduction & Goals
+
+### Problem Statement
+
+本地工作流页面能看定义和运行记录。目标策略、实际可用能力及停止原因还不能在这个页面完整配置和核实。
+
+### Interpretation (解读回显)
+
+我的理解是，只编辑仓库自定义工作流，保存后仅影响新运行。如果出现“查看写入后断连与达到上限的两次运行”，可直接用最后一行的结果判断是否符合预期。
+
+| 验证方式 | 输入 / 操作 | 期望观察到的结果 |
+| --- | --- | --- |
+| 👀 人审 + 自动验证 | 编辑周报节点，选择自动策略并保存，再打开运行记录 | 显示新版本、实际驱动和缺口，旧运行仍显示原版本 |
+| 👀 人审 + 自动验证 | 换到未验证的执行器或指定不支持的原生模式 | 显示具体限制并阻止保存，允许显式返回单次模式 |
+| 👀 人审 + 自动验证 | 在运行中请求暂停，确认后继续，取消时先返回再确认 | 先显示请求中，回执后才切换状态，返回不取消，确认后不再续跑 |
+| 👀 人审 + 自动验证 | 两人同时编辑，后一人保存旧版本 | 提示冲突且保留草稿，重新加载可对照最新值，不静默覆盖 |
+| 👀 人审 + 自动验证 | 查看写入后断连与达到上限的两次运行 | 分别显示待核对和实际限制，待核对不会提供盲目重跑入口 |
+
+**我默默定了这些**
+
+- 只编辑仓库自定义工作流，保存后仅影响新运行。
+- 冻结运行快照才能解释为什么某一轮这样执行，也能避免两位编辑者互相覆盖。
+
+**我理解为不做**
+
+- 任意拖拽建图、编辑系统模板、开放管理后台或远程操作未授权的仓库。
+
+- [ ] 我确认这段解读与行为样例准确表达了我的需求。
+
+### What The User Gets
+
+作者在图上选中节点就能配置目标。值班人员从同一页面看清每轮缺口、剩余额度和可以执行的操作。
+
+### Measurable Objectives
+
+版本冲突不覆盖任何字段。刷新后读回原运行版本，未确认暂停不能显示已暂停，取消返回时零请求。
+
+## 2. Human Review Map (介入与风险地图)
+
+跨仓库和旧版保存可能改错配置。冻结运行快照才能解释为什么某一轮这样执行，也能避免两位编辑者互相覆盖。
+
+**请确认：** 是否采用以下推荐方案？
+
+- [ ] 只编辑仓库自定义工作流，保存后仅影响新运行（推荐）
+- [ ] 修改正在运行的定义并立即生效
+
+**验收：** 编辑周报节点，选择自动策略并保存，再打开运行记录，确认显示新版本、实际驱动和缺口，旧运行仍显示原版本。
+
+**自动门禁，不需要逐项人工审阅**　自动核对配置版本、实际驱动和控制状态，保留失败对照与回读结果。
+
+**本次明确不涉及**　任意拖拽建图、编辑系统模板、开放管理后台或远程操作未授权的仓库。
+
+## 3. Usage And Impact After Implementation
+
+选择自定义工作流 → 点击 Agent 节点 → 保存新版本 → 查运行轨迹 → 按能力干预。
+
+作者从工作流页选中周报节点，选择自动模式并保存新版本。切回昨天的运行，仍能看见昨天的配置、实际执行器与停止原因。选择今天的运行，既能看到第一轮缺少什么，也能看到后来是哪一轮把它补齐。 已启动的运行使用原定义。
+
+## 4. Requirement Shape
+
+使用者为仓库工作流作者和获授权的运行操作者。触发点为“选择自定义工作流”。范围限当前仓库、工作流和选中的运行，沿用既有权限与执行环境。
+
+# Part B · 执行器层 (Build Layer)
+
+## 5. Repository Context And Architecture Fit
+
+现有 `/app/workflows/` 与 `frontend-public/lib/api/workflows.ts` 已读工作流，`agent_runner_workflows.py` 有 GET 和 respond。沿用 `WorkflowDefinitionService.update_node` 与 03 的控制用例。桌面端沿用 Console，frontend-admin 无改动。
+
+参考[相关既有设计](../archive/P1-FEAT-20261126-214529-configurable-durable-workflows.md)与[共同契约](../workflow-agent-plan.md)。API 只调用 Core，Core 负责状态判断，Engine 适配工具，Infrastructure 承担协议与持久化。沿用现有 Console 路由和父布局，详见目标图。
+
+## 6. Recommendation
+
+### Recommended Approach
+
+只编辑仓库自定义工作流，保存后仅影响新运行。放弃“修改正在运行的定义并立即生效”。冻结运行快照才能解释为什么某一轮这样执行，也能避免两位编辑者互相覆盖。
+
+### Proposed Solution Summary (实现机制)
+
+真实浏览器 → Console API → Core → 持久写入 → 新浏览器回读。沿用冻结定义和执行记录，复用已有工作树、权限、运行详情及存储边界。按 §7 分层接入。
+
+## 7. Implementation Guide
+
+以下是实施前的建议。实现过程中若发现现有契约不同，先更新影响树、决策与验证样例。
+
+### 7.1 Core Logic
+
+1. 在工作流页保留仓库、定义、版本和运行选择。图上选中 Agent 节点后显示表单，按实际 provider、profile、版本和入口读取 01 的能力说明。单次不提交旧 Goal 字段。自动仅预览，最终驱动以运行记录为准。为硬条件提供增删、参数错误和只读摘要。
+2. 拟新增 `PATCH /api/v1/agent-runner/workflows/{workflow_id}/nodes/{node_id}`，提交 repo_id、expected_revision 与目标变更。复用完整定义校验，保留未编辑参数和未知兼容字段。冲突返回 409，显示差异和重载入口。权限不足只读。切仓库时清除旧选择并隔离迟到响应。
+3. 按 run_id 和 execution_id 读取冻结快照与状态版本，行动走 03 控制接口。请求期间显示待确认，不先改运行状态。停止后结束刷新，回到页面重新查询。时间按浏览器时区，禁止暴露原始会话凭据、工作目录密钥和完整命令内容。
+4. 复用现有表单、Dialog 和时间线。覆盖加载、空态、离线、权限不足和旧记录缺字段，窄屏单列，暗色和键盘焦点可见。旧运行不能从当前定义补造驱动。Loop 首版显示已有组与返工去向，分组编辑通过 04 的定义入口完成。
+
+```mermaid
+flowchart TD
+  N0["选择自定义工作流"] --> N1["点击 Agent 节点"]
+  N1["点击 Agent 节点"] --> N2["保存新版本"]
+  N2["保存新版本"] --> N3["查运行轨迹"]
+  N3["查运行轨迹"] --> N4["按能力干预"]
+```
+
+### 7.2 Change Impact Tree
+
+```text
+.
+├── frontend-public/app/(app)/app/workflows/page.tsx
+│   [修改]
+│   【总结】维持真实页面入口和仓库上下文
+├── frontend-public/components/workflows/workflow-view.tsx
+│   [修改]
+│   【总结】协调版本、草稿和运行刷新
+├── frontend-public/components/workflows/workflow-diagram.tsx
+│   [修改]
+│   【总结】显示分组与选中节点
+├── frontend-public/components/workflows/node-configuration.tsx
+│   [修改]
+│   【总结】集成目标与限制表单
+├── frontend-public/components/workflows/node-instances.tsx
+│   [修改]
+│   【总结】分层展示用量、回执和停止原因
+├── frontend-public/components/workflows/workflow-view.css
+│   [修改]
+│   【总结】适配窄屏和主题
+├── frontend-public/lib/api/workflows.ts
+│   [修改]
+│   【总结】同步类型、版本冲突和控制回执
+├── src/backend/api/routes/agent_runner_workflows.py
+│   [修改]
+│   【总结】增加有权限和版本校验的修改入口
+├── tests/playwright-e2e/tests/workflows/configurable-workflows.spec.ts
+│   [修改]
+│   【总结】覆盖保存、冲突和人工控制
+├── docs/guides/configurable-workflows.md
+│   [修改]
+│   【总结】补充配置、失败出口及兼容示例
+└── mkdocs.yml
+    [修改]
+    【总结】核对工作流指南和对应入口导航
+```
+
+### 7.3 持久化边界
+
+沿用已有逻辑关系。定义修订产生新的运行快照，执行检查点和输出按版本扩展，缺字段的旧记录保留原语义。首选不新增表，若需独立索引或约束，实施前补物理模型与迁移验证。
+
+```mermaid
+erDiagram
+  WorkflowDefinition ||--o{ WorkflowRun : freezes
+  WorkflowRun ||--o{ WorkflowNodeExecution : activates
+  WorkflowNodeExecution ||--o{ WorkflowNodeAttempt : invokes
+```
+
+### 交互原型与变更记录
+
+[Hub](../../docs/prototypes/hub.html) · [配置与运行原型](../../docs/prototypes/configurable-workflows/index.html#goal) · [操作说明和来源](../../docs/prototypes/configurable-workflows/prototype.md)
+
+![节点配置目标图](../../docs/prototypes/configurable-workflows/assets/goal.png)
+![暂停状态目标图](../../docs/prototypes/configurable-workflows/assets/goal-run.png)
+
+2026-12-21，v1.2 的生命周期只读场景保留。v1.3 加入自定义周报的策略选择、示例保存、快照、暂停、取消及异常分支。以上均为 interactive prototype / component preview。实现时补齐冲突、待回执、分叉和回路详情目标图，按相同视口、主题及数据逐项对照真实入口，保留父布局和弹层。原型不作实现证据。
+
+### 7.4 Risk Classification Register
+
+| 改动 | 最高等级 | 决定因素 | 干预与可区分失败的检查 |
+| --- | --- | --- | --- |
+| FR-1、FR-2 配置与入口 | R3 | 跨仓库和旧版保存可能改错配置 | 走真实入口，rv-1 做正反对照，rv-2 核对边界 |
+| FR-3、FR-4 执行与恢复 | R3 | 错误推进会影响持久状态 | 独立读回配置版本、实际驱动和控制状态，rv-3 至 rv-5 校验失败分支 |
+| 指南与兼容示例 | R1 | 示例如有偏差会误导作者 | 校验示例，构建站点并复查旧定义 |
+
+### 7.5 Executor Drift Guard
+
+```bash
+rg -n 'workflow-runs|WorkflowView|NodeConfiguration' src/backend frontend-public
+just lint --reuse
+just test
+uv run mkdocs build --site-dir "$(mktemp -d)"
+```
+
+检查旧定义和预置流程回归，禁止通过修改守卫放行。任何 CLI 表面变更同步随包操作技能。按验证计划先运行失败对照，再验证真实入口。仅在隔离的临时仓库及授权测试环境执行，缺失真实工具或权限时记录阻塞，不伪造通过。
+
+### 7.6 Realistic Validation Plan
+
+在临时仓库通过 CLI 创建示例流程和两次不同版本的运行，在真实 Console 切换仓库，使用两个浏览器上下文并发操作。覆盖 1440 和 390 像素、深浅主题及键盘。测试执行器不得替代真实控制回执。
+
+实施后在隔离测试仓库下，用 `kc workflow apply --create --file goal-demo.json --repo .` 导入与样例匹配的完整定义，执行 `kc workflow validate goal-demo --repo .`。下列运行标识取自实际响应。每例重置样本，保留不同进程读到的终态。拟新增入口随实现补齐准确命令，脚本仅放在对应证据目录的 `scripts/` 内。另从 tests/playwright-e2e 运行 pnpm exec playwright test tests/workflows/configurable-workflows.spec.ts 并采集真实页面证据。
+
+```yaml
+- id: rv-1
+  behavior: 编辑周报节点，选择自动策略并保存，再打开运行记录
+  reviewer: human
+  real_entry: 真实本地 Console /app/workflows/ → 示例仓库 → 自定义工作流 → 节点详情或运行记录 → 编辑周报节点，选择自动策略并保存，再打开运行记录
+  expected: 显示新版本、实际驱动和缺口，旧运行仍显示原版本
+  mock_boundary: 隔离真实仓库、CLI、数据库和运行服务。只允许控制样本输入和故障时机，不伪造判断、状态或回执。使用真实页面、真实 API。
+  tier: R3
+  test_layer: e2e
+  required_for_acceptance: true
+  critical_value_source: 在临时仓库通过 CLI 创建示例流程和两次不同版本的运行，在真实 Console 切换仓库，使用两个浏览器上下文并发操作。覆盖 1440 和 390 像素、深浅主题及键盘。测试执行器不得替代真实控制回执。 运行身份和版本取自真实响应。
+  must_cross: 真实浏览器 → Console API → Core → 持久写入 → 新浏览器回读
+  forbidden_bypasses: 不直接调用内部判断，不预填运行表，不用退出码或原型替代实际交付。
+  fresh_state_probe: 新浏览器重新选择仓库并读回版本，用独立 CLI 比对运行、事件、交付文件和请求次数
+  final_tree_evidence: 在 tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console 记录 rv-1 的脱敏原始观察、命令、HEAD 和代码树摘要，相关改动后重跑。
+  negative_control: 用第二个窗口先保存新版本，第一窗口的旧版本请求必须冲突且不能改变新版本
+  expected_fail: 对照组无法满足正向验收，报告需定位差异。用第二个窗口先保存新版本，第一窗口的旧版本请求必须冲突且不能改变新版本
+  presentation: tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-1-review.png
+- id: rv-2
+  behavior: 换到未验证的执行器或指定不支持的原生模式
+  reviewer: human
+  real_entry: 真实本地 Console /app/workflows/ → 示例仓库 → 自定义工作流 → 节点详情或运行记录 → 换到未验证的执行器或指定不支持的原生模式
+  expected: 显示具体限制并阻止保存，允许显式返回单次模式
+  mock_boundary: 隔离真实仓库、CLI、数据库和运行服务。只允许控制样本输入和故障时机，不伪造判断、状态或回执。使用真实页面、真实 API。
+  tier: R3
+  test_layer: e2e
+  required_for_acceptance: true
+  critical_value_source: 在临时仓库通过 CLI 创建示例流程和两次不同版本的运行，在真实 Console 切换仓库，使用两个浏览器上下文并发操作。覆盖 1440 和 390 像素、深浅主题及键盘。测试执行器不得替代真实控制回执。 运行身份和版本取自真实响应。
+  must_cross: 真实浏览器 → Console API → Core → 持久写入 → 新浏览器回读
+  forbidden_bypasses: 不直接调用内部判断，不预填运行表，不用退出码或原型替代实际交付。
+  fresh_state_probe: 新浏览器重新选择仓库并读回版本，用独立 CLI 比对运行、事件、交付文件和请求次数
+  final_tree_evidence: 在 tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console 记录 rv-2 的脱敏原始观察、命令、HEAD 和代码树摘要，相关改动后重跑。
+  negative_control: not needed — 逐项比对独立读回的具体状态和次数，任何一项不符即失败。
+  presentation: tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-2-review.png
+- id: rv-3
+  behavior: 在运行中请求暂停，确认后继续，取消时先返回再确认
+  reviewer: human
+  real_entry: 真实本地 Console /app/workflows/ → 示例仓库 → 自定义工作流 → 节点详情或运行记录 → 在运行中请求暂停，确认后继续，取消时先返回再确认
+  expected: 先显示请求中，回执后才切换状态，返回不取消，确认后不再续跑
+  mock_boundary: 隔离真实仓库、CLI、数据库和运行服务。只允许控制样本输入和故障时机，不伪造判断、状态或回执。使用真实页面、真实 API。
+  tier: R3
+  test_layer: e2e
+  required_for_acceptance: true
+  critical_value_source: 在临时仓库通过 CLI 创建示例流程和两次不同版本的运行，在真实 Console 切换仓库，使用两个浏览器上下文并发操作。覆盖 1440 和 390 像素、深浅主题及键盘。测试执行器不得替代真实控制回执。 运行身份和版本取自真实响应。
+  must_cross: 真实浏览器 → Console API → Core → 持久写入 → 新浏览器回读
+  forbidden_bypasses: 不直接调用内部判断，不预填运行表，不用退出码或原型替代实际交付。
+  fresh_state_probe: 新浏览器重新选择仓库并读回版本，用独立 CLI 比对运行、事件、交付文件和请求次数
+  final_tree_evidence: 在 tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console 记录 rv-3 的脱敏原始观察、命令、HEAD 和代码树摘要，相关改动后重跑。
+  negative_control: not needed — 逐项比对独立读回的具体状态和次数，任何一项不符即失败。
+  presentation: tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-3-review.png
+- id: rv-4
+  behavior: 两人同时编辑，后一人保存旧版本
+  reviewer: human
+  real_entry: 真实本地 Console /app/workflows/ → 示例仓库 → 自定义工作流 → 节点详情或运行记录 → 两人同时编辑，后一人保存旧版本
+  expected: 提示冲突且保留草稿，重新加载可对照最新值，不静默覆盖
+  mock_boundary: 隔离真实仓库、CLI、数据库和运行服务。只允许控制样本输入和故障时机，不伪造判断、状态或回执。使用真实页面、真实 API。
+  tier: R3
+  test_layer: e2e
+  required_for_acceptance: true
+  critical_value_source: 在临时仓库通过 CLI 创建示例流程和两次不同版本的运行，在真实 Console 切换仓库，使用两个浏览器上下文并发操作。覆盖 1440 和 390 像素、深浅主题及键盘。测试执行器不得替代真实控制回执。 运行身份和版本取自真实响应。
+  must_cross: 真实浏览器 → Console API → Core → 持久写入 → 新浏览器回读
+  forbidden_bypasses: 不直接调用内部判断，不预填运行表，不用退出码或原型替代实际交付。
+  fresh_state_probe: 新浏览器重新选择仓库并读回版本，用独立 CLI 比对运行、事件、交付文件和请求次数
+  final_tree_evidence: 在 tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console 记录 rv-4 的脱敏原始观察、命令、HEAD 和代码树摘要，相关改动后重跑。
+  negative_control: not needed — 逐项比对独立读回的具体状态和次数，任何一项不符即失败。
+  presentation: tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-4-review.png
+- id: rv-5
+  behavior: 查看写入后断连与达到上限的两次运行
+  reviewer: human
+  real_entry: 真实本地 Console /app/workflows/ → 示例仓库 → 自定义工作流 → 节点详情或运行记录 → 查看写入后断连与达到上限的两次运行
+  expected: 分别显示待核对和实际限制，待核对不会提供盲目重跑入口
+  mock_boundary: 隔离真实仓库、CLI、数据库和运行服务。只允许控制样本输入和故障时机，不伪造判断、状态或回执。使用真实页面、真实 API。
+  tier: R3
+  test_layer: e2e
+  required_for_acceptance: true
+  critical_value_source: 在临时仓库通过 CLI 创建示例流程和两次不同版本的运行，在真实 Console 切换仓库，使用两个浏览器上下文并发操作。覆盖 1440 和 390 像素、深浅主题及键盘。测试执行器不得替代真实控制回执。 运行身份和版本取自真实响应。
+  must_cross: 真实浏览器 → Console API → Core → 持久写入 → 新浏览器回读
+  forbidden_bypasses: 不直接调用内部判断，不预填运行表，不用退出码或原型替代实际交付。
+  fresh_state_probe: 新浏览器重新选择仓库并读回版本，用独立 CLI 比对运行、事件、交付文件和请求次数
+  final_tree_evidence: 在 tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console 记录 rv-5 的脱敏原始观察、命令、HEAD 和代码树摘要，相关改动后重跑。
+  negative_control: not needed — 逐项比对独立读回的具体状态和次数，任何一项不符即失败。
+  presentation: tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-5-review.png
+```
+
+## 8. Delivery Dependencies
+- Depends on tasks/issues: #705
+- Gate type: hard
+- Sequence: stack
+
+- Notes: 直接上游为 03。其他前置通过同一条 Stack 链传递。开始实现前先检查当前分支是否已包含上游交付。若当前分支只有预发布的 PRD，先获取并合入依赖标记对应的上游 PR 分支，保留本任务发布材料。上游已合并则核对最新主线。不得覆盖上游或强推。
+
+## 9. Acceptance Checklist
+
+### 9.1 Human Review Surface
+
+以下为计划交付物，实施验证后生成。D-01 对应 rv-1，人工关注配置版本、实际驱动和控制状态。自动断言、失败轨迹与其他核对记录由执行方和独立复核方检查。
+
+| 场景 | 打开证据 | 核对要点 |
+| --- | --- | --- |
+| rv-1 · 编辑周报节点，选择自动策略并保存，再打开运行记录 | `open tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-1-review.png` | 显示新版本、实际驱动和缺口，旧运行仍显示原版本 |
+| rv-2 · 换到未验证的执行器或指定不支持的原生模式 | `open tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-2-review.png` | 显示具体限制并阻止保存，允许显式返回单次模式 |
+| rv-3 · 在运行中请求暂停，确认后继续，取消时先返回再确认 | `open tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-3-review.png` | 先显示请求中，回执后才切换状态，返回不取消，确认后不再续跑 |
+| rv-4 · 两人同时编辑，后一人保存旧版本 | `open tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-4-review.png` | 提示冲突且保留草稿，重新加载可对照最新值，不静默覆盖 |
+| rv-5 · 查看写入后断连与达到上限的两次运行 | `open tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-5-review.png` | 分别显示待核对和实际限制，待核对不会提供盲目重跑入口 |
+
+### Human-Confirmed
+
+- [ ] 确认 D-01 的选择及 §1 行为范围。
+- [ ] 查看 §9.1 的实际证据并确认符合预期。
+
+### Executor-Owned
+
+- [ ] rv-1　显示新版本、实际驱动和缺口，旧运行仍显示原版本。证据报告附独立回读和脱敏轨迹。
+- [ ] rv-2　显示具体限制并阻止保存，允许显式返回单次模式。证据报告附独立回读和脱敏轨迹。
+- [ ] rv-3　先显示请求中，回执后才切换状态，返回不取消，确认后不再续跑。证据报告附独立回读和脱敏轨迹。
+- [ ] rv-4　提示冲突且保留草稿，重新加载可对照最新值，不静默覆盖。证据报告附独立回读和脱敏轨迹。
+- [ ] rv-5　分别显示待核对和实际限制，待核对不会提供盲目重跑入口。证据报告附独立回读和脱敏轨迹。
+- [ ] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果。
+- [ ] 在 `tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。
+
+## 10. Functional Requirements
+
+- FR-1 **在原页面配置目标**　保留图与节点详情入口，提供单次、自动、仅原生、仅托管。显示能力依据和限制，复用后端条件校验。
+- FR-2 **保存有版本保护**　仓库权限、内置流程只读和 expected_revision 均由服务端校验，冲突保留草稿。刷新后独立读回，运行快照不可改。
+- FR-3 **分开呈现三种计数**　运行详情并列分组轮数、节点激活和节点内轮次，展示目标用量、线程用量、缺口、停止原因、来源和剩余额度。
+- FR-4 **让操作结果可核对**　按会话能力与权限提供 03 动作。请求中防重复，拒绝和未知明确可见。取消须确认，键盘可退出，重新进入页面从服务端恢复。
+
+## 11. Non-Goals
+
+不包含任意拖拽建图、编辑系统模板、开放管理后台或远程操作未授权的仓库。
+
+## 12. Risks And Follow-Ups
+
+运行回执可能比页面刷新更晚。列表与详情均按版本丢弃过期响应，预览能力和实际驱动分别展示。配置入口只对可编辑仓库开放。先验证小屏、键盘、权限和旧运行，再评估完整的图编辑器。
+
+## 13. Decision Log
+
+| ID | Chosen | Rejected | Rationale |
+| --- | --- | --- | --- |
+| D-01 | 只编辑仓库自定义工作流，保存后仅影响新运行 | 修改正在运行的定义并立即生效 | 冻结运行快照才能解释为什么某一轮这样执行，也能避免两位编辑者互相覆盖。 |
+
+### Final Reconciliation
+
+- Interpretation: pending — 按 §1 逐例复核。
+- Public behavior and contracts: pending — 核对 §7 与最终入口。
+- Related PRD status: pending — 交付前复核 §8。
+- Requirements and risks: pending — 逐项关联 §9 证据。
+- Reconciled differences: pending — 记录实际偏差及处理结果。
+
+## Change Log
+
+### 2026-12-21 · 创建独立需求
+- Type: scope
+- Before: 本地工作流页面能看定义和运行记录。目标策略、实际可用能力及停止原因还不能在这个页面完整配置和核实。
+- After: 作者在图上选中节点就能配置目标。值班人员从同一页面看清每轮缺口、剩余额度和可以执行的操作。
+- Reason: 冻结运行快照才能解释为什么某一轮这样执行，也能避免两位编辑者互相覆盖。
+- Impact: 选择自定义工作流 → 点击 Agent 节点 → 保存新版本 → 查运行轨迹 → 按能力干预。
+- Review: 待实施与独立复核。
+
+### 2026-12-22 · 确定执行顺序和模型
+- Type: doc
+- Before: 逻辑依赖按主线合并排序，模型尚未绑定。
+- After: 本次以 02 → 05 → 01 → 04 → 03 → 06 交付，后五项使用单上游 Stack。阶段模型见文件头。
+- Reason: 单个 Stack 节点只能直接接续一个上游分支。
+- Impact: 运行排期改为串行，原始功能范围和验收条件保持不变。
+- Review: 已确认使用 Stack 和本组模型分工，实际验收仍待实施。
