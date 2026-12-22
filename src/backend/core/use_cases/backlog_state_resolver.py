@@ -10,6 +10,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.agent_runner import AppConfig, LabelConfig
 from backend.core.shared.models.backlog import (
@@ -228,6 +229,9 @@ def resolve_backlog_states(
         elif pr_merged and prd.status == "pending":
             state = BacklogPrdState.MERGED
             block_reason = f"关联 PR 已合并。请核对归档与本地草稿差异：{prd.prd_path}"
+
+        if issue.state.upper() == "OPEN" and not pr_merged and is_human_controlled(issue.labels):
+            block_reason = "人工已接管，等待交还 Keda。"
 
         # Use merged URL as PR context URL for the review/merged action.
         if pr_merged and merged_url and pr_context is not None:

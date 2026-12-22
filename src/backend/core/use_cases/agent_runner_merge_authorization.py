@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 
 
@@ -33,7 +34,8 @@ def can_auto_merge_issue(issue: IssueSummary, config: AppConfig) -> bool:
     auto_merge_label = (config.labels.auto_merge or "").strip()
     has_generic_label = bool(auto_merge_label and auto_merge_label in issue.labels)
     return bool(
-        config.autopilot.enabled
+        not is_human_controlled(issue.labels)
+        and config.autopilot.enabled
         and (
             config.safety.auto_merge
             or has_generic_label

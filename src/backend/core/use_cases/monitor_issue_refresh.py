@@ -13,6 +13,7 @@ from pathlib import Path
 from time import time_ns
 from typing import Any, Protocol, cast
 
+from backend.core.shared.models.agent_labels import HUMAN_TAKEN_OVER
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.interfaces.runner_console import MonitorIssueRefresh, MonitorSnapshotEntry
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, RepositoryRunContext
@@ -147,7 +148,7 @@ def apply_issue_refresh(overview: dict[str, Any], issue_payload: dict[str, Any])
             else {"checks_state": None, "checks_summary": [], **observed_pr}
         )
     if issue_payload["state"].lower() != "open" or not set(row["labels"]).intersection(
-        overview.get("labels", {}).values()
+        (*overview.get("labels", {}).values(), HUMAN_TAKEN_OVER)
     ):
         target = "tracked_issues"
     else:

@@ -7,6 +7,7 @@ import shlex
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from backend.core.shared.models.agent_labels import HUMAN_TAKEN_OVER
 from backend.core.shared.interfaces.loop_scheduler import ILoopStateStore
 from backend.core.shared.models.agent_runner import RepositoryRunContext
 from backend.core.shared.models.loop import LoopSchedule, LoopTask
@@ -57,6 +58,7 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
     # 避免巡检单关闭后每 30 分钟对同一批待人工处理 Issue 重复造票。
     fp_dir = "${XDG_CACHE_HOME:-$HOME/.cache}/kedacode/loop-fp"
     fp_file = f"{fp_dir}/{shlex.quote(loop_id)}.fp"
+    exclusion = f"""map(select(all(.labels[]; (.name | ascii_downcase) != "{HUMAN_TAKEN_OVER}")))"""
     pre_command = (
         f"target={shlex.quote(github_repo)}; "
         "blocked=unknown; failed=unknown; state_read_error=none; "
@@ -64,7 +66,7 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
         f"{shlex.quote('failed:' + labels.failed)}; do "
         'state=${pair%%:*}; label=${pair#*:}; '
         'if count=$(gh issue list --repo "$target" --state open --label "$label" '
-        '--limit 1000 --json number --jq length 2>&1); then '
+        f'--limit 1000 --json number,labels --jq \'{exclusion} | length\' 2>&1); then '
         'case "$count" in ""|*[!0-9]*) '
         'state_read_error="invalid count for $state"; count=unknown;; esac; '
         'else state_read_error="$state: $count"; count=unknown; fi; '
@@ -73,11 +75,11 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
         '*) needs_attention=$((blocked + failed));; esac; '
         'if [ "$state_read_error" = none ] && [ "$needs_attention" != unknown ] && [ "$needs_attention" -gt 0 ]; then '
         f'fp_b=$(gh issue list --repo "$target" --state open --label {shlex.quote(labels.blocked)} '
-        '--limit 1000 --json number,updatedAt '
-        "--jq 'sort_by(.number) | map(\"\\(.number):\\(.updatedAt)\") | join(\",\")' 2>/dev/null || true); "
+        '--limit 1000 --json number,updatedAt,labels '
+        f"--jq '{exclusion} | sort_by(.number) | map(\"\\(.number):\\(.updatedAt)\") | join(\",\")' 2>/dev/null || true); "
         f'fp_f=$(gh issue list --repo "$target" --state open --label {shlex.quote(labels.failed)} '
-        '--limit 1000 --json number,updatedAt '
-        "--jq 'sort_by(.number) | map(\"\\(.number):\\(.updatedAt)\") | join(\",\")' 2>/dev/null || true); "
+        '--limit 1000 --json number,updatedAt,labels '
+        f"--jq '{exclusion} | sort_by(.number) | map(\"\\(.number):\\(.updatedAt)\") | join(\",\")' 2>/dev/null || true); "
         'case "$fp_b$fp_f" in *:* ) '
         f'fp="b=$fp_b|f=$fp_f"; fp_file={fp_file}; '
         'if [ -f "$fp_file" ] && [ "$(cat "$fp_file" 2>/dev/null)" = "$fp" ]; then '
@@ -141,7 +143,7 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
 产品取舍、权限、密钥、受保护路径和外部审批需要人工决定，不能猜测或绕过。
 
 1. 逐条 fresh read 当前 open 的 `{labels.blocked}` / `{labels.failed}` Issues；排除带
-   `loop/{loop_id}` 的本巡检 Issue。按已安装 `kedacode-operator` Skill 的
+   `loop/{loop_id}` 的本巡检 Issue 和带 `{HUMAN_TAKEN_OVER}` 的人工接管任务。按已安装 `kedacode-operator` Skill 的
    `references/duty.md` 取证和判断；若其确认目标已由人工接管，立即停止自动跟进，
    不恢复、不重开、不重复交接。其余目标仅按本配方原有授权处理。
 2. 计数为 unknown 时，先复现并诊断 GitHub 访问故障，保留错误证据，不能据此重试任务。

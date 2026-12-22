@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.agent_runner import IssueCommentRecord
 from backend.core.use_cases.agent_runner_reclaim import ClaimMarkerDetail, parse_claim_marker_detail
@@ -186,6 +187,8 @@ def _latest_trusted_claim(
 ) -> tuple[IssueCommentRecord, ClaimMarkerDetail, ClaimLease | None]:
     """回读最近一条可信认领；读不到或已无认领时按失去认领拒绝交付。"""
     try:
+        if is_human_controlled(github_client.get_issue(issue_number).labels):
+            raise ClaimLeaseLost(f"Issue #{issue_number} 已由人工接管。")
         comment_records = read_trusted_claims(github_client, issue_number)
     except Exception as exc:  # noqa: BLE001 - 无法确认归属时必须 fail closed。
         raise ClaimLeaseLost(

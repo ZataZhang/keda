@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.api import cli as _cli
 from backend.api.cli_console import console
 from backend.api.cli_exit_codes import ExitCode
@@ -284,6 +285,8 @@ def _respond_to_standalone_workflow_run(
     if workflow_run.issue_number is not None:
         github_client = ctx.github_client_factory(matching_context.repo_path)
         issue = github_client.get_issue(workflow_run.issue_number)
+        if is_human_controlled(issue.labels):
+            raise CliError("Issue 已由人工接管，请先交还 Keda。", code=ExitCode.USAGE)
     runtime_context = WorkflowRuntimeContext(
         repository_id=matching_context.repo_id,
         repository_root=matching_context.repo_path,
@@ -349,6 +352,8 @@ def _resume_persisted_workflow_run(
         _ensure_gh_auth_or_prompt(repository_context.repo_path, ctx.process_runner)
         github_client = ctx.github_client_factory(repository_context.repo_path)
         issue = github_client.get_issue(workflow_run.issue_number)
+        if is_human_controlled(issue.labels):
+            raise CliError("Issue 已由人工接管，请先交还 Keda。", code=ExitCode.USAGE)
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
     runtime_context = WorkflowRuntimeContext(
         repository_id=repository_context.repo_id,
