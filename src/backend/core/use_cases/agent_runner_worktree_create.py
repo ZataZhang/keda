@@ -306,7 +306,6 @@ def create_or_reuse_worktree(
     # 分支恢复可能提交修复，先排除已经核对归属的本地状态，避免其混入提交。
     ensure_evidence_dir_excluded(worktree_path, config, process_runner)
     _ensure_worktree_branch(worktree_path, expected_branch, issue, config, process_runner)
-    bind_issue_workspace(repo_path, issue, worktree_path, branch=expected_branch)
     copied_env_paths = copy_missing_env_files(repo_path, worktree_path)
     if copied_env_paths:
         _logger.info(
@@ -316,7 +315,10 @@ def create_or_reuse_worktree(
             ", ".join(str(env_path) for env_path in copied_env_paths),
         )
     _reconcile_worktree_with_remote_branch(worktree_path, config, process_runner)
-    ensure_published_materials(issue, worktree_path, process_runner)
+    ensure_published_materials(
+        issue, worktree_path, process_runner, reused=reuse_result is not None
+    )
+    bind_issue_workspace(repo_path, issue, worktree_path, branch=expected_branch)
     if config.worktree.provision_database:
         provision_worktree_database(
             WorktreeDatabaseProvisionRequest(
