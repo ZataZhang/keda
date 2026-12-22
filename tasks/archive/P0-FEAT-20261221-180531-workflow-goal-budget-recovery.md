@@ -350,8 +350,8 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Interpretation: 已核对 — §1 五例均按“只自动恢复已经核实安全的工作”由真实 CLI 验证；D-01 未改，Human-Confirmed 两项保留给人审。
 - Public behavior and contracts: 已核对 — 最终入口为 `kc workflow run`、`resume`、`run-show`、`apply`、`validate`、`cancel` 与 `run --max-nodes`；CLI schema 已核对含 `cancel` 和 `max-nodes`，随包 kedacode-operator skill 与 workflow 参考已同步，无前端改动。
 - Related PRD status: 已核对 — 上游 #701（02 工作流完成检查节点）改动已包含在当前工作树（`workflow_completion.py`、`workflow_completion_capabilities.py`、`test_workflow_completion.py` 及归档 PRD）；本项不改动 #701 验收结论，归档由 runner 执行。
-- Requirements and risks: 已核对 — FR-1 至 FR-4 分别由 `test_workflow_goal_recovery.py` 等 86 条定向回归及 rv-1 至 rv-5 真实入口证据支撑；互斥限同机 SQLite、不承诺精确费用封顶，与 §11 Non-Goals 一致。
-- Reconciled differences: 记录如下实际偏差并已处理：(1) §7.2 之外新增 `console_store_workflow_schema.py`（表结构与行解析）并将期限/激活计数 helper 放入 `workflow_budget.py`，用于满足 1000 非空行门禁，四层依赖方向不变；(2) 全量核心档曾暴露共享 store 实例单 `_claim_token` 槽位在嵌套子运行释放后被清空导致父认领泄漏与误拒写，已改为按 `run_id` 隔离的 `_claim_tokens` 并补回归测试，产品源码最终指纹 `ec166457236f5d41549ac71027f2d55d3fe31f8ba2fc01cc1c61500de0cca1aa` 下已重采全部 RV；(3) `run --max-nodes` 在 parsed command 路径用 `getattr(..., "max_nodes", 100)` 兼容旧测试命令对象；(4) §7.6 原写 `negative_control: not needed` 的 rv-2 至 rv-5 已补齐实际执行的负控命令与 `expected_fail`，与 `evidence.json` 一致。
+- Requirements and risks: 已核对 — FR-1 至 FR-4 分别由 120 条工作流与随包技能定向回归、21 条输出路由回归及 rv-1 至 rv-5 真实入口证据支撑；互斥和写入进程组静止核对限同机 POSIX，其他平台失败闭合，不承诺精确费用封顶，与 §11 Non-Goals 一致。
+- Reconciled differences: 记录如下实际偏差并已处理：(1) §7.2 之外新增 `console_store_workflow_schema.py`（表结构与行解析）并将期限/激活计数 helper 放入 `workflow_budget.py`，用于满足 1000 非空行门禁，四层依赖方向不变；(2) 全量核心档曾暴露共享 store 实例单 `_claim_token` 槽位在嵌套子运行释放后被清空导致父认领泄漏与误拒写，已改为按 `run_id` 隔离的 `_claim_tokens` 并补回归测试；(3) `run --max-nodes` 在 parsed command 路径用 `getattr(..., "max_nodes", 100)` 兼容旧测试命令对象，并在创建运行前拒绝非正数；(4) §7.6 原写 `negative_control: not needed` 的 rv-2 至 rv-5 已补齐实际执行的负控命令与 `expected_fail`，与 `evidence.json` 一致；(5) 中断复核发现父 CLI 被杀后旧写入子进程仍可能晚写，新增 `on_spawn` 记录真实写入进程组、missing 回执重放前的静止核对、输出路由透传与不支持时失败闭合；产品源码最终指纹 `8b4a9ab05e366194ba7b5701d5a2f6828141ec1a69020f7891e89691dfddb055` 下已重采全部 RV。
 
 ## Change Log
 
@@ -402,3 +402,11 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 在不修改 GitHub Issue 外部状态、不伪造证据、不缩减 rv-1 至 rv-5 覆盖的前提下，让 manifest 精确覆盖当前 runner 实际解析出的 6 个清单槽位，并让第 6 槽位对应其真实引用的附件内容验证。
 - Impact: 仅增加 manifest 第 6 块与 2 个原始证据文件（均不入代码 diff）；FR-1 至 FR-4 范围、安全要求、验收标准与 Human-Confirmed 空框均不变，PRD 保留在 runner 已归档的 `tasks/archive/` 位置。
 - Review: 负控以 `AssertionError: 05 共同契约缺少条款：重启不刷新额度` 退出 1，正例输出 `RV6_PASS`；`kc evidence check` 6/6 PASS，并用 worktree 与 daemon 两个解释器分别跑通 `validate_evidence_manifest`（blocks 1..6）；PRD 通过 runner 清单与 Change Log 校验。
+
+### 2026-12-23 · 阻止旧写入进程晚写并补齐路由安全契约
+- Type: behavior
+- Before: 回执为 missing 时只凭回执重放，父 CLI 被杀后仍存活的旧写入子进程可能稍后落账，造成恢复者与原写入者重复写入；输出路由未透传工作流环境白名单和写入身份回调，`--max-nodes 0` 会先创建无效运行。
+- After: `IProcessRunner.on_spawn` 在真实 plain 子进程启动后记录 PID/PGID，missing 回执只有在原写入进程组确认静止后才允许补写；输出路由完整透传 `env_profile`、`env_allow_extra` 与 `on_spawn`，底层缺参时拒绝执行，非 plain 协议不伪造身份；非正数 `--max-nodes` 在建运行前拒绝。rv-3 增加晚写对抗并汇总两个负控失败，全部 RV 在指纹 `8b4a9ab05e366194ba7b5701d5a2f6828141ec1a69020f7891e89691dfddb055` 下重采。
+- Reason: 恢复核对以真实 SIGKILL 复现了父进程退出不等于写入进程组静止；仅查询回执无法排除尚未落地的旧写入，静默丢弃环境白名单或身份回调也会破坏失败闭合。
+- Impact: FR-1 至 FR-4 和验收条件不缩减；旧写入仍存活、身份缺失或非 POSIX 无法核对时保持 `needs_reconciliation`，进程组静止且 committed 时只补记；Human-Confirmed 空框和 runner 独立复核槽位不变，PRD 保留在原归档位置。
+- Review: 新增输出路由反例先以 `TypeError` / `AssertionError` 变红再转绿；工作流与随包技能定向 120 passed、输出路由 21 passed、进程执行器 74 passed、首轮核心档 6662 passed / 3 skipped，`just lint --reuse`、严格 MkDocs、PRD 结构与归档检查及 `kc evidence check` 6/6 均通过；独立 verifier 结论仍由 runner 填写。

@@ -6,7 +6,9 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+import os
 import re
+import socket
 import stat
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -577,6 +579,63 @@ def run_local_command(
     return prepare_local_command(context, process_runner).execute()
 
 
+def _operation_writer_state_path(repository_root: Path, operation_id: str) -> Path:
+    """返回写入端点进程身份的持久化位置（仓库内、gitignore 的运行状态区）。"""
+    operation_digest = hashlib.sha256(operation_id.encode("utf-8")).hexdigest()[:32]
+    return repository_root / ".kedacode" / "workflow-operations" / f"{operation_digest}.json"
+
+
+def _record_writer_identity(
+    context: WorkflowExecutionContext, command_spec: _LocalCommandSpec, writer_pid: int
+) -> None:
+    """在子进程启动后立刻原子保存其 PID/PGID、主机与操作标识。"""
+    state_path = _operation_writer_state_path(context.repository_root, command_spec.operation_id)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    identity = {
+        "version": 1,
+        "operation_id": command_spec.operation_id,
+        "pid": writer_pid,
+        "host": socket.gethostname(),
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }
+    temporary_path = state_path.with_suffix(".tmp")
+    temporary_path.write_text(json.dumps(identity, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary_path, state_path)
+
+
+def _assert_original_writer_quiescent(
+    context: WorkflowExecutionContext, command_spec: _LocalCommandSpec
+) -> None:
+    """仅在旧写入进程组已确认静止时允许按 missing 回执重放，否则失败闭合。"""
+    if os.name != "posix" or not hasattr(os, "killpg"):
+        raise WorkflowOutcomeUnknownError("当前平台无法核实旧写入进程组已静止，禁止自动重放。")
+    state_path = _operation_writer_state_path(context.repository_root, command_spec.operation_id)
+    try:
+        identity = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise WorkflowOutcomeUnknownError("旧写入缺少可核对的进程身份，禁止自动重放。") from exc
+    writer_pid = identity.get("pid")
+    if (
+        identity.get("operation_id") != command_spec.operation_id
+        or not isinstance(writer_pid, int)
+        or isinstance(writer_pid, bool)
+        or writer_pid <= 1
+        or identity.get("host") != socket.gethostname()
+    ):
+        raise WorkflowOutcomeUnknownError("旧写入进程身份无法核对，禁止自动重放。")
+    if writer_pid == os.getpgrp():
+        raise WorkflowOutcomeUnknownError("旧写入进程组归属无法核对，禁止自动重放。")
+    try:
+        os.killpg(writer_pid, 0)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        pass
+    except OSError as exc:
+        raise WorkflowOutcomeUnknownError(f"旧写入进程组状态读取失败，禁止自动重放：{exc}") from exc
+    raise WorkflowOutcomeUnknownError("旧写入进程组仍存活，禁止自动重放。")
+
+
 def _execute_local_command(
     context: WorkflowExecutionContext,
     process_runner: IProcessRunner,
@@ -590,6 +649,7 @@ def _execute_local_command(
         receipt = _read_operation_receipt(context, process_runner, command_spec)
         if receipt["status"] == "committed":
             return _committed_operation_outcome(command_spec, baseline_ref, receipt)
+        _assert_original_writer_quiescent(context, command_spec)
     try:
         command_result = process_runner.run(
             command_spec.argv,
@@ -600,6 +660,11 @@ def _execute_local_command(
             label=f"workflow:{context.node.id}",
             env_profile=WORKFLOW_CHILD_ENV_PROFILE,
             env_allow_extra=command_spec.env_allowlist,
+            on_spawn=(
+                (lambda writer_pid: _record_writer_identity(context, command_spec, writer_pid))
+                if command_spec.reconcile_argv is not None
+                else None
+            ),
         )
     except subprocess.TimeoutExpired as exc:
         if command_spec.reconcile_argv is not None:

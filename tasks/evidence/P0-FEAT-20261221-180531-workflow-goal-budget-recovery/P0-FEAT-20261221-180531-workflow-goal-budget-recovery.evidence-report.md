@@ -12,8 +12,8 @@
 
 ## 证据身份
 
-- 实现 HEAD：`ec84a474e7bf1ab57571faf1d7134c3fe84e739a`（工作树交付改动随本次 runner 提交进入新提交；证据采集时的产品源码树指纹如下）。
-- rv-1 至 rv-5 在最终产品代码上于同一批次重采（负控先变红，再跑正例），10 个 `.txt` 中记录的产品源码摘要 `product_source_sha256` 均为 `ec166457236f5d41549ac71027f2d55d3fe31f8ba2fc01cc1c61500de0cca1aa`（覆盖 `src/backend` 全部非 `__pycache__` 文件路径与字节，包含新文件且不受后续 PRD/报告编辑影响）。采集后未再改动任何产品源码。
+- 实现 HEAD：`93a9710c94444c9122296e67d373cc0227316898`（工作树交付改动随本次 runner 提交进入新提交；证据采集时的产品源码树指纹如下）。
+- rv-1 至 rv-6 在最终产品代码上于同一批次重采（负控先变红，再跑正例）。6 个正例及 rv-1 负控记录的产品源码摘要 `product_source_sha256` 均为 `8b4a9ab05e366194ba7b5701d5a2f6828141ec1a69020f7891e89691dfddb055`（覆盖 `src/backend` 全部非 `__pycache__` 文件路径与字节，包含新文件且不受后续 PRD/报告编辑影响）；其余负控记录对抗状态与断言。采集后未再改动任何产品源码。
 - 真实入口为当前工作树 `.venv/bin/kc` 的 `workflow apply --create`、`validate`、`run --json`、`resume`、`cancel` 和另一进程 `run-show --json`。每个场景有独立临时 Git 仓库、配置与 SQLite，运行 ID 均取自真实 CLI 响应。
 - Agent 和外部写入端点仅是确定性本地进程夹具；产品判断、状态迁移、事务、认领、命令构造和持久化均使用真实实现。
 
@@ -43,8 +43,9 @@
 证据：`rv-3-concurrent-recovery.txt`、`rv-3-negative-control.txt`。
 
 - 写入后 SIGKILL：运行保留 `in_flight` 操作意图；两个恢复者一个退出 0、一个退出 5；独立账本中写入、只读查询、已提交写入和后继均为 1。
-- 写入前 SIGKILL：只读回执明确 `missing` 后安全补写一次，后继一次。
-- 负控撤掉 `reconcile_argv`，已写入运行不能补记成功，正向断言以 `AssertionError` 变红。
+- 写入前 SIGKILL：只读回执明确 `missing`，原写入进程组已静止且身份可核对，安全补写一次，后继一次。
+- 晚写对抗：旧写入子进程在父 CLI 被杀后继续存活，首次恢复为 `needs_reconciliation`，当时写入与后继均为 0；进程组静止后按已提交回执只补记，最终账本与后继各为 1。
+- 负控实际执行无回执和晚写两个场景，把“不能补记成功”和“存活时不得重放成功”两项失败汇总为同一个 `AssertionError`，退出码 1，避免先置断言遮蔽另一项。
 
 ### rv-4 · 未知回执与人工接管
 
@@ -69,23 +70,20 @@
 - 来源说明（非新增业务 oracle）：线上 Issue 正文的 `## Realistic Validation` 小节尾部包含 `<!-- kc:attachments -->` 下的链接行 `- [tasks/workflow-agent-plan.md](...)`。门禁的 `extract_realistic_validation_items` 在无 YAML oracle 块时回退匹配 `startswith("- [")`，把该行计为第 6 个清单项（已用运行中 daemon 的同一解释器复现 `count=6`）。因 daemon 进程从主检出加载已导入的解析器代码，本工作树修改解析器不会改变本次门禁输入，也不修改线上 Issue 正文，故在 manifest 中补齐 `item_number: 6`。
 - 正向：读取该链接指向的真实文件 `tasks/workflow-agent-plan.md`，断言交付顺序 `02 → 05 → 01 → 04 → 03 → 06`、05 计划行链接本 PRD 且口径为“外部操作数与预算高水位”、`05 计量` 共同契约五条款齐全；同时交叉核对本 canonical PRD 的 FR-1..FR-4 与 `rv-1`/`rv-5` 标记，并通过真实 `kc schema --json` 确认 `cancel` 与 `max-nodes` 存在。末尾输出 `RV6_PASS`。
 - 负控：在临时副本中把共同契约条款“重启不刷新额度”篡改为“重启刷新额度”，同一校验函数以 `AssertionError: 05 共同契约缺少条款：重启不刷新额度` 退出 1（记录于 `rv-6-negative-control.txt`）。
-- 产品源码未因此改动；`product_source_sha256` 仍为 `ec166457236f5d41549ac71027f2d55d3fe31f8ba2fc01cc1c61500de0cca1aa`（与 rv-1 至 rv-5 一致）。
+- 产品源码未因此改动；`product_source_sha256` 仍为 `8b4a9ab05e366194ba7b5701d5a2f6828141ec1a69020f7891e89691dfddb055`（与 rv-1 至 rv-5 一致）。
 
 ## 自动验证记录
 
-以下命令均在最终产品源码上实际执行并通过：
+本轮实际执行的验证记录：
 
-- `kc evidence check --evidence tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery`：6/6 PASS（清单槽位 1..6）；每项 `RV*_PASS` 必须出现且 `Traceback` 不得出现，单项耗时约 0.6s 至 10.9s（远低于 300s 上限）。另用发布期 `validate_evidence_manifest` 以线上 Issue 正文与 `extract_realistic_validation_items` 的实际输出（6 项）分别通过 worktree Python 和运行中 daemon 的 Python（`/Users/zata/.local/share/uv/tools/kedacode/bin/python`）校验 6 个块、12 个证据文件，编号、命名和交叉污染检查全部通过。
-- 六项负控均先执行 `scripts/rv*_*.py --negative-control` 并以非零退出（退出码 1，`AssertionError` 堆栈与预期原因记入 `rv-*-negative-control.txt`），随后正例才执行并输出 `RV*_PASS`。
-- `uv run pytest tests/test_workflow_goal_recovery.py tests/test_workflow_cli_recovery.py tests/test_workflow_execution.py tests/test_workflow_completion.py -q --no-testmon`：86 passed（含嵌套认领令牌隔离与等待到期不新增空 attempt 两条新增回归）。
-- 既有跨模块回归 `tests/test_delivery_continuation.py`、`tests/test_agent_runner_run_once.py`、`tests/test_supervisor_ci_resume.py` 与上述四文件合跑：137 passed（修复共享 store 单令牌槽位缺陷前为 9 failed）。修复后完整核心档 `just test`：353 passed, 956 deselected，0 failed，并刷新 test/lint flag。
-- `just ci-local`：PASSED（`uv-lock-check`、`alembic-single-head`、`max-file-lines` 全部通过；无前端改动）。
-- `just lint --reuse`：jscpd、pylint-duplicate-code、architecture、guidelines-consistency、max-file-lines 全部 Passed。
-- 对所有新增/修改的代码、测试、文档和随包 skill 文件执行 `uv run pre-commit run --files ...` 与 `just lint --full`：除 `Check just test flag` 因执行规则禁止 agent 运行 `git add`、staged tree 与 working tree 暂不一致外，其余钩子全部 Passed（钩子输出确认 working tree 与 `just test` 标记一致；runner 提交前 `git add -A` 后该钩子通过）。
-- `uv run mkdocs build --strict`（及 `--site-dir "$(mktemp -d)"`）：构建成功。
-- `uv run kc schema --json`：`workflow cancel` 与 `workflow run --max-nodes` 均存在于真实命令树。
-- `git diff --check`：通过。PRD 通过 runner `_validate_prd_checklist` / `_validate_prd_change_log` 校验及 prd skill `check_prd_structure.py`、`check_prd_acceptance_checklist.py`。
-- 代码复用自检：无复制粘贴微调（新增 schema/预算 helper 均由原实现迁移复用）；复用的是业务规则而非数据加载；新函数参数不超过 4 个（`finish_execution` 等既有签名未扩张）；改动后文件非空行 `console_store_workflows.py` 为 947、`workflow_execution.py` 为 976（低于 1000 硬上限）；导入方向保持 `api -> core -> engines -> infrastructure`（schema helper 属 infrastructure 同层，deadline helper 属 core/use_cases 同层）；新增变量名带来源语义，无 `data`/`item`/`res`/`tmp`；已同步 `docs/guides/configurable-workflows.md`（`mkdocs.yml` 已有该页导航）；未新增仅调用一次的小包装函数。
+- `kc evidence check --evidence tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery`：最终源码上 6/6 PASS（清单槽位 1..6）；每项 `RV*_PASS` 必须出现且 `Traceback` 不得出现，单项耗时约 0.7s 至 13.5s（远低于 300s 上限）。
+- 六项负控均在最终源码上先执行 `scripts/rv*_*.py --negative-control` 并以退出码 1 和预期 `AssertionError` 变红，随后正例才执行并输出 `RV*_PASS`；rv-3 同次负控汇总两项失败原因，不遮蔽无回执对照。
+- `uv run pytest tests/test_workflow_goal_recovery.py tests/test_workflow_cli_recovery.py tests/test_workflow_execution.py tests/test_workflow_completion.py tests/test_kedacode_operator_skill.py -q --no-testmon`：120 passed。
+- `uv run pytest tests/test_daemon_parallel_concurrency.py tests/test_agent_runner_orchestration_routing.py tests/test_agent_daemon_shutdown.py -q --no-testmon`：21 passed；其中环境白名单与 `on_spawn` 透传、底层缺参失败闭合均先有红色对照再转绿。`uv run pytest tests/test_process_runner.py -q --no-testmon`：74 passed。
+- 首轮完整核心档 `just test`：6662 passed、3 skipped；该轮后补的输出路由小修已由上述 21 条最终源码定向回归覆盖，最终核心档复跑结果由本次交付命令记录。
+- `just lint --reuse`：最终源码上 jscpd、pylint-duplicate-code、architecture、guidelines-consistency、max-file-lines 全部 Passed。
+- `uv run mkdocs build --strict --site-dir "$(mktemp -d)"`：构建成功；`git diff --check` 通过。PRD 通过 prd skill `check_prd_structure.py` 与 `check_prd_acceptance_checklist.py`。
+- 代码复用自检：无复制粘贴微调；复用既有 `IProcessRunner` 端口和进程组终止语义，未用数据加载操作充当业务规则；新增写入身份 helper 均为 2–3 个参数，既有进程端口按 `cancel_check` 的同一模式增加 `on_spawn`；导入方向保持 `api -> core -> engines -> infrastructure`，变量名带来源语义；已同步 `docs/guides/configurable-workflows.md` 与随包 workflow 参考，`mkdocs.yml` 已有该页导航；未新增仅调用一次的小包装函数。
 
 ## Checks 记录
 

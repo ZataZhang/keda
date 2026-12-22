@@ -37,7 +37,7 @@ Optional definition-level `run_budget` has `seconds`, `tokens`, and `max_turns`.
 
 Read `outputs.goal` for turns, gaps, stop reasons, session, deadline, and usage high-water lanes. Repeated cumulative events do not consume twice; trusted deltas require unique event IDs. Native Goal and thread-cumulative lanes stay separate.
 
-An interrupted `tool.command` without recovery identity is never replayed. To opt into safe reconciliation, declare `reconcile_argv` and use the same `{{operation_id}}` placeholder in the writer and its read-only query. The query must print JSON with the exact operation ID and `status: "committed"` or `"missing"`. Committed operations are recorded without another write; missing operations may run once. Unknown, malformed, mismatched, timed-out, or failed receipts stop at `needs_reconciliation`.
+An interrupted `tool.command` without recovery identity is never replayed. To opt into safe reconciliation, declare `reconcile_argv` and use the same `{{operation_id}}` placeholder in the writer and its read-only query. The query must print JSON with the exact operation ID and `status: "committed"` or `"missing"`. Committed operations are recorded without another write. Missing operations may run once only after the original writer's process group is confirmed stopped; on POSIX, its identity is recorded when the child spawns. A surviving writer group, missing identity, or a platform that cannot verify quiescence stops at `needs_reconciliation`, as do unknown, malformed, mismatched, timed-out, or failed receipts.
 
 ## Run and resume
 

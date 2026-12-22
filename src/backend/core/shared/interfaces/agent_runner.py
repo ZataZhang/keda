@@ -162,6 +162,7 @@ class IProcessRunner(ABC):
         env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        on_spawn: Callable[[int], None] | None = None,
     ) -> CommandResult:
         # jscpd:ignore-end
         """运行一条命令并捕获其结果。
@@ -229,6 +230,9 @@ class IProcessRunner(ABC):
                 否则实现端直接报错，不做静默降级；``None``（默认）不轮询，行为与
                 本特性之前逐字节一致。探针自身抛错时实现端记日志并按"未取消"继续，
                 一次旁路读取失败不得杀掉正在工作的 agent。
+            on_spawn: 子进程创建后立即以其 PID 回调一次，供工作流写入端点持久化
+                执行身份。仅在能取得独立进程组句柄的捕获式超时路径触发；实现端无法
+                提供该保证时必须拒绝调用，不得忽略回调后继续执行写入。
 
         Returns:
             CommandResult: 包含退出码与（按需）捕获到的 stdout/stderr

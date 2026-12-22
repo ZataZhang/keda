@@ -7,6 +7,12 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import json
+import os
+import signal
+import socket
+import subprocess
+
 import pytest
 
 from backend.core.shared.models.workflow import (
@@ -38,7 +44,10 @@ from backend.core.use_cases.workflow_execution import (
     WorkflowOutcomeUnknownError,
 )
 from backend.engines.agent_runner.workflow_capabilities import workflow_capability_catalog
-from backend.engines.agent_runner.workflow_local_capabilities import run_local_command
+from backend.engines.agent_runner.workflow_local_capabilities import (
+    _operation_writer_state_path,
+    run_local_command,
+)
 from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
 from backend.infrastructure.process_runner import SubprocessRunner
 
@@ -434,6 +443,71 @@ def test_unreadable_receipt_never_replays_writer(tmp_path: Path) -> None:
     )
 
     with pytest.raises(WorkflowOutcomeUnknownError, match="身份或状态"):
+        run_local_command(context, SubprocessRunner())
+    assert not marker_path.exists()
+
+
+def _missing_receipt_context(tmp_path: Path) -> tuple[SimpleNamespace, Path]:
+    """构造带 missing 只读回执的 in-flight 操作上下文。"""
+    marker_path = tmp_path / "writer-called.txt"
+    writer_script = tmp_path / "writer.py"
+    query_script = tmp_path / "query.py"
+    writer_script.write_text(
+        "from pathlib import Path; import sys; Path(sys.argv[1]).write_text('called', encoding='utf-8')",
+        encoding="utf-8",
+    )
+    query_script.write_text(
+        "import json, sys; print(json.dumps({'operation_id': sys.argv[2], 'status': 'missing'}))",
+        encoding="utf-8",
+    )
+    context = _operation_context(
+        tmp_path,
+        writer_script=writer_script,
+        query_script=query_script,
+        receipt_path=tmp_path / "receipt.json",
+        marker_path=marker_path,
+    )
+    return context, marker_path
+
+
+@pytest.mark.skipif(os.name != "posix", reason="写入进程组静止核对仅在 POSIX 上提供")
+def test_missing_receipt_replay_requires_original_writer_group_settled(tmp_path: Path) -> None:
+    """旧写入进程组仍存活时禁止重放，静止后同一操作只补写一次。"""
+    context, marker_path = _missing_receipt_context(tmp_path)
+    sleeper = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"], process_group=0
+    )
+    state_path = _operation_writer_state_path(tmp_path, "execution-1:write")
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "operation_id": "execution-1:write",
+                "pid": sleeper.pid,
+                "host": socket.gethostname(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    try:
+        with pytest.raises(WorkflowOutcomeUnknownError, match="仍存活"):
+            run_local_command(context, SubprocessRunner())
+        assert not marker_path.exists()
+    finally:
+        os.killpg(sleeper.pid, signal.SIGKILL)
+        sleeper.wait(timeout=10)
+
+    outcome = run_local_command(context, SubprocessRunner())
+
+    assert outcome.result == "succeeded"
+    assert marker_path.read_text(encoding="utf-8") == "called"
+
+
+def test_missing_writer_identity_blocks_missing_receipt_replay(tmp_path: Path) -> None:
+    """缺少写入进程身份的旧 in-flight 记录只读核对，不自动重放。"""
+    context, marker_path = _missing_receipt_context(tmp_path)
+
+    with pytest.raises(WorkflowOutcomeUnknownError, match="进程身份"):
         run_local_command(context, SubprocessRunner())
     assert not marker_path.exists()
 

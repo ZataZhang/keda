@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -102,6 +103,130 @@ class _WorkflowCli:
 def workflow_cli(tmp_path: Path) -> _WorkflowCli:
     """每个测试使用独立仓库目录和 SQLite 文件。"""
     return _WorkflowCli(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="旧写入进程组静止核对仅在 POSIX 上提供")
+def test_late_writer_alive_blocks_replay_until_group_settles(workflow_cli: _WorkflowCli) -> None:
+    """CLI 被 SIGKILL 后旧写入子进程仍存活时，恢复不得重放同一操作。"""
+    endpoint = workflow_cli.repository / "late_endpoint.py"
+    endpoint.write_text(
+        "import json, os, signal, sys, time\n"
+        "from pathlib import Path\n"
+        "mode, ledger_name, operation_id = sys.argv[1:4]\n"
+        "ledger = Path(ledger_name)\n"
+        "if mode == 'query':\n"
+        "    entries = json.loads(ledger.read_text(encoding='utf-8')) if ledger.exists() else []\n"
+        "    committed = any(row['operation_id'] == operation_id for row in entries)\n"
+        "    status = 'committed' if committed else 'missing'\n"
+        "    print(json.dumps({'operation_id': operation_id, 'status': status}))\n"
+        "    raise SystemExit(0)\n"
+        "marker = Path('crash-once')\n"
+        "if marker.exists():\n"
+        "    marker.unlink()\n"
+        "    os.kill(os.getppid(), signal.SIGKILL)\n"
+        "    time.sleep(2)\n"
+        "entries = json.loads(ledger.read_text(encoding='utf-8')) if ledger.exists() else []\n"
+        "entries.append({'operation_id': operation_id, 'writer_pid': os.getpid()})\n"
+        "ledger.write_text(json.dumps(entries), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (workflow_cli.repository / "crash-once").write_text("1", encoding="utf-8")
+    endpoint_argv = [sys.executable, str(endpoint)]
+    ledger = workflow_cli.repository / "operations.json"
+    successor = workflow_cli.repository / "successor.txt"
+    workflow_cli.apply(
+        "late-writer",
+        [
+            {
+                "id": "write",
+                "name": "写入",
+                "kind": "tool",
+                "capability": "tool.command",
+                "parameters": {
+                    "argv": endpoint_argv + ["write", str(ledger), "{{operation_id}}"],
+                    "reconcile_argv": endpoint_argv + ["query", str(ledger), "{{operation_id}}"],
+                },
+            },
+            {
+                "id": "accept",
+                "name": "后继",
+                "kind": "tool",
+                "capability": "tool.command",
+                "parameters": {
+                    "argv": [
+                        sys.executable,
+                        "-c",
+                        f"from pathlib import Path; Path({json.dumps(str(successor))}).write_text('1')",
+                    ]
+                },
+            },
+        ],
+        [{"source": "write", "on_result": "succeeded", "target": "accept"}],
+    )
+    crashed = subprocess.Popen(
+        [
+            str(workflow_cli.executable),
+            "workflow",
+            "run",
+            "late-writer",
+            "--repo",
+            str(workflow_cli.repository),
+            "--json",
+        ],
+        cwd=workflow_cli.repository,
+        env=workflow_cli.environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    crashed.wait(timeout=30)
+    assert crashed.returncode != 0
+    run_id = json.loads(workflow_cli.call("runs", "--standalone").stdout)["runs"][0]["run_id"]
+
+    refused = workflow_cli.call("resume", "--run", run_id)
+
+    assert refused.returncode != 0
+    refused_show = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    assert refused_show["run"]["state"] == "needs_reconciliation"
+    assert not ledger.exists() or json.loads(ledger.read_text(encoding="utf-8")) == []
+    assert not successor.exists()
+
+    settled_deadline = time.monotonic() + 20
+    while True:
+        settled = workflow_cli.call("resume", "--run", run_id)
+        if settled.returncode == 0:
+            break
+        assert time.monotonic() < settled_deadline, settled.stderr
+        time.sleep(0.3)
+
+    final = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    entries = json.loads(ledger.read_text(encoding="utf-8"))
+    assert final["run"]["state"] == "succeeded"
+    assert len(entries) == 1
+    assert successor.exists()
+
+
+def test_cli_max_nodes_zero_is_rejected_before_creating_run(workflow_cli: _WorkflowCli) -> None:
+    """--max-nodes 0 在创建运行前被拒绝，不留下 pending 运行记录。"""
+    workflow_cli.apply(
+        "max-nodes-demo",
+        [
+            {
+                "id": "write",
+                "name": "写入",
+                "kind": "tool",
+                "capability": "tool.command",
+                "parameters": {"argv": [sys.executable, "-c", "print('ran')"]},
+            }
+        ],
+        [],
+    )
+
+    invalid = workflow_cli.call("run", "max-nodes-demo", "--max-nodes", "0")
+
+    assert invalid.returncode != 0
+    assert json.loads(workflow_cli.call("runs", "--standalone").stdout)["runs"] == []
 
 
 def test_cli_detach_resume_and_fresh_query_without_github(workflow_cli: _WorkflowCli) -> None:

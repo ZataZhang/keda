@@ -186,7 +186,7 @@ kc workflow show video-pipeline --repo .
 
 运行详情的 `outputs.goal` 保存 `turn_count`、`no_progress_count`、`deadline`、`gaps`、`stop_reasons`、`session_id` 和 `usage`。用量按来源与会话分栏：累计事件使用高水位，同一事件重放不重复扣减；可信增量按唯一事件累加。原生 Goal 与线程累计不得混为同一栏相加。`max_activations` 和既有分组限制仍然有效，正常早停不消耗节点 `retry_budget`。
 
-`tool.command` 默认仍不能安全恢复未知写入。需要跨进程核对时，额外声明 `reconcile_argv`，并在写入命令和查询命令中使用同一个 `{{operation_id}}` 占位符。系统在执行前保存版本化操作意图、基线、attempt 与所有权版本；查询命令必须只读，并输出精确匹配该标识的 JSON：`{"operation_id":"...","status":"committed"}` 或 `"status":"missing"`。已提交只补记结果，明确未发生才执行原命令；非零退出、超时、无效 JSON、身份不符或其他状态都进入待核对，禁止重放。没有该查询能力的旧中断记录保持只读处理。
+`tool.command` 默认仍不能安全恢复未知写入。需要跨进程核对时，额外声明 `reconcile_argv`，并在写入命令和查询命令中使用同一个 `{{operation_id}}` 占位符。系统在执行前保存版本化操作意图、基线、attempt 与所有权版本；查询命令必须只读，并输出精确匹配该标识的 JSON：`{"operation_id":"...","status":"committed"}` 或 `"status":"missing"`。已提交只补记结果；明确未发生且原写入进程组已确认静止时才执行原命令。POSIX 系统在子进程启动时记录其独立进程组身份；父 CLI 被杀但写入进程组仍存活、身份缺失或当前平台无法核对静止时，均进入待核对，禁止重放。非零退出、超时、无效 JSON、身份不符或其他状态同样进入待核对。没有该查询能力或写入身份的旧中断记录保持只读处理。
 
 ### 独立运行与人工响应
 
