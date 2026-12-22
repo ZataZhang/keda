@@ -142,8 +142,15 @@ def test_daemon_dispatches_pending_successor_but_not_interrupted_call(
     )
     monkeypatch.setattr(agent_runner_factory, "WorkflowRuntimeContext", lambda **kwargs: kwargs)
     repository = SimpleNamespace(repo_id="repo", repo_path=tmp_path, config=object())
-    github = SimpleNamespace(get_issue=lambda issue_number: object())
+    issue = SimpleNamespace(labels=("human/taken-over",))
+    github = SimpleNamespace(get_issue=lambda issue_number: issue)
 
+    protected = run_agent_repositories_once.process_resumable_workflows(
+        context=repository, github_client=github, process_runner=object(), content_generator=None
+    )
+    assert protected == frozenset({1})
+    assert dispatched == []
+    issue.labels = ()
     run_agent_repositories_once.process_resumable_workflows(
         context=repository, github_client=github, process_runner=object(), content_generator=None
     )

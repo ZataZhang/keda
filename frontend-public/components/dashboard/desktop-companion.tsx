@@ -9,6 +9,7 @@
 // 触达读数一律标注「改动树触达 · 弱信号」，且只在可比时画真实比例条；
 // 每轮最多读取前四行，滚动到的行显式写「本轮未取数」，不画空条、不写 0%。
 
+import { displayCounts, displayStatus } from "./runtime-task-presentation";
 import { useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +58,7 @@ interface DesktopCompanionProps {
 
 /** 顶部计数条的分桶顺序：与看板状态优先级一致，计数为 0 的桶不占位。 */
 const STATUS_COUNT_ORDER = [
+  "taken_over",
   "running",
   "deferred",
   "waiting",
@@ -74,7 +76,7 @@ const STATUS_COUNT_ORDER = [
  * @param props.counts - 摘要里的 `status_counts` 分桶计数。
  * @returns 计数徽章行；所有桶都为 0 时不渲染。
  */
-function StatusCountRow({ counts }: { counts: RuntimeTaskSummary["status_counts"] }) {
+function StatusCountRow({ counts }: { counts: Record<string, number> }) {
   const buckets = STATUS_COUNT_ORDER.map((status) => ({
     status,
     presentation: runtimeStatusPresentation(status),
@@ -212,7 +214,7 @@ export function DesktopCompanion({
         </span>
       </div>
 
-      {summary && !error ? <StatusCountRow counts={summary.status_counts} /> : null}
+      {summary && !error ? <StatusCountRow counts={displayCounts(summary.tasks, summary.status_counts)} /> : null}
 
       {error ? (
         <p
@@ -294,7 +296,7 @@ function CompanionTaskRow({
   task: RuntimeTaskEntry;
   impactRequested: boolean;
 }) {
-  const presentation = runtimeStatusPresentation(task.status, task.waiting_reason);
+  const presentation = runtimeStatusPresentation(displayStatus(task), task.waiting_reason);
   return (
     <li
       className="flex flex-col gap-1 rounded-md border border-slate-200 p-2 dark:border-slate-800"

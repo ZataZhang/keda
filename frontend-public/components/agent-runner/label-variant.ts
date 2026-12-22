@@ -8,6 +8,7 @@ const LABEL_TO_VARIANT: Record<string, BadgeVariant> = {
   "agent/supervising": "supervising",
   "agent/review": "review",
   "agent/automated-review-passed": "review",
+  "human/taken-over": "review",
   "human/awaiting-review": "warning",
   "agent/failed": "failed",
   "agent/blocked": "blocked",
@@ -20,6 +21,7 @@ export function variantForLabel(label: string): BadgeVariant {
 
 /** 去除 agent/ 或 human/ 前缀，返回标签的可读名称。 */
 export function prettyLabel(label: string): string {
+  if (label === "human/taken-over") return "人工已接管";
   if (label.startsWith("agent/") || label.startsWith("human/")) {
     return label.slice(label.indexOf("/") + 1);
   }

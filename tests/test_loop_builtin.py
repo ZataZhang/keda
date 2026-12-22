@@ -289,3 +289,35 @@ def test_generated_pre_command_skips_unchanged_fingerprint(
         check=True,
     )
     assert parse_pre_command_output(third_run.stdout)["needs_attention"] == "1"
+
+
+def test_takeover_excluded_from_patrol_count_and_fingerprint(
+    repository_context: RepositoryRunContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实执行配方的 jq 表达式，接管项变更不会重新触发巡检。"""
+    import os
+    import shutil
+
+    if not shutil.which("jq"):
+        pytest.skip("需要 jq 执行 gh 查询过滤器")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        """#!/bin/sh
+while [ "$1" != --jq ]; do shift; done
+printf '%s' "$ISSUES" | jq -r "$2"
+""",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    recipe = parse_loop_recipe_text(
+        render_blocker_monitor_recipe(repository_context, loop_id="held"),
+        source_path=tmp_path / "held.md",
+    )
+    held = '{"number":1,"labels":[{"name":"human/taken-over"}],"updatedAt":"old"}'
+    pending = '{"number":2,"labels":[],"updatedAt":"unchanged"}'
+    for rows, count in [(held, "0"), (held + "," + pending, "2"), (pending, "0")]:
+        monkeypatch.setenv("ISSUES", f"[{rows}]")
+        output = subprocess.check_output(["/bin/sh", "-c", recipe.pre_command], encoding="utf-8")
+        assert parse_pre_command_output(output)["needs_attention"] == count

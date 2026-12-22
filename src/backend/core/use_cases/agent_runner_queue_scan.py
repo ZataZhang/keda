@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from backend.core.shared.models.agent_labels import HUMAN_TAKEN_OVER
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 
@@ -28,6 +29,7 @@ def collect_queue_issues(
         config.labels.review,
         config.labels.failed,
         config.labels.blocked,
+        HUMAN_TAKEN_OVER,
     )
     for label in queue_labels:
         try:
