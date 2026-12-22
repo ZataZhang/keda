@@ -234,26 +234,6 @@ def _grandchild_pid_from_log(log_path: Path) -> int | None:
 # ---------------------------------------------------------------------------
 
 
-def test_declared_preview_profile_argv_is_used_verbatim(
-    isolated_state_home: Path, repo_root: Path, dev_server_argv: tuple[str, ...]
-) -> None:
-    """仓库声明了 argv 时，启动的就是那条精确 argv，不经 shell 拆分。"""
-    manager = RecordingPreviewManager()
-    config = _config_with_preview(PreviewProfile(argv=dev_server_argv, ready_timeout_seconds=30))
-
-    outcome = run_preview_start(
-        config=config, repo_root=repo_root, confirmed_argv=None, preview_manager=manager
-    )
-
-    try:
-        assert outcome.exit_ok is True
-        assert outcome.state == PreviewState.READY
-        assert outcome.url == f"http://127.0.0.1:{dev_server_argv[2]}/"
-        assert manager.start_requests == [tuple(dev_server_argv)]
-    finally:
-        manager.stop_preview(repo_root=repo_root)
-
-
 def test_unconfirmed_unique_candidate_starts_no_process(
     isolated_state_home: Path, repo_root: Path
 ) -> None:
@@ -351,6 +331,13 @@ def test_candidate_discovery_requires_a_lockfile(
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def short_preview_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """就绪探测只缩短退出宽限期，整组终止和 CLI 用例仍使用生产值。"""
+    monkeypatch.setattr(preview_process_manager, "_TERMINATE_GRACE_SECONDS", 0.5)
+
+
+@pytest.mark.usefixtures("short_preview_cleanup")
 def test_lan_only_address_is_not_ready_and_group_is_reclaimed(
     isolated_state_home: Path, repo_root: Path, tmp_path: Path
 ) -> None:
@@ -379,6 +366,7 @@ def test_lan_only_address_is_not_ready_and_group_is_reclaimed(
     assert _wait_pid_gone(grandchild_pid), "孙进程必须随整组退出，不能留下孤儿"
 
 
+@pytest.mark.usefixtures("short_preview_cleanup")
 def test_lookalike_loopback_domain_is_no_candidate_and_the_real_one_still_becomes_ready(
     isolated_state_home: Path, repo_root: Path, tmp_path: Path
 ) -> None:
@@ -413,6 +401,7 @@ def test_lookalike_loopback_domain_is_no_candidate_and_the_real_one_still_become
         manager.stop_preview(repo_root=repo_root)
 
 
+@pytest.mark.usefixtures("short_preview_cleanup")
 def test_unreachable_self_reported_address_does_not_block_the_next_one(
     isolated_state_home: Path, repo_root: Path, tmp_path: Path
 ) -> None:
@@ -440,6 +429,7 @@ def test_unreachable_self_reported_address_does_not_block_the_next_one(
         manager.stop_preview(repo_root=repo_root)
 
 
+@pytest.mark.usefixtures("short_preview_cleanup")
 def test_silent_dev_command_times_out_without_url(
     isolated_state_home: Path, repo_root: Path, tmp_path: Path
 ) -> None:
@@ -464,6 +454,7 @@ def test_silent_dev_command_times_out_without_url(
     assert "ready_timeout_seconds" in outcome.message
 
 
+@pytest.mark.usefixtures("short_preview_cleanup")
 def test_ready_url_must_be_served_by_the_started_process_group(
     isolated_state_home: Path,
     repo_root: Path,
@@ -574,23 +565,27 @@ def test_stop_terminates_the_whole_owned_group(
 def test_second_start_reuses_slot_and_does_not_spawn_a_rival(
     isolated_state_home: Path, repo_root: Path, dev_server_argv: tuple[str, ...]
 ) -> None:
-    """同一仓库同时只允许一个 KC 持有的预览：第二次 start 不新起进程。"""
-    manager = SubprocessPreviewProcessManager()
+    """按原始 argv 启动，状态不落入目标仓库，重复启动复用原进程。"""
+    manager = RecordingPreviewManager()
     config = _config_with_preview(PreviewProfile(argv=dev_server_argv, ready_timeout_seconds=30))
     first = run_preview_start(
         config=config, repo_root=repo_root, confirmed_argv=None, preview_manager=manager
     )
-    assert first.exit_ok is True
-    first_pid = read_preview_record(repo_root).pid
-
-    second = run_preview_start(
-        config=config, repo_root=repo_root, confirmed_argv=None, preview_manager=manager
-    )
-
-    assert second.exit_ok is False
-    assert "already running" in second.message
-    assert read_preview_record(repo_root).pid == first_pid
-    run_preview_stop(repo_root=repo_root, preview_manager=manager)
+    try:
+        assert first.exit_ok is True
+        assert first.state == PreviewState.READY
+        assert first.url == f"http://127.0.0.1:{dev_server_argv[2]}/"
+        assert manager.start_requests == [tuple(dev_server_argv)]
+        assert list(repo_root.iterdir()) == []
+        first_pid = read_preview_record(repo_root).pid
+        second = run_preview_start(
+            config=config, repo_root=repo_root, confirmed_argv=None, preview_manager=manager
+        )
+        assert second.exit_ok is False
+        assert "already running" in second.message
+        assert read_preview_record(repo_root).pid == first_pid
+    finally:
+        run_preview_stop(repo_root=repo_root, preview_manager=manager)
 
 
 def test_concurrent_starts_for_one_repository_keep_one_managed_group(
@@ -934,21 +929,3 @@ def test_cli_preview_start_without_confirmation_exits_usage_code(
 
     assert exit_code == 2
     assert read_preview_record(repo_path) is None
-
-
-def test_preview_record_lives_outside_the_target_repository(
-    isolated_state_home: Path, repo_root: Path, dev_server_argv: tuple[str, ...]
-) -> None:
-    """预览状态是本机操作态，不写进被执行的仓库。"""
-    manager = SubprocessPreviewProcessManager()
-    run_preview_start(
-        config=_config_with_preview(PreviewProfile(argv=dev_server_argv, ready_timeout_seconds=30)),
-        repo_root=repo_root,
-        confirmed_argv=None,
-        preview_manager=manager,
-    )
-    try:
-        assert list(repo_root.iterdir()) == []
-    finally:
-        manager.stop_preview(repo_root=repo_root)
-        clear_preview_record(repo_root)

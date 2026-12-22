@@ -255,6 +255,7 @@ class _InvocationRunHarness:
                     profile=profile,
                     timeout_seconds=timeout_seconds,
                     transient_retry_attempts=transient_retry_attempts,
+                    transient_retry_delay_seconds=self.config.runner.transient_retry_delay_seconds,
                     model_selection=model_selection,
                     invocation_phase=phase,
                     session_phase=session_phase,
