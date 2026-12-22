@@ -384,12 +384,17 @@ def test_prd_override_read_write_roundtrip(console_env: dict) -> None:
 
     encoded = base64.urlsafe_b64encode(prd_path.encode("utf-8")).decode("ascii")
 
+    console_env["prd_file"].write_text(
+        _PRD_TEXT.replace("- GitHub", "- lifecycle_presets:\n  - review: careful\n- GitHub"),
+        encoding="utf-8",
+    )
     initial = client.get(
         f"/api/v1/agent-runner/backlog/prds/{encoded}/agent-overrides",
         params={"repo_id": "testrepo"},
     )
     assert initial.status_code == 200
     assert initial.json()["overrides"] == {}
+    assert initial.json()["preset_overrides"] == {"review": "careful"}
 
     response = client.patch(
         f"/api/v1/agent-runner/backlog/prds/{encoded}/agent-overrides",
