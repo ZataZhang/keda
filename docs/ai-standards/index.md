@@ -84,7 +84,7 @@
 
 ## 自动闭环与人工决定
 
-自动验证与修复应在请求人工审阅前完成。人工明确接受、合并、关闭或接管后，按其决定收尾；旧失败记录、标签或证据空缺不自动触发补验。只有新改动、具体缺陷或用户明确要求才启动相关验证。具体边界见 [Testing](testing.md#testing-human-intervention-boundary)。
+自动验证与修复应在请求人工审阅前完成。凡机器可验证的内容，应直接在 `kc` 执行与交付阶段完成，不规划或新增独立的「合并后验收中心 / 跨 Issue 共享步骤验收引擎 / 平行本地验收账本」（详见 [产品边界 · 验证门禁的目标边界](../project/product-boundaries.md#验证门禁的目标边界)）。人工明确接受、合并、关闭或接管后，按其决定收尾；旧失败记录、标签或证据空缺不自动触发补验。只有新改动、具体缺陷或用户明确要求才启动相关验证。具体边界见 [Testing](testing.md#testing-human-intervention-boundary)。
 
 ## When To Update This Hub
 
