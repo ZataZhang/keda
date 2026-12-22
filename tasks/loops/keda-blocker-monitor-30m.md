@@ -29,7 +29,13 @@ If reading the GitHub state fails, the counts show `unknown`; diagnose the acces
 
 ## Steps
 
-1. Exclude Issues labeled `human/taken-over` from all follow-up. Read each open `agent/blocked` and `agent/failed` Issue fresh; `gh issue list` queries must pass `--limit 1000` explicitly (the default returns only 30). Exclude this patrol Issue with `loop/{{loop_id}}`. Use the installed `kedacode-operator` Skill's `references/duty.md` for evidence and judgement. If it confirms a target has an explicit human takeover, stop automatic follow-up for that Issue without recovery, reopening or a duplicate handoff. Handle other targets only within this recipe's existing authorization.
+On retry, read back prior results and resume the first unfinished step. Continue while an authorized action is available. Queries and a list of next steps alone do not complete this patrol.
+Missing logs for one target do not mean a queue read failed. If current evidence confirms an unchanged pending human decision, note the gap in the summary, reuse the prior handoff and proceed to closeout without retrying or commenting again.
+
+1. Exclude Issues labeled `human/taken-over` from all follow-up. Read each open `agent/blocked` and `agent/failed` Issue fresh; `gh issue list` queries must pass `--limit 1000` explicitly (the default returns only 30). Exclude this patrol Issue with `loop/{{loop_id}}`.
+   - Check the Issue timeline and explicitly linked PRs. If the latest human decision confirms an explicit human takeover, stop without recovery, reopening or a duplicate handoff.
+   - Compare each PR’s current head SHA with the SHA for each check. Ignore stale results and wait for pending checks on the current head instead of retrying.
+   - Compare the latest Attempt History with the matching `kc logs`. If evidence is missing, record the source and how to recheck it. Do not retry on incomplete evidence.
 2. For `agent/failed`, classify the root cause first. Publishing or status-finalisation failures use `kc recover --issue <N>`; for execution failures, fix the confirmed code, configuration or local-environment cause first, then requeue through the recovery flow. Do not retry blindly while the root cause is unknown.
 3. For `agent/blocked`, the repository maintainer has authorised automatic handling of well-scoped, verifiable technical blockers. Only after the root cause is fixed, run `kc blocked-continue --issue <N>` and confirm the Issue returned to the correct state.
 4. Do not guess product trade-offs, access permissions, secrets, protected paths or external approvals. When a blocker needs a human decision, keep the original Issue blocked and comment the evidence, the missing decision and the minimal options on it, then record the summary on this patrol Issue and close this patrol Issue (do not put this patrol Issue itself into `agent/blocked` when queues were read successfully; `pre_command` fingerprint deduplication prevents re-firing on unchanged targets).

@@ -99,11 +99,12 @@ def test_cli_template_registers_without_firing_or_overwriting(
     assert "example/product" in recipe.body_template
     assert "custom/blocked" in recipe.body_template
     assert "ZataZhang" not in recipe.body_template
-    assert "references/duty.md" in recipe.body_template
+    assert "references/duty.md" not in recipe.body_template
     assert "已由人工接管" in recipe.body_template
     assert "不恢复、不重开、不重复交接" in recipe.body_template
-    assert "各项检查对应的 SHA" not in recipe.body_template
-    assert "Attempt History" not in recipe.body_template
+    assert "各项检查对应的 SHA" in recipe.body_template
+    assert "Attempt History" in recipe.body_template
+    assert "缺少证据时记录缺失来源" in recipe.body_template
     assert "相同输入且无新进展时复用原摘要" in recipe.body_template
     assert "technical-blocker" in cli_result.output
     original_text = task.recipe_path.read_text(encoding="utf-8")
@@ -225,6 +226,8 @@ def test_generated_pre_command_runs_in_real_shell(
         recipe, fire_at=datetime.now(timezone.utc), extra_variables=variables
     )
     assert "{{" not in rendered
+    assert "重试时先读回上轮结果" in rendered
+    assert "不能结束巡检" in rendered
     assert variables["state_read_error"] in rendered
 
 
