@@ -136,6 +136,7 @@ from backend.core.use_cases.agent_runner_publish import (
     validate_publish_remote,
     validate_safe_changes,
 )
+from backend.core.use_cases.agent_runner_session_handoff import ImplementationHandoff
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
     consume_agent_timeout_resume_attempt as consume_agent_timeout_resume_attempt,
@@ -680,6 +681,16 @@ def run_agent_with_prompt(
         attempt_prompt = (
             _TIMEOUT_CONTINUATION_PROMPT if timeout_resume and resume_id else prompt
         ) + guidance
+        if (
+            resume_id is None
+            and issue is not None
+            and profile == AGENT_PROFILE_RUN
+            and session_scope.phase == PHASE_IMPLEMENTATION
+            and invocation_phase in (PHASE_IMPLEMENTATION, PHASE_FIX)
+        ):
+            attempt_prompt += ImplementationHandoff(
+                issue, worktree_path, effective_config, process_runner
+            ).render(agent_name, model_selection.model if model_selection else None)
         attempt_invocation = build_agent_invocation(
             agent_name,
             profile,

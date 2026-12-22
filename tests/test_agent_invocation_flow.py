@@ -30,6 +30,7 @@ from backend.core.shared.models.agent_runner import (
     AppConfig,
     CommandResult,
     RunnerConfig,
+    IssueSummary,
 )
 from backend.core.shared.models.agent_spec import (
     AGENT_PROFILE_DELIBERATE,
@@ -213,6 +214,8 @@ class _InvocationRunHarness:
     def invoke(
         self,
         *,
+        issue: IssueSummary | None = None,
+        resume_session_id: str | None = None,
         phase: str = PHASE_IMPLEMENTATION,
         session_phase: str | None = None,
         profile: str = AGENT_PROFILE_RUN,
@@ -246,6 +249,8 @@ class _InvocationRunHarness:
                     self.worktree,
                     routed_runner,
                     config=self.config,
+                    issue=issue,
+                    resume_session_id=resume_session_id,
                     capture_output=True,
                     profile=profile,
                     timeout_seconds=timeout_seconds,
