@@ -222,20 +222,27 @@ def _start_standalone_workflow_run(
 
     from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
 
+    from backend.core.use_cases.workflow_completion import definition_uses_issue_checks
+
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
+    workflow_definition = create_workflow_definition_service().validate(
+        repository_context.repo_path,
+        ctx.parsed.workflow_id,
+    )
+    github_client = (
+        ctx.github_client_factory(repository_context.repo_path)
+        if definition_uses_issue_checks(workflow_definition)
+        else None
+    )
     runtime_context = WorkflowRuntimeContext(
         repository_id=repository_context.repo_id,
         repository_root=repository_context.repo_path,
         config=runtime_config,
         issue=None,
-        github_client=None,
+        github_client=github_client,
         process_runner=ctx.process_runner,
         recovery_store=create_runner_recovery_store(),
         content_generator=create_content_generator(ctx.process_runner, config=runtime_config),
-    )
-    workflow_definition = create_workflow_definition_service().validate(
-        repository_context.repo_path,
-        ctx.parsed.workflow_id,
     )
     execution_service = create_workflow_execution_service(runtime_context)
     workflow_run = execution_service.start_run(
@@ -287,6 +294,11 @@ def _respond_to_standalone_workflow_run(
         issue = github_client.get_issue(workflow_run.issue_number)
         if is_human_controlled(issue.labels):
             raise CliError("Issue 已由人工接管，请先交还 Keda。", code=ExitCode.USAGE)
+    else:
+        from backend.core.use_cases.workflow_completion import definition_uses_issue_checks
+
+        if definition_uses_issue_checks(workflow_run.frozen_definition):
+            github_client = ctx.github_client_factory(matching_context.repo_path)
     runtime_context = WorkflowRuntimeContext(
         repository_id=matching_context.repo_id,
         repository_root=matching_context.repo_path,
@@ -354,6 +366,11 @@ def _resume_persisted_workflow_run(
         issue = github_client.get_issue(workflow_run.issue_number)
         if is_human_controlled(issue.labels):
             raise CliError("Issue 已由人工接管，请先交还 Keda。", code=ExitCode.USAGE)
+    else:
+        from backend.core.use_cases.workflow_completion import definition_uses_issue_checks
+
+        if definition_uses_issue_checks(workflow_run.frozen_definition):
+            github_client = ctx.github_client_factory(repository_context.repo_path)
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
     runtime_context = WorkflowRuntimeContext(
         repository_id=repository_context.repo_id,

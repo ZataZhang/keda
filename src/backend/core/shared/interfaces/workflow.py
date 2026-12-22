@@ -230,9 +230,13 @@ class IWorkflowRunStore(ABC):
 
     @abstractmethod
     def mark_needs_reconciliation(
-        self, execution_id: str, reason: str, attempt_id: str | None = None
+        self,
+        execution_id: str,
+        reason: str,
+        attempt_id: str | None = None,
+        outputs: dict[str, object] | None = None,
     ) -> None:
-        """原子记录未知节点结果与关联尝试，等待显式对账。"""
+        """原子记录未知节点结果、可选输出快照与关联尝试，等待显式对账。"""
 
 
 __all__ = ["IWorkflowDefinitionRepository", "IWorkflowRunStore"]

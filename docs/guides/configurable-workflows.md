@@ -90,6 +90,65 @@ kc workflow show video-pipeline --repo .
 
 `tool.command` 使用非 shell 的参数数组执行，支持 `cwd`、1–3600 秒超时、最多 4096 字符的 stdout/stderr 尾部和预期产物校验。子进程默认使用安全白名单环境，只有系统基础变量与 `env_allowlist` 显式列出的额外变量会传入。参数和预期产物路径中的 `{{inputs.path.to.value}}` 从该节点解析后的输入映射取值；`cwd` 必须位于目标仓库内，产物目录可由输入指定。空命令会在定义校验时拒绝。
 
+### 完成证据检查
+
+`tool.completion_check` 只读取证据，不调用 Agent、不修改上游产物，也不自行决定返工。它必须与一个已经执行的生产节点连接，并通过 `baseline_ref` 输入显式引用该节点的同名输出。`tool.command` 会在生产命令执行前保存 HEAD、生产者执行标识和每个 `expected_outputs` 文件的 SHA-256；`changed` / `changed_nonempty` 检查未声明在 `expected_outputs` 中的文件会因缺少基线而进入待对账，不会拿检查时的现场冒充起点。`exists` / `nonempty` 不依赖文件摘要基线。路径会先归一化，因此 `./report.md` 与 `report.md` 指向同一条件。
+
+```json
+{
+  "id": "check",
+  "name": "周报完成检查",
+  "kind": "tool",
+  "capability": "tool.completion_check",
+  "inputs": {"baseline_ref": {"node": "write", "output": "baseline_ref"}},
+  "parameters": {
+    "checks": [
+      {"id": "report", "type": "file", "path": "report.md", "rule": "changed_nonempty"},
+      {"id": "sections", "type": "command", "check_id": "weekly-sections"},
+      {"id": "commit", "type": "git"},
+      {"id": "issue", "type": "issue", "repository": "owner/repo", "number": 123, "state": "open"}
+    ]
+  }
+}
+```
+
+`checks` 必须有 1–32 项且 `id` 唯一，只接受以下条件及各自字段，不能混入其他参数：
+
+| 类型 | 必需字段 | 通过条件 |
+| --- | --- | --- |
+| `file` | `path`、`rule` | `exists` 要求普通文件存在；`nonempty` 还要求非空；`changed` 要求摘要相对基线变化；`changed_nonempty` 同时要求变化和非空。路径必须是仓库内相对路径，任何符号链接、路径逃逸或特殊文件都会被拒绝。 |
+| `git` | 无其他字段 | 基线 HEAD 与当前 HEAD 不同，且基线是当前 HEAD 的祖先。没有新提交是 `incomplete`；历史分叉或提交图不可读是 `unknown`。 |
+| `issue` | `repository`、`number`、`state` | 只读获取精确 owner/repo 和编号对应的 Issue，核对返回 URL 与 `open` / `closed` 状态。权限拒绝是 `blocked`；读取或身份无法确认是 `unknown`。独立运行仅在声明此条件时装配 Issue 客户端，因此需要正常 GitHub 认证，但不要求 Git 提交。 |
+| `command` | `check_id` | 只执行 `.kedacode/completion-checks.json` 中已批准的固定 argv；未批准或配置不可读是 `unknown`，非零退出或超时是 `incomplete`。 |
+
+命名命令示例：
+
+```json
+{
+  "schema_version": 1,
+  "checks": {
+    "weekly-sections": {
+      "argv": ["uv", "run", "python", "scripts/check_weekly.py", "report.md"],
+      "cwd": ".",
+      "timeout_seconds": 30,
+      "env_allowlist": [],
+      "read_only": true
+    }
+  }
+}
+```
+
+注册表最多 64 项；`argv` 不使用 shell，也不支持输入占位符或 Agent 文本拼接。`cwd` 必须位于仓库内，超时为 1–300 秒，额外环境变量仍需白名单。本节点只接受 `read_only = true` 的命令，并始终在临时工作副本中执行：副本包含当前普通文件，保留空目录，排除 Git 元数据（包括工作树的 `.git` 指针文件）、`.kc-worktrees`、`.agent-runner`、依赖与构建产物、`.env*` 和符号链接，检查结束后销毁。命令在副本工作目录中的写入不会进入上游；临时副本不提供操作系统级沙箱，仍须信任并审查命令，避免通过绝对路径写入外部文件。可执行文件无法启动或副本不可用时，该条件为 `unknown`，并保留逐项输出。
+
+检查输出保存在节点的 `outputs.completion`，包含 `verdict`、逐项 `checks`、未满足项 `gaps` 和原样保留的 `baseline_ref`。每项记录条件 ID、状态、来源和脱敏摘要。优先级为 `unknown > blocked > incomplete > complete`，全部条件完整才进入 `success` 连线：
+
+| verdict | 节点结果与运行行为 |
+| --- | --- |
+| `complete` | `success`；仅由定义中的成功连线进入后继。 |
+| `incomplete` | `failed`；没有匹配失败连线时运行失败。检查节点本身不会自动返工。 |
+| `blocked` | `needs_human`；运行失败并等待人工处理，不走普通 `failed` 返工边。 |
+| `unknown` | 运行进入 `needs_reconciliation`，保存同一份 `outputs.completion`，不创建后继。该运行状态的 CLI 退出码仍可能是 0，必须读取 `run-show`，不能凭退出码判断完成。 |
+
 ## 独立运行与人工响应
 
 `workflow run` 使用 `--input` JSON 对象或 `@file.json`，立即启动本地持久运行；`--detach` 只创建运行，稍后可用 `workflow resume --run <run-id>` 在新进程中续跑。独立运行不需要 GitHub 登录；绑定 Issue 的运行仍需仓库初始化和 GitHub 认证。要通过 HTTP API 和 Console 管理注册仓库的运行，请使用 `--repo-id <注册 ID>` 启动和续跑：`--repo <路径>` 使用的临时仓库 ID 可能与注册 ID 不同，导致 Console 列表与 HTTP 响应端点无法关联该运行。运行详情可在 CLI 查询，Console 按当前仓库列出最近运行，并显示节点产物路径。`wait.human_review` 会挂起运行，响应 `approved` 或带反馈的 `rework` 后沿定义连线继续执行。

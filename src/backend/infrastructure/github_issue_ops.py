@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Protocol, Sequence
 from urllib.parse import quote
 
 from backend.core.shared.interfaces.agent_runner import (
+    GitHubApiPermissionError,
     GitHubApiRateLimitError,
     GitHubApiUnavailableError,
 )
@@ -236,7 +237,7 @@ def get_issue(client: _ClientProtocol, issue_number: int) -> IssueSummary:
         )
         if result.return_code != 0:
             raise RuntimeError(result.stderr.strip() or result.stdout)
-    except (GitHubApiRateLimitError, GitHubApiUnavailableError):
+    except (GitHubApiPermissionError, GitHubApiRateLimitError, GitHubApiUnavailableError):
         raise
     except Exception as exc:  # noqa: BLE001 - add Issue context to adapter failures.
         raise RuntimeError(f"Failed to fetch Issue #{issue_number}: {exc}") from exc

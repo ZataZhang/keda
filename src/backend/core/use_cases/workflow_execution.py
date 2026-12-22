@@ -549,6 +549,7 @@ class WorkflowExecutionService:
                 execution.execution_id,
                 "外部结果未知。",
                 attempt_id=attempt_id,
+                outputs=outcome.outputs,
             )
             return
         if outcome.state == "waiting":

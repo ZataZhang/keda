@@ -760,13 +760,17 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
                 raise RuntimeError("验证节点已失去执行权。")
 
     def mark_needs_reconciliation(
-        self, execution_id: str, reason: str, attempt_id: str | None = None
+        self,
+        execution_id: str,
+        reason: str,
+        attempt_id: str | None = None,
+        outputs: dict[str, object] | None = None,
     ) -> None:
-        """原子将无法确认的调用与节点标为待核对，不自动重复外部副作用。"""
+        """原子将无法确认的调用、可选输出快照与节点标为待核对。"""
         updated_at = _utc_now()
         with self._transaction() as connection:
             row = connection.execute(
-                "SELECT run_id, checkpoint_json FROM workflow_node_executions "
+                "SELECT run_id, checkpoint_json, outputs_json FROM workflow_node_executions "
                 "WHERE execution_id = ? AND state = ?",
                 (execution_id, WorkflowNodeState.RUNNING.value),
             ).fetchone()
@@ -783,11 +787,12 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
             checkpoint = json.loads(row["checkpoint_json"]) if row["checkpoint_json"] else {}
             checkpoint["reconciliation_reason"] = reason
             connection.execute(
-                "UPDATE workflow_node_executions SET state = ?, checkpoint_json = ?, updated_at = ? "
-                "WHERE execution_id = ?",
+                "UPDATE workflow_node_executions SET state = ?, checkpoint_json = ?, "
+                "outputs_json = ?, updated_at = ? WHERE execution_id = ?",
                 (
                     WorkflowNodeState.NEEDS_RECONCILIATION.value,
                     _json_text(checkpoint),
+                    _json_text(outputs) if outputs is not None else row["outputs_json"],
                     updated_at,
                     execution_id,
                 ),
