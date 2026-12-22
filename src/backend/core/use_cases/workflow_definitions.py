@@ -20,6 +20,7 @@ from backend.core.shared.models.workflow import (
     is_safe_workflow_relative_path,
     workflow_definition_digest,
 )
+from backend.core.use_cases.workflow_completion import validate_completion_checks
 
 
 class WorkflowDefinitionError(ValueError):
@@ -401,6 +402,22 @@ def validate_workflow_definition(
             if not is_safe_workflow_env_allowlist(env_allowlist):
                 raise WorkflowDefinitionError(
                     f"节点 {workflow_node.id} 的 tool.command env_allowlist 必须是环境变量名数组。"
+                )
+        if workflow_node.capability == "tool.completion_check":
+            try:
+                validate_completion_checks(workflow_node.parameters.get("checks"))
+            except ValueError as exc:
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的完成条件无效：{exc}"
+                ) from exc
+            baseline_binding = workflow_node.inputs.get("baseline_ref")
+            if not (
+                isinstance(baseline_binding, Mapping)
+                and set(baseline_binding) == {"node", "output"}
+                and baseline_binding.get("output") == "baseline_ref"
+            ):
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 必须用 baseline_ref 输入显式引用上游基线。"
                 )
 
     edges_by_source_result: set[tuple[str, str]] = set()

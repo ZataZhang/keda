@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict
+import hashlib
 import re
+import stat
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -163,6 +166,120 @@ def run_standalone_agent(
     )
 
 
+def inspect_regular_file(
+    repository_root: Path, relative_path: str
+) -> tuple[Path | None, str | None]:
+    """在不跟随符号链接的前提下定位仓库内普通文件。
+
+    Args:
+        repository_root: 目标工作树根目录。
+        relative_path: 待检查的仓库相对路径。
+
+    Returns:
+        普通文件路径或缺失候选路径，以及拒绝原因；缺失文件的原因是 ``None``。
+    """
+    if not is_safe_workflow_relative_path(relative_path) or not Path(relative_path).parts:
+        return None, "路径必须是仓库内相对文件路径"
+    resolved_repository_root = repository_root.resolve()
+    candidate_path = resolved_repository_root.joinpath(*Path(relative_path).parts)
+    current_path = resolved_repository_root
+    for path_part in Path(relative_path).parts:
+        current_path = current_path / path_part
+        try:
+            path_status = current_path.lstat()
+        except FileNotFoundError:
+            return candidate_path, None
+        except OSError:
+            return None, "路径状态不可读"
+        if stat.S_ISLNK(path_status.st_mode):
+            return None, "路径包含符号链接"
+        if current_path != candidate_path and not stat.S_ISDIR(path_status.st_mode):
+            return None, "路径父级不是目录"
+    if not stat.S_ISREG(path_status.st_mode):
+        return None, "目标不是普通文件"
+    try:
+        candidate_path.resolve().relative_to(resolved_repository_root)
+    except (OSError, ValueError):
+        return None, "路径解析到仓库之外"
+    return candidate_path, None
+
+
+def read_regular_file_digest(repository_root: Path, relative_path: str) -> dict[str, object]:
+    """读取仓库内普通文件的 SHA-256，拒绝链接和特殊文件。
+
+    Args:
+        repository_root: 目标工作树根目录。
+        relative_path: 待摘要的仓库相对路径。
+
+    Returns:
+        包含 exists、digest 和可选 error 的可序列化快照。
+    """
+    candidate_path, rejection_reason = inspect_regular_file(repository_root, relative_path)
+    if rejection_reason is not None:
+        return {"exists": None, "digest": None, "error": rejection_reason}
+    if candidate_path is None or not candidate_path.exists():
+        return {"exists": False, "digest": None}
+    digest_builder = hashlib.sha256()
+    try:
+        with candidate_path.open("rb") as artifact_file:
+            for content_chunk in iter(lambda: artifact_file.read(1024 * 1024), b""):
+                digest_builder.update(content_chunk)
+        file_size = candidate_path.stat().st_size
+    except OSError:
+        return {"exists": None, "digest": None, "error": "文件不可读"}
+    return {"exists": True, "digest": digest_builder.hexdigest(), "size": file_size}
+
+
+def capture_command_baseline(
+    context: WorkflowExecutionContext,
+    process_runner: IProcessRunner,
+    expected_artifact_paths: Sequence[tuple[str, Path]],
+) -> dict[str, object]:
+    """在生产命令执行前保存 HEAD 和声明产物的真实摘要。
+
+    Args:
+        context: 当前生产者节点激活。
+        process_runner: 本地 Git 进程端口。
+        expected_artifact_paths: 声明路径与解析后产物路径的对应关系。
+
+    Returns:
+        供完成检查显式引用的生产者基线。
+    """
+    head_result = process_runner.run(
+        ("git", "rev-parse", "HEAD"),
+        cwd=context.repository_root,
+        check=False,
+        capture_output=True,
+        timeout=30,
+        label=f"workflow-baseline:{context.node.id}",
+        env_profile=WORKFLOW_CHILD_ENV_PROFILE,
+        env_allow_extra=(),
+    )
+    resolved_repository_root = context.repository_root.resolve()
+    file_snapshots: dict[str, object] = {}
+    for declared_path, artifact_path in expected_artifact_paths:
+        try:
+            baseline_path = artifact_path.relative_to(resolved_repository_root).as_posix()
+        except ValueError:
+            file_snapshots[declared_path] = {
+                "exists": None,
+                "digest": None,
+                "error": "产物路径在仓库之外",
+            }
+            continue
+        file_snapshots[baseline_path] = read_regular_file_digest(
+            resolved_repository_root, baseline_path
+        )
+    producer_execution = getattr(context, "execution", None)
+    return {
+        "producer_execution_id": getattr(producer_execution, "execution_id", None),
+        "producer_node_id": context.node.id,
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "head": head_result.stdout.strip() if head_result.return_code == 0 else None,
+        "files": file_snapshots,
+    }
+
+
 def run_local_command(
     context: WorkflowExecutionContext, process_runner: IProcessRunner
 ) -> WorkflowExecutionOutcome:
@@ -190,6 +307,21 @@ def run_local_command(
         command_cwd.relative_to(context.repository_root.resolve())
     except ValueError as exc:
         raise ValueError("tool.command cwd 必须位于仓库目录内。") from exc
+    expected_outputs = context.node.parameters.get("expected_outputs", [])
+    if not isinstance(expected_outputs, list) or any(
+        not isinstance(output_path, str) or not output_path for output_path in expected_outputs
+    ):
+        raise ValueError("tool.command expected_outputs 必须是路径字符串数组。")
+    expected_artifact_paths: list[tuple[str, Path]] = []
+    for expected_output in expected_outputs:
+        if not is_safe_workflow_output_path(expected_output):
+            raise ValueError("tool.command expected_outputs 必须是相对路径或输入路径模板。")
+        resolved_output = Path(_resolve_command_argument(expected_output, context.inputs))
+        artifact_path = (
+            resolved_output if resolved_output.is_absolute() else command_cwd / resolved_output
+        ).resolve()
+        expected_artifact_paths.append((expected_output, artifact_path))
+    baseline_ref = capture_command_baseline(context, process_runner, expected_artifact_paths)
     try:
         env_allowlist = context.node.parameters.get("env_allowlist", [])
         if not is_safe_workflow_env_allowlist(env_allowlist):
@@ -219,23 +351,14 @@ def run_local_command(
                 "stderr_tail": (stderr_text + "\n命令超时").strip()[-4096:],
                 "artifacts": [],
                 "timed_out": True,
+                "baseline_ref": baseline_ref,
             },
         )
-    artifact_paths: list[str] = []
-    expected_outputs = context.node.parameters.get("expected_outputs", [])
-    if not isinstance(expected_outputs, list) or any(
-        not isinstance(output_path, str) or not output_path for output_path in expected_outputs
-    ):
-        raise ValueError("tool.command expected_outputs 必须是路径字符串数组。")
-    for expected_output in expected_outputs:
-        if not is_safe_workflow_output_path(expected_output):
-            raise ValueError("tool.command expected_outputs 必须是相对路径或输入路径模板。")
-        resolved_output = Path(_resolve_command_argument(expected_output, context.inputs))
-        artifact_path = (
-            resolved_output if resolved_output.is_absolute() else command_cwd / resolved_output
-        ).resolve()
-        if artifact_path.exists():
-            artifact_paths.append(str(artifact_path))
+    artifact_paths = [
+        str(artifact_path)
+        for _declared_path, artifact_path in expected_artifact_paths
+        if artifact_path.exists()
+    ]
     command_succeeded = command_result.return_code == 0 and len(artifact_paths) == len(
         expected_outputs
     )
@@ -246,6 +369,7 @@ def run_local_command(
             "stdout_tail": command_result.stdout[-4096:],
             "stderr_tail": command_result.stderr[-4096:],
             "artifacts": artifact_paths,
+            "baseline_ref": baseline_ref,
         },
     )
 

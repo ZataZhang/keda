@@ -13,8 +13,8 @@
 > ✅ **交付前置**：无，可立即开工。
 > 以 §8 Delivery Dependencies 为准。
 >
-> ⬜ **验收状态**：未开工。
-> 以 §9 Acceptance Checklist 为准。
+> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 2 项 Human-Confirmed 未确认，证据包见 §9。
+> 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 [六项计划](../workflow-agent-plan.md) · 02 / 06 · P0。先看 A 部分的行为和取舍，再按 B 部分实施。
 
@@ -119,10 +119,10 @@
 
 ### 7.1 Core Logic
 
-1. 在能力目录声明 `parameters.checks` 和输出结构。只接受静态类型、允许参数与有界条目。文件路径相对工作树，拒绝路径逃逸、符号链接和非普通文件。先于生产者记录 digest 与 HEAD，独立节点用显式上游执行引用，禁止拿检查时现场充当起点。旧 expected_outputs 等价于 changed_nonempty。
-2. Git 确认原基线到当前 HEAD 的可达新提交。Issue 使用绑定仓库、编号和只读客户端。命令只引用批准的检查 ID 与固定参数，复用超时、输出限额和隔离，禁止将 Agent 文本插入 shell。只允许在隔离副本中执行可能写文件的检查。语义评审只补充提示，不能覆盖失败。
-3. 输出 `outputs.completion={verdict,checks,gaps,baseline_ref}`，逐项记录 id、状态、来源、脱敏摘要。优先级 unknown > blocked > incomplete > complete。缺件映射 failed，受阻映射 needs_human，未知经 `WorkflowOutcomeUnknownError` 阻断图，完整才 success。系统故障 failed 无可返工判定。独立节点缺件只有匹配 04 条件的边可发起返工。
-4. 独立检查默认不改上游。下游同一输入重读证据不产生副作用。需求中只声明 Issue 时没有 Git 前置条件。测试旧图、无出边及非法得分。
+1. 在能力目录声明 `parameters.checks` 和输出结构。只接受静态类型、允许参数与最多 32 条具名条件。文件路径相对工作树，拒绝路径逃逸、符号链接和非普通文件。`tool.command` 先于生产者为其 `expected_outputs` 记录 digest 与 HEAD，独立节点用显式 `baseline_ref` 上游执行引用，禁止拿检查时现场充当起点。旧 expected_outputs 等价于 changed_nonempty。
+2. Git 确认原基线到当前 HEAD 的可达新提交。Issue 使用绑定仓库、编号和只读客户端，并核对这些事实来自声明的 owner/repo。命令只引用 `.kedacode/completion-checks.json` 中批准的检查 ID 与固定 argv，复用超时、输出限额和安全环境，禁止将 Agent 文本插入 shell。本项只接受显式 `read_only = true` 的命令；可能写文件的检查不进入该公开节点，后续若开放必须先提供隔离副本。语义评审只补充提示，不能覆盖失败。
+3. 输出 `outputs.completion={verdict,checks,gaps,baseline_ref}`，逐项记录 id、状态、来源、脱敏摘要。优先级 unknown > blocked > incomplete > complete。缺件映射 failed，受阻映射 needs_human，未知经现有待对账出口阻断图并保存同一份 completion 输出，完整才 success。系统故障 failed 无可返工判定。独立节点缺件只有匹配 04 条件的边可发起返工。
+4. 独立检查默认不改上游。下游同一输入重读证据不产生副作用。需求中只声明 Issue 时没有 Git 前置条件。测试旧图、无出边、非法条件与证据冲突。
 
 ```mermaid
 flowchart TD
@@ -141,16 +141,34 @@ flowchart TD
 │   【总结】校验条件和上游绑定
 ├── src/backend/core/use_cases/workflow_execution.py
 │   [修改]
-│   【总结】捕获生产者基线并分流
+│   【总结】在未知出口保存逐项输出并分流
+├── src/backend/core/shared/interfaces/workflow.py
+│   [修改]
+│   【总结】为既有待对账端口增加可选输出快照
+├── src/backend/infrastructure/persistence/console_store_workflows.py
+│   [修改]
+│   【总结】原子保存未知节点的输出快照，不新增表
 ├── src/backend/engines/agent_runner/workflow_capabilities.py
 │   [修改]
 │   【总结】注册公开检查和结果
+├── src/backend/engines/agent_runner/workflow_capability_executors.py
+│   [修改]
+│   【总结】接入完成检查适配器
 ├── src/backend/engines/agent_runner/workflow_local_capabilities.py
 │   [修改]
-│   【总结】执行受限的证据读取
+│   【总结】捕获生产者基线并执行受限的证据读取
+├── src/backend/engines/agent_runner/workflow_completion_capabilities.py
+│   [新增]
+│   【总结】实现四类证据适配，避免本地命令文件持续膨胀
+├── src/backend/infrastructure/github_issue_ops.py
+│   [修改]
+│   【总结】保留权限拒绝的异常类型供完成检查分流
+├── src/backend/api/cli_parsed_commands/workflow.py
+│   [修改]
+│   【总结】仅为声明 Issue 条件的独立运行装配只读客户端
 ├── src/backend/core/use_cases/workflow_completion.py
 │   [新增]
-│   【总结】共享逐项判断与优先级
+│   【总结】共享条件校验、逐项判断与优先级
 ├── tests/test_workflow_completion.py
 │   [新增]
 │   【总结】验证四类条件和无出边失败
@@ -158,8 +176,8 @@ flowchart TD
 │   [修改]
 │   【总结】补充配置、失败出口及兼容示例
 ├── mkdocs.yml
-│   [修改]
-│   【总结】核对工作流指南和对应入口导航
+│   [核对]
+│   【总结】既有导航已包含工作流指南，无需修改
 ├── src/backend/engines/agent_runner/templates/skills/kedacode-operator/references/workflow.md
 │   [修改]
 │   【总结】同步命令示例和结果读取方式
@@ -296,11 +314,13 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### 9.1 Human Review Surface
 
-以下为计划交付物，实施验证后生成。D-01 对应 rv-1，人工关注基线、缺口和分支计数。自动断言、失败轨迹与其他核对记录由执行方和独立复核方检查。
+以下为实施验证后生成的交付物。D-01 对应 rv-1，人工关注基线、缺口和分支计数。自动断言、失败轨迹与其他核对记录由执行方和独立复核方检查；集中审查入口为 `just prd review tasks/pending/P0-FEAT-20261221-180531-workflow-completion-check.md`。
 
 | 场景 | 打开证据 | 核对要点 |
 | --- | --- | --- |
-| rv-1 · 周报只改了一行且缺少规定章节，随后补齐再检查 | `cat tasks/evidence/P0-FEAT-20261221-180531-workflow-completion-check/rv-1-review.txt` | 第一次指出缺少章节，第二次通过，只有后者进入成功分支 |
+| rv-1 · 周报只改了一行且缺少规定章节，随后补齐再检查 | `cat tasks/evidence/P0-FEAT-20261221-180531-workflow-completion-check/rv-1-review.txt` | 第一次 `sections=incomplete` 且成功后继 0；第二次 `complete` 且成功后继 1 |
+
+rv-2 至 rv-5 的路径、Issue、权限、提交和命令结果由执行方与独立复核方检查，不列入人工逐项呈递。
 
 ### Human-Confirmed
 
@@ -309,20 +329,20 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### Executor-Owned
 
-- [ ] rv-1　第一次指出缺少章节，第二次通过，只有后者进入成功分支。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-2　旧文件和空文件不通过，越界读取被拒绝。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-3　只读核实指定仓库和工单状态，满足即通过。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-4　权限不足交由人处理，回执未知待核对，两种情况均不自动返工。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-5　明确列出未通过的条件，没有默认成功或重复写入。证据报告附独立回读和脱敏轨迹。
-- [ ] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果。
-- [ ] 在 `tasks/evidence/P0-FEAT-20261221-180531-workflow-completion-check/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。
+- [x] rv-1　第一次指出缺少章节，第二次通过，只有后者进入成功分支。证据 `rv-1-review.txt` 附独立回读和脱敏轨迹。
+- [x] rv-2　旧文件和空文件不通过，越界读取被拒绝。证据 `rv-2-files.txt` 附独立回读和脱敏轨迹。
+- [x] rv-3　只读核实指定仓库和工单状态，满足即通过。证据 `rv-3-issue.txt` 附独立回读和脱敏轨迹。
+- [x] rv-4　权限不足交由人处理，回执未知待核对，两种情况均不自动返工。证据 `rv-4-recovery.txt` 附独立回读和脱敏轨迹。
+- [x] rv-5　明确列出未通过的条件，没有默认成功或重复写入。证据 `rv-5-commit-command.txt` 附独立回读和脱敏轨迹。
+- [x] FR-1 至 FR-4 有对应回归覆盖；最终相关树 151 passed、核心档 6640 passed / 3 skipped、复用检查及 `just lint --repo` 文档构建通过，详见证据报告。
+- [~] 在 `tasks/evidence/P0-FEAT-20261221-180531-workflow-completion-check/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账 — runner-owned gate: 独立 verifier 复核与归档前最终对账。
 
 ## 10. Functional Requirements
 
-- FR-1 **公开一种只检查的工具节点**　注册 `tool.completion_check`，与内嵌 Goal 共用判断函数。至少一个具名条件，标识唯一。本项交付独立节点与可复用的判断函数，01 负责接入 Goal。检查本身不调度下一轮。
-- FR-2 **支持四类可复查条件**　文件按声明检查存在、非空或相对基线变化，Git 校验新增提交，Issue 查精确范围与状态，命令引用仓库批准的只读检查。
-- FR-3 **让未完成和异常有不同出口**　输出 complete / incomplete / blocked / unknown 和逐项证据。缺省不通过，不把未知值映射成成功。
-- FR-4 **保留可重查的来源**　保留条件标识、基线引用、脱敏观测摘要和缺口。缺失基线或证据冲突时拒绝猜测。
+- **FR-1**：公开一种只检查的工具节点。注册 `tool.completion_check`，与内嵌 Goal 共用判断函数。至少一个具名条件，标识唯一。本项交付独立节点与可复用的判断函数，01 负责接入 Goal。检查本身不调度下一轮。
+- **FR-2**：支持四类可复查条件。文件按声明检查存在、非空或相对基线变化，Git 校验新增提交，Issue 查精确范围与状态，命令引用仓库批准的只读检查。
+- **FR-3**：让未完成和异常有不同出口。输出 complete / incomplete / blocked / unknown 和逐项证据。缺省不通过，不把未知值映射成成功。
+- **FR-4**：保留可重查的来源。保留条件标识、基线引用、脱敏观测摘要和缺口。缺失基线或证据冲突时拒绝猜测。
 
 ## 11. Non-Goals
 
@@ -340,11 +360,11 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### Final Reconciliation
 
-- Interpretation: pending — 按 §1 逐例复核。
-- Public behavior and contracts: pending — 核对 §7 与最终入口。
-- Related PRD status: pending — 交付前复核 §8。
-- Requirements and risks: pending — 逐项关联 §9 证据。
-- Reconciled differences: pending — 记录实际偏差及处理结果。
+- Interpretation: 五个 §1 样例均经真实 CLI 执行；缺章节、旧文件、空文件、越界链接、旧提交和失败命令均不误放行，Issue 零提交巡检通过，权限与未知回执分流且不自动返工。
+- Public behavior and contracts: 公开 tool.completion_check、parameters.checks、显式 baseline_ref 和 outputs.completion；complete/incomplete/blocked/unknown 分别进入 success/failed/needs_human/needs_reconciliation。批准命令位于 .kedacode/completion-checks.json 且仅接受 read_only=true 固定 argv；旧图无该节点时行为不变。
+- Related PRD status: §8 无前置依赖，本项可独立交付；01 将复用核心判断函数，04 决定图上返工，06 负责 Console 展示，本项未提前实现这些下游范围。
+- Requirements and risks: FR-1 至 FR-4 由 tests/test_workflow_completion.py 和 rv-1 至 rv-5 对应；物理文件变化不证明语义可信，批准命令信任边界和外部 gh 替身限制已在证据报告披露。
+- Reconciled differences: tool.command 捕获 expected_outputs 基线；既有待对账端口增加可选输出快照且不新增表；Issue 权限异常原样透传；仓库外产物无伪基线、符号链接注册表拒绝执行；mkdocs.yml 既有导航无需修改。执行侧证据与最终对账完成，独立 verifier 和归档由 runner 接续。
 
 ## Change Log
 
@@ -363,3 +383,35 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 单个 Stack 节点只能直接接续一个上游分支。
 - Impact: 运行排期改为串行，原始功能范围和验收条件保持不变。
 - Review: 已确认使用 Stack 和本组模型分工，实际验收仍待实施。
+
+### 2026-12-22 · 对齐基线与未知输出契约
+- Type: design
+- Before: 实施建议未指定批准命令的存储位置，并假设现有未知出口会保存节点输出。
+- After: 生产者由 tool.command 在调用前记录 expected_outputs 摘要与 HEAD；批准命令位于 .kedacode/completion-checks.json 且仅接受 read_only=true；既有待对账端口增加可选输出快照。
+- Reason: 仓库现状只在未知节点保存错误文本，若不扩展可选输出会丢失本需求要求的逐项证据；独立运行也需要按声明条件装配只读 Issue 客户端。
+- Impact: 不新增表、不改变旧定义和既有未知写操作语义；新增 completion_check、命名命令配置和 baseline_ref 输入输出，验收行为与五个 RV 场景保持不变。
+- Review: 执行中设计对账，待核心回归、真实入口证据与独立复核。
+
+### 2026-12-22 · 修正权限分类并收紧路径边界
+- Type: behavior
+- Before: GitHub Issue 读取把权限异常包装成普通运行错误，rv-4 将 403 误分为 unknown；仓库外产物和符号链接注册表也缺少明确拒绝。
+- After: 权限异常原样透传并映射 blocked；仓库外产物不生成伪基线，符号链接注册表不读取也不执行；新增独立证据适配模块和对应回归。
+- Reason: 真实 rv-4 暴露异常分类丢失，最终代码审查发现两处可能误用证据的路径边界。
+- Impact: 完成检查的四种出口与五个验收场景不变；mkdocs.yml 既有导航经核对无需修改。
+- Review: 定向回归和 rv-4 真实入口已通过，最终树全量证据与独立复核待完成。
+
+### 2026-12-22 · 完成真实验证与执行侧对账
+- Type: evidence
+- Before: 五个 RV 尚无最终树证据，Acceptance Checklist 和 Final Reconciliation 均为待办。
+- After: 五项真实 CLI 证据复采且 evidence check 5/5 PASS；最终相关树 151 passed、核心档 6640 passed / 3 skipped、just lint --repo 通过；执行侧六项已证实，独立 verifier 项转为 runner-owned gate，横幅为待人工验收。
+- Reason: 真实入口、负对照、新进程回读和最终差异摘要均已核对，不能继续把执行侧验收标为未开工，也不能代替人工或独立 verifier 签核。
+- Impact: 不改变功能范围、公共行为或验收标准；新增三份验证报告和人工审查清单，两个人工确认项保持未勾选，PRD 仍留 pending 由 runner 归档。
+- Review: 执行侧对账完成，独立 verifier 与人工验收待 runner/人处理。
+
+### 2026-12-22 · 修正 FR 机器可读格式
+- Type: doc
+- Before: Functional Requirements 的 FR 标识位于行首加粗标题之外，归档结构检查无法识别。
+- After: FR-1 至 FR-4 的标识与标题统一加粗，正文和验收含义不变。
+- Reason: prd skill 的 archive-ready checker 要求可机械识别的 FR 条目。
+- Impact: 仅排版修正，不改变范围、行为、证据或勾选状态。
+- Review: 文档格式修正，待同一检查器复核。

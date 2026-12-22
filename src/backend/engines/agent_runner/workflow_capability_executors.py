@@ -93,6 +93,7 @@ from backend.engines.agent_runner.workflow_capability_supervision import (
 from backend.engines.agent_runner.workflow_content_output import (
     WorkflowContentOutputAdapter,
 )
+from backend.engines.agent_runner.workflow_completion_capabilities import run_completion_check
 from backend.engines.agent_runner.workflow_deliberation import WorkflowDeliberationAdapter
 from backend.engines.agent_runner.workflow_runtime import (
     WorkflowRuntimeContext,
@@ -144,6 +145,12 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             operation = partial(
                 run_local_command,
                 process_runner=self._runtime.process_runner,
+            )
+        elif self._capability_id == "tool.completion_check":
+            operation = partial(
+                run_completion_check,
+                process_runner=self._runtime.process_runner,
+                github_client=self._runtime.github_client,
             )
         elif self._capability_id == "wait.human_review":
             operation = wait_for_human_review
@@ -896,6 +903,7 @@ def create_workflow_capability_executors(
     capability_ids = (
         "agent.lifecycle",
         "tool.command",
+        "tool.completion_check",
         "wait.human_review",
         "runner.claim",
         "runner.validation",
