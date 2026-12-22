@@ -139,7 +139,7 @@ def test_cli_detach_resume_and_fresh_query_without_github(workflow_cli: _Workflo
     interrupted = workflow_cli.call("run", "detached", "--detach")
     assert interrupted.returncode == 5, interrupted.stderr
     interrupted_id = json.loads(interrupted.stdout)["run"]["run_id"]
-    # 构造进程中断后留下的运行中状态；恢复仍通过新 CLI 与真实 SQLite 完成。
+    # 旧记录没有操作身份；真实恢复入口必须拒绝无法核对的重放。
     with sqlite3.connect(workflow_cli.database) as connection:
         connection.execute(
             "UPDATE workflow_runs SET state = 'running' WHERE run_id = ?", (interrupted_id,)
@@ -149,9 +149,11 @@ def test_cli_detach_resume_and_fresh_query_without_github(workflow_cli: _Workflo
             (interrupted_id,),
         )
     resumed_interrupted = workflow_cli.call("resume", "--run", interrupted_id)
-    assert resumed_interrupted.returncode == 0, resumed_interrupted.stderr
-    assert json.loads(resumed_interrupted.stdout)["run"]["state"] == "succeeded"
-    print("OFFLINE_INTERRUPTED_RESUME: simulated running tool state -> succeeded")
+    assert resumed_interrupted.returncode == 1, resumed_interrupted.stderr
+    interrupted_payload = json.loads(resumed_interrupted.stdout)
+    assert interrupted_payload["run"]["state"] == "needs_reconciliation"
+    assert interrupted_payload["attempts"] == []
+    print("OFFLINE_INTERRUPTED_RESUME: legacy running tool -> needs_reconciliation, zero replay")
 
 
 def test_cli_failure_branch_and_terminal_exit_are_persisted(workflow_cli: _WorkflowCli) -> None:
@@ -538,3 +540,160 @@ def test_standalone_agent_rejects_nonzero_result_even_with_success_marker(
         workflow_local_capabilities.run_standalone_agent(
             context, {"role": "content_generation", "agent": "stub"}, SimpleNamespace(), object()
         )
+
+
+def test_cli_goal_second_turn_delivers_and_preserves_usage(workflow_cli: _WorkflowCli) -> None:
+    """真实 CLI 在首轮缺件后补做一次，新进程可读轮次、产物与用量高水位。"""
+    agent_script = workflow_cli.repository / "goal_fixture.py"
+    agent_script.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "counter = Path('goal-calls.txt')\n"
+        "call_count = int(counter.read_text(encoding='utf-8')) + 1 if counter.exists() else 1\n"
+        "counter.write_text(str(call_count), encoding='utf-8')\n"
+        "if call_count == 2:\n"
+        "    Path('weekly.md').write_text('# 周报\\n真实来源', encoding='utf-8')\n"
+        "print(json.dumps({'type': 'result', 'session_id': 'goal-session', "
+        "'usage': {'input_tokens': 90 if call_count == 1 else 130, 'output_tokens': 10}}))\n"
+        "print('首轮只有计划' if call_count == 1 else 'KC_RESULT: success')\n",
+        encoding="utf-8",
+    )
+    with workflow_cli.config.open("a", encoding="utf-8") as config_file:
+        config_file.write(
+            "\n[agent_runner.agents.fixture]\n"
+            f"bin = {json.dumps(sys.executable)}\n"
+            'label = "agent/fixture"\n'
+            "[agent_runner.agents.fixture.profiles.run]\n"
+            f"args = [{json.dumps(str(agent_script))}]\n"
+            'prompt_delivery = "argv_tail"\noutput_protocol = "plain"\n'
+        )
+    workflow_cli.apply(
+        "goal-two-turns",
+        [
+            {
+                "id": "write",
+                "name": "撰写周报",
+                "kind": "agent",
+                "capability": "agent.lifecycle",
+                "parameters": {
+                    "role": "implementation",
+                    "agent": "fixture",
+                    "goal": {
+                        "objective": "写出带真实来源的周报",
+                        "expected_outputs": ["weekly.md"],
+                        "max_turns": 4,
+                    },
+                },
+            }
+        ],
+        [],
+    )
+
+    completed = workflow_cli.call("run", "goal-two-turns")
+
+    assert completed.returncode == 0, completed.stderr
+    run_id = json.loads(completed.stdout)["run"]["run_id"]
+    fresh = workflow_cli.call("run-show", run_id)
+    assert fresh.returncode == 0, fresh.stderr
+    persisted = json.loads(fresh.stdout)
+    assert persisted["run"]["state"] == "succeeded"
+    assert len(persisted["attempts"]) == 2
+    goal = persisted["executions"][0]["outputs"]["goal"]
+    assert goal["turn_count"] == 2
+    assert goal["usage"]["total_tokens"] == 140
+    assert goal["deadline"].endswith("+00:00")
+    assert goal["last_attempt_id"] == persisted["attempts"][-1]["attempt_id"]
+    assert json.loads((workflow_cli.repository / "goal-calls.txt").read_text(encoding="utf-8")) == 2
+    assert "真实来源" in (workflow_cli.repository / "weekly.md").read_text(encoding="utf-8")
+
+
+def test_cli_goal_deadline_expiry_preserves_gap_without_new_attempt(
+    workflow_cli: _WorkflowCli,
+) -> None:
+    """等待期间到期只记录结构化停止，不创建没有真实调用的空尝试。"""
+    import time
+
+    agent_script = workflow_cli.repository / "goal_deadline_fixture.py"
+    agent_script.write_text(
+        "import json\n"
+        "from pathlib import Path\n"
+        "counter = Path('goal-calls.txt')\n"
+        "call_count = int(counter.read_text(encoding='utf-8')) + 1 if counter.exists() else 1\n"
+        "counter.write_text(str(call_count), encoding='utf-8')\n"
+        "print(json.dumps({'type': 'result', 'session_id': 'deadline-session', "
+        "'usage': {'input_tokens': 90, 'output_tokens': 10}}))\n"
+        "print('仍然只有计划')\n",
+        encoding="utf-8",
+    )
+    with workflow_cli.config.open("a", encoding="utf-8") as config_file:
+        config_file.write(
+            "\n[agent_runner.agents.fixture]\n"
+            f"bin = {json.dumps(sys.executable)}\n"
+            'label = "agent/fixture"\n'
+            "[agent_runner.agents.fixture.profiles.run]\n"
+            f"args = [{json.dumps(str(agent_script))}]\n"
+            'prompt_delivery = "argv_tail"\noutput_protocol = "plain"\n'
+        )
+    workflow_cli.apply(
+        "goal-deadline",
+        [
+            {
+                "id": "write",
+                "name": "撰写周报",
+                "kind": "agent",
+                "capability": "agent.lifecycle",
+                "budget_seconds": 1,
+                "parameters": {
+                    "role": "implementation",
+                    "agent": "fixture",
+                    "goal": {
+                        "objective": "写出周报",
+                        "expected_outputs": ["weekly.md"],
+                        "max_turns": 4,
+                        "no_progress_turns": 4,
+                    },
+                },
+            }
+        ],
+        [],
+    )
+
+    first_turn = workflow_cli.call("run", "goal-deadline", "--max-nodes", "1")
+    assert first_turn.returncode == 5, first_turn.stderr
+    run_id = json.loads(first_turn.stdout)["run"]["run_id"]
+    waiting = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    first_attempt_id = waiting["attempts"][0]["attempt_id"]
+    assert waiting["executions"][0]["outputs"]["goal"]["last_attempt_id"] == first_attempt_id
+    time.sleep(1.1)
+
+    expired = workflow_cli.call("resume", "--run", run_id)
+
+    assert expired.returncode == 1, expired.stderr
+    persisted = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    goal = persisted["executions"][0]["outputs"]["goal"]
+    assert persisted["run"]["state"] == "failed"
+    assert goal["first_stop_reason"] == "seconds"
+    assert goal["turn_count"] == 1
+    assert goal["gaps"]
+    assert goal["last_attempt_id"] == first_attempt_id
+    assert len(persisted["attempts"]) == 1
+    assert (workflow_cli.repository / "goal-calls.txt").read_text(encoding="utf-8") == "1"
+
+
+def test_cancel_human_output_uses_workflow_run_renderer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """人工取消在 non-JSON 入口也显示运行结果，而非静默成功。"""
+    from backend.api.cli_parsed_commands import workflow
+
+    rendered_payloads: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        workflow,
+        "render_workflow_run_result",
+        lambda payload: rendered_payloads.append(payload),
+    )
+    payload = {"run": {"run_id": "run-1", "state": "cancelled"}}
+
+    workflow._render_human_workflow_result("cancel", payload)
+
+    assert rendered_payloads == [payload]

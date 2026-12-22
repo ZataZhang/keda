@@ -10,19 +10,21 @@
   - review: codex-terra-max
   - supervisor: codex-terra-medium
 
-> ⛔ **交付前置**：Stack 接续 02 工作流完成检查节点，上游 PR 就绪后开工。
+> ⛔ **交付前置**：Stack 接续 #701（02 工作流完成检查节点），上游 PR 就绪后开工。
 > 以 §8 Delivery Dependencies 为准。
 >
-> ⬜ **验收状态**：未开工。
+> 🧍 **验收状态**：待人工验收。
 > 以 §9 Acceptance Checklist 为准。
 
 [六项计划](../workflow-agent-plan.md) · 05 / 06 · P0。先看 A 部分的行为和取舍，再按 B 部分实施。
 
 ## Feature Overview (功能一览)
 
-原生目标已有轮次和用量上限，但工具可能单轮超支。进程中断后，最后一条日志也无法证明外部写入是否发生。
+**现在**：原生目标已有轮次和用量上限，但工具可能单轮超支。进程中断后，最后一条日志也无法证明外部写入是否发生。
 
-操作者可以限制投入。系统知道何时继续、何时停下，并能在重启后说明最后确认到哪一步。
+**改动**：操作者可以限制投入。系统知道何时继续、何时停下，并能在重启后说明最后确认到哪一步。
+
+**范围**：只自动恢复已经核实安全的工作，不改变现有守护进程的全局重试政策，也不承诺跨设备迁移或精确费用封顶。
 
 - **统一计量**（FR-1）
 - **允许首轮早停，限制重复空转**（FR-2）
@@ -139,43 +141,40 @@ flowchart TD
 ```text
 .
 ├── src/backend/core/shared/models/workflow.py
-│   [修改]
-│   【总结】定义运行预算和检查点版本
+│   [修改] 定义 run_budget、Goal 和冻结约束
 ├── src/backend/core/shared/interfaces/workflow.py
-│   [修改]
-│   【总结】约定认领和条件写入
+│   [修改] 约定认领版本、取消和执行前操作意图
 ├── src/backend/core/use_cases/workflow_budget.py
-│   [新增]
-│   【总结】统一额度与进展判定
+│   [新增] 统一绝对期限、用量高水位与进展判定
 ├── src/backend/core/use_cases/workflow_execution.py
-│   [修改]
-│   【总结】启动前核对恢复资格
+│   [修改] 启动前排除取消/未知副作用，原子保存确认位置
+├── src/backend/engines/agent_runner/workflow_local_capabilities.py
+│   [修改] 接入 Goal 轮次和命令只读回执
+├── src/backend/engines/agent_runner/workflow_completion_capabilities.py
+│   [修改] 复用完成证据读取，合并 Goal 必需产物
+├── src/backend/engines/agent_runner/workflow_capability_executors.py
+│   [修改] 独立与 Issue 工作树共用 Goal 适配
+├── src/backend/api/cli_typer_workflow.py 及既有 CLI 分发模块
+│   [修改] 增加 cancel 与 run --max-nodes
 ├── src/backend/infrastructure/persistence/console_store_workflows.py
-│   [修改]
-│   【总结】原子更新租约、检查点和完成结果
-├── src/backend/infrastructure/agent_stream_usage.py
-│   [修改]
-│   【总结】按来源提供可去重的用量事件
+│   [修改] 原子更新认领令牌、版本、检查点和完成结果
 ├── tests/test_workflow_goal_recovery.py
-│   [新增]
-│   【总结】注入重启和竞争写入
+│   [新增] 覆盖预算、重复计量、竞争写入与人工接管
+├── tests/test_workflow_cli_recovery.py
+│   [修改] 真实 CLI 两轮回归与旧中断零重放
 ├── docs/guides/configurable-workflows.md
-│   [修改]
-│   【总结】补充配置、失败出口及兼容示例
-├── mkdocs.yml
-│   [修改]
-│   【总结】核对工作流指南和对应入口导航
+│   [修改] 补充配置、失败出口及兼容示例
 ├── src/backend/engines/agent_runner/templates/skills/kedacode-operator/references/workflow.md
-│   [修改]
-│   【总结】同步命令示例和结果读取方式
+│   [修改] 同步命令示例和结果读取方式
 └── src/backend/engines/agent_runner/templates/skills/kedacode-operator/SKILL.md
-    [修改]
-    【总结】同步随包技能的工作流入口
+    [修改] 同步随包技能的工作流入口
 ```
+
+`mkdocs.yml` 已有 `guides/configurable-workflows.md` 导航，因此无需修改。用量解析继续复用 `agent_stream_usage.py` 的实报值，去重归属集中在 Core，不在解析层另写预算状态。
 
 ### 7.3 持久化边界
 
-沿用已有逻辑关系。定义修订产生新的运行快照，执行检查点和输出按版本扩展，缺字段的旧记录保留原语义。首选不新增表，若需独立索引或约束，实施前补物理模型与迁移验证。
+沿用已有逻辑关系且不新增表。定义修订产生新的运行快照，执行检查点和输出按版本扩展，缺字段的旧记录保留原语义。既有 `workflow_run_claims` 在打开存储时幂等补充 `owner_token` 与 `claim_version`，旧行以原 host、pid、claimed_at 生成只读兼容身份；释放保留无主墓碑以维持版本高水位。专项回归覆盖旧表迁移、唯一持有者和旧写入者拒绝提交。
 
 ```mermaid
 erDiagram
@@ -241,7 +240,8 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
   forbidden_bypasses: 不直接调用内部判断，不预填运行表，不用退出码或原型替代实际交付。
   fresh_state_probe: 新进程重读运行与操作标识，独立查询写入端点计数、所有权、预算和下游记录
   final_tree_evidence: 在 tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery 记录 rv-2 的脱敏原始观察、命令、HEAD 和代码树摘要，相关改动后重跑。
-  negative_control: not needed — 逐项比对独立读回的具体状态和次数，任何一项不符即失败。
+  negative_control: uv run python tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/scripts/rv2_budget_limits.py --negative-control
+  expected_fail: 把 no_progress_turns 改成 3 后第三轮实际执行，要求两轮停止的断言以 AssertionError 退出 1。
 - id: rv-3
   behavior: 写入已发生，确认之前进程退出，两个执行器同时恢复
   reviewer: verifier
@@ -256,7 +256,8 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
   forbidden_bypasses: 不直接调用内部判断，不预填运行表，不用退出码或原型替代实际交付。
   fresh_state_probe: 新进程重读运行与操作标识，独立查询写入端点计数、所有权、预算和下游记录
   final_tree_evidence: 在 tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery 记录 rv-3 的脱敏原始观察、命令、HEAD 和代码树摘要，相关改动后重跑。
-  negative_control: not needed — 逐项比对独立读回的具体状态和次数，任何一项不符即失败。
+  negative_control: uv run python tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/scripts/rv3_concurrent_recovery.py --negative-control
+  expected_fail: 撤掉 reconcile_argv 后已写入运行保持 needs_reconciliation、后继为零，正向成功断言以 AssertionError 退出 1。
 - id: rv-4
   behavior: 写入回执丢失且无法核对，或人工已经接管
   reviewer: verifier
@@ -271,7 +272,8 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
   forbidden_bypasses: 不直接调用内部判断，不预填运行表，不用退出码或原型替代实际交付。
   fresh_state_probe: 新进程重读运行与操作标识，独立查询写入端点计数、所有权、预算和下游记录
   final_tree_evidence: 在 tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery 记录 rv-4 的脱敏原始观察、命令、HEAD 和代码树摘要，相关改动后重跑。
-  negative_control: not needed — 逐项比对独立读回的具体状态和次数，任何一项不符即失败。
+  negative_control: uv run python tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/scripts/rv4_unknown_and_takeover.py --negative-control
+  expected_fail: 省略取消且回执明确 missing 时恢复实际补写并成功，要求 cancelled 的断言以 AssertionError 退出 1。
 - id: rv-5
   behavior: 同一累计用量事件到达两次，重启后继续收到更新
   reviewer: verifier
@@ -286,7 +288,8 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
   forbidden_bypasses: 不直接调用内部判断，不预填运行表，不用退出码或原型替代实际交付。
   fresh_state_probe: 新进程重读运行与操作标识，独立查询写入端点计数、所有权、预算和下游记录
   final_tree_evidence: 在 tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery 记录 rv-5 的脱敏原始观察、命令、HEAD 和代码树摘要，相关改动后重跑。
-  negative_control: not needed — 逐项比对独立读回的具体状态和次数，任何一项不符即失败。
+  negative_control: uv run python tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/scripts/rv5_usage_restart.py --negative-control
+  expected_fail: 去掉会话累计语义后两个合法增量累加为 200，要求高水位 100 的断言以 AssertionError 退出 1。
 ```
 
 ## 8. Delivery Dependencies
@@ -313,20 +316,20 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### Executor-Owned
 
-- [ ] rv-1　给一次补做机会，通过后立即结束，轮次和用量可追溯。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-2　保留缺口和具体停止原因，不发起额外轮次。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-3　核对到唯一写入记录后只提交一次结果，不重复写入或分配后继。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-4　前者待核对，后者尊重接管，两者的自动续传次数都为零。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-5　没有重复扣减，既有消耗和截止时间均不重置。证据报告附独立回读和脱敏轨迹。
-- [ ] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果。
-- [ ] 在 `tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。
+- [x] rv-1　给一次补做机会，通过后立即结束，轮次和用量可追溯。证据报告附独立回读和脱敏轨迹（`rv-1-review.txt`、`rv-1-negative-control.txt`）。
+- [x] rv-2　保留缺口和具体停止原因，不发起额外轮次。证据报告附独立回读和脱敏轨迹（`rv-2-budget-limits.txt`、`rv-2-negative-control.txt`）。
+- [x] rv-3　核对到唯一写入记录后只提交一次结果，不重复写入或分配后继。证据报告附独立回读和脱敏轨迹（`rv-3-concurrent-recovery.txt`、`rv-3-negative-control.txt`）。
+- [x] rv-4　前者待核对，后者尊重接管，两者的自动续传次数都为零。证据报告附独立回读和脱敏轨迹（`rv-4-unknown-and-takeover.txt`、`rv-4-negative-control.txt`）。
+- [x] rv-5　没有重复扣减，既有消耗和截止时间均不重置。证据报告附独立回读和脱敏轨迹（`rv-5-usage-restart.txt`、`rv-5-negative-control.txt`）。
+- [x] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果（见 evidence-report「自动验证记录」）。
+- [~] 在 `tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。 — runner-owned gate: 独立 verifier 复核与交付归档门禁（三份报告已生成，verifier 结论槽位留待 runner 独立复核填写）
 
 ## 10. Functional Requirements
 
-- FR-1 **统一计量**　持久化目标轮数、累计用量与增量、开始时间、绝对截止和无进展计数。图、节点和执行器限制取最先约束者。
-- FR-2 **允许首轮早停，限制重复空转**　首个无进展轮次可以继续，默认连续两轮相同缺口且无可验证变化才停止。声明完成或改变措辞不能刷新进度。
-- FR-3 **保证只有一个执行者**　执行前记录意图、执行身份和所有权版本。恢复时原子认领，过期写入者不得提交。无法核实旧进程静止时禁止启动新写入。
-- FR-4 **按事实恢复**　先核对会话和外部回执。已完成只补记，明确未发生且可安全重试才续做，未知进入待核对。人工决定覆盖自动策略。
+- **FR-1**：统一计量。持久化目标轮数、累计用量与增量、开始时间、绝对截止和无进展计数。图、节点和执行器限制取最先约束者。
+- **FR-2**：允许首轮早停，限制重复空转。首个无进展轮次可以继续，默认连续两轮相同缺口且无可验证变化才停止。声明完成或改变措辞不能刷新进度。
+- **FR-3**：保证只有一个执行者。执行前记录意图、执行身份和所有权版本。恢复时原子认领，过期写入者不得提交。无法核实旧进程静止时禁止启动新写入。
+- **FR-4**：按事实恢复。先核对会话和外部回执。已完成只补记，明确未发生且可安全重试才续做，未知进入待核对。人工决定覆盖自动策略。
 
 ## 11. Non-Goals
 
@@ -344,11 +347,11 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### Final Reconciliation
 
-- Interpretation: pending — 按 §1 逐例复核。
-- Public behavior and contracts: pending — 核对 §7 与最终入口。
-- Related PRD status: pending — 交付前复核 §8。
-- Requirements and risks: pending — 逐项关联 §9 证据。
-- Reconciled differences: pending — 记录实际偏差及处理结果。
+- Interpretation: 已核对 — §1 五例均按“只自动恢复已经核实安全的工作”由真实 CLI 验证；D-01 未改，Human-Confirmed 两项保留给人审。
+- Public behavior and contracts: 已核对 — 最终入口为 `kc workflow run`、`resume`、`run-show`、`apply`、`validate`、`cancel` 与 `run --max-nodes`；CLI schema 已核对含 `cancel` 和 `max-nodes`，随包 kedacode-operator skill 与 workflow 参考已同步，无前端改动。
+- Related PRD status: 已核对 — 上游 #701（02 工作流完成检查节点）改动已包含在当前工作树（`workflow_completion.py`、`workflow_completion_capabilities.py`、`test_workflow_completion.py` 及归档 PRD）；本项不改动 #701 验收结论，归档由 runner 执行。
+- Requirements and risks: 已核对 — FR-1 至 FR-4 分别由 `test_workflow_goal_recovery.py` 等 86 条定向回归及 rv-1 至 rv-5 真实入口证据支撑；互斥限同机 SQLite、不承诺精确费用封顶，与 §11 Non-Goals 一致。
+- Reconciled differences: 记录如下实际偏差并已处理：(1) §7.2 之外新增 `console_store_workflow_schema.py`（表结构与行解析）并将期限/激活计数 helper 放入 `workflow_budget.py`，用于满足 1000 非空行门禁，四层依赖方向不变；(2) 全量核心档曾暴露共享 store 实例单 `_claim_token` 槽位在嵌套子运行释放后被清空导致父认领泄漏与误拒写，已改为按 `run_id` 隔离的 `_claim_tokens` 并补回归测试，产品源码最终指纹 `ec166457236f5d41549ac71027f2d55d3fe31f8ba2fc01cc1c61500de0cca1aa` 下已重采全部 RV；(3) `run --max-nodes` 在 parsed command 路径用 `getattr(..., "max_nodes", 100)` 兼容旧测试命令对象；(4) §7.6 原写 `negative_control: not needed` 的 rv-2 至 rv-5 已补齐实际执行的负控命令与 `expected_fail`，与 `evidence.json` 一致。
 
 ## Change Log
 
@@ -367,3 +370,35 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 单个 Stack 节点只能直接接续一个上游分支。
 - Impact: 运行排期改为串行，原始功能范围和验收条件保持不变。
 - Review: 已确认使用 Stack 和本组模型分工，实际验收仍待实施。
+
+### 2026-12-22 · 落地预算、认领版本与安全恢复
+- Type: scope
+- Before: 计划复用既有认领和检查点，但旧中断工具仍可能在显式恢复时重放，且没有独立运行的人工取消入口。
+- After: 增加版本化 Goal/操作检查点、认领令牌与单调版本、只读回执恢复、workflow cancel 和 run --max-nodes；既有认领表原地兼容迁移，不新增表。
+- Reason: 实际崩溃验证要求执行前已有稳定操作身份，且人工决定必须在后续启动和旧写入提交两处同时生效。
+- Impact: FR-1 至 FR-4 的验收范围不缩减；新增入口用于真实恢复与跨进程计量取证，旧定义和无操作身份的中断记录保持失败闭合。
+- Review: 执行侧回归与真实 RV 已完成，最终 runner 独立复核待交付门禁执行。
+
+### 2026-12-22 · 修正等待期限与尝试关联
+- Type: behavior
+- Before: 等待期间到期会走通用节点失败，丢失 Goal 的结构化缺口；完成或等待时 outputs.goal 可能保留上一轮 last_attempt_id。
+- After: 新尝试创建前先核对 Goal 全部限额，到期保留缺口且不产生空调用 attempt；保存时让 Goal 摘要与当前真实 attempt 对齐。
+- Reason: 最终实现审查发现暂停恢复和机读审计两条边界未被既有场景覆盖。
+- Impact: 不改变预算、恢复范围或 CLI 契约；新增真实 CLI 到期回归，并复采五项 RV 证据。
+- Review: 84 条定向回归与 evidence check 5/5 已通过，完整仓库门禁待收尾。
+
+### 2026-12-22 · 修复嵌套认领令牌隔离并完成全量门禁与证据复采
+- Type: test
+- Before: store 实例以单个 `_claim_token` 字段记录当前令牌，父子运行共享 store 嵌套认领时子运行覆盖父令牌；释放子运行后父运行写事务报“当前执行者不是运行认领持有者”，`PowerLoss` 场景父认领泄漏，9 条既有回归失败；两个存储/执行文件超过 1000 非空行上限；PRD 横幅仍为未开工、负控字段与实测不一致。
+- After: 认领令牌改为按 `run_id` 隔离的 `_claim_tokens` 字典并新增嵌套认领隔离回归；表结构与行解析移入 `console_store_workflow_schema.py`，期限与激活计数 helper 移入 `workflow_budget.py`；补齐 rv-2 至 rv-5 负控字段，勾选有证据的 Executor-Owned 项并将 runner 独占的独立复核门禁标为 `[~]`，横幅置为 `🧍 待人工验收`，完成执行侧 Final Reconciliation。
+- Reason: 嵌套子运行释放不得破坏父运行认领，过期写入者拒绝提交的安全语义必须在跨测试套件中同时成立；最终代码改动后必须重采证据并如实反映执行侧完成度。
+- Impact: 不缩减 FR-1 至 FR-4、安全或范围要求，未勾选 Human-Confirmed 项，未代写独立 verifier PASS，PRD 仍留在 `tasks/pending/` 由 runner 归档（注：随后 runner 已正常将本文件移入 `tasks/archive/`，此处保留当时记录）。
+- Review: 定向回归 86 passed、核心档 `just test` 353 passed、`just ci-local`、`just lint --reuse`、严格 MkDocs 构建及 `kc evidence check` 5/5 均通过；独立 verifier 复核待 runner 执行。
+
+### 2026-12-22 · 补齐 Issue 解析清单槽位 6 的结构化证据块
+- Type: evidence
+- Before: runner 归档 PRD 后执行证据门禁报 `Structured evidence manifest is missing blocks for checklist item(s): 6`。核对线上 Issue 正文与 `extract_realistic_validation_items`：回退解析把 `## Realistic Validation` 小节尾部 `<!-- kc:attachments -->` 下的 Markdown 链接行 `- [tasks/workflow-agent-plan.md](...)` 当作复选框（`startswith("- [")`），使清单被解析为 6 项，而 manifest 只有 5 个块。运行中的 daemon 从主检出加载旧解析器代码，修改本工作树解析器不会改变本次门禁的清单数量。
+- After: 在 `evidence.json` 追加 `item_number: 6` 的真实证据块（`scripts/rv6_plan_contract.py`），对槽位 6 链接指向的真实文件 `tasks/workflow-agent-plan.md` 做完整读取，核对交付顺序、05 行链接与价值口径、05 计量共同契约五条款，并交叉核对 canonical PRD 的 FR-1..FR-4 / rv-1..rv-5 及真实 `kc schema --json` 中的 `cancel` 与 `max-nodes`；先跑篡改“重启不刷新额度”条款的负控（退出 1）再跑正例。同步更新证据报告、验证计划与 verifier 槽位说明。
+- Reason: 在不修改 GitHub Issue 外部状态、不伪造证据、不缩减 rv-1 至 rv-5 覆盖的前提下，让 manifest 精确覆盖当前 runner 实际解析出的 6 个清单槽位，并让第 6 槽位对应其真实引用的附件内容验证。
+- Impact: 仅增加 manifest 第 6 块与 2 个原始证据文件（均不入代码 diff）；FR-1 至 FR-4 范围、安全要求、验收标准与 Human-Confirmed 空框均不变，PRD 保留在 runner 已归档的 `tasks/archive/` 位置。
+- Review: 负控以 `AssertionError: 05 共同契约缺少条款：重启不刷新额度` 退出 1，正例输出 `RV6_PASS`；`kc evidence check` 6/6 PASS，并用 worktree 与 daemon 两个解释器分别跑通 `validate_evidence_manifest`（blocks 1..6）；PRD 通过 runner 清单与 Change Log 校验。

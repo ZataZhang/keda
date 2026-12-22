@@ -147,7 +147,15 @@ class IWorkflowRunStore(ABC):
 
     @abstractmethod
     def claim_run(self, run_id: str) -> bool:
-        """以同机进程身份取得运行调度权，回收已退出进程留下的认领。"""
+        """以唯一执行令牌取得运行调度权，回收已退出进程留下的认领。"""
+
+    def claim_version(self, run_id: str) -> int:
+        """返回当前认领的单调版本；旧存储以版本 1 兼容。"""
+        return 1
+
+    @abstractmethod
+    def cancel_run(self, run_id: str, *, reason: str) -> WorkflowRun:
+        """按人工决定取消自动续跑并阻止旧执行者提交。"""
 
     @abstractmethod
     def release_run(self, run_id: str) -> None:
@@ -193,6 +201,15 @@ class IWorkflowRunStore(ABC):
         """严格记录一次真实能力调用开始及实际配置。"""
 
     @abstractmethod
+    def record_operation_intent(
+        self,
+        execution_id: str,
+        attempt_id: str,
+        checkpoint: dict[str, object],
+    ) -> None:
+        """在外部副作用前保存稳定操作身份、尝试与确认基线。"""
+
+    @abstractmethod
     def finish_attempt(
         self,
         attempt_id: str,
@@ -230,9 +247,13 @@ class IWorkflowRunStore(ABC):
 
     @abstractmethod
     def mark_needs_reconciliation(
-        self, execution_id: str, reason: str, attempt_id: str | None = None
+        self,
+        execution_id: str,
+        reason: str,
+        attempt_id: str | None = None,
+        outputs: dict[str, object] | None = None,
     ) -> None:
-        """原子记录未知节点结果与关联尝试，等待显式对账。"""
+        """原子记录未知节点结果、可选输出快照与关联尝试，等待显式对账。"""
 
 
 __all__ = ["IWorkflowDefinitionRepository", "IWorkflowRunStore"]
