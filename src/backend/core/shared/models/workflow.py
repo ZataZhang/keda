@@ -99,16 +99,16 @@ class WorkflowRunBudget(BaseModel):
 
 
 class WorkflowGoal(BaseModel):
-    """Agent 节点按真实完成证据续做的冻结配置。"""
+    """Agent 节点按已验证驱动和真实完成证据续做的冻结配置。"""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
 
-    strategy: Literal["auto"] = "auto"
-    objective: str = Field(min_length=1, max_length=20_000)
-    expected_outputs: tuple[str, ...] = Field(default_factory=tuple, max_length=64)
+    strategy: Literal["auto", "native", "managed"] = "auto"
+    objective: str = Field(min_length=1, max_length=8000)
+    expected_outputs: tuple[str, ...] = Field(default_factory=tuple, max_length=32)
     checks: tuple[dict[str, object], ...] = Field(default_factory=tuple, max_length=32)
-    max_turns: StrictInt = Field(default=4, gt=0, le=1000)
-    token_budget: StrictInt | None = Field(default=None, gt=0)
+    max_turns: StrictInt = Field(default=4, ge=1, le=20)
+    token_budget: StrictInt = Field(default=90000, ge=1, le=1000000)
     no_progress_turns: StrictInt = Field(default=2, gt=0, le=100)
 
 

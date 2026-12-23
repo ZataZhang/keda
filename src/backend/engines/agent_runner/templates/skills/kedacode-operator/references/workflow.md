@@ -7,6 +7,10 @@ For implicit delivery, inspect the root `delivery` run and its `commit-stages`, 
 
 Use `kc workflow list --json` to inspect repository definitions and `kc run --issue <N> --workflow <id>` to start one for a single Issue.
 
+## Goal drivers on one node
+
+For a writable custom `agent.lifecycle` node, opt in with `parameters.goal` containing `objective`, at least one of `expected_outputs` / `checks`, optional `strategy`, `max_turns` (default 4) and `token_budget` (default 90000). Keep `retry_budget` at 0. Omit the whole goal to retain single execution; a new run without `strategy` uses `auto`. `auto` selects one verified driver, preferring native only when it can enforce the turn limit before continuation; `native` and `managed` require that exact path and never silently fall back. A resume declaration alone is not verification. Current verified snapshots are Codex 0.179.0 managed (explicit native is rejected before invocation because it cannot enforce max_turns) and dsh 0.2.2-rc.5 managed; other versions and configurations need a new live check. Inspect `executions[].outputs.goal` with `kc workflow run-show <run-id> --json` for the requested/actual driver, selection reason, capabilities, turns, checks, session, usage and missing outputs. Require all hard evidence plus an idle driver. Reconcile identity or metering uncertainty before resuming.
+
 ## Inspect and edit
 
 ```bash
@@ -31,7 +35,7 @@ Read `outputs.completion` with `kc workflow run-show <run-id> --repo <repository
 
 ## Goal budgets and safe recovery
 
-A standalone `agent.lifecycle` node without `parameters.goal` keeps its one-shot behavior. With `goal.strategy = "auto"`, every real Agent exit is checked against `expected_outputs` (each becomes `changed_nonempty`) plus explicit `checks`. The first incomplete turn may be followed by another turn in the same activation; two identical evidence gaps stop by default. Response wording and self-declared success do not reset progress. Normal early stops do not consume `retry_budget`. A nonzero Agent exit still consumes a turn and any verified usage. A retry requires an incomplete result, remaining retry allowance and remaining Goal and run budgets.
+A standalone `agent.lifecycle` node without `parameters.goal` keeps its one-shot behavior. With any Goal strategy, real Agent exits are checked against `expected_outputs` (each becomes `changed_nonempty`) plus explicit `checks`. Managed continuation sends only gaps and remaining budget to the same idle session; a native completion with missing files gets at most one correction in the original thread. The first incomplete turn may be followed by another attempt in the same activation, with no downstream duplication; two identical evidence gaps stop by default. Response wording and self-declared success do not reset progress. Normal early stops do not consume `retry_budget`.
 
 Declare 1–32 checks in total, including generated output checks. Keep explicit IDs distinct from generated IDs such as `expected-output-1`. If post-processing raises after the Agent returns, the turn and any verified usage are recorded. The run enters `needs_reconciliation` with an `unknown` verdict. Check the session and workspace before deciding how to proceed.
 

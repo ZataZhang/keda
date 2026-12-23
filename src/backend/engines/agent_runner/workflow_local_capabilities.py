@@ -12,6 +12,7 @@ import re
 import socket
 import stat
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from backend.core.shared.models.agent_runner import AppConfig
 from backend.core.shared.models.agent_runner_execution import CommandResult
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
 from backend.core.shared.models.workflow import (
+    WorkflowGoal,
     is_safe_workflow_env_allowlist,
     is_safe_workflow_output_path,
     is_safe_workflow_relative_path,
@@ -35,6 +37,7 @@ from backend.core.use_cases.lifecycle_agent_resolution import (
     resolve_lifecycle_agent,
     resolve_lifecycle_model_selection,
 )
+from backend.core.use_cases.workflow_budget import GoalRemainingBudget, remaining_goal_budget
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
@@ -43,6 +46,7 @@ from backend.core.use_cases.workflow_execution import (
 )
 from backend.engines.agent_runner.workflow_agent_prompt import (
     build_workflow_agent_prompt,
+    build_workflow_goal_continuation_prompt,
     workflow_agent_profile,
 )
 from backend.engines.agent_runner.workflow_capability_results import (
@@ -51,6 +55,7 @@ from backend.engines.agent_runner.workflow_capability_results import (
 )
 from backend.engines.agent_runner.workflow_runtime import workflow_model_selection
 from backend.core.use_cases.run_agent_once import run_agent_with_prompt
+from backend.infrastructure.codex_goal import GOAL_STOP_MARKER
 
 
 def standalone_agent_config(
@@ -175,6 +180,32 @@ def run_standalone_agent(
     )
 
 
+def capture_goal_baseline(
+    context: WorkflowExecutionContext,
+    goal: WorkflowGoal,
+    repository_root: Path,
+    process_runner: IProcessRunner,
+) -> dict[str, object]:
+    """在首轮调用前冻结声明文件与文件检查的同一基线。"""
+    checked_file_paths = tuple(
+        str(check["path"])
+        for check in goal.checks
+        if check.get("type") == "file" and isinstance(check.get("path"), str)
+    )
+    baseline_paths = tuple(dict.fromkeys((*goal.expected_outputs, *checked_file_paths)))
+    return capture_command_baseline(
+        context,
+        process_runner,
+        tuple((output_path, repository_root / output_path) for output_path in baseline_paths),
+    )
+
+
+def _goal_session_id(context: WorkflowExecutionContext) -> str | None:
+    checkpoint = (context.execution.checkpoint or {}).get("goal_budget")
+    session_id = checkpoint.get("session_id") if isinstance(checkpoint, dict) else None
+    return session_id if isinstance(session_id, str) else None
+
+
 def run_standalone_goal(
     context: WorkflowExecutionContext,
     effective_agent_config: dict[str, object],
@@ -198,7 +229,9 @@ def run_standalone_goal(
         run_goal_completion,
     )
 
-    completion_checks = validate_goal_completion_checks(workflow_goal(context.node))
+    goal = workflow_goal(context.node)
+    assert goal is not None
+    completion_checks = validate_goal_completion_checks(goal)
     checkpoint_root = dict(getattr(getattr(context, "execution", None), "checkpoint", None) or {})
     budget_checkpoint = checkpoint_root.get("goal_budget")
     budget_context = GoalBudgetContext(
@@ -212,22 +245,24 @@ def run_standalone_goal(
         budget_checkpoint = initialize_goal_checkpoint(budget_context)
     baseline_ref = checkpoint_root.get("baseline_ref")
     if not isinstance(baseline_ref, dict):
-        baseline_paths = dict.fromkeys(
-            check.path for check in completion_checks if check.type == "file" and check.path
+        baseline_ref = capture_goal_baseline(
+            context, goal, context.repository_root, dependencies.process_runner
         )
-        expected_artifact_paths = tuple(
-            (output_path, context.repository_root / output_path) for output_path in baseline_paths
+    requested_session_id = _goal_session_id(context)
+    remaining = remaining_goal_budget(budget_context, budget_checkpoint, goal)
+    try:
+        agent_result = _invoke_standalone_agent(
+            context,
+            effective_agent_config,
+            dependencies,
+            budget=remaining,
         )
-        baseline_ref = capture_command_baseline(
-            context, dependencies.process_runner, expected_artifact_paths
-        )
-    resume_session_id = budget_checkpoint.get("session_id")
-    agent_result = _invoke_standalone_agent(
-        context,
-        effective_agent_config,
-        dependencies,
-        resume_session_id=resume_session_id if isinstance(resume_session_id, str) else None,
-    )
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise WorkflowOutcomeUnknownError("Goal 调用中断，请核对原会话和工作树。") from exc
+    if not agent_result.session_id:
+        raise WorkflowOutcomeUnknownError("Goal 执行器未返回可核对的会话身份。")
+    if requested_session_id is not None and agent_result.session_id != requested_session_id:
+        raise WorkflowOutcomeUnknownError("Goal 续传返回了不同的会话身份，禁止当作原会话继续。")
     # 进程已返回，先保留可核实的用量。后处理异常不能落入通用重试。
     invocation_usage = None
     response_text = ""
@@ -238,7 +273,7 @@ def run_standalone_goal(
             invocation_usage = {
                 **reported_usage,
                 "source": "goal",
-                "measurement": "cumulative" if agent_result.session_id else "delta",
+                "measurement": "delta",
             }
         response_text = extract_agent_response_text(agent_result)
         completion = run_goal_completion(
@@ -301,6 +336,19 @@ def run_standalone_goal(
             checkpoint=checkpoint_root,
             attempt_error=attempt_error,
         )
+    stop_marker = GOAL_STOP_MARKER.search(response_text)
+    if stop_marker:
+        stop_result = stop_marker.group(1).lower()
+        outputs.update(
+            success=False,
+            ready=False,
+            failed=stop_result == "failed",
+            needs_human=stop_result == "needs_human",
+            goal={**outputs["goal"], "stop_reason": "agent_stopped"},
+        )
+        return WorkflowExecutionOutcome(
+            result=stop_result, outputs=outputs, checkpoint=checkpoint_root
+        )
     if completion["verdict"] == "blocked":
         return WorkflowExecutionOutcome(
             result="needs_human", outputs=outputs, checkpoint=checkpoint_root
@@ -336,19 +384,27 @@ def _invoke_standalone_agent(
     context: WorkflowExecutionContext,
     effective_agent_config: dict[str, object],
     dependencies: StandaloneAgentDependencies,
-    resume_session_id: str | None = None,
+    budget: GoalRemainingBudget | None = None,
 ) -> CommandResult:
     """通过同一真实 Agent 入口执行单次或 Goal 的一轮调用。"""
     role_name = str(effective_agent_config["role"])
     agent_name = str(effective_agent_config["agent"])
-    prompt_text = build_workflow_agent_prompt(context, role_name)
+    resume_session_id = _goal_session_id(context) if budget is not None else None
+    prompt_text = (
+        build_workflow_goal_continuation_prompt(context, budget)
+        if budget is not None and resume_session_id is not None
+        else build_workflow_agent_prompt(context, role_name, budget)
+    )
     goal_invocation_options = (
         {
             "single_attempt": True,
             "resume_session_id": resume_session_id,
+            "require_same_session": resume_session_id is not None,
             "session_phase": f"workflow_{context.node.id}",
+            "timeout_seconds": budget.timeout_seconds(dependencies.config.runner.timeout_seconds),
+            "cancel_check": context.cancel_check,
         }
-        if dependencies.goal_mode
+        if budget is not None
         else {}
     )
     agent_result = run_agent_with_prompt(
@@ -358,6 +414,7 @@ def _invoke_standalone_agent(
         dependencies.process_runner,
         config=dependencies.config,
         capture_output=True,
+        output_sink=sys.stderr.write,
         issue=None,
         profile=workflow_agent_profile(role_name),
         model_selection=workflow_model_selection(effective_agent_config),

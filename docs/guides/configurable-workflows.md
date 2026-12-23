@@ -151,7 +151,7 @@ kc workflow show video-pipeline --repo .
 
 ### Goal 轮次、运行预算与安全恢复
 
-未声明 `goal` 的 Agent 节点仍保持单次调用。声明 `goal.strategy = "auto"` 后，每轮真实 Agent 退出都会读取完成证据：首轮缺件可以在同一激活内补做；默认连续两轮证据位置没有变化才停止，回复措辞、自报完成和日志长度不刷新进展。`expected_outputs` 中的每个文件都会成为 `changed_nonempty` 条件，并与 `checks` 共用上一节的真实证据源。两者合计须为 1–32 项。产物按声明顺序使用 `expected-output-1`、`expected-output-2` 等标识，显式条件的 ID 不得与它们重复。保存定义和启动 Agent 前都会校验合并后的条件。
+未声明 `goal` 的 Agent 节点仍保持单次调用。新运行未写 `strategy` 时默认 `auto`；新配置可显式选择 `native`、`managed` 或 `auto`。`auto` 只选一条已验证路径，满足硬性轮数上限时原生优先，否则选同会话托管，运行中不切换驱动；显式策略不可用或只有 `supports_resume` 声明而未实测时，在 Agent 调用前失败。当前 Codex 0.179.0 原生无法保证 max_turns，显式 native 在首次调用前拒绝。Codex 0.179.0 与 dsh 0.2.2-rc.5 的托管通过实测，其他工具与版本需重新核验。每轮真实 Agent 退出都会读取完成证据：首轮缺件可以在同一激活内补做；默认连续两轮证据位置没有变化才停止，回复措辞、自报完成和日志长度不刷新进展。`expected_outputs` 中的每个文件都会成为 `changed_nonempty` 条件，并与 `checks` 共用上一节的真实证据源。完整配置和失败出口见 [Goal 模式](workflow-agent-goal.md)。
 
 ```json
 {
@@ -184,7 +184,7 @@ kc workflow show video-pipeline --repo .
 
 `run_budget` 的三个字段均可选，分别限制从运行创建时刻计算的绝对秒数、所有 Goal 的 token 总量和总轮次。每个 Goal 的 `token_budget` 只计入本次激活的用量。例如两个串联的 Goal 各有 100 token，第一个用完 100 并完成后，第二个仍可使用自己的 100。若同时设置 `run_budget.tokens=100`，第二个 Goal 就不会发起调用。节点 `budget_seconds` 继续有效；Goal 未配置时默认 900 秒。运行、节点和 Goal 中更早的约束先生效，暂停与重启不会延长截止。单轮可以超额，但达到时间、token、轮次或空转上限后不再发起下一轮。声明 token 预算而执行器没有可信计量、累计值倒退或计量形状无效时，运行进入 `needs_reconciliation`，不会把缺失当作零。
 
-运行详情的 `outputs.goal` 保存 `turn_count`、`no_progress_count`、`deadline`、`gaps`、`stop_reasons`、`session_id` 和 `usage`。用量按来源与会话分栏：累计事件使用高水位，同一事件重放不重复扣减；可信增量按唯一事件累加。原生 Goal 与线程累计不得混为同一栏相加。`max_activations` 和既有分组限制仍然有效，正常早停不消耗节点 `retry_budget`。
+运行详情的 `outputs.goal` 保存 `requested_strategy`、`driver`、`selection_reason`、`capabilities`、`turn_count`、`no_progress_count`、`deadline`、`gaps`、`stop_reasons`、`session_id` 和 `usage`。用量按来源与会话分栏：累计事件使用高水位，同一事件重放不重复扣减；可信增量按唯一事件累加。原生 Goal 与线程累计不得混为同一栏相加。托管追加只增加同一激活内的尝试数，成功后继仍只执行一次。`max_activations` 和既有分组限制仍然有效，正常早停不消耗节点 `retry_budget`。
 
 Agent 返回后，若解析用量、提取回复或读取完成证据时抛出异常，系统仍记录该轮和已核实的用量，并保留原始基线。完成结论为 `unknown`，运行进入 `needs_reconciliation`。即使还有重试次数，也不会自动重放该调用。
 
@@ -269,6 +269,8 @@ rm -f "$definition_file"
 节点规格使用稳定节点 ID、显示名称、已注册 `capability`、能力参数和输入绑定。输入可直接提供字面量，也可引用触发上下文或上游输出。验证会拒绝未知能力、重复 ID、悬空连接、不可解析输入和没有激活上限的回路。对完整定义进行批量编辑可用 `workflow apply --file <json> --expected-revision <revision>`。
 
 `agent.lifecycle` 的 `content_target` 可选择 `issue`、`prompt_issue`、`issue_body`、`prd` 或 `draft_pr`。节点按目标输出结构化正文；PRD 节点还要输出 `tasks/pending/**/*.md` 下的仓库相对路径。路径在生成结果检查和写入时共用同一条规则校验。`runner.content_output` 只处理 Issue 内容与 PRD 文件；`prd` 目标只在 Issue worktree 内原子写入，并通过 runner 的受控提交入口记录成果提交。
+
+自定义工作流的可写 `agent.lifecycle` 可以设置 [Goal 模式](workflow-agent-goal.md)，在同一线程内继续执行并核对交付文件。默认保持单次调用。
 
 无 Issue 的 `agent.lifecycle` 节点会收到完整的 `--input` 触发数据，并按生命周期设置解析 Agent 和模型预设；节点显式指定的 Agent 优先，切换 Agent 时不会沿用其他 Agent 的模型参数。自定义角色（如 `security_review`）没有生命周期配置时使用实现阶段的默认 Agent。进程非零退出视为失败，即使输出含有成功标记。`content_generation` 使用所选 Agent 的 `generate` profile，`verifier`、`review`、`security_review`、`planner` 和 `deliberate` 使用 `deliberate` profile，其他角色使用 `run` profile；未配置对应 profile 时节点失败，不回退到可写 profile。profile 的实际只读约束取决于 Agent 的配置与实现。
 

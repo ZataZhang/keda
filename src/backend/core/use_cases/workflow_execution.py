@@ -67,6 +67,17 @@ class WorkflowExecutionContext:
     failed_attempts: int = 0
     guard_operation_start: Callable[[str, int], AbstractContextManager[None]] | None = None
     checkpoint_verifier: Callable[[], None] | None = None
+    cancel_check: Callable[[], bool] | None = None
+
+    def remaining_seconds(self) -> int | None:
+        """沿用激活截止时间，避免启动子进程时重置已消耗的预算。"""
+        deadline = _effective_deadline(self.node, self.execution)
+        if deadline is None:
+            return None
+        seconds = (deadline - datetime.now(timezone.utc)).total_seconds()
+        if seconds <= 0:
+            raise TimeoutError("节点执行预算已耗尽。")
+        return max(1, int(seconds))
 
 
 @dataclass(frozen=True)
@@ -422,6 +433,10 @@ class WorkflowExecutionService:
                 ),
                 explicit_resume=explicit_resume,
                 ownership_version=self._store.claim_version(run_id),
+                cancel_check=lambda: (
+                    (current_run := self._store.get_run(run_id)) is not None
+                    and current_run.state is WorkflowRunState.CANCELLED
+                ),
                 guard_operation_start=self._store.guard_operation_start,
             )
             try:

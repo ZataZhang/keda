@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
+from backend.core.shared.models.workflow_goal import WorkflowGoal
 from backend.core.shared.models.workflow import WorkflowCapability, WorkflowNodeKind
 
 
@@ -38,7 +39,8 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "goal": {
                     "type": "object",
                     "required": False,
-                    "description": "按完成证据续做的目标、预算与空转上限",
+                    "schema": WorkflowGoal.model_json_schema(),
+                    "description": "可选。按已验证能力选择原生或同会话托管续做，并核对真实完成证据。",
                 },
                 "content_target": {
                     "type": "string",

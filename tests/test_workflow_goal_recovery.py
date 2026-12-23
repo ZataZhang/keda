@@ -286,6 +286,12 @@ def test_goal_definition_requires_real_completion_conditions(
     output_count: int, check_id: str | None, error: str | None, tmp_path: Path
 ) -> None:
     """保存定义和消费旧快照都校验合并条件，拒绝时不能调用 Agent。"""
+    if output_count > 32:
+        with pytest.raises(ValueError, match="at most 32"):
+            WorkflowGoal(
+                objective="交付周报", expected_outputs=tuple(map(str, range(output_count)))
+            )
+        return
     goal = WorkflowGoal(
         objective="交付周报",
         expected_outputs=tuple(f"report-{index}.md" for index in range(output_count)),
@@ -344,7 +350,7 @@ def test_goal_postprocessing_error_preserves_turn(
     fault = Mock(side_effect=RuntimeError("private details"))
     monkeypatch.setattr(f"backend.engines.agent_runner.{failure_site}", fault)
     budget = _goal_context()
-    node = budget.node.model_copy(update={"retry_budget": 1})
+    node = budget.node  # Goal 禁止整次重放，异常仍须保留已发生的调用。
     definition = budget.run.frozen_definition.model_copy(update={"nodes": (node,)})
     dependencies = StandaloneAgentDependencies(AppConfig(), SubprocessRunner(), goal_mode=True)
 

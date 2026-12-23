@@ -10,6 +10,7 @@ from backend.core.shared.interfaces.workflow import (
     IWorkflowDefinitionRepository,
     WorkflowRevisionConflict,
 )
+from backend.core.shared.models.workflow_goal import workflow_goal
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
     WorkflowDefinition,
@@ -373,6 +374,13 @@ def validate_workflow_definition(
                     f"节点 {workflow_node.id} 的参数 {parameter_name} 只接受："
                     f"{', '.join(str(value) for value in allowed_values)}。"
                 )
+        if workflow_node.capability == "agent.lifecycle":
+            try:
+                workflow_goal(workflow_node)
+            except ValueError as exc:
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 Goal 配置无效：{exc}"
+                ) from exc
         if workflow_node.capability == "tool.command":
             argv = workflow_node.parameters.get("argv")
             if (
@@ -423,8 +431,6 @@ def validate_workflow_definition(
                     f"节点 {workflow_node.id} 必须用 baseline_ref 输入显式引用上游基线。"
                 )
         if workflow_node.capability == "agent.lifecycle" and "goal" in workflow_node.parameters:
-            from backend.core.use_cases.workflow_budget import workflow_goal
-
             try:
                 validate_goal_completion_checks(workflow_goal(workflow_node))
             except ValueError as exc:
