@@ -671,6 +671,8 @@ def test_ci_plan_cli_writes_mode_and_step_summary(
     monkeypatch.setenv("CI_EVENT_NAME", "schedule")
     selection = tiers.build_ci_plan(ast_repo)
     assert selection.mode == tiers.MODE_FULL
+    assert "计划内全量" in tiers.selection_to_markdown(selection)
+    assert "未知影响" not in tiers.selection_to_markdown(selection)
 
     monkeypatch.setenv("CI_EVENT_NAME", "workflow_dispatch")
     monkeypatch.setenv("CI_RUN_FULL_SUITE", "true")
@@ -678,4 +680,7 @@ def test_ci_plan_cli_writes_mode_and_step_summary(
 
     monkeypatch.setenv("CI_RUN_FULL_SUITE", "false")
     monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "missing-ref")
-    assert tiers.build_ci_plan(ast_repo).mode == tiers.MODE_FULL
+    fallback = tiers.build_ci_plan(ast_repo)
+    assert fallback.mode == tiers.MODE_FULL
+    assert "missing-ref" in tiers.selection_to_markdown(fallback)
+    assert "未知影响" in tiers.selection_to_markdown(fallback)

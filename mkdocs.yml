@@ -74,7 +74,7 @@ nav:
       - 注释与 Docstring: ai-standards/comments-docstrings.md
       - 文档规范: ai-standards/documentation.md
       - 原型与 UI 草图: ai-standards/prototyping.md
-      - 测试规范与 CI 分档: ai-standards/testing.md
+      - 测试规范、CI 分档与统计: ai-standards/testing.md
       - 工具与共享测试命令: ai-standards/tooling.md
       - 时间显示与时区: ai-standards/time-display.md
   - Keda Checks:

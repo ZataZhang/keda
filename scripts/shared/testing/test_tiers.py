@@ -974,6 +974,8 @@ def selection_to_markdown(selection: ChangeSelection) -> str:
         lines = ["### 跳过 Python 测试（本次无需运行 Python 测试）", ""]
         lines.extend(f"- {reason}" for reason in selection.reasons)
         return "\n".join(lines)
+    if not selection.unknown_paths:
+        return "\n".join(["### 计划内全量测试", "", *[f"- {r}" for r in selection.reasons]])
     lines = ["### 回退常规全量 / 未知影响提示", ""]
     lines.append(
         "影响范围无法收窄：远程 CI 当次执行常规全量与成本棘轮；"
