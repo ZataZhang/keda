@@ -10,9 +10,15 @@
 
 ## 本轮代码与复现
 
-- 验证基点为合入主线 `6c1af113` 后的 `cca0c32f`，包含本次提交的固定命令参数修复，以复核者独立重算的 `product_source_sha256=a01887a9444656cb0057607681e7ad9f504cc5f405b697225b9b2dbdf0917ed0` 标识完整后端源码。仅检出基点不含这次修复。按 `scripts/rv_common.py` 的规则逐个拼接排序后的 `src/backend` 文件相对路径和字节，排除 `__pycache__`。
+- 本轮基点 `883d999d` 加上身份保存失败修复后的 `product_source_sha256` 为 `b0b4997f5d567e3dc215f638313aa72e68e7d1056451218a9e9b144afb4845cb`。按 `scripts/rv_common.py` 的规则逐个拼接排序后的 `src/backend` 文件相对路径和字节，排除 `__pycache__`。
 - 复跑见[验证计划](P0-FEAT-20261221-180531-workflow-goal-budget-recovery.verification-plan.md)。`evidence.json` 给出正反例命令。每例新建临时 Git 仓库、配置和 SQLite。实际使用本工作树的 `.venv/bin/kc workflow`，由真实子进程生成运行、尝试、文件和账本，另起进程读回。仅控制本地 Agent、写入端点和故障时机。未调用供应商、生产服务或顶层调度命令。
 - `capture.jsonl` 逐次追加命令、实际退出码、耗时与脱敏输出摘要。以 `audit.json` 中按文件名核对的最新一批为准，包含脚本、计划、PRD、关键源码和测试文件的摘要。旧样本保存在 `previous-d81da3ac/`，两次复核对应的原始文件、脚本及报告副本依次在 `pre-r1-r4/`、`pre-r4-post/`。后者保留了本次修复前的 12 份采集记录、审计摘要和报告，报告副本追加了 `.txt` 后缀。原始记录与复跑脚本仅留本工作树，未进入 Git 差异。
+
+## 启动回调失败后的恢复
+
+Runner 在 `883d999d` 上确认了固定参数修复，又发现身份落盘失败时可能同时出现外部写入和成功的失败分支。真实 CLI 回归将身份目录替换成普通文件，配置一次重试和一条失败连线。修复前，延迟写入及失败分支都创建了文件。修复后，独立读取 SQLite 确认首次尝试为 unknown，意图保持 in_flight。显式恢复收到 missing 时无法确认旧进程身份，仍停在 needs_reconciliation。未生成失败分支或延迟写入文件。检查运行使用 `run-show`，不把 CLI 退出 0 当作交付成功。
+
+`scripts/spawn_failure.py` 在真实子进程写出标记后让回调抛错，确认原错误传回、进程已回收、独立进程组消失。已经写出的标记仍在，说明终止无法撤销外部结果。日志见 `identity-failure/` 下的 `identity-red.log`、`identity-green.log`、`spawn-failure.txt` 和 `independent.txt`。运行 `uv run pytest --no-testmon -q tests/test_workflow_cli_recovery.py -k writer_identity_failure` 可复验失败连线与恢复路径。
 
 ## 固定命令参数复验
 
@@ -22,12 +28,12 @@
 
 ## R4 补充复验 · 调用后异常
 
-`scripts/r4_post.py` 复用 rv-2 的本地 Agent，每次启动都会更新独立计数文件并报告同会话累计 100 token。两组定义均设置 `max_turns=1`、`retry_budget=1`。先在产品摘要 `df7d53cc063907ca1cd25647e5d08e48cf24fac4f9256daf67e655289b2d0863` 上执行，再在合入主线后用相同输入复测。记录分别见 `r4-post-before.txt`（断言失败，退出 1）和 `literal-fix/lit-r4.txt`（退出 0）。
+`scripts/r4_post.py` 复用 rv-2 的本地 Agent，每次启动都会更新独立计数文件并报告同会话累计 100 token。两组定义均设置 `max_turns=1`、`retry_budget=1`。先在产品摘要 `df7d53cc063907ca1cd25647e5d08e48cf24fac4f9256daf67e655289b2d0863` 上执行，再在合入主线后用相同输入复测。记录分别见 `r4-post-before.txt`（断言失败，退出 1）和 `identity-failure/identity-r4.txt`（退出 0）。
 
 | 真实 CLI 输入 | 修复前 | 本轮回读 |
 | --- | --- | --- |
 | 33 个合法相对路径 | apply 通过，两次启动后均报超过 32 项，检查点为空 | apply 退出 2，明确提示 1 到 32 项，启动 0 次 |
-| 一个 116 字符的文件名 | 加上 `file:` 后超过证据来源的 120 字符限制。两次启动、两次检查抛错，检查点为空 | 运行 `acd24567-1f8b-492d-9c35-460cfb8ef5d4` 只启动一次。唯一尝试 `11a118ac-d3e8-4f0b-90a9-18b19b17aea8` 为 unknown。输出和检查点均为 1 轮、1 个事件、100 token，命中 max_turns。运行进入 needs_reconciliation，显式恢复退出 5，再次查询的快照与恢复前相同 |
+| 一个 116 字符的文件名 | 加上 `file:` 后超过证据来源的 120 字符限制。两次启动、两次检查抛错，检查点为空 | 运行 `0fadc265-6941-48f4-a729-4ec36110c472` 只启动一次。唯一尝试 `a9becfb9-703d-4eb0-94b3-f91fbc50cf29` 为 unknown。输出和检查点均为 1 轮、1 个事件、100 token，命中 max_turns。运行进入 needs_reconciliation，显式恢复退出 5，再次查询的快照与恢复前相同 |
 
 定义校验、执行前预检共用 Core 的合并条件构造和原有 1–32 项、ID 唯一规则。基线与完成检查消费同一组条件。调用返回后先读取用量，后处理抛错时通过原有缺证据判定产生逐项 unknown，再由同一个 `record_goal_turn` 和待核对事务保存本轮。保留来源字段长度限制，长路径场景仍需核对。未改变普通非零退出、合法重试或累计值去重策略。
 
@@ -43,9 +49,9 @@ UV_NO_SYNC=1 uv run pytest --no-testmon -q tests/test_workflow_goal_recovery.py 
 
 | 拒绝项 | 修复前的直接观察 | 修复后如何核对 |
 | --- | --- | --- |
-| R1 · 查询期间取消 | `pre-r1-r4/r1-before.txt` 的 `during_query` 中，第二次查询阻塞时取消退出 0，运行已经 cancelled。放行后写入进程数从 1 变 2，账本从 0 变 1 | `rv-4-unknown-and-takeover.txt` 中操作 `930aabc9-222b-4a75-9e7a-ce0091b64fe4:write` 的两次回执均为 missing。放行后写入程序仍仅为首次启动的 1 次，落账、后继均为 0，最终快照与取消成功后的回读完全一致 |
+| R1 · 查询期间取消 | `pre-r1-r4/r1-before.txt` 的 `during_query` 中，第二次查询阻塞时取消退出 0，运行已经 cancelled。放行后写入进程数从 1 变 2，账本从 0 变 1 | `rv-4-unknown-and-takeover.txt` 中操作 `68d0cf3b-ee97-4235-ba71-8a5fbe4969d5:write` 的两次回执均为 missing。放行后写入程序仍仅为首次启动的 1 次，落账、后继均为 0，最终快照与取消成功后的回读完全一致 |
 | R2 · 无主时旧执行者提交 | `pre-r1-r4/r234-before.txt` 中 released、released_again 都未抛出认领错误 | `r1-r4-focused.txt` 的三组所有权用例均拒绝旧提交。独立连接逐项核对运行、执行记录和真实 attempt 保持原样，未创建后继。另验证同一实例重新认领后旧版本也不能授权写入 |
-| R3 · 已提交操作的基线 | `pre-r1-r4/r3-before.txt` 中 report.md 的原基线为不存在，恢复后却为已存在，摘要与现文件相同。检查得到 incomplete，验收未触发 | `rv-3-concurrent-recovery.txt` 的 `after_write` 中，操作 `c37e35f1-593c-411c-a900-c029602c268e:write` 持久意图、输出、确认检查点的完整基线相等，保留 `2026-12-23T05:47:51.859469+00:00` 及文件不存在的原始记录。下游判定 complete，accept 只运行一次 |
+| R3 · 已提交操作的基线 | `pre-r1-r4/r3-before.txt` 中 report.md 的原基线为不存在，恢复后却为已存在，摘要与现文件相同。检查得到 incomplete，验收未触发 | `rv-3-concurrent-recovery.txt` 的 `after_write` 中，操作 `bb0b7b61-76b5-40b0-8ef4-e1fd7780d9ad:write` 持久意图、输出、确认检查点的完整基线相等，保留 `2026-12-23T06:08:37.833958+00:00` 及文件不存在的原始记录。下游判定 complete，accept 只运行一次 |
 | R4 · 非零退出与 retry_budget | `pre-r1-r4/r234-before.txt` 中节点和运行各限一轮、运行限 100 token 及缺测四例均实际调用两次。允许重试时调用两次却仅计一轮 | `r1-r4-focused.txt` 逐例覆盖退出 17 后的轮次限制、token 限制、缺测待核对及合法重试。合法重试在新进程恢复后累计 2 轮、200 token，第一条失败尝试与截止时间不变。按轮计量的续传被拒也不会在同一轮隐式再起进程 |
 
 启动保护与取消使用同一 SQLite 写事务边界。查询结束后复核令牌、版本、运行与激活状态及接管标记，持锁至子进程创建。取消已在查询期间提交时，旧执行者不会撤销原身份或启动补写。已经启动的外部命令不承诺可撤销。释放后的空令牌不再等价于从未认领。重排失败父子节点时，为未持有的运行另取认领并在事务结束时归还。
@@ -67,14 +73,15 @@ UV_NO_SYNC=1 uv run pytest --no-testmon -q tests/test_workflow_goal_recovery.py 
 
 ## 自动验证记录
 
-本次修复的日志在本地 `literal-fix/`，合入主线时的记录在 `merged-cca0c32f/`。测试范围有重叠，数量不累加。
+本次修复的日志在本地 `identity-failure/`，固定参数修复日志在 `literal-fix/`，合入主线时的记录在 `merged-cca0c32f/`。测试范围有重叠，数量不累加。
 
 | 检查 | 结果 | 记录 |
 | --- | --- | --- |
-| 真实入口与附件契约 | 每项先跑负控再跑正例，12 份输出与命令、断言和源码摘要一致。按原 Issue 正文核对六项，`kc evidence check` 复跑 6/6 通过 | `lit-rv.log`、`replay-34.log`、`lit-audit.json`、`lit-evidence.json` |
-| 工作流、CLI、进程、并发、Agent 调用与随包技能 | 8 个测试文件，禁用 testmon，267 通过 | `literal-targeted.log` |
-| `just test` | 291 个关联测试文件，5,844 通过，2 跳过 | `literal-just-test.log` |
-| 文档与代码检查 | 严格 MkDocs 构建、Ruff 和格式检查通过 | `literal-docs.log`、提交钩子 |
+| 真实入口与附件契约 | 每项先跑负控再跑正例，12 份输出与命令、断言和源码摘要一致。按原 Issue 正文核对六项，`kc evidence check` 复跑 6/6 通过 | `identity-rv.log`、`identity-audit.json`、`identity-evidence.json` |
+| 工作流、CLI、进程、并发、Agent 调用与随包技能 | 8 个测试文件，禁用 testmon，268 通过 | `identity-targeted.log` |
+| 身份异常修复后的 `just test` | 291 个关联测试文件，5,845 通过，2 跳过 | `identity-just.log` |
+| 固定参数修复时的 `just test` | 291 个关联测试文件，5,844 通过，2 跳过 | `literal-just-test.log` |
+| 文档与代码检查 | 严格 MkDocs 构建、Ruff 和格式检查通过 | `identity-docs.log`、提交钩子 |
 | 合入主线时的验证 | 守卫测试 417 通过，1 跳过，2 未选中。`just ci-local`、全文件预提交检查通过。全文件检查单独跳过测试标记，提交时按实际暂存树核验 | `merged-guards.log`、`ci-local.log`、`full-hooks.log`、`merge-commit.log` |
 
 合入主线前，晚写进程用例 `test_late_writer_alive_blocks_replay_until_group_settles[True]` 曾在恢复时返回 1，账本只有一条记录。未改代码重跑两种参数都通过，合入主线后的专项测试也通过。详见 `merged-cca0c32f/` 下的 `first-test.log`、`late.log`、`retry.log`。

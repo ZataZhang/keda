@@ -685,7 +685,13 @@ def _run_captured_process(
         **_OWN_PROCESS_GROUP_KWARGS,
     )
     if on_spawn is not None:
-        on_spawn(process.pid)
+        try:
+            on_spawn(process.pid)
+        except BaseException:
+            # 回调发生在 watchdog 启动前。子进程尚未回收，先终止进程树，再关闭管道并等待退出。
+            with process:
+                _terminate_process_tree(process)
+            raise
     watchdog = _ProcessWatchdog(
         process,
         command,

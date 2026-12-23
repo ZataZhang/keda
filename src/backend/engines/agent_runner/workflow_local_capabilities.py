@@ -723,8 +723,14 @@ def _execute_local_command(
                         ) from exc
 
             def on_spawn(writer_pid: int) -> None:
-                launch.close()
-                _record_writer_identity(context, command_spec, writer_pid)
+                try:
+                    launch.close()
+                    _record_writer_identity(context, command_spec, writer_pid)
+                except Exception as exc:
+                    # 即使进程被立即终止，也不能排除它已经写入。
+                    raise WorkflowOutcomeUnknownError(
+                        "写入进程已启动但无法保存进程身份，请核对外部结果。"
+                    ) from exc
 
             command_result = process_runner.run(
                 command_spec.argv,

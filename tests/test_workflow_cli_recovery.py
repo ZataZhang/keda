@@ -333,6 +333,66 @@ def test_cli_detach_resume_and_fresh_query_without_github(workflow_cli: _Workflo
     print("OFFLINE_INTERRUPTED_RESUME: legacy running tool -> needs_reconciliation, zero replay")
 
 
+def test_writer_identity_failure_blocks_failure_edge(workflow_cli: _WorkflowCli) -> None:
+    """子进程已启动但身份无法持久化时，不走失败边、不重试或补写。"""
+    state_path = workflow_cli.repository / ".kedacode" / "workflow-operations"
+    state_path.parent.mkdir(exist_ok=True)
+    state_path.write_text("blocked", encoding="utf-8")
+    writer = {
+        "id": "write",
+        "name": "写入",
+        "kind": "tool",
+        "capability": "tool.command",
+        "retry_budget": 1,
+        "parameters": {
+            "argv": [
+                sys.executable,
+                "-c",
+                "import time, pathlib; time.sleep(0.3); pathlib.Path('late-write').touch()",
+                "{{operation_id}}",
+            ],
+            "reconcile_argv": [
+                sys.executable,
+                "-c",
+                "import json,sys; print(json.dumps(dict(operation_id=sys.argv[1],status='missing')))",
+                "{{operation_id}}",
+            ],
+        },
+    }
+    failure_handler = {
+        "id": "fallback",
+        "name": "失败分支",
+        "kind": "tool",
+        "capability": "tool.command",
+        "parameters": {
+            "argv": [sys.executable, "-c", "import pathlib; pathlib.Path('fallback').touch()"]
+        },
+    }
+    workflow_cli.apply(
+        "identity-failure",
+        [writer, failure_handler],
+        [{"source": "write", "on_result": "failed", "target": "fallback"}],
+    )
+    started = workflow_cli.call("run", "identity-failure")
+    run_id = json.loads(started.stdout)["run"]["run_id"]
+    before = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    assert (
+        json.loads(started.stdout)["run"]["state"]
+        == before["run"]["state"]
+        == "needs_reconciliation"
+    )
+    assert [attempt["state"] for attempt in before["attempts"]] == ["unknown"]
+    checkpoint = before["executions"][0]["checkpoint"]
+    assert "进程身份" in checkpoint["reconciliation_reason"]
+    assert checkpoint["operation"]["status"] == "in_flight"
+    assert workflow_cli.call("resume", "--run", run_id).returncode != 0
+    after = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    assert after["run"]["state"] == "needs_reconciliation"
+    assert [execution["node_id"] for execution in after["executions"]] == ["write"]
+    assert not (workflow_cli.repository / "fallback").exists()
+    assert not (workflow_cli.repository / "late-write").exists()
+
+
 def test_cli_failure_branch_and_terminal_exit_are_persisted(workflow_cli: _WorkflowCli) -> None:
     """非零命令通过真实入口进入 failed 连线，且终止失败返回非零退出码。"""
     failing_node = {

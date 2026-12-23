@@ -350,10 +350,10 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Interpretation: 已核对 — §1 五例均按“只自动恢复已经核实安全的工作”由真实 CLI 验证；D-01 未改，Human-Confirmed 两项保留给人审。
 - Public behavior and contracts: 已核对 — 最终入口为 `kc workflow run`、`resume`、`run-show`、`apply`、`validate`、`cancel` 与 `run --max-nodes`；CLI schema 已核对含 `cancel` 和 `max-nodes`，随包 kedacode-operator skill 与 workflow 参考已同步，无前端改动。
 - Related PRD status: 已核对 — 上游 #701（02 工作流完成检查节点）改动已包含在当前工作树（`workflow_completion.py`、`workflow_completion_capabilities.py`、`test_workflow_completion.py` 及归档 PRD）；本项不改动 #701 验收结论，归档由 runner 执行。
-- Requirements and risks: 已核对 — FR-1 至 FR-4 由合入主线后的 267 条专项回归及 rv-1 至 rv-5 真实入口证据支撑；互斥和写入进程组静止核对限同机 POSIX，其他平台失败闭合，不承诺精确费用封顶，与 §11 Non-Goals 一致。
+- Requirements and risks: 已核对 — FR-1 至 FR-4 由修复进程身份异常后的 268 条专项回归及 rv-1 至 rv-5 真实入口证据支撑；互斥和写入进程组静止核对限同机 POSIX，其他平台失败闭合，不承诺精确费用封顶，与 §11 Non-Goals 一致。
 - Reconciled differences: 记录如下实际偏差并已处理：(1) §7.2 之外新增 `console_store_workflow_schema.py`（表结构与行解析）并将期限/激活计数 helper 放入 `workflow_budget.py`，用于满足 1000 非空行门禁，四层依赖方向不变；(2) 全量核心档曾暴露共享 store 实例单 `_claim_token` 槽位在嵌套子运行释放后被清空导致父认领泄漏与误拒写，已改为按 `run_id` 隔离的 `_claim_tokens` 并补回归测试；(3) `run --max-nodes` 在 parsed command 路径用 `getattr(..., "max_nodes", 100)` 兼容旧测试命令对象，并在创建运行前拒绝非正数；(4) §7.6 原写 `negative_control: not needed` 的 rv-2 至 rv-5 已补齐实际执行的负控命令与 `expected_fail`，与 `evidence.json` 一致；(5) 中断复核发现父 CLI 被杀后旧写入子进程仍可能晚写，新增 `on_spawn` 记录真实写入进程组、missing 回执重放前的静止核对、输出路由透传与不支持时失败闭合；该轮产品源码指纹 `8b4a9ab05e366194ba7b5701d5a2f6828141ec1a69020f7891e89691dfddb055` 下已重采全部 RV。
 
-- 合入主线后复核结果见[独立验证报告](../evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/P0-FEAT-20261221-180531-workflow-goal-budget-recovery.verifier-report.md)。合入主线 `6c1af113` 并修复固定命令参数被展开的问题后，重新验证了五项业务场景和计划附件，六组正负控均符合预期。两项人工确认仍待审阅。
+- 合入主线后复核结果见[独立验证报告](../evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/P0-FEAT-20261221-180531-workflow-goal-budget-recovery.verifier-report.md)。合入主线 `6c1af113` 并修复固定命令参数被展开的问题后，重新验证了五项业务场景和计划附件，六组正负控均符合预期。后续补验写入进程身份无法落盘的场景，确认不触发重试和失败分支，仍保留待核对操作。两项人工确认仍待审阅。
 
 ## Change Log
 
@@ -420,3 +420,11 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 重启与接管必须遵守同一份执行权、预算及外部事实。
 - Impact: FR-1 至 FR-4 及原五项业务验收范围不变，计划附件单独取证。没有代签人审或更改发布权限。
 - Review: 合入主线后 267 条专项回归及 6/6 证据复跑通过，独立只读复核 PASS。晚写场景两次间歇性失败后复测通过，原因未确定，详见执行侧报告。
+
+### 2026-12-23 · 写入已启动但身份保存失败
+- Type: behavior
+- Before: 写入进程启动后保存身份报错，子进程仍能执行，普通失败路径也可能将工作流推进到成功。
+- After: 回调失败时尝试终止进程树、关闭管道并回收直接子进程。工作流保留未决操作与未知尝试，在核对前不重试、不派发后继。
+- Reason: 即刻终止进程无法排除已发生的外部写入。
+- Impact: 修复 FR-3、FR-4 的异常路径，保留 CLI 退出码和人工确认范围。
+- Review: 真实 CLI 复现后回归通过。独立只读复核和六项证据复跑通过，原始记录见证据目录的 identity-failure 子目录。
