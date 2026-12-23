@@ -1,22 +1,29 @@
 # 执行预算与安全恢复 · 独立验证报告
 
-verdict: PENDING — runner-owned independent verification
+verdict: PASS
 
-本文件是独立 verifier 的报告槽位。执行方已补齐五项真实入口证据，并在最终产品源码上复跑完整 manifest（6 个清单槽位块）为 6/6 PASS；`kc evidence check` 与发布期 `validate_evidence_manifest` 均通过。执行方不能代替独立 verifier 宣告 PASS，也不在本槽位预填 PASS。
+2026-12-23 通过独立只读会话复核修复。Runner 对 `883d999d` 复验时确认了命令参数修复，同时发现进程身份保存失败仍能推进失败分支。最新一次复核只针对这一项及其直接回归。以下是独立报告正文，首行结论列于上方。最终提交的 Runner 门禁单独判定，人审仍未签署。
 
-清单槽位 6 说明（供独立复核核对，不是隐藏额外 oracle）：runner 的 `extract_realistic_validation_items` 把线上 Issue 正文 `## Realistic Validation` 尾部 `<!-- kc:attachments -->` 下的链接行 `- [tasks/workflow-agent-plan.md](...)` 计为第 6 项（可用 daemon 的 Python 直接调用该函数复现 `count=6`）。manifest 因此含 `item_number: 6` 块，真实验证该链接指向的 `tasks/workflow-agent-plan.md` 与 05 共同契约、PRD FR 标记和真实 CLI schema 的一致性（正负控文件 `rv-6-plan-contract.txt`、`rv-6-negative-control.txt`）；rv-1 至 rv-5 业务覆盖未做任何缩减。
+## 写入进程身份保存失败
 
-独立复核需逐项回答：
+依据：当前源码按 rv_common.py 规则重算指纹，与真实子进程回收证据一致。修复将身份保存异常转为结果未知，并在 watchdog 启动前终止、回收子进程。已有证据确认进程组消失。
 
-1. 运行 ID、attempt、操作标识、预算与回执是否来自真实 CLI 和生产者，而非内部函数直调或预填记录。
-2. 是否穿过执行权、真实进程、写入端点、中断、认领、只读核对、SQLite 提交和 fresh-process run-show。
-3. 是否存在仍可让错误实现变绿的旁路，尤其是退出码代替状态、无操作身份重放、重复后继、取消后续写和重复计量。
-4. 每个负对照是否先显示可区分的失败（`rv-*-negative-control.txt` 中退出码 1 与对应 `AssertionError`），再由正向样本证明通过。
-5. 证据是否绑定实现 HEAD `ec84a474e7bf1ab57571faf1d7134c3fe84e739a` 与产品源码指纹 `product_source_sha256=ec166457236f5d41549ac71027f2d55d3fe31f8ba2fc01cc1c61500de0cca1aa`（10 个 `.txt` 内记录一致，且等于采集后当前 `src/backend` 树指纹）；PRD 仍由 runner 归档。
+结论：隔离 SQLite 显示运行及写入节点均为 needs_reconciliation，操作意图保持 in_flight。首次执行与显式恢复各记录一次 unknown，第二次因缺少身份拒绝重放。重试预算为 1，未自动重试，未执行失败后继，无延迟写入。原阻断项已解除，未发现直接回归。
 
-执行方额外说明（供独立复核重点检查）：
+局限：红测首先命中退出码断言，原缺陷另有正式验证原文佐证。run 退出码按既有约定判断。本次仅只读复核，未重跑测试，不替代正式发布门禁或人工验收。
 
-- 修复了共享 `SqliteWorkflowRunStore` 实例在嵌套父子运行认领时互相覆盖 `_claim_token` 导致父认领泄漏与父写入被拒的问题，现按 `run_id` 维护 `_claim_tokens`；释放保留无主墓碑以维持 `claim_version` 高水位。既有 `test_delivery_continuation.py` 等 9 条失败回归及新增隔离回归均已通过。
-- 为满足 1000 非空行限制，表结构与行解析迁移到 `console_store_workflow_schema.py`，期限与激活计数 helper 迁移到 `workflow_budget.py`；四层依赖方向不变。
+## 固定命令字面量独立复核
 
-执行方入口：`P0-FEAT-20261221-180531-workflow-goal-budget-recovery.evidence-report.md`；结构化复跑：`evidence.json`。
+复核版本为 cca0c32f 加当前未提交修复。独立按 implementation_identity 重算后端源码 SHA-256 为 a01887a9444656cb0057607681e7ad9f504cc5f405b697225b9b2dbdf0917ed0。
+
+红灯日志复现批准命令将字面量替换为运行标识，绿灯日志显示 7 项通过、33 项未选。新增回归测试分别断言固定检查摘要和普通生产命令输出保留 `{{operation_id}}`。
+
+静态追踪确认，仅声明有效 `reconcile_argv` 时展开操作标识。写入与只读查询共用同一标识，恢复优先沿用检查点，回执仍严格匹配身份。输入值中的同名文本不再被二次展开。
+
+上次阻断项已修复，未发现直接回归。绿灯日志未列出具体用例，本次未重跑测试，未沿用旧版证据。结论仅覆盖本项，不代替最终证据复跑、发布门禁或人工验收。
+
+## 复核历史
+
+首次拒绝涉及查询中取消、释放后旧写入、恢复基线和失败调用计量。第二轮确认前三项，进一步发现调用后处理异常仍可能重复派发。修复后对该路径和关联场景的独立复核通过。完整记录保存在本地 `independent-20261223/`。
+
+[执行侧证据](P0-FEAT-20261221-180531-workflow-goal-budget-recovery.evidence-report.md) · [验证计划](P0-FEAT-20261221-180531-workflow-goal-budget-recovery.verification-plan.md) · [人工审阅清单](human-review-checklist.md)

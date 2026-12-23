@@ -16,7 +16,11 @@ from backend.core.use_cases.agent_runner_validation import (
     ensure_validation_evidence_ready,
 )
 from backend.core.use_cases.run_agent_once import get_head_sha, has_changes
-from backend.core.use_cases.run_verifier_agent import ValidationVerdict, run_verifier_gate
+from backend.core.use_cases.run_verifier_agent import (
+    ValidationVerdict,
+    VerifierReverifyConstraints,
+    run_verifier_gate,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -42,6 +46,10 @@ class FinalVerificationRequest:
     #: 结论落闸，也用于给 HEAD 变化后的 verifier 重跑开放人工接管窗口；``None``
     #: （未带 ``--repo-id`` 的手工运行）时复核照常、落闸与接管窗口都跳过。
     repo_id: str | None = None
+    #: 修复后定向独立复验的身份隔离与聚焦上下文；普通首验时为 ``None``。
+    reverify_constraints: VerifierReverifyConstraints | None = None
+    #: 同 SHA 纯证据补充或显式重验时强制执行最终复核，不因 ``final_sha == verified_sha`` 短路。
+    force_reverify: bool = False
 
     def __post_init__(self) -> None:
         """把 ``fast_merge`` 布尔收进 :attr:`publish_stage`，并回填其派生视图。"""
@@ -83,7 +91,7 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
             final_sha,
         )
         return request.verifier_verdict
-    if final_sha == request.verified_sha:
+    if final_sha == request.verified_sha and not request.force_reverify:
         return request.verifier_verdict
 
     _logger.info(
@@ -117,6 +125,7 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
         request.process_runner,
         request.selected_agent,
         repo_id=request.repo_id,
+        reverify_constraints=request.reverify_constraints,
     )
     if (
         has_changes(request.worktree_path, request.process_runner)
@@ -126,3 +135,45 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
             "Final RV or verifier changed the committed code tree; the result is stale."
         )
     return final_verdict
+
+
+def persist_verified_stage_before_publication(
+    *,
+    issue: IssueSummary,
+    worktree_path: Path,
+    config: AppConfig,
+    process_runner: IProcessRunner,
+    commit_result: object,
+    publish_stage: PublishStage,
+    repo_id: str | None,
+    github_client: object,
+) -> None:
+    """在任何发布写入前严格保存通过验证的阶段前提。"""
+    from backend.core.use_cases.agent_runner_recovery import (
+        persist_validation_stage_success,
+        resolve_validation_stage_context,
+    )
+
+    verification_results = getattr(commit_result, "verification_results", ())
+    if (
+        publish_stage.skips_review_and_repo_verification
+        or not repo_id
+        or not config.runner.verification_commands
+        or len(verification_results) != len(config.runner.verification_commands)
+        or any(result.return_code != 0 for result in verification_results)
+    ):
+        return
+    recovery_store = getattr(github_client, "recovery_store", None)
+    if recovery_store is None:
+        return
+    stage_context = resolve_validation_stage_context(
+        repository_id=repo_id,
+        issue_number=issue.number,
+        worktree_path=worktree_path,
+        config=config,
+        process_runner=process_runner,
+    )
+    persist_validation_stage_success(
+        recovery_store=recovery_store,
+        stage_context=stage_context,
+    )

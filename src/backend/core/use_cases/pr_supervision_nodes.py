@@ -21,6 +21,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import (
     IGitHubClient,
     IProcessRunner,
@@ -205,7 +206,9 @@ def evaluate_pr_supervision_once(
     Returns:
         本次判定的结构化结果。
     """
-    if autopilot_hold_blocks(repo_id=repo_id, issue_number=issue.number):
+    if is_human_controlled(issue.labels) or autopilot_hold_blocks(
+        repo_id=repo_id, issue_number=issue.number
+    ):
         _logger.info(
             "Issue #%d is under manual takeover hold; post-PR supervisor not started.",
             issue.number,
@@ -350,6 +353,11 @@ def execute_pr_rework_once(
             applied=False,
             head_sha=pr_context.head_sha,
             detail=f"判定 {decision.decision} 不需要修复。",
+        )
+
+    if is_human_controlled(github_client.get_issue(issue.number).labels):
+        return PrReworkOutcome(
+            applied=False, head_sha=pr_context.head_sha, detail="人工已接管，停止修复。"
         )
 
     max_repair = max(0, config.post_pr_supervisor.max_repair_attempts)

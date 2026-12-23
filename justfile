@@ -57,9 +57,14 @@ diff *args:
 # `--no-testmon` 同时满足这两点。keda 曾为此整段复制共享 recipe（85 行的陈旧 fork，
 # 缺 CI 强制全跑、lint 快路径、超时兜底），上游加了这个开关后改用一行配置。
 export JUST_FULL_TEST_FLAGS := "--no-testmon"
-# 同理去掉共享默认值里的 `-p no:cacheprovider`：testmon 在 configure 阶段会读
-# cacheprovider 提供的 `lf` 选项，禁用后直接 INTERNALERROR KeyError: 'lf'。
-export JUST_LOCAL_TEST_FLAGS := "--no-header"
+# 本地交付和迭代共用项目快速档。CI 与 test-changed 仍按 AST 传递依赖选测。
+export JUST_LOCAL_TEST_MODULE := "scripts.shared.testing.local_core"
+# -m 过滤标记已经让 testmon 停止选测，避免继续采集覆盖数据。
+export JUST_LOCAL_TEST_FLAGS := "--no-header --no-testmon"
+
+# 快速回归，不写提交标记，不受 testmon 二次筛选。
+test-core:
+    uv run python -m scripts.keda_core_tests
 
 # Default recipe (runs when you type `just`)
 default: _check-completion

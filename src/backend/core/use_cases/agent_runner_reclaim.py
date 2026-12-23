@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.agent_runner import AppConfig
 from backend.core.shared.models.platform_support import is_process_alive
@@ -215,7 +216,7 @@ def reclaim_stale_running_issues(
     from backend.core.use_cases.agent_runner_claim_lease import is_local_claim, latest_claim_record
 
     for issue in running_issues:
-        if issue.state.upper() != "OPEN":
+        if is_human_controlled(issue.labels) or issue.state.upper() != "OPEN":
             continue
         comment_records = github_client.list_issue_comment_records(
             issue.number,
@@ -313,7 +314,7 @@ def _reclaim_one(
     再确认仍是 running,写回后确认已变 ready,二次确认失败则放弃(返回 False)。
     """
     issue_before = github_client.get_issue(issue_number)
-    if config.labels.running not in issue_before.labels:
+    if is_human_controlled(issue_before.labels) or config.labels.running not in issue_before.labels:
         return False
     transition_issue_workflow_state(github_client, issue_number, config, config.labels.ready)
     issue_after = github_client.get_issue(issue_number)

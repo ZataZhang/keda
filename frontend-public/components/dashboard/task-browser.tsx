@@ -6,9 +6,9 @@ import { formatTaskDuration } from "@/lib/runtime-task"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Popover } from "radix-ui"
-import type { RuntimeTaskEntry, RuntimeTaskStatus } from "@/lib/api/types"
+import type { RuntimeTaskEntry } from "@/lib/api/types"
 import { runtimeTaskOrigin } from "@/lib/runtime-task"
-import { runtimeStatusPresentation } from "./runtime-task-presentation"
+import { displayStatus, runtimeStatusPresentation, type TaskDisplayStatus } from "./runtime-task-presentation"
 
 import type { Field } from "./runtime-column-layout"
 type View = {
@@ -22,7 +22,7 @@ type View = {
 
   query: string
   origin: "all" | ReturnType<typeof runtimeTaskOrigin>
-  status: "all" | "active" | RuntimeTaskStatus
+  status: "all" | "active" | TaskDisplayStatus
   sort: { field: "status" | "origin" | "time" | "title"; direction: "asc" | "desc" }
 }
 type NamedView = View & { name: string }
@@ -173,14 +173,14 @@ export function TaskPreview({
   current: boolean
   onSelect: () => void
 }) {
-  const status = runtimeStatusPresentation(task.status, task.waiting_reason)
-  const failed = ["failed", "blocked"].includes(task.status)
+  const status = runtimeStatusPresentation(displayStatus(task), task.waiting_reason)
+  const failed = ["failed", "blocked"].includes(displayStatus(task))
   const done = task.status === "completed"
   const Icon = failed
     ? CircleAlert
     : done
       ? CheckCircle2
-      : task.status === "running"
+      : displayStatus(task) === "running"
         ? CircleDashed
         : Circle
   const agent = task.unclosed_invocation_executor || task.agent
@@ -201,7 +201,7 @@ export function TaskPreview({
             ? "text-destructive"
             : done
               ? "text-emerald-600"
-              : task.status === "running"
+              : displayStatus(task) === "running"
                 ? "text-amber-600"
                 : "text-primary")
         }

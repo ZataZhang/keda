@@ -11,6 +11,7 @@ import logging
 import re
 from pathlib import Path
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import (
     IContentGenerator,
     IGitHubClient,
@@ -884,6 +885,8 @@ def recover_publish_issue(
         from backend.core.use_cases.issue_recovery import IssueRecovery
         from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
 
+        if is_human_controlled(recovery_issue.labels):
+            raise PublishRecoveryError("Issue 已由人工接管，请先交还 Keda。")
         labels = set(recovery_issue.labels).intersection(workflow_state_labels(config))
         if request.supervision_run_id and labels != {config.labels.supervising}:
             raise PublishRecoveryError("监督状态已变化，已取消自动恢复。")

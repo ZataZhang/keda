@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 from backend.core.use_cases.agent_runner_failure import ATTEMPT_HISTORY_HEADING
@@ -169,6 +170,8 @@ def reconcile_stale_attempts(
     )
     _discard_inactive_fences(pass_context, issue_candidates, issue_number, exclude_issue_numbers)
     for issue in issue_candidates:
+        if is_human_controlled(issue.labels):
+            continue
         if issue_number is not None and config.labels.running not in issue.labels:
             continue
         if issue.state.upper() != "OPEN" or issue.number in exclude_issue_numbers:
@@ -342,7 +345,11 @@ def _reconcile_one_issue(
         if original_confirmation:
             original_confirmation()
         fresh = pass_context.github_client.get_issue(issue.number)
-        if fresh.state.upper() != "OPEN" or pass_context.config.labels.running not in fresh.labels:
+        if (
+            is_human_controlled(fresh.labels)
+            or fresh.state.upper() != "OPEN"
+            or pass_context.config.labels.running not in fresh.labels
+        ):
             raise ClaimLeaseLost("工单状态已改变，停止旧认领对账。")
         latest = latest_trusted()
         if claim_record is None and latest is None:
@@ -724,7 +731,7 @@ def _apply_disposition(
     else:
         target_label = config.labels.ready
     issue_before = github_client.get_issue(issue.number)
-    if config.labels.running not in issue_before.labels:
+    if is_human_controlled(issue_before.labels) or config.labels.running not in issue_before.labels:
         return ReconcileOutcome(
             issue_number=issue.number,
             disposition=decision.disposition,

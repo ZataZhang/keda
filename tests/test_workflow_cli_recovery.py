@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -79,7 +80,14 @@ class _WorkflowCli:
             check=False,
         )
 
-    def apply(self, workflow_id: str, nodes: list[dict], edges: list[dict]) -> None:
+    def apply(
+        self,
+        workflow_id: str,
+        nodes: list[dict],
+        edges: list[dict],
+        *,
+        run_budget: dict | None = None,
+    ) -> None:
         """通过真实 CLI 创建供后续进程读取的工作流。"""
         definition_path = self.repository / f"{workflow_id}.json"
         definition_path.write_text(
@@ -90,6 +98,7 @@ class _WorkflowCli:
                     "trigger": "manual",
                     "nodes": nodes,
                     "edges": edges,
+                    **({"run_budget": run_budget} if run_budget else {}),
                 }
             ),
             encoding="utf-8",
@@ -102,6 +111,174 @@ class _WorkflowCli:
 def workflow_cli(tmp_path: Path) -> _WorkflowCli:
     """每个测试使用独立仓库目录和 SQLite 文件。"""
     return _WorkflowCli(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="旧写入进程组静止核对仅在 POSIX 上提供")
+@pytest.mark.parametrize("release_during_query", [False, True])
+def test_late_writer_alive_blocks_replay_until_group_settles(
+    workflow_cli: _WorkflowCli, release_during_query: bool
+) -> None:
+    """CLI 被 SIGKILL 后旧写入子进程仍存活时，恢复不得重放同一操作。"""
+    endpoint = workflow_cli.repository / "late_endpoint.py"
+    endpoint.write_text(
+        "import json, os, signal, sys, time\n"
+        "from pathlib import Path\n"
+        "mode, ledger_name, operation_id = sys.argv[1:4]\n"
+        "ledger = Path(ledger_name)\n"
+        "if mode == 'query':\n"
+        "    entries = json.loads(ledger.read_text(encoding='utf-8')) if ledger.exists() else []\n"
+        "    committed = any(row['operation_id'] == operation_id for row in entries)\n"
+        "    status = 'committed' if committed else 'missing'\n"
+        # 让首次 missing 快照在返回前失效，覆盖查询与进程组检查之间的竞态。
+        "    if not committed and Path('release-during-query').exists():\n"
+        "        writer = int(Path('writer-waiting').read_text(encoding='utf-8'))\n"
+        "        Path('allow-write').touch()\n"
+        "        deadline = time.monotonic() + 10\n"
+        "        while time.monotonic() < deadline:\n"
+        "            try:\n"
+        "                os.killpg(writer, 0)\n"
+        "            except ProcessLookupError:\n"
+        "                break\n"
+        "            time.sleep(0.05)\n"
+        "        else:\n"
+        "            raise TimeoutError('writer still active')\n"
+        "    print(json.dumps({'operation_id': operation_id, 'status': status}))\n"
+        "    raise SystemExit(0)\n"
+        "marker = Path('crash-once')\n"
+        "if marker.exists():\n"
+        # 只有 on_spawn 记录了真实身份，才进入“已知进程仍存活”的故障窗口。
+        "    deadline = time.monotonic() + 20\n"
+        "    while True:\n"
+        "        identities = [json.loads(path.read_text(encoding='utf-8'))\n"
+        "                      for path in Path('.kedacode/workflow-operations').glob('*.json')]\n"
+        "        if any(record['operation_id'] == operation_id and record['pid'] == os.getpid()\n"
+        "               for record in identities):\n"
+        "            break\n"
+        "        assert time.monotonic() < deadline, 'writer identity not persisted'\n"
+        "        time.sleep(0.05)\n"
+        "    marker.unlink()\n"
+        "    os.kill(os.getppid(), signal.SIGKILL)\n"
+        "Path('writer-waiting').write_text(str(os.getpid()), encoding='utf-8')\n"
+        "deadline = time.monotonic() + 90\n"
+        "while not Path('allow-write').exists():\n"
+        "    assert time.monotonic() < deadline, 'writer release timed out'\n"
+        "    time.sleep(0.05)\n"
+        "entries = json.loads(ledger.read_text(encoding='utf-8')) if ledger.exists() else []\n"
+        "entries.append({'operation_id': operation_id, 'writer_pid': os.getpid()})\n"
+        "ledger.write_text(json.dumps(entries), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (workflow_cli.repository / "crash-once").write_text("1", encoding="utf-8")
+    endpoint_argv = [sys.executable, str(endpoint)]
+    ledger = workflow_cli.repository / "operations.json"
+    successor = workflow_cli.repository / "successor.txt"
+    workflow_cli.apply(
+        "late-writer",
+        [
+            {
+                "id": "write",
+                "name": "写入",
+                "kind": "tool",
+                "capability": "tool.command",
+                "parameters": {
+                    "argv": endpoint_argv + ["write", str(ledger), "{{operation_id}}"],
+                    "reconcile_argv": endpoint_argv + ["query", str(ledger), "{{operation_id}}"],
+                },
+            },
+            {
+                "id": "accept",
+                "name": "后继",
+                "kind": "tool",
+                "capability": "tool.command",
+                "parameters": {
+                    "argv": [
+                        sys.executable,
+                        "-c",
+                        f"from pathlib import Path; Path({json.dumps(str(successor))}).write_text('1')",
+                    ]
+                },
+            },
+        ],
+        [{"source": "write", "on_result": "succeeded", "target": "accept"}],
+    )
+    crashed = subprocess.Popen(
+        [
+            str(workflow_cli.executable),
+            "workflow",
+            "run",
+            "late-writer",
+            "--repo",
+            str(workflow_cli.repository),
+            "--json",
+        ],
+        cwd=workflow_cli.repository,
+        env=workflow_cli.environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    crashed.wait(timeout=30)
+    assert crashed.returncode != 0
+    run_id = json.loads(workflow_cli.call("runs", "--standalone").stdout)["runs"][0]["run_id"]
+    writer_waiting = workflow_cli.repository / "writer-waiting"
+    wait_deadline = time.monotonic() + 10
+    while not writer_waiting.exists():
+        assert time.monotonic() < wait_deadline, "旧写入进程未进入等待点"
+        time.sleep(0.05)
+
+    refused = workflow_cli.call("resume", "--run", run_id)
+
+    assert refused.returncode != 0
+    refused_show = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    assert refused_show["run"]["state"] == "needs_reconciliation"
+    assert "进程组仍存活" in refused_show["executions"][0]["checkpoint"]["reconciliation_reason"]
+    assert not ledger.exists() or json.loads(ledger.read_text(encoding="utf-8")) == []
+    assert not successor.exists()
+    original_pid = int(writer_waiting.read_text(encoding="utf-8"))
+    release_marker = "release-during-query" if release_during_query else "allow-write"
+    (workflow_cli.repository / release_marker).touch()
+    if not release_during_query:
+        write_deadline = time.monotonic() + 20
+        while not ledger.exists():
+            assert time.monotonic() < write_deadline, "旧写入未落账"
+            time.sleep(0.05)
+    settled = workflow_cli.call("resume", "--run", run_id)
+    assert settled.returncode == 0, settled.stderr
+
+    final = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    entries = json.loads(ledger.read_text(encoding="utf-8"))
+    assert final["run"]["state"] == "succeeded"
+    assert entries == [
+        {
+            "operation_id": final["executions"][0]["outputs"]["operation_id"],
+            "writer_pid": original_pid,
+        }
+    ]
+    assert final["executions"][0]["outputs"]["recovered_without_replay"] is True
+    assert successor.exists()
+
+
+def test_cli_max_nodes_zero_is_rejected_before_creating_run(workflow_cli: _WorkflowCli) -> None:
+    """--max-nodes 0 在创建运行前被拒绝，不留下 pending 运行记录。"""
+    workflow_cli.apply(
+        "max-nodes-demo",
+        [
+            {
+                "id": "write",
+                "name": "写入",
+                "kind": "tool",
+                "capability": "tool.command",
+                "parameters": {"argv": [sys.executable, "-c", "print('ran')"]},
+            }
+        ],
+        [],
+    )
+
+    invalid = workflow_cli.call("run", "max-nodes-demo", "--max-nodes", "0")
+
+    assert invalid.returncode != 0
+    assert json.loads(workflow_cli.call("runs", "--standalone").stdout)["runs"] == []
 
 
 def test_cli_detach_resume_and_fresh_query_without_github(workflow_cli: _WorkflowCli) -> None:
@@ -154,6 +331,66 @@ def test_cli_detach_resume_and_fresh_query_without_github(workflow_cli: _Workflo
     assert interrupted_payload["run"]["state"] == "needs_reconciliation"
     assert interrupted_payload["attempts"] == []
     print("OFFLINE_INTERRUPTED_RESUME: legacy running tool -> needs_reconciliation, zero replay")
+
+
+def test_writer_identity_failure_blocks_failure_edge(workflow_cli: _WorkflowCli) -> None:
+    """子进程已启动但身份无法持久化时，不走失败边、不重试或补写。"""
+    state_path = workflow_cli.repository / ".kedacode" / "workflow-operations"
+    state_path.parent.mkdir(exist_ok=True)
+    state_path.write_text("blocked", encoding="utf-8")
+    writer = {
+        "id": "write",
+        "name": "写入",
+        "kind": "tool",
+        "capability": "tool.command",
+        "retry_budget": 1,
+        "parameters": {
+            "argv": [
+                sys.executable,
+                "-c",
+                "import time, pathlib; time.sleep(0.3); pathlib.Path('late-write').touch()",
+                "{{operation_id}}",
+            ],
+            "reconcile_argv": [
+                sys.executable,
+                "-c",
+                "import json,sys; print(json.dumps(dict(operation_id=sys.argv[1],status='missing')))",
+                "{{operation_id}}",
+            ],
+        },
+    }
+    failure_handler = {
+        "id": "fallback",
+        "name": "失败分支",
+        "kind": "tool",
+        "capability": "tool.command",
+        "parameters": {
+            "argv": [sys.executable, "-c", "import pathlib; pathlib.Path('fallback').touch()"]
+        },
+    }
+    workflow_cli.apply(
+        "identity-failure",
+        [writer, failure_handler],
+        [{"source": "write", "on_result": "failed", "target": "fallback"}],
+    )
+    started = workflow_cli.call("run", "identity-failure")
+    run_id = json.loads(started.stdout)["run"]["run_id"]
+    before = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    assert (
+        json.loads(started.stdout)["run"]["state"]
+        == before["run"]["state"]
+        == "needs_reconciliation"
+    )
+    assert [attempt["state"] for attempt in before["attempts"]] == ["unknown"]
+    checkpoint = before["executions"][0]["checkpoint"]
+    assert "进程身份" in checkpoint["reconciliation_reason"]
+    assert checkpoint["operation"]["status"] == "in_flight"
+    assert workflow_cli.call("resume", "--run", run_id).returncode != 0
+    after = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    assert after["run"]["state"] == "needs_reconciliation"
+    assert [execution["node_id"] for execution in after["executions"]] == ["write"]
+    assert not (workflow_cli.repository / "fallback").exists()
+    assert not (workflow_cli.repository / "late-write").exists()
 
 
 def test_cli_failure_branch_and_terminal_exit_are_persisted(workflow_cli: _WorkflowCli) -> None:
@@ -347,7 +584,7 @@ def test_issue_bound_resume_keeps_authentication_and_heartbeat(
     from backend.core.use_cases import agent_runner_factory
 
     calls: list[object] = []
-    issue = object()
+    issue = SimpleNamespace(labels=("human/taken-over",))
     saved_run = SimpleNamespace(run_id="run", repository_id="repo", issue_number=42)
     store = SimpleNamespace(get_run=lambda run_id: saved_run)
     client = SimpleNamespace(get_issue=lambda number: calls.append(("issue", number)) or issue)
@@ -380,6 +617,11 @@ def test_issue_bound_resume_keeps_authentication_and_heartbeat(
         ),
     )
     monkeypatch.setattr(workflow, "workflow_run_payload", lambda store, run: {"run": run})
+    with pytest.raises(workflow.CliError, match="人工接管"):
+        workflow._resume_persisted_workflow_run(context, repository)
+    assert calls == ["init", "auth", ("issue", 42)]
+    calls.clear()
+    issue.labels = ()
     workflow._resume_persisted_workflow_run(context, repository)
     assert calls[:3] == ["init", "auth", ("issue", 42)]
     assert calls[3]["issue"] is issue
@@ -397,7 +639,7 @@ def test_issue_bound_resume_keeps_authentication_and_heartbeat(
             "configured-model",
             "plan",
         ),
-        ({"role": "content_generation", "agent": "dsh", "preset": "plan"}, "dsh", None, None),
+        ({"role": "content_generation", "agent": "claude", "preset": "plan"}, "claude", None, None),
     ],
 )
 def test_standalone_agent_resolves_lifecycle_and_node_overrides(
@@ -557,9 +799,74 @@ def _use_managed_dsh_fixture(
     )
     agent_script.chmod(0o755)
     with workflow_cli.config.open("a", encoding="utf-8") as config_file:
-        config_file.write(
-            "\n[agent_runner.agents.dsh]\n" f"bin = {json.dumps(str(agent_script))}\n"
-        )
+        config_file.write(f"\n[agent_runner.agents.dsh]\nbin = {json.dumps(str(agent_script))}\n")
+
+
+@pytest.mark.parametrize("limit", ["node", "run", "tokens", "missing", "retry"])
+def test_cli_failed_goal_turn_is_metered(workflow_cli: _WorkflowCli, limit: str) -> None:
+    """非零退出仍占用一轮，拒绝隐式重放整个 Goal。"""
+    _use_managed_dsh_fixture(
+        workflow_cli,
+        "dsh",
+        "from pathlib import Path\n"
+        "counter = Path('calls')\n"
+        "again = counter.exists()\n"
+        "with counter.open('a', encoding='utf-8') as log: log.write('x')\n"
+        "if again: Path('weekly.md').write_text('done', encoding='utf-8')\n"
+        'if Path(\'omit\').exists(): print(\'{"type":"result","session_id":"goal-session"}\')\n'
+        "if not Path('omit').exists():\n"
+        """    print('{"type":"result","session_id":"goal-session","usage":{"input_tokens":90,"output_tokens":10}}')\n"""
+        "print('KC_RESULT: success')\n"
+        "raise SystemExit(0 if again else 17)\n",
+    )
+    if limit == "missing":
+        (workflow_cli.repository / "omit").touch()
+    budgets = {"run": {"max_turns": 1}, "tokens": {"tokens": 100}, "missing": {"tokens": 500}}
+    nodes = [
+        {
+            "id": "write",
+            "name": "周报",
+            "kind": "agent",
+            "capability": "agent.lifecycle",
+            "retry_budget": int(limit == "retry"),
+            "parameters": {
+                "role": "implementation",
+                "agent": "dsh",
+                "goal": {
+                    "objective": "交付周报",
+                    "expected_outputs": ["weekly.md"],
+                    "max_turns": 1 if limit == "node" else 3,
+                },
+            },
+        }
+    ]
+    if limit == "retry":
+        # 显式重放整次激活可能绕过限轮，定义入口须在调用前拒绝。
+        with pytest.raises(AssertionError, match="retry_budget"):
+            workflow_cli.apply("failed-goal", nodes, [])
+        assert not (workflow_cli.repository / "calls").exists()
+        return
+    workflow_cli.apply("failed-goal", nodes, [], run_budget=budgets.get(limit))
+    completed = workflow_cli.call("run", "failed-goal")
+    run_id = json.loads(completed.stdout)["run"]["run_id"]
+    fresh = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    calls = (workflow_cli.repository / "calls").read_text(encoding="utf-8")
+    assert calls == "x"
+    assert len(fresh["attempts"]) == len(calls)
+    execution = fresh["executions"][0]
+    goal = execution["outputs"]["goal"]
+    assert goal["last_attempt_id"] == fresh["attempts"][-1]["attempt_id"]
+    assert goal["turn_count"] == execution["checkpoint"]["goal_budget"]["turn_count"] == len(calls)
+    if limit == "missing":
+        assert fresh["run"]["state"] == "needs_reconciliation"
+        assert fresh["attempts"][0]["state"] == "unknown"
+        return
+    assert fresh["attempts"][0]["state"] == "failed"
+    assert "17" in fresh["attempts"][0]["error_summary"]
+    assert goal["usage"]["total_tokens"] == len(calls) * 100
+    assert fresh["run"]["state"] == "failed"
+    assert goal["first_stop_reason"] == ("tokens" if limit == "tokens" else "max_turns")
+    assert goal["gaps"]
 
 
 def test_cli_goal_second_turn_delivers_and_preserves_usage(workflow_cli: _WorkflowCli) -> None:
@@ -619,11 +926,72 @@ def test_cli_goal_second_turn_delivers_and_preserves_usage(workflow_cli: _Workfl
     assert "真实来源" in (workflow_cli.repository / "weekly.md").read_text(encoding="utf-8")
 
 
+def test_cli_connected_goals_have_independent_local_token_budgets(
+    workflow_cli: _WorkflowCli,
+) -> None:
+    """两个串联 Goal 各自获得本地 token 额度，前置用量只进入运行总量。"""
+    _use_managed_dsh_fixture(
+        workflow_cli,
+        "dsh",
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "counter = Path('goal-calls.txt')\n"
+        "call_count = int(counter.read_text(encoding='utf-8')) + 1 if counter.exists() else 1\n"
+        "counter.write_text(str(call_count), encoding='utf-8')\n"
+        "prompt = sys.stdin.read() + str(sys.argv)\n"
+        "if 'first.md' in prompt:\n"
+        "    Path('first.md').write_text('first complete', encoding='utf-8')\n"
+        "if 'second.md' in prompt:\n"
+        "    Path('second.md').write_text('second complete', encoding='utf-8')\n"
+        "print(json.dumps({'type': 'result', 'session_id': f'session-{call_count}', "
+        "'usage': {'input_tokens': 90, 'output_tokens': 10}}))\n"
+        "print('KC_RESULT: success')\n",
+    )
+    goal_nodes = [
+        {
+            "id": node_id,
+            "name": node_id,
+            "kind": "agent",
+            "capability": "agent.lifecycle",
+            "parameters": {
+                "role": "implementation",
+                "agent": "dsh",
+                "goal": {
+                    "objective": f"complete {node_id}.md",
+                    "expected_outputs": [f"{node_id}.md"],
+                    "max_turns": 2,
+                    "token_budget": 100,
+                },
+            },
+        }
+        for node_id in ("first", "second")
+    ]
+    workflow_cli.apply(
+        "two-goal-local-budgets",
+        goal_nodes,
+        [{"source": "first", "on_result": "success", "target": "second"}],
+    )
+
+    completed = workflow_cli.call("run", "two-goal-local-budgets")
+
+    assert completed.returncode == 0, completed.stderr
+    run_id = json.loads(completed.stdout)["run"]["run_id"]
+    persisted = json.loads(workflow_cli.call("run-show", run_id).stdout)
+    assert persisted["run"]["state"] == "succeeded"
+    assert [execution["state"] for execution in persisted["executions"]] == [
+        "succeeded",
+        "succeeded",
+    ]
+    assert (workflow_cli.repository / "goal-calls.txt").read_text(encoding="utf-8") == "2"
+    assert (workflow_cli.repository / "first.md").is_file()
+    assert (workflow_cli.repository / "second.md").is_file()
+
+
 def test_cli_goal_deadline_expiry_preserves_gap_without_new_attempt(
     workflow_cli: _WorkflowCli,
 ) -> None:
     """等待期间到期只记录结构化停止，不创建没有真实调用的空尝试。"""
-    import time
+    from datetime import datetime
 
     _use_managed_dsh_fixture(
         workflow_cli,
@@ -645,7 +1013,7 @@ def test_cli_goal_deadline_expiry_preserves_gap_without_new_attempt(
                 "name": "撰写周报",
                 "kind": "agent",
                 "capability": "agent.lifecycle",
-                "budget_seconds": 1,
+                "budget_seconds": 5,
                 "parameters": {
                     "role": "implementation",
                     "agent": "dsh",
@@ -668,7 +1036,9 @@ def test_cli_goal_deadline_expiry_preserves_gap_without_new_attempt(
     waiting = json.loads(workflow_cli.call("run-show", run_id).stdout)
     first_attempt_id = waiting["attempts"][0]["attempt_id"]
     assert waiting["executions"][0]["outputs"]["goal"]["last_attempt_id"] == first_attempt_id
-    time.sleep(1.1)
+    # 等持久化的实际截止时间，给首轮进程启动留出余量。
+    deadline = datetime.fromisoformat(waiting["executions"][0]["outputs"]["goal"]["deadline"])
+    time.sleep(max(0, deadline.timestamp() - time.time()) + 0.1)
 
     expired = workflow_cli.call("resume", "--run", run_id)
 

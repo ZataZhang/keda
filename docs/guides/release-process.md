@@ -98,6 +98,15 @@ uvx twine upload packaging/keda-code/dist/*
 
 上传用一次性 API token 即可，不要给它配 Trusted Publisher——多一套 OIDC 登记就多一处要跟着用户名/仓库名变更维护的配置，而这个包一辈子只发一次。
 
+## 安装冒烟测试
+
+`Install smoke` 每次都构建带 Console 的 wheel。PR 和 main 推送至少在 Linux 上安装该 wheel，验证两个 CLI 入口并探活 Console。仅当全部变更都在以下范围内时，才省去其他平台、可编辑安装和旧 Python 兼容检查。
+
+- `docs/`、`tasks/`、`tests/`、根目录的 `README.md` 和 `mkdocs.yml`
+- `frontend-public/` 下的 `app/`、`components/` 和 `lib/`
+
+PR 比较合并结果与目标提交，main 比较推送前后。涉及范围外的文件、删除或移走范围外的文件、无法读取基线时，保留完整矩阵。每天 UTC 19:23、手动触发和推送版本标签也跑完整矩阵。正式发布时三个平台从 PyPI 安装，验证已发布的版本。
+
 ## 命令入口与 tap formula
 
 wheel 提供两个完全等价的 console script，都指向 `backend.api.cli_entry:main`：主命令 `kc`，以及与安装名对齐的别名 `kedacode`。**刻意不提供 `keda` 入口**——CNCF KEDA 目前只发 YAML manifest、homebrew-core 里也还没有 `keda` formula，但它一旦发 CLI，名字必然是 `keda` 且会进 homebrew-core，届时本项目 formula 的 `bin/keda` 符号链接会与之硬冲突，用户 `brew install` 直接失败。

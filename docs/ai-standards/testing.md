@@ -82,18 +82,35 @@
 ## Python Test Workflow
 
 需要本地验证的普通代码交付或提交场景，Agent 默认可以直接运行 `just test`，无需先询问用户。
-它运行仓库配置的本地核心档，目标是在常驻工作树上保持低于 30 秒；新增或修改的测试及
-映射到本次改动的便宜测试会并入本地档。常规交付无需在本机重复运行全量测试：PR 上的 CI 跑轻量档，合入 main 后跑全量档（见下方「CI：PR 轻量档、main 全量档」）。
+本机 `just test` 运行 lint 和项目快速档。通过 `JUST_LOCAL_TEST_MODULE=scripts.shared.testing.local_core`
+选择 `tests/core_set.txt` 中的核心文件及工作区新增或修改的 `tests/**/test_*.py`，包含暂存、
+未暂存和未跟踪的测试，排除已删除文件。只改源码、配置或文档时仍跑核心文件。差异读取失败、
+核心清单缺失或无效时终止。通过标记绑定实际清单摘要，防止复用旧选集的结果。
 
-这项默认许可只覆盖 `just test` 本地核心档。`just test all` 是显式的本地全量诊断命令，
+快速档可能漏掉间接影响。涉及共享模块或子进程时按需运行专项验证，`just test-changed` 可在本地
+按 AST 展开影响范围。PR 和主干推送继续完整执行 AST 增量计划，未知影响及按需 Nightly 跑全量。
+
+这项默认许可只覆盖 `just test` 本地档。`just test all` 是显式的本地全量诊断命令，
 仅在用户要求或排查本地/全量测试问题时运行，不作为常规交付的本地门槛。它运行 `tests/`
 中所有标记的测试；CI 使用自己的完整套件命令与 marker 策略，两者范围可能不同。
 CI 的 `ci.yml` 与手动触发的归档 workflow `cd.yml` 都会运行测试，因而应在测试前安装同一版本的 `just`：
 部分 guard test 会启动真实 Justfile recipe，仅有 Python 依赖的 runner 环境无法运行这些用例。
 
+`just test` 的项目快速档与 `just test-changed` 的 AST 增量档都使用 `--no-testmon`。当前的 `-m` 过滤已让
+testmon 停止选测，关闭额外采集不会改变标记范围。直接运行 `uv run pytest` 仍使用项目默认配置。
+
+AST 对类型导入的处理仅限于模块顶层连续导入区明确从 `typing` 导入 `TYPE_CHECKING` 后，忽略紧接的
+`if TYPE_CHECKING:` 正分支里的直接导入。保留 `else`、延迟导入与绑定不明的路径。
+变更源码无法映射时，`just test-changed` 会返回 2，远程 CI 回退全量。本地 `just test` 仍跑快速档。
+
+### 迭代时的快速回归
+
+`just test-core` 使用与本地 `just test` 相同的名单和标记过滤，跳过 lint，不写提交标记。
+
 优先使用仓库现有命令：
 
-- `just test`
+- `just test`（本地 lint 和快速档）
+- `just test-changed`（只跑工作区改动关联的 AST 增量测试，不写提交标记）
 - `uv run pytest ...`
 
 需要本地全量诊断时才使用：
@@ -106,33 +123,39 @@ CI 的 `ci.yml` 与手动触发的归档 workflow `cd.yml` 都会运行测试，
 - `uv run python hooks/shared/check_guidelines_consistency.py`
 - `uv run mkdocs build`
 
-### CI：PR 轻量档、main 全量档
+### CI：PR 与 main 常规推送纯增量及按需 Nightly
 
-PR 上反复跑全量（约 6 分钟）会把每次小改动的反馈拉长、打断心流，所以 PR 只跑受改动影响的
-测试，全量放到合入 main 之后：
+PR 与 `main` 常规推送共用 `scripts/shared/testing/test_tiers.py` 的 AST 反向依赖纯增量内核，
+不再每次改动都跑全量；静态 import 难以捕捉的动态回归由每日按需 Nightly 全量统一兜底（窗口 ≤ 24h）：
 
-- `Choose test tier` 步骤调用 `scripts/shared/testing/test_tiers.py ci-tier`，以
-  `TEST_TIERS_BASE_REF=HEAD^1`（PR 合并提交的第一父提交，即目标分支）为基线收集改动。
-  排除文档和图片后，`src/backend/` 或 `tests/` 下的 Python 文件可走轻量档。命中全局影响面
-  （`tests/conftest.py`、`pyproject.toml`、`uv.lock`、`src/backend/shared/` 等）仍走全量档。
-- 根目录 `mkdocs.yml` 仅修改已有的顶层 `nav` 列表时，可单独或与上述轻量改动一起走轻量档。
-  各档都运行 `uv run mkdocs build --strict`。插件、主题、扩展等配置变化，新增或删除配置文件，
-  以及无法可靠比较的情况（基线缺失、YAML 解析失败、别名、重复导航键）均回退全量档。
-  其他无法映射的文件仍会触发全量档。CI 保留删除记录，本地选测只选现存文件。
-- 纯前端 PR 走 `frontend` 专项档。CI 通过 `TEST_TIERS_FRONTEND_PATTERNS` 声明覆盖范围，每行一个完整路径正则。范围为 `frontend-public/{app,components,hooks,lib}/` 的 TS、TSX、CSS，
-  `tests/playwright-e2e/tests/smoke/` 下的免登录 spec 和 Issue 559 的两个 CJS 测试脚本，可同时修改文档与导航。
-  只要还有后端、依赖锁、构建配置或其他未覆盖的改动，就按全量档处理。严格文档构建始终执行。
-  专项档用 `--no-testmon` 运行 Console CLI、分档、本地 CI 和缓存守卫。涉及 Console 或 Playwright 的 PR
-  还在 Frontend Build（Ubuntu 24.04）中复用静态产物，启动隔离 Console，运行 Chromium 免登录冒烟测试和 Issue 559 真实入口测试。
-  浏览器回归包含模拟 API，账本样例由 SQLite 接口测试生成，Issue 同步使用受控 GitHub 响应。
-- 轻量档用 testmon 选测试：main 全量档以 `--testmon-noselect` 全跑并记录依赖数据，存进
-  Actions cache（`testmon-main-<sha>`）；PR 恢复最近一份，再以 `--testmon` 只跑受影响的用例。
-  缓存缺失时 testmon 没有基线、会自动全跑，只是慢、不会漏测。轻量档**不能带 `-m`**：带了
-  testmon 会自动关闭选择。
-- 已知盲区：testmon 只追踪测试进程内执行到的 Python 代码。只经子进程（真实 `just` recipe、
-  `kc` CLI）触达的改动，轻量档可能选不到对应测试，要由 main 全量档兜住。
-- push 到 main 一律跑全量档。main 失败时 `report-main-failure` job 开一个「main CI 失败」Issue
-  （已有未关闭的则追加评论）。看到它就修复或 revert 引入问题的 PR，不要在红的 main 上继续叠改动。
+- `Choose test tier` 步骤调用 `scripts/shared/testing/test_tiers.py ci-plan`，PR 以
+  `HEAD^1`（合并提交第一父提交）、`main` push 以 `before` 为基线收集改动，输出 `mode=incremental|skip|full`
+  与选中测试文件清单，并写入 `$GITHUB_STEP_SUMMARY`。
+- `mode == 'incremental'`：`Run incremental test suite` 读取清单数组，单次执行
+  `uv run pytest "${selected_tests[@]}" -v --no-testmon -m "not slow and not real_api and not redis"`。
+- `mode == 'skip'`：纯文档/图片、仅修改根目录 `mkdocs.yml` 已有顶层 `nav` 列表、或纯前端 PR 跳过 Python
+  测试步骤，仍运行 lint / pre-commit、MkDocs 严格构建、发布包冒烟与前端构建/浏览器回归。
+  CI 通过 `TEST_TIERS_FRONTEND_PATTERNS` 声明前端专项范围（`frontend-public/{app,components,hooks,lib}/` 的 TS/TSX/CSS、
+  `tests/playwright-e2e/tests/smoke/` 免登录 spec 及 Issue 559 的两个 CJS 脚本）。
+- `mode == 'full'`：全局 Python 运行时配置（`tests/conftest.py`、`pyproject.toml`、`uv.lock`、`.pre-commit-config.yaml`）、
+  基线缺失/补拉失败、变更文件语法错误或无映射源码回退到 `Run full test suite` 执行常规全量。
+- **按需 Nightly 与手动全量**：`.github/workflows/ci.yml` 声明 `schedule`（`0 19 * * *` UTC，北京时间次日 03:00）
+  与 `workflow_dispatch.inputs.run_full_suite`（默认 `true`），concurrency group 包含 `github.event_name`。
+  `nightly-precheck` job 调用 `test_tiers.py nightly-check` 比较当前 `main` `HEAD` 与最近一次成功 Nightly 的
+  `head_sha`：相同则跳过下游重 job，不同/无历史/API 失败则执行全量。
+- `main` 推送、按需 Nightly 或手动 `workflow_dispatch` 失败时，`report-main-failure`（`always() && failure()`）
+  自动创建或追加「main CI 失败」Issue。看到它就修复或 revert 引入问题的 PR，不要在红的 main 上继续叠改动。
+
+### CI 测试统计
+
+在 `Validate Template` 的运行摘要中，计划内全量与未知影响回退分开展示。增量和全量都用
+pytest 的 JUnit 报告记录实际用例数（含跳过）和测试耗时。增量另列选中文件数与用例数占
+主干全量的比例。该比例仅描述测试规模，判断提速时应对照同一提交的两次运行，分别查看
+pytest 步骤和整个工作流的耗时。
+
+仅当 `main` 推送或 Nightly 的全量校验任务成功时才保存用例数基线。增量只读基线，
+首次运行或缓存不可用时仍展示本次结果。统计失败不阻断 CI，pytest 失败仍会使任务失败。
+本项目不启用模板的墙钟预算门禁。
 
 ## 验证失败后的修复顺序
 
@@ -269,15 +292,13 @@ tests/playwright-e2e/test-results/2026-07-02T11-31-08/
 
 HTML 报告仍固定在 `tests/playwright-e2e/playwright-report/`，可用 `just e2e-report` 打开。
 
-`just test`（local 档）会先读 `.last_tested_commit` 与 `.last_linted_commit` 两个本地通过标记：test 标记命中时直接跳过 pytest，lint 标记命中时跳过 lint 前置。当 `just test` 真正运行测试并通过后，会同时刷新 test 与 full lint 标记，避免刚跑完 `just test` 后再次执行完整 full lint。本地调用默认使用 `pytest -q` 以压低启动/格式化开销，CI 环境（`CI` 非空）下回退到 `-v` 以保留每条用例的结果输出。CI 环境同时禁用这两条快路径，强制走完整 lint + pytest，避免跨 job/host 的 flag 文件泄漏掩盖回归。提交门禁仍会检查 `just test` 标记。
-
-> **local 档可能一条用例都不跑就判绿。** 本仓 `pyproject.toml` 的 `addopts = "--testmon"` 让 pytest 只跑增量库认为受改动影响的用例；在 `.testmondata` 已覆盖当前代码的热工作树上，`uv run pytest tests/ -q` 会打印 `no tests ran` 并以 **退出码 0** 结束，`just test` 随后照常写回 `.last_tested_commit` 标记。因此 local 档绿 **不等于** 用例被执行过：声称"已验证"前必须看 pytest 摘要里的用例数，或改用 `just test all`（`JUST_FULL_TEST_FLAGS=--no-testmon` 强制全跑）与定向 `uv run pytest <受影响文件> -q --no-testmon` 取得非零用例数的证据。交付与 PRD 验收判据不得引用 local 档的退出码。
+`just test`（local 档）会先读 `.last_tested_commit` 与 `.last_linted_commit` 两个本地通过标记：test 标记同时校验前三行（分支、HEAD、有效 test tree）与第 4 行选集策略版本（基础版本 `ast-incremental-v3`，项目快速档另绑定模块名和清单摘要），命中时直接跳过 pytest；lint 标记命中时跳过 lint 前置。当 `just test` 真正运行测试并通过（或明确免测且 lint 通过）后，会同时刷新 test（含第 4 行策略版本与第 5 行运行模式 `incremental`/`skip`/`guards-fallback`/`full`/`real`）与 full lint 标记。本地调用默认使用 `pytest -q` 以压低启动/格式化开销，CI 环境（`CI` 非空）下回退到 `-v` 以保留每条用例的结果输出。CI 环境同时禁用这两条快路径，避免跨 job/host 的 flag 文件泄漏掩盖回归。提交门禁仍会检查 `just test` 标记。
 
 交付前建议：
 
 - 日常迭代先跑 `just lint`，确认 staged 变更与真实 pre-commit hook 一致。
 - 涉及复用边界、架构、AI 规范入口或重复风险时补跑 `just lint --reuse`。
-- 最终交付、PRD 归档或合并前跑 `just lint --repo`；若无法运行总入口，至少跑 `just lint --full`、`just lint --reuse`、`just test` 和受影响文档的 `uv run mkdocs build --strict`。
+- 普通本地交付运行 `just test` 和相关专项验证。文档受影响时运行 `uv run mkdocs build --strict`。PRD 归档、合并前或明确需要完整仓库检查时运行 `just lint --repo`。
 
 ## AI 实现后的验证证据
 

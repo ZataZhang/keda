@@ -15,7 +15,7 @@
 | rv-3 | `issue_scenarios.py rv3` 经真实 `GitHubCliClient` 和受控 `gh` 进程读取 sandbox/weekly#17 | 同一 Issue 为 CLOSED 时必须 `incomplete`，不能进入成功分支 | OPEN 时零新增提交仍 `complete`；核对只读 GET、`rev-list` 和 fresh run-show | `rv-3-issue.txt` |
 | rv-4 | `issue_scenarios.py rv4` 分别注入 HTTP 403 和 unexpected EOF，定义普通 failed 返工边作探针 | 403 不得误判 unknown；EOF 不得误判 incomplete 或 complete | 403 为 `blocked / needs_human`；EOF 为 `unknown / needs_reconciliation`；accept/rework 都为 0，未知输出完整 | `rv-4-recovery.txt` |
 | rv-5 | `rv5_commit_command.py` 构造旧 HEAD + 通过命令、新提交 + 失败命令、新提交 + 通过命令 | 第一组只能缺 `commit`，第二组只能缺 `tests`，两组成功后继均为 0 | 第三组 `complete`，检查尝试、成功写入和新提交都恰好 1 | `rv-5-commit-command.txt` |
-| rv-6 | `rv6_regression.py` 通过真实 apply 提交重复条件 ID，再运行相关核心测试、复用/架构检查、完整 lint 与严格 MkDocs | 重复 ID 的定义必须退出 2，且不得写入可执行定义 | 相关核心测试、复用检查、完整 lint 与文档构建全部通过；输出包含可判别的通过摘要 | `rv-6-regression.txt` |
+| rv-6 | `rv6_regression.py` 执行重复条件 ID、verifier_regressions 的隔离写入、点斜线路径、存在性规则和缺失可执行文件场景、相关核心测试与严格 MkDocs | 重复 ID 必须退出 2；缺失可执行文件必须是逐项 unknown 且无成功后继，不能退化为无 completion 的普通失败 | 隔离副本实际写入但上游无该文件；`./report.md` 与 `report.md` 共用基线；exists/nonempty 无摘要也通过；相关测试与文档构建全绿 | `rv-6-regression.txt` |
 
 ## 外部边界
 

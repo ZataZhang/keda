@@ -96,6 +96,10 @@ cost_values = fetch_costs("2026-01-01", "2026-01-31", True)
 
 这些 hook 使用候选文件和比较语料分离的策略：候选文件来自当前变更，`jscpd` 比较 `src/backend/`、`frontend-admin/` 与 `frontend-public/`，`pylint duplicate-code` 比较 `src/backend/`。`src/backend/core/`、`frontend-admin/src/lib/`、`frontend-admin/src/api/` 和 `frontend-public/lib/` 必须始终作为优先复用目录参与判断。历史重复不会因为全量 lint 被一次性阻断；`jscpd` 进一步只在**本次改动的代码行**落入重复片段时才判失败——改动未触碰的历史骨架重复（如各页面共用的框架样板）会被放过，改动真正引入或触达的重复仍必须修复。据此，仅给某个文件追加与重复片段无关的新代码不会再唤醒该文件里早已存在的历史重复。合并进行中（存在 `MERGE_HEAD`，如把 main 合进功能分支）时，与被合并分支原样一致的文件和行不算本次改动，只有冲突解决或合并时额外写下的行参与判断，避免对方分支的既有重复拦住合并提交。
 
+普通迭代和本地交付默认运行 `just test`，由它处理 full lint 前置检查。不要把手动重复检测或 `just lint --repo` 串在每次测试前。修改复用边界、架构规则、AI 规范入口或发现疑似重复时，在文件稳定后运行 `just lint --reuse`，运行期间避免修改工作树。
+
+Pylint 只在本工作树缓存最近一次通过的检查摘要。候选路径、后端 Python 语料、工具版本、配置或检查脚本变化会触发重新扫描。缓存不可用时仍执行检查。CI 和 `DUPLICATION_CHECK_FORCE=1` 绕过缓存，后者还会扩大候选范围。仅需重新计算当前候选时使用 `DUPLICATION_CHECK_NO_CACHE=1 just lint --reuse`。
+
 ## AI 编码自检清单
 
 每次完成代码修改后，AI 必须在回复末尾显式回答：
@@ -106,7 +110,7 @@ cost_values = fetch_costs("2026-01-01", "2026-01-31", True)
 - [ ] 我没有在同一文件里无限追加逻辑（当前文件非空行少于 800 行，目标少于 500 行）
 - [ ] 我的 import 方向符合四层架构（`api -> core -> engines -> infrastructure`）
 - [ ] 我的变量名解释了数据来源和状态（没有 `data` / `item` / `res` / `tmp`）
-- [ ] 我运行了 `just lint --reuse` 和 `just lint --full`（或等效门禁），且全绿通过，在跑任何测试之前
+- [ ] 我已运行 `just test` 和相关专项验证。涉及复用边界、架构规则、AI 规范入口或疑似重复时，待文件稳定后再运行 `just lint --reuse`，记录结果
 - [ ] 我同步更新了 `docs/` 和 `mkdocs.yml`（如有文档影响）
 - [ ] 我没有创建只被引用一次的小 helper 函数
 

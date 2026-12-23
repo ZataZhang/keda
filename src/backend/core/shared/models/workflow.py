@@ -211,8 +211,30 @@ class WorkflowWaitingCheckpoint:
 
 def workflow_definition_digest(definition: WorkflowDefinition) -> str:
     """计算不包含 revision 字段的规范化定义摘要。"""
+    return _digest_fields(definition, {"revision"})
+
+
+def matches_delivery_definition(frozen: WorkflowDefinition, current: WorkflowDefinition) -> bool:
+    """核对内置交付图正文和版本，兼容预算字段引入前生成的摘要。
+
+    Args:
+        frozen: 原运行持久化的定义。
+        current: 当前包内受信任的定义。
+
+    Returns:
+        正文一致且版本来自当前或旧版无预算编码时返回真。
+    """
+    if frozen != current.model_copy(update={"revision": frozen.revision}):
+        return False
+    return frozen.revision == workflow_definition_digest(current) or (
+        current.run_budget is None
+        and frozen.revision == _digest_fields(current, {"revision", "run_budget"})
+    )
+
+
+def _digest_fields(definition: WorkflowDefinition, excluded: set[str]) -> str:
     canonical_definition_json = json.dumps(
-        definition.model_dump(mode="json", exclude={"revision"}),
+        definition.model_dump(mode="json", exclude=excluded),
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),

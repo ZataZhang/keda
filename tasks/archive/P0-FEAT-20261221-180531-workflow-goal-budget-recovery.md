@@ -322,7 +322,7 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - [x] rv-4　前者待核对，后者尊重接管，两者的自动续传次数都为零。证据报告附独立回读和脱敏轨迹（`rv-4-unknown-and-takeover.txt`、`rv-4-negative-control.txt`）。
 - [x] rv-5　没有重复扣减，既有消耗和截止时间均不重置。证据报告附独立回读和脱敏轨迹（`rv-5-usage-restart.txt`、`rv-5-negative-control.txt`）。
 - [x] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果（见 evidence-report「自动验证记录」）。
-- [~] 在 `tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。 — runner-owned gate: 独立 verifier 复核与交付归档门禁（三份报告已生成，verifier 结论槽位留待 runner 独立复核填写）
+- [~] 在 `tasks/evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。 — runner-owned gate: 独立 verifier 复核与交付归档门禁（三份报告已生成，手动启动的独立复核已记录，Runner 发布门禁单独判定）
 
 ## 10. Functional Requirements
 
@@ -350,8 +350,10 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Interpretation: 已核对 — §1 五例均按“只自动恢复已经核实安全的工作”由真实 CLI 验证；D-01 未改，Human-Confirmed 两项保留给人审。
 - Public behavior and contracts: 已核对 — 最终入口为 `kc workflow run`、`resume`、`run-show`、`apply`、`validate`、`cancel` 与 `run --max-nodes`；CLI schema 已核对含 `cancel` 和 `max-nodes`，随包 kedacode-operator skill 与 workflow 参考已同步，无前端改动。
 - Related PRD status: 已核对 — 上游 #701（02 工作流完成检查节点）改动已包含在当前工作树（`workflow_completion.py`、`workflow_completion_capabilities.py`、`test_workflow_completion.py` 及归档 PRD）；本项不改动 #701 验收结论，归档由 runner 执行。
-- Requirements and risks: 已核对 — FR-1 至 FR-4 分别由 `test_workflow_goal_recovery.py` 等 86 条定向回归及 rv-1 至 rv-5 真实入口证据支撑；互斥限同机 SQLite、不承诺精确费用封顶，与 §11 Non-Goals 一致。
-- Reconciled differences: 记录如下实际偏差并已处理：(1) §7.2 之外新增 `console_store_workflow_schema.py`（表结构与行解析）并将期限/激活计数 helper 放入 `workflow_budget.py`，用于满足 1000 非空行门禁，四层依赖方向不变；(2) 全量核心档曾暴露共享 store 实例单 `_claim_token` 槽位在嵌套子运行释放后被清空导致父认领泄漏与误拒写，已改为按 `run_id` 隔离的 `_claim_tokens` 并补回归测试，产品源码最终指纹 `ec166457236f5d41549ac71027f2d55d3fe31f8ba2fc01cc1c61500de0cca1aa` 下已重采全部 RV；(3) `run --max-nodes` 在 parsed command 路径用 `getattr(..., "max_nodes", 100)` 兼容旧测试命令对象；(4) §7.6 原写 `negative_control: not needed` 的 rv-2 至 rv-5 已补齐实际执行的负控命令与 `expected_fail`，与 `evidence.json` 一致。
+- Requirements and risks: 已核对 — FR-1 至 FR-4 由修复进程身份异常后的 268 条专项回归及 rv-1 至 rv-5 真实入口证据支撑；互斥和写入进程组静止核对限同机 POSIX，其他平台失败闭合，不承诺精确费用封顶，与 §11 Non-Goals 一致。
+- Reconciled differences: 记录如下实际偏差并已处理：(1) §7.2 之外新增 `console_store_workflow_schema.py`（表结构与行解析）并将期限/激活计数 helper 放入 `workflow_budget.py`，用于满足 1000 非空行门禁，四层依赖方向不变；(2) 全量核心档曾暴露共享 store 实例单 `_claim_token` 槽位在嵌套子运行释放后被清空导致父认领泄漏与误拒写，已改为按 `run_id` 隔离的 `_claim_tokens` 并补回归测试；(3) `run --max-nodes` 在 parsed command 路径用 `getattr(..., "max_nodes", 100)` 兼容旧测试命令对象，并在创建运行前拒绝非正数；(4) §7.6 原写 `negative_control: not needed` 的 rv-2 至 rv-5 已补齐实际执行的负控命令与 `expected_fail`，与 `evidence.json` 一致；(5) 中断复核发现父 CLI 被杀后旧写入子进程仍可能晚写，新增 `on_spawn` 记录真实写入进程组、missing 回执重放前的静止核对、输出路由透传与不支持时失败闭合；该轮产品源码指纹 `8b4a9ab05e366194ba7b5701d5a2f6828141ec1a69020f7891e89691dfddb055` 下已重采全部 RV。
+
+- 合入主线后复核结果见[独立验证报告](../evidence/P0-FEAT-20261221-180531-workflow-goal-budget-recovery/P0-FEAT-20261221-180531-workflow-goal-budget-recovery.verifier-report.md)。合入主线 `6c1af113` 并修复固定命令参数被展开的问题后，重新验证了五项业务场景和计划附件，六组正负控均符合预期。后续补验写入进程身份无法落盘的场景，确认不触发重试和失败分支，仍保留待核对操作。两项人工确认仍待审阅。
 
 ## Change Log
 
@@ -402,3 +404,27 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 在不修改 GitHub Issue 外部状态、不伪造证据、不缩减 rv-1 至 rv-5 覆盖的前提下，让 manifest 精确覆盖当前 runner 实际解析出的 6 个清单槽位，并让第 6 槽位对应其真实引用的附件内容验证。
 - Impact: 仅增加 manifest 第 6 块与 2 个原始证据文件（均不入代码 diff）；FR-1 至 FR-4 范围、安全要求、验收标准与 Human-Confirmed 空框均不变，PRD 保留在 runner 已归档的 `tasks/archive/` 位置。
 - Review: 负控以 `AssertionError: 05 共同契约缺少条款：重启不刷新额度` 退出 1，正例输出 `RV6_PASS`；`kc evidence check` 6/6 PASS，并用 worktree 与 daemon 两个解释器分别跑通 `validate_evidence_manifest`（blocks 1..6）；PRD 通过 runner 清单与 Change Log 校验。
+
+### 2026-12-23 · 阻止旧写入进程晚写并补齐路由安全契约
+- Type: behavior
+- Before: 回执为 missing 时只凭回执重放，父 CLI 被杀后仍存活的旧写入子进程可能稍后落账，造成恢复者与原写入者重复写入；输出路由未透传工作流环境白名单和写入身份回调，`--max-nodes 0` 会先创建无效运行。
+- After: `IProcessRunner.on_spawn` 在真实 plain 子进程启动后记录 PID/PGID，missing 回执只有在原写入进程组确认静止后才允许补写；输出路由完整透传 `env_profile`、`env_allow_extra` 与 `on_spawn`，底层缺参时拒绝执行，非 plain 协议不伪造身份；非正数 `--max-nodes` 在建运行前拒绝。rv-3 增加晚写对抗并汇总两个负控失败，全部 RV 在指纹 `8b4a9ab05e366194ba7b5701d5a2f6828141ec1a69020f7891e89691dfddb055` 下重采。
+- Reason: 恢复核对以真实 SIGKILL 复现了父进程退出不等于写入进程组静止；仅查询回执无法排除尚未落地的旧写入，静默丢弃环境白名单或身份回调也会破坏失败闭合。
+- Impact: FR-1 至 FR-4 和验收条件不缩减；旧写入仍存活、身份缺失或非 POSIX 无法核对时保持 `needs_reconciliation`，进程组静止且 committed 时只补记；Human-Confirmed 空框和 runner 独立复核槽位不变，PRD 保留在原归档位置。
+- Review: 新增输出路由反例先以 `TypeError` / `AssertionError` 变红再转绿；工作流与随包技能定向 120 passed、输出路由 21 passed、进程执行器 74 passed、首轮核心档 6662 passed / 3 skipped，`just lint --reuse`、严格 MkDocs、PRD 结构与归档检查及 `kc evidence check` 6/6 均通过；独立 verifier 结论仍由 runner 填写。
+
+### 2026-12-23 · 主线冲突处理与恢复复核
+- Type: evidence
+- Before: 查询中接管和已释放执行者仍可能绕过执行权检查，补记可能丢失写前基线，失败调用可能绕过预算。原分支与 #701 落地后的主线存在冲突。
+- After: 在启动前复核执行权，拒绝释放后的旧写入。补记沿用原始基线，非零退出及调用后异常保留已知消耗。合入主线后保留 #701 的命令隔离和路径检查。只有声明回执查询的命令模板才展开操作标识，批准命令参数保持原样。
+- Reason: 重启与接管必须遵守同一份执行权、预算及外部事实。
+- Impact: FR-1 至 FR-4 及原五项业务验收范围不变，计划附件单独取证。没有代签人审或更改发布权限。
+- Review: 合入主线后 267 条专项回归及 6/6 证据复跑通过，独立只读复核 PASS。晚写场景两次间歇性失败后复测通过，原因未确定，详见执行侧报告。
+
+### 2026-12-23 · 写入已启动但身份保存失败
+- Type: behavior
+- Before: 写入进程启动后保存身份报错，子进程仍能执行，普通失败路径也可能将工作流推进到成功。
+- After: 回调失败时尝试终止进程树、关闭管道并回收直接子进程。工作流保留未决操作与未知尝试，在核对前不重试、不派发后继。
+- Reason: 即刻终止进程无法排除已发生的外部写入。
+- Impact: 修复 FR-3、FR-4 的异常路径，保留 CLI 退出码和人工确认范围。
+- Review: 真实 CLI 复现后回归通过。独立只读复核和六项证据复跑通过，原始记录见证据目录的 identity-failure 子目录。
