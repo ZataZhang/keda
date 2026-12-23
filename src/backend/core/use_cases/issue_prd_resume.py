@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_runner import IssueSummary
+from backend.core.use_cases.agent_runner_commit import wip_checkpoint_subject
+from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
 from backend.core.use_cases.agent_runner_feedback import resolve_prd_archive_path
 from backend.core.use_cases.agent_runner_prd_delivery_gate import (
     PrdDeliveryError,
@@ -17,8 +19,10 @@ from backend.core.use_cases.agent_runner_prd_delivery_gate import (
 )
 from backend.core.use_cases.backlog_prd_worktree import extract_prd_issue_urls
 from backend.core.use_cases.issue_prd_companions import PublicationCompanions
-from backend.core.use_cases.issue_workspace import has_issue_workspace_binding
-
+from backend.core.use_cases.issue_workspace import (
+    has_issue_workspace_binding,
+    issue_workspace_identity,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -94,10 +98,12 @@ class PublishedMaterials:
         if (
             self.reused
             and comparison.return_code == 1
-            and comparison.stdout == f"{name}\0"
+            and comparison.stdout.endswith("\0")
             and name not in selected
             and self.branch
-            and self._can_resume(issue, worktree, runner)
+            and self._can_resume(
+                issue, worktree, runner, changed_paths=set(comparison.stdout[:-1].split("\0"))
+            )
         ):
             _logger.info("Issue #%s: resuming PRD progress from %s", issue.number, commit)
             return
@@ -105,7 +111,14 @@ class PublishedMaterials:
             f"Issue #{issue.number}: published materials differ from {commit}; review before execution."
         )
 
-    def _can_resume(self, issue: IssueSummary, worktree: Path, runner: IProcessRunner) -> bool:
+    def _can_resume(
+        self,
+        issue: IssueSummary,
+        worktree: Path,
+        runner: IProcessRunner,
+        *,
+        changed_paths: set[str],
+    ) -> bool:
         """要求任务归属、执行证据和变更记录相符。"""
         branch, commit, name = self.branch, self.commit, self.name
         archive = resolve_prd_archive_path(name)
@@ -117,28 +130,63 @@ class PublishedMaterials:
         ]
         if len(candidates) != 1 or not _is_local_file(candidates[0]):
             return False
-        # 仅有绑定不代表已执行。验证计划必须属于当前 PRD，且不能来自发布时的输入。
         stem = pending_path.stem
         plan = Path("tasks/evidence") / stem / f"{stem}.verification-plan.md"
         if not _is_local_file(worktree / plan):
             return False
-        if runner.run(
-            [
-                "git",
-                "--literal-pathspecs",
-                "ls-tree",
-                commit,
-                "--",
-                plan.as_posix(),
-                archive_path.relative_to(worktree).as_posix(),
-            ],
-            cwd=worktree,
-        ).stdout:
+
+        def git_output(*arguments: str) -> str:
+            return runner.run(["git", "--literal-pathspecs", *arguments], cwd=worktree).stdout
+
+        if git_output("ls-files", "-u", "--", name, archive, str(plan), *sorted(changed_paths)):
             return False
-        if runner.run(
-            ["git", "--literal-pathspecs", "ls-files", "-u", "--", name, archive], cwd=worktree
-        ).stdout:
+        if git_output("ls-tree", commit, "--", archive):
             return False
+        companions = sorted(changed_paths - {name})
+        published_plan = git_output("ls-tree", commit, "--", plan.as_posix())
+        if companions or published_plan:
+            # 绑定和分支名都要核对。检查点只解释已提交的附件，不能顺带放行后续编辑。
+            if git_output("branch", "--show-current").strip() != branch:
+                return False
+            lineage = git_output(
+                "log", "--first-parent", "--format=%P", f"{commit}..HEAD"
+            ).splitlines()
+            if not lineage or lineage[-1].split(" ")[0] != commit:
+                return False
+            if any(not _is_local_file(worktree / path) for path in companions):
+                return False
+            if companions and git_output("diff", "--name-only", "HEAD", "--", *companions):
+                return False
+            subject = git_output("show", "-s", "--format=%s", "HEAD").strip()
+            if subject == wip_checkpoint_subject(issue.number):
+                if published_plan and plan.as_posix() not in companions:
+                    return False
+            else:
+                # Stack 只接受声明依赖的实际分支尖端，且合并结果必须逐文件等于上游。
+                dependency = parse_dependency_marker(issue.body)
+                identity = issue_workspace_identity(issue)
+                parents = git_output("show", "-s", "--format=%P", "HEAD").split()
+                if (
+                    published_plan
+                    or not dependency
+                    or dependency.sequence != "stack"
+                    or not identity
+                    or len(parents) != 2
+                    or not companions
+                ):
+                    return False
+                upstream_refs = {
+                    "refs/heads/" + replace(identity, issue_number=number).branch
+                    for number in dependency.issue_numbers
+                    if number != issue.number
+                }
+                refs = git_output(
+                    "for-each-ref", "--points-at", parents[1], "--format=%(refname)", "refs/heads"
+                ).splitlines()
+                if not upstream_refs.intersection(refs) or git_output(
+                    "diff", "--name-only", parents[1], "HEAD", "--", *companions
+                ):
+                    return False
         published = runner.run(["git", "show", f"{commit}:{name}"], cwd=worktree).stdout
         current = candidates[0].read_text(encoding="utf-8")
         try:
