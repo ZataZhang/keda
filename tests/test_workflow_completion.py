@@ -526,6 +526,25 @@ def test_symlinked_command_registry_is_not_executed(tmp_path: Path) -> None:
     assert marker_path.exists() is False
 
 
+def test_approved_command_preserves_literal_operation_id(tmp_path: Path) -> None:
+    """固定命令和未声明回执查询的生产者都应保留操作标识字面量。"""
+    literal_argv = [
+        *_python_command("import sys; print(sys.argv[1])"),
+        "{{operation_id}}",
+    ]
+    _write_registry(tmp_path, {"literal": {"argv": literal_argv, "read_only": True}})
+    completed_run, run_store = _run_completion_workflow(
+        tmp_path,
+        checks=[{"id": "literal", "type": "command", "check_id": "literal"}],
+        producer_argv=literal_argv,
+    )
+    executions = _node_executions(run_store, completed_run.run_id)
+    completion = executions["check"].outputs["completion"]
+    assert completed_run.state is WorkflowRunState.SUCCEEDED
+    assert "{{operation_id}}" in completion["checks"][0]["summary"]
+    assert executions["produce"].outputs["stdout_tail"].strip() == "{{operation_id}}"
+
+
 def test_command_write_is_confined_to_isolated_copy(tmp_path: Path) -> None:
     """命名命令可在隔离副本写入，但不能在上游工作树留下副作用。"""
     repository_root = tmp_path / "repo"

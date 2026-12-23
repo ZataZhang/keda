@@ -540,10 +540,6 @@ def prepare_local_command(
         if isinstance(existing_operation_id, str) and existing_operation_id
         else f"{execution_id}:{context.node.id}"
     )
-    argv = tuple(
-        _resolve_command_argument(argument, context.inputs, operation_id=operation_id)
-        for argument in raw_argv
-    )
     raw_reconcile_argv = context.node.parameters.get("reconcile_argv")
     if raw_reconcile_argv is not None and (
         not isinstance(raw_reconcile_argv, list)
@@ -553,6 +549,11 @@ def prepare_local_command(
         )
     ):
         raise ValueError("tool.command reconcile_argv 必须是非空字符串数组。")
+    template_operation_id = operation_id if raw_reconcile_argv is not None else None
+    argv = tuple(
+        _resolve_command_argument(argument, context.inputs, operation_id=template_operation_id)
+        for argument in raw_argv
+    )
     reconcile_argv = (
         tuple(
             _resolve_command_argument(argument, context.inputs, operation_id=operation_id)
@@ -566,7 +567,9 @@ def prepare_local_command(
         if not is_safe_workflow_output_path(expected_output):
             raise ValueError("tool.command expected_outputs 必须是相对路径或输入路径模板。")
         resolved_output = Path(
-            _resolve_command_argument(expected_output, context.inputs, operation_id=operation_id)
+            _resolve_command_argument(
+                expected_output, context.inputs, operation_id=template_operation_id
+            )
         )
         artifact_path = (
             resolved_output if resolved_output.is_absolute() else command_cwd / resolved_output
@@ -884,7 +887,7 @@ def wait_for_human_review(context: WorkflowExecutionContext) -> WorkflowExecutio
 
 
 def _resolve_command_argument(
-    argument: str, inputs: dict[str, object], *, operation_id: str = ""
+    argument: str, inputs: dict[str, object], *, operation_id: str | None = None
 ) -> str:
     """解析输入与稳定操作标识，不展开宿主环境变量。"""
     placeholder_pattern = re.compile(r"\{\{inputs\.([a-zA-Z0-9_.-]+)}}")
@@ -900,8 +903,10 @@ def _resolve_command_argument(
             raise ValueError(f"tool.command 占位符 {match.group(0)} 必须引用标量值。")
         return str(input_value)
 
+    # 仅可核对写入的命令模板声明操作标识，固定命令和输入值中的同名文本保持原样。
+    if operation_id is not None:
+        argument = argument.replace("{{operation_id}}", operation_id)
     resolved_argument = placeholder_pattern.sub(replace_placeholder, argument)
-    resolved_argument = resolved_argument.replace("{{operation_id}}", operation_id)
     if "{{inputs." in resolved_argument:
         raise ValueError("tool.command 存在格式非法的输入占位符。")
     return resolved_argument
