@@ -1,5 +1,27 @@
 # #703 · Goal 限轮与驱动选择
 
+## 2026-12-23 · 集成复验
+
+实现提交 `64f57e19`，合入主线 `24683c2f` 后重新执行。使用工作树内 kc、临时 Git 仓库和独立数据库，按验证计划从新进程读取状态。本机原始记录在 `checks/merge-64f57e19/`。下列九组断言均通过，预期拒绝和预算停止按实际调用次数、原因及后继执行情况判定。
+
+| 样本 | 运行 ID | 独立观察 |
+| --- | --- | --- |
+| `rv1_managed_live` | `42f6c678-1c78-47e7-96ba-bbfe159f8947` | dsh 同会话两轮交付，后继一次 |
+| `rv1_managed_cancel` | `4e3b486b-fd25-4e78-b784-98306eb68dfb` | 取消后回读 cancelled，仅调用一次，无交付和后继 |
+| `auto` | `17541ef5-187b-4841-9244-0a9c3d68853c` | 自动 · succeeded，调用 2，后继 1，managed 同会话续传，随机码匹配，计量 154541 tokens |
+| `default` | `122973f4-9d2e-4ef2-b427-e7b4851dcc55` | 省略策略 · succeeded，调用 2，后继 1，managed 同会话续传，随机码匹配，计量 154278 tokens |
+| `rv3_unknown_capability` | `084bce1e-283e-4c6a-8c75-91e42c2df174` | Kimi 托管能力未验证，调用零次 |
+| `rv4_single_call_default` | `58fd826b-05e5-482a-ac17-36d06be0921f` | 未配置 Goal，调用一次，无续传，无 Goal 输出 |
+| `one` | `40168a1f-33f5-44e7-afc4-221464611ec9` | 一轮上限 · failed，调用 1，后继 0，停止原因 ['max_turns']，计量 50731 tokens |
+| `tokens` | `bf044f22-a710-4ec3-9f3d-fc23f61af797` | 100 tokens · failed，调用 1，后继 0，停止原因 ['tokens']，计量 50246 tokens |
+| `native` | `62653038-1658-4d35-bafb-206660d1933a` | 显式原生 · failed，调用 0，后继 0，原生无法保证限轮 |
+
+- FR-1 由 default、rv4 与 `test_goal_strategy_defaults_and_rejects_unknown_values` 覆盖。
+- FR-2 由 auto、native、rv3 及配置档、模板和权限变更回归覆盖。Codex 0.179.0 的选择记录保留了原生无法强制 max_turns 的原因。
+- FR-3 由 one、tokens 与 `test_managed_continuation_sends_only_gaps_and_rechecks_identity` 覆盖。首轮逐项断言目标、验收文件、允许动作、剩余轮数及令牌，续轮核对同一会话与缺件。令牌在调用结束后计量，单次调用可能超过预算。
+- FR-4 由 dsh 0.2.2-rc.5 实际交付和取消对照覆盖，结合会话身份、累计用量与拒绝续传回归。
+- `just test` 通过 719 项，恢复专项 8 项通过，`just lint --reuse` 和 `uv run mkdocs build --strict` 通过。各组有重叠。
+
 ## 2026-12-23 · 按预算选择，执行侧复验
 
 工作树基线为 `53a34ed7`，未提交。源代码和测试差异的 SHA-256 为 `664c10805590c5e3dbee42d06af306522552571afd68d6eb2d1bd9aa2e383d6e`（`git diff --binary HEAD -- src tests`）。实际运行使用该工作树的 kc，隔离 Git 仓库与 SQLite，真实 Codex 0.179.0 和 dsh 0.2.2-rc.5。下表来自 CLI 运行后新进程回读及调用账本。凡预期停止的样本，工作流本身返回 failed，验证脚本核对停止原因与次数后通过。
