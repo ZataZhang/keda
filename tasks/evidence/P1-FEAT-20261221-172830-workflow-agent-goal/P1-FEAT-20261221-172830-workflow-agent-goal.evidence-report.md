@@ -16,6 +16,7 @@
 | `tokens` | `bf044f22-a710-4ec3-9f3d-fc23f61af797` | 100 tokens · failed，调用 1，后继 0，停止原因 ['tokens']，计量 50246 tokens |
 | `native` | `62653038-1658-4d35-bafb-206660d1933a` | 显式原生 · failed，调用 0，后继 0，原生无法保证限轮 |
 
+- rv-5 补验 `one-completion.log`（运行 `c59e8136-3d82-45ac-955e-cd75418c5599`）。新进程回读 `outputs.completion.verdict=incomplete`，检查项 `expected-output-1` 指向 `file:reports/weekly.md`，检查和 gaps 均为 `current=缺失，size=0`。磁盘确认文件不存在，调用一次，因 max_turns 停止，后继零次。
 - FR-1 由 default、rv4 与 `test_goal_strategy_defaults_and_rejects_unknown_values` 覆盖。
 - FR-2 由 auto、native、rv3 及配置档、模板和权限变更回归覆盖。Codex 0.179.0 的选择记录保留了原生无法强制 max_turns 的原因。
 - FR-3 由 one、tokens 与 `test_managed_continuation_sends_only_gaps_and_rechecks_identity` 覆盖。首轮逐项断言目标、验收文件、允许动作、剩余轮数及令牌，续轮核对同一会话与缺件。令牌在调用结束后计量，单次调用可能超过预算。
