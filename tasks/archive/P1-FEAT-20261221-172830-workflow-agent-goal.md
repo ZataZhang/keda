@@ -13,7 +13,7 @@
 > ⛔ **交付前置**：Stack 接续 #702（05 执行预算与安全恢复），上游 PR 就绪后开工；先交付本项会缺少预算与恢复边界。
 > 结构化声明见 §8 Delivery Dependencies，**那里是唯一事实源**。
 >
-> ⬜ **验收状态**：未开工。
+> 🧍 **验收状态**：待人工验收。
 > 以 §9 Acceptance Checklist 为准。
 
 [六项计划](../workflow-agent-plan.md) · 01 / 06 · P0。先看 A 部分的行为和取舍，再按 B 部分实施。本计划按 P0 排期。首版沿用 P1 文件名以保留[原生 Goal 证据](../evidence/P1-FEAT-20261221-172830-workflow-agent-goal/P1-FEAT-20261221-172830-workflow-agent-goal.evidence-report.md)。本次已补充 Codex 双驱动与 dsh 非 Codex 托管的真实验证。
@@ -334,13 +334,13 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### Executor-Owned
 
-- [ ] rv-1　在同一次激活、同一会话内补齐文件，成功后下游只执行一次。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-2　仅托管在原会话补件，最多两轮完成，成功后继一次。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-3　启动前说明缺哪项能力，调用次数为零。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-4　保留原有单次调用，自动追加次数为零。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-5　托管仅启动一轮，记录缺件且无成功后继；无法保证限轮的 native 在首次调用前拒绝。证据报告附独立回读和脱敏轨迹。
-- [ ] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果。
-- [ ] 在 `tasks/evidence/P1-FEAT-20261221-172830-workflow-agent-goal/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。
+- [x] rv-1　在同一次激活、同一会话内补齐文件，成功后下游只执行一次。证据报告附独立回读和脱敏轨迹。
+- [x] rv-2　仅托管在原会话补件，最多两轮完成，成功后继一次。证据报告附独立回读和脱敏轨迹。
+- [x] rv-3　启动前说明缺哪项能力，调用次数为零。证据报告附独立回读和脱敏轨迹。
+- [x] rv-4　保留原有单次调用，自动追加次数为零。证据报告附独立回读和脱敏轨迹。
+- [x] rv-5　托管仅启动一轮，记录缺件且无成功后继；无法保证限轮的 native 在首次调用前拒绝。证据报告附独立回读和脱敏轨迹。
+- [x] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果。
+- [x] 在 `tasks/evidence/P1-FEAT-20261221-172830-workflow-agent-goal/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。
 
 ## 10. Functional Requirements
 
@@ -365,11 +365,11 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### Final Reconciliation
 
-- Interpretation: pending — 按 §1 逐例复核。
-- Public behavior and contracts: pending — 核对 §7 与最终入口。
-- Related PRD status: pending — 交付前复核 §8。
-- Requirements and risks: pending — 逐项关联 §9 证据。
-- Reconciled differences: pending — 记录实际偏差及处理结果。
+- Interpretation: 未配置 Goal 的任务保留单次调用，启用后只在同一会话补齐实际缺口。rv-1 至 rv-5 已逐项核对，人工确认保留。
+- Public behavior and contracts: strategy 省略时按 auto 处理，原生无法保证限轮时选择已验证的托管路径，显式 native 不可用时零调用。选择理由、用量和完成检查可从 run-show 回读。
+- Related PRD status: §8 依赖 #702 已关闭，主线中的预算、恢复和完成检查已纳入集成复验。
+- Requirements and risks: FR-1 至 FR-4 见 evidence-report 的集成复验和 verifier-report。令牌用量在调用后结算，单次可能超预算，后续调用受限。
+- Reconciled differences: 历史原生路径会多启动一轮，已按能力选择驱动。补验确认达到限额时持久化缺件、无成功后继。未代签人工项。
 
 ## Change Log
 

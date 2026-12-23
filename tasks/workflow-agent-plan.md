@@ -20,7 +20,7 @@
 
 | 需求 | 优先级 | 前置编号 | 验收关注点 |
 | --- | --- | --- | --- |
-| [01 通用 Goal 模式与 Agent 能力选择](pending/P1-FEAT-20261221-172830-workflow-agent-goal.md) | P0 | 02、05 | 会话标识与驱动计数 |
+| [01 通用 Goal 模式与 Agent 能力选择](archive/P1-FEAT-20261221-172830-workflow-agent-goal.md) | P0 | 02、05 | 会话标识与驱动计数 |
 | [02 工作流完成检查节点](pending/P0-FEAT-20261221-180531-workflow-completion-check.md) | P0 | 可先做 | 基线、缺口和分支计数 |
 | [03 Agent 会话控制与人工接管](pending/P1-FEAT-20261221-180531-workflow-agent-session-control.md) | P1 | 01、05 | 控制对象与请求回执 |
 | [04 工作流 Loop 分组与有界返工](pending/P1-FEAT-20261221-180531-workflow-bounded-loop.md) | P1 | 02、05 | 分组轮数及交付次数 |
