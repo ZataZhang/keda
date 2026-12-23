@@ -115,6 +115,48 @@ def test_absolute_import_transitive_closure_hits_indirect_callers_not_unrelated(
     assert "间接" in indirect_reason
 
 
+def test_type_checking_imports_keep_runtime_paths_and_fallback(ast_repo: Path) -> None:
+    """纯类型导入不传递，else、延迟导入和无法确认绑定的路径仍保留。"""
+    _write_files(
+        ast_repo,
+        {
+            "src/pkgcore/type_edge.py": (
+                "from typing import TYPE_CHECKING\n"
+                "import os\n"
+                "if TYPE_CHECKING:\n"
+                "    from pkgcore.base_unit import calc\n"
+                "    import pkgcore.only_type\n"
+                "else:\n"
+                "    import pkgcore.runtime\n"
+                "def lazy():\n"
+                "    import pkgcore.lazy\n"
+            ),
+            "src/pkgcore/only_type.py": "",
+            "src/pkgcore/runtime.py": "",
+            "src/pkgcore/lazy.py": "",
+            "tests/test_consumer.py": "import pkgcore.type_edge\n",
+        },
+    )
+    consumer = "tests/test_consumer.py"
+    for module in ("base_unit", "only_type", "runtime", "lazy"):
+        plan = tiers.classify_change_paths([f"src/pkgcore/{module}.py"], repo_root=ast_repo)
+        assert (consumer in plan.test_paths) == (module in {"runtime", "lazy"})
+        if module == "only_type":
+            assert plan.mode == tiers.MODE_FULL
+
+    for binding in (
+        "TYPE_CHECKING = True",
+        "from typing import TYPE_CHECKING\nTYPE_CHECKING = True",
+        "from typing import TYPE_CHECKING\nfrom other import flag as TYPE_CHECKING",
+        "from .typing import TYPE_CHECKING",
+        "from typing import TYPE_CHECKING\nfrom other import *",
+    ):
+        source = f"{binding}\nif TYPE_CHECKING:\n    import pkgcore.base_unit\n"
+        _write_files(ast_repo, {"src/pkgcore/type_edge.py": source})
+        plan = tiers.classify_change_paths(["src/pkgcore/base_unit.py"], repo_root=ast_repo)
+        assert consumer in plan.test_paths, binding
+
+
 def test_relative_imports_resolve_package_levels_and_init(ast_repo: Path) -> None:
     """level=1 相对导入与包 __init__ 导入都能沿反向图找到上层测试。"""
     selection = tiers.classify_change_paths(["src/pkgcore/sub_pkg/helper.py"], repo_root=ast_repo)

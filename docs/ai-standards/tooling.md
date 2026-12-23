@@ -28,7 +28,7 @@
 | `just worktree <branch>` | 仅能从 Git primary worktree 创建；自动分配端口；`.env.local` 声明了 PostgreSQL/MySQL `DATABASE_URL` 时创建专用空库并执行迁移（否则跳过），开发与 E2E 共用该 Worktree 的数据库；CI/AI/非交互环境默认跳过子 shell（也可显式传 `enter_shell=false`） |
 | `just worktree -o <worktree-name>` | 打开已有 worktree；名称接受分支全名、分支最后一段、PRD slug、PRD 文件名（可带 `.md`）与 `tasks/pending/....md` 路径，歧义时报错列候选、未命中时列可用 worktree |
 | `just test-core` | 迭代时跑快速回归，不写通过标记 |
-| `just test` | 本地交付时运行 lint 和 AST 纯增量测试（未知影响跑守卫兜底） |
+| `just test` | 本地交付时运行 lint、核心名单和本次改动的测试文件，完整增量由 CI 执行 |
 | `just view [路径]` | 打开本机只读文件与改动查看器；可查看改动、暂存文件或交给系统默认应用打开，详见[查看器指南](../guides/file-viewer.md) |
 | `just bench-test` | 验证 warm / after-edit 场景的 `just test` 是否满足 30 秒预算 |
 | `uv run mkdocs build` | 验证文档站点 |
@@ -126,7 +126,7 @@ CI 只是异步门禁，不要守着它等。三条约定：
 仓库根目录下的 `just` 入口被拆分为两层，分别由模板上游和派生项目自己拥有：
 
 - 共享测试命令（`just test`、`just test-changed`、`just test-budget`、`just test-debt`）由模板的 `justfile.shared` 和 `scripts/shared/testing/` 维护。同步时保留项目自己的 pytest 参数与预算，避免在根 `justfile` 重复定义同名命令。
-- `just test-changed` 与 `just test` 共用 `test_tiers.py` 的 AST 反向依赖选集内核（无预算截断、不回退固定核心名单、不写提交标记）；明确免测时提示并退出 0，未知影响时提示 `just test all` 并退出 2。
+- `just test-changed` 与远程 CI 共用 `test_tiers.py` 的 AST 反向依赖选集内核（无预算截断、不回退固定核心名单、不写提交标记）；明确免测时提示并退出 0，未知影响时提示 `just test all` 并退出 2。
 - `just test-debt` 分析重复和耗时。`just test-budget [junit]` 可读取已有 JUnit，省略路径会先运行测试。
 - 默认未配置 `test-budget.json` 时，本地只显示 JUnit 实测值。显式指定预算文件或启用 `--enforce-seconds` 时仍要求文件有效。定向补跑、名单刷新和预算采集沿用项目的 `JUST_FULL_TEST_FLAGS`，避免增量插件再次过滤选集。
 - `justfile.shared`：模板上游维护的共享 recipe 集合，由 `just sync-template` 同步。所有项目无关的脚手架命令（`sync`、`lint`、`test`、`docs-serve`、`clean`、`release`、`check`、`codex-notify`、`staged_changes`、`worktree`、`implement`、`sync-template`、`e2e`、`e2e-install`、`export-env-encrypted` 以及内部 `_check-completion`）都在这里。**不要手改这个文件**——改了下次 `just sync-template` 会提示覆盖。
