@@ -1,6 +1,6 @@
 # Issue #667 documentation checkpoint correction
 
-This supersedes the coverage and scope claims in the [earlier Issue comment](https://github.com/ZataZhang/keda/issues/667#issuecomment-7990489212). The cleanup scope is **refactor**. Documentation triage was **not executed** in the corrected round because the higher-priority backend scan found an actionable duplicate. No dependency review was due.
+The [published correction](https://github.com/ZataZhang/keda/issues/667#issuecomment-8000519223) supersedes the coverage and scope claims in the [earlier Issue comment](https://github.com/ZataZhang/keda/issues/667#issuecomment-7990489212). The cleanup scope is **refactor**. Documentation triage was **not executed** in the corrected round because the higher-priority backend scan found an actionable duplicate. Dependency triage was skipped under the one-scope rule.
 
 - Fixed main `head_sha` is `b70976a190e0c252291d9ce3f47ec264ccbcc094`.
 - [#601](https://github.com/ZataZhang/keda/issues/601) supplied no valid `checked_through_sha`. The starting point remains unconfirmed. Its upper bound `7dad2ef30763afbbd6e8a40b855a5cb469ef9b22` is only a counting reference. No first-run reset or checkpoint advancement.

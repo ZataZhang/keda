@@ -15,6 +15,9 @@ The shorter repository lookup match in the Backlog and Idea Inbox routes has man
 - `uv run pytest -q tests/test_backlog*.py` passed 218 tests. `just test` passed full lint and 108 local tests.
 - `uv run pylint --disable=all --enable=duplicate-code src/backend/api/routes/agent_runner_backlog.py src/backend/core/use_cases/backlog_action_events.py` reported one R0801 before and none after. Other baseline matches are outside this extraction.
 - REFACTOR-001 | Keda #667 | Codex | selected | no regression observed | | paired HTTP tests and source comparison |
-- `just lint --reuse` passed all five hooks. `git diff --check` passed. The source and test patch fingerprint (`git diff -- src tests | git hash-object --stdin`) is `22ab257e9662ae95e292eddfd901dc8da893cd0d` against `3c37322f`.
+- `just lint --reuse` passed all five hooks. `git diff --check` passed. The source and test patch fingerprint (`git diff 3c37322f -- src tests | git hash-object --stdin`) is `22ab257e9662ae95e292eddfd901dc8da893cd0d` against `3c37322f`.
 
-Review the shared audit behavior and retain the docs backlog. The previous remote comment and scope/docs label need reconciliation with this local correction when publishing.
+## Review follow-up
+
+- Verified the original scan log contains 212 R0801 groups and the selected route/core pair. At `7957e3da` the targeted Pylint check remained clean and `uv run pytest -o addopts='' -q tests/test_backlog*.py` passed all 218 tests with testmon disabled. The source and test fingerprint above is unchanged.
+- Published the [superseding Issue record](https://github.com/ZataZhang/keda/issues/667#issuecomment-8000519223). GitHub readback confirmed `scope/refactor` replaced `scope/docs` and [PR #759](https://github.com/ZataZhang/keda/pull/759) has the `cleanup(refactor):` title prefix and links to the correction. Recounted 83 pending commits and verified the first 20 and the next pending commit against the checkpoint record.
