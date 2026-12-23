@@ -323,6 +323,7 @@ class SubprocessRunner:
         env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        on_spawn: Callable[[int], None] | None = None,
     ) -> CommandResult:
         """Run a subprocess and capture output.
 
@@ -365,6 +366,12 @@ class SubprocessRunner:
                 watchdog 的秒级 tick 上轮询，返回 ``True`` 即终止该子进程自己的
                 进程组并抛 ``InterruptedError``；要求 ``capture_output=True`` 且带
                 ``timeout``，否则报错、不静默降级。探针抛错按"未取消"继续。
+            on_spawn: 子进程创建后立刻以其 PID 回调一次（工作流写入端点身份记录）。
+                仅在 ``capture_output=True`` 且 ``timeout`` 非空的 Popen 路径上
+                触发；POSIX 下子进程已位于 ``process_group=0`` 的独立进程组
+                （PGID == PID），调用方可据此持久化写入进程身份，供跨进程恢复
+                核对旧写入是否已静止。其余路径不触发，调用方须按"身份不可核实"
+                失败闭合。
         """
         command = with_platform_posix_shell(_with_available_own_command(command))
         started_mono: float = time.monotonic()
@@ -387,6 +394,11 @@ class SubprocessRunner:
                 "cancellation is enforced by the watchdog that only exists on the "
                 "captured-with-timeout path. Refusing to silently ignore the probe "
                 "(a takeover request would otherwise never reach the process)."
+            )
+        if on_spawn is not None and not (capture_output and timeout is not None):
+            raise ValueError(
+                "on_spawn 需要 capture_output=True 且设置 wall-clock timeout，"
+                "否则没有可记录写入身份的 Popen 句柄。"
             )
         usage_collector: StreamUsageCollector | None = None
         if output_protocol is not None:
@@ -433,6 +445,7 @@ class SubprocessRunner:
                 input_text=input_text,
                 usage_collector=usage_collector,
                 cancel_check=cancel_check,
+                on_spawn=on_spawn,
                 detach_controlling_terminal=output_protocol is None,
             )
             stdout = completed.stdout
@@ -448,6 +461,7 @@ class SubprocessRunner:
                 attempt_key=attempt_key,
                 usage_collector=usage_collector,
                 cancel_check=cancel_check,
+                on_spawn=on_spawn,
                 detach_controlling_terminal=output_protocol is None,
             )
             stdout = completed.stdout
@@ -646,6 +660,7 @@ def _run_captured_process(
     input_text: str | None = None,
     usage_collector: StreamUsageCollector | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    on_spawn: Callable[[int], None] | None = None,
     detach_controlling_terminal: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run a captured subprocess with heartbeat and optional inactivity logging.
@@ -666,6 +681,7 @@ def _run_captured_process(
         usage_collector: 可选 agent 输出旁路观测器；捕获输出在返回或超时前解析。
         cancel_check: 人工接管取消探针，由 watchdog 秒级 tick 轮询；命中即
             终止进程组并在捕获返回后抛 InterruptedError（Issue #278）。
+        on_spawn: 子进程创建后立刻以其 PID 回调一次，供调用方持久化写入进程身份。
         detach_controlling_terminal: 为真时以新会话（``start_new_session=True``）
             启动子进程，脱离控制终端以避免非交互命令直读 ``/dev/tty`` 时收到
             ``SIGTTIN`` 暂停；为假时仅切换进程组以保留 agent 的 tty 环境。
@@ -685,6 +701,14 @@ def _run_captured_process(
         env=env,
         **isolation_kwargs,
     )
+    if on_spawn is not None:
+        try:
+            on_spawn(process.pid)
+        except BaseException:
+            # 回调发生在 watchdog 启动前。子进程尚未回收，先终止进程树，再关闭管道并等待退出。
+            with process:
+                _terminate_process_tree(process)
+            raise
     watchdog = _ProcessWatchdog(
         process,
         command,

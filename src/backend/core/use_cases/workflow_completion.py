@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from backend.core.shared.models.workflow import (
     WorkflowDefinition,
+    WorkflowGoal,
     is_safe_workflow_env_allowlist,
     is_safe_workflow_relative_path,
 )
@@ -131,10 +132,14 @@ def definition_uses_issue_checks(workflow_definition: WorkflowDefinition) -> boo
         任一 completion_check 声明 issue 条件时为 ``True``。
     """
     for workflow_node in workflow_definition.nodes:
-        if workflow_node.capability != "tool.completion_check":
-            continue
-        raw_checks = workflow_node.parameters.get("checks")
-        if not isinstance(raw_checks, list):
+        raw_checks: object = []
+        if workflow_node.capability == "tool.completion_check":
+            raw_checks = workflow_node.parameters.get("checks")
+        elif workflow_node.capability == "agent.lifecycle":
+            raw_goal = workflow_node.parameters.get("goal")
+            if isinstance(raw_goal, dict):
+                raw_checks = raw_goal.get("checks")
+        if not isinstance(raw_checks, (list, tuple)):
             continue
         if any(
             isinstance(raw_check, dict) and raw_check.get("type") == "issue"
@@ -163,6 +168,32 @@ def validate_completion_checks(raw_checks: object) -> tuple[CompletionCheck, ...
     if len(set(check_ids)) != len(check_ids):
         raise ValueError("completion_check.checks 的条件 id 必须唯一。")
     return completion_checks
+
+
+def validate_goal_completion_checks(goal: WorkflowGoal | None) -> tuple[CompletionCheck, ...]:
+    """将 Goal 产物展开为文件条件，与显式检查共用数量和标识约束。
+
+    Args:
+        goal: 节点声明的目标。
+
+    Returns:
+        按显式检查、声明产物顺序排列的完成条件。
+
+    Raises:
+        ValueError: 未声明条件、条件非法或合并后超限、标识冲突。
+    """
+    if goal is None or not (goal.checks or goal.expected_outputs):
+        raise ValueError("goal 至少需要一项 checks 或 expected_outputs。")
+    expected_output_checks = [
+        {
+            "id": f"expected-output-{output_index}",
+            "type": "file",
+            "path": output_path,
+            "rule": "changed_nonempty",
+        }
+        for output_index, output_path in enumerate(goal.expected_outputs, start=1)
+    ]
+    return validate_completion_checks([*goal.checks, *expected_output_checks])
 
 
 def evaluate_completion(
@@ -251,4 +282,5 @@ __all__ = [
     "definition_uses_issue_checks",
     "evaluate_completion",
     "validate_completion_checks",
+    "validate_goal_completion_checks",
 ]

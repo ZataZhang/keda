@@ -35,6 +35,11 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "preset": {"type": "string", "required": False},
                 "agent": {"type": "string", "required": False},
                 "instructions": {"type": "string", "required": False},
+                "goal": {
+                    "type": "object",
+                    "required": False,
+                    "description": "按完成证据续做的目标、预算与空转上限",
+                },
                 "content_target": {
                     "type": "string",
                     "required": False,
@@ -61,6 +66,9 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "prd_path": "生成 PRD 的仓库相对路径",
                 "failed": "Agent 调用失败",
                 "needs_human": "需要人工接管",
+                "waiting": "Goal 在预算内等待下一轮",
+                "unknown": "Goal 计量或完成证据需要核对",
+                "goal": "Goal 轮次、用量高水位、缺口和停止原因",
             },
             recovery="resume_agent_session_or_retry_within_budget",
         ),
@@ -77,6 +85,11 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
                 "env_allowlist": {"type": "array", "items": "string"},
                 "expected_outputs": {"type": "array", "items": "string"},
+                "reconcile_argv": {
+                    "type": "array",
+                    "items": "string",
+                    "description": "使用 {{operation_id}} 只读查询同一写入回执",
+                },
             },
             outputs={
                 "succeeded": "命令成功",
@@ -86,8 +99,10 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "stderr_tail": "标准错误末尾",
                 "artifacts": "存在的声明产物路径",
                 "baseline_ref": "命令执行前的声明产物摘要、HEAD 与生产者执行标识",
+                "operation_id": "跨进程稳定的逻辑操作标识",
+                "receipt": "只读核对命令返回的已提交回执",
             },
-            recovery="rerun_failed_local_command_within_budget",
+            recovery="query_same_operation_or_hold_for_reconciliation",
         ),
         WorkflowCapability(
             id="tool.completion_check",

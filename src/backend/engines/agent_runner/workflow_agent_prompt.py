@@ -28,6 +28,28 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
     custom_instructions = context.node.parameters.get("instructions", "")
     explicit_prompt = context.inputs.get("prompt", "")
     content_target = context.node.parameters.get("content_target")
+    raw_goal = context.node.parameters.get("goal")
+    goal_instruction = ""
+    if isinstance(raw_goal, dict):
+        goal_checkpoint = (context.execution.checkpoint or {}).get("goal_budget", {})
+        previous_gaps = (
+            goal_checkpoint.get("last_gaps", []) if isinstance(goal_checkpoint, dict) else []
+        )
+        goal_instruction = (
+            "本轮 Goal："
+            + json.dumps(
+                {
+                    "objective": raw_goal.get("objective"),
+                    "expected_outputs": raw_goal.get("expected_outputs", []),
+                    "checks": raw_goal.get("checks", []),
+                    "turn": context.attempt_index,
+                    "previous_gaps": previous_gaps,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            + "\n必须产生可由声明条件核对的变化；只报告计划或声明完成不等于完成。"
+        )
     input_context = json.dumps(context.inputs, ensure_ascii=False, sort_keys=True, indent=2)
     trigger_context = (
         json.dumps(context.run.trigger_inputs, ensure_ascii=False, sort_keys=True, indent=2)
@@ -70,6 +92,7 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
             f"节点指令：\n{custom_instructions}",
             f"显式输入提示：\n{explicit_prompt}",
             f"已绑定输入与上游结果：\n{input_context}",
+            goal_instruction,
             "按照节点角色执行。只读审核节点不得修改文件；写入节点通过 .agent-runner/commit-request.json 请求提交，不要直接 git commit。",
             output_protocol,
         )

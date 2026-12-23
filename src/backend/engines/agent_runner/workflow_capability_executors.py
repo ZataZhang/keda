@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import replace
 from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
@@ -103,8 +104,10 @@ from backend.engines.agent_runner.workflow_runtime import (
 )
 from backend.engines.agent_runner.workflow_pr_content import build_prepared_pr_content as _pr
 from backend.engines.agent_runner.workflow_local_capabilities import (
-    run_local_command,
+    StandaloneAgentDependencies,
+    prepare_local_command,
     run_standalone_agent,
+    run_standalone_goal,
     workflow_usage_output,
     standalone_agent_config,
     wait_for_human_review,
@@ -125,6 +128,8 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
 
     def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
         """在任何副作用前解析能力配置，并返回延迟执行计划。"""
+        if self._capability_id == "tool.command":
+            return prepare_local_command(context, self._runtime.process_runner)
         dispatchers: dict[str, Callable[[WorkflowExecutionContext], WorkflowExecutionOutcome]] = {
             "agent.lifecycle": self._run_agent,
             "runner.claim": self._claim_issue,
@@ -141,12 +146,7 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             "runner.post_pr_supervisor": self._supervise_pull_request,
             "runner.repair_pr": self._repair_pull_request,
         }
-        if self._capability_id == "tool.command":
-            operation = partial(
-                run_local_command,
-                process_runner=self._runtime.process_runner,
-            )
-        elif self._capability_id == "tool.completion_check":
+        if self._capability_id == "tool.completion_check":
             operation = partial(
                 run_completion_check,
                 process_runner=self._runtime.process_runner,
@@ -177,7 +177,22 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
         )
         invocation_id = f"workflow:{context.execution.execution_id}:{context.attempt_index}"
         if effective_config is not None:
-            if getattr(context.run, "issue_number", 1) is None:
+            from backend.core.use_cases.workflow_budget import workflow_goal
+
+            if (
+                getattr(context.run, "issue_number", 1) is None
+                and workflow_goal(context.node) is not None
+            ):
+                goal_dependencies = StandaloneAgentDependencies(
+                    config=agent_config,
+                    process_runner=self._runtime.process_runner,
+                    github_client=self._runtime.github_client,
+                    goal_mode=True,
+                )
+                execution_callable = lambda: run_standalone_goal(  # noqa: E731
+                    context, effective_config, goal_dependencies
+                )
+            elif getattr(context.run, "issue_number", 1) is None:
                 execution_callable = lambda: run_standalone_agent(  # noqa: E731
                     context,
                     effective_config,
@@ -346,6 +361,17 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
                     process_runner=runtime.process_runner,
                 )
             )
+        from backend.core.use_cases.workflow_budget import workflow_goal
+
+        if workflow_goal(context.node) is not None:
+            goal_context = replace(context, repository_root=issue_worktree)
+            goal_dependencies = StandaloneAgentDependencies(
+                config=current_config,
+                process_runner=runtime.process_runner,
+                github_client=runtime.github_client,
+                goal_mode=True,
+            )
+            return run_standalone_goal(goal_context, effective_agent_config, goal_dependencies)
         agent_name = str(effective_agent_config["agent"])
         role_name = str(effective_agent_config["role"])
         model_selection = workflow_model_selection(effective_agent_config)

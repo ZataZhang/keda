@@ -88,6 +88,30 @@ class WorkflowEdge(BaseModel):
     target: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$")
 
 
+class WorkflowRunBudget(BaseModel):
+    """整个运行共享的绝对时间、Goal 轮次和 token 上限。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    seconds: StrictInt | None = Field(default=None, gt=0, le=31_536_000)
+    tokens: StrictInt | None = Field(default=None, gt=0)
+    max_turns: StrictInt | None = Field(default=None, gt=0, le=1000)
+
+
+class WorkflowGoal(BaseModel):
+    """Agent 节点按真实完成证据续做的冻结配置。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    strategy: Literal["auto"] = "auto"
+    objective: str = Field(min_length=1, max_length=20_000)
+    expected_outputs: tuple[str, ...] = Field(default_factory=tuple, max_length=64)
+    checks: tuple[dict[str, object], ...] = Field(default_factory=tuple, max_length=32)
+    max_turns: StrictInt = Field(default=4, gt=0, le=1000)
+    token_budget: StrictInt | None = Field(default=None, gt=0)
+    no_progress_turns: StrictInt = Field(default=2, gt=0, le=100)
+
+
 class WorkflowDefinition(BaseModel):
     """持久化的工作流定义。"""
 
@@ -97,6 +121,7 @@ class WorkflowDefinition(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
     revision: str = Field(min_length=1, max_length=128)
     trigger: str = Field(min_length=1, max_length=120)
+    run_budget: WorkflowRunBudget | None = None
     nodes: tuple[WorkflowNode, ...] = Field(min_length=1, max_length=256)
     edges: tuple[WorkflowEdge, ...] = Field(default_factory=tuple, max_length=1024)
 
