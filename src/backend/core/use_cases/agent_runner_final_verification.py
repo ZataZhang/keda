@@ -16,7 +16,11 @@ from backend.core.use_cases.agent_runner_validation import (
     ensure_validation_evidence_ready,
 )
 from backend.core.use_cases.run_agent_once import get_head_sha, has_changes
-from backend.core.use_cases.run_verifier_agent import ValidationVerdict, run_verifier_gate
+from backend.core.use_cases.run_verifier_agent import (
+    ValidationVerdict,
+    VerifierReverifyConstraints,
+    run_verifier_gate,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -42,6 +46,10 @@ class FinalVerificationRequest:
     #: 结论落闸，也用于给 HEAD 变化后的 verifier 重跑开放人工接管窗口；``None``
     #: （未带 ``--repo-id`` 的手工运行）时复核照常、落闸与接管窗口都跳过。
     repo_id: str | None = None
+    #: 修复后定向独立复验的身份隔离与聚焦上下文；普通首验时为 ``None``。
+    reverify_constraints: VerifierReverifyConstraints | None = None
+    #: 同 SHA 纯证据补充或显式重验时强制执行最终复核，不因 ``final_sha == verified_sha`` 短路。
+    force_reverify: bool = False
 
     def __post_init__(self) -> None:
         """把 ``fast_merge`` 布尔收进 :attr:`publish_stage`，并回填其派生视图。"""
@@ -83,7 +91,7 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
             final_sha,
         )
         return request.verifier_verdict
-    if final_sha == request.verified_sha:
+    if final_sha == request.verified_sha and not request.force_reverify:
         return request.verifier_verdict
 
     _logger.info(
@@ -117,6 +125,7 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
         request.process_runner,
         request.selected_agent,
         repo_id=request.repo_id,
+        reverify_constraints=request.reverify_constraints,
     )
     if (
         has_changes(request.worktree_path, request.process_runner)

@@ -992,6 +992,19 @@ runner 在 commit proxy 固定实现提交后复跑 RV，并确认 PRD 执行侧
 
 > 边界与保真度：接管是「单 Issue、精确 run_id+HEAD」的可控停止，作用域由共享 SQLite 控制面而非进程内状态界定，因此跨 runner/daemon 进程同样成立。它**不**等价于停止整个 runner，也**不**是任何「验证通过」的记录——把它当作「把这轮交回给人」的信号。
 
+### 独立验证判红后的发现者定向修复
+
+当首次独立验证（`commit-stages` 的 `verifier` 节点）或审核改动 HEAD 后的最终复验（`publication` 的 `final_verify` 节点）产出可信、完整的结构化 `RED` 结论（`VerifierRedVerdictError`）时，工作流会将任务路由到统一的受控修复节点（`delivery.repair`，见 `verifier_led_repair.py`），而不是直接终止交付：
+
+- **可信判红与故障区分**：只有具备合法 `<!-- kc:verifier-verdict risk=red -->` 标记、通过接管 CAS 且工作树未漂移的结论才进入定向修复。超时、缺失标记（即使正文含 `RED` 字样）、工作树漂移走原有故障路径；若报告包含 `<!-- kc:verifier-needs-human -->` 审批标记则直接交接人工，不启动写调用。风格或非阻断建议走 `yellow` 放行，不触发返工。
+- **修复者选择与能力回退顺序**：
+  1. 发现者在 `run` 用途具备写权限、支持续传且本次验证返回了明确归属的 `session_id` → 续传发现者原会话（`verifier_resume`）；若续传在产生任何写副作用前即失败（例如会话过期），自动无副作用回退到同执行器全新会话并携带原反例。
+  2. 发现者有写权限但不支持续传或无有效会话 → 发现者新开会话（`verifier_fresh`）。
+  3. 发现者仅有只读权限 → 转回具备写权限的原开发者新开会话（`builder_fallback`），绝不放宽只读沙箱。
+  4. 均不可用或需人工审批 → 保留反例并停止（`blocked`）。
+- **单向收敛与定向独立复验**：发布阶段的冻结图（`publication-stages.json`）将 `delivery.review` 拆为 `review → final_verify → repair → final_verify → publish`。修复提交后**不再回跳会改代码的 `review`**，直接执行仓库验证与定向独立复验（聚焦核验原反例是否消除与本次改动是否引入回归）。复验者按三级顺序选取：① 未参与本次修复的异执行器新会话；② 策略禁止原开发者且无第三方执行器时回退为同执行器全新独立会话（严禁续传修复会话，自签会被门禁拒绝）；③ 无合规候选时阻塞。同 SHA 纯证据补充仅允许更新被 gitignore 的证据目录并须检测到实质变更，不制造空提交且强制重验。
+- **共享预算与接管保护**：提交与发布阶段共享 `max_recovery_attempts` 剩余额度，发布阶段通过冻结图参数 `final_verify.max_repair_attempts`（默认 `1`）叠加单阶段上限；耗尽仍判红时干净停下交接，维持「PR 存在 ⟹ 复验已通过」契约。修复前、提交前均复核认领租约、本地分支、预期 HEAD 与远端分支，遇接管或外部漂移立即停止并保留现场。
+
 ### WIP checkpoint 不合并
 
 在实现或恢复阶段，runner 可能通过 `checkpoint_uncommitted_progress` 把进度保存为 `[Agent][WIP] Issue #N checkpoint`，供下一名执行器续作。后续实现提交会保留这些历史。重试耗尽时仍可按下文的交班流程发布明确标注 WIP 的草稿。
