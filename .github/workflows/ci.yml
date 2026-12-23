@@ -217,64 +217,6 @@ jobs:
         run: |
           uv run pytest --no-testmon -q tests/test_file_lock.py tests/test_toml_section_editor.py tests/test_lifecycle_agents_console_api.py tests/test_posix_shell.py tests/test_platform_support.py
 
-  benchmark:
-    if: github.event_name == 'pull_request' && github.head_ref == 'perf/ci-workers'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        workers: [1, 2, 4]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 24683c2f2699e3498b0f5cf61eb6cf34b029a2f5
-          fetch-depth: 2
-      - name: Set up just
-        uses: extractions/setup-just@v4
-        with:
-          just-version: "1.55.1"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v4
-
-      - name: Sync dependencies from lock file
-        run: uv sync --all-extras --all-groups --frozen
-
-      - name: Install prd skill contract for tests
-        run: |
-          skills_root="$RUNNER_TEMP/user-skills"
-          init_repo="$(mktemp -d)"
-          git -C "$init_repo" init -q
-          cd "$init_repo"
-          KEDACODE_SKILLS_DIR="$skills_root" \
-            uv run --project "$GITHUB_WORKSPACE" kc init
-          test -f "$skills_root/prd/scripts/prd_contract.py"
-          echo "KEDACODE_PRD_SKILL_PATH=$skills_root/prd/SKILL.md" >> "$GITHUB_ENV"
-
-      - name: Compare identical test files
-        env:
-          WORKERS: ${{ matrix.workers }}
-        run: |
-          .venv/bin/python - <<'PY' > "$RUNNER_TEMP/files"
-          import subprocess
-          from scripts.shared.testing import test_tiers
-          paths = subprocess.check_output(['git','diff','--name-only','HEAD^','HEAD'],text=True).splitlines()
-          selection = test_tiers.classify_change_paths(paths,base_ref='HEAD^')
-          assert selection.mode == 'incremental' and len(selection.test_paths) == 268
-          print(*selection.test_paths,sep='\n')
-          PY
-          mapfile -t files < "$RUNNER_TEMP/files"
-          sha256sum "$RUNNER_TEMP/files"
-          options=()
-          if [ "$WORKERS" -gt 1 ]; then options=(-n "$WORKERS" --dist=loadfile); fi
-          uv run --no-sync --with pytest-xdist==3.8.0 python -m pytest --no-testmon -q             -m "not slow and not real_api and not redis" --timeout=120 --durations=25             "${options[@]}" "${files[@]}"
-
   validate-template:
     # job 级超时，不是步骤级。两者由不同的东西执行：步骤超时归 runner
     # 进程管，runner 自己卡死时它跟着失效——v0.2.0 之后实测步骤超时
@@ -411,7 +353,12 @@ jobs:
           fi
           echo "本次增量关联测试（${#selected_tests[@]} 个文件，单次 pytest 批次）："
           printf '  %s\n' "${selected_tests[@]}"
-          uv run pytest "${selected_tests[@]}" -v --no-testmon \
+          # 小批次避免多进程收集成本，大批次按文件分配，保留文件内用例顺序。
+          command=(uv run pytest)
+          if (( ${#selected_tests[@]} >= 32 )); then
+            command=(uv run --no-sync --with pytest-xdist==3.8.0 python -m pytest -n 4 --dist=loadfile)
+          fi
+          "${command[@]}" "${selected_tests[@]}" -v --no-testmon \
             -m "not slow and not real_api and not redis" \
             --junit-xml="$RUNNER_TEMP/ci-tests.xml" \
             --durations=25 --timeout=120 2>&1 | tee /tmp/pytest.log
