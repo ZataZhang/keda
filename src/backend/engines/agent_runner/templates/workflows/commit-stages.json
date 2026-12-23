@@ -1,6 +1,6 @@
 {
   "id": "commit-stages",
-  "revision": "builtin-v3",
+  "revision": "builtin-v4",
   "trigger": "owned_worktree",
   "nodes": [
     {
@@ -60,6 +60,13 @@
       "parameters": {
         "stalled_after": 3
       }
+    },
+    {
+      "id": "repair",
+      "name": "判红后发现者定向修复",
+      "kind": "agent",
+      "capability": "delivery.repair",
+      "max_activations": 1000
     }
   ],
   "edges": [
@@ -127,6 +134,16 @@
       "source": "verifier",
       "on_result": "retry",
       "target": "implement"
+    },
+    {
+      "source": "verifier",
+      "on_result": "repair",
+      "target": "repair"
+    },
+    {
+      "source": "repair",
+      "on_result": "passed",
+      "target": "verifier"
     }
   ]
 }

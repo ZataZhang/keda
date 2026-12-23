@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -51,6 +51,7 @@ from backend.core.use_cases.agent_runner_failure import PublishFailureError
 from backend.core.use_cases.agent_runner_final_verification import (
     FinalVerificationRequest,
     ensure_final_verifier_verdict,
+    persist_verified_stage_before_publication as _persist_verified_stage_before_publication,
 )
 from backend.core.use_cases.agent_runner_issue_control import (
     VerifierCancelledByHumanError,
@@ -75,10 +76,6 @@ from backend.core.use_cases.agent_runner_publish import (
     push_changes,
 )
 from backend.core.use_cases.loop_memory import record_active_loop_memory_fact
-from backend.core.use_cases.agent_runner_recovery import (
-    persist_validation_stage_success,
-    resolve_validation_stage_context,
-)
 from backend.core.use_cases.agent_runner_validation import (
     ValidationCommandFailure,
     format_validation_evidence_failure,
@@ -496,34 +493,34 @@ def _verify_reviewed_head(request: _PublicationReviewRequest) -> ValidationVerdi
         return verdict
 
 
-def _review_verify_create_pr(request: _PublicationReviewRequest) -> _VerifiedPrPublication:
-    """审核、复核最终提交，随后创建 Draft PR。"""
+def _run_review_stage(request: _PublicationReviewRequest) -> None:
+    """执行发布前代码审核（DIRECT 档跳过）。"""
     verification_request = request.verification_request
-    # 发布路径本身不变：FAST 旁路两道验证门禁，PRD_AUTO_MERGE 只旁路 verifier；
-    # pre-PR review 照常执行（其开关仍是 config.pre_pr_review.enabled）。
-    # DIRECT 再往前一步，连 reviewer agent 也不跑。
     if verification_request.publish_stage.skips_review_and_repo_verification:
         _logger.info(
             "Direct-pr track (PublishStage.DIRECT): skipping the pre-PR review agent "
             "for Issue #%d; CI on the Draft PR is the gate.",
             verification_request.issue.number,
         )
-    else:
-        run_pre_pr_review(
-            issue=verification_request.issue,
-            worktree_path=verification_request.worktree_path,
-            config=verification_request.config,
-            github_client=request.github_client,
-            process_runner=verification_request.process_runner,
-            selected_agent=verification_request.selected_agent,
-            head_sha_before=verification_request.verified_sha
-            or get_head_sha(
-                verification_request.worktree_path, verification_request.process_runner
-            ),
-            expected_branch=request.expected_branch,
-            verification_results=request.verification_results,
-            push_callback=request.push_callback,
-        )
+        return
+    run_pre_pr_review(
+        issue=verification_request.issue,
+        worktree_path=verification_request.worktree_path,
+        config=verification_request.config,
+        github_client=request.github_client,
+        process_runner=verification_request.process_runner,
+        selected_agent=verification_request.selected_agent,
+        head_sha_before=verification_request.verified_sha
+        or get_head_sha(verification_request.worktree_path, verification_request.process_runner),
+        expected_branch=request.expected_branch,
+        verification_results=request.verification_results,
+        push_callback=request.push_callback,
+    )
+
+
+def _verify_and_create_draft_pr(request: _PublicationReviewRequest) -> _VerifiedPrPublication:
+    """复核最终提交并创建或复用 Draft PR。"""
+    verification_request = request.verification_request
     final_verdict = _verify_reviewed_head(request)
     branch, pr_url = _create_draft_pr_with_recovery_context(
         issue=verification_request.issue,
@@ -544,21 +541,18 @@ def _review_verify_create_pr(request: _PublicationReviewRequest) -> _VerifiedPrP
     )
 
 
-def _review_verify_create_pr_with_takeover_handoff(
+def _review_verify_create_pr(request: _PublicationReviewRequest) -> _VerifiedPrPublication:
+    """审核、复核最终提交，随后创建 Draft PR。"""
+    _run_review_stage(request)
+    return _verify_and_create_draft_pr(request)
+
+
+def _verify_and_create_draft_pr_with_takeover_handoff(
     request: _PublicationReviewRequest,
 ) -> _VerifiedPrPublication | None:
-    """审核 + 最终复核 + 建 PR；被人工接管时交班并返回 ``None``（Issue #278）。
-
-    最终复核（:func:`ensure_final_verifier_verdict`）会在 HEAD 变化后**重跑**独立
-    verifier，因此它与首跑一样开放接管窗口。取消不是发布流程可以继续消化的失败：
-    进程树已回收、控制行已落闸，收敛 GitHub 事实后调用方必须直接返回——绝不建 PR、
-    不发结论、不进监督。
-
-    Returns:
-        正常发布上下文；本次运行已被人工接管时为 ``None``。
-    """
+    """最终复核 + 建 PR；被人工接管时交班并返回 ``None``（Issue #278）。"""
     try:
-        return _review_verify_create_pr(request)
+        return _verify_and_create_draft_pr(request)
     except VerifierCancelledByHumanError:
         verification_request = request.verification_request
         finalize_verifier_takeover(
@@ -576,6 +570,14 @@ def _review_verify_create_pr_with_takeover_handoff(
         return None
 
 
+def _review_verify_create_pr_with_takeover_handoff(
+    request: _PublicationReviewRequest,
+) -> _VerifiedPrPublication | None:
+    """审核 + 最终复核 + 建 PR；被人工接管时交班并返回 ``None``（Issue #278）。"""
+    _run_review_stage(request)
+    return _verify_and_create_draft_pr_with_takeover_handoff(request)
+
+
 def _publish_verified_pr(request: _VerifiedPrPublication) -> bool:
     """委托独立 verifier 发布用例，保留发布流程的依赖入口。"""
     return publish_verified_pr(
@@ -590,42 +592,6 @@ def _publish_verified_pr(request: _VerifiedPrPublication) -> bool:
             draft_pr_created_comment=build_draft_pr_created_comment,
             publish_validation_evidence_after_pr=_publish_validation_evidence_after_pr,
         ),
-    )
-
-
-def _persist_verified_stage_before_publication(
-    *,
-    issue: IssueSummary,
-    worktree_path: Path,
-    config: AppConfig,
-    process_runner: IProcessRunner,
-    commit_result: AgentCommitResult,
-    publish_stage: PublishStage,
-    repo_id: str | None,
-    github_client: IGitHubClient,
-) -> None:
-    """在任何发布写入前严格保存通过验证的阶段前提。"""
-    if (
-        publish_stage.skips_review_and_repo_verification
-        or not repo_id
-        or not config.runner.verification_commands
-        or len(commit_result.verification_results) != len(config.runner.verification_commands)
-        or any(result.return_code != 0 for result in commit_result.verification_results)
-    ):
-        return
-    recovery_store = getattr(github_client, "recovery_store", None)
-    if recovery_store is None:
-        return
-    stage_context = resolve_validation_stage_context(
-        repository_id=repo_id,
-        issue_number=issue.number,
-        worktree_path=worktree_path,
-        config=config,
-        process_runner=process_runner,
-    )
-    persist_validation_stage_success(
-        recovery_store=recovery_store,
-        stage_context=stage_context,
     )
 
 
@@ -812,11 +778,21 @@ def _finish_implementation_publication(
     push_callback: Callable[[], None] | None = None
     reviewed_pr: _VerifiedPrPublication | None = None
     published = False
+    force_reverify = False
+    current_verified_sha: str | None = None if recovered else after_sha
+    last_pushed_sha: str | None = None
+    workflow_repository_id = repo_id or worktree_path.name
 
     from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+    from backend.core.use_cases.verifier_led_repair import VerifierRepairCoordinator
+    from backend.core.use_cases.workflow_bound_steps import resolve_delivery_recovery_budget
+
+    repair_coordinator = VerifierRepairCoordinator.for_final_verification(
+        final_verification_request, expected_branch=expected_branch
+    )
 
     def push() -> str:
-        nonlocal push_callback
+        nonlocal push_callback, last_pushed_sha
         # 步骤 0: 评论实现完成信息
         github_client.comment_issue(
             issue.number,
@@ -840,19 +816,24 @@ def _finish_implementation_publication(
             expected_branch=expected_branch,
         )
         _push_changes_with_recovery_context(push_request)
+        last_pushed_sha = after_sha
         record_delivery_outputs(pushed_sha=after_sha)
         record_active_loop_memory_fact({"submission_status": "pushed"})
 
-        push_callback = _make_push_callback(push_request)
+        def tracked_push_callback() -> None:
+            nonlocal last_pushed_sha
+            _make_push_callback(push_request)()
+            last_pushed_sha = get_head_sha(worktree_path, process_runner)
+
+        push_callback = tracked_push_callback
 
         # 步骤 3: 审核后仅对改变的 HEAD 重新取 RV 与 verifier 结论（快速通道跳过）。
         return "passed"
 
     def review() -> str:
-        nonlocal reviewed_pr
         if push_callback is None:
             raise RuntimeError("尚未完成推送。")
-        reviewed_pr = _review_verify_create_pr_with_takeover_handoff(
+        _run_review_stage(
             _PublicationReviewRequest(
                 verification_request=final_verification_request,
                 github_client=github_client,
@@ -862,10 +843,66 @@ def _finish_implementation_publication(
                 content_generator=content_generator,
             )
         )
+        return "passed"
+
+    def final_verify(*, max_repair_attempts: int) -> str:
+        nonlocal reviewed_pr, current_verified_sha
+        from backend.core.use_cases.agent_runner_verdict import VerifierRedVerdictError
+
+        if push_callback is None:
+            raise RuntimeError("尚未完成推送。")
+        stage_verification_request = replace(
+            final_verification_request,
+            verified_sha=current_verified_sha,
+            reverify_constraints=repair_coordinator.reverify_constraints,
+            force_reverify=force_reverify,
+        )
+        try:
+            reviewed_pr = _verify_and_create_draft_pr_with_takeover_handoff(
+                _PublicationReviewRequest(
+                    verification_request=stage_verification_request,
+                    github_client=github_client,
+                    expected_branch=expected_branch,
+                    verification_results=verification_results,
+                    push_callback=push_callback,
+                    content_generator=content_generator,
+                )
+            )
+        except VerifierRedVerdictError as exc:
+            current_verified_sha = None
+            budget = resolve_delivery_recovery_budget(
+                repository_id=workflow_repository_id,
+                issue_number=issue.number,
+                default_max_attempts=max(0, config.runner.max_recovery_attempts),
+            )
+            return repair_coordinator.route_red(
+                exc,
+                expected_remote_sha=last_pushed_sha,
+                remaining_budget=budget.remaining_for_publication(max_repair_attempts),
+                used_attempts=budget.used_attempts,
+                max_attempts=budget.max_attempts,
+            )
         if reviewed_pr is None:
-            # 人工接管（Issue #278）：交班已完成，发布流程到此为止。
             record_active_loop_memory_fact({"publication_status": "submitted_unpublished"})
             return "closed"
+        return "passed"
+
+    def repair() -> str:
+        nonlocal force_reverify, current_verified_sha
+        budget = resolve_delivery_recovery_budget(
+            repository_id=workflow_repository_id,
+            issue_number=issue.number,
+            default_max_attempts=max(0, config.runner.max_recovery_attempts),
+        )
+        outcome = repair_coordinator.run_repair(
+            expected_remote_sha=last_pushed_sha,
+            used_attempts=budget.used_attempts,
+            max_attempts=budget.max_attempts,
+        )
+        if not outcome.evidence_only and push_callback is not None:
+            push_callback()
+        force_reverify = True
+        current_verified_sha = None
         return "passed"
 
     def publish() -> str:
@@ -906,11 +943,29 @@ def _finish_implementation_publication(
 
     from backend.core.use_cases.workflow_bound_steps import DeliveryTarget, run_bound_steps
 
+    def publication_stage_inputs(_node_id: str) -> dict[str, object]:
+        budget = resolve_delivery_recovery_budget(
+            repository_id=workflow_repository_id,
+            issue_number=issue.number,
+            default_max_attempts=max(0, config.runner.max_recovery_attempts),
+        )
+        return {
+            "publish_stage": publish_stage.value,
+            "recovery_attempts_used": budget.used_attempts,
+            "max_recovery_attempts": budget.max_attempts,
+        }
+
     run_bound_steps(
         "publication",
-        {"push": push, "review": review, "publish": publish},
+        {
+            "push": push,
+            "review": review,
+            "final_verify": final_verify,
+            "repair": repair,
+            "publish": publish,
+        },
         request=DeliveryTarget(issue, worktree_path, repo_id, expected_branch, after_sha),
-        stage_inputs=lambda _: {"publish_stage": publish_stage.value},
+        stage_inputs=publication_stage_inputs,
     )
     if not published or reviewed_pr is None:
         return

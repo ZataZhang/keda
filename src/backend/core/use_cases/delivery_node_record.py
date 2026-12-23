@@ -86,7 +86,9 @@ class CommitInputs:
 
     def for_node(self, node_id: str, attempt_index: int, failure_type: str) -> dict[str, object]:
         """实现节点进入后才递增轮次，其他节点沿用当前轮次。"""
-        recovery = attempt_index + 1 if node_id == "implement" else max(attempt_index, 0)
+        recovery = (
+            attempt_index + 1 if node_id in {"implement", "repair"} else max(attempt_index, 0)
+        )
         stage = self.request.publish_stage
         config = self.request.config
         inputs: dict[str, object] = {
@@ -98,6 +100,8 @@ class CommitInputs:
             inputs["phase"] = "fix" if recovery else "implementation"
             if recovery:
                 inputs["failure_type"] = failure_type
+        elif node_id == "repair":
+            inputs.update(phase="verifier_repair", commit_sha=self.committed_sha)
         elif node_id == "verifier":
             inputs.update(
                 commit_sha=self.committed_sha,

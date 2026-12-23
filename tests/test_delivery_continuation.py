@@ -130,7 +130,8 @@ def interrupt_commit(
             return "retry"
 
         stages = dict.fromkeys(
-            ("prepare", "implement", "check", "prd", "evidence", "commit", "verifier"), passed
+            ("prepare", "implement", "check", "prd", "evidence", "commit", "verifier", "repair"),
+            passed,
         )
         if phase in {"fix", "fresh"}:
             stages.update(implement=implement, commit=commit, verifier=verifier)

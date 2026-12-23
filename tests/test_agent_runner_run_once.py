@@ -305,7 +305,7 @@ def test_run_once_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         "delivery": ["claim", "prepare", "reuse", "implement", "publish", "supervise"],
         "pr-supervision": ["handoff", "supervisor"],
         "commit-stages": ["prepare", "implement", "check", "prd", "evidence", "commit", "verifier"],
-        "publication": ["push", "review", "publish"],
+        "publication": ["push", "review", "final_verify", "publish"],
     }.items():
         steps = store.list_executions(runs[graph].run_id)
         assert [step.node_id for step in steps] == path

@@ -50,6 +50,121 @@ class _DeliveryScope:
 _active_delivery: ContextVar[_DeliveryScope | None] = ContextVar("active_delivery", default=None)
 
 
+@dataclass(frozen=True)
+class DeliveryRecoveryBudget:
+    """从持久工作流节点记录汇总的交付恢复预算（跨阶段与重启不重置）。"""
+
+    used_attempts: int
+    max_attempts: int
+    publication_repairs_used: int = 0
+
+    def remaining_for_publication(self, stage_cap: int) -> int:
+        """返回发布阶段当前仍可执行的定向修复次数。"""
+        remaining_total = max(0, self.max_attempts - self.used_attempts)
+        remaining_stage = max(0, max(0, stage_cap) - self.publication_repairs_used)
+        return min(remaining_total, remaining_stage)
+
+
+def _extract_commit_stage_budget(
+    executions: tuple[object, ...] | list[object],
+) -> tuple[int, int | None]:
+    """从 commit-stages 节点历史提取已用修复次数与冻结上限。"""
+    used = 0
+    frozen_max: int | None = None
+    for step in reversed(executions):
+        outputs = getattr(step, "outputs", {}) or {}
+        if type(outputs.get("recovery_attempts_used")) is int:
+            used = max(used, int(outputs["recovery_attempts_used"]))
+        if frozen_max is None and type(outputs.get("max_recovery_attempts")) is int:
+            frozen_max = int(outputs["max_recovery_attempts"])
+        inputs = getattr(step, "inputs", {}) or {}
+        if type(inputs.get("recovery_attempt")) is int:
+            used = max(used, int(inputs["recovery_attempt"]))
+        if frozen_max is None and type(inputs.get("max_recovery_attempts")) is int:
+            frozen_max = int(inputs["max_recovery_attempts"])
+    return used, frozen_max
+
+
+def resolve_delivery_recovery_budget(
+    *,
+    repository_id: str,
+    issue_number: int,
+    default_max_attempts: int,
+) -> DeliveryRecoveryBudget:
+    """从持久工作流存储汇总本轮交付的恢复预算，而非依赖进程内内存字段。
+
+    优先按当前活动的 ``delivery`` 主运行（``parent_run_id``）关联同一轮的
+    ``commit-stages`` 与 ``publication`` 子图；进程重启或独立恢复发布时，
+    按同仓库、同工单最近一次 ``commit-stages`` 节点输出与后续 ``publication``
+    的 ``repair`` 节点记录对账，确保重启不重置额度。
+    """
+    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+
+    store = create_workflow_run_store()
+    scope = _active_delivery.get()
+    parent_run_id = scope.run_id if scope and scope.is_delivery else None
+    if parent_run_id is None and hasattr(store, "latest_issue_workflow"):
+        latest = store.latest_issue_workflow(repository_id, issue_number)
+        if latest is not None and latest.workflow_id == "delivery":
+            parent_run_id = latest.run_id
+
+    commit_used = 0
+    frozen_max: int | None = None
+    commit_created_at: str | None = None
+    if hasattr(store, "list_runs"):
+        commit_runs = store.list_runs(
+            repository_id=repository_id,
+            workflow_id="commit-stages",
+            limit=50,
+        )
+        matched_commit = None
+        for run in commit_runs:
+            run_parent = run.trigger_inputs.get("parent_run_id")
+            run_issue = run.trigger_inputs.get("issue_number")
+            if parent_run_id is not None:
+                if run_parent == parent_run_id:
+                    matched_commit = run
+                    break
+            elif run_issue == issue_number:
+                matched_commit = run
+                break
+        if matched_commit is not None:
+            commit_created_at = matched_commit.created_at
+            commit_used, frozen_max = _extract_commit_stage_budget(
+                list(store.list_executions(matched_commit.run_id))
+            )
+
+        publication_runs = store.list_runs(
+            repository_id=repository_id,
+            workflow_id="publication",
+            limit=50,
+        )
+        publication_repairs = 0
+        for run in publication_runs:
+            run_parent = run.trigger_inputs.get("parent_run_id")
+            run_issue = run.trigger_inputs.get("issue_number")
+            if parent_run_id is not None:
+                if run_parent != parent_run_id:
+                    continue
+            else:
+                if run_issue != issue_number:
+                    continue
+                if commit_created_at is not None and run.created_at < commit_created_at:
+                    continue
+            publication_repairs += sum(
+                1 for step in store.list_executions(run.run_id) if step.node_id == "repair"
+            )
+    else:
+        publication_repairs = 0
+
+    effective_max = max(0, default_max_attempts if frozen_max is None else frozen_max)
+    return DeliveryRecoveryBudget(
+        used_attempts=max(0, commit_used + publication_repairs),
+        max_attempts=effective_max,
+        publication_repairs_used=max(0, publication_repairs),
+    )
+
+
 def checkpoint_verifier() -> None:
     """仅对持久交付图记录已完成的验证前置操作。"""
     scope = _active_delivery.get()
@@ -101,6 +216,7 @@ _STAGE_PARAMETERS = {
     ("commit-stages", "delivery.implement"): {"recovery_instructions": _INSTRUCTIONS},
     ("commit-stages", "delivery.check"): {"empty_prd_attempts": TypeAdapter(NonNegativeInt)},
     ("commit-stages", "delivery.verifier"): {"stalled_after": TypeAdapter(PositiveInt)},
+    ("publication", "delivery.final_verify"): {"max_repair_attempts": TypeAdapter(NonNegativeInt)},
     ("diagnosis", "delivery.diagnose"): {"instructions": _INSTRUCTIONS},
 }
 DeliveryOperation = Callable[..., str | AgentCommitResult]
@@ -191,7 +307,8 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
             description=node.name,
             recovery="reconcile_owned_worktree",
             outputs={
-                key: key for key in ("passed", "retry", "verified", "closed", "reuse", "failed")
+                key: key
+                for key in ("passed", "retry", "repair", "verified", "closed", "reuse", "failed")
             },
         )
         for node in graph.nodes
