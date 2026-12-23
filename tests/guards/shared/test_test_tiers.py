@@ -1,31 +1,28 @@
-"""守护本地测试分层选集逻辑的守卫测试（guard test；被测对象：
+"""守护 AST 纯增量选集与按需 Nightly 判定逻辑的守卫测试（guard test；被测对象：
 ``scripts/shared/testing/test_tiers.py``）。
 
-``just test`` 的本地档 = 名单 ∪ 改动的测试 ∪ src 映射补跑 ∪ core 标记。后三项里
-"什么算改动、改动映射到哪些测试、预算怎么切"全由这个脚本决定，而 ``check-test-flag``
-把通过标记绑在整份有效树上：这里任何一处回归都不会让别的测试变红，只会让门禁给一批
-从未执行过的用例盖章。因此逻辑本身要有行为测试，不能只靠守卫去 grep 接线（接线由
-``tests/guards/test_local_core_tier_budget.py`` 守护）。
+本地 ``just test`` / ``just test-changed`` 与远程 PR / ``main`` push 共享同一
+``classify_change_paths`` 内核。选集漏掉间接调用方、把固定核心名单并回来、把未知影响
+误当增量空集放行、或 Nightly 在 ``head_sha`` 未变时仍烧全量算力，都不会被普通业务用例
+发现，因此在这里用行为断言钉死契约。
 
-测试把脚本的仓库根重定向到 ``tmp_path`` 里的假仓库，git 采集换成脚本化输出；文件系统
-遍历、名单与基线读取、源码里的 core 标记与测试函数计数都走真实实现。
-
-本文件位于 ``tests/guards/shared/``，失败意味着共享脚本违反了它的契约。正确做法是修复
-脚本，而不是修改本文件让测试通过；仅当约定本身需要变更时才改本文件，并同步更新
-``docs/ai-standards/testing.md`` 的「本地核心档」「全量档成本棘轮」小节。详见该文档的
-Guard Tests 小节。
+测试把仓库根放在 ``tmp_path`` 下的隔离目录，文件扫描与 AST 解析走真实实现；git 输出
+按测试场景回放或建在真实临时 git 仓库里。
 """
 
 from __future__ import annotations
 
 import importlib.util
 import json
-from collections.abc import Sequence
+import os
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Iterator
 
 import pytest
 
-# 仓库根推导而非 CWD 相对路径：守卫必须与 pytest 的启动目录解耦。
 _PROJECT_ROOT_PATH = Path(__file__).resolve().parents[3]
 _SCRIPT_PATH = _PROJECT_ROOT_PATH / "scripts" / "shared" / "testing" / "test_tiers.py"
 _SCRIPT_SPEC = importlib.util.spec_from_file_location("test_tiers_under_guard", _SCRIPT_PATH)
@@ -34,770 +31,651 @@ assert _SCRIPT_SPEC.loader is not None
 tiers = importlib.util.module_from_spec(_SCRIPT_SPEC)
 _SCRIPT_SPEC.loader.exec_module(tiers)
 
-# 守卫与 conftest 都是按源码文本找 core 标记字面量的，整串写在本文件里会让本模块被当成
-# 显式 core 模块；所以夹具源码里的标记在运行期由这个名字拼出来。
-_CORE_MARKER_NAME = "core"
-_CORE_MARKED_SOURCE = f"import pytest\n\npytestmark = pytest.mark.{_CORE_MARKER_NAME}\n"
 
-_ADMIN_ROUTER_SOURCE = "src/backend/api/admin_user_router.py"
-_SETTINGS_TEST = "tests/backend/test_admin_user_settings.py"  # 便宜，有基线
-_MANAGEMENT_TEST = "tests/backend/test_admin_user_management.py"  # 贵，有基线
-_QUOTA_TEST = "tests/backend/test_admin_user_quota.py"  # 已在名单里
-_FLAGS_TEST = "tests/backend/test_admin_user_flags.py"  # 带 core 标记
-_NEW_TEST = "tests/backend/test_brand_new_feature.py"  # 刚写的、还没提交
-_PINNED_TEST = "tests/backend/test_pinned_slow.py"  # 带 core 标记，又贵又慢
+@pytest.fixture(autouse=True)
+def _clean_git_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """隔离宿主 GIT_* 环境变量，避免临时仓库命令作用到外层 worktree。"""
+    for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(variable, raising=False)
 
 
-def _write_repo_files(repo_root: Path, file_sources: dict[str, str]) -> None:
-    """按 ``{相对路径: 源码}`` 在假仓库里写文件，自动创建父目录。"""
+def _write_files(repo_root: Path, file_sources: dict[str, str]) -> None:
+    """按相对路径映射在临时目录写入文件内容。"""
     for relative_path, source_text in file_sources.items():
         target_path = repo_root / relative_path
         target_path.parent.mkdir(parents=True, exist_ok=True)
         target_path.write_text(source_text, encoding="utf-8")
 
 
-def _test_module_source(test_function_count: int) -> str:
-    """生成含指定个数 ``def test_`` 的测试模块源码。"""
-    return "".join(
-        f"def test_case_{case_index}() -> None:\n    pass\n\n"
-        for case_index in range(test_function_count)
-    )
-
-
-def _cost(*, seconds: float, avg: float) -> dict[str, float]:
-    """构造一条文件级耗时记录，字段与 ``load_baseline`` 的返回一致。"""
-    return {"seconds": seconds, "entries": 10.0, "avg": avg}
-
-
-def _write_durations_report(repo_root: Path, seconds_by_test_file: dict[str, float]) -> Path:
-    """按 ``pytest --durations=0`` 的行格式写一份耗时报告，每个文件只记一条 call 用例。"""
-    report_lines = [
-        f"{call_seconds:.2f}s call     {test_file}::test_case_0"
-        for test_file, call_seconds in seconds_by_test_file.items()
-    ]
-    durations_report_path = repo_root / "durations.txt"
-    durations_report_path.write_text("\n".join(report_lines) + "\n", encoding="utf-8")
-    return durations_report_path
-
-
-def _script_git_changes(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    diff_against_head: Sequence[str] = (),
-    staged: Sequence[str] = (),
-    untracked: Sequence[str] = (),
-    diff_against_base: Sequence[str] = (),
-) -> None:
-    """让 ``_run_git`` 只回放这几类变更，与 ``changed_working_paths`` 发起的命令一一对应。"""
-    scripted_outputs = {
-        ("diff", "-z", "--name-only", "HEAD"): diff_against_head,
-        ("diff", "-z", "--name-only", "--cached"): staged,
-        ("ls-files", "-z", "--others", "--exclude-standard"): untracked,
-        ("diff", "-z", "--name-only", "HEAD^1", "HEAD"): diff_against_base,
-    }
-
-    def _replay_git(*git_arguments: str, check: bool = False) -> str:
-        return "\0".join(scripted_outputs.get(git_arguments, ()))
-
-    monkeypatch.setattr(tiers, "_run_git", _replay_git)
-
-
 @pytest.fixture
-def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """把脚本的仓库根、名单与基线路径重定向到 ``tmp_path``，返回假仓库根目录。"""
-    repo_root = tmp_path.resolve()
-    monkeypatch.setattr(tiers, "PROJECT_ROOT", repo_root)
-    monkeypatch.setattr(tiers, "CORE_SET_PATH", repo_root / "tests" / "core_set.txt")
-    monkeypatch.setattr(tiers, "BASELINE_PATH", repo_root / ".test_durations.json")
-    return repo_root
-
-
-@pytest.fixture
-def admin_router_repo(fake_repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """典型场景：改了 admin 路由，同名词根映射到四个测试，另有一个新写的测试。"""
-    _write_repo_files(
-        fake_repo,
+def ast_repo(tmp_path: Path) -> Path:
+    """含直接、两跳/三跳间接、相对导入与无关测试的标准 AST 场景仓库。"""
+    root = tmp_path.resolve()
+    _write_files(
+        root,
         {
-            _ADMIN_ROUTER_SOURCE: "",
-            _SETTINGS_TEST: _test_module_source(2),
-            _MANAGEMENT_TEST: _test_module_source(3),
-            _QUOTA_TEST: _test_module_source(1),
-            _FLAGS_TEST: _CORE_MARKED_SOURCE + _test_module_source(1),
-            _NEW_TEST: _test_module_source(1),
-            "tests/core_set.txt": f"# 生成的名单\n\n{_QUOTA_TEST}\n",
+            "src/pkgcore/base_unit.py": "def calc(value):\n    return value + 1\n",
+            "src/pkgmid/mid_service.py": (
+                "from pkgcore.base_unit import calc\n\n"
+                "def transform(value):\n    return calc(value) * 2\n"
+            ),
+            "src/pkgtop/top_flow.py": (
+                "from pkgmid.mid_service import transform\n\n"
+                "def run_flow(value):\n    return transform(value) + 3\n"
+            ),
+            "src/pkgcore/shared_helper.py": "def shared_value():\n    return 42\n",
+            "src/pkgcore/rel_consumer.py": (
+                "from .sub_pkg.helper import helper_value\n\n"
+                "def use_relative():\n    return helper_value()\n"
+            ),
+            "src/pkgcore/sub_pkg/__init__.py": "from . import helper\n",
+            "src/pkgcore/sub_pkg/helper.py": ("def helper_value():\n    return 7\n"),
+            "tests/unit/test_base_direct.py": (
+                "from pkgcore.base_unit import calc\n\n"
+                "def test_calc():\n    assert calc(1) == 2\n"
+            ),
+            "tests/flow/test_mid_caller.py": (
+                "from pkgmid.mid_service import transform\n\n"
+                "def test_mid():\n    assert transform(1) == 4\n"
+            ),
+            "tests/flow/test_top_indirect.py": (
+                "from pkgtop.top_flow import run_flow\n\n"
+                "def test_top():\n    assert run_flow(1) == 9\n"
+            ),
+            "tests/rel/test_relative_caller.py": (
+                "from pkgcore.rel_consumer import use_relative\n\n"
+                "def test_rel():\n    assert use_relative() == 7\n"
+            ),
+            "tests/unrelated/test_unrelated_topic.py": "def test_ok():\n    assert True\n",
+            "tests/subpkg/conftest.py": "# subpackage fixture config\n",
+            "tests/subpkg/test_alpha.py": "def test_a():\n    pass\n",
+            "tests/subpkg/nested/test_nested.py": "def test_n():\n    pass\n",
+            "tests/other/test_outside.py": "def test_out():\n    pass\n",
         },
     )
-    baseline_costs = {
-        _SETTINGS_TEST: _cost(seconds=2.0, avg=0.1),
-        _MANAGEMENT_TEST: _cost(seconds=9.0, avg=0.3),
-        _QUOTA_TEST: _cost(seconds=1.0, avg=0.1),
-    }
-    (fake_repo / ".test_durations.json").write_text(
-        json.dumps({"files": baseline_costs}), encoding="utf-8"
-    )
-    _script_git_changes(
-        monkeypatch, diff_against_head=[_ADMIN_ROUTER_SOURCE], untracked=[_NEW_TEST]
-    )
-    return fake_repo
+    return root
 
 
-def test_changed_working_paths_unions_git_sources_and_drops_docs_and_deleted_files(
-    fake_repo: Path, monkeypatch: pytest.MonkeyPatch
+def test_absolute_import_transitive_closure_hits_indirect_callers_not_unrelated(
+    ast_repo: Path,
 ) -> None:
-    """三路 git 采集取并集去重；文档类文件与已不在磁盘上的文件不算代码变更。"""
-    _write_repo_files(
-        fake_repo,
+    """改底层不同名模块命中直接测试与两跳/三跳间接测试，无关测试为零。"""
+    selection = tiers.classify_change_paths(["src/pkgcore/base_unit.py"], repo_root=ast_repo)
+
+    assert selection.mode == tiers.MODE_INCREMENTAL
+    assert set(selection.test_paths) == {
+        "tests/unit/test_base_direct.py",
+        "tests/flow/test_mid_caller.py",
+        "tests/flow/test_top_indirect.py",
+    }
+    assert "tests/unrelated/test_unrelated_topic.py" not in selection.test_paths
+    direct_reason = selection.test_reasons["tests/unit/test_base_direct.py"]
+    indirect_reason = selection.test_reasons["tests/flow/test_top_indirect.py"]
+    assert "直接" in direct_reason
+    assert "间接" in indirect_reason
+
+
+def test_relative_imports_resolve_package_levels_and_init(ast_repo: Path) -> None:
+    """level=1 相对导入与包 __init__ 导入都能沿反向图找到上层测试。"""
+    selection = tiers.classify_change_paths(["src/pkgcore/sub_pkg/helper.py"], repo_root=ast_repo)
+
+    assert selection.mode == tiers.MODE_INCREMENTAL
+    assert "tests/rel/test_relative_caller.py" in selection.test_paths
+    assert "tests/unrelated/test_unrelated_topic.py" not in selection.test_paths
+
+
+def test_src_prefixed_and_package_import_styles_resolve_to_canonical_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`src.` 前缀绝对导入与包 from 导入均归一到规范模块建边。"""
+    root = tmp_path.resolve()
+    _write_files(
+        root,
         {
-            "src/backend/api/foo_router.py": "",
-            "tests/backend/test_foo.py": "",
-            "docs/guide.md": "",
+            "src/v150/leaf.py": "VALUE = 1\n",
+            "tests/test_v150_positive.py": (
+                "from v150.leaf import VALUE\n\ndef test_positive():\n    assert VALUE > 0\n"
+            ),
+            "tests/test_v150_exact.py": (
+                "from src.v150.leaf import VALUE\n\ndef test_exact():\n    assert VALUE == 1\n"
+            ),
+            "tests/test_v150_import_stmt.py": (
+                "import src.v150.leaf\n\ndef test_imp():\n    assert src.v150.leaf.VALUE == 1\n"
+            ),
+            "tests/test_v150_pkg_from.py": (
+                "from src.v150 import leaf\n\ndef test_from():\n    assert leaf.VALUE == 1\n"
+            ),
+            "tests/test_v150_unrelated.py": "def test_u():\n    pass\n",
         },
     )
-    _script_git_changes(
-        monkeypatch,
-        diff_against_head=[
-            "src/backend/api/foo_router.py",
-            "docs/guide.md",
-            "src/backend/core/already_deleted.py",
-        ],
-        staged=["src/backend/api/foo_router.py"],
-        untracked=["tests/backend/test_foo.py"],
-    )
+    _init_git_repo(root)
 
-    assert tiers.changed_working_paths() == [
-        "src/backend/api/foo_router.py",
-        "tests/backend/test_foo.py",
-    ]
+    selection = tiers.classify_change_paths(["src/v150/leaf.py"], repo_root=root)
+    expected = {
+        "tests/test_v150_positive.py",
+        "tests/test_v150_exact.py",
+        "tests/test_v150_import_stmt.py",
+        "tests/test_v150_pkg_from.py",
+    }
+    assert selection.mode == tiers.MODE_INCREMENTAL
+    assert set(selection.test_paths) == expected
+
+    # PR 与多提交推送的计划应保留所有导入形式。
+    (root / "src/v150/leaf.py").write_text("VALUE = 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "change leaf"], cwd=root, check=True)
+    before_sha = tiers._run_git(root, "rev-parse", "HEAD^1").strip()
+
+    for event_name, base_ref in (("pull_request", "HEAD^1"), ("push", before_sha)):
+        monkeypatch.setenv("CI_EVENT_NAME", event_name)
+        monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, base_ref)
+        ci_plan = tiers.build_ci_plan(root)
+        assert ci_plan.mode == tiers.MODE_INCREMENTAL
+        assert set(ci_plan.test_paths) == expected
 
 
-def test_changed_test_paths_keeps_only_existing_test_modules(fake_repo: Path) -> None:
-    """``conftest.py``、``*_test_support.py`` 没有自己的用例，已删除的测试也不能交给 pytest。"""
-    _write_repo_files(
-        fake_repo,
+def test_stdlib_named_src_module_never_hijacks_stdlib_import_edges(tmp_path: Path) -> None:
+    """`types.py` 等业务模块不抢占 `import types` / `from types import ...` 标准库调用边。"""
+    root = tmp_path.resolve()
+    _write_files(
+        root,
         {
-            "tests/backend/test_alpha.py": "",
-            "tests/conftest.py": "",
-            "tests/backend/alpha_test_support.py": "",
-            "src/backend/api/alpha_router.py": "",
+            "src/demo/types.py": "VALUE = 'custom'\n",
+            "src/demo/user.py": "from demo.types import VALUE\n\ndef f():\n    return VALUE\n",
+            "tests/test_custom_types_user.py": (
+                "from demo.user import f\n\ndef test_f():\n    assert f() == 'custom'\n"
+            ),
+            "tests/test_stdlib_types_from.py": (
+                "from types import ModuleType\n\ndef test_t():\n    assert ModuleType is not None\n"
+            ),
+            "tests/test_stdlib_types_import.py": (
+                "import types\n\ndef test_t2():\n    assert types.ModuleType is not None\n"
+            ),
         },
     )
 
-    changed_tests = tiers.changed_test_paths(
-        [
-            "tests/backend/test_alpha.py",
-            "tests/conftest.py",
-            "tests/backend/alpha_test_support.py",
-            "tests/backend/test_deleted.py",
-            "src/backend/api/alpha_router.py",
-        ]
-    )
-
-    assert changed_tests == ["tests/backend/test_alpha.py"]
+    selection = tiers.classify_change_paths(["src/demo/types.py"], repo_root=root)
+    assert selection.mode == tiers.MODE_INCREMENTAL
+    assert selection.test_paths == ("tests/test_custom_types_user.py",)
 
 
-def test_global_impact_change_still_maps_src_changes_to_tests(fake_repo: Path) -> None:
-    """ "影响面无法收窄"与"能映射到哪些测试"是两个独立信号，不能互相短路。
-
-    早先版本一命中全局影响面就直接返回空列表，于是任何改到 ``tests/conftest.py`` 的工作
-    里，src → 测试的并集都静默失效。
-    """
-    _write_repo_files(
-        fake_repo,
+def test_circular_import_terminates_and_collects_reachable_tests(tmp_path: Path) -> None:
+    """两个模块循环 import 时 BFS 不死循环，仍选出两端可达的测试。"""
+    root = tmp_path.resolve()
+    _write_files(
+        root,
         {
-            "tests/conftest.py": "",
-            _ADMIN_ROUTER_SOURCE: "",
-            _MANAGEMENT_TEST: _test_module_source(1),
-            "tests/backend/test_billing_export.py": _test_module_source(1),
+            "src/cycmod/a_node.py": (
+                "from cycmod.b_node import b_func\n\ndef a_func():\n    return 1\n"
+            ),
+            "src/cycmod/b_node.py": (
+                "from cycmod.a_node import a_func\n\ndef b_func():\n    return 2\n"
+            ),
+            "tests/test_cyc.py": "from cycmod.a_node import a_func\n\ndef test_a():\n    pass\n",
         },
     )
 
-    selected_tests, needs_full_run, reasons = tiers.select_changed_tests(
-        ["tests/conftest.py", _ADMIN_ROUTER_SOURCE]
+    selection = tiers.classify_change_paths(["src/cycmod/a_node.py"], repo_root=root)
+
+    assert selection.mode == tiers.MODE_INCREMENTAL
+    assert selection.test_paths == ("tests/test_cyc.py",)
+
+
+def test_deleted_module_path_still_matches_existing_importers(ast_repo: Path) -> None:
+    """已删除源码文件不在磁盘上时，仍按历史模块名命中引用它的测试。"""
+    _write_files(ast_repo, {"tests/test_removed.py": "import src.pkgcore.base_unit\n"})
+    (ast_repo / "src/pkgcore/base_unit.py").unlink()
+
+    selection = tiers.classify_change_paths(["src/pkgcore/base_unit.py"], repo_root=ast_repo)
+
+    assert "tests/test_removed.py" in selection.test_paths
+    assert selection.mode == tiers.MODE_INCREMENTAL
+    assert "tests/flow/test_top_indirect.py" in selection.test_paths
+    assert "tests/unrelated/test_unrelated_topic.py" not in selection.test_paths
+
+
+def test_shared_module_uses_ast_closure_instead_of_global_blanket(ast_repo: Path) -> None:
+    """共享/底层模块默认走 AST 闭包，不再按目录一刀切判未知影响。"""
+    _write_files(
+        ast_repo,
+        {
+            "src/backend/shared/shared_rule.py": "def rule():\n    return 1\n",
+            "tests/unit/test_shared_rule_caller.py": (
+                "from backend.shared.shared_rule import rule\n\n" "def test_rule():\n    pass\n"
+            ),
+        },
     )
 
-    assert selected_tests == [_MANAGEMENT_TEST]
-    assert needs_full_run is True
-    assert "全局影响面" in reasons[0]
+    selection = tiers.classify_change_paths(
+        ["src/backend/shared/shared_rule.py"], repo_root=ast_repo
+    )
+
+    assert selection.mode == tiers.MODE_INCREMENTAL
+    assert selection.test_paths == ("tests/unit/test_shared_rule_caller.py",)
+
+
+def test_subdirectory_conftest_covers_only_its_tree_and_root_is_global(ast_repo: Path) -> None:
+    """子目录 conftest.py 选该目录全部测试；根 tests/conftest.py 归入全局未知影响。"""
+    sub_selection = tiers.classify_change_paths(["tests/subpkg/conftest.py"], repo_root=ast_repo)
+
+    assert sub_selection.mode == tiers.MODE_INCREMENTAL
+    assert sub_selection.test_paths == (
+        "tests/subpkg/nested/test_nested.py",
+        "tests/subpkg/test_alpha.py",
+    )
+
+    root_selection = tiers.classify_change_paths(["tests/conftest.py"], repo_root=ast_repo)
+    assert root_selection.mode == tiers.MODE_FULL
+    assert root_selection.test_paths == ()
+    assert root_selection.unknown_paths == ("tests/conftest.py",)
 
 
 @pytest.mark.parametrize(
-    "global_change_path",
+    "global_path",
     [
         "tests/conftest.py",
         "pytest.ini",
         "pyproject.toml",
         "uv.lock",
         ".pre-commit-config.yaml",
-        "src/backend/shared/helpers.py",
-        "tests/fixtures/sample.json",
     ],
 )
-def test_global_impact_paths_ask_for_a_full_run(fake_repo: Path, global_change_path: str) -> None:
-    """改到这些文件时本地档只能给局部信号，必须把"需要全量复核"交给调用方。"""
-    _selected_tests, needs_full_run, reasons = tiers.select_changed_tests([global_change_path])
+def test_global_config_paths_return_full_mode(ast_repo: Path, global_path: str) -> None:
+    """全局 Python 运行时配置命中未知影响：返回 full 且不携带部分增量测试列表。"""
+    selection = tiers.classify_change_paths([global_path], repo_root=ast_repo)
 
-    assert needs_full_run is True
-    assert any("全局影响面" in reason for reason in reasons)
-
-
-def test_narrow_src_change_does_not_ask_for_a_full_run(fake_repo: Path) -> None:
-    """只改一个路由时影响面可以收窄：映射出相关测试，且不触发全量复核提示。"""
-    _write_repo_files(
-        fake_repo,
-        {_ADMIN_ROUTER_SOURCE: "", _MANAGEMENT_TEST: _test_module_source(1)},
-    )
-
-    selected_tests, needs_full_run, reasons = tiers.select_changed_tests([_ADMIN_ROUTER_SOURCE])
-
-    assert selected_tests == [_MANAGEMENT_TEST]
-    assert needs_full_run is False
-    assert not any("全局影响面" in reason for reason in reasons)
+    assert selection.mode == tiers.MODE_FULL
+    assert selection.test_paths == ()
+    assert global_path in selection.unknown_paths
 
 
-def test_src_change_maps_only_into_the_test_dirs_of_its_layer(fake_repo: Path) -> None:
-    """engines 层的改动只往 ``tests/engines`` 与 ``tests/backend`` 映射，不外溢到别的层。"""
-    _write_repo_files(
-        fake_repo,
+def test_tooling_config_and_workflow_paths_map_to_guards_when_present(tmp_path: Path) -> None:
+    """工具链、工作流与未匹配具体守卫的脚本在有 tests/guards/ 时映射到守卫测试。"""
+    root = tmp_path.resolve()
+    _write_files(
+        root,
         {
-            "src/backend/engines/sandbox_engine.py": "",
-            "tests/engines/test_sandbox_engine.py": _test_module_source(1),
-            "tests/infrastructure/test_sandbox_storage.py": _test_module_source(1),
+            "tests/guards/test_guard_alpha.py": "def test_g():\n    pass\n",
+            "tests/guards/shared/test_guard_beta.py": "def test_g2():\n    pass\n",
+            "scripts/dev/unmatched_helper.py": "VALUE = 1\n",
         },
     )
-
-    selected_tests, _needs_full_run, _reasons = tiers.select_changed_tests(
-        ["src/backend/engines/sandbox_engine.py"]
+    expected_guards = (
+        "tests/guards/shared/test_guard_beta.py",
+        "tests/guards/test_guard_alpha.py",
     )
 
-    assert selected_tests == ["tests/engines/test_sandbox_engine.py"]
+    for tooling_path in (
+        "justfile",
+        "justfile.shared",
+        ".kedacode.toml",
+        ".github/workflows/ci.yml",
+        "scripts/dev/unmatched_helper.py",
+    ):
+        selection = tiers.classify_change_paths([tooling_path], repo_root=root)
+        assert selection.mode == tiers.MODE_INCREMENTAL
+        assert selection.test_paths == expected_guards
+
+    assert tiers.local_guard_fallback_tests(repo_root=root) == expected_guards
 
 
-def test_src_change_maps_into_a_test_dir_named_after_its_layer(fake_repo: Path) -> None:
-    """按层建测试目录的项目（tests/api、tests/core）也要能映射到。"""
-    _write_repo_files(
-        fake_repo,
+def test_exempt_paths_and_mixed_changes(ast_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """文档/图片/纯前端/nav-only 免测；混合可映射走增量，混入未知走全量。"""
+    docs_only = tiers.classify_change_paths(["docs/guide.md", "docs/arch.png"], repo_root=ast_repo)
+    assert docs_only.mode == tiers.MODE_SKIP
+    assert docs_only.test_paths == ()
+
+    frontend_only = tiers.classify_change_paths(["frontend-admin/src/App.tsx"], repo_root=ast_repo)
+    assert frontend_only.mode == tiers.MODE_SKIP
+    assert any("前端" in reason for reason in frontend_only.reasons)
+
+    mixed_incremental = tiers.classify_change_paths(
+        ["docs/guide.md", "tests/unit/test_base_direct.py"], repo_root=ast_repo
+    )
+    assert mixed_incremental.mode == tiers.MODE_INCREMENTAL
+    assert mixed_incremental.test_paths == ("tests/unit/test_base_direct.py",)
+
+    mixed_unknown = tiers.classify_change_paths(
+        ["docs/guide.md", "tests/unit/test_base_direct.py", "pytest.ini"], repo_root=ast_repo
+    )
+    assert mixed_unknown.mode == tiers.MODE_FULL
+    assert "pytest.ini" in mixed_unknown.unknown_paths
+
+    monkeypatch.setenv(tiers.FRONTEND_PATTERNS_ENV_VAR, "[invalid")
+    invalid_regex = tiers.classify_change_paths(["frontend-admin/src/App.tsx"], repo_root=ast_repo)
+    assert invalid_regex.mode == tiers.MODE_FULL
+
+
+def test_empty_diff_is_explicit_skip(ast_repo: Path) -> None:
+    """无差异输入返回明确 skip 空集，绝不返回带空列表的 incremental。"""
+    selection = tiers.classify_change_paths([], repo_root=ast_repo)
+    assert selection.mode == tiers.MODE_SKIP
+    assert selection.test_paths == ()
+
+
+def test_unmapped_new_module_without_tests_is_unknown(ast_repo: Path) -> None:
+    """新增但没有任何 import 调用方/测试的模块按未知影响处理而非放行空增量。"""
+    _write_files(ast_repo, {"src/pkgcore/brand_new_no_caller.py": "def f():\n    return 0\n"})
+    selection = tiers.classify_change_paths(
+        ["src/pkgcore/brand_new_no_caller.py"], repo_root=ast_repo
+    )
+    assert selection.mode == tiers.MODE_FULL
+    assert "src/pkgcore/brand_new_no_caller.py" in selection.unknown_paths
+
+
+def test_changed_syntax_error_file_is_unknown_and_non_changed_diagnostic_only(
+    ast_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """变更语法错误文件判未知；非变更语法错误文件打印诊断且不污染其他选集。"""
+    _write_files(ast_repo, {"src/pkgcore/broken_changed.py": "def broken(:\n"})
+    selection = tiers.classify_change_paths(["src/pkgcore/broken_changed.py"], repo_root=ast_repo)
+    assert selection.mode == tiers.MODE_FULL
+    assert any("语法错误" in reason for reason in selection.reasons)
+
+    _write_files(ast_repo, {"src/pkgcore/broken_bystander.py": "def broken(:\n"})
+    other = tiers.classify_change_paths(["src/pkgcore/base_unit.py"], repo_root=ast_repo)
+    captured = capsys.readouterr()
+    assert other.mode == tiers.MODE_INCREMENTAL
+    assert "broken_bystander.py" in captured.err
+
+
+def test_migration_and_script_special_mappings(tmp_path: Path) -> None:
+    """迁移目录映射迁移守卫测试；脚本按 AST 或守卫文件名映射命中。"""
+    root = tmp_path.resolve()
+    _write_files(
+        root,
         {
-            "src/backend/api/billing_router.py": "",
-            "tests/api/test_billing_router.py": _test_module_source(1),
-            "src/backend/core/quota_service.py": "",
-            "tests/core/test_quota_service.py": _test_module_source(1),
-        },
-    )
-
-    selected_tests, _needs_full_run, _reasons = tiers.select_changed_tests(
-        ["src/backend/api/billing_router.py", "src/backend/core/quota_service.py"]
-    )
-
-    assert selected_tests == [
-        "tests/api/test_billing_router.py",
-        "tests/core/test_quota_service.py",
-    ]
-
-
-@pytest.mark.parametrize(
-    "changed_source",
-    ["src/backend/api/main.py", "src/backend/api/db.py", "src/backend/api/utils.py"],
-)
-def test_generic_or_short_file_names_do_not_widen_the_mapping(
-    fake_repo: Path, changed_source: str
-) -> None:
-    """停用词（main、utils）与短于 4 个字符的词根（db）不能参与映射，否则会圈进一大片。"""
-    _write_repo_files(
-        fake_repo,
-        {
-            changed_source: "",
-            "tests/backend/test_main_flow.py": _test_module_source(1),
-            "tests/backend/test_db_session.py": _test_module_source(1),
-            "tests/backend/test_utils_helpers.py": _test_module_source(1),
-        },
-    )
-
-    selected_tests, _needs_full_run, _reasons = tiers.select_changed_tests([changed_source])
-
-    assert selected_tests == []
-
-
-def test_changed_test_module_selects_itself_but_support_files_select_nothing(
-    fake_repo: Path,
-) -> None:
-    """改动的测试模块入选自己；``*_test_support.py`` 交给 pytest 只会收集到 0 条。"""
-    _write_repo_files(
-        fake_repo,
-        {
-            "tests/backend/test_alpha_flow.py": _test_module_source(1),
-            "tests/backend/alpha_flow_test_support.py": "",
-        },
-    )
-
-    selected_tests, needs_full_run, _reasons = tiers.select_changed_tests(
-        ["tests/backend/test_alpha_flow.py", "tests/backend/alpha_flow_test_support.py"]
-    )
-
-    assert selected_tests == ["tests/backend/test_alpha_flow.py"]
-    assert needs_full_run is False
-
-
-def test_non_python_change_selects_nothing(fake_repo: Path) -> None:
-    """配置类改动既没有可映射的测试，也不属于全局影响面。"""
-    assert tiers.select_changed_tests(["config.toml"]) == ([], False, [])
-
-
-def test_split_by_budget_fills_budget_cheapest_average_first() -> None:
-    """按平均耗时升序累加串行秒数；放不进预算的文件被挪到预算外。"""
-    cheap_path = "tests/backend/test_cheap.py"
-    middle_path = "tests/backend/test_middle.py"
-    pricey_path = "tests/backend/test_pricey.py"
-    file_costs = {
-        cheap_path: _cost(seconds=3.0, avg=0.1),
-        middle_path: _cost(seconds=4.0, avg=0.2),
-        pricey_path: _cost(seconds=6.0, avg=0.3),
-    }
-
-    # 故意倒序传入：结果只取决于成本，不取决于入参顺序。
-    within_budget, over_budget = tiers.split_by_budget(list(reversed(file_costs)), file_costs, 8.0)
-
-    assert within_budget == [cheap_path, middle_path]
-    assert over_budget == [pricey_path]
-
-
-def test_split_by_budget_skips_a_file_that_does_not_fit_and_keeps_trying() -> None:
-    """一个文件放不进剩余预算不等于后面的都放不进：更小的仍有机会入选。"""
-    first_path = "tests/backend/test_first.py"
-    too_big_path = "tests/backend/test_too_big.py"
-    small_path = "tests/backend/test_small.py"
-    file_costs = {
-        first_path: _cost(seconds=6.0, avg=0.1),
-        too_big_path: _cost(seconds=5.0, avg=0.2),
-        small_path: _cost(seconds=3.0, avg=0.3),
-    }
-
-    within_budget, over_budget = tiers.split_by_budget(list(file_costs), file_costs, 10.0)
-
-    assert within_budget == [first_path, small_path]
-    assert over_budget == [too_big_path]
-
-
-def test_split_by_budget_ranks_unmeasured_files_after_all_measured_ones(fake_repo: Path) -> None:
-    """没有基线的新文件排在所有有基线的文件之后——宁可让它进 CI，也不赌它便宜。"""
-    measured_path = "tests/backend/test_measured_heavy.py"
-    unmeasured_path = "tests/backend/test_unmeasured_new.py"
-    _write_repo_files(fake_repo, {unmeasured_path: _test_module_source(1)})
-    file_costs = {measured_path: _cost(seconds=4.0, avg=2.0)}
-
-    # 没基线的只有 1 条，估算 0.7s，比有基线那个的平均耗时 2.0s 还低：只按成本排序的话它会
-    # 插到前面。预算 4.5s 恰好容不下两者之和 4.7s，先排到的那个把另一个挤出去。
-    roomy_split = tiers.split_by_budget([unmeasured_path, measured_path], file_costs, 10.0)
-    tight_split = tiers.split_by_budget([unmeasured_path, measured_path], file_costs, 4.5)
-
-    assert roomy_split == ([measured_path, unmeasured_path], [])
-    assert tight_split == ([measured_path], [unmeasured_path])
-
-
-def test_split_by_budget_scales_unmeasured_cost_with_test_function_count(fake_repo: Path) -> None:
-    """没有基线的文件按测试函数个数估成本：大文件不能被当成只花 0.7s 就放进预算。"""
-    small_path = "tests/backend/test_small_new.py"
-    large_path = "tests/backend/test_large_new.py"
-    _write_repo_files(
-        fake_repo,
-        {small_path: _test_module_source(2), large_path: _test_module_source(20)},
-    )
-
-    within_budget, over_budget = tiers.split_by_budget([large_path, small_path], {}, 10.0)
-
-    assert within_budget == [small_path]
-    assert over_budget == [large_path]
-
-
-def test_unmeasured_estimate_counts_methods_and_async_but_not_commented_out_tests(
-    fake_repo: Path,
-) -> None:
-    """函数、类方法与 async 函数都算一条；被注释掉的 ``def test_`` 不算。"""
-    shapes_path = "tests/backend/test_shapes.py"
-    _write_repo_files(
-        fake_repo,
-        {
-            shapes_path: (
-                "def test_plain() -> None:\n    pass\n\n"
-                "async def test_async() -> None:\n    pass\n\n"
-                "class TestGroup:\n"
-                "    def test_method(self) -> None:\n        pass\n\n"
-                "    def helper(self) -> None:\n        pass\n\n"
-                "# def test_commented_out() -> None:\n"
-            )
-        },
-    )
-
-    # 正确数法是 3 条 = 2.1s。少数（漏掉方法或 async）会落在 2.0s 以内，多数（把注释里那条
-    # 也算上）是 2.8s 而超出 2.5s：两个预算夹住 (2.0, 2.5] 才能同时挡住两个方向的错数。
-    under_counting_probe = tiers.split_by_budget([shapes_path], {}, 2.0)
-    over_counting_probe = tiers.split_by_budget([shapes_path], {}, 2.5)
-
-    assert under_counting_probe == ([], [shapes_path])
-    assert over_counting_probe == ([shapes_path], [])
-
-
-def test_unmeasured_file_that_cannot_be_read_still_costs_one_test(fake_repo: Path) -> None:
-    """读不出源码的文件按 1 条估，而不是 0：缺失的数据不能被当成"免费"。"""
-    missing_path = "tests/backend/test_missing.py"
-
-    assert tiers.split_by_budget([missing_path], {}, 0.5) == ([], [missing_path])
-    assert tiers.split_by_budget([missing_path], {}, 1.0) == ([missing_path], [])
-
-
-def test_split_by_budget_with_nothing_to_run() -> None:
-    """没有候选文件时两份都为空。"""
-    assert tiers.split_by_budget([], {}, 10.0) == ([], [])
-
-
-def test_plan_charges_budget_only_for_tests_that_would_not_otherwise_run(
-    admin_router_repo: Path,
-) -> None:
-    """已在名单里或带 core 标记的映射项本来就会跑，不占补跑预算，也不能被报成"没跑"。"""
-    changed_tests, within_budget, over_budget, needs_full_run = tiers.working_tree_test_plan(10.0)
-
-    assert changed_tests == [_NEW_TEST]
-    # 便宜的 settings（2s）进预算；贵的 management（9s）再加 2s 就是 11s，超出 10s 被点名。
-    assert within_budget == [_SETTINGS_TEST]
-    assert over_budget == [_MANAGEMENT_TEST]
-    assert _QUOTA_TEST not in within_budget + over_budget
-    assert _FLAGS_TEST not in within_budget + over_budget
-    assert needs_full_run is False
-
-
-def test_plan_with_a_roomy_budget_runs_every_mapped_test(admin_router_repo: Path) -> None:
-    """预算够大时没有任何映射项被点名。"""
-    _changed_tests, within_budget, over_budget, _needs_full_run = tiers.working_tree_test_plan(
-        100.0
-    )
-
-    assert within_budget == [_SETTINGS_TEST, _MANAGEMENT_TEST]
-    assert over_budget == []
-
-
-def test_plan_keeps_mapping_when_the_change_also_hits_global_impact(
-    admin_router_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """改了 conftest 的同时改了路由：映射照旧给出，同时要求全量复核。"""
-    _write_repo_files(admin_router_repo, {"tests/conftest.py": ""})
-    _script_git_changes(monkeypatch, diff_against_head=[_ADMIN_ROUTER_SOURCE, "tests/conftest.py"])
-
-    _changed_tests, within_budget, _over_budget, needs_full_run = tiers.working_tree_test_plan(10.0)
-
-    assert within_budget == [_SETTINGS_TEST]
-    assert needs_full_run is True
-
-
-def test_plan_never_charges_a_changed_test_against_the_mapped_budget(
-    admin_router_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """刚改的测试一定要跑，不设预算：哪怕它很贵，也不进"超预算"清单。"""
-    _script_git_changes(monkeypatch, diff_against_head=[_ADMIN_ROUTER_SOURCE, _MANAGEMENT_TEST])
-
-    changed_tests, within_budget, over_budget, _needs_full_run = tiers.working_tree_test_plan(1.0)
-
-    assert changed_tests == [_MANAGEMENT_TEST]
-    assert within_budget == []
-    assert over_budget == [_SETTINGS_TEST]
-
-
-@pytest.mark.parametrize(
-    ("cli_flags", "expected_header_rules"),
-    [
-        pytest.param(
-            [],
-            (
-                f"单条平均 <= {tiers.DEFAULT_AVG_CAP_SECONDS}s",
-                f"取满 {tiers.DEFAULT_SERIAL_BUDGET_SECONDS}s 串行预算",
+            "tests/guards/test_migrations.py": "def test_m():\n    pass\n",
+            "tests/guards/test_alembic_rules.py": "def test_a():\n    pass\n",
+            "scripts/shared/testing/custom_tool.py": "VALUE = 1\n",
+            "tests/guards/shared/test_custom_tool.py": (
+                "from scripts.shared.testing.custom_tool import VALUE\n\n"
+                "def test_t():\n    pass\n"
             ),
-            id="defaults",
-        ),
-        pytest.param(
-            ["--budget", "13.5", "--avg-cap", "0.35"],
-            ("单条平均 <= 0.35s", "取满 13.5s 串行预算"),
-            id="flags-override-defaults",
-        ),
-    ],
-)
-def test_refresh_header_records_the_budget_and_cap_the_run_actually_used(
-    fake_repo: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    cli_flags: list[str],
-    expected_header_rules: tuple[str, str],
-) -> None:
-    """名单头部写本次刷新真正用的预算与均值上限，而不是模块默认值。
-
-    ``--budget`` / ``--avg-cap`` 只改这一次选择：头部若仍印默认值，评审者读到的"规则"
-    与名单的实际生成方式就对不上（``--budget 12`` 生成的名单头部却写着取满 16s）。
-    """
-    _script_git_changes(monkeypatch)
-    cheap_test_path = "tests/backend/test_cheap.py"
-    _write_repo_files(fake_repo, {cheap_test_path: _test_module_source(1)})
-    durations_report_path = _write_durations_report(fake_repo, {cheap_test_path: 0.10})
-
-    exit_code = tiers.main(
-        ["refresh", "--durations-output", str(durations_report_path), *cli_flags]
-    )
-
-    core_set_header = tiers.CORE_SET_PATH.read_text(encoding="utf-8")
-    assert exit_code == 0
-    for expected_rule in expected_header_rules:
-        assert expected_rule in core_set_header
-
-
-def test_pinned_file_is_charged_to_the_budget_before_the_cost_fill(fake_repo: Path) -> None:
-    """钉住的文件先占预算，剩下的预算才轮到便宜优先的填充，合计不得越过预算。
-
-    钉住不是免费通道：6s 的钉住文件（平均 0.9s，本该被均值上限挡掉）先占去 10s 里的 6s，
-    只剩 4s 给三个各 3s 的便宜文件，所以只放得进一个，总计 9s。若先填充、再把钉住的文件
-    追加进来，三个便宜文件先占 9s，总数就是 15s，早已越过预算。
-    """
-    cheap_test_paths = [f"tests/backend/test_cheap_{suffix}.py" for suffix in "abc"]
-    _write_repo_files(
-        fake_repo,
-        {
-            _PINNED_TEST: _CORE_MARKED_SOURCE + _test_module_source(1),
-            **{cheap_test_path: _test_module_source(1) for cheap_test_path in cheap_test_paths},
+            "hooks/shared/my_hook.sh": "#!/bin/sh\n",
+            "tests/guards/shared/test_my_hook.py": "def test_h():\n    pass\n",
         },
     )
-    file_costs = {
-        _PINNED_TEST: _cost(seconds=6.0, avg=0.9),
-        **{cheap_test_path: _cost(seconds=3.0, avg=0.1) for cheap_test_path in cheap_test_paths},
+
+    migration = tiers.classify_change_paths(["alembic/versions/0001_demo.py"], repo_root=root)
+    assert migration.mode == tiers.MODE_INCREMENTAL
+    assert set(migration.test_paths) == {
+        "tests/guards/test_migrations.py",
+        "tests/guards/test_alembic_rules.py",
     }
 
-    selected_files, core_stats = tiers.select_core_files(
-        file_costs, serial_budget_seconds=10.0, avg_cap_seconds=0.5
-    )
+    script = tiers.classify_change_paths(["scripts/shared/testing/custom_tool.py"], repo_root=root)
+    assert script.mode == tiers.MODE_INCREMENTAL
+    assert script.test_paths == ("tests/guards/shared/test_custom_tool.py",)
 
-    assert selected_files == sorted([_PINNED_TEST, cheap_test_paths[0]])
-    assert core_stats["serial_seconds"] == 9.0
-    assert core_stats["pinned_seconds"] == 6.0
-    assert core_stats["demoted_over_budget"] == cheap_test_paths[1:]
-    # 钉住的文件不是被"降级"的对象，哪怕它的平均耗时本来越过了上限。
-    assert core_stats["demoted_over_avg"] == []
+    hook_sh = tiers.classify_change_paths(["hooks/shared/my_hook.sh"], repo_root=root)
+    assert hook_sh.mode == tiers.MODE_INCREMENTAL
+    assert hook_sh.test_paths == ("tests/guards/shared/test_my_hook.py",)
 
 
-def test_pinned_files_may_fill_the_whole_budget_but_nothing_more(fake_repo: Path) -> None:
-    """钉住的合计恰好等于预算是允许的，只有超出才算错；此时再没有便宜文件挤得进来。"""
-    cheap_test_path = "tests/backend/test_cheap.py"
-    _write_repo_files(
-        fake_repo,
+def test_mkdocs_nav_only_exemption_uses_git_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """mkdocs.yml 仅 nav 变化免测，插件等结构变化判未知。"""
+    root = tmp_path.resolve()
+    base_config = "site_name: 示例\nnav:\n  - 首页: index.md\nplugins: [search]\n"
+    nav_config = "site_name: 示例\nnav:\n  - 主页: index.md\nplugins: [search]\n"
+    other_config = base_config.replace("search", "other")
+    _write_files(root, {"mkdocs.yml": nav_config})
+    monkeypatch.setattr(tiers, "_run_git", lambda *args, **kwargs: base_config)
+
+    assert tiers.classify_change_paths(["mkdocs.yml"], repo_root=root).mode == tiers.MODE_SKIP
+
+    (root / "mkdocs.yml").write_text(other_config, encoding="utf-8")
+    assert tiers.classify_change_paths(["mkdocs.yml"], repo_root=root).mode == tiers.MODE_FULL
+
+
+def _init_git_repo(repo_root: Path) -> None:
+    """初始化带基础 git 配置的临时仓库并提交当前文件。"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    for args in (
+        ("init", "--quiet"),
+        ("config", "user.name", "guard"),
+        ("config", "user.email", "guard@example.com"),
+        ("config", "commit.gpgsign", "false"),
+        ("add", "-A"),
+        ("commit", "--quiet", "--no-gpg-sign", "-m", "base"),
+    ):
+        subprocess.run(["git", *args], cwd=repo_root, env=env, check=True)
+
+
+def test_base_diff_preserves_deleted_and_renamed_old_paths(tmp_path: Path) -> None:
+    """真实 git 基线 diff 使用 --no-renames，保留删除与重命名旧路径并支持多提交。"""
+    root = tmp_path.resolve()
+    _write_files(
+        root,
         {
-            _PINNED_TEST: _CORE_MARKED_SOURCE + _test_module_source(1),
-            cheap_test_path: _test_module_source(1),
+            "src/pkgcore/base_unit.py": "def calc(v):\n    return v\n",
+            "tests/test_base.py": "from pkgcore.base_unit import calc\n",
         },
     )
-    file_costs = {
-        _PINNED_TEST: _cost(seconds=5.0, avg=0.9),
-        cheap_test_path: _cost(seconds=0.1, avg=0.1),
-    }
+    _init_git_repo(root)
+    base_sha = tiers._run_git(root, "rev-parse", "HEAD").strip()
 
-    selected_files, core_stats = tiers.select_core_files(
-        file_costs, serial_budget_seconds=5.0, avg_cap_seconds=0.5
+    (root / "src/pkgcore/base_unit.py").unlink()
+    _write_files(
+        root,
+        {
+            "src/pkgcore/renamed_unit.py": "def calc(v):\n    return v\n",
+            "docs/new_note.md": "note\n",
+        },
+    )
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "rename and add"], cwd=root, check=True)
+    subprocess.run(
+        ["git", "commit", "--quiet", "--allow-empty", "-m", "empty"], cwd=root, check=True
     )
 
-    assert selected_files == [_PINNED_TEST]
-    assert core_stats["demoted_over_budget"] == [cheap_test_path]
+    paths, error_message = tiers.collect_base_change_paths(base_sha, root)
+
+    assert error_message is None
+    assert "src/pkgcore/base_unit.py" in paths
+    assert "src/pkgcore/renamed_unit.py" in paths
+    assert "docs/new_note.md" in paths
 
 
-@pytest.mark.parametrize(
-    "extra_cli_flags",
-    [pytest.param([], id="write"), pytest.param(["--dry-run"], id="dry-run")],
-)
-def test_refresh_aborts_when_pinned_files_alone_exceed_the_budget(
-    fake_repo: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    extra_cli_flags: list[str],
+def test_missing_baseline_or_missing_origin_falls_back_to_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """钉住的文件合计就超预算时，刷新当场报错并点名，不写名单也不写基线。
+    """基线缺失且补拉失败时返回错误，CI 计划保守回退 full。"""
+    root = tmp_path.resolve()
+    _write_files(root, {"tests/test_ok.py": "def test_ok():\n    pass\n"})
+    _init_git_repo(root)
+    monkeypatch.setattr(tiers, "PROJECT_ROOT", root)
 
-    否则这份超预算的名单会被写进仓库，直到守卫 ``test_core_set_stays_inside_serial_budget``
-    在之后的某次提交才变红——那时人已经离开了做出"钉住"这个决定的上下文。预览（dry-run）
-    也要报同一个错，不然预览看着没事、真刷新才炸。
-    """
-    _script_git_changes(monkeypatch)
-    _write_repo_files(fake_repo, {_PINNED_TEST: _CORE_MARKED_SOURCE + _test_module_source(1)})
-    durations_report_path = _write_durations_report(fake_repo, {_PINNED_TEST: 6.0})
+    paths, error_message = tiers.collect_base_change_paths("0" * 40, root)
+    assert paths == [] and error_message is not None
 
+    missing_paths, missing_error = tiers.collect_base_change_paths("missing-base-ref", root)
+    assert missing_paths == [] and missing_error is not None
+
+    monkeypatch.setenv("CI_EVENT_NAME", "pull_request")
+    monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "missing-base-ref")
+    assert tiers.build_ci_plan(root).mode == tiers.MODE_FULL
+
+
+def test_nightly_should_run_truth_table() -> None:
+    """同 SHA 跳过，SHA 不同 / 无历史 / 空当前 SHA 均执行。"""
+    assert tiers.should_run_nightly("abc", "abc") is False
+    assert tiers.should_run_nightly("abc", "def") is True
+    assert tiers.should_run_nightly("abc", None) is True
+    assert tiers.should_run_nightly("", "abc") is True
+
+
+class _FakeGitHubApiHandler(BaseHTTPRequestHandler):
+    """按服务端上下文里的响应表回放 GitHub workflow runs REST 响应。"""
+
+    def do_GET(self) -> None:  # noqa: N802
+        config = self.server.response_config  # type: ignore[attr-defined]
+        self.server.request_count += 1  # type: ignore[attr-defined]
+        status_code = config.get("status", 200)
+        body = config.get("body", '{"workflow_runs": []}').encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+@pytest.fixture
+def github_api_server() -> Iterator[object]:
+    """启动本地真实 HTTP 服务模拟 GitHub REST 端点。"""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeGitHubApiHandler)
+    server.response_config = {"status": 200, "body": '{"workflow_runs": []}'}  # type: ignore[attr-defined]
+    server.request_count = 0  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_nightly_head_sha_decision_through_real_http_and_cli(
+    github_api_server: object, tmp_path: Path
+) -> None:
+    """用真实 HTTP 请求验证同 SHA 跳过、新 SHA/无历史/500 执行，及 CLI 输出与 GITHUB_OUTPUT。"""
+    host, port = github_api_server.server_address
+    api_url = f"http://{host}:{port}"
+    query = tiers.NightlyQuery(
+        api_url=api_url,
+        repository="owner/repo",
+        workflow_file="ci.yml",
+        branch="main",
+        token="local-test-token",
+        timeout_seconds=5.0,
+    )
+
+    github_api_server.response_config = {  # type: ignore[attr-defined]
+        "status": 200,
+        "body": json.dumps({"workflow_runs": [{"head_sha": "sha-one"}]}),
+    }
+    run_decision, run_reason = tiers.evaluate_nightly_decision(query, "sha-one", "schedule")
+    assert run_decision is False
+    assert "无新提交" in run_reason
+
+    run_decision, _ = tiers.evaluate_nightly_decision(query, "sha-two", "schedule")
+    assert run_decision is True
+
+    github_api_server.response_config = {  # type: ignore[attr-defined]
+        "status": 200,
+        "body": '{"workflow_runs": []}',
+    }
+    run_decision, _ = tiers.evaluate_nightly_decision(query, "sha-one", "schedule")
+    assert run_decision is True
+
+    github_api_server.response_config = {"status": 500, "body": '{"message": "boom"}'}  # type: ignore[attr-defined]
+    run_decision, _ = tiers.evaluate_nightly_decision(query, "sha-one", "schedule")
+    assert run_decision is True
+
+    before_count = github_api_server.request_count  # type: ignore[attr-defined]
+    run_decision, _ = tiers.evaluate_nightly_decision(query, "sha-one", "pull_request")
+    assert run_decision is True
+    assert github_api_server.request_count == before_count  # type: ignore[attr-defined]
+
+    github_api_server.response_config = {  # type: ignore[attr-defined]
+        "status": 200,
+        "body": json.dumps({"workflow_runs": [{"head_sha": "sha-same"}]}),
+    }
+    github_output = tmp_path / "github-output.txt"
+    github_output.touch()
+    summary_file = tmp_path / "summary.md"
+    summary_file.touch()
+    completed = subprocess.run(
+        [
+            "python3",
+            str(_SCRIPT_PATH),
+            "nightly-check",
+            "--event-name",
+            "schedule",
+            "--head-sha",
+            "sha-same",
+            "--branch",
+            "main",
+            "--workflow-file",
+            "ci.yml",
+            "--api-url",
+            api_url,
+            "--repository",
+            "owner/repo",
+        ],
+        env={
+            **os.environ,
+            "NIGHTLY_GITHUB_TOKEN": "local-test-token",
+            "GITHUB_OUTPUT": str(github_output),
+            "GITHUB_STEP_SUMMARY": str(summary_file),
+        },
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "should_run=false"
+    assert "should_run=false" in github_output.read_text(encoding="utf-8")
+    assert "跳过全量" in summary_file.read_text(encoding="utf-8")
+
+
+def test_ci_plan_cli_writes_mode_and_step_summary(
+    ast_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """CI 计划入口按事件类型选择增量/全量，并把测试与原因写入摘要与 GITHUB_OUTPUT。"""
+    _init_git_repo(ast_repo)
+    (ast_repo / "src/pkgcore/base_unit.py").write_text(
+        "def calc(value):\n    return value + 100\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "-A"], cwd=ast_repo, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "change base"], cwd=ast_repo, check=True)
+
+    json_file = tmp_path / "plan.json"
+    files_file = tmp_path / "files.txt"
+    summary_file = tmp_path / "summary.md"
+    github_output = tmp_path / "gh_out.txt"
+    github_output.touch()
+    monkeypatch.setenv("CI_EVENT_NAME", "pull_request")
+    monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "HEAD^1")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
+
+    monkeypatch.setattr(tiers, "PROJECT_ROOT", ast_repo)
     exit_code = tiers.main(
         [
-            "refresh",
-            "--durations-output",
-            str(durations_report_path),
-            "--budget",
-            "5",
-            *extra_cli_flags,
+            "ci-plan",
+            "--json-file",
+            str(json_file),
+            "--files-file",
+            str(files_file),
+            "--summary-file",
+            str(summary_file),
         ]
     )
 
-    captured_stderr = capsys.readouterr().err
-    assert exit_code == 1
-    assert _PINNED_TEST in captured_stderr
-    assert "6.00s" in captured_stderr
-    assert str(durations_report_path) in captured_stderr
-    assert not tiers.CORE_SET_PATH.exists()
-    assert not tiers.BASELINE_PATH.exists()
+    assert exit_code == 0
+    assert "mode=incremental" in github_output.read_text(encoding="utf-8")
+    files_lines = files_file.read_text(encoding="utf-8").splitlines()
+    assert "tests/flow/test_top_indirect.py" in files_lines
+    assert "tests/unit/test_base_direct.py" in files_lines
+    assert "tests/unrelated/test_unrelated_topic.py" not in files_lines
+    assert "AST" in summary_file.read_text(encoding="utf-8")
 
+    monkeypatch.setenv("CI_EVENT_NAME", "schedule")
+    selection = tiers.build_ci_plan(ast_repo)
+    assert selection.mode == tiers.MODE_FULL
 
-_MKDOCS_BASE = (
-    "site_name: 示例\n"
-    "markdown_extensions: [!!python/name:example.format '']\n"
-    "nav:\n  - 首页: index.md\n"
-    "plugins: [search]\n"
-)
-_MKDOCS_RENAMED = _MKDOCS_BASE.replace("首页", "主页")
+    monkeypatch.setenv("CI_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("CI_RUN_FULL_SUITE", "true")
+    assert tiers.build_ci_plan(ast_repo).mode == tiers.MODE_FULL
 
-
-@pytest.mark.parametrize(
-    ("current_config", "other_paths", "expected_tier"),
-    [
-        (_MKDOCS_RENAMED, [], "light"),
-        (
-            _MKDOCS_RENAMED.replace("plugins:", "  - 指南: guide.md\nplugins:"),
-            [_ADMIN_ROUTER_SOURCE],
-            "light",
-        ),
-        (_MKDOCS_RENAMED, ["uv.lock"], "full"),
-        (_MKDOCS_RENAMED, ["justfile"], "full"),
-        (_MKDOCS_RENAMED.replace("search", "other"), [], "full"),
-        (_MKDOCS_RENAMED.replace("example.format", "example.other"), [], "full"),
-        (_MKDOCS_BASE.replace("示例", "新站点"), [], "full"),
-        (_MKDOCS_RENAMED + "nav: [other.md]\n", [], "full"),
-        (_MKDOCS_RENAMED.replace("nav:", "other:"), [], "full"),
-        ("nav: invalid", [], "full"),
-        ("nav: [", [], "full"),
-    ],
-)
-def test_ci_only_exempts_isolated_mkdocs_navigation(
-    fake_repo: Path, current_config: str, other_paths: list[str], expected_tier: str
-) -> None:
-    """导航前后的构建配置和其他路径都要独立判定，未知结构回退全量。"""
-    _write_repo_files(fake_repo, {"mkdocs.yml": current_config})
-    with pytest.MonkeyPatch.context() as patches:
-        patches.setattr(tiers, "_run_git", lambda *args: _MKDOCS_BASE)
-        tier, _ = tiers.ci_test_tier(["mkdocs.yml", *other_paths])
-    assert tier == expected_tier
-
-
-def test_frontend_tier_requires_explicit_coverage(
-    fake_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """仅已接入专项验证的项目可使用第三档，混改和无效规则保留全量。"""
-    variable = "TEST_TIERS_FRONTEND_PATTERNS"
-    sources = ["frontend-public/app/home/page.tsx", "tests/web/home.no-auth.spec.ts"]
-    monkeypatch.delenv(variable, raising=False)
-    assert tiers.ci_test_tier(sources)[0] == "full"
-    monkeypatch.setenv(variable, "[")
-    assert tiers.ci_test_tier(sources)[0] == "full"
-    monkeypatch.setenv(variable, "frontend-public/app/.+[.]tsx\ntests/web/.+[.]no-auth[.]spec[.]ts")
-    assert tiers.ci_test_tier(sources)[0] == "frontend"
-    for extra in ("src/backend/api/example.py", "uv.lock", "unknown", "tests/web/login.spec.ts"):
-        assert tiers.ci_test_tier([*sources, extra])[0] == "full"
-    monkeypatch.setattr(tiers, "_run_git", lambda *args: _MKDOCS_BASE)
-    _write_repo_files(fake_repo, {"mkdocs.yml": _MKDOCS_RENAMED})
-    assert tiers.ci_test_tier([*sources, "mkdocs.yml"])[0] == "frontend"
-    _write_repo_files(fake_repo, {"mkdocs.yml": _MKDOCS_RENAMED.replace("search", "other")})
-    assert tiers.ci_test_tier([*sources, "mkdocs.yml"])[0] == "full"
-
-
-def test_nav_referenced_by_a_plugin_is_not_an_isolated_change(
-    fake_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """即使文本差异只在导航内部，也不能忽略通过别名改变的插件参数。"""
-    baseline = "nav: &pages [index.md]\nplugins: [{example: {pages: *pages}}]\n"
-    monkeypatch.setattr(tiers, "_run_git", lambda *args: baseline)
-    _write_repo_files(fake_repo, {"mkdocs.yml": baseline.replace("index.md", "other.md")})
-    assert tiers.ci_test_tier(["mkdocs.yml"])[0] == "full"
-
-
-def test_ci_tier_reads_real_pr_base_and_preserves_deleted_config(
-    fake_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """用两次临时提交复现干净的 PR 检出，再检查删除配置和丢失基线。"""
-    for git_variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
-        monkeypatch.delenv(git_variable, raising=False)
-    monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "HEAD^1")
-    tiers._run_git("init", "--quiet", check=True)
-    for config in (_MKDOCS_BASE, _MKDOCS_RENAMED):
-        _write_repo_files(fake_repo, {"mkdocs.yml": config, "docs/导航.md": config})
-        tiers._run_git("add", "mkdocs.yml", "docs", check=True)
-        tiers._run_git(
-            "-c",
-            "user.name=guard",
-            "-c",
-            "user.email=guard@example.com",
-            "commit",
-            "--no-gpg-sign",
-            "-m",
-            "docs",
-            check=True,
-        )
-    assert tiers.main(["ci-tier"]) == 0
-    captured = capsys.readouterr()
-    assert captured.out == "tier=light\n"
-    assert "仅修改导航" in captured.err
-
-    (fake_repo / "mkdocs.yml").unlink()
-    assert tiers.main(["ci-tier"]) == 0
-    assert capsys.readouterr().out == "tier=full\n"
-    monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "missing-base")
-    _write_repo_files(fake_repo, {"mkdocs.yml": _MKDOCS_RENAMED})
-    assert tiers.main(["ci-tier"]) == 0
-    assert capsys.readouterr().out == "tier=full\n"
-
-    monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "HEAD")
-    tiers._run_git("mv", "mkdocs.yml", "docs/config.md", check=True)
-    assert tiers.main(["ci-tier"]) == 0
-    assert capsys.readouterr().out == "tier=full\n"
-
-
-def test_base_ref_adds_committed_changes_for_a_clean_ci_checkout(
-    fake_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """CI 检出的工作区是干净的；设了基线后，已提交的改动也要算进来。"""
-    _write_repo_files(fake_repo, {"src/backend/api/foo_router.py": ""})
-    _script_git_changes(monkeypatch, diff_against_base=["src/backend/api/foo_router.py"])
-    # CI 的轻量档步骤本身就设了这个变量，先清掉才能验证"未设置"的口径。
-    monkeypatch.delenv(tiers.BASE_REF_ENV_VAR, raising=False)
-
-    assert tiers.changed_working_paths() == []
-    monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "HEAD^1")
-    assert tiers.changed_working_paths() == ["src/backend/api/foo_router.py"]
-
-
-@pytest.mark.parametrize(
-    ("change_paths", "expected_tier"),
-    [
-        ([], "light"),
-        (["src/backend/api/foo_router.py", "tests/backend/test_foo.py"], "light"),
-        (["src/backend/shared/config.py"], "full"),
-        (["uv.lock"], "full"),
-        (["justfile"], "full"),
-        (["scripts/shared/testing/test_tiers.py"], "full"),
-        (["alembic/versions/0001_init.py"], "full"),
-    ],
-)
-def test_ci_tier_falls_back_to_full_unless_every_change_maps_to_tests(
-    change_paths: list[str], expected_tier: str
-) -> None:
-    """除单独验证的导航改动外，轻量档只接受指定目录的非全局 Python 改动。"""
-    tier, _reasons = tiers.ci_test_tier(change_paths)
-    assert tier == expected_tier
-
-
-def test_flat_and_package_test_layouts(fake_repo: Path) -> None:
-    """根目录只匹配直属测试，非分层包也覆盖单元、集成及 CLI 测试。"""
-    paths = [
-        "tests/test_billing.py",
-        "tests/unit/test_billing.py",
-        "tests/integration/test_billing.py",
-        "tests/cli/test_billing.py",
-    ]
-    _write_repo_files(
-        fake_repo,
-        {name: _test_module_source(1) for name in [*paths, "tests/other/test_billing.py"]},
-    )
-    selected, _, _ = tiers.select_changed_tests(["src/package/billing.py"])
-    assert selected == sorted(paths)
-    selected, _, _ = tiers.select_changed_tests(["src/backend/core/billing.py"])
-    assert selected == [paths[0]]
+    monkeypatch.setenv("CI_RUN_FULL_SUITE", "false")
+    monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "missing-ref")
+    assert tiers.build_ci_plan(ast_repo).mode == tiers.MODE_FULL

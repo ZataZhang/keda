@@ -1364,60 +1364,48 @@ sync-template flags="":
     set -euo pipefail
     ./scripts/sync_template.sh {{flags}}
 
-# ── 测试分层：名单维护与预算门禁 ──────────────────────────────────────────────
+# ── AST 纯增量测试与全量成本棘轮 ─────────────────────────────────────────────
 
-# 按实测耗时重算本地核心档名单（tests/core_set.txt）与耗时基线
-# （.test_durations.json）。会跑一次全量本地档。
-# 用例变慢、名单超预算、或新增文件想让本地档看到时执行；生成物需一并提交。
-# --budget / --avg-cap 只管这一次刷新（名单头部会记下实际用的值）；守卫仍按
-# test_tiers.py 里的默认值判，所以它们只能收紧，放宽出来的名单会被守卫判红。
-# 要永久改预算，在项目和 CI 统一设置 JUST_CORE_BUDGET_SECONDS。
-# 钉住（pytest.mark.core）的文件先占预算；它们合计超出预算时刷新报错且不写盘，耗时报告
-# 留在报错里给出的临时路径上，撤掉标记后可直接用它重算，不必再跑一遍全量。
-# Usage:
-#   just test-core-refresh
-#   just test-core-refresh --dry-run          # 只看会怎么变，不写盘
-#   just test-core-refresh --budget 12        # 本次收紧串行预算（秒），默认 16
-test-core-refresh *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "{{justfile_directory()}}"
-    report_file="$(mktemp)"
-    echo "🔍 采集项目默认测试集耗时（tests/）..."
-    PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} ${JUST_FULL_TEST_FLAGS:-}" \
-        uv run pytest tests/ -q --no-header -p no:cacheprovider --durations=0 \
-        | tee "$report_file"
-    uv run python scripts/shared/testing/test_tiers.py refresh \
-        --durations-output "$report_file" {{args}}
-    rm -f "$report_file"
-
-# 只跑与当前工作区变更相关的测试：src/backend/<layer> 的改动按层映射到 tests/<layer>
-# 并做名词根匹配，改动的测试文件本身直接入选，且**不设预算**。用于验掉 `just test`
-# 结尾点名的、超出补跑预算没跑的相关文件，或核心档覆盖不到的定点回归；它不写
-# just test 标记，提交前仍需 `just test`。
+# 只跑与当前工作区变更相关的测试：与 `just test` 共用 test_tiers.py 的 AST 反向依赖
+# 选集内核（不设预算、不做核心名单回退、不写 just test 提交标记）。明确免测改动打印
+# 跳过原因并退出 0；未知影响打印未覆盖路径并提示 `just test all`（退出码 2）。
 # Usage:
 #   just test-changed
 test-changed:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{justfile_directory()}}"
-    selected_output="$(uv run python scripts/shared/testing/test_tiers.py changed --fallback-core)"
-    if [ -z "$selected_output" ]; then
-        echo "没有映射到相关测试，改跑 just test 或 just test all。"
+    plan_tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "$plan_tmp_dir"' EXIT
+    plan_mode="$(uv run --no-sync python scripts/shared/testing/test_tiers.py local-plan \
+        --json-file "$plan_tmp_dir/plan.json" \
+        --files-file "$plan_tmp_dir/files.txt" \
+        --summary-file "$plan_tmp_dir/summary.md")"
+    cat "$plan_tmp_dir/summary.md"
+    if [ "$plan_mode" = "full" ]; then
+        echo "ERROR: 影响范围无法收窄，无法给出窄增量列表；just test 将本地跑守卫兜底、远程 CI 跑全量，如需本地全量请执行 just test all。" >&2
+        exit 2
+    fi
+    if [ "$plan_mode" = "skip" ]; then
+        echo "ℹ️  本次改动无需运行 Python 测试（just test-changed 不写提交标记）。"
         exit 0
     fi
-    # 选择器用空格连接路径，空输出已在上面处理，无需再对数组判空。
-    read -r -a selected_paths <<< "$selected_output"
-    echo "🔍 变更相关测试：${#selected_paths[@]} 个路径"
-    PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} ${JUST_FULL_TEST_FLAGS:-}" \
-        uv run pytest "${selected_paths[@]}" -q --no-header -p no:cacheprovider
-
-# 打印最慢测试文件与本地档成员，辅助「哪些用例该退出本地档」的判断。
-# Usage:
-#   just test-tier-report
-#   just test-tier-report 40
-test-tier-report top="15":
-    cd "{{justfile_directory()}}" && uv run python scripts/shared/testing/test_tiers.py report --top {{top}}
+    selected_tests=()
+    while IFS= read -r test_path; do
+        [ -n "$test_path" ] && selected_tests+=("$test_path")
+    done < "$plan_tmp_dir/files.txt"
+    if [ "${#selected_tests[@]}" -eq 0 ]; then
+        echo "ERROR: 增量模式未选出任何测试文件，拒绝空参数运行 pytest 全目录。" >&2
+        exit 2
+    fi
+    if [ -n "${JUST_LOCAL_TEST_FLAGS+x}" ]; then
+        read -r -a local_test_flags <<< "$JUST_LOCAL_TEST_FLAGS"
+    else
+        local_test_flags=(--no-header -p no:cacheprovider)
+    fi
+    echo "🔍 变更相关测试：${#selected_tests[@]} 个文件（单次 pytest 批次）"
+    uv run pytest "${selected_tests[@]}" -q -m "not slow and not real_api and not redis" \
+        ${local_test_flags[@]+"${local_test_flags[@]}"}
 
 # 从 JUnit 汇总全量档耗时与用例数。本地只报告，CI 通过 --enforce-seconds 检查耗时。
 # Usage:
@@ -1445,14 +1433,14 @@ test-debt top="12":
     cd "{{justfile_directory()}}" && uv run python scripts/shared/testing/test_debt_report.py --top {{top}}
 
 # Run tests after `just lint --full` (usage: just test [local|all|real])
-#   just test        - Run local tests (no API keys needed; skip if code unchanged)
-#   just test all    - Run all tests
+#   just test        - Run AST incremental tests for working tree changes (or skip if exempt)
+#   just test all    - Run all tests (-m '' including slow / real_api / redis)
 #   just test real   - Run tests requiring API keys
 #
-# On a warm working tree both the lint and test fast-path flags short-circuit
-# their respective stages; that is what keeps `just test` under 30 seconds in
-# steady-state local development. The fast path is only consulted when the
-# flag file's branch, HEAD and effective tree all still match.
+# Local `just test` shares the test_tiers.py AST selection kernel with CI. Its warm flag
+# (.last_tested_commit) binds branch, HEAD, effective test tree and policy version on line 4;
+# unknown-impact changes run local guard fallback when tests/guards/ exists, or exit 2 with a
+# `just test all` prompt and never write the flag.
 test type="local": _check-completion
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1464,17 +1452,39 @@ test type="local": _check-completion
     branch_name="$(quality_branch_name)"
     head_hash="$(quality_head_hash)"
     test_tree="$(quality_effective_tree working test)"
+    policy_version="$(uv run --no-sync python scripts/shared/testing/test_tiers.py policy-version)"
 
-    # CI forces a full run so flag files from a previous host/job never
-    # mask regressions; local development still benefits from the warm path.
+    # CI disables warm fast-path flags; local development keeps them for unchanged trees.
     is_ci=0
     if [ -n "${CI:-}" ]; then
         is_ci=1
     fi
 
-    if [ "$is_ci" -eq 0 ] && [ "{{type}}" = "local" ] && quality_flag_matches "$flag_file" "$branch_name" "$head_hash" "$test_tree"; then
-        echo "✅ just test flag valid: $branch_name @ ${head_hash:0:8} (tree: ${test_tree:0:8}); skipping tests."
+    if [ "$is_ci" -eq 0 ] && [ "{{type}}" = "local" ] \
+        && quality_flag_matches "$flag_file" "$branch_name" "$head_hash" "$test_tree" \
+        && [ "$(sed -n '4p' "$flag_file")" = "$policy_version" ]; then
+        echo "✅ just test flag valid: $branch_name @ ${head_hash:0:8} (tree: ${test_tree:0:8}, policy: $policy_version); skipping tests."
         exit 0
+    fi
+
+    # 本地档先算一次 AST 计划：未知影响不回退固定核心名单也不强跑全量，
+    # 若仓库存在 tests/guards/ 守卫测试则本地跑守卫兜底、全量交由远程 CI；
+    # 仅在连守卫测试都不存在（files.txt 为空）时提示 `just test all` 并退出 2。
+    plan_tmp_dir=""
+    plan_mode="incremental"
+    if [ "{{type}}" = "local" ]; then
+        plan_tmp_dir="$(mktemp -d)"
+        trap 'rm -rf "$plan_tmp_dir"' EXIT
+        plan_mode="$(uv run --no-sync python scripts/shared/testing/test_tiers.py local-plan \
+            --json-file "$plan_tmp_dir/plan.json" \
+            --files-file "$plan_tmp_dir/files.txt" \
+            --summary-file "$plan_tmp_dir/summary.md")"
+        cat "$plan_tmp_dir/summary.md"
+        if [ "$plan_mode" = "full" ] && [ ! -s "$plan_tmp_dir/files.txt" ]; then
+            echo "ERROR: 影响范围无法收窄且当前仓库无 tests/guards/ 守卫测试，本地不隐式回退固定核心名单。" >&2
+            echo "       请执行 just test all 运行全量；通过后本入口才会写入有效提交标记。" >&2
+            exit 2
+        fi
     fi
 
     # `just test` has no watchdog of its own, and its real failure mode is the
@@ -1597,26 +1607,29 @@ test type="local": _check-completion
             echo "ℹ️  No real_api tests collected; treating as success."
             pytest_exit_code=0
         fi
+    elif [ "$plan_mode" = "skip" ]; then
+        echo "ℹ️  本次改动无需运行 Python 测试；lint 已通过，将写入带原因的提交标记。"
     else
-        # Local mode relies on pytest.ini addopts to exclude slow/real_api/redis
-        # markers and to enable pytest-xdist parallel execution.
-        # 本地档测试目标。默认全量 `tests/`（靠 pytest.ini 的 addopts 排除
-        # slow/real_api/redis 并开 xdist）。测试套件规模差异极大——同一个默认值
-        # 在一个仓 19 秒、在另一个仓 45 分钟以上,而 check-test-flag 是提交硬门禁,
-        # 所以必须可按项目收窄。项目在自己的 .env / shell 里设
-        # `JUST_LOCAL_TEST_TARGET=tests/core` 即可,全量覆盖仍由 CI 与
-        # `just test full` 承担。用环境变量而非 just 变量:`import` 进来的变量
-        # 不允许被导入方重定义（just 1.53 报 "multiple definitions"）。
-        local_test_target="${JUST_LOCAL_TEST_TARGET:-tests/}"
+        selected_tests=()
+        while IFS= read -r test_path; do
+            [ -n "$test_path" ] && selected_tests+=("$test_path")
+        done < "$plan_tmp_dir/files.txt"
+        if [ "${#selected_tests[@]}" -eq 0 ]; then
+            echo "ERROR: 增量模式未选出任何测试文件，拒绝空参数落入 pytest 全目录。" >&2
+            exit 2
+        fi
+        if [ "$plan_mode" = "full" ]; then
+            echo "⚠️  影响范围无法收窄，本地不跑全量也不回退固定核心名单；本次运行 ${#selected_tests[@]} 个守卫测试兜底，全量交由远程 CI（如需本地全量请执行 just test all）。"
+            plan_mode="guards-fallback"
+        else
+            echo "🔍 本地 AST 增量测试：单次 pytest 执行 ${#selected_tests[@]} 个关联测试文件"
+        fi
         "${with_timeout[@]}" "$pytest_timeout_seconds" \
-            uv run pytest "$local_test_target" "$pytest_verbosity_flag" \
+            uv run pytest "${selected_tests[@]}" "$pytest_verbosity_flag" \
+            -m "not slow and not real_api and not redis" \
             ${local_test_flags[@]+"${local_test_flags[@]}"} || pytest_exit_code=$?
-        if [ -d packages/oidc-client/tests ]; then
-            echo "🔍 Running local OIDC package tests..."
-            "${with_timeout[@]}" "$pytest_timeout_seconds" \
-                uv run pytest packages/oidc-client/tests "$pytest_verbosity_flag" \
-                -n0 -p no:cacheprovider \
-                -m 'not slow and not real_api and not redis' || pytest_exit_code=$?
+        if [ "$pytest_exit_code" -eq 5 ]; then
+            echo "ERROR: 选中的关联测试文件意外收集到 0 条用例，按测试失败处理。" >&2
         fi
     fi
 
@@ -1624,28 +1637,32 @@ test type="local": _check-completion
         exit "$pytest_exit_code"
     fi
 
-    # 只复用本地默认范围的成功测试。缓存失败不得影响测试结果或提交标记。
-    if [ "$is_ci" -eq 0 ] && [ "{{type}}" = local ] && [ "${local_test_target:-}" = tests/ ] \
+    # testmon 预热快照只从全量成功结果发布，避免用增量局部结果污染全量快照。
+    if [ "$is_ci" -eq 0 ] && [ "{{type}}" = all ] \
         && [ -f .testmondata ] && [ -f scripts/shared/worktree/testmon_seed.py ]; then
         uv run --no-sync python scripts/shared/worktree/testmon_seed.py publish \
             || echo "⚠️ 更新 testmon 预热快照失败，下次建工作树时可能需要重新采集。"
     fi
 
-    # Write flag after tests pass, binding branch, HEAD and effective tree.
-    # Effective tree includes only files that may enter test/lint, excluding
-    # docs, images and other unrelated types so .md edits don't trigger retest.
+    # Write flag after tests pass (or explicit exempt skip with lint green), binding
+    # branch, HEAD, effective test tree, policy version (line 4) and run mode (line 5).
+    # `just test all` / `just test real` 不走 local-plan，必须单独写入真实模式，
+    # 避免全量通过后第 5 行仍停留在默认的 incremental。
+    if [ "{{type}}" = "all" ]; then
+        plan_mode="full"
+    elif [ "{{type}}" = "real" ]; then
+        plan_mode="real"
+    fi
     branch_name="$(quality_branch_name)"
     head_hash="$(quality_head_hash)"
     test_tree="$(quality_effective_tree working test)"
     quality_write_flag "$git_dir/.last_tested_commit" "$branch_name" "$head_hash" "$test_tree"
+    printf '%s\n%s\n' "$policy_version" "$plan_mode" >> "$flag_file"
     if [ -z "$lint_tree_after_lint" ]; then
-        # Lint fast path was taken; recompute the lint tree now so the flag
-        # points at the same hash we matched against, otherwise the next
-        # `just lint --full` would no longer short-circuit.
         lint_tree_after_lint="$(quality_effective_tree working lint)"
     fi
     quality_write_flag "$git_dir/.last_linted_commit" "$branch_name" "$head_hash" "$lint_tree_after_lint"
-    echo "✅ just test flag updated: $branch_name @ $head_hash"
+    echo "✅ just test flag updated: $branch_name @ $head_hash (policy: $policy_version, mode: $plan_mode)"
     echo "✅ just lint --full flag updated: $branch_name @ $head_hash"
 
 
