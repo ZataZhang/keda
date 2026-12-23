@@ -82,11 +82,13 @@
 ## Python Test Workflow
 
 需要本地验证的普通代码交付或提交场景，Agent 默认可以直接运行 `just test`，无需先询问用户。
-它基于 `scripts/shared/testing/test_tiers.py` 的 AST 反向依赖图对工作区改动做纯增量选测，
-单次 pytest 批次执行关联测试文件；明确免测改动（文档、图片、仅改 `mkdocs.yml` 顶层导航、前端专项）
-跳过 Python 测试；工具链/工作流/脚本配置映射到 `tests/guards/`；未知影响在本地跑 `tests/guards/` 守卫兜底、
-全量交给远程 CI（或手动 `just test all`）。常规交付无需在本机重复运行全量测试：PR 与 `main` 推送走 AST
-增量，未知影响与每日按需 Nightly 兜底全量（见下方「CI：PR 与 main 常规推送纯增量及按需 Nightly」）。
+本机 `just test` 运行 lint 和项目快速档。通过 `JUST_LOCAL_TEST_MODULE=scripts.shared.testing.local_core`
+选择 `tests/core_set.txt` 中的核心文件及工作区新增或修改的 `tests/**/test_*.py`，包含暂存、
+未暂存和未跟踪的测试，排除已删除文件。只改源码、配置或文档时仍跑核心文件。差异读取失败、
+核心清单缺失或无效时终止。通过标记绑定实际清单摘要，防止复用旧选集的结果。
+
+快速档可能漏掉间接影响。涉及共享模块或子进程时按需运行专项验证，`just test-changed` 可在本地
+按 AST 展开影响范围。PR 和主干推送继续完整执行 AST 增量计划，未知影响及按需 Nightly 跑全量。
 
 这项默认许可只覆盖 `just test` 本地档。`just test all` 是显式的本地全量诊断命令，
 仅在用户要求或排查本地/全量测试问题时运行，不作为常规交付的本地门槛。它运行 `tests/`
@@ -94,17 +96,20 @@
 CI 的 `ci.yml` 与手动触发的归档 workflow `cd.yml` 都会运行测试，因而应在测试前安装同一版本的 `just`：
 部分 guard test 会启动真实 Justfile recipe，仅有 Python 依赖的 runner 环境无法运行这些用例。
 
+`just test` 的项目快速档与 `just test-changed` 的 AST 增量档都使用 `--no-testmon`。当前的 `-m` 过滤已让
+testmon 停止选测，关闭额外采集不会改变标记范围。直接运行 `uv run pytest` 仍使用项目默认配置。
+
+AST 对类型导入的处理仅限于模块顶层连续导入区明确从 `typing` 导入 `TYPE_CHECKING` 后，忽略紧接的
+`if TYPE_CHECKING:` 正分支里的直接导入。保留 `else`、延迟导入与绑定不明的路径。
+变更源码无法映射时，`just test-changed` 会返回 2，远程 CI 回退全量。本地 `just test` 仍跑快速档。
+
 ### 迭代时的快速回归
 
-可用 `just test-core` 快速检查 CLI 退出码、模型预设、工作流选择和调用追踪。它读取
-`tests/core_set.txt`，并合并 `test_tiers.build_local_plan()` 计算出的 AST 增量关联测试文件。
-
-快速档用 `--no-testmon` 直接运行所选文件，避免二次筛选，不写 lint 或测试通过标记。
-普通交付仍用 `just test` 和相关专项验证。共享脚本、子进程入口和前端改动还需单独验证。
+`just test-core` 使用与本地 `just test` 相同的名单和标记过滤，跳过 lint，不写提交标记。
 
 优先使用仓库现有命令：
 
-- `just test`（本地 AST 纯增量测试）
+- `just test`（本地 lint 和快速档）
 - `just test-changed`（只跑工作区改动关联的 AST 增量测试，不写提交标记）
 - `uv run pytest ...`
 
@@ -140,6 +145,17 @@ PR 与 `main` 常规推送共用 `scripts/shared/testing/test_tiers.py` 的 AST 
   `head_sha`：相同则跳过下游重 job，不同/无历史/API 失败则执行全量。
 - `main` 推送、按需 Nightly 或手动 `workflow_dispatch` 失败时，`report-main-failure`（`always() && failure()`）
   自动创建或追加「main CI 失败」Issue。看到它就修复或 revert 引入问题的 PR，不要在红的 main 上继续叠改动。
+
+### CI 测试统计
+
+在 `Validate Template` 的运行摘要中，计划内全量与未知影响回退分开展示。增量和全量都用
+pytest 的 JUnit 报告记录实际用例数（含跳过）和测试耗时。增量另列选中文件数与用例数占
+主干全量的比例。该比例仅描述测试规模，判断提速时应对照同一提交的两次运行，分别查看
+pytest 步骤和整个工作流的耗时。
+
+仅当 `main` 推送或 Nightly 的全量校验任务成功时才保存用例数基线。增量只读基线，
+首次运行或缓存不可用时仍展示本次结果。统计失败不阻断 CI，pytest 失败仍会使任务失败。
+本项目不启用模板的墙钟预算门禁。
 
 ## 验证失败后的修复顺序
 
@@ -276,7 +292,7 @@ tests/playwright-e2e/test-results/2026-07-02T11-31-08/
 
 HTML 报告仍固定在 `tests/playwright-e2e/playwright-report/`，可用 `just e2e-report` 打开。
 
-`just test`（local 档）会先读 `.last_tested_commit` 与 `.last_linted_commit` 两个本地通过标记：test 标记同时校验前三行（分支、HEAD、有效 test tree）与第 4 行选集策略版本（当前 `ast-incremental-v2`），命中时直接跳过 pytest；lint 标记命中时跳过 lint 前置。当 `just test` 真正运行测试并通过（或明确免测且 lint 通过）后，会同时刷新 test（含第 4 行策略版本与第 5 行运行模式 `incremental`/`skip`/`guards-fallback`/`full`/`real`）与 full lint 标记。本地调用默认使用 `pytest -q` 以压低启动/格式化开销，CI 环境（`CI` 非空）下回退到 `-v` 以保留每条用例的结果输出。CI 环境同时禁用这两条快路径，避免跨 job/host 的 flag 文件泄漏掩盖回归。提交门禁仍会检查 `just test` 标记。
+`just test`（local 档）会先读 `.last_tested_commit` 与 `.last_linted_commit` 两个本地通过标记：test 标记同时校验前三行（分支、HEAD、有效 test tree）与第 4 行选集策略版本（基础版本 `ast-incremental-v3`，项目快速档另绑定模块名和清单摘要），命中时直接跳过 pytest；lint 标记命中时跳过 lint 前置。当 `just test` 真正运行测试并通过（或明确免测且 lint 通过）后，会同时刷新 test（含第 4 行策略版本与第 5 行运行模式 `incremental`/`skip`/`guards-fallback`/`full`/`real`）与 full lint 标记。本地调用默认使用 `pytest -q` 以压低启动/格式化开销，CI 环境（`CI` 非空）下回退到 `-v` 以保留每条用例的结果输出。CI 环境同时禁用这两条快路径，避免跨 job/host 的 flag 文件泄漏掩盖回归。提交门禁仍会检查 `just test` 标记。
 
 交付前建议：
 

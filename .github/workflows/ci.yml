@@ -305,6 +305,15 @@ jobs:
             --files-file "$RUNNER_TEMP/ci-test-files.txt" \
             --summary-file "$RUNNER_TEMP/ci-test-summary.md"
 
+      - name: Restore main test count
+        if: steps.test_tier.outputs.mode == 'full' || steps.test_tier.outputs.mode == 'incremental'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ci-full-test-count
+          key: full-test-count-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: full-test-count-v1-
+
       # timeout-minutes 与 --timeout=120 既是防护也是取证路径：
       # pytest-timeout 在单测挂住时以 traceback 失败并点名，日志正常落盘。
       - name: Run incremental test suite
@@ -324,6 +333,7 @@ jobs:
           printf '  %s\n' "${selected_tests[@]}"
           uv run pytest "${selected_tests[@]}" -v --no-testmon \
             -m "not slow and not real_api and not redis" \
+            --junit-xml="$RUNNER_TEMP/ci-tests.xml" \
             --durations=25 --timeout=120 2>&1 | tee /tmp/pytest.log
 
       - name: Run full test suite
@@ -333,7 +343,23 @@ jobs:
           set -o pipefail
           uv run pytest tests/ -v --no-testmon \
             -m "not slow and not real_api and not redis" \
+            --junit-xml="$RUNNER_TEMP/ci-tests.xml" \
             --durations=25 --timeout=120 2>&1 | tee /tmp/pytest.log
+
+      - name: Report Python test results
+        id: test_report
+        # 测试失败时也展示已有报告。统计失败不改变 pytest 结论。
+        if: ${{ !cancelled() && (steps.test_tier.outputs.mode == 'incremental' || steps.test_tier.outputs.mode == 'full') }}
+        continue-on-error: true
+        env:
+          TEST_COUNT_CACHE: ${{ runner.temp }}/ci-full-test-count
+          TEST_MODE: ${{ steps.test_tier.outputs.mode }}
+        run: |
+          report_args=(--junit-xml "$RUNNER_TEMP/ci-tests.xml")
+          if [ "$TEST_MODE" = "incremental" ]; then
+            report_args+=(--incremental-plan "$RUNNER_TEMP/ci-test-plan.json")
+          fi
+          python scripts/shared/testing/check_test_budget.py "${report_args[@]}"
 
       # if: always() 在取消时也会执行，而 artifact 的上传不依赖 job 日志是否落盘。
       # 这是四次尝试后唯一还没被证伪的取证路径：step 超时归 runner 管（runner 卡死
@@ -399,6 +425,17 @@ jobs:
             --jq '.artifacts[] | select(.expired==false) | select(.name | startswith("template-release-")) | "\(.created_at)\t\(.id)"' \
             | sort -r | tail -n +4 | cut -f2 \
             | xargs -r -I{} gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/{}"
+
+      - name: Save main test count
+        if: >-
+          success() && steps.test_tier.outputs.mode == 'full' &&
+          steps.test_report.outcome == 'success' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'schedule')
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ci-full-test-count
+          key: full-test-count-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   report-main-failure:
     name: Report main CI failure
