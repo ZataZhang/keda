@@ -43,19 +43,19 @@
 
 ### Interpretation (解读回显)
 
-我的理解是，新建目标时优先用验证过的原生能力，其次在原会话托管续做。如果出现“原生助手自报完成但没有文件，纠正后仍然缺件”，可直接用最后一行的结果判断是否符合预期。
+我的理解是，自动选择时先核对硬性轮数预算，仅在原生能严格限轮时优先原生，否则使用已验证的同会话托管。如果出现“运行上限为一轮且首轮缺件，另以显式 native 对照”，可直接用最后一行的结果判断是否符合预期。
 
 | 验证方式 | 输入 / 操作 | 期望观察到的结果 |
 | --- | --- | --- |
 | 👀 人审 + 自动验证 | 让已验证的非 Codex 助手先报计划再补周报 | 在同一次激活、同一会话内补齐文件，成功后下游只执行一次 |
-| 🤖 自动验证 | 原生目标和托管续传都可用，首轮只有进度 | 仅原生驱动继续，托管追加次数为零 |
+| 🤖 自动验证 | Codex 原生无法保证限轮，auto 与省略策略时首轮只有进度 | 仅托管在原会话补件，最多两轮完成，成功后继一次 |
 | 🤖 自动验证 | 执行器只声明支持续传，未通过实测 | 启动前说明缺哪项能力，调用次数为零 |
 | 🤖 自动验证 | 未设置目标，助手只报告进度 | 保留原有单次调用，自动追加次数为零 |
-| 🤖 自动验证 | 原生助手自报完成但没有文件，纠正后仍然缺件 | 最多追加一次纠正，记录缺件，不进入成功分支 |
+| 🤖 自动验证 | 运行上限为一轮且首轮缺件，另以显式 native 对照 | 托管仅启动一轮，记录缺件且无成功后继；无法保证限轮的 native 在首次调用前拒绝 |
 
 **我默默定了这些**
 
-- 新建目标时优先用验证过的原生能力，其次在原会话托管续做。
+- 自动选择时先核对硬性轮数预算，仅在原生能严格限轮时优先原生，否则使用已验证的同会话托管。
 - 原会话可以复用已读材料。只声明支持续传无法证明上下文、权限和计量都能保留。
 
 **我理解为不做**
@@ -78,7 +78,7 @@
 
 **请确认：** 是否采用以下推荐方案？
 
-- [ ] 新建目标时优先用验证过的原生能力，其次在原会话托管续做（推荐）
+- [ ] 自动选择时先核对硬性轮数预算，仅在原生能严格限轮时优先原生，否则使用已验证的同会话托管（推荐）
 - [ ] 只允许原生目标
 
 **验收：** 让已验证的非 Codex 助手先报计划再补周报，确认在同一次激活、同一会话内补齐文件，成功后下游只执行一次。
@@ -101,7 +101,7 @@
 
 ## 5. Repository Context And Architecture Fit
 
-`WorkflowGoal` 限定 objective 1–8000 字符、expected_outputs 与 checks 各最多 32 项且合计至少一项、max_turns 默认 4 上限 20、token_budget 默认 90000 上限 1000000。Codex 0.179.0 标准 run 的原生与托管路径、dsh 0.2.2-rc.5 标准 run 的托管路径已通过本次实测；`agent_spec.py` 的 supports_resume 和命令模板本身只给出未验证候选。沿用独立工作流的上下文与工作树。
+`WorkflowGoal` 限定 objective 1–8000 字符、expected_outputs 与 checks 各最多 32 项且合计至少一项、max_turns 默认 4 上限 20、token_budget 默认 90000 上限 1000000。Codex 0.179.0 标准 run 的托管路径、dsh 0.2.2-rc.5 标准 run 的托管路径已通过本次实测；`agent_spec.py` 的 supports_resume 和命令模板本身只给出未验证候选。沿用独立工作流的上下文与工作树。
 
 参考[相关既有设计](../archive/P1-FEAT-20261209-101200-standalone-workflows-and-command-nodes.md)与[共同契约](../workflow-agent-plan.md)。API 只调用 Core，Core 负责状态判断，Engine 适配工具，Infrastructure 承担协议与持久化。No frontend impact。本项仅交付执行或接口行为。Console 展示由 06 负责，frontend-admin 不变。
 
@@ -109,7 +109,7 @@
 
 ### Recommended Approach
 
-新建目标时优先用验证过的原生能力，其次在原会话托管续做。放弃“只允许原生目标”。原会话可以复用已读材料。只声明支持续传无法证明上下文、权限和计量都能保留。
+自动选择时先核对硬性轮数预算，仅在原生能严格限轮时优先原生，否则使用已验证的同会话托管。放弃“只允许原生目标”。原会话可以复用已读材料。只声明支持续传无法证明上下文、权限和计量都能保留。
 
 ### Proposed Solution Summary (实现机制)
 
@@ -125,7 +125,7 @@
 
 先用首轮就交付文件的真实样本，确认成功后没有第二轮调用。原生工具明确给出目标完成事件，托管工具正常退出并空闲，两者均需证据通过。
 
-1. 在 `WorkflowCapabilityAdapter.prepare` 解析最终配置后读取能力快照。每项含状态 verified / unsupported / unknown、版本范围、依据与原因。原生需要目标事件、可停、可计量，托管需要同会话续传、可停、可计量。版本漂移重新核对，显式策略不可用就拒绝。Claude Code 2.1.317 因 OAuth 过期继续标未知；Codex 0.179.0 原生与托管、dsh 0.2.2-rc.5 托管已通过真实门槛。没有实测声明的执行器标 unknown，已声明候选的配置漂移标 unsupported。
+1. 在 `WorkflowCapabilityAdapter.prepare` 解析最终配置后读取能力快照。每项含状态 verified / unsupported / unknown、版本范围、依据与原因。原生需要目标事件、可停、可计量且续轮前能强制执行轮数上限，托管需要同会话续传、可停、可计量。版本漂移重新核对，显式策略不可用就拒绝。Claude Code 2.1.317 因 OAuth 过期继续标未知；Codex 0.179.0 原生缺少硬性限轮，Codex 与 dsh 0.2.2-rc.5 托管可参与选择。没有实测声明的执行器标 unknown，已声明候选的配置漂移标 unsupported。
 2. 复用 `agent.lifecycle`、`build_agent_invocation`、工作树与提交边界。新定义允许 `goal.checks` 与旧文件列表合并，至少一条硬条件。调用前冻结基线和预算。调用后端口返回 session、turn、终止类型和可用用量，Core 决策，适配器不另跑外层循环。
 3. 原生观察空闲与完成事件，活跃时不得注入第二次续传。原生宣告完成但缺件时仅允许在原线程纠正一次，计入总轮次。托管通过 `resumed_session_id` 指定原会话，仅送缺口和剩余量。返回的身份不符、断连或活动状态不清按 05 待核对。检查通过且驱动静止才提交结果。
 4. 持久化 `outputs.goal` 的请求策略、实际驱动、选择依据、轮次、检查结论、停止原因和脱敏的会话引用。复用 05 的计数和取消，节点 retry_budget 为零。内部自动续传不依赖 03 的人工入口。
@@ -247,10 +247,10 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
   expected_fail: 对照组无法满足正向验收，报告需定位差异。对同一输入关闭 Goal，首轮只报计划，应缺少交付文件
   presentation: tasks/evidence/P1-FEAT-20261221-172830-workflow-agent-goal/rv-1-review.txt
 - id: rv-2
-  behavior: 原生目标和托管续传都可用，首轮只有进度
+  behavior: Codex 原生无法保证限轮，auto 与省略策略时首轮只有进度
   reviewer: verifier
-  real_entry: kc workflow run goal-demo --repo . --json → kc workflow run-show "$RUN_ID" --repo . --json → 原生目标和托管续传都可用，首轮只有进度
-  expected: 仅原生驱动继续，托管追加次数为零
+  real_entry: kc workflow run goal-demo --repo . --json → kc workflow run-show "$RUN_ID" --repo . --json → Codex 原生无法保证限轮，auto 与省略策略时首轮只有进度
+  expected: 仅托管在原会话补件，最多两轮完成，成功后继一次
   mock_boundary: 隔离真实仓库、CLI、数据库和运行服务。只允许控制样本输入和故障时机，不伪造判断、状态或回执。
   tier: R3
   test_layer: sandbox
@@ -292,10 +292,10 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
   final_tree_evidence: 在 tasks/evidence/P1-FEAT-20261221-172830-workflow-agent-goal 记录 rv-4 的脱敏原始观察、命令、HEAD 和代码树摘要，相关改动后重跑。
   negative_control: not needed — 逐项比对独立读回的具体状态和次数，任何一项不符即失败。
 - id: rv-5
-  behavior: 原生助手自报完成但没有文件，纠正后仍然缺件
+  behavior: 运行上限为一轮且首轮缺件，另以显式 native 对照
   reviewer: verifier
-  real_entry: kc workflow run goal-demo --repo . --json → kc workflow run-show "$RUN_ID" --repo . --json → 原生助手自报完成但没有文件，纠正后仍然缺件
-  expected: 最多追加一次纠正，记录缺件，不进入成功分支
+  real_entry: kc workflow run goal-demo --repo . --json → kc workflow run-show "$RUN_ID" --repo . --json → 运行上限为一轮且首轮缺件，另以显式 native 对照
+  expected: 托管仅启动一轮，记录缺件且无成功后继；无法保证限轮的 native 在首次调用前拒绝
   mock_boundary: 隔离真实仓库、CLI、数据库和运行服务。只允许控制样本输入和故障时机，不伪造判断、状态或回执。
   tier: R3
   test_layer: sandbox
@@ -335,16 +335,16 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 ### Executor-Owned
 
 - [ ] rv-1　在同一次激活、同一会话内补齐文件，成功后下游只执行一次。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-2　仅原生驱动继续，托管追加次数为零。证据报告附独立回读和脱敏轨迹。
+- [ ] rv-2　仅托管在原会话补件，最多两轮完成，成功后继一次。证据报告附独立回读和脱敏轨迹。
 - [ ] rv-3　启动前说明缺哪项能力，调用次数为零。证据报告附独立回读和脱敏轨迹。
 - [ ] rv-4　保留原有单次调用，自动追加次数为零。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-5　最多追加一次纠正，记录缺件，不进入成功分支。证据报告附独立回读和脱敏轨迹。
+- [ ] rv-5　托管仅启动一轮，记录缺件且无成功后继；无法保证限轮的 native 在首次调用前拒绝。证据报告附独立回读和脱敏轨迹。
 - [ ] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果。
 - [ ] 在 `tasks/evidence/P1-FEAT-20261221-172830-workflow-agent-goal/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。
 
 ## 10. Functional Requirements
 
-- **FR-1**：**保留单次默认值**　缺少 `parameters.goal` 时原样运行。已有 Goal 缺少 `strategy` 时沿用 native。新配置显式写 auto、native 或 managed，禁止拼写错误或悄悄降级。
+- **FR-1**：**保留单次默认值**　缺少 `parameters.goal` 时原样运行。新启动的 Goal 缺少 `strategy` 时按 auto 选择。新配置显式写 auto、native 或 managed，禁止拼写错误或悄悄降级。
 - **FR-2**：**按能力选择唯一驱动**　解析最终执行器、版本、入口、配置档和权限。仅 verified 路径可选。先记录选择理由，运行中禁止自动换驱动。
 - **FR-3**：**首轮说明验收，后续只补缺口**　首轮提供目标、允许动作、验收和剩余预算。托管只在安全空闲且 incomplete 时原会话继续，完整交付才发 success。
 - **FR-4**：**验证第二个真实工具**　除 Codex 回归外，至少一个非 Codex 工具通过真实续传、身份、用量、取消和失败对照，记录可用版本与限制。
@@ -361,7 +361,7 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 | ID | Chosen | Rejected | Rationale |
 | --- | --- | --- | --- |
-| D-01 | 新建目标时优先用验证过的原生能力，其次在原会话托管续做 | 只允许原生目标 | 原会话可以复用已读材料。只声明支持续传无法证明上下文、权限和计量都能保留。 |
+| D-01 | 自动选择时先核对硬性轮数预算，仅在原生能严格限轮时优先原生，否则使用已验证的同会话托管 | 只允许原生目标 | 原会话可以复用已读材料。只声明支持续传无法证明上下文、权限和计量都能保留。 |
 
 ### Final Reconciliation
 
@@ -412,3 +412,11 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 真实 OAuth 失败不能把声明当实测；第二个工具必须同时证明续传、身份、用量、取消与失败对照。
 - Impact: 不改变 FR-1 至 FR-4 的行为范围；能力快照、测试、rv-1 至 rv-5 证据和人审材料以实际工具版本为准。
 - Review: 实施侧已核对，独立复核待完成。
+
+### 2026-12-23 · 启动前按轮数上限选择驱动
+- Type: scope
+- Before: 省略策略时默认原生，auto 只按版本和入口选择。原生可在停止请求生效前自行启动额外轮次。
+- After: 无 Goal 仍为单次。省略策略按 auto，所有 Goal 均有硬性轮数上限（默认 4）。原生必须能在续轮前强制限轮，否则 auto 只选已验证托管，显式 native 在首次调用前拒绝。不能在执行中换驱动或创建新会话。
+- Reason: F-01 已观察到一轮预算下的第二次 started，事后中断不能撤销该事件。
+- Impact: 更新 FR-1、FR-2、rv-2、rv-5。预算以节点和运行剩余量的较小值为准，保留旧反例，仍须验证双轮交付、单轮停止、令牌耗尽与取消。
+- Review: 用户同意按预算约束优先选择，独立复核待完成。

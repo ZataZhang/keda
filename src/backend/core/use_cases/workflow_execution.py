@@ -6,6 +6,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -63,6 +64,8 @@ class WorkflowExecutionContext:
     execution_history: tuple[WorkflowNodeExecution, ...] = ()
     explicit_resume: bool = False
     ownership_version: int = 1
+    failed_attempts: int = 0
+    guard_operation_start: Callable[[str, int], AbstractContextManager[None]] | None = None
     checkpoint_verifier: Callable[[], None] | None = None
     cancel_check: Callable[[], bool] | None = None
 
@@ -88,6 +91,7 @@ class WorkflowExecutionOutcome:
     resume_after: str | None = None
     deadline: str | None = None
     current_commit: str | None = None
+    attempt_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -422,6 +426,7 @@ class WorkflowExecutionService:
                 inputs=resolved_inputs,
                 repository_root=repository_root,
                 attempt_index=len(prior_attempts) + 1,
+                failed_attempts=sum(prior.state == "failed" for prior in prior_attempts),
                 execution_history=tuple(known_executions),
                 checkpoint_verifier=lambda key=execution.execution_id: self._store.checkpoint_verifier(
                     key
@@ -432,6 +437,7 @@ class WorkflowExecutionService:
                     (current_run := self._store.get_run(run_id)) is not None
                     and current_run.state is WorkflowRunState.CANCELLED
                 ),
+                guard_operation_start=self._store.guard_operation_start,
             )
             try:
                 plan = executor.prepare(context)
@@ -470,6 +476,9 @@ class WorkflowExecutionService:
                 )
                 raise
             except WorkflowOutcomeUnknownError as exc:
+                current_run = self._store.get_run(run_id)
+                if current_run is not None and current_run.state is WorkflowRunState.CANCELLED:
+                    return current_run
                 deferred = (
                     plan.reconcile_unknown_writes
                     and not _has_exception_cause(exc, GitHubApiPermissionError)
@@ -652,20 +661,30 @@ class WorkflowExecutionService:
                 f"能力 {node.capability} 返回未声明结果 {outcome.result}。",
             )
             return
+        checkpoint = outcome.checkpoint
+        if (
+            checkpoint is not None
+            and attempt_id is not None
+            and (outcome.state == "completed" or "goal_budget" in checkpoint)
+        ):
+            checkpoint = {**checkpoint, "last_attempt_id": attempt_id}
+            if "goal_budget" in checkpoint:
+                checkpoint["goal_budget"] = {
+                    **checkpoint["goal_budget"],
+                    "last_attempt_id": attempt_id,
+                }
+        outputs = _goal_outputs_with_attempt(outcome.outputs, attempt_id)
         if outcome.state == "unknown":
             self._store.mark_needs_reconciliation(
                 execution.execution_id,
-                "外部结果未知。",
+                outcome.attempt_error or "外部结果未知。",
                 attempt_id=attempt_id,
-                outputs=outcome.outputs,
+                outputs=outputs,
+                checkpoint=checkpoint,
             )
             return
         if outcome.state == "waiting":
-            if (
-                outcome.checkpoint is None
-                or outcome.resume_after is None
-                or outcome.deadline is None
-            ):
+            if checkpoint is None or outcome.resume_after is None or outcome.deadline is None:
                 if attempt_id is not None:
                     self._store.finish_attempt(
                         attempt_id,
@@ -692,8 +711,6 @@ class WorkflowExecutionService:
                 self._handle_execution_failure(workflow_run, execution, node, str(exc))
                 return
             if _deadline_has_passed(deadline):
-                if attempt_id is not None:
-                    self._store.finish_attempt(attempt_id, "succeeded")
                 self._record_outcome(
                     workflow_run,
                     execution,
@@ -704,26 +721,24 @@ class WorkflowExecutionService:
                             **outcome.outputs,
                             "error_summary": f"节点 {node.id} 的等待预算已耗尽。",
                         },
+                        checkpoint=checkpoint,
+                        attempt_error=outcome.attempt_error,
                     ),
-                    attempt_id=None,
+                    attempt_id=attempt_id,
                 )
                 return
             resume_after = min(resume_after, deadline)
-            checkpoint_with_attempt = dict(outcome.checkpoint)
-            if "goal_budget" in checkpoint_with_attempt:
-                checkpoint_with_attempt["last_attempt_id"] = attempt_id
-                goal_checkpoint = dict(checkpoint_with_attempt["goal_budget"])
-                goal_checkpoint["last_attempt_id"] = attempt_id
-                checkpoint_with_attempt["goal_budget"] = goal_checkpoint
             self._store.save_waiting_checkpoint(
                 WorkflowWaitingCheckpoint(
                     execution_id=execution.execution_id,
-                    checkpoint=checkpoint_with_attempt,
+                    checkpoint=checkpoint,
                     resume_after=resume_after.isoformat(),
                     deadline=deadline.isoformat(),
                     result=outcome.result,
-                    outputs=_goal_outputs_with_attempt(outcome.outputs, attempt_id),
+                    outputs=outputs,
                     attempt_id=attempt_id,
+                    attempt_state="failed" if outcome.attempt_error else "succeeded",
+                    error_summary=outcome.attempt_error,
                 )
             )
             return
@@ -732,15 +747,6 @@ class WorkflowExecutionService:
         activation_counts = _activation_counts(execution_history)
         successors: list[WorkflowNodeExecution] = []
         next_activation_limited = False
-        completed_checkpoint = (
-            {**outcome.checkpoint, "last_attempt_id": attempt_id}
-            if outcome.checkpoint is not None
-            else execution.checkpoint
-        )
-        if completed_checkpoint is not None and "goal_budget" in completed_checkpoint:
-            goal_checkpoint = dict(completed_checkpoint["goal_budget"])
-            goal_checkpoint["last_attempt_id"] = attempt_id
-            completed_checkpoint["goal_budget"] = goal_checkpoint
         completed_execution = execution.model_copy(
             update={
                 "state": (
@@ -748,9 +754,9 @@ class WorkflowExecutionService:
                     if outcome.result in {"failed", "blocked", "needs_human"}
                     else WorkflowNodeState.SUCCEEDED
                 ),
-                "outputs": _goal_outputs_with_attempt(outcome.outputs, attempt_id),
+                "outputs": outputs,
                 "result": outcome.result,
-                "checkpoint": completed_checkpoint,
+                "checkpoint": checkpoint if checkpoint is not None else execution.checkpoint,
                 "updated_at": _utc_now(),
             }
         )
@@ -814,6 +820,7 @@ class WorkflowExecutionService:
             successors,
             run_state,
             current_commit=outcome.current_commit,
+            attempt_error=outcome.attempt_error,
             attempt_id=attempt_id,
         )
 

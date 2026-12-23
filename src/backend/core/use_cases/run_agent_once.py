@@ -474,6 +474,8 @@ def run_agent_with_prompt(
     output_sink: Callable[[str], None] | None = None,
     session_phase: str | None = None,
     timeout_resume: bool = False,
+    require_same_session: bool = False,
+    single_attempt: bool = False,
 ) -> CommandResult:
     """Run an agent with a prepared prompt.
 
@@ -483,8 +485,7 @@ def run_agent_with_prompt(
     只读形态。``model_selection`` 非空时按该 agent 的声明式模板把模型/推理档
     参数注入 argv；agent 未声明模板时 fail-fast（绝不静默忽略）。
     ``resume_session_id`` 非空且该 agent 声明了会话续传能力时，按声明式
-    ``resume_args`` 模板注入续传参数；agent 未声明时**静默回落为全新会话**
-    （FR-4：续传失败不得丢失整轮 recovery）。
+    ``resume_args`` 模板注入续传参数。普通恢复允许在未起跑时回落到全新会话。
     ``session_phase`` 可把持久会话按工作流节点隔离；省略时继续沿用既有阶段记录。
 
     本函数是**唯一**的实际进程调用边界，因此也是调用观测（Issue #242）的落点：
@@ -500,7 +501,9 @@ def run_agent_with_prompt(
             ``process_runner.run``：探针为真即终止本次 agent 进程树并抛
             ``InterruptedError``；默认 ``None`` 时 run_kwargs 与本参数之前一致。
         output_sink: 可选的可读进度接收方；机器输出入口用它把进度与 stdout 分开。
+        single_attempt: 由上层逐次计量时，返回非零退出的完整结果，禁止在本轮内另起进程。
         timeout_resume: 超时续传时仅向原会话发送简短指令，新会话仍收到完整任务。
+        require_same_session: 仅允许指定会话接收增量指令，禁止回退到新会话。
         session_phase: 可选持久会话作用域；调用观测仍使用 ``invocation_phase``。
 
     停滞监督（Issue #256）在**这里**接入，因为本函数是唯一真实进程边界：只有
@@ -528,7 +531,9 @@ def run_agent_with_prompt(
         getattr(process_runner, "supports_browser_host", False)
         and not resolve_profile_spec(agent_name, profile, effective_config).read_only
     )
-    guidance = f"\n\n{BROWSER_GUIDANCE}" if browser_enabled else ""
+    if require_same_session and not resume_session_id:
+        raise ValueError("同会话续传必须提供原会话标识。")
+    guidance = f"\n\n{BROWSER_GUIDANCE}" if browser_enabled and not require_same_session else ""
 
     # 在被检查的调用线程捕获节点，只在巡检线程执行诊断时恢复该身份。
     @workflow_node(current_node(invocation_phase))
@@ -718,6 +723,8 @@ def run_agent_with_prompt(
             "label": label,
             "output_protocol": attempt_invocation.output_protocol,
         }
+        if single_attempt:
+            run_kwargs["check"] = False
         trace_context = active_invocation_trace_context()
         if trace_context is not None and active_loop_memory_view() is not None:
             run_kwargs["env_overrides"] = {
@@ -847,9 +854,15 @@ def run_agent_with_prompt(
         （PRD FR-4）。
         """
         invocation, resume_prompt = _prepare(resume_id)
+        if require_same_session:
+            if invocation.resumed_session_id != resume_id:
+                raise ValueError("当前调用配置无法续传指定会话。")
+            return _invoke(invocation, resume_prompt)
         if invocation.resumed_session_id is None:
             _logger.info("Agent '%s' cannot resume this profile; starting fresh.", agent_name)
             return _invoke(*_prepare(None))
+        if single_attempt:
+            return _invoke(invocation, resume_prompt)
         failure_detail: str
         try:
             resumed_result = _invoke(invocation, resume_prompt)

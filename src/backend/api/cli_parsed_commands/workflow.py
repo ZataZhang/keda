@@ -255,6 +255,9 @@ def _start_standalone_workflow_run(
         content_generator=create_content_generator(ctx.process_runner, config=runtime_config),
     )
     execution_service = create_workflow_execution_service(runtime_context)
+    max_nodes = getattr(ctx.parsed, "max_nodes", 100)
+    if max_nodes < 1:
+        raise ValueError("max_nodes 必须为正数。")
     workflow_run = execution_service.start_run(
         repository_id=repository_context.repo_id,
         issue_number=None,
@@ -265,7 +268,7 @@ def _start_standalone_workflow_run(
         workflow_run = execution_service.process_run(
             workflow_run.run_id,
             repository_context.repo_path,
-            max_nodes=getattr(ctx.parsed, "max_nodes", 100),
+            max_nodes=max_nodes,
         )
     return workflow_run_payload(_workflow_run_store(), workflow_run)
 

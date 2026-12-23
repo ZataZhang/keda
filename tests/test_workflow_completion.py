@@ -524,3 +524,120 @@ def test_symlinked_command_registry_is_not_executed(tmp_path: Path) -> None:
     assert completion["verdict"] == "unknown"
     assert "符号链接" in completion["gaps"][0]["summary"]
     assert marker_path.exists() is False
+
+
+def test_approved_command_preserves_literal_operation_id(tmp_path: Path) -> None:
+    """固定命令和未声明回执查询的生产者都应保留操作标识字面量。"""
+    literal_argv = [
+        *_python_command("import sys; print(sys.argv[1])"),
+        "{{operation_id}}",
+    ]
+    _write_registry(tmp_path, {"literal": {"argv": literal_argv, "read_only": True}})
+    completed_run, run_store = _run_completion_workflow(
+        tmp_path,
+        checks=[{"id": "literal", "type": "command", "check_id": "literal"}],
+        producer_argv=literal_argv,
+    )
+    executions = _node_executions(run_store, completed_run.run_id)
+    completion = executions["check"].outputs["completion"]
+    assert completed_run.state is WorkflowRunState.SUCCEEDED
+    assert "{{operation_id}}" in completion["checks"][0]["summary"]
+    assert executions["produce"].outputs["stdout_tail"].strip() == "{{operation_id}}"
+
+
+def test_command_write_is_confined_to_isolated_copy(tmp_path: Path) -> None:
+    """命名命令可在隔离副本写入，但不能在上游工作树留下副作用。"""
+    repository_root = tmp_path / "repo"
+    repository_root.mkdir()
+    (repository_root / ".git").write_text("gitdir: ../metadata", encoding="utf-8")
+    (repository_root / ".envrc").write_text("private", encoding="utf-8")
+    (repository_root / ".kc-worktrees").mkdir()
+    (repository_root / ".kc-worktrees/other").write_text("other", encoding="utf-8")
+    (repository_root / "empty").mkdir()
+    _write_registry(
+        repository_root,
+        {
+            "write-marker": {
+                "argv": _python_command(
+                    "from pathlib import Path; "
+                    "assert not any(Path(p).exists() for p in ('.git', '.envrc', '.kc-worktrees')); "
+                    "assert Path('empty').is_dir(); "
+                    "Path('written-by-check.txt').write_text("
+                    "'side effect', encoding='utf-8'); "
+                    "print('isolated_exists=' + str(Path('written-by-check.txt').exists()))"
+                ),
+                "read_only": True,
+            }
+        },
+    )
+    completed_run, run_store = _run_completion_workflow(
+        repository_root,
+        checks=[{"id": "command", "type": "command", "check_id": "write-marker"}],
+        producer_argv=_python_command("print('producer')"),
+    )
+    completion = _node_executions(run_store, completed_run.run_id)["check"].outputs["completion"]
+    assert completed_run.state is WorkflowRunState.SUCCEEDED
+    assert completion["verdict"] == "complete"
+    assert "isolated_exists=True" in completion["checks"][0]["summary"]
+    assert (repository_root / "written-by-check.txt").exists() is False
+
+
+def test_dot_slash_file_path_uses_same_baseline_key(tmp_path: Path) -> None:
+    """合法的 ./ 相对路径与生产者不带前缀的声明使用同一摘要。"""
+    (tmp_path / "report.md").write_text("old", encoding="utf-8")
+    completed_run, run_store = _run_completion_workflow(
+        tmp_path,
+        checks=[
+            {
+                "id": "report",
+                "type": "file",
+                "path": "./report.md",
+                "rule": "changed_nonempty",
+            }
+        ],
+        producer_argv=_python_command(
+            "from pathlib import Path; Path('report.md').write_text('new', encoding='utf-8')"
+        ),
+        expected_outputs=["report.md"],
+    )
+    assert completed_run.state is WorkflowRunState.SUCCEEDED
+
+
+def test_missing_command_executable_is_itemized_unknown(tmp_path: Path) -> None:
+    """批准命令无法启动时保留逐项 unknown，不退化成通用失败。"""
+    _write_registry(
+        tmp_path,
+        {
+            "missing": {
+                "argv": ["issue701-no-such-executable"],
+                "read_only": True,
+            }
+        },
+    )
+    completed_run, run_store = _run_completion_workflow(
+        tmp_path,
+        checks=[{"id": "command", "type": "command", "check_id": "missing"}],
+        producer_argv=_python_command("print('producer')"),
+    )
+    check_execution = _node_executions(run_store, completed_run.run_id)["check"]
+    completion = check_execution.outputs["completion"]
+    assert completed_run.state is WorkflowRunState.NEEDS_RECONCILIATION
+    assert completion["verdict"] == "unknown"
+    assert completion["checks"][0]["status"] == "unknown"
+    assert "无法启动" in completion["checks"][0]["summary"]
+
+
+def test_exists_and_nonempty_do_not_require_digest_baseline(tmp_path: Path) -> None:
+    """存在性和非空规则无需 expected_outputs 摘要即可通过。"""
+    (tmp_path / "already.md").write_text("present", encoding="utf-8")
+    completed_run, run_store = _run_completion_workflow(
+        tmp_path,
+        checks=[
+            {"id": "present", "type": "file", "path": "already.md", "rule": "exists"},
+            {"id": "content", "type": "file", "path": "already.md", "rule": "nonempty"},
+        ],
+        producer_argv=_python_command("print('no changes')"),
+    )
+    completion = _node_executions(run_store, completed_run.run_id)["check"].outputs["completion"]
+    assert completed_run.state is WorkflowRunState.SUCCEEDED
+    assert completion["verdict"] == "complete"

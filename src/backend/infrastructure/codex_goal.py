@@ -14,7 +14,10 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
+
+GOAL_STOP_MARKER = re.compile(r"^\s*KC_RESULT:\s*(needs_human|failed)\s*$", re.I | re.M)
 
 
 class GoalStopped(Exception):
@@ -44,6 +47,9 @@ class CodexGoalSession:
         self.request = request
         self.goal = request["goal"]
         self.deadline = time.monotonic() + request["timeout"]
+        if request.get("deadline"):
+            remaining = datetime.fromisoformat(request["deadline"]).timestamp() - time.time()
+            self.deadline = min(self.deadline, time.monotonic() + remaining)
         self.packets = queue.Queue(maxsize=256)
         self.sequence = 0
         self.thread_id = None
@@ -133,6 +139,8 @@ class CodexGoalSession:
             self.turns.append({"id": turn_id, "status": "started"})
             if not self.stopping and len(self.turns) > self.goal["max_turns"]:
                 raise GoalStopped("turn_limit")
+            if not self.stopping and self._remaining_tokens() <= 0:
+                raise GoalStopped("budgetLimited")
         elif (
             method == "item/completed"
             and self.active_turn
@@ -152,10 +160,18 @@ class CodexGoalSession:
                 raise GoalStopped(
                     "interrupted" if turn["status"] == "interrupted" else "turn_failed"
                 )
-            if re.search(r"(?im)^\s*KC_RESULT:\s*(needs_human|failed)\s*$", self.reply):
+            if GOAL_STOP_MARKER.search(self.reply):
                 raise GoalStopped("agent_stopped")
 
+    def _remaining_tokens(self):
+        # 线程总量与原生目标用量可能重叠，按更紧的余额限制下一轮。
+        usage = self.usage or {}
+        thread_tokens = usage.get("inputTokens", 0) + usage.get("outputTokens", 0)
+        return self.goal["token_budget"] - max(thread_tokens, self.previous_usage + self.used)
+
     def _execute(self, objective):
+        if time.monotonic() >= self.deadline:
+            raise GoalStopped("timeout")
         self.status = "active"
         start_index = len(self.turns)
         created = self.rpc(
@@ -164,7 +180,7 @@ class CodexGoalSession:
             objective=objective,
             status="active",
             origin="automatic",
-            tokenBudget=self.goal["token_budget"] - self.previous_usage,
+            tokenBudget=self._remaining_tokens(),
         )
         if created["goal"]["objective"] != objective:
             raise GoalStopped("goal_mismatch")
@@ -177,10 +193,14 @@ class CodexGoalSession:
                     if self.status == "complete" and len(self.turns) == start_index:
                         raise GoalStopped("no_turn")
                     return
-            if not self.active_turn and len(self.turns) >= self.goal["max_turns"]:
+            if not self.active_turn and (
+                len(self.turns) >= self.goal["max_turns"] or self._remaining_tokens() <= 0
+            ):
                 self._update_goal(self.rpc("thread/goal/get", threadId=self.thread_id)["goal"])
                 if self.status == "active":
-                    raise GoalStopped("turn_limit")
+                    raise GoalStopped(
+                        "budgetLimited" if self._remaining_tokens() <= 0 else "turn_limit"
+                    )
                 continue
             self._receive(self.deadline)
 
@@ -213,18 +233,26 @@ class CodexGoalSession:
             return "complete"
         if (
             len(self.turns) >= self.goal["max_turns"]
-            or not 0 < self.used < self.goal["token_budget"]
+            or self.used <= 0
+            or self._remaining_tokens() <= 0
         ):
             return "missing_outputs"
         # 原生目标已明确结束，至多一次补件，沿用同一线程、总时间和剩余额度。
         self.corrected = True
         self.previous_usage = self.used
         self.used = 0
-        correction = (
-            "\n交付检查未通过。请只补齐下列未新建或内容未变化的非空文件，不重复已完成操作。\n"
-        )
+        correction = {
+            "gaps": outstanding,
+            "remaining_budget": {
+                "turns": self.goal["max_turns"] - len(self.turns),
+                "tokens": self._remaining_tokens(),
+                "deadline": self.request.get("deadline"),
+            },
+        }
         self._execute(
-            self.request["prompt"] + correction + json.dumps(outstanding, ensure_ascii=False)
+            "交付检查未通过。只补齐下列未新建或内容未变化的非空文件，不重复已完成操作。"
+            "读回核对后使用 update_goal 标记 complete。无法安全完成时回复 KC_RESULT: needs_human。\n"
+            + json.dumps(correction, ensure_ascii=False)
         )
         return self.status
 

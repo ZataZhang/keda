@@ -7,6 +7,7 @@ from backend.core.shared.models.agent_spec import (
     AGENT_PROFILE_GENERATE,
     AGENT_PROFILE_RUN,
 )
+from backend.core.use_cases.workflow_budget import GoalRemainingBudget
 from backend.core.use_cases.workflow_execution import WorkflowExecutionContext
 
 
@@ -19,8 +20,19 @@ def workflow_agent_profile(role_name: str) -> str:
     return AGENT_PROFILE_RUN
 
 
-def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: str) -> str:
-    """构造包含节点输入、上游结果和运行身份的可审计 Agent 指令。"""
+def build_workflow_agent_prompt(
+    context: WorkflowExecutionContext, role_name: str, budget: GoalRemainingBudget | None = None
+) -> str:
+    """构造包含节点输入、上游结果和运行身份的可审计 Agent 指令。
+
+    Args:
+        context: 节点执行上下文。
+        role_name: 当前工作流角色。
+        budget: Goal 驱动本次可用的预算。
+
+    Returns:
+        首轮提示词。
+    """
     issue_number = context.run.issue_number
     issue_title = context.inputs.get("title", context.run.trigger_inputs.get("title", ""))
     issue_body = context.inputs.get("body", context.run.trigger_inputs.get("body", ""))
@@ -30,7 +42,7 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
     content_target = context.node.parameters.get("content_target")
     raw_goal = context.node.parameters.get("goal")
     goal_instruction = ""
-    if isinstance(raw_goal, dict):
+    if isinstance(raw_goal, dict) and budget is not None:
         goal_checkpoint = (context.execution.checkpoint or {}).get("goal_budget", {})
         previous_gaps = (
             goal_checkpoint.get("last_gaps", []) if isinstance(goal_checkpoint, dict) else []
@@ -45,11 +57,9 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
                     "turn": context.attempt_index,
                     "previous_gaps": previous_gaps,
                     "allowed_actions": "仅在当前工作树读取并写入完成目标所需的普通文件",
-                    "remaining_turns": max(
-                        0,
-                        int(raw_goal.get("max_turns", 4)) - context.attempt_index + 1,
-                    ),
-                    "remaining_token_budget": raw_goal.get("token_budget", 90000),
+                    "remaining_turns": budget.turns,
+                    "remaining_token_budget": budget.tokens,
+                    "deadline": budget.deadline.isoformat(),
                 },
                 ensure_ascii=False,
                 sort_keys=True,
@@ -105,19 +115,23 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
     )
 
 
-def build_workflow_goal_continuation_prompt(context: WorkflowExecutionContext) -> str:
-    """托管续传只发送当前缺口与剩余预算，不重复首轮材料。"""
-    raw_goal = context.node.parameters.get("goal", {})
+def build_workflow_goal_continuation_prompt(
+    context: WorkflowExecutionContext, budget: GoalRemainingBudget
+) -> str:
+    """托管续传只发送当前缺口与剩余预算。
+
+    Args:
+        context: 含上轮检查点的执行上下文。
+        budget: 本轮驱动生效的余额。
+
+    Returns:
+        同会话补件指令。
+    """
     checkpoint = (context.execution.checkpoint or {}).get("goal_budget", {})
-    usage = checkpoint.get("usage", {}) if isinstance(checkpoint, dict) else {}
-    used_tokens = usage.get("total_tokens", 0) if isinstance(usage, dict) else 0
     remaining_budget = {
-        "turns": max(
-            0,
-            int(raw_goal.get("max_turns", 4)) - int(checkpoint.get("turn_count", 0)),
-        ),
-        "tokens": max(0, int(raw_goal.get("token_budget", 90000)) - int(used_tokens)),
-        "deadline": checkpoint.get("deadline"),
+        "turns": budget.turns,
+        "tokens": budget.tokens,
+        "deadline": budget.deadline.isoformat(),
     }
     gaps = checkpoint.get("last_gaps", []) if isinstance(checkpoint, dict) else []
     return (

@@ -263,6 +263,11 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
                 goal_mode=True,
             )
             outcome = run_standalone_goal(goal_context, invocation.effective, goal_dependencies)
+            if outcome.state == "waiting":
+                bound_checkpoint = dict(outcome.checkpoint or {})
+                bound_checkpoint["goal_binding"] = invocation.resume_binding()
+                bound_checkpoint["goal_selection_reason"] = invocation.selection_reason
+                outcome = replace(outcome, checkpoint=bound_checkpoint)
         goal_summary = outcome.outputs.get("goal")
         if isinstance(goal_summary, dict):
             outcome = replace(

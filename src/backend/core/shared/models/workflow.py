@@ -103,7 +103,7 @@ class WorkflowGoal(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
 
-    strategy: Literal["auto", "native", "managed"] = "native"
+    strategy: Literal["auto", "native", "managed"] = "auto"
     objective: str = Field(min_length=1, max_length=8000)
     expected_outputs: tuple[str, ...] = Field(default_factory=tuple, max_length=32)
     checks: tuple[dict[str, object], ...] = Field(default_factory=tuple, max_length=32)

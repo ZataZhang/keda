@@ -21,7 +21,10 @@ from backend.core.shared.models.workflow import (
     is_safe_workflow_relative_path,
     workflow_definition_digest,
 )
-from backend.core.use_cases.workflow_completion import validate_completion_checks
+from backend.core.use_cases.workflow_completion import (
+    validate_completion_checks,
+    validate_goal_completion_checks,
+)
 
 
 class WorkflowDefinitionError(ValueError):
@@ -429,14 +432,7 @@ def validate_workflow_definition(
                 )
         if workflow_node.capability == "agent.lifecycle" and "goal" in workflow_node.parameters:
             try:
-                goal = workflow_goal(workflow_node)
-                if goal is None or not (*goal.checks, *goal.expected_outputs):
-                    raise ValueError("goal 至少需要一项 checks 或 expected_outputs。")
-                if goal.checks:
-                    validate_completion_checks(list(goal.checks))
-                for output_path in goal.expected_outputs:
-                    if not is_safe_workflow_relative_path(output_path):
-                        raise ValueError("goal.expected_outputs 必须是仓库内相对路径。")
+                validate_goal_completion_checks(workflow_goal(workflow_node))
             except ValueError as exc:
                 raise WorkflowDefinitionError(
                     f"节点 {workflow_node.id} 的 Goal 配置无效：{exc}"

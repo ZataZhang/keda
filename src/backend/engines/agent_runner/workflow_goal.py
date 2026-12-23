@@ -23,6 +23,7 @@ from backend.core.use_cases.workflow_budget import (
     goal_output,
     initialize_goal_checkpoint,
     record_goal_turn,
+    remaining_goal_budget,
 )
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
@@ -30,7 +31,11 @@ from backend.core.use_cases.workflow_execution import (
     WorkflowOutcomeUnknownError,
 )
 from backend.engines.agent_runner.workflow_agent_prompt import build_workflow_agent_prompt
-from backend.engines.agent_runner.workflow_completion_capabilities import run_goal_completion
+from backend.core.use_cases.workflow_completion import validate_goal_completion_checks
+from backend.engines.agent_runner.workflow_completion_capabilities import (
+    CompletionEvaluationRequest,
+    run_goal_completion,
+)
 from backend.engines.agent_runner.workflow_local_capabilities import (
     capture_goal_baseline,
     workflow_usage_output,
@@ -65,9 +70,22 @@ class GoalInvocation:
         agent_name = str(effective["agent"])
         spec = config.agents[agent_name]
         requested_strategy = cls.goal_strategy(context)
-        candidate_drivers = (
-            ("native", "managed") if requested_strategy == "auto" else (requested_strategy,)
-        )
+        checkpoint = context.execution.checkpoint or {}
+        budget = checkpoint.get("goal_budget") or {}
+        resuming = bool(budget.get("turn_count") or budget.get("session_id"))
+        if resuming and (
+            requested_strategy == "native"
+            or not isinstance(budget.get("session_id"), str)
+            or not budget["session_id"].strip()
+            or checkpoint.get("goal_binding") != _resume_binding(effective, spec)
+        ):
+            raise ValueError("Goal 原会话或续传配置无法核对，禁止切换执行器或新开会话。")
+        if resuming:
+            candidate_drivers = ("managed",)
+        else:
+            candidate_drivers = (
+                ("native", "managed") if requested_strategy == "auto" else (requested_strategy,)
+            )
         candidate_spec = replace(
             spec,
             goal_capabilities=tuple(
@@ -77,7 +95,7 @@ class GoalInvocation:
             ),
         )
         capabilities = _capability_snapshot(
-            agent_name,
+            effective,
             candidate_spec,
             context.repository_root,
             getattr(runtime, "process_runner"),
@@ -102,13 +120,20 @@ class GoalInvocation:
         selected_snapshot = capabilities[selected_driver]
         selection_reason = (
             f"agent={agent_name}，strategy={requested_strategy}，"
-            f"version={selected_snapshot['actual_version']}，"
+            f"version={selected_snapshot['actual_version']}，driver={selected_driver}，"
             f"依据={selected_snapshot['evidence']}"
         )
+        # 仅复用首次选择的说明，实际续传仍须通过上面的入口、身份与版本检查。
+        original_reason = checkpoint.get("goal_selection_reason")
+        if resuming and isinstance(original_reason, str) and original_reason:
+            selection_reason = original_reason
+        elif requested_strategy == "auto" and selected_driver == "managed" and not resuming:
+            selection_reason += f"；未选 native：{capabilities['native']['reason']}"
         invocation = cls(
             goal=cls.goal_from_context(context),
             effective=effective,
-            config=config,
+            # 实际命令和等待绑定都沿用准备阶段核验过的规格。
+            config=replace(config, agents={**config.agents, agent_name: spec}),
             driver=selected_driver,
             capabilities=capabilities,
             selection_reason=selection_reason,
@@ -130,7 +155,7 @@ class GoalInvocation:
 
     @staticmethod
     def goal_strategy(context: WorkflowExecutionContext) -> str:
-        """返回旧定义默认 native、新定义显式选择的策略。"""
+        """读取策略，未指定时按已验证的预算能力选择。"""
         return GoalInvocation.goal_from_context(context).strategy
 
     def public_config(self) -> dict[str, object]:
@@ -151,6 +176,10 @@ class GoalInvocation:
             "capabilities": self.capabilities,
         }
 
+    def resume_binding(self) -> dict[str, object]:
+        """保存等待中的托管会话使用的入口和模型配置。"""
+        return _resume_binding(self.effective, self.config.agents[str(self.effective["agent"])])
+
     def executable(self) -> str:
         """只接受原生 Codex 的标准写入配置，不扩大既有权限。"""
         spec = self.config.agents[str(self.effective["agent"])]
@@ -164,13 +193,34 @@ class GoalInvocation:
         return spec.bin
 
 
+def _managed_templates(effective: dict[str, object], spec: AgentSpec) -> dict[str, list[str]]:
+    """只核对本轮实际展开到托管命令的模板，原生线程直接传模型与推理档。"""
+    templates = {}
+    if effective.get("model") is not None:
+        templates["model_args"] = list(spec.model_args)
+    if effective.get("reasoning_effort") is not None:
+        templates["reasoning_effort_args"] = list(spec.reasoning_effort_args)
+    return templates
+
+
+def _resume_binding(effective: dict[str, object], spec: AgentSpec) -> dict[str, object]:
+    """仅绑定影响原会话身份的配置，权限、协议和版本仍须每轮核验。"""
+    return {
+        "driver": "managed",
+        "bin": spec.bin,
+        **_managed_templates(effective, spec),
+        **{key: effective.get(key) for key in ("agent", "model", "preset", "reasoning_effort")},
+    }
+
+
 def _capability_snapshot(
-    agent_name: str,
+    effective: dict[str, object],
     spec: AgentSpec,
     repository_root: Path,
     process_runner: IProcessRunner,
 ) -> dict[str, dict[str, object]]:
     """分别计算原生与托管能力，声明支持续传本身不构成 verified。"""
+    agent_name = str(effective["agent"])
     snapshots: dict[str, dict[str, object]] = {}
     for driver in ("native", "managed"):
         declaration = next(
@@ -195,7 +245,7 @@ def _capability_snapshot(
             ),
             "actual_version": None,
         }
-        shape_error = _goal_shape_error(agent_name, spec, driver)
+        shape_error = _goal_shape_error(effective, spec, driver)
         if shape_error is not None and declaration is not None:
             snapshot.update(status="unsupported", reason=shape_error)
         elif declaration is not None and declaration.status == "verified":
@@ -208,12 +258,17 @@ def _capability_snapshot(
                     status="unknown",
                     reason=f"实际版本 {actual_version} 不在已实测范围 {list(declaration.versions)}",
                 )
+            else:
+                snapshot["reason"] = "入口、run 配置档和版本符合实测记录"
+                if driver == "managed":
+                    snapshot.update(_managed_templates(effective, spec))
         snapshots[driver] = snapshot
     return snapshots
 
 
-def _goal_shape_error(agent_name: str, spec: AgentSpec, driver: str) -> str | None:
+def _goal_shape_error(effective: dict[str, object], spec: AgentSpec, driver: str) -> str | None:
     """核对最终入口、配置档和权限形态，防止继承能力后悄悄换实现。"""
+    agent_name = str(effective["agent"])
     if driver == "native":
         if agent_name != "codex" or Path(spec.bin).name not in {"codex", "codex.exe"}:
             return "原生目标事件仅对 Codex 验证"
@@ -238,6 +293,10 @@ def _goal_shape_error(agent_name: str, spec: AgentSpec, driver: str) -> str | No
         return f"{agent_name} run 配置档已偏离已验证权限与输出协议"
     if not spec.supports_resume or spec.resume_args != default.resume_args:
         return "缺少已验证的同会话续传参数"
+    verified_templates = _managed_templates(effective, default)
+    for name, template in _managed_templates(effective, spec).items():
+        if not template or template != verified_templates[name]:
+            return f"{agent_name} 的 {name} 缺失或偏离已验证的参数模板"
     return None
 
 
@@ -269,18 +328,6 @@ def run_workflow_goal(
     """执行唯一原生驱动，再按同一基线记录硬条件、轮次和用量。"""
     goal = invocation.goal
     effective = invocation.effective
-    prompt = build_workflow_agent_prompt(context, str(effective["role"]))
-    prompt += (
-        f"\n本次目标：{goal.objective}\n本次必须新建或更新下列非空文件："
-        f"{json.dumps(goal.expected_outputs, ensure_ascii=False)}。"
-        "允许动作仅限当前工作树内完成目标所需的读取和普通文件写入。"
-        f"剩余轮次={goal.max_turns}，剩余 token 预算={goal.token_budget}。"
-        "完成后读回核对，使用 update_goal 将目标标记为 complete，并回复 KC_RESULT: success。"
-        "尚未完成时继续工作。需要人工决定时说明阻塞原因并回复 KC_RESULT: needs_human。"
-    )
-    timeout = min(invocation.config.runner.timeout_seconds, context.remaining_seconds() or 900)
-    if timeout <= 0:
-        raise ValueError("Goal 需要正数执行时限。")
     checkpoint_root = dict(getattr(context.execution, "checkpoint", None) or {})
     budget_context = GoalBudgetContext(
         run=context.run,
@@ -295,9 +342,22 @@ def run_workflow_goal(
     baseline_ref = checkpoint_root.get("baseline_ref")
     if not isinstance(baseline_ref, dict):
         baseline_ref = capture_goal_baseline(context, goal, root, runner)
+    remaining = remaining_goal_budget(budget_context, budget_checkpoint, goal)
+    timeout = remaining.timeout_seconds(invocation.config.runner.timeout_seconds)
+    prompt = build_workflow_agent_prompt(context, str(effective["role"]), remaining)
+    prompt += (
+        "\n本次必须新建或更新声明的非空文件。完成后读回核对，"
+        "使用 update_goal 将目标标记为 complete，并回复 KC_RESULT: success。"
+        "尚未完成时继续工作。需要人工决定时说明阻塞原因并回复 KC_RESULT: needs_human。"
+    )
     request = {
         "bin": invocation.executable(),
-        "goal": goal.model_dump(mode="json"),
+        "goal": {
+            **goal.model_dump(mode="json"),
+            "max_turns": remaining.turns,
+            "token_budget": remaining.tokens,
+        },
+        "deadline": remaining.deadline.isoformat(),
         "prompt": prompt,
         "timeout": timeout,
         "model": effective.get("model"),
@@ -366,12 +426,20 @@ def run_workflow_goal(
         and report.get("verified_outputs") == list(goal.expected_outputs)
         and bool(report.get("thread_id"))
         and bool(report.get("turns"))
-        and len(report["turns"]) <= goal.max_turns
+        and len(report["turns"]) <= remaining.turns
         and all(turn.get("status") == "completed" for turn in report["turns"])
     )
     if reason == "complete" and not native_success:
         raise WorkflowOutcomeUnknownError("Goal 完成声明与实际交付记录不符，请先核对工作树。")
-    completion = run_goal_completion(context, runner, invocation.github_client, baseline_ref)
+    completion = run_goal_completion(
+        CompletionEvaluationRequest(
+            context=context,
+            process_runner=runner,
+            github_client=invocation.github_client,
+            completion_checks=validate_goal_completion_checks(goal),
+            baseline_ref=baseline_ref,
+        )
+    )
     invocation_usage = workflow_usage_output(process_result)["invocation_usage"]
     if isinstance(invocation_usage, dict):
         invocation_usage = dict(invocation_usage)

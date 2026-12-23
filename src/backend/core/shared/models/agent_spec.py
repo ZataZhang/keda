@@ -396,9 +396,10 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
         goal_capabilities=(
             AgentGoalCapability(
                 driver="native",
-                status="verified",
+                status="unsupported",
+                reason="Codex 原生 Goal 无法在续轮前强制执行 max_turns，请使用 auto 或 managed",
                 versions=("0.179.0",),
-                evidence="2026-12-21 真实 App Server 多轮、纠正、用量与停止样本",
+                evidence="2026-12-23 真实 App Server 在一轮限制下出现第二次 turn/started",
             ),
             AgentGoalCapability(
                 driver="managed",

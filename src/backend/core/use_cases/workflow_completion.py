@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from backend.core.shared.models.workflow import (
     WorkflowDefinition,
+    WorkflowGoal,
     is_safe_workflow_env_allowlist,
     is_safe_workflow_relative_path,
 )
@@ -56,10 +58,14 @@ class CompletionCheck(BaseModel):
                 f"条件 {self.id} 的 {self.type} 参数不匹配："
                 f"缺少={missing_fields}，不适用={unknown_fields}。"
             )
-        if self.type == "file" and (
-            self.path is None or not is_safe_workflow_relative_path(self.path)
-        ):
-            raise ValueError(f"条件 {self.id} 的 file.path 必须是仓库内相对路径。")
+        if self.type == "file":
+            if (
+                self.path is None
+                or not is_safe_workflow_relative_path(self.path)
+                or not Path(self.path).parts
+            ):
+                raise ValueError(f"条件 {self.id} 的 file.path 必须是仓库内相对路径。")
+            object.__setattr__(self, "path", Path(self.path).as_posix())
         return self
 
 
@@ -164,6 +170,32 @@ def validate_completion_checks(raw_checks: object) -> tuple[CompletionCheck, ...
     return completion_checks
 
 
+def validate_goal_completion_checks(goal: WorkflowGoal | None) -> tuple[CompletionCheck, ...]:
+    """将 Goal 产物展开为文件条件，与显式检查共用数量和标识约束。
+
+    Args:
+        goal: 节点声明的目标。
+
+    Returns:
+        按显式检查、声明产物顺序排列的完成条件。
+
+    Raises:
+        ValueError: 未声明条件、条件非法或合并后超限、标识冲突。
+    """
+    if goal is None or not (goal.checks or goal.expected_outputs):
+        raise ValueError("goal 至少需要一项 checks 或 expected_outputs。")
+    expected_output_checks = [
+        {
+            "id": f"expected-output-{output_index}",
+            "type": "file",
+            "path": output_path,
+            "rule": "changed_nonempty",
+        }
+        for output_index, output_path in enumerate(goal.expected_outputs, start=1)
+    ]
+    return validate_completion_checks([*goal.checks, *expected_output_checks])
+
+
 def evaluate_completion(
     completion_checks: Sequence[CompletionCheck],
     evidence_observations: Sequence[CompletionEvidence],
@@ -250,4 +282,5 @@ __all__ = [
     "definition_uses_issue_checks",
     "evaluate_completion",
     "validate_completion_checks",
+    "validate_goal_completion_checks",
 ]

@@ -256,35 +256,86 @@ def _record_usage(
     return "ok"
 
 
-def _limit_reasons(
+@dataclass(frozen=True)
+class GoalRemainingBudget:
+    """当前调用可用的轮次、token 与不可后延的绝对期限。"""
+
+    turns: int
+    tokens: int
+    deadline: datetime
+
+    def timeout_seconds(self, runner_limit: int) -> int:
+        """在启动进程前扣除准备耗时，并核对可用额度。
+
+        Args:
+            runner_limit: 执行器的单次时限。
+
+        Returns:
+            本次进程可使用的秒数。
+
+        Raises:
+            TimeoutError: 已无可用时间、轮次或 token。
+            ValueError: 执行器时限无效。
+        """
+        if runner_limit <= 0:
+            raise ValueError("Goal 需要正数执行时限。")
+        seconds = (self.deadline - datetime.now(timezone.utc)).total_seconds()
+        if seconds <= 0 or self.turns <= 0 or self.tokens <= 0:
+            raise TimeoutError("Goal 执行预算已耗尽。")
+        return min(runner_limit, max(1, int(seconds)))
+
+
+def remaining_goal_budget(
     context: GoalBudgetContext, checkpoint: Mapping[str, object], goal: WorkflowGoal
-) -> tuple[str, ...]:
-    reasons: list[str] = []
-    deadline = _aware_datetime(str(checkpoint["deadline"]), "goal.deadline")
-    if datetime.now(timezone.utc) >= deadline:
-        reasons.append("seconds")
+) -> GoalRemainingBudget:
+    """为调用前检查、实际驱动和提示词计算同一份余额。
+
+    Args:
+        context: 当前激活与运行历史。
+        checkpoint: 已冻结期限及本次激活已记账的消耗。
+        goal: 当前节点的目标配置。
+
+    Returns:
+        同时满足节点和运行限制的剩余额度。
+
+    Raises:
+        ValueError: 检查点期限无法核对。
+    """
+    deadline = effective_workflow_deadline(
+        context.node, context.execution, str(checkpoint["deadline"]), workflow_run=context.run
+    )
+    if deadline is None:
+        raise ValueError("Goal 检查点缺少期限。")
     current_usage = checkpoint.get("usage", {})
     current_tokens = (
         int(current_usage.get("total_tokens", 0)) if isinstance(current_usage, Mapping) else 0
     )
     prior_tokens, prior_turns = _prior_goal_totals(context)
     current_turns = int(checkpoint.get("turn_count", 0))
-    token_limits = [goal.token_budget]
-    if context.run.frozen_definition.run_budget is not None:
-        token_limits.append(context.run.frozen_definition.run_budget.tokens)
-    active_token_limits = [limit for limit in token_limits if limit is not None]
-    if active_token_limits and current_tokens + prior_tokens >= min(active_token_limits):
-        reasons.append("tokens")
-    if current_turns >= goal.max_turns:
-        reasons.append("max_turns")
     run_budget = context.run.frozen_definition.run_budget
-    if (
-        run_budget is not None
-        and run_budget.max_turns is not None
-        and current_turns + prior_turns >= run_budget.max_turns
-    ):
-        if "max_turns" not in reasons:
-            reasons.append("max_turns")
+    turns = goal.max_turns - current_turns
+    token_limit = goal.token_budget
+    if run_budget is not None:
+        if run_budget.max_turns is not None:
+            turns = min(turns, run_budget.max_turns - prior_turns - current_turns)
+        if run_budget.tokens is not None:
+            token_limit = min(token_limit, run_budget.tokens - prior_tokens)
+    # 节点不扣上游消耗，运行总额扣除其他节点已用额度。
+    tokens = token_limit - current_tokens
+    return GoalRemainingBudget(turns=turns, tokens=tokens, deadline=deadline)
+
+
+def _limit_reasons(
+    context: GoalBudgetContext, checkpoint: Mapping[str, object], goal: WorkflowGoal
+) -> tuple[str, ...]:
+    reasons: list[str] = []
+    remaining = remaining_goal_budget(context, checkpoint, goal)
+    if workflow_deadline_has_passed(remaining.deadline):
+        reasons.append("seconds")
+    if remaining.tokens <= 0:
+        reasons.append("tokens")
+    if remaining.turns <= 0:
+        reasons.append("max_turns")
     if int(checkpoint.get("no_progress_count", 0)) >= goal.no_progress_turns:
         reasons.append("no_progress")
     return tuple(reasons)
@@ -377,6 +428,7 @@ __all__ = [
     "GOAL_CHECKPOINT_VERSION",
     "GoalBudgetContext",
     "GoalBudgetDecision",
+    "GoalRemainingBudget",
     "GoalTurnObservation",
     "effective_workflow_deadline",
     "evaluate_goal_checkpoint",
@@ -384,6 +436,7 @@ __all__ = [
     "initialize_goal_checkpoint",
     "parse_workflow_datetime",
     "record_goal_turn",
+    "remaining_goal_budget",
     "workflow_activation_counts",
     "workflow_deadline_has_passed",
     "workflow_goal",

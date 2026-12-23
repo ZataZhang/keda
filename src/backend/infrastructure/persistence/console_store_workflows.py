@@ -8,7 +8,7 @@ import socket
 import sqlite3
 import uuid
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -136,8 +136,11 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         claim_row = connection.execute(
             "SELECT owner_token FROM workflow_run_claims WHERE run_id = ?", (run_id,)
         ).fetchone()
-        active_owner_token = str(claim_row["owner_token"] or "") if claim_row is not None else ""
-        if active_owner_token and self._claim_tokens.get(run_id) != active_owner_token:
+        # 只有从未认领的兼容记录可无令牌写入。空令牌表示该版本已经释放。
+        if claim_row is not None and (
+            not claim_row["owner_token"]
+            or self._claim_tokens.get(run_id) != claim_row["owner_token"]
+        ):
             raise RuntimeError("当前执行者不是运行认领持有者，拒绝写入。")
 
     def _assert_execution_owner(self, connection: sqlite3.Connection, execution_id: str) -> None:
@@ -305,8 +308,15 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
 
     def retry_failed_steps(self, steps: Sequence[WorkflowNodeExecution]) -> None:
         """同一事务重排已核对的失败节点及父图入口，保留各次尝试。"""
-        now = _utc_now()
-        with self._transaction() as connection:
+        # 接续入口通常只持有父运行。重排失败子图前单独认领，事务结束即归还。
+        with ExitStack() as claims:
+            for run_id in dict.fromkeys(step.run_id for step in steps):
+                if run_id not in self._claim_tokens:
+                    if not self.claim_run(run_id):
+                        raise RuntimeError("无法取得失败节点所属运行的认领，拒绝重排。")
+                    claims.callback(self.release_run, run_id)
+            now = _utc_now()
+            connection = claims.enter_context(self._transaction())
             for step in steps:
                 self._assert_write_owner(connection, step.run_id)
                 if step.state not in {"failed", "needs_reconciliation"}:
@@ -644,6 +654,29 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
             )
         return True
 
+    @contextmanager
+    def guard_operation_start(self, execution_id: str, ownership_version: int) -> Iterator[None]:
+        """与取消事务互斥，持锁到进程创建，查询及等待进程退出均在锁外。"""
+        with self._transaction() as connection:
+            self._assert_execution_owner(connection, execution_id)
+            active = connection.execute(
+                "SELECT e.checkpoint_json FROM workflow_node_executions e "
+                "JOIN workflow_runs r ON r.run_id = e.run_id "
+                "JOIN workflow_run_claims c ON c.run_id = e.run_id "
+                "WHERE e.execution_id = ? AND e.state = ? AND r.state = ? AND c.claim_version = ?",
+                (
+                    execution_id,
+                    WorkflowNodeState.RUNNING.value,
+                    WorkflowRunState.RUNNING.value,
+                    ownership_version,
+                ),
+            ).fetchone()
+            if active is None or json.loads(active["checkpoint_json"] or "{}").get(
+                "manual_takeover"
+            ):
+                raise RuntimeError("操作已失去运行认领或已由人工接管，拒绝启动写入。")
+            yield
+
     def record_operation_intent(
         self,
         execution_id: str,
@@ -680,15 +713,23 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         run_state: WorkflowRunState,
         current_commit: str | None = None,
         attempt_id: str | None = None,
+        *,
+        attempt_error: str | None = None,
     ) -> Sequence[WorkflowNodeExecution]:
         """同一事务结束当前尝试与激活、创建后续节点并更新运行状态。"""
         with self._transaction() as connection:
             self._assert_write_owner(connection, execution.run_id)
             if attempt_id is not None:
                 changed_attempt = connection.execute(
-                    "UPDATE workflow_node_attempts SET state = 'succeeded', finished_at = ? "
-                    "WHERE attempt_id = ? AND state = 'running'",
-                    (execution.updated_at, attempt_id),
+                    "UPDATE workflow_node_attempts SET state = ?, error_summary = ?, finished_at = ? "
+                    "WHERE attempt_id = ? AND execution_id = ? AND state = 'running'",
+                    (
+                        "failed" if attempt_error else "succeeded",
+                        attempt_error,
+                        execution.updated_at,
+                        attempt_id,
+                        execution.execution_id,
+                    ),
                 ).rowcount
                 if changed_attempt != 1:
                     raise RuntimeError("节点尝试不存在或已结束，不能提交节点结果。")
@@ -830,6 +871,8 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         reason: str,
         attempt_id: str | None = None,
         outputs: dict[str, object] | None = None,
+        *,
+        checkpoint: dict[str, object] | None = None,
     ) -> None:
         """原子将无法确认的调用、可选输出快照与节点标为待核对。"""
         updated_at = _utc_now()
@@ -850,7 +893,7 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
                 ).rowcount
                 if changed_attempt != 1:
                     raise RuntimeError("节点尝试不存在或已结束，不能提交待核对状态。")
-            checkpoint = json.loads(row["checkpoint_json"]) if row["checkpoint_json"] else {}
+            checkpoint = {**json.loads(row["checkpoint_json"] or "{}"), **(checkpoint or {})}
             checkpoint["reconciliation_reason"] = reason
             connection.execute(
                 "UPDATE workflow_node_executions SET state = ?, checkpoint_json = ?, "

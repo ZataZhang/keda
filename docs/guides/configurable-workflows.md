@@ -92,7 +92,7 @@ kc workflow show video-pipeline --repo .
 
 ### 完成证据检查
 
-`tool.completion_check` 只读取证据，不调用 Agent、不修改上游产物，也不自行决定返工。它必须与一个已经执行的生产节点连接，并通过 `baseline_ref` 输入显式引用该节点的同名输出。`tool.command` 会在生产命令执行前保存 HEAD、生产者执行标识和每个 `expected_outputs` 文件的 SHA-256；检查未声明在 `expected_outputs` 中的文件会因缺少基线而进入待对账，不会拿检查时的现场冒充起点。
+`tool.completion_check` 只读取证据，不调用 Agent、不修改上游产物，也不自行决定返工。它必须与一个已经执行的生产节点连接，并通过 `baseline_ref` 输入显式引用该节点的同名输出。`tool.command` 会在生产命令执行前保存 HEAD、生产者执行标识和每个 `expected_outputs` 文件的 SHA-256；`changed` / `changed_nonempty` 检查未声明在 `expected_outputs` 中的文件会因缺少基线而进入待对账，不会拿检查时的现场冒充起点。`exists` / `nonempty` 不依赖文件摘要基线。路径会先归一化，因此 `./report.md` 与 `report.md` 指向同一条件。
 
 ```json
 {
@@ -138,7 +138,7 @@ kc workflow show video-pipeline --repo .
 }
 ```
 
-注册表最多 64 项；`argv` 不使用 shell，也不支持输入占位符或 Agent 文本拼接。`cwd` 必须位于仓库内，超时为 1–300 秒，额外环境变量仍需白名单。本节点只接受 `read_only = true` 的命令，可能写文件的检查不属于此公开能力；不要通过命名命令绕过这一边界。
+注册表最多 64 项；`argv` 不使用 shell，也不支持输入占位符或 Agent 文本拼接。`cwd` 必须位于仓库内，超时为 1–300 秒，额外环境变量仍需白名单。本节点只接受 `read_only = true` 的命令，并始终在临时工作副本中执行：副本包含当前普通文件，保留空目录，排除 Git 元数据（包括工作树的 `.git` 指针文件）、`.kc-worktrees`、`.agent-runner`、依赖与构建产物、`.env*` 和符号链接，检查结束后销毁。命令在副本工作目录中的写入不会进入上游；临时副本不提供操作系统级沙箱，仍须信任并审查命令，避免通过绝对路径写入外部文件。可执行文件无法启动或副本不可用时，该条件为 `unknown`，并保留逐项输出。
 
 检查输出保存在节点的 `outputs.completion`，包含 `verdict`、逐项 `checks`、未满足项 `gaps` 和原样保留的 `baseline_ref`。每项记录条件 ID、状态、来源和脱敏摘要。优先级为 `unknown > blocked > incomplete > complete`，全部条件完整才进入 `success` 连线：
 
@@ -151,7 +151,7 @@ kc workflow show video-pipeline --repo .
 
 ### Goal 轮次、运行预算与安全恢复
 
-未声明 `goal` 的 Agent 节点仍保持单次调用。旧 Goal 未写 `strategy` 时默认 `native`；新配置可显式选择 `native`、`managed` 或 `auto`。`auto` 只选一条已验证路径，原生优先、同会话托管其次，运行中不切换驱动；显式策略不可用或只有 `supports_resume` 声明而未实测时，在 Agent 调用前失败。当前 Codex 0.179.0 的原生和托管、dsh 0.2.2-rc.5 的托管通过实测，其他工具与版本需重新核验。每轮真实 Agent 退出都会读取完成证据：首轮缺件可以在同一激活内补做；默认连续两轮证据位置没有变化才停止，回复措辞、自报完成和日志长度不刷新进展。`expected_outputs` 中的每个文件都会成为 `changed_nonempty` 条件，并与 `checks` 共用上一节的真实证据源。完整配置和失败出口见 [Goal 模式](workflow-agent-goal.md)。
+未声明 `goal` 的 Agent 节点仍保持单次调用。新运行未写 `strategy` 时默认 `auto`；新配置可显式选择 `native`、`managed` 或 `auto`。`auto` 只选一条已验证路径，满足硬性轮数上限时原生优先，否则选同会话托管，运行中不切换驱动；显式策略不可用或只有 `supports_resume` 声明而未实测时，在 Agent 调用前失败。当前 Codex 0.179.0 原生无法保证 max_turns，显式 native 在首次调用前拒绝。Codex 0.179.0 与 dsh 0.2.2-rc.5 的托管通过实测，其他工具与版本需重新核验。每轮真实 Agent 退出都会读取完成证据：首轮缺件可以在同一激活内补做；默认连续两轮证据位置没有变化才停止，回复措辞、自报完成和日志长度不刷新进展。`expected_outputs` 中的每个文件都会成为 `changed_nonempty` 条件，并与 `checks` 共用上一节的真实证据源。完整配置和失败出口见 [Goal 模式](workflow-agent-goal.md)。
 
 ```json
 {
@@ -182,11 +182,15 @@ kc workflow show video-pipeline --repo .
 }
 ```
 
-`run_budget` 的三个字段均可选，分别限制从运行创建时刻计算的绝对秒数、所有 Goal 的 token 总量和总轮次。节点 `budget_seconds` 继续有效；Goal 未配置时默认 900 秒。运行、节点和 Goal 中更早的约束先生效，暂停与重启不会延长截止。单轮可以超额，但达到时间、token、轮次或空转上限后不再发起下一轮。声明 token 预算而执行器没有可信计量、累计值倒退或计量形状无效时，运行进入 `needs_reconciliation`，不会把缺失当作零。
+`run_budget` 的三个字段均可选，分别限制从运行创建时刻计算的绝对秒数、所有 Goal 的 token 总量和总轮次。每个 Goal 的 `token_budget` 只计入本次激活的用量。例如两个串联的 Goal 各有 100 token，第一个用完 100 并完成后，第二个仍可使用自己的 100。若同时设置 `run_budget.tokens=100`，第二个 Goal 就不会发起调用。节点 `budget_seconds` 继续有效；Goal 未配置时默认 900 秒。运行、节点和 Goal 中更早的约束先生效，暂停与重启不会延长截止。单轮可以超额，但达到时间、token、轮次或空转上限后不再发起下一轮。声明 token 预算而执行器没有可信计量、累计值倒退或计量形状无效时，运行进入 `needs_reconciliation`，不会把缺失当作零。
 
 运行详情的 `outputs.goal` 保存 `requested_strategy`、`driver`、`selection_reason`、`capabilities`、`turn_count`、`no_progress_count`、`deadline`、`gaps`、`stop_reasons`、`session_id` 和 `usage`。用量按来源与会话分栏：累计事件使用高水位，同一事件重放不重复扣减；可信增量按唯一事件累加。原生 Goal 与线程累计不得混为同一栏相加。托管追加只增加同一激活内的尝试数，成功后继仍只执行一次。`max_activations` 和既有分组限制仍然有效，正常早停不消耗节点 `retry_budget`。
 
-`tool.command` 默认仍不能安全恢复未知写入。需要跨进程核对时，额外声明 `reconcile_argv`，并在写入命令和查询命令中使用同一个 `{{operation_id}}` 占位符。系统在执行前保存版本化操作意图、基线、attempt 与所有权版本；查询命令必须只读，并输出精确匹配该标识的 JSON：`{"operation_id":"...","status":"committed"}` 或 `"status":"missing"`。已提交只补记结果，明确未发生才执行原命令；非零退出、超时、无效 JSON、身份不符或其他状态都进入待核对，禁止重放。没有该查询能力的旧中断记录保持只读处理。
+Agent 返回后，若解析用量、提取回复或读取完成证据时抛出异常，系统仍记录该轮和已核实的用量，并保留原始基线。完成结论为 `unknown`，运行进入 `needs_reconciliation`。即使还有重试次数，也不会自动重放该调用。
+
+Agent 以非零码退出时，即使输出声称成功，也按失败调用记录本轮和可信用量。只有完成检查仍有缺口、错误重试次数有剩余且各项预算均允许时，才会重试。例如 `retry_budget=1` 且节点或运行的 `max_turns=1` 时，首次调用失败后不会启动第二次调用。声明了 token 预算却无法核实用量时，保留本轮检查点并等待核对。
+
+`tool.command` 默认仍不能安全恢复未知写入。未声明回执查询的命令和已批准的固定检查命令会原样保留 `{{operation_id}}`。需要跨进程核对时，额外声明 `reconcile_argv`，并在写入命令和查询命令中使用同一个 `{{operation_id}}` 占位符。系统在执行前保存版本化操作意图、基线、attempt 与所有权版本；查询命令必须只读，并输出精确匹配该标识的 JSON：`{"operation_id":"...","status":"committed"}` 或 `"status":"missing"`。已提交只补记结果，并沿用写入前保存的 `baseline_ref`，供下游 `changed_nonempty` 核对。若首次查询返回 `missing`，系统会先确认原写入进程组已静止，再查询同一操作。复查已提交则只补记。复查仍为 `missing` 时，启动写入前再次核对认领令牌、版本、运行和节点状态。查询期间人工取消成功后，不启动补写或后继。释放认领后，即使尚无新持有者，旧执行者也不能提交结果。POSIX 系统在子进程启动时记录其独立进程组身份。如果启动后无法保存身份，执行器会尝试终止并回收进程，保留操作意图并进入待核对，禁止自动重试或进入失败分支。父 CLI 被杀但写入进程组仍存活、身份缺失或当前平台无法核对静止时，均进入待核对，禁止重放。非零退出、超时、无效 JSON、身份不符或其他状态同样进入待核对。没有该查询能力或写入身份的旧中断记录保持只读处理。
 
 ### 独立运行与人工响应
 
