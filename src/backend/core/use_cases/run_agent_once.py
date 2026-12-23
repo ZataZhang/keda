@@ -474,6 +474,7 @@ def run_agent_with_prompt(
     cancel_check: Callable[[], bool] | None = None,
     session_phase: str | None = None,
     timeout_resume: bool = False,
+    single_attempt: bool = False,
 ) -> CommandResult:
     """Run an agent with a prepared prompt.
 
@@ -499,6 +500,7 @@ def run_agent_with_prompt(
         cancel_check: 可选人工接管取消探针（Issue #278）。非 ``None`` 时透传给
             ``process_runner.run``：探针为真即终止本次 agent 进程树并抛
             ``InterruptedError``；默认 ``None`` 时 run_kwargs 与本参数之前一致。
+        single_attempt: 由上层逐次计量时，返回非零退出的完整结果，禁止在本轮内另起进程。
         timeout_resume: 超时续传时仅向原会话发送简短指令，新会话仍收到完整任务。
         session_phase: 可选持久会话作用域；调用观测仍使用 ``invocation_phase``。
 
@@ -727,6 +729,8 @@ def run_agent_with_prompt(
             "label": label,
             "output_protocol": attempt_invocation.output_protocol,
         }
+        if single_attempt:
+            run_kwargs["check"] = False
         trace_context = active_invocation_trace_context()
         if trace_context is not None and active_loop_memory_view() is not None:
             run_kwargs["env_overrides"] = {
@@ -857,6 +861,8 @@ def run_agent_with_prompt(
         if invocation.resumed_session_id is None:
             _logger.info("Agent '%s' cannot resume this profile; starting fresh.", agent_name)
             return _invoke(*_prepare(None))
+        if single_attempt:
+            return _invoke(invocation, resume_prompt)
         failure_detail: str
         try:
             resumed_result = _invoke(invocation, resume_prompt)

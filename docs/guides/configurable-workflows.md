@@ -149,17 +149,64 @@ kc workflow show video-pipeline --repo .
 | `blocked` | `needs_human`；运行失败并等待人工处理，不走普通 `failed` 返工边。 |
 | `unknown` | 运行进入 `needs_reconciliation`，保存同一份 `outputs.completion`，不创建后继。该运行状态的 CLI 退出码仍可能是 0，必须读取 `run-show`，不能凭退出码判断完成。 |
 
-## 独立运行与人工响应
+### Goal 轮次、运行预算与安全恢复
+
+未声明 `goal` 的 Agent 节点仍保持单次调用。声明 `goal.strategy = "auto"` 后，每轮真实 Agent 退出都会读取完成证据：首轮缺件可以在同一激活内补做；默认连续两轮证据位置没有变化才停止，回复措辞、自报完成和日志长度不刷新进展。`expected_outputs` 中的每个文件都会成为 `changed_nonempty` 条件，并与 `checks` 共用上一节的真实证据源。两者合计须为 1–32 项。产物按声明顺序使用 `expected-output-1`、`expected-output-2` 等标识，显式条件的 ID 不得与它们重复。保存定义和启动 Agent 前都会校验合并后的条件。
+
+```json
+{
+  "id": "goal-demo",
+  "revision": "pending",
+  "trigger": "manual",
+  "run_budget": {"seconds": 1800, "tokens": 90000, "max_turns": 4},
+  "nodes": [{
+    "id": "write",
+    "name": "撰写周报",
+    "kind": "agent",
+    "capability": "agent.lifecycle",
+    "budget_seconds": 900,
+    "parameters": {
+      "role": "implementation",
+      "agent": "codex",
+      "goal": {
+        "strategy": "auto",
+        "objective": "按本周合并记录写周报，列出来源。",
+        "expected_outputs": ["reports/weekly.md"],
+        "max_turns": 4,
+        "token_budget": 90000,
+        "no_progress_turns": 2
+      }
+    }
+  }],
+  "edges": []
+}
+```
+
+`run_budget` 的三个字段均可选，分别限制从运行创建时刻计算的绝对秒数、所有 Goal 的 token 总量和总轮次。每个 Goal 的 `token_budget` 只计入本次激活的用量。例如两个串联的 Goal 各有 100 token，第一个用完 100 并完成后，第二个仍可使用自己的 100。若同时设置 `run_budget.tokens=100`，第二个 Goal 就不会发起调用。节点 `budget_seconds` 继续有效；Goal 未配置时默认 900 秒。运行、节点和 Goal 中更早的约束先生效，暂停与重启不会延长截止。单轮可以超额，但达到时间、token、轮次或空转上限后不再发起下一轮。声明 token 预算而执行器没有可信计量、累计值倒退或计量形状无效时，运行进入 `needs_reconciliation`，不会把缺失当作零。
+
+运行详情的 `outputs.goal` 保存 `turn_count`、`no_progress_count`、`deadline`、`gaps`、`stop_reasons`、`session_id` 和 `usage`。用量按来源与会话分栏：累计事件使用高水位，同一事件重放不重复扣减；可信增量按唯一事件累加。原生 Goal 与线程累计不得混为同一栏相加。`max_activations` 和既有分组限制仍然有效，正常早停不消耗节点 `retry_budget`。
+
+Agent 返回后，若解析用量、提取回复或读取完成证据时抛出异常，系统仍记录该轮和已核实的用量，并保留原始基线。完成结论为 `unknown`，运行进入 `needs_reconciliation`。即使还有重试次数，也不会自动重放该调用。
+
+Agent 以非零码退出时，即使输出声称成功，也按失败调用记录本轮和可信用量。只有完成检查仍有缺口、错误重试次数有剩余且各项预算均允许时，才会重试。例如 `retry_budget=1` 且节点或运行的 `max_turns=1` 时，首次调用失败后不会启动第二次调用。声明了 token 预算却无法核实用量时，保留本轮检查点并等待核对。
+
+`tool.command` 默认仍不能安全恢复未知写入。未声明回执查询的命令和已批准的固定检查命令会原样保留 `{{operation_id}}`。需要跨进程核对时，额外声明 `reconcile_argv`，并在写入命令和查询命令中使用同一个 `{{operation_id}}` 占位符。系统在执行前保存版本化操作意图、基线、attempt 与所有权版本；查询命令必须只读，并输出精确匹配该标识的 JSON：`{"operation_id":"...","status":"committed"}` 或 `"status":"missing"`。已提交只补记结果，并沿用写入前保存的 `baseline_ref`，供下游 `changed_nonempty` 核对。若首次查询返回 `missing`，系统会先确认原写入进程组已静止，再查询同一操作。复查已提交则只补记。复查仍为 `missing` 时，启动写入前再次核对认领令牌、版本、运行和节点状态。查询期间人工取消成功后，不启动补写或后继。释放认领后，即使尚无新持有者，旧执行者也不能提交结果。POSIX 系统在子进程启动时记录其独立进程组身份。如果启动后无法保存身份，执行器会尝试终止并回收进程，保留操作意图并进入待核对，禁止自动重试或进入失败分支。父 CLI 被杀但写入进程组仍存活、身份缺失或当前平台无法核对静止时，均进入待核对，禁止重放。非零退出、超时、无效 JSON、身份不符或其他状态同样进入待核对。没有该查询能力或写入身份的旧中断记录保持只读处理。
+
+### 独立运行与人工响应
 
 `workflow run` 使用 `--input` JSON 对象或 `@file.json`，立即启动本地持久运行；`--detach` 只创建运行，稍后可用 `workflow resume --run <run-id>` 在新进程中续跑。独立运行不需要 GitHub 登录；绑定 Issue 的运行仍需仓库初始化和 GitHub 认证。要通过 HTTP API 和 Console 管理注册仓库的运行，请使用 `--repo-id <注册 ID>` 启动和续跑：`--repo <路径>` 使用的临时仓库 ID 可能与注册 ID 不同，导致 Console 列表与 HTTP 响应端点无法关联该运行。运行详情可在 CLI 查询，Console 按当前仓库列出最近运行，并显示节点产物路径。`wait.human_review` 会挂起运行，响应 `approved` 或带反馈的 `rework` 后沿定义连线继续执行。
 
 ```bash
 kc workflow run video-pipeline --input '{"topic":"测试短片"}' --repo .
+kc workflow run goal-demo --max-nodes 2 --repo . --json
 kc workflow runs --standalone --repo .
 kc workflow run-show <run-id> --repo .
+kc workflow cancel <run-id> --repo . --json
 kc workflow respond <run-id> --decision rework --feedback "字幕太快" --repo .
 kc workflow respond <run-id> --decision approved --repo .
 ```
+
+`--max-nodes <N>` 只限制本次前台进程推进的节点调用数，N 必须为正数，不提高任何持久预算；在等待边界退出后可由新进程 `resume`。`workflow cancel` 是人工接管入口：它把选中的运行置为 `cancelled`，记录 `manual_takeover`，将仍在途的尝试标为未知，并阻止旧执行者提交。重复取消幂等；之后 `resume` 返回非零且不会新增查询、写入或后继。取消不是暂停，也不会恢复为自动运行。
 
 HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /api/v1/agent-runner/workflow-runs/{run_id}` 详情，以及 `POST /api/v1/agent-runner/workflow-runs/{run_id}/respond`（JSON: `{"decision":"rework","feedback":"..."}`）。Console 展示仍为只读，不提供审片表单。
 

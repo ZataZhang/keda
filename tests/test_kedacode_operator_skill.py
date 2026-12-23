@@ -551,9 +551,10 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
         "--repo",
         "--json",
     },
-    ("workflow", "run"): {"--input", "--detach", "--repo", "--json"},
+    ("workflow", "run"): {"--input", "--detach", "--max-nodes", "--repo", "--json"},
     ("workflow", "runs"): {"--workflow", "--state", "--standalone", "--repo", "--json"},
     ("workflow", "run-show"): {"--repo", "--json"},
+    ("workflow", "cancel"): {"--repo", "--json"},
     ("workflow", "respond"): {"--decision", "--feedback", "--repo", "--json"},
     ("workflow", "connect"): {
         "--from",
