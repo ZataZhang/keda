@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
-from backend.core.shared.models.agent_runner import IssueSummary
+from backend.core.shared.models.agent_runner import (
+    AttemptResult,
+    CommandResult,
+    IssueSummary,
+)
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases.agent_execution_request import (
     AgentExecutionRequest as AgentExecutionRequest,
 )
+from backend.core.use_cases.agent_runner_check_result import CheckFailureHistory
 from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
 from backend.core.use_cases.lifecycle_agent_resolution import (
     PRD_OVERRIDE_BLOCK_PRESETS,
@@ -18,10 +24,31 @@ from backend.core.use_cases.lifecycle_agent_resolution import (
     parse_prd_lifecycle_overrides,
 )
 from backend.core.use_cases.run_agent_once import (
+    AttemptPhaseTimer,
     _logger,
     extract_prd_path,
     get_head_sha,
 )
+
+
+@dataclass
+class _CommitLoopState:
+    """提交子图单次运行的结构化节点状态，替代嵌套闭包间的 ``nonlocal`` 变量。"""
+
+    max_recovery_attempts: int
+    recovery_failure_summary: str = ""
+    recovery_failure_type: str = "verification_failed"
+    final_verification_results: list[CommandResult] = field(default_factory=list)
+    attempt_results: list[AttemptResult] = field(default_factory=list)
+    verifier_verdict: object | None = None
+    check_history: CheckFailureHistory = field(default_factory=CheckFailureHistory)
+    progress_history: CheckFailureHistory = field(default_factory=CheckFailureHistory)
+    attempt_index: int = -1
+    attempt_phases: AttemptPhaseTimer = field(default_factory=AttemptPhaseTimer)
+    attempt_record_context: object | None = None
+    agent_command_result: CommandResult | None = None
+    verification_results: list[CommandResult] = field(default_factory=list)
+    delivery_gates_revalidated: bool = False
 
 
 def _log_skipped_verifier_stage(
