@@ -484,14 +484,212 @@ def run_verifier_led_repair(context: VerifierRedContext) -> VerifierRepairOutcom
     )
 
 
+def route_verifier_red_to_repair(
+    context: VerifierRedContext,
+    *,
+    remaining_budget: int | None = None,
+    used_attempts: int | None = None,
+    max_attempts: int | None = None,
+) -> RepairActorDecision:
+    """校验预算与修复权限，记录节点输出并在不可修时原样上抛判红异常。"""
+    from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
+    if remaining_budget is not None and remaining_budget <= 0:
+        record_delivery_outputs(
+            failed_sha=context.red_error.commit_sha,
+            stop_reason="repair_budget_exhausted",
+            remaining_budget=0,
+            **(
+                {
+                    "recovery_attempts_used": used_attempts,
+                    "max_recovery_attempts": max_attempts,
+                }
+                if used_attempts is not None and max_attempts is not None
+                else {}
+            ),
+        )
+        raise context.red_error
+
+    actor_decision = select_verifier_repair_actor(context)
+    if not actor_decision.can_repair:
+        record_delivery_outputs(
+            failed_sha=context.red_error.commit_sha,
+            repair_strategy=actor_decision.strategy,
+            stop_reason=actor_decision.reason,
+        )
+        raise context.red_error
+
+    outputs: dict[str, object] = {
+        "failed_sha": context.red_error.commit_sha,
+        "repair_strategy": actor_decision.strategy,
+    }
+    if remaining_budget is not None:
+        outputs["remaining_budget"] = remaining_budget
+    if used_attempts is not None and max_attempts is not None:
+        outputs["recovery_attempts_used"] = used_attempts
+        outputs["max_recovery_attempts"] = max_attempts
+    record_delivery_outputs(**outputs)
+    return actor_decision
+
+
+def execute_recorded_verifier_repair(
+    context: VerifierRedContext,
+    *,
+    used_attempts: int | None = None,
+    max_attempts: int | None = None,
+) -> VerifierRepairOutcome:
+    """执行受控修复并记录节点输出；未产出修复时按原因码阻断上抛。"""
+    from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
+    outcome = run_verifier_led_repair(context)
+    outputs: dict[str, object] = {
+        "repair_strategy": outcome.actor_decision.strategy,
+        "repair_agent": outcome.actor_decision.agent or "",
+        "repaired": outcome.repaired,
+        "evidence_only": outcome.evidence_only,
+        "new_head_sha": outcome.new_head_sha,
+    }
+    if used_attempts is not None and max_attempts is not None:
+        outputs["recovery_attempts_used"] = used_attempts
+        outputs["max_recovery_attempts"] = max_attempts
+    record_delivery_outputs(**outputs)
+    if not outcome.repaired:
+        record_delivery_outputs(stop_reason=outcome.stop_reason or "repair_blocked")
+        raise ValidationEvidenceError(
+            f"Verifier-led repair stopped ({outcome.stop_reason or 'blocked'})."
+        ) from context.red_error
+    return outcome
+
+
+class VerifierRepairCoordinator:
+    """在单次阶段图运行内协调判红路由、受控修复与定向独立复验约束。"""
+
+    def __init__(
+        self,
+        *,
+        issue: IssueSummary,
+        worktree_path: Path,
+        config: AppConfig,
+        process_runner: IProcessRunner,
+        expected_branch: str,
+        builder_agent: str,
+        stage_name: str,
+        publish_stage: PublishStage = PublishStage.NORMAL,
+        repo_id: str | None = None,
+    ) -> None:
+        """初始化阶段图判红修复协调器。"""
+        self.issue = issue
+        self.worktree_path = worktree_path
+        self.config = config
+        self.process_runner = process_runner
+        self.expected_branch = expected_branch
+        self.builder_agent = builder_agent
+        self.stage_name = stage_name
+        self.publish_stage = publish_stage
+        self.repo_id = repo_id
+        self.pending_red_error: VerifierRedVerdictError | None = None
+        self.reverify_constraints: VerifierReverifyConstraints | None = None
+
+    @classmethod
+    def for_execution_request(cls, request: object) -> VerifierRepairCoordinator:
+        """从提交阶段执行请求构造协调器，避免调用点重复展开上下文参数。"""
+        return cls(
+            issue=request.issue,  # type: ignore[attr-defined]
+            worktree_path=request.worktree_path,  # type: ignore[attr-defined]
+            config=request.config,  # type: ignore[attr-defined]
+            process_runner=request.process_runner,  # type: ignore[attr-defined]
+            expected_branch=request.expected_branch or "",  # type: ignore[attr-defined]
+            builder_agent=request.selected_agent,  # type: ignore[attr-defined]
+            stage_name="commit-stages",
+            publish_stage=request.publish_stage,  # type: ignore[attr-defined]
+            repo_id=request.repo_id,  # type: ignore[attr-defined]
+        )
+
+    @classmethod
+    def for_final_verification(
+        cls, verification: object, *, expected_branch: str
+    ) -> VerifierRepairCoordinator:
+        """从发布阶段最终复验请求构造协调器。"""
+        return cls(
+            issue=verification.issue,  # type: ignore[attr-defined]
+            worktree_path=verification.worktree_path,  # type: ignore[attr-defined]
+            config=verification.config,  # type: ignore[attr-defined]
+            process_runner=verification.process_runner,  # type: ignore[attr-defined]
+            expected_branch=expected_branch,
+            builder_agent=verification.selected_agent,  # type: ignore[attr-defined]
+            stage_name="publication",
+            publish_stage=verification.publish_stage,  # type: ignore[attr-defined]
+            repo_id=verification.repo_id,  # type: ignore[attr-defined]
+        )
+
+    def _context(
+        self, red_error: VerifierRedVerdictError, *, expected_remote_sha: str | None = None
+    ) -> VerifierRedContext:
+        return VerifierRedContext(
+            issue=self.issue,
+            worktree_path=self.worktree_path,
+            config=self.config,
+            process_runner=self.process_runner,
+            expected_branch=self.expected_branch,
+            builder_agent=self.builder_agent,
+            red_error=red_error,
+            stage_name=self.stage_name,
+            publish_stage=self.publish_stage,
+            repo_id=self.repo_id,
+            expected_remote_sha=expected_remote_sha,
+        )
+
+    def route_red(
+        self,
+        red_error: VerifierRedVerdictError,
+        *,
+        expected_remote_sha: str | None = None,
+        remaining_budget: int | None = None,
+        used_attempts: int | None = None,
+        max_attempts: int | None = None,
+    ) -> str:
+        """校验预算与修复权限，记录待修判红并返回 ``"repair"``。"""
+        route_verifier_red_to_repair(
+            self._context(red_error, expected_remote_sha=expected_remote_sha),
+            remaining_budget=remaining_budget,
+            used_attempts=used_attempts,
+            max_attempts=max_attempts,
+        )
+        self.pending_red_error = red_error
+        return "repair"
+
+    def run_repair(
+        self,
+        *,
+        expected_remote_sha: str | None = None,
+        used_attempts: int | None = None,
+        max_attempts: int | None = None,
+    ) -> VerifierRepairOutcome:
+        """消费已挂起的判红上下文执行受控修复，并更新后续定向复验约束。"""
+        if self.pending_red_error is None:
+            raise ValidationEvidenceError("Missing verifier RED context for verifier-led repair.")
+        red_error = self.pending_red_error
+        self.pending_red_error = None
+        outcome = execute_recorded_verifier_repair(
+            self._context(red_error, expected_remote_sha=expected_remote_sha),
+            used_attempts=used_attempts,
+            max_attempts=max_attempts,
+        )
+        self.reverify_constraints = outcome.build_reverify_constraints(red_error)
+        return outcome
+
+
 __all__ = [
     "RepairActorDecision",
     "VerifierRedContext",
+    "VerifierRepairCoordinator",
     "VerifierRepairOutcome",
     "build_verifier_repair_prompt",
     "can_agent_write_in_run_profile",
     "can_resume_verifier_session_for_repair",
+    "execute_recorded_verifier_repair",
     "requires_human_approval_from_verdict",
+    "route_verifier_red_to_repair",
     "run_verifier_led_repair",
     "select_verifier_repair_actor",
 ]

@@ -51,6 +51,7 @@ from backend.core.use_cases.agent_runner_failure import PublishFailureError
 from backend.core.use_cases.agent_runner_final_verification import (
     FinalVerificationRequest,
     ensure_final_verifier_verdict,
+    persist_verified_stage_before_publication as _persist_verified_stage_before_publication,
 )
 from backend.core.use_cases.agent_runner_issue_control import (
     VerifierCancelledByHumanError,
@@ -75,10 +76,6 @@ from backend.core.use_cases.agent_runner_publish import (
     push_changes,
 )
 from backend.core.use_cases.loop_memory import record_active_loop_memory_fact
-from backend.core.use_cases.agent_runner_recovery import (
-    persist_validation_stage_success,
-    resolve_validation_stage_context,
-)
 from backend.core.use_cases.agent_runner_validation import (
     ValidationCommandFailure,
     format_validation_evidence_failure,
@@ -576,33 +573,9 @@ def _verify_and_create_draft_pr_with_takeover_handoff(
 def _review_verify_create_pr_with_takeover_handoff(
     request: _PublicationReviewRequest,
 ) -> _VerifiedPrPublication | None:
-    """审核 + 最终复核 + 建 PR；被人工接管时交班并返回 ``None``（Issue #278）。
-
-    最终复核（:func:`ensure_final_verifier_verdict`）会在 HEAD 变化后**重跑**独立
-    verifier，因此它与首跑一样开放接管窗口。取消不是发布流程可以继续消化的失败：
-    进程树已回收、控制行已落闸，收敛 GitHub 事实后调用方必须直接返回——绝不建 PR、
-    不发结论、不进监督。
-
-    Returns:
-        正常发布上下文；本次运行已被人工接管时为 ``None``。
-    """
-    try:
-        return _review_verify_create_pr(request)
-    except VerifierCancelledByHumanError:
-        verification_request = request.verification_request
-        finalize_verifier_takeover(
-            repo_id=verification_request.repo_id,
-            issue=verification_request.issue,
-            config=verification_request.config,
-            github_client=request.github_client,
-            expected_branch=request.expected_branch,
-        )
-        _logger.info(
-            "Issue #%d: independent verifier taken over by a human during final "
-            "verification; publication stopped and handed to manual review.",
-            verification_request.issue.number,
-        )
-        return None
+    """审核 + 最终复核 + 建 PR；被人工接管时交班并返回 ``None``（Issue #278）。"""
+    _run_review_stage(request)
+    return _verify_and_create_draft_pr_with_takeover_handoff(request)
 
 
 def _publish_verified_pr(request: _VerifiedPrPublication) -> bool:
@@ -619,42 +592,6 @@ def _publish_verified_pr(request: _VerifiedPrPublication) -> bool:
             draft_pr_created_comment=build_draft_pr_created_comment,
             publish_validation_evidence_after_pr=_publish_validation_evidence_after_pr,
         ),
-    )
-
-
-def _persist_verified_stage_before_publication(
-    *,
-    issue: IssueSummary,
-    worktree_path: Path,
-    config: AppConfig,
-    process_runner: IProcessRunner,
-    commit_result: AgentCommitResult,
-    publish_stage: PublishStage,
-    repo_id: str | None,
-    github_client: IGitHubClient,
-) -> None:
-    """在任何发布写入前严格保存通过验证的阶段前提。"""
-    if (
-        publish_stage.skips_review_and_repo_verification
-        or not repo_id
-        or not config.runner.verification_commands
-        or len(commit_result.verification_results) != len(config.runner.verification_commands)
-        or any(result.return_code != 0 for result in commit_result.verification_results)
-    ):
-        return
-    recovery_store = getattr(github_client, "recovery_store", None)
-    if recovery_store is None:
-        return
-    stage_context = resolve_validation_stage_context(
-        repository_id=repo_id,
-        issue_number=issue.number,
-        worktree_path=worktree_path,
-        config=config,
-        process_runner=process_runner,
-    )
-    persist_validation_stage_success(
-        recovery_store=recovery_store,
-        stage_context=stage_context,
     )
 
 
@@ -841,15 +778,18 @@ def _finish_implementation_publication(
     push_callback: Callable[[], None] | None = None
     reviewed_pr: _VerifiedPrPublication | None = None
     published = False
-    pending_red_error = None
-    active_reverify_constraints = None
     force_reverify = False
     current_verified_sha: str | None = None if recovered else after_sha
     last_pushed_sha: str | None = None
     workflow_repository_id = repo_id or worktree_path.name
 
     from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+    from backend.core.use_cases.verifier_led_repair import VerifierRepairCoordinator
     from backend.core.use_cases.workflow_bound_steps import resolve_delivery_recovery_budget
+
+    repair_coordinator = VerifierRepairCoordinator.for_final_verification(
+        final_verification_request, expected_branch=expected_branch
+    )
 
     def push() -> str:
         nonlocal push_callback, last_pushed_sha
@@ -906,19 +846,15 @@ def _finish_implementation_publication(
         return "passed"
 
     def final_verify(*, max_repair_attempts: int) -> str:
-        nonlocal reviewed_pr, pending_red_error, current_verified_sha
+        nonlocal reviewed_pr, current_verified_sha
         from backend.core.use_cases.agent_runner_verdict import VerifierRedVerdictError
-        from backend.core.use_cases.verifier_led_repair import (
-            VerifierRedContext,
-            select_verifier_repair_actor,
-        )
 
         if push_callback is None:
             raise RuntimeError("尚未完成推送。")
         stage_verification_request = replace(
             final_verification_request,
             verified_sha=current_verified_sha,
-            reverify_constraints=active_reverify_constraints,
+            reverify_constraints=repair_coordinator.reverify_constraints,
             force_reverify=force_reverify,
         )
         try:
@@ -939,115 +875,32 @@ def _finish_implementation_publication(
                 issue_number=issue.number,
                 default_max_attempts=max(0, config.runner.max_recovery_attempts),
             )
-            remaining_budget = budget.remaining_for_publication(max_repair_attempts)
-            if remaining_budget <= 0:
-                record_delivery_outputs(
-                    failed_sha=exc.commit_sha,
-                    stop_reason="repair_budget_exhausted",
-                    remaining_budget=0,
-                    recovery_attempts_used=budget.used_attempts,
-                    max_recovery_attempts=budget.max_attempts,
-                )
-                raise
-            red_context = VerifierRedContext(
-                issue=issue,
-                worktree_path=worktree_path,
-                config=config,
-                process_runner=process_runner,
-                expected_branch=expected_branch,
-                builder_agent=selected_agent,
-                red_error=exc,
-                stage_name="publication",
-                publish_stage=publish_stage,
-                repo_id=repo_id,
+            return repair_coordinator.route_red(
+                exc,
                 expected_remote_sha=last_pushed_sha,
+                remaining_budget=budget.remaining_for_publication(max_repair_attempts),
+                used_attempts=budget.used_attempts,
+                max_attempts=budget.max_attempts,
             )
-            actor_decision = select_verifier_repair_actor(red_context)
-            if not actor_decision.can_repair:
-                record_delivery_outputs(
-                    failed_sha=exc.commit_sha,
-                    repair_strategy=actor_decision.strategy,
-                    stop_reason=actor_decision.reason,
-                )
-                raise
-            pending_red_error = exc
-            record_delivery_outputs(
-                failed_sha=exc.commit_sha,
-                repair_strategy=actor_decision.strategy,
-                remaining_budget=remaining_budget,
-                recovery_attempts_used=budget.used_attempts,
-                max_recovery_attempts=budget.max_attempts,
-            )
-            _logger.warning(
-                "Final independent verifier returned RED for Issue #%d at %s; "
-                "routing to publication verifier-led repair (%s, remaining=%d).",
-                issue.number,
-                exc.commit_sha,
-                actor_decision.strategy,
-                remaining_budget,
-            )
-            return "repair"
         if reviewed_pr is None:
-            # 人工接管（Issue #278）：交班已完成，发布流程到此为止。
             record_active_loop_memory_fact({"publication_status": "submitted_unpublished"})
             return "closed"
         return "passed"
 
     def repair() -> str:
-        nonlocal \
-            pending_red_error, \
-            active_reverify_constraints, \
-            force_reverify, \
-            current_verified_sha
-        from backend.core.use_cases.agent_runner_structured_evidence import (
-            ValidationEvidenceError,
-        )
-        from backend.core.use_cases.verifier_led_repair import (
-            VerifierRedContext,
-            run_verifier_led_repair,
-        )
-
-        if pending_red_error is None:
-            raise ValidationEvidenceError("Missing final verifier RED context for repair.")
-        red_error = pending_red_error
-        pending_red_error = None
-        outcome = run_verifier_led_repair(
-            VerifierRedContext(
-                issue=issue,
-                worktree_path=worktree_path,
-                config=config,
-                process_runner=process_runner,
-                expected_branch=expected_branch,
-                builder_agent=selected_agent,
-                red_error=red_error,
-                stage_name="publication",
-                publish_stage=publish_stage,
-                repo_id=repo_id,
-                expected_remote_sha=last_pushed_sha,
-            )
-        )
+        nonlocal force_reverify, current_verified_sha
         budget = resolve_delivery_recovery_budget(
             repository_id=workflow_repository_id,
             issue_number=issue.number,
             default_max_attempts=max(0, config.runner.max_recovery_attempts),
         )
-        record_delivery_outputs(
-            repair_strategy=outcome.actor_decision.strategy,
-            repair_agent=outcome.actor_decision.agent or "",
-            repaired=outcome.repaired,
-            evidence_only=outcome.evidence_only,
-            new_head_sha=outcome.new_head_sha,
-            recovery_attempts_used=budget.used_attempts,
-            max_recovery_attempts=budget.max_attempts,
+        outcome = repair_coordinator.run_repair(
+            expected_remote_sha=last_pushed_sha,
+            used_attempts=budget.used_attempts,
+            max_attempts=budget.max_attempts,
         )
-        if not outcome.repaired:
-            record_delivery_outputs(stop_reason=outcome.stop_reason or "repair_blocked")
-            raise ValidationEvidenceError(
-                f"Final verifier-led repair stopped ({outcome.stop_reason or 'blocked'})."
-            ) from red_error
         if not outcome.evidence_only and push_callback is not None:
             push_callback()
-        active_reverify_constraints = outcome.build_reverify_constraints(red_error)
         force_reverify = True
         current_verified_sha = None
         return "passed"

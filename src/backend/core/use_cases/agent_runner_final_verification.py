@@ -135,3 +135,45 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
             "Final RV or verifier changed the committed code tree; the result is stale."
         )
     return final_verdict
+
+
+def persist_verified_stage_before_publication(
+    *,
+    issue: IssueSummary,
+    worktree_path: Path,
+    config: AppConfig,
+    process_runner: IProcessRunner,
+    commit_result: object,
+    publish_stage: PublishStage,
+    repo_id: str | None,
+    github_client: object,
+) -> None:
+    """在任何发布写入前严格保存通过验证的阶段前提。"""
+    from backend.core.use_cases.agent_runner_recovery import (
+        persist_validation_stage_success,
+        resolve_validation_stage_context,
+    )
+
+    verification_results = getattr(commit_result, "verification_results", ())
+    if (
+        publish_stage.skips_review_and_repo_verification
+        or not repo_id
+        or not config.runner.verification_commands
+        or len(verification_results) != len(config.runner.verification_commands)
+        or any(result.return_code != 0 for result in verification_results)
+    ):
+        return
+    recovery_store = getattr(github_client, "recovery_store", None)
+    if recovery_store is None:
+        return
+    stage_context = resolve_validation_stage_context(
+        repository_id=repo_id,
+        issue_number=issue.number,
+        worktree_path=worktree_path,
+        config=config,
+        process_runner=process_runner,
+    )
+    persist_validation_stage_success(
+        recovery_store=recovery_store,
+        stage_context=stage_context,
+    )

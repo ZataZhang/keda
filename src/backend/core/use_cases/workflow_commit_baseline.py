@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.shared.models.agent_runner import IssueSummary
+from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases.agent_execution_request import (
     AgentExecutionRequest as AgentExecutionRequest,
 )
@@ -16,9 +18,31 @@ from backend.core.use_cases.lifecycle_agent_resolution import (
     parse_prd_lifecycle_overrides,
 )
 from backend.core.use_cases.run_agent_once import (
+    _logger,
     extract_prd_path,
     get_head_sha,
 )
+
+
+def _log_skipped_verifier_stage(
+    issue: IssueSummary, publish_stage: PublishStage, attempt_index: int
+) -> None:
+    """记录快速通道或直发档跳过提交后复验门禁的审计日志。"""
+    stage_name, source_note, annotation_name = (
+        ("Fast-merge", "--fast-merge run flag", "fast-track")
+        if publish_stage is PublishStage.FAST
+        else ("Direct-pr", "--direct-pr run flag or the Issue direct-pr label", "direct")
+    )
+    _logger.info(
+        "%s (%s): skipping rv_reexec and verifier gates for Issue #%d at attempt %d; "
+        "the PR will carry the unverified %s annotation, and this Issue's publish "
+        "stage resolution log records which entry point chose the tier.",
+        stage_name,
+        source_note,
+        issue.number,
+        attempt_index + 1,
+        annotation_name,
+    )
 
 
 def _commit_prd_context(request: AgentExecutionRequest):

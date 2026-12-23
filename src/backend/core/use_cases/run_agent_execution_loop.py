@@ -4,6 +4,7 @@ from __future__ import annotations
 from backend.core.use_cases.workflow_commit_baseline import (
     _commit_prd_context,
     _has_only_non_code_changes,
+    _log_skipped_verifier_stage,
 )
 
 from collections.abc import Callable
@@ -110,20 +111,20 @@ from backend.core.use_cases.lifecycle_agent_resolution import (
     resolve_lifecycle_agent,
     resolve_lifecycle_model_selection,
 )
-from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases.agent_runner_recovery import (
     persist_validation_stage_success,
     resolve_validation_stage_context,
 )
 from backend.core.use_cases.run_agent_once import drop_model_selection_for_agent
+from backend.core.use_cases.verifier_led_repair import VerifierRepairCoordinator
 
 
 def _complete_validation_before_verifier(request: AgentExecutionRequest) -> None:
     """完成验证并在预 verifier 外部写入前严格保存阶段结果。"""
-    validation_args = (request.issue, request.worktree_path, request.config, request.process_runner)
-    ensure_validation_evidence_ready(*validation_args)
+    args = (request.issue, request.worktree_path, request.config, request.process_runner)
+    ensure_validation_evidence_ready(*args)
     emit_pre_verifier_progress(request.issue, request.repo_id)
-    ensure_validation_commands_pass(*validation_args)
+    ensure_validation_commands_pass(*args)
     if request.repo_id and request.config.runner.verification_commands:
         stage_context = resolve_validation_stage_context(
             repository_id=request.repo_id,
@@ -182,8 +183,7 @@ def bind_commit_steps(
     final_verification_results: list[CommandResult] = []
     attempt_results: list[AttemptResult] = []
     verifier_verdict = None  # set after the commit proxy fixes the reviewed tree
-    pending_verifier_red_error = None
-    active_reverify_constraints = None
+    repair_coordinator = VerifierRepairCoordinator.for_execution_request(request)
     check_history = CheckFailureHistory()
     progress_history = CheckFailureHistory()
 
@@ -909,38 +909,12 @@ def bind_commit_steps(
         return "passed"
 
     def verifier(*, stalled_after: int) -> str | AgentCommitResult:
-        nonlocal \
-            recovery_failure_type, \
-            recovery_failure_summary, \
-            verifier_verdict, \
-            pending_verifier_red_error
-        # Phase 4.5: commit proxy 已固定代码树，先重验 RV，再做独立复验。
-        # RED 仍回到同一条 bounded recovery 循环，避免把未提交工作树当作
-        # builder SHA 对应的交付物。
-        # FAST / DIRECT 跳过两道门禁；PRD_AUTO_MERGE 仍重跑证据与仓库命令，只跳过独立 verifier。
-        # builder 失败 / 恢复循环照常。跳过必须留审计日志，来源记在档位解析日志里。
+        nonlocal recovery_failure_type, recovery_failure_summary, verifier_verdict
+        # Phase 4.5: 固定代码树后重验 RV 与独立复验；旁路档仅留审计日志。
         if publish_stage.skips_rv_reexecution:
             record_delivery_outputs(skipped=publish_stage.value)
             verifier_verdict = None
-            stage_name, source_note, annotation_name = (
-                ("Fast-merge", "--fast-merge run flag", "fast-track")
-                if publish_stage is PublishStage.FAST
-                else (
-                    "Direct-pr",
-                    "--direct-pr run flag or the Issue direct-pr label",
-                    "direct",
-                )
-            )
-            _logger.info(
-                "%s (%s): skipping rv_reexec and verifier gates for Issue #%d at attempt %d; "
-                "the PR will carry the unverified %s annotation, and this Issue's publish "
-                "stage resolution log records which entry point chose the tier.",
-                stage_name,
-                source_note,
-                issue.number,
-                attempt_index + 1,
-                annotation_name,
-            )
+            _log_skipped_verifier_stage(issue, publish_stage, attempt_index)
         else:
             current_failure_phase = "rv_reexec"
             try:
@@ -975,7 +949,7 @@ def bind_commit_steps(
                             prd_overrides=prd_overrides,
                             prd_preset_overrides=prd_preset_overrides,
                             repo_id=request.repo_id,
-                            reverify_constraints=active_reverify_constraints,
+                            reverify_constraints=repair_coordinator.reverify_constraints,
                         )
                 if verifier_verdict is not None:
                     record_delivery_outputs(risk=verifier_verdict.risk)
@@ -984,10 +958,6 @@ def bind_commit_steps(
                     )
             except ValidationEvidenceError as exc:
                 from backend.core.use_cases.agent_runner_verdict import VerifierRedVerdictError
-                from backend.core.use_cases.verifier_led_repair import (
-                    VerifierRedContext,
-                    select_verifier_repair_actor,
-                )
 
                 record_delivery_outputs(failed_phase=current_failure_phase)
                 if (
@@ -1008,40 +978,7 @@ def bind_commit_steps(
                 if attempt_index >= max_recovery_attempts:
                     raise MaxRetriesExceededError(attempt_results) from exc
                 if isinstance(exc, VerifierRedVerdictError):
-                    red_context = VerifierRedContext(
-                        issue=issue,
-                        worktree_path=worktree_path,
-                        config=config,
-                        process_runner=process_runner,
-                        expected_branch=expected_branch or "",
-                        builder_agent=selected_agent,
-                        red_error=exc,
-                        stage_name="commit-stages",
-                        publish_stage=publish_stage,
-                        repo_id=request.repo_id,
-                    )
-                    actor_decision = select_verifier_repair_actor(red_context)
-                    if not actor_decision.can_repair:
-                        record_delivery_outputs(
-                            repair_strategy=actor_decision.strategy,
-                            stop_reason=actor_decision.reason,
-                        )
-                        raise
-                    pending_verifier_red_error = exc
-                    record_delivery_outputs(
-                        repair_strategy=actor_decision.strategy,
-                        failed_sha=exc.commit_sha,
-                    )
-                    _logger.warning(
-                        "Independent verifier returned RED for Issue #%d at %s; "
-                        "routing to verifier-led repair (%s, %d/%d).",
-                        issue.number,
-                        exc.commit_sha,
-                        actor_decision.strategy,
-                        attempt_index + 1,
-                        max_recovery_attempts,
-                    )
-                    return "repair"
+                    return repair_coordinator.route_red(exc)
                 recovery_failure_summary = format_validation_evidence_failure(
                     f"Failed phase: {current_failure_phase}\n"
                     f"HEAD: {get_head_sha(worktree_path, process_runner)}\n{exc}",
@@ -1066,10 +1003,7 @@ def bind_commit_steps(
         mark_agent_session_complete(
             worktree_path,
             agent_name=selected_agent,
-            scope=AgentSessionScope(
-                issue_number=issue.number,
-                phase=PHASE_IMPLEMENTATION,
-            ),
+            scope=AgentSessionScope(issue_number=issue.number, phase=PHASE_IMPLEMENTATION),
         )
         record_delivery_outputs(
             recovery_attempts_used=max(0, attempt_index),
@@ -1078,53 +1012,14 @@ def bind_commit_steps(
         return AgentCommitResult(final_verification_results, attempt_results, verifier_verdict)
 
     def repair() -> str:
-        nonlocal \
-            attempt_index, \
-            final_verification_results, \
-            pending_verifier_red_error, \
-            active_reverify_constraints
-        from backend.core.use_cases.verifier_led_repair import (
-            VerifierRedContext,
-            run_verifier_led_repair,
-        )
-
-        if pending_verifier_red_error is None:
-            raise ValidationEvidenceError("Missing verifier RED context for verifier-led repair.")
-        red_error = pending_verifier_red_error
-        pending_verifier_red_error = None
+        nonlocal attempt_index, final_verification_results
         attempt_index += 1
         begin_attempt()
         emit_fix(request.issue, request.repo_id, attempt_index)
         assert_active_runner_claim_owned()
-        outcome = run_verifier_led_repair(
-            VerifierRedContext(
-                issue=issue,
-                worktree_path=worktree_path,
-                config=config,
-                process_runner=process_runner,
-                expected_branch=expected_branch or "",
-                builder_agent=selected_agent,
-                red_error=red_error,
-                stage_name="commit-stages",
-                publish_stage=publish_stage,
-                repo_id=request.repo_id,
-            )
-        )
-        record_delivery_outputs(
-            repair_strategy=outcome.actor_decision.strategy,
-            repair_agent=outcome.actor_decision.agent or "",
-            repaired=outcome.repaired,
-            evidence_only=outcome.evidence_only,
-            new_head_sha=outcome.new_head_sha,
-        )
-        if not outcome.repaired:
-            record_delivery_outputs(stop_reason=outcome.stop_reason or "repair_blocked")
-            raise ValidationEvidenceError(
-                f"Verifier-led repair stopped ({outcome.stop_reason or 'blocked'})."
-            ) from red_error
+        outcome = repair_coordinator.run_repair()
         final_verification_results = outcome.verification_results
         snapshot.committed_sha = outcome.new_head_sha
-        active_reverify_constraints = outcome.build_reverify_constraints(red_error)
         return "passed"
 
     return {
