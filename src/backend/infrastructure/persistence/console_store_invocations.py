@@ -209,24 +209,31 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
     之外的状态）。
     """
 
-    def local_recovery_claims(self) -> dict[tuple[str, int], tuple[str, str, str, int]]:
-        """只列出本机持有且仍在运行的恢复主图，同工单有多个候选时不猜测归属。
+    def local_recovery_claims(self) -> dict[tuple[str, int], tuple[str, str, str, int, str]]:
+        """只列出本机持有且仍在运行的恢复或交付主图，同工单有多个候选时不猜测归属。
 
         Returns:
-            以仓库和工单为键的主图编号、开始时间、工单网址及持锁进程号。
+            以仓库和工单为键的主图编号、开始时间、工单网址、持锁进程号及图名。
         """
         with self._connection() as connection:
             return {
-                (row[0], row[1]): (row[2], row[3], row[4], row[5])
+                (row[0], row[1]): (row[2], row[3], row[4], row[5], row[6])
                 for row in connection.execute(
                     """
                     SELECT r.repository_id, r.issue_number, r.run_id, r.created_at,
-                           json_extract(r.trigger_inputs_json, '$.url'), c.owner_pid
+                           json_extract(r.trigger_inputs_json, '$.url'), c.owner_pid, r.workflow_id
                     FROM workflow_run_claims c JOIN workflow_runs r USING (run_id)
                     WHERE c.owner_host = ? AND r.state = 'running'
-                      AND r.issue_number IS NOT NULL AND r.workflow_id IN ('blocked', 'recovery')
+                      AND r.issue_number IS NOT NULL
                       AND json_extract(r.trigger_inputs_json, '$.parent_run_id') IS NULL
-                      AND json_extract(r.invocation_overrides_json, '$.workflow_selection_source') = 'builtin_default'
+                      AND (
+                        (r.workflow_id IN ('blocked', 'recovery') AND
+                         json_extract(r.invocation_overrides_json, '$.workflow_selection_source') = 'builtin_default')
+                        OR (r.workflow_id = 'delivery' AND EXISTS (
+                            SELECT 1 FROM workflow_node_executions e
+                            WHERE e.run_id = r.run_id AND e.state = 'running'
+                        ))
+                      )
                     GROUP BY r.repository_id, r.issue_number HAVING count(*) = 1
                     """,
                     (socket.gethostname(),),
@@ -262,6 +269,24 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
                     WHERE r.issue_number IS NOT NULL AND w.state IN ('failed','needs_reconciliation')
                     """,
                     (json.dumps(list(roots)),),
+                )
+            }
+
+    def pending_recovery_handoffs(self) -> set[tuple[str, int]]:
+        """读取守护进程会暂停的恢复记录，兼容尚未初始化恢复表的旧库。"""
+        with self._connection() as connection:
+            if not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_recovery_runs'"
+            ).fetchone():
+                return set()
+            return {
+                (row[0], row[1])
+                for row in connection.execute(
+                    """
+                    SELECT repository_id, issue_number FROM runner_recovery_runs
+                    WHERE recovery_state = 'needs_human'
+                      AND run_key = 'repo:' || repository_id || ':issue:' || issue_number
+                    """
                 )
             }
 
