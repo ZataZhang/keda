@@ -11,17 +11,18 @@ from scripts import keda_core_tests
 def test_plan_preserves_changed_files_and_exit_status(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """预算仅过滤映射项，不能静默漏掉新增测试或把失败标绿。"""
+    """合并核心名单与 AST 增量选集，并保留 pytest 失败退出码。"""
     tiers = keda_core_tests.test_tiers
-    monkeypatch.setattr(tiers, "load_core_set", lambda: ["tests/test_base.py"])
+    monkeypatch.setattr(keda_core_tests, "load_core_set", lambda: ["tests/test_base.py"])
     monkeypatch.setattr(
         tiers,
-        "working_tree_test_plan",
-        lambda: (
-            ["tests/test_base.py", "tests/test_new.py"],
-            ["tests/test_related.py"],
-            ["tests/test_costly.py"],
-            True,
+        "build_local_plan",
+        lambda: tiers.ChangeSelection(
+            tiers.MODE_FULL,
+            ("tests/test_base.py", "tests/test_new.py", "tests/test_related.py"),
+            ("全局配置变更",),
+            {},
+            ("pyproject.toml",),
         ),
     )
 
@@ -43,11 +44,10 @@ def test_plan_preserves_changed_files_and_exit_status(
     monkeypatch.setattr(keda_core_tests.subprocess, "run", run_pytest)
     assert keda_core_tests.main() == 1
     output = capsys.readouterr().out
-    assert "tests/test_costly.py" in output and "just test-changed" in output
     assert "快速档无法覆盖" in output
 
 
 def test_missing_core_list_does_not_collect_everything(monkeypatch: pytest.MonkeyPatch) -> None:
     """名单缺失时拒绝用空路径意外触发全量。"""
-    monkeypatch.setattr(keda_core_tests.test_tiers, "load_core_set", lambda: [])
+    monkeypatch.setattr(keda_core_tests, "load_core_set", lambda: [])
     assert keda_core_tests.main() == 2

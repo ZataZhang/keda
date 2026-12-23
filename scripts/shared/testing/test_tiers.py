@@ -1,896 +1,1085 @@
 #!/usr/bin/env python3
-"""测试分层：维护本地核心档名单、耗时基线与「变更相关用例」选择。
+"""基于 AST 反向依赖图与专项规则的本地 / CI 纯增量测试选择与按需 Nightly 判定。
 
 用法：
-    uv run python scripts/shared/testing/test_tiers.py list
-    uv run python scripts/shared/testing/test_tiers.py refresh --durations-output /tmp/dur.txt
-    uv run python scripts/shared/testing/test_tiers.py changed
-    uv run python scripts/shared/testing/test_tiers.py report --top 15
-    TEST_TIERS_BASE_REF=HEAD^1 uv run python scripts/shared/testing/test_tiers.py ci-tier
+    uv run python scripts/shared/testing/test_tiers.py local-plan
+    uv run python scripts/shared/testing/test_tiers.py ci-plan
+    python3 scripts/shared/testing/test_tiers.py nightly-check
+    uv run python scripts/shared/testing/test_tiers.py policy-version
 
 设计要点：
-- 本地档必须恒定 <30s，而全量档 1300+ 条串行约 700s，靠人手挑名单一定会腐烂，
-  所以核心档成员由「实测耗时」自动决定：平均越便宜越先进本地档，直到填满串行预算。
-  用例只会随时间变慢，因此这套规则天然就是「旧测试定期退出本地档」的机制——
-  退出只是移出本地循环，CI 的全量档仍然跑它，不存在关掉不测。
-- `tests/core_set.txt` 是本地档唯一的运行时名单，由 `refresh` 生成、可被 Git 审校；
-  `just test` 只读它，不在运行时解析耗时，保证选取结果确定、可复现。
-- 显式写了 `pytest.mark.core` 的文件（「钉住」）先进本地档并先占串行预算，用于覆盖
-  自动规则漏掉的「很贵但必须每次跑」的主干用例，这是唯一的手工例外：它不受平均耗时
-  上限与便宜优先顺序约束，但不是免费通道——钉住的合计超出预算时 `refresh` 直接报错。
-- 名单之外，本地档还会并上工作区改动/新增的测试，以及改动 src 映射到的测试（有补跑
-  预算，超出的点名而不静默丢弃）。这两项由 `working_tree_test_plan` 一次算出，
-  `tests/conftest.py` 直接加载本脚本取结果——「什么算改动」只有这一份实现。
-- 耗时基线来自 `pytest --durations=0` 的文本输出，不依赖 pytest 9 已移除的
-  `--store-durations`。
+- 本地 `just test` / `just test-changed` 与远程 PR / `main` push 共用 `classify_change_paths`，
+  只依据 Python 标准库 `ast` 解析 import 关系与少量专项路径规则选测，不并入固定核心名单。
+- 明确免测（文档/图片、仅改 `mkdocs.yml` 顶层导航、命中前端专项模式）跳过 Python 测试；
+  工具链/工作流/脚本配置（`justfile*`、`.github/workflows/*`、`.kedacode.toml`、`hooks/*`、
+  `scripts/*`）映射到 `tests/guards/` 守卫测试；可映射改动按 AST 传递闭包一次 pytest 跑完；
+  真正的全局 Python 配置（`tests/conftest.py`、`pytest.ini`、`pyproject.toml`、`uv.lock` 等）
+  或无映射源码返回 `full`，由远程当次运行常规全量并执行成本棘轮，本地 `just test` 跑
+  `tests/guards/` 守卫兜底并提示全量交由远程 CI（或手动 `just test all`）。
+- Nightly `head_sha` 查询只依赖标准库 `urllib`，无需安装 `gh`；API 失败或无历史时保守跑全量。
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
 from pathlib import Path
-
-import yaml
+from typing import NamedTuple
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-CORE_SET_PATH = PROJECT_ROOT / "tests" / "core_set.txt"
-BASELINE_PATH = PROJECT_ROOT / ".test_durations.json"
+SELECTION_POLICY_VERSION = "ast-incremental-v2"
 
-# 串行秒数预算：墙钟 ≈ 固定开销 + workers×1.1 + 串行秒数/workers。按 -n4 与 7s 固定
-# 开销反推，16s 串行约等于 15s pytest 墙钟；但 `just test` 在 pytest 之前还可能跑
-# `just lint --full`（实测 8-14s），两段是同一个 30s 预算里的加法，所以这里必须给
-# lint 留出余量——22s 实测会让 bench-test 的 warm 场景在 30.7s 上下抖动越线。
-DEFAULT_SERIAL_BUDGET_SECONDS = float(os.environ.get("JUST_CORE_BUDGET_SECONDS", "16"))
-# 单条用例的平均耗时上限：超过它就认为不值得放进每次提交的本地循环。
-DEFAULT_AVG_CAP_SECONDS = float(os.environ.get("JUST_CORE_MAX_AVG_SECONDS", "0.5"))
-# 改动 src 后临时补跑那些映射到的测试的串行预算；词根映射宁可多圈，不设上限会把
-# 本地档从 16s 拉到 100s+，摧毁 30 秒契约。超出的部分点名提示、由 CI 全量档兜。
-DEFAULT_MAPPED_BUDGET_SECONDS = float(os.environ.get("JUST_MAPPED_BUDGET_SECONDS", "10"))
-# 没有耗时基线的测试（刷新名单之后才提交的新文件）每条按多少秒估：略高于全套件平均
-# （约 0.55s/条），宁可高估也不让一个没人量过的文件悄悄撑破预算。
-UNMEASURED_TEST_SECONDS = 0.7
+MODE_INCREMENTAL = "incremental"
+MODE_SKIP = "skip"
+MODE_FULL = "full"
 
-# 与 scripts/shared/hooks/quality_flag.sh 的 QUALITY_TEST_EXCLUDED_FILE_PATTERN 对齐，
-# 否则「改了个文档」会被算成代码变更并触发全量选择。
+# 与 scripts/shared/hooks/quality_flag.sh 的 QUALITY_TEST_EXCLUDED_FILE_PATTERN 对齐。
 TEST_EXCLUDED_SUFFIX_PATTERN = re.compile(
     r"\.(md|rst|txt|log|png|jpg|jpeg|gif|svg|ico|drawio|pdf|docx|xlsx|zip|tar|gz|bz2|example)$"
 )
 DURATION_LINE_PATTERN = re.compile(
     r"^(?P<seconds>[0-9]+\.[0-9]+)s\s+(?P<phase>call|setup|teardown)\s+(?P<nodeid>\S+)$"
 )
-CORE_MARKER_PATTERN = re.compile(r"pytest\.mark\.core\b")
-TEST_FUNCTION_PATTERN = re.compile(r"^\s*(?:async\s+)?def\s+test_", re.MULTILINE)
 
-# 这些文件一动，理论上全套都可能受影响，本地档无法给出可信的窄集合。
-GLOBAL_IMPACT_PATHS = (
-    "tests/conftest.py",
-    "pytest.ini",
-    "pyproject.toml",
-    "uv.lock",
-    ".pre-commit-config.yaml",
-)
-GLOBAL_IMPACT_PREFIXES = ("src/backend/shared/", "tests/fixtures/")
-
-# 设置后 ``changed_working_paths`` 额外采集 ``git diff <基线> HEAD``，供 CI 的 PR 轻量档使用。
 BASE_REF_ENV_VAR = "TEST_TIERS_BASE_REF"
-# 除了由严格文档构建覆盖的导航改动，轻量档仅接受以下目录里的 Python 文件。
-CI_LIGHT_TIER_PREFIXES = ("src/backend/", "tests/")
+FRONTEND_PATTERNS_ENV_VAR = "TEST_TIERS_FRONTEND_PATTERNS"
 
-STOPWORD_TOKENS = frozenset(
+# 模板默认前端专项覆盖范围；本地与 CI 共用同一份默认值，避免在 workflow 再写一遍路径正则。
+DEFAULT_FRONTEND_PATTERNS: tuple[str, ...] = (
+    r"frontend-public/(?:app|components|hooks|i18n|lib)/.+\.(?:tsx?|css)",
+    r"frontend-admin/src/.+\.(?:tsx?|css)",
+    r"(?:frontend-public/messages|frontend-admin/src/locales)/(?:en|zh)\.json",
+    r"tests/playwright-e2e/tests/.+(?<!\.oidc)\.no-auth\.spec\.ts",
+)
+GLOBAL_IMPACT_PATHS = frozenset(
     {
-        "test",
-        "tests",
-        "py",
-        "api",
-        "app",
-        "base",
-        "common",
-        "data",
-        "impl",
-        "main",
-        "support",
-        "utils",
+        "conftest.py",
+        "tests/conftest.py",
+        "pytest.ini",
+        "pyproject.toml",
+        "uv.lock",
+        ".pre-commit-config.yaml",
     }
 )
-
-# src/backend/<layer> -> 需要跟着跑的测试目录，按四层依赖方向向外扩一层。
-# 派生项目常把测试按层放在 tests/<层名>/（如 tests/api、tests/core），所以每层都把同名目录
-# 列在首位；不存在的目录在映射时会被跳过。
-LAYER_TEST_DIRS: dict[str, tuple[str, ...]] = {
-    "api": ("tests/api", "tests/backend", "tests/composition", "tests/rv-api"),
-    "core": ("tests/core", "tests/backend", "tests/composition", "tests/engines"),
-    "engines": ("tests/engines", "tests/backend"),
-    "infrastructure": ("tests/infrastructure", "tests/backend", "tests/engines"),
-    "composition": ("tests/composition", "tests/backend"),
-    "scripts": ("tests/guards", "tests/engines"),
-}
-DEFAULT_TEST_DIRS: tuple[str, ...] = ("tests/backend", "tests/guards")
+GLOBAL_IMPACT_PREFIXES: tuple[str, ...] = ()
+# 工具链、工作流与编排配置变动不影响业务 Python 逻辑，由 tests/guards/ 守卫测试覆盖。
+TOOLING_GUARD_PATHS = frozenset({"justfile", "justfile.shared", ".kedacode.toml"})
+TOOLING_GUARD_PREFIXES = (".github/workflows/",)
+GRAPH_SOURCE_PREFIXES = ("src/", "tests/", "scripts/", "hooks/")
+_SKIPPED_SCAN_DIRS = frozenset({"node_modules", "__pycache__", "playwright-e2e", ".venv", ".git"})
+_EMPTY_TREE_HASH = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
-def _relative_display(path: Path) -> str:
+class ChangeSelection(NamedTuple):
+    """一次改动的统一 Python 测试选择结果。"""
+
+    mode: str
+    test_paths: tuple[str, ...]
+    reasons: tuple[str, ...]
+    test_reasons: dict[str, str]
+    unknown_paths: tuple[str, ...]
+
+
+class AstDependencyGraph(NamedTuple):
+    """静态 import 反向依赖索引（键与路径均使用仓库相对 POSIX 形式）。"""
+
+    path_to_module: dict[str, str]
+    module_to_path: dict[str, str]
+    reverse_importers: dict[str, set[str]]
+    syntax_errors: dict[str, str]
+
+
+class NightlyQuery(NamedTuple):
+    """Nightly 最近成功运行查询参数。"""
+
+    api_url: str
+    repository: str
+    workflow_file: str
+    branch: str
+    token: str
+    timeout_seconds: float = 15.0
+
+
+def _relative_display(path: Path, repo_root: Path) -> str:
     """把绝对路径转成相对仓库根的展示形式。
 
     Args:
         path: 待展示的绝对或相对路径。
+        repo_root: 仓库根目录。
 
     Returns:
         相对仓库根的路径字符串。
     """
     try:
-        return str(path.resolve().relative_to(PROJECT_ROOT))
+        return path.resolve().relative_to(repo_root.resolve()).as_posix()
     except ValueError:
-        return str(path)
+        return path.as_posix()
 
 
-def _run_git(*arguments: str, check: bool = False) -> str:
-    """返回 Git 标准输出。失败时默认返回空串，CI 采集改动时向上抛错。"""
+def _run_git(repo_root: Path, *arguments: str, check: bool = False) -> str:
+    """返回 Git 标准输出；``check`` 为 True 时失败抛 ``CalledProcessError``。
+
+    Args:
+        repo_root: 执行 Git 的仓库根目录。
+        arguments: 传给 ``git`` 的参数。
+        check: 是否让非零退出码抛出异常。
+
+    Returns:
+        命令标准输出文本。
+    """
     completed = subprocess.run(
         ["git", *arguments],
-        cwd=PROJECT_ROOT,
+        cwd=repo_root,
         capture_output=True,
         encoding="utf-8",
+        timeout=120,
         check=check,
     )
     return completed.stdout if completed.returncode == 0 else ""
 
 
-def parse_durations_output(durations_text: str) -> dict[str, float]:
-    """解析 ``pytest --durations=0`` 文本，聚合出每个测试文件的串行耗时。
+def _git_z_paths(repo_root: Path, *arguments: str) -> list[str]:
+    """运行输出 NUL 分隔路径的 git 命令并解析。
 
     Args:
-        durations_text: pytest 报告全文，包含 ``X.XXs call nodeid`` 形式的行。
+        repo_root: 仓库根目录。
+        arguments: 传给 ``git`` 的参数。
 
     Returns:
-        ``{测试文件相对路径: [串行秒数, 计时条目数]}``。
+        非空路径列表。
     """
-    file_costs: dict[str, list[float]] = {}
-    for raw_line in durations_text.splitlines():
-        match = DURATION_LINE_PATTERN.match(raw_line.strip())
-        if not match:
-            continue
-        nodeid = match.group("nodeid")
-        file_part = nodeid.split("::", 1)[0]
-        if not file_part.endswith(".py"):
-            continue
-        bucket = file_costs.setdefault(file_part, [0.0, 0])
-        bucket[0] += float(match.group("seconds"))
-        bucket[1] += 1
-    return {file_part: [cost, count] for file_part, (cost, count) in file_costs.items()}
+    raw_output = _run_git(repo_root, *arguments, check=True)
+    return [path for path in raw_output.split("\0") if path]
 
 
-_SKIPPED_TEST_DIRS = frozenset({"node_modules", "__pycache__", "playwright-e2e", ".venv"})
-
-
-def _existing_test_files() -> list[str]:
-    """列出当前磁盘上的测试模块。
-
-    以文件系统为准而不是 ``git ls-files``：前者才反映"现在有什么能跑"。用
-    ``git ls-files`` 会同时犯两种错——刚 ``rm`` 还没 staged 的删除仍被列出（旧耗时
-    报告里的幽灵文件因此复活进名单），新建还没 ``git add`` 的测试则完全看不到
-    （连 ``@pytest.mark.core`` 的例外通道都失效）。
-
-    Returns:
-        相对仓库根的 ``test_*.py`` 路径列表；辅助模块（``conftest.py``、
-        ``*_test_support.py``）不算测试模块。
-    """
-    tests_dir = PROJECT_ROOT / "tests"
-    discovered: list[str] = []
-    for module_path in sorted(tests_dir.rglob("test_*.py")):
-        if _SKIPPED_TEST_DIRS & set(module_path.parent.parts):
-            continue
-        discovered.append(_relative_display(module_path))
-    return discovered
-
-
-def _read_test_source(relative_path: str) -> str:
-    """读取测试文件源码；文件缺失或无法按 UTF-8 解码时返回空串。
+def module_name_for_path(relative_path: str) -> str:
+    """按仓库布局推导 ``.py`` 文件的规范模块名。
 
     Args:
-        relative_path: 相对仓库根的测试文件路径。
+        relative_path: 相对仓库根的文件路径。
 
     Returns:
-        文件全文；读不出来时为空串，调用方按"文件里没有任何声明"处理。
+        点分模块名；非 Python 路径返回空串。
     """
-    try:
-        return (PROJECT_ROOT / relative_path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    if not relative_path.endswith(".py"):
         return ""
+    pure_parts = relative_path.split("/")
+    if pure_parts[0] == "src" and len(pure_parts) > 1:
+        pure_parts = pure_parts[1:]
+    pure_parts[-1] = pure_parts[-1][: -len(".py")]
+    if pure_parts[-1] == "__init__":
+        pure_parts = pure_parts[:-1]
+    return ".".join(part for part in pure_parts if part)
 
 
-def _has_explicit_core_marker(relative_path: str) -> bool:
-    """判断测试文件是否显式声明了 ``core`` 标记。
-
-    Args:
-        relative_path: 相对仓库根的测试文件路径。
-
-    Returns:
-        文件源码中出现 ``pytest.mark.core`` 时为 True。
-    """
-    return bool(CORE_MARKER_PATTERN.search(_read_test_source(relative_path)))
-
-
-def build_file_costs(durations_text: str) -> dict[str, dict[str, float]]:
-    """把解析结果整理成带平均耗时的文件级成本表。
+def _package_parts_for_module(module_name: str, relative_path: str) -> list[str]:
+    """返回文件所在包（相对导入基准）的模块名分段。
 
     Args:
-        durations_text: ``pytest --durations=0`` 的报告全文。
+        module_name: 文件自身模块名。
+        relative_path: 文件相对路径。
 
     Returns:
-        ``{文件路径: {"seconds": 串行秒数, "entries": 计时条目数, "avg": 平均秒数}}``。
+        包模块分段列表。
     """
-    parsed = parse_durations_output(durations_text)
-    file_costs: dict[str, dict[str, float]] = {}
-    for file_part, (cost, count) in parsed.items():
-        entries = max(count, 1)
-        file_costs[file_part] = {
-            "seconds": round(cost, 3),
-            "entries": float(entries),
-            "avg": round(cost / entries, 4),
-        }
-    return file_costs
+    parts = module_name.split(".") if module_name else []
+    if relative_path.endswith("/__init__.py") or relative_path == "__init__.py":
+        return parts
+    return parts[:-1]
 
 
-class PinnedOverBudgetError(ValueError):
-    """被 ``pytest.mark.core`` 钉住的文件自己就超出了串行预算，选不出合法名单。"""
-
-
-def select_core_files(
-    file_costs: dict[str, dict[str, float]],
-    *,
-    serial_budget_seconds: float,
-    avg_cap_seconds: float,
-    unmeasured_files: list[str] | None = None,
-) -> tuple[list[str], dict[str, object]]:
-    """先让钉住的文件占预算，再按「平均耗时升序 + 串行预算截断」填满本地核心档。
-
-    显式写了 ``pytest.mark.core`` 的文件（钉住）先入选、先占预算：不受平均耗时上限和
-    便宜优先顺序约束，但和其余文件共用同一份串行预算。钉住不是免费通道——它让主干用例
-    先吃掉预算，剩下的才轮到自动填充；合计超出预算就拒绝出名单，而不是让一份超预算的
-    名单被写进仓库、等守卫事后才变红。
+def _relative_base_module(module_name: str, relative_path: str, node: ast.ImportFrom) -> str:
+    """解析 ``ImportFrom`` 的基模块名（含相对导入 ``level > 0``）。
 
     Args:
-        file_costs: 文件级成本表，来自 ``build_file_costs``。
-        serial_budget_seconds: 核心档允许的串行秒数上限，钉住的文件也计入。
-        avg_cap_seconds: 单条用例平均耗时上限，超过即不入选（钉住的文件除外）。
-        unmeasured_files: 没有计时数据的测试文件。pytest 的 ``--durations-min``
-            默认只记录 >=5ms 的用例，所以缺数据等价于"快到不值得记录"，按零成本入选。
-            纯由 slow 等 marker 排除的文件也会落在这里，运行时仍会被 addopts 过滤掉。
+        module_name: 当前文件模块名。
+        relative_path: 当前文件相对路径。
+        node: AST ``ImportFrom`` 节点。
 
     Returns:
-        ``(入选文件列表, 统计信息)``；统计信息含本次实际用的预算与均值上限、钉住的文件
-        个数与耗时，以及被降级原因，便于人审。钉住的文件不会出现在降级清单里。
-
-    Raises:
-        PinnedOverBudgetError: 钉住的文件合计已超出 ``serial_budget_seconds``。
+        基模块名；超出顶层包时返回空串。
     """
-    unmeasured_file_set = set(unmeasured_files or [])
-    pinned_file_set = {
-        file_part
-        for file_part in file_costs.keys() | unmeasured_file_set
-        if _has_explicit_core_marker(file_part)
-    }
-    pinned_seconds_by_file = {
-        file_part: file_costs[file_part]["seconds"]
-        for file_part in pinned_file_set
-        if file_part in file_costs
-    }
-    pinned_seconds = sum(pinned_seconds_by_file.values())
-    if pinned_seconds > serial_budget_seconds:
-        pinned_listing = "\n".join(
-            f"  {pinned_file_seconds:.2f}s  {file_part}"
-            for file_part, pinned_file_seconds in sorted(
-                pinned_seconds_by_file.items(), key=lambda entry: (-entry[1], entry[0])
-            )
-        )
-        raise PinnedOverBudgetError(
-            f"钉住（pytest.mark.core）的文件合计 {pinned_seconds:.2f}s，"
-            f"已超出 {serial_budget_seconds}s 串行预算：\n{pinned_listing}"
-        )
+    level = node.level or 0
+    if level == 0:
+        return node.module or ""
+    package_parts = _package_parts_for_module(module_name, relative_path)
+    keep_count = len(package_parts) - (level - 1)
+    if keep_count < 0:
+        return ""
+    base_parts = package_parts[:keep_count]
+    if node.module:
+        base_parts = [*base_parts, *node.module.split(".")]
+    return ".".join(part for part in base_parts if part)
 
-    selected = unmeasured_file_set | pinned_file_set
-    spent = pinned_seconds
-    over_budget: list[str] = []
-    over_avg: list[str] = []
-    measured_cheapest_first = sorted(
-        file_costs.items(), key=lambda entry: (entry[1]["avg"], entry[0])
-    )
-    for file_part, cost in measured_cheapest_first:
-        if file_part in pinned_file_set:
+
+def _import_target_modules(tree: ast.Module, module_name: str, relative_path: str) -> set[str]:
+    """提取一个模块 AST 依赖的模块目标字符串集合。
+
+    Args:
+        tree: 已解析的模块 AST。
+        module_name: 当前文件模块名。
+        relative_path: 当前文件相对路径。
+
+    Returns:
+        包含基模块、别名子模块与各级父包的候选目标集合。
+    """
+    targets: set[str] = set()
+    for ast_node in ast.walk(tree):
+        if isinstance(ast_node, ast.Import):
+            for alias in ast_node.names:
+                name_parts = alias.name.split(".")
+                for prefix_len in range(1, len(name_parts) + 1):
+                    targets.add(".".join(name_parts[:prefix_len]))
+        elif isinstance(ast_node, ast.ImportFrom):
+            base_module = _relative_base_module(module_name, relative_path, ast_node)
+            if base_module:
+                base_parts = base_module.split(".")
+                for prefix_len in range(1, len(base_parts) + 1):
+                    targets.add(".".join(base_parts[:prefix_len]))
+            for alias in ast_node.names:
+                if alias.name == "*" or not base_module:
+                    continue
+                targets.add(f"{base_module}.{alias.name}")
+    return targets
+
+
+def build_ast_dependency_graph(repo_root: Path | None = None) -> AstDependencyGraph:
+    """扫描源码与测试目录构建反向 import 邻接表与模块索引。
+
+    Args:
+        repo_root: 仓库根目录，默认取脚本所在仓库根。
+
+    Returns:
+        反向依赖图；非变更语法错误文件记录在 ``syntax_errors`` 中供调用方诊断。
+    """
+    root = PROJECT_ROOT if repo_root is None else repo_root
+    path_to_module: dict[str, str] = {}
+    module_to_path: dict[str, str] = {}
+    bare_candidates: dict[str, list[str]] = {}
+    source_files: list[str] = []
+
+    for scan_prefix in GRAPH_SOURCE_PREFIXES:
+        scan_dir = root / scan_prefix.rstrip("/")
+        if not scan_dir.is_dir():
             continue
-        if cost["avg"] > avg_cap_seconds:
-            over_avg.append(file_part)
-            continue
-        if spent + cost["seconds"] > serial_budget_seconds:
-            over_budget.append(file_part)
-            continue
-        spent += cost["seconds"]
-        selected.add(file_part)
-
-    stats: dict[str, object] = {
-        "serial_budget_seconds": serial_budget_seconds,
-        "avg_cap_seconds": avg_cap_seconds,
-        "serial_seconds": round(spent, 2),
-        "selected_count": len(selected),
-        "unmeasured_count": len(unmeasured_file_set & selected),
-        "pinned_count": len(pinned_file_set),
-        "pinned_seconds": round(pinned_seconds, 2),
-        "demoted_over_avg": sorted(over_avg),
-        "demoted_over_budget": sorted(over_budget),
-    }
-    return sorted(selected), stats
-
-
-def write_core_set(files: list[str], stats: dict[str, object]) -> None:
-    """把核心档名单写入 ``tests/core_set.txt``。
-
-    Args:
-        files: 入选的测试文件路径列表。
-        stats: ``select_core_files`` 返回的统计信息（含本次实际用的预算与均值上限），
-            写进文件头供审校。
-    """
-    header = "\n".join(
-        [
-            "# 本地档（`just test`）名单：由 `just test-core-refresh` 依据实测耗时生成。",
-            (
-                f"# 规则：单条平均 <= {stats['avg_cap_seconds']}s 的文件按便宜优先取满 "
-                f"{stats['serial_budget_seconds']}s 串行预算；"
-            ),
-            (
-                f"# 显式写了 pytest.mark.core 的文件（本次 {stats['pinned_count']} 个，"
-                f"占 {stats['pinned_seconds']}s）先入选并先占这份预算，"
-            ),
-            "# 不看均值上限，但合计不能超出预算（超出时刷新报错，不写盘）。",
-            "# 不要手工删改后忘记同步——CI 的全量档始终覆盖 tests/，这里只决定本地循环跑什么。",
-            "# 本文件只是名单：改动过的测试与打了 pytest.mark.core 的模块由 conftest",
-            "# 直接并进本地档，所以新写的用例不需要先跑 refresh 也会被执行。",
-            f"# 生成时间：{datetime.now(timezone.utc).isoformat(timespec='seconds')}",
-            f"# 串行耗时：{stats['serial_seconds']}s / 文件数：{stats['selected_count']}"
-            f"（含 {stats['unmeasured_count']} 个快到没有计时记录的文件）",
-            "# 因平均耗时过高退出本地档：",
-            *(f"#   {item}" for item in (stats["demoted_over_avg"] or ["(无)"])),
-            "# 因超出串行预算退出本地档：",
-            *(f"#   {item}" for item in (stats["demoted_over_budget"] or ["(无)"])),
-        ]
-    )
-    body = "\n".join(files)
-    CORE_SET_PATH.write_text(f"{header}\n\n{body}\n", encoding="utf-8")
-
-
-def load_core_set() -> list[str]:
-    """读取本地核心档名单。
-
-    Returns:
-        测试文件路径列表；名单文件缺失时返回空列表。
-    """
-    if not CORE_SET_PATH.is_file():
-        return []
-    files: list[str] = []
-    for line in CORE_SET_PATH.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        files.append(stripped)
-    return files
-
-
-def write_baseline(file_costs: dict[str, dict[str, float]]) -> None:
-    """落盘耗时基线，供 ``changed`` 预估代价与 ``report`` 对比趋势。
-
-    Args:
-        file_costs: 文件级成本表。
-    """
-    head_hash = _run_git("rev-parse", "HEAD").strip()
-    payload = {
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "head": head_hash,
-        "files": file_costs,
-    }
-    BASELINE_PATH.write_text(
-        json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-
-
-def load_baseline() -> dict[str, dict[str, float]]:
-    """读取耗时基线文件。
-
-    Returns:
-        文件级成本表；基线缺失或损坏时返回空字典。
-    """
-    if not BASELINE_PATH.is_file():
-        return {}
-    try:
-        payload = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    files = payload.get("files", {}) if isinstance(payload, dict) else {}
-    return {
-        str(file_part): {
-            "seconds": float(cost.get("seconds", 0.0)),
-            "entries": float(cost.get("entries", 1.0)),
-            "avg": float(cost.get("avg", 0.0)),
-        }
-        for file_part, cost in files.items()
-        if isinstance(cost, dict)
-    }
-
-
-def _tokenize(path_stem: str) -> set[str]:
-    """把文件名拆成用于匹配的语义词。
-
-    Args:
-        path_stem: 不含目录与扩展名的文件名。
-
-    Returns:
-        小写、长度 >=4 且非停用词的语义词集合。
-    """
-    pieces = re.split(r"[_\-.]+", path_stem)
-    words: set[str] = set()
-    for piece in pieces:
-        for word in re.findall(r"[A-Za-z]+|[0-9]+", piece):
-            lowered = word.lower()
-            if len(lowered) >= 4 and lowered not in STOPWORD_TOKENS:
-                words.add(lowered)
-    return words
-
-
-def changed_working_paths(*, for_ci: bool = False) -> list[str]:
-    """按本地选测、CI 分档和提交门禁共用的排除规则收集变更。
-
-    Args:
-        for_ci: CI 判档时保留删除记录，且不能把采集失败当作没有改动。
-
-    Returns:
-        相对仓库根的路径列表，已剔除纯文档和图片。
-    """
-    path_commands = [
-        ("diff", "--name-only", "HEAD"),
-        ("diff", "--name-only", "--cached"),
-    ]
-    # CI 的 PR 检出是干净的工作区，改动只存在于"基线提交 → HEAD"之间；设了基线就把
-    # 这段也算进来，PR 轻量档与本地档因此共用同一份"什么算改动"。
-    base_ref = os.environ.get(BASE_REF_ENV_VAR, "").strip()
-    if base_ref:
-        path_commands.append(("diff", "--name-only", base_ref, "HEAD"))
-    # 直接读取原始路径，防止 Git 给中文文档路径加引号后绕过后缀过滤。
-    path_commands.append(("ls-files", "--others", "--exclude-standard"))
-    raw_paths = set()
-    for command, *arguments in path_commands:
-        # CI 需要同时看到重命名前后的路径，尤其是配置移入文档目录的情况。
-        flags = ("-z", "--no-renames") if for_ci and command == "diff" else ("-z",)
-        raw_paths.update(_run_git(command, *flags, *arguments, check=for_ci).split("\0"))
-    return [
-        path
-        for path in sorted(raw_paths)
-        if path
-        and not TEST_EXCLUDED_SUFFIX_PATTERN.search(path)
-        and (for_ci or (PROJECT_ROOT / path).is_file())
-    ]
-
-
-def changed_test_paths(change_paths: list[str] | None = None) -> list[str]:
-    """挑出工作区里改动或新增的测试模块。
-
-    Args:
-        change_paths: 变更路径列表，默认现场采集。
-
-    Returns:
-        存在磁盘上的 ``tests/**/test_*.py`` 相对路径列表；``conftest.py`` 与
-        ``*_test_support.py`` 没有自己的用例，不算测试模块。
-    """
-    source_paths = changed_working_paths() if change_paths is None else change_paths
-    existing_test_files = set(_existing_test_files())
-    return sorted(
-        change_path
-        for change_path in source_paths
-        if change_path.startswith("tests/")
-        and change_path in existing_test_files
-        and Path(change_path).name.startswith("test_")
-    )
-
-
-def _has_global_impact(change_paths: list[str]) -> bool:
-    """本地映射和 CI 分档共用全局影响清单，判档时无需扫描整个测试目录。"""
-    return any(
-        path in GLOBAL_IMPACT_PATHS or path.startswith(GLOBAL_IMPACT_PREFIXES)
-        for path in change_paths
-    )
-
-
-def select_changed_tests(change_paths: list[str]) -> tuple[list[str], bool, list[str]]:
-    """由变更路径推导出应当补跑的测试路径。
-
-    Args:
-        change_paths: 相对仓库根的变更文件列表。
-
-    Returns:
-        ``(测试路径列表, 影响面是否无法收窄, 命中的原因说明列表)``。测试路径为空表示
-        没有可映射的测试，此时调用方应回退到核心档。
-
-        "影响面无法收窄"（改了 conftest / pytest.ini / shared / 依赖锁）与"能不能映射"
-        是两件事，不能互相短路：早先版本在这里直接返回空列表，结果任何改到
-        ``tests/conftest.py`` 的工作里 src→测试的并集都静默失效，本地档连最该跑的测试
-        都不跑了。现在两者并存——照旧给出能映射到的测试，同时把"需要全量复核"这个信号
-        交给调用方。
-    """
-    changed_test_files = set(changed_test_paths(change_paths))
-    test_files = _existing_test_files()
-    selected: set[str] = set()
-    reasons: list[str] = []
-    needs_full_run = _has_global_impact(change_paths)
-    if needs_full_run:
-        reasons.append(
-            "变更命中全局影响面（conftest / pytest.ini / shared / 依赖锁），本地档需配全量复核"
-        )
-    for change_path in change_paths:
-        if change_path.startswith("tests/"):
-            # tests/ 下的 conftest.py 与 *_test_support.py 没有自己的用例，交给 pytest
-            # 只会收集到 0 条；它们的影响面由全局影响清单另行处理。
-            if change_path in changed_test_files:
-                selected.add(change_path)
-                reasons.append(f"{change_path} 本身是测试")
-            continue
-        if not change_path.endswith(".py"):
-            continue
-        layer = change_path.split("/")[2] if change_path.startswith("src/backend/") else ""
-        test_dirs = LAYER_TEST_DIRS.get(layer, DEFAULT_TEST_DIRS)
-        # 有些项目将测试直接放在 tests/，或按测试类型组织非分层的 Python 包。
-        source_change = change_path.startswith("src/")
-        if source_change and not layer:
-            test_dirs += ("tests/unit", "tests/integration", "tests/cli")
-        prefixes = tuple(directory + "/" for directory in test_dirs)
-        tokens = _tokenize(Path(change_path).stem)
-        for test_file in test_files:
-            in_root = source_change and test_file.rpartition("/")[0] == "tests"
-            if (in_root or test_file.startswith(prefixes)) and tokens & _tokenize(
-                Path(test_file).stem
+        for file_path in sorted(scan_dir.rglob("*.py")):
+            if _SKIPPED_SCAN_DIRS & set(file_path.relative_to(root).parts):
+                continue
+            relative_path = _relative_display(file_path, root)
+            module_name = module_name_for_path(relative_path)
+            if not module_name:
+                continue
+            source_files.append(relative_path)
+            path_to_module[relative_path] = module_name
+            module_to_path[module_name] = relative_path
+            bare_name = relative_path.rsplit("/", 1)[-1][: -len(".py")]
+            # 仅 tests/ 下非标准库词干允许裸别名（兼容 pytest prepend 模式下的兄弟模块导入）；
+            # src/ 包的裸文件名（如 types.py）绝不能劫持 import types 等标准库导入边。
+            if (
+                relative_path.startswith("tests/")
+                and bare_name != module_name
+                and bare_name != "__init__"
+                and bare_name not in sys.stdlib_module_names
             ):
-                selected.add(test_file)
-        scope = (*test_dirs, "tests/*.py") if source_change else test_dirs
-        reasons.append(f"{change_path} -> {', '.join(scope)} 同名词根")
+                bare_candidates.setdefault(bare_name, []).append(module_name)
 
-    return sorted(selected), needs_full_run, reasons
+    top_level_modules = {name.split(".")[0] for name in module_to_path}
+    unique_bare_aliases = {
+        bare: candidates[0]
+        for bare, candidates in bare_candidates.items()
+        if len(candidates) == 1 and bare not in top_level_modules
+    }
+
+    def _canonical_target(target: str) -> str:
+        if target in module_to_path:
+            return target
+        # 删除后模块索引不再包含目标，仍需按历史路径匹配带 src 前缀的导入。
+        if target.startswith("src."):
+            return target.removeprefix("src.")
+        if target in unique_bare_aliases:
+            return unique_bare_aliases[target]
+        return target
+
+    reverse_importers: dict[str, set[str]] = {}
+    syntax_errors: dict[str, str] = {}
+    for relative_path in source_files:
+        try:
+            source_text = (root / relative_path).read_text(encoding="utf-8")
+            tree = ast.parse(source_text, filename=relative_path)
+        except (SyntaxError, OSError, UnicodeDecodeError) as parse_error:
+            syntax_errors[relative_path] = str(parse_error)
+            continue
+        module_name = path_to_module[relative_path]
+        for target_module in _import_target_modules(tree, module_name, relative_path):
+            canonical_key = _canonical_target(target_module)
+            reverse_importers.setdefault(canonical_key, set()).add(relative_path)
+            if canonical_key != target_module:
+                reverse_importers.setdefault(target_module, set()).add(relative_path)
+
+    return AstDependencyGraph(
+        path_to_module=path_to_module,
+        module_to_path=module_to_path,
+        reverse_importers=reverse_importers,
+        syntax_errors=syntax_errors,
+    )
+
+
+def _is_test_module_path(relative_path: str) -> bool:
+    """判断路径是否为 ``tests/`` 下的 ``test_*.py`` 测试模块。
+
+    Args:
+        relative_path: 仓库相对路径。
+
+    Returns:
+        属于测试模块命名时返回 True。
+    """
+    return (
+        relative_path.startswith("tests/")
+        and relative_path.endswith(".py")
+        and Path(relative_path).name.startswith("test_")
+    )
+
+
+def _collect_ast_tests_for_origin(
+    changed_path: str,
+    graph: AstDependencyGraph,
+    all_existing_tests: list[str],
+) -> dict[str, int]:
+    """从变更模块出发求反向依赖传递闭包，返回测试路径到最短跳数的映射。
+
+    Args:
+        changed_path: 变更的 ``.py`` 相对路径（可以是已删除文件）。
+        graph: 反向依赖图。
+        all_existing_tests: 当前磁盘上全部现存测试模块列表。
+
+    Returns:
+        ``{测试文件相对路径: 最短 import 反向边数（1 为测试直接导入变更模块）}``。
+    """
+    start_module = module_name_for_path(changed_path)
+    if not start_module:
+        return {}
+    queue: deque[tuple[str, int]] = deque([(start_module, 0)])
+    visited_modules = {start_module}
+    test_distances: dict[str, int] = {}
+    existing_test_set = set(all_existing_tests)
+
+    while queue:
+        current_module, current_distance = queue.popleft()
+        for importer_path in sorted(graph.reverse_importers.get(current_module, ())):
+            next_distance = current_distance + 1
+            if _is_test_module_path(importer_path) and importer_path in existing_test_set:
+                previous = test_distances.get(importer_path)
+                if previous is None or next_distance < previous:
+                    test_distances[importer_path] = next_distance
+            if importer_path.startswith("tests/") and importer_path.endswith("/conftest.py"):
+                conftest_dir = importer_path.rsplit("/", 1)[0]
+                if conftest_dir != "tests":
+                    for test_path in all_existing_tests:
+                        if test_path.startswith(f"{conftest_dir}/"):
+                            previous = test_distances.get(test_path)
+                            if previous is None or next_distance < previous:
+                                test_distances[test_path] = next_distance
+            next_module = graph.path_to_module.get(importer_path, "")
+            if next_module and next_module not in visited_modules:
+                visited_modules.add(next_module)
+                queue.append((next_module, next_distance))
+
+    return test_distances
+
+
+def _test_files_under_directory(repo_root: Path, relative_dir: str) -> list[str]:
+    """列出指定相对目录下现存的 ``test_*.py`` 文件。
+
+    Args:
+        repo_root: 仓库根目录。
+        relative_dir: 仓库相对目录路径。
+
+    Returns:
+        排序后的测试文件相对路径列表。
+    """
+    target_dir = repo_root / relative_dir
+    if not target_dir.is_dir():
+        return []
+    found: list[str] = []
+    for path in target_dir.rglob("test_*.py"):
+        if _SKIPPED_SCAN_DIRS & set(path.relative_to(repo_root).parts):
+            continue
+        if path.is_file():
+            found.append(_relative_display(path, repo_root))
+    return sorted(found)
+
+
+def _glob_matching_tests(
+    repo_root: Path, sub_dir: str, name_patterns: tuple[str, ...]
+) -> list[str]:
+    """在指定测试子目录下按文件名模式集合筛选现存测试文件。
+
+    Args:
+        repo_root: 仓库根目录。
+        sub_dir: 相对测试根目录。
+        name_patterns: glob 文件名模式元组。
+
+    Returns:
+        去重排序后的测试路径列表。
+    """
+    search_base = repo_root / "tests" / sub_dir
+    if not search_base.is_dir():
+        return []
+    matches: set[str] = set()
+    for name_pattern in name_patterns:
+        for path in search_base.rglob(name_pattern):
+            if path.is_file() and not (_SKIPPED_SCAN_DIRS & set(path.relative_to(repo_root).parts)):
+                matches.add(_relative_display(path, repo_root))
+    return sorted(matches)
+
+
+def _compile_frontend_patterns() -> tuple[list[re.Pattern[str]], bool]:
+    """读取前端专项正则；环境变量未设置时使用模板默认覆盖范围。
+
+    Returns:
+        ``(编译后的正则列表, 是否全部有效)``。
+    """
+    raw_rules = os.environ.get(FRONTEND_PATTERNS_ENV_VAR)
+    rules = (
+        raw_rules.splitlines()
+        if raw_rules and raw_rules.strip()
+        else list(DEFAULT_FRONTEND_PATTERNS)
+    )
+    try:
+        compiled = [re.compile(rule.strip()) for rule in rules if rule.strip()]
+    except re.error:
+        return [], False
+    return compiled, True
 
 
 def _mkdocs_outside_nav(source: str) -> tuple[str, str]:
-    """只解析节点位置，不构造 !!python/name 等对象。别名可能把导航改动传给插件。"""
+    """提取 ``mkdocs.yml`` 顶层 ``nav`` 列表前后的文本，拒绝别名与非列表导航。
+
+    Args:
+        source: YAML 全文。
+
+    Returns:
+        ``(nav 前缀文本, nav 后缀文本)``。
+
+    Raises:
+        ValueError: 结构不支持独立比较顶层导航时抛出。
+    """
+    import yaml
+
     root = yaml.compose(source, Loader=yaml.SafeLoader)
     if not isinstance(root, yaml.MappingNode) or any(
         isinstance(token, yaml.tokens.AliasToken)
         for token in yaml.scan(source, Loader=yaml.SafeLoader)
     ):
         raise ValueError("无法独立比较顶层导航")
-    (nav,) = [value for key, value in root.value if key.value == "nav"]
+    nav_values = [value for key, value in root.value if key.value == "nav"]
+    if len(nav_values) != 1:
+        raise ValueError("顶层 nav 缺失或重复")
+    nav = nav_values[0]
     if not isinstance(nav, yaml.SequenceNode) or nav.tag != "tag:yaml.org,2002:seq":
         raise ValueError("顶层 nav 必须是列表")
     return source[: nav.start_mark.index], source[nav.end_mark.index :]
 
 
-def _is_mkdocs_nav_only_change() -> bool:
-    """对照 PR 基线和实际检出内容，任一端缺失或无法解析时保留全量检查。"""
-    base_ref = os.environ.get(BASE_REF_ENV_VAR, "").strip() or "HEAD"
+def _is_mkdocs_nav_only_change(base_ref: str = "HEAD", repo_root: Path | None = None) -> bool:
+    """比较基线与当前 ``mkdocs.yml``，仅顶层导航变化且可安全解析时返回 True。
+
+    Args:
+        base_ref: 用于 ``git show <base_ref>:mkdocs.yml`` 的基线引用。
+        repo_root: 仓库根目录。
+
+    Returns:
+        确认仅顶层导航变化时返回 True，任何异常均保守返回 False。
+    """
+    root = PROJECT_ROOT if repo_root is None else repo_root
     try:
-        config_path = PROJECT_ROOT / "mkdocs.yml"
-        if config_path.is_symlink():
+        config_path = root / "mkdocs.yml"
+        if config_path.is_symlink() or not config_path.is_file():
             return False
-        previous = _run_git("show", f"{base_ref}:mkdocs.yml")
+        previous = _run_git(root, "show", f"{base_ref}:mkdocs.yml", check=True)
         current = config_path.read_text(encoding="utf-8")
         return previous != current and _mkdocs_outside_nav(previous) == _mkdocs_outside_nav(current)
-    except (OSError, ValueError, yaml.YAMLError, RecursionError):
+    except Exception:
         return False
 
 
-def ci_test_tier(change_paths: list[str]) -> tuple[str, list[str]]:
-    """按 PR 改动选择前端专项、Python 轻量或全量测试。
-
-    前端专项需由项目 CI 显式声明覆盖范围。严格文档构建覆盖纯导航改动。
+def _exemption_reason(
+    relative_path: str,
+    base_ref: str,
+    frontend_patterns: list[re.Pattern[str]],
+    repo_root: Path,
+) -> str:
+    """判断单路径是否属于明确免测 Python 的范围，返回空串表示非明确免测。
 
     Args:
-        change_paths: 相对仓库根的变更文件列表（已剔除文档类文件）。
+        relative_path: 仓库相对路径。
+        base_ref: mkdocs 基线引用。
+        frontend_patterns: 前端专项正则列表。
+        repo_root: 仓库根目录。
 
     Returns:
-        ``(档位, 原因列表)``，档位为 ``"frontend"``、``"light"`` 或 ``"full"``。
+        非空免测原因或空串。
     """
-    if _has_global_impact(change_paths):
-        return "full", ["变更命中全局影响面（conftest / pytest.ini / shared / 依赖锁）"]
-    # 旧工作流只认识 light/full。仅在项目已接入专项检查时才产生新档位。
-    frontend_patterns = os.getenv("TEST_TIERS_FRONTEND_PATTERNS", "").splitlines()
-    sources = [path for path in change_paths if path != "mkdocs.yml"]
-    if frontend_patterns and sources:
-        try:
-            patterns = [re.compile(rule.strip()) for rule in frontend_patterns if rule.strip()]
-        except re.error:
-            return "full", ["前端路径正则无效，回退全量档"]
-        if all(any(pattern.fullmatch(path) for pattern in patterns) for path in sources):
-            if "mkdocs.yml" not in change_paths or _is_mkdocs_nav_only_change():
-                return "frontend", ["变更均由前端专项检查与严格文档构建覆盖"]
-    reasons = []
-    for change_path in change_paths:
-        if change_path.endswith(".py") and change_path.startswith(CI_LIGHT_TIER_PREFIXES):
-            continue
-        if change_path == "mkdocs.yml":
-            if not _is_mkdocs_nav_only_change():
-                reasons.append("mkdocs.yml 无法确认仅修改顶层导航")
+    if TEST_EXCLUDED_SUFFIX_PATTERN.search(relative_path):
+        return "文档/图片/非代码后缀改动"
+    if relative_path == "mkdocs.yml":
+        if _is_mkdocs_nav_only_change(base_ref, repo_root):
+            return "mkdocs.yml 仅修改顶层导航，由严格文档构建覆盖"
+        return ""
+    if any(pattern.fullmatch(relative_path) for pattern in frontend_patterns):
+        return "纯前端改动，由前端构建/测试与浏览器专项覆盖"
+    return ""
+
+
+def classify_change_paths(
+    change_paths: list[str],
+    base_ref: str = "HEAD",
+    repo_root: Path | None = None,
+) -> ChangeSelection:
+    """对变更路径集合做统一分类与 AST 增量选测（本地与远程唯一内核）。
+
+    Args:
+        change_paths: 原始变更路径（含删除旧路径、文档与未跟踪文件）。
+        base_ref: 用于比较导航差异的基线引用。
+        repo_root: 仓库根目录。
+
+    Returns:
+        ``ChangeSelection``：``incremental``（纯增量）、``skip``（明确免测/无差异跳过）、
+        ``full``（未知影响或安全兜底全量）。
+    """
+    root = PROJECT_ROOT if repo_root is None else repo_root
+    unique_paths = sorted({path for path in change_paths if path})
+    if not unique_paths:
+        reason = "差异为空，没有需要运行的关联 Python 测试"
+        return ChangeSelection(MODE_SKIP, (), (reason,), {}, ())
+
+    frontend_patterns, patterns_valid = _compile_frontend_patterns()
+    if not patterns_valid:
+        reason = "前端路径正则无效，无法可靠界定前端专项范围"
+        return ChangeSelection(MODE_FULL, (), (reason,), {}, tuple(unique_paths))
+
+    exempt_reasons: list[str] = []
+    candidates: list[str] = []
+    for relative_path in unique_paths:
+        exemption_reason = _exemption_reason(relative_path, base_ref, frontend_patterns, root)
+        if exemption_reason:
+            exempt_reasons.append(f"{relative_path}：{exemption_reason}")
         else:
-            reasons.append(f"{change_path} 无法映射到测试")
-    if reasons:
-        return "full", reasons
-    if "mkdocs.yml" in change_paths:
-        return "light", ["mkdocs.yml 仅修改导航，由严格文档构建验证"]
-    return "light", [f"{len(change_paths)} 个改动均可映射到测试"]
+            candidates.append(relative_path)
 
+    if not candidates:
+        return ChangeSelection(MODE_SKIP, (), tuple(exempt_reasons), {}, ())
 
-def split_by_budget(
-    paths: list[str],
-    file_costs: dict[str, dict[str, float]],
-    budget_seconds: float,
-) -> tuple[list[str], list[str]]:
-    """按"便宜优先"把一组测试切成预算内与预算外两份。
+    all_existing_tests = _test_files_under_directory(root, "")
+    all_guard_tests = _test_files_under_directory(root, "tests/guards")
+    unknown_paths: set[str] = set()
+    unknown_reasons: list[str] = []
+    selected_reasons: dict[str, set[str]] = {}
 
-    Args:
-        paths: 候选测试路径。
-        file_costs: 文件级耗时表，来自 ``load_baseline``。
-        budget_seconds: 允许的串行秒数上限。
+    def _record_tests(test_paths: list[str], reason: str, origin_hits: set[str]) -> None:
+        for test_path in test_paths:
+            if not (root / test_path).is_file():
+                continue
+            origin_hits.add(test_path)
+            selected_reasons.setdefault(test_path, set()).add(reason)
 
-    Returns:
-        ``(预算内路径, 预算外路径)``。有基线的文件按平均耗时升序；没有基线的文件
-        （刷新名单之后才提交的新文件）排在**所有**有基线的文件之后，成本按静态数出的
-        ``def test_`` 个数（至少 1）× ``UNMEASURED_TEST_SECONDS`` 估算——参数化会让真实
-        条数更多，所以这是下限，但仍比"整个文件算 0.7s"诚实。宁可让它进 CI，也不赌它便宜。
-        一个文件放不进剩余预算时只把它挪到预算外，后面更便宜的仍有机会入选。
-    """
-    # 元组布局：(是否无基线, 排序用秒数, 串行总秒数, 路径)，直接按元组排序即得上述顺序。
-    costed_paths: list[tuple[int, float, float, str]] = []
-    for path in paths:
-        measured_cost = file_costs.get(path)
-        if measured_cost is not None:
-            costed_paths.append(
-                (0, float(measured_cost["avg"]), float(measured_cost["seconds"]), path)
+    needs_ast = any(
+        path not in GLOBAL_IMPACT_PATHS
+        and not path.startswith(GLOBAL_IMPACT_PREFIXES)
+        and (path.endswith(".py") or path.startswith(("hooks/", "scripts/")))
+        for path in candidates
+    )
+    graph = build_ast_dependency_graph(root) if needs_ast else None
+    if graph is not None:
+        non_candidate_errors = sorted(set(graph.syntax_errors) - set(candidates))
+        for broken_path in non_candidate_errors[:5]:
+            print(
+                f"诊断：非变更文件 {broken_path} 存在语法错误，已跳过其 import 边："
+                f"{graph.syntax_errors[broken_path]}",
+                file=sys.stderr,
             )
+
+    for relative_path in candidates:
+        if relative_path in GLOBAL_IMPACT_PATHS or relative_path.startswith(GLOBAL_IMPACT_PREFIXES):
+            unknown_paths.add(relative_path)
+            unknown_reasons.append(f"{relative_path}：全局 Python 运行时配置变更，影响范围无法收窄")
             continue
-        test_function_count = max(len(TEST_FUNCTION_PATTERN.findall(_read_test_source(path))), 1)
-        estimated_seconds = test_function_count * UNMEASURED_TEST_SECONDS
-        costed_paths.append((1, estimated_seconds, estimated_seconds, path))
 
-    within_budget: list[str] = []
-    over_budget: list[str] = []
-    spent = 0.0
-    for _is_unmeasured, _order_seconds, serial_seconds, path in sorted(costed_paths):
-        if spent + serial_seconds > budget_seconds:
-            over_budget.append(path)
+        origin_hits: set[str] = set()
+        if relative_path in TOOLING_GUARD_PATHS or relative_path.startswith(TOOLING_GUARD_PREFIXES):
+            _record_tests(all_guard_tests, f"{relative_path}（工具链/工作流守卫映射）", origin_hits)
+        elif relative_path.startswith("alembic/") or relative_path == "alembic.ini":
+            migration_tests = _glob_matching_tests(
+                root, "guards", ("test_*migration*.py", "test_*alembic*.py")
+            )
+            _record_tests(migration_tests, f"{relative_path}（迁移专项规则）", origin_hits)
+        elif relative_path.startswith(("hooks/", "scripts/")) and not relative_path.endswith(".py"):
+            stem = Path(relative_path).stem
+            guard_tests = _glob_matching_tests(root, "guards", (f"test_{stem}*.py",))
+            if guard_tests:
+                _record_tests(guard_tests, f"{relative_path}（专项守卫目录映射）", origin_hits)
+            else:
+                _record_tests(
+                    all_guard_tests, f"{relative_path}（工具链脚本回退守卫测试）", origin_hits
+                )
+
+        if origin_hits:
             continue
-        spent += serial_seconds
-        within_budget.append(path)
-    return within_budget, over_budget
+        if relative_path in TOOLING_GUARD_PATHS or relative_path.startswith(TOOLING_GUARD_PREFIXES):
+            unknown_paths.add(relative_path)
+            unknown_reasons.append(f"{relative_path}：工具链改动未找到 tests/guards/ 守卫测试")
+            continue
+        if relative_path.startswith("alembic/") or relative_path == "alembic.ini":
+            unknown_paths.add(relative_path)
+            unknown_reasons.append(f"{relative_path}：迁移改动未匹配到迁移测试")
+            continue
+        if relative_path.startswith(("hooks/", "scripts/")) and not relative_path.endswith(".py"):
+            unknown_paths.add(relative_path)
+            unknown_reasons.append(f"{relative_path}：脚本改动未匹配到对应守卫测试")
+            continue
+        if _is_test_module_path(relative_path) and (root / relative_path).is_file():
+            _record_tests([relative_path], f"{relative_path}（直接改动的测试）", origin_hits)
 
+        if relative_path.startswith("tests/") and relative_path.endswith("/conftest.py"):
+            conftest_dir = relative_path.rsplit("/", 1)[0]
+            scoped_tests = _test_files_under_directory(root, conftest_dir)
+            _record_tests(
+                scoped_tests, f"{relative_path}（子目录 conftest.py 覆盖该目录测试）", origin_hits
+            )
+        elif relative_path.endswith(".py"):
+            if graph is None:
+                graph = build_ast_dependency_graph(root)
+            if relative_path in graph.syntax_errors:
+                unknown_paths.add(relative_path)
+                unknown_reasons.append(
+                    f"{relative_path}：语法错误导致 AST 解析失败，按未知影响处理"
+                )
+                continue
+            ast_tests = _collect_ast_tests_for_origin(relative_path, graph, all_existing_tests)
+            for test_path, distance in ast_tests.items():
+                hop_label = "AST 直接依赖" if distance == 1 else f"AST 间接依赖 {distance} 跳"
+                _record_tests([test_path], f"{relative_path}（{hop_label}）", origin_hits)
+            if relative_path.startswith(("scripts/", "hooks/")):
+                stem = Path(relative_path).stem
+                stem_patterns = [f"test_{stem}*.py"]
+                if stem.startswith("test_"):
+                    stem_patterns.append(f"test_{stem[len('test_'):]}*.py")
+                guard_tests = _glob_matching_tests(root, "guards", tuple(stem_patterns))
+                if guard_tests:
+                    _record_tests(
+                        guard_tests, f"{relative_path}（脚本对应守卫测试映射）", origin_hits
+                    )
+                elif not origin_hits:
+                    _record_tests(
+                        all_guard_tests, f"{relative_path}（工具链脚本回退守卫测试）", origin_hits
+                    )
 
-def working_tree_test_plan(
-    mapped_budget_seconds: float = DEFAULT_MAPPED_BUDGET_SECONDS,
-) -> tuple[list[str], list[str], list[str], bool]:
-    """给 ``tests/conftest.py`` 用的单一入口：本地档这一次应当覆盖哪些测试。
+        if not origin_hits:
+            unknown_paths.add(relative_path)
+            unknown_reasons.append(f"{relative_path}：既未命中 AST 关联测试也未命中专项规则")
 
-    把"改了 src 就把覆盖它的测试临时放开"做成机制，而不是写进提示词指望 agent 记得：
-    最该验证的那批用例往往正是被耗时规则请出本地档的贵文件，回归最容易漏的就是这里。
-    三个来源一次 git 采集算完，避免 conftest 与脚本各写一份"什么算改动"的判断。
+    if unknown_paths or not selected_reasons:
+        reasons = [*unknown_reasons]
+        if not selected_reasons and not reasons:
+            reasons.append("非免测改动未选出任何现存测试文件，保守按全量处理")
+        return ChangeSelection(
+            MODE_FULL,
+            (),
+            tuple(reasons or list(exempt_reasons)),
+            {},
+            tuple(sorted(unknown_paths)),
+        )
 
-    src 映射要过预算：词根映射刻意宁可多圈，实测改一个 admin 路由会圈进 14 个文件、
-    本地档从 16s 涨到 102s，直接摧毁 30 秒契约。所以映射项按便宜优先取满预算，
-    剩下的照跑与否交给 CI 全量档，并在汇总里点名，不静默丢弃。
-
-    预算只记"补跑"：名单里已有、打了 ``core`` 标记、或本身就是改动的测试，不管有没有
-    这次映射本来就会跑，不能占预算，更不能被报成"这次没跑"。
-
-    Args:
-        mapped_budget_seconds: src 映射测试的补跑预算（串行秒数）。
-
-    Returns:
-        ``(改动或新增的测试, 预算内的 src 映射测试, 超预算的 src 映射测试,
-        影响面是否无法收窄)``。改动/新增的测试不设预算：刚改的那条一定要跑。
-    """
-    change_paths = changed_working_paths()
-    changed_tests = changed_test_paths(change_paths)
-    all_selected, prefer_full, _reasons = select_changed_tests(change_paths)
-    already_running = set(changed_tests) | set(load_core_set())
-    additional_tests = [
-        path
-        for path in all_selected
-        if path not in already_running and not _has_explicit_core_marker(path)
-    ]
-    within_budget, over_budget = split_by_budget(
-        additional_tests, load_baseline(), mapped_budget_seconds
+    sorted_tests = sorted(selected_reasons)
+    return ChangeSelection(
+        MODE_INCREMENTAL,
+        tuple(sorted_tests),
+        tuple(exempt_reasons),
+        {test_path: "；".join(sorted(selected_reasons[test_path])) for test_path in sorted_tests},
+        (),
     )
-    return changed_tests, within_budget, over_budget, prefer_full
 
 
-def estimate_serial_seconds(file_costs: dict[str, dict[str, float]], paths: list[str]) -> float:
-    """按基线估算一组测试路径的串行耗时。
+def _working_diff_base(repo_root: Path) -> str:
+    """解析本地工作区 diff 的基线引用，无 HEAD 时回退空树。
 
     Args:
-        file_costs: 文件级成本表。
-        paths: 待估算的测试路径（文件或 nodeid）。
+        repo_root: 仓库根目录。
 
     Returns:
-        估算的串行秒数；基线未覆盖的条目按每条 ``UNMEASURED_TEST_SECONDS`` 计入。
+        可用的 git 引用。
     """
-    total = 0.0
-    for test_path in paths:
-        file_part = test_path.split("::", 1)[0]
-        cost = file_costs.get(file_part)
-        if cost is None:
-            total += UNMEASURED_TEST_SECONDS
+    try:
+        _run_git(repo_root, "rev-parse", "--verify", "HEAD", check=True)
+        return "HEAD"
+    except (subprocess.CalledProcessError, OSError, subprocess.SubprocessError):
+        return _EMPTY_TREE_HASH
+
+
+def collect_working_change_paths(repo_root: Path | None = None) -> tuple[list[str], str | None]:
+    """采集本地工作区相对 HEAD 的全部原始差异（含未暂存、暂存、未跟踪与删除路径）。
+
+    Args:
+        repo_root: 仓库根目录。
+
+    Returns:
+        ``(去重排序后的路径列表, 错误信息)``；成功时错误信息为 None。
+    """
+    root = PROJECT_ROOT if repo_root is None else repo_root
+    diff_base = _working_diff_base(root)
+    try:
+        paths: set[str] = set()
+        for diff_args in (
+            ("diff", "--name-only", "-z", "--no-renames", diff_base),
+            ("diff", "--name-only", "-z", "--no-renames", "--cached"),
+        ):
+            paths.update(_git_z_paths(root, *diff_args))
+        paths.update(_git_z_paths(root, "ls-files", "-z", "--others", "--exclude-standard"))
+        return sorted(path for path in paths if path), None
+    except (subprocess.SubprocessError, OSError) as git_error:
+        return [], f"本地 Git 差异采集失败：{git_error}"
+
+
+def collect_base_change_paths(
+    base_ref: str, repo_root: Path | None = None
+) -> tuple[list[str], str | None]:
+    """采集远程 ``base_ref..HEAD`` 差异；缺失基线按需补拉，失败返回错误。
+
+    Args:
+        base_ref: 基线提交 SHA 或 Git 引用（如 PR 的 ``HEAD^1``、push 的 ``before``）。
+        repo_root: 仓库根目录。
+
+    Returns:
+        ``(路径列表, 错误信息)``；基线无效、缺失补拉失败或 diff 失败时返回错误文本。
+    """
+    root = PROJECT_ROOT if repo_root is None else repo_root
+    normalized_base = base_ref.strip()
+    if not normalized_base or set(normalized_base) <= {"0"}:
+        return [], f"远程基线引用缺失或无效：{base_ref!r}"
+    try:
+        _run_git(
+            root, "rev-parse", "--verify", "--quiet", f"{normalized_base}^{{commit}}", check=True
+        )
+    except (subprocess.SubprocessError, OSError):
+        try:
+            subprocess.run(
+                ["git", "fetch", "--no-tags", "origin", normalized_base],
+                cwd=root,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=90,
+                check=True,
+            )
+        except (subprocess.SubprocessError, OSError) as fetch_error:
+            return [], f"基线 {normalized_base} 本地不存在且补拉失败：{fetch_error}"
+    try:
+        _run_git(
+            root, "rev-parse", "--verify", "--quiet", f"{normalized_base}^{{commit}}", check=True
+        )
+        diff_paths = _git_z_paths(
+            root, "diff", "--name-only", "-z", "--no-renames", normalized_base, "HEAD"
+        )
+        untracked_paths = _git_z_paths(root, "ls-files", "-z", "--others", "--exclude-standard")
+        return sorted(set(diff_paths) | {p for p in untracked_paths if p}), None
+    except (subprocess.SubprocessError, OSError) as diff_error:
+        return [], f"远程 Git 基线差异解析失败：{diff_error}"
+
+
+def build_local_plan(repo_root: Path | None = None) -> ChangeSelection:
+    """构建本地工作区增量测试计划（供 just 入口与 conftest 兼容开关共用）。
+
+    Args:
+        repo_root: 仓库根目录。
+
+    Returns:
+        统一分类结果。
+    """
+    root = PROJECT_ROOT if repo_root is None else repo_root
+    change_paths, error_message = collect_working_change_paths(root)
+    if error_message is not None:
+        return ChangeSelection(MODE_FULL, (), (error_message,), {}, ("<git-diff>",))
+    return classify_change_paths(change_paths, base_ref="HEAD", repo_root=root)
+
+
+def build_ci_plan(repo_root: Path | None = None) -> ChangeSelection:
+    """按远程事件上下文构建 CI Python 测试计划（schedule/手动全量优先走全量）。
+
+    Args:
+        repo_root: 仓库根目录。
+
+    Returns:
+        统一分类结果。
+    """
+    event_name = (
+        os.environ.get("CI_EVENT_NAME") or os.environ.get("GITHUB_EVENT_NAME") or ""
+    ).strip()
+    run_full_input = os.environ.get("CI_RUN_FULL_SUITE", "").strip().lower() == "true"
+    if event_name == "schedule":
+        return ChangeSelection(
+            MODE_FULL,
+            (),
+            ("Nightly 定时触发（已通过 head_sha 去重），执行双库常规全量与成本棘轮",),
+            {},
+            (),
+        )
+    if event_name == "workflow_dispatch" and run_full_input:
+        return ChangeSelection(
+            MODE_FULL,
+            (),
+            ("手动 workflow_dispatch 开启 run_full_suite，强制执行常规全量与成本棘轮",),
+            {},
+            (),
+        )
+
+    base_ref = os.environ.get(BASE_REF_ENV_VAR, "").strip()
+    if not base_ref:
+        if event_name == "push":
+            base_ref = os.environ.get("PUSH_BEFORE_SHA", "").strip()
         else:
-            total += cost["seconds"] if "::" not in test_path else cost["avg"]
-    return round(total, 2)
+            base_ref = "HEAD^1"
+    change_paths, error_message = collect_base_change_paths(base_ref, repo_root)
+    root = PROJECT_ROOT if repo_root is None else repo_root
+    if error_message is not None:
+        return ChangeSelection(MODE_FULL, (), (error_message,), {}, (base_ref or "<missing-base>",))
+    return classify_change_paths(change_paths, base_ref=base_ref, repo_root=root)
 
 
-def _command_list(paths: list[str]) -> str:
-    """把路径列表拼成可复制的 shell 参数。
-
-    Args:
-        paths: 测试路径列表。
-
-    Returns:
-        空格分隔的路径字符串。
-    """
-    return " ".join(paths)
-
-
-def _handle_list(_args: argparse.Namespace) -> int:
-    """处理 ``list``：打印本地核心档名单。
+def should_run_nightly(current_sha: str, last_success_sha: str | None) -> bool:
+    """按当前 main HEAD 与上次成功 Nightly ``head_sha`` 判断是否需要跑全量。
 
     Args:
-        _args: argparse 解析结果，未使用。
+        current_sha: 当前 ``main`` 提交 SHA。
+        last_success_sha: 上次成功 Nightly 的 ``head_sha``；无历史或查询失败为 None。
 
     Returns:
-        进程退出码。
+        SHA 不同、无历史、上次 SHA 为空或当前 SHA 为空时返回 True；完全一致返回 False。
     """
-    files = load_core_set()
-    if not files:
-        print(
-            "core set 为空或不存在，请先运行 `just test-core-refresh`。",
-            file=sys.stderr,
-        )
-        return 1
-    print("\n".join(files))
-    return 0
+    if not current_sha or not last_success_sha:
+        return True
+    return current_sha.strip() != last_success_sha.strip()
 
 
-def _handle_refresh(args: argparse.Namespace) -> int:
-    """处理 ``refresh``：由耗时报告重算核心档名单与基线。
+def fetch_last_successful_nightly_sha(query: NightlyQuery) -> str | None:
+    """通过 GitHub REST API 查询最近一次成功 schedule 运行的 ``head_sha``。
 
     Args:
-        args: 需含 ``durations_output``，可选 ``dry_run``。
+        query: API 查询参数。
 
     Returns:
-        进程退出码。
+        ``head_sha`` 字符串；无历史、HTTP/网络/解析错误均返回 None 并打印不含凭据的诊断。
     """
-    durations_path = Path(args.durations_output)
-    if not durations_path.is_absolute():
-        durations_path = PROJECT_ROOT / durations_path
-    if not durations_path.is_file():
-        print(f"耗时报告不存在：{durations_path}", file=sys.stderr)
-        return 2
-    file_costs = build_file_costs(durations_path.read_text(encoding="utf-8"))
-    if not file_costs:
-        print("耗时报告里没解析出任何计时行，检查 --durations=0 是否生效。", file=sys.stderr)
-        return 2
-    # 耗时报告可能是几小时前采的：先按磁盘现状剪掉已经不存在的文件，否则用旧报告
-    # refresh 会把删掉的测试复活进名单，而 test_core_set_files_exist_on_disk 只能
-    # 事后报错，不能阻止名单里出现幽灵条目。
-    existing_files = set(_existing_test_files())
-    ghost_files = sorted(set(file_costs) - existing_files)
-    file_costs = {name: cost for name, cost in file_costs.items() if name in existing_files}
-    if ghost_files:
-        print(f"忽略报告里已不存在的 {len(ghost_files)} 个文件：{', '.join(ghost_files)}")
-    unmeasured_files = sorted(existing_files - set(file_costs))
-    try:
-        files, stats = select_core_files(
-            file_costs,
-            serial_budget_seconds=args.budget,
-            avg_cap_seconds=args.avg_cap,
-            unmeasured_files=unmeasured_files,
-        )
-    except PinnedOverBudgetError as pinned_over_budget_error:
-        print(
-            f"{pinned_over_budget_error}\n"
-            "刷新没有写盘。撤掉不必每次都钉的 pytest.mark.core 后，可复用这份耗时报告重算：\n"
-            "  uv run python scripts/shared/testing/test_tiers.py refresh "
-            f"--durations-output {durations_path}",
-            file=sys.stderr,
-        )
-        return 1
-    previous = set(load_core_set())
-    print(
-        f"核心档：{stats['selected_count']} 个文件 / 串行 {stats['serial_seconds']}s "
-        f"（显式 core 标记 {stats['pinned_count']} 个占 {stats['pinned_seconds']}s，"
-        f"零计时文件 {stats['unmeasured_count']} 个）"
+    query_string = urllib.parse.urlencode(
+        {"event": "schedule", "status": "success", "branch": query.branch, "per_page": 1}
     )
-    print(f"新入选：{_command_list(sorted(set(files) - previous)) or '(无)'}")
-    print(f"退出本地档：{_command_list(sorted(previous - set(files))) or '(无)'}")
-    if args.dry_run:
-        print("(dry-run，未写盘)")
-        return 0
-    write_core_set(files, stats)
-    write_baseline(file_costs)
-    print(f"已写入 {_relative_display(CORE_SET_PATH)} 与 {_relative_display(BASELINE_PATH)}")
-    return 0
-
-
-def _handle_changed(args: argparse.Namespace) -> int:
-    """处理 ``changed``：打印与当前工作区变更相关的测试路径。
-
-    Args:
-        args: 需含 ``budget``。
-
-    Returns:
-        进程退出码。2 表示建议改跑全量档。
-    """
-    change_paths = changed_working_paths()
-    if not change_paths:
-        files = load_core_set()
-        print(_command_list(files))
-        print(f"工作区无代码变更，回退核心档（{len(files)} 个文件）", file=sys.stderr)
-        return 0
-    paths, prefer_full, reasons = select_changed_tests(change_paths)
-    for reason in reasons[:12]:
-        print(f"  · {reason}", file=sys.stderr)
-    if prefer_full and args.fallback_core:
-        merged_paths = sorted(set(load_core_set()) | set(paths))
-        print(_command_list(merged_paths))
-        print(
-            f"影响面无法收窄：已给出核心档 + 可映射到的测试（{len(merged_paths)} 个），"
-            "收尾请跑 `just test all`。",
-            file=sys.stderr,
-        )
-        return 0
-    if not paths:
-        print(_command_list(load_core_set()))
-        print("没有映射到相关测试：已回退核心档。", file=sys.stderr)
-        return 0
-    estimate = estimate_serial_seconds(load_baseline(), paths)
-    print(_command_list(paths))
-    print(f"选中 {len(paths)} 个测试，基线估算串行 {estimate}s", file=sys.stderr)
-    return 2 if prefer_full else 0
-
-
-def _handle_ci_tier(_args: argparse.Namespace) -> int:
-    """stdout 只写供 ``$GITHUB_OUTPUT`` 使用的档位，原因写入 stderr。"""
+    workflow_part = urllib.parse.quote(query.workflow_file, safe="")
+    url = (
+        f"{query.api_url.rstrip('/')}/repos/{query.repository.strip('/')}/actions/workflows/"
+        f"{workflow_part}/runs?{query_string}"
+    )
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "zata-nightly-head-sha-check",
+    }
+    if query.token:
+        headers["Authorization"] = f"Bearer {query.token}"
+    request = urllib.request.Request(url, headers=headers)
     try:
-        tier, reasons = ci_test_tier(changed_working_paths(for_ci=True))
-    except (OSError, subprocess.CalledProcessError, UnicodeError):
-        tier, reasons = "full", ["无法可靠采集 Git 改动，回退全量档"]
-    for reason in reasons[:12]:
-        print(f"  · {reason}", file=sys.stderr)
-    print(f"tier={tier}")
+        with urllib.request.urlopen(request, timeout=query.timeout_seconds) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as api_error:
+        print(f"警告：Nightly 最近成功运行查询失败（将保守执行全量）：{api_error}", file=sys.stderr)
+        return None
+    runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
+    if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
+        return None
+    head_sha = runs[0].get("head_sha")
+    return str(head_sha) if isinstance(head_sha, str) and head_sha else None
+
+
+def evaluate_nightly_decision(
+    query: NightlyQuery, current_sha: str, event_name: str
+) -> tuple[bool, str]:
+    """计算 Nightly 是否执行全量及人类可读原因。
+
+    Args:
+        query: REST 查询参数。
+        current_sha: 当前提交 SHA。
+        event_name: GitHub 事件名。
+
+    Returns:
+        ``(是否执行全量, 原因说明)``。
+    """
+    if event_name != "schedule":
+        return True, f"非 schedule 事件（{event_name or 'unknown'}），无需 Nightly head_sha 去重"
+    last_sha = fetch_last_successful_nightly_sha(query)
+    if last_sha is None:
+        return True, "未查到上次成功 Nightly（首次运行或 API 查询失败），保守执行双库常规全量"
+    if should_run_nightly(current_sha, last_sha):
+        return True, f"上次成功 Nightly head_sha={last_sha} 与当前 {current_sha} 不同，执行全量"
+    return False, f"自上次成功 Nightly（head_sha={last_sha}）以来 main 无新提交，跳过全量测试与构建"
+
+
+def _write_github_output(key: str, value: str) -> None:
+    """向 ``$GITHUB_OUTPUT`` 追加单行输出（未设置该环境变量时跳过）。"""
+    output_path = os.environ.get("GITHUB_OUTPUT", "")
+    if output_path:
+        with open(output_path, "a", encoding="utf-8") as output_file:
+            output_file.write(f"{key}={value}\n")
+
+
+def _append_github_summary(markdown_text: str) -> None:
+    """向 ``$GITHUB_STEP_SUMMARY`` 追加 Markdown（未设置时跳过）。"""
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as summary_file:
+            summary_file.write(markdown_text.rstrip() + "\n\n")
+
+
+def selection_to_markdown(selection: ChangeSelection) -> str:
+    """把选择结果渲染为可打印/可写 step summary 的 Markdown 文本。
+
+    Args:
+        selection: 统一选择结果。
+
+    Returns:
+        Markdown 文本。
+    """
+    if selection.mode == MODE_INCREMENTAL:
+        lines = [
+            "### 增量 Python 测试选择（AST 反向依赖 + 专项规则）",
+            "",
+            f"共 {len(selection.test_paths)} 个测试文件，单次 pytest 批次执行：",
+            "",
+            "| 测试文件 | 命中原因 |",
+            "|---|---|",
+        ]
+        lines.extend(
+            f"| `{test_path}` | {selection.test_reasons.get(test_path, '关联规则')} |"
+            for test_path in selection.test_paths
+        )
+        if selection.reasons:
+            lines.extend(["", "同时包含明确免测路径：", *[f"- {r}" for r in selection.reasons]])
+        return "\n".join(lines)
+    if selection.mode == MODE_SKIP:
+        lines = ["### 跳过 Python 测试（本次无需运行 Python 测试）", ""]
+        lines.extend(f"- {reason}" for reason in selection.reasons)
+        return "\n".join(lines)
+    lines = ["### 回退常规全量 / 未知影响提示", ""]
+    lines.append(
+        "影响范围无法收窄：远程 CI 当次执行常规全量与成本棘轮；"
+        "本地 `just test` 仅跑守卫测试兜底（如需本地全量请运行 `just test all`）："
+    )
+    lines.extend(["", *[f"- {reason}" for reason in selection.reasons]])
+    return "\n".join(lines)
+
+
+def local_guard_fallback_tests(repo_root: Path | None = None) -> tuple[str, ...]:
+    """返回本地未知影响时用于快速兜底的 ``tests/guards/`` 守卫测试清单。
+
+    Args:
+        repo_root: 仓库根目录，默认取脚本所在仓库根。
+
+    Returns:
+        有序的守卫测试相对路径元组。
+    """
+    root = PROJECT_ROOT if repo_root is None else repo_root
+    return tuple(_test_files_under_directory(root, "tests/guards"))
+
+
+def _write_plan_files(
+    selection: ChangeSelection,
+    json_file: str,
+    files_file: str,
+    summary_file: str,
+    *,
+    local_fallback_tests: tuple[str, ...] = (),
+) -> None:
+    """把计划 JSON、测试文件清单与摘要落盘到调用方指定路径。
+
+    Args:
+        selection: 统一选择结果。
+        json_file: 计划 JSON 输出路径。
+        files_file: 测试路径逐行清单输出路径。
+        summary_file: Markdown 摘要输出路径。
+        local_fallback_tests: 本地未知影响时的守卫兜底测试列表（仅 ``local-plan`` 填充）。
+    """
+    effective_files = (
+        local_fallback_tests
+        if selection.mode == MODE_FULL and local_fallback_tests
+        else selection.test_paths
+    )
+    payload = {
+        "mode": selection.mode,
+        "policy_version": SELECTION_POLICY_VERSION,
+        "test_paths": list(selection.test_paths),
+        "local_fallback_tests": list(local_fallback_tests),
+        "test_reasons": selection.test_reasons,
+        "reasons": list(selection.reasons),
+        "unknown_paths": list(selection.unknown_paths),
+    }
+    Path(json_file).write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    Path(files_file).write_text("".join(f"{path}\n" for path in effective_files), encoding="utf-8")
+    Path(summary_file).write_text(selection_to_markdown(selection) + "\n", encoding="utf-8")
+
+
+def _handle_local_plan(args: argparse.Namespace) -> int:
+    """处理 ``local-plan``：stdout 仅输出 ``mode`` 供 shell 捕获。"""
+    selection = build_local_plan()
+    fallback_tests = local_guard_fallback_tests() if selection.mode == MODE_FULL else ()
+    _write_plan_files(
+        selection,
+        args.json_file,
+        args.files_file,
+        args.summary_file,
+        local_fallback_tests=fallback_tests,
+    )
+    print(selection.mode)
     return 0
 
 
-def _handle_report(args: argparse.Namespace) -> int:
-    """处理 ``report``：打印最慢文件与本地档成员，辅助淘汰决策。
+def _handle_ci_plan(args: argparse.Namespace) -> int:
+    """处理 ``ci-plan``：写 ``GITHUB_OUTPUT``、计划文件与 step summary。"""
+    selection = build_ci_plan()
+    _write_plan_files(selection, args.json_file, args.files_file, args.summary_file)
+    _write_github_output("mode", selection.mode)
+    _append_github_summary(selection_to_markdown(selection))
+    print(selection_to_markdown(selection))
+    return 0
 
-    Args:
-        args: 需含 ``top``。
 
-    Returns:
-        进程退出码。
-    """
-    file_costs = load_baseline()
-    if not file_costs:
-        print("基线不存在，先运行 `just test-core-refresh`。", file=sys.stderr)
-        return 1
-    core = set(load_core_set())
-    ranked = sorted(file_costs.items(), key=lambda kv: kv[1]["seconds"], reverse=True)
-    print(f"{'串行秒数':>8} {'条目':>5} {'平均':>7}  {'本地档':<6} 文件")
-    for file_part, cost in ranked[: args.top]:
-        flag = "core" if file_part in core else "-"
-        cost_display = f"{cost['seconds']:>8.1f} {cost['entries']:>5.0f} {cost['avg']:>7.2f}"
-        print(f"{cost_display}  {flag:<6} {file_part}")
+def _handle_nightly_check(args: argparse.Namespace) -> int:
+    """处理 ``nightly-check``：stdout 仅输出 ``should_run=...`` 供 ``$GITHUB_OUTPUT``。"""
+    query = NightlyQuery(
+        api_url=args.api_url,
+        repository=args.repository,
+        workflow_file=args.workflow_file,
+        branch=args.branch,
+        token=os.environ.get("NIGHTLY_GITHUB_TOKEN", "") or os.environ.get("GITHUB_TOKEN", ""),
+        timeout_seconds=args.timeout_seconds,
+    )
+    should_run, reason = evaluate_nightly_decision(query, args.head_sha, args.event_name)
+    _append_github_summary(f"### Nightly 全量判定\n\n- {reason}\n")
+    _write_github_output("should_run", "true" if should_run else "false")
+    print(f"判定说明：{reason}", file=sys.stderr)
+    print(f"should_run={'true' if should_run else 'false'}")
+    return 0
+
+
+def _handle_policy_version(_args: argparse.Namespace) -> int:
+    """处理 ``policy-version``：输出选集策略版本号供标记绑定校验。"""
+    print(SELECTION_POLICY_VERSION)
     return 0
 
 
@@ -903,44 +1092,61 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    list_parser = subparsers.add_parser("list", help="打印本地核心档名单")
-    list_parser.set_defaults(handler=_handle_list)
+    local_parser = subparsers.add_parser("local-plan", help="计算本地纯增量 Python 测试计划")
+    local_parser.add_argument("--json-file", required=True, help="计划 JSON 输出路径")
+    local_parser.add_argument("--files-file", required=True, help="测试路径清单输出路径")
+    local_parser.add_argument("--summary-file", required=True, help="摘要 Markdown 输出路径")
+    local_parser.set_defaults(handler=_handle_local_plan)
 
-    refresh_parser = subparsers.add_parser("refresh", help="按耗时报告重算核心档")
-    refresh_parser.add_argument(
-        "--durations-output", required=True, help="pytest --durations=0 输出文件"
+    ci_parser = subparsers.add_parser("ci-plan", help="计算远程 CI 测试计划并写 GitHub 输出")
+    ci_parser.add_argument("--json-file", required=True, help="计划 JSON 输出路径")
+    ci_parser.add_argument("--files-file", required=True, help="测试路径清单输出路径")
+    ci_parser.add_argument("--summary-file", required=True, help="摘要 Markdown 输出路径")
+    ci_parser.set_defaults(handler=_handle_ci_plan)
+
+    nightly_parser = subparsers.add_parser("nightly-check", help="判定 Nightly 是否运行全量")
+    nightly_parser.add_argument(
+        "--event-name",
+        default=os.environ.get("GITHUB_EVENT_NAME", ""),
+        help="事件名，默认 GITHUB_EVENT_NAME",
     )
-    refresh_parser.add_argument("--budget", type=float, default=DEFAULT_SERIAL_BUDGET_SECONDS)
-    refresh_parser.add_argument("--avg-cap", type=float, default=DEFAULT_AVG_CAP_SECONDS)
-    refresh_parser.add_argument("--dry-run", action="store_true")
-    refresh_parser.set_defaults(handler=_handle_refresh)
-
-    changed_parser = subparsers.add_parser("changed", help="打印与当前变更相关的测试路径")
-    changed_parser.add_argument("--budget", type=float, default=DEFAULT_SERIAL_BUDGET_SECONDS)
-    changed_parser.add_argument(
-        "--fallback-core",
-        action="store_true",
-        help="影响面无法收窄时回退核心档而非退出",
+    nightly_parser.add_argument(
+        "--head-sha",
+        default=os.environ.get("GITHUB_SHA", ""),
+        help="当前提交 SHA，默认 GITHUB_SHA",
     )
-    changed_parser.set_defaults(handler=_handle_changed)
+    nightly_parser.add_argument(
+        "--branch",
+        default=os.environ.get("GITHUB_REF_NAME", "") or "main",
+        help="分支名",
+    )
+    nightly_parser.add_argument("--workflow-file", default="ci.yml", help="workflow 文件名")
+    nightly_parser.add_argument(
+        "--api-url",
+        default=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+        help="GitHub REST API 根地址",
+    )
+    nightly_parser.add_argument(
+        "--repository",
+        default=os.environ.get("GITHUB_REPOSITORY", ""),
+        help="owner/repo",
+    )
+    nightly_parser.add_argument("--timeout-seconds", type=float, default=15.0)
+    nightly_parser.set_defaults(handler=_handle_nightly_check)
 
-    ci_tier_parser = subparsers.add_parser("ci-tier", help="判定 CI 的 PR 测试档位")
-    ci_tier_parser.set_defaults(handler=_handle_ci_tier)
-
-    report_parser = subparsers.add_parser("report", help="打印最慢文件与本地档成员")
-    report_parser.add_argument("--top", type=int, default=15)
-    report_parser.set_defaults(handler=_handle_report)
+    policy_parser = subparsers.add_parser("policy-version", help="输出选集策略版本")
+    policy_parser.set_defaults(handler=_handle_policy_version)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """入口函数。
+    """命令行入口。
 
     Args:
-        argv: 命令行参数，默认取 ``sys.argv[1:]``。
+        argv: 参数列表，默认取 ``sys.argv[1:]``。
 
     Returns:
-        子命令处理函数返回的退出码。
+        子命令处理函数返回的进程退出码。
     """
     parser = build_parser()
     args = parser.parse_args(argv)

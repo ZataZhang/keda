@@ -5,21 +5,58 @@ on:
   push:
     branches:
       - main
+  # 每日 19:00 UTC（北京时间次日 03:00 低峰）按需 Nightly：有 main 新提交才跑全量。
+  schedule:
+    - cron: "0 19 * * *"
   workflow_dispatch:
+    inputs:
+      run_full_suite:
+        description: Force full Python suite
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # 把 event_name 编进 group：schedule Nightly 与 main push 共用 refs/heads/main，
+  # 若不隔离，cancel-in-progress 会让日常合入取消全量兜底，漏测窗口可能超过 24h。
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
   PYTHON_VERSION: "3.13"
 
 jobs:
+  nightly-precheck:
+    name: Nightly head_sha precheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      should_run: ${{ steps.nightly.outputs.should_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compare last successful Nightly head_sha with current main HEAD
+        id: nightly
+        env:
+          NIGHTLY_GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        # test_tiers.py nightly-check 仅依赖 Python 标准库，无需 uv sync 或 gh CLI，自写 GITHUB_OUTPUT。
+        run: >-
+          python3 scripts/shared/testing/test_tiers.py nightly-check
+          --workflow-file ci.yml
+          --branch "${{ github.event.repository.default_branch || 'main' }}"
+
   frontend-build:
     name: Frontend Build
+    needs: [nightly-precheck]
+    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' }}
     # Playwright 1.60 不支持 Ubuntu 26.04，升级浏览器依赖后再评估跟随 latest。
     runs-on: ubuntu-24.04
     # frontend-admin 已冻结（无业务开发，页面为模板脚手架），不再进入 CI；
@@ -103,6 +140,8 @@ jobs:
     # 根本不参与编译，只能靠 Windows runner 的 cargo check 提前拦住编译错误；
     # 真正的 NSIS 安装包仍由 release.yml 的 build-desktop-windows 产出。
     name: Desktop (Windows) Check
+    needs: [nightly-precheck]
+    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -128,6 +167,8 @@ jobs:
     # 所有 backend 模块能 import（顶层 import fcntl / signal.SIGHUP 这类写法只有
     # Windows runner 会真正暴露），以及跨平台文件锁、TOML 写回与 Console API 契约。
     name: Windows Platform Smoke
+    needs: [nightly-precheck]
+    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -162,6 +203,8 @@ jobs:
     # 这是拿到"到底卡在哪个测试"证据的唯一可靠途径。
     timeout-minutes: 60
     name: Validate Template
+    needs: [nightly-precheck]
+    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' }}
     # 这个 job 里的两个 prune 步骤此前一直拿 403（实测 run 34813879931），
     # 失败被 continue-on-error 吞掉，artifact 因此一路堆到 26 份。job 级
     # permissions 覆盖顶层设置，所以 contents: read 要重写一遍。
@@ -241,85 +284,56 @@ jobs:
           test -f "$skills_root/prd/scripts/prd_contract.py"
           echo "KEDACODE_PRD_SKILL_PATH=$skills_root/prd/SKILL.md" >> "$GITHUB_ENV"
 
-      # PR 跑轻量档、main 跑全量档：PR 只跑受改动影响的测试，main 兜底全量，红了由
-      # report-main-failure 开 Issue。纯 MkDocs 导航改动由下方严格文档构建覆盖。
-      # 其他无法映射的改动或依赖锁 / conftest 等全局影响面仍让 PR 跑全量。
+      # PR 与 main 常规推送共用 test_tiers.py 的 AST 反向依赖纯增量内核：
+      # 可映射改动单次 pytest 只跑关联测试文件；明确免测跳过 Python 步骤；
+      # 未知影响与按需 Nightly / 手动全量当次直接回退常规全量。
       - name: Choose test tier
         id: test_tier
         env:
-          TEST_TIERS_BASE_REF: HEAD^1
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_RUN_FULL_SUITE: ${{ inputs.run_full_suite }}
+          TEST_TIERS_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
           # 每行匹配完整仓库路径，仅声明下方构建和浏览器测试实际覆盖的范围。
           TEST_TIERS_FRONTEND_PATTERNS: |
             frontend-public/(?:app|components|hooks|lib)/.+\.(?:tsx?|css)
             tests/playwright-e2e/tests/smoke/.+\.no-auth\.spec\.ts
             tests/playwright-e2e/tests/workflows/issue-559-(?:real-entry|fixture-gh)\.cjs
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "非 PR 事件，跑全量档"
-            echo "tier=full" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          uv run python scripts/shared/testing/test_tiers.py ci-tier >> "$GITHUB_OUTPUT"
+          uv run python scripts/shared/testing/test_tiers.py ci-plan \
+            --json-file "$RUNNER_TEMP/ci-test-plan.json" \
+            --files-file "$RUNNER_TEMP/ci-test-files.txt" \
+            --summary-file "$RUNNER_TEMP/ci-test-summary.md"
 
-      # 轻量档用 testmon 选测试，依赖数据来自 main 最近一次全量档。缓存缺失时
-      # testmon 没有基线，会自动全跑，只是慢、不会漏测。
-      - name: Restore testmon data from main
-        if: steps.test_tier.outputs.tier == 'light'
-        uses: actions/cache/restore@v4
-        with:
-          path: .testmondata
-          key: testmon-main-${{ github.sha }}
-          restore-keys: testmon-main-
-
-      # timeout-minutes 是诊断也是防护。基线：2026-07-28 的 eb75be4 用同一条命令
-      # 跑完 1773 个测试只要 45 秒；2026-09-11 起同一步骤 25 分钟不结束——因为
-      # 此前 max-file-lines 一直先失败、本步一直被 skip，某个在 CI 里会挂住的
-      # 东西就这样藏了一个多月。挂住的套件应该快速失败并**保留日志**（超时会保留，
-      # 取消不会），`-v` 输出里最后一个测试就是嫌疑人。
-      #
-      # testmon 参数按档位选：轻量档 `--testmon` 只跑受影响的测试；main 全量档
-      # `--testmon-noselect` 全跑并记录依赖数据，供后续 PR 复用；PR 上的全量档
-      # `--no-testmon`，与本地 `just test all` 一致。这处是**有意的下游分歧**，不要
-      # 回流上游：上游 pytest.ini 的 addopts 是 `-m '...' -n auto --dist=loadgroup`，
-      # 上游轻量档走 `--core-tier`，keda 没有核心档名单。
-      - name: Run local test suite
+      # timeout-minutes 与 --timeout=120 既是防护也是取证路径：
+      # pytest-timeout 在单测挂住时以 traceback 失败并点名，日志正常落盘。
+      - name: Run incremental test suite
+        if: steps.test_tier.outputs.mode == 'incremental'
         timeout-minutes: 12
-        # --timeout 是这里唯一真正能拿到证据的机制。前两次尝试都失败了：
-        # step 级 timeout-minutes 归 runner 进程管，runner 卡死时一起失效；
-        # job 级 timeout-minutes 由服务端执行、确实会回收，但产生的 conclusion
-        # 是 **cancelled**，而**取消的 job 日志一律不落盘**（实测两次都只拿到
-        # BlobNotFound）。pytest-timeout 不依赖 GitHub 的任何超时：挂住的用例
-        # 以 traceback 失败并点名，整个 run 正常结束，日志自然保留。
-        # 120 秒对单个用例极宽松——整套在本地只要 71 秒。
-        env:
-          TEST_TIER: ${{ steps.test_tier.outputs.tier }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -o pipefail
-          # 带 -m 时 testmon 会自动关闭选择（"selection automatically deactivated
-          # because -m was used"），所以轻量档不能带 -m；仓库里也没有 expensive 标记的用例。
-          if [ "$TEST_TIER" = "frontend" ] && [ "$EVENT_NAME" = "pull_request" ]; then
-            uv run pytest --no-testmon -q --timeout=120 tests/test_cli_console.py \
-              tests/guards/shared/test_test_tiers.py tests/guards/shared/test_ci_local.py \
-              tests/guards/shared/test_worktree_testmon_seed.py 2>&1 | tee /tmp/pytest.log
-            exit 0
-          elif [ "$TEST_TIER" = "light" ]; then
-            tier_flags=(--testmon)
-          elif [ "$EVENT_NAME" = "push" ]; then
-            tier_flags=(-m "not expensive" --testmon-noselect)
-          else
-            tier_flags=(-m "not expensive" --no-testmon)
+          selected_tests=()
+          while IFS= read -r test_path; do
+            [ -n "$test_path" ] && selected_tests+=("$test_path")
+          done < "$RUNNER_TEMP/ci-test-files.txt"
+          if [ "${#selected_tests[@]}" -eq 0 ]; then
+            echo "ERROR: 增量模式测试文件列表为空，拒绝空参数运行 pytest 全目录。"
+            exit 1
           fi
-          echo "test tier: $TEST_TIER (${tier_flags[*]})"
-          uv run pytest tests/ -v "${tier_flags[@]}" \
+          echo "本次增量关联测试（${#selected_tests[@]} 个文件，单次 pytest 批次）："
+          printf '  %s\n' "${selected_tests[@]}"
+          uv run pytest "${selected_tests[@]}" -v --no-testmon \
+            -m "not slow and not real_api and not redis" \
             --durations=25 --timeout=120 2>&1 | tee /tmp/pytest.log
 
-      - name: Save testmon data for PR light tier
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
-        with:
-          path: .testmondata
-          key: testmon-main-${{ github.sha }}
+      - name: Run full test suite
+        if: steps.test_tier.outputs.mode == 'full'
+        timeout-minutes: 12
+        run: |
+          set -o pipefail
+          uv run pytest tests/ -v --no-testmon \
+            -m "not slow and not real_api and not redis" \
+            --durations=25 --timeout=120 2>&1 | tee /tmp/pytest.log
 
       # if: always() 在取消时也会执行，而 artifact 的上传不依赖 job 日志是否落盘。
       # 这是四次尝试后唯一还没被证伪的取证路径：step 超时归 runner 管（runner 卡死
@@ -388,10 +402,12 @@ jobs:
 
   report-main-failure:
     name: Report main CI failure
-    # PR 只跑轻量档，main 才跑全量；main 红了必须有人看见，否则后续分支与 worktree
-    # 都会建在坏掉的基线上。已有未关闭的同名 Issue 时只追加评论，不重复开。
-    needs: [frontend-build, validate-template]
-    if: failure() && github.event_name == 'push'
+    # main 推送增量/回退全量失败、Nightly 全量失败或手动全量失败都必须有人看见；
+    # 已有未关闭的同名 Issue 时只追加评论，不重复开。PR 失败在 PR checks 直接可见。
+    needs: [nightly-precheck, frontend-build, validate-template]
+    # needs 中任一 job 失败时，其余未跑完的 job 会被标成 skipped；不加 always()
+    # 时本告警 job 也会被跳过，Nightly 预检失败就不会开 Issue。
+    if: ${{ always() && failure() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -405,9 +421,9 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           issue_title="main CI 失败：请修复或回滚"
-          issue_body="main 上提交 ${COMMIT_SHA} 的 CI 失败：${RUN_URL}
+          issue_body="main / 全量任务在提交 ${COMMIT_SHA} 的 CI 失败（事件 ${{ github.event_name }}）：${RUN_URL}
 
-          PR 只跑轻量档，全量档在 main 上兜底。请先通过 \`gh run view ${GITHUB_RUN_ID} --log-failed\` 定位根因并修复，或 revert 引入问题的 PR；修好后关闭本 Issue。"
+          常规 PR 与 main 推送跑 AST 关联增量测试，未知影响与每日按需 Nightly 兜底全量。请先通过 \`gh run view ${GITHUB_RUN_ID} --log-failed\` 定位根因并修复，或 revert 引入问题的 PR；修好后关闭本 Issue。"
           existing_issue_number="$(gh issue list --state open --search "\"${issue_title}\" in:title" \
             --json number --jq '.[0].number // empty')"
           if [ -n "$existing_issue_number" ]; then
