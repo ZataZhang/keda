@@ -4,7 +4,7 @@
 
 The user says 「看看 197 现在什么情况」「到哪了」「看下实时输出」「tail 一下日志」, or types `/ps`, or translates the CLI directly: `kc logs`. Deciding what the runner will do next from labels is 卡住了.
 
-When resolving the registry target from cwd, an explicit checkout registration wins. A Git-linked checkout under the registered primary checkout’s `.kc-worktrees/` or legacy `.iar-worktrees/` can inherit that target. Use `--repo-id <id>` for cross-task operations such as `kc logs --repo-id <id> --issue <N>`.
+When resolving the registry target from cwd, an explicit checkout registration wins. A Git-linked checkout under the registered primary checkout’s `.kc-worktrees/` (or its legacy managed worktree directory) can inherit that target. Use `--repo-id <id>` for cross-task operations such as `kc logs --repo-id <id> --issue <N>`.
 
 ## Four distinct paths, driven by the user's intent
 
