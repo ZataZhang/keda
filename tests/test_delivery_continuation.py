@@ -274,7 +274,8 @@ def test_unknown_commit_is_held(delivery):
     assert all(run.state == "needs_reconciliation" for run in store.list_runs())
 
 
-def test_rework_keeps_failed_activation(delivery):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_rework_keeps_failed_activation(delivery, legacy):
     """失败以后明确返工，在原运行追加激活并保留失败证据。"""
     from dataclasses import replace
 
@@ -293,6 +294,23 @@ def test_rework_keeps_failed_activation(delivery):
         run_bound_steps("delivery", {**operations, "implement": fail}, request=target)
     previous = failed_delivery_for_rework(target)
     assert previous
+    if legacy:
+        import hashlib
+        import json
+        import sqlite3
+        from contextlib import closing
+
+        # 模拟升级前未写入 run_budget 的旧交付图，保留原始摘要与原失败节点。
+        old = previous.frozen_definition.model_dump(mode="json", exclude={"run_budget", "revision"})
+        raw = json.dumps(old, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        old["revision"] = hashlib.sha256(raw.encode()).hexdigest()
+        with closing(sqlite3.connect(request.worktree_path / "history.db")) as db, db:
+            db.execute(
+                "UPDATE workflow_runs SET revision=?, frozen_definition_json=? WHERE run_id=?",
+                (old["revision"], json.dumps(old), previous.run_id),
+            )
+        previous = failed_delivery_for_rework(target)
+        assert previous and previous.revision == old["revision"]
     history = store.list_executions(previous.run_id)
     run_bound_steps("delivery", operations, request=replace(target, rework=previous))
     assert len(store.list_runs()) == 1
@@ -466,3 +484,15 @@ def test_unconfirmed_repair_checkpoint_stays_protected(delivery, monkeypatch, ch
     assert interrupted_delivery(store, root) is None
     assert scan(request) == {42}
     assert not request.github_client.list_issue_comments(42)
+
+
+def test_changed_delivery_is_not_legacy_compatible():
+    """真实配置变化或未知版本不能借旧版兼容路径接续。"""
+    from backend.core.shared.models.workflow import WorkflowRunBudget, matches_delivery_definition
+    from backend.core.use_cases.workflow_bound_steps import builtin_delivery_definition
+
+    graph = builtin_delivery_definition()
+    budgeted = graph.model_copy(update={"run_budget": WorkflowRunBudget(seconds=60)})
+    assert not matches_delivery_definition(graph, budgeted)
+    assert not matches_delivery_definition(graph.model_copy(update={"revision": "unknown"}), graph)
+    assert not matches_delivery_definition(graph.model_copy(update={"edges": ()}), graph)

@@ -423,7 +423,23 @@ def reconcile_workflow_checks(
             _logger.warning("读取待核对工作流失败：%s", exc)
             unavailable.add("workflow_runs")
             pending_reconciliations = {}
+        try:
+            handoffs = store.pending_recovery_handoffs()
+        except Exception as exc:  # noqa: BLE001 - 恢复账本读取失败时保留工作流证据。
+            _logger.warning("读取人工恢复记录失败：%s", exc)
+            unavailable.add("runner_recovery_runs")
+            handoffs = set()
         for index, issue_key in queued_candidates.items():
+            if issue_key in handoffs and issue_key not in pending_reconciliations:
+                message = "自动恢复已暂停，需人工核对本地恢复报告和未确认的外部操作。"
+                reconciled[index] = replace(
+                    tasks[index],
+                    status=RuntimeTaskStatus.BLOCKED,
+                    status_reason=message,
+                    blocking_reason=message,
+                    waiting_reason="needs_reconciliation",
+                )
+                continue
             if issue_key not in pending_reconciliations:
                 continue
             task = reconciled[index]
