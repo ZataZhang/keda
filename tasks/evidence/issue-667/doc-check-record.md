@@ -1,11 +1,17 @@
-# Issue #667 Documentation Check
+# Issue #667 documentation checkpoint correction
 
-- Fixed `head_sha`: `b70976a190e0c252291d9ce3f47ec264ccbcc094` (`main`).
-- Starting checkpoint: unconfirmed. The latest closed loop record, Issue #601, states there is no valid `checked_through_sha`; this is not treated as a first run.
-- `checked_through_sha`: not advanced.
-- Range: inspected the earliest 20 first-parent commits after #601's recorded upper bound `7dad2ef30763afbbd6e8a40b855a5cb469ef9b22`. The fixed head is 83 first-parent commits later; remainder is 63 commits. Earlier history remains unconfirmed.
-- Commits checked: `24683c2f` (#753), `b5ce56f7` (#751), `17ad306f` (#747), `8bb5819e` (#722), `e4a27761` (#743), `6c1af113` (#739), `7b2b7af9` (#737), `f305e6ac` (#740), `60e39acf` (#730), `d616cb69` (#732), `d86ef4af` (#728), `a53e1818` (#724), `6722c993` (#707), `5b3dc462` (#720), `bfa21c63` (#718), `fd03ddd` (#716), plus four preceding commits in this range.
-- Findings: no confirmed source-backed documentation gap in the inspected changes. For CI reuse, `scripts/shared/testing/verified_pr.py` behavior is covered in `docs/ai-standards/testing.md`; workflow and required jobs are represented by `.github/workflows/ci.yml` and `tests/guards/shared/test_verified_pr.py`. Recent console/workflow commits were inspected at diff level; behavior review across the full range is partial, so no checkpoint advancement is claimed.
-- Unresolved items: none confirmed. Remaining range requires later inspection.
-- Verification: `gh run list` reports latest main CI completed successfully. No `git diff --check` or MkDocs build run; no documentation edits made. Docs behavioral review is partial, not a product behavior verification.
-- Time spent: approximately 10 minutes.
+This supersedes the coverage and scope claims in the [earlier Issue comment](https://github.com/ZataZhang/keda/issues/667#issuecomment-7990489212). The cleanup scope is **refactor**. Documentation triage was **not executed** in the corrected round because the higher-priority backend scan found an actionable duplicate. No dependency review was due.
+
+- Fixed main `head_sha` is `b70976a190e0c252291d9ce3f47ec264ccbcc094`.
+- [#601](https://github.com/ZataZhang/keda/issues/601) supplied no valid `checked_through_sha`. The starting point remains unconfirmed. Its upper bound `7dad2ef30763afbbd6e8a40b855a5cb469ef9b22` is only a counting reference. No first-run reset or checkpoint advancement.
+- `git rev-list --first-parent --count 7dad2ef3..b70976a1` returned 83. All 83 remain outstanding, plus the unconfirmed earlier history. The previous newest-first sample and partial CI notes establish no consecutive coverage.
+- `git rev-list --first-parent --reverse 7dad2ef3..b70976a1 | head -20 | cut -c1-8` returned the following **pending** commits, followed by 63 more beginning at `9e12cbc2`.
+
+```text
+1ec20f96 6989ade3 e8252497 21a4b462 de34ae19
+9b47960c b8d5c33b e8c5d480 689f9dab bde83964
+a8b57e0d c10d29d8 fe8c9f41 afc04b80 fa73f648
+b399fda4 ea8c4a3a 57c932ad 395355a3 50b39ec5
+```
+
+Zero commits credited. No source-to-guide conclusions, gap dispositions, or new tracking links. The prior strict build only checked rendering. This repair spent under a minute verifying the range and no time on a new behavioral docs audit. See the [refactor checks](human-review-checklist.md) for the selected work.
