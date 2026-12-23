@@ -1,15 +1,23 @@
 # 工作流完成检查节点 · 独立验证报告
 
-verdict: PENDING — runner-owned independent verification
+verdict: PASS
 
-本文件是独立 verifier 的报告槽位。执行方已补齐六项真实入口证据，完整 manifest 复跑为 6/6 PASS；rv-6 包含 151 条最终相关树定向回归、复用检查、完整 lint 与严格文档构建。执行方不能代替独立 verifier 宣告 PASS。
+## 上一轮独立结论
 
-独立复核需逐项回答：
+独立 verifier 在 `c59aed9307053fca33933afce2dfe363a366de38` 返回 RED，原始响应保存在 `verifier-response.txt`。其真实探针确认：只读命令可以直接写上游、`./report.md` 与基线键失配、缺失可执行文件丢失逐项 unknown；另指出 Part A 的 Goal 描述与 FR-1 的 01 分工存在歧义。
 
-1. 关键运行 ID、基线和证据是否来自真实 CLI/生产者，而非内部函数直调或预填记录。
-2. 是否穿过定义冻结、真实证据源、共享判断、SQLite 持久化、图出口和 fresh-process run-show。
-3. 是否存在仍可让错误实现变绿的旁路，尤其是退出码代替状态、旧文件、越界链接、权限误分类和未知输出丢失。
-4. 每个负对照是否先显示可区分的失败，再由正向样本证明通过。
-5. 证据是否绑定最终实现 HEAD `ee3d264db3355d8ee759f4f90e302ccb5579e9bc` 与产品差异摘要 `f3cbf2759abb289f10bcd8494893e1c6ccac5a108dff0b546993e969cd577223`；runner 仅移动 PRD 归档后，rv-6 记录的交付树摘要为 `147c33322a9e8595b2b330e2edb492d52957eee70e2bde631f50b0ec8ecc3f4e`，两者间无产品代码变化。
+## 本轮修复证据
 
-执行方入口：`P0-FEAT-20261221-180531-workflow-completion-check.evidence-report.md`；结构化复跑：`evidence.json`。
+- 批准命令始终在临时普通文件副本执行，Git 元数据、依赖/构建产物、`.env*` 和符号链接不复制；命令在副本实际写入后上游无对应文件，见 rv-6 `isolated-write`。
+- 文件路径在共享模型归一化，`./report.md` 与 `report.md` 使用同一基线键；`exists` / `nonempty` 不再强制要求摘要基线。
+- 命令启动或副本准备失败转成逐项 `unknown`，并持久化完整 `outputs.completion`。
+- PRD 已澄清：本项交付独立节点与共享判断函数，Goal 内嵌入口由后续 01 负责，没有在本项伪装实现或扩大范围。
+- 接管后补充排除工作树 Git 指针、环境文件和嵌套工作树，并保留空目录。回归测试在修复前失败、修复后通过。
+
+## 独立复核结论
+
+- 验证提交 `d958edf9bd123a8a9cebbebb52d2d97c2886fca7`，六份原始输出的工作区差异均为空。
+- 排除本任务 PRD 与证据目录后的 Git 树为 `e29e580af3e3c15c9fc2ca14d6adb75adea9ea67`。证据分支 `kc-evidence/issue-701` 的 rv-6 日志已将本机临时目录前缀替换为 `<TMPDIR>`。
+- 独立复核方检查了六份本轮输出和结构化复跑结果，6/6 通过。另行执行 13 项单测、真实周报、文件与工单场景以及四项修复探针。缺失可执行文件的独立运行 `1774754d-06df-4343-bb10-9d42a4b34990` 保留逐项 unknown，成功后继为 0。
+- §1 与 FR-1 均把 Goal 内嵌留给后续任务。本次结论覆盖独立检查节点与共享判断函数。
+- 外部 GitHub 传输由受控 gh 进程替代。临时副本不提供操作系统级沙箱，批准命令必须可信。复核未代替人工确认。

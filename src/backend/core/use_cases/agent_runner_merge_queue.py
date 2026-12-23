@@ -24,6 +24,7 @@ PR 状态 + marker 查重"即可。
 
 from __future__ import annotations
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.use_cases.agent_runner_lifecycle import (
     LifecycleEventType,
     record_lifecycle_event,
@@ -341,7 +342,8 @@ def process_merge_queue(
     candidates = [
         issue
         for issue in github_client.list_issues_by_label(config.labels.review, 100, state="open")
-        if issue_matches_claim_authors(issue, config, github_client=github_client)
+        if not is_human_controlled(issue.labels)
+        and issue_matches_claim_authors(issue, config, github_client=github_client)
     ]
     if not config.safety.auto_merge:
         candidates = [issue for issue in candidates if can_auto_merge_issue(issue, config)]
@@ -410,16 +412,17 @@ def _process_one(
         )
         return MergeQueueOutcome(issue_number=issue.number, action="skipped_manual_takeover_hold")
 
+    try:
+        current_issue = github_client.get_issue(issue.number)
+    except Exception as exc:  # noqa: BLE001 - 刷新 Issue 失败时跳过本条，不中断合并队列。
+        _logger.warning("Merge queue could not refresh Issue #%d: %s", issue.number, exc)
+        return MergeQueueOutcome(issue_number=issue.number, action="skipped_issue_refresh_failed")
+    if is_human_controlled(current_issue.labels):
+        return MergeQueueOutcome(issue_number=issue.number, action="skipped_manual_takeover_hold")
+    # 保留队列发现时的依赖声明和 PRD 锚点，只有逐单授权路径沿用原有的刷新规则。
+    if issue_carries_prd_auto_merge_label(issue, config) or not config.safety.auto_merge:
+        issue = current_issue
     scoped_prd_auto_merge = issue_carries_prd_auto_merge_label(issue, config)
-    if scoped_prd_auto_merge or not config.safety.auto_merge:
-        try:
-            issue = github_client.get_issue(issue.number)
-        except Exception as exc:  # noqa: BLE001 - 刷新 Issue 失败时跳过本条，不中断合并队列。
-            _logger.warning("Merge queue could not refresh Issue #%d: %s", issue.number, exc)
-            return MergeQueueOutcome(
-                issue_number=issue.number, action="skipped_issue_refresh_failed"
-            )
-        scoped_prd_auto_merge = issue_carries_prd_auto_merge_label(issue, config)
     if not can_auto_merge_issue(issue, config):
         return MergeQueueOutcome(issue_number=issue.number, action="skipped_disabled")
     prd_anchor = extract_prd_path(issue.body)

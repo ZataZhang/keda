@@ -29,6 +29,7 @@ import type {
 import { cn, formatLocalDateTime } from "@/lib/utils";
 import { isQueuedRuntimeTask } from "@/lib/runtime-task";
 
+import { displayStatus } from "./runtime-task-presentation";
 import { RuntimeTaskPhaseDescription, RuntimeTaskPhase } from "./runtime-task-phase";
 import { ANOMALY_DESCRIPTIONS } from "@/components/agent-runner/label-variant";
 import { RuntimeTaskExecutor, RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
@@ -309,6 +310,7 @@ export function RuntimeTaskDetail({
   executorSwitchQueued = null,
   className,
 }: RuntimeTaskDetailProps) {
+  const held = displayStatus(task) === "taken_over";
   const presentation = runtimeStatusPresentation(task.status, task.waiting_reason);
   const [executorChooserOpen, setExecutorChooserOpen] = useState(false);
   const [executorChoices, setExecutorChoices] = useState<AgentAvailabilityEntry[] | null>(null);
@@ -354,6 +356,7 @@ export function RuntimeTaskDetail({
       <Card data-testid="runtime-task-current">
         <CardHeader className="pb-2">
           <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
+            {held && <Badge variant="review">人工已接管</Badge>}
             <Badge variant={presentation.variant}>{presentation.label}</Badge>
             <RuntimeTaskExecutor task={task} />
             {!isQueuedRuntimeTask(task) ? <RuntimeTaskLocalRunSuperseded task={task} /> : null}
@@ -422,7 +425,7 @@ export function RuntimeTaskDetail({
           <RuntimeTaskMemorySnapshot task={task} />
           <RuntimeTaskDependencies task={task} />
           {onRecover && !task.sync_error &&
-            (task.status === "running" || task.status === "failed" || task.waiting_reason === "claim_sync") ? (
+            !held && (task.status === "running" || task.status === "failed" || task.waiting_reason === "claim_sync") ? (
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="outline" disabled={retryPending} onClick={onRecover}
                   data-testid="runtime-task-recover">
@@ -431,7 +434,7 @@ export function RuntimeTaskDetail({
                 <span className="text-muted-foreground">先核对执行权，已有执行者时不会重复启动。</span>
               </div>
             ) : null}
-          {task.status === "failed" && task.failure_stage && onRetryWithExecutor ? (
+          {!held && task.status === "failed" && task.failure_stage && onRetryWithExecutor ? (
             <div className="rounded-md border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950">
               <p className="text-sm text-amber-900 dark:text-amber-100">
                 这是执行器调用失败，系统没有收到本阶段可用的完成结果。选择一个本阶段尚未尝试的执行器后，

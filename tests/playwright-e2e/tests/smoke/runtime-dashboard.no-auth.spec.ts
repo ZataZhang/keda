@@ -180,6 +180,37 @@ async function mockBoardApi(
 }
 
 test.describe('runtime board (mocked API)', () => {
+  test('人工接管保留失败状态，交还后回到失败筛选', async ({ page }) => {
+    await mockBoardApi(page)
+    let labels = [...FAILED_TASK.labels]
+    await page.route(TASKS_ENDPOINT + '*', route =>
+      route.fulfill({ json: tasksPayload({ tasks: [{ ...FAILED_TASK, labels }] }) }))
+    await page.route('**/repositories/keda-main/issues/19/labels', route => {
+      const { add, remove } = route.request().postDataJSON()
+      labels = [...labels.filter(label => !remove.includes(label)), ...add]
+      return route.fulfill({ json: { labels } })
+    })
+    await page.route('**/repositories/keda-main/issues/19/refresh', route => route.fulfill({ json: {} }))
+    page.on('dialog', dialog => dialog.accept())
+    await page.goto('/app/dashboard')
+    const row = page.getByTestId('runtime-task-row-keda-main-19')
+    const filter = page.getByTestId('runtime-status-filter')
+    await row.getByText('Broken Issue').click()
+    await page.getByRole('button', { name: '人工接管', exact: true }).click()
+    await expect(page.getByText('原状态 · 失败')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await filter.selectOption('taken_over')
+    await expect(row).toContainText('人工已接管')
+    await expect(filter.locator('option[value=failed]')).toContainText('0')
+    await row.getByText('Broken Issue').click()
+    await page.getByRole('button', { name: '交还 Keda', exact: true }).click()
+    await expect(page.getByRole('button', { name: '人工接管', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await filter.selectOption('failed')
+    await expect(row).toContainText('失败')
+    expect(labels).toEqual(['agent/failed'])
+  })
+
   test('desktop sidebar stays visible while the long task list scrolls', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 })
     const longTasks = Array.from({ length: 40 }, (_, index) => ({
@@ -1869,4 +1900,39 @@ test('同一工单的历史工作流共用时间轴，节点和调用按时间�
   await expect(panel).toContainText('累计执行时长10m')
   await panel.getByRole('button', { name: '调用明细' }).click()
   await expect(panel.locator('tbody tr')).toHaveCount(2)
+})
+
+test('Issue 执行配置区分单次快照、回退调用和未执行的 PRD 预设', async ({ page }) => {
+  await mockBoardApi(page, { tasks: { tasks: [{ ...RUNNING_TASK, invocation_run_id: 'workflow:run-21' }] } })
+  const nodes = ['implementation', 'verifier', 'fix'].map(role => ({
+    id: role, name: role, kind: 'agent', capability: 'agent.lifecycle', parameters: { role },
+  }))
+  await page.route('**/agent-runner/workflows?**', route => route.fulfill({ json: { workflows: [] } }))
+  await page.route('**/agent-runner/lifecycle-settings?**', route => route.fulfill({ json: {
+    lifecycles: nodes.map(({ id }) => ({ key: id, field_sources: {}, follows_implementation: id === 'fix' })),
+    presets: [{ name: 'verify', agent: 'audit', model: 'audit-model' }],
+  } }))
+  await page.route('**/agent-runner/backlog/prds/*/agent-overrides?**', route => route.fulfill({
+    json: { overrides: {}, preset_overrides: { verifier: 'verify' } },
+  }))
+  await page.route('**/agent-runner/workflow-runs/run-21', route => route.fulfill({ json: {
+    run: { run_id: 'run-21', repository_id: 'keda-main', issue_number: 21, frozen_definition: { id: 'demo', nodes } },
+    executions: [{ node_id: 'implementation', execution_id: 'e', state: 'running' }],
+    attempts: [{ execution_id: 'e', effective_agent_config: {
+      role: 'implementation', agent: 'builder', model: 'selected-model', preset_name: '__cli_preset__',
+    } }],
+    invocations: ['builder', 'backup'].map((executor, index) => ({
+      invocation_id: String(index), executor, requested_model: index ? 'backup-model' : 'selected-model',
+      reported_model: index ? 'served-model' : null, retry_of: index ? '0' : null,
+      retry_reason: index ? 'executor_fallback' : null,
+      node_identity: { node_id: 'implementation', workflow_run_id: 'run-21' },
+    })),
+  } }))
+  await page.goto('/app/dashboard/?task=keda-main%2321&panel=config')
+  const sheet = page.getByTestId('runtime-task-detail-sheet')
+  for (const label of ['单次指定', '执行器回退', '上报 served-model', '下发 backup-model', 'PRD · verify', 'audit · audit-model', '继承本次实现配置']) {
+    await expect(sheet.getByText(label, { exact: true })).toBeVisible()
+  }
+  await expect(sheet.getByText('builder · selected-model', { exact: true })).toHaveCount(2)
+  await expect(sheet.getByText('执行器回退')).toHaveCount(1)
 })

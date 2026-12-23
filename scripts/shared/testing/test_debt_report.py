@@ -165,7 +165,7 @@ def aggregate_by_file(duplicates: list[dict[str, Any]]) -> dict[str, float]:
 
 
 def _core_set_files() -> set[str]:
-    """读取本地核心档名单，用于标注重复文件是否也在每次提交时付时间。
+    """读取保留的历史核心档名单，仅用于 test-debt 标注，不参与默认选测。
 
     Returns:
         名单内文件路径集合。
@@ -225,9 +225,9 @@ def print_report(top_count: int) -> int:
         cost_line = f"{clone_lines:6.0f} 行重复 / 串行 {duration_label:>7} / {tier_flag:<6} "
         print(f"  {cost_line}{relative_path}")
 
-    print("\n=== 3. 最慢文件榜（判据同 `just test-tier-report`）===")
+    print("\n=== 3. 最慢文件榜（按耗时基线排序）===")
     if not file_seconds:
-        print(f"  耗时基线缺失：先跑 `just test-core-refresh` 生成 {DURATIONS_PATH.name}。")
+        print(f"  耗时基线缺失：先跑全量 pytest --durations=0 刷新 {DURATIONS_PATH.name}。")
     else:
         for file_name, seconds in sorted(file_seconds.items(), key=lambda kv: kv[1], reverse=True)[
             :top_count

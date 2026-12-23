@@ -411,6 +411,7 @@ class SubprocessRunner:
                 timeout=timeout,
                 inactivity_timeout=inactivity_timeout,
                 collect_stdout=True,
+                prompt_text=input_text,
                 **(
                     {"line_renderer": lambda line: line, "display_sink": output_sink}
                     if custom_stream

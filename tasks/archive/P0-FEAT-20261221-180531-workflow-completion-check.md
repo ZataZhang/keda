@@ -22,7 +22,7 @@
 
 程序可以正常退出，周报仍可能是上周的旧文件。不同任务要求的证据也不同，巡检无需为了通过检查制造提交。
 
-作者可独立放置检查节点，也可把同一套条件放进目标节点。检查结果会列出已满足和待补的条件。
+本项作者可独立放置检查节点，检查结果会列出已满足和待补的条件；同一套条件放进 Goal 目标节点由后续 01 接入，本项复用同一判断函数但不提前实现该入口。
 
 - **公开一种只检查的工具节点**（FR-1）
 - **支持四类可复查条件**（FR-2）
@@ -64,7 +64,7 @@
 
 ### What The User Gets
 
-作者可独立放置检查节点，也可把同一套条件放进目标节点。检查结果会列出已满足和待补的条件。
+本项作者可独立放置检查节点，检查结果会列出已满足和待补的条件；同一套条件放进 Goal 目标节点由后续 01 接入，本项复用同一判断函数但不提前实现该入口。
 
 ### Measurable Objectives
 
@@ -119,8 +119,8 @@
 
 ### 7.1 Core Logic
 
-1. 在能力目录声明 `parameters.checks` 和输出结构。只接受静态类型、允许参数与最多 32 条具名条件。文件路径相对工作树，拒绝路径逃逸、符号链接和非普通文件。`tool.command` 先于生产者为其 `expected_outputs` 记录 digest 与 HEAD，独立节点用显式 `baseline_ref` 上游执行引用，禁止拿检查时现场充当起点。旧 expected_outputs 等价于 changed_nonempty。
-2. Git 确认原基线到当前 HEAD 的可达新提交。Issue 使用绑定仓库、编号和只读客户端，并核对这些事实来自声明的 owner/repo。命令只引用 `.kedacode/completion-checks.json` 中批准的检查 ID 与固定 argv，复用超时、输出限额和安全环境，禁止将 Agent 文本插入 shell。本项只接受显式 `read_only = true` 的命令；可能写文件的检查不进入该公开节点，后续若开放必须先提供隔离副本。语义评审只补充提示，不能覆盖失败。
+1. 在能力目录声明 `parameters.checks` 和输出结构。只接受静态类型、允许参数与最多 32 条具名条件。文件路径相对工作树并先归一化，拒绝路径逃逸、符号链接和非普通文件。`tool.command` 先于生产者为其 `expected_outputs` 记录 digest 与 HEAD，独立节点用显式 `baseline_ref` 上游执行引用，禁止拿检查时现场充当起点。只有 changed/changed_nonempty 需要文件摘要基线，exists/nonempty 不需要；旧 expected_outputs 等价于 changed_nonempty。
+2. Git 确认原基线到当前 HEAD 的可达新提交。Issue 使用绑定仓库、编号和只读客户端，并核对这些事实来自声明的 owner/repo。命令只引用 `.kedacode/completion-checks.json` 中批准的检查 ID 与固定 argv，复用超时、输出限额和安全环境，禁止将 Agent 文本插入 shell。本项只接受显式 `read_only = true` 的命令，并始终在不含 Git 元数据、依赖产物、`.env*` 和符号链接的临时副本执行，副本写入随检查结束销毁，不得修改上游。命令无法启动时保留逐项 unknown。语义评审只补充提示，不能覆盖失败。
 3. 输出 `outputs.completion={verdict,checks,gaps,baseline_ref}`，逐项记录 id、状态、来源、脱敏摘要。优先级 unknown > blocked > incomplete > complete。缺件映射 failed，受阻映射 needs_human，未知经现有待对账出口阻断图并保存同一份 completion 输出，完整才 success。系统故障 failed 无可返工判定。独立节点缺件只有匹配 04 条件的边可发起返工。
 4. 独立检查默认不改上游。下游同一输入重读证据不产生副作用。需求中只声明 Issue 时没有 Git 前置条件。测试旧图、无出边、非法条件与证据冲突。
 
@@ -314,13 +314,13 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### 9.1 Human Review Surface
 
-以下为实施验证后生成的交付物。D-01 对应 rv-1，人工关注基线、缺口和分支计数。自动断言、失败轨迹与其他核对记录由执行方和独立复核方检查；集中审查入口为 `just prd review tasks/pending/P0-FEAT-20261221-180531-workflow-completion-check.md`。
+以下为实施验证后生成的交付物。D-01 对应 rv-1，人工关注基线、缺口和分支计数。自动断言、失败轨迹与其他核对记录由执行方和独立复核方检查；集中审查入口为 `just prd review tasks/archive/P0-FEAT-20261221-180531-workflow-completion-check.md`。
 
 | 场景 | 打开证据 | 核对要点 |
 | --- | --- | --- |
 | rv-1 · 周报只改了一行且缺少规定章节，随后补齐再检查 | `cat tasks/evidence/P0-FEAT-20261221-180531-workflow-completion-check/rv-1-review.txt` | 第一次 `sections=incomplete` 且成功后继 0；第二次 `complete` 且成功后继 1 |
 
-rv-2 至 rv-5 的路径、Issue、权限、提交和命令结果由执行方与独立复核方检查，不列入人工逐项呈递。
+rv-2 至 rv-6 的路径、Issue、权限、提交、命令和仓库门禁结果由执行方与独立复核方检查，不列入人工逐项呈递。
 
 ### Human-Confirmed
 
@@ -334,7 +334,7 @@ rv-2 至 rv-5 的路径、Issue、权限、提交和命令结果由执行方与�
 - [x] rv-3　只读核实指定仓库和工单状态，满足即通过。证据 `rv-3-issue.txt` 附独立回读和脱敏轨迹。
 - [x] rv-4　权限不足交由人处理，回执未知待核对，两种情况均不自动返工。证据 `rv-4-recovery.txt` 附独立回读和脱敏轨迹。
 - [x] rv-5　明确列出未通过的条件，没有默认成功或重复写入。证据 `rv-5-commit-command.txt` 附独立回读和脱敏轨迹。
-- [x] FR-1 至 FR-4 有对应回归覆盖；最终相关树 151 passed、核心档 6640 passed / 3 skipped、复用检查及 `just lint --repo` 文档构建通过，详见证据报告。
+- [x] FR-1 至 FR-4 有对应回归覆盖；最终产品树 155 项专项测试通过，提交前核心档 918 项通过，复用检查及严格文档构建通过，详见证据报告。
 - [~] 在 `tasks/evidence/P0-FEAT-20261221-180531-workflow-completion-check/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账 — runner-owned gate: 独立 verifier 复核与归档前最终对账。
 
 ## 10. Functional Requirements
@@ -361,17 +361,17 @@ rv-2 至 rv-5 的路径、Issue、权限、提交和命令结果由执行方与�
 ### Final Reconciliation
 
 - Interpretation: 五个 §1 样例均经真实 CLI 执行；缺章节、旧文件、空文件、越界链接、旧提交和失败命令均不误放行，Issue 零提交巡检通过，权限与未知回执分流且不自动返工。
-- Public behavior and contracts: 公开 tool.completion_check、parameters.checks、显式 baseline_ref 和 outputs.completion；complete/incomplete/blocked/unknown 分别进入 success/failed/needs_human/needs_reconciliation。批准命令位于 .kedacode/completion-checks.json 且仅接受 read_only=true 固定 argv；旧图无该节点时行为不变。
-- Related PRD status: §8 无前置依赖，本项可独立交付；01 将复用核心判断函数，04 决定图上返工，06 负责 Console 展示，本项未提前实现这些下游范围。
-- Requirements and risks: FR-1 至 FR-4 由 tests/test_workflow_completion.py 和 rv-1 至 rv-5 对应；物理文件变化不证明语义可信，批准命令信任边界和外部 gh 替身限制已在证据报告披露。
-- Reconciled differences: tool.command 捕获 expected_outputs 基线；既有待对账端口增加可选输出快照且不新增表；Issue 权限异常原样透传；仓库外产物无伪基线、符号链接注册表拒绝执行；mkdocs.yml 既有导航无需修改。执行侧证据与最终对账完成，独立 verifier 和归档由 runner 接续。
+- Public behavior and contracts: 公开 tool.completion_check、parameters.checks、显式 baseline_ref 和 outputs.completion；complete/incomplete/blocked/unknown 分别进入 success/failed/needs_human/needs_reconciliation。批准命令位于 .kedacode/completion-checks.json，仅接受 read_only=true 固定 argv，并始终在临时副本执行，副本写入不进入上游；命令启动失败保留逐项 unknown。文件路径先归一化，exists/nonempty 无需摘要基线；旧图无该节点时行为不变。
+- Related PRD status: §8 无前置依赖，本项可独立交付；01 将复用核心判断函数并负责 Goal 内嵌入口，04 决定图上返工，06 负责 Console 展示，本项未提前实现这些下游范围。
+- Requirements and risks: FR-1 至 FR-4 由 tests/test_workflow_completion.py 和 rv-1 至 rv-6 对应；物理文件变化不证明语义可信，批准命令信任边界和外部 gh 替身限制已在证据报告披露。
+- Reconciled differences: tool.command 捕获 expected_outputs 基线；既有待对账端口增加可选输出快照且不新增表；Issue 权限异常原样透传；仓库外产物无伪基线、符号链接注册表拒绝执行；独立 verifier 发现的隔离写入、点斜线路径和启动未知已修复并补真实探针；已更新工作流导航。独立 verifier 已复核修复后的产品树并给出 PASS，六项真实验证均已复跑。
 
 ## Change Log
 
 ### 2026-12-21 · 创建独立需求
 - Type: scope
 - Before: 程序可以正常退出，周报仍可能是上周的旧文件。不同任务要求的证据也不同，巡检无需为了通过检查制造提交。
-- After: 作者可独立放置检查节点，也可把同一套条件放进目标节点。检查结果会列出已满足和待补的条件。
+- After: 本项作者可独立放置检查节点，检查结果会列出已满足和待补的条件；同一套条件放进 Goal 目标节点由后续 01 接入，本项复用同一判断函数但不提前实现该入口。
 - Reason: 文件、提交、工单与检查命令提供可复查的依据。证据拿不到时要保留不确定性。
 - Impact: 声明必需证据 → 记录起点 → 读取现状 → 输出每一项判断 → 交给节点或图决定下一步。
 - Review: 待实施与独立复核。
@@ -415,3 +415,20 @@ rv-2 至 rv-5 的路径、Issue、权限、提交和命令结果由执行方与�
 - Reason: prd skill 的 archive-ready checker 要求可机械识别的 FR 条目。
 - Impact: 仅排版修正，不改变范围、行为、证据或勾选状态。
 - Review: 文档格式修正，待同一检查器复核。
+
+### 2026-12-22 · 修复独立复核发现的证据边界
+- Type: behavior
+- Before: read_only=true 仅作声明，命令可直接写上游；./report.md 与 report.md 基线键不同；命令无法启动时丢失逐项输出；存在性规则也被强制要求摘要基线。
+- After: 批准命令始终在临时普通文件副本执行并销毁副本写入；文件路径先归一化；启动失败保留逐项 unknown；exists/nonempty 无需摘要基线。Goal 内嵌入口明确仍由 01 交付，本项不扩大范围。
+- Reason: 独立 verifier 的真实 CLI 探针证明前三种行为违反完成检查契约，第四类探针暴露同类基线误判；Part A 的 Goal 描述需要与 FR-1 的 01 分工一致。
+- Impact: 保持 FR-1 至 FR-4、五个原始行为样例和 Human-Confirmed 不变；rv-6 增加四个真实回归场景，相关测试更新为 155 passed，文档与随包技能同步隔离规则。
+- Review: 执行修复和真实探针已通过，全部 RV、最终门禁及下一轮独立 verifier 待完成。
+
+### 2026-12-22 · 接管后复核工作副本与主线兼容性
+
+- Type: implementation
+- Before: 临时副本可能保留工作树的 Git 指针文件，空目录未保留。
+- After: 排除 Git 指针、环境文件、运行记录和嵌套工作树，保留普通空目录。独立工作流可查 Issue，绑定任务继续遵守人工接管保护。
+- Reason: 工作树的 Git 元数据入口可能是文件；命令的合法工作目录也可能为空。
+- Impact: 保持 FR-1 至 FR-4 的范围。临时副本仅隔离工作目录内的相对写入，命令仍须可信。
+- Review: 隔离回归先失败再通过，六项场景和独立复核均通过，人工确认项保留。

@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import (
     IAgentTranscriptRunner,
     IContentGenerator,
@@ -312,15 +313,18 @@ def process_resumable_workflows(
             # 只有父节点能恢复子图使用的工作树、执行器和发布绑定。
             continue
         try:
+            current_issue = (
+                github_client.get_issue(active_run.issue_number)
+                if active_run.issue_number is not None
+                else None
+            )
+            if current_issue is not None and is_human_controlled(current_issue.labels):
+                continue
             workflow_runtime = WorkflowRuntimeContext(
                 repository_id=context.repo_id,
                 repository_root=context.repo_path,
                 config=context.config,
-                issue=(
-                    github_client.get_issue(active_run.issue_number)
-                    if active_run.issue_number is not None
-                    else None
-                ),
+                issue=current_issue,
                 github_client=(github_client if active_run.issue_number is not None else None),
                 process_runner=process_runner,
                 recovery_store=getattr(github_client, "recovery_store", None),

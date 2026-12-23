@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import partial
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.runner_live_view import NoOpRunnerLiveView
 from backend.core.use_cases import agent_runner_orchestration_runtime as runtime
 from backend.core.use_cases.agent_runner_claim_lease import can_resume_running_issue
@@ -207,6 +208,9 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             return 1
 
     if target_issue_summary is not None:
+        if is_human_controlled(target_issue_summary.labels):
+            _logger.info("Issue #%d 已由人工接管。", target_issue_number)
+            return 1
         # 显式定向不再要求就绪标记：人点名即准入，没标记的 Issue 直接进 ready 通道
         # （也正因为没标记，别的机器的守护进程不会来抢）。已经带有其他 durable
         # workflow 状态（review / failed / supervising 等）的目标仍按原通道处理，
@@ -221,6 +225,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             issue
             for issue in github_client.list_ready_issues(config.labels.ready, ready_discovery_limit)
             if issue.number not in excluded_issue_numbers
+            and not is_human_controlled(issue.labels)
             and issue_matches_claim_authors(issue, config, github_client=github_client)
         ]
         if request.pass_activity is not None:
@@ -365,7 +370,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
 
         heartbeat = active_coordination_heartbeat()
         for issue in running_candidates:
-            if issue.number in excluded_issue_numbers:
+            if is_human_controlled(issue.labels) or issue.number in excluded_issue_numbers:
                 continue
             if target_issue_summary is None and not issue_matches_claim_authors(
                 issue, config, github_client=github_client
@@ -440,7 +445,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                 [config.labels.blocked], remaining
             )
         for issue in blocked_candidates:
-            if issue.number in excluded_issue_numbers:
+            if is_human_controlled(issue.labels) or issue.number in excluded_issue_numbers:
                 continue
             if target_issue_summary is None and not issue_matches_claim_authors(
                 issue, config, github_client=github_client
@@ -467,8 +472,10 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             list(dict.fromkeys((config.labels.review, config.labels.human_review))), remaining
         )
         for issue in review_candidates:
-            if issue.number in excluded_issue_numbers or not issue_matches_claim_authors(
-                issue, config, github_client=github_client
+            if (
+                is_human_controlled(issue.labels)
+                or issue.number in excluded_issue_numbers
+                or not issue_matches_claim_authors(issue, config, github_client=github_client)
             ):
                 continue
             if len(issues_to_process) >= effective_max_issues:

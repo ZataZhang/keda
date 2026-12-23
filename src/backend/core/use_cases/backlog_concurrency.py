@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.interfaces.runner_console import IBacklogStore
 
@@ -106,9 +107,11 @@ def count_live_running_issues(
     """
     if execution_ceiling < 1:
         raise ValueError(f"execution_ceiling must be >= 1, got {execution_ceiling}")
-    live_running_issues = github_client.list_issues_by_label(
-        running_label,
-        limit=execution_ceiling + 1,
-        state="open",
-    )
-    return len(live_running_issues)
+    # 接管任务不占自动派工名额。首批未读完时扩大查询，避免漏计后续的运行任务。
+    limit = execution_ceiling + 1
+    while True:
+        running = github_client.list_issues_by_label(running_label, limit=limit, state="open")
+        active = sum(not is_human_controlled(issue.labels) for issue in running)
+        if len(running) < limit or active > execution_ceiling:
+            return min(active, execution_ceiling + 1)
+        limit *= 2

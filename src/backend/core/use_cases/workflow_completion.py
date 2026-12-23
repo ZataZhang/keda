@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
@@ -57,10 +58,14 @@ class CompletionCheck(BaseModel):
                 f"条件 {self.id} 的 {self.type} 参数不匹配："
                 f"缺少={missing_fields}，不适用={unknown_fields}。"
             )
-        if self.type == "file" and (
-            self.path is None or not is_safe_workflow_relative_path(self.path)
-        ):
-            raise ValueError(f"条件 {self.id} 的 file.path 必须是仓库内相对路径。")
+        if self.type == "file":
+            if (
+                self.path is None
+                or not is_safe_workflow_relative_path(self.path)
+                or not Path(self.path).parts
+            ):
+                raise ValueError(f"条件 {self.id} 的 file.path 必须是仓库内相对路径。")
+            object.__setattr__(self, "path", Path(self.path).as_posix())
         return self
 
 

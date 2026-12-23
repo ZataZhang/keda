@@ -24,7 +24,9 @@ PRD 原话：
 
 > 查看 §9.1 的实际证据并确认符合预期。
 
-打开：
+[查看周报两次真实运行的输出](https://github.com/ZataZhang/keda/blob/kc-evidence/issue-701/rv-1-review.txt)。缺章节时运行 `14f47a26-8ff1-488b-8d69-52068fb92c60` 停止，补齐后运行 `02beedbc-123a-4867-a41f-8393636eeecb` 仅发布一次。
+
+在保留原始记录的工作树中也可以执行
 
 ```bash
 cat tasks/evidence/P0-FEAT-20261221-180531-workflow-completion-check/rv-1-review.txt

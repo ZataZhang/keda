@@ -40,6 +40,7 @@ from backend.core.use_cases.agent_runner_factory import (
     resolve_repository_targets_with_diagnostics,
 )
 from backend.core.use_cases.lifecycle_agent_resolution import (
+    PRD_OVERRIDE_BLOCK_PRESETS,
     parse_prd_lifecycle_overrides,
     upsert_prd_lifecycle_overrides,
 )
@@ -582,6 +583,9 @@ def get_prd_agent_overrides(encoded_path: str, repo_id: str) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         overrides = parse_prd_lifecycle_overrides(prd_text, prd_path=prd_path)
+        preset_overrides = parse_prd_lifecycle_overrides(
+            prd_text, prd_path=prd_path, block_name=PRD_OVERRIDE_BLOCK_PRESETS
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     inherited_view = build_lifecycle_agents_view(
@@ -591,6 +595,7 @@ def get_prd_agent_overrides(encoded_path: str, repo_id: str) -> dict:
         "repo_id": repo_id,
         "prd_path": prd_path,
         "overrides": overrides,
+        "preset_overrides": preset_overrides,
         "agents": list(context.config.agents),
         # 与矩阵视图同源的可用性事实：PRD 覆盖抽屉同样把"未安装"标在下拉项上。
         "agent_availability": inherited_view["agent_availability"],

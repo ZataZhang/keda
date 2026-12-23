@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 from pathlib import Path
 
+from backend.core.shared.models.repository_paths import resolve_main_checkout_root
 from backend.core.shared.models.agent_model_preset import AgentModelPreset
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -122,11 +123,22 @@ def find_repository_match_for_path(
         multiple enabled matches, or no match.
     """
     resolved_candidate = candidate_path.expanduser().resolve()
+    # 显式登记（包括禁用或冲突）优先，不能通过主仓回退绕过。
+    registry_paths = {
+        repo_id: Path(entry.path).expanduser().resolve()
+        for repo_id, entry in settings.repositories.items()
+    }
+    if resolved_candidate not in registry_paths.values():
+        try:
+            owner_root = resolve_main_checkout_root(resolved_candidate, managed_only=True)
+        except (OSError, ValueError, RuntimeError):
+            owner_root = None
+        if owner_root is not None:
+            resolved_candidate = owner_root
     enabled_hits: list[tuple[str, AgentRunnerRepositorySettings]] = []
     disabled_hits: list[tuple[str, AgentRunnerRepositorySettings]] = []
     for repo_id, repo_settings in settings.repositories.items():
-        resolved_path = Path(repo_settings.path).expanduser().resolve()
-        if resolved_path != resolved_candidate:
+        if registry_paths[repo_id] != resolved_candidate:
             continue
         if repo_settings.enabled:
             enabled_hits.append((repo_id, repo_settings))

@@ -166,3 +166,60 @@ def test_console_context_endpoint_returns_200_when_unmatched(
 
     assert response.status_code == 200
     assert response.json()["repo_id"] is None
+
+
+@pytest.mark.parametrize("container", [".kc-worktrees", ".iar-worktrees", "personal"])
+def test_registry_fallback_requires_managed_linked_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, container: str
+) -> None:
+    """只有受管工作树可回退主仓，直接登记与禁用配置优先。"""
+    from backend.api import cli_helpers
+
+    main_root = _init_git_repo(tmp_path / "primary")
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "initial",
+        ],
+        cwd=main_root,
+        check=True,
+    )
+    checkout = main_root / container / "kc" / "example" / "repo" / "issue-721"
+    subprocess.run(["git", "worktree", "add", "--detach", str(checkout)], cwd=main_root, check=True)
+    nested_path = checkout / "src"
+    nested_path.mkdir()
+    registry = _settings({"primary": (main_root, True)})
+    _patch_settings(monkeypatch, registry)
+    context = resolve_console_context(nested_path)
+    assert context.git_root == str(checkout.resolve())
+    if container == "personal":
+        assert context.status == "not_registered"
+        return
+    assert context.repo_id == "primary"
+    monkeypatch.chdir(nested_path)
+    monkeypatch.setattr(cli_helpers, "load_fresh_agent_runner_settings", lambda: registry)
+    (main_root / ".kedacode.toml").write_text(
+        '[agent_runner.repository]\nid = "primary"\n', encoding="utf-8"
+    )
+    assert cli_helpers._resolve_default_daemon_target().repo_id == "primary"
+    for enabled in (True, False):
+        _patch_settings(
+            monkeypatch, _settings({"primary": (main_root, True), "local": (checkout, enabled)})
+        )
+        direct = resolve_console_context(checkout)
+        assert direct.status == ("matched" if enabled else "disabled")
+        assert direct.repo_id == ("local" if enabled else None)
+    _patch_settings(monkeypatch, registry)
+    unrelated = _init_git_repo(main_root / container / "other")
+    assert resolve_console_context(unrelated).status == "not_registered"
+    copied = main_root / container / "copied"
+    copied.mkdir()
+    (copied / ".git").write_bytes((checkout / ".git").read_bytes())
+    assert resolve_console_context(copied).status == "not_registered"

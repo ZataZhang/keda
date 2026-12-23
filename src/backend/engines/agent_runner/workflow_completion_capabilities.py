@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
+import os
 from dataclasses import dataclass, replace
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -193,11 +199,12 @@ def _check_file(
             source=f"file:{relative_path}",
             summary=f"拒绝读取：{current_snapshot['error']}。",
         )
+    rule = completion_check.rule
     baseline_files = baseline_ref.get("files")
     baseline_snapshot = (
         baseline_files.get(relative_path) if isinstance(baseline_files, dict) else None
     )
-    if not isinstance(baseline_snapshot, dict):
+    if rule in {"changed", "changed_nonempty"} and not isinstance(baseline_snapshot, dict):
         return CompletionEvidence(
             id=completion_check.id,
             status="unknown",
@@ -208,7 +215,6 @@ def _check_file(
     current_size = (
         current_snapshot.get("size") if isinstance(current_snapshot.get("size"), int) else 0
     )
-    rule = completion_check.rule
     evidence_complete = current_exists
     if rule in {"nonempty", "changed_nonempty"}:
         evidence_complete = evidence_complete and current_size > 0
@@ -226,7 +232,11 @@ def _check_file(
             current_snapshot.get("digest") != baseline_snapshot.get("digest")
             or current_exists != baseline_snapshot.get("exists")
         )
-    baseline_digest = str(baseline_snapshot.get("digest") or "缺失")[:12]
+    baseline_digest = (
+        str(baseline_snapshot.get("digest") or "缺失")[:12]
+        if isinstance(baseline_snapshot, dict)
+        else "不需要"
+    )
     current_digest = str(current_snapshot.get("digest") or "缺失")[:12]
     return CompletionEvidence(
         id=completion_check.id,
@@ -375,6 +385,55 @@ def _load_command_registry(
     return command_registry, None
 
 
+_COMMAND_COPY_IGNORED_DIRECTORIES = frozenset(
+    {
+        ".git",
+        ".kc-worktrees",
+        ".agent-runner",
+        ".venv",
+        ".next",
+        ".pytest_cache",
+        ".ruff_cache",
+        "build",
+        "dist",
+        "logs",
+        "node_modules",
+        "site",
+    }
+)
+
+
+@contextmanager
+def _isolated_command_repository(repository_root: Path) -> Iterator[Path]:
+    """创建不含依赖产物和符号链接的临时工作副本，命令结束即销毁。"""
+    with tempfile.TemporaryDirectory(prefix="kc-completion-check-") as temporary_directory:
+        isolated_root = Path(temporary_directory) / "repository"
+        isolated_root.mkdir()
+        for current_root_text, directory_names, file_names in os.walk(repository_root):
+            current_root = Path(current_root_text)
+            directory_names[:] = [
+                directory_name
+                for directory_name in directory_names
+                if directory_name.casefold() not in _COMMAND_COPY_IGNORED_DIRECTORIES
+                and not directory_name.casefold().startswith(".env")
+                and not (current_root / directory_name).is_symlink()
+            ]
+            relative_root = current_root.relative_to(repository_root)
+            (isolated_root / relative_root).mkdir(exist_ok=True)
+            for file_name in file_names:
+                source_path = current_root / file_name
+                if (
+                    source_path.is_symlink()
+                    or not source_path.is_file()
+                    or file_name.casefold() == ".git"
+                    or file_name.casefold().startswith(".env")
+                ):
+                    continue
+                destination_path = isolated_root / relative_root / file_name
+                shutil.copy2(source_path, destination_path)
+        yield isolated_root
+
+
 def _check_command(
     context: WorkflowExecutionContext,
     process_runner: IProcessRunner,
@@ -410,8 +469,22 @@ def _check_command(
             },
         }
     )
-    command_context = replace(context, node=command_node, inputs={})
-    command_outcome = run_local_command(command_context, process_runner)
+    try:
+        with _isolated_command_repository(context.repository_root) as isolated_root:
+            command_context = replace(
+                context,
+                node=command_node,
+                inputs={},
+                repository_root=isolated_root,
+            )
+            command_outcome = run_local_command(command_context, process_runner)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return CompletionEvidence(
+            id=completion_check.id,
+            status="unknown",
+            source=source,
+            summary=f"批准命令无法启动或隔离副本不可用：{_safe_summary(exc)}",
+        )
     output_tail = "\n".join(
         part
         for part in (
