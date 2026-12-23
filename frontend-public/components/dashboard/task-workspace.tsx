@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, type ReactNode } from "react"
 import { ChevronDown, ChevronUp, Maximize2, RefreshCw, X, Table2, Columns2 } from "lucide-react"
 import { toast } from "sonner"
 import { updateIssueLabels } from "@/lib/api/console"
+import { confirmAction } from "@/lib/confirm-action"
 import { displayStatus, HUMAN_TAKEN_OVER } from "./runtime-task-presentation"
 import { refreshIssueSnapshot } from "@/lib/api/agentRunner"
 import { Sheet, SheetContent, SheetHeader, SheetDescription, SheetTitle } from "@/components/ui/sheet"
@@ -77,7 +78,10 @@ export function TaskWorkspace({ summary, selected, choose, summaryFailureKey, on
     const explanation = returning
       ? "恢复原有调度和自动合并授权。失败或阻塞的任务仍需单独重试或解阻。"
       : "暂停后续调度、恢复和自动合并。正在运行的命令不会立即终止，请确认已停再修改工作树。"
-    if (!window.confirm(`${task.repo_id} #${task.issue_number} · ${returning ? "交还 Keda" : "人工接管"}？\n${explanation}`)) return
+    const confirmed = await confirmAction(
+      `${task.repo_id} #${task.issue_number} · ${returning ? "交还 Keda" : "人工接管"}？\n${explanation}`
+    )
+    if (!confirmed) return
     const key = runtimeTaskKey(task)
     setSyncs((current) => ({ ...current, [key]: "pending" }))
     try {
@@ -233,9 +237,11 @@ export function TaskWorkspace({ summary, selected, choose, summaryFailureKey, on
         {selected.repo_display_name || selected.repo_id}　/　Issue #{selected.issue_number}
       </span>
       {selected.status !== "closed" && selected.status !== "completed" && (
-        <Button size="sm" variant="outline" disabled={syncing} onClick={() => void changeControl(selected)}>
-          {displayStatus(selected) === "taken_over" ? "交还 Keda" : "人工接管"}
-        </Button>
+        <div className="mr-2 border-r pr-3">
+          <Button size="sm" variant="outline" disabled={syncing} onClick={() => void changeControl(selected)}>
+            {displayStatus(selected) === "taken_over" ? "交还 Keda" : "人工接管"}
+          </Button>
+        </div>
       )}
       <Button
         size="icon-sm"
