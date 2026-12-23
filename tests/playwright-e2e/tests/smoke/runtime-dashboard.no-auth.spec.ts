@@ -180,6 +180,38 @@ async function mockBoardApi(
 }
 
 test.describe('runtime board (mocked API)', () => {
+  test('桌面端取消人工接管后不写标签，刷新仍可独立使用', async ({ page }) => {
+    await mockBoardApi(page)
+    await page.route(TASKS_ENDPOINT + '*', route =>
+      route.fulfill({ json: tasksPayload({ tasks: [FAILED_TASK] }) }))
+    let writes = 0
+    await page.route('**/repositories/keda-main/issues/19/labels', route => {
+      writes++
+      return route.fulfill({ json: { labels: FAILED_TASK.labels } })
+    })
+    await page.route('**/repositories/keda-main/issues/19/refresh', route => route.fulfill({ json: {} }))
+    await page.goto('/app/dashboard')
+    await page.getByTestId('runtime-task-row-keda-main-19').getByText('Broken Issue').click()
+    // 桌面宿主将原生确认改为异步。两种入口都模拟用户取消。
+    await page.evaluate(() => {
+      Object.assign(window, {
+        isTauri: true,
+        confirm: async () => false,
+        __TAURI_INTERNALS__: { invoke: async () => '取消' },
+      })
+    })
+    const takeover = page.getByRole('button', { name: '人工接管', exact: true })
+    const refresh = page.getByTestId('dashboard-refresh-selected-issue')
+    await takeover.click()
+    const synced = page.waitForResponse('**/repositories/keda-main/issues/19/refresh')
+    await refresh.click()
+    await synced
+    await expect(refresh).toBeEnabled()
+    expect(writes).toBe(0)
+    const [controlBox, refreshBox] = await Promise.all([takeover.boundingBox(), refresh.boundingBox()])
+    expect(refreshBox!.x - controlBox!.x - controlBox!.width).toBeGreaterThanOrEqual(16)
+  })
+
   test('人工接管保留失败状态，交还后回到失败筛选', async ({ page }) => {
     await mockBoardApi(page)
     let labels = [...FAILED_TASK.labels]
