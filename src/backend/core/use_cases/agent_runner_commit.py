@@ -24,12 +24,11 @@ from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.shared.prd_checklist import parse_prd_checklist
 from backend.core.shared.prd_contract_client import PrdContractError
 from backend.core.use_cases.agent_runner_feedback import (
-    _read_prd_text,
     VerificationFailedError,
+    _read_prd_text,
     ensure_verification_passed,
     failed_verification_results,
 )
-from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
 from backend.core.use_cases.agent_runner_git import (
     get_current_branch,
     get_head_sha,
@@ -38,6 +37,7 @@ from backend.core.use_cases.agent_runner_git import (
     list_stageable_paths,
     run_verification,
 )
+from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
 
 _logger = logging.getLogger(__name__)
 
@@ -54,9 +54,9 @@ EMPTY_COMMIT_REQUEST_MESSAGE = "Agent requested a commit but produced no file ch
 
 __all__ = [
     "EMPTY_COMMIT_REQUEST_MESSAGE",
+    "WIP_CHECKPOINT_PREFIX",
     "EmptyCommitRequestError",
     "MissingCommitRequestError",
-    "WIP_CHECKPOINT_PREFIX",
     "checkpoint_uncommitted_progress",
     "commit_requested_changes",
     "commit_runner_authored_paths",
@@ -66,6 +66,7 @@ __all__ = [
     "remove_commit_request",
     "sanitize_commit_message",
     "unstage_changes",
+    "wip_checkpoint_subject",
     "worktree_change_fingerprint",
 ]
 
@@ -652,10 +653,7 @@ def checkpoint_uncommitted_progress(
         # 在途改动全是禁改路径、或全都已在 index 里:没有需要新 stage 的内容。
         return None
     process_runner.run(["git", "add", "--", *safe_paths], cwd=worktree_path)
-    checkpoint_message = (
-        f"{WIP_CHECKPOINT_PREFIX}{issue.number} checkpoint "
-        "(delivery gates not yet satisfied; not for merge)"
-    )
+    checkpoint_message = wip_checkpoint_subject(issue.number)
     process_runner.run(
         ["git", "commit", "--no-verify", "-m", checkpoint_message],
         cwd=worktree_path,
@@ -732,3 +730,18 @@ def commit_runner_authored_paths(
     validate_safe_changes(worktree_path, config, process_runner)
     _commit_with_autofix_recovery(worktree_path, commit_message, config, process_runner)
     return get_head_sha(worktree_path, process_runner)
+
+
+def wip_checkpoint_subject(issue_number: int) -> str:
+    """返回提交与续跑共用的任务检查点标题。
+
+    Args:
+        issue_number: 当前任务编号。
+
+    Returns:
+        明确标注不可合并的检查点标题。
+    """
+    return (
+        f"{WIP_CHECKPOINT_PREFIX}{issue_number} checkpoint "
+        "(delivery gates not yet satisfied; not for merge)"
+    )
