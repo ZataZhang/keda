@@ -35,7 +35,7 @@ from backend.engines.agent_runner.workflow_local_capabilities import (
 
 
 @dataclass(frozen=True)
-class _CompletionEvaluationRequest:
+class CompletionEvaluationRequest:
     """一组共享同一基线的证据读取参数。"""
 
     context: WorkflowExecutionContext
@@ -65,7 +65,7 @@ def run_completion_check(
     completion_checks = validate_completion_checks(context.node.parameters.get("checks"))
     baseline_ref, baseline_error = _validated_baseline(context)
     completion = _evaluate_completion_request(
-        _CompletionEvaluationRequest(
+        CompletionEvaluationRequest(
             context=context,
             process_runner=process_runner,
             github_client=github_client,
@@ -88,42 +88,24 @@ def run_completion_check(
     )
 
 
-def run_goal_completion(
-    context: WorkflowExecutionContext,
-    process_runner: IProcessRunner,
-    github_client: IGitHubClient | None,
-    baseline_ref: dict[str, object],
-) -> dict[str, object]:
-    """按 Goal 的声明产物和显式条件读取当前激活的真实证据。"""
-    from backend.core.use_cases.workflow_budget import workflow_goal
+def run_goal_completion(request: CompletionEvaluationRequest) -> dict[str, object]:
+    """用启动前已校验的条件和当前激活的原始基线核对 Goal。
 
-    goal = workflow_goal(context.node)
-    if goal is None:
-        raise ValueError("当前节点没有声明 Goal。")
-    if baseline_ref.get("producer_execution_id") != context.execution.execution_id:
+    Args:
+        request: 本轮证据读取请求。
+
+    Returns:
+        完成结论、逐项证据、缺口和基线。
+
+    Raises:
+        ValueError: 基线不属于当前激活。
+    """
+    if request.baseline_ref.get("producer_execution_id") != request.context.execution.execution_id:
         raise ValueError("Goal 基线不属于当前激活，拒绝推断起点。")
-    expected_output_checks = [
-        {
-            "id": f"expected-output-{output_index}",
-            "type": "file",
-            "path": output_path,
-            "rule": "changed_nonempty",
-        }
-        for output_index, output_path in enumerate(goal.expected_outputs, start=1)
-    ]
-    completion_checks = validate_completion_checks([*goal.checks, *expected_output_checks])
-    return _evaluate_completion_request(
-        _CompletionEvaluationRequest(
-            context=context,
-            process_runner=process_runner,
-            github_client=github_client,
-            completion_checks=completion_checks,
-            baseline_ref=baseline_ref,
-        )
-    )
+    return _evaluate_completion_request(request)
 
 
-def _evaluate_completion_request(request: _CompletionEvaluationRequest) -> dict[str, object]:
+def _evaluate_completion_request(request: CompletionEvaluationRequest) -> dict[str, object]:
     command_registry, command_registry_error = _load_command_registry(
         request.context.repository_root
     )

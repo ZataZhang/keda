@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from backend.core.shared.models.workflow import (
@@ -201,6 +202,12 @@ class IWorkflowRunStore(ABC):
         """严格记录一次真实能力调用开始及实际配置。"""
 
     @abstractmethod
+    def guard_operation_start(
+        self, execution_id: str, ownership_version: int
+    ) -> AbstractContextManager[None]:
+        """核对认领与节点状态，直到写入进程启动前阻止并发接管。"""
+
+    @abstractmethod
     def record_operation_intent(
         self,
         execution_id: str,
@@ -236,6 +243,8 @@ class IWorkflowRunStore(ABC):
         run_state: WorkflowRunState,
         current_commit: str | None = None,
         attempt_id: str | None = None,
+        *,
+        attempt_error: str | None = None,
     ) -> Sequence[WorkflowNodeExecution]:
         """原子结束当前激活、调用尝试、后续待办和最新提交身份。"""
 
@@ -252,6 +261,8 @@ class IWorkflowRunStore(ABC):
         reason: str,
         attempt_id: str | None = None,
         outputs: dict[str, object] | None = None,
+        *,
+        checkpoint: dict[str, object] | None = None,
     ) -> None:
         """原子记录未知节点结果、可选输出快照与关联尝试，等待显式对账。"""
 

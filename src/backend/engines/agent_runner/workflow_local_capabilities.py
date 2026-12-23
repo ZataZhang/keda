@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -188,13 +189,16 @@ def run_standalone_goal(
         record_goal_turn,
         workflow_goal,
     )
+    from backend.core.use_cases.workflow_completion import (
+        evaluate_completion,
+        validate_goal_completion_checks,
+    )
     from backend.engines.agent_runner.workflow_completion_capabilities import (
+        CompletionEvaluationRequest,
         run_goal_completion,
     )
 
-    goal = workflow_goal(context.node)
-    if goal is None:
-        raise ValueError("Goal 执行器收到未声明 goal 的节点。")
+    completion_checks = validate_goal_completion_checks(workflow_goal(context.node))
     checkpoint_root = dict(getattr(getattr(context, "execution", None), "checkpoint", None) or {})
     budget_checkpoint = checkpoint_root.get("goal_budget")
     budget_context = GoalBudgetContext(
@@ -208,12 +212,9 @@ def run_standalone_goal(
         budget_checkpoint = initialize_goal_checkpoint(budget_context)
     baseline_ref = checkpoint_root.get("baseline_ref")
     if not isinstance(baseline_ref, dict):
-        checked_file_paths = tuple(
-            str(check["path"])
-            for check in goal.checks
-            if check.get("type") == "file" and isinstance(check.get("path"), str)
+        baseline_paths = dict.fromkeys(
+            check.path for check in completion_checks if check.type == "file" and check.path
         )
-        baseline_paths = tuple(dict.fromkeys((*goal.expected_outputs, *checked_file_paths)))
         expected_artifact_paths = tuple(
             (output_path, context.repository_root / output_path) for output_path in baseline_paths
         )
@@ -227,18 +228,31 @@ def run_standalone_goal(
         dependencies,
         resume_session_id=resume_session_id if isinstance(resume_session_id, str) else None,
     )
-    response_text = extract_agent_response_text(agent_result)
-    completion = run_goal_completion(
-        context,
-        dependencies.process_runner,
-        dependencies.github_client,
-        baseline_ref,
-    )
-    invocation_usage = workflow_usage_output(agent_result)["invocation_usage"]
-    if isinstance(invocation_usage, dict):
-        invocation_usage = dict(invocation_usage)
-        invocation_usage["source"] = "goal"
-        invocation_usage["measurement"] = "cumulative" if agent_result.session_id else "delta"
+    # 进程已返回，先保留可核实的用量。后处理异常不能落入通用重试。
+    invocation_usage = None
+    response_text = ""
+    attempt_error = None
+    try:
+        reported_usage = workflow_usage_output(agent_result)["invocation_usage"]
+        if isinstance(reported_usage, dict):
+            invocation_usage = {
+                **reported_usage,
+                "source": "goal",
+                "measurement": "cumulative" if agent_result.session_id else "delta",
+            }
+        response_text = extract_agent_response_text(agent_result)
+        completion = run_goal_completion(
+            CompletionEvaluationRequest(
+                context=context,
+                process_runner=dependencies.process_runner,
+                github_client=dependencies.github_client,
+                completion_checks=completion_checks,
+                baseline_ref=baseline_ref,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - 已调用的轮次必须落账，证据未知时禁止重放。
+        attempt_error = f"Goal 调用后处理异常（{type(exc).__name__}），请核对本轮结果。"
+        completion = evaluate_completion(completion_checks, (), baseline_ref=baseline_ref)
     decision = record_goal_turn(
         budget_context,
         budget_checkpoint,
@@ -261,12 +275,31 @@ def run_standalone_goal(
         "failed": bool(decision.stop_reasons),
         "needs_human": completion["verdict"] == "blocked",
     }
+    # 进程失败也已消耗一轮。先落入同一套预算判定，成功标记不能掩盖退出码。
+    if agent_result.return_code != 0:
+        attempt_error = (
+            f"Agent {effective_agent_config['agent']} 返回退出码 {agent_result.return_code}。"
+        ) + (attempt_error or "")
+    if attempt_error:
+        outputs.update(success=False, ready=False, failed=True, error_summary=attempt_error)
     if decision.needs_reconciliation or completion["verdict"] == "unknown":
         return WorkflowExecutionOutcome(
             result="unknown",
             outputs=outputs,
             state="unknown",
             checkpoint=checkpoint_root,
+            attempt_error=attempt_error,
+        )
+    if attempt_error and (
+        decision.stop_reasons
+        or context.failed_attempts >= context.node.retry_budget
+        or completion["verdict"] != "incomplete"
+    ):
+        return WorkflowExecutionOutcome(
+            result="failed",
+            outputs=outputs,
+            checkpoint=checkpoint_root,
+            attempt_error=attempt_error,
         )
     if completion["verdict"] == "blocked":
         return WorkflowExecutionOutcome(
@@ -295,6 +328,7 @@ def run_standalone_goal(
         checkpoint=checkpoint_root,
         resume_after=datetime.now(timezone.utc).isoformat(),
         deadline=str(decision.checkpoint["deadline"]),
+        attempt_error=attempt_error,
     )
 
 
@@ -310,6 +344,7 @@ def _invoke_standalone_agent(
     prompt_text = build_workflow_agent_prompt(context, role_name)
     goal_invocation_options = (
         {
+            "single_attempt": True,
             "resume_session_id": resume_session_id,
             "session_phase": f"workflow_{context.node.id}",
         }
@@ -329,7 +364,7 @@ def _invoke_standalone_agent(
         invocation_phase=PHASE_UNSPECIFIED,
         **goal_invocation_options,
     )
-    if agent_result.return_code != 0:
+    if agent_result.return_code != 0 and not dependencies.goal_mode:
         raise RuntimeError(f"Agent {agent_name} 返回退出码 {agent_result.return_code}。")
     return agent_result
 
@@ -550,7 +585,12 @@ def prepare_local_command(
         env_allowlist=tuple(env_allowlist),
         operation_id=operation_id,
     )
-    baseline_ref = capture_command_baseline(context, process_runner, expected_artifact_paths)
+    if isinstance(existing_operation, dict):
+        # 恢复时现场可能已经包含交付物。缺失旧基线时下游只能报告未知。
+        original_baseline = existing_operation.get("baseline_ref")
+        baseline_ref = original_baseline if isinstance(original_baseline, dict) else {}
+    else:
+        baseline_ref = capture_command_baseline(context, process_runner, expected_artifact_paths)
     intent_checkpoint = None
     if reconcile_argv is not None and existing_operation is None:
         intent_checkpoint = {
@@ -612,12 +652,12 @@ def _assert_original_writer_quiescent(
     state_path = _operation_writer_state_path(context.repository_root, command_spec.operation_id)
     try:
         identity = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise WorkflowOutcomeUnknownError("旧写入缺少可核对的进程身份，禁止自动重放。") from exc
-    writer_pid = identity.get("pid")
+    writer_pid = identity.get("pid") if isinstance(identity, dict) else None
     if (
-        identity.get("operation_id") != command_spec.operation_id
-        or not isinstance(writer_pid, int)
+        not isinstance(writer_pid, int)
+        or identity.get("operation_id") != command_spec.operation_id
         or isinstance(writer_pid, bool)
         or writer_pid <= 1
         or identity.get("host") != socket.gethostname()
@@ -631,7 +671,7 @@ def _assert_original_writer_quiescent(
         return
     except PermissionError:
         pass
-    except OSError as exc:
+    except (OSError, OverflowError) as exc:
         raise WorkflowOutcomeUnknownError(f"旧写入进程组状态读取失败，禁止自动重放：{exc}") from exc
     raise WorkflowOutcomeUnknownError("旧写入进程组仍存活，禁止自动重放。")
 
@@ -645,27 +685,55 @@ def _execute_local_command(
     operation = (getattr(getattr(context, "execution", None), "checkpoint", None) or {}).get(
         "operation"
     )
-    if isinstance(operation, dict) and operation.get("status") == "in_flight":
+    recovering = isinstance(operation, dict) and operation.get("status") == "in_flight"
+    if recovering:
         receipt = _read_operation_receipt(context, process_runner, command_spec)
+        if receipt["status"] == "missing":
+            _assert_original_writer_quiescent(context, command_spec)
+            # 首次查询取样后，旧进程仍可能写完再退出。只使用静止后的回执决定补写。
+            receipt = _read_operation_receipt(context, process_runner, command_spec)
         if receipt["status"] == "committed":
             return _committed_operation_outcome(command_spec, baseline_ref, receipt)
-        _assert_original_writer_quiescent(context, command_spec)
     try:
-        command_result = process_runner.run(
-            command_spec.argv,
-            cwd=command_spec.command_cwd,
-            check=False,
-            timeout=command_spec.timeout_seconds,
-            capture_output=True,
-            label=f"workflow:{context.node.id}",
-            env_profile=WORKFLOW_CHILD_ENV_PROFILE,
-            env_allow_extra=command_spec.env_allowlist,
-            on_spawn=(
-                (lambda writer_pid: _record_writer_identity(context, command_spec, writer_pid))
-                if command_spec.reconcile_argv is not None
-                else None
-            ),
-        )
+        with ExitStack() as launch:
+            if command_spec.reconcile_argv is not None:
+                # 只在启动窗口与人工取消互斥，不能跨回执查询或整个命令持有写锁。
+                if context.guard_operation_start is None:
+                    raise WorkflowOutcomeUnknownError("缺少运行认领，禁止启动写入。")
+                try:
+                    launch.enter_context(
+                        context.guard_operation_start(
+                            context.execution.execution_id, context.ownership_version
+                        )
+                    )
+                except RuntimeError as exc:
+                    raise WorkflowOutcomeUnknownError(str(exc)) from exc
+                if recovering:
+                    # 补写启动到 on_spawn 落盘之间若再次中断，不能沿用上一进程的静止证明。
+                    try:
+                        _operation_writer_state_path(
+                            context.repository_root, command_spec.operation_id
+                        ).unlink()
+                    except OSError as exc:
+                        raise WorkflowOutcomeUnknownError(
+                            "无法撤销旧写入身份，禁止自动重放。"
+                        ) from exc
+
+            def on_spawn(writer_pid: int) -> None:
+                launch.close()
+                _record_writer_identity(context, command_spec, writer_pid)
+
+            command_result = process_runner.run(
+                command_spec.argv,
+                cwd=command_spec.command_cwd,
+                check=False,
+                timeout=command_spec.timeout_seconds,
+                capture_output=True,
+                label=f"workflow:{context.node.id}",
+                env_profile=WORKFLOW_CHILD_ENV_PROFILE,
+                env_allow_extra=command_spec.env_allowlist,
+                on_spawn=on_spawn if command_spec.reconcile_argv is not None else None,
+            )
     except subprocess.TimeoutExpired as exc:
         if command_spec.reconcile_argv is not None:
             receipt = _read_operation_receipt(context, process_runner, command_spec)
