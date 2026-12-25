@@ -101,9 +101,20 @@ class WorkflowControlMixin:
             if request.action is WorkflowControlAction.CANCEL:
                 pass
             elif request.action in {WorkflowControlAction.RESUME, WorkflowControlAction.FORK}:
-                if execution_row["state"] != WorkflowNodeState.WAITING.value or previous_action != (
+                paused_parent = previous_action == (
                     WorkflowControlAction.PAUSE.value,
                     WorkflowControlStatus.APPLIED.value,
+                )
+                forked_parent = (
+                    request.action is WorkflowControlAction.RESUME
+                    and previous_action
+                    == (
+                        WorkflowControlAction.FORK.value,
+                        WorkflowControlStatus.APPLIED.value,
+                    )
+                )
+                if execution_row["state"] != WorkflowNodeState.WAITING.value or not (
+                    paused_parent or forked_parent
                 ):
                     raise WorkflowControlConflictError("只能从已确认暂停的等待点恢复或分叉。")
             else:

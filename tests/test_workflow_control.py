@@ -170,6 +170,65 @@ def test_pause_gate_requires_explicit_resume(tmp_path: Path) -> None:
     assert store.claim_next_execution(run.run_id, force_waiting=True) is not None
 
 
+def test_applied_fork_does_not_block_resume_of_paused_parent(tmp_path: Path) -> None:
+    store, run, execution, attempt = _active_execution(tmp_path)
+    pause = _request(execution, attempt.attempt_id, action="pause", message=None)
+    pause_registration = store.register_workflow_control(
+        pause, run_id=run.run_id, repository_id=run.repository_id
+    )
+    store.complete_workflow_control(
+        pause_registration.receipt.receipt_id, status="applied", detail="轮次已停止。"
+    )
+    waiting_until = datetime.now(timezone.utc) + timedelta(days=1)
+    store.save_waiting_checkpoint(
+        WorkflowWaitingCheckpoint(
+            execution_id=execution.execution_id,
+            checkpoint={"goal_budget": {"deadline": waiting_until.isoformat()}},
+            resume_after=waiting_until.isoformat(),
+            deadline=waiting_until.isoformat(),
+            result="waiting",
+            outputs={},
+            attempt_id=attempt.attempt_id,
+            attempt_state="failed",
+            error_summary="人工暂停",
+        )
+    )
+    fork = _request(
+        execution,
+        attempt.attempt_id,
+        action="fork",
+        request_id="fork-1",
+        version=pause_registration.receipt.receipt_id,
+        message=None,
+    )
+    fork_registration = store.register_workflow_control(
+        fork, run_id=run.run_id, repository_id=run.repository_id
+    )
+    store.complete_workflow_control(
+        fork_registration.receipt.receipt_id,
+        status="applied",
+        detail="已创建子会话。",
+        child_thread_id="thread-child",
+    )
+    resume = _request(
+        execution,
+        attempt.attempt_id,
+        action="resume",
+        request_id="resume-after-fork",
+        version=fork_registration.receipt.receipt_id,
+        message=None,
+    )
+
+    resume_registration = store.register_workflow_control(
+        resume, run_id=run.run_id, repository_id=run.repository_id
+    )
+    store.complete_workflow_control(
+        resume_registration.receipt.receipt_id, status="applied", detail="已恢复父会话。"
+    )
+
+    assert store.claim_next_execution(run.run_id, force_waiting=True) is not None
+
+
 def test_service_rejection_unknown_and_resume_callback(tmp_path: Path) -> None:
     store, run, execution, attempt = _active_execution(tmp_path)
     executor = Mock()
