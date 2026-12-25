@@ -6,19 +6,24 @@ import json
 from pathlib import Path
 from typing import Any
 
-from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.api import cli as _cli
 from backend.api.cli_console import console
 from backend.api.cli_exit_codes import ExitCode
 from backend.api.cli_output import CliError, emit
-from backend.api.cli_parsed_context import ParsedCommandContext
 from backend.api.cli_parsed_commands.workflow_output import (
     render_workflow_run_result,
     workflow_run_payload,
 )
+from backend.api.cli_parsed_context import ParsedCommandContext
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.models.workflow import WorkflowDefinition, WorkflowEdge, WorkflowNode
 from backend.core.use_cases.agent_runner_factory import (
     create_workflow_definition_service,
+)
+from backend.core.use_cases.workflow_control import (
+    WorkflowControlConflictError,
+    WorkflowControlRequest,
+    WorkflowControlStatus,
 )
 from backend.core.use_cases.workflow_definitions import (
     AddWorkflowNodeRequest,
@@ -74,6 +79,8 @@ def run_workflow_command(ctx: ParsedCommandContext) -> int:
             if workflow_run is None:
                 raise FileNotFoundError(f"找不到工作流运行：{ctx.parsed.run_id}。")
             payload = workflow_run_payload(run_store, workflow_run)
+        elif action == "control":
+            payload = _control_standalone_workflow_run(ctx, repository_contexts[0])
         elif action == "cancel":
             run_store = _workflow_run_store()
             workflow_run = run_store.get_run(ctx.parsed.run_id)
@@ -170,6 +177,8 @@ def run_workflow_command(ctx: ParsedCommandContext) -> int:
         raise CliError(str(exc), code=ExitCode.NOT_FOUND) from exc
     except FileExistsError as exc:
         raise CliError(str(exc), code=ExitCode.CONFLICT) from exc
+    except WorkflowControlConflictError as exc:
+        raise CliError(str(exc), code=ExitCode.CONFLICT) from exc
     except WorkflowRevisionConflict as exc:
         raise CliError(
             str(exc),
@@ -185,6 +194,16 @@ def run_workflow_command(ctx: ParsedCommandContext) -> int:
         fmt=ctx.output_format,
         human_renderer=lambda: _render_human_workflow_result(action, payload),
     )
+    if action == "control":
+        control_status = payload["receipt"]["status"]
+        if control_status == WorkflowControlStatus.APPLIED.value:
+            return int(ExitCode.SUCCESS)
+        if control_status in {
+            WorkflowControlStatus.REQUESTED.value,
+            WorkflowControlStatus.REJECTED.value,
+        }:
+            return int(ExitCode.CONFLICT)
+        return int(ExitCode.GENERAL)
     if action == "resume":
         resumed_state = payload["run"]["state"]
         if resumed_state == "succeeded":
@@ -223,6 +242,7 @@ def _start_standalone_workflow_run(
         trigger_inputs = json.loads(raw_input)
     if not isinstance(trigger_inputs, dict):
         raise ValueError("workflow --input 必须是 JSON 对象或 @JSON 文件。")
+    from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
     from backend.core.use_cases.agent_runner_factory import (
         WorkflowRuntimeContext,
         create_content_generator,
@@ -230,9 +250,6 @@ def _start_standalone_workflow_run(
         create_workflow_definition_service,
         create_workflow_execution_service,
     )
-
-    from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
-
     from backend.core.use_cases.workflow_completion import definition_uses_issue_checks
 
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
@@ -274,38 +291,22 @@ def _start_standalone_workflow_run(
     return workflow_run_payload(_workflow_run_store(), workflow_run)
 
 
-def _respond_to_standalone_workflow_run(
-    ctx: ParsedCommandContext, repository_contexts: list[Any]
-) -> dict[str, Any]:
-    """提交人工响应，并在相同仓库配置下继续推进运行。"""
-    run_store = _workflow_run_store()
-    workflow_run = run_store.get_run(ctx.parsed.run_id)
-    if workflow_run is None:
-        raise FileNotFoundError(f"找不到工作流运行：{ctx.parsed.run_id}。")
-    matching_context = next(
-        (
-            repository_context
-            for repository_context in repository_contexts
-            if repository_context.repo_id == workflow_run.repository_id
-        ),
-        None,
-    )
-    if matching_context is None:
-        raise ValueError("所选仓库与该工作流运行的所属仓库不一致。")
+def _runtime_context_for_workflow_run(
+    ctx: ParsedCommandContext, repository_context: Any, workflow_run: Any
+) -> Any:
+    """按运行所属仓库构造执行、控制和人工响应共用的运行时。"""
+    from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
     from backend.core.use_cases.agent_runner_factory import (
         WorkflowRuntimeContext,
         create_content_generator,
         create_runner_recovery_store,
-        create_workflow_execution_service,
     )
 
-    from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
-
-    runtime_config = _with_lifecycle_reload(matching_context, ctx).config
+    runtime_config = _with_lifecycle_reload(repository_context, ctx).config
     github_client = None
     issue = None
     if workflow_run.issue_number is not None:
-        github_client = ctx.github_client_factory(matching_context.repo_path)
+        github_client = ctx.github_client_factory(repository_context.repo_path)
         issue = github_client.get_issue(workflow_run.issue_number)
         if is_human_controlled(issue.labels):
             raise CliError("Issue 已由人工接管，请先交还 Keda。", code=ExitCode.USAGE)
@@ -313,10 +314,10 @@ def _respond_to_standalone_workflow_run(
         from backend.core.use_cases.workflow_completion import definition_uses_issue_checks
 
         if definition_uses_issue_checks(workflow_run.frozen_definition):
-            github_client = ctx.github_client_factory(matching_context.repo_path)
-    runtime_context = WorkflowRuntimeContext(
-        repository_id=matching_context.repo_id,
-        repository_root=matching_context.repo_path,
+            github_client = ctx.github_client_factory(repository_context.repo_path)
+    return WorkflowRuntimeContext(
+        repository_id=repository_context.repo_id,
+        repository_root=repository_context.repo_path,
         config=runtime_config,
         issue=issue,
         github_client=github_client,
@@ -324,14 +325,64 @@ def _respond_to_standalone_workflow_run(
         recovery_store=create_runner_recovery_store(),
         content_generator=create_content_generator(ctx.process_runner, config=runtime_config),
     )
-    execution_service = create_workflow_execution_service(runtime_context)
-    updated_run = execution_service.submit_human_review(
+
+
+def _matching_workflow_run(ctx: ParsedCommandContext, repository_context: Any) -> Any:
+    """读取目标运行并核对当前仓库归属。"""
+    workflow_run = _workflow_run_store().get_run(ctx.parsed.run_id)
+    if workflow_run is None:
+        raise FileNotFoundError(f"找不到工作流运行：{ctx.parsed.run_id}。")
+    if workflow_run.repository_id != repository_context.repo_id:
+        raise WorkflowControlConflictError("所选仓库与该工作流运行的所属仓库不一致。")
+    return workflow_run
+
+
+def _respond_to_standalone_workflow_run(
+    ctx: ParsedCommandContext, repository_contexts: list[Any]
+) -> dict[str, Any]:
+    """提交人工响应，并在相同仓库配置下继续推进运行。"""
+    workflow_run = _matching_workflow_run(ctx, repository_contexts[0])
+    runtime_context = _runtime_context_for_workflow_run(ctx, repository_contexts[0], workflow_run)
+    from backend.core.use_cases.agent_runner_factory import create_workflow_execution_service
+
+    updated_run = create_workflow_execution_service(runtime_context).submit_human_review(
         workflow_run.run_id,
-        matching_context.repo_path,
+        runtime_context.repository_root,
         decision=ctx.parsed.decision,
         feedback=ctx.parsed.feedback,
     )
-    return workflow_run_payload(run_store, updated_run)
+    return workflow_run_payload(_workflow_run_store(), updated_run)
+
+
+def _control_standalone_workflow_run(
+    ctx: ParsedCommandContext, repository_context: Any
+) -> dict[str, Any]:
+    """通过同一 Core 用例投递控制并回读运行和真实回执。"""
+    workflow_run = _matching_workflow_run(ctx, repository_context)
+    runtime_context = _runtime_context_for_workflow_run(ctx, repository_context, workflow_run)
+    from backend.core.use_cases.agent_runner_factory import create_workflow_control_service
+
+    receipt = create_workflow_control_service(runtime_context).execute(
+        WorkflowControlRequest(
+            action=ctx.parsed.action,
+            execution_id=ctx.parsed.execution_id,
+            attempt_id=ctx.parsed.attempt_id,
+            expected_state_version=ctx.parsed.expected_state_version,
+            request_id=ctx.parsed.request_id,
+            operator=ctx.parsed.operator,
+            message=ctx.parsed.message,
+        ),
+        run_id=workflow_run.run_id,
+    )
+    run_store = _workflow_run_store()
+    return {
+        **workflow_run_payload(run_store, run_store.get_run(workflow_run.run_id)),
+        "receipt": receipt.model_dump(mode="json"),
+        "controls": [
+            control.model_dump(mode="json")
+            for control in run_store.list_workflow_controls(workflow_run.run_id)
+        ],
+    }
 
 
 def _load_workflow_node(spec_path: Path) -> WorkflowNode:
@@ -433,6 +484,15 @@ def _render_human_workflow_result(action: str, payload: Any) -> None:
                 f"{definition['id']}  revision={definition['revision']}  "
                 f"source={workflow_row['source']}  nodes={len(definition['nodes'])}"
             )
+        return
+    if action == "control":
+        receipt = payload["receipt"]
+        console.print(
+            f"Control {receipt['action']} · status={receipt['status']} · "
+            f"request={receipt['request_id']} · state_version={receipt['state_version']}"
+        )
+        console.print(receipt["detail"])
+        render_workflow_run_result(payload)
         return
     if action in {"resume", "run", "run-show", "cancel", "respond"}:
         render_workflow_run_result(payload)

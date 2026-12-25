@@ -12,8 +12,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from backend.core.shared.models.workflow import WorkflowCapability
 
+from backend.core.shared.models.workflow import WorkflowCapability
+from backend.core.use_cases.workflow_control import WorkflowControlService
+from backend.core.use_cases.workflow_definitions import WorkflowDefinitionService
+from backend.core.use_cases.workflow_execution import (
+    IWorkflowCapabilityExecutor,
+    WorkflowExecutionService,
+)
 from backend.engines.agent_runner.factories import (
     RecoveryStorageError,
     open_read_only_console_store,
@@ -24,8 +30,6 @@ from backend.engines.agent_runner.factory import (
     collect_repository_own_presets,
     create_backlog_store,
     create_console_store,
-    create_runner_recovery_store,
-    create_workflow_run_store,
     create_content_generator,
     create_event_sink,
     create_foreground_session_launcher,
@@ -42,7 +46,9 @@ from backend.engines.agent_runner.factory import (
     create_registry_editor,
     create_repl_command_executor,
     create_repository_autopilot_settings_editor,
+    create_runner_recovery_store,
     create_transcript_runner,
+    create_workflow_run_store,
     daily_log_path,
     ensure_standard_executable_path,
     find_repository_match_for_path,
@@ -60,41 +66,37 @@ from backend.engines.agent_runner.factory import (
     resolve_repository_targets_with_diagnostics,
     write_deliberation_outputs,
 )
-from backend.engines.agent_runner.workflow_capabilities import workflow_capability_catalog
-from backend.engines.agent_runner.workflow_capability_executors import (
-    WorkflowRuntimeContext,
-    create_workflow_capability_executors,
-)
 from backend.engines.agent_runner.hosted_console_composition import (
     build_hosted_console_service,
     create_hosted_console_service,
     hosted_console_enabled,
     issue_hosted_bootstrap_code,
 )
-from backend.core.use_cases.workflow_definitions import WorkflowDefinitionService
-from backend.core.use_cases.workflow_execution import (
-    WorkflowExecutionService,
-    IWorkflowCapabilityExecutor,
+from backend.engines.agent_runner.workflow_capabilities import workflow_capability_catalog
+from backend.engines.agent_runner.workflow_capability_executors import (
+    WorkflowRuntimeContext,
+    create_workflow_capability_executors,
 )
-from backend.infrastructure.config.workflow_definitions import (
-    DELIVERY_STEP_NAMES,
-    JsonWorkflowDefinitionRepository,
-    load_delivery_steps,
-)
+from backend.engines.agent_runner.workflow_goal import WorkflowGoalControlAdapter
 from backend.infrastructure import agent_usage_rules
-from backend.infrastructure.agent_usage_runtime import run_with_usage
 from backend.infrastructure.agent_session_content import (
     SessionWindow,
     read_kimi_usage,
     read_visible_turn,
 )
+from backend.infrastructure.agent_usage_runtime import run_with_usage
+from backend.infrastructure.config.workflow_definitions import (
+    DELIVERY_STEP_NAMES,
+    JsonWorkflowDefinitionRepository,
+    load_delivery_steps,
+)
+from backend.infrastructure.github_etag_probe import probe_github_etag
 from backend.infrastructure.invocation_content_sidecar import (
     InvocationSidecarContent,
     read_invocation_sidecar,
     resolve_sidecar_root,
     write_invocation_sidecar,
 )
-from backend.infrastructure.github_etag_probe import probe_github_etag
 
 
 def create_workflow_definition_service() -> WorkflowDefinitionService:
@@ -114,8 +116,8 @@ def create_workflow_execution_service(
 ) -> WorkflowExecutionService:
     """装配使用现有 Agent、工具和持久账本的节点调度器。"""
     from backend.core.use_cases.delivery_supervision import (
-        DeliverySupervision,
         SUPERVISION_CAPABILITY,
+        DeliverySupervision,
     )
 
     return create_workflow_engine(
@@ -124,6 +126,23 @@ def create_workflow_execution_service(
             **create_workflow_capability_executors(runtime),
             SUPERVISION_CAPABILITY.id: DeliverySupervision(runtime),
         },
+    )
+
+
+def create_workflow_control_service(runtime: WorkflowRuntimeContext) -> WorkflowControlService:
+    """装配与节点执行器共用存储和恢复入口的会话控制用例。"""
+    execution_service = create_workflow_execution_service(runtime)
+    return WorkflowControlService(
+        create_workflow_run_store(),
+        WorkflowGoalControlAdapter(runtime),
+        repository_id=runtime.repository_id,
+        resume=lambda run_id: execution_service.process_run(
+            run_id,
+            runtime.repository_root,
+            force_waiting=True,
+            explicit_resume=True,
+            fail_if_claimed=True,
+        ),
     )
 
 
@@ -167,6 +186,7 @@ __all__ = [
     "DELIVERY_STEP_NAMES",
     "load_delivery_steps",
     "create_workflow_execution_service",
+    "create_workflow_control_service",
     "create_workflow_engine",
     "create_workflow_run_store",
     "create_content_generator",

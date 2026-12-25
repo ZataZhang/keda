@@ -22,6 +22,10 @@ def workflow_run_payload(
             attempt.model_dump(mode="json")
             for attempt in run_store.list_attempts(workflow_run.run_id)
         ],
+        "controls": [
+            control.model_dump(mode="json")
+            for control in run_store.list_workflow_controls(workflow_run.run_id)
+        ],
     }
 
 

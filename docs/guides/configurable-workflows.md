@@ -338,3 +338,10 @@ kc workflow resume --run <run-id> --repo . --json
 内容节点按生成目标读取 `generated_content.issue_from_prompt`、`issue_from_prd`、`prd_from_issue` 或 `draft_pr` 的 Agent、模板、超时和回退设置。
 
 发布自定义 Draft PR 时，可把生成节点的 `pr_content` 绑定到 `runner.publish_pr` 的 `pr_content` 输入，以沿用生成的标题和正文。`runner.publish_pr` 是纯工具节点：它执行 Git 推送、锚点补全与幂等创建或复用 PR，不会调用内容生成 Agent。未传入上游内容时，它优先读取 `.kedacode/draft-pr-summary.md`；该摘要缺失或为空时沿用确定性回退正文。需要额外润色时，在发布节点前显式串联一个 `agent.lifecycle` 内容生成节点。
+
+### Agent 会话控制
+
+先用 `kc workflow run-show RUN_ID --json` 核对执行、尝试和控制回执。只对目标尝试发送
+`kc workflow control RUN_ID --action pause --execution EXECUTION_ID --attempt ATTEMPT_ID --expected-state-version VERSION --request-id REQUEST_ID`。
+支持的动作包括 steer、pause、resume、interrupt、cancel 和 fork。用 `--message` 传递指导内容。
+相同请求重试沿用原请求 ID。遇到冲突或结果未知时先回读状态，禁止把请求自动转发到新一轮。

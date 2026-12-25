@@ -163,6 +163,7 @@ class IProcessRunner(ABC):
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
         on_spawn: Callable[[int], None] | None = None,
+        session_observer: Callable[[str], None] | None = None,
     ) -> CommandResult:
         # jscpd:ignore-end
         """运行一条命令并捕获其结果。

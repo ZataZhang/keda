@@ -19,10 +19,6 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from backend.core.shared.models.browser_session import BROWSER_GUIDANCE
-from backend.core.use_cases.invocation_node import current_node, runner_step, workflow_node
-from backend.core.use_cases.browser_runtime_composition import browser_host_session
-
 from backend.core.shared.interfaces.agent_runner import (
     AGENT_SESSION_ID_ATTR_NAME,
     IGitHubClient,
@@ -41,6 +37,7 @@ from backend.core.shared.models.agent_spec import (
     AGENT_PROFILE_RUN,
     PROMPT_DELIVERY_STDIN,
 )
+from backend.core.shared.models.browser_session import BROWSER_GUIDANCE
 from backend.core.use_cases.agent_invocation import (
     AgentInvocation,
     UnknownAgentError,
@@ -54,25 +51,40 @@ from backend.core.use_cases.agent_invocation_tracing import (
     PHASE_STALL_DIAGNOSIS,
     PHASE_UNSPECIFIED,
     RETRY_REASON_RESUME_NOT_STARTED,
-    RETRY_REASON_TIMEOUT_RESUME as RETRY_REASON_TIMEOUT_RESUME,
-    RETRY_REASON_TRANSIENT as RETRY_REASON_TRANSIENT,
     InvocationStartRequest,
     active_invocation_trace_context,
     finish_invocation,
     link_next_invocation,
     start_invocation,
 )
+from backend.core.use_cases.agent_invocation_tracing import (
+    RETRY_REASON_TIMEOUT_RESUME as RETRY_REASON_TIMEOUT_RESUME,
+)
+from backend.core.use_cases.agent_invocation_tracing import (
+    RETRY_REASON_TRANSIENT as RETRY_REASON_TRANSIENT,
+)
 from backend.core.use_cases.agent_model_selection import (
     drop_model_selection_for_agent as drop_model_selection_for_agent,
-    resolve_implementation_model_selection,
 )
+from backend.core.use_cases.agent_model_selection import resolve_implementation_model_selection
 from backend.core.use_cases.agent_response_text import extract_agent_response_text
+from backend.core.use_cases.agent_runner_agent_selection import (
+    REPAIR_AGENT_EXECUTOR,
+    REPAIR_AGENT_SELF,
+    choose_agent,
+    repair_agent_is_self,
+    resolve_agent_fallback_candidate_specs,
+    resolve_repair_agent,
+    resolve_reviewer_agent,
+    resolve_supervisor_agent,
+)
 from backend.core.use_cases.agent_runner_attempt import (
     AttemptPhaseTimer,
     _append_attempt_and_notify,
     _make_attempt_result,
     wait_before_recovery_attempt,
 )
+from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_commit import (
     EmptyCommitRequestError,
     checkpoint_uncommitted_progress,
@@ -95,8 +107,8 @@ from backend.core.use_cases.agent_runner_failure import (
     format_minimal_failure_comment,
     format_publish_failure_comment,
     format_recovery_failure_summary,
-    is_transient_failure as is_transient_failure,
 )
+from backend.core.use_cases.agent_runner_failure import is_transient_failure as is_transient_failure
 from backend.core.use_cases.agent_runner_feedback import (
     PrdDeliveryError,
     VerificationFailedError,
@@ -116,7 +128,6 @@ from backend.core.use_cases.agent_runner_feedback import (
     resolve_prd_archive_path,
     truncate_recovery_output,
 )
-from backend.core.use_cases.agent_runner_prompt_handoffs import no_change_closeout_rules
 from backend.core.use_cases.agent_runner_git import (
     get_active_rebase_target,
     get_current_branch,
@@ -128,20 +139,25 @@ from backend.core.use_cases.agent_runner_git import (
     list_stageable_paths,
     run_verification,
 )
-from backend.core.use_cases.loop_memory import active_loop_memory_view
 from backend.core.use_cases.agent_runner_memory import _resolve_memory_stores
+from backend.core.use_cases.agent_runner_prompt_handoffs import no_change_closeout_rules
 from backend.core.use_cases.agent_runner_publish import (
     publish_changes,
     run_preflight_checks,
     validate_publish_remote,
     validate_safe_changes,
 )
+from backend.core.use_cases.agent_runner_resilient_invocation import (
+    run_agent_with_prompt_resilient as run_agent_with_prompt_resilient,
+)
 from backend.core.use_cases.agent_runner_session_handoff import ImplementationHandoff
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
-    consume_agent_timeout_resume_attempt as consume_agent_timeout_resume_attempt,
     load_agent_session_record,
     save_agent_session_record,
+)
+from backend.core.use_cases.agent_runner_session_store import (
+    consume_agent_timeout_resume_attempt as consume_agent_timeout_resume_attempt,
 )
 from backend.core.use_cases.agent_runner_stall_supervision import (
     StallDiagnosisRequest,
@@ -149,8 +165,6 @@ from backend.core.use_cases.agent_runner_stall_supervision import (
     build_supervision_attempt_key,
     supervised_agent_invocation,
 )
-from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
-from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_validation import (
     build_validation_prompt_line,
     resolve_issue_evidence_relpath,
@@ -164,21 +178,10 @@ from backend.core.use_cases.agent_runner_worktree_create import (
     create_or_reuse_worktree,
     format_command,
 )
-
-from backend.core.use_cases.agent_runner_agent_selection import (
-    REPAIR_AGENT_EXECUTOR,
-    REPAIR_AGENT_SELF,
-    choose_agent,
-    repair_agent_is_self,
-    resolve_agent_fallback_candidate_specs,
-    resolve_repair_agent,
-    resolve_reviewer_agent,
-    resolve_supervisor_agent,
-)
-
-from backend.core.use_cases.agent_runner_resilient_invocation import (
-    run_agent_with_prompt_resilient as run_agent_with_prompt_resilient,
-)
+from backend.core.use_cases.browser_runtime_composition import browser_host_session
+from backend.core.use_cases.coordination_heartbeat import active_coordination_heartbeat
+from backend.core.use_cases.invocation_node import current_node, runner_step, workflow_node
+from backend.core.use_cases.loop_memory import active_loop_memory_view
 
 _logger = logging.getLogger(__name__)
 
@@ -477,6 +480,7 @@ def run_agent_with_prompt(
     timeout_resume: bool = False,
     require_same_session: bool = False,
     single_attempt: bool = False,
+    session_observer: Callable[[str], None] | None = None,
 ) -> CommandResult:
     """Run an agent with a prepared prompt.
 
@@ -503,6 +507,7 @@ def run_agent_with_prompt(
             ``InterruptedError``；默认 ``None`` 时 run_kwargs 与本参数之前一致。
         output_sink: 可选的可读进度接收方；机器输出入口用它把进度与 stdout 分开。
         single_attempt: 由上层逐次计量时，返回非零退出的完整结果，禁止在本轮内另起进程。
+        session_observer: 执行器首次报告会话身份时调用的旁路回调。
         timeout_resume: 超时续传时仅向原会话发送简短指令，新会话仍收到完整任务。
         require_same_session: 仅允许指定会话接收增量指令，禁止回退到新会话。
         session_phase: 可选持久会话作用域；调用观测仍使用 ``invocation_phase``。
@@ -750,6 +755,8 @@ def run_agent_with_prompt(
             run_kwargs["cancel_check"] = cancel_check
         if output_sink is not None:
             run_kwargs["output_sink"] = output_sink
+        if session_observer is not None:
+            run_kwargs["session_observer"] = session_observer
         if attempt_invocation.prompt_delivery == PROMPT_DELIVERY_STDIN:
             run_kwargs["input_text"] = attempt_prompt
         # 监督上下文每次进入都新建：attempt_key 唯一到"这一次真实进程调用"，

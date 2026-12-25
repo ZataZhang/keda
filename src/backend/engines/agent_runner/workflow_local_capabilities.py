@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from contextlib import ExitStack
-from dataclasses import asdict, dataclass
 import hashlib
 import json
 import os
@@ -13,13 +10,16 @@ import socket
 import stat
 import subprocess
 import sys
+from collections.abc import Sequence
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
+    WORKFLOW_CHILD_ENV_PROFILE,
     IGitHubClient,
     IProcessRunner,
-    WORKFLOW_CHILD_ENV_PROFILE,
 )
 from backend.core.shared.models.agent_model_preset import resolve_model_selection
 from backend.core.shared.models.agent_runner import AppConfig
@@ -37,6 +37,7 @@ from backend.core.use_cases.lifecycle_agent_resolution import (
     resolve_lifecycle_agent,
     resolve_lifecycle_model_selection,
 )
+from backend.core.use_cases.run_agent_once import run_agent_with_prompt
 from backend.core.use_cases.workflow_budget import GoalRemainingBudget, remaining_goal_budget
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
@@ -54,8 +55,7 @@ from backend.engines.agent_runner.workflow_capability_results import (
     workflow_agent_result,
 )
 from backend.engines.agent_runner.workflow_runtime import workflow_model_selection
-from backend.core.use_cases.run_agent_once import run_agent_with_prompt
-from backend.infrastructure.codex_goal import GOAL_STOP_MARKER
+from backend.infrastructure.codex_goal import GOAL_STOP_MARKER, run_codex_managed_turn
 
 
 def standalone_agent_config(
@@ -132,6 +132,7 @@ class StandaloneAgentDependencies:
     process_runner: IProcessRunner
     github_client: IGitHubClient | None = None
     goal_mode: bool = False
+    codex_managed_app_server: bool = False
 
 
 def run_standalone_agent(
@@ -405,10 +406,38 @@ def _invoke_standalone_agent(
             "session_phase": f"workflow_{context.node.id}",
             "timeout_seconds": budget.timeout_seconds(dependencies.config.runner.timeout_seconds),
             "cancel_check": context.cancel_check,
+            "session_observer": context.session_observer,
         }
         if budget is not None
         else {}
     )
+    if dependencies.codex_managed_app_server:
+        agent_spec = dependencies.config.agents[agent_name]
+        return run_codex_managed_turn(
+            {
+                "bin": agent_spec.bin,
+                "process_runner": dependencies.process_runner,
+                "repository_root": context.repository_root,
+                "execution_id": context.execution.execution_id,
+                "prompt": prompt_text,
+                "model": effective_agent_config.get("model"),
+                "effort": effective_agent_config.get("reasoning_effort"),
+                "session_id": resume_session_id,
+                "timeout": (
+                    budget.timeout_seconds(dependencies.config.runner.timeout_seconds)
+                    if budget is not None
+                    else dependencies.config.runner.timeout_seconds
+                ),
+                "deadline": budget.deadline.isoformat() if budget is not None else None,
+                "control_endpoint": (
+                    context.repository_root
+                    / ".kedacode"
+                    / "workflow-control"
+                    / f"{context.execution.execution_id}.json"
+                ),
+                "session_observer": context.session_observer,
+            }
+        )
     agent_result = run_agent_with_prompt(
         agent_name,
         prompt_text,

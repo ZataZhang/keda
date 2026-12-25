@@ -21,26 +21,41 @@ from backend.core.shared.models.workflow import (
     WorkflowRunState,
     WorkflowWaitingCheckpoint,
 )
+from backend.core.shared.models.workflow_control import (
+    WorkflowControlAction,
+    WorkflowControlStatus,
+)
 from backend.infrastructure.persistence.console_store_invocations import WorkflowChildrenMixin
+from backend.infrastructure.persistence.console_store_workflow_controls import (
+    TERMINAL_RUN_STATES as _TERMINAL_RUN_STATES,
+)
+from backend.infrastructure.persistence.console_store_workflow_controls import WorkflowControlMixin
+from backend.infrastructure.persistence.console_store_workflow_controls import (
+    read_latest_control_row as _latest_control_row,
+)
 from backend.infrastructure.persistence.console_store_workflow_schema import (
     CREATE_WORKFLOW_ATTEMPTS_SQL,
+    CREATE_WORKFLOW_CONTROL_REQUESTS_SQL,
     CREATE_WORKFLOW_EXECUTIONS_SQL,
     CREATE_WORKFLOW_RUN_CLAIMS_SQL,
     CREATE_WORKFLOW_RUNS_SQL,
+    migrate_nullable_issue_number,
+)
+from backend.infrastructure.persistence.console_store_workflow_schema import (
     attempt_from_row as _attempt_from_row,
+)
+from backend.infrastructure.persistence.console_store_workflow_schema import (
     execution_from_row as _execution_from_row,
+)
+from backend.infrastructure.persistence.console_store_workflow_schema import (
     workflow_owner_alive as _is_workflow_owner_alive,
+)
+from backend.infrastructure.persistence.console_store_workflow_schema import (
     workflow_run_from_row as _workflow_run_from_row,
 )
 
-_TERMINAL_RUN_STATES = (
-    WorkflowRunState.SUCCEEDED.value,
-    WorkflowRunState.FAILED.value,
-    WorkflowRunState.CANCELLED.value,
-)
 
-
-class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
+class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkflowRunStore):
     """与 Console 历史和恢复账本共用文件的严格工作流存储。"""
 
     def __init__(self, db_path: str | Path) -> None:
@@ -48,12 +63,13 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         self._db_path = Path(db_path).expanduser()
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._claim_tokens: dict[str, str] = {}
-        self._migrate_nullable_issue_number()
+        migrate_nullable_issue_number(self._db_path)
         with self._transaction() as connection:
             connection.execute(CREATE_WORKFLOW_RUNS_SQL)
             connection.execute(CREATE_WORKFLOW_EXECUTIONS_SQL)
             connection.execute(CREATE_WORKFLOW_ATTEMPTS_SQL)
             connection.execute(CREATE_WORKFLOW_RUN_CLAIMS_SQL)
+            connection.execute(CREATE_WORKFLOW_CONTROL_REQUESTS_SQL)
             claim_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(workflow_run_claims)")
             }
@@ -76,46 +92,10 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
                 "CREATE INDEX IF NOT EXISTS idx_workflow_attempt_execution "
                 "ON workflow_node_attempts (execution_id, attempt_index)"
             )
-
-    def _migrate_nullable_issue_number(self) -> None:
-        """无损重建旧的 issue_number NOT NULL 运行表。"""
-        connection = sqlite3.connect(str(self._db_path), timeout=5, isolation_level=None)
-        try:
-            connection.execute("PRAGMA busy_timeout=5000")
-            connection.execute("PRAGMA foreign_keys=OFF")
-            existing_table = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_runs'"
-            ).fetchone()
-            if existing_table is None:
-                return
-            issue_column = next(
-                (
-                    column
-                    for column in connection.execute("PRAGMA table_info(workflow_runs)")
-                    if column[1] == "issue_number"
-                ),
-                None,
-            )
-            if issue_column is None or issue_column[3] == 0:
-                return
-            connection.execute("BEGIN IMMEDIATE")
             connection.execute(
-                CREATE_WORKFLOW_RUNS_SQL.replace("workflow_runs", "workflow_runs_new")
+                "CREATE INDEX IF NOT EXISTS idx_workflow_control_execution "
+                "ON workflow_control_requests (execution_id, requested_at, receipt_id)"
             )
-            connection.execute(
-                "INSERT INTO workflow_runs_new SELECT run_id, repository_id, issue_number, "
-                "workflow_id, revision, definition_digest, frozen_definition_json, "
-                "trigger_inputs_json, invocation_overrides_json, state, created_at, updated_at, "
-                "current_commit FROM workflow_runs"
-            )
-            connection.execute("DROP TABLE workflow_runs")
-            connection.execute("ALTER TABLE workflow_runs_new RENAME TO workflow_runs")
-            connection.commit()
-        except BaseException:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
 
     def _connect(self) -> sqlite3.Connection:
         """打开启用 WAL 和外键约束的短连接。"""
@@ -451,6 +431,25 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
             ).fetchone()
             if row is None:
                 return None
+            latest_control_row = _latest_control_row(connection, row["execution_id"])
+            if latest_control_row is not None:
+                latest_action = latest_control_row["action"]
+                latest_status = latest_control_row["status"]
+                if (
+                    latest_action
+                    in {
+                        WorkflowControlAction.PAUSE.value,
+                        WorkflowControlAction.INTERRUPT.value,
+                    }
+                    and latest_status != WorkflowControlStatus.REJECTED.value
+                ):
+                    return None
+                if latest_action == WorkflowControlAction.RESUME.value and latest_status in {
+                    WorkflowControlStatus.REQUESTED.value,
+                    WorkflowControlStatus.UNKNOWN.value,
+                    WorkflowControlStatus.REJECTED.value,
+                }:
+                    return None
             changed = connection.execute(
                 "UPDATE workflow_node_executions SET state = ?, updated_at = ? "
                 "WHERE execution_id = ? AND state = ?",
@@ -774,8 +773,7 @@ class SqliteWorkflowRunStore(WorkflowChildrenMixin, IWorkflowRunStore):
         with self._transaction() as connection:
             self._assert_execution_owner(connection, execution_id)
             row = connection.execute(
-                "SELECT run_id FROM workflow_node_executions WHERE execution_id = ? "
-                "AND state = ?",
+                "SELECT run_id FROM workflow_node_executions WHERE execution_id = ? AND state = ?",
                 (execution_id, WorkflowNodeState.RUNNING.value),
             ).fetchone()
             if row is None:

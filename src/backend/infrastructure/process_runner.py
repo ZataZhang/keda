@@ -27,19 +27,19 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.interfaces.output_timestamps import (
     TimestampedStreamFormatter as TimestampedStreamFormatter,
-    format_timestamped_line,
 )
+from backend.core.shared.interfaces.output_timestamps import format_timestamped_line
 from backend.core.shared.models import product_identity
-from backend.core.shared.models.agent_stall import AttemptOwnership, StallCancelOutcome
 from backend.core.shared.models.agent_runner_execution import CommandResult as CommandResult
+from backend.core.shared.models.agent_stall import AttemptOwnership, StallCancelOutcome
 from backend.infrastructure.agent_model_config_snapshot import observe_process_model_config
-from backend.infrastructure.agent_usage_runtime import custom_usage_active
 from backend.infrastructure.agent_stream_usage import (
     StreamUsageCollector,
     _attach_stream_observations,
     parse_reported_model_from_plain_stdout,
     parse_usage_from_plain_stdout,
 )
+from backend.infrastructure.agent_usage_runtime import custom_usage_active
 from backend.infrastructure.attempt_process_registry import (
     probe_attempt_ownership,
     register_live_attempt,
@@ -49,9 +49,9 @@ from backend.infrastructure.attempt_process_registry import (
 )
 from backend.infrastructure.child_env import (
     build_e2e_child_env,
-    memory_worker_child_environment_active,
     build_sanitized_child_env,
     build_workflow_child_env,
+    memory_worker_child_environment_active,
     merge_child_env_overrides,
 )
 from backend.infrastructure.logging.logger import logger
@@ -59,7 +59,9 @@ from backend.infrastructure.posix_shell import with_platform_posix_shell
 from backend.infrastructure.process_identity import process_start_time
 from backend.infrastructure.process_runner_streams import (
     ClaudeStreamRenderer as ClaudeStreamRenderer,
-    _run_pty_stream as _run_pty_stream,
+)
+from backend.infrastructure.process_runner_streams import _run_pty_stream as _run_pty_stream
+from backend.infrastructure.process_runner_streams import (
     run_filtered_claude_stream as run_filtered_claude_stream,
 )
 
@@ -319,6 +321,7 @@ class SubprocessRunner:
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
         on_spawn: Callable[[int], None] | None = None,
+        session_observer: Callable[[str], None] | None = None,
     ) -> CommandResult:
         """Run a subprocess and capture output.
 
@@ -397,7 +400,7 @@ class SubprocessRunner:
             )
         usage_collector: StreamUsageCollector | None = None
         if output_protocol is not None:
-            usage_collector = StreamUsageCollector()
+            usage_collector = StreamUsageCollector(session_observer=session_observer)
         custom_stream = (
             custom_usage_active()
             and not capture_output
