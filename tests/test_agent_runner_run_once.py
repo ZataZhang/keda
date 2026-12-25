@@ -305,7 +305,7 @@ def test_run_once_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         "delivery": ["claim", "prepare", "reuse", "implement", "publish", "supervise"],
         "pr-supervision": ["handoff", "supervisor"],
         "commit-stages": ["prepare", "implement", "check", "prd", "evidence", "commit", "verifier"],
-        "publication": ["push", "review", "publish"],
+        "publication": ["push", "review", "final_verify", "publish"],
     }.items():
         steps = store.list_executions(runs[graph].run_id)
         assert [step.node_id for step in steps] == path
@@ -882,3 +882,33 @@ def test_run_once_passes_prd_baseline_to_change_log_gate(tmp_path: Path) -> None
     recovery_prompt = fake_runner.agent_prompts[2]
     assert "PRD delivery check failed" in recovery_prompt
     assert "Change Log" in recovery_prompt
+
+
+def test_ready_queue_skips_human_controlled_issues() -> None:
+    """真实轮询入口中接管任务不占用就绪名额，交还后可再次被发现。"""
+    from backend.core.shared.models.pass_activity import PassActivity
+    from backend.core.use_cases.agent_runner_orchestrate import run_once
+
+    github = FakeGitHubClient()
+    github.list_ready_issues = lambda ready_label, limit: [
+        github.get_issue(42),
+        github.get_issue(43),
+    ]
+    github.set_issue_labels(43, ("agent/ready",))
+    for labels, expected in [(("agent/ready", "human/taken-over"), 1), (("agent/ready",), 2)]:
+        github.set_issue_labels(42, labels)
+        activity = PassActivity()
+        assert (
+            run_once(
+                repo_path=Path("."),
+                config=AppConfig(),
+                dry_run=True,
+                agent="auto",
+                max_issues=1,
+                github_client=github,
+                process_runner=FakeProcessRunner(),
+                pass_activity=activity,
+            )
+            == 0
+        )
+        assert activity.ready_found == expected

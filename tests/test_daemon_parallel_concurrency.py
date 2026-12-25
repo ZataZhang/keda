@@ -181,6 +181,84 @@ def test_output_routed_runner_forwards_cancel_check(tmp_path: Path) -> None:
     assert base.cancel_checks == [probe]
 
 
+def test_output_routed_runner_forwards_workflow_command_contract(tmp_path: Path) -> None:
+    """工作流环境白名单与写入身份回调必须完整穿过输出路由。"""
+
+    class _WorkflowCommandRunner:
+        def __init__(self) -> None:
+            self.workflow_options: dict[str, object] = {}
+
+        def run(self, command, *, cwd, env_profile=None, env_allow_extra=(), on_spawn=None):
+            self.workflow_options = {
+                "env_profile": env_profile,
+                "env_allow_extra": env_allow_extra,
+                "on_spawn": on_spawn,
+            }
+            return CommandResult(tuple(command), 0, "", "")
+
+    base = _WorkflowCommandRunner()
+    wrapped = _OutputRoutedProcessRunner(base, lambda _c: None)
+    on_spawn = lambda _pid: None  # noqa: E731 - 回调身份就是断言对象。
+
+    wrapped.run(
+        ["git", "status"],
+        cwd=tmp_path,
+        env_profile="workflow",
+        env_allow_extra=["VISIBLE_TO_WRITER"],
+        on_spawn=on_spawn,
+    )
+
+    assert base.workflow_options == {
+        "env_profile": "workflow",
+        "env_allow_extra": ["VISIBLE_TO_WRITER"],
+        "on_spawn": on_spawn,
+    }
+
+
+def test_output_routed_runner_rejects_dropped_on_spawn(tmp_path: Path) -> None:
+    """底层不认识写入身份回调时必须先拒绝，不能执行无身份写入。"""
+
+    class _MinimalRunner:
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        def run(self, command, *, cwd):
+            self.calls.append(list(command))
+            return CommandResult(tuple(command), 0, "", "")
+
+    base = _MinimalRunner()
+    wrapped = _OutputRoutedProcessRunner(base, lambda _c: None)
+    try:
+        wrapped.run(["git", "status"], cwd=tmp_path, on_spawn=lambda _pid: None)
+    except ValueError as exc:
+        assert "on_spawn" in str(exc)
+    else:
+        raise AssertionError("底层丢弃 on_spawn 时包装器必须失败闭合")
+    assert base.calls == []
+
+
+def test_output_routed_runner_rejects_dropped_workflow_environment(tmp_path: Path) -> None:
+    """环境白名单被精简签名过滤时必须先拒绝，不能凭继承环境执行写入。"""
+
+    class _MinimalRunner:
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        def run(self, command, *, cwd):
+            self.calls.append(list(command))
+            return CommandResult(tuple(command), 0, "", "")
+
+    base = _MinimalRunner()
+    wrapped = _OutputRoutedProcessRunner(base, lambda _c: None)
+    try:
+        wrapped.run(["git", "status"], cwd=tmp_path, env_profile="workflow")
+    except ValueError as exc:
+        assert "env_profile" in str(exc)
+    else:
+        raise AssertionError("底层丢弃 env_profile 时包装器必须失败闭合")
+    assert base.calls == []
+
+
 def test_output_routed_runner_tolerates_partial_fake_signature(tmp_path: Path) -> None:
     """精简签名的运行器不认识的参数必须被过滤，而不是炸 TypeError。
 

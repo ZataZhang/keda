@@ -16,6 +16,7 @@ import socket
 from datetime import datetime, timezone
 from typing import Callable
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 from backend.core.use_cases.agent_runner_issue_handlers import (
@@ -197,6 +198,13 @@ def require_explicit_target_claimable(
             suggestion="kc issue list  # 选择一个 open 的 Issue，或重新开一个 Issue",
         )
 
+    if is_human_controlled(issue.labels):
+        raise TargetNotClaimableError(
+            f"Issue #{issue_number} 已由人工接管。",
+            reason=TARGET_UNCLAIMABLE_BLOCKED,
+            issue_number=issue_number,
+            suggestion="请先在看板交还 Keda。",
+        )
     labels = set(issue.labels)
     if config.labels.running in labels:
         comment_records = github_client.list_issue_comment_records(

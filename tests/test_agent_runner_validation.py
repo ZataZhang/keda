@@ -3580,7 +3580,8 @@ def test_bound_validation_snapshots_survive_repair(
         return "verified"
 
     stages = dict.fromkeys(
-        ("prepare", "implement", "check", "prd", "evidence", "commit"), lambda **_: "passed"
+        ("prepare", "implement", "check", "prd", "evidence", "commit", "repair"),
+        lambda **_: "passed",
     )
     run_bound_steps("commit", {**stages, "verifier": verify}, request=request)
     steps = store.list_executions(store.list_runs()[0].run_id)

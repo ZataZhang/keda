@@ -665,10 +665,12 @@ class FakeProcessRunner(IProcessRunner):
         env_allow_extra: Sequence[str] = (),
         env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
+        on_spawn: Callable[[int], None] | None = None,
     ) -> CommandResult:
         # attempt_key 是停滞监督的登记键（见 IProcessRunner 端口），假实现不登记
-        # 进程，只做记录供断言。
-        del env_profile, env_allow_extra
+        # 进程，只做记录供断言。on_spawn 也不触发：假实现不启动真实子进程，
+        # 调用方按"写入身份不可核实"失败闭合。
+        del env_profile, env_allow_extra, on_spawn
         self.env_overrides = env_overrides
         self.attempt_keys.append(attempt_key)
         command_list = list(command)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -230,3 +231,28 @@ def test_running_queue_respects_another_holder_and_incomplete_claims() -> None:
         assert can_resume_running_issue(client, 42, "local") is allowed
     client.comment_issue(42, "<!-- kc:claim broken -->")
     assert not can_resume_running_issue(client, 42, "local")
+
+
+def test_takeover_fences_existing_claim_and_blocks_new_delivery() -> None:
+    """接管后旧认领不可写回，新运行与合并均被拒绝，交还后恢复原资格。"""
+    from backend.core.use_cases.agent_runner_merge_authorization import can_auto_merge_issue
+    from backend.core.use_cases.run_target_admission import (
+        TargetNotClaimableError,
+        require_explicit_target_claimable,
+    )
+
+    github = FakeGitHubClient()
+    config = AppConfig()
+    config = replace(config, autopilot=replace(config.autopilot, enabled=True))
+    original = ("agent/ready", "auto-merge")
+    github.set_issue_labels(42, (*original, "human/taken-over"))
+    with pytest.raises(ClaimLeaseLost, match="人工接管"):
+        assert_claim_still_owned(
+            github_client=github, issue_number=42, own_comment_id=1, machine_id="machine-b"
+        )
+    with pytest.raises(TargetNotClaimableError, match="人工接管"):
+        require_explicit_target_claimable(issue_number=42, github_client=github, config=config)
+    assert not can_auto_merge_issue(github.get_issue(42), config)
+    github.set_issue_labels(42, original)
+    require_explicit_target_claimable(issue_number=42, github_client=github, config=config)
+    assert can_auto_merge_issue(github.get_issue(42), config)

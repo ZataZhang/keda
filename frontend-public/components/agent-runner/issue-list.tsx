@@ -38,6 +38,7 @@ export function IssueList({ issues, onSelect, selectedIssueNumber }: IssueListPr
             <span className="line-clamp-2 break-words">{issue.title}</span>
           </button>
           <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center gap-2 @[45rem]:col-span-1 @[45rem]:col-start-2 @[45rem]:row-start-1">
+            {issue.labels.includes("human/taken-over") && <Badge variant="review">人工已接管</Badge>}
             <Badge className="max-w-full break-all" variant={variantForLabel(issue.primary_label)}>
               {issue.primary_label.replace(/^agent\//, "")}
             </Badge>

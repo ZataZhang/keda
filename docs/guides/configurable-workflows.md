@@ -90,17 +90,162 @@ kc workflow show video-pipeline --repo .
 
 `tool.command` 使用非 shell 的参数数组执行，支持 `cwd`、1–3600 秒超时、最多 4096 字符的 stdout/stderr 尾部和预期产物校验。子进程默认使用安全白名单环境，只有系统基础变量与 `env_allowlist` 显式列出的额外变量会传入。参数和预期产物路径中的 `{{inputs.path.to.value}}` 从该节点解析后的输入映射取值；`cwd` 必须位于目标仓库内，产物目录可由输入指定。空命令会在定义校验时拒绝。
 
-## 独立运行与人工响应
+### 完成证据检查
+
+`tool.completion_check` 只读取证据，不调用 Agent、不修改上游产物，也不自行决定返工。它必须与一个已经执行的生产节点连接，并通过 `baseline_ref` 输入显式引用该节点的同名输出。`tool.command` 会在生产命令执行前保存 HEAD、生产者执行标识和每个 `expected_outputs` 文件的 SHA-256；`changed` / `changed_nonempty` 检查未声明在 `expected_outputs` 中的文件会因缺少基线而进入待对账，不会拿检查时的现场冒充起点。`exists` / `nonempty` 不依赖文件摘要基线。路径会先归一化，因此 `./report.md` 与 `report.md` 指向同一条件。
+
+```json
+{
+  "id": "check",
+  "name": "周报完成检查",
+  "kind": "tool",
+  "capability": "tool.completion_check",
+  "inputs": {"baseline_ref": {"node": "write", "output": "baseline_ref"}},
+  "parameters": {
+    "checks": [
+      {"id": "report", "type": "file", "path": "report.md", "rule": "changed_nonempty"},
+      {"id": "sections", "type": "command", "check_id": "weekly-sections"},
+      {"id": "commit", "type": "git"},
+      {"id": "issue", "type": "issue", "repository": "owner/repo", "number": 123, "state": "open"}
+    ]
+  }
+}
+```
+
+`checks` 必须有 1–32 项且 `id` 唯一，只接受以下条件及各自字段，不能混入其他参数：
+
+| 类型 | 必需字段 | 通过条件 |
+| --- | --- | --- |
+| `file` | `path`、`rule` | `exists` 要求普通文件存在；`nonempty` 还要求非空；`changed` 要求摘要相对基线变化；`changed_nonempty` 同时要求变化和非空。路径必须是仓库内相对路径，任何符号链接、路径逃逸或特殊文件都会被拒绝。 |
+| `git` | 无其他字段 | 基线 HEAD 与当前 HEAD 不同，且基线是当前 HEAD 的祖先。没有新提交是 `incomplete`；历史分叉或提交图不可读是 `unknown`。 |
+| `issue` | `repository`、`number`、`state` | 只读获取精确 owner/repo 和编号对应的 Issue，核对返回 URL 与 `open` / `closed` 状态。权限拒绝是 `blocked`；读取或身份无法确认是 `unknown`。独立运行仅在声明此条件时装配 Issue 客户端，因此需要正常 GitHub 认证，但不要求 Git 提交。 |
+| `command` | `check_id` | 只执行 `.kedacode/completion-checks.json` 中已批准的固定 argv；未批准或配置不可读是 `unknown`，非零退出或超时是 `incomplete`。 |
+
+命名命令示例：
+
+```json
+{
+  "schema_version": 1,
+  "checks": {
+    "weekly-sections": {
+      "argv": ["uv", "run", "python", "scripts/check_weekly.py", "report.md"],
+      "cwd": ".",
+      "timeout_seconds": 30,
+      "env_allowlist": [],
+      "read_only": true
+    }
+  }
+}
+```
+
+注册表最多 64 项；`argv` 不使用 shell，也不支持输入占位符或 Agent 文本拼接。`cwd` 必须位于仓库内，超时为 1–300 秒，额外环境变量仍需白名单。本节点只接受 `read_only = true` 的命令，并始终在临时工作副本中执行：副本包含当前普通文件，保留空目录，排除 Git 元数据（包括工作树的 `.git` 指针文件）、`.kc-worktrees`、`.agent-runner`、依赖与构建产物、`.env*` 和符号链接，检查结束后销毁。命令在副本工作目录中的写入不会进入上游；临时副本不提供操作系统级沙箱，仍须信任并审查命令，避免通过绝对路径写入外部文件。可执行文件无法启动或副本不可用时，该条件为 `unknown`，并保留逐项输出。
+
+检查输出保存在节点的 `outputs.completion`，包含 `verdict`、逐项 `checks`、未满足项 `gaps` 和原样保留的 `baseline_ref`。每项记录条件 ID、状态、来源和脱敏摘要。优先级为 `unknown > blocked > incomplete > complete`，全部条件完整才进入 `success` 连线：
+
+| verdict | 节点结果与运行行为 |
+| --- | --- |
+| `complete` | `success`；仅由定义中的成功连线进入后继。 |
+| `incomplete` | `failed`；没有匹配失败连线时运行失败。检查节点本身不会自动返工。 |
+| `blocked` | `needs_human`；运行失败并等待人工处理，不走普通 `failed` 返工边。 |
+| `unknown` | 运行进入 `needs_reconciliation`，保存同一份 `outputs.completion`，不创建后继。该运行状态的 CLI 退出码仍可能是 0，必须读取 `run-show`，不能凭退出码判断完成。 |
+
+### Loop 分组与有界返工
+
+需要把撰写、复核和修订组成显式回路时，在定义顶层添加可选 `loops`。它只标注现有节点和连线，不创建递归子图，也不改变未声明 `loops` 的旧式有界回路。每个分组包含唯一 `id`、`members`、`entry`、`check`、`rework_target` 和正数 `max_iterations`。首次进入 `entry` 是第 1 轮；只有检查节点返回 `failed` 且 `outputs.completion.verdict` 为 `incomplete` 时，才沿唯一 `failed` 返工边进入 `rework_target` 并预留下一轮。
+
+```json
+{
+  "schema_version": 1,
+  "id": "goal-demo",
+  "revision": "pending",
+  "trigger": "local",
+  "nodes": [
+    {"id": "collect", "name": "收集", "kind": "tool", "capability": "tool.command", "parameters": {"argv": ["python", "collect.py"]}},
+    {"id": "draft", "name": "撰写", "kind": "agent", "capability": "agent.lifecycle", "parameters": {"role": "implementation"}, "max_activations": 1},
+    {"id": "review", "name": "复核", "kind": "tool", "capability": "tool.completion_check", "inputs": {"baseline_ref": {"source": "previous"}}, "parameters": {"checks": [{"id": "sources", "type": "file", "path": "sources.md", "rule": "nonempty"}]}, "max_activations": 2},
+    {"id": "revise", "name": "修订", "kind": "agent", "capability": "agent.lifecycle", "parameters": {"role": "implementation"}, "max_activations": 1},
+    {"id": "deliver", "name": "交付", "kind": "tool", "capability": "tool.command", "parameters": {"argv": ["python", "deliver.py"]}}
+  ],
+  "edges": [
+    {"source": "collect", "on_result": "succeeded", "target": "draft"},
+    {"source": "draft", "on_result": "success", "target": "review"},
+    {"source": "review", "on_result": "success", "target": "deliver"},
+    {"source": "review", "on_result": "failed", "target": "revise"},
+    {"source": "revise", "on_result": "success", "target": "review"}
+  ],
+  "loops": [{
+    "id": "writing-review",
+    "members": ["draft", "review", "revise"],
+    "entry": "draft",
+    "check": "review",
+    "rework_target": "revise",
+    "max_iterations": 2
+  }]
+}
+```
+
+检查节点的 `baseline_ref` 可绑定固定生产节点，也可使用 `{"source":"previous"}`：首次复核读取 `draft` 的基线，返工后的复核读取 `revise` 的基线。独立 `agent.lifecycle` 与 `tool.command` 都会保存生产者执行标识、HEAD 和声明文件摘要。显式分组成员只允许可重复激活的 `agent.lifecycle` 和只读 `tool.completion_check`；`tool.command`、发布、通知、外部写入和等待节点必须留在分组外。最终交付应只连接检查的成功出口。所有组员必须能从唯一入口到达，首轮必须沿成功结果到达检查，非检查节点不能绕过检查离开分组；重叠分组、额外回边和不可重放能力会在 `workflow validate` 阶段拒绝。
+
+每个组员的 `max_activations` 必须有限且足够：去掉检查 `failed` 返工边后，只看组员之间的边，分别计算从入口和返工目标可达的组员集合；组员在首轮段可达则计 1 次，在返工段可达则每个返工段计 1 次（最多 `max_iterations - 1` 个返工段），两者相加且至少为 1。因此常规链路的检查节点为 `max_iterations` 次、返工目标为 `max_iterations - 1` 次（兼任入口时为 `max_iterations` 次），而位于返工回路上的中间组员同样至少需要 `max_iterations - 1` 次，首轮与返工共同经过的组员至少需要 `max_iterations` 次。节点激活上限、分组轮次和运行预算任一先到即停；连续复核仍返回相同缺口时以 `no_progress` 停止，不继续消耗轮次。`blocked`、`unknown`、缺少或矛盾的 verdict、系统故障均不进入返工边。运行详情的 `checkpoint.workflow_loop` 保存 `loop_id`、`iteration`、来源执行和结构化缺口，返工目标同时在 `inputs.loop` 收到这些缺口；检查节点的 `outputs.loop` 另保存 `exit_reason`，常见值为 `rework`、`complete`、`max_iterations`、`no_progress`、`invalid_verdict`、`invalid_gaps`、`attempt_error`、`activation_limit`、`run_budget`、`needs_human` 或 `unknown`。定义更新只影响新运行，恢复中的运行继续使用冻结定义和已提交轮次，同一来源检查只分配一次返工后继。
+
+### Goal 轮次、运行预算与安全恢复
+
+未声明 `goal` 的 Agent 节点仍保持单次调用。新运行未写 `strategy` 时默认 `auto`；新配置可显式选择 `native`、`managed` 或 `auto`。`auto` 只选一条已验证路径，满足硬性轮数上限时原生优先，否则选同会话托管，运行中不切换驱动；显式策略不可用或只有 `supports_resume` 声明而未实测时，在 Agent 调用前失败。当前 Codex 0.179.0 原生无法保证 max_turns，显式 native 在首次调用前拒绝。Codex 0.179.0 与 dsh 0.2.2-rc.5 的托管通过实测，其他工具与版本需重新核验。每轮真实 Agent 退出都会读取完成证据：首轮缺件可以在同一激活内补做；默认连续两轮证据位置没有变化才停止，回复措辞、自报完成和日志长度不刷新进展。`expected_outputs` 中的每个文件都会成为 `changed_nonempty` 条件，并与 `checks` 共用上一节的真实证据源。完整配置和失败出口见 [Goal 模式](workflow-agent-goal.md)。
+
+```json
+{
+  "id": "goal-demo",
+  "revision": "pending",
+  "trigger": "manual",
+  "run_budget": {"seconds": 1800, "tokens": 90000, "max_turns": 4},
+  "nodes": [{
+    "id": "write",
+    "name": "撰写周报",
+    "kind": "agent",
+    "capability": "agent.lifecycle",
+    "budget_seconds": 900,
+    "parameters": {
+      "role": "implementation",
+      "agent": "codex",
+      "goal": {
+        "strategy": "auto",
+        "objective": "按本周合并记录写周报，列出来源。",
+        "expected_outputs": ["reports/weekly.md"],
+        "max_turns": 4,
+        "token_budget": 90000,
+        "no_progress_turns": 2
+      }
+    }
+  }],
+  "edges": []
+}
+```
+
+`run_budget` 的三个字段均可选，分别限制从运行创建时刻计算的绝对秒数、所有 Goal 的 token 总量和总轮次。每个 Goal 的 `token_budget` 只计入本次激活的用量。例如两个串联的 Goal 各有 100 token，第一个用完 100 并完成后，第二个仍可使用自己的 100。若同时设置 `run_budget.tokens=100`，第二个 Goal 就不会发起调用。节点 `budget_seconds` 继续有效；Goal 未配置时默认 900 秒。运行、节点和 Goal 中更早的约束先生效，暂停与重启不会延长截止。单轮可以超额，但达到时间、token、轮次或空转上限后不再发起下一轮。声明 token 预算而执行器没有可信计量、累计值倒退或计量形状无效时，运行进入 `needs_reconciliation`，不会把缺失当作零。
+
+运行详情的 `outputs.goal` 保存 `requested_strategy`、`driver`、`selection_reason`、`capabilities`、`turn_count`、`no_progress_count`、`deadline`、`gaps`、`stop_reasons`、`session_id` 和 `usage`。用量按来源与会话分栏：累计事件使用高水位，同一事件重放不重复扣减；可信增量按唯一事件累加。原生 Goal 与线程累计不得混为同一栏相加。托管追加只增加同一激活内的尝试数，成功后继仍只执行一次。`max_activations` 和既有分组限制仍然有效，正常早停不消耗节点 `retry_budget`。
+
+Agent 返回后，若解析用量、提取回复或读取完成证据时抛出异常，系统仍记录该轮和已核实的用量，并保留原始基线。完成结论为 `unknown`，运行进入 `needs_reconciliation`。即使还有重试次数，也不会自动重放该调用。
+
+Agent 以非零码退出时，即使输出声称成功，也按失败调用记录本轮和可信用量。只有完成检查仍有缺口、错误重试次数有剩余且各项预算均允许时，才会重试。例如 `retry_budget=1` 且节点或运行的 `max_turns=1` 时，首次调用失败后不会启动第二次调用。声明了 token 预算却无法核实用量时，保留本轮检查点并等待核对。
+
+`tool.command` 默认仍不能安全恢复未知写入。未声明回执查询的命令和已批准的固定检查命令会原样保留 `{{operation_id}}`。需要跨进程核对时，额外声明 `reconcile_argv`，并在写入命令和查询命令中使用同一个 `{{operation_id}}` 占位符。系统在执行前保存版本化操作意图、基线、attempt 与所有权版本；查询命令必须只读，并输出精确匹配该标识的 JSON：`{"operation_id":"...","status":"committed"}` 或 `"status":"missing"`。已提交只补记结果，并沿用写入前保存的 `baseline_ref`，供下游 `changed_nonempty` 核对。若首次查询返回 `missing`，系统会先确认原写入进程组已静止，再查询同一操作。复查已提交则只补记。复查仍为 `missing` 时，启动写入前再次核对认领令牌、版本、运行和节点状态。查询期间人工取消成功后，不启动补写或后继。释放认领后，即使尚无新持有者，旧执行者也不能提交结果。POSIX 系统在子进程启动时记录其独立进程组身份。如果启动后无法保存身份，执行器会尝试终止并回收进程，保留操作意图并进入待核对，禁止自动重试或进入失败分支。父 CLI 被杀但写入进程组仍存活、身份缺失或当前平台无法核对静止时，均进入待核对，禁止重放。非零退出、超时、无效 JSON、身份不符或其他状态同样进入待核对。没有该查询能力或写入身份的旧中断记录保持只读处理。
+
+### 独立运行与人工响应
 
 `workflow run` 使用 `--input` JSON 对象或 `@file.json`，立即启动本地持久运行；`--detach` 只创建运行，稍后可用 `workflow resume --run <run-id>` 在新进程中续跑。独立运行不需要 GitHub 登录；绑定 Issue 的运行仍需仓库初始化和 GitHub 认证。要通过 HTTP API 和 Console 管理注册仓库的运行，请使用 `--repo-id <注册 ID>` 启动和续跑：`--repo <路径>` 使用的临时仓库 ID 可能与注册 ID 不同，导致 Console 列表与 HTTP 响应端点无法关联该运行。运行详情可在 CLI 查询，Console 按当前仓库列出最近运行，并显示节点产物路径。`wait.human_review` 会挂起运行，响应 `approved` 或带反馈的 `rework` 后沿定义连线继续执行。
 
 ```bash
 kc workflow run video-pipeline --input '{"topic":"测试短片"}' --repo .
+kc workflow run goal-demo --max-nodes 2 --repo . --json
 kc workflow runs --standalone --repo .
 kc workflow run-show <run-id> --repo .
+kc workflow cancel <run-id> --repo . --json
 kc workflow respond <run-id> --decision rework --feedback "字幕太快" --repo .
 kc workflow respond <run-id> --decision approved --repo .
 ```
+
+`--max-nodes <N>` 只限制本次前台进程推进的节点调用数，N 必须为正数，不提高任何持久预算；在等待边界退出后可由新进程 `resume`。`workflow cancel` 是人工接管入口：它把选中的运行置为 `cancelled`，记录 `manual_takeover`，将仍在途的尝试标为未知，并阻止旧执行者提交。重复取消幂等；之后 `resume` 返回非零且不会新增查询、写入或后继。取消不是暂停，也不会恢复为自动运行。
 
 HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /api/v1/agent-runner/workflow-runs/{run_id}` 详情，以及 `POST /api/v1/agent-runner/workflow-runs/{run_id}/respond`（JSON: `{"decision":"rework","feedback":"..."}`）。Console 展示仍为只读，不提供审片表单。
 
@@ -163,6 +308,8 @@ rm -f "$definition_file"
 节点规格使用稳定节点 ID、显示名称、已注册 `capability`、能力参数和输入绑定。输入可直接提供字面量，也可引用触发上下文或上游输出。验证会拒绝未知能力、重复 ID、悬空连接、不可解析输入和没有激活上限的回路。对完整定义进行批量编辑可用 `workflow apply --file <json> --expected-revision <revision>`。
 
 `agent.lifecycle` 的 `content_target` 可选择 `issue`、`prompt_issue`、`issue_body`、`prd` 或 `draft_pr`。节点按目标输出结构化正文；PRD 节点还要输出 `tasks/pending/**/*.md` 下的仓库相对路径。路径在生成结果检查和写入时共用同一条规则校验。`runner.content_output` 只处理 Issue 内容与 PRD 文件；`prd` 目标只在 Issue worktree 内原子写入，并通过 runner 的受控提交入口记录成果提交。
+
+自定义工作流的可写 `agent.lifecycle` 可以设置 [Goal 模式](workflow-agent-goal.md)，在同一线程内继续执行并核对交付文件。默认保持单次调用。
 
 无 Issue 的 `agent.lifecycle` 节点会收到完整的 `--input` 触发数据，并按生命周期设置解析 Agent 和模型预设；节点显式指定的 Agent 优先，切换 Agent 时不会沿用其他 Agent 的模型参数。自定义角色（如 `security_review`）没有生命周期配置时使用实现阶段的默认 Agent。进程非零退出视为失败，即使输出含有成功标记。`content_generation` 使用所选 Agent 的 `generate` profile，`verifier`、`review`、`security_review`、`planner` 和 `deliberate` 使用 `deliberate` profile，其他角色使用 `run` profile；未配置对应 profile 时节点失败，不回退到可写 profile。profile 的实际只读约束取决于 Agent 的配置与实现。
 

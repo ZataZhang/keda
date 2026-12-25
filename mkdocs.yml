@@ -68,13 +68,13 @@ nav:
           - 增量测试与专项覆盖: ai-standards/checks/engineering/test-selection.md
       - 架构规范: ai-standards/architecture.md
       - Alembic 迁移: ai-standards/alembic.md
-      - 代码复用规范: ai-standards/code-reuse.md
+      - 代码复用与按需重复检查: ai-standards/code-reuse.md
       - 命名规范: ai-standards/naming.md
       - 前端设计、品牌标识、页面骨架与滚动规范: ai-standards/frontend-design.md
       - 注释与 Docstring: ai-standards/comments-docstrings.md
       - 文档规范: ai-standards/documentation.md
       - 原型与 UI 草图: ai-standards/prototyping.md
-      - 测试规范与 CI 分档: ai-standards/testing.md
+      - 测试规范、增量选测与 PR 复用: ai-standards/testing.md
       - 工具与共享测试命令: ai-standards/tooling.md
       - 时间显示与时区: ai-standards/time-display.md
   - Keda Checks:
@@ -85,17 +85,18 @@ nav:
       - 跨仓库开发指南: guides/cross-repository-development.md
       - 配置说明: guides/configuration.md
       - 部署指南: guides/deployment.md
-      - 发布流程: guides/release-process.md
+      - 发布流程与安装冒烟测试: guides/release-process.md
       - Agent Runner:
-          - Agent Runner、CLI 用量采集、验收超时、调查进度与环境阻塞、重复失败与恢复诊断、CI 等待接续与监督复核、WIP 续作、无改动收尾、worktree 清理、Console 工作台、模型评测、进程监控与批量管理、项目接入与仓库监控、定时任务详情与自动合并标签、值守看板任务表、单任务同步与分栏状态、续跑认领与看板状态核对、Issue 统一执行时间线与发布后监督失败状态、Agent 动态、工具调用与完整日志、失败原因、调用起止时间、Codex 回复与工具记录、交付节点输入输出与分项复验、节点详情与待核对状态、调用速览、Kimi 本机用量与费用、限流与发布恢复、草稿 PR 提交核对、续租复核与认领失效后的交接、任务恢复与 PR 监督中断核对及接续、任务分支入队与跨设备查看、PR 验证范围与证据: guides/agent-runner.md
-          - 工作流、交付原节点接续与失败返工、交付主流程与监督子流程回放、回放快捷键、停滞诊断、仓库默认与 Issue 覆盖、版本对比、节点实例与使用详情、执行配置、运行分析与回放: guides/configurable-workflows.md
+          - Agent Runner、CLI 用量采集、验收超时、调查进度与环境阻塞、PRD 阻塞归档与无进展换会话、重复失败与恢复诊断、CI 等待接续与监督复核、中断节点接续、新会话交接摘要、WIP 续作、无改动收尾、受管 worktree 仓库识别与清理、Console 工作台、模型评测、进程监控与批量管理、项目接入与仓库监控、定时任务详情与自动合并标签、值守看板任务表、Issue 人工接管与交还确认、单任务同步与分栏状态、旧版交付图接续、运行认领与看板阻塞核对、Issue 统一执行时间线与发布后监督失败状态、Agent 动态、工具调用与完整日志、失败原因、调用起止时间、Codex 回复与工具记录、交付节点输入输出与分项复验、节点详情与待核对状态、调用速览、Kimi 本机用量与费用、限流与发布恢复、草稿 PR 提交核对、续租复核与认领失效后的交接、任务恢复与 PR 监督中断核对及接续、任务分支入队与跨设备查看、已发布 PRD 的 WIP 与上游合并续跑、PR 验证范围与证据: guides/agent-runner.md
+          - 工作流、完成条件与证据检查、交付原节点接续与失败返工、交付主流程与监督子流程回放、回放快捷键、停滞诊断、仓库默认与 Issue 覆盖、版本对比、节点实例与使用详情、执行配置、Goal 预算与安全恢复、运行分析与回放: guides/configurable-workflows.md
+          - Agent 节点的 Goal 模式与轮数限制: guides/workflow-agent-goal.md
           - 数字员工（ADE）: guides/digital-employees.md
       - PR 交付与 Worktree 隔离: guides/ai-pr.md
       - Agent 数据集构建: guides/agent-dataset.md
       - 目标仓库 Issue 与 PR 模板: guides/repository-templates.md
       - Issue 分支与工作区归属: guides/issue-workspaces.md
       - 生命周期 Agent 矩阵、执行器回退与工作流图: guides/lifecycle-agent-matrix.md
-      - Agent 模型预设: guides/model-presets.md
+      - Agent 模型预设与 Issue 执行配置: guides/model-presets.md
       - PRD 编写规范: guides/prd-standard.md
       - 想法收集（Idea Inbox）: guides/idea-inbox.md
       - 本机文件与改动查看器: guides/file-viewer.md
@@ -106,7 +107,7 @@ nav:
       - Agent 按需浏览器操作: guides/browser-validation.md
       - 从 IAR 升级到 KedaCode: guides/migrating-from-iar.md
       - Loop 定时任务与来源筛选: guides/loop.md
-      - 内置任务恢复巡检: guides/loop-blocker-monitor.md
+      - 任务恢复巡检与人工接管: guides/loop-blocker-monitor.md
       - 数据集样本导出: guides/dataset-export.md
   - 原型演示:
       - 概览: prototypes/index.md

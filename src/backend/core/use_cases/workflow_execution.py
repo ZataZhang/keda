@@ -6,8 +6,10 @@ import hashlib
 import json
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -28,8 +30,21 @@ from backend.core.shared.models.workflow import (
     WorkflowWaitingCheckpoint,
 )
 from backend.core.shared.security.visible_text import redact_sensitive_values
+from backend.core.use_cases.workflow_budget import (
+    effective_workflow_deadline as _effective_deadline,
+    parse_workflow_datetime as _parse_aware_datetime,
+    workflow_activation_counts as _activation_counts,
+    workflow_deadline_has_passed as _deadline_has_passed,
+)
 from backend.core.use_cases.workflow_definitions import validate_workflow_definition
 from backend.core.use_cases.workflow_invocations import trace_workflow_attempt
+from backend.core.use_cases.workflow_loops import (
+    WorkflowSuccessorContext,
+    initial_execution_checkpoint,
+    loop_for_node,
+    loop_output,
+    plan_workflow_successors,
+)
 
 
 class WorkflowOutcomeUnknownError(RuntimeError):
@@ -56,7 +71,21 @@ class WorkflowExecutionContext:
     attempt_index: int
     execution_history: tuple[WorkflowNodeExecution, ...] = ()
     explicit_resume: bool = False
+    ownership_version: int = 1
+    failed_attempts: int = 0
+    guard_operation_start: Callable[[str, int], AbstractContextManager[None]] | None = None
     checkpoint_verifier: Callable[[], None] | None = None
+    cancel_check: Callable[[], bool] | None = None
+
+    def remaining_seconds(self) -> int | None:
+        """沿用激活截止时间，避免启动子进程时重置已消耗的预算。"""
+        deadline = _effective_deadline(self.node, self.execution)
+        if deadline is None:
+            return None
+        seconds = (deadline - datetime.now(timezone.utc)).total_seconds()
+        if seconds <= 0:
+            raise TimeoutError("节点执行预算已耗尽。")
+        return max(1, int(seconds))
 
 
 @dataclass(frozen=True)
@@ -70,6 +99,7 @@ class WorkflowExecutionOutcome:
     resume_after: str | None = None
     deadline: str | None = None
     current_commit: str | None = None
+    attempt_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +113,7 @@ class WorkflowInvocationPlan:
     reconcile_unknown_writes: bool = False
     recorded_inputs: dict[str, object] | None = None
     failure_outputs: dict[str, object] | None = None
+    intent_checkpoint: dict[str, object] | None = None
 
 
 class IWorkflowCapabilityExecutor(Protocol):
@@ -153,11 +184,16 @@ class WorkflowExecutionService:
                     trigger_inputs=trigger_inputs,
                     executions=(),
                 ),
+                checkpoint=initial_execution_checkpoint(workflow_definition, workflow_node.id),
             )
             for workflow_node in workflow_definition.nodes
             if workflow_node.id not in incoming_node_ids
         ]
         return self._store.create_run(workflow_run, initial_executions)
+
+    def cancel_run(self, run_id: str, *, reason: str = "操作员接管并取消自动续跑。") -> WorkflowRun:
+        """记录人工接管决定，后续自动恢复不会分配新调用。"""
+        return self._store.cancel_run(run_id, reason=reason)
 
     def reopen_delivery(self, run: WorkflowRun) -> None:
         """持有原运行认领后，新建一次返工激活，旧节点的失败结果保持不变。"""
@@ -197,6 +233,8 @@ class WorkflowExecutionService:
         workflow_run = self._store.get_run(run_id)
         if workflow_run is None:
             raise FileNotFoundError(f"找不到工作流运行：{run_id}。")
+        if workflow_run.state is WorkflowRunState.CANCELLED:
+            return workflow_run
         if (
             workflow_run.is_supervision_child
             and owner_run_id != workflow_run.trigger_inputs["parent_run_id"]
@@ -339,22 +377,29 @@ class WorkflowExecutionService:
             if node is None:
                 raise RuntimeError(f"冻结定义缺少执行节点 {execution.node_id}。")
             # 监督子图拥有 CI 期限，主节点须接收其超时终态，避免遗留等待中的子运行。
-            if node.capability != "delivery.supervise" and _deadline_has_passed(
-                _effective_deadline(node, execution)
-            ):
-                self._record_outcome(
-                    workflow_run,
-                    execution,
-                    node,
-                    WorkflowExecutionOutcome(
-                        result="failed",
-                        outputs={
-                            "error_summary": (f"节点 {node.id} 超过其持久等待或执行预算期限。")
-                        },
-                    ),
-                    attempt_id=None,
-                )
-                continue
+            if node.capability != "delivery.supervise":
+                goal_precheck = self._goal_budget_precheck(workflow_run, execution, node)
+                if goal_precheck is not None:
+                    self._record_outcome(
+                        workflow_run, execution, node, goal_precheck, attempt_id=None
+                    )
+                    continue
+                if _deadline_has_passed(
+                    _effective_deadline(node, execution, workflow_run=workflow_run)
+                ):
+                    self._record_outcome(
+                        workflow_run,
+                        execution,
+                        node,
+                        WorkflowExecutionOutcome(
+                            result="failed",
+                            outputs={
+                                "error_summary": (f"节点 {node.id} 超过其持久等待或执行预算期限。")
+                            },
+                        ),
+                        attempt_id=None,
+                    )
+                    continue
             executor = self._executors.get(node.capability)
             if executor is None:
                 if node.capability.startswith("delivery."):
@@ -372,6 +417,9 @@ class WorkflowExecutionService:
                 executions=known_executions,
                 previous_outputs=execution.inputs,
             )
+            loop_input = execution.inputs.get("loop")
+            if isinstance(loop_input, dict):
+                resolved_inputs["loop"] = loop_input
             fingerprint = _stable_digest(resolved_inputs)
             execution = self._store.record_execution_inputs(
                 execution.execution_id,
@@ -390,11 +438,18 @@ class WorkflowExecutionService:
                 inputs=resolved_inputs,
                 repository_root=repository_root,
                 attempt_index=len(prior_attempts) + 1,
+                failed_attempts=sum(prior.state == "failed" for prior in prior_attempts),
                 execution_history=tuple(known_executions),
                 checkpoint_verifier=lambda key=execution.execution_id: self._store.checkpoint_verifier(
                     key
                 ),
                 explicit_resume=explicit_resume,
+                ownership_version=self._store.claim_version(run_id),
+                cancel_check=lambda: (
+                    (current_run := self._store.get_run(run_id)) is not None
+                    and current_run.state is WorkflowRunState.CANCELLED
+                ),
+                guard_operation_start=self._store.guard_operation_start,
             )
             try:
                 plan = executor.prepare(context)
@@ -418,6 +473,10 @@ class WorkflowExecutionService:
                 plan.effective_agent_config,
                 plan.invocation_id,
             )
+            if plan.intent_checkpoint is not None:
+                self._store.record_operation_intent(
+                    execution.execution_id, attempt.attempt_id, plan.intent_checkpoint
+                )
             try:
                 with trace_workflow_attempt(workflow_run, attempt, node.id, self._invocation_store):
                     outcome = plan.execute()
@@ -429,6 +488,9 @@ class WorkflowExecutionService:
                 )
                 raise
             except WorkflowOutcomeUnknownError as exc:
+                current_run = self._store.get_run(run_id)
+                if current_run is not None and current_run.state is WorkflowRunState.CANCELLED:
+                    return current_run
                 deferred = (
                     plan.reconcile_unknown_writes
                     and not _has_exception_cause(exc, GitHubApiPermissionError)
@@ -473,6 +535,60 @@ class WorkflowExecutionService:
             self._record_outcome(workflow_run, execution, node, outcome, attempt.attempt_id)
         return self._store.get_run(run_id) or _missing_run(run_id)
 
+    def _goal_budget_precheck(
+        self,
+        workflow_run: WorkflowRun,
+        execution: WorkflowNodeExecution,
+        node: WorkflowNode,
+    ) -> WorkflowExecutionOutcome | None:
+        """在创建新尝试前核对 Goal 限额，并保留等待前的证据与缺口。"""
+        from backend.core.use_cases.workflow_budget import (
+            GoalBudgetContext,
+            evaluate_goal_checkpoint,
+            goal_output,
+            initialize_goal_checkpoint,
+            workflow_goal,
+        )
+
+        if workflow_goal(node) is None:
+            return None
+        checkpoint_root = dict(execution.checkpoint or {})
+        stored_checkpoint = checkpoint_root.get("goal_budget")
+        budget_context = GoalBudgetContext(
+            run=workflow_run,
+            node=node,
+            execution=execution,
+            ownership_version=self._store.claim_version(workflow_run.run_id),
+            execution_history=tuple(self._store.list_executions(workflow_run.run_id)),
+        )
+        decision = (
+            evaluate_goal_checkpoint(budget_context, stored_checkpoint)
+            if isinstance(stored_checkpoint, dict)
+            else evaluate_goal_checkpoint(
+                budget_context, initialize_goal_checkpoint(budget_context)
+            )
+        )
+        if not decision.stop_reasons:
+            return None
+        checkpoint_root["goal_budget"] = decision.checkpoint
+        first_stop_reason = decision.stop_reasons[0]
+        return WorkflowExecutionOutcome(
+            result="failed",
+            outputs={
+                **execution.outputs,
+                "goal": goal_output(decision),
+                "success": False,
+                "ready": False,
+                "failed": True,
+                "needs_human": False,
+                "error_summary": (
+                    f"Goal 已达到 {first_stop_reason} 上限；"
+                    f"全部停止原因={list(decision.stop_reasons)}。"
+                ),
+            },
+            checkpoint=checkpoint_root,
+        )
+
     def _prepare_explicit_resume_claimed(self, workflow_run: WorkflowRun) -> None:
         """已持有运行认领时预检并重排可安全核对的中断工具节点。"""
         run_id = workflow_run.run_id
@@ -508,6 +624,19 @@ class WorkflowExecutionService:
                 raise WorkflowResumeBlockedError(
                     f"Agent 节点 {node.id} 的结果尚未核实。请先核对 Agent 会话和工作树，再决定是否重试。"
                 )
+            operation = (execution.checkpoint or {}).get("operation")
+            if node.capability == "tool.command" and not (
+                isinstance(operation, dict)
+                and operation.get("status") == "in_flight"
+                and isinstance(operation.get("operation_id"), str)
+                and isinstance(node.parameters.get("reconcile_argv"), list)
+            ):
+                if execution.state is WorkflowNodeState.RUNNING:
+                    self._store.mark_needs_reconciliation(
+                        execution.execution_id,
+                        "旧命令缺少可核对的操作身份和只读回执查询，禁止重放。",
+                    )
+                continue
             resumable_executions.append(execution)
         for execution in resumable_executions:
             requeued = self._store.requeue_interrupted_execution(
@@ -544,19 +673,36 @@ class WorkflowExecutionService:
                 f"能力 {node.capability} 返回未声明结果 {outcome.result}。",
             )
             return
+        checkpoint = outcome.checkpoint
+        if (
+            checkpoint is not None
+            and attempt_id is not None
+            and (outcome.state == "completed" or "goal_budget" in checkpoint)
+        ):
+            checkpoint = {**checkpoint, "last_attempt_id": attempt_id}
+            if "goal_budget" in checkpoint:
+                checkpoint["goal_budget"] = {
+                    **checkpoint["goal_budget"],
+                    "last_attempt_id": attempt_id,
+                }
+        outputs = _goal_outputs_with_attempt(outcome.outputs, attempt_id)
+        active_loop = loop_for_node(workflow_run.frozen_definition, node.id)
+        if active_loop is not None and node.id == active_loop.check and outcome.state == "unknown":
+            outputs = {
+                **outputs,
+                "loop": loop_output(active_loop, execution, (), "unknown"),
+            }
         if outcome.state == "unknown":
             self._store.mark_needs_reconciliation(
                 execution.execution_id,
-                "外部结果未知。",
+                outcome.attempt_error or "外部结果未知。",
                 attempt_id=attempt_id,
+                outputs=outputs,
+                checkpoint=checkpoint,
             )
             return
         if outcome.state == "waiting":
-            if (
-                outcome.checkpoint is None
-                or outcome.resume_after is None
-                or outcome.deadline is None
-            ):
+            if checkpoint is None or outcome.resume_after is None or outcome.deadline is None:
                 if attempt_id is not None:
                     self._store.finish_attempt(
                         attempt_id,
@@ -574,15 +720,15 @@ class WorkflowExecutionService:
                 resume_after = _parse_aware_datetime(
                     outcome.resume_after, field_name="resume_after"
                 )
-                deadline = _effective_deadline(node, execution, outcome.deadline)
+                deadline = _effective_deadline(
+                    node, execution, outcome.deadline, workflow_run=workflow_run
+                )
             except ValueError as exc:
                 if attempt_id is not None:
                     self._store.finish_attempt(attempt_id, "failed", str(exc))
                 self._handle_execution_failure(workflow_run, execution, node, str(exc))
                 return
             if _deadline_has_passed(deadline):
-                if attempt_id is not None:
-                    self._store.finish_attempt(attempt_id, "succeeded")
                 self._record_outcome(
                     workflow_run,
                     execution,
@@ -593,74 +739,46 @@ class WorkflowExecutionService:
                             **outcome.outputs,
                             "error_summary": f"节点 {node.id} 的等待预算已耗尽。",
                         },
+                        checkpoint=checkpoint,
+                        attempt_error=outcome.attempt_error,
                     ),
-                    attempt_id=None,
+                    attempt_id=attempt_id,
                 )
                 return
             resume_after = min(resume_after, deadline)
             self._store.save_waiting_checkpoint(
                 WorkflowWaitingCheckpoint(
                     execution_id=execution.execution_id,
-                    checkpoint=outcome.checkpoint,
+                    checkpoint=checkpoint,
                     resume_after=resume_after.isoformat(),
                     deadline=deadline.isoformat(),
                     result=outcome.result,
-                    outputs=outcome.outputs,
+                    outputs=outputs,
                     attempt_id=attempt_id,
+                    attempt_state="failed" if outcome.attempt_error else "succeeded",
+                    error_summary=outcome.attempt_error,
                 )
             )
             return
 
         execution_history = list(self._store.list_executions(workflow_run.run_id))
-        activation_counts = _activation_counts(execution_history)
-        successors: list[WorkflowNodeExecution] = []
-        next_activation_limited = False
-        completed_execution = execution.model_copy(
-            update={
-                "state": (
-                    WorkflowNodeState.FAILED
-                    if outcome.result in {"failed", "blocked", "needs_human"}
-                    else WorkflowNodeState.SUCCEEDED
+        successor_plan = plan_workflow_successors(
+            WorkflowSuccessorContext(
+                workflow_run=workflow_run,
+                execution=execution,
+                node=node,
+                result=outcome.result,
+                attempt_error=outcome.attempt_error,
+                outputs=outputs,
+                checkpoint=checkpoint,
+                execution_history=execution_history,
+                activation_counts=_activation_counts(execution_history),
+                input_resolver=partial(
+                    _resolve_bindings, trigger_inputs=workflow_run.trigger_inputs
                 ),
-                "outputs": outcome.outputs,
-                "result": outcome.result,
-                "updated_at": _utc_now(),
-            }
+                execution_factory=partial(_new_execution, run_id=workflow_run.run_id),
+            )
         )
-        completion_history = [
-            existing_execution
-            for existing_execution in execution_history
-            if existing_execution.execution_id != execution.execution_id
-        ] + [completed_execution]
-        for edge in workflow_run.frozen_definition.edges:
-            if edge.source != node.id or edge.on_result != outcome.result:
-                continue
-            target_node = next(
-                workflow_node
-                for workflow_node in workflow_run.frozen_definition.nodes
-                if workflow_node.id == edge.target
-            )
-            activation_index = activation_counts.get(target_node.id, 0) + 1
-            if (
-                target_node.max_activations is not None
-                and activation_index > target_node.max_activations
-            ):
-                next_activation_limited = True
-                continue
-            successor_inputs = _resolve_bindings(
-                target_node.inputs,
-                trigger_inputs=workflow_run.trigger_inputs,
-                executions=completion_history,
-                previous_outputs=completed_execution.outputs,
-            )
-            successors.append(
-                _new_execution(
-                    run_id=workflow_run.run_id,
-                    node_id=target_node.id,
-                    activation_index=activation_index,
-                    inputs=successor_inputs,
-                )
-            )
 
         existing_work = [
             existing_execution
@@ -668,12 +786,12 @@ class WorkflowExecutionService:
             if existing_execution.execution_id != execution.execution_id
             and existing_execution.state in {WorkflowNodeState.PENDING, WorkflowNodeState.WAITING}
         ]
-        if next_activation_limited:
+        if successor_plan.next_activation_limited:
             run_state = WorkflowRunState.FAILED
-        elif successors or existing_work:
+        elif successor_plan.successors or existing_work:
             run_state = (
                 WorkflowRunState.WAITING
-                if not successors
+                if not successor_plan.successors
                 and existing_work
                 and all(item.state is WorkflowNodeState.WAITING for item in existing_work)
                 else WorkflowRunState.RUNNING
@@ -683,10 +801,11 @@ class WorkflowExecutionService:
         else:
             run_state = WorkflowRunState.SUCCEEDED
         self._store.finish_execution(
-            completed_execution,
-            successors,
+            successor_plan.completed_execution,
+            successor_plan.successors,
             run_state,
             current_commit=outcome.current_commit,
+            attempt_error=outcome.attempt_error,
             attempt_id=attempt_id,
         )
 
@@ -728,7 +847,7 @@ class WorkflowExecutionService:
         if attempt_count > node.retry_budget:
             return False
         now = datetime.now(timezone.utc)
-        deadline = _effective_deadline(node, execution)
+        deadline = _effective_deadline(node, execution, workflow_run=workflow_run)
         if deadline is None:
             started_at = _parse_aware_datetime(
                 execution.created_at, field_name="execution.created_at"
@@ -798,6 +917,17 @@ class WorkflowExecutionService:
         self._store.finish_execution(failed_execution, (), WorkflowRunState.FAILED)
 
 
+def _goal_outputs_with_attempt(
+    outputs: Mapping[str, object], attempt_id: str | None
+) -> dict[str, object]:
+    """让机读 Goal 摘要与当前保存的真实尝试保持一致。"""
+    updated_outputs = dict(outputs)
+    goal_summary = updated_outputs.get("goal")
+    if attempt_id is not None and isinstance(goal_summary, Mapping):
+        updated_outputs["goal"] = {**goal_summary, "last_attempt_id": attempt_id}
+    return updated_outputs
+
+
 def _resolve_bindings(
     bindings: Mapping[str, object],
     *,
@@ -849,6 +979,7 @@ def _new_execution(
     node_id: str,
     activation_index: int,
     inputs: dict[str, object],
+    checkpoint: dict[str, object] | None = None,
 ) -> WorkflowNodeExecution:
     """生成不与同一运行中其他激活冲突的初始节点记录。"""
     now = _utc_now()
@@ -862,59 +993,12 @@ def _new_execution(
         inputs=inputs,
         outputs={},
         result=None,
-        checkpoint=None,
+        checkpoint=checkpoint,
         resume_after=None,
         deadline=None,
         created_at=now,
         updated_at=now,
     )
-
-
-def _effective_deadline(
-    node: WorkflowNode,
-    execution: WorkflowNodeExecution,
-    declared_deadline: str | None = None,
-) -> datetime | None:
-    """计算节点声明截止时间与激活预算中更早的 UTC 期限。"""
-    candidate_deadlines: list[datetime] = []
-    prior_deadline = None if node.capability == "delivery.supervise" else execution.deadline
-    for deadline_text in (prior_deadline, declared_deadline):
-        if deadline_text is not None:
-            candidate_deadlines.append(_parse_aware_datetime(deadline_text, field_name="deadline"))
-    if node.budget_seconds is not None:
-        activation_started_at = _parse_aware_datetime(
-            execution.created_at, field_name="execution.created_at"
-        )
-        candidate_deadlines.append(activation_started_at + timedelta(seconds=node.budget_seconds))
-    return min(candidate_deadlines) if candidate_deadlines else None
-
-
-def _parse_aware_datetime(value: str | None, *, field_name: str) -> datetime:
-    """解析带时区的 ISO 时间，拒绝无法安全比较的墙钟值。"""
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"工作流 {field_name} 必须是带时区的 ISO 时间。")
-    try:
-        parsed_datetime = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise ValueError(f"工作流 {field_name} 不是有效的 ISO 时间。") from exc
-    if parsed_datetime.tzinfo is None:
-        raise ValueError(f"工作流 {field_name} 必须包含时区偏移。")
-    return parsed_datetime.astimezone(timezone.utc)
-
-
-def _deadline_has_passed(deadline: datetime | None) -> bool:
-    """检查持久期限是否已经到达。"""
-    return deadline is not None and datetime.now(timezone.utc) >= deadline
-
-
-def _activation_counts(executions: Sequence[WorkflowNodeExecution]) -> dict[str, int]:
-    """返回每个节点已经持久化的激活数量。"""
-    counts: dict[str, int] = {}
-    for execution in executions:
-        counts[execution.node_id] = max(
-            counts.get(execution.node_id, 0), execution.activation_index
-        )
-    return counts
 
 
 def _stable_digest(value: object) -> str:

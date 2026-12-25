@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.runner_live_view import NoOpRunnerLiveView
 from backend.core.use_cases.agent_runner_output_routing import (
     _OutputRoutedProcessRunner,
@@ -129,6 +130,7 @@ class IssueRecovery:
             if (
                 self.check_owner(issue) != previous
                 or fresh.state.lower() != "open"
+                or is_human_controlled(fresh.labels)
                 or set(fresh.labels).intersection(workflow_state_labels(self.context.config))
                 != {labels.failed if failed else labels.running}
                 or agent_runner_issue_control.autopilot_hold_blocks(
@@ -175,6 +177,7 @@ class IssueRecovery:
         fresh = self.client.get_issue(issue.number)
         if (
             fresh.state.lower() != "open"
+            or is_human_controlled(fresh.labels)
             or set(fresh.labels).intersection(workflow_state_labels(config))
             != {config.labels.supervising}
             or agent_runner_issue_control.autopilot_hold_blocks(

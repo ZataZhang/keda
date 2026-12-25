@@ -1,6 +1,6 @@
 {
   "id": "publication",
-  "revision": "builtin-v1",
+  "revision": "builtin-v2",
   "trigger": "issue",
   "nodes": [
     {
@@ -11,9 +11,26 @@
     },
     {
       "id": "review",
-      "name": "审核并确认 PR 身份",
+      "name": "发布前代码审核",
       "kind": "tool",
       "capability": "delivery.review"
+    },
+    {
+      "id": "final_verify",
+      "name": "最终复验并确认草稿 PR",
+      "kind": "tool",
+      "capability": "delivery.final_verify",
+      "max_activations": 100,
+      "parameters": {
+        "max_repair_attempts": 1
+      }
+    },
+    {
+      "id": "repair",
+      "name": "最终判红后定向修复",
+      "kind": "agent",
+      "capability": "delivery.repair",
+      "max_activations": 100
     },
     {
       "id": "publish",
@@ -30,7 +47,22 @@
     },
     {
       "source": "review",
+      "target": "final_verify",
+      "on_result": "passed"
+    },
+    {
+      "source": "final_verify",
       "target": "publish",
+      "on_result": "passed"
+    },
+    {
+      "source": "final_verify",
+      "target": "repair",
+      "on_result": "repair"
+    },
+    {
+      "source": "repair",
+      "target": "final_verify",
       "on_result": "passed"
     }
   ]

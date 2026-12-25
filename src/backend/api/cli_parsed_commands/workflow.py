@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.api import cli as _cli
 from backend.api.cli_console import console
 from backend.api.cli_exit_codes import ExitCode
@@ -73,6 +74,17 @@ def run_workflow_command(ctx: ParsedCommandContext) -> int:
             if workflow_run is None:
                 raise FileNotFoundError(f"找不到工作流运行：{ctx.parsed.run_id}。")
             payload = workflow_run_payload(run_store, workflow_run)
+        elif action == "cancel":
+            run_store = _workflow_run_store()
+            workflow_run = run_store.get_run(ctx.parsed.run_id)
+            if workflow_run is None:
+                raise FileNotFoundError(f"找不到工作流运行：{ctx.parsed.run_id}。")
+            if workflow_run.repository_id != repository_contexts[0].repo_id:
+                raise ValueError("所选仓库与该工作流运行的所属仓库不一致。")
+            cancelled_run = run_store.cancel_run(
+                ctx.parsed.run_id, reason="操作员通过 workflow cancel 接管并取消自动续跑。"
+            )
+            payload = workflow_run_payload(run_store, cancelled_run)
         elif action == "respond":
             payload = _respond_to_standalone_workflow_run(ctx, repository_contexts)
         elif action == "capabilities":
@@ -221,22 +233,32 @@ def _start_standalone_workflow_run(
 
     from backend.api.cli_parsed_commands.runner import _with_lifecycle_reload
 
+    from backend.core.use_cases.workflow_completion import definition_uses_issue_checks
+
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
+    workflow_definition = create_workflow_definition_service().validate(
+        repository_context.repo_path,
+        ctx.parsed.workflow_id,
+    )
+    github_client = (
+        ctx.github_client_factory(repository_context.repo_path)
+        if definition_uses_issue_checks(workflow_definition)
+        else None
+    )
     runtime_context = WorkflowRuntimeContext(
         repository_id=repository_context.repo_id,
         repository_root=repository_context.repo_path,
         config=runtime_config,
         issue=None,
-        github_client=None,
+        github_client=github_client,
         process_runner=ctx.process_runner,
         recovery_store=create_runner_recovery_store(),
         content_generator=create_content_generator(ctx.process_runner, config=runtime_config),
     )
-    workflow_definition = create_workflow_definition_service().validate(
-        repository_context.repo_path,
-        ctx.parsed.workflow_id,
-    )
     execution_service = create_workflow_execution_service(runtime_context)
+    max_nodes = getattr(ctx.parsed, "max_nodes", 100)
+    if max_nodes < 1:
+        raise ValueError("max_nodes 必须为正数。")
     workflow_run = execution_service.start_run(
         repository_id=repository_context.repo_id,
         issue_number=None,
@@ -247,6 +269,7 @@ def _start_standalone_workflow_run(
         workflow_run = execution_service.process_run(
             workflow_run.run_id,
             repository_context.repo_path,
+            max_nodes=max_nodes,
         )
     return workflow_run_payload(_workflow_run_store(), workflow_run)
 
@@ -284,6 +307,13 @@ def _respond_to_standalone_workflow_run(
     if workflow_run.issue_number is not None:
         github_client = ctx.github_client_factory(matching_context.repo_path)
         issue = github_client.get_issue(workflow_run.issue_number)
+        if is_human_controlled(issue.labels):
+            raise CliError("Issue 已由人工接管，请先交还 Keda。", code=ExitCode.USAGE)
+    else:
+        from backend.core.use_cases.workflow_completion import definition_uses_issue_checks
+
+        if definition_uses_issue_checks(workflow_run.frozen_definition):
+            github_client = ctx.github_client_factory(matching_context.repo_path)
     runtime_context = WorkflowRuntimeContext(
         repository_id=matching_context.repo_id,
         repository_root=matching_context.repo_path,
@@ -349,6 +379,13 @@ def _resume_persisted_workflow_run(
         _ensure_gh_auth_or_prompt(repository_context.repo_path, ctx.process_runner)
         github_client = ctx.github_client_factory(repository_context.repo_path)
         issue = github_client.get_issue(workflow_run.issue_number)
+        if is_human_controlled(issue.labels):
+            raise CliError("Issue 已由人工接管，请先交还 Keda。", code=ExitCode.USAGE)
+    else:
+        from backend.core.use_cases.workflow_completion import definition_uses_issue_checks
+
+        if definition_uses_issue_checks(workflow_run.frozen_definition):
+            github_client = ctx.github_client_factory(repository_context.repo_path)
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
     runtime_context = WorkflowRuntimeContext(
         repository_id=repository_context.repo_id,
@@ -397,7 +434,7 @@ def _render_human_workflow_result(action: str, payload: Any) -> None:
                 f"source={workflow_row['source']}  nodes={len(definition['nodes'])}"
             )
         return
-    if action in {"resume", "run", "run-show", "respond"}:
+    if action in {"resume", "run", "run-show", "cancel", "respond"}:
         render_workflow_run_result(payload)
         return
     if action == "runs":

@@ -18,15 +18,25 @@ Issue 标签写入校验都从本模块取集合，避免出现第二份硬编�
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from backend.core.shared.models.agent_spec import BUILTIN_AGENT_SPECS, AgentSpec
 from backend.core.shared.models.agent_runner import LabelConfig
 
+HUMAN_TAKEN_OVER = "human/taken-over"
+
+
+def is_human_controlled(labels: Iterable[str]) -> bool:
+    """按独立控制标签判断人工是否接管，保留原工作流阶段。"""
+    return any(label.casefold() == HUMAN_TAKEN_OVER for label in labels)
+
+
 KEDACODE_PRESENCE_LABEL = "kedacode/presence"
 
 #: 静态标准标签：``(标准名, 颜色, 描述)``。顺序即 ``labels sync`` 的创建顺序。
 STANDARD_LABEL_SPECS: tuple[tuple[str, str, str], ...] = (
+    (HUMAN_TAKEN_OVER, "7057FF", "Human owns this Issue. Pause automatic delivery until returned."),
     ("agent/ready", "0E8A16", "Issue is ready for a local AI runner to claim."),
     (
         "agent/running",

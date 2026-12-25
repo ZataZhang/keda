@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import (
     IGitHubClient,
     IProcessRunner,
@@ -498,6 +499,8 @@ def detect_anomalies(context: AnomalyDetectionContext) -> tuple[Anomaly, ...]:
     Returns:
         A tuple of :class:`Anomaly` entries. Order is stable for tests.
     """
+    if is_human_controlled(context.labels):
+        return ()
     anomalies: list[Anomaly] = []
 
     pr_context = context.pr_context

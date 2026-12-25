@@ -14,7 +14,7 @@ timezone: Asia/Shanghai
 priority: P1
 slug: keda-blocker-monitor
 skip_when: needs_attention=0
-pre_command: 'blocked="$(gh issue list --repo ZataZhang/keda --state open --label agent/blocked --limit 1000 --json number --jq length 2>/dev/null)" || blocked=unknown; failed="$(gh issue list --repo ZataZhang/keda --state open --label agent/failed --limit 1000 --json number --jq length 2>/dev/null)" || failed=unknown; case "$blocked:$failed" in *[!0-9:]*|:*|*:) printf "blocked_count=unknown\nfailed_count=unknown\nneeds_attention=unknown\n";; *) total=$((blocked + failed)); if [ "$total" -gt 0 ]; then fp_b=$(gh issue list --repo ZataZhang/keda --state open --label agent/blocked --limit 1000 --json number,updatedAt --jq ''sort_by(.number) | map("\(.number):\(.updatedAt)") | join(",")'' 2>/dev/null || true); fp_f=$(gh issue list --repo ZataZhang/keda --state open --label agent/failed --limit 1000 --json number,updatedAt --jq ''sort_by(.number) | map("\(.number):\(.updatedAt)") | join(",")'' 2>/dev/null || true); case "$fp_b$fp_f" in *:*) fp="b=$fp_b|f=$fp_f"; fp_file="${XDG_CACHE_HOME:-$HOME/.cache}/kedacode/loop-fp/keda-blocker-monitor-30m.fp"; if [ -f "$fp_file" ] && [ "$(cat "$fp_file" 2>/dev/null)" = "$fp" ]; then total=0; else mkdir -p "$(dirname "$fp_file")" && printf "%s" "$fp" > "$fp_file"; fi;; esac; fi; printf "blocked_count=%s\nfailed_count=%s\nneeds_attention=%s\n" "$blocked" "$failed" "$total";; esac'
+pre_command: 'blocked="$(gh issue list --repo ZataZhang/keda --state open --label agent/blocked --limit 1000 --json number,labels --jq ''map(select(all(.labels[]; (.name | ascii_downcase) != "human/taken-over"))) | length'' 2>/dev/null)" || blocked=unknown; failed="$(gh issue list --repo ZataZhang/keda --state open --label agent/failed --limit 1000 --json number,labels --jq ''map(select(all(.labels[]; (.name | ascii_downcase) != "human/taken-over"))) | length'' 2>/dev/null)" || failed=unknown; case "$blocked:$failed" in *[!0-9:]*|:*|*:) printf "blocked_count=unknown\nfailed_count=unknown\nneeds_attention=unknown\n";; *) total=$((blocked + failed)); if [ "$total" -gt 0 ]; then fp_b=$(gh issue list --repo ZataZhang/keda --state open --label agent/blocked --limit 1000 --json number,updatedAt,labels --jq ''map(select(all(.labels[]; (.name | ascii_downcase) != "human/taken-over"))) | sort_by(.number) | map("\(.number):\(.updatedAt)") | join(",")'' 2>/dev/null || true); fp_f=$(gh issue list --repo ZataZhang/keda --state open --label agent/failed --limit 1000 --json number,updatedAt,labels --jq ''map(select(all(.labels[]; (.name | ascii_downcase) != "human/taken-over"))) | sort_by(.number) | map("\(.number):\(.updatedAt)") | join(",")'' 2>/dev/null || true); case "$fp_b$fp_f" in *:*) fp="b=$fp_b|f=$fp_f"; fp_file="${XDG_CACHE_HOME:-$HOME/.cache}/kedacode/loop-fp/keda-blocker-monitor-30m.fp"; if [ -f "$fp_file" ] && [ "$(cat "$fp_file" 2>/dev/null)" = "$fp" ]; then total=0; else mkdir -p "$(dirname "$fp_file")" && printf "%s" "$fp" > "$fp_file"; fi;; esac; fi; printf "blocked_count=%s\nfailed_count=%s\nneeds_attention=%s\n" "$blocked" "$failed" "$total";; esac'
 ---
 
 # Keda blocker and failure patrol — {{date}}
@@ -29,12 +29,50 @@ If reading the GitHub state fails, the counts show `unknown`; diagnose the acces
 
 ## Steps
 
-1. Read each open `agent/blocked` and `agent/failed` Issue fresh; `gh issue list` queries must pass `--limit 1000` explicitly (the default returns only 30). Exclude this patrol Issue with `loop/{{loop_id}}`. Use the installed `kedacode-operator` Skill's `references/duty.md` for evidence and judgement. If it confirms a target has an explicit human takeover, stop automatic follow-up for that Issue without recovery, reopening or a duplicate handoff. Handle other targets only within this recipe's existing authorization.
-2. For `agent/failed`, classify the root cause first. Publishing or status-finalisation failures use `kc recover --issue <N>`; for execution failures, fix the confirmed code, configuration or local-environment cause first, then requeue through the recovery flow. Do not retry blindly while the root cause is unknown.
-3. For `agent/blocked`, the repository maintainer has authorised automatic handling of well-scoped, verifiable technical blockers. Only after the root cause is fixed, run `kc blocked-continue --issue <N>` and confirm the Issue returned to the correct state.
-4. Do not guess product trade-offs, access permissions, secrets, protected paths or external approvals. When a blocker needs a human decision, keep the original Issue blocked and comment the evidence, the missing decision and the minimal options on it, then record the summary on this patrol Issue and close this patrol Issue (do not put this patrol Issue itself into `agent/blocked` when queues were read successfully; `pre_command` fingerprint deduplication prevents re-firing on unchanged targets).
+On retry, read back prior results and resume the first unfinished step. Continue while an authorized action is available. Queries and a list of next steps alone do not complete this patrol.
+Reserve `KC_PROGRESS` status `human_required` for a blocker on the patrol itself. When only a target needs a decision, record or reuse the handoff on that target and continue with the other targets.
+Missing logs for one target do not mean a queue read failed. If current evidence confirms an unchanged pending human decision, note the gap in the summary, reuse the prior handoff and proceed to closeout without retrying or commenting again.
+
+1. Exclude Issues labeled `human/taken-over` from all follow-up. Read each open `agent/blocked` and `agent/failed` Issue fresh; `gh issue list` queries must pass `--limit 1000` explicitly (the default returns only 30). Exclude this patrol Issue with `loop/{{loop_id}}`.
+   - Check the Issue timeline and explicitly linked PRs. If the latest human decision confirms an explicit human takeover, stop without recovery, reopening or a duplicate handoff.
+   - Compare each PR’s current head SHA with the SHA for each check. Ignore stale results and wait for pending checks on the current head instead of retrying.
+   - Compare the latest Attempt History with the matching `kc logs --repo-id keda --issue <N>`. If evidence is missing, record the source and how to recheck it. Do not retry on incomplete evidence.
+2. For `agent/failed`, classify the root cause first. Publishing or status-finalisation failures use `kc recover --repo-id keda --issue <N>`; for execution failures, fix the confirmed code, configuration or local-environment cause first, then requeue through the recovery flow. Do not retry blindly while the root cause is unknown.
+3. For `agent/blocked`, the repository maintainer has authorised automatic handling of well-scoped, verifiable technical blockers. Only after the root cause is fixed, run `kc blocked-continue --repo-id keda --issue <N>` and confirm the Issue returned to the correct state.
+4. Do not guess product trade-offs, access permissions, secrets, protected paths or external approvals. When a blocker needs a human decision, keep the original Issue blocked and comment the evidence, the missing decision and the minimal options on it, then continue with the remaining targets (do not put this patrol Issue itself into `agent/blocked` when queues were read successfully; `pre_command` fingerprint deduplication prevents re-firing on unchanged targets).
 5. Do not take over Issues that are still `agent/running`, and do not kill a process or start a second execution just because the log went quiet for a while. Running tasks are recovered by the daemon's stall supervisor and the original execution flow.
-6. After handling, re-read the target Issue state and logs to confirm the recovery actually took effect. Compare each target with the previous round's summary; when the input is unchanged and there is no new progress, reuse the previous handoff without posting it again. If this round produced a fix PR or if reading the GitHub queue itself failed, keep this patrol Issue open (with its links or diagnostic `agent/blocked` state); otherwise, close this patrol Issue once all target Issues have been handled or annotated for human decision.
+6. After handling, re-read the target Issue state and logs to confirm the recovery actually took effect. Compare each target with the previous round's summary; when the input is unchanged and there is no new progress, reuse the previous handoff without posting it again. Then follow the closeout rules below.
+
+## Mandatory patrol closeout
+
+- Keep this patrol open if either queue could not be read. Record the diagnostic and mark the patrol `agent/blocked`.
+- Keep this patrol open for PR delivery if this round produced a fix PR. Follow the PR instructions below.
+- Otherwise, once both queues have been read and every target has been handled or handed off, close **this patrol Issue**. No code changes are required. Never create empty or unrelated commits.
+
+Replace `<PATROL_ISSUE>` with the current patrol number, never a target number. Prepare the round summary in a local file and set `SUMMARY_FILE` to its path. Run the entire block in one shell invocation, including on retry. If an earlier summary lacks the marker, reuse it by skipping only the comment command.
+
+```sh
+set -eu
+repo=ZataZhang/keda
+issue='<PATROL_ISSUE>'
+state=$(gh issue view "$issue" --repo "$repo" --json state --jq .state)
+if [ "$state" = OPEN ]; then
+    posted=$(gh issue view "$issue" --repo "$repo" --json comments --jq 'any(.comments[]; .body | startswith("## Patrol summary #'"$issue"'\n"))')
+    if [ "$posted" = false ]; then
+        test -s "$SUMMARY_FILE"
+        { printf '## Patrol summary #%s\n\n' "$issue"; cat "$SUMMARY_FILE"; } |
+            gh issue comment "$issue" --repo "$repo" --body-file -
+    else
+        test "$posted" = true
+    fi
+    gh issue close "$issue" --repo "$repo"
+    state=$(gh issue view "$issue" --repo "$repo" --json state --jq .state)
+fi
+printf 'Patrol #%s state=%s\n' "$issue" "$state"
+test "$state" = CLOSED
+```
+
+A comment alone does not complete the patrol. Report closure only after seeing `Patrol #<PATROL_ISSUE> state=CLOSED` in actual tool output. If a command fails or the result is uncertain, inspect the current state and comments before retrying. Resume the first unfinished operation without duplicating the summary. If closure remains unconfirmed, report the failing operation and its output.
 
 ## Patrol result and PR description
 
