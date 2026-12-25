@@ -7,8 +7,6 @@ single/global start actions.
 from __future__ import annotations
 
 import base64
-import logging
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse, Response
@@ -20,7 +18,7 @@ from backend.api.backlog_sync import (
     request_backlog_resync,
 )
 from backend.api.serialization import serialize_api_value as _serialize
-from backend.core.shared.interfaces.runner_console import AuditEntry, IBacklogStore
+from backend.core.shared.interfaces.runner_console import IBacklogStore
 from backend.core.shared.models.backlog import (
     BacklogDependency,
     BacklogDependencyKind,
@@ -43,6 +41,7 @@ from backend.core.use_cases.agent_runner_factory import (
 )
 from backend.core.use_cases.prd_content_reader import PrdContentError, read_prd_content
 from backend.core.use_cases.agent_runner_lifecycle import build_prd_lifecycle_detail
+from backend.core.use_cases.backlog_action_events import _audit, _now_iso
 from backend.core.use_cases.backlog_actions import (
     BacklogActionError,
     BacklogEnqueueConflictError,
@@ -89,8 +88,6 @@ from backend.core.use_cases.backlog_state_resolver import (
 )
 from backend.core.use_cases.agent_runner_events import extract_pr_branch_from_comments
 
-_logger = logging.getLogger(__name__)
-
 router = APIRouter(tags=["agent-runner-backlog"])
 
 
@@ -120,38 +117,6 @@ def _decode_prd_path(encoded_path: str) -> str:
         return base64.urlsafe_b64decode(encoded_path.encode("ascii")).decode("utf-8")
     except Exception as exc:
         raise HTTPException(status_code=400, detail="非法的 PRD 路径编码。") from exc
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _audit(
-    store: IBacklogStore,
-    *,
-    action: str,
-    repo_id: str,
-    prd_path: str,
-    issue_number: int | None,
-    result: str,
-    detail: str,
-) -> None:
-    """Best-effort audit logging for backlog actions."""
-    try:
-        store.append_audit(
-            AuditEntry(
-                occurred_at=_now_iso(),
-                actor="backlog",
-                action=action,
-                repo_id=repo_id,
-                issue_number=issue_number,
-                params_json=f'{{"prd_path": "{prd_path}"}}',
-                result=result,
-                detail=detail,
-            )
-        )
-    except Exception as exc:  # noqa: BLE001
-        _logger.warning("Failed to audit backlog action %s: %s", action, exc)
 
 
 def _build_backlog_response(
