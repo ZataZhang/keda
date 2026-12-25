@@ -188,36 +188,27 @@ HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /a
 kc workflow create secure-delivery --from delivery --repo . --json
 ```
 
-把安全评审插在实现和检查之间时，用 `workflow apply` 一次提交节点和连接。默认模板的 `implement / success` 已连向 `check`，`workflow connect` 只能新增连接，适用于还没有去向的结果。
-
-在仓库根目录运行以下命令，需要 `jq`。示例从刚复制的定义读取 revision，并保留模板的其余节点和连接。
+把安全评审插在实现和检查之间时，用 `workflow node insert` 一次保存节点和连线。默认模板的 `implement / success` 已连向 `check`。插入后检查仍引用 `implement` 的 `effective_agent`，不会改成评审者身份。
 
 ```bash
-definition=$(kc workflow show secure-delivery --repo . --json)
-revision=$(printf '%s\n' "$definition" | jq -r '.definition.revision')
-definition_file=$(mktemp)
-
-printf '%s\n' "$definition" | jq '
-  .definition
-  | .nodes += [{
-      id: "security-review",
-      name: "安全评审",
-      kind: "agent",
-      capability: "agent.lifecycle",
-      inputs: {issue_number: {source: "trigger"}},
-      parameters: {role: "security_review", instructions: "检查改动是否引入安全风险"}
-    }]
-  | (.edges[] | select(.source == "implement" and .on_result == "success") | .target)
-      = "security-review"
-  | .edges += [{source: "security-review", on_result: "approved", target: "check"}]
-' > "$definition_file"
-
-kc workflow apply --file "$definition_file" --expected-revision "$revision" --repo . --json
+kc workflow create secure-delivery --from delivery --repo .
+kc workflow node insert secure-delivery --after implement --id security-review --agent audit --prompt "检查改动是否引入安全风险" --repo .
 kc workflow validate secure-delivery --repo .
-rm -f "$definition_file"
 ```
 
-评审通过后才进入原有的检查节点。评审失败或需要人工介入时，流程停在评审节点。
+省略 `--expected-revision` 时，命令使用本次读取的版本。另一处编辑抢先保存后，旧版本返回 5，需要重新 `kc workflow show` 再决定是否插入。匹配到多条连线时返回 2，并列出候选来源、结果和去向；补上 `--on` 后再保存。
+
+本地命令、人工确认和完整节点规格也可以一次插入：
+
+```bash
+kc workflow node insert secure-delivery --after claim --id env-check --command "git --version" --repo .
+kc workflow node insert secure-delivery --before publish --id approve --type human-review --repo .
+kc workflow node insert secure-delivery --after check --on passed --spec lint.json --continue-on succeeded --repo .
+```
+
+`--command` 按 POSIX 引号拆成参数数组，不启动隐式 shell，工作目录仍是该能力的仓库根及受限 `cwd`。`--prompt` 使用 `security_review` 角色，只有明确 `approved` 才继续。`--type human-review` 复用 `kc workflow respond`，只有批准才进入原目标。规格文件使用节点自身 ID，并要求 `--continue-on` 为该能力的实际通过结果。处在回路上的新节点必须在规格中声明正数 `max_activations`。
+
+评审通过后才进入原有的检查节点。评审失败或需要人工介入时，流程停在评审节点。依赖 `{"source":"previous"}` 的连线不能用快捷插入替换。完成检查的 `baseline_ref` 必须继续与生产者直接相连。
 
 节点规格使用稳定节点 ID、显示名称、已注册 `capability`、能力参数和输入绑定。输入可直接提供字面量，也可引用触发上下文或上游输出。验证会拒绝未知能力、重复 ID、悬空连接、不可解析输入和没有激活上限的回路。对完整定义进行批量编辑可用 `workflow apply --file <json> --expected-revision <revision>`。
 
@@ -230,7 +221,7 @@ rm -f "$definition_file"
 `kc run --issue <N> --workflow <id>` 走明确单 Issue 入口；支持 `--dry-run --json` 预览，退出码为 10。显式指定时不能搭配 `--all-ready`、PRD 路径、接管或发布旁路旗标。普通运行和 daemon 逐张选择，未配置时使用内置 `delivery`。启动前使用普通定向运行的认领准入，并读取 Issue 依赖状态。目标已关闭、被他处占用、阻塞未解除或上游依赖未满足时，不创建工作流运行。退出码 `0` 表示运行完成，`5` 表示等待或运行状态冲突，其他失败保持非零。
 
 ```bash
-kc run --issue 123 --workflow secure-delivery --repo . --json
+kc run --issue 123 --workflow secure-delivery --repo . --progress
 kc workflow resume --run <run-id> --repo . --json
 ```
 

@@ -260,7 +260,7 @@ kc workflow node insert secure --after check --on passed --spec lint.json --cont
   tier: R3
   test_layer: e2e
   required_for_acceptance: true
-  real_entry: "kc workflow create secure --from delivery --repo . && kc workflow node insert secure --after implement --id security-review --agent audit --prompt \"检查改动是否引入安全风险\" --repo . --json && kc workflow validate secure --repo . && kc run --issue 77 --workflow secure --repo . --json"
+  real_entry: "kc workflow create secure --from delivery --repo . && kc workflow node insert secure --after implement --id security-review --agent audit --prompt \"检查改动是否引入安全风险\" --repo . --json && kc workflow validate secure --repo . && kc run --issue 77 --workflow secure --repo . --progress"
   mock_boundary: "隔离 Git 远端、真实工作树和 SQLite。只用有状态的 GitHub 边界及不同身份的实现、审核和验证 Agent 可执行文件替身，记录实际收到的指令和返回标记。"
   critical_value_source: "implement 实际输出 effective_agent、评审不同的 agent 和结果、check.inputs.builder、验证器收到的排除身份。"
   must_cross: "安装包 CLI → 定义保存与重载 → Issue 准入 → 实现 → 评审 → 检查 → 独立验证选择"
@@ -445,3 +445,11 @@ kc workflow node insert secure --after check --on passed --spec lint.json --cont
 - Reason: 降低安装用户增加常用节点的成本，避免评审破坏独立验证。
 - Impact: 仓库工作流定义、CLI、操作指南与回归验证。
 - Review: 待需求方确认。
+
+### 勘误 rv-1 真实运行命令
+- Type: doc
+- Before: rv-1 的 real_entry 以 `kc run --issue 77 --workflow secure --repo . --json` 结束。
+- After: 同一入口改为 `kc run --issue 77 --workflow secure --repo . --progress`。`kc workflow` 子命令仍使用 `--json`。
+- Reason: `kc run` 的 `--json` 只适用于 `--dry-run`；真实执行使用 `--progress`。不改 `kc run` 输出契约。
+- Impact: 仅修正 rv-1 验收命令，不改变插入行为或其他验收项。
+- Review: 按交接勘误同步，待需求方确认。

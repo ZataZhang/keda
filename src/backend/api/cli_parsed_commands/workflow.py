@@ -29,6 +29,12 @@ from backend.core.use_cases.workflow_definitions import (
     WorkflowDefinitionError,
     WorkflowRevisionConflict,
 )
+from backend.core.use_cases.workflow_node_insert import (
+    InsertShortcutRequest,
+    InsertWorkflowNodeRequest,
+    build_shortcut_node,
+    insert_workflow_node,
+)
 
 
 def run_workflow_command(ctx: ParsedCommandContext) -> int:
@@ -126,6 +132,42 @@ def run_workflow_command(ctx: ParsedCommandContext) -> int:
                 )
             )
             payload = {"definition": definition.model_dump(mode="json")}
+        elif action == "node-insert":
+            spec_node = _load_workflow_node(Path(ctx.parsed.spec)) if ctx.parsed.spec else None
+            shortcut = build_shortcut_node(
+                InsertShortcutRequest(
+                    node_id=ctx.parsed.node_id,
+                    node_name=ctx.parsed.node_name,
+                    command_text=ctx.parsed.command_text,
+                    prompt_text=ctx.parsed.prompt_text,
+                    agent_name=ctx.parsed.agent_name,
+                    node_type=ctx.parsed.node_type,
+                    spec_node=spec_node,
+                    continue_on=ctx.parsed.continue_on,
+                )
+            )
+            insert_result = insert_workflow_node(
+                service,
+                InsertWorkflowNodeRequest(
+                    repository_root,
+                    workflow_id,
+                    shortcut.node,
+                    shortcut.continue_on,
+                    ctx.parsed.after_node,
+                    ctx.parsed.before_node,
+                    ctx.parsed.on_result,
+                    ctx.parsed.expected_revision,
+                ),
+            )
+            payload = {
+                "definition": insert_result.definition.model_dump(mode="json"),
+                "source": "repository",
+                "replaced_edge": insert_result.replaced_edge.model_dump(mode="json"),
+                "inserted_edges": [
+                    workflow_edge.model_dump(mode="json")
+                    for workflow_edge in insert_result.inserted_edges
+                ],
+            }
         elif action == "node-update":
             node = _load_workflow_node(Path(ctx.parsed.spec))
             definition = service.update_node(
@@ -435,6 +477,17 @@ def _render_human_workflow_result(action: str, payload: Any) -> None:
             f"{definition_payload['id']}  revision={definition_payload['revision']}  "
             f"nodes={len(definition_payload['nodes'])} edges={len(definition_payload['edges'])}"
         )
+        if action == "node-insert":
+            replaced_edge = payload["replaced_edge"]
+            console.print(
+                f"  replaced  {replaced_edge['source']} --{replaced_edge['on_result']}--> "
+                f"{replaced_edge['target']}"
+            )
+            for inserted_edge in payload["inserted_edges"]:
+                console.print(
+                    f"  inserted  {inserted_edge['source']} --{inserted_edge['on_result']}--> "
+                    f"{inserted_edge['target']}"
+                )
         if action == "show":
             for workflow_node in definition_payload["nodes"]:
                 console.print(

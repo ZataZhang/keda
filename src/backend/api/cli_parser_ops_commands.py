@@ -445,10 +445,13 @@ def _add_workflow_management_commands(
         add_common_options(command_parser)
         parser_by_action[action_name] = command_parser
 
-    node_parser = workflow_subparsers.add_parser("node", help="Add or update workflow nodes.")
+    node_parser = workflow_subparsers.add_parser(
+        "node", help="Add, update, or insert workflow nodes."
+    )
     node_subparsers = node_parser.add_subparsers(dest="workflow_node_command", required=True)
     for action_name, help_text in (
         ("add", "Add a node from a JSON specification."),
+        ("insert", "Insert a node on one existing edge and save once."),
         ("update", "Update a node from a JSON specification."),
     ):
         node_command_parser = node_subparsers.add_parser(action_name, help=help_text)
@@ -489,6 +492,21 @@ def _add_workflow_management_commands(
     node_add_parser.add_argument("workflow_id")
     node_add_parser.add_argument("--spec", required=True)
     node_add_parser.add_argument("--expected-revision", required=True)
+
+    node_insert_parser = parser_by_action["node-insert"]
+    node_insert_parser.add_argument("workflow_id")
+    node_insert_parser.add_argument("--after", dest="after_node")
+    node_insert_parser.add_argument("--before", dest="before_node")
+    node_insert_parser.add_argument("--on", dest="on_result")
+    node_insert_parser.add_argument("--id", dest="node_id")
+    node_insert_parser.add_argument("--name", dest="node_name")
+    node_insert_parser.add_argument("--command", dest="command_text")
+    node_insert_parser.add_argument("--prompt", dest="prompt_text")
+    node_insert_parser.add_argument("--agent", dest="agent_name")
+    node_insert_parser.add_argument("--type", dest="node_type")
+    node_insert_parser.add_argument("--spec")
+    node_insert_parser.add_argument("--continue-on", dest="continue_on")
+    node_insert_parser.add_argument("--expected-revision")
 
     node_update_parser = parser_by_action["node-update"]
     node_update_parser.add_argument("workflow_id")

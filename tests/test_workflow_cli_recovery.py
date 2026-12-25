@@ -543,3 +543,70 @@ def test_standalone_agent_rejects_nonzero_result_even_with_success_marker(
         workflow_local_capabilities.run_standalone_agent(
             context, {"role": "content_generation", "agent": "stub"}, SimpleNamespace(), object()
         )
+
+
+def test_cli_insert_keeps_frozen_run_and_quoted_command(workflow_cli: _WorkflowCli) -> None:
+    """插入命令保留空格参数；编辑前启动的运行继续走冻结图。"""
+    produce_script = workflow_cli.repository / "produce.py"
+    produce_script.write_text("print('produced-token')\n", encoding="utf-8")
+    inspect_script = workflow_cli.repository / "inspect.py"
+    inspect_script.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "Path('inspect-argv.json').write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    deliver_script = workflow_cli.repository / "deliver.py"
+    deliver_script.write_text(
+        "from pathlib import Path\nPath('delivered.txt').write_text('delivered', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    workflow_cli.apply(
+        "local",
+        [
+            {
+                "id": "produce",
+                "name": "produce",
+                "kind": "tool",
+                "capability": "tool.command",
+                "parameters": {"argv": [sys.executable, str(produce_script)]},
+            },
+            {
+                "id": "deliver",
+                "name": "deliver",
+                "kind": "tool",
+                "capability": "tool.command",
+                "parameters": {"argv": [sys.executable, str(deliver_script)]},
+            },
+        ],
+        [{"source": "produce", "on_result": "succeeded", "target": "deliver"}],
+    )
+    detached = workflow_cli.call("run", "local", "--detach")
+    assert detached.returncode == 5, detached.stderr
+    old_run_id = json.loads(detached.stdout)["run"]["run_id"]
+    inserted = workflow_cli.call(
+        "node",
+        "insert",
+        "local",
+        "--after",
+        "produce",
+        "--id",
+        "inspect",
+        "--command",
+        f'{sys.executable} {inspect_script} "two words"',
+    )
+    assert inserted.returncode == 0, inserted.stderr
+    resumed = workflow_cli.call("resume", "--run", old_run_id)
+    assert resumed.returncode == 0, resumed.stderr
+    old_nodes = {execution["node_id"] for execution in json.loads(resumed.stdout)["executions"]}
+    assert old_nodes == {"produce", "deliver"}
+    assert not (workflow_cli.repository / "inspect-argv.json").exists()
+
+    fresh = workflow_cli.call("run", "local")
+    assert fresh.returncode == 0, fresh.stderr
+    recorded_argv = json.loads(
+        (workflow_cli.repository / "inspect-argv.json").read_text(encoding="utf-8")
+    )
+    assert recorded_argv == ["two words"]
+    fresh_nodes = [execution["node_id"] for execution in json.loads(fresh.stdout)["executions"]]
+    assert fresh_nodes == ["produce", "inspect", "deliver"]
