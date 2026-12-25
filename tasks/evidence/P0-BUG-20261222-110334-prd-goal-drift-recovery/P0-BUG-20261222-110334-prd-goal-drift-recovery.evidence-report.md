@@ -32,7 +32,7 @@ Issue 替身记录了交接与历史。模拟 Draft PR 反向链接的写入未�
 
 ## 复验
 
-环境为 kc 0.13.0、Python 3.13.13、Git 2.54.0。命令与负控见同目录 verification-plan，原始证据和散列见本地 evidence.json 与 tree-binding.json。逐轮导出已去除私有路径、主机和模拟凭据。候选树由 HEAD 树和此次全部变更按 Git 对象格式只读计算，提交后由 Runner 对照实际树。
+环境为 kc 0.13.0、Python 3.13.13、Git 2.54.0。命令与负控见同目录 verification-plan，原始证据和散列见本地 evidence.json 与 tree-binding.json。逐轮导出已去除私有路径、主机和模拟凭据。最终归档提交后记录 Git tree ID；tree-binding.json 的候选树、跟踪文件散列与本地原始证据散列在提交后重新计算。独立 verifier 第 2 轮为 PASS；该轮列出的旧绑定元数据问题已按最终归档位置重算。
 
 - 当前树运行 `just test`，120 项通过；输出见本地 checks-bound-tests.txt。另运行 `kc evidence check --evidence tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery --timeout 300 --output table`，四组均通过，分别用时 34.6、88.9、59.9、20.3 秒。
 - 仓库检查使用 `just lint --repo`，复用与架构检查通过，严格文档构建通过；MkDocs 仅列出既有 prototype 页面未纳入导航的提示。输出见本地 checks-lintfinal.txt。
@@ -55,7 +55,6 @@ Issue 替身记录了交接与历史。模拟 Draft PR 反向链接的写入未�
 ## 本轮本地证据指纹
 
 以下散列在 manifest 刷新后读取；提交树和文件列表绑定由 final evidence refresh 核对。
-
 | 证据 | SHA-256 |
 |---|---|
 | `evidence.json` | `b5efd4009fc46e571281d8ac28364a5e207499ef354bb8ff7671ef6c658b0d09` |

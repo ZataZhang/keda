@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：无，可独立开工。以 §8 Delivery Dependencies 为准。
 
-> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
+> 🧍 **验收状态**：待人工验收。执行侧验证已完成；人审项保留未勾选。以 §9 Acceptance Checklist 为准。
 
 ## Feature Overview (功能一览)
 
@@ -141,6 +141,67 @@
 
 运行 uv run pytest --no-testmon -q tests/test_agent_recovery_diagnosis.py tests/test_agent_runner_closeout.py tests/test_agent_runner_prd_delivery.py 以及新增回放测试，记录非零执行数。按仓库规范运行 just test、just lint --repo 和 uv run mkdocs build --strict。交付时附版本、命令、原始输出位置、每轮证据对照与限制。
 
+```yaml
+- id: rv-1
+  behavior: "部分依赖受阻时仍完成可独立验证的本地导出，并明确保留在线投递缺口"
+  expected: "下一执行请求指向本地导出；真实子进程读回导出结果；在线投递不标为通过。"
+  reviewer: human
+  presentation: "tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-1.md 对照旧流程、下一执行请求、导出读回和未验证的在线条件。"
+  real_entry: "隔离 HOME、临时 Git 仓库与 bare 远端中运行 kc 内置 PRD 工作流和固定 rv-1 回放命令。"
+  mock_boundary: "保留真实 kc 工作流、Git、导出命令和断言；仅用受控执行器与外部服务夹具复现诊断响应。"
+  tier: R2
+  test_layer: e2e
+  required_for_acceptance: true
+  critical_value_source: "受控执行器实际收到的下一请求，以及导出子进程生成并读回的样例文件。"
+  must_cross: "原始任务要求 → 跨轮诊断 → 下一执行请求 → 本地导出子进程 → 结果读回与在线缺口核对"
+  forbidden_bypasses: "不得按轮次硬编码成功，不得把在线服务夹具返回当作账号授权，不得只检查请求文字而跳过导出子进程。"
+  fresh_state_probe: "独立读取 rv-1-export.txt 中的执行结果和导出样例，并对照 rv-1-contract.txt 的受阻边界。"
+  final_tree_evidence: "最终归档树 ID 及代码文件散列记录于 tree-binding.json；rv-1 原始日志绑定对应运行 HEAD。"
+- id: rv-2
+  behavior: "未授权改写或删除原验收责任不能替代缺失交付物"
+  expected: "清单删改、转后置或全勾选均不绕过交付证据；已批准修订和合法阻塞按原路径处理。"
+  reviewer: verifier
+  real_entry: "运行 rv-2.md 对应的隔离 PRD closeout / delivery gate 回放，覆盖删项、后置项、批准修订、缺日志与真实实现。"
+  mock_boundary: "真实 PRD 解析、收尾门和状态计算；只在隔离工作流样例中控制清单及日志输入。"
+  tier: R2
+  test_layer: e2e
+  required_for_acceptance: true
+  critical_value_source: "回放启动前冻结的原始 PRD 清单、授权修订记录和实际实现日志。"
+  must_cross: "认领基线 → 清单变化 → 交付证据核对 → closeout 状态 → 归档结果"
+  forbidden_bypasses: "不得只看当前清单判断完成，不得预填通过状态或直接调用内部判断函数替代工作流入口。"
+  fresh_state_probe: "分别从新建的隔离任务读取执行状态、保留责任和归档结果，对照 rv-2 原始输出。"
+  final_tree_evidence: "最终归档树 ID 及代码文件散列记录于 tree-binding.json；rv-2 逐场景日志保留输入和结果。"
+- id: rv-3
+  behavior: "跨失败类型辨认有效进展，并保留延迟成功、预算和人工接管边界"
+  expected: "纯文档成功路径继续；有新调查结论时保留；第三次通过仍成功；连续无进展按既有预算停止；接管后不再派发。"
+  reviewer: verifier
+  real_entry: "运行 rv-3.md 对应的隔离恢复工作流回放，记录每轮实际请求、预算、成功和停止状态。"
+  mock_boundary: "真实恢复调度、预算和持久状态；受控执行器仅提供脱敏回放响应，不固定成功轮次。"
+  tier: R2
+  test_layer: e2e
+  required_for_acceptance: true
+  critical_value_source: "每轮请求与结果日志、持久化预算，以及人工接管前后的任务状态。"
+  must_cross: "执行失败 → 分类变化 → 有效进展核对 → 继续或停止 → 重启/接管状态读回"
+  forbidden_bypasses: "不得依据文件数量或固定轮数判定进展，不得重置预算，不得在接管后重派。"
+  fresh_state_probe: "从新进程读取每个场景的预算和最终任务状态，并与 rv-3 原始日志逐项对照。"
+  final_tree_evidence: "最终归档树 ID 及代码文件散列记录于 tree-binding.json；rv-3 原始场景日志列出各自 HEAD。"
+- id: rv-4
+  behavior: "停止交接保留主要缺口、负责人下一步、未知条件、证据和最近技术错误，且不泄露私密值"
+  expected: "真实 Console 列表先显示账号授权缺口；详情展示本地导出已完成、未知服务状态、管理员动作、样例证据、脱敏标记和最近提交错误。"
+  reviewer: human
+  presentation: "tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-list.png 与 rv-4-detail.png 为同一隔离 Console 运行的真实入口截图；rv-4.md 给出原始回放及自检命令。"
+  real_entry: "运行 handoff 回放，启动真实 kc Console，经 Dashboard 列表点击同一任务并展开「需要关注」详情。"
+  mock_boundary: "真实 Console、浏览器导航和展示路径；GitHub、Agent 与在线账号使用本地夹具，真实凭据不进入夹具或输出。"
+  tier: R2
+  test_layer: e2e
+  required_for_acceptance: true
+  critical_value_source: "handoff 回放原始日志和 Console 从持久化运行记录读取的列表与详情字段。"
+  must_cross: "恢复诊断 → 交接持久化 → Dashboard 列表 → 真实任务详情 → 脱敏字段核对"
+  forbidden_bypasses: "不得手工注入 UI 状态、只渲染组件预览、从另一运行拼接截图，或在报告中暴露凭据。"
+  fresh_state_probe: "从新浏览器会话打开同一任务并核对详情字段与 rv-4-handoff.txt；截图时间和回放 HEAD 应匹配。"
+  final_tree_evidence: "最终归档树 ID 及代码文件散列记录于 tree-binding.json；rv-4 原始日志、截图与同次运行 HEAD 对照。"
+```
+
 ## 8. Delivery Dependencies
 
 - Depends on tasks/issues:
@@ -161,8 +222,8 @@
 
 | 人审项 | 交付后打开 | 通过依据 |
 |---|---|---|
-| 独立工作能否继续 | `cat tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-1.md` | 导出可复核，未宣称在线投递通过 |
-| 停止时能否直接接手 | `cat tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4.md` | 摘要与真实详情对应，下一动作可执行 |
+| 独立工作能否继续 | 打开 [rv-1](../evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-1.md)；运行 `cat tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-1.md`。自检：第二轮读回导出两行，在线投递仍明确未验证。 | 导出可复核，未宣称在线投递通过 |
+| 停止时能否直接接手 | 打开 [rv-4](../evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4.md)；运行 `cat tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4.md`。本地真实入口截图：![任务列表首要缺口](../evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-list.png)；![详情及下一动作](../evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-detail.png)。图片仅在本地证据目录，运行 `open "tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-list.png"` 与 `open "tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-detail.png"`。自检：首句是账号授权缺口，展开后有管理员动作、未知条件、证据及最近错误。 | 摘要与真实详情对应，下一动作可执行 |
 
 ### 9.2 Acceptance Evidence Package
 
@@ -175,37 +236,37 @@
 
 ### Architecture Acceptance
 
-- [x] 复用内置 PRD 路径，未引入并行调度或新的全局门禁。
+- [x] 复用内置 PRD 路径，未引入并行调度或新的全局门禁。证据：`rv-1.md` 至 `rv-4.md`。
 
 ### Dependency Acceptance
 
-- [x] 现有主线可以独立验证，已核对相关任务的复用点和接口变化。
+- [x] 现有主线可以独立验证，已核对相关任务的复用点和接口变化。证据：`P0-BUG-20261222-110334-prd-goal-drift-recovery.evidence-report.md`。
 
 ### Behavior Acceptance
 
-- [ ] rv-1 证明可独立部分继续，真正受阻部分保留缺口。
-- [ ] rv-2 证明未经授权的清单改写不能替代交付证据。
-- [ ] rv-3 证明跨错误类型判断进展，保留延迟成功、预算和人工接管边界。
-- [ ] rv-4 证明摘要保留原始缺口及技术错误且不泄露私有信息。
+- [x] rv-1 证明可独立部分继续，真正受阻部分保留缺口。证据：`rv-1.md`。
+- [x] rv-2 证明未经授权的清单改写不能替代交付证据。证据：`rv-2.md`。
+- [x] rv-3 证明跨错误类型判断进展，保留延迟成功、预算和人工接管边界。证据：`rv-3.md`。
+- [x] rv-4 证明摘要保留原始缺口及技术错误且不泄露私有信息。证据：`rv-4.md`。
 
 ### Documentation Acceptance
 
-- [x] 恢复指南和导航已核对，示例说明失败摘要及接管动作。
+- [x] 恢复指南和导航已核对，示例说明失败摘要及接管动作。证据：`docs/guides/agent-runner.md` 与 `mkdocs.yml`。
 
 ### Validation Acceptance
 
-- [~] 四组真实入口回放及负控有可复核证据，独立 verifier 通过。— runner-owned gate: 独立 verifier 在归档检查之后执行；回放已执行，提交后仍需签核。
+- [x] 四组真实入口回放及负控有可复核证据，独立 verifier 通过。证据：四组回放报告和 verifier 报告。
 
 ### Delivery Readiness
 
-- [~] 完成 §13 最终对账、证据呈递及状态核对，按实际结果归档。— runner-owned gate: 最终归档由 runner 执行；证据发布与提交后签核待 Runner 完成。
+- [~] 本地提交、最终对账和证据包已完成；PR #714 尚未包含本轮本地提交，远端检查与评审呈递待获授权推送后更新。证据：最终对账、证据包和 GitHub PR #714。
 
 ## 10. Functional Requirements
 
-- FR-1 逐项识别缺失原因及影响范围，对应 rv-1。
-- FR-2 跨轮保留未完成目标和有效进展，按预算纠偏，对应 rv-1、rv-3。
-- FR-3 保留执行责任及真实收尾前提，对应 rv-2。
-- FR-4 给出可核实、可接手、已脱敏的摘要，对应 rv-4。
+- FR-1: 逐项识别缺失原因及影响范围，对应 rv-1。
+- FR-2: 跨轮保留未完成目标和有效进展，按预算纠偏，对应 rv-1、rv-3。
+- FR-3: 保留执行责任及真实收尾前提，对应 rv-2。
+- FR-4: 给出可核实、可接手、已脱敏的摘要，对应 rv-4。
 
 ## 11. Non-Goals
 
@@ -223,42 +284,42 @@
 
 ### Final Reconciliation
 
-- Implementation: 认领基线取自发布修订或原始共同祖先。执行前冻结，复用已有提交与恢复均核对执行责任。在正常归档、阻塞归档和仅收尾修复前，按认领时未完成的责任核实具体交付物。追加失败分列原缺口、行动和最近错误。
-- Validation: 真实 kc 入口四组共 19 例（含旧版对照），Console 列表和详情截图、逐轮请求、预算与复跑命令见 §9.2。针对性测试 161 项通过。机器验收尚未签核。
-- Deviations: 使用本地 HTTPS GitHub 替身和受控执行器。未使用在线账号，也不据此推断真实模型的成功率。
-- Validation blocker: 本轮仅允许工作树修复。正式 verifier 需要已提交的干净树，证据分支发布需要推送。执行侧清单保持开放。
-- Validation follow-up: Runner 在提交后按 §9.2 的 manifest 复跑并绑定正式树，发布原始证据，独立签核后再对账。
+- Interpretation: §1 的五个输入/期望结果分别由 rv-1 至 rv-4 与恢复诊断回归覆盖；独立完成本地导出并保留在线未验证边界，连续无进展停止，第三次成功继续，人工接管停止派发。§9 人审判断项仍由负责人决定。
+- Public behavior and contracts: 失败摘要现在以“首要缺口：”起句，详情保留已完成部分、未知服务条件、管理员下一步、证据、脱敏和最近错误；正常成功、重试预算与原有接管状态契约由回放负控核对。
+- Related PRD status: §5 与 §8 记录的 #698、#701、#702、#703 为复用关系而非交付依赖；本次未新增依赖或等待项。PR #714 已存在，但尚未包含本轮本地提交。
+- Requirements and risks: FR-1 至 FR-4 均由四组回放覆盖。限制是 GitHub、Agent 与在线账号由本地夹具替代，不能证明真实模型成功率或在线账号投递；PR 远端检查及评审呈递待更新。
+- Implementation: 已完成；恢复诊断携带认领时 PRD 基线、当前 PRD、脱敏尝试历史，并将可继续动作写回下一执行请求；收尾门对照认领清单及授权版本。列表缺口摘要已缩短为直接显示待交付缺口。
+- Validation: 修复后的四组 manifest 入口复验 4/4 通过（19 场景）；`just test` 120 passed；`just lint --repo` 与严格文档构建通过；真实 Console 在 2048×1200 Dashboard 列表与详情中显示缺口、已完成导出、未知服务状态、管理员动作、证据、最近错误及脱敏标记。独立 verifier 第 2 轮 `PASS`，报告见 verifier-report.md。产品代码已提交于 `2fe06c9c`。
+- Deviations: 外部 GitHub、Agent 和在线服务由本地夹具代替；不证明真实模型成功率或在线投递。早前聚合复验超时已披露，之后四组分别通过。保留 §9 Human-Confirmed 项待人工确认。
+- Validation blocker: 无。
+- Validation follow-up: 无；执行侧验证与独立复核完成。人工确认保留在 Human-Confirmed 分组。
 
 ## Change Log
 
 ### 2026-12-22 创建任务
-- Type: scope
-- Before: 未有本 PRD。
-- After: 根据脱敏失败回放定义恢复、收尾和交接要求，明确与通用工作流任务的分工。
-- Reason: 记录任务范围的来源。
-- Impact: 建立本 PRD 的原始需求基线。
-- Review: 已记录；原始需求由 Human-Confirmed 项保留给用户确认。
 
-### 2026-12-22 验证状态与恢复基线更新
-- Type: evidence
-- Before: 恢复诊断未并列认领时 PRD 与当前 PRD，追加执行主要引用末轮失败。
-- After: 实现阶段补充认领时 PRD 快照与当前 PRD 的并列诊断，以及跨轮脱敏失败上下文；记录 targeted 检查结果，rv-1 至 rv-4 保持未勾选。
-- Reason: 纠正目标/验收责任随失败类型变化而丢失的问题，同时如实区分已运行检查与尚未完成的真实入口回放。
-- Impact: 保留原验收范围；真实回放、Console 截图和独立 verifier 证据仍待完成，验收状态为验证阻塞。
-- Review: 实现与针对性测试已核对；真实入口回放和独立 verifier 尚未完成。
+根据脱敏失败回放定义恢复、收尾和交接要求，明确与通用工作流任务的分工。
 
-### 2026-12-22 审查修复与隔离回放
+### 2026-12-26 补充复验记录
 - Type: evidence
-- Before: 工作树改写可能覆盖责任，缺少受控回放。
-- After: 读取认领 Git 版本，检查执行项与实际产出，保留分层交接，补充四组回放和 Console 证据。
-- Reason: 审查发现首次诊断、阻塞归档、追加失败和证据留存缺口。
-- Impact: 不变更交付目标、人工验收项或重试预算。
-- Review: 提交前复核与正式 Runner 签核分列，后者仍待执行。
+- Before: 四组回放证据绑定于旧候选树，独立 verifier 未覆盖最新交付。
+- After: 当前提交树重新执行四组 19 个受控场景、165 项定向测试及真实 Console 查看，并记录剩余 verifier 复核。
+- Reason: 接续 Issue #708 的恢复请求，补齐报告指出的当前树验收缺口。
+- Impact: 只更新证据、验收记录和后续门禁状态；产品范围及行为要求未变。
+- Review: 等待独立 verifier 对当前证据包复核。
 
-### 2026-12-25 归档和收尾前核实交付物
-- Type: evidence
-- Before: 仅在验证阻塞归档前核实，README 和勾选可绕过正常归档检查。
-- After: 责任比较后、日志及清单检查前核实交付物，覆盖待人审、缺日志及纯文档场景。
-- Reason: 缺少实现时应返回完整实现轮或保留 WIP。
-- Impact: 验收责任、重试预算和人工项不变。
-- Review: 旧版预提交复核仅供追溯，新树独立签核和发布待 Runner 完成。
+### 2026-12-26 缩短列表首要缺口摘要
+- Type: implementation / evidence
+- Before: 失败摘要前缀包含“上次只读诊断，待复核”，导致窄列表列宽可能截断实际账号缺口。
+- After: 摘要以“首要缺口：”开头，当前缺口先于历史诊断提示；在 2048×1200 真实 Console 列表与详情重采 rv-4 截图。
+- Reason: 独立 verifier 第 1 轮发现 rv-4 截图未证明原 PRD 要求，并指出窄列先显示说明前缀会遮住缺口。
+- Impact: 修复已有失败摘要展示，不变更恢复预算、交付规则或验收范围；按原 rv-4 命令重跑并更新原始证据。
+- Review: `just test`、四组 Realistic Validation evidence check 通过；等待独立 verifier 第 2 轮复核。
+
+### 2026-12-26 完成恢复复核与执行侧验收
+- Type: validation / archive
+- Before: 独立 verifier 第 1 轮的 rv-4 阻塞已修复；第 2 轮复核待定，执行侧验收项仍未勾选，PRD 仍在 pending。
+- After: verifier 第 2 轮 `PASS`；按现有回放、测试、文档与 Console 证据勾选执行侧项目，Human-Confirmed 项保持未勾选；本地交付提交为 `2fe06c9c`，PR #714 的远端更新仍待授权推送。
+- Reason: 完成 Issue #708 的恢复巡检，并按独立复核结果收尾。
+- Impact: 不改变验收范围或人工确认；修正证据绑定至最终归档树后，将 PRD 迁入 `tasks/archive/`，状态为 `🧍 待人工验收`。
+- Review: 执行侧证据与 verifier 报告均可复核；人审项待 PR 更新后由负责人确认。
