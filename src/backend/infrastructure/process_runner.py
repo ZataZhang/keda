@@ -136,6 +136,11 @@ _CAN_POLL_CAPTURE_PIPES = hasattr(select, "poll") and hasattr(select, "PIPE_BUF"
 # ``start_new_session=True``（setsid）：只换进程组、保留控制终端，避免改变
 # kimi/codex 这类依赖 tty 行为的 agent 的运行环境。
 _OWN_PROCESS_GROUP_KWARGS: dict[str, Any] = {"process_group": 0} if hasattr(os, "setpgid") else {}
+# 非 agent 的捕获式命令额外脱离控制终端（setsid）：同样创建独立进程组，
+# 且令直接打开 ``/dev/tty`` 的子工具立刻收到 ENXIO，避免在后台进程组触发 SIGTTIN 暂停。
+_DETACHED_SESSION_KWARGS: dict[str, Any] = (
+    {"start_new_session": True} if hasattr(os, "setsid") else {}
+)
 
 
 def _terminate_process_tree(
@@ -441,6 +446,7 @@ class SubprocessRunner:
                 usage_collector=usage_collector,
                 cancel_check=cancel_check,
                 on_spawn=on_spawn,
+                detach_controlling_terminal=output_protocol is None,
             )
             stdout = completed.stdout
             stderr = completed.stderr
@@ -456,6 +462,7 @@ class SubprocessRunner:
                 usage_collector=usage_collector,
                 cancel_check=cancel_check,
                 on_spawn=on_spawn,
+                detach_controlling_terminal=output_protocol is None,
             )
             stdout = completed.stdout
             stderr = completed.stderr
@@ -465,12 +472,14 @@ class SubprocessRunner:
                     list(command),
                     cwd=cwd,
                     check=False,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
                     timeout=timeout,
                     env=child_env,
+                    **(_DETACHED_SESSION_KWARGS if output_protocol is None else {}),
                 )
             except BaseException as exc:
                 _observe_exception_output(exc, usage_collector)
@@ -499,6 +508,7 @@ class SubprocessRunner:
                 list(command),
                 cwd=cwd,
                 env=child_env,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -651,6 +661,7 @@ def _run_captured_process(
     usage_collector: StreamUsageCollector | None = None,
     cancel_check: Callable[[], bool] | None = None,
     on_spawn: Callable[[int], None] | None = None,
+    detach_controlling_terminal: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run a captured subprocess with heartbeat and optional inactivity logging.
 
@@ -671,18 +682,24 @@ def _run_captured_process(
         cancel_check: 人工接管取消探针，由 watchdog 秒级 tick 轮询；命中即
             终止进程组并在捕获返回后抛 InterruptedError（Issue #278）。
         on_spawn: 子进程创建后立刻以其 PID 回调一次，供调用方持久化写入进程身份。
+        detach_controlling_terminal: 为真时以新会话（``start_new_session=True``）
+            启动子进程，脱离控制终端以避免非交互命令直读 ``/dev/tty`` 时收到
+            ``SIGTTIN`` 暂停；为假时仅切换进程组以保留 agent 的 tty 环境。
     """
+    isolation_kwargs = (
+        _DETACHED_SESSION_KWARGS if detach_controlling_terminal else _OWN_PROCESS_GROUP_KWARGS
+    )
     process = subprocess.Popen(
         list(command),
         cwd=cwd,
-        stdin=subprocess.PIPE if input_text is not None else None,
+        stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
         env=env,
-        **_OWN_PROCESS_GROUP_KWARGS,
+        **isolation_kwargs,
     )
     if on_spawn is not None:
         try:

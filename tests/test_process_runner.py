@@ -2215,3 +2215,111 @@ def test_loop_memory_generator_keeps_structured_transcript_out_of_stdout(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+@pytest.mark.skipif(
+    not (hasattr(os, "setsid") and process_runner_module._PTY_AVAILABLE),
+    reason="控制终端 SIGTTIN 回归测试依赖 POSIX PTY 与 setsid",
+)
+def test_captured_command_under_controlling_tty_avoids_sigttin_on_stdin_and_dev_tty(
+    tmp_path: Path,
+) -> None:
+    """带控制终端的父进程执行捕获式命令时，读 stdin 与 /dev/tty 不得触发 SIGTTIN 暂停。
+
+    复现后台验证脚本运行 ``docker exec -i`` 时因 ``process_group=0`` 叠加继承父 TTY
+    导致进程组收到 SIGTTIN 进入 T 状态、直到超时强杀的故障。
+    """
+    import pty
+
+    driver_script = tmp_path / "tty_driver.py"
+    driver_script.write_text(
+        "import fcntl, json, sys, termios\n"
+        "from pathlib import Path\n"
+        "from backend.infrastructure.process_runner import SubprocessRunner\n"
+        "fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+        "runner = SubprocessRunner()\n"
+        "probe_code = (\n"
+        "    'import json, sys\\n'\n"
+        "    'stdin_payload = sys.stdin.read()\\n'\n"
+        "    'tty_detached = False\\n'\n"
+        "    'try:\\n'\n"
+        '    \'    with open("/dev/tty", "rb") as tty_handle:\\n\'\n'
+        "    '        tty_handle.read(1)\\n'\n"
+        "    'except OSError:\\n'\n"
+        "    '    tty_detached = True\\n'\n"
+        '    \'print(json.dumps({"stdin": stdin_payload, "tty_detached": tty_detached}))\\n\'\n'
+        ")\n"
+        "timed_result = runner.run(\n"
+        "    [sys.executable, '-c', probe_code],\n"
+        "    cwd=Path(sys.argv[1]),\n"
+        "    timeout=5,\n"
+        "    capture_output=True,\n"
+        ")\n"
+        "untimed_result = runner.run(\n"
+        "    [sys.executable, '-c', probe_code],\n"
+        "    cwd=Path(sys.argv[1]),\n"
+        "    capture_output=True,\n"
+        ")\n"
+        "agent_result = runner.run(\n"
+        "    [sys.executable, '-c', 'import json, os, sys; '\n"
+        '     \'print(json.dumps({"stdin": sys.stdin.read(), "sid": os.getsid(0)}))\'],\n'
+        "    cwd=Path(sys.argv[1]),\n"
+        "    timeout=5,\n"
+        "    capture_output=True,\n"
+        "    output_protocol='plain',\n"
+        ")\n"
+        "Path(sys.argv[2]).write_text(\n"
+        "    json.dumps({\n"
+        "        'driver_sid': __import__('os').getsid(0),\n"
+        "        'timed': json.loads(timed_result.stdout),\n"
+        "        'untimed': json.loads(untimed_result.stdout),\n"
+        "        'agent': json.loads(agent_result.stdout),\n"
+        "    }),\n"
+        "    encoding='utf-8',\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "tty_report.json"
+    master_fd, slave_fd = pty.openpty()
+    try:
+        driver_process = subprocess.Popen(
+            [sys.executable, str(driver_script), str(tmp_path), str(report_path)],
+            cwd=tmp_path,
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            start_new_session=True,
+            close_fds=True,
+        )
+    finally:
+        os.close(slave_fd)
+
+    try:
+        return_code = driver_process.wait(timeout=15)
+    finally:
+        os.close(master_fd)
+
+    assert return_code == 0, "控制终端下的捕获式命令失败或因 SIGTTIN 挂起"
+    tty_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert tty_report["timed"] == {"stdin": "", "tty_detached": True}
+    assert tty_report["untimed"] == {"stdin": "", "tty_detached": True}
+    assert tty_report["agent"]["stdin"] == ""
+    assert tty_report["agent"]["sid"] == tty_report["driver_sid"]
+
+
+def test_non_pty_fallback_stream_uses_devnull_stdin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """无 PTY 退化路径也必须隔离 stdin，避免后台子进程读 stdin 阻塞或触发 SIGTTIN。"""
+    monkeypatch.setattr(process_runner_module, "_PTY_AVAILABLE", False)
+    runner = SubprocessRunner()
+
+    command_result = runner.run(
+        [sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"],
+        cwd=tmp_path,
+        timeout=5,
+        capture_output=False,
+    )
+
+    assert command_result.return_code == 0
+    assert command_result.stdout.strip() == "''"
