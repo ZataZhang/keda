@@ -297,8 +297,12 @@
 ## Change Log
 
 ### 2026-12-22 创建任务
-
-根据脱敏失败回放定义恢复、收尾和交接要求，明确与通用工作流任务的分工。
+- Type: planning
+- Before: 该条目仅用散文记录任务创建，未按 Change Log Machine Contract 提供结构化字段。
+- After: 任务创建背景及当时确定的恢复、收尾、交接范围保留为可解析的六字段记录。
+- Reason: 本轮 PRD delivery check 报告 Change Log entry 1 缺少类型、原文、变更后、原因、影响、审核字段。
+- Impact: 仅补全变更记录格式；需求、实现、验收要求及其证据均不变。
+- Review: Change Log parser 测试 13 项通过，PRD acceptance checklist 检查通过。
 
 ### 2026-12-26 补充复验记录
 - Type: evidence
@@ -323,3 +327,11 @@
 - Reason: 完成 Issue #708 的恢复巡检，并按独立复核结果收尾。
 - Impact: 不改变验收范围或人工确认；修正证据绑定至最终归档树后，将 PRD 迁入 `tasks/archive/`，状态为 `🧍 待人工验收`。
 - Review: 执行侧证据与 verifier 报告均可复核；人审项待 PR 更新后由负责人确认。
+
+### 2026-12-26 修复 Change Log 机器契约格式
+- Type: documentation / delivery
+- Before: 首个创建记录只有说明文字，PRD delivery check 将其判为缺少六个必填字段。
+- After: 首个记录现包含完整字段；本条记录说明修复原因、影响和复核结果。
+- Reason: 恢复运行指出该 PRD 无法通过 Change Log completeness 检查。
+- Impact: 只修复 PRD 的变更记录；未改动产品代码、证据、验收清单或人审状态。
+- Review: Change Log parser 测试 13 项通过，PRD acceptance checklist 检查通过；Human-Confirmed 项仍由负责人确认。
