@@ -201,6 +201,7 @@ def _run_loop(
     *,
     max_iterations: int = 2,
     max_nodes: int = 100,
+    workflow_definition: WorkflowDefinition | None = None,
 ) -> tuple[object, SqliteWorkflowRunStore, _AgentExecutor, _CommandExecutor]:
     capabilities = workflow_capability_catalog()
     store = SqliteWorkflowRunStore(repository_root / "loop.db")
@@ -218,7 +219,7 @@ def _run_loop(
     )
     workflow_run = service.start_run(
         repository_id="sandbox",
-        workflow_definition=_loop_definition(max_iterations=max_iterations),
+        workflow_definition=workflow_definition or _loop_definition(max_iterations=max_iterations),
         trigger_inputs={},
     )
     final_run = service.process_run(workflow_run.run_id, repository_root, max_nodes=max_nodes)
@@ -485,6 +486,174 @@ def test_entry_rework_target_reserves_one_activation_per_iteration() -> None:
 
     draft_node = next(node for node in definition_payload["nodes"] if node["id"] == "draft")
     draft_node["max_activations"] = 2
+    validate_workflow_definition(
+        WorkflowDefinition.model_validate(definition_payload), workflow_capability_catalog()
+    )
+
+
+def test_rework_path_member_requires_activation_budget_per_rework(tmp_path: Path) -> None:
+    """返工回路上的中间组员按每个返工段一次预留激活额度。"""
+    definition_payload = _loop_definition(max_iterations=3).model_dump(mode="json")
+    definition_payload["nodes"].append(
+        {
+            "id": "polish",
+            "name": "润色",
+            "kind": "agent",
+            "capability": "agent.lifecycle",
+            "parameters": {"role": "implementation"},
+            "max_activations": 1,
+        }
+    )
+    definition_payload["loops"][0]["members"].append("polish")
+    definition_payload["edges"] = [
+        edge for edge in definition_payload["edges"] if edge["source"] != "revise"
+    ]
+    definition_payload["edges"].extend(
+        [
+            {"source": "revise", "on_result": "success", "target": "polish"},
+            {"source": "polish", "on_result": "success", "target": "review"},
+        ]
+    )
+
+    with pytest.raises(WorkflowDefinitionError, match="polish 至少需要 2"):
+        validate_workflow_definition(
+            WorkflowDefinition.model_validate(definition_payload), workflow_capability_catalog()
+        )
+
+    polish_node = next(node for node in definition_payload["nodes"] if node["id"] == "polish")
+    polish_node["max_activations"] = 2
+    definition = WorkflowDefinition.model_validate(definition_payload)
+    validate_workflow_definition(definition, workflow_capability_catalog())
+
+    final_run, store, _, _ = _run_loop(
+        tmp_path,
+        [
+            _review_outcome(
+                "incomplete",
+                gaps=[{"id": "sources", "status": "incomplete", "summary": "gap-1"}],
+            ),
+            _review_outcome(
+                "incomplete",
+                gaps=[{"id": "sources", "status": "incomplete", "summary": "gap-2"}],
+            ),
+            _review_outcome(
+                "incomplete",
+                gaps=[{"id": "sources", "status": "incomplete", "summary": "gap-3"}],
+            ),
+        ],
+        workflow_definition=definition,
+    )
+    assert final_run.state is WorkflowRunState.FAILED
+    assert _activation_counts(store, final_run.run_id) == {
+        "collect": 1,
+        "draft": 1,
+        "review": 3,
+        "revise": 2,
+        "polish": 2,
+    }
+    last_review = max(
+        (
+            execution
+            for execution in store.list_executions(final_run.run_id)
+            if execution.node_id == "review"
+        ),
+        key=lambda execution: execution.activation_index,
+    )
+    assert last_review.outputs["loop"]["exit_reason"] == "max_iterations"
+
+
+def test_shared_member_counts_first_and_rework_pass_activations(tmp_path: Path) -> None:
+    """首轮与返工共同经过的组员必须同时具备两段激活额度。"""
+    definition_payload = _loop_definition().model_dump(mode="json")
+    definition_payload["nodes"].append(
+        {
+            "id": "mid",
+            "name": "整理",
+            "kind": "agent",
+            "capability": "agent.lifecycle",
+            "parameters": {"role": "implementation"},
+            "max_activations": 1,
+        }
+    )
+    definition_payload["loops"][0]["members"].append("mid")
+    definition_payload["edges"] = [
+        edge
+        for edge in definition_payload["edges"]
+        if not (edge["source"] in {"draft", "revise"} and edge["target"] == "review")
+    ]
+    definition_payload["edges"].extend(
+        [
+            {"source": "draft", "on_result": "success", "target": "mid"},
+            {"source": "mid", "on_result": "success", "target": "review"},
+            {"source": "revise", "on_result": "success", "target": "mid"},
+        ]
+    )
+
+    with pytest.raises(WorkflowDefinitionError, match="mid 至少需要 2"):
+        validate_workflow_definition(
+            WorkflowDefinition.model_validate(definition_payload), workflow_capability_catalog()
+        )
+
+    mid_node = next(node for node in definition_payload["nodes"] if node["id"] == "mid")
+    mid_node["max_activations"] = 2
+    definition = WorkflowDefinition.model_validate(definition_payload)
+    validate_workflow_definition(definition, workflow_capability_catalog())
+
+    final_run, store, _, _ = _run_loop(
+        tmp_path,
+        [
+            _review_outcome(
+                "incomplete",
+                gaps=[{"id": "sources", "status": "incomplete", "summary": "gap-1"}],
+            ),
+            _review_outcome(
+                "incomplete",
+                gaps=[{"id": "sources", "status": "incomplete", "summary": "gap-2"}],
+            ),
+        ],
+        workflow_definition=definition,
+    )
+    assert final_run.state is WorkflowRunState.FAILED
+    assert _activation_counts(store, final_run.run_id) == {
+        "collect": 1,
+        "draft": 1,
+        "mid": 2,
+        "review": 2,
+        "revise": 1,
+    }
+    last_review = max(
+        (
+            execution
+            for execution in store.list_executions(final_run.run_id)
+            if execution.node_id == "review"
+        ),
+        key=lambda execution: execution.activation_index,
+    )
+    assert last_review.outputs["loop"]["exit_reason"] == "max_iterations"
+
+
+def test_rework_target_on_first_round_path_counts_initial_activation() -> None:
+    """返工目标若也在首轮成功路径上，还需为首轮预留一次激活。"""
+    definition_payload = _loop_definition().model_dump(mode="json")
+    definition_payload["edges"] = [
+        edge
+        for edge in definition_payload["edges"]
+        if not (edge["source"] in {"draft", "revise"} and edge["target"] == "review")
+    ]
+    definition_payload["edges"].extend(
+        [
+            {"source": "draft", "on_result": "success", "target": "revise"},
+            {"source": "revise", "on_result": "success", "target": "review"},
+        ]
+    )
+
+    with pytest.raises(WorkflowDefinitionError, match="revise 至少需要 2"):
+        validate_workflow_definition(
+            WorkflowDefinition.model_validate(definition_payload), workflow_capability_catalog()
+        )
+
+    revise_node = next(node for node in definition_payload["nodes"] if node["id"] == "revise")
+    revise_node["max_activations"] = 2
     validate_workflow_definition(
         WorkflowDefinition.model_validate(definition_payload), workflow_capability_catalog()
     )

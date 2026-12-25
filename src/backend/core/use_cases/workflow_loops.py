@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
     WorkflowDefinition,
+    WorkflowEdge,
     WorkflowLoop,
     WorkflowNode,
     WorkflowNodeExecution,
@@ -127,7 +128,7 @@ def _validate_loop_edges(
     ):
         raise ValueError(f"Loop {workflow_loop.id} 只能从唯一入口 {workflow_loop.entry} 进入。")
     for entry_edge in external_entries:
-        if _has_path(definition, workflow_loop.check, entry_edge.source):
+        if _has_path(definition.edges, workflow_loop.check, entry_edge.source):
             raise ValueError(f"Loop {workflow_loop.id} 不允许其他重入路径。")
 
     external_exits = [
@@ -144,16 +145,18 @@ def _validate_loop_edges(
     if len(rework_edges) != 1 or rework_edges[0].target != workflow_loop.rework_target:
         raise ValueError(f"Loop {workflow_loop.id} 必须声明唯一的检查 failed 返工边。")
     if not _has_path(
-        definition,
+        definition.edges,
         workflow_loop.entry,
         workflow_loop.check,
         successful_results_by_node,
-    ) or any(not _has_path(definition, workflow_loop.entry, member_id) for member_id in members):
+    ) or any(
+        not _has_path(definition.edges, workflow_loop.entry, member_id) for member_id in members
+    ):
         raise ValueError(
             f"Loop {workflow_loop.id} 的组员必须能从唯一入口到达，首轮必须沿成功结果到达检查。"
         )
     if not _has_path(
-        definition,
+        definition.edges,
         workflow_loop.rework_target,
         workflow_loop.check,
         successful_results_by_node,
@@ -163,19 +166,20 @@ def _validate_loop_edges(
     reduced_edges = [edge for edge in definition.edges if edge != rework_edges[0]]
     if _members_have_cycle(reduced_edges, members):
         raise ValueError(f"Loop {workflow_loop.id} 除唯一返工边外不能包含其他回路。")
-    required_activations = {
-        workflow_loop.check: workflow_loop.max_iterations,
-        workflow_loop.rework_target: (
-            workflow_loop.max_iterations
-            if workflow_loop.rework_target == workflow_loop.entry
-            else workflow_loop.max_iterations - 1
-        ),
-    }
+    internal_edges = [
+        edge for edge in reduced_edges if edge.source in members and edge.target in members
+    ]
     for member_id in workflow_loop.members:
         max_activations = nodes_by_id[member_id].max_activations
         if max_activations is None:
             raise ValueError(f"Loop 组员 {member_id} 必须声明正数 max_activations。")
-        required_count = required_activations.get(member_id, 1)
+        first_pass_count = 1 if _has_path(internal_edges, workflow_loop.entry, member_id) else 0
+        rework_pass_count = (
+            workflow_loop.max_iterations - 1
+            if _has_path(internal_edges, workflow_loop.rework_target, member_id)
+            else 0
+        )
+        required_count = max(1, first_pass_count + rework_pass_count)
         if max_activations < required_count:
             raise ValueError(
                 f"Loop 组员 {member_id} 至少需要 {required_count} 次 max_activations。"
@@ -201,7 +205,7 @@ def _loop_success_results(workflow_node: WorkflowNode) -> frozenset[str]:
 
 
 def _has_path(
-    definition: WorkflowDefinition,
+    edges: Sequence[WorkflowEdge],
     source_id: str,
     target_id: str,
     allowed_results_by_source: Mapping[str, frozenset[str]] | None = None,
@@ -217,7 +221,7 @@ def _has_path(
         visited_node_ids.add(current_node_id)
         pending_node_ids.extend(
             edge.target
-            for edge in definition.edges
+            for edge in edges
             if edge.source == current_node_id
             and (
                 allowed_results_by_source is None
