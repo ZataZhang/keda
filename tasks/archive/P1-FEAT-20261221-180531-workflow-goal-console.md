@@ -345,7 +345,7 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - [x] rv-4　提示冲突且保留草稿，重新加载可对照最新值，不静默覆盖。证据报告附独立回读和脱敏轨迹。
 - [x] rv-5　分别显示待核对和实际限制，待核对不会提供盲目重跑入口。证据报告附独立回读和脱敏轨迹。
 - [x] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果。
-- [x] 在 `tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。
+- [~] 在 `tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账 — runner-owned gate: 分叉暂停修复提交后的独立 verifier。
 
 ## 10. Functional Requirements
 
@@ -373,7 +373,7 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Interpretation: confirmed — §1 五例均经真实 Console、独立浏览器和 CLI 回读验证，D-01 保持不变；两项 Human-Confirmed 未代勾。
 - Public behavior and contracts: confirmed — 节点 PATCH、同路径 goal-capabilities GET、冻结运行与 03 控制接口均按最终实现核对；旧快照不随定义更新。
 - Related PRD status: confirmed — 当前分支已合入 #705 上游交付，未合入 main；PRD 已由 runner 归档至 `tasks/archive/`，本次恢复未移动或重开。
-- Requirements and risks: confirmed — FR-1 至 FR-4 均有 rv-1 至 rv-5、负控、独立回读和第二轮 verifier PASS；API、页面与证据统一脱敏。
+- Requirements and risks: confirmed — FR-1 至 FR-4 均有 rv-1 至 rv-5、负控和独立回读；HEAD `179b7b47` 的独立 RED 已推翻历史 PASS，分叉暂停修复经 120 项专项回归、99 项核心测试和 17/17 实跑验证，最终 committed-tree verdict 由 runner 独立复核，未提前记为 PASS。
 - Reconciled differences: confirmed — 新增能力预览端点、运行监控组件和 v1.4 原型；未新增表或迁移，未改变 CLI 表面，mkdocs 既有导航覆盖指南无需新增条目。
 
 ## Change Log
@@ -456,3 +456,12 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 门禁要求期望编号与 manifest 完全一致，不接受额外块或缺块；在不伪造运行结果的前提下，只能为缓存附件项提供真实、可复跑的工件完整性证据。
 - Impact: 附件兼容块不声明新产品行为、不扩大 PRD 验收范围，也不改变两项人工状态；当前 Issue 仍保持五项真实 RV，永久解析修复继续保留。
 - Review: 12 项负控均因 FileNotFoundError 变红，正向均记录真实文件哈希；按缓存原始正文重建后发布端 manifest 校验 17/17 通过，完整复跑结果见证据报告。
+
+
+### 2026-12-26 · 修复分叉回执覆盖暂停门控
+- Type: bug
+- Before: HEAD `179b7b47` 允许 applied fork 后显式 resume，但领取门控只看最新控制行；fork 覆盖 pause 后，父节点无需 resume 即可被默认后台 `process_run` 领取并结束，独立 verifier 因此返回 RED。
+- After: 领取门控读取最近的 pause/interrupt/resume 记录，fork 的 requested、unknown、applied、rejected 均不再解除暂停；只有 applied fork 后的显式 applied resume 放行，登记版本和取消语义保持不变。
+- Reason: 分叉只创建独立子会话，不能隐式恢复父图；上一修复只覆盖显式恢复入口，未保护后台自动领取边界。
+- Impact: 新增真实 SQLite 红绿回归和四种分叉状态覆盖，更新会话控制文档；17/17 RV 在最终修复树重跑通过，两项 Human-Confirmed 不变，独立复核项转为 runner-owned gate。
+- Review: 修复前新增断言稳定变红；修复后五文件专项 120 passed、`just test` 99 passed、`just lint --repo` 通过，五份证据树摘要一致；最终独立 verifier 待 runner 在提交后复核，不沿用旧 PASS。

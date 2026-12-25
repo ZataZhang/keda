@@ -170,7 +170,8 @@ def test_pause_gate_requires_explicit_resume(tmp_path: Path) -> None:
     assert store.claim_next_execution(run.run_id, force_waiting=True) is not None
 
 
-def test_applied_fork_does_not_block_resume_of_paused_parent(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fork_status", ["requested", "unknown", "applied", "rejected"])
+def test_fork_preserves_pause_gate_and_resume_rules(tmp_path: Path, fork_status: str) -> None:
     store, run, execution, attempt = _active_execution(tmp_path)
     pause = _request(execution, attempt.attempt_id, action="pause", message=None)
     pause_registration = store.register_workflow_control(
@@ -179,13 +180,14 @@ def test_applied_fork_does_not_block_resume_of_paused_parent(tmp_path: Path) -> 
     store.complete_workflow_control(
         pause_registration.receipt.receipt_id, status="applied", detail="轮次已停止。"
     )
-    waiting_until = datetime.now(timezone.utc) + timedelta(days=1)
+    resume_after = datetime.now(timezone.utc) - timedelta(seconds=1)
+    deadline = datetime.now(timezone.utc) + timedelta(days=1)
     store.save_waiting_checkpoint(
         WorkflowWaitingCheckpoint(
             execution_id=execution.execution_id,
-            checkpoint={"goal_budget": {"deadline": waiting_until.isoformat()}},
-            resume_after=waiting_until.isoformat(),
-            deadline=waiting_until.isoformat(),
+            checkpoint={"goal_budget": {"deadline": deadline.isoformat()}},
+            resume_after=resume_after.isoformat(),
+            deadline=deadline.isoformat(),
             result="waiting",
             outputs={},
             attempt_id=attempt.attempt_id,
@@ -204,12 +206,16 @@ def test_applied_fork_does_not_block_resume_of_paused_parent(tmp_path: Path) -> 
     fork_registration = store.register_workflow_control(
         fork, run_id=run.run_id, repository_id=run.repository_id
     )
-    store.complete_workflow_control(
-        fork_registration.receipt.receipt_id,
-        status="applied",
-        detail="已创建子会话。",
-        child_thread_id="thread-child",
-    )
+    if fork_status != "requested":
+        store.complete_workflow_control(
+            fork_registration.receipt.receipt_id,
+            status=fork_status,
+            detail="已创建子会话。" if fork_status == "applied" else "分叉未确认。",
+            child_thread_id="thread-child" if fork_status == "applied" else None,
+        )
+
+    assert store.claim_next_execution(run.run_id) is None
+
     resume = _request(
         execution,
         attempt.attempt_id,
@@ -218,7 +224,12 @@ def test_applied_fork_does_not_block_resume_of_paused_parent(tmp_path: Path) -> 
         version=fork_registration.receipt.receipt_id,
         message=None,
     )
-
+    if fork_status != "applied":
+        with pytest.raises(WorkflowControlConflictError, match="已确认暂停"):
+            store.register_workflow_control(
+                resume, run_id=run.run_id, repository_id=run.repository_id
+            )
+        return
     resume_registration = store.register_workflow_control(
         resume, run_id=run.run_id, repository_id=run.repository_id
     )

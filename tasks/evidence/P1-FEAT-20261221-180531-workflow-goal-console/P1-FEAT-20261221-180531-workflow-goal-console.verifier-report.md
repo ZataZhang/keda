@@ -1,14 +1,14 @@
 # 独立复核报告 · 工作流目标配置与执行监控
 
-verdict: PASS
+verdict: PENDING
 
 ## 复核范围
 
-只读对照 PRD FR-1 至 FR-4、rv-1 至 rv-5、当前实现差异和最终证据包。重点检查真实生产者身份、必经边界、禁止旁路、fresh consumer、最终代码树、敏感信息和 RV 脚本边界。
+只读对照 PRD FR-1 至 FR-4、rv-1 至 rv-5、当前实现差异和最终证据包。重点检查真实生产者身份、必经边界、禁止旁路、fresh consumer、最终代码树、敏感信息和 RV 脚本边界。HEAD `179b7b47` 的独立 verifier 已返回 RED；下列历史 PASS 仅作追踪，当前分叉暂停修复必须重新取得 committed-tree 独立结论。
 
 ## 首轮问题与关闭情况
 
-1. **证据树过期**：首轮部分 independent 文件与最终树不一致。现已重新执行 `kc evidence check`，五项全部 PASS；五份 independent 的 `implementation_diff_sha256` 均为 `fef9850d4213b30ad0c2b85d43fccb218642806ce566e419ee20de1e3442a0df`，与当前 HEAD `3249f8ea` 及未提交实现独立重算一致。**已关闭**。
+1. **证据树过期**：历史首轮部分 independent 文件与最终树不一致。当前五份 independent 的 `implementation_diff_sha256` 均为 `c7e3939ee5410ac0a14ed3b4beac9c190dddb652ea5ce1d55c396e8a55c6f6c9`，与 HEAD `179b7b47` 加未提交门控修复独立重算一致；17/17 实跑通过。
 2. **会话和命令泄露**：首轮页面可显示真实 session/thread ID、usage lane 和完整命令。现 API、前端和证据采集递归脱敏 session/thread ID、lane key、命令字段及含 `[agent tool] command` 的 response；`live_session` 只遮内部 id，保留控制所需形状。全证据目录敏感模式复核未发现原值。**已关闭**。
 
 ## 逐项结论
@@ -39,5 +39,12 @@ verdict: PASS
 - 视频呈递：证据报告已加入 `<video controls src="demo-goal-console.mp4"></video>`，`ensure_video_evidence_embedded` 直接检查通过；主演示为独立录制，含四段中文字幕。
 - 清单数量：当前 PRD 与 GitHub Issue 的真实 RV 均只有 rv-1 至 rv-5，永久解析修复和 159 项回归通过。活跃 runner 仍缓存原始 17 项正文，正文消歧不能刷新该进程内快照；因此 manifest 为缓存附件项 6–17 增加真实工件完整性兼容块，每项执行缺失负控并记录当前文件哈希。按缓存原始正文重建后发布端校验为 `checklist=17`、`manifest=17`；兼容块不扩大产品验收范围。
 - 真实复跑：`kc evidence check` 取得 17/17 PASS，其中五项真实产品场景和十二项附件兼容检查均通过，各项均低于 300 秒；五项独立回读的实现摘要均与当前树一致。
-- 仓库门禁：`just lint --repo`、`just lint --full`、`just test`（254 项）、严格 MkDocs、PRD 结构、归档就绪、人审 MD/HTML 和证据嵌入检查均通过。
-- 结论：视频呈递缺口与清单解析缺陷均已关闭，当前结构化证据包继续满足 **verdict: PASS**。
+- 仓库门禁：`just lint --repo`、`just lint --full`、严格 MkDocs、PRD 结构、归档就绪、人审 MD/HTML 和证据嵌入检查均通过；当前修复的 `just test` 为 99 项。
+- 结论：历史呈递与清单问题已关闭，但 HEAD `179b7b47` 的独立 RED 使旧 PASS 失效；当前报告保持 **verdict: PENDING**，等待修复提交后的独立 verifier。
+
+## 分叉暂停缺陷修复（待独立复核）
+
+- 原始发现：pause=applied 后 fork=applied，未发送 resume，默认后台 `process_run` 仍领取父节点并成功结束父运行，违反“父会话保持暂停”。原始报告保存在 `verifier-response.txt`。
+- 修复：领取门控改为读取最近的 pause/interrupt/resume 记录，fork 不再覆盖暂停状态；显式 resume=applied 仍解除门控，register 的版本与状态规则不变。
+- 红绿证据：新增真实 SQLite 断言在修复前因默认领取返回父节点而失败；修复后参数化覆盖 fork requested、unknown、applied、rejected，仅 applied fork 允许显式 resume。独立验证同款五文件回归 120 passed，`just test` 99 passed。
+- 最终树证据：17/17 RV 实跑通过，五份 independent 与独立重算均为 `c7e3939ee5410ac0a14ed3b4beac9c190dddb652ea5ce1d55c396e8a55c6f6c9`；最终独立 verdict 不在执行侧预填。

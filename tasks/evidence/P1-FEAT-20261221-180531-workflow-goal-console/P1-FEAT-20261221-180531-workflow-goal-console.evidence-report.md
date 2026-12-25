@@ -130,8 +130,8 @@
 - `kc evidence check --evidence tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console`：**17/17 PASS**，其中五项真实产品场景和十二项附件兼容检查均通过，逐项耗时均低于 300 秒门禁上限。
 - `just lint --repo`：**PASS**，覆盖 full lint、jscpd、pylint duplicate-code、架构/规范检查、核心测试与严格 MkDocs。
 - 清单解析与缓存兼容：`uv run pytest -q --no-testmon tests/test_agent_runner_validation.py`：**159 passed**。当前 Issue 已消歧为五项，但活跃 runner 仍使用本轮缓存的 17 项正文；manifest 现包含五个产品行为块和十二个附件兼容块。按缓存原始正文重建后，发布端 `validate_evidence_manifest` 得到 **checklist=17、manifest=17**。6–17 每项真实核对附件路径、普通文件类型、字节数和 SHA-256，先以缺失文件产生 FileNotFoundError 负控；这些块不冒充额外产品验收。
-- 最终证据身份：HEAD `3249f8eab7cbd00dad1975e1084624ca54616c54`；五份 independent 与独立重算的 `implementation_diff_sha256` 均为 `fef9850d4213b30ad0c2b85d43fccb218642806ce566e419ee20de1e3442a0df`。
-- 后端定向：`uv run pytest -q --no-testmon tests/test_workflow_goal_console_api.py tests/test_workflow_goal.py tests/test_workflow_control.py tests/test_workflow_execution.py`：**PASS**。
+- 最终证据身份：HEAD `179b7b47a029e156278606b35d3c48b4adaf847b` 加未提交门控修复；五份 independent 与独立重算的 `implementation_diff_sha256` 均为 `c7e3939ee5410ac0a14ed3b4beac9c190dddb652ea5ce1d55c396e8a55c6f6c9`。
+- 分叉暂停回归：新增真实 SQLite 用例先在 HEAD `179b7b47` 因父节点未经 resume 被领取而失败；修复后覆盖 fork 的 requested、unknown、applied、rejected 四种状态，仅 applied fork 允许显式 resume。独立验证同款五文件命令 `uv run pytest -q --no-testmon tests/test_workflow_control.py tests/test_workflow_goal_console_api.py tests/test_workflow_bounded_loop.py tests/test_workflow_execution.py tests/test_workflow_cli_recovery.py`：**120 passed**；`just test`：**99 passed**。
 - `pnpm --dir frontend-public run typecheck`：**PASS**；E2E spec ESLint：**PASS**。
 - PRD 结构检查：`python3 /Users/zata/.kimi-code/skills/prd/scripts/check_prd_structure.py tasks/archive/P1-FEAT-20261221-180531-workflow-goal-console.md`：**PRD structure OK**。
 - 人审 HTML QC：首卡可见、翻页、结果 Markdown 生成，**pageerror=0**。

@@ -30,9 +30,6 @@ from backend.infrastructure.persistence.console_store_workflow_controls import (
     TERMINAL_RUN_STATES as _TERMINAL_RUN_STATES,
 )
 from backend.infrastructure.persistence.console_store_workflow_controls import WorkflowControlMixin
-from backend.infrastructure.persistence.console_store_workflow_controls import (
-    read_latest_control_row as _latest_control_row,
-)
 from backend.infrastructure.persistence.console_store_workflow_schema import (
     CREATE_WORKFLOW_ATTEMPTS_SQL,
     CREATE_WORKFLOW_CONTROL_REQUESTS_SQL,
@@ -431,24 +428,37 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
             ).fetchone()
             if row is None:
                 return None
-            latest_control_row = _latest_control_row(connection, row["execution_id"])
-            if latest_control_row is not None:
-                latest_action = latest_control_row["action"]
-                latest_status = latest_control_row["status"]
+            latest_pause_control_row = connection.execute(
+                "SELECT * FROM workflow_control_requests WHERE execution_id = ? "
+                "AND action IN (?, ?, ?) ORDER BY rowid DESC LIMIT 1",
+                (
+                    row["execution_id"],
+                    WorkflowControlAction.PAUSE.value,
+                    WorkflowControlAction.INTERRUPT.value,
+                    WorkflowControlAction.RESUME.value,
+                ),
+            ).fetchone()
+            if latest_pause_control_row is not None:
+                latest_pause_action = latest_pause_control_row["action"]
+                latest_pause_status = latest_pause_control_row["status"]
                 if (
-                    latest_action
+                    latest_pause_action
                     in {
                         WorkflowControlAction.PAUSE.value,
                         WorkflowControlAction.INTERRUPT.value,
                     }
-                    and latest_status != WorkflowControlStatus.REJECTED.value
+                    and latest_pause_status != WorkflowControlStatus.REJECTED.value
                 ):
                     return None
-                if latest_action == WorkflowControlAction.RESUME.value and latest_status in {
-                    WorkflowControlStatus.REQUESTED.value,
-                    WorkflowControlStatus.UNKNOWN.value,
-                    WorkflowControlStatus.REJECTED.value,
-                }:
+                if (
+                    latest_pause_action == WorkflowControlAction.RESUME.value
+                    and latest_pause_status
+                    in {
+                        WorkflowControlStatus.REQUESTED.value,
+                        WorkflowControlStatus.UNKNOWN.value,
+                        WorkflowControlStatus.REJECTED.value,
+                    }
+                ):
                     return None
             changed = connection.execute(
                 "UPDATE workflow_node_executions SET state = ?, updated_at = ? "

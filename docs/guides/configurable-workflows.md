@@ -351,7 +351,7 @@ kc workflow resume --run <run-id> --repo . --json
 
 运行中的精确激活可按实时会话能力请求暂停，确认暂停后可继续，活跃运行也可取消。请求期间按钮防重复，页面只显示“请求中”；收到回执后才分别显示已生效、已拒绝或结果未知，并独立重读运行。取消对话框的“返回”和 Escape 不发送请求。终态停止自动刷新，重新打开页面仍从服务端恢复。控制走 `POST /api/v1/agent-runner/workflow-runs/{run_id}/control`，不复用 `respond`。运行详情、控制响应和页面展开内容会递归脱敏可寻址会话 ID、凭据和完整命令；线程用量只显示来源、计量和数值，不显示 lane 中的会话标识。
 
-已确认暂停后成功分叉不会自动续跑父运行；分叉回执生效后，可用最新回执版本显式恢复父运行。分叉结果待核对或被拒绝时，不能据此恢复。
+已确认暂停后，分叉请求等待回执、结果未知、成功或被拒绝都不会自动续跑父运行。成功分叉后，可用最新回执版本显式恢复父运行；分叉结果待核对或被拒绝时，不能据此恢复。
 
 先用 `kc workflow run-show RUN_ID --json` 核对执行、尝试和控制回执。只对目标尝试发送
 `kc workflow control RUN_ID --action pause --execution EXECUTION_ID --attempt ATTEMPT_ID --expected-state-version VERSION --request-id REQUEST_ID`。
