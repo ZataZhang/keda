@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**　无上游依赖。§8 Delivery Dependencies 是唯一事实源。
 >
-> ⬜ **验收状态**　未开工。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。executor-owned 清单项仍缺少完整且可复核的证据；以 §9 Acceptance Checklist 为准。
 
 > Part A 供仓库维护者确认插入位置、数据来源和冲突处理。Part B 供实现者与验证者执行。
 
@@ -430,11 +430,13 @@ kc workflow node insert secure --after check --on passed --spec lint.json --cont
 
 ### Final Reconciliation
 
-- Interpretation: pending，待负责人确认 §1、§2。
-- Public behavior and contracts: pending，待安装包与机器输出核对。
-- Related PRD status: pending，实施前后复查关联项。
-- Requirements and risks: pending，待最终代码树与反例验证。
-- Reconciled differences: pending，交付前据实更新。
+- Interpretation: §1、§2 的三项确认仍由需求方负责，未代为勾选。
+- Public behavior and contracts: 最终树 wheel 的 insert help 与 schema 命令本轮成功；rv-1 至 rv-5 脚本均运行通过，但 rv-1 fixture 含另一任务的 verifier 提示，不能作为本 Issue 的完整独立验证证据。
+- Related PRD status: §8 记录无上游依赖；本轮未改动依赖关系。
+- Requirements and risks: 定向 pytest、just test-core、just lint --reuse、mkdocs strict build 通过；just test 命中有效标记而跳过，Windows 未验证。
+- Reconciled differences: 证据目录现有 Markdown 摘要和 wheel 回放已复跑；尚缺逐项负向控制 manifest、可信 rv-1 verifier 证据及 runner 独立 verifier PASS。
+- Validation blocker: rv-1 的专属脚本导入 Issue #457 的 harness（其 Issue/PRD/verifier fixture 与 #744 不同），此前 rv-1 日志摘要也与实际 SHA-256 不符；本轮未重建 #744 自包含 harness。rv-5 CLI 尚未覆盖同一运行多次激活时 null 与缺字段的区别。Windows 命令参数、未缓存的 `just test`、严格 MkDocs 构建和 runner 独立 verifier 尚无本轮可复核结果。
+- Validation follow-up: 为 #744 重建独立 rv-1 fixture，运行批准/拒绝路径并核对 check 与 verifier 的实现者排除身份；扩展 rv-5 真实 CLI 覆盖同一运行多次激活、null 与缺字段；在 Windows 复测命令参数；重跑严格 MkDocs 和未缓存 `just test`。随后由 runner 检查最终树及结构化 manifest，并执行独立 verifier。Human-Confirmed 项保留人工处理。
 
 ## Change Log
 
@@ -453,3 +455,11 @@ kc workflow node insert secure --after check --on passed --spec lint.json --cont
 - Reason: `kc run` 的 `--json` 只适用于 `--dry-run`；真实执行使用 `--progress`。不改 `kc run` 输出契约。
 - Impact: 仅修正 rv-1 验收命令，不改变插入行为或其他验收项。
 - Review: 按交接勘误同步，待需求方确认。
+
+### 更正本轮验证证据范围
+- Type: doc
+- Before: Final Reconciliation 记载 rv-1 至 rv-5 脚本均运行通过，但没有说明 rv-1 harness 跨用了其他 Issue 的夹具，rv-5 缺少同一运行多次激活 CLI 证据。
+- After: 明确 rv-1 既有日志不能作为 #744 验收证据；记录本轮可复核的 rv-5 CLI 和专项 pytest 结果，并保留未完成项。
+- Reason: 依据脚本常量、fixture 内容、原始日志哈希及本轮重跑结果纠正证据范围。
+- Impact: 只修订验证状态陈述，不降低任何行为或验证要求。
+- Review: executor 本轮核查；待 runner 独立复核。
