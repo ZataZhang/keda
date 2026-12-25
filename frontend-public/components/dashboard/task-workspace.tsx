@@ -2,6 +2,9 @@
 import { useState, useEffect, useRef, type ReactNode } from "react"
 import { ChevronDown, ChevronUp, Maximize2, RefreshCw, X, Table2, Columns2 } from "lucide-react"
 import { toast } from "sonner"
+import { updateIssueLabels } from "@/lib/api/console"
+import { confirmAction } from "@/lib/confirm-action"
+import { displayStatus, HUMAN_TAKEN_OVER } from "./runtime-task-presentation"
 import { refreshIssueSnapshot } from "@/lib/api/agentRunner"
 import { Sheet, SheetContent, SheetHeader, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Button } from "@/components/ui/button"
@@ -51,6 +54,7 @@ export function TaskWorkspace({ summary, selected, choose, summaryFailureKey, on
   const [syncs, setSyncs] = useState<Record<string, "pending" | { error: string }>>({})
   const sync = syncs[taskId]
   const syncing = sync === "pending"
+  /** 从远端同步选中任务并刷新看板。 */
   async function syncIssue(task: RuntimeTaskEntry) {
     const key = runtimeTaskKey(task)
     setSyncs((current) => ({ ...current, [key]: "pending" }))
@@ -66,6 +70,30 @@ export function TaskWorkspace({ summary, selected, choose, summaryFailureKey, on
     } catch (error) {
       const message = (error instanceof Error && error.message) || "单条同步失败。"
       setSyncs((current) => ({ ...current, [key]: { error: message } }))
+    }
+  }
+  /** 只变更接管标签，保留任务的执行状态与授权。 */
+  async function changeControl(task: RuntimeTaskEntry) {
+    const returning = displayStatus(task) === "taken_over"
+    const explanation = returning
+      ? "恢复原有调度和自动合并授权。失败或阻塞的任务仍需单独重试或解阻。"
+      : "暂停后续调度、恢复和自动合并。正在运行的命令不会立即终止，请确认已停再修改工作树。"
+    const confirmed = await confirmAction(
+      `${task.repo_id} #${task.issue_number} · ${returning ? "交还 Keda" : "人工接管"}？\n${explanation}`
+    )
+    if (!confirmed) return
+    const key = runtimeTaskKey(task)
+    setSyncs((current) => ({ ...current, [key]: "pending" }))
+    try {
+      await updateIssueLabels(task.repo_id, task.issue_number, {
+        add: returning ? [] : [HUMAN_TAKEN_OVER],
+        remove: returning ? [HUMAN_TAKEN_OVER] : [],
+      })
+      await syncIssue(task)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "操作失败，请同步任务后重试。"
+      setSyncs((current) => ({ ...current, [key]: { error: message } }))
+      toast.error(message)
     }
   }
   const previous = useRef("")
@@ -92,6 +120,7 @@ export function TaskWorkspace({ summary, selected, choose, summaryFailureKey, on
       }
       const requested = url.searchParams.get("panel")
       const destinations = new Map<string, TaskPanel>([
+        ["config", "执行配置"],
         ["logs", "日志"],
         ["cost", "成本"],
         ["evidence", "交付证据"],
@@ -207,6 +236,13 @@ export function TaskWorkspace({ summary, selected, choose, summaryFailureKey, on
       <span className="min-w-0 flex-1 truncate">
         {selected.repo_display_name || selected.repo_id}　/　Issue #{selected.issue_number}
       </span>
+      {selected.status !== "closed" && selected.status !== "completed" && (
+        <div className="mr-2 border-r pr-3">
+          <Button size="sm" variant="outline" disabled={syncing} onClick={() => void changeControl(selected)}>
+            {displayStatus(selected) === "taken_over" ? "交还 Keda" : "人工接管"}
+          </Button>
+        </div>
+      )}
       <Button
         size="icon-sm"
         variant="ghost"

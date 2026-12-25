@@ -307,7 +307,8 @@ def _resolve_default_daemon_target() -> _DefaultDaemonTarget:
     if match.is_unique_enabled:
         assert match.matched_repo_id is not None  # noqa: S101
         try:
-            require_repository_initialized(cwd_git_root)
+            assert match.matched_entry is not None
+            require_repository_initialized(Path(match.matched_entry.path).expanduser().resolve())
         except RepositoryNotInitializedError:
             return _DefaultDaemonTarget(
                 repo_id=None,

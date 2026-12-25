@@ -407,9 +407,9 @@ _CLOSEOUT_KIND_INSTRUCTIONS: dict[DeliveryGateFailureKind, str] = {
         "evidence file, a command output, a test, a committed file. Tick the item ONLY when "
         "you can name that evidence, and write the evidence you relied on next to it. If an "
         "item's work was not actually done, leave it unchecked and say so in your summary; "
-        "the runner will escalate to a full re-run, which is the correct outcome. Ticking an "
-        "item edits the PRD, so the same pass must also append one `## Change Log` entry "
-        "describing the ticks — the delivery gate rejects a modified PRD without one."
+        "identify which checks need the implementation agent. For pending runner-owned "
+        "gates follow the blocked status rule below. Record any PRD edits, including "
+        "status changes, in a `## Change Log` entry."
     ),
     DeliveryGateFailureKind.CHANGE_LOG_INCOMPLETE: (
         "The canonical PRD was modified during this run but its `## Change Log` does not "
@@ -473,8 +473,9 @@ def build_closeout_prompt(context: CloseoutPromptContext) -> str:
             f"Issue URL: {issue.url}",
             f"Worktree: {context.worktree_path}",
             "",
-            "The implementation is already written, already verified, and already staged for "
-            "commit. Only the delivery closeout is missing. The runner's gate reported:",
+            "This check precedes commit and independent verification. Inspect the actual "
+            "files and evidence. Do not assume verification passed or a commit was requested. "
+            "The runner's gate reported:",
             context.gate_failure_message,
             "",
             kind_instruction,
@@ -493,9 +494,8 @@ def build_closeout_prompt(context: CloseoutPromptContext) -> str:
             f"- {PRD_ARCHIVE_OWNERSHIP_RULE}",
             f"- {RUNNER_OWNED_CHECKLIST_ITEM_RULE}",
             "- Do not run `git add`, `git commit`, `git reset`, `git checkout`, or any other "
-            "command that mutates the git index, and do not push or open PRs. The runner "
-            "already holds this attempt's commit request and will commit your closeout edits "
-            "together with the implementation.",
+            "command that mutates the git index, and do not push or open PRs. "
+            "Leave staging and commit to the runner.",
             "",
             PRD_MACHINE_CONTRACT_POINTER,
             "",

@@ -7,6 +7,7 @@ import shlex
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from backend.core.shared.models.agent_labels import HUMAN_TAKEN_OVER
 from backend.core.shared.interfaces.loop_scheduler import ILoopStateStore
 from backend.core.shared.models.agent_runner import RepositoryRunContext
 from backend.core.shared.models.loop import LoopSchedule, LoopTask
@@ -57,6 +58,7 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
     # 避免巡检单关闭后每 30 分钟对同一批待人工处理 Issue 重复造票。
     fp_dir = "${XDG_CACHE_HOME:-$HOME/.cache}/kedacode/loop-fp"
     fp_file = f"{fp_dir}/{shlex.quote(loop_id)}.fp"
+    exclusion = f"""map(select(all(.labels[]; (.name | ascii_downcase) != "{HUMAN_TAKEN_OVER}")))"""
     pre_command = (
         f"target={shlex.quote(github_repo)}; "
         "blocked=unknown; failed=unknown; state_read_error=none; "
@@ -64,7 +66,7 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
         f"{shlex.quote('failed:' + labels.failed)}; do "
         'state=${pair%%:*}; label=${pair#*:}; '
         'if count=$(gh issue list --repo "$target" --state open --label "$label" '
-        '--limit 1000 --json number --jq length 2>&1); then '
+        f'--limit 1000 --json number,labels --jq \'{exclusion} | length\' 2>&1); then '
         'case "$count" in ""|*[!0-9]*) '
         'state_read_error="invalid count for $state"; count=unknown;; esac; '
         'else state_read_error="$state: $count"; count=unknown; fi; '
@@ -73,11 +75,11 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
         '*) needs_attention=$((blocked + failed));; esac; '
         'if [ "$state_read_error" = none ] && [ "$needs_attention" != unknown ] && [ "$needs_attention" -gt 0 ]; then '
         f'fp_b=$(gh issue list --repo "$target" --state open --label {shlex.quote(labels.blocked)} '
-        '--limit 1000 --json number,updatedAt '
-        "--jq 'sort_by(.number) | map(\"\\(.number):\\(.updatedAt)\") | join(\",\")' 2>/dev/null || true); "
+        '--limit 1000 --json number,updatedAt,labels '
+        f"--jq '{exclusion} | sort_by(.number) | map(\"\\(.number):\\(.updatedAt)\") | join(\",\")' 2>/dev/null || true); "
         f'fp_f=$(gh issue list --repo "$target" --state open --label {shlex.quote(labels.failed)} '
-        '--limit 1000 --json number,updatedAt '
-        "--jq 'sort_by(.number) | map(\"\\(.number):\\(.updatedAt)\") | join(\",\")' 2>/dev/null || true); "
+        '--limit 1000 --json number,updatedAt,labels '
+        f"--jq '{exclusion} | sort_by(.number) | map(\"\\(.number):\\(.updatedAt)\") | join(\",\")' 2>/dev/null || true); "
         'case "$fp_b$fp_f" in *:* ) '
         f'fp="b=$fp_b|f=$fp_f"; fp_file={fp_file}; '
         'if [ -f "$fp_file" ] && [ "$(cat "$fp_file" 2>/dev/null)" = "$fp" ]; then '
@@ -123,7 +125,11 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
 
 ## 本轮如何结束
 
-先按下列条件决定如何收尾，再准备提交或 PR：
+首次执行和重试都要按以下条件收尾。重试时先读回上轮结果，从未完成的步骤继续。
+只要仍有获授权且可执行的操作，就继续执行；仅查询、列出下一步或报告未完成不能结束巡检。
+只有巡检自身需要人工介入时才报告 `KC_PROGRESS` 的 `human_required`。目标任务需要人工决定时，在原任务交接或复用已有交接，继续处理其他目标。
+单个目标缺少日志不等于队列读取失败。若已有明确的人工待决项，且当前证据确认没有变化，
+在巡检摘要中注明证据缺口，沿用原交接并继续收尾，不重复留言或恢复目标。
 
 - 两类队列均已成功读取，且无剩余工作或仅剩需人工决定的事项（已在原 Issue 留下证据与最小待决项）、无需提交仓库修复：
   将处置摘要和诊断证据写入本巡检 Issue 正文，关闭本巡检 Issue 并重新读取确认已关闭（不要把本巡检 Issue 自身标为 `{labels.blocked}` 留给维护者二次清理）。
@@ -141,9 +147,13 @@ def render_blocker_monitor_recipe(context: RepositoryRunContext, *, loop_id: str
 产品取舍、权限、密钥、受保护路径和外部审批需要人工决定，不能猜测或绕过。
 
 1. 逐条 fresh read 当前 open 的 `{labels.blocked}` / `{labels.failed}` Issues；排除带
-   `loop/{loop_id}` 的本巡检 Issue。按已安装 `kedacode-operator` Skill 的
-   `references/duty.md` 取证和判断；若其确认目标已由人工接管，立即停止自动跟进，
-   不恢复、不重开、不重复交接。其余目标仅按本配方原有授权处理。
+   `loop/{loop_id}` 的本巡检 Issue 和带 `{HUMAN_TAKEN_OVER}` 的人工接管任务。
+   - 核对 Issue 和明确关联的 PR 时间线。若最新人工决定表明任务已由人工接管，
+     立即停止跟进，不恢复、不重开、不重复交接。
+   - 对每个关联 PR 比对当前 head SHA 和各项检查对应的 SHA。旧结果不能代表当前状态，
+     当前检查未结束时等待，不重跑。
+   - 对照最新 Attempt History 和对应的 `kc logs --repo-id {repo_selector} --issue <N>`。缺少证据时记录缺失来源与补查方法，
+     不盲目恢复。仍在 `{labels.running}` 的任务交给停滞监控，不能仅凭日志沉默判定失败。
 2. 计数为 unknown 时，先复现并诊断 GitHub 访问故障，保留错误证据，不能据此重试任务。
 3. 对失败任务分类：发布收尾使用 `kc recover --repo-id {repo_selector} --issue <N>`；
    执行失败须先修复根因并验证，再按恢复流程重新排队。禁止无依据地反复重试。

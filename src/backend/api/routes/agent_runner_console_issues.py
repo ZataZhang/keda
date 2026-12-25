@@ -18,6 +18,7 @@ from typing import cast
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from backend.core.shared.models.agent_labels import HUMAN_TAKEN_OVER
 from backend.api.serialization import serialize_api_value as _serialize
 from backend.core.shared.interfaces.runner_console import AuditEntry
 from backend.core.shared.models.agent_runner import IssueSummary, RepositoryRunContext
@@ -181,11 +182,16 @@ def put_console_issue_labels(
     集合外标签在写入前被拒绝（422，GitHub 零变化）；网页不创建新标签，
     确需新标签先在终端执行 ``kc labels sync``。成功与被拒都写审计日志。
     """
+    audit_action = "update_issue_labels"
+    if HUMAN_TAKEN_OVER in request.add:
+        audit_action = "take_over_issue"
+    elif HUMAN_TAKEN_OVER in request.remove:
+        audit_action = "return_issue"
     attempt_detail = f"labels add=[{', '.join(request.add)}] remove=[{', '.join(request.remove)}]"
 
     def _audit_write(*, result: str, reason: str = "") -> None:
         _audit_issue_write(
-            action="update_issue_labels",
+            action=audit_action,
             repo_id=repo_id,
             issue_number=issue_number,
             result=result,
@@ -225,7 +231,7 @@ def put_console_issue_labels(
         _audit_write(result="rejected", reason=str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _audit_write(result="accepted")
-    if context.config.labels.ready in request.add:
+    if context.config.labels.ready in request.add or HUMAN_TAKEN_OVER in request.remove:
         try:
             lock_dir = daemon_lock_dir(
                 load_fresh_agent_runner_settings().console.process_registry_path

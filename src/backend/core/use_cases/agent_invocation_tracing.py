@@ -902,6 +902,7 @@ class InvocationTimelineRow:
         phase: 阶段。
         role: 角色。
         executor: 实际执行器。
+        retry_reason: 账本记录的重试或回退原因。
         retry_of: 被替代的上一次调用 id；非重试为 ``None``。
         started_at: 开始时刻（ISO8601）。
         finished_at: 结束时刻；未闭合/中断时为 ``None``（**不虚构**）。
@@ -924,6 +925,7 @@ class InvocationTimelineRow:
     finished_at: str | None
     duration_seconds: float | None
     outcome: str
+    retry_reason: str | None = None
     node_identity: InvocationNode | None = None
     requested_model: str | None = None
     requested_reasoning_effort: str | None = None
@@ -1006,6 +1008,7 @@ def build_invocation_timeline(
                 role=start_event.role,
                 executor=start_event.agent,
                 retry_of=(str(start_detail["retry_of"]) if start_detail.get("retry_of") else None),
+                retry_reason=start_detail.get("retry_reason"),
                 started_at=start_event.occurred_at,
                 finished_at=finished_at,
                 duration_seconds=duration_seconds,

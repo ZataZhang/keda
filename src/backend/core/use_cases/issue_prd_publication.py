@@ -8,7 +8,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 from uuid import uuid4
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
@@ -24,6 +24,7 @@ from backend.core.use_cases.issue_prd_companions import PublicationCompanions
 from backend.core.use_cases.issue_prd_github_link import (
     pin_prd_github_link,
 )
+from backend.core.use_cases.issue_prd_resume import PublishedMaterials
 from backend.core.use_cases.issue_prd_snapshot import (
     PublicationSnapshot,
     load_snapshot,
@@ -234,8 +235,20 @@ def published_prd_url(issue: IssueSummary) -> str | None:
         return None
 
 
-def ensure_published_materials(issue: IssueSummary, worktree: Path, runner: IProcessRunner) -> None:
-    """对新发布任务核对固定提交与实际工作树，不重置执行者的任何修改。"""
+def ensure_published_materials(
+    issue: IssueSummary, worktree: Path, runner: IProcessRunner, *, reused: bool = False
+) -> None:
+    """核对固定提交与实际工作树，不重置执行者的任何修改。
+
+    Args:
+        issue: 本次认领的任务。
+        worktree: 已核对分支的工作树。
+        runner: 只读 Git 查询入口。
+        reused: 是否正在复用既有工作树。
+
+    Raises:
+        ValueError: 发布信息不完整或材料差异无法解释。
+    """
     metadata = parse_prd_publication_metadata(issue.body)
     if metadata is None:
         return
@@ -246,32 +259,9 @@ def ensure_published_materials(issue: IssueSummary, worktree: Path, runner: IPro
     name = _normalize_prd_anchor(extract_prd_path(issue.body) or "")
     if not name or not name.endswith(".md"):
         raise ValueError("Missing published PRD anchor.")
-    commit = metadata.commit_sha
-    runner.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=worktree)
-    changed = runner.run(
-        ["git", "diff-tree", "--no-commit-id", "-r", "--name-only", "-z", commit],
-        cwd=worktree,
-    ).stdout
-    attachments = issue.body.partition("<!-- kc:attachments -->")[2].partition(
-        "<!-- kc:end-attachments -->"
-    )[0]
-    selected = tuple(unquote(path) for path in re.findall(r"(?m)^- \[(.+?)\]\(", attachments))
-    if any(not path or Path(path).is_absolute() or ".." in Path(path).parts for path in selected):
-        raise ValueError("Invalid published attachment path.")
-    if (selected or "kc:companion-files " in issue.body) and (
-        f"<!-- kc:companion-files {PublicationCompanions(selected).fingerprint} -->"
-        not in issue.body
-    ):
-        raise ValueError("Attachment manifest does not match the publication.")
-    paths = sorted({name, *selected, *(entry for entry in changed.split("\0") if entry)})
-    if runner.run(
-        ["git", "--literal-pathspecs", "diff", "--quiet", commit, "--", *paths],
-        cwd=worktree,
-        check=False,
-    ).return_code:
-        raise ValueError(
-            f"Issue #{issue.number}: published materials differ from {commit}; review before execution."
-        )
+    PublishedMaterials(metadata.branch, metadata.commit_sha, name, reused).verify(
+        issue, worktree, runner
+    )
 
 
 def read_published_issue_prd_text(

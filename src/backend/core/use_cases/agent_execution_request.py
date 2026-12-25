@@ -69,7 +69,10 @@ class AgentExecutionRequest:
             self.worktree_path,
             config=self.config,
             agent_name=self.selected_agent,
-            scope=AgentSessionScope(issue_number=self.issue.number),
+            scope=AgentSessionScope(
+                issue_number=self.issue.number,
+                not_before=self.resume_step.created_at if self.resume_step else None,
+            ),
         )
 
     def __post_init__(self) -> None:

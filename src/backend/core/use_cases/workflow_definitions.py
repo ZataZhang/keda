@@ -10,6 +10,7 @@ from backend.core.shared.interfaces.workflow import (
     IWorkflowDefinitionRepository,
     WorkflowRevisionConflict,
 )
+from backend.core.shared.models.workflow_goal import workflow_goal
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
     WorkflowDefinition,
@@ -19,6 +20,10 @@ from backend.core.shared.models.workflow import (
     is_safe_workflow_output_path,
     is_safe_workflow_relative_path,
     workflow_definition_digest,
+)
+from backend.core.use_cases.workflow_completion import (
+    validate_completion_checks,
+    validate_goal_completion_checks,
 )
 
 
@@ -369,6 +374,13 @@ def validate_workflow_definition(
                     f"节点 {workflow_node.id} 的参数 {parameter_name} 只接受："
                     f"{', '.join(str(value) for value in allowed_values)}。"
                 )
+        if workflow_node.capability == "agent.lifecycle":
+            try:
+                workflow_goal(workflow_node)
+            except ValueError as exc:
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 Goal 配置无效：{exc}"
+                ) from exc
         if workflow_node.capability == "tool.command":
             argv = workflow_node.parameters.get("argv")
             if (
@@ -401,6 +413,42 @@ def validate_workflow_definition(
             if not is_safe_workflow_env_allowlist(env_allowlist):
                 raise WorkflowDefinitionError(
                     f"节点 {workflow_node.id} 的 tool.command env_allowlist 必须是环境变量名数组。"
+                )
+        if workflow_node.capability == "tool.completion_check":
+            try:
+                validate_completion_checks(workflow_node.parameters.get("checks"))
+            except ValueError as exc:
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的完成条件无效：{exc}"
+                ) from exc
+            baseline_binding = workflow_node.inputs.get("baseline_ref")
+            if not (
+                isinstance(baseline_binding, Mapping)
+                and set(baseline_binding) == {"node", "output"}
+                and baseline_binding.get("output") == "baseline_ref"
+            ):
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 必须用 baseline_ref 输入显式引用上游基线。"
+                )
+        if workflow_node.capability == "agent.lifecycle" and "goal" in workflow_node.parameters:
+            try:
+                validate_goal_completion_checks(workflow_goal(workflow_node))
+            except ValueError as exc:
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 Goal 配置无效：{exc}"
+                ) from exc
+        if workflow_node.capability == "tool.command":
+            reconcile_argv = workflow_node.parameters.get("reconcile_argv")
+            if reconcile_argv is not None and (
+                not isinstance(reconcile_argv, list)
+                or not reconcile_argv
+                or any(
+                    not isinstance(argument, str) or not argument.strip()
+                    for argument in reconcile_argv
+                )
+            ):
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 reconcile_argv 必须是非空字符串数组。"
                 )
 
     edges_by_source_result: set[tuple[str, str]] = set()

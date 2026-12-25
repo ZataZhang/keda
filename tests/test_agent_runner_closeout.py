@@ -609,3 +609,44 @@ def test_escalated_recovery_carries_the_rolled_back_closeout_record(
 
     prd_text = (worktree_path / _PRD_RELATIVE_PATH).read_text(encoding="utf-8")
     assert "- [ ] item 2" in prd_text
+
+
+@pytest.mark.parametrize("changed", [False, True, None])
+def test_prd_recovery_switches_session_only_when_stalled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: bool | None
+) -> None:
+    """两轮清单相同，证据变化时继续原会话，无进展时换会话，第三次仍可成功。"""
+    from backend.core.use_cases import run_agent_execution_loop as loop
+
+    worktree_path = _write_fixture_worktree(tmp_path)
+    sessions = []
+    original_run = loop.run_agent_with_prompt_resilient
+    monkeypatch.setattr(
+        AgentExecutionRequest, "latest_implementation_session", lambda self: "prior"
+    )
+
+    def capture_session(*args, **kwargs):
+        sessions.append(kwargs["resume_session_id"])
+        return original_run(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "run_agent_with_prompt_resilient", capture_session)
+    closeouts = 0
+
+    def repair_on_third(path: Path) -> None:
+        nonlocal closeouts
+        closeouts += 1
+        if closeouts == 3:
+            _tick_checklist_with_change_log(path)
+
+    runner = _CloseoutScenarioRunner(worktree_path, repair_on_third)
+    if changed is not False:
+        fingerprints = iter(["before", "after" if changed else None])
+        monkeypatch.setattr(
+            "backend.core.use_cases.agent_runner_attempt_recording.worktree_change_fingerprint",
+            lambda *_: next(fingerprints),
+        )
+    result = _run_loop(worktree_path, _closeout_config(max_recovery_attempts=2), runner)
+    assert result.attempt_results[-1].failure_type == FailureType.SUCCESS
+    stalled = changed is False
+    assert sessions == ["prior", None if stalled else "prior"]
+    assert ("same PRD failure" in runner.agent_prompts[-2]) is stalled
