@@ -429,6 +429,7 @@ def _add_workflow_management_commands(
         ("run", "Start a workflow run without requiring a GitHub Issue."),
         ("runs", "List persisted workflow runs."),
         ("run-show", "Show a persisted workflow run and node outputs."),
+        ("cancel", "Take over a persisted run and stop automatic continuation."),
         ("respond", "Submit an approved or rework response to human review."),
         ("connect", "Add a result branch between workflow nodes."),
         ("resume", "Resume a persisted workflow run."),
@@ -469,10 +470,12 @@ def _add_workflow_management_commands(
     parser_by_action["run"].add_argument("workflow_id")
     parser_by_action["run"].add_argument("--input", dest="input_json", default=None)
     parser_by_action["run"].add_argument("--detach", action="store_true")
+    parser_by_action["run"].add_argument("--max-nodes", dest="max_nodes", type=int, default=100)
     parser_by_action["runs"].add_argument("--workflow")
     parser_by_action["runs"].add_argument("--state")
     parser_by_action["runs"].add_argument("--standalone", action="store_true")
     parser_by_action["run-show"].add_argument("run_id")
+    parser_by_action["cancel"].add_argument("run_id")
     parser_by_action["respond"].add_argument("run_id")
     parser_by_action["respond"].add_argument(
         "--decision", choices=("approved", "rework"), required=True

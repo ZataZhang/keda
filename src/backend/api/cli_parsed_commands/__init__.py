@@ -106,6 +106,7 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "workflow run": run_workflow_command,
     "workflow runs": run_workflow_command,
     "workflow run-show": run_workflow_command,
+    "workflow cancel": run_workflow_command,
     "workflow respond": run_workflow_command,
     "workflow node add": run_workflow_command,
     "workflow node insert": run_workflow_command,

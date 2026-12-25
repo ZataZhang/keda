@@ -380,8 +380,8 @@ class IRunHistoryStore(ABC):
         """
         return []
 
-    def local_recovery_claims(self) -> dict[tuple[str, int], tuple[str, str, str, int]]:
-        """按仓库和工单返回本机唯一恢复主图的编号、开始时间、工单网址与进程号。"""
+    def local_recovery_claims(self) -> dict[tuple[str, int], tuple[str, str, str, int, str]]:
+        """按仓库和工单返回本机唯一活动主图的编号、开始时间、工单网址、进程号与图名。"""
         return {}
 
     def workflow_check_states(
@@ -389,6 +389,10 @@ class IRunHistoryStore(ABC):
     ) -> dict[tuple[str, int, str], tuple[str, str, str]]:
         """按仓库、工单与根运行批量读取状态、更新时间和工作流名称。"""
         return {}
+
+    def pending_recovery_handoffs(self) -> set[tuple[str, int]]:
+        """读取阻止后台认领、等待人工处理的仓库和工单。"""
+        return set()
 
     def latest_issue_reconciliations(
         self, issues: Sequence[tuple[str, int]]

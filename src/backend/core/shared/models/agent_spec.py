@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 # ---------------------------------------------------------------------------
 # 输出协议 id（叶子常量：interfaces 与 models 都从这里取，避免循环导入）
@@ -203,6 +204,17 @@ class AgentCapacityRules:
 
 
 @dataclass(frozen=True)
+class AgentGoalCapability:
+    """一种 Goal 驱动在指定 CLI 版本上的实测结论。"""
+
+    driver: Literal["native", "managed"]
+    status: Literal["verified", "unsupported", "unknown"]
+    versions: tuple[str, ...] = ()
+    evidence: str = ""
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class AgentSpec:
     """单个 agent 的声明式注册信息。
 
@@ -230,6 +242,8 @@ class AgentSpec:
         resume_args: 续传 argv 模板（含 ``{session_id}`` 占位符，如 claude 的
             ``("--resume", "{session_id}")``）；仅在 ``supports_resume=True``
             时被 ``build_agent_invocation`` 注入，未声明即不注入。
+        goal_capabilities: 与声明式 ``supports_resume`` 分开的 Goal 实测能力快照；
+            只有匹配已验证版本和最终调用配置时才允许选择对应驱动。
         capacity_rules: 该 agent 特有的额度上限、余额不足与恢复时间识别规则。
     """
 
@@ -247,6 +261,7 @@ class AgentSpec:
     reasoning_effort_args: tuple[str, ...] = ()
     supports_resume: bool = False
     resume_args: tuple[str, ...] = ()
+    goal_capabilities: tuple[AgentGoalCapability, ...] = ()
     capacity_rules: AgentCapacityRules = field(default_factory=AgentCapacityRules)
 
     def user_skills_dir(self, user_home_path: Path) -> Path | None:
@@ -378,6 +393,21 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
         ),
         # Codex 续传用 `exec resume <session_id>` 子命令，见 profile.resume_tail_args。
         supports_resume=True,
+        goal_capabilities=(
+            AgentGoalCapability(
+                driver="native",
+                status="unsupported",
+                reason="Codex 原生 Goal 无法在续轮前强制执行 max_turns，请使用 auto 或 managed",
+                versions=("0.179.0",),
+                evidence="2026-12-23 真实 App Server 在一轮限制下出现第二次 turn/started",
+            ),
+            AgentGoalCapability(
+                driver="managed",
+                status="verified",
+                versions=("0.179.0",),
+                evidence="2026-12-23 真实 exec resume 同会话补件、身份与增量用量核对",
+            ),
+        ),
         capacity_rules=AgentCapacityRules(
             reset_at_patterns=(r"try again\s+at\s+(?P<reset_at>[^\n]+)",),
         ),
@@ -467,6 +497,13 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
         # session id 来自 stream-json 首行 system/init 事件。
         supports_resume=True,
         resume_args=("--resume", "{session_id}"),
+        goal_capabilities=(
+            AgentGoalCapability(
+                driver="managed",
+                status="unknown",
+                reason="Claude 2.1.317 的 OAuth 会话过期，真实 Goal 门槛尚未通过",
+            ),
+        ),
         # 原生交互入口：`claude [options] [prompt]`（本机 --help 确认，不带 -p 即
         # 进入交互式会话）。空 args 是刻意的：run profile 的 `-p
         # --output-format stream-json` 与 `--dangerously-skip-permissions` 都属于
@@ -862,6 +899,14 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
         auth_include=("skills",),
         supports_resume=True,
         resume_args=("--session-id", "{session_id}"),
+        goal_capabilities=(
+            AgentGoalCapability(
+                driver="managed",
+                status="verified",
+                versions=("0.2.2-rc.5",),
+                evidence="2026-12-23 真实 CLI 同会话补件、身份、用量与停止核对",
+            ),
+        ),
         profiles={
             AGENT_PROFILE_RUN: AgentProfileSpec(
                 args=(
@@ -957,6 +1002,7 @@ __all__ = [
     "PROMPT_DELIVERY_NONE",
     "PROMPT_DELIVERY_STDIN",
     "AgentCapacityRules",
+    "AgentGoalCapability",
     "AgentProfileSpec",
     "AgentSpec",
     "builtin_agent_names",

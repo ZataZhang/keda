@@ -170,6 +170,14 @@ _register_workflow_command(
                 default=False,
                 annotation=Annotated[bool, typer.Option("--detach")],
             ),
+            Parameter(
+                "max_nodes",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=100,
+                annotation=Annotated[
+                    int, typer.Option("--max-nodes", help="Stop after this many node invocations.")
+                ],
+            ),
         ),
     )
 )
@@ -209,6 +217,16 @@ _register_workflow_command(
         cli_name="workflow run-show",
         workflow_action="run-show",
         description="Show a persisted workflow run.",
+        parameters=(_workflow_argument("run_id", "Persisted workflow run ID."),),
+    )
+)
+_register_workflow_command(
+    WorkflowCliCommandSpec(
+        command_group=workflow_app,
+        subcommand="cancel",
+        cli_name="workflow cancel",
+        workflow_action="cancel",
+        description="Take over a persisted workflow run and stop automatic continuation.",
         parameters=(_workflow_argument("run_id", "Persisted workflow run ID."),),
     )
 )

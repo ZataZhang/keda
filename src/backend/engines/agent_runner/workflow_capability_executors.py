@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import replace
 from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +13,8 @@ from typing import Callable
 from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
+from backend.core.shared.models.workflow_goal import workflow_goal
+from backend.engines.agent_runner.workflow_goal import GoalInvocation, run_workflow_goal
 from backend.core.shared.models.agent_model_preset import resolve_model_selection
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -103,8 +106,10 @@ from backend.engines.agent_runner.workflow_runtime import (
 )
 from backend.engines.agent_runner.workflow_pr_content import build_prepared_pr_content as _pr
 from backend.engines.agent_runner.workflow_local_capabilities import (
-    run_local_command,
+    StandaloneAgentDependencies,
+    prepare_local_command,
     run_standalone_agent,
+    run_standalone_goal,
     workflow_usage_output,
     standalone_agent_config,
     wait_for_human_review,
@@ -125,6 +130,8 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
 
     def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
         """在任何副作用前解析能力配置，并返回延迟执行计划。"""
+        if self._capability_id == "tool.command":
+            return prepare_local_command(context, self._runtime.process_runner)
         dispatchers: dict[str, Callable[[WorkflowExecutionContext], WorkflowExecutionOutcome]] = {
             "agent.lifecycle": self._run_agent,
             "runner.claim": self._claim_issue,
@@ -141,12 +148,7 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             "runner.post_pr_supervisor": self._supervise_pull_request,
             "runner.repair_pr": self._repair_pull_request,
         }
-        if self._capability_id == "tool.command":
-            operation = partial(
-                run_local_command,
-                process_runner=self._runtime.process_runner,
-            )
-        elif self._capability_id == "tool.completion_check":
+        if self._capability_id == "tool.completion_check":
             operation = partial(
                 run_completion_check,
                 process_runner=self._runtime.process_runner,
@@ -177,7 +179,14 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
         )
         invocation_id = f"workflow:{context.execution.execution_id}:{context.attempt_index}"
         if effective_config is not None:
-            if getattr(context.run, "issue_number", 1) is None:
+            goal = workflow_goal(context.node)
+            if goal is not None:
+                invocation = GoalInvocation.resolve(
+                    context, effective_config, agent_config, self._runtime
+                )
+                effective_config["goal"] = invocation.public_config()
+                execution_callable = partial(self._run_goal, context, invocation)
+            elif getattr(context.run, "issue_number", 1) is None:
                 execution_callable = lambda: run_standalone_agent(  # noqa: E731
                     context,
                     effective_config,
@@ -200,6 +209,82 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             invocation_id=invocation_id,
             retry_transient_reads=self._capability_id == "runner.publish_pr",
             reconcile_unknown_writes=self._capability_id == "runner.publish_pr",
+        )
+
+    def _prepare_issue_agent(self, context: WorkflowExecutionContext) -> tuple[IssueSummary, Path]:
+        """复用 Issue 隔离、PRD 覆盖以及首次实现前的输入快照。"""
+        runtime = self._runtime
+        issue_worktree = self._worktree()
+        issue = attach_prd_lifecycle_overrides(runtime.issue, runtime.repository_root)
+        if context.node.id == "implement" and context.attempt_index == 1:
+            from backend.core.use_cases.agent_runner_issue_snapshot import (
+                IssueSnapshotRequest,
+                record_issue_input_snapshot,
+            )
+
+            record_issue_input_snapshot(
+                IssueSnapshotRequest(
+                    issue=issue,
+                    repo_id=runtime.repository_id,
+                    worktree_path=issue_worktree,
+                    config=runtime.config,
+                    process_runner=runtime.process_runner,
+                )
+            )
+        return issue, issue_worktree
+
+    def _agent_revision(self, issue_worktree: Path) -> tuple[str, str]:
+        runtime = self._runtime
+        commit_sha = get_head_sha(issue_worktree, runtime.process_runner)
+        tree_result = runtime.process_runner.run(
+            ["git", "rev-parse", "HEAD^{tree}"], cwd=issue_worktree, check=False
+        )
+        tree_hash = tree_result.stdout.strip() if tree_result.return_code == 0 else ""
+        return commit_sha, tree_hash
+
+    def _run_goal(
+        self, context: WorkflowExecutionContext, invocation: GoalInvocation
+    ) -> WorkflowExecutionOutcome:
+        runtime = self._runtime
+        if context.run.issue_number is None:
+            issue, root = None, context.repository_root
+        else:
+            if runtime.issue is None or runtime.issue.number != context.run.issue_number:
+                raise ValueError("Goal 所属 Issue 与执行环境不一致。")
+            issue, root = self._prepare_issue_agent(context)
+        goal_context = replace(context, repository_root=root)
+        if invocation.driver == "native":
+            outcome = run_workflow_goal(goal_context, invocation, root, runtime.process_runner)
+        else:
+            goal_dependencies = StandaloneAgentDependencies(
+                config=invocation.config,
+                process_runner=runtime.process_runner,
+                github_client=runtime.github_client,
+                goal_mode=True,
+            )
+            outcome = run_standalone_goal(goal_context, invocation.effective, goal_dependencies)
+            if outcome.state == "waiting":
+                bound_checkpoint = dict(outcome.checkpoint or {})
+                bound_checkpoint["goal_binding"] = invocation.resume_binding()
+                bound_checkpoint["goal_selection_reason"] = invocation.selection_reason
+                outcome = replace(outcome, checkpoint=bound_checkpoint)
+        goal_summary = outcome.outputs.get("goal")
+        if isinstance(goal_summary, dict):
+            outcome = replace(
+                outcome,
+                outputs={
+                    **outcome.outputs,
+                    "goal": {**goal_summary, **invocation.selection_output()},
+                },
+            )
+        if issue is None or outcome.result != "success":
+            return outcome
+        _commit_if_requested(issue, root, runtime.config, runtime.process_runner)
+        commit_sha, tree_hash = self._agent_revision(root)
+        return replace(
+            outcome,
+            current_commit=commit_sha,
+            outputs={**outcome.outputs, "commit_sha": commit_sha, "tree_hash": tree_hash},
         )
 
     def _effective_agent_config(
@@ -329,23 +414,7 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
     ) -> WorkflowExecutionOutcome:
         """调用真实 Agent CLI，并对写入节点使用受限提交代理。"""
         runtime = self._runtime
-        issue_worktree = self._worktree()
-        issue = attach_prd_lifecycle_overrides(runtime.issue, runtime.repository_root)
-        if context.node.id == "implement" and context.attempt_index == 1:
-            from backend.core.use_cases.agent_runner_issue_snapshot import (
-                IssueSnapshotRequest,
-                record_issue_input_snapshot,
-            )
-
-            record_issue_input_snapshot(
-                IssueSnapshotRequest(
-                    issue=issue,
-                    repo_id=runtime.repository_id,
-                    worktree_path=issue_worktree,
-                    config=runtime.config,
-                    process_runner=runtime.process_runner,
-                )
-            )
+        issue, issue_worktree = self._prepare_issue_agent(context)
         agent_name = str(effective_agent_config["agent"])
         role_name = str(effective_agent_config["role"])
         model_selection = workflow_model_selection(effective_agent_config)
@@ -432,11 +501,7 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
             "supervisor",
         }:
             _commit_if_requested(issue, issue_worktree, runtime.config, runtime.process_runner)
-        commit_sha = get_head_sha(issue_worktree, runtime.process_runner)
-        tree_result = runtime.process_runner.run(
-            ["git", "rev-parse", "HEAD^{tree}"], cwd=issue_worktree, check=False
-        )
-        tree_hash = tree_result.stdout.strip() if tree_result.return_code == 0 else ""
+        commit_sha, tree_hash = self._agent_revision(issue_worktree)
         parsed_agent_output = parse_workflow_agent_output(response_text)
         result = _agent_result(
             role_name,

@@ -449,6 +449,7 @@ def _merge_agent_settings(
             if agent_settings.resume_args is not None
             else (base_spec.resume_args if base_spec else ())
         ),
+        goal_capabilities=base_spec.goal_capabilities if base_spec else (),
         profiles=profiles,
         interactive=_merge_interactive_settings(
             agent_name,

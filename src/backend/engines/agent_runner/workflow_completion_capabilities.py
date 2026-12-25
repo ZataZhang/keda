@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 import json
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 import shutil
 import subprocess
@@ -40,6 +40,18 @@ from backend.engines.agent_runner.workflow_local_capabilities import (
 )
 
 
+@dataclass(frozen=True)
+class CompletionEvaluationRequest:
+    """一组共享同一基线的证据读取参数。"""
+
+    context: WorkflowExecutionContext
+    process_runner: IProcessRunner
+    github_client: IGitHubClient | None
+    completion_checks: tuple[CompletionCheck, ...]
+    baseline_ref: dict[str, object]
+    baseline_error: str | None = None
+
+
 def run_completion_check(
     context: WorkflowExecutionContext,
     process_runner: IProcessRunner,
@@ -58,41 +70,15 @@ def run_completion_check(
     """
     completion_checks = validate_completion_checks(context.node.parameters.get("checks"))
     baseline_ref, baseline_error = _validated_baseline(context)
-    command_registry, command_registry_error = _load_command_registry(context.repository_root)
-    evidence_observations: list[CompletionEvidence] = []
-    for completion_check in completion_checks:
-        if baseline_error is not None:
-            evidence_observations.append(
-                CompletionEvidence(
-                    id=completion_check.id,
-                    status="unknown",
-                    source="baseline",
-                    summary=baseline_error,
-                )
-            )
-            continue
-        if completion_check.type == "file":
-            evidence_observations.append(_check_file(context, completion_check, baseline_ref))
-        elif completion_check.type == "git":
-            evidence_observations.append(
-                _check_git(context, process_runner, completion_check, baseline_ref)
-            )
-        elif completion_check.type == "issue":
-            evidence_observations.append(_check_issue(github_client, completion_check))
-        else:
-            evidence_observations.append(
-                _check_command(
-                    context,
-                    process_runner,
-                    completion_check,
-                    command_registry.checks.get(completion_check.check_id or ""),
-                    command_registry_error,
-                )
-            )
-    completion = evaluate_completion(
-        completion_checks,
-        evidence_observations,
-        baseline_ref=baseline_ref,
+    completion = _evaluate_completion_request(
+        CompletionEvaluationRequest(
+            context=context,
+            process_runner=process_runner,
+            github_client=github_client,
+            completion_checks=completion_checks,
+            baseline_ref=baseline_ref,
+            baseline_error=baseline_error,
+        )
     )
     outcome_name: Literal["success", "failed", "needs_human", "unknown"]
     outcome_name = {
@@ -105,6 +91,71 @@ def run_completion_check(
         result=outcome_name,
         outputs={"completion": completion},
         state="unknown" if outcome_name == "unknown" else "completed",
+    )
+
+
+def run_goal_completion(request: CompletionEvaluationRequest) -> dict[str, object]:
+    """用启动前已校验的条件和当前激活的原始基线核对 Goal。
+
+    Args:
+        request: 本轮证据读取请求。
+
+    Returns:
+        完成结论、逐项证据、缺口和基线。
+
+    Raises:
+        ValueError: 基线不属于当前激活。
+    """
+    if request.baseline_ref.get("producer_execution_id") != request.context.execution.execution_id:
+        raise ValueError("Goal 基线不属于当前激活，拒绝推断起点。")
+    return _evaluate_completion_request(request)
+
+
+def _evaluate_completion_request(request: CompletionEvaluationRequest) -> dict[str, object]:
+    command_registry, command_registry_error = _load_command_registry(
+        request.context.repository_root
+    )
+    evidence_observations: list[CompletionEvidence] = []
+    for completion_check in request.completion_checks:
+        if request.baseline_error is not None:
+            evidence_observations.append(
+                CompletionEvidence(
+                    id=completion_check.id,
+                    status="unknown",
+                    source="baseline",
+                    summary=request.baseline_error,
+                )
+            )
+            continue
+        if completion_check.type == "file":
+            evidence_observations.append(
+                _check_file(request.context, completion_check, request.baseline_ref)
+            )
+        elif completion_check.type == "git":
+            evidence_observations.append(
+                _check_git(
+                    request.context,
+                    request.process_runner,
+                    completion_check,
+                    request.baseline_ref,
+                )
+            )
+        elif completion_check.type == "issue":
+            evidence_observations.append(_check_issue(request.github_client, completion_check))
+        else:
+            evidence_observations.append(
+                _check_command(
+                    request.context,
+                    request.process_runner,
+                    completion_check,
+                    command_registry.checks.get(completion_check.check_id or ""),
+                    command_registry_error,
+                )
+            )
+    return evaluate_completion(
+        request.completion_checks,
+        evidence_observations,
+        baseline_ref=request.baseline_ref,
     )
 
 

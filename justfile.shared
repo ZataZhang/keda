@@ -1383,7 +1383,7 @@ test-changed:
         --summary-file "$plan_tmp_dir/summary.md")"
     cat "$plan_tmp_dir/summary.md"
     if [ "$plan_mode" = "full" ]; then
-        echo "ERROR: 影响范围无法收窄，无法给出窄增量列表；just test 将本地跑守卫兜底、远程 CI 跑全量，如需本地全量请执行 just test all。" >&2
+        echo "ERROR: 影响范围无法收窄，远程 CI 将跑全量。如需本地全量请执行 just test all。" >&2
         exit 2
     fi
     if [ "$plan_mode" = "skip" ]; then
@@ -1437,10 +1437,7 @@ test-debt top="12":
 #   just test all    - Run all tests (-m '' including slow / real_api / redis)
 #   just test real   - Run tests requiring API keys
 #
-# Local `just test` shares the test_tiers.py AST selection kernel with CI. Its warm flag
-# (.last_tested_commit) binds branch, HEAD, effective test tree and policy version on line 4;
-# unknown-impact changes run local guard fallback when tests/guards/ exists, or exit 2 with a
-# `just test all` prompt and never write the flag.
+# 默认使用 AST 选测。项目可仅在非 CI 的本地档提供文件清单，沿用 lint、超时与通过标记。
 test type="local": _check-completion
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1460,6 +1457,19 @@ test type="local": _check-completion
         is_ci=1
     fi
 
+    plan_tmp_dir=""
+    plan_mode="incremental"
+    if [ "{{type}}" = "local" ]; then
+        plan_tmp_dir="$(mktemp -d)"
+        trap 'rm -rf "$plan_tmp_dir"' EXIT
+        if [ "$is_ci" -eq 0 ] && [ -n "${JUST_LOCAL_TEST_MODULE:-}" ]; then
+            plan_mode="project"
+            uv run --no-sync python -m "$JUST_LOCAL_TEST_MODULE" --list > "$plan_tmp_dir/files.txt"
+            # 文本名单可能不计入有效测试树，实际选集也必须绑定到通过标记。
+            policy_version="$policy_version:$JUST_LOCAL_TEST_MODULE:$(git hash-object "$plan_tmp_dir/files.txt")"
+        fi
+    fi
+
     if [ "$is_ci" -eq 0 ] && [ "{{type}}" = "local" ] \
         && quality_flag_matches "$flag_file" "$branch_name" "$head_hash" "$test_tree" \
         && [ "$(sed -n '4p' "$flag_file")" = "$policy_version" ]; then
@@ -1467,14 +1477,8 @@ test type="local": _check-completion
         exit 0
     fi
 
-    # 本地档先算一次 AST 计划：未知影响不回退固定核心名单也不强跑全量，
-    # 若仓库存在 tests/guards/ 守卫测试则本地跑守卫兜底、全量交由远程 CI；
-    # 仅在连守卫测试都不存在（files.txt 为空）时提示 `just test all` 并退出 2。
-    plan_tmp_dir=""
-    plan_mode="incremental"
-    if [ "{{type}}" = "local" ]; then
-        plan_tmp_dir="$(mktemp -d)"
-        trap 'rm -rf "$plan_tmp_dir"' EXIT
+    # 默认 AST 档对未知影响保留本地守卫兜底。
+    if [ "{{type}}" = "local" ] && [ "$plan_mode" != "project" ]; then
         plan_mode="$(uv run --no-sync python scripts/shared/testing/test_tiers.py local-plan \
             --json-file "$plan_tmp_dir/plan.json" \
             --files-file "$plan_tmp_dir/files.txt" \
@@ -1621,6 +1625,8 @@ test type="local": _check-completion
         if [ "$plan_mode" = "full" ]; then
             echo "⚠️  影响范围无法收窄，本地不跑全量也不回退固定核心名单；本次运行 ${#selected_tests[@]} 个守卫测试兜底，全量交由远程 CI（如需本地全量请执行 just test all）。"
             plan_mode="guards-fallback"
+        elif [ "$plan_mode" = "project" ]; then
+            echo "🔍 项目本地快速测试：${#selected_tests[@]} 个文件，完整增量由 CI 执行。"
         else
             echo "🔍 本地 AST 增量测试：单次 pytest 执行 ${#selected_tests[@]} 个关联测试文件"
         fi

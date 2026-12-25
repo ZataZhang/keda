@@ -16,6 +16,7 @@ from backend.core.shared.models.workflow import (
     WorkflowDefinition,
     WorkflowRun,
     WorkflowRunState,
+    matches_delivery_definition,
 )
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
 from backend.core.use_cases.delivery_continuation import (
@@ -622,11 +623,11 @@ def execute_bound_graph(
     if isinstance(request, DeliveryTarget) and request.continuation:
         run = request.continuation.root
         reconnect = request.reconnect
-        if not reconnect or parent or run.frozen_definition != with_workflow_revision(graph):
+        if not reconnect or parent or not matches_delivery_definition(run.frozen_definition, graph):
             raise WorkflowOutcomeUnknownError("主工作流定义不匹配，暂停接续。")
     elif isinstance(request, DeliveryTarget) and request.rework:
         run = request.rework
-        if parent or run.frozen_definition != with_workflow_revision(graph):
+        if parent or not matches_delivery_definition(run.frozen_definition, graph):
             raise WorkflowOutcomeUnknownError("原交付工作流定义已变化，停止返工。")
 
         def reconnect() -> None:
@@ -639,7 +640,7 @@ def execute_bound_graph(
             not run
             or not parent
             or graph.id != "commit-stages"
-            or run.frozen_definition != with_workflow_revision(graph)
+            or not matches_delivery_definition(run.frozen_definition, graph)
             or run.trigger_inputs.get("parent_run_id") != parent.run_id
             or run.trigger_inputs.get("parent_execution_id") != parent.execution_id
         ):

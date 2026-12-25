@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-SELECTION_POLICY_VERSION = "ast-incremental-v2"
+SELECTION_POLICY_VERSION = "ast-incremental-v3"
 
 MODE_INCREMENTAL = "incremental"
 MODE_SKIP = "skip"
@@ -232,23 +232,40 @@ def _import_target_modules(tree: ast.Module, module_name: str, relative_path: st
     Returns:
         包含基模块、别名子模块与各级父包的候选目标集合。
     """
+    # 只认模块顶层连续导入区内明确来自 typing 的标志。其他语句可能重绑定它。
+    typing_flag = False
+    type_only: set[ast.stmt] = set()
+    for statement in tree.body:
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            for alias in statement.names:
+                if (alias.asname or alias.name.split(".")[0]) in {"TYPE_CHECKING", "*"}:
+                    typing_flag = (
+                        isinstance(statement, ast.ImportFrom)
+                        and statement.level == 0
+                        and statement.module == "typing"
+                        and alias.name == "TYPE_CHECKING"
+                    )
+            continue
+        if typing_flag and isinstance(statement, ast.If) and isinstance(statement.test, ast.Name):
+            if statement.test.id == "TYPE_CHECKING":
+                type_only.update(statement.body)
+        typing_flag = False
+
     targets: set[str] = set()
     for ast_node in ast.walk(tree):
-        if isinstance(ast_node, ast.Import):
-            for alias in ast_node.names:
-                name_parts = alias.name.split(".")
-                for prefix_len in range(1, len(name_parts) + 1):
-                    targets.add(".".join(name_parts[:prefix_len]))
-        elif isinstance(ast_node, ast.ImportFrom):
+        if isinstance(ast_node, ast.Import) and ast_node not in type_only:
+            targets.update(alias.name for alias in ast_node.names)
+        elif isinstance(ast_node, ast.ImportFrom) and ast_node not in type_only:
             base_module = _relative_base_module(module_name, relative_path, ast_node)
             if base_module:
-                base_parts = base_module.split(".")
-                for prefix_len in range(1, len(base_parts) + 1):
-                    targets.add(".".join(base_parts[:prefix_len]))
-            for alias in ast_node.names:
-                if alias.name == "*" or not base_module:
-                    continue
-                targets.add(f"{base_module}.{alias.name}")
+                targets.add(base_module)
+                targets.update(
+                    f"{base_module}.{alias.name}" for alias in ast_node.names if alias.name != "*"
+                )
+    # 包的 __init__ 也会在导入子模块时执行。
+    for target in tuple(targets):
+        parts = target.split(".")
+        targets.update(".".join(parts[:end]) for end in range(1, len(parts)))
     return targets
 
 
@@ -974,6 +991,8 @@ def selection_to_markdown(selection: ChangeSelection) -> str:
         lines = ["### 跳过 Python 测试（本次无需运行 Python 测试）", ""]
         lines.extend(f"- {reason}" for reason in selection.reasons)
         return "\n".join(lines)
+    if not selection.unknown_paths:
+        return "\n".join(["### 计划内全量测试", "", *[f"- {r}" for r in selection.reasons]])
     lines = ["### 回退常规全量 / 未知影响提示", ""]
     lines.append(
         "影响范围无法收窄：远程 CI 当次执行常规全量与成本棘轮；"
