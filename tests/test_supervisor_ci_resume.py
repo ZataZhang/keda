@@ -230,6 +230,15 @@ def test_wait_for_checks_defers_then_rechecks_only_success(waiting, state):
     pending = monitor._monitor_pull_request(context)
     assert pending.state == "waiting"
     execution.checkpoint = pending.checkpoint
+    conflict = replace(pr, checks_state="PENDING", mergeable=False, checks_summary=())
+    client.set_pr_context(pr.branch, conflict)
+    context.run.workflow_id = "custom"
+    assert monitor._monitor_pull_request(context).state == "waiting"
+    context.run.workflow_id = "pr-supervision"
+    wake = monitor._monitor_pull_request(context)
+    assert wake.result == "completed" and wake.outputs["checks_state"] == "pending"
+    client.set_pr_context(pr.branch, replace(conflict, mergeable=None))
+    assert monitor._monitor_pull_request(context).state == "waiting"
     client.set_pr_context(pr.branch, observed)
     assert monitor._monitor_pull_request(context).result == (
         "completed" if state == "SUCCESS" else "failed"
@@ -499,6 +508,10 @@ def test_delivery_owns_wait_and_resumes_once(waiting, tmp_path, monkeypatch, reu
         "live",
         "changed",
         "ordinary",
+        "ordinary_child",
+        "ordinary_review",
+        "ordinary_changed",
+        "ordinary_live",
         "review",
         "orphan",
         "dirty",
@@ -527,7 +540,12 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
     recovery, client, pr, slots, evaluate = waiting
     context = recovery.context
     store = SqliteWorkflowRunStore(tmp_path / "recover.db")
-    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    # 生产工厂每次打开同一数据库的新实例，认领令牌只属于持锁实例。
+    monkeypatch.setattr(
+        agent_runner_factory,
+        "create_workflow_run_store",
+        lambda: SqliteWorkflowRunStore(tmp_path / "recover.db"),
+    )
     from backend.infrastructure.persistence.console_store import SqliteConsoleStore
 
     history = SqliteConsoleStore(tmp_path / "history.db")
@@ -549,7 +567,7 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
             renewed_at=old,
         ),
     )
-    if mode != "live":
+    if mode not in {"live", "ordinary_live"}:
         client._issue_comment_updated_at[client.list_issue_comment_entries(601)[-1][0]] = old
     heartbeat = Mock(machine_id="local")
     heartbeat.prepare_claim_comment.side_effect = lambda base_comment, config: (
@@ -562,11 +580,13 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
         monkeypatch.setattr(module, "active_coordination_heartbeat", lambda: heartbeat)
     monkeypatch.setattr(agent_runner_claim_arbitration, "current_machine_id", lambda: "local")
     lost = ClaimLeaseLost("Issue #601 claim lease was lost while its agent was running.")
-    repair = Mock(side_effect=[RuntimeError("普通失败") if mode == "ordinary" else lost, []])
+    failure = RuntimeError("普通失败") if mode.startswith("ordinary") else lost
+    review_failure = mode in {"review", "ordinary_review"}
+    repair = Mock(side_effect=[failure, []])
     monkeypatch.setattr(pr_supervision_nodes, "execute_repair", repair)
     evaluate.side_effect = [
-        lost
-        if mode == "review"
+        failure
+        if review_failure
         else replace(
             evaluate.return_value, decision=supervisor.DECISION_REPAIR_REVIEW, summary="原审核意见"
         ),
@@ -592,7 +612,7 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
         return "passed"
 
     with pytest.raises(RuntimeError, match="lease was lost|普通失败"):
-        if mode == "child":
+        if mode in {"child", "ordinary_child", "ordinary_review"}:
             run_bound_steps(
                 "delivery",
                 {
@@ -605,11 +625,33 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
             launch()
     run = store.latest_issue_workflow(context.repo_id, 601)
     assert run.state == "failed"
-    if mode == "changed":
+    if mode in {"changed", "ordinary_changed"}:
         client.set_pr_context(pr.branch, replace(pr, head_sha="c" * 40))
     recovery.schedule(slots, 1, frozenset())
-    if mode == "ordinary":
-        slots.submit.assert_not_called()
+    if mode.startswith("ordinary"):
+        callback = slots.submit.call_args.args[1]
+        if mode in {"ordinary_live", "ordinary_changed"}:
+            assert callback() == 1
+            assert context.config.labels.supervising in client.get_issue(601).labels
+            heartbeat.register_claim.assert_not_called()
+            return
+        assert callback() == 0
+        assert context.config.labels.failed in client.get_issue(601).labels
+        assert repair.call_count == (0 if review_failure else 1)
+        assert store.get_run(run.run_id).state == "failed"
+        assert callback() == 1
+        heartbeat.register_claim.assert_not_called()
+        recover_publish.recover_publish_issue(
+            request=recover_publish.PublishRecoveryRequest(601),
+            repo_path=context.repo_path,
+            config=context.config,
+            github_client=client,
+            process_runner=recovery.process_runner,
+            repo_id=context.repo_id,
+        )
+        assert store.get_run(run.run_id).state in {"waiting", "succeeded"}
+        assert repair.call_count == (0 if review_failure else 2)
+        assert evaluate.call_count == 2
         return
     slots.submit.assert_called_once()
     callback = slots.submit.call_args.args[1]
@@ -676,3 +718,41 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
     assert any(attempt.attempt_index == 2 for attempt in store.list_attempts(run.run_id))
     assert callback() == 1
     assert heartbeat.register_claim.call_count == 1 + int(interrupted)
+
+
+@pytest.mark.parametrize(
+    ("machine", "alive", "accepted"),
+    [("local", False, True), ("local", True, False), ("remote", False, False)],
+)
+def test_explicit_supervision_owner(waiting, monkeypatch, machine, alive, accepted):
+    """只有同机且已退出的进程可在租约到期前显式接续。"""
+    from datetime import datetime, timezone
+    from backend.core.use_cases import issue_recovery
+    from backend.core.use_cases.agent_runner_claim_lease import with_claim_lease
+    from backend.core.use_cases.agent_runner_reclaim import format_claim_marker
+
+    recovery, client, *_ = waiting
+    now = datetime.now(timezone.utc)
+    client.comment_issue(
+        601,
+        with_claim_lease(
+            format_claim_marker("same-host", 88, started_at=now),
+            machine_id=machine,
+            ttl_seconds=300,
+            renewed_at=now,
+        ),
+    )
+    monkeypatch.setattr(issue_recovery, "current_machine_id", lambda: "local")
+    monkeypatch.setattr(issue_recovery, "is_pid_alive", lambda pid: alive)
+    policy = issue_recovery.IssueRecovery(recovery.context, client, recovery.process_runner)
+    issue = client.get_issue(601)
+    with pytest.raises(RuntimeError):
+        policy.check_owner(issue)
+    if accepted:
+        assert (
+            policy.check_owner(issue, local_supervision=True)
+            == client.list_issue_comment_entries(601)[-1][0]
+        )
+    else:
+        with pytest.raises(RuntimeError):
+            policy.check_owner(issue, local_supervision=True)

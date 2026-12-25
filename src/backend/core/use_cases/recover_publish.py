@@ -942,9 +942,12 @@ def recover_publish_issue(
                 and latest.workflow_id == "pr-supervision"
                 and config.labels.supervising not in labels
             ):
-                raise PublishRecoveryError(
-                    "原 PR 已进入监督，当前标签不匹配，停止恢复以免再次发布。"
-                )
+                if labels != {config.labels.failed} or latest.state != "failed":
+                    raise PublishRecoveryError(
+                        "原 PR 已进入监督，当前标签不匹配，停止恢复以免再次发布。"
+                    )
+                # 失败监督只能回到原节点，禁止落入发布或实现重跑。
+                routed = True
             if (
                 latest
                 and labels == {config.labels.failed}
