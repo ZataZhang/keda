@@ -116,7 +116,7 @@ class WorkflowGoal(BaseModel):
 class WorkflowLoop(BaseModel):
     """标注现有节点、唯一检查与唯一返工边的有限分组。"""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
 
     id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
     members: tuple[str, ...] = Field(min_length=1, max_length=64)

@@ -377,3 +377,9 @@ HTML 报告仍固定在 `tests/playwright-e2e/playwright-report/`，可用 `just
 
 本项目未启用全量档预算门禁。接入 `scripts/shared/testing/check_test_budget.py` 时，用例条数（含跳过）只作统计，不参与判定。CI 显式传入 `--enforce-seconds`，仅在整档墙钟耗时超过 `test-budget.json` 的 `ceilings.seconds` 时触发预算失败。本地默认只出报告。测试失败仍由 pytest 阻断。
 共享脚本可通过 `TEST_COUNT_CACHE` 指定条数基线文件，读取后写入本轮总数。文件缺失或不可用时不影响耗时判定。
+
+## CI 前置检查与 PR 结果复用
+
+main 推送时，`nightly-precheck` 核对同仓已合并 PR、推送前的第一父提交、PR 运行标题中的基线、PR 头与合并结果的 Git 文件树，并检查合并前最近一次匹配运行和工作流列出的必需任务均成功。全部匹配才复用，来源链接见任务摘要。直接推送、证据不全、接口异常或文件树不同都会执行原检查。PR、手动运行和定时全量不使用该快捷路径。变更任务名或矩阵时同步调整 `verified_pr.py` 的调用参数。复用时不写入新的全量用例数基线。
+
+常规 CI 的 AST 增量批次达到 32 个测试文件时，使用 4 个 pytest-xdist worker，按文件调度并保留文件内测试顺序。较小批次、全量回退、Nightly、发布和本地测试沿用原命令。32 是控制启动开销的初始阈值，未限制 AST 依赖深度或测试数量。失败时保留原始报告，可用同一文件清单串行复现。

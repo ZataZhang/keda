@@ -1,4 +1,6 @@
 name: CI
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('CI PR #{0} base {1}', github.event.number, github.event.pull_request.base.sha) || format('CI {0} {1}', github.event_name, github.sha) }}
 
 on:
   pull_request:
@@ -35,11 +37,30 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
+      verified: ${{ steps.reuse.outputs.verified }}
       should_run: ${{ steps.nightly.outputs.should_run }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify successful PR checks for this main tree
+        id: reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: >-
+          python3 scripts/shared/testing/verified_pr.py
+          'Nightly head_sha precheck'
+          'Frontend Build'
+          'Desktop (Windows) Check'
+          'Windows Platform Smoke'
+          'Validate Template'
 
       - name: Compare last successful Nightly head_sha with current main HEAD
         id: nightly
@@ -53,10 +74,11 @@ jobs:
           --workflow-file ci.yml
           --branch "${{ github.event.repository.default_branch || 'main' }}"
 
+
   frontend-build:
     name: Frontend Build
     needs: [nightly-precheck]
-    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' }}
+    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' && needs.nightly-precheck.outputs.verified != 'true' }}
     # Playwright 1.60 不支持 Ubuntu 26.04，升级浏览器依赖后再评估跟随 latest。
     runs-on: ubuntu-24.04
     # frontend-admin 已冻结（无业务开发，页面为模板脚手架），不再进入 CI；
@@ -141,7 +163,7 @@ jobs:
     # 真正的 NSIS 安装包仍由 release.yml 的 build-desktop-windows 产出。
     name: Desktop (Windows) Check
     needs: [nightly-precheck]
-    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' }}
+    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' && needs.nightly-precheck.outputs.verified != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -168,7 +190,7 @@ jobs:
     # Windows runner 会真正暴露），以及跨平台文件锁、TOML 写回与 Console API 契约。
     name: Windows Platform Smoke
     needs: [nightly-precheck]
-    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' }}
+    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' && needs.nightly-precheck.outputs.verified != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -204,7 +226,7 @@ jobs:
     timeout-minutes: 60
     name: Validate Template
     needs: [nightly-precheck]
-    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' }}
+    if: ${{ needs.nightly-precheck.outputs.should_run == 'true' && needs.nightly-precheck.outputs.verified != 'true' }}
     # 这个 job 里的两个 prune 步骤此前一直拿 403（实测 run 34813879931），
     # 失败被 continue-on-error 吞掉，artifact 因此一路堆到 26 份。job 级
     # permissions 覆盖顶层设置，所以 contents: read 要重写一遍。
@@ -331,7 +353,12 @@ jobs:
           fi
           echo "本次增量关联测试（${#selected_tests[@]} 个文件，单次 pytest 批次）："
           printf '  %s\n' "${selected_tests[@]}"
-          uv run pytest "${selected_tests[@]}" -v --no-testmon \
+          # 小批次避免多进程收集成本，大批次按文件分配，保留文件内用例顺序。
+          command=(uv run pytest)
+          if (( ${#selected_tests[@]} >= 32 )); then
+            command=(uv run --no-sync --with pytest-xdist==3.8.0 python -m pytest -n 4 --dist=loadfile)
+          fi
+          "${command[@]}" "${selected_tests[@]}" -v --no-testmon \
             -m "not slow and not real_api and not redis" \
             --junit-xml="$RUNNER_TEMP/ci-tests.xml" \
             --durations=25 --timeout=120 2>&1 | tee /tmp/pytest.log

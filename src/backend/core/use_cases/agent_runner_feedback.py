@@ -39,7 +39,9 @@ from backend.core.use_cases.agent_runner_prd_delivery_gate import (
 )
 from backend.core.use_cases.agent_runner_progress_report import PROGRESS_RULE
 from backend.core.use_cases.agent_runner_prompt_handoffs import (
+    PRD_ARCHIVE_OWNERSHIP_RULE,
     RECOVERY_CHECKLIST,
+    RUNNER_OWNED_CHECKLIST_ITEM_RULE,
     _draft_pr_summary_instruction,
     build_human_review_prompt_line as build_human_review_prompt_line,
     extract_prd_path,
@@ -148,51 +150,6 @@ def _read_prd_text(prd_path: Path) -> str | None:
         return None
 
 
-# 归档动作由 runner 独占，且这条规则必须**双向**表述：既禁止 agent 自己 ``git mv``
-# 到 ``tasks/archive/``，也禁止任何人把 runner 已归档的 PRD 挪回 ``tasks/pending/``。
-# 历史上只写了前半句，pre-PR reviewer 读到「不要归档 PRD」后，把 runner 在
-# ``ensure_prd_delivery_ready`` 里合法完成的归档判成越权并回滚，紧接着推送前的
-# ``assert_prd_archived_for_publish`` 又硬要求 PRD 位于 archive，两道门禁互相打架，
-# reviewer 每轮来回搬运文件、永不收敛（实证：freshai Issue #99）。
-# 归档只代表代码落地（prd skill Machine Contract v6）：人审空框与显式验证阻塞
-# 都可随交付归档，执行器不得代勾或借此跳过后续验证与验收。
-PRD_ARCHIVE_OWNERSHIP_RULE = (
-    "During automated execution, archiving the PRD is the runner's job alone: "
-    "never `git mv` it into `tasks/archive/` yourself, and once archived never "
-    "move it back to `tasks/pending/` (reopening a PRD after a rejected human "
-    "acceptance is a human decision). The runner archives the PRD when every "
-    "executor-owned Acceptance Checklist item is resolved, or when the banner explicitly "
-    "declares `⏸️ **验收状态**：验证阻塞` with open executor-owned items and the required "
-    "Validation blocker / Validation follow-up fields. Archiving records code landing, "
-    "not validation or human acceptance. Never tick `Human-Confirmed` items or unproven "
-    "executor-owned items on anyone's behalf."
-)
-
-# 归档门禁（:func:`ensure_prd_delivery_ready`，执行循环 Phase 3）跑在 runner 自己的
-# independent verifier（Phase 3.6）、PR 创建与评审**之前**，所以「等独立 verifier 全链
-# PASS 后才归档」这类条目在被检查的那一刻永远无法成立：勾上是撒谎，不勾就被门禁打回，
-# agent 只能在同一行上空转。实证：freshai Issue #111 连续 5 次 attempt 都失败在同一条
-# `- [ ] 独立 verifier 对 rv-1～rv-6 全链证据 PASS 后才归档。`。因此必须给出明确出口——
-# runner 自己负责的门禁写成 `- [~]` + 一行理由（`[~]` 不是复选框，解析器视为已处理）。
-RUNNER_OWNED_CHECKLIST_ITEM_RULE = (
-    "An Acceptance Checklist item that waits on a runner-owned gate can never be ticked "
-    "here: this archive check runs BEFORE the runner's independent verifier, PR creation "
-    'and review, so an item such as "archive only after the independent verifier passes" '
-    "is unsatisfiable at this point. Rewrite those items as "
-    "`- [~] <original text> — runner-owned gate: <which gate>` (a `[~]` item counts as "
-    "resolved, not unchecked) and leave the gate itself to the runner. Never tick an item "
-    "whose evidence you did not actually produce. Human-Confirmed items belong to a "
-    "human: keep them `- [ ]`, never tick them and never rewrite them as `- [~]`. In the "
-    "final review set the PRD's acceptance status banner by the formula — any "
-    "executor-owned item still `- [ ]` → `⏸️ **验收状态**：验证阻塞` (validation_blocked) "
-    "with non-empty Validation blocker and Validation follow-up fields; otherwise any "
-    "Human-Confirmed item still `- [ ]` → `🧍 **验收状态**：待人工验收` (awaiting_human), "
-    "none → `✅ **验收状态**：已验收` (accepted). The runner neither archives nor "
-    "publishes a PRD whose banner disagrees with its checklist, and the blocked banner "
-    "never skips the subsequent repository, RV, verifier, or merge gates."
-)
-
-
 def _build_prd_closeout_instruction(prd_relative_path: str) -> str:
     """构建所有 Agent prompt 共用的 PRD 演进规则。
 
@@ -208,6 +165,7 @@ def _build_prd_closeout_instruction(prd_relative_path: str) -> str:
         "the change and its review status. "
         f"{PRD_MACHINE_CONTRACT_POINTER} "
         f"{PRD_ARCHIVE_OWNERSHIP_RULE} "
+        f"{RUNNER_OWNED_CHECKLIST_ITEM_RULE} "
         f"Canonical PRD: `{prd_relative_path}`."
     )
 
@@ -617,7 +575,6 @@ def format_prd_delivery_failure(message: str) -> str:
             "Complete the missing real work and evidence before marking its Acceptance "
             "Checklist item. If the PRD itself must change, append a structured Change Log "
             "entry; do not move the PRD to tasks/archive/.",
-            RUNNER_OWNED_CHECKLIST_ITEM_RULE,
         ]
     )
 
@@ -1004,7 +961,9 @@ def build_recovery_prompt(
             "Recovery rules:",
             *_VERIFICATION_TRIAGE_RULES,
             *RECOVERY_CHECKLIST,
-            "- Inspect the current worktree and fix the failure.",
+            "- Inspect the current worktree and fix the failure. Execute the next concrete "
+            "repair or check now and save the evidence. Do not stop at a summary or plan. "
+            "If blocked, report the precise blocker and what you tried.",
             "- Only modify files inside the current worktree.",
             "- Before requesting a commit, re-check project conventions "
             "(naming, dependency direction, file encoding, max line length, etc.).",
