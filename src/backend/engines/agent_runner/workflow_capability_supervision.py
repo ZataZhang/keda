@@ -201,6 +201,15 @@ class WorkflowSupervisionMixin:
             "checks_summary": list(pull_request.checks_summary),
             "builder_agent": context.inputs.get("builder_agent"),
         }
+        # 冲突可能使 CI 根本无法启动。内置监督图结束本次等待，保留真实检查状态交给监督节点。
+        if (
+            not defer_poll
+            and context.run.workflow_id == "pr-supervision"
+            and pull_request.mergeable is False
+            and checks_state == "pending"
+            and not pull_request.checks_summary
+        ):
+            return WorkflowExecutionOutcome(result="completed", outputs=outputs)
         # 相同失败仍需新证据。成功后先交还调度权，下一轮由监督节点核对持久化复核记录。
         previous = next(
             (
