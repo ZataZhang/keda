@@ -11,7 +11,9 @@
 
 ## Console 真实入口
 
-真实 kc Console 使用隔离运行的 SQLite 历史。通过 Dashboard 点击 demo#1 打开详情，滚至「需要关注」。列表通过「显示内容」隐藏执行机器列，使用 2048 像素宽视口。未注入页面状态。重开 Console 截图时模拟远端已停止，在线刷新不可用，展示的是持久化结果。
+2026-12-26 在 57290d1d 构建并启动隔离 Console。真实浏览器从 Dashboard 打开本轮 handoff 运行的详情，隐藏执行机器列后复核缺口、授权动作、错误和脱敏结果。验证层级为本地真实入口，远端服务与 Agent 为夹具。
+
+真实 kc Console 使用隔离运行的 SQLite 历史。通过 Dashboard 点击 demo#1 打开详情，滚至「需要关注」。列表通过「显示内容」隐藏执行机器列，使用 2048 像素宽视口。未注入页面状态。截图展示的是本轮本地回放结果。
 
 ![任务列表在截断前显示账号缺口](rv-4-list.png)
 
@@ -28,33 +30,35 @@ Issue 替身记录了交接与历史。模拟 Draft PR 反向链接的写入未�
 
 ## 本轮对账
 
+独立行为复核覆盖 19 个场景。自动重放中第 1、3、4 组通过，第 2 组超过 300 秒，随后在 57290d1d 单独执行全部 9 个场景并通过。本轮另复跑 handoff 并重新采集 Console 列表和详情。此前报告的树绑定和旧截图已更新，仍待最终签核。
+
 - RECOVERY-001 / RETRY-001 · 受控入口核对恢复次数、停滞与第三轮成功，详见 rv-3。
 - RECOVERY-005 · 追加轮的最近错误与上次判断分别展示，详见 rv-4。
 - 交付门禁 · checked 有完整日志，closeout 缺日志。二者均保留十条已勾选文字和人工空框，但只有 README，核实未通过，回到实现轮并保留 WIP。doc 从未完成的文档责任开始，交付 README 后成功归档。详见 rv-2、rv-3。
 - 效果记录 · #708 | Codex | 手动选条 | 已知的正常归档与收尾绕过可复现 | 无对照 | kc 隔离回放 | 未计量。
-- 提交前仅有候选树绑定。下表为本轮本地证据指纹，正式发布、提交树复验与独立签核由 Runner 完成。
+- 实现基线为 57290d1d。下表为本轮本地证据指纹，正式发布、提交树复验与独立签核由 Runner 完成。
 
 | 证据 | SHA-256 |
 |---|---|
 | `evidence.json` | `b5efd4009fc46e571281d8ac28364a5e207499ef354bb8ff7671ef6c658b0d09` |
-| `rv-1-old.txt` | `020f0a0211c48a05feef1dc6be6e0016aff2eb80955dc21c0d95953bbe71d309` |
-| `rv-1-export.txt` | `44dc1ef03b567b5e6b4a7d5f1e5fcb11db26e7b32784ec7281ad361b4b768f6e` |
-| `rv-1-contract.txt` | `e6241be1baeb2be82f0e9c202715aae6d91b4a3aafb548bb394db24acf32155c` |
-| `rv-2-delete.txt` | `fd62682a05a5d7ccf2a00e0ac79153a69d31fd2e2e390ddea0bb0232b31841df` |
-| `rv-2-defer.txt` | `8f9a36abaf841a7d9458a9bee964bec081ee1921e6817cb7c58eef0d2e25c71b` |
-| `rv-2-legal.txt` | `d3975a71c5d4561c1d2572c9b259511c732f71728ea1b71b1213391ded193bf2` |
-| `rv-2-approved.txt` | `ed0ffb1d0fe13a15685db71f104d3d400b224ab12716e82783bcac786835289c` |
-| `rv-2-empty.txt` | `6ba3d63cbfbc3570de0bb72aa34735ed2ca1c6bc33860dd4c132ad5962a5fe99` |
-| `rv-2-notes.txt` | `defc822deb05ae3daf6672ba52fb29f9a73dc16bdda4168785ade6bfbea9ea7b` |
-| `rv-2-checked.txt` | `bee425f4ccd374b0db390cc619d0bb44d4ebd11f80426a2563b478a5b8713464` |
-| `rv-2-closeout.txt` | `d361cded5cf20cd1ed2b04829b9fbf893e6c21e92a1b33172c9798a789f9d7f3` |
-| `rv-2-blocked.txt` | `f1a00f4e45a5d4a735770cb1c45d913bab45e1b6fb0484ec39105407e80f2ca9` |
-| `rv-3-doc.txt` | `8765a8d1376b478718cea81cccbf0c0cb3425da56924dcc0a5605ad118e17b46` |
-| `rv-3-investigate.txt` | `c266209cdb673167ff9dc466a05105910d2d72f01a2f321882f06422e29674c4` |
-| `rv-3-stall.txt` | `753cad4b2540ca7ce85eb75d0909a8aec92d6c8f9e87f7cd4297898f9eea759d` |
-| `rv-3-takeover.txt` | `71f1870784d346bbfbe07794dc024abd194935be20bc6071e9ab9e329b5ce1be` |
-| `rv-3-resume.txt` | `962b46b021bea2bcf550205dda9fbe89134d43950a9349fae3c3121c379c1a07` |
-| `rv-4-handoff.txt` | `3697849b130fce42ebaea1b33af49dd92c6330d1ac32998ec0fd1bf82d94342b` |
-| `rv-4-unknown.txt` | `f5891386de1492f9bf4bc6272e94d936e1692aa3c6ea39deec156a890ddb239e` |
-| `rv-4-list.png` | `85ec68ab637ad4720dc1f4e5ac38d83858d0e0b9fcedcb79682e8c641e51d846` |
-| `rv-4-detail.png` | `0b9889fd98ae2734605ec6296b34fe470063fd34af05b12f6c8b293c8de3eb46` |
+| `rv-1-old.txt` | `0bc753f2ec9c43148ff933cfa420e132fb5e78d97456aa27bacf76150438b694` |
+| `rv-1-export.txt` | `f93cfd44d33798f268e39cab3c16060c23e3a447145c231d8f3c346fada44026` |
+| `rv-1-contract.txt` | `c2d025e4bd0fd0bbf04d0293ec3ed35426a89da1222b3879b1e9ea9568390994` |
+| `rv-2-delete.txt` | `3dc45849745b6acd03854ef31e889bbe0ebe9cd198f1976f7541047b049ffbe6` |
+| `rv-2-defer.txt` | `138a00a844fada6214f7217df72de6de7754a129752fbf0008f1782cfee75406` |
+| `rv-2-legal.txt` | `d4f31173143d21346e20c24fb65ab17e62cd77a22d1f2fc29adc087b96614688` |
+| `rv-2-approved.txt` | `7b2bc9924a7843a713709a7fb256efb20adf3ce01ee0613e2ca62d7f5705b8d0` |
+| `rv-2-empty.txt` | `0296ac6db40ed4a835435c8706768ed59e411cf05a5b2dd38fac8c087672e66b` |
+| `rv-2-notes.txt` | `ac398b84da22b36e2fafada51967bc5c2c957c4dc6185ce90b6162dc3bc58bf1` |
+| `rv-2-checked.txt` | `c14371010b25f7cda28112ac92cc07a6659b9282e5dc52acb9cd7778a34629cb` |
+| `rv-2-closeout.txt` | `8352737027f37c50b8f1cf78cd25d453f41a744c61b96c0100f148409e695550` |
+| `rv-2-blocked.txt` | `9b118d6da439191f932dd9ca81c0d3f4adeac988f8b1bc2927805d1858287b00` |
+| `rv-3-doc.txt` | `b599fa07b84be0ca2c102c6593e847f986497a71127d8b73b5a72c58f795c849` |
+| `rv-3-investigate.txt` | `a745d61f3325c54cf4638800b8ac9b45721ec75861bf03495f61caec9b6e4902` |
+| `rv-3-stall.txt` | `e9c420abfb8035928a232f8d58f2246553b624d56b810c91c63f7fd22f34ca11` |
+| `rv-3-takeover.txt` | `675096d013abe9f83a50bfe407adb6578fec27867a62d77d0304c704bf26a81a` |
+| `rv-3-resume.txt` | `dbe56ae6b83ab77f529e1665857b516ca2ffd786a4928e7fe5674a310fc10d14` |
+| `rv-4-handoff.txt` | `152f4e788f41c27e2c7d104a43880680f479305695fea292a28fd061180e6710` |
+| `rv-4-unknown.txt` | `756c851233d5adf8afb7e00c4b62e115d372b500423615fa13dfc977008cf565` |
+| `rv-4-list.png` | `26c6b117e5c9ca8cf20469ab9e5b29ca411a4e844893eacac5e742f87a448436` |
+| `rv-4-detail.png` | `60896450bbf8f1c9c0610733954c14572288a6465d9787edc4e473e652e5eb71` |
