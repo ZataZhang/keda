@@ -3,11 +3,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+from contextlib import suppress
+from importlib.metadata import version
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from duplication_check_utils import (
     path_is_within_any_root,
@@ -98,13 +103,66 @@ def _format_issue_message(issue_entry: dict[str, object]) -> str:
 def _parse_pylint_json(stdout_text: str) -> list[dict[str, object]]:
     """Parse pylint JSON output."""
 
-    if not stdout_text.strip():
-        return []
-
     parsed_obj = json.loads(stdout_text)
-    if not isinstance(parsed_obj, list):
-        return []
-    return [issue for issue in parsed_obj if isinstance(issue, dict)]
+    if not isinstance(parsed_obj, list) or not all(isinstance(issue, dict) for issue in parsed_obj):
+        raise ValueError("Invalid pylint report")
+    return parsed_obj
+
+
+def _scan_stamp(repo_root: Path, candidates: list[Path]) -> tuple[Path, str] | None:
+    """按工作树、候选和整个比较语料识别成功记录。读取不完整时放弃缓存。"""
+    if os.environ.get("CI") or any(
+        os.environ.get(name) == "1"
+        for name in ("DUPLICATION_CHECK_FORCE", "DUPLICATION_CHECK_NO_CACHE")
+    ):
+        return None
+    try:
+        from pylint.config import find_default_config_files
+
+        git_dir = subprocess.check_output(
+            ["git", "rev-parse", "--absolute-git-dir"],
+            cwd=repo_root,
+            text=True,
+            encoding="utf-8",
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        fingerprint = hashlib.sha256()
+        fingerprint.update(
+            json.dumps(
+                [
+                    sys.version,
+                    sys.platform,
+                    version("pylint"),
+                    version("astroid"),
+                    sorted(path.as_posix() for path in candidates),
+                ]
+            ).encode("utf-8")
+        )
+        inputs = {
+            Path(__file__).resolve(),
+            Path(__file__).with_name("duplication_check_utils.py").resolve(),
+            *find_default_config_files(),
+        }
+        for name in ("pyproject.toml", "uv.lock", ".pre-commit-config.yaml"):
+            if (repo_root / name).exists():
+                inputs.add(repo_root / name)
+        # 使用 iterdir 传播目录读取错误，避免缺少部分语料时错误命中。
+        pending = [repo_root / root for root in PYTHON_CORPUS_ROOTS]
+        while pending:
+            source = pending.pop()
+            if source.is_symlink():
+                return None
+            if source.is_dir():
+                pending.extend(source.iterdir())
+            elif source.suffix in {".py", ".pyi", ".pyw"}:
+                inputs.add(source)
+        for source in sorted(inputs):
+            fingerprint.update(os.fsencode(source))
+            fingerprint.update(b"\0")
+            fingerprint.update(hashlib.sha256(source.read_bytes()).digest())
+        return Path(git_dir) / "pylint-duplicate-code.ok", fingerprint.hexdigest()
+    except (OSError, ImportError, ValueError, subprocess.CalledProcessError):
+        return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -128,6 +186,14 @@ def main(argv: list[str] | None = None) -> int:
         print("No pylint scan targets resolved; skipping.")
         return 0
 
+    stamp = _scan_stamp(repo_root, candidate_paths)
+    if stamp is not None:
+        cache_path, digest = stamp
+        with suppress(OSError, UnicodeError):
+            if cache_path.read_text(encoding="utf-8") == digest:
+                print("pylint duplicate-code cache hit.")
+                return 0
+
     pylint_process = subprocess.run(
         [
             "uv",
@@ -149,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         issue_entries = _parse_pylint_json(pylint_process.stdout)
-    except json.JSONDecodeError:
+    except ValueError:
         sys.stdout.write(pylint_process.stdout)
         sys.stderr.write(pylint_process.stderr)
         return pylint_process.returncode or 1
@@ -168,6 +234,16 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     if not relevant_issue_entries:
+        # 仅复用明确通过且检查期间输入未变化的结果。原子替换，避免并发写入半份摘要。
+        if stamp is not None and stamp == _scan_stamp(repo_root, candidate_paths):
+            cache_path, digest = stamp
+            with suppress(OSError):
+                with NamedTemporaryFile(dir=cache_path.parent, delete=False) as pending:
+                    pending.write(digest.encode("ascii"))
+                try:
+                    os.replace(pending.name, cache_path)
+                finally:
+                    Path(pending.name).unlink(missing_ok=True)
         print("pylint duplicate-code found no candidate-touching duplicates.")
         return 0
 

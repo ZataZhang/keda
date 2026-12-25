@@ -22,6 +22,7 @@ import logging
 from dataclasses import dataclass
 from collections.abc import Callable, Sequence
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.agent_labels import standard_label_names
 from backend.core.shared.models.agent_runner import IssueSummary, RepositoryRunContext
@@ -184,9 +185,26 @@ def update_issue_labels(
             issue_number=issue_number, context=context, github_client=github_client
         )
 
-    github_client.edit_issue_labels(issue_number, add=add_names, remove=remove_names)
+    taking = is_human_controlled(add_names)
+    returning = is_human_controlled(remove_names)
+    if taking or returning:
+        if len(add_names) + len(remove_names) != 1:
+            raise IssueLabelActionError("接管和交还必须单独操作，以保留原执行状态。")
+        current = github_client.get_issue(issue_number)
+        if current.state.lower() != "open" or is_human_controlled(current.labels) == taking:
+            raise IssueLabelActionError("Issue 已关闭或控制权已变化，请刷新后重试。")
+    try:
+        github_client.edit_issue_labels(issue_number, add=add_names, remove=remove_names)
+    except RuntimeError as exc:
+        if taking:
+            raise IssueLabelActionError(
+                f"接管写入失败，请检查权限和标签，必要时运行 kc labels sync。{exc}"
+            ) from exc
+        raise
     _logger.info("Issue #%s labels updated: +%s -%s", issue_number, add_names, remove_names)
     refreshed_issue = github_client.get_issue(issue_number)
+    if (taking or returning) and is_human_controlled(refreshed_issue.labels) != taking:
+        raise IssueLabelActionError("未确认控制权变更，请同步 Issue 后检查标签。")
     if observe_issue is not None:
         observe_issue(refreshed_issue)
     return IssueLabelSnapshot(

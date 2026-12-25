@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.shared.models.agent_runner import (
+    AttemptResult,
+    CommandResult,
+    IssueSummary,
+)
+from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases.agent_execution_request import (
     AgentExecutionRequest as AgentExecutionRequest,
 )
+from backend.core.use_cases.agent_runner_check_result import CheckFailureHistory
 from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
 from backend.core.use_cases.lifecycle_agent_resolution import (
     PRD_OVERRIDE_BLOCK_PRESETS,
@@ -16,9 +24,52 @@ from backend.core.use_cases.lifecycle_agent_resolution import (
     parse_prd_lifecycle_overrides,
 )
 from backend.core.use_cases.run_agent_once import (
+    AttemptPhaseTimer,
+    _logger,
     extract_prd_path,
     get_head_sha,
 )
+
+
+@dataclass
+class _CommitLoopState:
+    """提交子图单次运行的结构化节点状态，替代嵌套闭包间的 ``nonlocal`` 变量。"""
+
+    max_recovery_attempts: int
+    recovery_failure_summary: str = ""
+    recovery_failure_type: str = "verification_failed"
+    final_verification_results: list[CommandResult] = field(default_factory=list)
+    attempt_results: list[AttemptResult] = field(default_factory=list)
+    verifier_verdict: object | None = None
+    check_history: CheckFailureHistory = field(default_factory=CheckFailureHistory)
+    progress_history: CheckFailureHistory = field(default_factory=CheckFailureHistory)
+    attempt_index: int = -1
+    attempt_phases: AttemptPhaseTimer = field(default_factory=AttemptPhaseTimer)
+    attempt_record_context: object | None = None
+    agent_command_result: CommandResult | None = None
+    verification_results: list[CommandResult] = field(default_factory=list)
+    delivery_gates_revalidated: bool = False
+
+
+def _log_skipped_verifier_stage(
+    issue: IssueSummary, publish_stage: PublishStage, attempt_index: int
+) -> None:
+    """记录快速通道或直发档跳过提交后复验门禁的审计日志。"""
+    stage_name, source_note, annotation_name = (
+        ("Fast-merge", "--fast-merge run flag", "fast-track")
+        if publish_stage is PublishStage.FAST
+        else ("Direct-pr", "--direct-pr run flag or the Issue direct-pr label", "direct")
+    )
+    _logger.info(
+        "%s (%s): skipping rv_reexec and verifier gates for Issue #%d at attempt %d; "
+        "the PR will carry the unverified %s annotation, and this Issue's publish "
+        "stage resolution log records which entry point chose the tier.",
+        stage_name,
+        source_note,
+        issue.number,
+        attempt_index + 1,
+        annotation_name,
+    )
 
 
 def _commit_prd_context(request: AgentExecutionRequest):

@@ -83,6 +83,7 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
         env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        on_spawn: Callable[[int], None] | None = None,
     ) -> CommandResult:
         # jscpd:ignore-end
         """执行一条命令；非 plain 输出协议交由注册表解析出的实现中继。"""
@@ -105,7 +106,10 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
                 **({"env_overrides": env_overrides} if env_overrides is not None else {}),
                 attempt_key=attempt_key,
                 cancel_check=cancel_check,
+                on_spawn=on_spawn,
             )
+        if on_spawn is not None:
+            raise ValueError("on_spawn 仅支持 plain 通用命令路径，协议中继不伪造写入进程身份。")
         protocol = self._protocol_registry.resolve(output_protocol)
         started_mono = time.monotonic()
         result = protocol.relay(

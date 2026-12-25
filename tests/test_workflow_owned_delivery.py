@@ -145,7 +145,13 @@ def test_owned_graph_interrupt_does_not_publish(
     with pytest.raises(KeyboardInterrupt):
         run_bound_steps(
             "publication",
-            {"push": interrupt, "review": forbidden, "publish": forbidden},
+            {
+                "push": interrupt,
+                "review": forbidden,
+                "final_verify": forbidden,
+                "repair": forbidden,
+                "publish": forbidden,
+            },
             request=DeliveryTarget(make_ready_issue(), tmp_path, "fixture"),
         )
     (run,) = store.list_runs()

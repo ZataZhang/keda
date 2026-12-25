@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from backend.core.shared.models.agent_runner import IssueSummary, TokenUsage
-from backend.core.use_cases.agent_runner_structured_evidence import EvidenceManifest
+from backend.core.use_cases.agent_runner_structured_evidence import (
+    EvidenceManifest,
+    ValidationEvidenceError,
+)
 
 _VALID_RISKS: tuple[str, ...] = ("green", "yellow", "red")
 _VERDICT_MARKER_PATTERN = re.compile(
@@ -68,6 +72,54 @@ class VerifierUnavailableError(RuntimeError):
     """候选 verifier 全部不可用或未能给出可解析结论，停止而不让 builder 盲修。"""
 
 
+class VerifierRedVerdictError(ValidationEvidenceError):
+    """独立 verifier 产出了可信、完整的 RED 结论（结构化载体，不靠解析文本区分）。
+
+    继承 :class:`ValidationEvidenceError` 以保持旧调用方与门禁兼容；编排层
+    通过 ``isinstance(exc, VerifierRedVerdictError)`` 区分"可进入定向修复的
+    明确判红"与"工作树漂移 / 证据缺失 / 运行故障"。
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        verdict: ValidationVerdict,
+        verifier_agent: str,
+        commit_sha: str,
+        response_log_path: Path | None = None,
+        verifier_session_id: str | None = None,
+    ) -> None:
+        """初始化结构化判红异常并绑定验证结论、提交基线与本机会话引用。"""
+        super().__init__(message)
+        self.verdict = verdict
+        self.verifier_agent = verifier_agent
+        self.commit_sha = commit_sha
+        self.response_log_path = response_log_path
+        self.verifier_session_id = verifier_session_id
+
+
+@dataclass(frozen=True)
+class FocusedReverificationContext:
+    """定向独立复验上下文：聚焦核对原反例是否消除及本次修复是否引入回归。"""
+
+    previous_findings: str
+    failed_sha: str
+    repaired_sha: str
+    repair_agent: str
+    evidence_only: bool = False
+
+
+@dataclass(frozen=True)
+class VerifierReverifyConstraints:
+    """修复后独立复验的身份隔离约束（禁止修复会话自签通过）。"""
+
+    repair_agent: str
+    excluded_session_ids: tuple[str, ...] = ()
+    forbid_builder_as_verifier: bool = False
+    focused_context: FocusedReverificationContext | None = None
+
+
 def format_verifier_verdict_marker(risk: str) -> str:
     """Format the hidden ``kc:verifier-verdict`` marker for a PR/Issue comment."""
     if risk not in _VALID_RISKS:
@@ -110,6 +162,7 @@ def build_verifier_prompt(
     manifest: EvidenceManifest,
     *,
     comparison_base: tuple[str | None, str | None] = (None, None),
+    focused_context: FocusedReverificationContext | None = None,
 ) -> str:
     """Assemble the independent-verifier prompt.
 
@@ -170,6 +223,30 @@ def build_verifier_prompt(
             "",
         ]
 
+    focused_lines: list[str] = []
+    if focused_context is not None:
+        repair_scope_note = (
+            "The repair supplemented validation evidence without changing the committed code SHA."
+            if focused_context.evidence_only
+            else (
+                f"Compare the repair diff with `git diff {focused_context.failed_sha} "
+                f"{focused_context.repaired_sha} --`."
+            )
+        )
+        focused_lines = [
+            "FOCUSED RE-VERIFICATION AFTER REPAIR:",
+            f"A previous independent verifier rejected commit {focused_context.failed_sha}.",
+            f"Repair agent '{focused_context.repair_agent}' addressed those findings at {builder_sha}.",
+            repair_scope_note,
+            "Previous RED findings to re-verify:",
+            focused_context.previous_findings.strip()[:2500] or "(no summary recorded)",
+            "Focus your re-verification on:",
+            "  a) Confirming the previous counterexample is eliminated and no longer reproduces.",
+            "  b) Checking that the repair introduced no regressions or broken acceptance items.",
+            "Do NOT start an open-ended style or refactoring critique on unrelated code.",
+            "",
+        ]
+
     return "\n".join(
         [
             f"You are an INDEPENDENT verifier for issue #{issue.number}: "
@@ -178,6 +255,7 @@ def build_verifier_prompt(
             "their work — it is to independently decide whether the feature actually",
             "does what was asked, and to try to prove it does NOT.",
             "",
+            *focused_lines,
             scope,
             "A diff against the first parent (HEAD^) can include upstream work or omit earlier "
             "issue commits. It does not establish PR scope.",
@@ -201,9 +279,12 @@ def build_verifier_prompt(
             "4. Run each negative control to confirm the check actually goes RED when",
             "   the feature is broken — a test that cannot fail proves nothing.",
             "5. Verdict: green = you independently confirmed it (incl. adversarial",
-            "   probes); yellow = main path works but a real, non-blocking gap/risk",
-            "   (state it); red = does NOT match the intent, OR you found a break, OR",
-            "   you could not independently confirm it.",
+            "   probes); yellow = main path works, or only style/naming/non-blocking",
+            "   suggestions remain (state them, do NOT use red for style nits); red =",
+            "   objective reproducible defect, broken acceptance item, or safety break.",
+            "   If fixing the issue requires human approval, new credentials, or a scope",
+            "   change outside this task, emit <!-- kc:verifier-needs-human --> above the",
+            "   verdict marker so the runner hands off instead of attempting auto-repair.",
             "",
             "Multimodal evidence: the manifest's `evidence artifacts` may include",
             "images (.png/.jpg), videos (.webm/.mp4), audio, or other non-text",

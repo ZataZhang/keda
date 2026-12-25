@@ -47,6 +47,44 @@ def resolve_git_pointer_directory(pointer_path: Path, *, prefix: str = "") -> Pa
     return (pointer_path.parent / directory_text).resolve()
 
 
+def resolve_main_checkout_root(repo_root_path: Path, *, managed_only: bool = False) -> Path | None:
+    """通过 Git 指针解析关联工作树所属的主检出，不启动子进程。
+
+    Args:
+        repo_root_path: 已解析的 Git 工作树根目录。
+        managed_only: 仅接受受管目录中由主仓 Git 元数据反向确认的工作树。
+
+    Returns:
+        主检出根目录。当前已是主检出或无法确认归属时返回 None。
+
+    Raises:
+        OSError: 工作树指针读取失败。
+    """
+    git_pointer_path = repo_root_path / ".git"
+    if not git_pointer_path.is_file():
+        return None
+    worktree_git_dir = resolve_git_pointer_directory(git_pointer_path, prefix="gitdir:")
+    if worktree_git_dir is None:
+        return None
+    commondir_path = worktree_git_dir / "commondir"
+    if not commondir_path.is_file():
+        return None
+    common_git_dir = resolve_git_pointer_directory(commondir_path)
+    if common_git_dir is None or common_git_dir.name != ".git":
+        return None
+    if managed_only:
+        if worktree_git_dir.parent != common_git_dir / "worktrees":
+            return None
+        if resolve_git_pointer_directory(worktree_git_dir / "gitdir") != git_pointer_path:
+            return None
+        containers = (DEFAULT_WORKTREE_DIR_NAME, LEGACY_WORKTREE_DIR_NAME)
+        if not any(
+            repo_root_path.is_relative_to(common_git_dir.parent / name) for name in containers
+        ):
+            return None
+    return common_git_dir.parent
+
+
 def resolve_repository_state_path(
     repository_root_path: Path,
     current_relative_path: Path,
@@ -76,6 +114,7 @@ __all__ = [
     "LEGACY_REPOSITORY_STATE_DIR_NAME",
     "LEGACY_WORKTREE_DIR_NAME",
     "resolve_git_pointer_directory",
+    "resolve_main_checkout_root",
     "resolve_managed_worktree_root",
     "resolve_repository_state_path",
 ]

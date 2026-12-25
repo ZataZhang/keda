@@ -27,7 +27,8 @@
 | `just copy <new-dir>` | 派生新项目；随机分配三个互不重叠的端口避免多副本端口冲突，并根据新项目名自动生成独立 PostgreSQL 数据库 |
 | `just worktree <branch>` | 仅能从 Git primary worktree 创建；自动分配端口；`.env.local` 声明了 PostgreSQL/MySQL `DATABASE_URL` 时创建专用空库并执行迁移（否则跳过），开发与 E2E 共用该 Worktree 的数据库；CI/AI/非交互环境默认跳过子 shell（也可显式传 `enter_shell=false`） |
 | `just worktree -o <worktree-name>` | 打开已有 worktree；名称接受分支全名、分支最后一段、PRD slug、PRD 文件名（可带 `.md`）与 `tasks/pending/....md` 路径，歧义时报错列候选、未命中时列可用 worktree |
-| `just test` | 运行本地测试 |
+| `just test-core` | 迭代时跑快速回归，不写通过标记 |
+| `just test` | 本地交付时运行 lint、核心名单和本次改动的测试文件，完整增量由 CI 执行 |
 | `just view [路径]` | 打开本机只读文件与改动查看器；可查看改动、暂存文件或交给系统默认应用打开，详见[查看器指南](../guides/file-viewer.md) |
 | `just bench-test` | 验证 warm / after-edit 场景的 `just test` 是否满足 30 秒预算 |
 | `uv run mkdocs build` | 验证文档站点 |
@@ -124,9 +125,8 @@ CI 只是异步门禁，不要守着它等。三条约定：
 
 仓库根目录下的 `just` 入口被拆分为两层，分别由模板上游和派生项目自己拥有：
 
-- 五条测试命令由模板的 `justfile.shared` 和 `scripts/shared/testing/` 维护。同步时保留项目自己的 pytest 参数、测试名单与预算，避免在根 `justfile` 重复定义同名命令。
-- `just test-changed` 按改动选取测试，文件名映射属于启发式匹配。无匹配时回退本项目核心名单，未生成名单且没有选中测试时只提示，不代表测试通过。
-- `just test-core-refresh` 会运行项目默认测试集并生成 `tests/core_set.txt` 和 `.test_durations.json`，可先用 `--dry-run` 预览。`just test-tier-report` 依赖这份耗时基线。刷新不会自动改变 `just test` 的默认范围。
+- 共享测试命令（`just test`、`just test-changed`、`just test-budget`、`just test-debt`）由模板的 `justfile.shared` 和 `scripts/shared/testing/` 维护。同步时保留项目自己的 pytest 参数与预算，避免在根 `justfile` 重复定义同名命令。
+- `just test-changed` 与远程 CI 共用 `test_tiers.py` 的 AST 反向依赖选集内核（无预算截断、不回退固定核心名单、不写提交标记）；明确免测时提示并退出 0，未知影响时提示 `just test all` 并退出 2。
 - `just test-debt` 分析重复和耗时。`just test-budget [junit]` 可读取已有 JUnit，省略路径会先运行测试。
 - 默认未配置 `test-budget.json` 时，本地只显示 JUnit 实测值。显式指定预算文件或启用 `--enforce-seconds` 时仍要求文件有效。定向补跑、名单刷新和预算采集沿用项目的 `JUST_FULL_TEST_FLAGS`，避免增量插件再次过滤选集。
 - `justfile.shared`：模板上游维护的共享 recipe 集合，由 `just sync-template` 同步。所有项目无关的脚手架命令（`sync`、`lint`、`test`、`docs-serve`、`clean`、`release`、`check`、`codex-notify`、`staged_changes`、`worktree`、`implement`、`sync-template`、`e2e`、`e2e-install`、`export-env-encrypted` 以及内部 `_check-completion`）都在这里。**不要手改这个文件**——改了下次 `just sync-template` 会提示覆盖。
@@ -277,13 +277,13 @@ uv run pre-commit run --show-diff-on-failure
 
 - `just lint --full`：先把未跟踪且未被 `.gitignore` 排除的文件传给 `uv run pre-commit run --files`，再运行 `uv run pre-commit run --all-files --show-diff-on-failure`，通过后写入 `.last_linted_commit`；manual 重复检测 hooks 不属于该模式。`--all-files` 只覆盖 Git 已知文件，不能替代前一趟；若 autofix 改写新文件，检查改动后重跑。
 - `just lint --reuse`：显式运行 manual 重复检测 hooks：`jscpd`、`pylint-duplicate-code`，并补跑 `check-architecture`、`check-guidelines-consistency`、`check-max-file-lines`。
-- `just lint --repo`：本地交付前总入口，串行执行 `just lint --full`、`just lint --reuse`、`just test`、`uv run mkdocs build --strict`，并在最后重新确认 full lint/test 标记。
+- `just lint --repo`：完整仓库检查入口，串行执行 `just lint --full`、`just lint --reuse`、`just test`、`uv run mkdocs build --strict`，并在最后重新确认 full lint/test 标记。
 
 推荐顺序：
 
 1. 本地迭代和提交前频繁运行 `just lint`。
 2. 修改复用边界、架构规则、AI 规范入口或疑似重复逻辑时运行 `just lint --reuse`。
-3. 交付、PRD 归档或合并前运行 `just lint --repo`；如果时间受限，至少运行 `just lint --full` 和相关测试。
+3. 普通本地交付运行 `just test` 和相关专项验证。PRD 归档、合并前或明确要求完整仓库检查时运行 `just lint --repo`。
 
 ## AI Adapter Sync
 

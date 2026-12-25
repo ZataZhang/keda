@@ -16,6 +16,7 @@ from backend.core.shared.models.workflow import (
     WorkflowDefinition,
     WorkflowRun,
     WorkflowRunState,
+    matches_delivery_definition,
 )
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
 from backend.core.use_cases.delivery_continuation import (
@@ -48,6 +49,237 @@ class _DeliveryScope:
 
 
 _active_delivery: ContextVar[_DeliveryScope | None] = ContextVar("active_delivery", default=None)
+_active_graph_run_id: ContextVar[str | None] = ContextVar("active_graph_run_id", default=None)
+
+
+def active_workflow_run_id() -> str | None:
+    """返回当前正在执行的子图运行 ID，供节点读取同运行内已持久化输出。"""
+    return _active_graph_run_id.get()
+
+
+def _find_latest_execution_outputs(
+    predicate: Callable[[object], bool],
+    *,
+    run_id: str | None = None,
+) -> dict[str, object]:
+    """按逆序扫描指定运行的历史激活，返回首个满足条件的节点输出字典。"""
+    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+
+    target_run_id = run_id or _active_graph_run_id.get()
+    if not target_run_id:
+        return {}
+    store = create_workflow_run_store()
+    for step in reversed(store.list_executions(target_run_id)):
+        if step.outputs and predicate(step):
+            return dict(step.outputs)
+    return {}
+
+
+def read_latest_node_outputs(
+    node_id: str,
+    *,
+    run_id: str | None = None,
+) -> dict[str, object]:
+    """从工作流存储读取指定节点最近一次已完成激活的持久化输出字典。"""
+    return _find_latest_execution_outputs(
+        lambda step: getattr(step, "node_id", None) == node_id, run_id=run_id
+    )
+
+
+def read_latest_retry_outputs(*, run_id: str | None = None) -> dict[str, object]:
+    """从当前运行历史读取最近一次退回重试节点的持久化失败摘要与类型。"""
+    return _find_latest_execution_outputs(
+        lambda step: (
+            getattr(step, "result", None) in {"retry", "no_output"}
+            and (
+                "recovery_failure_summary" in getattr(step, "outputs", {})
+                or "failure_type" in getattr(step, "outputs", {})
+            )
+        ),
+        run_id=run_id,
+    )
+
+
+def serialize_verdict_outputs(verdict: object | None) -> dict[str, object]:
+    """把独立复验结论序列化为工作流节点持久化输出字段（commit 与 publication 共用）。"""
+    if verdict is None:
+        return {"verdict_present": False}
+    return {
+        "verdict_present": True,
+        "verdict_risk": getattr(verdict, "risk", ""),
+        "verdict_findings": getattr(verdict, "findings", ""),
+        "verdict_marker_found": bool(getattr(verdict, "marker_found", True)),
+        "verdict_agent": getattr(verdict, "agent", ""),
+        "verdict_input_sha": getattr(verdict, "verifier_input_sha", None),
+        "verdict_run_id": getattr(verdict, "verifier_run_id", None),
+    }
+
+
+def deserialize_verdict_outputs(outputs: dict[str, object]) -> object | None:
+    """从工作流节点持久化输出字典重建独立复验结论。"""
+    from backend.core.use_cases.agent_runner_verdict import ValidationVerdict
+
+    if not outputs.get("verdict_present") and "risk" not in outputs:
+        return None
+    risk = outputs.get("verdict_risk") or outputs.get("risk")
+    if not isinstance(risk, str) or risk not in {"green", "yellow", "red"}:
+        return None
+    return ValidationVerdict(
+        risk=risk,
+        findings=str(outputs.get("verdict_findings") or ""),
+        marker_found=bool(outputs.get("verdict_marker_found", True)),
+        agent=str(outputs.get("verdict_agent") or ""),
+        verifier_input_sha=(
+            str(outputs["verdict_input_sha"])
+            if isinstance(outputs.get("verdict_input_sha"), str)
+            else None
+        ),
+        verifier_run_id=(
+            str(outputs["verdict_run_id"])
+            if isinstance(outputs.get("verdict_run_id"), str)
+            else None
+        ),
+    )
+
+
+def _find_latest_commit_stage_run(
+    store: object,
+    *,
+    repository_id: str,
+    issue_number: int,
+) -> tuple[WorkflowRun | None, str | None]:
+    """查找本轮交付关联的最近一次 ``commit-stages`` 子图及其父运行 ID。"""
+    scope = _active_delivery.get()
+    parent_run_id = scope.run_id if scope and scope.is_delivery else None
+    if parent_run_id is None and hasattr(store, "latest_issue_workflow"):
+        latest = store.latest_issue_workflow(repository_id, issue_number)
+        if latest is not None and latest.workflow_id == "delivery":
+            parent_run_id = latest.run_id
+    if not hasattr(store, "list_runs"):
+        return None, parent_run_id
+    commit_runs = store.list_runs(
+        repository_id=repository_id,
+        workflow_id="commit-stages",
+        limit=50,
+    )
+    for run in commit_runs:
+        if parent_run_id is not None:
+            if run.trigger_inputs.get("parent_run_id") == parent_run_id:
+                return run, parent_run_id
+        elif run.trigger_inputs.get("issue_number") == issue_number:
+            return run, parent_run_id
+    return None, parent_run_id
+
+
+def read_latest_commit_verdict(
+    *,
+    repository_id: str,
+    issue_number: int,
+) -> object | None:
+    """从最近一次关联的 commit-stages 节点输出重建独立 verifier 结论。"""
+    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+
+    store = create_workflow_run_store()
+    matched, _parent_run_id = _find_latest_commit_stage_run(
+        store, repository_id=repository_id, issue_number=issue_number
+    )
+    if matched is None:
+        return None
+    outputs = read_latest_node_outputs("verifier", run_id=matched.run_id)
+    return deserialize_verdict_outputs(outputs)
+
+
+@dataclass(frozen=True)
+class DeliveryRecoveryBudget:
+    """从持久工作流节点记录汇总的交付恢复预算（跨阶段与重启不重置）。"""
+
+    used_attempts: int
+    max_attempts: int
+    publication_repairs_used: int = 0
+
+    def remaining_for_publication(self, stage_cap: int) -> int:
+        """返回发布阶段当前仍可执行的定向修复次数。"""
+        remaining_total = max(0, self.max_attempts - self.used_attempts)
+        remaining_stage = max(0, max(0, stage_cap) - self.publication_repairs_used)
+        return min(remaining_total, remaining_stage)
+
+
+def _extract_commit_stage_budget(
+    executions: tuple[object, ...] | list[object],
+) -> tuple[int, int | None]:
+    """从 commit-stages 节点历史提取已用修复次数与冻结上限。"""
+    used = 0
+    frozen_max: int | None = None
+    for step in reversed(executions):
+        outputs = getattr(step, "outputs", {}) or {}
+        if type(outputs.get("recovery_attempts_used")) is int:
+            used = max(used, int(outputs["recovery_attempts_used"]))
+        if frozen_max is None and type(outputs.get("max_recovery_attempts")) is int:
+            frozen_max = int(outputs["max_recovery_attempts"])
+        inputs = getattr(step, "inputs", {}) or {}
+        if type(inputs.get("recovery_attempt")) is int:
+            used = max(used, int(inputs["recovery_attempt"]))
+        if frozen_max is None and type(inputs.get("max_recovery_attempts")) is int:
+            frozen_max = int(inputs["max_recovery_attempts"])
+    return used, frozen_max
+
+
+def resolve_delivery_recovery_budget(
+    *,
+    repository_id: str,
+    issue_number: int,
+    default_max_attempts: int,
+) -> DeliveryRecoveryBudget:
+    """从持久工作流存储汇总本轮交付的恢复预算，而非依赖进程内内存字段。
+
+    优先按当前活动的 ``delivery`` 主运行（``parent_run_id``）关联同一轮的
+    ``commit-stages`` 与 ``publication`` 子图；进程重启或独立恢复发布时，
+    按同仓库、同工单最近一次 ``commit-stages`` 节点输出与后续 ``publication``
+    的 ``repair`` 节点记录对账，确保重启不重置额度。
+    """
+    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+
+    store = create_workflow_run_store()
+    commit_used = 0
+    frozen_max: int | None = None
+    commit_created_at: str | None = None
+    matched_commit, parent_run_id = _find_latest_commit_stage_run(
+        store, repository_id=repository_id, issue_number=issue_number
+    )
+    if matched_commit is not None:
+        commit_created_at = matched_commit.created_at
+        commit_used, frozen_max = _extract_commit_stage_budget(
+            list(store.list_executions(matched_commit.run_id))
+        )
+
+    publication_repairs = 0
+    if hasattr(store, "list_runs"):
+        publication_runs = store.list_runs(
+            repository_id=repository_id,
+            workflow_id="publication",
+            limit=50,
+        )
+        for run in publication_runs:
+            run_parent = run.trigger_inputs.get("parent_run_id")
+            run_issue = run.trigger_inputs.get("issue_number")
+            if parent_run_id is not None:
+                if run_parent != parent_run_id:
+                    continue
+            else:
+                if run_issue != issue_number:
+                    continue
+                if commit_created_at is not None and run.created_at < commit_created_at:
+                    continue
+            publication_repairs += sum(
+                1 for step in store.list_executions(run.run_id) if step.node_id == "repair"
+            )
+
+    effective_max = max(0, default_max_attempts if frozen_max is None else frozen_max)
+    return DeliveryRecoveryBudget(
+        used_attempts=max(0, commit_used + publication_repairs),
+        max_attempts=effective_max,
+        publication_repairs_used=max(0, publication_repairs),
+    )
 
 
 def checkpoint_verifier() -> None:
@@ -101,6 +333,7 @@ _STAGE_PARAMETERS = {
     ("commit-stages", "delivery.implement"): {"recovery_instructions": _INSTRUCTIONS},
     ("commit-stages", "delivery.check"): {"empty_prd_attempts": TypeAdapter(NonNegativeInt)},
     ("commit-stages", "delivery.verifier"): {"stalled_after": TypeAdapter(PositiveInt)},
+    ("publication", "delivery.final_verify"): {"max_repair_attempts": TypeAdapter(NonNegativeInt)},
     ("diagnosis", "delivery.diagnose"): {"instructions": _INSTRUCTIONS},
 }
 DeliveryOperation = Callable[..., str | AgentCommitResult]
@@ -148,6 +381,7 @@ class BoundDeliverySteps:
                 scope.checkpoint_verifier = (
                     context.checkpoint_verifier if context.node.id == "verifier" else None
                 )
+            run_token = _active_graph_run_id.set(context.run.run_id)
             try:
                 with capture_delivery_outputs(outputs):
                     outcome = operation(**context.node.parameters)
@@ -155,6 +389,8 @@ class BoundDeliverySteps:
                 if is_unknown_workflow_write(exc):
                     raise WorkflowOutcomeUnknownError(str(exc)) from exc
                 raise
+            finally:
+                _active_graph_run_id.reset(run_token)
             if isinstance(outcome, AgentCommitResult):
                 self.result = outcome
                 outcome = "closed" if outcome.issue_closed_without_changes else "verified"
@@ -191,7 +427,8 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
             description=node.name,
             recovery="reconcile_owned_worktree",
             outputs={
-                key: key for key in ("passed", "retry", "verified", "closed", "reuse", "failed")
+                key: key
+                for key in ("passed", "retry", "repair", "verified", "closed", "reuse", "failed")
             },
         )
         for node in graph.nodes
@@ -386,11 +623,11 @@ def execute_bound_graph(
     if isinstance(request, DeliveryTarget) and request.continuation:
         run = request.continuation.root
         reconnect = request.reconnect
-        if not reconnect or parent or run.frozen_definition != with_workflow_revision(graph):
+        if not reconnect or parent or not matches_delivery_definition(run.frozen_definition, graph):
             raise WorkflowOutcomeUnknownError("主工作流定义不匹配，暂停接续。")
     elif isinstance(request, DeliveryTarget) and request.rework:
         run = request.rework
-        if parent or run.frozen_definition != with_workflow_revision(graph):
+        if parent or not matches_delivery_definition(run.frozen_definition, graph):
             raise WorkflowOutcomeUnknownError("原交付工作流定义已变化，停止返工。")
 
         def reconnect() -> None:
@@ -403,7 +640,7 @@ def execute_bound_graph(
             not run
             or not parent
             or graph.id != "commit-stages"
-            or run.frozen_definition != with_workflow_revision(graph)
+            or not matches_delivery_definition(run.frozen_definition, graph)
             or run.trigger_inputs.get("parent_run_id") != parent.run_id
             or run.trigger_inputs.get("parent_execution_id") != parent.execution_id
         ):

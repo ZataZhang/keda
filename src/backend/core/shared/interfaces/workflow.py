@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from backend.core.shared.models.workflow import (
@@ -147,7 +148,15 @@ class IWorkflowRunStore(ABC):
 
     @abstractmethod
     def claim_run(self, run_id: str) -> bool:
-        """以同机进程身份取得运行调度权，回收已退出进程留下的认领。"""
+        """以唯一执行令牌取得运行调度权，回收已退出进程留下的认领。"""
+
+    def claim_version(self, run_id: str) -> int:
+        """返回当前认领的单调版本；旧存储以版本 1 兼容。"""
+        return 1
+
+    @abstractmethod
+    def cancel_run(self, run_id: str, *, reason: str) -> WorkflowRun:
+        """按人工决定取消自动续跑并阻止旧执行者提交。"""
 
     @abstractmethod
     def release_run(self, run_id: str) -> None:
@@ -193,6 +202,21 @@ class IWorkflowRunStore(ABC):
         """严格记录一次真实能力调用开始及实际配置。"""
 
     @abstractmethod
+    def guard_operation_start(
+        self, execution_id: str, ownership_version: int
+    ) -> AbstractContextManager[None]:
+        """核对认领与节点状态，直到写入进程启动前阻止并发接管。"""
+
+    @abstractmethod
+    def record_operation_intent(
+        self,
+        execution_id: str,
+        attempt_id: str,
+        checkpoint: dict[str, object],
+    ) -> None:
+        """在外部副作用前保存稳定操作身份、尝试与确认基线。"""
+
+    @abstractmethod
     def finish_attempt(
         self,
         attempt_id: str,
@@ -219,6 +243,8 @@ class IWorkflowRunStore(ABC):
         run_state: WorkflowRunState,
         current_commit: str | None = None,
         attempt_id: str | None = None,
+        *,
+        attempt_error: str | None = None,
     ) -> Sequence[WorkflowNodeExecution]:
         """原子结束当前激活、调用尝试、后续待办和最新提交身份。"""
 
@@ -230,9 +256,15 @@ class IWorkflowRunStore(ABC):
 
     @abstractmethod
     def mark_needs_reconciliation(
-        self, execution_id: str, reason: str, attempt_id: str | None = None
+        self,
+        execution_id: str,
+        reason: str,
+        attempt_id: str | None = None,
+        outputs: dict[str, object] | None = None,
+        *,
+        checkpoint: dict[str, object] | None = None,
     ) -> None:
-        """原子记录未知节点结果与关联尝试，等待显式对账。"""
+        """原子记录未知节点结果、可选输出快照与关联尝试，等待显式对账。"""
 
 
 __all__ = ["IWorkflowDefinitionRepository", "IWorkflowRunStore"]

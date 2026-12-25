@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, ReviewEventMarker
 from backend.core.use_cases.agent_runner_merge_authorization import can_auto_merge_issue
@@ -177,6 +178,10 @@ def transition_issue_workflow_state(
         (是否成功, 最终 labels 列表)。成功时返回更新后的 labels。
     """
     issue = github_client.get_issue(issue_number)
+    if is_human_controlled(issue.labels):
+        from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+
+        raise ClaimLeaseLost(f"Issue #{issue_number} 已由人工接管，停止状态写回。")
     human_review_required = target_label == config.labels.review and issue_requires_human_review(
         issue, config
     )
@@ -214,7 +219,11 @@ def synchronize_human_review_label(
         本次是否新增了人工待办标签。
     """
     current_issue = github_client.get_issue(issue.number)
-    if current_issue.state.upper() != "OPEN" or config.labels.review not in current_issue.labels:
+    if (
+        is_human_controlled(current_issue.labels)
+        or current_issue.state.upper() != "OPEN"
+        or config.labels.review not in current_issue.labels
+    ):
         return False
 
     label_present = config.labels.human_review in current_issue.labels
@@ -287,7 +296,8 @@ def claim_blocked_issue(
 
     before = github_client.get_issue(issue_number)
     if (
-        before.state.upper() != "OPEN"
+        is_human_controlled(before.labels)
+        or before.state.upper() != "OPEN"
         or config.labels.blocked not in before.labels
         or config.labels.running in before.labels
     ):

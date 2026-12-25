@@ -20,11 +20,14 @@ from backend.core.use_cases import (
     run_verifier_agent,
 )
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
+from backend.core.use_cases.agent_invocation_tracing import InvocationStartRequest, start_invocation
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
     save_agent_session_record,
 )
 from backend.core.use_cases.delivery_continuation import interrupted_delivery
+from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+from backend.core.use_cases.issue_workspace import bind_issue_workspace
 from backend.core.use_cases.run_agent_repositories_once import process_resumable_workflows
 from backend.core.use_cases.workflow_bound_steps import (
     DeliveryTarget,
@@ -96,10 +99,44 @@ def interrupt_commit(
         raise PowerLoss()
 
     def submit():
+        recovery = 0
+
+        def implement(**kwargs):
+            if phase == "fix" and not recovery:
+                save_agent_session_record(
+                    request.worktree_path,
+                    agent_name="codex",
+                    session_id="previous-activation",
+                    scope=AgentSessionScope(42),
+                )
+                return "passed"
+            start_invocation(
+                InvocationStartRequest(
+                    agent_name="codex",
+                    phase="fix" if recovery else "implementation",
+                    profile="run",
+                    attempt_number=recovery + 1,
+                )
+            )
+            stop()
+
+        def commit():
+            record_delivery_outputs(commit_sha="b" * 40)
+            return "passed"
+
+        def verifier(**kwargs):
+            nonlocal recovery
+            recovery += 1
+            return "retry"
+
         stages = dict.fromkeys(
-            ("prepare", "implement", "check", "prd", "evidence", "commit", "verifier"), passed
+            ("prepare", "implement", "check", "prd", "evidence", "commit", "verifier", "repair"),
+            passed,
         )
-        stages[phase] = stop
+        if phase in {"fix", "fresh"}:
+            stages.update(implement=implement, commit=commit, verifier=verifier)
+        else:
+            stages[phase] = stop
         run_bound_steps(
             "commit",
             stages,
@@ -108,9 +145,11 @@ def interrupt_commit(
                 "reexecute_evidence": request.config.validation.reexecute_commands,
                 "independent_review": True,
                 "publish_stage": "normal",
-                "recovery_attempt": 0,
+                "recovery_attempt": recovery,
                 "max_recovery_attempts": 5,
-                "commit_sha": request.before_sha if node == "verifier" else None,
+                "commit_sha": ("b" * 40 if phase == "fix" else request.before_sha)
+                if node == "verifier"
+                else None,
             },
         )
         pytest.fail("断电不应返回")
@@ -235,7 +274,8 @@ def test_unknown_commit_is_held(delivery):
     assert all(run.state == "needs_reconciliation" for run in store.list_runs())
 
 
-def test_rework_keeps_failed_activation(delivery):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_rework_keeps_failed_activation(delivery, legacy):
     """失败以后明确返工，在原运行追加激活并保留失败证据。"""
     from dataclasses import replace
 
@@ -254,6 +294,23 @@ def test_rework_keeps_failed_activation(delivery):
         run_bound_steps("delivery", {**operations, "implement": fail}, request=target)
     previous = failed_delivery_for_rework(target)
     assert previous
+    if legacy:
+        import hashlib
+        import json
+        import sqlite3
+        from contextlib import closing
+
+        # 模拟升级前未写入 run_budget 的旧交付图，保留原始摘要与原失败节点。
+        old = previous.frozen_definition.model_dump(mode="json", exclude={"run_budget", "revision"})
+        raw = json.dumps(old, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        old["revision"] = hashlib.sha256(raw.encode()).hexdigest()
+        with closing(sqlite3.connect(request.worktree_path / "history.db")) as db, db:
+            db.execute(
+                "UPDATE workflow_runs SET revision=?, frozen_definition_json=? WHERE run_id=?",
+                (old["revision"], json.dumps(old), previous.run_id),
+            )
+        previous = failed_delivery_for_rework(target)
+        assert previous and previous.revision == old["revision"]
     history = store.list_executions(previous.run_id)
     run_bound_steps("delivery", operations, request=replace(target, rework=previous))
     assert len(store.list_runs()) == 1
@@ -266,17 +323,15 @@ def test_rework_keeps_failed_activation(delivery):
     ]
 
 
-def _exit_in_check(path):
+def _exit_in_stage(path, phase):
     with pytest.MonkeyPatch.context() as patch:
         _, request = setup_delivery(path, patch)
-        interrupt_commit(request, "check", terminate=True)
+        interrupt_commit(request, phase, terminate=True)
 
 
-def test_dead_process_claim_is_recovered(delivery):
-    """进程直接退出，跳过 finally，下一次扫描能够回收两层运行认领。"""
-    store, request = delivery
+def _interrupt_process(request, phase):
     worker = multiprocessing.get_context("spawn").Process(
-        target=_exit_in_check, args=(request.worktree_path,)
+        target=_exit_in_stage, args=(request.worktree_path, phase)
     )
     worker.start()
     worker.join(timeout=30)
@@ -284,6 +339,12 @@ def test_dead_process_claim_is_recovered(delivery):
         worker.kill()
         worker.join()
     assert worker.exitcode == 27
+
+
+def test_dead_process_claim_is_recovered(delivery):
+    """进程直接退出，跳过 finally，下一次扫描能够回收两层运行认领。"""
+    store, request = delivery
+    _interrupt_process(request, "check")
     root = store.latest_issue_workflow("repo", 42)
     assert root.state == "running"
     assert not scan(request)
@@ -307,3 +368,131 @@ def test_live_claim_blocks_recovery(delivery):
         assert store.get_run(root.run_id) == root
     finally:
         store.release_run(root.run_id)
+
+
+@pytest.mark.parametrize("phase", ["fresh", "fix"])
+def test_missing_current_session_continues_original_node(delivery, monkeypatch, phase):
+    """首次实现未落会话、验证退回后只有旧会话，都应复用原图而不续错对话。"""
+    store, request = delivery
+    path = request.worktree_path
+    bind_issue_workspace(path, request.issue, path, branch=request.expected_branch)
+    (path / "unfinished.py").write_text("retained", encoding="utf-8")
+    _interrupt_process(request, phase)
+    assert not scan(request)
+    root = store.latest_issue_workflow("repo", 42)
+    resume = interrupted_delivery(store, root)
+    assert resume and resume.step.node_id == "implement"
+    head = ("b" if phase == "fix" else "a") * 40
+    command = ("git", "rev-parse", "HEAD")
+    request.process_runner.responses[command] = CommandResult(command, 0, head, "")
+    original = loop.bind_commit_steps
+
+    def bind(resumed):
+        assert resumed.before_sha == "a" * 40
+        assert resumed.resume_session_id is None
+        stages, inputs = original(resumed)
+        stages["check"] = lambda **kw: AgentCommitResult([], [])
+        return stages, inputs
+
+    monkeypatch.setattr(loop, "bind_commit_steps", bind)
+    monkeypatch.setattr(loop, "wait_before_recovery_attempt", lambda *a, **kw: None)
+    monkeypatch.setattr(handlers, "_publish_delivery", lambda *a, **kw: "passed")
+    assert dispatch(request) == "codex"
+    calls = [call for call in request.process_runner.calls if call[0] == "codex"]
+    assert len(calls) == 1
+    assert "previous-activation" not in calls[0] and "resume" not in calls[0]
+    assert "KC 新会话交接" in calls[0][-1]
+    assert f"HEAD={head[:12]}" in calls[0][-1]
+    assert "进程=unclosed" in calls[0][-1]
+    assert resume.step.inputs["recovery_attempt"] == int(phase == "fix")
+    assert (path / "unfinished.py").read_text(encoding="utf-8") == "retained"
+    assert len(store.list_runs()) == 2
+    assert store.get_run(root.run_id).state == "succeeded"
+    attempts = [
+        a
+        for a in store.list_attempts(resume.child.run_id)
+        if a.execution_id == resume.step.execution_id
+    ]
+    assert [a.state for a in attempts] == ["unknown", "succeeded"]
+    assert sum(e.node_id == "commit" for e in store.list_executions(resume.child.run_id)) == int(
+        phase == "fix"
+    )
+
+
+@pytest.mark.parametrize("phase", ["fix", "fresh"])
+def test_fresh_session_requires_matching_commit_and_bound_workspace(delivery, phase):
+    """没有归属绑定或回退到陈旧基线时，均不能重新认领。"""
+    store, request = delivery
+    if phase == "fix":
+        bind_issue_workspace(
+            request.worktree_path,
+            request.issue,
+            request.worktree_path,
+            branch=request.expected_branch,
+        )
+    interrupt_commit(request, phase)
+    assert not scan(request)
+    with pytest.raises(WorkflowOutcomeUnknownError):
+        dispatch(request)
+    assert not request.github_client.list_issue_comments(42)
+    assert all(run.state == "needs_reconciliation" for run in store.list_runs())
+
+
+def test_wrong_issue_session_does_not_authorize_fresh_start(delivery):
+    """其他工单的会话不能在绑定正确时悄悄降级为重跑。"""
+    store, request = delivery
+    path = request.worktree_path
+    bind_issue_workspace(path, request.issue, path, branch=request.expected_branch)
+    interrupt_commit(request, "fresh")
+    save_agent_session_record(
+        path, agent_name="codex", session_id="foreign", scope=AgentSessionScope(43)
+    )
+    assert not scan(request)
+    with pytest.raises(WorkflowOutcomeUnknownError, match="会话归属"):
+        dispatch(request)
+    assert not request.github_client.list_issue_comments(42)
+    assert all(run.state == "needs_reconciliation" for run in store.list_runs())
+
+
+@pytest.mark.parametrize("change", ["commit", "verifier", "budget"])
+def test_unconfirmed_repair_checkpoint_stays_protected(delivery, monkeypatch, change):
+    """提交与复验记录不一致或剩余预算为零时，不放行到队列。"""
+    store, request = delivery
+    interrupt_commit(request, "fix")
+    assert not scan(request)
+    root = store.latest_issue_workflow("repo", 42)
+    resume = interrupted_delivery(store, root)
+    assert resume
+    read = store.list_executions
+
+    def damaged_history(run_id):
+        steps = list(read(run_id))
+        if run_id == resume.child.run_id:
+            if change == "budget":
+                steps[-1] = steps[-1].model_copy(
+                    update={"inputs": {**steps[-1].inputs, "max_recovery_attempts": 1}}
+                )
+            elif change == "commit":
+                steps[-3] = steps[-3].model_copy(update={"outputs": {}})
+            else:
+                steps[-2] = steps[-2].model_copy(
+                    update={"inputs": {**steps[-2].inputs, "commit_sha": "c" * 40}}
+                )
+        return steps
+
+    monkeypatch.setattr(store, "list_executions", damaged_history)
+    assert interrupted_delivery(store, root) is None
+    assert scan(request) == {42}
+    assert not request.github_client.list_issue_comments(42)
+
+
+def test_changed_delivery_is_not_legacy_compatible():
+    """真实配置变化或未知版本不能借旧版兼容路径接续。"""
+    from backend.core.shared.models.workflow import WorkflowRunBudget, matches_delivery_definition
+    from backend.core.use_cases.workflow_bound_steps import builtin_delivery_definition
+
+    graph = builtin_delivery_definition()
+    budgeted = graph.model_copy(update={"run_budget": WorkflowRunBudget(seconds=60)})
+    assert not matches_delivery_definition(graph, budgeted)
+    assert not matches_delivery_definition(graph.model_copy(update={"revision": "unknown"}), graph)
+    assert not matches_delivery_definition(graph.model_copy(update={"edges": ()}), graph)

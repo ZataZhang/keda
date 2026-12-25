@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 from functools import partial
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.models.agent_runner import (
     RepositoryRunContext,
@@ -76,7 +77,7 @@ class SupervisorCiResume:
             busy = slots.in_flight_issue_numbers()
             if len(busy) >= ceiling:
                 break
-            if issue.number in busy:
+            if is_human_controlled(issue.labels) or issue.number in busy:
                 continue
             try:
                 from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
@@ -144,9 +145,12 @@ class SupervisorCiResume:
             ):
                 return 0
             issue = client.get_issue(number)
-            if issue.state.lower() != "open" or set(issue.labels).intersection(
-                workflow_state_labels(config)
-            ) != {config.labels.supervising}:
+            if (
+                is_human_controlled(issue.labels)
+                or issue.state.lower() != "open"
+                or set(issue.labels).intersection(workflow_state_labels(config))
+                != {config.labels.supervising}
+            ):
                 return 0
             if (
                 parse_latest_event_marker(client.list_issue_comments(number, require_success=True))

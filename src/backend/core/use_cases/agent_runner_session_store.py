@@ -41,7 +41,7 @@ class AgentSessionRecord:
     Attributes:
         agent_name: agent 注册名（记录按 agent 分文件，换人不会串会话）。
         session_id: agent CLI 输出协议或 resume hint 自报的会话 id。
-        issue_number: 记录所属 Issue 编号（审计与排错用；读取侧不依赖它做判定）。
+        issue_number: 记录所属 Issue 编号，恢复时核对任务归属。
         updated_at: 落盘时间（UTC ISO-8601）。
         resume_eligible: 上一条执行链未完成时为 True；完整成功后置 False。
         timeout_resume_count: 该 session 已消耗的超时续跑轮数。
@@ -62,10 +62,12 @@ class AgentSessionScope:
     Attributes:
         issue_number: 记录所属 Issue；缺失时不执行归属校验。
         phase: 记录所属调用阶段；implementation、unspecified 或 None 使用旧版兼容路径。
+        not_before: 中断节点的开始时间，之前保存的会话不属于该次激活。
     """
 
     issue_number: int | None = None
     phase: str | None = None
+    not_before: str | None = None
 
 
 def agent_session_record_path(
@@ -323,6 +325,7 @@ def resolve_resumable_session_id(
     2. 记录存在、可读且明确标记为未完成；旧版缺少执行状态的记录按不可续传处理。
     3. 记录属于这个 Issue：worktree 可能被复用到别的 Issue，续错会话比不续更糟。
     4. 同一 session 的超时续跑预算尚未耗尽；耗尽后后续 recovery 使用新会话。
+    5. 接续中断工作流时，记录的工单、执行器和时间必须与原节点对应。
 
     调用侧包括：**首轮领取**（崩溃对账判定「可续传」后重新入队的那次）、
     **recovery 轮次**（本轮 attempt 死掉后接着聊）与 **pre-PR review** 的 run profile；
@@ -335,6 +338,14 @@ def resolve_resumable_session_id(
     record = _load_scoped_record(worktree_path, agent_name=agent_name, scope=scope)
     if record is None or not record.resume_eligible:
         return None
+    if scope.not_before is not None:
+        if record.issue_number != scope.issue_number or record.agent_name != agent_name:
+            return None
+        try:
+            if datetime.fromisoformat(record.updated_at) < datetime.fromisoformat(scope.not_before):
+                return None
+        except (ValueError, TypeError):
+            return None
     timeout_resume_attempts = max(0, config.runner.timeout_resume_attempts)
     if timeout_resume_attempts and record.timeout_resume_count >= timeout_resume_attempts:
         return None
