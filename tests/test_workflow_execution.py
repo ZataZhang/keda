@@ -1732,3 +1732,43 @@ def test_named_input_uses_current_producer_and_stops_when_missing(tmp_path: Path
     }
     assert "consume" not in missing_nodes
     assert consumed_tokens == ["first-token"]
+
+    from backend.core.use_cases.workflow_bindings import resolve_workflow_bindings
+
+    producer = next(
+        step for step in run_store.list_executions(workflow_run.run_id) if step.node_id == "produce"
+    )
+    first = producer.model_copy(update={"outputs": {"token": None}})
+    named = {"node": "produce", "output": "token"}
+    bindings = {
+        "top": named,
+        "nested": {"values": [named]},
+        "previous": {"source": "previous"},
+        "trigger": {"source": "trigger"},
+    }
+    snapshot = resolve_workflow_bindings(
+        bindings,
+        trigger_inputs={"trigger": None},
+        executions=[first],
+        previous_outputs={"previous": None},
+    )
+    assert snapshot == {
+        "top": None,
+        "nested": {"values": [None]},
+        "previous": None,
+        "trigger": None,
+    }
+    for outputs in ({"token": "newer"}, {}):
+        latest = producer.model_copy(update={"activation_index": 2, "outputs": outputs})
+        assert (
+            resolve_workflow_bindings(
+                bindings,
+                trigger_inputs={"trigger": "new"},
+                executions=[first, latest],
+                previous_outputs={"previous": "new"},
+                saved_inputs=snapshot,
+            )
+            == snapshot
+        )
+    with pytest.raises(ValueError, match="未产生所需输出"):
+        resolve_workflow_bindings({"fresh": named}, trigger_inputs={}, executions=[first, latest])

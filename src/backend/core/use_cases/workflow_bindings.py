@@ -7,6 +7,9 @@ from collections.abc import Mapping, Sequence
 from backend.core.shared.models.workflow import WorkflowNodeExecution, WorkflowNodeState
 
 
+_MISSING = object()
+
+
 def resolve_workflow_bindings(
     bindings: Mapping[str, object],
     *,
@@ -27,24 +30,24 @@ def resolve_workflow_bindings(
     def resolve(
         value: object,
         binding_name: str | None = None,
-        saved_value: object | None = None,
+        saved_value: object = _MISSING,
     ) -> object:
         if isinstance(value, Mapping):
             if value == {"source": "previous"}:
                 # 调度时绑定触发边的输出，执行或重启后只读取该次激活已保存的输入。
-                if saved_value is not None:
+                if saved_value is not _MISSING:
                     return saved_value
                 if not binding_name or not previous_outputs or binding_name not in previous_outputs:
                     raise ValueError(f"当前上游节点未产生所需输出 {binding_name}。")
                 return previous_outputs[binding_name]
             if value == {"source": "trigger"}:
-                if saved_value is not None:
+                if saved_value is not _MISSING:
                     return saved_value
                 if binding_name is not None and binding_name in trigger_inputs:
                     return trigger_inputs[binding_name]
                 return dict(trigger_inputs)
             if set(value) == {"node", "output"}:
-                if saved_value is not None:
+                if saved_value is not _MISSING:
                     return saved_value
                 source_node_id = str(value["node"])
                 output_name = str(value["output"])
@@ -57,7 +60,7 @@ def resolve_workflow_bindings(
                 str(key): resolve(
                     child_value,
                     str(key),
-                    saved_mapping.get(key) if saved_mapping else None,
+                    saved_mapping.get(key, _MISSING),
                 )
                 for key, child_value in value.items()
             }
@@ -67,7 +70,7 @@ def resolve_workflow_bindings(
                 resolve(
                     child_value,
                     binding_name,
-                    saved_items[child_index] if child_index < len(saved_items) else None,
+                    saved_items[child_index] if child_index < len(saved_items) else _MISSING,
                 )
                 for child_index, child_value in enumerate(value)
             ]
@@ -78,7 +81,7 @@ def resolve_workflow_bindings(
         binding_name: resolve(
             binding_value,
             binding_name,
-            saved_mapping.get(binding_name) if binding_name in saved_mapping else None,
+            saved_mapping.get(binding_name, _MISSING),
         )
         for binding_name, binding_value in bindings.items()
     }
