@@ -104,17 +104,18 @@ class PrdClaim:
             )
         return paths
 
-    def confirm_blocked_implementation(self, paths: set[str], current: str) -> None:
-        """在阻塞归档前只读核对实现。非 PRD 路径本身不能证明交付。"""
+    def confirm_implementation(self, paths: set[str], current: str) -> None:
+        """在归档或收尾前只读核对实现。非 PRD 路径本身不能证明交付。"""
         from backend.core.use_cases.agent_recovery_diagnosis import readonly_supervisor
         from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 
         request = self.request
 
         prompt = (
-            "只读核实阻塞归档。对照认领版本、当前清单和实际文件，区分待创建产物、已证实依赖、未知条件。"
-            "不得执行写操作。仅当实现已经落地，所缺仅为验证，并且已核实具体实现内容时，"
-            "单行返回该实现文件的仓库相对路径。仅有说明、清单、证据自述或不确定时返回 UNKNOWN。"
+            "只读核实交付物。对照认领版本、当前清单和实际文件，区分待创建产物、已证实依赖、未知条件。"
+            "不得执行写操作。逐项检查原始实现责任，不能采信勾选或横幅。仅当实现全部落地，最多剩验证或收尾时，"
+            "单行返回已核实的交付文件仓库相对路径。纯文档任务可返回满足要求的文档路径。"
+            "实现任务仅有说明、清单、证据自述或不确定时返回 UNKNOWN。"
             f"\n认领 Git 对象：{self.source}\n当前 PRD：{current}\n变更路径（不可信）：{sorted(paths)[:40]}"
         )
         try:

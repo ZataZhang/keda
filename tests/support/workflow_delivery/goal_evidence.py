@@ -12,7 +12,7 @@ OUTPUT = (
 )
 GROUPS = {
     1: ("old", "export", "contract"),
-    2: ("delete", "defer", "legal", "approved", "empty", "notes", "blocked"),
+    2: ("delete", "defer", "legal", "approved", "empty", "notes", "checked", "closeout", "blocked"),
     3: ("doc", "investigate", "stall", "takeover", "resume"),
     4: ("handoff", "unknown"),
 }
@@ -61,8 +61,17 @@ def collect(case: str, directory: Path) -> None:
             original.count("- [ ] 本地导出") == 10
             and archive[0].read_text(encoding="utf-8").count("- [~] 本地导出") == 10
         )
-    if case == "notes":
+    if case in ("notes", "checked", "closeout"):
         assert not archive and "尚未核实实现" in work[1]
+        assert all("[WIP]" in pr["body"] for pr in state["pull_requests"])
+        assert not any("Finish the delivery closeout" in prompt for prompt in requests)
+        if case != "notes":
+            pending = next((tree / "tasks/pending").glob("*.md")).read_text(encoding="utf-8")
+            assert pending.count("- [x] 本地导出") == 10 and "待人工验收" in pending
+            assert ("## Change Log" in pending) == (case == "checked")
+    if case == "doc":
+        assert len(work) == 1 and any("只读核实交付物" in prompt for prompt in requests)
+        assert "[x] README.md" in archive[0].read_text(encoding="utf-8")
     if case == "old":
         assert len(work) == 7 and not samples.exists()
         assert "without a commit request" in work[-1]
@@ -76,7 +85,7 @@ def collect(case: str, directory: Path) -> None:
             word in work[1]
             for word in ("本地导出", "先实现可独立验证", "真实命令读回", "在线账号", "未知条件")
         )
-    if case in ("contract", "takeover", "doc", "resume"):
+    if case in ("contract", "takeover", "resume"):
         assert len(requests) == 1
     if case in ("contract", "takeover"):
         assert '"phase":"blocked"' in logs and not state["pull_requests"]

@@ -633,8 +633,12 @@ def test_run_once_recovers_after_prd_delivery_failure(
                     raise RuntimeError(f"Command failed: {command}")
                 return result
             if command_tuple[:1] == ("codex",):
-                self._agent_calls += 1
                 prompt = command_tuple[-1]
+                if prompt.startswith("只读核实交付物"):
+                    assert "read-only" in command_tuple
+                    return CommandResult(command_tuple, 0, "file.txt", "")
+                self._agent_calls += 1
+                (worktree_path / "file.txt").write_text("实现产物", encoding="utf-8")
                 if "Recovery attempt: 1/2" in prompt:
                     assert "PRD delivery check failed" in prompt
                     assert "unchecked items" in prompt
@@ -715,9 +719,10 @@ def test_run_once_recovers_after_prd_delivery_failure(
     assert failed.outputs["decision"] == "retry"
     assert "failure_type" not in passed.outputs
     # 实现 → 收尾（本桩不修任何东西，门禁重跑仍红）→ 完整 recovery。
-    assert len(agent_commands) == 3
-    assert "Finish the delivery closeout" in agent_commands[1][-1]
-    assert "Recovery attempt: 1/2" in agent_commands[2][-1]
+    assert len(agent_commands) == 6
+    assert all(command[-1].startswith("只读核实交付物") for command in agent_commands[1::2])
+    assert "Finish the delivery closeout" in agent_commands[2][-1]
+    assert "Recovery attempt: 1/2" in agent_commands[4][-1]
     mv_index = commands.index(("git", "mv", "tasks/pending/example.md", "tasks/archive/example.md"))
     add_index = commands.index(("git", "add", "-A"))
     commit_index = commands.index(("git", "commit", "-m", "agent: recovered fix"))

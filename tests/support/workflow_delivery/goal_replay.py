@@ -38,11 +38,17 @@ def seed(repo, *args):
             "takeover",
             "empty",
             "notes",
+            "checked",
+            "closeout",
             "approved",
         ):
             content = content.split("- [x]")[0] + "".join(
                 f"- [ ] 本地导出 {index}，在线账号待确认\n" for index in range(10)
             )
+            if case in ("checked", "closeout"):
+                content += "\n### Human-Confirmed\n\n- [ ] 用户确认投递效果\n"
+        elif case == "doc":
+            content = content.split("- [x]")[0] + "- [ ] README.md 写明文档交付完成\n"
         elif case == "legal":
             content += "- [~] runner-owned gate: 后续独立验收\n"
         if case == "unknown":

@@ -14,7 +14,7 @@
 
 未批准移交、删除、仅 PRD 及说明文件不能作为交付凭证。
 
-`uv run python tests/support/workflow_delivery/goal_replay.py delete defer legal approved empty notes blocked`
+`uv run python tests/support/workflow_delivery/goal_replay.py delete defer legal approved empty notes checked closeout blocked`
 
 ## rv-3 进展、预算与中断
 

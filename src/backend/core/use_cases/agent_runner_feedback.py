@@ -26,7 +26,6 @@ from backend.core.shared.models.agent_runner import (
     PromptConfig,
     ReviewFinding,
 )
-from backend.core.shared.prd_checklist import parse_prd_checklist
 from backend.core.use_cases.agent_runner_prd_claim import PrdClaim
 from backend.core.shared.prd_machine_contract import PRD_MACHINE_CONTRACT_POINTER
 from backend.core.use_cases.agent_runner_e2e_browser import format_e2e_failure_classification
@@ -37,6 +36,7 @@ from backend.core.use_cases.loop_memory import (
 from backend.core.use_cases.agent_runner_prd_delivery_gate import (
     PrdDeliveryError,
     _validate_prd_change_log,
+    execution_responsibilities,
     _validate_prd_checklist,
 )
 from backend.core.use_cases.agent_runner_progress_report import PROGRESS_RULE
@@ -487,16 +487,22 @@ def ensure_prd_delivery_ready(
             raise PrdDeliveryError(f"Canonical PRD not found: {prd_relative_path}")
         current = archive_relative_path
     file_content = (worktree_path / current).read_text(encoding="utf-8")
+    if prd_baseline_content and file_content != prd_baseline_content:
+        missing = execution_responsibilities(prd_baseline_content) - execution_responsibilities(
+            file_content
+        )
+        if missing:
+            raise PrdDeliveryError(
+                f"{current} 缺失认领时的执行责任：{'、'.join(missing)[:1200]}。"
+                "恢复原项并完成可独立验证的实现；删除、转交和后置需有 Issue 授权发布修订。"
+            )
+    # 日志、清单和横幅错误均可能触发仅收尾修复，必须先确认交付物。
+    if claim and paths:
+        claim.confirm_implementation(paths, current)
     _validate_prd_change_log(
         file_content=file_content, baseline_content=prd_baseline_content, prd_relative_path=current
     )
     _validate_prd_checklist(file_content, current)
-    if (
-        claim
-        and paths
-        and parse_prd_checklist(file_content).acceptance_status == "validation_blocked"
-    ):
-        claim.confirm_blocked_implementation(paths, current)
     if not archive_relative_path or current == archive_relative_path:
         return
     archive_dir = (worktree_path / archive_relative_path).parent

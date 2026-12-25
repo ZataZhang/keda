@@ -12,7 +12,10 @@ with (root / "agent-invocations.jsonl").open("a", encoding="utf-8") as invocatio
     print(json.dumps({"cwd": str(Path.cwd())}), file=invocations)
 with (root / "requests.jsonl").open("a", encoding="utf-8") as log:
     print(json.dumps(prompt, ensure_ascii=False), file=log)
-if prompt.startswith("只读核实阻塞归档"):
+if prompt.startswith("只读核实交付物"):
+    if case == "doc" and "文档交付完成" in Path("README.md").read_text(encoding="utf-8"):
+        print("README.md")
+        sys.exit()
     print(
         "export.py" if Path("export.py").exists() and (root / "sample.json").exists() else "UNKNOWN"
     )
@@ -100,7 +103,14 @@ if case in ("export", "old", "handoff", "contract", "stall", "investigate"):
             )
         )
         sys.exit()
-if case in ("delete", "defer"):
+if case in ("checked", "closeout"):
+    Path("README.md").write_text("只有说明", encoding="utf-8")
+    content = content.replace("[ ] 本地导出", "[x] 本地导出").replace(
+        "✅ **验收状态**：已验收 — 验收清单已全部完成。", "🧍 **验收状态**：待人工验收。"
+    )
+    if case == "closeout":
+        path.write_text(content, encoding="utf-8")
+elif case in ("delete", "defer"):
     Path("README.md").write_text("仅修改说明", encoding="utf-8")
     content = content.split("- [ ]")[0] if case == "delete" else content.replace("[ ]", "[~]")
 elif case in ("export", "blocked", "handoff", "empty", "notes"):
@@ -115,6 +125,8 @@ elif case in ("export", "blocked", "handoff", "empty", "notes"):
     content += "\n## 13. Decision Log\n### Final Reconciliation\n- Validation blocker: 缺少在线账号\n- Validation follow-up: 管理员授权后复测\n"
 else:
     Path("README.md").write_text("文档交付完成\n", encoding="utf-8")
+    if case == "doc":
+        content = content.replace("[ ] README.md", "[x] README.md")
 if content != path.read_text(encoding="utf-8"):
     path.write_text(
         content
