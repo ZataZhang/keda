@@ -18,6 +18,7 @@ import logging
 import re
 import subprocess
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 
@@ -50,7 +51,10 @@ from backend.core.use_cases.agent_runner_validation import (
     validation_required,
 )
 from backend.core.use_cases.agent_runner_verdict import (
+    FocusedReverificationContext as FocusedReverificationContext,
     ValidationVerdict as ValidationVerdict,
+    VerifierRedVerdictError as VerifierRedVerdictError,
+    VerifierReverifyConstraints as VerifierReverifyConstraints,
     VerifierUnavailableError as VerifierUnavailableError,
     build_verifier_prompt as build_verifier_prompt,
     format_verifier_verdict_marker as format_verifier_verdict_marker,
@@ -77,6 +81,9 @@ from backend.core.use_cases.run_agent_once import (
 )
 
 _logger = logging.getLogger(__name__)
+_active_verifier_session_capture: ContextVar[list[str | None] | None] = ContextVar(
+    "active_verifier_session_capture", default=None
+)
 
 
 @runner_step("verification")
@@ -94,35 +101,9 @@ def run_verifier_agent(
     response_log_path: Path | None = None,
     model_selection: ModelSelection | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    focused_context: FocusedReverificationContext | None = None,
 ) -> ValidationVerdict:
-    """Run the independent verifier agent and return its parsed verdict.
-
-    在 builder 提交点的(干净)worktree、用 ``verifier_agent``（建议不同于 builder）
-    跑 :func:`build_verifier_prompt`,捕获输出并 :func:`parse_verifier_verdict`。
-    解析为 fail-safe:无可解析 verdict 即 ``red``。本函数只负责"跑 + 解析",
-    是否启用、选哪个 agent、red 后如何 repair,由编排层决定。
-
-    Args:
-        config: 应用配置;注册表取自 ``config.agents``,``None`` 时使用内置
-            默认注册表。
-        timeout_seconds: 墙钟上限。
-        inactivity_timeout_seconds: 连续无输出多久判卡死。与墙钟并存,让墙钟
-            能按最慢的真实工作量放宽,同时真卡死仍被及时杀掉。
-        response_log_path: 可选,把原始响应写到这里供事后排查(见
-            :func:`write_verifier_response_log`)。
-        cancel_check: 人工接管取消探针（Issue #278），透传给
-            ``process_runner.run``；探针为真时进程树被终止、本函数把
-            ``InterruptedError`` 转译为 ``VerifierCancelledByHumanError``。
-
-    Returns:
-        ``ValidationVerdict``;verifier 的输出文本作为 ``findings`` 带回。
-
-    Raises:
-        subprocess.TimeoutExpired: verifier 超时被杀。抛出前先把已收到的部分
-            输出落盘,否则这一轮的判定过程完全无从查证。
-        VerifierCancelledByHumanError: 人工接管取消了本次 verifier（部分输出
-            已落盘、无 verdict）。
-    """
+    """Run the independent verifier agent and return its parsed verdict."""
     # 与创建 PR 使用同一目标分支，工作树的分叉起点可能不同。
     comparison_base = (None, None)
     if config is not None:
@@ -132,7 +113,13 @@ def run_verifier_agent(
             )
         except (OSError, subprocess.SubprocessError) as exc:
             _logger.warning("Could not determine PR scope for Issue #%d: %s", issue.number, exc)
-    prompt = build_verifier_prompt(issue, builder_sha, manifest, comparison_base=comparison_base)
+    prompt = build_verifier_prompt(
+        issue,
+        builder_sha,
+        manifest,
+        comparison_base=comparison_base,
+        focused_context=focused_context,
+    )
     try:
         result = run_agent_with_prompt_resilient(
             verifier_agent,
@@ -171,6 +158,9 @@ def run_verifier_agent(
             f"Independent verifier for Issue #{issue.number} was terminated by a "
             "human takeover; no verdict was produced."
         ) from cancelled_error
+    session_capture = _active_verifier_session_capture.get()
+    if session_capture is not None:
+        session_capture.append(result.session_id)
     response_text = extract_agent_response_text(result)
     # 优先展示最终报告，避免工具调用流水占满失败摘要。
     report_start = list(re.finditer(r"(?im)^## Verdict\b[^\n]*\n", response_text))
@@ -291,6 +281,38 @@ def _choose_verifier_agent(
         f"Independent verifier for Issue #{issue.number if issue is not None else '?'} has no "
         f"configured agent distinct from builder {builder_agent!r}."
     )
+
+
+def _reverify_candidate_agents(
+    config: AppConfig,
+    builder_agent: str,
+    primary_agent: str,
+    constraints: VerifierReverifyConstraints,
+) -> tuple[str, ...]:
+    """修复后独立复验的三级候选顺序：异执行器新会话优先，双执行器兜底同执行器新会话。"""
+    repair_agent = constraints.repair_agent
+    pool: list[str] = []
+    for candidate in (
+        primary_agent,
+        *(entry.agent for entry in effective_fallback_candidates(config)),
+        builder_agent,
+    ):
+        if candidate and candidate not in pool:
+            pool.append(candidate)
+
+    tier_one: list[str] = []
+    for candidate in pool:
+        if candidate == repair_agent:
+            continue
+        if constraints.forbid_builder_as_verifier and candidate == builder_agent:
+            continue
+        tier_one.append(candidate)
+
+    ordered = list(tier_one)
+    if repair_agent and repair_agent not in ordered:
+        ordered.append(repair_agent)
+    max_candidates = max(1, config.runner.max_agent_switches + 1)
+    return tuple(ordered[:max_candidates])
 
 
 def _verifier_candidate_agents(
@@ -439,6 +461,7 @@ def run_verifier_gate(
     prd_overrides: Mapping[str, str] | None = None,
     prd_preset_overrides: Mapping[str, str] | None = None,
     repo_id: str | None = None,
+    reverify_constraints: VerifierReverifyConstraints | None = None,
 ) -> ValidationVerdict | None:
     """Pre-PR independent-verifier gate (PR#2 T3 integration).
 
@@ -535,8 +558,20 @@ def run_verifier_gate(
     response_log_path = (
         resolve_issue_evidence_dir(worktree_path, config, issue) / VERIFIER_RESPONSE_FILENAME
     )
-    candidate_agents = _verifier_candidate_agents(config, builder_agent, verifier_agent)
+    if reverify_constraints is not None:
+        candidate_agents = _reverify_candidate_agents(
+            config, builder_agent, verifier_agent, reverify_constraints
+        )
+        if not candidate_agents:
+            if run_handle is not None:
+                run_handle.mark_expired()
+            raise VerifierUnavailableError(
+                f"No eligible independent re-verifier available for Issue #{issue.number}."
+            )
+    else:
+        candidate_agents = _verifier_candidate_agents(config, builder_agent, verifier_agent)
     chosen_agent = verifier_agent
+    chosen_session_id: str | None = None
     verdict: ValidationVerdict | None = None
     tried_agents: list[str] = []
     last_failure: BaseException | None = None
@@ -549,7 +584,25 @@ def run_verifier_gate(
         # 的那份证据。恢复放在 finally:超时被杀时污染最严重，逐个候选取快照则保证
         # 换 agent 重跑时起点干净。
         evidence_snapshot = snapshot_evidence_dir(worktree_path, config, issue)
+        captured_sessions: list[str | None] = []
+        session_token = _active_verifier_session_capture.set(captured_sessions)
         try:
+            run_kwargs: dict[str, object] = {
+                "config": config,
+                "timeout_seconds": config.validation.verifier_timeout_seconds,
+                "inactivity_timeout_seconds": config.validation.verifier_inactivity_timeout_seconds,
+                "response_log_path": response_log_path,
+                # 候选回退换了 agent 就丢弃模型绑定（每个 CLI 模型命名空间不同）。
+                "model_selection": drop_model_selection_for_agent(
+                    candidate_agent, verifier_model_selection
+                ),
+                "cancel_check": run_handle.cancel_check if run_handle is not None else None,
+            }
+            if (
+                reverify_constraints is not None
+                and reverify_constraints.focused_context is not None
+            ):
+                run_kwargs["focused_context"] = reverify_constraints.focused_context
             candidate_verdict = run_verifier_agent(
                 issue,
                 worktree_path,
@@ -557,16 +610,9 @@ def run_verifier_gate(
                 manifest,
                 candidate_agent,
                 process_runner,
-                config=config,
-                timeout_seconds=config.validation.verifier_timeout_seconds,
-                inactivity_timeout_seconds=config.validation.verifier_inactivity_timeout_seconds,
-                response_log_path=response_log_path,
-                # 候选回退换了 agent 就丢弃模型绑定（每个 CLI 模型命名空间不同）。
-                model_selection=drop_model_selection_for_agent(
-                    candidate_agent, verifier_model_selection
-                ),
-                cancel_check=run_handle.cancel_check if run_handle is not None else None,
+                **run_kwargs,
             )
+            candidate_session_id = captured_sessions[-1] if captured_sessions else None
         except subprocess.TimeoutExpired:
             # 超时按运行事故处理:不伪造 verdict、也不换 agent(与原文语义一致)。
             if run_handle is not None:
@@ -624,6 +670,7 @@ def run_verifier_gate(
             )
             continue
         finally:
+            _active_verifier_session_capture.reset(session_token)
             restore_evidence_snapshot(
                 evidence_snapshot,
                 keep_filenames=(VERIFIER_RESPONSE_FILENAME,),
@@ -664,6 +711,7 @@ def run_verifier_gate(
             continue
         verdict = candidate_verdict
         chosen_agent = candidate_agent
+        chosen_session_id = candidate_session_id
         break
 
     if verdict is None:
@@ -738,27 +786,46 @@ def run_verifier_gate(
                 "negative-control edits before accepting a verdict."
             ),
         )
-    if verdict.blocks:
-        raise _reject_unpublished_verdict(
-            run_handle,
-            issue.number,
-            ValidationEvidenceError(
-                _format_verifier_block_message(
-                    verdict=verdict,
-                    verifier_agent=chosen_agent,
-                    issue_number=issue.number,
-                    response_log_path=response_log_path,
-                )
-            ),
-        )
-    if verdict.risk == "yellow":
-        _logger.warning(
-            "Independent verifier returned YELLOW for issue #%d: %s",
-            issue.number,
-            verdict.findings,
-        )
-    return replace(
+    enriched_verdict = replace(
         verdict,
         verifier_input_sha=builder_sha,
         verifier_run_id=run_handle.run_id if run_handle is not None else None,
     )
+    if (
+        reverify_constraints is not None
+        and chosen_session_id
+        and chosen_session_id in reverify_constraints.excluded_session_ids
+    ):
+        raise _reject_unpublished_verdict(
+            run_handle,
+            issue.number,
+            ValidationEvidenceError(
+                "Repair session attempted to self-sign the verification verdict; "
+                "independent re-verification requires a fresh session."
+            ),
+        )
+    if enriched_verdict.blocks:
+        raise _reject_unpublished_verdict(
+            run_handle,
+            issue.number,
+            VerifierRedVerdictError(
+                _format_verifier_block_message(
+                    verdict=enriched_verdict,
+                    verifier_agent=chosen_agent,
+                    issue_number=issue.number,
+                    response_log_path=response_log_path,
+                ),
+                verdict=enriched_verdict,
+                verifier_agent=chosen_agent,
+                commit_sha=builder_sha,
+                response_log_path=response_log_path,
+                verifier_session_id=chosen_session_id,
+            ),
+        )
+    if enriched_verdict.risk == "yellow":
+        _logger.warning(
+            "Independent verifier returned YELLOW for issue #%d: %s",
+            issue.number,
+            enriched_verdict.findings,
+        )
+    return enriched_verdict

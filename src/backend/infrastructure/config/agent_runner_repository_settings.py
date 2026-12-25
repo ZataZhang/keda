@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from backend.core.shared.models import product_identity
-from backend.core.shared.models.repository_paths import resolve_git_pointer_directory
+from backend.core.shared.models.repository_paths import resolve_main_checkout_root
 from backend.core.shared.models.repository_platform import (
     DEFAULT_REPOSITORY_PLATFORM,
     validate_repository_platform,
@@ -243,27 +243,6 @@ def _reject_machine_only_settings(
         )
 
 
-def _main_checkout_root(repo_root_path: Path) -> Path | None:
-    """linked worktree 内返回主检出根目录；主检出或无法判断时返回 ``None``。
-
-    只读 ``.git`` 指针文件与 ``commondir``，不起 git 子进程：daemon 每轮轮询都会
-    重新加载配置，这里需要足够便宜。
-    """
-    git_pointer_path = repo_root_path / ".git"
-    if not git_pointer_path.is_file():
-        return None
-    worktree_git_dir = resolve_git_pointer_directory(git_pointer_path, prefix="gitdir:")
-    if worktree_git_dir is None:
-        return None
-    commondir_path = worktree_git_dir / "commondir"
-    if not commondir_path.is_file():
-        return None
-    common_git_dir = resolve_git_pointer_directory(commondir_path)
-    if common_git_dir is None or common_git_dir.name != ".git":
-        return None
-    return common_git_dir.parent
-
-
 def _find_local_override_path(repo_root_path: Path) -> Path | None:
     """定位个人覆盖文件：先找当前检出，再回落到主检出。
 
@@ -271,7 +250,7 @@ def _find_local_override_path(repo_root_path: Path) -> Path | None:
     让 worktree 内的运行与主检出看到同一份个人配置，而不必复制文件。
     """
     candidate_roots = [repo_root_path]
-    main_checkout_root = _main_checkout_root(repo_root_path)
+    main_checkout_root = resolve_main_checkout_root(repo_root_path)
     if main_checkout_root is not None:
         candidate_roots.append(main_checkout_root)
     for candidate_root in candidate_roots:

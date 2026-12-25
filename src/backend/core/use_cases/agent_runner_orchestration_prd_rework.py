@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.workflow import WorkflowIssueActiveError
 from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
 from backend.core.use_cases.workflow_bound_steps import DeliveryTarget, run_bound_steps
@@ -47,7 +48,8 @@ def process_prd_rework_issues(request: PrdReworkRequest) -> None:
             config.labels.rework_prd,
             limit=request.max_issues,
         )
-        if issue_matches_claim_authors(issue, config, github_client=github_client)
+        if not is_human_controlled(issue.labels)
+        and issue_matches_claim_authors(issue, config, github_client=github_client)
     ]
     for issue in issues:
         _logger.info("Processing PRD rework for Issue #%d: %s", issue.number, issue.title)

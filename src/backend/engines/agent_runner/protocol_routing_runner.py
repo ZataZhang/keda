@@ -24,6 +24,7 @@ from backend.core.shared.interfaces.agent_output_protocol import (
     OutputRelayRequest,
 )
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.shared.models.agent_model_observation import AGENT_MODEL_CONFIG_SNAPSHOT_ATTR
 from backend.core.shared.models.agent_runner import CommandResult
 from backend.core.shared.models.agent_spec import (
     PROMPT_DELIVERY_ARGV_TAIL,
@@ -32,7 +33,6 @@ from backend.core.shared.models.agent_spec import (
 from backend.core.shared.models.agent_stall import AttemptOwnership, StallCancelOutcome
 from backend.infrastructure.agent_stream_usage import attach_agent_observations
 from backend.infrastructure.process_runner import CommandFailedError
-from backend.core.shared.models.agent_model_observation import AGENT_MODEL_CONFIG_SNAPSHOT_ATTR
 
 
 class ProtocolRoutingProcessRunner(IProcessRunner):
@@ -83,6 +83,8 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
         env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        on_spawn: Callable[[int], None] | None = None,
+        session_observer: Callable[[str], None] | None = None,
     ) -> CommandResult:
         # jscpd:ignore-end
         """执行一条命令；非 plain 输出协议交由注册表解析出的实现中继。"""
@@ -105,7 +107,11 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
                 **({"env_overrides": env_overrides} if env_overrides is not None else {}),
                 attempt_key=attempt_key,
                 cancel_check=cancel_check,
+                on_spawn=on_spawn,
+                session_observer=session_observer,
             )
+        if on_spawn is not None:
+            raise ValueError("on_spawn 仅支持 plain 通用命令路径，协议中继不伪造写入进程身份。")
         protocol = self._protocol_registry.resolve(output_protocol)
         started_mono = time.monotonic()
         result = protocol.relay(
@@ -126,6 +132,7 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
                 env_overrides=env_overrides,
                 attempt_key=attempt_key,
                 cancel_check=cancel_check,
+                session_observer=session_observer,
             )
         )
         result = dataclasses.replace(

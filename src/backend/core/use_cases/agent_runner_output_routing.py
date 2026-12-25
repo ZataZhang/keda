@@ -117,16 +117,19 @@ class _OutputRoutedProcessRunner:
         label: str | None = None,
         output_sink: Callable[[str], None] | None = None,
         output_protocol: str | None = None,
+        env_profile: str | None = None,
+        env_allow_extra: Sequence[str] = (),
         env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        on_spawn: Callable[[int], None] | None = None,
     ) -> CommandResult:
         # jscpd:ignore-end
         """Delegate to the wrapped runner, defaulting ``output_sink`` per Issue.
 
         签名与 :class:`IProcessRunner` 逐参数对齐，但只把被包装运行器实际
         声明的关键字参数继续下传；未声明的保持缺省语义（等价于历史行为里
-        根本不存在该参数）。
+        根本不存在该参数）。环境白名单与写入身份回调不可静默降级。
         """
         run_kwargs: dict[str, object] = {
             "cwd": cwd,
@@ -138,14 +141,23 @@ class _OutputRoutedProcessRunner:
             "label": label,
             "output_sink": output_sink if output_sink is not None else self._sink,
             "output_protocol": output_protocol,
+            "env_profile": env_profile,
+            "env_allow_extra": env_allow_extra,
             "env_overrides": env_overrides,
             "attempt_key": attempt_key,
             "cancel_check": cancel_check,
+            "on_spawn": on_spawn,
         }
         if self._accepted_params:
             run_kwargs = {
                 name: value for name, value in run_kwargs.items() if name in self._accepted_params
             }
+        if env_profile is not None and "env_profile" not in run_kwargs:
+            raise ValueError("底层进程执行器不支持 env_profile，无法执行环境白名单。")
+        if env_allow_extra and "env_allow_extra" not in run_kwargs:
+            raise ValueError("底层进程执行器不支持 env_allow_extra，无法执行环境白名单。")
+        if on_spawn is not None and "on_spawn" not in run_kwargs:
+            raise ValueError("底层进程执行器不支持 on_spawn，无法持久化写入进程身份。")
         raise_if_agent_daemon_stopping()
         try:
             command_result = self._wrapped.run(command, **run_kwargs)

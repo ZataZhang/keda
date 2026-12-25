@@ -27,19 +27,19 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.interfaces.output_timestamps import (
     TimestampedStreamFormatter as TimestampedStreamFormatter,
-    format_timestamped_line,
 )
+from backend.core.shared.interfaces.output_timestamps import format_timestamped_line
 from backend.core.shared.models import product_identity
-from backend.core.shared.models.agent_stall import AttemptOwnership, StallCancelOutcome
 from backend.core.shared.models.agent_runner_execution import CommandResult as CommandResult
+from backend.core.shared.models.agent_stall import AttemptOwnership, StallCancelOutcome
 from backend.infrastructure.agent_model_config_snapshot import observe_process_model_config
-from backend.infrastructure.agent_usage_runtime import custom_usage_active
 from backend.infrastructure.agent_stream_usage import (
     StreamUsageCollector,
     _attach_stream_observations,
     parse_reported_model_from_plain_stdout,
     parse_usage_from_plain_stdout,
 )
+from backend.infrastructure.agent_usage_runtime import custom_usage_active
 from backend.infrastructure.attempt_process_registry import (
     probe_attempt_ownership,
     register_live_attempt,
@@ -49,9 +49,9 @@ from backend.infrastructure.attempt_process_registry import (
 )
 from backend.infrastructure.child_env import (
     build_e2e_child_env,
-    memory_worker_child_environment_active,
     build_sanitized_child_env,
     build_workflow_child_env,
+    memory_worker_child_environment_active,
     merge_child_env_overrides,
 )
 from backend.infrastructure.logging.logger import logger
@@ -59,7 +59,9 @@ from backend.infrastructure.posix_shell import with_platform_posix_shell
 from backend.infrastructure.process_identity import process_start_time
 from backend.infrastructure.process_runner_streams import (
     ClaudeStreamRenderer as ClaudeStreamRenderer,
-    _run_pty_stream as _run_pty_stream,
+)
+from backend.infrastructure.process_runner_streams import _run_pty_stream as _run_pty_stream
+from backend.infrastructure.process_runner_streams import (
     run_filtered_claude_stream as run_filtered_claude_stream,
 )
 
@@ -318,6 +320,8 @@ class SubprocessRunner:
         env_overrides: Mapping[str, str] | None = None,
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        on_spawn: Callable[[int], None] | None = None,
+        session_observer: Callable[[str], None] | None = None,
     ) -> CommandResult:
         """Run a subprocess and capture output.
 
@@ -360,6 +364,12 @@ class SubprocessRunner:
                 watchdog 的秒级 tick 上轮询，返回 ``True`` 即终止该子进程自己的
                 进程组并抛 ``InterruptedError``；要求 ``capture_output=True`` 且带
                 ``timeout``，否则报错、不静默降级。探针抛错按"未取消"继续。
+            on_spawn: 子进程创建后立刻以其 PID 回调一次（工作流写入端点身份记录）。
+                仅在 ``capture_output=True`` 且 ``timeout`` 非空的 Popen 路径上
+                触发；POSIX 下子进程已位于 ``process_group=0`` 的独立进程组
+                （PGID == PID），调用方可据此持久化写入进程身份，供跨进程恢复
+                核对旧写入是否已静止。其余路径不触发，调用方须按"身份不可核实"
+                失败闭合。
         """
         command = with_platform_posix_shell(_with_available_own_command(command))
         started_mono: float = time.monotonic()
@@ -383,9 +393,14 @@ class SubprocessRunner:
                 "captured-with-timeout path. Refusing to silently ignore the probe "
                 "(a takeover request would otherwise never reach the process)."
             )
+        if on_spawn is not None and not (capture_output and timeout is not None):
+            raise ValueError(
+                "on_spawn 需要 capture_output=True 且设置 wall-clock timeout，"
+                "否则没有可记录写入身份的 Popen 句柄。"
+            )
         usage_collector: StreamUsageCollector | None = None
         if output_protocol is not None:
-            usage_collector = StreamUsageCollector()
+            usage_collector = StreamUsageCollector(session_observer=session_observer)
         custom_stream = (
             custom_usage_active()
             and not capture_output
@@ -399,6 +414,7 @@ class SubprocessRunner:
                 timeout=timeout,
                 inactivity_timeout=inactivity_timeout,
                 collect_stdout=True,
+                prompt_text=input_text,
                 **(
                     {"line_renderer": lambda line: line, "display_sink": output_sink}
                     if custom_stream
@@ -427,6 +443,7 @@ class SubprocessRunner:
                 input_text=input_text,
                 usage_collector=usage_collector,
                 cancel_check=cancel_check,
+                on_spawn=on_spawn,
             )
             stdout = completed.stdout
             stderr = completed.stderr
@@ -441,6 +458,7 @@ class SubprocessRunner:
                 attempt_key=attempt_key,
                 usage_collector=usage_collector,
                 cancel_check=cancel_check,
+                on_spawn=on_spawn,
             )
             stdout = completed.stdout
             stderr = completed.stderr
@@ -635,6 +653,7 @@ def _run_captured_process(
     input_text: str | None = None,
     usage_collector: StreamUsageCollector | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    on_spawn: Callable[[int], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run a captured subprocess with heartbeat and optional inactivity logging.
 
@@ -654,6 +673,7 @@ def _run_captured_process(
         usage_collector: 可选 agent 输出旁路观测器；捕获输出在返回或超时前解析。
         cancel_check: 人工接管取消探针，由 watchdog 秒级 tick 轮询；命中即
             终止进程组并在捕获返回后抛 InterruptedError（Issue #278）。
+        on_spawn: 子进程创建后立刻以其 PID 回调一次，供调用方持久化写入进程身份。
     """
     process = subprocess.Popen(
         list(command),
@@ -667,6 +687,14 @@ def _run_captured_process(
         env=env,
         **_OWN_PROCESS_GROUP_KWARGS,
     )
+    if on_spawn is not None:
+        try:
+            on_spawn(process.pid)
+        except BaseException:
+            # 回调发生在 watchdog 启动前。子进程尚未回收，先终止进程树，再关闭管道并等待退出。
+            with process:
+                _terminate_process_tree(process)
+            raise
     watchdog = _ProcessWatchdog(
         process,
         command,

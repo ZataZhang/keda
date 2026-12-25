@@ -7,6 +7,7 @@ from backend.core.shared.models.agent_spec import (
     AGENT_PROFILE_GENERATE,
     AGENT_PROFILE_RUN,
 )
+from backend.core.use_cases.workflow_budget import GoalRemainingBudget
 from backend.core.use_cases.workflow_execution import WorkflowExecutionContext
 
 
@@ -19,8 +20,19 @@ def workflow_agent_profile(role_name: str) -> str:
     return AGENT_PROFILE_RUN
 
 
-def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: str) -> str:
-    """构造包含节点输入、上游结果和运行身份的可审计 Agent 指令。"""
+def build_workflow_agent_prompt(
+    context: WorkflowExecutionContext, role_name: str, budget: GoalRemainingBudget | None = None
+) -> str:
+    """构造包含节点输入、上游结果和运行身份的可审计 Agent 指令。
+
+    Args:
+        context: 节点执行上下文。
+        role_name: 当前工作流角色。
+        budget: Goal 驱动本次可用的预算。
+
+    Returns:
+        首轮提示词。
+    """
     issue_number = context.run.issue_number
     issue_title = context.inputs.get("title", context.run.trigger_inputs.get("title", ""))
     issue_body = context.inputs.get("body", context.run.trigger_inputs.get("body", ""))
@@ -28,6 +40,32 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
     custom_instructions = context.node.parameters.get("instructions", "")
     explicit_prompt = context.inputs.get("prompt", "")
     content_target = context.node.parameters.get("content_target")
+    raw_goal = context.node.parameters.get("goal")
+    goal_instruction = ""
+    if isinstance(raw_goal, dict) and budget is not None:
+        goal_checkpoint = (context.execution.checkpoint or {}).get("goal_budget", {})
+        previous_gaps = (
+            goal_checkpoint.get("last_gaps", []) if isinstance(goal_checkpoint, dict) else []
+        )
+        goal_instruction = (
+            "本轮 Goal："
+            + json.dumps(
+                {
+                    "objective": raw_goal.get("objective"),
+                    "expected_outputs": raw_goal.get("expected_outputs", []),
+                    "checks": raw_goal.get("checks", []),
+                    "turn": context.attempt_index,
+                    "previous_gaps": previous_gaps,
+                    "allowed_actions": "仅在当前工作树读取并写入完成目标所需的普通文件",
+                    "remaining_turns": budget.turns,
+                    "remaining_token_budget": budget.tokens,
+                    "deadline": budget.deadline.isoformat(),
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            + "\n必须产生可由声明条件核对的变化；只报告计划或声明完成不等于完成。"
+        )
     input_context = json.dumps(context.inputs, ensure_ascii=False, sort_keys=True, indent=2)
     trigger_context = (
         json.dumps(context.run.trigger_inputs, ensure_ascii=False, sort_keys=True, indent=2)
@@ -70,7 +108,39 @@ def build_workflow_agent_prompt(context: WorkflowExecutionContext, role_name: st
             f"节点指令：\n{custom_instructions}",
             f"显式输入提示：\n{explicit_prompt}",
             f"已绑定输入与上游结果：\n{input_context}",
+            goal_instruction,
             "按照节点角色执行。只读审核节点不得修改文件；写入节点通过 .agent-runner/commit-request.json 请求提交，不要直接 git commit。",
             output_protocol,
+        )
+    )
+
+
+def build_workflow_goal_continuation_prompt(
+    context: WorkflowExecutionContext, budget: GoalRemainingBudget
+) -> str:
+    """托管续传只发送当前缺口与剩余预算。
+
+    Args:
+        context: 含上轮检查点的执行上下文。
+        budget: 本轮驱动生效的余额。
+
+    Returns:
+        同会话补件指令。
+    """
+    checkpoint = (context.execution.checkpoint or {}).get("goal_budget", {})
+    remaining_budget = {
+        "turns": budget.turns,
+        "tokens": budget.tokens,
+        "deadline": budget.deadline.isoformat(),
+    }
+    gaps = checkpoint.get("last_gaps", []) if isinstance(checkpoint, dict) else []
+    return (
+        "同一会话继续。首轮目标和材料已在会话中，不要重复已完成操作。"
+        "仅补齐下列完成证据缺口，完成后读回核对并回复 KC_RESULT: success；"
+        "无法安全完成时回复 KC_RESULT: needs_human。\n"
+        + json.dumps(
+            {"gaps": gaps, "remaining_budget": remaining_budget},
+            ensure_ascii=False,
+            sort_keys=True,
         )
     )

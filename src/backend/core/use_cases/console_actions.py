@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.interfaces.runner_console import (
     AuditEntry,
@@ -209,6 +210,8 @@ def _execute_retry_failed(
     store: IRunHistoryStore,
 ) -> str:
     issue = github_client.get_issue(issue_number)
+    if is_human_controlled(issue.labels):
+        raise ConsoleActionError("Issue 已由人工接管，请先交还 Keda。")
     failed_label = context.config.labels.failed
     ready_label = context.config.labels.ready
     if failed_label not in issue.labels:
@@ -286,6 +289,8 @@ def _execute_retry_failed_with_executor(
             "retry_failed_with_executor requires a supported lifecycle_stage and executor."
         )
     issue = github_client.get_issue(issue_number)
+    if is_human_controlled(issue.labels):
+        raise ConsoleActionError("Issue 已由人工接管，请先交还 Keda。")
     failed_label = context.config.labels.failed
     ready_label = context.config.labels.ready
     override_store = resolve_issue_retry_override_store(store)

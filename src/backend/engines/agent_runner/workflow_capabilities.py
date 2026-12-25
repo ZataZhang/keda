@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
+from backend.core.shared.models.workflow_goal import WorkflowGoal
 from backend.core.shared.models.workflow import WorkflowCapability, WorkflowNodeKind
 
 
@@ -35,6 +36,12 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "preset": {"type": "string", "required": False},
                 "agent": {"type": "string", "required": False},
                 "instructions": {"type": "string", "required": False},
+                "goal": {
+                    "type": "object",
+                    "required": False,
+                    "schema": WorkflowGoal.model_json_schema(),
+                    "description": "可选。按已验证能力选择原生或同会话托管续做，并核对真实完成证据。",
+                },
                 "content_target": {
                     "type": "string",
                     "required": False,
@@ -61,8 +68,13 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "prd_path": "生成 PRD 的仓库相对路径",
                 "failed": "Agent 调用失败",
                 "needs_human": "需要人工接管",
+                "waiting": "Goal 在预算内等待下一轮",
+                "unknown": "Goal 计量或完成证据需要核对",
+                "goal": "Goal 轮次、用量高水位、缺口和停止原因",
+                "baseline_ref": "Agent 调用前的 HEAD、声明文件与生产者执行标识",
             },
             recovery="resume_agent_session_or_retry_within_budget",
+            repeatable=True,
         ),
         WorkflowCapability(
             id="tool.command",
@@ -77,6 +89,11 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
                 "env_allowlist": {"type": "array", "items": "string"},
                 "expected_outputs": {"type": "array", "items": "string"},
+                "reconcile_argv": {
+                    "type": "array",
+                    "items": "string",
+                    "description": "使用 {{operation_id}} 只读查询同一写入回执",
+                },
             },
             outputs={
                 "succeeded": "命令成功",
@@ -85,8 +102,37 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "stdout_tail": "标准输出末尾",
                 "stderr_tail": "标准错误末尾",
                 "artifacts": "存在的声明产物路径",
+                "baseline_ref": "命令执行前的声明产物摘要、HEAD 与生产者执行标识",
+                "operation_id": "跨进程稳定的逻辑操作标识",
+                "receipt": "只读核对命令返回的已提交回执",
             },
-            recovery="rerun_failed_local_command_within_budget",
+            recovery="query_same_operation_or_hold_for_reconciliation",
+        ),
+        WorkflowCapability(
+            id="tool.completion_check",
+            version="1",
+            name="完成证据检查",
+            kind=WorkflowNodeKind.TOOL,
+            description="只读核对文件、提交、Issue 与批准的命名命令，全部必需证据通过才放行。",
+            inputs={"baseline_ref": "required:显式上游节点在生产前保存的文件与 HEAD 基线"},
+            parameters={
+                "checks": {
+                    "type": "array",
+                    "items": "object",
+                    "required": True,
+                    "max_items": 32,
+                    "types": ["file", "git", "issue", "command"],
+                },
+            },
+            outputs={
+                "success": "全部必需证据完整",
+                "failed": "至少一项证据未满足，或检查配置与执行失败",
+                "needs_human": "证据查询被明确拒绝，需要人工处理",
+                "unknown": "证据缺失或冲突，运行待对账",
+                "completion": "逐项 verdict、证据、缺口与 baseline_ref",
+            },
+            recovery="read_same_baseline_and_evidence_without_repeating_producer",
+            repeatable=True,
         ),
         WorkflowCapability(
             id="wait.human_review",

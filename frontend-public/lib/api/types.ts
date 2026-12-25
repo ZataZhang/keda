@@ -367,6 +367,7 @@ export type InvocationNode = {
 };
 
 export type RunInvocationDetailEntry = {
+  retry_reason?: string | null;
   node_identity?: InvocationNode | null;
   token_usage?: TokenUsageTotals | null;
   session_usage_count?: number | null;
@@ -1200,6 +1201,13 @@ export type WorkflowRunDetail = {
   run: {
     display_issue_number?: number | null;
     trigger_inputs?: { parent_run_id?: string };
+    explicit_invocation_overrides?: {
+      preset?: string;
+      agent?: string;
+      model?: string;
+      reasoning_effort?: string;
+      resolved_preset?: AgentPresetPayload;
+    };
     run_id: string;
     repository_id: string;
     issue_number: number | null;
@@ -1313,6 +1321,7 @@ export type AgentLabelsView = {
 
 /** PRD 级覆盖视图（含可供选择的 agent 与继承视角的矩阵）。 */
 export type PrdAgentOverrideView = {
+  preset_overrides?: Record<string, string>;
   repo_id: string;
   prd_path: string;
   overrides: Record<string, string>;

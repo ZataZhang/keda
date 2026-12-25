@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import json
+from collections.abc import Callable
 
 from backend.core.shared.interfaces.agent_output_protocol import OutputRelayRequest
 from backend.core.shared.models.agent_runner import CommandResult
@@ -55,7 +55,7 @@ def relay_structured_json_lines(
     line_renderer: Callable[[str], str],
 ) -> CommandResult:
     """运行结构化 JSONL 子进程、渲染可读输出并采集会话观察值。"""
-    usage_collector = StreamUsageCollector()
+    usage_collector = StreamUsageCollector(session_observer=request.session_observer)
     completed = run_filtered_claude_stream(
         request.argv,
         cwd=request.cwd,

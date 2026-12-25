@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from backend.core.shared.models.workflow import (
     WorkflowDefinition,
@@ -14,6 +16,13 @@ from backend.core.shared.models.workflow import (
     WorkflowRunState,
     WorkflowWaitingCheckpoint,
 )
+
+if TYPE_CHECKING:
+    from backend.core.shared.models.workflow_control import (
+        WorkflowControlReceipt,
+        WorkflowControlRegistration,
+        WorkflowControlRequest,
+    )
 
 
 class WorkflowIssueActiveError(ValueError):
@@ -147,7 +156,48 @@ class IWorkflowRunStore(ABC):
 
     @abstractmethod
     def claim_run(self, run_id: str) -> bool:
-        """以同机进程身份取得运行调度权，回收已退出进程留下的认领。"""
+        """以唯一执行令牌取得运行调度权，回收已退出进程留下的认领。"""
+
+    def claim_version(self, run_id: str) -> int:
+        """返回当前认领的单调版本；旧存储以版本 1 兼容。"""
+        return 1
+
+    @abstractmethod
+    def cancel_run(self, run_id: str, *, reason: str) -> WorkflowRun:
+        """按人工决定取消自动续跑并阻止旧执行者提交。"""
+
+    @abstractmethod
+    def register_workflow_control(
+        self,
+        request: WorkflowControlRequest,
+        *,
+        run_id: str,
+        repository_id: str,
+    ) -> WorkflowControlRegistration:
+        """原子核对目标版本和幂等指纹，登记一次控制意图。"""
+
+    @abstractmethod
+    def complete_workflow_control(
+        self,
+        receipt_id: str,
+        *,
+        status: str,
+        detail: str,
+        child_thread_id: str | None = None,
+    ) -> WorkflowControlReceipt:
+        """按已登记身份保存真实回执，不重新投递请求。"""
+
+    @abstractmethod
+    def list_workflow_controls(self, run_id: str) -> Sequence[WorkflowControlReceipt]:
+        """按登记顺序返回运行中的全部控制回执。"""
+
+    @abstractmethod
+    def latest_workflow_control(self, execution_id: str) -> WorkflowControlReceipt | None:
+        """返回指定激活最近一条控制回执。"""
+
+    @abstractmethod
+    def record_live_session(self, execution_id: str, attempt_id: str, session_id: str) -> None:
+        """在流式输出首次出现会话身份时绑定到活跃尝试。"""
 
     @abstractmethod
     def release_run(self, run_id: str) -> None:
@@ -193,6 +243,21 @@ class IWorkflowRunStore(ABC):
         """严格记录一次真实能力调用开始及实际配置。"""
 
     @abstractmethod
+    def guard_operation_start(
+        self, execution_id: str, ownership_version: int
+    ) -> AbstractContextManager[None]:
+        """核对认领与节点状态，直到写入进程启动前阻止并发接管。"""
+
+    @abstractmethod
+    def record_operation_intent(
+        self,
+        execution_id: str,
+        attempt_id: str,
+        checkpoint: dict[str, object],
+    ) -> None:
+        """在外部副作用前保存稳定操作身份、尝试与确认基线。"""
+
+    @abstractmethod
     def finish_attempt(
         self,
         attempt_id: str,
@@ -219,6 +284,8 @@ class IWorkflowRunStore(ABC):
         run_state: WorkflowRunState,
         current_commit: str | None = None,
         attempt_id: str | None = None,
+        *,
+        attempt_error: str | None = None,
     ) -> Sequence[WorkflowNodeExecution]:
         """原子结束当前激活、调用尝试、后续待办和最新提交身份。"""
 
@@ -230,9 +297,15 @@ class IWorkflowRunStore(ABC):
 
     @abstractmethod
     def mark_needs_reconciliation(
-        self, execution_id: str, reason: str, attempt_id: str | None = None
+        self,
+        execution_id: str,
+        reason: str,
+        attempt_id: str | None = None,
+        outputs: dict[str, object] | None = None,
+        *,
+        checkpoint: dict[str, object] | None = None,
     ) -> None:
-        """原子记录未知节点结果与关联尝试，等待显式对账。"""
+        """原子记录未知节点结果、可选输出快照与关联尝试，等待显式对账。"""
 
 
 __all__ = ["IWorkflowDefinitionRepository", "IWorkflowRunStore"]

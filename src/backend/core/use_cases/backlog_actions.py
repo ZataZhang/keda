@@ -21,6 +21,7 @@ import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import (
     IGitHubClient,
     IProcessRunner,
@@ -154,6 +155,8 @@ def _ensure_ready_label(
         raise BacklogActionError(f"PRD {prd.prd_path} has no Issue to label.")
     labels_config = context.config.labels
     issue = github_client.get_issue(prd.issue_number)
+    if is_human_controlled(issue.labels):
+        raise BacklogActionError("Issue 已由人工接管，请先交还 Keda。")
     if issue.state.upper() != "OPEN":
         raise BacklogActionError("已关闭的工单不能再次入队。")
     metadata = parse_prd_publication_metadata(issue.body)

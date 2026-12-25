@@ -17,6 +17,10 @@ from backend.core.use_cases.agent_runner_factory import (
     open_read_only_console_store,
     resolve_repository_targets_with_diagnostics,
 )
+from backend.core.use_cases.workflow_control import (
+    WorkflowControlConflictError,
+    WorkflowControlRequest,
+)
 from backend.core.use_cases.workflow_definitions import with_workflow_revision
 from backend.core.use_cases.workflow_invocations import (
     workflow_child_progress,
@@ -47,6 +51,49 @@ def _repository_root_for(repo_id: str | None) -> Path:
         if repository_context.repo_id == repo_id:
             return repository_context.repo_path
     raise HTTPException(status_code=404, detail=f"仓库 {repo_id} 不存在或未启用。")
+
+
+def _workflow_runtime_for_run(workflow_run: object) -> object:
+    """按运行所属仓库创建控制与人工响应共用的运行时。"""
+    repository_contexts, _failures = resolve_repository_targets_with_diagnostics(
+        load_fresh_agent_runner_settings()
+    )
+    repository_context = next(
+        (
+            context
+            for context in repository_contexts
+            if context.repo_id == workflow_run.repository_id
+        ),
+        None,
+    )
+    if repository_context is None:
+        raise HTTPException(status_code=404, detail="该运行所属仓库未启用或不可用。")
+    from backend.core.use_cases.agent_runner_factory import (
+        WorkflowRuntimeContext,
+        create_content_generator,
+        create_github_client,
+        create_process_runner,
+        create_runner_recovery_store,
+    )
+
+    process_runner = create_process_runner()
+    github_client = None
+    issue = None
+    if workflow_run.issue_number is not None:
+        github_client = create_github_client(repository_context.repo_path, process_runner)
+        issue = github_client.get_issue(workflow_run.issue_number)
+    return WorkflowRuntimeContext(
+        repository_id=repository_context.repo_id,
+        repository_root=repository_context.repo_path,
+        config=repository_context.config,
+        issue=issue,
+        github_client=github_client,
+        process_runner=process_runner,
+        recovery_store=create_runner_recovery_store(),
+        content_generator=create_content_generator(
+            process_runner, config=repository_context.config
+        ),
+    )
 
 
 @router.get("/agent-runner/workflow-capabilities")
@@ -153,6 +200,36 @@ def get_workflow_run(run_id: str) -> dict[str, object]:
         ),
         "executions": jsonable_encoder(workflow_store.list_executions(run_id)),
         "attempts": jsonable_encoder(workflow_store.list_attempts(run_id)),
+        "controls": jsonable_encoder(workflow_store.list_workflow_controls(run_id)),
+    }
+
+
+@router.post("/agent-runner/workflow-runs/{run_id}/control")
+def control_workflow_run(run_id: str, request: WorkflowControlRequest) -> dict[str, object]:
+    """按精确执行身份和状态版本投递控制，返回真实回执。"""
+    workflow_store = create_workflow_run_store()
+    workflow_run = workflow_store.get_run(run_id)
+    if workflow_run is None:
+        raise HTTPException(status_code=404, detail=f"找不到工作流运行 {run_id}。")
+    from backend.core.use_cases.agent_runner_factory import create_workflow_control_service
+
+    try:
+        receipt = create_workflow_control_service(_workflow_runtime_for_run(workflow_run)).execute(
+            request, run_id=run_id
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except WorkflowControlConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    current_run = workflow_store.get_run(run_id)
+    return {
+        "receipt": jsonable_encoder(receipt),
+        "run": jsonable_encoder(current_run),
+        "executions": jsonable_encoder(workflow_store.list_executions(run_id)),
+        "attempts": jsonable_encoder(workflow_store.list_attempts(run_id)),
+        "controls": jsonable_encoder(workflow_store.list_workflow_controls(run_id)),
     }
 
 
@@ -166,49 +243,13 @@ def respond_to_workflow_run(
     workflow_run = workflow_store.get_run(run_id)
     if workflow_run is None:
         raise HTTPException(status_code=404, detail=f"找不到工作流运行 {run_id}。")
-    repository_contexts, _failures = resolve_repository_targets_with_diagnostics(
-        load_fresh_agent_runner_settings()
-    )
-    repository_context = next(
-        (
-            context
-            for context in repository_contexts
-            if context.repo_id == workflow_run.repository_id
-        ),
-        None,
-    )
-    if repository_context is None:
-        raise HTTPException(status_code=404, detail="该运行所属仓库未启用或不可用。")
-    from backend.core.use_cases.agent_runner_factory import (
-        WorkflowRuntimeContext,
-        create_content_generator,
-        create_github_client,
-        create_process_runner,
-        create_runner_recovery_store,
-        create_workflow_execution_service,
-    )
+    from backend.core.use_cases.agent_runner_factory import create_workflow_execution_service
 
-    process_runner = create_process_runner()
-    runtime_config = repository_context.config
-    github_client = None
-    issue = None
-    if workflow_run.issue_number is not None:
-        github_client = create_github_client(repository_context.repo_path, process_runner)
-        issue = github_client.get_issue(workflow_run.issue_number)
-    runtime_context = WorkflowRuntimeContext(
-        repository_id=repository_context.repo_id,
-        repository_root=repository_context.repo_path,
-        config=runtime_config,
-        issue=issue,
-        github_client=github_client,
-        process_runner=process_runner,
-        recovery_store=create_runner_recovery_store(),
-        content_generator=create_content_generator(process_runner, config=runtime_config),
-    )
     try:
-        updated_run = create_workflow_execution_service(runtime_context).submit_human_review(
+        runtime = _workflow_runtime_for_run(workflow_run)
+        updated_run = create_workflow_execution_service(runtime).submit_human_review(
             run_id,
-            repository_context.repo_path,
+            runtime.repository_root,
             decision=response.decision,
             feedback=response.feedback,
         )
@@ -224,6 +265,7 @@ def respond_to_workflow_run(
 
 
 __all__ = [
+    "control_workflow_run",
     "get_workflow",
     "get_workflow_capabilities",
     "get_workflow_run",

@@ -10,6 +10,8 @@
 
 ## HANDOFF-001
 
+**新会话交接试用 · PASS（本地进程边界）**　`tests/test_agent_runner_session_handoff.py` 用真实 Git、SQLite 和模拟 CLI 核对模型切换后的提示词。原会话续传、审查和其他仓库同编号任务不追加摘要。空证据与缺失证据分别标明。未调用在线模型。
+
 来自 README 改派动画复盘。旧图把原执行器与 Codex 画在同一列，容易让人误以为改派会立即生效。以[交接指南](../guides/agent-runner.md)和消费代码为准。交接触发条件变化时复查。
 
 **首次试用 · PASS（文案和图示范围）**　对照 `afc04b80` 的执行逻辑，当前 README 工作稿将回执和后续接手分开，图中不同执行器各占一列，且明确了读取条件。现有单测使用替身，未在真实 GitHub 任务中改派。
@@ -81,3 +83,9 @@ uv run kc eval replay --suite recovery-behavior \
 ```bash
 uv run pytest -o addopts= -q tests/test_agent_runner_closed_noop.py::test_no_output_follows_frozen_edge tests/test_rv_timeout_progress.py::test_real_validation_timeout_progress tests/test_agent_recovery_diagnosis.py::test_diagnosis_request_and_decoder_share_contract
 ```
+
+## RECOVERY-004
+
+**内置交付中断 · RECOVERY-004、009**　`tests/test_delivery_continuation.py` 在独立进程中分别中断首次实现和提交后复验退回的修复。重新扫描 SQLite 后，原节点只增加一次执行，旧会话未传递，新提示包含现场摘要。提交漂移、复验记录矛盾、归属不符和预算耗尽的对照均未重新认领。GitHub 和执行器使用替身，未改动线上执行权。
+
+已发布 PRD 续跑 · 选中 · 复现了首次执行的材料核对误拦截待办修改和已提交归档。通过 `uv run pytest -o addopts='' -q tests/test_issue_prd_resume.py` 在隔离 Git 仓库回放，核对原工作树、暂存状态、任务归属及其他发布材料。未调用外部模型或修改远端任务。

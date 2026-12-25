@@ -48,13 +48,14 @@ esac
 
 
 def test_blocker_monitor_uses_duty_evidence_and_respects_takeover() -> None:
-    """仓库巡检配方引用岗位说明并在人工接管后停止。"""
-    recipe_text = BLOCKER_MONITOR_RECIPE.read_text(encoding="utf-8")
-    assert "references/duty.md" in recipe_text
+    """仓库巡检配方直接说明取证要求并在人工接管后停止。"""
+    recipe_text = parse_loop_recipe(BLOCKER_MONITOR_RECIPE).body_template
+    assert "references/duty.md" not in recipe_text
     assert "explicit human takeover" in recipe_text
-    assert "current head" not in recipe_text
-    assert "SHA for each check" not in recipe_text
-    assert "Attempt History" not in recipe_text
+    assert "current head" in recipe_text
+    assert "SHA for each check" in recipe_text
+    assert "Attempt History" in recipe_text
+    assert "Do not retry on incomplete evidence" in recipe_text
     assert "when the input is unchanged and there is no new progress" in recipe_text
     assert "Patrol result and PR description" in recipe_text
     assert "## Constraints" in recipe_text
@@ -70,6 +71,10 @@ def test_blocker_monitor_renders_its_label_and_lists_the_full_queue() -> None:
     )
 
     assert "loop/keda-blocker-monitor-30m" in rendered_recipe
+    assert "resume the first unfinished step" in rendered_recipe
+    assert "human_required" in rendered_recipe
+    for command in ("logs", "recover", "blocked-continue"):
+        assert f"kc {command} --repo-id keda --issue <N>" in rendered_recipe
     assert "loop/{loop_id}" not in rendered_recipe
     assert "`gh issue list` queries must pass `--limit 1000`" in rendered_recipe
     assert "direct-pr" in loop_recipe.labels

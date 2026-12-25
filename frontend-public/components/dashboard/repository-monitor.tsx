@@ -85,6 +85,7 @@ export function IssueActionBar({
   pending: boolean
   onAction: (action: "retry_failed" | "blocked_continue" | "recover_failed_publish") => void
 }) {
+  if (issue.labels.includes("human/taken-over")) return <span>人工已接管</span>
   const isFailed = issue.primary_label.includes("failed")
   const isBlocked = issue.primary_label.includes("blocked")
   const inProgress = /(?:running|supervising)$/.test(issue.primary_label)

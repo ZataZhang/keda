@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 
 import logging
@@ -71,6 +72,8 @@ def blocked_continue_issue(
         BlockedContinueError: worktree 校验失败。
     """
     issue = github_client.get_issue(issue_number)
+    if is_human_controlled(issue.labels):
+        raise BlockedContinueError("Issue 已由人工接管，请先交还 Keda。")
     if config.labels.blocked not in issue.labels:
         raise BlockedContinueError(
             f"Issue #{issue_number} does not have label {config.labels.blocked}."

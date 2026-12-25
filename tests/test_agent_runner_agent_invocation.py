@@ -455,6 +455,24 @@ class TestSessionResumeInvocation:
         assert "--resume" in runner.calls[0]
         assert "--resume" not in runner.calls[1]
 
+    def test_single_attempt_returns_rejected_resume_without_extra_process(
+        self, tmp_path: Path
+    ) -> None:
+        """逐轮计量时由 Goal 判断是否还有额度，不在一次调用内隐式降级重跑。"""
+        rejected = CommandResult(("claude",), 17, "", "no such session")
+        runner = _SequencedAgentRunner([rejected, CommandResult(("claude",), 0, "ok", "")])
+        observed = run_agent_with_prompt(
+            "claude",
+            "Continue.",
+            tmp_path,
+            runner,
+            resume_session_id="sess-old",
+            single_attempt=True,
+        )
+        assert observed.return_code == 17
+        assert len(runner.calls) == 1
+        assert "--resume" in runner.calls[0]
+
     def test_failure_after_resume_started_is_not_re_run(self, tmp_path: Path) -> None:
         """起跑后失败（已自报新会话）原样上抛：重跑会白扔掉已经取得的进度。"""
         started_failure = CommandFailedError(1, ["claude", "--resume", "sess-old"])

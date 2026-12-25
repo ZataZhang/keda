@@ -5,13 +5,13 @@ description: Use KedaCode (kc) CLI and hosted Runner: workflow configuration, re
 
 # KedaCode Operator
 
-Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below, read its reference, then act. Direct CLI requests route by command. Read-only requests never start execution. Model snapshots (`model_config_snapshot`) differ from executor reports; see watch for their source and estimates.
+Read the matching KedaCode CLI or Runner reference before acting. Direct CLI requests route by command. Read-only requests never start execution. Model snapshots (`model_config_snapshot`) differ from executor reports; see watch for their source and estimates.
 
 ## Routes
 
 | Route | The user may say | Read first |
-| 工作流 | 内置交付、仓库默认、Issue 覆盖、查看或接续工作流 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
 |---|---|---|
+| 工作流 | 内置交付、覆盖、预算、Goal 驱动、Loop 返工、会话控制、完成检查、恢复、取消、查看/接续 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
 | 浏览器 | 页面操作 / 截图 | `${CODEBUDDY_SKILL_DIR}/references/browser.md` |
 | 建 issue | 建 issue / 修改依赖策略 / issue create / issue dependencies set / PRD 发布与恢复 | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |
 | 查 issue | 查 issue / issue list / 看看有哪些 Issue / 这个 PRD 有 issue 吗 | `${CODEBUDDY_SKILL_DIR}/references/issue-inspect.md` |
