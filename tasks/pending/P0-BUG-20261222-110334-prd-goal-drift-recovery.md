@@ -223,11 +223,11 @@
 
 ### Final Reconciliation
 
-- Implementation: 已完成；恢复诊断携带认领时 PRD 基线、当前 PRD、脱敏尝试历史，并将可继续动作写回下一执行请求；收尾门对照认领清单及授权版本。
-- Validation: 当前提交树上四组 19 个受控真实入口场景通过；定向 pytest 165 passed；隔离 Console 从 Dashboard 打开详情，截图已重采。一次合并回放曾在 rv-2 的 300 秒限制处超时，该组及四组命令后续分别跑完；不把聚合超时计作通过。独立 verifier 结论待当前提交树复核。
-- Deviations: 外部 GitHub、Agent 和在线服务由本地夹具代替；不证明真实模型成功率或在线投递。保留 §9 Human-Confirmed 项待人工确认。
-- Validation blocker: 等待当前证据包的独立 verifier 复核。
-- Validation follow-up: verifier 完成后记录其结论；若 PASS，勾选有证据的执行项并按工具流程归档为待人工验收。
+- Implementation: 已完成；恢复诊断携带认领时 PRD 基线、当前 PRD、脱敏尝试历史，并将可继续动作写回下一执行请求；收尾门对照认领清单及授权版本。列表缺口摘要已缩短为直接显示待交付缺口。
+- Validation: 改动后的四组 manifest 入口复验 4/4 通过（19 场景）；`just test` 120 passed；真实 Console 在 2048×1200 Dashboard 列表与详情中显示缺口、已完成导出、未知服务状态、管理员动作、证据、最近错误及脱敏标记。独立 verifier 第二轮待当前提交树复核。
+- Deviations: 外部 GitHub、Agent 和在线服务由本地夹具代替；不证明真实模型成功率或在线投递。早前聚合复验超时已披露，之后四组分别通过。保留 §9 Human-Confirmed 项待人工确认。
+- Validation blocker: 暂无产品验证失败；当前提交树尚待独立 verifier 签核。
+- Validation follow-up: 完成独立 verifier 第二轮；若 PASS，勾选有证据的执行项并按工具流程归档为待人工验收。
 
 ## Change Log
 
@@ -242,3 +242,11 @@
 - Reason: 接续 Issue #708 的恢复请求，补齐报告指出的当前树验收缺口。
 - Impact: 只更新证据、验收记录和后续门禁状态；产品范围及行为要求未变。
 - Review: 等待独立 verifier 对当前证据包复核。
+
+### 2026-12-26 缩短列表首要缺口摘要
+- Type: implementation / evidence
+- Before: 失败摘要前缀包含“上次只读诊断，待复核”，导致窄列表列宽可能截断实际账号缺口。
+- After: 摘要以“首要缺口：”开头，当前缺口先于历史诊断提示；在 2048×1200 真实 Console 列表与详情重采 rv-4 截图。
+- Reason: 独立 verifier 第 1 轮发现 rv-4 截图未证明原 PRD 要求，并指出窄列先显示说明前缀会遮住缺口。
+- Impact: 修复已有失败摘要展示，不变更恢复预算、交付规则或验收范围；按原 rv-4 命令重跑并更新原始证据。
+- Review: `just test`、四组 Realistic Validation evidence check 通过；等待独立 verifier 第 2 轮复核。

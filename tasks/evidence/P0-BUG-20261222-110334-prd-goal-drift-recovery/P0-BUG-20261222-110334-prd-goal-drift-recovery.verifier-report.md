@@ -1,13 +1,8 @@
-# 独立复核状态
+REJECT
 
-本次修复尚未取得正式独立签核。下文为上一版预提交复核记录，未覆盖新增的 checked、closeout 和加强后的 doc，不能用于当前树验收。
+## BLOCKER
+- [rv-4 / Behavior Acceptance rv-4 / §9.1 human review surface / Validation Acceptance] The real-entry Console screenshots do not prove — and partly contradict — the claimed handoff summary behavior. `rv-4-list.png` (1280x720) truncates the task-row summary to `首要缺口（上次只读诊断，待复核）：在...`, cutting off the account-authorization gap after a single character `在` and showing neither completed local export nor the recent commit error. `rv-4-detail.png` shows the top of the「执行过程」timeline tab, not the「需要关注」section, so admin action, unknown conditions, evidence source, recent commit error, and `[REDACTED]` are none of them visible. This directly contradicts the self-checks in the evidence report (lines 5-6 and 23-29) and fails the PRD §9.1 self-check ("首句是账号授权缺口，展开后有管理员动作、未知条件、证据及最近错误") and §7.5's requirement to verify truncation and expansion on a real page. It also indicates the current list truncation hides the gap itself behind a long prefix label, contrary to §7.1's "摘要截断优先保留缺口与动作". Additionally, these screenshots come from the 05:48 run while the final `rv-4-handoff.txt` is from a 05:58 run (different task/run instance). To prove this item: if needed, shorten the summary prefix or adjust truncation so the list row actually shows the account-authorization gap; then launch the isolated real Console from a fresh `handoff` replay, capture the list with the gap legible and the detail scrolled to the expanded「需要关注」block showing admin action, unknown conditions, evidence, recent error, and `[REDACTED]`, and save the matching `rv-4-handoff.txt` and Console notes from that same run.
 
-## 上一版独立预提交复核
-
-独立 verifier 初审为 REJECT。只改 README 可触发验证阻塞归档，授权版本与主线相同，详情截图未覆盖缺口。修复后由同一独立 verifier 只读复验，受控场景结论为 **PASS**。
-
-- notes 三次核实均未归档，blocked 读回真实导出并保留十个空框。
-- 在替身仓库，main 的 38c6d17 有十个空框，Issue 授权发布 331b645，交付 87ed40d 保留授权后置项。
-- 详情的「需要关注」显示缺口、已完成部分、未知条件、管理员动作、已脱敏证据及提交错误，和历史一致。
-
-复核范围为 16 个当前场景和旧版七轮对照。此报告记录独立预提交复核。未对正式提交树签核，不授予 verifier 标签，不代勾人审项。
+## NON-BLOCKING
+- [rv-1..rv-4 summary tables] Every HEAD in the `模拟仓库 HEAD` tables of `rv-1.md`–`rv-4.md` differs from the `"head"` value in the corresponding `rv-*.txt` (e.g. handoff table `c42cfb13ac51` vs file `b6b2b373e2c98297b0ac34afc151f352d5d237c3`). The raw `.txt` payloads are still valid execution receipts because `goal_evidence.py:41-135` writes each file only after its scenario assertions pass, and all `attempts` counts match. Refresh the tables when regenerating the rv-4 evidence so reviewers are not pointed at nonexistent commit IDs.
+- [evidence report / tree-binding.json] The SHA-256 table in the evidence report (lines 61-85) disagrees with `tree-binding.json` `artifacts_sha256` for most artifacts (e.g. `rv-4-list.png`, `rv-1-old.txt`, `checks-lintfinal.txt`), and `tree-binding.json` `worktree_sha256` lists `tasks/archive/P0-BUG-20261222-110334-prd-goal-drift-recovery.md` whereas the PRD currently lives under `tasks/pending/`. This reflects evidence files being re-run/edited after binding rather than an unproven backend behavior; regenerate `tree-binding.json` and the report hash table together after the final evidence run. Note also that `checks-testfinal.txt` is stamped at commit `83e15473` and `checks-lintfinal.txt` skipped `just test` at `5ad5160d` as non-code-only changes, while `checks-bound-tests.txt` records the 165 targeted tests passing on the final tree.

@@ -370,7 +370,7 @@ def execute_with_recovery_diagnosis(
             retry_failure.attempt_results = failure.attempt_results + retry_failure.attempt_results
             goal = ""
             if extract_prd_path(request.issue.body):
-                goal = f"首要缺口（上次只读诊断，待复核）：{decision.reason[:220]}。"
+                goal = f"首要缺口：{decision.reason[:220]}。"
                 evidence = f"此前证据：{decision.evidence[:360]}\n最近错误：{evidence[:640]}"
             if latest and latest.failure_type == FailureType.ENVIRONMENT_BLOCKED:
                 raise HumanActionRequiredError(

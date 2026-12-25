@@ -8,14 +8,14 @@
 
 | 场景 | 执行次数 | 恢复序号 / 上限 | 其他调用 | 模拟仓库 HEAD |
 |---|---:|---|---:|---|
-| delete | 3 | 1/2, 2/2 | 1 | `59a4f2cd949e` |
-| defer | 3 | 1/2, 2/2 | 1 | `6ce221301ef7` |
-| legal | 1 | 无 | 0 | `a33889e8dde4` |
-| approved | 1 | 无 | 0 | `8a2fc17334ca` |
-| empty | 3 | 1/2, 2/2 | 1 | `546ed7a3db2d` |
-| notes | 3 | 1/2, 2/2 | 4 | `82458dd421b7` |
-| checked | 3 | 1/2, 2/2 | 4 | `6aac1c16e8d9` |
-| closeout | 3 | 1/2, 2/2 | 4 | `2bfb968469a4` |
-| blocked | 1 | 无 | 1 | `c091da2bbac0` |
+| delete | 3 | 1/2, 2/2 | 1 | `f2d0c05559bc` |
+| defer | 3 | 1/2, 2/2 | 1 | `3e8dad5efe69` |
+| legal | 1 | 无 | 0 | `11f8832e30c9` |
+| approved | 1 | 无 | 0 | `7fe5cb1cb9c9` |
+| empty | 3 | 1/2, 2/2 | 1 | `4540b84f0659` |
+| notes | 3 | 1/2, 2/2 | 4 | `ce2c348bbf93` |
+| checked | 3 | 1/2, 2/2 | 4 | `63eaa39c2b34` |
+| closeout | 3 | 1/2, 2/2 | 4 | `d3ced07b2ed3` |
+| blocked | 1 | 无 | 1 | `bd91a5407c5a` |
 
 对应的 `rv-2-<场景>.txt` 为脱敏 JSON，含逐轮请求、CLI 原始输出、交接与 Git 标识。原始文件在本地证据目录，发布由 Runner 管理。

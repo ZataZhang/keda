@@ -594,6 +594,7 @@ def test_claim_snapshot_precedes_first_execution(request_context, monkeypatch, p
         execution_loop.run_commit_with_diagnosis(request)
     assert snapshots == [expected, expected]
     summary = str(error.value)
-    assert summary.startswith("首要缺口")
+    assert summary.startswith("首要缺口：缺少账号")
+    assert "上次只读诊断，待复核" not in summary
     assert all(label in summary for label in ("缺少账号", "管理员授权", "最近错误", "sample.json"))
     assert "privateToken" not in summary

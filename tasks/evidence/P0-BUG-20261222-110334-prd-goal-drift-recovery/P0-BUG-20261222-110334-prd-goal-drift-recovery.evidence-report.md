@@ -2,8 +2,8 @@
 
 | 展示 | 入口与自检 |
 |---|---|
-| 失败摘要列表 | 本地真实入口截图：![rv-4 列表缺口摘要](rv-4-list.png)。验证层级：local real entry，隔离 Console 从 Dashboard 列表展示 handoff 回放。自检：首句指出账号授权缺口，同时显示已完成本地导出和最近提交错误。图片仅在本地证据目录；运行 `open "/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-708/tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-list.png"`。 |
-| 失败详情 | 本地真实入口截图：![rv-4 展开详情](rv-4-detail.png)。验证层级：local real entry，点击同一任务后展开「需要关注」。自检：可读到负责人动作、未知状态、证据来源、已脱敏标记及最近错误。图片仅在本地证据目录；运行 `open "/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-708/tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-detail.png"`。 |
+| 失败摘要列表 | 本地真实入口截图：![rv-4 列表缺口摘要](rv-4-list.png)。验证层级：local real entry，2048×1200 隔离 Console 从 Dashboard 列表展示 handoff 回放。自检：摘要前部能直接读到在线投递缺账号授权、已完成本地导出和服务状态未知；点击同一行可继续查看责任人动作与最近错误。图片仅在本地证据目录；运行 `open "/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-708/tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-list.png"`。 |
+| 失败详情 | 本地真实入口截图：![rv-4 展开详情](rv-4-detail.png)。验证层级：local real entry，点击同一任务并将「需要关注」真实内容滚入视口。自检：可读到负责人动作、未知状态、证据来源、已脱敏标记及最近错误；其 raw content 与同次 handoff 回放一致。图片仅在本地证据目录；运行 `open "/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-708/tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-detail.png"`。 |
 
 对应 PR：[PR #714](https://github.com/ZataZhang/keda/pull/714)。当前分支检查状态按 GitHub PR 页面实时显示；本地证据不能替代远端检查。执行侧已从当前树重跑四组 19 个受控场景，并重新打开真实 Console 核对两张截图；本地替身不证明真实模型成功率或在线账号投递。
 
@@ -20,9 +20,9 @@
 
 ## Console 真实入口
 
-2026-12-26 在当前提交树启动隔离 Console。真实浏览器从 Dashboard 打开本轮 handoff 运行的详情，隐藏执行机器列后复核缺口、授权动作、错误和脱敏结果。验证层级为本地真实入口，远端服务与 Agent 为夹具。浏览器页面报告 0 errors；Console 启动和关闭均完成。
+2026-12-26 在修复树启动隔离 Console。真实浏览器从 Dashboard 打开本轮 handoff 运行的详情，隐藏执行机器列后复核缺口、授权动作、错误和脱敏结果。验证层级为本地真实入口，远端服务与 Agent 为夹具。浏览器页面报告 0 errors；Console 启动和关闭均完成。
 
-真实 kc Console 使用隔离运行的 SQLite 历史。通过 Dashboard 点击 demo#1 打开详情，滚至「需要关注」。列表通过「显示内容」隐藏执行机器列，使用 2048 像素宽视口。未注入页面状态。截图展示的是本轮本地回放结果。
+真实 kc Console 使用隔离运行的 SQLite 历史。通过 Dashboard 点击 demo#1 打开详情并定位「需要关注」，对应 `rv-4-handoff.txt` 的同一次回放。列表通过「显示内容」隐藏执行机器列，使用 2048×1200 视口。未注入页面状态。截图展示的是本轮本地回放结果。
 
 ![任务列表在截断前显示账号缺口](rv-4-list.png)
 
@@ -34,19 +34,19 @@ Issue 替身记录了交接与历史。模拟 Draft PR 反向链接的写入未�
 
 环境为 kc 0.13.0、Python 3.13.13、Git 2.54.0。命令与负控见同目录 verification-plan，原始证据和散列见本地 evidence.json 与 tree-binding.json。逐轮导出已去除私有路径、主机和模拟凭据。候选树由 HEAD 树和此次全部变更按 Git 对象格式只读计算，提交后由 Runner 对照实际树。
 
-- 在仓库根执行 `uv run pytest --no-testmon -q tests/test_agent_recovery_diagnosis.py tests/test_agent_runner_closeout.py tests/test_agent_runner_prd_delivery.py tests/test_agent_runner_check_progress.py tests/test_agent_runner_recovery.py tests/test_agent_runner_resume_flow.py tests/test_agent_runner_stall_recovery.py tests/test_agent_runner_run_once.py`，当前树 165 项通过。
-- 仓库检查使用 `just lint --repo`，含全文件检查、复用检查、`just test` 与严格文档构建。原始输出见本地 checks-lintfinal.txt。
+- 当前树运行 `just test`，120 项通过；输出见本地 checks-bound-tests.txt。另运行 `kc evidence check --evidence tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery --timeout 300 --output table`，四组均通过，分别用时 34.6、88.9、59.9、20.3 秒。
+- 仓库检查使用 `just lint --repo`，复用与架构检查通过，严格文档构建通过；MkDocs 仅列出既有 prototype 页面未纳入导航的提示。输出见本地 checks-lintfinal.txt。
 
 ## 本轮对账
 
-独立行为复核覆盖 19 个场景。自动重放中第 1、3、4 组通过，第 2 组超过 300 秒，随后在 57290d1d 单独执行全部 9 个场景并通过。本轮另复跑 handoff 并重新采集 Console 列表和详情。此前报告的树绑定和旧截图已更新，仍待最终签核。
+第一轮独立复核发现列表前缀遮住缺口、详情截图没有展示「需要关注」。本轮缩短摘要前缀后，四组 19 个受控场景均通过；rv-4 handoff 原始记录与列表、详情截图来自同一回放。较早的一次聚合运行在第二组超时，后续分组运行通过；保留该历史结果，不将其计为通过。
 
 - RECOVERY-001 / RETRY-001 · 受控入口核对恢复次数、停滞与第三轮成功，详见 rv-3。
 - RECOVERY-005 · 追加轮的最近错误与上次判断分别展示，详见 rv-4。
 - 交付门禁 · checked 有完整日志，closeout 缺日志。二者均保留十条已勾选文字和人工空框，但只有 README，核实未通过，回到实现轮并保留 WIP。doc 从未完成的文档责任开始，交付 README 后成功归档。详见 rv-2、rv-3。
 - 效果记录 · #708 | Codex | 手动选条 | 已知的正常归档与收尾绕过可复现 | 无对照 | kc 隔离回放 | 未计量。
 - 2026-12-26 在当前 HEAD 单独复跑 rv-1 至 rv-4 全部命令：19 个场景均通过。复验保留之前一次聚合执行在第 2 组 300 秒处超时的事实；该组和本轮四组均已独立完整跑完，不把超时算作产品通过或隐去失败证据。
-- 实现代码在 5ad5160d 的提交树；本次复验后更新的本地 raw outputs、截图及 manifest 由 Runner 发布。独立 verifier 将在报告及清单更新后复核。仓库 `just lint --repo` 的结果单独记录在提交前检查记录中。
+- 实现修复与本地截图本轮一并绑定；raw outputs、截图、manifest 与 tree-binding 在提交后复核其最终树散列。独立 verifier 第二轮复核此报告和当前 PRD。
 
 ## 人工验收材料
 
@@ -59,27 +59,27 @@ Issue 替身记录了交接与历史。模拟 Draft PR 反向链接的写入未�
 | 证据 | SHA-256 |
 |---|---|
 | `evidence.json` | `b5efd4009fc46e571281d8ac28364a5e207499ef354bb8ff7671ef6c658b0d09` |
-| `checks-bound-tests.txt` | `d8ea0b65749489a810030a15305d2e54b3c1f1b12ad3114d0d4463c571f3db72` |
-| `checks-lintfinal.txt` | `edf6996d7dddc4cad166a2d544fb3c3cdf3fa8f3aa89ac0b97be93af9446609b` |
+| `checks-bound-tests.txt` | `c5c8544929caf967f70918f627dfea71612c53ec959969d32fb99627284c8237` |
+| `checks-lintfinal.txt` | `0d857af3c188edb02c61dbc558f0d7a0aba1bbda8214b0660f4ec7a9c02da11b` |
 | `checks-docsfinal.txt` | `666e33afc3a10e6746eabbb87883cd3c74dc22605b65552c5260350b86734ca1` |
-| `rv-1-old.txt` | `e974c0d652bf31fc9b1cf244c943eee6bfafabb6fe74a78d10819aad1089d6c2` |
-| `rv-1-export.txt` | `9980e606e4ea3ab308bcc68e6f5ce89ead10fe5ce08f09e39778032c7863bb6e` |
-| `rv-1-contract.txt` | `021060c40bba830092fc65468f1a5af09cd4cb81eed9a5b4d76972b1ffcf8b12` |
-| `rv-2-delete.txt` | `89734f322650781aa59b764afa8738c63dbca7be7decfff65f717c7c3f0524de` |
-| `rv-2-defer.txt` | `f397ef78acc19d7164158632bfa7278ed0513b7b7dcad60cf8f6e101af0a54d5` |
-| `rv-2-legal.txt` | `04f155482a2fda9cd10f366495d6e5337f9d9d06fcb7d226a5b143e652a9d8dc` |
-| `rv-2-approved.txt` | `d5b3258638c800f642c95cf54941efacd29ce09c59d7ab26018e67847437f35b` |
-| `rv-2-empty.txt` | `a4efab1c20c83080ed543a920a84fb5139f499c7cdc176d08658318c4523b5c8` |
-| `rv-2-notes.txt` | `46139f354f13ec65d56fb4a9e528e3e2bb884ecfa0a98f5b9316660a4f67675b` |
-| `rv-2-checked.txt` | `286d8afdad4cbe36546982cc1a8c5cc66c2209cdcaa46a3536f24baa87a04c70` |
-| `rv-2-closeout.txt` | `5eeb7d91ae18cab15a1b7897732127d56f0ab85e47be9e41241fead42ede4d47` |
-| `rv-2-blocked.txt` | `d7a88b8d51800a57297b072cabd282143144f5248fbfc938009f3f315b01f232` |
-| `rv-3-doc.txt` | `51eb834e60005689a89f7d5565c82ba0a71c90ce4dccdf292538ebd877fa58f6` |
-| `rv-3-investigate.txt` | `424365108e2498212328f614d42b64efc089a4e712c6a63db2503ccf019c8874` |
-| `rv-3-stall.txt` | `4f86cf5082aad179b339774f2bcc87bcde7e9af38188b3868fb2ab71af4f710a` |
-| `rv-3-takeover.txt` | `e5faecf547e9172a2a451231952b9ced1693712a6a6e1235a84c26d8df08db56` |
-| `rv-3-resume.txt` | `fc59d27ad0609b6d298d02804ac95b9a925010cde143ce2cb349bf6c0e0c7972` |
-| `rv-4-handoff.txt` | `01c06cd5f0fdf5bf7e2e3c9d70880ac3dd6fa10576aeb47fead6d3bb30ed5c33` |
-| `rv-4-unknown.txt` | `6a79495158761e0d9f2fea83d3023df1b299d836f766d6b2f94a654613164416` |
-| `rv-4-list.png` | `9e5fedf0a4fdb664f5b7769588531ece6880f6635e68ebe12c14e5bfc223167a` |
-| `rv-4-detail.png` | `780288fdde5aa0232485d767b3348311f4128b4b3c979568e3db0aa92bed73f5` |
+| `rv-1-old.txt` | `d08716e586405c85948b5049ab90d453d9e8746a192a4ed9aefbc285aac2aa61` |
+| `rv-1-export.txt` | `9880434349224de68d89175c8e620b651bb2a79e4a36392db440acc791a5f90b` |
+| `rv-1-contract.txt` | `f8eeaae03f9bc97012b94a19ceee42d53b4f07241a66dc7b6175dd5342f8dcab` |
+| `rv-2-delete.txt` | `b9a2e275ef50d959d0144785fcc8b45a12723aa063d15ed4a297f82abb93ccf1` |
+| `rv-2-defer.txt` | `981a12a97bf3efe4116f801b89d297a5dac3957ee42dd7bf0984062b8a1a07e7` |
+| `rv-2-legal.txt` | `200e7748a635d124a31ecfb096b03687faaec5457d4f4f534cf9bd4cb602cf16` |
+| `rv-2-approved.txt` | `4da113ec7b992b322f958aeca6bd21c8842b982a6e4204ebe099316a111c4410` |
+| `rv-2-empty.txt` | `a87971f6c837ab6434aeeb1d998dae42a1a8d1e1a09a4d35d824392f85a041da` |
+| `rv-2-notes.txt` | `6e5dcabcf18fbdf20ef02a810c96cf5d2d4330614e45a4274bb1f9ebcd060d5c` |
+| `rv-2-checked.txt` | `159e1cbe1aef033089eb76e4ea7d29f0da4d68786a565a8f99d6c1c280f5ff90` |
+| `rv-2-closeout.txt` | `96197abafdd62f7f20bc08fa5e3c42f2e4b76a96b6d8d9fad8b6a70957ee0d29` |
+| `rv-2-blocked.txt` | `c0018f265034079d7109acb9568c5e7f941c784840d8f4c7e525a6bd6fffa617` |
+| `rv-3-doc.txt` | `8297ae4b09e847ae404432c273c26fdd94497ae5beb4ba62f3b7a72387fe80da` |
+| `rv-3-investigate.txt` | `db1445eb33010f1034cb191e9eb70f2892ee02031ab87e59b766c1c75472241d` |
+| `rv-3-stall.txt` | `25d6f684b70af07b47b0fe3254869a6b64e55a2583c20e26c586019b743c9ad0` |
+| `rv-3-takeover.txt` | `b6d66a99b81fa9de3583b6f60c3dcebce455149f1af0fa6a9ce3f04a854dc1f7` |
+| `rv-3-resume.txt` | `3b2dbf4d9433bde374b00232ecd57e150952522a39c9359a1fa11a4e5943cc00` |
+| `rv-4-handoff.txt` | `1525d01374045ed4d50fe6674c6fc03c0de0605c2b43b7a9db0f0a23da41ddc1` |
+| `rv-4-unknown.txt` | `91f50171de5c94bdc4abe63669a59c0abad2cd35620f3392042932208b2e5219` |
+| `rv-4-list.png` | `9e5e439240de725c073b8b2f1a2e2bcdefb3b58d75d1400cbb99108560261d8e` |
+| `rv-4-detail.png` | `e455e65a58085a2dc0d393dbba00ac9d4821671b767e0cf65cfca4f13b0ac5ac` |
