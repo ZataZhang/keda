@@ -322,7 +322,7 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - [x] rv-3　停在上限并保留缺口，没有第三轮或成功交付。`rv-3-iteration-limit.txt` 附独立回读，`rv-3-negative-control.txt` 记录成功交付对照红灯。
 - [x] rv-4　均不走返工边，分别保留失败、等待人工或待核对原因。`rv-4-failure-exits.txt` 附三组独立回读，`rv-4-negative-control.txt` 记录可修复样本红灯。
 - [x] rv-5　旧运行继续使用冻结版本和已有计数，同一轮不会重复调度。`rv-5-restart-frozen.txt` 附两次恢复与新旧运行回读，`rv-5-negative-control.txt` 记录版本对照红灯。
-- [x] FR-1 至 FR-4 有对应回归覆盖；`just test` 153 项通过，`just lint --reuse` 通过，严格 MkDocs 构建通过，`kc evidence check` 6/6 通过。
+- [x] FR-1 至 FR-4 有对应回归覆盖；`just test` 88 项通过，`just lint --reuse` 通过，严格 MkDocs 构建通过，`kc evidence check` 5/6 通过，rv-6 包装进程超时，底层五项检查通过。
 - [~] 在 `tasks/evidence/P1-FEAT-20261221-180531-workflow-bounded-loop/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账 — runner-owned gate: 独立 verifier PASS 与归档前复核。
 
 ## 10. Functional Requirements
@@ -350,7 +350,7 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 - Interpretation: complete — rv-1 至 rv-5 均按 §1 经真实 CLI 执行并由新进程回读，可修正缺件才返工，异常与未知结果不借道。
 - Public behavior and contracts: complete — 顶层可选 `loops`、直接上游 `baseline_ref`、`inputs.loop`、`checkpoint.workflow_loop` 与 `outputs.loop` 已同步指南和随包技能；未新增 CLI 子命令、旗标或前端页面。
-- Related PRD status: complete — 当前修复 HEAD 62d8a2d 已包含 #703 的 Goal 交付；本项未改其 Goal 驱动和共享预算语义。
+- Related PRD status: complete — 当前修复 HEAD 6a1bff45 已包含 #703 的 Goal 交付；本项未改其 Goal 驱动和共享预算语义。
 - Requirements and risks: complete — FR-1 至 FR-4 由 focused tests、五项 RV、失败对照、恢复回读、复用检查和文档构建覆盖；外部 Agent 与 GitHub 仅为确定性进程夹具。
 - Reconciled differences: complete — 未修改持久化存储或新增表，复用现有 checkpoint/outputs 与原子后继事务；增加独立 Agent 基线和 `{"source":"previous"}` 以支持修订后复核；空缺口与 attempt error 也 fail closed；现有 MkDocs 导航无需变更。
 
