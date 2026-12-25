@@ -16,6 +16,7 @@ import pytest
 
 from backend.core.shared.models.agent_runner import AppConfig
 from backend.core.shared.models.workflow import WorkflowNode, WorkflowNodeKind
+from backend.infrastructure.process_runner import SubprocessRunner
 
 
 class _WorkflowCli:
@@ -747,7 +748,7 @@ def test_standalone_agent_uses_role_profile(
         run=SimpleNamespace(issue_number=None, trigger_inputs={}),
     )
     workflow_local_capabilities.run_standalone_agent(
-        context, {"role": role_name, "agent": "stub"}, SimpleNamespace(), object()
+        context, {"role": role_name, "agent": "stub"}, SimpleNamespace(), SubprocessRunner()
     )
     assert selected_profiles == [expected_profile]
 
@@ -780,7 +781,10 @@ def test_standalone_agent_rejects_nonzero_result_even_with_success_marker(
     )
     with pytest.raises(RuntimeError, match="退出码 17"):
         workflow_local_capabilities.run_standalone_agent(
-            context, {"role": "content_generation", "agent": "stub"}, SimpleNamespace(), object()
+            context,
+            {"role": "content_generation", "agent": "stub"},
+            SimpleNamespace(),
+            SubprocessRunner(),
         )
 
 

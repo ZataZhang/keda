@@ -10,7 +10,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 ## Routes
 
 | Route | The user may say | Read first |
-| 工作流 | 内置交付、覆盖、预算、Goal/Loop 返工/检查、恢复、取消、查看/接续 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
+| 工作流 | 交付、覆盖、预算、Goal/Loop 返工/检查、恢复、取消、查看/接续 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
 |---|---|---|
 | 浏览器 | 页面操作 / 截图 | `${CODEBUDDY_SKILL_DIR}/references/browser.md` |
 | 建 issue | 建 issue / 修改依赖策略 / issue create / issue dependencies set / PRD 发布与恢复 | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |

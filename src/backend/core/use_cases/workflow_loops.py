@@ -76,7 +76,7 @@ def validate_workflow_loops(
             member_owners[member_id] = workflow_loop.id
         _validate_loop_references(workflow_loop, nodes_by_id)
         _validate_loop_capabilities(workflow_loop, nodes_by_id, capabilities)
-        _validate_loop_edges(definition, workflow_loop)
+        _validate_loop_edges(definition, workflow_loop, nodes_by_id)
 
 
 def _validate_loop_references(
@@ -97,19 +97,6 @@ def _validate_loop_references(
         raise ValueError(f"Loop {workflow_loop.id} 的检查节点必须使用 tool.completion_check。")
     if workflow_loop.rework_target == workflow_loop.check:
         raise ValueError(f"Loop {workflow_loop.id} 的返工目标不能是检查节点自身。")
-    required_activations = {
-        workflow_loop.check: workflow_loop.max_iterations,
-        workflow_loop.rework_target: workflow_loop.max_iterations - 1,
-    }
-    for member_id in workflow_loop.members:
-        max_activations = nodes_by_id[member_id].max_activations
-        if max_activations is None:
-            raise ValueError(f"Loop 组员 {member_id} 必须声明正数 max_activations。")
-        required_count = required_activations.get(member_id, 1)
-        if max_activations < required_count:
-            raise ValueError(
-                f"Loop 组员 {member_id} 至少需要 {required_count} 次 max_activations。"
-            )
 
 
 def _validate_loop_capabilities(
@@ -123,8 +110,15 @@ def _validate_loop_capabilities(
             raise ValueError(f"Loop 组员 {member_id} 的能力 {capability.id} 不支持重复激活。")
 
 
-def _validate_loop_edges(definition: WorkflowDefinition, workflow_loop: WorkflowLoop) -> None:
+def _validate_loop_edges(
+    definition: WorkflowDefinition,
+    workflow_loop: WorkflowLoop,
+    nodes_by_id: Mapping[str, WorkflowNode],
+) -> None:
     members = set(workflow_loop.members)
+    successful_results_by_node = {
+        member_id: _loop_success_results(nodes_by_id[member_id]) for member_id in members
+    }
     external_entries = [
         edge for edge in definition.edges if edge.target in members and edge.source not in members
     ]
@@ -153,29 +147,64 @@ def _validate_loop_edges(definition: WorkflowDefinition, workflow_loop: Workflow
         definition,
         workflow_loop.entry,
         workflow_loop.check,
-        excluded_edge=rework_edges[0],
+        successful_results_by_node,
     ) or any(not _has_path(definition, workflow_loop.entry, member_id) for member_id in members):
         raise ValueError(
-            f"Loop {workflow_loop.id} 的组员必须能从唯一入口到达，首轮必须能到达检查。"
+            f"Loop {workflow_loop.id} 的组员必须能从唯一入口到达，首轮必须沿成功结果到达检查。"
         )
     if not _has_path(
         definition,
         workflow_loop.rework_target,
         workflow_loop.check,
-        excluded_edge=rework_edges[0],
+        successful_results_by_node,
     ):
-        raise ValueError(f"Loop {workflow_loop.id} 的返工目标必须能回到检查节点。")
+        raise ValueError(f"Loop {workflow_loop.id} 的返工目标必须沿成功结果回到检查节点。")
 
     reduced_edges = [edge for edge in definition.edges if edge != rework_edges[0]]
     if _members_have_cycle(reduced_edges, members):
         raise ValueError(f"Loop {workflow_loop.id} 除唯一返工边外不能包含其他回路。")
+    required_activations = {
+        workflow_loop.check: workflow_loop.max_iterations,
+        workflow_loop.rework_target: (
+            workflow_loop.max_iterations
+            if workflow_loop.rework_target == workflow_loop.entry
+            else workflow_loop.max_iterations - 1
+        ),
+    }
+    for member_id in workflow_loop.members:
+        max_activations = nodes_by_id[member_id].max_activations
+        if max_activations is None:
+            raise ValueError(f"Loop 组员 {member_id} 必须声明正数 max_activations。")
+        required_count = required_activations.get(member_id, 1)
+        if max_activations < required_count:
+            raise ValueError(
+                f"Loop 组员 {member_id} 至少需要 {required_count} 次 max_activations。"
+            )
+
+
+def _loop_success_results(workflow_node: WorkflowNode) -> frozenset[str]:
+    if workflow_node.capability == "tool.completion_check":
+        return frozenset({"success"})
+    if workflow_node.capability != "agent.lifecycle":
+        return frozenset()
+    role_name = workflow_node.parameters.get("role")
+    if role_name in {"verifier", "review", "security_review"}:
+        return frozenset({"approved"})
+    if role_name in {"supervisor", "deliberate", "closeout"}:
+        return frozenset({"ready"})
+    if role_name == "content_generation":
+        success_result = (
+            "prd" if workflow_node.parameters.get("content_target") == "prd" else "issue"
+        )
+        return frozenset({success_result})
+    return frozenset({"success"})
 
 
 def _has_path(
     definition: WorkflowDefinition,
     source_id: str,
     target_id: str,
-    excluded_edge: object = None,
+    allowed_results_by_source: Mapping[str, frozenset[str]] | None = None,
 ) -> bool:
     pending_node_ids = [source_id]
     visited_node_ids: set[str] = set()
@@ -189,7 +218,11 @@ def _has_path(
         pending_node_ids.extend(
             edge.target
             for edge in definition.edges
-            if edge.source == current_node_id and edge != excluded_edge
+            if edge.source == current_node_id
+            and (
+                allowed_results_by_source is None
+                or edge.on_result in allowed_results_by_source.get(current_node_id, frozenset())
+            )
         )
     return False
 

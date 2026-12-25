@@ -438,6 +438,58 @@ def test_loop_shape_is_validated(mutation: dict[str, object], expected_message: 
         )
 
 
+@pytest.mark.parametrize(
+    ("source_node", "expected_message"),
+    [("draft", "首轮必须沿成功结果"), ("revise", "返工目标必须沿成功结果")],
+)
+def test_loop_requires_success_result_path_to_check(
+    source_node: str, expected_message: str
+) -> None:
+    """入口和返工目标都不能只靠失败结果到达检查。"""
+    definition_payload = _loop_definition().model_dump(mode="json")
+    draft_review_edge = next(
+        edge
+        for edge in definition_payload["edges"]
+        if edge["source"] == source_node and edge["target"] == "review"
+    )
+    draft_review_edge["on_result"] = "failed"
+
+    with pytest.raises(WorkflowDefinitionError, match=expected_message):
+        validate_workflow_definition(
+            WorkflowDefinition.model_validate(definition_payload), workflow_capability_catalog()
+        )
+
+
+def test_entry_rework_target_reserves_one_activation_per_iteration() -> None:
+    """入口兼任返工目标时，激活额度必须覆盖所有轮次。"""
+    definition_payload = _loop_definition().model_dump(mode="json")
+    definition_payload["loops"][0]["rework_target"] = "draft"
+    definition_payload["loops"][0]["members"].remove("revise")
+    definition_payload["nodes"] = [
+        node for node in definition_payload["nodes"] if node["id"] != "revise"
+    ]
+    definition_payload["edges"] = [
+        edge
+        for edge in definition_payload["edges"]
+        if edge["source"] != "revise"
+        and not (edge["source"] == "review" and edge["on_result"] == "failed")
+    ]
+    definition_payload["edges"].append(
+        {"source": "review", "on_result": "failed", "target": "draft"}
+    )
+
+    with pytest.raises(WorkflowDefinitionError, match="至少需要 2"):
+        validate_workflow_definition(
+            WorkflowDefinition.model_validate(definition_payload), workflow_capability_catalog()
+        )
+
+    draft_node = next(node for node in definition_payload["nodes"] if node["id"] == "draft")
+    draft_node["max_activations"] = 2
+    validate_workflow_definition(
+        WorkflowDefinition.model_validate(definition_payload), workflow_capability_catalog()
+    )
+
+
 def test_loop_rejects_unsupported_side_effects_and_alternate_reentry() -> None:
     """显式分组拒绝不可重放命令、绕过入口和第二条返工路径。"""
     command_member_payload = _loop_definition().model_dump(mode="json")
