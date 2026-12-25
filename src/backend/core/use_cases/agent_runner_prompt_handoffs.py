@@ -26,6 +26,52 @@ RECOVERY_CHECKLIST = (
 )
 
 
+# 归档动作由 runner 独占，且这条规则必须**双向**表述：既禁止 agent 自己 ``git mv``
+# 到 ``tasks/archive/``，也禁止任何人把 runner 已归档的 PRD 挪回 ``tasks/pending/``。
+# 历史上只写了前半句，pre-PR reviewer 读到「不要归档 PRD」后，把 runner 在
+# ``ensure_prd_delivery_ready`` 里合法完成的归档判成越权并回滚，紧接着推送前的
+# ``assert_prd_archived_for_publish`` 又硬要求 PRD 位于 archive，两道门禁互相打架，
+# reviewer 每轮来回搬运文件、永不收敛（实证：freshai Issue #99）。
+# 归档只代表代码落地（prd skill Machine Contract v6）：人审空框与显式验证阻塞
+# 都可随交付归档，执行器不得代勾或借此跳过后续验证与验收。
+PRD_ARCHIVE_OWNERSHIP_RULE = (
+    "During automated execution, archiving the PRD is the runner's job alone: "
+    "never `git mv` it into `tasks/archive/` yourself, and once archived never "
+    "move it back to `tasks/pending/` (reopening a PRD after a rejected human "
+    "acceptance is a human decision). The runner archives the PRD when every "
+    "executor-owned Acceptance Checklist item is resolved, or when the banner explicitly "
+    "declares `⏸️ **验收状态**：验证阻塞` with open executor-owned items and the required "
+    "Validation blocker / Validation follow-up fields. Archiving records code landing, "
+    "not validation or human acceptance. Never tick `Human-Confirmed` items or unproven "
+    "executor-owned items on anyone's behalf."
+)
+
+# 归档门禁（:func:`ensure_prd_delivery_ready`，执行循环 Phase 3）跑在 runner 自己的
+# independent verifier（Phase 3.6）、PR 创建与评审**之前**，所以「等独立 verifier 全链
+# PASS 后才归档」这类条目在被检查的那一刻永远无法成立：勾上是撒谎，不勾就被门禁打回，
+# agent 只能在同一行上空转。实证：freshai Issue #111 连续 5 次 attempt 都失败在同一条
+# `- [ ] 独立 verifier 对 rv-1～rv-6 全链证据 PASS 后才归档。`。因此必须给出明确出口——
+# 尚未执行的门禁保留空框，按验证阻塞契约记录原因与后续动作。
+RUNNER_OWNED_CHECKLIST_ITEM_RULE = (
+    "An Acceptance Checklist item that waits on a runner-owned gate can never be ticked "
+    "here: this archive check runs BEFORE the runner's independent verifier, PR creation "
+    'and review, so an item such as "archive only after the independent verifier passes" '
+    "is pending. Keep the original item unchecked, including mixed items with other "
+    "deliverables. Complete all feasible work and record its evidence now. For a pending "
+    "runner-owned gate, document the gate in Validation blocker and the concrete "
+    "post-commit check in Validation follow-up. Never tick an item "
+    "whose evidence you did not actually produce. Human-Confirmed items belong to a "
+    "human: keep them `- [ ]`, never tick them and never rewrite them as `- [~]`. In the "
+    "final review set the PRD's acceptance status banner by the formula — any "
+    "executor-owned item still `- [ ]` → `⏸️ **验收状态**：验证阻塞` (validation_blocked) "
+    "with non-empty Validation blocker and Validation follow-up fields; otherwise any "
+    "Human-Confirmed item still `- [ ]` → `🧍 **验收状态**：待人工验收` (awaiting_human), "
+    "none → `✅ **验收状态**：已验收` (accepted). The runner neither archives nor "
+    "publishes a PRD whose banner disagrees with its checklist, and the blocked banner "
+    "never skips the subsequent repository, RV, verifier, or merge gates."
+)
+
+
 def extract_prd_path(issue_body: str) -> str | None:
     """从 Issue 正文提取规范的相对 PRD 路径。"""
     for match in re.finditer(

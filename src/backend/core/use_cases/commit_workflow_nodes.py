@@ -23,7 +23,11 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
 from backend.core.use_cases.agent_invocation_tracing import PHASE_FIX, PHASE_IMPLEMENTATION
-from backend.core.use_cases.agent_runner_attempt_recording import _AttemptRecordContext
+from backend.core.use_cases.agent_runner_attempt_recording import (
+    _AttemptRecordContext,
+    _progress_fingerprint,
+)
+from backend.core.use_cases.agent_runner_check_result import CheckFailureSnapshot
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_commit import describe_commit_failure
 from backend.core.use_cases.agent_runner_delivery_closeout import _DeliveryCloseoutContext
@@ -247,6 +251,14 @@ class CommitWorkflowNodes:
                 failure_type = str(
                     retry_outputs.get("failure_type") or self.state.recovery_failure_type
                 )
+                # 同一次停滞只换一次会话，不提前耗尽可能在后续成功的恢复预算。
+                history = self.state.prd_history
+                if history.streak == 2 and history.last_attempt == self.state.attempt_index - 1:
+                    resume_session_id = None
+                    ops._logger.info(
+                        "Issue #%d repeated PRD failure; starting a fresh session.",
+                        req.issue.number,
+                    )
                 long_term_store, skill_store = ops._resolve_memory_stores(
                     req.worktree_path, req.config.memory
                 )
@@ -508,9 +520,22 @@ class CommitWorkflowNodes:
                 )
                 if self.state.attempt_index >= self.max_recovery_attempts:
                     raise MaxRetriesExceededError(self.state.attempt_results) from exc
-                self._record_retry_handoff(
-                    failure_type.value, ops._render_prd_recovery_note(req, exc, closeout_result)
+                assert_active_runner_claim_owned()
+                tree = _progress_fingerprint(self.state.attempt_record_context)
+                streak = self.state.prd_history.observe_timing(
+                    ("prd_delivery", self.state.attempt_index),
+                    CheckFailureSnapshot(str(exc), tree) if tree else None,
                 )
+                summary = ops._render_prd_recovery_note(req, exc, closeout_result)
+                if streak == 2:
+                    summary = (
+                        "The same PRD failure recurred with no worktree changes. "
+                        "Inspect existing evidence first. Execute the first missing check or "
+                        "repair now, save its result, and continue within this attempt. "
+                        "If blocked, report the exact blocker and supporting evidence. "
+                        "A plan alone is not progress.\n" + summary
+                    )
+                self._record_retry_handoff(failure_type.value, summary)
                 ops._logger.warning(
                     "PRD delivery check failed for Issue #%d; asking agent to recover (%d/%d).",
                     req.issue.number,

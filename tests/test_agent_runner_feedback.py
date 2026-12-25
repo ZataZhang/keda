@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from backend.core.shared.models.agent_runner import CommandResult, IssueSummary, PromptConfig
@@ -320,13 +321,22 @@ def test_prd_delivery_failure_offers_runner_owned_gate_escape() -> None:
     否则 agent 会卡在「等独立 verifier PASS 后才归档」这类条目上反复重试
     （实证：freshai Issue #111 连续 5 次 attempt 都失败在同一行）。
     """
-    prompt = format_prd_delivery_failure(
+    failure = format_prd_delivery_failure(
         "Acceptance Checklist has unchecked items in tasks/pending/example.md:\n"
         "  - L502: - [ ] 独立 verifier 对 rv-1～rv-6 全链证据 PASS 后才归档。"
     )
 
+    prompt = build_recovery_prompt(
+        replace(_make_issue(), body="- PRD path: `tasks/pending/example.md`"),
+        Path("/worktree"),
+        recovery_attempt=1,
+        max_recovery_attempts=2,
+        failure_summary=failure,
+    )
     assert "independent verifier" in prompt
-    assert "[~]" in prompt
+    assert "Keep the original item unchecked" in prompt
+    assert "Rewrite those items" not in prompt
+    assert "Do not stop at a summary or plan" in prompt
     assert "runner-owned gate" in prompt
     assert "Never tick an item whose evidence you did not actually produce." in prompt
 
