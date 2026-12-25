@@ -161,8 +161,8 @@
 
 | 人审项 | 交付后打开 | 通过依据 |
 |---|---|---|
-| 独立工作能否继续 | `cat tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-1.md` | 导出可复核，未宣称在线投递通过 |
-| 停止时能否直接接手 | `cat tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4.md` | 摘要与真实详情对应，下一动作可执行 |
+| 独立工作能否继续 | 打开 [rv-1](../evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-1.md)；运行 `cat tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-1.md`。自检：第二轮读回导出两行，在线投递仍明确未验证。 | 导出可复核，未宣称在线投递通过 |
+| 停止时能否直接接手 | 打开 [rv-4](../evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4.md)；运行 `cat tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4.md`。本地真实入口截图：![任务列表首要缺口](../evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-list.png)；![详情及下一动作](../evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-detail.png)。图片仅在本地证据目录，运行 `open "tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-list.png"` 与 `open "tasks/evidence/P0-BUG-20261222-110334-prd-goal-drift-recovery/rv-4-detail.png"`。自检：首句是账号授权缺口，展开后有管理员动作、未知条件、证据及最近错误。 | 摘要与真实详情对应，下一动作可执行 |
 
 ### 9.2 Acceptance Evidence Package
 
@@ -175,30 +175,30 @@
 
 ### Architecture Acceptance
 
-- [ ] 复用内置 PRD 路径，未引入并行调度或新的全局门禁。
+- [ ] 复用内置 PRD 路径，未引入并行调度或新的全局门禁。证据：`rv-1.md` 至 `rv-4.md`。
 
 ### Dependency Acceptance
 
-- [ ] 现有主线可以独立验证，已核对相关任务的复用点和接口变化。
+- [ ] 现有主线可以独立验证，已核对相关任务的复用点和接口变化。证据：`P0-BUG-20261222-110334-prd-goal-drift-recovery.evidence-report.md`。
 
 ### Behavior Acceptance
 
-- [ ] rv-1 证明可独立部分继续，真正受阻部分保留缺口。
-- [ ] rv-2 证明未经授权的清单改写不能替代交付证据。
-- [ ] rv-3 证明跨错误类型判断进展，保留延迟成功、预算和人工接管边界。
-- [ ] rv-4 证明摘要保留原始缺口及技术错误且不泄露私有信息。
+- [ ] rv-1 证明可独立部分继续，真正受阻部分保留缺口。证据：`rv-1.md`。
+- [ ] rv-2 证明未经授权的清单改写不能替代交付证据。证据：`rv-2.md`。
+- [ ] rv-3 证明跨错误类型判断进展，保留延迟成功、预算和人工接管边界。证据：`rv-3.md`。
+- [ ] rv-4 证明摘要保留原始缺口及技术错误且不泄露私有信息。证据：`rv-4.md`。
 
 ### Documentation Acceptance
 
-- [ ] 恢复指南和导航已核对，示例说明失败摘要及接管动作。
+- [ ] 恢复指南和导航已核对，示例说明失败摘要及接管动作。证据：`docs/guides/agent-runner.md` 与 `mkdocs.yml`。
 
 ### Validation Acceptance
 
-- [ ] 四组真实入口回放及负控有可复核证据，独立 verifier 通过。
+- [ ] 四组真实入口回放及负控有可复核证据，独立 verifier 通过。证据：四组回放报告和 verifier 报告。
 
 ### Delivery Readiness
 
-- [ ] 完成 §13 最终对账、证据呈递及状态核对，按实际结果归档。
+- [ ] 完成 §13 最终对账、证据呈递及状态核对，按实际结果归档。证据：最终对账、证据包和 GitHub PR #714。
 
 ## 10. Functional Requirements
 
@@ -223,14 +223,22 @@
 
 ### Final Reconciliation
 
-- Implementation: 未开工
-- Validation: 待执行 §7.6
-- Deviations: 待对照最终实现
-- Validation blocker: 尚未验证
-- Validation follow-up: 交付时更新
+- Implementation: 已完成；恢复诊断携带认领时 PRD 基线、当前 PRD、脱敏尝试历史，并将可继续动作写回下一执行请求；收尾门对照认领清单及授权版本。
+- Validation: 当前提交树上四组 19 个受控真实入口场景通过；定向 pytest 165 passed；隔离 Console 从 Dashboard 打开详情，截图已重采。一次合并回放曾在 rv-2 的 300 秒限制处超时，该组及四组命令后续分别跑完；不把聚合超时计作通过。独立 verifier 结论待当前提交树复核。
+- Deviations: 外部 GitHub、Agent 和在线服务由本地夹具代替；不证明真实模型成功率或在线投递。保留 §9 Human-Confirmed 项待人工确认。
+- Validation blocker: 等待当前证据包的独立 verifier 复核。
+- Validation follow-up: verifier 完成后记录其结论；若 PASS，勾选有证据的执行项并按工具流程归档为待人工验收。
 
 ## Change Log
 
 ### 2026-12-22 创建任务
 
 根据脱敏失败回放定义恢复、收尾和交接要求，明确与通用工作流任务的分工。
+
+### 2026-12-26 补充复验记录
+- Type: evidence
+- Before: 四组回放证据绑定于旧候选树，独立 verifier 未覆盖最新交付。
+- After: 当前提交树重新执行四组 19 个受控场景、165 项定向测试及真实 Console 查看，并记录剩余 verifier 复核。
+- Reason: 接续 Issue #708 的恢复请求，补齐报告指出的当前树验收缺口。
+- Impact: 只更新证据、验收记录和后续门禁状态；产品范围及行为要求未变。
+- Review: 等待独立 verifier 对当前证据包复核。
