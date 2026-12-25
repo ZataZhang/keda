@@ -173,14 +173,15 @@ PRD_ARCHIVE_OWNERSHIP_RULE = (
 # PASS 后才归档」这类条目在被检查的那一刻永远无法成立：勾上是撒谎，不勾就被门禁打回，
 # agent 只能在同一行上空转。实证：freshai Issue #111 连续 5 次 attempt 都失败在同一条
 # `- [ ] 独立 verifier 对 rv-1～rv-6 全链证据 PASS 后才归档。`。因此必须给出明确出口——
-# runner 自己负责的门禁写成 `- [~]` + 一行理由（`[~]` 不是复选框，解析器视为已处理）。
+# 尚未执行的门禁保留空框，按验证阻塞契约记录原因与后续动作。
 RUNNER_OWNED_CHECKLIST_ITEM_RULE = (
     "An Acceptance Checklist item that waits on a runner-owned gate can never be ticked "
     "here: this archive check runs BEFORE the runner's independent verifier, PR creation "
     'and review, so an item such as "archive only after the independent verifier passes" '
-    "is unsatisfiable at this point. Rewrite those items as "
-    "`- [~] <original text> — runner-owned gate: <which gate>` (a `[~]` item counts as "
-    "resolved, not unchecked) and leave the gate itself to the runner. Never tick an item "
+    "is pending. Keep the original item unchecked, including mixed items with other "
+    "deliverables. Complete all feasible work and record its evidence now. For a pending "
+    "runner-owned gate, document the gate in Validation blocker and the concrete "
+    "post-commit check in Validation follow-up. Never tick an item "
     "whose evidence you did not actually produce. Human-Confirmed items belong to a "
     "human: keep them `- [ ]`, never tick them and never rewrite them as `- [~]`. In the "
     "final review set the PRD's acceptance status banner by the formula — any "
@@ -208,6 +209,7 @@ def _build_prd_closeout_instruction(prd_relative_path: str) -> str:
         "the change and its review status. "
         f"{PRD_MACHINE_CONTRACT_POINTER} "
         f"{PRD_ARCHIVE_OWNERSHIP_RULE} "
+        f"{RUNNER_OWNED_CHECKLIST_ITEM_RULE} "
         f"Canonical PRD: `{prd_relative_path}`."
     )
 
@@ -617,7 +619,6 @@ def format_prd_delivery_failure(message: str) -> str:
             "Complete the missing real work and evidence before marking its Acceptance "
             "Checklist item. If the PRD itself must change, append a structured Change Log "
             "entry; do not move the PRD to tasks/archive/.",
-            RUNNER_OWNED_CHECKLIST_ITEM_RULE,
         ]
     )
 
@@ -1004,7 +1005,9 @@ def build_recovery_prompt(
             "Recovery rules:",
             *_VERIFICATION_TRIAGE_RULES,
             *RECOVERY_CHECKLIST,
-            "- Inspect the current worktree and fix the failure.",
+            "- Inspect the current worktree and fix the failure. Execute the next concrete "
+            "repair or check now and save the evidence. Do not stop at a summary or plan. "
+            "If blocked, report the precise blocker and what you tried.",
             "- Only modify files inside the current worktree.",
             "- Before requesting a commit, re-check project conventions "
             "(naming, dependency direction, file encoding, max line length, etc.).",

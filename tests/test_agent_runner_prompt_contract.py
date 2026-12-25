@@ -102,6 +102,7 @@ def _worktree_with_prd(tmp_path: Path) -> Path:
 
 def _assert_prompt_contract(prompt: str, *, prompt_name: str) -> None:
     """四类 prompt 共用的契约断言：教学零命中、指针与归档归属各一次。"""
+    assert prompt.count(RUNNER_OWNED_CHECKLIST_ITEM_RULE) == 1
     for fragment in _TEACHING_FRAGMENTS:
         assert fragment not in prompt, f"{prompt_name} 仍含格式教学片段: {fragment!r}"
     assert ".iar/evidence" not in prompt, f"{prompt_name} 仍含 legacy 证据目录字面量"
@@ -275,7 +276,7 @@ def test_prompt_contract_continuation_prompt(tmp_path: Path) -> None:
 
 
 def test_prompt_contract_closeout_prompt(tmp_path: Path) -> None:
-    """closeout prompt：教学零命中，指针、归档归属与 [~] 出口规则各一次。"""
+    """closeout prompt：教学零命中，指针、归档归属与 阻塞归档规则各一次。"""
     worktree_path = _worktree_with_prd(tmp_path)
     config = AppConfig()
     issue = _issue()
@@ -289,8 +290,9 @@ def test_prompt_contract_closeout_prompt(tmp_path: Path) -> None:
         )
     )
     _assert_prompt_contract(prompt, prompt_name="closeout")
-    # runner 私有语义：[~] 出口规则保留且恰好一次。
-    assert prompt.count(RUNNER_OWNED_CHECKLIST_ITEM_RULE) == 1
+    assert "already verified" not in prompt
+    assert "already holds this attempt" not in prompt
+    assert "Do not assume verification passed" in prompt
 
 
 def test_archive_rules_teach_executor_side_archiving_and_the_banner_formula() -> None:

@@ -42,6 +42,7 @@ class _CommitLoopState:
     attempt_results: list[AttemptResult] = field(default_factory=list)
     verifier_verdict: object | None = None
     check_history: CheckFailureHistory = field(default_factory=CheckFailureHistory)
+    prd_history: CheckFailureHistory = field(default_factory=CheckFailureHistory)
     progress_history: CheckFailureHistory = field(default_factory=CheckFailureHistory)
     attempt_index: int = -1
     attempt_phases: AttemptPhaseTimer = field(default_factory=AttemptPhaseTimer)
