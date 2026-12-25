@@ -10,26 +10,28 @@
   - review: codex-terra-max
   - supervisor: codex-terra-medium
 
-> ⛔ **交付前置**：Stack 接续 01 通用 Goal 模式与 Agent 能力选择，上游 PR 就绪后开工。
+> ⛔ **交付前置**：Stack 接续 #703（01 通用 Goal 模式与 Agent 能力选择），上游 PR 就绪后开工。
 > 以 §8 Delivery Dependencies 为准。
 >
-> ⬜ **验收状态**：未开工。
-> 以 §9 Acceptance Checklist 为准。
+> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 2 项 Human-Confirmed 未确认，证据包见 §9。
+> 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 [六项计划](../workflow-agent-plan.md) · 04 / 06 · P1。先看 A 部分的行为和取舍，再按 B 部分实施。
 
 ## Feature Overview (功能一览)
 
-工作流已允许有上限的回边。作者仍需自己拼接检查失败、返工次数和终止条件，容易把服务错误也送回写作节点。
+行为样例见 §1，逐项要求见 §10。
 
-作者把撰写、复核、修订组织在一个有次数限制的回路中。只在复核给出可修正的缺口时回到指定节点。
+**现在**　工作流已允许有上限的回边。作者仍需自己拼接检查失败、返工次数和终止条件，容易把服务错误也送回写作节点。
+
+**改动**　作者把撰写、复核、修订组织在一个有次数限制的回路中。只在复核给出可修正的缺口时回到指定节点。
+
+**范围**　沿用现有图、激活记录和冻结定义；不做无限或嵌套循环，旧图与旧式有界回路保持原语义。
 
 - **用现有图表达回路**（FR-1）
 - **明确返工门槛**（FR-2）
 - **计数和退出可重建**（FR-3）
 - **限制重复副作用**（FR-4）
-
-行为样例见 §1，逐项要求见 §10。
 
 # Part A · 人审层 (Review Layer)
 
@@ -137,28 +139,37 @@ flowchart TD
 .
 ├── src/backend/core/shared/models/workflow.py
 │   [修改]
-│   【总结】添加可选分组元数据
+│   【总结】添加可选分组元数据与能力重复激活声明
+├── src/backend/core/use_cases/workflow_loops.py
+│   [新增]
+│   【总结】集中分组结构校验、轮次重建、缺口门槛和退出原因
 ├── src/backend/core/use_cases/workflow_definitions.py
 │   [修改]
 │   【总结】检查可达性、激活上限与副作用
 ├── src/backend/core/use_cases/workflow_execution.py
 │   [修改]
-│   【总结】根据缺件和运行额度选择后继
-├── src/backend/infrastructure/persistence/console_store_workflows.py
+│   【总结】根据缺件和运行额度选择后继并原子提交
+├── src/backend/engines/agent_runner/workflow_capabilities.py
 │   [修改]
-│   【总结】持久化分组计数及后继
+│   【总结】声明可重复组员能力与 Agent 基线输出
+├── src/backend/engines/agent_runner/workflow_completion_capabilities.py
+│   [修改]
+│   【总结】核对触发本次检查的直接生产者基线
+├── src/backend/engines/agent_runner/workflow_local_capabilities.py
+│   [修改]
+│   【总结】保存独立 Agent 的生产者基线
 ├── tests/test_workflow_bounded_loop.py
 │   [新增]
-│   【总结】覆盖边界轮次、旧图和竞争调度
+│   【总结】覆盖边界轮次、失败门槛、旧图和恢复幂等
 ├── docs/guides/configurable-workflows.md
 │   [修改]
-│   【总结】补充配置、失败出口及兼容示例
+│   【总结】补充完整配置、失败出口及兼容示例
 ├── mkdocs.yml
-│   [修改]
-│   【总结】核对工作流指南和对应入口导航
+│   [核对，无需修改]
+│   【总结】现有导航已包含工作流指南
 ├── src/backend/engines/agent_runner/templates/skills/kedacode-operator/references/workflow.md
 │   [修改]
-│   【总结】同步命令示例和结果读取方式
+│   【总结】同步分组配置和结果读取方式
 └── src/backend/engines/agent_runner/templates/skills/kedacode-operator/SKILL.md
     [修改]
     【总结】同步随包技能的工作流入口
@@ -289,35 +300,37 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ## 9. Acceptance Checklist
 
-### 9.1 Human Review Surface
+### 9.1 人读呈递区（Human Review Surface）
 
-以下为计划交付物，实施验证后生成。D-01 对应 rv-1，人工关注分组轮数及交付次数。自动断言、失败轨迹与其他核对记录由执行方和独立复核方检查。
+无主演示：本项为 CLI 与持久执行行为，人审直接阅读真实运行文本，不需要录屏。D-01 对应 rv-1，人工关注分组轮数及交付次数。自动断言、失败轨迹与其他核对记录由执行方和独立复核方检查，不在此逐项展示。
 
 | 场景 | 打开证据 | 核对要点 |
 | --- | --- | --- |
-| rv-1 · 第一轮复核指出缺少来源，第二轮复核通过 | `cat tasks/evidence/P1-FEAT-20261221-180531-workflow-bounded-loop/rv-1-review.txt` | 只重复修订和复核，初始收集与最终交付各一次，记录两轮 |
+| rv-1 · 第一轮复核指出缺少来源，第二轮复核通过 | `open "tasks/evidence/P1-FEAT-20261221-180531-workflow-bounded-loop/rv-1-review.txt"`；查看「人审摘要」的 activation_counts、collect_file_count、deliver_file_count 与 second_review_loop | 只重复修订和复核，初始收集与最终交付各一次，记录两轮 |
 
-### Human-Confirmed
+### 9.2 Acceptance Evidence Package
+
+#### Human-Confirmed
 
 - [ ] 确认 D-01 的选择及 §1 行为范围。
 - [ ] 查看 §9.1 的实际证据并确认符合预期。
 
-### Executor-Owned
+#### Executor-Owned
 
-- [ ] rv-1　只重复修订和复核，初始收集与最终交付各一次，记录两轮。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-2　直接走成功出口，修订次数为零。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-3　停在上限并保留缺口，没有第三轮或成功交付。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-4　均不走返工边，分别保留失败、等待人工或待核对原因。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-5　旧运行继续使用冻结版本和已有计数，同一轮不会重复调度。证据报告附独立回读和脱敏轨迹。
-- [ ] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果。
-- [ ] 在 `tasks/evidence/P1-FEAT-20261221-180531-workflow-bounded-loop/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。
+- [x] rv-1　只重复修订和复核，初始收集与最终交付各一次，记录两轮。`rv-1-review.txt` 附独立回读和脱敏轨迹，`rv-1-negative-control.txt` 记录工具故障红灯。
+- [x] rv-2　直接走成功出口，修订次数为零。`rv-2-first-complete.txt` 附独立回读，`rv-2-negative-control.txt` 记录返工样本红灯。
+- [x] rv-3　停在上限并保留缺口，没有第三轮或成功交付。`rv-3-iteration-limit.txt` 附独立回读，`rv-3-negative-control.txt` 记录成功交付对照红灯。
+- [x] rv-4　均不走返工边，分别保留失败、等待人工或待核对原因。`rv-4-failure-exits.txt` 附三组独立回读，`rv-4-negative-control.txt` 记录可修复样本红灯。
+- [x] rv-5　旧运行继续使用冻结版本和已有计数，同一轮不会重复调度。`rv-5-restart-frozen.txt` 附两次恢复与新旧运行回读，`rv-5-negative-control.txt` 记录版本对照红灯。
+- [x] FR-1 至 FR-4 有对应回归覆盖；`just test` 153 项通过，`just lint --reuse` 通过，严格 MkDocs 构建通过，`kc evidence check` 6/6 通过。
+- [~] 在 `tasks/evidence/P1-FEAT-20261221-180531-workflow-bounded-loop/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账 — runner-owned gate: 独立 verifier PASS 与归档前复核。
 
 ## 10. Functional Requirements
 
-- FR-1 **用现有图表达回路**　定义可选 loops，以 id、members、entry、check、rework_target 和 max_iterations 标注现有节点与唯一回边。旧图不变。
-- FR-2 **明确返工门槛**　仅检查节点 failed 且 verdict 为 incomplete 时才评估返工。缺口作为结构化输入传入目标，其他异常禁止借道。
-- FR-3 **计数和退出可重建**　首次进入计一轮，返工前原子预留下一轮，不重置运行预算。激活次数、轮次和预算任一先到即停。
-- FR-4 **限制重复副作用**　拒绝重叠、嵌套、绕过检查的回边和不支持重复执行的组员。写外部系统的最终交付放在成功出口外。
+- FR-1: **用现有图表达回路**　定义可选 loops，以 id、members、entry、check、rework_target 和 max_iterations 标注现有节点与唯一回边。旧图不变。
+- FR-2: **明确返工门槛**　仅检查节点 failed 且 verdict 为 incomplete 时才评估返工。缺口作为结构化输入传入目标，其他异常禁止借道。
+- FR-3: **计数和退出可重建**　首次进入计一轮，返工前原子预留下一轮，不重置运行预算。激活次数、轮次和预算任一先到即停。
+- FR-4: **限制重复副作用**　拒绝重叠、嵌套、绕过检查的回边和不支持重复执行的组员。写外部系统的最终交付放在成功出口外。
 
 ## 11. Non-Goals
 
@@ -335,11 +348,11 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### Final Reconciliation
 
-- Interpretation: pending — 按 §1 逐例复核。
-- Public behavior and contracts: pending — 核对 §7 与最终入口。
-- Related PRD status: pending — 交付前复核 §8。
-- Requirements and risks: pending — 逐项关联 §9 证据。
-- Reconciled differences: pending — 记录实际偏差及处理结果。
+- Interpretation: complete — rv-1 至 rv-5 均按 §1 经真实 CLI 执行并由新进程回读，可修正缺件才返工，异常与未知结果不借道。
+- Public behavior and contracts: complete — 顶层可选 `loops`、直接上游 `baseline_ref`、`inputs.loop`、`checkpoint.workflow_loop` 与 `outputs.loop` 已同步指南和随包技能；未新增 CLI 子命令、旗标或前端页面。
+- Related PRD status: complete — 当前 HEAD 46955194 已包含 #703 的 Goal 交付；本项未改其 Goal 驱动和共享预算语义。
+- Requirements and risks: complete — FR-1 至 FR-4 由 focused tests、五项 RV、失败对照、恢复回读、复用检查和文档构建覆盖；外部 Agent 与 GitHub 仅为确定性进程夹具。
+- Reconciled differences: complete — 未修改持久化存储或新增表，复用现有 checkpoint/outputs 与原子后继事务；增加独立 Agent 基线和 `{"source":"previous"}` 以支持修订后复核；空缺口与 attempt error 也 fail closed；现有 MkDocs 导航无需变更。
 
 ## Change Log
 
@@ -358,3 +371,38 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 单个 Stack 节点只能直接接续一个上游分支。
 - Impact: 运行排期改为串行，原始功能范围和验收条件保持不变。
 - Review: 已确认使用 Stack 和本组模型分工，实际验收仍待实施。
+
+### 2026-12-23 · 复用完成检查并明确分组持久化
+- Type: design
+- Before: 影响树只列出既有模型、定义、执行与存储文件，尚未确定副作用声明和轮次规则的落点。
+- After: 新增核心分组策略模块；能力目录声明是否允许在显式分组中重复激活；轮次、来源执行、缺口和退出原因保存在现有执行 checkpoint/outputs 中，不新增表。
+- Reason: 上游已提供 completion.verdict 与原子后继事务，集中分组规则可避免在执行器中复制判断，并对未知副作用默认拒绝。
+- Impact: 仅 tool.completion_check 与受控 agent.lifecycle 可作为可重复组员；tool.command、发布、通知和等待节点不能进入显式分组。旧图与旧式有界回路不变。
+- Review: 实施与独立复核待完成，行为范围和五项验收要求不变。
+
+
+### 2026-12-25 · 完成有界返工与真实入口验证
+- Type: evidence
+- Before: 分组策略和持久化落点已确定，实施、文档与五项真实入口验收尚未完成。
+- After: 可选 Loop 分组、缺口门槛、原子轮次预留、恢复幂等和重复副作用限制已落地；五项 RV 均先执行失败对照再经真实 CLI 通过，执行侧清单已有证据。
+- Reason: 修正续作中发现的返工退出原因误报、不可达组员、空缺口和 attempt error 借道问题，并使影响树与最终实现一致。
+- Impact: 复用现有存储，不改前端、数据库结构或 CLI 命令树；新增直接上游基线绑定，指南与随包技能同步，独立 verifier 仍由 runner 执行。
+- Review: 执行侧验证完成，待 runner 独立复核与人工验收。
+
+
+### 2026-12-25 · 修复执行模块行数门禁
+- Type: test
+- Before: `just ci-local` 因 `workflow_execution.py` 达 1085 个非空行而失败，后继规划与 Loop 规则混在执行模块中。
+- After: 后继规划与初始 Loop checkpoint 归入现有 `workflow_loops.py`，执行模块恢复低于 1000 行；行为与五项 RV 不变。
+- Reason: 保持既有模块职责并满足仓库强制行数约束，不放宽守卫或跳过验证。
+- Impact: focused suite 159 项、`just test` 153 项、`just ci-local`、复用检查和 `kc evidence check` 5/5 均通过；最终证据指纹已刷新。
+- Review: 恢复验证完成，待 runner 独立复核与人工验收。
+
+
+### 2026-12-25 · 补齐第六项结构化证据
+- Type: evidence
+- Before: 验收清单第 6 项已有测试和文档结果，但 `evidence.json` 仅含 rv-1 至 rv-5，交付门禁报告缺少 item 6。
+- After: 新增 rv-6 回归证据、负控和 manifest 块；直接 pytest 执行 Loop 回归，并复核标准测试、CI 预检、复用检查和严格 MkDocs。
+- Reason: 使结构化证据逐项覆盖执行侧验收清单，避免以其他五项证据替代 FR 回归与文档门禁。
+- Impact: `kc evidence check` 6/6 通过；rv-6 负控由真实 CLI 拒绝不可重复组员，未改产品行为、验收范围或人工确认项。
+- Review: 执行侧证据已补齐，待 runner 独立复核与人工验收。

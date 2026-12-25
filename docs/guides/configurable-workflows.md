@@ -149,6 +149,45 @@ kc workflow show video-pipeline --repo .
 | `blocked` | `needs_human`；运行失败并等待人工处理，不走普通 `failed` 返工边。 |
 | `unknown` | 运行进入 `needs_reconciliation`，保存同一份 `outputs.completion`，不创建后继。该运行状态的 CLI 退出码仍可能是 0，必须读取 `run-show`，不能凭退出码判断完成。 |
 
+### Loop 分组与有界返工
+
+需要把撰写、复核和修订组成显式回路时，在定义顶层添加可选 `loops`。它只标注现有节点和连线，不创建递归子图，也不改变未声明 `loops` 的旧式有界回路。每个分组包含唯一 `id`、`members`、`entry`、`check`、`rework_target` 和正数 `max_iterations`。首次进入 `entry` 是第 1 轮；只有检查节点返回 `failed` 且 `outputs.completion.verdict` 为 `incomplete` 时，才沿唯一 `failed` 返工边进入 `rework_target` 并预留下一轮。
+
+```json
+{
+  "schema_version": 1,
+  "id": "goal-demo",
+  "revision": "pending",
+  "trigger": "local",
+  "nodes": [
+    {"id": "collect", "name": "收集", "kind": "tool", "capability": "tool.command", "parameters": {"argv": ["python", "collect.py"]}},
+    {"id": "draft", "name": "撰写", "kind": "agent", "capability": "agent.lifecycle", "parameters": {"role": "implementation"}, "max_activations": 1},
+    {"id": "review", "name": "复核", "kind": "tool", "capability": "tool.completion_check", "inputs": {"baseline_ref": {"source": "previous"}}, "parameters": {"checks": [{"id": "sources", "type": "file", "path": "sources.md", "rule": "nonempty"}]}, "max_activations": 2},
+    {"id": "revise", "name": "修订", "kind": "agent", "capability": "agent.lifecycle", "parameters": {"role": "implementation"}, "max_activations": 1},
+    {"id": "deliver", "name": "交付", "kind": "tool", "capability": "tool.command", "parameters": {"argv": ["python", "deliver.py"]}}
+  ],
+  "edges": [
+    {"source": "collect", "on_result": "succeeded", "target": "draft"},
+    {"source": "draft", "on_result": "success", "target": "review"},
+    {"source": "review", "on_result": "success", "target": "deliver"},
+    {"source": "review", "on_result": "failed", "target": "revise"},
+    {"source": "revise", "on_result": "success", "target": "review"}
+  ],
+  "loops": [{
+    "id": "writing-review",
+    "members": ["draft", "review", "revise"],
+    "entry": "draft",
+    "check": "review",
+    "rework_target": "revise",
+    "max_iterations": 2
+  }]
+}
+```
+
+检查节点的 `baseline_ref` 可绑定固定生产节点，也可使用 `{"source":"previous"}`：首次复核读取 `draft` 的基线，返工后的复核读取 `revise` 的基线。独立 `agent.lifecycle` 与 `tool.command` 都会保存生产者执行标识、HEAD 和声明文件摘要。显式分组成员只允许可重复激活的 `agent.lifecycle` 和只读 `tool.completion_check`；`tool.command`、发布、通知、外部写入和等待节点必须留在分组外。最终交付应只连接检查的成功出口。所有组员必须能从唯一入口到达，首轮必须能到达检查，非检查节点不能绕过检查离开分组；重叠分组、额外回边和不可重放能力会在 `workflow validate` 阶段拒绝。
+
+每个组员的 `max_activations` 必须有限且足够：检查节点至少为 `max_iterations`，返工目标至少为 `max_iterations - 1`，其他组员至少为 1。节点激活上限、分组轮次和运行预算任一先到即停；连续复核仍返回相同缺口时以 `no_progress` 停止，不继续消耗轮次。`blocked`、`unknown`、缺少或矛盾的 verdict、系统故障均不进入返工边。运行详情的 `checkpoint.workflow_loop` 保存 `loop_id`、`iteration`、来源执行和结构化缺口，返工目标同时在 `inputs.loop` 收到这些缺口；检查节点的 `outputs.loop` 另保存 `exit_reason`，常见值为 `rework`、`complete`、`max_iterations`、`no_progress`、`invalid_verdict`、`invalid_gaps`、`attempt_error`、`activation_limit`、`run_budget`、`needs_human` 或 `unknown`。定义更新只影响新运行，恢复中的运行继续使用冻结定义和已提交轮次，同一来源检查只分配一次返工后继。
+
 ### Goal 轮次、运行预算与安全恢复
 
 未声明 `goal` 的 Agent 节点仍保持单次调用。新运行未写 `strategy` 时默认 `auto`；新配置可显式选择 `native`、`managed` 或 `auto`。`auto` 只选一条已验证路径，满足硬性轮数上限时原生优先，否则选同会话托管，运行中不切换驱动；显式策略不可用或只有 `supports_resume` 声明而未实测时，在 Agent 调用前失败。当前 Codex 0.179.0 原生无法保证 max_turns，显式 native 在首次调用前拒绝。Codex 0.179.0 与 dsh 0.2.2-rc.5 的托管通过实测，其他工具与版本需重新核验。每轮真实 Agent 退出都会读取完成证据：首轮缺件可以在同一激活内补做；默认连续两轮证据位置没有变化才停止，回复措辞、自报完成和日志长度不刷新进展。`expected_outputs` 中的每个文件都会成为 `changed_nonempty` 条件，并与 `checks` 共用上一节的真实证据源。完整配置和失败出口见 [Goal 模式](workflow-agent-goal.md)。

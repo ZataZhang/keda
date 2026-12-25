@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -37,6 +38,13 @@ from backend.core.use_cases.workflow_budget import (
 )
 from backend.core.use_cases.workflow_definitions import validate_workflow_definition
 from backend.core.use_cases.workflow_invocations import trace_workflow_attempt
+from backend.core.use_cases.workflow_loops import (
+    WorkflowSuccessorContext,
+    initial_execution_checkpoint,
+    loop_for_node,
+    loop_output,
+    plan_workflow_successors,
+)
 
 
 class WorkflowOutcomeUnknownError(RuntimeError):
@@ -176,6 +184,7 @@ class WorkflowExecutionService:
                     trigger_inputs=trigger_inputs,
                     executions=(),
                 ),
+                checkpoint=initial_execution_checkpoint(workflow_definition, workflow_node.id),
             )
             for workflow_node in workflow_definition.nodes
             if workflow_node.id not in incoming_node_ids
@@ -408,6 +417,9 @@ class WorkflowExecutionService:
                 executions=known_executions,
                 previous_outputs=execution.inputs,
             )
+            loop_input = execution.inputs.get("loop")
+            if isinstance(loop_input, dict):
+                resolved_inputs["loop"] = loop_input
             fingerprint = _stable_digest(resolved_inputs)
             execution = self._store.record_execution_inputs(
                 execution.execution_id,
@@ -674,6 +686,12 @@ class WorkflowExecutionService:
                     "last_attempt_id": attempt_id,
                 }
         outputs = _goal_outputs_with_attempt(outcome.outputs, attempt_id)
+        active_loop = loop_for_node(workflow_run.frozen_definition, node.id)
+        if active_loop is not None and node.id == active_loop.check and outcome.state == "unknown":
+            outputs = {
+                **outputs,
+                "loop": loop_output(active_loop, execution, (), "unknown"),
+            }
         if outcome.state == "unknown":
             self._store.mark_needs_reconciliation(
                 execution.execution_id,
@@ -744,56 +762,23 @@ class WorkflowExecutionService:
             return
 
         execution_history = list(self._store.list_executions(workflow_run.run_id))
-        activation_counts = _activation_counts(execution_history)
-        successors: list[WorkflowNodeExecution] = []
-        next_activation_limited = False
-        completed_execution = execution.model_copy(
-            update={
-                "state": (
-                    WorkflowNodeState.FAILED
-                    if outcome.result in {"failed", "blocked", "needs_human"}
-                    else WorkflowNodeState.SUCCEEDED
+        successor_plan = plan_workflow_successors(
+            WorkflowSuccessorContext(
+                workflow_run=workflow_run,
+                execution=execution,
+                node=node,
+                result=outcome.result,
+                attempt_error=outcome.attempt_error,
+                outputs=outputs,
+                checkpoint=checkpoint,
+                execution_history=execution_history,
+                activation_counts=_activation_counts(execution_history),
+                input_resolver=partial(
+                    _resolve_bindings, trigger_inputs=workflow_run.trigger_inputs
                 ),
-                "outputs": outputs,
-                "result": outcome.result,
-                "checkpoint": checkpoint if checkpoint is not None else execution.checkpoint,
-                "updated_at": _utc_now(),
-            }
+                execution_factory=partial(_new_execution, run_id=workflow_run.run_id),
+            )
         )
-        completion_history = [
-            existing_execution
-            for existing_execution in execution_history
-            if existing_execution.execution_id != execution.execution_id
-        ] + [completed_execution]
-        for edge in workflow_run.frozen_definition.edges:
-            if edge.source != node.id or edge.on_result != outcome.result:
-                continue
-            target_node = next(
-                workflow_node
-                for workflow_node in workflow_run.frozen_definition.nodes
-                if workflow_node.id == edge.target
-            )
-            activation_index = activation_counts.get(target_node.id, 0) + 1
-            if (
-                target_node.max_activations is not None
-                and activation_index > target_node.max_activations
-            ):
-                next_activation_limited = True
-                continue
-            successor_inputs = _resolve_bindings(
-                target_node.inputs,
-                trigger_inputs=workflow_run.trigger_inputs,
-                executions=completion_history,
-                previous_outputs=completed_execution.outputs,
-            )
-            successors.append(
-                _new_execution(
-                    run_id=workflow_run.run_id,
-                    node_id=target_node.id,
-                    activation_index=activation_index,
-                    inputs=successor_inputs,
-                )
-            )
 
         existing_work = [
             existing_execution
@@ -801,12 +786,12 @@ class WorkflowExecutionService:
             if existing_execution.execution_id != execution.execution_id
             and existing_execution.state in {WorkflowNodeState.PENDING, WorkflowNodeState.WAITING}
         ]
-        if next_activation_limited:
+        if successor_plan.next_activation_limited:
             run_state = WorkflowRunState.FAILED
-        elif successors or existing_work:
+        elif successor_plan.successors or existing_work:
             run_state = (
                 WorkflowRunState.WAITING
-                if not successors
+                if not successor_plan.successors
                 and existing_work
                 and all(item.state is WorkflowNodeState.WAITING for item in existing_work)
                 else WorkflowRunState.RUNNING
@@ -816,8 +801,8 @@ class WorkflowExecutionService:
         else:
             run_state = WorkflowRunState.SUCCEEDED
         self._store.finish_execution(
-            completed_execution,
-            successors,
+            successor_plan.completed_execution,
+            successor_plan.successors,
             run_state,
             current_commit=outcome.current_commit,
             attempt_error=outcome.attempt_error,
@@ -994,6 +979,7 @@ def _new_execution(
     node_id: str,
     activation_index: int,
     inputs: dict[str, object],
+    checkpoint: dict[str, object] | None = None,
 ) -> WorkflowNodeExecution:
     """生成不与同一运行中其他激活冲突的初始节点记录。"""
     now = _utc_now()
@@ -1007,7 +993,7 @@ def _new_execution(
         inputs=inputs,
         outputs={},
         result=None,
-        checkpoint=None,
+        checkpoint=checkpoint,
         resume_after=None,
         deadline=None,
         created_at=now,
