@@ -350,7 +350,7 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 - Interpretation: complete — rv-1 至 rv-5 均按 §1 经真实 CLI 执行并由新进程回读，可修正缺件才返工，异常与未知结果不借道。
 - Public behavior and contracts: complete — 顶层可选 `loops`、直接上游 `baseline_ref`、`inputs.loop`、`checkpoint.workflow_loop` 与 `outputs.loop` 已同步指南和随包技能；未新增 CLI 子命令、旗标或前端页面。
-- Related PRD status: complete — 当前 HEAD 46955194 已包含 #703 的 Goal 交付；本项未改其 Goal 驱动和共享预算语义。
+- Related PRD status: complete — 当前修复 HEAD 62d8a2d 已包含 #703 的 Goal 交付；本项未改其 Goal 驱动和共享预算语义。
 - Requirements and risks: complete — FR-1 至 FR-4 由 focused tests、五项 RV、失败对照、恢复回读、复用检查和文档构建覆盖；外部 Agent 与 GitHub 仅为确定性进程夹具。
 - Reconciled differences: complete — 未修改持久化存储或新增表，复用现有 checkpoint/outputs 与原子后继事务；增加独立 Agent 基线和 `{"source":"previous"}` 以支持修订后复核；空缺口与 attempt error 也 fail closed；现有 MkDocs 导航无需变更。
 
@@ -406,3 +406,12 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 使结构化证据逐项覆盖执行侧验收清单，避免以其他五项证据替代 FR 回归与文档门禁。
 - Impact: `kc evidence check` 6/6 通过；rv-6 负控由真实 CLI 拒绝不可重复组员，未改产品行为、验收范围或人工确认项。
 - Review: 执行侧证据已补齐，待 runner 独立复核与人工验收。
+
+
+### 2026-12-25 · 修复独立审查发现并规范证据命名
+- Type: evidence
+- Before: 独立 verifier 判 RED，发现成功结果绕检、入口兼返工目标额度不足、负控双向非零误判及无缓存测试失败；随后 rv-6 manifest 又引用不符合命名的 `repair-probes.txt`。
+- After: 成功结果路径与激活额度校验已修复，负控仅在真实拒绝时通过，223 项无缓存测试通过；修复探针改名为 `rv-6-repair-probes.txt` 并以纯文件名列入 manifest。
+- Reason: 保留真实独立审查发现并完成针对性修复，同时满足 rv-6 证据命名和独立复核要求。
+- Impact: `kc evidence check` 6/6 通过；PRD、验证计划、证据报告和 HEAD 指纹已同步，独立重新复核与人工验收仍待完成。
+- Review: 执行侧修复与验证完成，不预写独立 verifier PASS。

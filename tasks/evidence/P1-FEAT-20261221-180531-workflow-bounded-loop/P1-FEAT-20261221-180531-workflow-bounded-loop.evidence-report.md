@@ -9,8 +9,8 @@
 ## 交付身份
 
 - Issue：#704，工作流 Loop 分组与有界返工。
-- HEAD：`469551941f2fd16ad589b721a7fed8779dcd9c44`。
-- 最终 RV source diff SHA-256：`30bdc29884f315aad5f0bf7a252acea63c16c1a722e182cda19a4ba14ffcb151`。
+- HEAD：`62d8a2d0a6b014268d1d49a6c3dc95bd108ed7a0`。
+- 最终 RV source diff SHA-256：`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`（修复提交后的干净源码树）。
 - `kc evidence check --evidence tasks/evidence/P1-FEAT-20261221-180531-workflow-bounded-loop`：6/6 passed。
 - 真实边界：kc CLI、临时 Git 仓库、SQLite、冻结定义、调度进程和原子后继事务。外部 Agent 与 GitHub 使用确定性本地进程夹具，未接触真实业务数据。
 
@@ -51,7 +51,7 @@
 
 ## 自动化回归与文档
 
-- rv-6 直接 pytest 执行 20 项 Loop 回归；focused workflow/Goal/completion/selection/operator-skill 测试：195 项通过；恢复重构后的 focused suite 159 项通过；随后 `just test` 153 项通过。
+- rv-6 直接 pytest 执行 223 项 Workflow/Goal/Completion/Skill 回归；`rv-6-repair-probes.txt` 另以真实 CLI 验证成功结果绕检、返工成功路径及入口兼返工目标激活额度。focused workflow/Goal/completion/selection/operator-skill 测试：195 项通过；恢复重构后的 focused suite 159 项通过；随后 `just test` 153 项通过。
 - rv-6 负控通过真实 CLI 拒绝不可重复的 `tool.command` 组员，证据为 `rv-6-negative-control.txt`。
 - `just ci-local`：uv lock、Alembic 单 head 与 max-file-lines 预检通过。
 - `just lint --reuse`：复制检测、架构、规范一致性和文件行数全部通过。
@@ -67,6 +67,10 @@
 - `WORKFLOW-001 · PASS | 修改连线结果、上限与冻结定义 | 实际激活由图和节点额度驱动，执行读取冻结快照 | rv-1 至 rv-5、just test | 无`
 
 现有 Checks 已覆盖本次风险，无需新增或回传通用检查项。
+
+## 前次独立审查发现与修复
+
+前次独立 verifier 对提交 `1a9b5a3a` 判 RED，指出成功结果绕检、入口兼返工目标额度不足、负控双向非零误判，以及无缓存测试失败。提交 `62d8a2d0` 已修复产品校验、测试进程依赖与随包 Skill 长度；当前 rv-6 负控只在真实拒绝时退出 0，接受非法定义会立即非零。`rv-6-repair-probes.txt` 保存真实 CLI 修复探针，223 项无缓存消费者测试通过。重新独立复核仍由 runner 执行，不把修复后的自检当作原审查已通过。
 
 ## 独立复核状态
 

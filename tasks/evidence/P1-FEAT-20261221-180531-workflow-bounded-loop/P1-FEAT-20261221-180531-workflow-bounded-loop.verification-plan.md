@@ -24,7 +24,7 @@ kc evidence check --evidence tasks/evidence/P1-FEAT-20261221-180531-workflow-bou
 
 最终复跑结果：6/6 passed。rv-6 包含直接 pytest、标准测试、CI 预检、复用检查和严格 MkDocs 五类门禁；负控通过真实 CLI 拒绝不可重复的 `tool.command` 组员。
 
-第 6 项新增 `rv-6-regression.txt`、`rv-6-command.txt` 和 `rv-6-negative-control.txt`：直接 pytest 执行 20 项 Loop 回归，随后运行标准测试、CI 预检、复用检查和严格 MkDocs；负控通过真实 CLI 拒绝不可重复的 `tool.command` 组员。
+第 6 项包含 `rv-6-regression.txt`、`rv-6-command.txt`、`rv-6-negative-control.txt` 和 `rv-6-repair-probes.txt`：直接 pytest 执行 223 项 Workflow/Goal/Completion/Skill 回归，随后运行标准测试、CI 预检、复用检查和严格 MkDocs；真实 CLI 探针覆盖成功结果绕检、返工成功路径和入口兼返工目标激活额度，负控拒绝不可重复组员。
 
 ## 回归与文档门禁
 
@@ -37,7 +37,7 @@ kc evidence check --evidence tasks/evidence/P1-FEAT-20261221-180531-workflow-bou
 
 ## 最终代码树
 
-- HEAD：`469551941f2fd16ad589b721a7fed8779dcd9c44`
-- RV 记录 source diff SHA-256：`30bdc29884f315aad5f0bf7a252acea63c16c1a722e182cda19a4ba14ffcb151`
-- 最后一轮 RV 在 Ruff 格式化后重新收集；后续仅修改 PRD 和证据报告，不改产品代码、测试或 RV 脚本。
+- HEAD：`62d8a2d0a6b014268d1d49a6c3dc95bd108ed7a0`
+- RV 记录 source diff SHA-256：`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`（修复提交后的干净源码树）
+- 最后一轮 RV 在修复提交后重新收集；后续仅修改 PRD 和证据报告，不改产品代码、测试或 RV 脚本。
 - 独立 verifier 由 runner 在提交后的干净工作树复核，本计划不代替其结论。
