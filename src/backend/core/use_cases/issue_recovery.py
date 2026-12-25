@@ -130,9 +130,13 @@ class IssueRecovery:
             raise RuntimeError("仍有有效认领，请等待原执行者释放。")
         return record.comment_id
 
-    def recover_running(self, issue: IssueSummary) -> PublishRecoveryResult:
+    def recover_running(
+        self, issue: IssueSummary, *, expected_claim: int | None = None
+    ) -> PublishRecoveryResult:
         """沿用守护进程的会话、工作树和预算对账，按原路径排队。"""
         previous = self.check_owner(issue)
+        if expected_claim is not None and previous != expected_claim:
+            raise RuntimeError("原检查已被重新认领。")
         labels = self.context.config.labels
         failed = labels.failed in issue.labels
 
@@ -167,6 +171,7 @@ class IssueRecovery:
             issue_number=issue.number,
             repo_id=self.context.repo_id,
             run_history_store=factory.create_console_store(),
+            machine_id=current_machine_id(),
             confirm_recovery=confirm_recovery,
         )
         if not outcomes or not outcomes[0].applied:
