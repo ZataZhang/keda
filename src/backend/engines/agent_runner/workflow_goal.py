@@ -51,6 +51,38 @@ _VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
 
 
 @dataclass(frozen=True)
+class GoalCapabilityRequest:
+    """一次 Goal 驱动预览所需的实际配置和只读进程边界。"""
+
+    effective: dict[str, object]
+    config: AppConfig
+    repository_root: Path
+    process_runner: IProcessRunner
+    requested_strategy: str
+    candidate_drivers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class GoalCapabilitySelection:
+    """同一套保存预览与执行前选择共用的能力结论。"""
+
+    requested_strategy: str
+    driver: str | None
+    capabilities: dict[str, dict[str, object]]
+    selection_reason: str
+
+    def as_dict(self) -> dict[str, object]:
+        """返回 Console 可展示且不含凭据的能力预览。"""
+        return {
+            "requested_strategy": self.requested_strategy,
+            "driver": self.driver,
+            "can_save": self.driver is not None,
+            "selection_reason": self.selection_reason,
+            "capabilities": self.capabilities,
+        }
+
+
+@dataclass(frozen=True)
 class GoalInvocation:
     """准备阶段冻结的驱动、配置、能力依据与只读外部依赖。"""
 
@@ -90,49 +122,25 @@ class GoalInvocation:
             candidate_drivers = (
                 ("native", "managed") if requested_strategy == "auto" else (requested_strategy,)
             )
-        candidate_spec = replace(
-            spec,
-            goal_capabilities=tuple(
-                capability
-                for capability in spec.goal_capabilities
-                if capability.driver in candidate_drivers
-            ),
-        )
-        capabilities = _capability_snapshot(
-            effective,
-            candidate_spec,
-            context.repository_root,
-            getattr(runtime, "process_runner"),
-        )
-        selected_driver = next(
-            (
-                driver
-                for driver in candidate_drivers
-                if capabilities[driver]["status"] == "verified"
-            ),
-            None,
-        )
-        if selected_driver is None:
-            capability_reasons = "；".join(
-                f"{driver}={capabilities[driver]['status']}: {capabilities[driver]['reason']}"
-                for driver in candidate_drivers
+        selection = select_goal_driver(
+            GoalCapabilityRequest(
+                effective=effective,
+                config=config,
+                repository_root=context.repository_root,
+                process_runner=getattr(runtime, "process_runner"),
+                requested_strategy=requested_strategy,
+                candidate_drivers=candidate_drivers,
             )
-            raise ValueError(
-                f"Goal 策略 {requested_strategy} 没有已验证驱动，Agent 调用次数为零。"
-                f"缺失能力：{capability_reasons}。"
-            )
-        selected_snapshot = capabilities[selected_driver]
-        selection_reason = (
-            f"agent={agent_name}，strategy={requested_strategy}，"
-            f"version={selected_snapshot['actual_version']}，driver={selected_driver}，"
-            f"依据={selected_snapshot['evidence']}"
         )
+        if selection.driver is None:
+            raise ValueError(selection.selection_reason)
+        capabilities = selection.capabilities
+        selected_driver = selection.driver
+        selection_reason = selection.selection_reason
         # 仅复用首次选择的说明，实际续传仍须通过上面的入口、身份与版本检查。
         original_reason = checkpoint.get("goal_selection_reason")
         if resuming and isinstance(original_reason, str) and original_reason:
             selection_reason = original_reason
-        elif requested_strategy == "auto" and selected_driver == "managed" and not resuming:
-            selection_reason += f"；未选 native：{capabilities['native']['reason']}"
         invocation = cls(
             goal=cls.goal_from_context(context),
             effective=effective,
@@ -268,6 +276,66 @@ def _capability_snapshot(
                     snapshot.update(_managed_templates(effective, spec))
         snapshots[driver] = snapshot
     return snapshots
+
+
+def select_goal_driver(request: GoalCapabilityRequest) -> GoalCapabilitySelection:
+    """按请求策略选择已验证驱动，保存预览与真实执行共用同一判定。
+
+    Args:
+        request: 实际 Agent 配置、版本读取边界和候选驱动。
+
+    Returns:
+        包含逐项限制、唯一驱动和人读依据的选择结果。
+
+    """
+    agent_name = str(request.effective["agent"])
+    spec = request.config.agents[agent_name]
+    candidate_spec = replace(
+        spec,
+        goal_capabilities=tuple(
+            capability
+            for capability in spec.goal_capabilities
+            if capability.driver in request.candidate_drivers
+        ),
+    )
+    capabilities = _capability_snapshot(
+        request.effective,
+        candidate_spec,
+        request.repository_root,
+        request.process_runner,
+    )
+    selected_driver = next(
+        (
+            driver
+            for driver in request.candidate_drivers
+            if capabilities[driver]["status"] == "verified"
+        ),
+        None,
+    )
+    if selected_driver is None:
+        capability_reasons = "；".join(
+            f"{driver}={capabilities[driver]['status']}: {capabilities[driver]['reason']}"
+            for driver in request.candidate_drivers
+        )
+        selection_reason = (
+            f"Goal 策略 {request.requested_strategy} 没有已验证驱动，Agent 调用次数为零。"
+            f"缺失能力：{capability_reasons}。"
+        )
+    else:
+        selected_snapshot = capabilities[selected_driver]
+        selection_reason = (
+            f"agent={agent_name}，strategy={request.requested_strategy}，"
+            f"version={selected_snapshot['actual_version']}，driver={selected_driver}，"
+            f"依据={selected_snapshot['evidence']}"
+        )
+    if request.requested_strategy == "auto" and selected_driver == "managed":
+        selection_reason += f"；未选 native：{capabilities['native']['reason']}"
+    return GoalCapabilitySelection(
+        requested_strategy=request.requested_strategy,
+        driver=selected_driver,
+        capabilities=capabilities,
+        selection_reason=selection_reason,
+    )
 
 
 def _goal_shape_error(effective: dict[str, object], spec: AgentSpec, driver: str) -> str | None:
@@ -625,4 +693,11 @@ class WorkflowGoalControlAdapter:
         )
 
 
-__all__ = ["GoalInvocation", "WorkflowGoalControlAdapter", "run_workflow_goal"]
+__all__ = [
+    "GoalCapabilityRequest",
+    "GoalCapabilitySelection",
+    "GoalInvocation",
+    "WorkflowGoalControlAdapter",
+    "run_workflow_goal",
+    "select_goal_driver",
+]

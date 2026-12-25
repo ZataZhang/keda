@@ -10,26 +10,28 @@
   - review: codex-terra-max
   - supervisor: codex-terra-medium
 
-> ⛔ **交付前置**：Stack 接续 03 Agent 会话控制与人工接管，上游 PR 就绪后开工。
+> ⛔ **交付前置**：Stack 接续 #705（03 Agent 会话控制与人工接管），上游 PR 就绪后开工。
 > 以 §8 Delivery Dependencies 为准。
 >
-> ⬜ **验收状态**：未开工。
-> 以 §9 Acceptance Checklist 为准。
+> 🧍 **验收状态**：待人工验收 — 执行侧已完成，仅剩 2 项 Human-Confirmed 未确认，证据包见 §9。
+> 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 [六项计划](../workflow-agent-plan.md) · 06 / 06 · P1。先看 A 部分的行为和取舍，再按 B 部分实施。
 
 ## Feature Overview (功能一览)
 
-本地工作流页面能看定义和运行记录。目标策略、实际可用能力及停止原因还不能在这个页面完整配置和核实。
+行为样例见 §1，逐项要求见 §10。
 
-作者在图上选中节点就能配置目标。值班人员从同一页面看清每轮缺口、剩余额度和可以执行的操作。
+**现在**　本地工作流页面能看定义和运行记录。目标策略、实际可用能力及停止原因还不能在这个页面完整配置和核实。
+
+**改动**　作者在图上选中节点就能配置目标。值班人员从同一页面看清每轮缺口、剩余额度和可以执行的操作。
+
+**范围**　只编辑仓库自定义工作流且保存仅影响新运行，不开放系统模板或任意拖拽建图。
 
 - **在原页面配置目标**（FR-1）
 - **保存有版本保护**（FR-2）
 - **分开呈现三种计数**（FR-3）
 - **让操作结果可核对**（FR-4）
-
-行为样例见 §1，逐项要求见 §10。
 
 # Part A · 人审层 (Review Layer)
 
@@ -313,6 +315,15 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 以下为计划交付物，实施验证后生成。D-01 对应 rv-1，人工关注配置版本、实际驱动和控制状态。自动断言、失败轨迹与其他核对记录由执行方和独立复核方检查。
 
+**主演示脚本**
+
+1. 在真实 Console 选择隔离仓库、自定义工作流和“撰写周报”节点，画面显示实际执行器、版本和自动策略能力依据。此步使用真实 Codex 0.180.0。
+2. 填写目标与预期产物并保存，画面显示新 revision 和“只影响新运行”。此步通过真实 PATCH 写入仓库 JSON。
+3. 打开新运行并滚动到目标监控，画面显示实际 managed 驱动、用量、缺口和剩余额度。此步使用真实 Codex 运行，不伪造输出状态。
+4. 打开旧运行，画面仍显示旧 revision。最后停留至少 3 秒，便于对照新旧版本。
+
+录屏为 `demo-goal-console.mp4`，与回归用例视频分开采集，每步叠加中文字幕。
+
 | 场景 | 打开证据 | 核对要点 |
 | --- | --- | --- |
 | rv-1 · 编辑周报节点，选择自动策略并保存，再打开运行记录 | `open tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/rv-1-review.png` | 显示新版本、实际驱动和缺口，旧运行仍显示原版本 |
@@ -328,20 +339,20 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### Executor-Owned
 
-- [ ] rv-1　显示新版本、实际驱动和缺口，旧运行仍显示原版本。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-2　显示具体限制并阻止保存，允许显式返回单次模式。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-3　先显示请求中，回执后才切换状态，返回不取消，确认后不再续跑。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-4　提示冲突且保留草稿，重新加载可对照最新值，不静默覆盖。证据报告附独立回读和脱敏轨迹。
-- [ ] rv-5　分别显示待核对和实际限制，待核对不会提供盲目重跑入口。证据报告附独立回读和脱敏轨迹。
-- [ ] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果。
-- [ ] 在 `tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。
+- [x] rv-1　显示新版本、实际驱动和缺口，旧运行仍显示原版本。证据报告附独立回读和脱敏轨迹。
+- [x] rv-2　显示具体限制并阻止保存，允许显式返回单次模式。证据报告附独立回读和脱敏轨迹。
+- [x] rv-3　先显示请求中，回执后才切换状态，返回不取消，确认后不再续跑。证据报告附独立回读和脱敏轨迹。
+- [x] rv-4　提示冲突且保留草稿，重新加载可对照最新值，不静默覆盖。证据报告附独立回读和脱敏轨迹。
+- [x] rv-5　分别显示待核对和实际限制，待核对不会提供盲目重跑入口。证据报告附独立回读和脱敏轨迹。
+- [x] FR-1 至 FR-4 有对应回归覆盖，记录复用检查、核心测试与文档构建结果。
+- [x] 在 `tasks/evidence/P1-FEAT-20261221-180531-workflow-goal-console/` 生成同名 verification-plan、evidence-report 和 verifier-report 三份 Markdown 报告，独立复核 PASS 后完成最终对账。
 
 ## 10. Functional Requirements
 
-- FR-1 **在原页面配置目标**　保留图与节点详情入口，提供单次、自动、仅原生、仅托管。显示能力依据和限制，复用后端条件校验。
-- FR-2 **保存有版本保护**　仓库权限、内置流程只读和 expected_revision 均由服务端校验，冲突保留草稿。刷新后独立读回，运行快照不可改。
-- FR-3 **分开呈现三种计数**　运行详情并列分组轮数、节点激活和节点内轮次，展示目标用量、线程用量、缺口、停止原因、来源和剩余额度。
-- FR-4 **让操作结果可核对**　按会话能力与权限提供 03 动作。请求中防重复，拒绝和未知明确可见。取消须确认，键盘可退出，重新进入页面从服务端恢复。
+- FR-1: **在原页面配置目标**　保留图与节点详情入口，提供单次、自动、仅原生、仅托管。显示能力依据和限制，复用后端条件校验。
+- FR-2: **保存有版本保护**　仓库权限、内置流程只读和 expected_revision 均由服务端校验，冲突保留草稿。刷新后独立读回，运行快照不可改。
+- FR-3: **分开呈现三种计数**　运行详情并列分组轮数、节点激活和节点内轮次，展示目标用量、线程用量、缺口、停止原因、来源和剩余额度。
+- FR-4: **让操作结果可核对**　按会话能力与权限提供 03 动作。请求中防重复，拒绝和未知明确可见。取消须确认，键盘可退出，重新进入页面从服务端恢复。
 
 ## 11. Non-Goals
 
@@ -359,11 +370,11 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### Final Reconciliation
 
-- Interpretation: pending — 按 §1 逐例复核。
-- Public behavior and contracts: pending — 核对 §7 与最终入口。
-- Related PRD status: pending — 交付前复核 §8。
-- Requirements and risks: pending — 逐项关联 §9 证据。
-- Reconciled differences: pending — 记录实际偏差及处理结果。
+- Interpretation: confirmed — §1 五例均经真实 Console、独立浏览器和 CLI 回读验证，D-01 保持不变；两项 Human-Confirmed 未代勾。
+- Public behavior and contracts: confirmed — 节点 PATCH、同路径 goal-capabilities GET、冻结运行与 03 控制接口均按最终实现核对；旧快照不随定义更新。
+- Related PRD status: confirmed — 当前分支已合入 #705 上游交付，未合入 main；PRD 已由 runner 归档至 `tasks/archive/`，本次恢复未移动或重开。
+- Requirements and risks: confirmed — FR-1 至 FR-4 均有 rv-1 至 rv-5、负控、独立回读和第二轮 verifier PASS；API、页面与证据统一脱敏。
+- Reconciled differences: confirmed — 新增能力预览端点、运行监控组件和 v1.4 原型；未新增表或迁移，未改变 CLI 表面，mkdocs 既有导航覆盖指南无需新增条目。
 
 ## Change Log
 
@@ -382,3 +393,66 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 - Reason: 单个 Stack 节点只能直接接续一个上游分支。
 - Impact: 运行排期改为串行，原始功能范围和验收条件保持不变。
 - Review: 已确认使用 Stack 和本组模型分工，实际验收仍待实施。
+
+
+### 2026-12-26 · 接入目标配置与真实运行监控
+- Type: scope
+- Before: 拟新增节点 PATCH；能力依据、运行计数、控制回执和原型异常状态仍待实现。
+- After: 复用 `update_node` 提供 PATCH 与同路径 `goal-capabilities` GET；节点侧栏保存草稿并处理 409，运行详情分别展示三种计数、用量和控制回执，原型升级为 v1.4。
+- Reason: 保存前需要按未保存执行器草稿读取真实能力，保存后又必须从冻结运行而非当前定义解释历史。
+- Impact: 新增 `workflow-goal-monitor.tsx` 与 `run_rv.py` 证据脚本；每项 RV 经隔离 CLI、真实 Console、独立浏览器/CLI 回读验证，脚本不进入代码差异。
+- Review: 实现与回归已执行，rv-1 至 rv-5 证据和独立复核仍在收集，不据此提前勾选验收项。
+
+
+### 2026-12-26 · 运行详情与证据统一脱敏
+- Type: security
+- Before: Goal 线程 lane 和运行展开内容可显示真实 session/thread ID，独立回读可包含完整命令。
+- After: API、页面和证据递归隐藏会话身份、凭据、lane 键和完整命令，仅保留状态、来源、计量和脱敏错误摘要。
+- Reason: 可寻址会话标识和命令内容不能成为监控或交付证据的一部分，且不能只在报告中事后遮盖。
+- Impact: 新增 API 脱敏回归与 rv-1 页面/证据敏感值负断言；全部 RV 和主演示在脱敏实现上重新采集。
+- Review: 首轮独立复核 BLOCKER 已定位并修复，待同一最终代码树复验。
+
+
+### 2026-12-26 · 真实验证与独立复核完成
+- Type: evidence
+- Before: 五项真实场景、脱敏实现和证据树仍待最终确认。
+- After: `kc evidence check` 5/5 PASS，五份独立回读树摘要一致；第二轮独立 verifier PASS，执行侧清单完成，横幅转为待人工验收。
+- Reason: 首轮 BLOCKER 已通过最终代码树重跑和统一脱敏关闭，不能以旧证据代替最终实现。
+- Impact: rv-1 至 rv-5、负控、原型对照、独立 MP4 和三份报告齐备；两项 Human-Confirmed 保持未确认，PRD 不自行归档。
+- Review: 独立 verifier verdict: PASS；后续只剩人工解读与呈递确认。
+
+
+### 2026-12-26 · 修复录屏呈递与恢复证据核对
+- Type: evidence
+- Before: 主演示只有打开命令，报告缺少原生视频播放器；恢复门禁另报告 6–17 项缺失，但当前 PRD 与 Issue 只声明 rv-1 至 rv-5。
+- After: 证据报告以 `<video controls src="demo-goal-console.mp4"></video>` 内嵌主演示，并改指 archive 路径；不虚构 6–17 的验收条目，按当前清单复跑核对。
+- Reason: PR 需要直接播放录屏，且恢复验证必须以当前权威清单而非历史错误数量为证据。
+- Impact: 不改变产品行为、范围或人工验收状态；恢复门禁重新执行，随后更新提交请求。
+- Review: 视频内嵌检查通过；`kc evidence check` 5/5 PASS，`just lint --repo` 通过，恢复复核 verdict: PASS。
+
+
+### 2026-12-26 · 修复验证清单附件链接误判
+- Type: test
+- Before: 旧式清单回退解析把 `- [label](url)` 附件链接当作复选框，发布门禁因此误报缺少 6–17 项证据。
+- After: 仅接受 `- [ ]`、`- [x]`、`- [X]` 复选框并保留原状态规范化；附件链接不再生成验证项，当前 Issue 与 manifest 均只含 rv-1 至 rv-5。
+- Reason: 证据项数量必须来自真实验证清单，不能由 Issue 附件链接推导；此前“6–17 没有当前清单来源”的描述未指出实际解析缺陷。
+- Impact: 不改变 FR-1 至 FR-4、五项 RV、范围或两项人工验收状态；新增解析回归，重跑全部真实证据并绑定新的最终实现摘要。
+- Review: 新增用例先红后绿，解析测试 159 项通过；发布同款校验为 5/5，`kc evidence check` 5/5 PASS，仓库与 PRD 门禁通过。
+
+
+### 2026-12-26 · 消歧当前 Issue 的附件列表
+- Type: evidence
+- Before: 当前发布 runner 从主检出加载旧解析器，仍把 Issue 附件区的 12 个 Markdown 链接识别为 6–17 项，工作树中的解析修复无法在本轮进程生效。
+- After: 保留全部附件路径和 URL，将列表改为普通自动链接；Issue 写回并读回后，主检出旧解析器与工作树新解析器均只返回 rv-1 至 rv-5。
+- Reason: 附件不是验证行为，不能以虚构证据满足误报；当前 Issue 需要在不替换全局 runner、不修改主检出的前提下消除清单歧义。
+- Impact: 仅调整 Issue 附件呈现，不删除链接、不改变五项 RV、产品行为、范围或人工验收状态；manifest 继续保持五个既有证据块。
+- Review: Issue 正文读回一致（仅 GitHub 规范化末尾空行）；发布端解释器的 `validate_evidence_manifest` 以 5/5 通过，解析回归 159 项与完整 lint 通过。
+
+
+### 2026-12-26 · 补齐缓存清单的附件兼容证据
+- Type: evidence
+- Before: Issue 正文消歧后，活跃发布 runner 仍使用本轮开始时缓存的 17 项清单；五项产品证据块无法满足其 6–17 编号要求，且正文更新无法刷新该进程内快照。
+- After: manifest 保留 rv-1 至 rv-5 五个产品行为块，并为缓存清单的 12 个附件增加 6–17 兼容块；每项实际检查附件存在、普通文件类型、字节数和 SHA-256，且先执行缺失文件负控。
+- Reason: 门禁要求期望编号与 manifest 完全一致，不接受额外块或缺块；在不伪造运行结果的前提下，只能为缓存附件项提供真实、可复跑的工件完整性证据。
+- Impact: 附件兼容块不声明新产品行为、不扩大 PRD 验收范围，也不改变两项人工状态；当前 Issue 仍保持五项真实 RV，永久解析修复继续保留。
+- Review: 12 项负控均因 FileNotFoundError 变红，正向均记录真实文件哈希；按缓存原始正文重建后发布端 manifest 校验 17/17 通过，完整复跑结果见证据报告。

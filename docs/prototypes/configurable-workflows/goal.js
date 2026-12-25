@@ -21,9 +21,12 @@ window.mountWorkflowGoal = function mountWorkflowGoal() {
         <div class="graph">
           <div class="node"><h3>01　收集合并记录</h3><small>工具 · 读取本周变更</small></div>
           <div class="connector">读取成功</div>
-          <div class="node selected"><div class="row"><h3>02　撰写周报</h3><span class="pill" id="engine"></span></div><small id="node-info"></small></div>
-          <div class="connector">交付成功</div>
-          <div class="node"><h3>03　核对发布状态</h3><small>独立检查 · 逐条比对来源</small></div>
+          <div class="loop-frame"><small>Loop · writing-review · 最多 2 轮</small>
+            <div class="node selected"><div class="row"><h3>02　撰写周报</h3><span class="pill" id="engine"></span></div><small id="node-info"></small></div>
+            <div class="connector">交付成功</div>
+            <div class="node"><h3>03　核对发布状态</h3><small>独立检查 · 逐条比对来源</small></div>
+            <div class="connector rework">缺件 ↩ 返工撰写</div>
+          </div>
         </div>
         <small>节点内可以多轮工作。仅在交付检查通过后进入下一步。</small>
       </section>
@@ -39,8 +42,9 @@ window.mountWorkflowGoal = function mountWorkflowGoal() {
           <label>交付文件<input name="file" required value="reports/weekly.md"><small>必须新建或修改内容，文件不能为空。</small></label>
           <div class="split"><label>最多轮数<input name="turns" type="number" min="1" max="20" required value="4"></label><label>目标 Token 预算<input name="tokens" type="number" min="1" max="1000000" required value="90000"></label></div>
         </div>
-        <div class="rule row"><small>仅影响后续运行</small><div class="actions"><button type="button" id="reload">还原</button><button class="primary" id="save">保存配置</button></div></div>
+        <div class="rule row"><small>仅影响后续运行</small><div class="actions"><button type="button" id="other-save">另一窗口先保存</button><button type="button" id="reload">还原</button><button class="primary" id="save">保存配置</button></div></div>
         <p role="status" id="save-result"></p>
+        <section id="conflict" class="notice" hidden><strong>409 · 版本冲突，草稿未覆盖</strong><p id="latest-revision"></p><pre id="latest-node"></pre><button type="button" id="adopt-latest">保留草稿并采用最新版本</button></section>
       </form>
     </div>
     <section id="records" hidden></section>
@@ -55,13 +59,15 @@ window.mountWorkflowGoal = function mountWorkflowGoal() {
   const initial = read();
   let saved = initial;
   let revision = 12;
+  let loadedRevision = 12;
+  let controlPending = false;
   let run;
   const strategies = { native: '原生 Goal', managed: '托管 Goal', single: '单次执行', unavailable: '不可用' };
 
   function resolveMode({provider, strategy}) {
     if (strategy === 'single') return 'single';
-    if (provider === '未验证的执行器' || (provider !== 'Codex' && strategy === 'native')) return 'unavailable';
-    return strategy === 'auto' ? (provider === 'Codex' ? 'native' : 'managed') : strategy;
+    if (provider === '未验证的执行器' || strategy === 'native') return 'unavailable';
+    return 'managed';
   }
 
   function preview() {
@@ -84,6 +90,8 @@ window.mountWorkflowGoal = function mountWorkflowGoal() {
 
   function load() {
     for (const [key, value] of Object.entries({...initial, ...saved})) fields.namedItem(key).value = value;
+    loadedRevision = revision;
+    find('conflict').hidden = true;
     find('revision').textContent = '版本 ' + revision;
     preview();
   }
@@ -117,19 +125,23 @@ window.mountWorkflowGoal = function mountWorkflowGoal() {
     const frozen = run.config;
     find('records').innerHTML = `<div class="grid">
       <div class="panel stack">
-        <div class="row"><h2>撰写周报</h2><span class="pill ${done?'positive':'attention'}">${names[run.state]}</span></div>
+        <div class="row"><h2>撰写周报</h2><span class="pill ${done?'positive':'attention'}">${controlPending ? '暂停请求中' : names[run.state]}</span></div>
         <small>运行快照 · 版本 ${run.revision} · ${frozen.provider} · ${strategies[run.mode]}</small>
         <p id="snapshot"></p>
-        <div class="split">
+        <div class="split counters">
+          <div><small>分组轮数</small><div class="metric">1 / 2</div></div>
+          <div><small>节点激活</small><div class="metric">1 次</div></div>
           <div><small>节点内轮次</small><div class="metric">${run.events.length} / ${frozen.turns || 1}</div></div>
-          <div><small>目标 Token</small><div class="metric">${frozen.tokens ? (done ? '15,447' : '12,000')+' / '+Number(frozen.tokens).toLocaleString('en-US') : '—'}</div></div>
         </div>
+        <div><small>目标 Token</small><div class="metric">${frozen.tokens ? (done ? '15,447' : '12,000')+' / '+Number(frozen.tokens).toLocaleString('en-US') : '—'}</div></div>
         <div class="rule"><small>交付文件</small><p id="file-status"></p></div>
-        <div class="notice" role="status">${reasons[run.state]}</div>
+        <div class="notice" role="status">${controlPending ? '控制意图已登记，等待真实回执；尚不能显示已暂停。' : reasons[run.state]}</div>
+        ${run.fork ? `<div class="notice">只读分叉已创建 · ${run.fork} · 原运行仍保持暂停。</div>` : ''}
         <div class="actions">
-          ${active ? '<button id="pause">暂停</button>' : ''}
-          ${paused ? '<button id="resume" class="primary">继续</button>' : ''}
-          ${active || paused ? '<button id="cancel">取消运行</button>' : '<button id="restart">重新演示</button>'}
+          ${active && !controlPending ? '<button id="pause">请求暂停</button>' : ''}
+          ${controlPending ? '<button disabled>暂停请求中…</button>' : ''}
+          ${paused ? '<button id="resume" class="primary">确认后继续</button><button id="fork">只读分叉</button>' : ''}
+          ${active || paused ? '<button id="cancel">取消运行</button>' : '<button id="restart">重置演示</button>'}
         </div>
       </div>
       <div class="panel stack">
@@ -151,6 +163,17 @@ window.mountWorkflowGoal = function mountWorkflowGoal() {
   }
   form.addEventListener('input',preview);
   find('reload').onclick = load;
+  find('other-save').onclick = () => {
+    saved = {...read(), objective: 'B 窗口先保存的新版本'};
+    revision++;
+    find('revision').textContent = '版本 ' + revision;
+    find('save-result').textContent = '另一窗口已保存版本 ' + revision + '，本窗口仍保留原草稿。';
+  };
+  find('adopt-latest').onclick = () => {
+    loadedRevision = revision;
+    find('conflict').hidden = true;
+    find('save-result').textContent = '已采用最新 revision；草稿字段保持不变。';
+  };
   form.onsubmit = (event) => {
     event.preventDefault();
     const values = read();
@@ -160,6 +183,13 @@ window.mountWorkflowGoal = function mountWorkflowGoal() {
       return;
     }
     if (resolveMode(values) === 'unavailable') return;
+    if (loadedRevision !== revision) {
+      find('latest-revision').textContent = '服务端最新版本 ' + revision + '，当前草稿基于版本 ' + loadedRevision + '。';
+      find('latest-node').textContent = JSON.stringify(saved, null, 2);
+      find('conflict').hidden = false;
+      notice.textContent = '保存被拒绝，未覆盖任何字段。';
+      return;
+    }
     saved = values;
     revision++;
     load();
@@ -169,8 +199,13 @@ window.mountWorkflowGoal = function mountWorkflowGoal() {
   find('monitor').onclick = () => selectTab(true);
   find('records').onclick = (event) => {
     switch (event.target.id) {
-      case 'pause': run.state = 'paused'; break;
+      case 'pause':
+        controlPending = true;
+        renderRun();
+        setTimeout(() => { controlPending = false; run.state = 'paused'; renderRun(); }, 650);
+        return;
       case 'resume': run.state = 'running'; break;
+      case 'fork': run.fork = 'thread-child-readonly'; break;
       case 'cancel': find('confirm-action').showModal(); return;
       case 'restart': start(); break;
       case 'disconnect': run.state = 'unknown'; run.events.push('已发出写入请求，结果尚未确认。'); break;
@@ -194,6 +229,7 @@ window.mountWorkflowGoal = function mountWorkflowGoal() {
     if (visible) {
       saved = initial;
       revision = 12;
+      controlPending = false;
       run = null;
       load();
       selectTab(false);

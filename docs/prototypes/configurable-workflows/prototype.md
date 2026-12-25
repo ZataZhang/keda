@@ -1,13 +1,14 @@
 # 基于实际 Console 的工作流原型
 
-## v1.3 · Agent Goal 配置和运行记录
+## v1.4 · Agent Goal 配置、冲突与运行控制
 
-2026-12-21 更新。点 [Prototype Hub](../hub.html) 中的“可配置工作流与 Agent Goal”名称或缩略图直达[每周工作总结](index.html#goal)，点行内空白看详情。底部工具栏可返回 Hub、重置、切回旧版，侧栏的 Dashboard 和 Stats 通向已有原型。请用 HTTP 打开以加载共享外壳。
+2026-12-26 更新。点 [Prototype Hub](../hub.html) 中的“可配置工作流与 Agent Goal”名称或缩略图直达[每周工作总结](index.html#goal)，点行内空白看详情。底部工具栏可返回 Hub、重置、切回旧版，侧栏的 Dashboard 和 Stats 通向已有原型。请用 HTTP 打开以加载共享外壳。
 
-- 目标入口为 `/app/workflows/`。在共享 Console 外壳内重新绘制工作流内容区，保留示例侧栏和导航。只演示作者已经选中“撰写周报”的状态。图上另外两个节点仅提供上下文。
-- 先切到 Claude Code 查看托管策略，再选仅原生或未验证的执行器，观察保存受限。改为单次执行会隐藏目标条件。切回自动并保存，查看新版本。Claude Code 续传是假设，未据此认定工具已支持。
-- 第一次打开运行记录时冻结当前示例版本，首轮只报告计划。可暂停、继续、取消并返回，也可演示完成或写入后断连。回到定义修改配置后，旧记录保持不变。从终态点重新演示才采用新版本。上限设为一轮或预算不超过 12,000 可重现提前停止。
-- [配置目标图](assets/goal.png) 和 [暂停目标图](assets/goal-run.png) 均为 `interactive prototype / component preview`。`goal.js` 和 `goal.css` 使用内存数据，刷新即重置。未连接生产 API、真实 Agent 或仓库。回执延迟、并发冲突、分叉和多节点回路详情仍以第 06 份 PRD 为准，不在此原型内。
+- 目标入口为 `/app/workflows/`。在共享 Console 外壳内重新绘制工作流内容区，保留示例侧栏和导航。只演示作者已经选中“撰写周报”的状态。Loop 框标出撰写、检查和返工去向，分组结构不在此编辑器修改。
+- 先切到 Claude Code 查看托管策略，再选仅原生或未验证的执行器，观察保存受限。自动模式仅预览托管候选，不把 Codex 原生能力画成已验证。改为单次执行会隐藏目标条件。Claude Code 续传仍是示意，未据此认定工具已支持。
+- “另一窗口先保存”增加服务端示例版本但保留本窗口草稿；再保存出现 409 和最新节点对照，只有点“保留草稿并采用最新版本”才更新本地 revision。
+- 运行记录并列显示 Loop 轮数、节点激活和节点内轮次。点击“请求暂停”先出现请求中，模拟回执后才显示已暂停；暂停后可继续或创建只读分叉。取消对话框的返回不取消。可演示完成、写入后断连、轮次或预算上限。
+- [配置目标图](assets/goal.png)、[暂停目标图](assets/goal-run.png)、[成功目标图](assets/goal-success.png)、[断连目标图](assets/goal-unknown.png)、[上限目标图](assets/goal-limit.png)、[原生限制目标图](assets/goal-native.png)、[冲突目标图](assets/goal-conflict.png)、[待回执目标图](assets/goal-pending.png)、[分叉目标图](assets/goal-fork.png) 和 [Loop 目标图](assets/goal-loop.png) 均为 `interactive prototype / component preview`。`goal.js` 和 `goal.css` 使用内存数据，刷新即重置，未连接生产 API、真实 Agent 或仓库；原型不是生产行为证据。
 
 ## v1.2 · 既有生命周期场景
 

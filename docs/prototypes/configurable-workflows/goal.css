@@ -56,6 +56,11 @@
 #goal-demo .error {color:#ab4118}
 #goal-demo #save-result:empty {display:none}
 #goal-demo #save-result {margin-top:10px}
+#goal-demo .loop-frame {display:grid;place-items:center;width:100%;padding:12px;border:1px solid var(--accent);border-radius:12px;background:color-mix(in srgb,var(--accent) 4%,var(--paper))}
+#goal-demo .loop-frame > small {margin-bottom:8px}
+#goal-demo .connector.rework {color:var(--accent);border-left-style:dashed;border-right:1px dashed var(--accent);padding-right:16px}
+#goal-demo .counters {grid-template-columns:repeat(3,minmax(0,1fr))}
+#goal-demo #latest-node {max-height:220px;overflow:auto;white-space:pre-wrap}
 @media(max-width:1020px){#goal-demo .grid{grid-template-columns:1fr}#goal-demo .graph{min-height:0;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;padding:12px}#goal-demo .node{width:100%;padding:10px;height:100%}#goal-demo .connector{display:none}}
 @media(max-width:580px){#goal-demo .split{grid-template-columns:1fr}#goal-demo .graph{display:block}#goal-demo .node:not(.selected){display:none}#goal-demo .panel{padding:14px}#goal-demo{padding:16px 12px 152px}#goal-demo .grid{margin-top:12px;gap:10px}}
 .dark #goal-demo {--accent:#ac98ff;--ok:#54daad}

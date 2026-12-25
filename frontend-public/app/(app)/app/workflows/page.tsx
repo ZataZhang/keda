@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useState } from "react"
+import { Suspense, useEffect, useState } from "react"
 import { TimelineReturn } from "@/components/workflows/timeline-return"
 import { RefreshCw } from "lucide-react"
 import {
@@ -29,16 +29,24 @@ import {
 import { fetchWorkflowRuns } from "@/lib/api/workflows"
 import { formatLocalDateTime } from "@/lib/utils"
 import { Changes, VersionComparison } from "@/components/workflows/version-comparison"
+import type { WorkflowDefinitionView } from "@/lib/api/types"
 
 /** 工作流目录和运行历史共用仓库筛选。 */
 function Workspace() {
   const { params, update, repo } = useDirectoryRoute()
   const [refresh, reload] = useState(0)
+  const [savedFlows, setSavedFlows] = useState<Record<string, WorkflowDefinitionView>>({})
   const { definitions, capabilities, repositories } = useWorkflowDirectory(repo, refresh, true)
   const runs = useResource(fetchWorkflowRuns, repo || undefined, refresh)
   const runId = params.get("run") || ""
   const detail = useResource(readRun, runId, refresh)
   const run = detail?.value
+  const runState = run?.run.state
+  useEffect(() => {
+    if (!runId || !runState || ["succeeded", "failed", "cancelled", "needs_reconciliation"].includes(runState)) return
+    const timer = window.setInterval(() => reload((value) => value + 1), 5000)
+    return () => window.clearInterval(timer)
+  }, [runId, runState])
   const flowId = params.get("flow") || ""
   const history = params.get("tab") === "runs" || !!runId
   const queryKey = history ? "search" : "q"
@@ -72,6 +80,9 @@ function Workspace() {
       ])
   )
   const active = directory.find((entry) => flowKey(entry.definition) === flowId)
+  const activeDefinition = active
+    ? (savedFlows[`${repo}:${flowKey(active.definition)}`] ?? active.definition)
+    : undefined
   const close = {
     compare: "",
     base: "",
@@ -233,6 +244,7 @@ function Workspace() {
               select={(node) => update({ node })}
               capabilities={available}
               repo={run.run.repository_id}
+              onChanged={() => reload((value) => value + 1)}
             />
           </>
         ) : (
@@ -249,19 +261,25 @@ function Workspace() {
             >
               {params.get("compare") ? "收起版本对比" : "版本对比"}
             </Button>
-            {params.get("compare") && runs?.value && (
-              <VersionComparison flow={active.definition} runs={runs.value} />
+            {params.get("compare") && runs?.value && activeDefinition && (
+              <VersionComparison flow={activeDefinition} runs={runs.value} />
             )}
-            <WorkflowView
-              key={flowId}
-              flow={active.definition}
-              directory={directory.map((entry) => entry.definition)}
-              openFlow={(flow) => update({ ...close, flow }, true)}
-              selected={params.get("node") ?? ""}
-              select={(node) => update({ node })}
-              capabilities={available}
-              repo={repo}
-            />
+            {activeDefinition && (
+              <WorkflowView
+                key={`${repo}:${flowId}`}
+                flow={activeDefinition}
+                directory={directory.map((entry) => entry.definition)}
+                openFlow={(flow) => update({ ...close, flow }, true)}
+                selected={params.get("node") ?? ""}
+                select={(node) => update({ node })}
+                capabilities={available}
+                repo={repo}
+                source={active.source}
+                onSaved={(definition) => {
+                  setSavedFlows((previous) => ({ ...previous, [`${repo}:${flowId}`]: definition }))
+                }}
+              />
+            )}
           </>
         ) : definitions?.value ? (
           <p>当前范围未找到该工作流。</p>
