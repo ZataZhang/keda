@@ -122,6 +122,7 @@ def run_agent_repositories_once(
         if not dry_run:
             try:
                 workflow_issues = process_resumable_workflows(
+                    may_recover_check=lambda number: number == target_issue,
                     context=context,
                     github_client=github_client,
                     process_runner=process_runner,
@@ -222,6 +223,7 @@ def process_resumable_workflows(
     github_client: IGitHubClient,
     process_runner: IProcessRunner,
     content_generator: IContentGenerator | None,
+    may_recover_check: Callable[[int], bool] | None = None,
 ) -> frozenset[int]:
     """推进到期的持久工作流并返回本轮仍归工作流调度的 Issue。
 
@@ -230,6 +232,7 @@ def process_resumable_workflows(
         github_client: 当前仓库的平台客户端。
         process_runner: 工作流使用的命令执行器。
         content_generator: 已装配的内容生成服务。
+        may_recover_check: 核对本轮调度范围和本机执行槽。
 
     Returns:
         本轮应排除在普通队列和崩溃对账之外的 Issue 编号。
@@ -244,7 +247,7 @@ def process_resumable_workflows(
 
     workflow_store = create_workflow_run_store()
     active_runs = workflow_store.list_active_runs(context.repo_id)
-    direct_handoff_recovery_issues: set[int] = set()
+    released_issues: set[int] = set()
     for active_run in active_runs:
         if getattr(active_run, "is_supervision_child", False):
             continue
@@ -259,7 +262,7 @@ def process_resumable_workflows(
                     if _has_published_direct_pr_handoff(github_client, handoff_issue):
                         # 只释放经过可信同轮 PR 核验的交接候选；普通未知工具写入仍留在
                         # 工作流排除集合中，不允许队列把它当作新任务重新运行。
-                        direct_handoff_recovery_issues.add(active_run.issue_number)
+                        released_issues.add(active_run.issue_number)
                 except Exception as exc:  # noqa: BLE001 - 对账不明时继续 fail-closed。
                     _logger.warning(
                         "Could not verify a direct PR handoff for Issue #%d: %s",
@@ -275,6 +278,32 @@ def process_resumable_workflows(
                 if step.state is WorkflowNodeState.RUNNING
             ]
             if running:
+                from backend.core.use_cases.interrupted_validation import (
+                    is_validation_candidate,
+                    recover_validation,
+                )
+                from backend.core.use_cases.issue_recovery import IssueRecovery
+
+                number = active_run.issue_number
+                if (
+                    number
+                    and may_recover_check is not None
+                    and may_recover_check(number)
+                    and is_validation_candidate(workflow_store, active_run)
+                ):
+                    try:
+                        with github_client.issue_supervision_lock(number) as owns_issue:
+                            if owns_issue:
+                                recover_validation(
+                                    IssueRecovery(context, github_client, process_runner),
+                                    workflow_store,
+                                    active_run,
+                                    github_client.get_issue(number),
+                                )
+                                released_issues.add(number)
+                    except Exception as exc:  # noqa: BLE001 - 归属不明时仅隔离这条任务。
+                        _logger.info("保留 Issue #%d 的检查工作流：%s", number, exc)
+                    continue
                 # 仅在原进程的运行认领已失效时接手标记，不能重放不确定的外部动作。
                 from backend.core.use_cases.issue_recovery import ORPHANED_SUPERVISION
 
@@ -346,4 +375,4 @@ def process_resumable_workflows(
         if current and interrupted_delivery(workflow_store, current):
             # 仅放行到已有失联对账和仲裁入口；原运行仍占用工单，不能创建新图。
             protected.discard(active_run.issue_number)
-    return frozenset(protected - direct_handoff_recovery_issues)
+    return frozenset(protected - released_issues)

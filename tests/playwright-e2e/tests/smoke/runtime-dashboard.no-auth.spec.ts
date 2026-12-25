@@ -1838,6 +1838,17 @@ test('同步后摘要失败时显示部分成功并保留原有详情', async ({
   await expect(refresh).toBeEnabled()
 })
 
+test('长期失联的认领显示执行中断并提供恢复执行入口', async ({ page }) => {
+  const task = { ...RUNNING_TASK, status: 'waiting', waiting_reason: 'interrupted', duration_seconds: null }
+  await mockBoardApi(page, { tasks: { tasks: [task] } })
+  await page.goto('/app/dashboard/?view=table')
+  const row = page.getByTestId('runtime-task-row-keda-main-21')
+  await expect(row).toContainText('执行中断')
+  await row.click()
+  await openTaskActions(page)
+  await expect(page.getByTestId('runtime-task-recover')).toHaveText('恢复执行')
+})
+
 test('恢复任务仅向当前抽屉的仓库和工单发送一次确认请求', async ({ page }) => {
   await mockBoardApi(page)
   const requests: string[] = []
