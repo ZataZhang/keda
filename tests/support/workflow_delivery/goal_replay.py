@@ -1,16 +1,16 @@
 """通过隔离的真实 kc 进程回放 PRD 目标偏离。"""
 
+import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import tarfile
-import io
+import tempfile
+from pathlib import Path
 
 from goal_evidence import collect
-from replay import Forge, HERE, ROOT, rv
+from replay import HERE, ROOT, Forge, rv
 
 OUT = ROOT / ".agent-runner/rv"
 OUT.mkdir(exist_ok=True, parents=True)
@@ -141,22 +141,17 @@ if Path("export.py").exists():
     (scene_root / "sample.json").write_text(result, encoding="utf-8")
 """)
     if case == "resume":
-
-        def run_cli(*args):
-            initial = subprocess.run(
-                [scene.kc_command, *args],
-                env=env,
-                cwd=scene.repository_path,
-                capture_output=True,
-                text=True,
-                timeout=100,
-            )
-
-            (scene.root / "raw.log").write_text(initial.stdout + initial.stderr, encoding="utf-8")
-            return initial
-
         rv._set_control(scene, drop_pull_read_after_agent=True)
-        first = run_cli("run", "--issue", "1", "--repo-id", "demo", "--progress")
+        first = subprocess.run(
+            [scene.kc_command, "run", "--issue", "1", "--repo-id", "demo", "--progress"],
+            env=env,
+            cwd=scene.repository_path,
+            capture_output=True,
+            text=True,
+            timeout=100,
+            check=False,
+        )
+        (scene.root / "raw.log").write_text(first.stdout + first.stderr, encoding="utf-8")
         assert "recovery state=waiting" in first.stdout + first.stderr
         rv._set_control(scene, drop_pull_read_after_agent=False)
         # 原运行进程已经退出，仅让本地 forge 的租约时间过期。
@@ -183,6 +178,7 @@ if Path("export.py").exists():
             capture_output=True,
             text=True,
             timeout=100,
+            check=False,
         )
         with (scene.root / "raw.log").open("a", encoding="utf-8") as log:
             log.write(resumed.stdout + resumed.stderr)
@@ -200,7 +196,7 @@ if Path("export.py").exists():
             )
         assert len(scene.agent_log_path.read_text(encoding="utf-8").splitlines()) == 1
         assert len(rv._load_scene_state(scene)["pull_requests"]) == 1
-        collect(case, scene.root)
+        collect(case, scene.root, env)
         scene.server.shutdown()
         scene.server.server_close()
         continue
@@ -212,16 +208,18 @@ if Path("export.py").exists():
             stdout=log,
             stderr=subprocess.STDOUT,
             timeout=160,
+            check=False,
         )
     print(
         result.returncode, (scene.root / "raw.log").read_text(encoding="utf-8")[-400:], flush=True
     )
-    collect(case, scene.root)
+    collect(case, scene.root, env)
     if case == "handoff" and os.getenv("RV_CONSOLE"):
         subprocess.run(
             [scene.kc_command, "console", "--port", os.environ["RV_CONSOLE"], "--no-browser"],
             cwd=scene.repository_path,
             env=env,
+            check=False,
         )
     scene.server.shutdown()
     scene.server.server_close()

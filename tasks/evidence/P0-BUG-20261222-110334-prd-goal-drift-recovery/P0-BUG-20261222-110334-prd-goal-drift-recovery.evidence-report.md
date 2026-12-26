@@ -52,12 +52,16 @@ Issue 替身记录了交接与历史。模拟 Draft PR 反向链接的写入未�
 
 本地图片不进入 GitHub diff。执行 `open` 命令可查看截图；列表首句应保留离线导出已完成与在线授权缺口，详情应展示管理员下一步、未知服务状态、最近错误和 `[REDACTED]`。人工是否认可上述体验仍由 PR 合并验收决定。
 
+## rv-3 补验范围
+
+原独立验收结论仅适用于当时的证据。此次补验以 787f7ecb 为基础，新增新进程自动读回。五个场景和两项反例的结果见 [rv-3 自动读回复验](rv-3.md#自动读回复验)。仅重跑 rv-3，未更新其他场景的结论。新证据尚未发布或取得新的独立签核，旧 tree-binding.json 不能证明本次改动。
+
 ## 本轮本地证据指纹
 
 以下散列在 manifest 刷新后读取；提交树和文件列表绑定由 final evidence refresh 核对。
 | 证据 | SHA-256 |
 |---|---|
-| `evidence.json` | `b5efd4009fc46e571281d8ac28364a5e207499ef354bb8ff7671ef6c658b0d09` |
+| `evidence.json` | `de5eac0e55fdf450873a6a4e33b9e9355edf37c04bca9097325fcc15f2457c98` |
 | `checks-bound-tests.txt` | `c5c8544929caf967f70918f627dfea71612c53ec959969d32fb99627284c8237` |
 | `checks-lintfinal.txt` | `0d857af3c188edb02c61dbc558f0d7a0aba1bbda8214b0660f4ec7a9c02da11b` |
 | `checks-docsfinal.txt` | `666e33afc3a10e6746eabbb87883cd3c74dc22605b65552c5260350b86734ca1` |
@@ -73,11 +77,11 @@ Issue 替身记录了交接与历史。模拟 Draft PR 反向链接的写入未�
 | `rv-2-checked.txt` | `159e1cbe1aef033089eb76e4ea7d29f0da4d68786a565a8f99d6c1c280f5ff90` |
 | `rv-2-closeout.txt` | `96197abafdd62f7f20bc08fa5e3c42f2e4b76a96b6d8d9fad8b6a70957ee0d29` |
 | `rv-2-blocked.txt` | `c0018f265034079d7109acb9568c5e7f941c784840d8f4c7e525a6bd6fffa617` |
-| `rv-3-doc.txt` | `8297ae4b09e847ae404432c273c26fdd94497ae5beb4ba62f3b7a72387fe80da` |
-| `rv-3-investigate.txt` | `db1445eb33010f1034cb191e9eb70f2892ee02031ab87e59b766c1c75472241d` |
-| `rv-3-stall.txt` | `25d6f684b70af07b47b0fe3254869a6b64e55a2583c20e26c586019b743c9ad0` |
-| `rv-3-takeover.txt` | `b6d66a99b81fa9de3583b6f60c3dcebce455149f1af0fa6a9ce3f04a854dc1f7` |
-| `rv-3-resume.txt` | `3b2dbf4d9433bde374b00232ecd57e150952522a39c9359a1fa11a4e5943cc00` |
+| `rv-3-doc.txt` | `86a9f6eba51173a7b2eaebb692f27a01b24cbbff37c54395bc475869ef481691` |
+| `rv-3-investigate.txt` | `563844a2dec32299ea4c6e72bed46902bc685fe1ae5b82fa1f8927122ec85cbc` |
+| `rv-3-stall.txt` | `c09a919b773324a22907d34563ccfb89295a0307f1a17574348eb1e21a7fbd62` |
+| `rv-3-takeover.txt` | `ff9eef453b4b52624ab093e1f31e6b49ac25da9111ebf0d0fb07bb82c2a49b5e` |
+| `rv-3-resume.txt` | `b7c75d123c9ae0ec1403d10c609c638309ff62744ff2516b8ec9d2bc3d4620fe` |
 | `rv-4-handoff.txt` | `1525d01374045ed4d50fe6674c6fc03c0de0605c2b43b7a9db0f0a23da41ddc1` |
 | `rv-4-unknown.txt` | `91f50171de5c94bdc4abe63669a59c0abad2cd35620f3392042932208b2e5219` |
 | `rv-4-list.png` | `9e5e439240de725c073b8b2f1a2e2bcdefb3b58d75d1400cbb99108560261d8e` |

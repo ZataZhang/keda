@@ -18,7 +18,15 @@
 
 ## rv-3 进展、预算与中断
 
-无新调查结果应停滞，接管和重连都不能重复派发。
+依据归档 PRD 版本 7b49cf01 的 rv-3 补验。无新调查结果应停滞，接管和重连都不能重复派发。沿用真实 kc、隔离 HOME 和本地 GitHub、执行器替身。每个场景结束后由 goal_readback.py 在新进程读取持久预算与运行记录，对照逐轮请求和 CLI 终态，将 readback 写入 rv-3-<场景>.txt。实际重试上限固定为 2，读回回退值设为 0 以暴露缺失记录。
+
+| 场景 | 已用 / 剩余 | 预期任务状态 |
+|---|---|---|
+| doc | 0 / 2 | completed |
+| investigate | 2 / 0 | completed |
+| stall | 1 / 1 | failed |
+| takeover | 0 / 2 | blocked |
+| resume | 0 / 2 | deferred → completed |
 
 `uv run python tests/support/workflow_delivery/goal_replay.py doc investigate stall takeover resume`
 

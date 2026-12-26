@@ -29,3 +29,17 @@
 | takeover | `2bf63684-68f0-4a81-9720-0a462db19f78` | 0/2 | failed | agent/blocked | `d72a3f1d7147` |
 
 上限取自场景 repository/.kedacode.toml 的 max_recovery_attempts。按 attempt_records 中不同的 attempt_number 计数并扣除首次执行。stall 的重复失败行只计一次。resume 从 runner_recovery_runs 读到 recovery_attempts 为 0、recovery_state 为 completed，保留一次实现和一个 PR。工作流终态来自 workflow_runs 中 workflow_id 为 delivery 的行。接管场景的自动流程失败，forge-state.json 保留外部写入的 blocked。以上五行分别与 rv-3 对应的原始 JSON 及独立 git rev-parse HEAD 相符。
+
+## 自动读回复验
+
+以上两表保留原回放记录。下表对应本次重新生成的五份原始 JSON，基于 787f7ecb 和本地回放改动。在各场景的 CLI 退出后，独立进程通过 `resolve_delivery_recovery_budget` 读取工作流预算，并按写入顺序读取 `run_records.outcome`。夹具上限是 2，读取时默认上限为 0，缺失持久记录时不能靠默认值通过。
+
+| 场景 | 实现请求数 | 已用 / 剩余 | 任务记录 | 本次夹具 HEAD |
+|---|---:|---:|---|---|
+| doc | 1 | 0 / 2 | completed | `4f6ee88473e6` |
+| investigate | 3 | 2 / 0 | completed | `9aa9c5c6b15a` |
+| stall | 2 | 1 / 1 | failed | `8e9a31b4ed64` |
+| takeover | 1 | 0 / 2 | blocked | `0f9c73fa7e54` |
+| resume | 1 | 0 / 2 | deferred → completed | `318342b5fdba` |
+
+所有场景的 `readback` 与逐轮请求和 CLI 终态一致。接管时工作流停止，任务状态为 blocked。恢复时暂缓后完成，只有一次实现调用和一个模拟 PR。另在调查场景的临时数据库副本中分别将预算上限改为 7、将最终结果改为 blocked，保留原请求和日志，两次均触发读回断言。未修改真实任务或原始回放数据库。

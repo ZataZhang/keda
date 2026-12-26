@@ -4,6 +4,7 @@ import json
 import re
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 OUTPUT = (
@@ -18,7 +19,40 @@ GROUPS = {
 }
 
 
-def collect(case: str, directory: Path) -> None:
+def _check_readback(
+    case: str, environment: dict[str, str], budget: list[list[str]], logs: str
+) -> dict:
+    """对照每轮请求、CLI 终态与进程退出后独立读取的状态。"""
+    output = subprocess.check_output(
+        [sys.executable, str(Path(__file__).with_name("goal_readback.py"))],
+        env=environment,
+        text=True,
+    )
+    persisted = json.loads(output)
+    outcomes = {
+        "stall": ["failed"],
+        "takeover": ["blocked"],
+        "resume": ["deferred", "completed"],
+    }.get(case, ["completed"])
+    phases = [
+        json.loads(line.removeprefix("KC_PROGRESS "))["phase"]
+        for line in logs.splitlines()
+        if line.startswith("KC_PROGRESS ") and '"event":"run.finished"' in line
+    ]
+    assert phases[-1] == {"completed": "draft_pr_published"}.get(outcomes[-1], outcomes[-1])
+    if case == "resume":
+        assert "recovery state=waiting" in logs
+    used = len(budget) - 1
+    assert budget == [[]] + [[f"{index}/2"] for index in range(1, used + 1)]
+    assert persisted == {"used": used, "limit": 2, "remaining": 2 - used, "outcomes": outcomes}, (
+        case,
+        persisted,
+        budget,
+    )
+    return persisted
+
+
+def collect(case: str, directory: Path, environment: dict[str, str]) -> None:
     """只导出脱敏后的请求、CLI 输出及交接，不上传夹具配置或私钥。"""
     group = next(key for key, cases in GROUPS.items() if case in cases)
     state = json.loads((directory / "forge-state.json").read_text(encoding="utf-8"))
@@ -117,6 +151,9 @@ def collect(case: str, directory: Path) -> None:
             head=sha,
             attempts=len(work),
             recovery=budget,
+            **(
+                {"readback": _check_readback(case, environment, budget, logs)} if group == 3 else {}
+            ),
             requests=requests,
             comments=comments,
             cli=logs.splitlines(),
