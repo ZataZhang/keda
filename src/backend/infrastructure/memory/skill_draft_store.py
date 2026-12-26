@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Iterable
 
 from ._atomic_io import atomic_write_text
+from ._paths import normalize_segment
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(?P<body>.*?)\n---\s*(?:\n|$)", re.DOTALL)
 
@@ -79,7 +80,7 @@ class SkillDraftStore:
         损坏文件。
         """
         self._drafts_dir.mkdir(parents=True, exist_ok=True)
-        path = self._drafts_dir / f"{_safe_segment(draft.name)}.md"
+        path = self._drafts_dir / f"{normalize_segment(draft.name)}.md"
         atomic_write_text(path, _build_skill_markdown(draft))
         return path
 
@@ -327,11 +328,6 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     if union == 0:
         return 0.0
     return intersection / union
-
-
-def _safe_segment(value: str) -> str:
-    cleaned = (value or "").strip() or "default"
-    return "".join(char if char.isalnum() or char in ("-", "_", ".") else "_" for char in cleaned)
 
 
 __all__ = [
