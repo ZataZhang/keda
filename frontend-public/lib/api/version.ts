@@ -94,3 +94,26 @@ export function isNewerVersion(current: string, latest: string): boolean {
   }
   return false;
 }
+
+/** 只更新当前可编辑安装，不拉取远端或重装 CLI。 */
+export function updateConsoleSource(commit: string, rebuild: boolean) {
+  const params = new URLSearchParams({ checkout_commit: commit, rebuild: String(rebuild) })
+  return post<{ restart: "none" | "auto" | "manual" }>(`/v1/agent-runner/console/source-update?${params}`)
+}
+
+/** 等待原端口的新进程确认加载了目标提交。 */
+export async function waitForConsoleCommit(commit: string) {
+  for (let attempt = 0; attempt < 45; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    try {
+      const installation = await get<{ source?: ConsoleSourceVersion }>("/v1/agent-runner/console/version", {
+        timeout: 2000,
+        params: { probe: Date.now() },
+      })
+      if (installation.source?.startup_commit === commit) return
+    } catch {
+      // 旧进程退出后，原端口会暂时不可用。
+    }
+  }
+  throw new Error("未能确认 Console 已重启，请重新打开控制台。")
+}

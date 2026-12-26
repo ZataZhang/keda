@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from backend.core.use_cases.agent_runner_prd_claim import PrdClaim
 from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
@@ -223,7 +224,16 @@ def _reuse_local_commit(request: LocalCommitReuseRequest) -> AgentCommitResult |
         else:
             verification_results = run_verification(worktree_path, config, process_runner)
             ensure_verification_passed(verification_results)
-        ensure_prd_delivery_ready(issue, worktree_path, process_runner)
+        from backend.core.use_cases.agent_runner_prd_claim import claim_prd_snapshot
+
+        baseline, source = claim_prd_snapshot(request)
+        ensure_prd_delivery_ready(
+            issue,
+            worktree_path,
+            process_runner,
+            prd_baseline_content=baseline,
+            claim=PrdClaim(request, source),
+        )
         ensure_validation_evidence_ready(issue, worktree_path, config)
 
     # 二次检查：验证后可能有新变更

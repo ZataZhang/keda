@@ -895,6 +895,32 @@ def recover_publish_issue(
             return PublishRecoveryResult(
                 request.issue_number, "", "", "", False, detail="任务已关闭或移交审核，无需恢复。"
             )
+        if repo_id and labels in ({config.labels.running}, {config.labels.ready}):
+            from backend.core.use_cases.interrupted_validation import (
+                is_validation_candidate,
+                recover_validation,
+            )
+
+            workflow_store = create_workflow_run_store()
+            current = workflow_store.latest_issue_workflow(repo_id, request.issue_number)
+            if current and is_validation_candidate(workflow_store, current):
+                if request.expected_branch and request.expected_branch != resolve_issue_branch(
+                    repo_path, recovery_issue
+                ):
+                    raise PublishRecoveryError("恢复分支与原工单分支不一致。")
+                try:
+                    return recover_validation(
+                        IssueRecovery(
+                            RepositoryRunContext(repo_id, repo_id, repo_path, config),
+                            github_client,
+                            process_runner,
+                        ),
+                        workflow_store,
+                        current,
+                        recovery_issue,
+                    )
+                except Exception as exc:
+                    raise PublishRecoveryError(str(exc), failure_category="resume") from exc
         if labels == {config.labels.ready}:
             return PublishRecoveryResult(
                 request.issue_number, "", "", "", False, detail="任务已经排队，无需重复恢复。"
@@ -942,9 +968,12 @@ def recover_publish_issue(
                 and latest.workflow_id == "pr-supervision"
                 and config.labels.supervising not in labels
             ):
-                raise PublishRecoveryError(
-                    "原 PR 已进入监督，当前标签不匹配，停止恢复以免再次发布。"
-                )
+                if labels != {config.labels.failed} or latest.state != "failed":
+                    raise PublishRecoveryError(
+                        "原 PR 已进入监督，当前标签不匹配，停止恢复以免再次发布。"
+                    )
+                # 失败监督只能回到原节点，禁止落入发布或实现重跑。
+                routed = True
             if (
                 latest
                 and labels == {config.labels.failed}

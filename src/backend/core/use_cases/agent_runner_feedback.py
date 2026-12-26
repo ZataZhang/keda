@@ -26,6 +26,7 @@ from backend.core.shared.models.agent_runner import (
     PromptConfig,
     ReviewFinding,
 )
+from backend.core.use_cases.agent_runner_prd_claim import PrdClaim
 from backend.core.shared.prd_machine_contract import PRD_MACHINE_CONTRACT_POINTER
 from backend.core.use_cases.agent_runner_e2e_browser import format_e2e_failure_classification
 from backend.core.use_cases.loop_memory import (
@@ -35,6 +36,7 @@ from backend.core.use_cases.loop_memory import (
 from backend.core.use_cases.agent_runner_prd_delivery_gate import (
     PrdDeliveryError,
     _validate_prd_change_log,
+    execution_responsibilities,
     _validate_prd_checklist,
 )
 from backend.core.use_cases.agent_runner_progress_report import PROGRESS_RULE
@@ -417,6 +419,7 @@ def ensure_prd_delivery_ready(
     process_runner: IProcessRunner,
     *,
     prd_baseline_content: str | None = None,
+    claim: PrdClaim | None = None,
 ) -> None:
     """Validate canonical PRD state and archive it when its banner is consistent.
 
@@ -430,66 +433,44 @@ def ensure_prd_delivery_ready(
     if not prd_relative_path:
         return
 
-    prd_path = worktree_path / prd_relative_path
-    if prd_path.exists():
-        file_content = prd_path.read_text(encoding="utf-8")
-        _validate_prd_change_log(
-            file_content=file_content,
-            baseline_content=prd_baseline_content,
-            prd_relative_path=prd_relative_path,
-        )
-        _validate_prd_checklist(file_content, prd_relative_path)
-
-        archive_relative_path = resolve_prd_archive_path(prd_relative_path)
-        if archive_relative_path:
-            archive_path = worktree_path / archive_relative_path
-            archive_dir = archive_path.parent
-            if not archive_dir.exists():
-                raise PrdDeliveryError(
-                    "Archive directory does not exist: "
-                    f"{archive_dir.relative_to(worktree_path).as_posix()}"
-                )
-            # The PRD may exist on disk but be absent from the git index — for
-            # example when a PRD rewrite/regeneration step overwrote it without
-            # re-staging, leaving it untracked or with its deletion staged.
-            # ``git mv`` resolves its source through the index (not the
-            # filesystem), so it aborts with "not under version control" in that
-            # state. Stage the on-disk PRD first so the archive move succeeds
-            # regardless of how the file reached the worktree.
-            process_runner.run(
-                ["git", "add", "--", str(prd_relative_path)],
-                cwd=worktree_path,
-            )
-            process_runner.run(
-                [
-                    "git",
-                    "mv",
-                    str(prd_relative_path),
-                    str(archive_relative_path),
-                ],
-                cwd=worktree_path,
-            )
-        return
-
     archive_relative_path = resolve_prd_archive_path(prd_relative_path)
-    if archive_relative_path:
-        archive_path = worktree_path / archive_relative_path
-        if archive_path.exists():
-            file_content = archive_path.read_text(encoding="utf-8")
-            # Agent 违规自行 ``git mv`` 到 archive/ 时会走到这里。若不同样校验
-            # Change Log，PRD 只要落进 archive 就绕过了变更审计门禁。对 runner
-            # 在上一轮已合法归档、本轮内容相对 baseline 未变的场景，
-            # ``_validate_prd_change_log`` 会因 ``file_content == baseline_content``
-            # 或条目数仍高于 baseline 而放行，不会误伤。
-            _validate_prd_change_log(
-                file_content=file_content,
-                baseline_content=prd_baseline_content,
-                prd_relative_path=archive_relative_path,
+    paths = (
+        claim.output_paths(prd_relative_path, archive_relative_path, prd_baseline_content)
+        if claim
+        else set()
+    )
+    current = prd_relative_path
+    if not (worktree_path / current).exists():
+        if not archive_relative_path or not (worktree_path / archive_relative_path).exists():
+            raise PrdDeliveryError(f"Canonical PRD not found: {prd_relative_path}")
+        current = archive_relative_path
+    file_content = (worktree_path / current).read_text(encoding="utf-8")
+    if prd_baseline_content and file_content != prd_baseline_content:
+        missing = execution_responsibilities(prd_baseline_content) - execution_responsibilities(
+            file_content
+        )
+        if missing:
+            raise PrdDeliveryError(
+                f"{current} 缺失认领时的执行责任：{'、'.join(missing)[:1200]}。"
+                "恢复原项并完成可独立验证的实现；删除、转交和后置需有 Issue 授权发布修订。"
             )
-            _validate_prd_checklist(file_content, archive_relative_path)
-            return
-
-    raise PrdDeliveryError(f"Canonical PRD not found: {prd_relative_path}")
+    # 日志、清单和横幅错误均可能触发仅收尾修复，必须先确认交付物。
+    if claim and paths:
+        claim.confirm_implementation(paths, current)
+    _validate_prd_change_log(
+        file_content=file_content, baseline_content=prd_baseline_content, prd_relative_path=current
+    )
+    _validate_prd_checklist(file_content, current)
+    if not archive_relative_path or current == archive_relative_path:
+        return
+    archive_dir = (worktree_path / archive_relative_path).parent
+    if not archive_dir.exists():
+        raise PrdDeliveryError(
+            f"Archive directory does not exist: {archive_dir.relative_to(worktree_path).as_posix()}"
+        )
+    # 执行器重建 PRD 后索引可能已无原路径，先同步再归档。
+    process_runner.run(["git", "add", "--", current], cwd=worktree_path)
+    process_runner.run(["git", "mv", current, archive_relative_path], cwd=worktree_path)
 
 
 def assert_prd_archived_for_publish(

@@ -12,12 +12,14 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, NoReturn
 
 from backend.core.shared.models.agent_runner import AgentCommitResult, AttemptResult, FailureType
+from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.agent_invocation import resolve_profile_spec
 from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_events import sanitize_recovery_diagnostic
 from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
+from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
 from backend.core.use_cases.agent_runner_recovery_context import recovery_context
 from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
 from backend.core.use_cases.agent_runner_failure import (
@@ -28,6 +30,7 @@ from backend.core.use_cases.agent_runner_failure import (
 )
 
 if TYPE_CHECKING:
+    from backend.core.use_cases.agent_runner_local_commit_reuse import LocalCommitReuseRequest
     from backend.core.use_cases.run_agent_execution_loop import AgentExecutionRequest
 
 _logger = logging.getLogger(__name__)
@@ -59,6 +62,11 @@ class RecoveryDecision:
     def render(self) -> str:
         """输出用于日志、尝试历史和下一执行器交接的说明。"""
         strategy = f" session_strategy={self.session_strategy}" if self.action == "continue" else ""
+        if self.reason.startswith("首要缺口"):
+            return (
+                f"{self.reason}\n下一步：{self.next_action}\n{self.evidence}\n"
+                f"[kc-recovery-decision] action={self.action}{strategy}"
+            )
         return (
             f"[kc-recovery-decision] action={self.action}{strategy}\n"
             f"原因：{self.reason}\n证据：{self.evidence}\n下一步：{self.next_action}"
@@ -77,7 +85,7 @@ class DiagnosedRecoveryError(MaxRetriesExceededError):
 
     def __str__(self) -> str:
         """在外层合并候选执行器的历史后再统计次数。"""
-        return f"{super().__str__()}\n{self.decision.render()}"
+        return f"{self.decision.render()}\n{super().__str__()}"
 
 
 class DiagnosedStalledRecoveryError(RecoveryStalledError):
@@ -90,6 +98,8 @@ class DiagnosedStalledRecoveryError(RecoveryStalledError):
 
     def __str__(self) -> str:
         """保留停滞原因并展示本次执行链的总尝试数。"""
+        if self.decision.reason.startswith("首要缺口"):
+            return f"{self.decision.render()}\n累计 {len(self.attempt_results)} 次尝试"
         return (
             f"{self.directive.summary} (累计 {len(self.attempt_results)} 次尝试)\n"
             f"{self.decision.render()}"
@@ -200,17 +210,28 @@ def _run_readonly_diagnosis(
     instructions: str,
 ) -> RecoveryDecision:
     """只读约束与输出协议由执行端保证，判断指引来自本轮节点。"""
-    from backend.core.use_cases.lifecycle_agent_resolution import (
-        resolve_lifecycle_agent,
-        resolve_lifecycle_model_selection,
-    )
-    from backend.core.use_cases.run_agent_once import (
-        drop_model_selection_for_agent,
-        extract_agent_response_text,
-        run_agent_with_prompt,
-    )
+    prd_path = extract_prd_path(request.issue.body)
+    if prd_path:
+        from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
 
-    config = request.config
+        prd_path = resolve_runner_prd_reference(request.worktree_path, prd_path)
+    current_prd = None
+    if prd_path:
+        try:
+            current_prd = (request.worktree_path / prd_path).read_text(encoding="utf-8")
+        except OSError:
+            current_prd = None
+    prd_baseline = request.recovery_prd_baseline
+    baseline_context = (
+        f"认领时 PRD 基线（{prd_path}）：\n{prd_baseline[-16000:]}"
+        if prd_baseline is not None
+        else "认领时 PRD 基线：未知；不可用当前 PRD 反推原始责任。"
+    )
+    current_context = (
+        f"当前 PRD（{prd_path}）：\n{current_prd[-16000:]}"
+        if current_prd is not None
+        else "当前 PRD：未找到或不可读，状态未知。"
+    )
     prompt = (
         "你是交付恢复诊断员，只读检查现场，不修改文件、不执行有副作用的命令。"
         f"\n{instructions}"
@@ -224,37 +245,16 @@ def _run_readonly_diagnosis(
         + "优先在 continue 决策中附加 session_strategy=resume 续用原会话，禁止为了提交制造无关改动。"
         + f"\nIssue #{request.issue.number}，当前执行器 {request.selected_agent}。"
         + f"\n{recovery_context(request, failure.attempt_results)}"
-        + f"\n原始失败：{failure}\n"
-        + "\n\n".join(attempt.detail for attempt in failure.attempt_results)[-24000:]
+        + f"\n{baseline_context}\n{current_context}"
+        + f"\n原始失败：{sanitize_detail_text(sanitize_recovery_diagnostic(str(failure)))}\n"
+        + "\n\n".join(
+            f"尝试 {attempt.attempt_number} · {attempt.failure_phase or attempt.failure_type.value}\n"
+            f"{sanitize_detail_text(sanitize_recovery_diagnostic(attempt.detail))}"
+            for attempt in failure.attempt_results[-8:]
+        )[-32000:]
     )
     try:
-        supervisor_agent = resolve_lifecycle_agent(
-            "supervisor",
-            config,
-            issue=request.issue,
-            selected_agent=request.selected_agent,
-        )
-        if not resolve_profile_spec(supervisor_agent, "generate", config).read_only_enforced:
-            raise ValueError("监督器 generate profile 不具备强制只读能力")
-        selection = drop_model_selection_for_agent(
-            supervisor_agent,
-            resolve_lifecycle_model_selection("supervisor", config, issue=request.issue),
-        )
-        response = run_agent_with_prompt(
-            supervisor_agent,
-            prompt,
-            request.worktree_path,
-            request.process_runner,
-            config=config,
-            capture_output=True,
-            profile="generate",
-            issue=request.issue,
-            invocation_phase="supervisor",
-            model_selection=selection,
-            timeout_seconds=config.stall_supervisor.diagnosis_timeout_seconds,
-            inactivity_timeout_seconds=config.stall_supervisor.diagnosis_inactivity_timeout_seconds,
-        )
-        return parse_recovery_decision(extract_agent_response_text(response))
+        return parse_recovery_decision(readonly_supervisor(request, prompt))
     except ClaimLeaseLost:
         raise
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as diagnosis_error:
@@ -283,6 +283,11 @@ def execute_with_recovery_diagnosis(
         HumanActionRequiredError: 有证据的人工障碍。
         MaxRetriesExceededError: 未解决或经诊断允许交接的失败。
     """
+    from backend.core.use_cases.agent_runner_prd_claim import claim_prd_snapshot
+
+    if request.recovery_prd_baseline is None and extract_prd_path(request.issue.body):
+        baseline, source = claim_prd_snapshot(request)
+        request = replace(request, recovery_prd_baseline=baseline, recovery_prd_source=source)
     handoff = _RECOVERY_HANDOFF.get()
     if handoff:
         request = _with_recovery_prompt(request, handoff)
@@ -292,6 +297,15 @@ def execute_with_recovery_diagnosis(
         if can_fallback_after_recovery(failure):
             raise
         decision = diagnose_delivery_recovery(request, failure)
+        decision = replace(
+            decision,
+            **{
+                key: sanitize_detail_text(
+                    sanitize_recovery_diagnostic(redact_sensitive_values(getattr(decision, key)))
+                )
+                for key in ("reason", "evidence", "next_action")
+            },
+        )
         _record_decision(request, failure, decision)
         if decision.action == "human":
             raise HumanActionRequiredError(
@@ -320,9 +334,13 @@ def execute_with_recovery_diagnosis(
             recovered = execute(
                 _with_recovery_prompt(
                     retry_request,
-                    failure.attempt_results[-1].detail[-24000:]
-                    if failure.attempt_results
-                    else decision.render(),
+                    "历次尝试摘要：\n"
+                    + "\n\n".join(
+                        f"尝试 {attempt.attempt_number} · "
+                        f"{attempt.failure_phase or attempt.failure_type.value}\n"
+                        f"{sanitize_detail_text(sanitize_recovery_diagnostic(attempt.detail))}"
+                        for attempt in failure.attempt_results[-8:]
+                    )[-24000:],
                     failure.attempt_results,
                 )
             )
@@ -350,22 +368,30 @@ def execute_with_recovery_diagnosis(
                 phase = latest.failure_phase or latest.failure_type.value
                 evidence = f"{phase} · {detail or evidence}"
             retry_failure.attempt_results = failure.attempt_results + retry_failure.attempt_results
+            goal = ""
+            if extract_prd_path(request.issue.body):
+                goal = f"首要缺口：{decision.reason[:220]}。"
+                evidence = f"此前证据：{decision.evidence[:360]}\n最近错误：{evidence[:640]}"
             if latest and latest.failure_type == FailureType.ENVIRONMENT_BLOCKED:
                 raise HumanActionRequiredError(
                     request.issue.number,
                     CheckActionDirective(
                         latest.failure_type.value,
-                        evidence,
-                        "确认依赖或服务可用后继续原任务，先复核上次未完成的检查。",
+                        goal + evidence,
+                        decision.next_action
+                        if goal
+                        else "确认依赖或服务可用后继续原任务，先复核上次未完成的检查。",
                     ),
                     retry_failure.attempt_results,
                 ) from retry_failure
             exhausted = RecoveryDecision(
                 "uncertain",
-                "诊断后追加 1 次尝试仍失败，停止自动恢复。",
+                goal + "诊断后追加 1 次尝试仍失败，停止自动恢复。",
                 evidence,
                 "排查验收超时，确认检查执行了业务断言并能自行退出。"
                 if timeout_line
+                else f"负责人复核：{decision.next_action[:300]}；未核实条件仍未知。"
+                if goal
                 else "根据追加尝试的结果核查未通过项，先前诊断未经复核的部分仍待确认。",
             )
             if latest:
@@ -390,7 +416,7 @@ def _record_decision(
         last_attempt = failure.attempt_results[-1]
         failure.attempt_results[-1] = replace(
             last_attempt,
-            detail=f"{last_attempt.detail}\n\n{summary}",
+            detail=f"{summary}\n\n{redact_sensitive_values(last_attempt.detail)}",
         )
         if request.on_attempt_recorded:
             request.on_attempt_recorded(failure.attempt_results[-1], failure.attempt_results)
@@ -423,3 +449,47 @@ def _with_recovery_prompt(
             evidence_dir=resolve_issue_evidence_relpath(request.config, request.issue),
         ),
     )
+
+
+def readonly_supervisor(
+    request: AgentExecutionRequest | LocalCommitReuseRequest, prompt: str
+) -> str:
+    """复用诊断的只读执行器、模型选择与超时，调用失败由各分流保守处理。"""
+    from backend.core.use_cases.lifecycle_agent_resolution import (
+        resolve_lifecycle_agent,
+        resolve_lifecycle_model_selection,
+    )
+    from backend.core.use_cases.run_agent_once import (
+        drop_model_selection_for_agent,
+        extract_agent_response_text,
+        run_agent_with_prompt,
+    )
+
+    config = request.config
+    supervisor_agent = resolve_lifecycle_agent(
+        "supervisor",
+        config,
+        issue=request.issue,
+        selected_agent=getattr(request, "selected_agent", None),
+    )
+    if not resolve_profile_spec(supervisor_agent, "generate", config).read_only_enforced:
+        raise ValueError("监督器 generate profile 不具备强制只读能力")
+    selection = drop_model_selection_for_agent(
+        supervisor_agent,
+        resolve_lifecycle_model_selection("supervisor", config, issue=request.issue),
+    )
+    response = run_agent_with_prompt(
+        supervisor_agent,
+        prompt,
+        request.worktree_path,
+        request.process_runner,
+        config=config,
+        capture_output=True,
+        profile="generate",
+        issue=request.issue,
+        invocation_phase="supervisor",
+        model_selection=selection,
+        timeout_seconds=config.stall_supervisor.diagnosis_timeout_seconds,
+        inactivity_timeout_seconds=config.stall_supervisor.diagnosis_inactivity_timeout_seconds,
+    )
+    return extract_agent_response_text(response)

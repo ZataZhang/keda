@@ -94,7 +94,7 @@ class SupervisorCiResume:
                         or (run.state == "failed" and issue.number not in workflow_issues)
                     )
                 ):
-                    if failed_supervision_step(run, automatic=True):
+                    if failed_supervision_step(run):
                         slots.submit(
                             issue.number,
                             partial(self._recover_interrupted, issue.number, run.run_id),
@@ -120,7 +120,7 @@ class SupervisorCiResume:
         )
 
         try:
-            recover_publish_issue(
+            result = recover_publish_issue(
                 request=PublishRecoveryRequest(number, supervision_run_id=run_id),
                 repo_path=self.context.repo_path,
                 config=self.context.config,
@@ -128,6 +128,7 @@ class SupervisorCiResume:
                 process_runner=self.process_runner,
                 repo_id=self.context.repo_id,
             )
+            _logger.info("Issue #%d 监督核对：%s", number, result.detail)
         except RuntimeError as exc:
             _logger.info("Issue #%d 暂未恢复监督：%s", number, exc)
             return 1

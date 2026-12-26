@@ -541,8 +541,12 @@ def test_enqueue_ready_triggers_one_resync(
     assert snapshot_wiring.resync_requests == ["keda-main"]
 
 
+@pytest.mark.parametrize("audit_unavailable", [False, True])
 def test_failed_start_does_not_request_a_resync(
-    snapshot_wiring: _SnapshotWiring, monkeypatch: pytest.MonkeyPatch
+    backlog_environment,
+    snapshot_wiring: _SnapshotWiring,
+    monkeypatch: pytest.MonkeyPatch,
+    audit_unavailable: bool,
 ) -> None:
     """start 失败时不得派重扫：为一次没发生的状态变化重扫只会白烧 GitHub 配额。"""
     monkeypatch.setattr(
@@ -550,7 +554,16 @@ def test_failed_start_does_not_request_a_resync(
         "start_prd",
         lambda **_kwargs: (_ for _ in ()).throw(BacklogActionError("boom")),
     )
-    encoded = _encode_prd_path("tasks/pending/P1-FEAT-20260101-test.md")
+    prd_path = "tasks/pending/P1-FEAT-20260101-test.md"
+    encoded = _encode_prd_path(prd_path)
+    store = backlog_environment["store"]
+
+    if audit_unavailable:
+
+        def fail_audit(_entry):
+            raise OSError("audit unavailable")
+
+        monkeypatch.setattr(store, "append_audit", fail_audit)
 
     response = client.post(
         f"/api/v1/agent-runner/backlog/prds/{encoded}/start", json={"repo_id": "keda-main"}
@@ -558,6 +571,16 @@ def test_failed_start_does_not_request_a_resync(
 
     assert response.status_code == 400
     assert snapshot_wiring.resync_requests == []
+    assert response.json()["detail"] == "boom"
+    audits = store.list_recent_audits()
+    if audit_unavailable:
+        assert audits == []
+    else:
+        (audit,) = audits
+        assert (audit.actor, audit.action, audit.repo_id) == ("backlog", "start_prd", "keda-main")
+        assert json.loads(audit.params_json) == {"prd_path": prd_path}
+        assert audit.issue_number is None
+        assert (audit.result, audit.detail) == ("error", "boom")
 
 
 def _encode_prd_path(prd_path: str) -> str:

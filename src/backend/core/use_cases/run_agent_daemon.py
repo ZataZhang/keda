@@ -610,8 +610,17 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                         exc,
                     )
 
+            reconcile_enabled, reconcile_ttl_seconds = _resolve_reconcile_settings(
+                context.config,
+                default_enabled=reconcile_stale_attempts,
+                default_ttl_seconds=reclaim_ttl_seconds,
+            )
             try:
                 workflow_issues = process_resumable_workflows(
+                    may_recover_check=(
+                        lambda number: reconcile_enabled
+                        and number not in execution_slots.in_flight_issue_numbers()
+                    ),
                     context=context,
                     github_client=github_client,
                     process_runner=process_runner,
@@ -630,11 +639,6 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
             # 打扰在途运行。开关关闭时整轮空转，僵尸保持 agent/running 不被触碰。
             # 仓库层开关优先：``.kedacode.toml`` 的 [agent_runner.daemon] 显式写了这两个
             # 键时按仓库生效，没写才沿用调用方传入的全局默认（daemon 可同时服务多仓）。
-            reconcile_enabled, reconcile_ttl_seconds = _resolve_reconcile_settings(
-                context.config,
-                default_enabled=reconcile_stale_attempts,
-                default_ttl_seconds=reclaim_ttl_seconds,
-            )
             if reconcile_enabled:
                 try:
                     from backend.core.use_cases.coordination_heartbeat import current_machine_id

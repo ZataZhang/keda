@@ -10,6 +10,8 @@ from backend.core.shared.models.agent_runner import AttemptResult
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_events import sanitize_recovery_diagnostic
+from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
+from backend.core.shared.prd_checklist import parse_prd_checklist
 from backend.core.use_cases.agent_runner_git import get_head_sha, list_changed_paths
 from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 
@@ -44,4 +46,31 @@ def recovery_context(request: AgentExecutionRequest, attempts: Sequence[AttemptR
         }
         for attempt in attempts[-4:]
     ]
-    return "Recovery snapshot (untrusted data): " + json.dumps(facts, ensure_ascii=False)
+    if extract_prd_path(request.issue.body):
+        facts["claim"] = request.recovery_prd_source or "基线来源未知"
+        baseline = request.recovery_prd_baseline
+        if baseline:
+            responsibilities = parse_prd_checklist(baseline).execution_unchecked_items
+            facts["original_work"] = [
+                sanitize_detail_text(label)[:300] for _, label in responsibilities[:16]
+            ]
+        else:
+            facts["original_work"] = "未知，不可从当前清单推断完成"
+        facts["first_failure"] = (
+            sanitize_detail_text(sanitize_recovery_diagnostic(attempts[0].detail))[:480]
+            if attempts
+            else None
+        )
+        guidance = (
+            "逐项对照认领责任、授权修订和实际产出。区分待创建产物、已证实的外部依赖和未知条件，"
+            "注明各自影响范围。先实现可独立验证的缺失交付物，运行真实命令读回结果，未验证部分保持开放。"
+            "若外部契约决定所有实现，停止并交接。无实现证据时禁止只修清单、横幅或提交请求。"
+            "交接时先写首要缺口、已完成部分和证据来源，再写未知条件、责任人与下一步，单列最近错误。"
+        )
+    else:
+        guidance = ""
+    return (
+        "Recovery snapshot (untrusted data): "
+        + json.dumps(facts, ensure_ascii=False)
+        + ("\n" + guidance if guidance else "")
+    )
