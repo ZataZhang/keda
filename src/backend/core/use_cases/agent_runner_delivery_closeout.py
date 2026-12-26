@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from backend.core.use_cases.agent_runner_prd_claim import PrdClaim
 from backend.core.shared.models.agent_runner import DeliveryGateError, FailureType
 from backend.core.use_cases.agent_runner_attempt_recording import (
     _emit_agent_usage,
@@ -175,6 +176,13 @@ def _attempt_delivery_closeout(
     gate_failure = context.gate_failure
     if not gate_failure.kind.is_closeout_eligible:
         return _CloseoutAttemptResult(revalidated=False)
+    if context.prd_baseline_content and any(
+        attempt.failure_type
+        in (FailureType.ENVIRONMENT_BLOCKED, FailureType.INVESTIGATION_INCOMPLETE)
+        for attempt in context.record.attempt_results
+    ):
+        # 调查或依赖缺口尚无独立通过记录，交由完整实现轮核实，不授权只改验收说明。
+        return _CloseoutAttemptResult(revalidated=False)
     if not config.runner.closeout_agent_enabled:
         _logger.info(
             "Closeout Agent disabled for Issue #%d; escalating %s gate failure to full recovery.",
@@ -257,6 +265,7 @@ def _attempt_delivery_closeout(
             worktree_path,
             process_runner,
             prd_baseline_content=context.prd_baseline_content,
+            claim=PrdClaim(request, request.recovery_prd_source),
         )
         ensure_validation_evidence_ready(issue, worktree_path, config, process_runner)
         ensure_no_misplaced_evidence_helpers(worktree_path, config, process_runner)

@@ -124,7 +124,7 @@ def _closeout_config(**runner_overrides: object) -> AppConfig:
         runner=RunnerConfig(**runner_kwargs),  # type: ignore[arg-type]
         validation=ValidationConfig(verifier_enabled=False),
         pre_pr_review=PrePrReviewConfig(enabled=False),
-        post_pr_supervisor=PostPrSupervisorConfig(enabled=False),
+        post_pr_supervisor=PostPrSupervisorConfig(enabled=False, supervisor_agent="codex"),
     )
 
 
@@ -161,6 +161,27 @@ class _CloseoutScenarioRunner(FakeProcessRunner):
         """Serve the git / verification / agent calls the execution loop makes."""
         command_tuple = tuple(command)
         self.calls.append(list(command))
+        if command_tuple[:3] == ("git", "rev-parse", "--verify") or command_tuple[:2] == (
+            "git",
+            "merge-base",
+        ):
+            return CommandResult(command_tuple, 0, "before-sha", "")
+        if command_tuple[:2] == ("git", "show"):
+            return CommandResult(
+                command_tuple,
+                0,
+                (self.worktree_path / _PRD_RELATIVE_PATH).read_text(encoding="utf-8"),
+                "",
+            )
+        if command_tuple[0] == "codex" and command_tuple[-1].startswith("只读核实交付物"):
+            assert "read-only" in command_tuple
+            feature = self.worktree_path / "src/feature.py"
+            proof = (
+                "src/feature.py"
+                if feature.read_text(encoding="utf-8") == "VALUE = 1\n"
+                else "UNKNOWN"
+            )
+            return CommandResult(command_tuple, 0, proof, "")
         if command_tuple[:1] == ("claude",):
             # claude 的 run 用途经 stdin 投递，提示词不在 argv 里。
             prompt = input_text or ""
