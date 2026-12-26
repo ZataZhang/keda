@@ -140,6 +140,12 @@ _CAN_POLL_CAPTURE_PIPES = hasattr(select, "poll") and hasattr(select, "PIPE_BUF"
 _OWN_PROCESS_GROUP_KWARGS: dict[str, Any] = {"process_group": 0} if hasattr(os, "setpgid") else {}
 
 
+def _terminate_watchdog_process(watchdog: _ProcessWatchdog, process: subprocess.Popen[Any]) -> None:
+    """异常退出时按 watchdog 捕获的身份终止子进程组并回收子进程。"""
+    watchdog.terminate()
+    process.wait()
+
+
 def _terminate_process_tree(
     process: subprocess.Popen[Any],
     *,
@@ -557,8 +563,7 @@ class SubprocessRunner:
                 # BaseException 而不是 Exception：Ctrl-C（KeyboardInterrupt）也必须
                 # 拆掉整个进程组，否则子进程会变成孤儿继续跑。
                 _attach_stream_observations(exc, usage_collector)
-                watchdog.terminate()
-                process.wait()
+                _terminate_watchdog_process(watchdog, process)
                 raise
             finally:
                 watchdog.stop()
@@ -722,8 +727,7 @@ def _run_captured_process(
         # 二次拆除必须用创建时刻读到的身份：走到这里时 wait() 可能已经把子进程
         # 回收了（接管取消正是先杀后回收才抛的 InterruptedError），再按 pid 取一次
         # 进程组，读到的可能是复用该 pid 的别的进程。
-        watchdog.terminate()
-        process.wait()
+        _terminate_watchdog_process(watchdog, process)
         raise
     finally:
         watchdog.stop()
