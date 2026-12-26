@@ -1,0 +1,62 @@
+.main {color:#232631; background:white; padding:32px 3.5vw 85px}
+.main h1,.main h2 {font-size:20px;margin:0}
+.controls,.main header {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:22px 0 12px}
+.controls strong {margin-right:12px}
+.main :is(select,input[type=search],button:not(.hit,.title)) {font:inherit;border:1px solid #d9dce3;border-radius:8px;padding:8px 12px;background:white;color:inherit;min-width:0}
+.controls input {flex:1;max-width:420px}
+.main button.primary {margin-left:auto;background:#533bd5;color:white;border-color:#533bd5;font-weight:600}
+.main button:disabled {opacity:.52;cursor:default}
+.main button:enabled:hover {filter:brightness(.91)}
+.queue {margin:20px 0 10px}
+.grid {display:grid;grid-template-columns:100px minmax(0,2.2fr) minmax(130px,1fr) minmax(145px,1.15fr);gap:12px;align-items:center;padding:17px 14px;border-bottom:1px solid #e4e6ec}
+.headings {background:#f7f8fa;color:#656b7c;padding-block:11px;font-size:13px}
+.job {position:relative;line-height:1.6;overflow-wrap:anywhere}
+.job:hover {background:#f8f9fd}
+.hit {position:absolute;inset:0;border:0;background:transparent;width:100%}
+.title {position:relative;text-align:left;padding:0;background:none;border:0;font-size:15px;font-weight:600;color:#282934}
+.title:hover {color:#4930bf;text-decoration:underline}
+.job small,dialog p {display:block;color:#626979;font-size:13px;line-height:1.65;margin:4px 0}
+.badge {justify-self:start;font-size:13px;font-weight:600;padding:3px 9px;background:#e9eef6;border-radius:8px;color:#24344b}
+.red {background:#fff1ef;color:#b32427}
+.job strong,article b {font-weight:550;color:#4934b5}
+dialog {width:min(490px,96vw);height:100dvh;max-height:100dvh;margin:0 0 0 auto;border:0;padding:0 22px 24px;color:inherit;overflow:auto}
+dialog::backdrop {background:#15213d55}
+dialog header {justify-content:space-between}
+article {padding:15px 0;border-bottom:1px solid #e1e3ed}
+article label {font-weight:600}
+label:has(input) {cursor:pointer}
+article b {display:block;margin:7px 0 3px;font-size:13px}
+dialog input {accent-color:#533bd5;margin:0 8px 0 0}
+dialog footer {position:sticky;bottom:-24px;background:white;padding:12px 0 18px}
+.simulation {display:block;background:#f4f3fb;padding:9px;font-size:13px;margin:10px 0}
+dialog footer button {display:block;margin-top:12px}
+.hotspots-on .main :is(button:enabled,input,select) {outline:1px solid #8066ff55;outline-offset:1px}
+.main :focus-visible {outline:2px solid #6546db!important}
+@media(max-width:950px){
+  .app {grid-template-columns:48px minmax(0,1fr)}
+  .side {padding:15px 5px}
+  .side .brand,.side .account,.side nav span:not(.on) {display:none}
+  .side nav span.on {padding:6px;text-align:center;font-size:12px}
+  .grid {grid-template-columns:78px minmax(0,1fr) minmax(110px,.65fr);padding-inline:4px}
+  .job>div:last-child {grid-column:2/-1;display:flex;align-items:center;gap:8px}
+  .headings span:last-child {display:none}
+}
+@media(max-width:650px){
+  .main {padding:20px 12px 70px}
+  .controls input {order:4;flex-basis:100%}
+  .controls strong {margin-right:0}
+  .grid {grid-template-columns:70px minmax(0,1fr);gap:5px;align-items:start}
+  .headings span:nth-child(3) {display:none}
+  .job>span:nth-child(4) {grid-column:2;font-size:12px}
+  .job>span:nth-child(4)::before {content:"上次 · "}
+  .job>span:nth-child(4) small {display:inline;margin-left:5px}
+  .job>div:last-child {flex-wrap:wrap;gap:4px}
+  .title {font-size:14px}
+  .badge {padding:2px 4px}
+  .controls {gap:6px}
+  .main .controls :is(button.primary,select) {padding:7px}
+}
+@media(max-width:950px){
+  .side nav span.on {font-size:0}
+  .side nav span.on::before {content:"▦";font-size:18px}
+}

@@ -17,11 +17,11 @@
       provenance: ['./kc-loop-memory/assets/target.source.md'], relationships: [],
     },
     {
-      id: 'runner-watchboard', title: 'Agent Runner 值守看板顶部改版', project: 'keda', module: 'Agent Runner / 值守看板', system: 'Keda Console',
-      form: 'code-native', version: 'v1.0', updatedAt: '2026-12-03', availability: 'available', validationLevel: 'component preview',
-      primaryFlow: '筛选任务并点击任务行，从右侧 Sheet 查看详情。',
-      description: '基于真实管理终端，把状态和来源筛选放入对应列标题，搜索放入任务列表标题区；保留右侧详情抽屉。',
-      preview: './runner-watchboard/assets/overview.png', entry: './runner-watchboard/index.html', source: './runner-watchboard/prototype.md', provenance: ['./runner-watchboard/assets/overview.source.md'], relationships: [],
+      id: 'runner-watchboard', title: '值守看板 · 异常诊断与恢复', project: 'keda', module: 'Agent Runner / 值守看板', system: 'Keda Console',
+      form: 'code-native', version: 'v2.0', updatedAt: '2026-12-27', availability: 'available', validationLevel: 'component preview',
+      primaryFlow: '点任务名预览单项，点行内其他区域查详情，批量确认后逐项核对结果。',
+      description: '区分当前阻塞和上次结果，演示预览后他人接管时如何保留已选范围。使用示意数据。',
+      preview: './runner-watchboard/assets/recovery.png', entry: './runner-watchboard/index.html', source: './runner-watchboard/prototype.md', provenance: ['./runner-watchboard/assets/recovery.source.md', './runner-watchboard/assets/result.source.md'], relationships: [],
     },
     {
       id: 'configurable-workflows', title: 'CLI 可配置节点与可恢复工作流', project: 'keda', module: 'Console / 工作流',

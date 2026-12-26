@@ -1,6 +1,29 @@
-# Agent Runner 值守看板顶部改版
+# 值守看板异常诊断与恢复
 
-- 入口：[交互原型](index.html)；返回 [Prototype Hub](../hub.html)。
+[打开交互原型](index.html) · [返回原型目录](../hub.html)
+
+本页是 **interactive prototype / component preview**，用五条示意任务说明“现在卡在哪里”和“上次执行结果”的区别。沿用值守看板和右侧详情，聚焦任务表格。侧栏仅说明页面位置。
+
+## 试一次混合恢复
+
+1. 对比第 44 项的“阻塞”和“实现成功”。点击标题直达处置建议，点击行内其他区域查看详情。监督额度已用完，不能再执行。按 Escape 或点击关闭按钮返回。
+2. 在全部任务中点击“预览恢复”。第 41、42 项可选，其他项显示不能一起执行的原因。默认不选中任何任务。
+3. 勾选第 41、42 项，再勾选“演示确认前 #42 被他人接管”。确认后，第 41 项显示“已受理”，第 42 项显示“已被接管”。返回看板，两个任务都不能再次派发。不勾选接管演示时，两项都显示已受理。
+4. 从底部原型工具重置。点击第 41 项标题可单独模拟取证。搜索和筛选限制预览范围。原型目录里点击名称或缩略图直接进入，点击其他区域可看说明。
+
+![默认列表](assets/recovery.png)
+
+![模拟确认结果](assets/result.png)
+
+[列表截图来源](assets/recovery.source.md) · [结果截图来源](assets/result.source.md)
+
+## 适用边界
+
+参考生产入口 `/app/dashboard`、RuntimeTaskList、RuntimeTaskDetail 和既有看板原型。使用浏览器本地示意状态，刷新会还原。没有接入后端或 GitHub，没有执行代码、验证授权或测试真实接管。生产实现还须验证跨仓隔离、真实受理回执、刷新顺序、分栏、权限和持久化。原型中的接管开关只用于评审。
+
+## 旧版顶部筛选演示
+
+- 入口：[交互原型](index.html?legacy)；返回 [Prototype Hub](../hub.html)。
 - 形式与验证层级：code-native 交互原型（component preview）。
 - 预览图：[overview.png](assets/overview.png)；[采集记录](assets/overview.source.md)。
 - 依据：`frontend-public/app/(app)/app/dashboard/page.tsx` 的值守看板、`RuntimeTaskList` 状态/来源筛选，以及 `RuntimeTaskDetail` 的右侧 Sheet。任务内容来自用户提供的真实页面截图；数量和错误摘要为评审用固定快照。
