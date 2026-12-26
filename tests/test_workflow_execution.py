@@ -721,8 +721,13 @@ def test_standalone_content_agent_maps_and_exposes_structured_output(
         repository_root=tmp_path,
         run=SimpleNamespace(issue_number=None, trigger_inputs={}),
     )
+    from backend.infrastructure.process_runner import SubprocessRunner
+
     outcome = workflow_local_capabilities.run_standalone_agent(
-        context, {"role": "content_generation", "agent": "stub"}, SimpleNamespace(), object()
+        context,
+        {"role": "content_generation", "agent": "stub"},
+        SimpleNamespace(),
+        SubprocessRunner(),
     )
     assert outcome.result == result
     assert outcome.outputs["invocation_usage"]["totals"]["total_tokens"] == 12

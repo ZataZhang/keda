@@ -151,6 +151,7 @@ def run_standalone_agent(
     Returns:
         根据 Agent 角色和结构化输出映射的工作流结果。
     """
+    baseline_ref = capture_command_baseline(context, process_runner, ())
     agent_result = _invoke_standalone_agent(
         context,
         effective_agent_config,
@@ -176,6 +177,7 @@ def run_standalone_agent(
             "ready": result_name == "ready",
             "failed": result_name == "failed",
             "needs_human": result_name == "needs_human",
+            "baseline_ref": baseline_ref,
         },
     )
 

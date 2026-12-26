@@ -71,8 +71,10 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "waiting": "Goal 在预算内等待下一轮",
                 "unknown": "Goal 计量或完成证据需要核对",
                 "goal": "Goal 轮次、用量高水位、缺口和停止原因",
+                "baseline_ref": "Agent 调用前的 HEAD、声明文件与生产者执行标识",
             },
             recovery="resume_agent_session_or_retry_within_budget",
+            repeatable=True,
         ),
         WorkflowCapability(
             id="tool.command",
@@ -130,6 +132,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                 "completion": "逐项 verdict、证据、缺口与 baseline_ref",
             },
             recovery="read_same_baseline_and_evidence_without_repeating_producer",
+            repeatable=True,
         ),
         WorkflowCapability(
             id="wait.human_review",
