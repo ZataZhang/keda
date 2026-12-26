@@ -49,3 +49,7 @@
 - 705.drop.py SHA-256 9cccf0515fa932099d52ea5263671bf73d92059db2dbd7f74ab6fd97d2eeb029
 - 705.extra.py SHA-256 e0154e2c61f6052654c8e2b8b39e49fe3ae9e81bc89893bb5bfe71ce87279122
 - rv_workflow_control.py SHA-256 76ff9bd52f2190add2820411c2c2a7154b53010d9b691096e5cba975b0d2fc30
+
+## 2026-12-27 补验
+
+47f27f63 的 14 项会话控制测试和 102 项本地测试通过。真实 SubprocessRunner 启动托管 Python 子进程，使用延迟五秒写文件的本地 app-server 替身。绑定前收到取消，进程抛出 InterruptedError，六秒后启动标记存在，延迟文件不存在。该结果只覆盖进程取消，原生会话的历史反例仍保留。
