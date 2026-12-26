@@ -58,7 +58,9 @@ class WorkflowControlService:
                 self._store.cancel_run(run_id, reason=f"操作者 {request.operator} 请求取消。")
             except (FileNotFoundError, RuntimeError) as exc:
                 return self._complete(receipt, "unknown", str(exc))
-            return self._complete(receipt, "applied", "运行已取消，自动与手动续做均已关闭。")
+            if not registration.session_id:
+                return self._complete(receipt, "applied", "续做已关闭，无当前会话绑定。")
+            return self._stop_cancelled_session(registration)
         capability = self._executor.capability(registration)
         if capability.get("status") != "verified":
             reason = capability.get("reason") or "当前执行器未验证该控制动作。"
@@ -80,6 +82,22 @@ class WorkflowControlService:
         ):
             self._resume(run_id)
         return completed
+
+    def _stop_cancelled_session(
+        self, registration: WorkflowControlRegistration
+    ) -> WorkflowControlReceipt:
+        """先持久化取消，再等待当前持有者确认停止。"""
+        receipt = registration.receipt
+        try:
+            if self._executor.capability(registration).get("status") == "verified":
+                outcome = self._executor.dispatch(registration)
+                if outcome.status == "applied":
+                    return self._complete(
+                        receipt, "applied", "续做已关闭，持有者已确认停止当前轮。"
+                    )
+        except Exception:  # noqa: BLE001 - 传输异常不能将取消误报为确认停止。
+            pass
+        return self._complete(receipt, "unknown", "续做已关闭，当前轮是否已停止仍待核对。")
 
     def _complete(
         self,

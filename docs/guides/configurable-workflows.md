@@ -245,6 +245,8 @@ kc workflow respond <run-id> --decision rework --feedback "字幕太快" --repo 
 kc workflow respond <run-id> --decision approved --repo .
 ```
 
+`kc workflow control` 的 cancel 动作先关闭续做，再向当前尝试绑定的持有者发送中断。回执为 unknown 时，工作流已经取消，但仍需核对在途写入。未绑定当前会话时只关闭续做，不会中断历史线程。
+
 `--max-nodes <N>` 只限制本次前台进程推进的节点调用数，N 必须为正数，不提高任何持久预算；在等待边界退出后可由新进程 `resume`。`workflow cancel` 是人工接管入口：它把选中的运行置为 `cancelled`，记录 `manual_takeover`，将仍在途的尝试标为未知，并阻止旧执行者提交。重复取消幂等；之后 `resume` 返回非零且不会新增查询、写入或后继。取消不是暂停，也不会恢复为自动运行。
 
 HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /api/v1/agent-runner/workflow-runs/{run_id}` 详情，以及 `POST /api/v1/agent-runner/workflow-runs/{run_id}/respond`（JSON: `{"decision":"rework","feedback":"..."}`）。Console 展示仍为只读，不提供审片表单。

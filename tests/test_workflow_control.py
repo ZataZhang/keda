@@ -27,6 +27,7 @@ from backend.core.use_cases.workflow_control import (
 )
 from backend.core.use_cases.workflow_execution import WorkflowExecutionService
 from backend.engines.agent_runner.workflow_capabilities import workflow_capability_catalog
+from backend.engines.agent_runner.workflow_goal import WorkflowGoalControlAdapter
 from backend.infrastructure.agent_stream_usage import StreamUsageCollector
 from backend.infrastructure.codex_goal import CodexControlSession
 from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
@@ -200,6 +201,37 @@ def test_service_rejection_unknown_and_resume_callback(tmp_path: Path) -> None:
     )
     assert unknown.status is WorkflowControlStatus.UNKNOWN
     assert unknown.delivery_count == 1
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_cancel_waits_for_bound_owner_once(
+    tmp_path: Path, confirmed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, run, execution, attempt = _active_execution(tmp_path)
+    store.record_live_session(execution.execution_id, attempt.attempt_id, "thread-1")
+    current = store.list_executions(run.run_id)[0]
+    runtime = Mock(repository_root=tmp_path)
+    runtime.config.agents = {"codex": Mock(bin="codex")}
+    executor = WorkflowGoalControlAdapter(runtime)
+    monkeypatch.setattr(executor, "capability", lambda _: {"status": "verified"})
+    owner = Mock(return_value={"status": "applied", "detail": "已停止"})
+    if not confirmed:
+        owner.side_effect = TimeoutError
+    monkeypatch.setattr("backend.infrastructure.codex_goal.send_codex_control_to_owner", owner)
+    service = WorkflowControlService(
+        store, executor, repository_id=run.repository_id, resume=Mock()
+    )
+    request = _request(current, attempt.attempt_id, action="cancel", message=None)
+    receipt = service.execute(request, run_id=run.run_id)
+    assert store.get_run(run.run_id).state is WorkflowRunState.CANCELLED
+    expected = WorkflowControlStatus.APPLIED if confirmed else WorkflowControlStatus.UNKNOWN
+    assert receipt.status is expected
+    assert service.execute(request, run_id=run.run_id) == receipt
+    owner.assert_called_once()
+    endpoint, command = owner.call_args.args
+    assert endpoint.name == f"{execution.execution_id}.json"
+    assert command["thread_id"] == "thread-1"
+    assert command["action"] == "interrupt"
 
 
 def test_cancel_is_terminal_and_preserves_control_history(tmp_path: Path) -> None:
