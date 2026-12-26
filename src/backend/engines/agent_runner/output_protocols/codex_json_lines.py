@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from backend.infrastructure.agent_model_config_snapshot import observe_relay_model_config
-from backend.infrastructure.process_runner_streams import format_agent_tool_event
+import json
 
 from backend.core.shared.interfaces.agent_output_protocol import (
     CODEX_JSON_LINES_PROTOCOL_ID,
@@ -15,6 +14,8 @@ from backend.engines.agent_runner.output_protocols.structured_json_lines import 
     render_item_completed,
     render_jsonl_object,
 )
+from backend.infrastructure.agent_model_config_snapshot import observe_relay_model_config
+from backend.infrastructure.process_runner_streams import format_agent_tool_event
 
 
 class CodexJsonLinesOutputProtocol:
@@ -38,6 +39,8 @@ def _render_line(line: str) -> str:
 def _render_event(event_payload: dict[str, object]) -> str:
     """渲染已解码的 Codex 事件对象。"""
     event_type = event_payload.get("type")
+    if event_type in {"workflow.managed_result", "workflow.managed_state"}:
+        return json.dumps(event_payload, ensure_ascii=False) + "\n"
     completed_output = render_item_completed(event_payload, _render_completed_item)
     if completed_output is not None:
         return completed_output

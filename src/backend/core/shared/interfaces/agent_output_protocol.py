@@ -70,6 +70,7 @@ class OutputRelayRequest:
             只能诊断、不能处置（fail-closed，不是静默假成功）。
         cancel_check: Issue 级 verifier 接管取消探针（Issue #278），由支持的协议
             传给拥有子进程的 watchdog；未接入 watchdog 的协议不得声称支持接管取消。
+        session_observer: 执行器首次报告会话身份时的旁路回调，用于活跃控制目标绑定。
     """
 
     argv: tuple[str, ...]
@@ -85,6 +86,7 @@ class OutputRelayRequest:
     env_overrides: Mapping[str, str] | None = None
     attempt_key: str | None = None
     cancel_check: Callable[[], bool] | None = None
+    session_observer: Callable[[str], None] | None = None
 
 
 class IAgentOutputProtocol(ABC):

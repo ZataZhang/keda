@@ -7,7 +7,7 @@ import json
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
@@ -39,6 +39,7 @@ from backend.core.use_cases.workflow_budget import workflow_activation_counts as
 from backend.core.use_cases.workflow_budget import (
     workflow_deadline_has_passed as _deadline_has_passed,
 )
+from backend.core.shared.models.workflow_control import WorkflowControlAction, WorkflowControlStatus
 from backend.core.use_cases.workflow_definitions import validate_workflow_definition
 from backend.core.use_cases.workflow_invocations import trace_workflow_attempt
 from backend.core.use_cases.workflow_loops import (
@@ -79,6 +80,7 @@ class WorkflowExecutionContext:
     guard_operation_start: Callable[[str, int], AbstractContextManager[None]] | None = None
     checkpoint_verifier: Callable[[], None] | None = None
     cancel_check: Callable[[], bool] | None = None
+    session_observer: Callable[[str], None] | None = None
 
     def remaining_seconds(self) -> int | None:
         """沿用激活截止时间，避免启动子进程时重置已消耗的预算。"""
@@ -435,6 +437,7 @@ class WorkflowExecutionService:
                 for attempt in self._store.list_attempts(run_id)
                 if attempt.execution_id == execution.execution_id
             ]
+            attempt_identity: dict[str, str] = {}
             context = WorkflowExecutionContext(
                 run=workflow_run,
                 execution=execution,
@@ -454,6 +457,11 @@ class WorkflowExecutionService:
                     and current_run.state is WorkflowRunState.CANCELLED
                 ),
                 guard_operation_start=self._store.guard_operation_start,
+                session_observer=lambda session_id,
+                key=execution.execution_id,
+                identity=attempt_identity: (
+                    self._store.record_live_session(key, identity["attempt_id"], session_id)
+                ),
             )
             try:
                 plan = executor.prepare(context)
@@ -477,6 +485,7 @@ class WorkflowExecutionService:
                 plan.effective_agent_config,
                 plan.invocation_id,
             )
+            attempt_identity["attempt_id"] = attempt.attempt_id
             if plan.intent_checkpoint is not None:
                 self._store.record_operation_intent(
                     execution.execution_id, attempt.attempt_id, plan.intent_checkpoint
@@ -653,6 +662,48 @@ class WorkflowExecutionService:
             if not requeued:
                 continue
 
+    def _outcome_with_control(
+        self,
+        execution: WorkflowNodeExecution,
+        outcome: WorkflowExecutionOutcome,
+    ) -> WorkflowExecutionOutcome:
+        """只有确认暂停才能进入等待；未确认的中断只能进入待核对。"""
+        receipt = self._store.latest_workflow_control(execution.execution_id)
+        if receipt is None or outcome.result == "success":
+            return outcome
+        pause_or_interrupt = receipt.action in {
+            WorkflowControlAction.PAUSE,
+            WorkflowControlAction.INTERRUPT,
+        }
+        if not pause_or_interrupt or receipt.status is WorkflowControlStatus.REJECTED:
+            return outcome
+        if receipt.status is not WorkflowControlStatus.APPLIED:
+            return replace(
+                outcome,
+                state="unknown",
+                attempt_error=outcome.attempt_error or "控制回执尚未确认，不能视为已停止。",
+            )
+        if receipt.action is WorkflowControlAction.INTERRUPT:
+            return replace(
+                outcome,
+                state="unknown",
+                attempt_error=outcome.attempt_error or "当前轮已中断，禁止自动续做。",
+            )
+        checkpoint = outcome.checkpoint or execution.checkpoint or {}
+        goal_budget = checkpoint.get("goal_budget", {})
+        deadline = outcome.deadline or goal_budget.get("deadline")
+        if not isinstance(deadline, str):
+            deadline = (datetime.now(timezone.utc) + timedelta(days=3650)).isoformat()
+        return replace(
+            outcome,
+            result="waiting",
+            outputs={**outcome.outputs, "waiting": True, "success": False},
+            state="waiting",
+            checkpoint=checkpoint,
+            resume_after=(datetime.now(timezone.utc) + timedelta(days=3650)).isoformat(),
+            deadline=deadline,
+        )
+
     def _record_outcome(
         self,
         workflow_run: WorkflowRun,
@@ -662,6 +713,7 @@ class WorkflowExecutionService:
         attempt_id: str | None,
     ) -> None:
         """记录一次已返回的节点结果，并同事务创建后续节点。"""
+        outcome = self._outcome_with_control(execution, outcome)
         capability = self._capabilities[node.capability]
         if outcome.result not in capability.outputs:
             if attempt_id is not None:

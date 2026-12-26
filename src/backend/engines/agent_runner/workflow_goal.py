@@ -25,13 +25,17 @@ from backend.core.use_cases.workflow_budget import (
     record_goal_turn,
     remaining_goal_budget,
 )
+from backend.core.use_cases.workflow_completion import validate_goal_completion_checks
+from backend.core.shared.models.workflow_control import (
+    WorkflowControlOutcome,
+    WorkflowControlRegistration,
+)
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
     WorkflowOutcomeUnknownError,
 )
 from backend.engines.agent_runner.workflow_agent_prompt import build_workflow_agent_prompt
-from backend.core.use_cases.workflow_completion import validate_goal_completion_checks
 from backend.engines.agent_runner.workflow_completion_capabilities import (
     CompletionEvaluationRequest,
     run_goal_completion,
@@ -508,4 +512,120 @@ def run_workflow_goal(
     )
 
 
-__all__ = ["GoalInvocation", "run_workflow_goal"]
+class WorkflowGoalControlAdapter:
+    """把已登记的 Goal 控制请求投递到同一会话的 Codex 协议。"""
+
+    _CONTROL_VERSION = "0.180.0"
+
+    def __init__(self, runtime: object) -> None:
+        """保存实际仓库、执行器配置与进程端口。"""
+        self._runtime = runtime
+
+    def capability(self, registration: WorkflowControlRegistration) -> dict[str, str]:
+        """只在精确版本、标准 run 配置和会话身份都可核对时开放动作。"""
+        agent_name = str(registration.effective_agent_config.get("agent", ""))
+        spec = self._runtime.config.agents.get(agent_name)
+        action = registration.receipt.action.value
+        mode_by_action = {
+            "steer": "native-active-turn",
+            "pause": "managed-turn-interrupt",
+            "resume": "managed-checkpoint",
+            "interrupt": "native-active-turn",
+            "cancel": "native-active-turn",
+            "fork": "native-read-only-fork",
+        }
+        mode = mode_by_action.get(action, "local")
+        if agent_name != "codex" or spec is None or registration.session_id is None:
+            return {
+                "status": "unsupported",
+                "mode": mode,
+                "reason": "当前执行器没有已验证的可寻址 Codex 会话。",
+            }
+        actual_version = _read_cli_version(
+            spec.bin, self._runtime.repository_root, self._runtime.process_runner
+        )
+        managed_capability = next(
+            (capability for capability in spec.goal_capabilities if capability.driver == "managed"),
+            None,
+        )
+        if (
+            actual_version != self._CONTROL_VERSION
+            or managed_capability is None
+            or managed_capability.status != "verified"
+            or actual_version not in managed_capability.versions
+            or spec.profiles.get(AGENT_PROFILE_RUN)
+            != BUILTIN_AGENT_SPECS["codex"].profiles[AGENT_PROFILE_RUN]
+        ):
+            return {
+                "status": "unsupported",
+                "mode": mode,
+                "reason": f"Codex {actual_version or '未知版本'} 及当前配置未通过会话控制核验。",
+            }
+        return {
+            "status": "verified",
+            "mode": mode,
+            "reason": f"Codex {actual_version} 协议能力已核验。",
+        }
+
+    def dispatch(self, registration: WorkflowControlRegistration) -> WorkflowControlOutcome:
+        """通过独立控制进程读写同一线程，失败时保留 unknown 而非假成功。"""
+        request = {
+            "control": {
+                "action": registration.receipt.action.value,
+                "bin": self._runtime.config.agents[
+                    str(registration.effective_agent_config["agent"])
+                ].bin,
+                "thread_id": registration.session_id,
+                "message": registration.message,
+                "request_id": registration.receipt.request_id,
+            }
+        }
+        action = registration.receipt.action.value
+        if action == "cancel":
+            request["control"]["action"] = "interrupt"
+        if action in {"steer", "pause", "interrupt", "cancel"}:
+            report = codex_goal.send_codex_control_to_owner(
+                self._runtime.repository_root
+                / ".kedacode"
+                / "workflow-control"
+                / f"{registration.receipt.execution_id}.json",
+                request["control"],
+            )
+        else:
+            try:
+                process_result = self._runtime.process_runner.run(
+                    [sys.executable, "-I", "-X", "utf8", str(Path(codex_goal.__file__).resolve())],
+                    cwd=self._runtime.repository_root,
+                    input_text=json.dumps(request, ensure_ascii=False),
+                    check=False,
+                    timeout=40,
+                    capture_output=True,
+                    label=f"Codex control · {registration.receipt.receipt_id}",
+                )
+            except Exception as exc:  # noqa: BLE001 - 进程边界没有可信回执。
+                return WorkflowControlOutcome(
+                    status="unknown", detail=f"控制进程未返回（{type(exc).__name__}）。"
+                )
+            try:
+                report = json.loads(process_result.stdout)
+            except (TypeError, json.JSONDecodeError):
+                report = {}
+            if process_result.return_code != 0 or not isinstance(report, dict):
+                return WorkflowControlOutcome(
+                    status="unknown", detail="控制回执不可读，结果待核对。"
+                )
+        status = report.get("status")
+        if status not in {"applied", "rejected", "unknown"}:
+            status = "unknown"
+        return WorkflowControlOutcome(
+            status=status,
+            detail=str(report.get("detail") or "执行器没有提供有效回执。"),
+            child_thread_id=(
+                report["child_thread_id"]
+                if isinstance(report.get("child_thread_id"), str)
+                else None
+            ),
+        )
+
+
+__all__ = ["GoalInvocation", "WorkflowGoalControlAdapter", "run_workflow_goal"]

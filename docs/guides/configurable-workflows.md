@@ -245,6 +245,8 @@ kc workflow respond <run-id> --decision rework --feedback "字幕太快" --repo 
 kc workflow respond <run-id> --decision approved --repo .
 ```
 
+`kc workflow control` 的 cancel 动作先关闭续做，再向当前尝试绑定的持有者发送中断。回执为 unknown 时，工作流已经取消，但仍需核对在途写入。未绑定当前会话时只关闭续做，不会中断历史线程。
+
 `--max-nodes <N>` 只限制本次前台进程推进的节点调用数，N 必须为正数，不提高任何持久预算；在等待边界退出后可由新进程 `resume`。`workflow cancel` 是人工接管入口：它把选中的运行置为 `cancelled`，记录 `manual_takeover`，将仍在途的尝试标为未知，并阻止旧执行者提交。重复取消幂等；之后 `resume` 返回非零且不会新增查询、写入或后继。取消不是暂停，也不会恢复为自动运行。
 
 HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /api/v1/agent-runner/workflow-runs/{run_id}` 详情，以及 `POST /api/v1/agent-runner/workflow-runs/{run_id}/respond`（JSON: `{"decision":"rework","feedback":"..."}`）。Console 展示仍为只读，不提供审片表单。
@@ -329,3 +331,12 @@ kc workflow resume --run <run-id> --repo . --json
 内容节点按生成目标读取 `generated_content.issue_from_prompt`、`issue_from_prd`、`prd_from_issue` 或 `draft_pr` 的 Agent、模板、超时和回退设置。
 
 发布自定义 Draft PR 时，可把生成节点的 `pr_content` 绑定到 `runner.publish_pr` 的 `pr_content` 输入，以沿用生成的标题和正文。`runner.publish_pr` 是纯工具节点：它执行 Git 推送、锚点补全与幂等创建或复用 PR，不会调用内容生成 Agent。未传入上游内容时，它优先读取 `.kedacode/draft-pr-summary.md`；该摘要缺失或为空时沿用确定性回退正文。需要额外润色时，在发布节点前显式串联一个 `agent.lifecycle` 内容生成节点。
+
+### Agent 会话控制
+
+先用 `kc workflow run-show RUN_ID --json` 核对执行、尝试和控制回执。只对目标尝试发送
+`kc workflow control RUN_ID --action pause --execution EXECUTION_ID --attempt ATTEMPT_ID --expected-state-version VERSION --request-id REQUEST_ID`。
+支持的动作包括 steer、pause、resume、interrupt、cancel 和 fork。用 `--message` 传递指导内容。
+相同请求重试沿用原请求 ID。遇到冲突或结果未知时先回读状态，禁止把请求自动转发到新一轮。
+
+托管会话在绑定线程之前也受进程取消探针保护。控制端点同时核对线程和端点凭据。只读分叉保留父节点暂停状态，需显式恢复。

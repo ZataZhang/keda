@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from backend.core.shared.models.workflow import (
     WorkflowDefinition,
@@ -15,6 +16,13 @@ from backend.core.shared.models.workflow import (
     WorkflowRunState,
     WorkflowWaitingCheckpoint,
 )
+
+if TYPE_CHECKING:
+    from backend.core.shared.models.workflow_control import (
+        WorkflowControlReceipt,
+        WorkflowControlRegistration,
+        WorkflowControlRequest,
+    )
 
 
 class WorkflowIssueActiveError(ValueError):
@@ -157,6 +165,39 @@ class IWorkflowRunStore(ABC):
     @abstractmethod
     def cancel_run(self, run_id: str, *, reason: str) -> WorkflowRun:
         """按人工决定取消自动续跑并阻止旧执行者提交。"""
+
+    @abstractmethod
+    def register_workflow_control(
+        self,
+        request: WorkflowControlRequest,
+        *,
+        run_id: str,
+        repository_id: str,
+    ) -> WorkflowControlRegistration:
+        """原子核对目标版本和幂等指纹，登记一次控制意图。"""
+
+    @abstractmethod
+    def complete_workflow_control(
+        self,
+        receipt_id: str,
+        *,
+        status: str,
+        detail: str,
+        child_thread_id: str | None = None,
+    ) -> WorkflowControlReceipt:
+        """按已登记身份保存真实回执，不重新投递请求。"""
+
+    @abstractmethod
+    def list_workflow_controls(self, run_id: str) -> Sequence[WorkflowControlReceipt]:
+        """按登记顺序返回运行中的全部控制回执。"""
+
+    @abstractmethod
+    def latest_workflow_control(self, execution_id: str) -> WorkflowControlReceipt | None:
+        """返回指定激活最近一条控制回执。"""
+
+    @abstractmethod
+    def record_live_session(self, execution_id: str, attempt_id: str, session_id: str) -> None:
+        """在流式输出首次出现会话身份时绑定到活跃尝试。"""
 
     @abstractmethod
     def release_run(self, run_id: str) -> None:
