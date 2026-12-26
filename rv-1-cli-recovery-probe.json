@@ -1,0 +1,15 @@
+{
+  "initial_preview_exit": 0,
+  "initial_action": "resume_evidence",
+  "removed_check_proof_apply_exit": 5,
+  "removed_check_proof_action": "reconcile",
+  "content_drift_apply_exit": 5,
+  "content_restored_action": "resume_evidence",
+  "commit_drift_preview_exit": 0,
+  "initial_recorded_commit": "697cb8697970d5d5259b0b9035d34256ba9243c4",
+  "initial_observed_commit": "697cb8697970d5d5259b0b9035d34256ba9243c4",
+  "negative_control": "create new Git commit, then apply old plan",
+  "stale_apply_exit": 5,
+  "stale_apply_stdout": "",
+  "stale_apply_stderr": "{\n  \"error\": \"conflict\",\n  \"message\": \"Recovery facts changed since preview; request a new diagnosis.\",\n  \"suggestion\": null,\n  \"retryable\": false,\n  \"exit_code\": 5\n}"
+}

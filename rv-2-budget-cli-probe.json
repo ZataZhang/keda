@@ -1,0 +1,14 @@
+{
+  "budget_preview_exit": 0,
+  "budget_action": "request_human",
+  "budget_remaining": {
+    "used": 2,
+    "limit": 2,
+    "remaining": 0
+  },
+  "budget_recorded_commit": "697cb8697970d5d5259b0b9035d34256ba9243c4",
+  "budget_observed_commit": "f44ec890349e04ce9be7a667c8facbad793c007b",
+  "budget_reason": "监督修复额度已耗尽（2/2）；不会重新调用监督或修复执行器；记录提交 697cb8697970d5d5259b0b9035d34256ba9243c4，当前提交 f44ec890349e04ce9be7a667c8facbad793c007b，旧结果失效",
+  "exhausted_apply_exit": 4,
+  "repair_dispatch_count": 2
+}

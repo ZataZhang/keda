@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "同一提交只有取证步骤失败，预览后确认接续两次",
+      "command": "uv run python tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/scripts/rv1_recovery_cli_probe.py --item 1",
+      "evidence_files": [
+        "rv-1-single-evidence.md",
+        "rv-1-cli-recovery-probe.json"
+      ],
+      "output_summary": "真实 CLI 对隔离 SQLite 父子运行返回 resume_evidence。移除检查摘要、改变工作树内容或创建新提交后，旧 plan_id 分别以冲突码 5 拒绝；检查摘要移除后的新预览为 reconcile。",
+      "explanation": "脚本断言覆盖诊断定位及三种旧计划拒绝路径。没有执行两次真实 CLI 确认或远端排队。",
+      "risks": "rv-1 未完成完整验收；隔离 GitHub 评论/标签和原草稿回读未运行，不能证明重复确认仅派发一次。",
+      "negative_control": "探针先保存预览 plan_id，再移除已通过检查的 worktree_digest 并申请旧计划；脚本要求 CLI 返回 5 且新诊断不得继续 resume_evidence。随后分别注入工作树和提交漂移。",
+      "expected_fail": "若旧 plan_id 被接受或检查摘要丢失后仍返回 resume_evidence，探针断言失败并退出非零；实际记录为冲突码 5 与 reconcile。"
+    },
+    {
+      "item_number": 2,
+      "item_name": "监督额度耗尽后出现新提交",
+      "command": "uv run python tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/scripts/rv1_recovery_cli_probe.py --item 2",
+      "evidence_files": [
+        "rv-2-budget-version-evidence.md",
+        "rv-2-budget-cli-probe.json"
+      ],
+      "output_summary": "真实 CLI 报告 used=2、limit=2、remaining=0，显示记录提交与新提交，动作 request_human；apply-plan 以权限码 4 拒绝，持久修复激活仍为 2。",
+      "explanation": "隔离 SQLite 和真实 Git worktree 覆盖预算耗尽与新提交的本地入口；拒绝发生在创建 GitHub 客户端和执行监督前。",
+      "risks": "本地 CLI 负例已验证；真实 PR/监督服务的外部签字状态没有执行。",
+      "negative_control": "探针记录额度 2/2 后创建新 Git 提交，再申请预览返回的 plan_id；内部断言同时核对动作、旧新 SHA、退出码和持久化修复节点数。",
+      "expected_fail": "若预算耗尽仍允许申请或修复节点数增加，探针断言失败并退出非零；实际退出码为 4 且修复节点仍为 2。"
+    },
+    {
+      "item_number": 3,
+      "item_name": "预览后接管或远端评论回执不明",
+      "command": "uv run pytest --no-testmon -q tests/test_delivery_continuation.py::test_live_claim_blocks_recovery",
+      "evidence_files": ["rv-3-claim-receipt-evidence.md", "rv-3-live-claim-test.txt"],
+      "output_summary": "真实 pytest 进程运行 live-claim 单测并通过；该单测只覆盖既有续跑入口对活跃认领的拒绝。",
+      "explanation": "这是 rv-3 的局部单位级证据，不穿过 kc recover CLI、隔离 forge 或评论丢回执边界；因此不证明 PRD 的 rv-3 检查点成立。",
+      "risks": "rv-3 整体阻塞。没有预览后接管的 CLI 复查、评论保存但回执丢失、新进程对账、权限分支或写入次数回读。",
+      "negative_control": "尚未执行可令此项变红的反向注入；下一步须在隔离 forge 中先让旧执行权失效，再用旧计划确认，并单独注入评论保存后丢响应。",
+      "expected_fail": "旧执行权失效后仍派发、评论重复创建、未知写入被当作失败重发或新进程无法找到原评论时必须失败；本次没有观察这些结果。"
+    }
+  ]
+}

@@ -1,0 +1,1098 @@
+# Independent verifier raw response
+# issue: #784
+# verifier agent: codex-nosandbox
+# builder sha: 552907606bdd0202173364661d046bb07fad48c0
+# parsed risk: red
+# verdict marker found: yes
+# response chars: 66524
+
+我会以指定的 merge base 和提交为准核对完整 PR 范围，先读验证规范与真实入口，再独立运行三组场景及其负向控制。
+
+[agent tool] command: /bin/zsh -lc 'pwd && git status --short && git rev-parse --show-toplevel && git rev-parse HEAD && git diff --name-status 36679e7e7d710c8c6965d738061df49dd21c7a03 552907606bdd0202173364661d046bb07fad48c0 --'
+
+[agent tool] command execution: /bin/zsh -lc 'pwd && git status --short && git rev-parse --show-toplevel && git rev-parse HEAD && git diff --name-status 36679e7e7d710c8c6965d738061df49dd21c7a03 552907606bdd0202173364661d046bb07fad48c0 --'
+
+[agent tool] command: /bin/zsh -lc "if [ -f AGENTS.local.md ]; then cat AGENTS.local.md; else echo 'No AGENTS.local.md'; fi; cat docs/ai-standards/index.md"
+
+[agent tool] command execution: /bin/zsh -lc "if [ -f AGENTS.local.md ]; then cat AGENTS.local.md; else echo 'No AGENTS.local.md'; fi; cat docs/ai-standards/index.md"
+
+[agent tool] command: /bin/zsh -lc 'cat docs/ai-standards/checks/index.md && cat docs/checks/index.md'
+
+[agent tool] command execution: /bin/zsh -lc 'cat docs/ai-standards/checks/index.md && cat docs/checks/index.md'
+
+[agent tool] command: /bin/zsh -lc 'cat docs/ai-standards/testing.md && cat docs/ai-standards/code-reuse.md'
+
+[agent tool] command execution: /bin/zsh -lc 'cat docs/ai-standards/testing.md && cat docs/ai-standards/code-reuse.md'
+
+[agent tool] command: /bin/zsh -lc 'cat /Users/zata/.codex/skills/prd/SKILL.md'
+
+[agent tool] command execution: /bin/zsh -lc 'cat /Users/zata/.codex/skills/prd/SKILL.md'
+
+[agent tool] command: /bin/zsh -lc 'cat docs/ai-standards/checks/reliability/recovery.md && cat docs/checks/runner/execution.md'
+
+[agent tool] command execution: /bin/zsh -lc 'cat docs/ai-standards/checks/reliability/recovery.md && cat docs/checks/runner/execution.md'
+
+[agent tool] command: /bin/zsh -lc 'git diff 36679e7e7d710c8c6965d738061df49dd21c7a03 552907606bdd0202173364661d046bb07fad48c0 -- src/backend/core/use_cases/issue_recovery.py src/backend/api/cli_typer_recover.py src/backend/api/cli_parser_runner_commands.py src/backend/api/cli_parsed_commands/runner.py tests/test_recovery_plan.py'
+
+[agent tool] command execution: /bin/zsh -lc 'git diff 36679e7e7d710c8c6965d738061df49dd21c7a03 552907606bdd0202173364661d046bb07fad48c0 -- src/backend/core/use_cases/issue_recovery.py src/backend/api/cli_typer_recover.py src/backend/api/cli_parser_runner_commands.py src/backend/api/cli_parsed_commands/runner.py tests/test_recovery_plan.py'
+
+[agent tool] command: /bin/zsh -lc 'git log --oneline --decorate --graph --boundary 36679e7e7d710c8c6965d738061df49dd21c7a03..552907606bdd0202173364661d046bb07fad48c0 && git diff --stat 36679e7e7d710c8c6965d738061df49dd21c7a03 552907606bdd0202173364661d046bb07fad48c0 --'
+
+[agent tool] command execution: /bin/zsh -lc 'git log --oneline --decorate --graph --boundary 36679e7e7d710c8c6965d738061df49dd21c7a03..552907606bdd0202173364661d046bb07fad48c0 && git diff --stat 36679e7e7d710c8c6965d738061df49dd21c7a03 552907606bdd0202173364661d046bb07fad48c0 --'
+初步差异显示计划识别与实际接续路径需要重点验证：代码能把失败步骤标出来，但只有少数动作获准应用，且应用入口固定指向发布恢复。我先跑只读 CLI 入口并核对 PRD 的完整验收矩阵与证据。
+
+[agent tool] command: /bin/zsh -lc 'cat tasks/archive/P0-FEAT-20261226-235503-issue-recovery-plan.md'
+
+[agent tool] command execution: /bin/zsh -lc 'cat tasks/archive/P0-FEAT-20261226-235503-issue-recovery-plan.md'
+
+[agent tool] command: /bin/zsh -lc 'for path in tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/*.md; do echo "--- $path"; cat "$path"; done'
+
+[agent tool] command execution: /bin/zsh -lc 'for path in tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/*.md; do echo "--- $path"; cat "$path"; done'
+
+[agent tool] command: /bin/zsh -lc 'git diff 36679e7e7d710c8c6965d738061df49dd21c7a03 552907606bdd0202173364661d046bb07fad48c0 -- docs/guides/agent-runner.md src/backend/engines/agent_runner/templates/skills/kedacode-operator/references/run-once.md tests/test_kedacode_operator_skill.py src/backend/api/cli_parsed_commands/runner.py'
+
+[agent tool] command execution: /bin/zsh -lc 'git diff 36679e7e7d710c8c6965d738061df49dd21c7a03 552907606bdd0202173364661d046bb07fad48c0 -- docs/guides/agent-runner.md src/backend/engines/agent_runner/templates/skills/kedacode-operator/references/run-once.md tests/test_kedacode_operator_skill.py src/backend/api/cli_parsed_commands/runner.py'
+
+[agent tool] command: /bin/zsh -lc 'uv run kc recover --issue 42 --diagnose --json'
+
+[agent tool] command execution: /bin/zsh -lc 'uv run kc recover --issue 42 --diagnose --json'
+
+[agent tool] command: /bin/zsh -lc "sed -n '1,260p' src/backend/core/use_cases/issue_recovery.py && sed -n '260,560p' src/backend/core/use_cases/issue_recovery.py"
+
+[agent tool] command execution: /bin/zsh -lc "sed -n '1,260p' src/backend/core/use_cases/issue_recovery.py && sed -n '260,560p' src/backend/core/use_cases/issue_recovery.py"
+
+[agent tool] command: /bin/zsh -lc 'for file_path in tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/*.md; do echo "--- $file_path"; sed -n '"'1,240p' \""'$file_path"; done'
+
+[agent tool] command execution: /bin/zsh -lc 'for file_path in tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/*.md; do echo "--- $file_path"; sed -n '"'1,240p' \""'$file_path"; done'
+
+[agent tool] command: /bin/zsh -lc "rg -n \"def recover_publish_issue|class PublishRecoveryRequest|def failed_supervision_step|resume_supervision|recover_publish_issue\\(\" src/backend/core/use_cases src/backend/api tests/test_recover_publish.py tests | head -n 180"
+
+[agent tool] command execution: /bin/zsh -lc "rg -n \"def recover_publish_issue|class PublishRecoveryRequest|def failed_supervision_step|resume_supervision|recover_publish_issue\\(\" src/backend/core/use_cases src/backend/api tests/test_recover_publish.py tests | head -n 180"
+
+[agent tool] command: /bin/zsh -lc 'uv run kc recover --help'
+
+[agent tool] command execution: /bin/zsh -lc 'uv run kc recover --help'
+
+[agent tool] command: /bin/zsh -lc "sed -n '810,1060p' src/backend/core/use_cases/recover_publish.py && sed -n '780,1010p' src/backend/api/cli_parsed_commands/runner.py"
+
+[agent tool] command execution: /bin/zsh -lc "sed -n '810,1060p' src/backend/core/use_cases/recover_publish.py && sed -n '780,1010p' src/backend/api/cli_parsed_commands/runner.py"
+
+[agent tool] command: /bin/zsh -lc 'rg -n "class WorkflowRun|class WorkflowNodeExecution|def latest_issue_workflow|def list_runs|def create_workflow_run_store|WORKFLOW_DB|workflow_run_store" src/backend/core src/backend/infrastructure tests/conftest.py'
+
+[agent tool] command execution: /bin/zsh -lc 'rg -n "class WorkflowRun|class WorkflowNodeExecution|def latest_issue_workflow|def list_runs|def create_workflow_run_store|WORKFLOW_DB|workflow_run_store" src/backend/core src/backend/infrastructure tests/conftest.py'
+
+[agent tool] command: /bin/zsh -lc 'rg -n "def create_workflow_run_store|class SQLiteWorkflowRunStore|sqlite.*workflow|KEDACODE.*DB|db_path|workflow.db|workflow.sqlite" src/backend'
+
+[agent tool] command execution: /bin/zsh -lc 'rg -n "def create_workflow_run_store|class SQLiteWorkflowRunStore|sqlite.*workflow|KEDACODE.*DB|db_path|workflow.db|workflow.sqlite" src/backend'
+
+[agent tool] command: /bin/zsh -lc "uv run kc recover --issue 42 --diagnose --dry-run --json; printf 'exit=%s\\n' \""'$?"; uv run kc recover --issue 42 --dry-run --safe-only --json; printf '"'exit=%s\\n' \""'$?"; uv run kc recover --issue 42 --apply-plan not-a-plan --json; printf '"'exit=%s\\n' \""'$?"'
+
+[agent tool] command execution: /bin/zsh -lc "uv run kc recover --issue 42 --diagnose --dry-run --json; printf 'exit=%s\\n' \""'$?"; uv run kc recover --issue 42 --dry-run --safe-only --json; printf '"'exit=%s\\n' \""'$?"; uv run kc recover --issue 42 --apply-plan not-a-plan --json; printf '"'exit=%s\\n' \""'$?"'
+
+[agent tool] command: /bin/zsh -lc "sed -n '1,250p' src/backend/core/shared/models/workflow.py && sed -n '1,240p' src/backend/core/shared/interfaces/workflow.py && sed -n '1,190p' src/backend/infrastructure/persistence/console_store_workflows.py"
+
+[agent tool] command execution: /bin/zsh -lc "sed -n '1,250p' src/backend/core/shared/models/workflow.py && sed -n '1,240p' src/backend/core/shared/interfaces/workflow.py && sed -n '1,190p' src/backend/infrastructure/persistence/console_store_workflows.py"
+
+[agent tool] command: /bin/zsh -lc 'rg -n "recover.*issue|kc recover|--issue.*recover" src/backend/api/cli_typer_app.py src/backend/api/cli_parser_runner_commands.py tests/test_cli_schema.py tests/test_cli* | head -n 160'
+
+[agent tool] command execution: /bin/zsh -lc 'rg -n "recover.*issue|kc recover|--issue.*recover" src/backend/api/cli_typer_app.py src/backend/api/cli_parser_runner_commands.py tests/test_cli_schema.py tests/test_cli* | head -n 160'
+
+[agent tool] command: /bin/zsh -lc 'rg -n "KEDACODE_CONFIG|config_path|registry add|class WorkflowRun|class WorkflowNodeExecution|class WorkflowRunState|def create_run|def append_execution|def record.*execution|def save_run|def upsert" src/backend/core/shared/models/workflow.py src/backend/core/shared/interfaces/workflow.py src/backend/infrastructure/persistence/console_store_workflows.py src/backend/infrastructure/config src/backend/api'
+
+[agent tool] command execution: /bin/zsh -lc 'rg -n "KEDACODE_CONFIG|config_path|registry add|class WorkflowRun|class WorkflowNodeExecution|class WorkflowRunState|def create_run|def append_execution|def record.*execution|def save_run|def upsert" src/backend/core/shared/models/workflow.py src/backend/core/shared/interfaces/workflow.py src/backend/infrastructure/persistence/console_store_workflows.py src/backend/infrastructure/config src/backend/api'
+
+[agent tool] command: /bin/zsh -lc "sed -n '140,290p' src/backend/infrastructure/config/settings_sources.py && sed -n '240,290p' src/backend/engines/agent_runner/factories/__init__.py && rg -n \"repositories\" src/backend/infrastructure/config/agent_runner_settings_models.py src/backend/infrastructure/config/*.py"
+
+[agent tool] command execution: /bin/zsh -lc "sed -n '140,290p' src/backend/infrastructure/config/settings_sources.py && sed -n '240,290p' src/backend/engines/agent_runner/factories/__init__.py && rg -n \"repositories\" src/backend/infrastructure/config/agent_runner_settings_models.py src/backend/infrastructure/config/*.py"
+
+[agent tool] command: /bin/zsh -lc "rg -n '\\[repositories|\\[registry|repository_id|repo_id.*path|\\[agent_runner.console\\]|history_db_path' docs config.toml.example docs/getting-started tests | head -n 220"
+
+[agent tool] command execution: /bin/zsh -lc "rg -n '\\[repositories|\\[registry|repository_id|repo_id.*path|\\[agent_runner.console\\]|history_db_path' docs config.toml.example docs/getting-started tests | head -n 220"
+
+[agent tool] command: /bin/zsh -lc 'uv run kc registry --help && uv run kc registry add --help'
+
+[agent tool] command execution: /bin/zsh -lc 'uv run kc registry --help && uv run kc registry add --help'
+
+[agent tool] command: /bin/zsh -lc "sed -n '360,430p' src/backend/infrastructure/config/settings.py && sed -n '585,690p' src/backend/infrastructure/config/agent_runner_settings_models.py && sed -n '120,215p' src/backend/infrastructure/config/agent_runner_repository_settings.py && sed -n '1,140p' tests/test_workflow_cli_recovery.py"
+
+[agent tool] command execution: /bin/zsh -lc "sed -n '360,430p' src/backend/infrastructure/config/settings.py && sed -n '585,690p' src/backend/infrastructure/config/agent_runner_settings_models.py && sed -n '120,215p' src/backend/infrastructure/config/agent_runner_repository_settings.py && sed -n '1,140p' tests/test_workflow_cli_recovery.py"
+
+[agent tool] command: /bin/zsh -lc "rg -n \"def _resolve_initialized_repository_contexts|def resolve.*repository_context\" src/backend/api && rg -n \"repository_id|class AgentRunnerRepositoryMetadataSettings|\\.kedacode.toml\" src/backend/infrastructure/config/agent_runner_settings_models.py src/backend/infrastructure/config/agent_runner_repository_settings.py src/backend/api/cli_helpers.py | head -n 120 && rg --files -g '.kedacode.toml' -g 'config.toml' | head"
+
+[agent tool] command execution: /bin/zsh -lc "rg -n \"def _resolve_initialized_repository_contexts|def resolve.*repository_context\" src/backend/api && rg -n \"repository_id|class AgentRunnerRepositoryMetadataSettings|\\.kedacode.toml\" src/backend/infrastructure/config/agent_runner_settings_models.py src/backend/infrastructure/config/agent_runner_repository_settings.py src/backend/api/cli_helpers.py | head -n 120 && rg --files -g '.kedacode.toml' -g 'config.toml' | head"
+
+[agent tool] command: /bin/zsh -lc "sed -n '1,130p' src/backend/api/cli_parsed_commands/runner.py && sed -n '50,115p' src/backend/infrastructure/config/agent_runner_settings_models.py && sed -n '1,90p' .kedacode.toml"
+
+[agent tool] command execution: /bin/zsh -lc "sed -n '1,130p' src/backend/api/cli_parsed_commands/runner.py && sed -n '50,115p' src/backend/infrastructure/config/agent_runner_settings_models.py && sed -n '1,90p' .kedacode.toml"
+
+[agent tool] command: /bin/zsh -lc "sed -n '190,320p' src/backend/infrastructure/persistence/console_store_workflows.py && sed -n '1,130p' src/backend/core/shared/models/workflow.py && rg -n \"def finish_execution|def latest_issue_workflow|def list_runs\\(\" src/backend/infrastructure/persistence/console_store_workflows.py"
+
+[agent tool] command execution: /bin/zsh -lc "sed -n '190,320p' src/backend/infrastructure/persistence/console_store_workflows.py && sed -n '1,130p' src/backend/core/shared/models/workflow.py && rg -n \"def finish_execution|def latest_issue_workflow|def list_runs\\(\" src/backend/infrastructure/persistence/console_store_workflows.py"
+真实 CLI 的无记录路径和参数互斥已可复现。为验证关键行为，我会在临时仓库注册项与独立 SQLite 中写入真实持久化工作流记录，再通过独立 `kc` 子进程诊断、预览并申请旧计划；这不会触碰日常账本或 GitHub。
+
+[agent tool] command: /bin/zsh -lc "uv run python - <<'PY'
+[agent tool] import json
+[agent tool] import os
+[agent tool] import subprocess
+[agent tool] import tempfile
+[agent tool] from pathlib import Path
+[agent tool] from datetime import datetime, timezone, timedelta
+[agent tool] 
+[agent tool] from backend.core.shared.models.workflow import (
+[agent tool]     WorkflowDefinition,
+[agent tool]     WorkflowNode,
+[agent tool]     WorkflowNodeExecution,
+[agent tool]     WorkflowNodeKind,
+[agent tool]     WorkflowNodeState,
+[agent tool]     WorkflowRun,
+[agent tool]     WorkflowRunState,
+[agent tool]     workflow_definition_digest,
+[agent tool] )
+[agent tool] from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+[agent tool] 
+[agent tool] repo = Path.cwd()
+[agent tool] sandbox = Path(tempfile.mkdtemp(prefix=\"kc-issue-784-verifier-\"))
+[agent tool] database = sandbox / \"history.sqlite\"
+[agent tool] config = sandbox / \"config.toml\"
+[agent tool] config.write_text(
+[agent tool]     \"[agent_runner.console]\\n\"
+[agent tool]     f\"history_db_path = {json.dumps(str(database))}\\n\"
+[agent tool]     \"[agent_runner.repositories.keda]\\n\"
+[agent tool]     f\"path = {json.dumps(str(repo))}\\n\"
+[agent tool]     \"enabled = true\\n\",
+[agent tool]     encoding=\"utf-8\",
+[agent tool] )
+[agent tool] os.environ[\"KEDACODE_CONFIG\"] = str(config)
+[agent tool] store = SqliteWorkflowRunStore(database)
+[agent tool] base_time = datetime(2026, 12, 27, tzinfo=timezone.utc)
+[agent tool] 
+[agent tool] def add_run(*, run_id, issue, workflow_id, commit, nodes, steps, offset):
+[agent tool]     definition = WorkflowDefinition(
+[agent tool]         id=workflow_id,
+[agent tool]         revision=\"fixture-r1\",
+[agent tool]         trigger=\"issue\",
+[agent tool]         nodes=tuple(
+[agent tool]             WorkflowNode(
+[agent tool]                 id=node_id,
+[agent tool]                 name=node_id,
+[agent tool]                 kind=WorkflowNodeKind.TOOL,
+[agent tool]                 capability=f\"runner.{node_id.replace('_', '-')}\",
+[agent tool]             )
+[agent tool]             for node_id in nodes
+[agent tool]         ),
+[agent tool]     )
+[agent tool]     created = (base_time + timedelta(seconds=offset)).isoformat()
+[agent tool]     run = WorkflowRun(
+[agent tool]         run_id=run_id,
+[agent tool]         repository_id=\"keda\",
+[agent tool]         issue_number=issue,
+[agent tool]         workflow_id=workflow_id,
+[agent tool]         selection_source=\"builtin_default\",
+[agent tool]         revision=definition.revision,
+[agent tool]         definition_digest=workflow_definition_digest(definition),
+[agent tool]         frozen_definition=definition,
+[agent tool]         state=WorkflowRunState.FAILED,
+[agent tool]         trigger_inputs={\"issue_number\": issue},
+[agent tool]         created_at=created,
+[agent tool]         updated_at=created,
+[agent tool]         current_commit=commit,
+[agent tool]     )
+[agent tool]     executions = []
+[agent tool]     for index, (node_id, state, result, fingerprint) in enumerate(steps, start=1):
+[agent tool]         executions.append(
+[agent tool]             WorkflowNodeExecution(
+[agent tool]                 execution_id=f\"{run_id}-{node_id}\",
+[agent tool]                 run_id=run_id,
+[agent tool]                 node_id=node_id,
+[agent tool]                 activation_index=index,
+[agent tool]                 state=state,
+[agent tool]                 input_fingerprint=fingerprint,
+[agent tool]                 result=result,
+[agent tool]                 created_at=created,
+[agent tool]                 updated_at=created,
+[agent tool]             )
+[agent tool]         )
+[agent tool]     store.create_run(run, executions)
+[agent tool] 
+[agent tool] def call(*args):
+[agent tool]     result = subprocess.run(
+[agent tool]         [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", *args, \"--json\"],
+[agent tool]         cwd=repo,
+[agent tool]         env=os.environ.copy(),
+[agent tool]         capture_output=True,
+[agent tool]         text=True,
+[agent tool]         encoding=\"utf-8\",
+[agent tool]         timeout=45,
+[agent tool]         check=False,
+[agent tool]     )
+[agent tool]     print(json.dumps({
+[agent tool]         \"args\": args,
+[agent tool]         \"exit\": result.returncode,
+[agent tool]         \"stdout\": result.stdout.strip(),
+[agent tool]         \"stderr\": result.stderr.strip(),
+[agent tool]     }, ensure_ascii=False))
+[agent tool] 
+[agent tool] add_run(
+[agent tool]     run_id=\"verify-evidence-failed\",
+[agent tool]     issue=784,
+[agent tool]     workflow_id=\"delivery\",
+[agent tool]     commit=\"commit-a\",
+[agent tool]     nodes=[\"check\", \"evidence\"],
+[agent tool]     steps=[
+[agent tool]         (\"check\", WorkflowNodeState.SUCCEEDED, \"passed\", \"check-input-a\"),
+[agent tool]         (\"evidence\", WorkflowNodeState.FAILED, \"failed\", \"evidence-input-a\"),
+[agent tool]     ],
+[agent tool]     offset=1,
+[agent tool] )
+[agent tool] call(\"--issue\", \"784\", \"--diagnose\")
+[agent tool] preview = subprocess.run(
+[agent tool]     [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", \"--issue\", \"784\", \"--dry-run\", \"--json\"],
+[agent tool]     cwd=repo,
+[agent tool]     env=os.environ.copy(),
+[agent tool]     capture_output=True,
+[agent tool]     text=True,
+[agent tool]     encoding=\"utf-8\",
+[agent tool]     timeout=45,
+[agent tool]     check=False,
+[agent tool] )
+[agent tool] print(json.dumps({
+[agent tool]     \"args\": [\"--issue\", \"784\", \"--dry-run\"],
+[agent tool]     \"exit\": preview.returncode,
+[agent tool]     \"stdout\": preview.stdout.strip(),
+[agent tool]     \"stderr\": preview.stderr.strip(),
+[agent tool] }, ensure_ascii=False))
+[agent tool] plan_id = json.loads(preview.stdout)[\"plan_id\"]
+[agent tool] call(\"--issue\", \"784\", \"--apply-plan\", plan_id)
+[agent tool] 
+[agent tool] add_run(
+[agent tool]     run_id=\"verify-old-version\",
+[agent tool]     issue=785,
+[agent tool]     workflow_id=\"delivery\",
+[agent tool]     commit=\"commit-old\",
+[agent tool]     nodes=[\"implement\"],
+[agent tool]     steps=[(\"implement\", WorkflowNodeState.FAILED, \"failed\", \"impl-input-old\")],
+[agent tool]     offset=2,
+[agent tool] )
+[agent tool] old_preview = subprocess.run(
+[agent tool]     [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", \"--issue\", \"785\", \"--dry-run\", \"--json\"],
+[agent tool]     cwd=repo,
+[agent tool]     env=os.environ.copy(),
+[agent tool]     capture_output=True,
+[agent tool]     text=True,
+[agent tool]     encoding=\"utf-8\",
+[agent tool]     timeout=45,
+[agent tool]     check=False,
+[agent tool] )
+[agent tool] old_plan = json.loads(old_preview.stdout)
+[agent tool] add_run(
+[agent tool]     run_id=\"verify-new-version\",
+[agent tool]     issue=785,
+[agent tool]     workflow_id=\"delivery\",
+[agent tool]     commit=\"commit-new\",
+[agent tool]     nodes=[\"implement\"],
+[agent tool]     steps=[(\"implement\", WorkflowNodeState.FAILED, \"failed\", \"impl-input-new\")],
+[agent tool]     offset=3,
+[agent tool] )
+[agent tool] call(\"--issue\", \"785\", \"--apply-plan\", old_plan[\"plan_id\"])
+[agent tool] 
+[agent tool] add_run(
+[agent tool]     run_id=\"verify-supervision-budget\",
+[agent tool]     issue=786,
+[agent tool]     workflow_id=\"pr-supervision\",
+[agent tool]     commit=\"supervisor-head\",
+[agent tool]     nodes=[\"verify\"],
+[agent tool]     steps=[(\"verify\", WorkflowNodeState.FAILED, \"failed\", \"verify-input\")],
+[agent tool]     offset=4,
+[agent tool] )
+[agent tool] budget_preview = subprocess.run(
+[agent tool]     [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", \"--issue\", \"786\", \"--diagnose\", \"--json\"],
+[agent tool]     cwd=repo,
+[agent tool]     env=os.environ.copy(),
+[agent tool]     capture_output=True,
+[agent tool]     text=True,
+[agent tool]     encoding=\"utf-8\",
+[agent tool]     timeout=45,
+[agent tool]     check=False,
+[agent tool] )
+[agent tool] budget_payload = json.loads(budget_preview.stdout)
+[agent tool] print(json.dumps({
+[agent tool]     \"budget_diagnostic\": {
+[agent tool]         \"action\": budget_payload.get(\"action\"),
+[agent tool]         \"remaining_budget\": budget_payload.get(\"remaining_budget\"),
+[agent tool]         \"current_commit\": budget_payload.get(\"current_commit\"),
+[agent tool]         \"history\": budget_payload.get(\"history\"),
+[agent tool]     },
+[agent tool]     \"sandbox\": str(sandbox),
+[agent tool] }, ensure_ascii=False))
+[agent tool] PY"
+
+[agent tool] command execution: /bin/zsh -lc "uv run python - <<'PY'
+[agent tool] import json
+[agent tool] import os
+[agent tool] import subprocess
+[agent tool] import tempfile
+[agent tool] from pathlib import Path
+[agent tool] from datetime import datetime, timezone, timedelta
+[agent tool] 
+[agent tool] from backend.core.shared.models.workflow import (
+[agent tool]     WorkflowDefinition,
+[agent tool]     WorkflowNode,
+[agent tool]     WorkflowNodeExecution,
+[agent tool]     WorkflowNodeKind,
+[agent tool]     WorkflowNodeState,
+[agent tool]     WorkflowRun,
+[agent tool]     WorkflowRunState,
+[agent tool]     workflow_definition_digest,
+[agent tool] )
+[agent tool] from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+[agent tool] 
+[agent tool] repo = Path.cwd()
+[agent tool] sandbox = Path(tempfile.mkdtemp(prefix=\"kc-issue-784-verifier-\"))
+[agent tool] database = sandbox / \"history.sqlite\"
+[agent tool] config = sandbox / \"config.toml\"
+[agent tool] config.write_text(
+[agent tool]     \"[agent_runner.console]\\n\"
+[agent tool]     f\"history_db_path = {json.dumps(str(database))}\\n\"
+[agent tool]     \"[agent_runner.repositories.keda]\\n\"
+[agent tool]     f\"path = {json.dumps(str(repo))}\\n\"
+[agent tool]     \"enabled = true\\n\",
+[agent tool]     encoding=\"utf-8\",
+[agent tool] )
+[agent tool] os.environ[\"KEDACODE_CONFIG\"] = str(config)
+[agent tool] store = SqliteWorkflowRunStore(database)
+[agent tool] base_time = datetime(2026, 12, 27, tzinfo=timezone.utc)
+[agent tool] 
+[agent tool] def add_run(*, run_id, issue, workflow_id, commit, nodes, steps, offset):
+[agent tool]     definition = WorkflowDefinition(
+[agent tool]         id=workflow_id,
+[agent tool]         revision=\"fixture-r1\",
+[agent tool]         trigger=\"issue\",
+[agent tool]         nodes=tuple(
+[agent tool]             WorkflowNode(
+[agent tool]                 id=node_id,
+[agent tool]                 name=node_id,
+[agent tool]                 kind=WorkflowNodeKind.TOOL,
+[agent tool]                 capability=f\"runner.{node_id.replace('_', '-')}\",
+[agent tool]             )
+[agent tool]             for node_id in nodes
+[agent tool]         ),
+[agent tool]     )
+[agent tool]     created = (base_time + timedelta(seconds=offset)).isoformat()
+[agent tool]     run = WorkflowRun(
+[agent tool]         run_id=run_id,
+[agent tool]         repository_id=\"keda\",
+[agent tool]         issue_number=issue,
+[agent tool]         workflow_id=workflow_id,
+[agent tool]         selection_source=\"builtin_default\",
+[agent tool]         revision=definition.revision,
+[agent tool]         definition_digest=workflow_definition_digest(definition),
+[agent tool]         frozen_definition=definition,
+[agent tool]         state=WorkflowRunState.FAILED,
+[agent tool]         trigger_inputs={\"issue_number\": issue},
+[agent tool]         created_at=created,
+[agent tool]         updated_at=created,
+[agent tool]         current_commit=commit,
+[agent tool]     )
+[agent tool]     executions = []
+[agent tool]     for index, (node_id, state, result, fingerprint) in enumerate(steps, start=1):
+[agent tool]         executions.append(
+[agent tool]             WorkflowNodeExecution(
+[agent tool]                 execution_id=f\"{run_id}-{node_id}\",
+[agent tool]                 run_id=run_id,
+[agent tool]                 node_id=node_id,
+[agent tool]                 activation_index=index,
+[agent tool]                 state=state,
+[agent tool]                 input_fingerprint=fingerprint,
+[agent tool]                 result=result,
+[agent tool]                 created_at=created,
+[agent tool]                 updated_at=created,
+[agent tool]             )
+[agent tool]         )
+[agent tool]     store.create_run(run, executions)
+[agent tool] 
+[agent tool] def call(*args):
+[agent tool]     result = subprocess.run(
+[agent tool]         [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", *args, \"--json\"],
+[agent tool]         cwd=repo,
+[agent tool]         env=os.environ.copy(),
+[agent tool]         capture_output=True,
+[agent tool]         text=True,
+[agent tool]         encoding=\"utf-8\",
+[agent tool]         timeout=45,
+[agent tool]         check=False,
+[agent tool]     )
+[agent tool]     print(json.dumps({
+[agent tool]         \"args\": args,
+[agent tool]         \"exit\": result.returncode,
+[agent tool]         \"stdout\": result.stdout.strip(),
+[agent tool]         \"stderr\": result.stderr.strip(),
+[agent tool]     }, ensure_ascii=False))
+[agent tool] 
+[agent tool] add_run(
+[agent tool]     run_id=\"verify-evidence-failed\",
+[agent tool]     issue=784,
+[agent tool]     workflow_id=\"delivery\",
+[agent tool]     commit=\"commit-a\",
+[agent tool]     nodes=[\"check\", \"evidence\"],
+[agent tool]     steps=[
+[agent tool]         (\"check\", WorkflowNodeState.SUCCEEDED, \"passed\", \"check-input-a\"),
+[agent tool]         (\"evidence\", WorkflowNodeState.FAILED, \"failed\", \"evidence-input-a\"),
+[agent tool]     ],
+[agent tool]     offset=1,
+[agent tool] )
+[agent tool] call(\"--issue\", \"784\", \"--diagnose\")
+[agent tool] preview = subprocess.run(
+[agent tool]     [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", \"--issue\", \"784\", \"--dry-run\", \"--json\"],
+[agent tool]     cwd=repo,
+[agent tool]     env=os.environ.copy(),
+[agent tool]     capture_output=True,
+[agent tool]     text=True,
+[agent tool]     encoding=\"utf-8\",
+[agent tool]     timeout=45,
+[agent tool]     check=False,
+[agent tool] )
+[agent tool] print(json.dumps({
+[agent tool]     \"args\": [\"--issue\", \"784\", \"--dry-run\"],
+[agent tool]     \"exit\": preview.returncode,
+[agent tool]     \"stdout\": preview.stdout.strip(),
+[agent tool]     \"stderr\": preview.stderr.strip(),
+[agent tool] }, ensure_ascii=False))
+[agent tool] plan_id = json.loads(preview.stdout)[\"plan_id\"]
+[agent tool] call(\"--issue\", \"784\", \"--apply-plan\", plan_id)
+[agent tool] 
+[agent tool] add_run(
+[agent tool]     run_id=\"verify-old-version\",
+[agent tool]     issue=785,
+[agent tool]     workflow_id=\"delivery\",
+[agent tool]     commit=\"commit-old\",
+[agent tool]     nodes=[\"implement\"],
+[agent tool]     steps=[(\"implement\", WorkflowNodeState.FAILED, \"failed\", \"impl-input-old\")],
+[agent tool]     offset=2,
+[agent tool] )
+[agent tool] old_preview = subprocess.run(
+[agent tool]     [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", \"--issue\", \"785\", \"--dry-run\", \"--json\"],
+[agent tool]     cwd=repo,
+[agent tool]     env=os.environ.copy(),
+[agent tool]     capture_output=True,
+[agent tool]     text=True,
+[agent tool]     encoding=\"utf-8\",
+[agent tool]     timeout=45,
+[agent tool]     check=False,
+[agent tool] )
+[agent tool] old_plan = json.loads(old_preview.stdout)
+[agent tool] add_run(
+[agent tool]     run_id=\"verify-new-version\",
+[agent tool]     issue=785,
+[agent tool]     workflow_id=\"delivery\",
+[agent tool]     commit=\"commit-new\",
+[agent tool]     nodes=[\"implement\"],
+[agent tool]     steps=[(\"implement\", WorkflowNodeState.FAILED, \"failed\", \"impl-input-new\")],
+[agent tool]     offset=3,
+[agent tool] )
+[agent tool] call(\"--issue\", \"785\", \"--apply-plan\", old_plan[\"plan_id\"])
+[agent tool] 
+[agent tool] add_run(
+[agent tool]     run_id=\"verify-supervision-budget\",
+[agent tool]     issue=786,
+[agent tool]     workflow_id=\"pr-supervision\",
+[agent tool]     commit=\"supervisor-head\",
+[agent tool]     nodes=[\"verify\"],
+[agent tool]     steps=[(\"verify\", WorkflowNodeState.FAILED, \"failed\", \"verify-input\")],
+[agent tool]     offset=4,
+[agent tool] )
+[agent tool] budget_preview = subprocess.run(
+[agent tool]     [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", \"--issue\", \"786\", \"--diagnose\", \"--json\"],
+[agent tool]     cwd=repo,
+[agent tool]     env=os.environ.copy(),
+[agent tool]     capture_output=True,
+[agent tool]     text=True,
+[agent tool]     encoding=\"utf-8\",
+[agent tool]     timeout=45,
+[agent tool]     check=False,
+[agent tool] )
+[agent tool] budget_payload = json.loads(budget_preview.stdout)
+[agent tool] print(json.dumps({
+[agent tool]     \"budget_diagnostic\": {
+[agent tool]         \"action\": budget_payload.get(\"action\"),
+[agent tool]         \"remaining_budget\": budget_payload.get(\"remaining_budget\"),
+[agent tool]         \"current_commit\": budget_payload.get(\"current_commit\"),
+[agent tool]         \"history\": budget_payload.get(\"history\"),
+[agent tool]     },
+[agent tool]     \"sandbox\": str(sandbox),
+[agent tool] }, ensure_ascii=False))
+[agent tool] PY"
+
+[agent tool] command: /bin/zsh -lc "uv run python - <<'PY'
+[agent tool] import json
+[agent tool] import os
+[agent tool] import subprocess
+[agent tool] import tempfile
+[agent tool] from datetime import datetime, timezone, timedelta
+[agent tool] from pathlib import Path
+[agent tool] 
+[agent tool] from backend.core.shared.models.workflow import (
+[agent tool]     WorkflowDefinition, WorkflowNode, WorkflowNodeExecution, WorkflowNodeKind,
+[agent tool]     WorkflowNodeState, WorkflowRun, WorkflowRunState, workflow_definition_digest,
+[agent tool] )
+[agent tool] from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+[agent tool] 
+[agent tool] repo = Path.cwd()
+[agent tool] sandbox = Path(tempfile.mkdtemp(prefix=\"kc-issue-784-proof-negative-\"))
+[agent tool] db_path = sandbox / \"history.sqlite\"
+[agent tool] config_path = sandbox / \"config.toml\"
+[agent tool] config_path.write_text(
+[agent tool]     \"[agent_runner.console]\\n\"
+[agent tool]     f\"history_db_path = {json.dumps(str(db_path))}\\n\"
+[agent tool]     \"[agent_runner.repositories.keda]\\n\"
+[agent tool]     f\"path = {json.dumps(str(repo))}\\nenabled = true\\n\",
+[agent tool]     encoding=\"utf-8\",
+[agent tool] )
+[agent tool] os.environ[\"KEDACODE_CONFIG\"] = str(config_path)
+[agent tool] store = SqliteWorkflowRunStore(db_path)
+[agent tool] time_anchor = datetime(2026, 12, 27, tzinfo=timezone.utc)
+[agent tool] 
+[agent tool] def seed(run_id, fingerprint, seconds):
+[agent tool]     definition = WorkflowDefinition(
+[agent tool]         id=\"delivery\", revision=\"same-revision\", trigger=\"issue\",
+[agent tool]         nodes=(
+[agent tool]             WorkflowNode(id=\"check\", name=\"check\", kind=WorkflowNodeKind.TOOL, capability=\"runner.check\"),
+[agent tool]             WorkflowNode(id=\"evidence\", name=\"evidence\", kind=WorkflowNodeKind.TOOL, capability=\"runner.evidence\"),
+[agent tool]         ),
+[agent tool]     )
+[agent tool]     stamp = (time_anchor + timedelta(seconds=seconds)).isoformat()
+[agent tool]     run = WorkflowRun(
+[agent tool]         run_id=run_id, repository_id=\"keda\", issue_number=784, workflow_id=\"delivery\",
+[agent tool]         selection_source=\"builtin_default\", revision=definition.revision,
+[agent tool]         definition_digest=workflow_definition_digest(definition), frozen_definition=definition,
+[agent tool]         state=WorkflowRunState.FAILED, trigger_inputs={\"issue_number\": 784},
+[agent tool]         created_at=stamp, updated_at=stamp, current_commit=\"same-commit\",
+[agent tool]     )
+[agent tool]     executions = [
+[agent tool]         WorkflowNodeExecution(
+[agent tool]             execution_id=f\"{run_id}-check\", run_id=run_id, node_id=\"check\", activation_index=1,
+[agent tool]             state=WorkflowNodeState.SUCCEEDED, input_fingerprint=\"check-input\", result=\"passed\",
+[agent tool]             created_at=stamp, updated_at=stamp,
+[agent tool]         ),
+[agent tool]         WorkflowNodeExecution(
+[agent tool]             execution_id=f\"{run_id}-evidence\", run_id=run_id, node_id=\"evidence\", activation_index=2,
+[agent tool]             state=WorkflowNodeState.FAILED, input_fingerprint=fingerprint, result=\"failed\",
+[agent tool]             created_at=stamp, updated_at=stamp,
+[agent tool]         ),
+[agent tool]     ]
+[agent tool]     store.create_run(run, executions)
+[agent tool] 
+[agent tool] def cli(*args):
+[agent tool]     return subprocess.run(
+[agent tool]         [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", *args, \"--json\"],
+[agent tool]         cwd=repo, env=os.environ.copy(), capture_output=True, text=True,
+[agent tool]         encoding=\"utf-8\", timeout=45, check=False,
+[agent tool]     )
+[agent tool] 
+[agent tool] seed(\"proof-present\", \"evidence-proof-present\", 1)
+[agent tool] preview = cli(\"--issue\", \"784\", \"--dry-run\")
+[agent tool] old_plan = json.loads(preview.stdout)[\"plan_id\"]
+[agent tool] seed(\"proof-withdrawn\", \"evidence-proof-withdrawn\", 2)
+[agent tool] apply = cli(\"--issue\", \"784\", \"--apply-plan\", old_plan)
+[agent tool] print(json.dumps({
+[agent tool]     \"preview_exit\": preview.returncode,
+[agent tool]     \"old_plan_id\": old_plan,
+[agent tool]     \"negative_control\": \"withdraw evidence input proof, then apply old plan\",
+[agent tool]     \"apply_exit\": apply.returncode,
+[agent tool]     \"apply_stdout\": apply.stdout.strip(),
+[agent tool]     \"apply_stderr\": apply.stderr.strip(),
+[agent tool] }, ensure_ascii=False))
+[agent tool] PY"
+
+[agent tool] command execution: /bin/zsh -lc "uv run python - <<'PY'
+[agent tool] import json
+[agent tool] import os
+[agent tool] import subprocess
+[agent tool] import tempfile
+[agent tool] from datetime import datetime, timezone, timedelta
+[agent tool] from pathlib import Path
+[agent tool] 
+[agent tool] from backend.core.shared.models.workflow import (
+[agent tool]     WorkflowDefinition, WorkflowNode, WorkflowNodeExecution, WorkflowNodeKind,
+[agent tool]     WorkflowNodeState, WorkflowRun, WorkflowRunState, workflow_definition_digest,
+[agent tool] )
+[agent tool] from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+[agent tool] 
+[agent tool] repo = Path.cwd()
+[agent tool] sandbox = Path(tempfile.mkdtemp(prefix=\"kc-issue-784-proof-negative-\"))
+[agent tool] db_path = sandbox / \"history.sqlite\"
+[agent tool] config_path = sandbox / \"config.toml\"
+[agent tool] config_path.write_text(
+[agent tool]     \"[agent_runner.console]\\n\"
+[agent tool]     f\"history_db_path = {json.dumps(str(db_path))}\\n\"
+[agent tool]     \"[agent_runner.repositories.keda]\\n\"
+[agent tool]     f\"path = {json.dumps(str(repo))}\\nenabled = true\\n\",
+[agent tool]     encoding=\"utf-8\",
+[agent tool] )
+[agent tool] os.environ[\"KEDACODE_CONFIG\"] = str(config_path)
+[agent tool] store = SqliteWorkflowRunStore(db_path)
+[agent tool] time_anchor = datetime(2026, 12, 27, tzinfo=timezone.utc)
+[agent tool] 
+[agent tool] def seed(run_id, fingerprint, seconds):
+[agent tool]     definition = WorkflowDefinition(
+[agent tool]         id=\"delivery\", revision=\"same-revision\", trigger=\"issue\",
+[agent tool]         nodes=(
+[agent tool]             WorkflowNode(id=\"check\", name=\"check\", kind=WorkflowNodeKind.TOOL, capability=\"runner.check\"),
+[agent tool]             WorkflowNode(id=\"evidence\", name=\"evidence\", kind=WorkflowNodeKind.TOOL, capability=\"runner.evidence\"),
+[agent tool]         ),
+[agent tool]     )
+[agent tool]     stamp = (time_anchor + timedelta(seconds=seconds)).isoformat()
+[agent tool]     run = WorkflowRun(
+[agent tool]         run_id=run_id, repository_id=\"keda\", issue_number=784, workflow_id=\"delivery\",
+[agent tool]         selection_source=\"builtin_default\", revision=definition.revision,
+[agent tool]         definition_digest=workflow_definition_digest(definition), frozen_definition=definition,
+[agent tool]         state=WorkflowRunState.FAILED, trigger_inputs={\"issue_number\": 784},
+[agent tool]         created_at=stamp, updated_at=stamp, current_commit=\"same-commit\",
+[agent tool]     )
+[agent tool]     executions = [
+[agent tool]         WorkflowNodeExecution(
+[agent tool]             execution_id=f\"{run_id}-check\", run_id=run_id, node_id=\"check\", activation_index=1,
+[agent tool]             state=WorkflowNodeState.SUCCEEDED, input_fingerprint=\"check-input\", result=\"passed\",
+[agent tool]             created_at=stamp, updated_at=stamp,
+[agent tool]         ),
+[agent tool]         WorkflowNodeExecution(
+[agent tool]             execution_id=f\"{run_id}-evidence\", run_id=run_id, node_id=\"evidence\", activation_index=2,
+[agent tool]             state=WorkflowNodeState.FAILED, input_fingerprint=fingerprint, result=\"failed\",
+[agent tool]             created_at=stamp, updated_at=stamp,
+[agent tool]         ),
+[agent tool]     ]
+[agent tool]     store.create_run(run, executions)
+[agent tool] 
+[agent tool] def cli(*args):
+[agent tool]     return subprocess.run(
+[agent tool]         [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", *args, \"--json\"],
+[agent tool]         cwd=repo, env=os.environ.copy(), capture_output=True, text=True,
+[agent tool]         encoding=\"utf-8\", timeout=45, check=False,
+[agent tool]     )
+[agent tool] 
+[agent tool] seed(\"proof-present\", \"evidence-proof-present\", 1)
+[agent tool] preview = cli(\"--issue\", \"784\", \"--dry-run\")
+[agent tool] old_plan = json.loads(preview.stdout)[\"plan_id\"]
+[agent tool] seed(\"proof-withdrawn\", \"evidence-proof-withdrawn\", 2)
+[agent tool] apply = cli(\"--issue\", \"784\", \"--apply-plan\", old_plan)
+[agent tool] print(json.dumps({
+[agent tool]     \"preview_exit\": preview.returncode,
+[agent tool]     \"old_plan_id\": old_plan,
+[agent tool]     \"negative_control\": \"withdraw evidence input proof, then apply old plan\",
+[agent tool]     \"apply_exit\": apply.returncode,
+[agent tool]     \"apply_stdout\": apply.stdout.strip(),
+[agent tool]     \"apply_stderr\": apply.stderr.strip(),
+[agent tool] }, ensure_ascii=False))
+[agent tool] PY"
+隔离数据库的真实 CLI 回放复现了关键失败：检查成功、取证失败时，计划返回 `request_human`，确认以退出码 4 拒绝；输入证明或提交变化后的旧计划则以退出码 5 冲突拒绝。监督样本仍把剩余额度报为 `unknown`。我再核对引用位置与工作树状态后给出结论。
+
+[agent tool] command: /bin/zsh -lc "nl -ba tasks/archive/P0-FEAT-20261226-235503-issue-recovery-plan.md | sed -n '120,205p' && nl -ba tasks/archive/P0-FEAT-20261226-235503-issue-recovery-plan.md | sed -n '292,374p'"
+
+[agent tool] command execution: /bin/zsh -lc "nl -ba tasks/archive/P0-FEAT-20261226-235503-issue-recovery-plan.md | sed -n '120,205p' && nl -ba tasks/archive/P0-FEAT-20261226-235503-issue-recovery-plan.md | sed -n '292,374p'"
+
+[agent tool] command: /bin/zsh -lc "nl -ba src/backend/core/use_cases/issue_recovery.py | sed -n '52,165p' && nl -ba src/backend/api/cli_parsed_commands/runner.py | sed -n '852,942p'"
+
+[agent tool] command execution: /bin/zsh -lc "nl -ba src/backend/core/use_cases/issue_recovery.py | sed -n '52,165p' && nl -ba src/backend/api/cli_parsed_commands/runner.py | sed -n '852,942p'"
+
+[agent tool] command: /bin/zsh -lc 'git status --short && git rev-parse HEAD && git diff --check 36679e7e7d710c8c6965d738061df49dd21c7a03 552907606bdd0202173364661d046bb07fad48c0 --'
+
+[agent tool] command execution: /bin/zsh -lc 'git status --short && git rev-parse HEAD && git diff --check 36679e7e7d710c8c6965d738061df49dd21c7a03 552907606bdd0202173364661d046bb07fad48c0 --'
+
+[agent tool] command: /bin/zsh -lc "uv run python - <<'PY'
+[agent tool] import json
+[agent tool] import os
+[agent tool] import subprocess
+[agent tool] import tempfile
+[agent tool] from datetime import datetime, timezone
+[agent tool] from pathlib import Path
+[agent tool] 
+[agent tool] from backend.core.shared.models.workflow import (
+[agent tool]     WorkflowDefinition, WorkflowNode, WorkflowNodeExecution, WorkflowNodeKind,
+[agent tool]     WorkflowNodeState, WorkflowRun, WorkflowRunState, workflow_definition_digest,
+[agent tool] )
+[agent tool] from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+[agent tool] 
+[agent tool] project_root = Path.cwd()
+[agent tool] sandbox = Path(tempfile.mkdtemp(prefix=\"kc-issue-784-live-head-\"))
+[agent tool] repo = sandbox / \"demo-repo\"
+[agent tool] repo.mkdir()
+[agent tool] db_path = sandbox / \"history.sqlite\"
+[agent tool] config_path = sandbox / \"config.toml\"
+[agent tool] 
+[agent tool] def git(*args):
+[agent tool]     return subprocess.run([\"git\", \"-C\", str(repo), *args], check=True, capture_output=True, text=True)
+[agent tool] 
+[agent tool] git(\"init\", \"--quiet\")
+[agent tool] (repo / \".kedacode.toml\").write_text('[agent_runner.repository]\\nid = \"keda\"\\nenabled = true\\n', encoding=\"utf-8\")
+[agent tool] (repo / \"seed.txt\").write_text(\"initial\\n\", encoding=\"utf-8\")
+[agent tool] git(\"add\", \".kedacode.toml\", \"seed.txt\")
+[agent tool] git(\"-c\", \"user.name=Verifier\", \"-c\", \"user.email=verifier@example.invalid\", \"commit\", \"-m\", \"initial\")
+[agent tool] original_head = git(\"rev-parse\", \"HEAD\").stdout.strip()
+[agent tool] config_path.write_text(
+[agent tool]     \"[agent_runner.console]\\n\"
+[agent tool]     f\"history_db_path = {json.dumps(str(db_path))}\\n\"
+[agent tool]     \"[agent_runner.repositories.keda]\\n\"
+[agent tool]     f\"path = {json.dumps(str(repo))}\\nenabled = true\\n\",
+[agent tool]     encoding=\"utf-8\",
+[agent tool] )
+[agent tool] os.environ[\"KEDACODE_CONFIG\"] = str(config_path)
+[agent tool] store = SqliteWorkflowRunStore(db_path)
+[agent tool] definition = WorkflowDefinition(
+[agent tool]     id=\"delivery\", revision=\"demo-r1\", trigger=\"issue\",
+[agent tool]     nodes=(WorkflowNode(id=\"implement\", name=\"implement\", kind=WorkflowNodeKind.TOOL, capability=\"runner.implement\"),),
+[agent tool] )
+[agent tool] stamp = datetime(2026, 12, 27, tzinfo=timezone.utc).isoformat()
+[agent tool] run = WorkflowRun(
+[agent tool]     run_id=\"implement-failed\", repository_id=\"keda\", issue_number=785,
+[agent tool]     workflow_id=\"delivery\", selection_source=\"builtin_default\", revision=definition.revision,
+[agent tool]     definition_digest=workflow_definition_digest(definition), frozen_definition=definition,
+[agent tool]     state=WorkflowRunState.FAILED, trigger_inputs={\"issue_number\": 785},
+[agent tool]     created_at=stamp, updated_at=stamp, current_commit=original_head,
+[agent tool] )
+[agent tool] execution = WorkflowNodeExecution(
+[agent tool]     execution_id=\"implement-failed-exec\", run_id=run.run_id, node_id=\"implement\",
+[agent tool]     activation_index=1, state=WorkflowNodeState.FAILED, input_fingerprint=\"implementation-input\",
+[agent tool]     result=\"failed\", created_at=stamp, updated_at=stamp,
+[agent tool] )
+[agent tool] store.create_run(run, [execution])
+[agent tool] 
+[agent tool] def diagnose():
+[agent tool]     result = subprocess.run(
+[agent tool]         [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", \"--issue\", \"785\", \"--dry-run\", \"--json\"],
+[agent tool]         cwd=project_root, env=os.environ.copy(), capture_output=True, text=True,
+[agent tool]         encoding=\"utf-8\", timeout=45, check=False,
+[agent tool]     )
+[agent tool]     return result.returncode, json.loads(result.stdout)
+[agent tool] 
+[agent tool] before_exit, before = diagnose()
+[agent tool] (repo / \"seed.txt\").write_text(\"new branch commit after preview\\n\", encoding=\"utf-8\")
+[agent tool] git(\"add\", \"seed.txt\")
+[agent tool] git(\"-c\", \"user.name=Verifier\", \"-c\", \"user.email=verifier@example.invalid\", \"commit\", \"-m\", \"new branch commit\")
+[agent tool] new_head = git(\"rev-parse\", \"HEAD\").stdout.strip()
+[agent tool] after_exit, after = diagnose()
+[agent tool] print(json.dumps({
+[agent tool]     \"before_exit\": before_exit,
+[agent tool]     \"after_exit\": after_exit,
+[agent tool]     \"git_head_before\": original_head,
+[agent tool]     \"git_head_after\": new_head,
+[agent tool]     \"before_plan_id\": before.get(\"plan_id\"),
+[agent tool]     \"after_plan_id\": after.get(\"plan_id\"),
+[agent tool]     \"before_reported_commit\": before.get(\"current_commit\"),
+[agent tool]     \"after_reported_commit\": after.get(\"current_commit\"),
+[agent tool]     \"action\": after.get(\"action\"),
+[agent tool]     \"sandbox\": str(sandbox),
+[agent tool] }, ensure_ascii=False))
+[agent tool] PY"
+
+[agent tool] command execution: /bin/zsh -lc "uv run python - <<'PY'
+[agent tool] import json
+[agent tool] import os
+[agent tool] import subprocess
+[agent tool] import tempfile
+[agent tool] from datetime import datetime, timezone
+[agent tool] from pathlib import Path
+[agent tool] 
+[agent tool] from backend.core.shared.models.workflow import (
+[agent tool]     WorkflowDefinition, WorkflowNode, WorkflowNodeExecution, WorkflowNodeKind,
+[agent tool]     WorkflowNodeState, WorkflowRun, WorkflowRunState, workflow_definition_digest,
+[agent tool] )
+[agent tool] from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+[agent tool] 
+[agent tool] project_root = Path.cwd()
+[agent tool] sandbox = Path(tempfile.mkdtemp(prefix=\"kc-issue-784-live-head-\"))
+[agent tool] repo = sandbox / \"demo-repo\"
+[agent tool] repo.mkdir()
+[agent tool] db_path = sandbox / \"history.sqlite\"
+[agent tool] config_path = sandbox / \"config.toml\"
+[agent tool] 
+[agent tool] def git(*args):
+[agent tool]     return subprocess.run([\"git\", \"-C\", str(repo), *args], check=True, capture_output=True, text=True)
+[agent tool] 
+[agent tool] git(\"init\", \"--quiet\")
+[agent tool] (repo / \".kedacode.toml\").write_text('[agent_runner.repository]\\nid = \"keda\"\\nenabled = true\\n', encoding=\"utf-8\")
+[agent tool] (repo / \"seed.txt\").write_text(\"initial\\n\", encoding=\"utf-8\")
+[agent tool] git(\"add\", \".kedacode.toml\", \"seed.txt\")
+[agent tool] git(\"-c\", \"user.name=Verifier\", \"-c\", \"user.email=verifier@example.invalid\", \"commit\", \"-m\", \"initial\")
+[agent tool] original_head = git(\"rev-parse\", \"HEAD\").stdout.strip()
+[agent tool] config_path.write_text(
+[agent tool]     \"[agent_runner.console]\\n\"
+[agent tool]     f\"history_db_path = {json.dumps(str(db_path))}\\n\"
+[agent tool]     \"[agent_runner.repositories.keda]\\n\"
+[agent tool]     f\"path = {json.dumps(str(repo))}\\nenabled = true\\n\",
+[agent tool]     encoding=\"utf-8\",
+[agent tool] )
+[agent tool] os.environ[\"KEDACODE_CONFIG\"] = str(config_path)
+[agent tool] store = SqliteWorkflowRunStore(db_path)
+[agent tool] definition = WorkflowDefinition(
+[agent tool]     id=\"delivery\", revision=\"demo-r1\", trigger=\"issue\",
+[agent tool]     nodes=(WorkflowNode(id=\"implement\", name=\"implement\", kind=WorkflowNodeKind.TOOL, capability=\"runner.implement\"),),
+[agent tool] )
+[agent tool] stamp = datetime(2026, 12, 27, tzinfo=timezone.utc).isoformat()
+[agent tool] run = WorkflowRun(
+[agent tool]     run_id=\"implement-failed\", repository_id=\"keda\", issue_number=785,
+[agent tool]     workflow_id=\"delivery\", selection_source=\"builtin_default\", revision=definition.revision,
+[agent tool]     definition_digest=workflow_definition_digest(definition), frozen_definition=definition,
+[agent tool]     state=WorkflowRunState.FAILED, trigger_inputs={\"issue_number\": 785},
+[agent tool]     created_at=stamp, updated_at=stamp, current_commit=original_head,
+[agent tool] )
+[agent tool] execution = WorkflowNodeExecution(
+[agent tool]     execution_id=\"implement-failed-exec\", run_id=run.run_id, node_id=\"implement\",
+[agent tool]     activation_index=1, state=WorkflowNodeState.FAILED, input_fingerprint=\"implementation-input\",
+[agent tool]     result=\"failed\", created_at=stamp, updated_at=stamp,
+[agent tool] )
+[agent tool] store.create_run(run, [execution])
+[agent tool] 
+[agent tool] def diagnose():
+[agent tool]     result = subprocess.run(
+[agent tool]         [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", \"--issue\", \"785\", \"--dry-run\", \"--json\"],
+[agent tool]         cwd=project_root, env=os.environ.copy(), capture_output=True, text=True,
+[agent tool]         encoding=\"utf-8\", timeout=45, check=False,
+[agent tool]     )
+[agent tool]     return result.returncode, json.loads(result.stdout)
+[agent tool] 
+[agent tool] before_exit, before = diagnose()
+[agent tool] (repo / \"seed.txt\").write_text(\"new branch commit after preview\\n\", encoding=\"utf-8\")
+[agent tool] git(\"add\", \"seed.txt\")
+[agent tool] git(\"-c\", \"user.name=Verifier\", \"-c\", \"user.email=verifier@example.invalid\", \"commit\", \"-m\", \"new branch commit\")
+[agent tool] new_head = git(\"rev-parse\", \"HEAD\").stdout.strip()
+[agent tool] after_exit, after = diagnose()
+[agent tool] print(json.dumps({
+[agent tool]     \"before_exit\": before_exit,
+[agent tool]     \"after_exit\": after_exit,
+[agent tool]     \"git_head_before\": original_head,
+[agent tool]     \"git_head_after\": new_head,
+[agent tool]     \"before_plan_id\": before.get(\"plan_id\"),
+[agent tool]     \"after_plan_id\": after.get(\"plan_id\"),
+[agent tool]     \"before_reported_commit\": before.get(\"current_commit\"),
+[agent tool]     \"after_reported_commit\": after.get(\"current_commit\"),
+[agent tool]     \"action\": after.get(\"action\"),
+[agent tool]     \"sandbox\": str(sandbox),
+[agent tool] }, ensure_ascii=False))
+[agent tool] PY"
+
+[agent tool] command: /bin/zsh -lc "rg -n 'id=\"(evidence|verify|verification|check|implement)\"|\"evidence\".*node|delivery.*evidence|runner\\.evidence' src/backend/core src/backend/engines tests | head -n 180 && rg -n \"active_coordination_heartbeat\\(|无法建立恢复认领\" src/backend/core/use_cases/issue_recovery.py"
+
+[agent tool] command execution: /bin/zsh -lc "rg -n 'id=\"(evidence|verify|verification|check|implement)\"|\"evidence\".*node|delivery.*evidence|runner\\.evidence' src/backend/core src/backend/engines tests | head -n 180 && rg -n \"active_coordination_heartbeat\\(|无法建立恢复认领\" src/backend/core/use_cases/issue_recovery.py"
+
+[agent tool] command: /bin/zsh -lc "sed -n '1,120p' src/backend/engines/agent_runner/templates/workflows/commit-stages.json && rg -n 'commit-stages|delivery.*template|_default.*workflow|workflow_id.*delivery|id.: .delivery' src/backend"
+
+[agent tool] command execution: /bin/zsh -lc "sed -n '1,120p' src/backend/engines/agent_runner/templates/workflows/commit-stages.json && rg -n 'commit-stages|delivery.*template|_default.*workflow|workflow_id.*delivery|id.: .delivery' src/backend"
+
+[agent tool] command: /bin/zsh -lc "sed -n '1,240p' src/backend/engines/agent_runner/templates/workflows/delivery.json && sed -n '1,210p' src/backend/engines/agent_runner/templates/workflows/delivery-stages.json && sed -n '140,250p' src/backend/core/use_cases/delivery_continuation.py && sed -n '280,390p' src/backend/core/use_cases/run_agent_repositories_once.py"
+
+[agent tool] command execution: /bin/zsh -lc "sed -n '1,240p' src/backend/engines/agent_runner/templates/workflows/delivery.json && sed -n '1,210p' src/backend/engines/agent_runner/templates/workflows/delivery-stages.json && sed -n '140,250p' src/backend/core/use_cases/delivery_continuation.py && sed -n '280,390p' src/backend/core/use_cases/run_agent_repositories_once.py"
+
+[agent tool] command: /bin/zsh -lc "uv run python - <<'PY'
+[agent tool] import json
+[agent tool] import os
+[agent tool] import subprocess
+[agent tool] import tempfile
+[agent tool] from datetime import datetime, timezone, timedelta
+[agent tool] from pathlib import Path
+[agent tool] 
+[agent tool] from backend.core.shared.models.workflow import (
+[agent tool]     WorkflowDefinition, WorkflowNodeExecution, WorkflowNodeState,
+[agent tool]     WorkflowRun, WorkflowRunState, workflow_definition_digest,
+[agent tool] )
+[agent tool] from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+[agent tool] 
+[agent tool] project_root = Path.cwd()
+[agent tool] sandbox = Path(tempfile.mkdtemp(prefix=\"kc-issue-784-parent-child-\"))
+[agent tool] db_path = sandbox / \"history.sqlite\"
+[agent tool] config_path = sandbox / \"config.toml\"
+[agent tool] config_path.write_text(
+[agent tool]     \"[agent_runner.console]\\n\"
+[agent tool]     f\"history_db_path = {json.dumps(str(db_path))}\\n\"
+[agent tool]     \"[agent_runner.repositories.keda]\\n\"
+[agent tool]     f\"path = {json.dumps(str(project_root))}\\nenabled = true\\n\",
+[agent tool]     encoding=\"utf-8\",
+[agent tool] )
+[agent tool] os.environ[\"KEDACODE_CONFIG\"] = str(config_path)
+[agent tool] store = SqliteWorkflowRunStore(db_path)
+[agent tool] template_root = project_root / \"src/backend/engines/agent_runner/templates/workflows\"
+[agent tool] delivery = WorkflowDefinition.model_validate(
+[agent tool]     json.loads((template_root / \"delivery.json\").read_text(encoding=\"utf-8\"))
+[agent tool] )
+[agent tool] commit_stages = WorkflowDefinition.model_validate(
+[agent tool]     json.loads((template_root / \"commit-stages.json\").read_text(encoding=\"utf-8\"))
+[agent tool] )
+[agent tool] time_anchor = datetime(2026, 12, 27, tzinfo=timezone.utc)
+[agent tool] parent_time = time_anchor.isoformat()
+[agent tool] child_time = (time_anchor + timedelta(seconds=1)).isoformat()
+[agent tool] 
+[agent tool] parent = WorkflowRun(
+[agent tool]     run_id=\"real-delivery-root\", repository_id=\"keda\", issue_number=784,
+[agent tool]     workflow_id=\"delivery\", selection_source=\"builtin_default\",
+[agent tool]     revision=delivery.revision, definition_digest=workflow_definition_digest(delivery),
+[agent tool]     frozen_definition=delivery, state=WorkflowRunState.FAILED,
+[agent tool]     trigger_inputs={\"issue_number\": 784}, created_at=parent_time, updated_at=parent_time,
+[agent tool]     current_commit=\"same-commit\",
+[agent tool] )
+[agent tool] parent_step = WorkflowNodeExecution(
+[agent tool]     execution_id=\"real-delivery-implement\", run_id=parent.run_id, node_id=\"implement\",
+[agent tool]     activation_index=1, state=WorkflowNodeState.FAILED, input_fingerprint=\"root-implement\",
+[agent tool]     inputs={\"issue_number\": 784}, outputs={\"child_run_id\": \"real-commit-stages\"},
+[agent tool]     result=\"failed\", created_at=parent_time, updated_at=parent_time,
+[agent tool] )
+[agent tool] store.create_run(parent, [parent_step])
+[agent tool] 
+[agent tool] child = WorkflowRun(
+[agent tool]     run_id=\"real-commit-stages\", repository_id=\"keda\", issue_number=None,
+[agent tool]     workflow_id=\"commit-stages\", selection_source=\"builtin_default\",
+[agent tool]     revision=commit_stages.revision, definition_digest=workflow_definition_digest(commit_stages),
+[agent tool]     frozen_definition=commit_stages, state=WorkflowRunState.FAILED,
+[agent tool]     trigger_inputs={
+[agent tool]         \"issue_number\": 784, \"parent_run_id\": parent.run_id,
+[agent tool]         \"parent_execution_id\": parent_step.execution_id, \"worktree\": str(project_root),
+[agent tool]     },
+[agent tool]     created_at=child_time, updated_at=child_time, current_commit=\"same-commit\",
+[agent tool] )
+[agent tool] child_steps = [
+[agent tool]     WorkflowNodeExecution(
+[agent tool]         execution_id=\"real-commit-check\", run_id=child.run_id, node_id=\"check\",
+[agent tool]         activation_index=1, state=WorkflowNodeState.SUCCEEDED, input_fingerprint=\"check-input\",
+[agent tool]         result=\"passed\", created_at=child_time, updated_at=child_time,
+[agent tool]     ),
+[agent tool]     WorkflowNodeExecution(
+[agent tool]         execution_id=\"real-commit-evidence\", run_id=child.run_id, node_id=\"evidence\",
+[agent tool]         activation_index=2, state=WorkflowNodeState.FAILED, input_fingerprint=\"evidence-input\",
+[agent tool]         result=\"failed\", created_at=child_time, updated_at=child_time,
+[agent tool]     ),
+[agent tool] ]
+[agent tool] store.create_run(child, child_steps)
+[agent tool] 
+[agent tool] result = subprocess.run(
+[agent tool]     [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", \"--issue\", \"784\", \"--diagnose\", \"--json\"],
+[agent tool]     cwd=project_root, env=os.environ.copy(), capture_output=True, text=True,
+[agent tool]     encoding=\"utf-8\", timeout=45, check=False,
+[agent tool] )
+[agent tool] payload = json.loads(result.stdout)
+[agent tool] print(json.dumps({
+[agent tool]     \"exit\": result.returncode,
+[agent tool]     \"actual_root_and_child\": {
+[agent tool]         \"root_workflow\": parent.workflow_id,
+[agent tool]         \"root_failed_node\": parent_step.node_id,
+[agent tool]         \"child_workflow\": child.workflow_id,
+[agent tool]         \"child_completed_node\": \"check\",
+[agent tool]         \"child_failed_node\": \"evidence\",
+[agent tool]     },
+[agent tool]     \"diagnosis\": payload,
+[agent tool]     \"sandbox\": str(sandbox),
+[agent tool] }, ensure_ascii=False))
+[agent tool] PY"
+
+[agent tool] command execution: /bin/zsh -lc "uv run python - <<'PY'
+[agent tool] import json
+[agent tool] import os
+[agent tool] import subprocess
+[agent tool] import tempfile
+[agent tool] from datetime import datetime, timezone, timedelta
+[agent tool] from pathlib import Path
+[agent tool] 
+[agent tool] from backend.core.shared.models.workflow import (
+[agent tool]     WorkflowDefinition, WorkflowNodeExecution, WorkflowNodeState,
+[agent tool]     WorkflowRun, WorkflowRunState, workflow_definition_digest,
+[agent tool] )
+[agent tool] from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+[agent tool] 
+[agent tool] project_root = Path.cwd()
+[agent tool] sandbox = Path(tempfile.mkdtemp(prefix=\"kc-issue-784-parent-child-\"))
+[agent tool] db_path = sandbox / \"history.sqlite\"
+[agent tool] config_path = sandbox / \"config.toml\"
+[agent tool] config_path.write_text(
+[agent tool]     \"[agent_runner.console]\\n\"
+[agent tool]     f\"history_db_path = {json.dumps(str(db_path))}\\n\"
+[agent tool]     \"[agent_runner.repositories.keda]\\n\"
+[agent tool]     f\"path = {json.dumps(str(project_root))}\\nenabled = true\\n\",
+[agent tool]     encoding=\"utf-8\",
+[agent tool] )
+[agent tool] os.environ[\"KEDACODE_CONFIG\"] = str(config_path)
+[agent tool] store = SqliteWorkflowRunStore(db_path)
+[agent tool] template_root = project_root / \"src/backend/engines/agent_runner/templates/workflows\"
+[agent tool] delivery = WorkflowDefinition.model_validate(
+[agent tool]     json.loads((template_root / \"delivery.json\").read_text(encoding=\"utf-8\"))
+[agent tool] )
+[agent tool] commit_stages = WorkflowDefinition.model_validate(
+[agent tool]     json.loads((template_root / \"commit-stages.json\").read_text(encoding=\"utf-8\"))
+[agent tool] )
+[agent tool] time_anchor = datetime(2026, 12, 27, tzinfo=timezone.utc)
+[agent tool] parent_time = time_anchor.isoformat()
+[agent tool] child_time = (time_anchor + timedelta(seconds=1)).isoformat()
+[agent tool] 
+[agent tool] parent = WorkflowRun(
+[agent tool]     run_id=\"real-delivery-root\", repository_id=\"keda\", issue_number=784,
+[agent tool]     workflow_id=\"delivery\", selection_source=\"builtin_default\",
+[agent tool]     revision=delivery.revision, definition_digest=workflow_definition_digest(delivery),
+[agent tool]     frozen_definition=delivery, state=WorkflowRunState.FAILED,
+[agent tool]     trigger_inputs={\"issue_number\": 784}, created_at=parent_time, updated_at=parent_time,
+[agent tool]     current_commit=\"same-commit\",
+[agent tool] )
+[agent tool] parent_step = WorkflowNodeExecution(
+[agent tool]     execution_id=\"real-delivery-implement\", run_id=parent.run_id, node_id=\"implement\",
+[agent tool]     activation_index=1, state=WorkflowNodeState.FAILED, input_fingerprint=\"root-implement\",
+[agent tool]     inputs={\"issue_number\": 784}, outputs={\"child_run_id\": \"real-commit-stages\"},
+[agent tool]     result=\"failed\", created_at=parent_time, updated_at=parent_time,
+[agent tool] )
+[agent tool] store.create_run(parent, [parent_step])
+[agent tool] 
+[agent tool] child = WorkflowRun(
+[agent tool]     run_id=\"real-commit-stages\", repository_id=\"keda\", issue_number=None,
+[agent tool]     workflow_id=\"commit-stages\", selection_source=\"builtin_default\",
+[agent tool]     revision=commit_stages.revision, definition_digest=workflow_definition_digest(commit_stages),
+[agent tool]     frozen_definition=commit_stages, state=WorkflowRunState.FAILED,
+[agent tool]     trigger_inputs={
+[agent tool]         \"issue_number\": 784, \"parent_run_id\": parent.run_id,
+[agent tool]         \"parent_execution_id\": parent_step.execution_id, \"worktree\": str(project_root),
+[agent tool]     },
+[agent tool]     created_at=child_time, updated_at=child_time, current_commit=\"same-commit\",
+[agent tool] )
+[agent tool] child_steps = [
+[agent tool]     WorkflowNodeExecution(
+[agent tool]         execution_id=\"real-commit-check\", run_id=child.run_id, node_id=\"check\",
+[agent tool]         activation_index=1, state=WorkflowNodeState.SUCCEEDED, input_fingerprint=\"check-input\",
+[agent tool]         result=\"passed\", created_at=child_time, updated_at=child_time,
+[agent tool]     ),
+[agent tool]     WorkflowNodeExecution(
+[agent tool]         execution_id=\"real-commit-evidence\", run_id=child.run_id, node_id=\"evidence\",
+[agent tool]         activation_index=2, state=WorkflowNodeState.FAILED, input_fingerprint=\"evidence-input\",
+[agent tool]         result=\"failed\", created_at=child_time, updated_at=child_time,
+[agent tool]     ),
+[agent tool] ]
+[agent tool] store.create_run(child, child_steps)
+[agent tool] 
+[agent tool] result = subprocess.run(
+[agent tool]     [\"uv\", \"run\", \"kc\", \"recover\", \"--repo-id\", \"keda\", \"--issue\", \"784\", \"--diagnose\", \"--json\"],
+[agent tool]     cwd=project_root, env=os.environ.copy(), capture_output=True, text=True,
+[agent tool]     encoding=\"utf-8\", timeout=45, check=False,
+[agent tool] )
+[agent tool] payload = json.loads(result.stdout)
+[agent tool] print(json.dumps({
+[agent tool]     \"exit\": result.returncode,
+[agent tool]     \"actual_root_and_child\": {
+[agent tool]         \"root_workflow\": parent.workflow_id,
+[agent tool]         \"root_failed_node\": parent_step.node_id,
+[agent tool]         \"child_workflow\": child.workflow_id,
+[agent tool]         \"child_completed_node\": \"check\",
+[agent tool]         \"child_failed_node\": \"evidence\",
+[agent tool]     },
+[agent tool]     \"diagnosis\": payload,
+[agent tool]     \"sandbox\": str(sandbox),
+[agent tool] }, ensure_ascii=False))
+[agent tool] PY"
+
+[agent tool] command: /bin/zsh -lc "nl -ba src/backend/infrastructure/persistence/console_store_workflows.py | sed -n '292,318p' && nl -ba src/backend/core/use_cases/delivery_continuation.py | sed -n '196,240p' && nl -ba src/backend/core/use_cases/issue_recovery.py | sed -n '410,428p' && git status --short"
+
+[agent tool] command execution: /bin/zsh -lc "nl -ba src/backend/infrastructure/persistence/console_store_workflows.py | sed -n '292,318p' && nl -ba src/backend/core/use_cases/delivery_continuation.py | sed -n '196,240p' && nl -ba src/backend/core/use_cases/issue_recovery.py | sed -n '410,428p' && git status --short"
+## Verdict: RED
+
+真实 CLI 无法从取证失败步骤接续：生产形态的父子运行记录中，诊断只返回父级 `implement` 失败，确认计划则以退出码 4 拒绝。
+
+**独立观察**
+
+- 我运行了 `uv run kc recover --issue 42 --diagnose --json`，得到“未找到持久化工作流记录”。随后在临时仓库和独立 SQLite 中，用仓库自带的 `delivery.json`、`commit-stages.json` 与实际 SQLite 存储建立父子记录：子流程的检查已通过、取证失败。真实 `kc recover --diagnose` 只显示父级 `implement` 失败、`action=repair_code`，没有显示子级 `evidence`。原因是计划只读取 `latest_issue_workflow()`；该查询不选取 `commit-stages` 子运行。[计划构建逻辑](</Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-784/src/backend/core/use_cases/issue_recovery.py:68>) [运行查询](</Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-784/src/backend/infrastructure/persistence/console_store_workflows.py:297>) 这不符合只接续取证、保留已通过检查的验收要求。
+- 对直接记录为 `delivery.evidence` 失败的隔离样本，`--dry-run` 返回 `request_human`；使用返回的 `plan_id` 调用 `--apply-plan` 得到权限拒绝、退出码 4，取证没有启动。[应用动作限制](</Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-784/src/backend/api/cli_parsed_commands/runner.py:874>)
+- 负向控制中，预览后更改取证输入指纹，再申请旧计划，CLI 以退出码 5 冲突拒绝；更新持久化运行的提交版本后，旧计划也被拒绝。但我另在临时 Git 仓库实际创建了新提交，存储记录保持不变：分支 HEAD 已变化，CLI 仍返回相同 `plan_id` 和旧 `current_commit`。因此它没有发现验收场景里的“分支出现新提交”。此外 `remaining_budget` 被固定输出为 `unknown`，失败监督运行仍被标为 `resume_supervision`。[计划字段与动作判定](</Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-784/src/backend/core/use_cases/issue_recovery.py:104>)
+- 我检查了三份 `rv-*.md`、验证计划和证据报告；它们也记录了 rv-1/2/3 的端到端验证未完成。rv-3 的认领转移与远端评论丢回执控制未运行：当前没有隔离远端环境，我没有向真实 GitHub 写入。目录中没有演示视频或其他非文本证据。
+
+无记录诊断、参数互斥和旧计划冲突均能通过真实 CLI 观察；这些结果不能证明核心接续行为成立。工作树未改动。
+
+<!-- kc:verifier-verdict risk=red -->
