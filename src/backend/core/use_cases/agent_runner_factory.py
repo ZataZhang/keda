@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from backend.core.shared.interfaces.workflow import IWorkflowRunStore
+from types import SimpleNamespace
 
-from backend.core.shared.models.workflow import WorkflowCapability
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore
+from backend.core.shared.models.workflow import WorkflowCapability, WorkflowNode
 from backend.core.use_cases.workflow_control import WorkflowControlService
 from backend.core.use_cases.workflow_definitions import WorkflowDefinitionService
 from backend.core.use_cases.workflow_execution import (
@@ -78,7 +79,12 @@ from backend.engines.agent_runner.workflow_capability_executors import (
     WorkflowRuntimeContext,
     create_workflow_capability_executors,
 )
-from backend.engines.agent_runner.workflow_goal import WorkflowGoalControlAdapter
+from backend.engines.agent_runner.workflow_goal import (
+    GoalCapabilityRequest,
+    WorkflowGoalControlAdapter,
+    select_goal_driver,
+)
+from backend.engines.agent_runner.workflow_local_capabilities import standalone_agent_config
 from backend.infrastructure import agent_usage_rules
 from backend.infrastructure.agent_session_content import (
     SessionWindow,
@@ -110,6 +116,39 @@ def create_workflow_definition_service() -> WorkflowDefinitionService:
         repository=JsonWorkflowDefinitionRepository(),
         capabilities=workflow_capability_catalog(),
     )
+
+
+def preview_workflow_goal(
+    runtime: WorkflowRuntimeContext,
+    node: WorkflowNode,
+    requested_strategy: str,
+) -> dict[str, object]:
+    """按独立自定义节点的真实配置预览 Goal 驱动。
+
+    Args:
+        runtime: 当前注册仓库的配置和真实进程端口。
+        node: 待保存的 Agent 节点。
+        requested_strategy: 用户选择的 auto、native 或 managed。
+
+    Returns:
+        实际 Agent 配置、驱动选择和逐项能力限制。
+    """
+    current_config = runtime.config.for_next_agent_stage()
+    effective_config = standalone_agent_config(
+        SimpleNamespace(node=node, inputs={}), current_config
+    )
+    candidates = ("native", "managed") if requested_strategy == "auto" else (requested_strategy,)
+    selection = select_goal_driver(
+        GoalCapabilityRequest(
+            effective=effective_config,
+            config=current_config,
+            repository_root=runtime.repository_root,
+            process_runner=runtime.process_runner,
+            requested_strategy=requested_strategy,
+            candidate_drivers=candidates,
+        )
+    )
+    return {**selection.as_dict(), "effective_agent_config": effective_config}
 
 
 def create_workflow_execution_service(
@@ -189,6 +228,7 @@ __all__ = [
     "open_read_only_console_store",
     "create_runner_recovery_store",
     "create_workflow_definition_service",
+    "preview_workflow_goal",
     "DELIVERY_STEP_NAMES",
     "load_delivery_steps",
     "create_workflow_execution_service",

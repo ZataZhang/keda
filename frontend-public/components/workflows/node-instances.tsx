@@ -105,6 +105,10 @@ export function NodeInstances({
                 <span className="col-span-full text-muted-foreground @[36rem]:col-span-1 @[36rem]:text-right">
                   重试 {node.retry_budget} 次 ·{" "}
                   {node.budget_seconds == null ? "未指定超时" : node.budget_seconds + "s"}
+                  {node.capability === "agent.lifecycle" &&
+                    ` · ${node.parameters?.goal ? `Goal ${String((node.parameters.goal as { strategy?: string }).strategy ?? "auto")}` : "单次"}`}
+                  {definition.loops?.some((loop) => loop.members.includes(node.id)) &&
+                    ` · Loop ${definition.loops.find((loop) => loop.members.includes(node.id))?.id}`}
                 </span>
               </div>
             ))}

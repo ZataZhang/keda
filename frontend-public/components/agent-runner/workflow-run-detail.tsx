@@ -7,12 +7,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { fetchWorkflowRunDetail, fetchWorkflowRuns } from "@/lib/api/workflows"
 import type { WorkflowRunDetail, WorkflowRunSummary } from "@/lib/api/types"
+import { GoalExecutionSummary, WorkflowRunControls, redactWorkflowValue } from "@/components/workflows/workflow-goal-monitor"
 
 /**
- * 展示 kc run --workflow --json 返回的持久运行与节点调用记录。
+ * 展示 kc run --workflow --json 返回的持久运行、节点调用与精确控制回执。
  *
  * @param props - 当前仓库视角。
- * @returns 可用运行 ID 查询的只读运行详情卡片。
+ * @returns 可用运行 ID 查询的运行详情卡片。
  */
 export function WorkflowRunDetailPanel({ repoId }: { repoId?: string }) {
   const [runId, setRunId] = useState("")
@@ -171,9 +172,11 @@ function formatLocalTime(timestamp: string | null): string {
 export function WorkflowExecutions({
   runDetail,
   selectedId,
+  onChanged,
 }: {
   runDetail: WorkflowRunDetail
   selectedId?: string
+  onChanged?: () => void
 }) {
   return (
     <ol className="space-y-2">
@@ -196,11 +199,12 @@ export function WorkflowExecutions({
                 <span className="rounded bg-muted px-2 py-0.5">{execution.state}</span>
               </div>
               <p className="mt-1 text-xs text-muted-foreground">结果：{execution.result ?? "待执行"}</p>
+              <GoalExecutionSummary runDetail={runDetail} execution={execution} />
               {selectedId && (
                 <details className="mt-2 text-xs">
                   <summary className="cursor-pointer">节点输入</summary>
                   <pre className="overflow-x-auto rounded bg-muted p-2">
-                    {JSON.stringify(execution.inputs, null, 2)}
+                    {JSON.stringify(redactWorkflowValue(execution.inputs), null, 2)}
                   </pre>
                 </details>
               )}
@@ -208,7 +212,7 @@ export function WorkflowExecutions({
                 <details className="mt-2 text-xs">
                   <summary className="cursor-pointer">节点输出与产物</summary>
                   <pre className="mt-1 overflow-x-auto rounded bg-muted p-2">
-                    {JSON.stringify(execution.outputs, null, 2)}
+                    {JSON.stringify(redactWorkflowValue(execution.outputs), null, 2)}
                   </pre>
                 </details>
               ) : null}
@@ -216,7 +220,7 @@ export function WorkflowExecutions({
                 <details className="mt-2 text-xs">
                   <summary className="cursor-pointer">等待或核对位置</summary>
                   <pre className="mt-1 overflow-x-auto rounded bg-muted p-2">
-                    {JSON.stringify(execution.checkpoint, null, 2)}
+                    {JSON.stringify(redactWorkflowValue(execution.checkpoint), null, 2)}
                   </pre>
                   <p>下次检查：{formatLocalTime(execution.resume_after)}</p>
                   <p>截止时间：{formatLocalTime(execution.deadline)}</p>
@@ -232,7 +236,7 @@ export function WorkflowExecutions({
                     <details className="mt-1">
                       <summary className="cursor-pointer">有效 Agent 配置</summary>
                       <pre className="mt-1 overflow-x-auto rounded bg-muted p-2">
-                        {JSON.stringify(attempt.effective_agent_config, null, 2)}
+                        {JSON.stringify(redactWorkflowValue(attempt.effective_agent_config), null, 2)}
                       </pre>
                     </details>
                   ) : null}
@@ -241,6 +245,7 @@ export function WorkflowExecutions({
                   ) : null}
                 </div>
               ))}
+              <WorkflowRunControls runDetail={runDetail} execution={execution} onChanged={onChanged} />
             </li>
           )
         })}

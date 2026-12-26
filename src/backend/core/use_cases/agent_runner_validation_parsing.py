@@ -202,7 +202,7 @@ def extract_realistic_validation_items(markdown_text: str) -> list[str]:
     checklist_items: list[str] = []
     for section_line in section_lines:
         stripped_line = section_line.strip()
-        if stripped_line.startswith("- ["):
+        if re.match(r"^- \[[ xX]\]", stripped_line):
             checklist_items.append(re.sub(r"^- \[[ xX]\]", "- [ ]", stripped_line))
     return checklist_items
 

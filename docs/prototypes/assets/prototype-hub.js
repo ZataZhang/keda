@@ -24,12 +24,12 @@
       preview: './runner-watchboard/assets/overview.png', entry: './runner-watchboard/index.html', source: './runner-watchboard/prototype.md', provenance: ['./runner-watchboard/assets/overview.source.md'], relationships: [],
     },
     {
-      id: 'configurable-workflows', title: 'CLI 可配置节点与可恢复工作流', project: 'keda', module: 'Console / 工作流',
-      system: 'Keda Console', form: 'code-native', version: 'v1.2', updatedAt: '2026-11-26', availability: 'available', validationLevel: 'component preview',
-      primaryFlow: '查看 CLI 管理的完整现有节点、只读配置以及监控等待与恢复位置。',
-      description: '基于真实生命周期设置页的 DOM、构建样式和初始流程图。保留 AppSidebar、页面标题、范围和页签，在矩阵中增加 CLI 定义查看及节点抽屉。扩展状态使用示例数据。',
-      preview: './configurable-workflows/assets/overview.png', entry: './configurable-workflows/index.html', source: './configurable-workflows/prototype.md',
-      provenance: ['./configurable-workflows/assets/overview.source.md', './configurable-workflows/assets/delivered.source.md', './configurable-workflows/assets/unknown.source.md', './configurable-workflows/assets/discussion.source.md', './configurable-workflows/assets/monitor.source.md', './assets/console-page-shell.source.md', './configurable-workflows/assets/actual-page-desktop.source.md'],
+      id: 'configurable-workflows', title: '可配置工作流与 Agent Goal', project: 'keda', module: 'Console / 工作流',
+      system: 'Keda Console', form: 'code-native', version: 'v1.4', updatedAt: '2026-12-26', availability: 'available', validationLevel: 'interactive prototype',
+      primaryFlow: '配置 Agent 目标与执行上限，检查续传、人工暂停和交付结果。',
+      description: '复用 Console 外壳。切换原生和托管模式，查看目标检查与停止原因。全部为模拟数据，Dock 可切回旧版流程。',
+      preview: './configurable-workflows/assets/goal.png', entry: './configurable-workflows/index.html#goal', source: './configurable-workflows/prototype.md',
+      provenance: ['./configurable-workflows/assets/goal.source.md', './configurable-workflows/assets/goal-run.source.md', './configurable-workflows/assets/goal-success.source.md', './configurable-workflows/assets/goal-unknown.source.md', './configurable-workflows/assets/goal-limit.source.md', './configurable-workflows/assets/goal-native.source.md', './configurable-workflows/assets/goal-conflict.source.md', './configurable-workflows/assets/goal-pending.source.md', './configurable-workflows/assets/goal-fork.source.md', './configurable-workflows/assets/goal-loop.source.md', './configurable-workflows/assets/overview.source.md', './configurable-workflows/assets/delivered.source.md', './configurable-workflows/assets/unknown.source.md', './configurable-workflows/assets/discussion.source.md', './configurable-workflows/assets/monitor.source.md', './assets/console-page-shell.source.md', './configurable-workflows/assets/actual-page-desktop.source.md'],
       relationships: [{ id: 'lifecycle-agent-matrix', label: '查看当前生命周期与预设设置原型' }],
     },
     {
