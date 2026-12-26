@@ -1,17 +1,13 @@
 # rv-3 · 预览后接管与评论回执不明
 
-**状态：验证阻塞。** 隔离配置中的 `demo` 仓库不存在；未写入真实 GitHub Issue、评论或认领。
+**状态：验证阻塞。** 当前只运行了既有 live-claim 单元测试；未通过 `kc recover` 真实入口模拟预览后接管，也未运行评论保存后丢回执的隔离 forge 场景。
 
-命令：`KEDACODE_CONFIG=/tmp/keda-issue784-empty-config.toml uv run kc recover --repo-id demo --issue 42 --diagnose --json`
+已执行命令：
 
-```json
-{
-  "error": "not_found",
-  "message": "Repository 'demo' not found in config.",
-  "suggestion": "kc registry list",
-  "retryable": false,
-  "exit_code": 3
-}
+```bash
+uv run pytest --no-testmon -q tests/test_delivery_continuation.py::test_live_claim_blocks_recovery
 ```
 
-负例要求预览后转移认领再确认旧计划，并在第二个场景让远端接受评论后丢弃回执。由于无隔离远端和受控响应边界，两项负例均未执行；没有评论 ID、派发次数或新进程回读证明零重复写入。rv-3 尚无绿态证据。
+结果：`1 passed`，原始输出见 `rv-3-live-claim-test.txt`。它证明既有续跑路径会挡住活跃认领，但不证明确认计划时会重新核验接管状态，也不证明未知远端评论结果会对账而不重发。
+
+负向控制尚未执行。完整复验需要隔离 forge、独立 HOME/SQLite 和真实 `kc recover` CLI：先转移认领再应用旧计划；另让评论落到 forge 后丢弃响应，使用新进程回读评论 ID、执行次数和认领记录。没有触碰真实 GitHub。

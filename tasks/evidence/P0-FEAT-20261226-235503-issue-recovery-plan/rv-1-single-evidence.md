@@ -7,10 +7,10 @@
 运行：
 
 ```bash
-uv run python tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/scripts/rv1_recovery_cli_probe.py
+uv run python tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/scripts/rv1_recovery_cli_probe.py --item 1
 ```
 
-脚本创建临时 Git worktree 和独立 SQLite，写入内置 `delivery` / `commit-stages` 冻结定义的父子运行后，通过 `uv run kc recover --repo-id keda --issue <N> --diagnose --json` 诊断。最初结果为 `action=resume_evidence`，可信进度为 `evidence`；子流程历史可见 `check=succeeded`、`prd=succeeded`、`evidence=failed`。证据 JSON 在 `repair-cli-probe.json`。
+脚本创建临时 Git worktree 和独立 SQLite，写入内置 `delivery` / `commit-stages` 冻结定义的父子运行后，通过真实 CLI 诊断。最初结果为 `action=resume_evidence`，可信进度为 `evidence`；子流程历史可见 `check=succeeded`、`prd=succeeded`、`evidence=failed`。CLI 回读保存在 `rv-1-cli-recovery-probe.json`。
 
 ## 负向控制
 

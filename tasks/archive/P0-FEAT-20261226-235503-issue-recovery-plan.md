@@ -346,12 +346,12 @@ No external validation required; repository evidence was sufficient.
 ### Final Reconciliation
 
 - Interpretation: 已新增诊断、预览和计划确认入口；失败节点只在现有发布、监督或实现恢复入口有明确路径时映射为候选动作。逐步复用、预算/新提交判定和安全批量执行尚未完成，未改变原验收要求。
-- Public behavior and contracts: Typer 与 argparse 已同步新增旗标，机器输出采用现有 JSON envelope；旧 `kc recover --issue` 保持原入口。专项验证通过情况见 `tests/test_cli_schema.py` 与 `tests/test_kedacode_operator_skill.py`。
+- Public behavior and contracts: Typer 与 argparse 已同步新增旗标，机器输出采用现有 JSON envelope；旧 `kc recover --issue` 保持原入口。专项恢复、CLI schema 与随包 skill 测试本轮实跑 96 passed。批量确认仍 fail-closed，因为现有接续会重排 Issue，尚无满足 safe-only 边界的步骤契约。
 - Related PRD status: 未引入服务或业务存储；复用现有 workflow store、恢复入口和锁。
-- Requirements and risks: 最新 `just test` 通过（121 passed）；专项恢复/CLI/skill pytest 通过（74 passed）；`just lint --full` 与 MkDocs build 通过。独立 verifier 尚未运行。PRD §7.6 三项要求的真实隔离夹具尚未执行，不能据此验收恢复次数、预算、新旧版本或交接竞态。
+- Requirements and risks: `uv run pytest --no-testmon -q` 对恢复/CLI/skill 专项实际运行 96 passed；`CI=1 just test` 的 lint 通过，增量选集判定跟踪改动为文档/证据而跳过 Python 测试；`uv run mkdocs build --strict` 成功。`kc evidence check` 复跑 manifest 命令 3/3 passed，但 rv-3 命令仅为活跃认领单测，完整 rv-3 oracle 仍未验证。独立 verifier 尚未运行。
 - Reconciled differences: `--all-failed` 目前只预览每个 Issue 的最新失败工作流；批量确认因没有可认证的安全步骤契约而拒绝派发。单项计划确认可调用既有恢复入口，但未实现失败取证步骤的专用续接。
-- Validation blocker: 当前 worktree 未配置 PRD 要求的隔离 demo 仓库、bare remote、独立 HOME/SQLite 与受控 GitHub/模型替身；真实生产或日常数据库/Issue 禁止用于制造失败和竞态。三个 RV 的负例及绿态证据均未产出，不能勾选任何 executor-owned 行。
-- Validation follow-up: runner 在提交后使用 §7.6 真实入口与受控替身逐项执行 rv-1、rv-2、rv-3，先采集 negative control 红态，再在修复树采集绿态；保存各自 `rv-1.md`、`rv-2.md`、`rv-3.md`、结构化 `evidence.json` 和 rv-1 主演示，随后由独立 verifier 检查最终 tree、执行轨迹与新进程回读。若夹具揭示产品缺陷，先修复并重采受影响项。
+- Validation blocker: rv-1/rv-2 的真实 CLI 隔离 SQLite/Git 负控已复跑，rv-3 仅有活跃认领单位测试；PRD 要求的双次真实计划确认、隔离 forge 接管后旧计划复查、评论写入后丢回执及新进程回读仍未执行。rv-1 主演示也尚未录制。真实生产或日常数据库/Issue 未用于制造失败和竞态，所有 executor-owned 验收项保持未勾选。
+- Validation follow-up: runner 在提交后用 §7.6 真实入口和隔离 forge 补齐 rv-1、rv-2、rv-3；每项先运行会使 oracle 变红的负控，再在最终修复树运行绿态。保存各自 `rv-1-*`、`rv-2-*`、`rv-3-*` 文件、结构化 `evidence.json` 和带中文字幕的 rv-1 主演示；由新进程回读预算、版本、草稿/评论 ID、认领及写入计数，再交独立 verifier 核对最终 tree。若受控夹具证明某条派发路径没有安全契约，先修复或保留为明确阻塞，不得将 fail-closed 拒绝记为功能完成。
 
 ## Change Log
 
@@ -372,3 +372,12 @@ No external validation required; repository evidence was sufficient.
 - Reason: 交付 Issue #784 的第一阶段入口，并保留未知写入与安全批量的 fail-closed 边界。
 - Impact: 增加 CLI 旗标及机器输出；同步随包操作指引。此记录不声称 §7.6 完成，恢复步骤粒度、预算与接管的真实验证仍阻塞。
 - Review: 实现侧记录；待独立 verifier 与需求方依据 §7.6 证据审阅。
+
+### 追加隔离复跑与证据边界核对
+
+- Type: validation
+- Before: rv-1/rv-2 的旧证据文件名与共享 Git 配置副作用未重新核对；rv-3 证据将未配置隔离远端作为唯一结果。
+- After: rv-1/rv-2 探针使用临时 HOME，Git 作者身份仅在隔离 commit 子进程环境中设置；分别重采真实 CLI 输出。rv-3 记录了活跃认领单测的局部结果，并明确其不能替代真实 CLI 接管与丢回执验证。结构化 manifest 按三项列出命令、文件、负控和未验证范围。
+- Reason: 修复证据可复现性和范围陈述，同时避免探针继续改写共享 `.git/config`。
+- Impact: 不改变产品安全边界；完整 §7.6 验收和独立 verifier 仍阻塞，所有 Acceptance Checklist 项保持未勾选。
+- Review: 实现侧记录；待 runner evidence gate 和独立 verifier。
