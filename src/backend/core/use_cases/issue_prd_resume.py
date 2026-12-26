@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote
@@ -34,6 +35,34 @@ def _is_local_file(path: Path) -> bool:
         and path.resolve() == path
         and path.stat().st_nlink == 1
         and path.stat().st_size > 0
+    )
+
+
+def _only_archived_links(path: str, commit: str, git_output: Callable[..., str]) -> bool:
+    """仅认可任务索引中从待办移到归档的已提交链接，拒绝正文、模式和目标异常。"""
+    if not re.fullmatch(r"tasks/[\w.-]+\.md", path):
+        return False
+    for revision in (commit, "HEAD"):
+        if not git_output("ls-tree", revision, "--", path).startswith("100644 blob "):
+            return False
+    published = git_output("show", f"{commit}:{path}")
+    current = git_output("show", f"HEAD:{path}")
+
+    def archived_link(match: re.Match[str]) -> str:
+        name = match.group(1)
+        archived = f"tasks/archive/{name}"
+        pending = f"tasks/pending/{name}"
+        if f"](archive/{name})" not in current:
+            return match.group()
+        if git_output("ls-tree", "HEAD", "--", pending):
+            return match.group()
+        if not git_output("ls-tree", "HEAD", "--", archived).startswith("100644 blob "):
+            return match.group()
+        return f"](archive/{name})"
+
+    return (
+        published != current
+        and re.sub(r"\]\(pending/([\w.-]+\.md)\)", archived_link, published) == current
     )
 
 
@@ -157,11 +186,17 @@ class PublishedMaterials:
                 return False
             if companions and git_output("diff", "--name-only", "HEAD", "--", *companions):
                 return False
+            if (
+                not published_plan
+                and companions
+                and all(_only_archived_links(path, commit, git_output) for path in companions)
+            ):
+                companions = []
             subject = git_output("show", "-s", "--format=%s", "HEAD").strip()
             if subject == wip_checkpoint_subject(issue.number):
                 if published_plan and plan.as_posix() not in companions:
                     return False
-            else:
+            elif companions or published_plan:
                 # Stack 只接受声明依赖的实际分支尖端，且合并结果必须逐文件等于上游。
                 dependency = parse_dependency_marker(issue.body)
                 identity = issue_workspace_identity(issue)

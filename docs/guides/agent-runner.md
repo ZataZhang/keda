@@ -1414,6 +1414,10 @@ CI 容器镜像预装浏览器运行时是后续工作；首版只保证本地 r
 - 复制是 best effort：单个文件失败（如悬空 symlink）只记日志，不会中断 agent run
 - 复制过来的文件保持 gitignored 状态，不会让 worktree 变脏，也不影响 `kc worktree cleanup` 的默认清理判定
 
+## 恢复时的材料与限流核对
+
+已绑定的原工作树如只改动任务索引中的归档链接，Runner 会逐项检查已提交的归档目标和原待办路径。正文、标题或未提交附件发生变化时仍须核实。失败标签写入遭 GitHub 限流时，Runner 保存本地恢复记录并显示延后，不连续补发失败评论。扫描完成信号在本次线程退出任务列表之后发出。
+
 ## worktree 中的前端依赖（node_modules）
 
 同理，gitignored 的 `node_modules` 也不会被 `git worktree add` 物化，否则 worktree 里跑 `vite` 等构建会报 `vite: command not found`。runner 在补齐 env 文件之后，会对 worktree（而非主仓库）中所有含 `package.json` 的前端项目，以及仅由 `pnpm-workspace.yaml` 定义的 workspace 根，做**可恢复的准备 + 诊断**：安全时先复用，无法复用再尝试安装，装不动就把证据交给 Agent，绝不因此把 Issue 判为失败。
@@ -1422,7 +1426,7 @@ CI 容器镜像预装浏览器运行时是后续工作；首版只保证本地 r
    - 单一锁文件：按锁文件选择 `pnpm install` / `npm ci` / `yarn install` / `bun install`（均带 `--ignore-scripts`）。
    - workspace 成员：若目录被某个 workspace 根的成员 pattern 覆盖，跳过本地安装（根安装会覆盖它），只记录证据。
    - 冲突：多个锁文件指向不同包管理器、`packageManager` 与锁文件不一致，或 `pnpm-workspace.yaml` 与 npm/yarn/bun 证据冲突时**不静默选定**，只记 `manager_conflict` 并保留全部证据；冲突成员不会被当作已由根安装覆盖。
-2. **优先复用主检出依赖**：仅当两棵树的项目及 workspace 成员 `package.json` 集合和内容、workspace 配置、所有锁文件的存在状态与内容都一致，且至少有一份锁文件时，才把主检出的 `node_modules` 软链进来。无根 `package.json` 的 pnpm workspace 仅在两边 `pnpm-workspace.yaml`、成员 manifest 和根锁文件均一致时复用。缺少或无法核实输入时拒绝复用。
+2. **优先复用主检出依赖**：遇到 pnpm 的 `.pnpm` 虚拟存储或 `.modules.yaml` 时改用工作树独立安装，防止运行脚本时跨目录重建。已有外部 pnpm 链接保留并报告未就绪。仅当两棵树的项目及 workspace 成员 `package.json` 集合和内容、workspace 配置、所有锁文件的存在状态与内容都一致，且至少有一份锁文件时，才把主检出的 `node_modules` 软链进来。无根 `package.json` 的 pnpm workspace 仅在两边 `pnpm-workspace.yaml`、成员 manifest 和根锁文件均一致时复用。缺少或无法核实输入时拒绝复用。
 3. **无法安全复用时安装**：包管理器可执行文件不在 PATH 时不运行命令，但会把计划命令、选择证据和缺失原因记为 `tool_missing`；运行后非零退出、或退出 0 却没有产出 `node_modules`，都按失败记录（不会伪报安装成功）。缺工具属于 Agent 可自主处理的诊断，不要求用户预先安装主机工具链。
 4. **记录诊断并继续**：三步都没得到可用依赖时只写记录，**Agent 仍会启动**。
 

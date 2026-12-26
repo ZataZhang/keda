@@ -91,7 +91,7 @@ nav:
           - 工作流、插入节点、完成条件与证据检查、交付原节点接续与失败返工、交付主流程与监督子流程回放、回放快捷键、停滞诊断、仓库默认与 Issue 覆盖、版本对比、节点实例与使用详情、执行配置、Goal 预算与安全恢复、会话控制与取消回执、运行分析与回放: guides/configurable-workflows.md
           - Agent 节点的 Goal 模式与轮数限制: guides/workflow-agent-goal.md
           - 数字员工（ADE）: guides/digital-employees.md
-      - PR 交付与 Worktree 隔离: guides/ai-pr.md
+      - PR 交付、Worktree 隔离与依赖恢复: guides/ai-pr.md
       - Agent 数据集构建: guides/agent-dataset.md
       - 目标仓库 Issue 与 PR 模板: guides/repository-templates.md
       - Issue 分支与工作区归属: guides/issue-workspaces.md

@@ -12,7 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from backend.core.shared.interfaces.agent_runner import GitHubApiPermissionError
+from backend.core.shared.interfaces.agent_runner import (
+    GitHubApiPermissionError,
+    GitHubApiRateLimitError,
+)
 from backend.core.shared.models.agent_runner import (
     AgentFallbackCandidate,
     AppConfig,
@@ -74,6 +77,24 @@ def _make_ready_issue(number: int, title: str, body: str, labels: tuple[str, ...
 
 def _make_blocked_issue(number: int) -> IssueSummary:
     return _make_ready_issue(number, f"Issue #{number}", "", ("agent/blocked",))
+
+
+def test_rate_limited_failure_transition_stops_before_comments(monkeypatch) -> None:
+    """失败标签限流时向恢复层报告，避免继续写评论。"""
+    client = FakeGitHubClient()
+
+    def throttle(*args, **kwargs):
+        raise GitHubApiRateLimitError("rate limited")
+
+    monkeypatch.setattr(client, "edit_issue_labels", throttle)
+    with pytest.raises(GitHubApiRateLimitError):
+        _mark_issue_failed(
+            issue=_make_ready_issue(53, "Issue #53", "", ("agent/running",)),
+            config=AppConfig(),
+            github_client=client,
+            exc=RuntimeError("verification failed"),
+        )
+    assert not any(call["method"] == "comment_issue" for call in client.calls)
 
 
 def test_mark_issue_failed_comment_includes_recovery_guidance() -> None:
