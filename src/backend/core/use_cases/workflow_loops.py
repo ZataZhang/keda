@@ -439,6 +439,7 @@ class WorkflowSuccessorPlan:
     completed_execution: WorkflowNodeExecution
     successors: list[WorkflowNodeExecution]
     next_activation_limited: bool
+    binding_failed: bool = False
 
 
 def plan_workflow_successors(context: WorkflowSuccessorContext) -> WorkflowSuccessorPlan:
@@ -532,11 +533,18 @@ def plan_workflow_successors(context: WorkflowSuccessorContext) -> WorkflowSucce
         ):
             next_activation_limited = True
             continue
-        successor_inputs = context.input_resolver(
-            target_node.inputs,
-            executions=completion_history,
-            previous_outputs=completed_execution.outputs,
-        )
+        try:
+            successor_inputs = context.input_resolver(
+                target_node.inputs,
+                executions=completion_history,
+                previous_outputs=completed_execution.outputs,
+            )
+        except ValueError as exc:
+            # 任一分支缺少输入时整批停止，避免部分后继先执行。
+            stopped_execution = completed_execution.model_copy(
+                update={"outputs": {**completed_execution.outputs, "error_summary": str(exc)}}
+            )
+            return WorkflowSuccessorPlan(stopped_execution, [], False, binding_failed=True)
         if is_rework_edge and successor_loop_checkpoint is not None:
             successor_inputs["loop"] = dict(successor_loop_checkpoint)
         successors.append(

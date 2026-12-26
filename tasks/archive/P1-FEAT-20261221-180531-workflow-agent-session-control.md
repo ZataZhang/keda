@@ -13,7 +13,7 @@
 > ⛔ **交付前置**：Stack 接续 04 工作流 Loop 分组与有界返工，上游 PR 就绪后开工。
 > 以 §8 Delivery Dependencies 为准。
 >
-> ⬜ **验收状态**：未开工。
+> ⏸️ **验收状态**：验证阻塞。
 > 以 §9 Acceptance Checklist 为准。
 
 [六项计划](../workflow-agent-plan.md) · 03 / 06 · P1。先看 A 部分的行为和取舍，再按 B 部分实施。
@@ -342,13 +342,24 @@ uv run mkdocs build --site-dir "$(mktemp -d)"
 
 ### Final Reconciliation
 
-- Interpretation: pending — 按 §1 逐例复核。
-- Public behavior and contracts: pending — 核对 §7 与最终入口。
-- Related PRD status: pending — 交付前复核 §8。
-- Requirements and risks: pending — 逐项关联 §9 证据。
-- Reconciled differences: pending — 记录实际偏差及处理结果。
+- Interpretation: 控制请求按会话接收回执，不将未确认的中断当作已停止。
+- Public behavior and contracts: CLI 与 API 共用请求版本和幂等规则，分叉保留父级暂停。
+- Related PRD status: #704 已合入，#706 接续同一持久化实现。
+- Requirements and risks: 先前真实会话有延迟写入，修复后已重放绑定前进程取消，仍需原生会话复查。
+- Reconciled differences: 发布时共享计划的四条待办链接已经随上游归档，正文需求未变。
+- Validation blocker: 最终树缺真实 Codex 活跃轮中断后超过 39 秒的独立工作树回读与独立验收。
+- Validation follow-up: 沿 #705 的 rv-5 在隔离仓库重新验证活动线程和延迟写入窗口，保留独立复核结果。
 
 ## Change Log
+
+### 2026-12-27 · 取消与暂停修复
+- Type: evidence
+- Before: 绑定之前无法取消托管子进程，分叉可能解除暂停。
+- After: 托管进程持有取消探针，控制端校验线程，分叉后需明确恢复。
+- Reason: 避免错误接管及取消后写入。
+- Impact: 父进程监督、控制端点、SQLite 领取。
+- Review: 已复核上述代码修复，原生场景待补验。
+
 
 ### 2026-12-21 · 创建独立需求
 - Type: scope

@@ -21,7 +21,11 @@ kc workflow validate <id> --repo <repository>
 kc workflow create <id> --from delivery --repo <repository> --json
 ```
 
-Before editing, read the current revision. `node add`, `node update`, `connect`, and `apply` require `--expected-revision`; reread after every successful write. Definitions are stored under `.kedacode/workflows/`. A conflict means another writer changed the definition; inspect the new revision and reapply the intended change.
+Before editing, read the current revision. `node add`, `node update`, `connect`, and `apply` require `--expected-revision`; reread after every successful write. `kc workflow node insert <id> --after <source>` or `--before <target>` splits exactly one existing edge and saves once. `--on <result>` disambiguates branches. Shortcuts are `--command`, `--prompt` (optional `--agent`), or `--type human-review`; `--spec` needs `--continue-on`. Omit `--expected-revision` to use the revision just read. Ambiguous edges exit 2 and list candidates; a stale revision exits 5. Insert does not run the node. Named inputs keep the original producer when every path to the consumer still goes through that producer. `previous` edges and `tool.completion_check` `baseline_ref` stay direct. Definitions are stored under `.kedacode/workflows/`. A conflict means another writer changed the definition; inspect the new revision and reapply the intended change.
+
+```bash
+kc workflow node insert <id> --after implement --id security-review --prompt "检查改动是否引入安全风险" --repo <repository> --json
+```
 
 Create a custom definition without copying a template with `kc workflow apply --create --file <definition.json>`. For updates, use `--expected-revision`; do not combine the two flags. `kc workflow show <id>` displays node and edge summaries in table output. `tool.command` runs an `argv` array without a shell, with a bounded timeout and repository-contained working/output paths. Extra environment variables are passed only when listed in `env_allowlist`. `{{inputs.path.to.value}}` placeholders read the node's resolved inputs.
 
