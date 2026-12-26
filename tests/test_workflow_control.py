@@ -171,6 +171,76 @@ def test_pause_gate_requires_explicit_resume(tmp_path: Path) -> None:
     assert store.claim_next_execution(run.run_id, force_waiting=True) is not None
 
 
+@pytest.mark.parametrize("fork_status", ["requested", "unknown", "applied", "rejected"])
+def test_fork_preserves_pause_gate_and_resume_rules(tmp_path: Path, fork_status: str) -> None:
+    store, run, execution, attempt = _active_execution(tmp_path)
+    pause = _request(execution, attempt.attempt_id, action="pause", message=None)
+    pause_registration = store.register_workflow_control(
+        pause, run_id=run.run_id, repository_id=run.repository_id
+    )
+    store.complete_workflow_control(
+        pause_registration.receipt.receipt_id, status="applied", detail="轮次已停止。"
+    )
+    resume_after = datetime.now(timezone.utc) - timedelta(seconds=1)
+    deadline = datetime.now(timezone.utc) + timedelta(days=1)
+    store.save_waiting_checkpoint(
+        WorkflowWaitingCheckpoint(
+            execution_id=execution.execution_id,
+            checkpoint={"goal_budget": {"deadline": deadline.isoformat()}},
+            resume_after=resume_after.isoformat(),
+            deadline=deadline.isoformat(),
+            result="waiting",
+            outputs={},
+            attempt_id=attempt.attempt_id,
+            attempt_state="failed",
+            error_summary="人工暂停",
+        )
+    )
+    fork = _request(
+        execution,
+        attempt.attempt_id,
+        action="fork",
+        request_id="fork-1",
+        version=pause_registration.receipt.receipt_id,
+        message=None,
+    )
+    fork_registration = store.register_workflow_control(
+        fork, run_id=run.run_id, repository_id=run.repository_id
+    )
+    if fork_status != "requested":
+        store.complete_workflow_control(
+            fork_registration.receipt.receipt_id,
+            status=fork_status,
+            detail="已创建子会话。" if fork_status == "applied" else "分叉未确认。",
+            child_thread_id="thread-child" if fork_status == "applied" else None,
+        )
+
+    assert store.claim_next_execution(run.run_id) is None
+
+    resume = _request(
+        execution,
+        attempt.attempt_id,
+        action="resume",
+        request_id="resume-after-fork",
+        version=fork_registration.receipt.receipt_id,
+        message=None,
+    )
+    if fork_status != "applied":
+        with pytest.raises(WorkflowControlConflictError, match="已确认暂停"):
+            store.register_workflow_control(
+                resume, run_id=run.run_id, repository_id=run.repository_id
+            )
+        return
+    resume_registration = store.register_workflow_control(
+        resume, run_id=run.run_id, repository_id=run.repository_id
+    )
+    store.complete_workflow_control(
+        resume_registration.receipt.receipt_id, status="applied", detail="已恢复父会话。"
+    )
+
+    assert store.claim_next_execution(run.run_id, force_waiting=True) is not None
+
+
 def test_service_rejection_unknown_and_resume_callback(tmp_path: Path) -> None:
     store, run, execution, attempt = _active_execution(tmp_path)
     executor = Mock()
@@ -373,3 +443,25 @@ def test_codex_lost_interrupt_response_stays_unknown() -> None:
     report = ControlReplay("interrupt", drop_interrupt_response=True).run()
     assert report["status"] == "unknown"
     assert "未确认" in report["detail"]
+
+
+def test_managed_cancel_probe_stays_with_supervisor(tmp_path: Path) -> None:
+    """线程尚未绑定时也要传递取消探针，且不得把回调写进 JSON。"""
+    from backend.infrastructure.codex_goal import run_codex_managed_turn
+
+    runner = Mock()
+    runner.run.side_effect = InterruptedError
+    cancelled = Mock(return_value=True)
+    with pytest.raises(InterruptedError):
+        run_codex_managed_turn(
+            {
+                "process_runner": runner,
+                "repository_root": tmp_path,
+                "timeout": 30,
+                "execution_id": "pending",
+                "cancel_check": cancelled,
+            }
+        )
+    options = runner.run.call_args.kwargs
+    assert options["cancel_check"] is cancelled
+    assert "cancel_check" not in json.loads(options["input_text"])["managed"]

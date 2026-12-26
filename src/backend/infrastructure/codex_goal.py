@@ -434,7 +434,11 @@ class CodexManagedSession(CodexGoalSession):
             connection.settimeout(30)
             try:
                 request = json.loads(connection.recv(65536).decode("utf-8"))
-                if request.get("token") != self._control_token:
+                if (
+                    request.get("token") != self._control_token
+                    or not self.thread_id
+                    or request.get("thread_id") != self.thread_id
+                ):
                     response = {"status": "rejected", "detail": "控制端点身份不匹配。"}
                 else:
                     response = self._apply_control(request)
@@ -650,7 +654,7 @@ def run_codex_managed_turn(request: dict) -> CommandResult:
     managed_request = {
         key: str(value) if isinstance(value, Path) else value
         for key, value in request.items()
-        if key not in {"process_runner", "session_observer"}
+        if key not in {"process_runner", "session_observer", "cancel_check"}
     }
     try:
         process_result = runner.run(
@@ -664,6 +668,7 @@ def run_codex_managed_turn(request: dict) -> CommandResult:
             output_sink=sys.stderr.write,
             label=f"Codex managed · {request['execution_id']}",
             session_observer=request.get("session_observer"),
+            cancel_check=request.get("cancel_check"),
         )
     except Exception:
         raise
