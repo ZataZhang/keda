@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：无，可独立实施。以 §8 Delivery Dependencies 为准。
 
-> ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
 
 > Part A 供维护者确认行为与边界，Part B 供实现者和独立验证者使用。
 
@@ -345,11 +345,13 @@ No external validation required; repository evidence was sufficient.
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后核对 §1 与实际结果。
-- Public behavior and contracts: 待检查真实入口和兼容性。
-- Related PRD status: 待核对 §8 及相关交付。
-- Requirements and risks: 待逐项核对 §10–12 与最终证据。
-- Reconciled differences: 尚未实施，无已确认差异。
+- Interpretation: 已新增诊断、预览和计划确认入口；失败节点只在现有发布、监督或实现恢复入口有明确路径时映射为候选动作。逐步复用、预算/新提交判定和安全批量执行尚未完成，未改变原验收要求。
+- Public behavior and contracts: Typer 与 argparse 已同步新增旗标，机器输出采用现有 JSON envelope；旧 `kc recover --issue` 保持原入口。专项验证通过情况见 `tests/test_cli_schema.py` 与 `tests/test_kedacode_operator_skill.py`。
+- Related PRD status: 未引入服务或业务存储；复用现有 workflow store、恢复入口和锁。
+- Requirements and risks: 最新 `just test` 通过（121 passed）；专项恢复/CLI/skill pytest 通过（74 passed）；`just lint --full` 与 MkDocs build 通过。独立 verifier 尚未运行。PRD §7.6 三项要求的真实隔离夹具尚未执行，不能据此验收恢复次数、预算、新旧版本或交接竞态。
+- Reconciled differences: `--all-failed` 目前只预览每个 Issue 的最新失败工作流；批量确认因没有可认证的安全步骤契约而拒绝派发。单项计划确认可调用既有恢复入口，但未实现失败取证步骤的专用续接。
+- Validation blocker: 当前 worktree 未配置 PRD 要求的隔离 demo 仓库、bare remote、独立 HOME/SQLite 与受控 GitHub/模型替身；真实生产或日常数据库/Issue 禁止用于制造失败和竞态。三个 RV 的负例及绿态证据均未产出，不能勾选任何 executor-owned 行。
+- Validation follow-up: runner 在提交后使用 §7.6 真实入口与受控替身逐项执行 rv-1、rv-2、rv-3，先采集 negative control 红态，再在修复树采集绿态；保存各自 `rv-1.md`、`rv-2.md`、`rv-3.md`、结构化 `evidence.json` 和 rv-1 主演示，随后由独立 verifier 检查最终 tree、执行轨迹与新进程回读。若夹具揭示产品缺陷，先修复并重采受影响项。
 
 ## Change Log
 
@@ -361,3 +363,12 @@ No external validation required; repository evidence was sufficient.
 - Reason: 现有恢复入口已能接续特定中断和发布失败，但普通子步骤失败可能只留下父步骤的失败摘要。草稿存在也无法证明当前提交通过了验证。
 - Impact: 只处理现有 Issue 交付链。保留权限、预算、验证和合并条件。
 - Review: 待需求方确认，未实施。
+
+### 恢复计划入口与首轮验证
+
+- Type: implementation
+- Before: 只有原发布恢复入口；普通失败只显示父步骤摘要，无法按持久化工作流记录预览可接续步骤。
+- After: `kc recover` 增加单项诊断、计划预览、计划确认和单仓失败项预览；计划绑定当前工作流/提交/节点历史，确认前重新读取，冲突时停止。现有发布、监督和实现恢复路径复用既有持锁入口；无法证明安全的动作要求人工处理，批量确认拒绝派发。
+- Reason: 交付 Issue #784 的第一阶段入口，并保留未知写入与安全批量的 fail-closed 边界。
+- Impact: 增加 CLI 旗标及机器输出；同步随包操作指引。此记录不声称 §7.6 完成，恢复步骤粒度、预算与接管的真实验证仍阻塞。
+- Review: 实现侧记录；待独立 verifier 与需求方依据 §7.6 证据审阅。

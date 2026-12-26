@@ -795,6 +795,122 @@ def run_daemon_command(ctx: ParsedCommandContext) -> int:
 
 def run_recover_command(ctx: ParsedCommandContext) -> int:
     """``kc recover``: 恢复工单执行、发布或监督。"""
+    from backend.api.cli_output import emit
+    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+    from backend.core.use_cases.issue_recovery import build_recovery_plan
+
+    parsed = ctx.parsed
+    has_plan_mode = bool(
+        getattr(parsed, "diagnose", False)
+        or getattr(parsed, "dry_run", False)
+        or getattr(parsed, "apply_plan", None)
+        or getattr(parsed, "all_failed", False)
+    )
+    if has_plan_mode:
+        issue_number = getattr(parsed, "issue", None)
+        selected_modes = sum(
+            bool(value)
+            for value in (
+                getattr(parsed, "diagnose", False),
+                getattr(parsed, "dry_run", False),
+                getattr(parsed, "apply_plan", None),
+            )
+        )
+        if selected_modes > 1:
+            raise CliError(
+                "Choose only one of --diagnose, --dry-run, or --apply-plan.",
+                code=ExitCode.USAGE,
+            )
+        if bool(getattr(parsed, "all_failed", False)) and issue_number is not None:
+            raise CliError("--all-failed cannot be combined with --issue.", code=ExitCode.USAGE)
+        if getattr(parsed, "all_failed", False) and not (
+            getattr(parsed, "dry_run", False) or getattr(parsed, "apply_plan", None)
+        ):
+            raise CliError("--all-failed requires --dry-run or --apply-plan.", code=ExitCode.USAGE)
+        if not bool(getattr(parsed, "all_failed", False)) and issue_number is None:
+            raise CliError("A single Issue mode requires --issue.", code=ExitCode.USAGE)
+        if getattr(parsed, "safe_only", False) and not getattr(parsed, "apply_plan", None):
+            raise CliError("--safe-only requires --apply-plan.", code=ExitCode.USAGE)
+        if (
+            getattr(parsed, "apply_plan", None)
+            and getattr(parsed, "all_failed", False)
+            and not getattr(parsed, "safe_only", False)
+        ):
+            raise CliError("Batch application requires --safe-only.", code=ExitCode.USAGE)
+        contexts = _resolve_initialized_repository_contexts(ctx)
+        if len(contexts) != 1:
+            raise CliError(
+                "Recovery plans require exactly one configured repository.", code=ExitCode.USAGE
+            )
+        context = contexts[0]
+        store = create_workflow_run_store()
+        if getattr(parsed, "all_failed", False):
+            issue_numbers = {
+                run.issue_number
+                for run in store.list_runs(repository_id=context.repo_id)
+                if run.issue_number is not None
+            }
+            plans = [
+                build_recovery_plan(store, context.repo_id, run.issue_number)
+                for issue_number in sorted(issue_numbers)
+                if (run := store.latest_issue_workflow(context.repo_id, issue_number)) is not None
+                and run.state.value in {"failed", "needs_reconciliation"}
+            ]
+            payload: dict[str, object] = {"version": 1, "repo_id": context.repo_id, "plans": plans}
+        else:
+            payload = build_recovery_plan(store, context.repo_id, issue_number)
+        if getattr(parsed, "apply_plan", None):
+            if getattr(parsed, "all_failed", False):
+                raise CliError(
+                    "No batch item is currently certified safe for automatic application.",
+                    code=ExitCode.PERMISSION,
+                )
+            fresh_plan_id = payload.get("plan_id")
+            if fresh_plan_id != parsed.apply_plan:
+                raise CliError(
+                    "Recovery facts changed since preview; request a new diagnosis.",
+                    code=ExitCode.CONFLICT,
+                )
+            if payload.get("action") not in {"resume_supervision", "resume_publish", "repair_code"}:
+                raise CliError(
+                    "This recovery step requires reconciliation or a human decision.",
+                    code=ExitCode.PERMISSION,
+                )
+            from backend.core.use_cases.recover_publish import (
+                PublishRecoveryError,
+                PublishRecoveryRequest,
+                recover_publish_issue,
+            )
+
+            github_client = _cli.create_github_client(context.repo_path, ctx.process_runner)
+            content_generator = _cli.create_content_generator(
+                ctx.process_runner, config=context.config
+            )
+            try:
+                recovery_result = recover_publish_issue(
+                    request=PublishRecoveryRequest(issue_number=issue_number),
+                    repo_path=context.repo_path,
+                    config=context.config,
+                    github_client=github_client,
+                    process_runner=ctx.process_runner,
+                    content_generator=content_generator,
+                    repo_id=context.repo_id,
+                )
+            except (PublishRecoveryError, RuntimeError) as exc:
+                raise CliError(str(exc), code=ExitCode.CONFLICT) from exc
+            applied_payload = {
+                **payload,
+                "applied": True,
+                "detail": recovery_result.detail or "恢复入口已完成交接。",
+                "pr_url": recovery_result.pr_url or "",
+            }
+            emit(applied_payload, fmt=ctx.output_format)
+            return int(ExitCode.SUCCESS)
+        emit(payload, fmt=ctx.output_format)
+        return (
+            int(ExitCode.DRY_RUN_OK) if getattr(parsed, "dry_run", False) else int(ExitCode.SUCCESS)
+        )
+
     from backend.core.use_cases.recover_publish import (
         PublishRecoveryError,
         PublishRecoveryRequest,

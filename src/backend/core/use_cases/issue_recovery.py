@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import socket
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,6 +17,7 @@ from backend.core.use_cases.agent_runner_output_routing import (
 )
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.interfaces.runner_claim_guard import clear_active_runner_claim_guard
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.agent_runner import (
     IssueSummary,
     PublishRecoveryResult,
@@ -47,6 +50,111 @@ from backend.core.use_cases.issue_workspace import resolve_issue_branch
 
 
 ORPHANED_SUPERVISION = "监督执行进程已退出，请核对认领、工作树及远端 PR。"
+
+
+def build_recovery_plan(
+    store: IWorkflowRunStore, repository_id: str, issue_number: int
+) -> dict[str, object]:
+    """从持久化工作流事实构建只读恢复计划与稳定计划标识。
+
+    Args:
+        store: 只读工作流运行记录存储。
+        repository_id: 注册仓库的稳定标识。
+        issue_number: 目标 Issue 编号。
+
+    Returns:
+        包含可信进度、步骤历史、建议动作和事实绑定计划标识的字典。
+    """
+    run = store.latest_issue_workflow(repository_id, issue_number)
+    if run is None:
+        return {
+            "repo_id": repository_id,
+            "issue_number": issue_number,
+            "current_state": "unknown",
+            "reason": "未找到持久化工作流记录",
+            "action": "request_human",
+            "owner": "unknown",
+            "safe": False,
+            "history": [],
+            "plan_id": "unknown",
+        }
+    executions = list(store.list_executions(run.run_id))
+    latest_by_node: dict[str, WorkflowNodeExecution] = {}
+    for execution in executions:
+        latest_by_node[execution.node_id] = execution
+    latest_failed = next(
+        (
+            step
+            for step in reversed(executions)
+            if latest_by_node[step.node_id] == step and step.state == "failed"
+        ),
+        None,
+    )
+    unresolved = [
+        step
+        for step in latest_by_node.values()
+        if step.state in {"running", "needs_reconciliation"}
+    ]
+    if len(unresolved) > 0:
+        action = "reconcile"
+        reason = "存在运行中或待对账节点，必须先核对外部操作"
+    elif latest_failed is None:
+        action = "wait" if run.state.value in {"succeeded", "cancelled"} else "request_human"
+        reason = "没有唯一可接续的失败节点"
+    elif run.workflow_id == "pr-supervision" and run.state.value == "failed":
+        action = "resume_supervision"
+        reason = f"监督节点 {latest_failed.node_id} 失败；由既有监督恢复入口持锁复查后接续"
+    elif run.workflow_id == "delivery" and latest_failed.node_id in {"publish", "existing"}:
+        action = "resume_publish"
+        reason = f"发布节点 {latest_failed.node_id} 失败；复用现有发布恢复入口"
+    elif run.workflow_id == "delivery" and latest_failed.node_id == "implement":
+        action = "repair_code"
+        reason = "实现节点失败；恢复入口将按既有 Issue 授权重新排队实现与验证"
+    else:
+        action = "request_human"
+        reason = f"失败节点 {latest_failed.node_id} 尚无通用安全接续契约"
+    history = [
+        {
+            "execution_id": step.execution_id,
+            "node_id": step.node_id,
+            "state": step.state.value,
+            "result": step.result or "unknown",
+            "input_fingerprint": step.input_fingerprint,
+        }
+        for step in executions
+    ]
+    plan_facts = {
+        "repo_id": repository_id,
+        "issue_number": issue_number,
+        "run_id": run.run_id,
+        "revision": run.revision,
+        "definition_digest": run.definition_digest,
+        "current_commit": run.current_commit or "unknown",
+        "state": run.state.value,
+        "history": history,
+        "action": action,
+    }
+    plan_id = hashlib.sha256(
+        json.dumps(plan_facts, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:24]
+    return {
+        "repo_id": repository_id,
+        "issue_number": issue_number,
+        "plan_id": plan_id,
+        "current_state": run.state.value,
+        "trusted_progress": latest_failed.node_id if latest_failed else "unknown",
+        "history": history,
+        "run_id": run.run_id,
+        "current_commit": run.current_commit or "unknown",
+        "revision": run.revision,
+        "reason": reason,
+        "action": action,
+        "owner": "unknown",
+        "remaining_budget": "unknown",
+        "impact": "恢复入口可能执行既有授权的外部写入",
+        "safe": False,
+        "skip_reason": "现有步骤未声明可安全批量执行契约",
+    }
 
 
 def failed_supervision_step(run: WorkflowRun) -> WorkflowNodeExecution | None:
