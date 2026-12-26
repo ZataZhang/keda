@@ -425,11 +425,11 @@ export function RuntimeTaskDetail({
           <RuntimeTaskMemorySnapshot task={task} />
           <RuntimeTaskDependencies task={task} />
           {onRecover && !task.sync_error &&
-            !held && (task.status === "running" || task.status === "failed" || task.waiting_reason === "claim_sync") ? (
+            !held && (task.status === "running" || task.status === "failed" || task.waiting_reason === "claim_sync" || task.waiting_reason === "interrupted") ? (
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="outline" disabled={retryPending} onClick={onRecover}
                   data-testid="runtime-task-recover">
-                  {retryPending ? "处理中…" : "恢复任务"}
+                  {retryPending ? "处理中…" : task.waiting_reason === "interrupted" ? "恢复执行" : "恢复任务"}
                 </Button>
                 <span className="text-muted-foreground">先核对执行权，已有执行者时不会重复启动。</span>
               </div>
