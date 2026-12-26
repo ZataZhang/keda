@@ -22,14 +22,14 @@
 kc evidence check --evidence tasks/evidence/P1-FEAT-20261221-180531-workflow-bounded-loop
 ```
 
-最终复跑结果：6/6 passed。rv-6 包含直接 pytest、标准测试、CI 预检、复用检查和严格 MkDocs 五类门禁；负控通过真实 CLI 拒绝不可重复的 `tool.command` 组员。
+最终复跑结果：5/6 通过，rv-6 在 300 秒时超时，底层脚本随后通过全部五项检查。rv-6 包含直接 pytest、标准测试、CI 预检、复用检查和严格 MkDocs 五类门禁；负控通过真实 CLI 拒绝不可重复的 `tool.command` 组员。
 
-第 6 项包含 `rv-6-regression.txt`、`rv-6-command.txt`、`rv-6-negative-control.txt` 和 `rv-6-repair-probes.txt`：直接 pytest 执行 223 项 Workflow/Goal/Completion/Skill 回归，随后运行标准测试、CI 预检、复用检查和严格 MkDocs；真实 CLI 探针覆盖成功结果绕检、返工成功路径和入口兼返工目标激活额度，负控拒绝不可重复组员。
+第 6 项包含 `rv-6-regression.txt`、`rv-6-command.txt`、`rv-6-negative-control.txt` 和 `rv-6-repair-probes.txt`：直接 pytest 执行 226 项 Workflow/Goal/Completion/Skill 回归，随后运行标准测试、CI 预检、复用检查和严格 MkDocs；真实 CLI 探针覆盖成功结果绕检、返工成功路径和入口兼返工目标激活额度，负控拒绝不可重复组员。
 
 ## 回归与文档门禁
 
 - `uv run pytest --no-testmon -q tests/test_workflow_bounded_loop.py tests/test_workflow_execution.py tests/test_workflow_completion.py tests/test_workflow_goal.py tests/test_workflow_goal_recovery.py tests/test_workflow_selection.py tests/test_kedacode_operator_skill.py`：195 项通过，随后打包技能文案缩短以符合 5000 token 上限。
-- 恢复重构后的 focused suite：159 项通过；`just test`：153 项通过，包含本地核心名单和工作区改动测试。
+- 恢复重构后的 focused suite：159 项通过；`just test`：88 项通过，包含本地核心名单和工作区改动测试。
 - `just ci-local`：uv lock、Alembic 单 head 与 max-file-lines 预检通过。
 - `just lint --reuse`：jscpd、pylint duplicate-code、架构、规范一致性和文件行数检查全部通过。
 - `uv run mkdocs build --strict --site-dir <临时目录>`：通过；既有未导航 prototype 提示不变。
@@ -37,7 +37,7 @@ kc evidence check --evidence tasks/evidence/P1-FEAT-20261221-180531-workflow-bou
 
 ## 最终代码树
 
-- HEAD：`62d8a2d0a6b014268d1d49a6c3dc95bd108ed7a0`
+- HEAD：`6a1bff4531dee2ed7a4f538df6170f04f050f6e2`
 - RV 记录 source diff SHA-256：`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`（修复提交后的干净源码树）
 - 最后一轮 RV 在修复提交后重新收集；后续仅修改 PRD 和证据报告，不改产品代码、测试或 RV 脚本。
 - 独立 verifier 由 runner 在提交后的干净工作树复核，本计划不代替其结论。
