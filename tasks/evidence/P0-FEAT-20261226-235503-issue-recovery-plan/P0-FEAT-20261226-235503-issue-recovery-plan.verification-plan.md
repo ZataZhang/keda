@@ -2,16 +2,26 @@
 
 ## 范围
 
-通过 `kc recover` 真实 CLI 入口诊断、预览并确认恢复计划；验证事实变化会冲突拒绝，原恢复入口继续负责锁与副作用。RV-1/2/3 需各自在隔离 demo 仓库、真实 Git 工作树和独立 SQLite 中执行；外部 GitHub/模型传输边界须有状态、可回读替身。
+通过 `kc recover` 真实 CLI 诊断持久化父子工作流，确认取证失败只显示为 `resume_evidence`，并核对检查通过记录、工作树内容及 HEAD 漂移时旧计划会失效。通过独立 SQLite 和真实本地 Git worktree 检验监督额度耗尽与分支新提交。真实远端认领、Issue 标签、PR 草稿与评论回执必须在隔离 GitHub 环境中验证；本次没有该环境，因此不执行远端写入。
 
 ## 已执行
 
-- `uv run pytest tests/test_cli_schema.py tests/test_kedacode_operator_skill.py tests/test_recovery_plan.py tests/test_recover_publish.py --no-testmon -q`：74 passed。
-- `uv run kc recover --issue 42 --diagnose --json`：真实 CLI 返回无记录诊断。
-- `uv run kc recover --issue 42 --apply-plan stale-plan --json`：真实 CLI 返回 conflict / exit 5。
-- `uv run kc recover --issue 42 --dry-run --json`：真实 CLI 返回 dry-run / exit 10。
-- `uv run mkdocs build`：成功；存在既有未纳入 nav 页面提示。
+- `uv run pytest tests/test_recovery_plan.py tests/test_delivery_continuation.py tests/test_recover_publish.py tests/test_cli_schema.py -q --no-testmon`：66 passed。
+- `just test`：113 passed；测试与 lint 标记绑定到当前 worktree 内容。
+- `just lint --reuse`：重复、架构、规范一致性和文件行数检查通过。
+- `SKIP=check-test-flag just lint --full`：全仓 pre-commit lint 通过。
+- `uv run mkdocs build --strict`：构建成功，输出仅包含仓库已有未纳入 nav 的 prototype 页面提示。
+- `uv run python tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/scripts/rv1_recovery_cli_probe.py`：从真实 `kc` CLI 读取真实 SQLite 持久化记录，并使用临时 Git worktree。
+- 取证样本诊断返回 `resume_evidence`；历史显示 `check=succeeded`、`prd=succeeded`、`evidence=failed`。
+- 从检查节点记录移除 `worktree_digest` 后，旧计划以 exit 5 冲突拒绝，新诊断为 `reconcile`。
+- 预览后增添未跟踪文件或新建 Git commit，再应用旧计划均以 exit 5 冲突拒绝；工作树复原后诊断回到 `resume_evidence`。
+- 监督样本预置两次修复激活并在记录旧提交后创建新提交；CLI 显示 `used=2, limit=2, remaining=0`、新旧提交及 `request_human`。应用计划以 exit 4 拒绝，SQLite 仍为两条预置记录。
+- `test_failed_evidence_dispatches_only_evidence_then_independent_verifier` 验证受控阶段边界下续跑只执行 evidence、commit、verifier、publish，保留已通过的 check。
 
 ## 未完成
 
-PRD §7.6 的三项端到端场景均未完成绿态。rv-2/rv-3 所需的 demo registry 与隔离外部状态不存在；rv-1 缺少真实取证失败父子工作流样本。见同目录三份 `rv-*.md`。所有验收框保持未勾选，PRD 横幅为验证阻塞。
+- 没有运行真实远端 `--apply-plan`，因此没有证明 Issue 连续确认两次只派发一次、原草稿状态被保留或新的独立验证在远端完成。
+- 没有在隔离远端测试预览后他人接管、评论写入成功但回执丢失的竞态；没有触碰真实 GitHub。
+- `repair-cli-probe.json` 是本次真实 CLI 结果；测试阶段边界使用替身的范围已在 rv-1 证据中披露。
+
+rv-1/2 的本地 fail-closed 反例已采集，完整 §7.6 验收仍未完成。所有 PRD 验收框保持未勾选，状态继续为验证阻塞；最终独立验证必须重新运行本计划并保留现有限制。

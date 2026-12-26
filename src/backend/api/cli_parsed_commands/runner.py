@@ -797,7 +797,7 @@ def run_recover_command(ctx: ParsedCommandContext) -> int:
     """``kc recover``: 恢复工单执行、发布或监督。"""
     from backend.api.cli_output import emit
     from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
-    from backend.core.use_cases.issue_recovery import build_recovery_plan
+    from backend.core.use_cases.issue_recovery import RecoveryPlanRuntime, build_recovery_plan
 
     parsed = ctx.parsed
     has_plan_mode = bool(
@@ -844,6 +844,7 @@ def run_recover_command(ctx: ParsedCommandContext) -> int:
             )
         context = contexts[0]
         store = create_workflow_run_store()
+        plan_runtime = RecoveryPlanRuntime(context.repo_path, ctx.process_runner, context.config)
         if getattr(parsed, "all_failed", False):
             issue_numbers = {
                 run.issue_number
@@ -851,14 +852,14 @@ def run_recover_command(ctx: ParsedCommandContext) -> int:
                 if run.issue_number is not None
             }
             plans = [
-                build_recovery_plan(store, context.repo_id, run.issue_number)
+                build_recovery_plan(store, context.repo_id, run.issue_number, plan_runtime)
                 for issue_number in sorted(issue_numbers)
                 if (run := store.latest_issue_workflow(context.repo_id, issue_number)) is not None
                 and run.state.value in {"failed", "needs_reconciliation"}
             ]
             payload: dict[str, object] = {"version": 1, "repo_id": context.repo_id, "plans": plans}
         else:
-            payload = build_recovery_plan(store, context.repo_id, issue_number)
+            payload = build_recovery_plan(store, context.repo_id, issue_number, plan_runtime)
         if getattr(parsed, "apply_plan", None):
             if getattr(parsed, "all_failed", False):
                 raise CliError(
@@ -871,7 +872,12 @@ def run_recover_command(ctx: ParsedCommandContext) -> int:
                     "Recovery facts changed since preview; request a new diagnosis.",
                     code=ExitCode.CONFLICT,
                 )
-            if payload.get("action") not in {"resume_supervision", "resume_publish", "repair_code"}:
+            if payload.get("action") not in {
+                "resume_supervision",
+                "resume_publish",
+                "resume_evidence",
+                "repair_code",
+            }:
                 raise CliError(
                     "This recovery step requires reconciliation or a human decision.",
                     code=ExitCode.PERMISSION,
@@ -888,7 +894,10 @@ def run_recover_command(ctx: ParsedCommandContext) -> int:
             )
             try:
                 recovery_result = recover_publish_issue(
-                    request=PublishRecoveryRequest(issue_number=issue_number),
+                    request=PublishRecoveryRequest(
+                        issue_number=issue_number,
+                        expected_plan_id=str(parsed.apply_plan),
+                    ),
                     repo_path=context.repo_path,
                     config=context.config,
                     github_client=github_client,
