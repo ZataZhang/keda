@@ -431,12 +431,12 @@ kc workflow node insert secure --after check --on passed --spec lint.json --cont
 ### Final Reconciliation
 
 - Interpretation: §1、§2 的三项确认仍由需求方负责，未代为勾选。
-- Public behavior and contracts: 最终树 wheel 的 insert help 与 schema 命令本轮成功；rv-1 至 rv-5 脚本均运行通过，但 rv-1 fixture 含另一任务的 verifier 提示，不能作为本 Issue 的完整独立验证证据。
+- Public behavior and contracts: 最终树 wheel 的 insert help 与 schema 命令本轮成功；rv-1 至 rv-5 脚本均运行通过，rv-1 现已用节点插入专属夹具重新采集，详见 rv-1.md。
 - Related PRD status: §8 记录无上游依赖；本轮未改动依赖关系。
 - Requirements and risks: 定向 pytest、just test-core、just lint --reuse、mkdocs strict build 通过；just test 命中有效标记而跳过，Windows 未验证。
 - Reconciled differences: 证据目录现有 Markdown 摘要和 wheel 回放已复跑；尚缺逐项负向控制 manifest、可信 rv-1 verifier 证据及 runner 独立 verifier PASS。
-- Validation blocker: rv-1 的专属脚本导入 Issue #457 的 harness（其 Issue/PRD/verifier fixture 与 #744 不同），此前 rv-1 日志摘要也与实际 SHA-256 不符；本轮未重建 #744 自包含 harness。rv-5 已在 macOS 的独立 wheel 上回读同一运行的第二次激活，详见 rv-5.md。Windows 命令参数、未缓存的 `just test`、严格 MkDocs 构建和 runner 独立 verifier 尚无本轮可复核结果。
-- Validation follow-up: 为 #744 重建独立 rv-1 fixture，运行批准/拒绝路径并核对 check 与 verifier 的实现者排除身份；在 Windows 复测命令参数；重跑严格 MkDocs 和未缓存 `just test`。随后由 runner 检查最终树及结构化 manifest，并执行独立 verifier。Human-Confirmed 项保留人工处理。
+- Validation blocker: rv-1 已用专属夹具复测两条路径。rv-5 已在 macOS 的独立 wheel 上回读同一运行的第二次激活，详见 rv-5.md。Windows 命令参数、未缓存的 `just test`、严格 MkDocs 构建和 runner 独立 verifier 尚无本轮可复核结果。
+- Validation follow-up: 在 Windows 复测命令参数；重跑严格 MkDocs 和未缓存 `just test`。随后由 runner 检查最终树及结构化 manifest，并执行独立 verifier。Human-Confirmed 项保留人工处理。
 
 ## Change Log
 
