@@ -35,6 +35,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from fastapi.responses import FileResponse
 from packaging.version import Version
 
+from backend.api import console_restart, console_source_version
 from backend.api.cli_update_check import detect_upgrade_command
 from backend.api.loopback_request_guard import LOOPBACK_HOSTS
 from backend.api.version_info import _UNKNOWN_VERSION, resolve_keda_version
@@ -578,6 +579,39 @@ def get_desktop_companion_status(request: Request) -> dict[str, Any]:
 
 
 _upgrade_lock = Lock()
+
+
+@router.post("/agent-runner/console/source-update")
+def update_console_source(request: Request, checkout_commit: str, rebuild: bool) -> dict:
+    """同步当前源码的静态面板，按需重启本机 Console。"""
+    _trusted_console_origin(request)
+    if not _upgrade_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="更新正在进行，请稍候。")
+    try:
+        source = console_source_version.read_console_source_version()
+        if not source or not checkout_commit or source["checkout_commit"] != checkout_commit:
+            raise HTTPException(status_code=409, detail="源码不可用或已变化，请刷新页面。")
+        stale = bool(source["startup_commit"] and source["startup_commit"] != checkout_commit)
+        if rebuild:
+            try:
+                console_source_version.rebuild_console_assets(checkout_commit)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except subprocess.TimeoutExpired as exc:
+                raise HTTPException(status_code=504, detail="前端构建超时，请重试。") from exc
+            except OSError as exc:
+                raise HTTPException(
+                    status_code=502, detail="无法启动构建，请检查 just 和 pnpm。"
+                ) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if stale:
+            if not console_restart.can_restart():
+                return {"restart": "manual"}
+            console_restart.request_restart()
+        return {"restart": "auto" if stale else "none"}
+    finally:
+        _upgrade_lock.release()
 
 
 @router.post("/agent-runner/console/upgrade")

@@ -495,11 +495,15 @@ def reconcile_newer_claim(
         or claim_start > reference_time
     ):
         return task
-    has_valid_lease = (
+    lease_known = (
         lease_update is not None
         and lease_update <= reference_time
         and type(lease_ttl) is int
         and lease_ttl > 0
+    )
+    interrupted = lease_known and (reference_time - lease_update).total_seconds() >= 2 * lease_ttl
+    has_valid_lease = (
+        lease_known
         and classify_remote_lease(
             updated_at=lease_update,
             lease=ClaimLease(str(claim_holder.get("machine_id") or ""), lease_ttl, lease_update),
@@ -513,9 +517,11 @@ def reconcile_newer_claim(
         status_reason=(
             "旧运行结束后已有新的有效认领，正在执行新一轮任务"
             if has_valid_lease
+            else "认领租约已过期一个完整租期，恢复前将重新核对执行权和工作树"
+            if interrupted
             else "已观察到新一轮认领，但租约缺失或已过期，等待认领状态同步"
         ),
-        waiting_reason=None if has_valid_lease else "claim_sync",
+        waiting_reason=None if has_valid_lease else "interrupted" if interrupted else "claim_sync",
         started_at=claim_start.isoformat(timespec="seconds"),
         finished_at=None,
         duration_seconds=(
