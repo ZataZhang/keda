@@ -78,6 +78,8 @@ Checkpoint reads trust the authenticated author or a fresh GitHub repository per
 
 ## Recovery
 
+Before continuing a failed Issue, inspect persisted recovery facts with `kc recover --repo-id <repo-id> --issue <N> --diagnose --json`, then preview with `--dry-run --json`. Apply only the returned `plan_id`; facts are read again before execution and a mismatch returns conflict. Ambiguous failures and unresolved external writes require reconciliation. Batch recovery is preview-only until a step contract proves it has no source changes, paid calls, or delivery side effects.
+
 - Exit `5` naming a live claim holder: the work is already running — view it via 看进度 instead of re-running.
 - The pass built but failed to publish (push/PR/state update): `kc recover --issue <N>` resumes publication without redoing the work. For an unfinished labelled DIRECT round with its PR already confirmed, it only completes that round's label/workflow handoff; do not re-queue a new build.
 - The working directory matched several registered repositories and the command refused: re-run with `--repo-id <id>`.

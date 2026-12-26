@@ -29,7 +29,23 @@ from backend.api.cli_typer_app import (
 @app.command("recover")
 def recover_command(
     ctx: typer.Context,
-    issue: Annotated[int, typer.Option("--issue", help="Issue number to recover.")],
+    issue: Annotated[int | None, typer.Option("--issue", help="Issue number to recover.")] = None,
+    diagnose: Annotated[
+        bool, typer.Option("--diagnose", help="Read-only recovery diagnosis.")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Preview a recovery plan without writes.")
+    ] = False,
+    apply_plan: Annotated[
+        str | None, typer.Option("--apply-plan", help="Apply a previously previewed plan.")
+    ] = None,
+    all_failed: Annotated[
+        bool, typer.Option("--all-failed", help="Preview failed issues in this repository.")
+    ] = False,
+    safe_only: Annotated[
+        bool, typer.Option("--safe-only", help="Apply only locally safe steps.")
+    ] = False,
+    json_output: JsonOutputOption = False,
     branch: Annotated[
         str | None,
         typer.Option("--branch", help="Explicitly confirm the current branch name."),
@@ -46,6 +62,12 @@ def recover_command(
         repo_id=repo_id,
         config=config,
         issue=issue,
+        diagnose=diagnose,
+        dry_run=dry_run,
+        apply_plan=apply_plan,
+        all_failed=all_failed,
+        safe_only=safe_only,
+        as_json=json_output,
         branch=branch,
     )
 

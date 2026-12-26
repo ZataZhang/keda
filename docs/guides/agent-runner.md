@@ -3130,7 +3130,17 @@ uv run kc recover --issue 5
 
 # 如果当前分支名不包含 issue 编号，需要显式确认分支
 uv run kc recover --issue 5 --branch feature-xyz
+
+# 只读诊断 / 预览 / 按计划确认
+uv run kc recover --repo-id demo --issue 41 --diagnose --json
+uv run kc recover --repo-id demo --issue 41 --dry-run --json
+uv run kc recover --repo-id demo --issue 41 --apply-plan <PLAN_ID> --json
+uv run kc recover --repo-id demo --all-failed --dry-run --json
 ```
+
+`--diagnose` 只读取当前工作流运行及节点历史。`--dry-run` 返回绑定运行版本、提交、工作树内容和节点输入指纹的计划标识；确认时 CLI 会重新读取计划，事实变化则以冲突退出。内置交付图中，只有唯一关联的 `commit-stages` 子流程且取证节点单独失败时，计划才会显示 `resume_evidence`；它会核对已通过检查所记录的工作树摘要和当前提交。确认后仅把 Issue 重新排队，下一轮从原取证节点续跑并保留已通过检查；交付完成后仍经过独立验证。提交或工作树内容变化会使旧检查与旧计划失效。
+
+监督计划会显示已用、上限和剩余额度。额度耗尽时动作是 `request_human`，确认入口在派发前拒绝计划，不会再调用监督或修复执行器。其他恢复仍经过原有认领、持锁、预算和外部操作检查。无法唯一定位、存在待对账操作或不支持通用接续的失败会要求人工处理。批量操作只支持预览；当前没有一个已认证为无源码修改、无费用且无交付副作用的步骤契约，所以批量确认会拒绝派发工作。
 
 ### 分支安全与 Issue number 边界
 

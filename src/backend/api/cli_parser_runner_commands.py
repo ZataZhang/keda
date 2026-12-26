@@ -216,9 +216,26 @@ def add_runner_commands(subparsers: argparse._SubParsersAction) -> None:
     recover_parser.add_argument(
         "--issue",
         type=int,
-        required=True,
+        default=None,
         help="Issue number to recover publish for.",
     )
+    recover_mode = recover_parser.add_mutually_exclusive_group()
+    recover_mode.add_argument(
+        "--diagnose", action="store_true", help="Read-only recovery diagnosis."
+    )
+    recover_mode.add_argument(
+        "--dry-run", action="store_true", help="Preview a recovery plan without writes."
+    )
+    recover_mode.add_argument(
+        "--apply-plan", metavar="PLAN_ID", help="Apply a previously previewed plan."
+    )
+    recover_parser.add_argument(
+        "--all-failed", action="store_true", help="Preview failed Issues in this repository."
+    )
+    recover_parser.add_argument(
+        "--safe-only", action="store_true", help="Apply only locally safe steps."
+    )
+    add_machine_output_options(recover_parser)
     recover_parser.add_argument(
         "--branch",
         default=None,

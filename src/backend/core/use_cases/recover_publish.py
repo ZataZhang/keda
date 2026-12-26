@@ -945,14 +945,23 @@ def recover_publish_issue(
             from backend.core.use_cases.delivery_continuation import interrupted_delivery
 
             latest = store.latest_issue_workflow(repo_id, request.issue_number)
+            continuation = interrupted_delivery(store, latest) if latest else None
+            retry_failed_evidence = bool(
+                latest
+                and continuation
+                and continuation.step.node_id == "evidence"
+                and labels == {config.labels.failed}
+                and latest == store.latest_issue_workflow(repo_id, request.issue_number)
+            )
             if any(
                 run.issue_number == request.issue_number
                 and not (
                     routed
                     and labels == {config.labels.running}
                     and latest == run
-                    and interrupted_delivery(store, run)
+                    and continuation is not None
                 )
+                and not (retry_failed_evidence and latest == run)
                 and not (
                     labels == {config.labels.supervising}
                     and latest == run
@@ -978,12 +987,12 @@ def recover_publish_issue(
                 latest
                 and labels == {config.labels.failed}
                 and latest.workflow_id == "delivery"
-                and latest.state == "failed"
+                and latest.state in {"failed", "needs_reconciliation"}
             ):
                 failed_steps = [
                     step for step in store.list_executions(latest.run_id) if step.state == "failed"
                 ]
-                retry_implementation = (
+                retry_implementation = retry_failed_evidence or (
                     latest.selection_source == "builtin_default"
                     and bool(failed_steps)
                     and failed_steps[-1].node_id == "implement"
@@ -997,6 +1006,25 @@ def recover_publish_issue(
         lock_path = worktree_claim_lock_path(worktree_path)
         _acquire_blocked_claim_lock(lock_path, request.issue_number)
         try:
+            if request.expected_plan_id:
+                if not repo_id:
+                    raise PublishRecoveryError("计划确认需要明确的仓库标识。")
+                from backend.core.use_cases.issue_recovery import (
+                    RecoveryPlanRuntime,
+                    build_recovery_plan,
+                )
+
+                fresh_plan = build_recovery_plan(
+                    create_workflow_run_store(),
+                    repo_id,
+                    request.issue_number,
+                    RecoveryPlanRuntime(repo_path, process_runner, config),
+                )
+                if fresh_plan.get("plan_id") != request.expected_plan_id:
+                    raise PublishRecoveryError(
+                        "工作树或恢复事实在确认前已变化；请重新诊断后再申请计划。",
+                        failure_category="resume",
+                    )
             if routed and repo_id:
                 recovery = IssueRecovery(
                     RepositoryRunContext(repo_id, repo_id, repo_path, config),

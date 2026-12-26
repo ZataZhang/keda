@@ -27,6 +27,7 @@ from backend.core.use_cases.agent_runner_session_store import (
 )
 from backend.core.use_cases.delivery_continuation import interrupted_delivery
 from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+from backend.core.use_cases.issue_recovery import RecoveryPlanRuntime, build_recovery_plan
 from backend.core.use_cases.issue_workspace import bind_issue_workspace
 from backend.core.use_cases.run_agent_repositories_once import process_resumable_workflows
 from backend.core.use_cases.workflow_bound_steps import (
@@ -167,6 +168,172 @@ def interrupt_commit(
             ),
             request=DeliveryTarget(request.issue, request.worktree_path, "repo"),
         )
+
+
+def fail_evidence(request: AgentExecutionRequest) -> None:
+    """让真实持久阶段图只在取证节点失败，作为可控存储状态。"""
+
+    def passed(**kwargs):
+        return "passed"
+
+    def failed(**kwargs):
+        return "failed"
+
+    def submit():
+        stages = dict.fromkeys(
+            ("prepare", "implement", "check", "prd", "evidence", "commit", "verifier", "repair"),
+            passed,
+        )
+        stages["evidence"] = failed
+        run_bound_steps(
+            "commit",
+            stages,
+            request=request,
+            stage_inputs=lambda node: {
+                "publish_stage": "normal",
+                "recovery_attempt": 0,
+                "max_recovery_attempts": 5,
+            },
+        )
+
+    with pytest.raises(WorkflowOutcomeUnknownError):
+        run_bound_steps(
+            "delivery",
+            dict(
+                claim=passed,
+                prepare=passed,
+                reuse=passed,
+                implement=submit,
+                existing=passed,
+                publish=passed,
+            ),
+            request=DeliveryTarget(request.issue, request.worktree_path, "repo"),
+        )
+
+
+def test_failed_evidence_resumes_child_node_and_preserves_passed_check(delivery):
+    """已通过检查保持原激活，只重排取证和父级接续入口。"""
+    store, request = delivery
+    fail_evidence(request)
+
+    root = store.latest_issue_workflow("repo", 42)
+    continuation = interrupted_delivery(store, root)
+
+    assert continuation is not None
+    assert continuation.step.node_id == "evidence"
+    assert continuation.entry.node_id == "implement"
+    child_history = store.list_executions(continuation.child.run_id)
+    check = next(step for step in child_history if step.node_id == "check")
+    assert check.state == "succeeded"
+    assert continuation.expected_workspace_digest == check.inputs["worktree_digest"]
+
+    store.retry_failed_steps([continuation.entry, continuation.step])
+
+    assert store.get_run(root.run_id).state == "pending"
+    assert store.get_run(continuation.child.run_id).state == "pending"
+    assert store.list_executions(continuation.child.run_id)[-1].node_id == "evidence"
+    assert store.list_executions(continuation.child.run_id)[-1].state == "pending"
+    assert (
+        next(
+            step
+            for step in store.list_executions(continuation.child.run_id)
+            if step.node_id == "check"
+        ).state
+        == "succeeded"
+    )
+
+
+def test_failed_evidence_dispatches_only_evidence_then_independent_verifier(delivery, monkeypatch):
+    """真实交付入口续跑 evidence，跳过已通过 check，并保留后续 verifier。"""
+    store, request = delivery
+    fail_evidence(request)
+    calls = []
+    original_bind = loop.bind_commit_steps
+
+    def bind(resumed):
+        assert resumed.resume_step is not None
+        assert resumed.resume_step.node_id == "evidence"
+        stages, stage_inputs = original_bind(resumed)
+        for node_id in ("implement", "check", "prd", "evidence", "repair"):
+            stages[node_id] = lambda _node_id=node_id, **kwargs: calls.append(_node_id) or "passed"
+        stages["commit"] = lambda **kwargs: calls.append("commit") or "passed"
+        stages["verifier"] = lambda **kwargs: calls.append("verifier") or AgentCommitResult([], [])
+        return stages, stage_inputs
+
+    monkeypatch.setattr(loop, "bind_commit_steps", bind)
+    monkeypatch.setattr(
+        handlers,
+        "_publish_delivery",
+        lambda *args, **kwargs: calls.append("publish") or "passed",
+    )
+
+    assert dispatch(request) == "codex"
+
+    assert calls == ["evidence", "commit", "verifier", "publish"]
+    root = store.latest_issue_workflow("repo", 42)
+    child = store.get_run(store.workflow_children([root.run_id])[("repo", 42, root.run_id)][0])
+    assert child.state == "succeeded"
+    assert [
+        step.node_id for step in store.list_executions(child.run_id) if step.state == "succeeded"
+    ] == [
+        "prepare",
+        "implement",
+        "check",
+        "prd",
+        "evidence",
+        "commit",
+        "verifier",
+    ]
+
+
+def test_recovery_plan_reports_evidence_and_invalidates_changed_live_head(delivery):
+    """真实 SQLite 父子图计划定位取证；新提交使旧计划失效。"""
+    store, request = delivery
+    fail_evidence(request)
+    process_runner = request.process_runner
+    worktree_list = (
+        "git",
+        "-C",
+        str(request.worktree_path),
+        "worktree",
+        "list",
+        "--porcelain",
+    )
+    process_runner.responses[worktree_list] = CommandResult(
+        worktree_list,
+        0,
+        f"worktree {request.worktree_path}\nbranch refs/heads/issue-42\n",
+        "",
+    )
+    runtime = RecoveryPlanRuntime(request.worktree_path, process_runner, request.config)
+
+    plan = build_recovery_plan(store, "repo", 42, runtime)
+
+    assert plan["action"] == "resume_evidence"
+    assert plan["trusted_progress"] == "evidence"
+    assert plan["current_commit"] == "a" * 40
+    assert [step["node_id"] for step in plan["history"]][-1] == "evidence"
+    original_plan_id = plan["plan_id"]
+
+    process_runner.responses[("git", "diff")] = CommandResult(
+        ("git", "diff"), 0, "changed check input", ""
+    )
+    changed_digest_plan = build_recovery_plan(store, "repo", 42, runtime)
+
+    assert changed_digest_plan["plan_id"] != original_plan_id
+    assert changed_digest_plan["action"] == "request_human"
+    assert "检查通过后工作树内容发生变化" in str(changed_digest_plan["reason"])
+
+    process_runner.responses.pop(("git", "diff"))
+    process_runner.responses[("git", "rev-parse", "HEAD")] = CommandResult(
+        ("git", "rev-parse", "HEAD"), 0, "b" * 40, ""
+    )
+    changed_plan = build_recovery_plan(store, "repo", 42, runtime)
+
+    assert changed_plan["plan_id"] != original_plan_id
+    assert changed_plan["action"] == "request_human"
+    assert changed_plan["recorded_commit"] == "a" * 40
+    assert changed_plan["current_commit"] == "b" * 40
 
 
 def scan(request):
