@@ -1942,7 +1942,7 @@ export type RuntimeTaskEntry = {
   /** 等待原因来自最近监督动作与当前标签；缺失时保守显示待再次检查。 */
   dependency_issues?: number[];
   dependency_sequence?: "via-main" | "stack" | null;
-  waiting_reason?: "queued" | "dependency" | "human_review" | "ci" | "ci_recheck" | "claim_sync" | "recheck" | "needs_reconciliation" | null;
+  waiting_reason?: "queued" | "dependency" | "human_review" | "ci" | "ci_recheck" | "claim_sync" | "interrupted" | "recheck" | "needs_reconciliation" | null;
   repo_id: string;
   issue_number: number;
   task_key: string;

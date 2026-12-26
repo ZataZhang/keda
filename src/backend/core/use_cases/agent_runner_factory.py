@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-
 from types import SimpleNamespace
 
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.workflow import WorkflowCapability, WorkflowNode
 from backend.core.use_cases.workflow_control import WorkflowControlService
 from backend.core.use_cases.workflow_definitions import WorkflowDefinitionService
@@ -153,6 +153,8 @@ def preview_workflow_goal(
 
 def create_workflow_execution_service(
     runtime: WorkflowRuntimeContext,
+    *,
+    store: IWorkflowRunStore | None = None,
 ) -> WorkflowExecutionService:
     """装配使用现有 Agent、工具和持久账本的节点调度器。"""
     from backend.core.use_cases.delivery_supervision import (
@@ -166,6 +168,7 @@ def create_workflow_execution_service(
             **create_workflow_capability_executors(runtime),
             SUPERVISION_CAPABILITY.id: DeliverySupervision(runtime),
         },
+        store=store,
     )
 
 
@@ -189,6 +192,8 @@ def create_workflow_control_service(runtime: WorkflowRuntimeContext) -> Workflow
 def create_workflow_engine(
     capabilities: Mapping[str, WorkflowCapability],
     executors: Mapping[str, IWorkflowCapabilityExecutor],
+    *,
+    store: IWorkflowRunStore | None = None,
 ) -> WorkflowExecutionService:
     """为所有流程装配相同的运行存储与调用账本。"""
     try:
@@ -198,7 +203,7 @@ def create_workflow_engine(
         invocation_store = None
     return WorkflowExecutionService(
         invocation_store=invocation_store,
-        store=create_workflow_run_store(),
+        store=store if store is not None else create_workflow_run_store(),
         capabilities=capabilities,
         executors=executors,
     )
