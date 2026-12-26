@@ -148,6 +148,9 @@ class WorkflowControlMixin:
             )
             goal_budget = checkpoint.get("goal_budget", {})
             session_id = live_session_id or goal_budget.get("session_id")
+            if request.action is WorkflowControlAction.CANCEL:
+                # 取消只打断本次在途尝试，不追踪预算里记录的历史线程。
+                session_id = live_session_id if attempt_row["state"] == "running" else None
             effective_config = (
                 json.loads(attempt_row["effective_agent_config_json"])
                 if attempt_row["effective_agent_config_json"]

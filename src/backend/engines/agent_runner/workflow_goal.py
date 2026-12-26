@@ -599,6 +599,7 @@ class WorkflowGoalControlAdapter:
             "pause": "managed-turn-interrupt",
             "resume": "managed-checkpoint",
             "interrupt": "native-active-turn",
+            "cancel": "native-active-turn",
             "fork": "native-read-only-fork",
         }
         mode = mode_by_action.get(action, "local")
@@ -648,7 +649,9 @@ class WorkflowGoalControlAdapter:
             }
         }
         action = registration.receipt.action.value
-        if action in {"steer", "pause", "interrupt"}:
+        if action == "cancel":
+            request["control"]["action"] = "interrupt"
+        if action in {"steer", "pause", "interrupt", "cancel"}:
             report = codex_goal.send_codex_control_to_owner(
                 self._runtime.repository_root
                 / ".kedacode"
