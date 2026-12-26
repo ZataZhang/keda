@@ -436,6 +436,7 @@ def _invoke_standalone_agent(
                     / f"{context.execution.execution_id}.json"
                 ),
                 "session_observer": context.session_observer,
+                "cancel_check": context.cancel_check,
             }
         )
     agent_result = run_agent_with_prompt(

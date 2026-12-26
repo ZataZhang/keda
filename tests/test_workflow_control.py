@@ -443,3 +443,25 @@ def test_codex_lost_interrupt_response_stays_unknown() -> None:
     report = ControlReplay("interrupt", drop_interrupt_response=True).run()
     assert report["status"] == "unknown"
     assert "未确认" in report["detail"]
+
+
+def test_managed_cancel_probe_stays_with_supervisor(tmp_path: Path) -> None:
+    """线程尚未绑定时也要传递取消探针，且不得把回调写进 JSON。"""
+    from backend.infrastructure.codex_goal import run_codex_managed_turn
+
+    runner = Mock()
+    runner.run.side_effect = InterruptedError
+    cancelled = Mock(return_value=True)
+    with pytest.raises(InterruptedError):
+        run_codex_managed_turn(
+            {
+                "process_runner": runner,
+                "repository_root": tmp_path,
+                "timeout": 30,
+                "execution_id": "pending",
+                "cancel_check": cancelled,
+            }
+        )
+    options = runner.run.call_args.kwargs
+    assert options["cancel_check"] is cancelled
+    assert "cancel_check" not in json.loads(options["input_text"])["managed"]

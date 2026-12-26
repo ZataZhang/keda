@@ -359,3 +359,5 @@ kc workflow resume --run <run-id> --repo . --json
 `kc workflow control RUN_ID --action pause --execution EXECUTION_ID --attempt ATTEMPT_ID --expected-state-version VERSION --request-id REQUEST_ID`。
 支持的动作包括 steer、pause、resume、interrupt、cancel 和 fork。用 `--message` 传递指导内容。
 相同请求重试沿用原请求 ID。遇到冲突或结果未知时先回读状态，禁止把请求自动转发到新一轮。
+
+托管会话在绑定线程之前也受进程取消探针保护。控制端点同时核对线程和端点凭据。只读分叉保留父节点暂停状态，需显式恢复。
