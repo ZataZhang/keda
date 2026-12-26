@@ -25,6 +25,7 @@ from backend.core.use_cases.workflow_completion import (
     validate_completion_checks,
     validate_goal_completion_checks,
 )
+from backend.core.use_cases.workflow_loops import validate_workflow_loops
 
 
 class WorkflowDefinitionError(ValueError):
@@ -424,8 +425,13 @@ def validate_workflow_definition(
             baseline_binding = workflow_node.inputs.get("baseline_ref")
             if not (
                 isinstance(baseline_binding, Mapping)
-                and set(baseline_binding) == {"node", "output"}
-                and baseline_binding.get("output") == "baseline_ref"
+                and (
+                    (
+                        set(baseline_binding) == {"node", "output"}
+                        and baseline_binding.get("output") == "baseline_ref"
+                    )
+                    or baseline_binding == {"source": "previous"}
+                )
             ):
                 raise WorkflowDefinitionError(
                     f"节点 {workflow_node.id} 必须用 baseline_ref 输入显式引用上游基线。"
@@ -498,6 +504,10 @@ def validate_workflow_definition(
     for node_id in sorted(cyclic_node_ids):
         if nodes_by_id[node_id].max_activations is None:
             raise WorkflowDefinitionError(f"循环节点 {node_id} 必须声明正数 max_activations。")
+    try:
+        validate_workflow_loops(definition, nodes_by_id, capabilities)
+    except ValueError as exc:
+        raise WorkflowDefinitionError(str(exc)) from exc
 
 
 @dataclass(frozen=True)

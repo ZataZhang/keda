@@ -40,6 +40,7 @@ from backend.core.use_cases.agent_runner_feedback import (
     VerificationFailedError,
     format_prd_delivery_detail,
 )
+from backend.core.use_cases.agent_runner_prd_claim import PrdClaim
 from backend.core.use_cases.agent_runner_progress_report import ProgressReport
 from backend.core.use_cases.agent_runner_recovery_context import recovery_context
 from backend.core.use_cases.agent_runner_session_store import AgentSessionScope
@@ -498,6 +499,7 @@ class CommitWorkflowNodes:
                     req.worktree_path,
                     req.process_runner,
                     prd_baseline_content=self.prd_baseline_content,
+                    claim=PrdClaim(req, req.recovery_prd_source),
                 )
         except PrdDeliveryError as exc:
             closeout_result = ops._attempt_delivery_closeout(

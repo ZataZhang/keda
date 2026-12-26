@@ -10,7 +10,7 @@ from pathlib import PurePath, PureWindowsPath
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 
 class WorkflowNodeKind(StrEnum):
@@ -59,6 +59,7 @@ class WorkflowCapability(BaseModel):
     parameters: dict[str, object] = Field(default_factory=dict)
     outputs: dict[str, str] = Field(default_factory=dict)
     recovery: str = Field(min_length=1, max_length=120)
+    repeatable: bool = False
 
 
 class WorkflowNode(BaseModel):
@@ -112,6 +113,26 @@ class WorkflowGoal(BaseModel):
     no_progress_turns: StrictInt = Field(default=2, gt=0, le=100)
 
 
+class WorkflowLoop(BaseModel):
+    """标注现有节点、唯一检查与唯一返工边的有限分组。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+    members: tuple[str, ...] = Field(min_length=1, max_length=64)
+    entry: str
+    check: str
+    rework_target: str
+    max_iterations: StrictInt = Field(gt=0, le=100)
+
+    @model_validator(mode="after")
+    def _validate_unique_members(self) -> WorkflowLoop:
+        """拒绝重复组员，避免同一节点承担多个轮次身份。"""
+        if len(set(self.members)) != len(self.members):
+            raise ValueError(f"Loop {self.id} 的 members 必须唯一。")
+        return self
+
+
 class WorkflowDefinition(BaseModel):
     """持久化的工作流定义。"""
 
@@ -124,6 +145,7 @@ class WorkflowDefinition(BaseModel):
     run_budget: WorkflowRunBudget | None = None
     nodes: tuple[WorkflowNode, ...] = Field(min_length=1, max_length=256)
     edges: tuple[WorkflowEdge, ...] = Field(default_factory=tuple, max_length=1024)
+    loops: tuple[WorkflowLoop, ...] = Field(default_factory=tuple, max_length=64)
 
 
 class WorkflowRun(BaseModel):

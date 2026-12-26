@@ -452,6 +452,22 @@ def test_run_once_failure_removes_supervising_label(tmp_path: Path) -> None:
     assert final_labels.intersection(workflow_labels) == {config.labels.failed}
 
 
+def _claim_responses(worktree_path: Path):
+    """模拟目标分支与 Git 对象库，先于执行器写入固定 PRD 文本。"""
+    sha = "a" * 40
+    relative = "tasks/pending/example.md"
+    outputs = {
+        ("git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"): sha,
+        ("git", "merge-base", "--", "before-sha", sha): sha,
+        ("git", "merge-base", "--", "after-sha", sha): sha,
+        ("git", "show", f"{sha}:{relative}"): (worktree_path / relative).read_text(
+            encoding="utf-8"
+        ),
+        ("git", "status", "--porcelain", "-z"): " M file.txt\0",
+    }
+    return {command: CommandResult(command, 0, output, "") for command, output in outputs.items()}
+
+
 def test_run_once_git_mv_prd_before_commit(tmp_path: Path) -> None:
     """run_once should git mv a complete pending PRD before staging and committing."""
     fake_client = FakeGitHubClient()
@@ -541,6 +557,7 @@ def test_run_once_git_mv_prd_before_commit(tmp_path: Path) -> None:
     fake_runner = _PrdSuccessRunner()
     path_command, path_result = worktree_path_response(worktree_path)
     fake_runner.responses = {
+        **_claim_responses(worktree_path),
         path_command: path_result,
         ("git", "branch", "--show-current"): CommandResult(
             command=("git", "branch", "--show-current"),
@@ -616,8 +633,12 @@ def test_run_once_recovers_after_prd_delivery_failure(
                     raise RuntimeError(f"Command failed: {command}")
                 return result
             if command_tuple[:1] == ("codex",):
-                self._agent_calls += 1
                 prompt = command_tuple[-1]
+                if prompt.startswith("只读核实交付物"):
+                    assert "read-only" in command_tuple
+                    return CommandResult(command_tuple, 0, "file.txt", "")
+                self._agent_calls += 1
+                (worktree_path / "file.txt").write_text("实现产物", encoding="utf-8")
                 if "Recovery attempt: 1/2" in prompt:
                     assert "PRD delivery check failed" in prompt
                     assert "unchecked items" in prompt
@@ -666,6 +687,7 @@ def test_run_once_recovers_after_prd_delivery_failure(
     fake_runner = _PrdRecoveryRunner()
     path_command, path_result = worktree_path_response(worktree_path)
     fake_runner.responses = {
+        **_claim_responses(worktree_path),
         path_command: path_result,
         git_remote_command(): git_remote_result("origin"),
     }
@@ -697,9 +719,10 @@ def test_run_once_recovers_after_prd_delivery_failure(
     assert failed.outputs["decision"] == "retry"
     assert "failure_type" not in passed.outputs
     # 实现 → 收尾（本桩不修任何东西，门禁重跑仍红）→ 完整 recovery。
-    assert len(agent_commands) == 3
-    assert "Finish the delivery closeout" in agent_commands[1][-1]
-    assert "Recovery attempt: 1/2" in agent_commands[2][-1]
+    assert len(agent_commands) == 6
+    assert all(command[-1].startswith("只读核实交付物") for command in agent_commands[1::2])
+    assert "Finish the delivery closeout" in agent_commands[2][-1]
+    assert "Recovery attempt: 1/2" in agent_commands[4][-1]
     mv_index = commands.index(("git", "mv", "tasks/pending/example.md", "tasks/archive/example.md"))
     add_index = commands.index(("git", "add", "-A"))
     commit_index = commands.index(("git", "commit", "-m", "agent: recovered fix"))
@@ -857,6 +880,7 @@ def test_run_once_passes_prd_baseline_to_change_log_gate(tmp_path: Path) -> None
     fake_runner = _BaselinePassThroughRunner()
     path_command, path_result = worktree_path_response(worktree_path)
     fake_runner.responses = {
+        **_claim_responses(worktree_path),
         path_command: path_result,
         git_remote_command(): git_remote_result("origin"),
     }
