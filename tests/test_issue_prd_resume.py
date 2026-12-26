@@ -173,6 +173,8 @@ def test_resume_only_committed_archive_links(tmp_path):
         return _run_git(tmp_path, *args).stdout
 
     git_output("init")
+    git_output("config", "user.name", "Test Runner")
+    git_output("config", "user.email", "runner@example.invalid")
     index = tmp_path / "tasks/plan.md"
     archive = tmp_path / "tasks/archive/upstream.md"
     archive.parent.mkdir(parents=True)
