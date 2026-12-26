@@ -36,19 +36,13 @@ from backend.infrastructure.persistence.console_store_workflow_schema import (
     CREATE_WORKFLOW_EXECUTIONS_SQL,
     CREATE_WORKFLOW_RUN_CLAIMS_SQL,
     CREATE_WORKFLOW_RUNS_SQL,
+    attempt_from_row,
+    execution_from_row,
     migrate_nullable_issue_number,
-)
-from backend.infrastructure.persistence.console_store_workflow_schema import (
-    attempt_from_row as _attempt_from_row,
-)
-from backend.infrastructure.persistence.console_store_workflow_schema import (
-    execution_from_row as _execution_from_row,
+    workflow_run_from_row,
 )
 from backend.infrastructure.persistence.console_store_workflow_schema import (
     workflow_owner_alive as _is_workflow_owner_alive,
-)
-from backend.infrastructure.persistence.console_store_workflow_schema import (
-    workflow_run_from_row as _workflow_run_from_row,
 )
 
 
@@ -232,7 +226,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
             ).fetchone()
         if row is None:
             return None
-        return _workflow_run_from_row(row)
+        return workflow_run_from_row(row)
 
     def list_runs(
         self,
@@ -269,7 +263,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 "ORDER BY created_at DESC, run_id DESC LIMIT ? OFFSET ?",
                 (*parameters, limit, offset),
             ).fetchall()
-        return tuple(_workflow_run_from_row(row) for row in rows)
+        return tuple(workflow_run_from_row(row) for row in rows)
 
     def latest_issue_workflow(self, repository_id: str, issue_number: int) -> WorkflowRun | None:
         """只读本工单最近的主运行或监督子图，避免跨轮次回放旧失败。"""
@@ -281,7 +275,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 "ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (repository_id, issue_number, issue_number),
             ).fetchone()
-        return _workflow_run_from_row(row) if row else None
+        return workflow_run_from_row(row) if row else None
 
     def retry_failed_steps(self, steps: Sequence[WorkflowNodeExecution]) -> None:
         """同一事务重排已核对的失败节点及父图入口，保留各次尝试。"""
@@ -331,7 +325,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 "ORDER BY created_at, run_id",
                 (repository_id, *_TERMINAL_RUN_STATES),
             ).fetchall()
-        return tuple(_workflow_run_from_row(row) for row in rows)
+        return tuple(workflow_run_from_row(row) for row in rows)
 
     def claim_run(self, run_id: str) -> bool:
         """原子取得单个运行；若旧 owner 已退出则以新版本接替。"""
@@ -388,7 +382,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 "ORDER BY created_at, node_id, activation_index",
                 (run_id,),
             ).fetchall()
-        return tuple(_execution_from_row(row) for row in rows)
+        return tuple(execution_from_row(row) for row in rows)
 
     def list_attempts(self, run_id: str) -> Sequence[WorkflowNodeAttempt]:
         """读取运行中每个节点激活的真实调用记录。"""
@@ -400,7 +394,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 "WHERE execution.run_id = ? ORDER BY attempt.started_at, attempt.attempt_index",
                 (run_id,),
             ).fetchall()
-        return tuple(_attempt_from_row(row) for row in rows)
+        return tuple(attempt_from_row(row) for row in rows)
 
     def claim_next_execution(
         self, run_id: str, *, force_waiting: bool = False
@@ -480,7 +474,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 "SELECT * FROM workflow_node_executions WHERE execution_id = ?",
                 (row["execution_id"],),
             ).fetchone()
-        return _execution_from_row(claimed_row)
+        return execution_from_row(claimed_row)
 
     def start_attempt(
         self,
@@ -524,7 +518,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
             row = connection.execute(
                 "SELECT * FROM workflow_node_attempts WHERE attempt_id = ?", (attempt_id,)
             ).fetchone()
-        return _attempt_from_row(row)
+        return attempt_from_row(row)
 
     def record_execution_inputs(
         self,
@@ -553,7 +547,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 "SELECT * FROM workflow_node_executions WHERE execution_id = ?",
                 (execution_id,),
             ).fetchone()
-        return _execution_from_row(row)
+        return execution_from_row(row)
 
     def finish_attempt(
         self,
@@ -577,7 +571,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
             row = connection.execute(
                 "SELECT * FROM workflow_node_attempts WHERE attempt_id = ?", (attempt_id,)
             ).fetchone()
-        return _attempt_from_row(row)
+        return attempt_from_row(row)
 
     def retry_execution(self, execution_id: str) -> WorkflowNodeExecution:
         """将同一激活重新排队，历史失败尝试保留不变。"""
@@ -608,7 +602,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 "SELECT * FROM workflow_node_executions WHERE execution_id = ?",
                 (execution_id,),
             ).fetchone()
-        return _execution_from_row(updated_row)
+        return execution_from_row(updated_row)
 
     def requeue_interrupted_execution(
         self,
@@ -772,7 +766,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 "ORDER BY created_at, node_id, activation_index",
                 (execution.run_id,),
             ).fetchall()
-        return tuple(_execution_from_row(row) for row in rows)
+        return tuple(execution_from_row(row) for row in rows)
 
     def save_waiting_checkpoint(
         self, waiting_checkpoint: WorkflowWaitingCheckpoint
@@ -824,7 +818,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 "SELECT * FROM workflow_node_executions WHERE execution_id = ?",
                 (execution_id,),
             ).fetchone()
-        return _execution_from_row(updated_row)
+        return execution_from_row(updated_row)
 
     def reopen_delivery(self, run: WorkflowRun, activation: WorkflowNodeExecution) -> None:
         """在原运行上追加返工入口，保留此前失败的节点和尝试。"""
@@ -933,7 +927,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
                 cancelled_row = connection.execute(
                     "SELECT * FROM workflow_runs WHERE run_id = ?", (run_id,)
                 ).fetchone()
-                return _workflow_run_from_row(cancelled_row)
+                return workflow_run_from_row(cancelled_row)
             if run_row["state"] in _TERMINAL_RUN_STATES:
                 raise RuntimeError("运行已经结束，不能重复取消。")
             changed = connection.execute(
@@ -991,7 +985,7 @@ class SqliteWorkflowRunStore(WorkflowControlMixin, WorkflowChildrenMixin, IWorkf
             cancelled_row = connection.execute(
                 "SELECT * FROM workflow_runs WHERE run_id = ?", (run_id,)
             ).fetchone()
-        return _workflow_run_from_row(cancelled_row)
+        return workflow_run_from_row(cancelled_row)
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
