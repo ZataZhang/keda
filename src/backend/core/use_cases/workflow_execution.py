@@ -421,6 +421,7 @@ class WorkflowExecutionService:
                 trigger_inputs=workflow_run.trigger_inputs,
                 executions=known_executions,
                 previous_outputs=execution.inputs,
+                saved_inputs=execution.inputs,
             )
             loop_input = execution.inputs.get("loop")
             if isinstance(loop_input, dict):
@@ -841,7 +842,7 @@ class WorkflowExecutionService:
             if existing_execution.execution_id != execution.execution_id
             and existing_execution.state in {WorkflowNodeState.PENDING, WorkflowNodeState.WAITING}
         ]
-        if successor_plan.next_activation_limited:
+        if successor_plan.next_activation_limited or successor_plan.binding_failed:
             run_state = WorkflowRunState.FAILED
         elif successor_plan.successors or existing_work:
             run_state = (

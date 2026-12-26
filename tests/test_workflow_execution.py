@@ -1604,3 +1604,176 @@ def test_two_entry_points_cannot_start_the_same_active_issue(tmp_path: Path) -> 
     services[0].start_run(
         repository_id="another", issue_number=45, workflow_definition=template, trigger_inputs={}
     )
+
+
+def test_named_input_uses_current_producer_and_stops_when_missing(tmp_path: Path) -> None:
+    """间接具名输入取本次生产者输出；缺值时不启动后继，也不回扫旧值。"""
+    produce_capability = WorkflowCapability(
+        id="tool.produce",
+        version="1",
+        name="produce",
+        kind=WorkflowNodeKind.TOOL,
+        description="produce",
+        outputs={"succeeded": "ok", "token": "本次值"},
+        recovery="rerun",
+    )
+    review_capability = WorkflowCapability(
+        id="tool.review",
+        version="1",
+        name="review",
+        kind=WorkflowNodeKind.TOOL,
+        description="review",
+        outputs={"approved": "通过"},
+        recovery="rerun",
+    )
+    consume_capability = WorkflowCapability(
+        id="tool.consume",
+        version="1",
+        name="consume",
+        kind=WorkflowNodeKind.TOOL,
+        description="consume",
+        inputs={"token": "required:生产者输出"},
+        outputs={"succeeded": "ok"},
+        recovery="rerun",
+    )
+    definition = WorkflowDefinition(
+        id="named-input-flow",
+        revision="revision-1",
+        trigger="manual",
+        nodes=(
+            WorkflowNode(
+                id="produce",
+                name="produce",
+                kind=WorkflowNodeKind.TOOL,
+                capability=produce_capability.id,
+                max_activations=2,
+            ),
+            WorkflowNode(
+                id="review",
+                name="review",
+                kind=WorkflowNodeKind.TOOL,
+                capability=review_capability.id,
+            ),
+            WorkflowNode(
+                id="consume",
+                name="consume",
+                kind=WorkflowNodeKind.TOOL,
+                capability=consume_capability.id,
+                inputs={"token": {"node": "produce", "output": "token"}},
+            ),
+        ),
+        edges=(
+            WorkflowEdge(source="produce", on_result="succeeded", target="review"),
+            WorkflowEdge(source="review", on_result="approved", target="consume"),
+        ),
+    )
+    produced_tokens = ["first-token"]
+    consumed_tokens: list[object] = []
+
+    class _ProduceExecutor:
+        def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            token = produced_tokens.pop(0) if produced_tokens else None
+            outputs = {"succeeded": True}
+            if token is not None:
+                outputs["token"] = token
+            return WorkflowInvocationPlan(
+                execute=lambda: WorkflowExecutionOutcome(result="succeeded", outputs=outputs)
+            )
+
+    class _ReviewExecutor:
+        def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            return WorkflowInvocationPlan(
+                execute=lambda: WorkflowExecutionOutcome(result="approved", outputs={})
+            )
+
+    class _ConsumeExecutor:
+        def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            consumed_tokens.append(context.inputs.get("token"))
+            return WorkflowInvocationPlan(
+                execute=lambda: WorkflowExecutionOutcome(
+                    result="succeeded", outputs={"token": context.inputs.get("token")}
+                )
+            )
+
+    run_store = SqliteWorkflowRunStore(tmp_path / "named-input.db")
+    execution_service = WorkflowExecutionService(
+        run_store,
+        {
+            produce_capability.id: produce_capability,
+            review_capability.id: review_capability,
+            consume_capability.id: consume_capability,
+        },
+        {
+            produce_capability.id: _ProduceExecutor(),
+            review_capability.id: _ReviewExecutor(),
+            consume_capability.id: _ConsumeExecutor(),
+        },
+    )
+    workflow_run = execution_service.start_run(
+        repository_id="repo-local",
+        workflow_definition=definition,
+        trigger_inputs={},
+    )
+    finished_run = execution_service.process_run(workflow_run.run_id, tmp_path)
+    assert finished_run.state is WorkflowRunState.SUCCEEDED
+    assert consumed_tokens == ["first-token"]
+    consume_execution = next(
+        execution
+        for execution in run_store.list_executions(workflow_run.run_id)
+        if execution.node_id == "consume"
+    )
+    assert consume_execution.inputs["token"] == "first-token"
+
+    produced_tokens.append(None)
+    missing_run = execution_service.start_run(
+        repository_id="repo-local",
+        workflow_definition=definition,
+        trigger_inputs={},
+    )
+    failed_run = execution_service.process_run(missing_run.run_id, tmp_path)
+    assert failed_run.state is WorkflowRunState.FAILED
+    missing_nodes = {
+        execution.node_id for execution in run_store.list_executions(missing_run.run_id)
+    }
+    assert "consume" not in missing_nodes
+    assert consumed_tokens == ["first-token"]
+
+    from backend.core.use_cases.workflow_bindings import resolve_workflow_bindings
+
+    producer = next(
+        step for step in run_store.list_executions(workflow_run.run_id) if step.node_id == "produce"
+    )
+    first = producer.model_copy(update={"outputs": {"token": None}})
+    named = {"node": "produce", "output": "token"}
+    bindings = {
+        "top": named,
+        "nested": {"values": [named]},
+        "previous": {"source": "previous"},
+        "trigger": {"source": "trigger"},
+    }
+    snapshot = resolve_workflow_bindings(
+        bindings,
+        trigger_inputs={"trigger": None},
+        executions=[first],
+        previous_outputs={"previous": None},
+    )
+    assert snapshot == {
+        "top": None,
+        "nested": {"values": [None]},
+        "previous": None,
+        "trigger": None,
+    }
+    for outputs in ({"token": "newer"}, {}):
+        latest = producer.model_copy(update={"activation_index": 2, "outputs": outputs})
+        assert (
+            resolve_workflow_bindings(
+                bindings,
+                trigger_inputs={"trigger": "new"},
+                executions=[first, latest],
+                previous_outputs={"previous": "new"},
+                saved_inputs=snapshot,
+            )
+            == snapshot
+        )
+    with pytest.raises(ValueError, match="未产生所需输出"):
+        resolve_workflow_bindings({"fresh": named}, trigger_inputs={}, executions=[first, latest])
