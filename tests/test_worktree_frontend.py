@@ -221,6 +221,24 @@ class TestEnsureFrontendNodeModules:
         assert (worktree_path / "frontend" / "node_modules").is_symlink()
         assert preparation_report.linked_relative_paths == [Path("frontend")]
 
+    def test_pnpm_virtual_store_stays_local(self, tmp_path: Path, monkeypatch) -> None:
+        """即使锁文件相同也不允许 pnpm 重建主检出的虚拟存储。"""
+        _stub_toolchain(monkeypatch, available=True)
+        repo = tmp_path / "repo"
+        tree = tmp_path / "worktree"
+        for root in (repo, tree):
+            _write_file(root / "package.json", "{}\n")
+            _write_file(root / "pnpm-workspace.yaml", "packages: []\n")
+            _write_file(root / "pnpm-lock.yaml", "lockfile\n")
+        source = repo / "node_modules"
+        _write_file(source / ".pnpm" / "marker", "original")
+        runner = _installer_runner()
+        report = ensure_frontend_node_modules(repo, tree, runner)
+        assert _record_for(report, ".").outcome == OUTCOME_INSTALLED
+        assert runner.calls == [list(_PNPM_ROOT_COMMAND)]
+        assert not (tree / "node_modules").is_symlink()
+        assert (source / ".pnpm" / "marker").read_text(encoding="utf-8") == "original"
+
     def test_pnpm_install_at_workspace_root_keeps_workspace_scope(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

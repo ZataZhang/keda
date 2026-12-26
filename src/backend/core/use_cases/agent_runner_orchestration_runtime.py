@@ -973,12 +973,18 @@ def run_issue_workflow(
         if not claimed:
             _logger.error("Issue #%d 尚未认领，未修改工单：%s", issue.number, exc)
             return 1
-        _mark_issue_failed(
-            issue=issue,
-            config=config,
-            github_client=github_client,
-            exc=exc,
-        )
+        try:
+            _mark_issue_failed(
+                issue=issue,
+                config=config,
+                github_client=github_client,
+                exc=exc,
+            )
+        except GitHubApiRateLimitError as throttled:
+            _logger.warning("Issue #%d failure transition deferred after %s", issue.number, exc)
+            _record_recovery_failure(throttled, local_only=True)
+            output_view.update_status(issue.number, "deferred")
+            return 1
         _logger.error("Failed Issue #%d: %s", issue.number, exc)
         output_view.update_status(issue.number, "failed")
         record_lifecycle_terminal(

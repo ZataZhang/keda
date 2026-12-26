@@ -163,3 +163,30 @@ def test_resume_declared_stack_merge_only(published_task):
         ensure_published_materials(issue, tree, runner, reused=True)
     declared = replace(issue, body=issue.body + '\n<!-- kc:depends-on #41 mode="stack" -->')
     assert create_or_reuse_worktree(repo, declared, config, runner) == tree
+
+
+def test_resume_only_committed_archive_links(tmp_path):
+    """真实 Git 提交的链接迁移可识别，正文改变和不存在的归档都不能放行。"""
+    from backend.core.use_cases.issue_prd_resume import _only_archived_links
+
+    def git_output(*args):
+        return _run_git(tmp_path, *args).stdout
+
+    git_output("init")
+    index = tmp_path / "tasks/plan.md"
+    archive = tmp_path / "tasks/archive/upstream.md"
+    archive.parent.mkdir(parents=True)
+    index.write_text("[up](pending/upstream.md)\n", encoding="utf-8")
+    git_output("add", ".")
+    git_output("commit", "-m", "publish")
+    baseline = git_output("rev-parse", "HEAD").strip()
+    index.write_text("[up](archive/upstream.md)\n", encoding="utf-8")
+    git_output("commit", "-am", "move link")
+    assert not _only_archived_links("tasks/plan.md", baseline, git_output)
+    archive.write_text("archived", encoding="utf-8")
+    git_output("add", ".")
+    git_output("commit", "-m", "archive")
+    assert _only_archived_links("tasks/plan.md", baseline, git_output)
+    index.write_text("[changed](archive/upstream.md)\n", encoding="utf-8")
+    git_output("commit", "-am", "change content")
+    assert not _only_archived_links("tasks/plan.md", baseline, git_output)
