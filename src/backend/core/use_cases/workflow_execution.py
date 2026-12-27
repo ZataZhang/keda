@@ -13,6 +13,7 @@ from functools import partial
 from pathlib import Path
 from typing import Literal, Protocol
 
+from backend.core.use_cases.workflow_agent_policy import bind_agent_budget
 from backend.core.shared.interfaces.agent_runner import (
     GitHubApiPermissionError,
     GitHubApiUnavailableError,
@@ -491,7 +492,14 @@ class WorkflowExecutionService:
                     execution.execution_id, attempt.attempt_id, plan.intent_checkpoint
                 )
             try:
-                with trace_workflow_attempt(workflow_run, attempt, node.id, self._invocation_store):
+                with (
+                    bind_agent_budget(
+                        node,
+                        execution.execution_id,
+                        _effective_deadline(node, execution, workflow_run=workflow_run),
+                    ),
+                    trace_workflow_attempt(workflow_run, attempt, node.id, self._invocation_store),
+                ):
                     outcome = plan.execute()
             except KeyboardInterrupt:
                 self._store.mark_needs_reconciliation(

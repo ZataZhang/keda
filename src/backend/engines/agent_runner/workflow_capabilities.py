@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from backend.core.use_cases.workflow_agent_policy import agent_policy_parameters
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
 from backend.core.shared.models.workflow_goal import WorkflowGoal
 from backend.core.shared.models.workflow import WorkflowCapability, WorkflowNodeKind
@@ -468,7 +469,14 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             recovery="reconcile_external_creation_or_preserve_local_artifact",
         ),
     )
-    return {capability_spec.id: capability_spec for capability_spec in capability_specs}
+    return {
+        spec.id: spec.model_copy(
+            update={
+                "parameters": {**spec.parameters, **agent_policy_parameters(spec.kind, spec.id)}
+            }
+        )
+        for spec in capability_specs
+    }
 
 
 __all__ = ["workflow_capability_catalog"]

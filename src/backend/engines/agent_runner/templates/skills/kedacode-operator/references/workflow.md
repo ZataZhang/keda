@@ -7,6 +7,10 @@ For implicit delivery, inspect the root `delivery` run and its `commit-stages`, 
 
 Use `kc workflow list --json` to inspect repository definitions and `kc run --issue <N> --workflow <id>` to start one for a single Issue.
 
+## Per-node execution policy
+
+Check `kc workflow capabilities --json` for `parameters.execution_policy`. Set only the fields to override, e.g. `{"timeout_seconds":1800,"inactivity_timeout_seconds":600,"timeout_resume_attempts":1}` inside that object. Each field inherits the stage setting and then the Runner default. Wall time is positive. Zero disables the corresponding idle timer or same-session timeout continuation. Absolute node and run deadlines still apply. Keep node retry_budget separate. Goal accepts a wall limit and owns its continuation. Planner, content generation and deliberation do not accept positive resume counts. Omit inherited values instead of sending null.
+
 ## Goal drivers on one node
 
 For a writable custom `agent.lifecycle` node, opt in with `parameters.goal` containing `objective`, at least one of `expected_outputs` / `checks`, optional `strategy`, `max_turns` (default 4) and `token_budget` (default 90000). Keep `retry_budget` at 0. Omit the whole goal to retain single execution; a new run without `strategy` uses `auto`. `auto` selects one verified driver, preferring native only when it can enforce the turn limit before continuation; `native` and `managed` require that exact path and never silently fall back. A resume declaration alone is not verification. Current verified snapshots are Codex 0.179.0 managed (explicit native is rejected before invocation because it cannot enforce max_turns) and dsh 0.2.2-rc.5 managed; other versions and configurations need a new live check. Inspect `executions[].outputs.goal` with `kc workflow run-show <run-id> --json` for the requested/actual driver, selection reason, capabilities, turns, checks, session, usage and missing outputs. Require all hard evidence plus an idle driver. Reconcile identity or metering uncertainty before resuming.

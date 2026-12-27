@@ -437,12 +437,12 @@ class SubprocessRunner:
             stderr = completed.stderr
         elif input_text is not None:
             # stdin 投递也走 Popen：只有拿到真实句柄，停滞监督才有"当场可复核的
-            # 进程归属"可言。语义与原先的 ``subprocess.run`` 保持一致——捕获式输出、
-            # 只有 wall-clock 超时，不新增无输出超时（那会误杀长时间静默思考的 agent）。
+            # 进程归属"可言。仅在调用方显式提供静默期限时启用无输出超时。
             completed = _run_captured_process(
                 command,
                 cwd=cwd,
                 timeout=timeout,
+                inactivity_timeout=inactivity_timeout,
                 label=label,
                 env=child_env,
                 attempt_key=attempt_key,
