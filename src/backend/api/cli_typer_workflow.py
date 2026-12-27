@@ -25,7 +25,7 @@ from backend.api.cli_typer_app import (
 )
 
 node_app = typer.Typer(
-    help="Add or update workflow nodes.",
+    help="Add, update, or insert workflow nodes.",
     no_args_is_help=True,
     context_settings={"help_option_names": ["-h", "--help"]},
 )
@@ -108,6 +108,16 @@ def _workflow_option(name: str, flag: str, help_text: str) -> Parameter:
         name,
         Parameter.POSITIONAL_OR_KEYWORD,
         annotation=Annotated[str, typer.Option(flag, help=help_text)],
+    )
+
+
+def _workflow_optional_option(name: str, flag: str, help_text: str) -> Parameter:
+    """构造可省略的工作流选项。"""
+    return Parameter(
+        name,
+        Parameter.POSITIONAL_OR_KEYWORD,
+        default=None,
+        annotation=Annotated[str | None, typer.Option(flag, help=help_text)],
     )
 
 
@@ -335,6 +345,50 @@ _register_workflow_command(
 _register_workflow_command(
     WorkflowCliCommandSpec(
         command_group=node_app,
+        subcommand="insert",
+        cli_name="workflow node insert",
+        workflow_action="node-insert",
+        description=(
+            "Insert one node on a unique existing edge and save the rewritten graph once. "
+            "Command shortcuts split argv with POSIX quotes, do not invoke a shell, "
+            "and keep the tool.command repository-root working directory."
+        ),
+        parameters=(
+            _workflow_argument("workflow_id", "Stable workflow identifier."),
+            _workflow_optional_option("after_node", "--after", "Source node of the edge to split."),
+            _workflow_optional_option(
+                "before_node", "--before", "Target node of the edge to split."
+            ),
+            _workflow_optional_option("on_result", "--on", "Original edge result name."),
+            _workflow_optional_option("node_id", "--id", "New node identifier for shortcuts."),
+            _workflow_optional_option(
+                "node_name", "--name", "Display name; defaults to the node ID."
+            ),
+            _workflow_optional_option(
+                "command_text",
+                "--command",
+                "Local command string split into argv without a shell.",
+            ),
+            _workflow_optional_option("prompt_text", "--prompt", "Security review instructions."),
+            _workflow_optional_option("agent_name", "--agent", "Optional review executor name."),
+            _workflow_optional_option("node_type", "--type", "Shortcut node type: human-review."),
+            _workflow_optional_option("spec", "--spec", "Complete workflow node JSON file."),
+            _workflow_optional_option(
+                "continue_on",
+                "--continue-on",
+                "Pass result that continues to the original target.",
+            ),
+            _workflow_optional_option(
+                "expected_revision",
+                "--expected-revision",
+                "Revision read before editing; defaults to the revision loaded by this command.",
+            ),
+        ),
+    )
+)
+_register_workflow_command(
+    WorkflowCliCommandSpec(
+        command_group=node_app,
         subcommand="update",
         cli_name="workflow node update",
         workflow_action="node-update",
@@ -363,6 +417,41 @@ _register_workflow_command(
             _workflow_option("target_node", "--to", "Target node identifier."),
             _workflow_option(
                 "expected_revision", "--expected-revision", "Revision read before editing."
+            ),
+        ),
+    )
+)
+_register_workflow_command(
+    WorkflowCliCommandSpec(
+        command_group=workflow_app,
+        subcommand="control",
+        cli_name="workflow control",
+        workflow_action="control",
+        description="Apply an idempotent control action to an active Agent execution.",
+        parameters=(
+            _workflow_argument("run_id", "Persisted workflow run ID."),
+            _workflow_option(
+                "action", "--action", "steer, pause, resume, interrupt, cancel, or fork."
+            ),
+            _workflow_option("execution_id", "--execution", "Target node execution ID."),
+            _workflow_option("attempt_id", "--attempt", "Target attempt ID."),
+            _workflow_option(
+                "expected_state_version",
+                "--expected-state-version",
+                "State version read from run-show.",
+            ),
+            _workflow_option("request_id", "--request-id", "Stable idempotency request ID."),
+            Parameter(
+                "operator",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default="local",
+                annotation=Annotated[str, typer.Option("--operator")],
+            ),
+            Parameter(
+                "message",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=None,
+                annotation=Annotated[str | None, typer.Option("--message")],
             ),
         ),
     )

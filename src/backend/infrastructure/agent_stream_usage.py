@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 
 from backend.core.shared.interfaces.agent_runner import (
     AGENT_REPORTED_MODEL_ATTR_NAME,
@@ -287,11 +288,12 @@ class StreamUsageCollector:
     所有方法都不抛异常——用量采集是旁路，任何解析问题都静默降级为"无数据"。
     """
 
-    def __init__(self) -> None:
-        """初始化为"尚未观察到任何用量、会话 id 或模型名"。"""
+    def __init__(self, *, session_observer: Callable[[str], None] | None = None) -> None:
+        """初始化采集器，可选绑定首次出现的真实会话身份。"""
         self._usage: TokenUsage | None = None
         self._assistant_usage: TokenUsage | None = None
         self._session_id: str | None = None
+        self._session_observer = session_observer
         self._reported_model: str | None = None
         self._observed_reply: str | None = None
         self._observed_tools: list[tuple[str, str]] = []
@@ -336,7 +338,13 @@ class StreamUsageCollector:
         except Exception:  # pragma: no cover  # noqa: BLE001 - 防御性兜底：同上
             parsed_session_id = None
         if parsed_session_id is not None:
+            previous_session_id = self._session_id
             self._session_id = parsed_session_id
+            if self._session_observer is not None and parsed_session_id != previous_session_id:
+                try:
+                    self._session_observer(parsed_session_id)
+                except Exception:  # noqa: BLE001 - 会话绑定失败不能改变 Agent 调用结果
+                    pass
         try:
             parsed_model = extract_reported_model_event(line)
         except Exception:  # pragma: no cover  # noqa: BLE001 - 防御性兜底：同上

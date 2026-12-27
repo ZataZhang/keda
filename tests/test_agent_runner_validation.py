@@ -177,6 +177,30 @@ def test_extract_items_normalizes_checked_state() -> None:
     assert all(item.startswith("- [ ] ") for item in items)
 
 
+def test_extract_items_ignores_markdown_links() -> None:
+    """Markdown attachment links are not validation checkboxes."""
+    text = "\n".join(
+        [
+            "### Realistic Validation",
+            "- [ ] rv-1: 保存新版本",
+            "- [x] rv-2: 校验能力限制",
+            "- [ ] rv-3: 核对控制回执",
+            "- [ ] rv-4: 保留冲突草稿",
+            "- [ ] rv-5: 区分停止原因",
+            "- [goal.png](https://example.com/goal.png)",
+            "- [goal.js](https://example.com/goal.js)",
+            "- [prototype.md](https://example.com/prototype.md)",
+        ]
+    )
+    assert extract_realistic_validation_items(text) == [
+        "- [ ] rv-1: 保存新版本",
+        "- [ ] rv-2: 校验能力限制",
+        "- [ ] rv-3: 核对控制回执",
+        "- [ ] rv-4: 保留冲突草稿",
+        "- [ ] rv-5: 区分停止原因",
+    ]
+
+
 def test_extract_items_from_oracle_block() -> None:
     """Structured YAML oracle block is parsed deterministically into items.
 

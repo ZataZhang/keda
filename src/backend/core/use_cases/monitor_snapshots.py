@@ -722,13 +722,14 @@ class MonitorSyncCoordinator:
             _logger.warning("Monitor sync failed for %s: %s", task.repo_id, exc)
             task.error = str(exc)
         finally:
-            task.done_event.set()
             with self._lock:
                 if self._tasks.get(task.repo_id) is task:
                     del self._tasks[task.repo_id]
                 # 顺手回收已结束的线程句柄：长驻进程每周期都会创建新线程，
                 # 不清理会让 _threads 无界增长。
-                self._threads = [item for item in self._threads if item.is_alive()]
+                current = threading.current_thread()
+                self._threads = [worker for worker in self._threads if worker is not current]
+                task.done_event.set()
 
     def wait_until_idle(self, *, timeout_seconds: float = 30.0) -> bool:
         """等待所有在途扫描结束。

@@ -1132,7 +1132,7 @@ export type LifecycleAgentSource =
 /** 矩阵编辑视角：全局层（config.toml）或仓库层（.kedacode.toml）。 */
 export type LifecycleAgentScope = "global" | "repository";
 
-/** 可配置工作流中的节点实例，由 CLI 定义并由 Console 只读呈现。 */
+/** 可配置工作流中的节点实例；仓库自定义 Agent 节点可在 Console 编辑 Goal。 */
 export type WorkflowNodeDefinition = {
   id: string;
   name: string;
@@ -1146,14 +1146,52 @@ export type WorkflowNodeDefinition = {
   trigger: string | null;
 };
 
+/** Agent 节点的目标策略与完成条件。 */
+export type WorkflowGoalConfiguration = {
+  strategy: "auto" | "native" | "managed";
+  objective: string;
+  expected_outputs: string[];
+  checks: Record<string, unknown>[];
+  max_turns: number;
+  token_budget: number;
+  no_progress_turns: number;
+};
+
+/** 服务端按实际执行器和版本给出的 Goal 能力预览。 */
+export type WorkflowGoalCapabilityPreview = {
+  requested_strategy: "auto" | "native" | "managed";
+  driver: "native" | "managed" | null;
+  can_save: boolean;
+  selection_reason: string;
+  effective_agent_config: Record<string, unknown>;
+  capabilities: Record<
+    string,
+    {
+      status: "verified" | "unsupported" | "unknown";
+      reason: string;
+      actual_version?: string | null;
+      evidence?: string;
+    }
+  >;
+};
+
 /** 工作流的不可变定义版本。 */
 export type WorkflowDefinitionView = {
   schema_version: 1;
   id: string;
   revision: string;
   trigger: string;
+  run_budget?: { seconds?: number; tokens?: number; max_turns?: number } | null;
   nodes: WorkflowNodeDefinition[];
   edges: { source: string; on_result: string; target: string }[];
+  loops?: {
+    id: string;
+    members: string[];
+    entry: string;
+    check: string;
+    rework_target: string;
+    max_iterations: number;
+  }[];
 };
 
 /** 定义读取接口返回的来源和内容。 */
@@ -1185,6 +1223,46 @@ export type WorkflowRunSummary = {
   workflow_id: string;
   state: string;
   created_at: string;
+};
+
+/** 控制请求的真实回执；requested 不等于动作已生效。 */
+export type WorkflowControlReceipt = {
+  receipt_id: string;
+  state_version: string;
+  request_id: string;
+  request_digest: string;
+  run_id: string;
+  execution_id: string;
+  attempt_id: string;
+  action: "steer" | "pause" | "resume" | "interrupt" | "cancel" | "fork";
+  expected_state_version: string;
+  operator: string;
+  status: "requested" | "applied" | "rejected" | "unknown";
+  detail: string;
+  message_sha256?: string | null;
+  message_length?: number | null;
+  delivery_count: number;
+  child_thread_id?: string | null;
+  requested_at: string;
+  updated_at: string;
+};
+
+export type WorkflowControlRequestPayload = {
+  action: WorkflowControlReceipt["action"];
+  execution_id: string;
+  attempt_id: string;
+  expected_state_version: string;
+  request_id: string;
+  operator: string;
+  message?: string;
+};
+
+export type WorkflowControlResponse = {
+  receipt: WorkflowControlReceipt;
+  run: WorkflowRunDetail["run"];
+  executions: WorkflowRunDetail["executions"];
+  attempts: WorkflowRunDetail["attempts"];
+  controls: WorkflowControlReceipt[];
 };
 
 export type WorkflowRunDetail = {
@@ -1232,6 +1310,8 @@ export type WorkflowRunDetail = {
     checkpoint: Record<string, unknown> | null;
     resume_after: string | null;
     deadline: string | null;
+    created_at: string;
+    updated_at: string;
   }[];
   attempts: {
     attempt_id: string;
@@ -1244,6 +1324,7 @@ export type WorkflowRunDetail = {
     started_at: string;
     finished_at: string | null;
   }[];
+  controls?: WorkflowControlReceipt[];
 };
 
 /**

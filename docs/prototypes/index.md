@@ -2,7 +2,7 @@
 
 本目录用于承载需求评审原型。Prototype Hub 是原型清单、可用状态和相互关系的唯一入口；从 Hub 的原型详情可以打开页面、说明文档、图片来源记录和关联原型。
 
-当前可从 [Prototype Hub](hub.html) 检索所有可用原型；新增的[构想工作台六种视觉方向说明](live-concept-workbench/prototype.md)记录了这次设计探索及其限制。Prototype Hub 是可用状态和入口的唯一清单。
+可从 [Prototype Hub](hub.html) 检索可用原型。从[工作流交互说明](configurable-workflows/prototype.md)了解如何切换节点配置和运行记录。新增的[构想工作台六种视觉方向说明](live-concept-workbench/prototype.md)记录了这次设计探索及其限制。Prototype Hub 是可用状态和入口的唯一清单。
 
 ## 使用方式
 

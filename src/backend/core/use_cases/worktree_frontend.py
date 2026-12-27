@@ -341,6 +341,11 @@ def _dependency_inputs_match_across_checkouts(reuse_target: _ReuseTarget) -> boo
     return matching_lockfile_count > 0
 
 
+def _is_pnpm_install(modules: Path) -> bool:
+    """识别 pnpm 生成的虚拟存储和提升模式的依赖元数据。"""
+    return (modules / ".pnpm").is_dir() or (modules / ".modules.yaml").is_file()
+
+
 def _try_reuse_main_checkout_dependencies(
     reuse_target: _ReuseTarget,
 ) -> _ReuseAttempt:
@@ -367,6 +372,13 @@ def _try_reuse_main_checkout_dependencies(
                 f"main checkout has no {NODE_MODULES_DIR_NAME} for this project "
                 f"({repo_project_path})"
             ),
+        )
+    # pnpm 运行脚本时可能先重建虚拟存储。跨检出链接会触发不安全目录拒绝。
+    if _is_pnpm_install(source_node_modules_path):
+        return _ReuseAttempt(
+            succeeded=False,
+            reason=REASON_REUSABLE_STALE,
+            detail="pnpm virtual stores require a worktree-local installation",
         )
     if not _dependency_inputs_match_across_checkouts(reuse_target):
         return _ReuseAttempt(
@@ -444,7 +456,19 @@ def _prepare_frontend_project(
         preparation_request.worktree_path,
     )
     target_node_modules_path = preparation_request.project_dir_path / NODE_MODULES_DIR_NAME
-    if target_node_modules_path.is_dir():
+    if (
+        target_node_modules_path.is_symlink()
+        and _is_pnpm_install(target_node_modules_path)
+        and not target_node_modules_path.resolve().is_relative_to(
+            preparation_request.worktree_path.resolve()
+        )
+    ):
+        project_outcome = _ProjectOutcome(
+            outcome=OUTCOME_NOT_PREPARED,
+            reason=REASON_EXISTING_NODE_MODULES_UNUSABLE,
+            detail="external pnpm node_modules link preserved; install locally before running scripts",
+        )
+    elif target_node_modules_path.is_dir():
         project_outcome = _ProjectOutcome(
             outcome=OUTCOME_PRESENT,
             reason=REASON_NO_ACTION_NEEDED,

@@ -5,32 +5,21 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import replace
-from functools import partial
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
 from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
-from backend.core.shared.models.workflow_goal import workflow_goal
-from backend.engines.agent_runner.workflow_goal import GoalInvocation, run_workflow_goal
 from backend.core.shared.models.agent_model_preset import resolve_model_selection
 from backend.core.shared.models.agent_runner import (
     AppConfig,
     IssueSummary,
 )
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
-from backend.core.use_cases.agent_invocation_tracing import (
-    PHASE_CLOSEOUT,
-    PHASE_CONTENT_GENERATION,
-    PHASE_FIX,
-    PHASE_IMPLEMENTATION,
-    PHASE_REVIEW,
-    PHASE_SUPERVISOR,
-    PHASE_UNSPECIFIED,
-    PHASE_VERIFICATION,
-)
+from backend.core.shared.models.workflow_goal import workflow_goal
 from backend.core.use_cases.agent_response_text import extract_agent_response_text
 from backend.core.use_cases.agent_review import run_pre_pr_review
 from backend.core.use_cases.agent_runner_attempt_recording import _AttemptRecordContext
@@ -90,33 +79,44 @@ from backend.engines.agent_runner.workflow_agent_prompt import (
     build_workflow_agent_prompt,
     workflow_agent_profile,
 )
+from backend.engines.agent_runner.workflow_capability_results import parse_workflow_agent_output
+from backend.engines.agent_runner.workflow_capability_results import (
+    workflow_agent_result as _agent_result,
+)
 from backend.engines.agent_runner.workflow_capability_supervision import (
     WorkflowSupervisionMixin,
 )
+from backend.engines.agent_runner.workflow_completion_capabilities import run_completion_check
 from backend.engines.agent_runner.workflow_content_output import (
     WorkflowContentOutputAdapter,
 )
-from backend.engines.agent_runner.workflow_completion_capabilities import run_completion_check
 from backend.engines.agent_runner.workflow_deliberation import WorkflowDeliberationAdapter
-from backend.engines.agent_runner.workflow_runtime import (
-    WorkflowRuntimeContext,
-    is_unknown_workflow_write,
-    restore_workflow_implementation_preset,
-    workflow_model_selection,
+from backend.engines.agent_runner.workflow_goal import (
+    GoalInvocation,
+    _read_cli_version,
+    run_workflow_goal,
 )
-from backend.engines.agent_runner.workflow_pr_content import build_prepared_pr_content as _pr
 from backend.engines.agent_runner.workflow_local_capabilities import (
     StandaloneAgentDependencies,
     prepare_local_command,
     run_standalone_agent,
     run_standalone_goal,
-    workflow_usage_output,
     standalone_agent_config,
     wait_for_human_review,
+    workflow_usage_output,
 )
-from backend.engines.agent_runner.workflow_capability_results import (
-    parse_workflow_agent_output,
-    workflow_agent_result as _agent_result,
+from backend.engines.agent_runner.workflow_phases import (
+    workflow_invocation_phase as _workflow_invocation_phase,
+)
+from backend.engines.agent_runner.workflow_phases import (
+    workflow_session_phase as _workflow_session_phase,
+)
+from backend.engines.agent_runner.workflow_pr_content import build_prepared_pr_content as _pr
+from backend.engines.agent_runner.workflow_runtime import (
+    WorkflowRuntimeContext,
+    is_unknown_workflow_write,
+    restore_workflow_implementation_preset,
+    workflow_model_selection,
 )
 
 
@@ -261,9 +261,18 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
                 process_runner=runtime.process_runner,
                 github_client=runtime.github_client,
                 goal_mode=True,
+                codex_managed_app_server=(
+                    invocation.effective.get("agent") == "codex"
+                    and _read_cli_version(
+                        invocation.config.agents["codex"].bin,
+                        root,
+                        runtime.process_runner,
+                    )
+                    == "0.180.0"
+                ),
             )
             outcome = run_standalone_goal(goal_context, invocation.effective, goal_dependencies)
-            if outcome.state == "waiting":
+            if outcome.checkpoint is not None:
                 bound_checkpoint = dict(outcome.checkpoint or {})
                 bound_checkpoint["goal_binding"] = invocation.resume_binding()
                 bound_checkpoint["goal_selection_reason"] = invocation.selection_reason
@@ -998,28 +1007,6 @@ def _select_default_agent(issue: IssueSummary, config: AppConfig) -> str:
     from backend.core.use_cases.agent_runner_agent_selection import choose_agent
 
     return choose_agent(issue, config, "auto", lifecycle="implementation")
-
-
-def _workflow_session_phase(node_id: str) -> str:
-    """返回工作流节点隔离的持久 Agent 会话作用域。"""
-    normalized_node_id = re.sub(r"[^a-z0-9_]", "_", node_id.lower())
-    return f"workflow_{normalized_node_id}"
-
-
-def _workflow_invocation_phase(role_name: str) -> str:
-    """将节点角色映射到现有调用观测阶段，未识别角色保留通用阶段。"""
-    phase_by_role = {
-        "implementation": PHASE_IMPLEMENTATION,
-        "fix": PHASE_FIX,
-        "closeout": PHASE_CLOSEOUT,
-        "verifier": PHASE_VERIFICATION,
-        "review": PHASE_REVIEW,
-        "security_review": PHASE_REVIEW,
-        "supervisor": PHASE_SUPERVISOR,
-        "content_generation": PHASE_CONTENT_GENERATION,
-        "deliberate": PHASE_REVIEW,
-    }
-    return phase_by_role.get(role_name, PHASE_UNSPECIFIED)
 
 
 def _commit_if_requested(

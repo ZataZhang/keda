@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from backend.core.shared.interfaces.agent_runner import IGitHubClient
+from backend.core.shared.interfaces.agent_runner import GitHubApiRateLimitError, IGitHubClient
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
 
@@ -31,6 +31,9 @@ def _mark_issue_failed(
     """
     try:
         transition_issue_workflow_state(github_client, issue.number, config, config.labels.failed)
+    except GitHubApiRateLimitError:
+        # 尚未确认标签写入，交给持久恢复账本，避免继续发送必然限流的评论。
+        raise
     except Exception as label_exc:  # noqa: BLE001 - preserve original failure.
         _logger.error(
             "Failed to mark Issue #%d as %s: %s",
@@ -61,6 +64,9 @@ def _mark_issue_failed(
         comment_body = format_failure_comment(exc, issue_number=issue.number)
     try:
         github_client.comment_issue(issue.number, comment_body)
+    except GitHubApiRateLimitError:
+        _logger.warning("Issue #%d failure label handled; comment rate limited", issue.number)
+        return
     except Exception as comment_exc:  # noqa: BLE001 - preserve original failure.
         _logger.error(
             "Failed to comment on Issue #%d failure: %s",

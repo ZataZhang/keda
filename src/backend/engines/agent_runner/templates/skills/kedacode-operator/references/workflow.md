@@ -21,7 +21,11 @@ kc workflow validate <id> --repo <repository>
 kc workflow create <id> --from delivery --repo <repository> --json
 ```
 
-Before editing, read the current revision. `node add`, `node update`, `connect`, and `apply` require `--expected-revision`; reread after every successful write. Definitions are stored under `.kedacode/workflows/`. A conflict means another writer changed the definition; inspect the new revision and reapply the intended change.
+Before editing, read the current revision. `node add`, `node update`, `connect`, and `apply` require `--expected-revision`; reread after every successful write. `kc workflow node insert <id> --after <source>` or `--before <target>` splits exactly one existing edge and saves once. `--on <result>` disambiguates branches. Shortcuts are `--command`, `--prompt` (optional `--agent`), or `--type human-review`; `--spec` needs `--continue-on`. Omit `--expected-revision` to use the revision just read. Ambiguous edges exit 2 and list candidates; a stale revision exits 5. Insert does not run the node. Named inputs keep the original producer when every path to the consumer still goes through that producer. `previous` edges and `tool.completion_check` `baseline_ref` stay direct. Definitions are stored under `.kedacode/workflows/`. A conflict means another writer changed the definition; inspect the new revision and reapply the intended change.
+
+```bash
+kc workflow node insert <id> --after implement --id security-review --prompt "检查改动是否引入安全风险" --repo <repository> --json
+```
 
 Create a custom definition without copying a template with `kc workflow apply --create --file <definition.json>`. For updates, use `--expected-revision`; do not combine the two flags. `kc workflow show <id>` displays node and edge summaries in table output. `tool.command` runs an `argv` array without a shell, with a bounded timeout and repository-contained working/output paths. Extra environment variables are passed only when listed in `env_allowlist`. `{{inputs.path.to.value}}` placeholders read the node's resolved inputs.
 
@@ -84,3 +88,10 @@ After `publish`, the built-in `delivery` template wires `wait_for_ci` → `super
 In `builtin-v8`, a supervisor waiting on already successful checks goes back to `wait_for_ci`. On the next unchanged successful observation, `unchanged_success` leads to `recheck`, a second instance of `runner.post_pr_supervisor` with its own `parameters.instructions`. Another `wait_for_checks` routes to `human_input` (`runner.request_human_input`). Either review can send a repair to the shared `repair_pr` node. Its `{"source":"previous"}` bindings use the triggering node's same-named outputs. Frozen runs keep their original graph.
 
 Auto-repair of a failed PR is therefore a property of the workflow topology: it happens exactly when the workflow connects the `repair_pr` node. There is no global or per-PRD auto-repair switch — remove or add that node/edge in the definition to change the behavior.
+
+### Agent 会话控制
+
+先用 `kc workflow run-show RUN_ID --json` 核对执行、尝试和控制回执。只对目标尝试发送
+`kc workflow control RUN_ID --action pause --execution EXECUTION_ID --attempt ATTEMPT_ID --expected-state-version VERSION --request-id REQUEST_ID`。
+支持的动作包括 steer、pause、resume、interrupt、cancel 和 fork。用 `--message` 传递指导内容。
+相同请求重试沿用原请求 ID。遇到冲突或结果未知时先回读状态，禁止把请求自动转发到新一轮。
