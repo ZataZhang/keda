@@ -303,8 +303,7 @@ def run_filtered_claude_stream(
         process_runner_module._attach_stream_observations(exc, usage_collector)
         # 取消/超时走到这里时子进程可能已被回收，二次拆除必须按创建时刻读到的身份，
         # 不能再按 pid 取一次进程组（Issue #278）。
-        watchdog.terminate()
-        process.wait()
+        process_runner_module._terminate_watchdog_process(watchdog, process)
         raise
     finally:
         watchdog.stop()
@@ -450,8 +449,7 @@ def _run_pty_stream(
         watchdog.raise_if_timed_out(partial_stdout="".join(collected))
     except BaseException as exc:
         process_runner_module._attach_stream_observations(exc, usage_collector)
-        watchdog.terminate()
-        process.wait()
+        process_runner_module._terminate_watchdog_process(watchdog, process)
         raise
     finally:
         watchdog.stop()
