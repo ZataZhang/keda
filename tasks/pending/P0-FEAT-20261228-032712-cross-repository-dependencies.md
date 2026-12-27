@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：无，可独立开工。以 §8 Delivery Dependencies 为准。
 
-> ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
 
 > Part A 供需求方确认，Part B 供实施与验证。以下案例描述预期，尚未执行。
 
@@ -345,8 +345,18 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Public behavior and contracts: 待核实际入口、兼容与失败分支。
 - Related PRD status: 待核 §8 的实际交付记录。
 - Requirements and risks: 待核 §10、风险、决策及功能一览。
+- Validation blocker: 当前实现仍只保存本仓 Issue 编号；跨仓身份、merged/accepted 逐边条件、私有绑定与 Console 跨仓投影均未实现。rv-1 的 URL 解析负控实际失败；现有 97 个依赖相关测试只证明旧单仓路径通过，不能证明本 PRD 行为。外部托管服务凭据/沙箱是否可用仍未知。
+- Validation follow-up: 先完成跨仓声明、可靠放行与隐私边界的生产调用链，再完成真实 Console 和隔离仓库 rv-1/rv-2 正反例、rv-3 限流/环路负控；最后在最终树重采证据，运行 `just test` 与 `uv run mkdocs build --strict`，由独立 verifier 复核后再按 checklist 归档条件处理。
 
 ## Change Log
+
+### 2026-12-28 recovery status
+- Type: status
+- Before: 验收状态为未开工，尚无验证阻塞说明。
+- After: 验收状态为验证阻塞；Final Reconciliation 记录了已复现的跨仓 URL 解析缺口、未实现的调用链范围、外部环境未知项与具体补验顺序。
+- Reason: 恢复检查确认工作树没有产品实现，且 URL 解析负控失败；不能把旧单仓测试通过当作本 PRD 验收通过。
+- Impact: 所有执行侧 Acceptance Checklist 项保持未勾选；人类确认项也保持未勾选。归档/验证/人工验收仍由对应门禁决定。
+- Review: 执行状态记录，未替代产品实现、独立验证或人工确认。
 
 ### 首次起草
 - Type: scope
