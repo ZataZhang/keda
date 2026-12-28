@@ -230,6 +230,7 @@ def test_build_recovery_prompt_includes_verification_results() -> None:
     assert "pytest -q" in prompt
     assert "1 failed" in prompt
     assert "first failure stops the chain" in prompt
+    assert "Prioritize the latest failed check" in prompt
     assert "project conventions" in prompt
 
 

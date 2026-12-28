@@ -64,7 +64,7 @@ default = "secure"
 
 未配置流程时，`delivery` 主运行持有工单。它先认领、准备工作树、核对本地提交，再按结果进入实现或复用已有提交。遇到无变更关闭、人工接管或已交接的直发 PR 时，不重复发布。PRD 定向、返修、解阻和恢复发布只开放对应的内置入口。
 
-- `commit-stages` 记录实现、仓库检查、PRD 检查、证据检查、提交和复验。失败返修沿图中的重试边执行，沿用仓库的恢复预算。
+- `commit-stages` 记录实现、仓库检查、PRD 检查、证据检查、提交和复验。失败返修沿图中的重试边执行，默认继承仓库的恢复预算。
 - `publication` 记录推送、审核和发布。
 - `pr-supervision` 记录监督审核、修复、等待 CI 和复核。普通交付启用监督且取得 PR 上下文后，从发布或复用提交节点进入监督。三个子流程各有运行编号，均通过 `trigger_inputs.parent_run_id` 指向同一个主运行，工单号保存在 `trigger_inputs.issue_number`。等待 CI 时主流程和监督子流程一起等待，释放执行槽。时间线只展示每个监督和 CI 等待节点的最新轮询状态，完整尝试保留在运行回放中。daemon 到期只调度主运行，由它接续原监督子流程，不重复发布。独立恢复和旧版监督保留 `publication_recovery` 入口。GitHub 摘要只列失败或待完成项，成功时为空很常见，跳过的检查也不能据此当作已执行。监督要求继续等待时，相同 PR、提交和未变化的检查结果不会立即触发重复审查。
 - `discussion` 在回复问题后停止，等用户回复才处理下一轮。`validation` 按当前 PR 的 HEAD 核对验收项和证据。`aggregate` 记录成员编号，任一成员失败就停止，不生成总 PR。
@@ -76,6 +76,39 @@ default = "secure"
 `kc run --workflow` 是单次运行入口；它会持久化等待状态，但退出后不会自行启动后台服务。已运行或重新启动的 `kc daemon run` 到期后会处理可恢复的同一激活。能力适配器明确声明的 `runner.publish_pr` 可按节点 `retry_budget` 等待只读 GitHub 故障；发布写入结果不明时，续跑先用原操作键查询账本与远端身份，只在既有创建适配器证明远端不存在后才可能补发。预算为零时不追加调用，上游步骤不重跑。其他能力及未声明的外部写操作不会获得自动重放权限。
 
 GitHub 只读查询的瞬时超时保留原错误原因，并沿同一 `execution_id`、输入指纹、尝试记录和预算等待。进程监督器只有在实际运行到配置的超时边界时才把退出码 124 归为超时；快速主动返回 124 的命令仍按普通失败处理。`runner.publish_pr` 的未决创建写入会在原预算内等待只读核对；权限拒绝、预算耗尽或没有安全核对依据时进入 `needs_reconciliation` 或失败状态。其他能力的未知写入仍停止自动续跑。先查看运行详情、操作身份和远端目标，再按人工报告入口接续；不因超时盲目重发。
+
+### 调整内置提交节点的恢复策略 {#commit-recovery-policy}
+
+如果只想调整返工指令或限制尝试次数，可在当前用户主目录创建 `~/.kedacode/workflow-overrides/commit-stages.json`。它对本机该用户的所有仓库生效，无需改安装包。只写要覆盖的字段，删除文件即可恢复默认值。下面的例子让执行器先检查真实入口，并分别限制返工和进程接续次数。
+
+```json
+{
+  "implement": {
+    "recovery_policy": {
+      "implementation": "先复现未交付的行为，沿入口补齐调用和测试，再更新验收记录。",
+      "max_repairs": 3,
+      "max_interruptions": 2,
+      "fresh_session_after": 2
+    }
+  },
+  "prd": {
+    "implementation_instructions": "逐项核对原始责任和实际调用点。仅有测试、文档或清单时，核实它们是否满足原始交付目标。"
+  }
+}
+```
+
+| 位置 | 生效范围 |
+|---|---|
+| `implement.recovery_instructions` | 每次实现返工的通用指令 |
+| `implement.recovery_policy` 中的 `implementation`、`baseline`、`prd_delivery`、`evidence`、`verification` | 分别针对实现未核实、认领基线缺失、PRD 收尾、验收证据、仓库验证。未识别的失败沿用验证指引 |
+| `prd_context`、`stalled` | 同属 `recovery_policy`，分别补充原始责任核对和连续停滞时的提示 |
+| `fresh_session_after` | 正整数。相同 PRD 错误和工作树连续出现指定次数后，在下一次返工换会话，默认 2 |
+| `max_repairs`、`max_interruptions` | 非负整数或 `null`。两项独立计数，分别取节点值与仓库 `max_recovery_attempts` 的较小值。`null` 继承仓库设置，0 关闭对应的常规返工或中断接续。耗尽后的独立诊断仍按原规则处理 |
+| `prd.implementation_instructions` | 只读核实的判断指引。只读权限、回复解析、交付文件核对与归档门禁仍由程序执行 |
+
+文件必须是普通 UTF-8 JSON 文件，最多 128 KiB。覆盖目录和文件不接受符号链接。指令不能为空，每项最多 8000 个字符。未知字段、非法值和更改能力或连线的配置会被拒绝。指令随定义保存且可在 Console 查看，请勿写入凭据。
+
+新任务读取生效参数，当前提交图按冻结版本运行。进程中断后，接续仍需核对原始定义和执行现场。如果调整参数或升级使提交图正文发生变化，旧运行会暂停核对，不能直接套用新定义。建议在没有待接续任务时调整。需要新增 Agent、命令或人工确认节点时，使用下文的 `kc workflow node insert`，它们不会获得内置提交节点的私有权限。
 
 ## 在 Console 查流程与回放
 

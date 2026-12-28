@@ -112,6 +112,10 @@ def _render_prd_recovery_note(
     Returns:
         供下一次恢复轮次使用的完整失败摘要文本。
     """
+    from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+
+    if isinstance(gate_failure, PrdImplementationError):
+        return format_prd_delivery_failure(str(gate_failure)) + "\n" + gate_failure.hint
     return (
         format_prd_delivery_failure(str(gate_failure))
         + _render_discarded_closeout_note(closeout_result)
