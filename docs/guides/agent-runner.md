@@ -1281,7 +1281,9 @@ kc config migrate --repo /path/to/repo
 for repo in ~/code/*/; do [ -f "$repo/.kedacode.toml" ] && kc config migrate --dry-run --repo "$repo"; done
 ```
 
-单仓库命令的目标解析规则：
+使用注册表时，指定仓库、批量执行和看板诊断都先应用注册配置，再合并仓库本地配置。仓库 ID 沿用注册表的键。看板诊断会单独报告解析失败的仓库，继续展示其余仓库。
+
+命令的目标解析规则如下。
 
 | 命令形态 | 目标解析 |
 |---|---|
