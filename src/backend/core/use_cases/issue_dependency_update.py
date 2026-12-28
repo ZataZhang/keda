@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.models.agent_runner import (
     DeliveryDependencyDeclaration,
     DependencyDeclaration,
@@ -61,7 +62,11 @@ def can_update_issue_dependencies(issue: IssueSummary, repository: RepositoryRun
         "agent/automated-review-passed",
         labels.human_review,
     }
-    return issue.state.lower() == "open" and not unsafe.intersection(issue.labels)
+    return (
+        issue.state.lower() == "open"
+        and not is_human_controlled(issue.labels)
+        and not unsafe.intersection(issue.labels)
+    )
 
 
 def update_issue_dependencies(
@@ -90,7 +95,8 @@ def update_issue_dependencies(
     issue = github_client.get_issue(issue_number)
     if not can_update_issue_dependencies(issue, repository):
         raise ValueError(
-            "Only open unstarted Issues can change dependencies; running/review tasks are refused."
+            "Only open unstarted Issues can change dependencies; "
+            "running/review or human-controlled tasks are refused."
         )
     validate_local_dependency_scope(parse_dependency_marker(issue.body))
     for upstream_number in declaration.issue_numbers:

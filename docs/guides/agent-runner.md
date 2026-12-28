@@ -6925,7 +6925,7 @@ kc issue dependencies set 199 --depends-on 198 --sequence via-main
 ```
 
 `stack` 仅支持一个上游；`via-main` 可重复传 `--depends-on`。
-`set` 只允许开放且未执行、未进入评审或故障状态的 Issue，拒绝自依赖和非法编号。
+`set` 只允许开放且未执行、未进入评审或故障状态的 Issue，拒绝自依赖和非法编号。人工接管期间即使仍有 ready 或 waiting 标签也不能修改依赖。出队后及发布后复读时发现接管，停止后续写入。
 它保留 Issue 的其他正文，更新依赖标记，并按真实依赖判定设置 waiting；已有的队列就绪状态会被保留：
 原本带 `agent/ready`（或带 `queue_ready` 发布元数据的 `agent/waiting`）的 Issue 即使新上游未满足也保留
 `agent/ready`，此时 ready 与 waiting 并存，由 runner 之后重新判定；原本既非 ready 也非 waiting 的

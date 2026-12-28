@@ -67,7 +67,12 @@ def test_plain_issue_updates_preserve_body_and_use_real_gate(
 
 @pytest.mark.parametrize(
     "labels,state",
-    [(("agent/running",), "OPEN"), (("agent/review",), "OPEN"), (("agent/waiting",), "CLOSED")],
+    [
+        (("agent/ready", "Human/Taken-Over"), "OPEN"),
+        (("agent/running",), "OPEN"),
+        (("agent/review",), "OPEN"),
+        (("agent/waiting",), "CLOSED"),
+    ],
 )
 def test_active_or_closed_issues_refuse_before_mutation(tmp_path, labels, state) -> None:
     """已开始或关闭的任务不能通过此命令换执行基础。"""
