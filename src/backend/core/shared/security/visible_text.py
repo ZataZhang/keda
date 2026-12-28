@@ -3,7 +3,7 @@
 import re
 
 _SECRET_ASSIGNMENT_PATTERN = re.compile(
-    r"(?i)['\"]?([a-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|"
+    r"(?i)(?<![a-z0-9_.-])['\"]?([a-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|"
     r"authorization|token|password|passwd|secret|private[_-]?key)[a-z0-9_.-]*)['\"]?"
     r"(\s*[:=]\s*)"
     r"(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"

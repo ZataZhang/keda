@@ -39,6 +39,8 @@ from backend.core.use_cases.agent_runner_failure import (
 from backend.core.use_cases.agent_runner_feedback import (
     VerificationFailedError,
     format_prd_delivery_detail,
+    format_prompt_result,
+    failed_verification_results,
 )
 from backend.core.use_cases.agent_runner_prd_claim import PrdClaim
 from backend.core.use_cases.agent_runner_progress_report import ProgressReport
@@ -88,6 +90,7 @@ class CommitWorkflowNodes:
 
     def __init__(self, request: AgentExecutionRequest, ops: ModuleType) -> None:
         """初始化提交阶段节点上下文、状态容器与恢复起点。"""
+        self._prompt_failure: str | None = None
         self.request = request
         self.ops = ops
         self.max_recovery_attempts = max(0, request.config.runner.max_recovery_attempts)
@@ -149,14 +152,27 @@ class CommitWorkflowNodes:
             effective_model_selection=self.model_selection,
         )
 
-    def _record_retry_handoff(self, failure_type: str, failure_summary: str) -> None:
+    def _record_retry_handoff(
+        self, failure_type: str, failure_summary: str, *, prompt_failure: str | None = None
+    ) -> None:
         """同步写入内存与 SQLite 节点输出，供下一轮 ``implement`` 节点读取。"""
+        self._prompt_failure = prompt_failure
         self.state.recovery_failure_type = failure_type
         self.state.recovery_failure_summary = failure_summary
         record_delivery_outputs(
             failure_type=failure_type,
             recovery_failure_summary=failure_summary[:4000],
         )
+
+    def _handoff_verification(
+        self, failure_type: str, summary: str, results: list[CommandResult]
+    ) -> None:
+        # 仅向下一次调用传递摘录，历史输出仍用原有摘要。
+        sections = [summary.split("\n", 1)[0]]
+        sections.extend(
+            format_prompt_result(result) for result in failed_verification_results(results)
+        )
+        self._record_retry_handoff(failure_type, summary, prompt_failure="\n\n".join(sections))
 
     def _no_commits(
         self,
@@ -245,10 +261,12 @@ class CommitWorkflowNodes:
                         )
             else:
                 retry_outputs = read_latest_retry_outputs()
-                failure_summary = str(
+                has_current_evidence = self._prompt_failure is not None
+                failure_summary = self._prompt_failure or str(
                     retry_outputs.get("recovery_failure_summary")
                     or self.state.recovery_failure_summary
                 )
+                self._prompt_failure = None
                 failure_type = str(
                     retry_outputs.get("failure_type") or self.state.recovery_failure_type
                 )
@@ -269,7 +287,6 @@ class CommitWorkflowNodes:
                     recovery_attempt=self.state.attempt_index,
                     max_recovery_attempts=self.max_recovery_attempts,
                     failure_summary=failure_summary,
-                    verification_results=self.state.final_verification_results,
                     memory_config=req.config.memory,
                     failure_type=failure_type,
                     long_term_store=long_term_store,
@@ -285,7 +302,11 @@ class CommitWorkflowNodes:
                         "\n\n".join(
                             (
                                 recovery_prompt,
-                                recovery_context(req, self.state.attempt_results),
+                                recovery_context(
+                                    req,
+                                    self.state.attempt_results,
+                                    include_error_history=not has_current_evidence,
+                                ),
                                 recovery_instructions,
                             )
                         ),
@@ -477,7 +498,7 @@ class CommitWorkflowNodes:
             )
             if self.state.attempt_index >= self.max_recovery_attempts:
                 raise MaxRetriesExceededError(self.state.attempt_results) from exc
-            self._record_retry_handoff(failure_type.value, summary)
+            self._handoff_verification(failure_type.value, summary, exc.verification_results)
             ops._logger.warning(
                 "Verification failed for Issue #%d; asking agent to recover (%d/%d).",
                 req.issue.number,
@@ -647,8 +668,8 @@ class CommitWorkflowNodes:
                     self.state.attempt_record_context, exc, "commit", self.state.check_history
                 )
                 ops.unstage_changes(req.worktree_path, req.process_runner)
-                fix_succeeded = self._try_fix_agent_after_staged_failure(exc)
-                if fix_succeeded:
+                remaining_failure = self._try_fix_agent_after_staged_failure(exc)
+                if remaining_failure is None:
                     ops._logger.info(
                         "Fix Agent repaired staged verification failure for "
                         "Issue #%d; runner committed the fix.",
@@ -668,7 +689,9 @@ class CommitWorkflowNodes:
                     )
                     if self.state.attempt_index >= self.max_recovery_attempts:
                         raise MaxRetriesExceededError(self.state.attempt_results) from exc
-                    self._record_retry_handoff(failure_type.value, summary)
+                    self._handoff_verification(
+                        failure_type.value, summary, remaining_failure.verification_results
+                    )
                     ops._logger.warning(
                         "Staged verification failed for Issue #%d; "
                         "asking agent to recover (%d/%d).",
@@ -691,7 +714,9 @@ class CommitWorkflowNodes:
         record_delivery_outputs(commit_sha=after_sha)
         return "passed"
 
-    def _try_fix_agent_after_staged_failure(self, exc: VerificationFailedError) -> bool:
+    def _try_fix_agent_after_staged_failure(
+        self, exc: VerificationFailedError
+    ) -> VerificationFailedError | None:
         req = self.request
         ops = self.ops
         if not req.config.runner.fix_agent_enabled:
@@ -700,7 +725,7 @@ class CommitWorkflowNodes:
                 "verification failure to full recovery.",
                 req.issue.number,
             )
-            return False
+            return exc
         try:
             ops.emit_fix(req.issue, req.repo_id, self.state.attempt_index + 1)
             fix_config = req.config.for_next_agent_stage()
@@ -757,7 +782,7 @@ class CommitWorkflowNodes:
                     expected_branch=req.expected_branch,
                     publish_stage=req.publish_stage,
                 )
-            return True
+            return None
         except ClaimLeaseLost:
             raise
         except (RuntimeError, subprocess.CalledProcessError, VerificationFailedError) as fix_exc:
@@ -766,7 +791,7 @@ class CommitWorkflowNodes:
                     self.state.attempt_record_context, fix_exc, "commit", self.state.check_history
                 )
             ops._logger.warning("Fix Agent failed for Issue #%d: %s", req.issue.number, fix_exc)
-            return False
+            return fix_exc if isinstance(fix_exc, VerificationFailedError) else exc
 
     def _handle_commit_runtime_error(
         self, exc: RuntimeError | subprocess.CalledProcessError
@@ -915,7 +940,12 @@ class CommitWorkflowNodes:
                     f"HEAD: {ops.get_head_sha(req.worktree_path, req.process_runner)}\n{exc}",
                     resolve_issue_evidence_relpath(req.config, req.issue),
                 )
-                self._record_retry_handoff(failure_type.value, summary)
+                prompt_failure = None
+                if isinstance(exc, ValidationCommandFailure) and exc.prompt_detail:
+                    prompt_failure = summary.replace(str(exc), exc.prompt_detail, 1)
+                self._record_retry_handoff(
+                    failure_type.value, summary, prompt_failure=prompt_failure
+                )
                 ops._logger.warning(
                     "Validation failed for Issue #%d at committed HEAD; "
                     "asking agent to recover (%d/%d).",
