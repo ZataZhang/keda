@@ -87,3 +87,13 @@ def test_conflicting_captures_for_one_state_cannot_pass() -> None:
     conflicting = replace(_PASS, key=changed, read_digests=frozenset({"other", "reference"}))
     decision = decide_visual_review("required", _EXPECTED | {changed}, (_PASS, conflicting), 1)
     assert decision == VisualDecision("INCONCLUSIVE", True, False)
+
+
+@pytest.mark.parametrize("desktop", [_PASS, _BLOCKER])
+def test_mixed_candidate_revisions_cannot_pass_or_trigger_repair(
+    desktop: VisualAssessment,
+) -> None:
+    mobile = replace(_KEY, state="mobile", revision="tree-b")
+    assessments = (desktop, replace(_PASS, key=mobile))
+    decision = decide_visual_review("required", _EXPECTED | {mobile}, assessments, 1)
+    assert decision == VisualDecision("INCONCLUSIVE", True, False)
