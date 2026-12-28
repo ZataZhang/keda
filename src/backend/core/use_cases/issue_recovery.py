@@ -531,21 +531,16 @@ class IssueRecovery:
     def check_owner(self, issue: IssueSummary, *, local_supervision: bool = False) -> int:
         """核实旧认领已过期，返回用于二次核对的评论编号。"""
         record, claim, lease = _latest_trusted_claim(self.client, issue.number)
-        if (
-            local_supervision
-            and lease is not None
-            and is_local_claim(
-                claim_host=claim.host,
-                lease=lease,
-                machine_id=current_machine_id(),
-                host=socket.gethostname(),
-            )
-        ):
-            if is_pid_alive(claim.pid):
-                raise RuntimeError("本机监督进程仍在运行。")
-            return record.comment_id
-        if claim.host == socket.gethostname() and is_pid_alive(claim.pid):
+        local = is_local_claim(
+            claim_host=claim.host,
+            lease=lease,
+            machine_id=current_machine_id() if lease else None,
+            host=socket.gethostname(),
+        )
+        if local and is_pid_alive(claim.pid):
             raise RuntimeError("本机原执行进程仍在运行。")
+        if local and local_supervision and lease is not None:
+            return record.comment_id
         if lease is None:
             if claim.host != socket.gethostname():
                 raise RuntimeError("无法确认原执行进程已退出。")

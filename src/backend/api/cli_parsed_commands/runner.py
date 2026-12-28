@@ -687,7 +687,7 @@ def run_daemon_command(ctx: ParsedCommandContext) -> int:
     contexts = _resolve_initialized_repository_contexts(ctx, anchored_stage="implementation")
     contexts = [_with_lifecycle_reload(context, ctx) for context in contexts]
     if contexts:
-        _ensure_gh_auth_or_prompt(contexts[0].repo_path, ctx.process_runner)
+        _ensure_gh_auth_or_prompt(contexts[0].repo_path, ctx.process_runner, wait_for_reset=True)
     interval = (
         ctx.parsed.interval
         if ctx.parsed.interval is not None
