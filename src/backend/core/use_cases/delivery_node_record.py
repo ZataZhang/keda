@@ -109,10 +109,6 @@ class CommitInputs:
                 and config.validation.reexecute_commands,
                 independent_review=not stage.skips_independent_verification,
             )
-        elif node_id == "evidence" and not stage.skips_review_and_repo_verification:
-            from backend.core.use_cases.recovery_evidence import evidence_contract
-
-            inputs["local_evidence_contract"] = evidence_contract(config)
         elif node_id == "prd":
             inputs["has_prd"] = self.has_prd
         elif node_id == "check":

@@ -949,7 +949,7 @@ def recover_publish_issue(
             retry_failed_evidence = bool(
                 latest
                 and continuation
-                and continuation.step.node_id == "evidence"
+                and continuation.resumes_evidence
                 and labels == {config.labels.failed}
                 and latest == store.latest_issue_workflow(repo_id, request.issue_number)
             )
@@ -1018,7 +1018,7 @@ def recover_publish_issue(
                     create_workflow_run_store(),
                     repo_id,
                     request.issue_number,
-                    RecoveryPlanRuntime(repo_path, process_runner, config),
+                    RecoveryPlanRuntime(repo_path, process_runner, config, github_client),
                 )
                 if fresh_plan.get("plan_id") != request.expected_plan_id:
                     raise PublishRecoveryError(

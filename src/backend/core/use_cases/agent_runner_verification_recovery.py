@@ -20,9 +20,6 @@ from backend.core.use_cases.agent_invocation_tracing import PHASE_VERIFICATION_R
 from backend.core.use_cases.agent_runner_commit import (
     commit_requested_changes,
 )
-from backend.core.use_cases.agent_runner_failure import (
-    format_recovery_failure_summary,
-)
 from backend.core.use_cases.agent_runner_feedback import (
     VerificationFailedError,
     build_recovery_prompt,
@@ -72,16 +69,13 @@ def run_recovery_after_verification_failure(
     commit. The runner then commits the changes and returns the new verification
     results (which may themselves fail, to be handled by the caller).
     """
-    failure_summary = failure_summary_override or format_recovery_failure_summary(
-        "Verification failed after rebase/repair.",
-        verification_results,
-    )
     recovery_prompt = build_recovery_prompt(
         issue,
         worktree_path,
         recovery_attempt=recovery_attempt,
         max_recovery_attempts=max_recovery_attempts,
-        failure_summary=failure_summary,
+        failure_summary=failure_summary_override or "Verification failed after rebase/repair.",
+        verification_results=verification_results,
         evidence_dir=resolve_issue_evidence_relpath(config, issue),
     )
     agent_result = run_agent_with_prompt(

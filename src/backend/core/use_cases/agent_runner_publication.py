@@ -480,7 +480,7 @@ def _verify_reviewed_head(request: _PublicationReviewRequest) -> ValidationVerdi
             max_recovery_attempts=1,
             expected_head=head_sha,
             failure_summary_override=format_validation_evidence_failure(
-                f"Failed phase: final RV after pre-PR review\nHEAD: {head_sha}\n{failure}",
+                f"Failed phase: final RV after pre-PR review\nHEAD: {head_sha}\n{failure.prompt_detail or failure}",
                 resolve_issue_evidence_relpath(verification.config, verification.issue),
             ),
         )

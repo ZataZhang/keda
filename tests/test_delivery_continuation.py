@@ -172,7 +172,7 @@ def interrupt_commit(
         )
 
 
-def fail_evidence(request: AgentExecutionRequest, *, stage_inputs=None) -> None:
+def fail_evidence(request: AgentExecutionRequest, *, stage_inputs=None, evidence_gate=None) -> None:
     """让真实持久阶段图只在取证节点失败，作为可控存储状态。"""
 
     def passed(**kwargs):
@@ -186,7 +186,7 @@ def fail_evidence(request: AgentExecutionRequest, *, stage_inputs=None) -> None:
             ("prepare", "implement", "check", "prd", "evidence", "commit", "verifier", "repair"),
             passed,
         )
-        stages["evidence"] = failed
+        stages["evidence"] = evidence_gate or failed
         run_bound_steps(
             "commit",
             stages,
@@ -201,7 +201,9 @@ def fail_evidence(request: AgentExecutionRequest, *, stage_inputs=None) -> None:
             ),
         )
 
-    with pytest.raises(WorkflowOutcomeUnknownError):
+    from backend.core.use_cases.agent_runner_validation import ValidationEvidenceError
+
+    with pytest.raises(ValidationEvidenceError if evidence_gate else WorkflowOutcomeUnknownError):
         run_bound_steps(
             "delivery",
             dict(
@@ -212,7 +214,7 @@ def fail_evidence(request: AgentExecutionRequest, *, stage_inputs=None) -> None:
                 existing=passed,
                 publish=passed,
             ),
-            request=DeliveryTarget(request.issue, request.worktree_path, "repo"),
+            request=DeliveryTarget(request.issue, request.worktree_path, request.repo_id),
         )
 
 

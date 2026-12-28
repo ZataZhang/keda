@@ -47,7 +47,7 @@ def test_strict_selection(tmp_path):
 
 
 _GH = """
-import json,sys
+import json,sys,os
 from pathlib import Path
 base = Path(__file__).parent
 state=json.loads((base/'state.json').read_text(encoding="utf-8"))
@@ -61,6 +61,10 @@ elif 'POST' in args and '/comments' in args:
     (base/'accepted').write_text(body,encoding="utf-8")
     sys.exit("connection reset by peer")
 elif '/comments' in args:
+    if os.getenv("FAIL_SUPERVISION"):
+        first=base/"supervision-first-read"
+        if first.exists(): sys.exit("HTTP 403: permission denied")
+        first.touch()
     if state.get('denied'): sys.exit("HTTP 403: permission denied")
     comments=state['comments']
     if state.get('visible'):
@@ -75,9 +79,10 @@ print(json.dumps(response))
 """
 
 
-@pytest.mark.skipif(os.name == "nt", reason="受控 gh 进程使用 POSIX 可执行脚本")
-def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch):
-    """在真实 Git、SQLite 和新 CLI 进程中拒绝接管并核对重复回执。"""
+@pytest.fixture
+def isolated_recovery(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("受控 gh 进程使用 POSIX 可执行脚本")
     repo = tmp_path / "repo"
     repo.mkdir()
 
@@ -93,6 +98,10 @@ def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch):
     git("add", ".")
     git("-c", "user.name=demo", "-c", "user.email=demo@example.invalid", "commit", "-qm", "initial")
     head = git("rev-parse", "HEAD")
+    remote = tmp_path / "remote.git"
+    git("init", "--bare", "-q", str(remote))
+    git("remote", "add", "origin", str(remote))
+    git("push", "-q", "origin", "HEAD")
     database = tmp_path / "history.db"
     config = tmp_path / "config.toml"
     config.write_text(
@@ -122,11 +131,6 @@ def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch):
         FakeGitHubClient(),
         repo_id="repo",
     )
-    snapshot = CommitInputs(request, has_prd=False)
-    fail_evidence(request, stage_inputs=lambda node: snapshot.for_node(node, 0, ""))
-    evidence = repo / "tasks/evidence/issue-42"
-    evidence.mkdir(parents=True)
-    (evidence / "rv-1-output.txt").write_text("local check output", encoding="utf-8")
     gh = tmp_path / "gh"
     gh.write_text(f"#!{sys.executable}\n" + _GH, encoding="utf-8")
     gh.chmod(0o755)
@@ -185,7 +189,7 @@ def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch):
             result.stdout,
             result.stderr,
         )
-        payload = json.loads(result.stdout)
+        payload = json.loads(result.stdout or result.stderr)
         print(
             "kc recover",
             *(Path(arg).name for arg in args),
@@ -213,7 +217,43 @@ def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch):
             )
         return payload
 
+    return repo, git, head, database, store, request, state, environment, cli
+
+
+def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch, isolated_recovery):
+    """验证并发回执与原草稿。"""
+    repo, git, head, database, store, request, state, environment, cli = isolated_recovery
+    snapshot = CommitInputs(request, has_prd=False)
+    from backend.core.use_cases.agent_runner_validation import ensure_validation_evidence_ready
+
+    def check_missing_evidence(**kwargs):
+        ensure_validation_evidence_ready(
+            request.issue, repo, request.config, request.process_runner
+        )
+        pytest.fail("缺失的证据必须在生产校验入口失败")
+
+    fail_evidence(
+        request,
+        stage_inputs=lambda node: snapshot.for_node(node, 0, ""),
+        evidence_gate=check_missing_evidence,
+    )
+    sibling = tmp_path / "other"
+    git("clone", "-q", "--local", str(repo), str(sibling))
+    other = replace(
+        request,
+        repo_id="other",
+        worktree_path=sibling,
+        issue=replace(request.issue, url="https://github.com/sample/other/issues/42"),
+    )
+    fail_evidence(other)
+    other_root = store.latest_issue_workflow("other", 42)
+    other_step = interrupted_delivery(store, other_root)
+    assert other_step and other_step.resumes_evidence
+    evidence = repo / "tasks/evidence/issue-42"
+    evidence.mkdir(parents=True)
+    (evidence / "rv-1-output.txt").write_text("local check output", encoding="utf-8")
     preview = cli("--all-failed", "--dry-run", expected=10)
+    assert [plan["repo_id"] for plan in preview["plans"]] == ["repo"]
     assert preview["selection"], preview
     single = cli("--issue", "42", "--dry-run", expected=10)
     assert single["plan_id"] == preview["selection"][0]["plan_id"]
@@ -273,13 +313,112 @@ def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch):
     writes = (tmp_path / "trace").read_text(encoding="utf-8").count("POST")
     print("gh POST", writes)
     assert writes == 1
+    reopened = SqliteWorkflowRunStore(database)
+    assert reopened.latest_issue_workflow("other", 42) == other_root
+    assert interrupted_delivery(reopened, other_root) == other_step
+    assert "sample/other" not in (tmp_path / "trace").read_text(encoding="utf-8")
     assert not git("status", "--porcelain")
     monkeypatch.setattr(
         factory, "create_runner_recovery_store", lambda: SqliteRunnerRecoveryStore(database)
     )
     continuation = interrupted_delivery(store, store.latest_issue_workflow("repo", 42))
     resumed = replace(request, resume_step=continuation.step)
+    from backend.core.shared.models.agent_runner import PullRequestContext
+    from backend.core.use_cases import run_agent_execution_loop
+    from backend.core.use_cases.commit_workflow_nodes import CommitWorkflowNodes
+
+    request.github_client.set_pr_context(
+        "issue-42",
+        PullRequestContext(
+            state["draft"]["html_url"], "issue-42", head, head, number=71, is_draft=True
+        ),
+    )
     assert has_recovered_evidence(resumed)
+    nodes = CommitWorkflowNodes(resumed, run_agent_execution_loop)
+    assert nodes.evidence() == "passed"
+    assert nodes.commit() == "passed"
+    assert nodes.snapshot.committed_sha == head
     (evidence / "rv-1-output.txt").write_text("changed", encoding="utf-8")
     assert not has_recovered_evidence(resumed)
     assert not cli(*apply, expected=5)["receipts"][0]["applied"]
+
+
+def test_supervision_budget_after_new_head(tmp_path, isolated_recovery):
+    """监督失败后更换版本仍保留修复额度。"""
+    repo, git, head, _, store, _, state, environment, cli = isolated_recovery
+    writes = 0
+    # 用受控 gh 在发布交接后、首次监督读取时制造服务故障，保留实际监督图。
+    from backend.core.use_cases.agent_runner_events import format_event_marker
+
+    state["issue"]["labels"] = [{"name": "agent/supervising"}]
+    state["visible"] = False
+    state["comments"] = [
+        dict(
+            state["comments"][0],
+            id=1000 + index,
+            body=format_event_marker(
+                phase="post_pr_rework_requested",
+                cycle=index,
+                head_sha=revision,
+                action="repair_pr_branch",
+                pr_branch="issue-42",
+            ),
+        )
+        for index, revision in enumerate(("a" * 40, head), 1)
+    ]
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    bootstrap = """
+from pathlib import Path
+from backend.core.use_cases import agent_runner_factory as factory
+from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
+from backend.infrastructure.process_runner import SubprocessRunner
+repo=Path.cwd()
+client=factory.create_github_client(repo)
+config=factory.resolve_repository_targets(factory.load_fresh_agent_runner_settings(),repo_id="repo")[0].config
+issue=client.get_issue(42)
+pr=client.get_pull_request_context("issue-42",require_success=True)
+with client.issue_supervision_lock(42) as owned:
+    assert owned
+    start_published_pr_supervision(issue=issue, worktree_path=repo,config=config,github_client=client,
+        process_runner=SubprocessRunner(),pr_context=pr,supervisor_agent="codex",repo_id="repo")
+"""
+    failed_supervision = subprocess.run(
+        [sys.executable, "-c", bootstrap],
+        cwd=repo,
+        env={**environment, "PATH": f"{tmp_path}:/usr/bin:/bin", "FAIL_SUPERVISION": "1"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    persisted = store.latest_issue_workflow("repo", 42)
+    assert (
+        persisted.workflow_id == "pr-supervision" and persisted.state == "failed"
+    ), failed_supervision.stderr
+    assert [
+        (step.node_id, step.state.value) for step in store.list_executions(persisted.run_id)
+    ] == [("handoff", "succeeded"), ("supervisor", "failed")], failed_supervision.stderr
+    before = cli("--issue", "42", "--diagnose", expected=0)
+    assert before["remaining_budget"] == {"used": 2, "limit": 2, "remaining": 0}
+    git(
+        "-c",
+        "user.name=demo",
+        "-c",
+        "user.email=demo@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "advance",
+    )
+    git("push", "-q", "origin", "HEAD")
+    new_head = git("rev-parse", "HEAD")
+    state["draft"]["head"]["sha"] = new_head
+    revised = cli("--all-failed", "--dry-run", expected=10)["plans"][0]
+    assert revised["remote_commit"] == new_head and revised["recorded_commit"] == head
+    assert revised["remaining_budget"] == before["remaining_budget"]
+    assert revised["owner"] == "human" and revised["action"] == "request_human"
+    assert "旧结果失效" in revised["reason"]
+    cli("--issue", "42", "--apply-plan", revised["plan_id"], expected=4)
+    assert store.latest_issue_workflow("repo", 42) == persisted
+    assert (tmp_path / "trace").read_text(encoding="utf-8").count("POST") == writes
+    print("supervision", revised["reason"], revised["remaining_budget"])

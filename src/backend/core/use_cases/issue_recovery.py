@@ -122,6 +122,17 @@ def _supervision_budget(
         )
     }
     used = len(used_execution_ids)
+    if runtime.client and run.trigger_inputs.get("external_id") and used < maximum:
+        from backend.core.use_cases.backlog_ci_delivery import count_ci_repair_rounds
+
+        try:
+            comments = runtime.client.list_issue_comments(
+                int(run.trigger_inputs["issue_number"]), require_success=True
+            )
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError):
+            return "unknown"
+        # 同一轮修复同时出现在监督子图和远端事件中，不能重复扣减。
+        used = max(used, count_ci_repair_rounds(comments))
     return {"used": used, "limit": maximum, "remaining": max(0, maximum - used)}
 
 
@@ -183,7 +194,7 @@ def build_recovery_plan(
     )
     linked_evidence_resume = bool(
         continuation
-        and continuation.step.node_id == "evidence"
+        and continuation.resumes_evidence
         and parent_step == continuation.entry
         and (not unresolved or unresolved == [parent_step])
     )
@@ -191,10 +202,14 @@ def build_recovery_plan(
     if linked_evidence_resume:
         action = "resume_evidence"
         reason = "检查输入和提交仍一致；仅接续失败的取证节点，之后仍需独立验证"
+    elif run.state.value in {"succeeded", "cancelled"}:
+        action, owner, reason = "wait", "none", "运行已结束，不再派发"
     elif len(unresolved) > 0:
         action = "reconcile"
         reason = "存在运行中或待对账节点，必须先核对外部操作"
         owner = "human"
+    elif sum(step.state == "failed" for step in latest_by_node.values()) > 1:
+        action, owner, reason = "request_human", "human", "存在多个失败候选，无法唯一确定恢复入口"
     elif latest_failed is None:
         action = "wait" if run.state.value in {"succeeded", "cancelled"} else "request_human"
         reason = "没有唯一可接续的失败节点"
@@ -206,8 +221,18 @@ def build_recovery_plan(
         action = "resume_publish"
         reason = f"发布节点 {latest_failed.node_id} 失败；复用现有发布恢复入口"
     elif run.workflow_id == "delivery" and latest_failed.node_id == "implement":
-        action = "repair_code"
-        reason = "实现节点失败；恢复入口将按既有 Issue 授权重新排队实现与验证"
+        children = store.workflow_children([run.run_id]).get(
+            (repository_id, issue_number, run.run_id), []
+        )
+        if children:
+            action, owner, reason = (
+                "request_human",
+                "human",
+                "子流程缺少唯一有效的检查证明，停止整项重排",
+            )
+        else:
+            action = "repair_code"
+            reason = "实现节点失败；恢复入口将按既有 Issue 授权重新排队实现与验证"
     else:
         action = "request_human"
         reason = f"失败节点 {latest_failed.node_id} 尚无通用安全接续契约"
@@ -252,7 +277,23 @@ def build_recovery_plan(
         reason = f"记录提交 {run.current_commit} 与当前提交 {observed_head} 不同；旧结果失效"
         owner = "human"
     remaining_budget: dict[str, int] | str = "unknown"
-    if run.workflow_id == "pr-supervision":
+    remote_head = None
+    if run.workflow_id == "pr-supervision" and run.state.value not in {"cancelled", "succeeded"}:
+        if runtime and runtime.client and run.trigger_inputs.get("external_id"):
+            branch = str(run.trigger_inputs.get("pr_branch") or "")
+            try:
+                pr = (
+                    runtime.client.get_pull_request_context(branch, require_success=True)
+                    if branch
+                    else None
+                )
+            except (OSError, RuntimeError, ValueError):
+                pr = None
+            if pr and pr.number == run.trigger_inputs["external_id"] and pr.branch == branch:
+                remote_head = pr.head_sha
+            if not remote_head or remote_head != run.current_commit:
+                action, owner = "request_human", "human"
+                reason = f"记录提交 {run.current_commit}，远端提交 {remote_head or 'unknown'}，旧结果失效"
         remaining_budget = _supervision_budget(store, run, executions, runtime)
         if isinstance(remaining_budget, dict) and remaining_budget["remaining"] == 0:
             reason = (
@@ -261,6 +302,8 @@ def build_recovery_plan(
             )
             if observed_head and run.current_commit and observed_head != run.current_commit:
                 reason += f"；记录提交 {run.current_commit}，当前提交 {observed_head}，旧结果失效"
+            if remote_head and remote_head not in {observed_head, run.current_commit}:
+                reason += f"；记录提交 {run.current_commit}，远端提交 {remote_head}，旧结果失效"
             action = "request_human"
             owner = "human"
         elif remaining_budget == "unknown" and action == "resume_supervision":
@@ -332,6 +375,7 @@ def build_recovery_plan(
         "history": history,
         "action": action,
         "remaining_budget": remaining_budget,
+        "remote_commit": remote_head or "unknown",
     }
     plan_id = hashlib.sha256(
         json.dumps(plan_facts, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -358,6 +402,7 @@ def build_recovery_plan(
         "action": action,
         "owner": owner,
         "remaining_budget": remaining_budget,
+        "remote_commit": remote_head or "unknown",
         "version": 1,
         "operation_key": proof.get("operation"),
         "claim_id": proof.get("claim"),

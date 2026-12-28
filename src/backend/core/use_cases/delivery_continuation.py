@@ -21,6 +21,7 @@ from backend.core.use_cases.agent_runner_git import get_current_branch, get_head
 from backend.core.use_cases.agent_runner_session_store import load_agent_session_record
 from backend.core.use_cases.issue_workspace import has_issue_workspace_binding
 from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
+from backend.core.use_cases.workflow_recovery_policy import recovery_policy_for_step
 
 ORPHANED_DELIVERY = "原执行进程已退出，请核对工作树及远端操作。"
 
@@ -47,6 +48,12 @@ class DeliveryContinuation:
     interruptions: int
     expected_head: str
     expected_workspace_digest: str | None = None
+
+    @property
+    def resumes_evidence(self) -> bool:
+        """按冻结图中的能力确定局部处理器，不凭节点名派发。"""
+        policy = recovery_policy_for_step(self.child.frozen_definition, self.step.node_id)
+        return policy is not None and policy.handler == "evidence"
 
     def validate_claim(
         self, fresh: IssueSummary, config: AppConfig, publish_stage: PublishStage
@@ -100,7 +107,7 @@ class DeliveryContinuation:
                 path, request.process_runner
             ):
                 raise WorkflowOutcomeUnknownError("检查输入已变化，保留原节点待核对。")
-        elif self.step.node_id == "evidence":
+        elif self.resumes_evidence:
             if (
                 not self.expected_workspace_digest
                 or self.expected_workspace_digest
@@ -281,7 +288,7 @@ def interrupted_delivery(
         latest_by_node: dict[str, WorkflowNodeExecution] = {}
         for candidate in history:
             latest_by_node[candidate.node_id] = candidate
-        step = latest_by_node.get("evidence")
+        step = history[-1] if history else None
         check = latest_by_node.get("check")
         failed = [candidate for candidate in latest_by_node.values() if candidate.state == "failed"]
         unresolved = [
@@ -291,8 +298,8 @@ def interrupted_delivery(
         ]
         if (
             not history
-            or history[-1] != step
             or step is None
+            or recovery_policy_for_step(child.frozen_definition, step.node_id) is None
             or step.state != "failed"
             or step.result != "failed"
             or len(failed) != 1
@@ -312,7 +319,7 @@ def interrupted_delivery(
     maximum = step.inputs.get("max_recovery_attempts")
     if type(recovery) is not int or type(maximum) is not int or not 0 <= recovery <= maximum:
         return None
-    if step.node_id == "evidence" and recovery >= maximum:
+    if failed_evidence_resume and recovery >= maximum:
         return None
     if step.node_id == "verifier" and not (step.checkpoint or {}).get("verification_ready"):
         return None

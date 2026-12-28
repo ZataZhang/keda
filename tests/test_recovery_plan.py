@@ -138,3 +138,32 @@ def test_exhausted_supervision_budget_and_new_head_are_visible(tmp_path: Path) -
     assert changed["current_commit"] == "def456"
     assert "监督修复额度已耗尽" in str(changed["reason"])
     assert "旧结果失效" in str(changed["reason"])
+
+
+def test_recovery_is_bound_to_capability_not_node_name():
+    """同一受信能力可复用，改名不能把任意命令或 Agent 变成安全工具。"""
+    from backend.core.shared.models.workflow import WorkflowNodeKind
+    from backend.core.use_cases.agent_runner_factory import load_delivery_steps
+    from backend.core.use_cases.workflow_bound_steps import _delivery_capabilities
+    from backend.core.use_cases.workflow_recovery_policy import (
+        local_recovery_policy,
+        recovery_policy_for_step,
+    )
+
+    graph = load_delivery_steps("commit")
+    evidence = next(node for node in graph.nodes if node.capability == "delivery.evidence")
+    declared = _delivery_capabilities(graph)[evidence.capability].local_recovery
+    assert declared and declared.allows_local_replay
+    renamed = evidence.model_copy(update={"id": "collect-artifacts"})
+    alternative = graph.model_copy(update={"nodes": (renamed,)})
+    assert recovery_policy_for_step(alternative, renamed.id) == declared
+    assert recovery_policy_for_step(alternative, evidence.id) is None
+    for override in (
+        {"capability": "tool.command"},
+        {"kind": WorkflowNodeKind.AGENT},
+        {"parameters": {"safe": True}},
+        {"inputs": {"argv": ["git", "push"]}},
+    ):
+        assert local_recovery_policy(evidence.model_copy(update=override)) is None
+    for flag in ("writes_source", "writes_remote", "calls_model"):
+        assert not declared.model_copy(update={flag: True}).allows_local_replay

@@ -306,6 +306,8 @@ HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /a
 kc workflow create secure-delivery --from delivery --repo . --json
 ```
 
+工作流节点可以复用已注册的能力。新节点不会自动获得安全批量接续权限。内置交付图按冻结的能力 ID 和节点类别读取 `WorkflowCapability.local_recovery`，由程序绑定处理器。策略必须明确排除源码修改、模型调用与远端写入。当前只有内置 `delivery.evidence` 的本地检查符合条件。自定义命令、Agent、未审计参数、旧配置和工作流版本变化均不能借同名节点取得授权。新增处理器时同步声明影响、检查输入和版本，并用改名、变更输入与重复确认测试核对边界。
+
 把安全评审插在实现和检查之间时，用 `workflow node insert` 一次保存节点和连线。默认模板的 `implement / success` 已连向 `check`。插入后检查仍引用 `implement` 的 `effective_agent`，不会改成评审者身份。
 
 ```bash
