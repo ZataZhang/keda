@@ -62,6 +62,7 @@ class RecoveryPlanRuntime:
     repo_path: Path
     process_runner: IProcessRunner
     config: AppConfig
+    client: IGitHubClient | None = None
 
 
 def _run_workspace(
@@ -143,6 +144,7 @@ def build_recovery_plan(
     run = store.latest_issue_workflow(repository_id, issue_number)
     if run is None:
         return {
+            "version": 1,
             "repo_id": repository_id,
             "issue_number": issue_number,
             "current_state": "unknown",
@@ -293,7 +295,28 @@ def build_recovery_plan(
             }
             for step in store.list_executions(child.run_id)
         )
+    proof: dict[str, object] = {}
+    if action == "resume_evidence" and continuation and runtime and runtime.client and observed:
+        from backend.core.use_cases.recovery_evidence import local_evidence_facts
+
+        context = RepositoryRunContext(
+            repository_id, repository_id, runtime.repo_path, runtime.config
+        )
+        try:
+            proof = local_evidence_facts(
+                continuation,
+                observed[0],
+                IssueRecovery(context, runtime.client, runtime.process_runner),
+            )
+        except (RuntimeError, OSError, ValueError):
+            action, owner, reason = (
+                "request_human",
+                "human",
+                "无法确认当前执行权、草稿或证据，请核对后重试",
+            )
     plan_facts = {
+        "proof": proof,
+        "owner": owner,
         "repo_id": repository_id,
         "issue_number": issue_number,
         "run_id": run.run_id,
@@ -335,14 +358,19 @@ def build_recovery_plan(
         "action": action,
         "owner": owner,
         "remaining_budget": remaining_budget,
-        "impact": (
-            "将重试一次取证门禁；若证据仍缺失，既有交付关闭逻辑可能调用已授权的实现器；"
-            "独立验证仍需单独执行。"
+        "version": 1,
+        "operation_key": proof.get("operation"),
+        "claim_id": proof.get("claim"),
+        "draft_number": proof.get("draft"),
+        "wait_condition": reason if owner != "runner" else "none",
+        "impact": proof.get("impact")
+        or (
+            "缺少认证的本地取证契约，不能按本计划派发。"
             if action == "resume_evidence"
             else "恢复入口可能执行既有授权的外部写入或调用监督模型"
         ),
-        "safe": False,
-        "skip_reason": "现有步骤未声明可安全批量执行契约",
+        "safe": bool(proof),
+        "skip_reason": "" if proof else "缺少内置本地校验契约或当前授权",
     }
 
 
@@ -415,8 +443,10 @@ class IssueRecovery:
             if is_pid_alive(claim.pid):
                 raise RuntimeError("本机监督进程仍在运行。")
             return record.comment_id
+        if claim.host == socket.gethostname() and is_pid_alive(claim.pid):
+            raise RuntimeError("本机原执行进程仍在运行。")
         if lease is None:
-            if claim.host != socket.gethostname() or is_pid_alive(claim.pid):
+            if claim.host != socket.gethostname():
                 raise RuntimeError("无法确认原执行进程已退出。")
         elif (
             classify_remote_lease(

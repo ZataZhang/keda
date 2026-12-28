@@ -4,13 +4,11 @@
 
 | 项目 | 当前呈递 | 观察与限制 |
 |---|---|---|
-| rv-1 · 取证单次接续 | [rv-1-single-evidence.md](rv-1-single-evidence.md) | 真实 CLI 找到父子图中的单独取证失败；检查摘要丢失、工作树变化和新提交均让旧计划拒绝。远端排队、重复确认幂等及原草稿回读未完成。 |
-| rv-2 · 预算与版本 | [rv-2-budget-version-evidence.md](rv-2-budget-version-evidence.md) | 真实 CLI 显示 `2/2` 额度耗尽与新旧提交，拒绝应用；隔离样本没有调用付费监督。真实 PR 审核没有运行。 |
-| rv-3 · 接管与回执 | [rv-3-claim-receipt-evidence.md](rv-3-claim-receipt-evidence.md) | 真实 `kc recover` 预览后接管负控已复跑：旧计划 exit 5，fresh process 为 `request_human`，execution=1、attempts=0。隔离 forge 评论丢回执与权限分支未执行，仍阻塞。 |
+| rv-1 · 取证单次接续 | [并发确认与复查](rv-1.md) | 两个 CLI 进程竞争，同一计划仅执行一次本地取证。原图保留历史失败，独立验证未签字。 |
+| rv-2 · 预算与版本 | [预算负控](rv-2-budget-version-evidence.md) | 既有隔离样本显示额度耗尽及新旧提交，未验证完整监督服务。 |
+| rv-3 · 接管与回执 | [评论对账](rv-3.md) | 受控 gh 先保存评论再丢响应。权限不足或回执不明时不执行，恢复后按标记找回原 ID。 |
 
-本轮还修复了恢复计划的责任方输出和批量预览 parser；对应专项回归为 39 passed，完整逐项命令与当前原始输出见 `evidence.json`、`rv-1-owner-parser-tests.txt` 和三份 `rv-<n>-*` CLI 输出。manifest 自检结果为 3/3 passed。批量 apply 仍因缺少可认证安全步骤和预览三元组选项入口而拒绝；此拒绝是当前安全边界，不代表 FR-4 完成。
-
-脚本与分项运行输出保存在 `scripts/rv1_recovery_cli_probe.py`、`rv-1-cli-recovery-probe.json` 和 `rv-2-budget-cli-probe.json`。探针使用真实 `kc` CLI、Git worktree 和 SQLite；没有录制视频，因为本次没有真实用户可见远端流程可供展示。上述证据不能替代 rv-1 的完整用户流程验收。
+本轮新增测试入口为 `uv run pytest -o addopts='' -s -q tests/test_recovery_selection.py`。下文保留前轮记录，原先批量一律拒绝的说明已被本轮结果取代。当前工作树未提交，最终版本须重新独立验证。
 
 ## 实现与检查
 

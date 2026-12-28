@@ -552,6 +552,12 @@ class CommitWorkflowNodes:
         """节点 ``evidence``：检查证据清单与脚本落点，读取 ``prd`` 复验标记。"""
         req = self.request
         ops = self.ops
+        from backend.core.use_cases.recovery_evidence import has_recovered_evidence
+
+        if self.resumed_step and has_recovered_evidence(req):
+            record_delivery_outputs(reused_local_evidence=True)
+            self.resumed_step = None
+            return "passed"
         evidence_gate_failure: ValidationEvidenceError | None = None
         evidence_closeout_note = ""
         prd_outputs = read_latest_node_outputs("prd")

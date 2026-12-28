@@ -170,7 +170,7 @@ def interrupt_commit(
         )
 
 
-def fail_evidence(request: AgentExecutionRequest) -> None:
+def fail_evidence(request: AgentExecutionRequest, *, stage_inputs=None) -> None:
     """让真实持久阶段图只在取证节点失败，作为可控存储状态。"""
 
     def passed(**kwargs):
@@ -189,11 +189,14 @@ def fail_evidence(request: AgentExecutionRequest) -> None:
             "commit",
             stages,
             request=request,
-            stage_inputs=lambda node: {
-                "publish_stage": "normal",
-                "recovery_attempt": 0,
-                "max_recovery_attempts": 5,
-            },
+            stage_inputs=stage_inputs
+            or (
+                lambda node: {
+                    "publish_stage": "normal",
+                    "recovery_attempt": 0,
+                    "max_recovery_attempts": 5,
+                }
+            ),
         )
 
     with pytest.raises(WorkflowOutcomeUnknownError):
