@@ -563,6 +563,11 @@ def run_bound_steps(
                 if policy and not request.publish_stage.skips_review_and_repo_verification:
                     inputs["local_recovery_contract"] = recovery_contract(policy, request.config)
                 if node == "check":
+                    from backend.core.use_cases.agent_runner_git import get_head_sha
+
+                    inputs["checked_head"] = get_head_sha(
+                        request.worktree_path, request.process_runner
+                    )
                     inputs["worktree_digest"] = worktree_change_fingerprint(
                         request.worktree_path, request.process_runner
                     )

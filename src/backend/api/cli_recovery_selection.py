@@ -56,11 +56,13 @@ def apply_selection(
         status = ExitCode.SUCCESS
         if not plan or plan["plan_id"] != plan_id:
             status, detail = ExitCode.CONFLICT, "计划已变化，请重新预览。"
-        elif not plan["safe"]:
+        elif not (plan["safe"] or plan.get("queue_review")):
             status, detail = ExitCode.PERMISSION, "没有可执行的本地校验授权。"
         else:
             try:
-                detail = EvidenceRecovery(recovery, number, plan_id).apply()
+                detail = EvidenceRecovery(
+                    recovery, number, plan_id, bool(plan.get("queue_review"))
+                ).apply()
             except EvidenceRecoveryConflict as exc:
                 status, detail = ExitCode.CONFLICT, str(exc)
             except (RuntimeError, OSError, ValueError, sqlite3.Error):

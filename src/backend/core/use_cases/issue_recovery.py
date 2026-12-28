@@ -63,6 +63,7 @@ class RecoveryPlanRuntime:
     process_runner: IProcessRunner
     config: AppConfig
     client: IGitHubClient | None = None
+    queue_review: bool = False
 
 
 def _run_workspace(
@@ -184,7 +185,10 @@ def build_recovery_plan(
         if step.state in {"running", "needs_reconciliation"}
     ]
     parent_step = latest_by_node.get("implement")
-    from backend.core.use_cases.delivery_continuation import interrupted_delivery
+    from backend.core.use_cases.delivery_continuation import (
+        delivery_commit_child,
+        interrupted_delivery,
+    )
 
     continuation = (
         interrupted_delivery(store, run)
@@ -237,6 +241,43 @@ def build_recovery_plan(
         action = "request_human"
         reason = f"失败节点 {latest_failed.node_id} 尚无通用安全接续契约"
         owner = "human"
+    diagnostic_child = None
+    diagnostic_steps = []
+    if (
+        parent_step
+        and parent_step.state in {"failed", "needs_reconciliation"}
+        and not linked_evidence_resume
+        and run.workflow_id == "delivery"
+        and run.state in {"failed", "needs_reconciliation"}
+    ):
+        diagnostic_child = delivery_commit_child(store, run, parent_step)
+        if diagnostic_child:
+            diagnostic_steps = list(store.list_executions(diagnostic_child.run_id))
+            last = diagnostic_steps[-1] if diagnostic_steps else None
+            if (
+                last
+                and last.state in {"failed", "needs_reconciliation"}
+                and (not unresolved or unresolved == [parent_step])
+            ):
+                failure_type = last.outputs.get("failure_type")
+                if failure_type == "environment_blocked":
+                    action, reason = "repair_environment", "先修复环境，保留原检查点"
+                elif last.node_id == "check" and failure_type == "verification_failed":
+                    action, reason, owner = (
+                        "request_human",
+                        "检查已有失败反例，请先修复代码再验证",
+                        "human",
+                    )
+                elif last.node_id == "check":
+                    action, reason = "resume_check", "先核对检查环境与输入，再接续检查"
+                elif last.node_id == "verifier" and last.outputs.get("risk") != "red":
+                    action, reason = (
+                        "resume_verifier",
+                        "独立验证未形成有效结论，核对原提交及额度后复验",
+                    )
+                if action in {"repair_environment", "resume_check", "resume_verifier"}:
+                    owner = "human"
+                    reason += "；只提供建议，本计划不授权派发"
     child = continuation.child if linked_evidence_resume and continuation else None
     child_observed_head = None
     child_observed_digest = None
@@ -250,10 +291,10 @@ def build_recovery_plan(
             _path, observed_head, observed_workspace_digest = observed
             child_observed_head = observed_head
             child_observed_digest = observed_workspace_digest
-            if observed_head != child.current_commit:
+            if observed_head != continuation.expected_head:
                 action = "request_human"
                 reason = (
-                    f"取证记录提交 {child.current_commit} 与当前提交 {observed_head} 不同；"
+                    f"取证记录提交 {continuation.expected_head} 与当前提交 {observed_head} 不同；"
                     "旧检查结果不能沿用"
                 )
                 owner = "human"
@@ -325,10 +366,11 @@ def build_recovery_plan(
         }
         for step in executions
     ]
-    if child is not None:
+    history_child = child or diagnostic_child
+    if history_child is not None:
         history.extend(
             {
-                "run_id": child.run_id,
+                "run_id": history_child.run_id,
                 "parent_run_id": run.run_id,
                 "execution_id": step.execution_id,
                 "node_id": step.node_id,
@@ -336,7 +378,7 @@ def build_recovery_plan(
                 "result": step.result or "unknown",
                 "input_fingerprint": step.input_fingerprint,
             }
-            for step in store.list_executions(child.run_id)
+            for step in (diagnostic_steps or store.list_executions(history_child.run_id))
         )
     proof: dict[str, object] = {}
     if action == "resume_evidence" and continuation and runtime and runtime.client and observed:
@@ -357,6 +399,11 @@ def build_recovery_plan(
                 "human",
                 "无法确认当前执行权、草稿或证据，请核对后重试",
             )
+    if proof and runtime and runtime.queue_review and proof.get("draft"):
+        proof["queue_review"] = True
+        proof["impact"] = (
+            "本地取证通过后将原任务改为 ready，由 Runner 重新认领并接续原图。后续独立验证可能调用模型。"
+        )
     plan_facts = {
         "proof": proof,
         "owner": owner,
@@ -366,7 +413,10 @@ def build_recovery_plan(
         "revision": run.revision,
         "definition_digest": run.definition_digest,
         "current_commit": (child_observed_head or observed_head or run.current_commit) or "unknown",
-        "recorded_commit": (child.current_commit if child else run.current_commit) or "unknown",
+        "recorded_commit": (
+            continuation.expected_head if child and continuation else run.current_commit
+        )
+        or "unknown",
         "observed_commit": observed_head or "unknown",
         "observed_workspace_digest": observed_digest or "unknown",
         "child_observed_commit": child_observed_head or "unknown",
@@ -388,6 +438,8 @@ def build_recovery_plan(
         "trusted_progress": (
             continuation.step.node_id
             if linked_evidence_resume and continuation
+            else diagnostic_steps[-1].node_id
+            if diagnostic_steps
             else latest_failed.node_id
             if latest_failed
             else "unknown"
@@ -395,7 +447,10 @@ def build_recovery_plan(
         "history": history,
         "run_id": run.run_id,
         "current_commit": (child_observed_head or observed_head or run.current_commit) or "unknown",
-        "recorded_commit": (child.current_commit if child else run.current_commit) or "unknown",
+        "recorded_commit": (
+            continuation.expected_head if child and continuation else run.current_commit
+        )
+        or "unknown",
         "observed_commit": child_observed_head or observed_head or "unknown",
         "revision": run.revision,
         "reason": reason,
@@ -414,7 +469,8 @@ def build_recovery_plan(
             if action == "resume_evidence"
             else "恢复入口可能执行既有授权的外部写入或调用监督模型"
         ),
-        "safe": bool(proof),
+        "queue_review": bool(proof.get("queue_review")),
+        "safe": bool(proof) and not proof.get("queue_review"),
         "skip_reason": "" if proof else "缺少内置本地校验契约或当前授权",
     }
 

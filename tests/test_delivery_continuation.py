@@ -172,7 +172,7 @@ def interrupt_commit(
         )
 
 
-def fail_evidence(request: AgentExecutionRequest, *, stage_inputs=None, evidence_gate=None) -> None:
+def fail_evidence(request: AgentExecutionRequest) -> None:
     """让真实持久阶段图只在取证节点失败，作为可控存储状态。"""
 
     def passed(**kwargs):
@@ -186,13 +186,12 @@ def fail_evidence(request: AgentExecutionRequest, *, stage_inputs=None, evidence
             ("prepare", "implement", "check", "prd", "evidence", "commit", "verifier", "repair"),
             passed,
         )
-        stages["evidence"] = evidence_gate or failed
+        stages["evidence"] = failed
         run_bound_steps(
             "commit",
             stages,
             request=request,
-            stage_inputs=stage_inputs
-            or (
+            stage_inputs=(
                 lambda node: {
                     "publish_stage": "normal",
                     "recovery_attempt": 0,
@@ -201,9 +200,7 @@ def fail_evidence(request: AgentExecutionRequest, *, stage_inputs=None, evidence
             ),
         )
 
-    from backend.core.use_cases.agent_runner_validation import ValidationEvidenceError
-
-    with pytest.raises(ValidationEvidenceError if evidence_gate else WorkflowOutcomeUnknownError):
+    with pytest.raises(WorkflowOutcomeUnknownError):
         run_bound_steps(
             "delivery",
             dict(
@@ -378,6 +375,12 @@ def test_delivery_continues_same_activation(delivery, monkeypatch, phase):
     root = store.latest_issue_workflow("repo", 42)
     resume = interrupted_delivery(store, root)
     assert resume and resume.step.node_id == phase
+    if phase in {"check", "verifier"}:
+        plan = build_recovery_plan(store, "repo", 42)
+        assert plan["action"] == f"resume_{phase}"
+        assert plan["owner"] == "human" and not plan["safe"]
+        assert plan["history"][-1]["parent_run_id"] == root.run_id
+        assert plan["trusted_progress"] == phase
     before = store.list_executions(resume.child.run_id)
     calls = []
 

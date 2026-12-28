@@ -19,7 +19,6 @@ from backend.core.use_cases import agent_runner_factory as factory
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
 from backend.core.use_cases.agent_runner_reclaim import format_claim_marker
 from backend.core.use_cases.delivery_continuation import interrupted_delivery
-from backend.core.use_cases.delivery_node_record import CommitInputs
 from backend.core.use_cases.recovery_evidence import has_recovered_evidence
 from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
 from backend.infrastructure.persistence.runner_recovery_store import SqliteRunnerRecoveryStore
@@ -58,8 +57,12 @@ if 'rate_limit' in args: response={'resources':{}}
 elif args=='api user': response={'login':'owner'}
 elif 'POST' in args and '/comments' in args:
     body=Path(sys.argv[-1].split('@',1)[1]).read_text(encoding="utf-8")
-    (base/'accepted').write_text(body,encoding="utf-8")
-    sys.exit("connection reset by peer")
+    if not os.getenv("RECONNECT"):
+        (base/'accepted').write_text(body,encoding="utf-8")
+        sys.exit("connection reset by peer")
+    response=dict(state['comments'][0],id=903+len(state['comments']),body=body)
+    state['comments'].append(response)
+    (base/'state.json').write_text(json.dumps(state),encoding="utf-8")
 elif '/comments' in args:
     if os.getenv("FAIL_SUPERVISION"):
         first=base/"supervision-first-read"
@@ -70,6 +73,18 @@ elif '/comments' in args:
     if state.get('visible'):
         comments.append(dict(comments[0],id=902,body=(base/'accepted').read_text(encoding="utf-8")))
     response=[comments]
+elif '/issues/42/labels' in args:
+    from urllib.parse import unquote
+    if "POST" in args:
+        state['issue']['labels'].extend({"name":arg.split("=",1)[1]} for arg in sys.argv if arg.startswith("labels[]="))
+    elif "DELETE" in args:
+        removed=unquote(sys.argv[-1].split("/labels/")[-1])
+        state['issue']['labels']=[entry for entry in state['issue']['labels'] if entry['name']!=removed]
+    (base/"state.json").write_text(json.dumps(state),encoding="utf-8")
+    response=state["issue"]["labels"]
+elif "/issues/71" in args: response=dict(state['issue'],number=71,labels=[])
+elif "/pulls/71" in args: response=state["draft"]
+elif args.startswith("pr edit 71 "): response={}
 elif '/issues/42' in args: response=state['issue']
 elif '/pulls?' in args: response=[state['draft']]
 elif '/check-runs' in args: response=[{'check_runs':[]}]
@@ -90,7 +105,9 @@ def isolated_recovery(tmp_path, monkeypatch):
         return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
     git("init", "-q", "-b", "issue-42")
-    (repo / ".gitignore").write_text(".agent-runner/\ntasks/evidence/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(
+        ".agent-runner/\n.kedacode/\ntasks/evidence/\n", encoding="utf-8"
+    )
     (repo / ".kedacode.toml").write_text(
         '[agent_runner.repository]\nid="repo"\nenabled=true\ngithub_repo="sample/demo"\n',
         encoding="utf-8",
@@ -101,11 +118,11 @@ def isolated_recovery(tmp_path, monkeypatch):
     remote = tmp_path / "remote.git"
     git("init", "--bare", "-q", str(remote))
     git("remote", "add", "origin", str(remote))
-    git("push", "-q", "origin", "HEAD")
+    git("push", "-q", "origin", "HEAD", "HEAD:refs/heads/main")
     database = tmp_path / "history.db"
     config = tmp_path / "config.toml"
     config.write_text(
-        f'[agent_runner.console]\nhistory_db_path="{database}"\n[agent_runner.repositories.repo]\npath="{repo}"\nenabled=true\n',
+        f'[agent_runner.worktree]\npath_command="pwd"\ncreate_command="git status --porcelain"\nprovision_database=false\n[agent_runner.validation]\nverifier_enabled=true\n[agent_runner.runner]\nmax_recovery_attempts=0\ncloseout_agent_enabled=false\n[agent_runner.console]\nhistory_db_path="{database}"\n[agent_runner.repositories.repo]\npath="{repo}"\nenabled=true\n',
         encoding="utf-8",
     )
     store = SqliteWorkflowRunStore(database)
@@ -114,7 +131,7 @@ def isolated_recovery(tmp_path, monkeypatch):
         42,
         "sample",
         "https://github.com/sample/demo/issues/42",
-        "## Realistic Validation\n\n- [ ] Verify local output\n",
+        '<!-- kc:structured-evidence version=1 language="zh-CN" -->\n\n## Realistic Validation\n\n- [ ] **检查分支**：核对当前 Git 分支。\n',
         ("agent/failed",),
     )
     monkeypatch.setenv("KEDACODE_CONFIG", str(config))
@@ -220,22 +237,72 @@ def isolated_recovery(tmp_path, monkeypatch):
     return repo, git, head, database, store, request, state, environment, cli
 
 
-def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch, isolated_recovery):
+@pytest.mark.parametrize("batch_first", [False, True])
+def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch, isolated_recovery, batch_first):
     """验证并发回执与原草稿。"""
     repo, git, head, database, store, request, state, environment, cli = isolated_recovery
-    snapshot = CommitInputs(request, has_prd=False)
-    from backend.core.use_cases.agent_runner_validation import ensure_validation_evidence_ready
+    for agent in ("claude", "codex", "kimi", "gemini", "opencode"):
+        executable = tmp_path / agent
+        executable.write_text('#!/bin/sh\necho "$0" >> "$HOME/models"\nexit 1\n', encoding="utf-8")
+        executable.chmod(0o755)
+    consumer = """
+from pathlib import Path
+from backend.core.use_cases import agent_runner_factory as factory
+from backend.core.use_cases.agent_runner_issue_handlers import run_delivery_graph
+from backend.core.use_cases.issue_workspace import bind_issue_workspace
+from backend.infrastructure.process_runner import SubprocessRunner
+repo=Path.cwd()
+client=factory.create_github_client(repo)
+config=factory.resolve_repository_targets(factory.load_fresh_agent_runner_settings(),repo_id="repo")[0].config
+issue=client.get_issue(42)
+bind_issue_workspace(repo,issue,repo,branch="issue-42")
+with client.issue_supervision_lock(42) as owned:
+    assert owned
+    run_delivery_graph(issue=issue, repo_path=repo,config=config,github_client=client,process_runner=SubprocessRunner(),agent="codex",repo_id="repo")
+"""
 
-    def check_missing_evidence(**kwargs):
-        ensure_validation_evidence_ready(
-            request.issue, repo, request.config, request.process_runner
+    def consume():
+        return subprocess.run(
+            [sys.executable, "-c", consumer],
+            cwd=repo,
+            env={**environment, "PATH": f"{tmp_path}:/usr/bin:/bin", "RECONNECT": "1"},
+            text=True,
+            capture_output=True,
+            timeout=150,
+            check=False,
         )
-        pytest.fail("缺失的证据必须在生产校验入口失败")
 
-    fail_evidence(
-        request,
-        stage_inputs=lambda node: snapshot.for_node(node, 0, ""),
-        evidence_gate=check_missing_evidence,
+    builder = tmp_path / "codex"
+    builder.write_text(
+        """#!/bin/sh
+set -eu
+case "$*" in *read-only*) exit 1 ;; esac
+echo implement >> "$HOME/implementation"
+echo verified > result.txt
+git add result.txt
+git -c user.name=demo -c user.email=demo@example.invalid commit -qm implementation
+git push -q origin HEAD
+echo done
+""",
+        encoding="utf-8",
+    )
+    state["issue"]["labels"] = [{"name": "agent/ready"}]
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    initial = consume()
+    root = store.latest_issue_workflow("repo", 42)
+    assert root and interrupted_delivery(store, root), initial.stderr
+    assert (tmp_path / "implementation").read_text(encoding="utf-8").splitlines() == ["implement"]
+    head = git("rev-parse", "HEAD")
+    state.update(json.loads((tmp_path / "state.json").read_text(encoding="utf-8")))
+    state["draft"]["head"]["sha"] = head
+    print("original delivery", root.state, head)
+    state["issue"]["labels"] = [{"name": "agent/failed"}]
+    (tmp_path / "trace").rename(tmp_path / "initial-trace")
+    comments_query = "select state,remote_reference from runner_external_operations where operation_kind='issue_comment' order by remote_reference"
+    with sqlite3.connect(database) as connection:
+        original_comments = connection.execute(comments_query).fetchall()
+    builder.write_text(
+        '#!/bin/sh\necho repeat >> "$HOME/implementation"\nexit 1\n', encoding="utf-8"
     )
     sibling = tmp_path / "other"
     git("clone", "-q", "--local", str(repo), str(sibling))
@@ -251,12 +318,34 @@ def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch, isolated_recov
     assert other_step and other_step.resumes_evidence
     evidence = repo / "tasks/evidence/issue-42"
     evidence.mkdir(parents=True)
-    (evidence / "rv-1-output.txt").write_text("local check output", encoding="utf-8")
+    artifact = evidence / "rv-1-output.txt"
+    artifact.write_text(git("branch", "--show-current"), encoding="utf-8")
+    manifest = {
+        "version": 1,
+        "language": "zh-CN",
+        "items": [
+            {
+                "item_number": 1,
+                "item_name": "检查分支",
+                "command": "git branch --show-current",
+                "evidence_files": [artifact.name],
+                "output_summary": "当前分支为 issue-42。",
+                "explanation": "在隔离仓库中读取当前 Git 分支。",
+                "risks": "仅验证本地仓库。",
+                "negative_control": "切换到不同分支重新读取",
+                "expected_fail": "输出不再匹配 issue-42。",
+            }
+        ],
+    }
+    (evidence / "evidence.json").write_text(
+        json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+    )
     preview = cli("--all-failed", "--dry-run", expected=10)
     assert [plan["repo_id"] for plan in preview["plans"]] == ["repo"]
     assert preview["selection"], preview
     single = cli("--issue", "42", "--dry-run", expected=10)
-    assert single["plan_id"] == preview["selection"][0]["plan_id"]
+    assert single["plan_id"] != preview["selection"][0]["plan_id"]
+    assert not single["safe"] and single["queue_review"]
     assert single["draft_number"] == 71
     selection = tmp_path / "selection.json"
     selection.write_text(json.dumps(preview["selection"]), encoding="utf-8")
@@ -285,32 +374,48 @@ def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch, isolated_recov
     assert not cli(*apply, expected=5)["receipts"][0]["applied"]
     state["visible"] = True
     (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert not cli("--issue", "42", "--apply-plan", preview["selection"][0]["plan_id"], expected=5)[
+        "receipts"
+    ][0]["applied"]
+    if batch_first:
+        first = cli(*apply, expected=0)
+        assert "已复查" in first["receipts"][0]["detail"]
+        repeated = cli(*apply, expected=0)
+        assert "未重复" in repeated["receipts"][0]["detail"]
+        assert "labels[]=" not in (tmp_path / "trace").read_text(encoding="utf-8")
     with ThreadPoolExecutor(max_workers=2) as workers:
         confirmations = [
             workers.submit(cli, "--issue", "42", "--apply-plan", single["plan_id"])
             for _ in range(2)
         ]
-        receipts = [future.result()["receipts"][0] for future in confirmations]
-    assert sum(receipt["detail"].startswith("已复查") for receipt in receipts) == 1
-    repeated = cli(*apply, expected=0)
+        confirmations = [future.result() for future in confirmations]
+    assert sum("已交回" in str(result) for result in confirmations) == 1, confirmations
+    assert sum("已复查" in str(result) for result in confirmations) == int(not batch_first)
+    state.update(json.loads((tmp_path / "state.json").read_text(encoding="utf-8")))
+    assert state["issue"]["labels"] == [{"name": "agent/ready"}]
+    assert (tmp_path / "trace").read_text(encoding="utf-8").count("labels[]=agent/ready") == 1
     after = cli("--issue", "42", "--diagnose", expected=0)
     assert after["history"] == single["history"]
-    assert after["draft_number"] == single["draft_number"]
-    assert "未重复" in repeated["receipts"][0]["detail"]
+    assert not after["safe"] and not after["queue_review"]
+    assert state["draft"]["number"] == single["draft_number"]
     with sqlite3.connect(database) as connection:
         assert connection.execute(
             "select state from runner_external_operations where operation_kind='local_evidence_check'"
         ).fetchall() == [("confirmed",)]
-        assert connection.execute(
-            "select state,remote_reference from runner_external_operations where operation_kind='issue_comment'"
-        ).fetchall() == [("confirmed", "902")]
+        assert connection.execute(comments_query).fetchall() == sorted(
+            [*original_comments, ("confirmed", "902")]
+        )
+
         print(
             "SQLite",
             connection.execute(
-                "select operation_kind,state,remote_reference from runner_external_operations"
+                "select operation_kind,state,remote_reference from runner_external_operations where remote_reference in ('902','71')"
             ).fetchall(),
         )
-    writes = (tmp_path / "trace").read_text(encoding="utf-8").count("POST")
+    writes = sum(
+        "POST" in line and "/comments" in line
+        for line in (tmp_path / "trace").read_text(encoding="utf-8").splitlines()
+    )
     print("gh POST", writes)
     assert writes == 1
     reopened = SqliteWorkflowRunStore(database)
@@ -323,24 +428,46 @@ def test_cli_rechecks_evidence_under_locks(tmp_path, monkeypatch, isolated_recov
     )
     continuation = interrupted_delivery(store, store.latest_issue_workflow("repo", 42))
     resumed = replace(request, resume_step=continuation.step)
-    from backend.core.shared.models.agent_runner import PullRequestContext
-    from backend.core.use_cases import run_agent_execution_loop
-    from backend.core.use_cases.commit_workflow_nodes import CommitWorkflowNodes
-
-    request.github_client.set_pr_context(
-        "issue-42",
-        PullRequestContext(
-            state["draft"]["html_url"], "issue-42", head, head, number=71, is_draft=True
-        ),
-    )
-    assert has_recovered_evidence(resumed)
-    nodes = CommitWorkflowNodes(resumed, run_agent_execution_loop)
-    assert nodes.evidence() == "passed"
-    assert nodes.commit() == "passed"
-    assert nodes.snapshot.committed_sha == head
-    (evidence / "rv-1-output.txt").write_text("changed", encoding="utf-8")
+    artifact.write_text("changed", encoding="utf-8")
     assert not has_recovered_evidence(resumed)
+    artifact.write_text("issue-42", encoding="utf-8")
     assert not cli(*apply, expected=5)["receipts"][0]["applied"]
+    assert not (tmp_path / "models").exists()
+    result = consume()
+    history = reopened.list_executions(continuation.child.run_id)
+    print("consumer", [(step.node_id, step.state.value) for step in history])
+    assert [step.node_id for step in history] == [
+        "prepare",
+        "implement",
+        "check",
+        "prd",
+        "evidence",
+        "commit",
+        "verifier",
+    ], result.stderr
+    assert history[-3].outputs.get("reused_local_evidence") is True
+    assert history[-2].outputs.get("commit_sha") == head
+    assert history[-1].state != "succeeded", result.stderr
+    assert "VerifierUnavailableError" in result.stderr, result.stderr
+    assert (tmp_path / "models").exists(), result.stderr
+    trace = (tmp_path / "trace").read_text(encoding="utf-8")
+    assert "pr create" not in trace and "POST repos/sample/demo/pulls" not in trace
+    assert git("rev-parse", "HEAD") == head
+    assert history[-1].outputs.get("rv_failed_count") == 0
+    assert history[-1].outputs.get("rv_item_count") == 1
+    state.update(json.loads((tmp_path / "state.json").read_text(encoding="utf-8")))
+    review = cli("--issue", "42", "--diagnose", expected=0)
+    assert review["action"] == "resume_verifier" and not review["safe"]
+    assert review["history"][-1]["node_id"] == "verifier"
+    print(
+        "draft",
+        state["draft"]["number"],
+        "implementation calls",
+        1,
+        "review pending",
+        review["action"],
+    )
+    assert (tmp_path / "implementation").read_text(encoding="utf-8").splitlines() == ["implement"]
 
 
 def test_supervision_budget_after_new_head(tmp_path, isolated_recovery):

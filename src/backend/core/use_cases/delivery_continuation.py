@@ -108,6 +108,13 @@ class DeliveryContinuation:
             ):
                 raise WorkflowOutcomeUnknownError("检查输入已变化，保留原节点待核对。")
         elif self.resumes_evidence:
+            if self.interruptions + int(inputs["recovery_attempt"]) >= int(
+                inputs["max_recovery_attempts"]
+            ):
+                from backend.core.use_cases.recovery_evidence import has_recovered_evidence
+
+                if not has_recovered_evidence(request, require_draft=True):
+                    raise WorkflowOutcomeUnknownError("已耗尽修复额度，缺少同版草稿与取证回执。")
             if (
                 not self.expected_workspace_digest
                 or self.expected_workspace_digest
@@ -205,6 +212,36 @@ def _interrupted_step(store: IWorkflowRunStore, run: WorkflowRun) -> WorkflowNod
     return step
 
 
+def delivery_commit_child(
+    store: IWorkflowRunStore, root: WorkflowRun, entry: WorkflowNodeExecution
+) -> WorkflowRun | None:
+    """按父激活定位唯一提交图，只排除已完成的内置只读诊断。"""
+    child_ids = store.workflow_children([root.run_id]).get(
+        (root.repository_id, root.issue_number, root.run_id), []
+    )
+    matched = None
+    for child_id in child_ids:
+        child = store.get_run(child_id)
+        if (
+            child is None
+            or child.repository_id != root.repository_id
+            or child.trigger_inputs.get("parent_run_id") != root.run_id
+            or child.trigger_inputs.get("issue_number") != root.issue_number
+            or child.trigger_inputs.get("parent_execution_id") != entry.execution_id
+        ):
+            return None
+        if (
+            child.workflow_id == "diagnosis"
+            and child.state == "succeeded"
+            and child.selection_source == "builtin_default"
+        ):
+            continue
+        if child.workflow_id != "commit-stages" or matched is not None:
+            return None
+        matched = child
+    return matched
+
+
 def interrupted_delivery(
     store: IWorkflowRunStore, root: WorkflowRun
 ) -> DeliveryContinuation | None:
@@ -252,11 +289,8 @@ def interrupted_delivery(
     if not entry or entry.node_id != "implement":
         return None
     if failed_evidence_resume:
-        child_ids = store.workflow_children([root.run_id]).get(
-            (root.repository_id, root.issue_number, root.run_id), []
-        )
-        children = [store.get_run(child_id) for child_id in child_ids]
-        children = [child for child in children if child is not None]
+        candidate = delivery_commit_child(store, root, entry)
+        children = [candidate] if candidate else []
     else:
         children = [
             child
@@ -275,6 +309,7 @@ def interrupted_delivery(
     ):
         return None
     expected_workspace_digest = None
+    checked_head = None
     if failed_evidence_resume:
         if (
             entry.state == "needs_reconciliation"
@@ -311,6 +346,12 @@ def interrupted_delivery(
         ):
             return None
         expected_workspace_digest = str(check.inputs["worktree_digest"])
+        checked_head = check.inputs.get("checked_head")
+        if checked_head and (
+            not isinstance(checked_head, str)
+            or check.inputs.get("recovery_attempt") != step.inputs.get("recovery_attempt")
+        ):
+            return None
     else:
         step = _interrupted_step(store, child)
         if not step or step.node_id not in {"implement", "check", "verifier"}:
@@ -319,7 +360,12 @@ def interrupted_delivery(
     maximum = step.inputs.get("max_recovery_attempts")
     if type(recovery) is not int or type(maximum) is not int or not 0 <= recovery <= maximum:
         return None
-    if failed_evidence_resume and recovery >= maximum:
+    # 取证复查不消耗实现额度，原轮次仍传入提交图，禁止重新分配修复次数。
+    if (
+        failed_evidence_resume
+        and recovery == maximum
+        and not step.inputs.get("local_recovery_contract")
+    ):
         return None
     if step.node_id == "verifier" and not (step.checkpoint or {}).get("verification_ready"):
         return None
@@ -329,7 +375,7 @@ def interrupted_delivery(
     )
     if interruptions > maximum - recovery:
         return None
-    expected_head = _confirmed_head(store, child, step)
+    expected_head = checked_head or _confirmed_head(store, child, step)
     if not expected_head:
         return None
     return DeliveryContinuation(

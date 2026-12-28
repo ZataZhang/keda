@@ -24,6 +24,7 @@ from backend.core.use_cases.agent_runner_blocked_claim import (
     worktree_claim_lock_path,
 )
 from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
+from backend.core.use_cases.agent_runner_git import get_head_sha
 from backend.core.use_cases.agent_runner_issue_control import autopilot_hold_blocks
 from backend.core.use_cases.agent_runner_validation import (
     ValidationEvidenceError,
@@ -113,7 +114,7 @@ def has_recovered_evidence(request: AgentExecutionRequest, *, require_draft: boo
         if (
             not draft
             or draft.is_draft is not True
-            or draft.head_sha != request.before_sha
+            or draft.head_sha != get_head_sha(request.worktree_path, request.process_runner)
             or draft.branch != request.expected_branch
             or str(draft.number) != receipt.remote_reference
         ):
@@ -160,7 +161,6 @@ def local_evidence_facts(
         or step.inputs.get("publish_stage") != "normal"
         or not continuation.child.trigger_inputs.get("branch")
         or not continuation.expected_workspace_digest
-        or continuation.expected_head != continuation.child.current_commit
         or not matches_delivery_definition(
             continuation.child.frozen_definition, factory.load_delivery_steps("commit")
         )
@@ -245,13 +245,18 @@ class EvidenceRecovery:
     recovery: IssueRecovery
     issue_number: int
     plan_id: str
+    queue_review: bool = False
 
     def apply(self) -> str:
         """只执行一次认证的本地校验，未知结果不得重复派发。"""
         context = self.recovery.context
         store = factory.create_workflow_run_store()
         runtime = RecoveryPlanRuntime(
-            context.repo_path, self.recovery.runner, context.config, self.recovery.client
+            context.repo_path,
+            self.recovery.runner,
+            context.config,
+            self.recovery.client,
+            queue_review=self.queue_review,
         )
         with self.recovery.client.issue_supervision_lock(self.issue_number) as owned:
             if not owned:
@@ -271,7 +276,7 @@ class EvidenceRecovery:
                 fresh = build_recovery_plan(store, context.repo_id, self.issue_number, runtime)
                 if (
                     fresh["plan_id"] != self.plan_id
-                    or not fresh["safe"]
+                    or not (fresh["safe"] or self.queue_review and fresh.get("queue_review"))
                     or fresh.get("claim_id") != previous
                 ):
                     raise EvidenceRecoveryConflict("持锁复查发现计划已变化。")
@@ -279,11 +284,20 @@ class EvidenceRecovery:
                 intent = _check_intent(target, issue, context.repo_id, continuation.step)
                 if fresh.get("operation_key") != intent.operation_key:
                     raise EvidenceRecoveryConflict("证据输入已变化。")
-                return self._check(
+                detail = self._check(
                     ledger,
                     issue,
                     _LocalCheck(continuation.step, intent, target, fresh.get("draft_number")),
                 )
+                if self.queue_review:
+                    confirmed = build_recovery_plan(
+                        store, context.repo_id, self.issue_number, runtime
+                    )
+                    if confirmed["plan_id"] != self.plan_id:
+                        raise EvidenceRecoveryConflict("取证后任务事实发生变化，停止交接。")
+                    self.recovery.recover_running(issue, expected_claim=previous)
+                    return detail + "已交回原工作流，等待 Runner 认领送审。"
+                return detail
             finally:
                 _release_blocked_claim_lock(lock)
 

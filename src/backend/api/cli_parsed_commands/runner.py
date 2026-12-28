@@ -866,7 +866,11 @@ def run_recover_command(ctx: ParsedCommandContext) -> int:
         )
         github_client = _cli.create_github_client(context.repo_path, ctx.process_runner)
         plan_runtime = RecoveryPlanRuntime(
-            context.repo_path, ctx.process_runner, context.config, github_client
+            context.repo_path,
+            ctx.process_runner,
+            context.config,
+            github_client,
+            queue_review=not parsed.all_failed,
         )
         recovery = IssueRecovery(context, github_client, ctx.process_runner)
         if getattr(parsed, "all_failed", False):
@@ -897,7 +901,7 @@ def run_recover_command(ctx: ParsedCommandContext) -> int:
         if getattr(parsed, "apply_plan", None):
             if getattr(parsed, "all_failed", False):
                 return apply_selection(recovery, plans, selected, ctx.output_format)
-            if payload.get("safe"):
+            if payload.get("safe") or payload.get("queue_review"):
                 return apply_selection(
                     recovery, [payload], {issue_number: parsed.apply_plan}, ctx.output_format
                 )

@@ -1,30 +1,10 @@
-# 本地取证恢复与并发确认
+# 原图接续与独立验证
 
-候选版本为 92bab62e 上的未提交工作树。运行 `uv run pytest -o addopts='' -s -q tests/test_recovery_selection.py`。演示文件 `demo.mp4` 是本次隔离 CLI 输出的字幕回放，非线上录屏。GitHub 为 mock，未验证线上行为。
+从仓库根目录执行 `uv run pytest -o addopts='' -s -q tests/test_recovery_selection.py -k rechecks`。在临时 HOME 内只替换 gh 和模型进程。交付入口为 `run_delivery_graph`，使用真实 Git、裸远端、认领、SQLite、锁和提交子图。首轮实现进程提交一次，配置实现修复额度为零。缺失清单使生产取证失败，已完成的只读诊断与提交子图共用父激活。恢复时按检查当时的提交核对，不拿实现启动前的基线代替。
 
-父子图由测试夹具通过实际工作流构造，故障步骤受控。原检查、实现和取证历史在确认前后一致。远端草稿始终为 71，两次单项确认只有一次实际校验。再次批量确认读取原回执。修改忽略目录内的证据内容会使回执不可复用，旧计划退出 5。回执只能供重获执行权的原取证节点复核，不能替代独立验证或授权重新排队。
+1. 写入真实分支查询输出和清单。单项和批量预览各自返回 10。模拟远端草稿为 #71，head 来自 Git。单项交接将修改标签，批量只写本地回执，两种标识不可交换。
+2. 两个独立 CLI 进程以单项预览的原标识同时确认。验证一轮直接确认和一轮先完成批量复查再确认。每轮仅一个本地取证回执和一次 ready 入队。批量重复确认直接读回执，未改标签。
+3. 由新进程认领，重新打开原父子图。历史中实现和检查各一次，取证输出 `reused_local_evidence=true`，提交 SHA 不变，无新草稿。验证前重放一项命令且失败计数为零。受控验证模型拒绝给出结论，真实验证节点失败，新进程诊断为 `resume_verifier`，不能当作通过。
+4. 反例包含接管、无权限、回执不明、证据变化和跨模式确认。早期只写本地回执的候选未到验证节点，独立复核拒绝后补上单项交接。隔离仓最初未排除验证缓存，验证器拒绝脏目录。修正夹具后仍核对原始提交。
 
-## 运行摘要
-
-```text
-kc recover --all-failed --dry-run exit 10 []
-kc recover --issue 42 --dry-run exit 10 []
-   [('prepare', 'succeeded'), ('implement', 'succeeded'), ('check', 'succeeded'), ('prd', 'succeeded'), ('evidence', 'failed')]
-   resume_evidence draft 71 safe True 0787b418a3d555b21d6d8c01
-kc recover --all-failed --safe-only --apply-plan selection.json exit 5 ['计划已变化，请重新预览。']
-kc recover --all-failed --safe-only --apply-plan selection.json exit 5 ['计划已变化，请重新预览。']
-kc recover --all-failed --safe-only --apply-plan selection.json exit 5 ['评论回执尚未查清，停止派发。']
-kc recover --issue 42 --apply-plan 0787b418a3d555b21d6d8c01 exit 5 ['任务正由其他执行者持有。']
-kc recover --issue 42 --apply-plan 0787b418a3d555b21d6d8c01 exit 0 ['已复查本地证据，独立验证仍待执行。']
-kc recover --all-failed --safe-only --apply-plan selection.json exit 0 ['已读取上次本地校验回执，未重复执行。独立验证仍待执行。']
-kc recover --issue 42 --diagnose exit 0 []
-   [('prepare', 'succeeded'), ('implement', 'succeeded'), ('check', 'succeeded'), ('prd', 'succeeded'), ('evidence', 'failed')]
-   resume_evidence draft 71 safe True 0787b418a3d555b21d6d8c01
-SQLite [('issue_comment', 'confirmed', '902'), ('local_evidence_check', 'confirmed', None)]
-gh POST 1
-kc recover --all-failed --safe-only --apply-plan selection.json exit 5 ['计划已变化，请重新预览。']
-.
-2 passed in 48.23s
-```
-
-尚未验证从真实实现器失败到独立验证入口的完整链路。这里的回放与辅助断言不足以勾选完整 PRD 验收。
+本地 `demo.mp4` 是命令输出的字幕回放，远端和模型均为 mock，未验证线上行为。候选 SHA 与 tree 随 PR 证据记录，原始输出留在本地 `rv-final-output.txt`。
