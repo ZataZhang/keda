@@ -82,7 +82,7 @@ class DeliveryContinuation:
         inputs = self.step.inputs
         path = request.worktree_path
         if (
-            self.interruptions + int(inputs["recovery_attempt"])
+            max(self.interruptions, int(inputs["recovery_attempt"]))
             > request.config.runner.max_recovery_attempts
             or not self.child.current_commit
             or request.before_sha != self.child.current_commit
@@ -111,9 +111,7 @@ class DeliveryContinuation:
             if expected != worktree_change_fingerprint(path, request.process_runner):
                 raise WorkflowOutcomeUnknownError("检查输入已变化，保留原节点待核对。")
         elif self.resumes_evidence:
-            if self.interruptions + int(inputs["recovery_attempt"]) >= int(
-                inputs["max_recovery_attempts"]
-            ):
+            if int(inputs["recovery_attempt"]) >= int(inputs["max_recovery_attempts"]):
                 from backend.core.use_cases.recovery_evidence import has_recovered_evidence
 
                 if not has_recovered_evidence(request, require_draft=True):
@@ -376,7 +374,9 @@ def interrupted_delivery(
         attempt.state == "unknown" and attempt.error_summary == ORPHANED_DELIVERY
         for attempt in store.list_attempts(child.run_id)
     )
-    if interruptions > maximum - recovery:
+    # 进程退出沿用原激活，不能占用产品返工轮次。两种计数分别受冻结上限约束。
+    interruption_limit = step.inputs.get("max_interruptions", maximum)
+    if type(interruption_limit) is not int or interruptions > interruption_limit:
         return None
     expected_head = checked_head or _confirmed_head(store, child, step)
     if not expected_head:

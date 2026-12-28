@@ -132,7 +132,7 @@ class ImplementationHandoff:
                 self._workspace(root),
                 self._progress(root),
                 self._evidence(root),
-                "保留已有改动，先核对 diff、清单和证据缺口再续作。进程状态、自述和文件存在均不代表验证通过。"
+                "保留已有改动，核对实际调用链和 diff，按当前任务的优先级续作。进程状态、自述和文件存在均不代表验证通过。"
                 "以当前任务要求和人工指令为准。",
             ]
             return "\n\n" + "\n".join(redact_sensitive_values(line[:700]) for line in lines)

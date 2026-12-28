@@ -576,10 +576,14 @@ def run_delivery_graph(
     # 痕迹之前停下。后续候选只接手实现阶段。
     assert_run_gate(config)
 
-    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+    from backend.core.use_cases.agent_runner_factory import (
+        create_workflow_run_store,
+        load_delivery_steps,
+    )
     from backend.core.use_cases.delivery_continuation import interrupted_delivery
     from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
 
+    commit_definition = load_delivery_steps("commit")
     store = create_workflow_run_store()
     previous = store.latest_issue_workflow(repo_id, issue.number) if repo_id else None
     continuation = interrupted_delivery(store, previous) if previous else None
@@ -759,7 +763,7 @@ def run_delivery_graph(
             publish_stage=publish_stage,
             repo_id=repo_id,
             resume_step=continuation.step if continuation else None,
-            interruptions=continuation.interruptions if continuation else 0,
+            commit_definition=commit_definition,
             github_client=github_client,
         )
 
