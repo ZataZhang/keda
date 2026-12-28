@@ -92,7 +92,7 @@ def replace_delivery_fields(prd_text: str, declaration: DeliveryDependencyDeclar
         更新后的 PRD；多个同名小节不做猜测而报错。
 
     Raises:
-        ValueError: 原文含多个依赖小节，无法唯一定位。
+        ValueError: 原文含多个依赖小节或依赖字段包含远端 URL。
     """
     references = [
         *(f"#{number}" for number in declaration.depends_on_issues),
@@ -118,15 +118,21 @@ def replace_delivery_fields(prd_text: str, declaration: DeliveryDependencyDeclar
         strict=True,
     ):
         match = _DELIVERY_FIELD_RE.match(scanned_line.strip())
+        field = None
         if match:
             key = match.group("key").strip().lower().replace(" ", "_")
             field = _DELIVERY_FIELD_ALIASES.get(key)
-            skipping_dependency = field == "depends_on_issues"
-            if field in ("depends_on_issues", "gate_type", "sequence"):
+        # 列表中的 https: 也会匹配普通字段，保留 Notes 等已知字段。
+        continuation = skipping_dependency and not field and re.match(r"^\s+-\s+", scanned_line)
+        if field == "depends_on_issues" or continuation:
+            if re.search(r"https?://", scanned_line, re.IGNORECASE):
+                raise ValueError("Cross-repository URLs cannot be replaced by local dependencies.")
+            if not match or field == "depends_on_issues":
+                skipping_dependency = True
                 continue
-        elif skipping_dependency and re.match(r"^\s+-\s+", scanned_line):
-            continue
-        elif line.strip():
+        if line.strip():
             skipping_dependency = False
+        if field in ("gate_type", "sequence"):
+            continue
         retained_lines.append(line)
     return prd_text[:start] + fields + "".join(retained_lines) + prd_text[end:]

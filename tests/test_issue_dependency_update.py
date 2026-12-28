@@ -70,6 +70,7 @@ def test_plain_issue_updates_preserve_body_and_use_real_gate(
     [
         (("agent/ready", "Human/Taken-Over"), "OPEN"),
         (("agent/running",), "OPEN"),
+        (("agent/ready", "Agent/Running"), "OPEN"),
         (("agent/review",), "OPEN"),
         (("agent/waiting",), "CLOSED"),
     ],
@@ -143,7 +144,7 @@ def test_real_cli_updates_published_prd_on_isolated_branch(
     prd_path = repo_path / "tasks/pending/feature.md"
     prd_path.parent.mkdir(parents=True)
     prd_path.write_text(
-        "# PRD: test\n\n## Delivery Dependencies\n- Depends on tasks/issues: #198\n- Gate type: hard\n- Sequence: via-main\n- Notes: preserve this explanation\n\n## Acceptance Checklist\n- [ ] preserve this oracle\n",
+        "# PRD: test\n\n## Delivery Dependencies\n- Depends on tasks/issues: #198\n- Gate type: hard\n- Sequence: via-main\n- Notes: preserve this explanation https://example.org/notes\n\n## Acceptance Checklist\n- [ ] preserve this oracle\n",
         encoding="utf-8",
     )
     client = _StatefulGitHubClient()
@@ -169,6 +170,7 @@ def test_real_cli_updates_published_prd_on_isolated_branch(
     assert _remote_ref_sha(remote_path, "main") == before_sha
     updated_prd = prd_path.read_text(encoding="utf-8")
     assert parse_delivery_dependencies(updated_prd).sequence == expected_sequence
+    assert "https://example.org/notes" in updated_prd
     assert "preserve this explanation" in updated_prd
     assert "preserve this oracle" in updated_prd
     published_prd = _run_git(
@@ -362,11 +364,16 @@ def test_unqueued_prd_issue_stays_unqueued_across_dependency_updates(
 
 
 @pytest.mark.parametrize("upstream", ["17 condition=accepted", "invalid"])
-@pytest.mark.parametrize("in_prd", [False, True])
-def test_local_edit_preserves_remote_gate_before_dequeue(tmp_path, upstream, in_prd) -> None:
+@pytest.mark.parametrize("location", ["issue", "marker", "inline", "list"])
+def test_local_edit_preserves_remote_gate_before_dequeue(tmp_path, upstream, location) -> None:
     """本仓编号不能覆盖跨仓验收或无法识别的上游。"""
     client = _StatefulGitHubClient()
-    original = f"<!-- kc:depends-on https://github.com/acme/alpha/issues/{upstream} -->"
+    url = f"https://github.com/acme/alpha/issues/{upstream}"
+    original = f"<!-- kc:depends-on {url} -->"
+    in_prd = location != "issue"
+    if location in ("inline", "list"):
+        prefix = "#17, " if location == "inline" else "\n  - "
+        original = f"## Delivery Dependencies\n- Depends on tasks/issues: {prefix}{url}\n"
     prd_path = tmp_path / "tasks/pending/feature.md"
     if in_prd:
         prd_path.parent.mkdir(parents=True)

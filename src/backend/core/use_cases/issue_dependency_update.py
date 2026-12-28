@@ -65,7 +65,9 @@ def can_update_issue_dependencies(issue: IssueSummary, repository: RepositoryRun
     return (
         issue.state.lower() == "open"
         and not is_human_controlled(issue.labels)
-        and not unsafe.intersection(issue.labels)
+        and {label.casefold() for label in unsafe}.isdisjoint(
+            label.casefold() for label in issue.labels
+        )
     )
 
 
