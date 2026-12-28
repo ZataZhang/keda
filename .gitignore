@@ -88,6 +88,8 @@ Thumbs.db
 tasks/evidence/**
 !tasks/evidence/**/
 !tasks/evidence/**/*.md
+!tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/evidence.json
+!tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/rv-*.txt
 # Issue #464: sanitized, replayable recovery validation evidence.
 !tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/evidence.json
 !tasks/evidence/P1-FEAT-20261024-162357-agent-interruption-recovery/rv-*.txt

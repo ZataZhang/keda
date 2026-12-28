@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：无，可独立开工。以 §8 Delivery Dependencies 为准。
 
-> ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
 
 > Part A 供需求方确认，Part B 供实施与验证。以下案例描述预期，尚未执行。
 
@@ -341,10 +341,11 @@ rv-3、rv-4 由 verifier 复核，仅失败时展开。交付时在本节和证�
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后回核 §1 与 §2。
-- Public behavior and contracts: 待核实际入口、兼容与失败分支。
-- Related PRD status: 待核 §8 的实际交付记录。
-- Requirements and risks: 待核 §10、风险、决策及功能一览。
+- Interpretation: §1 与 §2 的人审确认仍由需求方负责，执行器未改写或代勾。
+- Public behavior and contracts: 尚无产品实现；当前工作树没有改变运行时行为。
+- Requirements and risks: rv-1 至 rv-4 尚未进入产品验证。当前 `kc registry list` 未列出 `visual-fixture`；fixture 是执行器应创建的测试产物，隔离 registry 如何配置尚未确认。源码另缺获准视觉 reviewer 配置及可信图像读取回执；verifier 只收到证据路径并被要求自报能力，不能以自报证明真实图像输入。产品 RV 都在 registry 处退出。
+- Validation blocker: 当前 HEAD `2ee9eed21484a9dd40824621f531922412351f94` 的共同祖先是 `fa5ec894c24f22f9c4bdf1cd2f8b5b401c927563`，而最新 `refs/remotes/zata/main` 为 `2f9c374ef9a877b5bac830d52717c8fb3b0eaa35`；按 §8，从最新 main 开工条件未满足。当前 worktree 不得原地合并/切换分支。视觉审查产品行为也未实现。最新真实入口 `kc run --repo-id visual-fixture --issue 1` 退出 3，stderr 为 `not_found: Repository 'visual-fixture' not found in config.`。
+- Validation follow-up: 在新鲜、隔离且基于最新 main 的 worktree 继续；先建立自包含 fixture/browser app，并查明如何使用隔离 registry 配置运行真实入口。之后确认获准 reviewer 的可信图像输入/读取契约；能力不可证时 required 必须 fail closed。实现后按 rv-1 至 rv-4 各自先负控后正例采证，运行 `just test`、`uv run mkdocs build --strict` 与本地 `kc evidence check`，最终由独立 verifier 复核。本轮 evidence check 为 0/4 通过、4/4 失败，均在 registry not_found 边界退出；本轮 `just test` 与 strict MkDocs 构建通过，但不证明产品行为。所有执行侧验收项保持未勾选。
 
 ## Change Log
 
@@ -355,3 +356,52 @@ rv-3、rv-4 由 verifier 复核，仅失败时展开。交付时在本节和证�
 - Reason: 避免所有交付都增加一轮等待。
 - Impact: 仅为主动启用的项目增加视觉审查。保留原有功能验证、发布权限与人工确认。
 - Review: 待需求方确认，未执行。
+
+### 重核恢复状态与真实入口阻塞
+- Type: evidence
+- Before: Final Reconciliation 按旧快照记录 worktree 落后 main、前置 PRD 未合入，且四条真实场景只留未执行记录。
+- After: 记录当前 HEAD/main 关系和前置 PRD 已在 main 但仍 pending；重跑指定入口并记录精确退出码与首条错误；manifest 按 checklist 序号分组，并明确哪些负控因入口阻塞而未执行。
+- Reason: 恢复快照是旧证据；当前 worktree 已同步至 `zata/main`，必须以本轮只读 Git 检查和真实命令更新状态。
+- Impact: 没有产品实现或已通过视觉 RV；执行侧验收仍开放，fixture 未注册阻止后续真实行为验证。
+- Review: 未降低真实入口要求；负控未执行项保持未验证，等待 runner/fixture 环境负责人处理。
+
+
+### 第五次恢复：重核调用边界与入口阻塞
+- Type: evidence
+- Before: 记录称前置 PRD 未合入 main，且 `kc evidence check` 为 0/5；该状态来自旧快照。
+- After: 重新确认 `zata/main` 是 HEAD 祖先、前置 PRD 文件存在但仍 pending；重跑 `kc registry list`、指定真实入口与 `kc evidence check`，结果分别确认 fixture 未注册、入口退出 3、4 项均未通过。逐项更新 rv-1 至 rv-4 证据，修正 verification-plan 与 evidence-report，并用源码搜索确认当前仅有文件存在门禁。
+- Reason: 恢复必须以本轮命令结果替换旧快照；不能把通用 verifier 或证据文件存在检查误报为视觉审查实现。
+- Impact: 没有产品实现或绿色 RV。需求方 §1/§2 确认仍未完成，隔离 fixture、真实浏览器应用和获准看图模型缺失；这些条件阻止实施授权与真实验收。
+- Review: Acceptance Checklist 保持未勾选，状态为验证阻塞。runner/environment owner 需补齐 fixture 与看图环境、核实前置 PRD 状态；需求方需确认 §1/§2，随后才能完成实现与四组负控/正例。
+
+### 第六次恢复：按授权纠正责任边界
+- Type: evidence
+- Before: Final Reconciliation 把未注册 fixture、另一份 pending PRD 和 §1/§2 人审框写成实施前置，并称它们阻止实现授权；历史恢复记录还将 fixture 建立责任交给环境负责人。
+- After: 记录本轮重新执行的 registry/真实入口结果与源码调用边界；区分本任务可建立的 fixture、未知的可信视觉能力契约，以及仅属于需求方的人审确认。修正后续行动顺序，所有验收框仍开放。
+- Reason: 本机补充指令已明确授权实现和验证，并要求自行建立隔离验证样例；§8 也声明无依赖。历史阻塞文本不是当前授权或外部契约证据。
+- Impact: 不代表实现或任何 RV 通过；入口仍退出 3，视觉审查未实现。真实读图能力、四组负控/正例与最终验证仍待完成。
+- Review: 未弱化 FR 或真实入口要求；required 模式不得仅凭模型自报读图通过。人审框未代勾。
+
+### 第七次恢复：复核最新基线并重建可复跑 manifest
+- Type: evidence
+- Before: 旧恢复记录称 HEAD 包含 main，并将 fixture 未注册列作阻塞；manifest 4 项都复跑同一不存在的 registry 入口，缺少完整 checklist 序号覆盖。
+- After: 读取最新远端引用，确认 HEAD 落后 main；新增源码调用边界与来源检查输出，重建 10 项结构化 manifest，并用 `kc evidence check` 真实复跑。当前 1 项源码盘点通过，9 项失败或阻塞；证据显示了首个偏差：前置 PRD 的 `zata/main` 名称在本地是提交祖先而不是 branch ref，且现用脚本逻辑需按远端引用复核。
+- Reason: 恢复不能沿用过期快照；manifest 必须按清单序号记录本轮命令结果，失败不能被旧证据或文件存在替代。
+- Impact: 未新增产品实现或产品 RV 通过。当前 main 基线未满足；registry 写入目标位于 worktree 外；视觉 reviewer 的可信图像输入能力仍未知。
+- Review: 未弱化 FR、负控/正例或真实入口要求。所有执行侧验收框保持未勾选；后续必须在最新 main 的隔离 worktree 建 fixture、解决 registry 与 reviewer 能力，再完成产品验证。
+
+### 第八次恢复：修正 manifest 的 RV 分组并重跑入口
+- Type: evidence
+- Before: manifest 将四个 §7.6 RV 与六个额外摘要项混排为 item 1–10；恢复门禁报告 item 5–10 为 unexpected，且 evidence-report 未反映本轮复跑。
+- After: manifest 只保留 §7.6 四个 RV，按 item_number 1–4 顺序编号并各自关联对应 `rv-1` 至 `rv-4` 输出；更新 evidence-report 与 verification-plan。本轮 `kc evidence check` 实跑结果为 0/4 通过、4/4 失败，均在 `visual-fixture` registry not_found 处退出 3。
+- Reason: 结构化证据必须按真实验证清单分组；重复摘要不是额外 RV，不能占用意外序号或伪装成验证。
+- Impact: 修复 unexpected item number 5–10；产品实现、负控/正例及独立复核仍未完成，验收项保持开放。工作树仍未包含当前最新 `zata/main`，本轮没有在旧基线上实施产品代码。
+- Review: manifest 的编号与引用已读回；负控/正例没有执行，未声称红绿证明。后续需在最新 main 的独立 worktree 创建自包含 fixture，并通过隔离 registry 配置运行真实入口；获准 reviewer 的图像读取回执契约仍待核实。
+
+### 第九次恢复：补跑本轮仓库验证并校正阻塞责任
+- Type: evidence
+- Before: Final Reconciliation 将 registry 注册归因于必须写入全局配置，且本轮文档构建和快速测试未执行；这些状态未由本轮证据支持。
+- After: 记录 `kc registry list` 未发现 fixture，并将隔离 registry 配置方式标为未知；本轮 `just test` 通过，`uv run mkdocs build --strict` 退出 0，`git diff --check` 通过。保持四项产品 RV 开放。
+- Reason: 区分执行器可创建的 fixture、当前已证实的本地 registry 缺项和仍待确认的隔离配置能力；不得将未查证的全局写入限制冒充外部依赖。
+- Impact: 仓库测试与文档构建已有当前树证据，但没有实现视觉审查或 RV 红绿结果。HEAD 仍落后 `refs/remotes/zata/main`，产品实现需在基于最新 main 的隔离 worktree 接续。
+- Review: 未勾选任何验收项；未把 registry 状态或文档/测试通过描述为产品行为通过。可信图像读取契约仍未知，验证 follow-up 保持明确。

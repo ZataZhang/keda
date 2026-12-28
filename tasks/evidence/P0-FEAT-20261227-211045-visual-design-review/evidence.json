@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "获批分栏违约触发修复与同状态复验",
+      "command": "kc run --repo-id visual-fixture --issue 1",
+      "evidence_files": [
+        "rv-1-review.txt"
+      ],
+      "output_summary": "真实入口退出 3：not_found: Repository 'visual-fixture' not found in config.",
+      "explanation": "只证明 registry 阻塞，不能证明本验收项的产品行为。",
+      "risks": "产品行为未实现或未验证；当前不能据此勾选验收。",
+      "negative_control": "待建立隔离 fixture 后，执行该 checklist item 对应的 PRD §7.6 负控，再运行修复后正例。",
+      "expected_fail": "真实入口当前退出 3 且报告 registry not_found；产品负控尚未执行。"
+    },
+    {
+      "item_number": 2,
+      "item_name": "合规文案与个人偏好不触发返工",
+      "command": "kc run --repo-id visual-fixture --issue 1",
+      "evidence_files": [
+        "rv-2-review.txt"
+      ],
+      "output_summary": "真实入口退出 3：not_found: Repository 'visual-fixture' not found in config.",
+      "explanation": "只证明 registry 阻塞，不能证明本验收项的产品行为。",
+      "risks": "产品行为未实现或未验证；当前不能据此勾选验收。",
+      "negative_control": "待建立隔离 fixture 后，执行该 checklist item 对应的 PRD §7.6 负控，再运行修复后正例。",
+      "expected_fail": "真实入口当前退出 3 且报告 registry not_found；产品负控尚未执行。"
+    },
+    {
+      "item_number": 3,
+      "item_name": "缺失或不可读视觉证据保持未判定",
+      "command": "kc run --repo-id visual-fixture --issue 1",
+      "evidence_files": [
+        "rv-3-review.txt"
+      ],
+      "output_summary": "真实入口退出 3：not_found: Repository 'visual-fixture' not found in config.",
+      "explanation": "只证明 registry 阻塞，不能证明本验收项的产品行为。",
+      "risks": "产品行为未实现或未验证；当前不能据此勾选验收。",
+      "negative_control": "待建立隔离 fixture 后，执行该 checklist item 对应的 PRD §7.6 负控，再运行修复后正例。",
+      "expected_fail": "真实入口当前退出 3 且报告 registry not_found；产品负控尚未执行。"
+    },
+    {
+      "item_number": 4,
+      "item_name": "off、report 与无关改动保持兼容",
+      "command": "kc run --repo-id visual-fixture --issue 1",
+      "evidence_files": [
+        "rv-4-review.txt"
+      ],
+      "output_summary": "真实入口退出 3：not_found: Repository 'visual-fixture' not found in config.",
+      "explanation": "只证明 registry 阻塞，不能证明本验收项的产品行为。",
+      "risks": "产品行为未实现或未验证；当前不能据此勾选验收。",
+      "negative_control": "待建立隔离 fixture 后，执行该 checklist item 对应的 PRD §7.6 负控，再运行修复后正例。",
+      "expected_fail": "真实入口当前退出 3 且报告 registry not_found；产品负控尚未执行。"
+    }
+  ]
+}
