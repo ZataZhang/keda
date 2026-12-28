@@ -183,10 +183,14 @@ def test_visual_receipts_must_match_each_role() -> None:
         ("missing", 0, "INCONCLUSIVE"),
         ("unread", 1, "INCONCLUSIVE"),
         ("timeout", 1, "REVIEW_INCIDENT"),
+        ("security", 1, "SECURITY"),
+        ("incident", 1, "REVIEW_INCIDENT"),
+        ("two_valid", 2, "PASS"),
         ("valid", 1, "PASS"),
     ],
 )
-def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None) -> None:
+@pytest.mark.parametrize("mode", ["report", "required"])
+def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None, mode: str) -> None:
     """整批先核对可信摘要和授权，适配器必须独立提供回执。"""
     from hashlib import sha256
     from unittest.mock import Mock
@@ -207,6 +211,15 @@ def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None) 
     if scenario == "timeout":
         reviewer.side_effect = TimeoutError
     captures = (VisualInput(key, actual, reference),)
+    if scenario in {"security", "incident", "two_valid"}:
+        dialog = replace(key, state="dialog")
+        captures += (VisualInput(dialog, actual, reference),)
+        first = reviewer.return_value
+        reviewer.side_effect = {
+            "security": [replace(first, fidelity="SECURITY"), TimeoutError],
+            "incident": [replace(first, quality="REVIEW_INCIDENT"), first],
+            "two_valid": [first, replace(first, key=dialog)],
+        }[scenario]
     if scenario in {"changed", "missing"}:
         captures += (
             VisualInput(
@@ -216,12 +229,12 @@ def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None) 
             ),
         )
     decision = run_visual_review(
-        "off" if scenario == "off" else "required",
+        "off" if scenario == "off" else mode,
         captures,
         1,
         None if scenario == "unapproved" else reviewer,
     )
     assert reviewer.call_count == calls
     assert decision.verdict == verdict
-    assert decision.blocks_delivery == (verdict not in {None, "PASS"})
+    assert decision.blocks_delivery == (mode == "required" and verdict not in {None, "PASS"})
     assert not decision.request_repair

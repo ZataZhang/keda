@@ -173,6 +173,10 @@ def run_visual_review(
             assessment = approved_reviewer(capture, round_number)
         except OSError:
             return VisualDecision("REVIEW_INCIDENT", mode == "required", False)
+        # 已报告风险或审查故障时停止发送，避免后续超时覆盖原始结论。
+        decision = decide_visual_review(mode, frozenset({capture.key}), (assessment,), round_number)
+        if decision.verdict in ("SECURITY", "REVIEW_INCIDENT"):
+            return decision
         if assessment.key != capture.key or assessment.round_number != round_number:
             return incomplete
         assessments.append(assessment)
