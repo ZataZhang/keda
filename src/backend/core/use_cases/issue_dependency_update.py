@@ -12,12 +12,16 @@ from backend.core.shared.models.agent_runner import (
     IssueSummary,
     RepositoryRunContext,
 )
-from backend.core.use_cases.agent_runner_dependencies import evaluate_dependencies
+from backend.core.use_cases.agent_runner_dependencies import (
+    evaluate_dependencies,
+    parse_dependency_marker,
+)
 from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
 from backend.core.use_cases.delivery_dependency_edit import (
     replace_delivery_fields,
     replace_dependency_marker,
     validate_dependency_selection,
+    validate_local_dependency_scope,
 )
 from backend.core.use_cases.issue_prd_publication import (
     parse_prd_publication_metadata,
@@ -88,6 +92,7 @@ def update_issue_dependencies(
         raise ValueError(
             "Only open unstarted Issues can change dependencies; running/review tasks are refused."
         )
+    validate_local_dependency_scope(parse_dependency_marker(issue.body))
     for upstream_number in declaration.issue_numbers:
         github_client.get_issue(upstream_number)
     verdict = evaluate_dependencies(declaration, github_client, repository.config.labels)
@@ -100,6 +105,7 @@ def update_issue_dependencies(
             repository.repo_path, Path(prd_anchor)
         )
         previous_prd_text = prd_path.read_text(encoding="utf-8")
+        validate_local_dependency_scope(parse_dependency_marker(previous_prd_text))
         revised_prd_text = replace_delivery_fields(
             previous_prd_text,
             DeliveryDependencyDeclaration(

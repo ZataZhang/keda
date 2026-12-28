@@ -909,6 +909,7 @@ def ensure_validation_commands_pass(
         )
         failure = error_type(report.render_gate_failure(), kind=report.gate_failure_kind)
         if isinstance(failure, ValidationCommandFailure):
+            failure.prompt_detail = report.render_gate_failure(for_prompt=True)
             failure.only_timeouts = all(
                 result.status == "timeout" for result in report.failed_item_results
             )
@@ -941,6 +942,7 @@ def format_validation_evidence_detail(message: str) -> str:
 class ValidationCommandFailure(ValidationEvidenceError):
     """标识真实验收命令重跑失败，可交给当前提交的恢复 Agent。"""
 
+    prompt_detail: str = ""
     only_timeouts: bool = False
     progress_snapshot: CheckFailureSnapshot | None = None
 

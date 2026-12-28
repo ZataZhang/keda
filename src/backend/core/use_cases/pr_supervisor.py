@@ -10,6 +10,9 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+from backend.core.use_cases.agent_runner_resilient_invocation import (
+    run_node_agent as run_agent_with_prompt,
+)
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -78,7 +81,6 @@ from backend.core.use_cases.run_agent_once import (
     get_current_branch,
     get_head_sha,
     has_changes,
-    run_agent_with_prompt,
     run_verification,
     validate_safe_changes,
 )

@@ -39,6 +39,9 @@ from backend.core.use_cases.agent_runner_issue_control import (
 )
 from backend.core.use_cases.agent_runner_publication import _publish_verified_pr
 from backend.core.use_cases.agent_runner_publish import create_draft_pr, push_changes
+from backend.core.use_cases.agent_runner_resilient_invocation import (
+    run_node_agent as run_agent_with_prompt,
+)
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
     resolve_resumable_session_id,
@@ -65,9 +68,9 @@ from backend.core.use_cases.run_agent_once import (
     get_head_sha,
     has_changes,
     run_agent,
-    run_agent_with_prompt,
 )
 from backend.core.use_cases.run_verifier_agent import ValidationVerdict, run_verifier_gate
+from backend.core.use_cases.workflow_agent_policy import agent_session_phase, node_execution_policy
 from backend.core.use_cases.workflow_execution import (
     IWorkflowCapabilityExecutor,
     WorkflowExecutionContext,
@@ -181,6 +184,12 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
         if effective_config is not None:
             goal = workflow_goal(context.node)
             if goal is not None:
+                # 原生和托管 Goal 共用此配置，已有剩余轮数、令牌与绝对期限仍然生效。
+                limit = node_execution_policy(context.node).get("timeout_seconds")
+                if limit is not None:
+                    agent_config = replace(
+                        agent_config, runner=replace(agent_config.runner, timeout_seconds=limit)
+                    )
                 invocation = GoalInvocation.resolve(
                     context, effective_config, agent_config, self._runtime
                 )
@@ -427,7 +436,7 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
         agent_name = str(effective_agent_config["agent"])
         role_name = str(effective_agent_config["role"])
         model_selection = workflow_model_selection(effective_agent_config)
-        session_phase = _workflow_session_phase(context.node.id)
+        session_phase = agent_session_phase(_workflow_session_phase(context.node.id))
         invocation_phase = _workflow_invocation_phase(role_name)
         session_id = resolve_resumable_session_id(
             issue_worktree,

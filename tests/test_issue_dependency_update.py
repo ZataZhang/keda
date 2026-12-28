@@ -354,3 +354,28 @@ def test_unqueued_prd_issue_stays_unqueued_across_dependency_updates(
     metadata = parse_prd_publication_metadata(updated.body)
     assert metadata is not None
     assert metadata.queue_ready is False
+
+
+@pytest.mark.parametrize("upstream", ["17 condition=accepted", "invalid"])
+@pytest.mark.parametrize("in_prd", [False, True])
+def test_local_edit_preserves_remote_gate_before_dequeue(tmp_path, upstream, in_prd) -> None:
+    """本仓编号不能覆盖跨仓验收或无法识别的上游。"""
+    client = _StatefulGitHubClient()
+    original = f"<!-- kc:depends-on https://github.com/acme/alpha/issues/{upstream} -->"
+    prd_path = tmp_path / "tasks/pending/feature.md"
+    if in_prd:
+        prd_path.parent.mkdir(parents=True)
+        prd_path.write_text(original, encoding="utf-8")
+    issue_body = "PRD path: `tasks/pending/feature.md`" if in_prd else original
+    client._issue_get_bodies[199] = issue_body
+    client._issue_labels[199] = ("agent/waiting",)
+    with pytest.raises(ValueError, match="Cross-repository"):
+        update_issue_dependencies(
+            IssueDependencyUpdate(_context(tmp_path), 199, DependencyDeclaration((198,))),
+            client,
+            SubprocessRunner(),
+        )
+    assert client.get_issue(199).body == issue_body
+    assert client.get_issue(199).labels == ("agent/waiting",)
+    if in_prd:
+        assert prd_path.read_text(encoding="utf-8") == original

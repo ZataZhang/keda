@@ -222,6 +222,7 @@ class _InvocationRunHarness:
         prompt: str = "implement the thing",
         model_selection: ModelSelection | None = None,
         timeout_seconds: int | None = None,
+        inactivity_timeout_seconds: int | None = None,
         transient_retry_attempts: int = 0,
         process_runner: IProcessRunner | None = None,
     ) -> None:
@@ -254,6 +255,7 @@ class _InvocationRunHarness:
                     capture_output=True,
                     profile=profile,
                     timeout_seconds=timeout_seconds,
+                    inactivity_timeout_seconds=inactivity_timeout_seconds,
                     transient_retry_attempts=transient_retry_attempts,
                     transient_retry_delay_seconds=self.config.runner.transient_retry_delay_seconds,
                     model_selection=model_selection,
@@ -614,7 +616,57 @@ class TestFailuresAndTimeoutsRecordOutcome:
         assert record.session_id == "sess-timeout-1"
         assert record.timeout_resume_count == 1
 
-    def test_read_only_review_profile_resumes_after_timeout(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("reconnecting", [True, False])
+    def test_review_stream_activity(self, tmp_path: Path, reconnecting: bool) -> None:
+        """真实 JSONL 进程反复重连时续接一次，工具持续完成时不中断。"""
+        from backend.engines.agent_runner.output_protocols import get_output_protocol_registry
+        from backend.engines.agent_runner.protocol_routing_runner import (
+            ProtocolRoutingProcessRunner,
+        )
+
+        event = (
+            {"type": "error", "message": "Reconnecting... 1/5 (Selected model is at capacity.)"}
+            if reconnecting
+            else {
+                "type": "item.completed",
+                "item": {"type": "command_execution", "command": "pytest"},
+            }
+        )
+        harness = _InvocationRunHarness(
+            tmp_path,
+            output_protocol="codex-json-lines",
+            script_body=(
+                "import json, sys, time\n"
+                "print(json.dumps({'type':'thread.started','thread_id':'review-42'}), flush=True)\n"
+                "if '--resume' not in sys.argv:\n"
+                "    for step in range(16):\n"
+                f"        print(json.dumps({event!r}), flush=True)\n"
+                "        time.sleep(0.25)\n"
+                "else:\n"
+                "    assert 'review-42' in sys.argv\n"
+            ),
+        )
+        harness.invoke(
+            phase=PHASE_REVIEW,
+            timeout_seconds=12,
+            inactivity_timeout_seconds=2,
+            process_runner=ProtocolRoutingProcessRunner(
+                SubprocessRunner(), get_output_protocol_registry()
+            ),
+        )
+        details = harness.details()
+        assert details[-1]["outcome"] == OUTCOME_OK
+        if reconnecting:
+            assert len(details) == 4
+            assert details[1]["outcome"] == OUTCOME_TIMEOUT
+            assert details[2]["resumed_session_id"] == "review-42"
+            assert details[2]["retry_reason"] == "timeout_resume"
+            assert "at capacity" in harness.log_text()
+        else:
+            assert len(details) == 2
+
+    @pytest.mark.parametrize("profile", [AGENT_PROFILE_DELIBERATE, AGENT_PROFILE_RUN])
+    def test_review_profile_resumes_after_timeout(self, tmp_path: Path, profile: str) -> None:
         harness = _InvocationRunHarness(
             tmp_path,
             script_body=_silent_script_body(),
@@ -624,7 +676,7 @@ class TestFailuresAndTimeoutsRecordOutcome:
 
         harness.invoke(
             phase=PHASE_REVIEW,
-            profile=AGENT_PROFILE_DELIBERATE,
+            profile=profile,
             process_runner=process_runner,
         )
 

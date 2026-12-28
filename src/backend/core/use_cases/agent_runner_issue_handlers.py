@@ -206,10 +206,11 @@ def _implement_in_owned_worktree(
 
     if request.resume_step:
         # 第一次续跑只能交给原执行器；诊断或回退不能在同一次接续里隐式新建提交子图。
+        from backend.core.use_cases.agent_runner_prd_claim import with_claim_prd_snapshot
         from backend.core.use_cases.run_agent_execution_loop import run_commit_workflow
 
         resumed = replace(request, resume_session_id=request.latest_implementation_session())
-        return run_commit_workflow(resumed), request.selected_agent
+        return run_commit_workflow(with_claim_prd_snapshot(resumed)), request.selected_agent
 
     used = run_issue_with_agent_fallback(
         issue=selection_issue,
@@ -927,6 +928,7 @@ def run_delivery_graph(
                 if previous and previous.state == "failed"
                 else None,
                 continuation=continuation,
+                continuation_store=store if continuation else None,
                 reconnect=reconnect if continuation else None,
             ),
         )

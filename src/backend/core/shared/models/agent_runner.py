@@ -113,6 +113,7 @@ class PublishRecoveryRequest:
     issue_number: int
     expected_branch: str | None = None
     supervision_run_id: str | None = None
+    expected_plan_id: str | None = None
 
 
 @dataclass(frozen=True)

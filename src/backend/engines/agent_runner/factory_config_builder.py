@@ -847,6 +847,7 @@ def build_app_config_from_settings(
             repair_agent=pre_pr.repair_agent,
             max_attempts=pre_pr.max_attempts,
             timeout_seconds=pre_pr.timeout_seconds,
+            inactivity_timeout_seconds=pre_pr.inactivity_timeout_seconds,
             commit_request_reminder_attempts=pre_pr.commit_request_reminder_attempts,
             review_prompt_template=tuple(pre_pr.review_prompt_template),
         ),

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import subprocess
 from typing import TYPE_CHECKING
@@ -21,6 +21,14 @@ from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
 if TYPE_CHECKING:
     from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
     from backend.core.use_cases.agent_runner_local_commit_reuse import LocalCommitReuseRequest
+
+
+def with_claim_prd_snapshot(request: AgentExecutionRequest) -> AgentExecutionRequest:
+    """为首次执行和原节点续跑绑定同一来源的 PRD，禁止使用现场改写后的内容。"""
+    if request.recovery_prd_baseline is not None or not extract_prd_path(request.issue.body):
+        return request
+    baseline, source = claim_prd_snapshot(request)
+    return replace(request, recovery_prd_baseline=baseline, recovery_prd_source=source)
 
 
 def claim_prd_snapshot(

@@ -32,6 +32,14 @@ class PlainOutputProtocol:
     @observe_relay_model_config
     def relay(self, request: OutputRelayRequest) -> CommandResult:
         """启动子进程并逐行中继其输出直至退出。"""
+        if request.timeout is not None:
+            from backend.engines.agent_runner.output_protocols.structured_json_lines import (
+                relay_structured_json_lines,
+            )
+
+            return relay_structured_json_lines(
+                request, protocol_id=PLAIN_PROTOCOL_ID, line_renderer=lambda line: line
+            )
         write_stdin = (
             request.prompt_text is not None and request.prompt_delivery == PROMPT_DELIVERY_STDIN
         )

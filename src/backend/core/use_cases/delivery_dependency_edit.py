@@ -29,14 +29,26 @@ def validate_dependency_selection(declaration: DependencyDeclaration) -> None:
     """
     if declaration.sequence not in ("via-main", "stack"):
         raise ValueError("Sequence must be via-main or stack.")
-    if declaration.references or declaration.has_unsupported_references:
-        raise ValueError(
-            "Cross-repository dependencies are not supported by the dependency editor yet."
-        )
+    validate_local_dependency_scope(declaration)
     if not declaration.issue_numbers or any(number <= 0 for number in declaration.issue_numbers):
         raise ValueError("At least one positive upstream Issue number is required.")
     if declaration.sequence == "stack" and len(set(declaration.issue_numbers)) != 1:
         raise ValueError("Sequence: stack supports exactly one upstream Issue.")
+
+
+def validate_local_dependency_scope(declaration: DependencyDeclaration | None) -> None:
+    """禁止单仓编辑器写入或覆盖跨仓条件。
+
+    Args:
+        declaration: 新选择或从原文解析的依赖，无标记时为空。
+
+    Raises:
+        ValueError: 依赖包含跨仓引用或无法解析的来源。
+    """
+    if declaration and (declaration.references or declaration.has_unsupported_references):
+        raise ValueError(
+            "Cross-repository dependencies are not supported by the dependency editor yet."
+        )
 
 
 def replace_dependency_marker(body: str, declaration: DependencyDeclaration) -> str:
