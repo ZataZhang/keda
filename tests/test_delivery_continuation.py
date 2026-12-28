@@ -622,6 +622,8 @@ def test_missing_current_session_continues_original_node(delivery, monkeypatch, 
     assert "KC 新会话交接" in calls[0][-1]
     assert f"HEAD={head[:12]}" in calls[0][-1]
     assert "进程=unclosed" in calls[0][-1]
+    if phase == "fix":
+        assert f"Recovery attempt: 1/{request.config.runner.max_recovery_attempts}" in calls[0][-1]
     assert resume.step.inputs["recovery_attempt"] == int(phase == "fix")
     assert (path / "unfinished.py").read_text(encoding="utf-8") == "retained"
     assert len(store.list_runs()) == 2
@@ -674,7 +676,7 @@ def test_wrong_issue_session_does_not_authorize_fresh_start(delivery):
 
 @pytest.mark.parametrize("change", ["commit", "verifier", "budget"])
 def test_unconfirmed_repair_checkpoint_stays_protected(delivery, monkeypatch, change):
-    """提交与复验记录不一致或剩余预算为零时，不放行到队列。"""
+    """提交与复验记录不一致或已用轮次超出冻结上限时，不放行到队列。"""
     store, request = delivery
     interrupt_commit(request, "fix")
     assert not scan(request)
@@ -688,7 +690,7 @@ def test_unconfirmed_repair_checkpoint_stays_protected(delivery, monkeypatch, ch
         if run_id == resume.child.run_id:
             if change == "budget":
                 steps[-1] = steps[-1].model_copy(
-                    update={"inputs": {**steps[-1].inputs, "max_recovery_attempts": 1}}
+                    update={"inputs": {**steps[-1].inputs, "max_recovery_attempts": 0}}
                 )
             elif change == "commit":
                 steps[-3] = steps[-3].model_copy(update={"outputs": {}})
@@ -735,3 +737,48 @@ def test_legacy_digest_cannot_hide_active_loop():
     old = _legacy_definition(changed, {"loops"})
     frozen = changed.model_copy(update={"revision": old["revision"]})
     assert not matches_delivery_definition(frozen, changed)
+
+
+@pytest.mark.parametrize("interruption_limit", [None, 0, 2])
+def test_interruption_limit_is_independent_of_repair_round(
+    delivery, monkeypatch, interruption_limit
+):
+    """最后一轮仍可接续，重复中断超过独立上限时不再放行。"""
+    store, request = delivery
+    interrupt_commit(request, "fix")
+    assert not scan(request)
+    root = store.latest_issue_workflow("repo", 42)
+    resume = interrupted_delivery(store, root)
+    assert resume
+    executions = store.list_executions
+    attempts = store.list_attempts
+    maximum = resume.step.inputs["max_recovery_attempts"]
+
+    def last_repair(run_id):
+        steps = list(executions(run_id))
+        if run_id == resume.child.run_id:
+            inputs = {**steps[-1].inputs, "recovery_attempt": maximum}
+            if interruption_limit is None:
+                inputs.pop("max_interruptions", None)
+            else:
+                inputs["max_interruptions"] = interruption_limit
+            steps[-1] = steps[-1].model_copy(update={"inputs": inputs})
+        return steps
+
+    def interrupted_attempts(run_id):
+        history = list(attempts(run_id))
+        if run_id == resume.child.run_id:
+            history.extend(
+                history[-1].model_copy(update={"attempt_id": f"interrupted-{index}"})
+                for index in range(count - 1)
+            )
+        return history
+
+    monkeypatch.setattr(store, "list_executions", last_repair)
+    monkeypatch.setattr(store, "list_attempts", interrupted_attempts)
+    count = maximum if interruption_limit is None else interruption_limit
+    if count:
+        last = interrupted_delivery(store, root)
+        assert last and last.interruptions == count
+    count += 1
+    assert interrupted_delivery(store, root) is None
