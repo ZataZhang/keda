@@ -253,13 +253,6 @@ def reconcile_runtime_task(
                 ),
                 last_observed_status=(task.last_observed_status or RuntimeTaskStatus.RUNNING),
             )
-        if task.sync_error:
-            return replace(
-                task,
-                status=RuntimeTaskStatus.DEFERRED,
-                status_reason="GitHub 同步失败，远端状态无法核实；等待自动重试。",
-                last_observed_status=(task.last_observed_status or RuntimeTaskStatus.RUNNING),
-            )
         if (
             "agent/supervising" in task.labels
             and task.last_outcome == "completed"
@@ -279,11 +272,16 @@ def reconcile_runtime_task(
                     status_reason="最近一轮 PR 监督正在等待 CI 检查结果",
                     waiting_reason="ci",
                 )
-            if latest_supervisor_action is None:
+            # 仓库扫描失败只代表快照过期，不能据此重试任务或认定旧修复仍在运行。
+            if latest_supervisor_action is None or task.sync_error:
                 return replace(
                     task,
                     status=RuntimeTaskStatus.WAITING,
-                    status_reason="PR 已创建，等待下一轮监督推进",
+                    status_reason=(
+                        "上次执行已完成，等待同步确认 PR 监督进度"
+                        if task.sync_error
+                        else "PR 已创建，等待下一轮监督推进"
+                    ),
                     waiting_reason="supervisor",
                 )
             # 实现运行结束后监督继续复用 Issue 生命周期，未必另写 started / claimed。
@@ -325,12 +323,6 @@ def reconcile_runtime_task(
             task,
             status=RuntimeTaskStatus.UNKNOWN,
             status_reason="监控标签仍标记运行，但最近运行已结束；当前执行状态待核实",
-        )
-    if task.status is RuntimeTaskStatus.UNKNOWN and task.sync_error:
-        return replace(
-            task,
-            status=RuntimeTaskStatus.DEFERRED,
-            status_reason="GitHub 同步失败，远端状态无法核实；等待自动重试。",
         )
     return task
 
