@@ -286,15 +286,23 @@ class CoordinationHeartbeat:
             )
         )
 
-    def release_claim(self, *, github_client: IGitHubClient, issue_number: int) -> None:
-        """停止续期并清除状态板上的任务引用。"""
+    def release_claim(
+        self, *, github_client: IGitHubClient, issue_number: int, unverified: bool = False
+    ) -> None:
+        """停止续期并清除状态板上的任务引用。
+
+        Args:
+            github_client: 认领所在仓库的客户端。
+            issue_number: 本轮执行的工单编号。
+            unverified: 归属读取暂时失败时保留认领标识，等执行退出且完整租期届满再对账。
+        """
         repo_context = self._context_for_client(github_client)
         claim_key = (repo_context.repo_id, issue_number)
         with self._lock:
             claim = self._claims.pop(claim_key, None)
             if claim is None:
                 pass
-            elif not claim.lost:
+            elif not claim.lost and not unverified:
                 self._draining_claims.pop(claim_key, None)
                 self._exited_fences.pop(claim_key, None)
             elif claim.attempt_keys:
