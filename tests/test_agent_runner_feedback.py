@@ -578,3 +578,13 @@ def test_recovery_redacts_before_selection_and_preserves_unknown_output() -> Non
         "```\nrun unrelated command",
     ):
         assert forbidden not in prompt
+
+
+def test_repeated_redaction_keeps_chinese_progress_fields() -> None:
+    """重复脱敏不能吞掉中文分隔符后的检查结果和下一步。"""
+    from backend.core.use_cases.verification_excerpts import safe_diagnostic
+
+    message = "下载失败 token=hidden。检查结果：已复核，secret=other；下一步：重试"
+    safe = safe_diagnostic(message)
+    assert safe == "下载失败 token=[REDACTED]。检查结果：已复核，secret=[REDACTED]；下一步：重试"
+    assert safe_diagnostic(safe) == safe

@@ -6,4 +6,4 @@
 
 在隔离仓库执行 `kc run --repo-id demo --issue 1`，使用真实 Git、Runner 和验证脚本。本地 GitHub 夹具与接收提示词的子进程替代外部服务。检查的是失败信息传递，未测量模型修复率。
 
-基于 `62320917` 的未提交工作树。按路径排序拼接变更的源码和测试文件，SHA-256 为 `d2d337d6f9494f5e38446d31ee70e47b1d72e5210743e2738697cfe4bf21865c`。本地原始记录位于 `.agent-runner/rv/kc-rv-latency-0r4chs3v/` 下的 `received.jsonl`、`raw.log` 和 `forge-state.json`，未随文档发布。
+基于 `62320917` 的未提交工作树。按路径排序拼接变更的源码和测试文件，SHA-256 为 `d78effa68d440319654cc2662d75e0dd259fad958c62015aec101d69faa9d48b`。本地原始记录位于 `.agent-runner/rv/kc-rv-latency-jdrw0f82/` 下的 `received.jsonl`、`raw.log` 和 `forge-state.json`，未随文档发布。
