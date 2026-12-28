@@ -4170,7 +4170,7 @@ verifier 能跑的就是 builder 写进 manifest 的那些 capture 脚本，而�
 - **主演示录屏（`primary_demo`，可选）**：rv 逐项证据是给 verifier 的，人看不出重点；主演示是给人看的那一段。PRD §9.1 的「主演示脚本」写明 3–6 步与每步画面，执行者照脚本另录 `demo-<slug>.mp4`（不复用回归 e2e 顺带录的视频），每步叠字幕、结果停留可读；要证明外部系统行为的步骤用真实依赖，拿不到凭据就在该步字幕写「mock，未验证」。`evidence.json` 顶层写 `primary_demo: {file, steps: [{caption, result, mock}]}`：`file` 必须存在于证据目录，否则证据门禁报错；有它时 PR 证据评论第一块是「主演示」（录屏链接 + 每步结论，mock 步带 ⚠️），rv 逐项内容折叠进 `<details>`，没有它时评论保持原样。verifier 提示词会列出各步，未标注的 mock 记 finding，单独出现时判 yellow。不对录屏时长、字幕或内容做程序检查。
 
 - **默认开、可按仓关**：新键默认 `true`，既有 `.kedacode.toml`（无此键）升级后自动获得该门禁；确需关闭在 `[agent_runner.validation]` 写 `frontend_visual_evidence_required = false`，前端目录命名不同则用 `frontend_paths` 覆盖。
-- **文件边界**：空截图、空录屏、硬链接、符号链接和经链接目录引入的视觉文件不计入证据，也不进入上传清单。文件检查不能证明画面内容或还原度。
+- **文件边界**：证据枚举和上传共用同一文件检查。空截图、空录屏、硬链接、符号链接和经链接目录引入的视觉文件不计入证据，也不进入上传清单。文件检查不能证明画面内容或还原度。
 - **只拦不产**：本门禁只保证"缺视觉证据即拦下"，不负责替你把证据跑出来；让 runner 环境能跑前端 e2e 属容器化能力。
 
 ### Structured evidence manifest 格式
