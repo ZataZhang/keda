@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -77,6 +76,7 @@ from backend.core.use_cases.agent_runner_prd_activity import (
     PrdActivityLease,
 )
 from backend.core.use_cases.agent_runner_recovery_policy import (
+    _recovery_schedule,
     classify_recovery_failure,
     find_cause,
     has_cause,
@@ -137,39 +137,6 @@ RUNTIME_DEPENDENCY_NAMES = (
 
 _RECOVERY_BUDGET_SECONDS = 30 * 60
 _RECOVERY_MAX_ATTEMPTS = 6
-
-
-def _recovery_schedule(
-    *,
-    category: RecoveryFailureCategory,
-    occurred_at: datetime,
-    previous_attempts: int,
-    github_client: IGitHubClient,
-) -> tuple[datetime | None, datetime | None]:
-    """同时返回下次调度和明确的限流解除时间，普通退避仍占用恢复预算。"""
-    if category not in {
-        RecoveryFailureCategory.TRANSIENT_NETWORK,
-        RecoveryFailureCategory.RATE_LIMITED,
-        RecoveryFailureCategory.OUTCOME_UNKNOWN,
-    }:
-        return None, None
-    retry_at = occurred_at + timedelta(seconds=min(60 * (2**previous_attempts), 300))
-    if category is RecoveryFailureCategory.RATE_LIMITED:
-        api_budget = getattr(github_client, "_api_budget", None)
-        pause_remaining_seconds = getattr(api_budget, "pause_remaining_seconds", None)
-        if callable(pause_remaining_seconds):
-            try:
-                remaining_seconds = pause_remaining_seconds()
-            except (OSError, ValueError):
-                remaining_seconds = 0
-            if (
-                isinstance(remaining_seconds, (int, float))
-                and math.isfinite(remaining_seconds)
-                and remaining_seconds > 0
-            ):
-                reset_at = occurred_at + timedelta(seconds=remaining_seconds)
-                return max(retry_at, reset_at), reset_at
-    return retry_at, None
 
 
 def run_issue_workflow(

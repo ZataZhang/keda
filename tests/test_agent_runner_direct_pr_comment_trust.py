@@ -257,7 +257,7 @@ def test_raw_comments_reuse_entry_query_and_preserve_empty_body_semantics(monkey
 
 def test_comment_identity_cache_tracks_gh_profile(monkeypatch, tmp_path):
     """同一身份复用一次查询，切换配置和环境令牌后重新核验。"""
-    from backend.infrastructure import github_client as adapter
+    from backend.infrastructure import github_issue_ops as adapter
 
     for name in (
         "GH_TOKEN",
