@@ -29,6 +29,7 @@ from backend.core.use_cases.agent_capacity_signals import (
 from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
 from backend.core.use_cases.agent_runner_failure_format import (
     ATTEMPT_HISTORY_HEADING,
+    _summarize_attempt_detail,
     build_publish_failure_comment_body,
     detect_usage_limit_root_cause,
     format_agent_execution_failure,
@@ -114,7 +115,11 @@ class MaxRetriesExceededError(AgentRunnerAttemptError):
 
     @staticmethod
     def _message(attempt_results: list[AttemptResult]) -> str:
-        return f"Failed after {len(attempt_results)} attempts."
+        attempts_summary = f"Failed after {len(attempt_results)} attempts."
+        if not attempt_results or attempt_results[-1].failure_phase != "prd_delivery":
+            return attempts_summary
+        reason = _summarize_attempt_detail(attempt_results[-1].detail)
+        return f"PRD 交付检查未通过。{reason} {attempts_summary}"
 
     def __str__(self) -> str:
         """外层可能合并多轮尝试，按当前记录生成摘要。"""
