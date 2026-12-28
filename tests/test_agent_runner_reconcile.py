@@ -298,7 +298,10 @@ class TestReconcileEngine:
         assert len(_reconcile_comments(github)) == 1
         assert "dead_pid" in _reconcile_comments(github)[0]
 
-    def test_live_pid_self_fence_waits_for_full_lease_then_runs_once(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("unverified", [True, False])
+    def test_live_pid_self_fence_waits_for_full_lease_then_runs_once(
+        self, tmp_path: Path, unverified: bool
+    ) -> None:
         """守护进程仍在时，只在自停认领的完整租期过后处置一次。"""
         import os
 
@@ -345,9 +348,10 @@ class TestReconcileEngine:
                 ttl_seconds=120,
                 config=config,
             )
-            tracked = heartbeat._claims[("repo", 7)]
-            heartbeat._mark_claim_lost(tracked, 60.0)
-            heartbeat.release_claim(github_client=github, issue_number=7)
+            if not unverified:
+                tracked = heartbeat._claims[("repo", 7)]
+                heartbeat._mark_claim_lost(tracked, 60.0)
+            heartbeat.release_claim(github_client=github, issue_number=7, unverified=unverified)
             waiting = _run_reconcile(
                 tmp_path,
                 github,
