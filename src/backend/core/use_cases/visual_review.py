@@ -85,7 +85,7 @@ def decide_visual_review(
         if assessment.fidelity is not None:
             outcomes.add(assessment.fidelity)
         outcomes.add(assessment.quality)
-    if not expected or seen != expected:
+    if not expected or seen != expected or len({key.state for key in seen}) != len(seen):
         outcomes.add("INCONCLUSIVE")
 
     priority: tuple[VisualVerdict, ...] = (

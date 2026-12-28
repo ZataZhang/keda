@@ -80,3 +80,10 @@ def test_unreferenced_layout_cannot_trigger_fidelity_repair() -> None:
     assert decide_visual_review("required", frozenset({unreferenced}), (review,), 1) == (
         VisualDecision("INCONCLUSIVE", True, False)
     )
+
+
+def test_conflicting_captures_for_one_state_cannot_pass() -> None:
+    changed = replace(_KEY, actual_digest="other")
+    conflicting = replace(_PASS, key=changed, read_digests=frozenset({"other", "reference"}))
+    decision = decide_visual_review("required", _EXPECTED | {changed}, (_PASS, conflicting), 1)
+    assert decision == VisualDecision("INCONCLUSIVE", True, False)
