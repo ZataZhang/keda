@@ -6,6 +6,36 @@
 
 同一 Issue 的内置交付在中断接续时沿用原主运行、提交子图和节点实例。展开节点可以区分中断前的尝试和恢复后的尝试。若实现节点已明确失败，工单再次获准执行时会在原主运行追加返工入口，保留原失败记录。历史独立运行不会被合并。自定义工作流、独立发布恢复和监督仍按各自的恢复规则执行。
 
+## Agent 节点执行策略
+
+在节点的 `parameters.execution_policy` 中按需覆盖执行时限和同会话续接次数。字段逐个继承，优先级为节点、阶段、全局 Runner。以下节点单次最多运行 30 分钟，静默 10 分钟会提前超时，允许在原会话额外续接一次。两次调用还要共享 45 分钟的节点总预算。
+
+```json
+{
+  "id": "review",
+  "name": "审核补丁",
+  "kind": "agent",
+  "capability": "agent.lifecycle",
+  "budget_seconds": 2700,
+  "parameters": {
+    "role": "review",
+    "execution_policy": {
+      "timeout_seconds": 1800,
+      "inactivity_timeout_seconds": 600,
+      "timeout_resume_attempts": 1
+    }
+  }
+}
+```
+
+| 字段 | 取值与行为 |
+| --- | --- |
+| `timeout_seconds` | 正整数。每次进程启动前按节点和运行剩余时间取较小值。 |
+| `inactivity_timeout_seconds` | 非负整数，0 关闭。普通输出刷新静默计时，结构化流的 `Reconnecting...` 提示不会刷新。长时间无输出也可能是正常编译。 |
+| `timeout_resume_attempts` | 非负整数，0 关闭超时续接。执行器须支持续接并返回可用的会话 ID。换人和节点 `retry_budget` 分别计数。 |
+
+使用 `kc workflow capabilities --json` 查看支持策略的能力，包括实现、PR 前审核、独立验证、收尾、监督、修复和自定义 Agent 节点。普通命令仍使用 `tool.command` 自身的超时参数。Goal 支持单次时限，静默与续做由自身协议控制。规划、内容生成与多方辩论支持时限，不提供通用超时续接。保存时会拒绝不支持的正数配置、未知字段、布尔值、字符串和显式 null。省略字段即可继承。
+
 ## 仓库默认与工单覆盖
 
 仓库可在根目录 `.kedacode.toml` 中选默认流程：

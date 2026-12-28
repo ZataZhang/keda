@@ -71,6 +71,7 @@ from backend.core.use_cases.issue_logs import (
 from backend.core.use_cases.agent_runner_lifecycle import build_prd_lifecycle_stats
 from backend.core.use_cases.agent_runner_factory import (
     create_console_store,
+    create_github_api_budget,
     create_github_client,
     create_process_runner,
     create_process_supervisor,
@@ -969,7 +970,8 @@ def get_console_monitor_settings() -> dict:
         load_fresh_agent_runner_settings().console.monitor_sync_interval_seconds
     )
     settings = get_monitor_settings(store, default_interval_seconds=default_interval_seconds)
-    return _serialize(settings)
+    snapshot = create_github_api_budget().snapshot()
+    return {**_serialize(settings), **({"github_budget": snapshot} if snapshot else {})}
 
 
 @router.patch("/agent-runner/console/monitor/settings")

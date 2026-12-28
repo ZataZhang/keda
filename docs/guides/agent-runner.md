@@ -6,9 +6,11 @@ CLI 入口基于 Typer/Rich：`kc --help` 会展示分组命令、参数和别�
 
 ## 内置交付中断后如何接续
 
+重排中断节点时，调度器和接续回调共用父运行的认领。提交子图仍须单独认领。若其他执行者持有有效认领，本次接续会停止。
+
 看板将同一节点中断前后的尝试放在一行，分段绘制，空白表示期间没有执行该节点。右侧累计节点耗时不含中断间隔。点击该行可展开每次尝试，再选择调用查看详情。
 
-Runner 确认原进程退出后，仍需按原有租约规则重新取得工单执行权。普通交付仅在能匹配原主图、子图、分支、工作树、提交和执行配置时接续。检查会重新执行当前检查节点，独立验证需要已有验证前置操作完成记录和干净的目标提交。中断会占用恢复额度。提交、推送或创建 PR 的结果不明时保留待核对状态，不自动重复写入。旧运行缺少关联记录时也需要核对。
+Runner 确认原进程退出后，仍需按原有租约规则重新取得工单执行权。普通交付仅在能匹配原主图、子图、分支、工作树、提交和执行配置时接续。检查会重新执行当前检查节点，独立验证需要已有验证前置操作完成记录和干净的目标提交。中断会占用恢复额度。提交、推送或创建 PR 的结果不明时保留待核对状态，不自动重复写入。旧运行缺少关联记录时也需要核对。内置交付图接续时，若正文完全一致，允许旧版摘要省略空的 loops 或未配置的 run_budget。有效循环、预算发生变化或版本未知时仍暂停核对。
 
 恢复时分开核对提交和会话。
 
@@ -571,6 +573,8 @@ worker 并停止启动新 Issue；容量恢复到 15 GiB 后继续领取。两�
 状态上报默认关闭。需要时在目标仓库显式设置 `[agent_runner.daemon].presence_enabled = true`。开启后，仓库读者能看到机器状态评论中的主机名和机器 ID。原有显式配置仍生效，旧评论需在 GitHub 上单独处理。认领租约独立续期。`lease_ttl_seconds` 默认 1200，最小 120；持有者约每 TTL 的十分之一（默认 2 分钟）编辑认领评论。租约客户端的**单次请求尝试**有 5 秒上限，瞬时失败最多重试到 3 次、每次间隔 1 秒，因此一条认领的一轮续期最坏占用约 17 秒（3×5 秒加两次间隔）；续期线程按认领逐条串行处理，一条卡住的认领会推迟同进程其它认领的续期与自停判定。自停判定按单调时钟累计「距上次成功续期」的时长，拖长的重试窗口不会被当成续期成功。带租约的远端认领超过持有者声明时长后，daemon 下一轮对账会写入 `remote_lease_expired` 并按恢复预算放回 `agent/ready` 或标记失败；待处理返工会继续保持 `agent/running`。没有 `kc:lease` 的旧远端认领永远不因本功能被接手。
 
 守护进程在续租前读取最新可信认领，并在读取后复核自停期限。读不到完整记录时暂停写入。自动扫描运行中任务时，其他执行者的有效租约会阻止提前接手。直发 PR 的检查点格式损坏、候选分支和提交不匹配，或已交接却缺少 PR 地址时，恢复会停止，避免重复发布。
+
+无论采用哪种发布方式，执行器在核对认领归属时遇到 GitHub 限流或暂时的读取故障，都会停止交付和续租，只在本地记录恢复计划，保留原认领标识。恢复时仍须等执行槽和子任务退出、远端完整租期届满，再核实最新认领与原记录一致。限流解除本身不足以提前接手。已有其他人接管或写入结果不明时，不按读取故障重试。续跑仍会校验发布材料，未提交的附件差异须先核实。
 
 持有者连续半个 TTL 没有成功续期时会终止自己的 agent attempt。这是自停时钟，早于远端评论上的完整租期。守护进程仍在线时，只有这次自停已经释放执行槽、没有残留子任务，并且服务端更新时间加上完整 `lease_ttl_seconds` 已经过去、最新可信认领仍是同一条评论，才会在已开启的对账里代替「PID 已死」。`reclaim_ttl_seconds`（默认 18,000 秒）仍是另一条时钟，用来回收长时间不结束但进程仍活着的认领，不会为了休眠恢复被缩短。租期未满或对账关闭时不会据此接手。确认已有更新的可信认领、Issue 已关闭或移除运行标签后，撤销对应的旧自停记录。列表缺项时单独回读，读失败则保留记录。直发检查点读写若遇到失权，沿用租约失效出口，不再记成普通发布失败。自停留下的围栏还在、完整租期未过时，运行中队列不会为同一 Issue 再开一条认领。对账评论已经写上但标签变更失败时，下一轮只补标签，并在落账成功后核销同一条自停；待返工因此不会一直停在 running 上被队列跳过。完整租期过后，若直发 PR 已经存在，对账只消费这次自停围栏并保持现有标签，由同一守护进程补完交接，不再把 Issue 放回 `agent/ready` 重跑实现者，也不会再开第二个 PR。交接途中的瞬时 GitHub 读取失败会推迟这一轮并保留现场；对账当时读不到已发布的直发 PR 时同样不改标签、不重新入队。读取恢复后只补交接，不写成 `agent/failed`。推送与开 PR 前会再次检查认领归属：本进程登记过这条认领时按评论编号精确确认，未登记时（例如短时发布恢复）回读最近一条可信认领并确认它归属本机，确认不了就放弃交付。机器身份保存在状态目录的 `machine.json`；带租约的认领按机器编号判断本机，旧认领仍按主机名回退；入口没有运行状态心跳时，对账与仲裁仍按这份持久机器编号判断，同名主机不会再被当成本机。GitHub 状态 Issue 的时间字段按 UTC 标注；`kc peers` 的人读时间按执行机器本地时区显示，评论里带来的主机名、版本与 agent 名在终端表格里按纯文本展示。机器可见性仅限当前仓库，不会汇总调用账本、运行历史或日志。
 
@@ -1146,8 +1150,9 @@ repair_agent = "self"
 allow_same_agent = true
 # review 不通过时的最大修复轮数（默认 2，最后一轮允许 reviewer 提供最终修复 commit request）
 max_attempts = 2
-# review agent 最长运行秒数
+# 单次审核进程的墙钟上限和静默上限（秒）。静默上限设为 0 可关闭。
 timeout_seconds = 1800
+inactivity_timeout_seconds = 600
 # 有 findings 但缺少补丁或提交请求时，同一轮内提醒修复者的最大次数（默认 1）
 commit_request_reminder_attempts = 1
 # 自定义 review 提示词；空列表走代码默认模板，默认模板会调用 code-reviewer skill 并要求输出 findings JSON 数组
@@ -1278,7 +1283,9 @@ kc config migrate --repo /path/to/repo
 for repo in ~/code/*/; do [ -f "$repo/.kedacode.toml" ] && kc config migrate --dry-run --repo "$repo"; done
 ```
 
-单仓库命令的目标解析规则：
+使用注册表时，指定仓库、批量执行和看板诊断都先应用注册配置，再合并仓库本地配置。仓库 ID 沿用注册表的键。看板诊断会单独报告解析失败的仓库，继续展示其余仓库。
+
+命令的目标解析规则如下。
 
 | 命令形态 | 目标解析 |
 |---|---|
@@ -2208,7 +2215,7 @@ agent/ready
 3. 独立 verifier 对已提交工作树进行验证；失败时进入原有修复循环，后续合格提交更新同一个 Draft PR
 4. verifier 通过后，runner 写 Issue comment `Implementation Complete` 并构建 review packet（Issue、PRD、提交 diff、工作区状态、验证结果、AI standards、review workflow）
 5. **Reviewer 必须通过 Skill 工具调用 `code-reviewer` skill**，完整收集已确认的问题，在同一会话逐项修复并验证。默认自修节点最终交付 `summary` 和 `repairs` JSON 报告，记录发现的问题、实际修改和验证结果。仓库可在 `[agent_runner.pre_pr_review].review_prompt_template` 覆盖公共审查规则，节点仍会追加对应模式的执行与输出约定。
-6. 若 reviewer 在当前 worktree / Issue 下已有可续传 session id，就接着该会话执行 review；没有记录时创建新会话。调用使用 `[agent_runner.pre_pr_review].timeout_seconds` 限制最长运行时间
+6. 若 reviewer 在当前 worktree / Issue 下已有可续传 session id，就接着该会话执行 review；没有记录时创建新会话。单次审核默认最多运行 30 分钟，连续 10 分钟没有输出也会超时。结构化输出里的 `Reconnecting...` 提示保留在日志里，不重置静默计时。工具完成等正常输出会重置静默计时，不能延长单次墙钟上限。长时间静默的构建也可能触发超时，可按仓库调高 `inactivity_timeout_seconds`。
 7. Reviewer 可直接修改 worktree；修改后写入 `.agent-runner/commit-request.json`
 8. Runner 通过 commit proxy 提交 reviewer 修改、重新运行 `verification_commands` 并 push 修复；更新 PR head 前先移除已有的 `validation/verifier-passed`，最终复核通过后再加回
 9. Runner 写 Issue comment `Pre-PR Review Result`（含 findings 表格）
@@ -2246,7 +2253,7 @@ Reviewer 记录最终修复后通过的定向检查。若代码、测试和相�
 
 解除阻塞后的续跑会携带 Issue 需求、最近的修复报告和具体阻塞原因，从已有提交继续处理剩余问题。有禁改路径时仍保留路径处理要求。通过 `kc blocked-continue` 直接续跑再次遇到修复阻塞时，恢复 `agent/blocked` 并发布新的阻塞说明，避免停留在 `agent/running`。
 
-> **执行事故的换人回退**：reviewer **进程层面**的失败不是「review 未通过」，也不会把 Issue 判死。墙钟或静默期超时（`pre_pr_review.timeout_seconds`，默认 1800s）会先按 `timeout_resume_attempts` 尝试在同一 session 增加执行窗口；没有可续传的 session 或预算耗尽后，才与 agent 进程非零退出、启动 I/O 错误及 provider 容量失败（429/529）一样，升级为可换人错误 `AgentExecutionError`，交由跨 agent fallback 链换下一个候选 agent 重试。只有 `UnrecoverableError`（安全/分支违规）与 `ForbiddenBlockedError`（禁改路径）这类每个 agent 都会撞同一堵墙的失败才直接冒泡，不换人。此前 `subprocess.TimeoutExpired` 等异常会一路冒到顶层 `except Exception` 直接落 `agent/failed`；现在超时优先尝试续跑。
+> **执行事故的换人回退**：reviewer **进程层面**的失败不是「review 未通过」，也不会把 Issue 判死。审核日志用 `wall_clock` 和 `inactivity` 区分两种超时。只读审核和直接修复都按审核阶段保存执行器上报的会话 ID。执行器支持续接且有可用记录时，按 `runner.timeout_resume_attempts` 默认追加一次同等时限的执行机会（默认两次合计最多 60 分钟，按会话计算，换人另计）。没有可续传的 session 或预算耗尽后，才与 agent 进程非零退出、启动 I/O 错误及 provider 容量失败（429/529）一样，升级为可换人错误 `AgentExecutionError`，交由跨 agent fallback 链换下一个候选 agent 重试。只有 `UnrecoverableError`（安全/分支违规）与 `ForbiddenBlockedError`（禁改路径）这类每个 agent 都会撞同一堵墙的失败才直接冒泡，不换人。此前 `subprocess.TimeoutExpired` 等异常会一路冒到顶层 `except Exception` 直接落 `agent/failed`；现在超时优先尝试续跑。
 
 当某一轮 reviewer 补丁在提交门禁上失败（`commit_requested_changes` 抛 `VerificationFailedError`，如 `verification_commands` 或 `pre_commit_verification_command` 复跑失败）时，runner 会做两件事再进入下一轮：(1) 把失败命令与截断后的 stdout/stderr（复用 `format_verification_failure`）写进下一轮 review packet 的 “Previous reviewer patch was REJECTED …” 段落，让 reviewer 针对真正的门禁失败调整做法，而不是蒙眼重复同一补丁；(2) 调用 `unstage_changes`（`git reset --mixed`）把失败补丁 unstage，改动仍留在工作区供下一轮修订，避免残留 staged 内容被 `git add -A` 原样重提、每轮撞同一堵墙。该反馈只投喂给紧接着的一轮；提交成功或首轮时不携带。若**最后一轮**补丁仍被提交门禁拒绝，Issue 转入 `agent/blocked`（`block_type=pre_pr_review_commit_gate`）而不是 `agent/failed`：再自动重跑只会撞同一堵墙，而门禁本身也可能误判（实证：reviewer 把 main 合进分支后，jscpd 把 main 上既有的重复算成本次改动）。人修好门禁失败或门禁本身并推送后，用 `kc blocked-continue <N>` 继续。
 
@@ -2362,9 +2369,12 @@ GitHub API 明确返回限流时，runner 和 supervisor 会把本轮标记为�
 
 #### 跨进程共享的额度预算与用量账本
 
-所有 `gh` 调用共用同一个账号额度（GraphQL 与 REST 各 5000/小时），而 daemon、Monitor（`kc console`）、CLI 是各自独立的进程。`create_github_client` 创建的每个 client 都接上同一份账本 `<本机状态目录>/github-api-budget.json`（可用环境变量 `KC_GITHUB_API_BUDGET_PATH` 改位置），它做两件事：
+所有 `gh` 调用共用同一个账号额度（GraphQL 与 REST 各 5000/小时），而 daemon、Monitor（`kc console`）、CLI 是各自独立的进程。`create_github_client` 创建的每个 client 都接上同一份账本 `<本机状态目录>/github-api-budget.json`（可用环境变量 `KC_GITHUB_API_BUDGET_PATH` 改位置）。各进程按以下方式共享额度和记录用量。
 
-- **暂停闸门**：任何进程撞到限流，会立刻去 `gh api rate_limit`（该端点不消耗额度）读真实重置时间，把对应类型（GraphQL / REST 分开计）标记为暂停到那个时刻；之后**所有进程**在暂停期内都不再发该类型请求（直接抛 `GitHubApiRateLimitError`），而不是各自重试、把日志写满。每 5 分钟（跨进程合计一次）还会免费探测一次额度：剩余为 0 时与限流错误一样让所有调用停下；剩余低于 `max(50, 5%)` 但没耗尽时，**只暂停 daemon 的轮询**（不再领新任务、不再空转），把最后这一小段预留给已经在进行中的收尾（创建 PR、改标签、发评论）和手动操作，所以快做完的任务不会被主动拦在门外；探测到额度已充足则撤销过期的暂停标记。
+- **额度保护**：各进程共用探测记录，正常有请求时约每分钟检查一次。REST 和 GraphQL 分别记账。当任一资源剩余不超过上限的 15%（最低 50 次），daemon 暂停新一轮领取，Console 暂停周期扫描与活跃任务轮询，给认领续期、收尾和人工操作留出余量。额度耗尽时，暂停对应类型的请求直至重置。外部工具仍能消耗同一账号的额度，因此预留不能保证续期一定成功。
+- **任务中心**：表头显示本机最近一次探测的余量、暂停原因与预计恢复时间。前端每分钟读取一次本机状态，不额外访问 GitHub。多个 Console 共用同一额度账本时，监控和 Backlog 各有一个后台循环持锁执行，其他进程待命，持锁进程退出后自动接替。手动刷新仍可用。
+- **限流后接续**：归属无法核实时停止写回。本机心跳记录了限流且执行已排空时，等原认领完整租期届满、重新核对认领和人工接管状态，再按原流程恢复。限流对账标为 `github_rate_limit`，序号 0 不消耗普通恢复次数。其他进程只看到过期认领、缺少原因时仍按原安全策略处理。
+- **评论身份**：只对匹配的可信评论查当前账号。标准 gh 配置下，同进程合并身份请求并最多缓存一分钟，配置变更立即失效。环境令牌和无法辨别登录环境时重新读取，其他作者的权限每轮重新核验。
 - **用量账本**：每次真实请求按 `<进程来源> <graphql|rest>:<操作>` 计数（编号与仓库名已抹掉，如 `kc daemon rest:api GET issues/N/comments`），按小时保留 24 小时。计数先攒在内存里，每 10 次或 10 秒批量落盘，所以不会成为额外的 I/O 负担。daemon 每小时记一行汇总日志 `GitHub API usage this hour: total=…; …`，列出前 8 类；因为账本是所有进程共用的，这一行反映的是整台机器本小时各来源的消耗，可以直接回答“额度被谁用掉了”。想看完整数据：`jq '.usage' <账本路径>`。
 
 写入账本时持有旁路 `.lock` 的排他锁并在持锁后重新读盘合并，多个进程同时记账不会互相覆盖。
@@ -2372,7 +2382,7 @@ GitHub API 明确返回限流时，runner 和 supervisor 会把本轮标记为�
 #### daemon 的额度暂停与空闲退避
 
 - **暂停期整轮跳过**：账本处于暂停期（耗尽或额度偏低）时，daemon 不再发起本轮轮询（日志 `GitHub API budget is paused; skipping this round`），睡到暂停结束（单次最多 5 分钟，之后重新检查，因为别的进程的探测可能已让额度提前恢复）。
-- **空闲退避**：连续 2 个轮次没有读到任何 ready Issue 之后，轮询间隔每多一个空闲轮次翻倍，最多拉长到基础 `--interval` 的 4 倍（默认 120 秒 → 最长 480 秒）；一旦读到 ready Issue、或某轮出错，立即恢复基础间隔。退避的代价是新打上 `agent/ready` 的 Issue 最长要多等几分钟才会被认领，loop 的到期触发同理；`run_agent_daemon(idle_backoff_max_factor=1)` 可关闭退避。
+- **空闲退避**：连续 2 个轮次没有可领取任务、没有执行中任务且无异常后（仅等待依赖的任务不阻止退避），轮询间隔每多一个空闲轮次翻倍，最多拉长到基础 `--interval` 的 4 倍（默认 120 秒 → 最长 480 秒）；一旦发现可领取的任务、仍有任务在执行或某轮出错，立即恢复基础间隔。退避的代价是新打上 `agent/ready` 的 Issue 最长要多等几分钟才会被认领，loop 的到期触发同理；`run_agent_daemon(idle_backoff_max_factor=1)` 可关闭退避。
 
 > **常驻 daemon 升级后必须重启**：daemon 在启动时一次性加载代码。本页描述的 REST 化读取、暂停闸门与退避，只对**重启之后**的进程生效；长期不重启的旧 daemon 会继续用旧的 GraphQL `gh issue list` 轮询，那正是此前持续限流的主因。
 
@@ -5983,7 +5993,7 @@ PRD 的 `Delivery Dependencies` 小节会解析为两类依赖边（Issue 与 PR
 - `Depends on tasks/issues: tasks/pending/xxx.md`：等待上游 PRD 合并或归档。归档随交付 PR 一起合并进主线，解锁时机就是该 PR 合并；上游 PRD 可能带着 🧍 待人工验收归档（已归档 ≠ 已验收），下游照常解锁。
 - `Depends on tasks/issues: tasks/archive/xxx.md`：视为已完成上游；默认 pending 视图不展示 archived PRD，但仍会用它们解析依赖。
 
-存在未满足依赖的 PRD 显示为「等待中」并给出阻塞原因；无法解析的 PRD 引用显示为「依赖未解析」；形成环的依赖会标红提示修正。
+存在未满足依赖的 PRD 显示为「等待中」并给出阻塞原因；无法解析的 PRD 引用显示为「依赖未解析」；形成环的依赖会标红提示修正。看板会标出每个环上的全部 PRD，包括自依赖和多个环重叠的情况。仅依赖环中任务的下游仍显示等待的直接上游。
 
 ## Idea Inbox（想法采集 + 草稿审阅）
 
@@ -6774,6 +6784,8 @@ PR 值守状态独立探测本机托管及手动启动的监督进程，失败�
 只让对应卡片缺少当前状态，不会把整仓快照判为不完整而停止刷新。
 生命周期身份会跨重试复用；新一轮窗口优先取生命周期时间线最近的 started / claimed
 事件，不使用 Issue 首次开始日期代替本轮开始时间，也不沿用旧结束时间、终态或旧轮次的模型与阶段。
+仓库扫描失败时，看板保留上次快照并提示同步异常。只有任务自身的运行账本或生命周期记录了暂缓，才显示「暂缓重试」。实现已成功且仍带有 `agent/supervising` 标签时，看板保留已知的 CI 等待或复核状态，其他监督进度等待同步确认。缺乏判断依据的任务显示「状态未知」。
+
 实现运行成功结束后，若 `agent/supervising` 与本轮生命周期的审查阶段一致，且账本记录了不早于实现结束时间的实现完成或审查开始事件，显示「运行中」并说明 PR 监督或修复尚未收口。该阶段使用独立的展示窗口，不沿用实现轮次的结束时间、执行器或成功结果；等待 CI、同步失败和生命周期终态仍优先处理。
 同一会话已有终态事件时，后续 Token 观测事件不能使它重新显示为执行中。
 运行标签和未收口账本都是观测依据，不证明执行进程此刻存活；卡片直接披露这一限制。

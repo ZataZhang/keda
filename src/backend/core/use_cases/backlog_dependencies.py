@@ -38,39 +38,46 @@ def _is_issue_closed(
     return issue.state.upper() == "CLOSED"
 
 
-def _detect_cycles(prds: Sequence[BacklogPrd]) -> set[str]:
-    """Detect PRD->PRD dependency cycles and return the involved PRD paths."""
-    prd_to_index = {prd.prd_path: index for index, prd in enumerate(prds)}
-    adjacency: dict[int, list[int]] = {index: [] for index in range(len(prds))}
-    for prd in prds:
-        source_index = prd_to_index[prd.prd_path]
-        for dep in prd.delivery_dependencies:
-            if dep.kind is BacklogDependencyKind.PRD and dep.to_path in prd_to_index:
-                adjacency[source_index].append(prd_to_index[dep.to_path])
-
-    # Depth-first search with three-color marking.
-    WHITE, GRAY, BLACK = 0, 1, 2
-    colors = [WHITE] * len(prds)
-    cycle_nodes: set[int] = set()
-
-    def _visit(node: int, stack: list[int]) -> None:
-        colors[node] = GRAY
-        for neighbor in adjacency[node]:
-            if colors[neighbor] == GRAY:
-                # Found a cycle; mark nodes from the first occurrence onward.
-                cycle_start = stack.index(neighbor)
-                cycle_nodes.update(stack[cycle_start:])
-            elif colors[neighbor] == WHITE:
-                stack.append(neighbor)
-                _visit(neighbor, stack)
+def _detect_cycles(
+    remaining: set[str],
+    upstreams: dict[str, list[str]],
+    downstreams: dict[str, list[str]],
+) -> set[str]:
+    """用迭代式 Kosaraju 区分环成员与仅被环阻塞的下游。"""
+    visited: set[str] = set()
+    finished: list[str] = []
+    for root in remaining:
+        if root in visited:
+            continue
+        visited.add(root)
+        stack = [(root, iter(upstreams[root]))]
+        while stack:
+            path, neighbors = stack[-1]
+            for neighbor in neighbors:
+                if neighbor in remaining and neighbor not in visited:
+                    visited.add(neighbor)
+                    stack.append((neighbor, iter(upstreams[neighbor])))
+                    break
+            else:
+                finished.append(path)
                 stack.pop()
-        colors[node] = BLACK
 
-    for node in range(len(prds)):
-        if colors[node] == WHITE:
-            _visit(node, [node])
-
-    return {prds[index].prd_path for index in cycle_nodes}
+    # 按完成时间逆序遍历反图，每次搜索恰好得到一个强连通分量。
+    cycle_paths: set[str] = set()
+    while finished:
+        root = finished.pop()
+        if root not in visited:
+            continue
+        visited.remove(root)
+        component = [root]
+        for path in component:
+            for child in downstreams[path]:
+                if child in visited:
+                    visited.remove(child)
+                    component.append(child)
+        if len(component) > 1 or root in upstreams[root]:
+            cycle_paths.update(component)
+    return cycle_paths
 
 
 def evaluate_backlog_dependencies(
@@ -94,35 +101,30 @@ def evaluate_backlog_dependencies(
         Exception: GitHub lookup failure when ``fail_on_github_error`` is enabled.
     """
     prd_by_path = {prd.prd_path: prd for prd in prds}
-    cycle_paths = _detect_cycles(prds)
-    block_reasons: dict[str, str | None] = {}
-
-    # Process PRDs in topological order so upstream PRD state is resolved first.
-    # For simplicity we do a BFS from zero-indegree PRDs, falling back to the
-    # original order if the graph has cycles.
-    in_degree: dict[str, int] = {prd.prd_path: 0 for prd in prds}
+    upstreams: dict[str, list[str]] = {path: [] for path in prd_by_path}
+    downstreams: dict[str, list[str]] = {path: [] for path in prd_by_path}
     for prd in prds:
         for dep in prd.delivery_dependencies:
             if dep.kind is BacklogDependencyKind.PRD and dep.to_path in prd_by_path:
-                in_degree[prd.prd_path] += 1
+                upstreams[prd.prd_path].append(dep.to_path)
+                downstreams[dep.to_path].append(prd.prd_path)
 
-    queue: deque[str] = deque([path for path, degree in in_degree.items() if degree == 0])
+    # 只更新当前节点的直接下游，保持同批就绪节点的输入顺序。
+    in_degree = {path: len(parents) for path, parents in upstreams.items()}
+    queue = deque(path for path, degree in in_degree.items() if degree == 0)
     ordered_paths: list[str] = []
     while queue:
         path = queue.popleft()
         ordered_paths.append(path)
-        for prd in prds:
-            for dep in prd.delivery_dependencies:
-                if dep.kind is BacklogDependencyKind.PRD and dep.to_path == path:
-                    in_degree[prd.prd_path] -= 1
-                    if in_degree[prd.prd_path] == 0:
-                        queue.append(prd.prd_path)
+        for child in downstreams[path]:
+            in_degree[child] -= 1
+            if in_degree[child] == 0:
+                queue.append(child)
 
-    # Append any remaining nodes (cycles) in original order.
-    for prd in prds:
-        if prd.prd_path not in ordered_paths:
-            ordered_paths.append(prd.prd_path)
-
+    remaining = [path for path, degree in in_degree.items() if degree]
+    cycle_paths = _detect_cycles(set(remaining), upstreams, downstreams)
+    ordered_paths.extend(remaining)
+    block_reasons: dict[str, str | None] = {}
     for path in ordered_paths:
         prd = prd_by_path[path]
         if path in cycle_paths:

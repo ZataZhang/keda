@@ -229,7 +229,10 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             and issue_matches_claim_authors(issue, config, github_client=github_client)
         ]
         if request.pass_activity is not None:
-            request.pass_activity.ready_found = len(ready_issues)
+            # 仅剩等待上游的任务时允许空闲退避，仍在每次轮询中重新计算依赖。
+            request.pass_activity.ready_found = sum(
+                config.labels.waiting not in issue.labels for issue in ready_issues
+            )
 
     # 统一并发闸门：仅当调用方解析出生效上限且非定向模式时约束 ready 通道的
     # 新认领。running / blocked / cleanup 通道处理的是已在途或恢复性工作，
@@ -314,6 +317,8 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                         ),
                     )
                 continue
+            if request.pass_activity is not None and config.labels.waiting in issue.labels:
+                request.pass_activity.ready_found += 1
             clear_dependency_waiting(
                 issue=issue,
                 github_client=github_client,

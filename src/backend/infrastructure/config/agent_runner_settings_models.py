@@ -737,6 +737,7 @@ class AgentRunnerPrePrReviewSettings(BaseModel):
     repair_agent: str = "self"
     max_attempts: int = 2
     timeout_seconds: int = 1800
+    inactivity_timeout_seconds: int = Field(default=600, ge=0)
     # 报出 findings 后缺少提交请求或实际补丁时，同轮提醒修复者的次数。
     commit_request_reminder_attempts: int = 1
     # Review rules template; supports either a single string or a list of

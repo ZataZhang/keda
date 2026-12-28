@@ -11,6 +11,7 @@ import pytest
 
 from backend.core.shared.models.agent_runner import AppConfig, RunnerConfig
 from backend.core.use_cases import agent_runner_orchestration_runtime as runtime
+from backend.core.use_cases.agent_runner_claim_lease import assert_claim_still_owned
 from backend.core.use_cases.agent_runner_events import parse_latest_failure_summary
 from backend.engines.agent_runner.persistence.github_api_budget_json import JsonGitHubApiBudget
 from backend.infrastructure.persistence.console_store import SqliteConsoleStore
@@ -19,8 +20,9 @@ from tests.conftest import FakeGitHubClient, FakeProcessRunner
 from tests.support.agent_runner import git_remote_command, git_remote_result, make_ready_issue
 
 
+@pytest.mark.parametrize("check_claim", [False, True])
 def test_daemon_resumes_publication_after_long_rate_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check_claim: bool
 ) -> None:
     """回放 #29，等待 35 分 32 秒，重启和提前轮询均不启动第二轮实现。"""
     clock = datetime(2026, 12, 14, 7, 6, 31, tzinfo=UTC)
@@ -36,6 +38,16 @@ def test_daemon_resumes_publication_after_long_rate_limit(
 
     def reach_publication(**_kwargs: object) -> None:
         budget.record_rate_limited("rest", reset_at)
+        if check_claim:
+            with monkeypatch.context() as scope:
+                scope.setattr(client, "get_issue", lambda _number: budget.ensure_available("rest"))
+                assert_claim_still_owned(
+                    github_client=client,
+                    issue_number=issue.number,
+                    own_comment_id=1,
+                    machine_id="machine",
+                )
+            pytest.fail("核对归属时应中断交付")
         budget.ensure_available("rest")
 
     # 直接替换分派模块内的依赖，避免入口同步后把替身遗留给下一条任务。
@@ -136,22 +148,35 @@ def test_report_reuses_redaction_and_omits_recovery_instructions() -> None:
     assert parse_latest_failure_summary([report]) == "ready / auth · [REDACTED]"
 
 
-@pytest.mark.parametrize("transient", [True, False])
-def test_direct_pr_claim_read_interruption(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transient: bool
+@pytest.mark.parametrize("stage", list(runtime.PublishStage))
+@pytest.mark.parametrize("failure", ["timeout", "rate_limit", "wrapped", "superseded", "write"])
+def test_claim_read_interruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: runtime.PublishStage, failure: str
 ) -> None:
-    """认领读取短暂不可用时只写本地等待，真实失权时不安排重试。"""
+    """各发布档位遇到认领读取中断时只写本地等待，其他失权不可重试。"""
     client = FakeGitHubClient()
     store = SqliteRunnerRecoveryStore(tmp_path / "runner.db")
     monkeypatch.setattr(client, "recovery_store", store, raising=False)
     issue = make_ready_issue()
+    output = Mock()
+    heartbeat = Mock()
+    monkeypatch.setattr(runtime, "active_coordination_heartbeat", lambda: heartbeat)
 
     def interrupt(**_kwargs: object) -> None:
-        if transient:
-            raise runtime.ClaimLeaseLost("unverified") from runtime.GitHubApiUnavailableError(
-                "i/o timeout", is_write=False
-            )
-        raise runtime.ClaimLeaseLost("superseded")
+        try:
+            if failure in {"timeout", "write"}:
+                raise runtime.ClaimLeaseLost("unverified") from runtime.GitHubApiUnavailableError(
+                    "i/o timeout", is_write=failure == "write"
+                )
+            if failure in {"rate_limit", "wrapped"}:
+                raise runtime.ClaimLeaseLost("unverified") from runtime.GitHubApiRateLimitError(
+                    "api budget paused"
+                )
+            raise runtime.ClaimLeaseLost("superseded")
+        except runtime.ClaimLeaseLost as lost:
+            if failure == "wrapped":
+                raise RuntimeError("publication stopped") from lost
+            raise
 
     monkeypatch.setattr(runtime, "run_delivery_graph", interrupt)
     result = runtime.run_issue_workflow(
@@ -164,13 +189,26 @@ def test_direct_pr_claim_read_interruption(
         process_runner=FakeProcessRunner(),
         content_generator=None,
         run_history_store=None,
-        run_trigger="cli",
+        run_trigger="console_daemon",
         effective_repo_id="example",
-        output_view=Mock(),
-        publish_stage=runtime.PublishStage.DIRECT,
+        output_view=output,
+        publish_stage=stage,
     )
     saved = store.get_run(f"repo:example:issue:{issue.number}")
-    if transient:
+    deferred = failure not in {"superseded", "write"}
+    if deferred:
         assert result == 0 and saved is not None and saved.recovery_state == "waiting"
+        assert saved.failure_category.value == (
+            "transient_network" if failure == "timeout" else "rate_limited"
+        )
+        assert saved.resume_at is not None
     else:
         assert result == 1 and saved is None
+    output.update_status.assert_called_once_with(issue.number, "deferred" if deferred else "failed")
+    heartbeat.release_claim.assert_called_once_with(
+        github_client=client,
+        issue_number=issue.number,
+        unverified=deferred,
+        throttled=failure in {"rate_limit", "wrapped"},
+    )
+    assert not client.list_issue_comments(issue.number)

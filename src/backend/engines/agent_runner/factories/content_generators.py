@@ -16,6 +16,7 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from backend.core.use_cases.workflow_agent_policy import agent_timeouts
 from backend.core.shared.interfaces.agent_output_protocol import (
     PLAIN_PROTOCOL_ID,
     IAgentOutputProtocolRegistry,
@@ -53,9 +54,11 @@ class _ContentInvocationRunner:
         self,
         process_runner: SubprocessRunner,
         protocol_registry: IAgentOutputProtocolRegistry,
+        config: AppConfig,
     ) -> None:
         self._process_runner = process_runner
         self._protocol_registry = protocol_registry
+        self._config = config
 
     def run(
         self,
@@ -75,6 +78,7 @@ class _ContentInvocationRunner:
     def _invoke(
         self, invocation: AgentInvocation, prompt: str, *, timeout: int | None, quiet_output: bool
     ) -> CommandResult:
+        timeout, inactivity = agent_timeouts(self._config, "content_generation", timeout, None)
         if invocation.output_protocol != PLAIN_PROTOCOL_ID:
             protocol = self._protocol_registry.resolve(invocation.output_protocol)
             return protocol.relay(
@@ -86,6 +90,7 @@ class _ContentInvocationRunner:
                     else None,
                     prompt_delivery=invocation.prompt_delivery,
                     timeout=timeout,
+                    inactivity_timeout=inactivity,
                     collect_stdout=True,
                     output_sink=_discard_output if quiet_output else None,
                     display_sink=_discard_output if quiet_output else None,
@@ -96,6 +101,7 @@ class _ContentInvocationRunner:
             cwd=invocation.cwd,
             capture_output=True,
             timeout=timeout,
+            **({"inactivity_timeout": inactivity} if inactivity else {}),
             check=False,
             input_text=prompt if invocation.prompt_delivery == PROMPT_DELIVERY_STDIN else None,
             output_protocol=invocation.output_protocol,
@@ -114,7 +120,9 @@ def _create_content_runtime(
         from backend.engines.agent_runner.output_protocols import get_output_protocol_registry
 
         protocol_registry = get_output_protocol_registry()
-    return runtime_config, _ContentInvocationRunner(process_runner, protocol_registry)
+    return runtime_config, _ContentInvocationRunner(
+        process_runner, protocol_registry, runtime_config
+    )
 
 
 class _ContentGeneratorBase:

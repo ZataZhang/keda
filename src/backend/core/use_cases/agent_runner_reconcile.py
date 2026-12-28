@@ -397,6 +397,10 @@ def _reconcile_one_issue(
             )
             return None
 
+    # 仅使用本机已排空、完整租期届满且认领 ID 匹配的限流事实。
+    if stale_reason == "self_fenced" and fence and fence.throttled:
+        stale_reason = "github_rate_limit"
+        evidence = replace(evidence, throttled=True)
     decision = decide_stale_attempt_disposition(evidence)
     dedupe_hash = _reconcile_content_hash(
         issue_number=issue.number,
@@ -437,7 +441,7 @@ def _reconcile_one_issue(
             decision=decision,
             stale_reason=stale_reason,
             dedupe_hash=dedupe_hash,
-            stale_attempt_seq=evidence.stale_attempt_count + 1,
+            stale_attempt_seq=0 if evidence.throttled else evidence.stale_attempt_count + 1,
             attempt_history_excerpt=_latest_attempt_history_excerpt(comments),
             remote_machine_id=remote_machine_id,
             remote_last_renewed_at=remote_last_renewed_at,
@@ -639,7 +643,7 @@ def _count_reconcile_dispositions(comments: list[str]) -> int:
     recorded_hashes: set[str] = set()
     for comment_body in comments:
         marker = parse_reconcile_marker(comment_body)
-        if marker is not None:
+        if marker is not None and marker[1] != 0:
             recorded_hashes.add(marker[0])
     return len(recorded_hashes)
 

@@ -35,6 +35,7 @@ verifier_agent = "codex"
 
 [agent_runner.pre_pr_review]
 review_agent = "codex"
+inactivity_timeout_seconds = 0
 """
 
 PERSONAL_OVERRIDE_TOML = """
@@ -154,6 +155,7 @@ def test_resolved_repository_context_applies_personal_override(tmp_path: Path) -
     )[0].config
     assert personal_config.validation.verifier_agent == "claude"
     assert personal_config.pre_pr_review.review_agent == "codex"
+    assert personal_config.pre_pr_review.inactivity_timeout_seconds == 0
 
 
 @pytest.mark.usefixtures("isolated_global_config")

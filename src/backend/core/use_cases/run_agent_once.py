@@ -641,7 +641,7 @@ def run_agent_with_prompt(
     ) -> None:
         """把本次调用自报的会话 id 落在 worktree 局部记录里。
 
-        只记 implementation（含 recovery）和 deliberate review 会话，并按阶段记录作用域。
+        只记 implementation（含 recovery）和只读或可写的 review 会话，并按阶段记录作用域。
         fix、closeout、verifier 等独立对话即使使用 ``profile="run"`` 也不覆盖可恢复会话，
         避免恢复时续错对象或污染独立 verifier 的洁净树门禁。落盘是旁路，失败只记日志——
         续传是增益路径，不能反过来把正常执行拖下水。
@@ -651,7 +651,10 @@ def run_agent_with_prompt(
                 profile == AGENT_PROFILE_RUN
                 and session_scope.phase in (PHASE_IMPLEMENTATION, PHASE_UNSPECIFIED)
             )
-            or (profile == AGENT_PROFILE_DELIBERATE and session_scope.phase == PHASE_REVIEW)
+            or (
+                profile in (AGENT_PROFILE_RUN, AGENT_PROFILE_DELIBERATE)
+                and session_scope.phase == PHASE_REVIEW
+            )
             or (session_phase is not None and session_phase.startswith("workflow_"))
         )
         if not session_id or not can_persist_session:

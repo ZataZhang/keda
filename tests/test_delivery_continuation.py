@@ -51,7 +51,9 @@ def setup_delivery(tmp_path, monkeypatch):
     history = SqliteConsoleStore(database)
     store = SqliteWorkflowRunStore(database)
     monkeypatch.setattr(factory, "create_console_store", lambda: history)
-    monkeypatch.setattr(factory, "create_workflow_run_store", lambda: store)
+    monkeypatch.setattr(
+        factory, "create_workflow_run_store", lambda: SqliteWorkflowRunStore(database)
+    )
     monkeypatch.setattr(handlers, "assert_run_gate", lambda *args, **kwargs: None)
     monkeypatch.setattr(handlers, "_find_worktree_path_for_issue", lambda *args: tmp_path)
     monkeypatch.setattr(handlers, "resolve_issue_branch", lambda *args, **kwargs: "issue-42")
@@ -447,7 +449,17 @@ def test_unknown_commit_is_held(delivery):
     assert all(run.state == "needs_reconciliation" for run in store.list_runs())
 
 
-@pytest.mark.parametrize("legacy", [False, True])
+def _legacy_definition(graph, missing_fields):
+    import hashlib
+    import json
+
+    old = graph.model_dump(mode="json", exclude=missing_fields | {"revision"})
+    raw = json.dumps(old, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    old["revision"] = hashlib.sha256(raw.encode()).hexdigest()
+    return old
+
+
+@pytest.mark.parametrize("legacy", [set(), {"run_budget"}, {"loops"}, {"run_budget", "loops"}])
 def test_rework_keeps_failed_activation(delivery, legacy):
     """失败以后明确返工，在原运行追加激活并保留失败证据。"""
     from dataclasses import replace
@@ -468,15 +480,12 @@ def test_rework_keeps_failed_activation(delivery, legacy):
     previous = failed_delivery_for_rework(target)
     assert previous
     if legacy:
-        import hashlib
         import json
         import sqlite3
         from contextlib import closing
 
-        # 模拟升级前未写入 run_budget 的旧交付图，保留原始摘要与原失败节点。
-        old = previous.frozen_definition.model_dump(mode="json", exclude={"run_budget", "revision"})
-        raw = json.dumps(old, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        old["revision"] = hashlib.sha256(raw.encode()).hexdigest()
+        # 模拟升级前缺少预算或循环字段的旧交付图，保留原始摘要与原失败节点。
+        old = _legacy_definition(previous.frozen_definition, legacy)
         with closing(sqlite3.connect(request.worktree_path / "history.db")) as db, db:
             db.execute(
                 "UPDATE workflow_runs SET revision=?, frozen_definition_json=? WHERE run_id=?",
@@ -654,6 +663,7 @@ def test_unconfirmed_repair_checkpoint_stays_protected(delivery, monkeypatch, ch
         return steps
 
     monkeypatch.setattr(store, "list_executions", damaged_history)
+    monkeypatch.setattr(factory, "create_workflow_run_store", lambda: store)
     assert interrupted_delivery(store, root) is None
     assert scan(request) == {42}
     assert not request.github_client.list_issue_comments(42)
@@ -669,3 +679,23 @@ def test_changed_delivery_is_not_legacy_compatible():
     assert not matches_delivery_definition(graph, budgeted)
     assert not matches_delivery_definition(graph.model_copy(update={"revision": "unknown"}), graph)
     assert not matches_delivery_definition(graph.model_copy(update={"edges": ()}), graph)
+
+
+def test_legacy_digest_cannot_hide_active_loop():
+    """即使两份正文相同，也不允许用省略非空循环的摘要接续。"""
+    from backend.core.shared.models.workflow import WorkflowLoop, matches_delivery_definition
+    from backend.core.use_cases.workflow_bound_steps import builtin_delivery_definition
+
+    graph = builtin_delivery_definition()
+    loop = WorkflowLoop(
+        id="retry",
+        members=("implement", "publish"),
+        entry="implement",
+        check="publish",
+        rework_target="implement",
+        max_iterations=2,
+    )
+    changed = graph.model_copy(update={"loops": (loop,)})
+    old = _legacy_definition(changed, {"loops"})
+    frozen = changed.model_copy(update={"revision": old["revision"]})
+    assert not matches_delivery_definition(frozen, changed)

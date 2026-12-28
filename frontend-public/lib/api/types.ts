@@ -192,6 +192,13 @@ export type MonitorSnapshotsResponse = {
 
 /** 全局后台同步设置（开关 + 间隔秒数）。 */
 export type MonitorSettings = {
+  github_budget?: Record<string, {
+    limit: number | null;
+    remaining: number | null;
+    reset_at: string | null;
+    reason?: "reserve" | "exhausted";
+    resume_at?: string;
+  }>;
   sync_enabled: boolean;
   sync_interval_seconds: number;
   updated_at: string;
