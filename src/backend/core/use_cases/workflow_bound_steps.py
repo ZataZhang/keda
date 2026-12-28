@@ -10,6 +10,7 @@ from typing import Annotated
 
 from pydantic import NonNegativeInt, PositiveInt, StringConstraints, TypeAdapter
 
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.agent_runner import AgentCommitResult, IssueSummary
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
@@ -27,6 +28,11 @@ from backend.core.use_cases.delivery_continuation import (
 from backend.core.use_cases.delivery_node_record import capture_delivery_outputs
 from backend.core.use_cases.delivery_supervision import SUPERVISION_CAPABILITY, DeliverySupervision
 from backend.core.use_cases.workflow_agent_policy import agent_policy_parameters
+from backend.core.use_cases.workflow_recovery_policy import (
+    local_recovery_policy,
+    recovery_contract,
+    recovery_policy_for_step,
+)
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
@@ -326,6 +332,7 @@ class DeliveryTarget:
     continuation: DeliveryContinuation | None = None
     reconnect: Callable[[], None] | None = None
     rework: WorkflowRun | None = None
+    continuation_store: IWorkflowRunStore | None = None
 
 
 # 同名私有能力会用于不同阶段图。这里只声明参数契约，策略值来自冻结定义。
@@ -429,6 +436,7 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
             kind=node.kind,
             description=node.name,
             recovery="reconcile_owned_worktree",
+            local_recovery=local_recovery_policy(node),
             parameters=agent_policy_parameters(node.kind, node.capability),
             outputs={
                 key: key
@@ -551,7 +559,15 @@ def run_bound_steps(
 
             def commit_inputs(node: str) -> dict[str, object]:
                 inputs = stage_inputs(node)
+                policy = recovery_policy_for_step(graph, node)
+                if policy and not request.publish_stage.skips_review_and_repo_verification:
+                    inputs["local_recovery_contract"] = recovery_contract(policy, request.config)
                 if node == "check":
+                    from backend.core.use_cases.agent_runner_git import get_head_sha
+
+                    inputs["checked_head"] = get_head_sha(
+                        request.worktree_path, request.process_runner
+                    )
                     inputs["worktree_digest"] = worktree_change_fingerprint(
                         request.worktree_path, request.process_runner
                     )
@@ -576,7 +592,12 @@ def execute_bound_graph(
     from backend.core.use_cases.workflow_definitions import with_workflow_revision
 
     capabilities = _delivery_capabilities(graph)
-    service = create_workflow_engine(capabilities, dict.fromkeys(capabilities, binding))
+    # 认领令牌只保存在持有者实例中，接续回调和父图调度必须共用该实例。
+    service = create_workflow_engine(
+        capabilities,
+        dict.fromkeys(capabilities, binding),
+        store=request.continuation_store if isinstance(request, DeliveryTarget) else None,
+    )
     parent = _active_delivery.get()
     issue = request.issue
     if issue is None:

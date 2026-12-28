@@ -13,7 +13,7 @@ from backend.core.use_cases.visual_review import (
 
 _KEY = VisualStateKey("desktop", "tree-a", "actual", "reference")
 _EXPECTED = frozenset({_KEY})
-_PASS = VisualAssessment(_KEY, frozenset({"actual", "reference"}), "PASS", "PASS")
+_PASS = VisualAssessment(_KEY, frozenset({"actual", "reference"}), "PASS", "PASS", round_number=1)
 _BLOCKER = replace(_PASS, fidelity="BLOCKER")
 
 
@@ -21,7 +21,8 @@ def test_repair_budget_and_modes() -> None:
     assert decide_visual_review("required", _EXPECTED, (_BLOCKER,), 1) == VisualDecision(
         "BLOCKER", True, True
     )
-    assert decide_visual_review("required", _EXPECTED, (_BLOCKER,), 2) == VisualDecision(
+    recheck = replace(_BLOCKER, round_number=2)
+    assert decide_visual_review("required", _EXPECTED, (recheck,), 2) == VisualDecision(
         "BLOCKER", True, False
     )
     assert decide_visual_review("report", _EXPECTED, (_BLOCKER,), 1) == VisualDecision(
@@ -52,7 +53,7 @@ def test_missing_or_stale_input_cannot_pass_or_trigger_repair(
 
 def test_security_precedes_repair_and_quality_is_independent() -> None:
     mobile = replace(_KEY, state="mobile", reference_digest=None)
-    review = VisualAssessment(mobile, frozenset({"actual"}), None, "NON-BLOCKING")
+    review = VisualAssessment(mobile, frozenset({"actual"}), None, "NON-BLOCKING", round_number=1)
     expected = _EXPECTED | {mobile}
     assert decide_visual_review("required", expected, (_PASS, review), 1) == VisualDecision(
         "NON-BLOCKING", False, False
@@ -60,4 +61,22 @@ def test_security_precedes_repair_and_quality_is_independent() -> None:
     sensitive = replace(review, quality="SECURITY")
     assert decide_visual_review("required", expected, (_BLOCKER, sensitive), 1) == VisualDecision(
         "SECURITY", True, False
+    )
+
+
+def test_previous_round_cannot_authorize_recheck() -> None:
+    recheck = replace(_PASS, round_number=2)
+    assert decide_visual_review("required", _EXPECTED, (recheck,), 2) == VisualDecision(
+        "PASS", False, False
+    )
+    assert decide_visual_review("required", _EXPECTED, (_PASS,), 2) == VisualDecision(
+        "INCONCLUSIVE", True, False
+    )
+
+
+def test_unreferenced_layout_cannot_trigger_fidelity_repair() -> None:
+    unreferenced = replace(_KEY, reference_digest=None)
+    review = replace(_BLOCKER, key=unreferenced, read_digests=frozenset({"actual"}))
+    assert decide_visual_review("required", frozenset({unreferenced}), (review,), 1) == (
+        VisualDecision("INCONCLUSIVE", True, False)
     )

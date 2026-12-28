@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import time
 from typing import TYPE_CHECKING, Any
 
 from backend.api.cli_console import console, error_console
@@ -49,7 +50,9 @@ if TYPE_CHECKING:
     from backend.core.shared.models.agent_runner import RepositoryRunContext
 
 
-def _ensure_gh_auth_or_prompt(repo_path: Path, process_runner: "IProcessRunner") -> None:
+def _ensure_gh_auth_or_prompt(
+    repo_path: Path, process_runner: "IProcessRunner", *, wait_for_reset: bool = False
+) -> None:
     """仅对实现 GitHub CLI 认证检查的客户端验证 gh 登录状态。"""
     if product_identity.read_product_env_value("SKIP_GH_AUTH_CHECK") == "1":
         return
@@ -58,6 +61,15 @@ def _ensure_gh_auth_or_prompt(repo_path: Path, process_runner: "IProcessRunner")
     if not callable(check_auth_status):
         return
     auth_status = check_auth_status()
+    if wait_for_reset and not auth_status.authenticated:
+        read_wait = getattr(github_client, "auth_rate_limit_wait", None)
+        delay = read_wait() if callable(read_wait) else 0
+        if isinstance(delay, (int, float)) and 0 < delay <= 3602:
+            logger.warning(
+                "GitHub REST quota exhausted; retrying daemon authentication in %.0fs.", delay
+            )
+            time.sleep(delay)
+            auth_status = check_auth_status()
     if auth_status.authenticated:
         return
     detail = auth_status.failure_reason or "GitHub CLI 未认证。"

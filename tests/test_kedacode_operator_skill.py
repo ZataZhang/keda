@@ -665,7 +665,18 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
     ("console", "bootstrap-token", "create"): {"--expires-in"},
     # skill 用 ``kc daemon status --repo-id <id> --json`` 读 daemon 实际生效的并行上限。
     ("daemon", "status"): {"--repo", "--repo-id", "--json", "--all"},
-    ("recover",): {"--issue", "--branch", "--repo", "--repo-id"},
+    ("recover",): {
+        "--issue",
+        "--branch",
+        "--repo",
+        "--repo-id",
+        "--diagnose",
+        "--dry-run",
+        "--apply-plan",
+        "--all-failed",
+        "--safe-only",
+        "--json",
+    },
     ("blocked-continue",): {"--issue", "--agent", "--repo", "--repo-id"},
     ("handoff",): {
         "--issue",

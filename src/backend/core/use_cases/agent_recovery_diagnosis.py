@@ -283,11 +283,9 @@ def execute_with_recovery_diagnosis(
         HumanActionRequiredError: 有证据的人工障碍。
         MaxRetriesExceededError: 未解决或经诊断允许交接的失败。
     """
-    from backend.core.use_cases.agent_runner_prd_claim import claim_prd_snapshot
+    from backend.core.use_cases.agent_runner_prd_claim import with_claim_prd_snapshot
 
-    if request.recovery_prd_baseline is None and extract_prd_path(request.issue.body):
-        baseline, source = claim_prd_snapshot(request)
-        request = replace(request, recovery_prd_baseline=baseline, recovery_prd_source=source)
+    request = with_claim_prd_snapshot(request)
     handoff = _RECOVERY_HANDOFF.get()
     if handoff:
         request = _with_recovery_prompt(request, handoff)

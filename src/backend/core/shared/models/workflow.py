@@ -10,7 +10,7 @@ from pathlib import PurePath, PureWindowsPath
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 
 class WorkflowNodeKind(StrEnum):
@@ -45,6 +45,22 @@ class WorkflowNodeState(StrEnum):
     SKIPPED = "skipped"
 
 
+class LocalRecoveryPolicy(BaseModel):
+    """受信能力的局部恢复边界，未知副作用按不安全处理。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    handler: Literal["evidence"]
+    version: str = Field(min_length=1)
+    writes_source: StrictBool = True
+    calls_model: StrictBool = True
+    writes_remote: StrictBool = True
+
+    @property
+    def allows_local_replay(self) -> bool:
+        """仅授权明确排除了三类副作用的处理器。"""
+        return not (self.writes_source or self.calls_model or self.writes_remote)
+
+
 class WorkflowCapability(BaseModel):
     """注册能力的可发现描述。"""
 
@@ -60,6 +76,7 @@ class WorkflowCapability(BaseModel):
     outputs: dict[str, str] = Field(default_factory=dict)
     recovery: str = Field(min_length=1, max_length=120)
     repeatable: bool = False
+    local_recovery: LocalRecoveryPolicy | None = None
 
 
 class WorkflowNode(BaseModel):

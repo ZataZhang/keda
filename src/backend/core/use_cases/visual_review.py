@@ -27,6 +27,7 @@ class VisualAssessment:
     read_digests: frozenset[str]
     fidelity: VisualVerdict | None
     quality: VisualVerdict
+    round_number: int
 
 
 @dataclass(frozen=True)
@@ -67,14 +68,16 @@ def decide_visual_review(
     outcomes: set[VisualVerdict] = set()
     for assessment in assessments:
         key = assessment.key
+        if assessment.round_number != round_number:
+            outcomes.add("INCONCLUSIVE")
         if key in seen or not key.state.strip() or not key.revision.strip():
             outcomes.add("INCONCLUSIVE")
         seen.add(key)
         required_images = {key.actual_digest}
         if key.reference_digest is not None:
             required_images.add(key.reference_digest)
-            if assessment.fidelity is None:
-                outcomes.add("INCONCLUSIVE")
+        if (key.reference_digest is None) != (assessment.fidelity is None):
+            outcomes.add("INCONCLUSIVE")
         if not all(digest.strip() for digest in required_images) or (
             assessment.read_digests != required_images
         ):
