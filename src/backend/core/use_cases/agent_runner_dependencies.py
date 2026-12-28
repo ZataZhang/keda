@@ -440,7 +440,7 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
         parsed_urls = list(issue_url_pattern.finditer(body))
         for url_match in parsed_urls:
             trailing_text = body[url_match.end() :]
-            condition_match = re.match(r"\s+condition=(?P<condition>[A-Za-z-]+)", trailing_text)
+            condition_match = re.match(r"\s+condition=(?P<condition>\S*)", trailing_text)
             condition = condition_match.group("condition").lower() if condition_match else "merged"
             if condition not in {"merged", "accepted"}:
                 has_unsupported_references = True
@@ -454,13 +454,10 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
                     condition=condition,
                 )
             )
-        if (
-            re.search(
-                r"https?://github\.com/[^/\s]+/[^/\s]+/issues(?:/[^\s]*)?",
-                body,
-                re.IGNORECASE,
-            )
-            and not parsed_urls
+        if re.search(
+            r"https?://github\.com/[^/\s]+/[^/\s]+/issues(?:/[^\s]*)?",
+            issue_url_pattern.sub("", body),
+            re.IGNORECASE,
         ):
             has_unsupported_references = True
     if not issue_numbers and not references and not has_unsupported_references:

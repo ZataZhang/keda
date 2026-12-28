@@ -1027,3 +1027,11 @@ class TestFailFastValidation:
 """
         with pytest.raises(ValueError, match="Unknown field"):
             parse_delivery_dependencies(prd_text)
+
+
+def test_valid_dependency_does_not_hide_malformed_tokens() -> None:
+    upstream = "https://github.com/acme/alpha/issues/17"
+    for suffix in ("https://github.com/acme/beta/issues/bad", "condition=accepted2", "condition="):
+        declaration = parse_dependency_marker(f"<!-- kc:depends-on {upstream} {suffix} -->")
+        assert declaration is not None
+        assert declaration.has_unsupported_references
