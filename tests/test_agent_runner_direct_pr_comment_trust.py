@@ -218,7 +218,7 @@ def test_checkpoint_filter_does_not_query_unrelated_public_authors(monkeypatch, 
     """普通 Issue 评论不触发权限查询；检查点候选才进入可信作者核验。"""
     client, calls = _client(monkeypatch, tmp_path, {"comments": [_comment()]}, {})
     assert read_direct_pr_round(client, _issue()) is None
-    assert len(calls) == 2 and any("comments" in token for token in calls[0]) and "user" in calls[1]
+    assert len(calls) == 1 and any("comments" in token for token in calls[0])
 
 
 @pytest.mark.parametrize("flag", ["triage", "push", "maintain", "admin"])
@@ -253,3 +253,34 @@ def test_raw_comments_reuse_entry_query_and_preserve_empty_body_semantics(monkey
     assert (
         len(calls) == 1 and calls[0][1] == "api" and any("comments" in token for token in calls[0])
     )
+
+
+def test_comment_identity_cache_tracks_gh_profile(monkeypatch, tmp_path):
+    """同一身份复用一次查询，切换配置和环境令牌后重新核验。"""
+    from backend.infrastructure import github_client as adapter
+
+    for name in (
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_HOST",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(adapter, "_COMMENT_IDENTITY", None)
+    hosts = tmp_path / "hosts.yml"
+    hosts.write_text("github.com: {}", encoding="utf-8")
+    client, calls = _client(monkeypatch, tmp_path, {"comments": [_comment(own=True)]}, {})
+    client._runner = adapter.SubprocessRunner()
+    for _ in range(2):
+        assert client.list_issue_comment_entries(7, trusted_only=True)
+    assert calls.count(("gh", "api", "user")) == 1
+    replacement = tmp_path / "replacement"
+    replacement.write_text("github.com: {user: another}", encoding="utf-8")
+    replacement.replace(hosts)
+    assert client.list_issue_comment_entries(7, trusted_only=True)
+    assert calls.count(("gh", "api", "user")) == 2
+    monkeypatch.setenv("GH_TOKEN", "test-only")
+    assert client.list_issue_comment_entries(7, trusted_only=True)
+    assert calls.count(("gh", "api", "user")) == 3

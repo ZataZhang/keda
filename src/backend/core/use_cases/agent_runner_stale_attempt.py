@@ -64,6 +64,7 @@ class StaleAttemptEvidence:
     resume_capable: bool = False
     session_id: str | None = None
     stale_attempt_count: int = 0
+    throttled: bool = False
     max_recovery_attempts: int = 0
     pending_rework: bool = False
     remote_lease_expired: bool = False
@@ -148,7 +149,7 @@ def decide_stale_attempt_disposition(evidence: StaleAttemptEvidence) -> StaleAtt
             basis,
             pending_rework=evidence.pending_rework,
         )
-    if evidence.stale_attempt_count >= evidence.max_recovery_attempts:
+    if not evidence.throttled and evidence.stale_attempt_count >= evidence.max_recovery_attempts:
         return StaleAttemptDecision(
             StaleAttemptDisposition.FAIL,
             (
@@ -209,6 +210,7 @@ _RECONCILE_MARKER_PATTERN = re.compile(
 def format_reconcile_marker(dedupe_hash: str, stale_attempt_seq: int) -> str:
     """渲染对账 comment 的隐藏去重标记（content hash + 本轮序号）。
 
+    序号 0 专用于不消耗恢复次数的限流延期。
     同一判定重放时 hash 不变：comment 已存在则不再追加，label 也已翻转，于是重放
     产生零新增评论与零重复状态变更（PRD FR-5）。
     """

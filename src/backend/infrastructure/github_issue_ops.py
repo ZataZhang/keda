@@ -104,6 +104,8 @@ class _ClientProtocol(Protocol):
 
     def _write_body_file(self, temp_dir: str, filename: str, body: str) -> Path: ...
 
+    def _comment_login(self) -> str: ...
+
     def _get_owner_repo(self) -> str: ...
 
     def _list_issue_label_names(self, issue_number: int) -> set[str]: ...
@@ -792,12 +794,6 @@ def _list_issue_comment_payloads(
         for raw_comment in raw_page
     ]
     current_login: str | None = None
-    if trusted_only:
-        user_result = client._run_with_retry(["gh", "api", "user"], cwd=client.repo_path)
-        raw_user = json.loads(user_result.stdout or "{}")
-        current_login = str(raw_user.get("login", "")) or None
-        if current_login is None:
-            raise RuntimeError("Cannot establish the authenticated GitHub user.")
     author_permissions: dict[str, bool] = {}
     selected_comments: list[dict[str, object]] = []
     for raw_comment in comments:
@@ -816,6 +812,8 @@ def _list_issue_comment_payloads(
         if trusted_only:
             if not isinstance(raw_comment, dict):
                 raise RuntimeError("Trusted comment query has malformed comment metadata.")
+            if current_login is None:
+                current_login = client._comment_login()
             if not _is_trusted_comment_author(
                 client,
                 raw_comment,

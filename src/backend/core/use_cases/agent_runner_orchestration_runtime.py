@@ -242,6 +242,7 @@ def run_issue_workflow(
     storage_write_failed = False
     release_claim_on_exit = True
     claim_unverified = False
+    claim_throttled = False
 
     def _record_started_and_claimed_events() -> None:
         # run id 与 backlog 启动侧一致，避免重复创建生命周期记录。
@@ -876,6 +877,7 @@ def run_issue_workflow(
     except (GitHubApiRateLimitError, GitHubApiUnavailableError, GitHubApiPermissionError) as exc:
         if _skip_issue_on_daemon_shutdown(issue.number, output_view):
             return 0
+        claim_throttled = isinstance(exc, GitHubApiRateLimitError)
         return _finish_api_failure(exc)
 
     except (
@@ -947,10 +949,21 @@ def run_issue_workflow(
         if lost := find_cause(exc, ClaimLeaseLost):
             # 只认失权异常的直接原因，不能把已换人或人工接管误判为暂时读失败。
             cause = lost.__cause__
+            heartbeat = active_coordination_heartbeat()
+            if (
+                cause is None
+                and heartbeat is not None
+                and heartbeat.lost_to_rate_limit(
+                    github_client=github_client, issue_number=issue.number
+                )
+                is True
+            ):
+                cause = GitHubApiRateLimitError("GitHub rate limit prevented lease renewal.")
             if isinstance(cause, GitHubApiRateLimitError) or (
                 isinstance(cause, GitHubApiUnavailableError) and cause.is_write is False
             ):
                 claim_unverified = True
+                claim_throttled = isinstance(cause, GitHubApiRateLimitError)
                 return _finish_api_failure(cause, local_only=True)
             # 已失权时停止交付，禁止修改新持有者的标签和评论。
             _logger.warning(
@@ -1012,7 +1025,10 @@ def run_issue_workflow(
         heartbeat = active_coordination_heartbeat()
         if heartbeat is not None and release_claim_on_exit and not storage_write_failed:
             heartbeat.release_claim(
-                github_client=github_client, issue_number=issue.number, unverified=claim_unverified
+                github_client=github_client,
+                issue_number=issue.number,
+                unverified=claim_unverified,
+                throttled=claim_throttled,
             )
 
 

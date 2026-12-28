@@ -32,9 +32,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import random
 import re
 import subprocess
+import threading
 import time
 import tomllib
 from collections.abc import Iterator, Sequence
@@ -144,6 +146,39 @@ _FALLBACK_RATE_LIMIT_PAUSE = timedelta(minutes=10)
 _RATE_LIMIT_PROBE_TIMEOUT_SECONDS = 15
 # 已认证登录名的进程级缓存 TTL（避免 daemon 每轮轮询重复调用 gh auth status）。
 _AUTH_LOGIN_CACHE_TTL_SECONDS = 600.0
+_COMMENT_IDENTITY_LOCK = threading.Lock()
+_COMMENT_IDENTITY: tuple[tuple[Path, int, int], float, str] | None = None
+
+
+def _comment_identity_key() -> tuple[Path, int, int] | None:
+    """仅缓存标准 gh 配置下的账号，环境令牌及不可识别配置每次重查。"""
+    if any(
+        os.environ.get(name)
+        for name in (
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_HOST",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        )
+    ):
+        return None
+    config = os.environ.get("GH_CONFIG_DIR")
+    if not config and os.name == "nt":
+        return None
+    root = (
+        Path(config)
+        if config
+        else Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "gh"
+    )
+    path = root / "hosts.yml"
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return path.resolve(), info.st_ino, info.st_mtime_ns
+
+
 _GITHUB_AUTH_LOGIN_CACHE: dict[str, tuple[float, str]] = {}
 
 # ``gh api`` 里消耗下一个参数作为取值的选项；识别端点路径时要跳过它们。
@@ -655,6 +690,22 @@ class GitHubCliClient:
             failure_reason = "GitHub CLI 认证失败"
 
         return GhAuthStatus(authenticated=False, failure_reason=failure_reason)
+
+    def _comment_login(self) -> str:
+        """合并同一登录环境的并发身份查询，其他作者仍逐轮检查仓库权限。"""
+        global _COMMENT_IDENTITY
+        with _COMMENT_IDENTITY_LOCK:
+            key = _comment_identity_key() if type(self._runner) is SubprocessRunner else None
+            cached = _COMMENT_IDENTITY
+            if key and cached and cached[0] == key and cached[1] > time.monotonic():
+                return cached[2]
+            result = self._run_with_retry(["gh", "api", "user"], cwd=self.repo_path)
+            login = json.loads(result.stdout or "{}").get("login")
+            if not isinstance(login, str) or not login.strip():
+                raise RuntimeError("Cannot establish the authenticated GitHub user.")
+            if key and key == _comment_identity_key():
+                _COMMENT_IDENTITY = key, time.monotonic() + 60, login
+            return login
 
     def get_authenticated_login(self) -> str | None:
         """返回当前 ``gh`` 已登录的 GitHub 用户名（真实进程执行器按 10 分钟缓存）。"""
