@@ -172,3 +172,56 @@ def test_visual_receipts_must_match_each_role() -> None:
     assert decide_visual_review("required", frozenset({identical}), (complete,), 1) == (
         VisualDecision("PASS", False, False)
     )
+
+
+@pytest.mark.parametrize(
+    ("scenario", "calls", "verdict"),
+    [
+        ("off", 0, None),
+        ("unapproved", 0, "SECURITY"),
+        ("changed", 0, "INCONCLUSIVE"),
+        ("missing", 0, "INCONCLUSIVE"),
+        ("unread", 1, "INCONCLUSIVE"),
+        ("timeout", 1, "REVIEW_INCIDENT"),
+        ("valid", 1, "PASS"),
+    ],
+)
+def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None) -> None:
+    """整批先核对可信摘要和授权，适配器必须独立提供回执。"""
+    from hashlib import sha256
+    from unittest.mock import Mock
+
+    from backend.core.use_cases.visual_review import VisualInput, run_visual_review
+
+    actual = b"captured"
+    reference = b"approved"
+    key = replace(
+        _KEY,
+        actual_digest=sha256(actual).hexdigest(),
+        reference_digest=sha256(reference).hexdigest(),
+    )
+    receipt = VisualReadReceipt(key.actual_digest, key.reference_digest)
+    if scenario == "unread":
+        receipt = VisualReadReceipt(None, None)
+    reviewer = Mock(return_value=replace(_PASS, key=key, receipt=receipt))
+    if scenario == "timeout":
+        reviewer.side_effect = TimeoutError
+    captures = (VisualInput(key, actual, reference),)
+    if scenario in {"changed", "missing"}:
+        captures += (
+            VisualInput(
+                replace(key, state="dialog"),
+                b"modified" if scenario == "changed" else actual,
+                None if scenario == "missing" else reference,
+            ),
+        )
+    decision = run_visual_review(
+        "off" if scenario == "off" else "required",
+        captures,
+        1,
+        None if scenario == "unapproved" else reviewer,
+    )
+    assert reviewer.call_count == calls
+    assert decision.verdict == verdict
+    assert decision.blocks_delivery == (verdict not in {None, "PASS"})
+    assert not decision.request_repair

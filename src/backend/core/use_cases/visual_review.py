@@ -1,6 +1,8 @@
 """汇总独立视觉审查结果，限制返工次数。"""
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Literal
 
 VisualMode = Literal["off", "report", "required"]
@@ -115,3 +117,63 @@ def decide_visual_review(
         mode == "required" and verdict not in ("PASS", "NON-BLOCKING"),
         mode == "required" and verdict == "BLOCKER" and round_number == 1,
     )
+
+
+@dataclass(frozen=True)
+class VisualInput:
+    """可信清单中的必查项及本地完成敏感信息检查的图像快照。"""
+
+    key: VisualStateKey
+    actual: bytes | None
+    reference: bytes | None
+
+
+def run_visual_review(
+    mode: VisualMode,
+    captures: tuple[VisualInput, ...],
+    round_number: int,
+    approved_reviewer: Callable[[VisualInput, int], VisualAssessment] | None,
+) -> VisualDecision:
+    """整批核对图像后才允许调用独立审查适配器。
+
+    Args:
+        mode: 可信项目配置冻结的模式。
+        captures: 从完整必查清单逐项构造，缺图时保留该项并传入空值。
+        round_number: 初验为 1，复验为 2。
+        approved_reviewer: 可信环境按授权目的地绑定的适配器，未获准时传 None。
+
+    Returns:
+        仅基于独立适配器返回的实际读取回执和结论生成的判定。
+    """
+    expected = frozenset(capture.key for capture in captures)
+    incomplete = decide_visual_review(mode, expected, (), round_number)
+    if mode == "off":
+        return incomplete
+    if approved_reviewer is None:
+        return VisualDecision("SECURITY", mode == "required", False)
+    if len({key.revision for key in expected}) != 1 or len({key.state for key in expected}) != len(
+        captures
+    ):
+        return incomplete
+    for capture in captures:
+        key = capture.key
+        if not key.state.strip() or not key.revision.strip():
+            return incomplete
+        if not capture.actual or sha256(capture.actual).hexdigest() != key.actual_digest:
+            return incomplete
+        if capture.reference is None:
+            if key.reference_digest is not None:
+                return incomplete
+        elif not capture.reference or sha256(capture.reference).hexdigest() != key.reference_digest:
+            return incomplete
+
+    assessments: list[VisualAssessment] = []
+    for capture in captures:
+        try:
+            assessment = approved_reviewer(capture, round_number)
+        except OSError:
+            return VisualDecision("REVIEW_INCIDENT", mode == "required", False)
+        if assessment.key != capture.key or assessment.round_number != round_number:
+            return incomplete
+        assessments.append(assessment)
+    return decide_visual_review(mode, expected, tuple(assessments), round_number)
