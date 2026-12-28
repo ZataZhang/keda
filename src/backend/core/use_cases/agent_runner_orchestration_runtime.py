@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -76,7 +75,12 @@ from backend.core.use_cases.agent_runner_prd_activity import (
     PrdActivityConflictError,
     PrdActivityLease,
 )
-from backend.core.use_cases.agent_runner_recovery_policy import classify_recovery_failure, has_cause
+from backend.core.use_cases.agent_runner_recovery_policy import (
+    _recovery_schedule,
+    classify_recovery_failure,
+    find_cause,
+    has_cause,
+)
 from backend.core.use_cases.agent_runner_recovery_report import (
     _local_recovery_report_path,
     _write_recovery_report,
@@ -133,39 +137,6 @@ RUNTIME_DEPENDENCY_NAMES = (
 
 _RECOVERY_BUDGET_SECONDS = 30 * 60
 _RECOVERY_MAX_ATTEMPTS = 6
-
-
-def _recovery_schedule(
-    *,
-    category: RecoveryFailureCategory,
-    occurred_at: datetime,
-    previous_attempts: int,
-    github_client: IGitHubClient,
-) -> tuple[datetime | None, datetime | None]:
-    """同时返回下次调度和明确的限流解除时间，普通退避仍占用恢复预算。"""
-    if category not in {
-        RecoveryFailureCategory.TRANSIENT_NETWORK,
-        RecoveryFailureCategory.RATE_LIMITED,
-        RecoveryFailureCategory.OUTCOME_UNKNOWN,
-    }:
-        return None, None
-    retry_at = occurred_at + timedelta(seconds=min(60 * (2**previous_attempts), 300))
-    if category is RecoveryFailureCategory.RATE_LIMITED:
-        api_budget = getattr(github_client, "_api_budget", None)
-        pause_remaining_seconds = getattr(api_budget, "pause_remaining_seconds", None)
-        if callable(pause_remaining_seconds):
-            try:
-                remaining_seconds = pause_remaining_seconds()
-            except (OSError, ValueError):
-                remaining_seconds = 0
-            if (
-                isinstance(remaining_seconds, (int, float))
-                and math.isfinite(remaining_seconds)
-                and remaining_seconds > 0
-            ):
-                reset_at = occurred_at + timedelta(seconds=remaining_seconds)
-                return max(retry_at, reset_at), reset_at
-    return retry_at, None
 
 
 def run_issue_workflow(
@@ -237,6 +208,8 @@ def run_issue_workflow(
     recovery_run_key = f"repo:{effective_repo_id}:issue:{issue.number}"
     storage_write_failed = False
     release_claim_on_exit = True
+    claim_unverified = False
+    claim_throttled = False
 
     def _record_started_and_claimed_events() -> None:
         # run id 与 backlog 启动侧一致，避免重复创建生命周期记录。
@@ -511,6 +484,37 @@ def run_issue_workflow(
                     label_error,
                 )
         return recovery_run, saved_path
+
+    def _finish_api_failure(exc: Exception, *, local_only: bool = False) -> int:
+        """统一记录 GitHub 故障的延期或阻塞结果。"""
+        nonlocal storage_write_failed, release_claim_on_exit
+        recovery_run, report_path = _record_recovery_failure(exc, local_only=local_only)
+        if recovery_run is None:
+            if isinstance(exc, GitHubApiPermissionError):
+                _logger.error(
+                    "Blocked Issue #%d on GitHub permission failure: %s", issue.number, exc
+                )
+                output_view.update_status(issue.number, "blocked")
+                return 1
+            _logger.warning("Deferred Issue #%d after GitHub API failure: %s", issue.number, exc)
+            output_view.update_status(issue.number, "deferred")
+            return 0
+        if report_path is None:
+            storage_write_failed = True
+            release_claim_on_exit = False
+        needs_human = recovery_run.recovery_state == "needs_human"
+        _record_interruption(
+            recovery_run.error_summary,
+            event=LifecycleEventType.BLOCKED if needs_human else LifecycleEventType.DEFERRED,
+        )
+        output_view.update_status(issue.number, "blocked" if needs_human else "deferred")
+        _logger.warning(
+            "Issue #%d %s; recovery report: %s",
+            issue.number,
+            "requires human action" if needs_human else "deferred for recovery",
+            report_path or "unavailable",
+        )
+        return 1 if needs_human else 0
 
     prd_activity_lease = PrdActivityLease(repo_path, lifecycle_prd_path, issue, selected_agent)
 
@@ -840,33 +844,8 @@ def run_issue_workflow(
     except (GitHubApiRateLimitError, GitHubApiUnavailableError, GitHubApiPermissionError) as exc:
         if _skip_issue_on_daemon_shutdown(issue.number, output_view):
             return 0
-        recovery_run, report_path = _record_recovery_failure(exc)
-        if recovery_run is None:
-            if isinstance(exc, GitHubApiPermissionError):
-                _logger.error(
-                    "Blocked Issue #%d on GitHub permission failure: %s", issue.number, exc
-                )
-                output_view.update_status(issue.number, "blocked")
-                return 1
-            _logger.warning("Deferred Issue #%d after GitHub API failure: %s", issue.number, exc)
-            output_view.update_status(issue.number, "deferred")
-            return 0
-        if report_path is None:
-            storage_write_failed = True
-            release_claim_on_exit = False
-        needs_human = recovery_run.recovery_state == "needs_human"
-        _record_interruption(
-            recovery_run.error_summary,
-            event=LifecycleEventType.BLOCKED if needs_human else LifecycleEventType.DEFERRED,
-        )
-        output_view.update_status(issue.number, "blocked" if needs_human else "deferred")
-        _logger.warning(
-            "Issue #%d %s; recovery report: %s",
-            issue.number,
-            "requires human action" if needs_human else "deferred for recovery",
-            report_path or "unavailable",
-        )
-        return 1 if needs_human else 0
+        claim_throttled = isinstance(exc, GitHubApiRateLimitError)
+        return _finish_api_failure(exc)
 
     except (
         ForbiddenBlockedError,
@@ -911,25 +890,6 @@ def run_issue_workflow(
         output_view.update_status(issue.number, "skipped")
         return 0
 
-    except ClaimLeaseLost as exc:
-        # 归属读取超时仍须停止交付，只保存本地等待，接续时重新仲裁。
-        cause = exc.__cause__
-        if (
-            publish_stage is PublishStage.DIRECT
-            and isinstance(cause, GitHubApiUnavailableError)
-            and cause.is_write is False
-        ):
-            release_claim_on_exit = False
-            recovery_run, _ = _record_recovery_failure(cause, local_only=True)
-            if recovery_run is not None and recovery_run.recovery_state == "waiting":
-                _record_interruption(recovery_run.error_summary, event=LifecycleEventType.DEFERRED)
-                output_view.update_status(issue.number, "deferred")
-                return 0
-        # 租约失效时标签归新持有者；只交班，不写失败评论或工作流标签，但本进程放弃交付不能返回成功 0。
-        _logger.warning("Issue #%d claim lease lost; abandoning delivery: %s", issue.number, exc)
-        output_view.update_status(issue.number, "failed")
-        return 1
-
     except BlockedWorktreeClaimedError as exc:
         _logger.info(
             "Issue #%d worktree already claimed by another runner, skipping: %s",
@@ -953,8 +913,26 @@ def run_issue_workflow(
     except Exception as exc:  # noqa: BLE001 - report queue failures and continue.
         if _skip_issue_on_daemon_shutdown(issue.number, output_view):
             return 0
-        if has_cause(exc, ClaimLeaseLost):
-            # 业务层把失权包进发布错误时，仍然只放弃交付，不写 agent/failed。
+        if lost := find_cause(exc, ClaimLeaseLost):
+            # 只认失权异常的直接原因，不能把已换人或人工接管误判为暂时读失败。
+            cause = lost.__cause__
+            heartbeat = active_coordination_heartbeat()
+            if (
+                cause is None
+                and heartbeat is not None
+                and heartbeat.lost_to_rate_limit(
+                    github_client=github_client, issue_number=issue.number
+                )
+                is True
+            ):
+                cause = GitHubApiRateLimitError("GitHub rate limit prevented lease renewal.")
+            if isinstance(cause, GitHubApiRateLimitError) or (
+                isinstance(cause, GitHubApiUnavailableError) and cause.is_write is False
+            ):
+                claim_unverified = True
+                claim_throttled = isinstance(cause, GitHubApiRateLimitError)
+                return _finish_api_failure(cause, local_only=True)
+            # 已失权时停止交付，禁止修改新持有者的标签和评论。
             _logger.warning(
                 "Issue #%d claim lease lost; abandoning delivery: %s", issue.number, exc
             )
@@ -973,12 +951,13 @@ def run_issue_workflow(
         if not claimed:
             _logger.error("Issue #%d 尚未认领，未修改工单：%s", issue.number, exc)
             return 1
-        _mark_issue_failed(
-            issue=issue,
-            config=config,
-            github_client=github_client,
-            exc=exc,
-        )
+        try:
+            _mark_issue_failed(issue=issue, config=config, github_client=github_client, exc=exc)
+        except GitHubApiRateLimitError as throttled:
+            _logger.warning("Issue #%d failure transition deferred after %s", issue.number, exc)
+            _record_recovery_failure(throttled, local_only=True)
+            output_view.update_status(issue.number, "deferred")
+            return 1
         _logger.error("Failed Issue #%d: %s", issue.number, exc)
         output_view.update_status(issue.number, "failed")
         record_lifecycle_terminal(
@@ -1012,7 +991,12 @@ def run_issue_workflow(
         prd_activity_lease.close()
         heartbeat = active_coordination_heartbeat()
         if heartbeat is not None and release_claim_on_exit and not storage_write_failed:
-            heartbeat.release_claim(github_client=github_client, issue_number=issue.number)
+            heartbeat.release_claim(
+                github_client=github_client,
+                issue_number=issue.number,
+                unverified=claim_unverified,
+                throttled=claim_throttled,
+            )
 
 
 def _is_transient_github_failure(exc: BaseException) -> bool:

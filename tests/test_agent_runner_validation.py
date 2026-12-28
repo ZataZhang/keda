@@ -177,6 +177,30 @@ def test_extract_items_normalizes_checked_state() -> None:
     assert all(item.startswith("- [ ] ") for item in items)
 
 
+def test_extract_items_ignores_markdown_links() -> None:
+    """Markdown attachment links are not validation checkboxes."""
+    text = "\n".join(
+        [
+            "### Realistic Validation",
+            "- [ ] rv-1: 保存新版本",
+            "- [x] rv-2: 校验能力限制",
+            "- [ ] rv-3: 核对控制回执",
+            "- [ ] rv-4: 保留冲突草稿",
+            "- [ ] rv-5: 区分停止原因",
+            "- [goal.png](https://example.com/goal.png)",
+            "- [goal.js](https://example.com/goal.js)",
+            "- [prototype.md](https://example.com/prototype.md)",
+        ]
+    )
+    assert extract_realistic_validation_items(text) == [
+        "- [ ] rv-1: 保存新版本",
+        "- [ ] rv-2: 校验能力限制",
+        "- [ ] rv-3: 核对控制回执",
+        "- [ ] rv-4: 保留冲突草稿",
+        "- [ ] rv-5: 区分停止原因",
+    ]
+
+
 def test_extract_items_from_oracle_block() -> None:
     """Structured YAML oracle block is parsed deterministically into items.
 
@@ -2578,7 +2602,7 @@ def test_ensure_validation_commands_pass_rejects_failing_command(
             command=("bash", "-lc", "demo run"),
             return_code=1,
             stdout="",
-            stderr="boom",
+            stderr="boom\n" + "x" * 13000 + "\nassert middle_rv_marker\n" + "y" * 13000,
         )
     }
     runner = FakeProcessRunner(responses=failing_responses)
@@ -2589,6 +2613,11 @@ def test_ensure_validation_commands_pass_rejects_failing_command(
             _legacy_config(),
             runner,
         )
+    from backend.core.use_cases.agent_runner_validation import ValidationCommandFailure
+
+    assert isinstance(exc_info.value, ValidationCommandFailure)
+    assert "middle_rv_marker" in exc_info.value.prompt_detail
+    assert "middle_rv_marker" not in str(exc_info.value)
     assert "re-ran" in str(exc_info.value)
     assert "demo run" in str(exc_info.value)
 

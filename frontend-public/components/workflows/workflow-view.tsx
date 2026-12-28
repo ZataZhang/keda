@@ -9,7 +9,7 @@ import { NativeSelect } from "@/components/ui/native-select"
 import { ConsoleToolbar } from "@/components/layout/console-page"
 import { WorkflowNodeDetail } from "@/components/agent-runner/workflow-node-detail"
 import { WorkflowExecutions } from "@/components/agent-runner/workflow-run-detail"
-import type { WorkflowDefinitionView, WorkflowCapabilityEntry, WorkflowRunDetail } from "@/lib/api/types"
+import type { WorkflowDefinitionEntry, WorkflowDefinitionView, WorkflowCapabilityEntry, WorkflowRunDetail } from "@/lib/api/types"
 import { WorkflowDiagram, transitionKey, type DiagramBranch, type Playback } from "./workflow-diagram"
 import { phases, readBranches, replaySteps } from "./replay-steps"
 import { useResource, flowKey, revisionLabel, stateName, workflowName } from "./workflow-data"
@@ -28,6 +28,9 @@ type ViewProps = {
   openFlow?: (key: string) => void
   detail?: WorkflowRunDetail
   repo: string
+  source?: WorkflowDefinitionEntry["source"]
+  onSaved?: (definition: WorkflowDefinitionView) => void
+  onChanged?: () => void
 }
 
 /** 只在实际结果与下一次激活均匹配定义时标记连线，重复激活按执行 ID 区分。 */
@@ -81,6 +84,9 @@ export function WorkflowView({
   initialExecution,
   focusCurrent,
   repo,
+  source,
+  onSaved,
+  onChanged,
 }: ViewProps) {
   const [position, setPosition] = useState<number | null>(null)
   const [contract, setContract] = useState("")
@@ -418,7 +424,7 @@ export function WorkflowView({
           />
         )}
         {!full && owner && current && !loading && (
-          <WorkflowExecutions runDetail={owner} selectedId={current.execution_id} />
+          <WorkflowExecutions runDetail={owner} selectedId={current.execution_id} onChanged={onChanged} />
         )}
       </section>
       <WorkflowNodeDetail
@@ -434,6 +440,8 @@ export function WorkflowView({
         }}
         onSelect={contract ? setContract : select}
         repoId={repo}
+        definitionSource={detail ? undefined : source}
+        onSaved={detail ? undefined : onSaved}
       />
     </>
   )

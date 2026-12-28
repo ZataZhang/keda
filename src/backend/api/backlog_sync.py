@@ -16,12 +16,16 @@ from __future__ import annotations
 import logging
 import threading
 from datetime import datetime
+from functools import partial
 from typing import cast
 
 from backend.api.monitor_sync import _read_monitor_settings
 from backend.api.routes.agent_runner import _list_enabled_repo_ids
 from backend.core.shared.interfaces.runner_console import IBacklogSnapshotStore
-from backend.core.use_cases.agent_runner_factory import create_console_store
+from backend.core.use_cases.agent_runner_factory import (
+    create_console_store,
+    create_github_api_budget,
+)
 from backend.core.use_cases.backlog_snapshots import (
     BacklogSnapshotView,
     build_backlog_task_key,
@@ -161,7 +165,10 @@ def get_backlog_scheduler() -> MonitorSyncScheduler:
         return _BACKLOG_SCHEDULER
     with _BACKLOG_SCHEDULER_LOCK:
         if _BACKLOG_SCHEDULER is None:
+            budget = create_github_api_budget()
             _BACKLOG_SCHEDULER = MonitorSyncScheduler(
+                polling_lock=partial(budget.polling_lock, "backlog"),
+                pause_remaining=budget.pause_remaining_seconds,
                 coordinator=get_backlog_sync_coordinator(),
                 settings_reader=_read_monitor_settings,
                 repo_id_provider=_list_enabled_repo_ids,

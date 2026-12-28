@@ -122,6 +122,12 @@ class ClaudeStreamRenderer:
 _STDERR_TAIL_MAX_LINES = 200
 
 
+def _is_stream_activity(text: str) -> bool:
+    """保留重连日志供诊断，但不让反复重连延长静默期限。"""
+    message = text.strip().removeprefix("[agent error] ").strip()
+    return bool(message) and not message.startswith("Reconnecting...")
+
+
 def run_filtered_claude_stream(
     command: Sequence[str],
     *,
@@ -206,6 +212,7 @@ def run_filtered_claude_stream(
 
     stderr_tail_lines: deque[str] = deque(maxlen=_STDERR_TAIL_MAX_LINES)
     stderr_tail_lock = threading.Lock()
+    capacity_reported = False
 
     def _stderr_tail_text() -> str:
         with stderr_tail_lock:
@@ -215,7 +222,8 @@ def run_filtered_claude_stream(
         if process.stderr is None:
             return
         for stderr_line in process.stderr:
-            watchdog.note_output()
+            if _is_stream_activity(stderr_line):
+                watchdog.note_output()
             with stderr_tail_lock:
                 stderr_tail_lines.append(stderr_line)
             if display_sink is not None:
@@ -243,7 +251,6 @@ def run_filtered_claude_stream(
     try:
         if process.stdout is not None:
             for output_line in process.stdout:
-                watchdog.note_output()
                 capture_usage_line(output_line)
                 if usage_collector is not None:
                     usage_collector.observe_line(output_line)
@@ -252,6 +259,13 @@ def run_filtered_claude_stream(
                     if line_renderer is not None
                     else renderer.render_line(output_line)
                 )
+                if _is_stream_activity(rendered_text or output_line):
+                    watchdog.note_output()
+                elif not capacity_reported and "at capacity" in rendered_text.lower():
+                    capacity_reported = True
+                    process_runner_module.logger.warning(
+                        "模型容量不足，等待执行器重连，静默计时继续。"
+                    )
                 if collect_stdout and rendered_text:
                     stdout_lines.append(rendered_text)
                 if rendered_text:
@@ -303,8 +317,7 @@ def run_filtered_claude_stream(
         process_runner_module._attach_stream_observations(exc, usage_collector)
         # 取消/超时走到这里时子进程可能已被回收，二次拆除必须按创建时刻读到的身份，
         # 不能再按 pid 取一次进程组（Issue #278）。
-        watchdog.terminate()
-        process.wait()
+        process_runner_module._terminate_watchdog_process(watchdog, process)
         raise
     finally:
         watchdog.stop()
@@ -450,8 +463,7 @@ def _run_pty_stream(
         watchdog.raise_if_timed_out(partial_stdout="".join(collected))
     except BaseException as exc:
         process_runner_module._attach_stream_observations(exc, usage_collector)
-        watchdog.terminate()
-        process.wait()
+        process_runner_module._terminate_watchdog_process(watchdog, process)
         raise
     finally:
         watchdog.stop()

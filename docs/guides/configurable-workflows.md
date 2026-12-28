@@ -6,6 +6,36 @@
 
 同一 Issue 的内置交付在中断接续时沿用原主运行、提交子图和节点实例。展开节点可以区分中断前的尝试和恢复后的尝试。若实现节点已明确失败，工单再次获准执行时会在原主运行追加返工入口，保留原失败记录。历史独立运行不会被合并。自定义工作流、独立发布恢复和监督仍按各自的恢复规则执行。
 
+## Agent 节点执行策略
+
+在节点的 `parameters.execution_policy` 中按需覆盖执行时限和同会话续接次数。字段逐个继承，优先级为节点、阶段、全局 Runner。以下节点单次最多运行 30 分钟，静默 10 分钟会提前超时，允许在原会话额外续接一次。两次调用还要共享 45 分钟的节点总预算。
+
+```json
+{
+  "id": "review",
+  "name": "审核补丁",
+  "kind": "agent",
+  "capability": "agent.lifecycle",
+  "budget_seconds": 2700,
+  "parameters": {
+    "role": "review",
+    "execution_policy": {
+      "timeout_seconds": 1800,
+      "inactivity_timeout_seconds": 600,
+      "timeout_resume_attempts": 1
+    }
+  }
+}
+```
+
+| 字段 | 取值与行为 |
+| --- | --- |
+| `timeout_seconds` | 正整数。每次进程启动前按节点和运行剩余时间取较小值。 |
+| `inactivity_timeout_seconds` | 非负整数，0 关闭。普通输出刷新静默计时，结构化流的 `Reconnecting...` 提示不会刷新。长时间无输出也可能是正常编译。 |
+| `timeout_resume_attempts` | 非负整数，0 关闭超时续接。执行器须支持续接并返回可用的会话 ID。换人和节点 `retry_budget` 分别计数。 |
+
+使用 `kc workflow capabilities --json` 查看支持策略的能力，包括实现、PR 前审核、独立验证、收尾、监督、修复和自定义 Agent 节点。普通命令仍使用 `tool.command` 自身的超时参数。Goal 支持单次时限，静默与续做由自身协议控制。规划、内容生成与多方辩论支持时限，不提供通用超时续接。保存时会拒绝不支持的正数配置、未知字段、布尔值、字符串和显式 null。省略字段即可继承。
+
 ## 仓库默认与工单覆盖
 
 仓库可在根目录 `.kedacode.toml` 中选默认流程：
@@ -53,7 +83,7 @@ GitHub 只读查询的瞬时超时保留原错误原因，并沿同一 `executio
 - 进入流程图可拖动画布、缩放或全屏查看。打开节点可查看参数、重试预算和上下游条件，也可进入 **Nodes** 查能力契约和引用它的其他工作流。节点能力来自当前注册表。
 - 在 **运行历史** 查看当前范围最近 100 条记录，按工作流、状态、仓库或 Issue 筛选。更早的运行可输入完整运行 ID 直接打开。任务详情中的“工作流记录”会带入仓库和 Issue。主运行回放显示子流程最近阶段、激活次数及已完成步骤，可进入子运行并返回。任务执行时间线按实际开始时间排列节点事件和调用，共用同一时间刻度。子图节点及其调用在名称列缩进显示。从时间线顶部点击「查看工作流」，交付和解阻交付回放默认展开已关联的提交、发布和监督子图，并定位到当前步骤。运行中的停滞诊断沿用被检查节点的运行、执行和尝试编号，单独展示诊断耗时。旧调用缺少节点身份时保留原记录，不按时间重叠推断归属。监督子流程通过父运行编号关联。旧记录按仓库、工单、分支和接手时的提交确认唯一 PR，将对应的监督审核、修复和复核接到同一条时间线上。监督保留自己的运行编号。新一轮交付开始后，后续监督不归入上一轮。无法确认归属时保留独立记录。
 - 回放使用运行启动时冻结的定义。回放控制栏支持拖动进度条和打开步骤列表。按左右方向键切换，Home 和 End 跳到首尾，空格每两秒播放一步或暂停，Esc 退出全屏。输入和弹窗操作期间保留控件原有快捷键。上一步、下一步和阶段选择按激活顺序跨提交、发布和监督子图回放。已展开为实际步骤的父容器不重复计数，同一节点的多次激活分别列出。节点详情只显示选中激活的尝试、耗时和调用，停滞诊断随所属节点展示。只有上一步结果和下一次激活都匹配时才高亮对应连线。可展开输入、输出与产物、检查点及实际调用配置。未记录的步骤不推断为失败。查看回放不会启动、重试或批准任务。
-- 如果能确认当前定义与运行属于同一仓库，或存在同名内置模板，可以查看节点和条件差异。切换仓库或版本不会改写历史。也可以从定义进入“版本对比”，分别选取同仓库同工作流的两次历史快照。编辑与执行仍使用下方 CLI。
+- 如果能确认当前定义与运行属于同一仓库，或存在同名内置模板，可以查看节点和条件差异。切换仓库或版本不会改写历史。也可以从定义进入“版本对比”，分别选取同仓库同工作流的两次历史快照。节点与连线结构编辑使用下方 CLI；仓库自定义 Agent 节点的 Goal 可在本页编辑。
 - **Nodes → 节点实例** 按当前工作流定义列出节点 ID、引用能力、重试和超时。多个实例可以引用同一能力，例如实现和修复都能使用生命周期 Agent。点击实例查看流程图，点击能力查看目录。这里的实例指流程中的定义位置，历史激活以回放里的冻结版本为准。
 - **Nodes → 运行分析** 可按执行阶段、节点能力或节点实例查看。阶段是调用发生时的业务步骤，能力是可复用的执行逻辑。普通 Runner 在已接入的步骤记录原生身份（`runner.lifecycle`），不会因此生成同名工作流。旧调用只在阶段可识别时展示候选关联，推断与未关联调用单列，不计入精确统计。
 - **统计范围** 分开统计工作流节点尝试和看板阶段调用。普通 `kc run` 和 daemon 的调用可能只出现在看板，工作流运行数为零时仍可展开阶段查看调用。看板按仓库筛选，只读取每个任务当前或最近一次有时间范围的运行，按任务和调用 ID 去重。成功率以正常退出次数除以正常退出、报错和超时的总次数，不代表交付成功率。工作流只按冻结定义关联能力。两组数据可能重叠，请勿相加。单价和用量不完整时，已知估价只覆盖可计价的样本。
@@ -245,9 +275,11 @@ kc workflow respond <run-id> --decision rework --feedback "字幕太快" --repo 
 kc workflow respond <run-id> --decision approved --repo .
 ```
 
+`kc workflow control` 的 cancel 动作先关闭续做，再向当前尝试绑定的持有者发送中断。回执为 unknown 时，工作流已经取消，但仍需核对在途写入。未绑定当前会话时只关闭续做，不会中断历史线程。
+
 `--max-nodes <N>` 只限制本次前台进程推进的节点调用数，N 必须为正数，不提高任何持久预算；在等待边界退出后可由新进程 `resume`。`workflow cancel` 是人工接管入口：它把选中的运行置为 `cancelled`，记录 `manual_takeover`，将仍在途的尝试标为未知，并阻止旧执行者提交。重复取消幂等；之后 `resume` 返回非零且不会新增查询、写入或后继。取消不是暂停，也不会恢复为自动运行。
 
-HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /api/v1/agent-runner/workflow-runs/{run_id}` 详情，以及 `POST /api/v1/agent-runner/workflow-runs/{run_id}/respond`（JSON: `{"decision":"rework","feedback":"..."}`）。Console 展示仍为只读，不提供审片表单。
+HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /api/v1/agent-runner/workflow-runs/{run_id}` 详情，以及 `POST /api/v1/agent-runner/workflow-runs/{run_id}/respond`（JSON: `{"decision":"rework","feedback":"..."}`）。Console 不提供审片表单；目标配置和会话控制使用下方专用入口，不复用人工响应接口。
 
 - 列表端点支持 `repo_id`、`workflow_id`、`state`、`standalone`、`limit` 查询参数：`standalone=true|false` 按是否绑定 Issue 过滤；`limit` 默认 100，合法区间 1–1000，超出返回 422；`state` 是自由字符串，取 `pending` / `running` / `waiting` / `needs_reconciliation` / `succeeded` / `failed` / `cancelled`，拼错时静默返回空列表。结果按 `created_at DESC, run_id DESC` 排序。
 - `respond` 返回 404 表示运行不存在，或其所属仓库未注册 / 未启用；返回 409 表示该运行当前没有等待中的 `wait.human_review` 节点、正由另一个本机进程推进，或等待节点状态已变化（需重新查询运行）。`decision` 只接受 `approved` / `rework`，多余字段会被拒绝。
@@ -273,6 +305,8 @@ HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /a
 ```bash
 kc workflow create secure-delivery --from delivery --repo . --json
 ```
+
+工作流节点可以复用已注册的能力。新节点不会自动获得安全批量接续权限。内置交付图按冻结的能力 ID 和节点类别读取 `WorkflowCapability.local_recovery`，由程序绑定处理器。策略必须明确排除源码修改、模型调用与远端写入。当前只有内置 `delivery.evidence` 的本地检查符合条件。自定义命令、Agent、未审计参数、旧配置和工作流版本变化均不能借同名节点取得授权。新增处理器时同步声明影响、检查输入和版本，并用改名、变更输入与重复确认测试核对边界。
 
 把安全评审插在实现和检查之间时，用 `workflow node insert` 一次保存节点和连线。默认模板的 `implement / success` 已连向 `check`。插入后检查仍引用 `implement` 的 `effective_agent`，不会改成评审者身份。
 
@@ -318,7 +352,7 @@ kc workflow resume --run <run-id> --repo . --json
 
 ## Console 查看
 
-生命周期设置页继续提供原有模型预设、阶段绑定、时限和回退编辑；新增的工作流结构与能力详情从同一 API 只读呈现。运行详情按 run ID 查询冻结 revision、节点执行、checkpoint 和每次尝试的有效配置。
+生命周期设置页继续提供原有模型预设、阶段绑定、时限和回退编辑；工作流结构与能力详情从同一 API 呈现。运行详情按 run ID 查询冻结 revision、节点执行、checkpoint 和每次尝试的有效配置。只有仓库自定义 Agent 节点开放 Goal 编辑，内置模板、系统流程与冻结运行始终只读。
 
 左侧栏的 **Nodes（节点中心）** 只读展示与 `kc workflow capabilities` 同源的能力目录。仓库选择决定工作流引用和运行记录的范围。表格和卡片共享搜索与 Agent、Tool、Wait 筛选，支持按能力 ID、工作流、节点名和恢复策略查找。点击工作流引用定位到图中的具体阶段。点击能力名称查看恢复说明、原始策略、各阶段声明的执行配置与重试预算，在「输入与输出」查看参数和契约。未声明超时不代表运行时没有限制。
 
@@ -329,3 +363,24 @@ kc workflow resume --run <run-id> --repo . --json
 内容节点按生成目标读取 `generated_content.issue_from_prompt`、`issue_from_prd`、`prd_from_issue` 或 `draft_pr` 的 Agent、模板、超时和回退设置。
 
 发布自定义 Draft PR 时，可把生成节点的 `pr_content` 绑定到 `runner.publish_pr` 的 `pr_content` 输入，以沿用生成的标题和正文。`runner.publish_pr` 是纯工具节点：它执行 Git 推送、锚点补全与幂等创建或复用 PR，不会调用内容生成 Agent。未传入上游内容时，它优先读取 `.kedacode/draft-pr-summary.md`；该摘要缺失或为空时沿用确定性回退正文。需要额外润色时，在发布节点前显式串联一个 `agent.lifecycle` 内容生成节点。
+
+### Console 目标配置与执行监控
+
+在 **Workflows → 工作流** 选择注册仓库和自定义流程，点击 Agent 节点即可编辑 Goal。执行方式包括单次、自动、仅原生和仅托管；单次保存不会携带旧 `goal` 字段。目标、预期产物和完成硬条件沿用完整定义校验，硬条件可增删并查看只读摘要。能力预览按当前仓库的实际执行器、profile、入口和 CLI 版本给出依据；未实测执行器、超出已验证版本或不支持的原生模式会显示具体限制并禁止保存。自动策略只预览候选，实际驱动以运行记录为准。
+
+保存入口为 `PATCH /api/v1/agent-runner/workflows/{workflow_id}/nodes/{node_id}`，载荷包含 `repo_id`、`expected_revision` 和完整 `node`。服务端再次校验注册仓库、内置只读边界、能力和 revision，未编辑的节点参数、输入与连线保持不变。冲突返回 409，并在 `current.definition` 携带最新定义；页面保留草稿、展示差异，只有用户明确选择后才采用最新 revision 重试。保存成功只影响新运行。能力预览入口为同路径下的 `goal-capabilities` GET，支持 `repo_id`、`strategy` 和可选未保存 `agent` 草稿。
+
+运行详情并列显示 Loop 分组轮数、节点激活次数和节点内 Goal 轮次，不把三种计数相加。Goal 区域显示实际驱动、选择依据、用量、线程分栏、缺口、停止原因及剩余轮次/token；旧运行缺字段时明确显示未记录，不从当前定义补造历史驱动。`needs_reconciliation` 显示待核对，不提供盲目重跑按钮。
+
+### Agent 会话控制
+
+运行中的精确激活可按实时会话能力请求暂停，确认暂停后可继续，活跃运行也可取消。请求期间按钮防重复，页面只显示“请求中”；收到回执后才分别显示已生效、已拒绝或结果未知，并独立重读运行。取消对话框的“返回”和 Escape 不发送请求。终态停止自动刷新，重新打开页面仍从服务端恢复。控制走 `POST /api/v1/agent-runner/workflow-runs/{run_id}/control`，不复用 `respond`。运行详情、控制响应和页面展开内容会递归脱敏可寻址会话 ID、凭据和完整命令；线程用量只显示来源、计量和数值，不显示 lane 中的会话标识。
+
+已确认暂停后，分叉请求等待回执、结果未知、成功或被拒绝都不会自动续跑父运行。成功分叉后，可用最新回执版本显式恢复父运行；分叉结果待核对或被拒绝时，不能据此恢复。
+
+先用 `kc workflow run-show RUN_ID --json` 核对执行、尝试和控制回执。只对目标尝试发送
+`kc workflow control RUN_ID --action pause --execution EXECUTION_ID --attempt ATTEMPT_ID --expected-state-version VERSION --request-id REQUEST_ID`。
+支持的动作包括 steer、pause、resume、interrupt、cancel 和 fork。用 `--message` 传递指导内容。
+相同请求重试沿用原请求 ID。遇到冲突或结果未知时先回读状态，禁止把请求自动转发到新一轮。
+
+托管会话在绑定线程之前也受进程取消探针保护。控制端点同时核对线程和端点凭据。只读分叉保留父节点暂停状态，需显式恢复。

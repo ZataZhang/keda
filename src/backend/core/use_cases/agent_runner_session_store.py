@@ -28,6 +28,7 @@ from backend.core.shared.models.repository_paths import (
     AGENT_SESSION_RECORD_DIRS,
     resolve_repository_state_path,
 )
+from backend.core.use_cases.workflow_agent_policy import agent_resume_limit
 
 _logger = logging.getLogger(__name__)
 
@@ -221,7 +222,11 @@ def _load_scoped_record(
 ) -> AgentSessionRecord | None:
     """按阶段读取记录；新阶段没有记录时兼容读取旧版 implementation 记录。"""
     record = load_agent_session_record(worktree_path, agent_name, phase=scope.phase)
-    if record is None and scope.phase not in (None, "implementation"):
+    if (
+        record is None
+        and scope.phase not in (None, "implementation")
+        and not scope.phase.startswith("workflow_")
+    ):
         record = load_agent_session_record(worktree_path, agent_name)
     if (
         record is not None
@@ -346,7 +351,7 @@ def resolve_resumable_session_id(
                 return None
         except (ValueError, TypeError):
             return None
-    timeout_resume_attempts = max(0, config.runner.timeout_resume_attempts)
+    timeout_resume_attempts = max(0, agent_resume_limit(config))
     if timeout_resume_attempts and record.timeout_resume_count >= timeout_resume_attempts:
         return None
     return record.session_id

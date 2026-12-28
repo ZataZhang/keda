@@ -27,6 +27,7 @@ from backend.core.use_cases.agent_runner_session_store import (
 )
 from backend.core.use_cases.delivery_continuation import interrupted_delivery
 from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+from backend.core.use_cases.issue_recovery import RecoveryPlanRuntime, build_recovery_plan
 from backend.core.use_cases.issue_workspace import bind_issue_workspace
 from backend.core.use_cases.run_agent_repositories_once import process_resumable_workflows
 from backend.core.use_cases.workflow_bound_steps import (
@@ -50,7 +51,9 @@ def setup_delivery(tmp_path, monkeypatch):
     history = SqliteConsoleStore(database)
     store = SqliteWorkflowRunStore(database)
     monkeypatch.setattr(factory, "create_console_store", lambda: history)
-    monkeypatch.setattr(factory, "create_workflow_run_store", lambda: store)
+    monkeypatch.setattr(
+        factory, "create_workflow_run_store", lambda: SqliteWorkflowRunStore(database)
+    )
     monkeypatch.setattr(handlers, "assert_run_gate", lambda *args, **kwargs: None)
     monkeypatch.setattr(handlers, "_find_worktree_path_for_issue", lambda *args: tmp_path)
     monkeypatch.setattr(handlers, "resolve_issue_branch", lambda *args, **kwargs: "issue-42")
@@ -169,6 +172,177 @@ def interrupt_commit(
         )
 
 
+def fail_evidence(request: AgentExecutionRequest) -> None:
+    """让真实持久阶段图只在取证节点失败，作为可控存储状态。"""
+
+    def passed(**kwargs):
+        return "passed"
+
+    def failed(**kwargs):
+        return "failed"
+
+    def submit():
+        stages = dict.fromkeys(
+            ("prepare", "implement", "check", "prd", "evidence", "commit", "verifier", "repair"),
+            passed,
+        )
+        stages["evidence"] = failed
+        run_bound_steps(
+            "commit",
+            stages,
+            request=request,
+            stage_inputs=(
+                lambda node: {
+                    "publish_stage": "normal",
+                    "recovery_attempt": 0,
+                    "max_recovery_attempts": 5,
+                }
+            ),
+        )
+
+    with pytest.raises(WorkflowOutcomeUnknownError):
+        run_bound_steps(
+            "delivery",
+            dict(
+                claim=passed,
+                prepare=passed,
+                reuse=passed,
+                implement=submit,
+                existing=passed,
+                publish=passed,
+            ),
+            request=DeliveryTarget(request.issue, request.worktree_path, request.repo_id),
+        )
+
+
+def test_failed_evidence_resumes_child_node_and_preserves_passed_check(delivery):
+    """已通过检查保持原激活，只重排取证和父级接续入口。"""
+    store, request = delivery
+    fail_evidence(request)
+
+    root = store.latest_issue_workflow("repo", 42)
+    continuation = interrupted_delivery(store, root)
+
+    assert continuation is not None
+    assert continuation.step.node_id == "evidence"
+    assert continuation.entry.node_id == "implement"
+    child_history = store.list_executions(continuation.child.run_id)
+    check = next(step for step in child_history if step.node_id == "check")
+    assert check.state == "succeeded"
+    assert continuation.expected_workspace_digest == check.inputs["worktree_digest"]
+
+    store.retry_failed_steps([continuation.entry, continuation.step])
+
+    assert store.get_run(root.run_id).state == "pending"
+    assert store.get_run(continuation.child.run_id).state == "pending"
+    assert store.list_executions(continuation.child.run_id)[-1].node_id == "evidence"
+    assert store.list_executions(continuation.child.run_id)[-1].state == "pending"
+    assert (
+        next(
+            step
+            for step in store.list_executions(continuation.child.run_id)
+            if step.node_id == "check"
+        ).state
+        == "succeeded"
+    )
+
+
+def test_failed_evidence_dispatches_only_evidence_then_independent_verifier(delivery, monkeypatch):
+    """真实交付入口续跑 evidence，跳过已通过 check，并保留后续 verifier。"""
+    store, request = delivery
+    fail_evidence(request)
+    calls = []
+    original_bind = loop.bind_commit_steps
+
+    def bind(resumed):
+        assert resumed.resume_step is not None
+        assert resumed.resume_step.node_id == "evidence"
+        stages, stage_inputs = original_bind(resumed)
+        for node_id in ("implement", "check", "prd", "evidence", "repair"):
+            stages[node_id] = lambda _node_id=node_id, **kwargs: calls.append(_node_id) or "passed"
+        stages["commit"] = lambda **kwargs: calls.append("commit") or "passed"
+        stages["verifier"] = lambda **kwargs: calls.append("verifier") or AgentCommitResult([], [])
+        return stages, stage_inputs
+
+    monkeypatch.setattr(loop, "bind_commit_steps", bind)
+    monkeypatch.setattr(
+        handlers,
+        "_publish_delivery",
+        lambda *args, **kwargs: calls.append("publish") or "passed",
+    )
+
+    assert dispatch(request) == "codex"
+
+    assert calls == ["evidence", "commit", "verifier", "publish"]
+    root = store.latest_issue_workflow("repo", 42)
+    child = store.get_run(store.workflow_children([root.run_id])[("repo", 42, root.run_id)][0])
+    assert child.state == "succeeded"
+    assert [
+        step.node_id for step in store.list_executions(child.run_id) if step.state == "succeeded"
+    ] == [
+        "prepare",
+        "implement",
+        "check",
+        "prd",
+        "evidence",
+        "commit",
+        "verifier",
+    ]
+
+
+def test_recovery_plan_reports_evidence_and_invalidates_changed_live_head(delivery):
+    """真实 SQLite 父子图计划定位取证；新提交使旧计划失效。"""
+    store, request = delivery
+    fail_evidence(request)
+    process_runner = request.process_runner
+    worktree_list = (
+        "git",
+        "-C",
+        str(request.worktree_path),
+        "worktree",
+        "list",
+        "--porcelain",
+    )
+    process_runner.responses[worktree_list] = CommandResult(
+        worktree_list,
+        0,
+        f"worktree {request.worktree_path}\nbranch refs/heads/issue-42\n",
+        "",
+    )
+    runtime = RecoveryPlanRuntime(request.worktree_path, process_runner, request.config)
+
+    plan = build_recovery_plan(store, "repo", 42, runtime)
+
+    assert plan["action"] == "resume_evidence"
+    assert plan["owner"] == "runner"
+    assert plan["trusted_progress"] == "evidence"
+    assert plan["current_commit"] == "a" * 40
+    assert [step["node_id"] for step in plan["history"]][-1] == "evidence"
+    original_plan_id = plan["plan_id"]
+
+    process_runner.responses[("git", "diff")] = CommandResult(
+        ("git", "diff"), 0, "changed check input", ""
+    )
+    changed_digest_plan = build_recovery_plan(store, "repo", 42, runtime)
+
+    assert changed_digest_plan["plan_id"] != original_plan_id
+    assert changed_digest_plan["action"] == "request_human"
+    assert changed_digest_plan["owner"] == "human"
+    assert "检查通过后工作树内容发生变化" in str(changed_digest_plan["reason"])
+
+    process_runner.responses.pop(("git", "diff"))
+    process_runner.responses[("git", "rev-parse", "HEAD")] = CommandResult(
+        ("git", "rev-parse", "HEAD"), 0, "b" * 40, ""
+    )
+    changed_plan = build_recovery_plan(store, "repo", 42, runtime)
+
+    assert changed_plan["plan_id"] != original_plan_id
+    assert changed_plan["action"] == "request_human"
+    assert changed_plan["owner"] == "human"
+    assert changed_plan["recorded_commit"] == "a" * 40
+    assert changed_plan["current_commit"] == "b" * 40
+
+
 def scan(request):
     return process_resumable_workflows(
         context=SimpleNamespace(
@@ -192,15 +366,34 @@ def dispatch(request):
     )
 
 
-@pytest.mark.parametrize("phase", ["implement", "check", "verifier"])
+@pytest.mark.parametrize("phase", ["implement", "check", "prd", "verifier"])
 def test_delivery_continues_same_activation(delivery, monkeypatch, phase):
     """保留父子图、节点和尝试历史；禁止从已完成的入口重新执行。"""
     store, request = delivery
+    if phase == "prd":
+        from dataclasses import replace
+
+        relative = "tasks/pending/claim.md"
+        published = "c" * 40
+        body = (
+            f"PRD path: `{relative}`\n"
+            f"<!-- kc:prd-publication version=1 state=published queue_ready=true branch=issue-42 commit={published} -->"
+        )
+        request.github_client.set_issue_body(42, body)
+        request = replace(request, issue=request.github_client.get_issue(42))
+        command = ("git", "show", f"{published}:{relative}")
+        request.process_runner.responses[command] = CommandResult(command, 0, "published PRD", "")
     interrupt_commit(request, phase)
     assert scan(request) == set()
     root = store.latest_issue_workflow("repo", 42)
     resume = interrupted_delivery(store, root)
     assert resume and resume.step.node_id == phase
+    if phase in {"check", "verifier"}:
+        plan = build_recovery_plan(store, "repo", 42)
+        assert plan["action"] == f"resume_{phase}"
+        assert plan["owner"] == "human" and not plan["safe"]
+        assert plan["history"][-1]["parent_run_id"] == root.run_id
+        assert plan["trusted_progress"] == phase
     before = store.list_executions(resume.child.run_id)
     calls = []
 
@@ -224,6 +417,9 @@ def test_delivery_continues_same_activation(delivery, monkeypatch, phase):
             stages, inputs = original(resumed)
             if phase == "implement":
                 assert resumed.resume_session_id == "resume-id"
+            if phase == "prd":
+                assert resumed.recovery_prd_baseline == "published PRD"
+                assert resumed.recovery_prd_source == f"{published}:{relative}"
 
             def complete(**kwargs):
                 calls.append(phase)
@@ -252,6 +448,21 @@ def test_delivery_continues_same_activation(delivery, monkeypatch, phase):
     assert store.list_executions(resume.child.run_id)[: len(before) - 1] == before[:-1]
 
 
+def test_changed_prd_workspace_stays_protected(delivery, monkeypatch):
+    """PRD 收尾改变检查现场时，不允许重复接手或跳过检查。"""
+    store, request = delivery
+    interrupt_commit(request, "prd")
+    assert not scan(request)
+    monkeypatch.setattr(
+        "backend.core.use_cases.delivery_continuation.worktree_change_fingerprint",
+        lambda *_: "changed",
+    )
+    with pytest.raises(WorkflowOutcomeUnknownError):
+        dispatch(request)
+    assert all(run.state == "needs_reconciliation" for run in store.list_runs())
+    assert not request.github_client.list_issue_comments(42)
+
+
 def test_changed_head_does_not_restart(delivery):
     """提交漂移时保留待核对节点，不产生新调用或认领。"""
     store, request = delivery
@@ -274,7 +485,17 @@ def test_unknown_commit_is_held(delivery):
     assert all(run.state == "needs_reconciliation" for run in store.list_runs())
 
 
-@pytest.mark.parametrize("legacy", [False, True])
+def _legacy_definition(graph, missing_fields):
+    import hashlib
+    import json
+
+    old = graph.model_dump(mode="json", exclude=missing_fields | {"revision"})
+    raw = json.dumps(old, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    old["revision"] = hashlib.sha256(raw.encode()).hexdigest()
+    return old
+
+
+@pytest.mark.parametrize("legacy", [set(), {"run_budget"}, {"loops"}, {"run_budget", "loops"}])
 def test_rework_keeps_failed_activation(delivery, legacy):
     """失败以后明确返工，在原运行追加激活并保留失败证据。"""
     from dataclasses import replace
@@ -295,15 +516,12 @@ def test_rework_keeps_failed_activation(delivery, legacy):
     previous = failed_delivery_for_rework(target)
     assert previous
     if legacy:
-        import hashlib
         import json
         import sqlite3
         from contextlib import closing
 
-        # 模拟升级前未写入 run_budget 的旧交付图，保留原始摘要与原失败节点。
-        old = previous.frozen_definition.model_dump(mode="json", exclude={"run_budget", "revision"})
-        raw = json.dumps(old, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        old["revision"] = hashlib.sha256(raw.encode()).hexdigest()
+        # 模拟升级前缺少预算或循环字段的旧交付图，保留原始摘要与原失败节点。
+        old = _legacy_definition(previous.frozen_definition, legacy)
         with closing(sqlite3.connect(request.worktree_path / "history.db")) as db, db:
             db.execute(
                 "UPDATE workflow_runs SET revision=?, frozen_definition_json=? WHERE run_id=?",
@@ -481,6 +699,7 @@ def test_unconfirmed_repair_checkpoint_stays_protected(delivery, monkeypatch, ch
         return steps
 
     monkeypatch.setattr(store, "list_executions", damaged_history)
+    monkeypatch.setattr(factory, "create_workflow_run_store", lambda: store)
     assert interrupted_delivery(store, root) is None
     assert scan(request) == {42}
     assert not request.github_client.list_issue_comments(42)
@@ -496,3 +715,23 @@ def test_changed_delivery_is_not_legacy_compatible():
     assert not matches_delivery_definition(graph, budgeted)
     assert not matches_delivery_definition(graph.model_copy(update={"revision": "unknown"}), graph)
     assert not matches_delivery_definition(graph.model_copy(update={"edges": ()}), graph)
+
+
+def test_legacy_digest_cannot_hide_active_loop():
+    """即使两份正文相同，也不允许用省略非空循环的摘要接续。"""
+    from backend.core.shared.models.workflow import WorkflowLoop, matches_delivery_definition
+    from backend.core.use_cases.workflow_bound_steps import builtin_delivery_definition
+
+    graph = builtin_delivery_definition()
+    loop = WorkflowLoop(
+        id="retry",
+        members=("implement", "publish"),
+        entry="implement",
+        check="publish",
+        rework_target="implement",
+        max_iterations=2,
+    )
+    changed = graph.model_copy(update={"loops": (loop,)})
+    old = _legacy_definition(changed, {"loops"})
+    frozen = changed.model_copy(update={"revision": old["revision"]})
+    assert not matches_delivery_definition(frozen, changed)

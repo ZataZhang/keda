@@ -21,9 +21,9 @@
 | 需求 | 优先级 | 前置编号 | 验收关注点 |
 | --- | --- | --- | --- |
 | [01 通用 Goal 模式与 Agent 能力选择](archive/P1-FEAT-20261221-172830-workflow-agent-goal.md) | P0 | 02、05 | 会话标识与驱动计数 |
-| [02 工作流完成检查节点](pending/P0-FEAT-20261221-180531-workflow-completion-check.md) | P0 | 可先做 | 基线、缺口和分支计数 |
-| [03 Agent 会话控制与人工接管](pending/P1-FEAT-20261221-180531-workflow-agent-session-control.md) | P1 | 01、05 | 控制对象与请求回执 |
-| [04 工作流 Loop 分组与有界返工](pending/P1-FEAT-20261221-180531-workflow-bounded-loop.md) | P1 | 02、05 | 分组轮数及交付次数 |
+| [02 工作流完成检查节点](archive/P0-FEAT-20261221-180531-workflow-completion-check.md) | P0 | 可先做 | 基线、缺口和分支计数 |
+| [03 Agent 会话控制与人工接管](archive/P1-FEAT-20261221-180531-workflow-agent-session-control.md) | P1 | 01、05 | 控制对象与请求回执 |
+| [04 工作流 Loop 分组与有界返工](archive/P1-FEAT-20261221-180531-workflow-bounded-loop.md) | P1 | 02、05 | 分组轮数及交付次数 |
 | [05 执行预算与安全恢复](archive/P0-FEAT-20261221-180531-workflow-goal-budget-recovery.md) | P0 | 可先做 | 外部操作数与预算高水位 |
 | [06 工作流目标配置与执行监控](pending/P1-FEAT-20261221-180531-workflow-goal-console.md) | P1 | 01、03、04 | 配置版本、实际驱动和控制状态 |
 

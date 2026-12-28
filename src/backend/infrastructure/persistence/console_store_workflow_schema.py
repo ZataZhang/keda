@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import sqlite3
+from pathlib import Path
 
 from backend.core.shared.models.workflow import (
     WorkflowNodeAttempt,
@@ -79,6 +80,29 @@ CREATE TABLE IF NOT EXISTS workflow_run_claims (
 )
 """
 
+CREATE_WORKFLOW_CONTROL_REQUESTS_SQL = """
+CREATE TABLE IF NOT EXISTS workflow_control_requests (
+    receipt_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    request_digest TEXT NOT NULL,
+    run_id TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
+    execution_id TEXT NOT NULL REFERENCES workflow_node_executions(execution_id) ON DELETE CASCADE,
+    attempt_id TEXT NOT NULL REFERENCES workflow_node_attempts(attempt_id) ON DELETE CASCADE,
+    action TEXT NOT NULL,
+    expected_state_version TEXT NOT NULL,
+    operator TEXT NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    message_sha256 TEXT,
+    message_length INTEGER,
+    delivery_count INTEGER NOT NULL,
+    child_thread_id TEXT,
+    requested_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (run_id, request_id)
+)
+"""
+
 
 def execution_from_row(row: sqlite3.Row) -> WorkflowNodeExecution:
     """把 SQLite 执行行转换为工作流节点激活模型。"""
@@ -143,6 +167,32 @@ def attempt_from_row(row: sqlite3.Row) -> WorkflowNodeAttempt:
     )
 
 
+def control_receipt_from_row(row: sqlite3.Row) -> object:
+    """把 SQLite 控制记录转换为不含原始指令的公开回执。"""
+    from backend.core.shared.models.workflow_control import WorkflowControlReceipt
+
+    return WorkflowControlReceipt(
+        receipt_id=row["receipt_id"],
+        state_version=row["receipt_id"],
+        request_id=row["request_id"],
+        request_digest=row["request_digest"],
+        run_id=row["run_id"],
+        execution_id=row["execution_id"],
+        attempt_id=row["attempt_id"],
+        action=row["action"],
+        expected_state_version=row["expected_state_version"],
+        operator=row["operator"],
+        status=row["status"],
+        detail=row["detail"],
+        message_sha256=row["message_sha256"],
+        message_length=row["message_length"],
+        delivery_count=row["delivery_count"],
+        child_thread_id=row["child_thread_id"],
+        requested_at=row["requested_at"],
+        updated_at=row["updated_at"],
+    )
+
+
 def workflow_owner_alive(row: sqlite3.Row) -> bool:
     """判断运行认领行指向的本机进程是否仍然存活。"""
     owner_host = row["owner_host"]
@@ -156,3 +206,42 @@ def workflow_owner_alive(row: sqlite3.Row) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def migrate_nullable_issue_number(db_path: Path) -> None:
+    """无损重建旧的 issue_number NOT NULL 运行表。"""
+    connection = sqlite3.connect(str(db_path), timeout=5, isolation_level=None)
+    try:
+        connection.execute("PRAGMA busy_timeout=5000")
+        connection.execute("PRAGMA foreign_keys=OFF")
+        existing_table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_runs'"
+        ).fetchone()
+        if existing_table is None:
+            return
+        issue_column = next(
+            (
+                column
+                for column in connection.execute("PRAGMA table_info(workflow_runs)")
+                if column[1] == "issue_number"
+            ),
+            None,
+        )
+        if issue_column is None or issue_column[3] == 0:
+            return
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(CREATE_WORKFLOW_RUNS_SQL.replace("workflow_runs", "workflow_runs_new"))
+        connection.execute(
+            "INSERT INTO workflow_runs_new SELECT run_id, repository_id, issue_number, "
+            "workflow_id, revision, definition_digest, frozen_definition_json, "
+            "trigger_inputs_json, invocation_overrides_json, state, created_at, updated_at, "
+            "current_commit FROM workflow_runs"
+        )
+        connection.execute("DROP TABLE workflow_runs")
+        connection.execute("ALTER TABLE workflow_runs_new RENAME TO workflow_runs")
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()

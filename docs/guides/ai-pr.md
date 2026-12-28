@@ -22,6 +22,8 @@
 
 ## 隔离工作区
 
+Runner 的工作树若发现来自主检出的 pnpm 链接，先核对 [依赖安装和恢复](agent-runner.md#worktree-中的前端依赖node_modules)。保留已有文件，在独立目录安装，避免在链接上运行会重建依赖的脚本。
+
 实现 PR 改动时，应在开始修改前创建独立 worktree。不要先在主 worktree 改完代码，再靠切换分支来隔离。
 在当前仓库里，优先从 Git primary worktree 创建：
 

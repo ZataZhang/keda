@@ -535,7 +535,8 @@ def _run_single_daemon_pass(
     def stop_after_one_pass(*_args, **_kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(daemon_module.time, "sleep", stop_after_one_pass)
+    # 仅拦截轮询边界，避免子进程等待时提前中断调度。
+    monkeypatch.setattr(daemon_module, "_sleep_until_next_poll", stop_after_one_pass)
 
     with pytest.raises(KeyboardInterrupt):
         run_agent_daemon(

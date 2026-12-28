@@ -7,7 +7,11 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 from backend.core.shared.interfaces.workflow import IWorkflowRunStore
-from backend.core.shared.models.workflow import WorkflowNodeAttempt, WorkflowRun
+from backend.core.shared.models.workflow import (
+    WorkflowNodeAttempt,
+    WorkflowNodeExecution,
+    WorkflowRun,
+)
 from backend.core.use_cases.agent_invocation_tracing import (
     InvocationTimelineRow,
     bound_invocation_trace_context,
@@ -16,8 +20,55 @@ from backend.core.use_cases.agent_invocation_tracing import (
     resolve_invocation_store,
 )
 from backend.core.use_cases.invocation_node import InvocationNode, workflow_node
+from backend.core.use_cases.workflow_agent_policy import bind_agent_budget
+from backend.core.use_cases.workflow_budget import effective_workflow_deadline
 
 _logger = logging.getLogger(__name__)
+
+SENSITIVE_WORKFLOW_KEYS = frozenset(
+    {
+        "session_id",
+        "child_thread_id",
+        "thread_id",
+        "command",
+        "argv",
+        "prompt",
+        "prompt_text",
+        "env",
+        "environment",
+        "credentials",
+        "authorization",
+        "api_key",
+        "token",
+    }
+)
+
+
+def redact_workflow_value(value: object, parent_key: str = "") -> object:
+    """递归脱敏运行详情中的会话身份和完整命令。
+
+    Args:
+        value: 从运行记录读取的嵌套 JSON 值。
+        parent_key: 当前对象的父字段名，用于隐藏 usage lane 中的会话标识。
+
+    Returns:
+        保留状态、计量和错误摘要的脱敏副本。
+    """
+    if isinstance(value, str) and "[agent tool] command" in value:
+        return "[已脱敏：包含命令记录]"
+    if isinstance(value, list):
+        return [redact_workflow_value(child, parent_key) for child in value]
+    if isinstance(value, dict):
+        redacted: dict[str, object] = {}
+        for index, (key, child) in enumerate(value.items()):
+            if key in SENSITIVE_WORKFLOW_KEYS:
+                redacted[key] = "[已脱敏]"
+            elif parent_key == "lanes":
+                redacted[f"线程 {index + 1}"] = redact_workflow_value(child, key)
+            else:
+                redacted[key] = redact_workflow_value(child, key)
+        return redacted
+    return value
 
 
 def _ledger_id(run: WorkflowRun) -> str:
@@ -60,14 +111,14 @@ def trace_workflow_run(run: WorkflowRun, store: object | None) -> Iterator[None]
 
 
 @contextmanager
-def trace_workflow_attempt(
+def workflow_attempt_scope(
     run: WorkflowRun,
     attempt: WorkflowNodeAttempt,
-    node_id: str,
+    execution: WorkflowNodeExecution,
     store: object | None,
 ) -> Iterator[None]:
-    """绑定一次激活尝试的真实身份，允许同一次尝试产生零到多条调用。"""
-    node = next(node for node in run.frozen_definition.nodes if node.id == node_id)
+    """为同一次尝试里的所有调用绑定节点身份和不可后延的执行预算。"""
+    node = next(node for node in run.frozen_definition.nodes if node.id == execution.node_id)
     identity = InvocationNode(
         source="workflow",
         workflow_id=run.workflow_id,
@@ -77,7 +128,12 @@ def trace_workflow_attempt(
         execution_id=attempt.execution_id,
         attempt_id=attempt.attempt_id,
     )
-    with workflow_node(identity), trace_workflow_run(run, store):
+    deadline = effective_workflow_deadline(node, execution, workflow_run=run)
+    with (
+        bind_agent_budget(node, execution.execution_id, deadline),
+        workflow_node(identity),
+        trace_workflow_run(run, store),
+    ):
         yield
 
 
