@@ -404,8 +404,8 @@ BUILTIN_AGENT_SPECS: dict[str, AgentSpec] = {
             AgentGoalCapability(
                 driver="managed",
                 status="verified",
-                versions=("0.179.0",),
-                evidence="2026-12-23 真实 exec resume 同会话补件、身份与增量用量核对",
+                versions=("0.179.0", "0.180.0"),
+                evidence="2026-12-23 0.179.0；2026-12-25 0.180.0 真实 exec resume、会话控制与只读分叉核对",
             ),
         ),
         capacity_rules=AgentCapacityRules(

@@ -424,6 +424,41 @@ _register_workflow_command(
 _register_workflow_command(
     WorkflowCliCommandSpec(
         command_group=workflow_app,
+        subcommand="control",
+        cli_name="workflow control",
+        workflow_action="control",
+        description="Apply an idempotent control action to an active Agent execution.",
+        parameters=(
+            _workflow_argument("run_id", "Persisted workflow run ID."),
+            _workflow_option(
+                "action", "--action", "steer, pause, resume, interrupt, cancel, or fork."
+            ),
+            _workflow_option("execution_id", "--execution", "Target node execution ID."),
+            _workflow_option("attempt_id", "--attempt", "Target attempt ID."),
+            _workflow_option(
+                "expected_state_version",
+                "--expected-state-version",
+                "State version read from run-show.",
+            ),
+            _workflow_option("request_id", "--request-id", "Stable idempotency request ID."),
+            Parameter(
+                "operator",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default="local",
+                annotation=Annotated[str, typer.Option("--operator")],
+            ),
+            Parameter(
+                "message",
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=None,
+                annotation=Annotated[str | None, typer.Option("--message")],
+            ),
+        ),
+    )
+)
+_register_workflow_command(
+    WorkflowCliCommandSpec(
+        command_group=workflow_app,
         subcommand="resume",
         cli_name="workflow resume",
         workflow_action="resume",

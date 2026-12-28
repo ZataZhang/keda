@@ -12,7 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from backend.core.shared.interfaces.agent_runner import GitHubApiPermissionError
+from backend.core.shared.interfaces.agent_runner import (
+    GitHubApiPermissionError,
+    GitHubApiRateLimitError,
+)
 from backend.core.shared.models.agent_runner import (
     AgentFallbackCandidate,
     AppConfig,
@@ -74,6 +77,24 @@ def _make_ready_issue(number: int, title: str, body: str, labels: tuple[str, ...
 
 def _make_blocked_issue(number: int) -> IssueSummary:
     return _make_ready_issue(number, f"Issue #{number}", "", ("agent/blocked",))
+
+
+def test_rate_limited_failure_transition_stops_before_comments(monkeypatch) -> None:
+    """失败标签限流时向恢复层报告，避免继续写评论。"""
+    client = FakeGitHubClient()
+
+    def throttle(*args, **kwargs):
+        raise GitHubApiRateLimitError("rate limited")
+
+    monkeypatch.setattr(client, "edit_issue_labels", throttle)
+    with pytest.raises(GitHubApiRateLimitError):
+        _mark_issue_failed(
+            issue=_make_ready_issue(53, "Issue #53", "", ("agent/running",)),
+            config=AppConfig(),
+            github_client=client,
+            exc=RuntimeError("verification failed"),
+        )
+    assert not any(call["method"] == "comment_issue" for call in client.calls)
 
 
 def test_mark_issue_failed_comment_includes_recovery_guidance() -> None:
@@ -251,6 +272,33 @@ def test_run_once_dry_run_continues_after_dependency_blocked_ready_issue(
     assert ready_query_limits == [_READY_DISCOVERY_LIMIT]
     assert "Issue #5 blocked by dependencies" in caplog.text
     assert "would process Issue #4 (ready)" in caplog.text
+
+
+def test_waiting_queue_allows_daemon_backoff() -> None:
+    """全是上游未满足的任务时，不应持续按忙碌间隔轮询。"""
+    from backend.core.shared.models.pass_activity import PassActivity
+
+    github = FakeGitHubClient()
+    github.list_ready_issues = lambda ready_label, limit: [
+        _make_ready_issue(
+            5, "等待", '<!-- kc:depends-on #3 mode="stack" -->', ("agent/ready", "agent/waiting")
+        )
+    ]
+    activity = PassActivity()
+    assert (
+        run_once(
+            repo_path=Path("."),
+            config=AppConfig(),
+            dry_run=True,
+            agent="auto",
+            max_issues=1,
+            github_client=github,
+            process_runner=FakeProcessRunner(),
+            pass_activity=activity,
+        )
+        == 0
+    )
+    assert activity.ready_found == 0
 
 
 def test_run_once_dry_run_stack_waiting_does_not_consume_quota(

@@ -206,10 +206,11 @@ def _implement_in_owned_worktree(
 
     if request.resume_step:
         # 第一次续跑只能交给原执行器；诊断或回退不能在同一次接续里隐式新建提交子图。
+        from backend.core.use_cases.agent_runner_prd_claim import with_claim_prd_snapshot
         from backend.core.use_cases.run_agent_execution_loop import run_commit_workflow
 
         resumed = replace(request, resume_session_id=request.latest_implementation_session())
-        return run_commit_workflow(resumed), request.selected_agent
+        return run_commit_workflow(with_claim_prd_snapshot(resumed)), request.selected_agent
 
     used = run_issue_with_agent_fallback(
         issue=selection_issue,
@@ -575,10 +576,14 @@ def run_delivery_graph(
     # 痕迹之前停下。后续候选只接手实现阶段。
     assert_run_gate(config)
 
-    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+    from backend.core.use_cases.agent_runner_factory import (
+        create_workflow_run_store,
+        load_delivery_steps,
+    )
     from backend.core.use_cases.delivery_continuation import interrupted_delivery
     from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
 
+    commit_definition = load_delivery_steps("commit")
     store = create_workflow_run_store()
     previous = store.latest_issue_workflow(repo_id, issue.number) if repo_id else None
     continuation = interrupted_delivery(store, previous) if previous else None
@@ -758,7 +763,7 @@ def run_delivery_graph(
             publish_stage=publish_stage,
             repo_id=repo_id,
             resume_step=continuation.step if continuation else None,
-            interruptions=continuation.interruptions if continuation else 0,
+            commit_definition=commit_definition,
             github_client=github_client,
         )
 
@@ -927,6 +932,7 @@ def run_delivery_graph(
                 if previous and previous.state == "failed"
                 else None,
                 continuation=continuation,
+                continuation_store=store if continuation else None,
                 reconnect=reconnect if continuation else None,
             ),
         )

@@ -15,14 +15,17 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, Sequence
+from typing import Protocol, Sequence
 from urllib.parse import quote
 
 from backend.core.shared.interfaces.agent_runner import (
@@ -46,9 +49,7 @@ from backend.infrastructure.github_operation_recovery import (
     post_comment_with_recovery,
     send_github_write_command,
 )
-
-if TYPE_CHECKING:
-    pass
+from backend.infrastructure.process_runner import SubprocessRunner
 
 _logger = logging.getLogger(__name__)
 _DIRECT_PR_ROUND_MARKER_PATTERN = re.compile(r"<!-- kc:direct-pr-round (\{.*?\}) -->")
@@ -747,6 +748,59 @@ def list_issue_comment_records(
     return comment_records
 
 
+_COMMENT_IDENTITY_LOCK = threading.Lock()
+_COMMENT_IDENTITY: tuple[tuple[Path, int, int], float, str] | None = None
+
+
+def _comment_identity_key() -> tuple[Path, int, int] | None:
+    """仅缓存标准 gh 配置下的账号，环境令牌及不可识别配置每次重查。"""
+    if any(
+        os.environ.get(name)
+        for name in (
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_HOST",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        )
+    ):
+        return None
+    config = os.environ.get("GH_CONFIG_DIR")
+    if not config and os.name == "nt":
+        return None
+    root = (
+        Path(config)
+        if config
+        else Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "gh"
+    )
+    path = root / "hosts.yml"
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return path.resolve(), info.st_ino, info.st_mtime_ns
+
+
+def _comment_login(client: _ClientProtocol) -> str:
+    """合并同一登录环境的并发身份查询，其他作者仍逐轮检查仓库权限。"""
+    global _COMMENT_IDENTITY
+    standard_runner = type(getattr(client, "_runner", None)) is SubprocessRunner
+    key = _comment_identity_key() if standard_runner else None
+    with _COMMENT_IDENTITY_LOCK if key else nullcontext():
+        if key:
+            key = _comment_identity_key()
+        cached = _COMMENT_IDENTITY
+        if key and cached and cached[0] == key and cached[1] > time.monotonic():
+            return cached[2]
+        result = client._run_with_retry(["gh", "api", "user"], cwd=client.repo_path)
+        login = json.loads(result.stdout or "{}").get("login")
+        if not isinstance(login, str) or not login.strip():
+            raise RuntimeError("Cannot establish the authenticated GitHub user.")
+        if key and key == _comment_identity_key():
+            _COMMENT_IDENTITY = key, time.monotonic() + 60, login
+        return login
+
+
 def _list_issue_comment_payloads(
     client: _ClientProtocol,
     issue_number: int,
@@ -792,12 +846,6 @@ def _list_issue_comment_payloads(
         for raw_comment in raw_page
     ]
     current_login: str | None = None
-    if trusted_only:
-        user_result = client._run_with_retry(["gh", "api", "user"], cwd=client.repo_path)
-        raw_user = json.loads(user_result.stdout or "{}")
-        current_login = str(raw_user.get("login", "")) or None
-        if current_login is None:
-            raise RuntimeError("Cannot establish the authenticated GitHub user.")
     author_permissions: dict[str, bool] = {}
     selected_comments: list[dict[str, object]] = []
     for raw_comment in comments:
@@ -816,6 +864,8 @@ def _list_issue_comment_payloads(
         if trusted_only:
             if not isinstance(raw_comment, dict):
                 raise RuntimeError("Trusted comment query has malformed comment metadata.")
+            if current_login is None:
+                current_login = _comment_login(client)
             if not _is_trusted_comment_author(
                 client,
                 raw_comment,

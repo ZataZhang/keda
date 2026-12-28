@@ -490,7 +490,9 @@ def test_execute_repair_retries_with_captured_results_after_commit_verification_
 ) -> None:
     """提交代理里捕获的验证失败走同一重试路径：捕获结果进恢复提示词，第二轮成功才 push。"""
     worktree_path = _repair_worktree(tmp_path)
-    failing_result = _failing_result("assert in repaired coverage test")
+    failing_result = _failing_result(
+        "x" * 13000 + "\nassert in repaired coverage test\n" + "y" * 13000
+    )
     passing_result = _passing_result()
     fake_runner = FakeProcessRunner()
     record = _install_repair_doubles(

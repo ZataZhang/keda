@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Sequence, cast
+from collections.abc import Sequence
+from functools import partial
+from typing import cast
 
 from backend.api.routes.agent_runner import (
     _list_enabled_repo_ids,
@@ -24,6 +26,7 @@ from backend.core.shared.interfaces.runner_console import (
 )
 from backend.core.use_cases.agent_runner_factory import (
     create_console_store,
+    create_github_api_budget,
     load_fresh_agent_runner_settings,
 )
 from backend.core.use_cases.monitor_active_poll import build_active_etag_poll_runner
@@ -69,7 +72,10 @@ def get_monitor_scheduler() -> MonitorSyncScheduler:
         return _SCHEDULER
     with _SCHEDULER_LOCK:
         if _SCHEDULER is None:
+            budget = create_github_api_budget()
             _SCHEDULER = MonitorSyncScheduler(
+                polling_lock=partial(budget.polling_lock, "monitor"),
+                pause_remaining=budget.pause_remaining_seconds,
                 coordinator=get_monitor_sync_coordinator(),
                 settings_reader=_read_monitor_settings,
                 repo_id_provider=_list_monitored_repo_ids,

@@ -368,7 +368,8 @@ jobs:
         timeout-minutes: 12
         run: |
           set -o pipefail
-          uv run pytest tests/ -v --no-testmon \
+          # 与大批量增量测试使用相同的文件调度，保留完整用例和单测超时。
+          uv run --no-sync --with pytest-xdist==3.8.0 python -m pytest -n 4 --dist=loadfile tests/ -v --no-testmon \
             -m "not slow and not real_api and not redis" \
             --junit-xml="$RUNNER_TEMP/ci-tests.xml" \
             --durations=25 --timeout=120 2>&1 | tee /tmp/pytest.log

@@ -25,13 +25,17 @@ from backend.core.use_cases.workflow_budget import (
     record_goal_turn,
     remaining_goal_budget,
 )
+from backend.core.use_cases.workflow_completion import validate_goal_completion_checks
+from backend.core.shared.models.workflow_control import (
+    WorkflowControlOutcome,
+    WorkflowControlRegistration,
+)
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
     WorkflowOutcomeUnknownError,
 )
 from backend.engines.agent_runner.workflow_agent_prompt import build_workflow_agent_prompt
-from backend.core.use_cases.workflow_completion import validate_goal_completion_checks
 from backend.engines.agent_runner.workflow_completion_capabilities import (
     CompletionEvaluationRequest,
     run_goal_completion,
@@ -44,6 +48,38 @@ from backend.infrastructure import codex_goal
 from backend.infrastructure.agent_stream_usage import StreamUsageCollector
 
 _VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
+
+
+@dataclass(frozen=True)
+class GoalCapabilityRequest:
+    """一次 Goal 驱动预览所需的实际配置和只读进程边界。"""
+
+    effective: dict[str, object]
+    config: AppConfig
+    repository_root: Path
+    process_runner: IProcessRunner
+    requested_strategy: str
+    candidate_drivers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class GoalCapabilitySelection:
+    """同一套保存预览与执行前选择共用的能力结论。"""
+
+    requested_strategy: str
+    driver: str | None
+    capabilities: dict[str, dict[str, object]]
+    selection_reason: str
+
+    def as_dict(self) -> dict[str, object]:
+        """返回 Console 可展示且不含凭据的能力预览。"""
+        return {
+            "requested_strategy": self.requested_strategy,
+            "driver": self.driver,
+            "can_save": self.driver is not None,
+            "selection_reason": self.selection_reason,
+            "capabilities": self.capabilities,
+        }
 
 
 @dataclass(frozen=True)
@@ -86,49 +122,25 @@ class GoalInvocation:
             candidate_drivers = (
                 ("native", "managed") if requested_strategy == "auto" else (requested_strategy,)
             )
-        candidate_spec = replace(
-            spec,
-            goal_capabilities=tuple(
-                capability
-                for capability in spec.goal_capabilities
-                if capability.driver in candidate_drivers
-            ),
-        )
-        capabilities = _capability_snapshot(
-            effective,
-            candidate_spec,
-            context.repository_root,
-            getattr(runtime, "process_runner"),
-        )
-        selected_driver = next(
-            (
-                driver
-                for driver in candidate_drivers
-                if capabilities[driver]["status"] == "verified"
-            ),
-            None,
-        )
-        if selected_driver is None:
-            capability_reasons = "；".join(
-                f"{driver}={capabilities[driver]['status']}: {capabilities[driver]['reason']}"
-                for driver in candidate_drivers
+        selection = select_goal_driver(
+            GoalCapabilityRequest(
+                effective=effective,
+                config=config,
+                repository_root=context.repository_root,
+                process_runner=getattr(runtime, "process_runner"),
+                requested_strategy=requested_strategy,
+                candidate_drivers=candidate_drivers,
             )
-            raise ValueError(
-                f"Goal 策略 {requested_strategy} 没有已验证驱动，Agent 调用次数为零。"
-                f"缺失能力：{capability_reasons}。"
-            )
-        selected_snapshot = capabilities[selected_driver]
-        selection_reason = (
-            f"agent={agent_name}，strategy={requested_strategy}，"
-            f"version={selected_snapshot['actual_version']}，driver={selected_driver}，"
-            f"依据={selected_snapshot['evidence']}"
         )
+        if selection.driver is None:
+            raise ValueError(selection.selection_reason)
+        capabilities = selection.capabilities
+        selected_driver = selection.driver
+        selection_reason = selection.selection_reason
         # 仅复用首次选择的说明，实际续传仍须通过上面的入口、身份与版本检查。
         original_reason = checkpoint.get("goal_selection_reason")
         if resuming and isinstance(original_reason, str) and original_reason:
             selection_reason = original_reason
-        elif requested_strategy == "auto" and selected_driver == "managed" and not resuming:
-            selection_reason += f"；未选 native：{capabilities['native']['reason']}"
         invocation = cls(
             goal=cls.goal_from_context(context),
             effective=effective,
@@ -264,6 +276,66 @@ def _capability_snapshot(
                     snapshot.update(_managed_templates(effective, spec))
         snapshots[driver] = snapshot
     return snapshots
+
+
+def select_goal_driver(request: GoalCapabilityRequest) -> GoalCapabilitySelection:
+    """按请求策略选择已验证驱动，保存预览与真实执行共用同一判定。
+
+    Args:
+        request: 实际 Agent 配置、版本读取边界和候选驱动。
+
+    Returns:
+        包含逐项限制、唯一驱动和人读依据的选择结果。
+
+    """
+    agent_name = str(request.effective["agent"])
+    spec = request.config.agents[agent_name]
+    candidate_spec = replace(
+        spec,
+        goal_capabilities=tuple(
+            capability
+            for capability in spec.goal_capabilities
+            if capability.driver in request.candidate_drivers
+        ),
+    )
+    capabilities = _capability_snapshot(
+        request.effective,
+        candidate_spec,
+        request.repository_root,
+        request.process_runner,
+    )
+    selected_driver = next(
+        (
+            driver
+            for driver in request.candidate_drivers
+            if capabilities[driver]["status"] == "verified"
+        ),
+        None,
+    )
+    if selected_driver is None:
+        capability_reasons = "；".join(
+            f"{driver}={capabilities[driver]['status']}: {capabilities[driver]['reason']}"
+            for driver in request.candidate_drivers
+        )
+        selection_reason = (
+            f"Goal 策略 {request.requested_strategy} 没有已验证驱动，Agent 调用次数为零。"
+            f"缺失能力：{capability_reasons}。"
+        )
+    else:
+        selected_snapshot = capabilities[selected_driver]
+        selection_reason = (
+            f"agent={agent_name}，strategy={request.requested_strategy}，"
+            f"version={selected_snapshot['actual_version']}，driver={selected_driver}，"
+            f"依据={selected_snapshot['evidence']}"
+        )
+    if request.requested_strategy == "auto" and selected_driver == "managed":
+        selection_reason += f"；未选 native：{capabilities['native']['reason']}"
+    return GoalCapabilitySelection(
+        requested_strategy=request.requested_strategy,
+        driver=selected_driver,
+        capabilities=capabilities,
+        selection_reason=selection_reason,
+    )
 
 
 def _goal_shape_error(effective: dict[str, object], spec: AgentSpec, driver: str) -> str | None:
@@ -508,4 +580,127 @@ def run_workflow_goal(
     )
 
 
-__all__ = ["GoalInvocation", "run_workflow_goal"]
+class WorkflowGoalControlAdapter:
+    """把已登记的 Goal 控制请求投递到同一会话的 Codex 协议。"""
+
+    _CONTROL_VERSION = "0.180.0"
+
+    def __init__(self, runtime: object) -> None:
+        """保存实际仓库、执行器配置与进程端口。"""
+        self._runtime = runtime
+
+    def capability(self, registration: WorkflowControlRegistration) -> dict[str, str]:
+        """只在精确版本、标准 run 配置和会话身份都可核对时开放动作。"""
+        agent_name = str(registration.effective_agent_config.get("agent", ""))
+        spec = self._runtime.config.agents.get(agent_name)
+        action = registration.receipt.action.value
+        mode_by_action = {
+            "steer": "native-active-turn",
+            "pause": "managed-turn-interrupt",
+            "resume": "managed-checkpoint",
+            "interrupt": "native-active-turn",
+            "cancel": "native-active-turn",
+            "fork": "native-read-only-fork",
+        }
+        mode = mode_by_action.get(action, "local")
+        if agent_name != "codex" or spec is None or registration.session_id is None:
+            return {
+                "status": "unsupported",
+                "mode": mode,
+                "reason": "当前执行器没有已验证的可寻址 Codex 会话。",
+            }
+        actual_version = _read_cli_version(
+            spec.bin, self._runtime.repository_root, self._runtime.process_runner
+        )
+        managed_capability = next(
+            (capability for capability in spec.goal_capabilities if capability.driver == "managed"),
+            None,
+        )
+        if (
+            actual_version != self._CONTROL_VERSION
+            or managed_capability is None
+            or managed_capability.status != "verified"
+            or actual_version not in managed_capability.versions
+            or spec.profiles.get(AGENT_PROFILE_RUN)
+            != BUILTIN_AGENT_SPECS["codex"].profiles[AGENT_PROFILE_RUN]
+        ):
+            return {
+                "status": "unsupported",
+                "mode": mode,
+                "reason": f"Codex {actual_version or '未知版本'} 及当前配置未通过会话控制核验。",
+            }
+        return {
+            "status": "verified",
+            "mode": mode,
+            "reason": f"Codex {actual_version} 协议能力已核验。",
+        }
+
+    def dispatch(self, registration: WorkflowControlRegistration) -> WorkflowControlOutcome:
+        """通过独立控制进程读写同一线程，失败时保留 unknown 而非假成功。"""
+        request = {
+            "control": {
+                "action": registration.receipt.action.value,
+                "bin": self._runtime.config.agents[
+                    str(registration.effective_agent_config["agent"])
+                ].bin,
+                "thread_id": registration.session_id,
+                "message": registration.message,
+                "request_id": registration.receipt.request_id,
+            }
+        }
+        action = registration.receipt.action.value
+        if action == "cancel":
+            request["control"]["action"] = "interrupt"
+        if action in {"steer", "pause", "interrupt", "cancel"}:
+            report = codex_goal.send_codex_control_to_owner(
+                self._runtime.repository_root
+                / ".kedacode"
+                / "workflow-control"
+                / f"{registration.receipt.execution_id}.json",
+                request["control"],
+            )
+        else:
+            try:
+                process_result = self._runtime.process_runner.run(
+                    [sys.executable, "-I", "-X", "utf8", str(Path(codex_goal.__file__).resolve())],
+                    cwd=self._runtime.repository_root,
+                    input_text=json.dumps(request, ensure_ascii=False),
+                    check=False,
+                    timeout=40,
+                    capture_output=True,
+                    label=f"Codex control · {registration.receipt.receipt_id}",
+                )
+            except Exception as exc:  # noqa: BLE001 - 进程边界没有可信回执。
+                return WorkflowControlOutcome(
+                    status="unknown", detail=f"控制进程未返回（{type(exc).__name__}）。"
+                )
+            try:
+                report = json.loads(process_result.stdout)
+            except (TypeError, json.JSONDecodeError):
+                report = {}
+            if process_result.return_code != 0 or not isinstance(report, dict):
+                return WorkflowControlOutcome(
+                    status="unknown", detail="控制回执不可读，结果待核对。"
+                )
+        status = report.get("status")
+        if status not in {"applied", "rejected", "unknown"}:
+            status = "unknown"
+        return WorkflowControlOutcome(
+            status=status,
+            detail=str(report.get("detail") or "执行器没有提供有效回执。"),
+            child_thread_id=(
+                report["child_thread_id"]
+                if isinstance(report.get("child_thread_id"), str)
+                else None
+            ),
+        )
+
+
+__all__ = [
+    "GoalCapabilityRequest",
+    "GoalCapabilitySelection",
+    "GoalInvocation",
+    "WorkflowGoalControlAdapter",
+    "run_workflow_goal",
+    "select_goal_driver",
+]

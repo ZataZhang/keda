@@ -21,7 +21,7 @@ import hashlib
 import re
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
@@ -32,7 +32,10 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.use_cases import agent_runner_evidence_assertions
 from backend.core.use_cases.agent_runner_check_result import CheckFailureSnapshot
-from backend.core.use_cases.agent_runner_feedback import format_result_for_recovery
+from backend.core.use_cases.agent_runner_feedback import (
+    format_prompt_result,
+    format_result_for_recovery,
+)
 from backend.core.use_cases.agent_runner_structured_evidence import (
     EvidenceBlock,
     ValidationEvidenceError,
@@ -173,6 +176,7 @@ class EvidenceCheckItemResult:
     detail: str = ""
     evidence_references: tuple[str, ...] = ()
     output_digest: str = ""
+    prompt_detail: str = field(default="", repr=False, compare=False)
 
     @property
     def passed(self) -> bool:
@@ -332,7 +336,7 @@ class EvidenceCheckReport:
             hashlib.sha256(repr(inputs).encode("utf-8")).hexdigest(), tree_fingerprint
         )
 
-    def render_gate_failure(self) -> str:
+    def render_gate_failure(self, *, for_prompt: bool = False) -> str:
         """渲染交付门禁的聚合失败消息（一次列出全部未通过项）。"""
         if self.manifest_failures:
             failure_lines = [
@@ -348,7 +352,7 @@ class EvidenceCheckReport:
         )
         sections = [
             f"=== Item {item_result.block.item_number} ({item_result.status}) ===\n"
-            f"{item_result.detail}"
+            f"{(item_result.prompt_detail if for_prompt else None) or item_result.detail}"
             + (
                 "\n\nLocal evidence (relative to the Issue worktree):\n"
                 + "\n".join(item_result.evidence_references)
@@ -478,6 +482,7 @@ def _run_single_block(
             status=STATUS_TIMEOUT,
             failure_kind=FAILURE_KIND_TIMEOUT,
             detail=_format_timeout_detail(block, request),
+            prompt_detail=_format_timeout_detail(block, request) + " Expected result unknown.",
         )
     if command_result.return_code != 0:
         # 仅消去本项目日志前缀的墙钟时间，保留断言值、PID 和完整未截断输出。
@@ -497,6 +502,7 @@ def _run_single_block(
             exit_code=command_result.return_code,
             duration_seconds=command_result.duration_seconds,
             detail=_format_nonzero_exit_detail(block, command_result),
+            prompt_detail=format_prompt_result(command_result),
         )
     try:
         agent_runner_evidence_assertions._validate_stdout_assertions(block, command_result)
@@ -509,6 +515,10 @@ def _run_single_block(
             duration_seconds=command_result.duration_seconds,
             assertion_failures=assertion_error.assertion_failures,
             detail=str(assertion_error),
+            prompt_detail=str(assertion_error).removesuffix(
+                format_result_for_recovery(command_result)
+            )
+            + format_prompt_result(command_result),
         )
     return EvidenceCheckItemResult(
         block=block,

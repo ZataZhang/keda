@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote
@@ -37,6 +38,41 @@ def _is_local_file(path: Path) -> bool:
     )
 
 
+def _only_archived_links(path: str, commit: str, git_output: Callable[..., str]) -> bool:
+    """仅认可任务索引中从待办移到归档的已提交链接，拒绝正文、模式和目标异常。"""
+    if not re.fullmatch(r"tasks/[\w.-]+\.md", path):
+        return False
+    for revision in (commit, "HEAD"):
+        if not git_output("ls-tree", revision, "--", path).startswith("100644 blob "):
+            return False
+    published = git_output("show", f"{commit}:{path}")
+    current = git_output("show", f"HEAD:{path}")
+
+    def archived_link(match: re.Match[str]) -> str:
+        name = match.group(1)
+        archived = f"tasks/archive/{name}"
+        pending = f"tasks/pending/{name}"
+        if f"](archive/{name})" not in current:
+            return match.group()
+        if git_output("ls-tree", "HEAD", "--", pending):
+            return match.group()
+        if not git_output("ls-tree", "HEAD", "--", archived).startswith("100644 blob "):
+            return match.group()
+        return f"](archive/{name})"
+
+    return (
+        published != current
+        and re.sub(r"\]\(pending/([\w.-]+\.md)\)", archived_link, published) == current
+    )
+
+
+@dataclass(frozen=True)
+class PublicationReuse:
+    """复用工作树时，由调度方指定用于核对的远端主线跟踪引用。"""
+
+    base_ref: str | None = None
+
+
 @dataclass(frozen=True)
 class PublishedMaterials:
     """本次执行核对的固定发布版本与工作树来源。"""
@@ -44,7 +80,7 @@ class PublishedMaterials:
     branch: str | None
     commit: str
     name: str
-    reused: bool
+    reuse: PublicationReuse | None
 
     def verify(self, issue: IssueSummary, worktree: Path, runner: IProcessRunner) -> None:
         """核对发布提交、附件清单及所有发布路径。
@@ -96,7 +132,7 @@ class PublishedMaterials:
         if comparison.return_code == 0:
             return
         if (
-            self.reused
+            self.reuse
             and comparison.return_code == 1
             and comparison.stdout.endswith("\0")
             and name not in selected
@@ -157,11 +193,47 @@ class PublishedMaterials:
                 return False
             if companions and git_output("diff", "--name-only", "HEAD", "--", *companions):
                 return False
+            if (
+                not published_plan
+                and companions
+                and all(_only_archived_links(path, commit, git_output) for path in companions)
+            ):
+                companions = []
             subject = git_output("show", "-s", "--format=%s", "HEAD").strip()
             if subject == wip_checkpoint_subject(issue.number):
                 if published_plan and plan.as_posix() not in companions:
                     return False
-            else:
+            elif (
+                companions
+                and not published_plan
+                and self.reuse
+                and self.reuse.base_ref
+                and (declaration := parse_dependency_marker(issue.body))
+                and declaration.sequence == "via-main"
+                and issue.number not in declaration.issue_numbers
+            ):
+                # 只允许从发布点直接合入主线，后续计划提交不能改写合并后的附件。
+                parents = lineage[-1].split()
+                if len(parents) != 2:
+                    return False
+                base_ref = self.reuse.base_ref
+                containing_refs = git_output(
+                    "for-each-ref", "--contains", parents[1], "--format=%(refname)", base_ref
+                ).splitlines()
+                if base_ref not in containing_refs:
+                    return False
+                merged = runner.run(
+                    ["git", "merge-tree", "--write-tree", *parents], cwd=worktree, check=False
+                )
+                if merged.return_code or not re.fullmatch(
+                    r"[0-9a-f]{40,64}", merged.stdout.strip()
+                ):
+                    return False
+                if git_output(
+                    "diff", "--name-only", merged.stdout.strip(), "HEAD", "--", *companions
+                ):
+                    return False
+            elif companions or published_plan:
                 # Stack 只接受声明依赖的实际分支尖端，且合并结果必须逐文件等于上游。
                 dependency = parse_dependency_marker(issue.body)
                 identity = issue_workspace_identity(issue)

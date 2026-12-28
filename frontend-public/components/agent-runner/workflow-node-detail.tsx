@@ -10,6 +10,7 @@ import type {
 } from "@/lib/api/types"
 
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { GoalConfiguration } from "@/components/workflows/node-configuration"
 
 interface WorkflowNodeDetailProps {
   onSelect?: (id: string) => void
@@ -18,11 +19,13 @@ interface WorkflowNodeDetailProps {
   node: WorkflowNodeDefinition | null
   definition: WorkflowDefinitionView | null
   capability: WorkflowCapabilityEntry | null
+  definitionSource?: "builtin" | "repository" | "system"
+  onSaved?: (definition: WorkflowDefinitionView) => void
   onOpenChange: (open: boolean) => void
 }
 
 /**
- * 只读呈现节点定义、注册能力和恢复契约。
+ * 呈现节点定义、注册能力和恢复契约，仓库自定义 Agent 节点可编辑目标。
  *
  * @param props - 当前选中的工作流节点及其能力目录说明。
  * @returns 节点详情侧栏。
@@ -34,6 +37,8 @@ export function WorkflowNodeDetail({
   node,
   definition,
   capability,
+  definitionSource,
+  onSaved,
   onOpenChange,
 }: WorkflowNodeDetailProps) {
   if (!node || !definition) {
@@ -52,6 +57,18 @@ export function WorkflowNodeDetail({
           </SheetDescription>
         </SheetHeader>
         <div className="space-y-4 px-4 pb-5 text-sm">
+          {definitionSource === "repository" && onSaved && node.capability === "agent.lifecycle" && repoId && (
+            <GoalConfiguration
+              key={`${definition.id}:${node.id}`}
+              repoId={repoId}
+              definition={definition}
+              node={node}
+              onSaved={onSaved}
+            />
+          )}
+          {definitionSource && definitionSource !== "repository" && node.capability === "agent.lifecycle" && (
+            <p className="rounded-md bg-muted p-3 text-xs text-muted-foreground">内置与系统工作流只读，不能在此修改目标。</p>
+          )}
           <section>
             <h4 className="font-medium">注册能力</h4>
             <Link
