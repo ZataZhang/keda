@@ -2,9 +2,9 @@
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/786
 
-> ⛔ **交付前置**：等待 P0-FEAT-20261226-235503-issue-recovery-plan 合入主线，提前实施会让恢复条件与执行入口分叉。以 §8 Delivery Dependencies 为准。
+> ✅ **交付前置**：#784 已通过 PR #788 经 main 合入；当前任务 worktree 尚未从更新后的 main 重建，实施前仍须按 §8 复核合入后的计划、权限和冲突语义。
 
-> ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。当前 worktree 未基于包含 #788 的 main 重建，产品验收尚未执行；以 §9 Acceptance Checklist 为准。
 
 > Part A 供维护者确认行为与边界，Part B 供实现者和独立验证者使用。
 
@@ -331,11 +331,13 @@ No external validation required; repository evidence was sufficient.
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后核对 §1 与实际结果。
-- Public behavior and contracts: 待检查真实入口和兼容性。
-- Related PRD status: 待核对 §8 及相关交付。
-- Requirements and risks: 待逐项核对 §10–12 与最终证据。
-- Reconciled differences: 尚未实施，无已确认差异。
+- Interpretation: 未实施；不能据此核对 §1 与实际结果。
+- Public behavior and contracts: 未实施；真实入口及兼容性尚未验证。
+- Related PRD status: #784 已通过 PR #788 于 2026-12-28 09:11:56 UTC 合入 main；当前 main 为 `cded8591afe778c6356db1ed0e00f7e48e26e114`。依赖门禁的正向与负向检查见 `tasks/evidence/P1-FEAT-20261226-235503-daemon-bounded-recovery/rv-1-dependency-gate.md`。
+- Requirements and risks: 未实施；§10–12 尚无产品验证证据。
+- Reconciled differences: PRD §8 的 #784 硬依赖已满足，但本 worktree 仍停留在 `455a7d490462736eefb3332774c4717ae53274f4`。当前 `main` `cded8591afe778c6356db1ed0e00f7e48e26e114` 新增 `workflow_recovery_policy.py`，并修改 `issue_recovery.py` 与 `delivery_continuation.py`；这些是恢复计划、权限与接续语义的实现基础，旧 worktree 不含它们。按本次恢复约束，未切换、合并、重建或重置 worktree，也未在旧基线上实施。
+- Validation blocker: 当前 HEAD `455a7d490462736eefb3332774c4717ae53274f4` 仍不包含 #788；本轮恢复约束禁止执行器切换、合并或重建 worktree。真实 CLI 帮助可运行，但 `DaemonConfig` 缺少 `recovery_mode`，且 `workflow_recovery_policy.py` 不存在。rv-1 至 rv-3 产品行为均未实现或验证；manifest 三项只记录已复现的基线负控并标为 blocked，没有正向绿灯，不能视为验收证据。
+- Validation follow-up: runner 或维护者先在包含 PR #788 的更新后 main 上重建 issue-786 worktree；复核恢复计划、权限和冲突语义后实现，再通过 `kc daemon run` 执行 §7.6 rv-1 至 rv-3。每项都要先采集真实负控变红，再采集修复后的真实入口绿灯、新进程回读与反例；在此之前保持所有产品验收框未勾选。
 
 ## Change Log
 
@@ -347,3 +349,43 @@ No external validation required; repository evidence was sufficient.
 - Reason: 守护进程已有轮询、崩溃对账与执行槽位，工作流也会记录目标预算。单靠再次轮询不能证明阻塞已经解除，换进程也不能算作新增进展。
 - Impact: 仅覆盖守护进程新增的安全接续。保留原有调度、崩溃对账、监督和审批策略。
 - Review: 待需求方确认，未实施。
+
+
+### 依赖门禁阻塞记录
+
+- Type: validation
+- Before: 允许按基线 `455a7d4` 开始实施，但 §8 要求先合入 #784。
+- After: 暂停实现；当前 main `cded8591` 不包含 #784 的发布基线。
+- Reason: 依赖 PRD 明确将恢复计划定为唯一可执行性判断，提前实施会让恢复条件与执行入口分叉。
+- Impact: 本次没有实现产品代码，rv-1 至 rv-3 均未执行；只记录硬依赖反例。
+- Review: 阻塞状态，待 #784 经 main 合入后复核并恢复。
+
+
+### 依赖合入与旧 worktree 阻塞核对
+
+- Type: validation
+- Before: #784 尚未合入 main，当前硬依赖阻止实施。
+- After: #784 已通过 PR #788 合入 main；当前 task worktree 仍基于旧提交 `455a7d4`，产品实现与 rv-1 至 rv-3 仍未执行。
+- Reason: GitHub PR 状态和 main 祖先检查确认依赖已满足；PRD §8 同时要求从更新后的 main 重建任务分支，旧 worktree 不含依赖交付中的恢复计划及入口改动。
+- Impact: 更新交付前置状态和 Final Reconciliation；只完成依赖门禁证据，不改变产品验收范围、不勾选产品项。待更新 worktree 后继续实现和验证。
+- Review: 依赖核对已通过；实现与行为验收仍阻塞。
+
+
+### 恢复入口基线差异与验证阻塞
+
+- Type: validation
+- Before: 已确认 #784 经 PR #788 合入 main，但尚未记录更新基线相对当前 worktree 对恢复入口的具体差异。
+- After: `main` `cded8591` 新增 `workflow_recovery_policy.py`，并修改 `issue_recovery.py`、`delivery_continuation.py`；当前 worktree `455a7d4` 缺少这些变更。rv-1 至 rv-3 仍未实现或验证，manifest item 2/3 保持未提供。
+- Reason: 只读比较确认 PRD §8 所要求复核的恢复计划、权限及冲突语义存在于后续基线；本次任务约束禁止切换、合并、重建或重置当前 worktree，不能安全实现或声称产品行为通过。
+- Impact: 不改变验收范围、不勾选 Acceptance Checklist；将具体基线差异和恢复动作交给 runner/维护者，避免无证据补齐 manifest。
+- Review: 验证阻塞，待在更新后 main 的 issue-786 worktree 复核并完成真实入口验收。
+
+
+### 隔离验证场景准备与旧基线真实入口探针
+
+- Type: validation
+- Before: 只记录了依赖合入后的代码差异，尚未尝试在当前 worktree 准备可独立检查的真实入口场景。
+- After: `uv run kc daemon run --help` 在当前基线成功显示真实 daemon 入口；配置模型负控以退出码 1 复现 `missing recovery_mode`。rv-2 与 rv-3 各自以退出码 1 复现缺少 `workflow_recovery_policy.py`。输出分别记录于 `tasks/evidence/P1-FEAT-20261226-235503-daemon-bounded-recovery/rv-1-baseline-probe.md`、`rv-2-baseline-probe.md` 和 `rv-3-baseline-probe.md`；manifest 三项均明确标为 blocked。
+- Reason: runner 恢复摘要要求先尝试准备隔离场景。真实入口与配置字段核对证明当前基线不能表达 observe/safe，也缺少 #788 的共享恢复计划；启动长驻 daemon 或自造外部响应不能替代 PRD 要求的工作流、认领、预算及持久化真实跨界。
+- Impact: 只新增可复核的负控和结构化阻塞记录；没有修改产品代码，没有声称 rv-1 至 rv-3 通过，也未勾 Acceptance Checklist。真实隔离 daemon 场景仍待依赖基线恢复后执行。
+- Review: 验证阻塞；manifest/evidence 文件为本地忽略产物，runner 需保全并由后续真实入口运行替换或补齐绿灯证据。
