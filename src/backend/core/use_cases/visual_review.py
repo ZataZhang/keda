@@ -20,11 +20,19 @@ class VisualStateKey:
 
 
 @dataclass(frozen=True)
+class VisualReadReceipt:
+    """按图像用途分别记录适配器实际读到的摘要，未读取时留空。"""
+
+    actual: str | None
+    reference: str | None
+
+
+@dataclass(frozen=True)
 class VisualAssessment:
     """单状态分项结论，读取回执由图像适配器提供，不能从模型回复推断。"""
 
     key: VisualStateKey
-    read_digests: frozenset[str]
+    receipt: VisualReadReceipt
     fidelity: VisualVerdict | None
     quality: VisualVerdict
     round_number: int
@@ -73,13 +81,12 @@ def decide_visual_review(
         if key in seen or not key.state.strip() or not key.revision.strip():
             outcomes.add("INCONCLUSIVE")
         seen.add(key)
-        required_images = {key.actual_digest}
-        if key.reference_digest is not None:
-            required_images.add(key.reference_digest)
         if (key.reference_digest is None) != (assessment.fidelity is None):
             outcomes.add("INCONCLUSIVE")
-        if not all(digest.strip() for digest in required_images) or (
-            assessment.read_digests != required_images
+        if (
+            not key.actual_digest.strip()
+            or (key.reference_digest is not None and not key.reference_digest.strip())
+            or assessment.receipt != VisualReadReceipt(key.actual_digest, key.reference_digest)
         ):
             outcomes.add("INCONCLUSIVE")
         if assessment.fidelity is not None:

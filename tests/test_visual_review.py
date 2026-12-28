@@ -14,6 +14,7 @@ from backend.core.use_cases.agent_runner_validation import (
 from backend.core.use_cases.visual_review import (
     VisualAssessment,
     VisualDecision,
+    VisualReadReceipt,
     VisualStateKey,
     decide_visual_review,
 )
@@ -21,7 +22,9 @@ from backend.infrastructure.process_runner import SubprocessRunner
 
 _KEY = VisualStateKey("desktop", "tree-a", "actual", "reference")
 _EXPECTED = frozenset({_KEY})
-_PASS = VisualAssessment(_KEY, frozenset({"actual", "reference"}), "PASS", "PASS", round_number=1)
+_PASS = VisualAssessment(
+    _KEY, VisualReadReceipt("actual", "reference"), "PASS", "PASS", round_number=1
+)
 _BLOCKER = replace(_PASS, fidelity="BLOCKER")
 
 
@@ -47,7 +50,7 @@ def test_repair_budget_and_modes() -> None:
         (),
         (_PASS, _PASS),
         (replace(_PASS, key=replace(_KEY, revision="stale")),),
-        (replace(_BLOCKER, read_digests=frozenset({"actual"})),),
+        (replace(_BLOCKER, receipt=VisualReadReceipt("actual", None)),),
         (replace(_PASS, fidelity=None),),
     ],
 )
@@ -61,7 +64,9 @@ def test_missing_or_stale_input_cannot_pass_or_trigger_repair(
 
 def test_security_precedes_repair_and_quality_is_independent() -> None:
     mobile = replace(_KEY, state="mobile", reference_digest=None)
-    review = VisualAssessment(mobile, frozenset({"actual"}), None, "NON-BLOCKING", round_number=1)
+    review = VisualAssessment(
+        mobile, VisualReadReceipt("actual", None), None, "NON-BLOCKING", round_number=1
+    )
     expected = _EXPECTED | {mobile}
     assert decide_visual_review("required", expected, (_PASS, review), 1) == VisualDecision(
         "NON-BLOCKING", False, False
@@ -84,7 +89,7 @@ def test_previous_round_cannot_authorize_recheck() -> None:
 
 def test_unreferenced_layout_cannot_trigger_fidelity_repair() -> None:
     unreferenced = replace(_KEY, reference_digest=None)
-    review = replace(_BLOCKER, key=unreferenced, read_digests=frozenset({"actual"}))
+    review = replace(_BLOCKER, key=unreferenced, receipt=VisualReadReceipt("actual", None))
     assert decide_visual_review("required", frozenset({unreferenced}), (review,), 1) == (
         VisualDecision("INCONCLUSIVE", True, False)
     )
@@ -92,7 +97,7 @@ def test_unreferenced_layout_cannot_trigger_fidelity_repair() -> None:
 
 def test_conflicting_captures_for_one_state_cannot_pass() -> None:
     changed = replace(_KEY, actual_digest="other")
-    conflicting = replace(_PASS, key=changed, read_digests=frozenset({"other", "reference"}))
+    conflicting = replace(_PASS, key=changed, receipt=VisualReadReceipt("other", "reference"))
     decision = decide_visual_review("required", _EXPECTED | {changed}, (_PASS, conflicting), 1)
     assert decision == VisualDecision("INCONCLUSIVE", True, False)
 
@@ -146,3 +151,24 @@ def test_visual_artifacts_must_belong_to_the_worktree(tmp_path: Path, invalid_ki
     with pytest.raises(ValidationEvidenceError, match="no visual evidence"):
         ensure_frontend_visual_evidence(issue, worktree, config, runner)
     assert list_evidence_upload_files(worktree, config, issue) == []
+
+
+@pytest.mark.parametrize("assessment", [_PASS, _BLOCKER])
+def test_one_read_cannot_cover_identical_reference_and_actual(assessment: VisualAssessment) -> None:
+    identical = replace(_KEY, reference_digest="actual")
+    incomplete = replace(assessment, key=identical, receipt=VisualReadReceipt("actual", None))
+    assert decide_visual_review("required", frozenset({identical}), (incomplete,), 1) == (
+        VisualDecision("INCONCLUSIVE", True, False)
+    )
+
+
+def test_visual_receipts_must_match_each_role() -> None:
+    swapped = replace(_PASS, receipt=VisualReadReceipt("reference", "actual"))
+    assert decide_visual_review("required", _EXPECTED, (swapped,), 1) == VisualDecision(
+        "INCONCLUSIVE", True, False
+    )
+    identical = replace(_KEY, reference_digest="actual")
+    complete = replace(_PASS, key=identical, receipt=VisualReadReceipt("actual", "actual"))
+    assert decide_visual_review("required", frozenset({identical}), (complete,), 1) == (
+        VisualDecision("PASS", False, False)
+    )
