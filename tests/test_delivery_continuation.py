@@ -50,7 +50,9 @@ def setup_delivery(tmp_path, monkeypatch):
     history = SqliteConsoleStore(database)
     store = SqliteWorkflowRunStore(database)
     monkeypatch.setattr(factory, "create_console_store", lambda: history)
-    monkeypatch.setattr(factory, "create_workflow_run_store", lambda: store)
+    monkeypatch.setattr(
+        factory, "create_workflow_run_store", lambda: SqliteWorkflowRunStore(database)
+    )
     monkeypatch.setattr(handlers, "assert_run_gate", lambda *args, **kwargs: None)
     monkeypatch.setattr(handlers, "_find_worktree_path_for_issue", lambda *args: tmp_path)
     monkeypatch.setattr(handlers, "resolve_issue_branch", lambda *args, **kwargs: "issue-42")
@@ -488,6 +490,7 @@ def test_unconfirmed_repair_checkpoint_stays_protected(delivery, monkeypatch, ch
         return steps
 
     monkeypatch.setattr(store, "list_executions", damaged_history)
+    monkeypatch.setattr(factory, "create_workflow_run_store", lambda: store)
     assert interrupted_delivery(store, root) is None
     assert scan(request) == {42}
     assert not request.github_client.list_issue_comments(42)

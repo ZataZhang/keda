@@ -927,6 +927,7 @@ def run_delivery_graph(
                 if previous and previous.state == "failed"
                 else None,
                 continuation=continuation,
+                continuation_store=store if continuation else None,
                 reconnect=reconnect if continuation else None,
             ),
         )

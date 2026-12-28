@@ -10,6 +10,7 @@ from typing import Annotated
 
 from pydantic import NonNegativeInt, PositiveInt, StringConstraints, TypeAdapter
 
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.agent_runner import AgentCommitResult, IssueSummary
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
@@ -326,6 +327,7 @@ class DeliveryTarget:
     continuation: DeliveryContinuation | None = None
     reconnect: Callable[[], None] | None = None
     rework: WorkflowRun | None = None
+    continuation_store: IWorkflowRunStore | None = None
 
 
 # 同名私有能力会用于不同阶段图。这里只声明参数契约，策略值来自冻结定义。
@@ -576,7 +578,12 @@ def execute_bound_graph(
     from backend.core.use_cases.workflow_definitions import with_workflow_revision
 
     capabilities = _delivery_capabilities(graph)
-    service = create_workflow_engine(capabilities, dict.fromkeys(capabilities, binding))
+    # 认领令牌只保存在持有者实例中，接续回调和父图调度必须共用该实例。
+    service = create_workflow_engine(
+        capabilities,
+        dict.fromkeys(capabilities, binding),
+        store=request.continuation_store if isinstance(request, DeliveryTarget) else None,
+    )
     parent = _active_delivery.get()
     issue = request.issue
     if issue is None:
