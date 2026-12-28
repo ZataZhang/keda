@@ -41,6 +41,14 @@ from backend.core.use_cases.issue_prd_publication import (
     ensure_published_materials,
     published_issue_prd_branch,
 )
+from backend.core.use_cases.issue_prd_resume import PublicationReuse
+from backend.core.use_cases.issue_workspace import (
+    bind_issue_workspace,
+    issue_branch_candidates,
+    related_issue,
+    resolve_issue_branch,
+    validate_issue_workspace,
+)
 from backend.core.use_cases.worktree_database import (
     WorktreeDatabaseProvisionRequest,
     provision_worktree_database,
@@ -54,13 +62,6 @@ from backend.core.use_cases.worktree_frontend import (
     exclude_frontend_node_modules_from_git,
 )
 from backend.core.use_cases.worktree_path_output import parse_worktree_path_stdout
-from backend.core.use_cases.issue_workspace import (
-    bind_issue_workspace,
-    resolve_issue_branch,
-    related_issue,
-    issue_branch_candidates,
-    validate_issue_workspace,
-)
 
 _logger = logging.getLogger(__name__)
 
@@ -315,8 +316,10 @@ def create_or_reuse_worktree(
             ", ".join(str(env_path) for env_path in copied_env_paths),
         )
     _reconcile_worktree_with_remote_branch(worktree_path, config, process_runner)
+    base_branch = config.worktree.base_branch or config.git.base_branch
+    reuse = PublicationReuse(f"refs/remotes/{config.git.remote}/{base_branch}")
     ensure_published_materials(
-        issue, worktree_path, process_runner, reused=reuse_result is not None
+        issue, worktree_path, process_runner, reuse=reuse if reuse_result is not None else None
     )
     bind_issue_workspace(repo_path, issue, worktree_path, branch=expected_branch)
     if config.worktree.provision_database:
