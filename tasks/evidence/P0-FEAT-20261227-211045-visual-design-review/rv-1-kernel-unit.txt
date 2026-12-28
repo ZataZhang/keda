@@ -1,0 +1,12 @@
+Command: uv run pytest -o addopts='' tests/test_visual_review.py -q
+Exit: 0
+Output:
+.......                                                                  [100%]
+7 passed in 0.13s
+
+Scope: this is unit evidence for the newly added pure decision kernel only. It does not cross the KC run entry point, read image bytes, prove a trusted image-read receipt, render a browser state, repair a blocker, or establish a product negative-control/green pair. It cannot satisfy rv-1.
+
+Related entry-point gate, rerun this attempt:
+Command: kc evidence check --evidence tasks/evidence/P0-FEAT-20261227-211045-visual-design-review --json
+Exit: 1 (0/4 passed, 4/4 failed)
+First actionable error: the isolated registry configuration worked, but `kc run --repo-id visual-fixture --issue 1` attempted to read deleted GitHub Issue #1 and received HTTP 410 (exit 3).

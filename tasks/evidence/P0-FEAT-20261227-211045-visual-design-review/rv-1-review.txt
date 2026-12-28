@@ -1,9 +1,7 @@
-# rv-1：获批分栏违约触发修复与同状态复验
+not_found: Issue #1 could not be read: Failed to fetch Issue #1: Command '['gh', 'api', '-X', 'GET', 'repos/ZataZhang/keda/issues/1']' returned non-zero exit status 1.
 
-可复现命令：`kc run --repo-id visual-fixture --issue 1`
+--- stderr/stdout ---
+gh: This issue was deleted (HTTP 410)
+next: kc issue list  # 确认 Issue 编号与仓库访问
 
-本轮实测：退出 3；stderr 为 `not_found: Repository 'visual-fixture' not found in config.`，命令未进入 Issue 处理。
-
-边界：rv-1 的错误布局负控、首轮判定、修复和同状态复验均未执行。当前结果只证明入口被 registry 阻断。
-
-负控与预期失败：fixture 可用后注入同文案错误布局并保留截图；required 模式若 PASS、没有位置依据或没有复验应判失败。当前无法注入，故没有绿态证据。
+exit=3

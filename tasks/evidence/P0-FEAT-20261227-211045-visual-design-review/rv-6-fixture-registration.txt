@@ -1,13 +1,7 @@
-# rv-6：隔离 fixture 注册检查
+rv-6 isolated registry registration probe
 
-命令：`kc registry list`
-本轮结果：列表没有 `visual-fixture`。
-
-命令：`kc run --repo-id visual-fixture --issue 1`
-本轮结果：退出 3；stderr 为 `not_found: Repository 'visual-fixture' not found in config.`
-
-结论：入口在 registry 查找阶段 fail-closed，未进入 Issue 处理。fixture 是本任务需创建的隔离验证资产，不能将其未创建描述成不可控外部依赖；该结果不是产品通过或产品失败证据。
-
-本轮复核：再次运行 `kc evidence check --evidence tasks/evidence/P0-FEAT-20261227-211045-visual-design-review`，结果为 0/4 通过、4/4 失败，四项均在相同 registry 查找边界退出 3。失败证明真实命令当前为红，但没有修复后的绿态；因此四项行为仍全部未验证。
-
-源码边界：`ensure_frontend_visual_evidence` 只核对前端 diff 对应的图像/视频文件存在。现有 verifier prompt 获得证据路径并要求模型自报读图能力，没有可信图像输入/读取回执。尚无 visual review 实现、报告或 required fail-closed 行为。
+Command: KEDACODE_CONFIG=<temporary isolated config> kc registry list --json
+Exit code: 0. Output contained repo_id `visual-fixture`, display name `Issue 794 isolated registry smoke`, path `.`.
+The config lived in a temporary directory outside the worktree and was removed on process exit. The default registry was not modified.
+Follow-on targeted entry: `kc run --repo-id visual-fixture --issue 1` exited 3 after GitHub retrieval with HTTP 410 (Issue #1 deleted).
+This verifies local registry configuration only. It does not provide the isolated Issue/browser/agent execution chain.

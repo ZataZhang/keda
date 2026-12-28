@@ -1,9 +1,7 @@
-# rv-4：off、report 与无关改动保持兼容
+not_found: Issue #1 could not be read: Failed to fetch Issue #1: Command '['gh', 'api', '-X', 'GET', 'repos/ZataZhang/keda/issues/1']' returned non-zero exit status 1.
 
-可复现命令：`kc run --repo-id visual-fixture --issue 1`
+--- stderr/stdout ---
+gh: This issue was deleted (HTTP 410)
+next: kc issue list  # 确认 Issue 编号与仓库访问
 
-本轮实测：退出 3；stderr 为 `not_found: Repository 'visual-fixture' not found in config.`，命令未进入 Issue 处理。
-
-边界：rv-4 的模式对照、视觉调用计数及发布条件观察均未执行。当前结果只证明入口被 registry 阻断。
-
-负控与预期失败：fixture 可用后在 off 模式提交前端变更并观察调用；若有看图调用，或 report 改变交付结论应判失败。当前未执行，不能报告绿态。
+exit=3

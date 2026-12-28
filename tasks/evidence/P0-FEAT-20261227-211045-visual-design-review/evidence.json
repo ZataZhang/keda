@@ -5,54 +5,59 @@
     {
       "item_number": 1,
       "item_name": "获批分栏违约触发修复与同状态复验",
-      "command": "kc run --repo-id visual-fixture --issue 1",
+      "command": "config_path=\"tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/.rv-registry-$$.toml\"; printf '%s\\n' '[agent_runner.repositories.visual-fixture]' 'path = \".\"' 'enabled = true' 'display_name = \"Issue 794 isolated registry smoke\"' > \"$config_path\"; KEDACODE_CONFIG=\"$config_path\" kc run --repo-id visual-fixture --issue 1; command_exit=$?; python3 -c 'import os,sys; os.unlink(sys.argv[1])' \"$config_path\"; exit \"$command_exit\"",
       "evidence_files": [
-        "rv-1-review.txt"
+        "rv-1-review.txt",
+        "rv-1-kernel-unit.txt",
+        "rv-1-entry-rerun.txt"
       ],
-      "output_summary": "真实入口退出 3：not_found: Repository 'visual-fixture' not found in config.",
-      "explanation": "只证明 registry 阻塞，不能证明本验收项的产品行为。",
-      "risks": "产品行为未实现或未验证；当前不能据此勾选验收。",
-      "negative_control": "待建立隔离 fixture 后，执行该 checklist item 对应的 PRD §7.6 负控，再运行修复后正例。",
-      "expected_fail": "真实入口当前退出 3 且报告 registry not_found；产品负控尚未执行。"
+      "output_summary": "evidence check 独立重放退出 3；临时 registry 配置由命令自行创建并清理，入口到达 GitHub Issue #1 后收到 HTTP 410。四项均无视觉场景输出。",
+      "explanation": "命令不依赖外部 registry 配置文件，可复现真实入口当前的外部 Issue 边界；不证明该 item 的视觉产品行为。",
+      "risks": "PRD 产品负控、修复后绿态及实现行为均未验证；Issue 服务和视觉能力契约仍缺。",
+      "negative_control": "在隔离浏览器 fixture 中把获批分栏改为同文案错误布局，保留截图文件并运行 kc run --repo-id visual-fixture --issue 1。",
+      "expected_fail": "产品要求应报告 BLOCKER，首轮触发一次受控修复；当前自包含真实入口在调用 Issue 前仍失败于 GitHub CLI keyring 认证，故负控未执行、无产品红态或修复后绿态。"
     },
     {
       "item_number": 2,
       "item_name": "合规文案与个人偏好不触发返工",
-      "command": "kc run --repo-id visual-fixture --issue 1",
+      "command": "config_path=\"tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/.rv-registry-$$.toml\"; printf '%s\\n' '[agent_runner.repositories.visual-fixture]' 'path = \".\"' 'enabled = true' 'display_name = \"Issue 794 isolated registry smoke\"' > \"$config_path\"; KEDACODE_CONFIG=\"$config_path\" kc run --repo-id visual-fixture --issue 1; command_exit=$?; python3 -c 'import os,sys; os.unlink(sys.argv[1])' \"$config_path\"; exit \"$command_exit\"",
       "evidence_files": [
-        "rv-2-review.txt"
+        "rv-2-review.txt",
+        "rv-2-entry-rerun.txt"
       ],
-      "output_summary": "真实入口退出 3：not_found: Repository 'visual-fixture' not found in config.",
-      "explanation": "只证明 registry 阻塞，不能证明本验收项的产品行为。",
-      "risks": "产品行为未实现或未验证；当前不能据此勾选验收。",
-      "negative_control": "待建立隔离 fixture 后，执行该 checklist item 对应的 PRD §7.6 负控，再运行修复后正例。",
-      "expected_fail": "真实入口当前退出 3 且报告 registry not_found；产品负控尚未执行。"
+      "output_summary": "evidence check 独立重放退出 3；临时 registry 配置由命令自行创建并清理，入口到达 GitHub Issue #1 后收到 HTTP 410。四项均无视觉场景输出。",
+      "explanation": "命令不依赖外部 registry 配置文件，可复现真实入口当前的外部 Issue 边界；不证明该 item 的视觉产品行为。",
+      "risks": "PRD 产品负控、修复后绿态及实现行为均未验证；此项保持开放。",
+      "negative_control": "在真实浏览器 fixture 中只替换为允许换行的合规文案，保留布局并设置审查者偏好另一种颜色。",
+      "expected_fail": "产品要求应保留 NON-BLOCKING 建议且不触发返工；当前真实入口被 GitHub CLI keyring 认证阻断，负控未执行、无产品红态或绿态。"
     },
     {
       "item_number": 3,
       "item_name": "缺失或不可读视觉证据保持未判定",
-      "command": "kc run --repo-id visual-fixture --issue 1",
+      "command": "config_path=\"tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/.rv-registry-$$.toml\"; printf '%s\\n' '[agent_runner.repositories.visual-fixture]' 'path = \".\"' 'enabled = true' 'display_name = \"Issue 794 isolated registry smoke\"' > \"$config_path\"; KEDACODE_CONFIG=\"$config_path\" kc run --repo-id visual-fixture --issue 1; command_exit=$?; python3 -c 'import os,sys; os.unlink(sys.argv[1])' \"$config_path\"; exit \"$command_exit\"",
       "evidence_files": [
-        "rv-3-review.txt"
+        "rv-3-review.txt",
+        "rv-3-entry-rerun.txt"
       ],
-      "output_summary": "真实入口退出 3：not_found: Repository 'visual-fixture' not found in config.",
-      "explanation": "只证明 registry 阻塞，不能证明本验收项的产品行为。",
-      "risks": "产品行为未实现或未验证；当前不能据此勾选验收。",
-      "negative_control": "待建立隔离 fixture 后，执行该 checklist item 对应的 PRD §7.6 负控，再运行修复后正例。",
-      "expected_fail": "真实入口当前退出 3 且报告 registry not_found；产品负控尚未执行。"
+      "output_summary": "evidence check 独立重放退出 3；临时 registry 配置由命令自行创建并清理，入口到达 GitHub Issue #1 后收到 HTTP 410。四项均无视觉场景输出。",
+      "explanation": "命令不依赖外部 registry 配置文件，可复现真实入口当前的外部 Issue 边界；不证明该 item 的视觉产品行为。",
+      "risks": "PRD 产品负控、修复后绿态及实现行为均未验证；此项保持开放。",
+      "negative_control": "在隔离 fixture 移除真实弹窗截图并仅保留同名组件预览，然后运行 required 模式。",
+      "expected_fail": "产品要求应为 INCONCLUSIVE 并阻止通过/自动合并；当前真实入口被 GitHub CLI keyring 认证阻断，负控未执行、无产品红态或绿态。"
     },
     {
       "item_number": 4,
       "item_name": "off、report 与无关改动保持兼容",
-      "command": "kc run --repo-id visual-fixture --issue 1",
+      "command": "config_path=\"tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/.rv-registry-$$.toml\"; printf '%s\\n' '[agent_runner.repositories.visual-fixture]' 'path = \".\"' 'enabled = true' 'display_name = \"Issue 794 isolated registry smoke\"' > \"$config_path\"; KEDACODE_CONFIG=\"$config_path\" kc run --repo-id visual-fixture --issue 1; command_exit=$?; python3 -c 'import os,sys; os.unlink(sys.argv[1])' \"$config_path\"; exit \"$command_exit\"",
       "evidence_files": [
-        "rv-4-review.txt"
+        "rv-4-review.txt",
+        "rv-4-entry-rerun.txt"
       ],
-      "output_summary": "真实入口退出 3：not_found: Repository 'visual-fixture' not found in config.",
-      "explanation": "只证明 registry 阻塞，不能证明本验收项的产品行为。",
-      "risks": "产品行为未实现或未验证；当前不能据此勾选验收。",
-      "negative_control": "待建立隔离 fixture 后，执行该 checklist item 对应的 PRD §7.6 负控，再运行修复后正例。",
-      "expected_fail": "真实入口当前退出 3 且报告 registry not_found；产品负控尚未执行。"
+      "output_summary": "evidence check 独立重放退出 3；临时 registry 配置由命令自行创建并清理，入口到达 GitHub Issue #1 后收到 HTTP 410。四项均无视觉场景输出。",
+      "explanation": "命令不依赖外部 registry 配置文件，可复现真实入口当前的外部 Issue 边界；不证明该 item 的视觉产品行为。",
+      "risks": "PRD 产品负控、修复后绿态及实现行为均未验证；此项保持开放。",
+      "negative_control": "将 mode 设为 off，或仅修改无关后端文件后运行隔离入口並记录 reviewer invocation count。",
+      "expected_fail": "产品要求应保持零新增看图调用并沿用旧交付条件；当前真实入口被 GitHub CLI keyring 认证阻断，负控未执行、无产品红态或绿态。"
     }
   ]
 }

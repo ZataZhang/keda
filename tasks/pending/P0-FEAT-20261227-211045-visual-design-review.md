@@ -342,10 +342,10 @@ rv-3、rv-4 由 verifier 复核，仅失败时展开。交付时在本节和证�
 ### Final Reconciliation
 
 - Interpretation: §1 与 §2 的人审确认仍由需求方负责，执行器未改写或代勾。
-- Public behavior and contracts: 尚无产品实现；当前工作树没有改变运行时行为。
-- Requirements and risks: rv-1 至 rv-4 尚未进入产品验证。当前 `kc registry list` 未列出 `visual-fixture`；fixture 是执行器应创建的测试产物，隔离 registry 如何配置尚未确认。源码另缺获准视觉 reviewer 配置及可信图像读取回执；verifier 只收到证据路径并被要求自报能力，不能以自报证明真实图像输入。产品 RV 都在 registry 处退出。
-- Validation blocker: 当前 HEAD `2ee9eed21484a9dd40824621f531922412351f94` 的共同祖先是 `fa5ec894c24f22f9c4bdf1cd2f8b5b401c927563`，而最新 `refs/remotes/zata/main` 为 `2f9c374ef9a877b5bac830d52717c8fb3b0eaa35`；按 §8，从最新 main 开工条件未满足。当前 worktree 不得原地合并/切换分支。视觉审查产品行为也未实现。最新真实入口 `kc run --repo-id visual-fixture --issue 1` 退出 3，stderr 为 `not_found: Repository 'visual-fixture' not found in config.`。
-- Validation follow-up: 在新鲜、隔离且基于最新 main 的 worktree 继续；先建立自包含 fixture/browser app，并查明如何使用隔离 registry 配置运行真实入口。之后确认获准 reviewer 的可信图像输入/读取契约；能力不可证时 required 必须 fail closed。实现后按 rv-1 至 rv-4 各自先负控后正例采证，运行 `just test`、`uv run mkdocs build --strict` 与本地 `kc evidence check`，最终由独立 verifier 复核。本轮 evidence check 为 0/4 通过、4/4 失败，均在 registry not_found 边界退出；本轮 `just test` 与 strict MkDocs 构建通过，但不证明产品行为。所有执行侧验收项保持未勾选。
+- Public behavior and contracts: 新增纯判定内核但没有生产调用点，因此没有改变运行时行为。文档严格构建退出 0，但有未列入 nav 的 prototype 文件提示和一条既有失效链接提示。
+- Requirements and risks: rv-1 至 rv-4 尚未进入产品验证。`KEDACODE_CONFIG` 隔离 registry 配置已实测；本轮初次复跑曾到达 GitHub Issue #1 并因 HTTP 410 退出 3，最新复跑则在 GitHub CLI keyring 认证处退出 4。待创建产物仍包括隔离 Issue 服务/传输、浏览器 app、可控 Issue 输入和受控 Agent CLI。源码另缺获准视觉 reviewer 配置及可信图像读取回执；verifier 只收到证据路径并被要求自报能力，不能以自报证明真实图像输入。
+- Validation blocker: 本轮重新运行 `kc evidence check --evidence tasks/evidence/P0-FEAT-20261227-211045-visual-design-review --json`，manifest_errors 为空但 0/4 通过、4/4 失败。四项命令均自行创建 worktree 内临时 registry 配置，进入 GitHub Issue 读取后因 Issue #1 已删除（HTTP 410）退出 3；结果分别记录在 `rv-1-entry-rerun.txt` 至 `rv-4-entry-rerun.txt`。这些是外部入口 REVIEW_INCIDENT / INCONCLUSIVE，不是产品负控或通过。纯判定内核 7 项单测通过但无生产调用点。可信图像输入/读取回执契约仍未知，产品负控/正例和修复后绿态均未执行；执行侧验收项保持未勾选。
+- Validation follow-up: 需要建立跨机器自包含的隔离 Issue 输入/传输与真实浏览器 fixture，并提供获准视觉执行器的可信图像输入/读取回执契约；如果能力不可用，明确 required fail-closed 合同。之后将视觉报告、受控修复及发布消费接入现有验证链，在最终树对 rv-1 至 rv-4 分别先运行对应产品负控再运行正例，执行 `just test`、`uv run mkdocs build --strict` 与 `kc evidence check`，再交独立 verifier 复核。不得用真实 GitHub Issue、模型自述或纯函数单测代替上述产品验收。
 
 ## Change Log
 
@@ -405,3 +405,61 @@ rv-3、rv-4 由 verifier 复核，仅失败时展开。交付时在本节和证�
 - Reason: 区分执行器可创建的 fixture、当前已证实的本地 registry 缺项和仍待确认的隔离配置能力；不得将未查证的全局写入限制冒充外部依赖。
 - Impact: 仓库测试与文档构建已有当前树证据，但没有实现视觉审查或 RV 红绿结果。HEAD 仍落后 `refs/remotes/zata/main`，产品实现需在基于最新 main 的隔离 worktree 接续。
 - Review: 未勾选任何验收项；未把 registry 状态或文档/测试通过描述为产品行为通过。可信图像读取契约仍未知，验证 follow-up 保持明确。
+
+
+### 第十次恢复：校正隔离配置事实并逐项保留产品阻塞
+- Type: evidence
+- Before: 第九次恢复将隔离 registry 配置方式写作未知；既有四条 RV 文件把 registry 缺失写成负控背景，但没有明确产品负控未执行与未取得修复后绿态。恢复快照报告单一变更文件，不能代表本轮完整工作树事实。
+- After: 源码核对确认 `KEDACODE_CONFIG` 是 registry 的显式覆盖入口；本轮重跑 `kc registry list`（退出 0，未发现 fixture）与指定真实入口（退出 3，registry not_found）。逐项改写 rv-1 至 rv-4，只记录各自入口结果、实际 PRD 负控、预期失败及未执行状态。重写 manifest 为四项，纯文件名引用各自证据；补充源码边界证据，指出 prompt 自报读图不构成可信回执。更新 evidence-report、verification-plan 和本 Final Reconciliation。
+- Reason: 恢复需纠正可由仓库源码确认的配置事实；registry 阻塞不能冒充产品负控，更不能满足“负控红、修复后绿”的证据条件。
+- Impact: 本轮无产品实现、产品行为通过或负控红绿对照。隔离 Issue/browser/Agent 执行链仍未创建；获准图像读取回执仍未知。所有执行侧验收项继续开放，PRD 状态保持验证阻塞。
+- Review: 没有修改验收标准或代勾项目。下一步由执行者创建隔离 fixture/入口并实现；获准 reviewer 能力提供方须确认可信图像输入/读取回执契约；独立 verifier 在产品证据完成后复核。需求方仍负责 §1/§2 与 Human-Confirmed 项。
+
+### 第十一次恢复：重放真实入口并保存最新失败边界
+- Type: evidence
+- Before: 四条 RV 记录沿用上一轮 registry not_found 结果；本轮恢复诊断要求先复跑最近失败命令，并将实际产出落盘。
+- After: 重跑 `kc run --repo-id visual-fixture --issue 1`，退出 3、registry not_found；重跑 `kc evidence check`，退出 1、0/4 通过、4/4 失败。分别更新 rv-1 至 rv-4 记录，注明真实失败边界、PRD 负控未执行和无修复后绿态。核对 `kc registry add --help`，确认该 CLI 没有 `add` 子命令；确认隔离配置只能通过 `KEDACODE_CONFIG` 指向显式配置文件。使用 PRD skill 权威脚本路径重跑结构检查，退出 0。
+- Reason: 旧证据不能代表本轮；registry 缺失也不能冒充产品负控。需要把缺失的本地夹具与真实 Issue/Agent 执行链分开，并避免向日常 registry 或真实 Issue 写入。
+- Impact: 无产品运行时代码变化、产品 RV 通过或红绿对照。隔离 Issue 服务/传输、浏览器 fixture、受控 Agent CLI 仍待创建；可信图像读取回执契约仍未知。所有执行侧 Acceptance Checklist 项保持未勾选，状态仍为验证阻塞。
+- Review: 未修改验收标准或代勾清单。后续需由实现者补齐自包含隔离入口；视觉能力契约负责人需给出获准路径或确认 required fail-closed 边界。最近门禁错误为 `kc evidence check` 0/4 passed、4/4 failed，逐项都在 fixture registry lookup 退出 3。
+
+### 第十二次恢复：实证隔离 registry 并推进真实入口边界
+- Type: evidence
+- Before: Final Reconciliation 称隔离 registry 配置尚未确认，指定入口停在 registry lookup；证据沿用该失败，未保存本轮更深边界结果。
+- After: 在临时目录写入最小 registry 配置并通过 `KEDACODE_CONFIG` 运行 `kc registry list --json`（退出 0，仅返回 `visual-fixture`）；随后运行指定 `kc run --repo-id visual-fixture --issue 1`，退出 3，已进入 GitHub Issue 读取并因 Issue #1 删除（HTTP 410）失败。更新 rv-1、fixture 探测记录、manifest、verification-plan 与 evidence-report，明确该结果不是产品 RV。
+- Reason: 先验证可在授权 worktree 范围内独立建立的配置，再区分它与缺失的隔离 Issue 服务/传输；不能将环境边界误称为视觉行为负控。
+- Impact: 未增加产品代码、产品负控或修复后绿态。隔离 Issue/browser/Agent 入口仍待创建；可信图像输入/读取回执仍是未知外部能力契约，四项执行侧验收保持未勾选。
+- Review: 未削弱 PRD 要求或代勾验收。最近真实入口错误为 GitHub Issue #1 HTTP 410；产品 RV 尚未进入，required 模式仍不得依靠模型自报读图通过。
+
+### 第十三次恢复：修复 manifest 的隔离配置复跑并确认真实入口阻塞
+- Type: evidence
+- Before: 四项 manifest 命令未提供隔离配置，交付门禁在 registry lookup 退出 3；配置能力探针存在，但命令不能跨进程复现。
+- After: 四项命令改为自行创建并清理临时 registry 配置；本轮 `kc evidence check --evidence tasks/evidence/P0-FEAT-20261227-211045-visual-design-review --json` 显示 manifest_errors 为空，0/4 passed、4/4 failed。四个真实入口均越过 registry 后因 GitHub Issue #1 HTTP 410 退出 3。逐项证据、验证计划与 evidence-report 已更新。
+- Reason: 先修复由执行器控制的可复现性缺口，再准确定位真实入口下一处阻塞；不能将 registry 配置失败与产品视觉行为混为一谈。
+- Impact: registry 复跑缺口已修复；隔离 Issue 服务/传输、浏览器 app、视觉产品实现及可信图像读取回执仍缺。四项产品负控和正例均未执行，未取得产品红绿证据。
+- Review: 保持所有 Acceptance Checklist 项未勾选及 `⏸️ **验收状态**：验证阻塞`。最近 actionable error 为 GitHub Issue #1 HTTP 410，门禁结果 0/4 passed；未声称产品通过或把外部故障当作产品失败。
+
+### 第十四次恢复：记录判定内核单测并重核真实入口失败
+- Type: evidence
+- Before: 上次恢复记录 manifest 0/4，未验证本工作树中新出现的纯视觉判定内核；旧证据未包含本轮重新执行的门禁结果。
+- After: 运行 `uv run pytest -o addopts='' tests/test_visual_review.py -q`，退出 0、7 passed，并记录在 `rv-1-kernel-unit.txt`；默认 pytest addopts 会 deselect 这 7 项。重新运行真实入口 evidence check 后，四项均为 0/4 passed、4/4 failed，最新入口错误为 GitHub CLI 未认证（exit 4）；逐项结果保存在 `rv-1-entry-rerun.txt` 至 `rv-4-entry-rerun.txt`。
+- Reason: 恢复必须检查最新产物并重放最近失败门禁；纯判定函数的单测可验证局部算法，但不能替代真实入口视觉审查。
+- Impact: `visual_review.py` 与其测试现存，但尚无生产调用点；没有可信图像读取回执、浏览器场景、受控修复/发布消费或产品负控后绿态。四个 §7.6 RV 仍未完成。
+- Review: 未勾选验收项、未改验收标准。认证失败阻止当前真实入口执行；另需隔离 Issue 输入/浏览器 fixture 和可信图像能力/读取回执契约，才能证明产品负控和正例。需求方人审确认仍保留。
+
+
+### 第十五次恢复：纠正真实入口证据与负控归属
+- Type: evidence
+- Before: manifest 的命令仍创建 worktree 外临时配置；四项 `negative_control` 错误复用 registry 配置故障，且逐项证据曾记录不同的历史入口边界。
+- After: 将四项命令改为只在 evidence worktree 内创建并清理临时 registry 配置；按 item 重写本轮复跑记录。复跑 `kc evidence check` 后 manifest_errors 为空、0/4 通过、4/4 失败，四项均到达 GitHub Issue 读取并因已删除的 Issue #1 HTTP 410 退出 3。每项的 negative_control 现在对应其 PRD 产品故障注入，并明确标记未执行。
+- Reason: runner 会重放 manifest 命令，命令必须可复现且不把配置故障冒充视觉行为红测；历史退出 4 的认证信息不是本轮最新结果。
+- Impact: 证据边界和命令隔离范围已校正；仍无视觉生产调用点、隔离 Issue/browser 入口、可信读图回执或产品负控/修复后绿态。
+- Review: 未改变验收标准或勾选项目。Issue #1 HTTP 410 是当前真实入口首个外部阻塞，按 REVIEW_INCIDENT / INCONCLUSIVE 处理；所有执行侧项目继续开放。
+
+### 第十六次恢复：完成本轮仓库检查并重核最新阻塞
+- Type: evidence
+- Before: 第十五次恢复之后，尚未运行本轮 `just test`，strict docs 构建及 manifest 命令回放结果也未按修正后的工作树重新核对。
+- After: `just test` 退出 0（lint passed，95 passed）；`uv run mkdocs build --strict` 退出 0；PRD structure checker、manifest JSON 解析与 `git diff --check` 均退出 0。再次运行 `kc evidence check` 得到 manifest_errors 为空、0/4 passed、4/4 failed，四项都因 GitHub Issue #1 HTTP 410 退出 3。同步更新 evidence-report 与 verification-plan。
+- Reason: 交付证据必须对应当前工作树；仓库级检查通过不能替代产品 RV，且当前真实入口失败仍须保留。
+- Impact: 本地快速测试、strict 文档构建和结构/格式检查已有本轮证据；视觉生产调用、负控/修复后正例、独立 verifier 仍未完成。
+- Review: 未勾选验收项或改变验收要求。当前首个 actionable error 是必选真实入口依赖已删除的 GitHub Issue #1（HTTP 410）；按 REVIEW_INCIDENT / INCONCLUSIVE 记录，等待自包含 fixture 与视觉能力契约。

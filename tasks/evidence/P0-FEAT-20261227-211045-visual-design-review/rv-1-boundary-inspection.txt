@@ -1,9 +1,17 @@
-# rv-1：对照调用边界与复用范围
+# rv-1：源码复用边界盘点（非产品行为验收）
 
-命令：`rg -n 'def ensure_frontend_visual_evidence|frontend_visual_evidence_required|def run_verifier_agent|def run_verifier_led_repair|def ensure_validation_evidence_ready' src/backend/core/use_cases/agent_runner_validation.py src/backend/core/use_cases/run_verifier_agent.py src/backend/core/use_cases/verifier_led_repair.py`
+执行命令：`rg -n 'def ensure_frontend_visual_evidence|frontend_visual_evidence_required|def run_verifier_agent|def run_verifier_led_repair|def ensure_validation_evidence_ready' src/backend/core/use_cases/agent_runner_validation.py src/backend/core/use_cases/run_verifier_agent.py src/backend/core/use_cases/verifier_led_repair.py`
 
 结果：命中当前前端视觉文件存在门禁、独立 verifier、受控修复和证据准备入口。
 
-源码核对：`ensure_frontend_visual_evidence` 检查 git diff 命中的前端路径是否至少存在一个 image/video 文件；`run_verifier_agent` 把 manifest 和路径放进 prompt；仓库没有 visual_review 实现、逐状态图像报告或可信图像读取回执。受控修复和发布复核可作为后续扩展边界，但当前未接视觉判定。
+实际源码核对：
+- `ensure_frontend_visual_evidence` 依据 git diff 检查前端变更是否存在至少一个图片/视频证据文件；不读取配对图像，也不生成视觉判定。
+- `run_verifier_agent` 将结构化 manifest 交给通用 verifier 并调用 Agent；`build_verifier_prompt` 让模型自行声明是否能读图。
+- `verifier_led_repair` 是通用 verifier 驱动的受控修复；当前没有视觉 findings 与该修复链的专用连接。
+- publication 复核没有消费视觉 verdict 或按视觉报告树摘要失效的产品路径。
 
-结论：本条是可复核的架构边界盘点，不是实现或兼容行为通过。当前无产品改动，因此没有可供验证的新增调用链。
+反向检查命令：`rg -n 'visual_review|image_read_receipt|trusted_image_receipt' src/backend/core src/backend/engines src/backend/infrastructure`
+
+反向检查结果：无匹配（rg 退出 1）。这证明当前实现缺少这些契约标识，不证明实现已通过；任何把本检查解释为视觉功能正例的结论都应失败。
+
+结论：复用边界可供后续设计，但 Issue #794 产品实现尚未落地。该盘点不能勾选 Architecture Acceptance。
