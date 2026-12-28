@@ -206,6 +206,9 @@ def test_claim_read_interruption(
         assert result == 1 and saved is None
     output.update_status.assert_called_once_with(issue.number, "deferred" if deferred else "failed")
     heartbeat.release_claim.assert_called_once_with(
-        github_client=client, issue_number=issue.number, unverified=deferred
+        github_client=client,
+        issue_number=issue.number,
+        unverified=deferred,
+        throttled=failure in {"rate_limit", "wrapped"},
     )
     assert not client.list_issue_comments(issue.number)
