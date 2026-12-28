@@ -28,6 +28,11 @@ from backend.core.use_cases.delivery_continuation import (
 from backend.core.use_cases.delivery_node_record import capture_delivery_outputs
 from backend.core.use_cases.delivery_supervision import SUPERVISION_CAPABILITY, DeliverySupervision
 from backend.core.use_cases.workflow_agent_policy import agent_policy_parameters
+from backend.core.use_cases.workflow_recovery_policy import (
+    local_recovery_policy,
+    recovery_contract,
+    recovery_policy_for_step,
+)
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
@@ -431,6 +436,7 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
             kind=node.kind,
             description=node.name,
             recovery="reconcile_owned_worktree",
+            local_recovery=local_recovery_policy(node),
             parameters=agent_policy_parameters(node.kind, node.capability),
             outputs={
                 key: key
@@ -553,7 +559,15 @@ def run_bound_steps(
 
             def commit_inputs(node: str) -> dict[str, object]:
                 inputs = stage_inputs(node)
+                policy = recovery_policy_for_step(graph, node)
+                if policy and not request.publish_stage.skips_review_and_repo_verification:
+                    inputs["local_recovery_contract"] = recovery_contract(policy, request.config)
                 if node == "check":
+                    from backend.core.use_cases.agent_runner_git import get_head_sha
+
+                    inputs["checked_head"] = get_head_sha(
+                        request.worktree_path, request.process_runner
+                    )
                     inputs["worktree_digest"] = worktree_change_fingerprint(
                         request.worktree_path, request.process_runner
                     )

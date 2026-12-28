@@ -12,6 +12,7 @@ from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.shared.models.workflow import (
     WorkflowNodeExecution,
     WorkflowRun,
+    WorkflowRunState,
     matches_delivery_definition,
 )
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
@@ -20,6 +21,7 @@ from backend.core.use_cases.agent_runner_git import get_current_branch, get_head
 from backend.core.use_cases.agent_runner_session_store import load_agent_session_record
 from backend.core.use_cases.issue_workspace import has_issue_workspace_binding
 from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
+from backend.core.use_cases.workflow_recovery_policy import recovery_policy_for_step
 
 ORPHANED_DELIVERY = "原执行进程已退出，请核对工作树及远端操作。"
 
@@ -45,7 +47,13 @@ class DeliveryContinuation:
     step: WorkflowNodeExecution
     interruptions: int
     expected_head: str
-    checked_digest: str | None = None
+    expected_workspace_digest: str | None = None
+
+    @property
+    def resumes_evidence(self) -> bool:
+        """按冻结图中的能力确定局部处理器，不凭节点名派发。"""
+        policy = recovery_policy_for_step(self.child.frozen_definition, self.step.node_id)
+        return policy is not None and policy.handler == "evidence"
 
     def validate_claim(
         self, fresh: IssueSummary, config: AppConfig, publish_stage: PublishStage
@@ -96,10 +104,26 @@ class DeliveryContinuation:
             )
         if self.step.node_id in {"check", "prd"}:
             expected = (
-                self.checked_digest if self.step.node_id == "prd" else inputs.get("worktree_digest")
+                self.expected_workspace_digest
+                if self.step.node_id == "prd"
+                else inputs.get("worktree_digest")
             )
             if expected != worktree_change_fingerprint(path, request.process_runner):
                 raise WorkflowOutcomeUnknownError("检查输入已变化，保留原节点待核对。")
+        elif self.resumes_evidence:
+            if self.interruptions + int(inputs["recovery_attempt"]) >= int(
+                inputs["max_recovery_attempts"]
+            ):
+                from backend.core.use_cases.recovery_evidence import has_recovered_evidence
+
+                if not has_recovered_evidence(request, require_draft=True):
+                    raise WorkflowOutcomeUnknownError("已耗尽修复额度，缺少同版草稿与取证回执。")
+            if (
+                not self.expected_workspace_digest
+                or self.expected_workspace_digest
+                != worktree_change_fingerprint(path, request.process_runner)
+            ):
+                raise WorkflowOutcomeUnknownError("检查通过后工作树内容已变化，保留原节点待核对。")
         elif self.step.node_id == "verifier":
             if (
                 not inputs.get("commit_sha")
@@ -191,6 +215,36 @@ def _interrupted_step(store: IWorkflowRunStore, run: WorkflowRun) -> WorkflowNod
     return step
 
 
+def delivery_commit_child(
+    store: IWorkflowRunStore, root: WorkflowRun, entry: WorkflowNodeExecution
+) -> WorkflowRun | None:
+    """按父激活定位唯一提交图，只排除已完成的内置只读诊断。"""
+    child_ids = store.workflow_children([root.run_id]).get(
+        (root.repository_id, root.issue_number, root.run_id), []
+    )
+    matched = None
+    for child_id in child_ids:
+        child = store.get_run(child_id)
+        if (
+            child is None
+            or child.repository_id != root.repository_id
+            or child.trigger_inputs.get("parent_run_id") != root.run_id
+            or child.trigger_inputs.get("issue_number") != root.issue_number
+            or child.trigger_inputs.get("parent_execution_id") != entry.execution_id
+        ):
+            return None
+        if (
+            child.workflow_id == "diagnosis"
+            and child.state == "succeeded"
+            and child.selection_source == "builtin_default"
+        ):
+            continue
+        if child.workflow_id != "commit-stages" or matched is not None:
+            return None
+        matched = child
+    return matched
+
+
 def interrupted_delivery(
     store: IWorkflowRunStore, root: WorkflowRun
 ) -> DeliveryContinuation | None:
@@ -198,13 +252,54 @@ def interrupted_delivery(
     if root.workflow_id != "delivery" or not root.issue_number:
         return None
     entry = _interrupted_step(store, root)
+    failed_evidence_resume = False
+    if (
+        entry is None
+        and root.state in {WorkflowRunState.FAILED, WorkflowRunState.NEEDS_RECONCILIATION}
+        and root.selection_source == "builtin_default"
+    ):
+        root_history = list(store.list_executions(root.run_id))
+        latest_by_node: dict[str, WorkflowNodeExecution] = {}
+        for candidate in root_history:
+            latest_by_node[candidate.node_id] = candidate
+        parent_step = latest_by_node.get("implement")
+        unresolved = [
+            candidate
+            for candidate in latest_by_node.values()
+            if candidate.state in {"pending", "waiting", "running", "needs_reconciliation"}
+        ]
+        failed = [candidate for candidate in latest_by_node.values() if candidate.state == "failed"]
+        if (
+            root_history
+            and root_history[-1].node_id == "implement"
+            and parent_step is not None
+            and (
+                (
+                    root.state == WorkflowRunState.FAILED
+                    and parent_step.state == "failed"
+                    and len(failed) == 1
+                    and not unresolved
+                )
+                or (
+                    root.state == WorkflowRunState.NEEDS_RECONCILIATION
+                    and parent_step.state == "needs_reconciliation"
+                    and unresolved == [parent_step]
+                )
+            )
+        ):
+            entry = parent_step
+            failed_evidence_resume = True
     if not entry or entry.node_id != "implement":
         return None
-    children = [
-        child
-        for child in store.list_active_runs(root.repository_id)
-        if child.trigger_inputs.get("parent_run_id") == root.run_id
-    ]
+    if failed_evidence_resume:
+        candidate = delivery_commit_child(store, root, entry)
+        children = [candidate] if candidate else []
+    else:
+        children = [
+            child
+            for child in store.list_active_runs(root.repository_id)
+            if child.trigger_inputs.get("parent_run_id") == root.run_id
+        ]
     if len(children) != 1:
         return None
     child = children[0]
@@ -216,12 +311,64 @@ def interrupted_delivery(
         or not child.trigger_inputs.get("worktree")
     ):
         return None
-    step = _interrupted_step(store, child)
-    if not step or step.node_id not in {"implement", "check", "prd", "verifier"}:
-        return None
+    expected_workspace_digest = None
+    checked_head = None
+    if failed_evidence_resume:
+        if (
+            entry.state == "needs_reconciliation"
+            and (entry.checkpoint or {}).get("reconciliation_reason")
+            != f"工作流 {child.run_id} 尚未完成，请核对工作树和发布结果。"
+        ):
+            return None
+        if child.state != WorkflowRunState.FAILED:
+            return None
+        history = list(store.list_executions(child.run_id))
+        latest_by_node: dict[str, WorkflowNodeExecution] = {}
+        for candidate in history:
+            latest_by_node[candidate.node_id] = candidate
+        step = history[-1] if history else None
+        check = latest_by_node.get("check")
+        failed = [candidate for candidate in latest_by_node.values() if candidate.state == "failed"]
+        unresolved = [
+            candidate
+            for candidate in latest_by_node.values()
+            if candidate.state in {"pending", "waiting", "running", "needs_reconciliation"}
+        ]
+        if (
+            not history
+            or step is None
+            or recovery_policy_for_step(child.frozen_definition, step.node_id) is None
+            or step.state != "failed"
+            or step.result != "failed"
+            or len(failed) != 1
+            or failed[0] != step
+            or unresolved
+            or check is None
+            or check.state != "succeeded"
+            or not isinstance(check.inputs.get("worktree_digest"), str)
+        ):
+            return None
+        expected_workspace_digest = str(check.inputs["worktree_digest"])
+        checked_head = check.inputs.get("checked_head")
+        if checked_head and (
+            not isinstance(checked_head, str)
+            or check.inputs.get("recovery_attempt") != step.inputs.get("recovery_attempt")
+        ):
+            return None
+    else:
+        step = _interrupted_step(store, child)
+        if not step or step.node_id not in {"implement", "check", "prd", "verifier"}:
+            return None
     recovery = step.inputs.get("recovery_attempt")
     maximum = step.inputs.get("max_recovery_attempts")
     if type(recovery) is not int or type(maximum) is not int or not 0 <= recovery <= maximum:
+        return None
+    # 取证复查不消耗实现额度，原轮次仍传入提交图，禁止重新分配修复次数。
+    if (
+        failed_evidence_resume
+        and recovery == maximum
+        and not step.inputs.get("local_recovery_contract")
+    ):
         return None
     if step.node_id == "verifier" and not (step.checkpoint or {}).get("verification_ready"):
         return None
@@ -231,26 +378,25 @@ def interrupted_delivery(
     )
     if interruptions > maximum - recovery:
         return None
-    expected_head = _confirmed_head(store, child, step)
+    expected_head = checked_head or _confirmed_head(store, child, step)
     if not expected_head:
         return None
-    checked_digest = None
     if step.node_id == "prd":
         # PRD 收尾可能修改现场，仅允许承接紧邻且同轮通过的检查，并在认领前后复核。
         history = store.list_executions(child.run_id)
         if len(history) < 2 or history[-1] != step:
             return None
         checked = history[-2]
-        checked_digest = checked.inputs.get("worktree_digest")
+        expected_workspace_digest = checked.inputs.get("worktree_digest")
         if (
             checked.node_id != "check"
             or checked.state != "succeeded"
             or checked.result != "passed"
             or checked.inputs.get("recovery_attempt") != recovery
-            or not isinstance(checked_digest, str)
-            or not checked_digest
+            or not isinstance(expected_workspace_digest, str)
+            or not expected_workspace_digest
         ):
             return None
     return DeliveryContinuation(
-        root, entry, child, step, interruptions, expected_head, checked_digest
+        root, entry, child, step, interruptions, expected_head, expected_workspace_digest
     )

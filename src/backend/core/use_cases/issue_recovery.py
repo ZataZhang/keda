@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import socket
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,12 +17,14 @@ from backend.core.use_cases.agent_runner_output_routing import (
 )
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.interfaces.runner_claim_guard import clear_active_runner_claim_guard
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.agent_runner import (
     IssueSummary,
     PublishRecoveryResult,
     RepositoryRunContext,
     PullRequestContext,
 )
+from backend.core.shared.models.agent_runner_config import AppConfig
 from backend.core.shared.models.workflow import WorkflowRun, WorkflowRunState, WorkflowNodeExecution
 from backend.core.use_cases import agent_runner_factory as factory
 from backend.core.use_cases import agent_runner_claim_arbitration
@@ -31,6 +35,8 @@ from backend.core.use_cases.agent_runner_claim_lease import (
     assert_claim_still_owned,
 )
 from backend.core.use_cases.agent_runner_git import get_current_branch, get_head_sha, has_changes
+from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
+from backend.core.use_cases.backlog_prd_worktree import list_worktrees
 from backend.core.use_cases import agent_runner_issue_control
 from backend.core.use_cases.agent_runner_reclaim import is_pid_alive
 from backend.core.use_cases.agent_runner_reconcile import reconcile_stale_attempts
@@ -47,6 +53,426 @@ from backend.core.use_cases.issue_workspace import resolve_issue_branch
 
 
 ORPHANED_SUPERVISION = "监督执行进程已退出，请核对认领、工作树及远端 PR。"
+
+
+@dataclass(frozen=True)
+class RecoveryPlanRuntime:
+    """只读计划核对当前仓库工作树及监督预算所需的运行上下文。"""
+
+    repo_path: Path
+    process_runner: IProcessRunner
+    config: AppConfig
+    client: IGitHubClient | None = None
+    queue_review: bool = False
+
+
+def _run_workspace(
+    run: WorkflowRun, runtime: RecoveryPlanRuntime | None
+) -> tuple[Path, str, str] | None:
+    """按被冻结的分支和工作树身份定位唯一真实工作树。"""
+    if runtime is None:
+        return None
+    from backend.core.use_cases.delivery_continuation import workspace_identity
+    from backend.core.use_cases.backlog_prd_worktree import WorktreeQueryStatus
+
+    worktrees = list_worktrees(runtime.process_runner, runtime.repo_path)
+    if worktrees.status is not WorktreeQueryStatus.AVAILABLE:
+        return None
+    expected_identity = run.trigger_inputs.get("worktree")
+    expected_branch = run.trigger_inputs.get("branch") or run.trigger_inputs.get("pr_branch")
+    candidates = [
+        entry
+        for entry in worktrees.entries
+        if (not expected_branch or entry.branch == expected_branch)
+        and (
+            not isinstance(expected_identity, str)
+            or workspace_identity(entry.path) == expected_identity
+        )
+    ]
+    if len(candidates) != 1:
+        return None
+    path = candidates[0].path
+    try:
+        return (
+            path,
+            get_head_sha(path, runtime.process_runner),
+            worktree_change_fingerprint(path, runtime.process_runner),
+        )
+    except (OSError, RuntimeError):
+        return None
+
+
+def _supervision_budget(
+    store: IWorkflowRunStore,
+    run: WorkflowRun,
+    executions: list[WorkflowNodeExecution],
+    runtime: RecoveryPlanRuntime | None,
+) -> dict[str, int] | str:
+    """按持久 repair 节点次数计算监督额度；无配置时不猜测。"""
+    if runtime is None:
+        return "unknown"
+    maximum = max(0, runtime.config.post_pr_supervisor.max_repair_attempts)
+    attempted_execution_ids = {attempt.execution_id for attempt in store.list_attempts(run.run_id)}
+    used_execution_ids = {
+        step.execution_id
+        for step in executions
+        if step.node_id == "repair"
+        and (
+            step.state in {"running", "needs_reconciliation", "succeeded", "failed"}
+            or step.execution_id in attempted_execution_ids
+        )
+    }
+    used = len(used_execution_ids)
+    if runtime.client and run.trigger_inputs.get("external_id") and used < maximum:
+        from backend.core.use_cases.backlog_ci_delivery import count_ci_repair_rounds
+
+        try:
+            comments = runtime.client.list_issue_comments(
+                int(run.trigger_inputs["issue_number"]), require_success=True
+            )
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError):
+            return "unknown"
+        # 同一轮修复同时出现在监督子图和远端事件中，不能重复扣减。
+        used = max(used, count_ci_repair_rounds(comments))
+    return {"used": used, "limit": maximum, "remaining": max(0, maximum - used)}
+
+
+def build_recovery_plan(
+    store: IWorkflowRunStore,
+    repository_id: str,
+    issue_number: int,
+    runtime: RecoveryPlanRuntime | None = None,
+) -> dict[str, object]:
+    """从持久化工作流事实构建只读恢复计划与稳定计划标识。
+
+    Args:
+        store: 只读工作流运行记录存储。
+        repository_id: 注册仓库的稳定标识。
+        issue_number: 目标 Issue 编号。
+
+    Returns:
+        包含可信进度、步骤历史、建议动作和事实绑定计划标识的字典。
+    """
+    run = store.latest_issue_workflow(repository_id, issue_number)
+    if run is None:
+        return {
+            "version": 1,
+            "repo_id": repository_id,
+            "issue_number": issue_number,
+            "current_state": "unknown",
+            "reason": "未找到持久化工作流记录",
+            "action": "request_human",
+            "owner": "unknown",
+            "safe": False,
+            "history": [],
+            "plan_id": "unknown",
+        }
+    executions = list(store.list_executions(run.run_id))
+    latest_by_node: dict[str, WorkflowNodeExecution] = {}
+    for execution in executions:
+        latest_by_node[execution.node_id] = execution
+    latest_failed = next(
+        (
+            step
+            for step in reversed(executions)
+            if latest_by_node[step.node_id] == step and step.state == "failed"
+        ),
+        None,
+    )
+    unresolved = [
+        step
+        for step in latest_by_node.values()
+        if step.state in {"running", "needs_reconciliation"}
+    ]
+    parent_step = latest_by_node.get("implement")
+    from backend.core.use_cases.delivery_continuation import (
+        delivery_commit_child,
+        interrupted_delivery,
+    )
+
+    continuation = (
+        interrupted_delivery(store, run)
+        if run.workflow_id == "delivery"
+        and getattr(run, "selection_source", "unknown") == "builtin_default"
+        else None
+    )
+    linked_evidence_resume = bool(
+        continuation
+        and continuation.resumes_evidence
+        and parent_step == continuation.entry
+        and (not unresolved or unresolved == [parent_step])
+    )
+    owner = "runner"
+    if linked_evidence_resume:
+        action = "resume_evidence"
+        reason = "检查输入和提交仍一致；仅接续失败的取证节点，之后仍需独立验证"
+    elif run.state.value in {"succeeded", "cancelled"}:
+        action, owner, reason = "wait", "none", "运行已结束，不再派发"
+    elif len(unresolved) > 0:
+        action = "reconcile"
+        reason = "存在运行中或待对账节点，必须先核对外部操作"
+        owner = "human"
+    elif sum(step.state == "failed" for step in latest_by_node.values()) > 1:
+        action, owner, reason = "request_human", "human", "存在多个失败候选，无法唯一确定恢复入口"
+    elif latest_failed is None:
+        action = "wait" if run.state.value in {"succeeded", "cancelled"} else "request_human"
+        reason = "没有唯一可接续的失败节点"
+        owner = "none" if action == "wait" else "human"
+    elif run.workflow_id == "pr-supervision" and run.state.value == "failed":
+        action = "resume_supervision"
+        reason = f"监督节点 {latest_failed.node_id} 失败；由既有监督恢复入口持锁复查后接续"
+    elif run.workflow_id == "delivery" and latest_failed.node_id in {"publish", "existing"}:
+        action = "resume_publish"
+        reason = f"发布节点 {latest_failed.node_id} 失败；复用现有发布恢复入口"
+    elif run.workflow_id == "delivery" and latest_failed.node_id == "implement":
+        children = store.workflow_children([run.run_id]).get(
+            (repository_id, issue_number, run.run_id), []
+        )
+        if children:
+            action, owner, reason = (
+                "request_human",
+                "human",
+                "子流程缺少唯一有效的检查证明，停止整项重排",
+            )
+        else:
+            action = "repair_code"
+            reason = "实现节点失败；恢复入口将按既有 Issue 授权重新排队实现与验证"
+    else:
+        action = "request_human"
+        reason = f"失败节点 {latest_failed.node_id} 尚无通用安全接续契约"
+        owner = "human"
+    diagnostic_child = None
+    diagnostic_steps = []
+    if (
+        parent_step
+        and parent_step.state in {"failed", "needs_reconciliation"}
+        and not linked_evidence_resume
+        and run.workflow_id == "delivery"
+        and run.state in {"failed", "needs_reconciliation"}
+    ):
+        diagnostic_child = delivery_commit_child(store, run, parent_step)
+        if diagnostic_child:
+            diagnostic_steps = list(store.list_executions(diagnostic_child.run_id))
+            last = diagnostic_steps[-1] if diagnostic_steps else None
+            if (
+                last
+                and last.state in {"failed", "needs_reconciliation"}
+                and (not unresolved or unresolved == [parent_step])
+            ):
+                failure_type = last.outputs.get("failure_type")
+                if failure_type == "environment_blocked":
+                    action, reason = "repair_environment", "先修复环境，保留原检查点"
+                elif last.node_id == "check" and failure_type == "verification_failed":
+                    action, reason, owner = (
+                        "request_human",
+                        "检查已有失败反例，请先修复代码再验证",
+                        "human",
+                    )
+                elif last.node_id == "check":
+                    action, reason = "resume_check", "先核对检查环境与输入，再接续检查"
+                elif last.node_id == "verifier" and last.outputs.get("risk") != "red":
+                    action, reason = (
+                        "resume_verifier",
+                        "独立验证未形成有效结论，核对原提交及额度后复验",
+                    )
+                if action in {"repair_environment", "resume_check", "resume_verifier"}:
+                    owner = "human"
+                    reason += "；只提供建议，本计划不授权派发"
+    child = continuation.child if linked_evidence_resume and continuation else None
+    child_observed_head = None
+    child_observed_digest = None
+    if child is not None:
+        observed = _run_workspace(child, runtime)
+        if observed is None:
+            action = "request_human"
+            reason = "取证子图的原工作树不可唯一定位，不能确认检查输入仍有效"
+            owner = "human"
+        else:
+            _path, observed_head, observed_workspace_digest = observed
+            child_observed_head = observed_head
+            child_observed_digest = observed_workspace_digest
+            if observed_head != continuation.expected_head:
+                action = "request_human"
+                reason = (
+                    f"取证记录提交 {continuation.expected_head} 与当前提交 {observed_head} 不同；"
+                    "旧检查结果不能沿用"
+                )
+                owner = "human"
+            elif observed_workspace_digest != continuation.expected_workspace_digest:
+                action = "request_human"
+                reason = "检查通过后工作树内容发生变化，旧检查结果不能沿用"
+                owner = "human"
+            else:
+                action = "resume_evidence"
+                reason = "检查输入和提交仍一致；仅接续失败的取证节点，之后仍需独立验证"
+    observed_run = _run_workspace(run, runtime)
+    observed_head = observed_run[1] if observed_run else None
+    observed_digest = observed_run[2] if observed_run else None
+    if (
+        run.current_commit
+        and observed_head
+        and observed_head != run.current_commit
+        and action not in {"request_human", "reconcile"}
+    ):
+        action = "request_human"
+        reason = f"记录提交 {run.current_commit} 与当前提交 {observed_head} 不同；旧结果失效"
+        owner = "human"
+    remaining_budget: dict[str, int] | str = "unknown"
+    remote_head = None
+    if run.workflow_id == "pr-supervision" and run.state.value not in {"cancelled", "succeeded"}:
+        if runtime and runtime.client and run.trigger_inputs.get("external_id"):
+            branch = str(run.trigger_inputs.get("pr_branch") or "")
+            try:
+                pr = (
+                    runtime.client.get_pull_request_context(branch, require_success=True)
+                    if branch
+                    else None
+                )
+            except (OSError, RuntimeError, ValueError):
+                pr = None
+            if pr and pr.number == run.trigger_inputs["external_id"] and pr.branch == branch:
+                remote_head = pr.head_sha
+            if not remote_head or remote_head != run.current_commit:
+                action, owner = "request_human", "human"
+                reason = f"记录提交 {run.current_commit}，远端提交 {remote_head or 'unknown'}，旧结果失效"
+        remaining_budget = _supervision_budget(store, run, executions, runtime)
+        if isinstance(remaining_budget, dict) and remaining_budget["remaining"] == 0:
+            reason = (
+                f"监督修复额度已耗尽（{remaining_budget['used']}/{remaining_budget['limit']}）；"
+                "不会重新调用监督或修复执行器"
+            )
+            if observed_head and run.current_commit and observed_head != run.current_commit:
+                reason += f"；记录提交 {run.current_commit}，当前提交 {observed_head}，旧结果失效"
+            if remote_head and remote_head not in {observed_head, run.current_commit}:
+                reason += f"；记录提交 {run.current_commit}，远端提交 {remote_head}，旧结果失效"
+            action = "request_human"
+            owner = "human"
+        elif remaining_budget == "unknown" and action == "resume_supervision":
+            action = "request_human"
+            reason = "无法从持久化事实确认监督额度，停止可能产生新调用费用的接续"
+            owner = "human"
+        elif action == "resume_supervision" and observed_head is None:
+            action = "request_human"
+            reason = "无法定位原监督分支的当前提交，不能确认监督结果仍适用"
+            owner = "human"
+    history = [
+        {
+            "run_id": run.run_id,
+            "execution_id": step.execution_id,
+            "node_id": step.node_id,
+            "state": step.state.value,
+            "result": step.result or "unknown",
+            "input_fingerprint": step.input_fingerprint,
+        }
+        for step in executions
+    ]
+    history_child = child or diagnostic_child
+    if history_child is not None:
+        history.extend(
+            {
+                "run_id": history_child.run_id,
+                "parent_run_id": run.run_id,
+                "execution_id": step.execution_id,
+                "node_id": step.node_id,
+                "state": step.state.value,
+                "result": step.result or "unknown",
+                "input_fingerprint": step.input_fingerprint,
+            }
+            for step in (diagnostic_steps or store.list_executions(history_child.run_id))
+        )
+    proof: dict[str, object] = {}
+    if action == "resume_evidence" and continuation and runtime and runtime.client and observed:
+        from backend.core.use_cases.recovery_evidence import local_evidence_facts
+
+        context = RepositoryRunContext(
+            repository_id, repository_id, runtime.repo_path, runtime.config
+        )
+        try:
+            proof = local_evidence_facts(
+                continuation,
+                observed[0],
+                IssueRecovery(context, runtime.client, runtime.process_runner),
+            )
+        except (RuntimeError, OSError, ValueError):
+            action, owner, reason = (
+                "request_human",
+                "human",
+                "无法确认当前执行权、草稿或证据，请核对后重试",
+            )
+    if proof and runtime and runtime.queue_review and proof.get("draft"):
+        proof["queue_review"] = True
+        proof["impact"] = (
+            "本地取证通过后将原任务改为 ready，由 Runner 重新认领并接续原图。后续独立验证可能调用模型。"
+        )
+    plan_facts = {
+        "proof": proof,
+        "owner": owner,
+        "repo_id": repository_id,
+        "issue_number": issue_number,
+        "run_id": run.run_id,
+        "revision": run.revision,
+        "definition_digest": run.definition_digest,
+        "current_commit": (child_observed_head or observed_head or run.current_commit) or "unknown",
+        "recorded_commit": (
+            continuation.expected_head if child and continuation else run.current_commit
+        )
+        or "unknown",
+        "observed_commit": observed_head or "unknown",
+        "observed_workspace_digest": observed_digest or "unknown",
+        "child_observed_commit": child_observed_head or "unknown",
+        "child_observed_workspace_digest": child_observed_digest or "unknown",
+        "state": run.state.value,
+        "history": history,
+        "action": action,
+        "remaining_budget": remaining_budget,
+        "remote_commit": remote_head or "unknown",
+    }
+    plan_id = hashlib.sha256(
+        json.dumps(plan_facts, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:24]
+    return {
+        "repo_id": repository_id,
+        "issue_number": issue_number,
+        "plan_id": plan_id,
+        "current_state": run.state.value,
+        "trusted_progress": (
+            continuation.step.node_id
+            if linked_evidence_resume and continuation
+            else diagnostic_steps[-1].node_id
+            if diagnostic_steps
+            else latest_failed.node_id
+            if latest_failed
+            else "unknown"
+        ),
+        "history": history,
+        "run_id": run.run_id,
+        "current_commit": (child_observed_head or observed_head or run.current_commit) or "unknown",
+        "recorded_commit": (
+            continuation.expected_head if child and continuation else run.current_commit
+        )
+        or "unknown",
+        "observed_commit": child_observed_head or observed_head or "unknown",
+        "revision": run.revision,
+        "reason": reason,
+        "action": action,
+        "owner": owner,
+        "remaining_budget": remaining_budget,
+        "remote_commit": remote_head or "unknown",
+        "version": 1,
+        "operation_key": proof.get("operation"),
+        "claim_id": proof.get("claim"),
+        "draft_number": proof.get("draft"),
+        "wait_condition": reason if owner != "runner" else "none",
+        "impact": proof.get("impact")
+        or (
+            "缺少认证的本地取证契约，不能按本计划派发。"
+            if action == "resume_evidence"
+            else "恢复入口可能执行既有授权的外部写入或调用监督模型"
+        ),
+        "queue_review": bool(proof.get("queue_review")),
+        "safe": bool(proof) and not proof.get("queue_review"),
+        "skip_reason": "" if proof else "缺少内置本地校验契约或当前授权",
+    }
 
 
 def failed_supervision_step(run: WorkflowRun) -> WorkflowNodeExecution | None:
@@ -105,21 +531,18 @@ class IssueRecovery:
     def check_owner(self, issue: IssueSummary, *, local_supervision: bool = False) -> int:
         """核实旧认领已过期，返回用于二次核对的评论编号。"""
         record, claim, lease = _latest_trusted_claim(self.client, issue.number)
-        if (
-            local_supervision
-            and lease is not None
-            and is_local_claim(
-                claim_host=claim.host,
-                lease=lease,
-                machine_id=current_machine_id(),
-                host=socket.gethostname(),
-            )
-        ):
-            if is_pid_alive(claim.pid):
-                raise RuntimeError("本机监督进程仍在运行。")
+        local = is_local_claim(
+            claim_host=claim.host,
+            lease=lease,
+            machine_id=current_machine_id() if lease else None,
+            host=socket.gethostname(),
+        )
+        if local and is_pid_alive(claim.pid):
+            raise RuntimeError("本机原执行进程仍在运行。")
+        if local and local_supervision and lease is not None:
             return record.comment_id
         if lease is None:
-            if claim.host != socket.gethostname() or is_pid_alive(claim.pid):
+            if claim.host != socket.gethostname():
                 raise RuntimeError("无法确认原执行进程已退出。")
         elif (
             classify_remote_lease(

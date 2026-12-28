@@ -110,6 +110,7 @@ class CommitWorkflowNodes:
         self.repair_coordinator = VerifierRepairCoordinator.for_execution_request(request)
         self.snapshot = CommitInputs(request, bool(self.prd_relative_path))
         self.resumed_step = request.resume_step
+        self.recovered_evidence = False
         if self.resumed_step:
             recovery = int(self.resumed_step.inputs["recovery_attempt"])
             self.max_recovery_attempts = (
@@ -573,6 +574,13 @@ class CommitWorkflowNodes:
         """节点 ``evidence``：检查证据清单与脚本落点，读取 ``prd`` 复验标记。"""
         req = self.request
         ops = self.ops
+        from backend.core.use_cases.recovery_evidence import has_recovered_evidence
+
+        if self.resumed_step and has_recovered_evidence(req):
+            record_delivery_outputs(reused_local_evidence=True)
+            self.recovered_evidence = True
+            self.resumed_step = None
+            return "passed"
         evidence_gate_failure: ValidationEvidenceError | None = None
         evidence_closeout_note = ""
         prd_outputs = read_latest_node_outputs("prd")
@@ -704,7 +712,15 @@ class CommitWorkflowNodes:
                 return self._handle_commit_runtime_error(exc)
 
         after_sha = ops.get_head_sha(req.worktree_path, req.process_runner)
-        if req.before_sha == after_sha:
+        if self.recovered_evidence and req.before_sha == after_sha:
+            # 只有已存在的同版草稿才有可送审的提交；不能借恢复绕过无产物检查。
+            from backend.core.use_cases.recovery_evidence import has_recovered_evidence
+            from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
+
+            if not has_recovered_evidence(req, require_draft=True):
+                raise WorkflowOutcomeUnknownError("缺少原草稿或已确认的证据，停止交付。")
+            self.recovered_evidence = False
+        elif req.before_sha == after_sha:
             return self._no_commits(
                 ops.has_changes(req.worktree_path, req.process_runner),
                 self.state.verification_results,
