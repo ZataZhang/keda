@@ -49,6 +49,7 @@ import type {
   DesktopCompanionState,
   IssueMonitoringSnapshot,
   MonitorSnapshotsResponse,
+  MonitorSettings,
   RepositoryCompletionStats,
   RuntimeTaskEntry,
   RuntimeTaskSummary,
@@ -229,16 +230,26 @@ export default function DashboardPage() {
     };
   }, []);
 
-  // 读一次全局同步设置：表头要显示「每 N 分钟」，与设置面板里的选项同源。
+  const [githubBudget, setGithubBudget] = useState<MonitorSettings["github_budget"]>();
+  // 只读本机账本，刷新额度时不向 GitHub 发起探测。
   useEffect(() => {
-    fetchMonitorSettings()
-      .then((loaded) => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const refreshSettings = async () => {
+      try {
+        const loaded = await fetchMonitorSettings();
+        if (stopped) return;
+        setGithubBudget(loaded.github_budget);
         setSyncIntervalMinutes(Math.round(loaded.sync_interval_seconds / 60));
         setSyncEnabled(loaded.sync_enabled);
-      })
-      .catch(() => {
-        // 读不到就不显示间隔，不猜默认值。
-      });
+      } catch {
+        if (!stopped) setGithubBudget(undefined);
+      } finally {
+        if (!stopped) timer = setTimeout(refreshSettings, 60_000);
+      }
+    };
+    void refreshSettings();
+    return () => { stopped = true; clearTimeout(timer); };
   }, []);
 
   /**
@@ -801,6 +812,15 @@ export default function DashboardPage() {
       <div className="board-heading flex flex-wrap items-start gap-x-3 gap-y-2">
         <ConsolePageHeader title="任务中心" />
         <RunnerStatusBar />
+        {Object.entries(githubBudget ?? {}).map(([resource, budget]) => (
+          <span key={resource} className={budget.reason ? "text-sm text-destructive" : "text-xs tabular-nums text-muted-foreground"}>
+            GitHub {resource === "rest" ? "REST" : "GraphQL"}
+            {budget.remaining != null && budget.limit != null && ` · 上次采样剩余 ${budget.remaining}/${budget.limit}`}
+            {budget.reason === "reserve" && " · 为在途任务保留额度，暂停轮询"}
+            {budget.reason === "exhausted" && " · 触发限流，暂停请求"}
+            {budget.resume_at && ` · 预计 ${formatLocalDateTime(budget.resume_at)} 恢复`}
+          </span>
+        ))}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
           <span
             className="text-xs tabular-nums text-muted-foreground"

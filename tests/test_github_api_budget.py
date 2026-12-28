@@ -460,3 +460,22 @@ def test_unwritable_ledger_does_not_break_normal_gh_calls(
     client._run_with_retry(["gh", "issue", "view", "5"], cwd=tmp_path)
 
     assert ("gh", "issue", "view", "5") in runner.commands
+
+
+def test_reserve_visible_without_blocking_renewal(tmp_path: Path) -> None:
+    """预留期间继续允许续期，耗尽后停止请求，重置后不显示过期数字。"""
+    clock = _Clock()
+    budget = _budget(tmp_path, clock)
+    reset = _NOW + timedelta(minutes=8)
+    budget.record_probe("rest", remaining=750, limit=5000, reset_at=reset)
+    assert budget.snapshot()["rest"]["reason"] == "reserve"
+    assert budget.pause_remaining_seconds() == 480
+    budget.ensure_available("rest")
+    clock.moment += timedelta(seconds=61)
+    assert budget.probe_due()
+    budget.record_probe("rest", remaining=0, limit=5000, reset_at=reset)
+    assert budget.snapshot()["rest"]["reason"] == "exhausted"
+    with pytest.raises(GitHubApiRateLimitError):
+        budget.ensure_available("rest")
+    clock.moment = reset
+    assert budget.snapshot() == {}

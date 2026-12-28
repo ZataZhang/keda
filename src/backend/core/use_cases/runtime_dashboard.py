@@ -480,9 +480,7 @@ def _snapshot_task(
 
     last_observed_status = status
     if sync_error:
-        if not issue_is_closed and (
-            run_record_is_unobserved or status is RuntimeTaskStatus.UNKNOWN
-        ):
+        if not issue_is_closed and run_record_is_unobserved:
             status = RuntimeTaskStatus.DEFERRED
             status_reason = "GitHub 状态读取暂缓，恢复后会自动重试。"
         elif status_reason:

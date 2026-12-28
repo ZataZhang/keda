@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,6 +56,7 @@ UNREACHABLE_FIXTURE = [
 @pytest.fixture
 def monitor_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """把路由层的 store / 仓库清单 / 配置换成 tmp 隔离的确定性实现。"""
+    monkeypatch.setenv("KC_GITHUB_API_BUDGET_PATH", str(tmp_path / "quota.json"))
     db_path = tmp_path / "console.db"
     store = SqliteConsoleStore(db_path)
     monkeypatch.setattr(agent_runner_routes, "create_console_store", lambda: store)
@@ -209,6 +211,23 @@ def test_monitor_settings_get_falls_back_to_static_default(
         "sync_enabled": True,
         "sync_interval_seconds": 300,
         "updated_at": "",
+    }
+
+
+def test_monitor_settings_exposes_local_reserve(monitor_environment: SimpleNamespace) -> None:
+    """真实 HTTP 路由只返回本地额度摘要，不能泄露调用记录。"""
+    reset = datetime.now(timezone.utc) + timedelta(minutes=5)
+    console_routes.create_github_api_budget().record_probe(
+        "rest", remaining=510, limit=5000, reset_at=reset
+    )
+    assert client.get(SETTINGS_URL).json()["github_budget"] == {
+        "rest": {
+            "remaining": 510,
+            "limit": 5000,
+            "reset_at": reset.isoformat(),
+            "reason": "reserve",
+            "resume_at": reset.isoformat(),
+        }
     }
 
 

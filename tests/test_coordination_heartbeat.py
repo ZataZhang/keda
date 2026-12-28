@@ -228,6 +228,26 @@ def test_renewal_rechecks_authority_and_elapsed_time(
         assert client.renewal_attempts == 2
 
 
+def test_renewal_throttle_requires_self_fence(
+    tracked_renewal: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """续期限流须等到自停后才可判为延期，不能提前释放认领。"""
+    from backend.core.shared.interfaces.agent_runner import GitHubApiRateLimitError
+
+    heartbeat, client, runner = tracked_renewal
+    claim = heartbeat._claims[("repo", 42)]
+
+    def limited(*args: object, **kwargs: object) -> None:
+        raise GitHubApiRateLimitError("rate limited")
+
+    monkeypatch.setattr(client, "edit_issue_comment", limited)
+    heartbeat._renew_if_due(claim, claim.last_renewed_monotonic + 13)
+    assert not heartbeat.lost_to_rate_limit(github_client=client, issue_number=42)
+    heartbeat._renew_if_due(claim, claim.last_renewed_monotonic + 61)
+    assert heartbeat.lost_to_rate_limit(github_client=client, issue_number=42)
+    assert runner.cancelled == ["attempt-42"]
+
+
 def test_publish_fence_fails_closed_when_the_claim_is_not_registered(tmp_path: Path) -> None:
     """本进程没登记认领时，推送前仍要回读确认归属，且远端认领必须拒绝交付。"""
     repo_path = tmp_path.resolve()

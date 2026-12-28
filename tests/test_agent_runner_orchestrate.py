@@ -274,6 +274,33 @@ def test_run_once_dry_run_continues_after_dependency_blocked_ready_issue(
     assert "would process Issue #4 (ready)" in caplog.text
 
 
+def test_waiting_queue_allows_daemon_backoff() -> None:
+    """全是上游未满足的任务时，不应持续按忙碌间隔轮询。"""
+    from backend.core.shared.models.pass_activity import PassActivity
+
+    github = FakeGitHubClient()
+    github.list_ready_issues = lambda ready_label, limit: [
+        _make_ready_issue(
+            5, "等待", '<!-- kc:depends-on #3 mode="stack" -->', ("agent/ready", "agent/waiting")
+        )
+    ]
+    activity = PassActivity()
+    assert (
+        run_once(
+            repo_path=Path("."),
+            config=AppConfig(),
+            dry_run=True,
+            agent="auto",
+            max_issues=1,
+            github_client=github,
+            process_runner=FakeProcessRunner(),
+            pass_activity=activity,
+        )
+        == 0
+    )
+    assert activity.ready_found == 0
+
+
 def test_run_once_dry_run_stack_waiting_does_not_consume_quota(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
