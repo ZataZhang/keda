@@ -41,7 +41,6 @@ from backend.core.use_cases.agent_runner_failure import (
     AgentExecutionError,
     AgentUnavailableError,
     ProviderCapacityError,
-    format_recovery_failure_summary,
     is_provider_capacity_failure,
 )
 from backend.core.use_cases.agent_runner_validation import (
@@ -279,10 +278,8 @@ def execute_repair(
                 recovery_attempt=attempt,
                 max_recovery_attempts=max_attempts,
                 evidence_dir=resolve_issue_evidence_relpath(config, issue),
-                failure_summary=format_recovery_failure_summary(
-                    "Verification failed before repair commit.",
-                    verification_results,
-                ),
+                failure_summary="Verification failed before repair commit.",
+                verification_results=verification_results,
             )
             continue
         if github_client is not None and evidence_before_attempt is not None:

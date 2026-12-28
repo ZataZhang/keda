@@ -16,12 +16,18 @@ from backend.core.use_cases.agent_runner_git import get_head_sha, list_changed_p
 from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 
 
-def recovery_context(request: AgentExecutionRequest, attempts: Sequence[AttemptResult]) -> str:
+def recovery_context(
+    request: AgentExecutionRequest,
+    attempts: Sequence[AttemptResult],
+    *,
+    include_error_history: bool = True,
+) -> str:
     """提供可复核的现场信息，不把历史失败当成当前结论。
 
     Args:
         request: 当前实施任务。
         attempts: 已记录的尝试，末轮详情由调用方单独提供。
+        include_error_history: 已提供本轮验证原文时关闭历史错误摘录。
 
     Returns:
         当前提交、改动路径及近期尝试的有限摘要。
@@ -41,7 +47,7 @@ def recovery_context(request: AgentExecutionRequest, attempts: Sequence[AttemptR
             "round": attempt.attempt_number,
             "phase": attempt.failure_phase or attempt.failure_type.value,
             "prior_error": sanitize_detail_text(sanitize_recovery_diagnostic(attempt.detail))[:320]
-            if attempt is not attempts[-1]
+            if include_error_history and attempt is not attempts[-1]
             else None,
         }
         for attempt in attempts[-4:]
@@ -58,7 +64,7 @@ def recovery_context(request: AgentExecutionRequest, attempts: Sequence[AttemptR
             facts["original_work"] = "未知，不可从当前清单推断完成"
         facts["first_failure"] = (
             sanitize_detail_text(sanitize_recovery_diagnostic(attempts[0].detail))[:480]
-            if attempts
+            if include_error_history and attempts
             else None
         )
         guidance = (
