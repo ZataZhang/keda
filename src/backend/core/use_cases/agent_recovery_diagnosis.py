@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -36,13 +36,58 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 RECOVERY_ACTIONS = ("continue", "switch", "human", "uncertain")
 RECOVERY_FIELDS = ("action", "reason", "evidence", "next_action")
-_RECOVERY_HANDOFF: ContextVar[str] = ContextVar("delivery_recovery_handoff", default="")
+
+
+@dataclass(frozen=True)
+class RecoveryHandoff:
+    """只在执行器之间传递恢复目标和脱敏线索，公开错误仍使用原尝试记录。"""
+
+    summary: str
+    focus: str | None
+    attempts: tuple[AttemptResult, ...]
+
+    @classmethod
+    def from_failure(
+        cls,
+        failure: MaxRetriesExceededError | RecoveryStalledError,
+        decision: RecoveryDecision | None = None,
+    ) -> RecoveryHandoff:
+        """从实际门禁异常获取分类，避免用监督器文本猜测故障类型。"""
+        from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+        from backend.core.use_cases.agent_runner_prd_delivery_gate import PrdDeliveryError
+
+        attempts = tuple(failure.attempt_results)
+        gate = failure.__cause__
+        focus = attempts[-1].failure_phase if attempts else None
+        if isinstance(gate, PrdDeliveryError):
+            focus = gate.recovery_focus
+        summary = (
+            "历次尝试摘要：\n"
+            + "\n\n".join(
+                f"尝试 {attempt.attempt_number} · "
+                f"{attempt.failure_phase or attempt.failure_type.value}\n"
+                f"{sanitize_detail_text(sanitize_recovery_diagnostic(attempt.detail))}"
+                for attempt in attempts[-8:]
+            )[-24000:]
+        )
+        if decision and decision.render() not in summary:
+            summary += "\n" + decision.render()
+        if isinstance(gate, PrdImplementationError) and gate.hint:
+            summary += "\n" + gate.hint
+        return cls(summary, focus, attempts)
+
+
+_RECOVERY_HANDOFF: ContextVar[tuple[RecoveryHandoff | None, int]] = ContextVar(
+    "delivery_recovery_handoff", default=(None, 0)
+)
 
 
 @contextmanager
-def bound_recovery_handoff(summary: str) -> Iterator[None]:
+def bound_recovery_handoff(
+    handoff: RecoveryHandoff | None, *, prior_attempts: int
+) -> Iterator[None]:
     """在一次候选执行内传递诊断上下文，退出时恢复，隔离并发 Issue。"""
-    token = _RECOVERY_HANDOFF.set(summary)
+    token = _RECOVERY_HANDOFF.set((handoff, prior_attempts))
     try:
         yield
     finally:
@@ -82,6 +127,7 @@ class DiagnosedRecoveryError(MaxRetriesExceededError):
         """保留诊断、原失败历史和供外层展示的原因。"""
         super().__init__(failure.attempt_results)
         self.decision = decision
+        self.handoff = RecoveryHandoff.from_failure(failure, decision)
 
     def __str__(self) -> str:
         """在外层合并候选执行器的历史后再统计次数。"""
@@ -95,6 +141,7 @@ class DiagnosedStalledRecoveryError(RecoveryStalledError):
         """保存原停滞指令、历史和恢复决定。"""
         super().__init__(failure.directive, failure.attempt_results)
         self.decision = decision
+        self.handoff = RecoveryHandoff.from_failure(failure, decision)
 
     def __str__(self) -> str:
         """保留停滞原因并展示本次执行链的总尝试数。"""
@@ -285,8 +332,10 @@ def execute_with_recovery_diagnosis(
     """
     from backend.core.use_cases.agent_runner_prd_claim import with_claim_prd_snapshot
 
-    request = with_claim_prd_snapshot(request)
-    handoff = _RECOVERY_HANDOFF.get()
+    request = with_claim_prd_snapshot(request).bind_commit_definition()
+    handoff, prior_attempts = _RECOVERY_HANDOFF.get()
+    if prior_attempts:
+        request = replace(request, prior_candidate_attempts=prior_attempts)
     if handoff:
         request = _with_recovery_prompt(request, handoff)
     try:
@@ -330,17 +379,7 @@ def execute_with_recovery_diagnosis(
         )
         try:
             recovered = execute(
-                _with_recovery_prompt(
-                    retry_request,
-                    "历次尝试摘要：\n"
-                    + "\n\n".join(
-                        f"尝试 {attempt.attempt_number} · "
-                        f"{attempt.failure_phase or attempt.failure_type.value}\n"
-                        f"{sanitize_detail_text(sanitize_recovery_diagnostic(attempt.detail))}"
-                        for attempt in failure.attempt_results[-8:]
-                    )[-24000:],
-                    failure.attempt_results,
-                )
+                _with_recovery_prompt(retry_request, RecoveryHandoff.from_failure(failure))
             )
         except HumanActionRequiredError as blocked:
             blocked.attempt_results = failure.attempt_results + blocked.attempt_results
@@ -431,7 +470,7 @@ def _raise_diagnosed_failure(
 
 
 def _with_recovery_prompt(
-    request: AgentExecutionRequest, summary: str, attempts: Sequence[AttemptResult] = ()
+    request: AgentExecutionRequest, handoff: RecoveryHandoff
 ) -> AgentExecutionRequest:
     """同执行器追加与跨执行器交接共用原恢复提示词，保留原验收上下文。"""
     return replace(
@@ -443,7 +482,9 @@ def _with_recovery_prompt(
             request.worktree_path,
             recovery_attempt=1,
             max_recovery_attempts=1,
-            failure_summary=summary + "\n\n" + recovery_context(request, attempts),
+            failure_summary=handoff.summary + "\n\n" + recovery_context(request, handoff.attempts),
+            recovery_focus=handoff.focus,
+            recovery_policy=request.commit_policy,
             evidence_dir=resolve_issue_evidence_relpath(request.config, request.issue),
         ),
     )
