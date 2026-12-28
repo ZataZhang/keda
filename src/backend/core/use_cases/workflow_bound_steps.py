@@ -26,6 +26,7 @@ from backend.core.use_cases.delivery_continuation import (
 )
 from backend.core.use_cases.delivery_node_record import capture_delivery_outputs
 from backend.core.use_cases.delivery_supervision import SUPERVISION_CAPABILITY, DeliverySupervision
+from backend.core.use_cases.workflow_agent_policy import agent_policy_parameters
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
@@ -384,7 +385,9 @@ class BoundDeliverySteps:
             run_token = _active_graph_run_id.set(context.run.run_id)
             try:
                 with capture_delivery_outputs(outputs):
-                    outcome = operation(**context.node.parameters)
+                    parameters = dict(context.node.parameters)
+                    parameters.pop("execution_policy", None)
+                    outcome = operation(**parameters)
             except Exception as exc:
                 if is_unknown_workflow_write(exc):
                     raise WorkflowOutcomeUnknownError(str(exc)) from exc
@@ -426,6 +429,7 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
             kind=node.kind,
             description=node.name,
             recovery="reconcile_owned_worktree",
+            parameters=agent_policy_parameters(node.kind, node.capability),
             outputs={
                 key: key
                 for key in ("passed", "retry", "repair", "verified", "closed", "reuse", "failed")

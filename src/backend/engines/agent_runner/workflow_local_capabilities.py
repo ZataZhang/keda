@@ -33,11 +33,13 @@ from backend.core.shared.models.workflow import (
 )
 from backend.core.use_cases.agent_invocation_tracing import PHASE_UNSPECIFIED
 from backend.core.use_cases.agent_response_text import extract_agent_response_text
+from backend.core.use_cases.agent_runner_resilient_invocation import (
+    run_node_agent as run_agent_with_prompt,
+)
 from backend.core.use_cases.lifecycle_agent_resolution import (
     resolve_lifecycle_agent,
     resolve_lifecycle_model_selection,
 )
-from backend.core.use_cases.run_agent_once import run_agent_with_prompt
 from backend.core.use_cases.workflow_budget import GoalRemainingBudget, remaining_goal_budget
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,

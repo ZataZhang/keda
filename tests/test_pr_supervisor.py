@@ -1689,6 +1689,7 @@ def test_dirty_worktree_before_supervisor_auto_stash_and_approve(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout: int | None = None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1786,6 +1787,7 @@ def test_dirty_worktree_after_approve_blocks_review(tmp_path: Path) -> None:
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout: int | None = None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1873,6 +1875,7 @@ def test_supervisor_loop_waits_for_pending_checks_once(tmp_path: Path) -> None:
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout: int | None = None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1956,6 +1959,7 @@ def test_supervisor_loop_keeps_agent_approval_under_failed_checks(tmp_path: Path
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout: int | None = None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -2038,6 +2042,7 @@ def test_supervisor_loop_keeps_agent_approval_under_pending_checks(tmp_path: Pat
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout: int | None = None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)

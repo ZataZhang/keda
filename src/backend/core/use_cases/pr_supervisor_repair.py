@@ -7,6 +7,9 @@ import logging
 import subprocess
 from pathlib import Path
 
+from backend.core.use_cases.agent_runner_resilient_invocation import (
+    run_node_agent as run_agent_with_prompt,
+)
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -59,7 +62,6 @@ from backend.core.use_cases.run_agent_once import (
     ensure_verification_passed,
     drop_model_selection_for_agent,
     has_changes,
-    run_agent_with_prompt,
     run_verification,
     unstage_changes,
 )
