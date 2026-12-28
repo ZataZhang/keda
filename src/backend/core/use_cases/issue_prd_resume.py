@@ -58,13 +58,20 @@ def _only_archived_links(path: str, commit: str, git_output: Callable[..., str])
 
 
 @dataclass(frozen=True)
+class PublicationReuse:
+    """复用工作树时，由调度方指定用于核对的远端主线跟踪引用。"""
+
+    base_ref: str | None = None
+
+
+@dataclass(frozen=True)
 class PublishedMaterials:
     """本次执行核对的固定发布版本与工作树来源。"""
 
     branch: str | None
     commit: str
     name: str
-    reused: bool
+    reuse: PublicationReuse | None
 
     def verify(self, issue: IssueSummary, worktree: Path, runner: IProcessRunner) -> None:
         """核对发布提交、附件清单及所有发布路径。
@@ -116,7 +123,7 @@ class PublishedMaterials:
         if comparison.return_code == 0:
             return
         if (
-            self.reused
+            self.reuse
             and comparison.return_code == 1
             and comparison.stdout.endswith("\0")
             and name not in selected
@@ -186,6 +193,36 @@ class PublishedMaterials:
             subject = git_output("show", "-s", "--format=%s", "HEAD").strip()
             if subject == wip_checkpoint_subject(issue.number):
                 if published_plan and plan.as_posix() not in companions:
+                    return False
+            elif (
+                companions
+                and not published_plan
+                and self.reuse
+                and self.reuse.base_ref
+                and (declaration := parse_dependency_marker(issue.body))
+                and declaration.sequence == "via-main"
+                and issue.number not in declaration.issue_numbers
+            ):
+                # 只允许从发布点直接合入主线，后续计划提交不能改写合并后的附件。
+                parents = lineage[-1].split()
+                if len(parents) != 2:
+                    return False
+                base_ref = self.reuse.base_ref
+                containing_refs = git_output(
+                    "for-each-ref", "--contains", parents[1], "--format=%(refname)", base_ref
+                ).splitlines()
+                if base_ref not in containing_refs:
+                    return False
+                merged = runner.run(
+                    ["git", "merge-tree", "--write-tree", *parents], cwd=worktree, check=False
+                )
+                if merged.return_code or not re.fullmatch(
+                    r"[0-9a-f]{40,64}", merged.stdout.strip()
+                ):
+                    return False
+                if git_output(
+                    "diff", "--name-only", merged.stdout.strip(), "HEAD", "--", *companions
+                ):
                     return False
             elif companions or published_plan:
                 # Stack 只接受声明依赖的实际分支尖端，且合并结果必须逐文件等于上游。
