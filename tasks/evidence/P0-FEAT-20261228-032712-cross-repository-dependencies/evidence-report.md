@@ -2,19 +2,61 @@
 
 ## 当前状态
 
-Issue #798 的产品行为尚未实现。本地依赖回归通过不能代表跨仓依赖验收通过。当前 PRD 标记为 `⏸️ 验证阻塞`，所有验收项保留未勾选。
+Issue #798 的跨仓产品行为尚未实现。本轮修复了未支持 URL marker 被误当作无依赖的问题：执行器现在 fail closed 并以通用原因等待。该局部安全护栏及本地依赖回归通过不能代表跨仓依赖验收通过。当前 PRD 标记为 `⏸️ 验证阻塞`；产品、前端、文档和真实入口验收仍开放，§8 依赖核对项已有证据并已勾选。
 
 可复核入口：
 
 - [验证计划](verification-plan.md)：交付依赖、三项 RV 状态及剩余真实验证顺序。
-- [rv-1 URL 解析负控](rv-1-url-parser.txt)：可复制运行的命令确实以退出码 1 失败，证明当前解析器拒绝完整 GitHub Issue URL。
+- [rv-1 URL marker 安全护栏](rv-1-url-parser.txt)：记录未知 URL 的旧行为红灯与 fail-closed 修复绿灯；稳定仓库 ID 解析和逐边放行仍未实现。
 - [rv-2 隐私边界盘点](rv-2-privacy-surface.txt)：相关数据模型、评估器和 Console 投影路径，以及未执行的隔离负控。
-- [rv-3 环路与未知状态盘点](rv-3-cycle-unknown.txt)：现有 97 个旧单仓依赖测试结果及其覆盖限制。
+- [rv-3 环路与未知状态盘点](rv-3-cycle-unknown.txt)：本轮 99 个旧单仓依赖/安全护栏测试结果及其覆盖限制。
 
 ## 验收项结果
 
-- rv-1：FAIL。无修复后正例，行为缺失。
+- rv-1：INCOMPLETE。格式错误 Issue URL 的 fail-closed 红/绿见 `rv-1-malformed-url-negative.txt` 和 `rv-1-malformed-url.txt`。本轮新增 `DependencyReference`，公开 URL 可以往返保存 host/owner/repository/issue number 与 `merged` / `accepted` 条件，局部 11 passed（`rv-1-reference-url-roundtrip.txt`）。这不是稳定仓库 ID、外部状态查询或调度放行；跨仓引用仍是 blocker，完整 rv-1 未通过。
 - rv-2：INCONCLUSIVE。缺少产品路径与隔离环境结果。
 - rv-3：INCONCLUSIVE。旧单仓测试通过；跨仓负控和正例均未执行。
 
-没有真实 Console 截图或主演示录屏，因为依赖图跨仓功能尚未实现。不会以组件预览代替生产入口验证。
+`kc evidence check --evidence tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies` exited 0 and reported 3/3 manifest commands passed. This is command/artifact integrity only; it does not upgrade any incomplete RV behavior to acceptance.
+
+`uv run pytest --no-testmon 'tests/test_marker_compat_replay.py::test_marker_parsers_replay_baseline_semantics[depends-on]' -q` first failed because the parser result added `has_unsupported_references: false`; after recording that new default in the legacy parse-result fixture, the same focused test passed. Item-scoped red and green outputs are in `rv-1-marker-compat-negative.txt` and `rv-1-marker-compat.txt`.
+
+本轮另外修正了 `docs/guides/agent-runner.md` 和随包 operator 的 Issue 创建参考，明确当前依赖只支持选定仓库内的 Issue 编号；跨仓 URL/别名、merged/accepted 和私有绑定未实现时，下游必须暂停。严格文档构建通过。
+
+没有真实 Console 截图或主演示录屏，因为依赖图跨仓功能尚未实现。不会以组件预览代替生产入口验证。rv-1 仅对“未知 marker 不得静默放行”建立了红/绿对照；没有任何 RV 完成 PRD 所述跨仓功能目标的红/绿对照。registry 可读和旧单仓测试通过不构成替代。
+
+
+## 本轮追加结果
+
+- 新发现的最小缺口：Issue 路径后不是数字时，原 fail-closed 检查仍丢弃 marker。测试先红（`declaration is None`），收紧后绿；最终生产回归 2 passed，依赖专项 99 passed，`just test` 162 passed，`just lint --reuse` 通过。
+- `uv run mkdocs build --strict` exit 0；输出保留既有原型未纳入导航与一处 guide anchor 提示。
+- `kc evidence check --evidence tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies` 3/3 passed，证明清单命令可复跑和文件可读，不代表完整 RV 通过。
+- 完整 rv-2 和 rv-3 负控在产品入口尚不存在时标为 `not feasible`；私有授权恢复、跨仓环路、限流和调度槽行为仍没有真实红/绿结果。没有真实 Console 页面证据或主演示录屏。
+
+## Recovery attempt 2 · 新鲜架构核对与验证
+
+首先执行了 PRD §7.3 的调用点检索并保存原始输出到 `rv-1-architecture-callgraph.txt`。核对结果：
+
+- 依赖声明模型仍只有本仓 `issue_numbers`、`sequence` 与未知引用标志，没有稳定仓库身份或逐边 merged/accepted 条件。
+- runner、daemon、direct-label、resume、publish-guard 与 Issue 编辑路径都消费同一个解析器；评估器仍通过当前仓库的 `get_issue(issue_number)` 查询。
+- Console 仍只有当前 Backlog PRD 列表/拓扑组件；本轮没有跨仓下游投影、权限裁剪或任务详情链路改动。
+
+因此 Architecture Acceptance 的实际调用链检查已完成，但检查结论是**验收未满足**：现有边界被复用，要求的跨仓行为没有落入这些入口。该核对不能勾选架构验收，也不能代替 rv-1/2/3。
+
+本轮新鲜命令结果：`just lint --full` 复跑通过；`CI=1 just test` 首次因 lint 前置 exit 1 中止，单独复跑 lint 后同命令运行守卫 fallback，结果 **437 passed, 1 skipped, 2 deselected**（不是完整业务测试）；`uv run mkdocs build --strict` exit 0，仍报告仓库现有未导航 prototype 和一处失效 anchor 提示。首次 lint 错误在独立复跑中未重现，按瞬时前置异常保留记录。
+
+## Recovery follow-up · URL 声明解析进展与真实缺口
+
+- 生产模型与 marker 解析/格式化现在可以往返公开 GitHub Issue URL 和逐边 `merged` / `accepted` 条件；`rv-1-reference-url-roundtrip.txt` 为 11 passed。首次运行中 blocker-state 断言曾失败，修正后通过；marker replay 因新默认字段 `references: []` 首次失败，更新兼容基线后通过。
+- `uv run pytest --no-testmon tests/test_agent_runner_dependencies.py tests/test_backlog_dependencies.py tests/test_issue_dependency_update.py tests/test_marker_compat_replay.py -q`：179 passed。当前 RV3 manifest 命令重跑 100 passed，只覆盖已有本仓行为与安全等待。
+- `CI=1 just test` 按仓库策略运行 guard fallback：437 passed、1 skipped、2 deselected。`just lint --full` 通过；`uv run mkdocs build --strict` exit 0，保留仓库既有未导航 prototype 与 guide anchor 提示。证据 manifest replay 3/3 passed。
+- 公开 URL 地址没有解析到注册表稳定仓库 ID，也没有仓库限定授权查询端口；跨仓 `merged` / `accepted` 还不会被评估。私有绑定/撤销、跨仓环路、领取前重查与 Console 图仍未实现。rv-2/rv-3 的完整负控入口不存在，不能宣称 RV 通过。
+- 本地 `gh auth status` 只检查了登录状态，没有使用凭据访问仓库。隔离 alpha/beta/gamma sandbox、跨仓授权和 accepted 人审证据来源仍未知。
+
+## Recovery attempt 2 · fresh manifest replay and evidence boundary
+
+- Replayed the checked-in manifest: `kc evidence check --evidence tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies` reported 3/3 commands passed. This proves command/artifact replay only; it does not validate the RV behavior described by those commands.
+- Fresh item-scoped outputs: rv-1 declaration parse/format 11 passed (`rv-1-current-declaration-check.txt`); rv-2 generic blocker comment redaction 1 passed (`rv-2-current-redaction-check.txt`); rv-3 current local dependency/backlog/edit suite 100 passed (`rv-3-current-legacy-check.txt`). rv-2 and rv-3 have no complete negative control or production entry point for the PRD behavior, so they are not green RV results.
+- The evidence manifest now states these limits per item. Its `negative_control` fields for rv-2 and rv-3 remain explicitly unavailable; those entries do not satisfy the Issue's red/green evidence requirement. No product Acceptance Checklist item was newly checked.
+- Current source confirms `DependencyReference` retains public URL address and per-edge condition, while `evaluate_dependencies` unconditionally returns an `unsupported` blocker for every cross-repository reference. Stable registry identity, authorized reads, merged/accepted evaluation, cycles, queue rechecks, and Console projection remain absent.
+- `just test` passed the repository's local project test set: 163 passed. `uv run mkdocs build --strict` exited 0; it reported existing unnavlisted prototype files and an unresolved link anchor in `guides/ai-pr.md`. These are repository checks, not realistic cross-repository acceptance flows.

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from backend.core.shared.models.agent_runner import (
+    DependencyReference,
     DependencyBlocker,
     DependencyDeclaration,
     DependencyVerdict,
@@ -437,6 +438,44 @@ class TestParseDependencyMarker:
         body = "<!-- kc:depends-on #1 -->\n<!-- kc:depends-on #2 -->"
         result = parse_dependency_marker(body)
         assert result == DependencyDeclaration(issue_numbers=(1, 2))
+
+    def test_cross_repository_reference_stays_blocked_without_remote_port(self) -> None:
+        body = "<!-- kc:depends-on https://github.com/acme/alpha/issues/17 condition=merged -->"
+        declaration = parse_dependency_marker(body)
+        assert declaration is not None
+        assert declaration.references == (
+            DependencyReference("github.com", "acme", "alpha", 17, "merged"),
+        )
+
+        verdict = evaluate_dependencies(declaration, FakeGitHubClientForDeps(), LabelConfig())
+        assert verdict.satisfied is False
+        assert verdict.blockers == (
+            DependencyBlocker(
+                blocker_type="unsupported",
+                target="cross-repository dependency",
+                current_state="unsupported",
+            ),
+        )
+        waiting_comment = build_waiting_comment(verdict, 24, LabelConfig())
+        assert "https://github.com/acme/alpha/issues/17" not in waiting_comment
+        assert "cross-repository dependency" in waiting_comment.lower()
+
+    def test_accepted_reference_round_trips_with_repository_identity(self) -> None:
+        reference = DependencyReference("github.com", "acme", "alpha", 17, "accepted")
+        marker = format_dependency_marker(references=(reference,))
+        assert marker == (
+            "<!-- kc:depends-on https://github.com/acme/alpha/issues/17 condition=accepted -->"
+        )
+        declaration = parse_dependency_marker(marker)
+        assert declaration is not None
+        assert declaration.references == (reference,)
+        assert declaration.issue_numbers == ()
+
+    def test_malformed_github_issue_url_is_retained_as_blocking(self) -> None:
+        body = "<!-- kc:depends-on https://github.com/acme/alpha/issues/not-a-number -->"
+        declaration = parse_dependency_marker(body)
+        assert declaration is not None
+        assert declaration.has_unsupported_references is True
 
 
 # ---------------------------------------------------------------------------

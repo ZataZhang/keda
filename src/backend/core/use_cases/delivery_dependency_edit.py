@@ -29,6 +29,10 @@ def validate_dependency_selection(declaration: DependencyDeclaration) -> None:
     """
     if declaration.sequence not in ("via-main", "stack"):
         raise ValueError("Sequence must be via-main or stack.")
+    if declaration.references or declaration.has_unsupported_references:
+        raise ValueError(
+            "Cross-repository dependencies are not supported by the dependency editor yet."
+        )
     if not declaration.issue_numbers or any(number <= 0 for number in declaration.issue_numbers):
         raise ValueError("At least one positive upstream Issue number is required.")
     if declaration.sequence == "stack" and len(set(declaration.issue_numbers)) != 1:

@@ -153,6 +153,34 @@ class DeliveryDependencyDeclaration:
 
 
 @dataclass(frozen=True)
+class DependencyReference:
+    """A repository-qualified Issue dependency and its release condition.
+
+    Attributes:
+        host: Canonical GitHub host; marker parsing stores it in lowercase.
+        owner: Repository owner as written in the canonical URL.
+        repository: Repository name as written in the canonical URL.
+        issue_number: Positive Issue number.
+        condition: Required release condition (``merged`` or ``accepted``).
+    """
+
+    host: str
+    owner: str
+    repository: str
+    issue_number: int
+    condition: str = "merged"
+
+    def __post_init__(self) -> None:
+        """校验跨仓依赖引用的基本值域。"""
+        if not self.host or not self.owner or not self.repository:
+            raise ValueError("Dependency reference host, owner and repository are required.")
+        if self.issue_number < 1:
+            raise ValueError("Dependency reference Issue number must be positive.")
+        if self.condition not in {"merged", "accepted"}:
+            raise ValueError("Dependency reference condition must be 'merged' or 'accepted'.")
+
+
+@dataclass(frozen=True)
 class DependencyDeclaration:
     """Materialised dependency declaration from an Issue body.
 
@@ -161,10 +189,15 @@ class DependencyDeclaration:
         sequence: Sequencing strategy carried from the PRD's ``Sequence`` field;
             ``"via-main"`` waits for the upstream Issue to close, ``"stack"``
             waits for the upstream branch to be ready and forks from it.
+        has_unsupported_references: Marker 含当前执行器无法安全解释的依赖引用时为 True。
+        references: 带仓库身份与逐边放行条件的依赖；当前仓库旧编号仍放在
+            ``issue_numbers`` 中，跨仓读取尚不可用时由评估器失败关闭。
     """
 
     issue_numbers: tuple[int, ...] = ()
     sequence: str = "via-main"
+    has_unsupported_references: bool = False
+    references: tuple[DependencyReference, ...] = ()
 
 
 @dataclass(frozen=True)

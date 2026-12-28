@@ -19,6 +19,7 @@ from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.use_cases.issue_workspace import issue_branch_candidates
 from backend.core.shared.markdown_code_fence import strip_code_fences
 from backend.core.shared.models.agent_runner import (
+    DependencyReference,
     DependencyBlocker,
     DependencyDeclaration,
     DependencyVerdict,
@@ -407,16 +408,22 @@ def _looks_like_issue_or_prd_ref(candidate_ref: str) -> bool:
 def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
     """Parse ``kc:depends-on`` hidden markers from an Issue body.
 
-    只解析 ``#N`` Issue 引用与 ``mode="stack"`` 策略 token。
+    解析 ``#N`` 引用、公开 GitHub Issue URL 与 ``mode="stack"`` 策略 token。
+    URL 条件用紧随 URL 的 ``condition=merged`` 或 ``condition=accepted`` 表示，
+    默认是 ``merged``。无法识别的 GitHub Issue URL 仍保留为不支持引用，使调度器
+    fail closed，而不会误当成无依赖任务。
 
     Args:
         issue_body: Full Issue body Markdown.
 
     Returns:
-        Parsed dependency declaration, or ``None`` if no Issue references found.
+        Parsed dependency declaration, or ``None`` if no supported or unsupported
+        Issue reference is present.
     """
     issue_numbers: list[int] = []
+    references: list[DependencyReference] = []
     sequence = "via-main"
+    has_unsupported_references = False
     for match in _DEPENDS_ON_MARKER_PATTERN.finditer(issue_body):
         body = match.group("body")
         # Issue references: #N
@@ -426,23 +433,58 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
         mode_match = re.search(r'mode="(?P<mode>[^"]+)"', body)
         if mode_match and mode_match.group("mode").strip().lower() == "stack":
             sequence = "stack"
-    if not issue_numbers:
+        issue_url_pattern = re.compile(
+            r"(?P<url>https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*))(?=$|\s)",
+            re.IGNORECASE,
+        )
+        parsed_urls = list(issue_url_pattern.finditer(body))
+        for url_match in parsed_urls:
+            trailing_text = body[url_match.end() :]
+            condition_match = re.match(r"\s+condition=(?P<condition>[A-Za-z-]+)", trailing_text)
+            condition = condition_match.group("condition").lower() if condition_match else "merged"
+            if condition not in {"merged", "accepted"}:
+                has_unsupported_references = True
+                continue
+            references.append(
+                DependencyReference(
+                    host="github.com",
+                    owner=url_match.group("owner"),
+                    repository=url_match.group("repo"),
+                    issue_number=int(url_match.group("number")),
+                    condition=condition,
+                )
+            )
+        if (
+            re.search(
+                r"https?://github\.com/[^/\s]+/[^/\s]+/issues(?:/[^\s]*)?",
+                body,
+                re.IGNORECASE,
+            )
+            and not parsed_urls
+        ):
+            has_unsupported_references = True
+    if not issue_numbers and not references and not has_unsupported_references:
         return None
     return DependencyDeclaration(
         issue_numbers=tuple(sorted(set(issue_numbers))),
         sequence=sequence,
+        has_unsupported_references=has_unsupported_references,
+        references=tuple(references),
     )
 
 
 def format_dependency_marker(
     *,
     issue_numbers: tuple[int, ...] = (),
+    references: tuple[DependencyReference, ...] = (),
     sequence: str = "via-main",
 ) -> str:
     """Format a materialised ``kc:depends-on`` hidden marker.
 
     Args:
         issue_numbers: Upstream Issue numbers.
+        references: Repository-qualified GitHub Issue references with a per-edge
+            ``merged`` or ``accepted`` condition.
         sequence: ``"via-main"`` (default) or ``"stack"``; ``stack`` embeds a
             ``mode="stack"`` token so the runner forks from the upstream branch.
 
@@ -452,6 +494,16 @@ def format_dependency_marker(
     parts: list[str] = []
     for number in issue_numbers:
         parts.append(f"#{number}")
+    for reference in references:
+        if reference.condition not in {"merged", "accepted"}:
+            raise ValueError("Dependency reference condition must be 'merged' or 'accepted'.")
+        token = (
+            f"https://{reference.host}/{reference.owner}/{reference.repository}"
+            f"/issues/{reference.issue_number}"
+        )
+        if reference.condition != "merged":
+            token += f" condition={reference.condition}"
+        parts.append(token)
     if not parts:
         return ""
     body = " ".join(parts)
@@ -599,6 +651,23 @@ def evaluate_dependencies(
     """
     blockers: list[DependencyBlocker] = []
     has_failed_or_blocked = False
+    if declaration.references:
+        blockers.extend(
+            DependencyBlocker(
+                blocker_type="unsupported",
+                target="cross-repository dependency",
+                current_state="unsupported",
+            )
+            for _reference in declaration.references
+        )
+    if declaration.has_unsupported_references:
+        blockers.append(
+            DependencyBlocker(
+                blocker_type="unsupported",
+                target="cross-repository dependency",
+                current_state="unsupported",
+            )
+        )
 
     # Stack sequencing: the downstream starts on top of the upstream branch, so
     # the dependency is satisfied when the upstream branch is pushed (an open or
@@ -722,6 +791,10 @@ def build_waiting_comment(
             lines.append(
                 f"- Upstream branch `{blocker.target}`: ❌ not pushed to the remote yet "
                 "(stack sequencing)"
+            )
+        elif blocker.blocker_type == "unsupported":
+            lines.append(
+                "- Cross-repository dependency: ❌ unsupported by this runner; task remains paused"
             )
 
     if verdict.has_failed_or_blocked_upstream:

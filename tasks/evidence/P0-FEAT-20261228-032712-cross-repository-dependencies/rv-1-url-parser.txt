@@ -1,0 +1,16 @@
+Issue #798 rv-1 fail-closed containment · 2026-12-28 Asia/Shanghai
+
+Negative control (before repair):
+Command:
+uv run pytest --no-testmon tests/test_agent_runner_dependencies.py::TestParseDependencyMarker::test_unsupported_cross_repository_url_is_retained_as_blocking -q
+Observed: exit 1; `declaration = parse_dependency_marker(body)` returned `None`, failing `assert declaration is not None`.
+
+Repair:
+The parser retains a GitHub Issue URL marker as `has_unsupported_references=True`. Dependency evaluation yields an `unsupported` blocker. The waiting comment uses a generic description and omits the original URL.
+
+Positive safety regression (after repair):
+Command:
+uv run pytest --no-testmon tests/test_agent_runner_dependencies.py::TestParseDependencyMarker::test_unsupported_cross_repository_url_is_retained_as_blocking -q
+Observed: exit 0; `1 passed in 0.16s` on the first repaired run. The test verifies the marker remains blocking and the comment does not contain `https://github.com/acme/alpha/issues/17`.
+
+Scope: this red/green pair proves fail-closed containment only. It does not prove URL resolution, repository identity, merged/accepted evidence, one-time scheduling, or rv-1 acceptance. Full rv-1 remains open.

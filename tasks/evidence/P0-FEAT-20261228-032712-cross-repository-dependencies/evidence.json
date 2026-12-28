@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "rv-1 同号跨仓 merged/accepted 放行及一次启动",
+      "command": "uv run pytest --no-testmon tests/test_issue_dependency_update.py::test_dependency_editor_refuses_cross_repository_reference_without_remote_port -q",
+      "evidence_files": [
+        "rv-1-current-declaration-check.txt",
+        "rv-1-url-parser.txt",
+        "rv-1-parser-baseline.txt",
+        "rv-1-marker-compat-negative.txt",
+        "rv-1-marker-compat.txt",
+        "rv-1-manifest-replay.txt",
+        "rv-1-malformed-url-negative.txt",
+        "rv-1-malformed-url.txt",
+        "rv-1-architecture-callgraph.txt",
+        "rv-1-reference-url-roundtrip.txt",
+        "rv-1-editor-cross-repo-negative.txt",
+        "rv-1-editor-cross-repo.txt"
+      ],
+      "output_summary": "公开 GitHub Issue URL 现在解析并往返保存 host、owner、repository、Issue number 和 merged/accepted 条件；局部解析/格式化 11 passed。跨仓查询端口未接入，因此运行时仍 fail closed。完整 rv-1 未通过。 新增编辑端 fail-closed 负控修复前失败、修复后 1 passed；编辑专项 19 passed。",
+      "explanation": "该生产解析器/格式化器测试证明 URL 声明可以无损进入结构化模型，且同一仓库本地 #N 路径保留；它不证明 stable repository ID、外部 PR/验收判定、调度或 Console。 新增编辑器负控证明未支持的跨仓引用在远端变更前被明确拒绝，不会被折叠为本仓空依赖。",
+      "risks": "owner/repository 只是地址，尚未解析为稳定仓库 ID 或校验注册表/权限。merged/accepted 条件尚未评估；跨仓引用当前保持 blocker。",
+      "negative_control": "修复前运行 uv run pytest --no-testmon tests/test_issue_dependency_update.py::test_dependency_editor_refuses_cross_repository_reference_without_remote_port -q；见 rv-1-editor-cross-repo-negative.txt。",
+      "expected_fail": "Issue 路径 URL 被丢弃时，声明解析断言失败（declaration is None）；结构基线缺少 references 默认字段时，marker replay 报解析结果不一致。 编辑端若仍只报缺少本仓编号而未明确拒绝跨仓引用，新增用例断言失败。",
+      "current_result_boundary": "修复后当前声明解析/格式化命令为 11 passed；这些红绿只证明声明解析与旧格式兼容，不证明同号跨仓门禁、合入/验收证据或仅启动一次。完整 rv-1 仍未通过。 编辑端拒绝护栏的红绿只验证失败关闭，不证明跨仓声明可成功保存或放行。"
+    },
+    {
+      "item_number": 2,
+      "item_name": "rv-2 受限来源隐私、缺绑定等待与恢复核实",
+      "command": "uv run pytest --no-testmon tests/test_agent_runner_dependencies.py::TestParseDependencyMarker::test_cross_repository_reference_stays_blocked_without_remote_port -q",
+      "evidence_files": [
+        "rv-2-current-redaction-check.txt",
+        "rv-2-privacy-surface.txt",
+        "rv-2-source-scan.txt",
+        "rv-2-manifest-replay.txt"
+      ],
+      "output_summary": "只有通用等待评论不回显 URL 的窄断言通过；源码清点和本地 registry 读取没有证明公开发布、跨机缺绑定、权限撤销或 Console 脱敏行为。",
+      "explanation": "该回归确实验证一条失败关闭的评论输出边界，但没有覆盖 rv-2 真实入口负控与正例，不能作为 rv-2 通过证据。",
+      "risks": "完整私有别名绑定和跨机恢复路径不存在；GitHub sandbox 可用性与权限边界未确认。rv-2 保持 INCONCLUSIVE / 开放。",
+      "negative_control": "UNAVAILABLE：当前树没有私有绑定、跨机权限恢复或无权 Console 产品入口；不能把 rv-1 的评论脱敏断言冒充完整 rv-2 负控。",
+      "expected_fail": "未能通过真实入口执行；没有观察到完整 rv-2 的红灯，因此该项证据无效且验收保持开放。",
+      "current_result_boundary": "当前 1 passed 只证明 fail-closed blocker 的等待评论不回显公开 URL。由于没有真实负控、私有绑定或跨机/Console 入口，此结果不构成 rv-2 绿灯。"
+    },
+    {
+      "item_number": 3,
+      "item_name": "rv-3 环路拒绝、未知状态不占槽及旧任务兼容",
+      "command": "uv run pytest --no-testmon tests/test_agent_runner_dependencies.py tests/test_backlog_dependencies.py tests/test_issue_dependency_update.py -q",
+      "evidence_files": [
+        "rv-3-current-legacy-check.txt",
+        "rv-3-cycle-unknown.txt",
+        "rv-3-manifest-replay.txt",
+        "rv-3-source-scan.txt",
+        "rv-3-current-dependency-suite.txt"
+      ],
+      "output_summary": "现有单仓依赖与 fail-closed marker 回归 100 passed；跨仓环路/限流/领取入口并未实现，因此这只是兼容性结果，完整 rv-3 仍 INCONCLUSIVE。",
+      "explanation": "命令覆盖目前真实存在的依赖评估、看板与编辑用例，可证明增量未破坏旧路径；它不能证明目标跨仓场景成立。",
+      "risks": "跨仓环路检测、未知结果等待且不占槽、普通任务照常运行均未实现或未验证。rv-3 保持 INCONCLUSIVE / 开放。",
+      "negative_control": "UNAVAILABLE：当前树没有跨仓图遍历或调度复核入口；不能通过现有单仓测试注入跨仓回边和限流来代表 rv-3。",
+      "expected_fail": "未能通过真实入口执行；没有观察到完整 rv-3 的红灯，因此该项证据无效且验收保持开放。",
+      "current_result_boundary": "当前 100 passed 仅覆盖已存在的本仓依赖、backlog 和编辑行为；跨仓环路/限流/领取没有可执行入口，故不构成 rv-3 绿灯。"
+    }
+  ]
+}

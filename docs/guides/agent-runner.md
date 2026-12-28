@@ -338,13 +338,15 @@ kc labels sync --repo-id keda
 
 ### 基本原理
 
+**当前支持边界：** 依赖 marker 只接受当前仓库的 Issue 编号（`#N`）；关闭状态按本仓库 Issue 查询。完整 GitHub Issue URL、跨仓库别名、逐边 `merged` / `accepted` 条件、私有来源绑定和跨仓库环路检查尚未实现。`kc issue dependencies set` 遇到跨仓声明会明确拒绝，不会把它折叠成空的本仓依赖。不要把其他仓库的同号 Issue 写成本仓库编号，也不要用关闭状态推断合入或业务验收。需要跨仓依赖时应暂停下游，直到该能力及隔离验证交付；缺少来源权限或状态时必须保持等待，不得自动领取。
+
 依赖门禁采用 **PRD 结构化依赖声明 + KedaCode materialized marker/label** 的无状态方案：
 
 - PRD 中包含工具无关的 `Delivery Dependencies` 小节
 - `kc issue create` 将 `Gate type: hard` 的依赖物化为 Issue body 中的 `<!-- kc:depends-on ... -->` marker
 - runner 每次轮询时实时查询 GitHub 状态：依赖未满足时跳过领取、叠加 `agent/waiting` label 并写等待 comment
 - 依赖未满足的 ready Issue 不消耗本轮的领取额度；runner 会继续扫描后续 ready Issue，直到找到可领取任务或扫描窗口耗尽
-- 上游 Issue 全部 closed 后，下一轮轮询自动移除 `agent/waiting` 并正常领取
+- 本仓 Issue 上游全部 closed 后，下一轮轮询自动移除 `agent/waiting` 并正常领取；此旧语义不能用于跨仓依赖
 
 ### PRD 中的 Delivery Dependencies 语法
 

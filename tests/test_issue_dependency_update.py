@@ -9,6 +9,7 @@ import pytest
 from backend.api.cli import main
 from backend.core.shared.models.agent_runner import (
     AppConfig,
+    DependencyReference,
     DependencyDeclaration,
     RepositoryRunContext,
 )
@@ -79,6 +80,21 @@ def test_active_or_closed_issues_refuse_before_mutation(tmp_path, labels, state)
             SubprocessRunner(),
         )
     assert not any(call["method"].startswith("edit_") for call in client.calls)
+
+
+def test_dependency_editor_refuses_cross_repository_reference_without_remote_port() -> None:
+    """编辑器不得静默丢弃尚无远端读取端口的跨仓依赖。"""
+    client = _StatefulGitHubClient()
+    declaration = DependencyDeclaration(
+        references=(DependencyReference("github.com", "acme", "alpha", 17),)
+    )
+    with pytest.raises(ValueError, match="Cross-repository dependencies are not supported"):
+        update_issue_dependencies(
+            IssueDependencyUpdate(_context(Path(".")), 199, declaration),
+            client,
+            SubprocessRunner(),
+        )
+    assert client.calls == []
 
 
 @pytest.mark.parametrize(

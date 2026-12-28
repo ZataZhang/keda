@@ -288,7 +288,7 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Dependency Acceptance
 
-- [ ] 按 §8 核对来源版本、开工条件与交付顺序，记录到 verification-plan。
+- [x] 按 §8 核对来源版本、开工条件与交付顺序，记录到 verification-plan。
 
 ### Behavior Acceptance
 
@@ -345,8 +345,8 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Public behavior and contracts: 待核实际入口、兼容与失败分支。
 - Related PRD status: 待核 §8 的实际交付记录。
 - Requirements and risks: 待核 §10、风险、决策及功能一览。
-- Validation blocker: 当前实现仍只保存本仓 Issue 编号；跨仓身份、merged/accepted 逐边条件、私有绑定与 Console 跨仓投影均未实现。rv-1 的 URL 解析负控实际失败；现有 97 个依赖相关测试只证明旧单仓路径通过，不能证明本 PRD 行为。外部托管服务凭据/沙箱是否可用仍未知。
-- Validation follow-up: 先完成跨仓声明、可靠放行与隐私边界的生产调用链，再完成真实 Console 和隔离仓库 rv-1/rv-2 正反例、rv-3 限流/环路负控；最后在最终树重采证据，运行 `just test` 与 `uv run mkdocs build --strict`，由独立 verifier 复核后再按 checklist 归档条件处理。
+- Validation blocker: 未能识别的 GitHub Issue URL marker 会产生脱敏 `unsupported` blocker 并保持等待；公开有效 URL 现在可在声明模型中保存 host/owner/repository/Issue number 与逐边 `merged` / `accepted` 条件，但评估器仍因缺仓库限定查询端口而阻塞。恢复第 5 次新增编辑端 fail-closed 校验：未支持跨仓引用会在远端写入前明确拒绝，修复前负控红、修复后单项绿，编辑专项 19 passed；相关证据为 `rv-1-editor-cross-repo-negative.txt` 与 `rv-1-editor-cross-repo.txt`。本轮依赖专项 94 passed，`just test` 182 passed，严格 MkDocs 构建 exit 0，`kc evidence check` 3/3 命令可复跑。manifest replay 只证明所列局部检查可重放，不构成完整 RV 通过。该增量仍不实现注册表稳定仓库 ID、跨仓授权、PR base/merge SHA、人审版本证据、私有绑定、环路/调度检查或 Console 跨仓投影。`gh auth status` 只核实本机登录状态、没有使用凭据访问外部仓库；隔离 sandbox、跨仓授权与 accepted 人审来源仍未知。完整 RV 及 Console/文档验收保持开放。
+- Validation follow-up: 将公开 URL owner/repository 地址解析到注册表稳定仓库 ID 与显式授权绑定，增加仓库限定的 fail-closed GitHub 读取端口；补齐逐边 merged/accepted 的 PR base/merge SHA、人审版本证据、权限撤销、环路遍历、队列/直接开始/daemon 领取前复核及 Console 列表/拓扑/详情权限投影。定义并确认 accepted 人审记录的权威来源、版本绑定和撤销契约后，在自包含 alpha/beta/gamma 隔离仓按 rv-1/rv-2 先负控后正例，rv-3 覆盖限流、环路和旧任务；最终树重采证据，运行 `just test` 与 `uv run mkdocs build --strict`，并由独立 verifier 复核。当前没有可勾选的完整行为、前端或文档验收项。
 
 ## Change Log
 
@@ -358,6 +358,38 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Impact: 所有执行侧 Acceptance Checklist 项保持未勾选；人类确认项也保持未勾选。归档/验证/人工验收仍由对应门禁决定。
 - Review: 执行状态记录，未替代产品实现、独立验证或人工确认。
 
+### 2026-12-28 delivery dependency evidence
+- Type: evidence
+- Before: §8 交付依赖核对尚未形成当前工作树与来源版本的独立证据；对应 Acceptance Checklist 项未勾选。
+- After: 已核对当前 HEAD/WIP 来源、近期提交、工作树状态及 §8 的 none / none / via-main 声明，并保存到 `tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-delivery-dependencies.txt` 与 verification-plan；仅勾选该项。
+- Reason: 本轮重新执行 git 与 PRD 读取，证明该项要求的来源版本、开工条件和交付顺序已核实。
+- Impact: 只完成交付依赖记录；跨仓产品行为、隔离真实入口、独立 verifier 和人工确认仍未完成，验收状态继续为验证阻塞。
+- Review: executor evidence recorded; no product acceptance or runner-owned gate is implied.
+
+### 2026-12-28 fail-closed dependency marker handling
+- Type: evidence
+- Before: 未知 GitHub Issue URL marker 被生产解析器当作没有依赖，可能让 runner 忽略未支持约束；使用指南也未明确跨仓支持边界。
+- After: 不支持的 URL marker 现在形成脱敏 `unsupported` blocker，runner 保持等待；负控测试在旧实现上红（解析结果为 `None`），新实现上绿（阻塞且等待评论不泄露 URL）。旧单仓依赖专项 98 passed，`just test` 161 passed，`just lint --reuse` 通过，严格文档构建 exit 0；`kc evidence check` 3/3 命令通过；指南与随包 operator reference 已写明当前单仓边界。RV 证据与 manifest 更新为区分安全护栏绿灯和未完成的功能目标。
+- Reason: 未理解的依赖标记不能被等同为无依赖；修复应 fail closed 并保留旧单仓行为。
+- Impact: 仅完成安全护栏和准确使用说明；跨仓身份、merged/accepted、私有绑定、环路、调度完整入口与 Console 图仍未实现，故对应验收项均保持开放，验收状态继续为验证阻塞。
+- Review: 本机源码、测试、复用检查和文档构建已验证；跨仓授权数据、隔离 GitHub 环境和独立 verifier 未验证。
+
+### 2026-12-28 legacy marker replay baseline
+- Type: evidence
+- Before: fail-closed 模型新增 `has_unsupported_references` 后，旧本地 `#N` marker 回放测试因解析结果多出默认 `false` 字段而失败；marker 文本与业务判定未改变。
+- After: 先复现单项失败，再把新增默认字段写入 `tests/support/marker_compat_baseline.json`；同一回放测试通过。依赖专项 98 passed（6.82s），证据 manifest 的 `kc evidence check` 3/3 命令通过；修复后 `CI=1 just test` 运行 guard fallback，437 passed、1 skipped、2 deselected。
+- Reason: 保留新增 fail-closed 状态同时准确记录旧 marker 的解析结果结构，避免把结构差异误判为 marker 语义回归。
+- Impact: 只更新测试兼容基线及本地证据；跨仓仓库身份、merged/accepted 条件、私有绑定、环路、调度入口和 Console 投影仍未实现，验收状态继续为验证阻塞。
+- Review: 最小测试有真实红/绿；全量 AST 增量首轮失败原因已修复，但修复后只运行了仓库规定的 guard fallback。完整跨仓场景仍没有真实入口红/绿证据。
+
+### 2026-12-28 structured evidence manifest
+- Type: evidence
+- Before: Issue 要求的 `evidence.json` 不存在；本地 evidence 文件还被 `.gitignore` 忽略，manifest 与命令复跑输出无法进入交付树。
+- After: 新增按 rv-1/rv-2/rv-3 分组的版本 1 manifest，补充三个单项命令的最新输出，并为本 PRD 的 manifest 与 `rv-*.txt` 增加定向 Git 忽略例外。`kc evidence check --evidence tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies` 复跑结果为 3/3 passed。
+- Reason: 结构化证据要求必须可复跑、可随交付检查，且每项清楚区分安全护栏与完整验收缺口。
+- Impact: 只完成 manifest 和证据可交付性；rv-1/rv-2/rv-3 的完整产品行为和负控仍未实现或未验证，所有对应 checklist 项继续开放，验收状态仍为验证阻塞。
+- Review: manifest 自检和三条单项命令已在当前工作树运行；rv-2/rv-3 的完整负控入口不存在，manifest 已明确记录为未验证，未宣称通过。
+
 ### 首次起草
 - Type: scope
 - Before: 现有依赖编辑接收本仓 Issue 编号。两个项目都存在第 17 号任务时，数字本身不能说明要等待哪一个。
@@ -365,3 +397,52 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Reason: 同号与重命名不能改变所等任务。
 - Impact: 首版支持已注册 GitHub 仓库。保留旧单仓依赖语义，跨仓只支持等待合入或验收。
 - Review: 需求方向已确认，具体选择与最终验收保持未勾选。
+
+
+### 2026-12-28 malformed dependency URL fail-closed
+- Type: test
+- Before: fail-closed URL 检测只匹配数字 Issue 编号；形如 `https://github.com/acme/alpha/issues/not-a-number` 的 Issue 路径 marker 会被解析为 `None`，等同没有依赖。
+- After: GitHub Issue 路径 marker 即使编号格式无效也会保留为 unsupported blocker；新增测试先在旧实现上 exit 1，再在修复后通过。依赖专项 99 passed；rv-1 manifest 已引用红/绿输出，rv-2 的 worktree 状态与 §8 记录分文件保存。
+- Reason: 任何看似 GitHub Issue 的未理解引用都必须 fail closed，不能静默消失。
+- Impact: 仅增强未知 URL marker 的阻塞安全护栏并修正证据归属；跨仓身份、merged/accepted、私有绑定、跨仓环路、队列复核与 Console 依赖图仍未实现，验收状态继续为验证阻塞。
+- Review: 负控与正例在本地真实解析器测试中执行；未证明完整 rv-1/2/3，也未执行隔离 GitHub 或真实 Console 流程。
+
+### 2026-12-28 recovery attempt 2 architecture and verification
+- Type: evidence
+- Before: 最新恢复轮尚未完成 PRD §7.3 调用链核对，且 `CI=1 just test` 的新鲜结果未知。
+- After: 保存依赖入口与实现差异到 `rv-1-architecture-callgraph.txt`；核对显示稳定仓库身份、逐边条件、跨仓查询和 Console 投影仍缺失，因此 Architecture Acceptance 继续开放。`just lint --full` 复跑通过；`CI=1 just test` 运行仓库规定的 guard fallback，437 passed、1 skipped、2 deselected；严格 MkDocs 构建 exit 0。没有勾选任何新验收项。
+- Reason: 恢复尝试要求先复核现有证据并执行第一个缺失检查，不能把源码盘点或守卫档结果误报为跨仓行为验收。
+- Impact: 补充当前树的调用链和验证状态；不改变功能范围，不证明 rv-1/2/3，不完成 Console 或真实隔离入口验收。
+- Review: 原始检索与 diff 在证据文件中；lint 与文档构建为新鲜运行；测试仅为 guard fallback。首次 lint 前置失败在单独重跑中未复现，按瞬时异常保留，产品验收仍阻塞。
+
+### 2026-12-28 recovery follow-up repository-qualified dependency declarations
+- Type: scope
+- Before: 可解析 URL 仅作为不支持引用保持等待，无法保留仓库地址、Issue 编号和逐边放行条件。
+- After: `DependencyReference` 与 marker 解析/格式化可携带 GitHub host、owner、repository、Issue number 及 `merged` / `accepted` 条件；运行时因仓库限定查询端口尚缺仍产生通用 blocker。局部解析/格式化用例 11 passed，依赖相关测试 179 passed。
+- Reason: 按 Issue 已授权的实现顺序推进 URL 解析和往返，同时让未接通的跨仓读取持续 fail closed。
+- Impact: 只交付跨仓声明的数据形状和局部序列化；稳定仓库 ID、授权读取、合入/验收判定、私有绑定、循环/调度完整入口与 Console 图未完成，所有行为/前端验收项继续开放。
+- Review: 当前工作树 pytest 结果见 `rv-1-reference-url-roundtrip.txt`；修复后已通过，但该证据不是完整 rv-1 真实入口验收，也未访问外部仓库。
+
+### 2026-12-28 recovery attempt 2 current evidence reconciliation
+- Type: evidence
+- Before: evidence manifest 可回放，但本轮逐项新鲜结果未知；历史 architecture/evidence 报告中有已过时的模型盘点，且 manifest 的 3/3 命令通过容易被误读为 RV 通过。
+- After: 重新核实当前源码确认 `DependencyReference` 存在并可往返公开 URL 与逐边条件；新鲜 rv-1 声明解析/格式化 11 passed、rv-2 通用阻塞评论脱敏 1 passed、rv-3 本仓依赖/Backlog/编辑回归 100 passed，分别记录到 `rv-1-current-declaration-check.txt`、`rv-2-current-redaction-check.txt`、`rv-3-current-legacy-check.txt`。manifest 与 evidence-report 明确这些局部结果不构成完整 RV 绿灯，rv-2/rv-3 缺少可执行完整负控仍为无效验收证据。
+- Reason: recovery 要求先读回真实输出并修复陈旧证据，且命令退出 0 本身不能证明验收行为或红绿反例。
+- Impact: 校正 evidence manifest 和报告的证据边界；未实现或验证注册表稳定身份、跨仓授权读取、merged/accepted 评估、环路/领取前复核、私有绑定/撤销与 Console 投影。没有勾选新的 Acceptance Checklist 项，验收横幅保持 `⏸️ 验证阻塞`。
+- Review: manifest replay 3/3 仅证明命令和引用文件可重放；最新本地输出见三份 item-scoped 文件。完整 rv-1/2/3、真实 Console、隔离 GitHub 与独立 verifier 仍未完成。
+
+### 2026-12-28 dependency editor fail-closed validation
+- Type: evidence
+- Before: `DependencyDeclaration` 可携带跨仓 `references`，但 `validate_dependency_selection` 只检查本仓编号；编辑入口可能以“缺少本仓编号”拒绝或静默丢弃该关系，错误没有准确说明跨仓编辑尚不可用。
+- After: 依赖编辑校验在任何远端读取/写入前明确拒绝跨仓或不支持引用；新增真实用例在修复前失败（错误为 `At least one positive upstream Issue number is required.`），修复后单项通过，依赖编辑专项 19 passed。指南同步写明拒绝行为。
+- Reason: 当前产品能力仍不支持跨仓查询，编辑端必须 fail closed，不能让调用方误以为已保存或把引用转成无依赖。
+- Impact: 仅补齐未实现跨仓能力时的编辑拒绝护栏；稳定仓库身份、授权读取、merged/accepted 评估、环路/调度、私有绑定与 Console 投影仍未实现，完整 rv-1/2/3 不通过。
+- Review: 修复前真实红灯及修复后绿灯分别记录在 `rv-1-editor-cross-repo-negative.txt`、`rv-1-editor-cross-repo.txt`；这不是完整跨仓验收。
+
+### 2026-12-28 recovery attempt 5 evidence refresh
+- Type: evidence
+- Before: 编辑端修复后的完整专项、项目本地验证档、严格文档构建和 manifest 自检尚无本轮新鲜输出。
+- After: 当前树编辑端单项 1 passed、依赖与编辑专项 94 passed、`just test` 182 passed、`uv run mkdocs build --strict` exit 0、`kc evidence check` 3/3 passed；只更新局部安全护栏与兼容性状态，没有勾选新的 Acceptance Checklist 项。
+- Reason: recovery 要求在保留既有工作基础上执行当前树验证并区分局部回放与完整真实入口验收。
+- Impact: 本轮确认了局部编辑 fail-closed 修复；真实跨仓授权、放行、环路/领取和 Console 投影仍缺，RV1/2/3 与其依赖的验收仍开放。
+- Review: 严格构建含仓库已有未导航 prototype 与失效 agent-runner 锚点提示但 exit 0；manifest replay 仅验证命令可回放，不代替独立 verifier 或完整 RV。
