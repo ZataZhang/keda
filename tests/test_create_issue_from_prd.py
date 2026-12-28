@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -203,6 +204,21 @@ def test_create_issue_from_prd_rejects_existing_issue_link(tmp_path: Path, issue
 
     create_calls = [c for c in fake_client.calls if c["method"] == "create_issue"]
     assert not create_calls
+
+
+@pytest.mark.parametrize("local", ["", "#77 "])
+def test_create_preserves_repository_marker_when_sequence_is_overridden(
+    tmp_path: Path, local: str
+) -> None:
+    """重写依赖策略时，发布正文必须保留并规范化跨仓条件。"""
+    _init_repo(tmp_path)
+    client = FakeGitHubClient()
+    marker = f"<!-- kc:depends-on {local}https://github.com/org/lib/issues/9 condition=ACCEPTED -->"
+    (tmp_path / "prd.md").write_text(f"# PRD: Test\n{marker}\n", encoding="utf-8")
+    request = replace(_request(tmp_path, Path("prd.md")), dependency_sequence="via-main")
+    create_issue_from_prd(request=request, github_client=client)
+    created = next(call for call in client.calls if call["method"] == "create_issue")
+    assert "https://github.com/org/lib/issues/9 condition=accepted" in created["body"]
 
 
 def test_create_issue_from_prd_materializes_prd_ref_issue_link(

@@ -393,6 +393,8 @@ kc labels sync --repo-id keda
 
 创建或更新依赖时，`kc issue create` 和 `kc issue dependencies set` 在未指定策略的情况下，按最终去重后的上游数量选择默认策略：单个为 `stack`，多个为 `via-main`。创建时也会采用 PRD 中已声明的 `Sequence` 或 `stack` marker。显式选择 `stack` 时，多个上游会报错。
 
+PRD 正文中显式依赖标记内的 GitHub Issue 完整链接及其 `condition=accepted` 在创建时保留。跨仓引用不支持 `stack`，未能核验上游时保持阻塞。
+
 读取已有 Issue 的依赖 marker 时，`mode="stack"` 表示 `stack`（如 `<!-- kc:depends-on #42 mode="stack" -->`）。省略 `mode` 的 marker 始终按 `via-main` 解析，即使只有一个上游。
 
 PRD 引用只在 `kc issue create` 发布时解析，不会原样写入 Issue body。解析规则：

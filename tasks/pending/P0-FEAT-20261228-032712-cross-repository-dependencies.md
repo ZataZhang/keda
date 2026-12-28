@@ -345,7 +345,7 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Public behavior and contracts: 待核实际入口、兼容与失败分支。
 - Related PRD status: 待核 §8 的实际交付记录。
 - Requirements and risks: 待核 §10、风险、决策及功能一览。
-- Validation blocker: 未能识别的 GitHub Issue URL marker 会产生脱敏 `unsupported` blocker 并保持等待；公开有效 URL 现在可在声明模型中保存 host/owner/repository/Issue number 与逐边 `merged` / `accepted` 条件，但评估器仍因缺仓库限定查询端口而阻塞。恢复第 5 次新增编辑端 fail-closed 校验：未支持跨仓引用会在远端写入前明确拒绝，修复前负控红、修复后单项绿，编辑专项 19 passed；相关证据为 `rv-1-editor-cross-repo-negative.txt` 与 `rv-1-editor-cross-repo.txt`。本轮依赖专项 94 passed，`just test` 182 passed，严格 MkDocs 构建 exit 0，`kc evidence check` 3/3 命令可复跑。manifest replay 只证明所列局部检查可重放，不构成完整 RV 通过。该增量仍不实现注册表稳定仓库 ID、跨仓授权、PR base/merge SHA、人审版本证据、私有绑定、环路/调度检查或 Console 跨仓投影。`gh auth status` 只核实本机登录状态、没有使用凭据访问外部仓库；隔离 sandbox、跨仓授权与 accepted 人审来源仍未知。完整 RV 及 Console/文档验收保持开放。
+- Validation blocker: 未能识别的 GitHub Issue URL marker 会产生脱敏 `unsupported` blocker 并保持等待；公开有效 URL 现在可在声明模型中保存 host/owner/repository/Issue number 与逐边 `merged` / `accepted` 条件，但评估器仍因缺仓库限定查询端口而阻塞。恢复第 5 次新增编辑端 fail-closed 校验：未支持跨仓引用会在远端写入前明确拒绝，修复前负控红、修复后单项绿，编辑专项 19 passed；相关证据为 `rv-1-editor-cross-repo-negative.txt` 与 `rv-1-editor-cross-repo.txt`。本次修复创建入口应用 sequence 覆盖时误用本仓 Issue 编号校验拒绝跨仓声明，并增加 marker 替换红/绿用例：移除 references 透传时 exit 1，恢复后创建/编辑专项 4 passed，证据为 `rv-1-marker-roundtrip-negative.txt` 与 `rv-1-marker-roundtrip.txt`。本轮依赖专项 94 passed，`just test` 182 passed，严格 MkDocs 构建 exit 0，`kc evidence check` 3/3 命令可复跑。manifest replay 只证明所列局部检查可重放，不构成完整 RV 通过。该增量仍不实现注册表稳定仓库 ID、跨仓授权、PR base/merge SHA、人审版本证据、私有绑定、环路/调度检查或 Console 跨仓投影。`gh auth status` 只核实本机登录状态、没有使用凭据访问外部仓库；隔离 sandbox、跨仓授权与 accepted 人审来源仍未知。完整 RV 及 Console/文档验收保持开放。
 - Validation follow-up: 将公开 URL owner/repository 地址解析到注册表稳定仓库 ID 与显式授权绑定，增加仓库限定的 fail-closed GitHub 读取端口；补齐逐边 merged/accepted 的 PR base/merge SHA、人审版本证据、权限撤销、环路遍历、队列/直接开始/daemon 领取前复核及 Console 列表/拓扑/详情权限投影。定义并确认 accepted 人审记录的权威来源、版本绑定和撤销契约后，在自包含 alpha/beta/gamma 隔离仓按 rv-1/rv-2 先负控后正例，rv-3 覆盖限流、环路和旧任务；最终树重采证据，运行 `just test` 与 `uv run mkdocs build --strict`，并由独立 verifier 复核。当前没有可勾选的完整行为、前端或文档验收项。
 
 ## Change Log
@@ -446,3 +446,20 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Reason: recovery 要求在保留既有工作基础上执行当前树验证并区分局部回放与完整真实入口验收。
 - Impact: 本轮确认了局部编辑 fail-closed 修复；真实跨仓授权、放行、环路/领取和 Console 投影仍缺，RV1/2/3 与其依赖的验收仍开放。
 - Review: 严格构建含仓库已有未导航 prototype 与失效 agent-runner 锚点提示但 exit 0；manifest replay 仅验证命令可回放，不代替独立 verifier 或完整 RV。
+
+### 2026-12-28 recovery attempt 2 create marker preservation
+- Type: evidence
+- Before: `kc issue create` 使用 `--dependency-sequence` 重写显式依赖 marker 时，跨仓声明在应用本仓 Issue 编号校验后被拒绝；marker 替换路径也没有直接证明跨仓 URL 与逐边条件保留的回归。
+- After: 创建入口对仅跨仓声明跳过本仓编号存在性校验；本地编号仍走既有校验，跨仓 `stack` 仍明确拒绝。新增创建与 marker 替换回归，移除 references 透传的负控 exit 1，恢复后创建/编辑专项 4 passed，见 `rv-1-marker-roundtrip-negative.txt` 和 `rv-1-marker-roundtrip.txt`。
+- Reason: 本仓编号校验不应拒绝已解析的跨仓声明，但查询端口尚缺时仍必须保持运行时 fail closed。
+- Impact: 修复创建与序列覆盖的声明保留；不实现稳定仓库身份、授权读取、merged/accepted 放行、私有绑定、循环/领取复核或 Console 图。完整行为、前端和文档验收继续开放。
+- Review: 红/绿只证明 marker 创建和序列化；完整 rv-1 真实入口、rv-2、rv-3、真实 Console 和独立 verifier 尚未完成。
+
+
+### 2026-12-28 recovery attempt 3 claim baseline and evidence replay
+- Type: evidence
+- Before: runner delivery check reported the claim-time PRD baseline as unknown; current manifest referenced stale suite totals and did not include a direct readback of the publication blob identity.
+- After: read the canonical PRD path from GitHub at publication commit `18936a28f88cb3e8e796fc81396ad6bde45ceb3d`; its blob `0796a028a93a05affad57278cccbc9cb12c57fcd` matches the local published commit blob. Refreshed final-tree declaration roundtrip (3 passed), legacy dependency suite (102 passed), `just test` (148 passed), strict MkDocs (exit 0), and evidence manifest replay (3/3).
+- Reason: distinguish missing claim evidence from an actually unknown or changed published PRD, and ensure evidence commands reflect the current tree.
+- Impact: claim baseline is now proven and the local declaration/legacy checks are fresh. Full rv-1/2/3 behavior, Console presentation, isolated service boundaries, and human acceptance remain unverified; executor-owned checklist items remain open and the status remains validation-blocked.
+- Review: PRD structure and diff whitespace checks passed. Independent verifier is unavailable in this executor session and is recorded as INCONCLUSIVE in the verifier report; no product acceptance is claimed.

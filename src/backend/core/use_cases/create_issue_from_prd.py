@@ -185,7 +185,11 @@ def _resolve_dependencies(
     if sequence != "stack" and explicit is not None and explicit.sequence == "stack":
         sequence = "stack"
     if not sequence:
-        sequence = default_dependency_sequence(deduped_issues)
+        sequence = (
+            "via-main"
+            if explicit and explicit.references
+            else default_dependency_sequence(deduped_issues)
+        )
 
     # ``stack`` sequencing chains each downstream onto a *single* upstream
     # branch. Multiple upstreams would need a DAG, which the runner does not
@@ -669,6 +673,10 @@ def create_issue_from_prd(
     # ------------------------------------------------------------------
     # 4.5 解析并物化依赖声明。
     # ------------------------------------------------------------------
+    explicit_dependencies = parse_dependency_marker(prd_text)
+    if explicit_dependencies and explicit_dependencies.has_unsupported_references:
+        raise ValueError("Invalid dependency reference in PRD marker.")
+    references = explicit_dependencies.references if explicit_dependencies else ()
     if request.dependency_sequence is not None:
         from backend.core.use_cases.delivery_dependency_edit import replace_delivery_fields
 
@@ -689,6 +697,8 @@ def create_issue_from_prd(
         current_prd_path=absolute_prd_path,
         depends_on=request.depends_on,
     )
+    if references and sequence == "stack":
+        raise ValueError("Cross-repository dependencies do not support stack.")
     if request.dependency_sequence is not None or request.depends_on:
         from backend.core.shared.models.agent_runner import (
             DeliveryDependencyDeclaration,
@@ -699,7 +709,8 @@ def create_issue_from_prd(
             validate_dependency_selection,
         )
 
-        validate_dependency_selection(DependencyDeclaration(resolved_issues, sequence))
+        if resolved_issues or not references:
+            validate_dependency_selection(DependencyDeclaration(resolved_issues, sequence))
         gate_type = "hard"
         delivery = DeliveryDependencyDeclaration(
             depends_on_issues=resolved_issues,
@@ -721,8 +732,9 @@ def create_issue_from_prd(
                 )
             snapshot = replace(snapshot, original_draft=original_draft, revised_draft=revised)
     dependency_marker = ""
-    if gate_type == "hard" and resolved_issues:
+    if references or (gate_type == "hard" and resolved_issues):
         dependency_marker = format_dependency_marker(
+            references=references,
             issue_numbers=resolved_issues,
             sequence=sequence,
         )

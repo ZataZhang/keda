@@ -17,6 +17,7 @@ from backend.core.use_cases.agent_runner_dependencies import (
     parse_dependency_marker,
     parse_delivery_dependencies,
 )
+from backend.core.use_cases.delivery_dependency_edit import replace_dependency_marker
 from backend.core.use_cases.issue_dependency_update import (
     IssueDependencyUpdate,
     update_issue_dependencies,
@@ -95,6 +96,24 @@ def test_dependency_editor_refuses_cross_repository_reference_without_remote_por
             SubprocessRunner(),
         )
     assert client.calls == []
+
+
+def test_replace_dependency_marker_preserves_repository_reference_and_condition() -> None:
+    """改写 marker 策略时保留仓库身份和逐边放行条件。"""
+    declaration = DependencyDeclaration(
+        references=(DependencyReference("github.com", "acme", "alpha", 17, "accepted"),)
+    )
+
+    replaced = replace_dependency_marker(
+        "# Description\n\n<!-- kc:depends-on #42 -->\n",
+        declaration,
+    )
+
+    expected = (
+        "<!-- kc:depends-on " "https://github.com/acme/alpha/issues/17 condition=accepted -->"
+    )
+    assert expected in replaced
+    assert "#42" not in replaced
 
 
 @pytest.mark.parametrize(

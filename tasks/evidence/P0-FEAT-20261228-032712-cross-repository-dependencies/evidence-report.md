@@ -2,6 +2,8 @@
 
 ## 当前状态
 
+本地展示材料未生成：实现尚无跨仓生产依赖图，不能提供 §9.1 要求的目标与真实 Console 配对画面或主演示录屏。
+
 Issue #798 的跨仓产品行为尚未实现。本轮修复了未支持 URL marker 被误当作无依赖的问题：执行器现在 fail closed 并以通用原因等待。该局部安全护栏及本地依赖回归通过不能代表跨仓依赖验收通过。当前 PRD 标记为 `⏸️ 验证阻塞`；产品、前端、文档和真实入口验收仍开放，§8 依赖核对项已有证据并已勾选。
 
 可复核入口：
@@ -60,3 +62,17 @@ Issue #798 的跨仓产品行为尚未实现。本轮修复了未支持 URL mark
 - The evidence manifest now states these limits per item. Its `negative_control` fields for rv-2 and rv-3 remain explicitly unavailable; those entries do not satisfy the Issue's red/green evidence requirement. No product Acceptance Checklist item was newly checked.
 - Current source confirms `DependencyReference` retains public URL address and per-edge condition, while `evaluate_dependencies` unconditionally returns an `unsupported` blocker for every cross-repository reference. Stable registry identity, authorized reads, merged/accepted evaluation, cycles, queue rechecks, and Console projection remain absent.
 - `just test` passed the repository's local project test set: 163 passed. `uv run mkdocs build --strict` exited 0; it reported existing unnavlisted prototype files and an unresolved link anchor in `guides/ai-pr.md`. These are repository checks, not realistic cross-repository acceptance flows.
+
+## Recovery attempt 2 · create sequence override and marker round-trip
+
+- Found and fixed a concrete create-path defect: applying `--dependency-sequence` on a PRD with only a repository-qualified dependency sent an empty local Issue list through local dependency validation and rejected the declaration. That validation still runs for local Issue numbers; cross-repository `stack` remains rejected.
+- Added production-path coverage for create with only a cross-repository reference and with a mixed local `#77` plus cross-repository reference. Added a direct marker replacement regression for the `accepted` condition. Temporarily removing reference forwarding made the direct regression fail (exit 1, expected URL absent); restored implementation passed 4 targeted cases. Item-scoped outputs: `rv-1-marker-roundtrip-negative.txt`, `rv-1-marker-roundtrip.txt`.
+- Fresh repository checks after the final code changes: `just test` passed 148 tests; `uv run mkdocs build --strict` exited 0 with existing unnavlisted prototype and unresolved guide-anchor notices; `kc evidence check --evidence tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies` replayed 3/3 manifest commands. `git diff --check` and JSON parsing passed.
+- Evidence boundary: these checks prove declaration creation/serialization and existing local compatibility only. They do not prove stable repository identity, authorization, merged/accepted evaluation, cross-repository cycle/rate-limit/claim behavior, private binding, or Console projection. rv-1 remains incomplete; rv-2 and rv-3 remain inconclusive because their full negative controls and product entry points are absent.
+
+
+## Recovery attempt 3 · current evidence
+
+Published PRD claim identity was rechecked read-only: GitHub API and local published commit both identify blob `0796a028a93a05affad57278cccbc9cb12c57fcd` (`rv-1-claim-baseline.txt`). Current-tree create/replace declaration checks passed 3 cases; the local compatibility suite passed 102 cases; `just test` passed 148 cases after lint; strict MkDocs build exited 0 with the existing informational notices. Manifest replay passed 3/3 commands.
+
+These results do not satisfy the feature oracles. Stable repository identity and authorization, merged/accepted evidence, private binding, cross-repository cycle and claim-time checks, and Console projection are absent. No full RV item has been accepted and no human-owned item has been changed. Independent review status is INCONCLUSIVE in the companion verifier report.

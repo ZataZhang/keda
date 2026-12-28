@@ -76,3 +76,18 @@ No Acceptance Checklist item is marked complete by this plan.
 - Fresh item-scoped commands and outputs: rv-1 declaration parse/format 11 passed (`rv-1-current-declaration-check.txt`); rv-2 generic blocker comment redaction 1 passed (`rv-2-current-redaction-check.txt`); rv-3 current local dependency/backlog/edit tests 100 passed (`rv-3-current-legacy-check.txt`).
 - `kc evidence check --evidence tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies` replayed 3/3 commands successfully. It establishes manifest replayability, not acceptance. rv-2 and rv-3 still lack a complete executable negative control and remain INCONCLUSIVE; rv-1 remains incomplete because no upstream evaluation or one-time scheduling flow exists.
 - No complete RV was marked green and no Acceptance Checklist item was newly checked. The PRD remains validation-blocked.
+
+## Recovery attempt 2 · create declaration persistence
+
+- Changed files: `src/backend/core/use_cases/create_issue_from_prd.py`, `src/backend/core/use_cases/delivery_dependency_edit.py`, `tests/test_create_issue_from_prd.py`, `tests/test_issue_dependency_update.py`.
+- Behavior checked: sequence override on create keeps a cross-repository reference; marker replacement preserves URL and `accepted`; mixed local and cross-repository declaration keeps both. Negative control removed `references=declaration.references` from marker formatting and failed because the URL disappeared. Green output is the final-tree 4-case targeted run in `rv-1-marker-roundtrip.txt`.
+- Current local validation: `just test` 148 passed; strict MkDocs build exit 0; evidence replay 3/3; `git diff --check` and JSON parse passed.
+- Scope limit: declaration preservation is not cross-repository release validation. No complete rv-1/2/3 oracle, production Console review, isolated sandbox or independent verifier has passed. Keep all corresponding checklist items open.
+
+
+## Recovery attempt 3 · claim baseline and fresh final-tree replay
+
+- Read-only GitHub API read at the PRD publication commit returned blob `0796a028a93a05affad57278cccbc9cb12c57fcd`; `git rev-parse 18936a28:tasks/pending/P0-FEAT-20261228-032712-cross-repository-dependencies.md` returned the same blob. Raw command/output and conclusion are in `rv-1-claim-baseline.txt`. The worktree PRD base blob is different because prior logged Change Log entries are present; the claim baseline is now established.
+- Fresh final-tree declaration marker tests: 3 passed (`rv-1-marker-roundtrip.txt`). Fresh existing dependency/backlog/editor suite: 102 passed (`rv-3-current-dependency-suite.txt`). Fresh `just test`: lint passed, 148 passed. `uv run mkdocs build --strict`: exit 0, with unnavlisted prototype and unresolved anchor notices.
+- `kc evidence check --evidence tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies`: 3/3 passed. This only proves manifest command replay and file references; rv-2/rv-3 complete real-entry negative controls remain unavailable and all three PRD behavior items remain open.
+- PRD structure check passed; `git diff --check` passed. The independent verifier is not available in this executor session; `P0-FEAT-20261228-032712-cross-repository-dependencies.verifier-report.md` records INCONCLUSIVE rather than a fabricated verdict.

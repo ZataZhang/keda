@@ -1,0 +1,12 @@
+Issue #798 · final repository validation
+
+Command: just test
+Output summary: full lint passed; repository local test set passed 148 tests.
+
+Command: uv run mkdocs build --strict
+Output summary: documentation built successfully, exit 0. MkDocs emitted existing informational notices for unnavlisted prototype sources and an unresolved guide anchor.
+
+Command: kc evidence check --evidence tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies
+Output summary: 3/3 manifest commands replayed successfully. This validates command/artifact replay only, not the full RV behaviors.
+
+Result boundary: these checks do not establish cross-repository authorization, merged/accepted evaluation, cycle/rate-limit/claim behavior, private binding recovery, or Console projection.

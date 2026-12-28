@@ -50,7 +50,9 @@ def replace_dependency_marker(body: str, declaration: DependencyDeclaration) -> 
         带唯一依赖标记的正文。
     """
     marker = format_dependency_marker(
-        issue_numbers=declaration.issue_numbers, sequence=declaration.sequence
+        issue_numbers=declaration.issue_numbers,
+        references=declaration.references,
+        sequence=declaration.sequence,
     )
     if _DEPENDS_ON_MARKER_PATTERN.search(body):
         replaced = False
