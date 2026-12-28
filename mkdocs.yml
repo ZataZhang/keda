@@ -63,7 +63,7 @@ nav:
           - S3 兼容对象存储: ai-standards/checks/storage/s3.md
           - 重试与故障恢复: ai-standards/checks/reliability/recovery.md
           - Alembic 数据库迁移: ai-standards/checks/database/alembic.md
-          - 重构与行为保留: ai-standards/checks/engineering/refactoring.md
+          - 重构与行为保留、依赖环成员识别: ai-standards/checks/engineering/refactoring.md
           - 配置读写范围: ai-standards/checks/engineering/configuration-scope.md
           - 增量测试与专项覆盖: ai-standards/checks/engineering/test-selection.md
       - 架构规范: ai-standards/architecture.md
