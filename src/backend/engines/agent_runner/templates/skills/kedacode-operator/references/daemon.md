@@ -36,6 +36,9 @@ The user says 「挂后台」「让它自己跑」「有个 daemon 在跑吗」�
 
 ## Recovery
 
+- During daemon startup, if the login check fails and the authenticated REST response confirms zero remaining quota with a reset within an hour, the daemon waits for reset and retries authentication once. Check the daemon log before starting another process. A genuine authentication failure still stops startup.
+- After a managed stop, look for `managed_stop` and sequence zero in the reconciliation comment. An interrupted PRD check can continue only from the verified prior check with unchanged worktree contents and matching execution identity. Preserve unknown writes for reconciliation.
+
 - A daemon that should stop: `kc registry stop --repo-id <id>`.
 - Work must be taken over from a live daemon immediately: run `kc run --all-ready --takeover` (add `--yes` in scripts) — destructive: it interrupts **all** of the daemon's in-flight Issues, so require the user's explicit consent first.
 - A labelled Issue keeps its `direct-pr` label after a failed execution or a failed PR creation — that is intentional: the unfinished round retains its DIRECT choice for retry. If the log says the PR was published but the label cleanup is pending, do **not** rerun the work: the next recovery confirms the unfinished publication-round association plus the same repository, Issue, branch, head and `kc:direct-pr` marker, then only completes label/workflow handoff—even after a crash where the label was already removed. An old same-head PR alone cannot consume a new choice. Wait for consumption and handoff before re-adding the label; a concurrent re-add in that window is unsupported.

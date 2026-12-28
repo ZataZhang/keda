@@ -252,6 +252,66 @@ def test_client_rate_limit_error_pauses_budget_until_real_reset(tmp_path: Path) 
     budget.ensure_available("rest")
 
 
+@pytest.mark.parametrize(
+    "remaining,resource,expected",
+    [(0, "core", 0), (65, "core", 65), (4950, "core", 4900), (0, "search", 4900)],
+)
+def test_probe_checks_actual_rest_headers(tmp_path, remaining, resource, expected):
+    """免费端点高估时采信真实响应，包括 gh 在 403 时返回的非零退出码。"""
+
+    class HeaderRunner(_GhRunner):
+        def run(self, command, **kwargs):
+            if "--silent" in command:
+                headers = (
+                    ("HTTP/2.0 403 Forbidden\r\n" if not remaining else "HTTP/2.0 200 OK\r\n")
+                    + f"X-RateLimit-Resource: {resource}\r\nX-RateLimit-Remaining: {remaining}\r\n"
+                    f"X-RateLimit-Limit: 5000\r\nX-RateLimit-Reset: {int(_NOW.timestamp()) + 600}\r\n"
+                )
+                return CommandResult(tuple(command), int(not remaining), headers, "")
+            return super().run(command, **kwargs)
+
+    budget = _budget(tmp_path)
+    client = GitHubCliClient(tmp_path, HeaderRunner(), api_budget=budget)
+    client._probe_budget_if_due()
+    sample = budget.snapshot()["rest"]
+    assert sample["remaining"] == expected
+    assert budget.pause_remaining_seconds() == (600 if expected < 750 else 0)
+    assert budget.usage_summary()["rest:api GET user (quota)"] == 1
+    if expected == 0:
+        with pytest.raises(GitHubApiRateLimitError):
+            budget.ensure_available("rest")
+
+
+@pytest.mark.parametrize("status,second_ok", [(403, True), (403, False), (401, False)])
+def test_daemon_start_rechecks_auth_after_quota_reset(tmp_path, monkeypatch, status, second_ok):
+    """只因额度耗尽等待一次，真实认证失败仍然拒绝启动。"""
+    from unittest.mock import Mock
+    from backend.api import cli_helpers
+    from backend.infrastructure.github_models import GhAuthStatus
+
+    monkeypatch.setattr(cli_helpers.product_identity, "read_product_env_value", lambda _: None)
+    runner = Mock()
+    reset = int(datetime.now(timezone.utc).timestamp()) + 90
+    headers = (
+        f"HTTP/2.0 {status} Error\r\nX-RateLimit-Resource: core\r\n"
+        f"X-RateLimit-Remaining: 0\r\nX-RateLimit-Limit: 5000\r\nX-RateLimit-Reset: {reset}\r\n"
+    )
+    runner.run.return_value = CommandResult((), 1, headers, "")
+    client = GitHubCliClient(tmp_path, runner)
+    auth = Mock(side_effect=[GhAuthStatus(False), GhAuthStatus(second_ok)])
+    monkeypatch.setattr(client, "check_auth_status", auth)
+    monkeypatch.setattr(cli_helpers, "create_github_client", lambda *_: client)
+    waits = []
+    monkeypatch.setattr(cli_helpers.time, "sleep", waits.append)
+    if second_ok:
+        cli_helpers._ensure_gh_auth_or_prompt(tmp_path, runner, wait_for_reset=True)
+    else:
+        with pytest.raises(cli_helpers.CliError):
+            cli_helpers._ensure_gh_auth_or_prompt(tmp_path, runner, wait_for_reset=True)
+    assert len(waits) == int(status == 403)
+    assert auth.call_count == 1 + len(waits)
+
+
 def test_client_without_budget_behaves_as_before(tmp_path: Path) -> None:
     runner = _GhRunner()
     client = GitHubCliClient(tmp_path, runner)  # type: ignore[arg-type]
@@ -267,7 +327,10 @@ def test_client_probe_runs_once_per_interval_and_pauses_on_low_remaining(tmp_pat
     # 探测结果里 graphql 剩余 0 → 首个请求探测后就被拦住，不会发出真实请求。
     with pytest.raises(GitHubApiRateLimitError):
         client._run_with_retry(["gh", "issue", "view", "5"], cwd=tmp_path)
-    assert [c for c in runner.commands if c[:3] != ("gh", "api", "rate_limit")] == []
+    assert runner.commands == [
+        ("gh", "api", "rate_limit"),
+        ("gh", "api", "--include", "--silent", "user"),
+    ]
 
     # REST 剩余充足，不受影响；探测间隔内不会重复探测。
     probes_before = sum(1 for c in runner.commands if c[:3] == ("gh", "api", "rate_limit"))
