@@ -15,6 +15,24 @@ AGENT_SESSION_RECORD_DIRS = (
 )
 
 
+def is_local_artifact(path: Path) -> bool:
+    """检查产物是否为非空、独立且不经过链接的普通文件。
+
+    Args:
+        path: 从真实工作树根目录拼接的绝对路径。
+
+    Returns:
+        路径或文件属性异常时拒绝该产物。
+    """
+    try:
+        if not path.is_file() or path.resolve(strict=True) != path:
+            return False
+        file_stat = path.stat()
+        return file_stat.st_nlink == 1 and file_stat.st_size > 0
+    except (OSError, RuntimeError):
+        return False
+
+
 def resolve_managed_worktree_root(repository_root_path: Path) -> Path:
     """解析 KedaCode 新建工作树的容器目录。
 

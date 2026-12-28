@@ -11,6 +11,7 @@ from urllib.parse import unquote
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_runner import IssueSummary
+from backend.core.shared.models.repository_paths import is_local_artifact
 from backend.core.use_cases.agent_runner_commit import wip_checkpoint_subject
 from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
 from backend.core.use_cases.agent_runner_feedback import resolve_prd_archive_path
@@ -26,16 +27,6 @@ from backend.core.use_cases.issue_workspace import (
 )
 
 _logger = logging.getLogger(__name__)
-
-
-def _is_local_file(path: Path) -> bool:
-    """拒绝空文件、链接及经过符号链接的目录。"""
-    return (
-        path.is_file()
-        and path.resolve() == path
-        and path.stat().st_nlink == 1
-        and path.stat().st_size > 0
-    )
 
 
 def _only_archived_links(path: str, commit: str, git_output: Callable[..., str]) -> bool:
@@ -157,11 +148,11 @@ class PublishedMaterials:
         candidates = [
             path for path in (pending_path, archive_path) if path.exists() or path.is_symlink()
         ]
-        if len(candidates) != 1 or not _is_local_file(candidates[0]):
+        if len(candidates) != 1 or not is_local_artifact(candidates[0]):
             return False
         stem = pending_path.stem
         plan = Path("tasks/evidence") / stem / f"{stem}.verification-plan.md"
-        if not _is_local_file(worktree / plan):
+        if not is_local_artifact(worktree / plan):
             return False
 
         def git_output(*arguments: str) -> str:
@@ -182,7 +173,7 @@ class PublishedMaterials:
             ).splitlines()
             if not lineage or lineage[-1].split(" ")[0] != commit:
                 return False
-            if any(not _is_local_file(worktree / path) for path in companions):
+            if any(not is_local_artifact(worktree / path) for path in companions):
                 return False
             if companions and git_output("diff", "--name-only", "HEAD", "--", *companions):
                 return False

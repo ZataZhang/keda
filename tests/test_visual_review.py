@@ -1,15 +1,23 @@
 """验证视觉门禁的输入覆盖、优先级和返工预算。"""
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, ValidationConfig
+from backend.core.use_cases.agent_runner_validation import (
+    ValidationEvidenceError,
+    ensure_frontend_visual_evidence,
+    list_evidence_upload_files,
+)
 from backend.core.use_cases.visual_review import (
     VisualAssessment,
     VisualDecision,
     VisualStateKey,
     decide_visual_review,
 )
+from backend.infrastructure.process_runner import SubprocessRunner
 
 _KEY = VisualStateKey("desktop", "tree-a", "actual", "reference")
 _EXPECTED = frozenset({_KEY})
@@ -97,3 +105,44 @@ def test_mixed_candidate_revisions_cannot_pass_or_trigger_repair(
     assessments = (desktop, replace(_PASS, key=mobile))
     decision = decide_visual_review("required", _EXPECTED | {mobile}, assessments, 1)
     assert decision == VisualDecision("INCONCLUSIVE", True, False)
+
+
+@pytest.mark.parametrize("invalid_kind", ["empty", "symlink", "directory", "hardlink"])
+def test_visual_artifacts_must_belong_to_the_worktree(tmp_path: Path, invalid_kind: str) -> None:
+    """真实前端差异不能靠空图或链接通过，也不能将这些文件加入上传列表。"""
+    worktree = tmp_path / "repo"
+    worktree.mkdir()
+    runner = SubprocessRunner()
+    runner.run(["git", "init", "-q"], cwd=worktree)
+    (worktree / "frontend-public").mkdir()
+    (worktree / "frontend-public/page.tsx").write_text("export default 1", encoding="utf-8")
+    issue = IssueSummary(
+        number=42,
+        title="UI",
+        url="https://github.com/demo/app/issues/42",
+        body="## Realistic Validation\n- [ ] screenshot",
+        labels=(),
+    )
+    config = AppConfig(validation=ValidationConfig(evidence_dir="evidence"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    original = outside / "capture.png"
+    original.write_bytes(b"outside")
+    evidence = worktree / "evidence"
+    capture = evidence / original.name
+    try:
+        if invalid_kind == "directory":
+            evidence.symlink_to(outside, target_is_directory=True)
+        else:
+            evidence.mkdir()
+            if invalid_kind == "empty":
+                capture.touch()
+            elif invalid_kind == "hardlink":
+                capture.hardlink_to(original)
+            else:
+                capture.symlink_to(original)
+    except PermissionError:
+        pytest.skip("当前平台不允许创建测试链接")
+    with pytest.raises(ValidationEvidenceError, match="no visual evidence"):
+        ensure_frontend_visual_evidence(issue, worktree, config, runner)
+    assert list_evidence_upload_files(worktree, config, issue) == []

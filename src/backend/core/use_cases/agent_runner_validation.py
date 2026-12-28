@@ -44,6 +44,7 @@ from backend.core.shared.models.agent_runner import (
 from backend.core.shared.models.repository_paths import (
     AGENT_SESSION_RECORD_DIRS,
     LEGACY_REPOSITORY_STATE_DIR_NAME,
+    is_local_artifact,
     resolve_repository_state_path,
 )
 from backend.core.use_cases.agent_runner_check_result import CheckFailureSnapshot
@@ -309,6 +310,16 @@ def resolve_issue_evidence_relpath(config: AppConfig, issue: IssueSummary) -> st
     return resolve_evidence_relpath(config, prd_stem=prd_stem, issue_number=issue.number)
 
 
+def _is_evidence_file(candidate: Path, worktree: Path) -> bool:
+    """视觉文件须在真实工作树内，允许工作树自身位于系统路径别名下。"""
+    if candidate.suffix.lower() not in VISUAL_EVIDENCE_SUFFIXES:
+        return candidate.is_file()
+    if not candidate.is_relative_to(worktree):
+        return False
+    relative = candidate.relative_to(worktree)
+    return ".." not in relative.parts and is_local_artifact(worktree.resolve() / relative)
+
+
 def list_evidence_files(
     worktree_path: Path,
     config: AppConfig,
@@ -339,7 +350,8 @@ def list_evidence_files(
     return sorted(
         candidate_path
         for candidate_path in evidence_dir.iterdir()
-        if candidate_path.is_file() and not candidate_path.name.startswith(".")
+        if not candidate_path.name.startswith(".")
+        and _is_evidence_file(candidate_path, worktree_path)
     )
 
 
@@ -371,7 +383,7 @@ def list_evidence_upload_files(
         return []
     relative_paths: list[str] = []
     for candidate_path in evidence_dir.rglob("*"):
-        if not candidate_path.is_file():
+        if not _is_evidence_file(candidate_path, worktree_path):
             continue
         relative_path = candidate_path.relative_to(evidence_dir)
         if any(part.startswith(".") for part in relative_path.parts):
