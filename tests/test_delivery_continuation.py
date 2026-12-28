@@ -310,6 +310,7 @@ def test_recovery_plan_reports_evidence_and_invalidates_changed_live_head(delive
     plan = build_recovery_plan(store, "repo", 42, runtime)
 
     assert plan["action"] == "resume_evidence"
+    assert plan["owner"] == "runner"
     assert plan["trusted_progress"] == "evidence"
     assert plan["current_commit"] == "a" * 40
     assert [step["node_id"] for step in plan["history"]][-1] == "evidence"
@@ -322,6 +323,7 @@ def test_recovery_plan_reports_evidence_and_invalidates_changed_live_head(delive
 
     assert changed_digest_plan["plan_id"] != original_plan_id
     assert changed_digest_plan["action"] == "request_human"
+    assert changed_digest_plan["owner"] == "human"
     assert "检查通过后工作树内容发生变化" in str(changed_digest_plan["reason"])
 
     process_runner.responses.pop(("git", "diff"))
@@ -332,6 +334,7 @@ def test_recovery_plan_reports_evidence_and_invalidates_changed_live_head(delive
 
     assert changed_plan["plan_id"] != original_plan_id
     assert changed_plan["action"] == "request_human"
+    assert changed_plan["owner"] == "human"
     assert changed_plan["recorded_commit"] == "a" * 40
     assert changed_plan["current_commit"] == "b" * 40
 

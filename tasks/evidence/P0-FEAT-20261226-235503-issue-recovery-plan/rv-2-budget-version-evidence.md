@@ -8,13 +8,13 @@
 uv run python tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/scripts/rv1_recovery_cli_probe.py --item 2
 ```
 
-脚本使用临时 Git worktree 和独立 SQLite，实际创建新 Git commit。CLI 原始回读在 `rv-2-budget-cli-probe.json`；本次记录提交为 `697cb8697970d5d5259b0b9035d34256ba9243c4`，观察到的新提交为 `f44ec890349e04ce9be7a667c8facbad793c007b`。真实 CLI 输出：
+脚本使用临时 Git worktree 和独立 SQLite，实际创建新 Git commit。CLI 原始回读在 `rv-2-budget-cli-probe.json`；本轮记录提交为 `d22c625a6e7a4ffd30ddf9dfca68ab61ff6ac040`，观察到的新提交为 `046b2d20a67faf423f7f51e5815d1549185564c6`。真实 CLI 输出：
 
 ```json
 {
   "budget_action": "request_human",
   "budget_remaining": {"used": 2, "limit": 2, "remaining": 0},
-  "budget_reason": "监督修复额度已耗尽（2/2）；不会重新调用监督或修复执行器；记录提交 697cb8697970d5d5259b0b9035d34256ba9243c4，当前提交 f44ec890349e04ce9be7a667c8facbad793c007b，旧结果失效",
+  "budget_reason": "监督修复额度已耗尽（2/2）；不会重新调用监督或修复执行器；记录提交 d22c625a6e7a4ffd30ddf9dfca68ab61ff6ac040，当前提交 046b2d20a67faf423f7f51e5815d1549185564c6，旧结果失效",
   "exhausted_apply_exit": 4,
   "repair_dispatch_count": 2
 }

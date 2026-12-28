@@ -68,6 +68,7 @@ def test_failed_step_is_reported_without_claiming_safe_replay() -> None:
     assert plan["action"] == "request_human"
     assert plan["safe"] is False
     assert plan["reason"] == "失败节点 evidence 尚无通用安全接续契约"
+    assert plan["owner"] == "human"
 
 
 def test_unresolved_external_step_requires_reconciliation() -> None:
@@ -75,6 +76,7 @@ def test_unresolved_external_step_requires_reconciliation() -> None:
 
     assert plan["action"] == "reconcile"
     assert "外部操作" in str(plan["reason"])
+    assert plan["owner"] == "human"
 
 
 def test_plan_id_changes_when_commit_changes() -> None:
@@ -124,6 +126,7 @@ def test_exhausted_supervision_budget_and_new_head_are_visible(tmp_path: Path) -
     assert plan["action"] == "request_human"
     assert plan["remaining_budget"] == {"used": 2, "limit": 2, "remaining": 0}
     assert "监督修复额度已耗尽" in str(plan["reason"])
+    assert plan["owner"] == "human"
 
     process_runner.responses[("git", "rev-parse", "HEAD")] = CommandResult(
         ("git", "rev-parse", "HEAD"), 0, "def456", ""

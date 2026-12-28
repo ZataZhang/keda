@@ -348,12 +348,28 @@ No external validation required; repository evidence was sufficient.
 - Interpretation: 已新增诊断、预览和计划确认入口；失败节点只在现有发布、监督或实现恢复入口有明确路径时映射为候选动作。逐步复用、预算/新提交判定和安全批量执行尚未完成，未改变原验收要求。
 - Public behavior and contracts: Typer 与 argparse 已同步新增旗标，机器输出采用现有 JSON envelope；旧 `kc recover --issue` 保持原入口。专项恢复、CLI schema 与随包 skill 测试本轮实跑 96 passed。批量确认仍 fail-closed，因为现有接续会重排 Issue，尚无满足 safe-only 边界的步骤契约。
 - Related PRD status: 未引入服务或业务存储；复用现有 workflow store、恢复入口和锁。
-- Requirements and risks: `uv run pytest --no-testmon -q` 对恢复/CLI/skill 专项实际运行 96 passed；`CI=1 just test` 的 lint 通过，增量选集判定跟踪改动为文档/证据而跳过 Python 测试；`uv run mkdocs build --strict` 成功。`kc evidence check` 复跑 manifest 命令 3/3 passed，但 rv-3 命令仅为活跃认领单测，完整 rv-3 oracle 仍未验证。独立 verifier 尚未运行。
-- Reconciled differences: `--all-failed` 目前只预览每个 Issue 的最新失败工作流；批量确认因没有可认证的安全步骤契约而拒绝派发。单项计划确认可调用既有恢复入口，但未实现失败取证步骤的专用续接。
-- Validation blocker: rv-1/rv-2 的真实 CLI 隔离 SQLite/Git 负控已复跑，rv-3 仅有活跃认领单位测试；PRD 要求的双次真实计划确认、隔离 forge 接管后旧计划复查、评论写入后丢回执及新进程回读仍未执行。rv-1 主演示也尚未录制。真实生产或日常数据库/Issue 未用于制造失败和竞态，所有 executor-owned 验收项保持未勾选。
-- Validation follow-up: runner 在提交后用 §7.6 真实入口和隔离 forge 补齐 rv-1、rv-2、rv-3；每项先运行会使 oracle 变红的负控，再在最终修复树运行绿态。保存各自 `rv-1-*`、`rv-2-*`、`rv-3-*` 文件、结构化 `evidence.json` 和带中文字幕的 rv-1 主演示；由新进程回读预算、版本、草稿/评论 ID、认领及写入计数，再交独立 verifier 核对最终 tree。若受控夹具证明某条派发路径没有安全契约，先修复或保留为明确阻塞，不得将 fail-closed 拒绝记为功能完成。
+- Requirements and risks: 本轮责任方推导、批量预览 parser 和 CLI schema 专项 39 passed；rv-1/2/3 隔离探针分别通过，manifest 复跑 3/3 passed，且 `CI=1 just test` 实际运行 AST 增量套件 5,512 passed。rv-3 只证明接管提交漂移后的旧计划冲突拒绝与新进程回读；评论保存后丢回执、隔离 forge 权限分支仍未执行。完整 §7.6 真实入口验收及独立 verifier 尚未完成。
+- Reconciled differences: `owner` 现按动作返回 `runner`、`human` 或 `none`，并由文档说明；无 `--issue` 的批量预览 parser 现有回归覆盖。`--all-failed` 仍只预览每个 Issue 的最新失败工作流；批量确认仍 fail-closed，因为当前没有可认证的无源码修改、无付费调用和无交付副作用步骤契约，也未实现原预览三元组选项文件、逐项持锁复查和回执。单项 apply 仍复用既有恢复入口，失败取证专用双次确认尚未验证。
+- Validation blocker: 本轮 manifest 自检的三条命令均通过，`CI=1 just test` 的 lint 与 AST 增量测试实际运行 5,512 项并通过；这些结果仍没有覆盖 rv-1 双次远端 apply-plan/原草稿回读、rv-2 完整监督服务入口、rv-3 评论保存后丢回执/评论 ID 回读/权限分支。独立 HOME 下 `gh auth status` 已记录为 exit 1（未登录），当前没有可路由真实 CLI `gh` 子进程的隔离 forge；因此没有对真实 GitHub 写入。主演示与独立 verifier 未运行。安全批量步骤契约与选择文件/锁内复查/回执行为仍未实现。所有 executor-owned Acceptance Checklist 项保持未勾选。
+- Validation follow-up: 需要隔离 forge 与可路由配置后，在真实 `kc recover` apply 调用中执行评论保存后丢弃响应及权限拒绝，并以新进程读回操作标识、评论 ID、认领和写入计数；完成 rv-1 双次确认及草稿回读、rv-2 实际监督入口、主演示后，运行最终干净提交上的完整 §7.6 验证与独立 verifier。FR-4 还需实现并验证可认证安全步骤契约、预览 JSON 三元组选择、逐项持锁复查和逐项回执。不得将本轮 manifest 3/3 或测试通过替代上述行为证据。
+
+### Recovery attempt 9 · 修正证据分项并重放当前验证
+- Type: validation
+- Before: rv-1 manifest 命令夹带 rv-2/测试输出边界，证据目录存在分项探针但需重新核对当前工作树可复跑性；此前 `evidence.json` 按本地证据策略被忽略。
+- After: manifest 的 item 1 命令收敛为只输出 rv-1 的真实 CLI 探针；item 2 独立运行同一探针的 `--item 2` 预算场景。重新运行 rv-1 和 rv-2 分项探针后，`kc evidence check` 实际复跑三项并报告 3/3 passed。恢复/CLI/schema 定向测试 39 passed；`uv run mkdocs build --strict` 成功；`git diff --check` 通过。
+- Reason: 修复恢复重跑中的验证范围不清问题，并取得当前工作树的可复现结果。
+- Impact: 没有因此勾选验收项。rv-1 两次真实 apply-plan 与原草稿回读、rv-2 完整监督服务入口、rv-3 评论保存后丢回执及权限分支、FR-4 安全批量实现、主演示、完整 `just test` 和独立 verifier 仍未完成。`evidence.json` 及原始 CLI 输出受 `.gitignore` 排除，按仓库证据发布策略留在本地供门禁读取。
+- Review: 执行侧重采；manifest 自检 3/3 passed，待隔离 forge、缺失产品行为与独立 verifier。
 
 ## Change Log
+
+### Recovery attempt 13 · 记录当前重放与未完成行为
+- Type: validation
+- Before: 最近一条恢复记录为 attempt 12；当前分项报告仍只记录此前的 manifest 运行结果。
+- After: 当前执行 `kc evidence check` 实际复跑 rv-1/2/3 并报告 3/3 passed；三份分项记录追加本轮耗时。再次核对 Issue open/`agent/running` 状态及批量 apply 的整体拒绝行为。
+- Reason: 满足恢复执行要求，核实当前证据及首要缺失产品行为。
+- Impact: 本轮不实现或宣称完成 FR-4；不改变验收边界，不勾选任何项，验证阻塞 banner 保持不变。
+- Review: 执行侧记录；安全批量产品实现、剩余真实入口验收与独立 verifier 仍待完成。
 
 ### 新建需求
 
@@ -381,3 +397,83 @@ No external validation required; repository evidence was sufficient.
 - Reason: 修复证据可复现性和范围陈述，同时避免探针继续改写共享 `.git/config`。
 - Impact: 不改变产品安全边界；完整 §7.6 验收和独立 verifier 仍阻塞，所有 Acceptance Checklist 项保持未勾选。
 - Review: 实现侧记录；待 runner evidence gate 和独立 verifier。
+
+### rv-3 真实 CLI 接管拒绝证据与评论回执边界
+- Type: validation
+- Before: rv-3 只有活跃认领单测，缺少真实 CLI 预览后失去执行权时的旧计划复查证据。
+- After: 真实 `kc recover --dry-run` 预览后，在独立 Git worktree 模拟接管方提交新版本；旧 plan_id 返回冲突码 5，新进程诊断为 `request_human`，SQLite 回读 execution 数为 1、attempt 数为 0。manifest 命令复跑 3/3 passed。
+- Reason: 补齐一个可独立执行且无需触及生产远端的 rv-3 接管边界，并精确区分该结果与评论丢回执行为。
+- Impact: 新增证据见 `tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/rv-3-cli-takeover-evidence.txt`；隔离 forge 评论保存后丢响应、评论 ID 回读与写入次数尚未验证，rv-3 与相关执行项保持未勾选。
+- Review: 实现侧证据；待隔离 forge 场景及独立 verifier。
+
+### 本轮重采 rv-3 接管负控
+- Type: validation
+- Before: 上轮真实 CLI 输出已存在，但本轮尚未重跑；manifest 自检结果不能单独证明当前工作树的探针仍可复现。
+- After: 在当前工作树重新运行 rv-1、rv-2、rv-3 隔离 CLI 探针，并运行 `uv run kc evidence check --evidence tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan`；三项复跑通过。rv-3 仍观察到预览 exit 10、接管后旧计划 exit 5、fresh process `request_human`、execution 1 / attempts 0。
+- Reason: 按恢复要求重跑最近失败检查，并保存可复核的当前结果。
+- Impact: 只刷新已有隔离证据，不改变产品或验收范围；rv-1 的双次真实确认、rv-2 的完整监督入口、rv-3 的隔离 forge 评论丢回执和权限分支、主演示及独立 verifier 仍未完成，所有验收项保持未勾选。
+- Review: 执行侧重采；待隔离 forge 能力和独立 verifier。
+
+### Recovery attempt 4 · 复跑接管负控与恢复专项回归
+- Type: validation
+- Before: rv-3 的真实 CLI 接管负控和专项恢复测试在本轮尚未重新执行；人审导航仍将 rv-3 描述为只有单元测试。
+- After: 重跑真实 `rv3_recovery_cli_probe.py`，观察到预览 exit 10、接管后旧计划 exit 5、fresh process `request_human`、executions=1 / attempts=0；`kc evidence check` 复跑 manifest 3/3 passed；四个恢复测试文件专项运行 85 passed。证据报告和验证计划已同步本轮结果。
+- Reason: 按恢复要求从最近未完成的可隔离检查继续，并修正证据导航与实际产出不一致。
+- Impact: 仅证明预览后版本漂移会阻止旧计划派发；没有隔离 forge API/认证/gh 路由，评论保存后丢回执、评论 ID/次数新进程回读和权限分支仍未验证。rv-1 双次计划确认、rv-2 完整监督入口、主演示与独立 verifier 也未完成；验收框保持未勾选。
+- Review: 执行侧证据；待 runner 提供隔离 forge 并由独立 verifier 核验最终 tree。
+
+### Recovery attempt 5 · 修复责任方输出与批量预览语法并重采 manifest
+- Type: implementation
+- Before: recovery plan 的 owner 恒为 unknown；argparse 旧测试把缺少单项 Issue 一律当成语法错误，未覆盖合法批量预览。runner 复核还确认 safe-only 批量确认始终拒绝，PRD 要求的选择文件与逐项安全接续未实现。
+- After: 计划按动作推导 runner、human 或 none；旧提交/工作树漂移和额度耗尽改为 human。CLI parser 回归覆盖无 `--issue` 的 `--all-failed --dry-run`。文档解释 owner 并准确说明当前批量仍 fail-closed。结构化 manifest 对三项隔离探针复跑 3/3 passed。
+- Reason: 修复 verifier 明确指出且可在本地完成的责任方与入口解析缺口，同时保留未证明安全时停止写入的边界。
+- Impact: 未声称完成安全批量派发；它仍缺少认证步骤契约、三元组选项文件、逐项持锁复查和回执。rv-1 双次确认、rv-2 完整监督、rv-3 评论丢回执/权限、主演示、`just test` 与独立 verifier 仍阻塞；所有 Acceptance Checklist 项未勾选。
+- Review: 执行侧实现与隔离证据；待完整验证和独立 verifier。
+
+### Recovery attempt 6 · 重采真实 CLI 负控与 manifest 自检
+- Type: validation
+- Before: 最近工作树已有的 rv-1/rv-2/rv-3 原始输出和 manifest 自检结果需要在本轮恢复尝试重新核实；`just test` 可能因本地有效标记跳过实际测试。
+- After: 重跑 rv-1 item 1、rv-2 item 2、rv-3 接管 CLI 探针，刷新各自原始输出；`kc evidence check` 对三条 manifest 命令复跑 3/3 passed。`just test-core` 实际运行 277 passed in 30.59s。`just test` 返回有效标记并跳过测试，未计作本轮通过证据。
+- Reason: 按恢复规则从最新缺失的真实入口检查继续，并保留可复核的当前输出；避免把跳过测试误报为通过。
+- Impact: 当前证据仍仅覆盖本地真实 CLI 与隔离 Git/SQLite。未执行 rv-1 双次 apply-plan/草稿回读、rv-2 完整监督入口、rv-3 评论保存后丢响应/权限拒绝或主演示；安全批量应用所需的可认证步骤契约和三元组选项入口仍未实现。没有验收项勾选，验证阻塞状态不变。
+- Review: 执行侧重采与 manifest 自检；待隔离 forge、缺失行为实现及独立 verifier。
+
+### Recovery attempt 7 · 重放 manifest 并补录真实 core 测试
+- Type: validation
+- Before: 上次交接要求先核对现有产物并重放首个缺失检查；`just test` 可能只读有效标记，且当前 manifest 的 rv-1 命令未包含本轮实际执行的 core 回归结果。
+- After: `uv run kc evidence check --evidence tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan` 实际重放三项并报告 3/3 passed；另直接运行 `just test-core`，277 passed in 21.76s，原始输出保存为 `rv-1-core-test-run.md`，并加入 item 1 的可复现命令和文件清单。再次调用 `just test` 观察到有效标记后跳过，未计作测试通过。
+- Reason: 从当前工作树复核既有证据，并给 manifest 补入新鲜的可执行回归证据，区分缓存跳过与实际测试。
+- Impact: 没有 Acceptance Checklist 项因此勾选。rv-1 的双次真实 apply-plan、草稿回读及主演示，rv-2 完整监督入口，rv-3 评论保存后丢回执与权限拒绝、安全批量行为以及独立 verifier 仍未完成；隔离 forge API/认证/gh 路由仍是 rv-3 外部验证阻塞。
+- Review: 执行侧重放；修订后的 manifest 自检已 3/3 通过，待缺失场景和独立 verifier。
+
+### Recovery attempt 8 · 复核正向接续阻塞与安全批量缺口
+- Type: validation
+- Before: 最近通过证据覆盖真实 CLI 的局部 stale-plan、预算与接管反例，但没有记录当前隔离 GitHub 客户端条件；rv-1 双次真实 apply、草稿回读和安全批量行为仍未完成。
+- After: 重跑 rv-1 隔离 CLI 探针，观察到计划证明移除、工作树内容变化和新提交都拒绝旧计划；一次重复采集长时间无输出后被中止，不计作通过。使用独立临时 HOME/`GH_CONFIG_DIR` 执行 `gh auth status`，退出 1，确认隔离客户端未登录；将原始结果保存到 `rv-1-apply-plan-blocker.txt` 并关联到 item 1。真实 `safe-only` 批量 CLI 回读为 `permission_denied` / exit 4，原始输出纳入 item 3；它只证明 fail-closed，不代表 FR-4 完成。更新后的完整 `kc evidence check` 最终实际重放三项并报告 3/3 passed（rv-1 81.3s、rv-2 12.4s、rv-3 19.6s）；item 1 命令实际运行 `just test-core`，277 passed。`just test` 命中有效标记并跳过；MkDocs strict 构建通过且保留既有锚点/nav 提示。重新核对调用链，确认批量缺少步骤安全契约、三元组选择文件、逐项持锁复查与回执。
+- Reason: 按恢复要求从最近缺失的正向入口继续，并区分局部负控、环境阻塞和未实现的产品行为。
+- Impact: 未向真实 GitHub 发送写请求，没有新增验收通过项。manifest 声明的当前命令重放成功不等同于完整 PRD 验收：rv-1 双次确认/草稿回读/独立验证、rv-2 完整监督入口、rv-3 评论丢回执/权限、FR-4 安全批量、主演示、完整 `just test` 与独立 verifier 仍阻塞；验收清单保持未勾选。
+- Review: 执行侧只读复核；正向接续需 runner 提供隔离 forge 和可路由配置；安全批量需先建立可证明安全的步骤契约，待独立 verifier。
+
+### Recovery attempt 11 · 重放分项证据与本地增量门禁
+- Type: validation
+- Before: 最近的 manifest 复跑只在终端汇总 3/3，且 rv-3 命令把批量 fail-closed 拒绝混入接管检查；`just test` 仅命中本地有效标记并跳过测试。
+- After: 最终 `kc evidence check` 实际复跑三项并报告 3/3 passed（item 1/2/3 分别 70.6s、20.6s、11.6s）。rv-1 真实 CLI 漂移负控显示移除检查证明、工作树内容变化和新提交后的旧计划均 exit 5；关闭 testmon 后三个恢复/CLI 测试文件实际运行 189 passed。`CI=1 just test` 禁用标记快路径，full lint 通过，AST 增量选择 267 个文件并运行 5,512 项，全部通过（601.16s）。
+- Reason: 从恢复快照的首个缺失检查继续，区分缓存跳过、manifest 命令复跑与 PRD 用户行为验收，并取得完整本地增量测试证据。
+- Impact: 不因此勾选任何 Acceptance Checklist。rv-1 双次远端 apply-plan、原草稿回读与独立验证等待，rv-2 完整监督入口，rv-3 评论丢回执/权限分支，FR-4 安全批量实现、主演示和独立 verifier 仍未完成。隔离 HOME 的 `gh auth status` 为 exit 1，缺少隔离 forge，未向真实 GitHub 发写请求。当前测试结果只证明本地 lint/增量套件与 manifest 现有探针通过。
+- Review: 执行侧重采；runner 后续需提供隔离 forge并完成剩余真实入口 oracle；最终树仍须独立 verifier。
+
+### Recovery attempt 12 · 复核 manifest 并定位首要未完成行为
+- Type: validation
+- Before: 恢复快照报告相同 PRD delivery failure 且没有新增工作树改动；需要先复核当前 manifest 和可复跑证据，避免把历史状态当成本轮结果。
+- After: `uv run kc evidence check --evidence tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan` 在当前工作树实际重放三项并报告 3/3 passed（item 1 28.5s、item 2 10.0s、item 3 5.7s）；分项回读更新在 `rv-1-manifest-replay.md`、`rv-2-manifest-replay.md`、`rv-3-manifest-replay.md`。复核 `run_recover_command` 与 `build_recovery_plan` 后确认批量 apply 仍在计划生成后直接返回 permission denied；它没有读取预览三元组选择文件、执行逐项锁内复查或返回逐项回执。现有恢复判断没有可认证的无源码修改、无付费调用、无交付副作用步骤契约。
+- Reason: 先完成可独立重放的首个缺失检查，并确认当前产品缺口而非依赖旧文件名或自述推断。
+- Impact: 本轮没有擅自把任意恢复动作标记为安全，也没有改变验收范围或勾选项目。安全批量行为不能仅靠 runner 接口外部模拟；在产品缺少认证步骤契约时实现会违反 FR-3/FR-4 的安全边界。rv-1 双次远端 apply-plan/原草稿回读、rv-2 完整监督服务入口、rv-3 评论保存后丢回执/权限分支、FR-4 安全批量、主演示与独立 verifier 仍未完成。隔离 `gh` 客户端未登录的既有证据为 `rv-1-apply-plan-blocker.txt`；本轮未向真实 GitHub 发起写请求。
+- Review: 执行侧只读复核与 manifest 重放；完整 §7.6 仍阻塞。安全批量需先定义并实现可验证的步骤安全契约，再补选择文件、逐项锁内复查和回执；远端真实入口需隔离 forge。所有验收项保持未勾选。
+
+### Recovery attempt 13 · 重放 manifest 并核对真实缺口
+- Type: validation
+- Before: runner 再次报告 PRD delivery failure；本轮需要重新执行当前 manifest，并核对产品实现、Issue 状态和可用验证边界。
+- After: `uv run kc evidence check --evidence tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan` 实际重放三项并报告 3/3 passed（item 1 35.4s、item 2 18.9s、item 3 10.2s）；分项结果已追加到 `rv-1-manifest-replay.md`、`rv-2-manifest-replay.md`、`rv-3-manifest-replay.md`。只读 GitHub 回读显示 Issue #784 为 open，标签含 `agent/running`。复核 CLI 确认批量 apply 仍在计划生成后整体拒绝，尚无选择文件、逐项锁内复查或逐项回执。Issue 交接评论允许用状态化 `gh` 进程替身验证远端评论回执边界，因此真实 GitHub 凭据缺失不阻止该本地替身验证。
+- Reason: 复跑当前证据，并将产品缺口、已证实外部条件和未知条件分开。
+- Impact: 本轮没有实现安全批量派发，也没有改变需求或勾选任何 Acceptance Checklist。责任方推导、计划事实漂移拒绝和额度诊断仍为 WIP。Section 1 解读确认未勾选；安全步骤契约、预览三元组选项、逐项持锁复查与回执未实现。rv-1 双次 apply-plan/草稿回读、rv-2 完整监督入口、rv-3 评论保存后丢回执/权限分支、主演示和独立 verifier 仍未完成。`rv-1-apply-plan-blocker.txt` 证明隔离 HOME 的 `gh auth status` 退出 1；状态化替身能否覆盖目标评论客户端路径尚未执行，列为未知而非外部服务不可用。
+- Review: manifest 3/3 仅证明其声明的局部断言。执行器仍需实现可认证的本地安全步骤及批量选择/逐项锁内复查，再以状态化 `gh` 子进程替身测试未知回执。人类需确认 Section 1 解读；所有验收项保持未勾选。

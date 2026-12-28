@@ -2179,12 +2179,12 @@ def test_cli_parser_recover_with_branch() -> None:
 
 
 def test_cli_parser_recover_missing_issue() -> None:
-    """recover should fail without --issue."""
-    import pytest as _pytest
-
+    """批量预览允许省略单项 Issue，空恢复命令仍交由入口报 usage。"""
     parser = build_parser()
-    with _pytest.raises(SystemExit):
-        parser.parse_args(["recover"])
+    parsed = parser.parse_args(["recover", "--all-failed", "--dry-run"])
+    assert parsed.issue is None
+    assert parsed.all_failed is True
+    assert parsed.dry_run is True
 
 
 def test_cli_parser_blocked_continue_required_args() -> None:

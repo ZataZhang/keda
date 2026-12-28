@@ -863,7 +863,7 @@ def run_recover_command(ctx: ParsedCommandContext) -> int:
         if getattr(parsed, "apply_plan", None):
             if getattr(parsed, "all_failed", False):
                 raise CliError(
-                    "No batch item is currently certified safe for automatic application.",
+                    "Batch application is unavailable until every selected item has a certified safe-step contract.",
                     code=ExitCode.PERMISSION,
                 )
             fresh_plan_id = payload.get("plan_id")

@@ -25,3 +25,7 @@ uv run python tasks/evidence/P0-FEAT-20261226-235503-issue-recovery-plan/scripts
 - 未通过真实 `--apply-plan` 触发 Issue 排队；这会写远端 Issue 标签，需要隔离 GitHub 环境。
 - 未确认连续两次确认只排队一次，也未通过真实 Issue/PR 核对原草稿状态。
 - 后续独立验证仍由续跑路径执行，但本次未在真实发布环境走完整验证。
+
+## Recovery attempt 8 · 正向 apply-plan 阻塞核对
+
+独立 HOME 下运行 `gh auth status` 返回 1，输出为 `You are not logged into any GitHub hosts`。证据保存在 `rv-1-apply-plan-blocker.txt`。当前没有供真实 CLI 路由的隔离 forge，因此没有执行会读取或写入 Issue 的双次 `--apply-plan`；该结果是阻塞证据，不是 rv-1 通过。复跑 stale-plan 负控时曾有一轮长时间无输出并被中止，没有把该轮计为通过，也没有留下临时 worktree。

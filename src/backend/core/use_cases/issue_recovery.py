@@ -185,15 +185,18 @@ def build_recovery_plan(
         and parent_step == continuation.entry
         and (not unresolved or unresolved == [parent_step])
     )
+    owner = "runner"
     if linked_evidence_resume:
         action = "resume_evidence"
         reason = "检查输入和提交仍一致；仅接续失败的取证节点，之后仍需独立验证"
     elif len(unresolved) > 0:
         action = "reconcile"
         reason = "存在运行中或待对账节点，必须先核对外部操作"
+        owner = "human"
     elif latest_failed is None:
         action = "wait" if run.state.value in {"succeeded", "cancelled"} else "request_human"
         reason = "没有唯一可接续的失败节点"
+        owner = "none" if action == "wait" else "human"
     elif run.workflow_id == "pr-supervision" and run.state.value == "failed":
         action = "resume_supervision"
         reason = f"监督节点 {latest_failed.node_id} 失败；由既有监督恢复入口持锁复查后接续"
@@ -206,6 +209,7 @@ def build_recovery_plan(
     else:
         action = "request_human"
         reason = f"失败节点 {latest_failed.node_id} 尚无通用安全接续契约"
+        owner = "human"
     child = continuation.child if linked_evidence_resume and continuation else None
     child_observed_head = None
     child_observed_digest = None
@@ -214,6 +218,7 @@ def build_recovery_plan(
         if observed is None:
             action = "request_human"
             reason = "取证子图的原工作树不可唯一定位，不能确认检查输入仍有效"
+            owner = "human"
         else:
             _path, observed_head, observed_workspace_digest = observed
             child_observed_head = observed_head
@@ -224,9 +229,11 @@ def build_recovery_plan(
                     f"取证记录提交 {child.current_commit} 与当前提交 {observed_head} 不同；"
                     "旧检查结果不能沿用"
                 )
+                owner = "human"
             elif observed_workspace_digest != continuation.expected_workspace_digest:
                 action = "request_human"
                 reason = "检查通过后工作树内容发生变化，旧检查结果不能沿用"
+                owner = "human"
             else:
                 action = "resume_evidence"
                 reason = "检查输入和提交仍一致；仅接续失败的取证节点，之后仍需独立验证"
@@ -241,6 +248,7 @@ def build_recovery_plan(
     ):
         action = "request_human"
         reason = f"记录提交 {run.current_commit} 与当前提交 {observed_head} 不同；旧结果失效"
+        owner = "human"
     remaining_budget: dict[str, int] | str = "unknown"
     if run.workflow_id == "pr-supervision":
         remaining_budget = _supervision_budget(store, run, executions, runtime)
@@ -252,12 +260,15 @@ def build_recovery_plan(
             if observed_head and run.current_commit and observed_head != run.current_commit:
                 reason += f"；记录提交 {run.current_commit}，当前提交 {observed_head}，旧结果失效"
             action = "request_human"
+            owner = "human"
         elif remaining_budget == "unknown" and action == "resume_supervision":
             action = "request_human"
             reason = "无法从持久化事实确认监督额度，停止可能产生新调用费用的接续"
+            owner = "human"
         elif action == "resume_supervision" and observed_head is None:
             action = "request_human"
             reason = "无法定位原监督分支的当前提交，不能确认监督结果仍适用"
+            owner = "human"
     history = [
         {
             "run_id": run.run_id,
@@ -322,7 +333,7 @@ def build_recovery_plan(
         "revision": run.revision,
         "reason": reason,
         "action": action,
-        "owner": "unknown",
+        "owner": owner,
         "remaining_budget": remaining_budget,
         "impact": (
             "将重试一次取证门禁；若证据仍缺失，既有交付关闭逻辑可能调用已授权的实现器；"
