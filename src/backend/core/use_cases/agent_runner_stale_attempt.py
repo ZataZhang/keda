@@ -54,6 +54,8 @@ class StaleAttemptEvidence:
         resume_capable: 该 agent 是否声明了会话续传能力（``supports_resume``）。
         session_id: worktree 局部记录里的上轮会话 id；无记录为 ``None``。
         stale_attempt_count: 本次之前该 Issue 已被对账处置的次数（取自 comment 历史）。
+        managed_stop: 同仓托管进程在认领有效期内正常停止。
+        throttled: 续租或核验因明确限流而中断。
         max_recovery_attempts: 复用的既有恢复预算上限（``runner.max_recovery_attempts``）。
         pending_rework: 是否存在尚未消费的 post-PR 返工请求。
     """
@@ -65,6 +67,7 @@ class StaleAttemptEvidence:
     session_id: str | None = None
     stale_attempt_count: int = 0
     throttled: bool = False
+    managed_stop: bool = False
     max_recovery_attempts: int = 0
     pending_rework: bool = False
     remote_lease_expired: bool = False
@@ -149,7 +152,10 @@ def decide_stale_attempt_disposition(evidence: StaleAttemptEvidence) -> StaleAtt
             basis,
             pending_rework=evidence.pending_rework,
         )
-    if not evidence.throttled and evidence.stale_attempt_count >= evidence.max_recovery_attempts:
+    if (
+        not (evidence.throttled or evidence.managed_stop)
+        and evidence.stale_attempt_count >= evidence.max_recovery_attempts
+    ):
         return StaleAttemptDecision(
             StaleAttemptDisposition.FAIL,
             (

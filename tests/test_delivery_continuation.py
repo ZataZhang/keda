@@ -194,10 +194,23 @@ def dispatch(request):
     )
 
 
-@pytest.mark.parametrize("phase", ["implement", "check", "verifier"])
+@pytest.mark.parametrize("phase", ["implement", "check", "prd", "verifier"])
 def test_delivery_continues_same_activation(delivery, monkeypatch, phase):
     """保留父子图、节点和尝试历史；禁止从已完成的入口重新执行。"""
     store, request = delivery
+    if phase == "prd":
+        from dataclasses import replace
+
+        relative = "tasks/pending/claim.md"
+        published = "c" * 40
+        body = (
+            f"PRD path: `{relative}`\n"
+            f"<!-- kc:prd-publication version=1 state=published queue_ready=true branch=issue-42 commit={published} -->"
+        )
+        request.github_client.set_issue_body(42, body)
+        request = replace(request, issue=request.github_client.get_issue(42))
+        command = ("git", "show", f"{published}:{relative}")
+        request.process_runner.responses[command] = CommandResult(command, 0, "published PRD", "")
     interrupt_commit(request, phase)
     assert scan(request) == set()
     root = store.latest_issue_workflow("repo", 42)
@@ -226,6 +239,9 @@ def test_delivery_continues_same_activation(delivery, monkeypatch, phase):
             stages, inputs = original(resumed)
             if phase == "implement":
                 assert resumed.resume_session_id == "resume-id"
+            if phase == "prd":
+                assert resumed.recovery_prd_baseline == "published PRD"
+                assert resumed.recovery_prd_source == f"{published}:{relative}"
 
             def complete(**kwargs):
                 calls.append(phase)
@@ -252,6 +268,21 @@ def test_delivery_continues_same_activation(delivery, monkeypatch, phase):
         ]
         assert [(a.attempt_index, a.state) for a in attempts] == [(1, "unknown"), (2, "succeeded")]
     assert store.list_executions(resume.child.run_id)[: len(before) - 1] == before[:-1]
+
+
+def test_changed_prd_workspace_stays_protected(delivery, monkeypatch):
+    """PRD 收尾改变检查现场时，不允许重复接手或跳过检查。"""
+    store, request = delivery
+    interrupt_commit(request, "prd")
+    assert not scan(request)
+    monkeypatch.setattr(
+        "backend.core.use_cases.delivery_continuation.worktree_change_fingerprint",
+        lambda *_: "changed",
+    )
+    with pytest.raises(WorkflowOutcomeUnknownError):
+        dispatch(request)
+    assert all(run.state == "needs_reconciliation" for run in store.list_runs())
+    assert not request.github_client.list_issue_comments(42)
 
 
 def test_changed_head_does_not_restart(delivery):

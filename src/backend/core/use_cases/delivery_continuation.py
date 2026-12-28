@@ -45,6 +45,7 @@ class DeliveryContinuation:
     step: WorkflowNodeExecution
     interruptions: int
     expected_head: str
+    checked_digest: str | None = None
 
     def validate_claim(
         self, fresh: IssueSummary, config: AppConfig, publish_stage: PublishStage
@@ -93,10 +94,11 @@ class DeliveryContinuation:
             raise WorkflowOutcomeUnknownError(
                 "交付身份、分支、提交或档位已变化，保留原节点待核对。"
             )
-        if self.step.node_id == "check":
-            if inputs.get("worktree_digest") != worktree_change_fingerprint(
-                path, request.process_runner
-            ):
+        if self.step.node_id in {"check", "prd"}:
+            expected = (
+                self.checked_digest if self.step.node_id == "prd" else inputs.get("worktree_digest")
+            )
+            if expected != worktree_change_fingerprint(path, request.process_runner):
                 raise WorkflowOutcomeUnknownError("检查输入已变化，保留原节点待核对。")
         elif self.step.node_id == "verifier":
             if (
@@ -215,7 +217,7 @@ def interrupted_delivery(
     ):
         return None
     step = _interrupted_step(store, child)
-    if not step or step.node_id not in {"implement", "check", "verifier"}:
+    if not step or step.node_id not in {"implement", "check", "prd", "verifier"}:
         return None
     recovery = step.inputs.get("recovery_attempt")
     maximum = step.inputs.get("max_recovery_attempts")
@@ -232,4 +234,23 @@ def interrupted_delivery(
     expected_head = _confirmed_head(store, child, step)
     if not expected_head:
         return None
-    return DeliveryContinuation(root, entry, child, step, interruptions, expected_head)
+    checked_digest = None
+    if step.node_id == "prd":
+        # PRD 收尾可能修改现场，仅允许承接紧邻且同轮通过的检查，并在认领前后复核。
+        history = store.list_executions(child.run_id)
+        if len(history) < 2 or history[-1] != step:
+            return None
+        checked = history[-2]
+        checked_digest = checked.inputs.get("worktree_digest")
+        if (
+            checked.node_id != "check"
+            or checked.state != "succeeded"
+            or checked.result != "passed"
+            or checked.inputs.get("recovery_attempt") != recovery
+            or not isinstance(checked_digest, str)
+            or not checked_digest
+        ):
+            return None
+    return DeliveryContinuation(
+        root, entry, child, step, interruptions, expected_head, checked_digest
+    )
