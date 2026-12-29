@@ -5,12 +5,17 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import time
 from pathlib import Path
+
 from backend.core.shared.models.agent_runner import IssueSummary
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 
 _HEARTBEAT_SECONDS = 60
 _WORKTREE_POLL_SECONDS = 10
+# 只缓存权威脚本实际拒绝的锁；同一进程的轮询不反复向 GitHub 写认领评论。
+_REFUSED_LOCKS: dict[Path, tuple[str, float]] = {}
+_REFUSAL_BACKOFF_SECONDS = 1800
 
 
 class PrdActivityConflictError(RuntimeError):
@@ -42,6 +47,27 @@ class PrdActivityLease:
         self._lock_path: Path | None = None
         self._command_cwd = repo_path
 
+    def defer_conflicting_claim(self) -> bool:
+        """同一锁的退避期间只读核对；释放、换持有者或到期后重新走正常仲裁。"""
+        relative = Path(self._prd_relative_path)
+        if relative.parts[:2] != ("tasks", "pending") or ".." in relative.parts:
+            return False
+        self._lock_path = self._repo_path / "tasks/evidence" / relative.stem / "active.lock"
+        refusal = _REFUSED_LOCKS.get(self._lock_path)
+        if refusal is None:
+            return False
+        identity, until = refusal
+        if time.monotonic() < until and identity == self._lock_identity():
+            return True
+        _REFUSED_LOCKS.pop(self._lock_path, None)
+        return False
+
+    def _lock_identity(self) -> str:
+        metadata = self._read_lock_metadata()
+        if not metadata.get("started_at"):
+            return ""
+        return json.dumps([metadata.get(key) for key in ("hostname", "worktree", "started_at")])
+
     def start(self) -> None:
         """存在 PRD 锚点和锁脚本时原子领锁，并启动心跳。"""
         if self._thread is not None:
@@ -67,17 +93,19 @@ class PrdActivityLease:
             "claim", "--tool", f"kc/{self._agent}", "--branch", self._branch
         )
         if claim_result.returncode != 0:
+            if identity := self._lock_identity():
+                _REFUSED_LOCKS[lock_path] = (identity, time.monotonic() + _REFUSAL_BACKOFF_SECONDS)
             detail = (claim_result.stderr or claim_result.stdout).strip()
             detail_suffix = f": {detail}" if detail else ""
             raise PrdActivityConflictError(
-                f"Could not claim PRD activity lock for Issue #{self._issue_number}"
-                f"{detail_suffix}"
+                f"Could not claim PRD activity lock for Issue #{self._issue_number}{detail_suffix}"
             )
         self._lock_started_at = self._read_lock_metadata().get("started_at", "")
         if not self._owns_lock():
             raise PrdActivityConflictError(
                 f"PRD activity lock ownership changed for Issue #{self._issue_number}"
             )
+        _REFUSED_LOCKS.pop(lock_path, None)
         self._thread = threading.Thread(target=self._heartbeat_loop, daemon=True)
         self._thread.start()
 
@@ -135,7 +163,8 @@ class PrdActivityLease:
         if self._lock_path is None:
             return {}
         try:
-            return json.loads(self._lock_path.read_text(encoding="utf-8"))
+            metadata = json.loads(self._lock_path.read_text(encoding="utf-8"))
+            return metadata if isinstance(metadata, dict) else {}
         except (OSError, json.JSONDecodeError):
             return {}
 

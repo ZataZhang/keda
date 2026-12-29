@@ -34,6 +34,7 @@ import { RuntimeTaskPhaseDescription, RuntimeTaskPhase } from "./runtime-task-ph
 import { ANOMALY_DESCRIPTIONS } from "@/components/agent-runner/label-variant";
 import { RuntimeTaskExecutor, RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
 import { RuntimeTaskDependencies } from "./runtime-task-dependencies";
+import { RecoveryPreview } from "./runtime-recovery-preview";
 import { RuntimeTaskRun } from "./runtime-task-run";
 import {
   RuntimeTaskBlockingReason,
@@ -420,6 +421,15 @@ export function RuntimeTaskDetail({
         <CardContent className="flex flex-col gap-2 text-xs text-slate-600 dark:text-slate-300">
           <p data-testid="runtime-task-status-reason">状态来源：{task.status_reason ?? "未提供"}</p>
           <RuntimeTaskBlockingReason task={task} />
+          {task.implementation_head && (
+            <p className="break-all">历史实现提交：{task.implementation_head} · 当前 PR：{task.head_sha || "尚未核实"}</p>
+          )}
+          {task.status !== "closed" && task.status !== "completed" && (
+            <RecoveryPreview
+              key={JSON.stringify([task.repo_id, task.issue_number, task.status, task.head_sha, task.invocation_run_id, task.recovery_summary, held, task.sync_error])}
+              task={task}
+            />
+          )}
           <RuntimeTaskPhaseDescription task={task} />
           <RuntimeTaskObservation task={task} showLastOutcome={false} />
           <RuntimeTaskMemorySnapshot task={task} />

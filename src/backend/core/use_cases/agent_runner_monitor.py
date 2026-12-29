@@ -144,6 +144,8 @@ class IssueMonitoringSnapshot:
     #: 失败时，本机运行账本没有记录，运行看板靠它显示失败原因。
     latest_failure_summary: str | None = None
     published_prd_url: str | None = None
+    repair_limit: int | None = None
+    repair_used: int | None = None
 
 
 @dataclass(frozen=True)
@@ -700,7 +702,11 @@ def build_issue_snapshot(
 
     from backend.core.use_cases.issue_prd_publication import published_prd_url
 
+    from backend.core.use_cases.backlog_ci_delivery import count_ci_repair_rounds
+
     return IssueMonitoringSnapshot(
+        repair_limit=config.post_pr_supervisor.max_repair_attempts,
+        repair_used=count_ci_repair_rounds(comments),
         published_prd_url=published_prd_url(issue),
         number=issue.number,
         title=issue.title,

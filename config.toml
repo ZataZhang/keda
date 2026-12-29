@@ -1254,6 +1254,8 @@ stop_timeout_seconds = 30
 # 与 AGENT_RUNNER_RUN_INTERVAL_SECONDS 也可以覆盖。
 
 [agent_runner.daemon]
+# 自动接续默认关闭，按仓库设置观察模式。
+recovery_mode = "off"
 review_interval_seconds = 120
 run_interval_seconds = 120
 # Maximum `agent/deliberate` Issues to drive through Phase 0 per pass.

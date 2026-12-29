@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import socket
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -58,6 +59,7 @@ from backend.core.use_cases.runtime_history_identity import (
     select_runtime_history,
 )
 from backend.core.use_cases.runtime_local_resume import reconcile_local_resumes
+from backend.core.use_cases.runtime_recovery_summary import latest_timeline_action, timeline_phase
 from backend.core.use_cases.runtime_task_observation import (
     SOURCE_PRD_LIFECYCLE,
     RuntimeObservationContext,
@@ -334,43 +336,6 @@ def _latest_lifecycle_by_issue(
     return latest
 
 
-def _timeline_phase(issue_entry: Mapping[str, Any]) -> str | None:
-    """取 Issue 监控时间线里最后一个阶段名；没有条目时返回 ``None``。"""
-    timeline = issue_entry.get("timeline")
-    if not isinstance(timeline, list):
-        return None
-    for entry in reversed(timeline):
-        if isinstance(entry, dict):
-            phase = entry.get("phase")
-            if isinstance(phase, str) and phase:
-                return phase
-    return None
-
-
-def _latest_timeline_action(issue_entry: Mapping[str, Any]) -> str | None:
-    """取最近动作，结合相同提交的最新检查状态区分等待 CI 和监督复核。"""
-    timeline = issue_entry.get("timeline")
-    if not isinstance(timeline, list):
-        return None
-    for entry in reversed(timeline):
-        if isinstance(entry, dict):
-            action = entry.get("action")
-            if action == "wait_for_checks":
-                checks_state = entry.get("checks_state")
-                pr = issue_entry.get("pr")
-                if (
-                    isinstance(pr, Mapping)
-                    and pr.get("head_sha")
-                    and pr["head_sha"] == entry.get("head_sha")
-                ):
-                    checks_state = pr.get("checks_state") or checks_state
-                if checks_state == "SUCCESS":
-                    return "ci_recheck"
-            if isinstance(action, str) and action:
-                return action
-    return None
-
-
 def _snapshot_task(
     *,
     repo_snapshot: MonitorSnapshotOverview,
@@ -447,12 +412,12 @@ def _snapshot_task(
 
     if (
         status is RuntimeTaskStatus.BLOCKED
-        and _latest_timeline_action(issue_entry) == "request_human_input"
+        and latest_timeline_action(issue_entry) == "request_human_input"
     ):
         status_reason = "需要人工介入"
     waiting_reason = None
     if status is RuntimeTaskStatus.WAITING:
-        latest_action = _latest_timeline_action(issue_entry)
+        latest_action = latest_timeline_action(issue_entry)
         if "agent/waiting" in labels:
             waiting_reason = "dependency"
             status_reason = "等待上游依赖满足后由 Runner 重新评估"
@@ -495,9 +460,30 @@ def _snapshot_task(
         if isinstance(remote_failure_summary, str) and remote_failure_summary:
             last_error_summary = remote_failure_summary
 
+    timeline = issue_entry.get("timeline")
+    implementation_head = None
+    if isinstance(timeline, list):
+        for entry in reversed(timeline):
+            if isinstance(entry, dict) and entry.get("phase") == "implementation_complete":
+                revision = entry.get("head_sha")
+                if isinstance(revision, str) and re.fullmatch("[a-f0-9]{7,64}", revision):
+                    implementation_head = revision
+                break
+    used, limit = issue_entry.get("repair_used"), issue_entry.get("repair_limit")
+    if (
+        status is RuntimeTaskStatus.BLOCKED
+        and type(used) is int
+        and type(limit) is int
+        and used >= limit > 0
+        and timeline_phase(issue_entry) in {"post_pr_supervisor", "post_pr_rework_requested"}
+    ):
+        blocking_reason = f"监督修复额度已用完（{used}/{limit}）。" + (
+            blocking_reason or "请人工核对当前 PR 和失败检查，决定是否继续修复。"
+        )
     title = issue_entry.get("title")
     url = issue_entry.get("url")
     return RuntimeTask(
+        implementation_head=implementation_head,
         repo_id=repo_id,
         issue_number=issue_number,
         repo_display_name=repo_display_name,
@@ -527,7 +513,7 @@ def _snapshot_task(
         if issue_entry.get("dependency_sequence") in ("via-main", "stack")
         else None,
         waiting_reason=waiting_reason,
-        phase=_timeline_phase(issue_entry),
+        phase=timeline_phase(issue_entry),
         agent=run_record.agent if run_record else None,
         invocation_run_id=run_record.invocation_run_id if run_record else None,
         started_at=run_record.started_at if run_record else None,
@@ -945,7 +931,7 @@ def build_runtime_task_summary(
                 and pr_snapshot.get("merged") is True
             ):
                 closed_with_merged_pr.add(key)
-            latest_actions_by_issue[key] = _latest_timeline_action(issue_entry)
+            latest_actions_by_issue[key] = latest_timeline_action(issue_entry)
             claim_holders_by_issue[key] = issue_entry.get("claim_holder")
             claim_started_at_by_issue[key] = _claim_started_at(issue_entry)
             tasks.append(task)

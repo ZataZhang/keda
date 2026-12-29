@@ -99,7 +99,7 @@ def test_global_daemon_default_exceeds_agent_timeout() -> None:
 def test_merge_repository_config_applies_daemon_reconcile_override(
     tmp_path: Path,
 ) -> None:
-    """仓库层 ``[agent_runner.daemon]`` 只对账相关两键进 AppConfig，轮询键不越层。
+    """仓库层 ``[agent_runner.daemon]`` 按仓库生效的键进入 AppConfig，轮询键不越层。
 
     daemon 可一次服务多仓，轮询间隔在 CLI 边界按全局设置与旗标解析；因此合并层
     必须只搬运 :class:`DaemonConfig` 实际消费的键，配置视图里不留无人消费的字段。
@@ -118,6 +118,7 @@ def test_merge_repository_config_applies_daemon_reconcile_override(
         "hosted_maintenance_enabled = true\n"
         "disk_low_watermark_bytes = 8589934592\n"
         "disk_resume_watermark_bytes = 12884901888\n"
+        'recovery_mode = "observe"\n'
         "run_interval_seconds = 7\n",
         encoding="utf-8",
     )
@@ -127,6 +128,7 @@ def test_merge_repository_config_applies_daemon_reconcile_override(
 
     assert merged.daemon == DaemonConfig(
         reconcile_stale_attempts=False,
+        recovery_mode="observe",
         reclaim_ttl_seconds=600,
         hosted_maintenance_enabled=True,
         disk_low_watermark_bytes=8589934592,
@@ -171,3 +173,12 @@ def test_default_reclaim_ttl_does_not_warn(caplog: pytest.LogCaptureFixture) -> 
         AgentRunnerSettings()
 
     assert "reclaim_ttl_seconds" not in caplog.text
+
+
+def test_daemon_recovery_mode_rejects_unknown_values() -> None:
+    """拒绝未知模式，防止拼写错误意外开启接续。"""
+    from pydantic import ValidationError
+
+    assert AgentRunnerDaemonSettings().recovery_mode == "off"
+    with pytest.raises(ValidationError, match="recovery_mode"):
+        AgentRunnerDaemonSettings.model_validate({"recovery_mode": "automatic"})

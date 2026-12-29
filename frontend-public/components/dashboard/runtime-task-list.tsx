@@ -24,9 +24,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Badge } from "@/components/ui/badge";
-import { formatLifecycleDuration } from "@/components/backlog/prd-lifecycle-format";
+import { isActiveRuntimeTask, OUTCOME_LABELS, RuntimeTaskBlockingReason, RuntimeTaskDuration } from "./runtime-task-observation";
+export { isActiveRuntimeTask, RuntimeTaskBlockingReason, RuntimeTaskDuration, RuntimeTaskObservation } from "./runtime-task-observation";
 import type { RuntimeTaskEntry } from "@/lib/api/types";
 import { ExternalLinkPill } from "./external-link-pill";
+import { BatchRecovery } from "./runtime-recovery-preview";
 import { FilterRecovery, TaskShortcuts, useTaskFit } from "./task-tools";
 import { cn, formatLocalDateTime } from "@/lib/utils";
 import {
@@ -84,15 +86,6 @@ const NARROW_WIDTHS: Record<Field, number> = {
   duration: 88,
   started: 88,
   links: 120,
-};
-
-/** 运行结果文案在行内与详情说明中共用。 */
-const OUTCOME_LABELS: Record<string, string> = {
-  completed: "成功",
-  success: "成功",
-  failed: "失败",
-  blocked: "阻塞",
-  deferred: "暂缓重试",
 };
 
 /** 后端运行摘要降级来源的人读说明，避免把内部来源 ID 当成错误信息。 */
@@ -350,6 +343,10 @@ export function RuntimeTaskList({
     <div className="flex min-h-0 flex-col gap-3" data-testid="runtime-task-list">
       <section className="@container min-w-0 bg-card" aria-label="任务列表">
         <div className="flex flex-wrap items-center gap-2 border-b py-2" data-testid="task-toolbar">
+          <BatchRecovery
+            key={JSON.stringify([query, originFilter, statusFilter, visibleTasks.map((t) => [t.task_key,t.status,t.head_sha,t.sync_error])])}
+            tasks={visibleTasks}
+          />
           {viewButtons && <div className="flex gap-1">{viewButtons}</div>}
           <h2 className="text-xs whitespace-nowrap max-md:sr-only">
             <span className="sr-only">任务列表</span>
@@ -700,6 +697,7 @@ function RuntimeTaskRow({
   const [reviewPageOpen, setReviewPageOpen] = useState(false);
   const evidenceUrl = task.evidence_video_available ? evidenceVideoUrl(task) : null;
   const recovery = recoverySummary(task);
+  const showGuidance = Boolean(task.recovery_summary && !query && !recovery);
   const taskSummary = isQueuedRuntimeTask(task)
     ? isDependencyWaitingRuntimeTask(task)
       ? "本轮尚未开始，等待上游依赖满足。"
@@ -749,7 +747,7 @@ function RuntimeTaskRow({
           title={identity}
         >
           <MatchedText text={identity} query={query} />
-          {task.head_sha && redundantSummary && (
+          {task.head_sha && (redundantSummary || showGuidance) && (
             <span aria-hidden="true" className="ml-2 hidden font-mono font-normal md:inline">
               {task.head_sha.slice(0, 8)}
             </span>
@@ -761,16 +759,20 @@ function RuntimeTaskRow({
         >
           <MatchedText query={query} text={task.issue_title ?? "（账本未记录标题）"} />
         </strong>
-        <span
-          className={cn(
-            "block text-[11px] leading-4 break-words text-muted-foreground md:truncate",
-            redundantSummary && "md:sr-only",
-          )}
-          title={taskSummary}
-        >
-          <MatchedText text={taskSummary} query={query} />{" "}
-          {task.head_sha && <MatchedText text={task.head_sha.slice(0, 10)} query={query} />}
-        </span>
+        {showGuidance ? (
+          <RuntimeTaskBlockingReason task={task} compact />
+        ) : (
+          <span
+            className={cn(
+              "block text-[11px] leading-4 break-words text-muted-foreground md:truncate",
+              redundantSummary && "md:sr-only",
+            )}
+            title={taskSummary}
+          >
+            <MatchedText text={taskSummary} query={query} />{" "}
+            {task.head_sha && <MatchedText text={task.head_sha.slice(0, 10)} query={query} />}
+          </span>
+        )}
         {task.dependency_issues?.length ? (
           <span className="block text-xs text-primary md:[&>span]:truncate">
             依赖：
@@ -793,7 +795,12 @@ function RuntimeTaskRow({
     ),
     outcome: (
       <span className="min-w-0 text-xs text-muted-foreground" data-testid="runtime-task-row-outcome">
-        {showRunInfo && task.last_outcome ? (OUTCOME_LABELS[task.last_outcome] ?? task.last_outcome) : "—"}
+        {showRunInfo && task.last_outcome ? (
+          <>
+            {task.recovery_summary && <span className="block">上次</span>}
+            {OUTCOME_LABELS[task.last_outcome] ?? task.last_outcome}
+          </>
+        ) : "—"}
       </span>
     ),
     machine: !showRunInfo ? (
@@ -994,99 +1001,4 @@ export function evidenceVideoUrl(task: RuntimeTaskEntry): string {
   });
   if (task.prd_path) params.set("prd_path", task.prd_path);
   return `/api/v1/agent-runner/console/runtime/evidence/video?${params.toString()}`;
-}
-
-/** 共享运行耗时口径，区分历史运行和当前轮次。 */
-export function RuntimeTaskDuration({
-  task,
-  historical = false,
-  compact = false,
-}: {
-  task: RuntimeTaskEntry;
-  historical?: boolean;
-  compact?: boolean;
-}) {
-  if (!historical && isQueuedRuntimeTask(task)) return null;
-  if (task.duration_seconds === null) return null;
-  const label = task.finished_at ? "上次运行耗时" : task.status === "running" ? "本轮耗时" : "记录耗时";
-  return (
-    <span title={label}>
-      <span className={compact ? "md:sr-only" : undefined}>{label}：</span>
-      {formatLifecycleDuration(task.duration_seconds)}
-    </span>
-  );
-}
-
-/**
- * 在任务行与详情里呈现最近一次请求人工处理的具体原因。
- *
- * @param props.task - 当前任务摘要。
- * @param props.compact - 是否使用任务行和桌面小窗的紧凑样式。
- * @returns 阻塞原因；没有对应监督摘要时返回 ``null``。
- */
-export function RuntimeTaskBlockingReason({
-  task,
-  compact = false,
-}: {
-  task: RuntimeTaskEntry;
-  compact?: boolean;
-}) {
-  const blockingReason = task.blocking_reason?.trim();
-  if (task.status !== "blocked" || !blockingReason) return null;
-
-  return (
-    <span
-      className={
-        compact
-          ? "mt-1 line-clamp-2 block max-w-full text-xs break-words text-amber-800 dark:text-amber-300"
-          : "block rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm break-words whitespace-pre-wrap text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
-      }
-      title={blockingReason}
-      data-testid="runtime-task-blocking-reason"
-    >
-      阻塞原因：{blockingReason}
-    </span>
-  );
-}
-
-/** 活动列表包含状态待核实的任务，避免未知状态被历史任务掩盖。 */
-export function isActiveRuntimeTask(task: RuntimeTaskEntry): boolean {
-  return task.status !== "completed" && task.status !== "closed";
-}
-
-/** 在列表、小窗和详情中直接披露运行依据及历史终态。 */
-export function RuntimeTaskObservation({
-  task,
-  showLastOutcome = !isQueuedRuntimeTask(task),
-}: {
-  task: RuntimeTaskEntry;
-  /** 当前状态区域可隐藏历史结果，历史区域和列表默认保留。 */
-  showLastOutcome?: boolean;
-}) {
-  const lastObservedStatus = task.last_observed_status
-    ? runtimeStatusPresentation(task.last_observed_status, task.waiting_reason).label
-    : null;
-  const staleObservation = task.sync_error
-    ? task.last_observed_at
-      ? lastObservedStatus
-        ? `最后确认状态：${lastObservedStatus} · ${formatLocalDateTime(task.last_observed_at)}（快照已过期）`
-        : `最后一次同步：${formatLocalDateTime(task.last_observed_at)}（快照已过期；当时状态未能判定）`
-      : "尚无可用的成功快照，GitHub 恢复后会重新确认。"
-    : null;
-  const reason = task.sync_error
-    ? `状态同步失败，正在自动重试：${task.sync_error}。${staleObservation}`
-    : task.status === "running"
-      ? `${task.status_reason ?? "监控标记运行"}；运行标记不代表执行进程已探活。`
-      : task.status === "unknown" || task.status === "closed" || task.status === "deferred"
-        ? task.status_reason
-        : null;
-  const lastOutcome = showLastOutcome ? task.last_outcome : null;
-  if (!reason && !lastOutcome) return null;
-  return (
-    <span className="mt-1 block text-xs text-slate-500" data-testid="runtime-task-observation">
-      {reason}
-      {reason && lastOutcome ? " · " : ""}
-      {lastOutcome ? `上次运行结果：${OUTCOME_LABELS[lastOutcome] ?? lastOutcome}` : ""}
-    </span>
-  );
 }
