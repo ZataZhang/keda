@@ -109,6 +109,7 @@ class _ReconcilePass:
     repo_id: str | None
     run_history_store: object | None
     invocation_run: str | None = None
+    claim_comment_id: int | None = None
     confirm_recovery: Callable[[], None] | None = None
 
 
@@ -317,7 +318,11 @@ def _reconcile_one_issue(
         return None
     claim_record = latest_record[0] if latest_record is not None else None
     if claim_record is not None:
-        pass_context = replace(pass_context, invocation_run=parse_claim_session(claim_record.body))
+        pass_context = replace(
+            pass_context,
+            invocation_run=parse_claim_session(claim_record.body),
+            claim_comment_id=claim_record.comment_id,
+        )
     lease = latest_record[2] if latest_record is not None else None
     remote_machine_id: str | None = None
     remote_last_renewed_at: str | None = None
@@ -438,6 +443,15 @@ def _reconcile_one_issue(
         stale_reason = "managed_stop"
         evidence = replace(evidence, managed_stop=True)
     decision = decide_stale_attempt_disposition(evidence)
+    if (
+        decision.disposition is StaleAttemptDisposition.REENQUEUE
+        and not decision.pending_rework
+        and pass_context.repo_id
+        and not remote_lease_expired
+    ):
+        from backend.core.use_cases.delivery_requeue import reconcile_delivery_requeue
+
+        reconcile_delivery_requeue(pass_context, issue, claim, worktree_path)
     dedupe_hash = _reconcile_content_hash(
         issue_number=issue.number,
         claim=claim,
