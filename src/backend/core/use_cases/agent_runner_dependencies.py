@@ -35,7 +35,8 @@ _logger = logging.getLogger(__name__)
 # Marker regexes (same style as agent_runner_events.py)
 # ---------------------------------------------------------------------------
 
-_DEPENDS_ON_MARKER_PATTERN = re.compile(r"<!--\s*kc:depends-on\s+" r"(?P<body>[^>]+?)" r"\s*-->")
+_DEPENDENCY_OPEN = re.compile(r"<!--\s*kc:depends-on(?=\s)")
+_DEPENDS_ON_MARKER_PATTERN = re.compile(_DEPENDENCY_OPEN.pattern + r"(?P<body>[^<>]*?)-->")
 
 _DEPENDENCY_WAIT_MARKER_PATTERN = re.compile(
     r"<!--\s*kc:dependency-wait\s+" r"blockers=(?P<blockers>[^\s>]+)" r"\s*-->"
@@ -529,8 +530,10 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
     issue_numbers: list[int] = []
     references: list[DependencyReference] = []
     sequence = "via-main"
-    has_unsupported_references = False
-    for match in _DEPENDS_ON_MARKER_PATTERN.finditer(issue_body):
+    # 未闭合或含尖括号的声明不能消失，也不能跨过下一条注释吞掉其他依赖。
+    markers = list(_DEPENDS_ON_MARKER_PATTERN.finditer(issue_body))
+    has_unsupported_references = len(markers) != len(_DEPENDENCY_OPEN.findall(issue_body))
+    for match in markers:
         body = match.group("body")
         # 条件只绑定紧邻的 URL，孤立或重复的条件不能被静默丢弃。
         tokens = re.findall(r"\S+(?:\s+condition=\S*)?", body, re.IGNORECASE)

@@ -13,6 +13,7 @@ from backend.core.shared.models.agent_runner import (
 from backend.core.use_cases.agent_runner_dependencies import (
     build_waiting_comment,
     evaluate_dependencies,
+    parse_dependency_marker,
 )
 
 _ALPHA = DependencyReference("github.com", "team", "alpha", 17)
@@ -214,3 +215,22 @@ def test_graph_read_budget_stops_unbounded_chain() -> None:
 
     assert not evaluate_dependencies(_DECLARATION, Reader(), LabelConfig()).satisfied
     assert len(calls) == 32
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "<!-- kc:depends-on #1 <https://github.com/team/alpha/issues/17> -->",
+        "<!-- kc:depends-on https://github.com/team/alpha/issues/17",
+        "<!-- kc:depends-on https://github.com/team/alpha/issues/17\n<!-- kc:depends-on #1 -->",
+    ],
+)
+def test_broken_cross_repository_marker_never_releases(marker: str) -> None:
+    declaration = parse_dependency_marker(marker)
+    assert declaration is not None and declaration.has_unsupported_references
+    assert not evaluate_dependencies(declaration, _AuthorizedReader(None), LabelConfig()).satisfied
+
+
+def test_dependency_marker_ends_before_unrelated_html() -> None:
+    body = "<!-- kc:depends-on #1 -->\n<!-- see <https://github.com/team/alpha/issues/17> -->"
+    assert parse_dependency_marker(body) == DependencyDeclaration(issue_numbers=(1,))
