@@ -12,6 +12,7 @@ from pydantic import NonNegativeInt, PositiveInt, StringConstraints, TypeAdapter
 
 from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.agent_runner import AgentCommitResult, IssueSummary
+from backend.core.shared.models.commit_recovery import CommitRecoveryPolicy, NodeInstruction
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
     WorkflowDefinition,
@@ -338,7 +339,13 @@ class DeliveryTarget:
 # 同名私有能力会用于不同阶段图。这里只声明参数契约，策略值来自冻结定义。
 _INSTRUCTIONS = TypeAdapter(Annotated[str, StringConstraints(pattern=r"\S")])
 _STAGE_PARAMETERS = {
-    ("commit-stages", "delivery.implement"): {"recovery_instructions": _INSTRUCTIONS},
+    ("commit-stages", "delivery.implement"): {
+        "recovery_instructions": _INSTRUCTIONS,
+        "recovery_policy": TypeAdapter(CommitRecoveryPolicy),
+    },
+    ("commit-stages", "delivery.prd"): {
+        "implementation_instructions": TypeAdapter(NodeInstruction)
+    },
     ("commit-stages", "delivery.check"): {"empty_prd_attempts": TypeAdapter(NonNegativeInt)},
     ("commit-stages", "delivery.verifier"): {"stalled_after": TypeAdapter(PositiveInt)},
     ("publication", "delivery.final_verify"): {"max_repair_attempts": TypeAdapter(NonNegativeInt)},
@@ -543,7 +550,13 @@ def run_bound_steps(
     """
     from backend.core.use_cases.agent_runner_factory import load_delivery_steps
 
-    graph = load_delivery_steps(name)
+    graph = (
+        request.commit_definition
+        if name == "commit"
+        and isinstance(request, AgentExecutionRequest)
+        and request.commit_definition is not None
+        else load_delivery_steps(name)
+    )
     if isinstance(request, DeliveryTarget) and request.definition is not None:
         if request.definition != builtin_delivery_definition(name):
             raise ValueError("内置图在选定后发生变化，已停止认领。")
@@ -733,6 +746,7 @@ def run_commit_workflow(request: AgentExecutionRequest) -> AgentCommitResult:
             raise ValueError("受控提交需要明确目标分支。")
         return "passed"
 
+    request = request.bind_commit_definition()
     operations, stage_inputs = bind_commit_steps(request)
     stages = {"prepare": prepare, **operations}
     result = run_bound_steps("commit", stages, request=request, stage_inputs=stage_inputs)

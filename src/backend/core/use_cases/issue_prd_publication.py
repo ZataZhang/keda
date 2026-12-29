@@ -24,12 +24,12 @@ from backend.core.use_cases.issue_prd_companions import PublicationCompanions
 from backend.core.use_cases.issue_prd_github_link import (
     pin_prd_github_link,
 )
-from backend.core.use_cases.issue_prd_resume import PublishedMaterials
+from backend.core.use_cases.issue_prd_resume import PublicationReuse, PublishedMaterials
 from backend.core.use_cases.issue_prd_snapshot import (
     PublicationSnapshot,
     load_snapshot,
-    snapshot_path,
     resolve_github_repo_slug,
+    snapshot_path,
     validate_issue_branch_publication_target,
 )
 from backend.core.use_cases.issue_workspace import issue_branch_name
@@ -236,7 +236,11 @@ def published_prd_url(issue: IssueSummary) -> str | None:
 
 
 def ensure_published_materials(
-    issue: IssueSummary, worktree: Path, runner: IProcessRunner, *, reused: bool = False
+    issue: IssueSummary,
+    worktree: Path,
+    runner: IProcessRunner,
+    *,
+    reuse: PublicationReuse | None = None,
 ) -> None:
     """核对固定提交与实际工作树，不重置执行者的任何修改。
 
@@ -244,7 +248,7 @@ def ensure_published_materials(
         issue: 本次认领的任务。
         worktree: 已核对分支的工作树。
         runner: 只读 Git 查询入口。
-        reused: 是否正在复用既有工作树。
+        reuse: 复用既有工作树时提供核对上下文，新建时留空。
 
     Raises:
         ValueError: 发布信息不完整或材料差异无法解释。
@@ -259,7 +263,7 @@ def ensure_published_materials(
     name = _normalize_prd_anchor(extract_prd_path(issue.body) or "")
     if not name or not name.endswith(".md"):
         raise ValueError("Missing published PRD anchor.")
-    PublishedMaterials(metadata.branch, metadata.commit_sha, name, reused).verify(
+    PublishedMaterials(metadata.branch, metadata.commit_sha, name, reuse).verify(
         issue, worktree, runner
     )
 
