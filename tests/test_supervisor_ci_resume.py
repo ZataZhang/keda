@@ -756,3 +756,60 @@ def test_explicit_supervision_owner(waiting, monkeypatch, machine, alive, accept
     else:
         with pytest.raises(RuntimeError):
             policy.check_owner(issue, local_supervision=True)
+
+
+def test_repeated_repairs_reuse_published_worktree(waiting, tmp_path, monkeypatch):
+    """交接后的两轮修复沿用原工作树，每轮复核都读取新的远端提交。"""
+    from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
+    from backend.engines.agent_runner import workflow_capability_executors as executors
+
+    recovery, client, pr, _, evaluate = waiting
+    monkeypatch.setattr(
+        agent_runner_factory,
+        "create_workflow_run_store",
+        lambda: SqliteWorkflowRunStore(tmp_path / "supervision.db"),
+    )
+    monkeypatch.setattr(agent_runner_factory, "create_console_store", lambda: None)
+    create = Mock(side_effect=AssertionError("不应在已交接的工作树内再次创建工作树"))
+    monkeypatch.setattr(executors, "create_or_reuse_worktree", create)
+    monkeypatch.setattr(supervisor, "has_changes", lambda *_: False)
+    monkeypatch.setattr(supervisor, "get_current_branch", lambda *_: pr.branch)
+    heads = [pr.head_sha, "c" * 40, "d" * 40]
+    monkeypatch.setattr(
+        supervisor, "get_head_sha", lambda *_: client.get_pull_request_context(pr.branch).head_sha
+    )
+    evaluate.side_effect = [
+        replace(evaluate.return_value, head_sha=head, decision=supervisor.DECISION_REPAIR_REVIEW)
+        for head in heads[:-1]
+    ] + [replace(evaluate.return_value, head_sha=heads[-1])]
+
+    def repair(**kwargs):
+        assert kwargs["worktree_path"] == tmp_path
+        next_head = heads[heads.index(kwargs["pr_context"].head_sha) + 1]
+        client.set_pr_context(pr.branch, replace(pr, head_sha=next_head))
+        return pr_supervision_nodes.PrReworkOutcome(True, next_head, "修复已推送")
+
+    monkeypatch.setattr(supervisor, "execute_pr_rework_once", repair)
+    start_published_pr_supervision(
+        issue=client.get_issue(601),
+        worktree_path=tmp_path,
+        config=recovery.context.config,
+        github_client=client,
+        process_runner=recovery.process_runner,
+        pr_context=pr,
+        supervisor_agent="codex",
+        executor_agent="codex",
+        repo_id="example",
+    )
+    create.assert_not_called()
+    assert [call.kwargs["pr_context"].head_sha for call in evaluate.call_args_list] == heads
+
+
+def test_handoff_stops_if_worktree_branch_changed(waiting, tmp_path, monkeypatch):
+    """已交接目录被切换到其他分支后不能继续复核或写入。"""
+    _, _, pr, _, _ = waiting
+    monitor = supervisor.WorkflowSupervisionMixin()
+    monitor._runtime = Mock(published_pr=pr, repository_root=tmp_path)
+    monkeypatch.setattr(supervisor, "get_current_branch", lambda *_: "other-branch")
+    with pytest.raises(RuntimeError, match="偏离交接"):
+        monitor._supervision_worktree()

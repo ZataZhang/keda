@@ -100,12 +100,19 @@ uvx twine upload packaging/keda-code/dist/*
 
 ## 安装冒烟测试
 
-`Install smoke` 每次都构建带 Console 的 wheel。PR 和 main 推送至少在 Linux 上安装该 wheel，验证两个 CLI 入口并探活 Console。仅当全部变更都在以下范围内时，才省去其他平台、可编辑安装和旧 Python 兼容检查。
+每次 `Install smoke` 都构建包含 Console 的 wheel。PR 比较合并结果与目标提交，main 推送比较推送前后的提交。检查所有路径，包括删除和改名前的路径，多种改动同时出现时取覆盖范围最大的一档。
 
-- `docs/`、`tasks/`、`tests/`、根目录的 `README.md` 和 `mkdocs.yml`
-- `frontend-public/` 下的 `app/`、`components/` 和 `lib/`
+| 变更或事件 | 安装检查 | macOS 任务数 |
+|---|---|---|
+| 仅文档、任务、测试、根目录 `README.md` / `mkdocs.yml`，或 `frontend-public/` 的 `app/`、`components/`、`lib/` | Linux wheel 安装及 Console 首页探活 | 0 |
+| 常规代码，例如 Runner 业务逻辑 | Linux 可编辑安装、旧 Python 兼容检查，以及 Linux 和 Windows 的 wheel 安装与探活 | 0 |
+| 安装脚本、打包配置、依赖锁、CLI 入口、随包模板、Console 构建配置、安装工作流，或无法归类的新路径 | 常规代码的检查，加上在同一台 Mac 上依次执行的三项安装检查 | 1 |
+| 比较基线不可读、每日 UTC 19:23、手动运行或推送版本标签 | 完整矩阵，三平台验证 wheel，Linux 和 macOS 分别验证可编辑安装及旧 Python 兼容性 | 3 |
+| 正式发布 | 保留完整矩阵，三平台从公共 PyPI 安装已发布版本并探活 | 3 |
 
-PR 比较合并结果与目标提交，main 比较推送前后。涉及范围外的文件、删除或移走范围外的文件、无法读取基线时，保留完整矩阵。每天 UTC 19:23、手动触发和推送版本标签也跑完整矩阵。正式发布时三个平台从 PyPI 安装，验证已发布的版本。
+具体路径以 `.github/workflows/install-smoke.yml` 的 `Select install coverage` 步骤为准。合并执行时先用 Python 3.10 验证安装回退，再用 3.12 验证可编辑安装和重复初始化，最后用 3.11 安装 wheel。每次切换前卸载上一份工具，wheel 在源码目录外启动 Console。
+
+若 GitHub 注解提示托管运行器容量不足，检查任务是否实际分配到机器。未开始执行时可重试受影响的任务。已有步骤报错时先查看该步骤日志。详见[同平台任务的环境隔离](../ai-standards/checks/engineering/test-selection.md#test-003)。
 
 ## 命令入口与 tap formula
 
