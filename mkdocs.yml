@@ -65,7 +65,7 @@ nav:
           - Alembic 数据库迁移: ai-standards/checks/database/alembic.md
           - 重构与行为保留、依赖环成员识别: ai-standards/checks/engineering/refactoring.md
           - 配置读写范围: ai-standards/checks/engineering/configuration-scope.md
-          - 增量测试与专项覆盖: ai-standards/checks/engineering/test-selection.md
+          - 增量测试、专项覆盖与运行器容量: ai-standards/checks/engineering/test-selection.md
       - 架构规范: ai-standards/architecture.md
       - Alembic 迁移: ai-standards/alembic.md
       - 代码复用与按需重复检查: ai-standards/code-reuse.md

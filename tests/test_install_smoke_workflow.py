@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
@@ -145,7 +146,7 @@ def test_install_scope_requires_known_changes_and_a_readable_base(tmp_path: Path
     repo = init_git_repo(tmp_path / "repo")
     output = tmp_path / "outputs"
 
-    def linux_only(base_sha: str, event: str = "push", ref: str = "refs/heads/main") -> bool:
+    def coverage(base_sha: str, event: str = "push", ref: str = "refs/heads/main") -> str:
         output.write_text("", encoding="utf-8")
         subprocess.run(
             ["bash", "-e", "-c", script],
@@ -157,9 +158,21 @@ def test_install_scope_requires_known_changes_and_a_readable_base(tmp_path: Path
                 "GITHUB_EVENT_NAME": event,
                 "GITHUB_REF": ref,
                 "GITHUB_OUTPUT": str(output),
+                "RUNNER_TEMP": str(tmp_path),
             },
         )
-        return "linux_only=true" in output.read_text(encoding="utf-8").splitlines()
+        selected = dict(
+            line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()
+        )
+        mode = selected["coverage"]
+        expected_unix = ["ubuntu-latest"]
+        if mode == "full":
+            expected_unix.append("macos-latest")
+        assert json.loads(selected["unix_os"]) == expected_unix
+        assert json.loads(selected["wheel_os"]) == expected_unix + (
+            [] if mode == "linux" else ["windows-latest"]
+        )
+        return mode
 
     (repo / "install.sh").write_text("echo ok", encoding="utf-8")
     run_git(repo, "add", "install.sh")
@@ -168,14 +181,68 @@ def test_install_scope_requires_known_changes_and_a_readable_base(tmp_path: Path
     (repo / "docs/help.md").write_text("help", encoding="utf-8")
     run_git(repo, "add", "docs")
     docs = create_commit(repo, "docs")
-    assert linux_only(base, "pull_request", "refs/pull/1/merge")
-    assert linux_only(base)
-    assert not linux_only("0" * 40)
-    assert not linux_only(base, "schedule")
-    assert not linux_only(base, "push", "refs/tags/v1")
+    assert coverage(base, "pull_request", "refs/pull/1/merge") == "linux"
+    assert coverage(base) == "linux"
+    assert coverage("0" * 40) == "full"
+    for event in ("schedule", "workflow_dispatch", "release"):
+        assert coverage(base, event) == "full"
+    assert coverage(base, "push", "refs/tags/v1") == "full"
     run_git(repo, "mv", "install.sh", "docs/old.sh")
     create_commit(repo, "move installer into docs")
-    assert not linux_only(docs)
+    assert coverage(docs) == "combined"
     run_git(repo, "rm", "docs/help.md")
     create_commit(repo, "remove docs")
-    assert not linux_only(base)
+    assert coverage(base) == "combined"
+
+    previous = run_git(repo, "rev-parse", "HEAD").strip()
+    for filename, expected in (
+        ("src/backend/core/use_cases/runner.py", "standard"),
+        ("src/backend/api/cli_entry.py", "combined"),
+        ("uv.lock", "combined"),
+        ("pyproject.toml", "combined"),
+        ("MANIFEST.in", "combined"),
+        ("frontend-public/next.config.ts", "combined"),
+        (".github/workflows/install-smoke.yml", "combined"),
+        ("unknown/build", "combined"),
+        ("docs/mixed\nname.md", "linux"),
+    ):
+        changed = repo / filename
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_text("change", encoding="utf-8")
+        run_git(repo, "add", filename)
+        head = create_commit(repo, filename)
+        assert coverage(previous, "pull_request", "refs/pull/1/merge") == expected
+        previous = head
+    assert coverage(docs) == "combined"
+
+
+def test_combined_macos_reuses_all_three_install_paths() -> None:
+    """合并的 Mac 任务按顺序复用完整矩阵的安装与探活脚本，不重复申请机器。"""
+    jobs = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))["jobs"]
+    combined = jobs["macos-install"]
+    assert combined["if"] == "needs.build-wheel.outputs.coverage == 'combined'"
+    assert combined["runs-on"] == "macos-latest"
+    assert "strategy" not in combined
+    assert jobs["post-publish-smoke"]["if"] == "github.event_name == 'release'"
+    assert "macos-latest" in jobs["post-publish-smoke"]["strategy"]["matrix"]["os"]
+    steps = combined["steps"]
+    for job_name in ("stock-python", "install-check", "real-install"):
+        job = jobs[job_name]
+        output = "wheel_os" if job_name == "real-install" else "unix_os"
+        assert output in job["strategy"]["matrix"]["os"]
+        for step in job["steps"]:
+            if "run" in step and step.get("if") not in {
+                "runner.os == 'Windows'",
+                "github.event_name == 'release'",
+                "startsWith(github.ref, 'refs/tags/v')",
+            }:
+                assert step in steps, step["name"]
+    assert [
+        step["with"]["python-version"] for step in steps if "setup-python" in step.get("uses", "")
+    ] == ["3.10", "3.12"]
+    probes = [step["name"] for step in steps if step["name"].startswith(("Probe", "Exercise"))]
+    assert probes == [
+        PROBE_STEP_NAME,
+        "Exercise kc init in a throwaway git repo",
+        "Probe kc console (bash)",
+    ]
