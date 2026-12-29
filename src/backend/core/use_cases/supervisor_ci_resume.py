@@ -6,13 +6,13 @@ import logging
 from dataclasses import dataclass
 from functools import partial
 
-from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.models.agent_runner import (
+    IssueSummary,
+    PullRequestContext,
     RepositoryRunContext,
     ReviewEventMarker,
-    PullRequestContext,
-    IssueSummary,
 )
 from backend.core.use_cases.agent_runner_agent_selection import resolve_supervisor_agent
 from backend.core.use_cases.agent_runner_events import needs_ci_recheck, parse_latest_event_marker
@@ -20,8 +20,9 @@ from backend.core.use_cases.agent_runner_git import get_current_branch, get_head
 from backend.core.use_cases.agent_runner_issue_control import autopilot_hold_blocks
 from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
 from backend.core.use_cases.agent_runner_workflow import workflow_state_labels
+from backend.core.use_cases.backlog_ci_delivery import REBASE_ACTIONS
 from backend.core.use_cases.daemon_execution_slots import DaemonExecutionSlots
-from backend.core.use_cases.issue_workspace import resolve_issue_branch
+from backend.core.use_cases.issue_workspace import has_issue_workspace_binding, resolve_issue_branch
 from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecycle_overrides
 
 _logger = logging.getLogger(__name__)
@@ -43,12 +44,29 @@ class SupervisorCiResume:
         if (
             not marker
             or marker.phase != "post_pr_supervisor"
-            or marker.action not in {"wait_for_checks", "ci_recheck_started", "ci_recheck_waiting"}
+            or marker.action
+            not in {
+                "wait_for_checks",
+                "ci_recheck_started",
+                "ci_recheck_waiting",
+                "wait_for_mergeability",
+            }
             or not marker.head_sha
         ):
             return None
         branch = resolve_issue_branch(self.context.repo_path, issue)
         pr = self.github_client.get_pull_request_context(branch, require_success=True)
+        if marker.action == "wait_for_mergeability":
+            return (
+                pr
+                if pr
+                and marker.pr_number
+                and pr.number == marker.pr_number
+                and pr.branch == branch
+                and pr.head_sha == marker.head_sha
+                and pr.mergeable is not None
+                else None
+            )
         if (
             pr
             and pr.branch == branch
@@ -62,6 +80,70 @@ class SupervisorCiResume:
         ):
             return pr
         return None
+
+    def _cleared_conflict(self, issue: IssueSummary) -> PullRequestContext | None:
+        """仅信任最近一次内置监督的阻塞记录和同一开放 PR 上已解除冲突的新提交。"""
+        from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+
+        config = self.context.config
+        if (
+            config.daemon.recovery_mode != "safe"
+            or issue.state.lower() != "open"
+            or is_human_controlled(issue.labels)
+            or set(issue.labels).intersection(workflow_state_labels(config))
+            != {config.labels.blocked}
+            or autopilot_hold_blocks(repo_id=self.context.repo_id, issue_number=issue.number)
+        ):
+            return None
+        store = create_workflow_run_store()
+        run = store.latest_issue_workflow(self.context.repo_id, issue.number)
+        if (
+            not run
+            or run.workflow_id != "pr-supervision"
+            or run.state != "failed"
+            or not (run.is_supervision_child or run.selection_source == "publication_recovery")
+            or not run.current_commit
+        ):
+            return None
+        steps = store.list_executions(run.run_id)
+        if not steps:
+            return None
+        last = steps[-1]
+        if (
+            last.node_id != "repair_pr"
+            or last.result != "blocked"
+            or last.inputs.get("repair_action") not in REBASE_ACTIONS
+            or last.outputs.get("head_sha") != run.current_commit
+            or (last.checkpoint or {}).get("manual_takeover")
+        ):
+            return None
+        branch = resolve_issue_branch(self.context.repo_path, issue)
+        if branch != run.trigger_inputs.get("pr_branch"):
+            return None
+        pr = self.github_client.get_pull_request_context(branch, require_success=True)
+        if (
+            not pr
+            or not pr.number
+            or pr.number != run.trigger_inputs.get("external_id")
+            or pr.branch != branch
+            or not pr.head_sha
+            or pr.head_sha == run.current_commit
+            or pr.mergeable is not True
+        ):
+            return None
+        comments = self.github_client.list_issue_comment_entries(
+            issue.number, trusted_only=True, body_contains="kc:event", require_success=True
+        )
+        marker = parse_latest_event_marker([body for _, body in comments])
+        if (
+            not marker
+            or marker.phase != "post_pr_supervisor"
+            or marker.head_sha != run.current_commit
+            or marker.action
+            not in {"max_repair_exceeded", "max_rebase_exceeded", "rebase_still_conflicting"}
+        ):
+            return None
+        return pr
 
     def schedule(
         self, slots: DaemonExecutionSlots, ceiling: int, workflow_issues: frozenset[int]
@@ -112,6 +194,22 @@ class SupervisorCiResume:
                     "Cannot check CI for Issue #%d; retrying next pass.", issue.number
                 )
 
+        if config.daemon.recovery_mode != "safe" or len(slots.in_flight_issue_numbers()) >= ceiling:
+            return
+        for issue in self.github_client.list_issues_by_label(
+            config.labels.blocked, 100, state="open"
+        ):
+            busy = slots.in_flight_issue_numbers()
+            if len(busy) >= ceiling:
+                break
+            if issue.number in busy or issue.number in workflow_issues:
+                continue
+            try:
+                if pr := self._cleared_conflict(issue):
+                    slots.submit(issue.number, partial(self._resume, issue.number, None, pr))
+            except Exception:
+                _logger.exception("无法确认 Issue #%d 的冲突已经解除，保留阻塞。", issue.number)
+
     def _recover_interrupted(self, number: int, run_id: str) -> int:
         """自动接续只允许预检时看见的那一轮监督，禁止降级到发布。"""
         from backend.core.use_cases.recover_publish import (
@@ -134,7 +232,12 @@ class SupervisorCiResume:
             return 1
         return 0
 
-    def _resume(self, number: int, marker: ReviewEventMarker) -> int:
+    def _resume(
+        self,
+        number: int,
+        marker: ReviewEventMarker | None,
+        cleared: PullRequestContext | None = None,
+    ) -> int:
         """锁内重新核实权限、事件、开放 PR 与本机工作树，禁止用旧结果批准新提交。"""
         from backend.core.use_cases.agent_runner_worktree_probe import _find_worktree_path_for_issue
 
@@ -150,22 +253,30 @@ class SupervisorCiResume:
                 is_human_controlled(issue.labels)
                 or issue.state.lower() != "open"
                 or set(issue.labels).intersection(workflow_state_labels(config))
-                != {config.labels.supervising}
+                != {config.labels.blocked if cleared else config.labels.supervising}
             ):
                 return 0
-            if (
-                parse_latest_event_marker(client.list_issue_comments(number, require_success=True))
-                != marker
-            ):
-                return 0
-            pr = self._ready_pr(issue, marker)
+            if cleared:
+                pr = self._cleared_conflict(issue)
+                if pr != cleared:
+                    return 0
+            else:
+                if (
+                    parse_latest_event_marker(
+                        client.list_issue_comments(number, require_success=True)
+                    )
+                    != marker
+                ):
+                    return 0
+                pr = self._ready_pr(issue, marker)
             if pr is None:
                 return 0
             path = _find_worktree_path_for_issue(
                 self.context.repo_path, issue, config, self.process_runner
             )
             if (
-                get_current_branch(path, self.process_runner) != pr.branch
+                (cleared and not has_issue_workspace_binding(path, issue, pr.branch))
+                or get_current_branch(path, self.process_runner) != pr.branch
                 or get_head_sha(path, self.process_runner) != pr.head_sha
                 or has_changes(path, self.process_runner)
             ):

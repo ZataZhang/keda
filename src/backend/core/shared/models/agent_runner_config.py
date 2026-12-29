@@ -572,6 +572,7 @@ class PostPrSupervisorConfig:
     # 来源）/ 任意已注册 agent 名。
     repair_agent: str = "self"
     max_repair_attempts: int = 2
+    max_rebase_rounds: int = 2
     max_agent_crash_retries: int = 5
     crash_retry_initial_backoff_seconds: int = 30
     crash_retry_max_backoff_seconds: int = 600
@@ -628,6 +629,7 @@ class ReviewEventMarker:
     issue_comments_count: int | None = None
     pr_comments_count: int | None = None
     blocked_paths: tuple[str, ...] = ()
+    pr_number: int | None = None
 
 
 @dataclass(frozen=True)

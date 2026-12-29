@@ -553,7 +553,7 @@ def _recover_publish_issue_owned(
         )
     except PushChangesError as push_error:
         exc = PublishRecoveryError(
-            f"Failed to push branch '{branch}' to remote '{configured_remote}'. " f"{push_error}",
+            f"Failed to push branch '{branch}' to remote '{configured_remote}'. {push_error}",
             worktree_path=worktree_path,
             failure_category=PublishFailureCategory.PUSH.value,
         )
@@ -964,9 +964,17 @@ def recover_publish_issue(
                 and not (retry_failed_evidence and latest == run)
                 and not (
                     labels == {config.labels.supervising}
-                    and latest == run
-                    and run.workflow_id == "pr-supervision"
-                    and run.selection_source == "publication_recovery"
+                    and latest
+                    and latest.workflow_id == "pr-supervision"
+                    and (
+                        (latest == run and latest.selection_source == "publication_recovery")
+                        or (
+                            latest.is_supervision_child
+                            and latest.state == "needs_reconciliation"
+                            and run.run_id
+                            in {latest.run_id, latest.trigger_inputs.get("parent_run_id")}
+                        )
+                    )
                     and run.state == "needs_reconciliation"
                 )
                 for run in store.list_active_runs(repo_id)

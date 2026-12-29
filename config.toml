@@ -875,6 +875,8 @@ supervisor_agent = "auto"
 repair_agent = "self"
 # rebase 按当前待重放提交限制冲突修复次数；成功推进到下一提交后重置
 max_repair_attempts = 2
+# 每个 Issue 的基线同步轮次，与代码修复轮次分开计算
+max_rebase_rounds = 2
 max_agent_crash_retries = 5
 crash_retry_initial_backoff_seconds = 30
 crash_retry_max_backoff_seconds = 600

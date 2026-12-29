@@ -393,6 +393,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             },
             outputs={
                 "repaired": "修复完成并推送了新提交",
+                "waiting": "已推送变基提交，等待确认同一 PR 的可合并状态",
                 "blocked": "修复被预算或幂等去重拦截，转交人工",
                 "failed": "修复执行失败",
                 "external_id": "确认的 PR 编号",

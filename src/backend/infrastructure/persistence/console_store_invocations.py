@@ -389,9 +389,9 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
                        json_extract(n.value,'$.name') AS name,
                        CASE WHEN a.state='unknown' THEN NULL ELSE e.result END AS result,
                        a.attempt_id, a.attempt_index, a.started_at,
-                       CASE WHEN e.state='waiting' AND json_extract(n.value,'$.capability') IN ('delivery.supervise','runner.monitor_ci')
+                       CASE WHEN e.state='waiting' AND json_extract(n.value,'$.capability') IN ('delivery.supervise','runner.monitor_ci','runner.repair_pr')
                             THEN NULL ELSE a.finished_at END AS finished_at,
-                       CASE WHEN json_extract(n.value,'$.capability') IN ('delivery.supervise','runner.monitor_ci')
+                       CASE WHEN json_extract(n.value,'$.capability') IN ('delivery.supervise','runner.monitor_ci','runner.repair_pr')
                             THEN e.state
                             WHEN a.state='unknown' AND EXISTS (
                                 SELECT 1 FROM workflow_node_attempts later
@@ -408,7 +408,7 @@ class InvocationEventStoreMixin(WorkflowChildrenMixin):
                     OR r.run_id IN (SELECT value FROM json_each(?)))
                   AND (a.started_at IS NOT NULL OR e.state='needs_reconciliation')
                   -- 每轮轮询成功只表示检查请求完成。时间线展示最新观察，回放仍保留全部尝试。
-                  AND (json_extract(n.value,'$.capability') NOT IN ('delivery.supervise','runner.monitor_ci')
+                  AND (json_extract(n.value,'$.capability') NOT IN ('delivery.supervise','runner.monitor_ci','runner.repair_pr')
                        OR a.attempt_index IS NULL OR a.attempt_index = (
                            SELECT max(last.attempt_index) FROM workflow_node_attempts last
                            WHERE last.execution_id=e.execution_id

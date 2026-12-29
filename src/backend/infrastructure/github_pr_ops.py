@@ -472,7 +472,39 @@ def get_pull_request_context(
             raise RuntimeError("Authoritative PR query returned an ambiguous or invalid list.")
     if not raw_prs:
         return None
-    pr_context = _build_pull_request_context(client, raw_prs[0], require_success=require_success)
+    raw_pr = raw_prs[0]
+    # GitHub 的开放 PR 列表通常省略 mergeable。只在完整列表项缺失该字段时
+    # 补读详情，防止把另一分支或并发更新后的结论拼到旧提交上。
+    if (
+        isinstance(raw_pr, dict)
+        and raw_pr.get("state") == "open"
+        and "mergeable" not in raw_pr
+        and type(raw_pr.get("number")) is int
+    ):
+        try:
+            detail = _request_rest_json(client, f"repos/{owner_repo}/pulls/{raw_pr['number']}")
+        except (GitHubApiPermissionError, GitHubApiRateLimitError, GitHubApiUnavailableError):
+            raise
+        except RuntimeError:
+            if require_success:
+                raise
+            return None
+        if (
+            not isinstance(detail, dict)
+            or detail.get("state") != "open"
+            or detail.get("number") != raw_pr["number"]
+            or any(
+                not isinstance(detail.get(key), dict)
+                or not isinstance(raw_pr.get(key), dict)
+                or detail[key].get(field) != raw_pr[key].get(field)
+                for key, field in (("head", "ref"), ("head", "sha"), ("base", "sha"))
+            )
+        ):
+            if require_success:
+                raise RuntimeError("PR identity changed while confirming mergeability.")
+            return None
+        raw_pr = detail
+    pr_context = _build_pull_request_context(client, raw_pr, require_success=require_success)
     if require_success and pr_context is not None and pr_context.branch != branch:
         raise RuntimeError("Authoritative REST PR query returned a different head branch.")
     return pr_context
