@@ -113,12 +113,30 @@ def test_claim_rechecks_live_authorization_and_queue_state() -> None:
         assert not can_claim_cross_repository_issue(queued, reader, config)
 
 
-def test_claim_keeps_plain_queue_off_remote_path() -> None:
+def test_claim_detects_new_dependency_without_querying_upstream() -> None:
     from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
     from backend.core.use_cases.agent_runner_workflow import can_claim_cross_repository_issue
 
     plain = IssueSummary(number=19, title="plain", url="", labels=(), body="")
-    assert can_claim_cross_repository_issue(plain, _AuthorizedReader(None), AppConfig())
+    from backend.core.use_cases.agent_runner_dependencies import format_dependency_marker
+
+    class _LocalReader:
+        reads = 0
+
+        def get_issue(self, issue_number: int) -> IssueSummary:
+            """只允许回读本仓任务。"""
+            assert issue_number == plain.number
+            self.reads += 1
+            return current
+
+    reader = _LocalReader()
+    current = plain
+    config = AppConfig()
+    assert can_claim_cross_repository_issue(plain, reader, config)
+    current = replace(plain, body=format_dependency_marker(references=(_BETA,)))
+    assert not can_claim_cross_repository_issue(plain, reader, config)
+    assert not can_claim_cross_repository_issue(plain, reader, config, current)
+    assert reader.reads == 2
 
 
 def test_blocked_claim_stops_before_posting_bid() -> None:

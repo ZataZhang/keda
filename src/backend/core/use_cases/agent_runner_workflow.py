@@ -8,11 +8,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, ReviewEventMarker
-from backend.core.use_cases.agent_runner_merge_authorization import can_auto_merge_issue
 from backend.core.use_cases.agent_runner_events import _parse_event_marker
+from backend.core.use_cases.agent_runner_merge_authorization import can_auto_merge_issue
 
 if TYPE_CHECKING:
     from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid
@@ -341,20 +341,19 @@ def can_claim_cross_repository_issue(
         parse_dependency_marker,
     )
 
+    current = fresh if fresh is not None else github_client.get_issue(queued.number)
+    if current.number != queued.number or current.state.upper() != "OPEN":
+        return False
+    if is_human_controlled(current.labels):
+        return False
     declared = parse_dependency_marker(queued.body)
     if declared is None or not (declared.references or declared.has_unsupported_references):
-        if fresh is None:
-            return True
-        latest = parse_dependency_marker(fresh.body)
+        latest = parse_dependency_marker(current.body)
         return latest is None or not (latest.references or latest.has_unsupported_references)
 
-    current = fresh if fresh is not None else github_client.get_issue(queued.number)
     states = set(workflow_state_labels(config))
     return (
-        current.number == queued.number
-        and current.state.upper() == "OPEN"
-        and not is_human_controlled(current.labels)
-        and config.labels.running not in current.labels
+        config.labels.running not in current.labels
         and states.intersection(current.labels) == states.intersection(queued.labels)
         and not declared.has_unsupported_references
         and parse_dependency_marker(current.body) == declared
