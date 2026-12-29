@@ -477,21 +477,26 @@ def check_visual_review_scope(
         return
     prefixes = [path.strip().strip("/") for path in config.validation.frontend_paths]
     baseline = None
+    candidate_sha = None
     scope_reason = "cannot establish committed frontend scope"
     try:
+        candidate_sha = get_head_sha(worktree_path, process_runner)
+        if not candidate_sha:
+            raise OSError("Missing candidate commit")
         base_sha, _ = resolve_branch_base(
-            worktree_path, process_runner, git=config.git, head_ref="HEAD"
+            worktree_path, process_runner, git=config.git, head_ref=candidate_sha
         )
         if base_sha and prefixes and all(prefixes):
             diff = process_runner.run(
                 [
                     "git",
+                    "--no-replace-objects",
                     "--literal-pathspecs",
                     "diff",
                     "--quiet",
                     "--no-ext-diff",
                     base_sha,
-                    "HEAD",
+                    candidate_sha,
                     "--",
                     *prefixes,
                 ],
@@ -516,7 +521,7 @@ def check_visual_review_scope(
             VisualScopeReport(
                 baseline=baseline,
                 mode=mode,
-                candidate_sha=get_head_sha(worktree_path, process_runner),
+                candidate_sha=candidate_sha,
                 scope_reason=scope_reason,
             ).write(resolved_dir, worktree_path, process_runner)
         except (OSError, subprocess.SubprocessError):

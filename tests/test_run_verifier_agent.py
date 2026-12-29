@@ -997,12 +997,13 @@ def test_visual_scope_persists_inconclusive_report_without_read_receipt(
     monkeypatch.setattr(rva, "get_head_sha", lambda *args, **kwargs: "candidate-sha")
     diff_command = (
         "git",
+        "--no-replace-objects",
         "--literal-pathspecs",
         "diff",
         "--quiet",
         "--no-ext-diff",
         "base",
-        "HEAD",
+        "candidate-sha",
         "--",
         "frontend-public",
     )

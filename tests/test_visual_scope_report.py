@@ -121,3 +121,20 @@ def test_reference_is_bound_to_baseline_blob(
     else:
         assert "manifest_error" in report
         assert "states" not in report
+
+
+def test_visual_scope_uses_original_candidate_tree(tmp_path: Path) -> None:
+    """本地 Git 替换对象不能隐藏候选提交中的前端变更。"""
+    repo = init_git_repo(tmp_path / "repo")
+    baseline = create_commit(repo, "baseline")
+    run_git(repo, "switch", "-c", "candidate")
+    (repo / "ui").mkdir()
+    (repo / "ui/index.html").write_text("candidate", encoding="utf-8")
+    run_git(repo, "add", ".")
+    candidate = create_commit(repo, "candidate")
+    run_git(repo, "replace", f"{candidate}^{{tree}}", f"{baseline}^{{tree}}")
+    config = AppConfig(
+        validation=ValidationConfig(visual_review_mode="required", frontend_paths=("ui",))
+    )
+    with pytest.raises(VerifierUnavailableError, match="INCONCLUSIVE"):
+        check_visual_review_scope(repo, config, SubprocessRunner(), evidence_dir=repo / "evidence")

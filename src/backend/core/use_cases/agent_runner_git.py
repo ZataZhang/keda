@@ -81,7 +81,7 @@ def resolve_branch_base(
             continue
         # 固定已读到的目标。远程存在但历史不全时，不用更旧的本地分支猜测范围。
         ancestor = process_runner.run(
-            ["git", "merge-base", "--", head_ref, resolved.stdout.strip()],
+            ["git", "--no-replace-objects", "merge-base", "--", head_ref, resolved.stdout.strip()],
             cwd=worktree_path,
             check=False,
         )
