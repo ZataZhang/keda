@@ -7046,3 +7046,18 @@ state = "empty"
 在 `[agent_runner.validation]` 设置 `visual_review_mode`。默认 `off` 保留原行为。独立验证入口先固定候选提交。计算共同祖先和检查差异时忽略本地 Git 替换对象，报告沿用同一候选提交。按共同祖先到该提交的差异检查 `frontend_paths`，与普通 verifier 开关独立。前端子模块的提交指针变化也计入范围，即使本机 Git 配置忽略子模块。仅改后端时跳过。无法确认范围或前端缺可信读图回执时，`report` 在任务证据目录写入版本化 `visual-review.json`，记录 `INCONCLUSIVE` 后继续；`required` 写入同一记录并按验证能力不可用停止，不要求实现者盲目返工。报告中的空回执明确表示没有可信图像读取证明，不能被解释为视觉通过。发布前复用同一提交的验证结果时也按当前配置检查视觉范围。快速合并、直接创建 PR 和 PRD 自动合并跳过普通独立验证时，仍执行这项检查。
 
 目前尚未接通授权读图通道和发布复核。启用 `required` 会阻止所有命中范围的交付。候选树中的图片、报告和模型自述均不能解除阻塞。
+
+#### 隔离复现侧栏错位
+
+在安装了 Node 和 pnpm 的 macOS 或 Windows 上，从仓库根目录执行以下命令。样例仅使用回环地址和虚构订单。
+
+```sh
+cd tests/playwright-e2e
+pnpm --ignore-workspace install --frozen-lockfile
+pnpm --ignore-workspace exec playwright install chromium
+node tests/visual-fixture/capture.mjs
+```
+
+脚本在 1280×800 视口依次打开设计、侧栏落到底部的错误版和修复版。三次都打开并关闭明细，再检查操作区位置。成功后输出临时目录，其中包含隔离 Git 仓库、三张 PNG 和记录提交、树、坐标及图片摘要的 `captures.json`。基线分支为 `main`，错误版和修复版分别为 `candidate~1` 和 `candidate`。加 `--preview` 可在两分钟内访问打印地址下的 `/design`、`/broken` 和 `/fixed`，预览不生成证据。
+
+这些截图仅用于隔离样例的布局检查。脚本不注册任务、不发送图片，也不生成模型读图回执或产品验收结论。

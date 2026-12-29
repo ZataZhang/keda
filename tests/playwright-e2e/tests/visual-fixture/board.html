@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>交付记录</title>
+<style>
+  body { margin: 6vw; background: #f4f6fa; color: #192945; font: 16px/1.6 system-ui; }
+  main { display: grid; grid-template-columns: 1fr 16rem; gap: 24px; }
+  section, aside { padding: 24px; border: 1px solid #ced7e3; border-radius: 12px; background: white; }
+  h2 { margin-top: 0; font-size: 18px; }
+  button { padding: 8px 16px; border: 0; border-radius: 6px; background: #244ab3; color: white; font: inherit; }
+</style>
+<h1>交付记录</h1>
+<main>
+  <section><h2>待复核</h2>订单 1042 · 华东仓</section>
+  <aside><h2>订单操作</h2><button type="button">查看明细</button></aside>
+</main>
+<dialog><h2>订单 1042</h2><p>共 3 件，等待复核</p><form method="dialog"><button>关闭</button></form></dialog>
+<script>
+  document.querySelector('aside button').onclick = () => document.querySelector('dialog').showModal()
+</script>
+</html>
