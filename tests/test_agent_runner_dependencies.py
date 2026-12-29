@@ -1164,3 +1164,12 @@ def test_prd_inline_acceptance_condition_is_preserved() -> None:
         "- Depends on tasks/issues: https://github.com/acme/alpha/issues/17 `condition=accepted`\n"
     )
     assert declaration.references[0].condition == "accepted"
+
+
+@pytest.mark.parametrize("condition", ["condition =accepted", "condition = accepted", "CONDITION"])
+def test_marker_rejects_detached_release_condition(condition: str) -> None:
+    """回读时不能把分离的验收条件降级为默认合入条件。"""
+    upstream = "https://github.com/acme/alpha/issues/17"
+    declaration = parse_dependency_marker(f"<!-- kc:depends-on {upstream} {condition} -->")
+    assert declaration is not None
+    assert declaration.has_unsupported_references

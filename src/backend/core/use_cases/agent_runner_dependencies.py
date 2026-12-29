@@ -553,7 +553,9 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
                         condition=condition,
                     )
                 )
-            elif _EXTERNAL_REF_RE.search(token) or token.lower().startswith("condition="):
+            elif _EXTERNAL_REF_RE.search(token) or re.match(
+                r"condition(?:=|$)", token, re.IGNORECASE
+            ):
                 has_unsupported_references = True
             else:
                 issue_numbers.extend(int(number) for number in re.findall(r"#(\d+)", token))
