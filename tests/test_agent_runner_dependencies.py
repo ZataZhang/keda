@@ -1117,6 +1117,8 @@ def test_backtick_issue_url_keeps_external_condition() -> None:
     "marker_body",
     [
         "https://example.org/acme/alpha/issues/17",
+        "acme/alpha#17",
+        "`acme/alpha#17`",
         "https://github.com/acme/alpha/issues/17#42",
         "https://github.com/acme/alpha/issues/17 condition=merged condition=accepted",
         "https://github.com/acme/alpha/issues/17 #42 condition=accepted",
@@ -1138,6 +1140,8 @@ def test_invalid_marker_cannot_release_queue(marker_body: str) -> None:
     "invalid_ref",
     [
         "https://example.org/acme/alpha/issues/17",
+        "acme/alpha#17",
+        "`acme/alpha#17`",
         "https://github.com/acme/alpha/pull/17",
         "condition=accepted",
         "#18 condition=accepted",

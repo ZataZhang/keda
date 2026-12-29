@@ -55,6 +55,8 @@ _DELIVERY_LIST_ITEM_RE = re.compile(r"^\s+-\s+(?P<value>.*?)\s*$")
 _DELIVERY_CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _DELIVERY_ISSUE_PREFIX_RE = re.compile(r"#?\d+(?=$|[\s,;，；()（）])")
 _DELIVERY_ISSUE_TOKEN_RE = re.compile(r"#?\d+")
+# 未绑定主机的 owner/repo#N 不能回退成本仓编号。
+_EXTERNAL_REF_RE = re.compile(r"://|(?<![\w.-])[\w.-]+/[\w.-]+#\d+")
 _DELIVERY_ISSUE_URL_RE = re.compile(
     r"https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/"
     r"(?P<repository>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*)(?=$|\s)",
@@ -377,7 +379,9 @@ def _parse_issue_or_prd_refs(
                 except ValueError:
                     unsupported_references = True
                 continue
-            if "://" in dependency_ref or dependency_ref.lower().startswith("condition="):
+            if _EXTERNAL_REF_RE.search(dependency_ref) or dependency_ref.lower().startswith(
+                "condition="
+            ):
                 unsupported_references = True
                 continue
             prd_refs.append(dependency_ref)
@@ -420,7 +424,9 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
     # 先还原行内链接，避免条件与链接被 Markdown 分隔后丢失。
     stripped_dependency_value = _DELIVERY_CODE_SPAN_RE.sub(
         lambda span: (
-            span[1] if "://" in span[1] or span[1].lower().startswith("condition=") else span[0]
+            span[1]
+            if _EXTERNAL_REF_RE.search(span[1]) or span[1].lower().startswith("condition=")
+            else span[0]
         ),
         stripped_dependency_value,
     )
@@ -460,7 +466,7 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
             structured_refs.append(f"{issue_url_match[0]} condition={condition_match[1]}")
             continue
         first_token = stripped_segment.split(maxsplit=1)[0]
-        if "://" in first_token:
+        if _EXTERNAL_REF_RE.search(first_token):
             structured_refs.append(first_token)
             continue
 
@@ -547,7 +553,7 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
                         condition=condition,
                     )
                 )
-            elif "://" in token or token.lower().startswith("condition="):
+            elif _EXTERNAL_REF_RE.search(token) or token.lower().startswith("condition="):
                 has_unsupported_references = True
             else:
                 issue_numbers.extend(int(number) for number in re.findall(r"#(\d+)", token))
