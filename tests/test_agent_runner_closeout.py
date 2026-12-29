@@ -748,3 +748,35 @@ def test_commit_policy_reaches_executor_and_readonly_recheck(tmp_path, monkeypat
     new_graph = agent_runner_factory.load_delivery_steps("commit")
     assert "下一次运行才生效" in new_graph.model_dump_json()
     assert "下一次运行才生效" not in run.frozen_definition.model_dump_json()
+
+
+def test_stalled_prd_reaches_diagnosis_before_normal_budget(tmp_path, monkeypatch):
+    """重复实现缺口在常规额度耗尽前进入诊断，具体线索随本轮交接。"""
+    from backend.core.use_cases import agent_recovery_diagnosis as diagnosis
+    from backend.core.shared.models.product_identity import state_home
+    import json
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    path = state_home() / "workflow-overrides" / "commit-stages.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"implement": {"recovery_policy": {"diagnose_after": 2}}}), encoding="utf-8"
+    )
+    worktree = _write_fixture_worktree(tmp_path)
+    runner = _CloseoutScenarioRunner(worktree, _tick_checklist_with_change_log)
+    prompts = []
+
+    def inspect(request, prompt):
+        if "你是交付恢复诊断员" in prompt:
+            prompts.append(prompt)
+            return json.dumps(
+                dict(action="human", reason="需确认", evidence="验收要求", next_action="复核")
+            )
+        return 'UNKNOWN {"gap":"审查未接入发布","next":"检查调用点"}'
+
+    monkeypatch.setattr(diagnosis, "readonly_supervisor", inspect)
+    with pytest.raises(diagnosis.HumanActionRequiredError) as caught:
+        _run_loop(worktree, _closeout_config(max_recovery_attempts=5), runner)
+    assert len(caught.value.attempt_results) == 2
+    assert len(prompts) == 1 and "审查未接入发布" in prompts[0]

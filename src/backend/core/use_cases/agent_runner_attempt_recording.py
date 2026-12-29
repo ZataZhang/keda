@@ -222,6 +222,28 @@ def _progress_fingerprint(context: _AttemptRecordContext) -> str | None:
         return None
 
 
+def observe_prd_progress(
+    context: _AttemptRecordContext, history: CheckFailureHistory, failure: Exception
+) -> int:
+    """保留普通门禁返工，只在同一工作树重复失败时提前交给诊断图。"""
+    tree = _progress_fingerprint(context)
+    streak = history.observe_timing(
+        ("prd_delivery", context.attempt_index),
+        CheckFailureSnapshot(str(failure), tree) if tree else None,
+    )
+    threshold = context.request.commit_policy.diagnose_after
+    if context.request.diagnosis_chain and threshold is not None and streak >= threshold:
+        raise RecoveryStalledError(
+            CheckActionDirective(
+                "recovery_stalled",
+                f"PRD 门禁连续 {streak} 次没有新进展。",
+                "核实最新实现与交付证据。",
+            ),
+            context.attempt_results,
+        ) from failure
+    return streak
+
+
 def _handle_external_check_failure(
     context: _AttemptRecordContext,
     failure: subprocess.CalledProcessError | VerificationFailedError,
