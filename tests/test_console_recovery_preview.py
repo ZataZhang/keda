@@ -75,3 +75,29 @@ def test_missing_workflow(monkeypatch, tmp_path):
     plan = response.json()["plans"][0]
     assert plan["safe"] is False and plan["action"] == "request_human"
     store.latest_issue_workflow.assert_called_once_with("demo", 785)
+
+
+def test_snapshot_recovery_precedence():
+    """阻塞优先于历史成功，接管和过期快照均不提供派发建议。"""
+    from dataclasses import replace
+
+    from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStatus
+    from backend.core.use_cases.runtime_recovery_summary import runtime_recovery_summary
+
+    blocked = RuntimeTask(
+        repo_id="demo",
+        issue_number=785,
+        status=RuntimeTaskStatus.BLOCKED,
+        last_outcome="success",
+        blocking_reason="监督额度耗尽 2/2 token=PRIVATE",
+    )
+    summary = runtime_recovery_summary(blocked)
+    assert "2/2" in summary["reason"] and "PRIVATE" not in summary["reason"]
+    assert "safe" not in summary and "plan_id" not in summary
+    assert runtime_recovery_summary(replace(blocked, blocking_reason=None))["reason"] == "尚未核实"
+    waiting = replace(blocked, status=RuntimeTaskStatus.WAITING, waiting_reason="dependency")
+    assert runtime_recovery_summary(waiting)["owner"] == "upstream"
+    taken = replace(waiting, labels=("human/taken-over",))
+    assert runtime_recovery_summary(taken)["owner"] == "human"
+    assert runtime_recovery_summary(replace(taken, sync_error="PRIVATE"))["owner"] == "unknown"
+    assert runtime_recovery_summary(replace(taken, status=RuntimeTaskStatus.CLOSED)) is None
