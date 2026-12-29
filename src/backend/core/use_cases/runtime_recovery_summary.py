@@ -1,5 +1,8 @@
 """根据值守快照说明当前卡点，不读取远端或推断执行授权。"""
 
+from collections.abc import Mapping
+from typing import Any
+
 from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStatus
 from backend.core.shared.security.visible_text import redact_sensitive_values
@@ -47,3 +50,40 @@ def runtime_recovery_summary(task: RuntimeTask) -> dict[str, str] | None:
         "reason": redact_sensitive_values(reason or "尚未核实")[:240],
         "next_step": next_step,
     }
+
+
+def timeline_phase(issue_entry: Mapping[str, Any]) -> str | None:
+    """取 Issue 监控时间线里最后一个阶段名；没有条目时返回 ``None``。"""
+    timeline = issue_entry.get("timeline")
+    if not isinstance(timeline, list):
+        return None
+    for entry in reversed(timeline):
+        if isinstance(entry, dict):
+            phase = entry.get("phase")
+            if isinstance(phase, str) and phase:
+                return phase
+    return None
+
+
+def latest_timeline_action(issue_entry: Mapping[str, Any]) -> str | None:
+    """取最近动作，结合相同提交的最新检查状态区分等待 CI 和监督复核。"""
+    timeline = issue_entry.get("timeline")
+    if not isinstance(timeline, list):
+        return None
+    for entry in reversed(timeline):
+        if isinstance(entry, dict):
+            action = entry.get("action")
+            if action == "wait_for_checks":
+                checks_state = entry.get("checks_state")
+                pr = issue_entry.get("pr")
+                if (
+                    isinstance(pr, Mapping)
+                    and pr.get("head_sha")
+                    and pr["head_sha"] == entry.get("head_sha")
+                ):
+                    checks_state = pr.get("checks_state") or checks_state
+                if checks_state == "SUCCESS":
+                    return "ci_recheck"
+            if isinstance(action, str) and action:
+                return action
+    return None
