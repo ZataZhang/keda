@@ -369,3 +369,48 @@ def test_hosted_maintenance_waits_for_in_flight_issue_workers(
         )
 
     assert events == ["run-once"]
+
+
+@pytest.mark.parametrize("mode", ["off", "observe", "safe"])
+def test_recovery_observation_is_local_and_deduplicated(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, mode: str
+) -> None:
+    """关闭时不扫描，观察时去重、排除调度中的任务并隐藏原始原因。"""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from backend.core.use_cases import agent_runner_factory, issue_recovery
+    from backend.core.use_cases import run_agent_daemon as daemon_module
+
+    _stop_after_first_pass(monkeypatch)
+    caplog.set_level("INFO")
+    store = Mock()
+    store.list_runs.return_value = [
+        SimpleNamespace(issue_number=number, state=SimpleNamespace(value="failed"))
+        for number in (7, 7, 8)
+    ]
+    diagnose = Mock(
+        return_value={
+            "current_state": "failed",
+            "plan_id": "abc",
+            "action": "request_human",
+            "reason": "PRIVATE_PAYLOAD",
+        }
+    )
+    monkeypatch.setattr(daemon_module, "process_resumable_workflows", lambda **_: frozenset({8}))
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    monkeypatch.setattr(issue_recovery, "build_recovery_plan", diagnose)
+    _run_one_daemon_pass(
+        tmp_path,
+        FakeGitHubClient(),
+        reconcile_stale_attempts=False,
+        config=AppConfig(daemon=DaemonConfig(recovery_mode=mode)),
+    )
+    if mode == "off":
+        store.list_runs.assert_not_called()
+        diagnose.assert_not_called()
+    else:
+        store.list_runs.assert_called_once_with(repository_id="reconcile-test", limit=100)
+        diagnose.assert_called_once_with(store, "reconcile-test", 7)
+        assert "plan=abc action=request_human dispatched=false" in caplog.text
+        assert "PRIVATE_PAYLOAD" not in caplog.text

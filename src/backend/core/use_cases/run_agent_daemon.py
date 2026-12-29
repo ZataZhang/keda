@@ -674,6 +674,39 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                         exc,
                     )
 
+            recovery_mode = context.config.daemon.recovery_mode
+            if recovery_mode in {"observe", "safe"}:
+                # 仅回读本地事实。尚未确认远端归属和预算时，safe 同样禁止派发。
+                try:
+                    from backend.core.use_cases.agent_runner_factory import (
+                        create_workflow_run_store,
+                    )
+                    from backend.core.use_cases.issue_recovery import build_recovery_plan
+
+                    recovery_store = create_workflow_run_store()
+                    excluded = execution_slots.in_flight_issue_numbers() | workflow_issues
+                    candidates = {
+                        run.issue_number
+                        for run in recovery_store.list_runs(
+                            repository_id=context.repo_id, limit=100
+                        )
+                        if run.issue_number is not None
+                        and run.state.value in {"failed", "needs_reconciliation"}
+                    }
+                    for number in sorted(candidates - excluded):
+                        plan = build_recovery_plan(recovery_store, context.repo_id, number)
+                        if plan["current_state"] in {"failed", "needs_reconciliation"}:
+                            _logger.info(
+                                "Recovery mode=%s repo=%s issue=%d plan=%s action=%s dispatched=false",
+                                recovery_mode,
+                                context.repo_id,
+                                number,
+                                plan["plan_id"],
+                                plan["action"],
+                            )
+                except Exception as exc:  # noqa: BLE001 - 诊断失败不影响原有队列，不输出原始载荷。
+                    _logger.warning("Recovery observation failed: %s", type(exc).__name__)
+
             # Phase 0: Asynchronous Issue-comment deliberation on Issues that
             # explicitly opt in via the ``agent/deliberate`` label. Skipped
             # when no transcript runner factory was injected so existing
