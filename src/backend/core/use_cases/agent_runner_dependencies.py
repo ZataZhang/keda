@@ -57,6 +57,7 @@ _DELIVERY_ISSUE_PREFIX_RE = re.compile(r"#?\d+(?=$|[\s,;，；()（）])")
 _DELIVERY_ISSUE_TOKEN_RE = re.compile(r"#?\d+")
 # 未绑定主机的 owner/repo#N 不能回退成本仓编号。
 _EXTERNAL_REF_RE = re.compile(r"://|(?<![\w.-])[\w.-]+/[\w.-]+#\d+")
+_CONDITION_KEY_RE = re.compile(r"(?<!\S)condition\s*[:：=]", re.IGNORECASE)
 _DELIVERY_ISSUE_URL_RE = re.compile(
     r"https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/"
     r"(?P<repository>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*)(?=$|\s)",
@@ -425,7 +426,7 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
     stripped_dependency_value = _DELIVERY_CODE_SPAN_RE.sub(
         lambda span: (
             span[1]
-            if _EXTERNAL_REF_RE.search(span[1]) or span[1].lower().startswith("condition=")
+            if _EXTERNAL_REF_RE.search(span[1]) or _CONDITION_KEY_RE.match(span[1])
             else span[0]
         ),
         stripped_dependency_value,
@@ -451,7 +452,7 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
 
         # 混写时 fallback_refs 会被结构化引用覆盖，非法来源和孤立条件必须显式保留。
         issue_url_match = _DELIVERY_ISSUE_URL_RE.match(stripped_segment)
-        condition_keys = re.findall(r"(?:^|\s)condition\s*=", stripped_segment, re.IGNORECASE)
+        condition_keys = _CONDITION_KEY_RE.findall(stripped_segment)
         if condition_keys:
             condition_match = (
                 re.match(
@@ -553,8 +554,8 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
                         condition=condition,
                     )
                 )
-            elif _EXTERNAL_REF_RE.search(token) or re.match(
-                r"condition(?:=|$)", token, re.IGNORECASE
+            elif _EXTERNAL_REF_RE.search(token) or (
+                token.strip("`").lower() == "condition" or _CONDITION_KEY_RE.match(token.strip("`"))
             ):
                 has_unsupported_references = True
             else:

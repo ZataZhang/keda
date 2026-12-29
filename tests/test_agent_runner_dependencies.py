@@ -1146,6 +1146,8 @@ def test_invalid_marker_cannot_release_queue(marker_body: str) -> None:
         "condition=accepted",
         "#18 condition=accepted",
         "https://github.com/acme/alpha/issues/17 condition =accepted",
+        "https://github.com/acme/alpha/issues/17 condition:accepted",
+        "https://github.com/acme/alpha/issues/17 `condition = accepted`",
     ],
 )
 def test_mixed_prd_cannot_drop_invalid_dependency(invalid_ref: str) -> None:
@@ -1166,7 +1168,16 @@ def test_prd_inline_acceptance_condition_is_preserved() -> None:
     assert declaration.references[0].condition == "accepted"
 
 
-@pytest.mark.parametrize("condition", ["condition =accepted", "condition = accepted", "CONDITION"])
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "condition =accepted",
+        "condition = accepted",
+        "CONDITION",
+        "`condition=accepted`",
+        "condition:accepted",
+    ],
+)
 def test_marker_rejects_detached_release_condition(condition: str) -> None:
     """回读时不能把分离的验收条件降级为默认合入条件。"""
     upstream = "https://github.com/acme/alpha/issues/17"

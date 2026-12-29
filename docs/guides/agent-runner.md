@@ -397,7 +397,7 @@ kc labels sync --repo-id keda
 
 PRD 正文中的显式依赖 marker，以及 `Delivery Dependencies` 的 `Depends on tasks/issues` 字段，创建时都会保留 GitHub Issue 完整链接和逐边 `condition=merged` / `condition=accepted`；同一字段可混写本仓 `#N` 与跨仓 URL，列表项也受支持。链接或紧随其后的条件可单独用反引号包裹。跨仓引用请使用完整 GitHub Issue URL。未指定主机的 `owner/repo#N` 简写会阻止创建或领取，不会按本仓编号解析。混写时，未知来源 URL、非 Issue 链接、孤立条件和写成 `condition =accepted` 的条件都会阻止创建，避免仅按本仓编号开工。编号后有非法字符、条件为空、同一链接重复指定条件或同一来源条件冲突时创建失败。调度时，marker 中的未知来源链接、孤立或重复条件均会阻止领取，链接片段也不会被当成本仓编号。跨仓引用不支持 `stack`，当前调度器仍不能核验跨仓上游，故保持阻塞。
 
-例如 `- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17 condition=accepted` 会在新 Issue marker 中保留本仓 `#17` 和跨仓 alpha `#17` 两条不同来源；无条件 URL 使用 `merged`。回读隐藏 marker 时，孤立的 `condition` 或等号前有空格的 `condition = accepted` 会阻止放行，修正为 `condition=accepted` 后再检查。这只证明声明被创建并保存，不代表跨仓来源已获授权或满足放行条件。
+例如 `- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17 condition=accepted` 会在新 Issue marker 中保留本仓 `#17` 和跨仓 alpha `#17` 两条不同来源；无条件 URL 使用 `merged`。PRD 和隐藏 marker 都拒绝用冒号指定条件。隐藏 marker 只接受纯文本条件，不能用反引号包裹。回读隐藏 marker 时，孤立的 `condition` 或等号前有空格的 `condition = accepted` 会阻止放行，修正为 `condition=accepted` 后再检查。这只证明声明被创建并保存，不代表跨仓来源已获授权或满足放行条件。
 
 读取已有 Issue 的依赖 marker 时，`mode="stack"` 表示 `stack`（如 `<!-- kc:depends-on #42 mode="stack" -->`）。省略 `mode` 的 marker 始终按 `via-main` 解析，即使只有一个上游。
 
