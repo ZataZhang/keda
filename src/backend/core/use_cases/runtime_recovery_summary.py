@@ -32,7 +32,9 @@ def runtime_recovery_summary(task: RuntimeTask) -> dict[str, str] | None:
     status = task.status
     if status in {RuntimeTaskStatus.CLOSED, RuntimeTaskStatus.COMPLETED}:
         return None
-    if task.sync_error or status is RuntimeTaskStatus.DEFERRED:
+    if status is RuntimeTaskStatus.DEFERRED and not is_human_controlled(task.labels):
+        owner, reason, next_step = "runner", task.status_reason, "等待后续轮询自动重试"
+    elif task.sync_error or status is RuntimeTaskStatus.DEFERRED:
         owner, reason, next_step = "unknown", "同步暂缓，当前状态尚未核实", "等待同步后复查"
     elif is_human_controlled(task.labels):
         owner, reason, next_step = "human", "人工已接管", "等待接管人交还"

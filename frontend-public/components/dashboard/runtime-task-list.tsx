@@ -697,7 +697,7 @@ function RuntimeTaskRow({
   const [reviewPageOpen, setReviewPageOpen] = useState(false);
   const evidenceUrl = task.evidence_video_available ? evidenceVideoUrl(task) : null;
   const recovery = recoverySummary(task);
-  const showGuidance = Boolean(task.recovery_summary && !query && !recovery);
+  const showGuidance = Boolean(task.recovery_summary && (!query || task.status === "deferred") && !recovery);
   const taskSummary = isQueuedRuntimeTask(task)
     ? isDependencyWaitingRuntimeTask(task)
       ? "本轮尚未开始，等待上游依赖满足。"

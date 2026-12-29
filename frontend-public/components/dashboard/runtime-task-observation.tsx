@@ -1,6 +1,6 @@
 import type { RuntimeTaskEntry } from "@/lib/api/types";
 import { formatLifecycleDuration } from "@/components/backlog/prd-lifecycle-format";
-import { formatLocalDateTime } from "@/lib/utils";
+import { formatLocalClockTime, formatLocalDateTime } from "@/lib/utils";
 import { isQueuedRuntimeTask } from "@/lib/runtime-task";
 import { runtimeStatusPresentation } from "./runtime-task-presentation";
 
@@ -12,6 +12,19 @@ export const OUTCOME_LABELS: Record<string, string> = {
   blocked: "阻塞",
   deferred: "暂缓重试",
 };
+
+/** 仅在本轮有可靠的自动恢复依据时给出时间，跨日保留日期。 */
+export function deferredRetryHint(task: RuntimeTaskEntry): string | null {
+  const summary = task.recovery_summary;
+  if (task.status !== "deferred" || summary?.owner !== "runner") return null;
+  const deadline = task.retry_at && new Date(task.retry_at);
+  const now = new Date();
+  if (!deadline || !(deadline > now)) return `${summary.reason}，${summary.next_step}`;
+  const localTime = deadline.toDateString() === now.toDateString()
+    ? formatLocalClockTime(task.retry_at)
+    : formatLocalDateTime(task.retry_at);
+  return `${summary.reason}，预计 ${localTime} 后自动重试`;
+}
 
 /** 共享运行耗时口径，区分历史运行和当前轮次。 */
 export function RuntimeTaskDuration({
@@ -49,6 +62,14 @@ export function RuntimeTaskBlockingReason({
   compact?: boolean;
 }) {
   const summary = task.recovery_summary;
+  const retry = deferredRetryHint(task);
+  if (retry) {
+    return (
+      <span className="mt-1 block text-xs break-words text-muted-foreground" data-testid="runtime-task-recovery-summary">
+        {retry}
+      </span>
+    );
+  }
   if (summary) {
     const owner = {
       runner: "执行器", human: "人工", ci: "CI", upstream: "上游", unknown: "待核实",
@@ -107,7 +128,9 @@ export function RuntimeTaskObservation({
         : `最后一次同步：${formatLocalDateTime(task.last_observed_at)}（快照已过期；当时状态未能判定）`
       : "尚无可用的成功快照，GitHub 恢复后会重新确认。"
     : null;
-  const reason = task.sync_error
+  const reason = deferredRetryHint(task)
+    ? staleObservation
+    : task.sync_error
     ? `状态同步失败，正在自动重试：${task.sync_error}。${staleObservation}`
     : task.status === "running"
       ? `${task.status_reason ?? "监控标记运行"}；运行标记不代表执行进程已探活。`
