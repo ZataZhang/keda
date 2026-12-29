@@ -138,6 +138,15 @@ def test_claim_detects_new_dependency_without_querying_upstream() -> None:
     assert not can_claim_cross_repository_issue(plain, reader, config)
     assert not can_claim_cross_repository_issue(plain, reader, config, current)
     assert reader.reads == 2
+    local = replace(plain, body=format_dependency_marker(issue_numbers=(798,)))
+    assert not can_claim_cross_repository_issue(plain, reader, config, local)
+    assert not can_claim_cross_repository_issue(local, reader, config, plain)
+    edited = replace(local, body=format_dependency_marker(issue_numbers=(800, 801)))
+    assert not can_claim_cross_repository_issue(local, reader, config, edited)
+    assert can_claim_cross_repository_issue(
+        local, reader, config, replace(local, body="说明\n" + local.body)
+    )
+    assert reader.reads == 2
 
 
 def test_blocked_claim_stops_before_posting_bid() -> None:

@@ -334,7 +334,7 @@ def can_claim_cross_repository_issue(
         fresh: 同一领取步骤中已回读的工单。
 
     Returns:
-        普通工单沿用原流程。跨仓工单只有声明及队列授权未变且证据仍有效才可领取。
+        依赖声明有变时暂停领取。跨仓工单还需确认队列授权未变且证据仍有效。
     """
     from backend.core.use_cases.agent_runner_dependencies import (
         evaluate_dependencies,
@@ -347,15 +347,18 @@ def can_claim_cross_repository_issue(
     if is_human_controlled(current.labels):
         return False
     declared = parse_dependency_marker(queued.body)
-    if declared is None or not (declared.references or declared.has_unsupported_references):
-        latest = parse_dependency_marker(current.body)
-        return latest is None or not (latest.references or latest.has_unsupported_references)
+    if parse_dependency_marker(current.body) != declared:
+        return False
+    if declared is None:
+        return True
+    if declared.has_unsupported_references:
+        return False
+    if not declared.references:
+        return True
 
     states = set(workflow_state_labels(config))
     return (
         config.labels.running not in current.labels
         and states.intersection(current.labels) == states.intersection(queued.labels)
-        and not declared.has_unsupported_references
-        and parse_dependency_marker(current.body) == declared
         and evaluate_dependencies(declared, github_client, config.labels).satisfied
     )

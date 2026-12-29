@@ -608,7 +608,7 @@ def run_delivery_graph(
         if selection is not None and not prd_target and has_workflow:
             raise ClaimArbitrationLost("工作流标签已变化，本次不认领。")
         if not can_claim_cross_repository_issue(issue, github_client, config, fresh):
-            raise ClaimArbitrationLost("跨仓依赖或领取授权已变化，本次不认领。")
+            raise ClaimArbitrationLost("依赖声明、放行证据或领取授权已变化，本次不认领。")
         # 步骤 1: 声明 Issue —— 真 CAS：先投递认领标记，回读后确认最早认领者才切 running。
         # 落败方不碰标签、worktree 或 agent，由派发层按 skip 处理。
         claim_bid = arbitrate_first_claim(
