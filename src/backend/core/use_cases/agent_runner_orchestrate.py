@@ -506,7 +506,7 @@ def run_issue_with_agent_fallback(
     candidate_specs = fallback_specs[: max_switches + 1]
     combined_attempts: list[AttemptResult] = []
     last_switch_exc: Exception | None = None
-    recovery_handoff = ""
+    recovery_handoff = None
     for candidate_index, candidate_spec in enumerate(candidate_specs):
         candidate_agent = candidate_spec.agent
         is_last_candidate = candidate_index == len(candidate_specs) - 1
@@ -536,7 +536,7 @@ def run_issue_with_agent_fallback(
         if candidate_spec.preset:
             process_kwargs["fallback_preset"] = candidate_spec.preset
         try:
-            with bound_recovery_handoff(recovery_handoff):
+            with bound_recovery_handoff(recovery_handoff, prior_attempts=len(combined_attempts)):
                 process_for_agent(**process_kwargs)
             return candidate_agent
         except (
@@ -578,11 +578,7 @@ def run_issue_with_agent_fallback(
             if isinstance(exc, (MaxRetriesExceededError, RecoveryStalledError)):
                 if isinstance(exc, (DiagnosedRecoveryError, DiagnosedStalledRecoveryError)):
                     allow_switch = exc.decision.action == "switch"
-                    recovery_handoff = (
-                        "\n\n".join(attempt.detail for attempt in exc.attempt_results)[-24000:]
-                        + "\n"
-                        + exc.decision.render()
-                    )
+                    recovery_handoff = exc.handoff
                 else:
                     allow_switch = can_fallback_after_recovery(exc)
                 if not allow_switch:

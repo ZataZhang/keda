@@ -598,3 +598,96 @@ def test_claim_snapshot_precedes_first_execution(request_context, monkeypatch, p
     assert "上次只读诊断，待复核" not in summary
     assert all(label in summary for label in ("缺少账号", "管理员授权", "最近错误", "sample.json"))
     assert "privateToken" not in summary
+
+
+@pytest.mark.parametrize(
+    "outputs", [{}, {"failed_phase": "prd_delivery"}, {"recovery_focus": "baseline"}]
+)
+def test_resolved_baseline_supersedes_stale_handoff(request_context, outputs):
+    """接续时只有已读回原文及其来源，才可替换旧的基线错误。"""
+    from backend.core.use_cases.agent_runner_feedback import format_prd_delivery_failure
+    from backend.core.use_cases.agent_runner_prd_claim import BASELINE_UNKNOWN
+    from backend.core.use_cases.agent_runner_recovery_context import recovery_task
+
+    summary = format_prd_delivery_failure(BASELINE_UNKNOWN)
+    if "failed_phase" in outputs:
+        summary = "The same PRD failure recurred with no worktree changes.\n" + summary
+    missing = replace(request_context, recovery_prd_source="abc:tasks/pending/goal.md")
+    assert recovery_task(missing, outputs, summary) == ("baseline", summary)
+    restored = replace(missing, recovery_prd_baseline="## Acceptance Checklist\n- [ ] export")
+    focus, note = recovery_task(restored, outputs, summary)
+    assert focus == "implementation" and BASELINE_UNKNOWN not in note
+    assert recovery_task(restored, {"failed_phase": "evidence"}, summary) == ("evidence", summary)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "UNKNOWN",
+        "UNKNOWN {",
+        'UNKNOWN {"gap":7,"next":"bad"}',
+        "UNKNOWN " + "x" * 4097,
+        "src/unknown.py",
+    ],
+)
+def test_untrusted_proof_cannot_approve_or_inject_hints(request_context, monkeypatch, reply):
+    """兼容旧回复并拒绝畸形线索，现存但未变更的文件也不能授权通过。"""
+    from backend.core.use_cases.agent_runner_prd_claim import PrdClaim, PrdImplementationError
+
+    target = request_context.worktree_path / "src/unknown.py"
+    target.parent.mkdir()
+    target.write_text("pass", encoding="utf-8")
+    monkeypatch.setattr(diagnosis, "readonly_supervisor", lambda *_: reply)
+    with pytest.raises(PrdImplementationError) as caught:
+        PrdClaim(request_context, "abc:goal.md").confirm_implementation(
+            {"src/changed.py"}, "goal.md"
+        )
+    assert not caught.value.hint and not caught.value.kind.is_closeout_eligible
+
+
+@pytest.mark.parametrize("action", ["continue", "switch"])
+def test_diagnosis_preserves_implementation_focus(request_context, monkeypatch, action):
+    """继续和换执行器都应保留原门禁分类与脱敏线索，不把交付缺口改派为检查失败。"""
+    from backend.core.shared.models.commit_recovery import commit_parameters
+    from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+
+    request_context = request_context.bind_commit_definition()
+    settings = commit_parameters(request_context.commit_definition, "delivery.implement")
+    settings["recovery_policy"]["max_repairs"] = 1
+    settings["recovery_policy"]["implementation"] = "先接回生产菜单入口"
+
+    decision = diagnosis.RecoveryDecision(action, "缺失入口", "导出测试", "接入导出")
+    monkeypatch.setattr(diagnosis, "diagnose_delivery_recovery", lambda *_: decision)
+    config = replace(
+        request_context.config,
+        runner=RunnerConfig(agent_fallback_order=("codex", "claude"), max_recovery_attempts=5),
+    )
+    calls = []
+    failure = _failure()
+    failure.attempt_results[0] = replace(failure.attempt_results[0], failure_phase="prd_delivery")
+
+    def execute(current):
+        calls.append(current.selected_agent)
+        if len(calls) == 1:
+            raise failure from PrdImplementationError(
+                "未核实实现",
+                proof='UNKNOWN {"gap":"缺少菜单绑定","next":"核对路由 --token hidden_key"}',
+            )
+        assert current.recovery_limit == 0
+        assert "先接回生产菜单入口" in current.prompt_override
+        assert "缺少菜单绑定" in current.prompt_override
+        assert "hidden_key" not in current.prompt_override
+        assert "Prioritize the latest failed check" not in current.prompt_override
+        return AgentCommitResult([], [])
+
+    def process(*, agent, **kwargs):
+        current = replace(
+            request_context, selected_agent=agent, config=kwargs.get("config", config)
+        )
+        diagnosis.execute_with_recovery_diagnosis(current, execute)
+
+    run_issue_with_agent_fallback(
+        issue=request_context.issue, config=config, agent="codex", process_for_agent=process
+    )
+    assert calls == ["codex", "claude" if action == "switch" else "codex"]
+    assert "缺少菜单绑定" not in failure.attempt_results[0].detail

@@ -179,3 +179,32 @@ def test_invalid_stage_parameter_rejected_before_execution(stage, node_id, inval
         node.parameters[next(iter(node.parameters))] = invalid
     with pytest.raises(ValueError):
         _delivery_capabilities(graph)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"implement": {"recovery_policy": {"max_repairs": True}}},
+        {"implement": {"recovery_policy": {"max_interruptions": -1}}},
+        {"implement": {"recovery_policy": {"fresh_session_after": 0}}},
+        {"implement": {"recovery_policy": {"missing_key": "unknown"}}},
+        {"prd": {"implementation_instructions": "  "}},
+        {"prd": {"capability": "tool.command"}},
+        {"evidence": {"writes_remote": True}},
+        {"edges": []},
+    ],
+)
+def test_commit_override_rejects_invalid_policy(tmp_path, monkeypatch, overrides):
+    """本机只读参数入口拒绝改图、写权限与非法阈值，不影响其他图。"""
+    import json
+
+    from backend.core.shared.models.product_identity import state_home
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    path = state_home() / "workflow-overrides" / "commit-stages.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(overrides), encoding="utf-8")
+    with pytest.raises(ValueError):
+        agent_runner_factory.load_delivery_steps("commit")
+    assert agent_runner_factory.load_delivery_steps("delivery").id == "delivery"

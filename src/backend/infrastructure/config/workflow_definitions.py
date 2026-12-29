@@ -238,7 +238,7 @@ DELIVERY_STEP_NAMES = (
 
 
 def load_delivery_steps(name: str) -> WorkflowDefinition:
-    """只读取包内由持有工作树的执行入口绑定的阶段图。"""
+    """读取随包阶段图，仅提交图可附加本机恢复参数。"""
     if name not in DELIVERY_STEP_NAMES:
         raise ValueError(f"未知交付图：{name}")
     path = (
@@ -246,4 +246,47 @@ def load_delivery_steps(name: str) -> WorkflowDefinition:
         .joinpath("workflows")
         .joinpath(f"{name}-stages.json")
     )
-    return WorkflowDefinition.model_validate_json(path.read_text(encoding="utf-8"))
+    graph = WorkflowDefinition.model_validate_json(path.read_text(encoding="utf-8"))
+    return _apply_commit_overrides(graph) if name == "commit" else graph
+
+
+def _apply_commit_overrides(graph: WorkflowDefinition) -> WorkflowDefinition:
+    """只允许用户本机覆盖恢复参数，仓库定义不能替换受控子图及执行权限。"""
+    from pydantic import TypeAdapter
+
+    from backend.core.shared.models.commit_recovery import (
+        CommitRecoveryPolicy,
+        NodeInstruction,
+        commit_parameters,
+    )
+    from backend.core.shared.models.product_identity import state_home
+
+    path = state_home() / "workflow-overrides" / "commit-stages.json"
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError(f"恢复策略文件和目录不能是符号链接：{path}")
+    if not path.exists():
+        return graph
+    if not path.is_file() or path.stat().st_size > 131072:
+        raise ValueError(f"恢复策略必须是 128 KiB 以内的普通文件：{path}")
+    overrides = json.loads(path.read_text(encoding="utf-8"))
+    allowed = {
+        "implement": {"recovery_policy", "recovery_instructions"},
+        "prd": {"implementation_instructions"},
+    }
+    if not isinstance(overrides, dict) or overrides.keys() - allowed.keys():
+        raise ValueError(f"{path} 只接受 implement 和 prd 节点。")
+    for node_id, values in overrides.items():
+        if not isinstance(values, dict) or values.keys() - allowed[node_id]:
+            raise ValueError(f"{node_id} 存在不支持的恢复参数。")
+        parameters = commit_parameters(graph, f"delivery.{node_id}")
+        for key, value in values.items():
+            if key == "recovery_policy":
+                if not isinstance(value, dict):
+                    raise ValueError("recovery_policy 必须是对象。")
+                defaults = CommitRecoveryPolicy.from_graph(graph)
+                parameters[key] = CommitRecoveryPolicy.model_validate(
+                    {**defaults.model_dump(), **value}
+                ).model_dump()
+            else:
+                parameters[key] = TypeAdapter(NodeInstruction).validate_python(value, strict=True)
+    return graph

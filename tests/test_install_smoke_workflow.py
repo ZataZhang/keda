@@ -94,8 +94,13 @@ def test_console_probe_reaps_background_process(tmp_path: Path) -> None:
             ]
         ),
     )
-    # 桩 curl：健康检查立即成功，脚本会走到 exit 0 的成功分支。
-    _write_stub(bin_dir, "curl", "#!/usr/bin/env bash\nexit 0\n")
+    # 只有后台进程写出 PID 且仍存活时才报告就绪，避免 EXIT trap 抢在它启动前执行。
+    _write_stub(
+        bin_dir,
+        "curl",
+        "#!/usr/bin/env bash\n"
+        '[[ -s "$KEDA_PROBE_PID_FILE" ]] && read -r pid < "$KEDA_PROBE_PID_FILE" && kill -0 "$pid"\n',
+    )
 
     environment = {
         **os.environ,
