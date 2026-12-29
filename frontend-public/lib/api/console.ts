@@ -933,7 +933,7 @@ export async function previewRecovery(repoId: string, issueNumbers: number[]) {
   return result.plans;
 }
 
-type RecoveryReceipt = { issue_number: number; plan_id: string; applied: boolean; detail: string };
+type RecoveryReceipt = { status: "checked" | "conflict" | "unknown"; issue_number: number; plan_id: string; applied: boolean; detail: string };
 
 /** 确认预览中的本地校验，响应必须逐项对应本次请求。 */
 export async function applyRecovery(repoId: string, plans: RecoveryPreviewPlan[], single: boolean) {

@@ -349,8 +349,8 @@ No external validation required; repository evidence was sufficient.
 - Related PRD status: 依赖 #784 已合入 cded8591，后续使用 a8ee4169 的取证契约及回执。
 - Requirements and risks: 持锁复核、跨站拒绝、过期和去重见 rv-1 至 rv-3。原始视频与 trace 仅本地可用。
 - Reconciled differences: 安全确认仅复查本地证据，不推送、不发布、不调用模型。
-- Validation blocker: 浏览器采用模拟 API，服务端用隔离 Git、SQLite 和 gh 替身，尚无同一三任务场景端到端贯通证明。
-- Validation follow-up: 补充同一隔离环境下跨会话接管、回读与独立验收。保留未验证项。
+- Validation blocker: 混合回执已贯通隔离 Console，第三项是缺记录。未知写入反例另测，历史与竞态用例的浏览器层仍使用模拟 API。
+- Validation follow-up: 补验异仓同号、未知写入与新会话回执，贯通历史及竞态用例，再独立验收。保留未验证项。
 
 ## Change Log
 

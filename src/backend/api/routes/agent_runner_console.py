@@ -376,7 +376,7 @@ def execute_console_issue_action(
                 plans=[{"issue_number": issue_number, "plan_id": request.plan_id}]
             ),
         )["receipts"][0]
-        if not receipt["applied"]:
+        if receipt["status"] == "conflict":
             raise HTTPException(status_code=409, detail=receipt["detail"])
         return receipt
     if request.plan_id is not None:

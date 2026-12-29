@@ -185,3 +185,8 @@ def test_confirm_frozen_plans(monkeypatch, tmp_path):
     assert client.post(action, json=request).status_code == 409
     assert client.post(action, json=dict(request, executor="x")).status_code == 400
     assert audit.call_count == 3
+    monkeypatch.setattr(recovery.EvidenceRecovery, "apply", Mock(side_effect=TimeoutError()))
+    uncertain = client.post(action, json=request)
+    assert uncertain.status_code == 200
+    assert uncertain.json()["status"] == "unknown"
+    assert not uncertain.json()["applied"]

@@ -108,7 +108,9 @@ function ConfirmRecovery({ repo, plans, single = false }: {
     setPending(true);
     try {
       const rows = await applyRecovery(repo, plans, single);
-      setMessages(rows.map((row) => `#${row.issue_number} ${row.applied ? "已受理" : "未受理"} · ${row.detail}`));
+      setMessages(rows.map((row) => row.status === "unknown"
+        ? `#${row.issue_number} 结果未知，请核对回执，勿重复提交。`
+        : `#${row.issue_number} ${row.applied ? "已受理" : "未受理"} · ${row.detail}`));
     } catch (error) {
       const status = error instanceof ApiRequestError ? error.status : 0;
       setMessages([status === 409 ? "计划已变化或无法核实，请重新预览。" :

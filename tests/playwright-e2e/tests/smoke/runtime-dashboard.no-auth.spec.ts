@@ -551,7 +551,7 @@ test.describe('runtime board (mocked API)', () => {
   })
 
   test('confirms only selected safe recovery plans and retains mixed receipts', async ({ page }) => {
-    const numbers = [19, 20, 21]
+    const numbers = [19, 20, 21, 22]
     const rows = numbers.map(n => ({ ...FAILED_TASK, task_key: 'keda-main#' + n, issue_number: n, status: 'blocked' }))
     await mockBoardApi(page, { tasks: { tasks: rows } })
     const plans = numbers.map(n => ({ issue_number: n, plan_id: String(n).repeat(12), safe: n !== 21,
@@ -564,9 +564,9 @@ test.describe('runtime board (mocked API)', () => {
     await page.route('**/keda-main/recovery-apply', async route => {
       calls++
       const selected = route.request().postDataJSON().plans
-      expect(selected.map((row: {issue_number: number}) => row.issue_number).sort()).toEqual([19, 20])
+      expect(selected.map((row: {issue_number: number}) => row.issue_number).sort()).toEqual([19, 20, 22])
       const receipts = selected.map((row: {issue_number: number}) => ({
-        ...row, applied: row.issue_number === 19, detail: row.issue_number === 19 ? '等待验证' : '已接管',
+        ...row, status: row.issue_number === 22 ? 'unknown' : row.issue_number === 19 ? 'checked' : 'conflict', applied: row.issue_number === 19, detail: row.issue_number === 19 ? '等待验证' : '已接管',
       }))
       await route.fulfill({ json: { repo_id: 'keda-main', receipts } })
     })
@@ -574,12 +574,13 @@ test.describe('runtime board (mocked API)', () => {
     const panel = page.locator('details').filter({ hasText: '批量恢复' })
     await panel.locator('summary').click()
     for (const checkbox of await panel.getByRole('checkbox').all()) await checkbox.check()
-    await panel.getByText('预览已选 3 项').click()
+    await panel.getByText('预览已选 4 项').click()
     await expect(panel).toContainText('跳过 · 等待核对')
-    await panel.getByText('确认复查 2 项本地证据').click()
+    await panel.getByText('确认复查 3 项本地证据').click()
     await expect(panel).toContainText('#19 已受理')
     await expect(panel).toContainText('#20 未受理 · 已接管')
-    await expect(panel.getByText('确认复查 2 项本地证据')).toHaveCount(0)
+    await expect(panel.getByText('确认复查 3 项本地证据')).toHaveCount(0)
+    await expect(panel).toContainText('#22 结果未知，请核对回执，勿重复提交。')
     expect(calls).toBe(1)
     await page.setViewportSize({width: 390, height: 844})
     await expect(panel).toBeVisible()
