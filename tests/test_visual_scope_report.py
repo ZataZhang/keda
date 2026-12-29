@@ -65,3 +65,44 @@ def test_baseline_inventory_survives_candidate_edits(tmp_path: Path, scenario: s
     else:
         assert "states" not in report
         assert ("manifest_error" in report) == (scenario != "missing")
+
+
+@pytest.mark.parametrize("scenario", ["valid", "missing", "link", "escape", "pattern", "empty"])
+def test_reference_is_bound_to_baseline_blob(tmp_path: Path, scenario: str) -> None:
+    """只接受基线设计目录里的普通文件，候选替换不改变参考对象。"""
+    from backend.core.use_cases.visual_scope_report import VisualScopeReport
+
+    repo = init_git_repo(tmp_path / "repo")
+    image = repo / "design/board.png"
+    image.parent.mkdir()
+    image.write_bytes(b"" if scenario == "empty" else b"baseline")
+    reference = {
+        "escape": "design/../board.png",
+        "pattern": "design/*.png",
+        "missing": "design/missing.png",
+    }.get(scenario, "design/board.png")
+    (repo / ".kedacode-visual-review.toml").write_text(
+        'schema_version=1\n[[states]]\npage_id="board"\nstate="empty"\n'
+        f'reference="{reference}"\n',
+        encoding="utf-8",
+    )
+    run_git(repo, "add", ".")
+    blob = run_git(repo, "rev-parse", ":design/board.png").strip()
+    if scenario == "link":
+        run_git(repo, "update-index", "--cacheinfo", f"120000,{blob},design/board.png")
+    baseline = create_commit(repo, "baseline")
+    image.write_bytes(b"replacement")
+    run_git(repo, "add", ".")
+    candidate = create_commit(repo, "candidate")
+    evidence = repo / "evidence"
+    VisualScopeReport(baseline, candidate, "required", "frontend").write(
+        evidence, repo, SubprocessRunner()
+    )
+    report = json.loads((evidence / "visual-review.json").read_text(encoding="utf-8"))
+    assert report["read_receipts"] == []
+    assert report["verdict"] == "INCONCLUSIVE"
+    if scenario == "valid":
+        assert report["states"][0]["reference_blob"] == blob
+    else:
+        assert "manifest_error" in report
+        assert "states" not in report

@@ -52,6 +52,7 @@ class VisualScopeReport:
             raise ValueError("视觉清单版本或状态列表无效")
         seen: set[tuple[str, str]] = set()
         pending = []
+        references: dict[str, list[dict[str, str]]] = {}
         for state in states:
             if not isinstance(state, dict):
                 raise TypeError("视觉状态无效")
@@ -63,7 +64,39 @@ class VisualScopeReport:
             if (page_id, name) in seen:
                 raise ValueError("视觉状态重复")
             seen.add((page_id, name))
-            pending.append({"page_id": page_id, "state": name, "verdict": "INCONCLUSIVE"})
+            record = {"page_id": page_id, "state": name, "verdict": "INCONCLUSIVE"}
+            pending.append(record)
+            if "reference" in state:
+                reference = state["reference"]
+                if not isinstance(reference, str) or not re.fullmatch(
+                    r"design/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:png|jpe?g|webp)", reference
+                ):
+                    raise ValueError("视觉参考图路径无效")
+                references.setdefault(reference, []).append(record)
+
+        if references:
+            # 一次读取全部对象元数据，不打开候选工作树文件，也不把对象标识当成读图回执。
+            images = runner.run(
+                ["git", "--literal-pathspecs", "ls-tree", "-l", self.baseline, "--", *references],
+                cwd=worktree,
+                check=False,
+            )
+            if images.return_code:
+                raise ValueError("无法枚举视觉参考图")
+            for line in images.stdout.splitlines():
+                mode, kind, digest, size, path = line.split()
+                if (
+                    mode != "100644"
+                    or kind != "blob"
+                    or path not in references
+                    or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", digest)
+                    or int(size) <= 0
+                ):
+                    raise ValueError("视觉参考图对象无效")
+                for target in references.pop(path):
+                    target["reference_blob"] = digest
+            if references:
+                raise ValueError("基线缺少视觉参考图")
         return {"baseline_sha": self.baseline, "manifest_blob": blob, "states": pending}
 
     def write(self, evidence_dir: Path, worktree: Path, runner: IProcessRunner) -> None:
