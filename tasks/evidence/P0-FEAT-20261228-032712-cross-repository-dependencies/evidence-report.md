@@ -80,3 +80,10 @@ These results do not satisfy the feature oracles. Stable repository identity and
 ## 2026-12-29 中断后复核
 
 在 0dc1810e 上核对中断工作树，确认新版已包含结构化依赖声明与创建前校验。新增重复条件、未知条件和 URL 查询参数三类负控，断言不会发起 Issue 创建。依赖与创建专项 186 项通过，just test 137 项通过。未据此宣称真实跨仓授权与合并、验收证据已通过，原产品验收仍保持阻塞。
+
+## 2026-12-29 Recovery attempt 1 · malformed condition red/green
+
+- Exact command: `uv run pytest --no-testmon tests/test_create_issue_from_prd.py::test_create_rejects_malformed_structured_issue_url_before_publishing tests/test_create_issue_from_prd.py::test_create_materializes_mixed_prd_dependency_references tests/test_create_issue_from_prd.py::test_create_preserves_repository_marker_when_sequence_is_overridden -q`.
+- Negative control: temporarily forced structured URL conditions to `merged`; the command exited 1. The `condition=unknown` case did not raise and the fake GitHub client recorded `create_issue`. The captured output is `rv-1-malformed-condition-negative.txt`.
+- Restored implementation: the same command exited 0 with 9 passed (`rv-1-malformed-condition.txt`). It rejects malformed/ambiguous conditions before creation while retaining valid accepted conditions through mixed declaration and sequence override paths.
+- Evidence boundary: this is a create-path fail-closed declaration check. It does not establish registry stable identity, authorization, upstream merged/accepted proof, runtime claim behavior, private binding, cycles, or Console presentation. rv-1 remains incomplete; rv-2 and rv-3 remain inconclusive.

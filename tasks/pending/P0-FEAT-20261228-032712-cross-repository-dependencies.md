@@ -345,7 +345,7 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Public behavior and contracts: 待核实际入口、兼容与失败分支。
 - Related PRD status: 待核 §8 的实际交付记录。
 - Requirements and risks: 待核 §10、风险、决策及功能一览。
-- Validation blocker: 未能识别的 GitHub Issue URL marker 会产生脱敏 `unsupported` blocker 并保持等待；公开有效 URL 现在可在声明模型中保存 host/owner/repository/Issue number 与逐边 `merged` / `accepted` 条件，但评估器仍因缺仓库限定查询端口而阻塞。恢复第 5 次新增编辑端 fail-closed 校验：未支持跨仓引用会在远端写入前明确拒绝，修复前负控红、修复后单项绿，编辑专项 19 passed；相关证据为 `rv-1-editor-cross-repo-negative.txt` 与 `rv-1-editor-cross-repo.txt`。本次修复创建入口应用 sequence 覆盖时误用本仓 Issue 编号校验拒绝跨仓声明，并增加 marker 替换红/绿用例：移除 references 透传时 exit 1，恢复后创建/编辑专项 4 passed，证据为 `rv-1-marker-roundtrip-negative.txt` 与 `rv-1-marker-roundtrip.txt`。本轮依赖专项 94 passed，`just test` 182 passed，严格 MkDocs 构建 exit 0，`kc evidence check` 3/3 命令可复跑。manifest replay 只证明所列局部检查可重放，不构成完整 RV 通过。该增量仍不实现注册表稳定仓库 ID、跨仓授权、PR base/merge SHA、人审版本证据、私有绑定、环路/调度检查或 Console 跨仓投影。`gh auth status` 只核实本机登录状态、没有使用凭据访问外部仓库；隔离 sandbox、跨仓授权与 accepted 人审来源仍未知。完整 RV 及 Console/文档验收保持开放。
+- Validation blocker: 未能识别的 GitHub Issue URL marker 会产生脱敏 `unsupported` blocker 并保持等待；公开有效 URL 现在可在声明模型中保存 host/owner/repository/Issue number 与逐边 `merged` / `accepted` 条件，但评估器仍因缺仓库限定查询端口而阻塞。恢复第 5 次新增编辑端 fail-closed 校验：未支持跨仓引用会在远端写入前明确拒绝，修复前负控红、修复后单项绿，编辑专项 19 passed；相关证据为 `rv-1-editor-cross-repo-negative.txt` 与 `rv-1-editor-cross-repo.txt`。创建入口 sequence 覆盖保留跨仓引用，marker 替换红/绿见 `rv-1-marker-roundtrip-negative.txt` 与 `rv-1-marker-roundtrip.txt`。当前 claim 对创建前条件校验执行真实负控：临时把条件解析固定为 `merged` 后，未知条件被发布且用例失败；恢复后同一组创建/混合声明/序列覆盖命令 9 passed，见 `rv-1-malformed-condition-negative.txt` 与 `rv-1-malformed-condition.txt`。这证明无效声明 fail closed，不证明跨仓放行。manifest replay 只证明局部命令可重放，不构成完整 RV 通过。该增量仍不实现注册表稳定仓库 ID、跨仓授权、PR base/merge SHA、人审版本证据、私有绑定、环路/调度检查或 Console 跨仓投影。`gh auth status` 只核实本机登录状态、没有使用凭据访问外部仓库；隔离 sandbox、跨仓授权与 accepted 人审来源仍未知。完整 RV 及 Console/文档验收保持开放。
 - Validation follow-up: 将公开 URL owner/repository 地址解析到注册表稳定仓库 ID 与显式授权绑定，增加仓库限定的 fail-closed GitHub 读取端口；补齐逐边 merged/accepted 的 PR base/merge SHA、人审版本证据、权限撤销、环路遍历、队列/直接开始/daemon 领取前复核及 Console 列表/拓扑/详情权限投影。定义并确认 accepted 人审记录的权威来源、版本绑定和撤销契约后，在自包含 alpha/beta/gamma 隔离仓按 rv-1/rv-2 先负控后正例，rv-3 覆盖限流、环路和旧任务；最终树重采证据，运行 `just test` 与 `uv run mkdocs build --strict`，并由独立 verifier 复核。当前没有可勾选的完整行为、前端或文档验收项。
 
 ## Change Log
@@ -463,3 +463,11 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Reason: distinguish missing claim evidence from an actually unknown or changed published PRD, and ensure evidence commands reflect the current tree.
 - Impact: claim baseline is now proven and the local declaration/legacy checks are fresh. Full rv-1/2/3 behavior, Console presentation, isolated service boundaries, and human acceptance remain unverified; executor-owned checklist items remain open and the status remains validation-blocked.
 - Review: PRD structure and diff whitespace checks passed. Independent verifier is unavailable in this executor session and is recorded as INCONCLUSIVE in the verifier report; no product acceptance is claimed.
+
+### 2026-12-29 recovery attempt 1 condition validation evidence
+- Type: evidence
+- Before: 最新提交增加了格式错误和含糊跨仓 condition 的创建前拒绝用例，但 manifest 仍回放旧 marker 创建/替换用例，没有该新增拒绝行为的真实负控和新鲜输出。
+- After: 临时将结构化条件解析固定为 `merged` 后，真实创建入口测试以 exit 1 失败：`condition=unknown` 未抛出错误，fake GitHub client 记录了 `create_issue`。恢复解析后，同一条命令覆盖无效 URL、冲突/未知条件、有效混合声明与 sequence override，9 passed。结果保存在 `rv-1-malformed-condition-negative.txt` 与 `rv-1-malformed-condition.txt`，并更新 evidence manifest 与 evidence-report。
+- Reason: PRD 声明不能在无效或冲突的逐边条件下发布；证据命令应覆盖实际创建边界，并展示失去该校验会允许远端写入。
+- Impact: 仅证明跨仓声明的创建前 fail-closed 校验与有效 accepted 条件序列化；稳定仓库身份、授权读取、merged/accepted 证据评估、私有绑定、环路/领取复核和 Console 投影仍缺失。未勾选任何新的验收项，横幅继续为验证阻塞。
+- Review: 红/绿均从当前测试与创建用例执行；fake GitHub 仅证明调用边界，不代表访问真实托管服务。rv-1 仍不完整，rv-2/rv-3 与真实 Console 仍未验证。

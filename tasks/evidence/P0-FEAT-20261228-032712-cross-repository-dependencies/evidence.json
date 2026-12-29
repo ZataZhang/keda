@@ -5,30 +5,17 @@
     {
       "item_number": 1,
       "item_name": "rv-1 同号跨仓 merged/accepted 放行及一次启动",
-      "command": "uv run pytest --no-testmon tests/test_issue_dependency_update.py::test_replace_dependency_marker_preserves_repository_reference_and_condition tests/test_create_issue_from_prd.py::test_create_preserves_repository_marker_when_sequence_is_overridden -q",
+      "command": "uv run pytest --no-testmon tests/test_create_issue_from_prd.py::test_create_rejects_malformed_structured_issue_url_before_publishing tests/test_create_issue_from_prd.py::test_create_materializes_mixed_prd_dependency_references tests/test_create_issue_from_prd.py::test_create_preserves_repository_marker_when_sequence_is_overridden -q",
       "evidence_files": [
-        "rv-1-current-declaration-check.txt",
-        "rv-1-url-parser.txt",
-        "rv-1-parser-baseline.txt",
-        "rv-1-marker-compat-negative.txt",
-        "rv-1-marker-compat.txt",
-        "rv-1-manifest-replay.txt",
-        "rv-1-malformed-url-negative.txt",
-        "rv-1-malformed-url.txt",
-        "rv-1-architecture-callgraph.txt",
-        "rv-1-reference-url-roundtrip.txt",
-        "rv-1-editor-cross-repo-negative.txt",
-        "rv-1-editor-cross-repo.txt",
-        "rv-1-marker-roundtrip-negative.txt",
-        "rv-1-marker-roundtrip.txt",
-        "rv-1-claim-baseline.txt"
+        "rv-1-malformed-condition-negative.txt",
+        "rv-1-malformed-condition.txt"
       ],
-      "output_summary": "公开 GitHub Issue URL 现在解析并往返保存 host、owner、repository、Issue number 和 merged/accepted 条件；局部解析/格式化 11 passed。跨仓查询端口未接入，因此运行时仍 fail closed。完整 rv-1 未通过。 新增编辑端 fail-closed 负控修复前失败、修复后 1 passed；编辑专项 19 passed。 本轮补充 marker 重写红/绿：临时移除 references 透传后测试 exit 1，恢复后创建与编辑 4 passed；创建请求覆盖只跨仓及混合本地 #77 两种情况。 当前树复跑的声明创建/替换专项为 3 passed；认领基线对照确认 GitHub 发布 blob 与本地发布提交 blob 同为 0796a028a93a05affad57278cccbc9cb12c57fcd。",
-      "explanation": "该生产解析器/格式化器测试证明 URL 声明可以无损进入结构化模型，且同一仓库本地 #N 路径保留；它不证明 stable repository ID、外部 PR/验收判定、调度或 Console。 新增编辑器负控证明未支持的跨仓引用在远端变更前被明确拒绝，不会被折叠为本仓空依赖。 新增直接覆盖 marker 替换函数的红/绿回归，验证改写策略时跨仓 URL 与 accepted 条件不会丢失；创建入口测试覆盖带策略覆盖的公开 Issue body。 发布基线文件记录 Issue 当前 canonical PRD 链接、GitHub API blob SHA 与本地发布提交 blob SHA 一致；worktree PRD 的后续差异另有 Change Log。",
-      "risks": "owner/repository 只是地址，尚未解析为稳定仓库 ID 或校验注册表/权限。merged/accepted 条件尚未评估；跨仓引用当前保持 blocker。",
-      "negative_control": "临时从 replace_dependency_marker 的 format_dependency_marker 调用移除 references=declaration.references，再执行 uv run pytest --no-testmon tests/test_issue_dependency_update.py::test_replace_dependency_marker_preserves_repository_reference_and_condition -q；红灯输出见 rv-1-marker-roundtrip-negative.txt。",
-      "expected_fail": "Issue 路径 URL 被丢弃时，声明解析断言失败（declaration is None）；结构基线缺少 references 默认字段时，marker replay 报解析结果不一致。 编辑端若仍只报缺少本仓编号而未明确拒绝跨仓引用，新增用例断言失败。；跨仓引用透传被移除时，替换结果缺失 GitHub Issue URL 与 condition=accepted，测试断言失败。",
-      "current_result_boundary": "修复后当前声明解析/格式化命令为 11 passed；这些红绿只证明声明解析与旧格式兼容，不证明同号跨仓门禁、合入/验收证据或仅启动一次。完整 rv-1 仍未通过。 编辑端拒绝护栏的红绿只验证失败关闭，不证明跨仓声明可成功保存或放行。"
+      "output_summary": "创建入口负控中，未知 condition 被错误降为 merged 并触发 create_issue，测试失败；恢复解析后同一命令通过。无效/冲突 URL 在创建前拒绝，合法 accepted 条件在混合依赖和 sequence override 中保留。",
+      "explanation": "测试通过生产 PRD 解析与 create_issue_from_prd 入口，并断言无效声明不会调用 GitHub create_issue；同命令同时覆盖合法跨仓声明仍可创建且逐边 accepted 条件保留。",
+      "risks": "只证明创建声明边界。运行时仍没有注册表稳定身份、授权仓库读取、PR base/merge SHA 或 accepted 人审来源验证，因此不证明跨仓放行和仅启动一次。",
+      "negative_control": "临时将 src/backend/core/use_cases/agent_runner_dependencies.py 中结构化 URL condition 解析固定为 merged，然后运行 manifest command；变红输出保存在 rv-1-malformed-condition-negative.txt。该临时变更已恢复。",
+      "expected_fail": "condition=unknown 未抛出 Invalid dependency reference，fake GitHub client 记录 create_issue；合法 accepted 声明也会丢失 accepted 条件，命令 exit 1。",
+      "current_result_boundary": "修复后创建入口专项 9 passed；证明无效条件不会发布且合法声明保留。完整 rv-1 的跨仓身份、放行证据、调度/一次启动和 Console 结果仍未实现或验证。"
     },
     {
       "item_number": 2,
