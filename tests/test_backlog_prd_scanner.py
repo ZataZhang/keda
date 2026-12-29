@@ -235,6 +235,9 @@ def test_extensionless_prd_refs_are_unique_and_archive_safe(tmp_path: Path) -> N
     [
         "## Delivery Dependencies\n- Depends on tasks/issues: https://github.com/hidden/alpha/issues/17 condition=accepted, https://github.com/hidden/beta/issues/17",
         "<!-- kc:depends-on https://github.com/hidden/alpha/issues/17 -->",
+        "<!-- kc:depends-on github.com/hidden/alpha/issues/17 -->",
+        "<!-- kc:depends-on //GitHub.com/hidden/alpha/issues/17 -->",
+        "## Delivery Dependencies\n- Depends on tasks/issues: `github.com/hidden/alpha/issues/17`",
         "<!-- kc:depends-on https://github.com/hidden/alpha/issues/17",
         "## Delivery Dependencies\n- Depends on tasks/issues: hidden/alpha#17",
     ],

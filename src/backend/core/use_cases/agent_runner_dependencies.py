@@ -58,7 +58,7 @@ _DELIVERY_CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _DELIVERY_ISSUE_PREFIX_RE = re.compile(r"#?\d+(?=$|[\s,;，；()（）])")
 _DELIVERY_ISSUE_TOKEN_RE = re.compile(r"#?\d+")
 # 未绑定主机的 owner/repo#N 不能回退成本仓编号。
-_EXTERNAL_REF_RE = re.compile(r"://|(?<![\w.-])[\w.-]+/[\w.-]+#\d+")
+_EXTERNAL_REF_RE = re.compile(r"://|(?i:\bgithub\.com/)|(?<![\w.-])[\w.-]+/[\w.-]+#\d+")
 _CONDITION_KEY_RE = re.compile(r"(?<!\S)condition\s*[:：=]", re.IGNORECASE)
 _DELIVERY_ISSUE_URL_RE = re.compile(
     r"https?://github\.com/(?!\.{1,2}/)(?P<owner>[A-Za-z0-9_.-]+)/"
