@@ -76,3 +76,7 @@ Issue #798 的跨仓产品行为尚未实现。本轮修复了未支持 URL mark
 Published PRD claim identity was rechecked read-only: GitHub API and local published commit both identify blob `0796a028a93a05affad57278cccbc9cb12c57fcd` (`rv-1-claim-baseline.txt`). Current-tree create/replace declaration checks passed 3 cases; the local compatibility suite passed 102 cases; `just test` passed 148 cases after lint; strict MkDocs build exited 0 with the existing informational notices. Manifest replay passed 3/3 commands.
 
 These results do not satisfy the feature oracles. Stable repository identity and authorization, merged/accepted evidence, private binding, cross-repository cycle and claim-time checks, and Console projection are absent. No full RV item has been accepted and no human-owned item has been changed. Independent review status is INCONCLUSIVE in the companion verifier report.
+
+## 2026-12-29 中断后复核
+
+在 0dc1810e 上核对中断工作树，确认新版已包含结构化依赖声明与创建前校验。新增重复条件、未知条件和 URL 查询参数三类负控，断言不会发起 Issue 创建。依赖与创建专项 186 项通过，just test 137 项通过。未据此宣称真实跨仓授权与合并、验收证据已通过，原产品验收仍保持阻塞。

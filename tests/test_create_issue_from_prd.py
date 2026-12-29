@@ -249,6 +249,9 @@ def test_create_materializes_mixed_prd_dependency_references(tmp_path: Path) -> 
         "https://github.com/acme/alpha/issues/not-a-number",
         "https://example.org/acme/alpha/issues/17",
         "acme/alpha#17",
+        "https://github.com/acme/alpha/issues/17 condition=accepted condition=merged",
+        "https://github.com/acme/alpha/issues/17 condition=unknown",
+        "https://github.com/acme/alpha/issues/17?condition=merged",
     ],
 )
 def test_create_rejects_malformed_structured_issue_url_before_publishing(
