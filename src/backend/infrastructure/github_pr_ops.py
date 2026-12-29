@@ -21,7 +21,7 @@ import time
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, Sequence
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from backend.core.shared.interfaces.agent_runner import (
     GitHubApiPermissionError,
@@ -166,7 +166,11 @@ def _required_base_update(
                 and note.get("message") == expected
                 for note in annotations
             ):
-                comparison = _request_rest_json(client, f"repos/{repo}/compare/{sha}...{head_sha}")
+                # PR 快照的 base.sha 可能仍指向建 PR 时的旧提交，按目标分支实时比较。
+                target = quote(ref, safe="")
+                comparison = _request_rest_json(
+                    client, f"repos/{repo}/compare/{target}...{head_sha}"
+                )
                 if isinstance(comparison, dict) and comparison.get("status") in {
                     "behind",
                     "diverged",
