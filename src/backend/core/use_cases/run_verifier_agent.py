@@ -495,6 +495,7 @@ def check_visual_review_scope(
                     "diff",
                     "--quiet",
                     "--no-ext-diff",
+                    "--ignore-submodules=none",
                     base_sha,
                     candidate_sha,
                     "--",

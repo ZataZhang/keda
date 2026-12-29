@@ -1002,6 +1002,7 @@ def test_visual_scope_persists_inconclusive_report_without_read_receipt(
         "diff",
         "--quiet",
         "--no-ext-diff",
+        "--ignore-submodules=none",
         "base",
         "candidate-sha",
         "--",
