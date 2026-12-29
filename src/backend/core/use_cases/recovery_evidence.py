@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +49,17 @@ from backend.core.use_cases.workflow_recovery_policy import (
 )
 
 IMPACT = "仅复查本地证据与脚本位置，记录本地回执。无远端认领、续租、发布、源码修改或模型调用。独立验证仍待执行。"
+
+
+def daemon_allowance(continuation: DeliveryContinuation) -> OperationIntent:
+    """按原交付绑定自动取证额度，独立于易变的提交和证据内容。"""
+    return build_operation_intent(
+        repository_id=continuation.root.repository_id,
+        issue_number=continuation.root.issue_number,
+        operation_kind="daemon_evidence_allowance",
+        target=continuation.root.run_id,
+        payload_text="local_evidence_check",
+    )
 
 
 def _evidence_digest(path: Path, config: AppConfig, issue: IssueSummary) -> str:
@@ -149,7 +161,11 @@ def _verify_issue(
 
 
 def local_evidence_facts(
-    continuation: DeliveryContinuation, path: Path, recovery: IssueRecovery
+    continuation: DeliveryContinuation,
+    path: Path,
+    recovery: IssueRecovery,
+    *,
+    require_manifest: bool = False,
 ) -> dict[str, object]:
     """核对已冻结的能力与输入，绑定实时认领及草稿，不公开任务正文。"""
     config = recovery.context.config
@@ -171,6 +187,11 @@ def local_evidence_facts(
     ):
         return {}
     issue, previous = _verify_issue(recovery, continuation)
+    if (
+        require_manifest
+        and not (resolve_issue_evidence_dir(path, config, issue) / "evidence.json").is_file()
+    ):
+        return {}
     branch = str(continuation.child.trigger_inputs["branch"])
     pr = recovery.client.get_pull_request_context(branch, require_success=True)
     if pr and (
@@ -251,6 +272,7 @@ class EvidenceRecovery:
     issue_number: int
     plan_id: str
     queue_review: bool = False
+    authorize: Callable[[DeliveryContinuation], None] | None = None
 
     def apply(self) -> str:
         """只执行一次认证的本地校验，未知结果不得重复派发。"""
@@ -262,6 +284,7 @@ class EvidenceRecovery:
             context.config,
             self.recovery.client,
             queue_review=self.queue_review,
+            require_manifest=self.authorize is not None,
         )
         with self.recovery.client.issue_supervision_lock(self.issue_number) as owned:
             if not owned:
@@ -289,6 +312,24 @@ class EvidenceRecovery:
                 intent = _check_intent(target, issue, context.repo_id, continuation.step)
                 if fresh.get("operation_key") != intent.operation_key:
                     raise EvidenceRecoveryConflict("证据输入已变化。")
+                if self.authorize is not None:
+                    if self.queue_review or ledger.get_operation(intent.operation_key) is not None:
+                        raise EvidenceRecoveryConflict("本次校验已有记录或包含额外派发。")
+                    evidence = resolve_issue_evidence_dir(path, context.config, issue)
+                    if not (evidence / "evidence.json").is_file():
+                        raise EvidenceRecoveryConflict("等待本地证据清单。")
+                    self.authorize(continuation)
+                    # 同一次交付只允许一次自动本地取证。版本、重启与材料变化不能刷新额度。
+                    allowance = daemon_allowance(continuation)
+                    if ledger.begin_operation(
+                        allowance
+                    ).state != OperationState.PENDING or not ledger.transition_operation(
+                        allowance.operation_key,
+                        [OperationState.PENDING],
+                        OperationState.CONFIRMED,
+                        remote_reference=intent.operation_key,
+                    ):
+                        raise EvidenceRecoveryConflict("本轮自动取证额度已耗尽。")
                 detail = self._check(
                     ledger,
                     issue,

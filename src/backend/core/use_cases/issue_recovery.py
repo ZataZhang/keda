@@ -62,6 +62,7 @@ class RecoveryPlanRuntime:
     config: AppConfig
     client: IGitHubClient | None = None
     queue_review: bool = False
+    require_manifest: bool = False
 
 
 def _run_workspace(
@@ -458,6 +459,7 @@ def build_recovery_plan(
                 continuation,
                 observed[0],
                 IssueRecovery(context, runtime.client, runtime.process_runner),
+                require_manifest=runtime.require_manifest,
             )
         except (RuntimeError, OSError, ValueError):
             action, owner, reason = (

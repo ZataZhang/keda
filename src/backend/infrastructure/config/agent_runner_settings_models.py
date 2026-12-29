@@ -681,6 +681,7 @@ class AgentRunnerDaemonSettings(BaseModel):
     # ``agent/running`` 僵尸 attempt，给出续传 / 重跑 / 判失败三出口留痕。关闭后
     # Phase -1 整轮空转（僵尸保持 agent/running 不被触碰），即回退到本特性前的现状。
     reconcile_stale_attempts: bool = True
+    recovery_mode: Literal["off", "observe", "safe"] = "off"
     # claim 老化阈值(秒):claim marker 含 ``started_at`` 且距 now 超过此值时,
     # 即便 PID 仍存活也视为 stale（"daemon 自身持锁 claim 但已卡死"的死锁兜底）。
     # 默认 5 小时：必须大于 ``runner.timeout_seconds``（默认 4 小时），否则仍在正常运行
