@@ -73,7 +73,12 @@ def test_remote_failure_neither_leaks_nor_releases() -> None:
             calls.append(reference)
             raise RuntimeError("private beta")
 
-    verdict = evaluate_dependencies(_DECLARATION, _LimitedReader(), LabelConfig())
+        def get_issue(self, issue_number: int) -> None:
+            """跨仓限流后不应继续消耗同一凭据的本仓额度。"""
+            pytest.fail(f"unexpected local read: {issue_number}")
+
+    mixed = replace(_DECLARATION, issue_numbers=(20,))
+    verdict = evaluate_dependencies(mixed, _LimitedReader(), LabelConfig())
     assert not verdict.satisfied
     assert calls == [_ALPHA]
     assert "private" not in build_waiting_comment(verdict, 18, LabelConfig())

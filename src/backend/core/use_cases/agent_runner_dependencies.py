@@ -807,6 +807,10 @@ def evaluate_dependencies(
             )
         )
 
+    # 跨仓无法放行时，本仓查询不会改变结果，还可能继续消耗已受限的凭据。
+    if blockers:
+        return DependencyVerdict(satisfied=False, blockers=tuple(blockers))
+
     # Stack sequencing: the downstream starts on top of the upstream branch, so
     # the dependency is satisfied when the upstream branch is pushed (an open or
     # merged PR exists for ``issue-<N>``) rather than when the Issue closes.
