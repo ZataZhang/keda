@@ -274,6 +274,12 @@ def build_recovery_plan(
                 failure_type = last.outputs.get("failure_type")
                 if failure_type == "environment_blocked":
                     action, reason = "repair_environment", "先修复环境，保留原检查点"
+                elif last.node_id == "prd":
+                    action, reason, owner = (
+                        "request_human",
+                        "PRD 门禁未通过，先核对实现、验证证据和验收清单，再继续交付",
+                        "human",
+                    )
                 elif last.node_id == "check" and failure_type == "verification_failed":
                     action, reason, owner = (
                         "request_human",

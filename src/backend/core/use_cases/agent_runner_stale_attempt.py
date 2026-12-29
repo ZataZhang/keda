@@ -7,12 +7,14 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from datetime import timezone
 from enum import Enum
 
 from backend.core.shared.models.agent_runner import FailureType
+from backend.core.use_cases.agent_runner_events import (
+    parse_reconcile_marker as parse_reconcile_marker,
+)
 from backend.core.use_cases.agent_runner_failure_format import _ATTEMPT_START_MISSING_DISPLAY
 from backend.core.use_cases.agent_runner_reclaim import ClaimMarkerDetail
 
@@ -208,11 +210,6 @@ def decide_stale_attempt_disposition(evidence: StaleAttemptEvidence) -> StaleAtt
     )
 
 
-_RECONCILE_MARKER_PATTERN = re.compile(
-    r'<!--\s*kc:reconcile\s+hash="(?P<hash>[0-9a-f]{8,64})"\s+seq="(?P<seq>\d+)"\s*-->'
-)
-
-
 def format_reconcile_marker(dedupe_hash: str, stale_attempt_seq: int) -> str:
     """渲染对账 comment 的隐藏去重标记（content hash + 本轮序号）。
 
@@ -221,16 +218,6 @@ def format_reconcile_marker(dedupe_hash: str, stale_attempt_seq: int) -> str:
     产生零新增评论与零重复状态变更（PRD FR-5）。
     """
     return f'<!-- kc:reconcile hash="{dedupe_hash}" seq="{stale_attempt_seq}" -->'
-
-
-def parse_reconcile_marker(comment_body: str) -> tuple[str, int] | None:
-    """返回 comment 体内最后一个对账标记的 ``(hash, seq)``；无标记为 ``None``。"""
-    last_match = None
-    for last_match in _RECONCILE_MARKER_PATTERN.finditer(comment_body):
-        pass
-    if last_match is None:
-        return None
-    return last_match.group("hash"), int(last_match.group("seq"))
 
 
 @dataclass(frozen=True)
