@@ -26,9 +26,8 @@ from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
 from backend.core.use_cases.agent_invocation_tracing import PHASE_FIX, PHASE_IMPLEMENTATION
 from backend.core.use_cases.agent_runner_attempt_recording import (
     _AttemptRecordContext,
-    _progress_fingerprint,
+    observe_prd_progress,
 )
-from backend.core.use_cases.agent_runner_check_result import CheckFailureSnapshot
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_commit import describe_commit_failure
 from backend.core.use_cases.agent_runner_delivery_closeout import _DeliveryCloseoutContext
@@ -549,10 +548,8 @@ class CommitWorkflowNodes:
                 if self.state.attempt_index >= self.max_recovery_attempts:
                     raise MaxRetriesExceededError(self.state.attempt_results) from exc
                 assert_active_runner_claim_owned()
-                tree = _progress_fingerprint(self.state.attempt_record_context)
-                streak = self.state.prd_history.observe_timing(
-                    ("prd_delivery", self.state.attempt_index),
-                    CheckFailureSnapshot(str(exc), tree) if tree else None,
+                streak = observe_prd_progress(
+                    self.state.attempt_record_context, self.state.prd_history, exc
                 )
                 record_delivery_outputs(
                     recovery_focus=exc.recovery_focus, prd_failure_streak=streak

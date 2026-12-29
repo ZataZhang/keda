@@ -18,6 +18,7 @@ from backend.core.shared.models.agent_runner import (
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.shared.models.commit_recovery import CommitRecoveryPolicy
 from backend.core.shared.models.workflow import WorkflowDefinition, WorkflowNodeExecution
+from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
     resolve_resumable_session_id,
@@ -66,6 +67,7 @@ class AgentExecutionRequest:
 
     commit_definition: WorkflowDefinition | None = None
     prior_candidate_attempts: int = 0
+    diagnosis_chain: DiagnosisChain | None = None
 
     def bind_commit_definition(self) -> AgentExecutionRequest:
         """在首次执行前读取一次提交图，诊断追加和节点绑定共享同一份定义。"""

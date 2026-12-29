@@ -208,3 +208,35 @@ def test_commit_override_rejects_invalid_policy(tmp_path, monkeypatch, overrides
     with pytest.raises(ValueError):
         agent_runner_factory.load_delivery_steps("commit")
     assert agent_runner_factory.load_delivery_steps("delivery").id == "delivery"
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"max_rounds": 0},
+        {"max_rounds": True},
+        {"wait_seconds": -1},
+        {"stalled_after": 0},
+        {"allow_switch": "yes"},
+        {"command": "git push"},
+    ],
+)
+def test_invalid_diagnosis_policy_rejected(tmp_path, monkeypatch, policy):
+    """本机策略只接受受控的类型和预算。"""
+    import json
+    from backend.core.shared.models.product_identity import state_home
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    path = state_home() / "workflow-overrides" / "diagnosis.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"diagnose": {"policy": policy}}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        agent_runner_factory.load_delivery_steps("diagnosis")
+    path.write_text('{"diagnose":{"policy":{"max_rounds":2}}}', encoding="utf-8")
+    assert (
+        agent_runner_factory.load_delivery_steps("diagnosis")
+        .nodes[0]
+        .parameters["policy"]["max_rounds"]
+        == 2
+    )
