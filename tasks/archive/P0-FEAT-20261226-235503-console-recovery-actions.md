@@ -2,9 +2,9 @@
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/785
 
-> ⛔ **交付前置**：等待 P0-FEAT-20261226-235503-issue-recovery-plan 合入主线，提前实施会让恢复条件与执行入口分叉。以 §8 Delivery Dependencies 为准。
+> ✅ **交付前置**：#784 已由 #788 合入，沿用主线本地取证契约。
 
-> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。已完成代码交付，尚需补验 §13 所列场景。
 
 > Part A 供维护者确认行为与边界，Part B 供实现者和独立验证者使用。
 
