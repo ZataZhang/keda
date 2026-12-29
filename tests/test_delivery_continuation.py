@@ -147,7 +147,7 @@ def interrupt_commit(
             stage_inputs=lambda node: {
                 "reexecute_evidence": request.config.validation.reexecute_commands,
                 "independent_review": True,
-                "publish_stage": "normal",
+                "publish_stage": request.publish_stage.value,
                 "recovery_attempt": recovery,
                 "max_recovery_attempts": 5,
                 "commit_sha": ("b" * 40 if phase == "fix" else request.before_sha)

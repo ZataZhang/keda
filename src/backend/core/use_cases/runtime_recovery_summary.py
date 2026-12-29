@@ -6,6 +6,7 @@ from typing import Any
 from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStatus
 from backend.core.shared.security.visible_text import redact_sensitive_values
+from backend.core.use_cases.agent_runner_events import is_attempt_count
 
 _WAITING = {
     "dependency": ("upstream", "等待上游依赖满足", "由 Runner 复查依赖"),
@@ -40,7 +41,20 @@ def runtime_recovery_summary(task: RuntimeTask) -> dict[str, str] | None:
     elif status is RuntimeTaskStatus.BLOCKED:
         owner, reason, next_step = "unknown", task.blocking_reason, "核对阻塞条件和恢复计划"
     elif status is RuntimeTaskStatus.FAILED:
-        owner, reason, next_step = "unknown", task.failure_reason, "核对失败节点和恢复计划"
+        reason = task.failure_reason or task.last_error_summary
+        owner, next_step = "unknown", "核对失败节点和恢复计划"
+        if reason and reason.startswith("执行中断"):
+            owner, next_step = "human", "确认旧执行已停止，核对工作树和远端提交后再接续"
+        elif reason and any(
+            key in reason for key in ("认证未配置", "缺少启动认证配置", "environment_blocked")
+        ):
+            owner, next_step = "human", "修复验证环境的认证配置后重跑检查"
+        elif reason and any(
+            key in reason for key in ("PRD", "尚未核实实现", "Realistic Validation")
+        ):
+            owner, next_step = "human", "核对实现、验证证据和验收清单后继续交付"
+        elif is_attempt_count(reason):
+            reason = f"执行失败，只有尝试次数记录（{reason}）"
     elif status is RuntimeTaskStatus.WAITING and task.waiting_reason in _WAITING:
         owner, reason, next_step = _WAITING[task.waiting_reason]
     else:

@@ -2185,7 +2185,8 @@ def test_open_pr_list_without_mergeability_reads_bound_detail(tmp_path, changed)
             side_effect=[[listed], detail],
         ) as read,
         patch(
-            "backend.infrastructure.github_pr_ops._load_rest_check_rollup", return_value=(None, ())
+            "backend.infrastructure.github_pr_ops._load_rest_check_rollup",
+            return_value=(None, (), None),
         ),
     ):
         if changed:

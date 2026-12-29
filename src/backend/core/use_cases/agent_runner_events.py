@@ -6,7 +6,7 @@ import re
 from hashlib import sha256
 
 from backend.core.shared.models.agent_runner import ReviewEventMarker
-
+from backend.core.shared.security.visible_text import redact_sensitive_values
 
 _EVENT_MARKER_PATTERN = re.compile(
     r"<!--\s*kc:event\s+"
@@ -220,6 +220,26 @@ def _recovery_summary(report_body: str) -> str | None:
     return f"{step.group(1)} / {category} · {detail}"[:_FAILURE_SUMMARY_MAX_LENGTH]
 
 
+_RECONCILE_MARKER_PATTERN = re.compile(
+    r'<!--\s*kc:reconcile\s+hash="(?P<hash>[0-9a-f]{8,64})"\s+seq="(?P<seq>\d+)"\s*-->'
+)
+
+
+def parse_reconcile_marker(comment_body: str) -> tuple[str, int] | None:
+    """返回 comment 体内最后一个对账标记的 ``(hash, seq)``；无标记为 ``None``。"""
+    last_match = None
+    for last_match in _RECONCILE_MARKER_PATTERN.finditer(comment_body):
+        pass
+    if last_match is None:
+        return None
+    return last_match.group("hash"), int(last_match.group("seq"))
+
+
+def is_attempt_count(summary: str | None) -> bool:
+    """判断摘要是否仅含重试次数。"""
+    return bool(re.fullmatch(r"Failed after \d+ attempts?\.?", (summary or "").strip()))
+
+
 def parse_latest_failure_summary(
     comments: list[str], *, issue_number: int | None = None
 ) -> str | None:
@@ -227,7 +247,7 @@ def parse_latest_failure_summary(
 
     恢复报告与普通失败按评论顺序取最新一条有效诊断。
     失败评论由出错的那台机器发出、不带 ``kc:event`` 标记，因此不进事件时间线。
-    阻塞评论取 Reason 段落，忽略后续恢复命令；失败评论取标题加首个代码块中的一行说明；Realistic Validation 重执行失败时优先取
+    阻塞评论取 Reason 段落，忽略后续恢复命令；失败评论取标题加首个代码块中的一行说明（只有重试次数时补查下一段异常）；Realistic Validation 重执行失败时优先取
     门禁的失败总述，否则取最后一条错误行（``error:`` / ``fatal:`` 或 ``XxxError:``，
     避开堆栈之后的 git ``hint:`` 之类说明）。代码块里没有错误行时取最后一个非空行，
     评论没有代码块时取标题后的第一个非空行。
@@ -241,6 +261,16 @@ def parse_latest_failure_summary(
     """
     for comment_body in reversed(comments):
         stripped_body = (comment_body or "").lstrip()
+        if stripped_body.startswith("## Agent Runner Claimed"):
+            return None
+        if stripped_body.startswith("## Stale Attempt Reconciled") and parse_reconcile_marker(
+            stripped_body
+        ):
+            if "| Disposition | mark-failed |" not in stripped_body:
+                return None
+            if "remote claim lease expired and the recovery budget is exhausted" in stripped_body:
+                return "执行中断，认领租约过期且自动恢复次数已用尽"
+            return "执行中断，失联对账判定失败"
         recovery_heading = _RECOVERY_HEADING_PATTERN.match(stripped_body)
         if recovery_heading and (
             issue_number is None or recovery_heading.group(1) == str(issue_number)
@@ -264,6 +294,14 @@ def parse_latest_failure_summary(
         fence_match = _FENCED_BLOCK_PATTERN.search(body_after_heading)
         detail_source = fence_match.group(1) if fence_match else body_after_heading
         detail_lines = [line.strip() for line in detail_source.splitlines() if line.strip()]
+        if fence_match and is_attempt_count(detail_source):
+            details = _FENCED_BLOCK_PATTERN.search(body_after_heading, fence_match.end())
+            if details and not details.group().startswith("```bash"):
+                for raw_line in reversed(details.group(1).splitlines()):
+                    error_line = re.sub(r"^E\s+", "", raw_line.strip())
+                    if re.match(r"^\w+(Error|Exception):", error_line):
+                        detail_lines = [redact_sensitive_values(error_line)]
+                        break
         failure_heading = heading_match.group(1)
         if not detail_lines:
             return failure_heading
