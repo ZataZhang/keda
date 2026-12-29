@@ -550,6 +550,35 @@ test.describe('runtime board (mocked API)', () => {
     await expect(head.getByRole('separator')).toHaveCount(12)
   })
 
+  test('separates current recovery guidance from a previous success', async ({ page }) => {
+    await mockBoardApi(page, { tasks: { tasks: [{
+      ...FAILED_TASK, status: 'blocked', labels: ['agent/blocked'], last_outcome: 'completed',
+      recovery_summary: { owner: 'unknown', reason: '监督返工已用完两次', next_step: '核对阻塞条件和恢复计划' },
+    }] } })
+    await page.goto('/app/dashboard')
+    const row = page.getByTestId('runtime-task-row-keda-main-19')
+    await expect(row).toContainText('当前原因：监督返工已用完两次')
+    await expect(row).toContainText('责任方：待核实')
+    await expect(row.getByTestId('runtime-task-row-outcome')).toHaveText('上次成功')
+    await row.locator('[data-task-key]').first().press('Enter')
+    await openTaskActions(page)
+    const details = page.getByTestId('runtime-task-detail-sheet')
+    await expect(details).toContainText('监督返工已用完两次')
+    await expect(details).toContainText('下一步：核对阻塞条件和恢复计划')
+    await page.route('**/console/repositories/keda-main/recovery-preview', async route => {
+      expect(route.request().method()).toBe('POST')
+      expect(route.request().postDataJSON()).toEqual({ issue_numbers: [19] })
+      await route.fulfill({ json: { repo_id: 'keda-main', plans: [{
+        issue_number: 19, safe: false, action: 'request_human', reason: '监督返工已用完两次',
+        recorded_commit: 'abcd1234', remaining_budget: { used: 2, limit: 2, remaining: 0 },
+      }] } })
+    })
+    await details.getByRole('button', { name: '预览恢复计划' }).click()
+    await expect(details).toContainText('记录提交：abcd1234')
+    await expect(details).toContainText('已用 2/2，剩余 0')
+    await expect(details).toContainText('仅预览，未认领或派发。')
+  })
+
   test('mixed active tasks remain readable together', async ({ page }) => {
     await mockBoardApi(page, { tasks: { tasks: [
       { ...RUNNING_TASK, issue_title: '[Feature] 为 FreshAI POST /v1/chat/completions 增加多模态支持' },
