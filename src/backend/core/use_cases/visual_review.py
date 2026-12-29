@@ -77,7 +77,27 @@ def decide_visual_review(
     seen: set[VisualStateKey] = set()
     outcomes: set[VisualVerdict] = set()
     for assessment in assessments:
+        if not isinstance(assessment, VisualAssessment):
+            outcomes.add("REVIEW_INCIDENT")
+            continue
         key = assessment.key
+        if not (
+            isinstance(key, VisualStateKey)
+            and isinstance(key.state, str)
+            and isinstance(key.revision, str)
+            and isinstance(key.actual_digest, str)
+            and isinstance(key.reference_digest, str | None)
+            and isinstance(assessment.quality, str)
+            and isinstance(assessment.fidelity, str | None)
+            and type(assessment.round_number) is int
+        ):
+            # 外部结果和缓存可能只满足外层类型，先保留安全告警再拒绝损坏字段。
+            outcomes.add(
+                "SECURITY"
+                if "SECURITY" in (assessment.quality, assessment.fidelity)
+                else "REVIEW_INCIDENT"
+            )
+            continue
         if assessment.round_number != round_number:
             outcomes.add("INCONCLUSIVE")
         if key in seen or not key.state.strip() or not key.revision.strip():
@@ -193,8 +213,6 @@ def run_visual_review(
         try:
             assessment = approved_reviewer(capture, round_number)
         except Exception:  # noqa: BLE001 - 外部适配器故障必须成为可呈递的审查事件
-            return VisualDecision("REVIEW_INCIDENT", mode == "required", False)
-        if not isinstance(assessment, VisualAssessment):
             return VisualDecision("REVIEW_INCIDENT", mode == "required", False)
         # 已报告风险或审查故障时停止发送，避免后续超时覆盖原始结论。
         decision = decide_visual_review(mode, frozenset({capture.key}), (assessment,), round_number)

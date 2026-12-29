@@ -257,12 +257,12 @@ def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None, 
     assert not decision.request_repair
 
 
-@pytest.mark.parametrize("raises_error", [True, False])
+@pytest.mark.parametrize("failure", ["exception", "empty", "bad_quality", "bad_key"])
 @pytest.mark.parametrize(("mode", "blocks"), [("required", True), ("report", False)])
 def test_unexpected_reviewer_error_is_reported_as_incident(
-    raises_error: bool, mode: str, blocks: bool
+    failure: str, mode: str, blocks: bool
 ) -> None:
-    """适配器抛出异常或返回空结果时，仅必选审查阻止交付，两种模式都不应触发代码返工。"""
+    """适配器异常、返回空结果或字段类型错误时，仅必选审查阻止交付，两种模式都不应触发代码返工。"""
     from hashlib import sha256
     from unittest.mock import Mock
 
@@ -276,7 +276,11 @@ def test_unexpected_reviewer_error_is_reported_as_incident(
         reference_digest=sha256(reference).hexdigest(),
     )
     reviewer = Mock(return_value=None)
-    if raises_error:
+    if failure == "bad_quality":
+        reviewer.return_value = replace(_PASS, key=key, quality=["PASS"])
+    elif failure == "bad_key":
+        reviewer.return_value = replace(_PASS, key=None)
+    elif failure == "exception":
         reviewer.side_effect = RuntimeError("adapter protocol failed")
     decision = run_visual_review(
         mode,
@@ -302,6 +306,8 @@ def test_unexpected_reviewer_error_is_reported_as_incident(
         ("round", "INCONCLUSIVE"),
         ("blocker", "BLOCKER"),
         ("security", "SECURITY"),
+        ("invalid_round", "REVIEW_INCIDENT"),
+        ("invalid_security", "SECURITY"),
     ],
 )
 @pytest.mark.parametrize("mode", ["required", "report"])
@@ -331,6 +337,10 @@ def test_release_rechecks_current_images(change: str, verdict: str, mode: str) -
         receipt=VisualReadReceipt(key.actual_digest, key.reference_digest),
         quality={"security": "SECURITY", "blocker": "BLOCKER"}.get(change, "PASS"),
     )
+    if change == "invalid_round":
+        assessment = replace(assessment, round_number=True)
+    elif change == "invalid_security":
+        assessment = replace(assessment, quality="SECURITY", key=None)
     expected = frozenset({key})
     if change == "omitted":
         expected |= {replace(key, state="dialog")}
