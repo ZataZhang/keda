@@ -2013,6 +2013,8 @@ export type RuntimeTaskEntry = {
     event_cursor: number;
     captured_at: string;
   } | null;
+  /** 本轮暂缓后预计最早重试时间，UTC 带偏移。缺少可靠时间时为空。 */
+  retry_at?: string | null;
   /** 最近一次失败、阻塞或暂缓重试原因；旧后端未提供时为空。 */
   last_error_summary?: string | null;
   /** 调用账本确认的失败生命周期阶段；仅执行器调用确实失败时提供。 */

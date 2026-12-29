@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -160,6 +161,9 @@ def test_claim_read_interruption(
     issue = make_ready_issue()
     output = Mock()
     heartbeat = Mock()
+    lease_expiry = datetime.now(UTC) + timedelta(minutes=20)
+    heartbeat.estimated_lease_expiry.return_value = lease_expiry
+    history = SqliteConsoleStore(tmp_path / "runner.db")
     monkeypatch.setattr(runtime, "active_coordination_heartbeat", lambda: heartbeat)
 
     def interrupt(**_kwargs: object) -> None:
@@ -188,7 +192,7 @@ def test_claim_read_interruption(
         github_client=client,
         process_runner=FakeProcessRunner(),
         content_generator=None,
-        run_history_store=None,
+        run_history_store=history,
         run_trigger="console_daemon",
         effective_repo_id="example",
         output_view=output,
@@ -202,6 +206,12 @@ def test_claim_read_interruption(
             "transient_network" if failure == "timeout" else "rate_limited"
         )
         assert saved.resume_at is not None
+        terminal = history.list_lifecycle_events(run_id=f"example#{issue.number}")[-1]
+        detail = json.loads(terminal.detail_json)
+        assert terminal.event_type == "deferred"
+        assert detail["lease_expires_at"] == lease_expiry.isoformat()
+        assert detail["resume_at"] == saved.resume_at.isoformat()
+        assert detail["failure_category"] == saved.failure_category.value
     else:
         assert result == 1 and saved is None
     output.update_status.assert_called_once_with(issue.number, "deferred" if deferred else "failed")

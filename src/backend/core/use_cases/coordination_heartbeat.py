@@ -8,7 +8,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, ContextManager
 
@@ -379,6 +379,25 @@ class CoordinationHeartbeat:
         with self._lock:
             claim = self._claims.get((repo_id, issue_number))
             return claim.lost if claim is not None else False
+
+    def estimated_lease_expiry(self, repo_id: str, issue_number: int) -> datetime | None:
+        """按本机最后一次成功续租估算到期时间，仅供看板提示。
+
+        Args:
+            repo_id: 认领所属注册仓库。
+            issue_number: 当前工单编号。
+
+        Returns:
+            预计到期时间，未跟踪该认领时为空。调度仍以服务器回读为准。
+        """
+        with self._lock:
+            claim = self._claims.get((repo_id, issue_number))
+            if claim is None:
+                return None
+            try:
+                return claim.last_renewed_at + timedelta(seconds=claim.ttl_seconds)
+            except OverflowError:
+                return None
 
     def lost_to_rate_limit(self, *, github_client: IGitHubClient, issue_number: int) -> bool:
         """仅当本机正在跟踪的认领因续期限流而自停时返回真。"""

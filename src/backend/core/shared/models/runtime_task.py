@@ -102,6 +102,7 @@ class RuntimeTask:
         finished_at: 最近一次运行结束时间；仍在运行时为 ``None``。
         duration_seconds: 最近一次运行耗时；无法计算时为 ``None``。
         last_outcome: 运行账本记录的终态（completed / failed / blocked / deferred）。
+        retry_at: 暂缓任务预计最早重试时间，取本轮已知等待期限的较晚值。
         last_error_summary: 最近一次已收口失败或阻塞原因；新执行已开始时为空。
         failure_stage: 调用账本确认的失败生命周期阶段；无法确认时为空。
         failure_reason: 由失败阶段、执行器和调用终态归纳的短原因。
@@ -143,6 +144,7 @@ class RuntimeTask:
     duration_seconds: float | None = None
     last_outcome: str | None = None
     last_error_summary: str | None = None
+    retry_at: str | None = None
     failure_stage: str | None = None
     failure_reason: str | None = None
     failed_executors: tuple[str, ...] = ()
