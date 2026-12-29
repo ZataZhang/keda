@@ -1,0 +1,6 @@
+Both patrol queues were readable. The blocked queue contained no Issues; the failed queue contained #798 and #794. Neither target is labeled `human/taken-over`.
+
+- #798 — PR #810 is open at its current head. The latest Issue log still shows incomplete implementation/verification work; the PR's current-head `Realistic Validation sign-off` is failing, while its other reported checks are complete. The canonical PRD still has its human confirmation unchecked. No recovery was started because the root cause and delivery gates are not resolved; the existing PR and handoff remain the target's follow-up path.
+- #794 — PR #821 is open at its current head. The existing handoff asks for production verifier integration and isolated evidence. Current source inspection in the latest target log still found no production call path for the visual review kernel, and the PR's current-head `Realistic Validation sign-off` is failing; other reported checks are complete. No retry was started without the missing integration/evidence.
+
+Both PR heads and their reported checks were read after confirming the target Issue states remained `agent/failed`. The existing handoffs remain applicable; no duplicate target comments were posted. No fix PR was produced by this patrol round. Both queues were handled, so patrol #841 is closed under its mandatory closeout rule.
