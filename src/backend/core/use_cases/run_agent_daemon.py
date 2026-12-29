@@ -694,15 +694,23 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                         and run.state.value in {"failed", "needs_reconciliation"}
                     }
                     for number in sorted(candidates - excluded):
-                        plan = build_recovery_plan(recovery_store, context.repo_id, number)
-                        if plan["current_state"] in {"failed", "needs_reconciliation"}:
-                            _logger.info(
-                                "Recovery mode=%s repo=%s issue=%d plan=%s action=%s dispatched=false",
-                                recovery_mode,
+                        try:
+                            plan = build_recovery_plan(recovery_store, context.repo_id, number)
+                            if plan["current_state"] in {"failed", "needs_reconciliation"}:
+                                _logger.info(
+                                    "Recovery mode=%s repo=%s issue=%d plan=%s action=%s dispatched=false",
+                                    recovery_mode,
+                                    context.repo_id,
+                                    number,
+                                    plan["plan_id"],
+                                    plan["action"],
+                                )
+                        except Exception as exc:  # noqa: BLE001 - 单条记录异常不阻塞其他任务。
+                            _logger.warning(
+                                "Recovery observation failed repo=%s issue=%d error=%s dispatched=false",
                                 context.repo_id,
                                 number,
-                                plan["plan_id"],
-                                plan["action"],
+                                type(exc).__name__,
                             )
                 except Exception as exc:  # noqa: BLE001 - 诊断失败不影响原有队列，不输出原始载荷。
                     _logger.warning("Recovery observation failed: %s", type(exc).__name__)

@@ -387,15 +387,18 @@ def test_recovery_observation_is_local_and_deduplicated(
     store = Mock()
     store.list_runs.return_value = [
         SimpleNamespace(issue_number=number, state=SimpleNamespace(value="failed"))
-        for number in (7, 7, 8)
+        for number in (6, 7, 7, 8)
     ]
     diagnose = Mock(
-        return_value={
-            "current_state": "failed",
-            "plan_id": "abc",
-            "action": "request_human",
-            "reason": "PRIVATE_PAYLOAD",
-        }
+        side_effect=[
+            ValueError("PRIVATE_PAYLOAD"),
+            {
+                "current_state": "failed",
+                "plan_id": "abc",
+                "action": "request_human",
+                "reason": "PRIVATE_PAYLOAD",
+            },
+        ]
     )
     monkeypatch.setattr(daemon_module, "process_resumable_workflows", lambda **_: frozenset({8}))
     monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
@@ -411,6 +414,10 @@ def test_recovery_observation_is_local_and_deduplicated(
         diagnose.assert_not_called()
     else:
         store.list_runs.assert_called_once_with(repository_id="reconcile-test", limit=100)
-        diagnose.assert_called_once_with(store, "reconcile-test", 7)
+        assert [entry.args for entry in diagnose.call_args_list] == [
+            (store, "reconcile-test", 6),
+            (store, "reconcile-test", 7),
+        ]
+        assert "issue=6 error=ValueError dispatched=false" in caplog.text
         assert "plan=abc action=request_human dispatched=false" in caplog.text
         assert "PRIVATE_PAYLOAD" not in caplog.text
