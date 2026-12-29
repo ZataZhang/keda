@@ -60,9 +60,9 @@ _DELIVERY_ISSUE_TOKEN_RE = re.compile(r"#?\d+")
 _EXTERNAL_REF_RE = re.compile(r"://|(?<![\w.-])[\w.-]+/[\w.-]+#\d+")
 _CONDITION_KEY_RE = re.compile(r"(?<!\S)condition\s*[:：=]", re.IGNORECASE)
 _DELIVERY_ISSUE_URL_RE = re.compile(
-    r"https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/"
-    r"(?P<repository>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*)(?=$|\s)",
-    re.IGNORECASE,
+    r"https?://github\.com/(?!\.{1,2}/)(?P<owner>[A-Za-z0-9_.-]+)/"
+    r"(?!\.{1,2}/)(?P<repository>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*)(?=$|\s)",
+    re.IGNORECASE | re.ASCII,
 )
 _DELIVERY_PRD_STEM_RE = re.compile(r"P\d+-[A-Za-z0-9_.-]+")
 _DELIVERY_PRD_PATH_RE = re.compile(

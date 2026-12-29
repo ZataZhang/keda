@@ -1116,6 +1116,9 @@ def test_backtick_issue_url_keeps_external_condition() -> None:
 @pytest.mark.parametrize(
     "marker_body",
     [
+        "https://github.com/../alpha/issues/17",
+        "https://github.com/acme/./issues/17",
+        "https://github.com/acme/alpha/issues/1２",
         "https://example.org/acme/alpha/issues/17",
         "acme/alpha#17",
         "`acme/alpha#17`",
@@ -1139,6 +1142,9 @@ def test_invalid_marker_cannot_release_queue(marker_body: str) -> None:
 @pytest.mark.parametrize(
     "invalid_ref",
     [
+        "https://github.com/../alpha/issues/17",
+        "https://github.com/acme/./issues/17",
+        "https://github.com/acme/alpha/issues/1２",
         "https://example.org/acme/alpha/issues/17",
         "acme/alpha#17",
         "`acme/alpha#17`",
