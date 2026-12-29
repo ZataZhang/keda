@@ -164,14 +164,15 @@ def test_global_start_queues_overflow(tmp_path: Path) -> None:
     assert queued_statuses.count("queued") == 1
 
 
-def test_global_start_skips_running_and_blocked(tmp_path: Path) -> None:
+@pytest.mark.parametrize("upstream", ["#99", "https://github.com/hidden/alpha/issues/99"])
+def test_global_start_skips_running_and_blocked(tmp_path: Path, upstream: str) -> None:
     """Running / blocked / merged PRDs are never started by the global start."""
     running_prd = _write_prd(tmp_path, "tasks/pending/P1-FEAT-20260101-running.md", issue_number=1)
     blocked_prd = _write_prd(tmp_path, "tasks/pending/P1-FEAT-20260101-blocked.md", issue_number=2)
     free_prd = _write_prd(tmp_path, "tasks/pending/P1-FEAT-20260101-free.md", issue_number=3)
     (tmp_path / blocked_prd).write_text(
         (tmp_path / blocked_prd).read_text(encoding="utf-8")
-        + "\n## Delivery Dependencies\n\n- Depends on tasks/issues: #99\n",
+        + f"\n## Delivery Dependencies\n\n- Depends on tasks/issues: {upstream}\n",
         encoding="utf-8",
     )
     client = FakeGitHubClient()
