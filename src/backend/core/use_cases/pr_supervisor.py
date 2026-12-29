@@ -37,7 +37,7 @@ from backend.core.use_cases.agent_runner_events import (
     needs_ci_recheck,
     parse_latest_event_marker,
 )
-from backend.core.use_cases.agent_runner_git import has_rebase_metadata
+from backend.core.use_cases.agent_runner_git import get_active_rebase_target, has_rebase_metadata
 from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
 from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
 from backend.core.use_cases.agent_runner_failure import (
@@ -91,47 +91,6 @@ _logger = logging.getLogger(__name__)
 __all__ = ["execute_repair"]
 
 
-def _normalize_rebase_target_name(raw: str | None) -> str | None:
-    """Normalize a raw rebase target branch name from Git metadata.
-
-    Returns None for None or empty/whitespace-only strings.
-    Strips leading "refs/heads/" prefix and surrounding whitespace.
-    """
-    if raw is None:
-        return None
-    cleaned = raw.strip()
-    if not cleaned:
-        return None
-    prefix = "refs/heads/"
-    if cleaned.startswith(prefix):
-        cleaned = cleaned[len(prefix) :]
-    cleaned = cleaned.strip()
-    return cleaned if cleaned else None
-
-
-def _read_active_rebase_target_branch(
-    worktree_path: Path, process_runner: IProcessRunner
-) -> str | None:
-    """Read the active rebase target branch from Git rebase metadata.
-
-    Tries rebase-merge/head-name first, then rebase-apply/head-name.
-    Returns the normalized branch name, or None if neither exists or is empty.
-    """
-    for rebase_dir in ("rebase-merge", "rebase-apply"):
-        rev_parse_result = process_runner.run(
-            ["git", "rev-parse", "--git-path", f"{rebase_dir}/head-name"],
-            cwd=worktree_path,
-            check=False,
-        )
-        if rev_parse_result.return_code != 0:
-            continue
-        head_name_path = worktree_path / Path(rev_parse_result.stdout.strip())
-        if head_name_path.is_file():
-            raw = head_name_path.read_text(encoding="utf-8")
-            return _normalize_rebase_target_name(raw)
-    return None
-
-
 def _ensure_rebase_context_matches_pr_branch(
     worktree_path: Path,
     process_runner: IProcessRunner,
@@ -151,7 +110,7 @@ def _ensure_rebase_context_matches_pr_branch(
             f"observed branch '{current_branch}', expected '{pr_branch}'"
         )
     # Branch is empty: may be in detached HEAD / rebase intermediate state.
-    active_target = _read_active_rebase_target_branch(worktree_path, process_runner)
+    active_target = get_active_rebase_target(worktree_path, process_runner)
     if active_target == pr_branch:
         return
     if active_target:
@@ -564,7 +523,7 @@ def _is_completed_rebase_for_expected_head(
 
 def matches_interrupted_rebase(path: Path, runner: IProcessRunner, branch: str, head: str) -> bool:
     """只接受 Git 标明由同一分支、同一原提交发起且仍有未合并文件的变基。"""
-    if _read_active_rebase_target_branch(path, runner) != branch:
+    if get_active_rebase_target(path, runner) != branch:
         return False
     original = runner.run(["git", "rev-parse", "ORIG_HEAD"], cwd=path, check=False)
     if original.return_code or original.stdout.strip() != head:
