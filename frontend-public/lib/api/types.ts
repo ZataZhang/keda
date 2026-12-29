@@ -1970,6 +1970,12 @@ export type RuntimeTaskEntry = {
   status_reason: string | null;
   /** 最近一次 PR 监督请求人工处理时给出的摘要；未阻塞或无摘要时为空。 */
   blocking_reason?: string | null;
+  /** 当前快照的值守提示，仅作说明，不决定可执行操作。 */
+  recovery_summary?: {
+    owner: "runner" | "human" | "ci" | "upstream" | "unknown";
+    reason: string;
+    next_step: string;
+  } | null;
   /** GitHub 同步或远端读取失败原因；存在时表示后台正在自动重试。 */
   sync_error?: string | null;
   /** 最近一次成功同步观察到的任务状态；当前同步失败时用于展示过期状态。 */

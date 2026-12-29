@@ -137,9 +137,11 @@ def test_supervision_continues_after_implementation_finishes(
     if expected_status == "waiting":
         if checks_state == "SUCCESS":
             assert http_task["waiting_reason"] == "ci_recheck"
+            assert http_task["recovery_summary"]["owner"] == "runner"
             assert http_task["status_reason"] == "CI 已通过，等待监督复核"
         else:
             assert http_task["waiting_reason"] == "ci"
+            assert http_task["recovery_summary"]["owner"] == "ci"
     assert http_task["finished_at"] == task.finished_at
     assert http_task["unclosed_invocation_executor"] == task.unclosed_invocation_executor
 

@@ -905,3 +905,28 @@ export function fetchIssueExecutions(repoId: string, issueNumber: number, signal
   const params = new URLSearchParams({ repo_id: repoId, issue_number: String(issueNumber) });
   return get<{ runs: IssueExecution[] }>(`${BASE_PATH}/console/runs/issue-history?${params}`, { signal });
 }
+
+/** 只读计划来自工作流记录，未核实的条目仅包含编号、原因和安全标志。 */
+export type RecoveryPreviewPlan = {
+  issue_number: number;
+  reason: string;
+  safe: boolean;
+  action?: string;
+  impact?: string;
+  skip_reason?: string;
+  recorded_commit?: string;
+  observed_commit?: string;
+  remote_commit?: string;
+  trusted_progress?: string;
+  remaining_budget?: "unknown" | { used: number; limit: number; remaining: number };
+};
+
+/** 只读取明确选中的工单，拒绝将其他仓库的结果关联到当前任务。 */
+export async function previewRecovery(repoId: string, issueNumbers: number[]) {
+  const result = await post<{ repo_id: string; plans: RecoveryPreviewPlan[] }>(
+    `${BASE_PATH}/console/repositories/${encodeURIComponent(repoId)}/recovery-preview`,
+    { issue_numbers: issueNumbers },
+  );
+  if (result.repo_id !== repoId) throw new Error("预览仓库不匹配");
+  return result.plans;
+}
