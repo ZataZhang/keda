@@ -50,7 +50,7 @@ Fields worth knowing:
 - `run=` — `<repo_id>#issue-<N>#<UTC timestamp>-<random 12 hex>`. **Does not depend on a PRD**, so PRD-less Issues are covered too.
 - `phase=` / `role=` — closed set (`implementation`, `fix`, `review`, `review_repair`, `verification`, `verification_recovery`, `rebase_recovery`, `closeout`, `supervisor`, `supervisor_repair`, `content_generation`, `unspecified`).
 - `executor=` — the agent that **actually ran** this call. After a fallback it is the fallback target, not what the config originally wanted.
-- `outcome=` — `ok` / `failed` / `timeout` / `error`; `failure_category=` is set only when not `ok` (`nonzero_exit`, `timeout`, `agent_unavailable`, `os_error`, `runtime_error`, `unknown`).
+- `outcome=` — `ok` / `failed` / `timeout` / `error`; `failure_category=` is set only when not `ok` (`nonzero_exit`, `timeout`, `agent_unavailable`, `os_error`, `runtime_error`, `claim_lease_lost`, `unknown`). For `claim_lease_lost`, check the daemon renewal log and current claim owner before retrying. A terminated process alone does not establish a provider balance problem.
 - `duration_s=` — wall clock from a monotonic clock. The executor's own self-reported duration is deliberately not trusted.
 
 Model is recorded as **three separate facts**, and any missing link stays missing — it is never back-filled from the current config:
