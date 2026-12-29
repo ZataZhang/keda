@@ -14,11 +14,9 @@ model、在 builder 提交点的干净 worktree)从需求意图独立复现真�
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import subprocess
-import tempfile
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import replace
@@ -472,11 +470,13 @@ def check_visual_review_scope(
         VerifierUnavailableError: 强制审查缺少可信读图回执或无法判定范围。
     """
     from backend.core.use_cases.visual_review import decide_visual_review
+    from backend.core.use_cases.visual_scope_report import VisualScopeReport
 
     mode = config.validation.visual_review_mode
     if mode == "off":
         return
     prefixes = [path.strip().strip("/") for path in config.validation.frontend_paths]
+    baseline = None
     scope_reason = "cannot establish committed frontend scope"
     try:
         base_sha, _ = resolve_branch_base(
@@ -501,6 +501,7 @@ def check_visual_review_scope(
             if diff.return_code == 0:
                 return
             if diff.return_code == 1:
+                baseline = base_sha
                 scope_reason = "frontend changes lack trusted image read receipts"
     except (OSError, subprocess.SubprocessError):
         _logger.warning("Could not determine the committed visual review scope")
@@ -512,42 +513,17 @@ def check_visual_review_scope(
             resolved_dir = evidence_dir.resolve()
             if not resolved_dir.is_relative_to(worktree_path.resolve()):
                 raise OSError("Evidence directory outside worktree")
-            _write_visual_review_scope_report(
-                resolved_dir,
+            VisualScopeReport(
+                baseline=baseline,
                 mode=mode,
                 candidate_sha=get_head_sha(worktree_path, process_runner),
                 scope_reason=scope_reason,
-            )
+            ).write(resolved_dir, worktree_path, process_runner)
         except (OSError, subprocess.SubprocessError):
             _logger.warning("Unable to persist visual review report")
     if decision.blocks_delivery:
         raise VerifierUnavailableError(message)
     _logger.warning("%s", message)
-
-
-def _write_visual_review_scope_report(
-    evidence_dir: Path, *, mode: str, candidate_sha: str | None, scope_reason: str
-) -> None:
-    """保存缺少可信读图回执时的版本化未判定记录。"""
-    report_path = evidence_dir / "visual-review.json"
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report = {
-        "schema_version": 1,
-        "mode": mode,
-        "candidate_sha": candidate_sha,
-        "verdict": "INCONCLUSIVE",
-        "scope_reason": scope_reason,
-        "read_receipts": [],
-        "fidelity": None,
-        "quality": None,
-        "round_number": 1,
-    }
-    with tempfile.TemporaryDirectory(dir=evidence_dir) as staging_dir:
-        temporary_path = Path(staging_dir) / report_path.name
-        temporary_path.write_text(
-            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        temporary_path.replace(report_path)
 
 
 def run_verifier_gate(
