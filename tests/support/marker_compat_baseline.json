@@ -411,7 +411,8 @@
             "blocked_paths": [
               "src/backend/core/a.py",
               "docs/b.md"
-            ]
+            ],
+            "pr_number": null
           },
           "text_kwarg": null
         },
@@ -443,7 +444,8 @@
             "blocked_paths": [
               "src/backend/core/a.py",
               "docs/b.md"
-            ]
+            ],
+            "pr_number": null
           },
           "text_kwarg": null
         }

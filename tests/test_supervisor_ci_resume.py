@@ -858,3 +858,28 @@ def test_handoff_stops_if_worktree_branch_changed(waiting, tmp_path, monkeypatch
     monkeypatch.setattr(supervisor, "get_current_branch", lambda *_: "other-branch")
     with pytest.raises(RuntimeError, match="偏离交接"):
         monitor._supervision_worktree()
+
+
+def test_mergeability_wait_binds_original_pr(waiting):
+    """同一分支和提交重开为另一个 PR 时不能接走原确认请求。"""
+    from backend.core.use_cases.agent_runner_events import parse_latest_event_marker
+
+    recovery, client, pr, *_ = waiting
+    marker = parse_latest_event_marker(
+        [
+            format_event_marker(
+                phase="post_pr_supervisor",
+                action="wait_for_mergeability",
+                cycle=1,
+                pr_number=pr.number,
+                head_sha=pr.head_sha,
+            )
+        ]
+    )
+    issue = client.get_issue(601)
+    for number, mergeable in [(pr.number, None), (pr.number + 1, True), (pr.number, True)]:
+        current = replace(pr, number=number, mergeable=mergeable)
+        client.set_pr_context(pr.branch, current)
+        assert recovery._ready_pr(issue, marker) == (
+            current if number == pr.number and mergeable else None
+        )
