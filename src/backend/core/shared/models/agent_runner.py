@@ -210,6 +210,8 @@ class UpstreamDelivery:
     merged_into: str
     merge_sha: str
     accepted_sha: str | None = None
+    # 上游的完整直接依赖，含已按来源仓库限定的本地编号。未知与确认无依赖必须区分。
+    dependencies: tuple[DependencyReference, ...] | None = None
 
     def satisfies(self, reference: DependencyReference) -> bool:
         """按下游声明的条件检查任务身份、主线和已验收的合入版本。"""

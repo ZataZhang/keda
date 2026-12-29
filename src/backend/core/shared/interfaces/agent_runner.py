@@ -543,6 +543,7 @@ class IGitHubClient(ABC):
     def read_authorized_delivery(self, reference: DependencyReference) -> UpstreamDelivery | None:
         """按本地授权绑定实时读取指定任务的主线合入与验收证据。
 
+        须同时核实完整直接依赖，把本仓编号限定到来源仓库，无依赖返回空元组。
         未绑定或无法核实时返回 None。不得仅凭任务正文中的 URL 发起读取，
         也不得以关闭状态或未经核实的评论作为放行依据。
         """

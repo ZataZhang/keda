@@ -19,7 +19,7 @@ _ALPHA = DependencyReference("github.com", "team", "alpha", 17)
 _BETA = replace(_ALPHA, repository="beta", condition="accepted")
 _DECLARATION = DependencyDeclaration(references=(_ALPHA, _BETA))
 _MERGE = UpstreamDelivery(
-    reference=_BETA, target_branch="main", merged_into="main", merge_sha="a" * 40
+    reference=_BETA, dependencies=(), target_branch="main", merged_into="main", merge_sha="a" * 40
 )
 
 
@@ -158,3 +158,59 @@ def test_blocked_claim_stops_before_posting_bid() -> None:
             )
 
     assert claim_blocked_issue(_BlockedReader(_MERGE), 18, config, "codex") is None
+
+
+def test_unknown_upstream_graph_cannot_release() -> None:
+    reader = _AuthorizedReader(replace(_MERGE, accepted_sha=_MERGE.merge_sha, dependencies=None))
+    assert not evaluate_dependencies(_DECLARATION, reader, LabelConfig()).satisfied
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_delivery_cycles_and_shared_ancestors(reverse: bool) -> None:
+    gamma = replace(_ALPHA, repository="gamma")
+    parents = (_BETA, gamma)
+    edges = {_ALPHA: parents[::-1] if reverse else parents, gamma: (_BETA,), _BETA: ()}
+    calls: list[DependencyReference] = []
+
+    class Reader:
+        def read_authorized_delivery(self, reference: DependencyReference) -> UpstreamDelivery:
+            """按任务返回已授权的依赖快照。"""
+            calls.append(reference)
+            return replace(
+                _MERGE,
+                reference=reference,
+                dependencies=edges[reference],
+                accepted_sha=_MERGE.merge_sha,
+            )
+
+    declaration = DependencyDeclaration(references=(_ALPHA,))
+    assert evaluate_dependencies(declaration, Reader(), LabelConfig()).satisfied
+    assert len(calls) == 3
+    for parent in (replace(_ALPHA, repository="ALPHA"), _BETA):
+        edges[_BETA] = (parent,)
+        assert not evaluate_dependencies(declaration, Reader(), LabelConfig()).satisfied
+
+
+def test_cached_delivery_must_meet_stronger_condition() -> None:
+    reader = _AuthorizedReader(
+        replace(
+            _MERGE,
+            dependencies=(replace(_ALPHA, condition="accepted"),),
+            accepted_sha=_MERGE.merge_sha,
+        )
+    )
+    assert not evaluate_dependencies(_DECLARATION, reader, LabelConfig()).satisfied
+
+
+def test_graph_read_budget_stops_unbounded_chain() -> None:
+    calls: list[DependencyReference] = []
+
+    class Reader:
+        def read_authorized_delivery(self, reference: DependencyReference) -> UpstreamDelivery:
+            """模拟无限延长的上游链。"""
+            calls.append(reference)
+            parent = replace(reference, issue_number=reference.issue_number + 1)
+            return replace(_MERGE, reference=reference, dependencies=(parent,))
+
+    assert not evaluate_dependencies(_DECLARATION, Reader(), LabelConfig()).satisfied
+    assert len(calls) == 32

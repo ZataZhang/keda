@@ -723,6 +723,42 @@ def parse_latest_dependency_wait_marker(comments: list[str]) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+_MAX_DELIVERY_READS = 32
+
+
+def _verified_delivery_graph(
+    references: tuple[DependencyReference, ...], github_client: IGitHubClient
+) -> bool:
+    """按当前路径拒绝环路，单次评估复用同源快照并逐边复核条件。"""
+    active: set[tuple[str, str, str, int]] = set()
+    verified: dict[tuple[str, str, str, int], UpstreamDelivery] = {}
+
+    def visit(reference: DependencyReference) -> bool:
+        key = reference.issue_key
+        if key in active:
+            return False
+        if key in verified:
+            return verified[key].satisfies(reference)
+        if len(active) + len(verified) >= _MAX_DELIVERY_READS:
+            return False
+        delivery = github_client.read_authorized_delivery(reference)
+        if not isinstance(delivery, UpstreamDelivery) or not delivery.satisfies(reference):
+            return False
+        if not isinstance(delivery.dependencies, tuple):
+            return False
+        active.add(key)
+        if not all(visit(parent) for parent in delivery.dependencies):
+            return False
+        active.remove(key)
+        verified[key] = delivery
+        return True
+
+    try:
+        return all(visit(reference) for reference in references)
+    except Exception:  # noqa: BLE001 - 权限、限流或快照异常均停止读取，不公开来源。
+        return False
+
+
 def evaluate_dependencies(
     declaration: DependencyDeclaration,
     github_client: IGitHubClient,
@@ -750,21 +786,15 @@ def evaluate_dependencies(
     blockers: list[DependencyBlocker] = []
     has_failed_or_blocked = False
     read_delivery = getattr(github_client, "read_authorized_delivery", None)
-    for reference in declaration.references:
+    if declaration.references and not declaration.has_unsupported_references:
         if declaration.sequence != "via-main" or not callable(read_delivery):
             blockers.append(
                 DependencyBlocker("unsupported", "cross-repository dependency", "unsupported")
             )
-            break
-        try:
-            delivery = read_delivery(reference)
-        except Exception:  # noqa: BLE001 - 读取失败后停止本批跨仓请求，异常可能包含私有来源。
-            delivery = None
-        if not isinstance(delivery, UpstreamDelivery) or not delivery.satisfies(reference):
+        elif not _verified_delivery_graph(declaration.references, github_client):
             blockers.append(
                 DependencyBlocker("restricted", "cross-repository dependency", "unverified")
             )
-            break
     if declaration.has_unsupported_references:
         blockers.append(
             DependencyBlocker(
