@@ -231,18 +231,6 @@ def evaluate_pr_supervision_once(
             head_sha=pr_context.head_sha,
             pr_branch=pr_context.branch,
         )
-    if (
-        pr_context.checks_state == "FAILURE"
-        and pr_context.required_base_update == config.git.base_branch
-        and pr_context.required_base_update
-        and not has_changes(worktree_path, process_runner)
-    ):
-        return PrSupervisionDecision(
-            decision=DECISION_REBASE,
-            summary="当前 CI 明确要求同步目标分支，平台已确认基线落后，变基后复查。",
-            head_sha=pr_context.head_sha,
-            pr_branch=pr_context.branch,
-        )
     stashed = False
     if has_changes(worktree_path, process_runner):
         stashed = stash_worktree_changes(worktree_path, process_runner, cycle)

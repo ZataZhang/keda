@@ -617,6 +617,12 @@ def test_resolved_baseline_supersedes_stale_handoff(request_context, outputs):
     restored = replace(missing, recovery_prd_baseline="## Acceptance Checklist\n- [ ] export")
     focus, note = recovery_task(restored, outputs, summary)
     assert focus == "implementation" and BASELINE_UNKNOWN not in note
+    assert recovery_task(restored, {"failed_phase": "verification"}, summary) == (
+        "verification",
+        summary,
+    )
+    assert recovery_task(restored, {"recovery_focus": "evidence"}, summary) == ("evidence", summary)
+    assert recovery_task(restored, {}, summary + "\nAssertionError")[0] == "verification"
     assert recovery_task(restored, {"failed_phase": "evidence"}, summary) == ("evidence", summary)
 
 

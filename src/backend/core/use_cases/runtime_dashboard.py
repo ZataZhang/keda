@@ -454,6 +454,7 @@ def _snapshot_task(
         else:
             status_reason = "当前同步失败，任务状态可能已过期。"
 
+    failure_type = None
     last_error_summary = run_record.error_summary if run_record else None
     if status is RuntimeTaskStatus.FAILED and (
         not last_error_summary or is_attempt_count(last_error_summary)
@@ -462,6 +463,7 @@ def _snapshot_task(
         remote_failure_summary = issue_entry.get("latest_failure_summary")
         if isinstance(remote_failure_summary, str) and remote_failure_summary:
             last_error_summary = remote_failure_summary
+            failure_type = issue_entry.get("latest_failure_type")
 
     timeline = issue_entry.get("timeline")
     implementation_head = None
@@ -524,6 +526,7 @@ def _snapshot_task(
         duration_seconds=run_record.duration_seconds if run_record else None,
         last_outcome=run_record.outcome if run_record else None,
         last_error_summary=last_error_summary,
+        failure_type=failure_type if isinstance(failure_type, str) else None,
         prd_path=prd_path,
         published_prd_url=issue_entry.get("published_prd_url"),
         labels=labels,
@@ -632,6 +635,12 @@ def _enrich_from_attempt(
     return replace(
         task,
         phase=latest_attempt.failure_phase or task.phase,
+        failure_type=task.failure_type
+        or (
+            latest_attempt.failure_type
+            if task.status is RuntimeTaskStatus.FAILED and not latest_attempt.recovered
+            else None
+        ),
         agent=task.agent or latest_attempt.agent,
         preset=latest_attempt.preset,
         model=latest_attempt.model,

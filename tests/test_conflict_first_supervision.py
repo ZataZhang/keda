@@ -258,10 +258,22 @@ def test_real_rebase_preserves_concurrent_remote(tmp_path, monkeypatch, raced):
     )
 
 
-def test_verified_base_requirement_routes_to_rebase(target):
+@pytest.mark.parametrize(
+    "action,expected", [("repair_pr_branch", "repair_ci"), ("rebase_pr_branch", "rebase")]
+)
+def test_base_requirement_is_evidence_for_supervisor(target, monkeypatch, action, expected):
+    from backend.core.shared.models.agent_runner import SupervisorActionResult
+
     _, pr, inputs = target
-    inputs["pr_context"] = replace(pr, mergeable=True, required_base_update="main")
-    assert nodes.evaluate_pr_supervision_once(**inputs).decision == "rebase"
+    inputs["pr_context"] = replace(
+        pr,
+        mergeable=True,
+        check_evidence="Update the PR branch with the latest main and rerun CI.",
+    )
+    supervisor = Mock(return_value=SupervisorActionResult(action))
+    monkeypatch.setattr(nodes, "run_post_pr_supervisor_cycle", supervisor)
+    assert nodes.evaluate_pr_supervision_once(**inputs).decision == expected
+    supervisor.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -281,7 +293,7 @@ def test_base_requirement_needs_matching_check_and_behind_comparison(
     )
     note = dict(
         annotation_level="failure",
-        message=f"Update the PR branch with the latest {base_ref} and rerun CI.",
+        message="请同步目标分支后重新检查",
     )
     read = Mock(
         side_effect=[[note], {"status": "diverged"}, [note], {"status": "ahead"}, RuntimeError()]
@@ -290,10 +302,30 @@ def test_base_requirement_needs_matching_check_and_behind_comparison(
     client = Mock()
     client._get_owner_repo.return_value = "example/repo"
     args = (client, [check], "a", {"ref": base_ref, "sha": "stale"})
-    assert ops._required_base_update(*args) == base_ref
+    evidence = ops._failed_check_evidence(*args)
+    assert "diverged" in evidence and note["message"] in evidence
     read.assert_called_with(client, f"repos/example/repo/compare/{encoded}...a")
-    assert ops._required_base_update(*args) is None
-    assert ops._required_base_update(*args) is None
+    assert "ahead" in ops._failed_check_evidence(*args)
+    assert ops._failed_check_evidence(*args) is None
     check["head_sha"] = "other"
-    assert ops._required_base_update(*args) is None
+    assert ops._failed_check_evidence(*args) is None
     assert read.call_count == 5
+
+
+def test_supervisor_receives_comparison_without_changing_check_summary(target):
+    _, pr, inputs = target
+    evidence = '{"compare_status":"diverged","untrusted_annotations":["同步后重试"]}'
+    observed = replace(pr, mergeable=True, check_evidence=evidence)
+    prompt = pr_supervisor.build_supervisor_prompt(
+        inputs["issue"],
+        observed,
+        inputs["config"],
+        inputs["process_runner"],
+        inputs["worktree_path"],
+        [],
+        [],
+        pr.base_sha,
+    )
+    assert evidence in prompt
+    assert "untrusted evidence" in prompt
+    assert observed.checks_summary == pr.checks_summary

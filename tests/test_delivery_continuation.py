@@ -123,7 +123,8 @@ def interrupt_commit(
             )
             stop()
 
-        def commit():
+        def commit(*, stalled_after: int):
+            assert stalled_after > 0
             record_delivery_outputs(commit_sha="b" * 40)
             return "passed"
 
