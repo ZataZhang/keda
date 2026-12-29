@@ -6,10 +6,12 @@ import subprocess
 import tempfile
 import tomllib
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
 
+_MAX_REFERENCE_BYTES = 64 * 1024 * 1024
 _MANIFEST = ".kedacode-visual-review.toml"
 _STATE_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
@@ -28,7 +30,7 @@ class VisualScopeReport:
         if not self.baseline:
             return {}
         listing = runner.run(
-            ["git", "ls-tree", "-l", self.baseline, "--", _MANIFEST],
+            ["git", "--no-replace-objects", "ls-tree", "-l", self.baseline, "--", _MANIFEST],
             cwd=worktree,
             check=False,
         )
@@ -42,7 +44,9 @@ class VisualScopeReport:
         blob = entry[2]
         if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", blob) or not 0 < int(entry[3]) <= 65536:
             raise ValueError("视觉清单对象或长度无效")
-        content = runner.run(["git", "cat-file", "blob", blob], cwd=worktree, check=False)
+        content = runner.run(
+            ["git", "--no-replace-objects", "cat-file", "blob", blob], cwd=worktree, check=False
+        )
         if content.return_code:
             raise ValueError("无法读取视觉清单")
         manifest = tomllib.loads(content.stdout)
@@ -77,12 +81,26 @@ class VisualScopeReport:
         if references:
             # 一次读取全部对象元数据，不打开候选工作树文件，也不把对象标识当成读图回执。
             images = runner.run(
-                ["git", "--literal-pathspecs", "ls-tree", "-l", self.baseline, "--", *references],
+                [
+                    "git",
+                    "--no-replace-objects",
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-l",
+                    self.baseline,
+                    "--",
+                    *references,
+                ],
                 cwd=worktree,
                 check=False,
             )
             if images.return_code:
                 raise ValueError("无法枚举视觉参考图")
+            read_blob = getattr(runner, "read_git_blob", None)
+            if read_blob is None:
+                raise ValueError("执行器无法读取二进制参考图")
+            digests: dict[str, str] = {}
+            remaining_bytes = _MAX_REFERENCE_BYTES
             for line in images.stdout.splitlines():
                 mode, kind, digest, size, path = line.split()
                 if (
@@ -93,7 +111,16 @@ class VisualScopeReport:
                     or int(size) <= 0
                 ):
                     raise ValueError("视觉参考图对象无效")
+                if digest not in digests:
+                    remaining_bytes -= int(size)
+                    if remaining_bytes < 0:
+                        raise ValueError("视觉参考图超出单批读取上限")
+                    original = read_blob(worktree, digest)
+                    if len(original) != int(size):
+                        raise ValueError("视觉参考图读取不完整")
+                    digests[digest] = sha256(original).hexdigest()
                 for target in references.pop(path):
+                    target["reference_digest"] = digests[digest]
                     target["reference_blob"] = digest
             if references:
                 raise ValueError("基线缺少视觉参考图")

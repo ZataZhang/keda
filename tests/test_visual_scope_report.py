@@ -1,6 +1,7 @@
 """使用真实 Git 对象验证视觉状态基线与候选分支隔离。"""
 
 import json
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -67,15 +68,21 @@ def test_baseline_inventory_survives_candidate_edits(tmp_path: Path, scenario: s
         assert ("manifest_error" in report) == (scenario != "missing")
 
 
-@pytest.mark.parametrize("scenario", ["valid", "missing", "link", "escape", "pattern", "empty"])
-def test_reference_is_bound_to_baseline_blob(tmp_path: Path, scenario: str) -> None:
+@pytest.mark.parametrize(
+    "scenario",
+    ["valid", "missing", "link", "escape", "pattern", "empty", "short", "unsupported", "oversize"],
+)
+def test_reference_is_bound_to_baseline_blob(
+    tmp_path: Path, scenario: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """只接受基线设计目录里的普通文件，候选替换不改变参考对象。"""
     from backend.core.use_cases.visual_scope_report import VisualScopeReport
 
     repo = init_git_repo(tmp_path / "repo")
     image = repo / "design/board.png"
     image.parent.mkdir()
-    image.write_bytes(b"" if scenario == "empty" else b"baseline")
+    original = b"\x89PNG\r\n\x00\xffbaseline"
+    image.write_bytes(b"" if scenario == "empty" else original)
     reference = {
         "escape": "design/../board.png",
         "pattern": "design/*.png",
@@ -94,15 +101,23 @@ def test_reference_is_bound_to_baseline_blob(tmp_path: Path, scenario: str) -> N
     image.write_bytes(b"replacement")
     run_git(repo, "add", ".")
     candidate = create_commit(repo, "candidate")
+    if scenario == "valid":
+        run_git(repo, "replace", blob, run_git(repo, "rev-parse", ":design/board.png").strip())
     evidence = repo / "evidence"
-    VisualScopeReport(baseline, candidate, "required", "frontend").write(
-        evidence, repo, SubprocessRunner()
-    )
+    runner = SubprocessRunner()
+    if scenario == "short":
+        monkeypatch.setattr(runner, "read_git_blob", lambda *_: original[:-1])
+    if scenario == "unsupported":
+        monkeypatch.delattr(SubprocessRunner, "read_git_blob")
+    if scenario == "oversize":
+        monkeypatch.setattr("backend.core.use_cases.visual_scope_report._MAX_REFERENCE_BYTES", 1)
+    VisualScopeReport(baseline, candidate, "required", "frontend").write(evidence, repo, runner)
     report = json.loads((evidence / "visual-review.json").read_text(encoding="utf-8"))
     assert report["read_receipts"] == []
     assert report["verdict"] == "INCONCLUSIVE"
     if scenario == "valid":
         assert report["states"][0]["reference_blob"] == blob
+        assert report["states"][0]["reference_digest"] == sha256(original).hexdigest()
     else:
         assert "manifest_error" in report
         assert "states" not in report
