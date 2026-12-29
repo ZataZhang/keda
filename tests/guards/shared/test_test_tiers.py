@@ -726,3 +726,46 @@ def test_ci_plan_cli_writes_mode_and_step_summary(
     assert fallback.mode == tiers.MODE_FULL
     assert "missing-ref" in tiers.selection_to_markdown(fallback)
     assert "未知影响" in tiers.selection_to_markdown(fallback)
+
+
+def test_dynamic_mapping_preserves_ast_and_unknown_fallback(ast_repo: Path) -> None:
+    """专项只补充既有依赖，删除、陌生文件和全局改动不能借此缩小范围。"""
+    origin = "src/pkgcore/base_unit.py"
+    resource = "src/forms/schema.json"
+    extra = "tests/other/test_outside.py"
+    mapping = "tests/ci-test-map.json"
+    _write_files(
+        ast_repo,
+        {
+            resource: "{}",
+            mapping: json.dumps([{"paths": [origin, resource], "tests": [extra]}]),
+        },
+    )
+    plan = tiers.classify_change_paths([origin], repo_root=ast_repo)
+    assert plan.mode == "incremental"
+    assert {extra, "tests/flow/test_mid_caller.py"} <= set(plan.test_paths)
+    assert tiers.classify_change_paths([resource], repo_root=ast_repo).test_paths == (extra,)
+    for unknown in ("uv.lock", mapping, "src/forms/new.json"):
+        assert tiers.classify_change_paths([resource, unknown], repo_root=ast_repo).mode == "full"
+    (ast_repo / resource).unlink()
+    assert tiers.classify_change_paths([resource], repo_root=ast_repo).mode == "full"
+    (ast_repo / extra).unlink()
+    assert tiers.classify_change_paths([origin], repo_root=ast_repo).mode == "full"
+    (ast_repo / mapping).write_text("{", encoding="utf-8")
+    assert tiers.classify_change_paths([origin], repo_root=ast_repo).mode == "full"
+
+
+def test_evidence_and_ignore_require_existing_guards(tmp_path: Path) -> None:
+    """仅根忽略规则和标准证据文件走守卫，缺失守卫或其他 JSON 回退全量。"""
+    evidence = "tasks/evidence/issue-20/evidence.json"
+    guard = "tests/guards/shared/test_check_prd_evidence.py"
+    _write_files(tmp_path, {evidence: "{}", ".gitignore": "dist/"})
+    for path in (evidence, ".gitignore"):
+        assert tiers.classify_change_paths([path], repo_root=tmp_path).mode == "full"
+    _write_files(tmp_path, {guard: "def test_evidence(): pass"})
+    for path in (evidence, ".gitignore"):
+        assert tiers.classify_change_paths([path], repo_root=tmp_path).test_paths == (guard,)
+    assert (
+        tiers.classify_change_paths(["tasks/evidence/x/config.json"], repo_root=tmp_path).mode
+        == "full"
+    )

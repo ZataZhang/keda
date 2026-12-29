@@ -742,11 +742,12 @@ class RepositoryIdentity:
 class DaemonConfig:
     """Daemon 长驻轮询层的仓库级开关（``.kedacode.toml`` 的 ``[agent_runner.daemon]``）。
 
-    只承载**按仓库判定**才对账正确、且确实被消费的两个键；轮询间隔等仍由 CLI 边界
+    只承载按仓库生效的设置；轮询间隔等仍由 CLI 边界
     按全局设置与 ``--interval`` 旗标解析（daemon 一次服务多仓，间隔无法按仓取值），
     因此这里刻意不镜像那些键，避免配置视图里出现没人消费的真值来源。
 
     Attributes:
+        recovery_mode: 中断接续模式，默认关闭。
         reconcile_stale_attempts: 崩溃对账主开关；``None`` 表示仓库未声明，沿用调用方
             传入的全局默认。``False`` 时 Phase -1 整轮空转，僵尸保持 ``agent/running``
             不被触碰（即本特性落地前的现状）。
@@ -766,6 +767,7 @@ class DaemonConfig:
     disk_resume_watermark_bytes: int = 15 * 1024**3
     presence_enabled: bool = False
     lease_ttl_seconds: int = 1200
+    recovery_mode: str = "off"
 
 
 @dataclass(frozen=True)

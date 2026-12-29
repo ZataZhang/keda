@@ -25,6 +25,7 @@ from backend.core.use_cases.agent_daemon_shutdown import (
     AgentDaemonShutdownInterrupt,
     _skip_issue_on_daemon_shutdown,
 )
+from backend.core.use_cases.agent_invocation_tracing import active_invocation_trace_context
 from backend.core.use_cases.agent_runner_blocked_claim import BlockedWorktreeClaimedError
 from backend.core.use_cases.agent_runner_claim_arbitration import ClaimArbitrationLost
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
@@ -89,7 +90,6 @@ from backend.core.use_cases.agent_runner_validation_gate import process_validati
 from backend.core.use_cases.agent_runner_workflow import (
     transition_issue_workflow_state,
 )
-from backend.core.use_cases.agent_invocation_tracing import active_invocation_trace_context
 from backend.core.use_cases.agent_runner_worktree_probe import (
     _has_existing_local_commit_ready_for_publish,
     _read_issue_worktree_head,
@@ -619,6 +619,13 @@ def run_issue_workflow(
             ):
                 output_view.update_status(issue.number, "deferred")
                 return 0
+        if (
+            issue_kind == "ready"
+            and "daemon" in run_trigger.lower()
+            and prd_activity_lease.defer_conflicting_claim()
+        ):
+            output_view.update_status(issue.number, "deferred")
+            return 0
         # Ready Issue 先完成 claim election，再取得 PRD 锁。并发的 daemon 与
         # 定向 run 只有赢家会持锁，落败者不会误报失败或释放赢家的锁。
         if claimed:

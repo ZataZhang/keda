@@ -167,3 +167,32 @@ def test_recovery_is_bound_to_capability_not_node_name():
         assert local_recovery_policy(evidence.model_copy(update=override)) is None
     for flag in ("writes_source", "writes_remote", "calls_model"):
         assert not declared.model_copy(update={flag: True}).allows_local_replay
+
+
+def test_unknown_comment_and_newer_pr_do_not_replay(tmp_path, monkeypatch):
+    """认领回执不明时并列展示同分支 PR 与本地差异，不激活送审或补发。"""
+    from backend.core.use_cases import issue_recovery
+
+    run = _run(state="needs_reconciliation", commit=None)
+    run.trigger_inputs = {"url": "https://github.com/sample/demo/issues/41"}
+    store = _Store(run, [_step(state="needs_reconciliation", node_id="claim")])
+    store.attempts = [
+        SimpleNamespace(
+            execution_id="exec-1",
+            error_summary="GitHub write outcome remains unknown after read-only reconciliation",
+        )
+    ]
+    monkeypatch.setattr(
+        issue_recovery, "_run_workspace", lambda *args, **kwargs: (tmp_path, "local", "checksum")
+    )
+    client = SimpleNamespace(
+        get_pull_request_context=lambda branch, **kwargs: SimpleNamespace(
+            number=291, branch=branch, head_sha="remote"
+        )
+    )
+    plan = build_recovery_plan(
+        store, "demo", 41, RecoveryPlanRuntime(tmp_path, FakeProcessRunner(), AppConfig(), client)
+    )
+    assert plan["action"] == "reconcile" and not plan["safe"]
+    assert plan["remote_commit"] == "remote" and plan["observed_commit"] == "local"
+    assert "回执未知" in plan["reason"] and "#291" in plan["reason"]
