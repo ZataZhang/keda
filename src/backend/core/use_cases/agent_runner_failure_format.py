@@ -290,6 +290,8 @@ def format_failure_comment(
     )
 
     lines = ["## Agent Runner Failed", ""]
+    if attempt_results:
+        lines.append(f"<!-- kc:failure v=1 type={attempt_results[-1].failure_type.value} -->")
 
     root_cause_summary = detect_usage_limit_root_cause(searchable_failure_text)
     if root_cause_summary is not None:

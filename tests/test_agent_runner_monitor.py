@@ -1164,6 +1164,6 @@ def test_failure_count_uses_exception_and_stops_at_new_claim():
     failure = "## Agent Runner Failed\n```text\nFailed after 6 attempts.\n```\n```text\nE   ValueError: Example 启动配置认证未配置。\nerror: recipe failed\n```"
     assert "认证未配置" in parse_latest_failure_summary([failure])
     assert parse_latest_failure_summary([failure, "## Agent Runner Claimed"]) is None
-    stale = '## Stale Attempt Reconciled\n<!-- kc:reconcile hash="afe75f30816e47a8" seq="12" -->\n| Disposition | mark-failed |\nThe remote claim lease expired and the recovery budget is exhausted.'
+    stale = '## Stale Attempt Reconciled\n<!-- kc:reconcile hash="afe75f30816e47a8" seq="12" -->\n| Disposition | mark-failed |\n| Staleness detected by | remote_lease_expired |'
     assert "租约过期" in parse_latest_failure_summary([failure, stale])
     assert parse_latest_failure_summary([failure, stale.replace("mark-failed", "requeue")]) is None

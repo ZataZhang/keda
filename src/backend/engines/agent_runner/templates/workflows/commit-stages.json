@@ -39,7 +39,9 @@
       "capability": "delivery.check",
       "max_activations": 1000,
       "parameters": {
-        "empty_prd_attempts": 1
+        "empty_prd_attempts": 1,
+        "no_progress_after": 2,
+        "stalled_after": 3
       }
     },
     {
@@ -64,6 +66,9 @@
       "name": "受控提交和分支检查",
       "kind": "tool",
       "capability": "delivery.commit",
+      "parameters": {
+        "stalled_after": 3
+      },
       "max_activations": 1000
     },
     {

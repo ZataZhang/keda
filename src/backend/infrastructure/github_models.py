@@ -14,8 +14,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-# ``LabelConfig`` 的唯一定义在 core；此处仅 re-export，避免手写副本漂移（曾缺 verifier_passed / prd_auto_merge）。
-from backend.core.shared.models.agent_runner import LabelConfig
+# 共用核心模型，保留原导入路径，避免平台和监督节点的字段漂移。
+from backend.core.shared.models.agent_runner import LabelConfig, PullRequestContext
 
 # GitHub rejects POST bodies above ~65,536 characters; stay well below it.
 _MAX_GITHUB_BODY_LENGTH = 60000
@@ -64,37 +64,6 @@ class PullRequestSummary:
     is_draft: bool
     merged: bool
     title: str
-
-
-@dataclass(frozen=True)
-class PullRequestContext:
-    """GitHub CLI 返回的 Pull Request 上下文。
-
-    Attributes:
-        pr_url: PR 页面地址。
-        branch: PR head 分支名。
-        head_sha: PR head 提交 SHA。
-        base_sha: PR base 提交 SHA。
-        mergeable: GitHub 当前报告的可合并状态；未知时为 ``None``。
-        checks_state: 汇总后的检查状态；尚无结果或无法确定时为 ``None``。
-        checks_summary: 未通过检查的人读摘要。
-        required_base_update: 当前提交经平台核实需要同步的目标分支。
-        number: PR 编号；上下文不完整时为 ``None``。
-        body: PR 正文。
-        is_draft: PR 是否仍处于 Draft 状态；未知时为 ``None``。
-    """
-
-    pr_url: str
-    branch: str
-    head_sha: str
-    base_sha: str
-    mergeable: bool | None = None
-    checks_state: str | None = None
-    checks_summary: tuple[str, ...] = ()
-    number: int | None = None
-    body: str = ""
-    is_draft: bool | None = None
-    required_base_update: str | None = None
 
 
 @dataclass(frozen=True)

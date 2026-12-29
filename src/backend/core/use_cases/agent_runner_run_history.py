@@ -626,21 +626,9 @@ def _stored_attempt_to_result(attempt_record: AttemptRecord) -> AttemptResult | 
         )
         return None
     failure_phase = attempt_record.failure_phase
-    if failure_phase is None:
-        if attempt_record.detail.startswith(
-            "Agent command failed before runner verification could start."
-        ):
-            failure_phase = "agent"
-        elif attempt_record.detail.startswith("PRD delivery check failed."):
-            failure_phase = "prd_delivery"
-        elif attempt_record.detail.startswith("Verification before staging failed."):
-            failure_phase = "verification"
-        elif attempt_record.detail.startswith(
-            "Verification after runner staged changes with git add -A failed."
-        ) or attempt_record.detail.startswith("The runner could not process the commit request."):
-            failure_phase = "commit"
-        elif attempt_record.detail == "Agent produced no git commits.":
-            failure_phase = "agent"
+    # 缺少阶段的历史记录仅补足类型本身可以确定的阶段。
+    if failure_phase is None and failure_type in (FailureType.AGENT_ERROR, FailureType.NO_COMMITS):
+        failure_phase = "agent"
     return AttemptResult(
         attempt_number=attempt_record.attempt_number,
         failure_type=failure_type,
