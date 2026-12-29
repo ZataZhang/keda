@@ -264,7 +264,12 @@ def test_verified_base_requirement_routes_to_rebase(target):
     assert nodes.evaluate_pr_supervision_once(**inputs).decision == "rebase"
 
 
-def test_base_requirement_needs_matching_check_and_behind_comparison(monkeypatch):
+@pytest.mark.parametrize(
+    ("base_ref", "encoded"), [("main", "main"), ("release/next", "release%2Fnext")]
+)
+def test_base_requirement_needs_matching_check_and_behind_comparison(
+    monkeypatch, base_ref, encoded
+):
     from backend.infrastructure import github_pr_ops as ops
 
     check = dict(
@@ -276,14 +281,17 @@ def test_base_requirement_needs_matching_check_and_behind_comparison(monkeypatch
     )
     note = dict(
         annotation_level="failure",
-        message="Update the PR branch with the latest main and rerun CI.",
+        message=f"Update the PR branch with the latest {base_ref} and rerun CI.",
     )
     read = Mock(
         side_effect=[[note], {"status": "diverged"}, [note], {"status": "ahead"}, RuntimeError()]
     )
     monkeypatch.setattr(ops, "_request_rest_json", read)
-    args = (Mock(), [check], "a", {"ref": "main", "sha": "b"})
-    assert ops._required_base_update(*args) == "main"
+    client = Mock()
+    client._get_owner_repo.return_value = "example/repo"
+    args = (client, [check], "a", {"ref": base_ref, "sha": "stale"})
+    assert ops._required_base_update(*args) == base_ref
+    read.assert_called_with(client, f"repos/example/repo/compare/{encoded}...a")
     assert ops._required_base_update(*args) is None
     assert ops._required_base_update(*args) is None
     check["head_sha"] = "other"
