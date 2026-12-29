@@ -83,6 +83,7 @@ def build_supervisor_result_comment(
     mergeable: bool | None = None,
     issue_comments_count: int | None = None,
     pr_comments_count: int | None = None,
+    pr_number: int | None = None,
 ) -> str:
     """构造一次 post-PR supervisor 决策的 Issue 评论。
 
@@ -99,6 +100,7 @@ def build_supervisor_result_comment(
         mergeable: GitHub 对 PR 可合并性的判断。
         issue_comments_count: Issue 评论游标。
         pr_comments_count: PR 评论游标。
+        pr_number: 等待确认时绑定的原 PR 编号。
 
     Returns:
         带有机器可读事件 marker 和人类可读摘要的评论正文。
@@ -113,6 +115,7 @@ def build_supervisor_result_comment(
         mergeable=mergeable,
         issue_comments_count=issue_comments_count,
         pr_comments_count=pr_comments_count,
+        pr_number=pr_number,
     )
     high = findings_counts.get("high", 0)
     medium = findings_counts.get("medium", 0)

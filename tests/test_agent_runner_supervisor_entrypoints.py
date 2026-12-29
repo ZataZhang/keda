@@ -18,13 +18,13 @@ from backend.core.shared.models.agent_runner import (
     SupervisorActionResult,
 )
 from backend.core.use_cases import (
-    workflow_rework,
-    pr_supervisor as pr_supervisor_module,
     agent_runner_orchestrate,
     agent_runner_publication,
     agent_runner_supervisor,
     pr_supervision_nodes,
+    workflow_rework,
 )
+from backend.core.use_cases import pr_supervisor as pr_supervisor_module
 from backend.core.use_cases.agent_runner_events import format_event_marker
 from backend.core.use_cases.pr_supervisor import run_post_pr_supervisor_cycle
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
@@ -186,6 +186,7 @@ def test_running_rework_defers_supervisor_without_full_pr_context(
 ) -> None:
     """A completed rebase must wait for readable PR state before supervision."""
     github_client = FakeGitHubClient()
+    github_client._open_prs["issue-1"] = "https://github.com/example/repo/pull/7"
     config = AppConfig()
 
     with (
@@ -222,11 +223,12 @@ def test_running_rework_defers_supervisor_without_full_pr_context(
     )
 
 
-def test_running_rework_without_supervisor_does_not_require_pr_context(
+def test_running_rework_without_supervisor_blocks_unconfirmed_rebase(
     tmp_path: Path,
 ) -> None:
-    """Disabling supervisor should preserve the direct transition to review."""
+    """监督停用时无法自动回读，不把未知的变基提交交付审阅。"""
     github_client = FakeGitHubClient()
+    github_client._open_prs["issue-1"] = "https://github.com/example/repo/pull/7"
     config = AppConfig(post_pr_supervisor=PostPrSupervisorConfig(enabled=False))
 
     with (
@@ -254,9 +256,9 @@ def test_running_rework_without_supervisor_does_not_require_pr_context(
             marker=_make_rework_marker(),
         )
 
-    assert not any(call["method"] == "get_pull_request_context" for call in github_client.calls)
+    assert any(call["method"] == "get_pull_request_context" for call in github_client.calls)
     assert any(
-        call["method"] == "edit_issue_labels" and config.labels.review in call["add"]
+        call["method"] == "edit_issue_labels" and config.labels.blocked in call["add"]
         for call in github_client.calls
     )
 
@@ -266,6 +268,7 @@ def test_supervisor_owned_rework_stays_supervising_and_skips_inline_rereview(
 ) -> None:
     """Supervisor 返工保持 supervising，并把后续评审留给下一轮。"""
     github_client = FakeGitHubClient()
+    github_client._open_prs["issue-1"] = "https://github.com/example/repo/pull/7"
     config = AppConfig()
 
     with (
@@ -305,7 +308,7 @@ def test_supervisor_owned_rework_stays_supervising_and_skips_inline_rereview(
 
     assert arbitrate.call_args.kwargs["target_label"] == config.labels.supervising
     run_supervisor.assert_not_called()
-    assert not any(call["method"] == "get_pull_request_context" for call in github_client.calls)
+    assert any(call["method"] == "get_pull_request_context" for call in github_client.calls)
     assert not any(
         call["method"] == "edit_issue_labels" and config.labels.running in call["add"]
         for call in github_client.calls
@@ -367,7 +370,10 @@ def test_supervisor_loop_defers_after_rework_when_pr_context_refresh_fails(
         call["body"] for call in github_client.calls if call["method"] == "comment_issue"
     ]
     assert any("phase=post_pr_rework_requested" in body for body in comment_bodies)
-    assert any("phase=rebase_repair_complete" in body for body in comment_bodies)
+    # 未读到变基后的 PR 时仅等待，不能提前记录已解决冲突。
+    assert any("phase=rebase_repair_complete" in body for body in comment_bodies) == (
+        action == "repair_pr_branch"
+    )
     assert not any(
         call["method"] == "edit_issue_labels" and "agent/running" in call["add"]
         for call in github_client.calls

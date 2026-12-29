@@ -1441,7 +1441,7 @@ CI 容器镜像预装浏览器运行时是后续工作；首版只保证本地 r
 
 设置 `recovery_mode = "observe"` 可只观察、不派发。观察模式只读取本仓最近 100 条本地运行记录，跳过本机在途和工作流调度中的任务，按 Issue 复核最新状态。日志中的 `action` 是诊断建议，`dispatched=false` 表示未执行。单条恢复计划读取失败时只记录仓库、任务号、异常类型和未派发状态，继续核对其余任务。观察不核实远端权限，不消耗重试预算。
 
-在 `safe` 模式下，守护进程只复查内置交付中断的本地证据。检查上游、认领、工作树、草稿、执行期限和剩余额度，取得仓库并发槽后在锁内再次核对。未就绪、人工接管、无法计算预算或缺少清单时跳过。每次原始交付仅有一次自动本地复查额度，开始前持久化，失败、进程重启或换提交均不重置。该额度不增加实现或模型重试次数。复查不会调用模型、写入 GitHub、入队或代替独立验收。日志中 `allowance_exhausted` 表示本次交付已用过自动复查额度。
+在 `safe` 模式下，除上述已解除冲突的监督接续外，守护进程还复查内置交付中断的本地证据。检查上游、认领、工作树、草稿、执行期限和剩余额度，取得仓库并发槽后在锁内再次核对。未就绪、人工接管、无法计算预算或缺少清单时跳过。每次原始交付仅有一次自动本地复查额度，开始前持久化，失败、进程重启或换提交均不重置。该额度不增加实现或模型重试次数。复查不会调用模型、写入 GitHub、入队或代替独立验收。日志中 `allowance_exhausted` 表示本次交付已用过自动复查额度。
 
 例如，人工接管、无权读取认领或草稿变更都会阻止自动复查。上游就绪且材料补齐后，成功时记录 `result=checked model_calls=0`。
 
@@ -2356,6 +2356,14 @@ max_diff_chars = 6000
 prompt 结构变为：`Changed files (N)` 清单 → `--- Key files (full diff) ---` → `--- Other files (truncated to N chars) ---`。`key_paths` 为空时退化为原来的整体截断。若配置的路径前缀一个文件都没命中，日志会打 WARNING 提示前缀写错。
 
 Supervisor 还能跨 cycle 记住未解决的 findings：LLM 可以在 JSON 决策里附带 `findings[]`（每项含 `title`，以及可选的 `severity` / `file` / `line` / `description` / `status`）。kc 把它们合并进 `<worktree>/.kedacode/state/issue-<N>/findings.json`（已被 `.kedacode/` gitignore 排除），下一个 cycle 的 prompt 会带上 `Previous unresolved findings from cycles X..Y:` 段。已在后续 cycle 修好的 finding 用 `status: "resolved"` 上报即可出列。用 `previous_findings_injection_enabled = false` 关闭注入。
+
+#### 冲突优先与分支同步
+
+如果平台确认 PR 存在合并冲突，即使 CI 失败或尚未启动，先处理基线。仅落后于目标分支不会自动触发变基。监督动作 `resolve_conflict` 和 `rebase_pr_branch` 共用变基执行器。Keda 负责获取基线、继续变基、本地验证及按原远端提交保护推送。普通修复 Agent 不得自行合入主干。推送后核对原 PR、分支、新提交和可合并性，平台尚未计算完成时只复查，换提交后不沿用旧结论。
+
+在 `[agent_runner.post_pr_supervisor]` 下，`max_rebase_rounds` 默认 2，限制单个 Issue 的变基轮次。`max_repair_attempts` 默认 2，限制普通修复轮次，并保留变基过程中对单个重放提交的尝试上限。历史请求仍按原标记计数。每个类别同一提交至多发起一次请求。读取平台状态不消耗新轮次。变基仍冲突或无进展时停止重复执行。
+
+启用监督且 `recovery_mode = "safe"` 时，若最近的内置冲突修复因次数耗尽或变基后仍冲突而阻塞，守护进程检查原 PR 是否出现可合并的新提交。必须有可信阻塞记录、同一分支、归属明确且干净的本机工作树，提交与远端一致，并且无人接管。锁内再次核对后仅启动新提交的监督，不清空历史预算。关闭、接管、未知状态或不同 PR 均不触发。旧运行保留原结论。
 
 #### PR 后修复的审-修分工（`post_pr_supervisor.repair_agent`）
 

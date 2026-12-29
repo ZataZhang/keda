@@ -112,12 +112,23 @@ def _supervision_budget(
     """按持久 repair 节点次数计算监督额度；无配置时不猜测。"""
     if runtime is None:
         return "unknown"
-    maximum = max(0, runtime.config.post_pr_supervisor.max_repair_attempts)
+    from backend.core.use_cases.backlog_ci_delivery import (
+        REBASE_ACTIONS,
+        count_ci_repair_rounds,
+        count_rebase_rounds,
+    )
+
+    repairs = [step for step in executions if step.node_id in {"repair", "repair_pr"}]
+    syncing = bool(
+        repairs and getattr(repairs[-1], "inputs", {}).get("repair_action") in REBASE_ACTIONS
+    )
+    policy = runtime.config.post_pr_supervisor
+    maximum = max(0, policy.max_rebase_rounds if syncing else policy.max_repair_attempts)
     attempted_execution_ids = {attempt.execution_id for attempt in store.list_attempts(run.run_id)}
     used_execution_ids = {
         step.execution_id
-        for step in executions
-        if step.node_id == "repair"
+        for step in repairs
+        if (getattr(step, "inputs", {}).get("repair_action") in REBASE_ACTIONS) == syncing
         and (
             step.state in {"running", "needs_reconciliation", "succeeded", "failed"}
             or step.execution_id in attempted_execution_ids
@@ -125,8 +136,6 @@ def _supervision_budget(
     }
     used = len(used_execution_ids)
     if runtime.client and run.trigger_inputs.get("external_id") and used < maximum:
-        from backend.core.use_cases.backlog_ci_delivery import count_ci_repair_rounds
-
         try:
             comments = runtime.client.list_issue_comments(
                 int(run.trigger_inputs["issue_number"]), require_success=True
@@ -134,7 +143,9 @@ def _supervision_budget(
         except (KeyError, TypeError, ValueError, RuntimeError, OSError):
             return "unknown"
         # 同一轮修复同时出现在监督子图和远端事件中，不能重复扣减。
-        used = max(used, count_ci_repair_rounds(comments))
+        used = max(
+            used, count_rebase_rounds(comments) if syncing else count_ci_repair_rounds(comments)
+        )
     return {"used": used, "limit": maximum, "remaining": max(0, maximum - used)}
 
 
@@ -550,10 +561,9 @@ def failed_supervision_step(run: WorkflowRun) -> WorkflowNodeExecution | None:
     if not run.is_supervision_child and run.selection_source != "publication_recovery":
         return None
     store = factory.create_workflow_run_store()
-    if (
-        run.state == WorkflowRunState.NEEDS_RECONCILIATION
-        and run.selection_source == "publication_recovery"
-    ):
+    if run.state == WorkflowRunState.NEEDS_RECONCILIATION:
+        from backend.core.use_cases.backlog_ci_delivery import REBASE_ACTIONS
+
         unresolved = [
             step
             for step in store.list_executions(run.run_id)
@@ -564,6 +574,7 @@ def failed_supervision_step(run: WorkflowRun) -> WorkflowNodeExecution | None:
         step = unresolved[0]
         if (
             step.state == "needs_reconciliation"
+            and (not run.is_supervision_child or step.inputs.get("repair_action") in REBASE_ACTIONS)
             and (step.checkpoint or {}).get("reconciliation_reason") == ORPHANED_SUPERVISION
             and any(
                 node.id == step.node_id and node.capability == "runner.repair_pr"
@@ -696,6 +707,34 @@ class IssueRecovery:
             raise RuntimeError("任务已移交或监督状态已变化，停止恢复。")
         branch = resolve_issue_branch(self.context.repo_path, fresh, worktree_path=path)
         pr = self.client.get_pull_request_context(branch, require_success=True)
+        from backend.core.use_cases.agent_runner_events import parse_latest_pending_rework_marker
+        from backend.core.use_cases.backlog_ci_delivery import REBASE_ACTIONS
+        from backend.core.use_cases.issue_workspace import has_issue_workspace_binding
+        from backend.core.use_cases.pr_supervisor import matches_interrupted_rebase
+
+        interrupted = False
+        if pr and run.state == "needs_reconciliation" and pr.head_sha == run.current_commit:
+            step = failed_supervision_step(run)
+            if (
+                step
+                and step.inputs.get("repair_action") in REBASE_ACTIONS
+                and has_issue_workspace_binding(path, fresh, branch)
+                and matches_interrupted_rebase(path, self.runner, branch, pr.head_sha)
+            ):
+                marker = parse_latest_pending_rework_marker(
+                    [
+                        body
+                        for _, body in self.client.list_issue_comment_entries(
+                            issue.number, trusted_only=True, require_success=True
+                        )
+                    ]
+                )
+                interrupted = bool(
+                    marker
+                    and marker.action in REBASE_ACTIONS
+                    and marker.head_sha == pr.head_sha
+                    and marker.pr_branch == branch
+                )
         if (
             not pr
             or not pr.head_sha
@@ -704,9 +743,14 @@ class IssueRecovery:
             or pr.branch != branch
             or branch != run.trigger_inputs.get("pr_branch")
             or pr.head_sha != run.current_commit
-            or get_current_branch(path, self.runner) != branch
-            or get_head_sha(path, self.runner) != pr.head_sha
-            or has_changes(path, self.runner)
+            or (
+                not interrupted
+                and (
+                    get_current_branch(path, self.runner) != branch
+                    or get_head_sha(path, self.runner) != pr.head_sha
+                    or has_changes(path, self.runner)
+                )
+            )
         ):
             raise RuntimeError("原 PR、分支或提交已变化，或工作树有未提交修改，请先核对。")
         return pr
@@ -746,11 +790,13 @@ class IssueRecovery:
         root = run
         steps = [step]
         if run.is_supervision_child:
+            from backend.core.use_cases.delivery_continuation import ORPHANED_DELIVERY
+
             parent = store.get_run(str(run.trigger_inputs["parent_run_id"]))
             if (
                 not parent
                 or parent.workflow_id != "delivery"
-                or parent.state != "failed"
+                or parent.state != step.state
                 or parent.issue_number != issue.number
                 or parent.repository_id != run.repository_id
                 or parent.selection_source != "builtin_default"
@@ -760,7 +806,11 @@ class IssueRecovery:
                 entry
                 for entry in store.list_executions(parent.run_id)
                 if entry.node_id == "supervise"
-                and entry.state == "failed"
+                and entry.state == step.state
+                and (
+                    entry.state == "failed"
+                    or (entry.checkpoint or {}).get("reconciliation_reason") == ORPHANED_DELIVERY
+                )
                 and entry.inputs.get("supervision_run_id") == run.run_id
             ]
             if len(entries) != 1:

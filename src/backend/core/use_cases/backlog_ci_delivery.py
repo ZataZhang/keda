@@ -36,6 +36,18 @@ if TYPE_CHECKING:
 
 _REWORK_PHASE = "post_pr_rework_requested"
 _REPAIR_ACTION = "repair_pr_branch"
+REBASE_ACTIONS = frozenset({"resolve_conflict", "rebase_pr_branch"})
+
+
+def count_rebase_rounds(comments: list[str]) -> int:
+    """同一提交上的冲突处理和基线同步共用一个持久轮次。"""
+    return len(
+        {
+            marker.head_sha
+            for marker in iter_event_markers(comments)
+            if marker.phase == _REWORK_PHASE and marker.action in REBASE_ACTIONS
+        }
+    )
 
 
 class BacklogCiPolicyError(ValueError):
@@ -56,11 +68,15 @@ def count_ci_repair_rounds(comments: list[str]) -> int:
     )
 
 
-def _has_repair_request_for_head(comments: list[str], head_sha: str) -> bool:
+def _has_repair_request_for_head(
+    comments: list[str], head_sha: str, action: str = _REPAIR_ACTION
+) -> bool:
     """判断同一 head 是否已有修复意图，供手动与自动入口共同幂等。"""
     return any(
         marker.phase == _REWORK_PHASE
-        and marker.action == _REPAIR_ACTION
+        and (
+            marker.action in REBASE_ACTIONS if action in REBASE_ACTIONS else marker.action == action
+        )
         and marker.head_sha == head_sha
         for marker in iter_event_markers(comments)
     )
@@ -160,8 +176,8 @@ def request_manual_ci_repair(
     Returns:
         ``(requested, detail)``：``requested=False`` 表示幂等跳过或被拒绝。
     """
-    from backend.core.use_cases.pr_supervisor_messages import build_rework_intent_comment
     from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
+    from backend.core.use_cases.pr_supervisor_messages import build_rework_intent_comment
 
     comments = github_client.list_issue_comments(issue.number)
     if _has_repair_request_for_head(comments, pr_context.head_sha):
@@ -194,24 +210,24 @@ def enqueue_approved_auto_repair(
     config: AppConfig,
     github_client: IGitHubClient,
     pr_branch: str,
+    action: str = _REPAIR_ACTION,
     execution_owner: Literal["runner", "supervisor"] = "runner",
 ) -> tuple[bool, str]:
     """写入修复意图并切到对应执行阶段。
 
-    幂等键与手动修复一致：同一 head SHA 的 ``post_pr_rework_requested`` +
-    ``repair_pr_branch`` marker 已存在时零新增副作用（daemon 重入、页面重试
+    同一 head SHA 的同类返工 marker 已存在时零新增副作用（daemon 重入、页面重试
     或崩溃恢复都不会重复修复同一轮）。
     """
-    from backend.core.use_cases.pr_supervisor_messages import build_rework_intent_comment
     from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
+    from backend.core.use_cases.pr_supervisor_messages import build_rework_intent_comment
 
-    comments = github_client.list_issue_comments(issue.number)
-    if _has_repair_request_for_head(comments, pr_context.head_sha):
+    comments = github_client.list_issue_comments(issue.number, require_success=True)
+    if _has_repair_request_for_head(comments, pr_context.head_sha, action):
         return False, "同一 head 的修复请求已存在；跳过重复排队。"
     github_client.comment_issue(
         issue.number,
         build_rework_intent_comment(
-            action=_REPAIR_ACTION,
+            action=action,
             pr_branch=pr_branch,
             head_sha=pr_context.head_sha,
             execution_owner=execution_owner,
