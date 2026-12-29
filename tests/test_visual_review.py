@@ -258,8 +258,11 @@ def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None, 
 
 
 @pytest.mark.parametrize("raises_error", [True, False])
-def test_unexpected_reviewer_error_is_reported_as_incident(raises_error: bool) -> None:
-    """适配器抛出异常或返回空结果时，必选审查都应阻止交付。"""
+@pytest.mark.parametrize(("mode", "blocks"), [("required", True), ("report", False)])
+def test_unexpected_reviewer_error_is_reported_as_incident(
+    raises_error: bool, mode: str, blocks: bool
+) -> None:
+    """适配器抛出异常或返回空结果时，仅必选审查阻止交付，两种模式都不应触发代码返工。"""
     from hashlib import sha256
     from unittest.mock import Mock
 
@@ -276,14 +279,14 @@ def test_unexpected_reviewer_error_is_reported_as_incident(raises_error: bool) -
     if raises_error:
         reviewer.side_effect = RuntimeError("adapter protocol failed")
     decision = run_visual_review(
-        "required",
+        mode,
         VisualBatch(frozenset({key}), (VisualInput(key, actual, reference),)),
         1,
         reviewer,
     )
 
     assert reviewer.call_count == 1
-    assert decision == VisualDecision("REVIEW_INCIDENT", True, False)
+    assert decision == VisualDecision("REVIEW_INCIDENT", blocks, False)
 
 
 @pytest.mark.parametrize(

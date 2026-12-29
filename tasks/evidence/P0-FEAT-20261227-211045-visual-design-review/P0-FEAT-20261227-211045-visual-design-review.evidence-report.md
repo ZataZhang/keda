@@ -28,3 +28,7 @@
 执行侧验收项全部开放，banner 维持 `⏸️ 验证阻塞`。最新 manifest 重放为 0/4 passed、4/4 failed，错误在外部 GitHub Issue #1 HTTP 410。该 §7.6 必选入口依赖已删除的托管 Issue，且仓库 testing standard 要求必选 RV 自包含；需要调整成隔离、跨机器可复现的 Issue 输入/传输和真实浏览器 fixture。另一个独立的未知条件是获准 reviewer 是否可提供可信的图像输入/读取回执；源码目前只传证据路径、允许模型自述，不能据此实现 required PASS。
 
 当前已验证交付物：纯判定内核定向 pytest 7 passed；`just test` 95 passed；`uv run mkdocs build --strict` 退出 0；PRD structure check 退出 0；`git diff --check` 退出 0。它们均不替代视觉产品负控、真实浏览器路径、修复后同状态复验或独立 verifier。下一责任人为 PRD/fixture 维护者提供自包含真实入口，视觉能力契约负责人明确可验证图像回执或 required fail-closed 协议；随后实现调用链并执行每项先负控再正例。需求方 §1/§2 和 Human-Confirmed 仍待人处理。
+
+## 2026-12-29 中断后复核
+
+在 1a45e089 上核对中断工作树后，确认新版已保留适配器异常处理及无效返回保护。补测 report 与 required 两种模式，异常或空返回均记录 REVIEW_INCIDENT，仅 required 拦截，两者均不触发代码返工。视觉审查与最终验证专项 98 项通过，just test 179 项通过。尚未取得独立审查读取真实页面截图的回执，原产品验收仍保持阻塞。
