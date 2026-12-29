@@ -256,3 +256,44 @@ def test_real_rebase_preserves_concurrent_remote(tmp_path, monkeypatch, raced):
     assert git("ls-remote", "origin", "refs/heads/issue-42").split()[0] == (
         base if raced else git("rev-parse", "HEAD")
     )
+
+
+def test_verified_base_requirement_routes_to_rebase(target):
+    _, pr, inputs = target
+    inputs["pr_context"] = replace(pr, mergeable=True, required_base_update="main")
+    assert nodes.evaluate_pr_supervision_once(**inputs).decision == "rebase"
+
+
+@pytest.mark.parametrize(
+    ("base_ref", "encoded"), [("main", "main"), ("release/next", "release%2Fnext")]
+)
+def test_base_requirement_needs_matching_check_and_behind_comparison(
+    monkeypatch, base_ref, encoded
+):
+    from backend.infrastructure import github_pr_ops as ops
+
+    check = dict(
+        head_sha="a",
+        conclusion="failure",
+        app={"slug": "github-actions"},
+        id=45,
+        output={"annotations_count": 1},
+    )
+    note = dict(
+        annotation_level="failure",
+        message=f"Update the PR branch with the latest {base_ref} and rerun CI.",
+    )
+    read = Mock(
+        side_effect=[[note], {"status": "diverged"}, [note], {"status": "ahead"}, RuntimeError()]
+    )
+    monkeypatch.setattr(ops, "_request_rest_json", read)
+    client = Mock()
+    client._get_owner_repo.return_value = "example/repo"
+    args = (client, [check], "a", {"ref": base_ref, "sha": "stale"})
+    assert ops._required_base_update(*args) == base_ref
+    read.assert_called_with(client, f"repos/example/repo/compare/{encoded}...a")
+    assert ops._required_base_update(*args) is None
+    assert ops._required_base_update(*args) is None
+    check["head_sha"] = "other"
+    assert ops._required_base_update(*args) is None
+    assert read.call_count == 5

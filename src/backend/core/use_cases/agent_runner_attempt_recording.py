@@ -195,7 +195,11 @@ def _record_human_action_required(
     context.attempt_phases.mark_failure_phase(failure_phase)
     _record_attempt(
         context,
-        failure_type=FailureType.HUMAN_ACTION_REQUIRED,
+        failure_type=(
+            FailureType.ENVIRONMENT_BLOCKED
+            if directive.block_type == "environment_blocked"
+            else FailureType.HUMAN_ACTION_REQUIRED
+        ),
         detail=f"Human action required ({directive.block_type}): {directive.summary}",
     )
     raise HumanActionRequiredError(
