@@ -102,6 +102,7 @@ GitHub 只读查询的瞬时超时保留原错误原因，并沿同一 `executio
 | `implement.recovery_instructions` | 每次实现返工的通用指令 |
 | `implement.recovery_policy` 中的 `implementation`、`baseline`、`prd_delivery`、`evidence`、`verification` | 分别针对实现未核实、认领基线缺失、PRD 收尾、验收证据、仓库验证。未识别的失败沿用验证指引 |
 | `prd_context`、`stalled` | 同属 `recovery_policy`，分别补充原始责任核对和连续停滞时的提示 |
+| `diagnose_after` | 相同 PRD 失败和工作树连续出现指定次数后提前诊断，默认 3。设置为 `null` 关闭提前诊断，旧定义缺少该字段时沿用原流程 |
 | `fresh_session_after` | 正整数。相同 PRD 错误和工作树连续出现指定次数后，在下一次返工换会话，默认 2 |
 | `max_repairs`、`max_interruptions` | 非负整数或 `null`。两项独立计数，分别取节点值与仓库 `max_recovery_attempts` 的较小值。`null` 继承仓库设置，0 关闭对应的常规返工或中断接续。耗尽后的独立诊断仍按原规则处理 |
 | `prd.implementation_instructions` | 只读核实的判断指引。只读权限、回复解析、交付文件核对与归档门禁仍由程序执行 |
@@ -109,6 +110,28 @@ GitHub 只读查询的瞬时超时保留原错误原因，并沿同一 `executio
 文件必须是普通 UTF-8 JSON 文件，最多 128 KiB。覆盖目录和文件不接受符号链接。指令不能为空，每项最多 8000 个字符。未知字段、非法值和更改能力或连线的配置会被拒绝。指令随定义保存且可在 Console 查看，请勿写入凭据。
 
 新任务读取生效参数，当前提交图按冻结版本运行。进程中断后，接续仍需核对原始定义和执行现场。如果调整参数或升级使提交图正文发生变化，旧运行会暂停核对，不能直接套用新定义。建议在没有待接续任务时调整。需要新增 Agent、命令或人工确认节点时，使用下文的 `kc workflow node insert`，它们不会获得内置提交节点的私有权限。
+
+### 诊断节点的恢复预算 {#diagnosis-policy}
+
+在 `~/.kedacode/workflow-overrides/diagnosis.json` 覆盖本机的诊断预算，文件约束与提交图相同。下例为随包默认值。
+
+```json
+{
+  "diagnose": {
+    "policy": {
+      "max_rounds": 3,
+      "stalled_after": 2,
+      "allow_switch": true,
+      "wait_seconds": 30
+    }
+  }
+}
+```
+
+- `max_rounds` 限制同一交付链调用诊断的轮数，`stalled_after` 限制追加后连续未证实进展的轮数，均为 1 至 20 的整数。每轮最多授权一次追加，追加执行没有内部返工额度。
+- `allow_switch` 只控制诊断提出的换人，仍须有已配置的候选执行器。明确的执行器故障按照原有回退规则处理。
+- `wait_seconds` 为 0 到 300 的整数，0 禁止等待。等待属于当前任务，仍占用执行位。
+- 可覆盖 `diagnose.instructions`。本机参数不能新增命令、授权发布或改写连线。首次诊断后冻结本链策略。节点记录轮次、剩余额度、类别、目标和进展，原始日志不会写入节点输出。
 
 ## 在 Console 查流程与回放
 

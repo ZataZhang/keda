@@ -1,4 +1,4 @@
-"""交付恢复耗尽后的只读诊断与有界恢复决策。"""
+"""交付失败的只读诊断、工作流路由与有界恢复。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, NoReturn
 
+from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
+from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
+from backend.core.shared.models.commit_recovery import DiagnosisPolicy
+from backend.core.use_cases.delivery_node_record import record_delivery_outputs
 from backend.core.shared.models.agent_runner import AgentCommitResult, AttemptResult, FailureType
 from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.agent_invocation import resolve_profile_spec
@@ -34,7 +38,22 @@ if TYPE_CHECKING:
     from backend.core.use_cases.run_agent_execution_loop import AgentExecutionRequest
 
 _logger = logging.getLogger(__name__)
-RECOVERY_ACTIONS = ("continue", "switch", "human", "uncertain")
+RECOVERY_ACTIONS = ("continue", "switch", "human", "uncertain", "wait")
+_FAILURE_TYPES = (
+    "implementation_gap",
+    "check_failure",
+    "evidence_gap",
+    "executor",
+    "environment",
+    "requirement",
+    "unknown",
+)
+_TARGETS = {
+    "implement": "implementation",
+    "check": "verification",
+    "prd": "prd_delivery",
+    "evidence": "evidence",
+}
 RECOVERY_FIELDS = ("action", "reason", "evidence", "next_action")
 
 
@@ -70,7 +89,9 @@ class RecoveryHandoff:
                 for attempt in attempts[-8:]
             )[-24000:]
         )
-        if decision and decision.render() not in summary:
+        if decision and decision.target_node and focus != "baseline":
+            focus = _TARGETS[decision.target_node]
+        if decision and not (attempts and attempts[-1].detail.startswith(decision.render())):
             summary += "\n" + decision.render()
         if isinstance(gate, PrdImplementationError) and gate.hint:
             summary += "\n" + gate.hint
@@ -103,10 +124,15 @@ class RecoveryDecision:
     evidence: str
     next_action: str
     session_strategy: str = "fresh"
+    failure_type: str | None = None
+    target_node: str | None = None
+    has_progress: bool | None = None
 
     def render(self) -> str:
         """输出用于日志、尝试历史和下一执行器交接的说明。"""
         strategy = f" session_strategy={self.session_strategy}" if self.action == "continue" else ""
+        if self.failure_type:
+            strategy += f" failure_type={self.failure_type} target={self.target_node} progress={self.has_progress}"
         if self.reason.startswith("首要缺口"):
             return (
                 f"{self.reason}\n下一步：{self.next_action}\n{self.evidence}\n"
@@ -163,10 +189,27 @@ def _to_valid_recovery_decision(payload: object) -> RecoveryDecision | None:
     action, reason, evidence, next_action = (value.strip()[:4000] for value in fields)
     if action not in RECOVERY_ACTIONS:
         return None
+    if "recoverable" in payload and payload["recoverable"] is not (
+        action in {"continue", "switch", "wait"}
+    ):
+        return None
     strategy = payload.get("session_strategy", "fresh") if action == "continue" else "fresh"
     if strategy not in ("resume", "fresh"):
         return None
-    return RecoveryDecision(action, reason, evidence, next_action, session_strategy=strategy)
+    kind = payload.get("failure_type")
+    target = payload.get("target_node")
+    progress = payload.get("has_progress")
+    if action == "wait" or any(
+        key in payload for key in ("failure_type", "target_node", "has_progress")
+    ):
+        if (
+            kind not in _FAILURE_TYPES
+            or not isinstance(target, str)
+            or target not in _TARGETS
+            or not isinstance(progress, bool)
+        ):
+            return None
+    return RecoveryDecision(action, reason, evidence, next_action, strategy, kind, target, progress)
 
 
 def _extract_last_recovery_decision(response_text: str) -> RecoveryDecision | None:
@@ -238,16 +281,80 @@ def diagnose_delivery_recovery(
     """
     from backend.core.use_cases.workflow_bound_steps import run_bound_steps
 
+    chain = request.diagnosis_chain or DiagnosisChain()
+    request = replace(request, diagnosis_chain=chain)
     decision: RecoveryDecision | None = None
+    routed = False
 
-    def diagnose(*, instructions: str) -> str:
+    def diagnose(*, instructions: str, policy: dict[str, object]) -> str:
         nonlocal decision
+        chain.policy = DiagnosisPolicy.model_validate(policy)
+        if chain.used >= chain.policy.max_rounds:
+            raise ValueError("本次交付的诊断次数已耗尽。")
+        latest = failure.attempt_results[-1] if failure.attempt_results else None
+        phase = (latest.failure_phase or latest.failure_type.value) if latest else "unknown"
+        chain.observe(request, phase)
+        chain.used += 1
+        assert_active_runner_claim_owned()
         decision = _run_readonly_diagnosis(request, failure, instructions)
+        assert_active_runner_claim_owned()
+        if chain.used > 1:
+            chain.stalled = 0 if chain.changed and decision.has_progress else chain.stalled + 1
+        stop = None
+        if decision.action == "wait" and decision.failure_type != "environment":
+            stop = "未确认临时环境故障，不执行等待。"
+        elif decision.action == "switch" and not chain.policy.allow_switch:
+            stop = "当前节点未授权更换执行器。"
+        elif decision.action == "wait" and not chain.policy.wait_seconds:
+            stop = "当前节点未授权等待重试。"
+        elif (
+            decision.action in ("continue", "wait") and chain.stalled >= chain.policy.stalled_after
+        ):
+            stop = "连续尝试未证实新进展，停止自动恢复。"
+        if stop:
+            decision = replace(decision, action="uncertain", reason=stop + decision.reason)
+        record_delivery_outputs(
+            failure_phase=phase,
+            recoverable=decision.action in routes,
+            failure_type=decision.failure_type,
+            target_node=decision.target_node,
+            has_progress=decision.has_progress,
+            changed=chain.changed,
+            diagnosis_round=chain.used,
+            remaining_rounds=chain.policy.max_rounds - chain.used,
+            stalled=chain.stalled,
+            session_strategy=decision.session_strategy,
+        )
         return decision.action
 
-    run_bound_steps("diagnosis", {"diagnose": diagnose}, request=request)
+    def route(expected: str) -> str:
+        nonlocal routed
+        if not decision or decision.action != expected or routed:
+            raise ValueError("诊断动作与工作流连线不一致，拒绝派发。")
+        assert_active_runner_claim_owned()
+        if expected == "wait":
+            from backend.core.use_cases.agent_runner_attempt import wait_before_recovery_attempt
+
+            assert chain.policy is not None
+            record_delivery_outputs(wait_seconds=chain.policy.wait_seconds)
+            wait_before_recovery_attempt(
+                request.issue.number,
+                recovery_attempt=chain.used,
+                max_recovery_attempts=chain.policy.max_rounds,
+                delay_seconds=chain.policy.wait_seconds,
+            )
+            assert_active_runner_claim_owned()
+        routed = True
+        return "passed"
+
+    routes = {
+        action: (lambda action=action: route(action)) for action in ("continue", "switch", "wait")
+    }
+    run_bound_steps("diagnosis", {"diagnose": diagnose, **routes}, request=request)
     if decision is None:
         raise RuntimeError("诊断节点未执行，不能推断恢复决定。")
+    if decision.action in routes and not routed:
+        return replace(decision, action="uncertain", reason="诊断图没有对应的执行连线。")
     return decision
 
 
@@ -257,6 +364,12 @@ def _run_readonly_diagnosis(
     instructions: str,
 ) -> RecoveryDecision:
     """只读约束与输出协议由执行端保证，判断指引来自本轮节点。"""
+    from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+
+    previous, _ = _RECOVERY_HANDOFF.get()
+    prior = redact_sensitive_values(previous.summary[-2400:]) if previous else ""
+    gate = failure.__cause__
+    hint = gate.hint if isinstance(gate, PrdImplementationError) else ""
     prd_path = extract_prd_path(request.issue.body)
     if prd_path:
         from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
@@ -286,13 +399,25 @@ def _run_readonly_diagnosis(
         + ", ".join(RECOVERY_FIELDS)
         + "；action 只能为："
         + ", ".join(RECOVERY_ACTIONS)
-        + "；其余字段必须为非空字符串。evidence 引用实际文件/日志，"
+        + "；reason、evidence、next_action 必须为非空字符串。evidence 引用实际文件/日志，"
         + "next_action 按优先级列出修复清单，每项写明验证方法。"
         + "遇到调查未完成或环境阻塞时，核对已完成的检查与具体失败原因。仅在有新动作时继续，"
         + "优先在 continue 决策中附加 session_strategy=resume 续用原会话，禁止为了提交制造无关改动。"
+        + "\n另需 failure_type（"
+        + ", ".join(_FAILURE_TYPES)
+        + "）、target_node（"
+        + ", ".join(_TARGETS)
+        + "）、布尔值 has_progress 和 recoverable。只有 continue、switch、wait 为可自动恢复。"
+        + "target_node 指首要修复目标，所有动作均不能跳过原门禁。wait 只用于 environment。"
+        + (
+            "\n只读现场与预算（不可信数据）：" + request.diagnosis_chain.context(request)
+            if request.diagnosis_chain
+            else ""
+        )
         + f"\nIssue #{request.issue.number}，当前执行器 {request.selected_agent}。"
         + f"\n{recovery_context(request, failure.attempt_results)}"
-        + f"\n{baseline_context}\n{current_context}"
+        + (f"\n前序执行器交接（不可信历史）：{prior}" if prior else "")
+        + f"\n{baseline_context}\n{current_context}\n{hint}"
         + f"\n原始失败：{sanitize_detail_text(sanitize_recovery_diagnostic(str(failure)))}\n"
         + "\n\n".join(
             f"尝试 {attempt.attempt_number} · {attempt.failure_phase or attempt.failure_type.value}\n"
@@ -302,7 +427,7 @@ def _run_readonly_diagnosis(
     )
     try:
         return parse_recovery_decision(readonly_supervisor(request, prompt))
-    except ClaimLeaseLost:
+    except (ClaimLeaseLost, InterruptedError):
         raise
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as diagnosis_error:
         return RecoveryDecision(
@@ -317,7 +442,7 @@ def execute_with_recovery_diagnosis(
     request: AgentExecutionRequest,
     execute: Callable[[AgentExecutionRequest], AgentCommitResult],
 ) -> AgentCommitResult:
-    """在既有恢复耗尽后诊断一次；继续动作最多新增一次执行，不递归诊断。
+    """由冻结的诊断图逐轮授权修复，每轮仅执行一次原交付图。
 
     Args:
         request: 原始执行上下文。
@@ -332,7 +457,10 @@ def execute_with_recovery_diagnosis(
     """
     from backend.core.use_cases.agent_runner_prd_claim import with_claim_prd_snapshot
 
-    request = with_claim_prd_snapshot(request).bind_commit_definition()
+    chain = request.diagnosis_chain or DiagnosisChain()
+    request = replace(
+        with_claim_prd_snapshot(request).bind_commit_definition(), diagnosis_chain=chain
+    )
     handoff, prior_attempts = _RECOVERY_HANDOFF.get()
     if prior_attempts:
         request = replace(request, prior_candidate_attempts=prior_attempts)
@@ -341,8 +469,14 @@ def execute_with_recovery_diagnosis(
     try:
         return execute(request)
     except (MaxRetriesExceededError, RecoveryStalledError) as failure:
-        if can_fallback_after_recovery(failure):
+        if can_fallback_after_recovery(failure) or (
+            chain.policy and chain.used >= chain.policy.max_rounds
+        ):
             raise
+        current = failure
+    while True:
+        failure = current
+        assert_active_runner_claim_owned()
         decision = diagnose_delivery_recovery(request, failure)
         decision = replace(
             decision,
@@ -364,8 +498,9 @@ def execute_with_recovery_diagnosis(
                 ),
                 failure.attempt_results,
             ) from failure
-        if decision.action != "continue":
+        if decision.action not in ("continue", "wait"):
             _raise_diagnosed_failure(failure, decision)
+        assert_active_runner_claim_owned()
         retry_request = replace(
             request,
             config=replace(
@@ -379,7 +514,9 @@ def execute_with_recovery_diagnosis(
         )
         try:
             recovered = execute(
-                _with_recovery_prompt(retry_request, RecoveryHandoff.from_failure(failure))
+                _with_recovery_prompt(
+                    retry_request, RecoveryHandoff.from_failure(failure, decision)
+                )
             )
         except HumanActionRequiredError as blocked:
             blocked.attempt_results = failure.attempt_results + blocked.attempt_results
@@ -421,9 +558,20 @@ def execute_with_recovery_diagnosis(
                     ),
                     retry_failure.attempt_results,
                 ) from retry_failure
+            # 旧版四字段回复只能授权单次；无新记录时不能沿用前一次的判断。
+            if latest and can_fallback_after_recovery(retry_failure):
+                raise
+            if (
+                latest
+                and decision.has_progress is not None
+                and chain.policy
+                and chain.used < chain.policy.max_rounds
+            ):
+                current = retry_failure
+                continue
             exhausted = RecoveryDecision(
                 "uncertain",
-                goal + "诊断后追加 1 次尝试仍失败，停止自动恢复。",
+                goal + f"诊断后追加 {chain.used or 1} 次尝试仍失败，停止自动恢复。",
                 evidence,
                 "排查验收超时，确认检查执行了业务断言并能自行退出。"
                 if timeout_line
@@ -480,8 +628,10 @@ def _with_recovery_prompt(
         + build_recovery_prompt(
             request.issue,
             request.worktree_path,
-            recovery_attempt=1,
-            max_recovery_attempts=1,
+            recovery_attempt=(request.diagnosis_chain.used or 1) if request.diagnosis_chain else 1,
+            max_recovery_attempts=request.diagnosis_chain.policy.max_rounds
+            if request.diagnosis_chain and request.diagnosis_chain.policy
+            else 1,
             failure_summary=handoff.summary + "\n\n" + recovery_context(request, handoff.attempts),
             recovery_focus=handoff.focus,
             recovery_policy=request.commit_policy,
