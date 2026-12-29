@@ -54,7 +54,7 @@ def test_local_settings_without_daemon_override(tmp_path: Path) -> None:
     repo.mkdir()
     iar_toml = repo / ".kedacode.toml"
     iar_toml.write_text(
-        "[agent_runner.repository]\n" 'id = "fake-repo"\n',
+        '[agent_runner.repository]\nid = "fake-repo"\n',
         encoding="utf-8",
     )
 
@@ -74,7 +74,7 @@ def test_init_renders_daemon_default_fields() -> None:
     assert "[agent_runner.daemon]" in rendered
     assert "reclaim_ttl_seconds" in rendered
     assert "reconcile_stale_attempts" in rendered
-    # 全 5 个 daemon 字段都在示例里
+    assert 'recovery_mode = "safe"' in rendered
     assert "review_interval_seconds" in rendered
     assert "run_interval_seconds" in rendered
     assert "max_deliberation_issues" in rendered
@@ -175,10 +175,39 @@ def test_default_reclaim_ttl_does_not_warn(caplog: pytest.LogCaptureFixture) -> 
     assert "reclaim_ttl_seconds" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("global_mode", "local_mode", "expected"),
+    [
+        (None, None, "safe"),
+        ("off", None, "off"),
+        ("observe", None, "observe"),
+        ("safe", "off", "off"),
+        ("safe", "observe", "observe"),
+        ("off", "safe", "safe"),
+    ],
+)
+def test_recovery_mode_inheritance(tmp_path: Path, global_mode, local_mode, expected) -> None:
+    """默认安全复查，局部只设置其他项时仍继承显式全局选择。"""
+    from backend.core.shared.models.agent_runner import AppConfig, DaemonConfig
+    from backend.engines.agent_runner.factory_config_merge import merge_repository_config
+
+    assert AgentRunnerDaemonSettings().recovery_mode == DaemonConfig().recovery_mode == "safe"
+    config = (
+        AppConfig(daemon=DaemonConfig(recovery_mode=global_mode)) if global_mode else AppConfig()
+    )
+    local_override = f'recovery_mode = "{local_mode}"' if local_mode else ""
+    (tmp_path / ".kedacode.toml").write_text(
+        '[agent_runner.repository]\nid = "demo"\n[agent_runner.daemon]\n'
+        f"reclaim_ttl_seconds = 600\n{local_override}\n",
+        encoding="utf-8",
+    )
+    merged = merge_repository_config(config, load_agent_runner_local_settings(tmp_path))
+    assert merged.daemon.recovery_mode == expected
+
+
 def test_daemon_recovery_mode_rejects_unknown_values() -> None:
     """拒绝未知模式，防止拼写错误意外开启接续。"""
     from pydantic import ValidationError
 
-    assert AgentRunnerDaemonSettings().recovery_mode == "off"
     with pytest.raises(ValidationError, match="recovery_mode"):
         AgentRunnerDaemonSettings.model_validate({"recovery_mode": "automatic"})
