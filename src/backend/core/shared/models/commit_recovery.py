@@ -4,11 +4,21 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, StringConstraints
 
 from backend.core.shared.models.workflow import WorkflowDefinition
 
 NodeInstruction = Annotated[str, StringConstraints(pattern=r"\S", max_length=8000)]
+
+
+class DiagnosisPolicy(BaseModel):
+    """随诊断图冻结的授权上限，切换候选不能重置。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    max_rounds: int = Field(ge=1, le=20)
+    stalled_after: int = Field(ge=1, le=20)
+    allow_switch: bool
+    wait_seconds: int = Field(ge=0, le=300)
 
 
 class CommitRecoveryPolicy(BaseModel):
@@ -18,6 +28,7 @@ class CommitRecoveryPolicy(BaseModel):
 
     max_repairs: NonNegativeInt | None
     max_interruptions: NonNegativeInt | None
+    diagnose_after: PositiveInt | None = None
     fresh_session_after: PositiveInt
     stalled: NodeInstruction
     prd_context: NodeInstruction

@@ -12,7 +12,11 @@ from pydantic import NonNegativeInt, PositiveInt, StringConstraints, TypeAdapter
 
 from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.agent_runner import AgentCommitResult, IssueSummary
-from backend.core.shared.models.commit_recovery import CommitRecoveryPolicy, NodeInstruction
+from backend.core.shared.models.commit_recovery import (
+    CommitRecoveryPolicy,
+    DiagnosisPolicy,
+    NodeInstruction,
+)
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
     WorkflowDefinition,
@@ -364,7 +368,10 @@ _STAGE_PARAMETERS = {
     ("commit-stages", "delivery.commit"): {"stalled_after": TypeAdapter(PositiveInt)},
     ("commit-stages", "delivery.verifier"): {"stalled_after": TypeAdapter(PositiveInt)},
     ("publication", "delivery.final_verify"): {"max_repair_attempts": TypeAdapter(NonNegativeInt)},
-    ("diagnosis", "delivery.diagnose"): {"instructions": _INSTRUCTIONS},
+    ("diagnosis", "delivery.diagnose"): {
+        "instructions": _INSTRUCTIONS,
+        "policy": TypeAdapter(DiagnosisPolicy),
+    },
 }
 DeliveryOperation = Callable[..., str | AgentCommitResult]
 
@@ -574,13 +581,20 @@ def run_bound_steps(
     """
     from backend.core.use_cases.agent_runner_factory import load_delivery_steps
 
-    graph = (
-        request.commit_definition
-        if name == "commit"
-        and isinstance(request, AgentExecutionRequest)
-        and request.commit_definition is not None
-        else load_delivery_steps(name)
-    )
+    graph = None
+    if isinstance(request, AgentExecutionRequest):
+        if name == "commit":
+            graph = request.commit_definition
+        elif name == "diagnosis" and request.diagnosis_chain:
+            graph = request.diagnosis_chain.definition
+    if graph is None:
+        graph = load_delivery_steps(name)
+        if (
+            name == "diagnosis"
+            and isinstance(request, AgentExecutionRequest)
+            and request.diagnosis_chain
+        ):
+            request.diagnosis_chain.definition = graph
     if isinstance(request, DeliveryTarget) and request.definition is not None:
         if request.definition != builtin_delivery_definition(name):
             raise ValueError("内置图在选定后发生变化，已停止认领。")

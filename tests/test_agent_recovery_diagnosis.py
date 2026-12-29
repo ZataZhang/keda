@@ -67,6 +67,10 @@ def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypat
     monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
     graph = agent_runner_factory.load_delivery_steps("diagnosis").model_copy(deep=True)
     graph.nodes[0].parameters["instructions"] += " 核对独立场景记录。"
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_attempt.wait_before_recovery_attempt",
+        lambda *a, **kw: None,
+    )
     monkeypatch.setattr(agent_runner_factory, "load_delivery_steps", lambda name: graph)
     observed = []
     monkeypatch.setattr(
@@ -91,6 +95,8 @@ def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypat
                 (action, "登录断言已过时", "auth.setup.ts:28", "检查当前页面路由"),
             )
         )
+        if action == "wait":
+            payload.update(failure_type="environment", target_node="check", has_progress=False)
         return CommandResult(("supervisor",), 0, json.dumps(payload), "")
 
     monkeypatch.setattr(invocation, "run_agent_with_prompt", respond)

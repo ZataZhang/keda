@@ -22,6 +22,7 @@
           "max_repairs": null,
           "max_interruptions": null,
           "fresh_session_after": 2,
+          "diagnose_after": 3,
           "stalled": "The same PRD failure recurred with no worktree changes. Recheck the original requirements against the actual changes. Act on the first unresolved task within this attempt. If blocked, report the exact blocker and supporting evidence. A plan alone is not progress.",
           "prd_context": "逐项对照认领责任、授权修订和实际产出。区分待创建产物、已证实的外部依赖和未知条件，注明各自影响范围。先实现可独立验证的缺失交付物，运行真实命令读回结果，未验证部分保持开放。若外部契约决定所有实现，停止并交接。无实现证据时禁止只修清单、横幅或提交请求。交接时先写首要缺口、已完成部分和证据来源，再写未知条件、责任人与下一步，单列最近错误。",
           "implementation": "先补齐产品实现。对照认领版本与当前源码，沿真实入口找到首个缺失行为，本轮直接实现并接入调用链，运行针对性测试后继续其余可独立推进的工作。\n外部验证受阻只影响依赖它的步骤。实现已存在时指出实际调用点并验证，避免重复开发。完成实现后再补证据，不得只更新清单、证据或提交请求。",

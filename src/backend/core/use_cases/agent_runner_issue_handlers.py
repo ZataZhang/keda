@@ -212,6 +212,9 @@ def _implement_in_owned_worktree(
         resumed = replace(request, resume_session_id=request.latest_implementation_session())
         return run_commit_workflow(with_claim_prd_snapshot(resumed)), request.selected_agent
 
+    from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
+
+    request = replace(request, diagnosis_chain=DiagnosisChain())
     used = run_issue_with_agent_fallback(
         issue=selection_issue,
         config=request.config,
