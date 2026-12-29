@@ -19,6 +19,7 @@ from backend.core.use_cases.run_agent_once import get_head_sha, has_changes
 from backend.core.use_cases.run_verifier_agent import (
     ValidationVerdict,
     VerifierReverifyConstraints,
+    check_visual_review_scope,
     run_verifier_gate,
 )
 
@@ -69,6 +70,7 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
 
     Raises:
         ValidationEvidenceError: 最终工作树未提交或 RV / 独立复核失败。
+        VerifierUnavailableError: 强制视觉审查无法核实本次提交。
         VerifierCancelledByHumanError: 重跑的独立 verifier 被人工接管终止
             （Issue #278）；无 verdict，调用方必须停止发布并交班。
     """
@@ -77,6 +79,10 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
             "Final verification requires a clean committed worktree after pre-PR review."
         )
     final_sha = get_head_sha(request.worktree_path, request.process_runner)
+    reuse_verdict = final_sha == request.verified_sha and not request.force_reverify
+    # 常规复验由 run_verifier_gate 检查。缓存和快速路径也须按当前配置核对范围。
+    if reuse_verdict or request.publish_stage.skips_independent_verification:
+        check_visual_review_scope(request.worktree_path, request.config, request.process_runner)
     if request.publish_stage.skips_rv_reexecution:
         # 旁路档位的审计日志：跳过的是验证门禁，不是提交完整性前提（上方 clean-tree
         # 检查照常）。档位来源可能是 CLI 旗标，也可能是 Issue 上的直发标签，因此这里
@@ -91,7 +97,7 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
             final_sha,
         )
         return request.verifier_verdict
-    if final_sha == request.verified_sha and not request.force_reverify:
+    if reuse_verdict:
         return request.verifier_verdict
 
     _logger.info(

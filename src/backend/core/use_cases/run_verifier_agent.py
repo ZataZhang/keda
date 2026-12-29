@@ -451,10 +451,19 @@ def _reject_unpublished_verdict(
     return error
 
 
-def _check_visual_review_scope(
+def check_visual_review_scope(
     worktree_path: Path, config: AppConfig, process_runner: IProcessRunner
 ) -> None:
-    """按已提交差异确定视觉范围，缺少可信回执时不把普通验证当作读图。"""
+    """按已提交差异确定视觉范围，缺少可信回执时不把普通验证当作读图。
+
+    Args:
+        worktree_path: 待验证的候选工作树。
+        config: 当前任务的可信配置。
+        process_runner: 执行 Git 范围查询的进程接口。
+
+    Raises:
+        VerifierUnavailableError: 强制审查缺少可信读图回执或无法判定范围。
+    """
     from backend.core.use_cases.visual_review import decide_visual_review
 
     mode = config.validation.visual_review_mode
@@ -550,7 +559,7 @@ def run_verifier_gate(
             verifier 运行并接入取消探针，**开放人工接管窗口**；``None``（未带
             ``--repo-id`` 的手工 CLI 运行）跳过登记，行为与本特性之前一致。
     """
-    _check_visual_review_scope(worktree_path, config, process_runner)
+    check_visual_review_scope(worktree_path, config, process_runner)
     if not config.validation.verifier_enabled:
         return None
     if not validation_required(issue.body, config):

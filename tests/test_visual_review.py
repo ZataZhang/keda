@@ -6,6 +6,11 @@ from pathlib import Path
 import pytest
 
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, ValidationConfig
+from backend.core.shared.models.publish_stage import PublishStage
+from backend.core.use_cases.agent_runner_final_verification import (
+    FinalVerificationRequest,
+    ensure_final_verifier_verdict,
+)
 from backend.core.use_cases.agent_runner_validation import (
     ValidationEvidenceError,
     ensure_frontend_visual_evidence,
@@ -332,24 +337,8 @@ def test_release_rechecks_current_images(change: str, verdict: str, mode: str) -
     assert decision == VisualDecision(verdict, mode == "required" and verdict != "PASS", False)
 
 
-@pytest.mark.parametrize(
-    ("mode", "folder", "blocked"),
-    [
-        ("off", "frontend-public", False),
-        ("report", "frontend-public", False),
-        ("required", "frontend-public", True),
-        ("required", "backend", False),
-    ],
-)
-def test_committed_visual_scope_without_trusted_receipts(
-    tmp_path: Path, mode: str, folder: str, blocked: bool
-) -> None:
-    """在干净的已提交分支上，即便普通验证关闭，强制模式也不能跳过缺失的读图回执。"""
-    from backend.core.use_cases.run_verifier_agent import (
-        VerifierUnavailableError,
-        run_verifier_gate,
-    )
-
+def _committed_candidate(tmp_path: Path, folder: str) -> SubprocessRunner:
+    """建立已提交且工作区干净的候选分支。"""
     runner = SubprocessRunner()
     runner.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path)
     commit = ["git", "-c", "user.email=test@example.org", "-c", "user.name=Test", "commit"]
@@ -359,10 +348,52 @@ def test_committed_visual_scope_without_trusted_receipts(
     (tmp_path / folder / "page.tsx").write_text("export default 1", encoding="utf-8")
     runner.run(["git", "add", folder], cwd=tmp_path)
     runner.run([*commit, "-m", "change"], cwd=tmp_path)
+    return runner
+
+
+@pytest.mark.parametrize("stage", [None, *PublishStage])
+@pytest.mark.parametrize(
+    ("scope", "blocked"),
+    [
+        (("off", "frontend-public"), False),
+        (("report", "frontend-public"), False),
+        (("required", "frontend-public"), True),
+        (("required", "backend"), False),
+    ],
+)
+def test_committed_visual_scope_without_trusted_receipts(
+    tmp_path: Path, stage: PublishStage | None, scope: tuple[str, str], blocked: bool
+) -> None:
+    """初验、同提交缓存和快速发布均不得绕过当前强制视觉审查。"""
+    from contextlib import nullcontext
+
+    from backend.core.use_cases.run_agent_once import get_head_sha
+    from backend.core.use_cases.run_verifier_agent import (
+        VerifierUnavailableError,
+        run_verifier_gate,
+    )
+
+    mode, folder = scope
+    runner = _committed_candidate(tmp_path, folder)
     config = AppConfig(validation=ValidationConfig(verifier_enabled=False, visual_review_mode=mode))
     issue = IssueSummary(number=7, title="UI", url="", body="PASS", labels=())
-    if blocked:
-        with pytest.raises(VerifierUnavailableError, match="INCONCLUSIVE"):
-            run_verifier_gate(issue, tmp_path, config, runner, "claude")
-    else:
-        assert run_verifier_gate(issue, tmp_path, config, runner, "claude") is None
+    outcome = (
+        pytest.raises(VerifierUnavailableError, match="INCONCLUSIVE") if blocked else nullcontext()
+    )
+    if stage is None:
+        with outcome:
+            assert run_verifier_gate(issue, tmp_path, config, runner, "claude") is None
+        return
+
+    request = FinalVerificationRequest(
+        issue=issue,
+        worktree_path=tmp_path,
+        config=config,
+        process_runner=runner,
+        selected_agent="claude",
+        verified_sha=get_head_sha(tmp_path, runner) if stage is PublishStage.NORMAL else None,
+        verifier_verdict=None,
+        publish_stage=stage,
+    )
+    with outcome:
+        assert ensure_final_verifier_verdict(request) is None
