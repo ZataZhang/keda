@@ -1111,3 +1111,24 @@ def test_backtick_issue_url_keeps_external_condition() -> None:
     assert declaration.references == (
         DependencyReference("github.com", "acme", "alpha", 17, "accepted"),
     )
+
+
+@pytest.mark.parametrize(
+    "marker_body",
+    [
+        "https://example.org/acme/alpha/issues/17",
+        "https://github.com/acme/alpha/issues/17#42",
+        "https://github.com/acme/alpha/issues/17 condition=merged condition=accepted",
+        "https://github.com/acme/alpha/issues/17 #42 condition=accepted",
+        "condition=accepted",
+    ],
+)
+def test_invalid_marker_cannot_release_queue(marker_body: str) -> None:
+    """不支持的地址或无法归属的条件不能消失，也不能把链接片段当成本仓编号。"""
+    declaration = parse_dependency_marker(f"<!-- kc:depends-on {marker_body} -->")
+    assert declaration is not None
+    assert declaration.has_unsupported_references
+    assert declaration.issue_numbers == ((42,) if " #42" in marker_body else ())
+    assert not evaluate_dependencies(
+        declaration, FakeGitHubClientForDeps(), LabelConfig()
+    ).satisfied

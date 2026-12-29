@@ -523,40 +523,33 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
     has_unsupported_references = False
     for match in _DEPENDS_ON_MARKER_PATTERN.finditer(issue_body):
         body = match.group("body")
-        # Issue references: #N
-        for num_match in re.finditer(r"#(\d+)", body):
-            issue_numbers.append(int(num_match.group(1)))
-        # Sequencing strategy: mode="stack" (absent ⇒ via-main).
-        mode_match = re.search(r'mode="(?P<mode>[^"]+)"', body)
-        if mode_match and mode_match.group("mode").strip().lower() == "stack":
-            sequence = "stack"
-        issue_url_pattern = re.compile(
-            r"(?P<url>https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*))(?=$|\s)",
-            re.IGNORECASE,
-        )
-        parsed_urls = list(issue_url_pattern.finditer(body))
-        for url_match in parsed_urls:
-            trailing_text = body[url_match.end() :]
-            condition_match = re.match(r"\s+condition=(?P<condition>\S*)", trailing_text)
-            condition = condition_match.group("condition").lower() if condition_match else "merged"
-            if condition not in {"merged", "accepted"}:
+        # 条件只绑定紧邻的 URL，孤立或重复的条件不能被静默丢弃。
+        tokens = re.findall(r"\S+(?:\s+condition=\S*)?", body, re.IGNORECASE)
+        for token in tokens:
+            parts = token.split()
+            url_match = _DELIVERY_ISSUE_URL_RE.fullmatch(parts[0])
+            if len(parts) > 1 and not url_match:
                 has_unsupported_references = True
-                continue
-            references.append(
-                DependencyReference(
-                    host="github.com",
-                    owner=url_match.group("owner"),
-                    repository=url_match.group("repo"),
-                    issue_number=int(url_match.group("number")),
-                    condition=condition,
+            if token.lower() == 'mode="stack"':
+                sequence = "stack"
+            elif url_match:
+                condition = parts[1].split("=", 1)[1].lower() if len(parts) > 1 else "merged"
+                if condition not in {"merged", "accepted"}:
+                    has_unsupported_references = True
+                    continue
+                references.append(
+                    DependencyReference(
+                        host="github.com",
+                        owner=url_match.group("owner"),
+                        repository=url_match.group("repository"),
+                        issue_number=int(url_match.group("number")),
+                        condition=condition,
+                    )
                 )
-            )
-        if re.search(
-            r"https?://github\.com/[^/\s]+/[^/\s]+/issues(?:/[^\s]*)?",
-            issue_url_pattern.sub("", body),
-            re.IGNORECASE,
-        ):
-            has_unsupported_references = True
+            elif "://" in token or token.lower().startswith("condition="):
+                has_unsupported_references = True
+            else:
+                issue_numbers.extend(int(number) for number in re.findall(r"#(\d+)", token))
     if not issue_numbers and not references and not has_unsupported_references:
         return None
     return DependencyDeclaration(
