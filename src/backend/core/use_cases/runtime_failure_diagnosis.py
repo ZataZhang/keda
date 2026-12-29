@@ -8,6 +8,7 @@ from typing import Sequence
 
 from backend.core.shared.interfaces.runner_console import InvocationEventRecord
 from backend.core.use_cases.agent_invocation_tracing import (
+    FAILURE_CLAIM_LOST,
     OUTCOME_ERROR,
     OUTCOME_FAILED,
     OUTCOME_TIMEOUT,
@@ -94,6 +95,8 @@ def diagnose_runtime_failure(
     if not rows:
         return None
     last_row = rows[-1]
+    if last_row.failure_category == FAILURE_CLAIM_LOST:
+        return None
     stage = lifecycle_stage_for_invocation_phase(last_row.phase)
     if stage is None or last_row.outcome not in _FAILED_INVOCATION_OUTCOMES:
         return None
@@ -104,6 +107,7 @@ def diagnose_runtime_failure(
             for row in rows
             if lifecycle_stage_for_invocation_phase(row.phase) == stage
             and row.outcome in _FAILED_INVOCATION_OUTCOMES
+            and row.failure_category != FAILURE_CLAIM_LOST
             and row.executor
         )
     )

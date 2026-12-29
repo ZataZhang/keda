@@ -169,6 +169,7 @@ MODEL_NOT_REQUESTED = "未下发"
 #: 内部子 Agent 覆盖度：当前没有任何执行器提供可信的内部事件，一律未观测。
 INTERNAL_AGENT_COVERAGE_UNOBSERVED = "unobserved"
 
+FAILURE_CLAIM_LOST = "claim_lease_lost"
 FAILURE_TIMEOUT = "timeout"
 FAILURE_NONZERO_EXIT = "nonzero_exit"
 FAILURE_QUOTA_LIMIT = ProviderCapacityKind.QUOTA_LIMIT.value
@@ -749,6 +750,7 @@ def finish_invocation(
     *,
     result: CommandResult | None = None,
     exc: BaseException | None = None,
+    claim_lost: bool = False,
 ) -> None:
     """记录一次调用的结束事件与日志标记（``finally`` 路径调用，覆盖异常与超时）。
 
@@ -758,7 +760,8 @@ def finish_invocation(
     Args:
         observation: :func:`start_invocation` 返回的句柄。
         result: 正常返回的命令结果；与 ``exc`` 互斥，两者都缺时按 ``error`` 记。
-        exc: 调用抛出的异常；只按类型归类，绝不读取其文本。
+        exc: 调用抛出的异常，保留进程退出码。
+        claim_lost: 已确认失去认领时，优先记录失权，避免误判进程输出中的额度信号。
     """
     if observation is None:
         return
@@ -769,7 +772,11 @@ def finish_invocation(
     failure_category: str | None = None
     exit_code: int | None = None
     if exc is not None:
-        failure_category = classify_invocation_failure(exc, agent_name=request.agent_name)
+        failure_category = (
+            FAILURE_CLAIM_LOST
+            if claim_lost
+            else classify_invocation_failure(exc, agent_name=request.agent_name)
+        )
         outcome = OUTCOME_TIMEOUT if failure_category == FAILURE_TIMEOUT else OUTCOME_ERROR
         exit_code = getattr(exc, "returncode", None)
         if not isinstance(exit_code, int) or isinstance(exit_code, bool):
