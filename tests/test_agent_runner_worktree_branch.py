@@ -560,6 +560,7 @@ def test_run_once_rebase_conflict_detached_head(
 ) -> None:
     """Pending rework rebase_pr_branch should succeed even with detached HEAD."""
     import json
+    from dataclasses import replace
 
     from backend.core.use_cases.agent_runner_events import format_event_marker
     from backend.core.use_cases.agent_runner_orchestrate import run_once
@@ -605,6 +606,7 @@ def test_run_once_rebase_conflict_detached_head(
         branch="issue-73",
         head_sha="abc123",
         base_sha="base123",
+        number=73,
     )
 
     rebase_merge_dir = worktree_path / ".git" / "rebase-merge"
@@ -623,7 +625,8 @@ def test_run_once_rebase_conflict_detached_head(
         def __init__(self, worktree_path: Path) -> None:
             super().__init__()
             self._worktree_path = worktree_path
-            self._branch_calls = 0
+            self.rebasing = False
+            self.completed = False
 
         def run(
             self,
@@ -639,12 +642,26 @@ def test_run_once_rebase_conflict_detached_head(
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
+            if command_tuple == ("git", "rebase", "origin/main"):
+                self.rebasing = True
+            if command_tuple == ("git", "-c", "core.editor=true", "rebase", "--continue"):
+                self.rebasing = False
+                self.completed = True
+                head_name_path = self._worktree_path / ".git/rebase-merge/head-name"
+                head_name_path.unlink()
             if command_tuple == ("git", "branch", "--show-current"):
-                self._branch_calls += 1
                 self.calls.append(list(command))
-                if self._branch_calls <= 2:
-                    return CommandResult(command_tuple, 0, "issue-73\n", "")
+                return CommandResult(command_tuple, 0, "" if self.rebasing else "issue-73\n", "")
+            if command_tuple == ("git", "status", "--porcelain") and not self.rebasing:
+                self.calls.append(list(command))
                 return CommandResult(command_tuple, 0, "", "")
+            if command_tuple == ("git", "rev-parse", "HEAD") and self.completed:
+                self.calls.append(list(command))
+                return CommandResult(command_tuple, 0, "def456\n", "")
+            if command_tuple[:2] == ("git", "push"):
+                fake_client._pr_contexts["issue-73"] = replace(
+                    fake_client._pr_contexts["issue-73"], head_sha="def456", mergeable=True
+                )
             if command_tuple == (
                 "git",
                 "rev-parse",
@@ -715,7 +732,7 @@ def test_run_once_rebase_conflict_detached_head(
             "--force-with-lease=refs/heads/issue-73:abc123",
             "-u",
             "origin",
-            "abc123:refs/heads/issue-73",
+            "def456:refs/heads/issue-73",
         ): CommandResult(
             command=(
                 "git",
@@ -723,7 +740,7 @@ def test_run_once_rebase_conflict_detached_head(
                 "--force-with-lease=refs/heads/issue-73:abc123",
                 "-u",
                 "origin",
-                "abc123:refs/heads/issue-73",
+                "def456:refs/heads/issue-73",
             ),
             return_code=0,
             stdout="",
@@ -779,6 +796,6 @@ def test_run_once_rebase_conflict_detached_head(
         "--force-with-lease=refs/heads/issue-73:abc123",
         "-u",
         "origin",
-        "abc123:refs/heads/issue-73",
+        "def456:refs/heads/issue-73",
     ) in commands
     assert not any(c[:2] == ("git", "commit") for c in commands)
