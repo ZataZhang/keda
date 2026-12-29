@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import dataclasses
-from contextlib import contextmanager, nullcontext
 from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from backend.core.shared.models.agent_labels import is_human_controlled
-from backend.core.shared.models.agent_runner import FindingDetail, AppConfig, IssueSummary
+from backend.core.shared.models.agent_runner import AppConfig, FindingDetail, IssueSummary
 from backend.core.use_cases.agent_runner_agent_selection import resolve_supervisor_agent
 from backend.core.use_cases.agent_runner_events import needs_ci_recheck, parse_latest_event_marker
+from backend.core.use_cases.agent_runner_git import get_current_branch
 from backend.core.use_cases.agent_runner_issue_control import autopilot_hold_blocks
 from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
-from backend.core.use_cases.pr_supervisor_messages import build_supervisor_result_comment
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecycle_overrides
 from backend.core.use_cases.pr_supervision_nodes import (
@@ -29,6 +30,7 @@ from backend.core.use_cases.pr_supervision_nodes import (
     evaluate_pr_supervision_once,
     execute_pr_rework_once,
 )
+from backend.core.use_cases.pr_supervisor_messages import build_supervisor_result_comment
 from backend.core.use_cases.run_agent_once import get_head_sha, has_changes
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
@@ -280,6 +282,18 @@ class WorkflowSupervisionMixin:
                 raise RuntimeError("该 Issue 已由另一进程监督。")
             yield issue
 
+    def _supervision_worktree(self) -> Path:
+        """发布交接已绑定工单工作树，跨进程恢复才需要从仓库重新定位。"""
+        runtime = self._runtime
+        if runtime.published_pr is None:
+            return self._worktree()
+        if (
+            get_current_branch(runtime.repository_root, runtime.process_runner)
+            != runtime.published_pr.branch
+        ):
+            raise RuntimeError("监督工作树已偏离交接的 PR 分支，停止复核与修复。")
+        return runtime.repository_root
+
     def _supervise_pull_request(
         self, context: WorkflowExecutionContext
     ) -> WorkflowExecutionOutcome:
@@ -305,7 +319,7 @@ class WorkflowSupervisionMixin:
                 worktree_path = runtime.repository_root
                 pull_request = runtime.published_pr
             else:
-                worktree_path = self._worktree()
+                worktree_path = self._supervision_worktree()
                 expected_branch = resolve_issue_branch(
                     runtime.repository_root, issue, worktree_path=worktree_path
                 )
@@ -411,11 +425,15 @@ class WorkflowSupervisionMixin:
         builder_agent = context.inputs.get("builder_agent")
         with self._supervision_scope(config) as issue:
             process_runner = runtime.process_runner
-            if runtime.published_pr and context.execution.activation_index == 1:
+            if (
+                runtime.published_pr
+                and context.execution.activation_index == 1
+                and runtime.published_pr.head_sha == head_sha
+            ):
                 worktree_path = runtime.repository_root
                 pull_request = runtime.published_pr
             else:
-                worktree_path = self._worktree()
+                worktree_path = self._supervision_worktree()
                 pull_request = runtime.github_client.get_pull_request_context(
                     pr_branch, require_success=True
                 )

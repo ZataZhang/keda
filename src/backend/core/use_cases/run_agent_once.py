@@ -833,19 +833,20 @@ def run_agent_with_prompt(
                     f"Issue #{issue.number} claim lease was lost while its agent was running."
                 )
         except Exception as exc:
-            finish_invocation(observation, exc=exc)
-            _persist_session_id(
-                _session_id_from_exception(exc),
-                continuation_session_id=resume_id,
-            )
-            if (
+            claim_lost = isinstance(exc, ClaimLeaseLost) or (
                 heartbeat is not None
                 and issue is not None
                 and heartbeat.claim_was_lost(
                     issue_number=issue.number,
                     worktree_path=worktree_path,
                 )
-            ):
+            )
+            finish_invocation(observation, exc=exc, claim_lost=claim_lost)
+            _persist_session_id(
+                _session_id_from_exception(exc),
+                continuation_session_id=resume_id,
+            )
+            if claim_lost and issue is not None and not isinstance(exc, ClaimLeaseLost):
                 raise ClaimLeaseLost(
                     f"Issue #{issue.number} claim lease was lost while its agent was running."
                 ) from exc
