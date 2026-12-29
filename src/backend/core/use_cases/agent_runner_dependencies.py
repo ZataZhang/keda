@@ -361,7 +361,10 @@ def _parse_issue_or_prd_refs(
     for raw_dependency_value in values:
         for dependency_ref in _extract_dependency_reference_tokens(raw_dependency_value):
             if re.fullmatch(r"#?\d+", dependency_ref):
-                numbers.append(int(dependency_ref.lstrip("#")))
+                try:
+                    numbers.append(int(dependency_ref.lstrip("#")))
+                except ValueError:
+                    unsupported_references = True
                 continue
             url_and_condition = dependency_ref.split(" condition=", maxsplit=1)
             issue_url_match = _DELIVERY_ISSUE_URL_RE.fullmatch(url_and_condition[0])
@@ -370,15 +373,7 @@ def _parse_issue_or_prd_refs(
                     url_and_condition[1].lower() if len(url_and_condition) == 2 else "merged"
                 )
                 try:
-                    references.append(
-                        DependencyReference(
-                            host="github.com",
-                            owner=issue_url_match.group("owner"),
-                            repository=issue_url_match.group("repository"),
-                            issue_number=int(issue_url_match.group("number")),
-                            condition=condition,
-                        )
-                    )
+                    references.append(_parse_issue_reference(issue_url_match, condition))
                 except ValueError:
                     unsupported_references = True
                 continue
@@ -418,6 +413,17 @@ def merge_dependency_references(
     return tuple(merged_references.values())
 
 
+def _parse_issue_reference(url_match: re.Match[str], condition: str) -> DependencyReference:
+    """复用 PRD 和隐藏标记的编号转换与逐边条件校验。"""
+    return DependencyReference(
+        host="github.com",
+        owner=url_match.group("owner"),
+        repository=url_match.group("repository"),
+        issue_number=int(url_match.group("number")),
+        condition=condition,
+    )
+
+
 def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]:
     """Extract structured dependency references from one field/list value."""
     stripped_dependency_value = raw_dependency_value.strip()
@@ -453,6 +459,11 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
             continue
 
         # 混写时 fallback_refs 会被结构化引用覆盖，非法来源和孤立条件必须显式保留。
+        first_token = stripped_segment.split(maxsplit=1)[0]
+        # 每个列表项只解析一个地址，后续来源不能被当作说明文字丢弃。
+        if _EXTERNAL_REF_RE.search(stripped_segment[len(first_token) :]):
+            structured_refs.append("condition=")
+            continue
         issue_url_match = _DELIVERY_ISSUE_URL_RE.match(stripped_segment)
         condition_keys = _CONDITION_KEY_RE.findall(stripped_segment)
         if condition_keys:
@@ -468,7 +479,6 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
                 continue
             structured_refs.append(f"{issue_url_match[0]} condition={condition_match[1]}")
             continue
-        first_token = stripped_segment.split(maxsplit=1)[0]
         if _EXTERNAL_REF_RE.search(first_token):
             structured_refs.append(first_token)
             continue
@@ -546,24 +556,19 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
                 sequence = "stack"
             elif url_match:
                 condition = parts[1].split("=", 1)[1].lower() if len(parts) > 1 else "merged"
-                if condition not in {"merged", "accepted"}:
+                try:
+                    references.append(_parse_issue_reference(url_match, condition))
+                except ValueError:
                     has_unsupported_references = True
-                    continue
-                references.append(
-                    DependencyReference(
-                        host="github.com",
-                        owner=url_match.group("owner"),
-                        repository=url_match.group("repository"),
-                        issue_number=int(url_match.group("number")),
-                        condition=condition,
-                    )
-                )
             elif _EXTERNAL_REF_RE.search(token) or (
                 token.strip("`").lower() == "condition" or _CONDITION_KEY_RE.match(token.strip("`"))
             ):
                 has_unsupported_references = True
             else:
-                issue_numbers.extend(int(number) for number in re.findall(r"#(\d+)", token))
+                try:
+                    issue_numbers.extend(int(number) for number in re.findall(r"#(\d+)", token))
+                except ValueError:
+                    has_unsupported_references = True
     if not issue_numbers and not references and not has_unsupported_references:
         return None
     return DependencyDeclaration(

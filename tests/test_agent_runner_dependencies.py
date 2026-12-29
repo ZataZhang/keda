@@ -1151,6 +1151,9 @@ def test_invalid_marker_cannot_release_queue(marker_body: str) -> None:
         "https://github.com/acme/alpha/pull/17",
         "condition=accepted",
         "#18 condition=accepted",
+        "#18 https://github.com/acme/beta/issues/19",
+        "https://github.com/acme/alpha/issues/17 condition=merged acme/beta#19",
+        "https://github.com/acme/alpha/issues/17 https://github.com/acme/beta/issues/19",
         "https://github.com/acme/alpha/issues/17 condition =accepted",
         "https://github.com/acme/alpha/issues/17 condition:accepted",
         "https://github.com/acme/alpha/issues/17 `condition = accepted`",
@@ -1190,3 +1193,15 @@ def test_marker_rejects_detached_release_condition(condition: str) -> None:
     declaration = parse_dependency_marker(f"<!-- kc:depends-on {upstream} {condition} -->")
     assert declaration is not None
     assert declaration.has_unsupported_references
+
+
+@pytest.mark.parametrize("prefix", ["#", "https://github.com/acme/alpha/issues/"])
+def test_unconvertible_dependency_number_blocks_instead_of_aborting(prefix: str) -> None:
+    """超出整数转换限制的依赖不能打断其他任务的调度。"""
+    dependency = prefix + "9" * 5000
+    marker = parse_dependency_marker(f"<!-- kc:depends-on #42 {dependency} -->")
+    assert marker is not None and marker.has_unsupported_references
+    prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: #42, {dependency}\n"
+    )
+    assert prd.has_unsupported_references
