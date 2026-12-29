@@ -183,3 +183,16 @@ def test_claim_transfer_stops_before_another_agent_or_check(tmp_path: Path) -> N
     assert outcome["counts"]["agents"] == outcome["counts"]["total"] == 1
     assert outcome["counts"]["diagnoses"] == outcome["counts"]["pushes"] == 0
     assert not outcome["delivered"] and not outcome["remote"]["changed"]
+
+
+@pytest.mark.parametrize("phase, blocked", [("verification", True), ("commit", False)])
+def test_missing_startup_auth_stops_only_verification(phase, blocked):
+    check = _failure("1", "E   ValueError: Example 启动配置认证未配置。\n")
+    assessment = assess_check_failure(
+        [check], worktree_fingerprint="same", history=CheckFailureHistory(), position=(phase, 1)
+    )
+    if blocked:
+        assert assessment.directive.block_type == "environment_blocked"
+        assert "Example" not in assessment.directive.summary
+    else:
+        assert assessment.directive is None

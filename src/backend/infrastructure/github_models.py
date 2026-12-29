@@ -78,6 +78,7 @@ class PullRequestContext:
         mergeable: GitHub 当前报告的可合并状态；未知时为 ``None``。
         checks_state: 汇总后的检查状态；尚无结果或无法确定时为 ``None``。
         checks_summary: 未通过检查的人读摘要。
+        required_base_update: 当前提交经平台核实需要同步的目标分支。
         number: PR 编号；上下文不完整时为 ``None``。
         body: PR 正文。
         is_draft: PR 是否仍处于 Draft 状态；未知时为 ``None``。
@@ -93,6 +94,7 @@ class PullRequestContext:
     number: int | None = None
     body: str = ""
     is_draft: bool | None = None
+    required_base_update: str | None = None
 
 
 @dataclass(frozen=True)
@@ -120,12 +122,12 @@ def extract_issue_author_and_assignees(
 
 
 __all__ = [
+    "_BODY_TRUNCATION_MARKER",
+    "_MAX_GITHUB_BODY_LENGTH",
     "GhAuthStatus",
     "IssueSummary",
     "LabelConfig",
     "PullRequestContext",
     "PullRequestSummary",
-    "_BODY_TRUNCATION_MARKER",
-    "_MAX_GITHUB_BODY_LENGTH",
     "extract_issue_author_and_assignees",
 ]

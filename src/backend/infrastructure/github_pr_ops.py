@@ -135,12 +135,62 @@ def _flatten_rest_pages(raw_pages: object, *, response_key: str | None = None) -
     return entries
 
 
+def _required_base_update(
+    client: _ClientProtocol, check_runs: list[dict[str, Any]], head_sha: str, base: dict[str, Any]
+) -> str | None:
+    """仅采信当前提交的失败注解，并核对目标分支确有未包含的提交。"""
+    ref, sha = base.get("ref"), base.get("sha")
+    if not isinstance(ref, str) or not ref or not isinstance(sha, str) or not sha:
+        return None
+    repo = client._get_owner_repo()
+    for check in check_runs:
+        app, output, run_id = check.get("app"), check.get("output"), check.get("id")
+        if (
+            check.get("head_sha") != head_sha
+            or check.get("conclusion") != "failure"
+            or not isinstance(app, dict)
+            or app.get("slug") != "github-actions"
+            or not isinstance(output, dict)
+            or not output.get("annotations_count")
+            or type(run_id) is not int
+        ):
+            continue
+        try:
+            annotations = _request_rest_json(
+                client, f"repos/{repo}/check-runs/{run_id}/annotations", per_page=True
+            )
+            expected = f"Update the PR branch with the latest {ref} and rerun CI."
+            if isinstance(annotations, list) and any(
+                isinstance(note, dict)
+                and note.get("annotation_level") == "failure"
+                and note.get("message") == expected
+                for note in annotations
+            ):
+                comparison = _request_rest_json(client, f"repos/{repo}/compare/{sha}...{head_sha}")
+                if isinstance(comparison, dict) and comparison.get("status") in {
+                    "behind",
+                    "diverged",
+                }:
+                    return ref
+        except (
+            RuntimeError,
+            GitHubApiPermissionError,
+            GitHubApiRateLimitError,
+            GitHubApiUnavailableError,
+        ):
+            _logger.debug("无法核实基线更新要求", exc_info=True)
+        # 每次 PR 快照最多补查一个失败任务，避免挤占平台额度。
+        break
+    return None
+
+
 def _load_rest_check_rollup(
     client: _ClientProtocol,
     head_sha: str,
     *,
     require_success: bool,
-) -> tuple[str | None, tuple[str, ...]]:
+    base: dict[str, Any],
+) -> tuple[str | None, tuple[str, ...], str | None]:
     """从 REST check-runs 与 commit statuses 汇总当前 head 的验证状态。"""
     owner_repo = client._get_owner_repo()
     try:
@@ -168,7 +218,7 @@ def _load_rest_check_rollup(
         if require_success:
             raise RuntimeError(f"Cannot load checks for PR head {head_sha}: {exc}") from exc
         _logger.warning("Unable to load REST checks for PR head %s: %s", head_sha, exc)
-        return None, ()
+        return None, (), None
 
     normalized_checks = [
         {
@@ -187,7 +237,11 @@ def _load_rest_check_rollup(
         }
         for status in commit_statuses
     ]
-    return _aggregate_status_check_rollup(normalized_checks + normalized_statuses)
+    state, summary = _aggregate_status_check_rollup(normalized_checks + normalized_statuses)
+    update = (
+        _required_base_update(client, check_runs, head_sha, base) if state == "FAILURE" else None
+    )
+    return state, summary, update
 
 
 def _build_pull_request_context(
@@ -228,13 +282,14 @@ def _build_pull_request_context(
         raise RuntimeError("Authoritative REST PR query returned incomplete identity metadata.")
     normalized_head_sha = str(head_sha or "")
     if normalized_head_sha:
-        checks_state, checks_summary = _load_rest_check_rollup(
+        checks_state, checks_summary, update = _load_rest_check_rollup(
             client,
             normalized_head_sha,
+            base=base,
             require_success=require_success,
         )
     else:
-        checks_state, checks_summary = None, ()
+        checks_state, checks_summary, update = None, (), None
     return PullRequestContext(
         pr_url=str(pr_url or ""),
         branch=str(branch or ""),
@@ -243,6 +298,7 @@ def _build_pull_request_context(
         mergeable=_normalize_mergeable(raw_pr.get("mergeable")),
         checks_state=checks_state,
         checks_summary=checks_summary,
+        required_base_update=update,
         number=pr_number if type(pr_number) is int else None,
         body=str(body or ""),
         is_draft=is_draft if isinstance(is_draft, bool) else None,

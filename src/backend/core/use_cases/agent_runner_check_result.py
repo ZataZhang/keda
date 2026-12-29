@@ -117,6 +117,13 @@ def _without_pytest_duration(output: str) -> str:
     return normalized[:start] + "<duration>" + normalized[end:]
 
 
+_MISSING_AUTH = re.compile(
+    r"^(?:E\s+)?(?:ValueError|ConfigurationError|ConfigError):\s*"
+    r"[\w .-]{1,64}(?:启动配置认证未配置|必需的认证信息未配置|认证凭据未配置)[。.]?\s*$",
+    re.MULTILINE,
+)
+
+
 def assess_check_failure(
     failure: CheckFailureInput,
     *,
@@ -141,6 +148,19 @@ def assess_check_failure(
     directive = _parse_human_action_directive(failure_parts)
     if directive is not None:
         return CheckFailureAssessment(snapshot, directive)
+
+    if position[0] == "verification" and any(
+        code and (_MISSING_AUTH.search(stdout) or _MISSING_AUTH.search(stderr))
+        for _, code, stdout, stderr in failure_parts
+    ):
+        return CheckFailureAssessment(
+            snapshot,
+            CheckActionDirective(
+                block_type="environment_blocked",
+                summary="验证环境缺少启动认证配置",
+                next_action="核对工作树的配置来源和凭据，修复环境后从检查节点继续",
+            ),
+        )
 
     timed_failure = None
     if worktree_fingerprint is not None:
