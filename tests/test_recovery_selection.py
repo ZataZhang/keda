@@ -395,7 +395,7 @@ assert preview.status_code == 200, preview.text
 plan = preview.json()["plans"][0]
 assert plan["safe"], plan
 choice = {"issue_number":42,"plan_id":plan["plan_id"]}
-batch = client.post(root+"recovery-apply",json={"selection":[choice]})
+batch = client.post(root+"recovery-apply",json={"plans":[choice]})
 assert batch.status_code == 200 and "未重复" in batch.json()["receipts"][0]["detail"],batch.text
 action = root+"issues/42/actions"
 single = client.post(action,json={"action":"apply_recovery_plan","plan_id":plan["plan_id"]})

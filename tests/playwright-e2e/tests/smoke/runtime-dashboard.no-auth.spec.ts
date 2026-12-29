@@ -563,7 +563,7 @@ test.describe('runtime board (mocked API)', () => {
     let calls = 0
     await page.route('**/keda-main/recovery-apply', async route => {
       calls++
-      const selected = route.request().postDataJSON().selection
+      const selected = route.request().postDataJSON().plans
       expect(selected.map((row: {issue_number: number}) => row.issue_number).sort()).toEqual([19, 20])
       const receipts = selected.map((row: {issue_number: number}) => ({
         ...row, applied: row.issue_number === 19, detail: row.issue_number === 19 ? '等待验证' : '已接管',

@@ -944,7 +944,7 @@ export async function applyRecovery(repoId: string, plans: RecoveryPreviewPlan[]
   const result = single
     ? { repo_id: repoId, receipts: [await post<RecoveryReceipt>(`${root}/issues/${selection[0].issue_number}/actions`,
         { action: "apply_recovery_plan", plan_id: selection[0].plan_id })] }
-    : await post<{repo_id: string; receipts: RecoveryReceipt[]}>(`${root}/recovery-apply`, { selection });
+    : await post<{repo_id: string; receipts: RecoveryReceipt[]}>(`${root}/recovery-apply`, { plans: selection });
   if (result.repo_id !== repoId || result.receipts.length !== selection.length ||
     result.receipts.some((row, i) => row.issue_number !== selection[i].issue_number || row.plan_id !== selection[i].plan_id))
     throw new Error("回执不匹配");

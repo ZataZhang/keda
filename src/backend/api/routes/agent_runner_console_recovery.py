@@ -1,26 +1,32 @@
-"""值守看板的任务恢复预览和本地证据复查。"""
+"""值守看板的任务恢复预览与安全取证。"""
 
 import re
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.api.routes.agent_runner_console import _resolve_contexts
+from backend.api.routes.agent_runner_console_issues import (
+    _audit_issue_write,
+    _resolve_enabled_context,
+)
 from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.agent_runner_factory import (
-    create_console_store,
     create_github_client,
     create_process_runner,
     create_workflow_run_store,
 )
-from backend.core.use_cases.console_actions import _audit
 from backend.core.use_cases.issue_recovery import (
     IssueRecovery,
     RecoveryPlanRuntime,
     build_recovery_plan,
 )
-from backend.core.use_cases.recovery_evidence import EvidenceRecovery, EvidenceRecoveryConflict
+from backend.core.use_cases.recovery_evidence import (
+    EvidenceRecovery,
+    EvidenceRecoveryConflict,
+    RecoveryTakenOver,
+)
 
 router = APIRouter(tags=["agent-runner-console"])
 
@@ -111,54 +117,78 @@ def _resolve_recovery(repo_id: str):
     return IssueRecovery(context, runtime.client, runner), runtime
 
 
-class RecoveryChoice(BaseModel):
-    """只能引用服务端生成的计划。"""
+class RecoverySelection(BaseModel):
+    """绑定预览时的工单和版本，不允许调用方指定派发方式。"""
 
     model_config = ConfigDict(extra="forbid")
     issue_number: int = Field(strict=True, gt=0)
-    plan_id: str = Field(pattern=r"^[0-9a-f]{24}$")
+    plan_id: str = Field(strict=True, min_length=24, max_length=24, pattern="^[0-9a-f]{24}$")
 
 
 class RecoveryApplyRequest(BaseModel):
-    """一次请求只确认同仓的有限选择。"""
+    """整批校验后再触及任何工单。"""
 
     model_config = ConfigDict(extra="forbid")
-    selection: list[RecoveryChoice] = Field(min_length=1, max_length=20)
+    plans: list[RecoverySelection] = Field(min_length=1, max_length=20)
+
+    @field_validator("plans")
+    @classmethod
+    def unique_issues(cls, plans: list[RecoverySelection]) -> list[RecoverySelection]:
+        """拒绝同一工单的多份计划。"""
+        if len({plan.issue_number for plan in plans}) != len(plans):
+            raise ValueError("请为每个工单选择唯一计划")
+        return plans
 
 
 @router.post("/agent-runner/console/repositories/{repo_id}/recovery-apply")
 def apply_recovery(repo_id: str, request: RecoveryApplyRequest) -> dict:
-    """逐项持锁复查，不允许扩展为重排、送审或发布。
+    """按冻结选择逐项执行本地取证，不允许交回队列。
 
     Args:
-        repo_id: 注册仓库标识。
-        request: 预览后明确选择的计划。
+        repo_id: 已启用的注册仓库。
+        request: 用户明确确认的计划集合。
 
     Returns:
-        按请求顺序返回本地校验回执。
+        原顺序的逐项回执，不含底层异常或远端原文。
     """
-    if len({row.issue_number for row in request.selection}) != len(request.selection):
-        raise HTTPException(status_code=400, detail="不能重复选择同一任务。")
-    recovery, _ = _resolve_recovery(repo_id)
-    audit = create_console_store()
+    context = _resolve_enabled_context(repo_id)
+    runner = create_process_runner()
+    recovery = IssueRecovery(context, create_github_client(context.repo_path, runner), runner)
     receipts = []
-    for row in request.selection:
-        applied = False
+    for plan in request.plans:
+        detail = "未能核实校验结果，请先查看回执。"
         try:
-            detail = EvidenceRecovery(recovery, row.issue_number, row.plan_id).apply()
-            applied = True
+            detail = EvidenceRecovery(
+                recovery, plan.issue_number, plan.plan_id, queue_review=False
+            ).apply()
         except EvidenceRecoveryConflict as exc:
-            detail = str(exc)
-        except Exception:  # noqa: BLE001 - 外部错误可能含凭据，不影响其余独立计划。
-            detail = "未能核实校验结果，请先查看回执。"
-        _audit(
-            audit,
+            status = "conflict"
+            detail = (
+                "任务已被人工接管，等待交还。"
+                if isinstance(exc, RecoveryTakenOver)
+                else "计划、执行权或证据状态已变化，请重新预览。"
+            )
+        except Exception:  # noqa: BLE001 - 结果未知，不泄露底层错误，也不重发。
+            status = "unknown"
+        else:
+            status = "checked"
+        _audit_issue_write(
             action="apply_recovery_plan",
             repo_id=repo_id,
-            issue_number=row.issue_number,
-            params_json=row.model_dump_json(),
-            result="accepted" if applied else "conflict",
-            detail=detail,
+            issue_number=plan.issue_number,
+            detail=f"{plan.plan_id} {status}",
+            result="accepted"
+            if status == "checked"
+            else "rejected"
+            if status == "conflict"
+            else "unknown",
         )
-        receipts.append({**row.model_dump(), "applied": applied, "detail": detail})
+        receipts.append(
+            {
+                **plan.model_dump(),
+                "status": status,
+                "applied": status == "checked",
+                "detail": detail,
+            }
+        )
     return {"repo_id": repo_id, "receipts": receipts}

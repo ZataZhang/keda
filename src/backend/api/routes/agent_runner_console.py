@@ -373,7 +373,7 @@ def execute_console_issue_action(
         receipt = apply_recovery(
             repo_id,
             RecoveryApplyRequest(
-                selection=[{"issue_number": issue_number, "plan_id": request.plan_id}]
+                plans=[{"issue_number": issue_number, "plan_id": request.plan_id}]
             ),
         )["receipts"][0]
         if not receipt["applied"]:
