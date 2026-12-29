@@ -300,6 +300,7 @@ def claim_blocked_issue(
         or before.state.upper() != "OPEN"
         or config.labels.blocked not in before.labels
         or config.labels.running in before.labels
+        or not can_claim_cross_repository_issue(before, github_client, config, before)
     ):
         return None
     bid = arbitrate_first_claim(
@@ -316,3 +317,46 @@ def claim_blocked_issue(
     ):
         return after, bid
     return None
+
+
+def can_claim_cross_repository_issue(
+    queued: IssueSummary,
+    github_client: IGitHubClient,
+    config: AppConfig,
+    fresh: IssueSummary | None = None,
+) -> bool:
+    """在写入认领评论前核对跨仓依赖和当前执行授权。
+
+    Args:
+        queued: 排队时的工单快照。
+        github_client: 当前仓库的读取端口。
+        config: 工作流标签配置。
+        fresh: 同一领取步骤中已回读的工单。
+
+    Returns:
+        普通工单沿用原流程。跨仓工单只有声明及队列授权未变且证据仍有效才可领取。
+    """
+    from backend.core.use_cases.agent_runner_dependencies import (
+        evaluate_dependencies,
+        parse_dependency_marker,
+    )
+
+    declared = parse_dependency_marker(queued.body)
+    if declared is None or not (declared.references or declared.has_unsupported_references):
+        if fresh is None:
+            return True
+        latest = parse_dependency_marker(fresh.body)
+        return latest is None or not (latest.references or latest.has_unsupported_references)
+
+    current = fresh if fresh is not None else github_client.get_issue(queued.number)
+    states = set(workflow_state_labels(config))
+    return (
+        current.number == queued.number
+        and current.state.upper() == "OPEN"
+        and not is_human_controlled(current.labels)
+        and config.labels.running not in current.labels
+        and states.intersection(current.labels) == states.intersection(queued.labels)
+        and not declared.has_unsupported_references
+        and parse_dependency_marker(current.body) == declared
+        and evaluate_dependencies(declared, github_client, config.labels).satisfied
+    )

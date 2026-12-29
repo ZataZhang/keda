@@ -76,3 +76,67 @@ def test_remote_failure_neither_leaks_nor_releases() -> None:
     assert not verdict.satisfied
     assert calls == [_ALPHA]
     assert "private" not in build_waiting_comment(verdict, 18, LabelConfig())
+
+
+def test_claim_rechecks_live_authorization_and_queue_state() -> None:
+    from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+    from backend.core.use_cases.agent_runner_dependencies import format_dependency_marker
+    from backend.core.use_cases.agent_runner_workflow import can_claim_cross_repository_issue
+
+    class _QueueReader(_AuthorizedReader):
+        def get_issue(self, issue_number: int) -> IssueSummary:
+            """返回领取时的最新工单。"""
+            assert issue_number == 18
+            return current
+
+    config = AppConfig()
+    queued = IssueSummary(
+        number=18,
+        title="downstream",
+        url="",
+        labels=(config.labels.ready,),
+        body=format_dependency_marker(references=(_BETA,)),
+    )
+    current = queued
+    reader = _QueueReader(replace(_MERGE, accepted_sha=_MERGE.merge_sha))
+    assert can_claim_cross_repository_issue(queued, reader, config)
+    reader.beta = _MERGE
+    assert not can_claim_cross_repository_issue(queued, reader, config)
+    reader.beta = replace(_MERGE, accepted_sha=_MERGE.merge_sha)
+    for current in (
+        replace(queued, labels=()),
+        replace(queued, labels=(config.labels.ready, "human/taken-over")),
+        replace(queued, labels=(config.labels.running, config.labels.ready)),
+        replace(queued, state="CLOSED"),
+        replace(queued, body=""),
+    ):
+        assert not can_claim_cross_repository_issue(queued, reader, config)
+
+
+def test_claim_keeps_plain_queue_off_remote_path() -> None:
+    from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+    from backend.core.use_cases.agent_runner_workflow import can_claim_cross_repository_issue
+
+    plain = IssueSummary(number=19, title="plain", url="", labels=(), body="")
+    assert can_claim_cross_repository_issue(plain, _AuthorizedReader(None), AppConfig())
+
+
+def test_blocked_claim_stops_before_posting_bid() -> None:
+    from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
+    from backend.core.use_cases.agent_runner_dependencies import format_dependency_marker
+    from backend.core.use_cases.agent_runner_workflow import claim_blocked_issue
+
+    config = AppConfig()
+
+    class _BlockedReader(_AuthorizedReader):
+        def get_issue(self, issue_number: int) -> IssueSummary:
+            """解除阻塞时验收已经失效。"""
+            return IssueSummary(
+                number=issue_number,
+                title="blocked",
+                url="",
+                labels=(config.labels.blocked,),
+                body=format_dependency_marker(references=(_BETA,)),
+            )
+
+    assert claim_blocked_issue(_BlockedReader(_MERGE), 18, config, "codex") is None
