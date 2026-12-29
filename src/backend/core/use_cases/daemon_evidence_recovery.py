@@ -105,7 +105,11 @@ class DaemonEvidenceRecovery:
                 return None
             self.authorize(continuation)
             runtime = RecoveryPlanRuntime(
-                context.repo_path, self.recovery.runner, context.config, self.recovery.client
+                context.repo_path,
+                self.recovery.runner,
+                context.config,
+                self.recovery.client,
+                require_manifest=True,
             )
             plan = build_recovery_plan(store, context.repo_id, self.issue_number, runtime)
             if (

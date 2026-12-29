@@ -70,6 +70,7 @@ def test_prepare_checks_receipts_before_scheduling(monkeypatch, continuation):
     ledger.get_operation.return_value = None
     assert attempt.prepare() is None
     diagnose.assert_called_once()
+    assert diagnose.call_args.args[-1].require_manifest
     plan["safe"] = True
     assert attempt.prepare().plan_id == "verified"
     authorize.side_effect = daemon.EvidenceRecoveryConflict("接管")

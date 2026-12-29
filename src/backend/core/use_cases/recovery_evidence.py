@@ -160,7 +160,11 @@ def _verify_issue(
 
 
 def local_evidence_facts(
-    continuation: DeliveryContinuation, path: Path, recovery: IssueRecovery
+    continuation: DeliveryContinuation,
+    path: Path,
+    recovery: IssueRecovery,
+    *,
+    require_manifest: bool = False,
 ) -> dict[str, object]:
     """核对已冻结的能力与输入，绑定实时认领及草稿，不公开任务正文。"""
     config = recovery.context.config
@@ -182,6 +186,11 @@ def local_evidence_facts(
     ):
         return {}
     issue, previous = _verify_issue(recovery, continuation)
+    if (
+        require_manifest
+        and not (resolve_issue_evidence_dir(path, config, issue) / "evidence.json").is_file()
+    ):
+        return {}
     branch = str(continuation.child.trigger_inputs["branch"])
     pr = recovery.client.get_pull_request_context(branch, require_success=True)
     if pr and (
@@ -270,6 +279,7 @@ class EvidenceRecovery:
             context.config,
             self.recovery.client,
             queue_review=self.queue_review,
+            require_manifest=self.authorize is not None,
         )
         with self.recovery.client.issue_supervision_lock(self.issue_number) as owned:
             if not owned:
