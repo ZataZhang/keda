@@ -19,6 +19,26 @@ function known(value?: string) {
   return value && value !== "unknown" ? value : "尚未核实";
 }
 
+/** 仅对工作流已核实的本地取证计划说明可沿用范围，其他动作不推断授权。 */
+function RecoveryScope({ plan }: { plan: RecoveryPreviewPlan }) {
+  const commits = [plan.recorded_commit, plan.observed_commit, plan.remote_commit]
+    .filter((commit) => commit && commit !== "unknown");
+  if (new Set(commits).size > 1) {
+    return <p>提交不一致，请先核对版本。不能将历史成功视为当前版本已通过。</p>;
+  }
+  if (plan.safe && plan.action === "resume_evidence"
+    && plan.recorded_commit && plan.recorded_commit !== "unknown"
+    && plan.recorded_commit === plan.observed_commit) {
+    return (
+      <>
+        <p>保留：当前提交与已有实现，不重新编写代码。</p>
+        <p>重做：仅复查本地证据与脚本位置，仍需独立验证。</p>
+      </>
+    );
+  }
+  return <p>保留与重做范围尚未核实，请先核对工作流建议和执行影响。</p>;
+}
+
 /** 按需核对单项计划。父级在目标或快照变化时重新挂载，迟到响应不会写入新任务。 */
 export function RecoveryPreview({ task }: { task: RuntimeTaskEntry }) {
   const [result, setResult] = useState<RecoveryPreviewPlan | string | null>(null);
@@ -57,9 +77,10 @@ export function RecoveryPreview({ task }: { task: RuntimeTaskEntry }) {
             <p>监督修复额度：{budget && budget !== "unknown"
               ? `已用 ${budget.used}/${budget.limit}，剩余 ${budget.remaining}`
               : "尚未核实"}</p>
+            <RecoveryScope plan={result} />
             <p>执行影响：{known(result.impact)}</p>
             {!result.safe && <p>不可批量执行：{result.skip_reason || result.reason}</p>}
-            <p>仅预览，未认领或派发。</p>
+            <p>仅预览，未认领或派发。预览不会更新续租记录。</p>
           </>
         )}
       </div>

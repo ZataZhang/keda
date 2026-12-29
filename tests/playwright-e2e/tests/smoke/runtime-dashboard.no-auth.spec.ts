@@ -570,11 +570,13 @@ test.describe('runtime board (mocked API)', () => {
       expect(route.request().postDataJSON()).toEqual({ issue_numbers: [19] })
       await route.fulfill({ json: { repo_id: 'keda-main', plans: [{
         issue_number: 19, safe: false, action: 'request_human', reason: '监督返工已用完两次',
-        recorded_commit: 'abcd1234', remaining_budget: { used: 2, limit: 2, remaining: 0 },
+        recorded_commit: 'abcd1234', remote_commit: 'ef567890', remaining_budget: { used: 2, limit: 2, remaining: 0 },
       }] } })
     })
     await details.getByRole('button', { name: '预览恢复计划' }).click()
     await expect(details).toContainText('记录提交：abcd1234')
+    await expect(details).toContainText('提交不一致，请先核对版本')
+    await expect(details).not.toContainText('保留：当前提交')
     await expect(details).toContainText('已用 2/2，剩余 0')
     await expect(details).toContainText('仅预览，未认领或派发。')
   })
