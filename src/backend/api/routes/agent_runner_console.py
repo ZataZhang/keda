@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -27,15 +27,28 @@ from backend.api.response_cache import TTLResponseCache
 from backend.api.routes.agent_runner_console_takeover import build_issue_action_response
 from backend.api.serialization import serialize_api_value as _serialize
 from backend.api.version_info import resolve_keda_version
+from backend.core.shared.interfaces.console_model_pricing import IConsoleModelPricingStore
 from backend.core.shared.interfaces.runner_console import (
     MONITOR_SYNC_INTERVAL_MAX_SECONDS,
     MONITOR_SYNC_INTERVAL_MIN_SECONDS,
     IMonitorSnapshotStore,
     RunnerProcessKind,
 )
-from backend.core.shared.interfaces.console_model_pricing import IConsoleModelPricingStore
 from backend.core.shared.models.agent_runner import RepositoryRunContext
 from backend.core.shared.models.console_pricing import ModelTokenPricing
+from backend.core.use_cases.agent_runner_factory import (
+    create_console_store,
+    create_github_api_budget,
+    create_github_client,
+    create_process_runner,
+    create_process_supervisor,
+    create_registry_editor,
+    load_fresh_agent_runner_settings,
+    resolve_console_spawn_cwd,
+    resolve_repository_targets_with_diagnostics,
+)
+from backend.core.use_cases.agent_runner_lifecycle import build_prd_lifecycle_stats
+from backend.core.use_cases.agent_runner_repository_local import discover_repositories
 from backend.core.use_cases.console_actions import (
     ConsoleActionError,
     execute_issue_action,
@@ -68,19 +81,6 @@ from backend.core.use_cases.issue_logs import (
     create_issue_log_reader,
     read_issue_log,
 )
-from backend.core.use_cases.agent_runner_lifecycle import build_prd_lifecycle_stats
-from backend.core.use_cases.agent_runner_factory import (
-    create_console_store,
-    create_github_api_budget,
-    create_github_client,
-    create_process_runner,
-    create_process_supervisor,
-    create_registry_editor,
-    load_fresh_agent_runner_settings,
-    resolve_console_spawn_cwd,
-    resolve_repository_targets_with_diagnostics,
-)
-from backend.core.use_cases.agent_runner_repository_local import discover_repositories
 from backend.core.use_cases.monitor_snapshots import (
     get_monitor_settings,
     update_monitor_settings,
@@ -255,14 +255,14 @@ def read_console_issue_log(
 
 def _audit_process_action(*, action: str, repo_id: str, detail: str) -> None:
     """进程启停的审计落库（best effort）。"""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from backend.core.shared.interfaces.runner_console import AuditEntry
 
     try:
         create_console_store().append_audit(
             AuditEntry(
-                occurred_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                occurred_at=datetime.now(UTC).isoformat(timespec="seconds"),
                 actor="console",
                 action=action,
                 repo_id=repo_id,
@@ -290,6 +290,7 @@ class RepositoryActionRequest(BaseModel):
 class IssueActionRequest(BaseModel):
     """Issue 级动作请求体（失败重试 / 继续 / 发布恢复 / verifier 接管）。"""
 
+    plan_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{24}$")
     action: str = Field(min_length=1)
     # 绑定长度上限由 handler 校验（见 :func:`_validate_issue_action_bindings`），不写进
     # pydantic ``max_length``：接管契约把畸形/过期绑定统一承诺为 400（docs/guides/
@@ -357,6 +358,29 @@ def execute_console_issue_action(
 ) -> dict:
     """执行 Issue 级白名单动作。"""
     _validate_issue_action_bindings(request)
+    if request.action == "apply_recovery_plan":
+        from backend.api.routes.agent_runner_console_recovery import (
+            RecoveryApplyRequest,
+            apply_recovery,
+        )
+
+        if (
+            not request.plan_id
+            or issue_number <= 0
+            or request.model_fields_set != {"action", "plan_id"}
+        ):
+            raise HTTPException(status_code=400, detail="请仅提交已预览的计划编号。")
+        receipt = apply_recovery(
+            repo_id,
+            RecoveryApplyRequest(
+                plans=[{"issue_number": issue_number, "plan_id": request.plan_id}]
+            ),
+        )["receipts"][0]
+        if receipt["status"] == "conflict":
+            raise HTTPException(status_code=409, detail=receipt["detail"])
+        return receipt
+    if request.plan_id is not None:
+        raise HTTPException(status_code=400, detail="该动作不接受恢复计划。")
     settings = load_fresh_agent_runner_settings()
     contexts = _resolve_contexts()
     try:
@@ -450,7 +474,7 @@ def _resolve_stats_period(
     window_days = (end_date - start_date).days + 1
     if window_days > 365:
         raise HTTPException(status_code=422, detail="统计区间最多为 365 天。")
-    window_end = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    window_end = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=UTC)
     return window_days, window_end
 
 
@@ -468,7 +492,7 @@ def get_console_issue_cost_stats(
             detail="start_date 和 end_date 必须同时提供。",
         )
     if start_date is None or end_date is None:
-        current_utc_date = datetime.now(timezone.utc).date()
+        current_utc_date = datetime.now(UTC).date()
         end_date = current_utc_date
         start_date = current_utc_date - timedelta(days=29)
     if end_date < start_date:
@@ -476,8 +500,8 @@ def get_console_issue_cost_stats(
     if (end_date - start_date).days >= 365:
         raise HTTPException(status_code=422, detail="统计区间最多为 365 天。")
 
-    start_at = datetime.combine(start_date, time.min, tzinfo=timezone.utc)
-    before_at = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    start_at = datetime.combine(start_date, time.min, tzinfo=UTC)
+    before_at = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=UTC)
     contexts = [
         context for context in _resolve_contexts() if repo_id is None or context.repo_id == repo_id
     ]
@@ -719,7 +743,7 @@ def update_console_model_pricing(request: UpdateModelPricingRequest) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001 - settings are a user-visible fact path.
+    except Exception as exc:
         raise HTTPException(status_code=500, detail=f"模型价格设置保存失败: {exc}") from exc
     return _serialize(settings)
 
@@ -991,7 +1015,7 @@ def update_console_monitor_settings(request: UpdateMonitorSettingsRequest) -> di
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise HTTPException(status_code=500, detail=f"保存同步设置失败: {exc}") from exc
     wake_monitor_scheduler()
     wake_backlog_scheduler()

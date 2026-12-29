@@ -137,9 +137,11 @@ def test_supervision_continues_after_implementation_finishes(
     if expected_status == "waiting":
         if checks_state == "SUCCESS":
             assert http_task["waiting_reason"] == "ci_recheck"
+            assert http_task["recovery_summary"]["owner"] == "runner"
             assert http_task["status_reason"] == "CI 已通过，等待监督复核"
         else:
             assert http_task["waiting_reason"] == "ci"
+            assert http_task["recovery_summary"]["owner"] == "ci"
     assert http_task["finished_at"] == task.finished_at
     assert http_task["unclosed_invocation_executor"] == task.unclosed_invocation_executor
 
@@ -186,3 +188,22 @@ def test_repository_sync_failure_preserves_supervision_and_real_defer(
     assert tasks[13]["waiting_reason"] == "ci"
     _seed_snapshot(store, "keda", issues)
     assert all(task.sync_error != scan_error for task in _summary(store, ["keda"]).tasks)
+
+
+def test_budget_and_implementation_revision_survive_snapshot(tmp_path, monkeypatch):
+    """列表由同一轮快照给出监督预算和历史提交，不能把新 PR 当作上次成功。"""
+    store = _store(tmp_path)
+    issue = _issue(
+        7,
+        labels=["agent/blocked"],
+        timeline=[
+            {"phase": "implementation_complete", "head_sha": "a" * 40},
+            {"phase": "post_pr_supervisor", "action": "request_human_input", "head_sha": "b" * 40},
+        ],
+    )
+    issue.update(repair_used=2, repair_limit=2, pr={"number": 71, "head_sha": "b" * 40})
+    _seed_snapshot(store, "keda", [issue])
+    row = _runtime_payload(tmp_path, monkeypatch)["tasks"][0]
+    assert row["implementation_head"] == "a" * 40
+    assert row["head_sha"] == "b" * 40
+    assert "2/2" in row["recovery_summary"]["reason"]
