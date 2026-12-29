@@ -377,11 +377,7 @@ def _parse_issue_or_prd_refs(
                 except ValueError:
                     unsupported_references = True
                 continue
-            if re.search(
-                r"https?://github\.com/[^/\s]+/[^/\s]+/issues(?:/[^\s,;，；]*)?",
-                dependency_ref,
-                re.I,
-            ):
+            if "://" in dependency_ref or dependency_ref.lower().startswith("condition="):
                 unsupported_references = True
                 continue
             prd_refs.append(dependency_ref)
@@ -423,7 +419,9 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
 
     # 先还原行内链接，避免条件与链接被 Markdown 分隔后丢失。
     stripped_dependency_value = _DELIVERY_CODE_SPAN_RE.sub(
-        lambda span: span[1] if span[1].lower().startswith(("https://", "http://")) else span[0],
+        lambda span: (
+            span[1] if "://" in span[1] or span[1].lower().startswith("condition=") else span[0]
+        ),
         stripped_dependency_value,
     )
     code_span_refs = [
@@ -445,27 +443,30 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
         if stripped_segment.lower() in _NONE_DEPENDENCY_VALUES:
             continue
 
+        # 混写时 fallback_refs 会被结构化引用覆盖，非法来源和孤立条件必须显式保留。
+        issue_url_match = _DELIVERY_ISSUE_URL_RE.match(stripped_segment)
+        condition_keys = re.findall(r"(?:^|\s)condition\s*=", stripped_segment, re.IGNORECASE)
+        if condition_keys:
+            condition_match = (
+                re.match(
+                    r"\s+condition=(\S+)", stripped_segment[issue_url_match.end() :], re.IGNORECASE
+                )
+                if issue_url_match
+                else None
+            )
+            if not issue_url_match or len(condition_keys) != 1 or not condition_match:
+                structured_refs.append("condition=")
+                continue
+            structured_refs.append(f"{issue_url_match[0]} condition={condition_match[1]}")
+            continue
+        first_token = stripped_segment.split(maxsplit=1)[0]
+        if "://" in first_token:
+            structured_refs.append(first_token)
+            continue
+
         issue_match = _DELIVERY_ISSUE_PREFIX_RE.match(stripped_segment)
         if issue_match:
             structured_refs.append(issue_match.group(0))
-            continue
-
-        issue_url_match = _DELIVERY_ISSUE_URL_RE.match(stripped_segment)
-        if issue_url_match:
-            conditions = re.findall(r"\s+condition=(\S*)", stripped_segment, re.IGNORECASE)
-            issue_url = issue_url_match.group(0)
-            if conditions:
-                # 重复条件与空条件均交给引用值域校验拒绝。
-                issue_url += " condition=" + " ".join(conditions)
-            structured_refs.append(issue_url)
-            continue
-
-        if re.match(
-            r"https?://github\.com/[^/\s]+/[^/\s]+/issues(?:/[^\s]*)?",
-            stripped_segment,
-            re.IGNORECASE,
-        ):
-            structured_refs.append(stripped_segment.split(maxsplit=1)[0])
             continue
 
         prd_path_match = _DELIVERY_PRD_PATH_RE.search(stripped_segment)

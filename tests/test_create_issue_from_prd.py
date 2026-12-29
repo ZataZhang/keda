@@ -243,14 +243,23 @@ def test_create_materializes_mixed_prd_dependency_references(tmp_path: Path) -> 
     assert "https://github.com/acme/beta/issues/18 -->" in created["body"]
 
 
-def test_create_rejects_malformed_structured_issue_url_before_publishing(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "issue_url",
+    [
+        "https://github.com/acme/alpha/issues/not-a-number",
+        "https://example.org/acme/alpha/issues/17",
+    ],
+)
+def test_create_rejects_malformed_structured_issue_url_before_publishing(
+    tmp_path: Path, issue_url: str
+) -> None:
     """无效跨仓链接在任何 Issue 创建调用前拒绝。"""
     _init_repo(tmp_path)
     client = FakeGitHubClient()
-    prd_text = """# PRD: Invalid dependency
+    prd_text = f"""# PRD: Invalid dependency
 
 ## Delivery Dependencies
-- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/not-a-number
+- Depends on tasks/issues: #17, {issue_url}
 """
     (tmp_path / "prd.md").write_text(prd_text, encoding="utf-8")
 

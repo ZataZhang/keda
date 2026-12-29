@@ -1132,3 +1132,31 @@ def test_invalid_marker_cannot_release_queue(marker_body: str) -> None:
     assert not evaluate_dependencies(
         declaration, FakeGitHubClientForDeps(), LabelConfig()
     ).satisfied
+
+
+@pytest.mark.parametrize(
+    "invalid_ref",
+    [
+        "https://example.org/acme/alpha/issues/17",
+        "https://github.com/acme/alpha/pull/17",
+        "condition=accepted",
+        "#18 condition=accepted",
+        "https://github.com/acme/alpha/issues/17 condition =accepted",
+    ],
+)
+def test_mixed_prd_cannot_drop_invalid_dependency(invalid_ref: str) -> None:
+    """混写时禁止有效本仓引用掩盖非法来源或未绑定的条件。"""
+    declaration = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: #42, {invalid_ref}\n"
+    )
+    assert declaration.has_unsupported_references
+    assert 42 in declaration.depends_on_issues
+
+
+def test_prd_inline_acceptance_condition_is_preserved() -> None:
+    """单独标为行内代码的验收条件不得退化为默认合入条件。"""
+    declaration = parse_delivery_dependencies(
+        "## Delivery Dependencies\n"
+        "- Depends on tasks/issues: https://github.com/acme/alpha/issues/17 `condition=accepted`\n"
+    )
+    assert declaration.references[0].condition == "accepted"
