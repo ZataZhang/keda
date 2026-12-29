@@ -21,6 +21,7 @@ from backend.core.shared.models.workflow import (
     matches_delivery_definition,
 )
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
+from backend.core.use_cases.agent_runner_check_result import LEGACY_STALLED_AFTER
 from backend.core.use_cases.delivery_continuation import (
     DeliveryContinuation,
     execution_identity,
@@ -336,6 +337,12 @@ class DeliveryTarget:
     continuation_store: IWorkflowRunStore | None = None
 
 
+# 兼容未写入停滞参数的旧冻结图，只在执行时补值，不回写快照。
+_LEGACY_NODE_DEFAULTS = {
+    "delivery.check": {"stalled_after": LEGACY_STALLED_AFTER, "no_progress_after": 2},
+    "delivery.commit": {"stalled_after": LEGACY_STALLED_AFTER},
+}
+
 # 同名私有能力会用于不同阶段图。这里只声明参数契约，策略值来自冻结定义。
 _INSTRUCTIONS = TypeAdapter(Annotated[str, StringConstraints(pattern=r"\S")])
 _STAGE_PARAMETERS = {
@@ -346,7 +353,12 @@ _STAGE_PARAMETERS = {
     ("commit-stages", "delivery.prd"): {
         "implementation_instructions": TypeAdapter(NodeInstruction)
     },
-    ("commit-stages", "delivery.check"): {"empty_prd_attempts": TypeAdapter(NonNegativeInt)},
+    ("commit-stages", "delivery.check"): {
+        "empty_prd_attempts": TypeAdapter(NonNegativeInt),
+        "no_progress_after": TypeAdapter(PositiveInt),
+        "stalled_after": TypeAdapter(PositiveInt),
+    },
+    ("commit-stages", "delivery.commit"): {"stalled_after": TypeAdapter(PositiveInt)},
     ("commit-stages", "delivery.verifier"): {"stalled_after": TypeAdapter(PositiveInt)},
     ("publication", "delivery.final_verify"): {"max_repair_attempts": TypeAdapter(NonNegativeInt)},
     ("diagnosis", "delivery.diagnose"): {"instructions": _INSTRUCTIONS},
@@ -399,7 +411,10 @@ class BoundDeliverySteps:
             run_token = _active_graph_run_id.set(context.run.run_id)
             try:
                 with capture_delivery_outputs(outputs):
-                    parameters = dict(context.node.parameters)
+                    parameters = {
+                        **_LEGACY_NODE_DEFAULTS.get(context.node.capability, {}),
+                        **context.node.parameters,
+                    }
                     parameters.pop("execution_policy", None)
                     outcome = operation(**parameters)
             except Exception as exc:
@@ -455,6 +470,8 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
     for node in graph.nodes:
         schema = _STAGE_PARAMETERS.get((graph.id, node.capability), {})
         for key, adapter in schema.items():
+            if key not in node.parameters and key in _LEGACY_NODE_DEFAULTS.get(node.capability, {}):
+                continue
             adapter.validate_python(node.parameters.get(key), strict=True)
             capabilities[node.capability].parameters[key] = {
                 **adapter.json_schema(),

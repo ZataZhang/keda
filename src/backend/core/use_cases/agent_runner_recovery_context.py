@@ -23,13 +23,16 @@ def recovery_task(
     from backend.core.use_cases.agent_runner_prd_claim import BASELINE_UNKNOWN
 
     focus = str(outputs.get("recovery_focus") or outputs.get("failed_phase") or "verification")
-    # 旧版换会话时可能在门禁摘要前追加一行停滞提示，仅识别旧版固定的失败头。
-    if "recovery_focus" not in outputs and focus in {"prd_delivery", "verification"}:
-        header = summary.splitlines()[:3]
-        if header and header[0].startswith("The same PRD failure recurred"):
-            header = header[1:]
-        if header[:1] == ["PRD delivery check failed."]:
-            focus = "baseline" if header[1:2] == [BASELINE_UNKNOWN] else "prd_delivery"
+    # 仅缺失焦点的旧快照可使用完整旧版序列化格式，不从日志片段推断任务。
+    if "recovery_focus" not in outputs and outputs.get("failed_phase") in (None, "prd_delivery"):
+        from backend.core.use_cases.agent_runner_feedback import format_prd_delivery_failure
+
+        legacy_summary = format_prd_delivery_failure(BASELINE_UNKNOWN)
+        if summary in (
+            legacy_summary,
+            "The same PRD failure recurred with no worktree changes.\n" + legacy_summary,
+        ):
+            focus = "baseline"
     if focus == "baseline" and request.recovery_prd_baseline and request.recovery_prd_source:
         return "implementation", "已从认领版本读回 PRD。对照原始责任核对并补齐未完成的实现。"
     return focus, summary

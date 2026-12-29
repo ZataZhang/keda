@@ -45,16 +45,14 @@ def runtime_recovery_summary(task: RuntimeTask) -> dict[str, str] | None:
     elif status is RuntimeTaskStatus.FAILED:
         reason = task.failure_reason or task.last_error_summary
         owner, next_step = "unknown", "核对失败节点和恢复计划"
-        if reason and reason.startswith("执行中断"):
+        if task.failure_type == "stale_attempt":
             owner, next_step = "human", "确认旧执行已停止，核对工作树和远端提交后再接续"
-        elif reason and any(
-            key in reason for key in ("认证未配置", "缺少启动认证配置", "environment_blocked")
-        ):
-            owner, next_step = "human", "修复验证环境的认证配置后重跑检查"
-        elif reason and any(
-            key in reason for key in ("PRD", "尚未核实实现", "Realistic Validation")
-        ):
-            owner, next_step = "human", "核对实现、验证证据和验收清单后继续交付"
+        elif task.failure_type == "environment_blocked":
+            owner, next_step = "human", "核实并修复验证环境后重跑检查"
+        elif task.failure_type == "human_action_required":
+            owner, next_step = "human", "核对检查要求的人工操作"
+        elif task.phase == "prd_delivery":
+            next_step = "核对实现、验证证据和验收清单后继续交付"
         elif is_attempt_count(reason):
             reason = f"执行失败，只有尝试次数记录（{reason}）"
     elif status is RuntimeTaskStatus.WAITING and task.waiting_reason in _WAITING:

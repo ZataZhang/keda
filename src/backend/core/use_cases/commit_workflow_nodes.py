@@ -370,8 +370,12 @@ class CommitWorkflowNodes:
             return "retry"
         return "passed"
 
-    def check(self, *, empty_prd_attempts: int) -> str | AgentCommitResult:
+    def check(
+        self, *, empty_prd_attempts: int, stalled_after: int, no_progress_after: int
+    ) -> str | AgentCommitResult:
         """节点 ``check``：检查无变更收敛与暂存前仓库验证命令。"""
+        self.state.progress_history.stalled_after = no_progress_after
+        self.state.check_history.stalled_after = stalled_after
         req = self.request
         ops = self.ops
         self.state.attempt_record_context = replace(
@@ -647,8 +651,9 @@ class CommitWorkflowNodes:
             return "retry"
         return "passed"
 
-    def commit(self) -> str | AgentCommitResult:
+    def commit(self, *, stalled_after: int) -> str | AgentCommitResult:
         """节点 ``commit``：执行受控提交代理并将 ``commit_sha`` 写入节点输出。"""
+        self.state.check_history.stalled_after = stalled_after
         req = self.request
         ops = self.ops
         if ops.has_changes(req.worktree_path, req.process_runner):

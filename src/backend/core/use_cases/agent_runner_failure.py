@@ -366,24 +366,17 @@ class PublishFailureError(RuntimeError):
         self.failure_category = failure_category
 
 
+class RecoverableCommitRequestError(RuntimeError):
+    """代理可以重新生成的提交请求错误。"""
+
+
 def is_recoverable_commit_request_error(exc: BaseException) -> bool:
     """Return whether the agent can repair a commit request protocol error.
 
     CalledProcessError（如 pre-commit hook 失败、git commit 被拒绝）也视为可恢复，
     因为 agent 通常可以通过修改代码来修复这类问题。
     """
-    # subprocess 命令失败（pre-commit、git 错误等）通常可由 agent 修复代码后重试
-    if isinstance(exc, subprocess.CalledProcessError):
-        return True
-    message = str(exc)
-    return message.startswith(
-        (
-            "Agent left uncommitted changes without a commit request.",
-            "Commit request must be valid JSON.",
-            "Commit request must be a JSON object.",
-            "Agent requested a commit but produced no file changes.",
-        )
-    )
+    return isinstance(exc, (RecoverableCommitRequestError, subprocess.CalledProcessError))
 
 
 def classify_failure(

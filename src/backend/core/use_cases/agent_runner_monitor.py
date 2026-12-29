@@ -39,7 +39,7 @@ from backend.core.use_cases.agent_runner_claim_lease import latest_claim_record
 from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
 from backend.core.use_cases.agent_runner_events import (
     parse_latest_event_marker,
-    parse_latest_failure_summary,
+    parse_latest_failure,
 )
 from backend.core.use_cases.agent_runner_monitor_pr import (
     _extract_pr_branch_from_issue as _extract_pr_branch_from_issue,
@@ -143,6 +143,7 @@ class IssueMonitoringSnapshot:
     #: 最近一条 ``## Agent Runner … Failed`` 评论的一行摘要；Issue 在其他机器上
     #: 失败时，本机运行账本没有记录，运行看板靠它显示失败原因。
     latest_failure_summary: str | None = None
+    latest_failure_type: str | None = None
     published_prd_url: str | None = None
     repair_limit: int | None = None
     repair_used: int | None = None
@@ -704,6 +705,7 @@ def build_issue_snapshot(
 
     from backend.core.use_cases.backlog_ci_delivery import count_ci_repair_rounds
 
+    diagnostic = parse_latest_failure(comments, issue_number=issue.number)
     return IssueMonitoringSnapshot(
         repair_limit=config.post_pr_supervisor.max_repair_attempts,
         repair_used=count_ci_repair_rounds(comments),
@@ -740,7 +742,8 @@ def build_issue_snapshot(
             config_labels=config.labels,
             github_client=github_client,
         ),
-        latest_failure_summary=parse_latest_failure_summary(comments, issue_number=issue.number),
+        latest_failure_summary=diagnostic.summary if diagnostic else None,
+        latest_failure_type=diagnostic.failure_type if diagnostic else None,
     )
 
 

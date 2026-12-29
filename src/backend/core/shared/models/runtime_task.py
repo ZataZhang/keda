@@ -147,6 +147,7 @@ class RuntimeTask:
     retry_at: str | None = None
     failure_stage: str | None = None
     failure_reason: str | None = None
+    failure_type: str | None = None
     failed_executors: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
     evidence_video_available: bool = False

@@ -254,7 +254,7 @@ def _handle_external_check_failure(
 
 
 def _check_agent_progress(context: _AttemptRecordContext, report: ProgressReport | None) -> None:
-    """连续两次没有新证据时提前诊断，不靠改写下一步重置预算。"""
+    """连续没有新证据达到节点阈值时提前诊断，不靠改写下一步重置预算。"""
     assert_active_runner_claim_owned()
     if report and report.kind == FailureType.HUMAN_ACTION_REQUIRED:
         directive = CheckActionDirective(report.kind.value, report.detail, report.next_action)
@@ -265,14 +265,15 @@ def _check_agent_progress(context: _AttemptRecordContext, report: ProgressReport
     if tree is None:
         return
     snapshot = CheckFailureSnapshot(report.evidence if report else "", tree)
-    if context.progress_history.observe_timing(("agent", context.attempt_index), snapshot) >= 2:
+    streak = context.progress_history.observe_timing(("agent", context.attempt_index), snapshot)
+    if streak >= context.progress_history.stalled_after:
         if not report:
             # 空输出仍走原耗尽交接，保留失败上下文和未提交工作检查。
             context.attempt_phases.mark_failure_phase("agent")
             _record_attempt(
                 context,
                 failure_type=FailureType.NO_COMMITS,
-                detail="Agent produced no git commits. 连续两次没有新的检查证据，提前诊断。",
+                detail=f"Agent produced no git commits. 连续 {streak} 次没有新的检查证据，提前诊断。",
             )
             raise MaxRetriesExceededError(context.attempt_results)
         directive = CheckActionDirective("recovery_stalled", report.detail, report.next_action)

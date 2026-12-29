@@ -150,7 +150,7 @@ def decide_stale_attempt_disposition(evidence: StaleAttemptEvidence) -> StaleAtt
     if not evidence.worktree_resolvable:
         return StaleAttemptDecision(
             StaleAttemptDisposition.FAIL,
-            "The Issue worktree cannot be resolved, so there is no site to resume " "or re-run on.",
+            "The Issue worktree cannot be resolved, so there is no site to resume or re-run on.",
             basis,
             pending_rework=evidence.pending_rework,
         )
@@ -273,6 +273,8 @@ def format_stale_attempt_comment(report: StaleAttemptReport) -> str:
         "## Stale Attempt Reconciled",
         "",
         format_reconcile_marker(report.dedupe_hash, report.stale_attempt_seq),
+        f"<!-- kc:reconcile-result v=1 disposition={decision.disposition.value} "
+        f"remote_expired={int(report.stale_reason == 'remote_lease_expired')} -->",
         "",
         "| Field | Value |",
         "|-------|-------|",

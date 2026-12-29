@@ -547,7 +547,11 @@ def test_failed_executor_run_includes_diagnosis_and_failed_executors(tmp_path) -
     invocation_id = "verifier-1"
     for event_type, occurred_at, detail in (
         ("invocation_started", started_at, {}),
-        ("invocation_finished", finished_at, {"outcome": "error"}),
+        (
+            "invocation_finished",
+            finished_at,
+            {"outcome": "error", "failure_category": "quota_limit"},
+        ),
     ):
         store.append_invocation_event(
             InvocationEventRecord(
