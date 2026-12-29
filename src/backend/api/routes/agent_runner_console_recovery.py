@@ -1,18 +1,27 @@
-"""值守看板的只读任务恢复预览。"""
+"""值守看板的任务恢复预览与安全取证。"""
 
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.api.routes.agent_runner_console import _resolve_contexts
+from backend.api.routes.agent_runner_console_issues import (
+    _audit_issue_write,
+    _resolve_enabled_context,
+)
 from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.agent_runner_factory import (
     create_github_client,
     create_process_runner,
     create_workflow_run_store,
 )
-from backend.core.use_cases.issue_recovery import RecoveryPlanRuntime, build_recovery_plan
+from backend.core.use_cases.issue_recovery import (
+    IssueRecovery,
+    RecoveryPlanRuntime,
+    build_recovery_plan,
+)
+from backend.core.use_cases.recovery_evidence import EvidenceRecovery, EvidenceRecoveryConflict
 
 router = APIRouter(tags=["agent-runner-console"])
 
@@ -80,3 +89,65 @@ def preview_recovery(repo_id: str, request: RecoveryPreviewRequest) -> dict:
             }
         )
     return {"repo_id": repo_id, "plans": plans}
+
+
+class RecoverySelection(BaseModel):
+    """绑定预览时的工单和版本，不允许调用方指定派发方式。"""
+
+    model_config = ConfigDict(extra="forbid")
+    issue_number: int = Field(strict=True, gt=0)
+    plan_id: str = Field(strict=True, min_length=24, max_length=24, pattern="^[0-9a-f]{24}$")
+
+
+class RecoveryApplyRequest(BaseModel):
+    """整批校验后再触及任何工单。"""
+
+    model_config = ConfigDict(extra="forbid")
+    plans: list[RecoverySelection] = Field(min_length=1, max_length=20)
+
+    @field_validator("plans")
+    @classmethod
+    def unique_issues(cls, plans: list[RecoverySelection]) -> list[RecoverySelection]:
+        """拒绝同一工单的多份计划。"""
+        if len({plan.issue_number for plan in plans}) != len(plans):
+            raise ValueError("请为每个工单选择唯一计划")
+        return plans
+
+
+@router.post("/agent-runner/console/repositories/{repo_id}/recovery-apply")
+def apply_recovery(repo_id: str, request: RecoveryApplyRequest) -> dict:
+    """按冻结选择逐项执行本地取证，不允许交回队列。
+
+    Args:
+        repo_id: 已启用的注册仓库。
+        request: 用户明确确认的计划集合。
+
+    Returns:
+        原顺序的逐项回执，不含底层异常或远端原文。
+    """
+    context = _resolve_enabled_context(repo_id)
+    runner = create_process_runner()
+    recovery = IssueRecovery(context, create_github_client(context.repo_path, runner), runner)
+    receipts = []
+    for plan in request.plans:
+        try:
+            EvidenceRecovery(recovery, plan.issue_number, plan.plan_id, queue_review=False).apply()
+        except EvidenceRecoveryConflict:
+            status = "conflict"
+        except Exception:  # noqa: BLE001 - 结果未知，不泄露底层错误，也不重发。
+            status = "unknown"
+        else:
+            status = "checked"
+        _audit_issue_write(
+            action="apply_recovery_plan",
+            repo_id=repo_id,
+            issue_number=plan.issue_number,
+            detail=f"{plan.plan_id} {status}",
+            result="accepted"
+            if status == "checked"
+            else "rejected"
+            if status == "conflict"
+            else "unknown",
+        )
+        receipts.append({**plan.model_dump(), "status": status})
+    return {"repo_id": repo_id, "receipts": receipts}

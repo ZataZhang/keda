@@ -6968,4 +6968,6 @@ kc handoff --issue 530 --message "在 --json 输出里补充 delete_command 字�
 
 在详情的「状态与操作」点击「预览恢复计划」，可按需核对记录节点、记录提交、工作树和远端提交、监督额度及执行影响。已知提交不一致时，先核对版本，历史成功不能证明当前版本通过。仅当工作流确认可安全取证、记录与工作树提交一致且没有已知版本冲突时，预览才说明保留实现、重查本地证据和脚本位置。独立验证仍需执行。预览不会更新认领或续租记录。切换工单后需重新预览。预览失败不会触发重跑。
 
+本机 Console 的 POST `/api/v1/agent-runner/console/repositories/{repo_id}/recovery-apply` 接受 `plans` 数组，每项仅含预览返回的 `issue_number` 和 `plan_id`。一次明确选择同仓库 1 至 20 项，重复编号或多余字段整批拒绝。服务端逐项持锁复核，只允许本地取证，不入队送审。回执 `checked` 表示本地检查已确认，独立验证仍待执行。`conflict` 需重新预览并核对权限、归属及版本。`unknown` 或网络中断时先查恢复账本，勿重发整批。
+
 向 `/api/v1/agent-runner/console/repositories/{repo_id}/recovery-preview` 发送 POST 请求，正文如 `{"issue_numbers":[12,15]}`。每次限同一仓库 1 至 20 个正整数，按首次出现顺序返回 `plans`。预览可能读取远端状态，不认领或派发。单项核对异常显示“尚未核实”，不返回计划编号。即使 `safe` 为真，执行前仍需重新核对授权和计划。

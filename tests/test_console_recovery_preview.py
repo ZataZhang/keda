@@ -101,3 +101,47 @@ def test_snapshot_recovery_precedence():
     assert runtime_recovery_summary(taken)["owner"] == "human"
     assert runtime_recovery_summary(replace(taken, sync_error="PRIVATE"))["owner"] == "unknown"
     assert runtime_recovery_summary(replace(taken, status=RuntimeTaskStatus.CLOSED)) is None
+
+
+def test_apply_selected_evidence(monkeypatch, tmp_path):
+    """整批拒绝非法输入，合法混合结果按顺序审计且禁止送审。"""
+    resolve = Mock(return_value=SimpleNamespace(repo_path=tmp_path, repo_id="demo"))
+    audit = Mock()
+    check = Mock(
+        side_effect=[recovery.EvidenceRecoveryConflict("PRIVATE"), OSError("PRIVATE"), "ok"]
+    )
+    monkeypatch.setattr(recovery, "_resolve_enabled_context", resolve)
+    monkeypatch.setattr(recovery, "_audit_issue_write", audit)
+    monkeypatch.setattr(recovery.EvidenceRecovery, "apply", lambda self: check(self))
+    client = TestClient(create_app(), base_url="http://localhost")
+    url = _PATH.replace("-preview", "-apply")
+    plans = [{"issue_number": n, "plan_id": "a" * 24} for n in (3, 2, 1)]
+    for invalid in (
+        plans[0],
+        {"queue_review": True},
+        {"repo_id": "other"},
+        {"plan_id": "unknown"},
+        {"issue_number": True},
+    ):
+        assert client.post(url, json={"plans": [plans[0], plans[1] | invalid]}).status_code == 422
+    assert (
+        client.post(
+            url, json={"plans": plans}, headers={"Origin": "https://example.org"}
+        ).status_code
+        == 403
+    )
+    resolve.assert_not_called()
+    response = client.post(url, json={"plans": plans})
+    assert response.status_code == 200
+    assert response.json()["receipts"] == [
+        plan | {"status": status}
+        for plan, status in zip(plans, ("conflict", "unknown", "checked"), strict=True)
+    ]
+    assert [call.args[0].issue_number for call in check.call_args_list] == [3, 2, 1]
+    assert all(not call.args[0].queue_review for call in check.call_args_list)
+    assert [call.kwargs["result"] for call in audit.call_args_list] == [
+        "rejected",
+        "unknown",
+        "accepted",
+    ]
+    assert "PRIVATE" not in str(audit.call_args_list)
