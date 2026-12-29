@@ -908,6 +908,8 @@ export function fetchIssueExecutions(repoId: string, issueNumber: number, signal
 
 /** 只读计划来自工作流记录，未核实的条目仅包含编号、原因和安全标志。 */
 export type RecoveryPreviewPlan = {
+  plan_id?: string;
+  last_success?: { node: string; at: string; commit: string | null };
   issue_number: number;
   reason: string;
   safe: boolean;
@@ -929,4 +931,22 @@ export async function previewRecovery(repoId: string, issueNumbers: number[]) {
   );
   if (result.repo_id !== repoId) throw new Error("预览仓库不匹配");
   return result.plans;
+}
+
+type RecoveryReceipt = { issue_number: number; plan_id: string; applied: boolean; detail: string };
+
+/** 确认预览中的本地校验，响应必须逐项对应本次请求。 */
+export async function applyRecovery(repoId: string, plans: RecoveryPreviewPlan[], single: boolean) {
+  const root = `${BASE_PATH}/console/repositories/${encodeURIComponent(repoId)}`;
+  const selection = plans.map(({ issue_number, plan_id }) => ({ issue_number, plan_id }));
+  if (!selection.length || plans.some((plan) => !plan.safe || !plan.plan_id) || (single && selection.length !== 1))
+    throw new Error("请重新预览");
+  const result = single
+    ? { repo_id: repoId, receipts: [await post<RecoveryReceipt>(`${root}/issues/${selection[0].issue_number}/actions`,
+        { action: "apply_recovery_plan", plan_id: selection[0].plan_id })] }
+    : await post<{repo_id: string; receipts: RecoveryReceipt[]}>(`${root}/recovery-apply`, { selection });
+  if (result.repo_id !== repoId || result.receipts.length !== selection.length ||
+    result.receipts.some((row, i) => row.issue_number !== selection[i].issue_number || row.plan_id !== selection[i].plan_id))
+    throw new Error("回执不匹配");
+  return result.receipts;
 }

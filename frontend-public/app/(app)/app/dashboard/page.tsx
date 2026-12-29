@@ -359,6 +359,12 @@ export default function DashboardPage() {
     };
   }, [loadCompletionStats, reloadMonitoringViews]);
 
+  useEffect(() => {
+    const refresh = () => { void loadRuntimeSummary(); };
+    window.addEventListener("kc:recovery-refresh", refresh);
+    return () => window.removeEventListener("kc:recovery-refresh", refresh);
+  }, [loadRuntimeSummary]);
+
   // 详情加载逻辑（点 issue 时拉一次）。
   useEffect(() => {
     if (selectedIssueNumber === null) {

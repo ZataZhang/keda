@@ -28,6 +28,7 @@ import { isActiveRuntimeTask, OUTCOME_LABELS, RuntimeTaskBlockingReason, Runtime
 export { isActiveRuntimeTask, RuntimeTaskBlockingReason, RuntimeTaskDuration, RuntimeTaskObservation } from "./runtime-task-observation";
 import type { RuntimeTaskEntry } from "@/lib/api/types";
 import { ExternalLinkPill } from "./external-link-pill";
+import { BatchRecovery } from "./runtime-recovery-preview";
 import { FilterRecovery, TaskShortcuts, useTaskFit } from "./task-tools";
 import { cn, formatLocalDateTime } from "@/lib/utils";
 import {
@@ -342,6 +343,10 @@ export function RuntimeTaskList({
     <div className="flex min-h-0 flex-col gap-3" data-testid="runtime-task-list">
       <section className="@container min-w-0 bg-card" aria-label="任务列表">
         <div className="flex flex-wrap items-center gap-2 border-b py-2" data-testid="task-toolbar">
+          <BatchRecovery
+            key={JSON.stringify([query, originFilter, statusFilter, visibleTasks.map((t) => [t.task_key,t.status,t.head_sha,t.sync_error])])}
+            tasks={visibleTasks}
+          />
           {viewButtons && <div className="flex gap-1">{viewButtons}</div>}
           <h2 className="text-xs whitespace-nowrap max-md:sr-only">
             <span className="sr-only">任务列表</span>

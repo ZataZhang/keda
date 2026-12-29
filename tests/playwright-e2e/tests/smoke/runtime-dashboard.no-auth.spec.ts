@@ -550,6 +550,79 @@ test.describe('runtime board (mocked API)', () => {
     await expect(head.getByRole('separator')).toHaveCount(12)
   })
 
+  test('confirms only selected safe recovery plans and retains mixed receipts', async ({ page }) => {
+    const numbers = [19, 20, 21]
+    const rows = numbers.map(n => ({ ...FAILED_TASK, task_key: 'keda-main#' + n, issue_number: n, status: 'blocked' }))
+    await mockBoardApi(page, { tasks: { tasks: rows } })
+    const plans = numbers.map(n => ({ issue_number: n, plan_id: String(n).repeat(12), safe: n !== 21,
+      reason: '等待核对', impact: '只复查证据' }))
+    await page.route('**/keda-main/recovery-preview', async route => {
+      expect(route.request().postDataJSON().issue_numbers.sort()).toEqual(numbers)
+      await route.fulfill({ json: { repo_id: 'keda-main', plans: route.request().postDataJSON().issue_numbers.map((n: number) => plans[n - 19]) } })
+    })
+    let calls = 0
+    await page.route('**/keda-main/recovery-apply', async route => {
+      calls++
+      const selected = route.request().postDataJSON().selection
+      expect(selected.map((row: {issue_number: number}) => row.issue_number).sort()).toEqual([19, 20])
+      const receipts = selected.map((row: {issue_number: number}) => ({
+        ...row, applied: row.issue_number === 19, detail: row.issue_number === 19 ? '等待验证' : '已接管',
+      }))
+      await route.fulfill({ json: { repo_id: 'keda-main', receipts } })
+    })
+    await page.goto('/app/dashboard')
+    const panel = page.locator('details').filter({ hasText: '批量恢复' })
+    await panel.locator('summary').click()
+    for (const checkbox of await panel.getByRole('checkbox').all()) await checkbox.check()
+    await panel.getByText('预览已选 3 项').click()
+    await expect(panel).toContainText('跳过 · 等待核对')
+    await panel.getByText('确认复查 2 项本地证据').click()
+    await expect(panel).toContainText('#19 已受理')
+    await expect(panel).toContainText('#20 未受理 · 已接管')
+    await expect(panel.getByText('确认复查 2 项本地证据')).toHaveCount(0)
+    expect(calls).toBe(1)
+    await page.setViewportSize({width: 390, height: 844})
+    await expect(panel).toBeVisible()
+  })
+
+  test('single recovery reloads the actual failure and ignores stale reads', async ({ page }) => {
+    const task = { ...FAILED_TASK, status: 'blocked', labels: ['agent/blocked'] }
+    await mockBoardApi(page, { tasks: { tasks: [task] } })
+    await page.goto('/app/dashboard')
+    const row = page.getByTestId('runtime-task-row-keda-main-19')
+    await row.locator('[data-task-key]').first().press('Enter')
+    await openTaskActions(page)
+    const details = page.getByTestId('runtime-task-detail-sheet')
+    const plan = { issue_number: 19, plan_id: 'f'.repeat(24), action: 'resume_evidence',
+      safe: true, reason: '本地复查', impact: '不调用模型', recorded_commit: 'aaaaaaa', observed_commit: 'aaaaaaa' }
+    await page.route('**/keda-main/recovery-preview', route => route.fulfill({ json: { repo_id: 'keda-main', plans: [plan] } }))
+    await details.getByText('预览恢复计划').click()
+    await page.route('**/keda-main/issues/19/actions', async route => {
+      expect(route.request().postDataJSON()).toEqual({ action: 'apply_recovery_plan', plan_id: plan.plan_id })
+      await route.fulfill({ json: { ...plan, applied: true, detail: '等待独立验证' } })
+    })
+    let releaseOld!: () => void
+    const old = new Promise<void>(resolve => { releaseOld = resolve })
+    let releaseNew!: () => void
+    const fresh = new Promise<void>(resolve => { releaseNew = resolve })
+    let reads = 0
+    await page.route(TASKS_ENDPOINT, async route => {
+      const stale = ++reads === 1
+      await (stale ? old : fresh)
+      const update = stale ? { status: 'completed' } : {status: 'failed', status_reason: '复查发生新失败', failure_reason: '复查发生新失败'}
+      await route.fulfill({json: tasksPayload({tasks:[{...task,...update}]})})
+    })
+    await page.evaluate(() => window.dispatchEvent(new Event('kc:recovery-refresh')))
+    await expect.poll(() => reads).toBe(1)
+    await details.getByText('确认复查 1 项本地证据').click()
+    await expect(details).toContainText('已受理')
+    await expect.poll(() => reads).toBeGreaterThan(1)
+    releaseOld()
+    releaseNew()
+    await expect(details).toContainText('复查发生新失败')
+    await expect(row).not.toContainText('已完成')
+  })
+
   test('separates current recovery guidance from a previous success', async ({ page }) => {
     await mockBoardApi(page, { tasks: { tasks: [{
       ...FAILED_TASK, status: 'blocked', labels: ['agent/blocked'], last_outcome: 'completed',

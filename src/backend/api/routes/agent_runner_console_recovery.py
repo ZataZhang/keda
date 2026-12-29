@@ -1,5 +1,6 @@
-"""值守看板的只读任务恢复预览。"""
+"""值守看板的任务恢复预览和本地证据复查。"""
 
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException
@@ -8,11 +9,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.api.routes.agent_runner_console import _resolve_contexts
 from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.agent_runner_factory import (
+    create_console_store,
     create_github_client,
     create_process_runner,
     create_workflow_run_store,
 )
-from backend.core.use_cases.issue_recovery import RecoveryPlanRuntime, build_recovery_plan
+from backend.core.use_cases.console_actions import _audit
+from backend.core.use_cases.issue_recovery import (
+    IssueRecovery,
+    RecoveryPlanRuntime,
+    build_recovery_plan,
+)
+from backend.core.use_cases.recovery_evidence import EvidenceRecovery, EvidenceRecoveryConflict
 
 router = APIRouter(tags=["agent-runner-console"])
 
@@ -33,6 +41,7 @@ _VISIBLE_FIELDS = frozenset(
         "impact",
         "safe",
         "skip_reason",
+        "last_success",
     }
 )
 
@@ -57,18 +66,27 @@ def preview_recovery(repo_id: str, request: RecoveryPreviewRequest) -> dict:
     Returns:
         去重后的计划摘要，无法核对的工单单独标明。
     """
-    context = next((target for target in _resolve_contexts() if target.repo_id == repo_id), None)
-    if context is None:
-        raise HTTPException(status_code=404, detail="未找到可用的注册仓库")
-    runner = create_process_runner()
-    runtime = RecoveryPlanRuntime(
-        context.repo_path, runner, context.config, create_github_client(context.repo_path, runner)
-    )
+    _, runtime = _resolve_recovery(repo_id)
     store = create_workflow_run_store()
     plans = []
     for number in dict.fromkeys(request.issue_numbers):
         try:
             plan = build_recovery_plan(store, repo_id, number, runtime)
+            if plan.get("run_id"):
+                steps = store.list_executions(plan["run_id"])
+                success = next(
+                    (step for step in reversed(steps) if step.state == "succeeded"), None
+                )
+                if success:
+                    # 只在成功节点本身有提交证据时展示，不能用 PR 当前提交反推。
+                    commit = success.outputs.get("commit_sha") or success.inputs.get("commit_sha")
+                    plan["last_success"] = {
+                        "node": redact_sensitive_values(success.node_id)[:80],
+                        "commit": commit
+                        if isinstance(commit, str) and re.fullmatch("[a-f0-9]{7,64}", commit)
+                        else None,
+                        "at": success.updated_at,
+                    }
         except Exception:  # noqa: BLE001 - 不向浏览器暴露底层异常或阻断其余工单。
             plans.append({"issue_number": number, "safe": False, "reason": "尚未核实"})
             continue
@@ -80,3 +98,67 @@ def preview_recovery(repo_id: str, request: RecoveryPreviewRequest) -> dict:
             }
         )
     return {"repo_id": repo_id, "plans": plans}
+
+
+def _resolve_recovery(repo_id: str):
+    context = next((target for target in _resolve_contexts() if target.repo_id == repo_id), None)
+    if context is None:
+        raise HTTPException(status_code=404, detail="未找到可用的注册仓库")
+    runner = create_process_runner()
+    runtime = RecoveryPlanRuntime(
+        context.repo_path, runner, context.config, create_github_client(context.repo_path, runner)
+    )
+    return IssueRecovery(context, runtime.client, runner), runtime
+
+
+class RecoveryChoice(BaseModel):
+    """只能引用服务端生成的计划。"""
+
+    model_config = ConfigDict(extra="forbid")
+    issue_number: int = Field(strict=True, gt=0)
+    plan_id: str = Field(pattern=r"^[0-9a-f]{24}$")
+
+
+class RecoveryApplyRequest(BaseModel):
+    """一次请求只确认同仓的有限选择。"""
+
+    model_config = ConfigDict(extra="forbid")
+    selection: list[RecoveryChoice] = Field(min_length=1, max_length=20)
+
+
+@router.post("/agent-runner/console/repositories/{repo_id}/recovery-apply")
+def apply_recovery(repo_id: str, request: RecoveryApplyRequest) -> dict:
+    """逐项持锁复查，不允许扩展为重排、送审或发布。
+
+    Args:
+        repo_id: 注册仓库标识。
+        request: 预览后明确选择的计划。
+
+    Returns:
+        按请求顺序返回本地校验回执。
+    """
+    if len({row.issue_number for row in request.selection}) != len(request.selection):
+        raise HTTPException(status_code=400, detail="不能重复选择同一任务。")
+    recovery, _ = _resolve_recovery(repo_id)
+    audit = create_console_store()
+    receipts = []
+    for row in request.selection:
+        applied = False
+        try:
+            detail = EvidenceRecovery(recovery, row.issue_number, row.plan_id).apply()
+            applied = True
+        except EvidenceRecoveryConflict as exc:
+            detail = str(exc)
+        except Exception:  # noqa: BLE001 - 外部错误可能含凭据，不影响其余独立计划。
+            detail = "未能核实校验结果，请先查看回执。"
+        _audit(
+            audit,
+            action="apply_recovery_plan",
+            repo_id=repo_id,
+            issue_number=row.issue_number,
+            params_json=row.model_dump_json(),
+            result="accepted" if applied else "conflict",
+            detail=detail,
+        )
+        receipts.append({**row.model_dump(), "applied": applied, "detail": detail})
+    return {"repo_id": repo_id, "receipts": receipts}

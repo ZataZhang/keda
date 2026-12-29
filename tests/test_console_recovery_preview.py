@@ -101,3 +101,39 @@ def test_snapshot_recovery_precedence():
     assert runtime_recovery_summary(taken)["owner"] == "human"
     assert runtime_recovery_summary(replace(taken, sync_error="PRIVATE"))["owner"] == "unknown"
     assert runtime_recovery_summary(replace(taken, status=RuntimeTaskStatus.CLOSED)) is None
+
+
+def test_confirm_frozen_plans(monkeypatch, tmp_path):
+    """跨站、重复和过期选择不能扩大授权；部分冲突仍返回逐项回执。"""
+    context = SimpleNamespace(repo_id="demo", repo_path=tmp_path, config=Mock())
+    monkeypatch.setattr(recovery, "_resolve_contexts", lambda: [context])
+    audit = Mock()
+    monkeypatch.setattr(recovery, "create_console_store", lambda: audit)
+    calls = []
+
+    def apply(check):
+        calls.append((check.issue_number, check.plan_id, check.queue_review))
+        if check.issue_number == 20:
+            raise recovery.EvidenceRecoveryConflict("已被接管")
+        return "本地校验已完成"
+
+    monkeypatch.setattr(recovery.EvidenceRecovery, "apply", apply)
+    client = TestClient(create_app(), base_url="http://localhost")
+    path = _PATH.replace("preview", "apply")
+    choices = [{"issue_number": n, "plan_id": str(n) * 12} for n in (19, 20)]
+    payload = {"selection": choices}
+    assert (
+        client.post(path, json=payload, headers={"Origin": "https://example.org"}).status_code
+        == 403
+    )
+    assert client.post(path, json={"selection": choices * 2}).status_code == 400
+    assert client.post(path, json=dict(payload, safe=True)).status_code == 422
+    assert not calls
+    response = client.post(path, json=payload)
+    assert [row["applied"] for row in response.json()["receipts"]] == [True, False]
+    assert calls == [(19, "19" * 12, False), (20, "20" * 12, False)]
+    action = _PATH.replace("recovery-preview", "issues/20/actions")
+    request = {"action": "apply_recovery_plan", "plan_id": "20" * 12}
+    assert client.post(action, json=request).status_code == 409
+    assert client.post(action, json=dict(request, executor="x")).status_code == 400
+    assert audit.append_audit.call_count == 3

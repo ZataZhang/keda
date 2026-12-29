@@ -6,51 +6,49 @@ import hashlib
 import json
 import socket
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-from backend.core.shared.models.agent_labels import is_human_controlled
+from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
+from backend.core.shared.interfaces.runner_claim_guard import clear_active_runner_claim_guard
 from backend.core.shared.interfaces.runner_live_view import NoOpRunnerLiveView
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore
+from backend.core.shared.models.agent_labels import is_human_controlled
+from backend.core.shared.models.agent_runner import (
+    IssueSummary,
+    PublishRecoveryResult,
+    PullRequestContext,
+    RepositoryRunContext,
+)
+from backend.core.shared.models.agent_runner_config import AppConfig
+from backend.core.shared.models.workflow import WorkflowNodeExecution, WorkflowRun, WorkflowRunState
+from backend.core.use_cases import agent_runner_claim_arbitration, agent_runner_issue_control
+from backend.core.use_cases import agent_runner_factory as factory
+from backend.core.use_cases.agent_runner_claim_lease import (
+    _latest_trusted_claim,
+    assert_claim_still_owned,
+    classify_remote_lease,
+    is_local_claim,
+)
+from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
+from backend.core.use_cases.agent_runner_git import get_current_branch, get_head_sha, has_changes
 from backend.core.use_cases.agent_runner_output_routing import (
     _OutputRoutedProcessRunner,
     issue_output_routing,
 )
-from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
-from backend.core.shared.interfaces.runner_claim_guard import clear_active_runner_claim_guard
-from backend.core.shared.interfaces.workflow import IWorkflowRunStore
-from backend.core.shared.models.agent_runner import (
-    IssueSummary,
-    PublishRecoveryResult,
-    RepositoryRunContext,
-    PullRequestContext,
-)
-from backend.core.shared.models.agent_runner_config import AppConfig
-from backend.core.shared.models.workflow import WorkflowRun, WorkflowRunState, WorkflowNodeExecution
-from backend.core.use_cases import agent_runner_factory as factory
-from backend.core.use_cases import agent_runner_claim_arbitration
-from backend.core.use_cases.agent_runner_claim_lease import (
-    _latest_trusted_claim,
-    classify_remote_lease,
-    is_local_claim,
-    assert_claim_still_owned,
-)
-from backend.core.use_cases.agent_runner_git import get_current_branch, get_head_sha, has_changes
-from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
-from backend.core.use_cases.backlog_prd_worktree import list_worktrees
-from backend.core.use_cases import agent_runner_issue_control
 from backend.core.use_cases.agent_runner_reclaim import is_pid_alive
 from backend.core.use_cases.agent_runner_reconcile import reconcile_stale_attempts
 from backend.core.use_cases.agent_runner_stale_attempt import StaleAttemptDisposition
 from backend.core.use_cases.agent_runner_workflow import (
-    workflow_state_labels,
     transition_issue_workflow_state,
+    workflow_state_labels,
 )
+from backend.core.use_cases.backlog_prd_worktree import list_worktrees
 from backend.core.use_cases.coordination_heartbeat import (
     active_coordination_heartbeat,
     current_machine_id,
 )
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
-
 
 ORPHANED_SUPERVISION = "监督执行进程已退出，请核对认领、工作树及远端 PR。"
 
@@ -67,19 +65,21 @@ class RecoveryPlanRuntime:
 
 
 def _run_workspace(
-    run: WorkflowRun, runtime: RecoveryPlanRuntime | None
+    run: WorkflowRun, runtime: RecoveryPlanRuntime | None, *, branch: str | None = None
 ) -> tuple[Path, str, str] | None:
     """按被冻结的分支和工作树身份定位唯一真实工作树。"""
     if runtime is None:
         return None
-    from backend.core.use_cases.delivery_continuation import workspace_identity
     from backend.core.use_cases.backlog_prd_worktree import WorktreeQueryStatus
+    from backend.core.use_cases.delivery_continuation import workspace_identity
 
     worktrees = list_worktrees(runtime.process_runner, runtime.repo_path)
     if worktrees.status is not WorktreeQueryStatus.AVAILABLE:
         return None
     expected_identity = run.trigger_inputs.get("worktree")
-    expected_branch = run.trigger_inputs.get("branch") or run.trigger_inputs.get("pr_branch")
+    expected_branch = (
+        branch or run.trigger_inputs.get("branch") or run.trigger_inputs.get("pr_branch")
+    )
     candidates = [
         entry
         for entry in worktrees.entries
@@ -305,7 +305,65 @@ def build_recovery_plan(
             else:
                 action = "resume_evidence"
                 reason = "检查输入和提交仍一致；仅接续失败的取证节点，之后仍需独立验证"
-    observed_run = _run_workspace(run, runtime)
+    # 老交付主图只冻结 Issue URL，不能用仓库唯一的工作树代替任务分支。
+    observed_run = None
+    delivery_pr = None
+    pending_lock = False
+    if (
+        runtime
+        and run.workflow_id == "delivery"
+        and not child
+        and not run.trigger_inputs.get("branch")
+        and not run.trigger_inputs.get("worktree")
+    ):
+        inputs = run.trigger_inputs
+        if inputs.get("url") and run.state.value in {"failed", "needs_reconciliation"}:
+            issue = IssueSummary(
+                issue_number,
+                str(inputs.get("title", "")),
+                str(inputs["url"]),
+                str(inputs.get("body", "")),
+                (),
+            )
+            try:
+                from backend.core.use_cases.agent_runner_lifecycle import resolve_lifecycle_prd_path
+
+                prd = Path(resolve_lifecycle_prd_path(issue))
+                if prd.parts[:2] == ("tasks", "pending") and ".." not in prd.parts:
+                    pending_lock = (
+                        runtime.repo_path / "tasks/evidence" / prd.stem / "active.lock"
+                    ).is_file()
+                branch = resolve_issue_branch(runtime.repo_path, issue)
+                observed_run = _run_workspace(run, runtime, branch=branch)
+                if runtime.client and action in {
+                    "reconcile",
+                    "request_human",
+                    "repair_environment",
+                    "resume_check",
+                }:
+                    candidate = runtime.client.get_pull_request_context(
+                        branch, require_success=True
+                    )
+                    if (
+                        candidate
+                        and candidate.branch == branch
+                        and candidate.number
+                        and candidate.head_sha
+                    ):
+                        delivery_pr = candidate
+            except (RuntimeError, OSError, ValueError):
+                pass
+    else:
+        observed_run = _run_workspace(run, runtime)
+    if unresolved and action == "reconcile":
+        pending_ids = {step.execution_id for step in unresolved}
+        if any(
+            "GitHub write outcome remains unknown" in (attempt.error_summary or "")
+            for attempt in store.list_attempts(run.run_id)
+            if attempt.execution_id in pending_ids
+        ):
+            reason = "GitHub 写入回执未知，请按操作标记核对远端记录。未找到标记也不能证明未发送，禁止重复写入。"
+
     observed_head = observed_run[1] if observed_run else None
     observed_digest = observed_run[2] if observed_run else None
     if (
@@ -319,6 +377,14 @@ def build_recovery_plan(
         owner = "human"
     remaining_budget: dict[str, int] | str = "unknown"
     remote_head = None
+    if pending_lock:
+        reason = "PRD 活动锁仍在，请先核对持有者与工作树改动，勿重复认领。" + reason
+    if delivery_pr:
+        reason = reason.rstrip("。")
+        remote_head = delivery_pr.head_sha
+        reason += f"；已找到同分支 PR #{delivery_pr.number}，请沿用该 PR 核对交付进度"
+        if observed_head and observed_head != remote_head:
+            reason += "；工作树与 PR 提交不同，请先核对本地成果"
     if run.workflow_id == "pr-supervision" and run.state.value not in {"cancelled", "succeeded"}:
         if runtime and runtime.client and run.trigger_inputs.get("external_id"):
             branch = str(run.trigger_inputs.get("pr_branch") or "")
@@ -546,7 +612,7 @@ class IssueRecovery:
                 raise RuntimeError("无法确认原执行进程已退出。")
         elif (
             classify_remote_lease(
-                updated_at=record.updated_at, lease=lease, now=datetime.now(timezone.utc)
+                updated_at=record.updated_at, lease=lease, now=datetime.now(UTC)
             ).state
             != "expired"
         ):

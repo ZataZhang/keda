@@ -4,7 +4,7 @@
 
 > ⛔ **交付前置**：等待 P0-FEAT-20261226-235503-issue-recovery-plan 合入主线，提前实施会让恢复条件与执行入口分叉。以 §8 Delivery Dependencies 为准。
 
-> ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
 
 > Part A 供维护者确认行为与边界，Part B 供实现者和独立验证者使用。
 
@@ -344,11 +344,13 @@ No external validation required; repository evidence was sufficient.
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后核对 §1 与实际结果。
-- Public behavior and contracts: 待检查真实入口和兼容性。
-- Related PRD status: 待核对 §8 及相关交付。
-- Requirements and risks: 待逐项核对 §10–12 与最终证据。
-- Reconciled differences: 尚未实施，无已确认差异。
+- Interpretation: 列表、单项与同仓批量确认复用已认证的本地取证步骤。未知写入只显示核对建议。
+- Public behavior and contracts: 预览不派发。单项过期返回 409，批量逐项回执。保留原人工入口。
+- Related PRD status: 依赖 #784 已合入 cded8591，后续使用 a8ee4169 的取证契约及回执。
+- Requirements and risks: 持锁复核、跨站拒绝、过期和去重见 rv-1 至 rv-3。原始视频与 trace 仅本地可用。
+- Reconciled differences: 安全确认仅复查本地证据，不推送、不发布、不调用模型。
+- Validation blocker: 浏览器采用模拟 API，服务端用隔离 Git、SQLite 和 gh 替身，尚无同一三任务场景端到端贯通证明。
+- Validation follow-up: 补充同一隔离环境下跨会话接管、回读与独立验收。保留未验证项。
 
 ## Change Log
 
