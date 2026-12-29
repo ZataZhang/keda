@@ -384,7 +384,7 @@ _CONFIG_FIELD_COMMENTS: dict[str, str] = {
     "daemon.review_interval_seconds": "合并队列推进间隔秒数",
     "daemon.run_interval_seconds": "daemon 轮询间隔秒数",
     "daemon.max_deliberation_issues": "每轮 Phase 0 审议最大 Issue 数",
-    "daemon.recovery_mode": "中断接续模式，默认 off，observe 只读观察，safe 在安全条件未核实前不派发",
+    "daemon.recovery_mode": "中断接续模式，默认 safe 仅自动复查本地证据，observe 只观察，off 关闭恢复扫描",
     "daemon.reconcile_stale_attempts": "是否在每轮开头对账崩溃遗留的 agent/running 僵尸 attempt（续传 / 重新入队 / 判失败三出口留痕）；关闭后僵尸不被触碰",
     "daemon.hosted_maintenance_enabled": "显式启用托管维护（清理 Issue 日志/运行摘要并启用磁盘准入）；本地使用默认关闭",
     "daemon.disk_low_watermark_bytes": "可用磁盘空间低于此字节数时暂停领取新 Issue",

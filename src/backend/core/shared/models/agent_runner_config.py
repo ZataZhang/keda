@@ -747,7 +747,7 @@ class DaemonConfig:
     因此这里刻意不镜像那些键，避免配置视图里出现没人消费的真值来源。
 
     Attributes:
-        recovery_mode: 中断接续模式，默认关闭。
+        recovery_mode: 中断接续模式，默认仅自动复查本地证据。
         reconcile_stale_attempts: 崩溃对账主开关；``None`` 表示仓库未声明，沿用调用方
             传入的全局默认。``False`` 时 Phase -1 整轮空转，僵尸保持 ``agent/running``
             不被触碰（即本特性落地前的现状）。
@@ -767,7 +767,7 @@ class DaemonConfig:
     disk_resume_watermark_bytes: int = 15 * 1024**3
     presence_enabled: bool = False
     lease_ttl_seconds: int = 1200
-    recovery_mode: str = "off"
+    recovery_mode: str = "safe"
 
 
 @dataclass(frozen=True)
