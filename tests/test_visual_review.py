@@ -17,6 +17,7 @@ from backend.core.use_cases.visual_review import (
     VisualReadReceipt,
     VisualStateKey,
     decide_visual_review,
+    recheck_visual_review,
 )
 from backend.infrastructure.process_runner import SubprocessRunner
 
@@ -238,3 +239,48 @@ def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None, 
     assert decision.verdict == verdict
     assert decision.blocks_delivery == (mode == "required" and verdict not in {None, "PASS"})
     assert not decision.request_repair
+
+
+@pytest.mark.parametrize(
+    ("change", "verdict"),
+    [
+        ("unchanged", "PASS"),
+        ("revision", "INCONCLUSIVE"),
+        ("actual", "INCONCLUSIVE"),
+        ("reference", "INCONCLUSIVE"),
+        ("duplicate", "INCONCLUSIVE"),
+        ("missing", "INCONCLUSIVE"),
+        ("round", "INCONCLUSIVE"),
+        ("blocker", "BLOCKER"),
+        ("security", "SECURITY"),
+    ],
+)
+@pytest.mark.parametrize("mode", ["required", "report"])
+def test_release_rechecks_current_images(change: str, verdict: str, mode: str) -> None:
+    """发布时对照当前字节和版本，旧通过结论不能覆盖变化，也不能再次触发返工。"""
+    from hashlib import sha256
+
+    from backend.core.use_cases.visual_review import VisualInput
+
+    key = replace(
+        _KEY,
+        actual_digest=sha256(b"actual").hexdigest(),
+        reference_digest=sha256(b"reference").hexdigest(),
+    )
+    capture = VisualInput(key, b"actual", b"reference")
+    current = {
+        "revision": (replace(capture, key=replace(key, revision="next")),),
+        "actual": (replace(capture, actual=b"changed"),),
+        "reference": (replace(capture, reference=b"changed"),),
+        "duplicate": (capture, capture),
+        "missing": (),
+        "security": (),
+    }.get(change, (capture,))
+    assessment = replace(
+        _PASS,
+        key=key,
+        receipt=VisualReadReceipt(key.actual_digest, key.reference_digest),
+        quality={"security": "SECURITY", "blocker": "BLOCKER"}.get(change, "PASS"),
+    )
+    decision = recheck_visual_review(mode, current, (assessment,), 2 if change == "round" else 1)
+    assert decision == VisualDecision(verdict, mode == "required" and verdict != "PASS", False)

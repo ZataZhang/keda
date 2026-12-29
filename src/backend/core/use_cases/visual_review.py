@@ -151,21 +151,8 @@ def run_visual_review(
         return incomplete
     if approved_reviewer is None:
         return VisualDecision("SECURITY", mode == "required", False)
-    if len({key.revision for key in expected}) != 1 or len({key.state for key in expected}) != len(
-        captures
-    ):
+    if not _valid_captures(captures, expected):
         return incomplete
-    for capture in captures:
-        key = capture.key
-        if not key.state.strip() or not key.revision.strip():
-            return incomplete
-        if not capture.actual or sha256(capture.actual).hexdigest() != key.actual_digest:
-            return incomplete
-        if capture.reference is None:
-            if key.reference_digest is not None:
-                return incomplete
-        elif not capture.reference or sha256(capture.reference).hexdigest() != key.reference_digest:
-            return incomplete
 
     assessments: list[VisualAssessment] = []
     for capture in captures:
@@ -181,3 +168,48 @@ def run_visual_review(
             return incomplete
         assessments.append(assessment)
     return decide_visual_review(mode, expected, tuple(assessments), round_number)
+
+
+def _valid_captures(captures: tuple[VisualInput, ...], expected: frozenset[VisualStateKey]) -> bool:
+    if len({key.revision for key in expected}) != 1 or len({key.state for key in expected}) != len(
+        captures
+    ):
+        return False
+    for capture in captures:
+        key = capture.key
+        if not key.state.strip() or not key.revision.strip():
+            return False
+        if not capture.actual or sha256(capture.actual).hexdigest() != key.actual_digest:
+            return False
+        if capture.reference is None:
+            if key.reference_digest is not None:
+                return False
+        elif not capture.reference or sha256(capture.reference).hexdigest() != key.reference_digest:
+            return False
+    return True
+
+
+def recheck_visual_review(
+    mode: VisualMode,
+    current: tuple[VisualInput, ...],
+    assessments: tuple[VisualAssessment, ...],
+    round_number: int,
+) -> VisualDecision:
+    """发布前按当前可信清单重算结论，不重新发图或消耗返工预算。
+
+    Args:
+        mode: 当前可信配置中的模式。
+        current: 重新取得的完整状态、版本与图像快照。
+        assessments: 可信存储中的独立审查结果。
+        round_number: 当前要求的审查轮次。
+
+    Returns:
+        仅供发布复核的判定，保留安全和故障结论，禁止再次派发修复。
+    """
+    expected = frozenset(capture.key for capture in current)
+    decision = decide_visual_review(mode, expected, assessments, round_number)
+    if decision.verdict in (None, "SECURITY", "REVIEW_INCIDENT"):
+        return decision
+    if not _valid_captures(current, expected):
+        return VisualDecision("INCONCLUSIVE", mode == "required", False)
+    return VisualDecision(decision.verdict, decision.blocks_delivery, False)
