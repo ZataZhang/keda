@@ -378,6 +378,7 @@ _CONFIG_FIELD_COMMENTS: dict[str, str] = {
     "post_pr_supervisor.enabled": "是否启用 post-PR supervisor",
     "post_pr_supervisor.supervisor_agent": "执行 supervisor 的 agent",
     "post_pr_supervisor.repair_agent": "谁执行 supervisor 判定后的代码修复：self（supervisor 自己修，默认）/ executor（交回实现者）/ 任意已注册 agent 名",
+    "post_pr_supervisor.max_rebase_rounds": "每个 Issue 的变基与冲突同步轮次上限",
     "post_pr_supervisor.max_repair_attempts": "supervisor 要求修复时的最大修复 / rebase 次数",
     "post_pr_supervisor.max_agent_crash_retries": "supervisor agent 进程崩溃（API / 网络等基础设施错误）时同一 cycle 内的最大重试次数",
     "post_pr_supervisor.crash_retry_initial_backoff_seconds": "崩溃重试的初始退避秒数，之后每次重试翻倍",

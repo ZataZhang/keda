@@ -29,6 +29,7 @@ from backend.core.use_cases.agent_runner_workflow import (
 )
 from backend.core.use_cases.agent_runner_worktree_branch import _ensure_worktree_branch
 from backend.core.use_cases.agent_runner_worktree_probe import _find_worktree_path_for_issue
+from backend.core.use_cases.backlog_ci_delivery import REBASE_ACTIONS
 from backend.core.use_cases.pr_supervisor import (
     execute_rebase,
     execute_repair,
@@ -81,6 +82,7 @@ def run_rework_graph(
         raise RuntimeError("Rework marker missing pr_branch")
 
     completed = False
+    waiting_remote = False
     worktree_path = repo_path
     expected_head = ""
     action = ""
@@ -138,7 +140,7 @@ def run_rework_graph(
         return "passed"
 
     def repair() -> str:
-        nonlocal verification_results
+        nonlocal verification_results, waiting_remote
         repair_agent = resolve_repair_agent(
             config.post_pr_supervisor.repair_agent,
             issue=issue,
@@ -147,7 +149,12 @@ def run_rework_graph(
         )
 
         # 执行修复或 rebase
-        if action == "rebase_pr_branch":
+        if action in REBASE_ACTIONS:
+            from backend.core.use_cases.agent_runner_validation_publication import parse_pr_number
+
+            original_number = parse_pr_number(github_client.find_open_pr_by_head(pr_branch) or "")
+            if not original_number:
+                raise RuntimeError("无法确认待变基的原 PR。")
             verification_results = execute_rebase(
                 issue=issue,
                 worktree_path=worktree_path,
@@ -159,6 +166,57 @@ def run_rework_graph(
                 github_client=github_client,
             )
             rebase_sha = get_head_sha(worktree_path, process_runner)
+            try:
+                observed = github_client.get_pull_request_context(pr_branch, require_success=True)
+            except (RuntimeError, OSError):
+                observed = None
+            if (
+                not rebase_sha
+                or rebase_sha == expected_head
+                or (
+                    observed
+                    and (
+                        observed.number != original_number
+                        or observed.branch != pr_branch
+                        or observed.head_sha not in {rebase_sha, expected_head}
+                        or (observed.head_sha == rebase_sha and observed.mergeable is False)
+                    )
+                )
+            ):
+                transition_issue_workflow_state(
+                    github_client, issue.number, config, config.labels.blocked
+                )
+                waiting_remote = True
+                return "passed"
+            if not observed or observed.head_sha != rebase_sha or observed.mergeable is None:
+                if not config.post_pr_supervisor.enabled:
+                    transition_issue_workflow_state(
+                        github_client, issue.number, config, config.labels.blocked
+                    )
+                    waiting_remote = True
+                    return "passed"
+                from backend.core.use_cases.pr_supervisor_messages import (
+                    build_supervisor_result_comment,
+                )
+
+                github_client.comment_issue(
+                    issue.number,
+                    build_supervisor_result_comment(
+                        action="wait_for_mergeability",
+                        pr_number=original_number,
+                        supervisor=supervisor_agent,
+                        summary="变基已推送，等待同一分支与提交的可合并性确认。",
+                        findings_counts={},
+                        verification_status="unknown",
+                        head_sha=rebase_sha,
+                        cycle=marker.cycle,
+                    ),
+                )
+                transition_issue_workflow_state(
+                    github_client, issue.number, config, config.labels.supervising
+                )
+                waiting_remote = True
+                return "passed"
             github_client.comment_issue(
                 issue.number,
                 build_rebase_repair_complete_comment(
@@ -200,7 +258,7 @@ def run_rework_graph(
 
     def handoff() -> str:
         nonlocal worktree_path, completed
-        if action == "rebase_pr_branch":
+        if action in REBASE_ACTIONS:
             rework_pr_url = github_client.find_open_pr_by_head(pr_branch)
             if rework_pr_url is not None:
                 publish_validation_evidence_best_effort(
@@ -213,6 +271,8 @@ def run_rework_graph(
                     head_sha=get_head_sha(worktree_path, process_runner),
                 )
 
+        if waiting_remote:
+            return "passed"
         # 标记为 supervising 并获取 PR 上下文
         transition_issue_workflow_state(
             github_client, issue.number, config, config.labels.supervising

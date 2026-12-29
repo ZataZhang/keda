@@ -857,6 +857,7 @@ def build_app_config_from_settings(
             supervisor_agent=post_supervisor.supervisor_agent,
             repair_agent=post_supervisor.repair_agent,
             max_repair_attempts=post_supervisor.max_repair_attempts,
+            max_rebase_rounds=post_supervisor.max_rebase_rounds,
             max_agent_crash_retries=post_supervisor.max_agent_crash_retries,
             crash_retry_initial_backoff_seconds=(
                 post_supervisor.crash_retry_initial_backoff_seconds
