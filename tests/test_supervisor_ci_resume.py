@@ -373,8 +373,13 @@ def test_recheck_repair_uses_triggering_decision_after_restart(tmp_path):
     ] == ["handoff", "supervisor", "wait_for_ci", "recheck", "repair_pr"]
 
 
-@pytest.mark.parametrize(("reuse", "expired"), [(False, False), (True, False), (False, True)])
-def test_delivery_owns_wait_and_resumes_once(waiting, tmp_path, monkeypatch, reuse, expired):
+@pytest.mark.parametrize(
+    ("reuse", "expired", "conflict"),
+    [(False, False, False), (True, False, False), (False, True, False), (False, False, True)],
+)
+def test_delivery_owns_wait_and_resumes_once(
+    waiting, tmp_path, monkeypatch, reuse, expired, conflict
+):
     """两种发布路径都只恢复原监督子图，不再执行发布。"""
     import sqlite3
     from backend.core.use_cases.agent_runner_supervisor import start_published_pr_supervision
@@ -408,6 +413,21 @@ def test_delivery_owns_wait_and_resumes_once(waiting, tmp_path, monkeypatch, reu
         if expired
         else evaluate.return_value,
     ]
+    if conflict:
+        pending_pr = replace(pr, mergeable=False, checks_state="FAILURE")
+        client.set_pr_context(pr.branch, pending_pr)
+        pr = replace(pr, head_sha="c" * 40, mergeable=True)
+        evaluate.side_effect = [
+            replace(evaluate.return_value, decision="resolve_conflict"),
+            replace(evaluate.return_value, head_sha=pr.head_sha),
+        ]
+        repair = Mock(
+            return_value=pr_supervision_nodes.PrReworkOutcome(
+                True, pr.head_sha, "已推送", "resolve_conflict"
+            )
+        )
+        monkeypatch.setattr(supervisor, "execute_pr_rework_once", repair)
+        monkeypatch.setattr(supervisor, "autopilot_hold_blocks", lambda **_: False)
     published = []
 
     def publish():
@@ -449,7 +469,7 @@ def test_delivery_owns_wait_and_resumes_once(waiting, tmp_path, monkeypatch, reu
         return [
             step
             for step in history.workflow_steps(context.repo_id, 601, parent.run_id)
-            if step["node_id"] in {"supervise", "wait_for_ci"}
+            if step["node_id"] in {"supervise", "repair_pr" if conflict else "wait_for_ci"}
         ]
 
     assert len(polling_steps()) == 2
@@ -493,9 +513,15 @@ def test_delivery_owns_wait_and_resumes_once(waiting, tmp_path, monkeypatch, reu
     assert store.get_run(parent.run_id).state == store.get_run(child.run_id).state == expected
     # CI 等待超时沿冻结图的 failed 边交回监督判定，父运行接收最终结论。
     checks = next(
-        step for step in store.list_executions(child.run_id) if step.node_id == "wait_for_ci"
+        step
+        for step in store.list_executions(child.run_id)
+        if step.node_id == ("repair_pr" if conflict else "wait_for_ci")
     )
-    assert checks.result == ("failed" if expired else "completed")
+    if conflict:
+        repair.assert_called_once()
+        assert checks.result == "repaired"
+    else:
+        assert checks.result == ("failed" if expired else "completed")
     assert len(polling_steps()) == 2
     assert published == [604] and evaluate.call_count == 2
 
@@ -509,6 +535,7 @@ def test_delivery_owns_wait_and_resumes_once(waiting, tmp_path, monkeypatch, reu
         "changed",
         "ordinary",
         "ordinary_child",
+        "rebase_child",
         "ordinary_review",
         "ordinary_changed",
         "ordinary_live",
@@ -583,12 +610,19 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
     failure = RuntimeError("普通失败") if mode.startswith("ordinary") else lost
     review_failure = mode in {"review", "ordinary_review"}
     repair = Mock(side_effect=[failure, []])
-    monkeypatch.setattr(pr_supervision_nodes, "execute_repair", repair)
+    if mode == "rebase_child":
+        monkeypatch.setattr(pr_supervision_nodes, "execute_rebase", repair)
+    else:
+        monkeypatch.setattr(pr_supervision_nodes, "execute_repair", repair)
     evaluate.side_effect = [
         failure
         if review_failure
         else replace(
-            evaluate.return_value, decision=supervisor.DECISION_REPAIR_REVIEW, summary="原审核意见"
+            evaluate.return_value,
+            decision="resolve_conflict"
+            if mode == "rebase_child"
+            else supervisor.DECISION_REPAIR_REVIEW,
+            summary="原审核意见",
         ),
         evaluate.return_value,
     ]
@@ -612,7 +646,7 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
         return "passed"
 
     with pytest.raises(RuntimeError, match="lease was lost|普通失败"):
-        if mode in {"child", "ordinary_child", "ordinary_review"}:
+        if mode in {"child", "rebase_child", "ordinary_child", "ordinary_review"}:
             run_bound_steps(
                 "delivery",
                 {
@@ -660,7 +694,7 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
         assert len(store.list_attempts(run.run_id)) == 3
         heartbeat.register_claim.assert_not_called()
         return
-    interrupted = mode in {"orphan", "dirty", "moved", "leased"}
+    interrupted = mode in {"rebase_child", "orphan", "dirty", "moved", "leased"}
     if interrupted:
         from backend.core.use_cases.run_agent_repositories_once import process_resumable_workflows
         from backend.core.use_cases.agent_invocation_tracing import active_invocation_trace_context
@@ -701,7 +735,16 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
         slots.submit.assert_called_once()
         callback = slots.submit.call_args.args[1]
         repair.side_effect = [[]]
-        if mode != "orphan":
+        if mode == "rebase_child":
+
+            def pushed(**kwargs):
+                monkeypatch.setattr(pr_supervision_nodes, "get_head_sha", lambda *_: "e" * 40)
+                monkeypatch.setattr(supervisor, "get_head_sha", lambda *_: "e" * 40)
+                client.set_pr_context(pr.branch, replace(pr, head_sha="e" * 40, mergeable=True))
+                return []
+
+            repair.side_effect = pushed
+        elif mode != "orphan":
             assert callback() == 1
             assert store.get_run(run.run_id).state == "needs_reconciliation"
             assert repair.call_count == 2
@@ -710,7 +753,9 @@ def test_recover_original_supervision(waiting, tmp_path, monkeypatch, mode):
     logs = list((tmp_path / "logs/agent-runner/issues/example").glob("issue-601-*.log"))
     assert "接续 Issue #601" in logs[-1].read_text(encoding="utf-8")
     assert store.get_run(run.run_id).state in {"waiting", "succeeded"}
-    assert len(store.list_runs(repository_id=context.repo_id)) == (2 if mode == "child" else 1)
+    assert len(store.list_runs(repository_id=context.repo_id)) == (
+        2 if mode in {"child", "rebase_child"} else 1
+    )
     assert repair.call_count == (0 if mode == "review" else 2 + int(interrupted))
     assert sum("post_pr_rework_requested" in body for body in client.list_issue_comments(601)) == (
         0 if mode == "review" else 1

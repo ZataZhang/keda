@@ -471,11 +471,12 @@ def guard_supervisor_action_for_pr_state(
     非 CI 安全条件，不会随等待自愈，而 approve 会让人工 Reviewer 无法合并，
     request_human_input/wait_for_checks 会把 Issue 留在 blocked 或 supervising
     状态——review 轮询不扫描 blocked，supervising 则因上下文未变而被跳过，
-    冲突被永久搁置（真实案例：Issue #53 / PR #70）。因此这三类动作一律先
+    冲突被永久搁置（真实案例：Issue #53 / PR #70）。普通修复也无权合入基线。这些动作先
     改写为 rebase 解决冲突。mark_failed 保留终态：它也是 infra crash 与
     不可解析输出的兜底，改写会在故障期间制造无意义的返工。
     """
     if pr_context.mergeable is False and action_result.action in (
+        "repair_pr_branch",
         "approve_for_human_review",
         "request_human_input",
         "wait_for_checks",
@@ -561,6 +562,29 @@ def _is_completed_rebase_for_expected_head(
     )
 
 
+def matches_interrupted_rebase(path: Path, runner: IProcessRunner, branch: str, head: str) -> bool:
+    """只接受 Git 标明由同一分支、同一原提交发起且仍有未合并文件的变基。"""
+    if _read_active_rebase_target_branch(path, runner) != branch:
+        return False
+    original = runner.run(["git", "rev-parse", "ORIG_HEAD"], cwd=path, check=False)
+    if original.return_code or original.stdout.strip() != head:
+        return False
+    status = runner.run(["git", "status", "--porcelain"], cwd=path, check=False)
+    return (
+        not status.return_code
+        and bool(status.stdout.strip())
+        and all(
+            line[:2] in {"UU", "AA", "AU", "UA", "DD", "UD", "DU"}
+            or (line[1:2] == " " and line[:1] in "ADMRT")
+            for line in status.stdout.splitlines()
+        )
+        and any(
+            line[:2] in {"UU", "AA", "AU", "UA", "DD", "UD", "DU"}
+            for line in status.stdout.splitlines()
+        )
+    )
+
+
 def execute_rebase(
     *,
     issue: IssueSummary,
@@ -600,6 +624,12 @@ def execute_rebase(
                 cwd=worktree_path,
             )
             return
+        if (
+            has_rebase_metadata(worktree_path, process_runner)
+            or get_current_branch(worktree_path, process_runner) != pr_branch
+            or has_changes(worktree_path, process_runner)
+        ):
+            raise RuntimeError("变基尚未完整结束或工作树已变化，禁止推送。")
         mutate_git_ref_with_recovery(
             GitRefMutationRequest(
                 issue=issue,
@@ -633,6 +663,8 @@ def execute_rebase(
     else:
         _ensure_rebase_context_matches_pr_branch(worktree_path, process_runner, pr_branch)
 
+    if github_client is not None and has_changes(worktree_path, process_runner):
+        raise RuntimeError("变基前工作树存在未提交修改，停止操作。")
     # 拉取最新 base，减少再次冲突概率
     process_runner.run(
         ["git", "fetch", remote, base_branch],

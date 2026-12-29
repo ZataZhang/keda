@@ -21,6 +21,7 @@ _EVENT_MARKER_PATTERN = re.compile(
     r"(?:\s+mergeable=(?P<mergeable>true|false))?"
     r"(?:\s+issue_comments_count=(?P<issue_comments_count>\d+))?"
     r"(?:\s+pr_comments_count=(?P<pr_comments_count>\d+))?"
+    r"(?:\s+pr_number=(?P<pr_number>\d+))?"
     r"(?:\s+blocked_paths=(?P<blocked_paths>[^\s>]+))?"
     r"\s*-->"
 )
@@ -143,6 +144,7 @@ def _parse_event_marker(comment_body: str) -> ReviewEventMarker | None:
         base_sha=match.group("base"),
         pr_branch=match.group("pr_branch"),
         action=match.group("action"),
+        pr_number=int(match.group("pr_number")) if match.group("pr_number") else None,
         checks_state=match.group("checks_state"),
         mergeable=mergeable,
         issue_comments_count=int(issue_comments_count_raw)
@@ -376,6 +378,7 @@ def format_event_marker(
     mergeable: bool | None = None,
     issue_comments_count: int | None = None,
     pr_comments_count: int | None = None,
+    pr_number: int | None = None,
     blocked_paths: tuple[str, ...] = (),
 ) -> str:
     """Format a hidden kc:event marker for Issue comments."""
@@ -400,6 +403,8 @@ def format_event_marker(
         parts.append(f"issue_comments_count={issue_comments_count}")
     if pr_comments_count is not None:
         parts.append(f"pr_comments_count={pr_comments_count}")
+    if pr_number:
+        parts.append(f"pr_number={pr_number}")
     if blocked_paths:
         parts.append(f"blocked_paths={','.join(blocked_paths)}")
     return f"<!-- kc:event {' '.join(parts)} -->"

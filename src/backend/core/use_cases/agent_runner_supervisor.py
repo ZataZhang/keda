@@ -44,6 +44,9 @@ def supervision_graph() -> WorkflowDefinition:
                 node = node.model_copy(
                     update={"inputs": {key: {"source": "trigger"} for key in node.inputs}}
                 )
+            if node.capability == "runner.repair_pr":
+                # 默认两轮同步、两轮代码修复，另留一次明确报告耗尽。
+                node = node.model_copy(update={"max_activations": max(node.max_activations, 5)})
             nodes.append(node)
     return WorkflowDefinition(
         id="pr-supervision",
