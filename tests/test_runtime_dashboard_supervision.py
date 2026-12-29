@@ -188,3 +188,22 @@ def test_repository_sync_failure_preserves_supervision_and_real_defer(
     assert tasks[13]["waiting_reason"] == "ci"
     _seed_snapshot(store, "keda", issues)
     assert all(task.sync_error != scan_error for task in _summary(store, ["keda"]).tasks)
+
+
+def test_budget_and_implementation_revision_survive_snapshot(tmp_path, monkeypatch):
+    """列表由同一轮快照给出监督预算和历史提交，不能把新 PR 当作上次成功。"""
+    store = _store(tmp_path)
+    issue = _issue(
+        7,
+        labels=["agent/blocked"],
+        timeline=[
+            {"phase": "implementation_complete", "head_sha": "a" * 40},
+            {"phase": "post_pr_supervisor", "action": "request_human_input", "head_sha": "b" * 40},
+        ],
+    )
+    issue.update(repair_used=2, repair_limit=2, pr={"number": 71, "head_sha": "b" * 40})
+    _seed_snapshot(store, "keda", [issue])
+    row = _runtime_payload(tmp_path, monkeypatch)["tasks"][0]
+    assert row["implementation_head"] == "a" * 40
+    assert row["head_sha"] == "b" * 40
+    assert "2/2" in row["recovery_summary"]["reason"]

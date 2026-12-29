@@ -1945,6 +1945,7 @@ export type RuntimePipelineStage =
  * 走现有 progress 契约取数，避免出现第二份检测实现。
  */
 export type RuntimeTaskEntry = {
+  implementation_head?: string | null;
   head_sha?: string | null;
   /** 等待原因来自最近监督动作与当前标签；缺失时保守显示待再次检查。 */
   dependency_issues?: number[];

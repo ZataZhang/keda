@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import socket
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -495,9 +496,30 @@ def _snapshot_task(
         if isinstance(remote_failure_summary, str) and remote_failure_summary:
             last_error_summary = remote_failure_summary
 
+    timeline = issue_entry.get("timeline")
+    implementation_head = None
+    if isinstance(timeline, list):
+        for entry in reversed(timeline):
+            if isinstance(entry, dict) and entry.get("phase") == "implementation_complete":
+                revision = entry.get("head_sha")
+                if isinstance(revision, str) and re.fullmatch("[a-f0-9]{7,64}", revision):
+                    implementation_head = revision
+                break
+    used, limit = issue_entry.get("repair_used"), issue_entry.get("repair_limit")
+    if (
+        status is RuntimeTaskStatus.BLOCKED
+        and type(used) is int
+        and type(limit) is int
+        and used >= limit > 0
+        and _timeline_phase(issue_entry) in {"post_pr_supervisor", "post_pr_rework_requested"}
+    ):
+        blocking_reason = f"监督修复额度已用完（{used}/{limit}）。" + (
+            blocking_reason or "请人工核对当前 PR 和失败检查，决定是否继续修复。"
+        )
     title = issue_entry.get("title")
     url = issue_entry.get("url")
     return RuntimeTask(
+        implementation_head=implementation_head,
         repo_id=repo_id,
         issue_number=issue_number,
         repo_display_name=repo_display_name,
