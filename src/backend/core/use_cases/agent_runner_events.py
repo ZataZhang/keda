@@ -267,20 +267,17 @@ def parse_latest_failure(
         stripped_body = (comment_body or "").lstrip()
         if stripped_body.startswith("## Agent Runner Claimed") or parse_claim_marker(stripped_body):
             return None
-        if parse_reconcile_marker(stripped_body):
-            result = re.search(
-                r"^<!-- kc:reconcile-result v=1 disposition=([a-z-]+) remote_expired=([01]) -->$",
-                stripped_body,
-                re.MULTILINE,
-            )
-            if result:
-                failed, expired = result[1] == "mark-failed", result[2] == "1"
-            else:
-                rows = stripped_body.splitlines()
-                failed = "| Disposition | mark-failed |" in rows
-                expired = "| Staleness detected by | remote_lease_expired |" in rows
-            if not failed:
+        if reconcile := _RECONCILE_MARKER_PATTERN.search(stripped_body):
+            # 既有对账协议固定了表格结构。只读取原因说明之前的枚举列，避免引用旧报告。
+            table = stripped_body[reconcile.end() :].strip().partition("\n\n")[0]
+            values = {
+                row[2].strip()
+                for line in table.splitlines()
+                if len(row := line.split("|")) == 4 and not row[0] and not row[-1]
+            }
+            if "mark-failed" not in values:
                 return None
+            expired = "remote_lease_expired" in values
             return FailureDiagnostic(
                 "执行中断，认领租约过期且自动恢复次数已用尽"
                 if expired

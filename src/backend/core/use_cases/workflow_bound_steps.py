@@ -339,8 +339,11 @@ class DeliveryTarget:
 
 # 兼容未写入停滞参数的旧冻结图，只在执行时补值，不回写快照。
 _LEGACY_NODE_DEFAULTS = {
-    "delivery.check": {"stalled_after": LEGACY_STALLED_AFTER, "no_progress_after": 2},
-    "delivery.commit": {"stalled_after": LEGACY_STALLED_AFTER},
+    ("commit-stages", "delivery.check"): {
+        "stalled_after": LEGACY_STALLED_AFTER,
+        "no_progress_after": 2,
+    },
+    ("commit-stages", "delivery.commit"): {"stalled_after": LEGACY_STALLED_AFTER},
 }
 
 # 同名私有能力会用于不同阶段图。这里只声明参数契约，策略值来自冻结定义。
@@ -412,7 +415,9 @@ class BoundDeliverySteps:
             try:
                 with capture_delivery_outputs(outputs):
                     parameters = {
-                        **_LEGACY_NODE_DEFAULTS.get(context.node.capability, {}),
+                        **_LEGACY_NODE_DEFAULTS.get(
+                            (context.run.workflow_id, context.node.capability), {}
+                        ),
                         **context.node.parameters,
                     }
                     parameters.pop("execution_policy", None)
@@ -470,7 +475,9 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
     for node in graph.nodes:
         schema = _STAGE_PARAMETERS.get((graph.id, node.capability), {})
         for key, adapter in schema.items():
-            if key not in node.parameters and key in _LEGACY_NODE_DEFAULTS.get(node.capability, {}):
+            if key not in node.parameters and key in _LEGACY_NODE_DEFAULTS.get(
+                (graph.id, node.capability), {}
+            ):
                 continue
             adapter.validate_python(node.parameters.get(key), strict=True)
             capabilities[node.capability].parameters[key] = {
