@@ -135,10 +135,10 @@ def _flatten_rest_pages(raw_pages: object, *, response_key: str | None = None) -
     return entries
 
 
-def _required_base_update(
+def _failed_check_evidence(
     client: _ClientProtocol, check_runs: list[dict[str, Any]], head_sha: str, base: dict[str, Any]
 ) -> str | None:
-    """仅采信当前提交的失败注解，并核对目标分支确有未包含的提交。"""
+    """提供当前提交失败注解与实时比较结果，由监督节点判定关联性。"""
     ref, sha = base.get("ref"), base.get("sha")
     if not isinstance(ref, str) or not ref or not isinstance(sha, str) or not sha:
         return None
@@ -159,23 +159,35 @@ def _required_base_update(
             annotations = _request_rest_json(
                 client, f"repos/{repo}/check-runs/{run_id}/annotations", per_page=True
             )
-            expected = f"Update the PR branch with the latest {ref} and rerun CI."
-            if isinstance(annotations, list) and any(
-                isinstance(note, dict)
-                and note.get("annotation_level") == "failure"
-                and note.get("message") == expected
+            if not isinstance(annotations, list):
+                return None
+            messages = [
+                note["message"][:400]
                 for note in annotations
+                if isinstance(note, dict)
+                and note.get("annotation_level") == "failure"
+                and isinstance(note.get("message"), str)
+                and note["message"].strip()
+            ][:3]
+            if not messages:
+                return None
+            target = quote(ref, safe="")
+            comparison = _request_rest_json(client, f"repos/{repo}/compare/{target}...{head_sha}")
+            if isinstance(comparison, dict) and comparison.get("status") in (
+                "behind",
+                "diverged",
+                "ahead",
+                "identical",
             ):
-                # PR 快照的 base.sha 可能仍指向建 PR 时的旧提交，按目标分支实时比较。
-                target = quote(ref, safe="")
-                comparison = _request_rest_json(
-                    client, f"repos/{repo}/compare/{target}...{head_sha}"
+                return json.dumps(
+                    {
+                        "base_ref": ref,
+                        "head_sha": head_sha,
+                        "compare_status": comparison["status"],
+                        "untrusted_annotations": messages,
+                    },
+                    ensure_ascii=False,
                 )
-                if isinstance(comparison, dict) and comparison.get("status") in {
-                    "behind",
-                    "diverged",
-                }:
-                    return ref
         except (
             RuntimeError,
             GitHubApiPermissionError,
@@ -242,10 +254,10 @@ def _load_rest_check_rollup(
         for status in commit_statuses
     ]
     state, summary = _aggregate_status_check_rollup(normalized_checks + normalized_statuses)
-    update = (
-        _required_base_update(client, check_runs, head_sha, base) if state == "FAILURE" else None
+    evidence = (
+        _failed_check_evidence(client, check_runs, head_sha, base) if state == "FAILURE" else None
     )
-    return state, summary, update
+    return state, summary, evidence
 
 
 def _build_pull_request_context(
@@ -286,14 +298,14 @@ def _build_pull_request_context(
         raise RuntimeError("Authoritative REST PR query returned incomplete identity metadata.")
     normalized_head_sha = str(head_sha or "")
     if normalized_head_sha:
-        checks_state, checks_summary, update = _load_rest_check_rollup(
+        checks_state, checks_summary, evidence = _load_rest_check_rollup(
             client,
             normalized_head_sha,
             base=base,
             require_success=require_success,
         )
     else:
-        checks_state, checks_summary, update = None, (), None
+        checks_state, checks_summary, evidence = None, (), None
     return PullRequestContext(
         pr_url=str(pr_url or ""),
         branch=str(branch or ""),
@@ -302,7 +314,7 @@ def _build_pull_request_context(
         mergeable=_normalize_mergeable(raw_pr.get("mergeable")),
         checks_state=checks_state,
         checks_summary=checks_summary,
-        required_base_update=update,
+        check_evidence=evidence,
         number=pr_number if type(pr_number) is int else None,
         body=str(body or ""),
         is_draft=is_draft if isinstance(is_draft, bool) else None,
