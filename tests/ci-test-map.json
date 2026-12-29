@@ -1,0 +1,51 @@
+[
+  {
+    "paths": [
+      "tests/support/marker_compat_baseline.json"
+    ],
+    "tests": [
+      "tests/test_marker_compat_replay.py"
+    ]
+  },
+  {
+    "paths": [
+      "src/backend/engines/agent_runner/output_protocols/codex_json_lines.py"
+    ],
+    "tests": [
+      "tests/test_agent_stream_usage.py",
+      "tests/test_agent_runner_multiline_tool_failures.py",
+      "tests/test_agent_invocation_flow.py",
+      "tests/test_output_protocol_registry.py",
+      "tests/test_workflow_cli_recovery.py",
+      "tests/test_agent_invocation_golden.py",
+      "tests/test_agent_doctor_cli.py"
+    ]
+  },
+  {
+    "paths": [
+      "src/backend/engines/agent_runner/templates/workflows/commit-stages.json"
+    ],
+    "tests": [
+      "tests/test_workflow_owned_delivery.py",
+      "tests/test_agent_runner_run_once.py",
+      "tests/test_workflow_node_state_handoff.py",
+      "tests/test_agent_runner_run_history.py",
+      "tests/test_agent_runner_closeout.py",
+      "tests/test_verifier_led_repair.py"
+    ]
+  },
+  {
+    "paths": [
+      "tests/support/workflow_delivery/goal_evidence.py",
+      "tests/support/workflow_delivery/goal_executor.py",
+      "tests/support/workflow_delivery/goal_replay.py",
+      "tests/support/workflow_delivery/goal_readback.py"
+    ],
+    "tests": [
+      "tests/test_workflow_goal.py",
+      "tests/test_workflow_goal_console_api.py",
+      "tests/test_workflow_goal_recovery.py",
+      "tests/test_workflow_owned_delivery.py"
+    ]
+  }
+]
