@@ -252,6 +252,35 @@ def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None, 
     assert not decision.request_repair
 
 
+@pytest.mark.parametrize("raises_error", [True, False])
+def test_unexpected_reviewer_error_is_reported_as_incident(raises_error: bool) -> None:
+    """适配器抛出异常或返回空结果时，必选审查都应阻止交付。"""
+    from hashlib import sha256
+    from unittest.mock import Mock
+
+    from backend.core.use_cases.visual_review import VisualInput, run_visual_review
+
+    actual = b"captured"
+    reference = b"approved"
+    key = replace(
+        _KEY,
+        actual_digest=sha256(actual).hexdigest(),
+        reference_digest=sha256(reference).hexdigest(),
+    )
+    reviewer = Mock(return_value=None)
+    if raises_error:
+        reviewer.side_effect = RuntimeError("adapter protocol failed")
+    decision = run_visual_review(
+        "required",
+        VisualBatch(frozenset({key}), (VisualInput(key, actual, reference),)),
+        1,
+        reviewer,
+    )
+
+    assert reviewer.call_count == 1
+    assert decision == VisualDecision("REVIEW_INCIDENT", True, False)
+
+
 @pytest.mark.parametrize(
     ("change", "verdict"),
     [

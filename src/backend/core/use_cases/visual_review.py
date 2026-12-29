@@ -192,7 +192,9 @@ def run_visual_review(
     for capture in batch.captures:
         try:
             assessment = approved_reviewer(capture, round_number)
-        except OSError:
+        except Exception:  # noqa: BLE001 - 外部适配器故障必须成为可呈递的审查事件
+            return VisualDecision("REVIEW_INCIDENT", mode == "required", False)
+        if not isinstance(assessment, VisualAssessment):
             return VisualDecision("REVIEW_INCIDENT", mode == "required", False)
         # 已报告风险或审查故障时停止发送，避免后续超时覆盖原始结论。
         decision = decide_visual_review(mode, frozenset({capture.key}), (assessment,), round_number)
