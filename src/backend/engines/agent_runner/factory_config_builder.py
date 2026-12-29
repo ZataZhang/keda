@@ -835,6 +835,7 @@ def build_app_config_from_settings(
             artifact_health_enabled=validation_settings.artifact_health_enabled,
             frontend_visual_evidence_required=validation_settings.frontend_visual_evidence_required,
             frontend_paths=tuple(validation_settings.frontend_paths),
+            visual_review_mode=validation_settings.visual_review_mode,
         ),
         prompts=PromptConfig(
             default_phase=prompt_settings.default_phase,

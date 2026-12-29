@@ -330,3 +330,39 @@ def test_release_rechecks_current_images(change: str, verdict: str, mode: str) -
         mode, VisualBatch(expected, current), (assessment,), 2 if change == "round" else 1
     )
     assert decision == VisualDecision(verdict, mode == "required" and verdict != "PASS", False)
+
+
+@pytest.mark.parametrize(
+    ("mode", "folder", "blocked"),
+    [
+        ("off", "frontend-public", False),
+        ("report", "frontend-public", False),
+        ("required", "frontend-public", True),
+        ("required", "backend", False),
+    ],
+)
+def test_committed_visual_scope_without_trusted_receipts(
+    tmp_path: Path, mode: str, folder: str, blocked: bool
+) -> None:
+    """在干净的已提交分支上，即便普通验证关闭，强制模式也不能跳过缺失的读图回执。"""
+    from backend.core.use_cases.run_verifier_agent import (
+        VerifierUnavailableError,
+        run_verifier_gate,
+    )
+
+    runner = SubprocessRunner()
+    runner.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path)
+    commit = ["git", "-c", "user.email=test@example.org", "-c", "user.name=Test", "commit"]
+    runner.run([*commit, "--allow-empty", "-m", "base"], cwd=tmp_path)
+    runner.run(["git", "checkout", "-qb", "candidate"], cwd=tmp_path)
+    (tmp_path / folder).mkdir()
+    (tmp_path / folder / "page.tsx").write_text("export default 1", encoding="utf-8")
+    runner.run(["git", "add", folder], cwd=tmp_path)
+    runner.run([*commit, "-m", "change"], cwd=tmp_path)
+    config = AppConfig(validation=ValidationConfig(verifier_enabled=False, visual_review_mode=mode))
+    issue = IssueSummary(number=7, title="UI", url="", body="PASS", labels=())
+    if blocked:
+        with pytest.raises(VerifierUnavailableError, match="INCONCLUSIVE"):
+            run_verifier_gate(issue, tmp_path, config, runner, "claude")
+    else:
+        assert run_verifier_gate(issue, tmp_path, config, runner, "claude") is None

@@ -7005,4 +7005,6 @@ kc handoff --issue 530 --message "在 --json 输出里补充 delete_command 字�
 
 适配器抛出异常或未返回审查对象时，记录为 `REVIEW_INCIDENT`，必选模式阻止交付，不触发实现返工。
 
-上述函数尚未接入运行器或发布检查，不能据此认定实际界面已通过审查。
+在 `[agent_runner.validation]` 设置 `visual_review_mode`。默认 `off` 保留原行为。独立验证入口按目标分支共同祖先到 HEAD 的已提交差异检查 `frontend_paths`，与普通 verifier 开关独立。仅改后端时跳过。无法确认范围或前端缺可信读图回执时，`report` 记录 `INCONCLUSIVE` 并继续，`required` 按验证能力不可用停止，不要求实现者盲目返工。
+
+目前尚未接通授权读图通道和发布复核。启用 `required` 会阻止所有命中范围的交付。候选树中的图片、报告和模型自述均不能解除阻塞。

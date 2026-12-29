@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from typing import Literal
 
 from backend.core.shared.models import product_identity
 from backend.core.shared.models.agent_decision import (
@@ -492,6 +493,7 @@ class ValidationConfig:
     verifier_inactivity_timeout_seconds: int = 1200
     artifact_health_enabled: bool = True
     frontend_visual_evidence_required: bool = True
+    visual_review_mode: Literal["off", "report", "required"] = "off"
     frontend_paths: tuple[str, ...] = ("frontend-admin", "frontend-public")
 
 

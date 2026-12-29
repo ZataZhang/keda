@@ -451,6 +451,51 @@ def _reject_unpublished_verdict(
     return error
 
 
+def _check_visual_review_scope(
+    worktree_path: Path, config: AppConfig, process_runner: IProcessRunner
+) -> None:
+    """按已提交差异确定视觉范围，缺少可信回执时不把普通验证当作读图。"""
+    from backend.core.use_cases.visual_review import decide_visual_review
+
+    mode = config.validation.visual_review_mode
+    if mode == "off":
+        return
+    prefixes = [path.strip().strip("/") for path in config.validation.frontend_paths]
+    scope_reason = "cannot establish committed frontend scope"
+    try:
+        base_sha, _ = resolve_branch_base(
+            worktree_path, process_runner, git=config.git, head_ref="HEAD"
+        )
+        if base_sha and prefixes and all(prefixes):
+            diff = process_runner.run(
+                [
+                    "git",
+                    "--literal-pathspecs",
+                    "diff",
+                    "--quiet",
+                    "--no-ext-diff",
+                    base_sha,
+                    "HEAD",
+                    "--",
+                    *prefixes,
+                ],
+                cwd=worktree_path,
+                check=False,
+            )
+            if diff.return_code == 0:
+                return
+            if diff.return_code == 1:
+                scope_reason = "frontend changes lack trusted image read receipts"
+    except (OSError, subprocess.SubprocessError):
+        _logger.warning("Could not determine the committed visual review scope")
+    # 当前没有授权的读图通道，不能从候选树里的模型自述或报告构造回执。
+    decision = decide_visual_review(mode, frozenset(), (), 1)
+    message = f"Visual review {decision.verdict}: {scope_reason}."
+    if decision.blocks_delivery:
+        raise VerifierUnavailableError(message)
+    _logger.warning("%s", message)
+
+
 def run_verifier_gate(
     issue: IssueSummary,
     worktree_path: Path,
@@ -505,6 +550,7 @@ def run_verifier_gate(
             verifier 运行并接入取消探针，**开放人工接管窗口**；``None``（未带
             ``--repo-id`` 的手工 CLI 运行）跳过登记，行为与本特性之前一致。
     """
+    _check_visual_review_scope(worktree_path, config, process_runner)
     if not config.validation.verifier_enabled:
         return None
     if not validation_required(issue.body, config):

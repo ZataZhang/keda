@@ -362,6 +362,7 @@ _CONFIG_FIELD_COMMENTS: dict[str, str] = {
     "validation.verifier_agent": "verifier 用哪个 agent（auto=自动挑一个≠builder 的）",
     "validation.verifier_timeout_seconds": "verifier agent 运行墙钟超时秒数（默认 1800；多条 RV + negative control 的 PRD 需要更大值）",
     "validation.verifier_inactivity_timeout_seconds": "verifier agent 连续多少秒没有任何输出才判卡死并杀掉（默认 1200；与墙钟并存，让墙钟可以放宽而真卡死仍被及时杀掉）",
+    "validation.visual_review_mode": "独立视觉复核模式，默认 off，report 记录缺失回执，required 阻止无回执的前端交付",
     "validation.frontend_visual_evidence_required": "前端改动（git diff 命中 frontend_paths）是否强制证据目录含真实视觉文件(图片/视频),否则门禁失败(默认开;独立于 verifier)",
     "validation.frontend_paths": "判定为前端的目录前缀列表(默认 frontend-admin/frontend-public);runner 用它识别目标仓库的前端改动",
     "prompts.default_phase": "默认使用的 prompt 阶段",
