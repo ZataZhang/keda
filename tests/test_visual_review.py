@@ -13,6 +13,7 @@ from backend.core.use_cases.agent_runner_validation import (
 )
 from backend.core.use_cases.visual_review import (
     VisualAssessment,
+    VisualBatch,
     VisualDecision,
     VisualReadReceipt,
     VisualStateKey,
@@ -182,6 +183,9 @@ def test_visual_receipts_must_match_each_role() -> None:
         ("unapproved", 0, "SECURITY"),
         ("changed", 0, "INCONCLUSIVE"),
         ("missing", 0, "INCONCLUSIVE"),
+        ("omitted", 0, "INCONCLUSIVE"),
+        ("substituted", 0, "INCONCLUSIVE"),
+        ("extra", 0, "INCONCLUSIVE"),
         ("unread", 1, "INCONCLUSIVE"),
         ("timeout", 1, "REVIEW_INCIDENT"),
         ("security", 1, "SECURITY"),
@@ -229,9 +233,16 @@ def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None, 
                 None if scenario == "missing" else reference,
             ),
         )
+    expected = frozenset(capture.key for capture in captures)
+    if scenario == "omitted":
+        expected |= {replace(key, state="dialog")}
+    elif scenario == "substituted":
+        expected = frozenset({replace(key, state="dialog")})
+    elif scenario == "extra":
+        captures += (replace(captures[0], key=replace(key, state="extra")),)
     decision = run_visual_review(
         "off" if scenario == "off" else mode,
-        captures,
+        VisualBatch(expected, captures),
         1,
         None if scenario == "unapproved" else reviewer,
     )
@@ -248,6 +259,7 @@ def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None, 
         ("revision", "INCONCLUSIVE"),
         ("actual", "INCONCLUSIVE"),
         ("reference", "INCONCLUSIVE"),
+        ("omitted", "INCONCLUSIVE"),
         ("duplicate", "INCONCLUSIVE"),
         ("missing", "INCONCLUSIVE"),
         ("round", "INCONCLUSIVE"),
@@ -282,5 +294,10 @@ def test_release_rechecks_current_images(change: str, verdict: str, mode: str) -
         receipt=VisualReadReceipt(key.actual_digest, key.reference_digest),
         quality={"security": "SECURITY", "blocker": "BLOCKER"}.get(change, "PASS"),
     )
-    decision = recheck_visual_review(mode, current, (assessment,), 2 if change == "round" else 1)
+    expected = frozenset({key})
+    if change == "omitted":
+        expected |= {replace(key, state="dialog")}
+    decision = recheck_visual_review(
+        mode, VisualBatch(expected, current), (assessment,), 2 if change == "round" else 1
+    )
     assert decision == VisualDecision(verdict, mode == "required" and verdict != "PASS", False)

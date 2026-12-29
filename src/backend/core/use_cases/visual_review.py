@@ -128,9 +128,43 @@ class VisualInput:
     reference: bytes | None
 
 
+@dataclass(frozen=True)
+class VisualBatch:
+    """分别保存可信基线固定的必查输入与采集结果，漏采不能缩小审查范围。"""
+
+    expected: frozenset[VisualStateKey]
+    captures: tuple[VisualInput, ...]
+
+    def is_complete(self) -> bool:
+        """检查所有必查状态恰好出现一次，并逐图核对摘要。"""
+        expected = self.expected
+        captures = self.captures
+        if expected != frozenset(capture.key for capture in captures):
+            return False
+        if len({key.revision for key in expected}) != 1 or len(
+            {key.state for key in expected}
+        ) != len(captures):
+            return False
+        for capture in captures:
+            key = capture.key
+            if not key.state.strip() or not key.revision.strip():
+                return False
+            if not capture.actual or sha256(capture.actual).hexdigest() != key.actual_digest:
+                return False
+            if capture.reference is None:
+                if key.reference_digest is not None:
+                    return False
+            elif (
+                not capture.reference
+                or sha256(capture.reference).hexdigest() != key.reference_digest
+            ):
+                return False
+        return True
+
+
 def run_visual_review(
     mode: VisualMode,
-    captures: tuple[VisualInput, ...],
+    batch: VisualBatch,
     round_number: int,
     approved_reviewer: Callable[[VisualInput, int], VisualAssessment] | None,
 ) -> VisualDecision:
@@ -138,24 +172,24 @@ def run_visual_review(
 
     Args:
         mode: 可信项目配置冻结的模式。
-        captures: 从完整必查清单逐项构造，缺图时保留该项并传入空值。
+        batch: 来自可信基线的必查清单及单独采集的图像。
         round_number: 初验为 1，复验为 2。
         approved_reviewer: 可信环境按授权目的地绑定的适配器，未获准时传 None。
 
     Returns:
         仅基于独立适配器返回的实际读取回执和结论生成的判定。
     """
-    expected = frozenset(capture.key for capture in captures)
+    expected = batch.expected
     incomplete = decide_visual_review(mode, expected, (), round_number)
     if mode == "off":
         return incomplete
     if approved_reviewer is None:
         return VisualDecision("SECURITY", mode == "required", False)
-    if not _valid_captures(captures, expected):
+    if not batch.is_complete():
         return incomplete
 
     assessments: list[VisualAssessment] = []
-    for capture in captures:
+    for capture in batch.captures:
         try:
             assessment = approved_reviewer(capture, round_number)
         except OSError:
@@ -170,28 +204,9 @@ def run_visual_review(
     return decide_visual_review(mode, expected, tuple(assessments), round_number)
 
 
-def _valid_captures(captures: tuple[VisualInput, ...], expected: frozenset[VisualStateKey]) -> bool:
-    if len({key.revision for key in expected}) != 1 or len({key.state for key in expected}) != len(
-        captures
-    ):
-        return False
-    for capture in captures:
-        key = capture.key
-        if not key.state.strip() or not key.revision.strip():
-            return False
-        if not capture.actual or sha256(capture.actual).hexdigest() != key.actual_digest:
-            return False
-        if capture.reference is None:
-            if key.reference_digest is not None:
-                return False
-        elif not capture.reference or sha256(capture.reference).hexdigest() != key.reference_digest:
-            return False
-    return True
-
-
 def recheck_visual_review(
     mode: VisualMode,
-    current: tuple[VisualInput, ...],
+    batch: VisualBatch,
     assessments: tuple[VisualAssessment, ...],
     round_number: int,
 ) -> VisualDecision:
@@ -199,17 +214,17 @@ def recheck_visual_review(
 
     Args:
         mode: 当前可信配置中的模式。
-        current: 重新取得的完整状态、版本与图像快照。
+        batch: 重新取得的完整状态、版本与图像快照。
         assessments: 可信存储中的独立审查结果。
         round_number: 当前要求的审查轮次。
 
     Returns:
         仅供发布复核的判定，保留安全和故障结论，禁止再次派发修复。
     """
-    expected = frozenset(capture.key for capture in current)
+    expected = batch.expected
     decision = decide_visual_review(mode, expected, assessments, round_number)
     if decision.verdict in (None, "SECURITY", "REVIEW_INCIDENT"):
         return decision
-    if not _valid_captures(current, expected):
+    if not batch.is_complete():
         return VisualDecision("INCONCLUSIVE", mode == "required", False)
     return VisualDecision(decision.verdict, decision.blocks_delivery, False)
