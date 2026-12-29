@@ -377,7 +377,7 @@ kc labels sync --repo-id keda
 
 | 字段 | 说明 |
 |---|---|
-| `Depends on tasks/issues` | 上游 Issue 编号或 PRD 引用；Issue 支持 `#N` / `N`，PRD 支持 repo-relative 路径或 `tasks/` 下唯一文件名/文件 stem，多个用逗号/分号或 Markdown 子列表分隔；引用后可以追加说明文字，解析器只提取引用 token |
+| `Depends on tasks/issues` | 上游 Issue 编号或 PRD 引用；Issue 支持 `#N` / `N` 和完整 GitHub Issue URL（URL 可追加 `condition=merged` / `condition=accepted`，缺省为 `merged`），PRD 支持 repo-relative 路径或 `tasks/` 下唯一文件名/文件 stem，多个用逗号/分号或 Markdown 子列表分隔；引用后可以追加说明文字，解析器只提取引用 token |
 | `Gate type` | `hard` = 阻塞门禁；`soft` = 仅文档信息，不阻塞；`none` = 不生成依赖 marker |
 | `Sequence` | 未填写时，单个上游默认 `stack`、多个上游默认 `via-main`；`via-main` = 等上游合并进主线后再开工；`stack` = 不等合并，直接基于上游分支开工（需 `Gate type: hard`，且只允许**单个**上游） |
 | `Notes` | 自由备注 |
@@ -395,7 +395,9 @@ kc labels sync --repo-id keda
 
 创建或更新依赖时，`kc issue create` 和 `kc issue dependencies set` 在未指定策略的情况下，按最终去重后的上游数量选择默认策略：单个为 `stack`，多个为 `via-main`。创建时也会采用 PRD 中已声明的 `Sequence` 或 `stack` marker。显式选择 `stack` 时，多个上游会报错。
 
-PRD 正文中显式依赖标记内的 GitHub Issue 完整链接及其 `condition=accepted` 在创建时保留。跨仓引用不支持 `stack`，未能核验上游时保持阻塞。
+PRD 正文中的显式依赖 marker，以及 `Delivery Dependencies` 的 `Depends on tasks/issues` 字段，创建时都会保留 GitHub Issue 完整链接和逐边 `condition=merged` / `condition=accepted`；同一字段可混写本仓 `#N` 与跨仓 URL，列表项也受支持。行内代码中的链接同样保留验收条件。编号后有非法字符、条件为空、同一链接重复指定条件或同一来源条件冲突时创建失败。跨仓引用不支持 `stack`，当前调度器仍不能核验跨仓上游，故保持阻塞。
+
+例如 `- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17 condition=accepted` 会在新 Issue marker 中保留本仓 `#17` 和跨仓 alpha `#17` 两条不同来源；无条件 URL 使用 `merged`。这只证明声明被创建并保存，不代表跨仓来源已获授权或满足放行条件。
 
 读取已有 Issue 的依赖 marker 时，`mode="stack"` 表示 `stack`（如 `<!-- kc:depends-on #42 mode="stack" -->`）。省略 `mode` 的 marker 始终按 `via-main` 解析，即使只有一个上游。
 

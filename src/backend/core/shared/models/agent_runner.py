@@ -144,6 +144,9 @@ class DeliveryDependencyDeclaration:
         gate_type: One of ``"hard"``, ``"soft"``, ``"none"``.
         sequence: One of ``"via-main"`` (default) or ``"stack"``.
         notes: Free-form operator notes.
+        references: GitHub Issue URLs with per-edge release conditions.
+        has_unsupported_references: Whether a declared GitHub Issue reference
+            could not be safely parsed.
     """
 
     depends_on_issues: tuple[int, ...] = ()
@@ -151,6 +154,8 @@ class DeliveryDependencyDeclaration:
     gate_type: str = "none"
     sequence: str = "via-main"
     notes: str = ""
+    references: tuple[DependencyReference, ...] = ()
+    has_unsupported_references: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,6 +175,16 @@ class DependencyReference:
     repository: str
     issue_number: int
     condition: str = "merged"
+
+    @property
+    def issue_key(self) -> tuple[str, str, str, int]:
+        """返回忽略仓库路径大小写的 Issue 引用键，不包含放行条件。"""
+        return (
+            self.host.casefold(),
+            self.owner.casefold(),
+            self.repository.casefold(),
+            self.issue_number,
+        )
 
     def __post_init__(self) -> None:
         """校验跨仓依赖引用的基本值域。"""

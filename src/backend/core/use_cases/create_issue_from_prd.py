@@ -50,6 +50,7 @@ from backend.core.shared.models.agent_spec import (
 from backend.core.use_cases.agent_runner_dependencies import (
     default_dependency_sequence,
     format_dependency_marker,
+    merge_dependency_references,
     parse_delivery_dependencies,
     parse_dependency_marker,
     validate_delivery_dependencies_not_dropped,
@@ -187,7 +188,7 @@ def _resolve_dependencies(
     if not sequence:
         sequence = (
             "via-main"
-            if explicit and explicit.references
+            if from_prd.references or (explicit and explicit.references)
             else default_dependency_sequence(deduped_issues)
         )
 
@@ -674,9 +675,15 @@ def create_issue_from_prd(
     # 4.5 解析并物化依赖声明。
     # ------------------------------------------------------------------
     explicit_dependencies = parse_dependency_marker(prd_text)
-    if explicit_dependencies and explicit_dependencies.has_unsupported_references:
+    structured_dependencies = parse_delivery_dependencies(prd_text)
+    if structured_dependencies.has_unsupported_references or (
+        explicit_dependencies and explicit_dependencies.has_unsupported_references
+    ):
         raise ValueError("Invalid dependency reference in PRD marker.")
-    references = explicit_dependencies.references if explicit_dependencies else ()
+    references = merge_dependency_references(
+        structured_dependencies.references,
+        explicit_dependencies.references if explicit_dependencies else (),
+    )
     if request.dependency_sequence is not None:
         from backend.core.use_cases.delivery_dependency_edit import replace_delivery_fields
 
@@ -716,6 +723,7 @@ def create_issue_from_prd(
             depends_on_issues=resolved_issues,
             gate_type=gate_type,
             sequence=sequence,
+            references=references,
         )
         prd_text = replace_delivery_fields(prd_text, delivery)
         if snapshot is not None:

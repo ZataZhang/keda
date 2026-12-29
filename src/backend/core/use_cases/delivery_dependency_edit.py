@@ -15,6 +15,7 @@ from backend.core.use_cases.agent_runner_dependencies import (
     _DEPENDS_ON_MARKER_PATTERN,
     _delivery_dependencies_section_spans,
     format_dependency_marker,
+    parse_delivery_dependencies,
 )
 
 
@@ -96,6 +97,12 @@ def replace_delivery_fields(prd_text: str, declaration: DeliveryDependencyDeclar
     """
     references = [
         *(f"#{number}" for number in declaration.depends_on_issues),
+        *(
+            f"https://{reference.host}/{reference.owner}/{reference.repository}/issues/"
+            f"{reference.issue_number}"
+            + (f" condition={reference.condition}" if reference.condition != "merged" else "")
+            for reference in declaration.references
+        ),
         *declaration.depends_on_prds,
     ]
     fields = (
@@ -103,6 +110,17 @@ def replace_delivery_fields(prd_text: str, declaration: DeliveryDependencyDeclar
         f"- Gate type: {declaration.gate_type}\n"
         f"- Sequence: {declaration.sequence}\n"
     )
+    source_declaration = parse_delivery_dependencies(prd_text, infer_sequence=False)
+    if source_declaration.has_unsupported_references:
+        raise ValueError("Cross-repository URLs cannot be replaced by local dependencies.")
+    declared_reference_keys = {
+        (reference.issue_key, reference.condition) for reference in declaration.references
+    }
+    if any(
+        (reference.issue_key, reference.condition) not in declared_reference_keys
+        for reference in source_declaration.references
+    ):
+        raise ValueError("Cross-repository URLs cannot be replaced by local dependencies.")
     scannable = strip_code_fences(prd_text)
     spans = _delivery_dependencies_section_spans(scannable)
     if len(spans) > 1:
@@ -125,8 +143,6 @@ def replace_delivery_fields(prd_text: str, declaration: DeliveryDependencyDeclar
         # 列表中的 https: 也会匹配普通字段，保留 Notes 等已知字段。
         continuation = skipping_dependency and not field and re.match(r"^\s+-\s+", scanned_line)
         if field == "depends_on_issues" or continuation:
-            if re.search(r"https?://", scanned_line, re.IGNORECASE):
-                raise ValueError("Cross-repository URLs cannot be replaced by local dependencies.")
             if not match or field == "depends_on_issues":
                 skipping_dependency = True
                 continue

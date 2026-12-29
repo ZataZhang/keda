@@ -55,6 +55,11 @@ _DELIVERY_LIST_ITEM_RE = re.compile(r"^\s+-\s+(?P<value>.*?)\s*$")
 _DELIVERY_CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _DELIVERY_ISSUE_PREFIX_RE = re.compile(r"#?\d+(?=$|[\s,;，；()（）])")
 _DELIVERY_ISSUE_TOKEN_RE = re.compile(r"#?\d+")
+_DELIVERY_ISSUE_URL_RE = re.compile(
+    r"https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/"
+    r"(?P<repository>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*)(?=$|\s)",
+    re.IGNORECASE,
+)
 _DELIVERY_PRD_STEM_RE = re.compile(r"P\d+-[A-Za-z0-9_.-]+")
 _DELIVERY_PRD_PATH_RE = re.compile(
     r"(?P<path>(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md)" r"(?=$|[\s,;，；()（）])"
@@ -106,6 +111,10 @@ def parse_delivery_dependencies(
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        if stripped.startswith("- https://") or stripped.startswith("- http://"):
+            if current_key == "depends_on_issues":
+                field_values[current_key].append(stripped[2:].strip())
+            continue
         field_match = _DELIVERY_FIELD_RE.match(stripped)
         if field_match:
             raw_key = field_match.group("key").strip()
@@ -125,11 +134,14 @@ def parse_delivery_dependencies(
             if value:
                 field_values[current_key].append(value)
 
-    depends_on_issues, depends_on_prds = _parse_issue_or_prd_refs(field_values["depends_on_issues"])
+    depends_on_issues, depends_on_prds, references, has_unsupported_references = (
+        _parse_issue_or_prd_refs(field_values["depends_on_issues"])
+    )
     gate_type = _parse_optional_scalar(field_values["gate_type"]) or "none"
     sequence = _parse_optional_scalar(field_values["sequence"])
     if not sequence and infer_sequence:
-        sequence = "stack" if len(depends_on_issues) + len(depends_on_prds) == 1 else "via-main"
+        reference_count = len(depends_on_issues) + len(depends_on_prds) + len(references)
+        sequence = "stack" if reference_count == 1 and not references else "via-main"
     notes = " ".join(field_values["notes"]).strip()
 
     normalized_gate = gate_type.lower()
@@ -152,6 +164,8 @@ def parse_delivery_dependencies(
         gate_type=normalized_gate or "none",
         sequence=normalized_sequence,
         notes=notes,
+        references=references,
+        has_unsupported_references=has_unsupported_references,
     )
 
 
@@ -179,7 +193,10 @@ def validate_delivery_dependencies_not_dropped(
     scannable_text = strip_code_fences(prd_text)
     section_spans = _delivery_dependencies_section_spans(scannable_text)
     declaration_has_dependencies = bool(
-        declaration.depends_on_issues or declaration.depends_on_prds
+        declaration.depends_on_issues
+        or declaration.depends_on_prds
+        or declaration.references
+        or declaration.has_unsupported_references
     )
     if not declaration_has_dependencies:
         # 只扫解析器没有覆盖的区域：小节内的声明由 parse 负责，小节外的声明
@@ -323,7 +340,9 @@ def _parse_optional_scalar(values: list[str]) -> str:
     return ""
 
 
-def _parse_issue_or_prd_refs(values: list[str]) -> tuple[list[int], list[str]]:
+def _parse_issue_or_prd_refs(
+    values: list[str],
+) -> tuple[list[int], list[str], tuple[DependencyReference, ...], bool]:
     """Extract issue numbers and PRD references from dependency values.
 
     Accepts ``#42`` or plain ``42`` as GitHub Issue references. Other non-empty
@@ -332,13 +351,68 @@ def _parse_issue_or_prd_refs(values: list[str]) -> tuple[list[int], list[str]]:
     """
     numbers: list[int] = []
     prd_refs: list[str] = []
+    references: list[DependencyReference] = []
+    unsupported_references = False
     for raw_dependency_value in values:
         for dependency_ref in _extract_dependency_reference_tokens(raw_dependency_value):
             if re.fullmatch(r"#?\d+", dependency_ref):
                 numbers.append(int(dependency_ref.lstrip("#")))
                 continue
+            url_and_condition = dependency_ref.split(" condition=", maxsplit=1)
+            issue_url_match = _DELIVERY_ISSUE_URL_RE.fullmatch(url_and_condition[0])
+            if issue_url_match:
+                condition = (
+                    url_and_condition[1].lower() if len(url_and_condition) == 2 else "merged"
+                )
+                try:
+                    references.append(
+                        DependencyReference(
+                            host="github.com",
+                            owner=issue_url_match.group("owner"),
+                            repository=issue_url_match.group("repository"),
+                            issue_number=int(issue_url_match.group("number")),
+                            condition=condition,
+                        )
+                    )
+                except ValueError:
+                    unsupported_references = True
+                continue
+            if re.search(
+                r"https?://github\.com/[^/\s]+/[^/\s]+/issues(?:/[^\s,;，；]*)?",
+                dependency_ref,
+                re.I,
+            ):
+                unsupported_references = True
+                continue
             prd_refs.append(dependency_ref)
-    return numbers, prd_refs
+    return numbers, prd_refs, merge_dependency_references(tuple(references)), unsupported_references
+
+
+def merge_dependency_references(
+    *reference_groups: tuple[DependencyReference, ...],
+) -> tuple[DependencyReference, ...]:
+    """按稳定 URL 身份合并依赖并拒绝同一边的条件冲突。
+
+    Args:
+        reference_groups: 来自结构化 PRD 字段或兼容 marker 的依赖引用组。
+
+    Returns:
+        去重且保留首次声明顺序的依赖引用。
+
+    Raises:
+        ValueError: 同一仓库与 Issue 被声明为不同放行条件。
+    """
+    merged_references: dict[tuple[str, str, str, int], DependencyReference] = {}
+    for reference_group in reference_groups:
+        for reference in reference_group:
+            identity = reference.issue_key
+            prior_reference = merged_references.get(identity)
+            if prior_reference and prior_reference.condition != reference.condition:
+                raise ValueError(
+                    "Conflicting release conditions were declared for the same GitHub Issue dependency."
+                )
+            merged_references[identity] = reference
+    return tuple(merged_references.values())
 
 
 def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]:
@@ -347,6 +421,11 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
     if stripped_dependency_value.lower() in _NONE_DEPENDENCY_VALUES:
         return []
 
+    # 先还原行内链接，避免条件与链接被 Markdown 分隔后丢失。
+    stripped_dependency_value = _DELIVERY_CODE_SPAN_RE.sub(
+        lambda span: span[1] if span[1].lower().startswith(("https://", "http://")) else span[0],
+        stripped_dependency_value,
+    )
     code_span_refs = [
         match.group(1).strip()
         for match in _DELIVERY_CODE_SPAN_RE.finditer(stripped_dependency_value)
@@ -369,6 +448,24 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
         issue_match = _DELIVERY_ISSUE_PREFIX_RE.match(stripped_segment)
         if issue_match:
             structured_refs.append(issue_match.group(0))
+            continue
+
+        issue_url_match = _DELIVERY_ISSUE_URL_RE.match(stripped_segment)
+        if issue_url_match:
+            conditions = re.findall(r"\s+condition=(\S*)", stripped_segment, re.IGNORECASE)
+            issue_url = issue_url_match.group(0)
+            if conditions:
+                # 重复条件与空条件均交给引用值域校验拒绝。
+                issue_url += " condition=" + " ".join(conditions)
+            structured_refs.append(issue_url)
+            continue
+
+        if re.match(
+            r"https?://github\.com/[^/\s]+/[^/\s]+/issues(?:/[^\s]*)?",
+            stripped_segment,
+            re.IGNORECASE,
+        ):
+            structured_refs.append(stripped_segment.split(maxsplit=1)[0])
             continue
 
         prd_path_match = _DELIVERY_PRD_PATH_RE.search(stripped_segment)

@@ -90,6 +90,45 @@ class TestParseDeliveryDependencies:
         assert result.gate_type == "hard"
         assert result.notes == "wait for upstream publish order matters"
 
+    def test_parses_mixed_local_and_repository_qualified_issue_references(self) -> None:
+        """结构化 PRD 字段保留本仓编号及每条跨仓 URL 的放行条件。"""
+        prd_text = """
+## Delivery Dependencies
+
+- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17 condition=accepted
+  - https://github.com/acme/beta/issues/18
+- Gate type: hard
+"""
+        declaration = parse_delivery_dependencies(prd_text)
+
+        assert declaration.depends_on_issues == (17,)
+        assert declaration.depends_on_prds == ()
+        assert declaration.references == (
+            DependencyReference("github.com", "acme", "alpha", 17, "accepted"),
+            DependencyReference("github.com", "acme", "beta", 18, "merged"),
+        )
+        assert declaration.has_unsupported_references is False
+
+    def test_conflicting_conditions_for_same_prd_reference_are_rejected(self) -> None:
+        """同一来源不能同时声明 merged 与 accepted。"""
+        prd_text = """
+## Delivery Dependencies
+- Depends on tasks/issues: https://github.com/acme/alpha/issues/17 condition=merged, https://github.com/acme/alpha/issues/17 condition=accepted
+"""
+        with pytest.raises(ValueError, match="Conflicting release conditions"):
+            parse_delivery_dependencies(prd_text)
+
+    def test_malformed_prd_issue_url_is_marked_unsupported(self) -> None:
+        """结构化依赖中的无效 GitHub Issue URL 不得变成 PRD 路径。"""
+        prd_text = """
+## Delivery Dependencies
+- Depends on tasks/issues:
+  - https://github.com/acme/alpha/issues/not-a-number
+"""
+        declaration = parse_delivery_dependencies(prd_text)
+        assert declaration.has_unsupported_references is True
+        assert declaration.depends_on_prds == ()
+
     def test_none_dependency_values_are_treated_as_empty(self) -> None:
         prd_text = """
 ## Delivery Dependencies
@@ -447,7 +486,20 @@ class TestParseDependencyMarker:
             DependencyReference("github.com", "acme", "alpha", 17, "merged"),
         )
 
-        verdict = evaluate_dependencies(declaration, FakeGitHubClientForDeps(), LabelConfig())
+        github_client = FakeGitHubClientForDeps(
+            issues={
+                17: IssueSummary(
+                    number=17,
+                    title="same-number local issue",
+                    url="https://github.com/current/repo/issues/17",
+                    body="",
+                    state="closed",
+                    labels=(),
+                )
+            }
+        )
+        verdict = evaluate_dependencies(declaration, github_client, LabelConfig())
+        assert github_client.calls == []
         assert verdict.satisfied is False
         assert verdict.blockers == (
             DependencyBlocker(
@@ -1035,3 +1087,27 @@ def test_valid_dependency_does_not_hide_malformed_tokens() -> None:
         declaration = parse_dependency_marker(f"<!-- kc:depends-on {upstream} {suffix} -->")
         assert declaration is not None
         assert declaration.has_unsupported_references
+
+
+@pytest.mark.parametrize(
+    "suffix", ["oops", "/extra", " condition=", " condition=merged condition=accepted"]
+)
+def test_invalid_cross_repo_dependency_never_defaults_to_merged(suffix: str) -> None:
+    """错误编号与含糊条件不得降级为只要求合入。"""
+    declaration = parse_delivery_dependencies(
+        "## Delivery Dependencies\n"
+        f"- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17{suffix}\n"
+    )
+    assert declaration.has_unsupported_references
+    assert not declaration.references
+
+
+def test_backtick_issue_url_keeps_external_condition() -> None:
+    """混合列表中的行内代码链接保留其验收条件。"""
+    declaration = parse_delivery_dependencies(
+        "## Delivery Dependencies\n"
+        "- Depends on tasks/issues: #17, `https://github.com/acme/alpha/issues/17` condition=accepted\n"
+    )
+    assert declaration.references == (
+        DependencyReference("github.com", "acme", "alpha", 17, "accepted"),
+    )
