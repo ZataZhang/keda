@@ -380,6 +380,37 @@ echo done
     if batch_first:
         first = cli(*apply, expected=0)
         assert "已复查" in first["receipts"][0]["detail"]
+        # 新进程从正式 Console 路由回读 CLI 产生的回执，不能再执行本地检查。
+        console = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+from fastapi.testclient import TestClient
+from backend.api.app import create_app
+client = TestClient(create_app(),base_url="http://localhost")
+root = "/api/v1/agent-runner/console/repositories/repo/"
+preview = client.post(root+"recovery-preview",json={"issue_numbers":[42]})
+assert preview.status_code == 200, preview.text
+plan = preview.json()["plans"][0]
+assert plan["safe"], plan
+choice = {"issue_number":42,"plan_id":plan["plan_id"]}
+batch = client.post(root+"recovery-apply",json={"plans":[choice]})
+assert batch.status_code == 200 and "未重复" in batch.json()["receipts"][0]["detail"],batch.text
+action = root+"issues/42/actions"
+single = client.post(action,json={"action":"apply_recovery_plan","plan_id":plan["plan_id"]})
+assert single.status_code == 200 and "未重复" in single.json()["detail"], single.text
+assert client.post(action,json={"action":"apply_recovery_plan","plan_id":"0"*24}).status_code == 409
+""",
+            ],
+            cwd=repo,
+            env=environment,
+            text=True,
+            capture_output=True,
+            timeout=90,
+            check=False,
+        )
+        assert console.returncode == 0, (console.stdout, console.stderr)
         repeated = cli(*apply, expected=0)
         assert "未重复" in repeated["receipts"][0]["detail"]
         assert "labels[]=" not in (tmp_path / "trace").read_text(encoding="utf-8")

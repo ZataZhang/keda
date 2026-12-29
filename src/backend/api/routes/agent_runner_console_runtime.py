@@ -68,6 +68,7 @@ from backend.core.use_cases.agent_runner_factory import (
 from backend.core.use_cases.desktop_companion import create_desktop_companion_launcher
 from backend.core.use_cases.monitor_snapshots import get_snapshot_overview
 from backend.core.use_cases.runtime_dashboard import build_runtime_task_summary
+from backend.core.use_cases.runtime_recovery_summary import runtime_recovery_summary
 
 _logger = logging.getLogger(__name__)
 
@@ -303,6 +304,7 @@ def get_runtime_tasks(
         task_payload = {
             **asdict(task),
             "task_key": task.task_key,
+            "recovery_summary": runtime_recovery_summary(task),
         }
         task_payload["memory_snapshot"] = _memory_snapshot_for_run(store, task.invocation_run_id)
         payload["tasks"].append(task_payload)

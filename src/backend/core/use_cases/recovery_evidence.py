@@ -129,10 +129,11 @@ def _verify_issue(
     number = continuation.root.issue_number
     issue = recovery.client.get_issue(number)
     inputs = continuation.child.trigger_inputs
+    if is_human_controlled(issue.labels):
+        raise RecoveryTakenOver("人工已接管，请等待交还。")
     if (
         issue.number != number
         or issue.state.lower() != "open"
-        or is_human_controlled(issue.labels)
         or set(issue.labels).intersection(workflow_state_labels(context.config))
         != {context.config.labels.failed}
         or autopilot_hold_blocks(repo_id=context.repo_id, issue_number=number)
@@ -196,6 +197,10 @@ def local_evidence_facts(
 
 class EvidenceRecoveryConflict(RuntimeError):
     """可对外显示的固定诊断，不携带远端原文或路径。"""
+
+
+class RecoveryTakenOver(EvidenceRecoveryConflict):
+    """持锁复查前任务已切换到人工控制。"""
 
 
 def _reconcile_comments(
