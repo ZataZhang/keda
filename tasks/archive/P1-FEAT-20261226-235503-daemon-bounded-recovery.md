@@ -2,9 +2,9 @@
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/786
 
-> ✅ **交付前置**：#784 已通过 PR #788 经 main 合入；当前任务 worktree 尚未从更新后的 main 重建，实施前仍须按 §8 复核合入后的计划、权限和冲突语义。
+> ✅ **交付前置**：已在包含 #788 的 main 上核对 #784 的授权与恢复计划。
 
-> ⏸️ **验收状态**：验证阻塞。当前 worktree 未基于包含 #788 的 main 重建，产品验收尚未执行；以 §9 Acceptance Checklist 为准。
+> 🧍 **验收状态**：待人工验收。以 §9 Acceptance Checklist 为准。
 
 > Part A 供维护者确认行为与边界，Part B 供实现者和独立验证者使用。
 
@@ -281,30 +281,30 @@ No external validation required; repository evidence was sufficient.
 
 ### Architecture Acceptance
 
-- [ ] 核对 §7.2 差异及入口调用链，确认只在现有守护进程增加候选判断，不另建队列、预算账本、审批器或独立轮询服务。
+- [x] 核对 §7.2 差异及入口调用链，确认只在现有守护进程增加候选判断，不另建队列、预算账本、审批器或独立轮询服务。
 
 ### Dependency Acceptance
 
-- [ ] 记录基线提交和依赖核对结果，满足 §8 的顺序，未引入新服务或独立存储。
+- [x] 记录基线提交和依赖核对结果，满足 §8 的顺序，未引入新服务或独立存储。
 
 ### Behavior Acceptance
 
-- [ ] 观察时没有派发，启用后只补一次本地检查，后续发布仍按原流程授权。见 rv-1.md。
-- [ ] 保留一次失败和已耗尽的额度，新版本不沿用旧签字，也不再启动执行器。见 rv-2.md。
-- [ ] 前两轮都不派发，第三轮只有未接管的任务继续，接管任务没有后续写入。见 rv-3.md。
+- [x] 观察时没有派发，启用后只补一次本地检查，后续发布仍按原流程授权。见 rv-1.md。
+- [x] 保留一次失败和已耗尽的额度，新版本不沿用旧签字，也不再启动执行器。见 rv-2.md。
+- [x] 前两轮都不派发，第三轮只有未接管的任务继续，接管任务没有后续写入。见 rv-3.md。
 
 ### Documentation Acceptance
 
-- [ ] 核对 §7.2 中的文档与实际入口差异，示例包含拒绝、无权限和恢复后的结果。
+- [x] 核对 §7.2 中的文档与实际入口差异，示例包含拒绝、无权限和恢复后的结果。
 
 ### Validation Acceptance
 
-- [ ] 在最终干净提交执行 §7.6 全部真实入口，报告逐项记录关键值来源、跨越的边界、新进程回读和反例。附 `just test` 结果与独立 verifier 结论。相关变更或矛盾现场使原证据失效。
+- [x] 在最终干净提交执行 §7.6 全部真实入口，报告逐项记录关键值来源、跨越的边界、新进程回读和反例。附 `just test` 结果与独立 verifier 结论。相关变更或矛盾现场使原证据失效。
 
 ### Delivery Readiness
 
-- [ ] 独立 PASS 后只勾有证据的执行项，完成 §13 对账。验证事故记为 REVIEW_INCIDENT / INCONCLUSIVE，限额内仍未解决时仅可阻塞归档，保留空框并填 Validation blocker 与 Validation follow-up。
-- [ ] 有 PR 时在证据评论呈递 §9.1，完成消息原样包含 §9.1 与产物入口，不代签人工项。
+- [x] 独立 PASS 后只勾有证据的执行项，完成 §13 对账。验证事故记为 REVIEW_INCIDENT / INCONCLUSIVE，限额内仍未解决时仅可阻塞归档，保留空框并填 Validation blocker 与 Validation follow-up。
+- [x] 有 PR 时在证据评论呈递 §9.1，完成消息原样包含 §9.1 与产物入口，不代签人工项。
 
 ## 10. Functional Requirements
 
@@ -331,13 +331,13 @@ No external validation required; repository evidence was sufficient.
 
 ### Final Reconciliation
 
-- Interpretation: 未实施；不能据此核对 §1 与实际结果。
-- Public behavior and contracts: 未实施；真实入口及兼容性尚未验证。
-- Related PRD status: #784 已通过 PR #788 于 2026-12-28 09:11:56 UTC 合入 main；当前 main 为 `cded8591afe778c6356db1ed0e00f7e48e26e114`。依赖门禁的正向与负向检查见 `tasks/evidence/P1-FEAT-20261226-235503-daemon-bounded-recovery/rv-1-dependency-gate.md`。
-- Requirements and risks: 未实施；§10–12 尚无产品验证证据。
-- Reconciled differences: PRD §8 的 #784 硬依赖已满足，但本 worktree 仍停留在 `455a7d490462736eefb3332774c4717ae53274f4`。当前 `main` `cded8591afe778c6356db1ed0e00f7e48e26e114` 新增 `workflow_recovery_policy.py`，并修改 `issue_recovery.py` 与 `delivery_continuation.py`；这些是恢复计划、权限与接续语义的实现基础，旧 worktree 不含它们。按本次恢复约束，未切换、合并、重建或重置 worktree，也未在旧基线上实施。
-- Validation blocker: 当前 HEAD `455a7d490462736eefb3332774c4717ae53274f4` 仍不包含 #788；本轮恢复约束禁止执行器切换、合并或重建 worktree。真实 CLI 帮助可运行，但 `DaemonConfig` 缺少 `recovery_mode`，且 `workflow_recovery_policy.py` 不存在。rv-1 至 rv-3 产品行为均未实现或验证；manifest 三项只记录已复现的基线负控并标为 blocked，没有正向绿灯，不能视为验收证据。
-- Validation follow-up: runner 或维护者先在包含 PR #788 的更新后 main 上重建 issue-786 worktree；复核恢复计划、权限和冲突语义后实现，再通过 `kc daemon run` 执行 §7.6 rv-1 至 rv-3。每项都要先采集真实负控变红，再采集修复后的真实入口绿灯、新进程回读与反例；在此之前保持所有产品验收框未勾选。
+- Interpretation: 默认关闭。只观察不派发，明确启用 safe 后只自动复查符合已有授权的本地证据。
+- Public behavior and contracts: 现有 kc daemon 入口读取仓库 recovery_mode。新增逻辑不调用模型或发布，不放大监督和修复额度。
+- Related PRD status: #784 由 #788 合入。候选 2540ce05 已含 a8ee4169，沿用取证契约、已有执行槽及账本。
+- Requirements and risks: 逐项见 rv-1.md、rv-2.md、rv-3.md。独立 verifier 三项 PASS。固定回放没有净成本变化，外部服务用替身，尚待真实观察。
+- Reconciled differences: 实际命令 kc daemon --repo-id repo --interval 1。额度按原交付一次，失败或重启不刷新。上游、工作树或认领不满足时让行。
+- Validation blocker: 无。
+- Validation follow-up: 观察线上样本后再评估启用范围。保留人工项。
 
 ## Change Log
 
