@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：#784 已通过 PR #788 经 main 合入；当前任务 worktree 尚未从更新后的 main 重建，实施前仍须按 §8 复核合入后的计划、权限和冲突语义。
 
-> ⏸️ **验收状态**：验证阻塞。当前 worktree 未基于包含 #788 的 main 重建，产品验收尚未执行；以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。safe 模式实现及定向测试已有证据，但 rv-1 至 rv-3 的隔离仓库真实入口、各自负控和完整绿灯尚未完成；以 §9 Acceptance Checklist 为准。
 
 > Part A 供维护者确认行为与边界，Part B 供实现者和独立验证者使用。
 
@@ -281,11 +281,11 @@ No external validation required; repository evidence was sufficient.
 
 ### Architecture Acceptance
 
-- [ ] 核对 §7.2 差异及入口调用链，确认只在现有守护进程增加候选判断，不另建队列、预算账本、审批器或独立轮询服务。
+- [x] 核对 §7.2 差异及入口调用链，确认只在现有守护进程增加候选判断，不另建队列、预算账本、审批器或独立轮询服务。Evidence: 当前 diff 和 `run_agent_daemon.py` 调用 `EvidenceRecovery`；无新增服务、表或独立预算账本。
 
 ### Dependency Acceptance
 
-- [ ] 记录基线提交和依赖核对结果，满足 §8 的顺序，未引入新服务或独立存储。
+- [x] 记录基线提交和依赖核对结果，满足 §8 的顺序，未引入新服务或独立存储。Evidence: `rv-1-dependency-gate.md` 记录旧基线负控失败与当前 HEAD 祖先检查通过。
 
 ### Behavior Acceptance
 
@@ -295,7 +295,7 @@ No external validation required; repository evidence was sufficient.
 
 ### Documentation Acceptance
 
-- [ ] 核对 §7.2 中的文档与实际入口差异，示例包含拒绝、无权限和恢复后的结果。
+- [x] 核对 §7.2 中的文档与实际入口差异，示例包含拒绝、无权限和恢复后的结果。Evidence: `docs/guides/agent-runner.md` 恢复模式表格；`uv run mkdocs build --strict` 退出 0。
 
 ### Validation Acceptance
 
@@ -331,13 +331,43 @@ No external validation required; repository evidence was sufficient.
 
 ### Final Reconciliation
 
-- Interpretation: 未实施；不能据此核对 §1 与实际结果。
-- Public behavior and contracts: 未实施；真实入口及兼容性尚未验证。
+- Interpretation: observe 保持不派发；safe 仅向显式 `safe=true` 的本地证据计划派发，其他计划保持只记录。§1 的人工解读确认仍未签署。
+- Public behavior and contracts: 配置字段与枚举已存在，daemon safe 调用已接入既有恢复入口。定向 daemon 测试通过，故障注入后红灯及恢复后绿灯已记录；`just test` 通过（104 passed）。CLI 隔离仓库入口和持久回执 fresh consumer 尚未验证。
 - Related PRD status: #784 已通过 PR #788 于 2026-12-28 09:11:56 UTC 合入 main；当前 main 为 `cded8591afe778c6356db1ed0e00f7e48e26e114`。依赖门禁的正向与负向检查见 `tasks/evidence/P1-FEAT-20261226-235503-daemon-bounded-recovery/rv-1-dependency-gate.md`。
-- Requirements and risks: 未实施；§10–12 尚无产品验证证据。
-- Reconciled differences: PRD §8 的 #784 硬依赖已满足，但本 worktree 仍停留在 `455a7d490462736eefb3332774c4717ae53274f4`。当前 `main` `cded8591afe778c6356db1ed0e00f7e48e26e114` 新增 `workflow_recovery_policy.py`，并修改 `issue_recovery.py` 与 `delivery_continuation.py`；这些是恢复计划、权限与接续语义的实现基础，旧 worktree 不含它们。按本次恢复约束，未切换、合并、重建或重置 worktree，也未在旧基线上实施。
-- Validation blocker: 当前 HEAD `455a7d490462736eefb3332774c4717ae53274f4` 仍不包含 #788；本轮恢复约束禁止执行器切换、合并或重建 worktree。真实 CLI 帮助可运行，但 `DaemonConfig` 缺少 `recovery_mode`，且 `workflow_recovery_policy.py` 不存在。rv-1 至 rv-3 产品行为均未实现或验证；manifest 三项只记录已复现的基线负控并标为 blocked，没有正向绿灯，不能视为验收证据。
-- Validation follow-up: runner 或维护者先在包含 PR #788 的更新后 main 上重建 issue-786 worktree；复核恢复计划、权限和冲突语义后实现，再通过 `kc daemon run` 执行 §7.6 rv-1 至 rv-3。每项都要先采集真实负控变红，再采集修复后的真实入口绿灯、新进程回读与反例；在此之前保持所有产品验收框未勾选。
+- Requirements and risks: 默认关闭、observe 不派发及 safe 计划筛选有定向测试；预算跨重启、延迟恢复与接管、真实 CLI 入口、费用口径尚无完整验收证据。
+- Reconciled differences: 本 worktree HEAD `0c59f72138e57513d9880c77cc8eab41c52ec355` 已包含 #788 恢复策略；现有 `EvidenceRecovery.apply()` 可供 daemon safe 分支复用。本次没有新增服务、业务表或独立预算账本。
+- Validation blocker: 当前 HEAD 已包含 #788 的恢复策略、预算与证据恢复入口；daemon safe 模式仅向显式 `safe=true` 的 `EvidenceRecovery` 计划派发。定向 daemon 单测负控变红、恢复后变绿，`just test` 通过（104 passed）；这些都不是 §7.6 隔离仓库真实入口验收。rv-1 的 observe/safe 切换与真实持久回执、rv-2 的跨进程预算、rv-3 的延迟就绪及人工接管竞态均未完成；manifest 的 3/3 PASS 只代表其中命令复跑通过，不能视为三项验收通过。
+- Validation follow-up: 在当前包含 #788 的 worktree 继续准备 PRD §7.6 所述隔离 demo 仓库、bare remote、SQLite 与受控 gh 边界；经 `kc daemon run --interval 1` 逐项执行 rv-1 至 rv-3。每项先采集能变红的负控，再采集真实入口绿灯、新进程回读与反例；补齐独立 verifier 结论后再更新对应 Acceptance Checklist。当前证据文件 `rv-1-safe-dispatch-negative.md`、`rv-1-safe-dispatch-positive.md`、`rv-2-budget-partial.md`、`rv-3-takeover-partial.md` 只证明其明确注明的范围。
+
+
+### 结构化证据清单与阻塞范围复核
+
+- Type: validation
+- Before: evidence.json 已列出三项局部验证，但 rv-2 与 rv-3 的负控描述容易被误读为已执行，且 rv-3 证据混合引用 rv-1 派发结果；验收状态横幅仍提及已过期的旧 worktree 前提。
+- After: manifest 保留三项 checklist 分组，逐项注明实际命令、已执行输出、未执行的完整场景负控和具体风险；rv-2/rv-3 文件仅记录各自局部测试。横幅明确当前实现存在但完整真实入口验收阻塞。`kc evidence check` 对清单命令复跑为 3/3 passed。
+- Reason: 结构化证据需要区分命令可复跑与 PRD 完整 oracle 已满足；依赖 #788 已在当前 HEAD，旧阻塞说明不再准确。
+- Impact: 不勾选 Acceptance Checklist，不改变验收标准。rv-1 的定向故障注入有红绿证据；rv-2/rv-3 的跨进程故障注入和真实入口绿灯仍缺失，独立 verifier 与人工确认也未完成。
+- Review: `uv run kc evidence check --evidence tasks/evidence/P1-FEAT-20261226-235503-daemon-bounded-recovery` 退出 0（3/3 命令通过）；此结果只说明 manifest 命令复跑成功，不能替代三项完整 §7.6 验收。
+
+
+### 完成架构、依赖与文档核对
+
+- Type: validation
+- Before: 架构、依赖和文档验收项仍开放；依赖证据指向旧 worktree，指南未列出拒绝、无权限与成功回执结果。
+- After: 当前 diff 核实调用留在 daemon 并复用既有恢复入口；`cded8591` 是当前 HEAD 祖先；指南补齐三类安全模式结果，严格 MkDocs 构建通过。对应三项执行侧 checklist 已勾选并附证据。
+- Reason: 这些检查已有当前版本可复核的调用链、Git 祖先关系与构建结果，不需要等待 rv-1 至 rv-3 完整隔离场景。
+- Impact: 只关闭架构、依赖和文档检查；人审、rv-1/2/3、完整验证与 runner-owned delivery 项继续开放，验收状态仍为验证阻塞。
+- Review: `git merge-base --is-ancestor cded8591afe778c6356db1ed0e00f7e48e26e114 HEAD` 退出 0；`uv run mkdocs build --strict` 退出 0；`git diff --check` 退出 0。
+
+
+### 复跑最终定向与项目测试
+
+- Type: validation
+- Before: daemon 日志收敛与文档验收更新后，原 test 标记过期；之前 `just test` 被前置 lint 的 stale flag 检查阻断。
+- After: 按仓库流程运行 `SKIP=check-test-flag just lint --full` 完成 lint，再运行 `just test`，项目本地快速测试 104 passed。最终树上的 rv-1 定向命令红灯 1 failed、恢复后 4 passed；manifest checker 3/3 命令复跑通过。
+- Reason: 最终交付树变化后需重新执行验证，不能引用过期标记或旧测试输出。
+- Impact: 更新执行侧证据；没有完成 §7.6 三个隔离仓库场景、其 rv-2/rv-3 故障注入、独立 verifier 或主演示录屏，相关项保持开放。
+- Review: full lint 与 `just test` 均退出 0；真实入口场景和 fresh consumer 仍是明确阻塞。
 
 ## Change Log
 
@@ -389,3 +419,23 @@ No external validation required; repository evidence was sufficient.
 - Reason: runner 恢复摘要要求先尝试准备隔离场景。真实入口与配置字段核对证明当前基线不能表达 observe/safe，也缺少 #788 的共享恢复计划；启动长驻 daemon 或自造外部响应不能替代 PRD 要求的工作流、认领、预算及持久化真实跨界。
 - Impact: 只新增可复核的负控和结构化阻塞记录；没有修改产品代码，没有声称 rv-1 至 rv-3 通过，也未勾 Acceptance Checklist。真实隔离 daemon 场景仍待依赖基线恢复后执行。
 - Review: 验证阻塞；manifest/evidence 文件为本地忽略产物，runner 需保全并由后续真实入口运行替换或补齐绿灯证据。
+
+
+### 接入安全模式的本地证据接续
+
+- Type: implementation
+- Before: daemon 在 `observe` 与 `safe` 模式都只读取恢复计划并记录 `dispatched=false`；已有 `EvidenceRecovery` 只可由人工选择入口调用。
+- After: daemon `safe` 模式仅将 `safe is True` 的计划传给既有 `EvidenceRecovery`，其余计划仍只记录、不派发；计划诊断具备真实 GitHub 客户端上下文，恢复入口继续负责复查执行权、输入与持久回执。
+- Reason: PRD 允许新增路径只做已授权本地检查与取证，并要求仓库显式启用；复用既有恢复入口可避免另建权限和账本逻辑。
+- Impact: daemon 轮询可自动补做已授权的本地证据检查；它不会从 daemon 直接触发代码修复、模型、发布或未标记安全的计划。观察模式行为不变。
+- Review: targeted daemon tests passed；故障注入使安全派发单测失败。真实 §7.6 用例、独立 verifier 与人审未完成，相关验收项保持开放。
+
+
+### 更新最终对账以匹配当前实现
+
+- Type: validation
+- Before: Final Reconciliation 仍将当前 worktree 描述为不含 `recovery_mode` 和 #788 恢复策略的旧基线。
+- After: 对账当前 safe 模式调用点及测试证据，同时保留 rv-1 至 rv-3 的真实入口、跨进程和并发验收为阻塞。
+- Reason: 当前源码、测试和 HEAD 已证明早期阻塞事实过期；局部测试不能取代 PRD §7.6 的完整验证链。
+- Impact: 更新叙述与 evidence manifest，不改变验收标准、不勾选未证明项。
+- Review: 以当前 diff、pytest 输出和 `tasks/evidence/P1-FEAT-20261226-235503-daemon-bounded-recovery/` 中逐项证据复核；独立 verifier 尚未运行。

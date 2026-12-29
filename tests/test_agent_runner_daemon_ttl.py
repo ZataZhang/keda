@@ -380,6 +380,7 @@ def test_recovery_observation_is_local_and_deduplicated(
     from unittest.mock import Mock
 
     from backend.core.use_cases import agent_runner_factory, issue_recovery
+    from backend.core.use_cases import recovery_evidence
     from backend.core.use_cases import run_agent_daemon as daemon_module
 
     _stop_after_first_pass(monkeypatch)
@@ -403,6 +404,12 @@ def test_recovery_observation_is_local_and_deduplicated(
     monkeypatch.setattr(daemon_module, "process_resumable_workflows", lambda **_: frozenset({8}))
     monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
     monkeypatch.setattr(issue_recovery, "build_recovery_plan", diagnose)
+    apply_recovery = Mock(return_value="本地校验完成")
+    monkeypatch.setattr(
+        recovery_evidence,
+        "EvidenceRecovery",
+        Mock(return_value=SimpleNamespace(apply=apply_recovery)),
+    )
     _run_one_daemon_pass(
         tmp_path,
         FakeGitHubClient(),
@@ -414,10 +421,67 @@ def test_recovery_observation_is_local_and_deduplicated(
         diagnose.assert_not_called()
     else:
         store.list_runs.assert_called_once_with(repository_id="reconcile-test", limit=100)
-        assert [entry.args for entry in diagnose.call_args_list] == [
+        assert [entry.args[:3] for entry in diagnose.call_args_list] == [
             (store, "reconcile-test", 6),
             (store, "reconcile-test", 7),
         ]
+        if mode == "safe":
+            assert all(entry.args[3].client is not None for entry in diagnose.call_args_list)
+        else:
+            assert all(entry.args[3] is None for entry in diagnose.call_args_list)
         assert "issue=6 error=ValueError dispatched=false" in caplog.text
         assert "plan=abc action=request_human dispatched=false" in caplog.text
         assert "PRIVATE_PAYLOAD" not in caplog.text
+    apply_recovery.assert_not_called()
+
+
+def test_safe_recovery_dispatches_only_explicit_safe_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """safe 仅把明确获准的本地证据计划交给现有幂等恢复入口。"""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from backend.core.use_cases import agent_runner_factory, issue_recovery, recovery_evidence
+    from backend.core.use_cases import run_agent_daemon as daemon_module
+
+    _stop_after_first_pass(monkeypatch)
+    caplog.set_level("INFO")
+    store = Mock()
+    store.list_runs.return_value = [
+        SimpleNamespace(issue_number=number, state=SimpleNamespace(value="failed"))
+        for number in (17, 18)
+    ]
+    plans = [
+        {
+            "current_state": "failed",
+            "plan_id": "safe-plan",
+            "action": "resume_evidence",
+            "safe": True,
+        },
+        {
+            "current_state": "failed",
+            "plan_id": "unsafe-plan",
+            "action": "repair_code",
+            "safe": False,
+        },
+    ]
+    monkeypatch.setattr(daemon_module, "process_resumable_workflows", lambda **_: frozenset())
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    monkeypatch.setattr(issue_recovery, "build_recovery_plan", Mock(side_effect=plans))
+    apply_recovery = Mock(return_value="本地校验完成")
+    evidence_recovery = Mock(return_value=SimpleNamespace(apply=apply_recovery))
+    monkeypatch.setattr(recovery_evidence, "EvidenceRecovery", evidence_recovery)
+
+    _run_one_daemon_pass(
+        tmp_path,
+        FakeGitHubClient(),
+        reconcile_stale_attempts=False,
+        config=AppConfig(daemon=DaemonConfig(recovery_mode="safe")),
+    )
+
+    evidence_recovery.assert_called_once()
+    assert evidence_recovery.call_args.args[1:] == (17, "safe-plan")
+    apply_recovery.assert_called_once_with()
+    assert "issue=17 plan=safe-plan action=resume_evidence dispatched=true" in caplog.text
+    assert "issue=18 plan=unsafe-plan action=repair_code dispatched=false" in caplog.text

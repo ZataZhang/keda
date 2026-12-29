@@ -695,15 +695,43 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                     }
                     for number in sorted(candidates - excluded):
                         try:
-                            plan = build_recovery_plan(recovery_store, context.repo_id, number)
+                            from backend.core.use_cases.issue_recovery import (
+                                IssueRecovery,
+                                RecoveryPlanRuntime,
+                            )
+
+                            plan_runtime = (
+                                RecoveryPlanRuntime(
+                                    context.repo_path, process_runner, context.config, github_client
+                                )
+                                if recovery_mode == "safe"
+                                else None
+                            )
+                            plan = build_recovery_plan(
+                                recovery_store, context.repo_id, number, plan_runtime
+                            )
                             if plan["current_state"] in {"failed", "needs_reconciliation"}:
+                                dispatched = recovery_mode == "safe" and plan.get("safe") is True
+                                detail = "计划未授权派发"
+                                if dispatched:
+                                    from backend.core.use_cases.recovery_evidence import (
+                                        EvidenceRecovery,
+                                    )
+
+                                    detail = EvidenceRecovery(
+                                        IssueRecovery(context, github_client, process_runner),
+                                        number,
+                                        str(plan["plan_id"]),
+                                    ).apply()
                                 _logger.info(
-                                    "Recovery mode=%s repo=%s issue=%d plan=%s action=%s dispatched=false",
+                                    "Recovery mode=%s repo=%s issue=%d plan=%s action=%s dispatched=%s detail=%s",
                                     recovery_mode,
                                     context.repo_id,
                                     number,
                                     plan["plan_id"],
                                     plan["action"],
+                                    str(dispatched).lower(),
+                                    detail,
                                 )
                         except Exception as exc:  # noqa: BLE001 - 单条记录异常不阻塞其他任务。
                             _logger.warning(
