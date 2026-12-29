@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Popover } from "radix-ui"
 import type { RuntimeTaskEntry } from "@/lib/api/types"
+import { deferredRetryHint } from "./runtime-task-observation"
 import { runtimeTaskOrigin } from "@/lib/runtime-task"
 import { displayStatus, runtimeStatusPresentation, type TaskDisplayStatus } from "./runtime-task-presentation"
 
@@ -174,6 +175,7 @@ export function TaskPreview({
   onSelect: () => void
 }) {
   const status = runtimeStatusPresentation(displayStatus(task), task.waiting_reason)
+  const retry = deferredRetryHint(task)
   const failed = ["failed", "blocked"].includes(displayStatus(task))
   const done = task.status === "completed"
   const Icon = failed
@@ -189,7 +191,7 @@ export function TaskPreview({
       type="button"
       data-task-key={task.repo_id + "#" + task.issue_number}
       aria-current={current ? "true" : undefined}
-      aria-label={identity + " " + task.issue_title + " " + status.label}
+      aria-label={[identity, task.issue_title, status.label, retry].filter(Boolean).join(" ")}
       className="grid w-full grid-cols-[1rem_1fr_auto] items-start gap-2 border-l-[3px] border-transparent px-4 py-3.5 text-left hover:bg-muted aria-current:border-primary aria-current:bg-primary/10"
       onClick={onSelect}
     >
@@ -210,6 +212,7 @@ export function TaskPreview({
         <strong className="line-clamp-2 text-sm font-medium break-words">
           <MatchedText text={task.issue_title || "未记录标题"} query={query} />
         </strong>
+        {retry && <span className="text-xs text-muted-foreground">{retry}</span>}
         <span className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
           <span className="mr-auto">
             <MatchedText text={identity} query={query} />

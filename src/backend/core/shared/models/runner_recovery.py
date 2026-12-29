@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 
@@ -91,6 +91,21 @@ class RecoveryRunRecord:
     failure_category: RecoveryFailureCategory
     error_summary: str
     report_path: str | None = None
+
+    def deferred_detail(self, lease_expiry: datetime | None) -> dict[str, str]:
+        """记录本轮等待期限，不改变调度策略。
+
+        Args:
+            lease_expiry: 心跳记录的预计租约到期时间，未持有认领时为空。
+
+        Returns:
+            可写入生命周期的故障分类和带 UTC 偏移的等待期限。
+        """
+        detail = {"failure_category": self.failure_category.value}
+        for key, deadline in (("resume_at", self.resume_at), ("lease_expires_at", lease_expiry)):
+            if deadline is not None:
+                detail[key] = deadline.astimezone(UTC).isoformat()
+        return detail
 
 
 @dataclass(frozen=True)

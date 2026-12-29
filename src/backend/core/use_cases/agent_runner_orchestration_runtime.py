@@ -310,8 +310,16 @@ def run_issue_workflow(
         *,
         event: LifecycleEventType = LifecycleEventType.BLOCKED,
         head_sha: str | None = None,
+        recovery: RecoveryRunRecord | None = None,
     ) -> None:
         """同步本轮暂缓或阻塞终态，避免看板沿用之前的失败记录。"""
+        detail = {"error_summary": reason, "head_sha": head_sha}
+        if event == LifecycleEventType.DEFERRED and recovery:
+            expiry = None
+            if claim_throttled or claim_unverified:
+                if heartbeat := active_coordination_heartbeat():
+                    expiry = heartbeat.estimated_lease_expiry(effective_repo_id, issue.number)
+            detail.update(recovery.deferred_detail(expiry))
         record_lifecycle_terminal(
             store=run_history_store,
             repo_id=effective_repo_id,
@@ -322,7 +330,7 @@ def run_issue_workflow(
             outcome=event.value,
             actor="runner",
             event_key=f"{event.value}:{run_started_at.isoformat()}",
-            detail={"error_summary": reason, "head_sha": head_sha},
+            detail=detail,
         )
         _append_run_record_locked(
             run_history_store=run_history_store,
@@ -506,6 +514,7 @@ def run_issue_workflow(
         _record_interruption(
             recovery_run.error_summary,
             event=LifecycleEventType.BLOCKED if needs_human else LifecycleEventType.DEFERRED,
+            recovery=recovery_run,
         )
         output_view.update_status(issue.number, "blocked" if needs_human else "deferred")
         _logger.warning(
