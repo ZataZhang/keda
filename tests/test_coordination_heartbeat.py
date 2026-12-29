@@ -201,6 +201,10 @@ def test_renewal_rechecks_authority_and_elapsed_time(
     """读取归属、等待超时和一次失败后的每个心跳均不能直接触发写入。"""
     heartbeat, client, runner = tracked_renewal
     claim = heartbeat._claims[("repo", 42)]
+    assert heartbeat.estimated_lease_expiry("repo", 42) == claim.last_renewed_at + timedelta(
+        seconds=120
+    )
+    assert heartbeat.estimated_lease_expiry("other", 42) is None
     initial = claim.last_renewed_monotonic
     if event == "transfer":
         client.comment_issue(42, claim.body.replace("machine-b", "machine-c"))

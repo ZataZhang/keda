@@ -24,7 +24,7 @@ from backend.core.use_cases.agent_runner_dependencies import (
 )
 from backend.core.use_cases.agent_runner_lifecycle import (
     LifecycleEventType,
-    _parse_detail,
+    parse_lifecycle_detail,
     record_lifecycle_event,
     resolve_lifecycle_prd_path,
 )
@@ -67,7 +67,7 @@ def _is_same_head_blocked_in_history(
         return False
     if terminal_event is None or terminal_event.event_type != LifecycleEventType.BLOCKED.value:
         return False
-    blocked_head_sha = _parse_detail(terminal_event.detail_json).get("head_sha")
+    blocked_head_sha = parse_lifecycle_detail(terminal_event.detail_json).get("head_sha")
     if not blocked_head_sha or blocked_head_sha != _read_issue_worktree_head(
         request.repo_path, issue, request.config, request.process_runner
     ):
