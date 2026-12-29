@@ -129,11 +129,14 @@ def test_claim_loser_cannot_write_a_round_checkpoint(monkeypatch) -> None:
     client = _client()
     _patch_ready_handler(monkeypatch, run_agent=_forbidden_builder)
 
+    preflight = [{"method": "get_issue", "issue_number": _issue().number}]
+
     def lose(**_kwargs):
+        assert client.calls == preflight
         raise ClaimArbitrationLost("earlier bidder won", winner=None)
 
     monkeypatch.setattr(handlers, "arbitrate_first_claim", lose)
-    with pytest.raises(ClaimArbitrationLost):
+    with pytest.raises(ClaimArbitrationLost, match="earlier bidder won"):
         handlers.run_delivery_graph(
             issue=_issue(),
             repo_path=Path("."),
@@ -142,4 +145,4 @@ def test_claim_loser_cannot_write_a_round_checkpoint(monkeypatch) -> None:
             github_client=client,
             process_runner=FakeProcessRunner(),
         )
-    assert client.calls == []
+    assert client.calls == preflight

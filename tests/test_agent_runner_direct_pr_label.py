@@ -607,12 +607,15 @@ def test_claim_loser_neither_establishes_a_stage_nor_consumes(
     """认领落败方不做档位判定、也不写任何标签——消费只属于赢家。"""
     client = _client()
 
+    preflight = [{"method": "get_issue", "issue_number": _issue().number}]
+
     def _lose(**_kwargs: Any) -> None:
+        assert client.calls == preflight
         raise ClaimArbitrationLost("claim lost to an earlier bidder", winner=None)
 
     monkeypatch.setattr(handlers, "arbitrate_first_claim", _lose)
 
-    with pytest.raises(ClaimArbitrationLost):
+    with pytest.raises(ClaimArbitrationLost, match="claim lost to an earlier bidder"):
         handlers.run_delivery_graph(
             issue=_issue(labels=("agent/ready", "direct-pr")),
             repo_path=Path("."),
@@ -623,8 +626,7 @@ def test_claim_loser_neither_establishes_a_stage_nor_consumes(
             publish_stage=PublishStage.NORMAL,
         )
 
-    assert _label_writes(client) == []
-    assert [call for call in client.calls if call["method"] == "get_issue"] == []
+    assert client.calls == preflight
 
 
 def test_publication_consumes_the_label_on_both_recovery_paths() -> None:
