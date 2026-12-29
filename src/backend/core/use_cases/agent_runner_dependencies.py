@@ -20,6 +20,7 @@ from backend.core.use_cases.issue_workspace import issue_branch_candidates
 from backend.core.shared.markdown_code_fence import strip_code_fences
 from backend.core.shared.models.agent_runner import (
     DependencyReference,
+    UpstreamDelivery,
     DependencyBlocker,
     DependencyDeclaration,
     DependencyVerdict,
@@ -748,15 +749,22 @@ def evaluate_dependencies(
     """
     blockers: list[DependencyBlocker] = []
     has_failed_or_blocked = False
-    if declaration.references:
-        blockers.extend(
-            DependencyBlocker(
-                blocker_type="unsupported",
-                target="cross-repository dependency",
-                current_state="unsupported",
+    read_delivery = getattr(github_client, "read_authorized_delivery", None)
+    for reference in declaration.references:
+        if declaration.sequence != "via-main" or not callable(read_delivery):
+            blockers.append(
+                DependencyBlocker("unsupported", "cross-repository dependency", "unsupported")
             )
-            for _reference in declaration.references
-        )
+            break
+        try:
+            delivery = read_delivery(reference)
+        except Exception:  # noqa: BLE001 - 读取失败后停止本批跨仓请求，异常可能包含私有来源。
+            delivery = None
+        if not isinstance(delivery, UpstreamDelivery) or not delivery.satisfies(reference):
+            blockers.append(
+                DependencyBlocker("restricted", "cross-repository dependency", "unverified")
+            )
+            break
     if declaration.has_unsupported_references:
         blockers.append(
             DependencyBlocker(
@@ -889,6 +897,8 @@ def build_waiting_comment(
                 f"- Upstream branch `{blocker.target}`: ❌ not pushed to the remote yet "
                 "(stack sequencing)"
             )
+        elif blocker.blocker_type == "restricted":
+            lines.append("- Cross-repository dependency: waiting for verified delivery evidence")
         elif blocker.blocker_type == "unsupported":
             lines.append(
                 "- Cross-repository dependency: ❌ unsupported by this runner; task remains paused"

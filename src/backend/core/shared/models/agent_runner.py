@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -194,6 +195,35 @@ class DependencyReference:
             raise ValueError("Dependency reference Issue number must be positive.")
         if self.condition not in {"merged", "accepted"}:
             raise ValueError("Dependency reference condition must be 'merged' or 'accepted'.")
+
+
+@dataclass(frozen=True, kw_only=True)
+class UpstreamDelivery:
+    """由授权读取端核实的关联 PR 和当前有效的人审记录。
+
+    target_branch 来自本地绑定，merged_into 和 merge_sha 来自关联 PR。
+    只有有权验收者对该任务仍有效的确认才能提供 accepted_sha。
+    """
+
+    reference: DependencyReference
+    target_branch: str
+    merged_into: str
+    merge_sha: str
+    accepted_sha: str | None = None
+
+    def satisfies(self, reference: DependencyReference) -> bool:
+        """按下游声明的条件检查任务身份、主线和已验收的合入版本。"""
+        return (
+            isinstance(self.reference, DependencyReference)
+            and self.reference.issue_key == reference.issue_key
+            and isinstance(self.target_branch, str)
+            and bool(self.target_branch.strip())
+            and self.merged_into == self.target_branch
+            and isinstance(self.merge_sha, str)
+            and re.fullmatch(r"[0-9a-f]{40}", self.merge_sha) is not None
+            and self.merge_sha != "0" * 40
+            and (reference.condition == "merged" or self.accepted_sha == self.merge_sha)
+        )
 
 
 @dataclass(frozen=True)
