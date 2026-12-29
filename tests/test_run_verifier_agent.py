@@ -984,6 +984,70 @@ def test_run_verifier_gate_missing_marker_message_does_not_blame_the_builder(
     assert "Fix what the verifier found" not in message
 
 
+@pytest.mark.parametrize("mode", ["off", "report", "required"])
+def test_visual_scope_persists_inconclusive_report_without_read_receipt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
+) -> None:
+    """前端变更缺少可信读图回执时落盘未判定；required 还必须阻断。"""
+    import json
+
+    from backend.core.use_cases import run_verifier_agent as rva
+
+    monkeypatch.setattr(rva, "resolve_branch_base", lambda *args, **kwargs: ("base", "main"))
+    monkeypatch.setattr(rva, "get_head_sha", lambda *args, **kwargs: "candidate-sha")
+    diff_command = (
+        "git",
+        "--literal-pathspecs",
+        "diff",
+        "--quiet",
+        "--no-ext-diff",
+        "base",
+        "HEAD",
+        "--",
+        "frontend-public",
+    )
+    runner = FakeProcessRunner({diff_command: CommandResult(diff_command, 1, "", "")})
+    evidence_dir = tmp_path / "tasks/evidence/visual"
+    config = AppConfig(
+        validation=ValidationConfig(
+            visual_review_mode=mode,
+            frontend_paths=("frontend-public",),
+        )
+    )
+
+    # 证据目录越界时不得写文件，也不能改变各模式原有的交付决定。
+    outside = tmp_path / "outside"
+    if mode == "required":
+        with pytest.raises(VerifierUnavailableError, match="INCONCLUSIVE"):
+            rva.check_visual_review_scope(tmp_path / "repo", config, runner, evidence_dir=outside)
+    else:
+        rva.check_visual_review_scope(tmp_path / "repo", config, runner, evidence_dir=outside)
+    assert not outside.exists()
+
+    if mode == "required":
+        with pytest.raises(VerifierUnavailableError, match="INCONCLUSIVE"):
+            rva.check_visual_review_scope(tmp_path, config, runner, evidence_dir=evidence_dir)
+    else:
+        rva.check_visual_review_scope(tmp_path, config, runner, evidence_dir=evidence_dir)
+
+    if mode == "off":
+        assert not evidence_dir.exists()
+        return
+
+    report = json.loads((evidence_dir / "visual-review.json").read_text(encoding="utf-8"))
+    assert report == {
+        "schema_version": 1,
+        "mode": mode,
+        "candidate_sha": "candidate-sha",
+        "verdict": "INCONCLUSIVE",
+        "scope_reason": "frontend changes lack trusted image read receipts",
+        "read_receipts": [],
+        "fidelity": None,
+        "quality": None,
+        "round_number": 1,
+    }
+
+
 #: codex 的真实额度耗尽输出（2026-09-30 实测原文）。旧判定只认
 #: "usage limit exceeded|reached"，认不出这句，于是 verifier 直接判死整个 Issue。
 _CODEX_USAGE_LIMIT_STDERR = (

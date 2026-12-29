@@ -5,59 +5,46 @@
     {
       "item_number": 1,
       "item_name": "获批分栏违约触发修复与同状态复验",
-      "command": "config_path=\"tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/.rv-registry-$$.toml\"; printf '%s\\n' '[agent_runner.repositories.visual-fixture]' 'path = \".\"' 'enabled = true' 'display_name = \"Issue 794 isolated registry smoke\"' > \"$config_path\"; KEDACODE_CONFIG=\"$config_path\" kc run --repo-id visual-fixture --issue 1; command_exit=$?; python3 -c 'import os,sys; os.unlink(sys.argv[1])' \"$config_path\"; exit \"$command_exit\"",
-      "evidence_files": [
-        "rv-1-review.txt",
-        "rv-1-kernel-unit.txt",
-        "rv-1-entry-rerun.txt"
-      ],
-      "output_summary": "evidence check 独立重放退出 3；临时 registry 配置由命令自行创建并清理，入口到达 GitHub Issue #1 后收到 HTTP 410。四项均无视觉场景输出。",
-      "explanation": "命令不依赖外部 registry 配置文件，可复现真实入口当前的外部 Issue 边界；不证明该 item 的视觉产品行为。",
-      "risks": "PRD 产品负控、修复后绿态及实现行为均未验证；Issue 服务和视觉能力契约仍缺。",
-      "negative_control": "在隔离浏览器 fixture 中把获批分栏改为同文案错误布局，保留截图文件并运行 kc run --repo-id visual-fixture --issue 1。",
-      "expected_fail": "产品要求应报告 BLOCKER，首轮触发一次受控修复；当前自包含真实入口在调用 Issue 前仍失败于 GitHub CLI keyring 认证，故负控未执行、无产品红态或修复后绿态。"
+      "command": "uv run pytest -o addopts='' tests/test_visual_review.py::test_repair_budget_and_modes -q",
+      "evidence_files": ["rv-1-kernel-contract.txt"],
+      "output_summary": "1 个纯判定内核测试通过，覆盖首轮 BLOCKER 可请求修复、第二轮仍 BLOCKER 时停止修复请求，以及 off/report/required 的处置差异。",
+      "explanation": "证据只证明判定内核的轮次规则；当前没有真实浏览器视觉 fixture 或生产 verifier 读图调用，不能证明页面偏差实际触发修复。",
+      "risks": "产品负控、同状态新图和修复后真实复验均未执行；本项验收保持开放。",
+      "negative_control": "隔离浏览器中将获批分栏换成同文案错误布局并保留截图，然后通过真实 kc run 入口验证首轮判定。",
+      "expected_fail": "若实际 verifier 未识别 BLOCKER、没有触发一次受控修复，或第二轮仍错后继续修复，则该真实入口检查失败；该负控当前未执行。"
     },
     {
       "item_number": 2,
       "item_name": "合规文案与个人偏好不触发返工",
-      "command": "config_path=\"tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/.rv-registry-$$.toml\"; printf '%s\\n' '[agent_runner.repositories.visual-fixture]' 'path = \".\"' 'enabled = true' 'display_name = \"Issue 794 isolated registry smoke\"' > \"$config_path\"; KEDACODE_CONFIG=\"$config_path\" kc run --repo-id visual-fixture --issue 1; command_exit=$?; python3 -c 'import os,sys; os.unlink(sys.argv[1])' \"$config_path\"; exit \"$command_exit\"",
-      "evidence_files": [
-        "rv-2-review.txt",
-        "rv-2-entry-rerun.txt"
-      ],
-      "output_summary": "evidence check 独立重放退出 3；临时 registry 配置由命令自行创建并清理，入口到达 GitHub Issue #1 后收到 HTTP 410。四项均无视觉场景输出。",
-      "explanation": "命令不依赖外部 registry 配置文件，可复现真实入口当前的外部 Issue 边界；不证明该 item 的视觉产品行为。",
-      "risks": "PRD 产品负控、修复后绿态及实现行为均未验证；此项保持开放。",
-      "negative_control": "在真实浏览器 fixture 中只替换为允许换行的合规文案，保留布局并设置审查者偏好另一种颜色。",
-      "expected_fail": "产品要求应保留 NON-BLOCKING 建议且不触发返工；当前真实入口被 GitHub CLI keyring 认证阻断，负控未执行、无产品红态或绿态。"
+      "command": "uv run pytest -o addopts='' tests/test_visual_review.py::test_security_precedes_repair_and_quality_is_independent -q",
+      "evidence_files": ["rv-2-kernel-contract.txt"],
+      "output_summary": "1 个纯判定内核测试通过，覆盖质量建议与还原度 BLOCKER 分项，以及 SECURITY 优先级。",
+      "explanation": "证据只证明内核保留独立 quality 分项；未证明生产 reviewer 输出或修复编排消费该分项。",
+      "risks": "真实文案/颜色偏好负控和零返工正例均未执行；本项验收保持开放。",
+      "negative_control": "在真实浏览器 fixture 中保持布局，只替换允许换行的文案，并输入颜色偏好建议后运行 required 模式。",
+      "expected_fail": "若偏好被提升为 BLOCKER、quality 分项丢失或产生修复调用，则检查失败；该真实负控当前未执行。"
     },
     {
       "item_number": 3,
-      "item_name": "缺失或不可读视觉证据保持未判定",
-      "command": "config_path=\"tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/.rv-registry-$$.toml\"; printf '%s\\n' '[agent_runner.repositories.visual-fixture]' 'path = \".\"' 'enabled = true' 'display_name = \"Issue 794 isolated registry smoke\"' > \"$config_path\"; KEDACODE_CONFIG=\"$config_path\" kc run --repo-id visual-fixture --issue 1; command_exit=$?; python3 -c 'import os,sys; os.unlink(sys.argv[1])' \"$config_path\"; exit \"$command_exit\"",
-      "evidence_files": [
-        "rv-3-review.txt",
-        "rv-3-entry-rerun.txt"
-      ],
-      "output_summary": "evidence check 独立重放退出 3；临时 registry 配置由命令自行创建并清理，入口到达 GitHub Issue #1 后收到 HTTP 410。四项均无视觉场景输出。",
-      "explanation": "命令不依赖外部 registry 配置文件，可复现真实入口当前的外部 Issue 边界；不证明该 item 的视觉产品行为。",
-      "risks": "PRD 产品负控、修复后绿态及实现行为均未验证；此项保持开放。",
-      "negative_control": "在隔离 fixture 移除真实弹窗截图并仅保留同名组件预览，然后运行 required 模式。",
-      "expected_fail": "产品要求应为 INCONCLUSIVE 并阻止通过/自动合并；当前真实入口被 GitHub CLI keyring 认证阻断，负控未执行、无产品红态或绿态。"
+      "item_name": "缺少可信读图回执时写入未判定并阻断 required",
+      "command": "uv run pytest -o addopts='' 'tests/test_run_verifier_agent.py::test_visual_scope_persists_inconclusive_report_without_read_receipt[required]' -q",
+      "evidence_files": ["rv-3-scope-required.txt"],
+      "output_summary": "required 范围入口测试通过：前端 diff 无可信回执时写出 schema_version=1 / INCONCLUSIVE / 空回执报告，并抛出 VerifierUnavailableError。",
+      "explanation": "该测试调用生产范围检查函数并覆盖 fail-closed 路径；报告不会把模型自述或截图文件存在当成读取回执。",
+      "risks": "缺图真实浏览器场景、最终 PR 自动合并消费链和独立 verifier 复核仍未执行；产品 RV 保持开放。",
+      "negative_control": "将实际弹窗截图移除，仅留下同名组件预览，并从隔离真实入口启用 required。",
+      "expected_fail": "如果 required 未写 INCONCLUSIVE 报告或未阻断交付则测试失败；当前测试验证了缺回执的 fail-closed 分支，但 PRD 所需真实浏览器负控仍未执行。"
     },
     {
       "item_number": 4,
-      "item_name": "off、report 与无关改动保持兼容",
-      "command": "config_path=\"tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/.rv-registry-$$.toml\"; printf '%s\\n' '[agent_runner.repositories.visual-fixture]' 'path = \".\"' 'enabled = true' 'display_name = \"Issue 794 isolated registry smoke\"' > \"$config_path\"; KEDACODE_CONFIG=\"$config_path\" kc run --repo-id visual-fixture --issue 1; command_exit=$?; python3 -c 'import os,sys; os.unlink(sys.argv[1])' \"$config_path\"; exit \"$command_exit\"",
-      "evidence_files": [
-        "rv-4-review.txt",
-        "rv-4-entry-rerun.txt"
-      ],
-      "output_summary": "evidence check 独立重放退出 3；临时 registry 配置由命令自行创建并清理，入口到达 GitHub Issue #1 后收到 HTTP 410。四项均无视觉场景输出。",
-      "explanation": "命令不依赖外部 registry 配置文件，可复现真实入口当前的外部 Issue 边界；不证明该 item 的视觉产品行为。",
-      "risks": "PRD 产品负控、修复后绿态及实现行为均未验证；此项保持开放。",
-      "negative_control": "将 mode 设为 off，或仅修改无关后端文件后运行隔离入口並记录 reviewer invocation count。",
-      "expected_fail": "产品要求应保持零新增看图调用并沿用旧交付条件；当前真实入口被 GitHub CLI keyring 认证阻断，负控未执行、无产品红态或绿态。"
+      "item_name": "off 模式不写视觉判定且保留原验证路径",
+      "command": "uv run pytest -o addopts='' 'tests/test_run_verifier_agent.py::test_visual_scope_persists_inconclusive_report_without_read_receipt[off]' -q",
+      "evidence_files": ["rv-4-scope-off.txt"],
+      "output_summary": "off 模式范围入口测试通过：即使模拟前端 diff，也不创建视觉报告。",
+      "explanation": "该测试直接验证生产范围检查的关闭分支没有视觉副作用。",
+      "risks": "report 模式真实 verifier 调用次数、后端无关变更入口和完整发布条件尚无端到端 fixture 证据；本项验收保持开放。",
+      "negative_control": "对只修改无关后端文件的候选树执行隔离入口，并统计视觉适配器调用次数。",
+      "expected_fail": "若 off 或纯后端改动写出视觉报告、调用看图适配器或改变原交付条件则检查失败；调用计数负控当前未执行。"
     }
   ]
 }

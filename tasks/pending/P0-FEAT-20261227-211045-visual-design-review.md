@@ -342,12 +342,20 @@ rv-3、rv-4 由 verifier 复核，仅失败时展开。交付时在本节和证�
 ### Final Reconciliation
 
 - Interpretation: §1 与 §2 的人审确认仍由需求方负责，执行器未改写或代勾。
-- Public behavior and contracts: 新增纯判定内核但没有生产调用点，因此没有改变运行时行为。文档严格构建退出 0，但有未列入 nav 的 prototype 文件提示和一条既有失效链接提示。
-- Requirements and risks: rv-1 至 rv-4 尚未进入产品验证。`KEDACODE_CONFIG` 隔离 registry 配置已实测；本轮初次复跑曾到达 GitHub Issue #1 并因 HTTP 410 退出 3，最新复跑则在 GitHub CLI keyring 认证处退出 4。待创建产物仍包括隔离 Issue 服务/传输、浏览器 app、可控 Issue 输入和受控 Agent CLI。源码另缺获准视觉 reviewer 配置及可信图像读取回执；verifier 只收到证据路径并被要求自报能力，不能以自报证明真实图像输入。
-- Validation blocker: 本轮重新运行 `kc evidence check --evidence tasks/evidence/P0-FEAT-20261227-211045-visual-design-review --json`，manifest_errors 为空但 0/4 通过、4/4 失败。四项命令均自行创建 worktree 内临时 registry 配置，进入 GitHub Issue 读取后因 Issue #1 已删除（HTTP 410）退出 3；结果分别记录在 `rv-1-entry-rerun.txt` 至 `rv-4-entry-rerun.txt`。这些是外部入口 REVIEW_INCIDENT / INCONCLUSIVE，不是产品负控或通过。纯判定内核 7 项单测通过但无生产调用点。可信图像输入/读取回执契约仍未知，产品负控/正例和修复后绿态均未执行；执行侧验收项保持未勾选。
-- Validation follow-up: 需要建立跨机器自包含的隔离 Issue 输入/传输与真实浏览器 fixture，并提供获准视觉执行器的可信图像输入/读取回执契约；如果能力不可用，明确 required fail-closed 合同。之后将视觉报告、受控修复及发布消费接入现有验证链，在最终树对 rv-1 至 rv-4 分别先运行对应产品负控再运行正例，执行 `just test`、`uv run mkdocs build --strict` 与 `kc evidence check`，再交独立 verifier 复核。不得用真实 GitHub Issue、模型自述或纯函数单测代替上述产品验收。
+- Public behavior and contracts: verifier 与最终验证路径在视觉范围不可判定时写入版本化任务本地 `visual-review.json`；`report` 继续并保留 `INCONCLUSIVE`，`required` 阻断，`off` 不写报告。strict 文档构建退出 0，输出仍有既有 prototype 未列入 nav 的 INFO 提示。
+- Requirements and risks: rv-1 至 rv-4 的真实产品场景尚未完成。`visual_review.py` 判定内核仍无生产图像适配器调用者；缺可信基线、浏览器采集、获准 reviewer 的图像读取回执、BLOCKER 消费/受控返工及 PR 并排证据展示。旧记录的 GitHub Issue #1 HTTP 410 属历史外部入口事故，不是当前结果或产品负控。`evidence.json` 四条命令可复跑，但 item 1/2 只验证纯内核、item 3/4 只验证范围门禁。
+- Validation blocker: 本轮 `kc evidence check --evidence tasks/evidence/P0-FEAT-20261227-211045-visual-design-review --json` 退出 0，manifest_errors 为空、4/4 命令通过。定向视觉范围测试 3 项通过；`just test` 退出 0（lint passed、140 项本地快速测试通过）；`uv run mkdocs build --strict` 退出 0。上述是有限代码/命令证据，不是 §7.6 四项产品负控后正例或独立 verifier PASS。四项 Acceptance Checklist 及其他执行侧项目保持未勾选，状态继续验证阻塞。
+- Validation follow-up: 首先创建自包含隔离 Issue transport、真实浏览器 fixture、可信状态/基线生成与获准图像回执适配器；接入视觉评估、初验加一次复验、BLOCKER 受控修复和发布消费。最终树上对 rv-1 至 rv-4 各先执行对应负控再执行正例，记录取证与修复后的同状态截图，重跑 `just test`、`uv run mkdocs build --strict`、`kc evidence check`，再交独立 verifier。不得用模型自述、远端真实 Issue、当前范围单测或命令 replay 代替产品验收。
 
 ## Change Log
+
+### 第十七次恢复：接入视觉未判定报告并复测范围门禁
+- Type: implementation
+- Before: 视觉纯判定内核无生产调用者；已接入的 verifier 范围检查在 `report` 下只写日志，不能为证据目录留下结构化 `INCONCLUSIVE` 记录。
+- After: verifier 范围检查在无法确认范围或前端变更缺可信读图回执时，按 `schema_version=1` 原子写入任务证据目录的 `visual-review.json`；`required` 写报告后阻断，`report` 写报告后继续，`off` 不写报告。最终发布复核传入同一任务证据目录。新增三种模式的生产入口范围测试并更新指南。
+- Reason: 报告模式需可审阅地保留未判定，且不能把模型自述或截图存在当作图像读取证明。
+- Impact: 报告与 fail-closed 范围行为已实现并经定向测试；可信基线清单、浏览器采集、获准图像适配器/读取回执、视觉 verdict 驱动返工和 PR 发布消费仍未接通，四项产品 RV 仍未完成。
+- Review: 不改变 FR 或真实入口要求，不勾选 Acceptance Checklist。最终 `just test` 通过 140 项，strict 文档构建退出 0；这两项及定向测试不替代产品负控/正例或独立 verifier。
 
 ### 首次起草
 - Type: scope

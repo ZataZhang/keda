@@ -1,9 +1,13 @@
-# Independent verifier handoff — Issue #794
+# Verifier Report — Issue #794
 
-Verdict: INCONCLUSIVE / implementation not present. No independent product verdict was run. The current worktree contains no visual review implementation, so there is no final behavior to independently verify.
+## Current result
 
-Fresh environment observation: `kc registry list` did not include `visual-fixture`; `kc run --repo-id visual-fixture --issue 1` exited 3 with `not_found: Repository 'visual-fixture' not found in config.` This only confirms the executor-owned fixture has not yet been created. It is not an external dependency or a product behavior result.
+Independent final-tree verifier acceptance was not performed. `just test`, strict documentation build, and manifest replay are executor-side evidence and do not replace the independent verifier.
 
-Source boundary observation: `ensure_frontend_visual_evidence` only checks for an image/video file. Structured evidence passes artifact paths to the verifier prompt, but the current contract has no trusted receipt that image bytes were actually supplied/read. Existing repair and publication paths are reusable, including final-tree freshness checks, but do not implement visual findings or the required fail-closed image-capability behavior.
+## Source boundary
 
-Keep all executor-owned acceptance items open. Build the isolated fixture and browser app in this worktree, then establish an authorized image-capable verifier route with a trustworthy input/read signal. If that capability cannot be established, required mode must remain INCONCLUSIVE and blocked. The unchecked §1/§2 boxes remain demand-owner decisions; do not treat them as implementation authorization or mark them on the executor's behalf.
+`run_verifier_gate` and final verification call `check_visual_review_scope`. The scope gate writes an `INCONCLUSIVE` report when it cannot establish frontend scope or lacks trusted image-read receipts. `required` blocks; `report` continues; `off` has no report side effect. `run_visual_review` and `decide_visual_review` still have no production caller that supplies a trusted baseline, browser captures, or adapter receipts. Generic verifier access to evidence paths and model self-report do not establish that image bytes were read.
+
+## Unresolved review evidence
+
+The PRD's rv-1 through rv-4 real browser scenarios and negative-control/positive pairs have not run. No independent verifier result or product PASS is claimed. Keep executor acceptance items open and the PRD at `⏸️ **验收状态**：验证阻塞`.

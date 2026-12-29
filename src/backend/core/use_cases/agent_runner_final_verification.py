@@ -14,6 +14,7 @@ from backend.core.use_cases.agent_runner_validation import (
     ensure_no_misplaced_evidence_helpers,
     ensure_validation_commands_pass,
     ensure_validation_evidence_ready,
+    resolve_issue_evidence_dir,
 )
 from backend.core.use_cases.run_agent_once import get_head_sha, has_changes
 from backend.core.use_cases.run_verifier_agent import (
@@ -82,7 +83,14 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
     reuse_verdict = final_sha == request.verified_sha and not request.force_reverify
     # 常规复验由 run_verifier_gate 检查。缓存和快速路径也须按当前配置核对范围。
     if reuse_verdict or request.publish_stage.skips_independent_verification:
-        check_visual_review_scope(request.worktree_path, request.config, request.process_runner)
+        check_visual_review_scope(
+            request.worktree_path,
+            request.config,
+            request.process_runner,
+            evidence_dir=resolve_issue_evidence_dir(
+                request.worktree_path, request.config, request.issue
+            ),
+        )
     if request.publish_stage.skips_rv_reexecution:
         # 旁路档位的审计日志：跳过的是验证门禁，不是提交完整性前提（上方 clean-tree
         # 检查照常）。档位来源可能是 CLI 旗标，也可能是 Issue 上的直发标签，因此这里

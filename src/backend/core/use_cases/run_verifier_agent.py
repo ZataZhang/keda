@@ -14,9 +14,11 @@ model、在 builder 提交点的干净 worktree)从需求意图独立复现真�
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import subprocess
+import tempfile
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import replace
@@ -452,7 +454,11 @@ def _reject_unpublished_verdict(
 
 
 def check_visual_review_scope(
-    worktree_path: Path, config: AppConfig, process_runner: IProcessRunner
+    worktree_path: Path,
+    config: AppConfig,
+    process_runner: IProcessRunner,
+    *,
+    evidence_dir: Path | None = None,
 ) -> None:
     """按已提交差异确定视觉范围，缺少可信回执时不把普通验证当作读图。
 
@@ -460,6 +466,7 @@ def check_visual_review_scope(
         worktree_path: 待验证的候选工作树。
         config: 当前任务的可信配置。
         process_runner: 执行 Git 范围查询的进程接口。
+        evidence_dir: 可选的任务证据目录，仅允许写入当前工作树。
 
     Raises:
         VerifierUnavailableError: 强制审查缺少可信读图回执或无法判定范围。
@@ -500,9 +507,47 @@ def check_visual_review_scope(
     # 当前没有授权的读图通道，不能从候选树里的模型自述或报告构造回执。
     decision = decide_visual_review(mode, frozenset(), (), 1)
     message = f"Visual review {decision.verdict}: {scope_reason}."
+    if evidence_dir is not None:
+        try:
+            resolved_dir = evidence_dir.resolve()
+            if not resolved_dir.is_relative_to(worktree_path.resolve()):
+                raise OSError("Evidence directory outside worktree")
+            _write_visual_review_scope_report(
+                resolved_dir,
+                mode=mode,
+                candidate_sha=get_head_sha(worktree_path, process_runner),
+                scope_reason=scope_reason,
+            )
+        except (OSError, subprocess.SubprocessError):
+            _logger.warning("Unable to persist visual review report")
     if decision.blocks_delivery:
         raise VerifierUnavailableError(message)
     _logger.warning("%s", message)
+
+
+def _write_visual_review_scope_report(
+    evidence_dir: Path, *, mode: str, candidate_sha: str | None, scope_reason: str
+) -> None:
+    """保存缺少可信读图回执时的版本化未判定记录。"""
+    report_path = evidence_dir / "visual-review.json"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report = {
+        "schema_version": 1,
+        "mode": mode,
+        "candidate_sha": candidate_sha,
+        "verdict": "INCONCLUSIVE",
+        "scope_reason": scope_reason,
+        "read_receipts": [],
+        "fidelity": None,
+        "quality": None,
+        "round_number": 1,
+    }
+    with tempfile.TemporaryDirectory(dir=evidence_dir) as staging_dir:
+        temporary_path = Path(staging_dir) / report_path.name
+        temporary_path.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        temporary_path.replace(report_path)
 
 
 def run_verifier_gate(
@@ -559,7 +604,12 @@ def run_verifier_gate(
             verifier 运行并接入取消探针，**开放人工接管窗口**；``None``（未带
             ``--repo-id`` 的手工 CLI 运行）跳过登记，行为与本特性之前一致。
     """
-    check_visual_review_scope(worktree_path, config, process_runner)
+    check_visual_review_scope(
+        worktree_path,
+        config,
+        process_runner,
+        evidence_dir=resolve_issue_evidence_dir(worktree_path, config, issue),
+    )
     if not config.validation.verifier_enabled:
         return None
     if not validation_required(issue.body, config):
