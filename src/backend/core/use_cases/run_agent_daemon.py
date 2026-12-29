@@ -618,8 +618,10 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
             try:
                 workflow_issues = process_resumable_workflows(
                     may_recover_check=(
-                        lambda number: reconcile_enabled
-                        and number not in execution_slots.in_flight_issue_numbers()
+                        lambda number: (
+                            reconcile_enabled
+                            and number not in execution_slots.in_flight_issue_numbers()
+                        )
                     ),
                     context=context,
                     github_client=github_client,
@@ -674,9 +676,10 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                         exc,
                     )
 
+            recovery_candidates = []
             recovery_mode = context.config.daemon.recovery_mode
             if recovery_mode in {"observe", "safe"}:
-                # 仅回读本地事实。尚未确认远端归属和预算时，safe 同样禁止派发。
+                # 候选发现只读本地记录，实际取证必须在执行槽内再次检查权限和预算。
                 try:
                     from backend.core.use_cases.agent_runner_factory import (
                         create_workflow_run_store,
@@ -696,7 +699,13 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                     for number in sorted(candidates - excluded):
                         try:
                             plan = build_recovery_plan(recovery_store, context.repo_id, number)
-                            if plan["current_state"] in {"failed", "needs_reconciliation"}:
+                            if (
+                                recovery_mode == "safe"
+                                and plan.get("run_id")
+                                and plan["current_state"] in {"failed", "needs_reconciliation"}
+                            ):
+                                recovery_candidates.append(number)
+                            elif plan["current_state"] in {"failed", "needs_reconciliation"}:
                                 _logger.info(
                                     "Recovery mode=%s repo=%s issue=%d plan=%s action=%s dispatched=false",
                                     recovery_mode,
@@ -770,6 +779,21 @@ def _run_daemon_loop(request: _AgentDaemonLoopRequest) -> None:
                     policy_max_parallel, max(1, context.config.runner.max_concurrent_issues)
                 )
                 ceiling_source = describe_ceiling_source(policy_max_parallel)
+            if recovery_candidates:
+                from backend.core.use_cases.daemon_evidence_recovery import DaemonEvidenceRecovery
+                from backend.core.use_cases.issue_recovery import IssueRecovery
+
+                for number in recovery_candidates:
+                    active = execution_slots.in_flight_issue_numbers()
+                    if len(active) >= execution_ceiling:
+                        break
+                    if number in active or number in workflow_issues:
+                        continue
+                    recovery = DaemonEvidenceRecovery(
+                        IssueRecovery(context, github_client, process_runner), number
+                    )
+                    if prepared := recovery.prepare():
+                        execution_slots.submit(number, prepared.run)
             in_flight_count = len(execution_slots.in_flight_issue_numbers())
             _logger.info(
                 "Parallel limit for '%s': limit=%d source=%s in_flight=%d",
