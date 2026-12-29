@@ -461,7 +461,8 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
         # 混写时 fallback_refs 会被结构化引用覆盖，非法来源和孤立条件必须显式保留。
         first_token = stripped_segment.split(maxsplit=1)[0]
         # 每个列表项只解析一个地址，后续来源不能被当作说明文字丢弃。
-        if _EXTERNAL_REF_RE.search(stripped_segment[len(first_token) :]):
+        remaining_text = stripped_segment[len(first_token) :]
+        if _EXTERNAL_REF_RE.search(remaining_text) or re.search(r"\s#\d+", remaining_text):
             structured_refs.append("condition=")
             continue
         issue_url_match = _DELIVERY_ISSUE_URL_RE.match(stripped_segment)
