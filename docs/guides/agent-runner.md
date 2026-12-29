@@ -6958,3 +6958,7 @@ kc handoff --issue 530 --message "在 --json 输出里补充 delete_command 字�
 - 不会强行中断运行中的非交互子进程，回执明确返回 `effective_at: "next_handoff"` 与当前活跃 claim 信息；
 - 支持 `--dry-run`（校验并预览，退出码 `10`）、`--agent`、`--preset`、`--json`；
 - 执行循环在启动未使用覆盖提示词的首次实现代理调用前读取 Issue 评论，按评论顺序将待处理指令加入实现提示词，并应用最新的 Agent 覆盖。已有 `kc:handoff-consumed` 标记的指令会被过滤。当前执行路径没有自动写入该标记，因此后续符合条件的调用仍可能再次加入同一指令。`--preset` 只写入交接评论并回执，**当前执行路径不会应用预设覆盖**；要更换模型请改用模型预设或生命周期矩阵。
+
+### 看板只读恢复预览
+
+向 `/api/v1/agent-runner/console/repositories/{repo_id}/recovery-preview` 发送 POST 请求，正文如 `{"issue_numbers":[12,15]}`。每次限同一仓库 1 至 20 个正整数，按首次出现顺序返回 `plans`。预览可能读取远端状态，不认领或派发。单项核对异常显示“尚未核实”，不返回计划编号。即使 `safe` 为真，执行前仍需重新核对授权和计划。

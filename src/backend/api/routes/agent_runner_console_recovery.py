@@ -1,0 +1,82 @@
+"""值守看板的只读任务恢复预览。"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from backend.api.routes.agent_runner_console import _resolve_contexts
+from backend.core.shared.security.visible_text import redact_sensitive_values
+from backend.core.use_cases.agent_runner_factory import (
+    create_github_client,
+    create_process_runner,
+    create_workflow_run_store,
+)
+from backend.core.use_cases.issue_recovery import RecoveryPlanRuntime, build_recovery_plan
+
+router = APIRouter(tags=["agent-runner-console"])
+
+_VISIBLE_FIELDS = frozenset(
+    {
+        "issue_number",
+        "plan_id",
+        "current_state",
+        "trusted_progress",
+        "recorded_commit",
+        "observed_commit",
+        "remote_commit",
+        "reason",
+        "action",
+        "owner",
+        "remaining_budget",
+        "wait_condition",
+        "impact",
+        "safe",
+        "skip_reason",
+    }
+)
+
+
+class RecoveryPreviewRequest(BaseModel):
+    """只接受明确选中的工单，拒绝附带执行指令。"""
+
+    model_config = ConfigDict(extra="forbid")
+    issue_numbers: list[Annotated[int, Field(strict=True, gt=0)]] = Field(
+        min_length=1, max_length=20
+    )
+
+
+@router.post("/agent-runner/console/repositories/{repo_id}/recovery-preview")
+def preview_recovery(repo_id: str, request: RecoveryPreviewRequest) -> dict:
+    """按选择顺序核对恢复计划，不认领、不写入、不派发。
+
+    Args:
+        repo_id: 已注册仓库标识。
+        request: 同一仓库内明确选中的工单。
+
+    Returns:
+        去重后的计划摘要，无法核对的工单单独标明。
+    """
+    context = next((target for target in _resolve_contexts() if target.repo_id == repo_id), None)
+    if context is None:
+        raise HTTPException(status_code=404, detail="未找到可用的注册仓库")
+    runner = create_process_runner()
+    runtime = RecoveryPlanRuntime(
+        context.repo_path, runner, context.config, create_github_client(context.repo_path, runner)
+    )
+    store = create_workflow_run_store()
+    plans = []
+    for number in dict.fromkeys(request.issue_numbers):
+        try:
+            plan = build_recovery_plan(store, repo_id, number, runtime)
+        except Exception:  # noqa: BLE001 - 不向浏览器暴露底层异常或阻断其余工单。
+            plans.append({"issue_number": number, "safe": False, "reason": "尚未核实"})
+            continue
+        plans.append(
+            {
+                key: redact_sensitive_values(value) if isinstance(value, str) else value
+                for key, value in plan.items()
+                if key in _VISIBLE_FIELDS
+            }
+        )
+    return {"repo_id": repo_id, "plans": plans}
