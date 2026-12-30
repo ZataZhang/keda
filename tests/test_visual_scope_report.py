@@ -144,3 +144,46 @@ def test_visual_scope_uses_original_candidate_tree(tmp_path: Path, scenario: str
     )
     with pytest.raises(VerifierUnavailableError, match="INCONCLUSIVE"):
         check_visual_review_scope(repo, config, SubprocessRunner(), evidence_dir=repo / "evidence")
+
+
+def test_review_batch_uses_originals_and_complete_baseline(tmp_path: Path) -> None:
+    """按页面区分同名状态，漏采不能缩小范围，候选树不能替换参考图。"""
+    from dataclasses import replace
+
+    from backend.core.use_cases.visual_scope_report import VisualCaptureSet, VisualScopeReport
+
+    repo = init_git_repo(tmp_path / "repo")
+    manifest = repo / ".kedacode-visual-review.toml"
+    manifest.write_text(
+        'schema_version=1\n[[states]]\npage_id="board"\nstate="empty"\n'
+        'reference="design/board.png"\n[[states]]\npage_id="dialog"\nstate="empty"\n',
+        encoding="utf-8",
+    )
+    image = repo / "design/board.png"
+    image.parent.mkdir()
+    image.write_bytes(b"original")
+    run_git(repo, "add", ".")
+    baseline = create_commit(repo, "baseline")
+    manifest.unlink()
+    image.write_bytes(b"candidate")
+    run_git(repo, "add", "-A")
+    candidate = create_commit(repo, "candidate")
+    scope = VisualScopeReport(baseline, candidate, "required", "frontend")
+    runner = SubprocessRunner()
+    captures = VisualCaptureSet(candidate, "a" * 64, {("board", "empty"): b"board"})
+    partial = scope.build_batch(repo, runner, captures)
+    assert not partial.is_complete()
+    assert len(partial.expected) == 2
+    assert partial.captures[1].actual is None
+    captures.screenshots["dialog", "empty"] = b"dialog"
+    batch = scope.build_batch(repo, runner, captures)
+    assert batch.is_complete()
+    assert batch.captures[0].reference == b"original"
+    assert batch.captures[1].reference is None
+    changed = scope.build_batch(repo, runner, replace(captures, context_digest="b" * 64))
+    assert changed.expected.isdisjoint(batch.expected)
+    with pytest.raises(ValueError, match="版本"):
+        scope.build_batch(repo, runner, replace(captures, candidate_sha=baseline))
+    captures.screenshots["other", "empty"] = b"extra"
+    with pytest.raises(ValueError, match="基线外"):
+        scope.build_batch(repo, runner, captures)

@@ -10,10 +10,27 @@ from hashlib import sha256
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.use_cases.visual_review import VisualBatch, VisualInput, VisualStateKey
 
 _MAX_REFERENCE_BYTES = 64 * 1024 * 1024
 _MANIFEST = ".kedacode-visual-review.toml"
 _STATE_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
+
+
+@dataclass(frozen=True)
+class VisualCaptureSet:
+    """可信采集端固定的候选提交、配置与环境指纹及逐状态截图。"""
+
+    candidate_sha: str
+    context_digest: str
+    screenshots: dict[tuple[str, str], bytes]
+
+
+@dataclass(frozen=True)
+class _Baseline:
+    manifest_blob: str
+    states: list[dict[str, str]]
+    originals: dict[str, bytes]
 
 
 @dataclass(frozen=True)
@@ -25,10 +42,10 @@ class VisualScopeReport:
     mode: str
     scope_reason: str
 
-    def _baseline_states(self, worktree: Path, runner: IProcessRunner) -> dict[str, object]:
+    def _baseline_states(self, worktree: Path, runner: IProcessRunner) -> _Baseline | None:
         """只读取共同祖先的普通文件，拒绝链接、重复项和不完整清单。"""
         if not self.baseline:
-            return {}
+            return None
         listing = runner.run(
             ["git", "--no-replace-objects", "ls-tree", "-l", self.baseline, "--", _MANIFEST],
             cwd=worktree,
@@ -37,7 +54,7 @@ class VisualScopeReport:
         if listing.return_code:
             raise ValueError("无法枚举视觉清单")
         if not listing.stdout.strip():
-            return {}
+            return None
         entry = listing.stdout.split()
         if len(entry) != 5 or entry[:2] != ["100644", "blob"] or entry[4] != _MANIFEST:
             raise ValueError("视觉清单必须是普通文件")
@@ -78,6 +95,7 @@ class VisualScopeReport:
                     raise ValueError("视觉参考图路径无效")
                 references.setdefault(reference, []).append(record)
 
+        originals: dict[str, bytes] = {}
         if references:
             # 一次读取全部对象元数据，不打开候选工作树文件，也不把对象标识当成读图回执。
             images = runner.run(
@@ -118,13 +136,63 @@ class VisualScopeReport:
                     original = read_blob(worktree, digest)
                     if len(original) != int(size):
                         raise ValueError("视觉参考图读取不完整")
+                    originals[digest] = original
                     digests[digest] = sha256(original).hexdigest()
                 for target in references.pop(path):
                     target["reference_digest"] = digests[digest]
                     target["reference_blob"] = digest
             if references:
                 raise ValueError("基线缺少视觉参考图")
-        return {"baseline_sha": self.baseline, "manifest_blob": blob, "states": pending}
+        return _Baseline(blob, pending, originals)
+
+    def build_batch(
+        self, worktree: Path, runner: IProcessRunner, captures: VisualCaptureSet
+    ) -> VisualBatch:
+        """按基线固定审查范围，仅在本地拼装待审图像，不授予外发权限。
+
+        Args:
+            worktree: 用于读取 Git 对象的任务工作树。
+            runner: 读取原始基线对象的执行端口。
+            captures: 可信采集端输出，环境指纹包含模型、配置和采集条件。
+
+        Returns:
+            待审批次，缺失的必查状态在批次中保留空项。
+
+        Raises:
+            ValueError: 版本、清单或采集范围无效。
+        """
+        if (
+            not self.baseline
+            or not self.candidate_sha
+            or self.candidate_sha != captures.candidate_sha
+            or not re.fullmatch(r"[a-f0-9]{64}", captures.context_digest)
+        ):
+            raise ValueError("视觉采集版本或环境指纹不符")
+        baseline = self._baseline_states(worktree, runner)
+        if baseline is None:
+            raise ValueError("缺少视觉基线清单")
+        revision = (
+            f"{self.candidate_sha}:{self.baseline}:{baseline.manifest_blob}:"
+            f"{self.mode}:{captures.context_digest}"
+        )
+        remaining = captures.screenshots.copy()
+        inputs = []
+        for record in baseline.states:
+            identity = (record["page_id"], record["state"])
+            actual = remaining.pop(identity, None)
+            if actual is not None and not isinstance(actual, bytes):
+                raise ValueError("截图必须是不可变字节")
+            key = VisualStateKey(
+                state="/".join(identity),
+                revision=revision,
+                actual_digest=sha256(actual).hexdigest() if actual else "",
+                reference_digest=record.get("reference_digest"),
+            )
+            reference = baseline.originals.get(record.get("reference_blob", ""))
+            inputs.append(VisualInput(key, actual, reference))
+        if remaining:
+            raise ValueError("采集结果含基线外状态")
+        return VisualBatch(frozenset(capture.key for capture in inputs), tuple(inputs))
 
     def write(self, evidence_dir: Path, worktree: Path, runner: IProcessRunner) -> None:
         """原子写入未判定报告，清单错误不会覆盖原有门禁。
@@ -148,7 +216,13 @@ class VisualScopeReport:
             "round_number": 1,
         }
         try:
-            report.update(self._baseline_states(worktree, runner))
+            baseline = self._baseline_states(worktree, runner)
+            if baseline is not None:
+                report.update(
+                    baseline_sha=self.baseline,
+                    manifest_blob=baseline.manifest_blob,
+                    states=baseline.states,
+                )
         except (TypeError, ValueError, OSError, subprocess.SubprocessError, RecursionError):
             report["manifest_error"] = "invalid or unreadable baseline manifest"
         with tempfile.TemporaryDirectory(dir=evidence_dir) as staging_dir:
