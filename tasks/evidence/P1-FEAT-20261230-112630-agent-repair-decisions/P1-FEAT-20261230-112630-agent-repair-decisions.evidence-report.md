@@ -1,6 +1,6 @@
 # Agent 自主返工 · 候选树证据
 
-基线 `0928afe75d58f3afa511d5088314325d5c503656`，候选清单摘要 `23fec9c1c1143d9d98ed14a83df8c4d1b542b6a7328e3d4ccbeb746f210744b3`。取基线外 src、tests、docs 和 mkdocs.yml 的已修改与新增文件，按相对路径排序后对路径及各文件 SHA-256 的 JSON 取 SHA-256。共 35 个文件。排除 PRD 与报告自身。采集于修订提交前。CLI 调用使用该工作树的可编辑安装和独立临时 HOME，外部 Agent 与 GitHub 为替身。旧版本运行使用基线导出的 src。
+基线 `0928afe75d58f3afa511d5088314325d5c503656`，候选清单摘要 `e1aec6f73a3191304845ad982f91ce7a3d3af2673fedd93f8e5f038056bd2c2d`。取基线外 src、tests、docs 和 mkdocs.yml 的已修改与新增文件，按相对路径排序后对路径及各文件 SHA-256 的 JSON 取 SHA-256。共 35 个文件。排除 PRD 与报告自身。修订提交前重采。CLI 调用使用该工作树的可编辑安装和独立临时 HOME，外部 Agent 与 GitHub 为替身。旧版本运行使用基线导出的 src。
 
 | 证据 | 核查结论 |
 |---|---|
@@ -11,10 +11,10 @@
 
 **实现对照**　共享 RepairPolicy 的纯数据约束位于工作流模型，repair_decision.py 实施共同的解析、菜单、授权及有界连线校验。内置图由 PrdRepair 交接单轮决定，自定义图通过本次判断的 execution_id 绑定返工，均不读独立 verifier 修复节点的身份。沿用 #859 缺口历史，未引入新的仓库依赖。两处非主判断只接受原检查凭据。内置默认无委派，显式本机名单覆盖才开放。指南示例、导航和随包说明已更新。
 
-**验证**　`just test` 含完整 lint，初次 299 项通过，CI 行数修正后重跑 90 项通过。专项关闭 testmon 增量筛选后 223 项通过。覆盖会话 ID、模型、授权撤回、非零退出、Codex JSONL 工具混入、超时策略与旧图 SQLite 四阶段中断接续。命令如下。
+**验证**　`just test` 含完整 lint，初次 299 项通过，修订后 90 项通过。专项含 Goal 关闭增量筛选后 277 项通过。覆盖会话 ID、模型、授权撤回、非零退出、Codex JSONL 工具混入、超时策略与旧图 SQLite 四阶段中断接续。命令如下。
 
 ```bash
-uv run pytest -o addopts='' tests/test_workflow_owned_delivery.py tests/test_workflow_execution.py tests/test_delivery_continuation.py tests/test_agent_recovery_diagnosis.py tests/test_agent_runner_closeout.py tests/test_delivery_diagnosis.py tests/test_workflow_agent_policy.py -q
+uv run pytest -o addopts='' tests/test_workflow_goal.py tests/test_workflow_owned_delivery.py tests/test_workflow_execution.py tests/test_delivery_continuation.py tests/test_agent_recovery_diagnosis.py tests/test_agent_runner_closeout.py tests/test_delivery_diagnosis.py tests/test_workflow_agent_policy.py -q
 kc evidence check --evidence tasks/evidence/P1-FEAT-20261230-112630-agent-repair-decisions --worktree . --json
 ```
 

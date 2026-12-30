@@ -45,8 +45,7 @@ def is_repair_node(context: WorkflowExecutionContext) -> bool:
     if "repair_decision" in context.node.parameters:
         return True
     graph = getattr(context.run, "frozen_definition", None)
-    if graph is None:
-        return False
+    # Goal 运行可以只提供预算快照，缺少写边时不进入返工路由。
     return any(
         edge.target == context.node.id
         and edge.on_result in WRITE_ACTIONS
@@ -56,7 +55,7 @@ def is_repair_node(context: WorkflowExecutionContext) -> bool:
             and "repair_decision" in n.parameters
             for n in graph.nodes
         )
-        for edge in graph.edges
+        for edge in getattr(graph, "edges", ())
     )
 
 

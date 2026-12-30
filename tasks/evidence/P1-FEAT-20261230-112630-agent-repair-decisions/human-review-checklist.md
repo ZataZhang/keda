@@ -22,9 +22,9 @@
 
 **再看首次自修**　判断、写入、复核和独立 verifier 使用不同进程。只有独立复核完成后才算交付通过。
 
-> judge/generate 59272 → judge/run 59387 → judge/generate 59466 → peer/verifier 59664
+> judge/generate 72254 → judge/run 72435 → judge/generate 72554 → peer/verifier 72891
 >
-> 演示提交 e2e7db30ef8117e2dbd62932331ce83535ee5768 · green · 回读 cloud#17
+> 演示提交 155103e72c0c94eb80a76cca9a4ded1d6521ba35 · green · 回读 cloud#17
 >
 > noop · 自报完成但文件未变 · failed
 
