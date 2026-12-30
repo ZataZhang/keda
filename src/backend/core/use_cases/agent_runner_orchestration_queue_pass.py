@@ -17,6 +17,7 @@ from backend.core.use_cases.agent_runner_batch_aggregate_queue import (
     log_aggregate_dry_run_preview,
 )
 from backend.core.use_cases.agent_runner_dependencies import (
+    can_resume_delivery,
     clear_dependency_waiting,
     evaluate_dependencies,
     mark_dependency_waiting,
@@ -328,6 +329,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
     ready_claimed_count = 0
     issues_to_process: list[tuple[IssueSummary, str]] = []
 
+    probe_cache: dict = {}
     for issue in sort_ready_issues(ready_issues):
         if len(issues_to_process) >= effective_max_issues:
             break
@@ -341,7 +343,9 @@ def run_queue_pass(request: RunOnceRequest) -> int:
         if ready_claimed_count >= ready_claim_budget:
             continue
         if declaration is not None:
-            verdict = evaluate_dependencies(declaration, github_client, config.labels)
+            verdict = evaluate_dependencies(
+                declaration, github_client, config.labels, probe_cache=probe_cache
+            )
             if not verdict.satisfied:
                 if not dry_run:
                     from backend.core.use_cases.cross_repo_candidate_gates import (
@@ -455,6 +459,8 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                     continue
             if runtime._has_published_direct_pr_handoff(github_client, issue):
                 issues_to_process.append((issue, "direct_pr_cleanup"))
+                continue
+            if not can_resume_delivery(issue, github_client, config.labels):
                 continue
             is_rework, marker = _guard_running_issue_is_rework(issue, config, github_client)
             if is_rework and marker is not None:

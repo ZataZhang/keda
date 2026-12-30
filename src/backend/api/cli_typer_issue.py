@@ -169,7 +169,7 @@ def issue_create_command(
         list[str] | None,
         typer.Option(
             "--depends-on-delivery",
-            help="GitHub Issue URL or restricted alias with optional condition=accepted (repeatable).",
+            help="GitHub Issue URL or restricted alias with optional condition=accepted, released(tag=...), deployed(environment=...,version=...) and custom(name=...,expected=...) (repeatable).",
         ),
     ] = None,
     depends_on: Annotated[
@@ -303,7 +303,7 @@ def issue_dependencies_set_command(
         list[str] | None,
         typer.Option(
             "--depends-on-delivery",
-            help="GitHub Issue URL or restricted alias with optional condition=accepted (repeatable).",
+            help="GitHub Issue URL or restricted alias with optional condition=accepted, released(tag=...), deployed(environment=...,version=...) and custom(name=...,expected=...) (repeatable).",
         ),
     ] = None,
     depends_on: Annotated[

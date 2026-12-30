@@ -9,9 +9,16 @@ from backend.core.shared.models.cross_repo_candidate import (
     UpstreamCandidate,
     is_immutable_commit_sha,
 )
+from backend.core.shared.models.readiness import Readiness
 from backend.core.use_cases.agent_runner_dependencies import (
-    parse_dependency_marker,
     merge_dependency_references,
+    parse_dependency_marker,
+)
+from backend.core.use_cases.delivery_readiness import (
+    DeliveryRead,
+    approved_probes,
+    matches_build,
+    verify_probes,
 )
 from backend.core.use_cases.cross_repo_candidate_policy import (
     candidate_snapshot_error,
@@ -32,7 +39,9 @@ def format_reference(reference: DependencyReference) -> str:
         token = f"https://github.com/{reference.owner}/{reference.repository}/issues/{reference.issue_number}"
     else:
         raise ValueError("Unsupported upstream host.")
-    return token if reference.condition == "merged" else token + " condition=accepted"
+    if reference.condition == "accepted":
+        token += " condition=accepted"
+    return " ".join([token, *reference.readiness.tokens()])
 
 
 def cli_references(tokens: tuple[str, ...]) -> tuple[DependencyReference, ...]:
@@ -45,17 +54,14 @@ def cli_references(tokens: tuple[str, ...]) -> tuple[DependencyReference, ...]:
             or declaration.has_unsupported_references
             or declaration.issue_numbers
             or len(declaration.references) != 1
-            or token.strip()
-            not in (
-                format_reference(declaration.references[0]),
-                format_reference(declaration.references[0]) + " condition=merged"
-                if declaration.references[0].condition == "merged"
-                else "",
-            )
         ):
-            raise ValueError(
-                "Expected an HTTPS GitHub Issue URL or restricted alias and optional condition."
-            )
+            raise ValueError("Expected one GitHub Issue URL or restricted alias with conditions.")
+        reference = declaration.references[0]
+        canonical = format_reference(reference)
+        if reference.condition == "merged":
+            token = token.replace(" condition=merged", "", 1)
+        if token.strip() != canonical:
+            raise ValueError("Expected a canonical HTTPS GitHub Issue URL or restricted alias.")
         references.extend(declaration.references)
     return merge_dependency_references(tuple(references))
 
@@ -108,6 +114,24 @@ def authorized_source_for(reference: DependencyReference, sources: list[dict]) -
     return matches[0]
 
 
+def _final_git_object_oid(target: dict) -> str | None:
+    """递归解开 GitHub 返回的 annotated tag 对象，直到最终 Git 对象。"""
+    current = target
+    visited: set[int] = set()
+    while isinstance(current, dict):
+        if id(current) in visited:
+            return None
+        visited.add(id(current))
+        oid = current.get("oid")
+        nested = current.get("target")
+        if current.get("__typename") == "Commit":
+            return oid if isinstance(oid, str) and nested is None else None
+        if current.get("__typename") != "Tag" or not isinstance(nested, dict):
+            return None
+        current = nested
+    return None
+
+
 def _node_error(node: dict | None, source: dict, *, private: bool = False) -> str:
     """核对来源仓库节点身份、可见性与读取权限是否仍与授权一致。"""
     if (
@@ -132,17 +156,25 @@ def _issue_dependencies(
             raise ValueError("无法核实上游关系")
         parents.extend(declaration.references)
         parents.extend(
-            replace(reference, issue_number=n, condition="merged")
+            replace(reference, issue_number=n, condition="merged", readiness=Readiness())
             for n in declaration.issue_numbers
         )
     return tuple(parents)
 
 
 def _snapshot(
-    reference: DependencyReference, client: IGitHubClient, sources: list[dict]
+    reference: DependencyReference, client: IGitHubClient, sources: list[dict], read: DeliveryRead
 ) -> UpstreamDelivery:
     source, number = authorized_source_for(reference, sources)
-    node = client.delivery_snapshot(source["node_id"], number)
+    if read.validate_only:
+        approved_probes(source, reference.readiness)
+    release_tag = "" if read.validate_only else reference.readiness.tag
+    if not release_tag:
+        node = client.delivery_snapshot(source["node_id"], number)
+    elif reference.readiness.tag_only:
+        node = client.delivery_snapshot(source["node_id"], number, release_tag, tag_only=True)
+    else:
+        node = client.delivery_snapshot(source["node_id"], number, release_tag)
     private = reference.host == "restricted"
     node_error = _node_error(node, source, private=private)
     if node_error:
@@ -175,13 +207,51 @@ def _snapshot(
         return replace(delivery, waiting_reason="缺少唯一合入记录")
     pr = merged[0]
     accepted, reason = _accepted(issue, source, pr)
-    return replace(
+    release = node.get("release") or {}
+    release_tag_value = release.get("tagName")
+    release_target = (release.get("tag") or {}).get("target") or {}
+    version_target = (node.get("versionRef") or {}).get("target") or {}
+    release_sha = _final_git_object_oid(version_target)
+    merge_sha = pr["mergeCommit"]["oid"]
+    published = reference.readiness.tag_only or (
+        release_tag_value == release_tag
+        and isinstance(release_target.get("oid"), str)
+        and release_target["oid"] == version_target.get("oid")
+        and release.get("isDraft") is False
+        and release.get("isPrerelease") is False
+    )
+    waiting = ""
+    if (
+        not isinstance(merge_sha, str)
+        or len(merge_sha) != 40
+        or merge_sha == "0" * 40
+        or any(c not in "0123456789abcdef" for c in merge_sha)
+    ):
+        return replace(delivery, waiting_reason="无有效合入提交")
+    if pr["baseRefName"] != source["base"]:
+        waiting = "等待目标分支合入"
+    elif reference.condition == "accepted" and accepted != merge_sha:
+        waiting = reason
+    elif release_tag:
+        if not published or not release_sha:
+            waiting = "等待指定发布版本"
+        elif not matches_build(source, release_tag, merge_sha, release_sha):
+            waiting = "发布版本提交与合入提交不符"
+        elif not client.pin_delivery_tag(node["id"], release_tag, release_sha):
+            waiting = "发布标签与首次核验记录不符"
+    snapshot = replace(
         delivery,
         merged_into=pr["baseRefName"],
-        merge_sha=pr["mergeCommit"]["oid"],
+        merge_sha=merge_sha,
         accepted_sha=accepted,
-        waiting_reason=reason if pr["baseRefName"] == source["base"] else "合入分支不符",
+        released_tag=release_tag if not waiting else None,
+        released_sha=release_sha if not waiting else None,
+        mapped_build=release_sha
+        if release_tag and not waiting and release_sha != merge_sha
+        else None,
+        waiting_reason=waiting,
     )
+    return snapshot if read.validate_only else verify_probes(snapshot, source, client, read)
 
 
 def candidate_graph_is_acyclic(
@@ -354,10 +424,10 @@ def verified_delivery_graph(
     references: tuple[DependencyReference, ...],
     github_client: IGitHubClient,
     *,
-    validate_only: bool = False,
-    target: int | None = None,
+    read: DeliveryRead | None = None,
 ) -> bool:
     """创建编辑时只核对拓扑，执行及发布必须再核对每条边的实时条件。"""
+    context = read or DeliveryRead()
     active = set()
     verified = {}
     sources = None
@@ -369,18 +439,19 @@ def verified_delivery_graph(
             key = reference.issue_key
             if sources is not None:
                 source, number = authorized_source_for(reference, sources)
-                if target == number and source["consumer"] == source["repo_id"]:
+                if context.target == number and source["consumer"] == source["repo_id"]:
                     return False
                 key = (source["node_id"], number)
             if key in active:
                 return False
-            if key in verified:
-                cached = verified[key]
-                return validate_only or cached.satisfies(reference)
+            cache_key = (key, reference.readiness)
+            if cache_key in verified:
+                cached = verified[cache_key]
+                return context.validate_only or cached.satisfies(reference)
             if len(active) + len(verified) >= _MAX_DELIVERY_READS:
                 return False
             delivery = (
-                _snapshot(reference, github_client, sources)
+                _snapshot(reference, github_client, sources, context)
                 if sources is not None
                 else github_client.read_authorized_delivery(reference)
             )
@@ -388,16 +459,16 @@ def verified_delivery_graph(
                 delivery.dependencies, tuple
             ):
                 return False
-            if not validate_only and not delivery.satisfies(reference):
+            if not context.validate_only and not delivery.satisfies(reference):
                 return False
             active.add(key)
             if not all(visit(parent) for parent in delivery.dependencies):
                 return False
             active.remove(key)
-            verified[key] = delivery
+            verified[cache_key] = delivery
             return True
 
-        return all(visit(ref) for ref in merge_dependency_references(references))
+        return all(visit(ref) for ref in merge_dependency_references(references)) and context.fresh
     except Exception:  # noqa: BLE001 - 远端不可达、授权撤销或无效快照时不输出受限数据。
         return False
 
@@ -407,7 +478,7 @@ def validate_sources(
 ) -> None:
     """拒绝有环、不完整或未知的来源，阻止未授权公开。"""
     if references and not verified_delivery_graph(
-        references, client, validate_only=True, target=target
+        references, client, read=DeliveryRead(validate_only=True, target=target)
     ):
         raise ValueError("Cross-repository dependency is not authorized, cyclic or unverifiable.")
 
@@ -479,10 +550,11 @@ def project_deliveries(client, edges, declared, marker):
                 else:
                     unresolved = True
                 continue
-            delivery = _snapshot(reference, client, sources)
+            projection_read = DeliveryRead()
+            delivery = _snapshot(reference, client, sources, projection_read)
             ready = delivery.satisfies(reference)
             if ready and delivery.dependencies:
-                ready = verified_delivery_graph(delivery.dependencies, client)
+                ready = verified_delivery_graph(delivery.dependencies, client, read=projection_read)
             label = (
                 "已满足"
                 if ready
@@ -492,12 +564,13 @@ def project_deliveries(client, edges, declared, marker):
                     else delivery.waiting_reason or "等待目标分支合入"
                 )
             )
+            conditions = " ".join([reference.condition, *reference.readiness.tokens()])
             visible.append(
                 BacklogDependency(
                     pending.from_path,
-                    format_reference(replace(reference, condition="merged")),
+                    format_reference(replace(reference, condition="merged", readiness=Readiness())),
                     BacklogDependencyKind.DELIVERY if ready else BacklogDependencyKind.UNRESOLVED,
-                    f"{reference.condition} · {label}",
+                    f"{conditions} · {label}",
                 )
             )
     except Exception:  # noqa: BLE001 - 限流、失权及来源失效都只显示匿名提示。

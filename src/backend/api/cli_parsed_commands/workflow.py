@@ -480,6 +480,11 @@ def _resume_persisted_workflow_run(
         if definition_uses_issue_checks(workflow_run.frozen_definition):
             github_client = ctx.github_client_factory(repository_context.repo_path)
     runtime_config = _with_lifecycle_reload(repository_context, ctx).config
+    if issue is not None:
+        from backend.core.use_cases.agent_runner_dependencies import can_resume_delivery
+
+        if not can_resume_delivery(issue, github_client, runtime_config.labels):
+            raise CliError("上游交付条件尚未满足，保留当前工作流。", code=ExitCode.CONFLICT)
     runtime_context = WorkflowRuntimeContext(
         repository_id=repository_context.repo_id,
         repository_root=repository_context.repo_path,

@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         IssueCommentRecord,
         UpstreamDelivery,
     )
+    from backend.core.shared.models.readiness import ProbeObservation, ProbeRequest
 
 from backend.core.shared.models.agent_deliberation import (
     DeliberationEvent,
@@ -546,7 +547,9 @@ class IGitHubClient(ABC):
     """
 
     delivery_sources: Callable[[], list[dict]] | None = None
-    delivery_snapshot: Callable[[str, int], dict] | None = None
+    delivery_snapshot: Callable[..., dict] | None = None
+    read_delivery_probe: Callable[[ProbeRequest], ProbeObservation] | None = None
+    pin_delivery_tag: Callable[[str, str, str], bool] | None = None
 
     def read_authorized_delivery(self, reference: DependencyReference) -> UpstreamDelivery | None:
         """按本地授权绑定实时读取指定任务的主线合入与验收证据。

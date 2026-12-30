@@ -127,10 +127,12 @@ def replace_delivery_fields(
     if source_declaration.has_unsupported_references:
         raise ValueError("Cross-repository URLs cannot be replaced by local dependencies.")
     declared_reference_keys = {
-        (reference.issue_key, reference.condition) for reference in declaration.references
+        (reference.issue_key, reference.condition, reference.readiness)
+        for reference in declaration.references
     }
     if not allow_removal and any(
-        (reference.issue_key, reference.condition) not in declared_reference_keys
+        (reference.issue_key, reference.condition, reference.readiness)
+        not in declared_reference_keys
         for reference in source_declaration.references
     ):
         raise ValueError("Cross-repository URLs cannot be replaced by local dependencies.")
