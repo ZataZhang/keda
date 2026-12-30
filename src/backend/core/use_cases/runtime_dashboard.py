@@ -69,6 +69,7 @@ from backend.core.use_cases.runtime_task_observation import (
     reconcile_workflow_checks,
     reconcile_newer_claim,
     resolve_blocking_reason,
+    resolve_issue_observation,
 )
 
 _logger = logging.getLogger(__name__)
@@ -348,14 +349,10 @@ def _snapshot_task(
 ) -> RuntimeTask | None:
     """由监控快照条目 + 运行账本回落组装一条任务摘要。"""
     repo_id = repo_snapshot.repo_id
-    snapshot_scanned_at = repo_snapshot.scanned_at
-    raw_sync_failure = repo_snapshot.overview.get("sync_failure")
-    sync_error = (
-        str(raw_sync_failure.get("reason") or "") if isinstance(raw_sync_failure, Mapping) else None
-    )
     issue_number = issue_entry.get("number")
     if not isinstance(issue_number, int):
         return None
+    snapshot_scanned_at, sync_error = resolve_issue_observation(repo_snapshot, issue_number)
     labels = tuple(label for label in (issue_entry.get("labels") or ()) if isinstance(label, str))
     snapshot_pr = issue_entry.get("pr")
     pr = snapshot_pr if isinstance(snapshot_pr, Mapping) else {}

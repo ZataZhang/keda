@@ -23,7 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from contextlib import AbstractContextManager
 
@@ -296,6 +296,7 @@ class MonitorSnapshotOverview:
     repo_id: str
     scanned_at: str
     overview: dict[str, Any]
+    issue_observed_at: dict[int, datetime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -433,6 +434,7 @@ def get_snapshot_overview(
             overview_payload,
         )
 
+    observed_by_repo: dict[str, dict[int, datetime]] = {}
     for refresh in issue_refreshes:
         if refresh.repo_id not in enabled_lookup:
             continue
@@ -459,6 +461,9 @@ def get_snapshot_overview(
                     "scanned_at": "",
                 },
             )
+        observed_by_repo.setdefault(refresh.repo_id, {})[refresh.issue_number] = (
+            datetime.fromtimestamp(refresh.observed_ns / 1_000_000_000, tz=UTC)
+        )
         apply_issue_refresh(snapshot_payloads[refresh.repo_id][1], observed["issue"])
 
     repositories: list[MonitorSnapshotOverview] = []
@@ -474,6 +479,7 @@ def get_snapshot_overview(
                 repo_id=repo_id,
                 scanned_at=scanned_at,
                 overview=overview_payload,
+                issue_observed_at=observed_by_repo.get(repo_id, {}),
             )
         )
 

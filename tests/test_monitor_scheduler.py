@@ -334,3 +334,17 @@ def test_shared_polling_lock_fails_over_and_respects_reserve(tmp_path: Path) -> 
     finally:
         owner.stop()
         standby.stop()
+
+
+def test_monitor_lock_separates_databases_with_shared_budget(tmp_path: Path) -> None:
+    """另一数据库的预览进程不能阻止日常看板同步，同库别名仍互斥。"""
+    from backend.engines.agent_runner.persistence.github_api_budget_json import JsonGitHubApiBudget
+
+    budget = JsonGitHubApiBudget(tmp_path / "budget.json")
+    daily = monitor_sync._monitor_lock_role(str(tmp_path / "console.db"))
+    alias = monitor_sync._monitor_lock_role(str(tmp_path / "nested" / ".." / "console.db"))
+    preview = monitor_sync._monitor_lock_role(str(tmp_path / "preview" / "console.db"))
+    assert daily == alias
+    assert daily != preview
+    with budget.polling_lock(preview), budget.polling_lock(daily):
+        assert budget.pause_remaining_seconds() == 0
