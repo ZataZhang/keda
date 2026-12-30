@@ -1,0 +1,52 @@
+{
+  "baseline_sha": "46a39ad3683a101dc7bfcb215b3ae730c37421ca",
+  "candidate_sha": "9d635dc21d290c7062bf2e28b0669908c8075d70",
+  "context_digest": "b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+  "cost": null,
+  "images_public": true,
+  "manifest_blob": "7d60a4be789c1cec7207ae1d0e24aea756e8abbf",
+  "mode": "required",
+  "model": "gpt-6.3-astra",
+  "read_receipts": [
+    {
+      "actual": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+      "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+    }
+  ],
+  "round_number": 2,
+  "schema_version": 1,
+  "states": [
+    {
+      "blockers": [
+        {
+          "basis": "design",
+          "dimension": "fidelity",
+          "evidence": "两图画布尺寸相同。批准设计中两张卡片顶部均约为纵坐标136像素，真实页面中操作卡片顶部约为纵坐标279像素，按钮左边缘由横坐标756像素移至88像素。",
+          "expected": "两张卡片左右并排、顶部对齐，左侧信息卡片较宽，右侧操作卡片较窄，查看明细按钮位于右栏。",
+          "impact": "改变了批准设计的信息与操作区域的相对位置，增加页面纵向占用，破坏双栏布局。",
+          "location": "交付记录标题下方的待复核卡片与订单操作卡片",
+          "observed": "两张卡片上下堆叠且均占满内容区宽度，订单操作卡片及查看明细按钮移至信息卡片下方。",
+          "recheck": "在相同视口尺寸下重新截图，确认两张卡片左右并排、上下边缘对齐，查看明细按钮位于右栏且完整可见。",
+          "repair": "恢复当前视口下的左右双栏布局，保持左宽右窄、顶部对齐及约24像素的栏间距，将查看明细按钮恢复至右侧操作卡片内。"
+        }
+      ],
+      "fidelity": "BLOCKER",
+      "key": {
+        "actual_digest": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+        "reference_digest": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+        "revision": "9d635dc21d290c7062bf2e28b0669908c8075d70:46a39ad3683a101dc7bfcb215b3ae730c37421ca:7d60a4be789c1cec7207ae1d0e24aea756e8abbf:required:b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+        "state": "board/loaded"
+      },
+      "observation": "批准设计中，交付记录标题下方为左右双栏，左侧为待复核卡片，右侧为订单操作卡片。真实页面变为上下排列的两张全宽卡片，查看明细按钮随操作卡片移至左下方，明确违反设计布局。真实页面文字清晰，按钮完整可见，卡片间距合理，未见遮挡、重叠或核心操作缺失，设计质量通过。",
+      "pair": "abf4c8969fce22bfee846f039e3a3892f9753604efbb9555d6d35abb2e74a1dd",
+      "quality": "PASS",
+      "receipt": {
+        "actual": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+        "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+      },
+      "round_number": 2,
+      "verdict": "BLOCKER"
+    }
+  ],
+  "verdict": "BLOCKER"
+}

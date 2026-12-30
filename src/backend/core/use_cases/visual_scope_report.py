@@ -41,6 +41,7 @@ class VisualScopeReport:
     candidate_sha: str | None
     mode: str
     scope_reason: str
+    requested: frozenset[str] = frozenset()
 
     def _baseline_states(self, worktree: Path, runner: IProcessRunner) -> _Baseline | None:
         """只读取共同祖先的普通文件，拒绝链接、重复项和不完整清单。"""

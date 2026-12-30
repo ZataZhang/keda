@@ -1,6 +1,6 @@
 {
   "id": "commit-stages",
-  "revision": "builtin-v5",
+  "revision": "builtin-v6",
   "trigger": "owned_worktree",
   "nodes": [
     {
@@ -52,6 +52,7 @@
       "capability": "delivery.prd",
       "max_activations": 1000,
       "parameters": {
+        "repair_decision": {"actions": ["pass", "retry", "repair_self", "blocked"]},
         "implementation_instructions": "对照认领版本、当前清单和实际文件，区分待创建产物、已证实依赖、未知条件。逐项检查原始实现责任，不能采信勾选或横幅。纯文档任务可返回满足要求的文档路径。实现任务仅有说明、清单或证据自述时不得放行。区分缺少实现与缺少验证。集中报告有证据的关联缺口，逐项复核先前反例及影响范围；缺口未提及不等于已修复。通过前完整检查所有责任。"
       }
     },

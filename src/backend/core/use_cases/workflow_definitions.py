@@ -513,6 +513,9 @@ def validate_workflow_definition(
         if nodes_by_id[node_id].max_activations is None:
             raise WorkflowDefinitionError(f"循环节点 {node_id} 必须声明正数 max_activations。")
     try:
+        from backend.core.use_cases.repair_decision import validate_repair_graph
+
+        validate_repair_graph(definition)
         validate_workflow_loops(definition, nodes_by_id, capabilities)
     except ValueError as exc:
         raise WorkflowDefinitionError(str(exc)) from exc
@@ -669,10 +672,10 @@ def _nodes_in_cycles(adjacency: Mapping[str, list[str]]) -> set[str]:
 __all__ = [
     "AddWorkflowNodeRequest",
     "ApplyWorkflowRequest",
+    "WorkflowDefinitionService",
     "ConnectWorkflowNodesRequest",
     "CreateWorkflowRequest",
     "UpdateWorkflowNodeRequest",
-    "WorkflowDefinitionService",
     "WorkflowDefinitionError",
     "WorkflowRevisionConflict",
     "validate_workflow_definition",

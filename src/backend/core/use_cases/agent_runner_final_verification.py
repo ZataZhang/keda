@@ -87,6 +87,8 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
             request.worktree_path,
             request.config,
             request.process_runner,
+            skipped=request.publish_stage.skips_independent_verification,
+            issue_body=request.issue.body,
             evidence_dir=resolve_issue_evidence_dir(
                 request.worktree_path, request.config, request.issue
             ),

@@ -349,6 +349,8 @@ def list_evidence_upload_files(
     worktree_path: Path,
     config: AppConfig,
     issue: IssueSummary | None = None,
+    *,
+    process_runner: IProcessRunner | None = None,
 ) -> list[str]:
     """List every evidence file, recursively, as evidence-dir-relative POSIX paths.
 
@@ -385,7 +387,14 @@ def list_evidence_upload_files(
         if relative_path.suffix in _EVIDENCE_UPLOAD_SKIP_SUFFIXES:
             continue
         relative_paths.append(relative_path.as_posix())
-    return sorted(relative_paths)
+    from backend.core.use_cases.visual_upload import filter_visual_uploads
+
+    return filter_visual_uploads(
+        relative_paths,
+        worktree_path,
+        evidence_dir,
+        (config.validation.visual_review_mode, process_runner),
+    )
 
 
 def evidence_oracle_digest(

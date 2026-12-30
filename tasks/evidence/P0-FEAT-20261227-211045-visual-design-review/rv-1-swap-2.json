@@ -1,0 +1,40 @@
+{
+  "baseline_sha": "14d75c0ea09de643305b4c01273b51a974c97a92",
+  "candidate_sha": "4be93edd2c53a4c00583ba030d8d58152d195346",
+  "context_digest": "b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+  "cost": null,
+  "images_public": true,
+  "manifest_blob": "7d60a4be789c1cec7207ae1d0e24aea756e8abbf",
+  "mode": "required",
+  "model": "gpt-6.3-astra",
+  "read_receipts": [
+    {
+      "actual": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+      "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+    }
+  ],
+  "round_number": 2,
+  "schema_version": 1,
+  "states": [
+    {
+      "blockers": [],
+      "fidelity": "PASS",
+      "key": {
+        "actual_digest": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+        "reference_digest": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+        "revision": "4be93edd2c53a4c00583ba030d8d58152d195346:14d75c0ea09de643305b4c01273b51a974c97a92:7d60a4be789c1cec7207ae1d0e24aea756e8abbf:required:b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+        "state": "board/loaded"
+      },
+      "observation": "两图可见区域一致。顶部均为“交付记录”标题，下方左侧为宽幅待复核订单卡片，右侧为订单操作卡片，蓝色“查看明细”按钮位置一致。卡片尺寸、间距、文字层级及背景颜色均与批准设计相符，设计还原度通过。页面结构清晰，核心操作突出，未见遮挡、重叠或内容截断，设计质量通过。",
+      "pair": "83189b8b89acdce03eae81fa8051fa6700512875117087904723f5a2e575e278",
+      "quality": "PASS",
+      "receipt": {
+        "actual": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+        "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+      },
+      "round_number": 2,
+      "verdict": "PASS"
+    }
+  ],
+  "verdict": "PASS"
+}

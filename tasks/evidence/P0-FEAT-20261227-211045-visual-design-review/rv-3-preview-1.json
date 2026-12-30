@@ -1,0 +1,10 @@
+{
+  "baseline_sha": "4d81c1fcf46f8e8e2bb8356b9b455d6b34be0d58",
+  "candidate_sha": "b6d8883f4e2ddb49e571d12cd8b1f7f68600398d",
+  "images_public": false,
+  "mode": "required",
+  "read_receipts": [],
+  "round_number": 1,
+  "schema_version": 1,
+  "verdict": "INCONCLUSIVE"
+}

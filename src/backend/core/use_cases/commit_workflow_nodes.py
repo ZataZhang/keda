@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import subprocess
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from types import ModuleType
 
@@ -21,9 +21,9 @@ from backend.core.shared.models.agent_runner import (
     CommandResult,
     FailureType,
 )
-from backend.core.shared.models.commit_recovery import CommitRecoveryPolicy
+from backend.core.use_cases.commit_recovery_invocation import invoke_commit_recovery
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
-from backend.core.use_cases.agent_invocation_tracing import PHASE_FIX, PHASE_IMPLEMENTATION
+from backend.core.use_cases.agent_invocation_tracing import PHASE_IMPLEMENTATION
 from backend.core.use_cases.agent_runner_attempt_recording import (
     _AttemptRecordContext,
     observe_prd_progress,
@@ -38,13 +38,12 @@ from backend.core.use_cases.agent_runner_failure import (
 )
 from backend.core.use_cases.agent_runner_feedback import (
     VerificationFailedError,
+    failed_verification_results,
     format_prd_delivery_detail,
     format_prompt_result,
-    failed_verification_results,
 )
 from backend.core.use_cases.agent_runner_prd_claim import PrdClaim
 from backend.core.use_cases.agent_runner_progress_report import ProgressReport
-from backend.core.use_cases.agent_runner_recovery_context import recovery_context, recovery_task
 from backend.core.use_cases.agent_runner_session_store import AgentSessionScope
 from backend.core.use_cases.agent_runner_structured_evidence import ValidationEvidenceError
 from backend.core.use_cases.agent_runner_validation import (
@@ -56,6 +55,8 @@ from backend.core.use_cases.agent_runner_validation import (
 from backend.core.use_cases.agent_runner_verdict import VerifierRedVerdictError
 from backend.core.use_cases.delivery_node_record import CommitInputs, record_delivery_outputs
 from backend.core.use_cases.invocation_node import runner_step
+from backend.core.use_cases.prd_repair import PrdRepair
+from backend.core.use_cases.repair_decision import RepairPolicy
 from backend.core.use_cases.run_agent_once import (
     AgentUnavailableError,
     AttemptPhaseTimer,
@@ -74,8 +75,8 @@ from backend.core.use_cases.workflow_bound_steps import (
     serialize_verdict_outputs,
 )
 from backend.core.use_cases.workflow_commit_baseline import (
-    _CommitLoopState,
     _commit_prd_context,
+    _CommitLoopState,
     _has_only_non_code_changes,
     _log_skipped_verifier_stage,
 )
@@ -90,6 +91,7 @@ class CommitWorkflowNodes:
 
     def __init__(self, request: AgentExecutionRequest, ops: ModuleType) -> None:
         """初始化提交阶段节点上下文、状态容器与恢复起点。"""
+        self.pending_repair: PrdRepair | None = None
         self._prompt_failure: str | None = None
         self.request = request
         self.ops = ops
@@ -187,7 +189,15 @@ class CommitWorkflowNodes:
         """构造调用前节点输入快照。"""
         retry_outputs = read_latest_retry_outputs() if node_id == "implement" else {}
         failure_type = str(retry_outputs.get("failure_type") or self.state.recovery_failure_type)
-        return self.snapshot.for_node(node_id, self.state.attempt_index, failure_type)
+        inputs = self.snapshot.for_node(node_id, self.state.attempt_index, failure_type)
+        route = self.pending_repair
+        if node_id == "implement" and route and route.decision and route.selected:
+            inputs.update(
+                repair_action=route.decision.action,
+                repair_selected=asdict(route.selected),
+                repair_remaining=route.remaining - 1,
+            )
+        return inputs
 
     def implement(
         self, *, recovery_instructions: str, recovery_policy: dict[str, object]
@@ -256,76 +266,9 @@ class CommitWorkflowNodes:
                             pending_handoffs_section=pending_handoffs_section,
                         )
             else:
-                retry_outputs = read_latest_retry_outputs()
-                has_current_evidence = self._prompt_failure is not None
-                failure_summary = self._prompt_failure or str(
-                    retry_outputs.get("recovery_failure_summary")
-                    or self.state.recovery_failure_summary
+                invoke_commit_recovery(
+                    self, recovery_policy, recovery_instructions, resume_session_id
                 )
-                focus, failure_summary = recovery_task(req, retry_outputs, failure_summary)
-                self._prompt_failure = None
-                failure_type = str(
-                    retry_outputs.get("failure_type") or self.state.recovery_failure_type
-                )
-                # 同一次停滞只换一次会话，不提前耗尽可能在后续成功的恢复预算。
-                policy = CommitRecoveryPolicy.model_validate(recovery_policy)
-                if retry_outputs.get("prd_failure_streak") == policy.fresh_session_after:
-                    resume_session_id = None
-                    failure_summary = policy.stalled + "\n" + failure_summary
-                    ops._logger.info(
-                        "Issue #%d repeated PRD failure; starting a fresh session.",
-                        req.issue.number,
-                    )
-                long_term_store, skill_store = ops._resolve_memory_stores(
-                    req.worktree_path, req.config.memory
-                )
-                recovery_prompt = ops.build_recovery_prompt(
-                    req.issue,
-                    req.worktree_path,
-                    recovery_attempt=self.state.attempt_index,
-                    max_recovery_attempts=self.max_recovery_attempts,
-                    failure_summary=failure_summary,
-                    recovery_focus=focus,
-                    recovery_policy=policy,
-                    memory_config=req.config.memory,
-                    failure_type=failure_type,
-                    long_term_store=long_term_store,
-                    skill_store=skill_store,
-                    evidence_dir=resolve_issue_evidence_relpath(req.config, req.issue),
-                )
-                recovery_timeout = (
-                    req.config.runner.recovery_timeout_seconds or req.config.runner.timeout_seconds
-                )
-                with runner_step("fix"), self.state.attempt_phases.measure("agent"):
-                    self.state.agent_command_result = ops.run_agent_with_prompt_resilient(
-                        req.selected_agent,
-                        "\n\n".join(
-                            (
-                                recovery_prompt,
-                                recovery_context(
-                                    req,
-                                    self.state.attempt_results,
-                                    include_error_history=not has_current_evidence,
-                                ),
-                                recovery_instructions,
-                            )
-                        ),
-                        req.worktree_path,
-                        req.process_runner,
-                        config=req.config,
-                        issue=req.issue,
-                        transient_retry_attempts=req.config.runner.transient_retry_attempts,
-                        transient_retry_delay_seconds=(
-                            req.config.runner.transient_retry_delay_seconds
-                        ),
-                        timeout_seconds=recovery_timeout,
-                        inactivity_timeout_seconds=req.config.runner.inactivity_timeout_seconds,
-                        model_selection=self.model_selection,
-                        resume_session_id=resume_session_id,
-                        invocation_phase=PHASE_FIX,
-                        session_phase=PHASE_IMPLEMENTATION,
-                        invocation_attempt=self.state.attempt_index + 1,
-                    )
             if self.state.agent_command_result is not None:
                 record_delivery_outputs(exit_code=self.state.agent_command_result.return_code)
         except (ClaimLeaseLost, AgentUnavailableError):
@@ -512,11 +455,22 @@ class CommitWorkflowNodes:
             return "retry"
         return "passed"
 
-    def prd(self, *, implementation_instructions: str) -> str | AgentCommitResult:
+    def prd(
+        self, *, implementation_instructions: str, repair_decision: dict[str, object] | None = None
+    ) -> str | AgentCommitResult:
         """节点 ``prd``：检查 PRD 交付并将 ``delivery_gates_revalidated`` 落盘。"""
         req = self.request
         ops = self.ops
         self.state.delivery_gates_revalidated = False
+        route = (
+            PrdRepair(
+                req,
+                RepairPolicy.model_validate(repair_decision),
+                self.max_recovery_attempts - self.state.attempt_index,
+            )
+            if repair_decision
+            else None
+        )
         try:
             with self.state.attempt_phases.measure("prd_delivery"):
                 ops.ensure_prd_delivery_ready(
@@ -524,7 +478,9 @@ class CommitWorkflowNodes:
                     req.worktree_path,
                     req.process_runner,
                     prd_baseline_content=self.prd_baseline_content,
-                    claim=PrdClaim(req, req.recovery_prd_source, implementation_instructions),
+                    claim=PrdClaim(
+                        req, req.recovery_prd_source, implementation_instructions, route
+                    ),
                 )
         except PrdDeliveryError as exc:
             closeout_result = ops._attempt_delivery_closeout(
@@ -549,11 +505,15 @@ class CommitWorkflowNodes:
                     raise MaxRetriesExceededError(self.state.attempt_results) from exc
                 assert_active_runner_claim_owned()
                 streak = observe_prd_progress(
-                    self.state.attempt_record_context, self.state.prd_history, exc
+                    self.state.attempt_record_context,
+                    self.state.prd_history,
+                    exc,
+                    decided=bool(route and route.decision),
                 )
                 record_delivery_outputs(
                     recovery_focus=exc.recovery_focus, prd_failure_streak=streak
                 )
+                self.pending_repair = route if route and route.selected else None
                 summary = ops._render_prd_recovery_note(req, exc, closeout_result)
                 self._record_retry_handoff(failure_type.value, summary)
                 ops._logger.warning(

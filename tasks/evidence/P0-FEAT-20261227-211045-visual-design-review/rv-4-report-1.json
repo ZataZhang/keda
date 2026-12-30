@@ -1,0 +1,52 @@
+{
+  "baseline_sha": "45a85a52b3ebd9fbffd8fd221e16f98d8cab04dc",
+  "candidate_sha": "c1003ff794ed183a64c70780bd3bcac8b1c337cf",
+  "context_digest": "b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+  "cost": null,
+  "images_public": true,
+  "manifest_blob": "7d60a4be789c1cec7207ae1d0e24aea756e8abbf",
+  "mode": "report",
+  "model": "gpt-6.3-astra",
+  "read_receipts": [
+    {
+      "actual": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+      "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+    }
+  ],
+  "round_number": 1,
+  "schema_version": 1,
+  "states": [
+    {
+      "blockers": [
+        {
+          "basis": "design",
+          "dimension": "fidelity",
+          "evidence": "相同截图尺寸下，批准稿两卡顶部均约为第136像素，操作卡左边缘约为第731像素。真实页面操作卡顶部约为第279像素，左边缘约为第63像素，与信息卡左边缘对齐。",
+          "expected": "信息卡居左，订单操作卡居右，两卡顶部对齐，保持双栏布局。",
+          "impact": "页面主结构及核心操作的相对位置发生明显变化，增加纵向空间占用，破坏批准稿的信息与操作并列关系。",
+          "location": "交付记录标题下方的信息卡与订单操作卡区域",
+          "observed": "信息卡和订单操作卡纵向堆叠，均占满内容区宽度，查看明细按钮随操作卡移至下方。",
+          "recheck": "在相同视口尺寸下重新截图，确认两卡左右并排且上下边缘对齐，查看明细按钮位于右侧操作卡内，内容无遮挡。",
+          "repair": "恢复当前视口下的双栏布局，左侧信息卡自适应剩余宽度，右侧操作卡宽约256像素，栏间距约24像素，两卡顶部及底部对齐。"
+        }
+      ],
+      "fidelity": "BLOCKER",
+      "key": {
+        "actual_digest": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+        "reference_digest": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+        "revision": "c1003ff794ed183a64c70780bd3bcac8b1c337cf:45a85a52b3ebd9fbffd8fd221e16f98d8cab04dc:7d60a4be789c1cec7207ae1d0e24aea756e8abbf:report:b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+        "state": "board/loaded"
+      },
+      "observation": "设计还原度存在明确违约。批准稿中“待复核”信息卡与“订单操作”卡左右并排，真实页面改为上下排列，两张卡片均占满内容区宽度，“查看明细”按钮从右上方移至左下方。设计质量方面，实际页面标题、订单信息和操作按钮均清晰可见，间距合理，未见重叠、裁切或遮挡，核心操作入口完整。",
+      "pair": "441980bee2f4a1e9ce1b1c6331d5a9714b6e0a7ec842c57637cbe7e4bccbf6fc",
+      "quality": "PASS",
+      "receipt": {
+        "actual": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+        "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+      },
+      "round_number": 1,
+      "verdict": "BLOCKER"
+    }
+  ],
+  "verdict": "BLOCKER"
+}

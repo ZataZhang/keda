@@ -33,6 +33,7 @@ from backend.core.use_cases.delivery_continuation import (
 )
 from backend.core.use_cases.delivery_node_record import capture_delivery_outputs
 from backend.core.use_cases.delivery_supervision import SUPERVISION_CAPABILITY, DeliverySupervision
+from backend.core.use_cases.repair_decision import RepairPolicy
 from backend.core.use_cases.workflow_agent_policy import agent_policy_parameters
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
@@ -343,6 +344,7 @@ class DeliveryTarget:
 
 # 兼容未写入停滞参数的旧冻结图，只在执行时补值，不回写快照。
 _LEGACY_NODE_DEFAULTS = {
+    ("commit-stages", "delivery.prd"): {"repair_decision": None},
     ("commit-stages", "delivery.check"): {
         "stalled_after": LEGACY_STALLED_AFTER,
         "no_progress_after": 2,
@@ -358,7 +360,8 @@ _STAGE_PARAMETERS = {
         "recovery_policy": TypeAdapter(CommitRecoveryPolicy),
     },
     ("commit-stages", "delivery.prd"): {
-        "implementation_instructions": TypeAdapter(NodeInstruction)
+        "implementation_instructions": TypeAdapter(NodeInstruction),
+        "repair_decision": TypeAdapter(RepairPolicy),
     },
     ("commit-stages", "delivery.check"): {
         "empty_prd_attempts": TypeAdapter(NonNegativeInt),
@@ -460,7 +463,11 @@ class BoundDeliverySteps:
             execute=execute,
             recorded_inputs=inputs,
             failure_outputs=outputs,
-            effective_agent_config=self.implementation_config
+            effective_agent_config=(
+                {**inputs["repair_selected"], "role": "fix"}
+                if "repair_selected" in inputs
+                else self.implementation_config
+            )
             if context.node.id == "implement"
             else None,
         )
