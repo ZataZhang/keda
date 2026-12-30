@@ -12,6 +12,7 @@ from backend.core.use_cases.agent_runner_merge_authorization import (
     issue_carries_prd_auto_merge_label,
 )
 from backend.core.use_cases.agent_runner_feedback import extract_prd_path
+from backend.core.use_cases.issue_workspace import issue_branch_candidates
 
 _logger = logging.getLogger(__name__)
 _DRAFT_READY_FAILURE_MARKER = "<!-- kc:merge-queue-draft-ready-failed"
@@ -26,6 +27,21 @@ class PullRequestReadinessRequest:
     pr_number: int
     pr_branch: str
     comments: list[str]
+
+
+def is_local_stack_upstream_merged(
+    github_client: IGitHubClient, issue_number: int, *, require_success: bool = False
+) -> bool:
+    """核对同仓上游的实际合入；只推送开放 PR 不满足合并顺序。"""
+    upstream_issue = github_client.get_issue(issue_number)
+    if upstream_issue.number != issue_number:
+        raise ValueError("Local stack upstream Issue identity does not match.")
+    return any(
+        github_client.find_merged_pr_by_head(
+            branch, **({"require_success": True} if require_success else {})
+        )
+        for branch in issue_branch_candidates(upstream_issue)
+    )
 
 
 def merge_authorization_skip_action(

@@ -42,6 +42,7 @@ from backend.api.cli_parsed_commands.backlog import (
 )
 from backend.api.cli_parsed_commands.browser import run_browser_command
 from backend.api.cli_parsed_commands.config_migrate import run_config_migrate_command
+from backend.api.cli_parsed_commands.coordinated_merge import run_coordinated_merge_plan
 from backend.api.cli_parsed_commands.container import (
     run_container_auth_import_command,
     run_container_down_command,
@@ -133,6 +134,7 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "issue list": run_issue_list_command,
     "run": run_run_command,
     "pr aggregate": run_aggregate_pr_command,
+    "pr coordinate plan": run_coordinated_merge_plan,
     "daemon": run_daemon_command,
     "recover": run_recover_command,
     "blocked-continue": run_blocked_continue_command,

@@ -415,6 +415,7 @@ _ALLOWED_FLAGS: dict[tuple[str, ...], set[str]] = {
         "--json",
     },
     ("pr", "aggregate"): {"--issue", "--dry-run"},
+    ("pr", "coordinate", "plan"): {"--file", "--json", "--output"},
     ("daemon", "run"): {
         "--autopilot",
         "--no-autopilot",

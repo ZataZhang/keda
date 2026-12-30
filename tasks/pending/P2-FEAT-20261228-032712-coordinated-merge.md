@@ -2,7 +2,7 @@
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/802
 
-> ⛔ **交付前置**：等待 P1-FEAT-20261228-032712-dependency-readiness-probes 和 P1-FEAT-20261228-032712-cross-repository-stack 合入主线，需要复用可用性判断及候选版本失效规则。以 §8 Delivery Dependencies 为准。
+> ✅ **交付前置**：P1-FEAT-20261228-032712-dependency-readiness-probes 和 P1-FEAT-20261228-032712-cross-repository-stack 均已合入主线并包含在本工作树基线中。以 §8 Delivery Dependencies 为准。
 
 > ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
 
@@ -142,6 +142,8 @@
 - 监督及单仓队列 → 检查受控成员状态，禁止重复推进。旧记录缺计划时保持单仓语义。
 - No frontend impact。首版使用 CLI 文本、JSON 和脱敏审计报告，不新增 Console 控制项。
 - 更新 docs/guides/agent-runner.md、相关 CLI 帮助、随包 kedacode-operator 和测试。遵循 API → core → engines → infrastructure 边界，核心判断不直接访问网络或操作凭据。沿用 macOS 与 Windows 支持范围。
+
+实施进度：已增加 `kc pr coordinate plan` 和 GitHub 只读元数据端口。该入口目前明确报告不可执行；令牌有效权限、完整审查与保护、本地验证、禁改扫描、成员预留、审批、执行及恢复仍待实现。不能把预览摘要当作批准记录。现有本机 daemon 锁及恢复账本不能证明跨机器成员互斥，继续实现前需为所有可写入口设计共享且可恢复的协调权，并在旧客户端或控制权不可核实时阻塞。
 
 ### 7.3 Executor Drift Guard
 
@@ -336,6 +338,14 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Requirements and risks: 待核 §10、风险、决策及功能一览。
 
 ## Change Log
+
+### 依赖基线与只读预览进度
+- Type: implementation
+- Before: 两项前置尚待核实，协调计划没有 CLI 入口。
+- After: 两项前置已合入 main；增加不授权执行的只读预览，并明确列出未完成门禁。
+- Reason: 接续 #802 的已授权实施，同时避免把不完整检查视为合并资格。
+- Impact: 验收标准不变；审批、协调执行与全部 rv 场景仍未完成。
+- Review: 保留 §1、§2 和最终人工验收的原有待确认框。
 
 ### 首次起草
 - Type: scope

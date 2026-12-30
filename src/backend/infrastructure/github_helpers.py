@@ -54,6 +54,13 @@ _RETRYABLE_GH_ERROR_PATTERNS = (
     # 只匹配这个具体 HTML 页面签名，不匹配普通结构化 400（如校验失败），避免
     # 掩盖真正的请求错误。
     re.compile(r"non-200 OK status code:\s*400.*Whoa there!", re.IGNORECASE | re.DOTALL),
+    # 只读协调预览保留故障分类但不回显可能包含私有身份的远端错误。
+    re.compile(r"GitHub API temporary read failure", re.IGNORECASE),
+)
+
+_GITHUB_AUTH_REJECTION_PATTERN = re.compile(
+    r"(?:http\s+(401|403)\b|non-200 OK status code:\s*(401|403)\b)",
+    re.IGNORECASE,
 )
 
 _GITHUB_API_RATE_LIMIT_PATTERN = re.compile(

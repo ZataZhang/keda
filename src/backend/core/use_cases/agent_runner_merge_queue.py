@@ -30,7 +30,6 @@ from backend.core.use_cases.agent_runner_lifecycle import (
     record_lifecycle_event,
     record_lifecycle_terminal,
 )
-from backend.core.use_cases.issue_workspace import issue_branch_candidates
 
 import logging
 import os
@@ -63,6 +62,7 @@ from backend.core.use_cases.agent_runner_issue_control import (
 from backend.core.use_cases.agent_runner_merge_queue_readiness import (
     PullRequestReadinessRequest,
     ensure_pull_request_ready,
+    is_local_stack_upstream_merged,
     merge_authorization_skip_action,
 )
 from backend.core.use_cases.agent_runner_events import (
@@ -437,10 +437,8 @@ def _process_one(
     if declaration is not None and declaration.sequence == "stack" and declaration.issue_numbers:
         upstream_branch = f"issue-{declaration.issue_numbers[0]}"
         try:
-            upstream_issue = github_client.get_issue(declaration.issue_numbers[0])
-            upstream_merged = any(
-                github_client.find_merged_pr_by_head(branch)
-                for branch in issue_branch_candidates(upstream_issue)
+            upstream_merged = is_local_stack_upstream_merged(
+                github_client, declaration.issue_numbers[0]
             )
         except Exception as exc:  # noqa: BLE001 - treat unknown as not merged (skip).
             _logger.warning("Merge queue could not check upstream '%s': %s", upstream_branch, exc)

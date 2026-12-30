@@ -35,3 +35,16 @@ def add_pr_commands(subparsers: argparse._SubParsersAction) -> None:
         help="Resolve and show the source batch without creating branches or PRs.",
     )
     add_common_options(aggregate_parser)
+    coordinate_parser = pr_subparsers.add_parser(
+        "coordinate", help="Inspect cross-repository plans."
+    )
+    coordinate_subparsers = coordinate_parser.add_subparsers(
+        dest="coordinate_command", required=True
+    )
+    plan_parser = coordinate_subparsers.add_parser(
+        "plan", help="Preview an ordered plan without writes."
+    )
+    plan_parser.set_defaults(command="pr coordinate plan")
+    plan_parser.add_argument("--file", dest="plan_file", required=True)
+    plan_parser.add_argument("--output", choices=("table", "json"), default="table")
+    plan_parser.add_argument("--json", dest="as_json", action="store_true")

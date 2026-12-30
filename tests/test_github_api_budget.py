@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -20,6 +21,8 @@ from backend.core.use_cases.agent_daemon_pacing import (
 )
 from backend.engines.agent_runner.persistence.github_api_budget_json import JsonGitHubApiBudget
 from backend.infrastructure.github_client import GitHubCliClient, _gh_operation_label
+from backend.infrastructure.coordinated_merge_read_runner import CoordinatedMergeReadRunner
+from backend.infrastructure.github_quota import authenticated_core
 from tests.conftest import FakeGitHubClient, FakeProcessRunner
 
 _NOW = datetime(2026, 10, 15, 14, 0, 0, tzinfo=timezone.utc)
@@ -146,6 +149,21 @@ def test_corrupt_ledger_never_blocks_calls(tmp_path: Path) -> None:
             ["gh", "api", "-X", "POST", "repos/o/r/issues/12/labels", "-F", "x=y"],
             "api POST issues/N/labels",
         ),
+        (["gh", "api", "repos/acme/private-project"], "api GET repository"),
+        (
+            ["gh", "api", "repos/acme/private-project/collaborators/alice/permission"],
+            "api GET collaborators/USER/permission",
+        ),
+        (
+            ["gh", "api", "repos/acme/private-project/commits/abc123def/check-runs"],
+            "api GET commits/COMMIT/check-runs",
+        ),
+        (
+            ["gh", "api", "repos/acme/private-project/compare/private-branch...abc123def"],
+            "api GET compare/REFS",
+        ),
+        (["gh", "api", "repos/acme/private-project/unknown/private-secret"], "api GET other"),
+        (["gh", "api", "-XPATCH", "repos/o/r/issues/7"], "api PATCH issues/N"),
         (["git", "status"], "other"),
     ],
 )
@@ -210,6 +228,47 @@ def test_client_counts_calls_and_skips_gh_when_paused(tmp_path: Path) -> None:
     with pytest.raises(GitHubApiRateLimitError):
         client._run_with_retry(["gh", "issue", "view", "5"], cwd=tmp_path)
     assert len(runner.commands) == commands_before  # 暂停期内一个真实请求都没发
+
+
+def test_client_usage_file_does_not_expose_private_request_values(tmp_path: Path) -> None:
+    """真实额度账本落盘时不保存仓库、评论作者、分支和提交。"""
+    budget = _budget(tmp_path, flush_every_calls=1)
+    runner = _GhRunner()
+    client = GitHubCliClient(tmp_path, runner, api_budget=budget)  # type: ignore[arg-type]
+    for endpoint in (
+        "repos/acme/private-project",
+        "repos/acme/private-project/collaborators/alice/permission",
+        "repos/acme/private-project/commits/abc123def/check-runs",
+        "repos/acme/private-project/compare/private-branch...abc123def",
+        "repos/acme/private-project/unknown/synthetic-private-value",
+    ):
+        client._run_with_retry(["gh", "api", "-X", "GET", endpoint], cwd=tmp_path)
+    persisted = subprocess.check_output(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib,sys; print(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))",
+            str(budget.state_path),
+        ],
+        text=True,
+    )
+    assert not any(
+        secret in persisted
+        for secret in (
+            "acme",
+            "private-project",
+            "alice",
+            "private-branch",
+            "abc123def",
+            "synthetic-private-value",
+        )
+    )
+    usage = next(iter(json.loads(persisted)["usage"].values()))
+    assert usage["rest:api GET repository"] == 1
+    assert usage["rest:api GET collaborators/USER/permission"] == 1
+    assert usage["rest:api GET commits/COMMIT/check-runs"] == 1
+    assert usage["rest:api GET compare/REFS"] == 1
+    assert usage["rest:api GET other"] == 1
 
 
 def test_lease_client_bypasses_pause_but_still_records_the_call(tmp_path: Path) -> None:
@@ -280,6 +339,39 @@ def test_probe_checks_actual_rest_headers(tmp_path, remaining, resource, expecte
     if expected == 0:
         with pytest.raises(GitHubApiRateLimitError):
             budget.ensure_available("rest")
+
+
+def test_preview_preserves_only_valid_quota_headers_on_limit_failure(tmp_path: Path) -> None:
+    """额度为零时受限读取仍保存共享暂停，但不返回私有响应正文。"""
+
+    class LimitedHeaderRunner(_GhRunner):
+        def run(self, command, **kwargs):
+            if "--silent" in command:
+                headers = (
+                    "HTTP/2.0 403 Forbidden\n"
+                    "x-ratelimit-resource: core\n"
+                    "x-ratelimit-remaining: 0\n"
+                    "x-ratelimit-limit: 5000\n"
+                    f"x-ratelimit-reset: {int(_NOW.timestamp()) + 600}\n"
+                    "private-project should never be exposed\n"
+                )
+                return CommandResult(tuple(command), 1, headers, "HTTP 403 private-project")
+            return super().run(command, **kwargs)
+
+    raw_runner = LimitedHeaderRunner()
+    safe_runner = CoordinatedMergeReadRunner(raw_runner)
+    expected = {"remaining": 0, "limit": 5000, "reset": int(_NOW.timestamp()) + 600}
+    assert authenticated_core(raw_runner, tmp_path, None) == expected
+    assert authenticated_core(safe_runner, tmp_path, None) == expected
+    result = safe_runner.run(
+        ["gh", "api", "--include", "--silent", "user"], cwd=tmp_path, check=False
+    )
+    assert "private-project" not in result.stdout + result.stderr
+    budget = _budget(tmp_path)
+    GitHubCliClient(tmp_path, safe_runner, api_budget=budget)._probe_budget_if_due()
+    assert budget.snapshot()["rest"]["remaining"] == 0
+    with pytest.raises(GitHubApiRateLimitError):
+        budget.ensure_available("rest")
 
 
 @pytest.mark.parametrize("status,second_ok", [(403, True), (403, False), (401, False)])

@@ -768,6 +768,29 @@ class IGitHubClient(ABC):
         """
         raise NotImplementedError
 
+    def get_coordinated_merge_metadata(self, pr_number: int) -> dict:
+        """读取协调合并预览所需的仓库权限和 PR 原始状态。
+
+        Args:
+            pr_number: 仓库内 PR 编号。
+
+        Returns:
+            当前仓库和 PR 的只读元数据。
+
+        Raises:
+            NotImplementedError: 托管平台尚不支持该读取。
+            RuntimeError: 无法确认远端返回的身份。
+        """
+        raise NotImplementedError
+
+    def get_declared_github_repository(self) -> str | None:
+        """返回仓库本地配置中显式声明的 GitHub 身份，不从 Git remote 猜测。"""
+        raise NotImplementedError
+
+    def bind_coordinated_repository(self, repository_slug: str) -> None:
+        """将协调预览客户端绑定到已核对的登记身份。"""
+        raise NotImplementedError
+
     @abstractmethod
     def list_issue_comments(self, issue_number: int, *, require_success: bool = False) -> list[str]:
         """返回某个 Issue 的原始评论正文列表。

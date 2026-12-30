@@ -8,11 +8,31 @@ import typer
 
 from backend.api.cli_typer_app import (
     ConfigOption,
+    JsonOutputOption,
+    OutputFormat,
+    OutputOption,
     RepoIdOption,
     RepoOption,
     _run_typer_repository_command,
+    _run_typer_command,
+    _enum_value,
     pr_app,
 )
+
+coordinate_app = typer.Typer(help="Inspect a cross-repository merge plan.", no_args_is_help=True)
+pr_app.add_typer(coordinate_app, name="coordinate")
+
+
+@coordinate_app.command("plan")
+def coordinated_merge_plan_command(
+    plan_file: Annotated[str, typer.Option("--file", help="Local ordered JSON plan.")],
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """只读检查有序跨仓计划；不执行合并。"""
+    return _run_typer_command(
+        "pr coordinate plan", plan_file=plan_file, output=_enum_value(output), as_json=as_json
+    )
 
 
 @pr_app.command("aggregate")

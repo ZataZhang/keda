@@ -12,4 +12,10 @@
 - rv-2: real CLI sequential execution with second-step failure and remote-success/response-loss; a fresh process must reconcile the first two steps and never invoke step three until explicit resume.
 - rv-3: race the real daemon CLI and a second coordinator against a reserved member, then cancel; confirm one writer, preserved merged history, and continued processing of an unrelated ordinary task.
 
-No feature implementation or realistic validation has run yet. These items remain open.
+## 2026-12-31 continuation
+
+`53e71672` has `87d6dce349bdc6bbc106bb810efdc2fb42a6e005` as its first parent; the published PRD was brought onto that post-dependency baseline. GitHub read-only queries confirmed both dependency PRs are merged into `main`. The interpretation and decision checkboxes remain user-owned.
+
+The current implementation only exposes a read-only plan. A development smoke test invokes the actual worktree CLI against three local bare Git remotes and a state-driven `gh` protocol fixture; it checks missing/restored repository role, changed candidate head, remote refs, trusted comments, host pinning and request methods. A cross-repository dependency is reported as unknown without invoking the final-source fetch path, and a real reference hook serves as a negative control. This is not the rv-1 acceptance: it does not approve or execute a plan. Scripts and raw output remain local under this evidence directory. The rv-1/rv-2/rv-3 scenarios above and independent verification remain required.
+
+The executing environment initially imported a different maintenance checkout through `PYTHONPATH`; use `PYTHONPATH=src` from the worktree for CLI and test commands, and confirm the imported module path before relying on results.

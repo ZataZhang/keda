@@ -890,7 +890,7 @@ def evaluate_dependencies(
                         pushed = True
                         break
             except Exception as exc:  # noqa: BLE001
-                _logger.warning("Failed to query branch '%s': %s", branch, exc)
+                _logger.warning("Failed to query dependency branch (%s).", type(exc).__name__)
                 pushed = False
             if not pushed:
                 blockers.append(
@@ -906,7 +906,7 @@ def evaluate_dependencies(
                 try:
                     upstream = github_client.get_issue(issue_number)
                 except Exception as exc:  # noqa: BLE001
-                    _logger.warning("Failed to query Issue #%d: %s", issue_number, exc)
+                    _logger.warning("Failed to query dependency Issue (%s).", type(exc).__name__)
                 else:
                     if any(
                         label in upstream.labels
@@ -924,7 +924,7 @@ def evaluate_dependencies(
         try:
             upstream = github_client.get_issue(issue_number)
         except Exception as exc:  # noqa: BLE001
-            _logger.warning("Failed to query Issue #%d: %s", issue_number, exc)
+            _logger.warning("Failed to query dependency Issue (%s).", type(exc).__name__)
             blockers.append(
                 DependencyBlocker(
                     blocker_type="issue",

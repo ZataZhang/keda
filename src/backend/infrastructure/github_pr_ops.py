@@ -600,6 +600,50 @@ def get_pull_request_monitor_state(client: _ClientProtocol, pr_number: int) -> d
     }
 
 
+def get_coordinated_merge_metadata(client: _ClientProtocol, pr_number: int) -> dict:
+    """只读查询仓库权限、PR 目标及 GitHub 合并状态。"""
+    owner_repo = client._get_owner_repo()
+    repository = _request_rest_json(client, f"repos/{owner_repo}")
+    if (
+        not isinstance(repository, dict)
+        or not isinstance(repository.get("full_name"), str)
+        or repository["full_name"].casefold() != owner_repo.casefold()
+        or not isinstance(repository.get("node_id"), str)
+        or not repository["node_id"]
+    ):
+        raise RuntimeError("GitHub returned an unexpected repository identity.")
+    pull_request = _request_rest_json(client, f"repos/{owner_repo}/pulls/{pr_number}")
+    if not isinstance(pull_request, dict):
+        raise RuntimeError("GitHub returned incomplete coordinated merge metadata.")
+    base = pull_request.get("base")
+    head = pull_request.get("head")
+    if (
+        pull_request.get("number") != pr_number
+        or not isinstance(base, dict)
+        or not isinstance(head, dict)
+        or not isinstance(base.get("repo"), dict)
+    ):
+        raise RuntimeError("GitHub returned an invalid coordinated merge PR identity.")
+    return {
+        "repository": repository.get("full_name"),
+        "repository_node_id": repository.get("node_id"),
+        "permissions": repository.get("permissions"),
+        "allow_squash_merge": repository.get("allow_squash_merge"),
+        "base_repository_node_id": base["repo"].get("node_id"),
+        "base_branch": base.get("ref"),
+        "base_sha": base.get("sha"),
+        "head_sha": head.get("sha"),
+        "state": pull_request.get("state"),
+        "merged": pull_request.get("merged"),
+        "merge_sha": pull_request.get("merge_commit_sha"),
+        "mergeable": pull_request.get("mergeable"),
+        "mergeable_state": pull_request.get("mergeable_state"),
+        "draft": pull_request.get("draft"),
+        "auto_merge_present": "auto_merge" in pull_request,
+        "auto_merge": pull_request.get("auto_merge"),
+    }
+
+
 def get_pull_request_context_by_number(
     client: _ClientProtocol, pr_number: int, *, require_success: bool = False
 ) -> PullRequestContext | None:
