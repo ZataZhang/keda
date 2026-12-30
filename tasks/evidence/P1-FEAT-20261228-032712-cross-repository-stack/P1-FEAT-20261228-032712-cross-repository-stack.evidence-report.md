@@ -14,18 +14,18 @@
 
 | 要观察的结果（PRD §9.1 原文） | 证据与快速自查 | 实测关键值（已在复跑中交叉核对） |
 |---|---|---|
-| 每个消费者读到自己的候选，系统版本、另一任务和用户配置都不受影响。 | 打开 `rv-1.md` 或对照页第 1 项；`open "tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack/rv-1.md"`；快速自查：第 1 项，核对四种消费者实际路径与标识 | 任务 24 Python/npm/CLI/HTTP 服务标识全为 **A** 且路径位于任务 24 `run_dir`；任务 26 全为 **B** 且位于不同 `run_dir`，Agent 并发时间窗重叠为 True；全局 G venv 为 **G**、主检出旧 npm 包仍为 G；`.gitconfig` 与 `.npmrc` 字节未变；构建、服务和验证辅助子进程不含 `GH_TOKEN`。候选 Agent 本身仍继承 runner 环境，宿主文件/网络隔离未证明。 |
+| 每个消费者读到自己的候选，系统版本、另一任务和用户配置都不受影响。 | 打开 `rv-1.md` 或对照页第 1 项；`open "tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack/rv-1.md"`；快速自查：第 1 项，核对四种消费者实际路径与标识 | 任务 24 Python/npm/CLI/HTTP 服务标识全为 **A** 且路径位于任务 24 `run_dir`；任务 26 全为 **B** 且位于不同 `run_dir`，Agent 并发时间窗重叠为 True；全局 G venv 为 **G**、主检出旧 npm 包仍为 G；`.gitconfig` 与 `.npmrc` 字节未变；构建、服务和验证辅助子进程不含 `GH_TOKEN`。Agent 同样未继承临时 GH_TOKEN，且任务外文件与未获准连接均被拒绝。 |
 | 旧成绩失效，候选阶段无法合并；正式来源重验通过后才恢复交付资格。 | 打开 `rv-2.md` 或对照页第 2 项；`open "tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack/rv-2.md"`；快速自查：第 2 项，核对候选变更、正式版本与验证时间 | 候选 A 与 B 阶段新进程 `recheck_publication` 均拒绝、下游 PR 数 0、无推送分支；A→B 漂移后旧 A 报告产生 `status=frozen` 归档且旧服务停止；未重备直接提交在 `git add` 前被拦、未提交文件保留；行为改变的 M 首次正式验证 `final_failed`（实际读 M）且不交付；对齐后正式 M `final_verified`、`merge_sha` 与候选 B head 不同、`created_at` 更晚，随后推送分支并创建 Draft PR，新进程 recheck 放行。 |
 
 补充人读文件：[rv-1.md](rv-1.md)、[rv-2.md](rv-2.md)、[rv-3.md](rv-3.md)（原始 `.txt`/`.json` 与录屏留在本地证据目录，由 runner 证据机制发布；Markdown 随代码提交）。已核对无静态 `.png` 文件落在本证据目录（截图过程稿在 gitignored 的 `.agent-runner/` 下），因此无坏图链接。
 
 ## 1. 最终树与代码变更摘要
 
-- 代码基线 HEAD：`0eda873fba395ba23c43e6295389c86ad845023f`，本轮结果包括该提交上的未提交改动。
+- 代码基线 HEAD：`36f1c3ecdcd9476266d4e45e98c578863f5f4340`。后续仅更新验证记录、归档和回环测试夹具。
 - 新增领域与策略：`src/backend/core/shared/models/cross_repo_candidate.py`、`core/use_cases/cross_repo_candidate_policy.py`、`cross_repo_candidate_store.py`。
 - 构建与生命周期编排：`cross_repo_candidate_build.py`、`cross_repo_candidate_git.py`、`cross_repo_candidate_prepare.py`、`cross_repo_candidate_gates.py`，门面 `cross_repo_candidate_runtime.py`。
 - 基础设施适配：`candidate_sandbox.py`（macOS 文件、凭据与网络隔离）、`src/backend/infrastructure/candidate_service.py`（回环动态端口、监听归属与 pid/pgid/create_time/argv 核对后停止）、`github_delivery.py` GraphQL 字段扩展。
-- 门禁与入口接线：`agent_runner_dependencies.py`（跨仓 Stack 开发门禁、单候选形状、本地其他依赖照常关闭检查）、`delivery_dependency_edit.py`、`create_issue_from_prd.py`（放开受控单候选跨仓 stack 创建）、`upstream_delivery.py`（`read_upstream_candidate`、`candidate_graph_is_acyclic`、`recheck_publication` 正式来源门禁）、`agent_runner_worktree_create.py`（跨仓 Stack 不 fork 上游分支、不链接主检出 `node_modules`，调用候选准备）、`agent_runner_git.py`（验证强制使用候选/正式环境及白名单无凭据环境）、`agent_runner_commit.py`（staging 前核对、禁直发跳过验证、提交后绑定 HEAD/tree）、`run_agent_once.py`（Agent 子进程环境覆盖）、`agent_runner_publish.py`（`push_changes`/`create_draft_pr` 底层出口统一门禁）、`agent_runner_publication.py`、`agent_runner_issue_handlers.py`、`agent_runner_merge_queue.py`（rebase 前复核与 rebase 后刷新绑定）、`agent_runner_orchestration_queue_pass.py` 与 `agent_runner_orchestration_runtime.py`（候选暂停归 `agent/waiting`、定向失败任务恢复重核依赖并收敛、执行中依赖失效转 waiting）、`commit_workflow_nodes.py` 与 `agent_review.py`（候选暂停透传不触发 Fix Agent 误循环）。
+- 门禁与入口接线：`agent_runner_dependencies.py`（跨仓 Stack 开发门禁、单候选形状、本地其他依赖照常关闭检查）、`delivery_dependency_edit.py`、`create_issue_from_prd.py`（放开受控单候选跨仓 stack 创建）、`upstream_delivery.py`（`read_upstream_candidate`、`candidate_graph_is_acyclic`、`recheck_publication` 正式来源门禁）、`agent_runner_worktree_create.py`（跨仓 Stack 不 fork 上游分支、不链接主检出 `node_modules`，调用候选准备）、`agent_runner_git.py`（验证强制使用候选/正式环境及白名单无凭据环境）、`agent_runner_commit.py`（staging 前核对、禁直发跳过验证、提交后绑定 HEAD/tree）、`run_agent_once.py`（普通与结构化输出协议均应用隔离）、`agent_runner_publish.py`（`push_changes`/`create_draft_pr` 底层出口统一门禁）、`agent_runner_publication.py`、`agent_runner_issue_handlers.py`、`agent_runner_merge_queue.py`（rebase 前复核与 rebase 后刷新绑定）、`agent_runner_orchestration_queue_pass.py` 与 `agent_runner_orchestration_runtime.py`（候选暂停归 `agent/waiting`、定向失败任务恢复重核依赖并收敛、执行中依赖失效转 waiting）、`commit_workflow_nodes.py` 与 `agent_review.py`（候选暂停透传不触发 Fix Agent 误循环）。
 - 新增测试：`tests/test_cross_repo_candidate.py`（含真实离线 wheel/npm/回环服务/CLI 构建与消费、负控不回落 G、漂移提交门、租约篡改与同名无关进程、正式 squash M 行为变化负控、最终 diff 锁文件/候选路径负控）。
 - 文档与 skill：`docs/guides/agent-runner.md`（新增「跨仓候选试用」小节、配置、四类契约、停用与隐私/平台边界，修正旧「跨仓不能 stack」描述）、`docs/guides/cross-repository-development.md`、`--sequence` CLI 帮助、随包 `kedacode-operator/references/create-issue.md`。
 
@@ -61,10 +61,10 @@
 
 ## 4. 测试与构建回执
 
-- `just test` 本轮 115 项通过，严格文档构建通过。
+- `just test` 在 #877、就绪门禁修复、#749 和托管机解释器修复后分别通过 314、136、166 和 96 项，严格文档构建通过。
 - 本次在 macOS 上执行普通执行器、流式协议、Agent 调用、候选生命周期、服务身份与沙箱专项回归，8 个文件共 326 项通过。
 - 真实入口由 `kc evidence check` 复跑，分别见 rv-1、rv-2 和 rv-3。历史增量测试结果不作为本轮结论。
-- 独立复核仍待 runner 在最终提交执行，未代勾人审项。
+- 独立复核第二轮通过，专项测试 199 项通过。未代勾人审项。
 
 ## 5. Checks 核对记录（按共享 Checks 索引格式）
 

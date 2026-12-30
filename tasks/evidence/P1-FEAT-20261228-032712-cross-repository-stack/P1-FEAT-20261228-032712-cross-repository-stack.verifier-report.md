@@ -1,9 +1,10 @@
 # Independent Verifier Report · P1-FEAT-20261228-032712-cross-repository-stack
 
-- 当前结论：**PENDING_RUNNER_VERIFIER（尚未由 runner 独立 verifier 复核，不是 PASS）**。
-- 原因：执行侧按约定不自称独立复核通过。本文件由 executor 放置为非终态占位，runner 在提交后运行的独立 verifier 会覆盖本报告并给出真实 `PASS` / `REJECT` / `INCONCLUSIVE` 结论。
-- 给独立 verifier 的核对重点：
-  1. PRD §9 清单标签原文与认领 `original_work` 完全一致（§8 已恢复原标签），未代勾 Human-Confirmed 或 runner 所属独立复核项。
-  2. `recheck_publication` 与 `push_changes`/`create_draft_pr` 对跨仓 stack 是否确实要求 `mode="final"`、`status="final_verified"`、`checks_passed=True`、`merge_sha` 匹配远端合入对象、HEAD/tree/干净树/base 最新指针一致；WIP checkpoint 推送旁路是否被封死。
-  3. `CandidateServiceManager.stop` 是否在 pid 被无关进程复用/租约篡改时拒绝发信号，候选构建与验证子进程是否使用白名单无凭据环境。
-  4. 在提交的干净 HEAD 上复跑 `kc evidence check --evidence tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack`、`just test`、`uv run mkdocs build --strict` 与 `tests/test_cross_repo_candidate.py`，确认 RV 证据与最终提交 tree 一致。
+Verdict: PASS
+
+- 独立复核对象为 `36f1c3ecdcd9476266d4e45e98c578863f5f4340`，此处记录独立复核者返回的结论，范围为代码与本机专项验证。
+- 第一轮 `ee0903e1` 为 BLOCKER。上游合入后缺验收或发布证据仍可能放行。等待 CI 期间，PR 头提交变化未绑定到最终合并操作。
+- 第二轮独立执行 9 个测试文件，199 项通过，耗时 51.64 秒。缺验收、发布、部署、自定义条件时均返回 `upstream_delivery_pending`。普通合入条件满足时仍放行。正式准备再次核对依赖。
+- 下游正式报告的 HEAD 与检查后的 PR 头提交比对。GitHub 请求通过 `--match-head-commit` 绑定复验提交。回归覆盖漂移及命令参数。
+- 合入 #749 后 macOS 沙箱、进程身份、同名无关进程保护及执行器专项均通过。另由执行侧复跑真实入口 3/3，见 rv-1 至 rv-3。
+- 限制为独立复核者未在托管机或真实 GitHub 上执行合并。远端 CI 和人工验收分别记录。

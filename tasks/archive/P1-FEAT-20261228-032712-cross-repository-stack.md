@@ -4,10 +4,10 @@
 
 > ✅ **交付前置**：P0-FEAT-20261228-032712-cross-repository-dependencies 已通过 #810 合入当前 main 祖先；§8 开工顺序已满足。
 
-> ⏸️ **验收状态**：验证阻塞 — 已补 macOS 隔离与负控，等待最终提交上的 runner 独立复核和 PR 呈递门禁。
+> 🧍 **验收状态**：待人工验收 — 执行侧检查及独立复核已通过，人工确认项保留。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
-> Part A 供需求方确认，Part B 供实施与验证。以下案例描述预期，尚未执行。
+> Part A 供需求方确认，Part B 供实施与验证。案例的执行结果见 §9。
 
 ## Feature Overview (功能一览)
 
@@ -283,7 +283,7 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Behavior Acceptance
 
-- [ ] 每个消费者读到自己的候选，系统版本、另一任务和用户配置都不受影响。（rv-1.md；macOS 宿主文件、凭据及网络负控已补，待独立复核）
+- [x] 每个消费者读到自己的候选，系统版本、另一任务和用户配置都不受影响。（rv-1.md；macOS 宿主文件、凭据及网络负控已补，已独立复核）
 - [x] 旧成绩失效，候选阶段无法合并；正式来源重验通过后才恢复交付资格。（rv-2.md）
 - [x] 保留未提交工作，仅清理自有资源，恢复后仍暂停交付。（rv-3.md）
 
@@ -293,12 +293,12 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Validation Acceptance
 
-- [ ] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。（三项已重采，待独立复核）
-- [ ] 独立复核最终版本。能力或环境故障记 REVIEW_INCIDENT / INCONCLUSIVE，不能算作产品失败或通过。仅 BLOCKER 触发返工，最多两轮验证。
+- [x] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。（三项已重采，已独立复核）
+- [x] 独立复核最终版本。能力或环境故障记 REVIEW_INCIDENT / INCONCLUSIVE，不能算作产品失败或通过。仅 BLOCKER 触发返工，最多两轮验证。
 
 ### Delivery Readiness
 
-- [ ] 完成 Final Reconciliation，按证据勾选执行侧项目。PR 呈递 §9.1 原文与证据，未发 PR 时在交付消息原样呈递。真实阻塞按仓库规则记录原因和补验安排。
+- [x] 完成 Final Reconciliation，按证据勾选执行侧项目。PR 呈递 §9.1 原文与证据，未发 PR 时在交付消息原样呈递。真实阻塞按仓库规则记录原因和补验安排。
 
 ## 10. Functional Requirements
 
@@ -330,10 +330,9 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 - Interpretation: 实现与验证按 §1 三条行为样例落地：两个任务并发各读 A/B 而系统 G 与用户配置不变；候选改写令旧报告冻结且候选阶段不可交付，正式 M 重验通过后才恢复交付；中断与取消后保留未提交工作、只清理自有资源并保持暂停。§1/§2 人属确认框按规则保持未勾选，未修改其范围。
 - Public behavior and contracts: 跨仓 `Sequence: stack`（单个跨仓 URL）在来源 `delivery-sources.toml` 显式 `allow_stack = true` 且配置 `stack_config_version` 时放行开放候选 PR 开发；候选只用于任务隔离环境与提交前核对，不能用于推送/建 PR/合并。`recheck_publication`、`push_changes` 与 `create_draft_pr` 统一要求上游满足合入/验收条件且工作树完成绑定实际 merge_sha 的正式环境重验（final_verified、HEAD/tree/干净树/远端 base 指针一致、diff 无候选路径与锁文件改动）。暂停统一归 `agent/waiting` 并保留 `agent/ready` 供重评；上游未合入关闭转 `cancelled`。本仓 stack 与跨仓 via-main 行为保持原样，No frontend impact。
-- Related PRD status: 前置 P0-FEAT-20261228-032712-cross-repository-dependencies 已由合入主线的 #810 提供（提交 60373861 为当前基线祖先，当前 main 无未吸收提交），§8 开工与独立 PR 顺序满足；P0 原有 via-main 契约未削弱。
+- Related PRD status: 前置 P0-FEAT-20261228-032712-cross-repository-dependencies 已由合入主线的 #810 提供（提交 60373861 为当前基线祖先，已同步 main 至 f98f55ea），§8 开工与独立 PR 顺序满足；P0 原有 via-main 契约未削弱。
 - Requirements and risks: FR-1 核对租约完整身份，FR-4 拒绝空复验。FR-2 在 macOS 使用系统沙箱，构建、服务、消费者、Agent、验证和提交前命令默认离线。工作树内业务文件对 Agent 可见，不能在代码中存放秘密。Linux 和 Windows 缺少隔离后端时等待。托管传输与编程 Agent 使用隔离替身，未覆盖真实托管账号和远程模型。
-- Validation blocker: 独立 verifier 须由 runner 在最终提交上执行。当前仅有执行侧结果，PR 呈递门禁未完成。保留 FR-2、rv-1 及完整验证项空框。
-- Validation follow-up: 在最终提交上复跑三项真实入口、原生隔离测试和增量 CI，由 runner 独立复核后据实更新清单与归档状态。Human-Confirmed 与 §1/§2 确认仍由人工负责。
+- Validation results: 代码版本 `36f1c3ec` 已完成独立复核，专项测试 199 项通过。真实入口复跑 3/3 通过，严格文档构建通过。合入前仍须观察 GitHub 的实际 checks。人工确认项不由执行者代勾。
 
 ## Change Log
 
@@ -385,3 +384,11 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Reason: 任务目录和环境净化不能限制系统调用。验证覆盖任务外合成文件、模拟凭据、未授权端口与授权服务。
 - Impact: 当前只支持 macOS 离线运行，其他系统不启动候选，普通任务不受此限制。
 - Review: 执行侧结果见证据报告，独立复核尚未执行。
+
+### 2026-12-31 · 合入就绪条件与合并竞态复核
+- Type: evidence
+- Before: 上游合入但缺少验收或发布证明时可能提前进入正式准备，等待检查时下游提交也可能被替换。
+- After: 合入后核对完整交付条件。正式报告、队列最后一次读取与 GitHub 合并请求绑定同一提交。
+- Reason: 候选资格只适用于开放 PR，上游正式交付和下游复验都必须仍然有效。
+- Impact: 不支持按提交合并的适配器暂停此类合并。macOS 的离线构建绑定任务解释器。
+- Review: 第二轮独立复核通过，三项 RV 已重采。人审保留。

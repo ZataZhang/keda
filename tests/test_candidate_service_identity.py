@@ -93,19 +93,30 @@ def test_venv_service_survives_manager_recreation(tmp_path: Path, interpreter: s
         check=True,
         timeout=30,
     )
-    command = (str(venv / "bin/python"), "-m", "http.server", "{port}", "--bind", "127.0.0.1")
+    # 身份测试仅依赖真实回环 HTTP，避免目录列表和宿主反向 DNS 影响就绪判定。
+    (tmp_path / "health").write_text("ready", encoding="utf-8")
+    server = tmp_path / "service.py"
+    server.write_text(
+        "import http.server, socketserver, sys\n"
+        "with socketserver.TCPServer(('127.0.0.1', int(sys.argv[1])), "
+        "http.server.SimpleHTTPRequestHandler) as server:\n"
+        "    server.serve_forever()\n",
+        encoding="utf-8",
+    )
+    command = (str(venv / "bin/python"), str(server), "{port}")
     request = service.CandidateServiceRequest(
         command,
         tmp_path,
         {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
-        "/",
-        30,
+        "/health",
+        10,
         tmp_path / "service.log",
     )
-    handle, _ = service.CandidateServiceManager().start(request)
+    handle, marker = service.CandidateServiceManager().start(request)
     handle = CandidateServiceHandle.from_dict(handle.to_dict())
     manager = service.CandidateServiceManager()
     try:
+        assert marker == "ready"
         assert manager.is_owned(handle)
         assert handle.argv == tuple(psutil.Process(handle.pid).cmdline())
         assert not manager.stop(replace(handle, process_started_at=0))
