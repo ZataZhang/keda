@@ -59,7 +59,7 @@ _DELIVERY_ISSUE_PREFIX_RE = re.compile(r"#?\d+(?=$|[\s,;，；()（）])")
 _DELIVERY_ISSUE_TOKEN_RE = re.compile(r"#?\d+")
 # 未绑定主机的 owner/repo#N 不能回退成本仓编号。
 _EXTERNAL_REF_RE = re.compile(r"://|(?i:\bgithub\.com/)|(?<![\w.-])[\w.-]+/[\w.-]+#\d+")
-_CONDITION_KEY_RE = re.compile(r"(?<!\S)condition\s*[:：=]", re.IGNORECASE)
+_CONDITION_KEY_RE = re.compile(r"(?<!\S)condition(?=$|[\s:：=])", re.IGNORECASE)
 _DELIVERY_ISSUE_URL_RE = re.compile(
     r"https?://github\.com/(?!\.{1,2}/)(?P<owner>[A-Za-z0-9_.-]+)/"
     r"(?!\.{1,2}/)(?P<repository>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*)(?=$|\s)",
@@ -434,7 +434,7 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
     stripped_dependency_value = _DELIVERY_CODE_SPAN_RE.sub(
         lambda span: (
             span[1]
-            if _EXTERNAL_REF_RE.search(span[1]) or _CONDITION_KEY_RE.match(span[1])
+            if _EXTERNAL_REF_RE.search(span[1]) or _CONDITION_KEY_RE.match(span[1].strip())
             else span[0]
         ),
         stripped_dependency_value,
@@ -561,9 +561,7 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
                     references.append(_parse_issue_reference(url_match, condition))
                 except ValueError:
                     has_unsupported_references = True
-            elif _EXTERNAL_REF_RE.search(token) or (
-                token.strip("`").lower() == "condition" or _CONDITION_KEY_RE.match(token.strip("`"))
-            ):
+            elif _EXTERNAL_REF_RE.search(token) or _CONDITION_KEY_RE.match(token.strip("`")):
                 has_unsupported_references = True
             else:
                 try:

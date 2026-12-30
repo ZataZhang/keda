@@ -1160,6 +1160,9 @@ def test_invalid_marker_cannot_release_queue(marker_body: str) -> None:
         "https://github.com/acme/alpha/issues/17 condition =accepted",
         "https://github.com/acme/alpha/issues/17 condition:accepted",
         "https://github.com/acme/alpha/issues/17 `condition = accepted`",
+        "https://github.com/acme/alpha/issues/17 condition accepted",
+        "https://github.com/acme/alpha/issues/17 `CONDITION`",
+        "https://github.com/acme/alpha/issues/17 condition=merged condition accepted",
     ],
 )
 def test_mixed_prd_cannot_drop_invalid_dependency(invalid_ref: str) -> None:
