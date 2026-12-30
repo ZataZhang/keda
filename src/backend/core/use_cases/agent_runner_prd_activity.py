@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from backend.core.shared.models.agent_runner import IssueSummary
+from backend.core.use_cases.delivery_node_record import record_delivery_outputs
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 
 _HEARTBEAT_SECONDS = 60
@@ -93,6 +94,7 @@ class PrdActivityLease:
             "claim", "--tool", f"kc/{self._agent}", "--branch", self._branch
         )
         if claim_result.returncode != 0:
+            record_delivery_outputs(framework_blocker="activity_lock")
             if identity := self._lock_identity():
                 _REFUSED_LOCKS[lock_path] = (identity, time.monotonic() + _REFUSAL_BACKOFF_SECONDS)
             detail = (claim_result.stderr or claim_result.stdout).strip()
@@ -102,6 +104,7 @@ class PrdActivityLease:
             )
         self._lock_started_at = self._read_lock_metadata().get("started_at", "")
         if not self._owns_lock():
+            record_delivery_outputs(framework_blocker="activity_lock")
             raise PrdActivityConflictError(
                 f"PRD activity lock ownership changed for Issue #{self._issue_number}"
             )

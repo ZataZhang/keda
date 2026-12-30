@@ -134,6 +134,9 @@ class PublishedMaterials:
         ):
             _logger.info("Issue #%s: resuming PRD progress from %s", issue.number, commit)
             return
+        from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
+        record_delivery_outputs(framework_blocker="published_materials")
         raise ValueError(
             f"Issue #{issue.number}: published materials differ from {commit}; review before execution."
         )
@@ -159,8 +162,6 @@ class PublishedMaterials:
             return False
         stem = pending_path.stem
         plan = Path("tasks/evidence") / stem / f"{stem}.verification-plan.md"
-        if not is_local_artifact(worktree / plan):
-            return False
 
         def git_output(*arguments: str) -> str:
             return runner.run(["git", "--literal-pathspecs", *arguments], cwd=worktree).stdout
@@ -170,6 +171,21 @@ class PublishedMaterials:
         if git_output("ls-tree", commit, "--", archive):
             return False
         companions = sorted(changed_paths - {name})
+        if (
+            len(companions) == 1
+            and changed_paths == set(companions)
+            and git_output("branch", "--show-current").strip() == branch
+            and git_output("rev-parse", "HEAD").strip() == commit
+            and git_output("ls-tree", commit, "--", companions[0]).startswith("100644 blob ")
+            and not git_output("diff", "--cached", "--name-only", "HEAD", "--", *companions)
+            and not git_output("diff", "--summary", "HEAD", "--", *companions)
+            and _navigation_additions(
+                worktree, companions[0], git_output("show", f"{commit}:{companions[0]}")
+            )
+        ):
+            return True
+        if not is_local_artifact(worktree / plan):
+            return False
         published_plan = git_output("ls-tree", commit, "--", plan.as_posix())
         if companions or published_plan:
             # 绑定和分支名都要核对。检查点只解释已提交的附件，不能顺带放行后续编辑。
@@ -262,3 +278,57 @@ class PublishedMaterials:
             {url.lower() for url in extract_prd_issue_urls(text)} == {issue.url.lower()}
             for text in (published, current)
         )
+
+
+def _navigation_additions(worktree: Path, path: str, original: str) -> bool:
+    """仅允许标准 MkDocs 导航追加指向本地文档的列表项，保留原配置与全部旧链接。"""
+    from difflib import SequenceMatcher
+
+    import yaml
+
+    source = worktree / path
+    if path not in ("mkdocs.yml", "mkdocs.yaml") or not is_local_artifact(source):
+        return False
+    current = source.read_text(encoding="utf-8")
+    before, after = original.splitlines(), current.splitlines()
+    if before == after:
+        return False
+    for op, _, _, start, end in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        if (
+            op != "insert"
+            or next(
+                (line for line in reversed(after[:start]) if line and not line[0].isspace()), ""
+            ).strip()
+            != "nav:"
+        ):
+            return False
+        for line in after[start:end]:
+            match = re.fullmatch(r" +- [^:#&*!{}\[\]<>|]+: ([\w./-]+\.md)", line)
+            if not match:
+                return False
+            target = Path(match[1])
+            if (
+                target.is_absolute()
+                or ".." in target.parts
+                or not is_local_artifact(worktree / "docs" / target)
+            ):
+                return False
+    try:
+        prior, updated = (yaml.load(text, Loader=yaml.BaseLoader) for text in (original, current))
+    except yaml.YAMLError:
+        return False
+    if (
+        not isinstance(prior, dict)
+        or not isinstance(updated, dict)
+        or prior.get("docs_dir", "docs") != "docs"
+    ):
+        return False
+    old_nav, new_nav = prior.pop("nav", None), updated.pop("nav", None)
+    return (
+        prior == updated
+        and isinstance(old_nav, list)
+        and isinstance(new_nav, list)
+        and old_nav != new_nav
+    )
