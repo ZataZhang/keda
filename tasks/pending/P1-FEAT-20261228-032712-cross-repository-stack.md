@@ -2,9 +2,10 @@
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/801
 
-> ⛔ **交付前置**：等待 P0-FEAT-20261228-032712-cross-repository-dependencies 合入主线，需要按仓库绑定上游 PR 和检查权限。以 §8 Delivery Dependencies 为准。
+> ✅ **交付前置**：P0-FEAT-20261228-032712-cross-repository-dependencies 已通过 #810 合入当前 main 祖先；§8 开工顺序已满足。
 
-> ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞 — 候选进程宿主文件/网络隔离未实现，rv-1 与完整真实验证项保持开放；runner 独立复核和 PR 呈递门禁也未决。
+> 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 > Part A 供需求方确认，Part B 供实施与验证。以下案例描述预期，尚未执行。
 
@@ -253,12 +254,14 @@ erDiagram
 2. 更新候选，观察旧验证失效。
 3. 查看合入后的新来源与业务重验，核对临时资源已释放。
 
-以下为实施后应交付的本地入口，当前尚未生成。
+以下为已交付的本地入口（验证层级与替身范围见 evidence-report，主演示录屏见下方播放器）。
 
 | 要观察的结果 | 打开证据 | 快速自查 |
 |---|---|---|
 | 每个消费者读到自己的候选，系统版本、另一任务和用户配置都不受影响。 | `open tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack/human-review-checklist.html` | 第 1 项，核对四种消费者实际路径与标识 |
 | 旧成绩失效，候选阶段无法合并；正式来源重验通过后才恢复交付资格。 | `open tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack/human-review-checklist.html` | 第 2 项，核对候选变更、正式版本与验证时间 |
+
+<video controls src="../evidence/P1-FEAT-20261228-032712-cross-repository-stack/demo-cross-repo-stack.mp4"></video>
 
 rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报告内嵌所有静态图，标注来源、验证层级及受限范围，前端逐状态并排呈现设计目标与真实结果。CLI 与后台结果提供可读的脱敏记录。
 
@@ -272,25 +275,25 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Architecture Acceptance
 
-- [ ] 对照 §7.2 的实际调用链和变更清单，核实复用边界、未改入口及兼容行为，附 evidence-report。
+- [x] 对照 §7.2 的实际调用链和变更清单，核实复用边界、未改入口及兼容行为，附 evidence-report。
 
 ### Dependency Acceptance
 
-- [ ] 按 §8 核对来源版本、开工条件与交付顺序，记录到 verification-plan。
+- [x] 按 §8 核对来源版本、开工条件与交付顺序，记录到 verification-plan。
 
 ### Behavior Acceptance
 
-- [ ] 每个消费者读到自己的候选，系统版本、另一任务和用户配置都不受影响。（rv-1.md）
-- [ ] 旧成绩失效，候选阶段无法合并；正式来源重验通过后才恢复交付资格。（rv-2.md）
-- [ ] 保留未提交工作，仅清理自有资源，恢复后仍暂停交付。（rv-3.md）
+- [ ] 每个消费者读到自己的候选，系统版本、另一任务和用户配置都不受影响。（rv-1.md；候选代码文件/网络隔离尚未实现）
+- [x] 旧成绩失效，候选阶段无法合并；正式来源重验通过后才恢复交付资格。（rv-2.md）
+- [x] 保留未提交工作，仅清理自有资源，恢复后仍暂停交付。（rv-3.md）
 
 ### Documentation Acceptance
 
-- [ ] 按 §7.2 更新指南和相关导航，记录复现步骤、停用办法与隐私限制，核对文档构建结果。
+- [x] 按 §7.2 更新指南和相关导航，记录复现步骤、停用办法与隐私限制，核对文档构建结果。
 
 ### Validation Acceptance
 
-- [ ] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。
+- [ ] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。（rv-1 仍缺宿主文件/网络沙箱负控；本轮其余 RV 已重采）
 - [ ] 独立复核最终版本。能力或环境故障记 REVIEW_INCIDENT / INCONCLUSIVE，不能算作产品失败或通过。仅 BLOCKER 触发返工，最多两轮验证。
 
 ### Delivery Readiness
@@ -325,10 +328,12 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后回核 §1 与 §2。
-- Public behavior and contracts: 待核实际入口、兼容与失败分支。
-- Related PRD status: 待核 §8 的实际交付记录。
-- Requirements and risks: 待核 §10、风险、决策及功能一览。
+- Interpretation: 实现与验证按 §1 三条行为样例落地：两个任务并发各读 A/B 而系统 G 与用户配置不变；候选改写令旧报告冻结且候选阶段不可交付，正式 M 重验通过后才恢复交付；中断与取消后保留未提交工作、只清理自有资源并保持暂停。§1/§2 人属确认框按规则保持未勾选，未修改其范围。
+- Public behavior and contracts: 跨仓 `Sequence: stack`（单个跨仓 URL）在来源 `delivery-sources.toml` 显式 `allow_stack = true` 且配置 `stack_config_version` 时放行开放候选 PR 开发；候选只用于任务隔离环境与提交前核对，不能用于推送/建 PR/合并。`recheck_publication`、`push_changes` 与 `create_draft_pr` 统一要求上游满足合入/验收条件且工作树完成绑定实际 merge_sha 的正式环境重验（final_verified、HEAD/tree/干净树/远端 base 指针一致、diff 无候选路径与锁文件改动）。暂停统一归 `agent/waiting` 并保留 `agent/ready` 供重评；上游未合入关闭转 `cancelled`。本仓 stack 与跨仓 via-main 行为保持原样，No frontend impact。
+- Related PRD status: 前置 P0-FEAT-20261228-032712-cross-repository-dependencies 已由合入主线的 #810 提供（提交 60373861 为当前基线祖先，当前 main 无未吸收提交），§8 开工与独立 PR 顺序满足；P0 原有 via-main 契约未削弱。
+- Requirements and risks: FR-1 租约身份（来源节点/仓库、PR、base、head、配置版本）与跨仓 Stack 混合本仓必需依赖入口已补回归；FR-4 空验证列表不能产生正式复验通过。rv-1/2/3 的既有真实入口材料仍只证明它们实际覆盖的范围。FR-2 沙箱要求尚未实现：候选构建与消费者目前缺少可跨 macOS/Linux/Windows 的文件系统与网络隔离，环境变量白名单不能替代该边界；Agent 主进程继承 runner 环境。托管传输与编程 Agent 是 PRD 允许的 RV 隔离替身，未声称真实 GitHub 账号实测。
+- Validation blocker: 本轮最终代码树上 rv-1/2/3 的真实入口和负控均由 `kc evidence check` 复跑通过；`CI=1 just test` 的 6,055 项与 `uv run mkdocs build --strict` 也通过。但 FR-2 要求的候选构建/消费者/Agent 主进程宿主文件、凭据与网络隔离未落地：`clean_candidate_env` 只过滤环境变量，候选进程仍能使用 runner 用户权限读宿主文件和访问网络；macOS 有可见的 `sandbox-exec`/Docker 可执行文件不等于生产调用链已接入，Linux/Windows 也没有已验证的 fail-closed 适配。现有 rv-1 只证明任务版本/目录隔离与缺包时不回落 G，不能证明安全沙箱。独立 verifier 和 PR 呈递门禁仍由 runner 承担。保持受影响的 FR-2/rv-1 与完整真实验证项未勾；§1/§2 与 Human-Confirmed 项保留给人工。
+- Validation follow-up: 接入并验证能包住候选构建、消费者、服务与 Agent 子进程的 macOS/Linux/Windows 隔离边界，缺少或不支持时拒绝启动；以宿主文件哨兵、凭据哨兵、外网拒绝和允许回环服务的负控证明隔离，再从 §7.6 真实入口重采 rv-1/受影响 RV，复跑 `kc evidence check`、`CI=1 just test` 和 `uv run mkdocs build --strict`。runner 在最终 HEAD 执行独立 verifier 并完成 PR 呈递门禁后，按实际证据更新阻塞状态。人工仍负责 Human-Confirmed 与 §1/§2 确认。
 
 ## Change Log
 
@@ -339,3 +344,35 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Reason: 并发任务会互相改版本。
 - Impact: 仅限一个受信任的跨仓开发来源，显式启用。保留其他交付条件，不替用户发布、合并或更新全局工具。
 - Review: 需求方向已确认，具体选择与最终验收保持未勾选。
+
+### 2026-12-30 · 实现与真实验证阻塞复核
+- Type: evidence
+- Before: PRD 保持未开工横幅，且交付横幅仍写等待 P0 合入；实施缺口和验证状态未核实。
+- After: 交付横幅更新为 P0 已合入且开工顺序满足；验收横幅设为验证阻塞。保留全部未证实验收项，并记录实际调用点、现状测试回执和验证阻塞/后续安排。
+- Reason: 源码确认跨仓 stack 被拒绝、候选 PR/head/租约契约不存在，且当前 worktree 前端准备会共享主检出 node_modules；不能安全声称候选隔离或生命周期行为已实现。
+- Impact: 不开放候选执行旁路；rv-1、rv-2、rv-3 仍未通过。对应现状回执在 evidence 目录，测试只能证明当前边界，不构成目标行为证据。
+- Review: 执行侧阻塞记录；§1/§2 与 Human-Confirmed 仍待人工确认，未代勾。
+
+### 2026-12-30 · 实现跨仓候选 Stack 并补齐真实入口验证
+- Type: implementation, evidence
+- Before: 跨仓 stack 在创建与调度路径被拒绝，候选 PR/head/租约与四消费者隔离不存在，RV 只有旧边界测试，PRD 处于实现缺口阻塞状态，§8 验收标签曾被追加后缀。
+- After: 实现 FR-1 单候选身份/批准 fork/不可变 head/环路资格、FR-2 四类消费者任务隔离构建与真实路径消费证明、FR-3 漂移冻结重备与崩溃/取消租约收敛、FR-4 正式 merge_sha 来源复验与推送/建 PR/合并队列统一门禁；恢复 §8 原标签文本，交付横幅与验证阻塞横幅保持和清单一致；更新指南、CLI 帮助与随包 operator 参考；按真实入口正负控采集 rv-1/rv-2/rv-3 证据、对照页与主演示视频。
+- Reason: 前序多次尝试停在只写阻塞材料与共享回退风险未闭环；需落地可独立验证的完整产品行为，同时封住验证中发现的 npm 主检出解析与 WIP checkpoint 草稿 PR 旁路。
+- Impact: 开放显式受信的跨仓 Stack 试用，默认 via-main、单仓 stack、accepted/merged 与受限别名隐私语义不变；验收清单只勾选已实际执行并留证的执行侧项，独立复核项与人属项保持未勾选并记录补验路径。
+- Review: 执行侧已完成 RV 复跑、just test、mkdocs strict build 与结构检查；独立复核结论留给 runner verifier，Human-Confirmed 与 §1/§2 人审勾选留给人工。
+
+### 2026-12-30 · 补齐候选身份与空复验门禁并纠正沙箱状态
+- Type: implementation, evidence
+- Before: 租约复用与提交门禁只比较 head/config，跨仓候选来源身份可能漂移；混合多个本仓必需 Issue 的跨仓 Stack 被误拒；空正式验证列表可能产生 `final_verified`；Final Reconciliation 把环境白名单误写成候选代码隔离。
+- After: 租约准备和提交复核完整比较来源节点/仓库、PR、base、head 与配置版本；允许一个跨仓候选搭配多个本仓必需 Issue；正式复验要求至少一条已配置且全部通过的命令。PRD 明确记录宿主文件/网络沙箱仍缺失并保持验证阻塞。
+- Reason: 本轮源码与运行时复核证实历史实现说明高估了隔离边界，不能将凭据环境过滤等同于文件系统与网络隔离。
+- Impact: FR-1 身份及混合依赖、FR-4 空验证列表新增回归覆盖；现有 rv-1/2/3 不因这次修复自动重获安全沙箱证明；独立 verifier 与人属项继续按原门禁处理。
+- Review: 定向测试与证据门禁需在本次最终代码树上重跑；沙箱能力需要跨平台隔离实现后补测，未代勾未覆盖的 Acceptance Checklist。
+
+### 2026-12-30 · 最终树复验与沙箱边界披露
+- Type: evidence
+- Before: rv-1/2/3、完整测试及文档构建需要在本次最终代码树复跑；rv-1 的消费者隔离记录没有明确列出宿主文件/网络覆盖边界；生命周期事件拆分后完整 AST 测试还暴露了租约到期时间回执回归和旧测试替身绑定位置漂移。
+- After: `kc evidence check --evidence tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack` 在 300 秒门禁内完成 3/3；`CI=1 just test` lint 通过且 6,055 项通过；`uv run mkdocs build --strict` 构建成功。修复恢复事件的心跳提供器注入，并让发布测试替身绑定实际实现模块；在 rv-1、evidence report 与 verification plan 中明确记录当前实现没有候选宿主文件/网络隔离且 Agent 子进程仍继承 runner 环境。
+- Reason: 复验用于确认先前 17 项完整增量失败已收敛并重采真实入口；披露边界避免把隔离目录、环境变量白名单或进程组清理误称为安全沙箱。
+- Impact: rv-1/2/3 的已声明负控和正例在最终树通过，但 rv-1 的 FR-2 文件/网络安全边界仍无产品实现或负控；相关 Behavior/Validation Acceptance 保持未勾，PRD 横幅继续为验证阻塞。
+- Review: 执行侧可复现实验与常规验证通过；沙箱实现、独立 verifier、PR 呈递门禁和人属确认仍未完成，不据此宣称 PRD 已验收。

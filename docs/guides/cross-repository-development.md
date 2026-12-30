@@ -26,4 +26,4 @@ kc issue list --repo-id keda --state open --json
 
 ## 跨仓交付依赖
 
-只有确认上游交付后才能启动的任务，可通过 [Agent Runner 的跨仓交付依赖](agent-runner.md#cross-repository-delivery) 配置。公开来源使用完整 Issue 地址，受限来源只传递本机授权表绑定的不透明别名。需要验收的交付须匹配合入版本。仅关闭任务、等待标签和缓存快照都不能代替执行授权。
+只有确认上游交付后才能启动的任务，可通过 [Agent Runner 的跨仓交付依赖](agent-runner.md#cross-repository-delivery) 配置。公开来源使用完整 Issue 地址，受限来源只传递本机授权表绑定的不透明别名。需要验收的交付须匹配合入版本。仅关闭任务、等待标签和缓存快照都不能代替执行授权。上游 PR 已开出但尚未合入、确需提前联调时，可由机器管理员在来源授权项显式开启 `allow_stack` 后选择单个跨仓 `Sequence: stack` 试用隔离候选环境；候选结果不能用于推送或合并，上游合入后须按正式合入提交重验通过才恢复交付（见 [跨仓候选试用](agent-runner.md#cross-repo-candidate-stack)）。

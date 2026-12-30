@@ -15,7 +15,7 @@ query Delivery($id:ID!, $number:Int!) {
  number body closed stateReason closedAt updatedAt
  closedByPullRequestsReferences(first:20,includeClosedPrs:true){
  pageInfo{hasNextPage}
- nodes {number merged mergedAt baseRefName baseRepository{id} mergeCommit{oid}}
+ nodes {number merged state mergedAt baseRefName headRefName headRefOid isCrossRepository baseRepository{id nameWithOwner} headRepository{id nameWithOwner} mergeCommit{oid}}
  }
  comments(last:100){pageInfo{hasPreviousPage} nodes{
  author{... on User{id}} body createdAt lastEditedAt

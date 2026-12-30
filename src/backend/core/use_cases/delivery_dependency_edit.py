@@ -28,18 +28,26 @@ def validate_dependency_selection(declaration: DependencyDeclaration) -> None:
     Raises:
         ValueError: 策略非法、编号非法、缺少上游或 stack 含多个上游。
     """
+    from backend.core.use_cases.cross_repo_candidate_policy import (
+        validate_stack_declaration_shape,
+    )
+
     if declaration.sequence not in ("via-main", "stack"):
         raise ValueError("Sequence must be via-main or stack.")
-    if declaration.has_unsupported_references or (
-        declaration.references and declaration.sequence == "stack"
-    ):
-        raise ValueError("Cross-repository dependencies require via-main and valid references.")
+    if declaration.has_unsupported_references:
+        raise ValueError("Cross-repository dependencies require valid references.")
+    shape_error = validate_stack_declaration_shape(
+        declaration.issue_numbers, declaration.references, declaration.sequence
+    )
+    if shape_error:
+        raise ValueError(
+            "Sequence: stack supports exactly one upstream source "
+            f"({shape_error}); cross-repository stack requires a single authorized reference."
+        )
     if not (declaration.issue_numbers or declaration.references) or any(
         number <= 0 for number in declaration.issue_numbers
     ):
         raise ValueError("At least one positive upstream Issue number is required.")
-    if declaration.sequence == "stack" and len(set(declaration.issue_numbers)) != 1:
-        raise ValueError("Sequence: stack supports exactly one upstream Issue.")
 
 
 def validate_local_dependency_scope(declaration: DependencyDeclaration | None) -> None:

@@ -750,6 +750,14 @@ def run_agent_with_prompt(
                 "KC_RUN_ID": trace_context.run_id,
                 "KC_REPO_ID": trace_context.repo_id,
             }
+        from backend.core.use_cases.cross_repo_candidate_store import load_candidate_env_overrides
+
+        candidate_env_overrides = load_candidate_env_overrides(worktree_path)
+        if candidate_env_overrides:
+            run_kwargs["env_overrides"] = {
+                **candidate_env_overrides,
+                **dict(run_kwargs.get("env_overrides") or {}),
+            }
         if inactivity_timeout_seconds is not None:
             run_kwargs["inactivity_timeout"] = inactivity_timeout_seconds
         if cancel_check is not None:

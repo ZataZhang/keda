@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from backend.core.shared.models.runner_recovery_operations import draft_pr_key
 from datetime import UTC, datetime
 from fnmatch import fnmatch
@@ -209,6 +209,50 @@ def _validate_branch_for_publish(
     return branch
 
 
+@dataclass(frozen=True)
+class CrossRepoPublishGateContext:
+    """跨仓 Stack 推送/建 PR 前统一交付门禁上下文。"""
+
+    issue: IssueSummary
+    worktree_path: Path
+    config: AppConfig
+    process_runner: IProcessRunner
+    github_client: IGitHubClient | None = None
+
+
+def _ensure_cross_repo_stack_delivery_before_publish(
+    gate_context: CrossRepoPublishGateContext,
+) -> None:
+    """跨仓 Stack 只有正式来源重验通过后才允许推送远端分支或创建/更新 PR。
+
+    作为最底层出口校验，覆盖正常发布、WIP checkpoint 草稿 PR、预 PR 评审修复与
+    supervisor 修复等所有调用 ``push_changes`` / ``create_draft_pr`` 的路径。
+    """
+    from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
+    from backend.core.use_cases.cross_repo_candidate_policy import is_cross_repo_stack
+
+    if not is_cross_repo_stack(parse_dependency_marker(gate_context.issue.body)):
+        return
+    from backend.core.use_cases.cross_repo_candidate_store import CandidateStore
+    from backend.core.use_cases.upstream_delivery import recheck_publication
+
+    requirement = CandidateStore().load_requirement(gate_context.worktree_path)
+    main_repo = Path(requirement.get("repo_path") or str(gate_context.worktree_path))
+    client = gate_context.github_client
+    if client is None:
+        from backend.core.use_cases.agent_runner_factory import create_github_client
+
+        client = create_github_client(main_repo, gate_context.process_runner)
+    recheck_publication(
+        gate_context.issue,
+        client,
+        gate_context.config.labels,
+        worktree_path=gate_context.worktree_path,
+        process_runner=gate_context.process_runner,
+        config=gate_context.config,
+    )
+
+
 def push_changes(
     issue: IssueSummary,
     worktree_path: Path,
@@ -249,6 +293,9 @@ def push_changes(
         process_runner,
         expected_branch=expected_branch,
         issue=issue,
+    )
+    _ensure_cross_repo_stack_delivery_before_publish(
+        CrossRepoPublishGateContext(issue, worktree_path, config, process_runner, github_client)
     )
     if require_prd_archived:
         assert_prd_archived_for_publish(issue, worktree_path)
@@ -502,6 +549,9 @@ def create_draft_pr(
         process_runner,
         expected_branch=expected_branch,
         issue=issue,
+    )
+    _ensure_cross_repo_stack_delivery_before_publish(
+        CrossRepoPublishGateContext(issue, worktree_path, config, process_runner, github_client)
     )
     heartbeat = active_coordination_heartbeat()
     if heartbeat is not None:

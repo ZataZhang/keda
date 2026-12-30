@@ -678,6 +678,21 @@ def test_publish_prd_adds_ready_label_after_push(tmp_path: Path) -> None:
     ]
 
 
+def test_cross_repo_stack_allows_multiple_local_required_issues() -> None:
+    """跨仓单候选 Stack 可同时保留多个本仓必需 Issue。"""
+    from backend.core.use_cases.create_issue_from_prd import _resolve_dependencies
+
+    prd_text = """## Delivery Dependencies
+- Gate type: hard
+- Sequence: stack
+- Depends on tasks/issues: https://github.com/org/alpha/issues/17, #31, #32
+"""
+    gate_type, local_issues, sequence = _resolve_dependencies(prd_text)
+    assert gate_type == "hard"
+    assert local_issues == (31, 32)
+    assert sequence == "stack"
+
+
 def test_publish_prd_push_failure_does_not_add_ready_label(tmp_path: Path) -> None:
     """A failed PRD push should fail the command without adding ready."""
     repo = tmp_path / "repo"

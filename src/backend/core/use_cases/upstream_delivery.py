@@ -1,13 +1,25 @@
 """在本机授权表限定的范围内核对上游身份、合入、验收和可见依赖图。"""
 
+import logging
 from dataclasses import replace
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.agent_runner import DependencyReference, UpstreamDelivery
+from backend.core.shared.models.cross_repo_candidate import (
+    UpstreamCandidate,
+    is_immutable_commit_sha,
+)
 from backend.core.use_cases.agent_runner_dependencies import (
     parse_dependency_marker,
     merge_dependency_references,
 )
+from backend.core.use_cases.cross_repo_candidate_policy import (
+    candidate_snapshot_error,
+    candidate_source_policy_error,
+    safe_candidate_wait_code,
+)
+
+_logger = logging.getLogger(__name__)
 
 _MAX_DELIVERY_READS = 32
 
@@ -66,7 +78,19 @@ def _accepted(issue: dict, source: dict, merge: dict) -> tuple[str | None, str]:
     return None, "等待版本验收"
 
 
-def _source(reference: DependencyReference, sources: list[dict]) -> tuple[dict, int]:
+def authorized_source_for(reference: DependencyReference, sources: list[dict]) -> tuple[dict, int]:
+    """按引用匹配唯一授权来源（受限别名或公开 slug）；未命中或重复则抛错。
+
+    Args:
+        reference: 跨仓依赖引用。
+        sources: 本机授权来源列表。
+
+    Returns:
+        tuple[dict, int]: 授权来源字典与该来源绑定的 Issue 编号。
+
+    Raises:
+        ValueError: 来源未授权或重复绑定。
+    """
     restricted = reference.host == "restricted"
     matches = []
     for source in sources:
@@ -84,12 +108,8 @@ def _source(reference: DependencyReference, sources: list[dict]) -> tuple[dict, 
     return matches[0]
 
 
-def _snapshot(
-    reference: DependencyReference, client: IGitHubClient, sources: list[dict]
-) -> UpstreamDelivery:
-    source, number = _source(reference, sources)
-    node = client.delivery_snapshot(source["node_id"], number)
-    private = reference.host == "restricted"
+def _node_error(node: dict | None, source: dict, *, private: bool = False) -> str:
+    """核对来源仓库节点身份、可见性与读取权限是否仍与授权一致。"""
     if (
         not node
         or node["id"] != source["node_id"]
@@ -97,12 +117,16 @@ def _snapshot(
         or (not private and node["visibility"] != "PUBLIC")
         or not node["viewerPermission"]
     ):
-        raise ValueError("仓库身份或可见性变化")
-    issue = node["issue"]
-    if issue["number"] != number:
-        raise ValueError("来源任务身份变化")
-    declaration = parse_dependency_marker(issue["body"])
-    parents = []
+        return "仓库身份或可见性变化"
+    return ""
+
+
+def _issue_dependencies(
+    body: str, reference: DependencyReference, *, private: bool = False
+) -> tuple[DependencyReference, ...]:
+    """解析上游 Issue 的直接依赖并把本仓编号限定到上游来源仓库。"""
+    declaration = parse_dependency_marker(body)
+    parents: list[DependencyReference] = []
     if declaration:
         if declaration.has_unsupported_references or (private and declaration.issue_numbers):
             raise ValueError("无法核实上游关系")
@@ -111,12 +135,28 @@ def _snapshot(
             replace(reference, issue_number=n, condition="merged")
             for n in declaration.issue_numbers
         )
+    return tuple(parents)
+
+
+def _snapshot(
+    reference: DependencyReference, client: IGitHubClient, sources: list[dict]
+) -> UpstreamDelivery:
+    source, number = authorized_source_for(reference, sources)
+    node = client.delivery_snapshot(source["node_id"], number)
+    private = reference.host == "restricted"
+    node_error = _node_error(node, source, private=private)
+    if node_error:
+        raise ValueError(node_error)
+    issue = node["issue"]
+    if issue["number"] != number:
+        raise ValueError("来源任务身份变化")
+    parents = _issue_dependencies(issue["body"], reference, private=private)
     delivery = UpstreamDelivery(
         reference=reference,
         target_branch=source["base"],
         merged_into="",
         merge_sha="",
-        dependencies=tuple(parents),
+        dependencies=parents,
     )
     pulls = issue["closedByPullRequestsReferences"]
     if (
@@ -144,6 +184,172 @@ def _snapshot(
     )
 
 
+def candidate_graph_is_acyclic(
+    reference: DependencyReference, client: IGitHubClient, sources: list[dict]
+) -> bool:
+    """核对含跨仓 Stack 边的声明图无自环、间接环且来源可核验。
+
+    Args:
+        reference: 候选上游引用。
+        client: 本机授权的 GitHub 读取端口。
+        sources: 已加载的本机授权来源表。
+
+    Returns:
+        bool: 图可完整核实且无环时返回 True；未知、超预算或含不支持引用返回 False。
+    """
+    active: set[tuple[str, int]] = set()
+    visited: set[tuple[str, int]] = set()
+    budget = _MAX_DELIVERY_READS
+
+    def visit(current: DependencyReference) -> bool:
+        nonlocal budget
+        try:
+            source, number = authorized_source_for(current, sources)
+            node_key = (source["node_id"], number)
+            if node_key in active or node_key in visited:
+                return node_key not in active
+            if budget <= 0:
+                return False
+            budget -= 1
+            node = client.delivery_snapshot(source["node_id"], number)
+            if _node_error(node, source, private=current.host == "restricted"):
+                return False
+            if node["issue"]["number"] != number:
+                return False
+            parents = _issue_dependencies(
+                node["issue"]["body"], current, private=current.host == "restricted"
+            )
+            active.add(node_key)
+            acyclic = all(visit(parent) for parent in parents)
+            active.remove(node_key)
+            if acyclic:
+                visited.add(node_key)
+            return acyclic
+        except Exception:  # noqa: BLE001 - 查询异常或授权撤销一律不能证明无环。
+            return False
+
+    return visit(reference)
+
+
+def read_upstream_candidate(
+    reference: DependencyReference, client: IGitHubClient
+) -> tuple[UpstreamCandidate | None, str]:
+    """按本机授权表读取唯一开放候选 PR 或已合入正式来源。
+
+    只使用 ``delivery_sources`` 中绑定的仓库节点 ID 与编号查询，绝不从任务正文
+    推断未授权仓库；开放 PR 必须目标分支匹配、head SHA 与 fork 白名单可核验。
+
+    Args:
+        reference: 下游声明的跨仓依赖引用。
+        client: 具备 ``delivery_sources`` 与 ``delivery_snapshot`` 的读取端口。
+
+    Returns:
+        tuple[UpstreamCandidate | None, str]: 快照（无法构造时 None）与安全原因码。
+    """
+    try:
+        if not callable(getattr(client, "delivery_sources", None)) or not callable(
+            getattr(client, "delivery_snapshot", None)
+        ):
+            return None, "source_unverified"
+        sources = client.delivery_sources()
+        source, number = authorized_source_for(reference, sources)
+        policy_error = candidate_source_policy_error(source)
+        if policy_error:
+            return None, policy_error
+        node = client.delivery_snapshot(source["node_id"], number)
+        if _node_error(node, source, private=reference.host == "restricted"):
+            return None, "source_unverified"
+        issue = node["issue"]
+        if issue["number"] != number or not candidate_graph_is_acyclic(reference, client, sources):
+            return None, "cycle_detected" if issue["number"] == number else "source_unverified"
+        parents = _issue_dependencies(
+            issue["body"], reference, private=reference.host == "restricted"
+        )
+        pulls = issue["closedByPullRequestsReferences"]
+        if pulls["pageInfo"]["hasNextPage"]:
+            return None, "pr_not_unique"
+        config_version = source["stack_config_version"]
+        base_kwargs = dict(
+            reference=reference,
+            source_node_id=node["id"],
+            source_slug=source["slug"],
+            config_version=config_version,
+            dependencies=parents,
+        )
+        if issue["closed"]:
+            merged = [
+                pr
+                for pr in pulls["nodes"]
+                if pr.get("merged")
+                and pr.get("baseRepository", {}).get("id") == node["id"]
+                and pr.get("baseRefName") == source["base"]
+            ]
+            if issue.get("stateReason") != "COMPLETED" or len(merged) != 1:
+                return None, "upstream_closed_unmerged"
+            pr = merged[0]
+            merge_sha = (pr.get("mergeCommit") or {}).get("oid", "")
+            if not is_immutable_commit_sha(merge_sha):
+                return None, "upstream_closed_unmerged"
+            head_repo = pr.get("headRepository") or {}
+            return UpstreamCandidate(
+                **base_kwargs,
+                pr_number=int(pr["number"]),
+                head_sha=str(pr.get("headRefOid") or merge_sha),
+                head_repo_slug=str(head_repo.get("nameWithOwner") or source["slug"]),
+                head_repo_node_id=str(head_repo.get("id") or node["id"]),
+                head_ref_name=str(pr.get("headRefName") or ""),
+                base_branch=str(pr.get("baseRefName") or source["base"]),
+                state="merged",
+                merge_sha=merge_sha,
+                merged_into=str(pr["baseRefName"]),
+            ), ""
+        open_prs = [
+            pr
+            for pr in pulls["nodes"]
+            if not pr.get("merged") and pr.get("state", "OPEN") == "OPEN"
+        ]
+        if len(open_prs) != 1:
+            return None, "pr_not_unique"
+        pr = open_prs[0]
+        head_repo = pr.get("headRepository") or {}
+        base_repo_id = (pr.get("baseRepository") or {}).get("id")
+        candidate = UpstreamCandidate(
+            **base_kwargs,
+            pr_number=int(pr["number"]),
+            base_branch=str(pr.get("baseRefName") or ""),
+            head_sha=str(pr.get("headRefOid") or ""),
+            head_repo_slug=str(head_repo.get("nameWithOwner") or ""),
+            head_repo_node_id=str(head_repo.get("id") or ""),
+            head_ref_name=str(pr.get("headRefName") or ""),
+            state="open",
+            waiting_reason="" if base_repo_id == node["id"] else "base_mismatch",
+        )
+        return candidate, candidate_snapshot_error(candidate, reference, source)
+    except Exception as exc:  # noqa: BLE001 - 授权撤销、限流或快照损坏均失败关闭。
+        _logger.debug("Candidate snapshot read failed: %s", exc)
+        return None, "source_unverified"
+
+
+def evaluate_cross_repo_stack_source(
+    reference: DependencyReference, client: IGitHubClient
+) -> tuple[bool, str]:
+    """判定跨仓 Stack 是否允许本次运行（开发期试用候选或已合入走正式复验）。
+
+    Args:
+        reference: 唯一的跨仓 Stack 依赖引用。
+        client: GitHub 读取端口。
+
+    Returns:
+        tuple[bool, str]: 是否放行本次运行及安全原因码。
+    """
+    if verified_delivery_graph((reference,), client):
+        return True, "upstream_merged"
+    candidate, reason = read_upstream_candidate(reference, client)
+    if candidate is None or reason:
+        return False, safe_candidate_wait_code(reason)
+    return True, "candidate_open"
+
+
 def verified_delivery_graph(
     references: tuple[DependencyReference, ...],
     github_client: IGitHubClient,
@@ -162,7 +368,7 @@ def verified_delivery_graph(
         def visit(reference: DependencyReference) -> bool:
             key = reference.issue_key
             if sources is not None:
-                source, number = _source(reference, sources)
+                source, number = authorized_source_for(reference, sources)
                 if target == number and source["consumer"] == source["repo_id"]:
                     return False
                 key = (source["node_id"], number)
@@ -206,9 +412,16 @@ def validate_sources(
         raise ValueError("Cross-repository dependency is not authorized, cyclic or unverifiable.")
 
 
-def recheck_publication(issue, client, labels) -> None:
-    """在最终发布边界复核依赖声明及全部来源，无法确认时保留工作树。"""
+def recheck_publication(
+    issue, client, labels, *, worktree_path=None, process_runner=None, config=None
+) -> None:
+    """在最终发布边界复核依赖声明及全部来源，无法确认时保留工作树。
+
+    跨仓 Stack 额外要求上游已满足合入/验收条件，且工作树已针对实际合入提交
+    移除候选覆盖完成重验；仅有候选绿灯一律拒绝交付。
+    """
     from backend.core.use_cases.agent_runner_dependencies import evaluate_dependencies
+    from backend.core.use_cases.cross_repo_candidate_policy import is_cross_repo_stack
 
     declaration = parse_dependency_marker(issue.body)
     current = client.get_issue(issue.number)
@@ -221,6 +434,25 @@ def recheck_publication(issue, client, labels) -> None:
         protect_publication(client, (current.title, current.body))
     except ValueError:
         raise RuntimeError("Restricted dependency found. Publication paused.") from None
+    if is_cross_repo_stack(declaration):
+        if worktree_path is None or process_runner is None or config is None:
+            raise RuntimeError(
+                "Cross-repository stack delivery requires final-source verification context."
+            )
+        from backend.core.use_cases.cross_repo_candidate_gates import (
+            FinalDeliveryCheckRequest,
+            ensure_final_source_delivery_ready,
+        )
+
+        ensure_final_source_delivery_ready(
+            FinalDeliveryCheckRequest(
+                worktree_path=worktree_path,
+                issue=current,
+                client=client,
+                process_runner=process_runner,
+                config=config,
+            )
+        )
     if (
         current.state.upper() != "OPEN"
         or not evaluate_dependencies(declaration, client, labels).satisfied

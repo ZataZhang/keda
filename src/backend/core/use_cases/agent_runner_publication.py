@@ -204,6 +204,50 @@ class PreVerifierDraftPublicationRequest:
 
 
 @dataclass(frozen=True)
+class _VerifiedDelivery:
+    """由交付图产生的已核验提交与本轮发布授权。"""
+
+    selected_agent: str
+    commit_result: AgentCommitResult
+    direct_pr_label: str | None
+    repo_id: str | None
+
+
+def _publish_delivery(
+    draft: PreVerifierDraftPublicationRequest, verified: _VerifiedDelivery, *, recovered: bool
+) -> str:
+    """核对最终依赖来源并发布已验证的本轮交付。"""
+    from backend.core.use_cases.upstream_delivery import recheck_publication
+
+    recheck_publication(
+        draft.issue,
+        draft.github_client,
+        draft.config.labels,
+        worktree_path=draft.worktree_path,
+        process_runner=draft.process_runner,
+        config=draft.config,
+    )
+    finish = (
+        _finish_existing_commit_publication if recovered else _finish_implementation_publication
+    )
+    finish(
+        issue=draft.issue,
+        worktree_path=draft.worktree_path,
+        config=draft.config,
+        selected_agent=verified.selected_agent,
+        github_client=draft.github_client,
+        process_runner=draft.process_runner,
+        expected_branch=draft.expected_branch,
+        commit_result=verified.commit_result,
+        content_generator=draft.content_generator,
+        publish_stage=draft.publish_stage,
+        direct_pr_label=verified.direct_pr_label,
+        repo_id=verified.repo_id,
+    )
+    return "passed"
+
+
+@dataclass(frozen=True)
 class ExistingCommitPublicationRequest:
     """从本地提交复用上下文恢复已有提交所需的附加信息。"""
 
@@ -220,7 +264,14 @@ def _push_changes_with_recovery_context(request: _PushChangesRequest) -> str:
     """推送分支并在更新已有 PR 前清除过期的 verifier 通过标签。"""
     from backend.core.use_cases.upstream_delivery import recheck_publication
 
-    recheck_publication(request.issue, request.github_client, request.config.labels)
+    recheck_publication(
+        request.issue,
+        request.github_client,
+        request.config.labels,
+        worktree_path=request.worktree_path,
+        process_runner=request.process_runner,
+        config=request.config,
+    )
     try:
         existing_pr_context = request.github_client.get_pull_request_context(
             request.expected_branch, require_success=True

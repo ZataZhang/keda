@@ -183,7 +183,7 @@ def issue_create_command(
         DependencySequence | None,
         typer.Option(
             "--sequence",
-            help="Dependency strategy (default: stack for one upstream, via-main for multiple).",
+            help="Dependency strategy (local stack for one local upstream; cross-repo URL defaults to via-main, or explicit stack with one authorized stack-enabled source).",
         ),
     ] = None,
     output: OutputOption = OutputFormat.table,
@@ -314,7 +314,7 @@ def issue_dependencies_set_command(
         DependencySequence | None,
         typer.Option(
             "--sequence",
-            help="Dependency strategy (default: stack for one upstream, via-main for multiple).",
+            help="Dependency strategy (local stack for one local upstream; cross-repo URL defaults to via-main, or explicit stack with one authorized stack-enabled source).",
         ),
     ] = None,
     output: OutputOption = OutputFormat.table,

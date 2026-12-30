@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -66,8 +66,8 @@ from backend.core.use_cases.agent_runner_publication import (
     skip_publication_for_closed_no_change as _skip_publication_for_closed_no_change,
     LocalCommitReuseRequest,
     PreVerifierDraftPublicationRequest,
-    _finish_existing_commit_publication,
-    _finish_implementation_publication,
+    _VerifiedDelivery,
+    _publish_delivery,
     _reuse_existing_local_commit,
     _reuse_local_commit,
     publish_draft_pr_before_verifier,
@@ -214,43 +214,6 @@ def _implement_in_owned_worktree(
     if result is None:
         raise RuntimeError("实现阶段没有返回提交或关闭结论。")
     return result, used
-
-
-@dataclass(frozen=True)
-class _VerifiedDelivery:
-    """由交付图产生的已核验提交与本轮发布授权。"""
-
-    selected_agent: str
-    commit_result: AgentCommitResult
-    direct_pr_label: str | None
-    repo_id: str | None
-
-
-def _publish_delivery(
-    draft: PreVerifierDraftPublicationRequest, verified: _VerifiedDelivery, *, recovered: bool
-) -> str:
-    """所有入口都从同一工作树与档位上下文发布。"""
-    from backend.core.use_cases.upstream_delivery import recheck_publication
-
-    recheck_publication(draft.issue, draft.github_client, draft.config.labels)
-    finish = (
-        _finish_existing_commit_publication if recovered else _finish_implementation_publication
-    )
-    finish(
-        issue=draft.issue,
-        worktree_path=draft.worktree_path,
-        config=draft.config,
-        selected_agent=verified.selected_agent,
-        github_client=draft.github_client,
-        process_runner=draft.process_runner,
-        expected_branch=draft.expected_branch,
-        commit_result=verified.commit_result,
-        content_generator=draft.content_generator,
-        publish_stage=draft.publish_stage,
-        direct_pr_label=verified.direct_pr_label,
-        repo_id=verified.repo_id,
-    )
-    return "passed"
 
 
 def _claim_recovery(
@@ -771,9 +734,16 @@ def run_delivery_graph(
         continuation.validate_claim(fresh, config, publish_stage)
         from backend.core.use_cases.upstream_delivery import recheck_publication
 
-        recheck_publication(fresh, github_client, config.labels)
+        worktree_path = _find_worktree_path_for_issue(repo_path, fresh, config, process_runner)
+        recheck_publication(
+            fresh,
+            github_client,
+            config.labels,
+            worktree_path=worktree_path,
+            process_runner=process_runner,
+            config=config,
+        )
         issue = _adopt_fresh_issue_snapshot(fresh, issue)
-        worktree_path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
         lock_path = worktree_claim_lock_path(worktree_path)
         _acquire_blocked_claim_lock(lock_path, issue.number)
         locks.callback(_release_blocked_claim_lock, lock_path)
