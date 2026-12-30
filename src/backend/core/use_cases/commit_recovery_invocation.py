@@ -42,6 +42,12 @@ def invoke_commit_recovery(
     failure_type = str(retry_outputs.get("failure_type") or nodes.state.recovery_failure_type)
     # 同一次停滞只换一次会话，不提前耗尽可能在后续成功的恢复预算。
     policy = CommitRecoveryPolicy.model_validate(recovery_policy)
+    if (
+        focus == "verification"
+        and req.diagnosis_chain
+        and req.diagnosis_chain.verification_streak == policy.fresh_session_after
+    ):
+        resume_session_id = None
     if retry_outputs.get("prd_failure_streak") == policy.fresh_session_after:
         resume_session_id = None
         failure_summary = policy.stalled + "\n" + failure_summary

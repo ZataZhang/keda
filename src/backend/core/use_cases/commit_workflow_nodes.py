@@ -21,14 +21,15 @@ from backend.core.shared.models.agent_runner import (
     CommandResult,
     FailureType,
 )
-from backend.core.use_cases.commit_recovery_invocation import invoke_commit_recovery
-from backend.core.use_cases.cross_repo_candidate_store import CandidateStackPausedError
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
 from backend.core.use_cases.agent_invocation_tracing import PHASE_IMPLEMENTATION
 from backend.core.use_cases.agent_runner_attempt_recording import (
     _AttemptRecordContext,
+    _progress_fingerprint,
+    _record_recovery_stalled,
     observe_prd_progress,
 )
+from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_commit import describe_commit_failure
 from backend.core.use_cases.agent_runner_delivery_closeout import _DeliveryCloseoutContext
@@ -54,6 +55,8 @@ from backend.core.use_cases.agent_runner_validation import (
     resolve_issue_evidence_relpath,
 )
 from backend.core.use_cases.agent_runner_verdict import VerifierRedVerdictError
+from backend.core.use_cases.commit_recovery_invocation import invoke_commit_recovery
+from backend.core.use_cases.cross_repo_candidate_store import CandidateStackPausedError
 from backend.core.use_cases.delivery_node_record import CommitInputs, record_delivery_outputs
 from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.prd_repair import PrdRepair
@@ -418,6 +421,28 @@ class CommitWorkflowNodes:
             )
             self.state.verification_results = []
         else:
+            chain = req.diagnosis_chain
+            if (
+                req.check_repair
+                and chain
+                and chain.verification
+                and chain.verification_streak >= stalled_after
+                and chain.verification.worktree_fingerprint
+                and chain.verification.worktree_fingerprint
+                == _progress_fingerprint(self.state.attempt_record_context)
+            ):
+                assert_active_runner_claim_owned()
+                report = ops.read_progress_report(self.state.agent_command_result)
+                _record_recovery_stalled(
+                    self.state.attempt_record_context,
+                    CheckActionDirective(
+                        "recovery_stalled",
+                        f"同一检查连续失败 {chain.verification_streak} 次，修复后工作树未变化，本轮未重跑。",
+                        "先收集失败用例的实测证据并修复，随后重新执行全部门禁。",
+                    ),
+                    "verification",
+                    report.detail if report else "",
+                )
             with self.state.attempt_phases.measure("verification"):
                 ops.emit_verify(req.issue, req.repo_id)
                 self.state.verification_results = ops.run_verification(
@@ -430,6 +455,8 @@ class CommitWorkflowNodes:
         )
         try:
             ops.ensure_verification_passed(self.state.verification_results)
+            if req.diagnosis_chain:
+                req.diagnosis_chain.observe_verification(None)
         except VerificationFailedError as exc:
             ops._handle_external_check_failure(
                 self.state.attempt_record_context, exc, "verification", self.state.check_history

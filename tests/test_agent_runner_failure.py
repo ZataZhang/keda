@@ -81,7 +81,8 @@ def test_classify_failure_no_commits() -> None:
     assert failure_type == FailureType.NO_COMMITS
 
 
-def test_classify_failure_verification_failed() -> None:
+@pytest.mark.parametrize("after_sha", ["abc", "def"])
+def test_classify_failure_verification_failed(after_sha: str) -> None:
     """classify_failure should return VERIFICATION_FAILED when a check fails."""
     agent_result = CommandResult(("codex",), 0, "", "")
     verification_results = [
@@ -89,7 +90,7 @@ def test_classify_failure_verification_failed() -> None:
     ]
     failure_type = classify_failure(
         before_sha="abc",
-        after_sha="def",
+        after_sha=after_sha,
         has_uncommitted=False,
         agent_result=agent_result,
         verification_results=verification_results,
