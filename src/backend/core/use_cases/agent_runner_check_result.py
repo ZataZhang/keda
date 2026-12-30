@@ -54,6 +54,7 @@ class CheckFailureAssessment:
 
     snapshot: CheckFailureSnapshot
     directive: CheckActionDirective | None
+    normalized: CheckFailureSnapshot | None = None
 
 
 CheckFailureInput = subprocess.CalledProcessError | Sequence[CommandResult]
@@ -144,16 +145,17 @@ def assess_check_failure(
     if directive is not None:
         return CheckFailureAssessment(snapshot, directive)
 
-    timed_failure = None
+    timed_failure = normalized = None
     if worktree_fingerprint is not None:
+        timed_digest = _fingerprint_failure_parts(failure_parts, ignore_pytest_duration=True)
+        normalized = CheckFailureSnapshot(timed_digest, worktree_fingerprint)
         if snapshot in history.snapshots:
             return CheckFailureAssessment(
-                snapshot, _build_recovery_stalled_directive(failure_parts)
+                snapshot, _build_recovery_stalled_directive(failure_parts), normalized
             )
         history.snapshots.add(snapshot)
-        timed_digest = _fingerprint_failure_parts(failure_parts, ignore_pytest_duration=True)
         if timed_digest != exact_digest:
-            timed_failure = CheckFailureSnapshot(timed_digest, worktree_fingerprint)
+            timed_failure = normalized
 
     streak = history.observe_timing(position, timed_failure)
     if streak >= history.stalled_after:
@@ -161,7 +163,7 @@ def assess_check_failure(
             failure_parts,
             reason=f"{position[0]} failed {streak} consecutive times with only pytest duration changing",
         )
-    return CheckFailureAssessment(snapshot, directive)
+    return CheckFailureAssessment(snapshot, directive, normalized)
 
 
 def _failure_parts(
