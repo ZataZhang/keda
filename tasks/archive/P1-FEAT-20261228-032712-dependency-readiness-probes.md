@@ -4,7 +4,7 @@
 
 > ✅ **交付前置已满足**：P0-FEAT-20261228-032712-cross-repository-dependencies 已通过 PR #810 合入主线；当前任务分支基于该依赖实现继续。以 §8 Delivery Dependencies 为准。
 
-> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
+> 🧍 **验收状态**：待人工验收。以 §9 Acceptance Checklist 为准。
 
 > Part A 供需求方确认，Part B 供实施与验证。隔离样例及其验证边界见 §9.1。
 
@@ -269,30 +269,30 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Architecture Acceptance
 
-- [ ] 对照 §7.2 的实际调用链和变更清单，核实复用边界、未改入口及兼容行为，附 evidence-report。
+- [x] 对照 §7.2 的实际调用链和变更清单，核实复用边界、未改入口及兼容行为，附 evidence-report。
 
 ### Dependency Acceptance
 
-- [ ] 按 §8 核对来源版本、开工条件与交付顺序，记录到 verification-plan。
+- [x] 按 §8 核对来源版本、开工条件与交付顺序，记录到 verification-plan。
 
 ### Behavior Acceptance
 
-- [ ] 旧版仅显示等待，版本和来源都一致后才放行。（rv-1.md）
-- [ ] 不请求未批准目标，不传递凭据，提供可读且脱敏的原因。（rv-2.md）
-- [ ] 旧成功失效，复查遵守退避，普通任务不增加外部请求。（rv-3.md）
+- [x] 旧版仅显示等待，版本和来源都一致后才放行。（rv-1.md）
+- [x] 不请求未批准目标，不传递凭据，提供可读且脱敏的原因。（rv-2.md）
+- [x] 旧成功失效，复查遵守退避，普通任务不增加外部请求。（rv-3.md）
 
 ### Documentation Acceptance
 
-- [ ] 按 §7.2 更新指南和相关导航，记录复现步骤、停用办法与隐私限制，核对文档构建结果。
+- [x] 按 §7.2 更新指南和相关导航，记录复现步骤、停用办法与隐私限制，核对文档构建结果。
 
 ### Validation Acceptance
 
-- [ ] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。
-- [ ] 独立复核最终版本。能力或环境故障记 REVIEW_INCIDENT / INCONCLUSIVE，不能算作产品失败或通过。仅 BLOCKER 触发返工，最多两轮验证。
+- [x] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。
+- [x] 独立复核最终版本。能力或环境故障记 REVIEW_INCIDENT / INCONCLUSIVE，不能算作产品失败或通过。仅 BLOCKER 触发返工，最多两轮验证。
 
 ### Delivery Readiness
 
-- [ ] 完成 Final Reconciliation，按证据勾选执行侧项目。PR 呈递 §9.1 原文与证据，未发 PR 时在交付消息原样呈递。真实阻塞按仓库规则记录原因和补验安排。
+- [x] 完成 Final Reconciliation，按证据勾选执行侧项目。PR 呈递 §9.1 原文与证据，未发 PR 时在交付消息原样呈递。真实阻塞按仓库规则记录原因和补验安排。
 
 ## 10. Functional Requirements
 
@@ -326,8 +326,8 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Public behavior and contracts: 合入或验收边可同时要求指定 Release、独立 Git tag、目标环境及命名检查。维护者在本机授权表固定地址和可选构建映射。CLI 帮助、随包操作指南和文档同步更新。
 - Related PRD status: 上游 #798 经 #810 合入。任务树 74386bec 包含 60373861，接管前补丁已单独留存。
 - Requirements and risks: FR-1 至 FR-4 已接入创建、编辑、等待、领取、恢复和发布前判定。独立复核发现后续读取可能令先前检查过期。补入整图与混合依赖的最终时间检查，两个定向负控修复前均失败，修复后均通过。
-- Validation blocker: 未提交工作树无法取得绑定干净提交的正式 runner verifier 结论。保留原人工框与执行侧验收项，不把本地执行器启动记为线上发布。受控验证仅使用临时 Git、真实 CLI 和本机 TLS，托管 API 与执行器为替身。
-- Validation follow-up: 在获授权的候选提交上重新采集 §7.6 证据并执行仓库独立验收，按最终结论回填执行项。继续保留人工确认项。
+- Validation: 独立 verifier 在干净候选提交 `0ff867e0ff0107661993efefad9982f424d4668e` 确认 PASS。342 项专项、双仓 CLI/TLS 回放及严格文档构建通过。详见 §9.1 和证据报告。托管 API 与执行器使用替身，未进行线上发布或部署。
+- Human review: 仅勾选有证据的执行侧项目。请按 §9.1 核对版本放行和零越界请求。人工确认与最终验收保持开放。
 
 ## Change Log
 
@@ -378,4 +378,4 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - After: 支持组合条件和受限别名，各次关键决策重新读取，遇到撤权、退避、混版或过期保持等待。
 - Reason: 仅根据合入记录不能判断下游使用的实际版本。前述阶段记录保留历史状态，以 Final Reconciliation 为当前结论。
 - Impact: 新增本机只读来源配置。未声明附加检查的任务没有额外探针请求。
-- Review: 第一轮独立复核的有效期缺陷已修复。正式提交验收仍未执行。
+- Review: 第一轮独立复核的有效期缺陷已修复。已在干净提交上完成独立复核，待人工验收。
