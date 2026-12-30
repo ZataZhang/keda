@@ -1076,7 +1076,7 @@ PRD 归档检查早于提交后的独立 verifier。若某项依赖尚未执行�
 
 #### PRD Agent 自主返工 {#prd-agent}
 
-新版提交子图 `builtin-v6` 的 `delivery.prd` 通过原只读监督调用选择下一步。通过仍需回复核实过的交付路径。旧 `UNKNOWN` 缺口沿原恢复路径处理。新回复示例为 `UNKNOWN {"gap":"编辑入口拒绝保存","next":"验证保存回读","action":"repair_self","reason":"已定位入口校验，可独立修复"}`。包含 `id`、`related` 在内总长最多 4096 字符。重复动作、缺依据、同时声明通过和缺口、异常退出均不授权写入。
+新版提交子图 `builtin-v6` 的 `delivery.prd` 通过原只读监督调用选择下一步。监督须逐项核实全部实现。通过时只在一行内原样返回一个已核实的变更文件的仓库相对路径，保留文件名内的空格。多文件交付也只选一个能证明交付的文件，不能拼接路径或附加说明。旧 `UNKNOWN` 缺口沿原恢复路径处理。新回复示例为 `UNKNOWN {"gap":"编辑入口拒绝保存","next":"验证保存回读","action":"repair_self","reason":"已定位入口校验，可独立修复"}`。包含 `id`、`related` 在内总长最多 4096 字符。重复动作、缺依据、同时声明通过和缺口、异常退出均不授权写入。
 
 默认开放通过、交还原执行者、自修和求助。委派须由定义显式开放并限制预设，单纯注册 Agent 不授予委派权。检查节点记录 `repair_reviewer`、`repair_action`、`repair_reason` 和可用次数。沿 `prd → implement` 返工时核对下一次实现的 `repair_selected`、剩余预算及实际调用。自修或委派只换一轮，单独写会话结束后仍需重新测试、另开只读会话复核，再过独立 verifier。后续普通返工仍由原执行者处理。独立 verifier 的修复边、收尾重验和已有提交复查不接手这次决定。
 
@@ -3303,11 +3303,14 @@ agent/blocked ── 人工处理 + blocked-continue ──→ agent/running ─
 推送与普通 Runner 共用严格恢复账本，结果不确定时先查询远端引用，确认目标提交尚未到达且可安全快进后才补发。
 恢复路径沿用正常执行时已完成的 pre-PR review。
 
-新建 Draft PR 时，正文复用正常发布路径的 `create_draft_pr` 用例，因此和正常发布一致：内容生成（LLM 正文）+ contract anchors + validation checklist + contract block。内容生成需要内容生成器（`run_recover_command` 装配），生成失败时按 `generated_content` 配置退回 template / fallback。仅当 `get_issue` 失败、拿不到 Issue 标题与正文上下文时才退回确定性极简正文（`Recovered by issue-agent-runner.`）。复用已存在的 PR 时不会改写其正文。
+发布恢复会先读取 Issue，核对当前状态和直发条件。若此时读取失败，Runner 会在推送前报错，也不会创建 PR。请先恢复对 Issue 的读取权限或网络连接，再重试。
 
-**当 `post_pr_supervisor.enabled = true` 时**，成功恢复后会先进入 `agent/supervising` 并运行 post-PR supervisor；只有 supervisor `approve_for_human_review` 后，Issue 才会进入 `agent/automated-review-passed`。
+新建 Draft PR 时，Runner 复用正常发布路径的 `create_draft_pr`，保留契约锚点、验证清单和契约块。正文生成失败时按 `generated_content` 配置使用模板或备用正文。复用已有 PR 时不会改写其正文。
 
-**当 `post_pr_supervisor.enabled = false` 时**，成功恢复后直接移除 `agent/failed` / `agent/running` / `agent/ready`，添加 `agent/automated-review-passed`。
+发布成功后的状态取决于发布方式（以下为默认标签）：
+
+- **直发（DIRECT）**：跳过 post-PR supervisor，转入 `agent/automated-review-passed`，完成直发交接。
+- **普通发布**：启用 `post_pr_supervisor.enabled` 时，先进入 `agent/supervising`，由 supervisor 审核通过后转入 `agent/automated-review-passed`。关闭该选项时直接转入 `agent/automated-review-passed`。
 
 如果失败发生在 `Refusing to publish forbidden paths: ...` 这类 forbidden path 拦截处，并且人工已经确认这些文件可以提交、手动创建了本地 commit，应改走 `agent/running` 的本地 commit 复用路径，让 `kc run` 执行完整的 verification、pre-PR review、publish 和 post-PR supervisor：
 

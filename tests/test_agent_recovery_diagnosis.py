@@ -633,6 +633,27 @@ def test_resolved_baseline_supersedes_stale_handoff(request_context, outputs):
     assert recovery_task(restored, {"failed_phase": "evidence"}, summary) == ("evidence", summary)
 
 
+def test_prd_proof_selects_one_verified_path(request_context, monkeypatch):
+    """多文件交付要完整核对，但成功凭据只能选择一个真实路径。"""
+    from backend.core.use_cases.agent_runner_prd_claim import PrdClaim, PrdImplementationError
+
+    paths = {"first.py", "second file.py"}
+    for path in paths:
+        (request_context.worktree_path / path).write_text("pass", encoding="utf-8")
+    replies = iter(["first.py second file.py", "second file.py"])
+
+    def supervise(_request, prompt):
+        assert "只返回一个" in prompt and "不得列举" in prompt
+        assert all(path in prompt for path in paths)
+        return next(replies)
+
+    monkeypatch.setattr(diagnosis, "readonly_supervisor", supervise)
+    claim = PrdClaim(request_context, "abc:goal.md")
+    with pytest.raises(PrdImplementationError):
+        claim.confirm_implementation(paths, "goal.md")
+    claim.confirm_implementation(paths, "goal.md")
+
+
 @pytest.mark.parametrize(
     "reply",
     [
