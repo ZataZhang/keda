@@ -13,7 +13,7 @@ Read the matching reference first. Route CLI requests by command. Read-only requ
 |---|---|---|
 | 工作流 | 内置交付、覆盖、节点执行策略（execution_policy）、预算、Goal 驱动、Loop 返工、插入节点、会话控制、完成检查、恢复、取消、查看/接续 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
 | 浏览器 | 页面操作 / 截图 | `${CODEBUDDY_SKILL_DIR}/references/browser.md` |
-| 建 issue | 建 issue / 修改依赖策略 / issue create / issue dependencies set / PRD 发布与恢复 | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |
+| 建 issue | 本仓与跨仓依赖 / issue create / issue dependencies set / PRD 发布与恢复 | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |
 | 查 issue | 查 issue / issue list / 看看有哪些 Issue / 这个 PRD 有 issue 吗 | `${CODEBUDDY_SKILL_DIR}/references/issue-inspect.md` |
 | 查生命周期 | 当前到哪个 lifecycle / 哪些 Issue 已通过某个阶段 / 看 Issue 的生命周期时间线 | `${CODEBUDDY_SKILL_DIR}/references/lifecycle.md` |
 | 查事件 | 查本地执行事实 / 断点续读事件 / kc events | `${CODEBUDDY_SKILL_DIR}/references/events.md` |
@@ -30,8 +30,6 @@ Read the matching reference first. Route CLI requests by command. Read-only requ
 | 装环境与查 Agent 配置 | kc eval / `kc eval replay` 离线比较可信本地提交的恢复行为与 CI 接续（macOS 与 Linux，先读 verdict） / kc config migrate / kc init / kc skill install / kc skill repair-operator / kc desktop install / agent doctor / kc agent exec / kc agent lifecycle / kc agent preset / kc agent fallback / kc agent list / kc agent setup / kc agent add / kc agent usage / kc session / kc repl / kc preview | `${CODEBUDDY_SKILL_DIR}/references/setup-and-config.md` |
 
 Use the repository guide and live `--help` for command details. `--dry-run` only previews. The old `iar` command is no longer installed. Use `kc` or `kedacode` in scripts and CI.
-
-For cross-repository gates, consult [Issue creation](references/create-issue.md) before using `--depends-on-delivery` or `--clear-deliveries`. Keep restricted identifiers local.
 
 ## Refresh the Console
 
