@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import logging
 import random
-import re
 import subprocess
 import time
 import tomllib
@@ -66,6 +65,7 @@ from backend.infrastructure.github_helpers import (
     _GITHUB_API_RATE_LIMIT_PATTERN,
     _GITHUB_AUTH_REJECTION_PATTERN,
     _RETRYABLE_GH_ERROR_PATTERNS,
+    _gh_operation_label,
     _github_command_write_hint,
     sanitize_github_body,
 )
@@ -146,41 +146,6 @@ _FALLBACK_RATE_LIMIT_PAUSE = timedelta(minutes=10)
 _AUTH_LOGIN_CACHE_TTL_SECONDS = 600.0
 _GITHUB_AUTH_LOGIN_CACHE: dict[str, tuple[float, str]] = {}
 
-# ``gh api`` 里消耗下一个参数作为取值的选项；识别端点路径时要跳过它们。
-_GH_API_VALUE_OPTIONS = frozenset(
-    {
-        "-X",
-        "--method",
-        "-f",
-        "-F",
-        "--field",
-        "--raw-field",
-        "-H",
-        "--header",
-        "-q",
-        "--jq",
-        "--input",
-        "-t",
-        "--template",
-        "--cache",
-        "--hostname",
-    }
-)
-_REPO_PREFIX_PATTERN = re.compile(r"^repos/[^/]+/[^/]+(?:/|$)")
-# 额度账本跨进程共享，只保留明确的端点模板，不写入私有仓库、账号或 ref。
-_GH_API_OPERATION_PATTERNS = (
-    (re.compile(r"^issues$"), "issues"),
-    (re.compile(r"^issues/\d+$"), "issues/N"),
-    (re.compile(r"^issues/\d+/(comments|labels|events)$"), r"issues/N/\1"),
-    (re.compile(r"^issues/comments/\d+$"), "issues/comments/N"),
-    (re.compile(r"^pulls$"), "pulls"),
-    (re.compile(r"^pulls/\d+$"), "pulls/N"),
-    (re.compile(r"^commits/[^/]+/(check-runs|status)$"), r"commits/COMMIT/\1"),
-    (re.compile(r"^check-runs/\d+/annotations$"), "check-runs/N/annotations"),
-    (re.compile(r"^collaborators/[^/]+/permission$"), "collaborators/USER/permission"),
-    (re.compile(r"^compare/.+$"), "compare/REFS"),
-)
-
 
 def _retry_delay_for_attempt(attempt_number: int, retry_deadline: float) -> float:
     """计算不超过总 deadline 的指数退避时间。"""
@@ -188,49 +153,6 @@ def _retry_delay_for_attempt(attempt_number: int, retry_deadline: float) -> floa
     base_delay_seconds = min(_GH_RETRY_DELAY_SECONDS * (2 ** (attempt_number - 1)), 12.0)
     jittered_delay_seconds = base_delay_seconds * random.uniform(0.75, 1.25)
     return min(jittered_delay_seconds, remaining_seconds)
-
-
-def _gh_operation_label(command: Sequence[str]) -> str:
-    """把 ``gh`` 命令压成不含编号与仓库名的操作标签，用于用量账本聚合。
-
-    ``gh issue create ...`` → ``issue create``；
-    ``gh api -X GET repos/o/r/issues/12/comments`` → ``api GET issues/N/comments``。
-    """
-    if len(command) < 2 or command[0] != "gh":
-        return "other"
-    if command[1] != "api":
-        return (
-            " ".join(command[1:3])
-            if len(command) > 2 and not command[2].startswith("-")
-            else command[1]
-        )
-    method = "GET"
-    endpoint = ""
-    arguments = iter(command[2:])
-    for argument in arguments:
-        if argument in {"-X", "--method"}:
-            method = next(arguments, "GET").upper()
-        elif argument.startswith("--method="):
-            method = argument.partition("=")[2].upper()
-        elif argument.startswith("-X") and len(argument) > 2:
-            method = argument[2:].upper()
-        elif argument in _GH_API_VALUE_OPTIONS:
-            next(arguments, None)
-        elif not argument.startswith("-") and not endpoint:
-            endpoint = argument
-    endpoint = endpoint.split("?", 1)[0]
-    repository_match = _REPO_PREFIX_PATTERN.match(endpoint)
-    if repository_match:
-        relative_endpoint = endpoint[repository_match.end() :]
-        operation = "repository" if not relative_endpoint else "other"
-        for pattern, replacement in _GH_API_OPERATION_PATTERNS:
-            if pattern.fullmatch(relative_endpoint):
-                operation = pattern.sub(replacement, relative_endpoint)
-                break
-    else:
-        operation = endpoint if endpoint in {"graphql", "user", "rate_limit"} else "other"
-    safe_method = method if method in {"GET", "POST", "PATCH", "PUT", "DELETE"} else "OTHER"
-    return f"api {safe_method} {operation}"
 
 
 def _owner_repo_from_remote_url(remote_url: str) -> str | None:

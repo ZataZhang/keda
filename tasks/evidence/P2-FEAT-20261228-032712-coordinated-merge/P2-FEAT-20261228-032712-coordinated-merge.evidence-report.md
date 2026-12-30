@@ -16,7 +16,7 @@ LOG-002 · PASS（专项，非 Issue 验收）：`tests/test_github_api_budget.p
 
 互斥边界：独立复核在临时数据库中复现两个独立恢复账本各自成功领取同一操作，同一个共享文件内才有本机 CAS 互斥；模拟另一机器读取时既有恢复存储会把在途记录转成未知。现有队列、认领与恢复记录均不能据此保证跨机器成员 fence，也不能排除旧客户端。需先实现可恢复的共享协调权和所有写入口的受控保留，再验证旧客户端及未知控制权下的拒绝行为。
 
-当前增量验证（仅覆盖已实现部分）：`PYTHONPATH=src just test` 通过 200 项；预览、额度账本、依赖、人工接管、单仓合并、恢复账本和随包 skill 的专项 pytest 通过 337 项；`PYTHONPATH=src just lint --reuse` 与 `PYTHONPATH=src uv run mkdocs build --strict` 通过。PRD structure checker 通过结构检查，不代表验收通过。
+当前增量验证（仅覆盖已实现部分）：`PYTHONPATH=src just test` 通过 200 项；预览、额度账本、依赖、人工接管、单仓合并、恢复账本和随包 skill 的专项 pytest 通过 337 项；`PYTHONPATH=src just lint --reuse` 与 `PYTHONPATH=src uv run mkdocs build --strict` 通过。随后为满足单文件行数上限，将用量分类规则整体移入已有的 GitHub 辅助模块；该调整后的 `just test` 通过 90 项，受影响专项通过 142 项，并重新执行只读烟测。PRD structure checker 通过结构检查，不代表验收通过。
 
 ## Dependency Gate
 
