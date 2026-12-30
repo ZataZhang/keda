@@ -169,7 +169,7 @@ jobs:
         run: |
           capture_dir="$(node tests/visual-fixture/capture.mjs)"
           mkdir "$RUNNER_TEMP/sidebar-fixture"
-          cp "$capture_dir"/{design,broken,fixed}.png "$capture_dir/captures.json" "$RUNNER_TEMP/sidebar-fixture/"
+          cp -R "$capture_dir"/blind "$capture_dir"/{design,copy,broken,fixed}{,-dialog}.png "$capture_dir/captures.json" "$RUNNER_TEMP/sidebar-fixture/"
 
       - name: Keep synthetic sidebar screenshots
         if: steps.console.outputs.visual_fixture == 'true'

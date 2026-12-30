@@ -7060,8 +7060,8 @@ pnpm --ignore-workspace exec playwright install chromium
 node tests/visual-fixture/capture.mjs
 ```
 
-脚本在 1280×800 视口依次打开设计、侧栏落到底部的错误版和修复版。三次都打开并关闭明细，再检查操作区位置。成功后输出临时目录，其中包含隔离 Git 仓库、三张 PNG 和记录提交、树、坐标及图片摘要的 `captures.json`。基线分支为 `main`，错误版和修复版分别为 `candidate~1` 和 `candidate`。加 `--preview` 可在两分钟内访问打印地址下的 `/design`、`/broken` 和 `/fixed`，预览不生成证据。
+脚本在 1280×800 视口采集四个版本，每版各有明细弹窗打开、关闭两张 PNG。基线 `main` 同时登记这两个必查状态。`copy-control` 只增加允许换行的文案，脚本检查正文变高且侧栏横坐标不变。`candidate~1` 的侧栏落到底部，`candidate` 恢复分栏。加 `--preview` 可在两分钟内访问打印地址下的 `/design`、`/copy`、`/broken` 和 `/fixed`，预览不生成证据。
 
-这些截图仅用于隔离样例的布局检查。脚本不注册任务、不发送图片，也不生成模型读图回执或产品验收结论。
+脚本输出临时目录。盲测时只提供其中的 `blind/`，按文件后缀把三个随机编号的候选与同状态的 `reference` 配对。先记录各组判断，再用上层 `captures.json` 中的 alias、路由、Git 提交、树、坐标和两张图的摘要核对。截图属于隔离浏览器样例，脚本不注册任务、不发送图片，也不生成模型读图回执或产品验收结论。
 
-修改 `tests/playwright-e2e/tests/visual-fixture/` 的 PR 会在 Ubuntu 的 Frontend Build 中复用 Chromium 运行样例。下载 `sidebar-fixture` 可核对三张合成订单截图和 `captures.json`，保留三天。隔离 Git 仓库不上传。
+修改 `tests/playwright-e2e/tests/visual-fixture/` 的 PR 会在 Ubuntu 的 Frontend Build 中复用 Chromium 运行样例。`sidebar-fixture` 保留原图、匿名副本和对照记录三天，不上传隔离 Git 仓库。
