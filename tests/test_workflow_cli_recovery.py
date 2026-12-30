@@ -1142,3 +1142,66 @@ def test_cancel_human_output_uses_workflow_run_renderer(
     workflow._render_human_workflow_result("cancel", payload)
 
     assert rendered_payloads == [payload]
+
+
+def test_cli_agent_node_policy_isolation(workflow_cli: _WorkflowCli) -> None:
+    """两个相同角色的真实子进程按各自策略执行，续接不消耗节点重试次数。"""
+    script = workflow_cli.repository / "policy_agent.py"
+    script.write_text(
+        """import json, sys, time
+from pathlib import Path
+log = Path("starts.txt")
+resumed = "--resume" in sys.argv
+session = sys.argv[sys.argv.index("--resume")+1] if resumed else "new-" + str(time.time_ns())
+with log.open("a", encoding="utf-8") as stream:
+    stream.write(session + "\\n")
+print(json.dumps({"type":"thread.started","thread_id":session}), flush=True)
+if not resumed:
+    time.sleep(3)
+print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":"KC_RESULT: approved"}}))
+""",
+        encoding="utf-8",
+    )
+    with workflow_cli.config.open("a", encoding="utf-8") as config:
+        config.write(
+            "\n[agent_runner.runner]\ntimeout_resume_attempts = 0\n"
+            "[agent_runner.agents.probe]\n"
+            f"bin = {json.dumps(sys.executable)}\n"
+            'label = "agent/probe"\nsupports_resume = true\n'
+            'resume_args = ["--resume", "{session_id}"]\n'
+            "[agent_runner.agents.probe.profiles.deliberate]\n"
+            f"args = [{json.dumps(str(script))}]\n"
+            'prompt_delivery = "argv_tail"\noutput_protocol = "codex-json-lines"\nread_only = true\n'
+        )
+    nodes = [
+        {
+            "id": name,
+            "name": name,
+            "kind": "agent",
+            "capability": "agent.lifecycle",
+            "parameters": {"role": "verifier", "agent": "probe", "execution_policy": policy},
+        }
+        for name, policy in (
+            (
+                "first",
+                {
+                    "timeout_seconds": 10,
+                    "inactivity_timeout_seconds": 1,
+                    "timeout_resume_attempts": 1,
+                },
+            ),
+            ("second", {"timeout_seconds": 8, "inactivity_timeout_seconds": 0}),
+        )
+    ]
+    workflow_cli.apply(
+        "policy-probe", nodes, [{"source": "first", "on_result": "approved", "target": "second"}]
+    )
+    completed = workflow_cli.call("run", "policy-probe")
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    starts = (workflow_cli.repository / "starts.txt").read_text(encoding="utf-8").splitlines()
+    assert len(starts) == 3
+    assert starts[0] == starts[1] != starts[2]
+    assert [step["result"] for step in json.loads(completed.stdout)["executions"]] == [
+        "approved",
+        "approved",
+    ]

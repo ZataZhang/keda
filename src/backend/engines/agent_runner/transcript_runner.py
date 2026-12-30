@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from backend.core.use_cases.workflow_agent_policy import current_agent_budget
 from backend.core.shared.interfaces.agent_output_protocol import (
     IAgentOutputProtocolRegistry,
     OutputRelayRequest,
@@ -40,6 +41,8 @@ class SubprocessTranscriptRunner:
         """注入应用配置与输出协议注册表（组装根负责构造）。"""
         self._config = config
         self._protocol_registry = protocol_registry
+        # 辩论参与者在线程池中运行，在线程启动前捕获冻结的节点策略。
+        self._budget = current_agent_budget()
 
     def run(
         self,
@@ -83,6 +86,14 @@ class SubprocessTranscriptRunner:
         # ``prompt_delivery`` 声明驱动，协议实现不做猜测。
         request = OutputRelayRequest(
             argv=invocation.argv,
+            timeout=self._budget.timeout(self._config.runner.timeout_seconds)
+            if self._budget
+            else None,
+            inactivity_timeout=self._budget.inactivity(
+                self._config.runner.inactivity_timeout_seconds
+            )
+            if self._budget
+            else None,
             cwd=cwd,
             prompt_text=prompt,
             prompt_delivery=invocation.prompt_delivery,

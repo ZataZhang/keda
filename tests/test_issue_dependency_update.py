@@ -9,6 +9,7 @@ import pytest
 from backend.api.cli import main
 from backend.core.shared.models.agent_runner import (
     AppConfig,
+    DependencyReference,
     DependencyDeclaration,
     RepositoryRunContext,
 )
@@ -16,6 +17,7 @@ from backend.core.use_cases.agent_runner_dependencies import (
     parse_dependency_marker,
     parse_delivery_dependencies,
 )
+from backend.core.use_cases.delivery_dependency_edit import replace_dependency_marker
 from backend.core.use_cases.issue_dependency_update import (
     IssueDependencyUpdate,
     update_issue_dependencies,
@@ -65,7 +67,13 @@ def test_plain_issue_updates_preserve_body_and_use_real_gate(
 
 @pytest.mark.parametrize(
     "labels,state",
-    [(("agent/running",), "OPEN"), (("agent/review",), "OPEN"), (("agent/waiting",), "CLOSED")],
+    [
+        (("agent/ready", "Human/Taken-Over"), "OPEN"),
+        (("agent/running",), "OPEN"),
+        (("agent/ready", "Agent/Running"), "OPEN"),
+        (("agent/review",), "OPEN"),
+        (("agent/waiting",), "CLOSED"),
+    ],
 )
 def test_active_or_closed_issues_refuse_before_mutation(tmp_path, labels, state) -> None:
     """已开始或关闭的任务不能通过此命令换执行基础。"""
@@ -79,6 +87,39 @@ def test_active_or_closed_issues_refuse_before_mutation(tmp_path, labels, state)
             SubprocessRunner(),
         )
     assert not any(call["method"].startswith("edit_") for call in client.calls)
+
+
+def test_dependency_editor_refuses_cross_repository_reference_without_remote_port() -> None:
+    """编辑器不得静默丢弃尚无远端读取端口的跨仓依赖。"""
+    client = _StatefulGitHubClient()
+    declaration = DependencyDeclaration(
+        references=(DependencyReference("github.com", "acme", "alpha", 17),)
+    )
+    with pytest.raises(ValueError, match="Cross-repository dependencies are not supported"):
+        update_issue_dependencies(
+            IssueDependencyUpdate(_context(Path(".")), 199, declaration),
+            client,
+            SubprocessRunner(),
+        )
+    assert client.calls == []
+
+
+def test_replace_dependency_marker_preserves_repository_reference_and_condition() -> None:
+    """改写 marker 策略时保留仓库身份和逐边放行条件。"""
+    declaration = DependencyDeclaration(
+        references=(DependencyReference("github.com", "acme", "alpha", 17, "accepted"),)
+    )
+
+    replaced = replace_dependency_marker(
+        "# Description\n\n<!-- kc:depends-on #42 -->\n",
+        declaration,
+    )
+
+    expected = (
+        "<!-- kc:depends-on " "https://github.com/acme/alpha/issues/17 condition=accepted -->"
+    )
+    assert expected in replaced
+    assert "#42" not in replaced
 
 
 @pytest.mark.parametrize(
@@ -103,7 +144,7 @@ def test_real_cli_updates_published_prd_on_isolated_branch(
     prd_path = repo_path / "tasks/pending/feature.md"
     prd_path.parent.mkdir(parents=True)
     prd_path.write_text(
-        "# PRD: test\n\n## Delivery Dependencies\n- Depends on tasks/issues: #198\n- Gate type: hard\n- Sequence: via-main\n- Notes: preserve this explanation\n\n## Acceptance Checklist\n- [ ] preserve this oracle\n",
+        "# PRD: test\n\n## Delivery Dependencies\n- Depends on tasks/issues: #198\n- Gate type: hard\n- Sequence: via-main\n- Notes: preserve this explanation https://example.org/notes\n\n## Acceptance Checklist\n- [ ] preserve this oracle\n",
         encoding="utf-8",
     )
     client = _StatefulGitHubClient()
@@ -129,6 +170,7 @@ def test_real_cli_updates_published_prd_on_isolated_branch(
     assert _remote_ref_sha(remote_path, "main") == before_sha
     updated_prd = prd_path.read_text(encoding="utf-8")
     assert parse_delivery_dependencies(updated_prd).sequence == expected_sequence
+    assert "https://example.org/notes" in updated_prd
     assert "preserve this explanation" in updated_prd
     assert "preserve this oracle" in updated_prd
     published_prd = _run_git(
@@ -319,3 +361,50 @@ def test_unqueued_prd_issue_stays_unqueued_across_dependency_updates(
     metadata = parse_prd_publication_metadata(updated.body)
     assert metadata is not None
     assert metadata.queue_ready is False
+
+
+@pytest.mark.parametrize("upstream", ["17 condition=accepted", "invalid"])
+@pytest.mark.parametrize("location", ["issue", "marker", "inline", "list"])
+def test_local_edit_preserves_remote_gate_before_dequeue(tmp_path, upstream, location) -> None:
+    """本仓编号不能覆盖跨仓验收或无法识别的上游。"""
+    client = _StatefulGitHubClient()
+    url = f"https://github.com/acme/alpha/issues/{upstream}"
+    original = f"<!-- kc:depends-on {url} -->"
+    in_prd = location != "issue"
+    if location in ("inline", "list"):
+        prefix = "#17, " if location == "inline" else "\n  - "
+        original = f"## Delivery Dependencies\n- Depends on tasks/issues: {prefix}{url}\n"
+    prd_path = tmp_path / "tasks/pending/feature.md"
+    if in_prd:
+        prd_path.parent.mkdir(parents=True)
+        prd_path.write_text(original, encoding="utf-8")
+    issue_body = "PRD path: `tasks/pending/feature.md`" if in_prd else original
+    client._issue_get_bodies[199] = issue_body
+    client._issue_labels[199] = ("agent/waiting",)
+    with pytest.raises(ValueError, match="Cross-repository"):
+        update_issue_dependencies(
+            IssueDependencyUpdate(_context(tmp_path), 199, DependencyDeclaration((198,))),
+            client,
+            SubprocessRunner(),
+        )
+    assert client.get_issue(199).body == issue_body
+    assert client.get_issue(199).labels == ("agent/waiting",)
+    if in_prd:
+        assert prd_path.read_text(encoding="utf-8") == original
+
+
+def test_clear_deliveries_requires_explicit_consent_and_preserves_queue(tmp_path) -> None:
+    """显式删除受限边，不能悄悄把未授权的任务送入队列。"""
+    client = _StatefulGitHubClient()
+    client._issue_get_bodies[199] = (
+        "preserve\n<!-- kc:depends-on restricted:0123456789abcdef0123456789abcdef -->"
+        "\n<!-- kc:depends-on delivery-v1 #0 -->"
+    )
+    client._issue_labels[199] = ("type/feature",)
+    request = IssueDependencyUpdate(
+        _context(tmp_path), 199, DependencyDeclaration(), clear_deliveries=True
+    )
+    result = update_issue_dependencies(request, client, SubprocessRunner())
+    assert result["status_label"] is None
+    assert client.get_issue(199).body.strip() == "preserve"
+    assert "agent/ready" not in client.get_issue(199).labels

@@ -612,6 +612,7 @@ def test_run_pre_pr_review_runs_agent_and_approves_when_no_changes(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -704,6 +705,7 @@ def test_run_pre_pr_review_commits_reviewer_changes(tmp_path: Path) -> None:
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -789,6 +791,7 @@ class _PatchingReviewRunner(FakeProcessRunner):
         capture_output=True,
         label=None,
         output_protocol=None,
+        inactivity_timeout=None,
         attempt_key: str | None = None,
     ):
         command_tuple = tuple(command)
@@ -942,6 +945,7 @@ def test_run_pre_pr_review_empty_commit_request_with_approval_converges(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1037,6 +1041,7 @@ def test_run_pre_pr_review_uses_commit_request_verdict_when_stdout_unparseable(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1129,6 +1134,7 @@ def test_run_pre_pr_review_empty_commit_request_changes_requested_soft_fails(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1189,6 +1195,7 @@ def test_run_pre_pr_review_rejects_changes_requested_without_commit_request(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1237,7 +1244,7 @@ def test_run_pre_pr_review_passes_configured_timeout(tmp_path: Path) -> None:
     class _RecordingTimeoutRunner(FakeProcessRunner):
         def __init__(self) -> None:
             super().__init__()
-            self.agent_timeouts: list[int | None] = []
+            self.agent_timeouts: list[tuple[int | None, int | None]] = []
 
         def run(
             self,
@@ -1249,12 +1256,13 @@ def test_run_pre_pr_review_passes_configured_timeout(tmp_path: Path) -> None:
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
             if command_tuple[:1] == ("codex",):
                 self.calls.append(list(command))
-                self.agent_timeouts.append(timeout)
+                self.agent_timeouts.append((timeout, inactivity_timeout))
                 return CommandResult(
                     command=command_tuple,
                     return_code=0,
@@ -1291,7 +1299,7 @@ def test_run_pre_pr_review_passes_configured_timeout(tmp_path: Path) -> None:
     )
 
     assert final_sha == "before-sha"
-    assert fake_runner.agent_timeouts == [42]
+    assert fake_runner.agent_timeouts == [(42, 600)]
 
 
 def test_run_pre_pr_review_soft_fails_with_findings_on_last_cycle(
@@ -1312,6 +1320,7 @@ def test_run_pre_pr_review_soft_fails_with_findings_on_last_cycle(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1421,6 +1430,7 @@ def test_run_pre_pr_review_reminds_reviewer_then_commits(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1527,6 +1537,7 @@ def test_run_pre_pr_review_zero_reminder_attempts_fails_fast(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1643,6 +1654,7 @@ def test_run_pre_pr_review_last_cycle_partial_patch_preserves_findings(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1729,6 +1741,7 @@ def test_run_pre_pr_review_retries_transient_reviewer_error(tmp_path: Path) -> N
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1794,6 +1807,7 @@ def test_run_pre_pr_review_escalates_provider_capacity(tmp_path: Path) -> None:
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1870,6 +1884,7 @@ def test_run_pre_pr_review_escalates_on_reviewer_timeout(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -2000,6 +2015,7 @@ def test_run_pre_pr_review_feeds_commit_failure_to_next_cycle(tmp_path: Path) ->
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout=None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -2363,6 +2379,7 @@ class _ReviewerFallbackRunner(FakeProcessRunner):
         input_text=None,
         label=None,
         output_protocol=None,
+        inactivity_timeout=None,
         attempt_key: str | None = None,
     ):  # type: ignore[override]
         command_tuple = tuple(command)

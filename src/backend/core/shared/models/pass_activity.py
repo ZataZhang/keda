@@ -13,7 +13,7 @@ class PassActivity:
     是为了不改变 ``run_once`` 既有的退出码返回约定。
 
     Attributes:
-        ready_found: 本轮 ready 队列里读到的 Issue 数；``0`` 且没有别的活动时即空闲。
+        ready_found: 本轮就绪队列中排除仍在等待依赖的任务数；``0`` 且没有别的活动时即空闲。
     """
 
     ready_found: int = 0

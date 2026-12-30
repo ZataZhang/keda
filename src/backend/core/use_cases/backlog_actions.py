@@ -1,17 +1,7 @@
-"""Backlog start actions: single PRD, global scheduling, continuous advance.
+"""从 Backlog 单项启动、全局启动和持续补位，复用既有建单、标签和运行流程。
 
-Actions reuse existing Issue creation, label editing, and runner spawn
-workflows so the backlog layer never bypasses the KedaCode state machine.
-
-Three entry points share one selection rule (see :func:`_select_eligible_prds`):
-
-- :func:`start_prd` — start exactly one PRD (console single-start).
-- :func:`start_global_backlog` — one-shot batch start used by the console.
-- :func:`advance_backlog_queue` — continuous scheduling: reconcile finished
-  queue entries, then top the queue up to the resolved execution ceiling.
-
-:func:`enqueue_prd_ready` 不参与这条选择规则：它只把**指定**的一个 PRD 放进
-``agent/ready``，绝不启动 runner，是否被领取交给 daemon / autopilot。
+三个执行入口共用 _select_eligible_prds。enqueue_prd_ready 只将指定 PRD 放入
+agent/ready，交由 daemon 或 autopilot 领取，不启动 runner。
 """
 
 from __future__ import annotations
@@ -293,7 +283,9 @@ def start_prd(
             GitHub 之前就被拒绝。
     """
     context = _resolve_context(repo_id, contexts)
-    prds = scan_backlog_prds(context.repo_path, include_archived=False).prds
+    prds = scan_backlog_prds(
+        context.repo_path, include_archived=False, delivery_client=github_client
+    ).prds
     prd = next((p for p in prds if p.prd_path == prd_path), None)
     if prd is None:
         raise BacklogActionError(f"PRD not found or not pending: {prd_path}")
@@ -511,7 +503,9 @@ def start_global_backlog(
 
     context = _resolve_context(repo_id, contexts)
     github_client = github_client_factory(context.repo_path)
-    prds = scan_backlog_prds(context.repo_path, include_archived=False).prds
+    prds = scan_backlog_prds(
+        context.repo_path, include_archived=False, delivery_client=github_client
+    ).prds
     block_reasons = evaluate_backlog_dependencies(
         prds,
         github_client=github_client,
@@ -729,7 +723,9 @@ def enqueue_prd_ready(
         BacklogEnqueueConflictError: 关联 Issue 正在执行中。
     """
     context = _resolve_context(repo_id, contexts)
-    prds = scan_backlog_prds(context.repo_path, include_archived=False).prds
+    prds = scan_backlog_prds(
+        context.repo_path, include_archived=False, delivery_client=github_client
+    ).prds
     prd = next((item for item in prds if item.prd_path == prd_path), None)
     if prd is None:
         raise BacklogActionError(f"PRD not found or not pending: {prd_path}")
@@ -868,7 +864,9 @@ def advance_backlog_queue(
 
     # Archived PRDs are scanned too: "the PRD moved to tasks/archive/" is the
     # terminal signal that lets its queue entry be closed.
-    scanned_prds = scan_backlog_prds(context.repo_path, include_archived=True).prds
+    scanned_prds = scan_backlog_prds(
+        context.repo_path, include_archived=True, delivery_client=github_client
+    ).prds
     block_reasons = evaluate_backlog_dependencies(
         scanned_prds,
         github_client=github_client,

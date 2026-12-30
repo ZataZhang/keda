@@ -577,6 +577,7 @@ class AgentRunnerValidationSettings(BaseModel):
     verifier_inactivity_timeout_seconds: int = 1200
     artifact_health_enabled: bool = True
     frontend_visual_evidence_required: bool = True
+    visual_review_mode: Literal["off", "report", "required"] = "off"
     frontend_paths: list[str] = Field(default_factory=lambda: ["frontend-admin", "frontend-public"])
     # jscpd:ignore-end
 
@@ -681,6 +682,7 @@ class AgentRunnerDaemonSettings(BaseModel):
     # ``agent/running`` 僵尸 attempt，给出续传 / 重跑 / 判失败三出口留痕。关闭后
     # Phase -1 整轮空转（僵尸保持 agent/running 不被触碰），即回退到本特性前的现状。
     reconcile_stale_attempts: bool = True
+    recovery_mode: Literal["off", "observe", "safe"] = "safe"
     # claim 老化阈值(秒):claim marker 含 ``started_at`` 且距 now 超过此值时,
     # 即便 PID 仍存活也视为 stale（"daemon 自身持锁 claim 但已卡死"的死锁兜底）。
     # 默认 5 小时：必须大于 ``runner.timeout_seconds``（默认 4 小时），否则仍在正常运行
@@ -737,6 +739,7 @@ class AgentRunnerPrePrReviewSettings(BaseModel):
     repair_agent: str = "self"
     max_attempts: int = 2
     timeout_seconds: int = 1800
+    inactivity_timeout_seconds: int = Field(default=600, ge=0)
     # 报出 findings 后缺少提交请求或实际补丁时，同轮提醒修复者的次数。
     commit_request_reminder_attempts: int = 1
     # Review rules template; supports either a single string or a list of
@@ -775,6 +778,7 @@ class AgentRunnerPostPrSupervisorSettings(BaseModel):
     # 回落并写日志）/ 任意已注册 agent 名。
     repair_agent: str = "self"
     max_repair_attempts: int = 2
+    max_rebase_rounds: int = 2
     max_agent_crash_retries: int = 5
     crash_retry_initial_backoff_seconds: int = 30
     crash_retry_max_backoff_seconds: int = 600

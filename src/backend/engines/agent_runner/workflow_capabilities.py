@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from backend.core.shared.models.lifecycle_agent import LIFECYCLE_AGENT_KEYS
-from backend.core.shared.models.workflow_goal import WorkflowGoal
 from backend.core.shared.models.workflow import WorkflowCapability, WorkflowNodeKind
+from backend.core.shared.models.workflow_goal import WorkflowGoal
+from backend.core.use_cases.repair_decision import RepairPolicy
+from backend.core.use_cases.workflow_agent_policy import agent_policy_parameters
 
 
 def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
@@ -33,6 +35,11 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
                     "required": True,
                     "examples": list(LIFECYCLE_AGENT_KEYS),
                 },
+                "repair_decision": {
+                    "type": "object",
+                    "required": False,
+                    "schema": RepairPolicy.model_json_schema(),
+                },
                 "preset": {"type": "string", "required": False},
                 "agent": {"type": "string", "required": False},
                 "instructions": {"type": "string", "required": False},
@@ -51,6 +58,11 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             outputs={
                 "success": "Agent 调用完成",
                 "plan": "独立问答 planner 已校验的计划",
+                "retry": "交回原执行者",
+                "repair_self": "判断者另开写会话",
+                "delegate": "委派获准预设",
+                "blocked": "等待人工决定",
+                "repair_choice": "已校验的单轮决定与执行身份",
                 "approved": "独立校验或审核通过",
                 "ready": "节点可以继续",
                 "issue": "已生成 Issue 正文",
@@ -392,6 +404,7 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             },
             outputs={
                 "repaired": "修复完成并推送了新提交",
+                "waiting": "已推送变基提交，等待确认同一 PR 的可合并状态",
                 "blocked": "修复被预算或幂等去重拦截，转交人工",
                 "failed": "修复执行失败",
                 "external_id": "确认的 PR 编号",
@@ -468,7 +481,14 @@ def workflow_capability_catalog() -> dict[str, WorkflowCapability]:
             recovery="reconcile_external_creation_or_preserve_local_artifact",
         ),
     )
-    return {capability_spec.id: capability_spec for capability_spec in capability_specs}
+    return {
+        spec.id: spec.model_copy(
+            update={
+                "parameters": {**spec.parameters, **agent_policy_parameters(spec.kind, spec.id)}
+            }
+        )
+        for spec in capability_specs
+    }
 
 
 __all__ = ["workflow_capability_catalog"]

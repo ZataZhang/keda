@@ -249,8 +249,28 @@ def process_resumable_workflows(
     active_runs = workflow_store.list_active_runs(context.repo_id)
     released_issues: set[int] = set()
     for active_run in active_runs:
-        if getattr(active_run, "is_supervision_child", False):
-            continue
+        child = getattr(active_run, "is_supervision_child", False)
+        if child:
+            # 父运行已失去认领且仅在监督交接处中断，才可核对其唯一变基子节点。
+            if active_run.state != WorkflowRunState.RUNNING:
+                continue
+            parent = workflow_store.get_run(str(active_run.trigger_inputs["parent_run_id"]))
+            if not (
+                parent
+                and parent.repository_id == active_run.repository_id
+                and parent.issue_number == active_run.trigger_inputs.get("issue_number")
+                and parent.workflow_id == "delivery"
+                and parent.selection_source == "builtin_default"
+                and parent.state == WorkflowRunState.NEEDS_RECONCILIATION
+                and any(
+                    entry.node_id == "supervise"
+                    and entry.state == "needs_reconciliation"
+                    and (entry.checkpoint or {}).get("reconciliation_reason") == ORPHANED_DELIVERY
+                    and entry.inputs.get("supervision_run_id") == active_run.run_id
+                    for entry in workflow_store.list_executions(parent.run_id)
+                )
+            ):
+                continue
         if active_run.state is WorkflowRunState.NEEDS_RECONCILIATION:
             if active_run.issue_number is not None:
                 try:
@@ -277,6 +297,15 @@ def process_resumable_workflows(
                 for step in workflow_store.list_executions(active_run.run_id)
                 if step.state is WorkflowNodeState.RUNNING
             ]
+            if child:
+                from backend.core.use_cases.backlog_ci_delivery import REBASE_ACTIONS
+
+                if (
+                    len(running) != 1
+                    or running[0].node_id != "repair_pr"
+                    or running[0].inputs.get("repair_action") not in REBASE_ACTIONS
+                ):
+                    continue
             if running:
                 from backend.core.use_cases.interrupted_validation import (
                     is_validation_candidate,
@@ -330,7 +359,7 @@ def process_resumable_workflows(
                             )
                             workflow_store.mark_needs_reconciliation(
                                 step.execution_id,
-                                ORPHANED_SUPERVISION if standalone else ORPHANED_DELIVERY,
+                                ORPHANED_SUPERVISION if standalone or child else ORPHANED_DELIVERY,
                                 attempt_id=attempt_id,
                             )
                     finally:

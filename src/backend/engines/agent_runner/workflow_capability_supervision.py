@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import dataclasses
-from contextlib import contextmanager, nullcontext
 from collections.abc import Iterator
-from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager, nullcontext
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from backend.core.shared.models.agent_labels import is_human_controlled
-from backend.core.shared.models.agent_runner import FindingDetail, AppConfig, IssueSummary
+from backend.core.shared.models.agent_runner import AppConfig, FindingDetail, IssueSummary
 from backend.core.use_cases.agent_runner_agent_selection import resolve_supervisor_agent
 from backend.core.use_cases.agent_runner_events import needs_ci_recheck, parse_latest_event_marker
+from backend.core.use_cases.agent_runner_git import get_current_branch
 from backend.core.use_cases.agent_runner_issue_control import autopilot_hold_blocks
 from backend.core.use_cases.agent_runner_workflow import transition_issue_workflow_state
-from backend.core.use_cases.pr_supervisor_messages import build_supervisor_result_comment
+from backend.core.use_cases.backlog_ci_delivery import REBASE_ACTIONS
 from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.lifecycle_agent_resolution import attach_prd_lifecycle_overrides
 from backend.core.use_cases.pr_supervision_nodes import (
@@ -28,6 +30,10 @@ from backend.core.use_cases.pr_supervision_nodes import (
     PrSupervisionDecision,
     evaluate_pr_supervision_once,
     execute_pr_rework_once,
+)
+from backend.core.use_cases.pr_supervisor_messages import (
+    build_rebase_repair_complete_comment,
+    build_supervisor_result_comment,
 )
 from backend.core.use_cases.run_agent_once import get_head_sha, has_changes
 from backend.core.use_cases.workflow_execution import (
@@ -67,7 +73,7 @@ class WorkflowSupervisionMixin:
                     "marker": marker,
                 },
             )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         return WorkflowExecutionOutcome(
             result="waiting",
             outputs={
@@ -204,10 +210,8 @@ class WorkflowSupervisionMixin:
         # 冲突可能使 CI 根本无法启动。内置监督图结束本次等待，保留真实检查状态交给监督节点。
         if (
             not defer_poll
-            and context.run.workflow_id == "pr-supervision"
+            and context.run.workflow_id in {"pr-supervision", "delivery"}
             and pull_request.mergeable is False
-            and checks_state == "pending"
-            and not pull_request.checks_summary
         ):
             return WorkflowExecutionOutcome(result="completed", outputs=outputs)
         # 相同失败仍需新证据。成功后先交还调度权，下一轮由监督节点核对持久化复核记录。
@@ -239,7 +243,7 @@ class WorkflowSupervisionMixin:
             return WorkflowExecutionOutcome(result="completed", outputs=outputs)
         if not defer_poll and checks_state in {"failure", "failed", "error", "cancelled"}:
             return WorkflowExecutionOutcome(result="failed", outputs=outputs)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         return WorkflowExecutionOutcome(
             result="waiting",
             outputs=outputs,
@@ -280,6 +284,18 @@ class WorkflowSupervisionMixin:
                 raise RuntimeError("该 Issue 已由另一进程监督。")
             yield issue
 
+    def _supervision_worktree(self) -> Path:
+        """发布交接已绑定工单工作树，跨进程恢复才需要从仓库重新定位。"""
+        runtime = self._runtime
+        if runtime.published_pr is None:
+            return self._worktree()
+        if (
+            get_current_branch(runtime.repository_root, runtime.process_runner)
+            != runtime.published_pr.branch
+        ):
+            raise RuntimeError("监督工作树已偏离交接的 PR 分支，停止复核与修复。")
+        return runtime.repository_root
+
     def _supervise_pull_request(
         self, context: WorkflowExecutionContext
     ) -> WorkflowExecutionOutcome:
@@ -305,7 +321,7 @@ class WorkflowSupervisionMixin:
                 worktree_path = runtime.repository_root
                 pull_request = runtime.published_pr
             else:
-                worktree_path = self._worktree()
+                worktree_path = self._supervision_worktree()
                 expected_branch = resolve_issue_branch(
                     runtime.repository_root, issue, worktree_path=worktree_path
                 )
@@ -392,6 +408,72 @@ class WorkflowSupervisionMixin:
             for edge in context.run.frozen_definition.edges
         )
 
+    def _confirm_rebase(
+        self, context: WorkflowExecutionContext, issue: IssueSummary, receipt: dict[str, object]
+    ) -> WorkflowExecutionOutcome:
+        """仅回读同一 PR，等待时冻结已推送的提交，禁止重新执行变基。"""
+        runtime = self._runtime
+        number = context.inputs["external_id"]
+        branch = context.inputs["pr_branch"]
+        head = receipt["rebased_head"]
+        client = runtime.github_client
+        current = client.get_issue(issue.number)
+        if (
+            current.state.lower() != "open"
+            or is_human_controlled(current.labels)
+            or autopilot_hold_blocks(repo_id=runtime.repository_id, issue_number=issue.number)
+        ):
+            raise WorkflowOutcomeUnknownError("工单已关闭或接管，停止变基确认。")
+        try:
+            remote = client.get_pull_request_context(branch, require_success=True)
+        except (RuntimeError, OSError):
+            remote = None
+        if remote and (
+            remote.number != number
+            or remote.branch != branch
+            or remote.head_sha not in {head, context.inputs["head_sha"]}
+        ):
+            raise WorkflowOutcomeUnknownError("变基后远端 PR 或提交发生变化，停止回写。")
+        outputs = {"external_id": number, "head_sha": head}
+        if not remote or remote.head_sha != head or remote.mergeable is None:
+            now = datetime.now(UTC)
+            return WorkflowExecutionOutcome(
+                result="waiting",
+                state="waiting",
+                outputs=outputs,
+                checkpoint=receipt,
+                resume_after=(now + timedelta(seconds=30)).isoformat(),
+                deadline=receipt["confirmation_deadline"],
+                current_commit=head,
+            )
+        if not remote.mergeable:
+            client.comment_issue(
+                issue.number,
+                build_supervisor_result_comment(
+                    action="rebase_still_conflicting",
+                    supervisor="runner",
+                    summary="变基后仍存在冲突，停止重复执行。",
+                    findings_counts={},
+                    verification_status="conflicting",
+                    head_sha=head,
+                    cycle=context.execution.activation_index,
+                ),
+            )
+            transition_issue_workflow_state(
+                client, issue.number, runtime.config, runtime.config.labels.blocked
+            )
+            return WorkflowExecutionOutcome(result="blocked", outputs=outputs, current_commit=head)
+        client.comment_issue(
+            issue.number,
+            build_rebase_repair_complete_comment(
+                action=receipt["rebase_action"],
+                head_sha=head,
+                rework_request_key=receipt.get("request_key"),
+                verification_passed=True,
+            ),
+        )
+        return WorkflowExecutionOutcome(result="repaired", outputs=outputs, current_commit=head)
+
     def _repair_pull_request(self, context: WorkflowExecutionContext) -> WorkflowExecutionOutcome:
         """执行一次 PR 修复 / 变基 / 解冲突并推送新提交。"""
         runtime = self._runtime
@@ -411,18 +493,44 @@ class WorkflowSupervisionMixin:
         builder_agent = context.inputs.get("builder_agent")
         with self._supervision_scope(config) as issue:
             process_runner = runtime.process_runner
-            if runtime.published_pr and context.execution.activation_index == 1:
+            checkpoint = context.execution.checkpoint or {}
+            if checkpoint.get("rebased_head") and checkpoint.get("rebase_action") in REBASE_ACTIONS:
+                return self._confirm_rebase(context, issue, checkpoint)
+            if (
+                runtime.published_pr
+                and context.execution.activation_index == 1
+                and runtime.published_pr.head_sha == head_sha
+            ):
                 worktree_path = runtime.repository_root
                 pull_request = runtime.published_pr
             else:
-                worktree_path = self._worktree()
+                if (
+                    runtime.recovered_execution_id == context.execution.execution_id
+                    and repair_action in REBASE_ACTIONS
+                ):
+                    from backend.core.use_cases.recover_publish import resolve_existing_worktree
+
+                    worktree_path = resolve_existing_worktree(
+                        runtime.repository_root, issue, config, process_runner
+                    )
+                else:
+                    worktree_path = self._supervision_worktree()
                 pull_request = runtime.github_client.get_pull_request_context(
                     pr_branch, require_success=True
                 )
                 if pull_request is None or pull_request.number != pr_number:
                     raise RuntimeError("无法确认修复目标仍是该 Issue 的 PR。")
                 if get_head_sha(worktree_path, process_runner) != pull_request.head_sha:
-                    raise RuntimeError("PR 修复需要与远端 PR 一致的工作树 HEAD。")
+                    from backend.core.use_cases.pr_supervisor import matches_interrupted_rebase
+
+                    if not (
+                        runtime.recovered_execution_id == context.execution.execution_id
+                        and repair_action in REBASE_ACTIONS
+                        and matches_interrupted_rebase(
+                            worktree_path, process_runner, pr_branch, head_sha
+                        )
+                    ):
+                        raise RuntimeError("PR 修复需要与远端 PR 一致的工作树 HEAD。")
             if pull_request.head_sha != head_sha:
                 raise RuntimeError("PR 修复的上游 head SHA 已过期，需要重新判定。")
             findings = tuple(
@@ -453,6 +561,19 @@ class WorkflowSupervisionMixin:
                     executor_agent=builder_agent if isinstance(builder_agent, str) else None,
                     resume_pending=runtime.recovered_execution_id == context.execution.execution_id,
                 )
+                if outcome.pending_action:
+                    return self._confirm_rebase(
+                        context,
+                        issue,
+                        {
+                            "rebased_head": outcome.head_sha,
+                            "rebase_action": outcome.pending_action,
+                            "request_key": outcome.request_key,
+                            "confirmation_deadline": (
+                                datetime.now(UTC) + timedelta(hours=1)
+                            ).isoformat(),
+                        },
+                    )
             except Exception as exc:
                 if is_unknown_workflow_write(exc):
                     raise WorkflowOutcomeUnknownError(str(exc)) from exc

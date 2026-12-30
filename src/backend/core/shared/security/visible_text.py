@@ -3,10 +3,10 @@
 import re
 
 _SECRET_ASSIGNMENT_PATTERN = re.compile(
-    r"(?i)['\"]?([a-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|"
+    r"(?i)(?<![a-z0-9_.-])['\"]?([a-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|"
     r"authorization|token|password|passwd|secret|private[_-]?key)[a-z0-9_.-]*)['\"]?"
     r"(\s*[:=]\s*)"
-    r"(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+    r"(?:\"[^\"]*\"|'[^']*'|[^\s,;。，；]+)"
 )
 _BEARER_CREDENTIAL_PATTERN = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _COMMON_TOKEN_PATTERN = re.compile(

@@ -1,0 +1,42 @@
+{
+  "entry": "kc issue create tasks/pending/sample.md --repo-id beta --no-ready --no-publish-prd --json",
+  "initial_labels": [
+    "type/feature",
+    "status/backlog",
+    "source/prd"
+  ],
+  "authorized_queue": "人工步骤由隔离工单所有者模拟，随后开启 daemon",
+  "agent_calls": 1,
+  "upstream_reads": 10,
+  "prd_tree": "7970c24f351357c983cf9800b20e7c00d4d73304",
+  "marker": [
+    "<!-- kc:depends-on restricted:0123456789abcdef0123456789abcdef condition=accepted -->",
+    "<!-- kc:depends-on delivery-v1 #0 -->"
+  ],
+  "initial": {
+    "scanned_at": "2026-12-30T05:46:21+00:00",
+    "state": "waiting",
+    "edges": [
+      {
+        "from_path": "tasks/pending/sample.md",
+        "to_path": "受限前置",
+        "kind": "unresolved",
+        "detail": "受限前置无法核实，请检查本机授权与依赖声明"
+      }
+    ]
+  },
+  "accepted": {
+    "scanned_at": "2026-12-30T05:46:47+00:00",
+    "state": "running",
+    "edges": [
+      {
+        "from_path": "tasks/pending/sample.md",
+        "to_path": "受限前置",
+        "kind": "delivery",
+        "detail": "受限前置已满足"
+      }
+    ]
+  },
+  "graph_arrows": 1,
+  "unbound": "移除本机绑定后，旧快照不返回，重新扫描等待，定向运行零调用。"
+}

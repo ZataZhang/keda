@@ -360,3 +360,37 @@ def _reconcile_worktree_with_remote_branch(
         f"Worktree branch {branch} has diverged from {remote_ref}; "
         "manual reconciliation is required."
     )
+
+
+def _sync_dependency_base(
+    tree: Path, config: AppConfig, runner: IProcessRunner, branch: str
+) -> None:
+    """核对串行依赖的远端基线。保留发布提交，冲突时不进入合并状态。"""
+    from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
+    from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
+    def git(*args: str, check: bool = True):
+        return runner.run(["git", *args], cwd=tree, check=check)
+
+    base = config.worktree.base_branch or config.git.base_branch
+    remote = config.git.remote
+    assert_active_runner_claim_owned()
+    _fetch_remote_branch(tree, remote, base, runner)
+    tip = _rev_parse(tree, f"refs/remotes/{remote}/{base}^{{commit}}", runner)
+    head = get_head_sha(tree, runner)
+    if _is_ancestor(tree, tip, head, runner):
+        return
+    record_delivery_outputs(framework_blocker="dependency_base")
+    preview = git("merge-tree", "--write-tree", head, tip, check=False)
+    if preview.return_code:
+        raise RuntimeError("串行依赖主线无法干净合并，请核对冲突。已保留原工作树。")
+    if (
+        get_current_branch(tree, runner) != branch
+        or get_head_sha(tree, runner) != head
+        or has_changes(tree, runner)
+        or git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).return_code == 0
+    ):
+        raise RuntimeError("串行依赖基线已更新，工作树有未完成操作或分支已变化。请先核对现场。")
+    assert_active_runner_claim_owned()
+    git("merge", "--no-edit", "--no-autostash", "--no-overwrite-ignore", "--no-ff", tip)
+    record_delivery_outputs(framework_blocker=None, dependency_base=tip)

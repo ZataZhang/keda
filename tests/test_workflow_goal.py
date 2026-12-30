@@ -398,6 +398,8 @@ def test_native_run_budget_limits_actual_session(tmp_path, monkeypatch, prior_tu
         )
         context = replace(context, execution_history=(previous,))
     expected_tokens = 18000 if prior_turns else 30000
+    if prior_turns:
+        context.node.parameters["execution_policy"] = {"timeout_seconds": 15}
     allow_goal_version(runner)
     plan = adapter.prepare(context)
 
@@ -408,6 +410,8 @@ def test_native_run_budget_limits_actual_session(tmp_path, monkeypatch, prior_tu
         assert request["goal"]["max_turns"] == 1
         assert request["goal"]["token_budget"] == expected_tokens
         assert 0 < request["timeout"] <= 60
+        if prior_turns:
+            assert request["timeout"] == 15
         instruction = json.loads(request["prompt"].split("本轮 Goal：")[1].splitlines()[0])
         assert instruction["remaining_turns"] == 1
         assert instruction["remaining_token_budget"] == expected_tokens

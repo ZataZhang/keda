@@ -22,6 +22,14 @@ from backend.core.use_cases.model_benchmark.replay_workspace import (
 )
 
 
+@pytest.mark.parametrize("suffix", [[], ["push", "origin"], ["merge-base", "--is-ancestor"]])
+def test_original_objects_flag_does_not_authorize_other_commands(tmp_path, suffix):
+    """原始对象选项仅用于固定引用的共同祖先查询。"""
+    from backend.core.use_cases.model_benchmark.replay_worker import _allowed_git
+
+    assert not _allowed_git(tmp_path, ["git", "--no-replace-objects", *suffix])
+
+
 def _matrix() -> list[dict]:
     return [
         {

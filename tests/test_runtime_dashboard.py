@@ -496,8 +496,12 @@ def test_remote_failure_summary_fills_missing_local_error(tmp_path) -> None:
     assert failed_task.last_error_summary == remote_failed_issue["latest_failure_summary"]
 
 
-def test_local_error_summary_wins_over_remote_failure_summary(tmp_path) -> None:
-    """本机运行账本已有错误摘要时保持原样，不被评论摘要覆盖。"""
+@pytest.mark.parametrize(
+    "local, expected",
+    [("本机错误", "本机错误"), ("Failed after 6 attempts.", "Agent Runner Failed: remote")],
+)
+def test_local_error_summary_wins_over_remote_failure_summary(tmp_path, local, expected) -> None:
+    """本机已有具体原因时保留，仅次数摘要允许补查。"""
     store = _store(tmp_path)
     failed_issue = _issue(366, labels=["agent/failed"])
     failed_issue["latest_failure_summary"] = "Agent Runner Failed: remote"
@@ -510,14 +514,14 @@ def test_local_error_summary_wins_over_remote_failure_summary(tmp_path) -> None:
             trigger="console_run",
             agent="codex",
             outcome="failed",
-            error_summary="本机错误",
+            error_summary=local,
             started_at=_iso(-20),
             finished_at=_iso(-10),
             duration_seconds=600.0,
         )
     )
 
-    assert _summary(store, ["keda"]).tasks[0].last_error_summary == "本机错误"
+    assert _summary(store, ["keda"]).tasks[0].last_error_summary == expected
 
 
 def test_failed_executor_run_includes_diagnosis_and_failed_executors(tmp_path) -> None:
@@ -543,7 +547,11 @@ def test_failed_executor_run_includes_diagnosis_and_failed_executors(tmp_path) -
     invocation_id = "verifier-1"
     for event_type, occurred_at, detail in (
         ("invocation_started", started_at, {}),
-        ("invocation_finished", finished_at, {"outcome": "error"}),
+        (
+            "invocation_finished",
+            finished_at,
+            {"outcome": "error", "failure_category": "quota_limit"},
+        ),
     ):
         store.append_invocation_event(
             InvocationEventRecord(

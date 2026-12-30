@@ -35,6 +35,8 @@ class PrdDeliveryError(DeliveryGateError):
     :attr:`DeliveryGateFailureKind.SUBSTANTIVE` 处理（整轮重跑）。
     """
 
+    recovery_focus = "prd_delivery"
+
 
 def _format_unchecked_items(
     unchecked_items: list[tuple[int, str]],

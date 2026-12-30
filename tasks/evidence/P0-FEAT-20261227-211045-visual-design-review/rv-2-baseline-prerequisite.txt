@@ -1,0 +1,9 @@
+# rv-2：核对交付来源、基线和顺序
+
+命令：`git merge-base refs/remotes/zata/main HEAD; git show -s --oneline refs/remotes/zata/main; git show -s --oneline HEAD`
+
+结果：`git merge-base` 输出 `fa5ec894c24f22f9c4bdf1cd2f8b5b401c927563`。远端 main 当前为 `2f9c374e fix(workflow): share the parent claim during delivery recovery (#803)`；HEAD 为 `2ee9eed2 chore(review): sync main before resuming visual review`。两者不是同一提交，HEAD 落后 main 两个提交；故 §8“从最新 main 开工”本轮未满足。
+
+另：`git show zata/main:tasks/pending/P0-FEAT-20261218-160406-independent-acceptance-baseline.md` 成功，前置 PRD 文件存在但仍 pending。它不是依赖门槛。
+
+结论：旧恢复记录的 main 关系已过期。按 worktree 规则，本轮不得原地更新分支或合并 main；来源条件需要在新鲜的隔离 worktree 解决后再继续代码实现。

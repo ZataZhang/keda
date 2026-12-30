@@ -23,6 +23,7 @@ from backend.core.shared.models.agent_runner import (
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.shared.prd_checklist import parse_prd_checklist
 from backend.core.shared.prd_contract_client import PrdContractError
+from backend.core.use_cases.agent_runner_failure import RecoverableCommitRequestError
 from backend.core.use_cases.agent_runner_feedback import (
     VerificationFailedError,
     _read_prd_text,
@@ -48,8 +49,6 @@ _MAX_COMMIT_SUBJECT_LENGTH = 72
 # agent 可以一次写入 subject + body，总长度仍设上限，避免把整份报告塞进提交信息。
 _MAX_COMMIT_MESSAGE_LENGTH = 2000
 
-# 空提交请求的固定文案；保留原始字符串以兼容 is_recoverable_commit_request_error
-# 等基于 message 前缀匹配的旧逻辑。
 EMPTY_COMMIT_REQUEST_MESSAGE = "Agent requested a commit but produced no file changes."
 
 __all__ = [
@@ -71,13 +70,13 @@ __all__ = [
 ]
 
 
-class EmptyCommitRequestError(RuntimeError):
+class EmptyCommitRequestError(RecoverableCommitRequestError):
     """Agent 写了 commit-request 却没有任何实际文件改动。
 
     这是一个良性的空操作信号，而非真正的提交失败：调用方可据此区分
     "无内容可提交"（可安全收敛）与分支不匹配、禁改路径、验证失败等
     必须升级为硬失败的情况。继承 RuntimeError 以兼容既有的
-    ``except RuntimeError`` 与基于 message 前缀的失败分类逻辑。
+    ``except RuntimeError`` 捕获逻辑。
     """
 
     def __init__(self, message: str = EMPTY_COMMIT_REQUEST_MESSAGE) -> None:
@@ -154,7 +153,7 @@ def sanitize_commit_message(raw_message: object, issue: IssueSummary) -> str:
     return _bounded_commit_message(subject, "\n".join(body_lines).strip())
 
 
-class MissingCommitRequestError(RuntimeError):
+class MissingCommitRequestError(RecoverableCommitRequestError):
     """执行器留下改动但没有提供提交请求。"""
 
 
@@ -196,9 +195,9 @@ def read_commit_request(worktree_path: Path, issue: IssueSummary) -> str:
         try:
             request_payload = json.load(request_file)
         except json.JSONDecodeError as exc:
-            raise RuntimeError("Commit request must be valid JSON.") from exc
+            raise RecoverableCommitRequestError("Commit request must be valid JSON.") from exc
     if not isinstance(request_payload, dict):
-        raise RuntimeError("Commit request must be a JSON object.")
+        raise RecoverableCommitRequestError("Commit request must be a JSON object.")
     return sanitize_commit_message(request_payload.get("commit_message"), issue)
 
 

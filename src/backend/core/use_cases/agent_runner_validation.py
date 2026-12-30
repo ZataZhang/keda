@@ -50,6 +50,7 @@ from backend.core.use_cases.agent_runner_check_result import CheckFailureSnapsho
 from backend.core.use_cases.agent_runner_evidence_format import (
     VISUAL_EVIDENCE_SUFFIXES,
     collect_evidence_coverage_problems,
+    is_evidence_file,
 )
 from backend.core.use_cases.agent_runner_evidence_format import (
     EvidenceKindRule as EvidenceKindRule,
@@ -314,15 +315,9 @@ def list_evidence_files(
     config: AppConfig,
     issue: IssueSummary | None = None,
 ) -> list[Path]:
-    """List first-level regular evidence *artifacts*, sorted by name.
+    """只列证据目录第一层非隐藏文件，避免脚本或子目录图片冒充 RV 与视觉证据。
 
-    隐藏文件（``.`` 开头）与子目录被忽略——**这里的单层语义是刻意的,不要改成
-    递归**。本函数喂给两处判定:``collect_evidence_coverage_problems`` 按
-    ``rv-<n>-*`` 文件名对账清单覆盖,``ensure_frontend_visual_evidence`` 按后缀
-    找截图/录屏。一旦递归,``{evidence_dir}/scripts/rv-1-oracle.py`` 会冒充
-    rv-1 的证据文件、``scripts/`` 下的 ``.png`` 会冒充视觉证据,缺证据的清单项
-    就能蒙混过关。需要连子目录一起取（仅上传场景）请用
-    :func:`list_evidence_upload_files`。
+    递归上传请用 list_evidence_upload_files。
 
     Args:
         worktree_path: worktree 根目录。
@@ -339,7 +334,8 @@ def list_evidence_files(
     return sorted(
         candidate_path
         for candidate_path in evidence_dir.iterdir()
-        if candidate_path.is_file() and not candidate_path.name.startswith(".")
+        if not candidate_path.name.startswith(".")
+        and is_evidence_file(candidate_path, worktree_path)
     )
 
 
@@ -347,20 +343,19 @@ def list_evidence_upload_files(
     worktree_path: Path,
     config: AppConfig,
     issue: IssueSummary | None = None,
+    *,
+    process_runner: IProcessRunner | None = None,
 ) -> list[str]:
-    """List every evidence file, recursively, as evidence-dir-relative POSIX paths.
-
-    与 :func:`list_evidence_files` 的单层语义相对:上传到证据分支时要连同
-    ``{evidence_dir}/scripts/`` 下的 oracle 源码一起带走,审阅者才能看到"产出
-    这份证据的断言是怎么写的"。任何一级以 ``.`` 开头的文件或目录都跳过。
+    """递归列出可上传的证据和复核脚本，排除隐藏文件、缓存与未授权图像。
 
     Args:
-        worktree_path: worktree 根目录。
+        worktree_path: 工作树根目录。
         config: 运行配置。
-        issue: 当前 Issue；提供时按任务子目录解析，否则退回配置根目录。
+        issue: 选择任务目录，缺省使用配置根目录。
+        process_runner: 用于复核本机图像授权，缺省不上传受管材料。
 
     Returns:
-        相对证据目录的路径列表（POSIX 分隔符）,已排序;证据目录不存在时为空。
+        按 POSIX 相对路径排序的文件列表。
     """
     evidence_dir = (
         resolve_issue_evidence_dir(worktree_path, config, issue)
@@ -371,19 +366,24 @@ def list_evidence_upload_files(
         return []
     relative_paths: list[str] = []
     for candidate_path in evidence_dir.rglob("*"):
-        if not candidate_path.is_file():
+        if not is_evidence_file(candidate_path, worktree_path):
             continue
         relative_path = candidate_path.relative_to(evidence_dir)
         if any(part.startswith(".") for part in relative_path.parts):
             continue
-        # Python 字节码缓存不是证据:oracle 一旦被 pytest 收集过,
-        # ``__pycache__/*.pyc`` 就会出现在证据目录里,推到证据分支纯属噪音。
         if _EVIDENCE_UPLOAD_SKIP_DIRS.intersection(relative_path.parts):
             continue
         if relative_path.suffix in _EVIDENCE_UPLOAD_SKIP_SUFFIXES:
             continue
         relative_paths.append(relative_path.as_posix())
-    return sorted(relative_paths)
+    from backend.core.use_cases.visual_upload import filter_visual_uploads
+
+    return filter_visual_uploads(
+        relative_paths,
+        worktree_path,
+        evidence_dir,
+        (config.validation.visual_review_mode, process_runner),
+    )
 
 
 def evidence_oracle_digest(
@@ -909,6 +909,7 @@ def ensure_validation_commands_pass(
         )
         failure = error_type(report.render_gate_failure(), kind=report.gate_failure_kind)
         if isinstance(failure, ValidationCommandFailure):
+            failure.prompt_detail = report.render_gate_failure(for_prompt=True)
             failure.only_timeouts = all(
                 result.status == "timeout" for result in report.failed_item_results
             )
@@ -941,6 +942,7 @@ def format_validation_evidence_detail(message: str) -> str:
 class ValidationCommandFailure(ValidationEvidenceError):
     """标识真实验收命令重跑失败，可交给当前提交的恢复 Agent。"""
 
+    prompt_detail: str = ""
     only_timeouts: bool = False
     progress_snapshot: CheckFailureSnapshot | None = None
 

@@ -192,6 +192,13 @@ export type MonitorSnapshotsResponse = {
 
 /** 全局后台同步设置（开关 + 间隔秒数）。 */
 export type MonitorSettings = {
+  github_budget?: Record<string, {
+    limit: number | null;
+    remaining: number | null;
+    reset_at: string | null;
+    reason?: "reserve" | "exhausted";
+    resume_at?: string;
+  }>;
   sync_enabled: boolean;
   sync_interval_seconds: number;
   updated_at: string;
@@ -483,7 +490,7 @@ export type BacklogPrdState =
   | "unresolved_dependency"
   | "waiting";
 
-export type BacklogDependencyKind = "prd" | "issue" | "unresolved";
+export type BacklogDependencyKind = "prd" | "issue" | "unresolved" | "delivery";
 
 export type BacklogDependency = {
   from_path: string;
@@ -1938,6 +1945,7 @@ export type RuntimePipelineStage =
  * 走现有 progress 契约取数，避免出现第二份检测实现。
  */
 export type RuntimeTaskEntry = {
+  implementation_head?: string | null;
   head_sha?: string | null;
   /** 等待原因来自最近监督动作与当前标签；缺失时保守显示待再次检查。 */
   dependency_issues?: number[];
@@ -1963,6 +1971,12 @@ export type RuntimeTaskEntry = {
   status_reason: string | null;
   /** 最近一次 PR 监督请求人工处理时给出的摘要；未阻塞或无摘要时为空。 */
   blocking_reason?: string | null;
+  /** 当前快照的值守提示，仅作说明，不决定可执行操作。 */
+  recovery_summary?: {
+    owner: "runner" | "human" | "ci" | "upstream" | "unknown";
+    reason: string;
+    next_step: string;
+  } | null;
   /** GitHub 同步或远端读取失败原因；存在时表示后台正在自动重试。 */
   sync_error?: string | null;
   /** 最近一次成功同步观察到的任务状态；当前同步失败时用于展示过期状态。 */
@@ -1999,6 +2013,8 @@ export type RuntimeTaskEntry = {
     event_cursor: number;
     captured_at: string;
   } | null;
+  /** 本轮暂缓后预计最早重试时间，UTC 带偏移。缺少可靠时间时为空。 */
+  retry_at?: string | null;
   /** 最近一次失败、阻塞或暂缓重试原因；旧后端未提供时为空。 */
   last_error_summary?: string | null;
   /** 调用账本确认的失败生命周期阶段；仅执行器调用确实失败时提供。 */

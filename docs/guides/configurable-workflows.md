@@ -6,6 +6,76 @@
 
 同一 Issue 的内置交付在中断接续时沿用原主运行、提交子图和节点实例。展开节点可以区分中断前的尝试和恢复后的尝试。若实现节点已明确失败，工单再次获准执行时会在原主运行追加返工入口，保留原失败记录。历史独立运行不会被合并。自定义工作流、独立发布恢复和监督仍按各自的恢复规则执行。
 
+## Agent 节点执行策略
+
+在节点的 `parameters.execution_policy` 中按需覆盖执行时限和同会话续接次数。字段逐个继承，优先级为节点、阶段、全局 Runner。以下节点单次最多运行 30 分钟，静默 10 分钟会提前超时，允许在原会话额外续接一次。两次调用还要共享 45 分钟的节点总预算。
+
+```json
+{
+  "id": "review",
+  "name": "审核补丁",
+  "kind": "agent",
+  "capability": "agent.lifecycle",
+  "budget_seconds": 2700,
+  "parameters": {
+    "role": "review",
+    "execution_policy": {
+      "timeout_seconds": 1800,
+      "inactivity_timeout_seconds": 600,
+      "timeout_resume_attempts": 1
+    }
+  }
+}
+```
+
+| 字段 | 取值与行为 |
+| --- | --- |
+| `timeout_seconds` | 正整数。每次进程启动前按节点和运行剩余时间取较小值。 |
+| `inactivity_timeout_seconds` | 非负整数，0 关闭。普通输出刷新静默计时，结构化流的 `Reconnecting...` 提示不会刷新。长时间无输出也可能是正常编译。 |
+| `timeout_resume_attempts` | 非负整数，0 关闭超时续接。执行器须支持续接并返回可用的会话 ID。换人和节点 `retry_budget` 分别计数。 |
+
+使用 `kc workflow capabilities --json` 查看支持策略的能力，包括实现、PR 前审核、独立验证、收尾、监督、修复和自定义 Agent 节点。普通命令仍使用 `tool.command` 自身的超时参数。Goal 支持单次时限，静默与续做由自身协议控制。规划、内容生成与多方辩论支持时限，不提供通用超时续接。保存时会拒绝不支持的正数配置、未知字段、布尔值、字符串和显式 null。省略字段即可继承。
+
+## Agent 自主返工 {#agent-repair}
+
+在已有 Git 提交的本地仓库中，准备可写的 `codex` 和两个已配置的 Agent 预设 `judge`、`peer`。在 `[agent_runner.presets.<名称>]` 中用 `agent` 指向已注册的执行器。判断者必须有强制只读的 `generate`，自修或接受委派还需有可写的 `run`。先在隔离仓库试跑，示例会修改 `brief.md`。
+
+把以下完整定义保存为 `repair-demo.json`。三条写边共享一个修订节点，每次只选一条。使用普通有环边，为审核和修订分别设置有限的 `max_activations`，给最后一次修订留一次复核。这里无需声明 `loops`。
+
+```json
+{
+  "id": "repair-demo", "revision": "pending", "trigger": "local",
+  "nodes": [
+    {"id":"draft","name":"起草","kind":"agent","capability":"agent.lifecycle","parameters":{"role":"implementation","agent":"codex","instructions":"把简介写入 brief.md，结束时回复 KC_RESULT: success。"}},
+    {"id":"review","name":"核对","kind":"agent","capability":"agent.lifecycle","max_activations":4,
+      "parameters":{"role":"review","preset":"judge","instructions":"核对 brief.md 是否包含入口和退出方式。",
+        "repair_decision":{"actions":["pass","retry","repair_self","delegate","blocked"],"delegates":["peer"]}}},
+    {"id":"revise","name":"修订","kind":"agent","capability":"agent.lifecycle","max_activations":3,
+      "parameters":{"role":"implementation","instructions":"修正 brief.md，只回复 KC_RESULT: success 或 KC_RESULT: failed。"}}
+  ],
+  "edges": [
+    {"source":"draft","on_result":"success","target":"review"},
+    {"source":"review","on_result":"retry","target":"revise"},
+    {"source":"review","on_result":"repair_self","target":"revise"},
+    {"source":"review","on_result":"delegate","target":"revise"},
+    {"source":"revise","on_result":"success","target":"review"}
+  ]
+}
+```
+
+```bash
+kc workflow apply --create --file repair-demo.json --repo .
+kc workflow run repair-demo --repo . --json
+# 将上一条输出中的 run.run_id 赋给 RUN_ID
+kc workflow run-show "$RUN_ID" --repo . --json
+```
+
+- 只在 `role=review` 上启用 `repair_decision`。原实现用 `success` 进入检查。通过只回复 `KC_RESULT: approved`。否则首行回复 `KC_RESULT: failed`，次行给单行 JSON，如 `{"action":"delegate","target":"peer","reason":"简介缺退出方式，请按帮助页补齐"}`。总长不超过 4096 字符。
+- `pass` 必须保留。首次可以选 `repair_self`，也可以连续 `retry` 交回原执行者。委派仅能选列在 `delegates` 的一个预设，关闭委派时同步删除动作、名单和边。写入者另开会话，修订节点只从审核动作进入，不再显式指定执行者或重试次数。修订完成后用 `success` 返回同一审核节点。检查和修订单次执行受节点、运行截止时间和静默超时限制。不要配置正数 `timeout_resume_attempts`，结果不明时先对账。
+- `blocked` 在原因中说明已完成的部分、待决问题和如何恢复。无 Issue 时运行停止，查看 `executions[].outputs.repair_choice.reason`。撤权、会话来源不明、超预算、回复冲突或工作树改变时停止派发，不能改由默认执行者代写。
+- 核对 `run.state`、`run.frozen_definition` 和 `executions[].result`。用 `outputs.repair_remaining`、`repair_choice`、`repair_status` 区分选择和授权，用修订节点的 `inputs.repair_source` 对应判断，再按 `execution_id` 查看 `attempts[].effective_agent_config`、调用记录与复核结果。退出码为零也可能需要对账。对结果不明的写入先查实际文件和运行记录。
+- 未声明此参数的定义保留旧行为。更新配置只会收窄既有授权，重新定义的动作和边适用于新运行。内置提交图的区别见 [Agent Runner](agent-runner.md#prd-agent)。
+
 ## 仓库默认与工单覆盖
 
 仓库可在根目录 `.kedacode.toml` 中选默认流程：
@@ -34,7 +104,7 @@ default = "secure"
 
 未配置流程时，`delivery` 主运行持有工单。它先认领、准备工作树、核对本地提交，再按结果进入实现或复用已有提交。遇到无变更关闭、人工接管或已交接的直发 PR 时，不重复发布。PRD 定向、返修、解阻和恢复发布只开放对应的内置入口。
 
-- `commit-stages` 记录实现、仓库检查、PRD 检查、证据检查、提交和复验。失败返修沿图中的重试边执行，沿用仓库的恢复预算。
+- `commit-stages` 记录实现、仓库检查、PRD 检查、证据检查、提交和复验。失败返修沿图中的重试边执行，默认继承仓库的恢复预算。
 - `publication` 记录推送、审核和发布。
 - `pr-supervision` 记录监督审核、修复、等待 CI 和复核。普通交付启用监督且取得 PR 上下文后，从发布或复用提交节点进入监督。三个子流程各有运行编号，均通过 `trigger_inputs.parent_run_id` 指向同一个主运行，工单号保存在 `trigger_inputs.issue_number`。等待 CI 时主流程和监督子流程一起等待，释放执行槽。时间线只展示每个监督和 CI 等待节点的最新轮询状态，完整尝试保留在运行回放中。daemon 到期只调度主运行，由它接续原监督子流程，不重复发布。独立恢复和旧版监督保留 `publication_recovery` 入口。GitHub 摘要只列失败或待完成项，成功时为空很常见，跳过的检查也不能据此当作已执行。监督要求继续等待时，相同 PR、提交和未变化的检查结果不会立即触发重复审查。
 - `discussion` 在回复问题后停止，等用户回复才处理下一轮。`validation` 按当前 PR 的 HEAD 核对验收项和证据。`aggregate` 记录成员编号，任一成员失败就停止，不生成总 PR。
@@ -46,6 +116,63 @@ default = "secure"
 `kc run --workflow` 是单次运行入口；它会持久化等待状态，但退出后不会自行启动后台服务。已运行或重新启动的 `kc daemon run` 到期后会处理可恢复的同一激活。能力适配器明确声明的 `runner.publish_pr` 可按节点 `retry_budget` 等待只读 GitHub 故障；发布写入结果不明时，续跑先用原操作键查询账本与远端身份，只在既有创建适配器证明远端不存在后才可能补发。预算为零时不追加调用，上游步骤不重跑。其他能力及未声明的外部写操作不会获得自动重放权限。
 
 GitHub 只读查询的瞬时超时保留原错误原因，并沿同一 `execution_id`、输入指纹、尝试记录和预算等待。进程监督器只有在实际运行到配置的超时边界时才把退出码 124 归为超时；快速主动返回 124 的命令仍按普通失败处理。`runner.publish_pr` 的未决创建写入会在原预算内等待只读核对；权限拒绝、预算耗尽或没有安全核对依据时进入 `needs_reconciliation` 或失败状态。其他能力的未知写入仍停止自动续跑。先查看运行详情、操作身份和远端目标，再按人工报告入口接续；不因超时盲目重发。
+
+### 调整内置提交节点的恢复策略 {#commit-recovery-policy}
+
+如果只想调整返工指令或限制尝试次数，可在当前用户主目录创建 `~/.kedacode/workflow-overrides/commit-stages.json`。它对本机该用户的所有仓库生效，无需改安装包。只写要覆盖的字段，删除文件即可恢复默认值。下面的例子让执行器先检查真实入口，并分别限制返工和进程接续次数。
+
+```json
+{
+  "implement": {
+    "recovery_policy": {
+      "implementation": "先复现未交付的行为，沿入口补齐调用和测试，再更新验收记录。",
+      "max_repairs": 3,
+      "max_interruptions": 2,
+      "fresh_session_after": 2
+    }
+  },
+  "prd": {
+    "implementation_instructions": "逐项核对原始责任和实际调用点。仅有测试、文档或清单时，核实它们是否满足原始交付目标。"
+  }
+}
+```
+
+| 位置 | 生效范围 |
+|---|---|
+| `implement.recovery_instructions` | 每次实现返工的通用指令 |
+| `implement.recovery_policy` 中的 `implementation`、`baseline`、`prd_delivery`、`evidence`、`verification` | 分别针对实现未核实、认领基线缺失、PRD 收尾、验收证据、仓库验证。未识别的失败沿用验证指引 |
+| `prd_context`、`stalled` | 同属 `recovery_policy`，分别补充原始责任核对和连续停滞时的提示 |
+| `diagnose_after` | 相同 PRD 失败和工作树连续出现指定次数后提前诊断，默认 3。设置为 `null` 关闭提前诊断，旧定义缺少该字段时沿用原流程 |
+| `fresh_session_after` | 正整数。相同 PRD 错误和工作树连续出现指定次数后，在下一次返工换会话，默认 2 |
+| `max_repairs`、`max_interruptions` | 非负整数或 `null`。两项独立计数，分别取节点值与仓库 `max_recovery_attempts` 的较小值。`null` 继承仓库设置，0 关闭对应的常规返工或中断接续。耗尽后的独立诊断仍按原规则处理 |
+| `prd.repair_decision` | 整体替换动作范围。例如 `{"actions":["pass","retry","repair_self","delegate","blocked"],"delegates":["peer"]}` 开放一个委派预设。只有本轮可写的目标才出现在菜单中。显式决定沿现有预算执行，旧式缺口仍执行停滞诊断。 |
+| `prd.implementation_instructions` | 只读核实的判断指引。只读权限、回复解析、交付文件核对与归档门禁仍由程序执行 |
+
+文件必须是普通 UTF-8 JSON 文件，最多 128 KiB。覆盖目录和文件不接受符号链接。指令不能为空，每项最多 8000 个字符。未知字段、非法值和更改能力或连线的配置会被拒绝。指令随定义保存且可在 Console 查看，请勿写入凭据。
+
+新任务读取生效参数，当前提交图按冻结版本运行。进程中断后，接续仍需核对原始定义和执行现场。如果调整参数或升级使提交图正文发生变化，旧运行会暂停核对，不能直接套用新定义。建议在没有待接续任务时调整。需要新增 Agent、命令或人工确认节点时，使用下文的 `kc workflow node insert`，它们不会获得内置提交节点的私有权限。
+
+### 诊断节点的恢复预算 {#diagnosis-policy}
+
+在 `~/.kedacode/workflow-overrides/diagnosis.json` 覆盖本机的诊断预算，文件约束与提交图相同。下例为随包默认值。
+
+```json
+{
+  "diagnose": {
+    "policy": {
+      "max_rounds": 3,
+      "stalled_after": 2,
+      "allow_switch": true,
+      "wait_seconds": 30
+    }
+  }
+}
+```
+
+- `max_rounds` 限制同一交付链调用诊断的轮数，`stalled_after` 限制追加后连续未证实进展的轮数，均为 1 至 20 的整数。每轮最多授权一次追加，追加执行没有内部返工额度。
+- `allow_switch` 只控制诊断提出的换人，仍须有已配置的候选执行器。明确的执行器故障按照原有回退规则处理。
+- `wait_seconds` 为 0 到 300 的整数，0 禁止等待。等待属于当前任务，仍占用执行位。
+- 可覆盖 `diagnose.instructions`。本机参数不能新增命令、授权发布或改写连线。首次诊断后冻结本链策略。节点记录轮次、剩余额度、类别、目标和进展，原始日志不会写入节点输出。
 
 ## 在 Console 查流程与回放
 
@@ -275,6 +402,8 @@ HTTP API 提供 `GET /api/v1/agent-runner/workflow-runs` 列表、原有 `GET /a
 ```bash
 kc workflow create secure-delivery --from delivery --repo . --json
 ```
+
+工作流节点可以复用已注册的能力。新节点不会自动获得安全批量接续权限。内置交付图按冻结的能力 ID 和节点类别读取 `WorkflowCapability.local_recovery`，由程序绑定处理器。策略必须明确排除源码修改、模型调用与远端写入。当前只有内置 `delivery.evidence` 的本地检查符合条件。自定义命令、Agent、未审计参数、旧配置和工作流版本变化均不能借同名节点取得授权。新增处理器时同步声明影响、检查输入和版本，并用改名、变更输入与重复确认测试核对边界。
 
 把安全评审插在实现和检查之间时，用 `workflow node insert` 一次保存节点和连线。默认模板的 `implement / success` 已连向 `check`。插入后检查仍引用 `implement` 的 `effective_agent`，不会改成评审者身份。
 

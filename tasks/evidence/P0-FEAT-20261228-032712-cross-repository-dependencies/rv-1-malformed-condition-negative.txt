@@ -1,0 +1,44 @@
+....F....                                                                [100%]失败现场已保存: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-798/logs/test-failures/failures-20261229-180232-52229.log
+
+=================================== FAILURES ===================================
+_ test_create_rejects_malformed_structured_issue_url_before_publishing[https://github.com/acme/alpha/issues/17 condition=unknown] _
+
+tmp_path = PosixPath('/private/var/folders/n8/x_smwvn16b3b30f7wnl4s2kh0000gn/T/pytest-of-zata/pytest-431/test_create_rejects_malformed_4')
+issue_url = 'https://github.com/acme/alpha/issues/17 condition=unknown'
+
+    @pytest.mark.parametrize(
+        "issue_url",
+        [
+            "https://github.com/acme/alpha/issues/not-a-number",
+            "https://example.org/acme/alpha/issues/17",
+            "acme/alpha#17",
+            "https://github.com/acme/alpha/issues/17 condition=accepted condition=merged",
+            "https://github.com/acme/alpha/issues/17 condition=unknown",
+            "https://github.com/acme/alpha/issues/17?condition=merged",
+        ],
+    )
+    def test_create_rejects_malformed_structured_issue_url_before_publishing(
+        tmp_path: Path, issue_url: str
+    ) -> None:
+        """无效跨仓链接在任何 Issue 创建调用前拒绝。"""
+        _init_repo(tmp_path)
+        client = FakeGitHubClient()
+        prd_text = f"""# PRD: Invalid dependency
+
+    ## Delivery Dependencies
+    - Depends on tasks/issues: #17, {issue_url}
+    """
+        (tmp_path / "prd.md").write_text(prd_text, encoding="utf-8")
+
+>       with pytest.raises(ValueError, match="Invalid dependency reference"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE <class 'ValueError'>
+
+tests/test_create_issue_from_prd.py:270: Failed
+----------------------------- Captured stdout call -----------------------------
+2026-12-29 18:02:31 - backend.core.use_cases.create_issue_from_prd - INFO - create_issue_from_prd.py:977 - Created GitHub Issue: https://github.com/example/repo/issues/42
+------------------------------ Captured log call -------------------------------
+INFO     backend.core.use_cases.create_issue_from_prd:create_issue_from_prd.py:977 Created GitHub Issue: https://github.com/example/repo/issues/42
+=========================== short test summary info ============================
+FAILED tests/test_create_issue_from_prd.py::test_create_rejects_malformed_structured_issue_url_before_publishing[https://github.com/acme/alpha/issues/17 condition=unknown]
+1 failed, 8 passed in 2.94s

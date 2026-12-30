@@ -1,0 +1,199 @@
+$ rg -n ...
+src/backend/core/use_cases/agent_runner_batch_aggregate_sources.py:19:from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
+src/backend/core/use_cases/agent_runner_batch_aggregate_sources.py:408:            dependency_declaration = parse_dependency_marker(issue.body)
+tests/test_agent_runner_dependencies.py:23:    evaluate_dependencies,
+tests/test_agent_runner_dependencies.py:28:    parse_dependency_marker,
+tests/test_agent_runner_dependencies.py:66:        assert result.depends_on_issues == (42, 43)
+tests/test_agent_runner_dependencies.py:85:        assert result.depends_on_issues == (42, 43)
+tests/test_agent_runner_dependencies.py:100:        assert result.depends_on_issues == ()
+tests/test_agent_runner_dependencies.py:135:        assert result.depends_on_issues == ()
+tests/test_agent_runner_dependencies.py:149:        assert result.depends_on_issues == ()
+tests/test_agent_runner_dependencies.py:234:        assert result.depends_on_issues == (41,)
+tests/test_agent_runner_dependencies.py:252:        assert declaration.depends_on_issues == ()
+tests/test_agent_runner_dependencies.py:259:        assert result.depends_on_issues == ()
+tests/test_agent_runner_dependencies.py:275:                    depends_on_issues=(42,), gate_type="hard", sequence="via-main"
+tests/test_agent_runner_dependencies.py:285:                    depends_on_issues=(43,), gate_type="hard", sequence="stack"
+tests/test_agent_runner_dependencies.py:294:                    depends_on_issues=(44,), gate_type="soft", sequence="stack"
+tests/test_agent_runner_dependencies.py:312:                    depends_on_issues=(45,), gate_type="hard", sequence="stack"
+tests/test_agent_runner_dependencies.py:345:                        "depends_on_issues": [],
+tests/test_agent_runner_dependencies.py:362:                        "depends_on_issues": [42],
+tests/test_agent_runner_dependencies.py:375:                        "depends_on_issues": [43],
+tests/test_agent_runner_dependencies.py:388:                        "depends_on_issues": [],
+tests/test_agent_runner_dependencies.py:401:                    depends_on_issues=tuple(expected_declaration["depends_on_issues"]),
+tests/test_agent_runner_dependencies.py:411:# parse_dependency_marker
+tests/test_agent_runner_dependencies.py:417:        assert parse_dependency_marker("No markers here") is None
+tests/test_agent_runner_dependencies.py:420:        assert parse_dependency_marker("<!-- iar:depends-on #42 -->") is None
+tests/test_agent_runner_dependencies.py:424:        result = parse_dependency_marker(body)
+tests/test_agent_runner_dependencies.py:429:        assert parse_dependency_marker(body) is None
+tests/test_agent_runner_dependencies.py:433:        result = parse_dependency_marker(body)
+tests/test_agent_runner_dependencies.py:438:        result = parse_dependency_marker(body)
+tests/test_agent_runner_dependencies.py:443:        declaration = parse_dependency_marker(body)
+tests/test_agent_runner_dependencies.py:447:        verdict = evaluate_dependencies(declaration, FakeGitHubClientForDeps(), LabelConfig())
+tests/test_agent_runner_dependencies.py:462:        declaration = parse_dependency_marker(body)
+tests/test_agent_runner_dependencies.py:506:# evaluate_dependencies
+tests/test_agent_runner_dependencies.py:539:        verdict = evaluate_dependencies(decl, client, LabelConfig())
+tests/test_agent_runner_dependencies.py:557:        verdict = evaluate_dependencies(decl, client, LabelConfig())
+tests/test_agent_runner_dependencies.py:574:        verdict = evaluate_dependencies(decl, client, LabelConfig())
+tests/test_agent_runner_dependencies.py:583:        verdict = evaluate_dependencies(decl, client, LabelConfig())
+tests/test_agent_runner_dependencies.py:601:        verdict = evaluate_dependencies(decl, client, LabelConfig())
+tests/test_agent_runner_dependencies.py:607:        verdict = evaluate_dependencies(decl, client, LabelConfig())
+tests/test_agent_runner_dependencies.py:614:        verdict = evaluate_dependencies(decl, client, LabelConfig())
+tests/test_agent_runner_dependencies.py:633:        verdict = evaluate_dependencies(decl, client, LabelConfig())
+tests/test_agent_runner_dependencies.py:651:        verdict = evaluate_dependencies(decl, client, LabelConfig())
+tests/test_agent_runner_dependencies.py:996:        assert result.depends_on_issues == ()
+tests/test_issue_dependency_update.py:16:    parse_dependency_marker,
+tests/test_issue_dependency_update.py:61:    assert parse_dependency_marker(updated.body) == DependencyDeclaration((198,), sequence)
+tests/test_issue_dependency_update.py:172:    assert parse_dependency_marker(client.get_issue(42).body) == DependencyDeclaration(
+tests/test_issue_dependency_update.py:239:        DeliveryDependencyDeclaration(depends_on_issues=(198,), gate_type="hard", sequence="stack"),
+tests/test_issue_create_from_prompt.py:24:from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
+tests/test_issue_create_from_prompt.py:247:    assert parse_dependency_marker(str(_created_issue(fake_client)["body"])).sequence == "stack"
+tests/test_issue_create_from_prompt.py:254:    assert parse_dependency_marker(str(_created_issue(fake_client)["body"])).sequence == "via-main"
+tests/test_issue_create_from_prompt.py:360:    marker = parse_dependency_marker(body)
+src/backend/core/use_cases/agent_runner_monitor.py:39:from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
+src/backend/core/use_cases/agent_runner_monitor.py:686:    dependency_declaration = parse_dependency_marker(issue.body)
+src/backend/core/use_cases/agent_runner_monitor.py:840:    dependency_declaration = parse_dependency_marker(issue.body)
+src/backend/api/cli_parsed_commands/runner_publish_guards.py:227:    from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
+src/backend/api/cli_parsed_commands/runner_publish_guards.py:237:            declaration = parse_dependency_marker(issue_detail.body)
+frontend-public/components/backlog/backlog-timeline.tsx:2:import { buildTopologicalLevels } from "./backlog-topology";
+src/backend/api/cli_parsed_commands/runner.py:479:        evaluate_dependencies,
+src/backend/api/cli_parsed_commands/runner.py:480:        parse_dependency_marker,
+src/backend/api/cli_parsed_commands/runner.py:507:    dependency_declaration = parse_dependency_marker(issue.body)
+src/backend/api/cli_parsed_commands/runner.py:509:        dependency_verdict = evaluate_dependencies(
+src/backend/core/use_cases/agent_runner_issue_snapshot.py:33:from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
+src/backend/core/use_cases/agent_runner_issue_snapshot.py:107:    declaration = parse_dependency_marker(request.issue.body)
+tests/support/marker_compat_baseline.json:243:          "parser": "backend.core.use_cases.agent_runner_dependencies:parse_dependency_marker",
+src/backend/core/use_cases/agent_runner_direct_pr_label.py:331:        evaluate_dependencies,
+src/backend/core/use_cases/agent_runner_direct_pr_label.py:332:        parse_dependency_marker,
+src/backend/core/use_cases/agent_runner_direct_pr_label.py:337:    declaration = parse_dependency_marker(decision.issue.body)
+src/backend/core/use_cases/agent_runner_direct_pr_label.py:339:        verdict = evaluate_dependencies(declaration, github_client, config.labels)
+src/backend/core/use_cases/agent_runner_worktree_create.py:32:from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
+src/backend/core/use_cases/agent_runner_worktree_create.py:157:    declaration = parse_dependency_marker(issue.body)
+src/backend/core/use_cases/backlog_prd_scanner.py:148:    for issue_number in delivery_decl.depends_on_issues:
+src/backend/core/shared/models/agent_runner.py:141:        depends_on_issues: Specific Issue numbers that must be closed.
+src/backend/core/shared/models/agent_runner.py:148:    depends_on_issues: tuple[int, ...] = ()
+src/backend/core/use_cases/issue_dependency_update.py:15:from backend.core.use_cases.agent_runner_dependencies import evaluate_dependencies
+src/backend/core/use_cases/issue_dependency_update.py:93:    verdict = evaluate_dependencies(declaration, github_client, repository.config.labels)
+src/backend/core/use_cases/issue_dependency_update.py:106:                depends_on_issues=declaration.issue_numbers,
+frontend-public/components/backlog/backlog-graph.tsx:5:import { buildTopologicalLevels } from "./backlog-topology";
+src/backend/core/use_cases/delivery_dependency_edit.py:80:        *(f"#{number}" for number in declaration.depends_on_issues),
+src/backend/core/use_cases/delivery_dependency_edit.py:106:            skipping_dependency = field == "depends_on_issues"
+src/backend/core/use_cases/delivery_dependency_edit.py:107:            if field in ("depends_on_issues", "gate_type", "sequence"):
+src/backend/core/use_cases/agent_runner_orchestration_queue_pass.py:21:    evaluate_dependencies,
+src/backend/core/use_cases/agent_runner_orchestration_queue_pass.py:23:    parse_dependency_marker,
+src/backend/core/use_cases/agent_runner_orchestration_queue_pass.py:288:        declaration = parse_dependency_marker(issue.body)
+src/backend/core/use_cases/agent_runner_orchestration_queue_pass.py:298:            verdict = evaluate_dependencies(declaration, github_client, config.labels)
+src/backend/core/use_cases/create_issue_from_prd.py:54:    parse_dependency_marker,
+src/backend/core/use_cases/create_issue_from_prd.py:159:    resolved_issues = list(from_prd.depends_on_issues)
+src/backend/core/use_cases/create_issue_from_prd.py:170:    explicit = parse_dependency_marker(prd_text)
+src/backend/core/use_cases/create_issue_from_prd.py:679:        explicit_declaration = parse_dependency_marker(prd_text)
+src/backend/core/use_cases/create_issue_from_prd.py:705:            depends_on_issues=resolved_issues,
+src/backend/core/use_cases/create_issue_from_prd.py:713:            local_marker = parse_dependency_marker(revised)
+src/backend/core/use_cases/agent_runner_merge_queue.py:54:from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
+src/backend/core/use_cases/agent_runner_merge_queue.py:436:    declaration = parse_dependency_marker(issue.body)
+src/backend/core/use_cases/agent_runner_dependencies.py:5:- ``parse_dependency_marker``：解析 Issue body 中的 ``kc:depends-on`` marker。
+src/backend/core/use_cases/agent_runner_dependencies.py:7:- ``evaluate_dependencies``：查询 GitHub 实时状态，判定依赖是否满足。
+src/backend/core/use_cases/agent_runner_dependencies.py:63:    "depends_on_tasks/issues": "depends_on_issues",
+src/backend/core/use_cases/agent_runner_dependencies.py:64:    "depends_on_tasks": "depends_on_issues",
+src/backend/core/use_cases/agent_runner_dependencies.py:65:    "depends_on_issues": "depends_on_issues",
+src/backend/core/use_cases/agent_runner_dependencies.py:97:        "depends_on_issues": [],
+src/backend/core/use_cases/agent_runner_dependencies.py:120:            "depends_on_issues",
+src/backend/core/use_cases/agent_runner_dependencies.py:127:    depends_on_issues, depends_on_prds = _parse_issue_or_prd_refs(field_values["depends_on_issues"])
+src/backend/core/use_cases/agent_runner_dependencies.py:131:        sequence = "stack" if len(depends_on_issues) + len(depends_on_prds) == 1 else "via-main"
+src/backend/core/use_cases/agent_runner_dependencies.py:149:        depends_on_issues=tuple(depends_on_issues),
+src/backend/core/use_cases/agent_runner_dependencies.py:181:        declaration.depends_on_issues or declaration.depends_on_prds
+src/backend/core/use_cases/agent_runner_dependencies.py:239:                _DELIVERY_FIELD_ALIASES.get(normalized_field_key) == "depends_on_issues"
+src/backend/core/use_cases/agent_runner_dependencies.py:407:def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
+src/backend/core/use_cases/agent_runner_dependencies.py:586:def evaluate_dependencies(
+src/backend/core/use_cases/issue_prd_resume.py:15:from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
+src/backend/core/use_cases/issue_prd_resume.py:201:                dependency = parse_dependency_marker(issue.body)
+
+$ git diff -- src/backend/core/shared/models/agent_runner.py src/backend/core/use_cases/agent_runner_dependencies.py
+diff --git a/src/backend/core/shared/models/agent_runner.py b/src/backend/core/shared/models/agent_runner.py
+index d244208a..bc9cfccb 100644
+--- a/src/backend/core/shared/models/agent_runner.py
++++ b/src/backend/core/shared/models/agent_runner.py
+@@ -161,10 +161,12 @@ class DependencyDeclaration:
+         sequence: Sequencing strategy carried from the PRD's ``Sequence`` field;
+             ``"via-main"`` waits for the upstream Issue to close, ``"stack"``
+             waits for the upstream branch to be ready and forks from it.
++        has_unsupported_references: Marker 含当前执行器无法安全解释的依赖引用时为 True。
+     """
+
+     issue_numbers: tuple[int, ...] = ()
+     sequence: str = "via-main"
++    has_unsupported_references: bool = False
+
+
+ @dataclass(frozen=True)
+diff --git a/src/backend/core/use_cases/agent_runner_dependencies.py b/src/backend/core/use_cases/agent_runner_dependencies.py
+index ea6b9896..ac9b9c37 100644
+--- a/src/backend/core/use_cases/agent_runner_dependencies.py
++++ b/src/backend/core/use_cases/agent_runner_dependencies.py
+@@ -407,16 +407,19 @@ def _looks_like_issue_or_prd_ref(candidate_ref: str) -> bool:
+ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
+     """Parse ``kc:depends-on`` hidden markers from an Issue body.
+
+-    只解析 ``#N`` Issue 引用与 ``mode="stack"`` 策略 token。
++    解析 ``#N`` Issue 引用与 ``mode="stack"`` 策略 token。无法识别的跨仓 URL
++    仍保留为不支持引用，使调度器 fail closed，而不会误当成无依赖任务。
+
+     Args:
+         issue_body: Full Issue body Markdown.
+
+     Returns:
+-        Parsed dependency declaration, or ``None`` if no Issue references found.
++        Parsed dependency declaration, or ``None`` if no local Issue reference or
++        recognized GitHub Issue URL marker is present.
+     """
+     issue_numbers: list[int] = []
+     sequence = "via-main"
++    has_unsupported_references = False
+     for match in _DEPENDS_ON_MARKER_PATTERN.finditer(issue_body):
+         body = match.group("body")
+         # Issue references: #N
+@@ -426,11 +429,18 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
+         mode_match = re.search(r'mode="(?P<mode>[^"]+)"', body)
+         if mode_match and mode_match.group("mode").strip().lower() == "stack":
+             sequence = "stack"
+-    if not issue_numbers:
++        if re.search(
++            r"https?://github\.com/[^/\s]+/[^/\s]+/issues(?:/[^\s]*)?",
++            body,
++            re.IGNORECASE,
++        ):
++            has_unsupported_references = True
++    if not issue_numbers and not has_unsupported_references:
+         return None
+     return DependencyDeclaration(
+         issue_numbers=tuple(sorted(set(issue_numbers))),
+         sequence=sequence,
++        has_unsupported_references=has_unsupported_references,
+     )
+
+
+@@ -599,6 +609,14 @@ def evaluate_dependencies(
+     """
+     blockers: list[DependencyBlocker] = []
+     has_failed_or_blocked = False
++    if declaration.has_unsupported_references:
++        blockers.append(
++            DependencyBlocker(
++                blocker_type="unsupported",
++                target="cross-repository dependency",
++                current_state="unsupported",
++            )
++        )
+
+     # Stack sequencing: the downstream starts on top of the upstream branch, so
+     # the dependency is satisfied when the upstream branch is pushed (an open or
+@@ -723,6 +741,10 @@ def build_waiting_comment(
+                 f"- Upstream branch `{blocker.target}`: ❌ not pushed to the remote yet "
+                 "(stack sequencing)"
+             )
++        elif blocker.blocker_type == "unsupported":
++            lines.append(
++                "- Cross-repository dependency: ❌ unsupported by this runner; task remains paused"
++            )
+
+     if verdict.has_failed_or_blocked_upstream:
+         lines.extend(

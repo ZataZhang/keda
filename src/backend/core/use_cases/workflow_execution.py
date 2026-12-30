@@ -41,7 +41,7 @@ from backend.core.use_cases.workflow_budget import (
 )
 from backend.core.shared.models.workflow_control import WorkflowControlAction, WorkflowControlStatus
 from backend.core.use_cases.workflow_definitions import validate_workflow_definition
-from backend.core.use_cases.workflow_invocations import trace_workflow_attempt
+from backend.core.use_cases.workflow_invocations import workflow_attempt_scope
 from backend.core.use_cases.workflow_loops import (
     WorkflowSuccessorContext,
     initial_execution_checkpoint,
@@ -423,9 +423,9 @@ class WorkflowExecutionService:
                 previous_outputs=execution.inputs,
                 saved_inputs=execution.inputs,
             )
-            loop_input = execution.inputs.get("loop")
-            if isinstance(loop_input, dict):
-                resolved_inputs["loop"] = loop_input
+            for key, expected_type in (("loop", dict), ("repair_source", str)):
+                if isinstance(execution.inputs.get(key), expected_type):
+                    resolved_inputs[key] = execution.inputs[key]
             fingerprint = _stable_digest(resolved_inputs)
             execution = self._store.record_execution_inputs(
                 execution.execution_id,
@@ -491,7 +491,9 @@ class WorkflowExecutionService:
                     execution.execution_id, attempt.attempt_id, plan.intent_checkpoint
                 )
             try:
-                with trace_workflow_attempt(workflow_run, attempt, node.id, self._invocation_store):
+                with workflow_attempt_scope(
+                    workflow_run, attempt, execution, self._invocation_store
+                ):
                     outcome = plan.execute()
             except KeyboardInterrupt:
                 self._store.mark_needs_reconciliation(
@@ -965,7 +967,7 @@ class WorkflowExecutionService:
         failed_execution = execution.model_copy(
             update={
                 "state": WorkflowNodeState.FAILED,
-                "outputs": {"error_summary": error_summary},
+                "outputs": {**execution.outputs, "error_summary": error_summary},
                 "result": "failed",
                 "updated_at": _utc_now(),
             }

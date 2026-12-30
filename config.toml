@@ -857,6 +857,8 @@ repair_agent = "self"
 allow_same_agent = true
 max_attempts = 2
 timeout_seconds = 1800
+# 审核静默上限，0 关闭。超时续接沿用 runner.timeout_resume_attempts。
+inactivity_timeout_seconds = 600
 # Review rules appended after the review packet. Empty list = use the
 # embedded default that calls the ``code-reviewer`` skill and asks the
 # reviewer to emit structured findings. Override line-by-line in
@@ -873,6 +875,8 @@ supervisor_agent = "auto"
 repair_agent = "self"
 # rebase 按当前待重放提交限制冲突修复次数；成功推进到下一提交后重置
 max_repair_attempts = 2
+# 每个 Issue 的基线同步轮次，与代码修复轮次分开计算
+max_rebase_rounds = 2
 max_agent_crash_retries = 5
 crash_retry_initial_backoff_seconds = 30
 crash_retry_max_backoff_seconds = 600
@@ -1252,6 +1256,8 @@ stop_timeout_seconds = 30
 # 与 AGENT_RUNNER_RUN_INTERVAL_SECONDS 也可以覆盖。
 
 [agent_runner.daemon]
+# 默认仅自动复查本地证据。observe 只观察，off 关闭新增恢复扫描。
+recovery_mode = "safe"
 review_interval_seconds = 120
 run_interval_seconds = 120
 # Maximum `agent/deliberate` Issues to drive through Phase 0 per pass.

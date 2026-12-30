@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from backend.core.shared.models.repository_paths import is_local_artifact
+
 IMAGE_EVIDENCE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
 # 视觉证据 = 图片 ∪ 视频。前端改动强制视觉证据门禁以此为单一真相。
 VISUAL_EVIDENCE_SUFFIXES = IMAGE_EVIDENCE_SUFFIXES | frozenset({".mp4", ".mov", ".webm"})
@@ -186,3 +188,21 @@ def collect_evidence_coverage_problems(
                 f"{item_summary}"
             )
     return coverage_problems
+
+
+def is_evidence_file(candidate: Path, worktree: Path) -> bool:
+    """检查证据文件，允许工作树自身位于系统路径别名下。
+
+    Args:
+        candidate: 枚举或上传时发现的候选文件。
+        worktree: 本次任务的工作树根目录。
+
+    Returns:
+        普通文件须存在，视觉文件还须是工作树内的本地有效产物。
+    """
+    if candidate.suffix.lower() not in VISUAL_EVIDENCE_SUFFIXES:
+        return candidate.is_file()
+    if not candidate.is_relative_to(worktree):
+        return False
+    relative = candidate.relative_to(worktree)
+    return ".." not in relative.parts and is_local_artifact(worktree.resolve() / relative)

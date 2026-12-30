@@ -1,0 +1,9 @@
+# rv-5：前置 PRD 与 worktree 基线
+
+命令：`git merge-base --is-ancestor zata/main HEAD`
+本轮结果：退出 0；`zata/main` 是当前 HEAD 的祖先。
+
+命令：`git show zata/main:tasks/pending/P0-FEAT-20261218-160406-independent-acceptance-baseline.md`
+本轮结果：退出 0；前置 PRD 文件存在于 main 和当前 worktree。它仍位于 `tasks/pending/`，不代表验收已完成。
+
+影响：当前 worktree 基线已满足“从 main 开工”；前置 PRD 的验收状态仍需核实。此证据不证明视觉审查行为。

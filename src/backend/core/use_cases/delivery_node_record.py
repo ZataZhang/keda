@@ -94,7 +94,8 @@ class CommitInputs:
         inputs: dict[str, object] = {
             "publish_stage": stage.value,
             "recovery_attempt": recovery,
-            "max_recovery_attempts": max(0, config.runner.max_recovery_attempts),
+            "max_recovery_attempts": self.request.recovery_limit,
+            "max_interruptions": self.request.interruption_limit,
         }
         if node_id == "implement":
             inputs["phase"] = "fix" if recovery else "implementation"

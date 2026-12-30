@@ -1,0 +1,6 @@
+Issue #798 rv-1 · canonical PRD claim baseline · read-only GitHub inspection
+Command: gh api 'repos/ZataZhang/keda/contents/tasks/pending/P0-FEAT-20261228-032712-cross-repository-dependencies.md?ref=18936a28f88cb3e8e796fc81396ad6bde45ceb3d' --jq '{path,sha,size,html_url,download_url}'
+Output:
+{"download_url":"https://raw.githubusercontent.com/ZataZhang/keda/18936a28f88cb3e8e796fc81396ad6bde45ceb3d/tasks/pending/P0-FEAT-20261228-032712-cross-repository-dependencies.md","html_url":"https://github.com/ZataZhang/keda/blob/18936a28f88cb3e8e796fc81396ad6bde45ceb3d/tasks/pending/P0-FEAT-20261228-032712-cross-repository-dependencies.md","path":"tasks/pending/P0-FEAT-20261228-032712-cross-repository-dependencies.md","sha":"0796a028a93a05affad57278cccbc9cb12c57fcd","size":22896}
+Local published commit blob: 0796a028a93a05affad57278cccbc9cb12c57fcd
+Conclusion: GitHub canonical path and local published commit have the same blob identity. The current worktree PRD differs from the published baseline due to later, logged Change Log entries; this does not make the claim baseline unknown.

@@ -80,7 +80,8 @@ def test_diagnose_latest_failed_executor_and_reason() -> None:
     assert diagnosis.stage == "review"
     assert diagnosis.executor == "codex"
     assert diagnosis.failed_executors == ("claude", "codex")
-    assert "provider 额度耗尽或请求被限流" in diagnosis.reason
+    assert "调用超时" in diagnosis.reason
+    assert "provider 额度耗尽或请求被限流" not in diagnosis.reason
     assert "review request timed out" in diagnosis.reason
 
 
@@ -104,3 +105,59 @@ def test_successful_last_invocation_does_not_misdiagnose_run_failure() -> None:
     )
 
     assert diagnosis is None
+
+
+def test_invocation_text_cannot_override_category():
+    from backend.core.use_cases.runtime_failure_diagnosis import _describe_failure_cause
+
+    assert "返回失败状态" in _describe_failure_cause("HTTP 404: model not found; quota", "failed")
+    assert "执行器不可用" in _describe_failure_cause("任意提示", "error", "agent_unavailable")
+
+
+def test_recovery_owner_ignores_quoted_diagnostics():
+    from dataclasses import replace
+    from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStatus
+    from backend.core.use_cases.runtime_recovery_summary import runtime_recovery_summary
+
+    failed = RuntimeTask(
+        "example",
+        1,
+        status=RuntimeTaskStatus.FAILED,
+        last_error_summary="执行中断示例 PRD.md 认证未配置",
+    )
+    assert runtime_recovery_summary(failed)["owner"] == "unknown"
+    for kind in ("environment_blocked", "stale_attempt"):
+        assert (
+            runtime_recovery_summary(
+                replace(failed, failure_type=kind, last_error_summary="localized")
+            )["owner"]
+            == "human"
+        )
+
+
+def test_localized_failure_and_reconciliation_preserve_diagnostics():
+    from backend.core.use_cases.agent_runner_events import parse_latest_failure
+    from backend.core.use_cases.agent_runner_stale_attempt import (
+        StaleAttemptDecision,
+        StaleAttemptDisposition,
+        StaleAttemptReport,
+        format_stale_attempt_comment,
+    )
+
+    failure = "## 执行失败\n<!-- kc:failure v=1 type=environment_blocked -->\n报错"
+    assert parse_latest_failure([failure]).failure_type == "environment_blocked"
+    report = StaleAttemptReport(
+        1,
+        None,
+        StaleAttemptDecision(StaleAttemptDisposition.FAIL, "新提示", ()),
+        "afe75f30816e47a8",
+        1,
+        "remote_lease_expired",
+    )
+    comment = (
+        format_stale_attempt_comment(report)
+        .replace("Stale Attempt Reconciled", "恢复结果")
+        .replace("| Disposition |", "| 处置 |")
+    )
+    diagnostic = parse_latest_failure([failure, comment])
+    assert diagnostic.failure_type == "stale_attempt" and "租约过期" in diagnostic.summary

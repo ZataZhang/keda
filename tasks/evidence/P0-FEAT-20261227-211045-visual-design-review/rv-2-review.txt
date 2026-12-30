@@ -1,0 +1,7 @@
+not_found: Issue #1 could not be read: Failed to fetch Issue #1: Command '['gh', 'api', '-X', 'GET', 'repos/ZataZhang/keda/issues/1']' returned non-zero exit status 1.
+
+--- stderr/stdout ---
+gh: This issue was deleted (HTTP 410)
+next: kc issue list  # 确认 Issue 编号与仓库访问
+
+exit=3

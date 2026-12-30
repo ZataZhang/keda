@@ -171,6 +171,24 @@ def find_repository_match_for_path(
     )
 
 
+def _resolve_registered_repository(
+    global_config: AppConfig,
+    registry_key: str,
+    repo_settings: AgentRunnerRepositorySettings,
+) -> RepositoryRunContext:
+    """保留注册表身份，按顺序合并注册配置和仓库本地覆盖。"""
+    repo_root = detect_git_repository_root(Path(repo_settings.path))
+    local_settings = _load_enabled_repository_local_settings(repo_root)
+    layers = (repo_settings,) if local_settings is None else (repo_settings, local_settings)
+    return _build_merged_repository_context(
+        global_config,
+        layers,
+        fallback_repo_id=registry_key,
+        prefer_settings_id=False,
+        registry_key=registry_key,
+    )
+
+
 def resolve_repository_targets(
     settings: AgentRunnerSettings,
     *,
@@ -218,42 +236,16 @@ def resolve_repository_targets(
         repo_settings = settings.repositories[repo_id]
         if not repo_settings.enabled:
             raise ValueError(f"Repository '{repo_id}' is disabled.")
-        repo_root_path = detect_git_repository_root(Path(repo_settings.path))
-        repository_settings = [repo_settings]
-        local_settings = _load_enabled_repository_local_settings(repo_root_path)
-        if local_settings is not None:
-            repository_settings.append(local_settings)
-        return [
-            _build_merged_repository_context(
-                global_config,
-                tuple(repository_settings),
-                fallback_repo_id=repo_id,
-                prefer_settings_id=False,
-                registry_key=repo_id,
-            )
-        ]
+        return [_resolve_registered_repository(global_config, repo_id, repo_settings)]
 
     if all_repositories:
         enabled_repos = {rid: rcfg for rid, rcfg in settings.repositories.items() if rcfg.enabled}
         if not enabled_repos:
             raise ValueError("--all was provided, but no enabled repositories exist.")
-        contexts: list[RepositoryRunContext] = []
-        for rid, repo_settings in enabled_repos.items():
-            repo_root_path = detect_git_repository_root(Path(repo_settings.path))
-            repository_settings = [repo_settings]
-            local_settings = _load_enabled_repository_local_settings(repo_root_path)
-            if local_settings is not None:
-                repository_settings.append(local_settings)
-            contexts.append(
-                _build_merged_repository_context(
-                    global_config,
-                    tuple(repository_settings),
-                    fallback_repo_id=rid,
-                    prefer_settings_id=False,
-                    registry_key=rid,
-                )
-            )
-        return contexts
+        return [
+            _resolve_registered_repository(global_config, rid, repo_settings)
+            for rid, repo_settings in enabled_repos.items()
+        ]
 
     repo_root_path = detect_git_repository_root(Path(fallback_path))
     context = _build_repository_context_from_settings(
@@ -306,20 +298,7 @@ def resolve_repository_targets_with_diagnostics(
     failures: list[RepositoryResolutionFailure] = []
     for rid, repo_settings in enabled_repos.items():
         try:
-            repo_root_path = detect_git_repository_root(Path(repo_settings.path))
-            repository_settings = [repo_settings]
-            local_settings = _load_enabled_repository_local_settings(repo_root_path)
-            if local_settings is not None:
-                repository_settings.append(local_settings)
-            contexts.append(
-                _build_merged_repository_context(
-                    global_config,
-                    tuple(repository_settings),
-                    fallback_repo_id=rid,
-                    prefer_settings_id=False,
-                    registry_key=rid,
-                )
-            )
+            contexts.append(_resolve_registered_repository(global_config, rid, repo_settings))
         except Exception as exc:  # noqa: BLE001 - isolate broken registry entries.
             logger.warning(
                 "Skipping unresolvable repository '%s' (%s): %s",

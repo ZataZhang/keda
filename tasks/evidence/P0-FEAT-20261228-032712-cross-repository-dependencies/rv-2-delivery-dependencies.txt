@@ -1,0 +1,18 @@
+ff85ebc37b5233f108686968e082a2ea48a8bd3a
+ff85ebc3 (HEAD -> kc/zatazhang/keda/issue-798, zata/kc/zatazhang/keda/issue-798) [Agent][WIP] Issue #798 checkpoint (delivery gates not yet satisfied; not for merge)
+18936a28 docs(prd): publish P0-FEAT-20261228-032712-cross-repository-dependencies for issue #798
+65bea003 (kc/zatazhang/keda/issue-796) fix(workflow): resume deliveries saved before loop support (#793)
+bc2d5dc0 refactor(runner): centralize watchdog process termination (#790)
+7a74c1e2 (kc/zatazhang/keda/issue-791) fix(runner): isolate pnpm and reconcile interrupted work (#783)
+aa6e1381 feat(workflow): configure goals and monitor execution (#778)
+8cfad24d feat(workflow): persist Agent session controls and operator handoff (#772)
+8aa91650 (kc/zatazhang/keda/issue-787) [Agent] [Feature] 用 kc 一条命令插入工作流节点并保留原有数据来源 (#760)
+## 8. Delivery Dependencies
+
+- Depends on tasks/issues:
+  - none
+- Gate type: none
+- Sequence: via-main
+- Notes: 从当前 main 新建任务分支，独立验收后交付，无其他任务前置。
+
+## 9. Acceptance Checklist
