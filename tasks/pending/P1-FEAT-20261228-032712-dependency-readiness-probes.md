@@ -2,11 +2,11 @@
 
 - GitHub Issue: https://github.com/ZataZhang/keda/issues/800
 
-> ⛔ **交付前置**：等待 P0-FEAT-20261228-032712-cross-repository-dependencies 合入主线，需复用稳定的依赖身份、等待原因和权限检查。以 §8 Delivery Dependencies 为准。
+> ✅ **交付前置已满足**：P0-FEAT-20261228-032712-cross-repository-dependencies 已通过 PR #810 合入主线；当前任务分支基于该依赖实现继续。以 §8 Delivery Dependencies 为准。
 
-> ⬜ **验收状态**：未开工。以 §9 Acceptance Checklist 为准。
+> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
 
-> Part A 供需求方确认，Part B 供实施与验证。以下案例描述预期，尚未执行。
+> Part A 供需求方确认，Part B 供实施与验证。隔离样例及其验证边界见 §9.1。
 
 ## Feature Overview (功能一览)
 
@@ -250,7 +250,7 @@ erDiagram
 2. 切换至正确版本，核对实际提交与放行时间。
 3. 查看未授权检查和回退后的阻塞原因。
 
-以下为实施后应交付的本地入口，当前尚未生成。
+本地对照页列出 CLI 回放、原始事件和替身范围。
 
 | 要观察的结果 | 打开证据 | 快速自查 |
 |---|---|---|
@@ -322,10 +322,12 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后回核 §1 与 §2。
-- Public behavior and contracts: 待核实际入口、兼容与失败分支。
-- Related PRD status: 待核 §8 的实际交付记录。
-- Requirements and risks: 待核 §10、风险、决策及功能一览。
+- Interpretation: 仍待人工确认；未改写 §1/§2 的人工确认框。
+- Public behavior and contracts: 合入或验收边可同时要求指定 Release、独立 Git tag、目标环境及命名检查。维护者在本机授权表固定地址和可选构建映射。CLI 帮助、随包操作指南和文档同步更新。
+- Related PRD status: 上游 #798 经 #810 合入。任务树 74386bec 包含 60373861，接管前补丁已单独留存。
+- Requirements and risks: FR-1 至 FR-4 已接入创建、编辑、等待、领取、恢复和发布前判定。独立复核发现后续读取可能令先前检查过期。补入整图与混合依赖的最终时间检查，两个定向负控修复前均失败，修复后均通过。
+- Validation blocker: 未提交工作树无法取得绑定干净提交的正式 runner verifier 结论。保留原人工框与执行侧验收项，不把本地执行器启动记为线上发布。受控验证仅使用临时 Git、真实 CLI 和本机 TLS，托管 API 与执行器为替身。
+- Validation follow-up: 在获授权的候选提交上重新采集 §7.6 证据并执行仓库独立验收，按最终结论回填执行项。继续保留人工确认项。
 
 ## Change Log
 
@@ -336,3 +338,44 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Reason: 同名标签可移动。
 - Impact: KC 只读观察。发版、部署、重启与回滚由现有系统负责。
 - Review: 需求方向已确认，具体选择与最终验收保持未勾选。
+
+### FR-1 Release tag 切片与阻塞记录
+- Type: implementation-status
+- Before: 发布、部署和项目检查条件均由声明层拒绝；没有已落地行为可供核验。
+- After: 增加 `released(tag=...)` 声明物化、授权快照中的 Release/tag 最终提交读取，以及非草稿/非预发布和精确合入 SHA 判定。FR-2 至 FR-4 与 §7.6 真实入口仍未完成，验收状态保持验证阻塞。
+- Reason: 本轮恢复要求先落地产品实现；实现与定向失败用例证明 FR-1 可独立推进，但其余依赖边界尚无实现。
+- Impact: 发布 tag 必须指向上游合入 SHA；构建提交不同的发布暂不支持。没有勾选任何验收项；不得将单测结果解释为完整验收。
+- Review: 执行者记录；待独立复核，FR-2 至 FR-4 和真实入口仍是阻塞项。
+
+### 上游交付依赖核实
+- Type: dependency-status
+- Before: 等待 P0 跨仓依赖能力合入主线。
+- After: PR #810 已合入，当前任务历史包含该依赖基础；可按既有依赖身份、等待原因和权限读取边界实施。
+- Reason: 本次恢复核对确认硬依赖已完成，继续停留在未开工横幅会错误阻塞本任务。
+- Impact: 只解除 §8 的开工前置，不代表 #800 功能实现或验收通过。
+- Review: 基于当前任务历史及 Issue 提供的合并记录；其余验收保持开放。
+
+### FR-1 annotated tag 最终对象复核
+- Type: implementation-status
+- Before: 发布读取只解开有限层级的 annotated tag 响应；多层最终对象未以生产判定器用例核对。
+- After: 交付快照判定递归解开响应中的 annotated tag 对象，并核对最终 Git 对象；新增最终对象移动负控与正例。
+- Reason: 恢复核对发现 tag 最终对象解析不完整，可能将非最终对象误作版本身份。
+- Impact: 仅收紧 FR-1 Release tag 切片；不提供独立 tag 查询、构建提交映射或首次版本持久固定，不改变 FR-2 至 FR-4 阻塞状态。
+- Review: 定向和关联测试通过；双仓 CLI/TLS 真实入口及独立复核仍待完成。
+
+### FR-1 首次发布提交固定
+- Type: implementation-status
+- Before: 同名发布和上游关联提交一起变化可能继续放行。
+- After: 独立核对同名 Git 引用，按仓库节点和标签在本机独占创建首次通过记录。后续提交不一致时等待。
+- Reason: 单次快照内的相等关系无法识别历史移动。
+- Impact: 仅适用于已发布 Release。纯 tag 条件、可信构建映射和 FR-2 至 FR-4 仍待完成。
+- Review: 164 项专项测试通过，三个独立进程对同一临时目录按原值、变更值、原值检查返回 True、False、True。严格文档构建通过。just test 无法写入 Git 对象和检查标记，双仓真实入口与独立复核未完成。
+
+### 接管实现与复核
+
+- Type: implementation-status
+- Before: 声明只接受部分发布语法，无法同时要求验收、环境和自定义检查。
+- After: 支持组合条件和受限别名，各次关键决策重新读取，遇到撤权、退避、混版或过期保持等待。
+- Reason: 仅根据合入记录不能判断下游使用的实际版本。前述阶段记录保留历史状态，以 Final Reconciliation 为当前结论。
+- Impact: 新增本机只读来源配置。未声明附加检查的任务没有额外探针请求。
+- Review: 第一轮独立复核的有效期缺陷已修复。正式提交验收仍未执行。

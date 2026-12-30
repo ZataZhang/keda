@@ -1,14 +1,17 @@
 """读取全局授权表及 GitHub 交付快照，命令行及异常均不携带受限目标。"""
 
+import hashlib
 import json
+import re
 import tomllib
 from pathlib import Path
 
 from backend.infrastructure.config.registry_editor import TomlRegistryEditor
 from backend.infrastructure.config.settings_sources import resolve_registry_config_toml_path
+from backend.infrastructure.readiness_http import read_probe
 
 _QUERY = """
-query Delivery($id:ID!, $number:Int!) {
+query Delivery($id:ID!, $number:Int!, $tag:String!, $ref:String!, $published:Boolean!, $tagged:Boolean!) {
  node(id:$id) { ... on Repository {
  id nameWithOwner visibility viewerPermission
  issue(number:$number) {
@@ -21,6 +24,22 @@ query Delivery($id:ID!, $number:Int!) {
  author{... on User{id}} body createdAt lastEditedAt
  }}
  }
+ release(tagName:$tag) @include(if:$published) {
+  tagName isDraft isPrerelease
+  tag { target { oid } }
+ }
+ versionRef:ref(qualifiedName:$ref) @include(if:$tagged) {
+  target {
+   __typename oid
+   ... on Tag { target {
+    __typename oid
+    ... on Tag { target {
+     __typename oid
+     ... on Tag { target { __typename oid ... on Tag { target { __typename oid } } } }
+    } }
+   } }
+  }
+ }
  }}
 }
 """
@@ -30,6 +49,7 @@ class GitHubDeliveryReader:
     """只在本机注册的消费方与来源之间开放单向读取。"""
 
     repo_path: Path
+    read_delivery_probe = staticmethod(read_probe)
 
     def delivery_sources(self) -> list[dict]:
         """每次重新读取本机授权，未经授权时返回空集。"""
@@ -49,9 +69,61 @@ class GitHubDeliveryReader:
             and source["repo_id"] in entries
         ]
 
-    def delivery_snapshot(self, node_id: str, number: int) -> dict:
+    def pin_delivery_tag(self, node_id: str, tag: str, commit_sha: str) -> bool:
+        """首次核验通过时独占创建本机记录，同名标签不得更换最终提交。"""
+        directory = resolve_registry_config_toml_path().with_name("delivery-pins")
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink():
+            return False
+        identity = json.dumps([node_id, tag]).encode("utf-8")
+        record = directory / hashlib.sha256(identity).hexdigest()
+        try:
+            with record.open("x", encoding="utf-8") as stream:
+                stream.write(commit_sha)
+        except FileExistsError:
+            return (
+                not record.is_symlink()
+                and record.is_file()
+                and record.read_text(encoding="utf-8") == commit_sha
+            )
+        return True
+
+    def delivery_snapshot(
+        self, node_id: str, number: int, tag: str = "", *, tag_only: bool = False
+    ) -> dict:
         """按固定的仓库节点 ID 读取关联 PR 及人工验收，复用请求预算和退避。"""
-        payload = json.dumps({"query": _QUERY, "variables": {"id": node_id, "number": number}})
+        node = self._delivery_query(
+            _QUERY,
+            {
+                "id": node_id,
+                "number": number,
+                "tag": tag,
+                "ref": f"refs/tags/{tag}",
+                "published": bool(tag) and not tag_only,
+                "tagged": bool(tag),
+            },
+        )
+        # 外层快照只内联四层，遇到更深的注解标签按对象 ID 继续读取，不重新按名字定位。
+        target = (node.get("versionRef") or {}).get("target") if tag and node else None
+        seen = set()
+        while isinstance(target, dict) and target.get("__typename") == "Tag":
+            oid = target["oid"]
+            if oid in seen or len(seen) >= 16 or not re.fullmatch("[0-9a-f]{40}", oid):
+                raise ValueError("标签链过深或对象无效")
+            seen.add(oid)
+            if "target" not in target:
+                parent = self._delivery_query(
+                    "query($id:ID!, $oid:GitObjectID!) { node(id:$id) { ... on Repository { id object(oid:$oid) { oid ... on Tag { target { __typename oid } } } } } }",
+                    {"id": node_id, "oid": oid},
+                )
+                if parent["id"] != node_id or parent["object"]["oid"] != oid:
+                    raise ValueError("标签来源不符")
+                target["target"] = parent["object"]["target"]
+            target = target.get("target")
+        return node
+
+    def _delivery_query(self, query: str, variables: dict) -> dict:
+        payload = json.dumps({"query": query, "variables": variables})
         result = self._run_with_retry(
             ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"],
             cwd=self.repo_path,

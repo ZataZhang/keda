@@ -623,6 +623,17 @@ def test_issue_bound_resume_keeps_authentication_and_heartbeat(
     assert calls == ["init", "auth", ("issue", 42)]
     calls.clear()
     issue.labels = ()
+    issue.body = (
+        "<!-- kc:depends-on https://github.com/org/alpha/issues/17 custom(name=a,expected=1) -->"
+    )
+    monkeypatch.setattr(
+        runner, "_with_lifecycle_reload", lambda *args: SimpleNamespace(config=AppConfig())
+    )
+    with pytest.raises(workflow.CliError, match="上游交付条件"):
+        workflow._resume_persisted_workflow_run(context, repository)
+    assert calls == ["init", "auth", ("issue", 42)]
+    calls.clear()
+    issue.body = ""
     workflow._resume_persisted_workflow_run(context, repository)
     assert calls[:3] == ["init", "auth", ("issue", 42)]
     assert calls[3]["issue"] is issue

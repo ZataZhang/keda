@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
-from dataclasses import field  # noqa: F401
+from dataclasses import field
 from typing import TYPE_CHECKING  # noqa: F401
 
 from backend.core.shared.interfaces.agent_output_protocol import PLAIN_PROTOCOL_ID  # noqa: F401
@@ -70,6 +70,7 @@ from backend.core.shared.models.agent_runner_config import (  # noqa: F401
     AppConfig,
 )
 from backend.core.shared.models.machine_identity import MachineIdentity  # noqa: F401
+from backend.core.shared.models.readiness import Readiness
 
 
 @dataclass(frozen=True)
@@ -168,7 +169,8 @@ class DependencyReference:
         owner: Repository owner as written in the canonical URL.
         repository: Repository name as written in the canonical URL.
         issue_number: Positive Issue number.
-        condition: Required release condition (``merged`` or ``accepted``).
+        condition: 合入或验收要求。
+        readiness: 额外的发布、部署和命名检查。
     """
 
     host: str
@@ -176,6 +178,7 @@ class DependencyReference:
     repository: str
     issue_number: int
     condition: str = "merged"
+    readiness: Readiness = field(default_factory=Readiness)
 
     @property
     def issue_key(self) -> tuple[str, str, str, int]:
@@ -194,7 +197,9 @@ class DependencyReference:
         if self.issue_number < 1:
             raise ValueError("Dependency reference Issue number must be positive.")
         if self.condition not in {"merged", "accepted"}:
-            raise ValueError("Dependency reference condition must be 'merged' or 'accepted'.")
+            raise ValueError("Dependency reference condition must be merged or accepted.")
+        if Readiness.parse(self.readiness.tokens()) != self.readiness:
+            raise ValueError("Invalid readiness requirements.")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -213,6 +218,10 @@ class UpstreamDelivery:
     waiting_reason: str = ""
     # 上游的完整直接依赖，含已按来源仓库限定的本地编号。未知与确认无依赖必须区分。
     dependencies: tuple[DependencyReference, ...] | None = None
+    released_tag: str | None = None
+    released_sha: str | None = None
+    mapped_build: str | None = None
+    verified_readiness: Readiness | None = None
 
     def satisfies(self, reference: DependencyReference) -> bool:
         """按下游声明的条件检查任务身份、主线和已验收的合入版本。"""
@@ -225,7 +234,22 @@ class UpstreamDelivery:
             and isinstance(self.merge_sha, str)
             and re.fullmatch(r"[0-9a-f]{40}", self.merge_sha) is not None
             and self.merge_sha != "0" * 40
-            and (reference.condition == "merged" or self.accepted_sha == self.merge_sha)
+            and (
+                reference.condition == "merged"
+                or (reference.condition == "accepted" and self.accepted_sha == self.merge_sha)
+            )
+            and (
+                not reference.readiness.tag
+                or (
+                    self.released_tag == reference.readiness.tag
+                    and self.released_sha is not None
+                    and self.released_sha in (self.merge_sha, self.mapped_build)
+                )
+            )
+            and (
+                not (reference.readiness.environment or reference.readiness.checks)
+                or self.verified_readiness == reference.readiness
+            )
         )
 
 
