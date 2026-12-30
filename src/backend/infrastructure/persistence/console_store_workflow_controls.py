@@ -9,7 +9,11 @@ from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from datetime import datetime, timezone
 
-from backend.core.shared.models.workflow import WorkflowNodeState, WorkflowRunState
+from backend.core.shared.models.workflow import (
+    WorkflowNodeExecution,
+    WorkflowNodeState,
+    WorkflowRunState,
+)
 from backend.core.shared.models.workflow_control import (
     WorkflowControlAction,
     WorkflowControlConflictError,
@@ -295,6 +299,61 @@ class WorkflowControlMixin:
                     execution_id,
                 ),
             )
+
+
+def resolve_workflow_step(
+    connection: sqlite3.Connection, step: WorkflowNodeExecution, now: str, *, retire: bool
+) -> None:
+    """在持有运行权的事务内核对节点快照，接续原节点或结束旧运行。
+
+    Args:
+        connection: 已取得写锁的连接。
+        step: 本次恢复决策使用的节点快照。
+        now: 同一批运行共用的更新时间。
+        retire: 是否保留原节点历史并取消运行，供新任务重新认领。
+
+    Raises:
+        RuntimeError: 运行已被接管或节点快照失效。
+    """
+    if step.state not in {"failed", "needs_reconciliation"}:
+        raise RuntimeError("节点不处于可核对重试的状态。")
+    if connection.execute(
+        "SELECT 1 FROM workflow_runs AS current JOIN workflow_runs AS other "
+        "ON current.repository_id = other.repository_id AND current.issue_number = other.issue_number "
+        "WHERE current.run_id = ? AND other.run_id != current.run_id "
+        "AND other.state NOT IN (?, ?, ?)",
+        (step.run_id, *TERMINAL_RUN_STATES),
+    ).fetchone():
+        raise RuntimeError("已有其他工作流接手。")
+    if retire:
+        if (
+            step.state != "needs_reconciliation"
+            or connection.execute(
+                "UPDATE workflow_runs SET state='cancelled', updated_at=? "
+                "WHERE run_id=? AND state='needs_reconciliation' AND EXISTS ("
+                "SELECT 1 FROM workflow_node_executions WHERE run_id=? "
+                "AND execution_id=? AND state='needs_reconciliation' AND updated_at=?)",
+                (now, step.run_id, step.run_id, step.execution_id, step.updated_at),
+            ).rowcount
+            != 1
+        ):
+            raise RuntimeError("失联节点已变化，拒绝取消原运行。")
+        return
+    changed = connection.execute(
+        "UPDATE workflow_node_executions SET state='pending', result=NULL, "
+        "outputs_json='{}', updated_at=? WHERE execution_id=? AND run_id=? "
+        "AND state=? AND updated_at=?",
+        (now, step.execution_id, step.run_id, step.state.value, step.updated_at),
+    ).rowcount
+    if (
+        changed != 1
+        or connection.execute(
+            "UPDATE workflow_runs SET state='pending', updated_at=? WHERE run_id=? AND state=?",
+            (now, step.run_id, step.state.value),
+        ).rowcount
+        != 1
+    ):
+        raise RuntimeError("失败节点状态已变化，请重新读取任务。")
 
 
 def read_latest_control_row(

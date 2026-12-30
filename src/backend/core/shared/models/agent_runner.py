@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -113,6 +114,7 @@ class PublishRecoveryRequest:
     issue_number: int
     expected_branch: str | None = None
     supervision_run_id: str | None = None
+    expected_plan_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +145,9 @@ class DeliveryDependencyDeclaration:
         gate_type: One of ``"hard"``, ``"soft"``, ``"none"``.
         sequence: One of ``"via-main"`` (default) or ``"stack"``.
         notes: Free-form operator notes.
+        references: GitHub Issue URLs with per-edge release conditions.
+        has_unsupported_references: Whether a declared GitHub Issue reference
+            could not be safely parsed.
     """
 
     depends_on_issues: tuple[int, ...] = ()
@@ -150,6 +155,78 @@ class DeliveryDependencyDeclaration:
     gate_type: str = "none"
     sequence: str = "via-main"
     notes: str = ""
+    references: tuple[DependencyReference, ...] = ()
+    has_unsupported_references: bool = False
+
+
+@dataclass(frozen=True)
+class DependencyReference:
+    """A repository-qualified Issue dependency and its release condition.
+
+    Attributes:
+        host: Canonical GitHub host; marker parsing stores it in lowercase.
+        owner: Repository owner as written in the canonical URL.
+        repository: Repository name as written in the canonical URL.
+        issue_number: Positive Issue number.
+        condition: Required release condition (``merged`` or ``accepted``).
+    """
+
+    host: str
+    owner: str
+    repository: str
+    issue_number: int
+    condition: str = "merged"
+
+    @property
+    def issue_key(self) -> tuple[str, str, str, int]:
+        """返回忽略仓库路径大小写的 Issue 引用键，不包含放行条件。"""
+        return (
+            self.host.casefold(),
+            self.owner.casefold(),
+            self.repository.casefold(),
+            self.issue_number,
+        )
+
+    def __post_init__(self) -> None:
+        """校验跨仓依赖引用的基本值域。"""
+        if not self.host or not self.owner or not self.repository:
+            raise ValueError("Dependency reference host, owner and repository are required.")
+        if self.issue_number < 1:
+            raise ValueError("Dependency reference Issue number must be positive.")
+        if self.condition not in {"merged", "accepted"}:
+            raise ValueError("Dependency reference condition must be 'merged' or 'accepted'.")
+
+
+@dataclass(frozen=True, kw_only=True)
+class UpstreamDelivery:
+    """由授权读取端核实的关联 PR 和当前有效的人审记录。
+
+    target_branch 来自本地绑定，merged_into 和 merge_sha 来自关联 PR。
+    只有有权验收者对该任务仍有效的确认才能提供 accepted_sha。
+    """
+
+    reference: DependencyReference
+    target_branch: str
+    merged_into: str
+    merge_sha: str
+    accepted_sha: str | None = None
+    waiting_reason: str = ""
+    # 上游的完整直接依赖，含已按来源仓库限定的本地编号。未知与确认无依赖必须区分。
+    dependencies: tuple[DependencyReference, ...] | None = None
+
+    def satisfies(self, reference: DependencyReference) -> bool:
+        """按下游声明的条件检查任务身份、主线和已验收的合入版本。"""
+        return (
+            isinstance(self.reference, DependencyReference)
+            and self.reference.issue_key == reference.issue_key
+            and isinstance(self.target_branch, str)
+            and bool(self.target_branch.strip())
+            and self.merged_into == self.target_branch
+            and isinstance(self.merge_sha, str)
+            and re.fullmatch(r"[0-9a-f]{40}", self.merge_sha) is not None
+            and self.merge_sha != "0" * 40
+            and (reference.condition == "merged" or self.accepted_sha == self.merge_sha)
+        )
 
 
 @dataclass(frozen=True)
@@ -161,10 +238,15 @@ class DependencyDeclaration:
         sequence: Sequencing strategy carried from the PRD's ``Sequence`` field;
             ``"via-main"`` waits for the upstream Issue to close, ``"stack"``
             waits for the upstream branch to be ready and forks from it.
+        has_unsupported_references: Marker 含当前执行器无法安全解释的依赖引用时为 True。
+        references: 带仓库身份与逐边放行条件的依赖；当前仓库旧编号仍放在
+            ``issue_numbers`` 中，跨仓读取尚不可用时由评估器失败关闭。
     """
 
     issue_numbers: tuple[int, ...] = ()
     sequence: str = "via-main"
+    has_unsupported_references: bool = False
+    references: tuple[DependencyReference, ...] = ()
 
 
 @dataclass(frozen=True)

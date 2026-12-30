@@ -8,7 +8,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, ContextManager
 
@@ -16,6 +16,8 @@ from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessR
 from backend.core.shared.interfaces.runner_claim_guard import set_active_runner_claim_guard
 from backend.core.shared.models.agent_runner import AppConfig, RepositoryRunContext
 from backend.core.shared.models.machine_identity import MachineIdentity
+from backend.core.shared.interfaces.agent_runner import GitHubApiRateLimitError
+from backend.core.use_cases.agent_runner_recovery_policy import has_cause
 from backend.core.use_cases.agent_runner_claim_lease import (
     assert_claim_owned_by_machine,
     assert_claim_still_owned,
@@ -56,6 +58,7 @@ class _TrackedClaim:
     last_renewed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     attempt_keys: dict[str, IProcessRunner] = field(default_factory=dict)
     lost: bool = False
+    throttled: bool = False
     refresh_monitor: Callable[[], None] | None = None
 
 
@@ -67,6 +70,7 @@ class ExitedSelfFence:
     issue_number: int
     comment_id: int
     machine_id: str
+    throttled: bool = False
 
 
 class CoordinationHeartbeat:
@@ -286,15 +290,31 @@ class CoordinationHeartbeat:
             )
         )
 
-    def release_claim(self, *, github_client: IGitHubClient, issue_number: int) -> None:
-        """停止续期并清除状态板上的任务引用。"""
+    def release_claim(
+        self,
+        *,
+        github_client: IGitHubClient,
+        issue_number: int,
+        unverified: bool = False,
+        throttled: bool = False,
+    ) -> None:
+        """停止续期并清除状态板上的任务引用。
+
+        Args:
+            github_client: 认领所在仓库的客户端。
+            issue_number: 本轮执行的工单编号。
+            throttled: 本轮因明确的 GitHub 限流而延期。
+            unverified: 归属读取暂时失败时保留认领标识，等执行退出且完整租期届满再对账。
+        """
         repo_context = self._context_for_client(github_client)
         claim_key = (repo_context.repo_id, issue_number)
         with self._lock:
             claim = self._claims.pop(claim_key, None)
+            if claim is not None and throttled:
+                claim.throttled = True
             if claim is None:
                 pass
-            elif not claim.lost:
+            elif not claim.lost and not unverified and not throttled:
                 self._draining_claims.pop(claim_key, None)
                 self._exited_fences.pop(claim_key, None)
             elif claim.attempt_keys:
@@ -360,6 +380,32 @@ class CoordinationHeartbeat:
             claim = self._claims.get((repo_id, issue_number))
             return claim.lost if claim is not None else False
 
+    def estimated_lease_expiry(self, repo_id: str, issue_number: int) -> datetime | None:
+        """按本机最后一次成功续租估算到期时间，仅供看板提示。
+
+        Args:
+            repo_id: 认领所属注册仓库。
+            issue_number: 当前工单编号。
+
+        Returns:
+            预计到期时间，未跟踪该认领时为空。调度仍以服务器回读为准。
+        """
+        with self._lock:
+            claim = self._claims.get((repo_id, issue_number))
+            if claim is None:
+                return None
+            try:
+                return claim.last_renewed_at + timedelta(seconds=claim.ttl_seconds)
+            except OverflowError:
+                return None
+
+    def lost_to_rate_limit(self, *, github_client: IGitHubClient, issue_number: int) -> bool:
+        """仅当本机正在跟踪的认领因续期限流而自停时返回真。"""
+        repo_id = self._context_for_client(github_client).repo_id
+        with self._lock:
+            claim = self._claims.get((repo_id, issue_number))
+            return claim is not None and claim.lost and claim.throttled
+
     def exited_self_fences(self, repo_id: str) -> tuple[ExitedSelfFence, ...]:
         """在锁内复制指定仓库的自停记录，供对账在锁外确认已离开队列的工单。
 
@@ -410,6 +456,7 @@ class CoordinationHeartbeat:
             issue_number=claim.issue_number,
             comment_id=claim.comment_id,
             machine_id=self.machine_id,
+            throttled=claim.throttled,
         )
 
     def _resolve_claim_repo_id_for_path(self, issue_number: int, worktree_path: Path) -> str | None:
@@ -581,6 +628,7 @@ class CoordinationHeartbeat:
             )
             claim.github_client.edit_issue_comment(claim.comment_id, updated_body)
         except Exception as exc:  # noqa: BLE001 - 归属未明或续期失败，按最后成功时间自停。
+            claim.throttled = has_cause(exc, GitHubApiRateLimitError)
             if self._may_renew(claim, time.monotonic()):
                 _logger.warning(
                     "Lease renewal failed for Issue #%d; retrying until its self-fence: %s",
@@ -591,6 +639,7 @@ class CoordinationHeartbeat:
         with self._lock:
             if self._claims.get((claim.repo_id, claim.issue_number)) is not claim:
                 return
+            claim.throttled = False
             claim.body = updated_body
             claim.last_renewed_monotonic = time.monotonic()
             claim.last_renewal_attempt_monotonic = claim.last_renewed_monotonic

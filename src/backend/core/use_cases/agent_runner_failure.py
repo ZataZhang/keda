@@ -29,6 +29,7 @@ from backend.core.use_cases.agent_capacity_signals import (
 from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
 from backend.core.use_cases.agent_runner_failure_format import (
     ATTEMPT_HISTORY_HEADING,
+    _summarize_attempt_detail,
     build_publish_failure_comment_body,
     detect_usage_limit_root_cause,
     format_agent_execution_failure,
@@ -114,10 +115,19 @@ class MaxRetriesExceededError(AgentRunnerAttemptError):
 
     @staticmethod
     def _message(attempt_results: list[AttemptResult]) -> str:
-        return f"Failed after {len(attempt_results)} attempts."
+        attempts_summary = f"Failed after {len(attempt_results)} attempts."
+        if not attempt_results or attempt_results[-1].failure_phase != "prd_delivery":
+            return attempts_summary
+        reason = _summarize_attempt_detail(attempt_results[-1].detail)
+        return f"PRD 交付检查未通过。{reason} {attempts_summary}"
 
     def __str__(self) -> str:
         """外层可能合并多轮尝试，按当前记录生成摘要。"""
+        from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+
+        gate = self.__cause__
+        if isinstance(gate, PrdImplementationError) and gate.findings:
+            return f"PRD 交付检查未通过。{gate.review_summary} Failed after {len(self.attempt_results)} attempts."
         return self._message(self.attempt_results)
 
 
@@ -361,24 +371,17 @@ class PublishFailureError(RuntimeError):
         self.failure_category = failure_category
 
 
+class RecoverableCommitRequestError(RuntimeError):
+    """代理可以重新生成的提交请求错误。"""
+
+
 def is_recoverable_commit_request_error(exc: BaseException) -> bool:
     """Return whether the agent can repair a commit request protocol error.
 
     CalledProcessError（如 pre-commit hook 失败、git commit 被拒绝）也视为可恢复，
     因为 agent 通常可以通过修改代码来修复这类问题。
     """
-    # subprocess 命令失败（pre-commit、git 错误等）通常可由 agent 修复代码后重试
-    if isinstance(exc, subprocess.CalledProcessError):
-        return True
-    message = str(exc)
-    return message.startswith(
-        (
-            "Agent left uncommitted changes without a commit request.",
-            "Commit request must be valid JSON.",
-            "Commit request must be a JSON object.",
-            "Agent requested a commit but produced no file changes.",
-        )
-    )
+    return isinstance(exc, (RecoverableCommitRequestError, subprocess.CalledProcessError))
 
 
 def classify_failure(
@@ -418,6 +421,10 @@ def classify_failure(
     Returns:
         The classified failure type.
     """
+    from backend.core.use_cases.agent_runner_prd_delivery_gate import PrdDeliveryError
+
+    if isinstance(exc, PrdDeliveryError):
+        return FailureType.VERIFICATION_FAILED
     if exc is not None:
         if isinstance(exc, RuntimeError):
             exc_message = str(exc)

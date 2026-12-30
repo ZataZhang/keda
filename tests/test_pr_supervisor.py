@@ -392,8 +392,8 @@ def test_supervisor_action_gate_keeps_mark_failed_when_not_mergeable() -> None:
     assert gated_result.summary == "Supervisor agent infrastructure failure: exit 1."
 
 
-def test_supervisor_action_gate_keeps_repair_actions_when_not_mergeable() -> None:
-    """Repair actions already address the conflict and must pass through."""
+def test_supervisor_action_gate_prioritizes_rebase_when_not_mergeable() -> None:
+    """普通代码修复不能同步基线，冲突时改走变基。"""
     pr_context = PullRequestContext(
         pr_url="https://github.com/example/repo/pull/1",
         branch="issue-1",
@@ -405,8 +405,10 @@ def test_supervisor_action_gate_keeps_repair_actions_when_not_mergeable() -> Non
     for action in ("repair_pr_branch", "rebase_pr_branch", "resolve_conflict"):
         action_result = SupervisorActionResult(action=action, summary="Fixing.")
         gated_result = guard_supervisor_action_for_pr_state(action_result, pr_context)
-        assert gated_result.action == action
-        assert gated_result.summary == "Fixing."
+        assert gated_result.action == (
+            "rebase_pr_branch" if action == "repair_pr_branch" else action
+        )
+        assert "Fixing." in gated_result.summary
 
 
 def test_supervisor_action_gate_keeps_human_input_when_checks_pass() -> None:
@@ -1094,7 +1096,7 @@ def test_run_post_pr_supervisor_cycle_parses_action() -> None:
                 return CommandResult(
                     command=tuple(command),
                     return_code=0,
-                    stdout=('{"action": "approve_for_human_review", ' '"summary": "LGTM"}')
+                    stdout=('{"action": "approve_for_human_review", "summary": "LGTM"}')
                     if capture_output
                     else "",
                     stderr="",
@@ -1689,6 +1691,7 @@ def test_dirty_worktree_before_supervisor_auto_stash_and_approve(
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout: int | None = None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1786,6 +1789,7 @@ def test_dirty_worktree_after_approve_blocks_review(tmp_path: Path) -> None:
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout: int | None = None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1873,6 +1877,7 @@ def test_supervisor_loop_waits_for_pending_checks_once(tmp_path: Path) -> None:
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout: int | None = None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -1956,6 +1961,7 @@ def test_supervisor_loop_keeps_agent_approval_under_failed_checks(tmp_path: Path
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout: int | None = None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)
@@ -2038,6 +2044,7 @@ def test_supervisor_loop_keeps_agent_approval_under_pending_checks(tmp_path: Pat
             capture_output=True,
             label=None,
             output_protocol=None,
+            inactivity_timeout: int | None = None,
             attempt_key: str | None = None,
         ):
             command_tuple = tuple(command)

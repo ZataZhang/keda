@@ -1,0 +1,4 @@
+Negative control: real test run before the production validation fix.
+Command: uv run pytest --no-testmon tests/test_issue_dependency_update.py::test_dependency_editor_refuses_cross_repository_reference_without_remote_port -q
+Exit: 1
+Observed: pytest failed because the editor raised “At least one positive upstream Issue number is required.” instead of the explicit unsupported cross-repository error. The assertion failure was the expected red signal: the reference was not handled as an explicit unsupported dependency.

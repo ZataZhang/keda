@@ -8,6 +8,12 @@ from pathlib import Path
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_model_preset import ModelSelection
 from backend.core.shared.models.agent_runner import AppConfig, CommandResult, IssueSummary
+from backend.core.use_cases.workflow_agent_policy import (
+    agent_resume_limit,
+    agent_session_phase,
+    agent_timeouts,
+    current_agent_budget,
+)
 
 
 def run_agent_with_prompt_resilient(
@@ -71,9 +77,15 @@ def run_agent_with_prompt_resilient(
     if not isinstance(agent_config, AppConfig):
         agent_config = AppConfig()
     # 与调用边界的落盘规则一致，显式传入 None 也沿用本次调用阶段。
-    raw_phase = forwarded_options.get("session_phase") or forwarded_options.get(
-        "invocation_phase", run_agent_once_module.PHASE_UNSPECIFIED
-    )
+    phase = forwarded_options.get("invocation_phase", run_agent_once_module.PHASE_UNSPECIFIED)
+    if not isinstance(phase, str):
+        phase = run_agent_once_module.PHASE_UNSPECIFIED
+    budget = current_agent_budget()
+    raw_phase = forwarded_options.get("session_phase") or phase
+    if budget is not None and not forwarded_options.get("session_phase"):
+        raw_phase = agent_session_phase(phase)
+        forwarded_options["session_phase"] = raw_phase
+    resume_limit = agent_resume_limit(agent_config)
     session_scope = run_agent_once_module.AgentSessionScope(
         issue_number=(
             agent_call_issue.number if isinstance(agent_call_issue, IssueSummary) else None
@@ -86,6 +98,14 @@ def run_agent_with_prompt_resilient(
             # 关联上一次，绝不合并成一条记录（否则"重试了三次才成功"会消失）。
             run_agent_once_module.link_next_invocation(run_agent_once_module.RETRY_REASON_TRANSIENT)
         while True:
+            if budget is not None:
+                wall, idle = agent_timeouts(
+                    agent_config,
+                    phase,
+                    agent_call_options.get("timeout_seconds"),
+                    agent_call_options.get("inactivity_timeout_seconds"),
+                )
+                forwarded_options.update(timeout_seconds=wall, inactivity_timeout_seconds=idle)
             try:
                 return run_agent_once_module.run_agent_with_prompt(
                     agent_name,
@@ -97,6 +117,23 @@ def run_agent_with_prompt_resilient(
             except FileNotFoundError as exc:
                 raise run_agent_once_module.AgentUnavailableError(agent_name) from exc
             except subprocess.TimeoutExpired as exc:
+                idle = forwarded_options.get("inactivity_timeout_seconds")
+                reason = (
+                    "inactivity"
+                    if exc.timeout == idle and idle != forwarded_options.get("timeout_seconds")
+                    else "wall_clock"
+                )
+                run_agent_once_module._logger.warning(
+                    "Agent timeout: phase=%s issue=%d agent=%s reason=%s limit=%ss",
+                    phase,
+                    issue_number,
+                    agent_name,
+                    reason,
+                    exc.timeout,
+                )
+                if budget is not None:
+                    # 已到绝对期限时不再扣下一次续接的额度。
+                    budget.timeout(None)
                 requested_session_id = forwarded_options.get("resume_session_id")
                 timeout_session_id = run_agent_once_module._session_id_from_exception(exc)
                 if timeout_session_id is None and isinstance(requested_session_id, str):
@@ -109,7 +146,7 @@ def run_agent_with_prompt_resilient(
                         agent_name=agent_name,
                         session_id=timeout_session_id,
                         scope=session_scope,
-                        max_attempts=agent_config.runner.timeout_resume_attempts,
+                        max_attempts=resume_limit,
                     )
                     if timeout_session_id is not None
                     else None
@@ -122,7 +159,7 @@ def run_agent_with_prompt_resilient(
                     agent_name,
                     issue_number,
                     consumed_attempts,
-                    agent_config.runner.timeout_resume_attempts,
+                    resume_limit,
                 )
                 run_agent_once_module.link_next_invocation(
                     run_agent_once_module.RETRY_REASON_TIMEOUT_RESUME
@@ -154,3 +191,25 @@ def run_agent_with_prompt_resilient(
                 )
                 break
     raise RuntimeError("unreachable: resilient agent retry loop exited")
+
+
+def run_node_agent(
+    agent_name: str,
+    prompt: str,
+    worktree_path: Path,
+    process_runner: IProcessRunner,
+    **options: object,
+) -> CommandResult:
+    """工作流沿用同会话超时续接；独立调用与 Goal 保持原单次执行语义。"""
+    from backend.core.use_cases.run_agent_once import run_agent_with_prompt
+
+    if current_agent_budget() is None or options.get("single_attempt"):
+        return run_agent_with_prompt(agent_name, prompt, worktree_path, process_runner, **options)
+    return run_agent_with_prompt_resilient(
+        agent_name,
+        prompt,
+        worktree_path,
+        process_runner,
+        transient_retry_attempts=0,
+        **options,
+    )

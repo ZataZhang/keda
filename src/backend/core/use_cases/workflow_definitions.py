@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from backend.core.use_cases.workflow_agent_policy import node_execution_policy
 from backend.core.shared.interfaces.workflow import (
     IWorkflowDefinitionRepository,
     WorkflowRevisionConflict,
@@ -357,6 +358,13 @@ def validate_workflow_definition(
             raise WorkflowDefinitionError(
                 f"节点 {workflow_node.id} 有未知参数：{', '.join(unknown_parameters)}。"
             )
+        if "execution_policy" in workflow_node.parameters:
+            try:
+                node_execution_policy(workflow_node)
+            except ValueError as exc:
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 execution_policy 配置无效：{exc}"
+                ) from exc
         for parameter_name, parameter_schema in capability_spec.parameters.items():
             if not isinstance(parameter_schema, Mapping):
                 continue
@@ -505,6 +513,9 @@ def validate_workflow_definition(
         if nodes_by_id[node_id].max_activations is None:
             raise WorkflowDefinitionError(f"循环节点 {node_id} 必须声明正数 max_activations。")
     try:
+        from backend.core.use_cases.repair_decision import validate_repair_graph
+
+        validate_repair_graph(definition)
         validate_workflow_loops(definition, nodes_by_id, capabilities)
     except ValueError as exc:
         raise WorkflowDefinitionError(str(exc)) from exc
@@ -661,10 +672,10 @@ def _nodes_in_cycles(adjacency: Mapping[str, list[str]]) -> set[str]:
 __all__ = [
     "AddWorkflowNodeRequest",
     "ApplyWorkflowRequest",
+    "WorkflowDefinitionService",
     "ConnectWorkflowNodesRequest",
     "CreateWorkflowRequest",
     "UpdateWorkflowNodeRequest",
-    "WorkflowDefinitionService",
     "WorkflowDefinitionError",
     "WorkflowRevisionConflict",
     "validate_workflow_definition",

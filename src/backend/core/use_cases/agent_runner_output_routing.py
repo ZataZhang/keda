@@ -93,6 +93,7 @@ class _OutputRoutedProcessRunner:
     def __init__(self, wrapped: object, sink: Callable[[str], None]) -> None:
         self._wrapped = wrapped
         self._sink = sink
+        self.read_git_blob = getattr(wrapped, "read_git_blob", None)
         self.supports_browser_host = getattr(wrapped, "supports_browser_host", False)
         # 测试 fake 与自定义 runner 常用精简签名（缺 output_sink /
         # output_protocol 等新参数）。预先探测被包装 run 接受的参数集，

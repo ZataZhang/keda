@@ -11,7 +11,6 @@ from backend.core.shared.models.backlog import (
     BacklogPrdState,
 )
 from backend.core.use_cases.backlog_dependencies import (
-    _detect_cycles,
     evaluate_backlog_dependencies,
 )
 from tests.conftest import FakeGitHubClient
@@ -160,7 +159,8 @@ def test_cycle_is_detected() -> None:
             ),
         ),
     )
-    assert _detect_cycles([a, b]) == {a.prd_path, b.prd_path}
+    reasons = evaluate_backlog_dependencies([a, b], FakeGitHubClient())
+    assert all("形成环" in (reasons[path] or "") for path in (a.prd_path, b.prd_path))
 
 
 def test_unresolved_dependency_blocks() -> None:
@@ -179,3 +179,36 @@ def test_unresolved_dependency_blocks() -> None:
     client = FakeGitHubClient()
     blockers = evaluate_backlog_dependencies([prd], client)
     assert "无法解析" in (blockers[prd.prd_path] or "")
+
+
+def _graph_prd(path: str, *upstreams: str) -> BacklogPrd:
+    return _make_prd(
+        path,
+        dependencies=tuple(
+            BacklogDependency(from_path=path, to_path=upstream, kind=BacklogDependencyKind.PRD)
+            for upstream in upstreams
+        ),
+    )
+
+
+@pytest.mark.parametrize("neighbors", [("B", "C"), ("C", "B")])
+def test_overlapping_cycles_exclude_waiting_nodes(neighbors: tuple[str, str]) -> None:
+    """重叠环的全部成员和自环应阻塞，普通下游只等待直接上游。"""
+    prds = [
+        _graph_prd("A", *neighbors),
+        _graph_prd("B", "A"),
+        _graph_prd("C", "B"),
+        _graph_prd("D", "C"),
+        _graph_prd("E", "E"),
+    ]
+    reasons = evaluate_backlog_dependencies(prds, FakeGitHubClient())
+    assert reasons["D"] == "等待上游 PRD C"
+    assert all("形成环" in (reasons[path] or "") for path in "ABCE")
+
+
+def test_long_dependency_chain_orders_upstream_first() -> None:
+    """长链不依赖递归深度，已就绪节点按输入顺序出队。"""
+    prds = [_graph_prd(str(index), str(index + 1)) for index in range(1500)]
+    prds.extend([_graph_prd("1500"), _graph_prd("free")])
+    reasons = evaluate_backlog_dependencies(prds, FakeGitHubClient())
+    assert list(reasons) == ["1500", "free", *map(str, reversed(range(1500)))]

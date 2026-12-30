@@ -1,0 +1,17 @@
+F                                                                        [100%]失败现场已保存: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-798/logs/test-failures/failures-20261228-114111-15057.log
+
+=================================== FAILURES ===================================
+_ TestParseDependencyMarker.test_malformed_github_issue_url_is_retained_as_blocking _
+
+self = <test_agent_runner_dependencies.TestParseDependencyMarker object at 0x10c777750>
+
+    def test_malformed_github_issue_url_is_retained_as_blocking(self) -> None:
+        body = "<!-- kc:depends-on https://github.com/acme/alpha/issues/not-a-number -->"
+        declaration = parse_dependency_marker(body)
+>       assert declaration is not None
+E       assert None is not None
+
+tests/test_agent_runner_dependencies.py:463: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_agent_runner_dependencies.py::TestParseDependencyMarker::test_malformed_github_issue_url_is_retained_as_blocking
+1 failed in 0.36s

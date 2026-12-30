@@ -7,6 +7,9 @@ import logging
 import subprocess
 from pathlib import Path
 
+from backend.core.use_cases.agent_runner_resilient_invocation import (
+    run_node_agent as run_agent_with_prompt,
+)
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.models.agent_runner import (
     AppConfig,
@@ -38,7 +41,6 @@ from backend.core.use_cases.agent_runner_failure import (
     AgentExecutionError,
     AgentUnavailableError,
     ProviderCapacityError,
-    format_recovery_failure_summary,
     is_provider_capacity_failure,
 )
 from backend.core.use_cases.agent_runner_validation import (
@@ -59,7 +61,6 @@ from backend.core.use_cases.run_agent_once import (
     ensure_verification_passed,
     drop_model_selection_for_agent,
     has_changes,
-    run_agent_with_prompt,
     run_verification,
     unstage_changes,
 )
@@ -277,10 +278,8 @@ def execute_repair(
                 recovery_attempt=attempt,
                 max_recovery_attempts=max_attempts,
                 evidence_dir=resolve_issue_evidence_relpath(config, issue),
-                failure_summary=format_recovery_failure_summary(
-                    "Verification failed before repair commit.",
-                    verification_results,
-                ),
+                failure_summary="Verification failed before repair commit.",
+                verification_results=verification_results,
             )
             continue
         if github_client is not None and evidence_before_attempt is not None:

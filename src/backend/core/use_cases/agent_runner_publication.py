@@ -116,6 +116,20 @@ __all__ = [
 _logger = logging.getLogger(__name__)
 
 
+def skip_publication_for_closed_no_change(
+    issue: IssueSummary,
+    commit_result: AgentCommitResult,
+) -> bool:
+    """当执行循环确认 Issue 无变更收敛时跳过 PR 发布。"""
+    if not commit_result.issue_closed_without_changes:
+        return False
+    _logger.info(
+        "Issue #%d was closed during execution without changes; skipping publication.",
+        issue.number,
+    )
+    return True
+
+
 def _review_handoff_label_updates(
     issue: IssueSummary,
     config: AppConfig,
@@ -204,6 +218,9 @@ class ExistingCommitPublicationRequest:
 
 def _push_changes_with_recovery_context(request: _PushChangesRequest) -> str:
     """推送分支并在更新已有 PR 前清除过期的 verifier 通过标签。"""
+    from backend.core.use_cases.upstream_delivery import recheck_publication
+
+    recheck_publication(request.issue, request.github_client, request.config.labels)
     try:
         existing_pr_context = request.github_client.get_pull_request_context(
             request.expected_branch, require_success=True
@@ -480,7 +497,7 @@ def _verify_reviewed_head(request: _PublicationReviewRequest) -> ValidationVerdi
             max_recovery_attempts=1,
             expected_head=head_sha,
             failure_summary_override=format_validation_evidence_failure(
-                f"Failed phase: final RV after pre-PR review\nHEAD: {head_sha}\n{failure}",
+                f"Failed phase: final RV after pre-PR review\nHEAD: {head_sha}\n{failure.prompt_detail or failure}",
                 resolve_issue_evidence_relpath(verification.config, verification.issue),
             ),
         )

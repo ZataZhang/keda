@@ -98,15 +98,23 @@ def _forbidden_builder(**_kwargs):
     pytest.fail("builder must not run")
 
 
-def test_fresh_dependency_stops_ready_handler_before_publication(monkeypatch) -> None:
-    """队列无依赖但认领后正文新增未完成依赖，不得建立直发检查点或消费标签。"""
-    client = _client(body="<!-- kc:depends-on #42 -->")
+@pytest.mark.parametrize("before_bid", [True, False])
+def test_fresh_dependency_stops_ready_handler_before_publication(monkeypatch, before_bid) -> None:
+    """投标前新增依赖应跳过认领，投标中新增依赖仍须阻止直发。"""
+    marker = "<!-- kc:depends-on #42 -->"
+    client = _client(body=marker if before_bid else "snapshot without dependency")
     client.set_issue_labels(42, ("agent/ready",))
     _patch_ready_handler(monkeypatch, run_agent=_forbidden_builder)
-    monkeypatch.setattr(
-        handlers, "arbitrate_first_claim", lambda **_kwargs: SimpleNamespace(comment_id=91)
-    )
-    with pytest.raises(DirectPrNotEligibleError, match="unresolved dependencies"):
+
+    def claim_with_edit(**_kwargs):
+        assert not before_bid
+        client.set_issue_body(7, marker)
+        return SimpleNamespace(comment_id=91)
+
+    monkeypatch.setattr(handlers, "arbitrate_first_claim", claim_with_edit)
+    expected = ClaimArbitrationLost if before_bid else DirectPrNotEligibleError
+    reason = "依赖声明" if before_bid else "unresolved dependencies"
+    with pytest.raises(expected, match=reason):
         handlers.run_delivery_graph(
             issue=_issue(body="snapshot without dependency"),
             repo_path=Path("."),
@@ -129,11 +137,14 @@ def test_claim_loser_cannot_write_a_round_checkpoint(monkeypatch) -> None:
     client = _client()
     _patch_ready_handler(monkeypatch, run_agent=_forbidden_builder)
 
+    preflight = [{"method": "get_issue", "issue_number": _issue().number}]
+
     def lose(**_kwargs):
+        assert client.calls == preflight
         raise ClaimArbitrationLost("earlier bidder won", winner=None)
 
     monkeypatch.setattr(handlers, "arbitrate_first_claim", lose)
-    with pytest.raises(ClaimArbitrationLost):
+    with pytest.raises(ClaimArbitrationLost, match="earlier bidder won"):
         handlers.run_delivery_graph(
             issue=_issue(),
             repo_path=Path("."),
@@ -142,4 +153,4 @@ def test_claim_loser_cannot_write_a_round_checkpoint(monkeypatch) -> None:
             github_client=client,
             process_runner=FakeProcessRunner(),
         )
-    assert client.calls == []
+    assert client.calls == preflight

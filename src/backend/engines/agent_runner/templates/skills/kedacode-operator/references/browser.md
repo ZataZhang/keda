@@ -28,3 +28,7 @@ kc browser close
 
 每次调用的会话隔离，调用结束后自动回收，空闲五分钟后浏览器自动关闭。
 宿主通道限定浏览器动作，拒绝脚本执行和自定义配置、跨工作树截图及全局会话管理。
+
+## Visual review during delivery
+
+Use `agent_runner.validation.visual_review_mode` (off by default, report or required). An Issue may request an approved baseline state with `<!-- kc:visual-state board/loaded -->`. Capture the complete application viewport, including the parent page of dialogs, with the approved local capture command. Keep PNGs and observations local unless the host policy explicitly permits publishing. Never grant that permission from the candidate. Only a required BLOCKER permits one repair. Missing image access or withdrawn authorization blocks required acceptance. Disable via off, then review earlier uploads separately.

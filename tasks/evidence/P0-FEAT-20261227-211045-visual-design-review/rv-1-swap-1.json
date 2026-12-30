@@ -1,0 +1,52 @@
+{
+  "baseline_sha": "ba65ef4a84527d059b5d123ba17fc1de1f384594",
+  "candidate_sha": "a5ee289a0765ffc3857d83193fd996e8af4217c2",
+  "context_digest": "b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+  "cost": null,
+  "images_public": true,
+  "manifest_blob": "7d60a4be789c1cec7207ae1d0e24aea756e8abbf",
+  "mode": "required",
+  "model": "gpt-6.3-astra",
+  "read_receipts": [
+    {
+      "actual": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+      "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+    }
+  ],
+  "round_number": 1,
+  "schema_version": 1,
+  "states": [
+    {
+      "blockers": [
+        {
+          "basis": "design",
+          "dimension": "fidelity",
+          "evidence": "批准设计中两张卡片顶部均约为第136像素，右侧操作卡片起于横坐标731像素。真实页面操作卡片顶部约为第279像素，起于横坐标63像素。",
+          "expected": "两张卡片左右并排，左侧信息卡片较宽，右侧操作卡片较窄，顶部和底部对齐。",
+          "impact": "改变了批准设计的双栏结构及核心操作的相对位置，增加页面纵向占用。",
+          "location": "交付记录标题下方的待复核信息卡片与订单操作卡片",
+          "observed": "两张卡片上下堆叠且等宽，订单操作卡片位于信息卡片下方。",
+          "recheck": "在相同视口下重新截图，确认两张卡片左右并排且上下边缘对齐，查看明细按钮位于右侧操作卡片内。",
+          "repair": "在当前视口宽度下恢复双栏布局，保持左宽右窄、约24像素的栏间距及两张卡片等高对齐。"
+        }
+      ],
+      "fidelity": "BLOCKER",
+      "key": {
+        "actual_digest": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+        "reference_digest": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+        "revision": "a5ee289a0765ffc3857d83193fd996e8af4217c2:ba65ef4a84527d059b5d123ba17fc1de1f384594:7d60a4be789c1cec7207ae1d0e24aea756e8abbf:required:b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+        "state": "board/loaded"
+      },
+      "observation": "批准设计中，待复核信息卡片与订单操作卡片左右并排，顶部和底部对齐。真实页面将两张卡片改为上下排列，均占满内容区宽度，查看明细按钮随之移至左下方，明显违反设计布局。真实页面文字清晰，卡片间距合理，核心操作完整可见，无重叠、裁切或遮挡，设计质量通过。",
+      "pair": "17f53fb445314d595fadaaa991b5981c12237ad5fba136c57495691ced0db4b1",
+      "quality": "PASS",
+      "receipt": {
+        "actual": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+        "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+      },
+      "round_number": 1,
+      "verdict": "BLOCKER"
+    }
+  ],
+  "verdict": "BLOCKER"
+}

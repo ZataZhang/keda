@@ -6,8 +6,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Sequence
 
+from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.shared.interfaces.runner_console import InvocationEventRecord
 from backend.core.use_cases.agent_invocation_tracing import (
+    FAILURE_CLAIM_LOST,
+    FAILURE_AGENT_UNAVAILABLE,
+    FAILURE_QUOTA_LIMIT,
+    FAILURE_BALANCE_EXHAUSTED,
     OUTCOME_ERROR,
     OUTCOME_FAILED,
     OUTCOME_TIMEOUT,
@@ -94,6 +99,8 @@ def diagnose_runtime_failure(
     if not rows:
         return None
     last_row = rows[-1]
+    if last_row.failure_category == FAILURE_CLAIM_LOST:
+        return None
     stage = lifecycle_stage_for_invocation_phase(last_row.phase)
     if stage is None or last_row.outcome not in _FAILED_INVOCATION_OUTCOMES:
         return None
@@ -104,10 +111,11 @@ def diagnose_runtime_failure(
             for row in rows
             if lifecycle_stage_for_invocation_phase(row.phase) == stage
             and row.outcome in _FAILED_INVOCATION_OUTCOMES
+            and row.failure_category != FAILURE_CLAIM_LOST
             and row.executor
         )
     )
-    cause = _describe_failure_cause(error_summary, last_row.outcome)
+    cause = _describe_failure_cause(error_summary, last_row.outcome, last_row.failure_category)
     reason = f"执行器 {last_row.executor} 调用失败：{cause}"
     if failed_executors:
         reason += f"；本阶段已尝试：{', '.join(failed_executors)}"
@@ -122,19 +130,19 @@ def diagnose_runtime_failure(
     )
 
 
-def _describe_failure_cause(error_summary: str | None, invocation_outcome: str) -> str:
+def _describe_failure_cause(
+    error_summary: str | None, invocation_outcome: str, category: str | None = None
+) -> str:
     """把运行摘要归并成人读原因，保留原始详情由任务详情页呈现。"""
-    compact_summary = " ".join((error_summary or "").split())
-    normalized_summary = compact_summary.lower()
-    if any(
-        marker in normalized_summary
-        for marker in ("quota", "rate limit", "usage limit", "provider capacity")
-    ):
-        cause = "provider 额度耗尽或请求被限流"
-    elif invocation_outcome == OUTCOME_TIMEOUT:
+    compact_summary = " ".join(redact_sensitive_values(error_summary or "").split())
+    if invocation_outcome == OUTCOME_TIMEOUT:
         cause = "调用超时"
-    elif "not found" in normalized_summary or "not installed" in normalized_summary:
-        cause = "执行器命令不可用"
+    elif category == FAILURE_QUOTA_LIMIT:
+        cause = "provider 额度耗尽或请求被限流"
+    elif category == FAILURE_BALANCE_EXHAUSTED:
+        cause = "provider 余额不足"
+    elif category == FAILURE_AGENT_UNAVAILABLE:
+        cause = "执行器不可用"
     elif invocation_outcome == OUTCOME_ERROR:
         cause = "执行器启动或运行时出错"
     elif invocation_outcome == OUTCOME_FAILED:

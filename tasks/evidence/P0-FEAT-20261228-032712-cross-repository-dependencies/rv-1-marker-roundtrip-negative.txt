@@ -1,0 +1,5 @@
+Issue #798 rv-1 · negative control for declaration marker preservation
+Negative control: remove references=declaration.references from replace_dependency_marker's format_dependency_marker call, then run:
+uv run pytest --no-testmon tests/test_issue_dependency_update.py::test_replace_dependency_marker_preserves_repository_reference_and_condition -q
+Expected failure: assertion that the formatted marker contains the cross-repository URL and condition=accepted fails because the reference was dropped.
+Observed prior controlled run: exit 1 with the expected missing URL/condition assertion. Final-tree positive rerun is recorded separately in rv-1-marker-roundtrip.txt.

@@ -41,11 +41,11 @@ _BUDGET_FILENAME = "github-api-budget.json"
 BUDGET_PATH_ENV_VAR = "KC_GITHUB_API_BUDGET_PATH"
 
 _USAGE_RETENTION = timedelta(hours=24)
-_DEFAULT_PROBE_INTERVAL_SECONDS = 300.0
+_DEFAULT_PROBE_INTERVAL_SECONDS = 60.0
 # 剩余额度低于 max(绝对下限, 比例 × 上限) 时只暂停“轮询”（不再领新任务、不再空转），
 # 把这最后一小段额度留给已经在进行中的收尾（创建 PR、改标签、发评论）和手动操作。
 _LOW_REMAINING_FLOOR = 50
-_LOW_REMAINING_RATIO = 0.05
+_LOW_REMAINING_RATIO = 0.15
 # 真正耗尽（剩余 0）才像限流错误一样让所有调用都停下，避免发出注定失败的请求。
 _EXHAUSTED_REMAINING = 0
 _DEFAULT_FLUSH_EVERY_CALLS = 10
@@ -140,6 +140,41 @@ class JsonGitHubApiBudget(IGitHubApiBudget):
                 f"GitHub {api_kind} API budget is paused until "
                 f"{blocked_until.astimezone().strftime('%H:%M:%S')}; request deferred."
             )
+
+    @contextmanager
+    def polling_lock(self, role: str) -> Iterator[None]:
+        """同一账本的同类后台循环仅由一个进程持有，进程退出自动释放。"""
+        with file_lock(self._state_path.with_suffix(f".{role}.lock"), timeout_seconds=0):
+            yield
+
+    def snapshot(self) -> dict[str, dict[str, object]]:
+        """只读本机探测结果，按资源显示上次余量和仍有效的暂停原因。"""
+        state = self._read_state()
+        now = self._now()
+        resources = {}
+        for kind in ("rest", "graphql"):
+            samples = state.get("remaining")
+            sample = samples.get(kind) if isinstance(samples, dict) else None
+            entry: dict[str, object] = {"limit": None, "remaining": None, "reset_at": None}
+            if isinstance(sample, dict):
+                reset = _parse_utc(sample.get("reset_at"))
+                if reset and reset > now:
+                    entry["reset_at"] = reset.isoformat()
+                    for key in ("limit", "remaining"):
+                        if isinstance(sample.get(key), int):
+                            entry[key] = sample[key]
+            for field, reason in (
+                ("blocked_until", "exhausted"),
+                ("polling_paused_until", "reserve"),
+            ):
+                deadlines = state.get(field)
+                until = _parse_utc(deadlines.get(kind)) if isinstance(deadlines, dict) else None
+                if until and until > now:
+                    entry.update(reason=reason, resume_at=until.isoformat())
+                    break
+            if entry.get("reason") or entry["reset_at"]:
+                resources[kind] = entry
+        return resources
 
     def pause_remaining_seconds(self) -> float:
         """“轮询”还应暂停多久：硬暂停与额度偏低的软暂停里最长的剩余秒数。

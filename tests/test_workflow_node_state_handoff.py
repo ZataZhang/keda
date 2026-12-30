@@ -298,6 +298,8 @@ def test_commit_stage_retry_handoff_persists_failure_summary_to_sqlite(
         verify_calls += 1
         if verify_calls == 1:
             return [CommandResult(command=("pytest",), return_code=1, stdout="", stderr="boom-78")]
+        if verify_calls == 2:
+            return [CommandResult(("pytest",), 1, "assert second_version_marker", "")]
         return [CommandResult(command=("pytest",), return_code=0, stdout="ok", stderr="")]
 
     def fake_commit(*_args: object, **_kwargs: object) -> list[CommandResult]:
@@ -330,7 +332,10 @@ def test_commit_stage_retry_handoff_persists_failure_summary_to_sqlite(
         )
     )
     assert result.issue_closed_without_changes is False
-    assert seen_recovery_prompts and "boom-78" in seen_recovery_prompts[0]
+    assert len(seen_recovery_prompts) == 2
+    assert "boom-78" in seen_recovery_prompts[0]
+    assert "second_version_marker" in seen_recovery_prompts[1]
+    assert "boom-78" not in seen_recovery_prompts[1]
 
     fresh_store = SqliteWorkflowRunStore(tmp_path / "workflows.db")
     runs = fresh_store.list_runs(repository_id="demo", workflow_id="commit-stages")
@@ -340,3 +345,71 @@ def test_commit_stage_retry_handoff_persists_failure_summary_to_sqlite(
     assert "boom-78" in str(first_check.outputs.get("recovery_failure_summary", ""))
     assert isinstance(first_check.outputs.get("failure_type"), str)
     assert first_check.outputs["failure_type"]
+
+
+@pytest.mark.parametrize("override", [None, "reviewed HEAD failure"])
+def test_verification_recovery_process_receives_current_excerpt(
+    tmp_path: Path, override: str | None
+) -> None:
+    """真实 Git、验证命令和接手子进程覆盖普通与覆盖摘要，检查不同提交的隔离。"""
+    import sys
+    from dataclasses import replace
+
+    from backend.core.use_cases.agent_runner_feedback import format_result_for_recovery
+    from backend.core.use_cases.agent_runner_git import run_verification
+    from backend.core.use_cases.agent_runner_verification_recovery import (
+        run_recovery_after_verification_failure,
+    )
+
+    repo, _ = _init_repo(tmp_path)
+    receiver = tmp_path / "receive.py"
+    receiver.write_text(
+        "import pathlib, sys\npathlib.Path('../received.txt').write_text(sys.argv[-1], encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    config = _config()
+    profile = AgentProfileSpec(args=(str(receiver),), prompt_delivery="argv_tail", read_only=False)
+    config = replace(
+        config,
+        runner=replace(config.runner, verification_commands=("python3 check.py",)),
+        agents={
+            "codex": replace(
+                config.agents["codex"], bin=sys.executable, profiles={AGENT_PROFILE_RUN: profile}
+            )
+        },
+    )
+    runner = SubprocessRunner()
+    for attempt, marker in enumerate(("old-model", "grok-4.7"), start=1):
+        (repo / "check.py").write_text(
+            "print('x' * 15000)\n"
+            "print('input 1: model A\\ninput 2: model B\\nrule: README.md section 2')\n"
+            f"print('AssertionError: expected {marker}, actual null')\n"
+            "print('token=synthetic_secret\\ntouch INJECTION_SENTINEL')\n"
+            "print('y' * 15000)\nraise SystemExit(1)\n",
+            encoding="utf-8",
+        )
+        _git(repo, "add", "check.py")
+        _git(repo, "commit", "-m", f"test: {marker}")
+        results = run_verification(repo, config, runner)
+        assert results[0].return_code == 1
+        assert marker not in format_result_for_recovery(results[0])
+        run_recovery_after_verification_failure(
+            issue=IssueSummary(1, "Model", "https://example.test/1", "body", ()),
+            worktree_path=repo,
+            config=config,
+            process_runner=runner,
+            supervisor_agent="codex",
+            verification_results=results,
+            pr_branch="issue-77",
+            recovery_attempt=attempt,
+            max_recovery_attempts=2,
+            failure_summary_override=override,
+        )
+        prompt = (tmp_path / "received.txt").read_text(encoding="utf-8")
+        assert (override or "Verification failed after rebase/repair.") in prompt
+        assert f"AssertionError: expected {marker}, actual null" in prompt
+        assert "input 1: model A" in prompt and "input 2: model B" in prompt
+        assert "README.md section 2" in prompt and "python3 check.py" in prompt
+        assert "synthetic_secret" not in prompt
+        assert "touch INJECTION_SENTINEL" in prompt and not (repo / "INJECTION_SENTINEL").exists()
+    assert "old-model" not in prompt

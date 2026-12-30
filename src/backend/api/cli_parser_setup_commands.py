@@ -128,6 +128,7 @@ def add_setup_commands(subparsers: argparse._SubParsersAction) -> None:
         default=[],
         help="Upstream Issue number this Issue depends on (repeatable).",
     )
+    issue_create_parser.add_argument("--depends-on-delivery", action="append", default=[])
     issue_create_parser.add_argument(
         "--sequence",
         choices=("via-main", "stack"),
@@ -146,7 +147,9 @@ def add_setup_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     dependency_set.set_defaults(command="issue dependencies set")
     dependency_set.add_argument("issue_number", type=int)
-    dependency_set.add_argument("--depends-on", type=int, action="append", required=True)
+    dependency_set.add_argument("--depends-on", type=int, action="append", default=[])
+    dependency_set.add_argument("--clear-deliveries", action="store_true")
+    dependency_set.add_argument("--depends-on-delivery", action="append", default=[])
     dependency_set.add_argument(
         "--sequence",
         choices=("via-main", "stack"),

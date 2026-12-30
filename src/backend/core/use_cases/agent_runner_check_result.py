@@ -12,6 +12,7 @@ from datetime import timedelta
 
 from backend.core.shared.models.agent_runner import CommandResult
 
+LEGACY_STALLED_AFTER = 3  # 仅用于未携带节点参数的旧快照。
 CHECK_RESULT_PREFIX = "KEDACODE_CHECK_RESULT="
 """外部检查脚本声明人工阻塞结果时使用的单行前缀。"""
 
@@ -77,6 +78,7 @@ class CheckFailureHistory:
     last_timed_failure: tuple[str, CheckFailureSnapshot] | None = None
     last_attempt: int = -1
     streak: int = 0
+    stalled_after: int = LEGACY_STALLED_AFTER
 
     def observe_timing(
         self,
@@ -154,7 +156,7 @@ def assess_check_failure(
             timed_failure = CheckFailureSnapshot(timed_digest, worktree_fingerprint)
 
     streak = history.observe_timing(position, timed_failure)
-    if streak >= 3:
+    if streak >= history.stalled_after:
         directive = _build_recovery_stalled_directive(
             failure_parts,
             reason=f"{position[0]} failed {streak} consecutive times with only pytest duration changing",
@@ -236,7 +238,9 @@ def _parse_human_action_directive(
     failure_parts: _FailureParts,
 ) -> CheckActionDirective | None:
     """解析退出输出中最后一条有效的人工阻塞标记。"""
-    for _, _, stdout_text, stderr_text in reversed(failure_parts):
+    for _, code, stdout_text, stderr_text in reversed(failure_parts):
+        if not code:
+            continue
         output_lines = f"{stdout_text}\n{stderr_text}".splitlines()
         for output_line in reversed(output_lines):
             if not output_line.startswith(CHECK_RESULT_PREFIX):
@@ -261,7 +265,9 @@ def _parse_human_action_directive(
                 continue
             action_text = _bounded_text(payload.get("next_action"), _DIRECTIVE_ACTION_MAX_LENGTH)
             return CheckActionDirective(
-                block_type="human_action_required",
+                block_type="environment_blocked"
+                if payload.get("failure_type") == "environment_blocked"
+                else "human_action_required",
                 summary=summary_text,
                 next_action=action_text or "处理该检查要求的人工作用后再继续任务。",
             )

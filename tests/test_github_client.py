@@ -2160,3 +2160,39 @@ def test_edit_issue_labels_still_raises_on_non_404_removal_error(tmp_path: Path)
 
     with pytest.raises(subprocess.CalledProcessError):
         github_client.edit_issue_labels(508, remove=["agent/supervising"])
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_open_pr_list_without_mergeability_reads_bound_detail(tmp_path, changed):
+    """开放列表缺少可合并性时，核对详情并拒绝读到并发更新的提交。"""
+    client = GitHubCliClient(tmp_path, FakeProcessRunner())
+    client._owner_repo_cache = "owner/repo"
+    listed = {
+        "state": "open",
+        "number": 28,
+        "head": {"ref": "feature", "sha": "a" * 40},
+        "base": {"sha": "b" * 40},
+        "html_url": "https://github.com/owner/repo/pull/28",
+        "body": "",
+        "draft": True,
+    }
+    detail = dict(listed, mergeable=False)
+    if changed:
+        detail["head"] = {"ref": "feature", "sha": "c" * 40}
+    with (
+        patch(
+            "backend.infrastructure.github_pr_ops._request_rest_json",
+            side_effect=[[listed], detail],
+        ) as read,
+        patch(
+            "backend.infrastructure.github_pr_ops._load_rest_check_rollup",
+            return_value=(None, (), None),
+        ),
+    ):
+        if changed:
+            with pytest.raises(RuntimeError, match="identity changed"):
+                client.get_pull_request_context("feature", require_success=True)
+        else:
+            pr = client.get_pull_request_context("feature", require_success=True)
+            assert pr.number == 28 and pr.mergeable is False
+        assert read.call_args.args[1] == "repos/owner/repo/pulls/28"

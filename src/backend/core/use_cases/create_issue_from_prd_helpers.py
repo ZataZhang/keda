@@ -81,6 +81,7 @@ class IssueFromPrdRequest:
     git_base_branch: str = "main"
     generated_content_config: GeneratedContentConfig | None = None
     depends_on: tuple[int, ...] = ()
+    depends_on_delivery: tuple[str, ...] = ()
     dependency_sequence: str | None = None
     parse_evidence_format_with_agent: bool = True
     validation_language: str = "zh-CN"

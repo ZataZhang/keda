@@ -1,0 +1,40 @@
+{
+  "baseline_sha": "ba65ef4a84527d059b5d123ba17fc1de1f384594",
+  "candidate_sha": "dbe69f3496a32ee2e01aaecc8395a1fd62f3b4f6",
+  "context_digest": "b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+  "cost": null,
+  "images_public": true,
+  "manifest_blob": "7d60a4be789c1cec7207ae1d0e24aea756e8abbf",
+  "mode": "required",
+  "model": "gpt-6.3-astra",
+  "read_receipts": [
+    {
+      "actual": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+      "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+    }
+  ],
+  "round_number": 2,
+  "schema_version": 1,
+  "states": [
+    {
+      "blockers": [],
+      "fidelity": "PASS",
+      "key": {
+        "actual_digest": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+        "reference_digest": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+        "revision": "dbe69f3496a32ee2e01aaecc8395a1fd62f3b4f6:ba65ef4a84527d059b5d123ba17fc1de1f384594:7d60a4be789c1cec7207ae1d0e24aea756e8abbf:required:b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+        "state": "board/loaded"
+      },
+      "observation": "两图均在左上方显示“交付记录”标题，下方为左宽右窄的双卡片布局。左侧显示“待复核”和“订单 1042 · 华东仓”，右侧显示“订单操作”和蓝色“查看明细”按钮。标题、卡片、文字及按钮的相对位置、尺寸、间距和配色一致，设计还原度符合要求。页面信息层级清晰，核心操作突出，未见遮挡、重叠、截断或异常换行，设计质量符合要求。",
+      "pair": "d7b3403e41007770c7a751485e12a49987051d6aa1c0e03945d568df8c00de09",
+      "quality": "PASS",
+      "receipt": {
+        "actual": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+        "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+      },
+      "round_number": 2,
+      "verdict": "PASS"
+    }
+  ],
+  "verdict": "PASS"
+}

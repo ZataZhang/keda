@@ -1100,8 +1100,8 @@ def test_build_issue_snapshot_falls_back_to_scoped_pr_and_worktree(tmp_path: Pat
 
     github_client = MagicMock()
     github_client.list_issue_comments.return_value = ["## Agent Runner Claimed\n"]
-    github_client.get_pull_request_context.side_effect = (
-        lambda branch, **_kwargs: pr_context if branch == scoped_branch else None
+    github_client.get_pull_request_context.side_effect = lambda branch, **_kwargs: (
+        pr_context if branch == scoped_branch else None
     )
 
     seen_commands: list[list[str]] = []
@@ -1156,3 +1156,14 @@ def test_build_issue_snapshot_falls_back_to_scoped_pr_and_worktree(tmp_path: Pat
     )
     assert fresh_snapshot.pr is None
     fresh_github.get_pull_request_context.assert_not_called()
+
+
+def test_failure_count_uses_exception_and_stops_at_new_claim():
+    from backend.core.use_cases.agent_runner_events import parse_latest_failure_summary
+
+    failure = "## Agent Runner Failed\n```text\nFailed after 6 attempts.\n```\n```text\nE   ValueError: Example 启动配置认证未配置。\nerror: recipe failed\n```"
+    assert "认证未配置" in parse_latest_failure_summary([failure])
+    assert parse_latest_failure_summary([failure, "## Agent Runner Claimed"]) is None
+    stale = '## Stale Attempt Reconciled\n<!-- kc:reconcile hash="afe75f30816e47a8" seq="12" -->\n| Disposition | mark-failed |\n| Staleness detected by | remote_lease_expired |'
+    assert "租约过期" in parse_latest_failure_summary([failure, stale])
+    assert parse_latest_failure_summary([failure, stale.replace("mark-failed", "requeue")]) is None

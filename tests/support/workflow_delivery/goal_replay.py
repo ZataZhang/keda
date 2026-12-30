@@ -47,7 +47,7 @@ def seed(repo, *args):
             )
             if case in ("checked", "closeout"):
                 content += "\n### Human-Confirmed\n\n- [ ] 用户确认投递效果\n"
-        elif case == "doc":
+        elif case in ("doc", "batch", "repeated"):
             content = content.split("- [x]")[0] + "- [ ] README.md 写明文档交付完成\n"
         elif case == "legal":
             content += "- [~] runner-owned gate: 后续独立验收\n"
@@ -98,6 +98,10 @@ for case in sys.argv[1:]:
         state["issue"]["body"] += (
             f"\n<!-- kc:prd-publication version=1 state=published queue_ready=true branch=kc/owner/repo/issue-1 commit={sha} -->"
         )
+        rv._save_scene_state(scene, state)
+    if case in ("batch", "repeated"):
+        state = rv._load_scene_state(scene)
+        state["issue"]["labels"].append({"name": "source/prd"})
         rv._save_scene_state(scene, state)
     gh = scene.root / "bin/gh"
     gh.write_text(
@@ -213,7 +217,49 @@ if Path("export.py").exists():
     print(
         result.returncode, (scene.root / "raw.log").read_text(encoding="utf-8")[-400:], flush=True
     )
-    collect(case, scene.root, env)
+    if case in ("batch", "repeated"):
+        prompts = [
+            json.loads(line)
+            for line in (scene.root / "requests.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        assert any(
+            "Repair GitHub" in prompt and "补齐入口示例" in prompt and "补齐退出说明" in prompt
+            for prompt in prompts
+        )
+        assert any(
+            prompt.startswith("只读核实交付物") and '"occurrences": 1' in prompt
+            for prompt in prompts
+        )
+        import sqlite3
+        from contextlib import closing
+
+        with closing(
+            sqlite3.connect(scene.database_path.as_uri() + "?mode=ro", uri=True)
+        ) as database:
+            outputs = [
+                json.loads(row[0])
+                for row in database.execute(
+                    "SELECT outputs_json FROM workflow_node_executions WHERE node_id='prd' ORDER BY created_at"
+                )
+            ]
+            last = database.execute(
+                "SELECT outcome,error_summary FROM run_records ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        assert len(outputs[0]["finding_ids"]) == 2
+        if case == "batch":
+            assert result.returncode == 0 and len(rv._load_scene_state(scene)["pull_requests"]) == 1
+            assert outputs[-1]["resolved_ids"] == outputs[0]["finding_ids"]
+        else:
+            assert result.returncode != 0 and last[0] == "failed"
+            assert outputs[1]["repeated_ids"] == outputs[0]["finding_ids"]
+            forge = rv._load_scene_state(scene)
+            assert "最新入口仍缺验证" in last[1] and "旧的排查目标" not in last[1].splitlines()[0]
+            assert "最新入口仍缺验证" in forge["issue_comments"][-1]["body"]
+            (draft,) = forge["pull_requests"]
+            assert draft["draft"] and not draft.get("merged")
+            assert all(not step["review_passed"] for step in outputs)
+    else:
+        collect(case, scene.root, env)
     if case == "handoff" and os.getenv("RV_CONSOLE"):
         subprocess.run(
             [scene.kc_command, "console", "--port", os.environ["RV_CONSOLE"], "--no-browser"],
