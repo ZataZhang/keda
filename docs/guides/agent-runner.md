@@ -365,6 +365,55 @@ kc issue dependencies set 24 --repo-id beta --depends-on-delivery 'https://githu
 
 每个来源重复一次参数。跨仓必须经主线，不能 stack。默认 `merged` 要求完成的 Issue 仅关联一个合入授权目标分支的 PR，且具有完整合入 SHA。仅关闭、取消、仓库身份漂移、环路、限流或不能核实的情况继续等待。`accepted` 另需授权人于关闭及合入后在上游 Issue 独立发表 `/kc-accept <完整合入 SHA>`。编辑、版本不符或后续 `/kc-revoke <完整合入 SHA>` 使确认失效。只处理最后 100 条评论，未找到就等待。该确认只用于判断依赖。依赖满足不会授予排队、执行或合并权限。
 
+#### 让任务等待发布和部署 {#delivery-readiness}
+
+例如，beta 需要 alpha 的 v2.1.0 已验收并发布，stage 的全部后端副本已切换到该版本，且数据结构版本为 2。将下列一行放在 PRD 的 `Delivery Dependencies` 小节，并设置 `Gate type: hard` 与 `Sequence: via-main`。
+
+```markdown
+- Depends on tasks/issues: https://github.com/org/alpha/issues/17 condition=accepted released(tag=v2.1.0) deployed(environment=stage,version=v2.1.0) custom(name=schema-ready,expected=2)
+```
+
+创建和编辑时也可将冒号后的一整条边用单引号包住传给 `--depends-on-delivery`。每条边一个参数。机器输出中的 `deliveries` 使用同样的文本格式。默认要求合入。附加条件按上例顺序书写，可分别省略，最多 8 个不同名称的 custom，按名称排序。版本区分大小写，发布和环境版本必须一致。未知名称、重复或冲突声明会阻止创建。旧版通过额外的等待标记停住，不要手工删除这些标记。
+
+- `released(tag=v2.1.0)` 要求非草稿、非预发布的同名 GitHub Release，且与独立读取的 Git 引用一致。只需要 Git 标签时写 `released(tag=v2.1.0,source=tag)`。逐层解开注解标签，超过 16 层或最终对象不是 Commit 时等待。注册表旁的 `delivery-pins` 按仓库节点和标签固定首次核验通过的最终提交。同名标签移动后须恢复原提交或改用新版本。
+- `deployed` 读取运行中的副本。环境、服务、仓库节点、精确版本和提交必须全部匹配。默认要求合入提交，若构建使用其他提交，维护者须从可信构建记录核实后，在对应来源登记版本到两个提交的固定映射。流水线成功和 HTTP 健康状态均不足以放行。
+- `custom` 只比较指定路径的整数或字符串，按文本精确相等判断。任务不能提供 URL、凭据、脚本或字段路径。
+
+维护者在前述 `[[sources]]` 下追加本机配置。下例中的示例 IP 不可用于真实服务。以部署管理员核实的地址替换，主机名仍用于 TLS 校验。非公网地址须逐项显式允许 `allow_private = true`。不支持任意主机、明文 HTTP、URL 内的凭据、查询串或重定向。可选 `token_env` 只引用受信任进程环境中的只读令牌，不能将其值写入任务。私有 CA 可用 `ca_file` 指定绝对路径。
+
+```toml
+[sources.environments.stage]
+url = "https://stage.example.org/versions"
+address = "192.0.2.10"
+service = "backend"
+field = "replicas"
+timeout = 5
+freshness = 60
+
+[sources.checks.schema-ready]
+url = "https://stage.example.org/schema"
+address = "192.0.2.10"
+field = "schema.version"
+token_env = "STAGE_SCHEMA_READER"
+
+# 仅异构建时登记，替换为真实的完整 SHA。
+# [sources.builds."v2.1.0"]
+# merge = "1111111111111111111111111111111111111111"
+# commit = "2222222222222222222222222222222222222222"
+```
+
+两个端点分别返回下列 JSON。请使用每次实际观测的带时区时间和完整副本列表。只有 HTTP 200、JSON 正文不超过 64 KiB、观测未过期才参与判定。默认最长 5 秒，默认新鲜期 60 秒，最长 3600 秒。
+
+```json
+{"observed_at":"2026-12-30T12:00:00Z","replicas":[{"repository_id":"REPLACE_REPOSITORY_NODE_ID","environment":"stage","service":"backend","version":"v2.1.0","commit":"1111111111111111111111111111111111111111"}]}
+```
+
+```json
+{"observed_at":"2026-12-30T12:00:00Z","schema":{"version":2}}
+```
+
+单次队列扫描内按来源、环境、提交、版本、配置和凭据复用检查结果。认领、恢复和发布前重读。HTTP 429 和 503 遵守 Retry-After，缺省 60 秒，其他读取故障退避 5 秒。退避只在当前进程有效。公开边的本机详情显示安全的等待原因和复查时间，实际轮询还受 daemon 调度影响。远端等待评论只显示通用提示。先暂停受影响的任务再撤销绑定，恢复服务或登记后重新核验。随时可运行 `uv run python tests/support/workflow_delivery/readiness_replay.py` 在 macOS 的独立临时双仓复测，需本机 Git、gh、jq、OpenSSL 3 和项目虚拟环境。该脚本使用 POSIX 进程组，仅供本地开发验证。
+
 私有来源在授权表同一项追加 `alias`（随机 32 个小写十六进制字符）、`issue`（正整数）和可选的 `private_terms`（禁止公开的文字数组）。PRD 与命令中只写 `restricted:<别名> condition=accepted`。不得在标题、正文、附件、日志中写真实标识。对受限绑定启用前请先排查历史材料。撤销授权应移除绑定，刷新看板并独立复查在途任务。未核实的依赖不会放行。显式删除或替换旧跨仓边时使用 `kc issue dependencies set 24 --repo-id beta --clear-deliveries` 并在同一命令中列出所有要保留的依赖。回退旧版前暂停相关任务，新标记配有旧版等待保护。
 
 依赖门禁采用 **PRD 结构化依赖声明 + KedaCode materialized marker/label** 的无状态方案：
@@ -421,6 +470,8 @@ kc issue dependencies set 24 --repo-id beta --depends-on-delivery 'https://githu
 创建或更新依赖时，`kc issue create` 和 `kc issue dependencies set` 在未指定策略的情况下，按最终去重后的上游数量选择默认策略：单个为 `stack`，多个为 `via-main`。创建时也会采用 PRD 中已声明的 `Sequence` 或 `stack` marker。显式选择 `stack` 时，多个上游会报错。
 
 PRD 正文中的显式依赖 marker，以及 `Delivery Dependencies` 的 `Depends on tasks/issues` 字段，创建时都会保留 GitHub Issue 完整链接和逐边 `condition=merged` / `condition=accepted`；同一字段可混写本仓 `#N` 与跨仓 URL，列表项也受支持。链接或紧随其后的条件可单独用反引号包裹。跨仓引用请使用完整 GitHub Issue URL。所有者和仓库名不能是路径段 `.` 或 `..`，编号只接受 ASCII 数字，避免将不同地址误认成同一任务。未指定主机的 `owner/repo#N` 简写会阻止创建或领取，不会按本仓编号解析。多个地址请用逗号、分号或分行列表隔开。同一项后面用空格再写本仓编号（如 `#17 #18`）或跨仓地址，或依赖编号超出整数转换限制时，会阻止创建。隐藏标记中的超长编号会让当前任务等待，不中断其他任务的调度。混写时，未知来源 URL、非 Issue 链接、孤立条件和写成 `condition =accepted` 的条件都会阻止创建，避免仅按本仓编号开工。编号后有非法字符、条件为空、同一链接重复指定条件或同一来源条件冲突时创建失败。调度时，marker 中的未知来源链接、孤立或重复条件均会阻止领取，链接片段也不会被当成本仓编号。跨仓引用不支持 `stack`，评估器只接受授权读取端核实的关联 PR。仓库、任务、目标分支必须匹配，合入提交须有完整 SHA。accepted 还要求有效人审记录与该 SHA 一致。授权端还须提供完整直接依赖，包括按来源仓库限定的本仓编号。只有已核实的空列表才表示没有上游。评估时按路径检查环路，同一任务只读取一次，逐边复核放行条件。遇到环路、依赖不明或单次评估需要读取超过 32 个不同任务时保持等待。跨仓声明不受支持或证据未通过时立即等待，本轮不再查询混合声明中的本仓任务和分支，以免限流后继续消耗额度。等待评论隐藏来源。交付流程在写入认领评论前回读一次本仓工单，工作流标签检查和依赖复核共用这份快照。即使排队时没有跨仓依赖，若此时发现新加的跨仓声明，也会跳过本次领取，留待重新评估。若队列授权或依赖声明变化、人工接管、验收失效，则跳过本次领取。解除阻塞时也复核当前跨仓证据。缺少本机授权时保持等待。
+
+发布、部署和命名检查详见[让任务等待发布和部署](#delivery-readiness)。缺少授权时保留条件并等待。
 
 例如 `- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17 condition=accepted` 会在新 Issue marker 中保留本仓 `#17` 和跨仓 alpha `#17` 两条不同来源；无条件 URL 使用 `merged`。PRD 和隐藏 marker 都拒绝用冒号指定条件。漏写等号的 `condition accepted` 或单独的 `condition` 会阻止创建或领取，避免把验收要求降为合入即可。隐藏 marker 必须完整闭合，链接直接写 URL。用尖括号包裹链接或漏写结束符会阻止领取，即使同一正文另有有效标记。隐藏 marker 只接受纯文本条件，不能用反引号包裹。回读隐藏 marker 时，孤立的 `condition` 或等号前有空格的 `condition = accepted` 会阻止放行，修正为 `condition=accepted` 后再检查。这只证明声明被创建并保存，不代表跨仓来源已获授权或满足放行条件。
 

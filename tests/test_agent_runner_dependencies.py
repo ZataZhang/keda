@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from backend.core.shared.models.agent_runner import (
-    DependencyReference,
+    DeliveryDependencyDeclaration,
     DependencyBlocker,
     DependencyDeclaration,
+    DependencyReference,
     DependencyVerdict,
-    DeliveryDependencyDeclaration,
     IssueSummary,
     LabelConfig,
+    UpstreamDelivery,
 )
 from backend.core.use_cases.agent_runner_dependencies import (
     _canonical_blockers_hash,
@@ -30,7 +32,6 @@ from backend.core.use_cases.agent_runner_dependencies import (
     parse_latest_dependency_wait_marker,
 )
 from backend.core.use_cases.create_issue_from_prd import _resolve_dependencies
-
 
 TWO_LEVEL_HARD_VIA_MAIN_PRD_TEXT = (
     "## 8. Delivery Dependencies\n"
@@ -1085,7 +1086,14 @@ class TestFailFastValidation:
 
 def test_valid_dependency_does_not_hide_malformed_tokens() -> None:
     upstream = "https://github.com/acme/alpha/issues/17"
-    for suffix in ("https://github.com/acme/beta/issues/bad", "condition=accepted2", "condition="):
+    for suffix in (
+        "https://github.com/acme/beta/issues/bad",
+        "condition=accepted2",
+        "condition=",
+        "condition=released: v2.1.0",
+        "condition=deployed:stage:v2.1.0",
+        "condition=check:schema-ready:2",
+    ):
         declaration = parse_dependency_marker(f"<!-- kc:depends-on {upstream} {suffix} -->")
         assert declaration is not None
         assert declaration.has_unsupported_references
@@ -1213,3 +1221,93 @@ def test_unconvertible_dependency_number_blocks_instead_of_aborting(prefix: str)
         f"## Delivery Dependencies\n- Depends on tasks/issues: #42, {dependency}\n"
     )
     assert prd.has_unsupported_references
+
+
+def test_released_tag_round_trips_and_requires_matching_published_commit() -> None:
+    """发布边从 PRD 经 marker 保留精确 tag，并核实 tag 最终提交。"""
+    upstream = "https://github.com/acme/alpha/issues/17"
+    prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: {upstream} released(tag=v2.1.0)\n"
+    )
+    assert not prd.has_unsupported_references
+    assert prd.references[0].readiness.tag == "v2.1.0"
+    marker = format_dependency_marker(references=prd.references)
+    parsed = parse_dependency_marker(marker)
+    assert parsed is not None and not parsed.has_unsupported_references
+    assert parsed.references == prd.references
+
+    uppercase_prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: {upstream} released(tag=V2.1.0)\n"
+    )
+    assert uppercase_prd.references[0].readiness.tag == "V2.1.0"
+    uppercase_marker = parse_dependency_marker(
+        format_dependency_marker(references=uppercase_prd.references)
+    )
+    assert uppercase_marker is not None
+    assert uppercase_marker.references == uppercase_prd.references
+
+    reference = prd.references[0]
+    delivery = UpstreamDelivery(
+        reference=reference,
+        target_branch="main",
+        merged_into="main",
+        merge_sha="a" * 40,
+        dependencies=(),
+        released_tag="v2.1.0",
+        released_sha="b" * 40,
+    )
+    assert not delivery.satisfies(reference)
+    assert replace(delivery, released_sha="a" * 40).satisfies(reference)
+
+    for release_tag, release_sha in ((None, None), ("v2.1.0", None), ("v2.1.0", "b" * 40)):
+        incomplete = replace(delivery, released_tag=release_tag, released_sha=release_sha)
+        assert not incomplete.satisfies(reference)
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        "released(tag=)",
+        "deployed(environment=stage,version=)",
+        "`custom(name=schema-ready,expected=2)`",
+        "unknown(name=check)",
+    ],
+)
+def test_probe_cannot_silently_weaken_dependency(probe: str) -> None:
+    """未支持的附加检查不得在声明和调度时降级为仅检查合入。"""
+    edge = f"https://github.com/acme/alpha/issues/17 condition=merged {probe}"
+    prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: {edge}\n"
+    )
+    marker = parse_dependency_marker(f"<!-- kc:depends-on {edge} -->")
+    assert prd.has_unsupported_references
+    assert marker is not None and marker.has_unsupported_references
+
+
+def test_merged_with_release_survives_mixed_marker():
+    """合入不能替代指定的发布版本。"""
+    edge = "https://github.com/acme/alpha/issues/17 condition=merged released(tag=v2.1.0)"
+    prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: {edge}\n"
+    )
+    assert not prd.has_unsupported_references and prd.references
+    parsed = parse_dependency_marker(
+        format_dependency_marker(issue_numbers=(2,), references=prd.references)
+    )
+    assert parsed and parsed.references == prd.references and parsed.issue_numbers == (2,)
+    assert not parsed.has_unsupported_references
+    upstream = UpstreamDelivery(
+        reference=prd.references[0],
+        target_branch="main",
+        merged_into="main",
+        merge_sha="a" * 40,
+        dependencies=(),
+        released_tag="wrong",
+        released_sha="a" * 40,
+    )
+    from types import SimpleNamespace
+
+    client = SimpleNamespace(read_authorized_delivery=lambda ref: upstream)
+    assert not evaluate_dependencies(
+        replace(parsed, issue_numbers=()), client, LabelConfig()
+    ).satisfied
