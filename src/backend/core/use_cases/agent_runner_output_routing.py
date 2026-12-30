@@ -124,6 +124,7 @@ class _OutputRoutedProcessRunner:
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
         on_spawn: Callable[[int], None] | None = None,
+        session_observer: Callable[[str], None] | None = None,
     ) -> CommandResult:
         # jscpd:ignore-end
         """Delegate to the wrapped runner, defaulting ``output_sink`` per Issue.
@@ -148,6 +149,7 @@ class _OutputRoutedProcessRunner:
             "attempt_key": attempt_key,
             "cancel_check": cancel_check,
             "on_spawn": on_spawn,
+            **({"session_observer": session_observer} if session_observer else {}),
         }
         if self._accepted_params:
             run_kwargs = {

@@ -36,6 +36,7 @@ from backend.infrastructure.agent_model_config_snapshot import observe_process_m
 from backend.infrastructure.agent_stream_usage import (
     StreamUsageCollector,
     _attach_stream_observations,
+    _observe_exception_output,
     parse_reported_model_from_plain_stdout,
     parse_usage_from_plain_stdout,
 )
@@ -281,21 +282,6 @@ def _with_available_own_command(command: Sequence[str]) -> Sequence[str]:
             command_parts[0] = own_command_name
             return command_parts
     return command_parts
-
-
-def _observe_exception_output(
-    exc: BaseException,
-    usage_collector: StreamUsageCollector | None,
-) -> None:
-    """从 subprocess 超时/失败异常里尽力采集尚未返回的原始输出。"""
-    if usage_collector is None:
-        return
-    for attribute_name in ("output", "stdout", "stderr", "partial_stdout", "partial_stderr"):
-        output_value = getattr(exc, attribute_name, None)
-        if isinstance(output_value, bytes):
-            output_value = output_value.decode("utf-8", errors="replace")
-        if isinstance(output_value, str):
-            usage_collector.observe_text(output_value)
 
 
 class SubprocessRunner:
@@ -733,7 +719,7 @@ def _run_captured_process(
     watchdog.start()
     try:
         stdout, stderr = _communicate_with_activity_tracking(
-            process, watchdog, input_text=input_text
+            process, watchdog, input_text=input_text, usage_collector=usage_collector
         )
         if usage_collector is not None:
             usage_collector.observe_text(stdout)
@@ -763,6 +749,7 @@ def _communicate_with_activity_tracking(
     watchdog: _ProcessWatchdog,
     *,
     input_text: str | None = None,
+    usage_collector: StreamUsageCollector | None = None,
 ) -> tuple[str, str]:
     """并行处理输入和输出，在直接子进程退出后有界等待管道收尾。"""
     captured_stdout = bytearray()
@@ -793,6 +780,8 @@ def _communicate_with_activity_tracking(
                     break
                 captured_output.extend(output_chunk)
                 watchdog.note_output()
+                if usage_collector and output_pipe is process.stdout:
+                    usage_collector.observe_captured_chunk(captured_output, output_chunk)
 
     def _write_stdin(stdin_pipe: TextIOWrapper, stdin_text: str) -> None:
         try:

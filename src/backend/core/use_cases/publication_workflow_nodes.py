@@ -40,6 +40,7 @@ from backend.core.use_cases.agent_runner_verdict import (
 from backend.core.use_cases.delivery_node_record import record_delivery_outputs
 from backend.core.use_cases.loop_memory import record_active_loop_memory_fact
 from backend.core.use_cases.verifier_led_repair import VerifierRepairCoordinator
+from backend.core.use_cases.agent_runner_agent_selection import resolve_reviewer_agent
 from backend.core.use_cases.workflow_bound_steps import (
     DeliveryOperation,
     active_workflow_run_id,
@@ -161,7 +162,17 @@ class PublicationWorkflowNodes:
             issue_number=self.context.issue.number,
             default_max_attempts=max(0, self.context.config.runner.max_recovery_attempts),
         )
+        ctx = self.context
         return {
+            **(
+                {
+                    "reviewer": resolve_reviewer_agent(
+                        ctx.issue, ctx.config.for_next_agent_stage(), ctx.selected_agent
+                    )
+                }
+                if _node_id == "review" and ctx.config.pre_pr_review.enabled
+                else {}
+            ),
             "publish_stage": self.context.publish_stage.value,
             "recovery_attempts_used": budget.used_attempts,
             "max_recovery_attempts": budget.max_attempts,

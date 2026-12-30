@@ -294,6 +294,7 @@ class StreamUsageCollector:
         self._assistant_usage: TokenUsage | None = None
         self._session_id: str | None = None
         self._session_observer = session_observer
+        self._session_line_start = 0
         self._reported_model: str | None = None
         self._observed_reply: str | None = None
         self._observed_tools: list[tuple[str, str]] = []
@@ -333,18 +334,7 @@ class StreamUsageCollector:
                 )
             else:
                 self._usage = parsed_usage
-        try:
-            parsed_session_id = extract_session_id_event(line)
-        except Exception:  # pragma: no cover  # noqa: BLE001 - 防御性兜底：同上
-            parsed_session_id = None
-        if parsed_session_id is not None:
-            previous_session_id = self._session_id
-            self._session_id = parsed_session_id
-            if self._session_observer is not None and parsed_session_id != previous_session_id:
-                try:
-                    self._session_observer(parsed_session_id)
-                except Exception:  # noqa: BLE001 - 会话绑定失败不能改变 Agent 调用结果
-                    pass
+        self.observe_session(line)
         try:
             parsed_model = extract_reported_model_event(line)
         except Exception:  # pragma: no cover  # noqa: BLE001 - 防御性兜底：同上
@@ -362,6 +352,33 @@ class StreamUsageCollector:
             remaining_slots = MAX_SIDECAR_TOOL_COUNT - len(self._observed_tools)
             if remaining_slots > 0:
                 self._observed_tools.extend(observed_tools[:remaining_slots])
+
+    def observe_captured_chunk(self, stdout: bytearray, chunk: bytes) -> None:
+        """只扫描新增字节，利用原缓冲区拼接跨块行，不重复统计用量。"""
+        if self._session_observer is None:
+            return
+        chunk_start = len(stdout) - len(chunk)
+        for newline in re.finditer(b"\n", chunk):
+            line_end = chunk_start + newline.start()
+            self.observe_session(
+                stdout[self._session_line_start : line_end].decode("utf-8", errors="replace")
+            )
+            self._session_line_start = line_end + 1
+
+    def observe_session(self, line: str) -> None:
+        """只处理会话事件，避免实时扫描和退出时的完整解析重复累计用量。"""
+        try:
+            parsed_session_id = extract_session_id_event(line)
+        except Exception:  # pragma: no cover  # noqa: BLE001 - 防御性兜底：同上
+            parsed_session_id = None
+        if parsed_session_id is not None:
+            previous_session_id = self._session_id
+            self._session_id = parsed_session_id
+            if self._session_observer is not None and parsed_session_id != previous_session_id:
+                try:
+                    self._session_observer(parsed_session_id)
+                except Exception:  # noqa: BLE001 - 会话绑定失败不能改变 Agent 调用结果
+                    pass
 
     def observe_text(self, text: str) -> None:
         """逐行观察一段原始输出文本。"""
@@ -409,6 +426,21 @@ class StreamUsageCollector:
     def observed_tool_count(self) -> int:
         """整条流中观察到的工具调用总次数。"""
         return self._observed_tool_count
+
+
+def _observe_exception_output(
+    exc: BaseException,
+    usage_collector: StreamUsageCollector | None,
+) -> None:
+    """从 subprocess 超时/失败异常里尽力采集尚未返回的原始输出。"""
+    if usage_collector is None:
+        return
+    for attribute_name in ("output", "stdout", "stderr", "partial_stdout", "partial_stderr"):
+        output_value = getattr(exc, attribute_name, None)
+        if isinstance(output_value, bytes):
+            output_value = output_value.decode("utf-8", errors="replace")
+        if isinstance(output_value, str):
+            usage_collector.observe_text(output_value)
 
 
 def parse_usage_from_plain_stdout(stdout: str) -> TokenUsage | None:

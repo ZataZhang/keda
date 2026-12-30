@@ -21,8 +21,17 @@ from backend.core.use_cases.agent_runner_commit import worktree_change_fingerpri
 from backend.core.use_cases.agent_runner_git import get_current_branch, get_head_sha, has_changes
 from backend.core.use_cases.agent_runner_session_store import load_agent_session_record
 from backend.core.use_cases.issue_workspace import has_issue_workspace_binding
+from backend.core.use_cases.publication_continuation import (
+    PublicationReceipt,
+    confirm_publication,
+    verified_source,
+)
 from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
-from backend.core.use_cases.workflow_recovery_policy import recovery_policy_for_step
+from backend.core.use_cases.workflow_recovery_policy import (
+    CHILD_BINDINGS,
+    interruption_policy,
+    recovery_policy_for_step,
+)
 
 ORPHANED_DELIVERY = "原执行进程已退出，请核对工作树及远端操作。"
 
@@ -40,7 +49,7 @@ def execution_identity(request: AgentExecutionRequest) -> str:
 
 @dataclass(frozen=True)
 class DeliveryContinuation:
-    """唯一仍在途的交付入口与提交子图，两个节点必须同时保留身份。"""
+    """唯一仍在途的交付入口与关联子图，两个节点必须同时保留身份。"""
 
     root: WorkflowRun
     entry: WorkflowNodeExecution
@@ -49,6 +58,12 @@ class DeliveryContinuation:
     interruptions: int
     expected_head: str
     expected_workspace_digest: str | None = None
+    source: WorkflowRun | None = None
+
+    @property
+    def resumes_publication(self) -> bool:
+        """是否从已验证的上游子图恢复发布现场。"""
+        return self.source is not None
 
     @property
     def resumes_evidence(self) -> bool:
@@ -72,45 +87,54 @@ class DeliveryContinuation:
         )
 
         store = create_workflow_run_store()
+        binding = child_binding(self.root, self.entry)
         if (
-            config.labels.ready not in fresh.labels
+            not binding
+            or config.labels.ready not in fresh.labels
             or config.labels.running in fresh.labels
-            or not self.matches_commit(load_delivery_steps("commit"))
+            or not self.matches_commit(load_delivery_steps(binding[1]))
             or store.latest_issue_workflow(self.root.repository_id, fresh.number) != self.root
             or interrupted_delivery(store, self.root) != self
             or publish_stage != PublishStage.NORMAL
         ):
             raise WorkflowOutcomeUnknownError("工单已被接管或交付定义发生变化。")
 
-    def validate_workspace(self, request: AgentExecutionRequest) -> None:
+    def validate_workspace(self, request: AgentExecutionRequest) -> PublicationReceipt | None:
         """恢复前及重新认领后都核对原分支、提交、档位、执行器和会话。"""
         inputs = self.step.inputs
         path = request.worktree_path
+        identity = (self.source or self.child).trigger_inputs
+        proof = interruption_policy(self.child.frozen_definition, self.step.node_id).proof
         if (
-            max(self.interruptions, int(inputs["recovery_attempt"]))
+            max(
+                self.interruptions,
+                int(inputs["recovery_attempts_used" if self.source else "recovery_attempt"]),
+            )
             > request.config.runner.max_recovery_attempts
             or not self.child.current_commit
             or request.before_sha != self.child.current_commit
             or not request.expected_branch
-            or request.expected_branch != self.child.trigger_inputs.get("branch")
+            or request.expected_branch != identity.get("branch")
             or get_current_branch(path, request.process_runner) != request.expected_branch
             or get_head_sha(path, request.process_runner) != self.expected_head
             or request.publish_stage.value != inputs.get("publish_stage")
-            or request.selected_agent != self.child.trigger_inputs.get("agent")
-            or workspace_identity(path) != self.child.trigger_inputs.get("worktree")
-            or execution_identity(request) != self.child.trigger_inputs.get("execution_identity")
-            or request.issue.title != self.child.trigger_inputs.get("title")
+            or request.selected_agent != identity.get("agent")
+            or workspace_identity(path) != identity.get("worktree")
+            or execution_identity(request) != identity.get("execution_identity")
+            or request.issue.title != identity.get("title")
             or request.issue.url != self.root.trigger_inputs.get("url")
-            or request.issue.body != self.child.trigger_inputs.get("body")
+            or request.issue.body != identity.get("body")
             or request.issue.state.upper() != "OPEN"
         ):
             raise WorkflowOutcomeUnknownError(
                 "交付身份、分支、提交或档位已变化，保留原节点待核对。"
             )
-        if self.step.node_id in {"check", "prd"}:
+        if self.resumes_publication:
+            return confirm_publication(request, self.step)
+        if proof in {"digest", "checked_digest"}:
             expected = (
                 self.expected_workspace_digest
-                if self.step.node_id == "prd"
+                if proof == "checked_digest"
                 else inputs.get("worktree_digest")
             )
             if expected != worktree_change_fingerprint(path, request.process_runner):
@@ -127,7 +151,7 @@ class DeliveryContinuation:
                 != worktree_change_fingerprint(path, request.process_runner)
             ):
                 raise WorkflowOutcomeUnknownError("检查通过后工作树内容已变化，保留原节点待核对。")
-        elif self.step.node_id == "verifier":
+        elif proof == "verified_input":
             if (
                 not inputs.get("commit_sha")
                 or inputs.get("reexecute_evidence") != request.config.validation.reexecute_commands
@@ -135,7 +159,7 @@ class DeliveryContinuation:
                 or has_changes(path, request.process_runner)
             ):
                 raise WorkflowOutcomeUnknownError("验证目标缺少已确认提交或存在未提交修改。")
-        elif self.step.node_id == "implement" and not request.latest_implementation_session():
+        elif proof == "workspace" and not request.latest_implementation_session():
             # 没有本轮会话时只允许在双向绑定的原工作树接手，不借用其他任务的记录。
             session = load_agent_session_record(path, request.selected_agent)
             if session and (
@@ -248,10 +272,43 @@ def delivery_commit_child(
     return matched
 
 
+def child_binding(root: WorkflowRun, entry: WorkflowNodeExecution) -> tuple[str, str] | None:
+    """从主图冻结能力取得允许的子图及其安装包定义。"""
+    nodes = [node for node in root.frozen_definition.nodes if node.id == entry.node_id]
+    return CHILD_BINDINGS.get(nodes[0].capability) if len(nodes) == 1 else None
+
+
+def pending_child(
+    store: IWorkflowRunStore, root: WorkflowRun, entry: WorkflowNodeExecution
+) -> WorkflowRun | None:
+    """诊断和接续共用同一父激活的唯一活动子图，不能跨 Issue 配对。"""
+    binding = child_binding(root, entry)
+    if not binding:
+        return None
+    children = [
+        child
+        for child in store.list_active_runs(root.repository_id)
+        if child.trigger_inputs.get("parent_run_id") == root.run_id
+    ]
+    if len(children) != 1:
+        return None
+    child = children[0]
+    if (
+        child.workflow_id != binding[0]
+        or child.repository_id != root.repository_id
+        or child.selection_source != "builtin_default"
+        or child.issue_number is not None
+        or child.trigger_inputs.get("issue_number") != root.issue_number
+        or child.trigger_inputs.get("parent_execution_id") != entry.execution_id
+    ):
+        return None
+    return child
+
+
 def interrupted_delivery(
     store: IWorkflowRunStore, root: WorkflowRun
 ) -> DeliveryContinuation | None:
-    """将主图原激活和唯一活跃提交子图配对，不按工单号猜测所属调用。"""
+    """将主图原激活和唯一活跃子图配对，不按工单号猜测所属调用。"""
     if root.workflow_id != "delivery" or not root.issue_number:
         return None
     entry = _interrupted_step(store, root)
@@ -292,30 +349,18 @@ def interrupted_delivery(
         ):
             entry = parent_step
             failed_evidence_resume = True
-    if not entry or entry.node_id != "implement":
+    if not entry:
         return None
-    if failed_evidence_resume:
-        candidate = delivery_commit_child(store, root, entry)
-        children = [candidate] if candidate else []
-    else:
-        children = [
-            child
-            for child in store.list_active_runs(root.repository_id)
-            if child.trigger_inputs.get("parent_run_id") == root.run_id
-        ]
-    if len(children) != 1:
-        return None
-    child = children[0]
-    if (
-        child.workflow_id != "commit-stages"
-        or child.issue_number is not None
-        or child.trigger_inputs.get("issue_number") != root.issue_number
-        or child.trigger_inputs.get("parent_execution_id") != entry.execution_id
-        or not child.trigger_inputs.get("worktree")
-    ):
+    child = (
+        delivery_commit_child(store, root, entry)
+        if failed_evidence_resume
+        else pending_child(store, root, entry)
+    )
+    if child is None or child.issue_number is not None:
         return None
     expected_workspace_digest = None
     checked_head = None
+    source = None
     if failed_evidence_resume:
         if (
             entry.state == "needs_reconciliation"
@@ -360,9 +405,17 @@ def interrupted_delivery(
             return None
     else:
         step = _interrupted_step(store, child)
-        if not step or step.node_id not in {"implement", "check", "prd", "verifier"}:
+        if not step or not interruption_policy(child.frozen_definition, step.node_id).can_continue:
             return None
-    recovery = step.inputs.get("recovery_attempt")
+    proof = interruption_policy(child.frozen_definition, step.node_id).proof
+    if proof == "published_session":
+        source = verified_source(store, root, child, step)
+        if source is None:
+            return None
+        checked_head = child.current_commit
+    elif not child.trigger_inputs.get("worktree"):
+        return None
+    recovery = step.inputs.get("recovery_attempts_used" if source else "recovery_attempt")
     maximum = step.inputs.get("max_recovery_attempts")
     if type(recovery) is not int or type(maximum) is not int or not 0 <= recovery <= maximum:
         return None
@@ -373,7 +426,7 @@ def interrupted_delivery(
         and not step.inputs.get("local_recovery_contract")
     ):
         return None
-    if step.node_id == "verifier" and not (step.checkpoint or {}).get("verification_ready"):
+    if proof == "verified_input" and not (step.checkpoint or {}).get("verification_ready"):
         return None
     interruptions = sum(
         attempt.state == "unknown" and attempt.error_summary == ORPHANED_DELIVERY
@@ -386,7 +439,7 @@ def interrupted_delivery(
     expected_head = checked_head or _confirmed_head(store, child, step)
     if not expected_head:
         return None
-    if step.node_id == "prd":
+    if proof == "checked_digest":
         # PRD 收尾可能修改现场，仅允许承接紧邻且同轮通过的检查，并在认领前后复核。
         history = store.list_executions(child.run_id)
         if len(history) < 2 or history[-1] != step:
@@ -403,5 +456,5 @@ def interrupted_delivery(
         ):
             return None
     return DeliveryContinuation(
-        root, entry, child, step, interruptions, expected_head, expected_workspace_digest
+        root, entry, child, step, interruptions, expected_head, expected_workspace_digest, source
     )

@@ -754,29 +754,33 @@ def _finish_implementation_publication(
             此时不写任何标签。
         repo_id: 稳定的仓库 registry id，用于读取对应的短期执行记忆。
     """
+    from backend.core.use_cases.publication_continuation import active_publication_receipt
+
+    resumed = active_publication_receipt.get() is not None
     verification_results = commit_result.verification_results
     after_sha = get_head_sha(worktree_path, process_runner)
-    record_active_loop_memory_fact(
-        {
-            "head_sha": after_sha,
-            "verification_status": (
-                "passed"
-                if verification_results
-                and all(result.return_code == 0 for result in verification_results)
-                else "incomplete_or_failed"
-            ),
-        }
-    )
-    _persist_verified_stage_before_publication(
-        issue=issue,
-        worktree_path=worktree_path,
-        config=config,
-        process_runner=process_runner,
-        commit_result=commit_result,
-        publish_stage=publish_stage,
-        repo_id=repo_id,
-        github_client=github_client,
-    )
+    if not resumed:
+        record_active_loop_memory_fact(
+            {
+                "head_sha": after_sha,
+                "verification_status": (
+                    "passed"
+                    if verification_results
+                    and all(result.return_code == 0 for result in verification_results)
+                    else "incomplete_or_failed"
+                ),
+            }
+        )
+        _persist_verified_stage_before_publication(
+            issue=issue,
+            worktree_path=worktree_path,
+            config=config,
+            process_runner=process_runner,
+            commit_result=commit_result,
+            publish_stage=publish_stage,
+            repo_id=repo_id,
+            github_client=github_client,
+        )
 
     from backend.core.use_cases.publication_workflow_nodes import (
         PublicationNodeCallbacks,
@@ -802,8 +806,8 @@ def _finish_implementation_publication(
             publish_stage=publish_stage,
             direct_pr_label=direct_pr_label,
             repo_id=repo_id,
-            recovered=recovered,
-            verified_sha=None if recovered else after_sha,
+            recovered=recovered or resumed,
+            verified_sha=None if recovered or resumed else after_sha,
             callbacks=PublicationNodeCallbacks(
                 push_changes=_push_changes_with_recovery_context,
                 make_push_callback=_make_push_callback,

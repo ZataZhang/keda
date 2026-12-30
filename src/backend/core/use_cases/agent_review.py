@@ -278,7 +278,14 @@ def run_pre_pr_review(
         RuntimeError: If review does not converge within ``max_attempts``.
         UnknownAgentError: ``pre_pr_review.repair_agent`` names an unregistered agent.
     """
+    from backend.core.use_cases.publication_continuation import active_publication_receipt
+    from backend.core.use_cases.workflow_recovery_policy import active_session_observer
+    from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
+
+    receipt = active_publication_receipt.get()
     review_config = config.pre_pr_review
+    if receipt and not review_config.enabled:
+        raise WorkflowOutcomeUnknownError("原审核配置已关闭，不能跳过审核。")
     if not review_config.enabled:
         _logger.info("Pre-PR review disabled for Issue #%d.", issue.number)
         return head_sha_before, verification_results
@@ -393,6 +400,10 @@ def run_pre_pr_review(
                     agent_name=candidate_agent,
                     scope=review_scope,
                 )
+                if receipt and (
+                    candidate_agent != receipt.reviewer or resume_session_id != receipt.session_id
+                ):
+                    raise WorkflowOutcomeUnknownError("审核会话已变化，不能换新会话重放。")
                 # 候选索引前进过就说明上一个审核者跑不起来、这里是换人回退：
                 # 先声明替代关系，观测侧才会新建一条独立 invocation 并以 retry_of
                 # 关联，而不是把两次调用合并成一条成功记录。
@@ -413,6 +424,12 @@ def run_pre_pr_review(
                         transient_retry_delay_seconds=(config.runner.transient_retry_delay_seconds),
                         profile=candidate_profile,
                         resume_session_id=resume_session_id,
+                        **({"require_same_session": True} if receipt else {}),
+                        **(
+                            {"session_observer": observer}
+                            if (observer := active_session_observer.get())
+                            else {}
+                        ),
                         model_selection=drop_model_selection_for_agent(
                             candidate_agent,
                             resolve_lifecycle_model_selection("review", config, issue=issue),
@@ -421,6 +438,13 @@ def run_pre_pr_review(
                         invocation_attempt=cycle,
                     )
                     raise_if_agent_daemon_stopping()
+                    if (
+                        receipt
+                        and review_result.session_id
+                        and review_result.session_id != receipt.session_id
+                    ):
+                        raise WorkflowOutcomeUnknownError("执行器返回不同审核会话，停止接续。")
+                    receipt = None
                     break
                 except (
                     AgentUnavailableError,
