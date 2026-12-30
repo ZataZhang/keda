@@ -22,6 +22,7 @@ from backend.core.use_cases.agent_runner_lifecycle import (
 )
 from backend.core.shared.models.runner_recovery import RecoveryFailureCategory
 from backend.core.shared.models.runner_recovery_policy import classify_recovery_failure
+from backend.core.use_cases.monitor_snapshots import MonitorSnapshotOverview
 from backend.core.use_cases.prd_invocation_detail import invocation_run_from_detail
 
 SOURCE_PRD_LIFECYCLE = "prd_lifecycle"
@@ -93,6 +94,29 @@ def parse_runtime_timestamp(value: str | None) -> datetime | None:
     if parsed.utcoffset() is None:
         return parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
+
+
+def resolve_issue_observation(
+    snapshot: MonitorSnapshotOverview, issue_number: int
+) -> tuple[str, str | None]:
+    """按单条观察时间判断整仓错误是否仍适用于当前任务。
+
+    Args:
+        snapshot: 合并了单条观察的仓库快照。
+        issue_number: 当前任务的 Issue 编号。
+
+    Returns:
+        最近观察时间与仍需展示的同步错误。同秒观察保留错误，避免误判顺序。
+    """
+    observed_at = snapshot.issue_observed_at.get(issue_number)
+    timestamp = observed_at.isoformat(timespec="seconds") if observed_at else snapshot.scanned_at
+    failure = snapshot.overview.get("sync_failure")
+    if not isinstance(failure, Mapping):
+        return timestamp, None
+    failed_at = parse_runtime_timestamp(str(failure.get("failed_at") or ""))
+    if observed_at and failed_at and observed_at.replace(microsecond=0) > failed_at:
+        return timestamp, None
+    return timestamp, str(failure.get("reason") or "")
 
 
 def _deferred_task(task: RuntimeTask, detail: dict, now: datetime) -> RuntimeTask:

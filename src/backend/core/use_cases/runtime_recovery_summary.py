@@ -34,6 +34,12 @@ def runtime_recovery_summary(task: RuntimeTask) -> dict[str, str] | None:
         return None
     if status is RuntimeTaskStatus.DEFERRED and not is_human_controlled(task.labels):
         owner, reason, next_step = "runner", task.status_reason, "等待后续轮询自动重试"
+    elif task.sync_error and status is RuntimeTaskStatus.BLOCKED and task.blocking_reason:
+        owner, reason, next_step = (
+            "unknown",
+            f"同步暂缓，上次记录的阻塞原因：{task.blocking_reason}",
+            "同步此任务后复查",
+        )
     elif task.sync_error or status is RuntimeTaskStatus.DEFERRED:
         owner, reason, next_step = "unknown", "同步暂缓，当前状态尚未核实", "等待同步后复查"
     elif is_human_controlled(task.labels):
@@ -42,6 +48,9 @@ def runtime_recovery_summary(task: RuntimeTask) -> dict[str, str] | None:
         return None
     elif status is RuntimeTaskStatus.BLOCKED:
         owner, reason, next_step = "unknown", task.blocking_reason, "核对阻塞条件和恢复计划"
+        if reason and task.last_outcome == "failed" and task.phase != "post_pr_supervisor":
+            reason = f"上次失败：{reason}"
+            next_step = "查看 Issue 最新交接，核对当前阻塞条件"
     elif status is RuntimeTaskStatus.FAILED:
         reason = task.failure_reason or task.last_error_summary
         owner, next_step = "unknown", "核对失败节点和恢复计划"
