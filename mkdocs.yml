@@ -64,6 +64,7 @@ nav:
           - 重试与故障恢复: ai-standards/checks/reliability/recovery.md
           - Alembic 数据库迁移: ai-standards/checks/database/alembic.md
           - 重构与行为保留、依赖环成员识别: ai-standards/checks/engineering/refactoring.md
+          - 启动器与进程身份: ai-standards/checks/engineering/runtime.md
           - 配置读写范围: ai-standards/checks/engineering/configuration-scope.md
           - 增量测试、专项覆盖与运行器容量: ai-standards/checks/engineering/test-selection.md
       - 架构规范: ai-standards/architecture.md

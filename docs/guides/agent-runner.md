@@ -6220,6 +6220,12 @@ kc memory worker start|status|stop --json
 - **不替换** hooks（如 `check_guidelines_consistency.py`）：hooks 负责静态检查；loop 记忆只作交接辅助，不能更改权限、验证或发布规则。
 - **不修改** 外部 agent CLI 协议：所有注入通过 runner 侧 `build_prompt` 完成。
 
+## 回环服务进程的身份与回收 {#candidate-service-identity}
+
+后端的 `CandidateServiceManager` 用于管理受信任的本地回环服务。它依赖 macOS 或 Linux 的 POSIX 进程组，缺少支持时拒绝启动。模块本身不启用跨仓运行，也不提供文件系统或网络沙箱。
+
+macOS 框架解释器可能改写启动路径。服务就绪时，管理器会核对进程组、创建时间、监听端口、实际可执行文件和参数，再保存实际命令行。恢复后只对身份完全匹配的服务发信号。调用方应保留 `stop_or_retain` 返回的非空句柄，确认停止后再替换服务。启动超时的兜底回收只针对仍持有的直接子进程。
+
 ## 容器化运行（Containerized Runner）
 
 > **Windows**：本能力依赖 POSIX 进程组，Windows 原生不支持（入口会直接报错）。支持范围见[安装指南](../getting-started/installation.md#windows)。
