@@ -32,6 +32,7 @@ class BacklogDependencyKind(str, Enum):
     PRD = "prd"
     ISSUE = "issue"
     UNRESOLVED = "unresolved"
+    DELIVERY = "delivery"
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,10 @@
+item_number=3
+item_name=缺失或不可读视觉证据保持未判定
+command=KEDACODE_CONFIG=<worktree evidence temp config> kc run --repo-id visual-fixture --issue 1
+status=failed
+exit_code=3
+output=not_found: Issue #1 could not be read; gh api repos/ZataZhang/keda/issues/1 returned HTTP 410 (deleted Issue).
+classification=REVIEW_INCIDENT / INCONCLUSIVE at the external Issue transport boundary; no visual product scenario ran.
+negative_control=Not executed. The required missing-real-modal-image injection was not reached.
+expected_fail=Required mode should be INCONCLUSIVE and block delivery; this run only hit HTTP 410 and does not test that contract.
+repair_green=Not applicable; no product behavior ran.

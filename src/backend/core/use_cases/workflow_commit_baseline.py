@@ -42,6 +42,7 @@ class _CommitLoopState:
     attempt_results: list[AttemptResult] = field(default_factory=list)
     verifier_verdict: object | None = None
     check_history: CheckFailureHistory = field(default_factory=CheckFailureHistory)
+    prd_history: CheckFailureHistory = field(default_factory=CheckFailureHistory)
     progress_history: CheckFailureHistory = field(default_factory=CheckFailureHistory)
     attempt_index: int = -1
     attempt_phases: AttemptPhaseTimer = field(default_factory=AttemptPhaseTimer)
@@ -79,11 +80,7 @@ def _commit_prd_context(request: AgentExecutionRequest):
     prd_relative_path = extract_prd_path(issue.body)
     if prd_relative_path:
         prd_relative_path = resolve_runner_prd_reference(worktree_path, prd_relative_path)
-    prd_baseline_content = (
-        (worktree_path / prd_relative_path).read_text(encoding="utf-8")
-        if prd_relative_path is not None and (worktree_path / prd_relative_path).exists()
-        else None
-    )
+    prd_baseline_content = request.recovery_prd_baseline
     # PRD 文件头部 lifecycle_agents 覆盖块（PRD 级，最高优先级）。优先用 Issue 上
     # 已回填的那份（编排入口从 PRD 解析）；缺失时回退到就地解析上面读出的文本。
     prd_overrides = effective_prd_overrides(issue, None)

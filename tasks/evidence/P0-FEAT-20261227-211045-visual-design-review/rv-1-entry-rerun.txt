@@ -1,0 +1,10 @@
+item_number=1
+item_name=获批分栏违约触发修复与同状态复验
+command=KEDACODE_CONFIG=<worktree evidence temp config> kc run --repo-id visual-fixture --issue 1
+status=failed
+exit_code=3
+output=not_found: Issue #1 could not be read; gh api repos/ZataZhang/keda/issues/1 returned HTTP 410 (deleted Issue).
+classification=REVIEW_INCIDENT / INCONCLUSIVE at the external Issue transport boundary; no visual product scenario ran.
+negative_control=Not executed. The required same-copy incorrect-layout injection was not reached.
+expected_fail=The product oracle would need to report BLOCKER and trigger one repair; this run only hit HTTP 410, so it is not a product-red result.
+repair_green=Not executed; no product repair or same-state recheck evidence exists.

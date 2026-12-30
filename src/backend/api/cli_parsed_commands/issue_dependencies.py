@@ -32,16 +32,22 @@ def run_issue_dependencies_set_command(ctx: ParsedCommandContext) -> int:
     _cli.require_repository_initialized(repository.repo_path, ctx.process_runner)
     _cli._ensure_gh_auth_or_prompt(repository.repo_path, ctx.process_runner)
     github_client = ctx.github_client_factory(repository.repo_path)
+    from backend.core.use_cases.upstream_delivery import cli_references
+
     try:
+        references = cli_references(tuple(getattr(ctx.parsed, "depends_on_delivery", ()) or ()))
+        local = tuple(dict.fromkeys(ctx.parsed.depends_on or ()))
         updated = update_issue_dependencies(
             IssueDependencyUpdate(
                 repository,
                 ctx.parsed.issue_number,
                 DependencyDeclaration(
-                    tuple(dict.fromkeys(ctx.parsed.depends_on)),
+                    local,
                     ctx.parsed.sequence
-                    or default_dependency_sequence(tuple(dict.fromkeys(ctx.parsed.depends_on))),
+                    or ("via-main" if references else default_dependency_sequence(local)),
+                    references=references,
                 ),
+                clear_deliveries=getattr(ctx.parsed, "clear_deliveries", False),
             ),
             github_client,
             ctx.process_runner,

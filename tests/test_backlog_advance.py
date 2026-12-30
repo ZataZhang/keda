@@ -402,7 +402,8 @@ def test_discovery_creates_issue_when_prd_has_no_link(tmp_path: Path) -> None:
     assert "https://github.com/example/repo/issues/77" in prd_text
 
 
-def test_discovery_respects_dependency_gate(tmp_path: Path) -> None:
+@pytest.mark.parametrize("upstream", ["#99", "https://github.com/hidden/alpha/issues/99"])
+def test_discovery_respects_dependency_gate(tmp_path: Path, upstream: str) -> None:
     """A PRD whose upstream Issue is still open is not discovered."""
     repo_path = tmp_path
     blocked_prd = write_prd(
@@ -412,7 +413,7 @@ def test_discovery_respects_dependency_gate(tmp_path: Path) -> None:
     )
     (repo_path / blocked_prd).write_text(
         (repo_path / blocked_prd).read_text(encoding="utf-8")
-        + "\n## Delivery Dependencies\n\n- Depends on tasks/issues: #99\n",
+        + f"\n## Delivery Dependencies\n\n- Depends on tasks/issues: {upstream}\n",
         encoding="utf-8",
     )
     store = FakeBacklogStore(max_parallel=1)
@@ -535,7 +536,8 @@ def _run_single_daemon_pass(
     def stop_after_one_pass(*_args, **_kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(daemon_module.time, "sleep", stop_after_one_pass)
+    # 仅拦截轮询边界，避免子进程等待时提前中断调度。
+    monkeypatch.setattr(daemon_module, "_sleep_until_next_poll", stop_after_one_pass)
 
     with pytest.raises(KeyboardInterrupt):
         run_agent_daemon(

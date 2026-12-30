@@ -381,7 +381,7 @@ class TestConsoleReusesRunningInstance:
         opened_urls: list[str] = []
         _stub_console_settings(monkeypatch, port=58430)
         _stub_port_probe(monkeypatch, occupied={58430}, console_ports={58430})
-        monkeypatch.setattr(cli_console.uvicorn, "run", _fail_uvicorn_run)
+        monkeypatch.setattr(cli_console.console_restart, "serve_console", _fail_uvicorn_run)
         monkeypatch.setattr(
             cli_console.webbrowser, "open", lambda url, *a, **k: opened_urls.append(url)
         )
@@ -401,7 +401,7 @@ class TestConsoleReusesRunningInstance:
             "console_static_dir",
             lambda: (_ for _ in ()).throw(AssertionError("reuse must skip the static check")),
         )
-        monkeypatch.setattr(cli_console.uvicorn, "run", _fail_uvicorn_run)
+        monkeypatch.setattr(cli_console.console_restart, "serve_console", _fail_uvicorn_run)
         monkeypatch.setattr(
             cli_console.webbrowser,
             "open",
@@ -422,7 +422,7 @@ class TestConsoleReusesRunningInstance:
         opened_urls: list[str] = []
         _stub_console_settings(monkeypatch, port=58432)
         _stub_port_probe(monkeypatch, occupied={58433}, console_ports={58433})
-        monkeypatch.setattr(cli_console.uvicorn, "run", _fail_uvicorn_run)
+        monkeypatch.setattr(cli_console.console_restart, "serve_console", _fail_uvicorn_run)
         monkeypatch.setattr(
             cli_console.webbrowser, "open", lambda url, *a, **k: opened_urls.append(url)
         )
@@ -626,8 +626,8 @@ def test_launch_console_opens_browser_by_default(monkeypatch: pytest.MonkeyPatch
         lambda url, *args, **kwargs: calls.append(("browser", (url,))),
     )
     monkeypatch.setattr(
-        cli_console.uvicorn,
-        "run",
+        cli_console.console_restart,
+        "serve_console",
         lambda app_target, host, port: calls.append(("uvicorn", (app_target, host, port))),
     )
 
@@ -644,8 +644,8 @@ def test_launch_console_no_browser_skips_browser(monkeypatch: pytest.MonkeyPatch
         raise AssertionError("webbrowser.open must not be called with --no-browser")
 
     monkeypatch.setattr(
-        cli_console.uvicorn,
-        "run",
+        cli_console.console_restart,
+        "serve_console",
         lambda app_target, host, port: None,
     )
     monkeypatch.setattr(cli_console.webbrowser, "open", _fail_open)
@@ -659,7 +659,7 @@ def test_console_command_reports_occupied_port(
     """Explicit --port occupied by a *non-console* service → error and non-zero exit."""
     _stub_console_settings(monkeypatch, port=8313)
     _stub_port_probe(monkeypatch, occupied={58328})
-    monkeypatch.setattr(cli_console.uvicorn, "run", _fail_uvicorn_run)
+    monkeypatch.setattr(cli_console.console_restart, "serve_console", _fail_uvicorn_run)
     result = CliRunner().invoke(console_app, ["--port", "58328", "--no-browser"])
     assert result.exit_code != 0
 

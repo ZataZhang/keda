@@ -181,6 +181,7 @@
   byId('close-node').addEventListener('click', () => byId('node-dialog').close());
   byId('node-dialog').addEventListener('close', () => previousTrigger?.focus());
   byId('scenario').addEventListener('change', (event) => {
+    if (event.target.value === 'goal') return;
     scenario = event.target.value;
     refreshed = false;
     activeFlowId = scenario === 'config' ? 'all' : scenario === 'cli-added' ? 'delivery' : 'early';
@@ -200,4 +201,5 @@
   });
   renderDefinition();
   renderRun();
+  window.mountWorkflowGoal();
 })();

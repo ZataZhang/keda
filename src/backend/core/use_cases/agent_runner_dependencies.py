@@ -16,16 +16,18 @@ import logging
 import re
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
-from backend.core.use_cases.issue_workspace import issue_branch_candidates
 from backend.core.shared.markdown_code_fence import strip_code_fences
 from backend.core.shared.models.agent_runner import (
+    DeliveryDependencyDeclaration,
     DependencyBlocker,
     DependencyDeclaration,
+    DependencyReference,
     DependencyVerdict,
-    DeliveryDependencyDeclaration,
     IssueSummary,
     LabelConfig,
 )
+from backend.core.shared.models.readiness import Readiness
+from backend.core.use_cases.issue_workspace import issue_branch_candidates
 
 _logger = logging.getLogger(__name__)
 
@@ -33,7 +35,8 @@ _logger = logging.getLogger(__name__)
 # Marker regexes (same style as agent_runner_events.py)
 # ---------------------------------------------------------------------------
 
-_DEPENDS_ON_MARKER_PATTERN = re.compile(r"<!--\s*kc:depends-on\s+" r"(?P<body>[^>]+?)" r"\s*-->")
+_DEPENDENCY_OPEN = re.compile(r"<!--\s*kc:depends-on(?=\s)")
+_DEPENDS_ON_MARKER_PATTERN = re.compile(_DEPENDENCY_OPEN.pattern + r"(?P<body>[^<>]*?)-->")
 
 _DEPENDENCY_WAIT_MARKER_PATTERN = re.compile(
     r"<!--\s*kc:dependency-wait\s+" r"blockers=(?P<blockers>[^\s>]+)" r"\s*-->"
@@ -49,11 +52,26 @@ _DELIVERY_DEPENDENCIES_HEADING_RE = re.compile(
 )
 _MARKDOWN_HEADING_RE = re.compile(r"^(?P<heading>#{1,6})[ \t]+")
 
-_DELIVERY_FIELD_RE = re.compile(r"^-\s+(?P<key>[A-Za-z/\s]+?)\s*:\s*(?P<value>.*?)\s*$")
+_DELIVERY_FIELD_RE = re.compile(
+    r"^-\s+(?!(?i:https?|restricted):)(?P<key>[A-Za-z/\s]+?)\s*:\s*(?P<value>.*?)\s*$"
+)
 _DELIVERY_LIST_ITEM_RE = re.compile(r"^\s+-\s+(?P<value>.*?)\s*$")
 _DELIVERY_CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _DELIVERY_ISSUE_PREFIX_RE = re.compile(r"#?\d+(?=$|[\s,;，；()（）])")
 _DELIVERY_ISSUE_TOKEN_RE = re.compile(r"#?\d+")
+# 未绑定主机的 owner/repo#N 不能回退成本仓编号。
+_EXTERNAL_REF_RE = re.compile(r"restricted:|://|(?i:\bgithub\.com/)|(?<![\w.-])[\w.-]+/[\w.-]+#\d+")
+_CONDITION_KEY_RE = re.compile(r"(?<!\S)condition(?=$|[\s:：=])", re.IGNORECASE)
+# 在拆分逗号或移除行内代码前识别检查，避免带参数的条件被当作说明吞掉。
+_PROBE_CALL_RE = re.compile(
+    r"(?<![\w.-])(?:(?:released|deployed|custom)\s*\(|[a-z_][\w.-]*\()",
+    re.IGNORECASE | re.ASCII,
+)
+_DELIVERY_ISSUE_URL_RE = re.compile(
+    r"restricted:(?P<alias>[0-9a-f]{32})(?=$|\s)|https?://github\.com/(?!\.{1,2}/)(?P<owner>[A-Za-z0-9_.-]+)/"
+    r"(?!\.{1,2}/)(?P<repository>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*)(?=$|\s)",
+    re.IGNORECASE | re.ASCII,
+)
 _DELIVERY_PRD_STEM_RE = re.compile(r"P\d+-[A-Za-z0-9_.-]+")
 _DELIVERY_PRD_PATH_RE = re.compile(
     r"(?P<path>(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md)" r"(?=$|[\s,;，；()（）])"
@@ -105,6 +123,10 @@ def parse_delivery_dependencies(
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        if stripped.startswith(("- https://", "- http://", "- restricted:")):
+            if current_key == "depends_on_issues":
+                field_values[current_key].append(stripped[2:].strip())
+            continue
         field_match = _DELIVERY_FIELD_RE.match(stripped)
         if field_match:
             raw_key = field_match.group("key").strip()
@@ -124,11 +146,14 @@ def parse_delivery_dependencies(
             if value:
                 field_values[current_key].append(value)
 
-    depends_on_issues, depends_on_prds = _parse_issue_or_prd_refs(field_values["depends_on_issues"])
+    depends_on_issues, depends_on_prds, references, has_unsupported_references = (
+        _parse_issue_or_prd_refs(field_values["depends_on_issues"])
+    )
     gate_type = _parse_optional_scalar(field_values["gate_type"]) or "none"
     sequence = _parse_optional_scalar(field_values["sequence"])
     if not sequence and infer_sequence:
-        sequence = "stack" if len(depends_on_issues) + len(depends_on_prds) == 1 else "via-main"
+        reference_count = len(depends_on_issues) + len(depends_on_prds) + len(references)
+        sequence = "stack" if reference_count == 1 and not references else "via-main"
     notes = " ".join(field_values["notes"]).strip()
 
     normalized_gate = gate_type.lower()
@@ -151,6 +176,8 @@ def parse_delivery_dependencies(
         gate_type=normalized_gate or "none",
         sequence=normalized_sequence,
         notes=notes,
+        references=references,
+        has_unsupported_references=has_unsupported_references,
     )
 
 
@@ -178,7 +205,10 @@ def validate_delivery_dependencies_not_dropped(
     scannable_text = strip_code_fences(prd_text)
     section_spans = _delivery_dependencies_section_spans(scannable_text)
     declaration_has_dependencies = bool(
-        declaration.depends_on_issues or declaration.depends_on_prds
+        declaration.depends_on_issues
+        or declaration.depends_on_prds
+        or declaration.references
+        or declaration.has_unsupported_references
     )
     if not declaration_has_dependencies:
         # 只扫解析器没有覆盖的区域：小节内的声明由 parse 负责，小节外的声明
@@ -322,7 +352,9 @@ def _parse_optional_scalar(values: list[str]) -> str:
     return ""
 
 
-def _parse_issue_or_prd_refs(values: list[str]) -> tuple[list[int], list[str]]:
+def _parse_issue_or_prd_refs(
+    values: list[str],
+) -> tuple[list[int], list[str], tuple[DependencyReference, ...], bool]:
     """Extract issue numbers and PRD references from dependency values.
 
     Accepts ``#42`` or plain ``42`` as GitHub Issue references. Other non-empty
@@ -331,13 +363,79 @@ def _parse_issue_or_prd_refs(values: list[str]) -> tuple[list[int], list[str]]:
     """
     numbers: list[int] = []
     prd_refs: list[str] = []
+    references: list[DependencyReference] = []
+    unsupported_references = False
     for raw_dependency_value in values:
         for dependency_ref in _extract_dependency_reference_tokens(raw_dependency_value):
             if re.fullmatch(r"#?\d+", dependency_ref):
-                numbers.append(int(dependency_ref.lstrip("#")))
+                try:
+                    numbers.append(int(dependency_ref.lstrip("#")))
+                except ValueError:
+                    unsupported_references = True
+                continue
+            parts = dependency_ref.split()
+            issue_url_match = _DELIVERY_ISSUE_URL_RE.fullmatch(parts[0])
+            if issue_url_match:
+                try:
+                    references.append(_parse_issue_reference(issue_url_match, parts[1:]))
+                except ValueError:
+                    unsupported_references = True
+                continue
+            if _EXTERNAL_REF_RE.search(dependency_ref) or dependency_ref.lower().startswith(
+                "condition="
+            ):
+                unsupported_references = True
                 continue
             prd_refs.append(dependency_ref)
-    return numbers, prd_refs
+    return numbers, prd_refs, merge_dependency_references(tuple(references)), unsupported_references
+
+
+def merge_dependency_references(
+    *reference_groups: tuple[DependencyReference, ...],
+) -> tuple[DependencyReference, ...]:
+    """按稳定 URL 身份合并依赖并拒绝同一边的条件冲突。
+
+    Args:
+        reference_groups: 来自结构化 PRD 字段或兼容 marker 的依赖引用组。
+
+    Returns:
+        去重且保留首次声明顺序的依赖引用。
+
+    Raises:
+        ValueError: 同一仓库与 Issue 被声明为不同放行条件。
+    """
+    merged_references: dict[tuple[str, str, str, int], DependencyReference] = {}
+    for reference_group in reference_groups:
+        for reference in reference_group:
+            identity = reference.issue_key
+            prior_reference = merged_references.get(identity)
+            if prior_reference and (prior_reference.condition, prior_reference.readiness) != (
+                reference.condition,
+                reference.readiness,
+            ):
+                raise ValueError(
+                    "Conflicting release conditions were declared for the same GitHub Issue dependency."
+                )
+            merged_references[identity] = reference
+    return tuple(merged_references.values())
+
+
+def _parse_issue_reference(url_match: re.Match[str], terms: list[str]) -> DependencyReference:
+    """复用 PRD 和隐藏标记的编号转换与逐边条件校验。"""
+    condition = "merged"
+    if terms and terms[0].lower().startswith("condition="):
+        condition = terms.pop(0).split("=", 1)[1].lower()
+    readiness = Readiness.parse(terms)
+    if alias := url_match.group("alias"):
+        return DependencyReference("restricted", "local", alias.lower(), 1, condition, readiness)
+    return DependencyReference(
+        host="github.com",
+        owner=url_match.group("owner"),
+        repository=url_match.group("repository"),
+        issue_number=int(url_match.group("number")),
+        condition=condition,
+        readiness=readiness,
+    )
 
 
 def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]:
@@ -346,6 +444,33 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
     if stripped_dependency_value.lower() in _NONE_DEPENDENCY_VALUES:
         return []
 
+    if _PROBE_CALL_RE.search(stripped_dependency_value):
+        # 参数内的逗号不能分隔边。只有新引用的开头才能结束上一条声明。
+        segments = re.split(
+            r"[,;，；]\s*(?=(?:https?://|restricted:|#?\d+\b|P\d+-|tasks/))",
+            stripped_dependency_value,
+        )
+        if len(segments) > 1:
+            return [
+                token
+                for segment in segments
+                for token in _extract_dependency_reference_tokens(segment)
+            ]
+        return (
+            [stripped_dependency_value]
+            if _DELIVERY_ISSUE_URL_RE.match(stripped_dependency_value)
+            else ["condition="]
+        )
+
+    # 先还原行内链接，避免条件与链接被 Markdown 分隔后丢失。
+    stripped_dependency_value = _DELIVERY_CODE_SPAN_RE.sub(
+        lambda span: (
+            span[1]
+            if _EXTERNAL_REF_RE.search(span[1]) or _CONDITION_KEY_RE.match(span[1].strip())
+            else span[0]
+        ),
+        stripped_dependency_value,
+    )
     code_span_refs = [
         match.group(1).strip()
         for match in _DELIVERY_CODE_SPAN_RE.finditer(stripped_dependency_value)
@@ -363,6 +488,32 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
     for dependency_segment in re.split(r"[,;，；]", value_without_code_spans):
         stripped_segment = dependency_segment.strip().strip("`").strip()
         if stripped_segment.lower() in _NONE_DEPENDENCY_VALUES:
+            continue
+
+        # 混写时 fallback_refs 会被结构化引用覆盖，非法来源和孤立条件必须显式保留。
+        first_token = stripped_segment.split(maxsplit=1)[0]
+        # 每个列表项只解析一个地址，后续来源不能被当作说明文字丢弃。
+        remaining_text = stripped_segment[len(first_token) :]
+        if _EXTERNAL_REF_RE.search(remaining_text) or re.search(r"\s#\d+", remaining_text):
+            structured_refs.append("condition=")
+            continue
+        issue_url_match = _DELIVERY_ISSUE_URL_RE.match(stripped_segment)
+        condition_keys = _CONDITION_KEY_RE.findall(stripped_segment)
+        if condition_keys:
+            condition_match = (
+                re.match(
+                    r"\s+condition=(\S+)", stripped_segment[issue_url_match.end() :], re.IGNORECASE
+                )
+                if issue_url_match
+                else None
+            )
+            if not issue_url_match or len(condition_keys) != 1 or not condition_match:
+                structured_refs.append("condition=")
+                continue
+            structured_refs.append(f"{issue_url_match[0]} condition={condition_match[1]}")
+            continue
+        if _EXTERNAL_REF_RE.search(first_token):
+            structured_refs.append(first_token)
             continue
 
         issue_match = _DELIVERY_ISSUE_PREFIX_RE.match(stripped_segment)
@@ -407,42 +558,86 @@ def _looks_like_issue_or_prd_ref(candidate_ref: str) -> bool:
 def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
     """Parse ``kc:depends-on`` hidden markers from an Issue body.
 
-    只解析 ``#N`` Issue 引用与 ``mode="stack"`` 策略 token。
+    解析 ``#N`` 引用、公开 GitHub Issue URL 与 ``mode="stack"`` 策略 token。
+    URL 条件用紧随 URL 的 ``condition=merged`` 或 ``condition=accepted`` 表示，
+    默认是 ``merged``。无法识别的 GitHub Issue URL 仍保留为不支持引用，使调度器
+    fail closed，而不会误当成无依赖任务。
 
     Args:
         issue_body: Full Issue body Markdown.
 
     Returns:
-        Parsed dependency declaration, or ``None`` if no Issue references found.
+        Parsed dependency declaration, or ``None`` if no supported or unsupported
+        Issue reference is present.
     """
     issue_numbers: list[int] = []
+    references: list[DependencyReference] = []
     sequence = "via-main"
-    for match in _DEPENDS_ON_MARKER_PATTERN.finditer(issue_body):
+    # 未闭合或含尖括号的声明不能消失，也不能跨过下一条注释吞掉其他依赖。
+    markers = list(_DEPENDS_ON_MARKER_PATTERN.finditer(issue_body))
+    has_unsupported_references = len(markers) != len(_DEPENDENCY_OPEN.findall(issue_body))
+    requires_delivery = False
+    requires_readiness = False
+    for match in markers:
         body = match.group("body")
-        # Issue references: #N
-        for num_match in re.finditer(r"#(\d+)", body):
-            issue_numbers.append(int(num_match.group(1)))
-        # Sequencing strategy: mode="stack" (absent ⇒ via-main).
-        mode_match = re.search(r'mode="(?P<mode>[^"]+)"', body)
-        if mode_match and mode_match.group("mode").strip().lower() == "stack":
-            sequence = "stack"
-    if not issue_numbers:
+        if body.strip() == "delivery-v1 #0":
+            requires_delivery = True
+            continue
+        if body.strip() == "condition=readiness-v1":
+            requires_readiness = True
+            continue
+        # 同一目标的基准条件与附加检查一起解析，不能绑定到下一条边。
+        if _PROBE_CALL_RE.search(body):
+            tokens = re.split(
+                r"\s+(?=https?://|restricted:|#\d+|mode=)", body.strip(), flags=re.IGNORECASE
+            )
+        else:
+            tokens = re.findall(r"\S+(?:\s+condition=\S*)?", body, re.IGNORECASE)
+        for token in tokens:
+            parts = token.split()
+            url_match = _DELIVERY_ISSUE_URL_RE.fullmatch(parts[0])
+            if not url_match and (len(parts) > 1 or _PROBE_CALL_RE.search(token)):
+                has_unsupported_references = True
+            if token.lower() == 'mode="stack"':
+                sequence = "stack"
+            elif url_match:
+                try:
+                    references.append(_parse_issue_reference(url_match, parts[1:]))
+                except ValueError:
+                    has_unsupported_references = True
+            elif _EXTERNAL_REF_RE.search(token) or _CONDITION_KEY_RE.match(token.strip("`")):
+                has_unsupported_references = True
+            else:
+                try:
+                    issue_numbers.extend(int(number) for number in re.findall(r"#(\d+)", token))
+                except ValueError:
+                    has_unsupported_references = True
+    if requires_readiness and not any(ref.readiness.tokens() for ref in references):
+        has_unsupported_references = True
+    if requires_delivery and not references:
+        has_unsupported_references = True
+    if not issue_numbers and not references and not has_unsupported_references:
         return None
     return DependencyDeclaration(
         issue_numbers=tuple(sorted(set(issue_numbers))),
         sequence=sequence,
+        has_unsupported_references=has_unsupported_references,
+        references=tuple(references),
     )
 
 
 def format_dependency_marker(
     *,
     issue_numbers: tuple[int, ...] = (),
+    references: tuple[DependencyReference, ...] = (),
     sequence: str = "via-main",
 ) -> str:
     """Format a materialised ``kc:depends-on`` hidden marker.
 
     Args:
         issue_numbers: Upstream Issue numbers.
+        references: Repository-qualified GitHub Issue references with a per-edge
+            ``merged`` or ``accepted`` condition.
         sequence: ``"via-main"`` (default) or ``"stack"``; ``stack`` embeds a
             ``mode="stack"`` token so the runner forks from the upstream branch.
 
@@ -452,12 +647,21 @@ def format_dependency_marker(
     parts: list[str] = []
     for number in issue_numbers:
         parts.append(f"#{number}")
+    for reference in references:
+        from backend.core.use_cases.upstream_delivery import format_reference
+
+        token = format_reference(reference)
+        parts.append(token)
     if not parts:
         return ""
     body = " ".join(parts)
     if sequence.strip().lower() == "stack":
         body += ' mode="stack"'
-    return f"<!-- kc:depends-on {body} -->"
+    # 旧版只解析 #N，保留永远无法关闭的 #0 使它安全等待。
+    legacy_pause = "\n<!-- kc:depends-on delivery-v1 #0 -->" if references else ""
+    if any(ref.readiness.tokens() for ref in references):
+        legacy_pause += "\n<!-- kc:depends-on condition=readiness-v1 -->"
+    return f"<!-- kc:depends-on {body} -->{legacy_pause}"
 
 
 # ---------------------------------------------------------------------------
@@ -573,10 +777,25 @@ def parse_latest_dependency_wait_marker(comments: list[str]) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def can_resume_delivery(
+    issue: IssueSummary, github_client: IGitHubClient, labels_config: LabelConfig
+) -> bool:
+    """恢复前实时检查跨仓条件，旧的单仓恢复流程不增加托管读取。"""
+    declared = parse_dependency_marker(issue.body)
+    if not declared:
+        return True
+    return not declared.has_unsupported_references and (
+        not declared.references
+        or evaluate_dependencies(declared, github_client, labels_config).satisfied
+    )
+
+
 def evaluate_dependencies(
     declaration: DependencyDeclaration,
     github_client: IGitHubClient,
     labels_config: LabelConfig,
+    *,
+    probe_cache: dict | None = None,
 ) -> DependencyVerdict:
     """Evaluate whether all dependencies in ``declaration`` are satisfied.
 
@@ -599,6 +818,34 @@ def evaluate_dependencies(
     """
     blockers: list[DependencyBlocker] = []
     has_failed_or_blocked = False
+    from backend.core.use_cases.delivery_readiness import DeliveryRead
+    from backend.core.use_cases.upstream_delivery import verified_delivery_graph
+
+    delivery_read = DeliveryRead(reuse=probe_cache)
+    if declaration.references and not declaration.has_unsupported_references:
+        if declaration.sequence != "via-main" or not any(
+            callable(getattr(github_client, port, None))
+            for port in ("delivery_sources", "read_authorized_delivery")
+        ):
+            blockers.append(
+                DependencyBlocker("unsupported", "cross-repository dependency", "unsupported")
+            )
+        elif not verified_delivery_graph(declaration.references, github_client, read=delivery_read):
+            blockers.append(
+                DependencyBlocker("restricted", "cross-repository dependency", "unverified")
+            )
+    if declaration.has_unsupported_references:
+        blockers.append(
+            DependencyBlocker(
+                blocker_type="unsupported",
+                target="cross-repository dependency",
+                current_state="unsupported",
+            )
+        )
+
+    # 跨仓无法放行时，本仓查询不会改变结果，还可能继续消耗已受限的凭据。
+    if blockers:
+        return DependencyVerdict(satisfied=False, blockers=tuple(blockers))
 
     # Stack sequencing: the downstream starts on top of the upstream branch, so
     # the dependency is satisfied when the upstream branch is pushed (an open or
@@ -678,6 +925,8 @@ def evaluate_dependencies(
         if any(label in upstream.labels for label in (labels_config.failed, labels_config.blocked)):
             has_failed_or_blocked = True
 
+    if not blockers and not delivery_read.fresh:
+        blockers.append(DependencyBlocker("restricted", "cross-repository dependency", "expired"))
     return DependencyVerdict(
         satisfied=not blockers,
         blockers=tuple(blockers),
@@ -722,6 +971,12 @@ def build_waiting_comment(
             lines.append(
                 f"- Upstream branch `{blocker.target}`: ❌ not pushed to the remote yet "
                 "(stack sequencing)"
+            )
+        elif blocker.blocker_type == "restricted":
+            lines.append("- Cross-repository dependency: waiting for verified delivery evidence")
+        elif blocker.blocker_type == "unsupported":
+            lines.append(
+                "- Cross-repository dependency: ❌ unsupported by this runner; task remains paused"
             )
 
     if verdict.has_failed_or_blocked_upstream:

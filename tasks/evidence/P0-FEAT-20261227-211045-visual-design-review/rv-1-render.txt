@@ -1,0 +1,5 @@
+Visual review · PASS
+
+| 状态 | 基线 | 实际 | 还原度 | 质量 |
+|---|---|---|---|---|
+| board/loaded | ![reference](https://github.com/example/app/blob/evidence/visual-d7b3403e41007770c7a751485e12a49987051d6aa1c0e03945d568df8c00de09-reference.png?raw=true) | ![actual](https://github.com/example/app/blob/evidence/visual-d7b3403e41007770c7a751485e12a49987051d6aa1c0e03945d568df8c00de09-actual.png?raw=true) | PASS | PASS |

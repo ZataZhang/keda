@@ -228,3 +228,47 @@ def test_extensionless_prd_refs_are_unique_and_archive_safe(tmp_path: Path) -> N
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "## Delivery Dependencies\n- Depends on tasks/issues: https://github.com/hidden/alpha/issues/17 condition=accepted, https://github.com/hidden/beta/issues/17",
+        "<!-- kc:depends-on https://github.com/hidden/alpha/issues/17 -->",
+        "<!-- kc:depends-on github.com/hidden/alpha/issues/17 -->",
+        "<!-- kc:depends-on //GitHub.com/hidden/alpha/issues/17 -->",
+        "## Delivery Dependencies\n- Depends on tasks/issues: `github.com/hidden/alpha/issues/17`",
+        "<!-- kc:depends-on https://github.com/hidden/alpha/issues/17",
+        "## Delivery Dependencies\n- Depends on tasks/issues: hidden/alpha#17",
+    ],
+)
+def test_restricted_sources_block_backlog_without_disclosure(
+    tmp_path: Path, declaration: str
+) -> None:
+    """未核实的跨仓来源在看板上只形成一个匿名阻塞项。"""
+    from backend.core.use_cases.backlog_dependencies import evaluate_backlog_dependencies
+    from tests.conftest import FakeGitHubClient
+
+    relative_path = "tasks/pending/P1-FEAT-20260101-restricted.md"
+    _write_prd(tmp_path, relative_path, f"# PRD: Target\n\n{declaration}\n")
+    scan = scan_backlog_prds(tmp_path)
+    assert len(scan.prds) == 1
+    assert "hidden" not in repr(scan)
+    (edge,) = scan.prds[0].delivery_dependencies
+    assert edge.kind is BacklogDependencyKind.UNRESOLVED
+    assert edge.to_path == "受限前置"
+    assert evaluate_backlog_dependencies(scan.prds, FakeGitHubClient()) == {
+        relative_path: "受限前置无法核实，请检查本机授权与依赖声明"
+    }
+
+
+def test_backlog_keeps_local_edges_alongside_restricted_marker(tmp_path: Path) -> None:
+    """同号任务不能吞掉本仓依赖，也不能生成重复的本仓边。"""
+    _write_prd(
+        tmp_path,
+        "tasks/pending/P1-FEAT-20260101-mixed.md",
+        "# PRD: Mixed\n\n## Delivery Dependencies\n- Depends on tasks/issues: #17\n"
+        "<!-- kc:depends-on #17 #18 https://github.com/hidden/alpha/issues/17 -->\n",
+    )
+    (scanned,) = scan_backlog_prds(tmp_path).prds
+    assert [edge.to_path for edge in scanned.delivery_dependencies] == ["#17", "#18", "受限前置"]

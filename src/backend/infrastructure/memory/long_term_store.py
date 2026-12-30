@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterable
 
 from ._atomic_io import atomic_write_text
+from ._paths import normalize_segment
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(?P<body>.*?)\n---\s*(?:\n|$)", re.DOTALL)
 
@@ -103,7 +104,12 @@ class LongTermMemoryStore:
         return facts
 
     def _fact_path(self, category: str, topic: str) -> Path:
-        return self._base_dir / "long_term" / _safe_segment(category) / f"{_safe_segment(topic)}.md"
+        return (
+            self._base_dir
+            / "long_term"
+            / normalize_segment(category)
+            / f"{normalize_segment(topic)}.md"
+        )
 
     def _read_existing(self, path: Path) -> _ExistingFact:
         if not path.is_file():
@@ -210,11 +216,6 @@ def _parse_fact(path: Path) -> LongTermFact | None:
         tags=tags,
         path=path,
     )
-
-
-def _safe_segment(value: str) -> str:
-    cleaned = (value or "").strip() or "default"
-    return "".join(char if char.isalnum() or char in ("-", "_", ".") else "_" for char in cleaned)
 
 
 __all__ = [

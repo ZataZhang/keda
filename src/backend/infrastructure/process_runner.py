@@ -27,19 +27,20 @@ from backend.core.shared.interfaces.agent_runner import (
 )
 from backend.core.shared.interfaces.output_timestamps import (
     TimestampedStreamFormatter as TimestampedStreamFormatter,
-    format_timestamped_line,
 )
+from backend.core.shared.interfaces.output_timestamps import format_timestamped_line
 from backend.core.shared.models import product_identity
-from backend.core.shared.models.agent_stall import AttemptOwnership, StallCancelOutcome
 from backend.core.shared.models.agent_runner_execution import CommandResult as CommandResult
+from backend.core.shared.models.agent_stall import AttemptOwnership, StallCancelOutcome
 from backend.infrastructure.agent_model_config_snapshot import observe_process_model_config
-from backend.infrastructure.agent_usage_runtime import custom_usage_active
 from backend.infrastructure.agent_stream_usage import (
     StreamUsageCollector,
     _attach_stream_observations,
+    _observe_exception_output,
     parse_reported_model_from_plain_stdout,
     parse_usage_from_plain_stdout,
 )
+from backend.infrastructure.agent_usage_runtime import custom_usage_active
 from backend.infrastructure.attempt_process_registry import (
     probe_attempt_ownership,
     register_live_attempt,
@@ -49,9 +50,9 @@ from backend.infrastructure.attempt_process_registry import (
 )
 from backend.infrastructure.child_env import (
     build_e2e_child_env,
-    memory_worker_child_environment_active,
     build_sanitized_child_env,
     build_workflow_child_env,
+    memory_worker_child_environment_active,
     merge_child_env_overrides,
 )
 from backend.infrastructure.logging.logger import logger
@@ -59,7 +60,9 @@ from backend.infrastructure.posix_shell import with_platform_posix_shell
 from backend.infrastructure.process_identity import process_start_time
 from backend.infrastructure.process_runner_streams import (
     ClaudeStreamRenderer as ClaudeStreamRenderer,
-    _run_pty_stream as _run_pty_stream,
+)
+from backend.infrastructure.process_runner_streams import _run_pty_stream as _run_pty_stream
+from backend.infrastructure.process_runner_streams import (
     run_filtered_claude_stream as run_filtered_claude_stream,
 )
 
@@ -141,6 +144,12 @@ _OWN_PROCESS_GROUP_KWARGS: dict[str, Any] = {"process_group": 0} if hasattr(os, 
 _DETACHED_SESSION_KWARGS: dict[str, Any] = (
     {"start_new_session": True} if hasattr(os, "setsid") else {}
 )
+
+
+def _terminate_watchdog_process(watchdog: _ProcessWatchdog, process: subprocess.Popen[Any]) -> None:
+    """异常退出时按 watchdog 捕获的身份终止子进程组并回收子进程。"""
+    watchdog.terminate()
+    process.wait()
 
 
 def _terminate_process_tree(
@@ -280,21 +289,6 @@ def _with_available_own_command(command: Sequence[str]) -> Sequence[str]:
     return command_parts
 
 
-def _observe_exception_output(
-    exc: BaseException,
-    usage_collector: StreamUsageCollector | None,
-) -> None:
-    """从 subprocess 超时/失败异常里尽力采集尚未返回的原始输出。"""
-    if usage_collector is None:
-        return
-    for attribute_name in ("output", "stdout", "stderr", "partial_stdout", "partial_stderr"):
-        output_value = getattr(exc, attribute_name, None)
-        if isinstance(output_value, bytes):
-            output_value = output_value.decode("utf-8", errors="replace")
-        if isinstance(output_value, str):
-            usage_collector.observe_text(output_value)
-
-
 class SubprocessRunner:
     """Run commands using the subprocess module.
 
@@ -303,6 +297,25 @@ class SubprocessRunner:
     """
 
     supports_browser_host = True
+
+    @staticmethod
+    def read_git_blob(worktree: Path, object_id: str) -> bytes:
+        """读取已核对大小的 Git 对象原始字节，禁用本机替换引用。
+
+        Args:
+            worktree: 对象所属工作树。
+            object_id: 经调用方核对的完整对象标识。
+
+        Returns:
+            未经文本解码的文件内容。
+        """
+        return subprocess.run(
+            ["git", "--no-replace-objects", "cat-file", "blob", object_id],
+            cwd=worktree,
+            check=True,
+            capture_output=True,
+            timeout=15,
+        ).stdout
 
     @observe_process_model_config
     def run(
@@ -324,6 +337,7 @@ class SubprocessRunner:
         attempt_key: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
         on_spawn: Callable[[int], None] | None = None,
+        session_observer: Callable[[str], None] | None = None,
     ) -> CommandResult:
         """Run a subprocess and capture output.
 
@@ -402,7 +416,7 @@ class SubprocessRunner:
             )
         usage_collector: StreamUsageCollector | None = None
         if output_protocol is not None:
-            usage_collector = StreamUsageCollector()
+            usage_collector = StreamUsageCollector(session_observer=session_observer)
         custom_stream = (
             custom_usage_active()
             and not capture_output
@@ -433,12 +447,12 @@ class SubprocessRunner:
             stderr = completed.stderr
         elif input_text is not None:
             # stdin 投递也走 Popen：只有拿到真实句柄，停滞监督才有"当场可复核的
-            # 进程归属"可言。语义与原先的 ``subprocess.run`` 保持一致——捕获式输出、
-            # 只有 wall-clock 超时，不新增无输出超时（那会误杀长时间静默思考的 agent）。
+            # 进程归属"可言。仅在调用方显式提供静默期限时启用无输出超时。
             completed = _run_captured_process(
                 command,
                 cwd=cwd,
                 timeout=timeout,
+                inactivity_timeout=inactivity_timeout,
                 label=label,
                 env=child_env,
                 attempt_key=attempt_key,
@@ -564,8 +578,7 @@ class SubprocessRunner:
                 # BaseException 而不是 Exception：Ctrl-C（KeyboardInterrupt）也必须
                 # 拆掉整个进程组，否则子进程会变成孤儿继续跑。
                 _attach_stream_observations(exc, usage_collector)
-                watchdog.terminate()
-                process.wait()
+                _terminate_watchdog_process(watchdog, process)
                 raise
             finally:
                 watchdog.stop()
@@ -723,7 +736,7 @@ def _run_captured_process(
     watchdog.start()
     try:
         stdout, stderr = _communicate_with_activity_tracking(
-            process, watchdog, input_text=input_text
+            process, watchdog, input_text=input_text, usage_collector=usage_collector
         )
         if usage_collector is not None:
             usage_collector.observe_text(stdout)
@@ -736,8 +749,7 @@ def _run_captured_process(
         # 二次拆除必须用创建时刻读到的身份：走到这里时 wait() 可能已经把子进程
         # 回收了（接管取消正是先杀后回收才抛的 InterruptedError），再按 pid 取一次
         # 进程组，读到的可能是复用该 pid 的别的进程。
-        watchdog.terminate()
-        process.wait()
+        _terminate_watchdog_process(watchdog, process)
         raise
     finally:
         watchdog.stop()
@@ -754,6 +766,7 @@ def _communicate_with_activity_tracking(
     watchdog: _ProcessWatchdog,
     *,
     input_text: str | None = None,
+    usage_collector: StreamUsageCollector | None = None,
 ) -> tuple[str, str]:
     """并行处理输入和输出，在直接子进程退出后有界等待管道收尾。"""
     captured_stdout = bytearray()
@@ -784,6 +797,8 @@ def _communicate_with_activity_tracking(
                     break
                 captured_output.extend(output_chunk)
                 watchdog.note_output()
+                if usage_collector and output_pipe is process.stdout:
+                    usage_collector.observe_captured_chunk(captured_output, output_chunk)
 
     def _write_stdin(stdin_pipe: TextIOWrapper, stdin_text: str) -> None:
         try:

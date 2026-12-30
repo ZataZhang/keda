@@ -247,6 +247,10 @@ flowchart TD
   原因**不会**写进 loop-state.json：模型里的 `last_error` 字段目前没有任何写入方。
 - **同一天去重**：通过 `loop/<id>` 标签 + Issue 标题日期判断；手动改 Issue 标题可能绕过去重。
 
+### 巡查遇到需要人工决定的任务
+
+按最近一次认领和结束记录定位故障。运行前的材料校验可能在调用 Agent 之前失败，因而没有新的 Attempt History。此时应核对同轮日志，不能沿用上一轮的余额错误。两条队列均可读取时，把人工决定留在对应任务上，处理完其余任务后按配方收尾。即使只剩一个等待决定的任务，也要在没有修复 PR 时总结并关闭巡查，否则后续轮次会持续显示 `skipped_active`。
+
 ### 巡查计数显示 `unknown` 时先查什么
 
 `tasks/loops/keda-blocker-monitor-30m.md` 用 pre_command 里的两次 `gh issue list` 计数查询统计

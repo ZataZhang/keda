@@ -171,7 +171,16 @@ def _validated_baseline(
     source_node_id = baseline_binding.get("node") if isinstance(baseline_binding, dict) else None
     producer_matches = any(
         previous_execution.execution_id == producer_execution_id
-        and previous_execution.node_id == source_node_id
+        and (
+            previous_execution.node_id == source_node_id
+            or (
+                baseline_binding == {"source": "previous"}
+                and any(
+                    edge.source == previous_execution.node_id and edge.target == context.node.id
+                    for edge in context.run.frozen_definition.edges
+                )
+            )
+        )
         and previous_execution.outputs.get("baseline_ref") == baseline_value
         for previous_execution in context.execution_history
     )

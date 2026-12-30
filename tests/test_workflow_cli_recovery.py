@@ -16,6 +16,7 @@ import pytest
 
 from backend.core.shared.models.agent_runner import AppConfig
 from backend.core.shared.models.workflow import WorkflowNode, WorkflowNodeKind
+from backend.infrastructure.process_runner import SubprocessRunner
 
 
 class _WorkflowCli:
@@ -622,6 +623,17 @@ def test_issue_bound_resume_keeps_authentication_and_heartbeat(
     assert calls == ["init", "auth", ("issue", 42)]
     calls.clear()
     issue.labels = ()
+    issue.body = (
+        "<!-- kc:depends-on https://github.com/org/alpha/issues/17 custom(name=a,expected=1) -->"
+    )
+    monkeypatch.setattr(
+        runner, "_with_lifecycle_reload", lambda *args: SimpleNamespace(config=AppConfig())
+    )
+    with pytest.raises(workflow.CliError, match="上游交付条件"):
+        workflow._resume_persisted_workflow_run(context, repository)
+    assert calls == ["init", "auth", ("issue", 42)]
+    calls.clear()
+    issue.body = ""
     workflow._resume_persisted_workflow_run(context, repository)
     assert calls[:3] == ["init", "auth", ("issue", 42)]
     assert calls[3]["issue"] is issue
@@ -747,7 +759,7 @@ def test_standalone_agent_uses_role_profile(
         run=SimpleNamespace(issue_number=None, trigger_inputs={}),
     )
     workflow_local_capabilities.run_standalone_agent(
-        context, {"role": role_name, "agent": "stub"}, SimpleNamespace(), object()
+        context, {"role": role_name, "agent": "stub"}, SimpleNamespace(), SubprocessRunner()
     )
     assert selected_profiles == [expected_profile]
 
@@ -780,77 +792,148 @@ def test_standalone_agent_rejects_nonzero_result_even_with_success_marker(
     )
     with pytest.raises(RuntimeError, match="退出码 17"):
         workflow_local_capabilities.run_standalone_agent(
-            context, {"role": "content_generation", "agent": "stub"}, SimpleNamespace(), object()
+            context,
+            {"role": "content_generation", "agent": "stub"},
+            SimpleNamespace(),
+            SubprocessRunner(),
         )
 
 
-def _configure_goal_agent(workflow_cli: _WorkflowCli, agent_script: Path) -> None:
+def test_cli_insert_keeps_frozen_run_and_quoted_command(workflow_cli: _WorkflowCli) -> None:
+    """插入命令保留空格参数；编辑前启动的运行继续走冻结图。"""
+    produce_script = workflow_cli.repository / "produce.py"
+    produce_script.write_text("print('produced-token')\n", encoding="utf-8")
+    inspect_script = workflow_cli.repository / "inspect.py"
+    inspect_script.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "Path('inspect-argv.json').write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    deliver_script = workflow_cli.repository / "deliver.py"
+    deliver_script.write_text(
+        "from pathlib import Path\nPath('delivered.txt').write_text('delivered', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    workflow_cli.apply(
+        "local",
+        [
+            {
+                "id": "produce",
+                "name": "produce",
+                "kind": "tool",
+                "capability": "tool.command",
+                "parameters": {"argv": [sys.executable, str(produce_script)]},
+            },
+            {
+                "id": "deliver",
+                "name": "deliver",
+                "kind": "tool",
+                "capability": "tool.command",
+                "parameters": {"argv": [sys.executable, str(deliver_script)]},
+            },
+        ],
+        [{"source": "produce", "on_result": "succeeded", "target": "deliver"}],
+    )
+    detached = workflow_cli.call("run", "local", "--detach")
+    assert detached.returncode == 5, detached.stderr
+    old_run_id = json.loads(detached.stdout)["run"]["run_id"]
+    inserted = workflow_cli.call(
+        "node",
+        "insert",
+        "local",
+        "--after",
+        "produce",
+        "--id",
+        "inspect",
+        "--command",
+        f'{sys.executable} {inspect_script} "two words"',
+    )
+    assert inserted.returncode == 0, inserted.stderr
+    resumed = workflow_cli.call("resume", "--run", old_run_id)
+    assert resumed.returncode == 0, resumed.stderr
+    old_nodes = {execution["node_id"] for execution in json.loads(resumed.stdout)["executions"]}
+    assert old_nodes == {"produce", "deliver"}
+    assert not (workflow_cli.repository / "inspect-argv.json").exists()
+
+    fresh = workflow_cli.call("run", "local")
+    assert fresh.returncode == 0, fresh.stderr
+    recorded_argv = json.loads(
+        (workflow_cli.repository / "inspect-argv.json").read_text(encoding="utf-8")
+    )
+    assert recorded_argv == ["two words"]
+    fresh_nodes = [execution["node_id"] for execution in json.loads(fresh.stdout)["executions"]]
+    assert fresh_nodes == ["produce", "inspect", "deliver"]
+
+
+def _use_managed_dsh_fixture(
+    workflow_cli: _WorkflowCli, script_name: str, script_body: str
+) -> None:
+    """以同名可执行夹具复用 DSH 的已验证配置，版本与 Goal 策略仍走真实门禁。"""
+    agent_script = workflow_cli.repository / script_name
+    agent_script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('0.2.2-rc.5')\n"
+        "    raise SystemExit(0)\n" + script_body,
+        encoding="utf-8",
+    )
+    agent_script.chmod(0o755)
     with workflow_cli.config.open("a", encoding="utf-8") as config_file:
-        config_file.write(
-            "\n[agent_runner.agents.fixture]\n"
-            f"bin = {json.dumps(sys.executable)}\n"
-            'label = "agent/fixture"\n'
-            "[agent_runner.agents.fixture.profiles.run]\n"
-            f"args = [{json.dumps(str(agent_script))}]\n"
-            'prompt_delivery = "argv_tail"\noutput_protocol = "plain"\n'
-        )
+        config_file.write(f"\n[agent_runner.agents.dsh]\nbin = {json.dumps(str(agent_script))}\n")
 
 
 @pytest.mark.parametrize("limit", ["node", "run", "tokens", "missing", "retry"])
 def test_cli_failed_goal_turn_is_metered(workflow_cli: _WorkflowCli, limit: str) -> None:
-    """非零退出仍占用一轮，只有计量可信且各项预算允许时才重试。"""
-    agent_script = workflow_cli.repository / "failed_goal.py"
-    agent_script.write_text(
+    """非零退出仍占用一轮，拒绝隐式重放整个 Goal。"""
+    _use_managed_dsh_fixture(
+        workflow_cli,
+        "dsh",
         "from pathlib import Path\n"
         "counter = Path('calls')\n"
         "again = counter.exists()\n"
         "with counter.open('a', encoding='utf-8') as log: log.write('x')\n"
         "if again: Path('weekly.md').write_text('done', encoding='utf-8')\n"
+        'if Path(\'omit\').exists(): print(\'{"type":"result","session_id":"goal-session"}\')\n'
         "if not Path('omit').exists():\n"
-        """    print('{"type":"result","usage":{"input_tokens":90,"output_tokens":10}}')\n"""
+        """    print('{"type":"result","session_id":"goal-session","usage":{"input_tokens":90,"output_tokens":10}}')\n"""
         "print('KC_RESULT: success')\n"
         "raise SystemExit(0 if again else 17)\n",
-        encoding="utf-8",
     )
     if limit == "missing":
         (workflow_cli.repository / "omit").touch()
-    _configure_goal_agent(workflow_cli, agent_script)
     budgets = {"run": {"max_turns": 1}, "tokens": {"tokens": 100}, "missing": {"tokens": 500}}
-    workflow_cli.apply(
-        "failed-goal",
-        [
-            {
-                "id": "write",
-                "name": "周报",
-                "kind": "agent",
-                "capability": "agent.lifecycle",
-                "retry_budget": 1,
-                "parameters": {
-                    "role": "implementation",
-                    "agent": "fixture",
-                    "goal": {
-                        "objective": "交付周报",
-                        "expected_outputs": ["weekly.md"],
-                        "max_turns": 1 if limit == "node" else 3,
-                    },
+    nodes = [
+        {
+            "id": "write",
+            "name": "周报",
+            "kind": "agent",
+            "capability": "agent.lifecycle",
+            "retry_budget": int(limit == "retry"),
+            "parameters": {
+                "role": "implementation",
+                "agent": "dsh",
+                "goal": {
+                    "objective": "交付周报",
+                    "expected_outputs": ["weekly.md"],
+                    "max_turns": 1 if limit == "node" else 3,
                 },
-            }
-        ],
-        [],
-        run_budget=budgets.get(limit),
-    )
-    options = ["--max-nodes", "1"] if limit == "retry" else []
-    completed = workflow_cli.call("run", "failed-goal", *options)
-    run_id = json.loads(completed.stdout)["run"]["run_id"]
+            },
+        }
+    ]
     if limit == "retry":
-        waiting = json.loads(workflow_cli.call("run-show", run_id).stdout)
-        assert waiting["run"]["state"] == "waiting"
-        assert waiting["executions"][0]["checkpoint"]["goal_budget"]["turn_count"] == 1
-        assert waiting["attempts"][0]["state"] == "failed"
-        assert workflow_cli.call("resume", "--run", run_id).returncode == 0
+        # 显式重放整次激活可能绕过限轮，定义入口须在调用前拒绝。
+        with pytest.raises(AssertionError, match="retry_budget"):
+            workflow_cli.apply("failed-goal", nodes, [])
+        assert not (workflow_cli.repository / "calls").exists()
+        return
+    workflow_cli.apply("failed-goal", nodes, [], run_budget=budgets.get(limit))
+    completed = workflow_cli.call("run", "failed-goal")
+    run_id = json.loads(completed.stdout)["run"]["run_id"]
     fresh = json.loads(workflow_cli.call("run-show", run_id).stdout)
     calls = (workflow_cli.repository / "calls").read_text(encoding="utf-8")
-    assert calls == ("xx" if limit == "retry" else "x")
+    assert calls == "x"
     assert len(fresh["attempts"]) == len(calls)
     execution = fresh["executions"][0]
     goal = execution["outputs"]["goal"]
@@ -863,21 +946,17 @@ def test_cli_failed_goal_turn_is_metered(workflow_cli: _WorkflowCli, limit: str)
     assert fresh["attempts"][0]["state"] == "failed"
     assert "17" in fresh["attempts"][0]["error_summary"]
     assert goal["usage"]["total_tokens"] == len(calls) * 100
-    if limit == "retry":
-        assert fresh["run"]["state"] == "succeeded"
-        assert fresh["attempts"][0] == waiting["attempts"][0]
-        assert goal["deadline"] == waiting["executions"][0]["outputs"]["goal"]["deadline"]
-    else:
-        assert fresh["run"]["state"] == "failed"
-        assert goal["first_stop_reason"] == ("tokens" if limit == "tokens" else "max_turns")
-        assert goal["gaps"]
+    assert fresh["run"]["state"] == "failed"
+    assert goal["first_stop_reason"] == ("tokens" if limit == "tokens" else "max_turns")
+    assert goal["gaps"]
 
 
 def test_cli_goal_second_turn_delivers_and_preserves_usage(workflow_cli: _WorkflowCli) -> None:
-    """真实 CLI 在首轮缺件后补做一次，新进程可读轮次、产物与用量高水位。"""
-    agent_script = workflow_cli.repository / "goal_fixture.py"
-    agent_script.write_text(
-        "import json, sys\n"
+    """真实 CLI 在首轮缺件后补做一次，新进程可读轮次、产物与逐轮用量。"""
+    _use_managed_dsh_fixture(
+        workflow_cli,
+        "dsh",
+        "import json\n"
         "from pathlib import Path\n"
         "counter = Path('goal-calls.txt')\n"
         "call_count = int(counter.read_text(encoding='utf-8')) + 1 if counter.exists() else 1\n"
@@ -887,9 +966,7 @@ def test_cli_goal_second_turn_delivers_and_preserves_usage(workflow_cli: _Workfl
         "print(json.dumps({'type': 'result', 'session_id': 'goal-session', "
         "'usage': {'input_tokens': 90 if call_count == 1 else 130, 'output_tokens': 10}}))\n"
         "print('首轮只有计划' if call_count == 1 else 'KC_RESULT: success')\n",
-        encoding="utf-8",
     )
-    _configure_goal_agent(workflow_cli, agent_script)
     workflow_cli.apply(
         "goal-two-turns",
         [
@@ -900,8 +977,9 @@ def test_cli_goal_second_turn_delivers_and_preserves_usage(workflow_cli: _Workfl
                 "capability": "agent.lifecycle",
                 "parameters": {
                     "role": "implementation",
-                    "agent": "fixture",
+                    "agent": "dsh",
                     "goal": {
+                        "strategy": "managed",
                         "objective": "写出带真实来源的周报",
                         "expected_outputs": ["weekly.md"],
                         "max_turns": 4,
@@ -923,7 +1001,7 @@ def test_cli_goal_second_turn_delivers_and_preserves_usage(workflow_cli: _Workfl
     assert len(persisted["attempts"]) == 2
     goal = persisted["executions"][0]["outputs"]["goal"]
     assert goal["turn_count"] == 2
-    assert goal["usage"]["total_tokens"] == 140
+    assert goal["usage"]["total_tokens"] == 240
     assert goal["deadline"].endswith("+00:00")
     assert goal["last_attempt_id"] == persisted["attempts"][-1]["attempt_id"]
     assert json.loads((workflow_cli.repository / "goal-calls.txt").read_text(encoding="utf-8")) == 2
@@ -934,14 +1012,15 @@ def test_cli_connected_goals_have_independent_local_token_budgets(
     workflow_cli: _WorkflowCli,
 ) -> None:
     """两个串联 Goal 各自获得本地 token 额度，前置用量只进入运行总量。"""
-    agent_script = workflow_cli.repository / "two_goal_fixture.py"
-    agent_script.write_text(
+    _use_managed_dsh_fixture(
+        workflow_cli,
+        "dsh",
         "import json, sys\n"
         "from pathlib import Path\n"
         "counter = Path('goal-calls.txt')\n"
         "call_count = int(counter.read_text(encoding='utf-8')) + 1 if counter.exists() else 1\n"
         "counter.write_text(str(call_count), encoding='utf-8')\n"
-        "prompt = sys.argv[-1]\n"
+        "prompt = sys.stdin.read() + str(sys.argv)\n"
         "if 'first.md' in prompt:\n"
         "    Path('first.md').write_text('first complete', encoding='utf-8')\n"
         "if 'second.md' in prompt:\n"
@@ -949,9 +1028,7 @@ def test_cli_connected_goals_have_independent_local_token_budgets(
         "print(json.dumps({'type': 'result', 'session_id': f'session-{call_count}', "
         "'usage': {'input_tokens': 90, 'output_tokens': 10}}))\n"
         "print('KC_RESULT: success')\n",
-        encoding="utf-8",
     )
-    _configure_goal_agent(workflow_cli, agent_script)
     goal_nodes = [
         {
             "id": node_id,
@@ -960,7 +1037,7 @@ def test_cli_connected_goals_have_independent_local_token_budgets(
             "capability": "agent.lifecycle",
             "parameters": {
                 "role": "implementation",
-                "agent": "fixture",
+                "agent": "dsh",
                 "goal": {
                     "objective": f"complete {node_id}.md",
                     "expected_outputs": [f"{node_id}.md"],
@@ -996,10 +1073,11 @@ def test_cli_goal_deadline_expiry_preserves_gap_without_new_attempt(
     workflow_cli: _WorkflowCli,
 ) -> None:
     """等待期间到期只记录结构化停止，不创建没有真实调用的空尝试。"""
-    import time
+    from datetime import datetime
 
-    agent_script = workflow_cli.repository / "goal_deadline_fixture.py"
-    agent_script.write_text(
+    _use_managed_dsh_fixture(
+        workflow_cli,
+        "dsh",
         "import json\n"
         "from pathlib import Path\n"
         "counter = Path('goal-calls.txt')\n"
@@ -1008,9 +1086,7 @@ def test_cli_goal_deadline_expiry_preserves_gap_without_new_attempt(
         "print(json.dumps({'type': 'result', 'session_id': 'deadline-session', "
         "'usage': {'input_tokens': 90, 'output_tokens': 10}}))\n"
         "print('仍然只有计划')\n",
-        encoding="utf-8",
     )
-    _configure_goal_agent(workflow_cli, agent_script)
     workflow_cli.apply(
         "goal-deadline",
         [
@@ -1019,11 +1095,12 @@ def test_cli_goal_deadline_expiry_preserves_gap_without_new_attempt(
                 "name": "撰写周报",
                 "kind": "agent",
                 "capability": "agent.lifecycle",
-                "budget_seconds": 1,
+                "budget_seconds": 5,
                 "parameters": {
                     "role": "implementation",
-                    "agent": "fixture",
+                    "agent": "dsh",
                     "goal": {
+                        "strategy": "managed",
                         "objective": "写出周报",
                         "expected_outputs": ["weekly.md"],
                         "max_turns": 4,
@@ -1041,7 +1118,9 @@ def test_cli_goal_deadline_expiry_preserves_gap_without_new_attempt(
     waiting = json.loads(workflow_cli.call("run-show", run_id).stdout)
     first_attempt_id = waiting["attempts"][0]["attempt_id"]
     assert waiting["executions"][0]["outputs"]["goal"]["last_attempt_id"] == first_attempt_id
-    time.sleep(1.1)
+    # 等持久化的实际截止时间，给首轮进程启动留出余量。
+    deadline = datetime.fromisoformat(waiting["executions"][0]["outputs"]["goal"]["deadline"])
+    time.sleep(max(0, deadline.timestamp() - time.time()) + 0.1)
 
     expired = workflow_cli.call("resume", "--run", run_id)
 
@@ -1074,3 +1153,66 @@ def test_cancel_human_output_uses_workflow_run_renderer(
     workflow._render_human_workflow_result("cancel", payload)
 
     assert rendered_payloads == [payload]
+
+
+def test_cli_agent_node_policy_isolation(workflow_cli: _WorkflowCli) -> None:
+    """两个相同角色的真实子进程按各自策略执行，续接不消耗节点重试次数。"""
+    script = workflow_cli.repository / "policy_agent.py"
+    script.write_text(
+        """import json, sys, time
+from pathlib import Path
+log = Path("starts.txt")
+resumed = "--resume" in sys.argv
+session = sys.argv[sys.argv.index("--resume")+1] if resumed else "new-" + str(time.time_ns())
+with log.open("a", encoding="utf-8") as stream:
+    stream.write(session + "\\n")
+print(json.dumps({"type":"thread.started","thread_id":session}), flush=True)
+if not resumed:
+    time.sleep(3)
+print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":"KC_RESULT: approved"}}))
+""",
+        encoding="utf-8",
+    )
+    with workflow_cli.config.open("a", encoding="utf-8") as config:
+        config.write(
+            "\n[agent_runner.runner]\ntimeout_resume_attempts = 0\n"
+            "[agent_runner.agents.probe]\n"
+            f"bin = {json.dumps(sys.executable)}\n"
+            'label = "agent/probe"\nsupports_resume = true\n'
+            'resume_args = ["--resume", "{session_id}"]\n'
+            "[agent_runner.agents.probe.profiles.deliberate]\n"
+            f"args = [{json.dumps(str(script))}]\n"
+            'prompt_delivery = "argv_tail"\noutput_protocol = "codex-json-lines"\nread_only = true\n'
+        )
+    nodes = [
+        {
+            "id": name,
+            "name": name,
+            "kind": "agent",
+            "capability": "agent.lifecycle",
+            "parameters": {"role": "verifier", "agent": "probe", "execution_policy": policy},
+        }
+        for name, policy in (
+            (
+                "first",
+                {
+                    "timeout_seconds": 10,
+                    "inactivity_timeout_seconds": 1,
+                    "timeout_resume_attempts": 1,
+                },
+            ),
+            ("second", {"timeout_seconds": 8, "inactivity_timeout_seconds": 0}),
+        )
+    ]
+    workflow_cli.apply(
+        "policy-probe", nodes, [{"source": "first", "on_result": "approved", "target": "second"}]
+    )
+    completed = workflow_cli.call("run", "policy-probe")
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    starts = (workflow_cli.repository / "starts.txt").read_text(encoding="utf-8").splitlines()
+    assert len(starts) == 3
+    assert starts[0] == starts[1] != starts[2]
+    assert [step["result"] for step in json.loads(completed.stdout)["executions"]] == [
+        "approved",
+        "approved",
+    ]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from typing import Literal
 
 from backend.core.shared.models import product_identity
 from backend.core.shared.models.agent_decision import (
@@ -492,6 +493,7 @@ class ValidationConfig:
     verifier_inactivity_timeout_seconds: int = 1200
     artifact_health_enabled: bool = True
     frontend_visual_evidence_required: bool = True
+    visual_review_mode: Literal["off", "report", "required"] = "off"
     frontend_paths: tuple[str, ...] = ("frontend-admin", "frontend-public")
 
 
@@ -527,6 +529,7 @@ class PrePrReviewConfig:
     repair_agent: str = "self"
     max_attempts: int = 2
     timeout_seconds: int = 1800
+    inactivity_timeout_seconds: int = 600
     # 报出 findings 后缺少提交请求或实际补丁时，同轮提醒修复者的次数。
     commit_request_reminder_attempts: int = 1
     # Overrides for the review rules appended after the review packet.
@@ -571,6 +574,7 @@ class PostPrSupervisorConfig:
     # 来源）/ 任意已注册 agent 名。
     repair_agent: str = "self"
     max_repair_attempts: int = 2
+    max_rebase_rounds: int = 2
     max_agent_crash_retries: int = 5
     crash_retry_initial_backoff_seconds: int = 30
     crash_retry_max_backoff_seconds: int = 600
@@ -594,6 +598,7 @@ class PullRequestContext:
         mergeable: GitHub 当前报告的可合并状态；未知时为 ``None``。
         checks_state: 汇总后的检查状态；尚无结果或无法确定时为 ``None``。
         checks_summary: 未通过检查的人读摘要。
+        check_evidence: 仅供监督节点参考的当前提交检查证据。
         number: PR 编号；上下文不完整时为 ``None``。
         body: PR 正文。
         is_draft: PR 是否仍处于 Draft 状态；未知时为 ``None``。
@@ -609,6 +614,7 @@ class PullRequestContext:
     number: int | None = None
     body: str = ""
     is_draft: bool | None = None
+    check_evidence: str | None = None
 
 
 @dataclass(frozen=True)
@@ -627,6 +633,7 @@ class ReviewEventMarker:
     issue_comments_count: int | None = None
     pr_comments_count: int | None = None
     blocked_paths: tuple[str, ...] = ()
+    pr_number: int | None = None
 
 
 @dataclass(frozen=True)
@@ -741,11 +748,12 @@ class RepositoryIdentity:
 class DaemonConfig:
     """Daemon 长驻轮询层的仓库级开关（``.kedacode.toml`` 的 ``[agent_runner.daemon]``）。
 
-    只承载**按仓库判定**才对账正确、且确实被消费的两个键；轮询间隔等仍由 CLI 边界
+    只承载按仓库生效的设置；轮询间隔等仍由 CLI 边界
     按全局设置与 ``--interval`` 旗标解析（daemon 一次服务多仓，间隔无法按仓取值），
     因此这里刻意不镜像那些键，避免配置视图里出现没人消费的真值来源。
 
     Attributes:
+        recovery_mode: 中断接续模式，默认仅自动复查本地证据。
         reconcile_stale_attempts: 崩溃对账主开关；``None`` 表示仓库未声明，沿用调用方
             传入的全局默认。``False`` 时 Phase -1 整轮空转，僵尸保持 ``agent/running``
             不被触碰（即本特性落地前的现状）。
@@ -765,6 +773,7 @@ class DaemonConfig:
     disk_resume_watermark_bytes: int = 15 * 1024**3
     presence_enabled: bool = False
     lease_ttl_seconds: int = 1200
+    recovery_mode: str = "safe"
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,6 @@
+Issue #798 rv-1 · final-tree declaration marker roundtrip
+Command: uv run pytest --no-testmon tests/test_issue_dependency_update.py::test_replace_dependency_marker_preserves_repository_reference_and_condition tests/test_create_issue_from_prd.py::test_create_preserves_repository_marker_when_sequence_is_overridden -q
+Output:
+...                                                                      [100%]
+3 passed in 1.82s
+Result boundary: cross-repository URL and accepted condition survive declaration replacement and create sequence override. This does not prove stable registry identity, external authorization, merged/accepted evaluation, claim-once behavior, or Console projection.

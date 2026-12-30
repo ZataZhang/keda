@@ -50,6 +50,7 @@ from backend.core.shared.models.agent_spec import (
 from backend.core.use_cases.agent_runner_dependencies import (
     default_dependency_sequence,
     format_dependency_marker,
+    merge_dependency_references,
     parse_delivery_dependencies,
     parse_dependency_marker,
     validate_delivery_dependencies_not_dropped,
@@ -185,7 +186,11 @@ def _resolve_dependencies(
     if sequence != "stack" and explicit is not None and explicit.sequence == "stack":
         sequence = "stack"
     if not sequence:
-        sequence = default_dependency_sequence(deduped_issues)
+        sequence = (
+            "via-main"
+            if from_prd.references or (explicit and explicit.references)
+            else default_dependency_sequence(deduped_issues)
+        )
 
     # ``stack`` sequencing chains each downstream onto a *single* upstream
     # branch. Multiple upstreams would need a DAG, which the runner does not
@@ -605,6 +610,9 @@ def create_issue_from_prd(
     # 2. 读取 PRD 并防止意外重复创建 Issue。
     # ------------------------------------------------------------------
     prd_text = absolute_prd_path.read_text(encoding="utf-8")
+    from backend.core.use_cases.upstream_delivery import protect_publication
+
+    protect_publication(github_client, (prd_text, request.title_override or ""))
     original_draft = prd_text
     snapshot = None
     receipt = None
@@ -625,7 +633,7 @@ def create_issue_from_prd(
             else find_submission(github_client, relative_prd_path, previous)
         )
         if existing is not None:
-            if request.depends_on or request.dependency_sequence:
+            if request.depends_on or request.depends_on_delivery or request.dependency_sequence:
                 raise ValueError("Use kc issue dependencies set to update an existing Issue.")
             recovered = recover_issue_prd_publication(
                 request=IssuePrdPublicationRequest(
@@ -663,12 +671,30 @@ def create_issue_from_prd(
     # ------------------------------------------------------------------
     # 4. 构建标签。
     # ------------------------------------------------------------------
+    if request.publish_to_issue_branch:
+        protect_publication(
+            github_client, (prd_text,), [request.repo_path / name for name in companions.paths]
+        )
     effective_labels_config = request.labels_config or LabelConfig()
     labels = build_issue_labels(request, effective_labels_config)
 
     # ------------------------------------------------------------------
     # 4.5 解析并物化依赖声明。
     # ------------------------------------------------------------------
+    explicit_dependencies = parse_dependency_marker(prd_text)
+    structured_dependencies = parse_delivery_dependencies(prd_text)
+    if structured_dependencies.has_unsupported_references or (
+        explicit_dependencies and explicit_dependencies.has_unsupported_references
+    ):
+        raise ValueError("Invalid dependency reference in PRD marker.")
+    from backend.core.use_cases.upstream_delivery import cli_references, validate_sources
+
+    requested = cli_references(request.depends_on_delivery)
+    references = merge_dependency_references(
+        requested,
+        structured_dependencies.references,
+        explicit_dependencies.references if explicit_dependencies else (),
+    )
     if request.dependency_sequence is not None:
         from backend.core.use_cases.delivery_dependency_edit import replace_delivery_fields
 
@@ -689,7 +715,18 @@ def create_issue_from_prd(
         current_prd_path=absolute_prd_path,
         depends_on=request.depends_on,
     )
-    if request.dependency_sequence is not None or request.depends_on:
+    if (
+        requested
+        and not request.dependency_sequence
+        and not structured_dependencies.references
+        and not (explicit_dependencies and explicit_dependencies.sequence == "stack")
+        and parse_delivery_dependencies(prd_text, infer_sequence=False).sequence != "stack"
+    ):
+        sequence = "via-main"
+    if references and sequence == "stack":
+        raise ValueError("Cross-repository dependencies do not support stack.")
+    validate_sources(github_client, references)
+    if request.dependency_sequence is not None or request.depends_on or requested:
         from backend.core.shared.models.agent_runner import (
             DeliveryDependencyDeclaration,
             DependencyDeclaration,
@@ -699,12 +736,14 @@ def create_issue_from_prd(
             validate_dependency_selection,
         )
 
-        validate_dependency_selection(DependencyDeclaration(resolved_issues, sequence))
+        if resolved_issues or not references:
+            validate_dependency_selection(DependencyDeclaration(resolved_issues, sequence))
         gate_type = "hard"
         delivery = DeliveryDependencyDeclaration(
             depends_on_issues=resolved_issues,
             gate_type=gate_type,
             sequence=sequence,
+            references=references,
         )
         prd_text = replace_delivery_fields(prd_text, delivery)
         if snapshot is not None:
@@ -721,8 +760,9 @@ def create_issue_from_prd(
                 )
             snapshot = replace(snapshot, original_draft=original_draft, revised_draft=revised)
     dependency_marker = ""
-    if gate_type == "hard" and resolved_issues:
+    if references or (gate_type == "hard" and resolved_issues):
         dependency_marker = format_dependency_marker(
+            references=references,
             issue_numbers=resolved_issues,
             sequence=sequence,
         )
@@ -812,6 +852,7 @@ def create_issue_from_prd(
         body = generated.body
 
     # Ensure dependency marker survives AI-generated body as well.
+    protect_publication(github_client, (title, body))
     if dependency_marker and dependency_marker not in body:
         body = f"{body.rstrip()}\n\n{dependency_marker}\n"
 

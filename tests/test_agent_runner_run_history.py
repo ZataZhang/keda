@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -559,3 +559,43 @@ def test_queued_task_reconciles_latest_needs_reconciliation_workflow(
     reconciled_steps = workflows.list_executions(reconcile_root.run_id)
     workflows.retry_failed_steps(reconciled_steps)
     assert reconcile_workflow_checks([queued_task], history, set()) == [queued_task]
+
+
+def test_queued_handoff_clears_after_recovery(tmp_path: Path) -> None:
+    """恢复存储要求人工处理时覆盖 ready，解除阻塞后恢复正常排队。"""
+    from backend.core.shared.models.runner_recovery import (
+        RecoveryFailureCategory,
+        RecoveryFailureRecord,
+    )
+    from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStatus
+    from backend.core.use_cases.runtime_task_observation import reconcile_workflow_checks
+    from backend.infrastructure.persistence.runner_recovery_store import SqliteRunnerRecoveryStore
+
+    database = tmp_path / "console.db"
+    history = SqliteConsoleStore(database)
+    recovery = SqliteRunnerRecoveryStore(database)
+    queued = RuntimeTask(
+        repo_id="demo",
+        issue_number=667,
+        status=RuntimeTaskStatus.WAITING,
+        waiting_reason="queued",
+        labels=("agent/ready",),
+    )
+    failure = RecoveryFailureRecord(
+        run_key="repo:demo:issue:667",
+        repository_id="demo",
+        issue_number=667,
+        occurred_at=datetime.now(UTC),
+        retry_after=None,
+        max_attempts=6,
+        budget_seconds=1800,
+        category=RecoveryFailureCategory.FATAL_STATE,
+        error_summary="disk I/O error",
+    )
+    recovery.record_failure(failure)
+    (blocked,) = reconcile_workflow_checks([queued], history, set())
+    assert blocked.status is RuntimeTaskStatus.BLOCKED
+    assert blocked.waiting_reason == "needs_reconciliation"
+    assert blocked.labels == queued.labels
+    recovery.finish_run(failure.run_key)
+    assert reconcile_workflow_checks([queued], history, set()) == [queued]

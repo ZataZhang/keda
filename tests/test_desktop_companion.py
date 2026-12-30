@@ -502,6 +502,7 @@ def test_runtime_routes_are_registered_under_the_console_prefix() -> None:
         "/agent-runner/console/desktop-companion/window",
         "/agent-runner/console/desktop-companion/window/close",
         "/agent-runner/console/upgrade",
+        "/agent-runner/console/source-update",
     }
 
 
@@ -827,3 +828,92 @@ def test_runtime_evidence_file_serves_local_review_attachment(
     assert response.path == evidence_report
     assert response.headers["content-type"].startswith("text/plain")
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize("origin", ["https://example.org", "http://localhost:9999", "null"])
+def test_source_update_requires_same_origin(origin: str) -> None:
+    """外部网页及其他端口不能触发构建或重启。"""
+    request = _http_request(("127.0.0.1", 8313), [("Origin", origin)])
+    with pytest.raises(HTTPException) as rejection:
+        runtime_routes.update_console_source(request, "new", True)
+    assert rejection.value.status_code == 403
+
+
+@pytest.mark.parametrize("source", [None, {"startup_commit": "old", "checkout_commit": "other"}])
+def test_source_update_rejects_missing_or_changed_checkout(monkeypatch, source) -> None:
+    """发行版和已经变化的工作树都不执行更新。"""
+    monkeypatch.setattr(
+        runtime_routes.console_source_version, "read_console_source_version", lambda: source
+    )
+    request = _http_request(("127.0.0.1", 8313), [("Origin", CONSOLE_ORIGIN)])
+    with pytest.raises(HTTPException) as rejection:
+        runtime_routes.update_console_source(request, "new", True)
+    assert rejection.value.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("startup", "rebuild", "supported", "expected"),
+    [("new", True, True, "none"), ("old", False, True, "auto"), ("old", True, False, "manual")],
+)
+def test_source_update_only_restarts_stale_console(
+    monkeypatch, startup, rebuild, supported, expected
+) -> None:
+    """前端重建、当前实例重启和手动重启分别走对应路径。"""
+    calls = []
+    source = runtime_routes.console_source_version
+    restart = runtime_routes.console_restart
+    monkeypatch.setattr(
+        source,
+        "read_console_source_version",
+        lambda: {"startup_commit": startup, "checkout_commit": "new"},
+    )
+    monkeypatch.setattr(source, "rebuild_console_assets", calls.append)
+    monkeypatch.setattr(restart, "can_restart", lambda: supported)
+    monkeypatch.setattr(restart, "request_restart", lambda: calls.append("restart"))
+    request = _http_request(("127.0.0.1", 8313), [("Origin", CONSOLE_ORIGIN)])
+    assert runtime_routes.update_console_source(request, "new", rebuild) == {"restart": expected}
+    assert calls == (["new"] if rebuild else []) + (["restart"] if expected == "auto" else [])
+
+
+def test_source_update_failure_allows_retry(monkeypatch) -> None:
+    """构建失败保留当前服务并释放升级锁。"""
+    source = runtime_routes.console_source_version
+    monkeypatch.setattr(
+        source,
+        "read_console_source_version",
+        lambda: {"startup_commit": "old", "checkout_commit": "new"},
+    )
+
+    def fail_build(commit: str) -> None:
+        raise RuntimeError("构建失败")
+
+    monkeypatch.setattr(source, "rebuild_console_assets", fail_build)
+    request = _http_request(("127.0.0.1", 8313), [("Origin", CONSOLE_ORIGIN)])
+    for _ in range(2):
+        with pytest.raises(HTTPException) as rejection:
+            runtime_routes.update_console_source(request, "new", True)
+        assert rejection.value.status_code == 502
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_source_build_uses_editable_root_and_runner_result(
+    monkeypatch, tmp_path, exit_code
+) -> None:
+    """构建使用进程执行器的实际结果类型，且固定在可编辑安装根目录。"""
+    from backend.core.shared.models.agent_runner_execution import CommandResult
+
+    source = runtime_routes.console_source_version
+    monkeypatch.setattr(source, "_SOURCE_ROOT", tmp_path)
+    monkeypatch.setattr(source, "_read_checkout_commit", lambda root: "new")
+
+    def run_build(command, *, cwd, check, timeout):
+        assert command == ["just", "console-sync"]
+        assert cwd == tmp_path and not check and timeout > 0
+        return CommandResult(tuple(command), exit_code, "", "")
+
+    monkeypatch.setattr(source, "create_process_runner", lambda: SimpleNamespace(run=run_build))
+    if exit_code:
+        with pytest.raises(RuntimeError, match="构建失败"):
+            source.rebuild_console_assets("new")
+    else:
+        source.rebuild_console_assets("new")

@@ -24,8 +24,8 @@ from collections.abc import Iterable
 from typing import Annotated
 
 import typer
-import uvicorn
 
+from backend.api import console_restart
 from backend.api import static as static_assets
 from backend.api.cli_typer_app import console_app, error_console
 from backend.core.use_cases.agent_runner_factory import (
@@ -241,7 +241,7 @@ def launch_console(*, host: str, port: int, open_browser: bool) -> None:
         )
         browser_timer.daemon = True
         browser_timer.start()
-    uvicorn.run("backend.api.app:app", host=host, port=port)
+    console_restart.serve_console("backend.api.app:app", host=host, port=port)
 
 
 @console_app.callback(invoke_without_command=True)

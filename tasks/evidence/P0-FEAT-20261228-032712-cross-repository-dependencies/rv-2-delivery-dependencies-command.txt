@@ -1,0 +1,1 @@
+git rev-parse HEAD && git log --oneline --decorate -8 && git status --porcelain=v2 && sed -n '/## 8. Delivery Dependencies/,/## 9. Acceptance Checklist/p' tasks/pending/P0-FEAT-20261228-032712-cross-repository-dependencies.md

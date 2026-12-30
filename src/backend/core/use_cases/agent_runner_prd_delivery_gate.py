@@ -12,6 +12,10 @@ public ``PrdDeliveryError`` re-export keep working.
 
 from __future__ import annotations
 
+from collections import Counter
+
+from backend.core.shared.prd_contract_client import parse_prd_contract
+from backend.core.shared.prd_checklist import CHECKBOX_RE
 from backend.core.shared.models.agent_runner import (
     DeliveryGateError,
     DeliveryGateFailureKind,
@@ -30,6 +34,8 @@ class PrdDeliveryError(DeliveryGateError):
     每个 ``raise`` 处显式声明 ``kind``；不声明时按
     :attr:`DeliveryGateFailureKind.SUBSTANTIVE` 处理（整轮重跑）。
     """
+
+    recovery_focus = "prd_delivery"
 
 
 def _format_unchecked_items(
@@ -164,6 +170,18 @@ def _validate_prd_checklist(
                 "tracked follow-up instead of archiving an untracked validation debt."
             )
     _validate_acceptance_banner(checklist_result, prd_relative_path)
+
+
+def execution_responsibilities(content: str) -> Counter[str]:
+    """按原文和出现次数核对执行责任，不计人工项与原有后置项。"""
+    labels: Counter[str] = Counter()
+    for entry in parse_prd_contract(content)["checklist"]["items"]:
+        if entry.get("in_human_group") or entry["mark"] == "~":
+            continue
+        match = CHECKBOX_RE.match(entry["text"])
+        if match:
+            labels[match["label"].strip()] += 1
+    return labels
 
 
 def _validate_prd_change_log(

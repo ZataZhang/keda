@@ -994,3 +994,19 @@ def test_gate_error_omits_the_hint_when_human_group_is_absent(tmp_path: Path) ->
         ensure_prd_delivery_ready(issue, tmp_path, FakeProcessRunner())
 
     assert "Suspected checklist-structure problem" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("replacement", ["", "- [~] task", "### Human-Confirmed\n- [x] task"])
+@pytest.mark.parametrize("archived", [True, False])
+def test_claimed_responsibilities_cannot_be_transferred(tmp_path, replacement, archived):
+    """删除、后置及移交人工均不得降低基线中同名执行项的数量。"""
+    heading = f"# PRD\n{ACCEPTED_BANNER}\n## Acceptance Checklist\n"
+    original = heading + "- [ ] task\n" * 10
+    current = heading + "- [x] task\n" * 9 + replacement
+    path = tmp_path / (_ARCHIVE_RELATIVE_PATH if archived else _PENDING_RELATIVE_PATH)
+    path.parent.mkdir(parents=True)
+    path.write_text(current, encoding="utf-8")
+    with pytest.raises(PrdDeliveryError, match="缺失认领时的执行责任"):
+        ensure_prd_delivery_ready(
+            make_prd_issue(), tmp_path, FakeProcessRunner(), prd_baseline_content=original
+        )

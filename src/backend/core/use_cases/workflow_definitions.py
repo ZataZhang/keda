@@ -6,10 +6,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from backend.core.use_cases.workflow_agent_policy import node_execution_policy
 from backend.core.shared.interfaces.workflow import (
     IWorkflowDefinitionRepository,
     WorkflowRevisionConflict,
 )
+from backend.core.shared.models.workflow_goal import workflow_goal
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
     WorkflowDefinition,
@@ -24,6 +26,7 @@ from backend.core.use_cases.workflow_completion import (
     validate_completion_checks,
     validate_goal_completion_checks,
 )
+from backend.core.use_cases.workflow_loops import validate_workflow_loops
 
 
 class WorkflowDefinitionError(ValueError):
@@ -355,6 +358,13 @@ def validate_workflow_definition(
             raise WorkflowDefinitionError(
                 f"节点 {workflow_node.id} 有未知参数：{', '.join(unknown_parameters)}。"
             )
+        if "execution_policy" in workflow_node.parameters:
+            try:
+                node_execution_policy(workflow_node)
+            except ValueError as exc:
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 execution_policy 配置无效：{exc}"
+                ) from exc
         for parameter_name, parameter_schema in capability_spec.parameters.items():
             if not isinstance(parameter_schema, Mapping):
                 continue
@@ -373,6 +383,13 @@ def validate_workflow_definition(
                     f"节点 {workflow_node.id} 的参数 {parameter_name} 只接受："
                     f"{', '.join(str(value) for value in allowed_values)}。"
                 )
+        if workflow_node.capability == "agent.lifecycle":
+            try:
+                workflow_goal(workflow_node)
+            except ValueError as exc:
+                raise WorkflowDefinitionError(
+                    f"节点 {workflow_node.id} 的 Goal 配置无效：{exc}"
+                ) from exc
         if workflow_node.capability == "tool.command":
             argv = workflow_node.parameters.get("argv")
             if (
@@ -416,15 +433,18 @@ def validate_workflow_definition(
             baseline_binding = workflow_node.inputs.get("baseline_ref")
             if not (
                 isinstance(baseline_binding, Mapping)
-                and set(baseline_binding) == {"node", "output"}
-                and baseline_binding.get("output") == "baseline_ref"
+                and (
+                    (
+                        set(baseline_binding) == {"node", "output"}
+                        and baseline_binding.get("output") == "baseline_ref"
+                    )
+                    or baseline_binding == {"source": "previous"}
+                )
             ):
                 raise WorkflowDefinitionError(
                     f"节点 {workflow_node.id} 必须用 baseline_ref 输入显式引用上游基线。"
                 )
         if workflow_node.capability == "agent.lifecycle" and "goal" in workflow_node.parameters:
-            from backend.core.use_cases.workflow_budget import workflow_goal
-
             try:
                 validate_goal_completion_checks(workflow_goal(workflow_node))
             except ValueError as exc:
@@ -472,13 +492,18 @@ def validate_workflow_definition(
         adjacency[workflow_edge.source].append(workflow_edge.target)
         incoming_node_ids.add(workflow_edge.target)
 
+    graph_index = _WorkflowGraphIndex(
+        connected_node_pairs=connected_node_pairs,
+        adjacency=adjacency,
+        entry_node_ids=set(nodes_by_id) - incoming_node_ids,
+    )
     for target_node in definition.nodes:
         _validate_input_references(
             node_id=target_node.id,
             node_inputs=target_node.inputs,
             nodes_by_id=nodes_by_id,
             capabilities=capabilities,
-            connected_node_pairs=connected_node_pairs,
+            graph_index=graph_index,
         )
 
     if not set(nodes_by_id) - incoming_node_ids:
@@ -487,6 +512,62 @@ def validate_workflow_definition(
     for node_id in sorted(cyclic_node_ids):
         if nodes_by_id[node_id].max_activations is None:
             raise WorkflowDefinitionError(f"循环节点 {node_id} 必须声明正数 max_activations。")
+    try:
+        from backend.core.use_cases.repair_decision import validate_repair_graph
+
+        validate_repair_graph(definition)
+        validate_workflow_loops(definition, nodes_by_id, capabilities)
+    except ValueError as exc:
+        raise WorkflowDefinitionError(str(exc)) from exc
+
+
+@dataclass(frozen=True)
+class _WorkflowGraphIndex:
+    """校验输入引用时复用的连线、邻接表和原入口。"""
+
+    connected_node_pairs: set[tuple[str, str]]
+    adjacency: Mapping[str, list[str]]
+    entry_node_ids: set[str]
+
+
+def _reachable_node_ids(
+    adjacency: Mapping[str, list[str]],
+    start_node_ids: set[str],
+    *,
+    skipped_node_id: str | None = None,
+) -> set[str]:
+    """从固定入口遍历可达节点；跳过指定来源时不把它当成新入口。"""
+    reachable_node_ids: set[str] = set()
+    pending_node_ids = [node_id for node_id in start_node_ids if node_id != skipped_node_id]
+    while pending_node_ids:
+        current_node_id = pending_node_ids.pop()
+        if current_node_id in reachable_node_ids or current_node_id == skipped_node_id:
+            continue
+        reachable_node_ids.add(current_node_id)
+        pending_node_ids.extend(adjacency.get(current_node_id, []))
+    return reachable_node_ids
+
+
+def _named_source_dominates_target(
+    *,
+    source_node_id: str,
+    target_node_id: str,
+    graph_index: _WorkflowGraphIndex,
+) -> bool:
+    """判断从来源以外的原入口是否再也到达不了目标。"""
+    reachable_from_entries = _reachable_node_ids(graph_index.adjacency, graph_index.entry_node_ids)
+    if (
+        source_node_id == target_node_id
+        or source_node_id not in reachable_from_entries
+        or target_node_id not in reachable_from_entries
+    ):
+        return False
+    reachable_without_source = _reachable_node_ids(
+        graph_index.adjacency,
+        graph_index.entry_node_ids,
+        skipped_node_id=source_node_id,
+    )
+    return target_node_id not in reachable_without_source
 
 
 def _validate_input_references(
@@ -495,7 +576,7 @@ def _validate_input_references(
     node_inputs: Mapping[str, object],
     nodes_by_id: Mapping[str, WorkflowNode],
     capabilities: Mapping[str, WorkflowCapability],
-    connected_node_pairs: set[tuple[str, str]],
+    graph_index: _WorkflowGraphIndex,
 ) -> None:
     """校验输入中的上游输出引用存在且由连接允许到达。"""
 
@@ -504,7 +585,9 @@ def _validate_input_references(
         if isinstance(value, Mapping):
             if value == {"source": "previous"}:
                 parents = sorted(
-                    source for source, target in connected_node_pairs if target == node_id
+                    source
+                    for source, target in graph_index.connected_node_pairs
+                    if target == node_id
                 )
                 if not parents or "." in binding_path or "[" in binding_path:
                     raise WorkflowDefinitionError(
@@ -550,10 +633,21 @@ def _validate_input_references(
                     f"节点 {node_id} 的输入 {binding_name} 引用了节点 {source_node_id} "
                     f"未声明的输出 {output_name}。"
                 )
-            if (source_node_id, node_id) not in connected_node_pairs:
+            if (source_node_id, node_id) in graph_index.connected_node_pairs:
+                continue
+            target_node = nodes_by_id[node_id]
+            if target_node.capability == "tool.completion_check" and binding_name == "baseline_ref":
                 raise WorkflowDefinitionError(
-                    f"节点 {node_id} 的输入 {binding_name} 引用了上游节点 {source_node_id}，"
-                    "但工作流没有连接该节点。"
+                    f"节点 {node_id} 的 baseline_ref 必须与生产者 {source_node_id} 直接相连。"
+                )
+            if not _named_source_dominates_target(
+                source_node_id=source_node_id,
+                target_node_id=node_id,
+                graph_index=graph_index,
+            ):
+                raise WorkflowDefinitionError(
+                    f"节点 {node_id} 的输入 {binding_name} 引用了 {source_node_id} 的 "
+                    f"{output_name}，但存在绕过该来源到达目标的路径。"
                 )
 
 
@@ -578,10 +672,10 @@ def _nodes_in_cycles(adjacency: Mapping[str, list[str]]) -> set[str]:
 __all__ = [
     "AddWorkflowNodeRequest",
     "ApplyWorkflowRequest",
+    "WorkflowDefinitionService",
     "ConnectWorkflowNodesRequest",
     "CreateWorkflowRequest",
     "UpdateWorkflowNodeRequest",
-    "WorkflowDefinitionService",
     "WorkflowDefinitionError",
     "WorkflowRevisionConflict",
     "validate_workflow_definition",

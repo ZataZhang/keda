@@ -295,3 +295,56 @@ def test_settings_reader_failure_does_not_kill_the_loop() -> None:
         scheduler.stop()
 
     assert scheduler.running is False
+
+
+def test_shared_polling_lock_fails_over_and_respects_reserve(tmp_path: Path) -> None:
+    """两个独立调度器共享同一文件锁，停止后接替，低额度期间不发轮询。"""
+    from functools import partial
+
+    from backend.engines.agent_runner.persistence.github_api_budget_json import JsonGitHubApiBudget
+
+    paused = threading.Event()
+    first, second = threading.Event(), threading.Event()
+
+    def scheduler(signal: threading.Event) -> MonitorSyncScheduler:
+        budget = JsonGitHubApiBudget(tmp_path / "budget.json")
+        return MonitorSyncScheduler(
+            coordinator=MonitorSyncCoordinator(scan_runner=_ScanRecorder()),
+            settings_reader=_enabled_settings,
+            repo_id_provider=lambda: [],
+            active_poll_runner=signal.set,
+            active_poll_interval_seconds=0.05,
+            polling_lock=partial(budget.polling_lock, "monitor"),
+            pause_remaining=lambda: 60 if paused.is_set() else 0,
+        )
+
+    owner, standby = scheduler(first), scheduler(second)
+    try:
+        owner.start()
+        assert first.wait(3)
+        standby.start()
+        assert not second.wait(0.25)
+        paused.set()
+        owner.stop()
+        standby.wake()
+        assert not second.wait(0.25)
+        paused.clear()
+        standby.wake()
+        assert second.wait(3)
+    finally:
+        owner.stop()
+        standby.stop()
+
+
+def test_monitor_lock_separates_databases_with_shared_budget(tmp_path: Path) -> None:
+    """另一数据库的预览进程不能阻止日常看板同步，同库别名仍互斥。"""
+    from backend.engines.agent_runner.persistence.github_api_budget_json import JsonGitHubApiBudget
+
+    budget = JsonGitHubApiBudget(tmp_path / "budget.json")
+    daily = monitor_sync._monitor_lock_role(str(tmp_path / "console.db"))
+    alias = monitor_sync._monitor_lock_role(str(tmp_path / "nested" / ".." / "console.db"))
+    preview = monitor_sync._monitor_lock_role(str(tmp_path / "preview" / "console.db"))
+    assert daily == alias
+    assert daily != preview
+    with budget.polling_lock(preview), budget.polling_lock(daily):
+        assert budget.pause_remaining_seconds() == 0

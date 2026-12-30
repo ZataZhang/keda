@@ -1,7 +1,11 @@
-import { get } from "./client";
+import { get, patch, post } from "./client";
 import type {
   WorkflowCapabilityEntry,
+  WorkflowControlRequestPayload,
+  WorkflowControlResponse,
   WorkflowDefinitionEntry,
+  WorkflowGoalCapabilityPreview,
+  WorkflowNodeDefinition,
   WorkflowRunDetail,
   WorkflowRunSummary,
 } from "./types";
@@ -71,5 +75,57 @@ export async function fetchWorkflowCapabilities(): Promise<WorkflowCapabilityEnt
 export async function fetchWorkflowRunDetail(runId: string): Promise<WorkflowRunDetail> {
   return get<WorkflowRunDetail>(
     `${BASE_PATH}/workflow-runs/${encodeURIComponent(runId)}`,
+  );
+}
+
+/** 按节点、策略和未保存的执行器草稿读取真实 Goal 能力。 */
+export async function fetchWorkflowGoalCapabilities({
+  repoId,
+  workflowId,
+  nodeId,
+  strategy,
+  agent,
+}: {
+  repoId: string;
+  workflowId: string;
+  nodeId: string;
+  strategy: "auto" | "native" | "managed";
+  agent?: string;
+}): Promise<WorkflowGoalCapabilityPreview> {
+  const searchParams = new URLSearchParams({ repo_id: repoId, strategy });
+  if (agent) searchParams.set("agent", agent);
+  return get<WorkflowGoalCapabilityPreview>(
+    `${BASE_PATH}/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}/goal-capabilities?${searchParams}`,
+  );
+}
+
+/** 以 expected_revision 保存完整节点，409 响应由调用方保留草稿处理。 */
+export async function updateWorkflowNode({
+  repoId,
+  workflowId,
+  nodeId,
+  expectedRevision,
+  node,
+}: {
+  repoId: string;
+  workflowId: string;
+  nodeId: string;
+  expectedRevision: string;
+  node: WorkflowNodeDefinition;
+}): Promise<WorkflowDefinitionEntry> {
+  return patch<WorkflowDefinitionEntry>(
+    `${BASE_PATH}/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}`,
+    { repo_id: repoId, expected_revision: expectedRevision, node },
+  );
+}
+
+/** 向精确运行、激活和尝试投递一次控制请求并读取真实回执。 */
+export async function controlWorkflowRun(
+  runId: string,
+  request: WorkflowControlRequestPayload,
+): Promise<WorkflowControlResponse> {
+  return post<WorkflowControlResponse>(
+    `${BASE_PATH}/workflow-runs/${encodeURIComponent(runId)}/control`,
+    request,
   );
 }

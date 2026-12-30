@@ -7,6 +7,14 @@ For implicit delivery, inspect the root `delivery` run and its `commit-stages`, 
 
 Use `kc workflow list --json` to inspect repository definitions and `kc run --issue <N> --workflow <id>` to start one for a single Issue.
 
+## Per-node execution policy
+
+Check `kc workflow capabilities --json` for `parameters.execution_policy`. Set only the fields to override, e.g. `{"timeout_seconds":1800,"inactivity_timeout_seconds":600,"timeout_resume_attempts":1}` inside that object. Each field inherits the stage setting and then the Runner default. Wall time is positive. Zero disables the corresponding idle timer or same-session timeout continuation. Absolute node and run deadlines still apply. Keep node retry_budget separate. Goal accepts a wall limit and owns its continuation. Planner, content generation and deliberation do not accept positive resume counts. Omit inherited values instead of sending null.
+
+## Goal drivers on one node
+
+For a writable custom `agent.lifecycle` node, opt in with `parameters.goal` containing `objective`, at least one of `expected_outputs` / `checks`, optional `strategy`, `max_turns` (default 4) and `token_budget` (default 90000). Keep `retry_budget` at 0. Omit the whole goal to retain single execution; a new run without `strategy` uses `auto`. `auto` selects one verified driver, preferring native only when it can enforce the turn limit before continuation; `native` and `managed` require that exact path and never silently fall back. A resume declaration alone is not verification. Current verified snapshots are Codex 0.179.0 managed (explicit native is rejected before invocation because it cannot enforce max_turns) and dsh 0.2.2-rc.5 managed; other versions and configurations need a new live check. Inspect `executions[].outputs.goal` with `kc workflow run-show <run-id> --json` for the requested/actual driver, selection reason, capabilities, turns, checks, session, usage and missing outputs. Require all hard evidence plus an idle driver. Reconcile identity or metering uncertainty before resuming.
+
 ## Inspect and edit
 
 ```bash
@@ -17,21 +25,33 @@ kc workflow validate <id> --repo <repository>
 kc workflow create <id> --from delivery --repo <repository> --json
 ```
 
-Before editing, read the current revision. `node add`, `node update`, `connect`, and `apply` require `--expected-revision`; reread after every successful write. Definitions are stored under `.kedacode/workflows/`. A conflict means another writer changed the definition; inspect the new revision and reapply the intended change.
+Before editing, read the current revision. `node add`, `node update`, `connect`, and `apply` require `--expected-revision`; reread after every successful write. `kc workflow node insert <id> --after <source>` or `--before <target>` splits exactly one existing edge and saves once. `--on <result>` disambiguates branches. Shortcuts are `--command`, `--prompt` (optional `--agent`), or `--type human-review`; `--spec` needs `--continue-on`. Omit `--expected-revision` to use the revision just read. Ambiguous edges exit 2 and list candidates; a stale revision exits 5. Insert does not run the node. Named inputs keep the original producer when every path to the consumer still goes through that producer. `previous` edges and `tool.completion_check` `baseline_ref` stay direct. Definitions are stored under `.kedacode/workflows/`. A conflict means another writer changed the definition; inspect the new revision and reapply the intended change.
+
+```bash
+kc workflow node insert <id> --after implement --id security-review --prompt "检查改动是否引入安全风险" --repo <repository> --json
+```
 
 Create a custom definition without copying a template with `kc workflow apply --create --file <definition.json>`. For updates, use `--expected-revision`; do not combine the two flags. `kc workflow show <id>` displays node and edge summaries in table output. `tool.command` runs an `argv` array without a shell, with a bounded timeout and repository-contained working/output paths. Extra environment variables are passed only when listed in `env_allowlist`. `{{inputs.path.to.value}}` placeholders read the node's resolved inputs.
 
 ## Completion evidence checks
 
-Use `tool.completion_check` when a graph must verify delivery evidence rather than trust a producer's exit code. Bind its required `baseline_ref` input to an upstream `tool.command` node's `baseline_ref` output and connect the producer to the check. The producer records HEAD and SHA-256 for every declared `expected_outputs` entry before running. Only `changed` / `changed_nonempty` requires that digest baseline; `exists` / `nonempty` does not. Paths are normalized, so `./report.md` and `report.md` share one baseline key. Checks cannot compare an undeclared file or substitute the current state for that baseline.
+Use `tool.completion_check` when a graph must verify delivery evidence rather than trust a producer's exit code. Bind its required `baseline_ref` input to an upstream `tool.command` or standalone `agent.lifecycle` node's `baseline_ref` output and connect the producer to the check. With `{"source":"previous"}`, the binding follows the triggering producer, which lets a later revision replace the original draft. The producer records HEAD and SHA-256 for every declared `expected_outputs` entry before running. Only `changed` / `changed_nonempty` requires that digest baseline; `exists` / `nonempty` does not. Paths are normalized, so `./report.md` and `report.md` share one baseline key. Checks cannot compare an undeclared file or substitute the current state for that baseline.
 
 `parameters.checks` accepts 1–32 uniquely named conditions: `file` (`path` plus `rule`: `exists`, `nonempty`, `changed`, or `changed_nonempty`), `git` (a new reachable commit), `issue` (exact `repository`, `number`, and `state`), and `command` (an approved `check_id`). File reads reject path escapes, symlinks, and non-regular files. Issue-only standalone runs create the bound read-only client but do not require a new commit. Named commands live in `.kedacode/completion-checks.json` and use fixed non-shell argv, repository-contained `cwd`, a 1–300 second timeout, optional `env_allowlist`, and mandatory `read_only: true`. They always run in a temporary copy without Git metadata (including worktree pointer files), `.kc-worktrees`, `.agent-runner`, dependency/build outputs, `.env*`, or symlinks; writes in that copy are discarded and never alter the upstream worktree. Only approve trusted commands. The copy does not sandbox absolute paths. Unapproved IDs remain rejected. A command that cannot start produces an itemized `unknown`, not a generic failure without completion output.
 
 Read `outputs.completion` with `kc workflow run-show <run-id> --repo <repository> --json`. It contains `verdict`, per-check evidence, `gaps`, and `baseline_ref`. `complete` maps to `success`; `incomplete` maps to `failed` and never self-schedules rework; `blocked` maps to `needs_human`; `unknown` persists the same output and stops at `needs_reconciliation` without successors. Priority is `unknown > blocked > incomplete > complete`. As with other workflow runs, `needs_reconciliation` may return CLI exit 0, so inspect the persisted state and completion verdict rather than treating that exit code as delivery success.
 
+## Bounded Loop groups
+
+Add an optional top-level `loops` array to annotate an existing bounded graph without changing legacy cycles. Each group declares `id`, `members`, `entry`, `check`, `rework_target`, and a positive `max_iterations`. The check must be `tool.completion_check`; only its `failed` result with `completion.verdict == "incomplete"` may take the single rework edge. Entry is iteration 1. Rework reserves the next iteration and passes `loop_id`, `iteration`, `source_execution_id`, and structured `gaps` to the target through `inputs.loop`.
+
+Only repeatable `agent.lifecycle` and read-only `tool.completion_check` capabilities may be members. Keep commands, publication, notification, external writes, waits, and final delivery outside the group. Every member needs a finite sufficient `max_activations`, computed on member-only edges after removing the check `failed` rework edge: count 1 when reachable from `entry` plus (`max_iterations` - 1) when reachable from `rework_target`, with a floor of 1 (this covers intermediate and shared nodes on rework or first-round paths, not just `rework_target`). Require the entry and rework target to reach the check through successful results, one failed rework edge, no overlap, no alternate cycle, and no bypass exit. Put final delivery only on the check's success edge.
+
+Activation, iteration, run-budget, or no-progress exhaustion stops further rework. Missing/conflicting verdicts, system failures, `blocked`, and `unknown` never use the rework edge. Read `checkpoint.workflow_loop` and `outputs.loop` with `kc workflow run-show <run-id> --repo <repository> --json`; `outputs.loop.exit_reason` distinguishes `rework`, `complete`, `max_iterations`, `no_progress`, `invalid_verdict`, `invalid_gaps`, `attempt_error`, `activation_limit`, `run_budget`, `needs_human`, and `unknown`. Resumed runs keep their frozen definition and committed iteration, and one source check creates at most one rework successor. See the repository's `docs/guides/configurable-workflows.md` for a complete `collect → draft → review → revise → review → deliver` JSON example.
+
 ## Goal budgets and safe recovery
 
-A standalone `agent.lifecycle` node without `parameters.goal` keeps its one-shot behavior. With `goal.strategy = "auto"`, every real Agent exit is checked against `expected_outputs` (each becomes `changed_nonempty`) plus explicit `checks`. The first incomplete turn may be followed by another turn in the same activation; two identical evidence gaps stop by default. Response wording and self-declared success do not reset progress. Normal early stops do not consume `retry_budget`. A nonzero Agent exit still consumes a turn and any verified usage. A retry requires an incomplete result, remaining retry allowance and remaining Goal and run budgets.
+A standalone `agent.lifecycle` node without `parameters.goal` keeps its one-shot behavior. With any Goal strategy, real Agent exits are checked against `expected_outputs` (each becomes `changed_nonempty`) plus explicit `checks`. Managed continuation sends only gaps and remaining budget to the same idle session; a native completion with missing files gets at most one correction in the original thread. The first incomplete turn may be followed by another attempt in the same activation, with no downstream duplication; two identical evidence gaps stop by default. Response wording and self-declared success do not reset progress. Normal early stops do not consume `retry_budget`.
 
 Declare 1–32 checks in total, including generated output checks. Keep explicit IDs distinct from generated IDs such as `expected-output-1`. If post-processing raises after the Agent returns, the turn and any verified usage are recorded. The run enters `needs_reconciliation` with an `unknown` verdict. Check the session and workspace before deciding how to proceed.
 
@@ -72,3 +92,18 @@ After `publish`, the built-in `delivery` template wires `wait_for_ci` → `super
 In `builtin-v8`, a supervisor waiting on already successful checks goes back to `wait_for_ci`. On the next unchanged successful observation, `unchanged_success` leads to `recheck`, a second instance of `runner.post_pr_supervisor` with its own `parameters.instructions`. Another `wait_for_checks` routes to `human_input` (`runner.request_human_input`). Either review can send a repair to the shared `repair_pr` node. Its `{"source":"previous"}` bindings use the triggering node's same-named outputs. Frozen runs keep their original graph.
 
 Auto-repair of a failed PR is therefore a property of the workflow topology: it happens exactly when the workflow connects the `repair_pr` node. There is no global or per-PRD auto-repair switch — remove or add that node/edge in the definition to change the behavior.
+
+### Agent 会话控制
+
+先用 `kc workflow run-show RUN_ID --json` 核对执行、尝试和控制回执。只对目标尝试发送
+`kc workflow control RUN_ID --action pause --execution EXECUTION_ID --attempt ATTEMPT_ID --expected-state-version VERSION --request-id REQUEST_ID`。
+支持的动作包括 steer、pause、resume、interrupt、cancel 和 fork。用 `--message` 传递指导内容。
+相同请求重试沿用原请求 ID。遇到冲突或结果未知时先回读状态，禁止把请求自动转发到新一轮。
+
+## Agent repair decisions
+
+Opt in on an `agent.lifecycle` review via `parameters.repair_decision`, e.g. `{"actions":["pass","retry","repair_self","delegate","blocked"],"delegates":["peer"]}`. Use a successful implementation as the origin. Route each enabled write result to one dedicated implementation node and its success back to review. Set finite `max_activations` on both, reserving a final review. Use regular edges without `loops`. Omit both the delegate edge and list when delegation is disabled.
+
+Use enforced read-only generate for review. Return only `KC_RESULT: approved` for pass or `KC_RESULT: failed` followed on the next line by one JSON object such as `{"action":"delegate","target":"peer","reason":"Add the missing exit instructions"}`. Only delegate accepts a target. Stay within 4096 characters. Pick from the current menu. Retry returns to the original builder. Self-repair starts a fresh writable session with the reviewer preset. Delegation requires a listed preset with write permission. For blocked, include progress, the open question and required input.
+
+Read `kc workflow run-show "$RUN_ID" --repo . --json`. Check `run.state`, frozen edges, `executions[].outputs` (repair_choice, repair_status, repair_remaining), the successor's inputs.repair_source and `attempts[].effective_agent_config`. Match actual calls and the fresh review before claiming success. Never repeat an uncertain write based on exit status. Existing runs retain their frozen policy. Built-in commit-stages v6 uses the original PRD proof or UNKNOWN with gap, next and optional action fields. Its implement retry is separate from verifier repair. v5 has no new routing authority.

@@ -115,6 +115,48 @@ def test_absolute_import_transitive_closure_hits_indirect_callers_not_unrelated(
     assert "间接" in indirect_reason
 
 
+def test_type_checking_imports_keep_runtime_paths_and_fallback(ast_repo: Path) -> None:
+    """纯类型导入不传递，else、延迟导入和无法确认绑定的路径仍保留。"""
+    _write_files(
+        ast_repo,
+        {
+            "src/pkgcore/type_edge.py": (
+                "from typing import TYPE_CHECKING\n"
+                "import os\n"
+                "if TYPE_CHECKING:\n"
+                "    from pkgcore.base_unit import calc\n"
+                "    import pkgcore.only_type\n"
+                "else:\n"
+                "    import pkgcore.runtime\n"
+                "def lazy():\n"
+                "    import pkgcore.lazy\n"
+            ),
+            "src/pkgcore/only_type.py": "",
+            "src/pkgcore/runtime.py": "",
+            "src/pkgcore/lazy.py": "",
+            "tests/test_consumer.py": "import pkgcore.type_edge\n",
+        },
+    )
+    consumer = "tests/test_consumer.py"
+    for module in ("base_unit", "only_type", "runtime", "lazy"):
+        plan = tiers.classify_change_paths([f"src/pkgcore/{module}.py"], repo_root=ast_repo)
+        assert (consumer in plan.test_paths) == (module in {"runtime", "lazy"})
+        if module == "only_type":
+            assert plan.mode == tiers.MODE_FULL
+
+    for binding in (
+        "TYPE_CHECKING = True",
+        "from typing import TYPE_CHECKING\nTYPE_CHECKING = True",
+        "from typing import TYPE_CHECKING\nfrom other import flag as TYPE_CHECKING",
+        "from .typing import TYPE_CHECKING",
+        "from typing import TYPE_CHECKING\nfrom other import *",
+    ):
+        source = f"{binding}\nif TYPE_CHECKING:\n    import pkgcore.base_unit\n"
+        _write_files(ast_repo, {"src/pkgcore/type_edge.py": source})
+        plan = tiers.classify_change_paths(["src/pkgcore/base_unit.py"], repo_root=ast_repo)
+        assert consumer in plan.test_paths, binding
+
+
 def test_relative_imports_resolve_package_levels_and_init(ast_repo: Path) -> None:
     """level=1 相对导入与包 __init__ 导入都能沿反向图找到上层测试。"""
     selection = tiers.classify_change_paths(["src/pkgcore/sub_pkg/helper.py"], repo_root=ast_repo)
@@ -671,6 +713,8 @@ def test_ci_plan_cli_writes_mode_and_step_summary(
     monkeypatch.setenv("CI_EVENT_NAME", "schedule")
     selection = tiers.build_ci_plan(ast_repo)
     assert selection.mode == tiers.MODE_FULL
+    assert "计划内全量" in tiers.selection_to_markdown(selection)
+    assert "未知影响" not in tiers.selection_to_markdown(selection)
 
     monkeypatch.setenv("CI_EVENT_NAME", "workflow_dispatch")
     monkeypatch.setenv("CI_RUN_FULL_SUITE", "true")
@@ -678,4 +722,50 @@ def test_ci_plan_cli_writes_mode_and_step_summary(
 
     monkeypatch.setenv("CI_RUN_FULL_SUITE", "false")
     monkeypatch.setenv(tiers.BASE_REF_ENV_VAR, "missing-ref")
-    assert tiers.build_ci_plan(ast_repo).mode == tiers.MODE_FULL
+    fallback = tiers.build_ci_plan(ast_repo)
+    assert fallback.mode == tiers.MODE_FULL
+    assert "missing-ref" in tiers.selection_to_markdown(fallback)
+    assert "未知影响" in tiers.selection_to_markdown(fallback)
+
+
+def test_dynamic_mapping_preserves_ast_and_unknown_fallback(ast_repo: Path) -> None:
+    """专项只补充既有依赖，删除、陌生文件和全局改动不能借此缩小范围。"""
+    origin = "src/pkgcore/base_unit.py"
+    resource = "src/forms/schema.json"
+    extra = "tests/other/test_outside.py"
+    mapping = "tests/ci-test-map.json"
+    _write_files(
+        ast_repo,
+        {
+            resource: "{}",
+            mapping: json.dumps([{"paths": [origin, resource], "tests": [extra]}]),
+        },
+    )
+    plan = tiers.classify_change_paths([origin], repo_root=ast_repo)
+    assert plan.mode == "incremental"
+    assert {extra, "tests/flow/test_mid_caller.py"} <= set(plan.test_paths)
+    assert tiers.classify_change_paths([resource], repo_root=ast_repo).test_paths == (extra,)
+    for unknown in ("uv.lock", mapping, "src/forms/new.json"):
+        assert tiers.classify_change_paths([resource, unknown], repo_root=ast_repo).mode == "full"
+    (ast_repo / resource).unlink()
+    assert tiers.classify_change_paths([resource], repo_root=ast_repo).mode == "full"
+    (ast_repo / extra).unlink()
+    assert tiers.classify_change_paths([origin], repo_root=ast_repo).mode == "full"
+    (ast_repo / mapping).write_text("{", encoding="utf-8")
+    assert tiers.classify_change_paths([origin], repo_root=ast_repo).mode == "full"
+
+
+def test_evidence_and_ignore_require_existing_guards(tmp_path: Path) -> None:
+    """仅根忽略规则和标准证据文件走守卫，缺失守卫或其他 JSON 回退全量。"""
+    evidence = "tasks/evidence/issue-20/evidence.json"
+    guard = "tests/guards/shared/test_check_prd_evidence.py"
+    _write_files(tmp_path, {evidence: "{}", ".gitignore": "dist/"})
+    for path in (evidence, ".gitignore"):
+        assert tiers.classify_change_paths([path], repo_root=tmp_path).mode == "full"
+    _write_files(tmp_path, {guard: "def test_evidence(): pass"})
+    for path in (evidence, ".gitignore"):
+        assert tiers.classify_change_paths([path], repo_root=tmp_path).test_paths == (guard,)
+    assert (
+        tiers.classify_change_paths(["tasks/evidence/x/config.json"], repo_root=tmp_path).mode
+        == "full"
+    )

@@ -122,6 +122,8 @@ def _allowed_git(repo: Path, argv: list[str]) -> bool:
     if len(argv) < 2 or argv[0] != "git":
         return False
     operation = argv[1]
+    if operation == "--no-replace-objects":
+        return argv[2:4] == ["merge-base", "--"]
     if operation in ("push", "fetch", "ls-remote"):
         flags = ["--push"] if operation == "push" else []
         targets = git(repo, "remote", "get-url", *flags, "--all", "origin").splitlines()

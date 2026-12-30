@@ -31,7 +31,7 @@ def reconcile_local_resumes(
     repository_paths: Mapping[str, Path] | None,
     context: RuntimeObservationContext,
 ) -> list[RuntimeTask]:
-    """用仍持有工作树锁的恢复主图补齐旧版续跑缺失的会话，只修正看板读数。
+    """用本机活动交付节点或持有工作树锁的恢复主图补齐缺失的会话，只修正看板读数。
 
     Args:
         tasks: 已核对终态与远端认领的任务。
@@ -71,7 +71,7 @@ def reconcile_local_resumes(
         index = candidates[key]
         task = tasks[index]
         repo_path = repository_paths.get(task.repo_id)
-        run_id, created_at, url, owner_pid = claims[key]
+        run_id, created_at, url, owner_pid, workflow_id = claims[key]
         identity = _issue_identity(url) if isinstance(url, str) else None
         start = parse_runtime_timestamp(created_at)
         finished = parse_runtime_timestamp(task.finished_at)
@@ -87,20 +87,28 @@ def reconcile_local_resumes(
             or owner_pid <= 0
         ):
             continue
-        paths = local_issue_worktree_paths(repo_path, task.issue_number)
-        if len(paths) != 1:
-            continue
         try:
-            if read_claim_owner_pid(
-                worktree_claim_lock_path(paths[0])
-            ) != owner_pid or not is_process_alive(owner_pid):
+            if not is_process_alive(owner_pid):
                 continue
+            if workflow_id == "delivery":
+                # 手动交付在认领节点即持有工作流执行权，此时可能还没有工作树。
+                if task.status is not RuntimeTaskStatus.WAITING or task.sync_error:
+                    continue
+                reason = "本机交付工作流正在执行，已核对活动节点和认领进程"
+            else:
+                paths = local_issue_worktree_paths(repo_path, task.issue_number)
+                if (
+                    len(paths) != 1
+                    or read_claim_owner_pid(worktree_claim_lock_path(paths[0])) != owner_pid
+                ):
+                    continue
+                reason = "本机正在续跑，已核对工作流认领和工作树锁"
         except (OSError, ValueError, IndexError, OverflowError):
             continue
         reconciled[index] = replace(
             task,
             status=RuntimeTaskStatus.RUNNING,
-            status_reason="本机正在续跑，已核对工作流认领和工作树锁",
+            status_reason=reason,
             invocation_run_id=f"workflow:{run_id}",
             started_at=created_at,
             finished_at=None,

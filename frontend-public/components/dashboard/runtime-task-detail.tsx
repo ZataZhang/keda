@@ -34,6 +34,7 @@ import { RuntimeTaskPhaseDescription, RuntimeTaskPhase } from "./runtime-task-ph
 import { ANOMALY_DESCRIPTIONS } from "@/components/agent-runner/label-variant";
 import { RuntimeTaskExecutor, RuntimeTaskLocalRunSuperseded } from "./runtime-task-executor";
 import { RuntimeTaskDependencies } from "./runtime-task-dependencies";
+import { RecoveryPreview } from "./runtime-recovery-preview";
 import { RuntimeTaskRun } from "./runtime-task-run";
 import {
   RuntimeTaskBlockingReason,
@@ -420,16 +421,25 @@ export function RuntimeTaskDetail({
         <CardContent className="flex flex-col gap-2 text-xs text-slate-600 dark:text-slate-300">
           <p data-testid="runtime-task-status-reason">状态来源：{task.status_reason ?? "未提供"}</p>
           <RuntimeTaskBlockingReason task={task} />
+          {task.implementation_head && (
+            <p className="break-all">历史实现提交：{task.implementation_head} · 当前 PR：{task.head_sha || "尚未核实"}</p>
+          )}
+          {task.status !== "closed" && task.status !== "completed" && (
+            <RecoveryPreview
+              key={JSON.stringify([task.repo_id, task.issue_number, task.status, task.head_sha, task.invocation_run_id, task.recovery_summary, held, task.sync_error])}
+              task={task}
+            />
+          )}
           <RuntimeTaskPhaseDescription task={task} />
           <RuntimeTaskObservation task={task} showLastOutcome={false} />
           <RuntimeTaskMemorySnapshot task={task} />
           <RuntimeTaskDependencies task={task} />
           {onRecover && !task.sync_error &&
-            !held && (task.status === "running" || task.status === "failed" || task.waiting_reason === "claim_sync") ? (
+            !held && (task.status === "running" || task.status === "failed" || task.waiting_reason === "claim_sync" || task.waiting_reason === "interrupted") ? (
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="outline" disabled={retryPending} onClick={onRecover}
                   data-testid="runtime-task-recover">
-                  {retryPending ? "处理中…" : "恢复任务"}
+                  {retryPending ? "处理中…" : task.waiting_reason === "interrupted" ? "恢复执行" : "恢复任务"}
                 </Button>
                 <span className="text-muted-foreground">先核对执行权，已有执行者时不会重复启动。</span>
               </div>

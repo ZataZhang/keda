@@ -152,8 +152,9 @@ def test_foreign_repository_history_never_attaches_to_same_number(
     evidence_lookups = []
     summary = _summary(
         identity_store,
-        evidence_media=lambda task: evidence_lookups.append(task.task_key)
-        or EvidenceMedia(page_ref="foreign-review.md"),
+        evidence_media=lambda task: (
+            evidence_lookups.append(task.task_key) or EvidenceMedia(page_ref="foreign-review.md")
+        ),
     )
     assert len(summary.tasks) == 1
     task = summary.tasks[0]
@@ -291,6 +292,8 @@ def test_unfinished_identity_is_checked_without_completed_run_rows(
     "case",
     [
         "owned",
+        "manual_delivery",
+        "idle_delivery",
         "released",
         "missing_lock",
         "other_pid",
@@ -314,12 +317,13 @@ def test_local_resume_requires_matching_live_workflow_and_worktree(
     from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
 
     workflows = SqliteWorkflowRunStore(tmp_path / "identity.db")
-    graph = load_delivery_steps("blocked")
+    manual = case in {"manual_delivery", "idle_delivery"}
+    graph = load_delivery_steps("delivery" if manual else "blocked")
     root = WorkflowRun(
         run_id="resume",
         repository_id="freshai",
         issue_number=141,
-        workflow_id="blocked",
+        workflow_id=graph.id,
         revision=graph.revision,
         definition_digest="resume",
         frozen_definition=graph,
@@ -328,12 +332,30 @@ def test_local_resume_requires_matching_live_workflow_and_worktree(
             "issue_number": 141,
             "url": FOREIGN_ISSUE_URL if case == "foreign" else CURRENT_ISSUE_URL,
         },
-        explicit_invocation_overrides={"workflow_selection_source": "builtin_default"},
+        explicit_invocation_overrides={
+            "workflow_selection_source": "manual" if manual else "builtin_default"
+        },
         current_commit="base",
         created_at=NEW_START,
         updated_at=NEW_START,
     )
-    workflows.create_run(root, [])
+    from backend.core.shared.models.workflow import WorkflowNodeExecution, WorkflowNodeState
+
+    steps = []
+    if case == "manual_delivery":
+        steps.append(
+            WorkflowNodeExecution(
+                execution_id="active",
+                run_id=root.run_id,
+                node_id="claim",
+                activation_index=1,
+                state=WorkflowNodeState.RUNNING,
+                input_fingerprint="claim",
+                created_at=NEW_START,
+                updated_at=NEW_START,
+            )
+        )
+    workflows.create_run(root, steps)
     assert workflows.claim_run(root.run_id)
     if case == "released":
         workflows.release_run(root.run_id)
@@ -352,7 +374,7 @@ def test_local_resume_requires_matching_live_workflow_and_worktree(
         monkeypatch.setattr(runtime_local_resume, "is_process_alive", lambda pid: False)
     lock = worktree_claim_lock_path(tmp_path / ".kc-worktrees" / "issue-141")
     lock.parent.mkdir(parents=True)
-    if case != "missing_lock":
+    if case != "missing_lock" and not manual:
         lock.write_text(str(os.getpid() + int(case == "other_pid")), encoding="utf-8")
     identity_store.append_run(
         RunRecord(
@@ -373,7 +395,7 @@ def test_local_resume_requires_matching_live_workflow_and_worktree(
     paths = {"freshai": tmp_path}
     before = _summary(identity_store).tasks[0]
     task = _summary(identity_store, repository_paths=paths).tasks[0]
-    if case != "owned":
+    if case not in {"owned", "manual_delivery"}:
         assert task == before
         return
     assert before.status is RuntimeTaskStatus.WAITING

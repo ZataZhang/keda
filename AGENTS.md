@@ -33,6 +33,7 @@ KedaCode 以 `kc` CLI 为核心，目标是降低每次合格交付的成本，�
 | `docs/ai-standards/naming.md` | 新增 Python 变量、函数、类、模块；命名风格不确定时 | `tests/playwright-e2e/` 内的 TypeScript 改动 |
 | `docs/ai-standards/comments-docstrings.md` | 新增/修改公共 Python API；写模块/类/函数 docstring；做文件 I/O 涉及编码问题 | 仅改私有实现细节且不涉及公共 docstring 时 |
 | `docs/ai-standards/documentation.md` | 改动公共函数签名、配置项、业务流程；新增长期文档页；更新 `mkdocs.yml` 导航 | 纯内部重构且无对外行为或文档变化 |
+| [实验记录](docs/experiments/index.md) | 用对照、历史回放或试点决定是否保留、调整或淘汰机制时，先读记录方法，收尾及清理工作树前保存脱敏结果并更新索引，含失败和无定论的实验 | 常规测试、单次调试或查看既有结果 |
 | `docs/ai-standards/frontend-design.md` | 新增/改动 `frontend-public/`、`frontend-admin/` 的界面：调整颜色、圆角、字号、间距、暗色模式、外链与复制类交互 | 只改后端、CLI、测试或纯文档排版时 |
 | `docs/ai-standards/testing.md` | **任何代码变更开始前**；制定验证策略、收集证据或声称完成前必须重新核对；写 PRD 的 Realistic Validation Plan；**遇到测试失败或打算修改 `tests/guards/` 守卫测试时** | 仅改注释、纯文档排版或无可执行行为变化的纯配置 |
 | `docs/ai-standards/tooling.md` | 选择运行命令；用户要求提交、推送或合并改动（按授权范围选择流程）；改 `justfile` / `pre-commit` / `mkdocs` / Docker 配置；处理 PRD 归档流程；清理本地分支或 worktree；处理 lint flag 或重复检测 hooks；**改动 `kc` CLI 表面（子命令 / 旗标 / 退出码 / 机器输出）或随包 `kedacode-operator` skill**；撰写提交信息 | 在已熟悉常用 `just` 命令、且本次不涉及 Git 交付、工具链、分支/worktree 清理或 CLI 表面时 |
@@ -52,7 +53,7 @@ KedaCode 以 `kc` CLI 为核心，目标是降低每次合格交付的成本，�
   不得用 `importlib` 规避架构检查）
 - Python 项目优先使用 `uv` 和 `just`
 - 修改 CLI、Console、桌面 App 或安装流程时，先核对[平台支持范围](docs/getting-started/installation.md#windows)和[桌面端指南](docs/guides/desktop-companion.md)，保留 macOS 和 Windows 已支持的行为。新增平台专用功能或开发脚本时，在对应文档中标明适用平台。
-- 需要本地验证的普通代码交付或提交场景，默认直接运行 `just test`，无需询问用户（本地核心档，目标 <30 秒）；无需为普通交付在本机运行 `just test all`。全量交给 CI：PR 上跑轻量档（改动无法映射到测试时自动跑全量），合入 main 后跑全量；只有用户明确要求或排查全量相关问题时，才本地运行 `just test all`。详见 `docs/ai-standards/testing.md`
+- 需要本地验证的普通代码交付或提交场景，默认直接运行 `just test`，无需询问用户（本地核心名单和改动的测试文件，目标 <30 秒）；无需为普通交付在本机运行 `just test all`。PR 与 main 常规推送跑完整 AST 增量，未知影响与按需 Nightly 跑全量；只有用户明确要求或排查全量相关问题时，才本地运行 `just test all`。详见 `docs/ai-standards/testing.md`
 - 新增 Alembic migration **必须**通过 `just new-migration <slug>`（或其底层 `scripts/shared/alembic/new_migration.sh`）生成；禁止手工创建、命名或伪造秒级时间戳。生成后再仅用补丁填写 `upgrade()` / `downgrade()`，并执行 `uv run alembic heads` 确认唯一 head。
 - 公共 Python API 使用 Google Style Docstrings；后端启用 Ruff `D100`–`D107`/`D419` 强制检查
 - 内部注释、docstring、JSDoc/TSDoc 统一使用中文（专有名词除外）

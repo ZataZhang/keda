@@ -1,0 +1,10 @@
+item_number=2
+item_name=合规文案与个人偏好不触发返工
+command=KEDACODE_CONFIG=<worktree evidence temp config> kc run --repo-id visual-fixture --issue 1
+status=failed
+exit_code=3
+output=not_found: Issue #1 could not be read; gh api repos/ZataZhang/keda/issues/1 returned HTTP 410 (deleted Issue).
+classification=REVIEW_INCIDENT / INCONCLUSIVE at the external Issue transport boundary; no visual product scenario ran.
+negative_control=Not executed. The required compliant-copy/preference case was not reached.
+expected_fail=The product oracle would fail if a preference caused repair; this run only hit HTTP 410, so it is not a product-red result.
+repair_green=Not applicable; no product behavior ran.

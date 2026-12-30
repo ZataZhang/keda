@@ -15,7 +15,14 @@ from backend.core.shared.interfaces.runner_console import (
 )
 from backend.core.shared.models.runtime_task import RuntimeTask, RuntimeTaskStatus
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLease, classify_remote_lease
-from backend.core.use_cases.agent_runner_lifecycle import derive_current_phase, is_terminal_event
+from backend.core.use_cases.agent_runner_lifecycle import (
+    parse_lifecycle_detail,
+    derive_current_phase,
+    is_terminal_event,
+)
+from backend.core.shared.models.runner_recovery import RecoveryFailureCategory
+from backend.core.shared.models.runner_recovery_policy import classify_recovery_failure
+from backend.core.use_cases.monitor_snapshots import MonitorSnapshotOverview
 from backend.core.use_cases.prd_invocation_detail import invocation_run_from_detail
 
 SOURCE_PRD_LIFECYCLE = "prd_lifecycle"
@@ -89,6 +96,64 @@ def parse_runtime_timestamp(value: str | None) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def resolve_issue_observation(
+    snapshot: MonitorSnapshotOverview, issue_number: int
+) -> tuple[str, str | None]:
+    """按单条观察时间判断整仓错误是否仍适用于当前任务。
+
+    Args:
+        snapshot: 合并了单条观察的仓库快照。
+        issue_number: 当前任务的 Issue 编号。
+
+    Returns:
+        最近观察时间与仍需展示的同步错误。同秒观察保留错误，避免误判顺序。
+    """
+    observed_at = snapshot.issue_observed_at.get(issue_number)
+    timestamp = observed_at.isoformat(timespec="seconds") if observed_at else snapshot.scanned_at
+    failure = snapshot.overview.get("sync_failure")
+    if not isinstance(failure, Mapping):
+        return timestamp, None
+    failed_at = parse_runtime_timestamp(str(failure.get("failed_at") or ""))
+    if observed_at and failed_at and observed_at.replace(microsecond=0) > failed_at:
+        return timestamp, None
+    return timestamp, str(failure.get("reason") or "")
+
+
+def _deferred_task(task: RuntimeTask, detail: dict, now: datetime) -> RuntimeTask:
+    """只解释本轮终态。旧监控快照可能漏掉最后几次续租，不能据此倒推时间。"""
+    category = detail.get("failure_category")
+    diagnostic = detail.get("error_summary")
+    if not isinstance(diagnostic, str) or not diagnostic:
+        diagnostic = task.last_error_summary or ""
+    if not category:
+        category = classify_recovery_failure(diagnostic_text=diagnostic).category
+    limited = category == RecoveryFailureCategory.RATE_LIMITED
+    reason = "GitHub API 限流" if limited else "GitHub API 暂不可用"
+    deadlines = {}
+    for key in ("resume_at", "lease_expires_at"):
+        raw = detail.get(key)
+        if not isinstance(raw, str):
+            continue
+        deadline = parse_runtime_timestamp(raw)
+        if deadline and deadline > now:
+            deadlines[key] = deadline
+    retry_at = max(deadlines.values(), default=None)
+    if retry_at and deadlines.get("lease_expires_at") == retry_at:
+        reason += "，等待认领租约到期"
+    elif retry_at and limited:
+        reason += "，等待额度恢复"
+    return replace(
+        task,
+        status=RuntimeTaskStatus.DEFERRED,
+        status_reason=reason,
+        retry_at=retry_at.isoformat() if retry_at else None,
+        sync_error=task.sync_error or diagnostic or reason,
+        last_observed_status=task.last_observed_status or RuntimeTaskStatus.RUNNING,
+        last_observed_at=task.last_observed_at or task.finished_at,
+        last_outcome="deferred",
+    )
+
+
 def reconcile_runtime_task(
     task: RuntimeTask,
     lifecycle_run: PrdLifecycleRunRecord | None,
@@ -110,6 +175,7 @@ def reconcile_runtime_task(
     if task.status not in {
         RuntimeTaskStatus.RUNNING,
         RuntimeTaskStatus.COMPLETED,
+        RuntimeTaskStatus.DEFERRED,
         RuntimeTaskStatus.FAILED,
         RuntimeTaskStatus.UNKNOWN,
     }:
@@ -152,24 +218,31 @@ def reconcile_runtime_task(
     ]
     terminal_events = [event for event in session_events if is_terminal_event(event.event_type)]
     session_terminal = max(terminal_events, key=lambda event: event.occurred_at, default=None)
-    if (
-        task.status in {RuntimeTaskStatus.RUNNING, RuntimeTaskStatus.UNKNOWN}
-        and session_terminal is not None
-        and session_terminal.event_type == "deferred"
-    ):
-        return replace(
-            task,
-            status=RuntimeTaskStatus.DEFERRED,
-            status_reason="GitHub API 暂不可用，任务已暂缓并等待自动重试。",
-            sync_error=(
-                task.sync_error
-                or task.last_error_summary
-                or "GitHub API 暂不可用，任务将在后续轮询重试。"
-            ),
-            last_observed_status=(task.last_observed_status or RuntimeTaskStatus.RUNNING),
-            last_observed_at=task.last_observed_at or task.finished_at,
-            last_outcome="deferred",
-        )
+    if task.status in {
+        RuntimeTaskStatus.DEFERRED,
+        RuntimeTaskStatus.RUNNING,
+        RuntimeTaskStatus.UNKNOWN,
+    }:
+        recorded_start = parse_runtime_timestamp(task.started_at)
+        if (
+            session_terminal is not None
+            and session_terminal.event_type == "deferred"
+            and (
+                not task.invocation_run_id
+                or invocation_run_from_detail(session_terminal.detail_json)
+                == task.invocation_run_id
+            )
+            and (
+                not recorded_start
+                or parse_runtime_timestamp(session_terminal.occurred_at)
+                >= recorded_start.replace(microsecond=0)
+            )
+        ):
+            return _deferred_task(
+                task, parse_lifecycle_detail(session_terminal.detail_json), context.reference_time
+            )
+        if task.status == RuntimeTaskStatus.DEFERRED:
+            return _deferred_task(task, {}, context.reference_time)
     if (
         lifecycle_run is not None
         and (task.repo_id, task.issue_number) in context.observed_issue_keys
@@ -242,24 +315,7 @@ def reconcile_runtime_task(
             )
     if task.status is RuntimeTaskStatus.RUNNING and task.finished_at:
         if task.last_outcome == "deferred":
-            return replace(
-                task,
-                status=RuntimeTaskStatus.DEFERRED,
-                status_reason="GitHub API 暂不可用，任务已暂缓并等待自动重试。",
-                sync_error=(
-                    task.sync_error
-                    or task.last_error_summary
-                    or "GitHub API 暂不可用，任务将在后续轮询重试。"
-                ),
-                last_observed_status=(task.last_observed_status or RuntimeTaskStatus.RUNNING),
-            )
-        if task.sync_error:
-            return replace(
-                task,
-                status=RuntimeTaskStatus.DEFERRED,
-                status_reason="GitHub 同步失败，远端状态无法核实；等待自动重试。",
-                last_observed_status=(task.last_observed_status or RuntimeTaskStatus.RUNNING),
-            )
+            return _deferred_task(task, {}, context.reference_time)
         if (
             "agent/supervising" in task.labels
             and task.last_outcome == "completed"
@@ -279,11 +335,16 @@ def reconcile_runtime_task(
                     status_reason="最近一轮 PR 监督正在等待 CI 检查结果",
                     waiting_reason="ci",
                 )
-            if latest_supervisor_action is None:
+            # 仓库扫描失败只代表快照过期，不能据此重试任务或认定旧修复仍在运行。
+            if latest_supervisor_action is None or task.sync_error:
                 return replace(
                     task,
                     status=RuntimeTaskStatus.WAITING,
-                    status_reason="PR 已创建，等待下一轮监督推进",
+                    status_reason=(
+                        "上次执行已完成，等待同步确认 PR 监督进度"
+                        if task.sync_error
+                        else "PR 已创建，等待下一轮监督推进"
+                    ),
                     waiting_reason="supervisor",
                 )
             # 实现运行结束后监督继续复用 Issue 生命周期，未必另写 started / claimed。
@@ -325,12 +386,6 @@ def reconcile_runtime_task(
             task,
             status=RuntimeTaskStatus.UNKNOWN,
             status_reason="监控标签仍标记运行，但最近运行已结束；当前执行状态待核实",
-        )
-    if task.status is RuntimeTaskStatus.UNKNOWN and task.sync_error:
-        return replace(
-            task,
-            status=RuntimeTaskStatus.DEFERRED,
-            status_reason="GitHub 同步失败，远端状态无法核实；等待自动重试。",
         )
     return task
 
@@ -423,7 +478,23 @@ def reconcile_workflow_checks(
             _logger.warning("读取待核对工作流失败：%s", exc)
             unavailable.add("workflow_runs")
             pending_reconciliations = {}
+        try:
+            handoffs = store.pending_recovery_handoffs()
+        except Exception as exc:  # noqa: BLE001 - 恢复账本读取失败时保留工作流证据。
+            _logger.warning("读取人工恢复记录失败：%s", exc)
+            unavailable.add("runner_recovery_runs")
+            handoffs = set()
         for index, issue_key in queued_candidates.items():
+            if issue_key in handoffs and issue_key not in pending_reconciliations:
+                message = "自动恢复已暂停，需人工核对本地恢复报告和未确认的外部操作。"
+                reconciled[index] = replace(
+                    tasks[index],
+                    status=RuntimeTaskStatus.BLOCKED,
+                    status_reason=message,
+                    blocking_reason=message,
+                    waiting_reason="needs_reconciliation",
+                )
+                continue
             if issue_key not in pending_reconciliations:
                 continue
             task = reconciled[index]
@@ -479,11 +550,15 @@ def reconcile_newer_claim(
         or claim_start > reference_time
     ):
         return task
-    has_valid_lease = (
+    lease_known = (
         lease_update is not None
         and lease_update <= reference_time
         and type(lease_ttl) is int
         and lease_ttl > 0
+    )
+    interrupted = lease_known and (reference_time - lease_update).total_seconds() >= 2 * lease_ttl
+    has_valid_lease = (
+        lease_known
         and classify_remote_lease(
             updated_at=lease_update,
             lease=ClaimLease(str(claim_holder.get("machine_id") or ""), lease_ttl, lease_update),
@@ -497,9 +572,11 @@ def reconcile_newer_claim(
         status_reason=(
             "旧运行结束后已有新的有效认领，正在执行新一轮任务"
             if has_valid_lease
+            else "认领租约已过期一个完整租期，恢复前将重新核对执行权和工作树"
+            if interrupted
             else "已观察到新一轮认领，但租约缺失或已过期，等待认领状态同步"
         ),
-        waiting_reason=None if has_valid_lease else "claim_sync",
+        waiting_reason=None if has_valid_lease else "interrupted" if interrupted else "claim_sync",
         started_at=claim_start.isoformat(timespec="seconds"),
         finished_at=None,
         duration_seconds=(

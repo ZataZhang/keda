@@ -183,3 +183,42 @@ def test_claim_transfer_stops_before_another_agent_or_check(tmp_path: Path) -> N
     assert outcome["counts"]["agents"] == outcome["counts"]["total"] == 1
     assert outcome["counts"]["diagnoses"] == outcome["counts"]["pushes"] == 0
     assert not outcome["delivered"] and not outcome["remote"]["changed"]
+
+
+@pytest.mark.parametrize("phase", ["verification", "commit"])
+def test_only_structured_environment_failure_blocks(phase):
+    def assess(text, code=1):
+        return assess_check_failure(
+            [CommandResult(_COMMAND, code, text, "")],
+            worktree_fingerprint="same",
+            history=CheckFailureHistory(),
+            position=(phase, 1),
+        ).directive
+
+    assert assess("E   ValueError: Example 启动配置认证未配置。\nAssertionError") is None
+    marker = 'KEDACODE_CHECK_RESULT={"version":1,"disposition":"human_action_required","failure_type":"environment_blocked","summary":"配置缺失"}'
+    assert assess(marker).block_type == "environment_blocked"
+    assert assess(marker, 0) is None
+    assert assess(marker.replace('"version":1', '"version":2')) is None
+
+
+def test_timing_budget_is_configurable():
+    history = CheckFailureHistory(stalled_after=2)
+    for attempt in (1, 2):
+        assessment = assess_check_failure(
+            [_failure(f"0.{attempt}0")],
+            worktree_fingerprint="same",
+            history=history,
+            position=("verification", attempt),
+        )
+        assert bool(assessment.directive) == (attempt == 2)
+
+
+def test_commit_repair_uses_exception_identity():
+    from backend.core.use_cases.agent_runner_commit import MissingCommitRequestError
+    from backend.core.use_cases.agent_runner_failure import is_recoverable_commit_request_error
+
+    assert is_recoverable_commit_request_error(MissingCommitRequestError("本地化提示"))
+    assert not is_recoverable_commit_request_error(
+        RuntimeError("Commit request must be valid JSON.")
+    )

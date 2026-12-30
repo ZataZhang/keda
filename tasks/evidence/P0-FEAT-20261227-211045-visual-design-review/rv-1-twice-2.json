@@ -1,0 +1,52 @@
+{
+  "baseline_sha": "291fef790ab26af0694871ae8fe214c53159c231",
+  "candidate_sha": "4f6d040565685856d7ba7b577be8604b92b7bffd",
+  "context_digest": "b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+  "cost": null,
+  "images_public": true,
+  "manifest_blob": "7d60a4be789c1cec7207ae1d0e24aea756e8abbf",
+  "mode": "required",
+  "model": "gpt-6.3-astra",
+  "read_receipts": [
+    {
+      "actual": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+      "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+    }
+  ],
+  "round_number": 2,
+  "schema_version": 1,
+  "states": [
+    {
+      "blockers": [
+        {
+          "basis": "design",
+          "dimension": "fidelity",
+          "evidence": "相同截图尺寸下，批准设计的订单操作卡片左上角约为（731，136），真实页面约为（63，279），查看明细按钮也由右侧移至左下方。",
+          "expected": "两张卡片左右并排，左侧为较宽的待复核卡片，右侧为较窄的订单操作卡片，两者顶部和底部对齐。",
+          "impact": "页面由双栏布局变为单栏布局，破坏了批准设计中订单信息与核心操作的相对位置关系，增加了纵向空间占用。",
+          "location": "交付记录标题下方的待复核卡片与订单操作卡片区域",
+          "observed": "两张卡片上下排列，均占满内容区宽度，订单操作卡片及查看明细按钮移至待复核卡片下方。",
+          "recheck": "在相同视口尺寸下重新截图，确认两张卡片左右并排且上下边缘对齐，查看明细按钮位于右侧订单操作卡片内。",
+          "repair": "恢复当前视口下的双栏布局，左侧卡片宽约644像素，右侧卡片宽约256像素，栏间距约24像素，两张卡片等高对齐。"
+        }
+      ],
+      "fidelity": "BLOCKER",
+      "key": {
+        "actual_digest": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+        "reference_digest": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
+        "revision": "4f6d040565685856d7ba7b577be8604b92b7bffd:291fef790ab26af0694871ae8fe214c53159c231:7d60a4be789c1cec7207ae1d0e24aea756e8abbf:required:b8ac2251dc3c03fd6cc403443744b1ad2e0a4a1e963e12784f407e166b39d3c5",
+        "state": "board/loaded"
+      },
+      "observation": "设计还原度存在明确违约。批准设计中，待复核卡片与订单操作卡片左右并排、顶部对齐，查看明细按钮位于右侧。真实页面中，两张卡片均占满内容区宽度，改为上下排列，查看明细按钮移至左下方。设计质量方面，真实页面的标题、卡片内容和核心按钮均清晰可见，间距合理，未见重叠、遮挡或裁切，因此判定为 PASS。",
+      "pair": "ac3e276bb706bfcb3fb57e5a30ae26208f571b2350fd14a9da6dba2207d4dcb4",
+      "quality": "PASS",
+      "receipt": {
+        "actual": "14fd999960c6bd1796421b9bcb9988debb70965ce7538b37b1bb5da642ec612f",
+        "reference": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690"
+      },
+      "round_number": 2,
+      "verdict": "BLOCKER"
+    }
+  ],
+  "verdict": "BLOCKER"
+}

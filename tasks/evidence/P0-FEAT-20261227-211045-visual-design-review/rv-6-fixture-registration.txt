@@ -1,0 +1,7 @@
+rv-6 isolated registry registration probe
+
+Command: KEDACODE_CONFIG=<temporary isolated config> kc registry list --json
+Exit code: 0. Output contained repo_id `visual-fixture`, display name `Issue 794 isolated registry smoke`, path `.`.
+The config lived in a temporary directory outside the worktree and was removed on process exit. The default registry was not modified.
+Follow-on targeted entry: `kc run --repo-id visual-fixture --issue 1` exited 3 after GitHub retrieval with HTTP 410 (Issue #1 deleted).
+This verifies local registry configuration only. It does not provide the isolated Issue/browser/agent execution chain.

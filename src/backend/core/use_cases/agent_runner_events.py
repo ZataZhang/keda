@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from hashlib import sha256
 
-from backend.core.shared.models.agent_runner import ReviewEventMarker
-
+from backend.core.shared.models.agent_runner import FailureType, ReviewEventMarker
+from backend.core.shared.security.visible_text import redact_sensitive_values
 
 _EVENT_MARKER_PATTERN = re.compile(
     r"<!--\s*kc:event\s+"
@@ -21,6 +22,7 @@ _EVENT_MARKER_PATTERN = re.compile(
     r"(?:\s+mergeable=(?P<mergeable>true|false))?"
     r"(?:\s+issue_comments_count=(?P<issue_comments_count>\d+))?"
     r"(?:\s+pr_comments_count=(?P<pr_comments_count>\d+))?"
+    r"(?:\s+pr_number=(?P<pr_number>\d+))?"
     r"(?:\s+blocked_paths=(?P<blocked_paths>[^\s>]+))?"
     r"\s*-->"
 )
@@ -143,6 +145,7 @@ def _parse_event_marker(comment_body: str) -> ReviewEventMarker | None:
         base_sha=match.group("base"),
         pr_branch=match.group("pr_branch"),
         action=match.group("action"),
+        pr_number=int(match.group("pr_number")) if match.group("pr_number") else None,
         checks_state=match.group("checks_state"),
         mergeable=mergeable,
         issue_comments_count=int(issue_comments_count_raw)
@@ -218,70 +221,133 @@ def _recovery_summary(report_body: str) -> str | None:
     return f"{step.group(1)} / {category} · {detail}"[:_FAILURE_SUMMARY_MAX_LENGTH]
 
 
+_RECONCILE_MARKER_PATTERN = re.compile(
+    r'<!--\s*kc:reconcile\s+hash="(?P<hash>[0-9a-f]{8,64})"\s+seq="(?P<seq>\d+)"\s*-->'
+)
+
+
+def parse_reconcile_marker(comment_body: str) -> tuple[str, int] | None:
+    """返回 comment 体内最后一个对账标记的 ``(hash, seq)``；无标记为 ``None``。"""
+    last_match = None
+    for last_match in _RECONCILE_MARKER_PATTERN.finditer(comment_body):
+        pass
+    if last_match is None:
+        return None
+    return last_match.group("hash"), int(last_match.group("seq"))
+
+
+def is_attempt_count(summary: str | None) -> bool:
+    """判断摘要是否仅含重试次数。"""
+    return bool(re.fullmatch(r"Failed after \d+ attempts?\.?", (summary or "").strip()))
+
+
+@dataclass(frozen=True)
+class FailureDiagnostic:
+    """同一条评论的展示摘要和失败分类，不授予执行权限。"""
+
+    summary: str
+    failure_type: str | None = None
+
+
 def parse_latest_failure_summary(
     comments: list[str], *, issue_number: int | None = None
 ) -> str | None:
-    """取最近一条 Runner 失败或阻塞评论的原因摘要。
+    """读取最近一轮的脱敏失败摘要。"""
+    diagnostic = parse_latest_failure(comments, issue_number=issue_number)
+    return diagnostic.summary if diagnostic else None
 
-    恢复报告与普通失败按评论顺序取最新一条有效诊断。
-    失败评论由出错的那台机器发出、不带 ``kc:event`` 标记，因此不进事件时间线。
-    阻塞评论取 Reason 段落，忽略后续恢复命令；失败评论取标题加首个代码块中的一行说明；Realistic Validation 重执行失败时优先取
-    门禁的失败总述，否则取最后一条错误行（``error:`` / ``fatal:`` 或 ``XxxError:``，
-    避开堆栈之后的 git ``hint:`` 之类说明）。代码块里没有错误行时取最后一个非空行，
-    评论没有代码块时取标题后的第一个非空行。
 
-    Args:
-        comments: Issue 评论正文，按时间从旧到新排列。
-        issue_number: 仅接受属于这条 Issue 的恢复报告。
+def parse_latest_failure(
+    comments: list[str], *, issue_number: int | None = None
+) -> FailureDiagnostic | None:
+    """读取结构化诊断，旧版评论仅按历史格式提取展示信息。"""
+    from backend.core.use_cases.agent_runner_reclaim import parse_claim_marker
 
-    Returns:
-        截断到 300 字符的摘要；没有失败评论时为 ``None``。
-    """
     for comment_body in reversed(comments):
         stripped_body = (comment_body or "").lstrip()
-        recovery_heading = _RECOVERY_HEADING_PATTERN.match(stripped_body)
-        if recovery_heading and (
-            issue_number is None or recovery_heading.group(1) == str(issue_number)
-        ):
-            summary = _recovery_summary(stripped_body)
-            if summary:
-                return summary
-        heading_match = _FAILURE_HEADING_PATTERN.match(stripped_body)
-        if heading_match is None:
-            continue
-        body_after_heading = stripped_body[heading_match.end() :]
-        if heading_match.group(1).endswith("Blocked"):
-            reason_match = re.search(
-                r"^- Reason:[ \t]*(.*?)(?=^-[ \t]+|^##|\Z)",
-                body_after_heading,
-                re.MULTILINE | re.DOTALL,
+        if stripped_body.startswith("## Agent Runner Claimed") or parse_claim_marker(stripped_body):
+            return None
+        if reconcile := _RECONCILE_MARKER_PATTERN.search(stripped_body):
+            # 既有对账协议固定了表格结构。只读取原因说明之前的枚举列，避免引用旧报告。
+            table = stripped_body[reconcile.end() :].strip().partition("\n\n")[0]
+            values = {
+                row[2].strip()
+                for line in table.splitlines()
+                if len(row := line.split("|")) == 4 and not row[0] and not row[-1]
+            }
+            if "mark-failed" not in values:
+                return None
+            expired = "remote_lease_expired" in values
+            return FailureDiagnostic(
+                "执行中断，认领租约过期且自动恢复次数已用尽"
+                if expired
+                else "执行中断，失联对账判定失败",
+                FailureType.STALE_ATTEMPT.value,
             )
-            if reason_match is not None and reason_match.group(1).strip():
-                return reason_match.group(1).strip()[:_FAILURE_SUMMARY_MAX_LENGTH]
-            continue
-        fence_match = _FENCED_BLOCK_PATTERN.search(body_after_heading)
-        detail_source = fence_match.group(1) if fence_match else body_after_heading
-        detail_lines = [line.strip() for line in detail_source.splitlines() if line.strip()]
-        failure_heading = heading_match.group(1)
-        if not detail_lines:
-            return failure_heading
-        if fence_match is None:
-            detail_line = detail_lines[0]
-        else:
-            validation_failure_line = next(
-                (
-                    line
-                    for line in detail_lines
-                    if line.startswith("Realistic Validation re-execution failed")
-                ),
-                None,
+        marker = re.match(r"[^\n]+\n+<!-- kc:failure v=1 type=(\w+) -->\n", stripped_body)
+        if marker and marker[1] in {kind.value for kind in FailureType}:
+            summary = _comment_summary(
+                "## Agent Runner Failed\n" + stripped_body[marker.end() :], issue_number
             )
-            detail_line = validation_failure_line or next(
-                (line for line in reversed(detail_lines) if _ERROR_LINE_PATTERN.search(line)),
-                detail_lines[-1],
-            )
-        return f"{failure_heading}: {detail_line}"[:_FAILURE_SUMMARY_MAX_LENGTH]
+            return FailureDiagnostic(redact_sensitive_values(summary or marker[1]), marker[1])
+        summary = _comment_summary(stripped_body, issue_number)
+        if summary:
+            return FailureDiagnostic(redact_sensitive_values(summary))
     return None
+
+
+def _comment_summary(stripped_body: str, issue_number: int | None) -> str | None:
+    """兼容历史 Markdown 正文，仅生成展示摘要。"""
+    recovery_heading = _RECOVERY_HEADING_PATTERN.match(stripped_body)
+    if recovery_heading and (
+        issue_number is None or recovery_heading.group(1) == str(issue_number)
+    ):
+        summary = _recovery_summary(stripped_body)
+        if summary:
+            return summary
+    heading_match = _FAILURE_HEADING_PATTERN.match(stripped_body)
+    if heading_match is None:
+        return None
+    body_after_heading = stripped_body[heading_match.end() :]
+    if heading_match.group(1).endswith("Blocked"):
+        reason_match = re.search(
+            r"^- Reason:[ \t]*(.*?)(?=^-[ \t]+|^##|\Z)",
+            body_after_heading,
+            re.MULTILINE | re.DOTALL,
+        )
+        if reason_match is not None and reason_match.group(1).strip():
+            return reason_match.group(1).strip()[:_FAILURE_SUMMARY_MAX_LENGTH]
+        return None
+    fence_match = _FENCED_BLOCK_PATTERN.search(body_after_heading)
+    detail_source = fence_match.group(1) if fence_match else body_after_heading
+    detail_lines = [line.strip() for line in detail_source.splitlines() if line.strip()]
+    if fence_match and is_attempt_count(detail_source):
+        details = _FENCED_BLOCK_PATTERN.search(body_after_heading, fence_match.end())
+        if details and not details.group().startswith("```bash"):
+            for raw_line in reversed(details.group(1).splitlines()):
+                error_line = re.sub(r"^E\s+", "", raw_line.strip())
+                if re.match(r"^\w+(Error|Exception):", error_line):
+                    detail_lines = [redact_sensitive_values(error_line)]
+                    break
+    failure_heading = heading_match.group(1)
+    if not detail_lines:
+        return failure_heading
+    if fence_match is None:
+        detail_line = detail_lines[0]
+    else:
+        validation_failure_line = next(
+            (
+                line
+                for line in detail_lines
+                if line.startswith("Realistic Validation re-execution failed")
+            ),
+            None,
+        )
+        detail_line = validation_failure_line or next(
+            (line for line in reversed(detail_lines) if _ERROR_LINE_PATTERN.search(line)),
+            detail_lines[-1],
+        )
+    return f"{failure_heading}: {detail_line}"[:_FAILURE_SUMMARY_MAX_LENGTH]
 
 
 def extract_pr_branch_from_comments(comment_bodies: list[str]) -> str | None:
@@ -376,6 +442,7 @@ def format_event_marker(
     mergeable: bool | None = None,
     issue_comments_count: int | None = None,
     pr_comments_count: int | None = None,
+    pr_number: int | None = None,
     blocked_paths: tuple[str, ...] = (),
 ) -> str:
     """Format a hidden kc:event marker for Issue comments."""
@@ -400,6 +467,8 @@ def format_event_marker(
         parts.append(f"issue_comments_count={issue_comments_count}")
     if pr_comments_count is not None:
         parts.append(f"pr_comments_count={pr_comments_count}")
+    if pr_number:
+        parts.append(f"pr_number={pr_number}")
     if blocked_paths:
         parts.append(f"blocked_paths={','.join(blocked_paths)}")
     return f"<!-- kc:event {' '.join(parts)} -->"

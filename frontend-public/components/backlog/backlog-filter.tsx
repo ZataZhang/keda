@@ -1,5 +1,6 @@
 "use client"
 
+import { DeliveryEdge, deliveryTitle } from "./delivery-edge"
 import { useMemo } from "react"
 import { Input } from "@/components/ui/input"
 import { NativeSelect } from "@/components/ui/native-select"
@@ -10,10 +11,18 @@ import { includesTerms } from "@/lib/console-search"
 import type { BacklogPrd } from "@/lib/api/types"
 import { STATE_LABELS } from "./prd-card"
 
-const buckets = { free: "无前置", waiting: "等待前置", ready: "前置已完成", unknown: "需核对" }
+const buckets = {
+  free: "无前置",
+  waiting: "等待前置",
+  ready: "前置已完成",
+  unknown: "需核对",
+}
 const complete = (prd: BacklogPrd) =>
-  prd.state === "merged" || prd.state === "archived" || prd.status === "archived"
-const caption = (prd: BacklogPrd) => (prd.issue_number ? "#" + prd.issue_number : prd.title)
+  prd.state === "merged" ||
+  prd.state === "archived" ||
+  prd.status === "archived"
+const caption = (prd: BacklogPrd) =>
+  prd.issue_number ? "#" + prd.issue_number : prd.title
 
 /** 路径无法解析、外部 Issue 或循环依赖都不会被当作已交付。 */
 export function useBacklogFilter(prds: BacklogPrd[], archived: boolean) {
@@ -21,11 +30,16 @@ export function useBacklogFilter(prds: BacklogPrd[], archived: boolean) {
   const query = read("q"),
     priority = read("priority"),
     dependency = read("dependency")
-  const paths = useMemo(() => new Map(prds.map((prd) => [prd.prd_path, prd])), [prds])
+  const paths = useMemo(
+    () => new Map(prds.map((prd) => [prd.prd_path, prd])),
+    [prds]
+  )
   const classify = (prd: BacklogPrd): keyof typeof buckets => {
     if (!prd.delivery_dependencies.length) return "free"
     let unknown = false
     for (const link of prd.delivery_dependencies) {
+      if (link.kind === "delivery") continue
+      if (deliveryTitle(link.to_path)) return "waiting"
       const parent = link.kind === "prd" ? paths.get(link.to_path) : undefined
       if (!parent) unknown = true
       else if (!complete(parent)) return "waiting"
@@ -46,7 +60,9 @@ export function useBacklogFilter(prds: BacklogPrd[], archived: boolean) {
         prd.block_reason ?? "",
       ])
   )
-  const visible = found.filter((prd) => !dependency || classify(prd) === dependency)
+  const visible = found.filter(
+    (prd) => !dependency || classify(prd) === dependency
+  )
   const graph = new Map(visible.map((prd) => [prd.prd_path, prd]))
   for (const prd of graph.values())
     for (const edge of prd.delivery_dependencies) {
@@ -76,7 +92,15 @@ export function useBacklogFilter(prds: BacklogPrd[], archived: boolean) {
           onChange={(e) => update({ priority: e.target.value })}
         >
           <option value="">全部优先级</option>
-          {[...new Set(["P0", "P1", "P2", "P3", ...prds.map((p) => p.priority)])]
+          {[
+            ...new Set([
+              "P0",
+              "P1",
+              "P2",
+              "P3",
+              ...prds.map((p) => p.priority),
+            ]),
+          ]
             .filter(Boolean)
             .sort()
             .map((value) => (
@@ -117,9 +141,13 @@ export function BacklogNeighbors({
 }) {
   const paths = new Map(prds.map((p) => [p.prd_path, p]))
   const parents = (p: BacklogPrd) =>
-    p.delivery_dependencies.flatMap((edge) => (edge.kind === "prd" ? (paths.get(edge.to_path) ?? []) : []))
+    p.delivery_dependencies.flatMap((edge) =>
+      edge.kind === "prd" ? (paths.get(edge.to_path) ?? []) : []
+    )
   const direct = parents(current)
-  const next = prds.filter((prd) => parents(prd).some((p) => p.prd_path === current.prd_path))
+  const next = prds.filter((prd) =>
+    parents(prd).some((p) => p.prd_path === current.prd_path)
+  )
   const seen = new Set([current.prd_path])
   const waiting = direct.filter((p) => !complete(p))
   const roots: BacklogPrd[] = []
@@ -156,11 +184,18 @@ export function BacklogNeighbors({
           </div>
         ) : null
       )}
+      {current.delivery_dependencies.some(
+        (edge) => deliveryTitle(edge.to_path) || edge.to_path === "受限前置"
+      ) && (
+        <span className="text-muted-foreground">
+          仅显示当前仓库与本机可见上游，刷新可复核状态
+        </span>
+      )}
       {current.delivery_dependencies
         .filter((edge) => edge.kind !== "prd" || !paths.has(edge.to_path))
         .map((edge) => (
           <span key={edge.to_path + edge.detail} className="break-all">
-            需核对 · {edge.detail || edge.to_path}
+            <DeliveryEdge edge={edge} />
           </span>
         ))}
     </div>

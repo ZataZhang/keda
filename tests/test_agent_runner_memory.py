@@ -134,6 +134,28 @@ def _make_config(tmp_path: Path, *, enabled: bool = True) -> AppConfig:
     )
 
 
+def test_memory_stores_preserve_existing_path_names(tmp_path: Path) -> None:
+    facts = LongTermMemoryStore(tmp_path)
+    fact = facts.append_fact(category=" 项目/甲 ", topic="  ", content="内容")
+    assert fact == tmp_path / "long_term" / "项目_甲" / "default.md"
+
+    drafts = SkillDraftStore(tmp_path)
+    draft = SkillDraftUpdate(name=" v1.2-a_b/c ", description="说明", tags=(), body="正文")
+    assert drafts.save_draft(draft) == tmp_path / "v1.2-a_b_c.md"
+
+    short_term = ShortTermMemoryStore(tmp_path)
+    for repo_id, directory in ((" . ", "_"), ("..", "__"), ("a.b", "a.b")):
+        context = ShortTermMemoryContext(
+            repo_id=repo_id,
+            issue_number=1,
+            issue_title="路径",
+            issue_url="https://example/1",
+        )
+        saved = short_term.save(repo_id, 1, context)
+        assert saved == tmp_path / "short_term" / directory / "1" / "context.json"
+        assert short_term.load(repo_id, 1) is not None
+
+
 def test_short_term_store_roundtrip(tmp_path: Path) -> None:
     store = ShortTermMemoryStore(tmp_path / "memory")
     context = ShortTermMemoryContext(

@@ -486,7 +486,13 @@ export function WorkflowDiagram({
                     ? branch.expanded
                       ? "收起子流程"
                       : "展开子流程"
-                    : short(node.id, 22)}
+                    : short(
+                        node.id +
+                          (flow.loops?.find((loop) => loop.members.includes(node.id))
+                            ? ` · ${flow.loops.find((loop) => loop.members.includes(node.id))?.id}`
+                            : ""),
+                        28,
+                      )}
             </text>
           </g>
         )

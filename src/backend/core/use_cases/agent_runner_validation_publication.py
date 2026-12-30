@@ -140,7 +140,9 @@ def upload_evidence_branch(
         resolve_issue_evidence_dir,
     )
 
-    evidence_relative_paths = list_evidence_upload_files(worktree_path, config, issue)
+    evidence_relative_paths = list_evidence_upload_files(
+        worktree_path, config, issue, process_runner=process_runner
+    )
     if not evidence_relative_paths:
         return None
 
@@ -257,7 +259,9 @@ def publish_validation_evidence_artifacts(
     )
 
     evidence_dir = resolve_issue_evidence_dir(worktree_path, config, issue)
-    uploaded_paths = list_evidence_upload_files(worktree_path, config, issue)
+    uploaded_paths = list_evidence_upload_files(
+        worktree_path, config, issue, process_runner=process_runner
+    )
     requires_validation = validation_required(issue.body, config)
     page_problem = _review_page_upload_problem(evidence_dir, uploaded_paths)
     if page_problem is not None:
@@ -362,7 +366,7 @@ def build_evidence_comment(
             evidence_dir=evidence_dir,
             base_sha=base_sha,
             patch_id=patch_id,
-        )
+        ) + _visual_comparison(upload, evidence_dir, pr_url, head_sha)
 
     marker_fields = {
         "head_sha": head_sha,
@@ -415,7 +419,55 @@ def build_evidence_comment(
             comment_lines.append("```")
         if file_blob_url:
             comment_lines.append(f"[Open file]({file_blob_url})")
-    return "\n".join(comment_lines)
+    return "\n".join(comment_lines) + _visual_comparison(
+        upload, resolved_evidence_dir, pr_url, head_sha
+    )
+
+
+def _visual_comparison(
+    upload: EvidenceUpload, directory: Path | None, pr_url: str, head: str
+) -> str:
+    """同一证据评论中仅引用本次上传的图片，私有证据不展开。"""
+    name = "visual-review.json"
+    if directory is None or name not in upload.file_names or (directory / name).is_symlink():
+        return ""
+    try:
+        report = json.loads((directory / name).read_text(encoding="utf-8"))
+        if report["candidate_sha"] != head or report["verdict"] not in (
+            "PASS",
+            "NON-BLOCKING",
+            "BLOCKER",
+            "SECURITY",
+            "INCONCLUSIVE",
+            "REVIEW_INCIDENT",
+        ):
+            return ""
+        rows = ["", "", "### Visual review · " + report["verdict"]]
+        if report.get("images_public") is not True:
+            return "\n".join([*rows, "图像仅在本机保留，详见 visual-review.json。"])
+        rows.extend(["", "| 状态 | 基线 | 实际 | 还原度 | 质量 |", "|---|---|---|---|---|"])
+        for state in report["states"]:
+            key = state["key"]["state"]
+            if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", key) or not re.fullmatch(
+                "[a-f0-9]{64}", state["pair"]
+            ):
+                return ""
+            cells = [key]
+            for role in ("reference", "actual"):
+                filename = f"visual-{state['pair']}-{role}.png"
+                url = build_evidence_blob_url(pr_url, upload.branch, filename)
+                cells.append(
+                    f"![{role}]({url}?raw=true)" if url and filename in upload.file_names else "—"
+                )
+            for dimension in ("fidelity", "quality"):
+                value = state[dimension] or "N/A"
+                if not re.fullmatch("[A-Z/-]+", value):
+                    return ""
+                cells.append(value)
+            rows.append("| " + " | ".join(cells) + " |")
+        return "\n".join(rows)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
 
 
 def _render_video_evidence_summary(

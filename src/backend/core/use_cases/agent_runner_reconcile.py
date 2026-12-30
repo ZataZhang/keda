@@ -7,7 +7,7 @@ SIGKILL / 崩溃 / 关机不会把 Issue 从 ``agent/running`` 退回，而 daem
 判定三出口之一——**续传恢复** / **重新入队** / **判失败**——每个出口都在 Issue
 comment 里留下一条可审计的对账记录。
 
-证据源闭集（PRD FR-2）：本机活跃 attempt 状态（claim marker + PID 存活）、Issue
+现有证据：本机活跃 attempt 状态（认领标记、PID 存活和托管停止记录）、Issue
 label、Issue comment 的 attempt 历史、worktree 文件状态。**不引入第二状态源**
 （无库表、无租约表、无心跳文件）；恢复预算复用
 ``runner.max_recovery_attempts``（FR-6），不新增预算键。
@@ -109,6 +109,7 @@ class _ReconcilePass:
     repo_id: str | None
     run_history_store: object | None
     invocation_run: str | None = None
+    claim_comment_id: int | None = None
     confirm_recovery: Callable[[], None] | None = None
 
 
@@ -244,6 +245,39 @@ def _has_live_recovery_owner(worktree_path: Path, pid_alive: Callable[[int], boo
     return owner > 0 and pid_alive(owner)
 
 
+def _managed_stop(context: _ReconcilePass, claim: ClaimMarkerDetail, lease: ClaimLease) -> bool:
+    """只承认同一仓库和机器、在认领仍有效时被托管器正常停止的进程。"""
+    from backend.core.use_cases.agent_runner_factory import create_process_supervisor
+
+    if (
+        not context.repo_id
+        or not context.machine_id
+        or lease.machine_id != context.machine_id
+        or not claim.started_at
+    ):
+        return False
+    try:
+        for record in create_process_supervisor().list_processes():
+            if (
+                record.repo_id != context.repo_id
+                or record.pid != claim.pid
+                or record.kind != "daemon"
+                or record.status != "stopped"
+                or not record.stopped_at
+            ):
+                continue
+            stopped = datetime.fromisoformat(record.stopped_at)
+            if (
+                datetime.fromisoformat(record.started_at) <= claim.started_at <= lease.renewed_at
+                and 0 <= (stopped - lease.renewed_at).total_seconds() < lease.ttl_seconds
+                and stopped <= context.now
+            ):
+                return True
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        _logger.warning("Cannot confirm managed daemon stop: %s", exc)
+    return False
+
+
 def _reconcile_one_issue(
     pass_context: _ReconcilePass,
     issue: IssueSummary,
@@ -284,7 +318,11 @@ def _reconcile_one_issue(
         return None
     claim_record = latest_record[0] if latest_record is not None else None
     if claim_record is not None:
-        pass_context = replace(pass_context, invocation_run=parse_claim_session(claim_record.body))
+        pass_context = replace(
+            pass_context,
+            invocation_run=parse_claim_session(claim_record.body),
+            claim_comment_id=claim_record.comment_id,
+        )
     lease = latest_record[2] if latest_record is not None else None
     remote_machine_id: str | None = None
     remote_last_renewed_at: str | None = None
@@ -397,7 +435,34 @@ def _reconcile_one_issue(
             )
             return None
 
+    # 仅使用本机已排空、完整租期届满且认领 ID 匹配的限流事实。
+    if stale_reason == "self_fenced" and fence and fence.throttled:
+        stale_reason = "github_rate_limit"
+        evidence = replace(evidence, throttled=True)
+    elif stale_reason == "dead_pid" and lease and _managed_stop(pass_context, claim, lease):
+        stale_reason = "managed_stop"
+        evidence = replace(evidence, managed_stop=True)
     decision = decide_stale_attempt_disposition(evidence)
+    if (
+        decision.disposition in {StaleAttemptDisposition.REENQUEUE, StaleAttemptDisposition.RESUME}
+        and not decision.pending_rework
+        and pass_context.repo_id
+        and not remote_lease_expired
+    ):
+        from backend.core.use_cases.delivery_requeue import (
+            DeliveryRequeueProbe,
+            reconcile_delivery_requeue,
+        )
+
+        recovery_probe = DeliveryRequeueProbe(
+            claim, worktree_path, decision.disposition == StaleAttemptDisposition.RESUME
+        )
+        if reconcile_delivery_requeue(pass_context, issue, recovery_probe):
+            decision = replace(
+                decision,
+                disposition=StaleAttemptDisposition.RESUME,
+                reason="原审核会话、已推送提交和远端草稿一致，重新认领后接续原节点。",
+            )
     dedupe_hash = _reconcile_content_hash(
         issue_number=issue.number,
         claim=claim,
@@ -437,7 +502,9 @@ def _reconcile_one_issue(
             decision=decision,
             stale_reason=stale_reason,
             dedupe_hash=dedupe_hash,
-            stale_attempt_seq=evidence.stale_attempt_count + 1,
+            stale_attempt_seq=0
+            if evidence.throttled or evidence.managed_stop
+            else evidence.stale_attempt_count + 1,
             attempt_history_excerpt=_latest_attempt_history_excerpt(comments),
             remote_machine_id=remote_machine_id,
             remote_last_renewed_at=remote_last_renewed_at,
@@ -639,7 +706,7 @@ def _count_reconcile_dispositions(comments: list[str]) -> int:
     recorded_hashes: set[str] = set()
     for comment_body in comments:
         marker = parse_reconcile_marker(comment_body)
-        if marker is not None:
+        if marker is not None and marker[1] != 0:
             recorded_hashes.add(marker[0])
     return len(recorded_hashes)
 
@@ -771,7 +838,11 @@ def _apply_disposition(
         github_client.comment_issue(issue.number, comment_body)
     if pass_context.confirm_recovery:
         pass_context.confirm_recovery()
-    if stale_reason == "dead_pid" and pass_context.invocation_run and pass_context.repo_id:
+    if (
+        stale_reason in {"dead_pid", "managed_stop"}
+        and pass_context.invocation_run
+        and pass_context.repo_id
+    ):
         close_session = getattr(pass_context.run_history_store, "close_interrupted_session", None)
         if close_session is not None:
             close_session(

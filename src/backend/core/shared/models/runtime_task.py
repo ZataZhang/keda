@@ -77,6 +77,7 @@ class RuntimeTask:
         pr_url: 该 Issue 关联 PR 的网页链接；尚无 PR 时为 ``None``。
         pr_number: PR 编号；链接无法解析编号时为 ``None``。
         pr_is_draft: PR 草稿状态；未观测到时为 ``None``。
+        implementation_head: 最近实现完成事件的提交，不代表当前 PR。
         head_sha: 监控快照记录的关联 PR 最新提交。
         pr_label_warning: PR 与 Issue 标签不一致的原因；未确认时为空。
         status: 生命周期分桶。
@@ -86,7 +87,7 @@ class RuntimeTask:
         last_observed_status: 最近一次成功同步观察到的状态；当前同步失败时保留。
         last_observed_at: 最近一次成功同步时间；故障时与 ``last_observed_status`` 一起表示过期状态。
         anomaly_types: 监控快照发现的异常类型；异常与任务状态分开记录。
-        waiting_reason: 等待原因：queued、dependency、human_review、ci、ci_recheck、claim_sync 或 recheck；非等待时为空。
+        waiting_reason: 等待原因：queued、dependency、human_review、ci、ci_recheck、claim_sync、interrupted 或 recheck；非等待时为空。
         phase: 最近一次观测到的生命周期阶段名。
         pipeline_stage: 最近一次可映射到六个流水线节点的 Agent 调用；内容生成等不可映射调用会被跳过，本轮没有可映射调用时为空。
         agent: 最近一次运行选择的 Agent 名称。
@@ -101,6 +102,7 @@ class RuntimeTask:
         finished_at: 最近一次运行结束时间；仍在运行时为 ``None``。
         duration_seconds: 最近一次运行耗时；无法计算时为 ``None``。
         last_outcome: 运行账本记录的终态（completed / failed / blocked / deferred）。
+        retry_at: 暂缓任务预计最早重试时间，取本轮已知等待期限的较晚值。
         last_error_summary: 最近一次已收口失败或阻塞原因；新执行已开始时为空。
         failure_stage: 调用账本确认的失败生命周期阶段；无法确认时为空。
         failure_reason: 由失败阶段、执行器和调用终态归纳的短原因。
@@ -142,8 +144,10 @@ class RuntimeTask:
     duration_seconds: float | None = None
     last_outcome: str | None = None
     last_error_summary: str | None = None
+    retry_at: str | None = None
     failure_stage: str | None = None
     failure_reason: str | None = None
+    failure_type: str | None = None
     failed_executors: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
     evidence_video_available: bool = False
@@ -163,6 +167,7 @@ class RuntimeTask:
     executor_role: str | None = None
     local_run_superseded: bool = False
     head_sha: str | None = None
+    implementation_head: str | None = None
 
     @property
     def task_key(self) -> str:

@@ -1,5 +1,6 @@
 """读取源码安装的 Console 启动提交与当前 checkout 提交。"""
 
+import logging
 from pathlib import Path
 from subprocess import SubprocessError
 from typing import TypedDict
@@ -43,3 +44,19 @@ def read_console_source_version() -> ConsoleSourceVersion | None:
         "startup_commit": _STARTUP_COMMIT,
         "checkout_commit": _read_checkout_commit(_SOURCE_ROOT),
     }
+
+
+def rebuild_console_assets(expected_commit: str) -> None:
+    """仅对当前可编辑安装执行固定构建，拒绝构建期间切换的提交。"""
+    if not _SOURCE_ROOT or _read_checkout_commit(_SOURCE_ROOT) != expected_commit:
+        raise ValueError("源码提交已变化，请刷新页面后重试。")
+    result = create_process_runner().run(
+        ["just", "console-sync"], cwd=_SOURCE_ROOT, check=False, timeout=600
+    )
+    if result.return_code:
+        logging.getLogger(__name__).error(
+            "Console 构建失败：%s", (result.stderr or result.stdout)[-2000:]
+        )
+        raise RuntimeError("前端构建失败，请检查 pnpm 依赖和 Console 日志后重试。")
+    if _read_checkout_commit(_SOURCE_ROOT) != expected_commit:
+        raise ValueError("构建时源码提交已变化，请刷新页面后重试。")

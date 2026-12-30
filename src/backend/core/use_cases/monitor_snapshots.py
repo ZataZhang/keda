@@ -23,8 +23,9 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
+from contextlib import AbstractContextManager
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.interfaces.runner_console import (
@@ -295,6 +296,7 @@ class MonitorSnapshotOverview:
     repo_id: str
     scanned_at: str
     overview: dict[str, Any]
+    issue_observed_at: dict[int, datetime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -432,6 +434,7 @@ def get_snapshot_overview(
             overview_payload,
         )
 
+    observed_by_repo: dict[str, dict[int, datetime]] = {}
     for refresh in issue_refreshes:
         if refresh.repo_id not in enabled_lookup:
             continue
@@ -458,6 +461,9 @@ def get_snapshot_overview(
                     "scanned_at": "",
                 },
             )
+        observed_by_repo.setdefault(refresh.repo_id, {})[refresh.issue_number] = (
+            datetime.fromtimestamp(refresh.observed_ns / 1_000_000_000, tz=UTC)
+        )
         apply_issue_refresh(snapshot_payloads[refresh.repo_id][1], observed["issue"])
 
     repositories: list[MonitorSnapshotOverview] = []
@@ -473,6 +479,7 @@ def get_snapshot_overview(
                 repo_id=repo_id,
                 scanned_at=scanned_at,
                 overview=overview_payload,
+                issue_observed_at=observed_by_repo.get(repo_id, {}),
             )
         )
 
@@ -722,13 +729,14 @@ class MonitorSyncCoordinator:
             _logger.warning("Monitor sync failed for %s: %s", task.repo_id, exc)
             task.error = str(exc)
         finally:
-            task.done_event.set()
             with self._lock:
                 if self._tasks.get(task.repo_id) is task:
                     del self._tasks[task.repo_id]
                 # 顺手回收已结束的线程句柄：长驻进程每周期都会创建新线程，
                 # 不清理会让 _threads 无界增长。
-                self._threads = [item for item in self._threads if item.is_alive()]
+                current = threading.current_thread()
+                self._threads = [worker for worker in self._threads if worker is not current]
+                task.done_event.set()
 
     def wait_until_idle(self, *, timeout_seconds: float = 30.0) -> bool:
         """等待所有在途扫描结束。
@@ -778,6 +786,8 @@ class MonitorSyncScheduler:
         missing_repo_id_provider: Callable[[], Sequence[str]] | None = None,
         active_poll_runner: Callable[[], None] | None = None,
         active_poll_interval_seconds: float = 20.0,
+        polling_lock: Callable[[], AbstractContextManager[None]] | None = None,
+        pause_remaining: Callable[[], float] | None = None,
     ) -> None:
         """初始化调度器。
 
@@ -791,11 +801,15 @@ class MonitorSyncScheduler:
             active_poll_runner: 可选的活跃任务短周期 ETag 轮询回调；提供时在两次
                 全仓扫描之间按 ``active_poll_interval_seconds`` 轻量执行。
             active_poll_interval_seconds: 活跃任务短周期轮询间隔（秒）。
+            polling_lock: 同一台机器上同类后台同步的独占锁。
+            pause_remaining: 低额度时还需暂停的秒数。
         """
         self._coordinator = coordinator
         self._settings_reader = settings_reader
         self._repo_id_provider = repo_id_provider
         self._missing_repo_id_provider = missing_repo_id_provider
+        self._polling_lock = polling_lock
+        self._pause_remaining = pause_remaining
         self._active_poll_runner = active_poll_runner
         self._active_poll_interval_seconds = max(active_poll_interval_seconds, 0.05)
         self._stop_event = threading.Event()
@@ -876,6 +890,25 @@ class MonitorSyncScheduler:
             self._coordinator.request_sync(repo_id)
 
     def _run(self) -> None:
+        """只有持锁线程执行周期扫描，备用进程等待接手。"""
+        if self._polling_lock is None:
+            self._run_owner()
+            return
+        while not self._stop_event.is_set():
+            try:
+                with self._polling_lock():
+                    self._run_owner()
+                    return
+            except TimeoutError:
+                self._wait(5)
+            except OSError as exc:
+                _logger.warning("Console sync lock unavailable: %s", exc)
+                self._wait(30)
+
+    def _paused(self) -> bool:
+        return self._pause_remaining is not None and self._pause_remaining() > 0
+
+    def _run_owner(self) -> None:
         """调度主循环。
 
         第一圈只为缺失快照的仓库幂等补扫（已有快照的仓库等下个周期），之后
@@ -889,6 +922,9 @@ class MonitorSyncScheduler:
             except Exception as exc:  # noqa: BLE001 - 单次读取失败不杀死循环。
                 _logger.warning("Monitor scheduler failed to read settings: %s", exc)
                 self._wait(MONITOR_SYNC_INTERVAL_MIN_SECONDS)
+                continue
+            if self._paused():
+                self._wait(30)
                 continue
             if settings_entry.sync_enabled:
                 if first_pass:
@@ -912,7 +948,7 @@ class MonitorSyncScheduler:
 
     def _wait_cycle(self, *, cycle_seconds: float, sync_enabled: bool) -> None:
         """等待下一个全仓同步周期，期间按短周期执行活跃任务 ETag 轮询。"""
-        if not sync_enabled or self._active_poll_runner is None:
+        if not self._polling_lock and (not sync_enabled or self._active_poll_runner is None):
             self._wait(cycle_seconds)
             return
         cycle_deadline = time.monotonic() + max(cycle_seconds, 0.0)
@@ -928,7 +964,16 @@ class MonitorSyncScheduler:
             if cycle_deadline - time.monotonic() <= 0:
                 return
             try:
-                self._active_poll_runner()
+                if self._polling_lock:
+                    # 其他 Console 修改设置时，本进程收不到其线程事件。
+                    latest = self._settings_reader()
+                    if (latest.sync_enabled, latest.sync_interval_seconds) != (
+                        sync_enabled,
+                        cycle_seconds,
+                    ):
+                        return
+                if sync_enabled and self._active_poll_runner and not self._paused():
+                    self._active_poll_runner()
             except Exception as exc:  # noqa: BLE001 - 活跃轮询失败不阻断全仓周期。
                 _logger.warning("Monitor active ETag poll failed: %s", exc)
 

@@ -721,8 +721,13 @@ def test_standalone_content_agent_maps_and_exposes_structured_output(
         repository_root=tmp_path,
         run=SimpleNamespace(issue_number=None, trigger_inputs={}),
     )
+    from backend.infrastructure.process_runner import SubprocessRunner
+
     outcome = workflow_local_capabilities.run_standalone_agent(
-        context, {"role": "content_generation", "agent": "stub"}, SimpleNamespace(), object()
+        context,
+        {"role": "content_generation", "agent": "stub"},
+        SimpleNamespace(),
+        SubprocessRunner(),
     )
     assert outcome.result == result
     assert outcome.outputs["invocation_usage"]["totals"]["total_tokens"] == 12
@@ -1598,4 +1603,239 @@ def test_two_entry_points_cannot_start_the_same_active_issue(tmp_path: Path) -> 
     assert len(store.list_executions(winners[0])) == 1
     services[0].start_run(
         repository_id="another", issue_number=45, workflow_definition=template, trigger_inputs={}
+    )
+
+
+def test_named_input_uses_current_producer_and_stops_when_missing(tmp_path: Path) -> None:
+    """间接具名输入取本次生产者输出；缺值时不启动后继，也不回扫旧值。"""
+    produce_capability = WorkflowCapability(
+        id="tool.produce",
+        version="1",
+        name="produce",
+        kind=WorkflowNodeKind.TOOL,
+        description="produce",
+        outputs={"succeeded": "ok", "token": "本次值"},
+        recovery="rerun",
+    )
+    review_capability = WorkflowCapability(
+        id="tool.review",
+        version="1",
+        name="review",
+        kind=WorkflowNodeKind.TOOL,
+        description="review",
+        outputs={"approved": "通过"},
+        recovery="rerun",
+    )
+    consume_capability = WorkflowCapability(
+        id="tool.consume",
+        version="1",
+        name="consume",
+        kind=WorkflowNodeKind.TOOL,
+        description="consume",
+        inputs={"token": "required:生产者输出"},
+        outputs={"succeeded": "ok"},
+        recovery="rerun",
+    )
+    definition = WorkflowDefinition(
+        id="named-input-flow",
+        revision="revision-1",
+        trigger="manual",
+        nodes=(
+            WorkflowNode(
+                id="produce",
+                name="produce",
+                kind=WorkflowNodeKind.TOOL,
+                capability=produce_capability.id,
+                max_activations=2,
+            ),
+            WorkflowNode(
+                id="review",
+                name="review",
+                kind=WorkflowNodeKind.TOOL,
+                capability=review_capability.id,
+            ),
+            WorkflowNode(
+                id="consume",
+                name="consume",
+                kind=WorkflowNodeKind.TOOL,
+                capability=consume_capability.id,
+                inputs={"token": {"node": "produce", "output": "token"}},
+            ),
+        ),
+        edges=(
+            WorkflowEdge(source="produce", on_result="succeeded", target="review"),
+            WorkflowEdge(source="review", on_result="approved", target="consume"),
+        ),
+    )
+    produced_tokens = ["first-token"]
+    consumed_tokens: list[object] = []
+
+    class _ProduceExecutor:
+        def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            token = produced_tokens.pop(0) if produced_tokens else None
+            outputs = {"succeeded": True}
+            if token is not None:
+                outputs["token"] = token
+            return WorkflowInvocationPlan(
+                execute=lambda: WorkflowExecutionOutcome(result="succeeded", outputs=outputs)
+            )
+
+    class _ReviewExecutor:
+        def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            return WorkflowInvocationPlan(
+                execute=lambda: WorkflowExecutionOutcome(result="approved", outputs={})
+            )
+
+    class _ConsumeExecutor:
+        def prepare(self, context: WorkflowExecutionContext) -> WorkflowInvocationPlan:
+            consumed_tokens.append(context.inputs.get("token"))
+            return WorkflowInvocationPlan(
+                execute=lambda: WorkflowExecutionOutcome(
+                    result="succeeded", outputs={"token": context.inputs.get("token")}
+                )
+            )
+
+    run_store = SqliteWorkflowRunStore(tmp_path / "named-input.db")
+    execution_service = WorkflowExecutionService(
+        run_store,
+        {
+            produce_capability.id: produce_capability,
+            review_capability.id: review_capability,
+            consume_capability.id: consume_capability,
+        },
+        {
+            produce_capability.id: _ProduceExecutor(),
+            review_capability.id: _ReviewExecutor(),
+            consume_capability.id: _ConsumeExecutor(),
+        },
+    )
+    workflow_run = execution_service.start_run(
+        repository_id="repo-local",
+        workflow_definition=definition,
+        trigger_inputs={},
+    )
+    finished_run = execution_service.process_run(workflow_run.run_id, tmp_path)
+    assert finished_run.state is WorkflowRunState.SUCCEEDED
+    assert consumed_tokens == ["first-token"]
+    consume_execution = next(
+        execution
+        for execution in run_store.list_executions(workflow_run.run_id)
+        if execution.node_id == "consume"
+    )
+    assert consume_execution.inputs["token"] == "first-token"
+
+    produced_tokens.append(None)
+    missing_run = execution_service.start_run(
+        repository_id="repo-local",
+        workflow_definition=definition,
+        trigger_inputs={},
+    )
+    failed_run = execution_service.process_run(missing_run.run_id, tmp_path)
+    assert failed_run.state is WorkflowRunState.FAILED
+    missing_nodes = {
+        execution.node_id for execution in run_store.list_executions(missing_run.run_id)
+    }
+    assert "consume" not in missing_nodes
+    assert consumed_tokens == ["first-token"]
+
+    from backend.core.use_cases.workflow_bindings import resolve_workflow_bindings
+
+    producer = next(
+        step for step in run_store.list_executions(workflow_run.run_id) if step.node_id == "produce"
+    )
+    first = producer.model_copy(update={"outputs": {"token": None}})
+    named = {"node": "produce", "output": "token"}
+    bindings = {
+        "top": named,
+        "nested": {"values": [named]},
+        "previous": {"source": "previous"},
+        "trigger": {"source": "trigger"},
+    }
+    snapshot = resolve_workflow_bindings(
+        bindings,
+        trigger_inputs={"trigger": None},
+        executions=[first],
+        previous_outputs={"previous": None},
+    )
+    assert snapshot == {
+        "top": None,
+        "nested": {"values": [None]},
+        "previous": None,
+        "trigger": None,
+    }
+    for outputs in ({"token": "newer"}, {}):
+        latest = producer.model_copy(update={"activation_index": 2, "outputs": outputs})
+        assert (
+            resolve_workflow_bindings(
+                bindings,
+                trigger_inputs={"trigger": "new"},
+                executions=[first, latest],
+                previous_outputs={"previous": "new"},
+                saved_inputs=snapshot,
+            )
+            == snapshot
+        )
+    with pytest.raises(ValueError, match="未产生所需输出"):
+        resolve_workflow_bindings({"fresh": named}, trigger_inputs={}, executions=[first, latest])
+
+
+@pytest.mark.parametrize(
+    "invalid", ["", "unbounded", "wrong-role", "no-opt-in", "no-target", "override", "no-review"]
+)
+def test_lifecycle_repair_graph_from_guide(invalid):
+    """真实指南定义能生效，移除授权、边或上限必须拒绝。"""
+    guide = (Path(__file__).parents[1] / "docs/guides/configurable-workflows.md").read_text(
+        encoding="utf-8"
+    )
+    example = guide.split("{#agent-repair}", 1)[1].split("```json", 1)[1].split("```", 1)[0]
+    definition = json.loads(example)
+    _, review, writer = definition["nodes"]
+    if invalid == "unbounded":
+        del writer["max_activations"]
+    if invalid == "wrong-role":
+        review["parameters"]["role"] = "implementation"
+    if invalid == "no-opt-in":
+        del review["parameters"]["repair_decision"]
+    if invalid == "no-target":
+        del review["parameters"]["repair_decision"]["delegates"]
+    if invalid == "override":
+        writer["parameters"]["agent"] = "codex"
+    if invalid == "no-review":
+        definition["edges"].pop()
+    graph = WorkflowDefinition.model_validate(definition)
+    if not invalid:
+        validate_workflow_definition(graph, workflow_capability_catalog())
+        return
+    with pytest.raises(WorkflowDefinitionError):
+        validate_workflow_definition(graph, workflow_capability_catalog())
+
+
+def test_repair_menu_cannot_guess_origin_or_keep_revoked_target():
+    """只看本轮已知身份，注册、旧菜单和历史身份都不能替代当前权限。"""
+    from dataclasses import replace
+    from backend.core.shared.models.agent_model_preset import AgentModelPreset, ModelSelection
+    from backend.core.shared.models.agent_runner import AppConfig
+    from backend.core.use_cases.repair_decision import (
+        RepairPolicy,
+        RepairActors,
+        RepairDecision,
+        RepairRejected,
+    )
+
+    config = AppConfig(agent_presets={"peer": AgentModelPreset("claude")})
+    actors = RepairActors(ModelSelection("not-registered"), None)
+    policy = RepairPolicy(
+        actions=["pass", "retry", "repair_self", "delegate", "blocked"], delegates=["peer"]
+    )
+    menu = actors.menu(policy, config, 1)
+    assert menu.actions == ("pass", "delegate", "blocked")
+    choice = RepairDecision("delegate", "fix", "peer")
+    assert menu.authorize(choice, config).agent == "claude"
+    revoked = replace(config, agents={})
+    with pytest.raises(RepairRejected):
+        menu.authorize(choice, revoked)
+    assert (
+        actors.menu(policy, revoked, 1).actions
+        == actors.menu(policy, config, 0).actions
+        == ("pass", "blocked")
     )

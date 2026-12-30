@@ -192,6 +192,13 @@ export type MonitorSnapshotsResponse = {
 
 /** 全局后台同步设置（开关 + 间隔秒数）。 */
 export type MonitorSettings = {
+  github_budget?: Record<string, {
+    limit: number | null;
+    remaining: number | null;
+    reset_at: string | null;
+    reason?: "reserve" | "exhausted";
+    resume_at?: string;
+  }>;
   sync_enabled: boolean;
   sync_interval_seconds: number;
   updated_at: string;
@@ -483,7 +490,7 @@ export type BacklogPrdState =
   | "unresolved_dependency"
   | "waiting";
 
-export type BacklogDependencyKind = "prd" | "issue" | "unresolved";
+export type BacklogDependencyKind = "prd" | "issue" | "unresolved" | "delivery";
 
 export type BacklogDependency = {
   from_path: string;
@@ -1132,7 +1139,7 @@ export type LifecycleAgentSource =
 /** 矩阵编辑视角：全局层（config.toml）或仓库层（.kedacode.toml）。 */
 export type LifecycleAgentScope = "global" | "repository";
 
-/** 可配置工作流中的节点实例，由 CLI 定义并由 Console 只读呈现。 */
+/** 可配置工作流中的节点实例；仓库自定义 Agent 节点可在 Console 编辑 Goal。 */
 export type WorkflowNodeDefinition = {
   id: string;
   name: string;
@@ -1146,14 +1153,52 @@ export type WorkflowNodeDefinition = {
   trigger: string | null;
 };
 
+/** Agent 节点的目标策略与完成条件。 */
+export type WorkflowGoalConfiguration = {
+  strategy: "auto" | "native" | "managed";
+  objective: string;
+  expected_outputs: string[];
+  checks: Record<string, unknown>[];
+  max_turns: number;
+  token_budget: number;
+  no_progress_turns: number;
+};
+
+/** 服务端按实际执行器和版本给出的 Goal 能力预览。 */
+export type WorkflowGoalCapabilityPreview = {
+  requested_strategy: "auto" | "native" | "managed";
+  driver: "native" | "managed" | null;
+  can_save: boolean;
+  selection_reason: string;
+  effective_agent_config: Record<string, unknown>;
+  capabilities: Record<
+    string,
+    {
+      status: "verified" | "unsupported" | "unknown";
+      reason: string;
+      actual_version?: string | null;
+      evidence?: string;
+    }
+  >;
+};
+
 /** 工作流的不可变定义版本。 */
 export type WorkflowDefinitionView = {
   schema_version: 1;
   id: string;
   revision: string;
   trigger: string;
+  run_budget?: { seconds?: number; tokens?: number; max_turns?: number } | null;
   nodes: WorkflowNodeDefinition[];
   edges: { source: string; on_result: string; target: string }[];
+  loops?: {
+    id: string;
+    members: string[];
+    entry: string;
+    check: string;
+    rework_target: string;
+    max_iterations: number;
+  }[];
 };
 
 /** 定义读取接口返回的来源和内容。 */
@@ -1185,6 +1230,46 @@ export type WorkflowRunSummary = {
   workflow_id: string;
   state: string;
   created_at: string;
+};
+
+/** 控制请求的真实回执；requested 不等于动作已生效。 */
+export type WorkflowControlReceipt = {
+  receipt_id: string;
+  state_version: string;
+  request_id: string;
+  request_digest: string;
+  run_id: string;
+  execution_id: string;
+  attempt_id: string;
+  action: "steer" | "pause" | "resume" | "interrupt" | "cancel" | "fork";
+  expected_state_version: string;
+  operator: string;
+  status: "requested" | "applied" | "rejected" | "unknown";
+  detail: string;
+  message_sha256?: string | null;
+  message_length?: number | null;
+  delivery_count: number;
+  child_thread_id?: string | null;
+  requested_at: string;
+  updated_at: string;
+};
+
+export type WorkflowControlRequestPayload = {
+  action: WorkflowControlReceipt["action"];
+  execution_id: string;
+  attempt_id: string;
+  expected_state_version: string;
+  request_id: string;
+  operator: string;
+  message?: string;
+};
+
+export type WorkflowControlResponse = {
+  receipt: WorkflowControlReceipt;
+  run: WorkflowRunDetail["run"];
+  executions: WorkflowRunDetail["executions"];
+  attempts: WorkflowRunDetail["attempts"];
+  controls: WorkflowControlReceipt[];
 };
 
 export type WorkflowRunDetail = {
@@ -1232,6 +1317,8 @@ export type WorkflowRunDetail = {
     checkpoint: Record<string, unknown> | null;
     resume_after: string | null;
     deadline: string | null;
+    created_at: string;
+    updated_at: string;
   }[];
   attempts: {
     attempt_id: string;
@@ -1244,6 +1331,7 @@ export type WorkflowRunDetail = {
     started_at: string;
     finished_at: string | null;
   }[];
+  controls?: WorkflowControlReceipt[];
 };
 
 /**
@@ -1857,11 +1945,12 @@ export type RuntimePipelineStage =
  * 走现有 progress 契约取数，避免出现第二份检测实现。
  */
 export type RuntimeTaskEntry = {
+  implementation_head?: string | null;
   head_sha?: string | null;
   /** 等待原因来自最近监督动作与当前标签；缺失时保守显示待再次检查。 */
   dependency_issues?: number[];
   dependency_sequence?: "via-main" | "stack" | null;
-  waiting_reason?: "queued" | "dependency" | "human_review" | "ci" | "ci_recheck" | "claim_sync" | "recheck" | "needs_reconciliation" | null;
+  waiting_reason?: "queued" | "dependency" | "human_review" | "ci" | "ci_recheck" | "claim_sync" | "interrupted" | "recheck" | "needs_reconciliation" | null;
   repo_id: string;
   issue_number: number;
   task_key: string;
@@ -1882,6 +1971,12 @@ export type RuntimeTaskEntry = {
   status_reason: string | null;
   /** 最近一次 PR 监督请求人工处理时给出的摘要；未阻塞或无摘要时为空。 */
   blocking_reason?: string | null;
+  /** 当前快照的值守提示，仅作说明，不决定可执行操作。 */
+  recovery_summary?: {
+    owner: "runner" | "human" | "ci" | "upstream" | "unknown";
+    reason: string;
+    next_step: string;
+  } | null;
   /** GitHub 同步或远端读取失败原因；存在时表示后台正在自动重试。 */
   sync_error?: string | null;
   /** 最近一次成功同步观察到的任务状态；当前同步失败时用于展示过期状态。 */
@@ -1918,6 +2013,8 @@ export type RuntimeTaskEntry = {
     event_cursor: number;
     captured_at: string;
   } | null;
+  /** 本轮暂缓后预计最早重试时间，UTC 带偏移。缺少可靠时间时为空。 */
+  retry_at?: string | null;
   /** 最近一次失败、阻塞或暂缓重试原因；旧后端未提供时为空。 */
   last_error_summary?: string | null;
   /** 调用账本确认的失败生命周期阶段；仅执行器调用确实失败时提供。 */

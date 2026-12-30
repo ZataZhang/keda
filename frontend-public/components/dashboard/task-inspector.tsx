@@ -6,6 +6,7 @@ import { CheckCircle2, Clock3, Terminal, GitPullRequest } from "lucide-react"
 import { fetchIssueCostStats, fetchModelPricingSettings } from "@/lib/api/console"
 import type { RuntimeTaskEntry, IssueCostStatsIssue, ModelTokenPricing } from "@/lib/api/types"
 import { describeCall } from "@/lib/invocation-summary"
+import { deferredRetryHint } from "./runtime-task-observation"
 import { formatLocalDateTime } from "@/lib/utils"
 import { isQueuedRuntimeTask } from "@/lib/runtime-task"
 import { Badge } from "@/components/ui/badge"
@@ -240,7 +241,7 @@ export function TaskInspector({
   const queued = isQueuedRuntimeTask(task)
   const recovery = !task.blocking_reason && !task.sync_error && recoverySummary(task)
   const problem =
-    task.blocking_reason || task.sync_error || (!queued && (task.failure_reason || task.last_error_summary))
+    task.blocking_reason || deferredRetryHint(task) || task.sync_error || (!queued && (task.failure_reason || task.last_error_summary))
   const showProblemLog = problem && task.started_at && task.waiting_reason !== "needs_reconciliation"
   const [scope, selectScope] = useState<LogScope>()
   const linked = useTaskInvocations(task, historical, !!invocation && !scope && panel === "日志")

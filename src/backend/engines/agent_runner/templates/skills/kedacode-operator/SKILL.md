@@ -5,15 +5,15 @@ description: Use KedaCode (kc) CLI and hosted Runner: workflow configuration, re
 
 # KedaCode Operator
 
-Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below, read its reference, then act. Direct CLI requests route by command. Read-only requests never start execution. Model snapshots (`model_config_snapshot`) differ from executor reports; see watch for their source and estimates.
+Read the matching reference first. Route CLI requests by command. Read-only requests never start execution. Model snapshots (`model_config_snapshot`) differ from executor reports; see watch for their source and estimates.
 
 ## Routes
 
 | Route | The user may say | Read first |
-| 工作流 | 内置交付、覆盖、预算、完成检查、恢复、取消、查看/接续 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
 |---|---|---|
+| 工作流 | 内置交付、覆盖、节点执行策略（execution_policy）、预算、Goal 驱动、Loop 返工、插入节点、会话控制、完成检查、恢复、取消、查看/接续 / `kc workflow list --json` | `${CODEBUDDY_SKILL_DIR}/references/workflow.md` |
 | 浏览器 | 页面操作 / 截图 | `${CODEBUDDY_SKILL_DIR}/references/browser.md` |
-| 建 issue | 建 issue / 修改依赖策略 / issue create / issue dependencies set / PRD 发布与恢复 | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |
+| 建 issue | 本仓与跨仓依赖、就绪检查 / issue create / issue dependencies set / PRD 发布与恢复 | `${CODEBUDDY_SKILL_DIR}/references/create-issue.md` |
 | 查 issue | 查 issue / issue list / 看看有哪些 Issue / 这个 PRD 有 issue 吗 | `${CODEBUDDY_SKILL_DIR}/references/issue-inspect.md` |
 | 查生命周期 | 当前到哪个 lifecycle / 哪些 Issue 已通过某个阶段 / 看 Issue 的生命周期时间线 | `${CODEBUDDY_SKILL_DIR}/references/lifecycle.md` |
 | 查事件 | 查本地执行事实 / 断点续读事件 / kc events | `${CODEBUDDY_SKILL_DIR}/references/events.md` |
@@ -22,7 +22,7 @@ Use this skill for KedaCode CLI or hosted Runner requests. Choose a route below,
 | 跑一次或聚合已完成批次 | 跑一下 / 跑一次 / 执行这个 Issue / run this / 快速通道发 PR / 直接发 PR / 夜间任务总 PR / 聚合来源 PR / 重试批次 PR | `${CODEBUDDY_SKILL_DIR}/references/run-once.md` |
 | 看进度 | 看看 197 现在什么情况 / 到哪了 / 实时输出 / logs / tail / `/ps` | `${CODEBUDDY_SKILL_DIR}/references/watch.md` |
 | 谁该接手 | 还需要谁处理 / 谁该接手 / 现在卡在谁那 / 交接一下这条 PR / 中途追加需求 / 改派 (`kc handoff`) | `${CODEBUDDY_SKILL_DIR}/references/duty.md` |
-| 卡住了 | 怎么不动了 / 卡住了 / 失败了 / agent/blocked / 恢复 `kc recover` / 人工接管这个 Issue 的验证 | `${CODEBUDDY_SKILL_DIR}/references/triage.md` |
+| 卡住了 | 失败 / agent/blocked / 恢复 `kc recover` / 批量取证 / 人工接管这个 Issue 的验证 | `${CODEBUDDY_SKILL_DIR}/references/triage.md` |
 | 定时任务与持续记忆 | 每天几点跑 / 定时检查 / 周期性任务 / 夜间巡检 / 内置 blocker-monitor 模板（显式启用） / loop / kc loop / loop 记忆 / kc memory | `${CODEBUDDY_SKILL_DIR}/references/loop.md` |
 | 后台跑 | 守护进程 / 并行上限 / 同 HEAD 阻塞 / `kc daemon failures` | `${CODEBUDDY_SKILL_DIR}/references/daemon.md` |
 | 托管 Runner | hosted runner / 托管 Console / `kc container gc` / `kc-computer` | `${CODEBUDDY_SKILL_DIR}/references/hosted-runner.md` |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""全量测试档成本棘轮：把 junit 结果与 ``test-budget.json`` 的上限比对。
+"""统计增量测试结果，或把全量 JUnit 耗时与 ``test-budget.json`` 的上限比对。
 
 用法：
     uv run python scripts/shared/testing/check_test_budget.py --enforce-seconds   # CI 的调用方式
@@ -147,19 +147,26 @@ def _fail(message: str) -> None:
     raise SystemExit(2)
 
 
+def _baseline_count() -> int | None:
+    """读取同一数据库的主干全量基线，缺失或无效时省略对比。"""
+    cache_path = os.environ.get("TEST_COUNT_CACHE")
+    if not cache_path:
+        return None
+    try:
+        previous = int(Path(cache_path).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    return previous if previous > 0 else None
+
+
 def _count_trend(count: int) -> str:
-    """读取主干上次全量运行的收集数，并为当前运行记录新值。缓存故障不影响预算判定。"""
+    """仅全量运行写回新值，缓存故障不影响预算判定。"""
     cache_path = os.environ.get("TEST_COUNT_CACHE")
     if not cache_path:
         return ""
     count_path = Path(cache_path)
-    trend = ""
-    try:
-        previous = int(count_path.read_text(encoding="utf-8").strip())
-        if previous >= 0:
-            trend = f"（较主干基线 {count - previous:+d}）"
-    except (OSError, ValueError):
-        pass
+    previous = _baseline_count()
+    trend = f"（较主干基线 {count - previous:+d}）" if previous else ""
     try:
         count_path.write_text(str(count), encoding="utf-8")
     except OSError:
@@ -199,18 +206,21 @@ def _format_report(
     return "\n".join(lines)
 
 
-def _append_step_summary(report_text: str, breaches: list[str], *, enforce_seconds: bool) -> None:
+def _append_step_summary(
+    report_text: str, breaches: list[str], *, enforce_seconds: bool, incremental: bool = False
+) -> None:
     """在 GitHub Actions 里把报告追加到 step summary。
 
     Args:
         report_text: 报告正文。
         breaches: 耗时超限说明。
         enforce_seconds: 是否执行耗时门禁。
+        incremental: 是否展示增量标题。
     """
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
     if not summary_path:
         return
-    status = "全量档耗时统计"
+    status = "增量测试实测" if incremental else "全量档耗时统计"
     if enforce_seconds:
         status = "❌ 全量档耗时超限" if breaches else "✅ 全量档耗时在上限内"
     body = f"### {status}\n\n```\n{report_text}\n```\n"
@@ -253,6 +263,10 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"pytest junit 报告路径（默认 {DEFAULT_JUNIT_PATH.name}）",
     )
     parser.add_argument(
+        "--incremental-plan",
+        help="读取 ci-plan JSON，仅报告增量规模与实际耗时，不改写全量基线",
+    )
+    parser.add_argument(
         "--budget-file",
         help="成本上限配置路径（默认 test-budget.json）",
     )
@@ -274,6 +288,33 @@ def main(argv: list[str] | None = None) -> int:
         0 表示成本在上限内；1 表示超限；2 表示输入不可用。
     """
     args = build_parser().parse_args(argv)
+    if args.incremental_plan:
+        if args.enforce_seconds or args.budget_file:
+            _fail("增量报告不能与全量预算参数合用")
+        plan_path = _resolve_path(args.incremental_plan)
+        try:
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as plan_error:
+            _fail(f"无法读取增量测试计划：{plan_error}")
+        paths = plan.get("test_paths") if isinstance(plan, dict) else None
+        if not isinstance(paths, list) or not paths or plan.get("mode") != "incremental":
+            _fail("需要非空增量测试计划")
+        measured = read_junit_summary(_resolve_path(args.junit_xml))
+        count = int(measured["tests"])
+        baseline = _baseline_count()
+        comparison = (
+            f"{count} / {baseline} = {count / baseline:.1%}" if baseline else "暂无有效基线"
+        )
+        report_text = (
+            f"选中 {len(paths)} 个测试文件，JUnit 记录 {count} 条（含跳过）\n"
+            f"占主干全量用例数 {comparison}\n"
+            f"pytest 墙钟 {measured['seconds']:.2f}s，失败 {measured['failures']:.0f}，"
+            f"错误 {measured['errors']:.0f}，跳过 {measured['skipped']:.0f}"
+        )
+        print(report_text)
+        _append_step_summary(report_text, [], enforce_seconds=False, incremental=True)
+        return 0
+
     budget_path = _resolve_path(args.budget_file) if args.budget_file else DEFAULT_BUDGET_PATH
     # 无预算的新项目可先看本地实测。显式指定的文件和 CI 门禁仍须严格校验。
     required = args.enforce_seconds or args.budget_file is not None or budget_path.exists()

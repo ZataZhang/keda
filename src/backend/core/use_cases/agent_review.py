@@ -41,6 +41,7 @@ from backend.core.use_cases.agent_review_repair import (
     resolve_reviewer_profile,
     run_review_repair_agent,
 )
+from backend.core.use_cases.workflow_agent_policy import agent_session_phase, agent_timeouts
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
     mark_agent_session_complete,
@@ -277,7 +278,14 @@ def run_pre_pr_review(
         RuntimeError: If review does not converge within ``max_attempts``.
         UnknownAgentError: ``pre_pr_review.repair_agent`` names an unregistered agent.
     """
+    from backend.core.use_cases.publication_continuation import active_publication_receipt
+    from backend.core.use_cases.workflow_recovery_policy import active_session_observer
+    from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
+
+    receipt = active_publication_receipt.get()
     review_config = config.pre_pr_review
+    if receipt and not review_config.enabled:
+        raise WorkflowOutcomeUnknownError("原审核配置已关闭，不能跳过审核。")
     if not review_config.enabled:
         _logger.info("Pre-PR review disabled for Issue #%d.", issue.number)
         return head_sha_before, verification_results
@@ -312,7 +320,15 @@ def run_pre_pr_review(
     reviewer_candidate_index = 0
 
     max_attempts = max(1, review_config.max_attempts)
-    timeout_seconds = max(1, review_config.timeout_seconds)
+    timeout_seconds, inactivity_timeout = agent_timeouts(
+        config,
+        PHASE_REVIEW,
+        max(1, review_config.timeout_seconds),
+        review_config.inactivity_timeout_seconds or None,
+    )
+    review_scope = AgentSessionScope(
+        issue_number=issue.number, phase=agent_session_phase(PHASE_REVIEW)
+    )
     current_head = head_sha_before
     current_verification = list(verification_results)
     last_failure_summary = "Pre-PR review did not approve the changes."
@@ -382,11 +398,12 @@ def run_pre_pr_review(
                     worktree_path,
                     config=config,
                     agent_name=candidate_agent,
-                    scope=AgentSessionScope(
-                        issue_number=issue.number,
-                        phase=PHASE_REVIEW,
-                    ),
+                    scope=review_scope,
                 )
+                if receipt and (
+                    candidate_agent != receipt.reviewer or resume_session_id != receipt.session_id
+                ):
+                    raise WorkflowOutcomeUnknownError("审核会话已变化，不能换新会话重放。")
                 # 候选索引前进过就说明上一个审核者跑不起来、这里是换人回退：
                 # 先声明替代关系，观测侧才会新建一条独立 invocation 并以 retry_of
                 # 关联，而不是把两次调用合并成一条成功记录。
@@ -401,11 +418,18 @@ def run_pre_pr_review(
                         config=config,
                         capture_output=True,
                         timeout_seconds=timeout_seconds,
+                        inactivity_timeout_seconds=inactivity_timeout,
                         issue=issue,
                         transient_retry_attempts=(config.runner.transient_retry_attempts),
                         transient_retry_delay_seconds=(config.runner.transient_retry_delay_seconds),
                         profile=candidate_profile,
                         resume_session_id=resume_session_id,
+                        **({"require_same_session": True} if receipt else {}),
+                        **(
+                            {"session_observer": observer}
+                            if (observer := active_session_observer.get())
+                            else {}
+                        ),
                         model_selection=drop_model_selection_for_agent(
                             candidate_agent,
                             resolve_lifecycle_model_selection("review", config, issue=issue),
@@ -414,6 +438,13 @@ def run_pre_pr_review(
                         invocation_attempt=cycle,
                     )
                     raise_if_agent_daemon_stopping()
+                    if (
+                        receipt
+                        and review_result.session_id
+                        and review_result.session_id != receipt.session_id
+                    ):
+                        raise WorkflowOutcomeUnknownError("执行器返回不同审核会话，停止接续。")
+                    receipt = None
                     break
                 except (
                     AgentUnavailableError,
@@ -440,7 +471,9 @@ def run_pre_pr_review(
                         "switching to reviewer '%s'.",
                         candidate_agent,
                         issue.number,
-                        exc,
+                        f"timeout after {exc.timeout}s"
+                        if isinstance(exc, subprocess.TimeoutExpired)
+                        else exc,
                         next_agent,
                     )
                     # 崩溃的审核者可能残留提交请求，换人前清掉以免污染下一个候选。
@@ -771,10 +804,7 @@ def run_pre_pr_review(
             mark_agent_session_complete(
                 worktree_path,
                 agent_name=reviewer_agent,
-                scope=AgentSessionScope(
-                    issue_number=issue.number,
-                    phase=PHASE_REVIEW,
-                ),
+                scope=review_scope,
             )
             return current_head, current_verification
 
@@ -818,10 +848,7 @@ def run_pre_pr_review(
         mark_agent_session_complete(
             worktree_path,
             agent_name=reviewer_agent,
-            scope=AgentSessionScope(
-                issue_number=issue.number,
-                phase=PHASE_REVIEW,
-            ),
+            scope=review_scope,
         )
         return current_head, current_verification
 

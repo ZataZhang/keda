@@ -6,9 +6,11 @@ CLI 入口基于 Typer/Rich：`kc --help` 会展示分组命令、参数和别�
 
 ## 内置交付中断后如何接续
 
+重排中断节点时，调度器和接续回调共用父运行的认领。提交子图仍须单独认领。若其他执行者持有有效认领，本次接续会停止。
+
 看板将同一节点中断前后的尝试放在一行，分段绘制，空白表示期间没有执行该节点。右侧累计节点耗时不含中断间隔。点击该行可展开每次尝试，再选择调用查看详情。
 
-Runner 确认原进程退出后，仍需按原有租约规则重新取得工单执行权。普通交付仅在能匹配原主图、子图、分支、工作树、提交和执行配置时接续。检查会重新执行当前检查节点，独立验证需要已有验证前置操作完成记录和干净的目标提交。中断会占用恢复额度。提交、推送或创建 PR 的结果不明时保留待核对状态，不自动重复写入。旧运行缺少关联记录时也需要核对。
+Runner 确认原进程退出后，仍需按原有租约规则重新取得工单执行权。发布前审核的接续条件见[交付子图如何从中断处继续](configurable-workflows.md#delivery-interruption)。普通交付仅在能匹配原主图、子图、分支、工作树、提交和执行配置时接续。检查会重新执行当前检查节点，独立验证需要已有验证前置操作完成记录和干净的目标提交。原节点接续次数和实现返工轮次分开计算，两者分别受 `max_recovery_attempts` 限制，可用[提交节点恢复策略](configurable-workflows.md#commit-recovery-policy)进一步收紧，接续时取冻结值和当前配置中的较小值。例如第 3/5 轮返工中断两次，接续后仍是第 3/5 轮。最后一轮可以接续，不能再开一轮。中断超过上限时暂停核对。提交、推送或创建 PR 的结果不明时保留待核对状态，不自动重复写入。旧运行缺少关联记录时也需要核对。内置交付图接续时，若正文完全一致，允许旧版摘要省略空的 loops 或未配置的 run_budget。有效循环、预算发生变化或版本未知时仍暂停核对。
 
 恢复时分开核对提交和会话。
 
@@ -16,6 +18,8 @@ Runner 确认原进程退出后，仍需按原有租约规则重新取得工单�
 - **会话**。优先续传属于本次节点、工单和执行器的有效会话。如果执行器在退出前没能保存会话，或仅有上次实现的旧记录，Runner 还会核对工作树和 Git 元数据中的双向归属。通过后在原节点用新会话继续，保留未提交修改、尝试历史和剩余预算。可用的调用记录会生成[新会话交接摘要](#fresh-session-handoff)。其他任务的会话不能用于恢复。
 
 对账记录中的 `resume-session` 和 `re-enqueue` 描述回到队列时的决定。是否真的续传、另开会话或暂停，还取决于原节点的上述检查。看到 `agent/ready` 时，可在执行时间线查看有无新调用。
+
+恢复预算耗尽后，内置只读诊断会把 canonical PRD、当前工作树差异和最近多轮的脱敏失败详情一起核对。诊断若批准继续，下一次请求会带上诊断结论和跨轮记录，执行器应先复核哪些交付物仍缺失，再选择可独立验证的下一步；错误类型变化本身不代表原目标已完成。无法安全继续时，交接保留证据、未知条件、下一动作和最近错误，预算不会重置。
 
 ## 用 CLI 配置 Token 采集 {#agent-usage}
 
@@ -336,13 +340,89 @@ kc labels sync --repo-id keda
 
 ### 基本原理
 
+写入认领评论前会比较排队时和当前的依赖声明。本仓编号或跨仓引用有增删、替换，或执行顺序有变时，本轮跳过，下一轮按新声明重新判断。只修改说明文字不会触发跳过。
+
+看板把可核实的公开上游分别列在依赖图、列表和详情。同号任务按完整地址区分。图中点击上游打开 GitHub，选择下游查看条件和阻塞原因。快照时间见刷新控件。受限来源合并为一个匿名节点。看板快照不提供领取授权。
+
+### 跨仓交付依赖 {#cross-repository-delivery}
+
+先把消费仓库和来源注册到本机并启用。只由机器管理员在全局注册表文件旁的 `delivery-sources.toml` 授权。禁止提交该文件。以消费方 beta 等待一个公开来源为例，字段值须替换为实际 GitHub 节点 ID 和目标分支。
+
+```toml
+[[sources]]
+consumer = "beta"
+repo_id = "alpha"
+slug = "org/alpha"
+node_id = "REPLACE_REPOSITORY_NODE_ID"
+base = "main"
+reviewers = ["REPLACE_USER_NODE_ID"]
+```
+
+```bash
+kc issue create tasks/pending/sample.md --repo-id beta --no-ready --depends-on-delivery 'https://github.com/org/alpha/issues/17 condition=accepted'
+kc issue dependencies set 24 --repo-id beta --depends-on-delivery 'https://github.com/org/alpha/issues/17 condition=accepted'
+```
+
+每个来源重复一次参数。跨仓必须经主线，不能 stack。默认 `merged` 要求完成的 Issue 仅关联一个合入授权目标分支的 PR，且具有完整合入 SHA。仅关闭、取消、仓库身份漂移、环路、限流或不能核实的情况继续等待。`accepted` 另需授权人于关闭及合入后在上游 Issue 独立发表 `/kc-accept <完整合入 SHA>`。编辑、版本不符或后续 `/kc-revoke <完整合入 SHA>` 使确认失效。只处理最后 100 条评论，未找到就等待。该确认只用于判断依赖。依赖满足不会授予排队、执行或合并权限。
+
+#### 让任务等待发布和部署 {#delivery-readiness}
+
+例如，beta 需要 alpha 的 v2.1.0 已验收并发布，stage 的全部后端副本已切换到该版本，且数据结构版本为 2。将下列一行放在 PRD 的 `Delivery Dependencies` 小节，并设置 `Gate type: hard` 与 `Sequence: via-main`。
+
+```markdown
+- Depends on tasks/issues: https://github.com/org/alpha/issues/17 condition=accepted released(tag=v2.1.0) deployed(environment=stage,version=v2.1.0) custom(name=schema-ready,expected=2)
+```
+
+创建和编辑时也可将冒号后的一整条边用单引号包住传给 `--depends-on-delivery`。每条边一个参数。机器输出中的 `deliveries` 使用同样的文本格式。默认要求合入。附加条件按上例顺序书写，可分别省略，最多 8 个不同名称的 custom，按名称排序。版本区分大小写，发布和环境版本必须一致。未知名称、重复或冲突声明会阻止创建。旧版通过额外的等待标记停住，不要手工删除这些标记。
+
+- `released(tag=v2.1.0)` 要求非草稿、非预发布的同名 GitHub Release，且与独立读取的 Git 引用一致。只需要 Git 标签时写 `released(tag=v2.1.0,source=tag)`。逐层解开注解标签，超过 16 层或最终对象不是 Commit 时等待。注册表旁的 `delivery-pins` 按仓库节点和标签固定首次核验通过的最终提交。同名标签移动后须恢复原提交或改用新版本。
+- `deployed` 读取运行中的副本。环境、服务、仓库节点、精确版本和提交必须全部匹配。默认要求合入提交，若构建使用其他提交，维护者须从可信构建记录核实后，在对应来源登记版本到两个提交的固定映射。流水线成功和 HTTP 健康状态均不足以放行。
+- `custom` 只比较指定路径的整数或字符串，按文本精确相等判断。任务不能提供 URL、凭据、脚本或字段路径。
+
+维护者在前述 `[[sources]]` 下追加本机配置。下例中的示例 IP 不可用于真实服务。以部署管理员核实的地址替换，主机名仍用于 TLS 校验。非公网地址须逐项显式允许 `allow_private = true`。不支持任意主机、明文 HTTP、URL 内的凭据、查询串或重定向。可选 `token_env` 只引用受信任进程环境中的只读令牌，不能将其值写入任务。私有 CA 可用 `ca_file` 指定绝对路径。
+
+```toml
+[sources.environments.stage]
+url = "https://stage.example.org/versions"
+address = "192.0.2.10"
+service = "backend"
+field = "replicas"
+timeout = 5
+freshness = 60
+
+[sources.checks.schema-ready]
+url = "https://stage.example.org/schema"
+address = "192.0.2.10"
+field = "schema.version"
+token_env = "STAGE_SCHEMA_READER"
+
+# 仅异构建时登记，替换为真实的完整 SHA。
+# [sources.builds."v2.1.0"]
+# merge = "1111111111111111111111111111111111111111"
+# commit = "2222222222222222222222222222222222222222"
+```
+
+两个端点分别返回下列 JSON。请使用每次实际观测的带时区时间和完整副本列表。只有 HTTP 200、JSON 正文不超过 64 KiB、观测未过期才参与判定。默认最长 5 秒，默认新鲜期 60 秒，最长 3600 秒。
+
+```json
+{"observed_at":"2026-12-30T12:00:00Z","replicas":[{"repository_id":"REPLACE_REPOSITORY_NODE_ID","environment":"stage","service":"backend","version":"v2.1.0","commit":"1111111111111111111111111111111111111111"}]}
+```
+
+```json
+{"observed_at":"2026-12-30T12:00:00Z","schema":{"version":2}}
+```
+
+单次队列扫描内按来源、环境、提交、版本、配置和凭据复用检查结果。认领、恢复和发布前重读。HTTP 429 和 503 遵守 Retry-After，缺省 60 秒，其他读取故障退避 5 秒。退避只在当前进程有效。公开边的本机详情显示安全的等待原因和复查时间，实际轮询还受 daemon 调度影响。远端等待评论只显示通用提示。先暂停受影响的任务再撤销绑定，恢复服务或登记后重新核验。随时可运行 `uv run python tests/support/workflow_delivery/readiness_replay.py` 在 macOS 的独立临时双仓复测，需本机 Git、gh、jq、OpenSSL 3 和项目虚拟环境。该脚本使用 POSIX 进程组，仅供本地开发验证。
+
+私有来源在授权表同一项追加 `alias`（随机 32 个小写十六进制字符）、`issue`（正整数）和可选的 `private_terms`（禁止公开的文字数组）。PRD 与命令中只写 `restricted:<别名> condition=accepted`。不得在标题、正文、附件、日志中写真实标识。对受限绑定启用前请先排查历史材料。撤销授权应移除绑定，刷新看板并独立复查在途任务。未核实的依赖不会放行。显式删除或替换旧跨仓边时使用 `kc issue dependencies set 24 --repo-id beta --clear-deliveries` 并在同一命令中列出所有要保留的依赖。回退旧版前暂停相关任务，新标记配有旧版等待保护。
+
 依赖门禁采用 **PRD 结构化依赖声明 + KedaCode materialized marker/label** 的无状态方案：
 
 - PRD 中包含工具无关的 `Delivery Dependencies` 小节
 - `kc issue create` 将 `Gate type: hard` 的依赖物化为 Issue body 中的 `<!-- kc:depends-on ... -->` marker
 - runner 每次轮询时实时查询 GitHub 状态：依赖未满足时跳过领取、叠加 `agent/waiting` label 并写等待 comment
 - 依赖未满足的 ready Issue 不消耗本轮的领取额度；runner 会继续扫描后续 ready Issue，直到找到可领取任务或扫描窗口耗尽
-- 上游 Issue 全部 closed 后，下一轮轮询自动移除 `agent/waiting` 并正常领取
+- 本仓 Issue 上游全部 closed 后，下一轮轮询自动移除 `agent/waiting` 并正常领取；此旧语义不能用于跨仓依赖
 
 ### PRD 中的 Delivery Dependencies 语法
 
@@ -371,7 +451,7 @@ kc labels sync --repo-id keda
 
 | 字段 | 说明 |
 |---|---|
-| `Depends on tasks/issues` | 上游 Issue 编号或 PRD 引用；Issue 支持 `#N` / `N`，PRD 支持 repo-relative 路径或 `tasks/` 下唯一文件名/文件 stem，多个用逗号/分号或 Markdown 子列表分隔；引用后可以追加说明文字，解析器只提取引用 token |
+| `Depends on tasks/issues` | 上游 Issue 编号或 PRD 引用；Issue 支持 `#N` / `N` 和完整 GitHub Issue URL（URL 可追加 `condition=merged` / `condition=accepted`，缺省为 `merged`），PRD 支持 repo-relative 路径或 `tasks/` 下唯一文件名/文件 stem，多个用逗号/分号或 Markdown 子列表分隔；引用后可以追加说明文字，解析器只提取引用 token |
 | `Gate type` | `hard` = 阻塞门禁；`soft` = 仅文档信息，不阻塞；`none` = 不生成依赖 marker |
 | `Sequence` | 未填写时，单个上游默认 `stack`、多个上游默认 `via-main`；`via-main` = 等上游合并进主线后再开工；`stack` = 不等合并，直接基于上游分支开工（需 `Gate type: hard`，且只允许**单个**上游） |
 | `Notes` | 自由备注 |
@@ -388,6 +468,12 @@ kc labels sync --repo-id keda
   - **收敛的已知代价**：keda 以 squash 合并上游，收敛时下游 `git rebase` 到 main 需要处理"上游提交已被 squash 进 main"的情况（多数被识别为空提交丢弃，但 base 同一区域被改动时仍可能冲突，冲突走既有 agent 解决路径）。这是被接受的复杂度，不是无代价的平移。
 
 创建或更新依赖时，`kc issue create` 和 `kc issue dependencies set` 在未指定策略的情况下，按最终去重后的上游数量选择默认策略：单个为 `stack`，多个为 `via-main`。创建时也会采用 PRD 中已声明的 `Sequence` 或 `stack` marker。显式选择 `stack` 时，多个上游会报错。
+
+PRD 正文中的显式依赖 marker，以及 `Delivery Dependencies` 的 `Depends on tasks/issues` 字段，创建时都会保留 GitHub Issue 完整链接和逐边 `condition=merged` / `condition=accepted`；同一字段可混写本仓 `#N` 与跨仓 URL，列表项也受支持。链接或紧随其后的条件可单独用反引号包裹。跨仓引用请使用完整 GitHub Issue URL。所有者和仓库名不能是路径段 `.` 或 `..`，编号只接受 ASCII 数字，避免将不同地址误认成同一任务。未指定主机的 `owner/repo#N` 简写会阻止创建或领取，不会按本仓编号解析。多个地址请用逗号、分号或分行列表隔开。同一项后面用空格再写本仓编号（如 `#17 #18`）或跨仓地址，或依赖编号超出整数转换限制时，会阻止创建。隐藏标记中的超长编号会让当前任务等待，不中断其他任务的调度。混写时，未知来源 URL、非 Issue 链接、孤立条件和写成 `condition =accepted` 的条件都会阻止创建，避免仅按本仓编号开工。编号后有非法字符、条件为空、同一链接重复指定条件或同一来源条件冲突时创建失败。调度时，marker 中的未知来源链接、孤立或重复条件均会阻止领取，链接片段也不会被当成本仓编号。跨仓引用不支持 `stack`，评估器只接受授权读取端核实的关联 PR。仓库、任务、目标分支必须匹配，合入提交须有完整 SHA。accepted 还要求有效人审记录与该 SHA 一致。授权端还须提供完整直接依赖，包括按来源仓库限定的本仓编号。只有已核实的空列表才表示没有上游。评估时按路径检查环路，同一任务只读取一次，逐边复核放行条件。遇到环路、依赖不明或单次评估需要读取超过 32 个不同任务时保持等待。跨仓声明不受支持或证据未通过时立即等待，本轮不再查询混合声明中的本仓任务和分支，以免限流后继续消耗额度。等待评论隐藏来源。交付流程在写入认领评论前回读一次本仓工单，工作流标签检查和依赖复核共用这份快照。即使排队时没有跨仓依赖，若此时发现新加的跨仓声明，也会跳过本次领取，留待重新评估。若队列授权或依赖声明变化、人工接管、验收失效，则跳过本次领取。解除阻塞时也复核当前跨仓证据。缺少本机授权时保持等待。
+
+发布、部署和命名检查详见[让任务等待发布和部署](#delivery-readiness)。缺少授权时保留条件并等待。
+
+例如 `- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17 condition=accepted` 会在新 Issue marker 中保留本仓 `#17` 和跨仓 alpha `#17` 两条不同来源；无条件 URL 使用 `merged`。PRD 和隐藏 marker 都拒绝用冒号指定条件。漏写等号的 `condition accepted` 或单独的 `condition` 会阻止创建或领取，避免把验收要求降为合入即可。隐藏 marker 必须完整闭合，链接直接写 URL。用尖括号包裹链接或漏写结束符会阻止领取，即使同一正文另有有效标记。隐藏 marker 只接受纯文本条件，不能用反引号包裹。回读隐藏 marker 时，孤立的 `condition` 或等号前有空格的 `condition = accepted` 会阻止放行，修正为 `condition=accepted` 后再检查。这只证明声明被创建并保存，不代表跨仓来源已获授权或满足放行条件。
 
 读取已有 Issue 的依赖 marker 时，`mode="stack"` 表示 `stack`（如 `<!-- kc:depends-on #42 mode="stack" -->`）。省略 `mode` 的 marker 始终按 `via-main` 解析，即使只有一个上游。
 
@@ -471,7 +557,13 @@ rebase 到最新 base 时进程退出），会把 Issue 的 worktree 留在 **de
 
 收到 `SIGTERM` 时，daemon 先设置进程级停机标记，再终止在途 agent 进程组。等待进程退出期间，工作线程把因停机产生的实现、修复、验证、pre-PR review、verifier 或 closeout 中断直接作为取消处理：不写失败评论、不改 Issue 标签、不消耗恢复预算，并保留 `agent/running`。如果处理期间已明确发现需要人工处理的权限、依赖或 Issue 阻塞，仍照常记录为 `agent/blocked`。daemon 退出后重启时，Phase -1 崩溃对账按下述规则续传或重新入队。`SIGKILL` 等无法运行停机处理器的硬中断继续由同一崩溃对账处理。
 
-判定**只读四类现成事实**，不引入心跳表 / 租约库等第二状态源：
+daemon 启动验证 GitHub 登录失败时，若认证请求的响应头同时确认 REST 余量为零、重置时间在一小时内，进程等待到重置后再核验一次。真实认证失败仍退出，不跳过登录检查。
+
+托管 daemon 正常停止后，只有本机 PID 已退出、机器编号及仓库相符、认领时间落在该次进程生命周期内且停止时租约仍有效，才标记为 `managed_stop`。该次对账用序号 0，不消耗普通崩溃恢复次数。强杀、PID 复用、其他仓库或过期租约仍执行原预算。工作流自身的尝试上限、人工接管与写入安全检查仍然有效。
+
+内置交付图在 PRD 收尾时中断，仅当同一轮紧邻的检查已通过、工作树内容与该检查摘要一致、提交及执行身份未变化时，才能接续原 PRD 节点。认领前后均核对工作树。改动过的现场保留待核对，不重放提交或发布。接续和首次执行使用相同的 PRD 基线读取路径，从 Issue 发布修订或匹配的认领快照读取，不能用工作树中的当前清单代替。
+
+判定复用现有证据，不引入心跳表 / 租约库等第二状态源：
 
 | 证据源 | 取法 |
 |---|---|
@@ -489,6 +581,8 @@ rebase 到最新 base 时进程退出），会把 Issue 的 worktree 留在 **de
    普通实现任务回 `agent/ready`，全新会话重跑。如果 comments 中仍有未消费的
    `post_pr_rework_requested` marker，则保留 `agent/running`，下一轮按返工路径执行，
    不重新启动普通实现。
+
+   标签直发（`direct-pr`）在首次实现时中断且无法续接会话，若原进程已退出、认领与直发轮次一致、工作树归属和分支匹配、HEAD 仍为原提交且没有本地改动，系统会检查发布记录和未决外部操作。确认尚未进入发布且没有未决写入后，在同一事务中取消原交付主图和提交子图，再将 Issue 放回队列。历史尝试仍保留未知结果。工作树有修改、发布结果不明或任一运行仍被占用时保留待核对，不自动重跑。普通交付仍优先接续原节点。
 3. `mark-failed`（判失败）：worktree 不可解析（路径不存在或 `.git` 指针丢失，重跑只会在坏目录上
    白跑一轮），或跨进程恢复预算已耗尽（复用既有 `runner.max_recovery_attempts`，不新增预算键）。
 
@@ -569,6 +663,8 @@ worker 并停止启动新 Issue；容量恢复到 15 GiB 后继续领取。两�
 状态上报默认关闭。需要时在目标仓库显式设置 `[agent_runner.daemon].presence_enabled = true`。开启后，仓库读者能看到机器状态评论中的主机名和机器 ID。原有显式配置仍生效，旧评论需在 GitHub 上单独处理。认领租约独立续期。`lease_ttl_seconds` 默认 1200，最小 120；持有者约每 TTL 的十分之一（默认 2 分钟）编辑认领评论。租约客户端的**单次请求尝试**有 5 秒上限，瞬时失败最多重试到 3 次、每次间隔 1 秒，因此一条认领的一轮续期最坏占用约 17 秒（3×5 秒加两次间隔）；续期线程按认领逐条串行处理，一条卡住的认领会推迟同进程其它认领的续期与自停判定。自停判定按单调时钟累计「距上次成功续期」的时长，拖长的重试窗口不会被当成续期成功。带租约的远端认领超过持有者声明时长后，daemon 下一轮对账会写入 `remote_lease_expired` 并按恢复预算放回 `agent/ready` 或标记失败；待处理返工会继续保持 `agent/running`。没有 `kc:lease` 的旧远端认领永远不因本功能被接手。
 
 守护进程在续租前读取最新可信认领，并在读取后复核自停期限。读不到完整记录时暂停写入。自动扫描运行中任务时，其他执行者的有效租约会阻止提前接手。直发 PR 的检查点格式损坏、候选分支和提交不匹配，或已交接却缺少 PR 地址时，恢复会停止，避免重复发布。
+
+无论采用哪种发布方式，执行器在核对认领归属时遇到 GitHub 限流或暂时的读取故障，都会停止交付和续租，只在本地记录恢复计划，保留原认领标识。恢复时仍须等执行槽和子任务退出、远端完整租期届满，再核实最新认领与原记录一致。限流解除本身不足以提前接手。已有其他人接管或写入结果不明时，不按读取故障重试。续跑仍会校验发布材料，未提交的附件差异须先核实。
 
 持有者连续半个 TTL 没有成功续期时会终止自己的 agent attempt。这是自停时钟，早于远端评论上的完整租期。守护进程仍在线时，只有这次自停已经释放执行槽、没有残留子任务，并且服务端更新时间加上完整 `lease_ttl_seconds` 已经过去、最新可信认领仍是同一条评论，才会在已开启的对账里代替「PID 已死」。`reclaim_ttl_seconds`（默认 18,000 秒）仍是另一条时钟，用来回收长时间不结束但进程仍活着的认领，不会为了休眠恢复被缩短。租期未满或对账关闭时不会据此接手。确认已有更新的可信认领、Issue 已关闭或移除运行标签后，撤销对应的旧自停记录。列表缺项时单独回读，读失败则保留记录。直发检查点读写若遇到失权，沿用租约失效出口，不再记成普通发布失败。自停留下的围栏还在、完整租期未过时，运行中队列不会为同一 Issue 再开一条认领。对账评论已经写上但标签变更失败时，下一轮只补标签，并在落账成功后核销同一条自停；待返工因此不会一直停在 running 上被队列跳过。完整租期过后，若直发 PR 已经存在，对账只消费这次自停围栏并保持现有标签，由同一守护进程补完交接，不再把 Issue 放回 `agent/ready` 重跑实现者，也不会再开第二个 PR。交接途中的瞬时 GitHub 读取失败会推迟这一轮并保留现场；对账当时读不到已发布的直发 PR 时同样不改标签、不重新入队。读取恢复后只补交接，不写成 `agent/failed`。推送与开 PR 前会再次检查认领归属：本进程登记过这条认领时按评论编号精确确认，未登记时（例如短时发布恢复）回读最近一条可信认领并确认它归属本机，确认不了就放弃交付。机器身份保存在状态目录的 `machine.json`；带租约的认领按机器编号判断本机，旧认领仍按主机名回退；入口没有运行状态心跳时，对账与仲裁仍按这份持久机器编号判断，同名主机不会再被当成本机。GitHub 状态 Issue 的时间字段按 UTC 标注；`kc peers` 的人读时间按执行机器本地时区显示，评论里带来的主机名、版本与 agent 名在终端表格里按纯文本展示。机器可见性仅限当前仓库，不会汇总调用账本、运行历史或日志。
 
@@ -916,7 +1012,21 @@ Fix Agent 的每次启动、修复成功、修复失败以及被配置关闭跳�
 
 ### 交付收尾层（Closeout Agent）
 
-Fix Agent 只挂在「提交前验证失败」这一个入口。代码写完、验证全过之后还有一道**交付门禁**：PRD 验收清单要全勾、PRD 改动要有 Change Log、Realistic Validation 证据要齐备。这道门禁失败时，原先只有一种处理方式——整轮作废、重新调用完整实现 Agent。但其中很大一部分失败其实是「代码是对的，只差交付收尾动作」，为此重跑一次完整实现代价过高。
+提交前的仓库检查通过后，Runner 还会核对 PRD、Change Log 和 Realistic Validation 证据。Closeout Agent 可以根据已有证据补齐交付记录。它不能假定提交请求已经写入或独立验证已经通过。
+
+PRD 归档检查早于提交后的独立 verifier。若某项依赖尚未执行的 verifier 或 PR 评审，先完成其中可执行的工作并保存证据，保留原空框，按「验证阻塞」填写 `Validation blocker` 和 `Validation follow-up`，追加 Change Log。归档后仍须通过后续证据和验证门禁。人工验收项保留给人确认。
+
+#### PRD Agent 自主返工 {#prd-agent}
+
+新版提交子图 `builtin-v6` 的 `delivery.prd` 通过原只读监督调用选择下一步。通过仍需回复核实过的交付路径。旧 `UNKNOWN` 缺口沿原恢复路径处理。新回复示例为 `UNKNOWN {"gap":"编辑入口拒绝保存","next":"验证保存回读","action":"repair_self","reason":"已定位入口校验，可独立修复"}`。包含 `id`、`related` 在内总长最多 4096 字符。重复动作、缺依据、同时声明通过和缺口、异常退出均不授权写入。
+
+默认开放通过、交还原执行者、自修和求助。委派须由定义显式开放并限制预设，单纯注册 Agent 不授予委派权。检查节点记录 `repair_reviewer`、`repair_action`、`repair_reason` 和可用次数。沿 `prd → implement` 返工时核对下一次实现的 `repair_selected`、剩余预算及实际调用。自修或委派只换一轮，单独写会话结束后仍需重新测试、另开只读会话复核，再过独立 verifier。后续普通返工仍由原执行者处理。独立 verifier 的修复边、收尾重验和已有提交复查不接手这次决定。
+
+`blocked` 需说明进度和待决问题，按原人工交还流程恢复。越权、预算耗尽、人工接管和异常退出应分别查看节点输出和调用记录。结果未明时先核对工作树，禁止盲目重发。存量 `builtin-v5` 按冻结的旧图继续，没有新增动作授权。自定义流程参见[自主返工示例](configurable-workflows.md#agent-repair)。
+
+恢复指令由失败节点决定。仓库检查失败时，先定位失败命令和断言。缺少验收证据时，按原条件重跑受影响的入口。PRD 实现未核实时，先对照认领版本和实际调用链，补齐能独立完成的行为。只读核实可集中反馈多个关联缺口和验证建议，Runner 脱敏后交给执行器核对。详见[交付复查与成效统计](../architecture/prd-delivery-metrics.md)。旧版 `UNKNOWN`、格式异常或只提供建议时，仍保留 WIP。接续时若已从原始 Git 对象读回基线，执行器会收到更新后的任务，历史记录保持原样。
+
+同一轮执行中，若 PRD 交付失败的报错和工作树指纹连续相同达到 `fresh_session_after` 次（默认两次），Runner 会在下一次常规恢复时换用新会话，要求对照原始需求和实际改动集中处理剩余缺口。持续相同的失败只触发一次切换。文件或错误变化、指纹读取失败或尝试不连续时重新计数。切换沿用原有预算，既不提前停止，也不增加重试次数。
 
 **Closeout Agent 是修复阶梯的第三层**，只接住这四类失败：
 
@@ -1140,8 +1250,9 @@ repair_agent = "self"
 allow_same_agent = true
 # review 不通过时的最大修复轮数（默认 2，最后一轮允许 reviewer 提供最终修复 commit request）
 max_attempts = 2
-# review agent 最长运行秒数
+# 单次审核进程的墙钟上限和静默上限（秒）。静默上限设为 0 可关闭。
 timeout_seconds = 1800
+inactivity_timeout_seconds = 600
 # 有 findings 但缺少补丁或提交请求时，同一轮内提醒修复者的最大次数（默认 1）
 commit_request_reminder_attempts = 1
 # 自定义 review 提示词；空列表走代码默认模板，默认模板会调用 code-reviewer skill 并要求输出 findings JSON 数组
@@ -1272,7 +1383,9 @@ kc config migrate --repo /path/to/repo
 for repo in ~/code/*/; do [ -f "$repo/.kedacode.toml" ] && kc config migrate --dry-run --repo "$repo"; done
 ```
 
-单仓库命令的目标解析规则：
+使用注册表时，指定仓库、批量执行和看板诊断都先应用注册配置，再合并仓库本地配置。仓库 ID 沿用注册表的键。看板诊断会单独报告解析失败的仓库，继续展示其余仓库。
+
+命令的目标解析规则如下。
 
 | 命令形态 | 目标解析 |
 |---|---|
@@ -1408,6 +1521,28 @@ CI 容器镜像预装浏览器运行时是后续工作；首版只保证本地 r
 - 复制是 best effort：单个文件失败（如悬空 symlink）只记日志，不会中断 agent run
 - 复制过来的文件保持 gitignored 状态，不会让 worktree 变脏，也不影响 `kc worktree cleanup` 的默认清理判定
 
+## 返工时的失败证据
+
+验证失败后，Fix Agent、实现返工和 PR 监督修复会收到失败命令、退出码及本轮输出。每个输出流最多保留 12,000 个字符。长日志优先保留断言、输入、预期、实际值和规则出处附近的原文，再补充末尾上下文。没有可识别诊断时保留首尾，用 `[... truncated ...]` 标记省略。修复后再次验证失败时，以新失败为准。
+
+日志仅作诊断材料。常见凭据在截取前遮盖，仍应避免在命令和日志中写入密钥。测试声称的预期与需求约定分开核对，缺失的预期保持未知。返工摘录不会追加到公开评论，也不改变检查指纹、重试预算或接管规则。
+
+## 守护进程的恢复观察
+
+未配置 `recovery_mode` 时默认使用 `safe`。升级后，原先未指定模式的仓库将在下次启动守护进程时启用本地证据复查。已有的显式配置继续生效。要关闭恢复扫描，在仓库 `.kedacode.toml` 的 `[agent_runner.daemon]` 下设置 `recovery_mode = "off"` 并重启守护进程。
+
+设置 `recovery_mode = "observe"` 可只观察、不派发。观察模式只读取本仓最近 100 条本地运行记录，跳过本机在途和工作流调度中的任务，按 Issue 复核最新状态。日志中的 `action` 是诊断建议，`dispatched=false` 表示未执行。单条恢复计划读取失败时只记录仓库、任务号、异常类型和未派发状态，继续核对其余任务。观察不核实远端权限，不消耗重试预算。
+
+在 `safe` 模式下，除上述已解除冲突的监督接续外，守护进程还复查内置交付中断的本地证据。检查上游、认领、工作树、草稿、执行期限和剩余额度，取得仓库并发槽后在锁内再次核对。未就绪、人工接管、无法计算预算或缺少清单时跳过。每次原始交付仅有一次自动本地复查额度，开始前持久化，失败、进程重启或换提交均不重置。该额度不增加实现或模型重试次数。复查不会调用模型、写入 GitHub、入队或代替独立验收。日志中 `allowance_exhausted` 表示本次交付已用过自动复查额度。
+
+例如，人工接管、无权读取认领或草稿变更都会阻止自动复查。上游就绪且材料补齐后，成功时记录 `result=checked model_calls=0`。
+
+其他值会触发配置错误。已有崩溃对账、队列和监督仍按各自开关运行。
+
+## 恢复时的材料与限流核对
+
+已绑定的原工作树如只改动任务索引中的归档链接，Runner 会逐项检查已提交的归档目标和原待办路径。正文、标题或未提交附件发生变化时仍须核实。失败标签写入遭 GitHub 限流时，Runner 保存本地恢复记录并显示延后，不连续补发失败评论。扫描完成信号在本次线程退出任务列表之后发出。
+
 ## worktree 中的前端依赖（node_modules）
 
 同理，gitignored 的 `node_modules` 也不会被 `git worktree add` 物化，否则 worktree 里跑 `vite` 等构建会报 `vite: command not found`。runner 在补齐 env 文件之后，会对 worktree（而非主仓库）中所有含 `package.json` 的前端项目，以及仅由 `pnpm-workspace.yaml` 定义的 workspace 根，做**可恢复的准备 + 诊断**：安全时先复用，无法复用再尝试安装，装不动就把证据交给 Agent，绝不因此把 Issue 判为失败。
@@ -1416,7 +1551,7 @@ CI 容器镜像预装浏览器运行时是后续工作；首版只保证本地 r
    - 单一锁文件：按锁文件选择 `pnpm install` / `npm ci` / `yarn install` / `bun install`（均带 `--ignore-scripts`）。
    - workspace 成员：若目录被某个 workspace 根的成员 pattern 覆盖，跳过本地安装（根安装会覆盖它），只记录证据。
    - 冲突：多个锁文件指向不同包管理器、`packageManager` 与锁文件不一致，或 `pnpm-workspace.yaml` 与 npm/yarn/bun 证据冲突时**不静默选定**，只记 `manager_conflict` 并保留全部证据；冲突成员不会被当作已由根安装覆盖。
-2. **优先复用主检出依赖**：仅当两棵树的项目及 workspace 成员 `package.json` 集合和内容、workspace 配置、所有锁文件的存在状态与内容都一致，且至少有一份锁文件时，才把主检出的 `node_modules` 软链进来。无根 `package.json` 的 pnpm workspace 仅在两边 `pnpm-workspace.yaml`、成员 manifest 和根锁文件均一致时复用。缺少或无法核实输入时拒绝复用。
+2. **优先复用主检出依赖**：遇到 pnpm 的 `.pnpm` 虚拟存储或 `.modules.yaml` 时改用工作树独立安装，防止运行脚本时跨目录重建。已有外部 pnpm 链接保留并报告未就绪。仅当两棵树的项目及 workspace 成员 `package.json` 集合和内容、workspace 配置、所有锁文件的存在状态与内容都一致，且至少有一份锁文件时，才把主检出的 `node_modules` 软链进来。无根 `package.json` 的 pnpm workspace 仅在两边 `pnpm-workspace.yaml`、成员 manifest 和根锁文件均一致时复用。缺少或无法核实输入时拒绝复用。
 3. **无法安全复用时安装**：包管理器可执行文件不在 PATH 时不运行命令，但会把计划命令、选择证据和缺失原因记为 `tool_missing`；运行后非零退出、或退出 0 却没有产出 `node_modules`，都按失败记录（不会伪报安装成功）。缺工具属于 Agent 可自主处理的诊断，不要求用户预先安装主机工具链。
 4. **记录诊断并继续**：三步都没得到可用依赖时只写记录，**Agent 仍会启动**。
 
@@ -1628,6 +1763,16 @@ GitHub 的标签写入没有 compare-and-swap，所以"谁先领走这条 Issue"
 
 历史 marker（没有 `started_at` 的旧格式）与并发窗口外的投标都不算投标，所以 rework / 重新认领不会被自己过去的评论永久锁死。同一进程在 agent fallback 换 agent 时会再走一遍领取：读到的是**自己更早的那次投标**，按重入处理并继续执行。新认领评论在不改变 `kc:claim` marker 的前提下追加独立的 `kc:lease` marker；持有进程按声明 TTL 的十分之一续期，远端对账按 GitHub 评论 `updated_at` 判断是否过期。
 
+
+### PRD 目标纠偏与交接
+
+首次执行前，Runner 从 Issue 发布标记指向的 Git 修订读取 PRD。旧工单沿用同一正文认领快照中的共同祖先。授权调整执行范围时，在 Issue 重新发布修订并保留 Change Log。工作树里自行声明批准不能替代发布记录。基线缺失时需要恢复可读的修订，不能用当前清单证明完成。
+
+恢复请求保留原始责任、首个失败、近期证据及工作树差异。待创建的工具应先独立实现并读回结果，外部账号影响的验证保持开放。只有 PRD 本身变动而缺少交付证据时，或执行责任被删改、移交时，Runner 返回实现轮。认领时仍有执行空框的任务，在正常归档、阻塞归档或进入仅收尾修复前，只读监督器对照认领版本和工作树核实实现，返回的实现路径须存在于本次改动中。纯文档任务可以交付符合要求的文档。实现任务即使清单已全勾，仅有说明或无法核实时仍返回实现轮，预算耗尽保留 WIP。已落地的工作保留空框、阻塞和补验动作走验证阻塞归档。追加执行仍失败时，任务详情和交接记录将上次诊断与最近技术错误分列，接手者应先复核证据是否仍成立。
+
+#### 复查恢复预算与任务终态
+
+在 macOS 开发环境中，运行 `uv run python tests/support/workflow_delivery/goal_replay.py doc investigate stall takeover resume`。回放使用隔离仓库和本地 GitHub、执行器替身。每次 CLI 退出后，新进程从该场景的工作流记录读取已用额度和上限，并从运行记录读取任务结果。查看证据目录下 `rv-3-<场景>.txt` 的 `readback`，对照 `recovery` 与 `cli`。首次执行不占恢复额度。接管后的任务应为 `blocked`，中断恢复应从 `deferred` 到 `completed`，且只派发一次实现请求。
 
 ### 认领时的任务输入快照
 
@@ -2188,7 +2333,7 @@ agent/ready
 3. 独立 verifier 对已提交工作树进行验证；失败时进入原有修复循环，后续合格提交更新同一个 Draft PR
 4. verifier 通过后，runner 写 Issue comment `Implementation Complete` 并构建 review packet（Issue、PRD、提交 diff、工作区状态、验证结果、AI standards、review workflow）
 5. **Reviewer 必须通过 Skill 工具调用 `code-reviewer` skill**，完整收集已确认的问题，在同一会话逐项修复并验证。默认自修节点最终交付 `summary` 和 `repairs` JSON 报告，记录发现的问题、实际修改和验证结果。仓库可在 `[agent_runner.pre_pr_review].review_prompt_template` 覆盖公共审查规则，节点仍会追加对应模式的执行与输出约定。
-6. 若 reviewer 在当前 worktree / Issue 下已有可续传 session id，就接着该会话执行 review；没有记录时创建新会话。调用使用 `[agent_runner.pre_pr_review].timeout_seconds` 限制最长运行时间
+6. 若 reviewer 在当前 worktree / Issue 下已有可续传 session id，就接着该会话执行 review；没有记录时创建新会话。单次审核默认最多运行 30 分钟，连续 10 分钟没有输出也会超时。结构化输出里的 `Reconnecting...` 提示保留在日志里，不重置静默计时。工具完成等正常输出会重置静默计时，不能延长单次墙钟上限。长时间静默的构建也可能触发超时，可按仓库调高 `inactivity_timeout_seconds`。
 7. Reviewer 可直接修改 worktree；修改后写入 `.agent-runner/commit-request.json`
 8. Runner 通过 commit proxy 提交 reviewer 修改、重新运行 `verification_commands` 并 push 修复；更新 PR head 前先移除已有的 `validation/verifier-passed`，最终复核通过后再加回
 9. Runner 写 Issue comment `Pre-PR Review Result`（含 findings 表格）
@@ -2226,7 +2371,7 @@ Reviewer 记录最终修复后通过的定向检查。若代码、测试和相�
 
 解除阻塞后的续跑会携带 Issue 需求、最近的修复报告和具体阻塞原因，从已有提交继续处理剩余问题。有禁改路径时仍保留路径处理要求。通过 `kc blocked-continue` 直接续跑再次遇到修复阻塞时，恢复 `agent/blocked` 并发布新的阻塞说明，避免停留在 `agent/running`。
 
-> **执行事故的换人回退**：reviewer **进程层面**的失败不是「review 未通过」，也不会把 Issue 判死。墙钟或静默期超时（`pre_pr_review.timeout_seconds`，默认 1800s）会先按 `timeout_resume_attempts` 尝试在同一 session 增加执行窗口；没有可续传的 session 或预算耗尽后，才与 agent 进程非零退出、启动 I/O 错误及 provider 容量失败（429/529）一样，升级为可换人错误 `AgentExecutionError`，交由跨 agent fallback 链换下一个候选 agent 重试。只有 `UnrecoverableError`（安全/分支违规）与 `ForbiddenBlockedError`（禁改路径）这类每个 agent 都会撞同一堵墙的失败才直接冒泡，不换人。此前 `subprocess.TimeoutExpired` 等异常会一路冒到顶层 `except Exception` 直接落 `agent/failed`；现在超时优先尝试续跑。
+> **执行事故的换人回退**：reviewer **进程层面**的失败不是「review 未通过」，也不会把 Issue 判死。审核日志用 `wall_clock` 和 `inactivity` 区分两种超时。只读审核和直接修复都按审核阶段保存执行器上报的会话 ID。执行器支持续接且有可用记录时，按 `runner.timeout_resume_attempts` 默认追加一次同等时限的执行机会（默认两次合计最多 60 分钟，按会话计算，换人另计）。没有可续传的 session 或预算耗尽后，才与 agent 进程非零退出、启动 I/O 错误及 provider 容量失败（429/529）一样，升级为可换人错误 `AgentExecutionError`，交由跨 agent fallback 链换下一个候选 agent 重试。只有 `UnrecoverableError`（安全/分支违规）与 `ForbiddenBlockedError`（禁改路径）这类每个 agent 都会撞同一堵墙的失败才直接冒泡，不换人。此前 `subprocess.TimeoutExpired` 等异常会一路冒到顶层 `except Exception` 直接落 `agent/failed`；现在超时优先尝试续跑。
 
 当某一轮 reviewer 补丁在提交门禁上失败（`commit_requested_changes` 抛 `VerificationFailedError`，如 `verification_commands` 或 `pre_commit_verification_command` 复跑失败）时，runner 会做两件事再进入下一轮：(1) 把失败命令与截断后的 stdout/stderr（复用 `format_verification_failure`）写进下一轮 review packet 的 “Previous reviewer patch was REJECTED …” 段落，让 reviewer 针对真正的门禁失败调整做法，而不是蒙眼重复同一补丁；(2) 调用 `unstage_changes`（`git reset --mixed`）把失败补丁 unstage，改动仍留在工作区供下一轮修订，避免残留 staged 内容被 `git add -A` 原样重提、每轮撞同一堵墙。该反馈只投喂给紧接着的一轮；提交成功或首轮时不携带。若**最后一轮**补丁仍被提交门禁拒绝，Issue 转入 `agent/blocked`（`block_type=pre_pr_review_commit_gate`）而不是 `agent/failed`：再自动重跑只会撞同一堵墙，而门禁本身也可能误判（实证：reviewer 把 main 合进分支后，jscpd 把 main 上既有的重复算成本次改动）。人修好门禁失败或门禁本身并推送后，用 `kc blocked-continue <N>` 继续。
 
@@ -2304,6 +2449,14 @@ prompt 结构变为：`Changed files (N)` 清单 → `--- Key files (full diff) 
 
 Supervisor 还能跨 cycle 记住未解决的 findings：LLM 可以在 JSON 决策里附带 `findings[]`（每项含 `title`，以及可选的 `severity` / `file` / `line` / `description` / `status`）。kc 把它们合并进 `<worktree>/.kedacode/state/issue-<N>/findings.json`（已被 `.kedacode/` gitignore 排除），下一个 cycle 的 prompt 会带上 `Previous unresolved findings from cycles X..Y:` 段。已在后续 cycle 修好的 finding 用 `status: "resolved"` 上报即可出列。用 `previous_findings_injection_enabled = false` 关闭注入。
 
+#### 冲突优先与分支同步
+
+如果平台确认 PR 存在合并冲突，即使 CI 失败或尚未启动，先处理基线。仅落后于目标分支不会自动触发变基。监督动作 `resolve_conflict` 和 `rebase_pr_branch` 共用变基执行器。Keda 负责获取基线、继续变基、本地验证及按原远端提交保护推送。普通修复 Agent 不得自行合入主干。推送后核对原 PR、分支、新提交和可合并性，平台尚未计算完成时只复查，换提交后不沿用旧结论。
+
+在 `[agent_runner.post_pr_supervisor]` 下，`max_rebase_rounds` 默认 2，限制单个 Issue 的变基轮次。`max_repair_attempts` 默认 2，限制普通修复轮次，并保留变基过程中对单个重放提交的尝试上限。历史请求仍按原标记计数。每个类别同一提交至多发起一次请求。读取平台状态不消耗新轮次。变基仍冲突或无进展时停止重复执行。
+
+启用监督且 `recovery_mode = "safe"` 时，若最近的内置冲突修复因次数耗尽或变基后仍冲突而阻塞，守护进程检查原 PR 是否出现可合并的新提交。必须有可信阻塞记录、同一分支、归属明确且干净的本机工作树，提交与远端一致，并且无人接管。锁内再次核对后仅启动新提交的监督，不清空历史预算。关闭、接管、未知状态或不同 PR 均不触发。旧运行保留原结论。
+
 #### PR 后修复的审-修分工（`post_pr_supervisor.repair_agent`）
 
 supervisor 本身始终是只读审阅；`[agent_runner.post_pr_supervisor].repair_agent` 只决定**判定需要改代码之后由谁动手**，取值语义与 pre-PR 那一段同名同义：
@@ -2342,9 +2495,12 @@ GitHub API 明确返回限流时，runner 和 supervisor 会把本轮标记为�
 
 #### 跨进程共享的额度预算与用量账本
 
-所有 `gh` 调用共用同一个账号额度（GraphQL 与 REST 各 5000/小时），而 daemon、Monitor（`kc console`）、CLI 是各自独立的进程。`create_github_client` 创建的每个 client 都接上同一份账本 `<本机状态目录>/github-api-budget.json`（可用环境变量 `KC_GITHUB_API_BUDGET_PATH` 改位置），它做两件事：
+所有 `gh` 调用共用同一个账号额度（GraphQL 与 REST 各 5000/小时），而 daemon、Monitor（`kc console`）、CLI 是各自独立的进程。`create_github_client` 创建的每个 client 都接上同一份账本 `<本机状态目录>/github-api-budget.json`（可用环境变量 `KC_GITHUB_API_BUDGET_PATH` 改位置）。各进程按以下方式共享额度和记录用量。
 
-- **暂停闸门**：任何进程撞到限流，会立刻去 `gh api rate_limit`（该端点不消耗额度）读真实重置时间，把对应类型（GraphQL / REST 分开计）标记为暂停到那个时刻；之后**所有进程**在暂停期内都不再发该类型请求（直接抛 `GitHubApiRateLimitError`），而不是各自重试、把日志写满。每 5 分钟（跨进程合计一次）还会免费探测一次额度：剩余为 0 时与限流错误一样让所有调用停下；剩余低于 `max(50, 5%)` 但没耗尽时，**只暂停 daemon 的轮询**（不再领新任务、不再空转），把最后这一小段预留给已经在进行中的收尾（创建 PR、改标签、发评论）和手动操作，所以快做完的任务不会被主动拦在门外；探测到额度已充足则撤销过期的暂停标记。
+- **额度保护**：各进程共用探测记录，正常有请求时约每分钟检查一次。每轮探测额外使用一次只取响应头的认证 REST 用户查询，计入用量。若额度端点与实际响应的 core 余量不符，采用较低余量和对应重置时间，403 的有效响应头也参与判断。REST 和 GraphQL 分别记账。当任一资源剩余不超过上限的 15%（最低 50 次），daemon 暂停新一轮领取，Console 暂停周期扫描与活跃任务轮询，给认领续期、收尾和人工操作留出余量。额度耗尽时，暂停对应类型的请求直至重置。外部工具仍能消耗同一账号的额度，因此预留不能保证续期一定成功。
+- **任务中心**：表头显示本机最近一次探测的余量、暂停原因与预计恢复时间。前端每分钟读取一次本机状态，不额外访问 GitHub。多个 Console 共用同一额度账本时，Backlog 由一个进程轮询。监控按 Console 历史数据库分别选出一个轮询进程，同库的其他进程待命，持锁进程退出后自动接替。不同库仍共享额度与暂停窗口。手动刷新仍可用。
+- **限流后接续**：归属无法核实时停止写回。本机心跳记录了限流且执行已排空时，等原认领完整租期届满、重新核对认领和人工接管状态，再按原流程恢复。限流对账标为 `github_rate_limit`，序号 0 不消耗普通恢复次数。其他进程只看到过期认领、缺少原因时仍按原安全策略处理。
+- **评论身份**：只对匹配的可信评论查当前账号。标准 gh 配置下，同进程合并身份请求并最多缓存一分钟，配置变更立即失效。环境令牌和无法辨别登录环境时重新读取，其他作者的权限每轮重新核验。
 - **用量账本**：每次真实请求按 `<进程来源> <graphql|rest>:<操作>` 计数（编号与仓库名已抹掉，如 `kc daemon rest:api GET issues/N/comments`），按小时保留 24 小时。计数先攒在内存里，每 10 次或 10 秒批量落盘，所以不会成为额外的 I/O 负担。daemon 每小时记一行汇总日志 `GitHub API usage this hour: total=…; …`，列出前 8 类；因为账本是所有进程共用的，这一行反映的是整台机器本小时各来源的消耗，可以直接回答“额度被谁用掉了”。想看完整数据：`jq '.usage' <账本路径>`。
 
 写入账本时持有旁路 `.lock` 的排他锁并在持锁后重新读盘合并，多个进程同时记账不会互相覆盖。
@@ -2352,7 +2508,7 @@ GitHub API 明确返回限流时，runner 和 supervisor 会把本轮标记为�
 #### daemon 的额度暂停与空闲退避
 
 - **暂停期整轮跳过**：账本处于暂停期（耗尽或额度偏低）时，daemon 不再发起本轮轮询（日志 `GitHub API budget is paused; skipping this round`），睡到暂停结束（单次最多 5 分钟，之后重新检查，因为别的进程的探测可能已让额度提前恢复）。
-- **空闲退避**：连续 2 个轮次没有读到任何 ready Issue 之后，轮询间隔每多一个空闲轮次翻倍，最多拉长到基础 `--interval` 的 4 倍（默认 120 秒 → 最长 480 秒）；一旦读到 ready Issue、或某轮出错，立即恢复基础间隔。退避的代价是新打上 `agent/ready` 的 Issue 最长要多等几分钟才会被认领，loop 的到期触发同理；`run_agent_daemon(idle_backoff_max_factor=1)` 可关闭退避。
+- **空闲退避**：连续 2 个轮次没有可领取任务、没有执行中任务且无异常后（仅等待依赖的任务不阻止退避），轮询间隔每多一个空闲轮次翻倍，最多拉长到基础 `--interval` 的 4 倍（默认 120 秒 → 最长 480 秒）；一旦发现可领取的任务、仍有任务在执行或某轮出错，立即恢复基础间隔。退避的代价是新打上 `agent/ready` 的 Issue 最长要多等几分钟才会被认领，loop 的到期触发同理；`run_agent_daemon(idle_backoff_max_factor=1)` 可关闭退避。
 
 > **常驻 daemon 升级后必须重启**：daemon 在启动时一次性加载代码。本页描述的 REST 化读取、暂停闸门与退避，只对**重启之后**的进程生效；长期不重启的旧 daemon 会继续用旧的 GraphQL `gh issue list` 轮询，那正是此前持续限流的主因。
 
@@ -2784,9 +2940,10 @@ Issue 执行失败后会被标记为 `agent/failed`，runner 不会再自动处�
 
 ### 错误分级与 fallback 链（escalation ladder）
 
-交付验证失败、提交失败、未产出 commit 或重复检查停滞不能直接证明执行器不可用。恢复耗尽或停滞时，runner 使用 supervisor 生命周期的强制只读 generate profile，在原工作区诊断一次，读取失败证据、历史尝试和代码差异。诊断必须提供原因、证据和具体下一步，选择：
+交付验证失败、提交失败、未产出 commit 或重复检查停滞不能直接证明执行器不可用。恢复耗尽或停滞时，runner 使用 supervisor 生命周期的强制只读 generate profile，在原工作区诊断，读取失败证据、历次修复、工作树差异和同分支 PR 检查。相同工作树的 PRD 门禁连续失败也可提前进入诊断。诊断必须提供原因、证据和具体下一步，选择：
 
-- `continue`：存在新的修复路径，当前执行器最多追加一次完整交付尝试（不再恢复或递归诊断）。
+- `continue`：存在新的修复路径，本轮授权当前执行器追加一次完整交付尝试。失败后如有新记录且仍有额度，再用最新证据诊断。
+- `wait`：短暂的外部依赖故障可在持有认领时按节点参数等待，重新核对执行权后再试。等待也消耗本轮额度。
 - `switch`：问题可自动修复，但当前执行器反复无效，说明换人为何可能有效，再走既有候选链。
 - `human`：有明确凭据、权限、外部操作或需求决策障碍，进入 `agent/blocked` 并给出人工动作。
 - `uncertain`：证据不足、诊断失败或缺少强制只读能力，保留失败与未知项，停止自动恢复；不冒充人工阻塞。
@@ -2797,17 +2954,21 @@ Issue 执行失败后会被标记为 `agent/failed`，runner 不会再自动处�
 
 - `check.parameters.empty_prd_attempts` 指定提前检查无产出的前几轮。默认值 1 表示仅首轮提前检查，0 表示关闭。满足条件时节点返回 `no_output`，默认连线回到 `implement`。
 - `implement.parameters.recovery_instructions` 随修复请求交给实现代理。`verifier.parameters.stalled_after` 是进入停滞诊断的连续失败次数，默认 3，必须为正整数。
-- 需要诊断时运行 `diagnosis` 子图。`diagnose.parameters.instructions` 指导只读监督器核对最近进展、当前阻塞和已尝试的修复，节点记录实际决定。执行端仍强制只读、认领检查和追加上限。
+- 需要诊断时运行 `diagnosis` 子图。`diagnose.parameters.instructions` 指导只读监督器核对最近进展、当前阻塞和已尝试的修复，节点记录实际决定。执行端仍强制只读、认领检查和追加上限。详见[诊断节点参数](configurable-workflows.md#diagnosis-policy)。
+
+诊断会报告失败类别 `failure_type`、修复目标 `target_node` 和是否有进展 `has_progress`。目标只决定先处理实现、检查、PRD 或验收证据中的哪一项，完整交付门禁仍会执行。工作树指纹包含 HEAD 和本地改动。只有指纹或失败阶段变化，且诊断确认有进展，才清零连续停滞次数。无法核实的变化不清零。旧版四字段回复最多授权一次追加，缺失记录、不可用的只读能力或未知动作不会授权进一步执行。
+
+新策略只处理已认领的交付过程，不自动重排历史失败。发布后的冲突、变基和推送继续受 PR 监督图与提交校验保护。进程重启后仍按中断接续契约核实原节点，无法唯一确定执行现场时暂停。
 
 主任务的修复调用在时间线上仍显示为 `fix`，与实施轮共用会话记录和超时续跑预算。执行器轮换会话 ID 后，下一轮读取最新记录。独立修复、审核和验证不覆盖这条记录。超时后仅在实际续传时发送简短指令。如果 CLI 在起跑前拒绝续传，新会话收到本轮完整请求。已起跑后失败则按原恢复流程处理。
 
-只读诊断选择 `continue` 时可返回 `session_strategy`。选 `resume` 时，Runner 重新核对当前工作树中执行器、工单、未完成状态和超时预算。没有可用会话、选择 `fresh` 或旧诊断没有该字段时使用新会话。两种选择都只追加一次。修复请求附带基线、当前 HEAD、最多 12 个未提交改动路径及最近 4 轮的阶段和历史错误摘要，最新失败和诊断单独给出。PRD 从待办移入归档后，恢复提示词与新一轮基线读取归档文件。现场信息仅供复核，验收和发布门禁保持不变。
+只读诊断选择 `continue` 时可返回 `session_strategy`。选 `resume` 时，Runner 重新核对当前工作树中执行器、工单、未完成状态和超时预算。没有可用会话、选择 `fresh` 或旧诊断没有该字段时使用新会话。每次决定只授权一次执行，换执行器不重置诊断额度。修复请求附带基线、当前 HEAD、最多 12 个未提交改动路径及最近 4 轮的阶段和历史错误摘要，最新失败和诊断单独给出。PRD 从待办移入归档后，恢复提示词与新一轮基线读取归档文件。现场信息仅供复核，验收和发布门禁保持不变。
 
 按默认配置，首次执行 PRD 时，如果 HEAD 仍是起点、工作树干净且重新读取的 Issue 仍开放，Runner 会在仓库验证和文档收尾前报告无提交，按原预算继续实现。已转人工、已关闭和无法确认远端状态时沿用原流程。缺少提交请求且 PRD 明确标记验证阻塞时，失败详情优先显示 PRD 中的阻塞和后续动作，保留提交协议错误。诊断员按原任务和验收标准寻找安全续跑路径。外部写入结果未知时先只读核对。缺少新的安全恢复路径时，说明停止原因和待确认的证据。
 
 当同一执行器连续三轮实际复跑都只有超时失败，或均为相同非零退出（逐项比较退出码和完整标准输出、错误输出，仅忽略项目日志行首的墙钟时间），且干净的 Git 代码树、验收脚本目录、检查定义、各项状态和时限都相同，若还有普通重试预算，runner 会提前转入现有停滞诊断。第三次有机会正常通过。检查中断、混合失败、工作树有改动、禁用复跑缓存或缺少可靠指纹时，不沿用这段连续计数。外部服务可能稍后恢复，诊断可根据新证据批准一次追加尝试。超时不计作通过，不能绕过独立验证或发布条件。
 
-追加尝试仍失败时，失败摘要按本次执行链合并后的记录计数，包含追加尝试。最终诊断使用追加尝试的失败阶段和脱敏摘要；缺少详情时标为待确认。先前诊断保留在原尝试中。各执行器的局部尝试编号仍可从 1 重新开始。
+追加尝试仍失败时，失败摘要按本次执行链合并后的记录计数，包含追加尝试。列表摘要先显示尚缺的交付物，再说明已完成部分和不确定条件；详情保留证据、负责人动作与最近技术错误。最终诊断使用追加尝试的失败阶段和脱敏摘要；缺少详情时标为待确认。先前诊断保留在原尝试中。各执行器的局部尝试编号仍可从 1 重新开始。
 
 值守看板的「执行过程」按本次运行展示工作流节点与 AI 调用。工作流节点和 AI 调用按发生时间共用一条时间轴。能通过工作流运行和节点执行标识唯一匹配的调用与节点合并展示，浅色底条表示节点区间，彩色条表示调用耗时。点击节点或调用在时间线下方展开详情，再次点击收起。手动切换时保持当前行的位置；从节点链接进入时自动定位详情。节点和 AI 调用详情中的「查看节点」会打开该次执行的节点契约，关闭侧栏即可查看对应激活的回放。只有记录了运行、节点和执行标识时才显示该入口。「查看本次工作流」打开对应运行，调用详情保留日志入口。从详情进入后，返回时恢复原选择和滚动位置。从时间线进入工作流后，点击左上方「返回任务时间线」可重新打开原任务的执行过程。节点与调用行均按浏览器本地时区显示开始时刻，展开后可直接核对完整起止时间和耗时。运行中的节点每秒更新耗时条。未闭合的调用只有在唯一关联到当前正在执行的节点且开始时间相符时才跟随计时。历史调用、未知结束时间或待核对事件保留时间点。调用明细、用量和费用只统计 AI 调用。节点尝试按开始时间排列，待核对时间表示系统发现结果未知的时刻，不能据此计算进程退出时间。当前工作流进入待核对时，看板归入阻塞分组，显示「待核对」并停止计时。查看记录不会重试任务。
 
@@ -2818,7 +2979,7 @@ Issue 执行失败后会被标记为 `agent/failed`，runner 不会再自动处�
 
 值守看板在失败行显示可识别的恢复原因与累计次数。在任务详情的历史运行记录或执行时间线的「执行过程」中查看验收命令和下一步，展开「原始诊断」可查原文。旧版追加失败记录可能只统计了最后一轮，且复用了旧证据，此时看板提示原因待确认，保留原文供查阅。
 
-日志与尝试详情记录 `[kc-recovery-decision]`，交接保留原验证失败。诊断复用 `stall_supervisor.diagnosis_timeout_seconds` 与 inactivity 超时；不受活跃进程停滞检测开关控制，也不会终止进程。换候选时从原 `max_recovery_attempts` 中扣除此前尝试数，不重置完整恢复预算；每个候选仍有一次首尝试和至多一次诊断批准的追加尝试，候选总数受 `max_agent_switches` 限制。该预算限定本次执行链，不声称跨重新认领持久化。
+日志与尝试详情记录 `[kc-recovery-decision]`，交接保留原验证失败。诊断复用 `stall_supervisor.diagnosis_timeout_seconds` 与 inactivity 超时；不受活跃进程停滞检测开关控制，也不会终止进程。诊断批准继续或换候选时，交接保留失败分类和脱敏后的核实线索。换候选时从原 `max_recovery_attempts` 和节点设置的 `max_repairs` 中分别扣除此前尝试数，取较小的剩余额度；每个候选仍有一次首尝试和至多一次诊断批准的追加尝试，候选总数受 `max_agent_switches` 限制。该预算限定本次执行链，不声称跨重新认领持久化。
 
 在把 Issue 标成 `agent/failed` 之前，runner 会按错误性质走一条分级阶梯，尽量自动恢复，而不是一遇错就失败：
 
@@ -3043,9 +3204,15 @@ agent/blocked ── 人工处理 + blocked-continue ──→ agent/running ─
 
 `kc recover --repo-id <仓库> --issue <编号>` 和 Console 的「恢复任务」按最新工单状态选择路径。在任务详情的「状态与操作」或仓库监控中可发起恢复。此操作可能启动执行器或写入 GitHub。
 
+显式选择随包 `delivery` 流程后，若唯一在途节点是 `check`，开启崩溃对账的 daemon、定向运行和任务恢复入口会核对本机进程、可信认领中的运行编号、租约、工作树分支和提交。确认进程已退出、租约已过期且没有其他执行者时，按原恢复预算对账。重新排队后，旧检查记为失败并释放占用，Runner 从原工作树继续，按可用性复用会话，重新执行必要验证。不会将中断的检查记为通过。自定义图、发布结果不明、人工接管或认领变化时保留原运行。
+
 - 执行中断时复用守护进程的认领对账。旧认领失效且现场可核实时重新排队，由 Runner 复用原工作树、可续传会话和验证检查点。未保存会话时可能重新执行部分步骤。没有在线 Runner 时排队后需要启动 Runner。
 - 发布失败时沿用下述发布收尾流程。
+- 最后一次尝试停在 PRD 交付检查且重试用尽时，失败摘要先显示尝试历史里的交付原因，再显示尝试次数。
+- PR 发布后，同一次监督中的返修和复核沿用交接的 Issue 工作树。修复推进提交后，重新读取远端 PR 并核对本地分支和 HEAD。分支偏离时停止，不在工作树内嵌套建树。跨进程恢复时仍从仓库定位工作树。
 - PR 监督中断时只重试原审核或修复节点，保留旧尝试及审核意见。旧版独立监督图和交付主图的监督子图都支持。必须确认原 PR、分支、提交、工作树和认领，受 `max_recovery_attempts` 限制。守护进程可自动接续明确因认领失效中断的监督，普通失败需显式操作。
+- 内置 PR 监督等待 CI 时，如果同一提交已确认存在合并冲突、检查仍为 pending 且没有检查明细，下一次轮询会把原始检查状态交回监督节点。结束等待不代表 CI 通过，修复预算和人工接管限制仍生效。
+- 监督运行已失败而 Issue 仍显示 `agent/supervising` 时，守护进程会核对原运行、唯一失败节点、认领、PR 和工作树。确认普通失败或失败节点已用完自动恢复预算后，状态更新为 `agent/failed`，不重新执行实现或发布。若执行结果未知、有效认领仍在、提交变化或工作树不干净，保留现场。核对失败原因后用 `kc recover --repo-id <仓库> --issue <编号>` 在剩余预算内接续原监督。显式恢复可通过相同机器编号确认本机进程已退出，跨机器仍须等租约失效。
 - 独立 PR 监督（`publication_recovery`）在接续时再次退出，守护进程会在取得本机运行权后将遗留的运行节点标为「待核对」，保留结果未知的尝试。仅原修复节点可以在旧认领失效、PR 与本地分支及提交一致、工作树干净且重试预算充足时接续。若有本地修改，先核对并保留工作成果，守护进程不会清理工作树或重新发布 PR。监督恢复日志跟随原 Issue，可在任务详情或 `kc logs` 中查看。
 - 已关闭或已移交审核的任务无需恢复。其他执行者仍持有任务、人工接管、活动工作流、外部写入结果未知或工作树不匹配时停止，先核对原运行。
 - `kc handoff` 只记录交接指令，不负责恢复执行。
@@ -3106,7 +3273,23 @@ uv run kc recover --issue 5
 
 # 如果当前分支名不包含 issue 编号，需要显式确认分支
 uv run kc recover --issue 5 --branch feature-xyz
+
+# 只读诊断 / 预览 / 按计划确认
+uv run kc recover --repo-id demo --issue 41 --diagnose --json
+uv run kc recover --repo-id demo --issue 41 --dry-run --json
+uv run kc recover --repo-id demo --issue 41 --apply-plan <PLAN_ID> --json
+uv run kc recover --repo-id demo --all-failed --dry-run --json
 ```
+
+`--diagnose` 只读查询工作流、节点历史与可核对的远端事实。`--dry-run` 返回绑定运行版本、提交、工作树内容和节点输入指纹的计划标识；确认时 CLI 会重新读取计划，事实变化则以冲突退出。输出的 `owner` 表示当前建议动作的责任方：`runner` 表示已有入口可以接续，`human` 表示需要维护者核对或决定，`none` 表示无需后续操作。内置交付图中，只有唯一关联的 `commit-stages` 子流程且取证节点单独失败时，计划才会显示 `resume_evidence`；它会核对已通过检查所记录的工作树摘要和当前提交。批量确认只接受 `safe: true` 的本地复查项。单项预览若显示 `queue_review: true`，确认后还会将匹配原草稿的任务切到 ready，允许 Runner 重新认领后沿原图送审，后续独立验证可能调用模型。两种影响绑定不同的计划标识，不可混用。没有草稿时只做本地复查。即使原实现修复次数已用完，也可复查本地材料，不能增加修复额度。环境问题、检查失败和独立验证中断的建议可能为 `repair_environment`、`resume_check` 或 `resume_verifier`，这些建议本身不授权重跑。恢复执行权后，原取证节点会按执行 ID、工作树、配置和证据内容复核本地回执，匹配才复用。该回执不代替独立验证。提交或工作树内容变化会使旧检查与旧计划失效。
+
+监督计划会显示已用、上限和剩余额度。已发布的监督任务同时核对远端修复记录与本地激活，取较大值以免重复扣减。远端版本或额度不明时停止接续。额度耗尽时动作是 `request_human`，确认入口在派发前拒绝计划，不会再调用监督或修复执行器。其他恢复仍经过原有认领、持锁、预算和外部操作检查。无法唯一定位、存在待对账操作或不支持通用接续的失败会要求人工处理。批量执行时，保存预览 JSON 中的 `selection` 数组为 UTF-8 文件。可以删除不需要的项，每项只保留原始的 `repo_id`、`issue_number`、`plan_id`。旧记录缺少步骤契约时会从可选项中排除。
+
+```sh
+kc recover --repo-id demo --all-failed --safe-only --apply-plan selection.json --json
+```
+
+每项单独取得 Issue 和工作树锁，复查认领、草稿、版本和证据。遇到丢失回执的评论，仅按原标记核对可信评论，无法唯一确认时停止该项。没有远端认领、续租或交付写入。已完成的相同计划读取本地回执。预览退出 10，确认成功退出 0，格式错误退出 2，未授权退出 4，冲突退出 5。部分失败时查看 `receipts` 中每项的退出码和诊断。
 
 ### 分支安全与 Issue number 边界
 
@@ -3268,7 +3451,7 @@ publish_strategy = "base_branch"
 4. 发布成功后尝试刷新本机单条快照，实际入队时通知本机 daemon。其他设备仍按各自的远端同步周期更新。首次执行逐项核对固定提交中的 PRD 和配套材料。发布凭据损坏、固定提交不可读或材料不符时停止，保留现场。
 5. 合并后 Backlog 根据关联工单和 PR 状态停止重复派工，不清理用户文件。用 `git diff HEAD -- tasks/pending/example.md` 查看已跟踪草稿，另用 `git status --short` 查找新增文件，核对归档后自行决定后续修订。
 
-中断后复用原工作树时，Runner 会核对工作树和 Git 元数据里的任务 URL 与分支。只有同一任务在发布后留下了对应的验证计划，才允许继续使用已修改的待办 PRD 或同名归档。两处只能保留一份，标题和 Issue 链接须与发布版一致，正文发生变化还须追加完整的 Change Log。固定提交必须仍在当前历史中，附件和其他发布文件仍按原版核对。核对失败时保留本地修改，不要为了重试直接重置工作树。通过这一步只代表可以续跑，后续验证和验收照常执行。
+中断后复用原工作树时，Runner 会核对工作树和 Git 元数据里的任务 URL 与分支。只有同一任务在发布后留下了对应的验证计划，才允许继续使用已修改的待办 PRD 或同名归档。两处只能保留一份，标题和 Issue 链接须与发布版一致，正文发生变化还须追加完整的 Change Log。固定提交必须仍在当前历史中，附件默认按原版核对。若当前分支沿第一父提交可追溯到发布版本，允许复用同一 Issue 的 Runner WIP 检查点中已提交的修改。发布时已有验证计划的，检查点必须更新该计划。对于声明为 stack 的依赖，也可核对双亲合并的第二父提交与同仓上游本地任务分支尖端，变化的附件须逐一与该上游版本一致，且验证计划须为发布后新增。对于 via-main 依赖，若验证计划为发布后新增，发布点之后的首个提交须直接合入已在配置的远端主线跟踪引用中的提交。Runner 用 Git merge-tree 重算双亲的无冲突合并，变化附件须与重算结果一致，后续提交可补充验证计划。此核对只解释附件来源，上游是否完成仍由依赖门禁判断。未提交的附件差异、缺失文件或归属不明的提交仍暂停核对。核对失败时保留本地修改，不要为了重试直接重置工作树。通过这一步只代表可以续跑，后续验证和验收照常执行。
 
 Runner 识别到已发布 marker 后，会先验证 PRD 锚点；锚点缺失、指向仓库外或不是 Markdown 文件时会阻断该 Issue，不会静默跳过 PRD 覆盖并继续使用默认执行器。
 
@@ -4106,6 +4289,7 @@ verifier 能跑的就是 builder 写进 manifest 的那些 capture 脚本，而�
 - **主演示录屏（`primary_demo`，可选）**：rv 逐项证据是给 verifier 的，人看不出重点；主演示是给人看的那一段。PRD §9.1 的「主演示脚本」写明 3–6 步与每步画面，执行者照脚本另录 `demo-<slug>.mp4`（不复用回归 e2e 顺带录的视频），每步叠字幕、结果停留可读；要证明外部系统行为的步骤用真实依赖，拿不到凭据就在该步字幕写「mock，未验证」。`evidence.json` 顶层写 `primary_demo: {file, steps: [{caption, result, mock}]}`：`file` 必须存在于证据目录，否则证据门禁报错；有它时 PR 证据评论第一块是「主演示」（录屏链接 + 每步结论，mock 步带 ⚠️），rv 逐项内容折叠进 `<details>`，没有它时评论保持原样。verifier 提示词会列出各步，未标注的 mock 记 finding，单独出现时判 yellow。不对录屏时长、字幕或内容做程序检查。
 
 - **默认开、可按仓关**：新键默认 `true`，既有 `.kedacode.toml`（无此键）升级后自动获得该门禁；确需关闭在 `[agent_runner.validation]` 写 `frontend_visual_evidence_required = false`，前端目录命名不同则用 `frontend_paths` 覆盖。
+- **文件边界**：证据枚举和上传共用同一文件检查。空截图、空录屏、硬链接、符号链接和经链接目录引入的视觉文件不计入证据，也不进入上传清单。文件检查不能证明画面内容或还原度。
 - **只拦不产**：本门禁只保证"缺视觉证据即拦下"，不负责替你把证据跑出来；让 runner 环境能跑前端 e2e 属容器化能力。
 
 ### Structured evidence manifest 格式
@@ -4198,7 +4382,7 @@ daemon 软门禁与合并队列自动勾选共用同一份 marker 契约，一�
 
   `investigating` 表示调查未完成，`environment_blocked` 表示环境受阻，`verification_failed` 表示执行器自查未通过，`human_required` 转人工处理。开放工单上的 `no_change` 只提示复核收尾条件。只有任务明确允许且检查完整时，执行器才应先记录证据并关闭 Issue。Runner 不会根据自报结果关单、授予验证通过或创建 PR。不要在报告中包含凭据。
 
-  沿用原工作树、可续传的实施会话、重试间隔与预算。同一次提交子图执行中，连续两次检查证据和工作树指纹相同（包括两次均缺少报告），仍有重试额度时提前进入只读诊断。只有诊断允许继续时才追加一次针对性尝试。追加后仍报告环境阻塞时，保留最新证据并转入人工阻塞，等待确认依赖或服务可用。已有人工阻塞、认领失效和预算耗尽规则仍生效。自报证据按脱敏后的文本比较，替换措辞可能影响判定，不能替代实际验收。
+  沿用原工作树、可续传的实施会话、重试间隔与预算。同一次提交子图执行中，连续两次检查证据和工作树指纹相同（包括两次均缺少报告），仍有重试额度时提前进入只读诊断。每次追加针对性尝试前都需要诊断授权。追加后仍报告环境阻塞时，保留最新证据并转入人工阻塞，等待确认依赖或服务可用。已有人工阻塞、认领失效和预算耗尽规则仍生效。自报证据按脱敏后的文本比较，替换措辞可能影响判定，不能替代实际验收。
 - 其他情况仍须正常交付。提交代理处理完后若 HEAD 未前进，Runner 在提前发布 Draft PR 和启动独立验证前进入失败恢复。普通 open/no-change 未返回有效进度报告时记为 `no_commits`，重试时重新核对工单约定。读取状态失败、执行前已经 blocked 或工作区不干净均不能视为完成。已有提交仍走原有复用流程。
   无 PRD 闭合和新 blocked 路径的 `kc run` 集成验证由 `tests/test_agent_runner_recovery.py` 覆盖：`test_run_once_completes_recovery_or_hands_off_no_change_issue[closed-noop]` 确认闭合收敛不建 PR，`[blocked-noop]` 确认 blocked 状态保留且不重试、不发 PR；`test_recovery_loop_exhausted_raises_max_retries` 确认干净树但状态仍 open 时 fresh read 被问过、门禁不放行，Issue 照旧 `no_commits` + `agent/failed`。三点容易读错的口径：
     - 「worktree 没有变更」按 `git status --porcelain` 判定，**含未跟踪文件**（只被 `.gitignore` 排除的 runner 产物如 `.agent-runner/` 不计入）。巡查 Agent 若在关闭 Issue 后留下了任何未跟踪产物，本轮仍按 `uncommitted_changes` / `no_commits` 失败，不会冒充「无改动完成」。
@@ -4363,9 +4547,10 @@ Claude stream (Issue #23: https://github.com/owner/example-repo/issues/23) still
 | `ok` | 进程正常退出且退出码 0 | `-` |
 | `failed` | 进程退出了但退出码非 0 | `nonzero_exit` |
 | `timeout` | 墙钟超时或静默期超时被杀 | `timeout` |
+| `error` | 心跳已确认本次调用失去 Issue 认领，Runner 停止交付。先检查续租日志和认领归属，无需据此切换执行器 | `claim_lease_lost` |
 | `error` | 进程没能正常收尾（agent 不存在、OS 错误、运行时异常） | `agent_unavailable` / `os_error` / `runtime_error` / `unknown` |
 
-失败分类**只按异常类型判定，绝不读异常文本**——这是防止把提示词、密钥或 Agent 自由输出带进账本的结构性保证。整条标记行与整份 `detail_json` 只可能出现：闭集枚举、自生成的 id、整数退出码，以及经白名单校验的模型 / agent / session 字符串。
+已确认的认领失效优先于进程输出中的额度信号，并保留可用的退出码。其他失败按异常类型或执行器的已知额度信号分类，分类字段不写入原始输出。整条标记行与整份 `detail_json` 只可能出现：闭集枚举、自生成的 id、整数退出码，以及经白名单校验的模型 / agent / session 字符串。
 
 `duration_s=` 用单调时钟算墙钟耗时，不采信执行器自报的 `duration_seconds`（那是子进程视角，合成结果里恒为 0）。
 
@@ -4648,7 +4833,11 @@ job 约每 5 秒查一次，同时最多轮询 3 个 job；这个限制只约束
 
 ### 值守看板与桌面小窗 {#runtime-dashboard-status}
 
-任务详情区分**当前 Issue 状态**与**历史运行记录**。当前为 `agent/ready` 时，显示「等待 Runner 认领，本轮尚未开始」，
+内置交付图返工或接续时，若旧版摘要只因缺少空的 `run_budget` 字段而不同，Runner 会在核对完整定义后沿用原运行，保留原节点记录。节点、连线或预算确有变化时仍会停止接续。
+
+任务详情区分**当前 Issue 状态**与**历史运行记录**。即使标签仍为 `agent/ready`，同一工单的本机交付主图有唯一活动认领、存活进程和执行中节点时，看板显示「运行中」。恢复账本要求人工处理时显示「待核对」，请先检查仓库内的 `.agent-runner/recovery/issue-<编号>.md`，确认未完成的外部操作，避免重复写入。
+
+当前为 `agent/ready` 且没有上述执行或阻塞证据时，显示「等待 Runner 认领，本轮尚未开始」，
 历史错误、运行时间、结构化调用与日志默认折叠，不自动读取历史调用或日志。展开后明确标注「上次运行失败原因」与「历史输出」；
 历史输出只读取该 Issue 最近保存的日志文件一次，不轮询或自动跟随新尝试。失败、阻塞与暂缓任务默认展开最近运行，便于排查。
 只有当前运行窗口尚未结束时，详情才展示实时输出并轮询调用。仓库、Issue、运行标识、开始/结束时间或状态变化时，
@@ -5939,7 +6128,7 @@ PRD 的 `Delivery Dependencies` 小节会解析为两类依赖边（Issue 与 PR
 - `Depends on tasks/issues: tasks/pending/xxx.md`：等待上游 PRD 合并或归档。归档随交付 PR 一起合并进主线，解锁时机就是该 PR 合并；上游 PRD 可能带着 🧍 待人工验收归档（已归档 ≠ 已验收），下游照常解锁。
 - `Depends on tasks/issues: tasks/archive/xxx.md`：视为已完成上游；默认 pending 视图不展示 archived PRD，但仍会用它们解析依赖。
 
-存在未满足依赖的 PRD 显示为「等待中」并给出阻塞原因；无法解析的 PRD 引用显示为「依赖未解析」；形成环的依赖会标红提示修正。
+存在未满足依赖的 PRD 显示为「等待中」并给出阻塞原因；无法解析的 PRD 引用显示为「依赖未解析」；形成环的依赖会标红提示修正。看板会标出每个环上的全部 PRD，包括自依赖和多个环重叠的情况。仅依赖环中任务的下游仍显示等待的直接上游。
 
 ## Idea Inbox（想法采集 + 草稿审阅）
 
@@ -6021,6 +6210,7 @@ Loop 记忆的 canonical revision、来源事件、后台任务、lease 与 tomb
 注：相对路径 **相对目标仓库主检出根** 解析，而不是相对每个 Issue 的工作副本。
 
 - `<repo_identity>` 是 canonical 主检出路径的 SHA-256；哈希只用于本机短期目录隔离，不依赖仓库名或 registry `repo_id`。迁移主检出路径会生成新的本机身份。
+- 存储层生成仓库分区名、长期记忆的类别和主题名、Skill 草稿名时，先去掉首尾空白，空值用 `default`。字母、数字、`-`、`_` 和 `.` 保留，其他字符逐个换成 `_`。短期记忆还会把单独的 `.` 和 `..` 分区名分别换成 `_` 和 `__`。
 - `context.json` 的 `summary` 和每个 attempt 的 `detail` 只保留详情中的首条有效诊断行（跳过空行、代码围栏和 `stdout:` / `stderr:` 标签），最多 240 个字符；完整文本通过相对 `detail_log_path` 引用。`final_solution` 也使用同样的摘要与日志引用格式。
 - 读取新格式时，store 会把可用详情日志还原成完整文本，因此成功后的 Skill 蒸馏仍会收到完整 attempt history 和 final solution。缺失、非法、越界或指向目录外的符号链接会保留 JSON 中的摘要，不中断读取。
 - 旧版仓库内 `<repo_path>/.kedacode/memory/short_term/<repo_id>/<issue_number>/context.json` 仅作为只读 fallback；自定义 `base_dir` 还会只读查找该路径下的旧 `repo_id` 分区。旧版 `issue-<N>` 分区也兼容。读取不会迁移、覆盖或删除旧文件。全局默认目录不会按 `repo_id` 猜测或读取无身份的旧分区。
@@ -6080,6 +6270,12 @@ kc memory worker start|status|stop --json
 - **不替换** checkpoint / WIP commit 机制：短期记忆只存上下文摘要，文件状态仍由 git 与 checkpoint 负责。
 - **不替换** hooks（如 `check_guidelines_consistency.py`）：hooks 负责静态检查；loop 记忆只作交接辅助，不能更改权限、验证或发布规则。
 - **不修改** 外部 agent CLI 协议：所有注入通过 runner 侧 `build_prompt` 完成。
+
+## 回环服务进程的身份与回收 {#candidate-service-identity}
+
+后端的 `CandidateServiceManager` 用于管理受信任的本地回环服务。它依赖 macOS 或 Linux 的 POSIX 进程组，缺少支持时拒绝启动。模块本身不启用跨仓运行，也不提供文件系统或网络沙箱。
+
+macOS 框架解释器可能改写启动路径。服务就绪时，管理器会核对进程组、创建时间、监听端口、实际可执行文件和参数，再保存实际命令行。恢复后只对身份完全匹配的服务发信号。调用方应保留 `stop_or_retain` 返回的非空句柄，确认停止后再替换服务。启动超时的兜底回收只针对仍持有的直接子进程。
 
 ## 容器化运行（Containerized Runner）
 
@@ -6719,7 +6915,8 @@ PR 值守状态独立探测本机托管及手动启动的监督进程，失败�
 监督修复的新认领晚于上一轮结束、且服务端评论更新时间对应的租约仍有效时，
 看板按新认领开启运行窗口，清空旧轮次的 Agent、模型、结果与耗时；同机认领也适用。
 租约缺失、过期、同步失败或时间不合法时不凭认领推测运行中。
-新认领晚于旧终态但租约缺失或过期时显示「等待认领同步」，清空旧轮次结果与耗时。
+新认领晚于旧终态但租约缺失或刚过期时显示「等待认领同步」，清空旧轮次结果与耗时。
+租约过期后再经过一个完整租期仍未续约，任务表显示「执行中断」。在详情的「状态与操作」中点「恢复执行」会重新读取认领。看板提示本身不授予执行权，租约缺失时也不会据此强制回收。
 全量扫描、单卡刷新和认领后的首次更新均读取可信评论的服务器更新时间与 TTL；
 心跳续租成功后同步单卡，避免 30 分钟全量扫描间隔超过租约有效期。
 同一轮认领的简略更新保留已有租约，不同机器或开始时间的新认领不继承旧租约。
@@ -6728,6 +6925,8 @@ PR 值守状态独立探测本机托管及手动启动的监督进程，失败�
 只让对应卡片缺少当前状态，不会把整仓快照判为不完整而停止刷新。
 生命周期身份会跨重试复用；新一轮窗口优先取生命周期时间线最近的 started / claimed
 事件，不使用 Issue 首次开始日期代替本轮开始时间，也不沿用旧结束时间、终态或旧轮次的模型与阶段。
+仓库扫描失败时，看板保留上次快照并提示同步异常。只有任务自身的运行账本或生命周期记录了暂缓，才显示「暂缓重试」。任务列表、分栏和详情会说明原因。GitHub API 限流时，如果还要等当前认领租约到期，看板会提示“等待认领租约到期”。预计最早重试时间取本轮退避结束与最近一次成功续租预计到期时间中的较晚者，按浏览器本地时间显示。到期后由 Runner 在后续轮询中复核执行权，实际开始时间可能更晚。旧记录缺少有效时间或等待期已过时，只提示等待后续轮询，不按旧快照推算。实现已成功且仍带有 `agent/supervising` 标签时，看板保留已知的 CI 等待或复核状态，其他监督进度等待同步确认。缺乏判断依据的任务显示「状态未知」。
+
 实现运行成功结束后，若 `agent/supervising` 与本轮生命周期的审查阶段一致，且账本记录了不早于实现结束时间的实现完成或审查开始事件，显示「运行中」并说明 PR 监督或修复尚未收口。该阶段使用独立的展示窗口，不沿用实现轮次的结束时间、执行器或成功结果；等待 CI、同步失败和生命周期终态仍优先处理。
 同一会话已有终态事件时，后续 Token 观测事件不能使它重新显示为执行中。
 运行标签和未收口账本都是观测依据，不证明执行进程此刻存活；卡片直接披露这一限制。
@@ -6851,7 +7050,7 @@ kc issue dependencies set 199 --depends-on 198 --sequence via-main
 ```
 
 `stack` 仅支持一个上游；`via-main` 可重复传 `--depends-on`。
-`set` 只允许开放且未执行、未进入评审或故障状态的 Issue，拒绝自依赖和非法编号。
+`set` 只允许开放且未执行、未进入评审或故障状态的 Issue，拒绝自依赖和非法编号。执行和评审标签按大小写不敏感匹配。关联 PRD 的依赖字段或列表续行含 HTTP(S) 地址时，单仓编辑器会在出队前拒绝覆盖，即使同一行还列有本仓编号。人工接管期间即使仍有 ready 或 waiting 标签也不能修改依赖。出队后及发布后复读时发现接管，停止后续写入。
 它保留 Issue 的其他正文，更新依赖标记，并按真实依赖判定设置 waiting；已有的队列就绪状态会被保留：
 原本带 `agent/ready`（或带 `queue_ready` 发布元数据的 `agent/waiting`）的 Issue 即使新上游未满足也保留
 `agent/ready`，此时 ready 与 waiting 并存，由 runner 之后重新判定；原本既非 ready 也非 waiting 的
@@ -6886,3 +7085,106 @@ kc handoff --issue 530 --message "在 --json 输出里补充 delete_command 字�
 - 不会强行中断运行中的非交互子进程，回执明确返回 `effective_at: "next_handoff"` 与当前活跃 claim 信息；
 - 支持 `--dry-run`（校验并预览，退出码 `10`）、`--agent`、`--preset`、`--json`；
 - 执行循环在启动未使用覆盖提示词的首次实现代理调用前读取 Issue 评论，按评论顺序将待处理指令加入实现提示词，并应用最新的 Agent 覆盖。已有 `kc:handoff-consumed` 标记的指令会被过滤。当前执行路径没有自动写入该标记，因此后续符合条件的调用仍可能再次加入同一指令。`--preset` 只写入交接评论并回执，**当前执行路径不会应用预设覆盖**；要更换模型请改用模型预设或生命周期矩阵。
+
+### 看板恢复摘要、预览与本地证据复查
+
+`GET /api/v1/agent-runner/console/runtime/tasks` 的每行提供 `recovery_summary`，仅使用当前快照，不逐行查询远端。正常运行或已收口时为空。其余行用 `owner`、`reason` 和 `next_step` 说明责任方、卡点和下一步。整仓同步失败时，阻塞任务会注明上次记录的原因。单任务刷新按自身观察时间更新，只清除早于本次观察的整仓错误，其他任务保留原提示。时间精度不足以判定先后时保留提示。历史失败不能确认当前阻塞条件，需核对 Issue 最新交接。人工接管时等待交还。列表和详情的「状态与操作」展示同一份摘要。列表将历史结果标为「上次」，长原因可在详情展开阅读。摘要不授予执行权。
+
+在详情的「状态与操作」点击「预览恢复计划」，可按需核对记录节点、记录提交、工作树和远端提交、监督额度及执行影响。已知提交不一致时，先核对版本，历史成功不能证明当前版本通过。仅当工作流确认可安全取证、记录与工作树提交一致且没有已知版本冲突时，预览才说明保留实现、重查本地证据和脚本位置。独立验证仍需执行。预览不会更新认领或续租记录。切换工单后需重新预览。预览失败不会触发重跑。
+
+本机 Console 的 POST `/api/v1/agent-runner/console/repositories/{repo_id}/recovery-apply` 接受 `plans` 数组，每项仅含预览返回的 `issue_number` 和 `plan_id`。一次明确选择同仓库 1 至 20 项，重复编号或多余字段整批拒绝。服务端逐项持锁复核，只允许本地取证，不入队送审。回执 `checked` 表示本地检查已确认，独立验证仍待执行。`conflict` 需重新预览并核对权限、归属及版本。`unknown` 或网络中断时先查恢复账本，勿重发整批。
+
+向 `/api/v1/agent-runner/console/repositories/{repo_id}/recovery-preview` 发送 POST 请求，正文如 `{"issue_numbers":[12,15]}`。每次限同一仓库 1 至 20 个正整数，按首次出现顺序返回 `plans`。预览可能读取远端状态，不认领或派发。单项核对异常显示“尚未核实”，不返回计划编号。即使 `safe` 为真，执行前仍需重新核对授权和计划。
+
+
+在同仓任务列表展开「批量恢复」，明确选择至多 20 项。确认只包含有本地证据校验授权的任务。筛选变化后重新选择。在单项详情也可确认本地复查。受理回执仅说明本地校验结果，独立验证和交付状态以刷新后的看板为准。未获授权、执行权已转移或版本不匹配时重新预览。连接中断后先核对已有回执，不重新派发。
+
+- 同仓批量使用 POST `recovery-apply`，传 `{"plans":[{"issue_number":12,"plan_id":"<预览返回的24位编号>"}]}`。部分冲突返回逐项结果。
+- 单项使用 POST `issues/12/actions`，传 `{"action":"apply_recovery_plan","plan_id":"<预览返回的24位编号>"}`。失效计划返回 409，跨站写入返回 403。两者都不允许指定执行器、触发远端发布或重排任务。
+- 针对待核对的 GitHub 写入，按操作标记回读，查不到评论仍需核对。预览可显示同分支 PR 和本地提交差异，不会自动覆盖任何一端。
+- 仓库锁脚本拒绝 PRD 认领后，同一 daemon 在 30 分钟内对同一把锁延迟认领。释放或换人后下轮可重新仲裁。退避不会删除锁，也不会把心跳过期当作接管许可。
+
+### 失败原因与恢复顺序
+
+值守看板优先展示本轮执行的具体失败原因。只有尝试次数时，补查最近的失败报告和异常行。新认领会截断旧诊断。失联对账判失败时，先确认旧进程已经停止，再核对工作树、远端提交和剩余预算。看板摘要不授予重试权限。
+
+- 失败命令可单独输出一行 `KEDACODE_CHECK_RESULT={"version":1,"disposition":"human_action_required","failure_type":"environment_blocked","summary":"验证环境缺少必要配置","next_action":"核对工作树的配置来源"}`。只有已核实需要人工介入时才发出，不要输出凭据。原有省略失败类型的人工阻塞协议仍有效。普通报错进入既有恢复流程，停滞或耗尽预算后由只读诊断结合证据判断。
+- `commit-stages` 的 `check` 与 `commit` 节点分别用正整数 `stalled_after` 控制仅 pytest 耗时变化的连续失败阈值。默认和旧冻结图均为 3。完全相同的失败与工作树仍按原规则提前停止。检查节点的 `no_progress_after` 单独控制无新增执行证据的停滞阈值，默认和旧图均为 2。
+- 看板按本轮失败分类和调用终态给建议，缺乏依据时保留未知。PRD 门禁未通过时，核对实现、验收清单和当前提交的验证证据。
+- 平台确认冲突时优先处理冲突。普通 CI 失败最多补查一个当前提交的失败任务，将失败注解与实时分支比较交给监督器判断。仅有基线落后或一句提示不能决定变基。执行仍受人工接管、工作树、变基额度和受保护推送规则约束。
+
+## 视觉审查判定规则（开发中）
+
+`VisualBatch` 分开接收可信基线固定的必查清单和采集结果。禁止根据收到的截图反推必查范围。漏采、额外状态或状态被替换时，初审不发图，发布复核也不能沿用残缺批次的通过结论。
+
+需要逐状态跟踪缺失证据时，在目标分支预先提交仓库根目录的 `.kedacode-visual-review.toml`。
+
+```toml
+schema_version = 1
+
+[[states]]
+page_id = "board"
+state = "empty"
+```
+
+可为状态添加 `reference = "design/board.png"`。路径从仓库根目录的 `design/` 开始，目录和文件主名只用英文字母、数字、下划线或连字符，清单可记录小写 png、jpg、jpeg 或 webp，当前采集和看图适配器只接受 PNG，其他格式保留未判定。报告中每个引用状态的 `reference_blob` 固定到共同祖先中的非空普通文件。缺文件、链接或无效路径使整份清单无效。读取基线清单和图片时忽略 Git 替换引用。按对象去重后，每批最多读取 64 MiB 原始内容，逐状态记录 SHA-256 摘要 `reference_digest`。超限、读取不完整或执行器不支持二进制读取时，整批保持未判定。摘要不代表图片已解码，也不生成读图回执。
+
+范围检查只读取共同祖先中的普通清单文件（最多 64 KiB）。每个页面和状态标识使用 1 至 80 个英文字母、数字、下划线或连字符，组合必须唯一。前端变更缺少读图回执时，报告记录基线提交、清单 Git 对象和逐状态的 `INCONCLUSIVE`。候选分支修改清单不能缩减本轮范围。清单缺失时保留整体未判定，链接、重复状态或解析失败时另记 `manifest_error`。清单仅列出待核对状态，不执行页面操作，也不授权发送图像。
+
+内部方法 `VisualScopeReport.build_batch` 按共同祖先清单中的页面和状态匹配可信截图，直接复用 Git 原始参考图。漏采保留空项，清单外状态和候选提交不符会被拒绝。审查版本绑定候选提交、清单对象、模式以及采集端提供的模型、配置和环境指纹。拼装批次只在本地进行，不授予外发权限，也不生成读取回执。
+
+内部入口 `run_visual_review` 要求可信调用方按完整清单传入已检查敏感信息的图片字节，缺图保留空项。可信环境通过 `ApprovedVisualReviewer` 绑定固定目的地的适配器、模式、轮次和完整状态集合（含版本及图片摘要）。换图、换版、切换模式或进入复验均需重新授权，否则返回 `SECURITY`。整批核对通过后才发送不可变图片字节。关闭、无授权或任一图片不符时不会发图。本地摘要不能替代适配器的实际读取回执。适配器或缓存中的状态键、轮次或判定字段类型错误时，记录审查故障，已有安全告警优先。适配器报告安全风险或审查故障后，立即保留该结论并停止发送后续图片。生产验证器从本机授权文件读取采集及看图命令，缺少授权时按模式写入未判定报告或阻断交付。
+
+内部函数 `decide_visual_review` 按状态核对候选版本、实际截图摘要和可选参考图摘要。调用方须从可信基线生成清单，从图像适配器取得读取回执。模型自述不能作为回执。实际截图和参考图须分别提供对应的读取摘要。即使两张图内容相同，也不能用一次读取代替两项回执。摘要对调或缺失时，结果为 `INCONCLUSIVE`，不会触发返工。同一轮的所有状态必须来自同一候选版本。即使各自匹配清单，混用版本也不能通过或触发返工。每份结果须绑定本轮轮次，即使截图相同也不能沿用上一轮通过结论。没有参考图时只评质量，若仍给出还原度结论则判为证据不足，不能触发返工。缺少状态、重复状态（包括同一状态绑定不同截图）、版本不一致或缺少必要分项时，强制模式阻止交付。安全风险和审查服务异常优先于返工。只有强制模式首轮的明确偏差会请求修复，复验仍有偏差时停止。仅报告模式保留结论，关闭模式不产生判定。
+
+还原度和质量各自判为 `BLOCKER` 时，须分别提供对应的 `VisualBlocker`。每条发现写明位置、预期、观察、依据、影响、最小修复和复验动作。依据限设计、明确规则或操作障碍，设计依据须有参考图。发现缺项、与分项结论不符或仅属偏好时判为 `INCONCLUSIVE`，不派发返工。这项检查只验证字段完整性和对应关系，仍需独立审查者核实内容。
+
+内部入口 `review_with_visual_repair` 保留初验的逐状态结论和返工依据。仅强制模式下证据完整的首轮阻断可以调用一次修复与重采入口。预算用尽时传入空入口，原阻断保留。复验必须换用新提交和第二轮授权，基线、清单、环境指纹、状态集合及对应参考图摘要保持不变。末轮结论用于判断是否仍需阻止交付，历史记录不能再次派发返工。每次向看图适配器发送前复查授权。上传前重新比对当前配置、提交、可信记录与图片摘要，撤销公开权限后旧图不再上传。
+
+内部函数 `recheck_visual_review` 在发布复核时重新核对完整状态、版本、轮次和当前图片字节。调用方应从可信来源重新取得清单和快照。即使清单里的摘要未变，图片被替换也会使旧通过结论失效。复核保留安全风险和审查故障，不会再次发图或请求返工。
+
+适配器抛出异常或未返回审查对象时，记录为 `REVIEW_INCIDENT`，必选模式阻止交付，不触发实现返工。
+
+在 `[agent_runner.validation]` 设置 `visual_review_mode`。默认 `off` 保留原行为。独立验证入口先固定候选提交。计算共同祖先和检查差异时忽略本地 Git 替换对象，报告沿用同一候选提交。按共同祖先到该提交的差异检查 `frontend_paths`，与普通 verifier 开关独立。前端子模块的提交指针变化也计入范围，即使本机 Git 配置忽略子模块。共享样式文件（CSS、SCSS、Sass、Less、Stylus）也触发审查。任务可在 Issue 正文用 `<!-- kc:visual-state board/loaded -->` 指定状态，多项重复写。每项必须存在于获批清单，仍核对整个清单。仅改后端且没有状态声明时跳过。无法确认范围或前端缺可信读图回执时，`report` 在任务证据目录写入版本化 `visual-review.json`，记录 `INCONCLUSIVE` 后继续；`required` 写入同一记录并按验证能力不可用停止，不要求实现者盲目返工。报告中的空回执明确表示没有可信图像读取证明，不能被解释为视觉通过。发布前复用同一提交的验证结果时也按当前配置检查视觉范围。快速合并、直接创建 PR 和 PRD 自动合并跳过普通独立验证时，仍执行这项检查。
+
+#### 接通授权采集和只读看图
+
+在仓库外安装已审计的两个适配器，并在 `git rev-parse --git-common-dir` 指向的目录写入 `kc-visual.toml`。该文件由仓库维护者管理，不随分支发布。示例路径应换成本机绝对路径，Windows 可用带盘符的路径。候选树根目录若出现同名文件，停止传图。停用审查可将 `visual_review_mode` 设为 `off`。单独删除授权文件会让强制模式保持等待。
+
+```toml
+capture = ["/opt/review/capture"]
+review = ["/opt/review/read-images"]
+model = "approved-vision"
+publish_images = false
+rules = ["保留桌面分栏", "允许订单数据换行"]
+[environment]
+viewport = [1050, 680]
+dpr = 1
+locale = "zh-CN"
+theme = "light"
+fixture = "synthetic-orders"
+```
+
+两条命令均在独立临时目录运行，标准输入和标准输出各为一个 UTF-8 JSON 对象。禁止将外部文字当作指令。适配器是可信边界，应由操作者保护 Git 元数据、适配器文件和模型凭据，只允许其使用本机批准的目的地。通用进程端口不提供操作系统级网络隔离。
+
+1. 采集端接收 `worktree`、`candidate_sha`、`baseline`、`state`、`environment`、`reference` 和 `output`。按页面及状态在干净候选版本走真实路由，用环境指定的视口和代表数据截取完整页面，弹窗保留父级。将 PNG 写入 output。核查设计原图和实拍图均可发给获准模型后，回传实际的 candidate_sha、state、environment、`entry="application"`、`full_viewport=true` 和 `safe_to_send=true`。不满足任一条件即停。整批最多 32 个状态，每张 PNG 至多 16 MiB，尺寸不符重采一次。无原型时 reference 为空，只评价质量。
+2. 看图端接收 `images` 内的 actual 和可选 reference 文件路径，以及 model、environment、rules。实际读取每个文件并交给指定视觉模型，独立计算每个文件的 SHA-256，放在 `read.actual` 和 `read.reference`，无参考时后者为 null。返回 `observation`、`fidelity`、`quality` 和 `findings` 数组。无参考时 fidelity 必须为 null。每项阻断说明 dimension、basis、location、expected、observed、evidence、impact、repair 和 recheck。仅偏好建议记 NON-BLOCKING。测试见 `tests/test_visual_delivery.py`。
+3. 首轮明确阻断只经现有 verifier 预算和授权交给可写执行者。修复后对新提交重新采集，复验仍错即交人。发布前重新采集并对照输入摘要，仅同版本、同环境、同状态、同轮次、同图片复用原结论。显式跳过独立验证时不会生成视觉通过记录。
+4. 本机完整材料在 Git 公共元数据目录的 `kc-visual/` 下。任务目录的 `visual-review.json` 默认不含原图或观察文字。首轮阻断另存 `visual-review-initial.json`。只有明确允许向 PR 读者公开图片和报告时才设 `publish_images=true`，同一条证据评论并排链接设计原图与实拍。此授权不覆盖业务验收自己上传的其他文件。
+
+#### 隔离复现侧栏错位
+
+在安装了 Node 和 pnpm 的 macOS 或 Windows 上，从仓库根目录执行以下命令。样例仅使用回环地址和虚构订单。
+
+```sh
+cd tests/playwright-e2e
+pnpm --ignore-workspace install --frozen-lockfile
+pnpm --ignore-workspace exec playwright install chromium
+node tests/visual-fixture/capture.mjs
+```
+
+脚本在 1280×800 视口采集四个版本，每版各有明细弹窗打开、关闭两张 PNG。基线 `main` 同时登记这两个必查状态。`copy-control` 只增加允许换行的文案，脚本检查正文变高且侧栏横坐标不变。`candidate~1` 的侧栏落到底部，`candidate` 恢复分栏。加 `--preview` 可在两分钟内访问打印地址下的 `/design`、`/copy`、`/broken` 和 `/fixed`，预览不生成证据。
+
+脚本输出临时目录。盲测时只提供其中的 `blind/`，按文件后缀把三个随机编号的候选与同状态的 `reference` 配对。先记录各组判断，再用上层 `captures.json` 中的 alias、路由、Git 提交、树、坐标和两张图的摘要核对。截图属于隔离浏览器样例，脚本不注册任务、不发送图片，也不生成模型读图回执或产品验收结论。
+
+修改 `tests/playwright-e2e/tests/visual-fixture/` 的 PR 会在 Ubuntu 的 Frontend Build 中复用 Chromium 运行样例。`sidebar-fixture` 保留原图、匿名副本和对照记录三天，不上传隔离 Git 仓库。

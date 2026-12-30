@@ -124,7 +124,7 @@ def _closeout_config(**runner_overrides: object) -> AppConfig:
         runner=RunnerConfig(**runner_kwargs),  # type: ignore[arg-type]
         validation=ValidationConfig(verifier_enabled=False),
         pre_pr_review=PrePrReviewConfig(enabled=False),
-        post_pr_supervisor=PostPrSupervisorConfig(enabled=False),
+        post_pr_supervisor=PostPrSupervisorConfig(enabled=False, supervisor_agent="codex"),
     )
 
 
@@ -161,6 +161,29 @@ class _CloseoutScenarioRunner(FakeProcessRunner):
         """Serve the git / verification / agent calls the execution loop makes."""
         command_tuple = tuple(command)
         self.calls.append(list(command))
+        if command_tuple[:3] == ("git", "rev-parse", "--verify") or command_tuple[:4] == (
+            "git",
+            "--no-replace-objects",
+            "merge-base",
+            "--",
+        ):
+            return CommandResult(command_tuple, 0, "before-sha", "")
+        if command_tuple[:2] == ("git", "show"):
+            return CommandResult(
+                command_tuple,
+                0,
+                (self.worktree_path / _PRD_RELATIVE_PATH).read_text(encoding="utf-8"),
+                "",
+            )
+        if command_tuple[0] == "codex" and command_tuple[-1].startswith("只读核实交付物"):
+            assert "read-only" in command_tuple
+            feature = self.worktree_path / "src/feature.py"
+            proof = (
+                "src/feature.py"
+                if feature.read_text(encoding="utf-8") == "VALUE = 1\n"
+                else "UNKNOWN"
+            )
+            return CommandResult(command_tuple, 0, proof, "")
         if command_tuple[:1] == ("claude",):
             # claude 的 run 用途经 stdin 投递，提示词不在 argv 里。
             prompt = input_text or ""
@@ -421,7 +444,10 @@ def test_visual_evidence_closeout_uses_its_own_timeout() -> None:
     )
 
 
-def test_substantive_gate_failures_never_reach_the_closeout_layer(tmp_path: Path) -> None:
+@pytest.mark.parametrize("retries", [0, 1])
+def test_substantive_gate_failures_never_reach_the_closeout_layer(
+    tmp_path: Path, retries: int
+) -> None:
     """rv-4: 真失败（此处为证据目录为空）不进收尾层，走既有整轮重跑。"""
     worktree_path = _write_fixture_worktree(tmp_path)
     prd_path = worktree_path / _PRD_RELATIVE_PATH
@@ -448,7 +474,7 @@ def test_substantive_gate_failures_never_reach_the_closeout_layer(tmp_path: Path
                 selected_agent="claude",
                 issue=issue,
                 worktree_path=worktree_path,
-                config=_closeout_config(max_recovery_attempts=0),
+                config=_closeout_config(max_recovery_attempts=retries),
                 process_runner=fake_runner,
                 before_sha="before-sha",
                 expected_branch="issue-7",
@@ -456,7 +482,10 @@ def test_substantive_gate_failures_never_reach_the_closeout_layer(tmp_path: Path
             )
         )
 
-    assert len(fake_runner.agent_prompts) == 1
+    assert len(fake_runner.agent_prompts) == retries + 1
+    if retries:
+        assert "先核对缺失或失效的验收证据" in fake_runner.agent_prompts[-1]
+        assert "Prioritize the latest failed check" not in fake_runner.agent_prompts[-1]
     assert all("Finish the delivery closeout" not in prompt for prompt in fake_runner.agent_prompts)
     assert not any(
         attempt.failure_type == FailureType.DELIVERY_CLOSEOUT
@@ -588,3 +617,168 @@ def test_escalated_recovery_carries_the_rolled_back_closeout_record(
 
     prd_text = (worktree_path / _PRD_RELATIVE_PATH).read_text(encoding="utf-8")
     assert "- [ ] item 2" in prd_text
+
+
+@pytest.mark.parametrize("changed", [False, True, None])
+def test_prd_recovery_switches_session_only_when_stalled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: bool | None
+) -> None:
+    """两轮清单相同，证据变化时继续原会话，无进展时换会话，第三次仍可成功。"""
+    from backend.core.use_cases import run_agent_execution_loop as loop
+
+    worktree_path = _write_fixture_worktree(tmp_path)
+    sessions = []
+    original_run = loop.run_agent_with_prompt_resilient
+    monkeypatch.setattr(
+        AgentExecutionRequest, "latest_implementation_session", lambda self: "prior"
+    )
+
+    def capture_session(*args, **kwargs):
+        sessions.append(kwargs["resume_session_id"])
+        return original_run(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "run_agent_with_prompt_resilient", capture_session)
+    closeouts = 0
+
+    def repair_on_third(path: Path) -> None:
+        nonlocal closeouts
+        closeouts += 1
+        if closeouts == 3:
+            _tick_checklist_with_change_log(path)
+
+    runner = _CloseoutScenarioRunner(worktree_path, repair_on_third)
+    if changed is not False:
+        fingerprints = iter(["before", "after" if changed else None])
+        monkeypatch.setattr(
+            "backend.core.use_cases.agent_runner_attempt_recording.worktree_change_fingerprint",
+            lambda *_: next(fingerprints),
+        )
+    result = _run_loop(worktree_path, _closeout_config(max_recovery_attempts=2), runner)
+    assert result.attempt_results[-1].failure_type == FailureType.SUCCESS
+    stalled = changed is False
+    assert sessions == ["prior", None if stalled else "prior"]
+    assert ("same PRD failure" in runner.agent_prompts[-2]) is stalled
+
+
+def test_unconfirmed_implementation_returns_to_product_work(tmp_path, monkeypatch):
+    """两轮实现未核实后，执行器仍收到具体产品缺口，第三轮通过原门禁。"""
+    from backend.core.use_cases import agent_recovery_diagnosis
+
+    worktree = _write_fixture_worktree(tmp_path)
+    runner = _CloseoutScenarioRunner(worktree, _tick_checklist_with_change_log)
+    checks = []
+
+    def inspect(request, prompt, *, prepare=None):
+        checks.append(prompt)
+        if len(checks) <= 2:
+            return 'UNKNOWN {"gap":"审查未接入发布","next":"检查发布调用点 --token abcsecret"}'
+        return "src/feature.py"
+
+    monkeypatch.setattr(agent_recovery_diagnosis, "readonly_supervisor", inspect)
+    result = _run_loop(worktree, _closeout_config(max_recovery_attempts=2), runner)
+    repairs = [prompt for prompt in runner.agent_prompts if "Repair GitHub" in prompt]
+    assert len(repairs) == 2
+    assert all('"gap"' in prompt and '"next"' in prompt for prompt in checks)
+    for prompt in repairs:
+        assert "审查未接入发布" in prompt and "检查发布调用点" in prompt
+        assert "abcsecret" not in prompt
+        assert "先补齐产品实现" in prompt
+        assert "Prioritize the latest failed check" not in prompt
+        assert "Inspect existing evidence first" not in prompt
+        assert "First identify the exact failing command" not in prompt
+    assert "same PRD failure" in repairs[-1]
+    assert result.attempt_results[-1].failure_type == FailureType.SUCCESS
+    assert all("审查未接入发布" not in attempt.detail for attempt in result.attempt_results)
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_commit_policy_reaches_executor_and_readonly_recheck(tmp_path, monkeypatch, custom):
+    """只换本机参数，核对实际调用、冻结记录、重新核实和新进程读取的定义。"""
+    import json
+
+    from backend.core.shared.models.product_identity import state_home
+    from backend.core.use_cases import agent_recovery_diagnosis, agent_runner_factory
+    from backend.infrastructure.persistence.console_store_workflows import SqliteWorkflowRunStore
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    store = SqliteWorkflowRunStore(tmp_path / "steps.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+    worktree = _write_fixture_worktree(tmp_path)
+    runner = _CloseoutScenarioRunner(worktree, _tick_checklist_with_change_log)
+    override = state_home() / "workflow-overrides" / "commit-stages.json"
+    override.parent.mkdir(parents=True, exist_ok=True)
+    policy = {
+        "max_repairs": 1,
+        "max_interruptions": 0,
+        "fresh_session_after": 1,
+        "stalled": "同一激活重新核对",
+        "implementation": "先补齐真实导出入口",
+    }
+    settings = {
+        "implement": {"recovery_policy": policy},
+        "prd": {"implementation_instructions": "确认导出模块的生产调用点"},
+    }
+    if custom:
+        override.write_text(json.dumps(settings), encoding="utf-8")
+    inspections = []
+
+    def inspect(request, prompt, *, prepare=None):
+        inspections.append(prompt)
+        if len(inspections) == 1:
+            override.write_text(
+                '{"prd":{"implementation_instructions":"下一次运行才生效"}}', encoding="utf-8"
+            )
+            return "UNKNOWN"
+        return "src/feature.py"
+
+    monkeypatch.setattr(agent_recovery_diagnosis, "readonly_supervisor", inspect)
+    result = _run_loop(worktree, _closeout_config(max_recovery_attempts=3), runner)
+    assert result.attempt_results[-1].failure_type == FailureType.SUCCESS
+    assert len(inspections) == 3
+    for prompt in inspections:
+        assert ("确认导出模块的生产调用点" in prompt) is custom
+        assert "下一次运行才生效" not in prompt and 'UNKNOWN {"gap"' in prompt
+    (repair,) = [text for text in runner.agent_prompts if "Repair GitHub" in text]
+    assert ("先补齐真实导出入口" in repair) is custom
+    assert ("同一激活重新核对" in repair) is custom
+    assert f"Recovery attempt: 1/{1 if custom else 3}" in repair
+    (run,) = store.list_runs()
+    steps = store.list_executions(run.run_id)
+    assert all(step.inputs["max_interruptions"] == (0 if custom else 3) for step in steps)
+    assert all(step.inputs["max_recovery_attempts"] == (1 if custom else 3) for step in steps)
+    new_graph = agent_runner_factory.load_delivery_steps("commit")
+    assert "下一次运行才生效" in new_graph.model_dump_json()
+    assert "下一次运行才生效" not in run.frozen_definition.model_dump_json()
+
+
+def test_stalled_prd_reaches_diagnosis_before_normal_budget(tmp_path, monkeypatch):
+    """重复实现缺口在常规额度耗尽前进入诊断，具体线索随本轮交接。"""
+    from backend.core.use_cases import agent_recovery_diagnosis as diagnosis
+    from backend.core.shared.models.product_identity import state_home
+    import json
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    path = state_home() / "workflow-overrides" / "commit-stages.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"implement": {"recovery_policy": {"diagnose_after": 2}}}), encoding="utf-8"
+    )
+    worktree = _write_fixture_worktree(tmp_path)
+    runner = _CloseoutScenarioRunner(worktree, _tick_checklist_with_change_log)
+    prompts = []
+
+    def inspect(request, prompt, *, prepare=None):
+        if "你是交付恢复诊断员" in prompt:
+            prompts.append(prompt)
+            return json.dumps(
+                dict(action="human", reason="需确认", evidence="验收要求", next_action="复核")
+            )
+        return 'UNKNOWN {"gap":"审查未接入发布","next":"检查调用点"}'
+
+    monkeypatch.setattr(diagnosis, "readonly_supervisor", inspect)
+    with pytest.raises(diagnosis.HumanActionRequiredError) as caught:
+        _run_loop(worktree, _closeout_config(max_recovery_attempts=5), runner)
+    assert len(caught.value.attempt_results) == 2
+    assert len(prompts) == 1 and "审查未接入发布" in prompts[0]

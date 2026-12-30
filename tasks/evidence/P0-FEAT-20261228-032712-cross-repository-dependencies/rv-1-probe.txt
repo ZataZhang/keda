@@ -1,0 +1,93 @@
+{
+  "entry": "kc issue create tasks/pending/sample.md --repo-id beta --no-ready --no-publish-prd --json",
+  "initial_labels": [
+    "type/feature",
+    "status/backlog",
+    "source/prd"
+  ],
+  "authorized_queue": "人工步骤由隔离工单所有者模拟，随后开启 daemon",
+  "agent_calls": 1,
+  "upstream_reads": 27,
+  "prd_tree": "5a088c892f9537d16254d0479330e4bb25bf8dd2",
+  "marker": [
+    "<!-- kc:depends-on https://github.com/org/alpha/issues/17 https://github.com/org/gamma/issues/17 condition=accepted -->",
+    "<!-- kc:depends-on delivery-v1 #0 -->"
+  ],
+  "initial": {
+    "scanned_at": "2026-12-30T05:45:37+00:00",
+    "state": "waiting",
+    "edges": [
+      {
+        "from_path": "tasks/pending/sample.md",
+        "to_path": "https://github.com/org/alpha/issues/17",
+        "kind": "unresolved",
+        "detail": "merged · 缺少唯一合入记录"
+      },
+      {
+        "from_path": "tasks/pending/sample.md",
+        "to_path": "https://github.com/org/gamma/issues/17",
+        "kind": "unresolved",
+        "detail": "accepted · 等待版本验收"
+      }
+    ]
+  },
+  "merged": {
+    "scanned_at": "2026-12-30T05:45:47+00:00",
+    "state": "waiting",
+    "edges": [
+      {
+        "from_path": "tasks/pending/sample.md",
+        "to_path": "https://github.com/org/alpha/issues/17",
+        "kind": "delivery",
+        "detail": "merged · 已满足"
+      },
+      {
+        "from_path": "tasks/pending/sample.md",
+        "to_path": "https://github.com/org/gamma/issues/17",
+        "kind": "unresolved",
+        "detail": "accepted · 等待版本验收"
+      }
+    ]
+  },
+  "accepted": {
+    "scanned_at": "2026-12-30T05:46:13+00:00",
+    "state": "running",
+    "edges": [
+      {
+        "from_path": "tasks/pending/sample.md",
+        "to_path": "https://github.com/org/alpha/issues/17",
+        "kind": "delivery",
+        "detail": "merged · 已满足"
+      },
+      {
+        "from_path": "tasks/pending/sample.md",
+        "to_path": "https://github.com/org/gamma/issues/17",
+        "kind": "delivery",
+        "detail": "accepted · 已满足"
+      }
+    ]
+  },
+  "graph_arrows": 3,
+  "negative_reads": [
+    [
+      "A",
+      17,
+      "old"
+    ],
+    [
+      "G",
+      17,
+      "old"
+    ],
+    [
+      "A",
+      17,
+      "revoked"
+    ],
+    [
+      "G",
+      17,
+      "revoked"
+    ]
+  ]
+}

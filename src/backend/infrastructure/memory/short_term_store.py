@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Iterable
 
 from ._atomic_io import atomic_write_text
+from ._paths import normalize_segment
 
 _SUMMARY_MAX_LENGTH = 240
 
@@ -135,10 +136,13 @@ class ShortTermMemoryStore:
         base_dir: Path | None = None,
     ) -> Path:
         selected_base_dir = self._base_dir if base_dir is None else base_dir
+        repository_segment = normalize_segment(repository_key)
+        if repository_segment in {".", ".."}:
+            repository_segment = repository_segment.replace(".", "_")
         return (
             selected_base_dir
             / "short_term"
-            / _safe_segment(repository_key)
+            / repository_segment
             / str(int(issue_number))
             / "context.json"
         )
@@ -358,14 +362,6 @@ def _is_summary_line(line: str) -> bool:
     if not normalized_line or normalized_line.startswith("```"):
         return False
     return normalized_line.casefold() not in {"stdout:", "stderr:"}
-
-
-def _safe_segment(value: str) -> str:
-    """Coerce a string to a safe filesystem segment."""
-    cleaned = (value or "").strip() or "default"
-    if cleaned in {".", ".."}:
-        cleaned = cleaned.replace(".", "_")
-    return "".join(char if char.isalnum() or char in ("-", "_", ".") else "_" for char in cleaned)
 
 
 __all__ = [

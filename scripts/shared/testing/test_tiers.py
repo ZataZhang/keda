@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import json
 import os
 import re
@@ -36,7 +37,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-SELECTION_POLICY_VERSION = "ast-incremental-v2"
+SELECTION_POLICY_VERSION = "ast-incremental-v4"
 
 MODE_INCREMENTAL = "incremental"
 MODE_SKIP = "skip"
@@ -65,6 +66,7 @@ GLOBAL_IMPACT_PATHS = frozenset(
         "conftest.py",
         "tests/conftest.py",
         "pytest.ini",
+        "tests/ci-test-map.json",
         "pyproject.toml",
         "uv.lock",
         ".pre-commit-config.yaml",
@@ -110,15 +112,7 @@ class NightlyQuery(NamedTuple):
 
 
 def _relative_display(path: Path, repo_root: Path) -> str:
-    """把绝对路径转成相对仓库根的展示形式。
-
-    Args:
-        path: 待展示的绝对或相对路径。
-        repo_root: 仓库根目录。
-
-    Returns:
-        相对仓库根的路径字符串。
-    """
+    """把绝对路径转成相对仓库根的展示形式。"""
     try:
         return path.resolve().relative_to(repo_root.resolve()).as_posix()
     except ValueError:
@@ -232,23 +226,40 @@ def _import_target_modules(tree: ast.Module, module_name: str, relative_path: st
     Returns:
         包含基模块、别名子模块与各级父包的候选目标集合。
     """
+    # 只认模块顶层连续导入区内明确来自 typing 的标志。其他语句可能重绑定它。
+    typing_flag = False
+    type_only: set[ast.stmt] = set()
+    for statement in tree.body:
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            for alias in statement.names:
+                if (alias.asname or alias.name.split(".")[0]) in {"TYPE_CHECKING", "*"}:
+                    typing_flag = (
+                        isinstance(statement, ast.ImportFrom)
+                        and statement.level == 0
+                        and statement.module == "typing"
+                        and alias.name == "TYPE_CHECKING"
+                    )
+            continue
+        if typing_flag and isinstance(statement, ast.If) and isinstance(statement.test, ast.Name):
+            if statement.test.id == "TYPE_CHECKING":
+                type_only.update(statement.body)
+        typing_flag = False
+
     targets: set[str] = set()
     for ast_node in ast.walk(tree):
-        if isinstance(ast_node, ast.Import):
-            for alias in ast_node.names:
-                name_parts = alias.name.split(".")
-                for prefix_len in range(1, len(name_parts) + 1):
-                    targets.add(".".join(name_parts[:prefix_len]))
-        elif isinstance(ast_node, ast.ImportFrom):
+        if isinstance(ast_node, ast.Import) and ast_node not in type_only:
+            targets.update(alias.name for alias in ast_node.names)
+        elif isinstance(ast_node, ast.ImportFrom) and ast_node not in type_only:
             base_module = _relative_base_module(module_name, relative_path, ast_node)
             if base_module:
-                base_parts = base_module.split(".")
-                for prefix_len in range(1, len(base_parts) + 1):
-                    targets.add(".".join(base_parts[:prefix_len]))
-            for alias in ast_node.names:
-                if alias.name == "*" or not base_module:
-                    continue
-                targets.add(f"{base_module}.{alias.name}")
+                targets.add(base_module)
+                targets.update(
+                    f"{base_module}.{alias.name}" for alias in ast_node.names if alias.name != "*"
+                )
+    # 包的 __init__ 也会在导入子模块时执行。
+    for target in tuple(targets):
+        parts = target.split(".")
+        targets.update(".".join(parts[:end]) for end in range(1, len(parts)))
     return targets
 
 
@@ -334,14 +345,7 @@ def build_ast_dependency_graph(repo_root: Path | None = None) -> AstDependencyGr
 
 
 def _is_test_module_path(relative_path: str) -> bool:
-    """判断路径是否为 ``tests/`` 下的 ``test_*.py`` 测试模块。
-
-    Args:
-        relative_path: 仓库相对路径。
-
-    Returns:
-        属于测试模块命名时返回 True。
-    """
+    """判断路径是否为 ``tests/`` 下的 ``test_*.py`` 测试模块。"""
     return (
         relative_path.startswith("tests/")
         and relative_path.endswith(".py")
@@ -397,15 +401,7 @@ def _collect_ast_tests_for_origin(
 
 
 def _test_files_under_directory(repo_root: Path, relative_dir: str) -> list[str]:
-    """列出指定相对目录下现存的 ``test_*.py`` 文件。
-
-    Args:
-        repo_root: 仓库根目录。
-        relative_dir: 仓库相对目录路径。
-
-    Returns:
-        排序后的测试文件相对路径列表。
-    """
+    """列出指定相对目录下现存的 ``test_*.py`` 文件。"""
     target_dir = repo_root / relative_dir
     if not target_dir.is_dir():
         return []
@@ -418,28 +414,32 @@ def _test_files_under_directory(repo_root: Path, relative_dir: str) -> list[str]
     return sorted(found)
 
 
-def _glob_matching_tests(
-    repo_root: Path, sub_dir: str, name_patterns: tuple[str, ...]
-) -> list[str]:
-    """在指定测试子目录下按文件名模式集合筛选现存测试文件。
-
-    Args:
-        repo_root: 仓库根目录。
-        sub_dir: 相对测试根目录。
-        name_patterns: glob 文件名模式元组。
-
-    Returns:
-        去重排序后的测试路径列表。
-    """
-    search_base = repo_root / "tests" / sub_dir
-    if not search_base.is_dir():
-        return []
-    matches: set[str] = set()
-    for name_pattern in name_patterns:
-        for path in search_base.rglob(name_pattern):
-            if path.is_file() and not (_SKIPPED_SCAN_DIRS & set(path.relative_to(repo_root).parts)):
-                matches.add(_relative_display(path, repo_root))
-    return sorted(matches)
+def _project_test_map(root: Path, existing: set[str], changed: set[str]) -> dict[str, set[str]]:
+    """按精确路径补充动态依赖。映射或目标异常时交给调用方回退全量。"""
+    mapping = root / "tests/ci-test-map.json"
+    if mapping.is_symlink():
+        raise ValueError("映射文件不能是符号链接")
+    if not mapping.exists():
+        return {}
+    groups = json.loads(mapping.read_text(encoding="utf-8"))
+    if not isinstance(groups, list):
+        raise ValueError("映射必须是分组列表")
+    targets: dict[str, set[str]] = {}
+    for group in groups:
+        if not isinstance(group, dict) or group.keys() != {"paths", "tests"}:
+            raise ValueError("映射组必须包含 paths 和 tests")
+        paths, tests = group["paths"], group["tests"]
+        if not all(isinstance(entries, list) and entries for entries in (paths, tests)):
+            raise ValueError("路径和测试必须是非空列表")
+        if not all(isinstance(path, str) and path for path in paths + tests):
+            raise ValueError("路径必须是非空字符串")
+        if changed.isdisjoint(paths):
+            continue
+        if not all(test in existing and _is_test_module_path(test) for test in tests):
+            raise ValueError("专项测试文件不存在或路径无效")
+        for path in paths:
+            targets.setdefault(path, set()).update(tests)
+    return targets
 
 
 def _compile_frontend_patterns() -> tuple[list[re.Pattern[str]], bool]:
@@ -518,17 +518,7 @@ def _exemption_reason(
     frontend_patterns: list[re.Pattern[str]],
     repo_root: Path,
 ) -> str:
-    """判断单路径是否属于明确免测 Python 的范围，返回空串表示非明确免测。
-
-    Args:
-        relative_path: 仓库相对路径。
-        base_ref: mkdocs 基线引用。
-        frontend_patterns: 前端专项正则列表。
-        repo_root: 仓库根目录。
-
-    Returns:
-        非空免测原因或空串。
-    """
+    """判断单路径是否属于明确免测 Python 的范围，返回空串表示非明确免测。"""
     if TEST_EXCLUDED_SUFFIX_PATTERN.search(relative_path):
         return "文档/图片/非代码后缀改动"
     if relative_path == "mkdocs.yml":
@@ -580,7 +570,19 @@ def classify_change_paths(
         return ChangeSelection(MODE_SKIP, (), tuple(exempt_reasons), {}, ())
 
     all_existing_tests = _test_files_under_directory(root, "")
-    all_guard_tests = _test_files_under_directory(root, "tests/guards")
+    all_guard_tests = [path for path in all_existing_tests if path.startswith("tests/guards/")]
+    try:
+        project_tests = _project_test_map(root, set(all_existing_tests), set(candidates))
+    except (OSError, ValueError) as error:
+        return ChangeSelection(MODE_FULL, (), (f"专项映射不可用：{error}",), {}, tuple(candidates))
+
+    def _guard_matches(*patterns: str) -> list[str]:
+        return [
+            path
+            for path in all_guard_tests
+            if any(fnmatch.fnmatchcase(Path(path).name, pattern) for pattern in patterns)
+        ]
+
     unknown_paths: set[str] = set()
     unknown_reasons: list[str] = []
     selected_reasons: dict[str, set[str]] = {}
@@ -615,36 +617,22 @@ def classify_change_paths(
             continue
 
         origin_hits: set[str] = set()
+        required_guards = None
         if relative_path in TOOLING_GUARD_PATHS or relative_path.startswith(TOOLING_GUARD_PREFIXES):
-            _record_tests(all_guard_tests, f"{relative_path}（工具链/工作流守卫映射）", origin_hits)
+            required_guards = all_guard_tests
+            guard_scope = "工具链/工作流守卫映射"
         elif relative_path.startswith("alembic/") or relative_path == "alembic.ini":
-            migration_tests = _glob_matching_tests(
-                root, "guards", ("test_*migration*.py", "test_*alembic*.py")
-            )
-            _record_tests(migration_tests, f"{relative_path}（迁移专项规则）", origin_hits)
+            required_guards = _guard_matches("test_*migration*.py", "test_*alembic*.py")
+            guard_scope = "迁移专项规则"
         elif relative_path.startswith(("hooks/", "scripts/")) and not relative_path.endswith(".py"):
-            stem = Path(relative_path).stem
-            guard_tests = _glob_matching_tests(root, "guards", (f"test_{stem}*.py",))
-            if guard_tests:
-                _record_tests(guard_tests, f"{relative_path}（专项守卫目录映射）", origin_hits)
-            else:
-                _record_tests(
-                    all_guard_tests, f"{relative_path}（工具链脚本回退守卫测试）", origin_hits
-                )
-
-        if origin_hits:
-            continue
-        if relative_path in TOOLING_GUARD_PATHS or relative_path.startswith(TOOLING_GUARD_PREFIXES):
-            unknown_paths.add(relative_path)
-            unknown_reasons.append(f"{relative_path}：工具链改动未找到 tests/guards/ 守卫测试")
-            continue
-        if relative_path.startswith("alembic/") or relative_path == "alembic.ini":
-            unknown_paths.add(relative_path)
-            unknown_reasons.append(f"{relative_path}：迁移改动未匹配到迁移测试")
-            continue
-        if relative_path.startswith(("hooks/", "scripts/")) and not relative_path.endswith(".py"):
-            unknown_paths.add(relative_path)
-            unknown_reasons.append(f"{relative_path}：脚本改动未匹配到对应守卫测试")
+            guard_tests = _guard_matches(f"test_{Path(relative_path).stem}*.py")
+            required_guards = guard_tests or all_guard_tests
+            guard_scope = "专项守卫目录映射" if guard_tests else "工具链脚本回退守卫测试"
+        if required_guards is not None:
+            _record_tests(required_guards, f"{relative_path}（{guard_scope}）", origin_hits)
+            if not origin_hits:
+                unknown_paths.add(relative_path)
+                unknown_reasons.append(f"{relative_path}：{guard_scope}未找到对应测试")
             continue
         if _is_test_module_path(relative_path) and (root / relative_path).is_file():
             _record_tests([relative_path], f"{relative_path}（直接改动的测试）", origin_hits)
@@ -673,7 +661,7 @@ def classify_change_paths(
                 stem_patterns = [f"test_{stem}*.py"]
                 if stem.startswith("test_"):
                     stem_patterns.append(f"test_{stem[len('test_'):]}*.py")
-                guard_tests = _glob_matching_tests(root, "guards", tuple(stem_patterns))
+                guard_tests = _guard_matches(*stem_patterns)
                 if guard_tests:
                     _record_tests(
                         guard_tests, f"{relative_path}（脚本对应守卫测试映射）", origin_hits
@@ -683,6 +671,22 @@ def classify_change_paths(
                         all_guard_tests, f"{relative_path}（工具链脚本回退守卫测试）", origin_hits
                     )
 
+        changed_file = root / relative_path
+        if changed_file.is_file() and not changed_file.is_symlink():
+            if relative_path in project_tests:
+                _record_tests(
+                    sorted(project_tests[relative_path]),
+                    f"{relative_path}（项目专项映射）",
+                    origin_hits,
+                )
+            if re.fullmatch(r"tasks/evidence/[^/]+/evidence\.json", relative_path):
+                _record_tests(
+                    ["tests/guards/shared/test_check_prd_evidence.py"],
+                    f"{relative_path}（验收证据）",
+                    origin_hits,
+                )
+            if relative_path == ".gitignore":
+                _record_tests(all_guard_tests, "根目录忽略规则（守卫测试）", origin_hits)
         if not origin_hits:
             unknown_paths.add(relative_path)
             unknown_reasons.append(f"{relative_path}：既未命中 AST 关联测试也未命中专项规则")
@@ -974,6 +978,8 @@ def selection_to_markdown(selection: ChangeSelection) -> str:
         lines = ["### 跳过 Python 测试（本次无需运行 Python 测试）", ""]
         lines.extend(f"- {reason}" for reason in selection.reasons)
         return "\n".join(lines)
+    if not selection.unknown_paths:
+        return "\n".join(["### 计划内全量测试", "", *[f"- {r}" for r in selection.reasons]])
     lines = ["### 回退常规全量 / 未知影响提示", ""]
     lines.append(
         "影响范围无法收窄：远程 CI 当次执行常规全量与成本棘轮；"

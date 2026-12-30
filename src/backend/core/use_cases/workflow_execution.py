@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -29,14 +30,25 @@ from backend.core.shared.models.workflow import (
     WorkflowWaitingCheckpoint,
 )
 from backend.core.shared.security.visible_text import redact_sensitive_values
+from backend.core.use_cases.workflow_bindings import resolve_workflow_bindings as _resolve_bindings
 from backend.core.use_cases.workflow_budget import (
     effective_workflow_deadline as _effective_deadline,
-    parse_workflow_datetime as _parse_aware_datetime,
-    workflow_activation_counts as _activation_counts,
+)
+from backend.core.use_cases.workflow_budget import parse_workflow_datetime as _parse_aware_datetime
+from backend.core.use_cases.workflow_budget import workflow_activation_counts as _activation_counts
+from backend.core.use_cases.workflow_budget import (
     workflow_deadline_has_passed as _deadline_has_passed,
 )
+from backend.core.shared.models.workflow_control import WorkflowControlAction, WorkflowControlStatus
 from backend.core.use_cases.workflow_definitions import validate_workflow_definition
-from backend.core.use_cases.workflow_invocations import trace_workflow_attempt
+from backend.core.use_cases.workflow_invocations import workflow_attempt_scope
+from backend.core.use_cases.workflow_loops import (
+    WorkflowSuccessorContext,
+    initial_execution_checkpoint,
+    loop_for_node,
+    loop_output,
+    plan_workflow_successors,
+)
 
 
 class WorkflowOutcomeUnknownError(RuntimeError):
@@ -67,6 +79,18 @@ class WorkflowExecutionContext:
     failed_attempts: int = 0
     guard_operation_start: Callable[[str, int], AbstractContextManager[None]] | None = None
     checkpoint_verifier: Callable[[], None] | None = None
+    cancel_check: Callable[[], bool] | None = None
+    session_observer: Callable[[str], None] | None = None
+
+    def remaining_seconds(self) -> int | None:
+        """沿用激活截止时间，避免启动子进程时重置已消耗的预算。"""
+        deadline = _effective_deadline(self.node, self.execution)
+        if deadline is None:
+            return None
+        seconds = (deadline - datetime.now(timezone.utc)).total_seconds()
+        if seconds <= 0:
+            raise TimeoutError("节点执行预算已耗尽。")
+        return max(1, int(seconds))
 
 
 @dataclass(frozen=True)
@@ -165,6 +189,7 @@ class WorkflowExecutionService:
                     trigger_inputs=trigger_inputs,
                     executions=(),
                 ),
+                checkpoint=initial_execution_checkpoint(workflow_definition, workflow_node.id),
             )
             for workflow_node in workflow_definition.nodes
             if workflow_node.id not in incoming_node_ids
@@ -396,7 +421,11 @@ class WorkflowExecutionService:
                 trigger_inputs=workflow_run.trigger_inputs,
                 executions=known_executions,
                 previous_outputs=execution.inputs,
+                saved_inputs=execution.inputs,
             )
+            for key, expected_type in (("loop", dict), ("repair_source", str)):
+                if isinstance(execution.inputs.get(key), expected_type):
+                    resolved_inputs[key] = execution.inputs[key]
             fingerprint = _stable_digest(resolved_inputs)
             execution = self._store.record_execution_inputs(
                 execution.execution_id,
@@ -408,6 +437,7 @@ class WorkflowExecutionService:
                 for attempt in self._store.list_attempts(run_id)
                 if attempt.execution_id == execution.execution_id
             ]
+            attempt_identity: dict[str, str] = {}
             context = WorkflowExecutionContext(
                 run=workflow_run,
                 execution=execution,
@@ -417,12 +447,21 @@ class WorkflowExecutionService:
                 attempt_index=len(prior_attempts) + 1,
                 failed_attempts=sum(prior.state == "failed" for prior in prior_attempts),
                 execution_history=tuple(known_executions),
-                checkpoint_verifier=lambda key=execution.execution_id: self._store.checkpoint_verifier(
-                    key
+                checkpoint_verifier=lambda key=execution.execution_id: (
+                    self._store.checkpoint_verifier(key)
                 ),
                 explicit_resume=explicit_resume,
                 ownership_version=self._store.claim_version(run_id),
+                cancel_check=lambda: (
+                    (current_run := self._store.get_run(run_id)) is not None
+                    and current_run.state is WorkflowRunState.CANCELLED
+                ),
                 guard_operation_start=self._store.guard_operation_start,
+                session_observer=lambda session_id,
+                key=execution.execution_id,
+                identity=attempt_identity: (
+                    self._store.record_live_session(key, identity["attempt_id"], session_id)
+                ),
             )
             try:
                 plan = executor.prepare(context)
@@ -446,12 +485,15 @@ class WorkflowExecutionService:
                 plan.effective_agent_config,
                 plan.invocation_id,
             )
+            attempt_identity["attempt_id"] = attempt.attempt_id
             if plan.intent_checkpoint is not None:
                 self._store.record_operation_intent(
                     execution.execution_id, attempt.attempt_id, plan.intent_checkpoint
                 )
             try:
-                with trace_workflow_attempt(workflow_run, attempt, node.id, self._invocation_store):
+                with workflow_attempt_scope(
+                    workflow_run, attempt, execution, self._invocation_store
+                ):
                     outcome = plan.execute()
             except KeyboardInterrupt:
                 self._store.mark_needs_reconciliation(
@@ -622,6 +664,48 @@ class WorkflowExecutionService:
             if not requeued:
                 continue
 
+    def _outcome_with_control(
+        self,
+        execution: WorkflowNodeExecution,
+        outcome: WorkflowExecutionOutcome,
+    ) -> WorkflowExecutionOutcome:
+        """只有确认暂停才能进入等待；未确认的中断只能进入待核对。"""
+        receipt = self._store.latest_workflow_control(execution.execution_id)
+        if receipt is None or outcome.result == "success":
+            return outcome
+        pause_or_interrupt = receipt.action in {
+            WorkflowControlAction.PAUSE,
+            WorkflowControlAction.INTERRUPT,
+        }
+        if not pause_or_interrupt or receipt.status is WorkflowControlStatus.REJECTED:
+            return outcome
+        if receipt.status is not WorkflowControlStatus.APPLIED:
+            return replace(
+                outcome,
+                state="unknown",
+                attempt_error=outcome.attempt_error or "控制回执尚未确认，不能视为已停止。",
+            )
+        if receipt.action is WorkflowControlAction.INTERRUPT:
+            return replace(
+                outcome,
+                state="unknown",
+                attempt_error=outcome.attempt_error or "当前轮已中断，禁止自动续做。",
+            )
+        checkpoint = outcome.checkpoint or execution.checkpoint or {}
+        goal_budget = checkpoint.get("goal_budget", {})
+        deadline = outcome.deadline or goal_budget.get("deadline")
+        if not isinstance(deadline, str):
+            deadline = (datetime.now(timezone.utc) + timedelta(days=3650)).isoformat()
+        return replace(
+            outcome,
+            result="waiting",
+            outputs={**outcome.outputs, "waiting": True, "success": False},
+            state="waiting",
+            checkpoint=checkpoint,
+            resume_after=(datetime.now(timezone.utc) + timedelta(days=3650)).isoformat(),
+            deadline=deadline,
+        )
+
     def _record_outcome(
         self,
         workflow_run: WorkflowRun,
@@ -631,6 +715,7 @@ class WorkflowExecutionService:
         attempt_id: str | None,
     ) -> None:
         """记录一次已返回的节点结果，并同事务创建后续节点。"""
+        outcome = self._outcome_with_control(execution, outcome)
         capability = self._capabilities[node.capability]
         if outcome.result not in capability.outputs:
             if attempt_id is not None:
@@ -659,6 +744,12 @@ class WorkflowExecutionService:
                     "last_attempt_id": attempt_id,
                 }
         outputs = _goal_outputs_with_attempt(outcome.outputs, attempt_id)
+        active_loop = loop_for_node(workflow_run.frozen_definition, node.id)
+        if active_loop is not None and node.id == active_loop.check and outcome.state == "unknown":
+            outputs = {
+                **outputs,
+                "loop": loop_output(active_loop, execution, (), "unknown"),
+            }
         if outcome.state == "unknown":
             self._store.mark_needs_reconciliation(
                 execution.execution_id,
@@ -729,56 +820,23 @@ class WorkflowExecutionService:
             return
 
         execution_history = list(self._store.list_executions(workflow_run.run_id))
-        activation_counts = _activation_counts(execution_history)
-        successors: list[WorkflowNodeExecution] = []
-        next_activation_limited = False
-        completed_execution = execution.model_copy(
-            update={
-                "state": (
-                    WorkflowNodeState.FAILED
-                    if outcome.result in {"failed", "blocked", "needs_human"}
-                    else WorkflowNodeState.SUCCEEDED
+        successor_plan = plan_workflow_successors(
+            WorkflowSuccessorContext(
+                workflow_run=workflow_run,
+                execution=execution,
+                node=node,
+                result=outcome.result,
+                attempt_error=outcome.attempt_error,
+                outputs=outputs,
+                checkpoint=checkpoint,
+                execution_history=execution_history,
+                activation_counts=_activation_counts(execution_history),
+                input_resolver=partial(
+                    _resolve_bindings, trigger_inputs=workflow_run.trigger_inputs
                 ),
-                "outputs": outputs,
-                "result": outcome.result,
-                "checkpoint": checkpoint if checkpoint is not None else execution.checkpoint,
-                "updated_at": _utc_now(),
-            }
+                execution_factory=partial(_new_execution, run_id=workflow_run.run_id),
+            )
         )
-        completion_history = [
-            existing_execution
-            for existing_execution in execution_history
-            if existing_execution.execution_id != execution.execution_id
-        ] + [completed_execution]
-        for edge in workflow_run.frozen_definition.edges:
-            if edge.source != node.id or edge.on_result != outcome.result:
-                continue
-            target_node = next(
-                workflow_node
-                for workflow_node in workflow_run.frozen_definition.nodes
-                if workflow_node.id == edge.target
-            )
-            activation_index = activation_counts.get(target_node.id, 0) + 1
-            if (
-                target_node.max_activations is not None
-                and activation_index > target_node.max_activations
-            ):
-                next_activation_limited = True
-                continue
-            successor_inputs = _resolve_bindings(
-                target_node.inputs,
-                trigger_inputs=workflow_run.trigger_inputs,
-                executions=completion_history,
-                previous_outputs=completed_execution.outputs,
-            )
-            successors.append(
-                _new_execution(
-                    run_id=workflow_run.run_id,
-                    node_id=target_node.id,
-                    activation_index=activation_index,
-                    inputs=successor_inputs,
-                )
-            )
 
         existing_work = [
             existing_execution
@@ -786,12 +844,12 @@ class WorkflowExecutionService:
             if existing_execution.execution_id != execution.execution_id
             and existing_execution.state in {WorkflowNodeState.PENDING, WorkflowNodeState.WAITING}
         ]
-        if next_activation_limited:
+        if successor_plan.next_activation_limited or successor_plan.binding_failed:
             run_state = WorkflowRunState.FAILED
-        elif successors or existing_work:
+        elif successor_plan.successors or existing_work:
             run_state = (
                 WorkflowRunState.WAITING
-                if not successors
+                if not successor_plan.successors
                 and existing_work
                 and all(item.state is WorkflowNodeState.WAITING for item in existing_work)
                 else WorkflowRunState.RUNNING
@@ -801,8 +859,8 @@ class WorkflowExecutionService:
         else:
             run_state = WorkflowRunState.SUCCEEDED
         self._store.finish_execution(
-            completed_execution,
-            successors,
+            successor_plan.completed_execution,
+            successor_plan.successors,
             run_state,
             current_commit=outcome.current_commit,
             attempt_error=outcome.attempt_error,
@@ -909,7 +967,7 @@ class WorkflowExecutionService:
         failed_execution = execution.model_copy(
             update={
                 "state": WorkflowNodeState.FAILED,
-                "outputs": {"error_summary": error_summary},
+                "outputs": {**execution.outputs, "error_summary": error_summary},
                 "result": "failed",
                 "updated_at": _utc_now(),
             }
@@ -928,57 +986,13 @@ def _goal_outputs_with_attempt(
     return updated_outputs
 
 
-def _resolve_bindings(
-    bindings: Mapping[str, object],
-    *,
-    trigger_inputs: Mapping[str, object],
-    executions: Sequence[WorkflowNodeExecution],
-    previous_outputs: Mapping[str, object] | None = None,
-) -> dict[str, object]:
-    """将 trigger 和上游节点输出引用解析成实际节点输入。"""
-    latest_outputs: dict[str, dict[str, object]] = {}
-    for execution in executions:
-        if execution.state in {
-            WorkflowNodeState.SUCCEEDED,
-            WorkflowNodeState.FAILED,
-        }:
-            latest_outputs[execution.node_id] = execution.outputs
-
-    def resolve(value: object, binding_name: str | None = None) -> object:
-        if isinstance(value, Mapping):
-            if value == {"source": "previous"}:
-                # 调度时绑定触发边的输出，执行或重启后只读取该次激活已保存的输入。
-                if not binding_name or not previous_outputs or binding_name not in previous_outputs:
-                    raise ValueError(f"当前上游节点未产生所需输出 {binding_name}。")
-                return previous_outputs[binding_name]
-            if value == {"source": "trigger"}:
-                if binding_name is not None and binding_name in trigger_inputs:
-                    return trigger_inputs[binding_name]
-                return dict(trigger_inputs)
-            if set(value) == {"node", "output"}:
-                source_node_id = str(value["node"])
-                output_name = str(value["output"])
-                source_outputs = latest_outputs.get(source_node_id, {})
-                if output_name not in source_outputs:
-                    raise ValueError(f"上游节点 {source_node_id} 未产生所需输出 {output_name}。")
-                return source_outputs[output_name]
-            return {str(key): resolve(child_value, str(key)) for key, child_value in value.items()}
-        if isinstance(value, list):
-            return [resolve(child_value, binding_name) for child_value in value]
-        return value
-
-    return {
-        binding_name: resolve(binding_value, binding_name)
-        for binding_name, binding_value in bindings.items()
-    }
-
-
 def _new_execution(
     *,
     run_id: str,
     node_id: str,
     activation_index: int,
     inputs: dict[str, object],
+    checkpoint: dict[str, object] | None = None,
 ) -> WorkflowNodeExecution:
     """生成不与同一运行中其他激活冲突的初始节点记录。"""
     now = _utc_now()
@@ -992,7 +1006,7 @@ def _new_execution(
         inputs=inputs,
         outputs={},
         result=None,
-        checkpoint=None,
+        checkpoint=checkpoint,
         resume_after=None,
         deadline=None,
         created_at=now,

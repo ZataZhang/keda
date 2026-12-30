@@ -433,3 +433,7 @@ def test_claim_refresh_survives_new_round_and_heartbeat(
     assert expired["status"] == "waiting"
     assert expired["waiting_reason"] == "claim_sync"
     assert expired["duration_seconds"] is None
+    clock[0] += timedelta(seconds=1200)
+    interrupted = _read_runtime_tasks(tmp_path, monkeypatch)[144]
+    assert interrupted["waiting_reason"] == "interrupted"
+    assert "租约已过期" in interrupted["status_reason"]

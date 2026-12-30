@@ -5,7 +5,7 @@ import { ArrowUpCircle, X } from "lucide-react"
 
 import { CopyableCommand } from "@/components/agent-runner/copyable-command"
 import { Button } from "@/components/ui/button"
-import { type ConsoleSourceVersion, fetchConsoleVersion, fetchLatestPyPiVersion, isNewerVersion, upgradeConsole } from "@/lib/api/version"
+import { type ConsoleSourceVersion, fetchConsoleVersion, fetchLatestPyPiVersion, isNewerVersion, updateConsoleSource, upgradeConsole, waitForConsoleCommit } from "@/lib/api/version"
 import {
   readSkippedUpdateVersion,
   writeSkippedUpdateVersion,
@@ -29,6 +29,8 @@ export function UpdateBanner() {
   const [upgrading, setUpgrading] = useState(false)
   const [installedVersion, setInstalledVersion] = useState<string | null>(null)
   const [upgradeError, setUpgradeError] = useState<string | null>(null)
+  const [manualRestart, setManualRestart] = useState(false)
+  const [sourceProgress, setSourceProgress] = useState<string | null>(null)
   const [dismissed, setDismissed] = useState(false)
 
   useEffect(() => {
@@ -93,19 +95,46 @@ export function UpdateBanner() {
     && process.env.KEDA_CONSOLE_BUILD_COMMIT !== checkoutCommit
   const backendStale = Boolean(source?.startup_commit && source.startup_commit !== checkoutCommit)
 
+  async function handleSourceUpdate() {
+    if (!checkoutCommit || sourceProgress) return
+    setSourceProgress(frontendStale ? "正在构建前端…" : "正在重启…")
+    setUpgradeError(null)
+    try {
+      const result = await updateConsoleSource(checkoutCommit, frontendStale)
+      if (result.restart === "manual") {
+        setManualRestart(true)
+        setSourceProgress(null)
+        return
+      }
+      if (result.restart === "auto") {
+        setSourceProgress("正在重启…")
+        await waitForConsoleCommit(checkoutCommit)
+      }
+      window.location.reload()
+    } catch (error) {
+      setSourceProgress(null)
+      setUpgradeError(error instanceof Error ? error.message : "更新失败，请重试。")
+    }
+  }
+
   if (checkoutCommit && (frontendStale || backendStale) && !dismissed) {
     return (
       <div role="status" className={BANNER_CLASS_NAME}>
         <ArrowUpCircle className="size-4 shrink-0" aria-hidden="true" />
         <span>
           当前源码提交为 <code>{checkoutCommit.slice(0, 8)}</code>。
-          {frontendStale ? "请重新构建前端并重启 Console。" : "请重启 Console 以加载当前源码。"}
+          {backendStale ? "更新后将重启当前 Console。" : "前端需要重新构建。"}
         </span>
-        {frontendStale && <CopyableCommand command="just refresh-kc restart" className="max-w-xs" />}
+        {manualRestart ? <span>请手动重启 Console 以加载新源码。</span> : (
+          <Button type="button" size="sm" disabled={Boolean(sourceProgress)} onClick={handleSourceUpdate}>
+            {sourceProgress ?? (upgradeError ? "重试更新" : "立即更新")}
+          </Button>
+        )}
         <div className="flex-1" />
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭源码更新提示" onClick={() => setDismissed(true)}>
+        <Button type="button" variant="ghost" size="icon-sm" disabled={Boolean(sourceProgress)} aria-label="关闭源码更新提示" onClick={() => setDismissed(true)}>
           <X className="size-4" />
         </Button>
+        {upgradeError && <p role="alert" className="basis-full">{upgradeError}</p>}
       </div>
     )
   }

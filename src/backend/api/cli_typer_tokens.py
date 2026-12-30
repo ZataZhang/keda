@@ -27,6 +27,7 @@ from backend.api.cli_output import (
     route_logs_to_stderr,
 )
 from backend.api.cli_typer_app import OutputFormat, OutputOption, _enum_value, app
+from backend.core.shared.models.backlog import TokenUsageTotals
 from backend.core.use_cases.agent_runner_factory import create_console_store
 from backend.core.use_cases.agent_runner_lifecycle import build_prd_lifecycle_stats
 from backend.core.use_cases.agent_runner_token_stats import (
@@ -72,10 +73,30 @@ def _cache_hit_rate(input_tokens: int, cache_read: int, cache_creation: int) -> 
     return f"{round(cache_read / input_side * 100)}%"
 
 
-def _render_group_table(title: str, group_totals: dict) -> Table:
-    """渲染一张分组汇总表（按总量降序）。"""
-    table = Table(title=title, show_lines=False)
-    table.add_column("分组")
+def _add_token_totals_row(
+    table: Table,
+    labels: tuple[str, ...],
+    totals: TokenUsageTotals,
+) -> None:
+    """向用量表追加一行统一口径的 token totals。"""
+    table.add_row(
+        *labels,
+        _format_token_count(totals.total_tokens),
+        _format_token_count(totals.input_tokens),
+        _format_token_count(totals.output_tokens),
+        _format_token_count(totals.cache_read_input_tokens),
+        _format_token_count(totals.cache_creation_input_tokens),
+        _cache_hit_rate(
+            totals.input_tokens,
+            totals.cache_read_input_tokens,
+            totals.cache_creation_input_tokens,
+        ),
+        str(totals.usage_count),
+    )
+
+
+def _add_token_totals_columns(table: Table) -> None:
+    """向用量表添加共享的 totals 列。"""
     table.add_column("总量", style="bold")
     table.add_column("输入")
     table.add_column("输出")
@@ -83,23 +104,21 @@ def _render_group_table(title: str, group_totals: dict) -> Table:
     table.add_column("缓存写")
     table.add_column("命中率")
     table.add_column("调用数", justify="right")
+
+
+def _render_group_table(title: str, group_totals: dict) -> Table:
+    """渲染一张分组汇总表（按总量降序）。"""
+    table = Table(title=title, show_lines=False)
+    table.add_column("分组")
+    _add_token_totals_columns(table)
     for key, totals in sorted(
         group_totals.items(), key=lambda item: item[1].total_tokens, reverse=True
     ):
         label = _FLOW_LABELS.get(key, key)
-        table.add_row(
-            label,
-            _format_token_count(totals.total_tokens),
-            _format_token_count(totals.input_tokens),
-            _format_token_count(totals.output_tokens),
-            _format_token_count(totals.cache_read_input_tokens),
-            _format_token_count(totals.cache_creation_input_tokens),
-            _cache_hit_rate(
-                totals.input_tokens,
-                totals.cache_read_input_tokens,
-                totals.cache_creation_input_tokens,
-            ),
-            str(totals.usage_count),
+        _add_token_totals_row(
+            table,
+            (label,),
+            totals,
         )
     return table
 
@@ -112,31 +131,15 @@ def _render_prd_table(entries: list) -> Table:
     table = Table(title="按 PRD（Issue）", show_lines=False)
     table.add_column("Issue", justify="right")
     table.add_column("PRD")
-    table.add_column("总量", style="bold")
-    table.add_column("输入")
-    table.add_column("输出")
-    table.add_column("缓存读")
-    table.add_column("缓存写")
-    table.add_column("命中率")
-    table.add_column("调用数", justify="right")
+    _add_token_totals_columns(table)
     for entry in entries:
         totals = entry.totals
         issue_label = "—" if entry.issue_number is None else f"#{entry.issue_number}"
         prd_label = "—" if not entry.prd_path else PurePosixPath(entry.prd_path).name
-        table.add_row(
-            issue_label,
-            prd_label,
-            _format_token_count(totals.total_tokens),
-            _format_token_count(totals.input_tokens),
-            _format_token_count(totals.output_tokens),
-            _format_token_count(totals.cache_read_input_tokens),
-            _format_token_count(totals.cache_creation_input_tokens),
-            _cache_hit_rate(
-                totals.input_tokens,
-                totals.cache_read_input_tokens,
-                totals.cache_creation_input_tokens,
-            ),
-            str(totals.usage_count),
+        _add_token_totals_row(
+            table,
+            (issue_label, prd_label),
+            totals,
         )
     return table
 

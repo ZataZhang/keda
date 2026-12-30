@@ -553,7 +553,7 @@ def _recover_publish_issue_owned(
         )
     except PushChangesError as push_error:
         exc = PublishRecoveryError(
-            f"Failed to push branch '{branch}' to remote '{configured_remote}'. " f"{push_error}",
+            f"Failed to push branch '{branch}' to remote '{configured_remote}'. {push_error}",
             worktree_path=worktree_path,
             failure_category=PublishFailureCategory.PUSH.value,
         )
@@ -895,6 +895,32 @@ def recover_publish_issue(
             return PublishRecoveryResult(
                 request.issue_number, "", "", "", False, detail="任务已关闭或移交审核，无需恢复。"
             )
+        if repo_id and labels in ({config.labels.running}, {config.labels.ready}):
+            from backend.core.use_cases.interrupted_validation import (
+                is_validation_candidate,
+                recover_validation,
+            )
+
+            workflow_store = create_workflow_run_store()
+            current = workflow_store.latest_issue_workflow(repo_id, request.issue_number)
+            if current and is_validation_candidate(workflow_store, current):
+                if request.expected_branch and request.expected_branch != resolve_issue_branch(
+                    repo_path, recovery_issue
+                ):
+                    raise PublishRecoveryError("恢复分支与原工单分支不一致。")
+                try:
+                    return recover_validation(
+                        IssueRecovery(
+                            RepositoryRunContext(repo_id, repo_id, repo_path, config),
+                            github_client,
+                            process_runner,
+                        ),
+                        workflow_store,
+                        current,
+                        recovery_issue,
+                    )
+                except Exception as exc:
+                    raise PublishRecoveryError(str(exc), failure_category="resume") from exc
         if labels == {config.labels.ready}:
             return PublishRecoveryResult(
                 request.issue_number, "", "", "", False, detail="任务已经排队，无需重复恢复。"
@@ -919,19 +945,36 @@ def recover_publish_issue(
             from backend.core.use_cases.delivery_continuation import interrupted_delivery
 
             latest = store.latest_issue_workflow(repo_id, request.issue_number)
+            continuation = interrupted_delivery(store, latest) if latest else None
+            retry_failed_evidence = bool(
+                latest
+                and continuation
+                and continuation.resumes_evidence
+                and labels == {config.labels.failed}
+                and latest == store.latest_issue_workflow(repo_id, request.issue_number)
+            )
             if any(
                 run.issue_number == request.issue_number
                 and not (
                     routed
                     and labels == {config.labels.running}
                     and latest == run
-                    and interrupted_delivery(store, run)
+                    and continuation is not None
                 )
+                and not (retry_failed_evidence and latest == run)
                 and not (
                     labels == {config.labels.supervising}
-                    and latest == run
-                    and run.workflow_id == "pr-supervision"
-                    and run.selection_source == "publication_recovery"
+                    and latest
+                    and latest.workflow_id == "pr-supervision"
+                    and (
+                        (latest == run and latest.selection_source == "publication_recovery")
+                        or (
+                            latest.is_supervision_child
+                            and latest.state == "needs_reconciliation"
+                            and run.run_id
+                            in {latest.run_id, latest.trigger_inputs.get("parent_run_id")}
+                        )
+                    )
                     and run.state == "needs_reconciliation"
                 )
                 for run in store.list_active_runs(repo_id)
@@ -942,19 +985,22 @@ def recover_publish_issue(
                 and latest.workflow_id == "pr-supervision"
                 and config.labels.supervising not in labels
             ):
-                raise PublishRecoveryError(
-                    "原 PR 已进入监督，当前标签不匹配，停止恢复以免再次发布。"
-                )
+                if labels != {config.labels.failed} or latest.state != "failed":
+                    raise PublishRecoveryError(
+                        "原 PR 已进入监督，当前标签不匹配，停止恢复以免再次发布。"
+                    )
+                # 失败监督只能回到原节点，禁止落入发布或实现重跑。
+                routed = True
             if (
                 latest
                 and labels == {config.labels.failed}
                 and latest.workflow_id == "delivery"
-                and latest.state == "failed"
+                and latest.state in {"failed", "needs_reconciliation"}
             ):
                 failed_steps = [
                     step for step in store.list_executions(latest.run_id) if step.state == "failed"
                 ]
-                retry_implementation = (
+                retry_implementation = retry_failed_evidence or (
                     latest.selection_source == "builtin_default"
                     and bool(failed_steps)
                     and failed_steps[-1].node_id == "implement"
@@ -968,6 +1014,25 @@ def recover_publish_issue(
         lock_path = worktree_claim_lock_path(worktree_path)
         _acquire_blocked_claim_lock(lock_path, request.issue_number)
         try:
+            if request.expected_plan_id:
+                if not repo_id:
+                    raise PublishRecoveryError("计划确认需要明确的仓库标识。")
+                from backend.core.use_cases.issue_recovery import (
+                    RecoveryPlanRuntime,
+                    build_recovery_plan,
+                )
+
+                fresh_plan = build_recovery_plan(
+                    create_workflow_run_store(),
+                    repo_id,
+                    request.issue_number,
+                    RecoveryPlanRuntime(repo_path, process_runner, config, github_client),
+                )
+                if fresh_plan.get("plan_id") != request.expected_plan_id:
+                    raise PublishRecoveryError(
+                        "工作树或恢复事实在确认前已变化；请重新诊断后再申请计划。",
+                        failure_category="resume",
+                    )
             if routed and repo_id:
                 recovery = IssueRecovery(
                     RepositoryRunContext(repo_id, repo_id, repo_path, config),

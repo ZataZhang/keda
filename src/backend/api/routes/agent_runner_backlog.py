@@ -7,8 +7,6 @@ single/global start actions.
 from __future__ import annotations
 
 import base64
-import logging
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse, Response
@@ -20,7 +18,7 @@ from backend.api.backlog_sync import (
     request_backlog_resync,
 )
 from backend.api.serialization import serialize_api_value as _serialize
-from backend.core.shared.interfaces.runner_console import AuditEntry, IBacklogStore
+from backend.core.shared.interfaces.runner_console import IBacklogStore
 from backend.core.shared.models.backlog import (
     BacklogDependency,
     BacklogDependencyKind,
@@ -43,6 +41,7 @@ from backend.core.use_cases.agent_runner_factory import (
 )
 from backend.core.use_cases.prd_content_reader import PrdContentError, read_prd_content
 from backend.core.use_cases.agent_runner_lifecycle import build_prd_lifecycle_detail
+from backend.core.use_cases.backlog_action_events import _audit, _now_iso
 from backend.core.use_cases.backlog_actions import (
     BacklogActionError,
     BacklogEnqueueConflictError,
@@ -89,8 +88,6 @@ from backend.core.use_cases.backlog_state_resolver import (
 )
 from backend.core.use_cases.agent_runner_events import extract_pr_branch_from_comments
 
-_logger = logging.getLogger(__name__)
-
 router = APIRouter(tags=["agent-runner-backlog"])
 
 
@@ -122,38 +119,6 @@ def _decode_prd_path(encoded_path: str) -> str:
         raise HTTPException(status_code=400, detail="非法的 PRD 路径编码。") from exc
 
 
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _audit(
-    store: IBacklogStore,
-    *,
-    action: str,
-    repo_id: str,
-    prd_path: str,
-    issue_number: int | None,
-    result: str,
-    detail: str,
-) -> None:
-    """Best-effort audit logging for backlog actions."""
-    try:
-        store.append_audit(
-            AuditEntry(
-                occurred_at=_now_iso(),
-                actor="backlog",
-                action=action,
-                repo_id=repo_id,
-                issue_number=issue_number,
-                params_json=f'{{"prd_path": "{prd_path}"}}',
-                result=result,
-                detail=detail,
-            )
-        )
-    except Exception as exc:  # noqa: BLE001
-        _logger.warning("Failed to audit backlog action %s: %s", action, exc)
-
-
 def _build_backlog_response(
     repo_id: str,
     include_archived: bool,
@@ -161,7 +126,9 @@ def _build_backlog_response(
     """Scan PRDs and resolve live GitHub state."""
     context = _resolve_context(repo_id)
     github_client = create_github_client(context.repo_path)
-    scan_result = scan_backlog_prds(context.repo_path, include_archived=include_archived)
+    scan_result = scan_backlog_prds(
+        context.repo_path, include_archived=include_archived, delivery_client=github_client
+    )
     prds = scan_result.prds
     block_reasons = evaluate_backlog_dependencies(
         prds,
@@ -215,13 +182,21 @@ def _build_backlog_response(
                 next_action=prd.next_action,
             )
         )
-    return {
+    from backend.core.use_cases.upstream_delivery import (
+        delivery_policy_digest,
+        has_delivery_projection,
+    )
+
+    payload = {
         "prds": [_serialize(p) for p in enriched],
         "skipped": [_serialize(s) for s in scan_result.skipped],
         "repo_id": repo_id,
         "include_archived": include_archived,
         "scanned_at": _now_iso(),
     }
+    if has_delivery_projection(payload):
+        payload["_delivery_policy"] = delivery_policy_digest(github_client)
+    return payload
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -243,14 +218,27 @@ def list_backlog_prds(
     后台重扫，并在本次响应里置 ``stale=True``，让前端保持短轮询直到后续响应确认快照已新鲜。
     仓库不存在或已禁用仍返回 400，其历史快照不会回流到任何页面。
     """
-    _resolve_context(repo_id)
+    from backend.core.use_cases.upstream_delivery import (
+        delivery_policy_digest,
+        has_delivery_projection,
+    )
+
+    context = _resolve_context(repo_id)
     snapshot_view = ensure_fresh_backlog_snapshot(
         repo_id,
         include_archived=include_archived,
         force_resync=force_refresh,
     )
+    payload = dict(snapshot_view.payload)
+    policy = payload.pop("_delivery_policy", None)
+    if has_delivery_projection(payload) and policy != delivery_policy_digest(
+        create_github_client(context.repo_path)
+    ):
+        ensure_fresh_backlog_snapshot(repo_id, include_archived=include_archived, force_resync=True)
+        payload.update(prds=[], skipped=[])
+        force_refresh = True
     return {
-        **snapshot_view.payload,
+        **payload,
         "scanned_at": snapshot_view.scanned_at,
         "stale": snapshot_view.stale or force_refresh,
         # 前端自动刷新节奏与倒计时跟着这个值走，避免两处各写一套 5 分钟。

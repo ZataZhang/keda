@@ -800,3 +800,48 @@ def test_runner_step_identity_is_scoped_and_legacy_only_inferred() -> None:
     assert read_node({}, "implementation").source == "unknown"
     assert read_node({}, "custom").source == "unknown"
     assert read_node({"node_identity": {}}, "implementation").source == "unknown"
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_claim_loss_precedes_capacity_signal(tmp_path, monkeypatch, lost):
+    """失权终止时保留退出码，只有正常持权的异常才按余额信号归类。"""
+    from unittest.mock import Mock
+    from backend.core.shared.models.agent_runner import IssueSummary
+    from backend.core.use_cases import run_agent_once
+    from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+    from backend.core.use_cases.runtime_failure_diagnosis import diagnose_runtime_failure
+
+    heartbeat = Mock()
+    heartbeat.claim_was_lost.return_value = lost
+    monkeypatch.setattr(run_agent_once, "active_coordination_heartbeat", lambda: heartbeat)
+    runner = Mock(supports_browser_host=False)
+    runner.run.side_effect = subprocess.CalledProcessError(
+        -9, ["mcode"], stderr="mcode exec failed: The run failed: insufficient balance (1008)."
+    )
+    store = _FakeInvocationStore()
+    with (
+        bound_invocation_trace_context(_context(store)),
+        pytest.raises(ClaimLeaseLost if lost else subprocess.CalledProcessError),
+    ):
+        run_agent_once.run_agent_with_prompt(
+            "mcode",
+            "执行任务",
+            tmp_path,
+            runner,
+            issue=IssueSummary(number=7, title="T", url="U", body="B", labels=()),
+            invocation_phase=PHASE_IMPLEMENTATION,
+        )
+    started, finished = store.events
+    detail = json.loads(finished.detail_json)
+    assert detail["exit_code"] == -9
+    assert detail["failure_category"] == ("claim_lease_lost" if lost else FAILURE_BALANCE_EXHAUSTED)
+    diagnosis = diagnose_runtime_failure(
+        started_at=started.occurred_at,
+        finished_at=finished.occurred_at,
+        outcome="failed",
+        error_summary=None,
+        run_agent="mcode",
+        invocation_events=store.events,
+    )
+    assert (diagnosis is None) == lost
+    heartbeat.unregister_attempt.assert_called_once()

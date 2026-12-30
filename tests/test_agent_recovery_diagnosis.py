@@ -1,7 +1,7 @@
 """恢复诊断的决策边界、只读调用、预算与交接回归测试。"""
 
-from dataclasses import replace
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -67,6 +67,10 @@ def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypat
     monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
     graph = agent_runner_factory.load_delivery_steps("diagnosis").model_copy(deep=True)
     graph.nodes[0].parameters["instructions"] += " 核对独立场景记录。"
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_attempt.wait_before_recovery_attempt",
+        lambda *a, **kw: None,
+    )
     monkeypatch.setattr(agent_runner_factory, "load_delivery_steps", lambda name: graph)
     observed = []
     monkeypatch.setattr(
@@ -82,6 +86,7 @@ def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypat
         assert graph.nodes[0].parameters["instructions"] in prompt
         assert "核对独立场景记录" in prompt
         assert "Dashboard" in prompt
+        assert "尝试 1 · verification" in prompt
         assert all(key in prompt for key in diagnosis.RECOVERY_FIELDS)
         assert all(value in prompt for value in diagnosis.RECOVERY_ACTIONS)
         payload = dict(
@@ -90,6 +95,8 @@ def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypat
                 (action, "登录断言已过时", "auth.setup.ts:28", "检查当前页面路由"),
             )
         )
+        if action == "wait":
+            payload.update(failure_type="environment", target_node="check", has_progress=False)
         return CommandResult(("supervisor",), 0, json.dumps(payload), "")
 
     monkeypatch.setattr(invocation, "run_agent_with_prompt", respond)
@@ -102,6 +109,55 @@ def test_diagnosis_request_and_decoder_share_contract(request_context, monkeypat
     assert observed[0]["profile"] == "generate"
     assert observed[0]["invocation_phase"] == "supervisor"
     assert observed[0]["timeout_seconds"] > 0
+
+
+def test_diagnosis_distinguishes_claim_prd_baseline_from_current_prd(request_context, monkeypatch):
+    """诊断并列认领快照与当前 PRD；缺少快照时不从当前清单臆造。"""
+    prd_relative = "tasks/pending/recovery.md"
+    prd_path = request_context.worktree_path / prd_relative
+    prd_path.parent.mkdir(parents=True)
+    prd_path.write_text("## Acceptance Checklist\n- [ ] original delivery", encoding="utf-8")
+    request_context = replace(
+        request_context,
+        issue=replace(request_context.issue, body=f"PRD path: `{prd_relative}`"),
+        recovery_prd_baseline="## Acceptance Checklist\n- [ ] original delivery",
+    )
+    from backend.core.use_cases import workflow_bound_steps
+
+    monkeypatch.setattr(workflow_bound_steps, "run_bound_steps", lambda *_args, **kwargs: None)
+    monkeypatch.setattr(
+        diagnosis, "resolve_profile_spec", lambda *_: AgentProfileSpec(read_only_enforced=True)
+    )
+    observed = []
+
+    def respond(_agent, prompt, *_args, **_kwargs):
+        observed.append(prompt)
+        return CommandResult(
+            ("supervisor",),
+            0,
+            json.dumps(
+                {
+                    "action": "continue",
+                    "reason": "evidence",
+                    "evidence": "prd",
+                    "next_action": "implement remaining",
+                }
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(invocation, "run_agent_with_prompt", respond)
+    decision = diagnosis._run_readonly_diagnosis(request_context, _failure(), "review goals")
+    assert decision.action == "continue"
+    assert_prd_prompt(observed[0])
+
+
+def assert_prd_prompt(instructions):
+    """断言诊断上下文保留原始责任、当前状态和未知语义。"""
+    assert "认领时 PRD 基线" in instructions
+    assert "- [ ] original delivery" in instructions
+    assert "当前 PRD" in instructions
+    return diagnosis.RecoveryDecision("continue", "evidence", "prd", "implement remaining")
 
 
 @pytest.mark.parametrize(
@@ -185,6 +241,8 @@ def test_continue_is_one_attempt_with_original_gates(request_context, monkeypatc
     assert requests[-1].prompt_override.count("repair login assertion") == 1
     assert requests[-1].resume_session_id is None
     assert "Dashboard" in requests[-1].prompt_override
+    assert "历次尝试摘要" in requests[-1].prompt_override
+    assert "尝试 1 · verification" in requests[-1].prompt_override
 
 
 @pytest.mark.parametrize("has_record", [True, False])
@@ -494,3 +552,343 @@ def test_environment_block_after_targeted_retry_keeps_history(request_context, m
     assert blocked.value.directive.block_type == "environment_blocked"
     assert "UND_ERR_SOCKET" in blocked.value.directive.summary
     assert "Dashboard" not in blocked.value.directive.summary
+
+
+@pytest.mark.parametrize("published", [True, False])
+def test_claim_snapshot_precedes_first_execution(request_context, monkeypatch, published):
+    """生产入口冻结发布版本，首次执行改写后诊断和追加执行沿用原文或未知。"""
+    relative = "tasks/pending/goal.md"
+    path = request_context.worktree_path / relative
+    path.parent.mkdir(parents=True)
+    original = "## Acceptance Checklist\n- [ ] offline export"
+    changed = original.replace("[ ]", "[~]")
+    path.write_text(changed, encoding="utf-8")
+    sha = "a" * 40
+    body = (
+        f"PRD path: `{relative}`\n"
+        f"<!-- kc:prd-publication version=1 state=published queue_ready=true branch=issue-182 commit={sha} -->"
+    )
+    request = replace(request_context, issue=replace(request_context.issue, body=body))
+    expected = original if published else None
+    snapshots = []
+
+    def run(command, **kwargs):
+        if command[:2] == ["git", "show"]:
+            assert not snapshots
+            assert command[2] == f"{sha}:{relative}"
+            return CommandResult(
+                tuple(command), int(not published), original if published else "", ""
+            )
+        return CommandResult(tuple(command), 0, "", "")
+
+    def execute(current):
+        snapshots.append(current.recovery_prd_baseline)
+        path.write_text("## Acceptance Checklist\n", encoding="utf-8")
+        raise _failure()
+
+    def diagnose(current, failure):
+        assert current.recovery_prd_baseline == expected
+        assert current.recovery_prd_source == f"{sha}:{relative}"
+        return diagnosis.RecoveryDecision(
+            "continue", "缺少账号，已完成导出", "sample.json ghp_privateToken", "管理员授权"
+        )
+
+    monkeypatch.setattr(request.process_runner, "run", run)
+    monkeypatch.setattr(execution_loop, "run_commit_workflow", execute)
+    monkeypatch.setattr(diagnosis, "diagnose_delivery_recovery", diagnose)
+    with pytest.raises(diagnosis.DiagnosedRecoveryError) as error:
+        execution_loop.run_commit_with_diagnosis(request)
+    assert snapshots == [expected, expected]
+    summary = str(error.value)
+    assert summary.startswith("首要缺口：verification · Dashboard not found")
+    assert "此前诊断（未复核）" in summary
+    assert "上次只读诊断，待复核" not in summary
+    assert all(label in summary for label in ("缺少账号", "管理员授权", "最近错误", "sample.json"))
+    assert "privateToken" not in summary
+
+
+@pytest.mark.parametrize(
+    "outputs", [{}, {"failed_phase": "prd_delivery"}, {"recovery_focus": "baseline"}]
+)
+def test_resolved_baseline_supersedes_stale_handoff(request_context, outputs):
+    """接续时只有已读回原文及其来源，才可替换旧的基线错误。"""
+    from backend.core.use_cases.agent_runner_feedback import format_prd_delivery_failure
+    from backend.core.use_cases.agent_runner_prd_claim import BASELINE_UNKNOWN
+    from backend.core.use_cases.agent_runner_recovery_context import recovery_task
+
+    summary = format_prd_delivery_failure(BASELINE_UNKNOWN)
+    if "failed_phase" in outputs:
+        summary = "The same PRD failure recurred with no worktree changes.\n" + summary
+    missing = replace(request_context, recovery_prd_source="abc:tasks/pending/goal.md")
+    assert recovery_task(missing, outputs, summary) == ("baseline", summary)
+    restored = replace(missing, recovery_prd_baseline="## Acceptance Checklist\n- [ ] export")
+    focus, note = recovery_task(restored, outputs, summary)
+    assert focus == "implementation" and BASELINE_UNKNOWN not in note
+    assert recovery_task(restored, {"failed_phase": "verification"}, summary) == (
+        "verification",
+        summary,
+    )
+    assert recovery_task(restored, {"recovery_focus": "evidence"}, summary) == ("evidence", summary)
+    assert recovery_task(restored, {}, summary + "\nAssertionError")[0] == "verification"
+    assert recovery_task(restored, {"failed_phase": "evidence"}, summary) == ("evidence", summary)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "UNKNOWN",
+        "UNKNOWN {",
+        'UNKNOWN {"gap":7,"next":"bad"}',
+        "UNKNOWN " + "x" * 4097,
+        "src/unknown.py",
+    ],
+)
+def test_untrusted_proof_cannot_approve_or_inject_hints(request_context, monkeypatch, reply):
+    """兼容旧回复并拒绝畸形线索，现存但未变更的文件也不能授权通过。"""
+    from backend.core.use_cases.agent_runner_prd_claim import PrdClaim, PrdImplementationError
+
+    target = request_context.worktree_path / "src/unknown.py"
+    target.parent.mkdir()
+    target.write_text("pass", encoding="utf-8")
+    monkeypatch.setattr(diagnosis, "readonly_supervisor", lambda *_: reply)
+    with pytest.raises(PrdImplementationError) as caught:
+        PrdClaim(request_context, "abc:goal.md").confirm_implementation(
+            {"src/changed.py"}, "goal.md"
+        )
+    assert not caught.value.hint and not caught.value.kind.is_closeout_eligible
+
+
+@pytest.mark.parametrize("action", ["continue", "switch"])
+def test_diagnosis_preserves_implementation_focus(request_context, monkeypatch, action):
+    """继续和换执行器都应保留原门禁分类与脱敏线索，不把交付缺口改派为检查失败。"""
+    from backend.core.shared.models.commit_recovery import commit_parameters
+    from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+
+    request_context = request_context.bind_commit_definition()
+    settings = commit_parameters(request_context.commit_definition, "delivery.implement")
+    settings["recovery_policy"]["max_repairs"] = 1
+    settings["recovery_policy"]["implementation"] = "先接回生产菜单入口"
+
+    decision = diagnosis.RecoveryDecision(action, "缺失入口", "导出测试", "接入导出")
+    monkeypatch.setattr(diagnosis, "diagnose_delivery_recovery", lambda *_: decision)
+    config = replace(
+        request_context.config,
+        runner=RunnerConfig(agent_fallback_order=("codex", "claude"), max_recovery_attempts=5),
+    )
+    calls = []
+    failure = _failure()
+    failure.attempt_results[0] = replace(failure.attempt_results[0], failure_phase="prd_delivery")
+
+    def execute(current):
+        calls.append(current.selected_agent)
+        if len(calls) == 1:
+            raise failure from PrdImplementationError(
+                "未核实实现",
+                proof='UNKNOWN {"gap":"缺少菜单绑定","next":"核对路由 --token hidden_key"}',
+            )
+        assert current.recovery_limit == 0
+        assert "先接回生产菜单入口" in current.prompt_override
+        assert "缺少菜单绑定" in current.prompt_override
+        assert "hidden_key" not in current.prompt_override
+        assert "Prioritize the latest failed check" not in current.prompt_override
+        return AgentCommitResult([], [])
+
+    def process(*, agent, **kwargs):
+        current = replace(
+            request_context, selected_agent=agent, config=kwargs.get("config", config)
+        )
+        diagnosis.execute_with_recovery_diagnosis(current, execute)
+
+    run_issue_with_agent_fallback(
+        issue=request_context.issue, config=config, agent="codex", process_for_agent=process
+    )
+    assert calls == ["codex", "claude" if action == "switch" else "codex"]
+    assert "缺少菜单绑定" not in failure.attempt_results[0].detail
+
+
+def test_latest_group_survives_exhaustion(request_context, monkeypatch):
+    """最后一次核实覆盖旧目标，提示不进入持久化的审核标识。"""
+    from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+    from backend.core.use_cases.prd_findings import ReviewHistory
+
+    def denied(gap):
+        return PrdImplementationError(
+            "未通过",
+            proof="UNKNOWN "
+            + json.dumps(
+                {
+                    "id": "FR-1.entry",
+                    "gap": gap,
+                    "next": "核实 --token xyz",
+                    "related": [{"id": "FR-2", "gap": "新建归属", "next": "补测试"}],
+                }
+            ),
+        )
+
+    history = ReviewHistory()
+    initial = history.observe(denied("缺少入口").findings, passed=False)
+    latest = denied("新结果 --token xyz")
+    current = history.observe(latest.findings, passed=False)
+    assert initial["finding_ids"] == current["repeated_ids"]
+    assert "新建归属" in latest.hint and "xyz" not in latest.hint
+    assert "新建归属" not in str(current)
+    assert not history.observe((), passed=False)["resolved_ids"]
+    assert history.observe((), passed=True)["resolved_ids"] == initial["finding_ids"]
+
+    def execute(request):
+        if request.prompt_override:
+            assert "新建归属" in request.prompt_override
+            raise _failure() from latest
+        raise _failure() from denied("旧缺口")
+
+    monkeypatch.setattr(
+        diagnosis,
+        "diagnose_delivery_recovery",
+        lambda *_: diagnosis.RecoveryDecision("continue", "旧目标", "旧证据", "旧建议"),
+    )
+    with pytest.raises(diagnosis.DiagnosedRecoveryError) as caught:
+        diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+    report = str(caught.value)
+    assert (
+        "新结果" in report and "2 项" in report and "旧目标" not in report and "xyz" not in report
+    )
+    from backend.core.use_cases.agent_runner_events import parse_latest_failure
+    from backend.core.use_cases.agent_runner_failure_format import format_failure_comment
+
+    comment = format_failure_comment(caught.value, caught.value.attempt_results)
+    diagnostic = parse_latest_failure([comment])
+    assert diagnostic and "新结果" in diagnostic.summary and "旧目标" not in diagnostic.summary
+
+
+@pytest.mark.parametrize(
+    "related",
+    ["bad", [None], [{"id": "FR-1", "gap": "A", "next": "B"}] * 2, [{"gap": "A", "next": "B"}] * 6],
+)
+def test_bad_findings_do_not_grant_recovery(related):
+    from backend.core.use_cases.prd_findings import parse_findings
+
+    assert not parse_findings(
+        "UNKNOWN " + json.dumps({"gap": "one", "next": "two", "related": related})
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '"action":"pass"',
+        '"action":"retry","action":"repair_self"',
+        '"action":"delegate"',
+        '"action":"other"',
+        '"action":"retry","target":"peer"',
+        '"action":"repair_self","command":"echo injected"',
+        '"related":[{"gap":"other","next":"fix","action":"delegate"}]',
+    ],
+)
+def test_invalid_review_never_becomes_legacy(extra):
+    """冲突、隐藏操作和未知字段不触发默认返工。"""
+    from backend.core.use_cases.prd_findings import parse_review
+
+    proof = 'UNKNOWN {"gap":"edit","next":"fix","reason":"known",' + extra + "}"
+    review = parse_review(proof)
+    assert review.status == "invalid" and review.decision is None and review.error
+
+
+def test_review_protocol_length_and_legacy():
+    """总长度包括动作及其依据，超长整条拒绝。"""
+    from backend.core.use_cases.prd_findings import parse_review
+
+    assert parse_review("UNKNOWN").status == "legacy"
+    assert parse_review('UNKNOWN {"gap":"edit","next":"fix"}').status == "legacy"
+    proof = 'UNKNOWN {"gap":"edit","next":"fix","action":"repair_self","reason":"x"}'
+    exact = proof[:-2] + "x" * (4096 - len(proof)) + '"}'
+    assert parse_review(exact).decision.action == "repair_self"
+    assert parse_review(exact + " ").status == "invalid"
+
+
+def test_supervisor_returns_actual_selection_and_rejects_failed_process(
+    request_context, monkeypatch
+):
+    """判定只依赖本次成功执行的身份和输出。"""
+    from backend.core.shared.models.agent_model_preset import ModelSelection
+    from backend.core.use_cases import lifecycle_agent_resolution, run_agent_once
+
+    selected = ModelSelection("codex", "fixture", "low", "local")
+    monkeypatch.setattr(
+        lifecycle_agent_resolution, "resolve_lifecycle_agent", lambda *a, **kw: "codex"
+    )
+    monkeypatch.setattr(
+        lifecycle_agent_resolution, "resolve_lifecycle_model_selection", lambda *a, **kw: selected
+    )
+    calls = []
+
+    def invoke(*args, **options):
+        calls.append((args, options))
+        return CommandResult(("fixture",), len(calls) - 1, "editor.py", "")
+
+    monkeypatch.setattr(run_agent_once, "run_agent_with_prompt", invoke)
+    reply = diagnosis.readonly_supervisor(
+        request_context, "inspect", prepare=lambda actor: actor.agent
+    )
+    assert reply == diagnosis.SupervisorReply("editor.py", "codex", selected)
+    assert calls[0][0][1] == "inspectcodex" and calls[0][1]["profile"] == "generate"
+    with pytest.raises(RuntimeError, match="异常退出"):
+        diagnosis.readonly_supervisor(request_context, "inspect")
+
+
+def test_secondary_inspection_cannot_replace_authorized_route(request_context, monkeypatch):
+    """收尾和本地复查不得借未知回复创建或替换已有授权。"""
+    from backend.core.use_cases.agent_runner_prd_claim import PrdClaim, PrdImplementationError
+    from backend.core.use_cases.delivery_node_record import capture_delivery_outputs
+
+    previous = {"repair_action": "retry", "review_round": 2}
+    with capture_delivery_outputs(previous):
+        for action in ("delegate", "repair_self"):
+            payload = {"action": action, "gap": "a", "next": "b", "reason": "known"}
+            if action == "delegate":
+                payload["target"] = "peer"
+            monkeypatch.setattr(
+                diagnosis,
+                "readonly_supervisor",
+                lambda *_: diagnosis.SupervisorReply(
+                    "UNKNOWN " + json.dumps(payload), "codex", None
+                ),
+            )
+            with pytest.raises(PrdImplementationError, match="未启用"):
+                PrdClaim(request_context, "abc:task.md").confirm_implementation(
+                    {"editor.py"}, "task.md"
+                )
+    assert previous == {"repair_action": "retry", "review_round": 2}
+
+
+def test_repair_decision_uses_only_terminal_codex_message(tmp_path):
+    """真实中继必须隔离旧消息、工具调用、标准错误与最终消息。"""
+    import sys
+    from dataclasses import replace
+    from backend.core.shared.interfaces.agent_output_protocol import OutputRelayRequest
+    from backend.core.use_cases.repair_decision import final_reply
+    from backend.engines.agent_runner.output_protocols.codex_json_lines import (
+        CodexJsonLinesOutputProtocol,
+    )
+
+    current = 'UNKNOWN {"action":"repair_self","reason":"fix","gap":"edit","next":"check"}'
+    events = [
+        {"type": "item.completed", "item": entry}
+        for entry in [
+            {"type": "agent_message", "text": "旧的 blocked"},
+            {"type": "command_execution", "command": "read file"},
+            {"type": "agent_message", "text": current},
+        ]
+    ]
+    script = (
+        "import sys\n"
+        + "".join(f"print({json.dumps(e)!r})\n" for e in events)
+        + "print('log',file=sys.stderr)"
+    )
+    response = CodexJsonLinesOutputProtocol().relay(
+        OutputRelayRequest(argv=(sys.executable, "-c", script), cwd=tmp_path, collect_stdout=True)
+    )
+    assert "read file" in response.stdout and "旧的 blocked" in response.stdout
+    assert final_reply(response) == current
+    assert not final_reply(replace(response, observed_reply=None))
+    assert not final_reply(replace(response, stdout=response.stdout + "[agent tool] read"))
+    assert final_reply(replace(response, output_protocol="plain", stdout="UNKNOWN")) == "UNKNOWN"

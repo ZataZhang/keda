@@ -1,4 +1,4 @@
-# Keda 的快速回归基线。仅用于 test-core 和 test-changed 的回退，不替代提交检查。
+# just test 和 just test-core 的本地快速回归基线。CI 与 test-changed 使用 AST 选测。
 tests/test_cli_exit_codes.py
 tests/test_agent_model_presets.py
 tests/test_workflow_selection.py
