@@ -400,8 +400,8 @@ def classify_failure(
     1. UNRECOVERABLE (security/branch violations)
     2. UNCOMMITTED_CHANGES
     3. PROVIDER_CAPACITY / TRANSIENT (only when ``detect_provider_errors``)
-    4. NO_COMMITS
-    5. VERIFICATION_FAILED
+    4. VERIFICATION_FAILED
+    5. NO_COMMITS
     6. AGENT_ERROR
     7. SUCCESS
 
@@ -444,11 +444,11 @@ def classify_failure(
     if has_uncommitted:
         return FailureType.UNCOMMITTED_CHANGES
 
-    if before_sha == after_sha:
-        return FailureType.NO_COMMITS
-
     if any(result.return_code != 0 for result in verification_results):
         return FailureType.VERIFICATION_FAILED
+
+    if before_sha == after_sha:
+        return FailureType.NO_COMMITS
 
     if agent_result.return_code != 0:
         return FailureType.AGENT_ERROR

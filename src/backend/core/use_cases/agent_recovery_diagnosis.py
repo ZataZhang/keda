@@ -298,6 +298,12 @@ def diagnose_delivery_recovery(
         chain.used += 1
         assert_active_runner_claim_owned()
         decision = _run_readonly_diagnosis(request, failure, instructions)
+        if (
+            decision.action == "continue"
+            and decision.failure_type == "check_failure"
+            and chain.verification_streak == request.commit_policy.fresh_session_after
+        ):
+            decision = replace(decision, session_strategy="fresh")
         assert_active_runner_claim_owned()
         if chain.used > 1:
             chain.stalled = 0 if chain.changed and decision.has_progress else chain.stalled + 1
@@ -505,6 +511,7 @@ def execute_with_recovery_diagnosis(
         assert_active_runner_claim_owned()
         retry_request = replace(
             request,
+            check_repair=decision.action == "continue" and decision.failure_type == "check_failure",
             config=replace(
                 request.config, runner=replace(request.config.runner, max_recovery_attempts=0)
             ),

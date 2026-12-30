@@ -159,7 +159,7 @@ GitHub 只读查询的瞬时超时保留原错误原因，并沿同一 `executio
 | `implement.recovery_policy` 中的 `implementation`、`baseline`、`prd_delivery`、`evidence`、`verification` | 分别针对实现未核实、认领基线缺失、PRD 收尾、验收证据、仓库验证。未识别的失败沿用验证指引 |
 | `prd_context`、`stalled` | 同属 `recovery_policy`，分别补充原始责任核对和连续停滞时的提示 |
 | `diagnose_after` | 相同 PRD 失败和工作树连续出现指定次数后提前诊断，默认 3。设置为 `null` 关闭提前诊断，旧定义缺少该字段时沿用原流程 |
-| `fresh_session_after` | 正整数。相同 PRD 错误和工作树连续出现指定次数后，在下一次返工换会话，默认 2 |
+| `fresh_session_after` | 正整数。相同 PRD 错误或同一工作树的重复验证失败达到指定次数时换会话，默认 2。适用于验证返工和诊断节点授权的检查修复 |
 | `max_repairs`、`max_interruptions` | 非负整数或 `null`。两项独立计数，分别取节点值与仓库 `max_recovery_attempts` 的较小值。`null` 继承仓库设置，0 关闭对应的常规返工或中断接续。耗尽后的独立诊断仍按原规则处理 |
 | `prd.repair_decision` | 整体替换动作范围。例如 `{"actions":["pass","retry","repair_self","delegate","blocked"],"delegates":["peer"]}` 开放一个委派预设。只有本轮可写的目标才出现在菜单中。显式决定沿现有预算执行，旧式缺口仍执行停滞诊断。 |
 | `prd.implementation_instructions` | 只读核实的判断指引。只读权限、回复解析、交付文件核对与归档门禁仍由程序执行 |
@@ -169,6 +169,10 @@ GitHub 只读查询的瞬时超时保留原错误原因，并沿同一 `executio
 新任务读取生效参数，当前提交图按冻结版本运行。进程中断后，接续仍需核对原始定义和执行现场。如果调整参数或升级使提交图正文发生变化，旧运行会暂停核对，不能直接套用新定义。建议在没有待接续任务时调整。需要新增 Agent、命令或人工确认节点时，使用下文的 `kc workflow node insert`，它们不会获得内置提交节点的私有权限。
 
 ### 诊断节点的恢复预算 {#diagnosis-policy}
+
+暂存前的检查命令失败在尝试历史中记为 `verification_failed`，即使 HEAD 尚未变化。诊断节点用 `check_failure` 表示检查故障。相同工作树、失败命令、退出码和输出共享连续次数 `verification_streak`，忽略可识别的 pytest 摘要耗时。诊断后重新进入提交图也保留计数和上次诊断。
+
+达到 `check.stalled_after` 后，如果诊断授权继续修复检查故障，但执行器没有改变工作树，Runner 记录停滞并返回诊断，不再重复执行整组检查，也不会放行交付。新改动、无法核实工作树或临时环境等待后仍执行检查。修复应先提供失败用例的新证据，再通过原有门禁。
 
 在 `~/.kedacode/workflow-overrides/diagnosis.json` 覆盖本机的诊断预算，文件约束与提交图相同。下例为随包默认值。
 

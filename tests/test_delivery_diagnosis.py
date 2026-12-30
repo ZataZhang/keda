@@ -1,7 +1,7 @@
 """在实际诊断工作流中核对结构化动作、预算、证据和认领边界。"""
 
-from dataclasses import replace
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -259,3 +259,71 @@ def test_diagnosis_receives_pr_context_but_cannot_skip_checks(
         diagnosis.diagnose_delivery_recovery(request_context, recovery_cases._failure()).action
         == "uncertain"
     )
+
+
+@pytest.mark.parametrize("scenario", ["stalled", "changed", "third_pass", "new_assertion", "wait"])
+def test_repeated_check_across_diagnosis(request_context, diagnosis_graph, monkeypatch, scenario):
+    """跨提交图保留第三次确认，之后未修改则停滞，有修改则必须重新验证。"""
+    from backend.core.shared.models.agent_runner import CommandResult, FailureType
+    from backend.core.use_cases.agent_runner_failure import RecoveryStalledError
+    from backend.core.use_cases.commit_workflow_nodes import CommitWorkflowNodes
+
+    graph, _ = diagnosis_graph
+    graph.nodes[0].parameters["policy"].update(max_rounds=3, stalled_after=4)
+    checks = []
+    requests = []
+    monkeypatch.setattr(
+        diagnosis,
+        "readonly_supervisor",
+        lambda *_: (
+            _route_reply("wait", failure_type="environment")
+            if scenario == "wait" and len(checks) == 3
+            else _route_reply(failure_type="check_failure", session_strategy="resume")
+        ),
+    )
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_attempt.wait_before_recovery_attempt",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(type(request_context), "latest_implementation_session", lambda _: "old")
+    monkeypatch.setattr(execution_loop, "get_head_sha", lambda *_: "before")
+    monkeypatch.setattr(execution_loop, "has_changes", lambda *_: True)
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_attempt_recording.worktree_change_fingerprint",
+        lambda *_: "modified" if scenario == "changed" and len(requests) == 4 else "original",
+    )
+
+    def verify(*_):
+        checks.append(1)
+        output = (
+            f"FAILED tests/test_cancel.py::test_stop - assert False\n1 failed in {len(checks)}.00s"
+        )
+        if scenario == "new_assertion" and len(checks) == 3:
+            output = output.replace("assert False", "assert 1 == 2")
+        passing_round = 3 if scenario == "third_pass" else 4
+        return [CommandResult(("just", "test"), int(len(checks) < passing_round), output, "")]
+
+    monkeypatch.setattr(execution_loop, "run_verification", verify)
+
+    def execute(request):
+        requests.append(request)
+        nodes = CommitWorkflowNodes(request, execution_loop)
+        nodes.state.attempt_index = nodes.max_recovery_attempts
+        nodes._begin_attempt()
+        nodes.state.agent_command_result = CommandResult(("codex",), 0, "", "")
+        assert nodes.check(empty_prd_attempts=0, stalled_after=3, no_progress_after=3) == "passed"
+        return AgentCommitResult([], [])
+
+    if scenario != "stalled":
+        diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+        assert len(checks) == (3 if scenario == "third_pass" else 4)
+    else:
+        with pytest.raises(RecoveryStalledError) as stopped:
+            diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+        assert len(checks) == 3
+        assert stopped.value.attempt_results[0].failure_type == FailureType.VERIFICATION_FAILED
+        assert "本轮未重跑" in stopped.value.attempt_results[-1].detail
+    assert requests[1].resume_session_id == "old"
+    assert requests[2].resume_session_id is None
+    assert "verification_streak" in requests[2].prompt_override
+    assert "补齐导出路径" in requests[2].prompt_override

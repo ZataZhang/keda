@@ -29,7 +29,7 @@
           "prd_delivery": "核对 PRD 交付缺口。行为未实现时先补齐产品实现，已有实现时核实对应证据后修正交付记录。",
           "evidence": "先核对缺失或失效的验收证据，按原验收条件重跑受影响的真实入口并读回结果。如发现产品行为不符，先修实现再取证。",
           "baseline": "只读核对认领时的发布修订与 Git 对象，不得用当前清单替代基线。保留无法确认的部分，继续可独立推进的实现。",
-          "verification": "Recovery checklist:\n- [ ] Prioritize the latest failed check. Break the proposed next actions into individual tasks and verify each against the current worktree and effective settings.\n- [ ] Re-run the failing check. For external dependencies, distinguish local client setup from service availability and verify the configured endpoint without secrets.\n- [ ] Report each task's outcome, fresh evidence and remaining blockers. Mark unverified earlier diagnoses as unknown."
+          "verification": "Recovery checklist:\n- [ ] Prioritize the latest failed check. Break the proposed next actions into individual tasks and verify each against the current worktree and effective settings.\n- [ ] Compare the last diagnosis with the actual diff. If the same assertion recurs, collect fresh targeted evidence and fix the cause before repeating the full suite. Re-run the failing check. For external dependencies, distinguish local client setup from service availability and verify the configured endpoint without secrets.\n- [ ] Report each task's outcome, fresh evidence and remaining blockers. Mark unverified earlier diagnoses as unknown."
         }
       }
     },

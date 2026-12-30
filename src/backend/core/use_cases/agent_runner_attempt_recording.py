@@ -280,6 +280,9 @@ def _handle_external_check_failure(
         history=history,
         position=(failure_phase, context.attempt_index),
     )
+    chain = context.request.diagnosis_chain
+    if chain and failure_phase == "verification":
+        chain.observe_verification(assessment.normalized)
     if assessment.directive is not None:
         if assessment.directive.block_type == "recovery_stalled":
             _record_recovery_stalled(context, assessment.directive, failure_phase)
