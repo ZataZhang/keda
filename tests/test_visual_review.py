@@ -20,6 +20,7 @@ from backend.core.use_cases.visual_review import (
     ApprovedVisualReviewer,
     VisualAssessment,
     VisualBatch,
+    VisualBlocker,
     VisualDecision,
     VisualReadReceipt,
     VisualStateKey,
@@ -33,7 +34,44 @@ _EXPECTED = frozenset({_KEY})
 _PASS = VisualAssessment(
     _KEY, VisualReadReceipt("actual", "reference"), "PASS", "PASS", round_number=1
 )
-_BLOCKER = replace(_PASS, fidelity="BLOCKER")
+_FINDING = VisualBlocker(
+    dimension="fidelity",
+    basis="design",
+    location="桌面看板侧栏",
+    expected="侧栏在左侧",
+    observed="侧栏在列表下方",
+    evidence="获批桌面原型的左右分栏",
+    impact="首屏无法访问筛选器",
+    repair="恢复双列布局",
+    recheck="按原视口复验筛选器位置",
+)
+_BLOCKER = replace(_PASS, fidelity="BLOCKER", blockers=(_FINDING,))
+
+
+@pytest.mark.parametrize(
+    "assessment",
+    [
+        replace(_BLOCKER, blockers=()),
+        replace(_BLOCKER, blockers=(replace(_FINDING, basis="preference"),)),
+        replace(_BLOCKER, blockers=(_FINDING, replace(_FINDING, recheck=" "))),
+        replace(_BLOCKER, quality="BLOCKER"),
+        replace(_PASS, blockers=(_FINDING,)),
+        replace(_BLOCKER, blockers=(None,)),
+    ],
+)
+def test_unsubstantiated_blockers_do_not_request_repair(assessment: VisualAssessment) -> None:
+    """缺失、矛盾或偏好类依据不能派发修复，也不能让强制审查通过。"""
+    for mode in ("report", "required"):
+        assert decide_visual_review(mode, _EXPECTED, (assessment,), 1) == VisualDecision(
+            "INCONCLUSIVE", mode == "required", False
+        )
+
+
+def test_each_blocking_dimension_has_its_own_evidence() -> None:
+    """两个分项都有依据时才允许联合返工。"""
+    quality = replace(_FINDING, dimension="quality", basis="interaction")
+    review = replace(_BLOCKER, quality="BLOCKER", blockers=(_FINDING, quality))
+    assert decide_visual_review("required", _EXPECTED, (review,), 1).request_repair
 
 
 def test_repair_budget_and_modes() -> None:
@@ -349,6 +387,7 @@ def test_release_rechecks_current_images(change: str, verdict: str, mode: str) -
         _PASS,
         key=key,
         receipt=VisualReadReceipt(key.actual_digest, key.reference_digest),
+        blockers=(replace(_FINDING, dimension="quality"),) if change == "blocker" else (),
         quality={"security": "SECURITY", "blocker": "BLOCKER"}.get(change, "PASS"),
     )
     if change == "invalid_round":

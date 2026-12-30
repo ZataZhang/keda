@@ -30,6 +30,21 @@ class VisualReadReceipt:
 
 
 @dataclass(frozen=True)
+class VisualBlocker:
+    """单项硬性偏差的依据、影响和可复验的修复要求。"""
+
+    dimension: Literal["fidelity", "quality"]
+    basis: Literal["design", "rule", "interaction"]
+    location: str
+    expected: str
+    observed: str
+    evidence: str
+    impact: str
+    repair: str
+    recheck: str
+
+
+@dataclass(frozen=True)
 class VisualAssessment:
     """单状态分项结论，读取回执由图像适配器提供，不能从模型回复推断。"""
 
@@ -38,6 +53,7 @@ class VisualAssessment:
     fidelity: VisualVerdict | None
     quality: VisualVerdict
     round_number: int
+    blockers: tuple[VisualBlocker, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -102,6 +118,36 @@ def decide_visual_review(
                 else "REVIEW_INCIDENT"
             )
             continue
+        # 两项评价各自举证，不能用还原度发现代替质量问题或用偏好触发返工。
+        blocked = {
+            dimension
+            for dimension in ("fidelity", "quality")
+            if getattr(assessment, dimension) == "BLOCKER"
+        }
+        if (
+            not isinstance(assessment.blockers, tuple)
+            or any(
+                not isinstance(finding, VisualBlocker)
+                or finding.dimension not in ("fidelity", "quality")
+                or finding.basis not in ("design", "rule", "interaction")
+                or (finding.basis == "design" and key.reference_digest is None)
+                or not all(
+                    isinstance(detail, str) and detail.strip()
+                    for detail in (
+                        finding.location,
+                        finding.expected,
+                        finding.observed,
+                        finding.evidence,
+                        finding.impact,
+                        finding.repair,
+                        finding.recheck,
+                    )
+                )
+                for finding in assessment.blockers
+            )
+            or {finding.dimension for finding in assessment.blockers} != blocked
+        ):
+            outcomes.add("INCONCLUSIVE")
         if assessment.round_number != round_number:
             outcomes.add("INCONCLUSIVE")
         if key in seen or not key.state.strip() or not key.revision.strip():
