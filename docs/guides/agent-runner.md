@@ -89,6 +89,8 @@ kc agent exec --agent demo --json "只回复 OK"
 
 ## 功能概述
 
+后台验证命令捕获输出时，未指定输入的命令读取标准输入会立即收到 EOF。支持独立会话的系统还会让普通捕获命令脱离控制终端，避免工具读取 `/dev/tty` 时暂停。请提前配置非交互式认证。Agent 的终端会话和显式传入的输入仍会保留。
+
 - **init**：在目标 Git 仓库创建仓库本地 `.kedacode.toml` 配置
 - **labels sync**：在目标仓库创建或更新标准 labels（`agent/ready`、`agent/running`、`agent/supervising` 等）
 - **issue create**：从一个或多个 PRD Markdown 文件创建 GitHub Issue，**默认带上 `agent/ready` 直接进队列**（`--no-ready` 可只建 Issue 不排队），并默认在 ready 前发布到任务分支；可用 `--publish-to-issue-branch` 显式覆盖直推配置，半完成发布可用 `--recover-issue <N>` 复用原 Issue；也可以用 `--from-prompt "<一句话需求>"` 直接开一条**没有 PRD** 的 Issue（与 PRD 路径参数互斥，生成的正文不含 PRD 锚点，验收小节靠 `--require-validation` 显式开启）
