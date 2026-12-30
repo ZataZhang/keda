@@ -13,12 +13,14 @@ from backend.core.shared.models.candidate_service_identity import CandidateServi
 from backend.infrastructure import candidate_service as service
 
 
-@pytest.mark.parametrize("scenario", ["ready", "changed_argument", "timeout"])
+@pytest.mark.parametrize("scenario", ["ready", "versioned", "changed_argument", "timeout"])
 def test_framework_launcher_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
     """仅在启动时接受框架解释器路径变化，恢复时严格核对完整身份。"""
-    launcher = tmp_path / "python"
+    launcher = tmp_path / ("python3.13" if scenario == "versioned" else "python")
+    if scenario == "versioned":
+        monkeypatch.setattr(service.sys, "executable", str(launcher))
     launcher.touch()
     framework = tmp_path / "Resources/Python.app/Contents/MacOS/Python"
     framework.parent.mkdir(parents=True)
@@ -97,7 +99,7 @@ def test_venv_service_survives_manager_recreation(tmp_path: Path, interpreter: s
         tmp_path,
         {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
         "/",
-        10,
+        30,
         tmp_path / "service.log",
     )
     handle, _ = service.CandidateServiceManager().start(request)

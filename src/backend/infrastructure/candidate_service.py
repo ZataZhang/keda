@@ -198,7 +198,10 @@ class CandidateServiceManager:
                         and (
                             Path(observed[0]).samefile(argv[0])
                             or (
-                                Path(argv[0]).name == "python"
+                                (
+                                    Path(argv[0]).name == "python"
+                                    or Path(argv[0]).samefile(sys.executable)
+                                )
                                 and Path(observed[0])
                                 .as_posix()
                                 .endswith("/Resources/Python.app/Contents/MacOS/Python")

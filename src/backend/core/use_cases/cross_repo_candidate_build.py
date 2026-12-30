@@ -397,6 +397,8 @@ def build_candidate_consumers(
             [
                 tools.uv,
                 "build",
+                "--python",
+                venv_python,
                 "--wheel",
                 "--no-build-isolation",
                 "--offline",
