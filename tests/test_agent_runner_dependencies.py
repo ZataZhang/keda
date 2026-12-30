@@ -1220,3 +1220,23 @@ def test_unconvertible_dependency_number_blocks_instead_of_aborting(prefix: str)
         f"## Delivery Dependencies\n- Depends on tasks/issues: #42, {dependency}\n"
     )
     assert prd.has_unsupported_references
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        "released(tag=v2.1.0)",
+        "deployed(environment=stage,version=v2.1.0)",
+        "`custom(name=schema-ready,expected=2)`",
+        "unknown(name=check)",
+    ],
+)
+def test_probe_cannot_silently_weaken_dependency(probe: str) -> None:
+    """未支持的附加检查不得在声明和调度时降级为仅检查合入。"""
+    edge = f"https://github.com/acme/alpha/issues/17 condition=merged {probe}"
+    prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: {edge}\n"
+    )
+    marker = parse_dependency_marker(f"<!-- kc:depends-on {edge} -->")
+    assert prd.has_unsupported_references
+    assert marker is not None and marker.has_unsupported_references

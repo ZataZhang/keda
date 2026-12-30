@@ -61,6 +61,11 @@ _DELIVERY_ISSUE_TOKEN_RE = re.compile(r"#?\d+")
 # 未绑定主机的 owner/repo#N 不能回退成本仓编号。
 _EXTERNAL_REF_RE = re.compile(r"restricted:|://|(?i:\bgithub\.com/)|(?<![\w.-])[\w.-]+/[\w.-]+#\d+")
 _CONDITION_KEY_RE = re.compile(r"(?<!\S)condition(?=$|[\s:：=])", re.IGNORECASE)
+# 在拆分逗号或移除行内代码前识别检查，避免带参数的条件被当作说明吞掉。
+_PROBE_CALL_RE = re.compile(
+    r"(?<![\w.-])(?:(?:released|deployed|custom)\s*\(|[a-z_][\w.-]*\(\s*[\w.-]+\s*=)",
+    re.IGNORECASE | re.ASCII,
+)
 _DELIVERY_ISSUE_URL_RE = re.compile(
     r"restricted:(?P<alias>[0-9a-f]{32})(?=$|\s)|https?://github\.com/(?!\.{1,2}/)(?P<owner>[A-Za-z0-9_.-]+)/"
     r"(?!\.{1,2}/)(?P<repository>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*)(?=$|\s)",
@@ -433,6 +438,9 @@ def _extract_dependency_reference_tokens(raw_dependency_value: str) -> list[str]
     if stripped_dependency_value.lower() in _NONE_DEPENDENCY_VALUES:
         return []
 
+    if _PROBE_CALL_RE.search(stripped_dependency_value):
+        return ["condition="]
+
     # 先还原行内链接，避免条件与链接被 Markdown 分隔后丢失。
     stripped_dependency_value = _DELIVERY_CODE_SPAN_RE.sub(
         lambda span: (
@@ -553,6 +561,8 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
         if body.strip() == "delivery-v1 #0":
             requires_delivery = True
             continue
+        if _PROBE_CALL_RE.search(body):
+            has_unsupported_references = True
         # 条件只绑定紧邻的 URL，孤立或重复的条件不能被静默丢弃。
         tokens = re.findall(r"\S+(?:\s+condition=\S*)?", body, re.IGNORECASE)
         for token in tokens:
