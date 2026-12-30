@@ -8,8 +8,8 @@
       "command": "uv run pytest -o addopts='' tests/test_visual_review.py::test_repair_budget_and_modes -q",
       "evidence_files": ["rv-1-kernel-contract.txt"],
       "output_summary": "1 个纯判定内核测试通过，覆盖首轮 BLOCKER 可请求修复、第二轮仍 BLOCKER 时停止修复请求，以及 off/report/required 的处置差异。",
-      "explanation": "证据只证明判定内核的轮次规则；当前没有真实浏览器视觉 fixture 或生产 verifier 读图调用，不能证明页面偏差实际触发修复。",
-      "risks": "产品负控、同状态新图和修复后真实复验均未执行；本项验收保持开放。",
+      "explanation": "证据只证明判定内核的轮次规则；浏览器样例已单独采集，但没有生产 verifier 读图调用，不能证明页面偏差实际触发修复。",
+      "risks": "预设修复图不能证明产品完成了负控、自动修复和复验；本项验收保持开放。",
       "negative_control": "隔离浏览器中将获批分栏换成同文案错误布局并保留截图，然后通过真实 kc run 入口验证首轮判定。",
       "expected_fail": "若实际 verifier 未识别 BLOCKER、没有触发一次受控修复，或第二轮仍错后继续修复，则该真实入口检查失败；该负控当前未执行。"
     },
