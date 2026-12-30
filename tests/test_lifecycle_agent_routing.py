@@ -12,6 +12,10 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -543,7 +547,9 @@ def test_orchestration_entry_attaches_prd_overrides() -> None:
     assert "choose_agent" in called_names
 
 
+@pytest.mark.parametrize("lock_busy", [False, True])
 def test_blocked_resolution_claim_keeps_prd_overrides(
+    lock_busy: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -606,6 +612,17 @@ def test_blocked_resolution_claim_keeps_prd_overrides(
     monkeypatch.setattr(handlers, "resolve_issue_branch", lambda *args, **kwargs: "issue-9")
     monkeypatch.setattr(handlers, "_implement_in_owned_worktree", _capture_blocked_resolution)
 
+    subprocess.run(["git", "init", "-q", str(repo_path)], check=True)
+    lock_script = Path("scripts/shared/just/prd_lock.py")
+    (repo_path / lock_script.parent).mkdir(parents=True)
+    shutil.copy2(Path(__file__).resolve().parents[1] / lock_script, repo_path / lock_script)
+    lock_path = repo_path / "tasks/evidence" / prd_path.stem / "active.lock"
+    if lock_busy:
+        now = datetime.now(UTC).isoformat()
+        holder = {"started_at": now, "heartbeat_at": now, "worktree": "another-worktree"}
+        lock_path.parent.mkdir(parents=True)
+        lock_path.write_text(json.dumps(holder), encoding="utf-8")
+
     assert (
         orchestration_runtime_module.run_issue_workflow(
             discovered_issue,
@@ -623,6 +640,13 @@ def test_blocked_resolution_claim_keeps_prd_overrides(
         )
         == 0
     )
+
+    if lock_busy:
+        assert json.loads(lock_path.read_text(encoding="utf-8")) == holder
+        assert not handed_off_issues
+        assert client.get_issue(9).labels == (config.labels.blocked,)
+        assert not any(call["method"] == "edit_issue_labels" for call in client.calls)
+        return
 
     assert handed_off_issues, "blocked_resolution 没有把 Issue 交给续作处理器"
     (handled_issue,) = handed_off_issues
