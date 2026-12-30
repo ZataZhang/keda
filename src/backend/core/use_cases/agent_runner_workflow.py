@@ -6,13 +6,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, ReviewEventMarker
-from backend.core.use_cases.agent_runner_merge_authorization import can_auto_merge_issue
 from backend.core.use_cases.agent_runner_events import _parse_event_marker
+from backend.core.use_cases.agent_runner_merge_authorization import can_auto_merge_issue
 
 if TYPE_CHECKING:
     from backend.core.use_cases.agent_runner_claim_arbitration import ClaimBid
@@ -272,11 +274,19 @@ def find_latest_unconsumed_marker(
     return None
 
 
+@dataclass(frozen=True)
+class BlockedClaim:
+    """解除阻塞的执行器及其在仲裁胜出后、切换标签前的准入检查。"""
+
+    agent: str
+    on_won: Callable[[], None] | None = None
+
+
 def claim_blocked_issue(
     github_client: IGitHubClient,
     issue_number: int,
     config: AppConfig,
-    selected_agent: str,
+    claim: BlockedClaim,
 ) -> tuple[IssueSummary, ClaimBid] | None:
     """持锁后仲裁解除阻塞，返回最新工单和同一次认领的凭据。
 
@@ -284,7 +294,7 @@ def claim_blocked_issue(
         github_client: 工单端口。
         issue_number: 工单编号。
         config: 当前仓库配置。
-        selected_agent: 实际执行器。
+        claim: 实际执行器及认领准入检查。
 
     Returns:
         赢家的工单快照及投标；标签已改变时返回空。
@@ -300,13 +310,15 @@ def claim_blocked_issue(
         or before.state.upper() != "OPEN"
         or config.labels.blocked not in before.labels
         or config.labels.running in before.labels
+        or not can_claim_cross_repository_issue(before, github_client, config, before)
     ):
         return None
     bid = arbitrate_first_claim(
         issue_number=issue_number,
         github_client=github_client,
         config=config,
-        selected_agent=selected_agent,
+        selected_agent=claim.agent,
+        on_won=claim.on_won,
     )
     after = github_client.get_issue(issue_number)
     if (
@@ -316,3 +328,48 @@ def claim_blocked_issue(
     ):
         return after, bid
     return None
+
+
+def can_claim_cross_repository_issue(
+    queued: IssueSummary,
+    github_client: IGitHubClient,
+    config: AppConfig,
+    fresh: IssueSummary | None = None,
+) -> bool:
+    """在写入认领评论前核对跨仓依赖和当前执行授权。
+
+    Args:
+        queued: 排队时的工单快照。
+        github_client: 当前仓库的读取端口。
+        config: 工作流标签配置。
+        fresh: 同一领取步骤中已回读的工单。
+
+    Returns:
+        依赖声明有变时暂停领取。跨仓工单还需确认队列授权未变且证据仍有效。
+    """
+    from backend.core.use_cases.agent_runner_dependencies import (
+        evaluate_dependencies,
+        parse_dependency_marker,
+    )
+
+    current = fresh if fresh is not None else github_client.get_issue(queued.number)
+    if current.number != queued.number or current.state.upper() != "OPEN":
+        return False
+    if is_human_controlled(current.labels):
+        return False
+    declared = parse_dependency_marker(queued.body)
+    if parse_dependency_marker(current.body) != declared:
+        return False
+    if declared is None:
+        return True
+    if declared.has_unsupported_references:
+        return False
+    if not declared.references:
+        return True
+
+    states = set(workflow_state_labels(config))
+    return (
+        config.labels.running not in current.labels
+        and states.intersection(current.labels) == states.intersection(queued.labels)
+        and evaluate_dependencies(declared, github_client, config.labels).satisfied
+    )

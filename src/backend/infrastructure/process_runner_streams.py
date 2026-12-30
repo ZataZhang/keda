@@ -18,6 +18,26 @@ from backend.infrastructure.agent_usage_runtime import capture_usage_line
 from backend.infrastructure.agent_stream_usage import StreamUsageCollector
 
 
+try:
+    import pty
+except ImportError:  # Windows 没有 POSIX 伪终端。
+    pty = None  # type: ignore[assignment]
+
+# 普通文本 Agent 在管道上可能使用块缓冲，伪终端能让它按行输出进展。
+_PTY_AVAILABLE = pty is not None and hasattr(pty, "openpty")
+
+# 带超时的子进程都放进**自己的进程组**，超时时才能整组回收（见
+# :func:`_terminate_process_tree`）。用 ``process_group=0``（setpgid）而不是
+# ``start_new_session=True``（setsid）：只换进程组、保留控制终端，避免改变
+# kimi/codex 这类依赖 tty 行为的 agent 的运行环境。
+_OWN_PROCESS_GROUP_KWARGS: dict[str, Any] = {"process_group": 0} if hasattr(os, "setpgid") else {}
+# 非 agent 的捕获式命令额外脱离控制终端（setsid）：同样创建独立进程组，
+# 且令直接打开 ``/dev/tty`` 的子工具立刻收到 ENXIO，避免在后台进程组触发 SIGTTIN 暂停。
+_DETACHED_SESSION_KWARGS: dict[str, Any] = (
+    {"start_new_session": True} if hasattr(os, "setsid") else {}
+)
+
+
 def format_agent_tool_event(tool_text: str) -> str:
     """为工具事件的每一行添加标记，保留与真实错误之间的边界。
 
@@ -122,6 +142,12 @@ class ClaudeStreamRenderer:
 _STDERR_TAIL_MAX_LINES = 200
 
 
+def _is_stream_activity(text: str) -> bool:
+    """保留重连日志供诊断，但不让反复重连延长静默期限。"""
+    message = text.strip().removeprefix("[agent error] ").strip()
+    return bool(message) and not message.startswith("Reconnecting...")
+
+
 def run_filtered_claude_stream(
     command: Sequence[str],
     *,
@@ -189,7 +215,7 @@ def run_filtered_claude_stream(
         encoding="utf-8",
         errors="replace",
         bufsize=1,
-        **process_runner_module._OWN_PROCESS_GROUP_KWARGS,
+        **_OWN_PROCESS_GROUP_KWARGS,
     )
     watchdog = process_runner_module._ProcessWatchdog(
         process,
@@ -206,6 +232,7 @@ def run_filtered_claude_stream(
 
     stderr_tail_lines: deque[str] = deque(maxlen=_STDERR_TAIL_MAX_LINES)
     stderr_tail_lock = threading.Lock()
+    capacity_reported = False
 
     def _stderr_tail_text() -> str:
         with stderr_tail_lock:
@@ -215,7 +242,8 @@ def run_filtered_claude_stream(
         if process.stderr is None:
             return
         for stderr_line in process.stderr:
-            watchdog.note_output()
+            if _is_stream_activity(stderr_line):
+                watchdog.note_output()
             with stderr_tail_lock:
                 stderr_tail_lines.append(stderr_line)
             if display_sink is not None:
@@ -243,7 +271,6 @@ def run_filtered_claude_stream(
     try:
         if process.stdout is not None:
             for output_line in process.stdout:
-                watchdog.note_output()
                 capture_usage_line(output_line)
                 if usage_collector is not None:
                     usage_collector.observe_line(output_line)
@@ -252,6 +279,13 @@ def run_filtered_claude_stream(
                     if line_renderer is not None
                     else renderer.render_line(output_line)
                 )
+                if _is_stream_activity(rendered_text or output_line):
+                    watchdog.note_output()
+                elif not capacity_reported and "at capacity" in rendered_text.lower():
+                    capacity_reported = True
+                    process_runner_module.logger.warning(
+                        "模型容量不足，等待执行器重连，静默计时继续。"
+                    )
                 if collect_stdout and rendered_text:
                     stdout_lines.append(rendered_text)
                 if rendered_text:
@@ -360,7 +394,7 @@ def _run_pty_stream(
     """
     from backend.infrastructure import process_runner as process_runner_module
 
-    master_fd, slave_fd = process_runner_module.pty.openpty()
+    master_fd, slave_fd = pty.openpty()
     try:
         process = subprocess.Popen(
             list(command),
@@ -370,7 +404,7 @@ def _run_pty_stream(
             stdout=slave_fd,
             stderr=slave_fd,
             close_fds=True,
-            **process_runner_module._OWN_PROCESS_GROUP_KWARGS,
+            **_OWN_PROCESS_GROUP_KWARGS,
         )
     finally:
         os.close(slave_fd)

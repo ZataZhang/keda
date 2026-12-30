@@ -458,8 +458,8 @@ def _claim_responses(worktree_path: Path):
     relative = "tasks/pending/example.md"
     outputs = {
         ("git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"): sha,
-        ("git", "merge-base", "--", "before-sha", sha): sha,
-        ("git", "merge-base", "--", "after-sha", sha): sha,
+        ("git", "--no-replace-objects", "merge-base", "--", "before-sha", sha): sha,
+        ("git", "--no-replace-objects", "merge-base", "--", "after-sha", sha): sha,
         ("git", "show", f"{sha}:{relative}"): (worktree_path / relative).read_text(
             encoding="utf-8"
         ),

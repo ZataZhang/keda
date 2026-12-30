@@ -232,7 +232,7 @@ def _reuse_local_commit(request: LocalCommitReuseRequest) -> AgentCommitResult |
             worktree_path,
             process_runner,
             prd_baseline_content=baseline,
-            claim=PrdClaim(request, source),
+            claim=PrdClaim(request, source, routing=None),
         )
         ensure_validation_evidence_ready(issue, worktree_path, config)
 

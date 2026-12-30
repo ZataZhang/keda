@@ -21,11 +21,11 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.interfaces.agent_runner import (
     IGitHubClient,
     IProcessRunner,
 )
+from backend.core.shared.models.agent_labels import is_human_controlled
 from backend.core.shared.models.agent_runner import (
     AppConfig,
     FindingDetail,
@@ -44,7 +44,9 @@ from backend.core.use_cases.agent_runner_issue_control import (
     autopilot_hold_blocks,
 )
 from backend.core.use_cases.backlog_ci_delivery import (
+    REBASE_ACTIONS,
     count_ci_repair_rounds,
+    count_rebase_rounds,
     enqueue_approved_auto_repair,
 )
 from backend.core.use_cases.pr_supervisor import (
@@ -139,6 +141,8 @@ class PrReworkOutcome:
     applied: bool
     head_sha: str | None
     detail: str
+    pending_action: str = ""
+    request_key: str | None = None
 
 
 def map_supervisor_action_to_decision(action_result: object) -> str:
@@ -220,6 +224,13 @@ def evaluate_pr_supervision_once(
             pr_branch=pr_context.branch,
         )
 
+    if pr_context.mergeable is False and not has_changes(worktree_path, process_runner):
+        return PrSupervisionDecision(
+            decision=DECISION_RESOLVE_CONFLICT,
+            summary="平台确认分支冲突，先变基再按新提交复核检查和审查意见。",
+            head_sha=pr_context.head_sha,
+            pr_branch=pr_context.branch,
+        )
     stashed = False
     if has_changes(worktree_path, process_runner):
         stashed = stash_worktree_changes(worktree_path, process_runner, cycle)
@@ -360,7 +371,12 @@ def execute_pr_rework_once(
             applied=False, head_sha=pr_context.head_sha, detail="人工已接管，停止修复。"
         )
 
-    max_repair = max(0, config.post_pr_supervisor.max_repair_attempts)
+    action = _REWORK_ACTION_BY_DECISION[decision.decision]
+    if pr_context.mergeable is False:
+        action = "resolve_conflict"
+    syncing = action in REBASE_ACTIONS
+    policy = config.post_pr_supervisor
+    max_repair = max(0, policy.max_rebase_rounds if syncing else policy.max_repair_attempts)
     repair_agent = resolve_repair_agent(
         config.post_pr_supervisor.repair_agent,
         issue=issue,
@@ -369,20 +385,23 @@ def execute_pr_rework_once(
         executor_agent=executor_agent,
     )
     comments = github_client.list_issue_comments(issue.number, require_success=True)
-    repair_rounds = count_ci_repair_rounds(comments)
+    repair_rounds = count_rebase_rounds(comments) if syncing else count_ci_repair_rounds(comments)
     pending_rework = parse_latest_pending_rework_marker(comments) if resume_pending else None
     if pending_rework and (
         pending_rework.head_sha != pr_context.head_sha
         or pending_rework.pr_branch != pr_context.branch
-        or pending_rework.action != "repair_pr_branch"
+        or pending_rework.action != action
+        and not (syncing and pending_rework.action in REBASE_ACTIONS)
     ):
         raise RuntimeError("待处理的返工请求与原任务不一致。")
     if repair_rounds - int(pending_rework is not None) >= max_repair:
-        reason = f"修复轮数已耗尽（{repair_rounds}/{max_repair}）；停止新的自动修复。"
+        reason = (
+            "变基" if syncing else ""
+        ) + f"修复轮数已耗尽（{repair_rounds}/{max_repair}）；停止新的自动修复。"
         github_client.comment_issue(
             issue.number,
             build_supervisor_result_comment(
-                action="max_repair_exceeded",
+                action="max_rebase_exceeded" if syncing else "max_repair_exceeded",
                 supervisor=supervisor_agent,
                 summary=reason,
                 findings_counts={},
@@ -397,6 +416,8 @@ def execute_pr_rework_once(
             detail=reason,
         )
 
+    if syncing and resume_pending and not pending_rework:
+        raise RuntimeError("缺少对应的变基意图，禁止自动继续。")
     if not pending_rework:
         enqueued, enqueue_detail = enqueue_approved_auto_repair(
             issue=issue,
@@ -405,6 +426,7 @@ def execute_pr_rework_once(
             github_client=github_client,
             pr_branch=pr_context.branch,
             execution_owner="supervisor",
+            action=action,
         )
         if not enqueued:
             return PrReworkOutcome(
@@ -416,7 +438,19 @@ def execute_pr_rework_once(
         pending_rework = parse_latest_pending_rework_marker(
             github_client.list_issue_comments(issue.number)
         )
-    if decision.decision == DECISION_REBASE:
+    if syncing:
+        if resume_pending:
+            from backend.core.use_cases.agent_runner_worktree_branch import _ensure_worktree_branch
+            from backend.core.use_cases.pr_supervisor import matches_interrupted_rebase
+
+            if matches_interrupted_rebase(
+                worktree_path, process_runner, pr_context.branch, pr_context.head_sha
+            ):
+                _ensure_worktree_branch(
+                    worktree_path, pr_context.branch, issue, config, process_runner
+                )
+                if get_head_sha(worktree_path, process_runner) == pr_context.head_sha:
+                    raise RuntimeError("中断的变基未取得进展，停止重复执行。")
         verification_results = execute_rebase(
             issue=issue,
             worktree_path=worktree_path,
@@ -443,10 +477,26 @@ def execute_pr_rework_once(
             model_selection=None,
         )
     completed_head = get_head_sha(worktree_path, process_runner)
+    if syncing:
+        if (
+            not completed_head
+            or completed_head == pr_context.head_sha
+            or any(result.return_code for result in verification_results)
+        ):
+            return PrReworkOutcome(
+                False, completed_head, "变基未产生已验证的新提交，停止重复执行。"
+            )
+        return PrReworkOutcome(
+            True,
+            completed_head,
+            "等待平台核对变基后的提交与可合并性。",
+            action,
+            rework_request_key(pending_rework) if pending_rework else None,
+        )
     github_client.comment_issue(
         issue.number,
         build_rebase_repair_complete_comment(
-            action=_REWORK_ACTION_BY_DECISION[decision.decision],
+            action=action,
             head_sha=completed_head,
             rework_request_key=(rework_request_key(pending_rework) if pending_rework else None),
             verification_passed=all(result.return_code == 0 for result in verification_results),

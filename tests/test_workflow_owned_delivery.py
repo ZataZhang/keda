@@ -179,3 +179,187 @@ def test_invalid_stage_parameter_rejected_before_execution(stage, node_id, inval
         node.parameters[next(iter(node.parameters))] = invalid
     with pytest.raises(ValueError):
         _delivery_capabilities(graph)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"implement": {"recovery_policy": {"max_repairs": True}}},
+        {"implement": {"recovery_policy": {"max_interruptions": -1}}},
+        {"implement": {"recovery_policy": {"fresh_session_after": 0}}},
+        {"implement": {"recovery_policy": {"missing_key": "unknown"}}},
+        {"prd": {"implementation_instructions": "  "}},
+        {"prd": {"repair_decision": {"actions": ["pass", "delegate"]}}},
+        {"prd": {"capability": "tool.command"}},
+        {"evidence": {"writes_remote": True}},
+        {"edges": []},
+    ],
+)
+def test_commit_override_rejects_invalid_policy(tmp_path, monkeypatch, overrides):
+    """本机只读参数入口拒绝改图、写权限与非法阈值，不影响其他图。"""
+    import json
+
+    from backend.core.shared.models.product_identity import state_home
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    path = state_home() / "workflow-overrides" / "commit-stages.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(overrides), encoding="utf-8")
+    with pytest.raises(ValueError):
+        agent_runner_factory.load_delivery_steps("commit")
+    assert agent_runner_factory.load_delivery_steps("delivery").id == "delivery"
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"max_rounds": 0},
+        {"max_rounds": True},
+        {"wait_seconds": -1},
+        {"stalled_after": 0},
+        {"allow_switch": "yes"},
+        {"command": "git push"},
+    ],
+)
+def test_invalid_diagnosis_policy_rejected(tmp_path, monkeypatch, policy):
+    """本机策略只接受受控的类型和预算。"""
+    import json
+    from backend.core.shared.models.product_identity import state_home
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    path = state_home() / "workflow-overrides" / "diagnosis.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"diagnose": {"policy": policy}}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        agent_runner_factory.load_delivery_steps("diagnosis")
+    path.write_text('{"diagnose":{"policy":{"max_rounds":2}}}', encoding="utf-8")
+    assert (
+        agent_runner_factory.load_delivery_steps("diagnosis")
+        .nodes[0]
+        .parameters["policy"]["max_rounds"]
+        == 2
+    )
+
+
+def test_claim_blocker_survives_terminal_failure(tmp_path, monkeypatch):
+    """无失败出边时也要保留认领失败来源，后续节点不得执行。"""
+    from backend.core.use_cases.agent_runner_prd_activity import PrdActivityConflictError
+    from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
+    store = SqliteWorkflowRunStore(tmp_path / "runs.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+
+    def locked():
+        record_delivery_outputs(framework_blocker="activity_lock")
+        raise PrdActivityConflictError("busy")
+
+    with pytest.raises(PrdActivityConflictError):
+        run_bound_steps(
+            "delivery",
+            {
+                "claim": locked,
+                **dict.fromkeys(
+                    ("prepare", "reuse", "existing", "implement", "publish"), pytest.fail
+                ),
+            },
+            request=DeliveryTarget(make_ready_issue(), tmp_path, "fixture"),
+        )
+    (run,) = store.list_runs()
+    (step,) = store.list_executions(run.run_id)
+    assert step.outputs["framework_blocker"] == "activity_lock"
+    assert step.outputs["delivery_tracking_version"] == 1
+
+
+@pytest.mark.parametrize("action", ["repair_self", "delegate"])
+def test_prd_repair_single_activation_preserves_original_session(tmp_path, monkeypatch, action):
+    """替代执行者只占本轮，后续验证失败仍回原执行者与原会话。"""
+    from backend.core.shared.models.agent_model_preset import AgentModelPreset, ModelSelection
+    from backend.core.shared.models.agent_runner import AppConfig, CommandResult
+    from backend.core.shared.models.commit_recovery import commit_parameters
+    from backend.core.use_cases import run_agent_execution_loop as ops, prd_repair
+    from backend.core.use_cases.commit_workflow_nodes import CommitWorkflowNodes
+    from backend.core.use_cases.prd_findings import parse_review
+    from backend.core.use_cases.repair_decision import RepairPolicy
+    from tests.conftest import FakeProcessRunner
+
+    config = AppConfig(agent_presets={"peer": AgentModelPreset("claude", "peer-model")})
+    original = ModelSelection("codex", "original")
+    req = ops.AgentExecutionRequest(
+        selected_agent="codex",
+        issue=make_ready_issue(),
+        worktree_path=tmp_path,
+        github_client=None,
+        config=config,
+        process_runner=FakeProcessRunner(),
+        before_sha="before",
+        expected_branch="topic",
+        model_selection=original,
+    )
+    nodes = CommitWorkflowNodes(req, ops)
+    nodes.state.attempt_index = 0
+    route = prd_repair.PrdRepair(
+        req,
+        RepairPolicy(actions=["pass", "delegate", "repair_self", "retry"], delegates=["peer"]),
+        2,
+    )
+    monkeypatch.setattr(prd_repair, "worktree_change_fingerprint", lambda *_: "unchanged")
+    monkeypatch.setattr(prd_repair, "get_current_branch", lambda *_: "topic")
+    route.prepare(ModelSelection("codex", "reviewer"))
+    target = ',"target":"peer"' if action == "delegate" else ""
+    route.accept(
+        parse_review(
+            'UNKNOWN {"action":"'
+            + action
+            + '","reason":"fix","gap":"edit","next":"fix"'
+            + target
+            + "}"
+        )
+    )
+    nodes.pending_repair = route
+    monkeypatch.setattr(ops, "_attempt_resume_session_id", lambda *a, **kw: "original-session")
+    monkeypatch.setattr(ops, "wait_before_recovery_attempt", lambda *a, **kw: None)
+    calls = []
+
+    def invoke(name, *args, **kw):
+        calls.append(
+            (name, kw["model_selection"].model, kw["resume_session_id"], kw["session_phase"])
+        )
+        return CommandResult(("fixture",), 0, "", "")
+
+    monkeypatch.setattr(ops, "run_agent_with_prompt_resilient", invoke)
+    params = commit_parameters(
+        agent_runner_factory.load_delivery_steps("commit"), "delivery.implement"
+    )
+    for _ in range(2):
+        nodes.implement(**params)
+    expected = ("claude", "peer-model") if action == "delegate" else ("codex", "reviewer")
+    assert calls == [
+        (*expected, None, "fix"),
+        ("codex", "original", "original-session", "implementation"),
+    ]
+    assert req.selected_agent == "codex" and nodes.model_selection == original
+
+
+def test_legacy_repair_rechecks_revocation_before_writing(tmp_path, monkeypatch):
+    """旧 UNKNOWN 保持原会话路径，但不能使用已被撤销的写权限。"""
+    from backend.core.shared.models.agent_model_preset import ModelSelection
+    from backend.core.shared.models.agent_runner import AppConfig
+    from backend.core.use_cases import prd_repair
+    from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
+    from backend.core.use_cases.prd_findings import parse_review
+    from backend.core.use_cases.repair_decision import RepairPolicy, RepairRejected
+    from tests.conftest import FakeProcessRunner
+
+    config = AppConfig(lifecycle_config_loader=lambda: AppConfig(agents={}))
+    request = AgentExecutionRequest(
+        "codex", make_ready_issue(), tmp_path, config, FakeProcessRunner(), "before", "topic", None
+    )
+    route = prd_repair.PrdRepair(request, RepairPolicy(actions=["pass", "retry"]), 1)
+    monkeypatch.setattr(prd_repair, "worktree_change_fingerprint", lambda *_: "unchanged")
+    route.prepare(ModelSelection("codex"))
+    route.accept(parse_review("UNKNOWN"))
+    assert route.decision is None and route.selected.agent == "codex"
+    with pytest.raises(RepairRejected, match="写入授权"):
+        route.check_dispatch(config.for_next_agent_stage())

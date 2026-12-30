@@ -1,0 +1,7 @@
+Issue #798 rv-1 parser baseline · captured before the fail-closed guard
+
+Command output:
+url: None
+local: DependencyDeclaration(issue_numbers=(17,), sequence='via-main')
+
+Interpretation: before the guard, a full GitHub Issue URL marker was dropped by the production parser, while the legacy local `#17` reference parsed. Current behavior for the URL is recorded separately in `rv-1-url-parser.txt`.

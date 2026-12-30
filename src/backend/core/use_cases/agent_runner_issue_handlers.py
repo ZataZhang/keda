@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -63,26 +63,29 @@ from backend.core.use_cases.agent_runner_issue_snapshot import (
 )
 from backend.core.use_cases.agent_runner_local_commit_reuse import CheckpointNeedsContinuation
 from backend.core.use_cases.agent_runner_publication import (
+    skip_publication_for_closed_no_change as _skip_publication_for_closed_no_change,
     LocalCommitReuseRequest,
     PreVerifierDraftPublicationRequest,
-    _finish_existing_commit_publication,
-    _finish_implementation_publication,
+    _VerifiedDelivery,
+    _publish_delivery,
     _reuse_existing_local_commit,
     _reuse_local_commit,
     publish_draft_pr_before_verifier,
 )
 from backend.core.use_cases.agent_runner_recovery_selection import (
-    adopt_fresh_issue_snapshot as _adopt_fresh_issue_snapshot,
     DirectPrHandoffRequest,
     RecoverySelectionRequest,
     admit_claimed_selection,
     finish_direct_pr_handoff,
     resolve_recovery_selection,
 )
-from backend.core.use_cases.agent_runner_validation import (
-    ValidationEvidenceError,
+from backend.core.use_cases.agent_runner_recovery_selection import (
+    adopt_fresh_issue_snapshot as _adopt_fresh_issue_snapshot,
 )
+from backend.core.use_cases.agent_runner_validation import ValidationEvidenceError
 from backend.core.use_cases.agent_runner_workflow import (
+    BlockedClaim,
+    can_claim_cross_repository_issue,
     claim_blocked_issue,
     transition_issue_workflow_state,
 )
@@ -104,20 +107,6 @@ from backend.core.use_cases.workflow_rework import run_rework_graph
 from backend.core.use_cases.workflow_selection import WorkflowSelection
 
 _logger = logging.getLogger(__name__)
-
-
-def _skip_publication_for_closed_no_change(
-    issue: IssueSummary,
-    commit_result: AgentCommitResult,
-) -> bool:
-    """当执行循环确认 Issue 无变更收敛时跳过 PR 发布。"""
-    if not commit_result.issue_closed_without_changes:
-        return False
-    _logger.info(
-        "Issue #%d was closed during execution without changes; skipping publication.",
-        issue.number,
-    )
-    return True
 
 
 __all__ = [
@@ -206,11 +195,15 @@ def _implement_in_owned_worktree(
 
     if request.resume_step:
         # 第一次续跑只能交给原执行器；诊断或回退不能在同一次接续里隐式新建提交子图。
+        from backend.core.use_cases.agent_runner_prd_claim import with_claim_prd_snapshot
         from backend.core.use_cases.run_agent_execution_loop import run_commit_workflow
 
         resumed = replace(request, resume_session_id=request.latest_implementation_session())
-        return run_commit_workflow(resumed), request.selected_agent
+        return run_commit_workflow(with_claim_prd_snapshot(resumed)), request.selected_agent
 
+    from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
+
+    request = replace(request, diagnosis_chain=DiagnosisChain())
     used = run_issue_with_agent_fallback(
         issue=selection_issue,
         config=request.config,
@@ -222,40 +215,6 @@ def _implement_in_owned_worktree(
     if result is None:
         raise RuntimeError("实现阶段没有返回提交或关闭结论。")
     return result, used
-
-
-@dataclass(frozen=True)
-class _VerifiedDelivery:
-    """由交付图产生的已核验提交与本轮发布授权。"""
-
-    selected_agent: str
-    commit_result: AgentCommitResult
-    direct_pr_label: str | None
-    repo_id: str | None
-
-
-def _publish_delivery(
-    draft: PreVerifierDraftPublicationRequest, verified: _VerifiedDelivery, *, recovered: bool
-) -> str:
-    """所有入口都从同一工作树与档位上下文发布。"""
-    finish = (
-        _finish_existing_commit_publication if recovered else _finish_implementation_publication
-    )
-    finish(
-        issue=draft.issue,
-        worktree_path=draft.worktree_path,
-        config=draft.config,
-        selected_agent=verified.selected_agent,
-        github_client=draft.github_client,
-        process_runner=draft.process_runner,
-        expected_branch=draft.expected_branch,
-        commit_result=verified.commit_result,
-        content_generator=draft.content_generator,
-        publish_stage=draft.publish_stage,
-        direct_pr_label=verified.direct_pr_label,
-        repo_id=verified.repo_id,
-    )
-    return "passed"
 
 
 def _claim_recovery(
@@ -339,9 +298,7 @@ def run_blocked_graph(
 
     selection_issue = issue
     selected_agent = choose_agent(issue, config, agent)
-    # implementation 阶段绑定的模型选择：换人（CLI --agent 显式指定 / 回退链
-    # 换候选）在 drop 里丢弃并记日志，模型 flag 绝不跨 CLI 注入；回退链条轮到
-    # 携带 preset 的候选时改按该候选预设解析（单一入口见 core helper）。
+    # 只按实际执行者和候选预设解析模型，避免跨 CLI 沿用参数。
     implementation_model_selection = resolve_implementation_model_selection(
         selected_agent,
         config,
@@ -370,13 +327,13 @@ def run_blocked_graph(
 
         def claim() -> str:
             nonlocal stage_decision, issue, publish_stage
-            blocked_claim = claim_blocked_issue(github_client, issue.number, config, selected_agent)
+            blocked_claim = claim_blocked_issue(
+                github_client, issue.number, config, BlockedClaim(selected_agent, on_claimed)
+            )
             if blocked_claim is None:
                 raise ClaimArbitrationLost("解除阻塞时工单已由其他执行器接手或不再可执行。")
             snapshot, bid = blocked_claim
             issue = _adopt_fresh_issue_snapshot(snapshot, issue)
-            if on_claimed is not None:
-                on_claimed()
             target = DeliveryTarget(issue, worktree_path, repo_id, current_branch)
             stage_decision = _claim_recovery(
                 PublishStageSelectionRequest(
@@ -561,9 +518,7 @@ def run_delivery_graph(
 
     selection_issue = issue
     selected_agent = choose_agent(issue, config, agent)
-    # implementation 阶段绑定的模型选择：换人（CLI --agent 显式指定 / 回退链
-    # 换候选）在 drop 里丢弃并记日志，模型 flag 绝不跨 CLI 注入；回退链条轮到
-    # 携带 preset 的候选时改按该候选预设解析（单一入口见 core helper）。
+    # 只按实际执行者和候选预设解析模型，避免跨 CLI 沿用参数。
     implementation_model_selection = resolve_implementation_model_selection(
         selected_agent,
         config,
@@ -575,10 +530,14 @@ def run_delivery_graph(
     # 痕迹之前停下。后续候选只接手实现阶段。
     assert_run_gate(config)
 
-    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+    from backend.core.use_cases.agent_runner_factory import (
+        create_workflow_run_store,
+        load_delivery_steps,
+    )
     from backend.core.use_cases.delivery_continuation import interrupted_delivery
     from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
 
+    current_commit = load_delivery_steps("commit")
     store = create_workflow_run_store()
     previous = store.latest_issue_workflow(repo_id, issue.number) if repo_id else None
     continuation = interrupted_delivery(store, previous) if previous else None
@@ -594,12 +553,12 @@ def run_delivery_graph(
 
     def claim() -> str:
         nonlocal claim_bid, stage_decision
-        if selection is not None and not prd_target:
-            fresh = github_client.get_issue(issue.number)
-            if fresh.state.upper() != "OPEN" or any(
-                label.startswith("kc:workflow/") for label in fresh.labels
-            ):
-                raise ClaimArbitrationLost("工单状态或工作流标签已变化，本次不认领。")
+        fresh = github_client.get_issue(issue.number)
+        has_workflow = any(label.startswith("kc:workflow/") for label in fresh.labels)
+        if selection is not None and not prd_target and has_workflow:
+            raise ClaimArbitrationLost("工作流标签已变化，本次不认领。")
+        if not can_claim_cross_repository_issue(issue, github_client, config, fresh):
+            raise ClaimArbitrationLost("依赖声明、放行证据或领取授权已变化，本次不认领。")
         # 步骤 1: 声明 Issue —— 真 CAS：先投递认领标记，回读后确认最早认领者才切 running。
         # 落败方不碰标签、worktree 或 agent，由派发层按 skip 处理。
         claim_bid = arbitrate_first_claim(
@@ -740,6 +699,7 @@ def run_delivery_graph(
         )
 
     def commit_request() -> AgentExecutionRequest:
+        source = (continuation.source or continuation.child) if continuation else None
         return AgentExecutionRequest(
             selected_agent=selected_agent,
             issue=issue,
@@ -758,7 +718,7 @@ def run_delivery_graph(
             publish_stage=publish_stage,
             repo_id=repo_id,
             resume_step=continuation.step if continuation else None,
-            interruptions=continuation.interruptions if continuation else 0,
+            commit_definition=source.frozen_definition if source else current_commit,
             github_client=github_client,
         )
 
@@ -769,17 +729,28 @@ def run_delivery_graph(
             assert_active_runner_claim_owned,
         )
 
+        nonlocal commit_result
         assert continuation and previous
         fresh = github_client.get_issue(issue.number)
         continuation.validate_claim(fresh, config, publish_stage)
+        from backend.core.use_cases.upstream_delivery import recheck_publication
+
+        worktree_path = _find_worktree_path_for_issue(repo_path, fresh, config, process_runner)
+        recheck_publication(
+            fresh,
+            github_client,
+            config.labels,
+            worktree_path=worktree_path,
+            process_runner=process_runner,
+            config=config,
+        )
         issue = _adopt_fresh_issue_snapshot(fresh, issue)
-        worktree_path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
         lock_path = worktree_claim_lock_path(worktree_path)
         _acquire_blocked_claim_lock(lock_path, issue.number)
         locks.callback(_release_blocked_claim_lock, lock_path)
         expected_branch = resolve_issue_branch(repo_path, issue, worktree_path=worktree_path)
         before_sha = continuation.child.current_commit or ""
-        continuation.validate_workspace(commit_request())
+        receipt = continuation.validate_workspace(commit_request())
         from backend.core.use_cases.agent_runner_factory import create_console_store
         from backend.core.use_cases.workflow_invocations import trace_workflow_run
 
@@ -795,7 +766,15 @@ def run_delivery_graph(
             claim_bid.comment_id,
         )
         issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)
-        continuation.validate_workspace(commit_request())
+        if receipt != continuation.validate_workspace(commit_request()):
+            raise WorkflowOutcomeUnknownError("认领期间现场发生变化，停止接续。")
+        if receipt:
+            from backend.core.use_cases.publication_continuation import active_publication_receipt
+
+            locks.callback(
+                active_publication_receipt.reset, active_publication_receipt.set(receipt)
+            )
+            commit_result = AgentCommitResult([], [])  # 不沿用上次进程的验证输出，强制复验。
         pre_verifier_publication = PreVerifierDraftPublicationRequest(
             issue=issue,
             worktree_path=worktree_path,
@@ -927,6 +906,7 @@ def run_delivery_graph(
                 if previous and previous.state == "failed"
                 else None,
                 continuation=continuation,
+                continuation_store=store if continuation else None,
                 reconnect=reconnect if continuation else None,
             ),
         )

@@ -193,3 +193,25 @@ def test_status_reads_issue_worktree_prd_progress(tmp_path: Path) -> None:
         assert "@issue-39" in status_result.stdout
     finally:
         lease.close()
+
+
+def test_daemon_skips_same_refused_prd_lock_until_release(tmp_path, monkeypatch):
+    """权威拒绝后退避，心跳更新不产生新认领，释放后立即重查。"""
+    prd = "tasks/pending/lock.md"
+    script = tmp_path / "scripts/shared/just/prd_lock.py"
+    lock = tmp_path / "tasks/evidence/lock/active.lock"
+    for path in (script, tmp_path / prd, lock):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+    lock.write_text('{"started_at":"first","heartbeat_at":"1"}', encoding="utf-8")
+    lease = PrdActivityLease(tmp_path, prd, 377, "demo")
+    monkeypatch.setattr(
+        lease, "_run_lock_command", lambda *_: subprocess.CompletedProcess([], 1, "busy", "")
+    )
+    assert not lease.defer_conflicting_claim()
+    with pytest.raises(PrdActivityConflictError):
+        lease.start()
+    lock.write_text('{"started_at":"first","heartbeat_at":"2"}', encoding="utf-8")
+    assert PrdActivityLease(tmp_path, prd, 377, "demo").defer_conflicting_claim()
+    lock.unlink()
+    assert not lease.defer_conflicting_claim()

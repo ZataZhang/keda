@@ -16,17 +16,49 @@ from backend.core.use_cases.agent_runner_git import get_head_sha, list_changed_p
 from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 
 
-def recovery_context(request: AgentExecutionRequest, attempts: Sequence[AttemptResult]) -> str:
+def recovery_task(
+    request: AgentExecutionRequest, outputs: dict[str, object], summary: str
+) -> tuple[str, str]:
+    """使用节点记录分派恢复任务，兼容旧版中断前保存的基线错误。"""
+    from backend.core.use_cases.agent_runner_prd_claim import BASELINE_UNKNOWN
+
+    focus = str(outputs.get("recovery_focus") or outputs.get("failed_phase") or "verification")
+    # 仅缺失焦点的旧快照可使用完整旧版序列化格式，不从日志片段推断任务。
+    if "recovery_focus" not in outputs and outputs.get("failed_phase") in (None, "prd_delivery"):
+        from backend.core.use_cases.agent_runner_feedback import format_prd_delivery_failure
+
+        legacy_summary = format_prd_delivery_failure(BASELINE_UNKNOWN)
+        if summary in (
+            legacy_summary,
+            "The same PRD failure recurred with no worktree changes.\n" + legacy_summary,
+        ):
+            focus = "baseline"
+    if focus == "baseline" and request.recovery_prd_baseline and request.recovery_prd_source:
+        return "implementation", "已从认领版本读回 PRD。对照原始责任核对并补齐未完成的实现。"
+    return focus, summary
+
+
+def recovery_context(
+    request: AgentExecutionRequest,
+    attempts: Sequence[AttemptResult],
+    *,
+    include_error_history: bool = True,
+) -> str:
     """提供可复核的现场信息，不把历史失败当成当前结论。
 
     Args:
         request: 当前实施任务。
         attempts: 已记录的尝试，末轮详情由调用方单独提供。
+        include_error_history: 已提供本轮验证原文时关闭历史错误摘录。
 
     Returns:
         当前提交、改动路径及近期尝试的有限摘要。
     """
     facts: dict[str, object] = {"base": request.before_sha}
+    if request.diagnosis_chain and request.diagnosis_chain.verification_streak:
+        facts["verification_streak"] = request.diagnosis_chain.verification_streak
+    if request.diagnosis_chain and request.diagnosis_chain.reviews.seen:
+        facts["implementation_reviews"] = request.diagnosis_chain.reviews.context()
     try:
         facts["head"] = get_head_sha(request.worktree_path, request.process_runner) or None
         paths = list_changed_paths(request.worktree_path, request.process_runner)
@@ -41,7 +73,7 @@ def recovery_context(request: AgentExecutionRequest, attempts: Sequence[AttemptR
             "round": attempt.attempt_number,
             "phase": attempt.failure_phase or attempt.failure_type.value,
             "prior_error": sanitize_detail_text(sanitize_recovery_diagnostic(attempt.detail))[:320]
-            if attempt is not attempts[-1]
+            if include_error_history and attempt is not attempts[-1]
             else None,
         }
         for attempt in attempts[-4:]
@@ -58,15 +90,10 @@ def recovery_context(request: AgentExecutionRequest, attempts: Sequence[AttemptR
             facts["original_work"] = "未知，不可从当前清单推断完成"
         facts["first_failure"] = (
             sanitize_detail_text(sanitize_recovery_diagnostic(attempts[0].detail))[:480]
-            if attempts
+            if include_error_history and attempts
             else None
         )
-        guidance = (
-            "逐项对照认领责任、授权修订和实际产出。区分待创建产物、已证实的外部依赖和未知条件，"
-            "注明各自影响范围。先实现可独立验证的缺失交付物，运行真实命令读回结果，未验证部分保持开放。"
-            "若外部契约决定所有实现，停止并交接。无实现证据时禁止只修清单、横幅或提交请求。"
-            "交接时先写首要缺口、已完成部分和证据来源，再写未知条件、责任人与下一步，单列最近错误。"
-        )
+        guidance = request.commit_policy.prd_context
     else:
         guidance = ""
     return (

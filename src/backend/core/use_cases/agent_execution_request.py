@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
@@ -15,7 +16,9 @@ from backend.core.shared.models.agent_runner import (
     TokenUsage,
 )
 from backend.core.shared.models.publish_stage import PublishStage
-from backend.core.shared.models.workflow import WorkflowNodeExecution
+from backend.core.shared.models.commit_recovery import CommitRecoveryPolicy
+from backend.core.shared.models.workflow import WorkflowDefinition, WorkflowNodeExecution
+from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
 from backend.core.use_cases.agent_runner_session_store import (
     AgentSessionScope,
     resolve_resumable_session_id,
@@ -61,7 +64,47 @@ class AgentExecutionRequest:
     #: 稳定的仓库 registry id；兼容调用未提供时才回退到 worktree 名。
     repo_id: str | None = None
     resume_step: WorkflowNodeExecution | None = None
-    interruptions: int = 0
+
+    commit_definition: WorkflowDefinition | None = None
+    prior_candidate_attempts: int = 0
+    diagnosis_chain: DiagnosisChain | None = None
+    check_repair: bool = False
+
+    def bind_commit_definition(self) -> AgentExecutionRequest:
+        """在首次执行前读取一次提交图，诊断追加和节点绑定共享同一份定义。"""
+        from backend.core.use_cases.agent_runner_factory import load_delivery_steps
+
+        if self.commit_definition is not None:
+            return self
+        return replace(self, commit_definition=load_delivery_steps("commit"))
+
+    @cached_property
+    def commit_policy(self) -> CommitRecoveryPolicy:
+        """解析实现节点策略，不跨运行缓存。"""
+        graph = self.bind_commit_definition().commit_definition
+        assert graph is not None
+        return CommitRecoveryPolicy.from_graph(graph)
+
+    def _limit(self, key: str, node_cap: int | None) -> int:
+        configured = max(0, self.config.runner.max_recovery_attempts)
+        ceiling = configured if node_cap is None else min(configured, node_cap)
+        if self.resume_step:
+            inputs = self.resume_step.inputs
+            return min(ceiling, int(inputs.get(key, inputs["max_recovery_attempts"])))
+        return ceiling
+
+    @property
+    def interruption_limit(self) -> int:
+        """限制同一提交子图接续次数，独立于已发生的实现返工。"""
+        return self._limit("max_interruptions", self.commit_policy.max_interruptions)
+
+    @property
+    def recovery_limit(self) -> int:
+        """接续原节点时沿用冻结上限，当前配置只能收紧额度。"""
+        # 调度器已从仓库上限扣除前序候选的调用，节点的独立上限也只能分配余量。
+        cap = self.commit_policy.max_repairs
+        remaining = None if cap is None else max(0, cap - self.prior_candidate_attempts)
+        return self._limit("max_recovery_attempts", remaining)
 
     def latest_implementation_session(self) -> str | None:
         """按当前工单、执行器与剩余预算读取最新可续传的实施会话。"""

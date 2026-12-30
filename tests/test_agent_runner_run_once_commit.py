@@ -176,8 +176,10 @@ def test_run_once_uncommitted_changes_runner_commits(
     assert len(failed_calls) == 0
 
 
+@pytest.mark.parametrize("post_fix_failure", [False, True])
 def test_run_once_recovers_after_staged_verification_failure(
     tmp_path: Path,
+    post_fix_failure: bool,
 ) -> None:
     """run_once should ask the agent to fix failures found after git add."""
     fake_client = FakeGitHubClient()
@@ -231,6 +233,8 @@ def test_run_once_recovers_after_staged_verification_failure(
                 command, ("just", "test")
             ):
                 self._test_calls += 1
+                if post_fix_failure and self._test_calls == 3:
+                    return CommandResult(command_tuple, 1, "assert new failure", "")
                 if self._test_calls == 2:
                     return CommandResult(
                         command_tuple,
@@ -283,8 +287,12 @@ def test_run_once_recovers_after_staged_verification_failure(
     assert add_indices[0] < test_indices[1] < reset_index
     assert reset_index < add_indices[1] < test_indices[4]
     assert "Verification after runner staged changes with git add -A failed" in recovery_prompt
-    assert "staged stdout" in recovery_prompt
-    assert "staged stderr" in recovery_prompt
+    if post_fix_failure:
+        assert "new failure" in recovery_prompt
+        assert "staged stdout" not in recovery_prompt and "staged stderr" not in recovery_prompt
+    else:
+        assert "staged stdout" in recovery_prompt
+        assert "staged stderr" in recovery_prompt
     assert ("git", "commit", "-m", "agent: recovered fix") in commands
 
 

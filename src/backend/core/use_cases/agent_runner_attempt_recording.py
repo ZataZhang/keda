@@ -119,7 +119,9 @@ def _record_attempt(
             failure_type=failure_type,
             recovered=recovered,
             detail=detail,
-            agent=context.request.selected_agent,
+            agent=effective_selection.agent
+            if effective_selection
+            else context.request.selected_agent,
             started_mono=context.attempt_started_mono,
             started_iso=context.attempt_started_iso,
             phase_durations=context.attempt_phases.snapshot(),
@@ -195,7 +197,11 @@ def _record_human_action_required(
     context.attempt_phases.mark_failure_phase(failure_phase)
     _record_attempt(
         context,
-        failure_type=FailureType.HUMAN_ACTION_REQUIRED,
+        failure_type=(
+            FailureType.ENVIRONMENT_BLOCKED
+            if directive.block_type == "environment_blocked"
+            else FailureType.HUMAN_ACTION_REQUIRED
+        ),
         detail=f"Human action required ({directive.block_type}): {directive.summary}",
     )
     raise HumanActionRequiredError(
@@ -216,6 +222,37 @@ def _progress_fingerprint(context: _AttemptRecordContext) -> str | None:
     except Exception as exc:  # noqa: BLE001 - 进度诊断不可替代原检查结果。
         _logger.warning("Unable to fingerprint the worktree for recovery: %s", exc)
         return None
+
+
+def observe_prd_progress(
+    context: _AttemptRecordContext,
+    history: CheckFailureHistory,
+    failure: Exception,
+    *,
+    decided: bool = False,
+) -> int:
+    """保留普通门禁返工，只在同一工作树重复失败时提前交给诊断图。"""
+    tree = _progress_fingerprint(context)
+    streak = history.observe_timing(
+        ("prd_delivery", context.attempt_index),
+        CheckFailureSnapshot(str(failure), tree) if tree else None,
+    )
+    threshold = context.request.commit_policy.diagnose_after
+    if (
+        not decided
+        and context.request.diagnosis_chain
+        and threshold is not None
+        and streak >= threshold
+    ):
+        raise RecoveryStalledError(
+            CheckActionDirective(
+                "recovery_stalled",
+                f"PRD 门禁连续 {streak} 次没有新进展。",
+                "核实最新实现与交付证据。",
+            ),
+            context.attempt_results,
+        ) from failure
+    return streak
 
 
 def _handle_external_check_failure(
@@ -243,6 +280,9 @@ def _handle_external_check_failure(
         history=history,
         position=(failure_phase, context.attempt_index),
     )
+    chain = context.request.diagnosis_chain
+    if chain and failure_phase == "verification":
+        chain.observe_verification(assessment.normalized)
     if assessment.directive is not None:
         if assessment.directive.block_type == "recovery_stalled":
             _record_recovery_stalled(context, assessment.directive, failure_phase)
@@ -250,7 +290,7 @@ def _handle_external_check_failure(
 
 
 def _check_agent_progress(context: _AttemptRecordContext, report: ProgressReport | None) -> None:
-    """连续两次没有新证据时提前诊断，不靠改写下一步重置预算。"""
+    """连续没有新证据达到节点阈值时提前诊断，不靠改写下一步重置预算。"""
     assert_active_runner_claim_owned()
     if report and report.kind == FailureType.HUMAN_ACTION_REQUIRED:
         directive = CheckActionDirective(report.kind.value, report.detail, report.next_action)
@@ -261,14 +301,15 @@ def _check_agent_progress(context: _AttemptRecordContext, report: ProgressReport
     if tree is None:
         return
     snapshot = CheckFailureSnapshot(report.evidence if report else "", tree)
-    if context.progress_history.observe_timing(("agent", context.attempt_index), snapshot) >= 2:
+    streak = context.progress_history.observe_timing(("agent", context.attempt_index), snapshot)
+    if streak >= context.progress_history.stalled_after:
         if not report:
             # 空输出仍走原耗尽交接，保留失败上下文和未提交工作检查。
             context.attempt_phases.mark_failure_phase("agent")
             _record_attempt(
                 context,
                 failure_type=FailureType.NO_COMMITS,
-                detail="Agent produced no git commits. 连续两次没有新的检查证据，提前诊断。",
+                detail=f"Agent produced no git commits. 连续 {streak} 次没有新的检查证据，提前诊断。",
             )
             raise MaxRetriesExceededError(context.attempt_results)
         directive = CheckActionDirective("recovery_stalled", report.detail, report.next_action)

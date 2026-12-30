@@ -81,7 +81,8 @@ def test_classify_failure_no_commits() -> None:
     assert failure_type == FailureType.NO_COMMITS
 
 
-def test_classify_failure_verification_failed() -> None:
+@pytest.mark.parametrize("after_sha", ["abc", "def"])
+def test_classify_failure_verification_failed(after_sha: str) -> None:
     """classify_failure should return VERIFICATION_FAILED when a check fails."""
     agent_result = CommandResult(("codex",), 0, "", "")
     verification_results = [
@@ -89,7 +90,7 @@ def test_classify_failure_verification_failed() -> None:
     ]
     failure_type = classify_failure(
         before_sha="abc",
-        after_sha="def",
+        after_sha=after_sha,
         has_uncommitted=False,
         agent_result=agent_result,
         verification_results=verification_results,
@@ -322,16 +323,20 @@ def test_format_attempt_history_surfaces_validation_reason() -> None:
 def test_format_attempt_history_surfaces_prd_delivery_reason() -> None:
     """PRD delivery failures must show the real reason, not recovery boilerplate."""
     reason = "Acceptance Checklist has 3 unchecked items before archival."
-    table = format_attempt_history(
-        [
-            AttemptResult(
-                attempt_number=1,
-                failure_type=FailureType.AGENT_ERROR,
-                recovered=False,
-                detail=format_prd_delivery_detail(reason),
-            )
-        ]
-    )
+    attempts = [
+        AttemptResult(
+            attempt_number=1,
+            failure_type=FailureType.AGENT_ERROR,
+            recovered=False,
+            detail=format_prd_delivery_detail(reason),
+            failure_phase="prd_delivery",
+        )
+    ]
+    table = format_attempt_history(attempts)
+    failure = MaxRetriesExceededError(attempts)
+    assert str(failure).startswith(f"PRD 交付检查未通过。{reason}")
+    attempts.append(AttemptResult(2, FailureType.AGENT_ERROR, False, "private output"))
+    assert str(failure) == "Failed after 2 attempts."
     assert "3 unchecked items" in table
     assert "Update the canonical PRD" not in table
 

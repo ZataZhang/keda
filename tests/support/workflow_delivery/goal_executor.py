@@ -13,6 +13,20 @@ with (root / "agent-invocations.jsonl").open("a", encoding="utf-8") as invocatio
 with (root / "requests.jsonl").open("a", encoding="utf-8") as log:
     print(json.dumps(prompt, ensure_ascii=False), file=log)
 if prompt.startswith("只读核实交付物"):
+    if case == "repeated" and (root / "diagnosed").exists():
+        print('UNKNOWN {"id":"FR-3","gap":"最新入口仍缺验证","next":"复查调用链"}')
+        sys.exit()
+    if case in ("batch", "repeated"):
+        if all(
+            term in Path("README.md").read_text(encoding="utf-8")
+            for term in ("启动示例", "退出说明")
+        ):
+            print("README.md")
+        else:
+            print(
+                'UNKNOWN {"id":"FR-1.start","gap":"补齐入口示例","next":"检查启动方式","related":[{"id":"FR-2.exit","gap":"补齐退出说明","next":"检查结束方式"}]}'
+            )
+        sys.exit()
     if case == "doc" and "文档交付完成" in Path("README.md").read_text(encoding="utf-8"):
         print("README.md")
         sys.exit()
@@ -21,6 +35,19 @@ if prompt.startswith("只读核实交付物"):
     )
     sys.exit()
 if "交付恢复诊断员" in prompt:
+    if case == "repeated":
+        (root / "diagnosed").touch()
+        print(
+            json.dumps(
+                {
+                    "action": "continue",
+                    "reason": "旧的排查目标",
+                    "evidence": "README.md",
+                    "next_action": "换一种方式复核入口",
+                }
+            )
+        )
+        sys.exit()
     print(
         json.dumps(
             dict(
@@ -125,7 +152,17 @@ elif case in ("export", "blocked", "handoff", "empty", "notes"):
     content += "\n## 13. Decision Log\n### Final Reconciliation\n- Validation blocker: 缺少在线账号\n- Validation follow-up: 管理员授权后复测\n"
 else:
     Path("README.md").write_text("文档交付完成\n", encoding="utf-8")
-    if case == "doc":
+    if (
+        case == "repeated"
+        or case == "batch"
+        and not ("补齐入口示例" in prompt and "补齐退出说明" in prompt)
+    ):
+        Path("README.md").write_text("草稿", encoding="utf-8")
+    elif case == "batch":
+        Path("README.md").write_text(
+            "文档交付完成\n启动示例 demo start\n退出说明 demo stop\n", encoding="utf-8"
+        )
+    if case in ("doc", "batch", "repeated"):
         content = content.replace("[ ] README.md", "[x] README.md")
 if content != path.read_text(encoding="utf-8"):
     path.write_text(

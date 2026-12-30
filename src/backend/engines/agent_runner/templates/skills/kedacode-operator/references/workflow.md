@@ -7,6 +7,10 @@ For implicit delivery, inspect the root `delivery` run and its `commit-stages`, 
 
 Use `kc workflow list --json` to inspect repository definitions and `kc run --issue <N> --workflow <id>` to start one for a single Issue.
 
+## Per-node execution policy
+
+Check `kc workflow capabilities --json` for `parameters.execution_policy`. Set only the fields to override, e.g. `{"timeout_seconds":1800,"inactivity_timeout_seconds":600,"timeout_resume_attempts":1}` inside that object. Each field inherits the stage setting and then the Runner default. Wall time is positive. Zero disables the corresponding idle timer or same-session timeout continuation. Absolute node and run deadlines still apply. Keep node retry_budget separate. Goal accepts a wall limit and owns its continuation. Planner, content generation and deliberation do not accept positive resume counts. Omit inherited values instead of sending null.
+
 ## Goal drivers on one node
 
 For a writable custom `agent.lifecycle` node, opt in with `parameters.goal` containing `objective`, at least one of `expected_outputs` / `checks`, optional `strategy`, `max_turns` (default 4) and `token_budget` (default 90000). Keep `retry_budget` at 0. Omit the whole goal to retain single execution; a new run without `strategy` uses `auto`. `auto` selects one verified driver, preferring native only when it can enforce the turn limit before continuation; `native` and `managed` require that exact path and never silently fall back. A resume declaration alone is not verification. Current verified snapshots are Codex 0.179.0 managed (explicit native is rejected before invocation because it cannot enforce max_turns) and dsh 0.2.2-rc.5 managed; other versions and configurations need a new live check. Inspect `executions[].outputs.goal` with `kc workflow run-show <run-id> --json` for the requested/actual driver, selection reason, capabilities, turns, checks, session, usage and missing outputs. Require all hard evidence plus an idle driver. Reconcile identity or metering uncertainty before resuming.
@@ -95,3 +99,11 @@ Auto-repair of a failed PR is therefore a property of the workflow topology: it 
 `kc workflow control RUN_ID --action pause --execution EXECUTION_ID --attempt ATTEMPT_ID --expected-state-version VERSION --request-id REQUEST_ID`。
 支持的动作包括 steer、pause、resume、interrupt、cancel 和 fork。用 `--message` 传递指导内容。
 相同请求重试沿用原请求 ID。遇到冲突或结果未知时先回读状态，禁止把请求自动转发到新一轮。
+
+## Agent repair decisions
+
+Opt in on an `agent.lifecycle` review via `parameters.repair_decision`, e.g. `{"actions":["pass","retry","repair_self","delegate","blocked"],"delegates":["peer"]}`. Use a successful implementation as the origin. Route each enabled write result to one dedicated implementation node and its success back to review. Set finite `max_activations` on both, reserving a final review. Use regular edges without `loops`. Omit both the delegate edge and list when delegation is disabled.
+
+Use enforced read-only generate for review. Return only `KC_RESULT: approved` for pass or `KC_RESULT: failed` followed on the next line by one JSON object such as `{"action":"delegate","target":"peer","reason":"Add the missing exit instructions"}`. Only delegate accepts a target. Stay within 4096 characters. Pick from the current menu. Retry returns to the original builder. Self-repair starts a fresh writable session with the reviewer preset. Delegation requires a listed preset with write permission. For blocked, include progress, the open question and required input.
+
+Read `kc workflow run-show "$RUN_ID" --repo . --json`. Check `run.state`, frozen edges, `executions[].outputs` (repair_choice, repair_status, repair_remaining), the successor's inputs.repair_source and `attempts[].effective_agent_config`. Match actual calls and the fresh review before claiming success. Never repeat an uncertain write based on exit status. Existing runs retain their frozen policy. Built-in commit-stages v6 uses the original PRD proof or UNKNOWN with gap, next and optional action fields. Its implement retry is separate from verifier repair. v5 has no new routing authority.

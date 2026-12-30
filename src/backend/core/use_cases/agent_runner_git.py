@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.shared.interfaces.agent_runner import (
+    CANDIDATE_CHILD_ENV_PROFILE,
+    IProcessRunner,
+)
 from backend.core.shared.models.agent_runner import (
     AppConfig,
     BrowserE2EVerificationCommand,
@@ -81,7 +85,7 @@ def resolve_branch_base(
             continue
         # 固定已读到的目标。远程存在但历史不全时，不用更旧的本地分支猜测范围。
         ancestor = process_runner.run(
-            ["git", "merge-base", "--", head_ref, resolved.stdout.strip()],
+            ["git", "--no-replace-objects", "merge-base", "--", head_ref, resolved.stdout.strip()],
             cwd=worktree_path,
             check=False,
         )
@@ -161,27 +165,56 @@ def run_verification(
     worktree_path: Path,
     config: AppConfig,
     process_runner: IProcessRunner,
+    *,
+    env_overrides: Mapping[str, str] | None = None,
 ) -> list[CommandResult]:
     """Run configured verification commands.
 
     验证命令按配置顺序串行执行，第一个失败即短路停止，
     避免在已知失败的情况下继续执行后续耗时命令。
 
-    纯 shell 条目以 ``bash -lc <command>`` 形式执行，与
-    :func:`backend.core.use_cases.agent_runner_validation.ensure_validation_commands_pass`
-    的 RV 复跑行为保持一致，从而支持命令展开（``$(...)`` / 通配符 /
-    管道 / 变量插值）。``-l`` 加载登录 shell 配置以复用用户环境；
-    命令仍以单字符串形式传入，未改变 ``verification_commands`` 的语义。
+    纯 shell 条目通常以 ``bash -lc <command>`` 形式执行；当存在跨仓候选/正式来源
+    环境覆盖时改用非登录 ``bash -c``，避免登录脚本的 path_helper 覆盖任务 PATH。
 
-    浏览器 E2E 结构化条目（FR-1）分发到
-    :func:`backend.core.use_cases.agent_runner_e2e_browser.run_browser_e2e_verification_command`
-    ——受控启停应用、白名单环境、产物硬层门禁；失败语义仍是非零
-    ``CommandResult``，短路行为不变。
+    Args:
+        worktree_path: 验证工作树路径。
+        config: 应用配置。
+        process_runner: 命令执行端口。
+        env_overrides: 显式子进程环境覆盖；省略时若工作树声明了跨仓 Stack 隔离
+            则强制读取已就绪候选/正式环境，未就绪会抛出暂停错误。
+
+    Returns:
+        list[CommandResult]: 各验证命令执行结果（遇首个非零即短路）。
     """
+    from backend.core.use_cases.cross_repo_candidate_store import (
+        require_candidate_env_for_verification,
+    )
+
+    active_env = (
+        dict(env_overrides)
+        if env_overrides is not None
+        else require_candidate_env_for_verification(worktree_path)
+    )
     verification_results: list[CommandResult] = []
     for command in config.runner.verification_commands:
         if isinstance(command, BrowserE2EVerificationCommand):
+            if active_env:
+                from backend.core.use_cases.cross_repo_candidate_store import (
+                    CandidateStackPausedError,
+                )
+
+                raise CandidateStackPausedError("candidate_browser_isolation_unavailable")
             result = run_browser_e2e_verification_command(command, worktree_path, process_runner)
+        elif active_env:
+            result = process_runner.run(
+                ["bash", "-c", command],
+                cwd=worktree_path,
+                check=False,
+                capture_output=True,
+                timeout=600,
+                env_profile=CANDIDATE_CHILD_ENV_PROFILE,
+                env_overrides=active_env,
+            )
         else:
             result = process_runner.run(
                 ["bash", "-lc", command],

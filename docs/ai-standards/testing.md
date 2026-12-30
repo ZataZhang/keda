@@ -123,6 +123,20 @@ AST 对类型导入的处理仅限于模块顶层连续导入区明确从 `typin
 - `uv run python hooks/shared/check_guidelines_consistency.py`
 - `uv run mkdocs build`
 
+### 动态依赖与专项测试
+
+根目录 `.gitignore` 的变更交给守卫测试，`tasks/evidence/<任务>/evidence.json` 关联证据守卫。
+仅处理现存普通文件，其他未知 JSON 和未覆盖的删除仍回退全量。
+
+项目可以在 `tests/ci-test-map.json` 中按组列出 `paths` 和 `tests` 两个非空数组。
+两者都使用仓库相对完整路径，不接受通配匹配。示例为
+`[{"paths":["src/forms/schema.json"],"tests":["tests/test_forms.py"]}]`。
+所有命中组与 AST 关联测试取并集。修改映射本身、映射损坏、命中组缺少测试、
+全局配置变化或存在未知影响时执行全量。新增脚本和资源需单独登记，不能直接豁免整个目录。
+
+项目映射覆盖 Codex 输出协议、提交工作流模板、目标回放辅助脚本和标记兼容基线。
+运行时配置和未接入自动化浏览器回归的原型保留原有回退。共享模型继续沿完整静态依赖图选测。
+
 ### CI：PR 与 main 常规推送纯增量及按需 Nightly
 
 PR 与 `main` 常规推送共用 `scripts/shared/testing/test_tiers.py` 的 AST 反向依赖纯增量内核，
@@ -382,4 +396,4 @@ HTML 报告仍固定在 `tests/playwright-e2e/playwright-report/`，可用 `just
 
 main 推送时，`nightly-precheck` 核对同仓已合并 PR、推送前的第一父提交、PR 运行标题中的基线、PR 头与合并结果的 Git 文件树，并检查合并前最近一次匹配运行和工作流列出的必需任务均成功。全部匹配才复用，来源链接见任务摘要。直接推送、证据不全、接口异常或文件树不同都会执行原检查。PR、手动运行和定时全量不使用该快捷路径。变更任务名或矩阵时同步调整 `verified_pr.py` 的调用参数。复用时不写入新的全量用例数基线。
 
-常规 CI 的 AST 增量批次达到 32 个测试文件时，使用 4 个 pytest-xdist worker，按文件调度并保留文件内测试顺序。较小批次、全量回退、Nightly、发布和本地测试沿用原命令。32 是控制启动开销的初始阈值，未限制 AST 依赖深度或测试数量。失败时保留原始报告，可用同一文件清单串行复现。
+CI 的全量测试（含未知影响回退、Nightly 和手动全量）以及达到 32 个文件的 AST 增量批次使用 4 个 pytest-xdist worker，按文件调度并保留文件内测试顺序。全量仍收集整个 `tests/`，沿用原有标记过滤、单项 120 秒超时和步骤 12 分钟上限。较小增量批次、发布和本地测试沿用原命令。32 是控制启动开销的初始阈值，未限制 AST 依赖深度或测试数量。失败时保留原始报告，可用同一文件清单串行复现。

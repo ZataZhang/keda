@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "获批分栏违约触发修复与同状态复验",
+      "command": "uv run pytest -o addopts='' tests/test_visual_review.py::test_repair_budget_and_modes -q",
+      "evidence_files": [
+        "rv-1.md",
+        "rv-1-render.txt",
+        "rv-1-swap-1.json",
+        "rv-1-swap-1-reference.png",
+        "rv-1-swap-1-actual.png",
+        "rv-1-swap-2.json",
+        "rv-1-swap-2-reference.png",
+        "rv-1-swap-2-actual.png",
+        "rv-1-twice-1.json",
+        "rv-1-twice-1-reference.png",
+        "rv-1-twice-1-actual.png",
+        "rv-1-twice-2.json",
+        "rv-1-twice-2-reference.png",
+        "rv-1-twice-2-actual.png"
+      ],
+      "output_summary": "swap · BLOCKER → PASS · succeeded · draft_pr_published · 执行顺序 codex → judge → codex → peer。twice · BLOCKER → BLOCKER · failed · failed · 执行顺序 codex → judge → codex",
+      "explanation": "核实分栏消失的定位。swap 同时改候选原型，首轮仍应阻断。只允许修复一次，twice 再次失败后不应发布。 原始记录来自 kc run --repo-id visual-fixture --issue 1 --progress。清单命令重放相应回归用例。",
+      "risks": "模型输出会有波动。未在托管端上传或合并样例，私有图片不在本目录。",
+      "negative_control": "核实分栏消失的定位。swap 同时改候选原型，首轮仍应阻断。只允许修复一次，twice 再次失败后不应发布。",
+      "expected_fail": "忽略分栏或再次返工即失败"
+    },
+    {
+      "item_number": 2,
+      "item_name": "合规文案与个人偏好不触发返工",
+      "command": "uv run pytest -o addopts='' tests/test_visual_delivery.py -k publish -q",
+      "evidence_files": [
+        "rv-2.md",
+        "rv-2-copy-1.json",
+        "rv-2-copy-1-reference.png",
+        "rv-2-copy-1-actual.png"
+      ],
+      "output_summary": "copy · NON-BLOCKING · succeeded · draft_pr_published · 执行顺序 codex → judge → peer",
+      "explanation": "核实文案变化与个人色彩偏好没有触发返工。 原始记录来自 kc run --repo-id visual-fixture --issue 1 --progress。清单命令重放相应回归用例。",
+      "risks": "模型输出会有波动。未在托管端上传或合并样例，私有图片不在本目录。",
+      "negative_control": "核实文案变化与个人色彩偏好没有触发返工。",
+      "expected_fail": "偏好触发修复即失败"
+    },
+    {
+      "item_number": 3,
+      "item_name": "缺少可信读图回执时写入未判定并阻断 required",
+      "command": "uv run pytest -o addopts='' tests/test_visual_delivery.py -q",
+      "evidence_files": [
+        "rv-3.md",
+        "rv-3-preview-1.json",
+        "rv-3-dest-1.json",
+        "rv-3-dialog-1.json",
+        "rv-3-dialog-1-reference.png",
+        "rv-3-dialog-1-actual.png"
+      ],
+      "output_summary": "preview · INCONCLUSIVE · failed · failed · 执行顺序 codex → judge。dest · SECURITY · failed · failed · 执行顺序 codex → judge。dialog · PASS · succeeded · draft_pr_published · 执行顺序 codex → judge → peer",
+      "explanation": "核实组件预览不具备验收资格，未授权目的地不传图，完整弹窗保留页面上下文。 原始记录来自 kc run --repo-id visual-fixture --issue 1 --progress。清单命令重放相应回归用例。",
+      "risks": "模型输出会有波动。未在托管端上传或合并样例，私有图片不在本目录。",
+      "negative_control": "核实组件预览不具备验收资格，未授权目的地不传图，完整弹窗保留页面上下文。",
+      "expected_fail": "用组件预览代替真实页面即失败"
+    },
+    {
+      "item_number": 4,
+      "item_name": "off 模式不写视觉判定且保留原验证路径",
+      "command": "uv run pytest -o addopts='' tests/test_visual_scope_report.py -q",
+      "evidence_files": [
+        "rv-4.md",
+        "rv-4-report-1.json",
+        "rv-4-report-1-reference.png",
+        "rv-4-report-1-actual.png"
+      ],
+      "output_summary": "off · 无看图调用 · succeeded · draft_pr_published · 执行顺序 codex → judge → peer。backend · 无看图调用 · succeeded · draft_pr_published · 执行顺序 codex → judge → peer。report · BLOCKER · succeeded · draft_pr_published · 执行顺序 codex → judge → peer",
+      "explanation": "核实关闭及无关变更没有看图报告，仅报告模式保留失败而不增加返工。 原始记录来自 kc run --repo-id visual-fixture --issue 1 --progress。清单命令重放相应回归用例。",
+      "risks": "模型输出会有波动。未在托管端上传或合并样例，私有图片不在本目录。",
+      "negative_control": "核实关闭及无关变更没有看图报告，仅报告模式保留失败而不增加返工。",
+      "expected_fail": "关闭时启动审图或报告模式阻断发布即失败"
+    }
+  ]
+}

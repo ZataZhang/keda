@@ -1,0 +1,18 @@
+src/backend/core/use_cases/backlog_dependencies.py:41:def _detect_cycles(prds: Sequence[BacklogPrd]) -> set[str]:
+src/backend/core/use_cases/backlog_dependencies.py:42:    """Detect PRD->PRD dependency cycles and return the involved PRD paths."""
+src/backend/core/use_cases/backlog_dependencies.py:54:    cycle_nodes: set[int] = set()
+src/backend/core/use_cases/backlog_dependencies.py:60:                # Found a cycle; mark nodes from the first occurrence onward.
+src/backend/core/use_cases/backlog_dependencies.py:61:                cycle_start = stack.index(neighbor)
+src/backend/core/use_cases/backlog_dependencies.py:62:                cycle_nodes.update(stack[cycle_start:])
+src/backend/core/use_cases/backlog_dependencies.py:73:    return {prds[index].prd_path for index in cycle_nodes}
+src/backend/core/use_cases/backlog_dependencies.py:97:    cycle_paths = _detect_cycles(prds)
+src/backend/core/use_cases/backlog_dependencies.py:102:    # original order if the graph has cycles.
+src/backend/core/use_cases/backlog_dependencies.py:121:    # Append any remaining nodes (cycles) in original order.
+src/backend/core/use_cases/backlog_dependencies.py:128:        if path in cycle_paths:
+src/backend/core/use_cases/agent_runner_dependencies.py:608:        for issue_number in declaration.issue_numbers:
+src/backend/core/use_cases/agent_runner_dependencies.py:656:    for issue_number in declaration.issue_numbers:
+src/backend/core/use_cases/agent_runner_dependencies.py:665:                    current_state="unknown",
+src/backend/core/use_cases/agent_runner_dependencies.py:716:            if blocker.current_state in ("unknown",):
+src/backend/core/use_cases/agent_runner_dependencies.py:756:    unknown state) maps to a concrete fix so an operator reading the comment
+src/backend/core/use_cases/agent_runner_dependencies.py:771:    has_unknown_blocker = any(blocker.current_state == "unknown" for blocker in verdict.blockers)
+src/backend/core/use_cases/agent_runner_dependencies.py:794:    if has_unknown_blocker:

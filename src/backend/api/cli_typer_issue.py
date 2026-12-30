@@ -55,6 +55,7 @@ def _run_issue_create_command(
     repo_id: str | None,
     config: str | None,
     depends_on: tuple[int, ...] = (),
+    depends_on_delivery: tuple[str, ...] = (),
     sequence: str | None = None,
     preset: str | None = None,
     model: str | None = None,
@@ -89,6 +90,7 @@ def _run_issue_create_command(
         recover_issue=recover_issue,
         force=force,
         depends_on=depends_on,
+        depends_on_delivery=depends_on_delivery,
         sequence=sequence,
     )
 
@@ -163,6 +165,13 @@ def issue_create_command(
         ),
     ] = None,
     force: Annotated[bool | None, typer.Option("--force", help="Bypass PRD checks.")] = None,
+    depends_on_delivery: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--depends-on-delivery",
+            help="GitHub Issue URL or restricted alias with optional condition=accepted, released(tag=...), deployed(environment=...,version=...) and custom(name=...,expected=...) (repeatable).",
+        ),
+    ] = None,
     depends_on: Annotated[
         list[int] | None,
         typer.Option("--depends-on", help="Upstream Issue number (repeatable)."),
@@ -174,7 +183,7 @@ def issue_create_command(
         DependencySequence | None,
         typer.Option(
             "--sequence",
-            help="Dependency strategy (default: stack for one upstream, via-main for multiple).",
+            help="Dependency strategy (local stack for one local upstream; cross-repo URL defaults to via-main, or explicit stack with one authorized stack-enabled source).",
         ),
     ] = None,
     output: OutputOption = OutputFormat.table,
@@ -199,6 +208,7 @@ def issue_create_command(
         recover_issue=recover_issue,
         force=force,
         depends_on=tuple(depends_on or ()),
+        depends_on_delivery=tuple(depends_on_delivery or ()),
         sequence=_enum_value(sequence) if sequence is not None else None,
         preset=preset,
         model=model,
@@ -282,14 +292,29 @@ issue_app.add_typer(issue_dependencies_app, name="dependencies")
 def issue_dependencies_set_command(
     ctx: typer.Context,
     issue_number: Annotated[int, typer.Argument(min=1, help="Target Issue number.")],
+    clear_deliveries: Annotated[
+        bool,
+        typer.Option(
+            "--clear-deliveries",
+            help="Explicitly remove current delivery references before setting the new list.",
+        ),
+    ] = False,
+    depends_on_delivery: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--depends-on-delivery",
+            help="GitHub Issue URL or restricted alias with optional condition=accepted, released(tag=...), deployed(environment=...,version=...) and custom(name=...,expected=...) (repeatable).",
+        ),
+    ] = None,
     depends_on: Annotated[
-        list[int], typer.Option("--depends-on", min=1, help="Replace upstream Issues (repeatable).")
-    ],
+        list[int] | None,
+        typer.Option("--depends-on", min=1, help="Replace upstream Issues (repeatable)."),
+    ] = None,
     sequence: Annotated[
         DependencySequence | None,
         typer.Option(
             "--sequence",
-            help="Dependency strategy (default: stack for one upstream, via-main for multiple).",
+            help="Dependency strategy (local stack for one local upstream; cross-repo URL defaults to via-main, or explicit stack with one authorized stack-enabled source).",
         ),
     ] = None,
     output: OutputOption = OutputFormat.table,
@@ -307,6 +332,8 @@ def issue_dependencies_set_command(
         config=config,
         issue_number=issue_number,
         depends_on=depends_on,
+        depends_on_delivery=depends_on_delivery,
+        clear_deliveries=clear_deliveries,
         sequence=_enum_value(sequence) if sequence is not None else None,
         output=_enum_value(output),
         as_json=as_json,

@@ -5,6 +5,7 @@ from __future__ import annotations
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 from backend.core.use_cases.agent_runner_events import format_event_marker
 from backend.core.use_cases.agent_runner_workflow import (
+    BlockedClaim,
     build_transition_labels,
     claim_blocked_issue,
     find_latest_unconsumed_marker,
@@ -140,7 +141,7 @@ def test_claim_blocked_issue_success() -> None:
     fake_client = FakeGitHubClient()
     fake_client.set_issue_labels(1, ("agent/blocked", "agent/codex"))
     config = AppConfig()
-    claim = claim_blocked_issue(fake_client, 1, config, "codex")
+    claim = claim_blocked_issue(fake_client, 1, config, BlockedClaim("codex"))
     assert claim is not None
     claimed_issue_snapshot, bid = claim
     assert bid.agent == "codex"
@@ -182,7 +183,7 @@ def test_claim_blocked_issue_fails_when_not_blocked() -> None:
     fake_client.get_issue = _get_issue_running
     config = AppConfig()
 
-    claimed_issue_snapshot = claim_blocked_issue(fake_client, 1, config, "codex")
+    claimed_issue_snapshot = claim_blocked_issue(fake_client, 1, config, BlockedClaim("codex"))
     assert claimed_issue_snapshot is None
     label_calls = [c for c in fake_client.calls if c["method"] == "edit_issue_labels"]
     assert len(label_calls) == 0

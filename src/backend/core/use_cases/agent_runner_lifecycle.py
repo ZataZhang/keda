@@ -306,8 +306,15 @@ def _json_detail(detail: dict[str, Any] | None) -> str:
     return json.dumps(detail or {}, ensure_ascii=False, sort_keys=True)
 
 
-def _parse_detail(detail_json: str) -> dict:
-    """解析事件 detail；历史行损坏时降级为空字典而非让整条时间线失败。"""
+def parse_lifecycle_detail(detail_json: str) -> dict:
+    """解析生命周期事件的结构化信息。
+
+    Args:
+        detail_json: 事件详情原文。
+
+    Returns:
+        事件字段，历史行损坏或不是对象时返回空字典。
+    """
     try:
         parsed = json.loads(detail_json)
     except (TypeError, ValueError):
@@ -774,7 +781,7 @@ def _build_lifecycle_detail_for_run(
                 status=event.status or status_for_event_type(event.event_type).value,
                 actor=event.actor,
                 occurred_at=event.occurred_at,
-                detail=_parse_detail(event.detail_json),
+                detail=parse_lifecycle_detail(event.detail_json),
             )
             for event in stored_events
         ],

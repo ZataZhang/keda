@@ -102,6 +102,11 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
+          if [[ -f tests/playwright-e2e/tests/visual-fixture/capture.mjs ]] &&
+             ! git diff --quiet HEAD^1 HEAD -- tests/playwright-e2e/tests/visual-fixture; then
+            echo "visual_fixture=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -156,6 +161,24 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           pnpm --ignore-workspace exec playwright test tests/smoke --project=no-auth --workers=3 --reporter=list
           node tests/workflows/issue-559-real-entry.cjs
+
+      - name: Capture isolated sidebar regression
+        if: steps.console.outputs.visual_fixture == 'true'
+        working-directory: tests/playwright-e2e
+        timeout-minutes: 2
+        run: |
+          capture_dir="$(node tests/visual-fixture/capture.mjs)"
+          mkdir "$RUNNER_TEMP/sidebar-fixture"
+          cp -R "$capture_dir"/blind "$capture_dir"/{design,copy,broken,fixed}{,-dialog}.png "$capture_dir/captures.json" "$RUNNER_TEMP/sidebar-fixture/"
+
+      - name: Keep synthetic sidebar screenshots
+        if: steps.console.outputs.visual_fixture == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sidebar-fixture
+          path: ${{ runner.temp }}/sidebar-fixture/
+          if-no-files-found: error
+          retention-days: 3
 
   desktop-windows-check:
     # Tauri 的 Windows 专属代码（cfg(target_os = "windows")）在 macOS 开发机上
@@ -368,7 +391,8 @@ jobs:
         timeout-minutes: 12
         run: |
           set -o pipefail
-          uv run pytest tests/ -v --no-testmon \
+          # 与大批量增量测试使用相同的文件调度，保留完整用例和单测超时。
+          uv run --no-sync --with pytest-xdist==3.8.0 python -m pytest -n 4 --dist=loadfile tests/ -v --no-testmon \
             -m "not slow and not real_api and not redis" \
             --junit-xml="$RUNNER_TEMP/ci-tests.xml" \
             --durations=25 --timeout=120 2>&1 | tee /tmp/pytest.log

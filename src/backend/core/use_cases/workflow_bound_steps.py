@@ -10,7 +10,13 @@ from typing import Annotated
 
 from pydantic import NonNegativeInt, PositiveInt, StringConstraints, TypeAdapter
 
+from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.agent_runner import AgentCommitResult, IssueSummary
+from backend.core.shared.models.commit_recovery import (
+    CommitRecoveryPolicy,
+    DiagnosisPolicy,
+    NodeInstruction,
+)
 from backend.core.shared.models.workflow import (
     WorkflowCapability,
     WorkflowDefinition,
@@ -19,6 +25,7 @@ from backend.core.shared.models.workflow import (
     matches_delivery_definition,
 )
 from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
+from backend.core.use_cases.agent_runner_check_result import LEGACY_STALLED_AFTER
 from backend.core.use_cases.delivery_continuation import (
     DeliveryContinuation,
     execution_identity,
@@ -26,11 +33,21 @@ from backend.core.use_cases.delivery_continuation import (
 )
 from backend.core.use_cases.delivery_node_record import capture_delivery_outputs
 from backend.core.use_cases.delivery_supervision import SUPERVISION_CAPABILITY, DeliverySupervision
+from backend.core.use_cases.repair_decision import RepairPolicy
+from backend.core.use_cases.workflow_agent_policy import agent_policy_parameters
 from backend.core.use_cases.workflow_execution import (
     WorkflowExecutionContext,
     WorkflowExecutionOutcome,
     WorkflowInvocationPlan,
     WorkflowOutcomeUnknownError,
+)
+from backend.core.use_cases.workflow_recovery_policy import (
+    CHILD_BINDINGS,
+    active_session_observer,
+    interruption_policy,
+    local_recovery_policy,
+    recovery_contract,
+    recovery_policy_for_step,
 )
 
 
@@ -41,6 +58,7 @@ class _DeliveryScope:
     run_id: str
     issue_number: int | None
     is_delivery: bool
+    continuation: DeliveryContinuation | None = None
     execution_id: str | None = None
     checkpoint_verifier: Callable[[], None] | None = None
     supervision_run_id: str | None = None
@@ -325,16 +343,42 @@ class DeliveryTarget:
     continuation: DeliveryContinuation | None = None
     reconnect: Callable[[], None] | None = None
     rework: WorkflowRun | None = None
+    continuation_store: IWorkflowRunStore | None = None
 
+
+# 兼容未写入停滞参数的旧冻结图，只在执行时补值，不回写快照。
+_LEGACY_NODE_DEFAULTS = {
+    ("commit-stages", "delivery.prd"): {"repair_decision": None},
+    ("commit-stages", "delivery.check"): {
+        "stalled_after": LEGACY_STALLED_AFTER,
+        "no_progress_after": 2,
+    },
+    ("commit-stages", "delivery.commit"): {"stalled_after": LEGACY_STALLED_AFTER},
+}
 
 # 同名私有能力会用于不同阶段图。这里只声明参数契约，策略值来自冻结定义。
 _INSTRUCTIONS = TypeAdapter(Annotated[str, StringConstraints(pattern=r"\S")])
 _STAGE_PARAMETERS = {
-    ("commit-stages", "delivery.implement"): {"recovery_instructions": _INSTRUCTIONS},
-    ("commit-stages", "delivery.check"): {"empty_prd_attempts": TypeAdapter(NonNegativeInt)},
+    ("commit-stages", "delivery.implement"): {
+        "recovery_instructions": _INSTRUCTIONS,
+        "recovery_policy": TypeAdapter(CommitRecoveryPolicy),
+    },
+    ("commit-stages", "delivery.prd"): {
+        "implementation_instructions": TypeAdapter(NodeInstruction),
+        "repair_decision": TypeAdapter(RepairPolicy),
+    },
+    ("commit-stages", "delivery.check"): {
+        "empty_prd_attempts": TypeAdapter(NonNegativeInt),
+        "no_progress_after": TypeAdapter(PositiveInt),
+        "stalled_after": TypeAdapter(PositiveInt),
+    },
+    ("commit-stages", "delivery.commit"): {"stalled_after": TypeAdapter(PositiveInt)},
     ("commit-stages", "delivery.verifier"): {"stalled_after": TypeAdapter(PositiveInt)},
     ("publication", "delivery.final_verify"): {"max_repair_attempts": TypeAdapter(NonNegativeInt)},
-    ("diagnosis", "delivery.diagnose"): {"instructions": _INSTRUCTIONS},
+    ("diagnosis", "delivery.diagnose"): {
+        "instructions": _INSTRUCTIONS,
+        "policy": TypeAdapter(DiagnosisPolicy),
+    },
 }
 DeliveryOperation = Callable[..., str | AgentCommitResult]
 
@@ -367,6 +411,8 @@ class BoundDeliverySteps:
         if self.stage_inputs:
             inputs.update(self.stage_inputs(context.node.id))
         outputs: dict[str, object] = {}
+        if context.run.workflow_id == "delivery" and context.node.id == "claim":
+            outputs["delivery_tracking_version"] = 1
 
         def execute() -> WorkflowExecutionOutcome:
             from backend.core.shared.interfaces.runner_claim_guard import (
@@ -381,16 +427,34 @@ class BoundDeliverySteps:
                 scope.checkpoint_verifier = (
                     context.checkpoint_verifier if context.node.id == "verifier" else None
                 )
+            policy = interruption_policy(context.run.frozen_definition, context.node.id)
+            session_token = active_session_observer.set(
+                context.session_observer
+                if policy.strategy in {"resume", "resume_or_retry"}
+                else None
+            )
             run_token = _active_graph_run_id.set(context.run.run_id)
             try:
                 with capture_delivery_outputs(outputs):
-                    outcome = operation(**context.node.parameters)
+                    parameters = {
+                        **_LEGACY_NODE_DEFAULTS.get(
+                            (context.run.workflow_id, context.node.capability), {}
+                        ),
+                        **context.node.parameters,
+                    }
+                    parameters.pop("execution_policy", None)
+                    outcome = operation(**parameters)
             except Exception as exc:
+                from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+
+                if isinstance(exc, ClaimLeaseLost):
+                    outputs["framework_blocker"] = "lease_lost"
                 if is_unknown_workflow_write(exc):
                     raise WorkflowOutcomeUnknownError(str(exc)) from exc
                 raise
             finally:
                 _active_graph_run_id.reset(run_token)
+                active_session_observer.reset(session_token)
             if isinstance(outcome, AgentCommitResult):
                 self.result = outcome
                 outcome = "closed" if outcome.issue_closed_without_changes else "verified"
@@ -410,7 +474,11 @@ class BoundDeliverySteps:
             execute=execute,
             recorded_inputs=inputs,
             failure_outputs=outputs,
-            effective_agent_config=self.implementation_config
+            effective_agent_config=(
+                {**inputs["repair_selected"], "role": "fix"}
+                if "repair_selected" in inputs
+                else self.implementation_config
+            )
             if context.node.id == "implement"
             else None,
         )
@@ -425,7 +493,11 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
             name=node.name,
             kind=node.kind,
             description=node.name,
-            recovery="reconcile_owned_worktree",
+            recovery=interruption_policy(graph, node.id).strategy
+            if any(bound == graph.id for bound, _ in CHILD_BINDINGS.values())
+            else "reconcile_owned_worktree",
+            local_recovery=local_recovery_policy(node),
+            parameters=agent_policy_parameters(node.kind, node.capability),
             outputs={
                 key: key
                 for key in ("passed", "retry", "repair", "verified", "closed", "reuse", "failed")
@@ -436,6 +508,10 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
     for node in graph.nodes:
         schema = _STAGE_PARAMETERS.get((graph.id, node.capability), {})
         for key, adapter in schema.items():
+            if key not in node.parameters and key in _LEGACY_NODE_DEFAULTS.get(
+                (graph.id, node.capability), {}
+            ):
+                continue
             adapter.validate_python(node.parameters.get(key), strict=True)
             capabilities[node.capability].parameters[key] = {
                 **adapter.json_schema(),
@@ -531,7 +607,20 @@ def run_bound_steps(
     """
     from backend.core.use_cases.agent_runner_factory import load_delivery_steps
 
-    graph = load_delivery_steps(name)
+    graph = None
+    if isinstance(request, AgentExecutionRequest):
+        if name == "commit":
+            graph = request.commit_definition
+        elif name == "diagnosis" and request.diagnosis_chain:
+            graph = request.diagnosis_chain.definition
+    if graph is None:
+        graph = load_delivery_steps(name)
+        if (
+            name == "diagnosis"
+            and isinstance(request, AgentExecutionRequest)
+            and request.diagnosis_chain
+        ):
+            request.diagnosis_chain.definition = graph
     if isinstance(request, DeliveryTarget) and request.definition is not None:
         if request.definition != builtin_delivery_definition(name):
             raise ValueError("内置图在选定后发生变化，已停止认领。")
@@ -547,7 +636,15 @@ def run_bound_steps(
 
             def commit_inputs(node: str) -> dict[str, object]:
                 inputs = stage_inputs(node)
+                policy = recovery_policy_for_step(graph, node)
+                if policy and not request.publish_stage.skips_review_and_repo_verification:
+                    inputs["local_recovery_contract"] = recovery_contract(policy, request.config)
                 if node == "check":
+                    from backend.core.use_cases.agent_runner_git import get_head_sha
+
+                    inputs["checked_head"] = get_head_sha(
+                        request.worktree_path, request.process_runner
+                    )
                     inputs["worktree_digest"] = worktree_change_fingerprint(
                         request.worktree_path, request.process_runner
                     )
@@ -572,7 +669,12 @@ def execute_bound_graph(
     from backend.core.use_cases.workflow_definitions import with_workflow_revision
 
     capabilities = _delivery_capabilities(graph)
-    service = create_workflow_engine(capabilities, dict.fromkeys(capabilities, binding))
+    # 认领令牌只保存在持有者实例中，接续回调和父图调度必须共用该实例。
+    service = create_workflow_engine(
+        capabilities,
+        dict.fromkeys(capabilities, binding),
+        store=request.continuation_store if isinstance(request, DeliveryTarget) else None,
+    )
     parent = _active_delivery.get()
     issue = request.issue
     if issue is None:
@@ -632,26 +734,28 @@ def execute_bound_graph(
 
         def reconnect() -> None:
             service.reopen_delivery(run)
-    elif isinstance(request, AgentExecutionRequest) and request.resume_step:
+    elif parent and parent.continuation:
         store = create_workflow_run_store()
-        step = request.resume_step
+        step = parent.continuation.step
+        parent.continuation = None
         run = store.get_run(step.run_id)
         if (
             not run
-            or not parent
-            or graph.id != "commit-stages"
+            or graph.id != run.workflow_id
             or not matches_delivery_definition(run.frozen_definition, graph)
             or run.trigger_inputs.get("parent_run_id") != parent.run_id
             or run.trigger_inputs.get("parent_execution_id") != parent.execution_id
         ):
-            raise WorkflowOutcomeUnknownError("提交子图与原节点不匹配。")
+            raise WorkflowOutcomeUnknownError("交付子图与原节点不匹配。")
 
         def reconnect() -> None:
             pending = [
                 node for node in store.list_executions(step.run_id) if node.state == "pending"
             ]
             if len(pending) != 1 or pending[0].execution_id != step.execution_id:
-                raise WorkflowOutcomeUnknownError("原提交节点已变化，停止接续。")
+                raise WorkflowOutcomeUnknownError("原子图节点已变化，停止接续。")
+    elif isinstance(request, AgentExecutionRequest) and request.resume_step:
+        raise WorkflowOutcomeUnknownError("缺少原交付入口，不能独立重放子图。")
     else:
         run = service.start_run(
             repository_id=request.repo_id or request.worktree_path.name,
@@ -662,6 +766,8 @@ def execute_bound_graph(
             current_commit=request.before_sha,
         )
     scope = parent or _DeliveryScope(run.run_id, issue_number, graph.id == "delivery")
+    if not parent and isinstance(request, DeliveryTarget):
+        scope.continuation = request.continuation
     token = _active_delivery.set(scope)
     try:
         finished = service.process_run(
@@ -708,6 +814,7 @@ def run_commit_workflow(request: AgentExecutionRequest) -> AgentCommitResult:
             raise ValueError("受控提交需要明确目标分支。")
         return "passed"
 
+    request = request.bind_commit_definition()
     operations, stage_inputs = bind_commit_steps(request)
     stages = {"prepare": prepare, **operations}
     result = run_bound_steps("commit", stages, request=request, stage_inputs=stage_inputs)

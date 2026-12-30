@@ -11,6 +11,7 @@ from urllib.parse import unquote
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
 from backend.core.shared.models.agent_runner import IssueSummary
+from backend.core.shared.models.repository_paths import is_local_artifact
 from backend.core.use_cases.agent_runner_commit import wip_checkpoint_subject
 from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
 from backend.core.use_cases.agent_runner_feedback import resolve_prd_archive_path
@@ -26,16 +27,6 @@ from backend.core.use_cases.issue_workspace import (
 )
 
 _logger = logging.getLogger(__name__)
-
-
-def _is_local_file(path: Path) -> bool:
-    """拒绝空文件、链接及经过符号链接的目录。"""
-    return (
-        path.is_file()
-        and path.resolve() == path
-        and path.stat().st_nlink == 1
-        and path.stat().st_size > 0
-    )
 
 
 def _only_archived_links(path: str, commit: str, git_output: Callable[..., str]) -> bool:
@@ -67,13 +58,20 @@ def _only_archived_links(path: str, commit: str, git_output: Callable[..., str])
 
 
 @dataclass(frozen=True)
+class PublicationReuse:
+    """复用工作树时，由调度方指定用于核对的远端主线跟踪引用。"""
+
+    base_ref: str | None = None
+
+
+@dataclass(frozen=True)
 class PublishedMaterials:
     """本次执行核对的固定发布版本与工作树来源。"""
 
     branch: str | None
     commit: str
     name: str
-    reused: bool
+    reuse: PublicationReuse | None
 
     def verify(self, issue: IssueSummary, worktree: Path, runner: IProcessRunner) -> None:
         """核对发布提交、附件清单及所有发布路径。
@@ -125,7 +123,7 @@ class PublishedMaterials:
         if comparison.return_code == 0:
             return
         if (
-            self.reused
+            self.reuse
             and comparison.return_code == 1
             and comparison.stdout.endswith("\0")
             and name not in selected
@@ -136,6 +134,9 @@ class PublishedMaterials:
         ):
             _logger.info("Issue #%s: resuming PRD progress from %s", issue.number, commit)
             return
+        from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
+        record_delivery_outputs(framework_blocker="published_materials")
         raise ValueError(
             f"Issue #{issue.number}: published materials differ from {commit}; review before execution."
         )
@@ -157,12 +158,10 @@ class PublishedMaterials:
         candidates = [
             path for path in (pending_path, archive_path) if path.exists() or path.is_symlink()
         ]
-        if len(candidates) != 1 or not _is_local_file(candidates[0]):
+        if len(candidates) != 1 or not is_local_artifact(candidates[0]):
             return False
         stem = pending_path.stem
         plan = Path("tasks/evidence") / stem / f"{stem}.verification-plan.md"
-        if not _is_local_file(worktree / plan):
-            return False
 
         def git_output(*arguments: str) -> str:
             return runner.run(["git", "--literal-pathspecs", *arguments], cwd=worktree).stdout
@@ -172,6 +171,21 @@ class PublishedMaterials:
         if git_output("ls-tree", commit, "--", archive):
             return False
         companions = sorted(changed_paths - {name})
+        if (
+            len(companions) == 1
+            and changed_paths == set(companions)
+            and git_output("branch", "--show-current").strip() == branch
+            and git_output("rev-parse", "HEAD").strip() == commit
+            and git_output("ls-tree", commit, "--", companions[0]).startswith("100644 blob ")
+            and not git_output("diff", "--cached", "--name-only", "HEAD", "--", *companions)
+            and not git_output("diff", "--summary", "HEAD", "--", *companions)
+            and _navigation_additions(
+                worktree, companions[0], git_output("show", f"{commit}:{companions[0]}")
+            )
+        ):
+            return True
+        if not is_local_artifact(worktree / plan):
+            return False
         published_plan = git_output("ls-tree", commit, "--", plan.as_posix())
         if companions or published_plan:
             # 绑定和分支名都要核对。检查点只解释已提交的附件，不能顺带放行后续编辑。
@@ -182,7 +196,7 @@ class PublishedMaterials:
             ).splitlines()
             if not lineage or lineage[-1].split(" ")[0] != commit:
                 return False
-            if any(not _is_local_file(worktree / path) for path in companions):
+            if any(not is_local_artifact(worktree / path) for path in companions):
                 return False
             if companions and git_output("diff", "--name-only", "HEAD", "--", *companions):
                 return False
@@ -195,6 +209,36 @@ class PublishedMaterials:
             subject = git_output("show", "-s", "--format=%s", "HEAD").strip()
             if subject == wip_checkpoint_subject(issue.number):
                 if published_plan and plan.as_posix() not in companions:
+                    return False
+            elif (
+                companions
+                and not published_plan
+                and self.reuse
+                and self.reuse.base_ref
+                and (declaration := parse_dependency_marker(issue.body))
+                and declaration.sequence == "via-main"
+                and issue.number not in declaration.issue_numbers
+            ):
+                # 只允许从发布点直接合入主线，后续计划提交不能改写合并后的附件。
+                parents = lineage[-1].split()
+                if len(parents) != 2:
+                    return False
+                base_ref = self.reuse.base_ref
+                containing_refs = git_output(
+                    "for-each-ref", "--contains", parents[1], "--format=%(refname)", base_ref
+                ).splitlines()
+                if base_ref not in containing_refs:
+                    return False
+                merged = runner.run(
+                    ["git", "merge-tree", "--write-tree", *parents], cwd=worktree, check=False
+                )
+                if merged.return_code or not re.fullmatch(
+                    r"[0-9a-f]{40,64}", merged.stdout.strip()
+                ):
+                    return False
+                if git_output(
+                    "diff", "--name-only", merged.stdout.strip(), "HEAD", "--", *companions
+                ):
                     return False
             elif companions or published_plan:
                 # Stack 只接受声明依赖的实际分支尖端，且合并结果必须逐文件等于上游。
@@ -234,3 +278,57 @@ class PublishedMaterials:
             {url.lower() for url in extract_prd_issue_urls(text)} == {issue.url.lower()}
             for text in (published, current)
         )
+
+
+def _navigation_additions(worktree: Path, path: str, original: str) -> bool:
+    """仅允许标准 MkDocs 导航追加指向本地文档的列表项，保留原配置与全部旧链接。"""
+    from difflib import SequenceMatcher
+
+    import yaml
+
+    source = worktree / path
+    if path not in ("mkdocs.yml", "mkdocs.yaml") or not is_local_artifact(source):
+        return False
+    current = source.read_text(encoding="utf-8")
+    before, after = original.splitlines(), current.splitlines()
+    if before == after:
+        return False
+    for op, _, _, start, end in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        if (
+            op != "insert"
+            or next(
+                (line for line in reversed(after[:start]) if line and not line[0].isspace()), ""
+            ).strip()
+            != "nav:"
+        ):
+            return False
+        for line in after[start:end]:
+            match = re.fullmatch(r" +- [^:#&*!{}\[\]<>|]+: ([\w./-]+\.md)", line)
+            if not match:
+                return False
+            target = Path(match[1])
+            if (
+                target.is_absolute()
+                or ".." in target.parts
+                or not is_local_artifact(worktree / "docs" / target)
+            ):
+                return False
+    try:
+        prior, updated = (yaml.load(text, Loader=yaml.BaseLoader) for text in (original, current))
+    except yaml.YAMLError:
+        return False
+    if (
+        not isinstance(prior, dict)
+        or not isinstance(updated, dict)
+        or prior.get("docs_dir", "docs") != "docs"
+    ):
+        return False
+    old_nav, new_nav = prior.pop("nav", None), updated.pop("nav", None)
+    return (
+        prior == updated
+        and isinstance(old_nav, list)
+        and isinstance(new_nav, list)
+        and old_nav != new_nav
+    )

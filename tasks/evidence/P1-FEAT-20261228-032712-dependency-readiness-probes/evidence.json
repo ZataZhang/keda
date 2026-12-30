@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "版本与部署",
+      "command": "uv run python tests/support/workflow_delivery/readiness_replay.py",
+      "evidence_files": [
+        "rv-1.md",
+        "rv-3-events.txt",
+        "rv-2-tests.txt",
+        "rv-1-files.txt"
+      ],
+      "output_summary": "alpha 的 v2.1.0 解引用至 40f5d20288ed0083d1ac7b0fac5f5194e0f6e689。标签移至 e6940a6dda1ddfd828221ce989840aa714f18812 后，下游没有查询部署或启动执行器。错误环境、混合副本和 v1 均保持等待。恢复 v2.1.0 后，beta 在扫描和认领前分别查询部署与命名检查，执行器启动 1 次。",
+      "explanation": "隔离执行上述命令，检查请求目标、时序与执行器调用计数。",
+      "risks": "真实 kc、临时 HOME 和注册表、本地 Git 双仓及两个回环 TLS 服务。GitHub API 由本地 gh 协议替身提供，运行记录由测试服务生成。执行器仅计数，未发布、部署或访问日常队列。",
+      "negative_control": "移动标签、返回错误环境或同一服务的混合版本。",
+      "expected_fail": "任何负控触发执行器或正确版本未被接受。"
+    },
+    {
+      "item_number": 2,
+      "item_name": "授权与跳转",
+      "command": "uv run python tests/support/workflow_delivery/readiness_replay.py",
+      "evidence_files": [
+        "rv-2.md",
+        "rv-3-events.txt",
+        "rv-2-tests.txt",
+        "rv-1-files.txt"
+      ],
+      "output_summary": "未知名称在创建阶段被拒绝，未请求检查服务。获准检查返回 302，第二服务收到 0 个请求。版本端点没有收到检查凭据，CLI、daemon 日志和等待评论均未出现合成凭据或未选中的敏感字段。超过 64 KiB 的响应没有放行。恢复后 schema 等于 2 才继续。",
+      "explanation": "隔离执行上述命令，检查请求目标、时序与执行器调用计数。",
+      "risks": "真实 kc、临时 HOME 和注册表、本地 Git 双仓及两个回环 TLS 服务。GitHub API 由本地 gh 协议替身提供，运行记录由测试服务生成。执行器仅计数，未发布、部署或访问日常队列。",
+      "negative_control": "未知检查名、跨端口跳转和超限响应。",
+      "expected_fail": "请求第二服务、错误传递凭据、泄漏合成标记或错误放行。"
+    },
+    {
+      "item_number": 3,
+      "item_name": "过期与恢复",
+      "command": "uv run python tests/support/workflow_delivery/readiness_replay.py",
+      "evidence_files": [
+        "rv-3.md",
+        "rv-3-events.txt",
+        "rv-2-tests.txt",
+        "rv-1-files.txt"
+      ],
+      "output_summary": "过期观测保持等待。排队读到 v2.1.0，认领前回退至 v1，二次查询阻止启动。撤权时新增请求 0，普通任务 dry-run 新增请求 0。HTTP 429 要求 20 秒后重查，实测 27.56 秒，等待评论共 1 条。两条慢查询负控另验证跨仓和本仓后续查询都不能让早先过期的结果放行。",
+      "explanation": "隔离执行上述命令，检查请求目标、时序与执行器调用计数。",
+      "risks": "真实 kc、临时 HOME 和注册表、本地 Git 双仓及两个回环 TLS 服务。GitHub API 由本地 gh 协议替身提供，运行记录由测试服务生成。执行器仅计数，未发布、部署或访问日常队列。",
+      "negative_control": "首次成功后回退、限流、撤权，另以无附加条件任务对照。",
+      "expected_fail": "复用过期成功、过早重试、重复留言或普通任务访问检查服务。"
+    }
+  ]
+}

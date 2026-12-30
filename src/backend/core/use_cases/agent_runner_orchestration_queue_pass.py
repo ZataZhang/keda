@@ -17,6 +17,7 @@ from backend.core.use_cases.agent_runner_batch_aggregate_queue import (
     log_aggregate_dry_run_preview,
 )
 from backend.core.use_cases.agent_runner_dependencies import (
+    can_resume_delivery,
     clear_dependency_waiting,
     evaluate_dependencies,
     mark_dependency_waiting,
@@ -24,7 +25,7 @@ from backend.core.use_cases.agent_runner_dependencies import (
 )
 from backend.core.use_cases.agent_runner_lifecycle import (
     LifecycleEventType,
-    _parse_detail,
+    parse_lifecycle_detail,
     record_lifecycle_event,
     resolve_lifecycle_prd_path,
 )
@@ -67,7 +68,7 @@ def _is_same_head_blocked_in_history(
         return False
     if terminal_event is None or terminal_event.event_type != LifecycleEventType.BLOCKED.value:
         return False
-    blocked_head_sha = _parse_detail(terminal_event.detail_json).get("head_sha")
+    blocked_head_sha = parse_lifecycle_detail(terminal_event.detail_json).get("head_sha")
     if not blocked_head_sha or blocked_head_sha != _read_issue_worktree_head(
         request.repo_path, issue, request.config, request.process_runner
     ):
@@ -207,6 +208,49 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             _logger.error("Targeted Issue #%d could not be fetched: %s", target_issue_number, exc)
             return 1
 
+    if (
+        target_issue_summary is not None
+        and config.labels.failed in target_issue_summary.labels
+        and not dry_run
+    ):
+        from backend.core.use_cases.cross_repo_candidate_policy import is_cross_repo_stack
+
+        target_decl = parse_dependency_marker(target_issue_summary.body)
+        if is_cross_repo_stack(target_decl):
+            assert target_decl is not None
+            target_verdict = evaluate_dependencies(target_decl, github_client, config.labels)
+            if not target_verdict.satisfied:
+                from backend.core.use_cases.cross_repo_candidate_gates import (
+                    reconcile_cross_repo_stack_pause,
+                )
+
+                reconcile_cross_repo_stack_pause(
+                    repo_path, target_issue_summary, github_client, process_runner
+                )
+                github_client.edit_issue_labels(
+                    target_issue_number,
+                    add=[config.labels.ready, config.labels.waiting],
+                    remove=[config.labels.failed, config.labels.running],
+                )
+                mark_dependency_waiting(
+                    issue=github_client.get_issue(target_issue_number),
+                    verdict=target_verdict,
+                    github_client=github_client,
+                    labels_config=config.labels,
+                    dry_run=False,
+                )
+                _logger.info(
+                    "Issue #%d cross-repo stack failed attempt paused on live dependency gate.",
+                    target_issue_number,
+                )
+                return 0
+            github_client.edit_issue_labels(
+                target_issue_number,
+                remove=[config.labels.failed],
+                add=[config.labels.ready],
+            )
+            target_issue_summary = github_client.get_issue(target_issue_number)
+
     if target_issue_summary is not None:
         if is_human_controlled(target_issue_summary.labels):
             _logger.info("Issue #%d 已由人工接管。", target_issue_number)
@@ -229,7 +273,10 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             and issue_matches_claim_authors(issue, config, github_client=github_client)
         ]
         if request.pass_activity is not None:
-            request.pass_activity.ready_found = len(ready_issues)
+            # 仅剩等待上游的任务时允许空闲退避，仍在每次轮询中重新计算依赖。
+            request.pass_activity.ready_found = sum(
+                config.labels.waiting not in issue.labels for issue in ready_issues
+            )
 
     # 统一并发闸门：仅当调用方解析出生效上限且非定向模式时约束 ready 通道的
     # 新认领。running / blocked / cleanup 通道处理的是已在途或恢复性工作，
@@ -282,6 +329,7 @@ def run_queue_pass(request: RunOnceRequest) -> int:
     ready_claimed_count = 0
     issues_to_process: list[tuple[IssueSummary, str]] = []
 
+    probe_cache: dict = {}
     for issue in sort_ready_issues(ready_issues):
         if len(issues_to_process) >= effective_max_issues:
             break
@@ -295,8 +343,22 @@ def run_queue_pass(request: RunOnceRequest) -> int:
         if ready_claimed_count >= ready_claim_budget:
             continue
         if declaration is not None:
-            verdict = evaluate_dependencies(declaration, github_client, config.labels)
+            verdict = evaluate_dependencies(
+                declaration, github_client, config.labels, probe_cache=probe_cache
+            )
             if not verdict.satisfied:
+                if not dry_run:
+                    from backend.core.use_cases.cross_repo_candidate_gates import (
+                        reconcile_cross_repo_stack_pause,
+                    )
+                    from backend.core.use_cases.cross_repo_candidate_policy import (
+                        is_cross_repo_stack,
+                    )
+
+                    if is_cross_repo_stack(declaration):
+                        reconcile_cross_repo_stack_pause(
+                            repo_path, issue, github_client, process_runner
+                        )
                 mark_dependency_waiting(
                     issue=issue,
                     verdict=verdict,
@@ -314,6 +376,8 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                         ),
                     )
                 continue
+            if request.pass_activity is not None and config.labels.waiting in issue.labels:
+                request.pass_activity.ready_found += 1
             clear_dependency_waiting(
                 issue=issue,
                 github_client=github_client,
@@ -395,6 +459,8 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                     continue
             if runtime._has_published_direct_pr_handoff(github_client, issue):
                 issues_to_process.append((issue, "direct_pr_cleanup"))
+                continue
+            if not can_resume_delivery(issue, github_client, config.labels):
                 continue
             is_rework, marker = _guard_running_issue_is_rework(issue, config, github_client)
             if is_rework and marker is not None:

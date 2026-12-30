@@ -28,6 +28,7 @@ from backend.core.shared.models.agent_runner import (
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases import agent_runner_issue_handlers as handlers
 from backend.core.use_cases import agent_runner_publication as publication
+from backend.core.use_cases import agent_runner_publish as publish
 from backend.core.use_cases import run_agent_execution_loop
 from backend.core.use_cases.agent_runner_claim_arbitration import ClaimArbitrationLost
 from backend.core.use_cases.agent_runner_dependencies import format_direct_pr_marker
@@ -270,7 +271,7 @@ def test_batch_claims_resolve_their_own_stage(
         monkeypatch,
         run_agent=lambda **kwargs: AgentCommitResult(verification_results=[], attempt_results=[]),
     )
-    monkeypatch.setattr(handlers, "_finish_implementation_publication", _fake_finish)
+    monkeypatch.setattr(publication, "_finish_implementation_publication", _fake_finish)
 
     for number in (11, 12):
         handlers.run_delivery_graph(
@@ -346,7 +347,7 @@ def test_prd_anchored_issue_is_refused_before_the_agent_runs(
     )
     finished: list[str] = []
     monkeypatch.setattr(
-        handlers, "_finish_implementation_publication", lambda **kwargs: finished.append("pr")
+        publication, "_finish_implementation_publication", lambda **kwargs: finished.append("pr")
     )
 
     with pytest.raises(DirectPrNotEligibleError) as error:
@@ -607,12 +608,15 @@ def test_claim_loser_neither_establishes_a_stage_nor_consumes(
     """认领落败方不做档位判定、也不写任何标签——消费只属于赢家。"""
     client = _client()
 
+    preflight = [{"method": "get_issue", "issue_number": _issue().number}]
+
     def _lose(**_kwargs: Any) -> None:
+        assert client.calls == preflight
         raise ClaimArbitrationLost("claim lost to an earlier bidder", winner=None)
 
     monkeypatch.setattr(handlers, "arbitrate_first_claim", _lose)
 
-    with pytest.raises(ClaimArbitrationLost):
+    with pytest.raises(ClaimArbitrationLost, match="claim lost to an earlier bidder"):
         handlers.run_delivery_graph(
             issue=_issue(labels=("agent/ready", "direct-pr")),
             repo_path=Path("."),
@@ -623,8 +627,7 @@ def test_claim_loser_neither_establishes_a_stage_nor_consumes(
             publish_stage=PublishStage.NORMAL,
         )
 
-    assert _label_writes(client) == []
-    assert [call for call in client.calls if call["method"] == "get_issue"] == []
+    assert client.calls == preflight
 
 
 def test_publication_consumes_the_label_on_both_recovery_paths() -> None:
@@ -918,6 +921,7 @@ def _patch_ready_handler(
     monkeypatch.setattr(handlers, "create_or_reuse_worktree", lambda *a, **k: worktree_path)
     monkeypatch.setattr(handlers, "get_head_sha", lambda *a, **k: _HEAD)
     monkeypatch.setattr(handlers, "get_current_branch", lambda *a, **k: _BRANCH)
+    monkeypatch.setattr(publish, "get_current_branch", lambda *a, **k: _BRANCH)
     monkeypatch.setattr(handlers, "_reuse_existing_local_commit", lambda *a, **k: None)
     monkeypatch.setattr(run_agent_execution_loop, "run_commit_with_diagnosis", run_agent)
     monkeypatch.setattr(

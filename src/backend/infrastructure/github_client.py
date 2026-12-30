@@ -30,7 +30,6 @@ exist so callers can keep using the historical
 
 from __future__ import annotations
 
-import json
 import logging
 import random
 import re
@@ -44,6 +43,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from backend.infrastructure.github_delivery import GitHubDeliveryReader
 from backend.core.shared.interfaces.agent_runner import (
     GitHubApiPermissionError,
     GitHubApiRateLimitError,
@@ -141,7 +141,6 @@ _DEFAULT_GH_REQUEST_TIMEOUT_SECONDS = 120
 _RATE_LIMIT_RESOURCE_BY_KIND = {API_KIND_GRAPHQL: "graphql", API_KIND_REST: "core"}
 # 读不到重置时间时的保守暂停时长。
 _FALLBACK_RATE_LIMIT_PAUSE = timedelta(minutes=10)
-_RATE_LIMIT_PROBE_TIMEOUT_SECONDS = 15
 # 已认证登录名的进程级缓存 TTL（避免 daemon 每轮轮询重复调用 gh auth status）。
 _AUTH_LOGIN_CACHE_TTL_SECONDS = 600.0
 _GITHUB_AUTH_LOGIN_CACHE: dict[str, tuple[float, str]] = {}
@@ -237,7 +236,7 @@ def _normalize_owner_repo(value: object) -> str | None:
     return "/".join(owner_repo_parts)
 
 
-class GitHubCliClient:
+class GitHubCliClient(GitHubDeliveryReader):
     """Small wrapper around the GitHub CLI.
 
     Implements the ``IGitHubClient`` interface from
@@ -326,21 +325,11 @@ class GitHubCliClient:
             f"GitHub API returned HTTP {status_code}; check authentication and repository permissions."
         )
 
-    def _fetch_rate_limit_resources(self) -> dict[str, dict[str, object]] | None:
-        """读取 ``gh api rate_limit``；该端点本身不消耗额度，限流期间也能调用。"""
-        try:
-            probe_result = self._runner.run(
-                ["gh", "api", "rate_limit"],
-                cwd=self.repo_path,
-                check=False,
-                timeout=_RATE_LIMIT_PROBE_TIMEOUT_SECONDS,
-            )
-            if probe_result.return_code != 0:
-                return None
-            resources = json.loads(probe_result.stdout or "{}").get("resources")
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return None
-        return resources if isinstance(resources, dict) else None
+    def _fetch_rate_limit_resources(self) -> dict[str, dict[str, object]]:
+        """从额度端点与实际认证的 REST 路径交叉核对可用额度。"""
+        from backend.infrastructure.github_quota import probe_resources
+
+        return probe_resources(self._runner, self.repo_path, self._api_budget)
 
     def _note_budget_exhausted(self, api_kind: str) -> None:
         """限流时让所有进程暂停到真实重置时间；读不到时用保守的固定时长。"""
@@ -357,11 +346,11 @@ class GitHubCliClient:
             _logger.warning("Could not record the %s rate-limit pause.", api_kind, exc_info=True)
 
     def _probe_budget_if_due(self) -> None:
-        """每隔一段时间（跨进程合计）免费探测一次额度，见底就提前整体暂停。"""
+        """每隔一段时间（跨进程合计）交叉探测一次额度，见底就提前整体暂停。"""
         if self._api_budget is None or not self._api_budget.probe_due():
             return
         resources = self._fetch_rate_limit_resources()
-        if resources is None:
+        if not resources:
             return
         for api_kind, resource_name in _RATE_LIMIT_RESOURCE_BY_KIND.items():
             resource = resources.get(resource_name)
@@ -406,7 +395,7 @@ class GitHubCliClient:
             )
 
         if self._api_budget is not None and api_kind is not None and not self._bypass_budget_pause:
-            # 先探测再判断：探测免费，且能撤销已经过期的暂停标记。
+            # 先探测再判断；探测结果可撤销过期的暂停标记。
             self._probe_budget_if_due()
             self._api_budget.ensure_available(api_kind)
 
@@ -615,6 +604,16 @@ class GitHubCliClient:
         return list_issue_label_names(self, issue_number)
 
     # --- auth + labels --------------------------------------------------
+
+    def auth_rate_limit_wait(self) -> float:
+        """仅在实际 REST 余量为零且重置时间可信时，返回启动等待秒数。"""
+        from backend.infrastructure.github_quota import authenticated_core
+
+        core = authenticated_core(self._runner, self.repo_path, self._api_budget)
+        if not core or core["remaining"] != 0:
+            return 0
+        delay = core["reset"] - time.time()
+        return delay + 2 if 0 < delay <= 3600 else 0
 
     def check_auth_status(self) -> GhAuthStatus:
         """Run ``gh auth status`` and parse the result.
@@ -1069,17 +1068,20 @@ class GitHubCliClient:
         """将 Draft PR 转为可审阅状态。"""
         mark_pull_request_ready(self, pr_number)
 
-    def merge_pull_request(self, pr_number: int, *, method: str = "squash") -> None:
+    def merge_pull_request(
+        self, pr_number: int, *, method: str = "squash", expected_head: str | None = None
+    ) -> None:
         """按指定方式（默认 squash）合并 PR。
 
         Args:
             pr_number: GitHub PR 编号。
             method: GitHub 支持的合并方式。
+            expected_head: 可选的已复验提交，远端漂移时拒绝合并。
 
         Returns:
             无返回值。
         """
-        merge_pull_request(self, pr_number, method=method)
+        merge_pull_request(self, pr_number, method=method, expected_head=expected_head)
 
     def close_pull_request(self, pr_number: int, *, comment: str | None = None) -> None:
         """关闭 PR，并可选地留下取代说明。"""

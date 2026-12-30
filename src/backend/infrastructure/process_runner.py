@@ -11,10 +11,10 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from io import TextIOWrapper
 from pathlib import Path
-from typing import Any, Mapping, NamedTuple
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 from backend.core.shared.interfaces.agent_output_protocol import (
@@ -22,6 +22,7 @@ from backend.core.shared.interfaces.agent_output_protocol import (
     PLAIN_PROTOCOL_ID,
 )
 from backend.core.shared.interfaces.agent_runner import (
+    CANDIDATE_CHILD_ENV_PROFILE,
     E2E_CHILD_ENV_PROFILE,
     WORKFLOW_CHILD_ENV_PROFILE,
 )
@@ -36,6 +37,7 @@ from backend.infrastructure.agent_model_config_snapshot import observe_process_m
 from backend.infrastructure.agent_stream_usage import (
     StreamUsageCollector,
     _attach_stream_observations,
+    _observe_exception_output,
     parse_reported_model_from_plain_stdout,
     parse_usage_from_plain_stdout,
 )
@@ -47,6 +49,7 @@ from backend.infrastructure.attempt_process_registry import (
     terminate_attempts_with_prefix,
     unregister_live_attempt,
 )
+from backend.infrastructure.candidate_sandbox import CandidateSandbox
 from backend.infrastructure.child_env import (
     build_e2e_child_env,
     build_sanitized_child_env,
@@ -58,6 +61,9 @@ from backend.infrastructure.logging.logger import logger
 from backend.infrastructure.posix_shell import with_platform_posix_shell
 from backend.infrastructure.process_identity import process_start_time
 from backend.infrastructure.process_runner_streams import (
+    _DETACHED_SESSION_KWARGS,
+    _OWN_PROCESS_GROUP_KWARGS,
+    _PTY_AVAILABLE,
     ClaudeStreamRenderer as ClaudeStreamRenderer,
 )
 from backend.infrastructure.process_runner_streams import _run_pty_stream as _run_pty_stream
@@ -116,15 +122,6 @@ def _resolve_profiled_child_env(
     return build_e2e_child_env(env_allow_extra)
 
 
-try:
-    import pty
-except ImportError:  # pragma: no cover - pty is POSIX-only (absent on Windows).
-    pty = None  # type: ignore[assignment]
-
-# Plain-output agents (such as kimi) block-buffer stdout when it is a pipe, hiding
-# their progress until exit. A pseudo-terminal makes them line-buffer again.
-_PTY_AVAILABLE = pty is not None and hasattr(pty, "openpty")
-
 _MAX_BUFFER_SIZE = 4096
 _MAX_ERROR_DETAIL_LEN = 4096
 _COMMAND_HEARTBEAT_SECONDS = 60
@@ -132,12 +129,6 @@ _PROCESS_OUTPUT_JOIN_TIMEOUT_SECONDS = 5.0
 _CAPTURE_PIPE_POLL_MILLISECONDS = 100
 _CAPTURE_PIPE_CLEANUP_SECONDS = 0.25
 _CAN_POLL_CAPTURE_PIPES = hasattr(select, "poll") and hasattr(select, "PIPE_BUF")
-
-# 带超时的子进程都放进**自己的进程组**，超时时才能整组回收（见
-# :func:`_terminate_process_tree`）。用 ``process_group=0``（setpgid）而不是
-# ``start_new_session=True``（setsid）：只换进程组、保留控制终端，避免改变
-# kimi/codex 这类依赖 tty 行为的 agent 的运行环境。
-_OWN_PROCESS_GROUP_KWARGS: dict[str, Any] = {"process_group": 0} if hasattr(os, "setpgid") else {}
 
 
 def _terminate_watchdog_process(watchdog: _ProcessWatchdog, process: subprocess.Popen[Any]) -> None:
@@ -283,21 +274,6 @@ def _with_available_own_command(command: Sequence[str]) -> Sequence[str]:
     return command_parts
 
 
-def _observe_exception_output(
-    exc: BaseException,
-    usage_collector: StreamUsageCollector | None,
-) -> None:
-    """从 subprocess 超时/失败异常里尽力采集尚未返回的原始输出。"""
-    if usage_collector is None:
-        return
-    for attribute_name in ("output", "stdout", "stderr", "partial_stdout", "partial_stderr"):
-        output_value = getattr(exc, attribute_name, None)
-        if isinstance(output_value, bytes):
-            output_value = output_value.decode("utf-8", errors="replace")
-        if isinstance(output_value, str):
-            usage_collector.observe_text(output_value)
-
-
 class SubprocessRunner:
     """Run commands using the subprocess module.
 
@@ -306,6 +282,25 @@ class SubprocessRunner:
     """
 
     supports_browser_host = True
+
+    @staticmethod
+    def read_git_blob(worktree: Path, object_id: str) -> bytes:
+        """读取已核对大小的 Git 对象原始字节，禁用本机替换引用。
+
+        Args:
+            worktree: 对象所属工作树。
+            object_id: 经调用方核对的完整对象标识。
+
+        Returns:
+            未经文本解码的文件内容。
+        """
+        return subprocess.run(
+            ["git", "--no-replace-objects", "cat-file", "blob", object_id],
+            cwd=worktree,
+            check=True,
+            capture_output=True,
+            timeout=15,
+        ).stdout
 
     @observe_process_model_config
     def run(
@@ -379,8 +374,11 @@ class SubprocessRunner:
         """
         command = with_platform_posix_shell(_with_available_own_command(command))
         started_mono: float = time.monotonic()
-        if env_profile is not None:
-            child_env: dict[str, str] = _resolve_profiled_child_env(
+        if env_profile == CANDIDATE_CHILD_ENV_PROFILE:
+            sandbox = CandidateSandbox.for_process(cwd, env_overrides or {})
+            command, child_env = sandbox.launch(command, env_overrides or {})
+        elif env_profile is not None:
+            child_env = _resolve_profiled_child_env(
                 env_profile,
                 env_allow_extra,
                 _ProfiledEnvRequirements(capture_output, timeout, output_protocol),
@@ -389,7 +387,8 @@ class SubprocessRunner:
             # 默认档也净化：env 构造收敛在本方法一处，新增 denylist 变量
             # 无需改动任何调用点。
             child_env = build_sanitized_child_env()
-        child_env = merge_child_env_overrides(child_env, env_overrides)
+        if env_profile != CANDIDATE_CHILD_ENV_PROFILE:
+            child_env = merge_child_env_overrides(child_env, env_overrides)
         if attempt_key is None and memory_worker_child_environment_active():
             attempt_key = f"memory-worker:{uuid4().hex}"
         if cancel_check is not None and not (capture_output and timeout is not None):
@@ -437,12 +436,12 @@ class SubprocessRunner:
             stderr = completed.stderr
         elif input_text is not None:
             # stdin 投递也走 Popen：只有拿到真实句柄，停滞监督才有"当场可复核的
-            # 进程归属"可言。语义与原先的 ``subprocess.run`` 保持一致——捕获式输出、
-            # 只有 wall-clock 超时，不新增无输出超时（那会误杀长时间静默思考的 agent）。
+            # 进程归属"可言。仅在调用方显式提供静默期限时启用无输出超时。
             completed = _run_captured_process(
                 command,
                 cwd=cwd,
                 timeout=timeout,
+                inactivity_timeout=inactivity_timeout,
                 label=label,
                 env=child_env,
                 attempt_key=attempt_key,
@@ -450,6 +449,7 @@ class SubprocessRunner:
                 usage_collector=usage_collector,
                 cancel_check=cancel_check,
                 on_spawn=on_spawn,
+                detach_controlling_terminal=output_protocol is None,
             )
             stdout = completed.stdout
             stderr = completed.stderr
@@ -465,6 +465,7 @@ class SubprocessRunner:
                 usage_collector=usage_collector,
                 cancel_check=cancel_check,
                 on_spawn=on_spawn,
+                detach_controlling_terminal=output_protocol is None,
             )
             stdout = completed.stdout
             stderr = completed.stderr
@@ -474,12 +475,14 @@ class SubprocessRunner:
                     list(command),
                     cwd=cwd,
                     check=False,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
                     timeout=timeout,
                     env=child_env,
+                    **(_DETACHED_SESSION_KWARGS if output_protocol is None else {}),
                 )
             except BaseException as exc:
                 _observe_exception_output(exc, usage_collector)
@@ -508,6 +511,7 @@ class SubprocessRunner:
                 list(command),
                 cwd=cwd,
                 env=child_env,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -659,6 +663,7 @@ def _run_captured_process(
     usage_collector: StreamUsageCollector | None = None,
     cancel_check: Callable[[], bool] | None = None,
     on_spawn: Callable[[int], None] | None = None,
+    detach_controlling_terminal: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run a captured subprocess with heartbeat and optional inactivity logging.
 
@@ -679,18 +684,24 @@ def _run_captured_process(
         cancel_check: 人工接管取消探针，由 watchdog 秒级 tick 轮询；命中即
             终止进程组并在捕获返回后抛 InterruptedError（Issue #278）。
         on_spawn: 子进程创建后立刻以其 PID 回调一次，供调用方持久化写入进程身份。
+        detach_controlling_terminal: 为真时以新会话（``start_new_session=True``）
+            启动子进程，脱离控制终端以避免非交互命令直读 ``/dev/tty`` 时收到
+            ``SIGTTIN`` 暂停；为假时仅切换进程组以保留 agent 的 tty 环境。
     """
+    isolation_kwargs = (
+        _DETACHED_SESSION_KWARGS if detach_controlling_terminal else _OWN_PROCESS_GROUP_KWARGS
+    )
     process = subprocess.Popen(
         list(command),
         cwd=cwd,
-        stdin=subprocess.PIPE if input_text is not None else None,
+        stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
         env=env,
-        **_OWN_PROCESS_GROUP_KWARGS,
+        **isolation_kwargs,
     )
     if on_spawn is not None:
         try:
@@ -714,7 +725,7 @@ def _run_captured_process(
     watchdog.start()
     try:
         stdout, stderr = _communicate_with_activity_tracking(
-            process, watchdog, input_text=input_text
+            process, watchdog, input_text=input_text, usage_collector=usage_collector
         )
         if usage_collector is not None:
             usage_collector.observe_text(stdout)
@@ -744,6 +755,7 @@ def _communicate_with_activity_tracking(
     watchdog: _ProcessWatchdog,
     *,
     input_text: str | None = None,
+    usage_collector: StreamUsageCollector | None = None,
 ) -> tuple[str, str]:
     """并行处理输入和输出，在直接子进程退出后有界等待管道收尾。"""
     captured_stdout = bytearray()
@@ -774,6 +786,8 @@ def _communicate_with_activity_tracking(
                     break
                 captured_output.extend(output_chunk)
                 watchdog.note_output()
+                if usage_collector and output_pipe is process.stdout:
+                    usage_collector.observe_captured_chunk(captured_output, output_chunk)
 
     def _write_stdin(stdin_pipe: TextIOWrapper, stdin_text: str) -> None:
         try:

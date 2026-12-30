@@ -1,0 +1,30 @@
+name: Candidate sandbox
+on:
+  pull_request:
+    paths:
+      - "src/backend/**/candidate*.py"
+      - "src/backend/**/cross_repo_candidate*.py"
+      - "src/backend/**/agent_runner*.py"
+      - "src/backend/core/use_cases/run_agent_once.py"
+      - "src/backend/engines/agent_runner/**"
+      - "src/backend/infrastructure/process_runner*.py"
+      - "tests/test_candidate*.py"
+      - "tests/test_cross_repo_candidate.py"
+      - ".github/workflows/candidate-sandbox.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolation:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: astral-sh/setup-uv@v4
+      - run: uv sync --all-extras --all-groups --frozen --python 3.13
+      - run: uv run pytest --no-testmon -o addopts='' -q tests/test_candidate_sandbox.py tests/test_cross_repo_candidate.py tests/test_candidate_service_identity.py

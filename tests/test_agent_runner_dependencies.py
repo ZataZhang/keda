@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from backend.core.shared.models.agent_runner import (
+    DeliveryDependencyDeclaration,
     DependencyBlocker,
     DependencyDeclaration,
+    DependencyReference,
     DependencyVerdict,
-    DeliveryDependencyDeclaration,
     IssueSummary,
     LabelConfig,
+    UpstreamDelivery,
 )
 from backend.core.use_cases.agent_runner_dependencies import (
     _canonical_blockers_hash,
@@ -29,7 +32,6 @@ from backend.core.use_cases.agent_runner_dependencies import (
     parse_latest_dependency_wait_marker,
 )
 from backend.core.use_cases.create_issue_from_prd import _resolve_dependencies
-
 
 TWO_LEVEL_HARD_VIA_MAIN_PRD_TEXT = (
     "## 8. Delivery Dependencies\n"
@@ -88,6 +90,45 @@ class TestParseDeliveryDependencies:
         )
         assert result.gate_type == "hard"
         assert result.notes == "wait for upstream publish order matters"
+
+    def test_parses_mixed_local_and_repository_qualified_issue_references(self) -> None:
+        """结构化 PRD 字段保留本仓编号及每条跨仓 URL 的放行条件。"""
+        prd_text = """
+## Delivery Dependencies
+
+- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17 condition=accepted
+  - https://github.com/acme/beta/issues/18
+- Gate type: hard
+"""
+        declaration = parse_delivery_dependencies(prd_text)
+
+        assert declaration.depends_on_issues == (17,)
+        assert declaration.depends_on_prds == ()
+        assert declaration.references == (
+            DependencyReference("github.com", "acme", "alpha", 17, "accepted"),
+            DependencyReference("github.com", "acme", "beta", 18, "merged"),
+        )
+        assert declaration.has_unsupported_references is False
+
+    def test_conflicting_conditions_for_same_prd_reference_are_rejected(self) -> None:
+        """同一来源不能同时声明 merged 与 accepted。"""
+        prd_text = """
+## Delivery Dependencies
+- Depends on tasks/issues: https://github.com/acme/alpha/issues/17 condition=merged, https://github.com/acme/alpha/issues/17 condition=accepted
+"""
+        with pytest.raises(ValueError, match="Conflicting release conditions"):
+            parse_delivery_dependencies(prd_text)
+
+    def test_malformed_prd_issue_url_is_marked_unsupported(self) -> None:
+        """结构化依赖中的无效 GitHub Issue URL 不得变成 PRD 路径。"""
+        prd_text = """
+## Delivery Dependencies
+- Depends on tasks/issues:
+  - https://github.com/acme/alpha/issues/not-a-number
+"""
+        declaration = parse_delivery_dependencies(prd_text)
+        assert declaration.has_unsupported_references is True
+        assert declaration.depends_on_prds == ()
 
     def test_none_dependency_values_are_treated_as_empty(self) -> None:
         prd_text = """
@@ -437,6 +478,59 @@ class TestParseDependencyMarker:
         body = "<!-- kc:depends-on #1 -->\n<!-- kc:depends-on #2 -->"
         result = parse_dependency_marker(body)
         assert result == DependencyDeclaration(issue_numbers=(1, 2))
+
+    def test_cross_repository_reference_stays_blocked_without_remote_port(self) -> None:
+        body = "<!-- kc:depends-on https://github.com/acme/alpha/issues/17 condition=merged -->"
+        declaration = parse_dependency_marker(body)
+        assert declaration is not None
+        assert declaration.references == (
+            DependencyReference("github.com", "acme", "alpha", 17, "merged"),
+        )
+
+        github_client = FakeGitHubClientForDeps(
+            issues={
+                17: IssueSummary(
+                    number=17,
+                    title="same-number local issue",
+                    url="https://github.com/current/repo/issues/17",
+                    body="",
+                    state="closed",
+                    labels=(),
+                )
+            }
+        )
+        verdict = evaluate_dependencies(declaration, github_client, LabelConfig())
+        assert github_client.calls == []
+        assert verdict.satisfied is False
+        assert verdict.blockers == (
+            DependencyBlocker(
+                blocker_type="unsupported",
+                target="cross-repository dependency",
+                current_state="unsupported",
+            ),
+        )
+        waiting_comment = build_waiting_comment(verdict, 24, LabelConfig())
+        assert "https://github.com/acme/alpha/issues/17" not in waiting_comment
+        assert "cross-repository dependency" in waiting_comment.lower()
+
+    def test_accepted_reference_round_trips_with_repository_identity(self) -> None:
+        reference = DependencyReference("github.com", "acme", "alpha", 17, "accepted")
+        marker = format_dependency_marker(references=(reference,))
+        assert marker == (
+            "<!-- kc:depends-on https://github.com/acme/alpha/issues/17 condition=accepted -->"
+            "\n<!-- kc:depends-on delivery-v1 #0 -->"
+        )
+        assert parse_dependency_marker(marker.splitlines()[1]).has_unsupported_references
+        declaration = parse_dependency_marker(marker)
+        assert declaration is not None
+        assert declaration.references == (reference,)
+        assert declaration.issue_numbers == ()
+
+    def test_malformed_github_issue_url_is_retained_as_blocking(self) -> None:
+        body = "<!-- kc:depends-on https://github.com/acme/alpha/issues/not-a-number -->"
+        declaration = parse_dependency_marker(body)
+        assert declaration is not None
+        assert declaration.has_unsupported_references is True
 
 
 # ---------------------------------------------------------------------------
@@ -988,3 +1082,232 @@ class TestFailFastValidation:
 """
         with pytest.raises(ValueError, match="Unknown field"):
             parse_delivery_dependencies(prd_text)
+
+
+def test_valid_dependency_does_not_hide_malformed_tokens() -> None:
+    upstream = "https://github.com/acme/alpha/issues/17"
+    for suffix in (
+        "https://github.com/acme/beta/issues/bad",
+        "condition=accepted2",
+        "condition=",
+        "condition=released: v2.1.0",
+        "condition=deployed:stage:v2.1.0",
+        "condition=check:schema-ready:2",
+    ):
+        declaration = parse_dependency_marker(f"<!-- kc:depends-on {upstream} {suffix} -->")
+        assert declaration is not None
+        assert declaration.has_unsupported_references
+
+
+@pytest.mark.parametrize(
+    "suffix", ["oops", "/extra", " condition=", " condition=merged condition=accepted"]
+)
+def test_invalid_cross_repo_dependency_never_defaults_to_merged(suffix: str) -> None:
+    """错误编号与含糊条件不得降级为只要求合入。"""
+    declaration = parse_delivery_dependencies(
+        "## Delivery Dependencies\n"
+        f"- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17{suffix}\n"
+    )
+    assert declaration.has_unsupported_references
+    assert not declaration.references
+
+
+def test_backtick_issue_url_keeps_external_condition() -> None:
+    """混合列表中的行内代码链接保留其验收条件。"""
+    declaration = parse_delivery_dependencies(
+        "## Delivery Dependencies\n"
+        "- Depends on tasks/issues: #17, `https://github.com/acme/alpha/issues/17` condition=accepted\n"
+    )
+    assert declaration.references == (
+        DependencyReference("github.com", "acme", "alpha", 17, "accepted"),
+    )
+
+
+@pytest.mark.parametrize(
+    "marker_body",
+    [
+        "https://github.com/../alpha/issues/17",
+        "https://github.com/acme/./issues/17",
+        "https://github.com/acme/alpha/issues/1２",
+        "https://example.org/acme/alpha/issues/17",
+        "acme/alpha#17",
+        "`acme/alpha#17`",
+        "https://github.com/acme/alpha/issues/17#42",
+        "https://github.com/acme/alpha/issues/17 condition=merged condition=accepted",
+        "https://github.com/acme/alpha/issues/17 #42 condition=accepted",
+        "condition=accepted",
+    ],
+)
+def test_invalid_marker_cannot_release_queue(marker_body: str) -> None:
+    """不支持的地址或无法归属的条件不能消失，也不能把链接片段当成本仓编号。"""
+    declaration = parse_dependency_marker(f"<!-- kc:depends-on {marker_body} -->")
+    assert declaration is not None
+    assert declaration.has_unsupported_references
+    assert declaration.issue_numbers == ((42,) if " #42" in marker_body else ())
+    assert not evaluate_dependencies(
+        declaration, FakeGitHubClientForDeps(), LabelConfig()
+    ).satisfied
+
+
+@pytest.mark.parametrize(
+    "invalid_ref",
+    [
+        "https://github.com/../alpha/issues/17",
+        "https://github.com/acme/./issues/17",
+        "https://github.com/acme/alpha/issues/1２",
+        "https://example.org/acme/alpha/issues/17",
+        "acme/alpha#17",
+        "`acme/alpha#17`",
+        "https://github.com/acme/alpha/pull/17",
+        "condition=accepted",
+        "#18 condition=accepted",
+        "#18 https://github.com/acme/beta/issues/19",
+        "#17 #18",
+        "https://github.com/acme/alpha/issues/17 #18",
+        "https://github.com/acme/alpha/issues/17 condition=accepted #18",
+        "https://github.com/acme/alpha/issues/17 condition=merged acme/beta#19",
+        "https://github.com/acme/alpha/issues/17 https://github.com/acme/beta/issues/19",
+        "https://github.com/acme/alpha/issues/17 condition =accepted",
+        "https://github.com/acme/alpha/issues/17 condition:accepted",
+        "https://github.com/acme/alpha/issues/17 `condition = accepted`",
+        "https://github.com/acme/alpha/issues/17 condition accepted",
+        "https://github.com/acme/alpha/issues/17 `CONDITION`",
+        "https://github.com/acme/alpha/issues/17 condition=merged condition accepted",
+    ],
+)
+def test_mixed_prd_cannot_drop_invalid_dependency(invalid_ref: str) -> None:
+    """混写时禁止有效本仓引用掩盖非法来源或未绑定的条件。"""
+    declaration = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: #42, {invalid_ref}\n"
+    )
+    assert declaration.has_unsupported_references
+    assert 42 in declaration.depends_on_issues
+
+
+def test_prd_inline_acceptance_condition_is_preserved() -> None:
+    """单独标为行内代码的验收条件不得退化为默认合入条件。"""
+    declaration = parse_delivery_dependencies(
+        "## Delivery Dependencies\n"
+        "- Depends on tasks/issues: https://github.com/acme/alpha/issues/17 `condition=accepted`\n"
+    )
+    assert declaration.references[0].condition == "accepted"
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "condition =accepted",
+        "condition = accepted",
+        "CONDITION",
+        "`condition=accepted`",
+        "condition:accepted",
+    ],
+)
+def test_marker_rejects_detached_release_condition(condition: str) -> None:
+    """回读时不能把分离的验收条件降级为默认合入条件。"""
+    upstream = "https://github.com/acme/alpha/issues/17"
+    declaration = parse_dependency_marker(f"<!-- kc:depends-on {upstream} {condition} -->")
+    assert declaration is not None
+    assert declaration.has_unsupported_references
+
+
+@pytest.mark.parametrize("prefix", ["#", "https://github.com/acme/alpha/issues/"])
+def test_unconvertible_dependency_number_blocks_instead_of_aborting(prefix: str) -> None:
+    """超出整数转换限制的依赖不能打断其他任务的调度。"""
+    dependency = prefix + "9" * 5000
+    marker = parse_dependency_marker(f"<!-- kc:depends-on #42 {dependency} -->")
+    assert marker is not None and marker.has_unsupported_references
+    prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: #42, {dependency}\n"
+    )
+    assert prd.has_unsupported_references
+
+
+def test_released_tag_round_trips_and_requires_matching_published_commit() -> None:
+    """发布边从 PRD 经 marker 保留精确 tag，并核实 tag 最终提交。"""
+    upstream = "https://github.com/acme/alpha/issues/17"
+    prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: {upstream} released(tag=v2.1.0)\n"
+    )
+    assert not prd.has_unsupported_references
+    assert prd.references[0].readiness.tag == "v2.1.0"
+    marker = format_dependency_marker(references=prd.references)
+    parsed = parse_dependency_marker(marker)
+    assert parsed is not None and not parsed.has_unsupported_references
+    assert parsed.references == prd.references
+
+    uppercase_prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: {upstream} released(tag=V2.1.0)\n"
+    )
+    assert uppercase_prd.references[0].readiness.tag == "V2.1.0"
+    uppercase_marker = parse_dependency_marker(
+        format_dependency_marker(references=uppercase_prd.references)
+    )
+    assert uppercase_marker is not None
+    assert uppercase_marker.references == uppercase_prd.references
+
+    reference = prd.references[0]
+    delivery = UpstreamDelivery(
+        reference=reference,
+        target_branch="main",
+        merged_into="main",
+        merge_sha="a" * 40,
+        dependencies=(),
+        released_tag="v2.1.0",
+        released_sha="b" * 40,
+    )
+    assert not delivery.satisfies(reference)
+    assert replace(delivery, released_sha="a" * 40).satisfies(reference)
+
+    for release_tag, release_sha in ((None, None), ("v2.1.0", None), ("v2.1.0", "b" * 40)):
+        incomplete = replace(delivery, released_tag=release_tag, released_sha=release_sha)
+        assert not incomplete.satisfies(reference)
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        "released(tag=)",
+        "deployed(environment=stage,version=)",
+        "`custom(name=schema-ready,expected=2)`",
+        "unknown(name=check)",
+    ],
+)
+def test_probe_cannot_silently_weaken_dependency(probe: str) -> None:
+    """未支持的附加检查不得在声明和调度时降级为仅检查合入。"""
+    edge = f"https://github.com/acme/alpha/issues/17 condition=merged {probe}"
+    prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: {edge}\n"
+    )
+    marker = parse_dependency_marker(f"<!-- kc:depends-on {edge} -->")
+    assert prd.has_unsupported_references
+    assert marker is not None and marker.has_unsupported_references
+
+
+def test_merged_with_release_survives_mixed_marker():
+    """合入不能替代指定的发布版本。"""
+    edge = "https://github.com/acme/alpha/issues/17 condition=merged released(tag=v2.1.0)"
+    prd = parse_delivery_dependencies(
+        f"## Delivery Dependencies\n- Depends on tasks/issues: {edge}\n"
+    )
+    assert not prd.has_unsupported_references and prd.references
+    parsed = parse_dependency_marker(
+        format_dependency_marker(issue_numbers=(2,), references=prd.references)
+    )
+    assert parsed and parsed.references == prd.references and parsed.issue_numbers == (2,)
+    assert not parsed.has_unsupported_references
+    upstream = UpstreamDelivery(
+        reference=prd.references[0],
+        target_branch="main",
+        merged_into="main",
+        merge_sha="a" * 40,
+        dependencies=(),
+        released_tag="wrong",
+        released_sha="a" * 40,
+    )
+    from types import SimpleNamespace
+
+    client = SimpleNamespace(read_authorized_delivery=lambda ref: upstream)
+    assert not evaluate_dependencies(
+        replace(parsed, issue_numbers=()), client, LabelConfig()
+    ).satisfied

@@ -28,22 +28,24 @@ concurrency:
 jobs:
   install-check:
     needs: build-wheel
-    if: needs.build-wheel.outputs.linux_only != 'true'
+    if: needs.build-wheel.outputs.coverage != 'linux'
     name: install.sh plan + editable install on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.build-wheel.outputs.unix_os) }}
     env:
       KEDA_REPO: ${{ github.repository }}
     steps:
-      - name: Checkout repository
+      - &checkout
+        name: Checkout repository
         uses: actions/checkout@v4
 
       # install.sh 的版本分支只有 ">= 3.11 / < 3.11" 一条线，3.11 与 3.12 走同一
       # 代码路径，第二个版本档零信息量，故固定 3.12；< 3.11 分支由 stock-python 档覆盖。
-      - name: Set up Python
+      - &python312
+        name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -53,10 +55,12 @@ jobs:
         with:
           version: "latest"
 
-      - name: Run install.sh --check (local)
+      - &check-plan
+        name: Run install.sh --check (local)
         run: bash install.sh --check
 
-      - name: Install kedacode from local checkout (editable + reinstall)
+      - &editable
+        name: Install kedacode from local checkout (editable + reinstall)
         run: |
           uv tool install --reinstall --editable .
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -65,7 +69,8 @@ jobs:
           kc --version
           kedacode --version
 
-      - name: Exercise kc init in a throwaway git repo
+      - &init-repo
+        name: Exercise kc init in a throwaway git repo
         run: |
           tmp_repo="$(mktemp -d)"
           git -C "$tmp_repo" init -q
@@ -94,7 +99,9 @@ jobs:
 
   build-wheel:
     outputs:
-      linux_only: ${{ steps.scope.outputs.linux_only }}
+      coverage: ${{ steps.scope.outputs.coverage }}
+      unix_os: ${{ steps.scope.outputs.unix_os }}
+      wheel_os: ${{ steps.scope.outputs.wheel_os }}
     name: Build wheel with bundled console assets
     # job 级 permissions 会整体覆盖顶层的 `contents: read`，所以这里必须
     # 把 contents 一并写出。actions: write 是删 artifact 的 API 所需权限，
@@ -116,15 +123,46 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # PR 比较合并结果与目标分支，push 比较整个推送。缺基线或遇到未知路径时保留全矩阵。
+          # PR 比较合并结果与目标提交，main 比较整次推送。基线缺失或读取失败时保留完整矩阵。
+          coverage=full
           if [[ "$GITHUB_EVENT_NAME" == pull_request || ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ) ]] &&
              [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
-             git diff --quiet --no-renames "$BASE_SHA" HEAD -- . \
-               ':(exclude)docs/' ':(exclude)tasks/' ':(exclude)tests/' \
-               ':(exclude)frontend-public/app/' ':(exclude)frontend-public/components/' \
-               ':(exclude)frontend-public/lib/' ':(exclude)mkdocs.yml' ':(exclude)README.md'; then
-            echo "linux_only=true" >> "$GITHUB_OUTPUT"
+             git diff --no-renames --name-only -z "$BASE_SHA" HEAD -- > "$RUNNER_TEMP/install-paths"; then
+            coverage=linux
+            while IFS= read -r -d '' changed_path; do
+              case "$changed_path" in
+                docs/*|tasks/*|tests/*|frontend-public/app/*|frontend-public/components/*|frontend-public/lib/*|mkdocs.yml|README.md)
+                  continue ;;
+                install.sh|pyproject.toml|uv.lock|MANIFEST.in|.python-version|packaging/*|scripts/build/*|\
+                .github/workflows/install-smoke.yml|.github/workflows/release.yml|.github/actions/wait-for-pypi/*|\
+                package.json|pnpm-lock.yaml|pnpm-workspace.yaml|frontend-public/package.json|frontend-public/next.config.*|\
+                src/backend/__main__.py|src/backend/__init__.py|src/backend/api/cli.py|src/backend/api/cli_typer.py|\
+                src/backend/api/cli_entry.py|src/backend/api/cli*init.py|src/backend/api/app.py|\
+                src/backend/api/cli*console.py|src/backend/api/static/*|src/backend/core/use_cases/agent_runner_init_assets.py|\
+                src/backend/engines/agent_runner/templates/*|src/backend/engines/desktop_companion/installer.py)
+                  coverage=combined
+                  break ;;
+                src/*|frontend-*/*|scripts/*|desktop/*|alembic/*|hooks/*|assets/*|.github/*|*.md|justfile|justfile.shared|*.toml|*.ini|.*)
+                  coverage=standard ;;
+                # 未识别的新目录可能引入新的打包入口，保守地加跑一次 Mac。
+                *) coverage=combined; break ;;
+              esac
+            done < "$RUNNER_TEMP/install-paths"
           fi
+
+          unix_os='["ubuntu-latest"]'
+          wheel_os='["ubuntu-latest","windows-latest"]'
+          if [[ "$coverage" == full ]]; then
+            unix_os='["ubuntu-latest","macos-latest"]'
+            wheel_os='["ubuntu-latest","macos-latest","windows-latest"]'
+          elif [[ "$coverage" == linux ]]; then
+            wheel_os='["ubuntu-latest"]'
+          fi
+          {
+            echo "coverage=$coverage"
+            echo "unix_os=$unix_os"
+            echo "wheel_os=$wheel_os"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -199,9 +237,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.build-wheel.outputs.linux_only == 'true' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: ${{ fromJSON(needs.build-wheel.outputs.wheel_os) }}
     steps:
-      - name: Download built wheel
+      - &download-wheel
+        name: Download built wheel
         uses: actions/download-artifact@v4
         with:
           name: kedacode-wheel
@@ -212,7 +251,8 @@ jobs:
         with:
           version: "latest"
 
-      - name: Install from built wheel (real install, not --check)
+      - &install-wheel
+        name: Install from built wheel (real install, not --check)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -232,7 +272,8 @@ jobs:
           kc --version
           kedacode --version
 
-      - name: Probe kc console (bash)
+      - &probe-wheel
+        name: Probe kc console (bash)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -409,12 +450,12 @@ jobs:
   # Python"这个前提掩盖了。本档刻意装一个低于 3.11 的解释器来复现真实场景。
   stock-python:
     needs: build-wheel
-    if: needs.build-wheel.outputs.linux_only != 'true'
+    if: needs.build-wheel.outputs.coverage != 'linux'
     name: install.sh with a too-old ambient python3 on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.build-wheel.outputs.unix_os) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -422,12 +463,14 @@ jobs:
 
       # 用 3.10 而非 macOS 真实的 3.9.6：走的是同一条 `< 3.11` 分支，而 3.10 在
       # setup-python 的各平台上都稳定可得。
-      - name: Set up a deliberately old Python
+      - &python310
+        name: Set up a deliberately old Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
 
-      - name: Confirm the ambient python3 is below the minimum
+      - &check-python310
+        name: Confirm the ambient python3 is below the minimum
         run: |
           python3 -V
           if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
@@ -435,7 +478,8 @@ jobs:
             exit 1
           fi
 
-      - name: install.sh --check must succeed and fall back to uv
+      - &uv-fallback
+        name: install.sh --check must succeed and fall back to uv
         run: |
           plan="$(bash install.sh --check --source pypi 2>&1)"
           echo "$plan"
@@ -444,7 +488,8 @@ jobs:
             exit 1
           fi
 
-      - name: install.sh --method pip must fail loudly, not silently
+      - &reject-pip
+        name: install.sh --method pip must fail loudly, not silently
         run: |
           if bash install.sh --check --source pypi --method pip >/dev/null 2>&1; then
             echo "::error::--method pip 直接使用 ambient 解释器，python 过旧时必须报错退出。"
@@ -469,7 +514,8 @@ jobs:
           bash install.sh --source pypi --method uv --version "${{ github.event.release.tag_name }}"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Set up uv for the current checkout install
+      - &setup-uv
+        name: Set up uv for the current checkout install
         if: github.event_name != 'release'
         uses: astral-sh/setup-uv@v4
         with:
@@ -477,14 +523,16 @@ jobs:
 
       # PR / push 验证当前代码的真实安装与 managed Python，installer 的低版本
       # 选择/拒绝逻辑由前面的 --check 覆盖；完整 PyPI installer 路径留给 release。
-      - name: Real install from current checkout with uv-managed Python
+      - &managed-install
+        name: Real install from current checkout with uv-managed Python
         if: github.event_name != 'release'
         run: |
           uv tool install --reinstall --editable . --python 3.12 --managed-python
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           python3 -c 'import sys; assert sys.version_info < (3, 11), sys.version'
 
-      - name: Probe the installed console
+      - &probe-api
+        name: Probe the installed console
         run: |
           kc --version
           # editable 安装只有源码检出，`static/console/` 是 gitignore 的构建产物，
@@ -508,3 +556,32 @@ jobs:
           done
           echo "::error::console 未在 60 秒内就绪。"
           exit 1
+
+  # 常规改动最多申请一台 Mac。先验证旧解释器，再切换至 3.12，最后在源码目录外探活 wheel。
+  macos-install:
+    needs: build-wheel
+    if: needs.build-wheel.outputs.coverage == 'combined'
+    name: macOS install checks (old Python, editable, wheel)
+    runs-on: macos-latest
+    env:
+      KEDA_REPO: ${{ github.repository }}
+    steps:
+      - *checkout
+      - *python310
+      - *check-python310
+      - *uv-fallback
+      - *reject-pip
+      - *setup-uv
+      - *managed-install
+      - *probe-api
+      - name: Remove managed install before testing editable install
+        run: uv tool uninstall kedacode
+      - *python312
+      - *check-plan
+      - *editable
+      - *init-repo
+      - name: Remove editable install before testing the wheel
+        run: uv tool uninstall kedacode
+      - *download-wheel
+      - *install-wheel
+      - *probe-wheel

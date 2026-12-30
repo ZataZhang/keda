@@ -23,6 +23,7 @@ import threading
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
+    IGitHubClient,
     IProcessRunner,
 )
 from backend.core.shared.models.agent_runner import (
@@ -36,10 +37,19 @@ from backend.core.use_cases.agent_runner_validation import (
 from backend.core.use_cases.agent_runner_worktree_branch import (
     _ensure_worktree_branch,
     _reconcile_worktree_with_remote_branch,
+    _sync_dependency_base,
 )
 from backend.core.use_cases.issue_prd_publication import (
     ensure_published_materials,
     published_issue_prd_branch,
+)
+from backend.core.use_cases.issue_prd_resume import PublicationReuse
+from backend.core.use_cases.issue_workspace import (
+    bind_issue_workspace,
+    issue_branch_candidates,
+    related_issue,
+    resolve_issue_branch,
+    validate_issue_workspace,
 )
 from backend.core.use_cases.worktree_database import (
     WorktreeDatabaseProvisionRequest,
@@ -54,13 +64,6 @@ from backend.core.use_cases.worktree_frontend import (
     exclude_frontend_node_modules_from_git,
 )
 from backend.core.use_cases.worktree_path_output import parse_worktree_path_stdout
-from backend.core.use_cases.issue_workspace import (
-    bind_issue_workspace,
-    resolve_issue_branch,
-    related_issue,
-    issue_branch_candidates,
-    validate_issue_workspace,
-)
 
 _logger = logging.getLogger(__name__)
 
@@ -175,7 +178,12 @@ def _resolve_fork_base(
             "but the task branch could not be fetched."
         )
 
-    if declaration is not None and declaration.sequence == "stack" and declaration.issue_numbers:
+    if (
+        declaration is not None
+        and declaration.sequence == "stack"
+        and declaration.issue_numbers
+        and not declaration.references
+    ):
         upstream_issue = related_issue(issue, declaration.issue_numbers[0])
         upstream_branch = resolve_issue_branch(repo_path, upstream_issue)
         for candidate_branch in dict.fromkeys(
@@ -228,6 +236,8 @@ def create_or_reuse_worktree(
     issue: IssueSummary,
     config: AppConfig,
     process_runner: IProcessRunner,
+    *,
+    github_client: IGitHubClient | None = None,
 ) -> Path:
     """创建或续用完整远端身份对应的工作树。
 
@@ -240,6 +250,7 @@ def create_or_reuse_worktree(
         issue: 当前任务及其完整 URL。
         config: 工作树、Git 与依赖准备配置。
         process_runner: 命令执行端口。
+        github_client: 可选已注入的 GitHub 读取端口（跨仓候选授权核对使用）。
 
     Returns:
         已确认归属、准备好运行环境的工作树绝对路径。
@@ -315,9 +326,22 @@ def create_or_reuse_worktree(
             ", ".join(str(env_path) for env_path in copied_env_paths),
         )
     _reconcile_worktree_with_remote_branch(worktree_path, config, process_runner)
+    base_branch = config.worktree.base_branch or config.git.base_branch
+    reuse = PublicationReuse(f"refs/remotes/{config.git.remote}/{base_branch}")
     ensure_published_materials(
-        issue, worktree_path, process_runner, reused=reuse_result is not None
+        issue, worktree_path, process_runner, reuse=reuse if reuse_result is not None else None
     )
+    dependency = parse_dependency_marker(issue.body)
+    if (
+        dependency
+        and dependency.sequence == "via-main"
+        and dependency.issue_numbers
+        and published_issue_prd_branch(
+            issue_number=issue.number, issue_body=issue.body, issue_url=issue.url
+        )
+    ):
+        _sync_dependency_base(worktree_path, config, process_runner, expected_branch)
+        ensure_published_materials(issue, worktree_path, process_runner, reuse=reuse)
     bind_issue_workspace(repo_path, issue, worktree_path, branch=expected_branch)
     if config.worktree.provision_database:
         provision_worktree_database(
@@ -334,29 +358,52 @@ def create_or_reuse_worktree(
     # 准备只做「安全可行」的动作（复用已有依赖、按锁文件装），装不动只写诊断：
     # 环境缺口绝不终止 Issue，Agent 仍会启动并拿到结构化上下文自行决定下一步。
     # 已有 worktree 重跑时同样只补缺空，永不覆盖已存在的 node_modules。
-    dependency_report = ensure_frontend_node_modules(repo_path, worktree_path, process_runner)
-    dependency_report = exclude_frontend_node_modules_from_git(
-        worktree_path,
-        dependency_report,
-        process_runner,
-    )
-    # 只有真的有前端项目时才落盘：无前端仓库不需要交给 Agent 的上下文，也不该在
-    # worktree 里凭空造出 .agent-runner/ 目录。
-    if dependency_report.records:
-        write_dependency_preparation_report(worktree_path, dependency_report)
-    unprepared_records = [
-        project_record
-        for project_record in dependency_report.records
-        if not project_record.has_usable_dependencies
-    ]
-    if unprepared_records:
-        _logger.warning(
-            "Frontend dependencies are not ready for %d project(s) in worktree %s; "
-            "diagnostics go to the agent instead of failing the Issue: %s",
-            len(unprepared_records),
-            worktree_path,
-            ", ".join(f"{record.project_path} ({record.reason})" for record in unprepared_records),
+    from backend.core.use_cases.cross_repo_candidate_policy import is_cross_repo_stack
+
+    if is_cross_repo_stack(dependency):
+        # 跨仓 Stack 必须使用任务独占的候选/正式环境，绝不链接主检出 node_modules
+        # 或在候选准备失败时回落共享依赖。准备失败会抛出 CandidateStackPausedError。
+        from backend.core.use_cases.cross_repo_candidate_runtime import (
+            CandidateRuntimeContext,
+            prepare_cross_repo_stack_environment,
         )
+
+        prepare_cross_repo_stack_environment(
+            CandidateRuntimeContext(
+                repo_path=repo_path.resolve(),
+                worktree_path=worktree_path,
+                issue=issue,
+                config=config,
+                process_runner=process_runner,
+                github_client=github_client,
+            )
+        )
+    else:
+        dependency_report = ensure_frontend_node_modules(repo_path, worktree_path, process_runner)
+        dependency_report = exclude_frontend_node_modules_from_git(
+            worktree_path,
+            dependency_report,
+            process_runner,
+        )
+        # 只有真的有前端项目时才落盘：无前端仓库不需要交给 Agent 的上下文，也不该在
+        # worktree 里凭空造出 .agent-runner/ 目录。
+        if dependency_report.records:
+            write_dependency_preparation_report(worktree_path, dependency_report)
+        unprepared_records = [
+            project_record
+            for project_record in dependency_report.records
+            if not project_record.has_usable_dependencies
+        ]
+        if unprepared_records:
+            _logger.warning(
+                "Frontend dependencies are not ready for %d project(s) in worktree %s; "
+                "diagnostics go to the agent instead of failing the Issue: %s",
+                len(unprepared_records),
+                worktree_path,
+                ", ".join(
+                    f"{record.project_path} ({record.reason})" for record in unprepared_records
+                ),
+            )
     return worktree_path
 
 

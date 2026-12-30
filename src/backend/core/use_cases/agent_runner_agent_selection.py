@@ -107,7 +107,7 @@ def resolve_agent_fallback_candidate_specs(
 def resolve_repair_agent(
     raw_setting: str,
     *,
-    issue: IssueSummary,
+    issue: IssueSummary | None,
     config: AppConfig,
     reviewing_agent: str,
     executor_agent: str | None = None,
@@ -139,6 +139,8 @@ def resolve_repair_agent(
     if normalized_setting == REPAIR_AGENT_EXECUTOR:
         if executor_agent is not None:
             return executor_agent
+        if issue is None:
+            raise ValueError("无法确定原执行者")
         fallback_agent = choose_agent(issue, config, "auto")
         _logger.info(
             "repair_agent='executor' for Issue #%d: the executor of this run is "

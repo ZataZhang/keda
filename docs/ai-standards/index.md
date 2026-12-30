@@ -50,6 +50,7 @@
 - [Naming](naming.md)
 - [Comments And Docstrings](comments-docstrings.md)
 - [Documentation](documentation.md)
+- [KedaCode 实验记录与复测](../experiments/index.md)
 - [Frontend Design](frontend-design.md)
 - [Testing](testing.md)
 - [Tooling](tooling.md)

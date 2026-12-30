@@ -835,6 +835,7 @@ def build_app_config_from_settings(
             artifact_health_enabled=validation_settings.artifact_health_enabled,
             frontend_visual_evidence_required=validation_settings.frontend_visual_evidence_required,
             frontend_paths=tuple(validation_settings.frontend_paths),
+            visual_review_mode=validation_settings.visual_review_mode,
         ),
         prompts=PromptConfig(
             default_phase=prompt_settings.default_phase,
@@ -847,6 +848,7 @@ def build_app_config_from_settings(
             repair_agent=pre_pr.repair_agent,
             max_attempts=pre_pr.max_attempts,
             timeout_seconds=pre_pr.timeout_seconds,
+            inactivity_timeout_seconds=pre_pr.inactivity_timeout_seconds,
             commit_request_reminder_attempts=pre_pr.commit_request_reminder_attempts,
             review_prompt_template=tuple(pre_pr.review_prompt_template),
         ),
@@ -855,6 +857,7 @@ def build_app_config_from_settings(
             supervisor_agent=post_supervisor.supervisor_agent,
             repair_agent=post_supervisor.repair_agent,
             max_repair_attempts=post_supervisor.max_repair_attempts,
+            max_rebase_rounds=post_supervisor.max_rebase_rounds,
             max_agent_crash_retries=post_supervisor.max_agent_crash_retries,
             crash_retry_initial_backoff_seconds=(
                 post_supervisor.crash_retry_initial_backoff_seconds
@@ -880,6 +883,7 @@ def build_app_config_from_settings(
         agent_session=agent_session,
         stall_supervisor=stall_supervisor,
         daemon=DaemonConfig(
+            recovery_mode=agent_runner_settings.daemon.recovery_mode,
             hosted_maintenance_enabled=(agent_runner_settings.daemon.hosted_maintenance_enabled),
             disk_low_watermark_bytes=(agent_runner_settings.daemon.disk_low_watermark_bytes),
             disk_resume_watermark_bytes=(agent_runner_settings.daemon.disk_resume_watermark_bytes),

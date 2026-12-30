@@ -116,6 +116,20 @@ __all__ = [
 _logger = logging.getLogger(__name__)
 
 
+def skip_publication_for_closed_no_change(
+    issue: IssueSummary,
+    commit_result: AgentCommitResult,
+) -> bool:
+    """当执行循环确认 Issue 无变更收敛时跳过 PR 发布。"""
+    if not commit_result.issue_closed_without_changes:
+        return False
+    _logger.info(
+        "Issue #%d was closed during execution without changes; skipping publication.",
+        issue.number,
+    )
+    return True
+
+
 def _review_handoff_label_updates(
     issue: IssueSummary,
     config: AppConfig,
@@ -190,6 +204,50 @@ class PreVerifierDraftPublicationRequest:
 
 
 @dataclass(frozen=True)
+class _VerifiedDelivery:
+    """由交付图产生的已核验提交与本轮发布授权。"""
+
+    selected_agent: str
+    commit_result: AgentCommitResult
+    direct_pr_label: str | None
+    repo_id: str | None
+
+
+def _publish_delivery(
+    draft: PreVerifierDraftPublicationRequest, verified: _VerifiedDelivery, *, recovered: bool
+) -> str:
+    """核对最终依赖来源并发布已验证的本轮交付。"""
+    from backend.core.use_cases.upstream_delivery import recheck_publication
+
+    recheck_publication(
+        draft.issue,
+        draft.github_client,
+        draft.config.labels,
+        worktree_path=draft.worktree_path,
+        process_runner=draft.process_runner,
+        config=draft.config,
+    )
+    finish = (
+        _finish_existing_commit_publication if recovered else _finish_implementation_publication
+    )
+    finish(
+        issue=draft.issue,
+        worktree_path=draft.worktree_path,
+        config=draft.config,
+        selected_agent=verified.selected_agent,
+        github_client=draft.github_client,
+        process_runner=draft.process_runner,
+        expected_branch=draft.expected_branch,
+        commit_result=verified.commit_result,
+        content_generator=draft.content_generator,
+        publish_stage=draft.publish_stage,
+        direct_pr_label=verified.direct_pr_label,
+        repo_id=verified.repo_id,
+    )
+    return "passed"
+
+
+@dataclass(frozen=True)
 class ExistingCommitPublicationRequest:
     """从本地提交复用上下文恢复已有提交所需的附加信息。"""
 
@@ -204,6 +262,16 @@ class ExistingCommitPublicationRequest:
 
 def _push_changes_with_recovery_context(request: _PushChangesRequest) -> str:
     """推送分支并在更新已有 PR 前清除过期的 verifier 通过标签。"""
+    from backend.core.use_cases.upstream_delivery import recheck_publication
+
+    recheck_publication(
+        request.issue,
+        request.github_client,
+        request.config.labels,
+        worktree_path=request.worktree_path,
+        process_runner=request.process_runner,
+        config=request.config,
+    )
     try:
         existing_pr_context = request.github_client.get_pull_request_context(
             request.expected_branch, require_success=True
@@ -480,7 +548,7 @@ def _verify_reviewed_head(request: _PublicationReviewRequest) -> ValidationVerdi
             max_recovery_attempts=1,
             expected_head=head_sha,
             failure_summary_override=format_validation_evidence_failure(
-                f"Failed phase: final RV after pre-PR review\nHEAD: {head_sha}\n{failure}",
+                f"Failed phase: final RV after pre-PR review\nHEAD: {head_sha}\n{failure.prompt_detail or failure}",
                 resolve_issue_evidence_relpath(verification.config, verification.issue),
             ),
         )
@@ -737,29 +805,33 @@ def _finish_implementation_publication(
             此时不写任何标签。
         repo_id: 稳定的仓库 registry id，用于读取对应的短期执行记忆。
     """
+    from backend.core.use_cases.publication_continuation import active_publication_receipt
+
+    resumed = active_publication_receipt.get() is not None
     verification_results = commit_result.verification_results
     after_sha = get_head_sha(worktree_path, process_runner)
-    record_active_loop_memory_fact(
-        {
-            "head_sha": after_sha,
-            "verification_status": (
-                "passed"
-                if verification_results
-                and all(result.return_code == 0 for result in verification_results)
-                else "incomplete_or_failed"
-            ),
-        }
-    )
-    _persist_verified_stage_before_publication(
-        issue=issue,
-        worktree_path=worktree_path,
-        config=config,
-        process_runner=process_runner,
-        commit_result=commit_result,
-        publish_stage=publish_stage,
-        repo_id=repo_id,
-        github_client=github_client,
-    )
+    if not resumed:
+        record_active_loop_memory_fact(
+            {
+                "head_sha": after_sha,
+                "verification_status": (
+                    "passed"
+                    if verification_results
+                    and all(result.return_code == 0 for result in verification_results)
+                    else "incomplete_or_failed"
+                ),
+            }
+        )
+        _persist_verified_stage_before_publication(
+            issue=issue,
+            worktree_path=worktree_path,
+            config=config,
+            process_runner=process_runner,
+            commit_result=commit_result,
+            publish_stage=publish_stage,
+            repo_id=repo_id,
+            github_client=github_client,
+        )
 
     from backend.core.use_cases.publication_workflow_nodes import (
         PublicationNodeCallbacks,
@@ -785,8 +857,8 @@ def _finish_implementation_publication(
             publish_stage=publish_stage,
             direct_pr_label=direct_pr_label,
             repo_id=repo_id,
-            recovered=recovered,
-            verified_sha=None if recovered else after_sha,
+            recovered=recovered or resumed,
+            verified_sha=None if recovered or resumed else after_sha,
             callbacks=PublicationNodeCallbacks(
                 push_changes=_push_changes_with_recovery_context,
                 make_push_callback=_make_push_callback,

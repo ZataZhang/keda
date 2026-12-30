@@ -374,8 +374,8 @@ def test_ready_issue_skips_publication_for_closed_no_change_result(
     monkeypatch.setattr(execution_loop, "run_commit_with_diagnosis", _closed_no_change_result)
     monkeypatch.setattr(
         handlers,
-        "_finish_implementation_publication",
-        lambda **_kwargs: pytest.fail("closed no-change Issues must not create a PR"),
+        "_publish_delivery",
+        lambda *_args, **_kwargs: pytest.fail("closed no-change Issues must not create a PR"),
     )
 
     handlers.run_delivery_graph(
@@ -536,3 +536,35 @@ def test_progress_rejects_invalid_output(text):
     assert read_progress_report(replace(result, stdout=text)) is None
     assert read_progress_report(replace(result, stdout=result.stdout + "not final")) is None
     assert read_progress_report(replace(result, return_code=1)) is None
+
+
+@pytest.mark.parametrize("limit", [None, 1, 3])
+def test_check_uses_frozen_no_progress_budget(monkeypatch, tmp_path, limit):
+    from backend.core.use_cases import (
+        agent_runner_attempt_recording as recording,
+        agent_runner_factory,
+    )
+
+    graph = agent_runner_factory.load_delivery_steps("commit").model_copy(deep=True)
+    for node in graph.nodes:
+        if node.id in {"check", "commit"} and limit is None:
+            node.parameters.pop("stalled_after")
+        if node.id == "check":
+            if limit is None:
+                node.parameters.pop("no_progress_after")
+            else:
+                node.parameters["no_progress_after"] = limit
+    monkeypatch.setattr(agent_runner_factory, "load_delivery_steps", lambda name: graph)
+    monkeypatch.setattr(recording, "_progress_fingerprint", lambda context: "same")
+    _patch_clean_run(monkeypatch, [])
+    _patch_downstream_gates(monkeypatch)
+    monkeypatch.setattr(
+        execution_loop, "run_agent_with_prompt_resilient", lambda *args, **kwargs: None
+    )
+    request = _request(
+        issue=make_ready_issue(), github_client=FakeGitHubClient(), worktree_path=tmp_path
+    )
+    config = replace(request.config, runner=replace(request.config.runner, max_recovery_attempts=4))
+    with pytest.raises(MaxRetriesExceededError) as caught:
+        execution_loop.run_commit_workflow(replace(request, config=config))
+    assert len(caught.value.attempt_results) == (limit or 2)

@@ -128,10 +128,11 @@ def add_setup_commands(subparsers: argparse._SubParsersAction) -> None:
         default=[],
         help="Upstream Issue number this Issue depends on (repeatable).",
     )
+    issue_create_parser.add_argument("--depends-on-delivery", action="append", default=[])
     issue_create_parser.add_argument(
         "--sequence",
         choices=("via-main", "stack"),
-        help="Dependency strategy (default: stack for one upstream, via-main for multiple).",
+        help="Dependency strategy (local stack for one local upstream; cross-repo URL defaults to via-main, or explicit stack with one authorized stack-enabled source).",
     )
     add_model_preset_options(issue_create_parser)
     add_machine_output_options(issue_create_parser)
@@ -146,11 +147,13 @@ def add_setup_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     dependency_set.set_defaults(command="issue dependencies set")
     dependency_set.add_argument("issue_number", type=int)
-    dependency_set.add_argument("--depends-on", type=int, action="append", required=True)
+    dependency_set.add_argument("--depends-on", type=int, action="append", default=[])
+    dependency_set.add_argument("--clear-deliveries", action="store_true")
+    dependency_set.add_argument("--depends-on-delivery", action="append", default=[])
     dependency_set.add_argument(
         "--sequence",
         choices=("via-main", "stack"),
-        help="Dependency strategy (default: stack for one upstream, via-main for multiple).",
+        help="Dependency strategy (local stack for one local upstream; cross-repo URL defaults to via-main, or explicit stack with one authorized stack-enabled source).",
     )
     add_machine_output_options(dependency_set)
     add_common_options(dependency_set)

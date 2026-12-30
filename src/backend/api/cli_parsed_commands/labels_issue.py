@@ -248,6 +248,7 @@ def _run_issue_create_from_prompt(
                 issue_agent=ctx.parsed.agent,
                 labels_config=context.config.labels,
                 depends_on=tuple(getattr(ctx.parsed, "depends_on", []) or []),
+                depends_on_delivery=tuple(getattr(ctx.parsed, "depends_on_delivery", None) or ()),
                 dependency_sequence=getattr(ctx.parsed, "sequence", None),
                 require_validation=require_validation,
                 generated_content_config=context.config.generated_content,
@@ -505,6 +506,9 @@ def run_issue_create_command(ctx: ParsedCommandContext) -> int:
                     git_base_branch=context.config.git.base_branch,
                     generated_content_config=gc_config,
                     depends_on=tuple(getattr(ctx.parsed, "depends_on", []) or []),
+                    depends_on_delivery=tuple(
+                        getattr(ctx.parsed, "depends_on_delivery", None) or ()
+                    ),
                     dependency_sequence=getattr(ctx.parsed, "sequence", None),
                     parse_evidence_format_with_agent=context.config.validation.parse_evidence_format_with_agent,
                     validation_language=context.config.validation.language,

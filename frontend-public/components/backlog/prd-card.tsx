@@ -1,8 +1,9 @@
-import { Badge, type BadgeVariant } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
-import type { BacklogPrd } from "@/lib/api/types";
+import { DeliveryEdge, deliveryTitle } from "./delivery-edge"
+import { Badge, type BadgeVariant } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Progress } from "@/components/ui/progress"
+import type { BacklogPrd } from "@/lib/api/types"
 
 export const STATE_LABELS: Record<BacklogPrd["state"], string> = {
   not_started: "未开始",
@@ -16,7 +17,7 @@ export const STATE_LABELS: Record<BacklogPrd["state"], string> = {
   archived: "已归档",
   unresolved_dependency: "依赖未解析",
   waiting: "等待中",
-};
+}
 
 export const STATE_VARIANTS: Record<BacklogPrd["state"], BadgeVariant> = {
   not_started: "default",
@@ -30,17 +31,17 @@ export const STATE_VARIANTS: Record<BacklogPrd["state"], BadgeVariant> = {
   archived: "default",
   unresolved_dependency: "error",
   waiting: "warning",
-};
+}
 
 interface PrdCardProps {
-  prd: BacklogPrd;
-  onStart: () => void;
-  onOpenContent: () => void;
-  starting: boolean;
+  prd: BacklogPrd
+  onStart: () => void
+  onOpenContent: () => void
+  starting: boolean
   /** 「加入就绪」回调：建 Issue + 打就绪标签但不启动 runner（FR-3）。 */
-  onEnqueueReady?: () => void;
+  onEnqueueReady?: () => void
   /** 该 PRD 是否正在执行「加入就绪」。 */
-  enqueuing?: boolean;
+  enqueuing?: boolean
 }
 
 /**
@@ -61,8 +62,8 @@ export function canStartBacklogPrd(prd: BacklogPrd): boolean {
     prd.state === "not_started" ||
     prd.state === "ready" ||
     prd.state === "failed" ||
-    prd.state === "waiting";
-  return stateAllowsStart && !prd.block_reason;
+    prd.state === "waiting"
+  return stateAllowsStart && !prd.block_reason
 }
 
 /**
@@ -74,15 +75,15 @@ export function canStartBacklogPrd(prd: BacklogPrd): boolean {
  */
 export function startBacklogPrdHint(prd: BacklogPrd): string {
   if (prd.block_reason) {
-    return `被依赖阻塞：${prd.block_reason}`;
+    return `被依赖阻塞：${prd.block_reason}`
   }
   if (!canStartBacklogPrd(prd)) {
-    return "当前状态不可启动";
+    return "当前状态不可启动"
   }
   if (prd.state === "ready") {
-    return "已就绪：立即定向执行本轮，不再等待队列领取";
+    return "已就绪：立即定向执行本轮，不再等待队列领取"
   }
-  return "开始此 PRD";
+  return "开始此 PRD"
 }
 
 export function PrdCard({
@@ -96,16 +97,16 @@ export function PrdCard({
   const progress =
     prd.acceptance_total > 0
       ? Math.round((prd.acceptance_checked / prd.acceptance_total) * 100)
-      : 0;
+      : 0
 
-  const isStartable = canStartBacklogPrd(prd);
+  const isStartable = canStartBacklogPrd(prd)
 
   const highlightClass =
     prd.state === "review"
       ? "border-amber-400 dark:border-amber-600"
       : prd.state === "merged"
         ? "border-emerald-400 dark:border-emerald-600"
-        : undefined;
+        : undefined
 
   return (
     <Card className={highlightClass}>
@@ -115,7 +116,10 @@ export function PrdCard({
             <CardTitle className="truncate text-base" title={prd.title}>
               {prd.title}
             </CardTitle>
-            <p className="mt-0.5 truncate text-xs text-slate-500" title={prd.prd_path}>
+            <p
+              className="mt-0.5 truncate text-xs text-slate-500"
+              title={prd.prd_path}
+            >
               {prd.prd_path}
             </p>
           </div>
@@ -153,15 +157,20 @@ export function PrdCard({
 
         {prd.delivery_dependencies.length > 0 ? (
           <div className="flex flex-wrap gap-1">
-            {prd.delivery_dependencies.map((dep) => (
-              <span
-                key={`${dep.from_path}-${dep.to_path}`}
-                className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                title={dep.detail}
-              >
-                {dep.kind === "prd" ? "→" : dep.kind === "issue" ? "#" : "?"} {dep.to_path}
-              </span>
-            ))}
+            {prd.delivery_dependencies.map((dep) =>
+              deliveryTitle(dep.to_path) || dep.to_path === "受限前置" ? (
+                <DeliveryEdge key={dep.to_path} edge={dep} />
+              ) : (
+                <span
+                  key={`${dep.from_path}-${dep.to_path}`}
+                  className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                  title={dep.detail}
+                >
+                  {dep.kind === "prd" ? "→" : dep.kind === "issue" ? "#" : "?"}{" "}
+                  {dep.to_path}
+                </span>
+              )
+            )}
           </div>
         ) : null}
 
@@ -207,10 +216,12 @@ export function PrdCard({
               </a>
             </Button>
           ) : prd.next_action ? (
-            <span className="text-xs text-slate-500">{prd.next_action.label}</span>
+            <span className="text-xs text-slate-500">
+              {prd.next_action.label}
+            </span>
           ) : null}
         </div>
       </CardContent>
     </Card>
-  );
+  )
 }

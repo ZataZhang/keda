@@ -63,9 +63,10 @@ nav:
           - S3 兼容对象存储: ai-standards/checks/storage/s3.md
           - 重试与故障恢复: ai-standards/checks/reliability/recovery.md
           - Alembic 数据库迁移: ai-standards/checks/database/alembic.md
-          - 重构与行为保留: ai-standards/checks/engineering/refactoring.md
+          - 重构与行为保留、依赖环成员识别: ai-standards/checks/engineering/refactoring.md
+          - 启动器与进程身份: ai-standards/checks/engineering/runtime.md
           - 配置读写范围: ai-standards/checks/engineering/configuration-scope.md
-          - 增量测试与专项覆盖: ai-standards/checks/engineering/test-selection.md
+          - 增量测试、专项覆盖与运行器容量: ai-standards/checks/engineering/test-selection.md
       - 架构规范: ai-standards/architecture.md
       - Alembic 迁移: ai-standards/alembic.md
       - 代码复用与按需重复检查: ai-standards/code-reuse.md
@@ -74,7 +75,7 @@ nav:
       - 注释与 Docstring: ai-standards/comments-docstrings.md
       - 文档规范: ai-standards/documentation.md
       - 原型与 UI 草图: ai-standards/prototyping.md
-      - 测试规范、增量选测与 PR 复用: ai-standards/testing.md
+      - 测试规范、专项映射、全量并行与 PR 复用: ai-standards/testing.md
       - 工具与共享测试命令: ai-standards/tooling.md
       - 时间显示与时区: ai-standards/time-display.md
   - Keda Checks:
@@ -82,13 +83,14 @@ nav:
       - 执行循环与交接: checks/runner/execution.md
       - 效果与试用记录: checks/trials.md
   - 使用指南:
-      - 跨仓库开发指南: guides/cross-repository-development.md
+      - 跨仓库开发与交付依赖指南: guides/cross-repository-development.md
+      - 跨仓候选进程隔离与候选服务超时清理: guides/candidate-process-isolation.md
       - 配置说明: guides/configuration.md
       - 部署指南: guides/deployment.md
       - 发布流程与安装冒烟测试: guides/release-process.md
       - Agent Runner:
-          - Agent Runner、CLI 用量采集、验收超时、调查进度与环境阻塞、PRD 阻塞归档与无进展换会话、重复失败与恢复诊断、PRD 目标纠偏、恢复预算复查、交付核实与交接、CI 等待接续与监督复核、中断节点接续、新会话交接摘要、WIP 续作、无改动收尾、受管 worktree 仓库识别与清理、Console 工作台、模型评测、进程监控与批量管理、项目接入与仓库监控、定时任务详情与自动合并标签、值守看板任务表、Issue 人工接管与交还确认、单任务同步与分栏状态、旧版交付图接续与空循环字段兼容、运行认领、失联检查恢复与看板阻塞核对、Issue 统一执行时间线与发布后监督失败状态、Agent 动态、工具调用与完整日志、失败原因、调用起止时间、Codex 回复与工具记录、交付节点输入输出与分项复验、节点详情与待核对状态、调用速览、Kimi 本机用量与费用、限流与发布恢复、草稿 PR 提交核对、续租复核与认领失效后的交接、任务恢复与 PR 监督失败对账及接续、任务分支入队与跨设备查看、已发布 PRD 的 WIP 与上游合并续跑、PR 验证范围与证据: guides/agent-runner.md
-          - 工作流、插入节点、完成条件与证据检查、交付原节点接续与失败返工、交付主流程与监督子流程回放、回放快捷键、停滞诊断、仓库默认与 Issue 覆盖、版本对比、节点实例与使用详情、执行配置、Goal 预算与安全恢复、会话控制与取消回执、运行分析与回放: guides/configurable-workflows.md
+          - Agent Runner、注册仓库配置优先级、CLI 用量采集、审核超时与会话续接、验收超时、调查进度与环境阻塞、PRD 阻塞归档与无进展换会话、返工失败证据与恢复诊断、PRD 实现缺口与分类恢复、中断与返工预算、交付核实与交接、CI 等待接续、冲突优先与分支同步、监督工作树复用与失权诊断、中断节点接续与父子运行认领、新会话交接摘要、WIP 续作、无改动收尾、受管 worktree 仓库识别与清理、Console 工作台、模型评测、进程监控与批量管理、项目接入与仓库监控、定时任务详情与自动合并标签、值守看板任务表与暂缓重试时间、跨仓发布版本、部署与命名检查、GitHub 额度保护、托管重启接续与同步异常、Issue 人工接管与交还确认、分库监控、单任务同步与分栏状态、旧版交付图接续与空循环字段兼容、后台命令终端隔离、运行认领与解阻锁冲突、失联检查恢复、直发中断重排与看板阻塞核对、Issue 统一执行时间线与发布后监督失败状态、Agent 动态、工具调用与完整日志、失败原因、调用起止时间、Codex 回复与工具记录、交付节点输入输出与分项复验、节点详情与待核对状态、调用速览、Kimi 本机用量与费用、限流与发布恢复、草稿 PR 提交核对、续租复核、认领读取限流恢复与认领失效后的交接、任务恢复计划、守护进程的默认安全复查、观察模式与单任务故障隔离、结构化失败诊断、节点停滞预算、目标分支同步与详情恢复摘要、版本差异、取证范围预览与逐项复查回执、安全批量取证与 PR 监督失败对账及接续、任务分支入队与跨设备查看、已发布 PRD 的 WIP、stack 与 via-main 合并续跑、视觉证据枚举与上传边界、视觉审查双状态盲测样例、候选提交与基线清单、参考图对象、内容摘要与逐状态报告、基线与截图配对、批次与轮次授权、分项返工依据与单次复验、整批预检、发布缓存与快速路径视觉复核、异常判定字段、风险停发与读图回执、轮次、版本一致性、状态唯一性与判定规则、隔离侧栏样例与 CI 截图、PR 验证范围与证据: guides/agent-runner.md
+          - 工作流、插入节点、交付子图中断接续、提交节点恢复策略、诊断节点的恢复预算与重复验证失败、完成条件与证据检查、交付原节点接续与失败返工、交付主流程与监督子流程回放、回放快捷键、停滞诊断、仓库默认与 Issue 覆盖、版本对比、节点实例与使用详情、Agent 自主返工、Agent 节点执行策略、执行配置、Goal 预算与安全恢复、会话控制与取消回执、运行分析与回放: guides/configurable-workflows.md
           - Agent 节点的 Goal 模式与轮数限制: guides/workflow-agent-goal.md
           - 数字员工（ADE）: guides/digital-employees.md
       - PR 交付、Worktree 隔离与依赖恢复: guides/ai-pr.md
@@ -113,7 +115,7 @@ nav:
       - 概览: prototypes/index.md
       - Prototype Hub: prototypes/hub.html
       - 任务工作台与 Console 八页 v0.16: prototypes/kc-workbench/prototype.md
-      - Agent Runner 值守看板顶部改版: prototypes/runner-watchboard/prototype.md
+      - 值守看板异常诊断与恢复: prototypes/runner-watchboard/prototype.md
       - Console 运行时看板与模型评测基线: prototypes/prd-lifecycle-observability.md
       - 生命周期与执行器统一设置: prototypes/lifecycle-agent-matrix.md
       - 可配置工作流目标原型: prototypes/configurable-workflows/prototype.md
@@ -128,7 +130,8 @@ nav:
       - 模块引用: api/references.md
   - 系统架构:
       - 架构设计: architecture/system-design.md
-      - 系统行为回放与重构审查评测: architecture/runner-behavior-eval.md
+      - 系统行为回放、Git 隔离与重构审查评测: architecture/runner-behavior-eval.md
+      - PRD 交付复查与成效统计: architecture/prd-delivery-metrics.md
       - 前端架构: architecture/frontend-architecture.md
       - Agent 选型（复用 CLI 而非自建）: architecture/agent-selection.md
   - 项目方向:
@@ -136,6 +139,9 @@ nav:
       - 可验证交付与数据资产策略: project/verifiable-delivery-strategy.md
       - 交付可靠性与 Agent 评测: project/agent-improvement.md
       - 路线历史: project/roadmap-history.md
+      - 实验记录与复测: experiments/index.md
+      - 返工会话复测（#800）: experiments/2026-12-30-issue-800-repair.md
+      - 历史任务对照与审查决策（2026-12-30）: experiments/2026-12-30-review-and-retries.md
   - 开发者:
       - 评测、模型计价与预算: dev/evaluation.md
       - 评测集说明与样本意义: dev/evaluation-suite-rationale.md

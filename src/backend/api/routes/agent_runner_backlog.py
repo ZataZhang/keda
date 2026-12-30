@@ -126,7 +126,9 @@ def _build_backlog_response(
     """Scan PRDs and resolve live GitHub state."""
     context = _resolve_context(repo_id)
     github_client = create_github_client(context.repo_path)
-    scan_result = scan_backlog_prds(context.repo_path, include_archived=include_archived)
+    scan_result = scan_backlog_prds(
+        context.repo_path, include_archived=include_archived, delivery_client=github_client
+    )
     prds = scan_result.prds
     block_reasons = evaluate_backlog_dependencies(
         prds,
@@ -180,13 +182,21 @@ def _build_backlog_response(
                 next_action=prd.next_action,
             )
         )
-    return {
+    from backend.core.use_cases.upstream_delivery import (
+        delivery_policy_digest,
+        has_delivery_projection,
+    )
+
+    payload = {
         "prds": [_serialize(p) for p in enriched],
         "skipped": [_serialize(s) for s in scan_result.skipped],
         "repo_id": repo_id,
         "include_archived": include_archived,
         "scanned_at": _now_iso(),
     }
+    if has_delivery_projection(payload):
+        payload["_delivery_policy"] = delivery_policy_digest(github_client)
+    return payload
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -208,14 +218,27 @@ def list_backlog_prds(
     后台重扫，并在本次响应里置 ``stale=True``，让前端保持短轮询直到后续响应确认快照已新鲜。
     仓库不存在或已禁用仍返回 400，其历史快照不会回流到任何页面。
     """
-    _resolve_context(repo_id)
+    from backend.core.use_cases.upstream_delivery import (
+        delivery_policy_digest,
+        has_delivery_projection,
+    )
+
+    context = _resolve_context(repo_id)
     snapshot_view = ensure_fresh_backlog_snapshot(
         repo_id,
         include_archived=include_archived,
         force_resync=force_refresh,
     )
+    payload = dict(snapshot_view.payload)
+    policy = payload.pop("_delivery_policy", None)
+    if has_delivery_projection(payload) and policy != delivery_policy_digest(
+        create_github_client(context.repo_path)
+    ):
+        ensure_fresh_backlog_snapshot(repo_id, include_archived=include_archived, force_resync=True)
+        payload.update(prds=[], skipped=[])
+        force_refresh = True
     return {
-        **snapshot_view.payload,
+        **payload,
         "scanned_at": snapshot_view.scanned_at,
         "stale": snapshot_view.stale or force_refresh,
         # 前端自动刷新节奏与倒计时跟着这个值走，避免两处各写一套 5 分钟。
