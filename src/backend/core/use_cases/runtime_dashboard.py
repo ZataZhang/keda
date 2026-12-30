@@ -356,6 +356,13 @@ def _snapshot_task(
     issue_number = issue_entry.get("number")
     if not isinstance(issue_number, int):
         return None
+    observed_at = repo_snapshot.issue_observed_at.get(issue_number)
+    if observed_at is not None:
+        snapshot_scanned_at = observed_at.isoformat(timespec="seconds")
+        if isinstance(raw_sync_failure, Mapping):
+            failed_at = parse_runtime_timestamp(str(raw_sync_failure.get("failed_at") or ""))
+            if failed_at and observed_at.replace(microsecond=0) > failed_at:
+                sync_error = None
     labels = tuple(label for label in (issue_entry.get("labels") or ()) if isinstance(label, str))
     snapshot_pr = issue_entry.get("pr")
     pr = snapshot_pr if isinstance(snapshot_pr, Mapping) else {}
