@@ -269,7 +269,7 @@ def _attempt_delivery_closeout(
             worktree_path,
             process_runner,
             prd_baseline_content=context.prd_baseline_content,
-            claim=PrdClaim(request, request.recovery_prd_source),
+            claim=PrdClaim(request, request.recovery_prd_source, routing=None),
         )
         ensure_validation_evidence_ready(issue, worktree_path, config, process_runner)
         ensure_no_misplaced_evidence_helpers(worktree_path, config, process_runner)

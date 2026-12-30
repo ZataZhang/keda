@@ -7,9 +7,10 @@ from hashlib import sha256
 from pathlib import Path
 
 from backend.core.shared.interfaces.workflow import IWorkflowRunStore
-from backend.core.shared.models.agent_runner import IssueSummary, AppConfig
+from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.shared.models.workflow import (
+    WorkflowDefinition,
     WorkflowNodeExecution,
     WorkflowRun,
     WorkflowRunState,
@@ -55,22 +56,26 @@ class DeliveryContinuation:
         policy = recovery_policy_for_step(self.child.frozen_definition, self.step.node_id)
         return policy is not None and policy.handler == "evidence"
 
+    def matches_commit(self, current: WorkflowDefinition) -> bool:
+        """仅接受可验证的旧图，结果未明的自主写入不重新派发。"""
+        return not self.step.inputs.get("repair_action") and matches_delivery_definition(
+            self.child.frozen_definition, current
+        )
+
     def validate_claim(
         self, fresh: IssueSummary, config: AppConfig, publish_stage: PublishStage
     ) -> None:
         """认领前确认工单仍可领取且原图未被替换。"""
         from backend.core.use_cases.agent_runner_factory import (
-            load_delivery_steps,
             create_workflow_run_store,
+            load_delivery_steps,
         )
 
         store = create_workflow_run_store()
         if (
             config.labels.ready not in fresh.labels
             or config.labels.running in fresh.labels
-            or not matches_delivery_definition(
-                self.child.frozen_definition, load_delivery_steps("commit")
-            )
+            or not self.matches_commit(load_delivery_steps("commit"))
             or store.latest_issue_workflow(self.root.repository_id, fresh.number) != self.root
             or interrupted_delivery(store, self.root) != self
             or publish_stage != PublishStage.NORMAL

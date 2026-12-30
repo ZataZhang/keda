@@ -36,6 +36,46 @@
 
 使用 `kc workflow capabilities --json` 查看支持策略的能力，包括实现、PR 前审核、独立验证、收尾、监督、修复和自定义 Agent 节点。普通命令仍使用 `tool.command` 自身的超时参数。Goal 支持单次时限，静默与续做由自身协议控制。规划、内容生成与多方辩论支持时限，不提供通用超时续接。保存时会拒绝不支持的正数配置、未知字段、布尔值、字符串和显式 null。省略字段即可继承。
 
+## Agent 自主返工 {#agent-repair}
+
+在已有 Git 提交的本地仓库中，准备可写的 `codex` 和两个已配置的 Agent 预设 `judge`、`peer`。在 `[agent_runner.presets.<名称>]` 中用 `agent` 指向已注册的执行器。判断者必须有强制只读的 `generate`，自修或接受委派还需有可写的 `run`。先在隔离仓库试跑，示例会修改 `brief.md`。
+
+把以下完整定义保存为 `repair-demo.json`。三条写边共享一个修订节点，每次只选一条。使用普通有环边，为审核和修订分别设置有限的 `max_activations`，给最后一次修订留一次复核。这里无需声明 `loops`。
+
+```json
+{
+  "id": "repair-demo", "revision": "pending", "trigger": "local",
+  "nodes": [
+    {"id":"draft","name":"起草","kind":"agent","capability":"agent.lifecycle","parameters":{"role":"implementation","agent":"codex","instructions":"把简介写入 brief.md，结束时回复 KC_RESULT: success。"}},
+    {"id":"review","name":"核对","kind":"agent","capability":"agent.lifecycle","max_activations":4,
+      "parameters":{"role":"review","preset":"judge","instructions":"核对 brief.md 是否包含入口和退出方式。",
+        "repair_decision":{"actions":["pass","retry","repair_self","delegate","blocked"],"delegates":["peer"]}}},
+    {"id":"revise","name":"修订","kind":"agent","capability":"agent.lifecycle","max_activations":3,
+      "parameters":{"role":"implementation","instructions":"修正 brief.md，只回复 KC_RESULT: success 或 KC_RESULT: failed。"}}
+  ],
+  "edges": [
+    {"source":"draft","on_result":"success","target":"review"},
+    {"source":"review","on_result":"retry","target":"revise"},
+    {"source":"review","on_result":"repair_self","target":"revise"},
+    {"source":"review","on_result":"delegate","target":"revise"},
+    {"source":"revise","on_result":"success","target":"review"}
+  ]
+}
+```
+
+```bash
+kc workflow apply --create --file repair-demo.json --repo .
+kc workflow run repair-demo --repo . --json
+# 将上一条输出中的 run.run_id 赋给 RUN_ID
+kc workflow run-show "$RUN_ID" --repo . --json
+```
+
+- 只在 `role=review` 上启用 `repair_decision`。原实现用 `success` 进入检查。通过只回复 `KC_RESULT: approved`。否则首行回复 `KC_RESULT: failed`，次行给单行 JSON，如 `{"action":"delegate","target":"peer","reason":"简介缺退出方式，请按帮助页补齐"}`。总长不超过 4096 字符。
+- `pass` 必须保留。首次可以选 `repair_self`，也可以连续 `retry` 交回原执行者。委派仅能选列在 `delegates` 的一个预设，关闭委派时同步删除动作、名单和边。写入者另开会话，修订节点只从审核动作进入，不再显式指定执行者或重试次数。修订完成后用 `success` 返回同一审核节点。检查和修订单次执行受节点、运行截止时间和静默超时限制。不要配置正数 `timeout_resume_attempts`，结果不明时先对账。
+- `blocked` 在原因中说明已完成的部分、待决问题和如何恢复。无 Issue 时运行停止，查看 `executions[].outputs.repair_choice.reason`。撤权、会话来源不明、超预算、回复冲突或工作树改变时停止派发，不能改由默认执行者代写。
+- 核对 `run.state`、`run.frozen_definition` 和 `executions[].result`。用 `outputs.repair_remaining`、`repair_choice`、`repair_status` 区分选择和授权，用修订节点的 `inputs.repair_source` 对应判断，再按 `execution_id` 查看 `attempts[].effective_agent_config`、调用记录与复核结果。退出码为零也可能需要对账。对结果不明的写入先查实际文件和运行记录。
+- 未声明此参数的定义保留旧行为。更新配置只会收窄既有授权，重新定义的动作和边适用于新运行。内置提交图的区别见 [Agent Runner](agent-runner.md#prd-agent)。
+
 ## 仓库默认与工单覆盖
 
 仓库可在根目录 `.kedacode.toml` 中选默认流程：
@@ -105,6 +145,7 @@ GitHub 只读查询的瞬时超时保留原错误原因，并沿同一 `executio
 | `diagnose_after` | 相同 PRD 失败和工作树连续出现指定次数后提前诊断，默认 3。设置为 `null` 关闭提前诊断，旧定义缺少该字段时沿用原流程 |
 | `fresh_session_after` | 正整数。相同 PRD 错误和工作树连续出现指定次数后，在下一次返工换会话，默认 2 |
 | `max_repairs`、`max_interruptions` | 非负整数或 `null`。两项独立计数，分别取节点值与仓库 `max_recovery_attempts` 的较小值。`null` 继承仓库设置，0 关闭对应的常规返工或中断接续。耗尽后的独立诊断仍按原规则处理 |
+| `prd.repair_decision` | 整体替换动作范围。例如 `{"actions":["pass","retry","repair_self","delegate","blocked"],"delegates":["peer"]}` 开放一个委派预设。只有本轮可写的目标才出现在菜单中。显式决定沿现有预算执行，旧式缺口仍执行停滞诊断。 |
 | `prd.implementation_instructions` | 只读核实的判断指引。只读权限、回复解析、交付文件核对与归档门禁仍由程序执行 |
 
 文件必须是普通 UTF-8 JSON 文件，最多 128 KiB。覆盖目录和文件不接受符号链接。指令不能为空，每项最多 8000 个字符。未知字段、非法值和更改能力或连线的配置会被拒绝。指令随定义保存且可在 Console 查看，请勿写入凭据。

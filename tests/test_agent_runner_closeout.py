@@ -666,7 +666,7 @@ def test_unconfirmed_implementation_returns_to_product_work(tmp_path, monkeypatc
     runner = _CloseoutScenarioRunner(worktree, _tick_checklist_with_change_log)
     checks = []
 
-    def inspect(request, prompt):
+    def inspect(request, prompt, *, prepare=None):
         checks.append(prompt)
         if len(checks) <= 2:
             return 'UNKNOWN {"gap":"审查未接入发布","next":"检查发布调用点 --token abcsecret"}'
@@ -721,7 +721,7 @@ def test_commit_policy_reaches_executor_and_readonly_recheck(tmp_path, monkeypat
         override.write_text(json.dumps(settings), encoding="utf-8")
     inspections = []
 
-    def inspect(request, prompt):
+    def inspect(request, prompt, *, prepare=None):
         inspections.append(prompt)
         if len(inspections) == 1:
             override.write_text(
@@ -767,7 +767,7 @@ def test_stalled_prd_reaches_diagnosis_before_normal_budget(tmp_path, monkeypatc
     runner = _CloseoutScenarioRunner(worktree, _tick_checklist_with_change_log)
     prompts = []
 
-    def inspect(request, prompt):
+    def inspect(request, prompt, *, prepare=None):
         if "你是交付恢复诊断员" in prompt:
             prompts.append(prompt)
             return json.dumps(

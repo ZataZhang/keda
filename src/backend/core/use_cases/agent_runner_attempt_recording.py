@@ -119,7 +119,9 @@ def _record_attempt(
             failure_type=failure_type,
             recovered=recovered,
             detail=detail,
-            agent=context.request.selected_agent,
+            agent=effective_selection.agent
+            if effective_selection
+            else context.request.selected_agent,
             started_mono=context.attempt_started_mono,
             started_iso=context.attempt_started_iso,
             phase_durations=context.attempt_phases.snapshot(),
@@ -223,7 +225,11 @@ def _progress_fingerprint(context: _AttemptRecordContext) -> str | None:
 
 
 def observe_prd_progress(
-    context: _AttemptRecordContext, history: CheckFailureHistory, failure: Exception
+    context: _AttemptRecordContext,
+    history: CheckFailureHistory,
+    failure: Exception,
+    *,
+    decided: bool = False,
 ) -> int:
     """保留普通门禁返工，只在同一工作树重复失败时提前交给诊断图。"""
     tree = _progress_fingerprint(context)
@@ -232,7 +238,12 @@ def observe_prd_progress(
         CheckFailureSnapshot(str(failure), tree) if tree else None,
     )
     threshold = context.request.commit_policy.diagnose_after
-    if context.request.diagnosis_chain and threshold is not None and streak >= threshold:
+    if (
+        not decided
+        and context.request.diagnosis_chain
+        and threshold is not None
+        and streak >= threshold
+    ):
         raise RecoveryStalledError(
             CheckActionDirective(
                 "recovery_stalled",

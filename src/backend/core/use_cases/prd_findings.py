@@ -6,7 +6,9 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from typing import Literal
 
+from backend.core.use_cases.repair_decision import RepairDecision, RepairRejected, strict_object
 from backend.core.use_cases.verification_excerpts import safe_diagnostic
 
 
@@ -110,3 +112,49 @@ class ReviewHistory:
             }
             for key in list(ordered)[:10]
         ]
+
+
+@dataclass(frozen=True)
+class PrdReview:
+    """旧核实结论、新动作与协议错误互斥，不从空线索推断授权。"""
+
+    status: Literal["legacy", "decision", "invalid"]
+    findings: tuple[Finding, ...] = ()
+    decision: RepairDecision | None = None
+    error: str = ""
+
+
+def parse_review(proof: str) -> PrdReview:
+    """解析完整的监督回复，拒绝截断、冲突或隐藏在关联项中的动作。
+
+    Args:
+        proof: 未截断的最终回复。
+    Returns:
+        携带明确协议状态的结论。
+    """
+    if len(proof) > 4096:
+        return PrdReview("invalid", error="监督回复超过 4096 字符")
+    proof = proof.strip()
+    if proof == "UNKNOWN":
+        return PrdReview("legacy")
+    if not proof.startswith("UNKNOWN ") or len(proof.splitlines()) != 1:
+        return PrdReview("invalid", error="缺少完整的单行决定")
+    try:
+        fields = json.loads(proof[8:], object_pairs_hook=strict_object)
+        findings = parse_findings(proof)
+        if not findings or not isinstance(fields, dict):
+            raise RepairRejected("缺口结构无效")
+        allowed = {"id", "gap", "next"}
+        if any(set(entry) - allowed for entry in fields.get("related", [])):
+            raise RepairRejected("关联项不能附带动作")
+        extra = {k: v for k, v in fields.items() if k not in allowed | {"related"}}
+        if not extra:
+            return PrdReview("legacy", findings)
+        decision = RepairDecision.parse(extra)
+        if decision.action == "pass":
+            raise RepairRejected("通过与缺口冲突")
+        return PrdReview("decision", findings, decision)
+    except RepairRejected as exc:
+        return PrdReview("invalid", error=str(exc))
+    except (ValueError, RecursionError):
+        return PrdReview("invalid", error="监督回复不是完整 JSON")

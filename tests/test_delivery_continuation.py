@@ -368,7 +368,8 @@ def dispatch(request):
 
 
 @pytest.mark.parametrize("phase", ["implement", "check", "prd", "verifier"])
-def test_delivery_continues_same_activation(delivery, monkeypatch, phase):
+@pytest.mark.parametrize("old_graph", [False, True])
+def test_delivery_continues_same_activation(delivery, monkeypatch, phase, old_graph):
     """保留父子图、节点和尝试历史；禁止从已完成的入口重新执行。"""
     store, request = delivery
     if phase == "prd":
@@ -384,7 +385,21 @@ def test_delivery_continues_same_activation(delivery, monkeypatch, phase):
         request = replace(request, issue=request.github_client.get_issue(42))
         command = ("git", "show", f"{published}:{relative}")
         request.process_runner.responses[command] = CommandResult(command, 0, "published PRD", "")
-    interrupt_commit(request, phase)
+    with monkeypatch.context() as previous_version:
+        if old_graph:
+            load = factory.load_delivery_steps
+
+            def legacy_steps(name):
+                graph = load(name)
+                if name == "commit":
+                    next(n for n in graph.nodes if n.capability == "delivery.prd").parameters.pop(
+                        "repair_decision"
+                    )
+                    return graph.model_copy(update={"revision": "builtin-v5"})
+                return graph
+
+            previous_version.setattr(factory, "load_delivery_steps", legacy_steps)
+        interrupt_commit(request, phase)
     assert scan(request) == set()
     root = store.latest_issue_workflow("repo", 42)
     resume = interrupted_delivery(store, root)
@@ -416,6 +431,9 @@ def test_delivery_continues_same_activation(delivery, monkeypatch, phase):
 
         def bind(resumed):
             stages, inputs = original(resumed)
+            if old_graph:
+                assert resumed.commit_definition == resume.child.frozen_definition
+                assert "repair_decision" not in resumed.commit_definition.model_dump_json()
             if phase == "implement":
                 assert resumed.resume_session_id == "resume-id"
             if phase == "prd":
@@ -783,3 +801,28 @@ def test_interruption_limit_is_independent_of_repair_round(
         assert last and last.interruptions == count
     count += 1
     assert interrupted_delivery(store, root) is None
+
+
+def test_commit_v5_exact_frozen_digest_without_new_authorization():
+    """旧图仅按原定义继续；摘要、预算和连线变化均不得升图。"""
+    from backend.core.shared.models.workflow import matches_delivery_definition
+    from backend.core.use_cases.agent_runner_factory import load_delivery_steps
+    from backend.core.use_cases.workflow_bound_steps import _delivery_capabilities
+    from backend.core.use_cases.workflow_definitions import with_workflow_revision
+
+    current = load_delivery_steps("commit")
+    legacy = current.model_copy(deep=True)
+    prd = next(n for n in legacy.nodes if n.capability == "delivery.prd")
+    del prd.parameters["repair_decision"]
+    frozen = with_workflow_revision(legacy)
+    assert frozen.revision == "440a0cca4ed760cc33ea516897ac6f39d18eb328dfea06154562d688adacc7e3"
+    assert matches_delivery_definition(frozen, current)
+    assert "repair_decision" not in _delivery_capabilities(frozen)["delivery.prd"].parameters
+    assert not matches_delivery_definition(
+        frozen.model_copy(update={"revision": "unknown"}), current
+    )
+    assert not matches_delivery_definition(
+        with_workflow_revision(frozen.model_copy(update={"edges": frozen.edges[:-1]})), current
+    )
+    prd.parameters["repair_decision"] = {"actions": ["pass", "retry"]}
+    assert not matches_delivery_definition(with_workflow_revision(frozen), current)

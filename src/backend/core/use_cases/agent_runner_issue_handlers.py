@@ -766,7 +766,9 @@ def run_delivery_graph(
             publish_stage=publish_stage,
             repo_id=repo_id,
             resume_step=continuation.step if continuation else None,
-            commit_definition=commit_definition,
+            commit_definition=continuation.child.frozen_definition
+            if continuation
+            else commit_definition,
             github_client=github_client,
         )
 
