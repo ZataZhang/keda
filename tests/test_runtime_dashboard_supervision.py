@@ -207,3 +207,37 @@ def test_budget_and_implementation_revision_survive_snapshot(tmp_path, monkeypat
     assert row["implementation_head"] == "a" * 40
     assert row["head_sha"] == "b" * 40
     assert "2/2" in row["recovery_summary"]["reason"]
+
+
+@pytest.mark.parametrize("offset", [-2, -1, 0])
+def test_issue_refresh_only_supersedes_older_repo_failure(tmp_path, monkeypatch, offset):
+    """同仓两条阻塞，只解除已在故障后单独刷新的卡片，保留历史诊断。"""
+    from datetime import datetime
+
+    from backend.core.shared.interfaces.runner_console import MonitorIssueRefresh
+
+    store = _store(tmp_path)
+    issues = [
+        dict(_issue(number, labels=["agent/blocked"]), latest_failure_summary="旧材料不一致")
+        for number in (375, 385)
+    ]
+    _seed_snapshot(store, "keda", issues, scanned_offset=-10)
+    assert record_monitor_sync_failure(store, repo_id="keda", reason="预算暂停", failed_at=_iso(-1))
+    refreshed = dict(issues[0], state="closed", primary_label="agent/blocked")
+    store.save_monitor_issue_refresh(
+        MonitorIssueRefresh(
+            "keda",
+            375,
+            json.dumps({"issue": refreshed}),
+            int(datetime.fromisoformat(_iso(offset)).timestamp()) * 1_000_000_000,
+        )
+    )
+    tasks = {
+        task["issue_number"]: task for task in _runtime_payload(tmp_path, monkeypatch)["tasks"]
+    }
+    assert tasks[375]["status"] == "closed"
+    assert tasks[375]["last_observed_at"] == _iso(offset)
+    assert tasks[375]["sync_error"] == (None if offset == 0 else "预算暂停")
+    assert tasks[385]["sync_error"] == "预算暂停"
+    assert tasks[385]["last_observed_at"] == _iso(-10)
+    assert tasks[385]["recovery_summary"]["reason"] == "同步暂缓，上次记录的阻塞原因：旧材料不一致"
