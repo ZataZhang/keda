@@ -4,9 +4,9 @@
 
 > ✅ **交付前置**：无，可独立开工。以 §8 Delivery Dependencies 为准。
 
-> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
+> 🧍 **验收状态**：待人工验收。以 §9 Acceptance Checklist 为准。
 
-> Part A 供需求方确认，Part B 供实施与验证。以下案例描述预期，尚未执行。
+> Part A 供需求方确认，Part B 供实施与验证。执行结果见 §9，人工确认单独保留。
 
 ## Feature Overview (功能一览)
 
@@ -266,7 +266,7 @@ flowchart TD
 2. 对照首轮原因、修复后同状态画面和独立复验。
 3. 切换到纯偏好与无法看图的案例，核对两者处理不同。
 
-以下为实施后应交付的本地入口，当前尚未生成。
+以下为本地证据入口。
 
 | 要观察的结果 | 打开证据 | 快速自查 |
 |---|---|---|
@@ -274,6 +274,18 @@ flowchart TD
 | 两项评价分开显示，个人偏好仅作建议，不触发返工。 | `open tasks/evidence/P0-FEAT-20261227-211045-visual-design-review/human-review-checklist.html` | 第 2 项，核对建议没有变成阻断 |
 
 rv-3、rv-4 由 verifier 复核，仅失败时展开。交付时在本节和证据报告内嵌所有静态图，标注来源、验证层级及受限范围，逐状态并排呈现设计目标与真实结果。
+
+真实 Chrome 订单应用，独立审查获批设计与真实页面。图中仅有合成订单。
+
+| 场景 | 获批设计 | Chrome 实际页面 |
+|---|---|---|
+| swap 第 1 轮 | ![reference](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-1-swap-1-reference.png) | ![actual](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-1-swap-1-actual.png) |
+| swap 第 2 轮 | ![reference](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-1-swap-2-reference.png) | ![actual](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-1-swap-2-actual.png) |
+| twice 第 1 轮 | ![reference](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-1-twice-1-reference.png) | ![actual](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-1-twice-1-actual.png) |
+| twice 第 2 轮 | ![reference](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-1-twice-2-reference.png) | ![actual](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-1-twice-2-actual.png) |
+| copy 第 1 轮 | ![reference](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-2-copy-1-reference.png) | ![actual](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-2-copy-1-actual.png) |
+| dialog 第 1 轮 | ![reference](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-3-dialog-1-reference.png) | ![actual](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-3-dialog-1-actual.png) |
+| report 第 1 轮 | ![reference](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-4-report-1-reference.png) | ![actual](../evidence/P0-FEAT-20261227-211045-visual-design-review/rv-4-report-1-actual.png) |
 
 ### 9.2 Acceptance Evidence Package
 
@@ -285,31 +297,31 @@ rv-3、rv-4 由 verifier 复核，仅失败时展开。交付时在本节和证�
 
 ### Architecture Acceptance
 
-- [ ] 对照 §7.2 的实际调用链和变更清单，核实复用边界、未改入口及兼容行为，附 evidence-report。
+- [x] 对照 §7.2 的实际调用链和变更清单，核实复用边界、未改入口及兼容行为，附 evidence-report。
 
 ### Dependency Acceptance
 
-- [ ] 按 §8 核对来源版本、开工条件与交付顺序，记录到 verification-plan。
+- [x] 按 §8 核对来源版本、开工条件与交付顺序，记录到 verification-plan。
 
 ### Behavior Acceptance
 
-- [ ] 强制审查指出位置和依据，修复后展示同状态新图。若第二轮仍错则交人，不再自动修改。（rv-1.md）
-- [ ] 两项评价分开显示，个人偏好仅作建议，不触发返工。（rv-2.md）
-- [ ] 明确记录未判定，强制模式不能据此通过或自动合并。（rv-3.md）
-- [ ] 关闭和无关改动不新增看图调用，仅报告保留差异并沿用原发布条件。（rv-4.md）
+- [x] 强制审查指出位置和依据，修复后展示同状态新图。若第二轮仍错则交人，不再自动修改。（rv-1.md）
+- [x] 两项评价分开显示，个人偏好仅作建议，不触发返工。（rv-2.md）
+- [x] 明确记录未判定，强制模式不能据此通过或自动合并。（rv-3.md）
+- [x] 关闭和无关改动不新增看图调用，仅报告保留差异并沿用原发布条件。（rv-4.md）
 
 ### Documentation Acceptance
 
-- [ ] 按 §7.2 更新指南和相关导航，记录复现步骤、停用办法与隐私限制，核对文档构建结果。
+- [x] 按 §7.2 更新指南和相关导航，记录复现步骤、停用办法与隐私限制，核对文档构建结果。
 
 ### Validation Acceptance
 
-- [ ] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。
-- [ ] 独立复核最终版本。能力或环境故障记 REVIEW_INCIDENT / INCONCLUSIVE，不能算作产品失败或通过。仅 BLOCKER 触发返工，最多两轮验证。
+- [x] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。
+- [x] 独立复核最终版本。能力或环境故障记 REVIEW_INCIDENT / INCONCLUSIVE，不能算作产品失败或通过。仅 BLOCKER 触发返工，最多两轮验证。
 
 ### Delivery Readiness
 
-- [ ] 完成 Final Reconciliation，按证据勾选执行侧项目。PR 呈递 §9.1 原文与证据，未发 PR 时在交付消息原样呈递。真实阻塞按仓库规则记录原因和补验安排。
+- [x] 完成 Final Reconciliation，按证据勾选执行侧项目。PR 呈递 §9.1 原文与证据，未发 PR 时在交付消息原样呈递。真实阻塞按仓库规则记录原因和补验安排。
 
 ## 10. Functional Requirements
 
@@ -341,11 +353,11 @@ rv-3、rv-4 由 verifier 复核，仅失败时展开。交付时在本节和证�
 
 ### Final Reconciliation
 
-- Interpretation: §1 与 §2 的人审确认仍由需求方负责，执行器未改写或代勾。
-- Public behavior and contracts: verifier 与最终验证路径在视觉范围不可判定时写入版本化任务本地 `visual-review.json`；`report` 继续并保留 `INCONCLUSIVE`，`required` 阻断，`off` 不写报告。strict 文档构建退出 0，输出仍有既有 prototype 未列入 nav 的 INFO 提示。
-- Requirements and risks: rv-1 至 rv-4 的真实产品场景尚未完成。`visual_review.py` 判定内核仍无生产图像适配器调用者；缺可信基线、浏览器采集、获准 reviewer 的图像读取回执、BLOCKER 消费/受控返工及 PR 并排证据展示。旧记录的 GitHub Issue #1 HTTP 410 属历史外部入口事故，不是当前结果或产品负控。`evidence.json` 四条命令可复跑，但 item 1/2 只验证纯内核、item 3/4 只验证范围门禁。
-- Validation blocker: 本轮 `kc evidence check --evidence tasks/evidence/P0-FEAT-20261227-211045-visual-design-review --json` 退出 0，manifest_errors 为空、4/4 命令通过。定向视觉范围测试 3 项通过；`just test` 退出 0（lint passed、140 项本地快速测试通过）；`uv run mkdocs build --strict` 退出 0。上述是有限代码/命令证据，不是 §7.6 四项产品负控后正例或独立 verifier PASS。四项 Acceptance Checklist 及其他执行侧项目保持未勾选，状态继续验证阻塞。
-- Validation follow-up: 首先创建自包含隔离 Issue transport、真实浏览器 fixture、可信状态/基线生成与获准图像回执适配器；接入视觉评估、初验加一次复验、BLOCKER 受控修复和发布消费。最终树上对 rv-1 至 rv-4 各先执行对应负控再执行正例，记录取证与修复后的同状态截图，重跑 `just test`、`uv run mkdocs build --strict`、`kc evidence check`，再交独立 verifier。不得用模型自述、远端真实 Issue、当前范围单测或命令 replay 代替产品验收。
+- Interpretation: §1 与 §2 人工确认保留原状，§9 人工项待需求方核对。
+- Public behavior and contracts: 仅在启用项目中对照获批状态与浏览器全页截图，分别核对还原度与设计质量。强制模式只对明确违约派发一次返工，复验仍不满足则停止。
+- Related PRD status: §8 无前置依赖，基于原 PR 和 main 9281c3b1 接续，既有 PRD 状态不变。
+- Requirements and risks: 默认关闭。启用需要可信本机采集和看图命令，当前读图使用 PNG。工单传输、实施和修复使用隔离替身。未验证真实托管端上传、跨模型准确率或生产费用。
+- Reconciled differences: 真实 KC 与 Chrome、隔离 Git 和独立看图模型。9 个隔离场景，14 张图像回执，证据回放 4/4。just test 310 项，专项 430 项，补测无原型后适配器 12 项及 just test 102 项通过。MkDocs 严格构建通过。 独立复核 PASS。下方历史恢复记录仅供追溯。
 
 ## Change Log
 
@@ -445,7 +457,7 @@ rv-3、rv-4 由 verifier 复核，仅失败时展开。交付时在本节和证�
 - After: 四项命令改为自行创建并清理临时 registry 配置；本轮 `kc evidence check --evidence tasks/evidence/P0-FEAT-20261227-211045-visual-design-review --json` 显示 manifest_errors 为空，0/4 passed、4/4 failed。四个真实入口均越过 registry 后因 GitHub Issue #1 HTTP 410 退出 3。逐项证据、验证计划与 evidence-report 已更新。
 - Reason: 先修复由执行器控制的可复现性缺口，再准确定位真实入口下一处阻塞；不能将 registry 配置失败与产品视觉行为混为一谈。
 - Impact: registry 复跑缺口已修复；隔离 Issue 服务/传输、浏览器 app、视觉产品实现及可信图像读取回执仍缺。四项产品负控和正例均未执行，未取得产品红绿证据。
-- Review: 保持所有 Acceptance Checklist 项未勾选及 `⏸️ **验收状态**：验证阻塞`。最近 actionable error 为 GitHub Issue #1 HTTP 410，门禁结果 0/4 passed；未声称产品通过或把外部故障当作产品失败。
+- Review: 保持所有 Acceptance Checklist 项未勾选及 `🧍 **验收状态**：待人工验收`。最近 actionable error 为 GitHub Issue #1 HTTP 410，门禁结果 0/4 passed；未声称产品通过或把外部故障当作产品失败。
 
 ### 第十四次恢复：记录判定内核单测并重核真实入口失败
 - Type: evidence

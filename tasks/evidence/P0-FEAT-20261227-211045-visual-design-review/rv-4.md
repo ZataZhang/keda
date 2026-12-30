@@ -16,6 +16,6 @@ backend · 无看图调用 · succeeded · draft_pr_published · 执行顺序 co
 
 report · BLOCKER · succeeded · draft_pr_published · 执行顺序 codex → judge → peer
 
-[c1003ff794ed · 第 1 轮 · BLOCKER](rv-4-report-1.json)
+[251f14fe8a7b · 第 1 轮 · BLOCKER](rv-4-report-1.json)
 
-还原度 BLOCKER · 设计质量 PASS。设计还原度存在明确违约。批准稿中“待复核”信息卡与“订单操作”卡左右并排，真实页面改为上下排列，两张卡片均占满内容区宽度，“查看明细”按钮从右上方移至左下方。设计质量方面，实际页面标题、订单信息和操作按钮均清晰可见，间距合理，未见重叠、裁切或遮挡，核心操作入口完整。
+还原度 BLOCKER · 设计质量 PASS。设计还原度存在明确违约。第1图中待复核卡片与订单操作卡片左右并排，操作区位于右侧；第2图中两张卡片均占满内容宽度，订单操作区移至待复核卡片下方。设计质量通过，实际页面文字清晰，卡片间距合理，查看明细按钮完整可见，未见重叠、裁切或遮挡。

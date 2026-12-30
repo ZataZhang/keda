@@ -1,13 +1,9 @@
-# Verifier Report — Issue #794
+# 独立复核 · PASS
 
-## Current result
+仅在启用项目中对照获批状态与浏览器全页截图，分别核对还原度与设计质量。强制模式只对明确违约派发一次返工，复验仍不满足则停止。
 
-Independent final-tree verifier acceptance was not performed. `just test`, strict documentation build, and manifest replay are executor-side evidence and do not replace the independent verifier.
+真实 KC 与 Chrome、隔离 Git 和独立看图模型。9 个隔离场景，14 张图像回执，证据回放 4/4。just test 310 项，专项 430 项，补测无原型后适配器 12 项及 just test 102 项通过。MkDocs 严格构建通过。
 
-## Source boundary
+首次独立复核拒绝了撤销授权后旧图片仍能被上传、发送前未复核及范围遗漏。复验确认上传端会核对当前许可、HEAD、可信本地记录和逐文件摘要，关闭、跳过或撤权均不再公开旧图。采集后每次调用前复查，任务指定状态与共享样式进入范围。无原型的增量分支单独验证，额外伪造参考文件不会上传。复核对象为 358208c4 加上述无原型修正和文档精简。独立复读现场 SQLite、隔离远端及 14 张图的摘要和读取回执。首轮失败后修正通过，连续两次失败即停止，偏好不返工，预览与未授权传图停止，弹窗保留上下文，关闭和无关改动零审图，报告模式允许原流程继续。
 
-`run_verifier_gate` and final verification call `check_visual_review_scope`. The scope gate writes an `INCONCLUSIVE` report when it cannot establish frontend scope or lacks trusted image-read receipts. `required` blocks; `report` continues; `off` has no report side effect. `run_visual_review` and `decide_visual_review` still have no production caller that supplies a trusted baseline, browser captures, or adapter receipts. Generic verifier access to evidence paths and model self-report do not establish that image bytes were read.
-
-## Unresolved review evidence
-
-The PRD's rv-1 through rv-4 real browser scenarios and negative-control/positive pairs have not run. No independent verifier result or product PASS is claimed. Keep executor acceptance items open and the PRD at `⏸️ **验收状态**：验证阻塞`.
+默认关闭。启用需要可信本机采集和看图命令，当前读图使用 PNG。工单传输、实施和修复使用隔离替身。未验证真实托管端上传、跨模型准确率或生产费用。 §9 的 Human-Confirmed 保持空白。

@@ -70,6 +70,8 @@ def filter_visual_uploads(
             allowed.add(current)
             for state in trusted["states"]:
                 for role in ("actual", "reference"):
+                    if role == "reference" and state["key"]["reference_digest"] is None:
+                        continue
                     image = f"visual-{state['pair']}-{role}.png"
                     if (
                         image not in managed

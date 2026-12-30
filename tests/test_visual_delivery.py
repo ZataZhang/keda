@@ -32,6 +32,7 @@ from tests.support.agent_runner import create_commit, init_git_repo, run_git
         "during",
         "task",
         "styles",
+        "no_reference",
     ],
 )
 def test_delivery_visual_adapter(tmp_path: Path, scenario: str) -> None:
@@ -46,6 +47,12 @@ def test_delivery_visual_adapter(tmp_path: Path, scenario: str) -> None:
         'schema_version=1\n[[states]]\npage_id="orders"\nstate="dialog"\nreference="design/base.png"\n',
         encoding="utf-8",
     )
+    if scenario == "no_reference":
+        (tmp_path / "actual.png").write_bytes(image)
+        manifest = repo / ".kedacode-visual-review.toml"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8").split("reference=")[0], encoding="utf-8"
+        )
     run_git(repo, "add", ".")
     create_commit(repo, "baseline")
     run_git(repo, "switch", "-c", "candidate")
@@ -66,7 +73,7 @@ request=json.load(sys.stdin)
 if stage=="capture":
     if scenario=="during":
         (Path(__file__).parent/"app/.git/kc-visual.toml").unlink()
-    Path(request["output"]).write_bytes(Path(request["reference"]).read_bytes())
+    Path(request["output"]).write_bytes(Path(request["reference"] or Path(__file__).with_name("actual.png")).read_bytes())
     request.update(entry="component" if scenario=="preview" else "application",full_viewport=True,safe_to_send=scenario!="security")
     print(json.dumps(request))
 else:
@@ -74,8 +81,9 @@ else:
         print(request["model"],file=stream)
     if scenario=="incident":sys.exit(2)
     read={key:hashlib.sha256(Path(path).read_bytes()).hexdigest() for key,path in request["images"].items()}
+    if scenario=="no_reference":read["reference"]=None
     if scenario=="bad_read":read["actual"]="wrong"
-    print(json.dumps(dict(fidelity="PASS",quality="NON-BLOCKING",observation="local advice",findings=[],read=read)))
+    print(json.dumps(dict(fidelity="PASS" if read.get("reference") else None,quality="NON-BLOCKING",observation="local advice",findings=[],read=read)))
 """,
         encoding="utf-8",
     )
@@ -86,7 +94,7 @@ else:
     policy = repo / ".git/kc-visual.toml"
     policy.write_text(
         commands
-        + f'publish_images={str(scenario in ("publish","withdraw")).lower()}\nmodel="test"\n[environment]\nviewport=[1,1]\ndpr=1\ntheme="light"\nlocale="en"\nfixture="x"\n',
+        + f'publish_images={str(scenario in ("publish","withdraw","no_reference")).lower()}\nmodel="test"\n[environment]\nviewport=[1,1]\ndpr=1\ntheme="light"\nlocale="en"\nfixture="x"\n',
         encoding="utf-8",
     )
     evidence = repo / "evidence"
@@ -165,7 +173,18 @@ else:
         evidence_dir=evidence,
     )
     assert "Visual review · NON-BLOCKING" in comment
-    if scenario == "publish":
+    if scenario == "no_reference":
+        from backend.core.use_cases.visual_upload import filter_visual_uploads
+
+        image = next(evidence.glob("*-actual.png"))
+        forged = image.with_name(image.name.replace("-actual.png", "-reference.png"))
+        forged.write_bytes(image.read_bytes())
+        paths = filter_visual_uploads(
+            [f.name for f in evidence.iterdir()], repo, evidence, ("required", SubprocessRunner())
+        )
+        assert sorted(paths) == sorted(["visual-review.json", image.name])
+        assert "![actual]" in comment and "![reference]" not in comment
+    elif scenario == "publish":
         assert "![reference]" in comment and "![actual]" in comment
         assert "orders/dialog" in comment
     else:

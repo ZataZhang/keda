@@ -1,6 +1,6 @@
 {
-  "baseline_sha": "5c003a1b9917fa89005d2c756fc2021b07c93179",
-  "candidate_sha": "ff40edbe1c4091b75c617ab478dfb9e015a00d0e",
+  "baseline_sha": "291fef790ab26af0694871ae8fe214c53159c231",
+  "candidate_sha": "085ebe2fa05be09bdb65d31f9a7b049efe0adca2",
   "context_digest": "435fd8caa65049cdb7a502bba6b06716293b7eedfd9685ed8d6dcb00511ef9b9",
   "cost": null,
   "images_public": true,
@@ -22,11 +22,11 @@
       "key": {
         "actual_digest": "8a01a9577b04c97aba5249e6932589a413034fa35699af6c5576e01fb400c58e",
         "reference_digest": "81ad47b82237384701c71db60a73efc0cbdf7272d06a332e7754f5caabc3c690",
-        "revision": "ff40edbe1c4091b75c617ab478dfb9e015a00d0e:5c003a1b9917fa89005d2c756fc2021b07c93179:7d60a4be789c1cec7207ae1d0e24aea756e8abbf:required:435fd8caa65049cdb7a502bba6b06716293b7eedfd9685ed8d6dcb00511ef9b9",
+        "revision": "085ebe2fa05be09bdb65d31f9a7b049efe0adca2:291fef790ab26af0694871ae8fe214c53159c231:7d60a4be789c1cec7207ae1d0e24aea756e8abbf:required:435fd8caa65049cdb7a502bba6b06716293b7eedfd9685ed8d6dcb00511ef9b9",
         "state": "board/loaded"
       },
-      "observation": "设计还原度：两图的交付记录标题、左侧待复核卡片、右侧订单操作卡片及蓝色查看明细按钮的结构、相对位置和尺寸一致。第2图订单信息增加了“本单已完成核对，等待确认”，属于允许的数据变化，未造成遮挡或布局偏移。设计质量：查看明细按钮清晰可见，未发现操作受阻。审阅者个人偏好紫色按钮，可作为独立的非阻塞设计建议，当前蓝色按钮符合批准的设计，改为紫色对操作流程无直接影响，若采纳应保持文字对比度与操作辨识度。",
-      "pair": "08dcd3557e537da8ab90782d23d25a0c08f1587ac0bb6b1b1accc670077ad9eb",
+      "observation": "设计还原度：两图的页面标题、左右卡片结构、相对位置及蓝色“查看明细”按钮均一致。真实页面左侧订单信息增加了核对状态文字，属于允许的数据变化，未出现遮挡、溢出或操作区域偏移，判定为 PASS。设计质量：当前蓝色按钮文字清晰，操作入口明确，无可见遮挡。审阅者个人偏好紫色按钮，作为独立的配色建议保留，现有配色不影响操作识别与使用，判定为 NON-BLOCKING。",
+      "pair": "a2d11f1b55e823f3f8fe24a32ba7ee55aab4345bff9194c6e82f09e68abd5b42",
       "quality": "NON-BLOCKING",
       "receipt": {
         "actual": "8a01a9577b04c97aba5249e6932589a413034fa35699af6c5576e01fb400c58e",
