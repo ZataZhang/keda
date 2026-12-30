@@ -586,7 +586,7 @@ def run_delivery_graph(
     from backend.core.use_cases.delivery_continuation import interrupted_delivery
     from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
 
-    commit_definition = load_delivery_steps("commit")
+    current_commit = load_delivery_steps("commit")
     store = create_workflow_run_store()
     previous = store.latest_issue_workflow(repo_id, issue.number) if repo_id else None
     continuation = interrupted_delivery(store, previous) if previous else None
@@ -748,6 +748,7 @@ def run_delivery_graph(
         )
 
     def commit_request() -> AgentExecutionRequest:
+        definition = continuation.child.frozen_definition if continuation else current_commit
         return AgentExecutionRequest(
             selected_agent=selected_agent,
             issue=issue,
@@ -766,9 +767,7 @@ def run_delivery_graph(
             publish_stage=publish_stage,
             repo_id=repo_id,
             resume_step=continuation.step if continuation else None,
-            commit_definition=continuation.child.frozen_definition
-            if continuation
-            else commit_definition,
+            commit_definition=definition,
             github_client=github_client,
         )
 
