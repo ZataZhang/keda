@@ -123,6 +123,11 @@ class MaxRetriesExceededError(AgentRunnerAttemptError):
 
     def __str__(self) -> str:
         """外层可能合并多轮尝试，按当前记录生成摘要。"""
+        from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+
+        gate = self.__cause__
+        if isinstance(gate, PrdImplementationError) and gate.findings:
+            return f"PRD 交付检查未通过。{gate.review_summary} Failed after {len(self.attempt_results)} attempts."
         return self._message(self.attempt_results)
 
 
@@ -416,6 +421,10 @@ def classify_failure(
     Returns:
         The classified failure type.
     """
+    from backend.core.use_cases.agent_runner_prd_delivery_gate import PrdDeliveryError
+
+    if isinstance(exc, PrdDeliveryError):
+        return FailureType.VERIFICATION_FAILED
     if exc is not None:
         if isinstance(exc, RuntimeError):
             exc_message = str(exc)

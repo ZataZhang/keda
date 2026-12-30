@@ -967,7 +967,7 @@ class WorkflowExecutionService:
         failed_execution = execution.model_copy(
             update={
                 "state": WorkflowNodeState.FAILED,
-                "outputs": {"error_summary": error_summary},
+                "outputs": {**execution.outputs, "error_summary": error_summary},
                 "result": "failed",
                 "updated_at": _utc_now(),
             }

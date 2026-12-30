@@ -12,26 +12,26 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, NoReturn
 
 from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
-from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
-from backend.core.shared.models.commit_recovery import DiagnosisPolicy
-from backend.core.use_cases.delivery_node_record import record_delivery_outputs
 from backend.core.shared.models.agent_runner import AgentCommitResult, AttemptResult, FailureType
+from backend.core.shared.models.commit_recovery import DiagnosisPolicy
 from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.agent_invocation import resolve_profile_spec
 from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_events import sanitize_recovery_diagnostic
-from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
-from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
-from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
-from backend.core.use_cases.agent_runner_recovery_context import recovery_context
-from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
 from backend.core.use_cases.agent_runner_failure import (
     HumanActionRequiredError,
     MaxRetriesExceededError,
     RecoveryStalledError,
     can_fallback_after_recovery,
 )
+from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
+from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
+from backend.core.use_cases.agent_runner_recovery_context import recovery_context
+from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
+from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
+from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 
 if TYPE_CHECKING:
     from backend.core.use_cases.agent_runner_local_commit_reuse import LocalCommitReuseRequest
@@ -542,17 +542,25 @@ def execute_with_recovery_diagnosis(
                 phase = latest.failure_phase or latest.failure_type.value
                 evidence = f"{phase} · {detail or evidence}"
             retry_failure.attempt_results = failure.attempt_results + retry_failure.attempt_results
+            from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+
             goal = ""
-            if extract_prd_path(request.issue.body):
-                goal = f"首要缺口：{decision.reason[:220]}。"
-                evidence = f"此前证据：{decision.evidence[:360]}\n最近错误：{evidence[:640]}"
+            next_step = decision.next_action
+            gate = retry_failure.__cause__
+            if isinstance(gate, PrdImplementationError) and gate.findings:
+                goal = f"首要缺口：{gate.review_summary}"
+                next_step = "对照最新核实项逐一验证，再执行完整验收。"
+            elif extract_prd_path(request.issue.body):
+                goal = f"首要缺口：{' '.join(evidence.split())[:220]}。"
+                next_step = "核实本轮错误后再决定下一步。"
+                evidence = f"最近错误：{evidence[:640]}\n此前诊断（未复核）：{decision.reason[:220]} {decision.evidence[:360]} {decision.next_action[:300]}"
             if latest and latest.failure_type == FailureType.ENVIRONMENT_BLOCKED:
                 raise HumanActionRequiredError(
                     request.issue.number,
                     CheckActionDirective(
                         latest.failure_type.value,
                         goal + evidence,
-                        decision.next_action
+                        next_step
                         if goal
                         else "确认依赖或服务可用后继续原任务，先复核上次未完成的检查。",
                     ),
@@ -575,7 +583,7 @@ def execute_with_recovery_diagnosis(
                 evidence,
                 "排查验收超时，确认检查执行了业务断言并能自行退出。"
                 if timeout_line
-                else f"负责人复核：{decision.next_action[:300]}；未核实条件仍未知。"
+                else next_step[:300]
                 if goal
                 else "根据追加尝试的结果核查未通过项，先前诊断未经复核的部分仍待确认。",
             )

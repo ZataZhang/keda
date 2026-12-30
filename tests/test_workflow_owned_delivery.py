@@ -240,3 +240,32 @@ def test_invalid_diagnosis_policy_rejected(tmp_path, monkeypatch, policy):
         .parameters["policy"]["max_rounds"]
         == 2
     )
+
+
+def test_claim_blocker_survives_terminal_failure(tmp_path, monkeypatch):
+    """无失败出边时也要保留认领失败来源，后续节点不得执行。"""
+    from backend.core.use_cases.agent_runner_prd_activity import PrdActivityConflictError
+    from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
+    store = SqliteWorkflowRunStore(tmp_path / "runs.db")
+    monkeypatch.setattr(agent_runner_factory, "create_workflow_run_store", lambda: store)
+
+    def locked():
+        record_delivery_outputs(framework_blocker="activity_lock")
+        raise PrdActivityConflictError("busy")
+
+    with pytest.raises(PrdActivityConflictError):
+        run_bound_steps(
+            "delivery",
+            {
+                "claim": locked,
+                **dict.fromkeys(
+                    ("prepare", "reuse", "existing", "implement", "publish"), pytest.fail
+                ),
+            },
+            request=DeliveryTarget(make_ready_issue(), tmp_path, "fixture"),
+        )
+    (run,) = store.list_runs()
+    (step,) = store.list_executions(run.run_id)
+    assert step.outputs["framework_blocker"] == "activity_lock"
+    assert step.outputs["delivery_tracking_version"] == 1

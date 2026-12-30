@@ -1,7 +1,7 @@
 """恢复诊断的决策边界、只读调用、预算与交接回归测试。"""
 
-from dataclasses import replace
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -600,7 +600,8 @@ def test_claim_snapshot_precedes_first_execution(request_context, monkeypatch, p
         execution_loop.run_commit_with_diagnosis(request)
     assert snapshots == [expected, expected]
     summary = str(error.value)
-    assert summary.startswith("首要缺口：缺少账号")
+    assert summary.startswith("首要缺口：verification · Dashboard not found")
+    assert "此前诊断（未复核）" in summary
     assert "上次只读诊断，待复核" not in summary
     assert all(label in summary for label in ("缺少账号", "管理员授权", "最近错误", "sample.json"))
     assert "privateToken" not in summary
@@ -703,3 +704,69 @@ def test_diagnosis_preserves_implementation_focus(request_context, monkeypatch, 
     )
     assert calls == ["codex", "claude" if action == "switch" else "codex"]
     assert "缺少菜单绑定" not in failure.attempt_results[0].detail
+
+
+def test_latest_group_survives_exhaustion(request_context, monkeypatch):
+    """最后一次核实覆盖旧目标，提示不进入持久化的审核标识。"""
+    from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+    from backend.core.use_cases.prd_findings import ReviewHistory
+
+    def denied(gap):
+        return PrdImplementationError(
+            "未通过",
+            proof="UNKNOWN "
+            + json.dumps(
+                {
+                    "id": "FR-1.entry",
+                    "gap": gap,
+                    "next": "核实 --token xyz",
+                    "related": [{"id": "FR-2", "gap": "新建归属", "next": "补测试"}],
+                }
+            ),
+        )
+
+    history = ReviewHistory()
+    initial = history.observe(denied("缺少入口").findings, passed=False)
+    latest = denied("新结果 --token xyz")
+    current = history.observe(latest.findings, passed=False)
+    assert initial["finding_ids"] == current["repeated_ids"]
+    assert "新建归属" in latest.hint and "xyz" not in latest.hint
+    assert "新建归属" not in str(current)
+    assert not history.observe((), passed=False)["resolved_ids"]
+    assert history.observe((), passed=True)["resolved_ids"] == initial["finding_ids"]
+
+    def execute(request):
+        if request.prompt_override:
+            assert "新建归属" in request.prompt_override
+            raise _failure() from latest
+        raise _failure() from denied("旧缺口")
+
+    monkeypatch.setattr(
+        diagnosis,
+        "diagnose_delivery_recovery",
+        lambda *_: diagnosis.RecoveryDecision("continue", "旧目标", "旧证据", "旧建议"),
+    )
+    with pytest.raises(diagnosis.DiagnosedRecoveryError) as caught:
+        diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+    report = str(caught.value)
+    assert (
+        "新结果" in report and "2 项" in report and "旧目标" not in report and "xyz" not in report
+    )
+    from backend.core.use_cases.agent_runner_events import parse_latest_failure
+    from backend.core.use_cases.agent_runner_failure_format import format_failure_comment
+
+    comment = format_failure_comment(caught.value, caught.value.attempt_results)
+    diagnostic = parse_latest_failure([comment])
+    assert diagnostic and "新结果" in diagnostic.summary and "旧目标" not in diagnostic.summary
+
+
+@pytest.mark.parametrize(
+    "related",
+    ["bad", [None], [{"id": "FR-1", "gap": "A", "next": "B"}] * 2, [{"gap": "A", "next": "B"}] * 6],
+)
+def test_bad_findings_do_not_grant_recovery(related):
+    from backend.core.use_cases.prd_findings import parse_findings
+
+    assert not parse_findings(
+        "UNKNOWN " + json.dumps({"gap": "one", "next": "two", "related": related})
+    )

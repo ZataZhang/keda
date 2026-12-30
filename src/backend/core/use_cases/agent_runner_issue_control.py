@@ -575,6 +575,9 @@ def finalize_verifier_takeover(
         handle: gate 交接的 run 句柄；``None`` 时按控制行回读重建（异常栈不
             跨层携带句柄，交班只需 repo/issue 与登记时的 head 绑定）。
     """
+    from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+
+    record_delivery_outputs(human_takeover=True)
     if handle is None and repo_id:
         store = resolve_issue_run_control()
         rebuilt_row = None
