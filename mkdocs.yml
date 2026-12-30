@@ -137,6 +137,8 @@ nav:
       - 可验证交付与数据资产策略: project/verifiable-delivery-strategy.md
       - 交付可靠性与 Agent 评测: project/agent-improvement.md
       - 路线历史: project/roadmap-history.md
+      - 实验记录与复测: experiments/index.md
+      - 历史任务对照与审查决策（2026-12-30）: experiments/2026-12-30-review-and-retries.md
   - 开发者:
       - 评测、模型计价与预算: dev/evaluation.md
       - 评测集说明与样本意义: dev/evaluation-suite-rationale.md
