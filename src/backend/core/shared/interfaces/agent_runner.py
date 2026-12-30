@@ -140,6 +140,8 @@ class IProcessRunner(ABC):
 
     # 同机执行且透传调用级环境的适配器显式声明此能力，远端或替身默认关闭。
     supports_browser_host: bool = False
+    # 二进制对象不能经文本输出流转码，远端执行器须显式提供同一工作树的读取能力。
+    read_git_blob: Callable[[Path, str], bytes] | None = None
 
     # 端口声明与适配器的参数注解必须一致；仅从重复检测中排除签名，方法体仍参与扫描。
     # jscpd:ignore-start

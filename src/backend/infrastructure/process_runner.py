@@ -307,6 +307,25 @@ class SubprocessRunner:
 
     supports_browser_host = True
 
+    @staticmethod
+    def read_git_blob(worktree: Path, object_id: str) -> bytes:
+        """读取已核对大小的 Git 对象原始字节，禁用本机替换引用。
+
+        Args:
+            worktree: 对象所属工作树。
+            object_id: 经调用方核对的完整对象标识。
+
+        Returns:
+            未经文本解码的文件内容。
+        """
+        return subprocess.run(
+            ["git", "--no-replace-objects", "cat-file", "blob", object_id],
+            cwd=worktree,
+            check=True,
+            capture_output=True,
+            timeout=15,
+        ).stdout
+
     @observe_process_model_config
     def run(
         self,

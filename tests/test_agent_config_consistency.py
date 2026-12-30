@@ -675,7 +675,7 @@ def test_app_config_repl_propagates_from_pydantic_settings() -> None:
 
 
 def test_factory_maps_frontend_visual_evidence_settings() -> None:
-    """frontend 视觉证据两键：默认一致，且非默认值能穿过 factory 映射。
+    """前端视觉证据与审查模式：默认一致，且非默认值能穿过 factory 映射。
 
     用非默认值（False / 自定义目录）确保 dropped mapping 不会被两侧相同默认
     掩盖，与 ``test_factory_maps_fix_agent_enabled`` 同型。
@@ -684,6 +684,8 @@ def test_factory_maps_frontend_visual_evidence_settings() -> None:
     from backend.engines.agent_runner.factory import build_app_config_from_settings
     from backend.infrastructure.config.settings import AgentRunnerValidationSettings
 
+    assert AgentRunnerValidationSettings().visual_review_mode == "off"
+    assert ValidationConfig().visual_review_mode == "off"
     assert AgentRunnerValidationSettings().frontend_visual_evidence_required is True
     assert (
         AgentRunnerValidationSettings().frontend_visual_evidence_required
@@ -695,11 +697,13 @@ def test_factory_maps_frontend_visual_evidence_settings() -> None:
 
     settings = AgentRunnerSettings()
     settings.validation = AgentRunnerValidationSettings(
+        visual_review_mode="required",
         frontend_visual_evidence_required=False,
         frontend_paths=["web"],
     )
     app_config = build_app_config_from_settings(settings)
 
+    assert app_config.validation.visual_review_mode == "required"
     assert app_config.validation.frontend_visual_evidence_required is False
     assert app_config.validation.frontend_paths == ("web",)
 

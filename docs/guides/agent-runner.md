@@ -4207,6 +4207,7 @@ verifier 能跑的就是 builder 写进 manifest 的那些 capture 脚本，而�
 - **主演示录屏（`primary_demo`，可选）**：rv 逐项证据是给 verifier 的，人看不出重点；主演示是给人看的那一段。PRD §9.1 的「主演示脚本」写明 3–6 步与每步画面，执行者照脚本另录 `demo-<slug>.mp4`（不复用回归 e2e 顺带录的视频），每步叠字幕、结果停留可读；要证明外部系统行为的步骤用真实依赖，拿不到凭据就在该步字幕写「mock，未验证」。`evidence.json` 顶层写 `primary_demo: {file, steps: [{caption, result, mock}]}`：`file` 必须存在于证据目录，否则证据门禁报错；有它时 PR 证据评论第一块是「主演示」（录屏链接 + 每步结论，mock 步带 ⚠️），rv 逐项内容折叠进 `<details>`，没有它时评论保持原样。verifier 提示词会列出各步，未标注的 mock 记 finding，单独出现时判 yellow。不对录屏时长、字幕或内容做程序检查。
 
 - **默认开、可按仓关**：新键默认 `true`，既有 `.kedacode.toml`（无此键）升级后自动获得该门禁；确需关闭在 `[agent_runner.validation]` 写 `frontend_visual_evidence_required = false`，前端目录命名不同则用 `frontend_paths` 覆盖。
+- **文件边界**：证据枚举和上传共用同一文件检查。空截图、空录屏、硬链接、符号链接和经链接目录引入的视觉文件不计入证据，也不进入上传清单。文件检查不能证明画面内容或还原度。
 - **只拦不产**：本门禁只保证"缺视觉证据即拦下"，不负责替你把证据跑出来；让 runner 环境能跑前端 e2e 属容器化能力。
 
 ### Structured evidence manifest 格式
@@ -7023,3 +7024,79 @@ kc handoff --issue 530 --message "在 --json 输出里补充 delete_command 字�
 - `commit-stages` 的 `check` 与 `commit` 节点分别用正整数 `stalled_after` 控制仅 pytest 耗时变化的连续失败阈值。默认和旧冻结图均为 3。完全相同的失败与工作树仍按原规则提前停止。检查节点的 `no_progress_after` 单独控制无新增执行证据的停滞阈值，默认和旧图均为 2。
 - 看板按本轮失败分类和调用终态给建议，缺乏依据时保留未知。PRD 门禁未通过时，核对实现、验收清单和当前提交的验证证据。
 - 平台确认冲突时优先处理冲突。普通 CI 失败最多补查一个当前提交的失败任务，将失败注解与实时分支比较交给监督器判断。仅有基线落后或一句提示不能决定变基。执行仍受人工接管、工作树、变基额度和受保护推送规则约束。
+
+## 视觉审查判定规则（开发中）
+
+`VisualBatch` 分开接收可信基线固定的必查清单和采集结果。禁止根据收到的截图反推必查范围。漏采、额外状态或状态被替换时，初审不发图，发布复核也不能沿用残缺批次的通过结论。
+
+需要逐状态跟踪缺失证据时，在目标分支预先提交仓库根目录的 `.kedacode-visual-review.toml`。
+
+```toml
+schema_version = 1
+
+[[states]]
+page_id = "board"
+state = "empty"
+```
+
+可为状态添加 `reference = "design/board.png"`。路径从仓库根目录的 `design/` 开始，目录和文件主名只用英文字母、数字、下划线或连字符，清单可记录小写 png、jpg、jpeg 或 webp，当前采集和看图适配器只接受 PNG，其他格式保留未判定。报告中每个引用状态的 `reference_blob` 固定到共同祖先中的非空普通文件。缺文件、链接或无效路径使整份清单无效。读取基线清单和图片时忽略 Git 替换引用。按对象去重后，每批最多读取 64 MiB 原始内容，逐状态记录 SHA-256 摘要 `reference_digest`。超限、读取不完整或执行器不支持二进制读取时，整批保持未判定。摘要不代表图片已解码，也不生成读图回执。
+
+范围检查只读取共同祖先中的普通清单文件（最多 64 KiB）。每个页面和状态标识使用 1 至 80 个英文字母、数字、下划线或连字符，组合必须唯一。前端变更缺少读图回执时，报告记录基线提交、清单 Git 对象和逐状态的 `INCONCLUSIVE`。候选分支修改清单不能缩减本轮范围。清单缺失时保留整体未判定，链接、重复状态或解析失败时另记 `manifest_error`。清单仅列出待核对状态，不执行页面操作，也不授权发送图像。
+
+内部方法 `VisualScopeReport.build_batch` 按共同祖先清单中的页面和状态匹配可信截图，直接复用 Git 原始参考图。漏采保留空项，清单外状态和候选提交不符会被拒绝。审查版本绑定候选提交、清单对象、模式以及采集端提供的模型、配置和环境指纹。拼装批次只在本地进行，不授予外发权限，也不生成读取回执。
+
+内部入口 `run_visual_review` 要求可信调用方按完整清单传入已检查敏感信息的图片字节，缺图保留空项。可信环境通过 `ApprovedVisualReviewer` 绑定固定目的地的适配器、模式、轮次和完整状态集合（含版本及图片摘要）。换图、换版、切换模式或进入复验均需重新授权，否则返回 `SECURITY`。整批核对通过后才发送不可变图片字节。关闭、无授权或任一图片不符时不会发图。本地摘要不能替代适配器的实际读取回执。适配器或缓存中的状态键、轮次或判定字段类型错误时，记录审查故障，已有安全告警优先。适配器报告安全风险或审查故障后，立即保留该结论并停止发送后续图片。生产验证器从本机授权文件读取采集及看图命令，缺少授权时按模式写入未判定报告或阻断交付。
+
+内部函数 `decide_visual_review` 按状态核对候选版本、实际截图摘要和可选参考图摘要。调用方须从可信基线生成清单，从图像适配器取得读取回执。模型自述不能作为回执。实际截图和参考图须分别提供对应的读取摘要。即使两张图内容相同，也不能用一次读取代替两项回执。摘要对调或缺失时，结果为 `INCONCLUSIVE`，不会触发返工。同一轮的所有状态必须来自同一候选版本。即使各自匹配清单，混用版本也不能通过或触发返工。每份结果须绑定本轮轮次，即使截图相同也不能沿用上一轮通过结论。没有参考图时只评质量，若仍给出还原度结论则判为证据不足，不能触发返工。缺少状态、重复状态（包括同一状态绑定不同截图）、版本不一致或缺少必要分项时，强制模式阻止交付。安全风险和审查服务异常优先于返工。只有强制模式首轮的明确偏差会请求修复，复验仍有偏差时停止。仅报告模式保留结论，关闭模式不产生判定。
+
+还原度和质量各自判为 `BLOCKER` 时，须分别提供对应的 `VisualBlocker`。每条发现写明位置、预期、观察、依据、影响、最小修复和复验动作。依据限设计、明确规则或操作障碍，设计依据须有参考图。发现缺项、与分项结论不符或仅属偏好时判为 `INCONCLUSIVE`，不派发返工。这项检查只验证字段完整性和对应关系，仍需独立审查者核实内容。
+
+内部入口 `review_with_visual_repair` 保留初验的逐状态结论和返工依据。仅强制模式下证据完整的首轮阻断可以调用一次修复与重采入口。预算用尽时传入空入口，原阻断保留。复验必须换用新提交和第二轮授权，基线、清单、环境指纹、状态集合及对应参考图摘要保持不变。末轮结论用于判断是否仍需阻止交付，历史记录不能再次派发返工。每次向看图适配器发送前复查授权。上传前重新比对当前配置、提交、可信记录与图片摘要，撤销公开权限后旧图不再上传。
+
+内部函数 `recheck_visual_review` 在发布复核时重新核对完整状态、版本、轮次和当前图片字节。调用方应从可信来源重新取得清单和快照。即使清单里的摘要未变，图片被替换也会使旧通过结论失效。复核保留安全风险和审查故障，不会再次发图或请求返工。
+
+适配器抛出异常或未返回审查对象时，记录为 `REVIEW_INCIDENT`，必选模式阻止交付，不触发实现返工。
+
+在 `[agent_runner.validation]` 设置 `visual_review_mode`。默认 `off` 保留原行为。独立验证入口先固定候选提交。计算共同祖先和检查差异时忽略本地 Git 替换对象，报告沿用同一候选提交。按共同祖先到该提交的差异检查 `frontend_paths`，与普通 verifier 开关独立。前端子模块的提交指针变化也计入范围，即使本机 Git 配置忽略子模块。共享样式文件（CSS、SCSS、Sass、Less、Stylus）也触发审查。任务可在 Issue 正文用 `<!-- kc:visual-state board/loaded -->` 指定状态，多项重复写。每项必须存在于获批清单，仍核对整个清单。仅改后端且没有状态声明时跳过。无法确认范围或前端缺可信读图回执时，`report` 在任务证据目录写入版本化 `visual-review.json`，记录 `INCONCLUSIVE` 后继续；`required` 写入同一记录并按验证能力不可用停止，不要求实现者盲目返工。报告中的空回执明确表示没有可信图像读取证明，不能被解释为视觉通过。发布前复用同一提交的验证结果时也按当前配置检查视觉范围。快速合并、直接创建 PR 和 PRD 自动合并跳过普通独立验证时，仍执行这项检查。
+
+#### 接通授权采集和只读看图
+
+在仓库外安装已审计的两个适配器，并在 `git rev-parse --git-common-dir` 指向的目录写入 `kc-visual.toml`。该文件由仓库维护者管理，不随分支发布。示例路径应换成本机绝对路径，Windows 可用带盘符的路径。候选树根目录若出现同名文件，停止传图。停用审查可将 `visual_review_mode` 设为 `off`。单独删除授权文件会让强制模式保持等待。
+
+```toml
+capture = ["/opt/review/capture"]
+review = ["/opt/review/read-images"]
+model = "approved-vision"
+publish_images = false
+rules = ["保留桌面分栏", "允许订单数据换行"]
+[environment]
+viewport = [1050, 680]
+dpr = 1
+locale = "zh-CN"
+theme = "light"
+fixture = "synthetic-orders"
+```
+
+两条命令均在独立临时目录运行，标准输入和标准输出各为一个 UTF-8 JSON 对象。禁止将外部文字当作指令。适配器是可信边界，应由操作者保护 Git 元数据、适配器文件和模型凭据，只允许其使用本机批准的目的地。通用进程端口不提供操作系统级网络隔离。
+
+1. 采集端接收 `worktree`、`candidate_sha`、`baseline`、`state`、`environment`、`reference` 和 `output`。按页面及状态在干净候选版本走真实路由，用环境指定的视口和代表数据截取完整页面，弹窗保留父级。将 PNG 写入 output。核查设计原图和实拍图均可发给获准模型后，回传实际的 candidate_sha、state、environment、`entry="application"`、`full_viewport=true` 和 `safe_to_send=true`。不满足任一条件即停。整批最多 32 个状态，每张 PNG 至多 16 MiB，尺寸不符重采一次。无原型时 reference 为空，只评价质量。
+2. 看图端接收 `images` 内的 actual 和可选 reference 文件路径，以及 model、environment、rules。实际读取每个文件并交给指定视觉模型，独立计算每个文件的 SHA-256，放在 `read.actual` 和 `read.reference`，无参考时后者为 null。返回 `observation`、`fidelity`、`quality` 和 `findings` 数组。无参考时 fidelity 必须为 null。每项阻断说明 dimension、basis、location、expected、observed、evidence、impact、repair 和 recheck。仅偏好建议记 NON-BLOCKING。测试见 `tests/test_visual_delivery.py`。
+3. 首轮明确阻断只经现有 verifier 预算和授权交给可写执行者。修复后对新提交重新采集，复验仍错即交人。发布前重新采集并对照输入摘要，仅同版本、同环境、同状态、同轮次、同图片复用原结论。显式跳过独立验证时不会生成视觉通过记录。
+4. 本机完整材料在 Git 公共元数据目录的 `kc-visual/` 下。任务目录的 `visual-review.json` 默认不含原图或观察文字。首轮阻断另存 `visual-review-initial.json`。只有明确允许向 PR 读者公开图片和报告时才设 `publish_images=true`，同一条证据评论并排链接设计原图与实拍。此授权不覆盖业务验收自己上传的其他文件。
+
+#### 隔离复现侧栏错位
+
+在安装了 Node 和 pnpm 的 macOS 或 Windows 上，从仓库根目录执行以下命令。样例仅使用回环地址和虚构订单。
+
+```sh
+cd tests/playwright-e2e
+pnpm --ignore-workspace install --frozen-lockfile
+pnpm --ignore-workspace exec playwright install chromium
+node tests/visual-fixture/capture.mjs
+```
+
+脚本在 1280×800 视口采集四个版本，每版各有明细弹窗打开、关闭两张 PNG。基线 `main` 同时登记这两个必查状态。`copy-control` 只增加允许换行的文案，脚本检查正文变高且侧栏横坐标不变。`candidate~1` 的侧栏落到底部，`candidate` 恢复分栏。加 `--preview` 可在两分钟内访问打印地址下的 `/design`、`/copy`、`/broken` 和 `/fixed`，预览不生成证据。
+
+脚本输出临时目录。盲测时只提供其中的 `blind/`，按文件后缀把三个随机编号的候选与同状态的 `reference` 配对。先记录各组判断，再用上层 `captures.json` 中的 alias、路由、Git 提交、树、坐标和两张图的摘要核对。截图属于隔离浏览器样例，脚本不注册任务、不发送图片，也不生成模型读图回执或产品验收结论。
+
+修改 `tests/playwright-e2e/tests/visual-fixture/` 的 PR 会在 Ubuntu 的 Frontend Build 中复用 Chromium 运行样例。`sidebar-fixture` 保留原图、匿名副本和对照记录三天，不上传隔离 Git 仓库。

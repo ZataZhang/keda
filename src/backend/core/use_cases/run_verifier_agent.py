@@ -451,6 +451,127 @@ def _reject_unpublished_verdict(
     return error
 
 
+def check_visual_review_scope(
+    worktree_path: Path,
+    config: AppConfig,
+    process_runner: IProcessRunner,
+    *,
+    evidence_dir: Path | None = None,
+    allow_repair: bool = False,
+    skipped: bool = False,
+    issue_body: str = "",
+) -> None:
+    """按已提交差异确定视觉范围，缺少可信回执时不把普通验证当作读图。
+
+    Args:
+        worktree_path: 待验证的候选工作树。
+        config: 当前任务的可信配置。
+        process_runner: 执行 Git 范围查询的进程接口。
+        evidence_dir: 可选的任务证据目录，仅允许写入当前工作树。
+        allow_repair: 普通验证可进入受控修复，快速路径不可启动写入。
+        issue_body: 任务正文可指定基线清单中必须审查的状态。
+        skipped: 显式跳过时保留未验证记录，不能发布视觉通过。
+
+    Raises:
+        VerifierUnavailableError: 强制审查缺少可信读图回执或无法判定范围。
+    """
+    from backend.core.use_cases.visual_review import decide_visual_review
+    from backend.core.use_cases.visual_scope_report import VisualScopeReport
+
+    mode = config.validation.visual_review_mode
+    if mode == "off":
+        return
+    prefixes = [path.strip().strip("/") for path in config.validation.frontend_paths]
+    baseline = None
+    candidate_sha = None
+    requested = frozenset()
+    scope_reason = "cannot establish committed frontend scope"
+    try:
+        candidate_sha = get_head_sha(worktree_path, process_runner)
+        if not candidate_sha:
+            raise OSError("Missing candidate commit")
+        base_sha, _ = resolve_branch_base(
+            worktree_path, process_runner, git=config.git, head_ref=candidate_sha
+        )
+        requested = frozenset(
+            state.strip()
+            for state in re.findall(r"<!--\s*kc:visual-state\s+([^<>]*?)-->", issue_body)
+        )
+        if base_sha and requested:
+            baseline = base_sha
+            scope_reason = "task requests visual review"
+        elif base_sha and prefixes and all(prefixes):
+            diff = process_runner.run(
+                [
+                    "git",
+                    "--no-replace-objects",
+                    "--literal-pathspecs",
+                    "diff",
+                    "--quiet",
+                    "--no-ext-diff",
+                    "--ignore-submodules=none",
+                    base_sha,
+                    candidate_sha,
+                    "--",
+                    *prefixes,
+                ],
+                cwd=worktree_path,
+                check=False,
+            )
+            if diff.return_code == 0:
+                diff = process_runner.run(
+                    [
+                        "git",
+                        "--no-replace-objects",
+                        "diff",
+                        "--quiet",
+                        "--no-ext-diff",
+                        base_sha,
+                        candidate_sha,
+                        "--",
+                        "*.css",
+                        "*.scss",
+                        "*.sass",
+                        "*.less",
+                        "*.styl",
+                    ],
+                    cwd=worktree_path,
+                    check=False,
+                )
+                if diff.return_code == 0:
+                    return
+            if diff.return_code == 1:
+                baseline = base_sha
+                scope_reason = "frontend changes lack trusted image read receipts"
+    except (OSError, subprocess.SubprocessError):
+        _logger.warning("Could not determine the committed visual review scope")
+    from backend.core.use_cases.visual_delivery import VisualDelivery
+
+    decision = decide_visual_review(mode, frozenset(), (), 1)
+    message = f"Visual review {decision.verdict}: {scope_reason}."
+    if evidence_dir is not None:
+        try:
+            resolved_dir = evidence_dir.resolve()
+            if not resolved_dir.is_relative_to(worktree_path.resolve()):
+                raise OSError("Evidence directory outside worktree")
+            scope = VisualScopeReport(
+                baseline=baseline,
+                mode=mode,
+                candidate_sha=candidate_sha,
+                scope_reason=scope_reason,
+                requested=requested,
+            )
+            delivery = VisualDelivery(scope, worktree_path, resolved_dir, process_runner)
+            if not skipped and delivery.run(allow_repair=allow_repair):
+                return
+            scope.write(resolved_dir, worktree_path, process_runner)
+        except (OSError, subprocess.SubprocessError):
+            _logger.warning("Unable to persist visual review report")
+    if decision.blocks_delivery:
+        raise VerifierUnavailableError(message)
+    _logger.warning("%s", message)
+
+
 def run_verifier_gate(
     issue: IssueSummary,
     worktree_path: Path,
@@ -505,6 +626,14 @@ def run_verifier_gate(
             verifier 运行并接入取消探针，**开放人工接管窗口**；``None``（未带
             ``--repo-id`` 的手工 CLI 运行）跳过登记，行为与本特性之前一致。
     """
+    check_visual_review_scope(
+        worktree_path,
+        config,
+        process_runner,
+        evidence_dir=resolve_issue_evidence_dir(worktree_path, config, issue),
+        allow_repair=True,
+        issue_body=issue.body,
+    )
     if not config.validation.verifier_enabled:
         return None
     if not validation_required(issue.body, config):

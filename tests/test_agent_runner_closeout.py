@@ -161,9 +161,11 @@ class _CloseoutScenarioRunner(FakeProcessRunner):
         """Serve the git / verification / agent calls the execution loop makes."""
         command_tuple = tuple(command)
         self.calls.append(list(command))
-        if command_tuple[:3] == ("git", "rev-parse", "--verify") or command_tuple[:2] == (
+        if command_tuple[:3] == ("git", "rev-parse", "--verify") or command_tuple[:4] == (
             "git",
+            "--no-replace-objects",
             "merge-base",
+            "--",
         ):
             return CommandResult(command_tuple, 0, "before-sha", "")
         if command_tuple[:2] == ("git", "show"):

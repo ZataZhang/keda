@@ -577,6 +577,7 @@ class AgentRunnerValidationSettings(BaseModel):
     verifier_inactivity_timeout_seconds: int = 1200
     artifact_health_enabled: bool = True
     frontend_visual_evidence_required: bool = True
+    visual_review_mode: Literal["off", "report", "required"] = "off"
     frontend_paths: list[str] = Field(default_factory=lambda: ["frontend-admin", "frontend-public"])
     # jscpd:ignore-end
 
