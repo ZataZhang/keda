@@ -782,7 +782,13 @@ def mark_pull_request_ready(client: _ClientProtocol, pr_number: int) -> None:
         )
 
 
-def merge_pull_request(client: _ClientProtocol, pr_number: int, *, method: str = "squash") -> None:
+def merge_pull_request(
+    client: _ClientProtocol,
+    pr_number: int,
+    *,
+    method: str = "squash",
+    expected_head: str | None = None,
+) -> None:
     """Merge a Pull Request using ``gh pr merge`` with the requested method.
 
     ``method`` only accepts ``"squash"`` for now. Squashing gives a single
@@ -795,6 +801,7 @@ def merge_pull_request(client: _ClientProtocol, pr_number: int, *, method: str =
     Args:
         pr_number: Target Pull Request number.
         method: Merge method; must be ``"squash"``.
+        expected_head: 合并时由远端原子核对的已复验提交。
 
     Raises:
         ValueError: When ``method`` is not ``"squash"``.
@@ -807,6 +814,11 @@ def merge_pull_request(client: _ClientProtocol, pr_number: int, *, method: str =
     recovery_store = getattr(client, "recovery_store", None)
     command = ["gh", "pr", "merge", str(pr_number), "--squash"]
 
+    if expected_head is not None:
+        if not expected_head:
+            raise ValueError("预期合并提交不能为空")
+        command.extend(["--match-head-commit", expected_head])
+
     send_merge = partial(
         send_github_write_command,
         client,
@@ -816,6 +828,8 @@ def merge_pull_request(client: _ClientProtocol, pr_number: int, *, method: str =
 
     def reconcile_merge() -> str | None:
         pr_state = get_pull_request_monitor_state(client, pr_number)
+        if expected_head is not None and pr_state.get("head_sha") != expected_head:
+            return None
         return f"pr:{pr_number}:merged" if pr_state["merged"] is True else None
 
     if recovery_store is None:
@@ -828,7 +842,7 @@ def merge_pull_request(client: _ClientProtocol, pr_number: int, *, method: str =
             issue_number=pr_number,
             operation_kind="pull_request_merge",
             target=f"repos/{owner_repo}/pulls/{pr_number}:merge",
-            payload_text=method,
+            payload_text=f"{method}:{expected_head}" if expected_head else method,
         ),
         send=send_merge,
         reconcile=reconcile_merge,

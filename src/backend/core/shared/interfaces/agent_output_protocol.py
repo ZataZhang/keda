@@ -18,10 +18,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Mapping
+from typing import TYPE_CHECKING
 
 from backend.core.shared.models.agent_spec import (
     CLAUDE_STREAM_JSON_PROTOCOL_ID,
@@ -70,6 +70,7 @@ class OutputRelayRequest:
             只能诊断、不能处置（fail-closed，不是静默假成功）。
         cancel_check: Issue 级 verifier 接管取消探针（Issue #278），由支持的协议
             传给拥有子进程的 watchdog；未接入 watchdog 的协议不得声称支持接管取消。
+        env_profile: 需要在实际启动进程时强制执行的环境档。
         session_observer: 执行器首次报告会话身份时的旁路回调，用于活跃控制目标绑定。
     """
 
@@ -87,6 +88,7 @@ class OutputRelayRequest:
     attempt_key: str | None = None
     cancel_check: Callable[[], bool] | None = None
     session_observer: Callable[[str], None] | None = None
+    env_profile: str | None = None
 
 
 class IAgentOutputProtocol(ABC):

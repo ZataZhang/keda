@@ -208,6 +208,49 @@ def run_queue_pass(request: RunOnceRequest) -> int:
             _logger.error("Targeted Issue #%d could not be fetched: %s", target_issue_number, exc)
             return 1
 
+    if (
+        target_issue_summary is not None
+        and config.labels.failed in target_issue_summary.labels
+        and not dry_run
+    ):
+        from backend.core.use_cases.cross_repo_candidate_policy import is_cross_repo_stack
+
+        target_decl = parse_dependency_marker(target_issue_summary.body)
+        if is_cross_repo_stack(target_decl):
+            assert target_decl is not None
+            target_verdict = evaluate_dependencies(target_decl, github_client, config.labels)
+            if not target_verdict.satisfied:
+                from backend.core.use_cases.cross_repo_candidate_gates import (
+                    reconcile_cross_repo_stack_pause,
+                )
+
+                reconcile_cross_repo_stack_pause(
+                    repo_path, target_issue_summary, github_client, process_runner
+                )
+                github_client.edit_issue_labels(
+                    target_issue_number,
+                    add=[config.labels.ready, config.labels.waiting],
+                    remove=[config.labels.failed, config.labels.running],
+                )
+                mark_dependency_waiting(
+                    issue=github_client.get_issue(target_issue_number),
+                    verdict=target_verdict,
+                    github_client=github_client,
+                    labels_config=config.labels,
+                    dry_run=False,
+                )
+                _logger.info(
+                    "Issue #%d cross-repo stack failed attempt paused on live dependency gate.",
+                    target_issue_number,
+                )
+                return 0
+            github_client.edit_issue_labels(
+                target_issue_number,
+                remove=[config.labels.failed],
+                add=[config.labels.ready],
+            )
+            target_issue_summary = github_client.get_issue(target_issue_number)
+
     if target_issue_summary is not None:
         if is_human_controlled(target_issue_summary.labels):
             _logger.info("Issue #%d 已由人工接管。", target_issue_number)
@@ -304,6 +347,18 @@ def run_queue_pass(request: RunOnceRequest) -> int:
                 declaration, github_client, config.labels, probe_cache=probe_cache
             )
             if not verdict.satisfied:
+                if not dry_run:
+                    from backend.core.use_cases.cross_repo_candidate_gates import (
+                        reconcile_cross_repo_stack_pause,
+                    )
+                    from backend.core.use_cases.cross_repo_candidate_policy import (
+                        is_cross_repo_stack,
+                    )
+
+                    if is_cross_repo_stack(declaration):
+                        reconcile_cross_repo_stack_pause(
+                            repo_path, issue, github_client, process_runner
+                        )
                 mark_dependency_waiting(
                     issue=issue,
                     verdict=verdict,

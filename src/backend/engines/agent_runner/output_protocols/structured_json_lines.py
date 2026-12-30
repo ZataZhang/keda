@@ -6,9 +6,11 @@ import json
 from collections.abc import Callable
 
 from backend.core.shared.interfaces.agent_output_protocol import OutputRelayRequest
+from backend.core.shared.interfaces.agent_runner import CANDIDATE_CHILD_ENV_PROFILE
 from backend.core.shared.models.agent_runner import CommandResult
 from backend.core.shared.models.agent_spec import PROMPT_DELIVERY_STDIN
 from backend.infrastructure.agent_stream_usage import StreamUsageCollector
+from backend.infrastructure.candidate_sandbox import CandidateSandbox
 from backend.infrastructure.child_env import build_sanitized_child_env, merge_child_env_overrides
 from backend.infrastructure.process_runner import run_filtered_claude_stream
 
@@ -48,6 +50,17 @@ def render_item_completed(
     return item_renderer(item_payload)
 
 
+def relay_launch(
+    request: OutputRelayRequest, argv: tuple[str, ...]
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """在协议处理完提示词后包裹实际命令，避免协议改写沙箱参数。"""
+    if request.env_profile == CANDIDATE_CHILD_ENV_PROFILE:
+        env = request.env_overrides or {}
+        command, clean = CandidateSandbox.for_process(request.cwd, env).launch(argv, env)
+        return tuple(command), clean
+    return argv, merge_child_env_overrides(build_sanitized_child_env(), request.env_overrides)
+
+
 def relay_structured_json_lines(
     request: OutputRelayRequest,
     *,
@@ -56,8 +69,9 @@ def relay_structured_json_lines(
 ) -> CommandResult:
     """运行结构化 JSONL 子进程、渲染可读输出并采集会话观察值。"""
     usage_collector = StreamUsageCollector(session_observer=request.session_observer)
+    command, env = relay_launch(request, request.argv)
     completed = run_filtered_claude_stream(
-        request.argv,
+        command,
         cwd=request.cwd,
         timeout=request.timeout,
         inactivity_timeout=request.inactivity_timeout,
@@ -70,7 +84,7 @@ def relay_structured_json_lines(
         label=request.label,
         usage_collector=usage_collector,
         line_renderer=line_renderer,
-        env=merge_child_env_overrides(build_sanitized_child_env(), request.env_overrides),
+        env=env,
         attempt_key=request.attempt_key,
         cancel_check=request.cancel_check,
     )

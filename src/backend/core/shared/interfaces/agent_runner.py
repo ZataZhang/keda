@@ -108,6 +108,9 @@ core 层只声明档名并请求该档，白名单策略本体在 infrastructure
 （GitHub token、模型 API key 等）默认不在白名单内，验证脚本不可见。
 """
 
+CANDIDATE_CHILD_ENV_PROFILE = "candidate_sandbox"
+"""跨仓候选执行仅接受任务目录和受控回环端口。"""
+
 WORKFLOW_CHILD_ENV_PROFILE = "workflow_command"
 """通用工作流命令的精确环境白名单档，不按前缀放行变量。"""
 
@@ -920,7 +923,9 @@ class IGitHubClient(ABC):
         ...
 
     @abstractmethod
-    def merge_pull_request(self, pr_number: int, *, method: str = "squash") -> None:
+    def merge_pull_request(
+        self, pr_number: int, *, method: str = "squash", expected_head: str | None = None
+    ) -> None:
         """Merge a Pull Request using the configured merge method.
 
         ``method`` only accepts ``"squash"`` for now. Calls requesting any
@@ -934,6 +939,7 @@ class IGitHubClient(ABC):
 
         Args:
             pr_number: Target PR number to merge.
+            expected_head: 要求远端分支仍指向的提交。
             method: Merge method; ``"squash"`` is the only supported value.
 
         Raises:

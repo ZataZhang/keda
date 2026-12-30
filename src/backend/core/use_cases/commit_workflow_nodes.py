@@ -56,6 +56,7 @@ from backend.core.use_cases.agent_runner_validation import (
 )
 from backend.core.use_cases.agent_runner_verdict import VerifierRedVerdictError
 from backend.core.use_cases.commit_recovery_invocation import invoke_commit_recovery
+from backend.core.use_cases.cross_repo_candidate_store import CandidateStackPausedError
 from backend.core.use_cases.delivery_node_record import CommitInputs, record_delivery_outputs
 from backend.core.use_cases.invocation_node import runner_step
 from backend.core.use_cases.prd_repair import PrdRepair
@@ -655,6 +656,8 @@ class CommitWorkflowNodes:
                         expected_branch=req.expected_branch,
                         publish_stage=req.publish_stage,
                     )
+            except CandidateStackPausedError:
+                raise
             except VerificationFailedError as exc:
                 ops._handle_external_check_failure(
                     self.state.attempt_record_context, exc, "commit", self.state.check_history
@@ -784,6 +787,8 @@ class CommitWorkflowNodes:
                 )
             return None
         except ClaimLeaseLost:
+            raise
+        except CandidateStackPausedError:
             raise
         except (RuntimeError, subprocess.CalledProcessError, VerificationFailedError) as fix_exc:
             if isinstance(fix_exc, (VerificationFailedError, subprocess.CalledProcessError)):

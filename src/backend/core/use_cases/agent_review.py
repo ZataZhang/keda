@@ -48,6 +48,7 @@ from backend.core.use_cases.agent_runner_session_store import (
     resolve_resumable_session_id,
 )
 from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
+from backend.core.use_cases.cross_repo_candidate_store import CandidateStackPausedError
 from backend.core.use_cases.agent_runner_failure import (
     AgentExecutionError,
     AgentUnavailableError,
@@ -672,6 +673,8 @@ def run_pre_pr_review(
                     issue.number,
                     reviewer_decision.verdict,
                 )
+            except CandidateStackPausedError:
+                raise
             except Exception as exc:  # noqa: BLE001
                 action_summary = f"{patch_author} patch failed to commit: {exc}"
                 last_failure_summary = action_summary

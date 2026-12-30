@@ -834,6 +834,7 @@ def test_running_publish_recovery_holds_worktree_lock_around_heal(
     worktree once mid-rebase Issues become reachable by the recovery path.
     """
     import backend.core.use_cases.agent_runner_issue_handlers as handlers
+    import backend.core.use_cases.agent_runner_publication as publication
 
     events: list[str] = []
     issue = _make_ready_issue(85, "Issue #85", "", (AppConfig().labels.running,))
@@ -857,7 +858,7 @@ def test_running_publish_recovery_holds_worktree_lock_around_heal(
     )
     monkeypatch.setattr(handlers, "_reuse_existing_local_commit", lambda *a, **k: object())
     monkeypatch.setattr(
-        handlers,
+        publication,
         "_finish_existing_commit_publication",
         lambda **k: events.append("publish"),
     )

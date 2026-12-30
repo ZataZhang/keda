@@ -196,7 +196,10 @@ def _resolve_dependencies(
     # branch. Multiple upstreams would need a DAG, which the runner does not
     # model (it forks from ``issue-<first>`` only), so reject it loudly instead
     # of silently ignoring every upstream but the first.
-    if sequence == "stack" and len(deduped_issues) > 1:
+    cross_repo_stack = sequence == "stack" and bool(
+        from_prd.references or (explicit and explicit.references)
+    )
+    if sequence == "stack" and not cross_repo_stack and len(deduped_issues) > 1:
         raise ValueError(
             "Sequence: stack supports exactly one upstream Issue, but "
             f"{len(deduped_issues)} were resolved: {deduped_issues}. "
@@ -724,7 +727,16 @@ def create_issue_from_prd(
     ):
         sequence = "via-main"
     if references and sequence == "stack":
-        raise ValueError("Cross-repository dependencies do not support stack.")
+        from backend.core.shared.models.agent_runner import DependencyDeclaration
+        from backend.core.use_cases.delivery_dependency_edit import validate_dependency_selection
+
+        validate_dependency_selection(
+            DependencyDeclaration(
+                issue_numbers=resolved_issues,
+                sequence=sequence,
+                references=references,
+            )
+        )
     validate_sources(github_client, references)
     if request.dependency_sequence is not None or request.depends_on or requested:
         from backend.core.shared.models.agent_runner import (

@@ -365,7 +365,7 @@ kc issue create tasks/pending/sample.md --repo-id beta --no-ready --depends-on-d
 kc issue dependencies set 24 --repo-id beta --depends-on-delivery 'https://github.com/org/alpha/issues/17 condition=accepted'
 ```
 
-每个来源重复一次参数。跨仓必须经主线，不能 stack。默认 `merged` 要求完成的 Issue 仅关联一个合入授权目标分支的 PR，且具有完整合入 SHA。仅关闭、取消、仓库身份漂移、环路、限流或不能核实的情况继续等待。`accepted` 另需授权人于关闭及合入后在上游 Issue 独立发表 `/kc-accept <完整合入 SHA>`。编辑、版本不符或后续 `/kc-revoke <完整合入 SHA>` 使确认失效。只处理最后 100 条评论，未找到就等待。该确认只用于判断依赖。依赖满足不会授予排队、执行或合并权限。
+每个来源重复一次参数。跨仓默认经主线（`via-main`）等待合入/验收；仅在来源授权项显式开启 `allow_stack` 且任务显式选择单个跨仓 Stack 时才允许先试用开放候选 PR（见下方[跨仓候选试用](#cross-repo-candidate-stack)）。默认 `merged` 要求完成的 Issue 仅关联一个合入授权目标分支的 PR，且具有完整合入 SHA。仅关闭、取消、仓库身份漂移、环路、限流或不能核实的情况继续等待。`accepted` 另需授权人于关闭及合入后在上游 Issue 独立发表 `/kc-accept <完整合入 SHA>`。编辑、版本不符或后续 `/kc-revoke <完整合入 SHA>` 使确认失效。只处理最后 100 条评论，未找到就等待。该确认只用于判断依赖。依赖满足不会授予排队、执行或合并权限。
 
 #### 让任务等待发布和部署 {#delivery-readiness}
 
@@ -424,7 +424,63 @@ token_env = "STAGE_SCHEMA_READER"
 - `kc issue create` 将 `Gate type: hard` 的依赖物化为 Issue body 中的 `<!-- kc:depends-on ... -->` marker
 - runner 每次轮询时实时查询 GitHub 状态：依赖未满足时跳过领取、叠加 `agent/waiting` label 并写等待 comment
 - 依赖未满足的 ready Issue 不消耗本轮的领取额度；runner 会继续扫描后续 ready Issue，直到找到可领取任务或扫描窗口耗尽
-- 本仓 Issue 上游全部 closed 后，下一轮轮询自动移除 `agent/waiting` 并正常领取；此旧语义不能用于跨仓依赖
+- 本仓 Issue 上游全部 closed 后，下一轮轮询自动移除 `agent/waiting` 并正常领取；此旧语义不能用于跨仓 `via-main` 依赖
+
+### 跨仓候选试用（显式跨仓 Stack） {#cross-repo-candidate-stack}
+
+显式跨仓 `Sequence: stack`（`--sequence stack` 配合跨仓 Issue URL，marker 形如 `<!-- kc:depends-on https://github.com/org/alpha/issues/17 condition=merged mode="stack" -->`）允许下游在**上游候选 PR 尚未合入**时提前开发，但**只把「可开发」与「可交付」分开判定**：
+
+- **默认仍等合入**：跨仓 URL 未指定策略时默认 `via-main`，不会因单个引用自动 stack。`gate_type` 仍需为 `hard` 才会写入依赖 marker。
+- **单来源与唯一 PR**：一条声明最多一个跨仓 URL 引用（多候选拒绝）；来源项必须设 `allow_stack = true` 和非空 `stack_config_version`。候选 PR 必须在来源 Issue 的关联关闭 PR 中**唯一**且 `OPEN`，目标分支等于 `source.base`、目标仓库节点 ID 匹配、`headRefOid` 为非零 40 位十六进制提交号。默认只接受同仓 PR；fork PR 必须列在 `approved_forks` 中。声明图含自环、间接环或超过读取预算一律等待。下游本地 `#N` 附加依赖仍按常规关闭条件独立判定。
+- **下游 Git 基线不变**：下游 worktree 从自身目标分支（beta 的 `main`）创建工作树，不做跨仓 git rebase，也不把上游分支检出到下游分支。
+
+机器管理员在 `delivery-sources.toml` 中配置候选授权与受信任准备参数（`delivery-sources.toml` 始终只放在全局注册表旁，不提交进仓库）：
+
+```toml
+[[sources]]
+consumer = "beta"
+repo_id = "alpha"
+slug = "org/alpha"
+node_id = "REPLACE_REPOSITORY_NODE_ID"
+base = "main"
+reviewers = ["REPLACE_USER_NODE_ID"]
+allow_stack = true
+stack_config_version = "stack-cfg-v1"
+# 可选：离线或私有镜像测试时覆盖 fetch/checkout 远端；默认 https://github.com/<slug>.git
+git_remote = "https://github.com/org/alpha.git"
+approved_forks = ["trusted-fork-owner/alpha"] # 可选
+# 可选：默认覆盖全部四种消费者；可按来源裁剪
+stack_consumers = ["python", "npm", "service", "cli"]
+stack_python_project = "."          # 含 pyproject.toml 的相对目录（默认 "."）
+stack_python_import = "candidate_pkg" # 隔离 venv 内导入模块名（python 消费者必填）
+stack_npm_project = "npm"            # 含 package.json 的相对目录（默认 "."）
+stack_service_entry = "service.py"   # 相对源码根的服务脚本（默认 "service.py"）
+stack_cli_entry = "cli.py"           # Python CLI 入口相对路径（默认 "cli.py"）
+stack_cli_name = "candidate-cli"     # 子进程 PATH 中命令名（默认 "candidate-cli"）
+```
+
+四类适配器契约（全部在任务工作树 `.agent-runner/cross-repo-candidate/runs/<代数>-<head>/` 下执行）：
+
+- **Python**：用本机 `uv` 以 `uv build --wheel --no-build-isolation --offline` 构建 wheel，再以 `uv venv` + `uv pip install --no-index` 安装到任务专属 venv（无 system-site-packages）。消费证明来自隔离模式 `python -I` 实际 `import` 后得到的 `__file__` 与 `CANDIDATE_MARKER`（缺省回落 `__version__`），并记录 wheel SHA-256。
+- **npm**：用真实 `npm pack` 生成 tarball（记录 SHA-256），再以 `npm install --prefix <任务目录> --ignore-scripts --offline` 安装到任务专属目录。工作树 `node_modules` 只包含指向该任务目录逐包的符号链接（写入 worktree 的 `git info/exclude`，不链接主检出整个 `node_modules`、不改下游 `package.json` 或锁文件）。消费证明取 `require.resolve` 的真实路径与 `MARKER`。
+- **回环服务**：以 `<任务venv>/bin/python <源码>/service.py --host 127.0.0.1 --port {port}` 在动态端口启动独立进程组。只接受 `127.0.0.1` 监听且 `psutil` 核对 socket 属于该进程组；`/health`（可用 `stack_service_health` 改）返回 JSON `marker`（或纯文本标识）。随后再从子进程环境真实请求一次该 URL 记录消费标识。
+- **CLI**：在任务目录生成只指向本次环境的包装脚本并把它放在子进程 `PATH` 最前（不修改全局安装或日常 `kc`/daemon）。以 `command -v` 核对实际可执行文件路径并运行 `--version` 读取标识，同时记录源脚本摘要。
+
+构建、探针、服务、Agent 和验证命令均使用操作系统隔离。当前仅支持具备隔离能力的 macOS 宿主和离线 Agent，详见[跨仓候选进程隔离](candidate-process-isolation.md)。
+
+生命周期与安全边界：
+
+1. **租约与报告**：每次绑定记录 `lease_id`、任务完整 Issue URL、下游分支、工作树路径、源仓库节点 ID、PR 号、`head_sha`、`stack_config_version`、递增 `generation` 与受管服务凭证（pid、pgid、进程创建时刻、argv）。报告落在 `.agent-runner/cross-repo-candidate/`（已被 git 忽略），每次验证结果绑定当时的下游 `HEAD` 与 tree。
+2. **漂移与恢复**：每次准备、恢复、提交代理和发布前核对远端候选 `headRefOid`（同时 `git ls-remote` 核对远端分支指针）与配置版本。发现 head 漂移先冻结旧报告（归档副本 `status="frozen"`、`checks_passed=false`，清空子进程环境），再按新提交重建新代数租约；提交前漂移则直接抛出暂停异常，**在 `git add` 之前**停住，保留暂存区、commit-request 与未提交文件。崩溃恢复先核实租约归属与进程创建时刻/进程组/argv，只停身份完全匹配的自有服务，绝不按进程名杀进程；`pid` 被同名无关进程复用或租约被替换时拒绝发信号、拒绝接管并暂停。
+3. **上游取消/拒绝合入**：上游未合入关闭（`NOT_PLANNED` 或无有效合入）时依赖判定不再放行；daemon 等待分支、定向 `kc run`（含上次失败遗留 `agent/failed` 的跨仓栈任务）与新进程恢复会收敛自有服务、将租约/报告置为 `cancelled` 并保留未提交改动与 `agent/waiting` 标签，不调用 Agent、不交付。
+4. **正式来源与交付门禁**：上游合入（squash/rebase 解析到真实 `mergeCommit.oid`）后，`evaluate_dependencies` 进入正式复验路径：确认合入提交在远端目标 base 分支可达后，在独立正式运行目录重新构建四类消费者并跑下游 `verification_commands`，同时检查下游相对其基线的 diff 不含候选临时路径、候选 head 地址或任何依赖锁文件改动。只有报告为 `mode="final"`、`status="final_verified"`、`checks_passed=true`，且当前 `HEAD`/tree、工作区干净度、上游 `merge_sha`、远端 base 最新指针全部与记录一致时，`recheck_publication` 才放行。该门禁统一挂在 `recheck_publication`、`push_changes` 和 `create_draft_pr` 底层出口以及合并队列 rebase 前，因此正常发布、WIP checkpoint 草稿 PR、review/supervisor 修复推送和合并队列都无法凭候选绿灯推送或合并。候选阶段暂停统一进入 `agent/waiting`（保留 `agent/ready` 供重评），不占用 `agent/failed`。
+5. **停用办法与临时资源释放**：把来源项 `allow_stack` 改为 `false`（或移除该授权来源）后，下一轮依赖评估/准备/提交核对立即失败关闭并停止已绑定的自有服务，已写业务代码与未提交改动保留在工作树。需要立即清理临时环境而不动下游文件时，可调用 `backend.core.use_cases.cross_repo_candidate_runtime.cleanup_candidate_owned_environment(worktree_path)`（只停止身份核实的自有服务并删除状态目录 `runs/` 下的代数子目录，租约转为 `cleaned`）。
+
+服务回收的身份核对与超时处理见[回环服务进程的身份与回收](#candidate-service-identity)。
+
+平台与隐私限制：候选服务的进程组清理依赖 POSIX `os.killpg`/`setsid`，进程组清理可用于 macOS 与 Linux。跨仓候选还需要独立的文件与网络隔离，Linux 和 Windows 目前等待。该进程组能力只用于进程归属与精确清理，不限制宿主文件或网络访问。候选来源必须由授权表绑定到可核实提交，fork 必须显式批准；来源授权表达的是仓库信任，不是运行时沙箱。受限 `restricted:` 别名规则与 `protect_publication` 脱敏保持不变；`stack_consumers` 外部请求数与准备耗时记录在报告中（离线构建默认 `external_requests=0`，不外推未测量的规模收益）。
+
+本地隔离复现（仅对临时样例仓库执行，不触碰日常账号或队列）：`tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack/scripts/` 下提供自终止脚本 `run_rv_1.py`、`run_rv_2.py`、`run_rv_3.py`，用 `uv run --no-sync python <脚本路径>` 运行；脚本内部启动真实 `kc daemon run --repo-id beta` / `kc run --repo-id beta --issue ...`，使用独立 `HOME`、注册表、本地 git 裸远端和临时传输替身，结束后自动回收本次进程与临时目录。结果记录在同目录的 `rv-1*`、`rv-2*`、`rv-3*` 文件与 `human-review-checklist.html`。
 
 ### PRD 中的 Delivery Dependencies 语法
 
@@ -455,7 +511,7 @@ token_env = "STAGE_SCHEMA_READER"
 |---|---|
 | `Depends on tasks/issues` | 上游 Issue 编号或 PRD 引用；Issue 支持 `#N` / `N` 和完整 GitHub Issue URL（URL 可追加 `condition=merged` / `condition=accepted`，缺省为 `merged`），PRD 支持 repo-relative 路径或 `tasks/` 下唯一文件名/文件 stem，多个用逗号/分号或 Markdown 子列表分隔；引用后可以追加说明文字，解析器只提取引用 token |
 | `Gate type` | `hard` = 阻塞门禁；`soft` = 仅文档信息，不阻塞；`none` = 不生成依赖 marker |
-| `Sequence` | 未填写时，单个上游默认 `stack`、多个上游默认 `via-main`；`via-main` = 等上游合并进主线后再开工；`stack` = 不等合并，直接基于上游分支开工（需 `Gate type: hard`，且只允许**单个**上游） |
+| `Sequence` | 未填写时，单个本仓上游默认 `stack`、多个本仓上游或含跨仓 URL 时默认 `via-main`；`via-main` = 等上游合并进主线后再开工；本仓 `stack` = 直接基于上游分支开工（需 `Gate type: hard`，且只允许单个本仓上游）；跨仓 `stack` = 显式试用授权来源的开放候选 PR（需 `allow_stack`，只允许一个跨仓引用，交付前必须按合入来源重验） |
 | `Notes` | 自由备注 |
 
 #### 排序策略（`Sequence`）
@@ -463,7 +519,7 @@ token_env = "STAGE_SCHEMA_READER"
 `Sequence` 是**工具无关**的排序意图；keda 的 runner 把它翻译成自己的行为，不使用 keda 的项目里该字段合法但惰性。
 
 - **`via-main`**：下游等上游 Issue 关闭（即上游已合并进 base），再从**刷新过的** base 分支 fork。为消除"本地 base 落后导致下游看不到上游改动"的静默缺口，runner 在建 worktree 前会 `git fetch <remote> <base_branch>`，并优先从 `remote/base_branch` 这个远端跟踪引用 fork；fetch 失败时保守回退到本地 base 并告警。
-- **`stack`**：下游在**上游分支就绪**（`issue-<上游>` 已有 open/merged PR）后即放行，worktree 从上游分支 `issue-<上游>` fork（**先 `git fetch` 刷新该上游分支**，取远端跟踪引用；仅当 fetch 失败但本地分支存在时才回退本地，两者都没有则 fail fast），从而保证下游包含上游尚未合并的改动。
+- **本仓 `stack`**：下游在**上游分支就绪**（`issue-<上游>` 已有 open/merged PR）后即放行，worktree 从上游分支 `issue-<上游>` fork（跨仓 `stack` 不 fork 上游分支，见[跨仓候选试用](#cross-repo-candidate-stack)）（**先 `git fetch` 刷新该上游分支**，取远端跟踪引用；仅当 fetch 失败但本地分支存在时才回退本地，两者都没有则 fail fast），从而保证下游包含上游尚未合并的改动。
   - 依赖门禁据此改用"等待上游分支就绪"，与等待 Issue 关闭不同。
   - 合并队列**不会**在中途合并 stack 链上的下游 PR（否则 rebase 到远端 base 会破坏"叠在上游"的基础）；等上游合并后，合并队列把下游 PR 的 base 重指到主线（收敛），再走既有 rebase + 合并。
   - **前置条件**：`stack` 只在 `Gate type: hard` 时物化 marker（`Gate type: none`/`soft` 会被静默忽略，等同 via-main）；且只支持**单个**上游，声明多个上游时 `kc issue create` fail fast（DAG 不在范围内）。
@@ -471,7 +527,7 @@ token_env = "STAGE_SCHEMA_READER"
 
 创建或更新依赖时，`kc issue create` 和 `kc issue dependencies set` 在未指定策略的情况下，按最终去重后的上游数量选择默认策略：单个为 `stack`，多个为 `via-main`。创建时也会采用 PRD 中已声明的 `Sequence` 或 `stack` marker。显式选择 `stack` 时，多个上游会报错。
 
-PRD 正文中的显式依赖 marker，以及 `Delivery Dependencies` 的 `Depends on tasks/issues` 字段，创建时都会保留 GitHub Issue 完整链接和逐边 `condition=merged` / `condition=accepted`；同一字段可混写本仓 `#N` 与跨仓 URL，列表项也受支持。链接或紧随其后的条件可单独用反引号包裹。跨仓引用请使用完整 GitHub Issue URL。所有者和仓库名不能是路径段 `.` 或 `..`，编号只接受 ASCII 数字，避免将不同地址误认成同一任务。未指定主机的 `owner/repo#N` 简写会阻止创建或领取，不会按本仓编号解析。多个地址请用逗号、分号或分行列表隔开。同一项后面用空格再写本仓编号（如 `#17 #18`）或跨仓地址，或依赖编号超出整数转换限制时，会阻止创建。隐藏标记中的超长编号会让当前任务等待，不中断其他任务的调度。混写时，未知来源 URL、非 Issue 链接、孤立条件和写成 `condition =accepted` 的条件都会阻止创建，避免仅按本仓编号开工。编号后有非法字符、条件为空、同一链接重复指定条件或同一来源条件冲突时创建失败。调度时，marker 中的未知来源链接、孤立或重复条件均会阻止领取，链接片段也不会被当成本仓编号。跨仓引用不支持 `stack`，评估器只接受授权读取端核实的关联 PR。仓库、任务、目标分支必须匹配，合入提交须有完整 SHA。accepted 还要求有效人审记录与该 SHA 一致。授权端还须提供完整直接依赖，包括按来源仓库限定的本仓编号。只有已核实的空列表才表示没有上游。评估时按路径检查环路，同一任务只读取一次，逐边复核放行条件。遇到环路、依赖不明或单次评估需要读取超过 32 个不同任务时保持等待。跨仓声明不受支持或证据未通过时立即等待，本轮不再查询混合声明中的本仓任务和分支，以免限流后继续消耗额度。等待评论隐藏来源。交付流程在写入认领评论前回读一次本仓工单，工作流标签检查和依赖复核共用这份快照。即使排队时没有跨仓依赖，若此时发现新加的跨仓声明，也会跳过本次领取，留待重新评估。若队列授权或依赖声明变化、人工接管、验收失效，则跳过本次领取。解除阻塞时也复核当前跨仓证据。缺少本机授权时保持等待。
+PRD 正文中的显式依赖 marker，以及 `Delivery Dependencies` 的 `Depends on tasks/issues` 字段，创建时都会保留 GitHub Issue 完整链接和逐边 `condition=merged` / `condition=accepted`；同一字段可混写本仓 `#N` 与跨仓 URL，列表项也受支持。链接或紧随其后的条件可单独用反引号包裹。跨仓引用请使用完整 GitHub Issue URL。所有者和仓库名不能是路径段 `.` 或 `..`，编号只接受 ASCII 数字，避免将不同地址误认成同一任务。未指定主机的 `owner/repo#N` 简写会阻止创建或领取，不会按本仓编号解析。多个地址请用逗号、分号或分行列表隔开。同一项后面用空格再写本仓编号（如 `#17 #18`）或跨仓地址，或依赖编号超出整数转换限制时，会阻止创建。隐藏标记中的超长编号会让当前任务等待，不中断其他任务的调度。混写时，未知来源 URL、非 Issue 链接、孤立条件和写成 `condition =accepted` 的条件都会阻止创建，避免仅按本仓编号开工。编号后有非法字符、条件为空、同一链接重复指定条件或同一来源条件冲突时创建失败。调度时，marker 中的未知来源链接、孤立或重复条件均会阻止领取，链接片段也不会被当成本仓编号。跨仓引用默认 `via-main`；显式 `stack` 且来源 `allow_stack` 时，开发期评估授权读取端核实的开放候选 PR 快照，合入后转入正式来源复验路径，交付阶段仍只接受已满足合入/验收条件且完成正式来源重验的记录。仓库、任务、目标分支必须匹配，合入提交须有完整 SHA。accepted 还要求有效人审记录与该 SHA 一致。授权端还须提供完整直接依赖，包括按来源仓库限定的本仓编号。只有已核实的空列表才表示没有上游。评估时按路径检查环路，同一任务只读取一次，逐边复核放行条件。遇到环路、依赖不明或单次评估需要读取超过 32 个不同任务时保持等待。跨仓声明不受支持或证据未通过时立即等待，本轮不再查询混合声明中的本仓任务和分支，以免限流后继续消耗额度。等待评论隐藏来源。交付流程在写入认领评论前回读一次本仓工单，工作流标签检查和依赖复核共用这份快照。即使排队时没有跨仓依赖，若此时发现新加的跨仓声明，也会跳过本次领取，留待重新评估。若队列授权或依赖声明变化、人工接管、验收失效，则跳过本次领取。解除阻塞时也复核当前跨仓证据。缺少本机授权时保持等待。
 
 发布、部署和命名检查详见[让任务等待发布和部署](#delivery-readiness)。缺少授权时保留条件并等待。
 

@@ -16,16 +16,17 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import psutil
 
 from backend.core.shared.models.candidate_service_identity import CandidateServiceHandle
 from backend.core.shared.models.platform_support import supports_posix_process_groups
+from backend.infrastructure.candidate_sandbox import CandidateSandbox
 from backend.infrastructure.process_identity import process_start_time
 
 _LOOPBACK_IPS = frozenset({"127.0.0.1", "::1"})
@@ -45,6 +46,7 @@ class CandidateServiceRequest:
         env: 已按白名单过滤且带任务本地 HOME 的环境字典。
         health_path: 健康检查路径（必须以 ``/`` 开头）。
         ready_timeout_seconds: 就绪等待上限秒数。
+        sandbox_root: 跨仓服务的隔离运行目录。独立托管场景不传。
         log_path: 服务 stdout/stderr 日志文件路径（位于任务自有目录内）。
     """
 
@@ -54,6 +56,7 @@ class CandidateServiceRequest:
     health_path: str
     ready_timeout_seconds: float
     log_path: Path
+    sandbox_root: Path | None = None
 
 
 def _allocate_loopback_port() -> int:
@@ -95,14 +98,17 @@ def _loopback_listener_owned(process_pid: int, process_group: int, port: int) ->
 
 def _http_probe(url: str, health_path: str) -> str | None:
     """直连回环健康端点并返回非空版本标识；绕过所有代理环境变量。"""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    connection = HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=0.5)
     try:
-        with opener.open(f"{url}{health_path}", timeout=0.5) as response:
+        connection.request("GET", health_path)
+        with connection.getresponse() as response:
             if response.status != 200:
                 return None
             body = response.read(8192).decode("utf-8").strip()
-    except (urllib.error.URLError, OSError, ValueError, UnicodeError):
+    except (HTTPException, OSError, ValueError, UnicodeError):
         return None
+    finally:
+        connection.close()
     if not body:
         return None
     try:
@@ -138,12 +144,18 @@ class CandidateServiceManager:
             raise CandidateServiceError("invalid_health_path")
         port = _allocate_loopback_port()
         argv = tuple(token.replace("{port}", str(port)) for token in request.argv)
+        launch_command = list(argv)
+        launch_env = dict(request.env)
+        if request.sandbox_root is not None:
+            sandbox = CandidateSandbox(request.sandbox_root, port=port, server=True)
+            launch_command = sandbox.command(argv)
+            launch_env = sandbox.environment(request.env)
         request.log_path.parent.mkdir(parents=True, exist_ok=True)
-        with request.log_path.open("wb") as log_handle:
+        with request.log_path.open("xb" if request.sandbox_root else "wb") as log_handle:
             child_process = subprocess.Popen(
-                list(argv),
+                launch_command,
                 cwd=str(request.cwd),
-                env=dict(request.env),
+                env=launch_env,
                 stdin=subprocess.DEVNULL,
                 stdout=log_handle,
                 stderr=subprocess.STDOUT,
@@ -186,7 +198,10 @@ class CandidateServiceManager:
                         and (
                             Path(observed[0]).samefile(argv[0])
                             or (
-                                Path(argv[0]).name == "python"
+                                (
+                                    Path(argv[0]).name == "python"
+                                    or Path(argv[0]).samefile(sys.executable)
+                                )
                                 and Path(observed[0])
                                 .as_posix()
                                 .endswith("/Resources/Python.app/Contents/MacOS/Python")

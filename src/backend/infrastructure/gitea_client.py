@@ -837,8 +837,12 @@ class GiteaApiClient(IGitHubClient):
         """整体更新 PR 正文。"""
         _update_pull_request_body(self, pr_number, body)
 
-    def merge_pull_request(self, pr_number: int, *, method: str = "squash") -> None:
+    def merge_pull_request(
+        self, pr_number: int, *, method: str = "squash", expected_head: str | None = None
+    ) -> None:
         """按 squash 方式合并 PR。"""
+        if expected_head is not None:
+            raise RuntimeError("当前 Gitea 适配器不支持绑定已复验提交合并。")
         _merge_pull_request(self, pr_number, method=method)
 
     def list_pr_comments(self, pr_number: int) -> list[str]:

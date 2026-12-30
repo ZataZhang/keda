@@ -258,6 +258,8 @@ def test_run_delivery_graph_continues_from_partial_commit(
     """已有部分提交但门禁未过时，应重跑 agent 续作（带 continuation prompt），不硬失败。"""
     from backend.core.shared.models.agent_runner import AgentCommitResult
     from backend.core.use_cases import agent_runner_issue_handlers as handlers
+    from backend.core.use_cases import agent_runner_publication as publication
+    from backend.core.use_cases import agent_runner_publish as publish
     from backend.core.use_cases import run_agent_execution_loop
     from backend.core.use_cases.run_agent_once import PrdDeliveryError
 
@@ -272,6 +274,7 @@ def test_run_delivery_graph_continues_from_partial_commit(
     monkeypatch.setattr(handlers, "create_or_reuse_worktree", lambda *a, **k: worktree_path)
     monkeypatch.setattr(handlers, "get_head_sha", lambda *a, **k: "partial-sha")
     monkeypatch.setattr(handlers, "get_current_branch", lambda *a, **k: "issue-123")
+    monkeypatch.setattr(publish, "get_current_branch", lambda *a, **k: "issue-123")
 
     captured: dict[str, object] = {}
 
@@ -289,7 +292,7 @@ def test_run_delivery_graph_continues_from_partial_commit(
     def _fake_finish(**_kwargs: object) -> None:
         finish_called["yes"] = True
 
-    monkeypatch.setattr(handlers, "_finish_implementation_publication", _fake_finish)
+    monkeypatch.setattr(publication, "_finish_implementation_publication", _fake_finish)
 
     handlers.run_delivery_graph(
         issue=issue,
@@ -522,6 +525,8 @@ def test_next_claim_reflows_latest_handoff_record_into_continuation_prompt(
     """
     from backend.core.shared.models.agent_runner import AgentCommitResult
     from backend.core.use_cases import agent_runner_issue_handlers as handlers
+    from backend.core.use_cases import agent_runner_publication as publication
+    from backend.core.use_cases import agent_runner_publish as publish
     from backend.core.use_cases import run_agent_execution_loop
     from backend.core.use_cases.run_agent_once import PrdDeliveryError
 
@@ -556,6 +561,7 @@ def test_next_claim_reflows_latest_handoff_record_into_continuation_prompt(
     monkeypatch.setattr(handlers, "create_or_reuse_worktree", lambda *a, **k: worktree_path)
     monkeypatch.setattr(handlers, "get_head_sha", lambda *a, **k: "partial-sha")
     monkeypatch.setattr(handlers, "get_current_branch", lambda *a, **k: "issue-123")
+    monkeypatch.setattr(publish, "get_current_branch", lambda *a, **k: "issue-123")
 
     captured: dict[str, object] = {}
 
@@ -566,7 +572,7 @@ def test_next_claim_reflows_latest_handoff_record_into_continuation_prompt(
     monkeypatch.setattr(
         run_agent_execution_loop, "run_commit_with_diagnosis", _fake_run_commit_workflow
     )
-    monkeypatch.setattr(handlers, "_finish_implementation_publication", lambda **k: None)
+    monkeypatch.setattr(publication, "_finish_implementation_publication", lambda **k: None)
 
     handlers.run_delivery_graph(
         issue=issue,
@@ -592,6 +598,8 @@ def test_next_claim_without_any_handoff_record_continues_without_context(
     """Issue 上从未写过交接记录时，续作照常进行、不报错，prompt 里也不伪造上下文。"""
     from backend.core.shared.models.agent_runner import AgentCommitResult
     from backend.core.use_cases import agent_runner_issue_handlers as handlers
+    from backend.core.use_cases import agent_runner_publication as publication
+    from backend.core.use_cases import agent_runner_publish as publish
     from backend.core.use_cases import run_agent_execution_loop
     from backend.core.use_cases.run_agent_once import PrdDeliveryError
 
@@ -609,6 +617,7 @@ def test_next_claim_without_any_handoff_record_continues_without_context(
     monkeypatch.setattr(handlers, "create_or_reuse_worktree", lambda *a, **k: worktree_path)
     monkeypatch.setattr(handlers, "get_head_sha", lambda *a, **k: "partial-sha")
     monkeypatch.setattr(handlers, "get_current_branch", lambda *a, **k: "issue-123")
+    monkeypatch.setattr(publish, "get_current_branch", lambda *a, **k: "issue-123")
 
     captured: dict[str, object] = {}
 
@@ -619,7 +628,7 @@ def test_next_claim_without_any_handoff_record_continues_without_context(
     monkeypatch.setattr(
         run_agent_execution_loop, "run_commit_with_diagnosis", _fake_run_commit_workflow
     )
-    monkeypatch.setattr(handlers, "_finish_implementation_publication", lambda **k: None)
+    monkeypatch.setattr(publication, "_finish_implementation_publication", lambda **k: None)
 
     handlers.run_delivery_graph(
         issue=issue,

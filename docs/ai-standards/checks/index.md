@@ -12,7 +12,7 @@
 | 依赖图遍历、拓扑排序、环成员标记 | [重构与行为保留](engineering/refactoring.md) | REFACTOR-005 重叠环与普通下游 |
 | 多层配置、范围切换、继承与覆盖 | [配置读写范围](engineering/configuration-scope.md) | CONFIG-001 保存与回读隔离 |
 | 测试缓存共享、按路径选择 CI 测试、合并同平台任务与运行器排队 | [增量测试与专项覆盖](engineering/test-selection.md) | TEST-001 环境切换、002 专项覆盖与回退、003 运行器容量与环境隔离 |
-| 启动器、服务进程身份、取消与回收 | [运行环境能力差异](engineering/runtime.md) | RUNTIME-004 启动器与进程身份 |
+| 启动器、服务进程身份、取消与回收 | [运行环境能力差异](engineering/runtime.md) | RUNTIME-004 启动器与进程身份、005 多路径进程隔离 |
 
 ## 设计原则
 

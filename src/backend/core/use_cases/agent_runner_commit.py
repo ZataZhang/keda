@@ -14,7 +14,7 @@ import stat
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.models.agent_runner import (
     AppConfig,
     CommandResult,
@@ -39,6 +39,15 @@ from backend.core.use_cases.agent_runner_git import (
     run_verification,
 )
 from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
+from backend.core.use_cases.cross_repo_candidate_runtime import (
+    CandidateCommitCheck,
+    ensure_cross_repo_candidate_commit_ready,
+    record_candidate_commit_verification,
+)
+from backend.core.use_cases.cross_repo_candidate_store import (
+    CandidateStore,
+    require_candidate_env_for_verification,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -467,6 +476,7 @@ def commit_requested_changes(
     *,
     expected_branch: str,
     publish_stage: PublishStage = PublishStage.NORMAL,
+    github_client: IGitHubClient | None = None,
 ) -> list[CommandResult]:
     """Commit agent changes through the runner's restricted commit proxy.
 
@@ -483,6 +493,7 @@ def commit_requested_changes(
         config: Agent Runner 配置。
         process_runner: 命令执行器。
         expected_branch: 期望的分支名。
+        github_client: 可选已注入的 GitHub 客户端；跨仓候选提交核对时优先复用。
         publish_stage: 发布档位；仅 :attr:`PublishStage.DIRECT` 会跳过第 4 步的
             staged 验证与 pre-commit 命令（安全门与受控提交本身照常执行），返回空结果。
 
@@ -500,6 +511,17 @@ def commit_requested_changes(
         raise RuntimeError("Refusing to commit: worktree is in detached HEAD state.")
     if current_branch != expected_branch:
         raise RuntimeError(f"Refusing to commit on unexpected branch: {current_branch}")
+    candidate_store = CandidateStore()
+    ensure_cross_repo_candidate_commit_ready(
+        worktree_path,
+        issue,
+        process_runner,
+        CandidateCommitCheck(
+            branch=expected_branch,
+            github_client=github_client,
+            repo_path=worktree_path,
+        ),
+    )
     commit_message = read_commit_request(worktree_path, issue)
     remove_commit_request(worktree_path)
     if not has_changes(worktree_path, process_runner):
@@ -509,7 +531,9 @@ def commit_requested_changes(
 
     validate_safe_changes(worktree_path, config, process_runner)
     process_runner.run(["git", "add", "-A"], cwd=worktree_path)
-    if publish_stage.skips_review_and_repo_verification:
+    if publish_stage.skips_review_and_repo_verification and not candidate_store.is_required(
+        worktree_path
+    ):
         # 直发档：commit proxy 仍是唯一提交路径，分支/禁改路径/干净度检查全部照常，
         # 只是不再跑仓库配置的验证命令与 pre-commit 命令（门禁转移到 PR 上的 CI）。
         _logger.info(
@@ -539,12 +563,23 @@ def commit_requested_changes(
             "Running configured pre-commit verification command for Issue #%d",
             issue.number,
         )
+        from backend.core.shared.interfaces.agent_runner import CANDIDATE_CHILD_ENV_PROFILE
+
+        candidate_commit_env = require_candidate_env_for_verification(worktree_path)
         pre_commit_results = _run_commit_gate_with_autofix_retry(
             lambda: [
                 process_runner.run(
-                    ["bash", "-lc", pre_commit_command],
+                    ["bash", "-c" if candidate_commit_env else "-lc", pre_commit_command],
                     cwd=worktree_path,
                     check=False,
+                    **(
+                        {
+                            "env_profile": CANDIDATE_CHILD_ENV_PROFILE,
+                            "env_overrides": candidate_commit_env,
+                        }
+                        if candidate_commit_env
+                        else {}
+                    ),
                 )
             ],
             worktree_path,
@@ -560,6 +595,7 @@ def commit_requested_changes(
         validate_safe_changes(worktree_path, config, process_runner)
         process_runner.run(["git", "add", "-A"], cwd=worktree_path)
     _commit_with_autofix_recovery(worktree_path, commit_message, config, process_runner)
+    record_candidate_commit_verification(worktree_path, process_runner, True)
     return verification_results
 
 

@@ -16,9 +16,9 @@ from backend.core.shared.interfaces.agent_output_protocol import (
     OutputRelayRequest,
 )
 from backend.core.shared.models.agent_runner import CommandResult
-from backend.infrastructure.agent_stream_usage import StreamUsageCollector
+from backend.engines.agent_runner.output_protocols.structured_json_lines import relay_launch
 from backend.infrastructure.agent_model_config_snapshot import observe_relay_model_config
-from backend.infrastructure.child_env import build_sanitized_child_env, merge_child_env_overrides
+from backend.infrastructure.agent_stream_usage import StreamUsageCollector
 from backend.infrastructure.process_runner import run_filtered_claude_stream
 
 
@@ -37,8 +37,9 @@ class ClaudeStreamJsonOutputProtocol:
             if argv and argv[-1] == prompt_text:
                 argv = argv[:-1]
         usage_collector = StreamUsageCollector()
+        command, env = relay_launch(request, tuple(argv))
         completed = run_filtered_claude_stream(
-            argv,
+            list(command),
             cwd=request.cwd,
             timeout=request.timeout,
             inactivity_timeout=request.inactivity_timeout,
@@ -48,7 +49,7 @@ class ClaudeStreamJsonOutputProtocol:
             display_sink=request.display_sink,
             label=request.label,
             usage_collector=usage_collector,
-            env=merge_child_env_overrides(build_sanitized_child_env(), request.env_overrides),
+            env=env,
             attempt_key=request.attempt_key,
             cancel_check=request.cancel_check,
         )

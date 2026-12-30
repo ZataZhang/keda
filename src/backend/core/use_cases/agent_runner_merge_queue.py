@@ -532,6 +532,20 @@ def _process_one(
     except Exception as exc:  # noqa: BLE001 - worktree failure is a soft skip.
         _logger.warning("Could not prepare worktree for Issue #%d: %s", issue.number, exc)
         return MergeQueueOutcome(issue_number=issue.number, action="skipped_no_worktree")
+    if declaration is not None and declaration.sequence == "stack" and declaration.references:
+        from backend.core.use_cases.upstream_delivery import recheck_publication
+
+        try:
+            recheck_publication(
+                issue,
+                github_client,
+                config.labels,
+                worktree_path=worktree_path,
+                process_runner=process_runner,
+                config=config,
+            )
+        except RuntimeError:
+            return MergeQueueOutcome(issue_number=issue.number, action="skipped_stack_pending")
 
     # PRD hold：归档只代表代码落地（prd skill Machine Contract v6），人审项
     # 会带着空框一起归档。所以必须按 PRD 的实际位置（pending 或 archive）读清单——
@@ -606,6 +620,12 @@ def _process_one(
             "工作区重跑 verification_commands 失败；保留 ``agent/automated-review-passed`` 标签等待修复。\n",
         )
         return MergeQueueOutcome(issue_number=issue.number, action="verification_failed")
+    if declaration is not None and declaration.references and declaration.sequence == "stack":
+        from backend.core.use_cases.cross_repo_candidate_runtime import (
+            record_candidate_commit_verification,
+        )
+
+        record_candidate_commit_verification(worktree_path, process_runner, True)
 
     if config.autopilot.auto_sign_off and scoped_prd_auto_merge:
         sign_off_updated = _apply_auto_sign_off(
@@ -731,12 +751,25 @@ def _process_one(
     from backend.core.use_cases.upstream_delivery import recheck_publication
 
     try:
-        recheck_publication(issue, github_client, config.labels)
+        verified_head = recheck_publication(
+            issue,
+            github_client,
+            config.labels,
+            worktree_path=worktree_path,
+            process_runner=process_runner,
+            config=config,
+        )
     except RuntimeError:
         return MergeQueueOutcome(issue_number=issue.number, action="skipped_dependencies")
+    if verified_head is not None and latest_context.head_sha != verified_head:
+        return MergeQueueOutcome(issue_number=issue.number, action="skipped_stack_pending")
     # Step 8: squash merge + audit
     try:
-        github_client.merge_pull_request(pr_number, method=config.autopilot.merge_method)
+        github_client.merge_pull_request(
+            pr_number,
+            method=config.autopilot.merge_method,
+            **({"expected_head": verified_head} if verified_head is not None else {}),
+        )
     except Exception as exc:  # noqa: BLE001 - runtime errors route through blocked.
         _logger.error("Merge failed for Issue #%d PR #%d: %s", issue.number, pr_number, exc)
         github_client.comment_issue(

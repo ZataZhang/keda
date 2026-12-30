@@ -799,14 +799,8 @@ def evaluate_dependencies(
 ) -> DependencyVerdict:
     """Evaluate whether all dependencies in ``declaration`` are satisfied.
 
-    The satisfaction rule depends on the declaration's ``sequence``:
-
-    - ``via-main`` (default): an Issue dependency is satisfied when the target
-      Issue is closed (i.e. the upstream PR merged into the base branch).
-    - ``stack``: a dependency is satisfied when the upstream branch
-      (``issue-<N>``) is ready on the remote (an open or merged PR exists for
-      it), since the downstream forks directly from that branch without waiting
-      for the merge.
+    同仓 Stack 等待上游分支，跨仓 Stack 只在上游 PR 开放时试用候选。
+    上游合入后必须重新满足全部交付条件。
 
     Args:
         declaration: Materialised dependency declaration from Issue body.
@@ -818,12 +812,38 @@ def evaluate_dependencies(
     """
     blockers: list[DependencyBlocker] = []
     has_failed_or_blocked = False
+    from backend.core.use_cases.cross_repo_candidate_policy import (
+        is_cross_repo_stack,
+        validate_stack_declaration_shape,
+    )
     from backend.core.use_cases.delivery_readiness import DeliveryRead
-    from backend.core.use_cases.upstream_delivery import verified_delivery_graph
+    from backend.core.use_cases.upstream_delivery import (
+        evaluate_cross_repo_stack_source,
+        verified_delivery_graph,
+    )
 
+    cross_stack = is_cross_repo_stack(declaration)
     delivery_read = DeliveryRead(reuse=probe_cache)
     if declaration.references and not declaration.has_unsupported_references:
-        if declaration.sequence != "via-main" or not any(
+        shape_error = validate_stack_declaration_shape(
+            declaration.issue_numbers, declaration.references, declaration.sequence
+        )
+        if shape_error:
+            blockers.append(DependencyBlocker("unsupported", "cross-repository stack", shape_error))
+        elif cross_stack:
+            if not callable(getattr(github_client, "delivery_sources", None)):
+                blockers.append(
+                    DependencyBlocker("unsupported", "cross-repository stack", "unsupported")
+                )
+            else:
+                stack_ok, stack_code = evaluate_cross_repo_stack_source(
+                    declaration.references[0], github_client
+                )
+                if not stack_ok:
+                    blockers.append(
+                        DependencyBlocker("restricted", "cross-repository stack", stack_code)
+                    )
+        elif declaration.sequence != "via-main" or not any(
             callable(getattr(github_client, port, None))
             for port in ("delivery_sources", "read_authorized_delivery")
         ):
@@ -850,7 +870,7 @@ def evaluate_dependencies(
     # Stack sequencing: the downstream starts on top of the upstream branch, so
     # the dependency is satisfied when the upstream branch is pushed (an open or
     # merged PR exists for ``issue-<N>``) rather than when the Issue closes.
-    if declaration.sequence == "stack":
+    if declaration.sequence == "stack" and not cross_stack:
         has_stack_upstream_failure = False
         for issue_number in declaration.issue_numbers:
             branch = f"issue-{issue_number}"
@@ -973,7 +993,14 @@ def build_waiting_comment(
                 "(stack sequencing)"
             )
         elif blocker.blocker_type == "restricted":
-            lines.append("- Cross-repository dependency: waiting for verified delivery evidence")
+            if blocker.target == "cross-repository stack":
+                lines.append(
+                    f"- Cross-repository stack: waiting for candidate/formal gate ({blocker.current_state})"
+                )
+            else:
+                lines.append(
+                    "- Cross-repository dependency: waiting for verified delivery evidence"
+                )
         elif blocker.blocker_type == "unsupported":
             lines.append(
                 "- Cross-repository dependency: ❌ unsupported by this runner; task remains paused"

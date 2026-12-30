@@ -30,8 +30,14 @@ from backend.core.use_cases.agent_runner_blocked_claim import BlockedWorktreeCla
 from backend.core.use_cases.agent_runner_claim_arbitration import ClaimArbitrationLost
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_direct_pr_label import PublishStageSelection
+from backend.core.use_cases.cross_repo_candidate_store import CandidateStackPausedError
 from backend.core.use_cases.agent_runner_events import sanitize_recovery_diagnostic
 from backend.core.use_cases.agent_runner_factory import RecoveryStorageError
+from backend.core.use_cases.agent_runner_candidate_pause import (
+    CandidatePauseRequest,
+    pause_cross_repo_stack,
+    pause_if_cross_repo_dependency_lost,
+)
 from backend.core.use_cases.agent_runner_failure_marking import (
     _mark_issue_blocked,
     _mark_issue_failed,
@@ -41,8 +47,15 @@ from backend.core.use_cases.agent_runner_lifecycle import (
     LifecycleEventType,
     build_attempt_event_detail,
     record_lifecycle_event,
-    record_lifecycle_terminal,
     resolve_lifecycle_prd_path,
+)
+from backend.core.use_cases.agent_runner_orchestration_events import (
+    InterruptionEventRequest,
+    LifecycleEventContext,
+    record_agent_usage,
+    record_failed_run,
+    record_interruption,
+    record_started_and_claimed,
 )
 from backend.core.use_cases.agent_runner_orchestrate import (
     AppConfig,
@@ -211,20 +224,13 @@ def run_issue_workflow(
     claim_unverified = False
     claim_throttled = False
 
-    def _record_started_and_claimed_events() -> None:
-        # run id 与 backlog 启动侧一致，避免重复创建生命周期记录。
-        for event_type in (LifecycleEventType.STARTED, LifecycleEventType.CLAIMED):
-            record_lifecycle_event(
-                store=run_history_store,
-                repo_id=effective_repo_id,
-                prd_path=lifecycle_prd_path,
-                issue_number=issue.number,
-                trigger=run_trigger,
-                event_type=event_type,
-                actor="runner",
-                occurred_at=run_started_at.isoformat(),
-                detail=lifecycle_start_detail,
-            )
+    lifecycle_event_context = LifecycleEventContext(
+        store=run_history_store,
+        repo_id=effective_repo_id,
+        prd_path=lifecycle_prd_path,
+        issue_number=issue.number,
+        trigger=run_trigger,
+    )
 
     def _on_attempt_recorded(result: AttemptResult, attempt_results: list[AttemptResult]) -> None:
         _persist_attempt_result(
@@ -278,32 +284,14 @@ def run_issue_workflow(
                 detail=attempt_detail,
             )
 
-    def _emit_agent_usage_event(flow: str, agent_name: str, usage: TokenUsage) -> None:
-        """生命周期观测（旁路）：非 attempt 主体的 agent 调用用量落一条观测事件。
-
-        观测事件不推进阶段、不占时长（lifecycle 侧过滤）；写入失败不阻断主流程
-        （record_lifecycle_event 内部容错）。
-        """
-        record_lifecycle_event(
-            store=run_history_store,
-            repo_id=effective_repo_id,
-            prd_path=lifecycle_prd_path,
-            issue_number=issue.number,
-            trigger=run_trigger,
-            event_type=LifecycleEventType.AGENT_TOKEN_USAGE,
-            actor="runner",
-            event_key=(f"agent-token-usage:{flow}:{datetime.now(UTC).isoformat()}"),
-            detail={
-                "flow": flow,
-                "agent": agent_name,
-                "token_usage": {
-                    "input_tokens": usage.input_tokens,
-                    "output_tokens": usage.output_tokens,
-                    "cache_read_input_tokens": usage.cache_read_input_tokens,
-                    "cache_creation_input_tokens": usage.cache_creation_input_tokens,
-                },
-            },
+    def _record_started_and_claimed_events() -> None:
+        # run id 与 backlog 启动侧一致，避免重复创建生命周期记录。
+        record_started_and_claimed(
+            lifecycle_event_context, run_started_at.isoformat(), lifecycle_start_detail
         )
+
+    def _emit_agent_usage_event(flow: str, agent_name: str, usage: TokenUsage) -> None:
+        record_agent_usage(lifecycle_event_context, flow, agent_name, usage)
 
     def _record_interruption(
         reason: str,
@@ -313,35 +301,22 @@ def run_issue_workflow(
         recovery: RecoveryRunRecord | None = None,
     ) -> None:
         """同步本轮暂缓或阻塞终态，避免看板沿用之前的失败记录。"""
-        detail = {"error_summary": reason, "head_sha": head_sha}
-        if event == LifecycleEventType.DEFERRED and recovery:
-            expiry = None
-            if claim_throttled or claim_unverified:
-                if heartbeat := active_coordination_heartbeat():
-                    expiry = heartbeat.estimated_lease_expiry(effective_repo_id, issue.number)
-            detail.update(recovery.deferred_detail(expiry))
-        record_lifecycle_terminal(
-            store=run_history_store,
-            repo_id=effective_repo_id,
-            prd_path=lifecycle_prd_path,
-            issue_number=issue.number,
-            trigger=run_trigger,
-            event_type=event,
-            outcome=event.value,
-            actor="runner",
-            event_key=f"{event.value}:{run_started_at.isoformat()}",
-            detail=detail,
-        )
-        _append_run_record_locked(
-            run_history_store=run_history_store,
-            repo_id=effective_repo_id,
-            repo_path=repo_path,
-            issue=issue,
-            trigger=run_trigger,
-            agent=selected_agent,
-            outcome=event.value,
-            error_summary=reason,
-            started_at=run_started_at,
+        record_interruption(
+            InterruptionEventRequest(
+                context=lifecycle_event_context,
+                repo_path=repo_path,
+                issue=issue,
+                agent=selected_agent,
+                started_at=run_started_at,
+                reason=reason,
+                event=event,
+                head_sha=head_sha,
+                recovery=recovery,
+                claim_throttled=claim_throttled,
+                claim_unverified=claim_unverified,
+                heartbeat_provider=active_coordination_heartbeat,
+                append_run_record=_append_run_record_locked,
+            )
         )
 
     def _record_recovery_failure(
@@ -929,6 +904,32 @@ def run_issue_workflow(
     except Exception as exc:  # noqa: BLE001 - report queue failures and continue.
         if _skip_issue_on_daemon_shutdown(issue.number, output_view):
             return 0
+        pause_cause = find_cause(exc, CandidateStackPausedError)
+        if pause_cause is not None:
+            from backend.core.shared.models.agent_runner import (
+                DependencyBlocker,
+                DependencyVerdict,
+            )
+
+            release_claim_on_exit = False
+            pause_cross_repo_stack(
+                CandidatePauseRequest(repo_path, issue, github_client, process_runner, config),
+                DependencyVerdict(
+                    satisfied=False,
+                    blockers=(
+                        DependencyBlocker(
+                            "restricted", "cross-repository stack", "candidate_paused"
+                        ),
+                    ),
+                ),
+            )
+            _logger.warning(
+                "Issue #%d cross-repo stack paused and waiting: %s",
+                issue.number,
+                pause_cause,
+            )
+            output_view.update_status(issue.number, "waiting")
+            return 0
         if lost := find_cause(exc, ClaimLeaseLost):
             # 只认失权异常的直接原因，不能把已换人或人工接管误判为暂时读失败。
             cause = lost.__cause__
@@ -968,6 +969,20 @@ def run_issue_workflow(
             _logger.error("Issue #%d 尚未认领，未修改工单：%s", issue.number, exc)
             return 1
         try:
+            paused = pause_if_cross_repo_dependency_lost(
+                CandidatePauseRequest(repo_path, issue, github_client, process_runner, config)
+            )
+            if paused:
+                release_claim_on_exit = False
+                output_view.update_status(issue.number, "waiting")
+                _logger.warning(
+                    "Issue #%d cross-repo stack dependency lost during run; paused waiting.",
+                    issue.number,
+                )
+                return 1
+        except Exception as dep_exc:  # noqa: BLE001 - 依赖复核异常不阻断原失败落账。
+            _logger.debug("Candidate pause-on-failure check skipped: %s", dep_exc)
+        try:
             _mark_issue_failed(issue=issue, config=config, github_client=github_client, exc=exc)
         except GitHubApiRateLimitError as throttled:
             _logger.warning("Issue #%d failure transition deferred after %s", issue.number, exc)
@@ -976,27 +991,16 @@ def run_issue_workflow(
             return 1
         _logger.error("Failed Issue #%d: %s", issue.number, exc)
         output_view.update_status(issue.number, "failed")
-        record_lifecycle_terminal(
-            store=run_history_store,
-            repo_id=effective_repo_id,
-            prd_path=lifecycle_prd_path,
-            issue_number=issue.number,
-            trigger=run_trigger,
-            event_type=LifecycleEventType.FAILED,
-            outcome="failed",
-            actor="runner",
-            detail={"error_summary": str(exc)},
-        )
-        _append_run_record_locked(
-            run_history_store=run_history_store,
-            repo_id=effective_repo_id,
-            repo_path=repo_path,
-            issue=issue,
-            trigger=run_trigger,
-            agent=selected_agent,
-            outcome="failed",
-            error_summary=str(exc),
-            started_at=run_started_at,
+        record_failed_run(
+            InterruptionEventRequest(
+                context=lifecycle_event_context,
+                repo_path=repo_path,
+                issue=issue,
+                agent=selected_agent,
+                started_at=run_started_at,
+                reason=str(exc),
+                append_run_record=_append_run_record_locked,
+            )
         )
         return 1
 
