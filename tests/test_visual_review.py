@@ -17,6 +17,7 @@ from backend.core.use_cases.agent_runner_validation import (
     list_evidence_upload_files,
 )
 from backend.core.use_cases.visual_review import (
+    ApprovedVisualReviewer,
     VisualAssessment,
     VisualBatch,
     VisualDecision,
@@ -187,6 +188,10 @@ def test_visual_receipts_must_match_each_role() -> None:
         ("off", 0, None),
         ("unapproved", 0, "SECURITY"),
         ("changed", 0, "INCONCLUSIVE"),
+        ("stale_grant", 0, "SECURITY"),
+        ("wrong_mode", 0, "SECURITY"),
+        ("wrong_round", 0, "SECURITY"),
+        ("mutable", 0, "INCONCLUSIVE"),
         ("missing", 0, "INCONCLUSIVE"),
         ("omitted", 0, "INCONCLUSIVE"),
         ("substituted", 0, "INCONCLUSIVE"),
@@ -245,11 +250,20 @@ def test_visual_batch_preflight(scenario: str, calls: int, verdict: str | None, 
         expected = frozenset({replace(key, state="dialog")})
     elif scenario == "extra":
         captures += (replace(captures[0], key=replace(key, state="extra")),)
+    elif scenario == "mutable":
+        captures = (replace(captures[0], actual=bytearray(actual)),)
+    grant = ApprovedVisualReviewer(mode, expected, 1, reviewer)
+    if scenario == "stale_grant":
+        grant = replace(grant, expected=frozenset({replace(key, revision="old")}))
+    elif scenario == "wrong_mode":
+        grant = replace(grant, mode="report" if mode == "required" else "required")
+    elif scenario == "wrong_round":
+        grant = replace(grant, round_number=2)
     decision = run_visual_review(
         "off" if scenario == "off" else mode,
         VisualBatch(expected, captures),
         1,
-        None if scenario == "unapproved" else reviewer,
+        None if scenario == "unapproved" else grant,
     )
     assert reviewer.call_count == calls
     assert decision.verdict == verdict
@@ -286,7 +300,7 @@ def test_unexpected_reviewer_error_is_reported_as_incident(
         mode,
         VisualBatch(frozenset({key}), (VisualInput(key, actual, reference),)),
         1,
-        reviewer,
+        ApprovedVisualReviewer(mode, frozenset({key}), 1, reviewer),
     )
 
     assert reviewer.call_count == 1

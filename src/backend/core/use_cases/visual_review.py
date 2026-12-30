@@ -69,7 +69,11 @@ def decide_visual_review(
     Raises:
         ValueError: 模式或轮次超出协议。
     """
-    if mode not in ("off", "report", "required") or round_number not in (1, 2):
+    if (
+        mode not in ("off", "report", "required")
+        or type(round_number) is not int
+        or round_number not in (1, 2)
+    ):
         raise ValueError("视觉审查模式或轮次无效")
     if mode == "off":
         return VisualDecision(None, False, False)
@@ -159,6 +163,8 @@ class VisualBatch:
         """检查所有必查状态恰好出现一次，并逐图核对摘要。"""
         expected = self.expected
         captures = self.captures
+        if not isinstance(expected, frozenset) or not isinstance(captures, tuple):
+            return False
         if expected != frozenset(capture.key for capture in captures):
             return False
         if len({key.revision for key in expected}) != 1 or len(
@@ -169,24 +175,39 @@ class VisualBatch:
             key = capture.key
             if not key.state.strip() or not key.revision.strip():
                 return False
-            if not capture.actual or sha256(capture.actual).hexdigest() != key.actual_digest:
+            if (
+                not isinstance(capture.actual, bytes)
+                or not capture.actual
+                or sha256(capture.actual).hexdigest() != key.actual_digest
+            ):
                 return False
             if capture.reference is None:
                 if key.reference_digest is not None:
                     return False
             elif (
-                not capture.reference
+                not isinstance(capture.reference, bytes)
+                or not capture.reference
                 or sha256(capture.reference).hexdigest() != key.reference_digest
             ):
                 return False
         return True
 
 
+@dataclass(frozen=True)
+class ApprovedVisualReviewer:
+    """可信环境完成敏感检查后，仅向指定批次和轮次开放固定目的地的调用。"""
+
+    mode: VisualMode
+    expected: frozenset[VisualStateKey]
+    round_number: int
+    review: Callable[[VisualInput, int], VisualAssessment]
+
+
 def run_visual_review(
     mode: VisualMode,
     batch: VisualBatch,
     round_number: int,
-    approved_reviewer: Callable[[VisualInput, int], VisualAssessment] | None,
+    approved_reviewer: ApprovedVisualReviewer | None,
 ) -> VisualDecision:
     """整批核对图像后才允许调用独立审查适配器。
 
@@ -203,7 +224,14 @@ def run_visual_review(
     incomplete = decide_visual_review(mode, expected, (), round_number)
     if mode == "off":
         return incomplete
-    if approved_reviewer is None:
+    if (
+        not isinstance(approved_reviewer, ApprovedVisualReviewer)
+        or approved_reviewer.mode != mode
+        or not isinstance(approved_reviewer.expected, frozenset)
+        or approved_reviewer.expected != expected
+        or type(approved_reviewer.round_number) is not int
+        or approved_reviewer.round_number != round_number
+    ):
         return VisualDecision("SECURITY", mode == "required", False)
     if not batch.is_complete():
         return incomplete
@@ -211,7 +239,7 @@ def run_visual_review(
     assessments: list[VisualAssessment] = []
     for capture in batch.captures:
         try:
-            assessment = approved_reviewer(capture, round_number)
+            assessment = approved_reviewer.review(capture, round_number)
         except Exception:  # noqa: BLE001 - 外部适配器故障必须成为可呈递的审查事件
             return VisualDecision("REVIEW_INCIDENT", mode == "required", False)
         # 已报告风险或审查故障时停止发送，避免后续超时覆盖原始结论。
