@@ -32,7 +32,11 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     # 仅注解使用：避免 interfaces -> models 的运行时反向依赖。
     from backend.core.shared.models.agent_model_preset import ModelSelection
-    from backend.core.shared.models.agent_runner import IssueCommentRecord
+    from backend.core.shared.models.agent_runner import (
+        DependencyReference,
+        IssueCommentRecord,
+        UpstreamDelivery,
+    )
 
 from backend.core.shared.models.agent_deliberation import (
     DeliberationEvent,
@@ -537,6 +541,18 @@ class IGitHubClient(ABC):
     瞬时连接错误时抛出 :class:`GitHubApiUnavailableError`。调用方保留当前状态并推迟
     到之后的 daemon 轮询，不应按 Agent 失败处理。
     """
+
+    delivery_sources: Callable[[], list[dict]] | None = None
+    delivery_snapshot: Callable[[str, int], dict] | None = None
+
+    def read_authorized_delivery(self, reference: DependencyReference) -> UpstreamDelivery | None:
+        """按本地授权绑定实时读取指定任务的主线合入与验收证据。
+
+        须同时核实完整直接依赖，把本仓编号限定到来源仓库，无依赖返回空元组。
+        未绑定或无法核实时返回 None。不得仅凭任务正文中的 URL 发起读取，
+        也不得以关闭状态或未经核实的评论作为放行依据。
+        """
+        return None
 
     @abstractmethod
     def sync_labels(

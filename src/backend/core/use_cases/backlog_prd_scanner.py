@@ -16,7 +16,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from backend.core.use_cases.prd_content_reader import _DEFAULT_PRD_DIRS
-from backend.core.shared.models.agent_runner import DeliveryDependencyDeclaration
+from backend.core.shared.models.agent_runner import (
+    DeliveryDependencyDeclaration,
+    DependencyDeclaration,
+)
 from backend.core.shared.models.backlog import (
     BacklogDependency,
     BacklogDependencyKind,
@@ -27,6 +30,7 @@ from backend.core.shared.prd_checklist import parse_prd_checklist
 from backend.core.shared.priority import priority_from_prd_filename
 from backend.core.use_cases.agent_runner_dependencies import (
     parse_delivery_dependencies,
+    parse_dependency_marker,
 )
 from backend.core.use_cases.create_issue_from_prd import (
     ISSUE_LINK_LINE_RE,
@@ -132,26 +136,43 @@ def _parse_acceptance_progress(prd_text: str) -> tuple[int, int]:
 def _build_dependencies(
     prd_path: str,
     delivery_decl: DeliveryDependencyDeclaration,
+    marker: DependencyDeclaration | None,
     prd_path_to_issue_number: dict[str, int | None],
 ) -> tuple[BacklogDependency, ...]:
     """Convert a ``DeliveryDependencyDeclaration`` into backlog dependency edges.
 
     Args:
         prd_path: Source PRD path.
-        delivery_decl: Parsed delivery dependency declaration.
+        delivery_decl: 交付依赖声明。
+        marker: 正文中显式声明的任务依赖。
         prd_path_to_issue_number: Map of PRD relative paths to issue numbers.
 
     Returns:
         Frozen dependency edges for the PRD.
     """
     dependencies: list[BacklogDependency] = []
-    for issue_number in delivery_decl.depends_on_issues:
+    marker_numbers = marker.issue_numbers if marker else ()
+    for issue_number in dict.fromkeys((*delivery_decl.depends_on_issues, *marker_numbers)):
         dependencies.append(
             BacklogDependency(
                 from_path=prd_path,
                 to_path=f"#{issue_number}",
                 kind=BacklogDependencyKind.ISSUE,
                 detail=f"Issue #{issue_number}",
+            )
+        )
+    # 扫描器没有来源授权上下文，合并为一个匿名占位，避免暴露来源和数量。
+    if any(
+        declaration.references or declaration.has_unsupported_references
+        for declaration in (delivery_decl, marker)
+        if declaration is not None
+    ):
+        dependencies.append(
+            BacklogDependency(
+                from_path=prd_path,
+                to_path="受限前置",
+                kind=BacklogDependencyKind.UNRESOLVED,
+                detail="受限前置无法核实，请检查本机授权与依赖声明",
             )
         )
     for prd_ref in delivery_decl.depends_on_prds:
@@ -203,6 +224,7 @@ def scan_backlog_prds(
     *,
     include_archived: bool = False,
     dirs: Sequence[str] | None = None,
+    delivery_client=None,
 ) -> BacklogScanResult:
     """扫描 PRD 文件并返回待办队列扫描结果。
 
@@ -214,6 +236,7 @@ def scan_backlog_prds(
         repo_path: Repository root path.
         include_archived: Whether to include ``tasks/archive/`` PRDs.
         dirs: Optional explicit directories to scan.
+        delivery_client: 仅后台扫描传入授权读取客户端。
 
     Returns:
         ``BacklogScanResult``：``prds`` 为成功解析的 ``BacklogPrd`` 列表；
@@ -274,7 +297,18 @@ def scan_backlog_prds(
             skipped_prds.append(BacklogSkippedPrd(prd_path=relative_path, reason=str(exc)))
             _logger.warning("Skipping PRD %s: %s", relative_path, exc)
             continue
-        dependencies = _build_dependencies(relative_path, delivery_decl, prd_path_to_issue_number)
+        dependencies = _build_dependencies(
+            relative_path,
+            delivery_decl,
+            parse_dependency_marker(prd_text),
+            prd_path_to_issue_number,
+        )
+        if delivery_client and any(edge.to_path == "受限前置" for edge in dependencies):
+            from backend.core.use_cases.upstream_delivery import project_deliveries
+
+            dependencies = project_deliveries(
+                delivery_client, dependencies, delivery_decl, parse_dependency_marker(prd_text)
+            )
         status = "archived" if "archive" in target_dir.name else "pending"
         updated_at = datetime.fromtimestamp(md_path.stat().st_mtime, tz=UTC).isoformat(
             timespec="seconds"

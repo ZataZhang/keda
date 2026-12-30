@@ -242,10 +242,12 @@
           "method": null,
           "parser": "backend.core.use_cases.agent_runner_dependencies:parse_dependency_marker",
           "result": {
+            "has_unsupported_references": false,
             "issue_numbers": [
               3,
               7
             ],
+            "references": [],
             "sequence": "stack"
           },
           "text_kwarg": null

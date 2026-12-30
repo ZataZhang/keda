@@ -1,0 +1,29 @@
+1 .M N... 100644 100644 100644 db1fe977efa79dcbb65186f8217bdaf21be8e51a db1fe977efa79dcbb65186f8217bdaf21be8e51a .gitignore
+1 .M N... 100644 100644 100644 081d1cf8b893db7c058d3dbc9d89a4b3ed0710ce 081d1cf8b893db7c058d3dbc9d89a4b3ed0710ce docs/guides/agent-runner.md
+1 .M N... 100644 100644 100644 d244208aedd969c9692e5036c110ff919f870d82 d244208aedd969c9692e5036c110ff919f870d82 src/backend/core/shared/models/agent_runner.py
+1 .M N... 100644 100644 100644 ea6b989632deabc45c6bcb321ce950013fba2d90 ea6b989632deabc45c6bcb321ce950013fba2d90 src/backend/core/use_cases/agent_runner_dependencies.py
+1 .M N... 100644 100644 100644 378caf9158e2dd263a2ce7447e58eafc60448a23 378caf9158e2dd263a2ce7447e58eafc60448a23 src/backend/engines/agent_runner/templates/skills/kedacode-operator/references/create-issue.md
+1 .M N... 100644 100644 100644 a5354b4c3bb59b10e1a565f5f3505d85aa8a4c72 a5354b4c3bb59b10e1a565f5f3505d85aa8a4c72 tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/evidence-report.md
+1 .M N... 100644 100644 100644 250ce253f4dcc96b5860c707202e62e40fcf4c68 250ce253f4dcc96b5860c707202e62e40fcf4c68 tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/recovery-inspection.md
+1 .M N... 100644 100644 100644 8e4d11bcf61fe62af458aa05ace9aaeae304cead 8e4d11bcf61fe62af458aa05ace9aaeae304cead tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/verification-plan.md
+1 .M N... 100644 100644 100644 95f29afb455bdde042ecbbdedc1bdcfa36a9d55a 95f29afb455bdde042ecbbdedc1bdcfa36a9d55a tasks/pending/P0-FEAT-20261228-032712-cross-repository-dependencies.md
+1 .M N... 100644 100644 100644 7c73f182b05e6a34022a7f4cb35e90294e064a42 7c73f182b05e6a34022a7f4cb35e90294e064a42 tests/support/marker_compat_baseline.json
+1 .M N... 100644 100644 100644 062a6221ddf14690662f657e72f980c310487c4b 062a6221ddf14690662f657e72f980c310487c4b tests/test_agent_runner_dependencies.py
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/P0-FEAT-20261228-032712-cross-repository-dependencies.verification-plan.md
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/evidence.json
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-malformed-url-negative.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-malformed-url.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-manifest-replay.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-marker-compat-negative.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-marker-compat.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-parser-baseline.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-url-parser.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-delivery-dependencies-command.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-delivery-dependencies.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-manifest-replay.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-privacy-surface.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-source-scan.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-worktree-status.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-3-cycle-unknown.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-3-manifest-replay.txt
+? tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-3-source-scan.txt

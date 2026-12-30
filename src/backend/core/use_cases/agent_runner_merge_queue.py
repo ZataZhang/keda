@@ -728,6 +728,12 @@ def _process_one(
         )
         return MergeQueueOutcome(issue_number=issue.number, action="skipped_manual_takeover_hold")
 
+    from backend.core.use_cases.upstream_delivery import recheck_publication
+
+    try:
+        recheck_publication(issue, github_client, config.labels)
+    except RuntimeError:
+        return MergeQueueOutcome(issue_number=issue.number, action="skipped_dependencies")
     # Step 8: squash merge + audit
     try:
         github_client.merge_pull_request(pr_number, method=config.autopilot.merge_method)

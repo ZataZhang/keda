@@ -1,0 +1,25 @@
+src/backend/core/shared/models/agent_runner.py:151:    sequence: str = "via-main"
+src/backend/core/shared/models/agent_runner.py:160:        issue_numbers: Upstream Issue numbers this Issue depends on.
+src/backend/core/shared/models/agent_runner.py:166:    issue_numbers: tuple[int, ...] = ()
+src/backend/core/shared/models/agent_runner.py:167:    sequence: str = "via-main"
+src/backend/core/use_cases/issue_dependency_update.py:84:    if issue_number <= 0 or issue_number in declaration.issue_numbers:
+src/backend/core/use_cases/issue_dependency_update.py:91:    for upstream_number in declaration.issue_numbers:
+src/backend/core/use_cases/agent_runner_dependencies.py:79:    Only structured fields are accepted; free-form prose is ignored.
+src/backend/core/use_cases/agent_runner_dependencies.py:157:def default_dependency_sequence(issue_numbers: tuple[int, ...]) -> str:
+src/backend/core/use_cases/agent_runner_dependencies.py:418:    issue_numbers: list[int] = []
+src/backend/core/use_cases/agent_runner_dependencies.py:429:    if not issue_numbers:
+src/backend/core/use_cases/agent_runner_dependencies.py:439:    issue_numbers: tuple[int, ...] = (),
+src/backend/core/use_cases/agent_runner_dependencies.py:440:    sequence: str = "via-main",
+src/backend/core/use_cases/agent_runner_dependencies.py:445:        issue_numbers: Upstream Issue numbers.
+src/backend/core/use_cases/agent_runner_dependencies.py:453:    for number in issue_numbers:
+src/backend/core/use_cases/agent_runner_dependencies.py:608:        for issue_number in declaration.issue_numbers:
+src/backend/core/use_cases/agent_runner_dependencies.py:656:    for issue_number in declaration.issue_numbers:
+
+Fresh validation:
+- `kc registry list --json` completed successfully and returned registered local repositories, including `keda` and `kedacode-cloud`. This proves only local registry availability; it does not prove GitHub authorization, sandbox isolation, private alias binding, or permission-filtered API behavior.
+- `uv run mkdocs build --strict` exited 0 after the guide now documents the current single-repository boundary. It is documentation validation, not a privacy behavior pass.
+
+Interpretation: inspected declaration/evaluation/projection paths contain local issue-number semantics; this source scan cannot prove privacy at runtime. Isolation publish/revocation control remains unrun because no cross-repository production path is implemented. There is no green runtime result for rv-2.
+
+Updated production safety check:
+Unsupported GitHub Issue URL markers are represented by a generic blocker. The rv-1 test checks the waiting comment omits the source URL. This is a narrow local privacy regression, not proof of publication hygiene, private alias binding, permission revocation, another-machine behavior, or Console projection.

@@ -340,13 +340,40 @@ kc labels sync --repo-id keda
 
 ### 基本原理
 
+写入认领评论前会比较排队时和当前的依赖声明。本仓编号或跨仓引用有增删、替换，或执行顺序有变时，本轮跳过，下一轮按新声明重新判断。只修改说明文字不会触发跳过。
+
+看板把可核实的公开上游分别列在依赖图、列表和详情。同号任务按完整地址区分。图中点击上游打开 GitHub，选择下游查看条件和阻塞原因。快照时间见刷新控件。受限来源合并为一个匿名节点。看板快照不提供领取授权。
+
+### 跨仓交付依赖 {#cross-repository-delivery}
+
+先把消费仓库和来源注册到本机并启用。只由机器管理员在全局注册表文件旁的 `delivery-sources.toml` 授权。禁止提交该文件。以消费方 beta 等待一个公开来源为例，字段值须替换为实际 GitHub 节点 ID 和目标分支。
+
+```toml
+[[sources]]
+consumer = "beta"
+repo_id = "alpha"
+slug = "org/alpha"
+node_id = "REPLACE_REPOSITORY_NODE_ID"
+base = "main"
+reviewers = ["REPLACE_USER_NODE_ID"]
+```
+
+```bash
+kc issue create tasks/pending/sample.md --repo-id beta --no-ready --depends-on-delivery 'https://github.com/org/alpha/issues/17 condition=accepted'
+kc issue dependencies set 24 --repo-id beta --depends-on-delivery 'https://github.com/org/alpha/issues/17 condition=accepted'
+```
+
+每个来源重复一次参数。跨仓必须经主线，不能 stack。默认 `merged` 要求完成的 Issue 仅关联一个合入授权目标分支的 PR，且具有完整合入 SHA。仅关闭、取消、仓库身份漂移、环路、限流或不能核实的情况继续等待。`accepted` 另需授权人于关闭及合入后在上游 Issue 独立发表 `/kc-accept <完整合入 SHA>`。编辑、版本不符或后续 `/kc-revoke <完整合入 SHA>` 使确认失效。只处理最后 100 条评论，未找到就等待。该确认只用于判断依赖。依赖满足不会授予排队、执行或合并权限。
+
+私有来源在授权表同一项追加 `alias`（随机 32 个小写十六进制字符）、`issue`（正整数）和可选的 `private_terms`（禁止公开的文字数组）。PRD 与命令中只写 `restricted:<别名> condition=accepted`。不得在标题、正文、附件、日志中写真实标识。对受限绑定启用前请先排查历史材料。撤销授权应移除绑定，刷新看板并独立复查在途任务。未核实的依赖不会放行。显式删除或替换旧跨仓边时使用 `kc issue dependencies set 24 --repo-id beta --clear-deliveries` 并在同一命令中列出所有要保留的依赖。回退旧版前暂停相关任务，新标记配有旧版等待保护。
+
 依赖门禁采用 **PRD 结构化依赖声明 + KedaCode materialized marker/label** 的无状态方案：
 
 - PRD 中包含工具无关的 `Delivery Dependencies` 小节
 - `kc issue create` 将 `Gate type: hard` 的依赖物化为 Issue body 中的 `<!-- kc:depends-on ... -->` marker
 - runner 每次轮询时实时查询 GitHub 状态：依赖未满足时跳过领取、叠加 `agent/waiting` label 并写等待 comment
 - 依赖未满足的 ready Issue 不消耗本轮的领取额度；runner 会继续扫描后续 ready Issue，直到找到可领取任务或扫描窗口耗尽
-- 上游 Issue 全部 closed 后，下一轮轮询自动移除 `agent/waiting` 并正常领取
+- 本仓 Issue 上游全部 closed 后，下一轮轮询自动移除 `agent/waiting` 并正常领取；此旧语义不能用于跨仓依赖
 
 ### PRD 中的 Delivery Dependencies 语法
 
@@ -375,7 +402,7 @@ kc labels sync --repo-id keda
 
 | 字段 | 说明 |
 |---|---|
-| `Depends on tasks/issues` | 上游 Issue 编号或 PRD 引用；Issue 支持 `#N` / `N`，PRD 支持 repo-relative 路径或 `tasks/` 下唯一文件名/文件 stem，多个用逗号/分号或 Markdown 子列表分隔；引用后可以追加说明文字，解析器只提取引用 token |
+| `Depends on tasks/issues` | 上游 Issue 编号或 PRD 引用；Issue 支持 `#N` / `N` 和完整 GitHub Issue URL（URL 可追加 `condition=merged` / `condition=accepted`，缺省为 `merged`），PRD 支持 repo-relative 路径或 `tasks/` 下唯一文件名/文件 stem，多个用逗号/分号或 Markdown 子列表分隔；引用后可以追加说明文字，解析器只提取引用 token |
 | `Gate type` | `hard` = 阻塞门禁；`soft` = 仅文档信息，不阻塞；`none` = 不生成依赖 marker |
 | `Sequence` | 未填写时，单个上游默认 `stack`、多个上游默认 `via-main`；`via-main` = 等上游合并进主线后再开工；`stack` = 不等合并，直接基于上游分支开工（需 `Gate type: hard`，且只允许**单个**上游） |
 | `Notes` | 自由备注 |
@@ -392,6 +419,10 @@ kc labels sync --repo-id keda
   - **收敛的已知代价**：keda 以 squash 合并上游，收敛时下游 `git rebase` 到 main 需要处理"上游提交已被 squash 进 main"的情况（多数被识别为空提交丢弃，但 base 同一区域被改动时仍可能冲突，冲突走既有 agent 解决路径）。这是被接受的复杂度，不是无代价的平移。
 
 创建或更新依赖时，`kc issue create` 和 `kc issue dependencies set` 在未指定策略的情况下，按最终去重后的上游数量选择默认策略：单个为 `stack`，多个为 `via-main`。创建时也会采用 PRD 中已声明的 `Sequence` 或 `stack` marker。显式选择 `stack` 时，多个上游会报错。
+
+PRD 正文中的显式依赖 marker，以及 `Delivery Dependencies` 的 `Depends on tasks/issues` 字段，创建时都会保留 GitHub Issue 完整链接和逐边 `condition=merged` / `condition=accepted`；同一字段可混写本仓 `#N` 与跨仓 URL，列表项也受支持。链接或紧随其后的条件可单独用反引号包裹。跨仓引用请使用完整 GitHub Issue URL。所有者和仓库名不能是路径段 `.` 或 `..`，编号只接受 ASCII 数字，避免将不同地址误认成同一任务。未指定主机的 `owner/repo#N` 简写会阻止创建或领取，不会按本仓编号解析。多个地址请用逗号、分号或分行列表隔开。同一项后面用空格再写本仓编号（如 `#17 #18`）或跨仓地址，或依赖编号超出整数转换限制时，会阻止创建。隐藏标记中的超长编号会让当前任务等待，不中断其他任务的调度。混写时，未知来源 URL、非 Issue 链接、孤立条件和写成 `condition =accepted` 的条件都会阻止创建，避免仅按本仓编号开工。编号后有非法字符、条件为空、同一链接重复指定条件或同一来源条件冲突时创建失败。调度时，marker 中的未知来源链接、孤立或重复条件均会阻止领取，链接片段也不会被当成本仓编号。跨仓引用不支持 `stack`，评估器只接受授权读取端核实的关联 PR。仓库、任务、目标分支必须匹配，合入提交须有完整 SHA。accepted 还要求有效人审记录与该 SHA 一致。授权端还须提供完整直接依赖，包括按来源仓库限定的本仓编号。只有已核实的空列表才表示没有上游。评估时按路径检查环路，同一任务只读取一次，逐边复核放行条件。遇到环路、依赖不明或单次评估需要读取超过 32 个不同任务时保持等待。跨仓声明不受支持或证据未通过时立即等待，本轮不再查询混合声明中的本仓任务和分支，以免限流后继续消耗额度。等待评论隐藏来源。交付流程在写入认领评论前回读一次本仓工单，工作流标签检查和依赖复核共用这份快照。即使排队时没有跨仓依赖，若此时发现新加的跨仓声明，也会跳过本次领取，留待重新评估。若队列授权或依赖声明变化、人工接管、验收失效，则跳过本次领取。解除阻塞时也复核当前跨仓证据。缺少本机授权时保持等待。
+
+例如 `- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17 condition=accepted` 会在新 Issue marker 中保留本仓 `#17` 和跨仓 alpha `#17` 两条不同来源；无条件 URL 使用 `merged`。PRD 和隐藏 marker 都拒绝用冒号指定条件。漏写等号的 `condition accepted` 或单独的 `condition` 会阻止创建或领取，避免把验收要求降为合入即可。隐藏 marker 必须完整闭合，链接直接写 URL。用尖括号包裹链接或漏写结束符会阻止领取，即使同一正文另有有效标记。隐藏 marker 只接受纯文本条件，不能用反引号包裹。回读隐藏 marker 时，孤立的 `condition` 或等号前有空格的 `condition = accepted` 会阻止放行，修正为 `condition=accepted` 后再检查。这只证明声明被创建并保存，不代表跨仓来源已获授权或满足放行条件。
 
 读取已有 Issue 的依赖 marker 时，`mode="stack"` 表示 `stack`（如 `<!-- kc:depends-on #42 mode="stack" -->`）。省略 `mode` 的 marker 始终按 `via-main` 解析，即使只有一个上游。
 
@@ -6962,7 +6993,7 @@ kc issue dependencies set 199 --depends-on 198 --sequence via-main
 ```
 
 `stack` 仅支持一个上游；`via-main` 可重复传 `--depends-on`。
-`set` 只允许开放且未执行、未进入评审或故障状态的 Issue，拒绝自依赖和非法编号。
+`set` 只允许开放且未执行、未进入评审或故障状态的 Issue，拒绝自依赖和非法编号。执行和评审标签按大小写不敏感匹配。关联 PRD 的依赖字段或列表续行含 HTTP(S) 地址时，单仓编辑器会在出队前拒绝覆盖，即使同一行还列有本仓编号。人工接管期间即使仍有 ready 或 waiting 标签也不能修改依赖。出队后及发布后复读时发现接管，停止后续写入。
 它保留 Issue 的其他正文，更新依赖标记，并按真实依赖判定设置 waiting；已有的队列就绪状态会被保留：
 原本带 `agent/ready`（或带 `queue_ready` 发布元数据的 `agent/waiting`）的 Issue 即使新上游未满足也保留
 `agent/ready`，此时 ready 与 waiting 并存，由 runner 之后重新判定；原本既非 ready 也非 waiting 的

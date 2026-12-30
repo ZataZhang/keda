@@ -1,0 +1,7 @@
+Issue #798 rv-3 · current legacy dependency compatibility suite
+Command: uv run pytest --no-testmon tests/test_agent_runner_dependencies.py tests/test_backlog_dependencies.py tests/test_issue_dependency_update.py -q
+Output:
+........................................................................ [ 70%]
+............................                                             [100%]
+102 passed in 36.03s
+Result boundary: existing local dependency, Backlog and editor checks pass. Cross-repository cycle/rate-limit/claim behavior remains absent; this is not rv-3 acceptance evidence.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -203,6 +204,85 @@ def test_create_issue_from_prd_rejects_existing_issue_link(tmp_path: Path, issue
 
     create_calls = [c for c in fake_client.calls if c["method"] == "create_issue"]
     assert not create_calls
+
+
+class _RegisteredGitHub(FakeGitHubClient):
+    """隔离发布测试使用已绑定的可读仓库，尚未完成交付。"""
+
+    def read_authorized_delivery(self, reference):
+        """提供可见的无环上游。"""
+        from backend.core.shared.models.agent_runner import UpstreamDelivery
+
+        return UpstreamDelivery(
+            reference=reference, target_branch="main", merged_into="", merge_sha="", dependencies=()
+        )
+
+
+@pytest.mark.parametrize("local", ["", "#77 "])
+def test_create_preserves_repository_marker_when_sequence_is_overridden(
+    tmp_path: Path, local: str
+) -> None:
+    """重写依赖策略时，发布正文必须保留并规范化跨仓条件。"""
+    _init_repo(tmp_path)
+    client = _RegisteredGitHub()
+    marker = f"<!-- kc:depends-on {local}https://github.com/org/lib/issues/9 condition=ACCEPTED -->"
+    (tmp_path / "prd.md").write_text(f"# PRD: Test\n{marker}\n", encoding="utf-8")
+    request = replace(_request(tmp_path, Path("prd.md")), dependency_sequence="via-main")
+    create_issue_from_prd(request=request, github_client=client)
+    created = next(call for call in client.calls if call["method"] == "create_issue")
+    assert "https://github.com/org/lib/issues/9 condition=accepted" in created["body"]
+
+
+def test_create_materializes_mixed_prd_dependency_references(tmp_path: Path) -> None:
+    """创建 Issue 时将结构化本仓编号和跨仓条件写入同一个 marker。"""
+    _init_repo(tmp_path)
+    client = _RegisteredGitHub()
+    prd_text = """# PRD: Mixed dependencies
+
+## Delivery Dependencies
+- Depends on tasks/issues: #17, https://github.com/acme/alpha/issues/17 condition=accepted
+  - https://github.com/acme/beta/issues/18
+- Gate type: hard
+- Sequence: via-main
+"""
+    (tmp_path / "prd.md").write_text(prd_text, encoding="utf-8")
+
+    create_issue_from_prd(request=_request(tmp_path, Path("prd.md")), github_client=client)
+
+    created = next(call for call in client.calls if call["method"] == "create_issue")
+    assert "<!-- kc:depends-on #17 " in created["body"]
+    assert "https://github.com/acme/alpha/issues/17 condition=accepted" in created["body"]
+    assert "https://github.com/acme/beta/issues/18 -->" in created["body"]
+
+
+@pytest.mark.parametrize(
+    "issue_url",
+    [
+        "https://github.com/acme/alpha/issues/not-a-number",
+        "https://example.org/acme/alpha/issues/17",
+        "acme/alpha#17",
+        "https://github.com/acme/alpha/issues/17 condition=accepted condition=merged",
+        "https://github.com/acme/alpha/issues/17 condition=unknown",
+        "https://github.com/acme/alpha/issues/17?condition=merged",
+    ],
+)
+def test_create_rejects_malformed_structured_issue_url_before_publishing(
+    tmp_path: Path, issue_url: str
+) -> None:
+    """无效跨仓链接在任何 Issue 创建调用前拒绝。"""
+    _init_repo(tmp_path)
+    client = FakeGitHubClient()
+    prd_text = f"""# PRD: Invalid dependency
+
+## Delivery Dependencies
+- Depends on tasks/issues: #17, {issue_url}
+"""
+    (tmp_path / "prd.md").write_text(prd_text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid dependency reference"):
+        create_issue_from_prd(request=_request(tmp_path, Path("prd.md")), github_client=client)
+
+    assert not any(call["method"] == "create_issue" for call in client.calls)
 
 
 def test_create_issue_from_prd_materializes_prd_ref_issue_link(

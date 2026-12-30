@@ -1,0 +1,8 @@
+Issue #798 rv-1 · legacy marker compatibility negative control · 2026-12-28 Asia/Shanghai
+
+Command:
+uv run pytest --no-testmon 'tests/test_marker_compat_replay.py::test_marker_parsers_replay_baseline_semantics[depends-on]' -q
+
+Observed before the fixture update: exit 1, 1 failed. The production parser returned the new `has_unsupported_references: false` field, while the recorded result for the legacy `#7 #3 mode="stack"` marker did not include it. The assertion reported the extra field as the only mismatch.
+
+The failing run was reproduced on the current production code and a fresh test run after updating the recorded parse result passed. This protects the existing local-number marker shape. It does not exercise or accept cross-repository dependency resolution.
