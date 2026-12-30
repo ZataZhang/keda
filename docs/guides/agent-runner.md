@@ -7061,3 +7061,5 @@ node tests/visual-fixture/capture.mjs
 脚本在 1280×800 视口依次打开设计、侧栏落到底部的错误版和修复版。三次都打开并关闭明细，再检查操作区位置。成功后输出临时目录，其中包含隔离 Git 仓库、三张 PNG 和记录提交、树、坐标及图片摘要的 `captures.json`。基线分支为 `main`，错误版和修复版分别为 `candidate~1` 和 `candidate`。加 `--preview` 可在两分钟内访问打印地址下的 `/design`、`/broken` 和 `/fixed`，预览不生成证据。
 
 这些截图仅用于隔离样例的布局检查。脚本不注册任务、不发送图片，也不生成模型读图回执或产品验收结论。
+
+修改 `tests/playwright-e2e/tests/visual-fixture/` 的 PR 会在 Ubuntu 的 Frontend Build 中复用 Chromium 运行样例。下载 `sidebar-fixture` 可核对三张合成订单截图和 `captures.json`，保留三天。隔离 Git 仓库不上传。
