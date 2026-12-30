@@ -48,6 +48,12 @@ def published_task(
     if getattr(request, "param", None) == "shared":
         (repo / "guide.md").write_text("published\n" + "line\n" * 10 + "old\n", encoding="utf-8")
         _run_git(repo, "add", "guide.md")
+    elif getattr(request, "param", None) == "navigation":
+        (repo / "mkdocs.yml").write_text(
+            "site_name: demo\nformat: !!python/name:demo.extension\nnav:\n  - Home: index.md\n",
+            encoding="utf-8",
+        )
+        _run_git(repo, "add", "mkdocs.yml")
     elif getattr(request, "param", False):
         (repo / _PLAN).parent.mkdir(parents=True)
         (repo / _PLAN).write_text("initial", encoding="utf-8")
@@ -226,3 +232,74 @@ def test_resume_via_main_requires_clean_merge_and_unchanged_companions(published
     _run_git(tree, "commit", "-am", "rewrite")
     with pytest.raises(ValueError, match="published materials differ"):
         create_or_reuse_worktree(repo, declared, config, runner)
+
+
+def test_via_main_sync_and_conflict_preserve_publication(published_task):
+    """真实远端落后时先合并，脏树或冲突不改现场。"""
+    repo, issue, config = published_task
+    runner = SubprocessRunner()
+    issue = replace(issue, body=issue.body + "\n<!-- kc:depends-on #41 -->")
+
+    def advance(path, body):
+        (repo / path).write_text(body, encoding="utf-8")
+        _run_git(repo, "add", path)
+        _run_git(repo, "commit", "-m", "upstream")
+        _run_git(repo, "push", "origin", "main")
+
+    advance("upstream", "one")
+    tree = create_or_reuse_worktree(repo, issue, config, runner)
+    assert (tree / "upstream").read_text(encoding="utf-8") == "one"
+    ensure_published_materials(issue, tree, runner)
+    before = _run_git(tree, "rev-parse", "HEAD").stdout
+    advance("upstream", "two")
+    (tree / "dirty").write_text("keep", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="未完成"):
+        create_or_reuse_worktree(repo, issue, config, runner)
+    assert (tree / "dirty").read_text(encoding="utf-8") == "keep"
+    (tree / "dirty").unlink()
+    from backend.core.shared.interfaces.runner_claim_guard import (
+        clear_active_runner_claim_guard,
+        set_active_runner_claim_guard,
+    )
+    from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+
+    def revoked():
+        raise ClaimLeaseLost("revoked")
+
+    set_active_runner_claim_guard(revoked)
+    try:
+        with pytest.raises(ClaimLeaseLost):
+            create_or_reuse_worktree(repo, issue, config, runner)
+    finally:
+        clear_active_runner_claim_guard()
+    assert _run_git(tree, "rev-parse", "HEAD").stdout == before
+    advance("guide.md", "conflicting")
+    with pytest.raises(RuntimeError, match="冲突"):
+        create_or_reuse_worktree(repo, issue, config, runner)
+    assert _run_git(tree, "rev-parse", "HEAD").stdout == before
+    assert not _run_git(tree, "status", "--porcelain").stdout
+
+
+@pytest.mark.parametrize("published_task", ["navigation"], indirect=True)
+def test_navigation_resume_without_plan(published_task):
+    """发布清单包含导航时只接纳可定位的新文档，不准借机改变已有配置。"""
+    repo, issue, config = published_task
+    runner = SubprocessRunner()
+    tree = create_or_reuse_worktree(repo, issue, config, runner)
+    path = tree / "mkdocs.yml"
+    original = path.read_text(encoding="utf-8")
+    addition = "  - 新文档: guide.md\n"
+    path.write_text(original + addition, encoding="utf-8")
+    with pytest.raises(ValueError, match="materials differ"):
+        create_or_reuse_worktree(repo, issue, config, runner)
+    (tree / "docs").mkdir()
+    (tree / "docs/guide.md").write_text("# guide", encoding="utf-8")
+    assert create_or_reuse_worktree(repo, issue, config, runner) == tree
+    for updated in (
+        original + addition + "plugins: []\n",
+        original.replace("index", "guide"),
+        original + "  - Other: ../guide.md\n",
+    ):
+        path.write_text(updated, encoding="utf-8")
+        with pytest.raises(ValueError, match="materials differ"):
+            ensure_published_materials(issue, tree, runner, reuse=PublicationReuse())

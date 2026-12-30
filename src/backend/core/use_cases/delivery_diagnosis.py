@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from backend.core.shared.models.commit_recovery import DiagnosisPolicy
 from backend.core.shared.models.workflow import WorkflowDefinition
 from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
+from backend.core.use_cases.prd_findings import ReviewHistory
 
 if TYPE_CHECKING:
     from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
@@ -22,6 +23,7 @@ class DiagnosisChain:
 
     definition: WorkflowDefinition | None = None
     policy: DiagnosisPolicy | None = None
+    reviews: ReviewHistory = field(default_factory=ReviewHistory)
     used: int = 0
     stalled: int = 0
     previous: tuple[str, str] | None = None

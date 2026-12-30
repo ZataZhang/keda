@@ -293,7 +293,16 @@ def format_failure_comment(
     if attempt_results:
         lines.append(f"<!-- kc:failure v=1 type={attempt_results[-1].failure_type.value} -->")
 
-    root_cause_summary = detect_usage_limit_root_cause(searchable_failure_text)
+    from backend.core.use_cases.agent_recovery_diagnosis import RecoveryDecision
+
+    decision = getattr(exc, "decision", None)
+    if isinstance(decision, RecoveryDecision) and decision.action == "uncertain":
+        # 展示优先级由本轮结构化决定提供，不从历史输出推断当前错误。
+        reason = decision.reason.splitlines()[0].replace("```", "′′′")[:320]
+        lines.extend(["```text", reason, "```", ""])
+        root_cause_summary = None
+    else:
+        root_cause_summary = detect_usage_limit_root_cause(searchable_failure_text)
     if root_cause_summary is not None:
         lines.extend([root_cause_summary, ""])
 
