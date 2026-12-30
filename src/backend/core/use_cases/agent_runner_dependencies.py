@@ -564,6 +564,9 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
                 sequence = "stack"
             elif url_match:
                 condition = parts[1].split("=", 1)[1].lower() if len(parts) > 1 else "merged"
+                if condition not in {"merged", "accepted"} or len(parts) > 2:
+                    has_unsupported_references = True
+                    continue
                 try:
                     references.append(_parse_issue_reference(url_match, condition))
                 except ValueError:

@@ -1085,7 +1085,14 @@ class TestFailFastValidation:
 
 def test_valid_dependency_does_not_hide_malformed_tokens() -> None:
     upstream = "https://github.com/acme/alpha/issues/17"
-    for suffix in ("https://github.com/acme/beta/issues/bad", "condition=accepted2", "condition="):
+    for suffix in (
+        "https://github.com/acme/beta/issues/bad",
+        "condition=accepted2",
+        "condition=",
+        "condition=released: v2.1.0",
+        "condition=deployed:stage:v2.1.0",
+        "condition=check:schema-ready:2",
+    ):
         declaration = parse_dependency_marker(f"<!-- kc:depends-on {upstream} {suffix} -->")
         assert declaration is not None
         assert declaration.has_unsupported_references
