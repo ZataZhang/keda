@@ -321,11 +321,14 @@ class FinalDeliveryCheckRequest:
     config: AppConfig
 
 
-def ensure_final_source_delivery_ready(request: FinalDeliveryCheckRequest) -> None:
+def ensure_final_source_delivery_ready(request: FinalDeliveryCheckRequest) -> str | None:
     """在推送/发布/合并边界确认已绑定正式合入来源并完成最新树重验（FR-4）。
 
     Args:
         request: 正式交付核对请求（工作树、Issue、GitHub 端口、进程端口与配置）。
+
+    Returns:
+        当前正式报告绑定的下游提交。非跨仓任务返回 None。
 
     Raises:
         RuntimeError: 上游未合入/未验收、报告非正式来源、HEAD/tree 或远端 base 漂移、
@@ -412,6 +415,7 @@ def ensure_final_source_delivery_ready(request: FinalDeliveryCheckRequest) -> No
         raise CandidateStackPausedError(
             f"Final delivery diff contains forbidden candidate artifact: {diff_reason}"
         )
+    return report.verified_head_sha
 
 
 def cleanup_candidate_owned_environment(worktree_path: Path) -> dict[str, int]:

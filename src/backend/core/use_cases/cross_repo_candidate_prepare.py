@@ -55,6 +55,7 @@ from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.upstream_delivery import (
     authorized_source_for,
     read_upstream_candidate,
+    verified_delivery_graph,
 )
 from backend.infrastructure.candidate_sandbox import CandidateSandbox
 
@@ -546,6 +547,9 @@ def prepare_cross_repo_stack_environment(
             f"candidate_not_ready:{safe_candidate_wait_code(pause_reason)}"
         )
     if candidate.state == "merged":
+        if not verified_delivery_graph(declaration.references, client):
+            _pause_for_unavailable_candidate(context, branch, "upstream_delivery_pending")
+            raise CandidateStackPausedError("upstream_delivery_pending")
         final_report = _prepare_final_environment(context, source, candidate, branch)
         link_task_npm_packages(
             context.worktree_path,

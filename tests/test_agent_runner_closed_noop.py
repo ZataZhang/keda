@@ -374,8 +374,8 @@ def test_ready_issue_skips_publication_for_closed_no_change_result(
     monkeypatch.setattr(execution_loop, "run_commit_with_diagnosis", _closed_no_change_result)
     monkeypatch.setattr(
         handlers,
-        "_finish_implementation_publication",
-        lambda **_kwargs: pytest.fail("closed no-change Issues must not create a PR"),
+        "_publish_delivery",
+        lambda *_args, **_kwargs: pytest.fail("closed no-change Issues must not create a PR"),
     )
 
     handlers.run_delivery_graph(

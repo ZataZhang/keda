@@ -923,7 +923,9 @@ class IGitHubClient(ABC):
         ...
 
     @abstractmethod
-    def merge_pull_request(self, pr_number: int, *, method: str = "squash") -> None:
+    def merge_pull_request(
+        self, pr_number: int, *, method: str = "squash", expected_head: str | None = None
+    ) -> None:
         """Merge a Pull Request using the configured merge method.
 
         ``method`` only accepts ``"squash"`` for now. Calls requesting any
@@ -937,6 +939,7 @@ class IGitHubClient(ABC):
 
         Args:
             pr_number: Target PR number to merge.
+            expected_head: 要求远端分支仍指向的提交。
             method: Merge method; ``"squash"`` is the only supported value.
 
         Raises:

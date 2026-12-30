@@ -799,14 +799,8 @@ def evaluate_dependencies(
 ) -> DependencyVerdict:
     """Evaluate whether all dependencies in ``declaration`` are satisfied.
 
-    The satisfaction rule depends on the declaration's ``sequence``:
-
-    - ``via-main`` (default): an Issue dependency is satisfied when the target
-      Issue is closed (i.e. the upstream PR merged into the base branch).
-    - ``stack``: a dependency is satisfied when the upstream branch
-      (``issue-<N>``) is ready on the remote (an open or merged PR exists for
-      it), since the downstream forks directly from that branch without waiting
-      for the merge.
+    同仓 Stack 等待上游分支，跨仓 Stack 只在上游 PR 开放时试用候选。
+    上游合入后必须重新满足全部交付条件。
 
     Args:
         declaration: Materialised dependency declaration from Issue body.

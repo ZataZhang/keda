@@ -287,8 +287,9 @@ class _FakeDeliveryClient:
         """返回可信授权表快照。"""
         return [self.source]
 
-    def delivery_snapshot(self, node_id: str, number: int) -> dict:
+    def delivery_snapshot(self, node_id: str, number: int, release_tag: str = "") -> dict:
         """按授权仓库节点 ID 与编号返回快照副本。"""
+        assert release_tag in ("", "v2")
         assert (node_id, number) == ("NODE_ALPHA", 17)
         return copy.deepcopy(self.node)
 
@@ -1010,3 +1011,21 @@ def test_diff_forbids_temp_paths_and_lockfiles_at_delivery(
             process_runner=process_runner,
             config=config,
         )
+
+
+@pytest.mark.parametrize("condition", ["accepted", "released"])
+def test_merged_stack_waits_for_readiness(alpha_git: dict, beta_repo: Path, condition: str) -> None:
+    """上游已合入但未验收或未发布时，不允许退回候选开发。"""
+    from backend.core.shared.models.readiness import Readiness
+
+    client = _FakeDeliveryClient(alpha_git, beta_repo)
+    client.merge_upstream(alpha_git["sha_m"], alpha_git["sha_b"])
+    reference = (
+        replace(_REF, condition="accepted")
+        if condition == "accepted"
+        else replace(_REF, readiness=Readiness(tag="v2"))
+    )
+    declaration = DependencyDeclaration(issue_numbers=(), sequence="stack", references=(reference,))
+    verdict = evaluate_dependencies(declaration, client, LabelConfig())
+    assert not verdict.satisfied
+    assert verdict.blockers[0].current_state == "upstream_delivery_pending"

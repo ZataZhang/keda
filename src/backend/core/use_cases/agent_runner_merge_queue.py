@@ -751,7 +751,7 @@ def _process_one(
     from backend.core.use_cases.upstream_delivery import recheck_publication
 
     try:
-        recheck_publication(
+        verified_head = recheck_publication(
             issue,
             github_client,
             config.labels,
@@ -761,9 +761,15 @@ def _process_one(
         )
     except RuntimeError:
         return MergeQueueOutcome(issue_number=issue.number, action="skipped_dependencies")
+    if verified_head is not None and latest_context.head_sha != verified_head:
+        return MergeQueueOutcome(issue_number=issue.number, action="skipped_stack_pending")
     # Step 8: squash merge + audit
     try:
-        github_client.merge_pull_request(pr_number, method=config.autopilot.merge_method)
+        github_client.merge_pull_request(
+            pr_number,
+            method=config.autopilot.merge_method,
+            **({"expected_head": verified_head} if verified_head is not None else {}),
+        )
     except Exception as exc:  # noqa: BLE001 - runtime errors route through blocked.
         _logger.error("Merge failed for Issue #%d PR #%d: %s", issue.number, pr_number, exc)
         github_client.comment_issue(

@@ -417,6 +417,8 @@ def evaluate_cross_repo_stack_source(
     candidate, reason = read_upstream_candidate(reference, client)
     if candidate is None or reason:
         return False, safe_candidate_wait_code(reason)
+    if candidate.state != "open":
+        return False, "upstream_delivery_pending"
     return True, "candidate_open"
 
 
@@ -485,11 +487,14 @@ def validate_sources(
 
 def recheck_publication(
     issue, client, labels, *, worktree_path=None, process_runner=None, config=None
-) -> None:
+) -> str | None:
     """在最终发布边界复核依赖声明及全部来源，无法确认时保留工作树。
 
     跨仓 Stack 额外要求上游已满足合入/验收条件，且工作树已针对实际合入提交
     移除候选覆盖完成重验；仅有候选绿灯一律拒绝交付。
+
+    Returns:
+        跨仓 Stack 复验过的下游提交，普通任务返回 None。
     """
     from backend.core.use_cases.agent_runner_dependencies import evaluate_dependencies
     from backend.core.use_cases.cross_repo_candidate_policy import is_cross_repo_stack
@@ -505,6 +510,7 @@ def recheck_publication(
         protect_publication(client, (current.title, current.body))
     except ValueError:
         raise RuntimeError("Restricted dependency found. Publication paused.") from None
+    verified_head = None
     if is_cross_repo_stack(declaration):
         if worktree_path is None or process_runner is None or config is None:
             raise RuntimeError(
@@ -515,7 +521,7 @@ def recheck_publication(
             ensure_final_source_delivery_ready,
         )
 
-        ensure_final_source_delivery_ready(
+        verified_head = ensure_final_source_delivery_ready(
             FinalDeliveryCheckRequest(
                 worktree_path=worktree_path,
                 issue=current,
@@ -529,6 +535,7 @@ def recheck_publication(
         or not evaluate_dependencies(declaration, client, labels).satisfied
     ):
         raise RuntimeError("Upstream delivery changed or cannot be verified. Publication paused.")
+    return verified_head
 
 
 def project_deliveries(client, edges, declared, marker):

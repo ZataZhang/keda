@@ -1068,17 +1068,20 @@ class GitHubCliClient(GitHubDeliveryReader):
         """将 Draft PR 转为可审阅状态。"""
         mark_pull_request_ready(self, pr_number)
 
-    def merge_pull_request(self, pr_number: int, *, method: str = "squash") -> None:
+    def merge_pull_request(
+        self, pr_number: int, *, method: str = "squash", expected_head: str | None = None
+    ) -> None:
         """按指定方式（默认 squash）合并 PR。
 
         Args:
             pr_number: GitHub PR 编号。
             method: GitHub 支持的合并方式。
+            expected_head: 可选的已复验提交，远端漂移时拒绝合并。
 
         Returns:
             无返回值。
         """
-        merge_pull_request(self, pr_number, method=method)
+        merge_pull_request(self, pr_number, method=method, expected_head=expected_head)
 
     def close_pull_request(self, pr_number: int, *, comment: str | None = None) -> None:
         """关闭 PR，并可选地留下取代说明。"""
