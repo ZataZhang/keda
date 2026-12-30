@@ -18,6 +18,26 @@ from backend.infrastructure.agent_usage_runtime import capture_usage_line
 from backend.infrastructure.agent_stream_usage import StreamUsageCollector
 
 
+try:
+    import pty
+except ImportError:  # Windows 没有 POSIX 伪终端。
+    pty = None  # type: ignore[assignment]
+
+# 普通文本 Agent 在管道上可能使用块缓冲，伪终端能让它按行输出进展。
+_PTY_AVAILABLE = pty is not None and hasattr(pty, "openpty")
+
+# 带超时的子进程都放进**自己的进程组**，超时时才能整组回收（见
+# :func:`_terminate_process_tree`）。用 ``process_group=0``（setpgid）而不是
+# ``start_new_session=True``（setsid）：只换进程组、保留控制终端，避免改变
+# kimi/codex 这类依赖 tty 行为的 agent 的运行环境。
+_OWN_PROCESS_GROUP_KWARGS: dict[str, Any] = {"process_group": 0} if hasattr(os, "setpgid") else {}
+# 非 agent 的捕获式命令额外脱离控制终端（setsid）：同样创建独立进程组，
+# 且令直接打开 ``/dev/tty`` 的子工具立刻收到 ENXIO，避免在后台进程组触发 SIGTTIN 暂停。
+_DETACHED_SESSION_KWARGS: dict[str, Any] = (
+    {"start_new_session": True} if hasattr(os, "setsid") else {}
+)
+
+
 def format_agent_tool_event(tool_text: str) -> str:
     """为工具事件的每一行添加标记，保留与真实错误之间的边界。
 
@@ -195,7 +215,7 @@ def run_filtered_claude_stream(
         encoding="utf-8",
         errors="replace",
         bufsize=1,
-        **process_runner_module._OWN_PROCESS_GROUP_KWARGS,
+        **_OWN_PROCESS_GROUP_KWARGS,
     )
     watchdog = process_runner_module._ProcessWatchdog(
         process,
@@ -374,7 +394,7 @@ def _run_pty_stream(
     """
     from backend.infrastructure import process_runner as process_runner_module
 
-    master_fd, slave_fd = process_runner_module.pty.openpty()
+    master_fd, slave_fd = pty.openpty()
     try:
         process = subprocess.Popen(
             list(command),
@@ -384,7 +404,7 @@ def _run_pty_stream(
             stdout=slave_fd,
             stderr=slave_fd,
             close_fds=True,
-            **process_runner_module._OWN_PROCESS_GROUP_KWARGS,
+            **_OWN_PROCESS_GROUP_KWARGS,
         )
     finally:
         os.close(slave_fd)
