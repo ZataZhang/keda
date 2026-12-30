@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
@@ -272,11 +274,19 @@ def find_latest_unconsumed_marker(
     return None
 
 
+@dataclass(frozen=True)
+class BlockedClaim:
+    """解除阻塞的执行器及其在仲裁胜出后、切换标签前的准入检查。"""
+
+    agent: str
+    on_won: Callable[[], None] | None = None
+
+
 def claim_blocked_issue(
     github_client: IGitHubClient,
     issue_number: int,
     config: AppConfig,
-    selected_agent: str,
+    claim: BlockedClaim,
 ) -> tuple[IssueSummary, ClaimBid] | None:
     """持锁后仲裁解除阻塞，返回最新工单和同一次认领的凭据。
 
@@ -284,7 +294,7 @@ def claim_blocked_issue(
         github_client: 工单端口。
         issue_number: 工单编号。
         config: 当前仓库配置。
-        selected_agent: 实际执行器。
+        claim: 实际执行器及认领准入检查。
 
     Returns:
         赢家的工单快照及投标；标签已改变时返回空。
@@ -307,7 +317,8 @@ def claim_blocked_issue(
         issue_number=issue_number,
         github_client=github_client,
         config=config,
-        selected_agent=selected_agent,
+        selected_agent=claim.agent,
+        on_won=claim.on_won,
     )
     after = github_client.get_issue(issue_number)
     if (

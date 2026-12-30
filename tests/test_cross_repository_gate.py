@@ -157,7 +157,7 @@ def test_claim_detects_new_dependency_without_querying_upstream() -> None:
 def test_blocked_claim_stops_before_posting_bid() -> None:
     from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
     from backend.core.use_cases.agent_runner_dependencies import format_dependency_marker
-    from backend.core.use_cases.agent_runner_workflow import claim_blocked_issue
+    from backend.core.use_cases.agent_runner_workflow import BlockedClaim, claim_blocked_issue
 
     config = AppConfig()
 
@@ -172,7 +172,7 @@ def test_blocked_claim_stops_before_posting_bid() -> None:
                 body=format_dependency_marker(references=(_BETA,)),
             )
 
-    assert claim_blocked_issue(_BlockedReader(_MERGE), 18, config, "codex") is None
+    assert claim_blocked_issue(_BlockedReader(_MERGE), 18, config, BlockedClaim("codex")) is None
 
 
 def test_unknown_upstream_graph_cannot_release() -> None:

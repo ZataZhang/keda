@@ -3253,6 +3253,7 @@ agent/blocked ── 人工处理 + blocked-continue ──→ agent/running ─
 
 - `blocked-continue` 用于处理完阻塞原因后在原工作树续跑。已完成实现、只需恢复发布的任务使用发布恢复流程。
 - 继续执行后如果 Agent 再次触发 forbidden 拦截，会重新回到 `agent/blocked`
+- 解除阻塞时，仲裁胜出的执行器先取得 PRD 执行锁，再切换到 `agent/running`。如果锁仍由其他会话持有，本次跳过，保留 `agent/blocked` 和已有解除请求。先检查原会话是否仍在工作，锁释放后可由下一轮继续。
 - worktree 不干净时 `blocked-continue` 会失败，必须先提交或 stash 所有变更
 - 被拦截的文件路径会写入 `blocked_resolution_requested` marker，供 continuation prompt 引用
 

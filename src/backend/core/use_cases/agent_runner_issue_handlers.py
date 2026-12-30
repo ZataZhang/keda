@@ -84,6 +84,7 @@ from backend.core.use_cases.agent_runner_recovery_selection import (
 )
 from backend.core.use_cases.agent_runner_validation import ValidationEvidenceError
 from backend.core.use_cases.agent_runner_workflow import (
+    BlockedClaim,
     can_claim_cross_repository_issue,
     claim_blocked_issue,
     transition_issue_workflow_state,
@@ -326,13 +327,13 @@ def run_blocked_graph(
 
         def claim() -> str:
             nonlocal stage_decision, issue, publish_stage
-            blocked_claim = claim_blocked_issue(github_client, issue.number, config, selected_agent)
+            blocked_claim = claim_blocked_issue(
+                github_client, issue.number, config, BlockedClaim(selected_agent, on_claimed)
+            )
             if blocked_claim is None:
                 raise ClaimArbitrationLost("解除阻塞时工单已由其他执行器接手或不再可执行。")
             snapshot, bid = blocked_claim
             issue = _adopt_fresh_issue_snapshot(snapshot, issue)
-            if on_claimed is not None:
-                on_claimed()
             target = DeliveryTarget(issue, worktree_path, repo_id, current_branch)
             stage_decision = _claim_recovery(
                 PublishStageSelectionRequest(
