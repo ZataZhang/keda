@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import time
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -193,7 +194,7 @@ def alpha_git(tmp_path: Path) -> dict:
 
 
 @pytest.fixture
-def beta_repo(tmp_path: Path) -> Path:
+def beta_repo(tmp_path: Path) -> Iterator[Path]:
     """构造独立下游 beta 仓库与裸 origin。"""
     bare = tmp_path / "beta-remote.git"
     _git(["init", "--bare", "-b", "main", str(bare)], tmp_path)
@@ -214,7 +215,14 @@ def beta_repo(tmp_path: Path) -> Path:
     _git(["commit", "-m", "beta base"], repo)
     _git(["remote", "add", "origin", str(bare)], repo)
     _git(["push", "origin", "main"], repo)
-    return repo
+    yield repo
+
+    # 负控与正常交付都可能留下仍有效的租约，只回收本夹具下身份匹配的服务。
+    store = CandidateStore()
+    for task_tree in (repo / ".kc-worktrees").glob("*"):
+        lease = store.load_lease(task_tree, strict=False)
+        if lease and lease.service:
+            assert CandidateServiceManager().stop(lease.service)
 
 
 class _FakeDeliveryClient:
@@ -922,7 +930,8 @@ def test_cancellation_cleans_only_owned_and_preserves_uncommitted(
     assert reconcile_result["paused"] is True
     assert reconcile_result["stopped_owned_service"] is True
 
-    assert subprocess.run(["ps", "-p", str(owned_service_pid)], capture_output=True).returncode != 0
+    with pytest.raises(ProcessLookupError):
+        os.kill(owned_service_pid, 0)
     assert wip_file.read_text(encoding="utf-8") == "unfinished downstream code\n"
     after_lease = store.load_lease(worktree)
     after_report = store.load_report(worktree)

@@ -14,16 +14,17 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Mapping
 
 import psutil
 
-from backend.core.shared.models.cross_repo_candidate import CandidateServiceHandle
+from backend.core.shared.models.candidate_service_identity import CandidateServiceHandle
 from backend.core.shared.models.platform_support import supports_posix_process_groups
 from backend.infrastructure.process_identity import process_start_time
 
@@ -66,7 +67,12 @@ def _loopback_listener_owned(process_pid: int, process_group: int, port: int) ->
     """确认端口由该进程组内进程监听且绑定地址严格为回环地址。"""
     try:
         root_process = psutil.Process(process_pid)
-        process_tree = (root_process, *root_process.children(recursive=True))
+        try:
+            descendants = root_process.children(recursive=True)
+        except (psutil.Error, OSError):
+            # 系统限制枚举时仍可直接核对组长自己的监听套接字。
+            descendants = []
+        process_tree = (root_process, *descendants)
     except (psutil.Error, OSError):
         return False
     for process in process_tree:
@@ -91,7 +97,7 @@ def _http_probe(url: str, health_path: str) -> str | None:
     """直连回环健康端点并返回非空版本标识；绕过所有代理环境变量。"""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(f"{url}{health_path}", timeout=0.5) as response:  # noqa: S310 - 仅 127.0.0.1
+        with opener.open(f"{url}{health_path}", timeout=0.5) as response:
             if response.status != 200:
                 return None
             body = response.read(8192).decode("utf-8").strip()
@@ -134,7 +140,7 @@ class CandidateServiceManager:
         argv = tuple(token.replace("{port}", str(port)) for token in request.argv)
         request.log_path.parent.mkdir(parents=True, exist_ok=True)
         with request.log_path.open("wb") as log_handle:
-            child_process = subprocess.Popen(  # noqa: S603 - 固定 argv 无 shell
+            child_process = subprocess.Popen(
                 list(argv),
                 cwd=str(request.cwd),
                 env=dict(request.env),
@@ -165,9 +171,39 @@ class CandidateServiceManager:
                 raise CandidateServiceError("service_exited_before_ready")
             marker = _http_probe(url, request.health_path)
             if marker and _loopback_listener_owned(child_process.pid, process_group, port):
-                return handle, marker
+                try:
+                    # macOS 框架 Python 会重写 argv[0]。只在直系子进程就绪时
+                    # 绑定系统实测值，之后的租约复查仍逐项精确匹配。
+                    process = psutil.Process(handle.pid)
+                    observed = tuple(process.cmdline())
+                    if (
+                        sys.platform == "darwin"
+                        and observed
+                        and observed[1:] == argv[1:]
+                        and observed[0] != argv[0]
+                        and Path(observed[0]).is_absolute()
+                        and Path(observed[0]).samefile(process.exe())
+                        and (
+                            Path(observed[0]).samefile(argv[0])
+                            or (
+                                Path(argv[0]).name == "python"
+                                and Path(observed[0])
+                                .as_posix()
+                                .endswith("/Resources/Python.app/Contents/MacOS/Python")
+                            )
+                        )
+                    ):
+                        handle = replace(handle, argv=observed)
+                    if self.is_owned(handle):
+                        return handle, marker
+                except (psutil.Error, OSError, ValueError):
+                    pass
+                self._kill_unconfirmed_child(child_process)
+                raise CandidateServiceError("service_process_identity_unconfirmed")
             time.sleep(0.1)
-        self.stop(handle)
+        if not self.stop(handle):
+            # 框架解释器可能在就绪前改写启动路径，此处仍握有直接子进程。
+            self._kill_unconfirmed_child(child_process)
         raise CandidateServiceError("service_ready_timeout")
 
     def is_owned(self, handle: CandidateServiceHandle) -> bool:
@@ -226,6 +262,19 @@ class CandidateServiceManager:
             except PermissionError:
                 return False
         return self._reap_until_gone(handle.pid, 2.0)
+
+    def stop_or_retain(
+        self, handle: CandidateServiceHandle | None
+    ) -> CandidateServiceHandle | None:
+        """停止服务，无法确认停止时保留原身份供后续复核。
+
+        Args:
+            handle: 当前服务的身份凭证，未启动服务时为 None。
+
+        Returns:
+            清理完成时返回 None，否则返回需要保留的原凭证。
+        """
+        return handle if handle is not None and not self.stop(handle) else None
 
     def _reap_until_gone(self, process_pid: int, seconds: float) -> bool:
         """在限定期限内回收直接子进程或等待其退出，确认 PID 不再作为活进程存在。"""

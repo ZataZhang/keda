@@ -427,6 +427,8 @@ stack_cli_name = "candidate-cli"     # 子进程 PATH 中命令名（默认 "can
 4. **正式来源与交付门禁**：上游合入（squash/rebase 解析到真实 `mergeCommit.oid`）后，`evaluate_dependencies` 进入正式复验路径：确认合入提交在远端目标 base 分支可达后，在独立正式运行目录重新构建四类消费者并跑下游 `verification_commands`，同时检查下游相对其基线的 diff 不含候选临时路径、候选 head 地址或任何依赖锁文件改动。只有报告为 `mode="final"`、`status="final_verified"`、`checks_passed=true`，且当前 `HEAD`/tree、工作区干净度、上游 `merge_sha`、远端 base 最新指针全部与记录一致时，`recheck_publication` 才放行。该门禁统一挂在 `recheck_publication`、`push_changes` 和 `create_draft_pr` 底层出口以及合并队列 rebase 前，因此正常发布、WIP checkpoint 草稿 PR、review/supervisor 修复推送和合并队列都无法凭候选绿灯推送或合并。候选阶段暂停统一进入 `agent/waiting`（保留 `agent/ready` 供重评），不占用 `agent/failed`。
 5. **停用办法与临时资源释放**：把来源项 `allow_stack` 改为 `false`（或移除该授权来源）后，下一轮依赖评估/准备/提交核对立即失败关闭并停止已绑定的自有服务，已写业务代码与未提交改动保留在工作树。需要立即清理临时环境而不动下游文件时，可调用 `backend.core.use_cases.cross_repo_candidate_runtime.cleanup_candidate_owned_environment(worktree_path)`（只停止身份核实的自有服务并删除状态目录 `runs/` 下的代数子目录，租约转为 `cleaned`）。
 
+服务回收的身份核对与超时处理见[回环服务进程的身份与回收](#candidate-service-identity)。
+
 平台与隐私限制：候选服务的进程组清理依赖 POSIX `os.killpg`/`setsid`，适用于 macOS 与 Linux；Windows 不支持时等待/失败关闭，不降级为共享环境执行。该进程组能力只用于进程归属与精确清理，不限制宿主文件或网络访问。候选来源必须由授权表绑定到可核实提交，fork 必须显式批准；来源授权表达的是仓库信任，不是运行时沙箱。受限 `restricted:` 别名规则与 `protect_publication` 脱敏保持不变；`stack_consumers` 外部请求数与准备耗时记录在报告中（离线构建默认 `external_requests=0`，不外推未测量的规模收益）。
 
 本地隔离复现（仅对临时样例仓库执行，不触碰日常账号或队列）：`tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack/scripts/` 下提供自终止脚本 `run_rv_1.py`、`run_rv_2.py`、`run_rv_3.py`，用 `uv run --no-sync python <脚本路径>` 运行；脚本内部启动真实 `kc daemon run --repo-id beta` / `kc run --repo-id beta --issue ...`，使用独立 `HOME`、注册表、本地 git 裸远端和临时传输替身，结束后自动回收本次进程与临时目录。结果记录在同目录的 `rv-1*`、`rv-2*`、`rv-3*` 文件与 `human-review-checklist.html`。
@@ -6275,6 +6277,12 @@ kc memory worker start|status|stop --json
 - **不替换** checkpoint / WIP commit 机制：短期记忆只存上下文摘要，文件状态仍由 git 与 checkpoint 负责。
 - **不替换** hooks（如 `check_guidelines_consistency.py`）：hooks 负责静态检查；loop 记忆只作交接辅助，不能更改权限、验证或发布规则。
 - **不修改** 外部 agent CLI 协议：所有注入通过 runner 侧 `build_prompt` 完成。
+
+## 回环服务进程的身份与回收 {#candidate-service-identity}
+
+后端的 `CandidateServiceManager` 用于管理受信任的本地回环服务。它依赖 macOS 或 Linux 的 POSIX 进程组，缺少支持时拒绝启动。模块本身不启用跨仓运行，也不提供文件系统或网络沙箱。
+
+macOS 框架解释器可能改写启动路径。服务就绪时，管理器会核对进程组、创建时间、监听端口、实际可执行文件和参数，再保存实际命令行。恢复后只对身份完全匹配的服务发信号。调用方应保留 `stop_or_retain` 返回的非空句柄，确认停止后再替换服务。启动超时的兜底回收只针对仍持有的直接子进程。
 
 ## 容器化运行（Containerized Runner）
 

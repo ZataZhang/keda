@@ -9,6 +9,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from backend.core.shared.models.agent_runner import CommandResult
+from backend.core.shared.models.cross_repo_candidate import (
+    CandidateLease,
+    CandidateReport,
+    UpstreamCandidate,
+)
 from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
 from backend.core.use_cases.agent_runner_git import run_verification
 from backend.core.use_cases.cross_repo_candidate_build import (
@@ -29,8 +34,8 @@ from backend.core.use_cases.cross_repo_candidate_git import (
     is_clean_downstream_tree,
     link_task_npm_packages,
     now_iso,
-    remove_previous_run_dir,
     remote_branch_tip,
+    remove_previous_run_dir,
     service_handle_from_dict,
 )
 from backend.core.use_cases.cross_repo_candidate_policy import (
@@ -41,8 +46,6 @@ from backend.core.use_cases.cross_repo_candidate_policy import (
     safe_candidate_wait_code,
     validate_stack_declaration_shape,
 )
-
-
 from backend.core.use_cases.cross_repo_candidate_store import (
     CandidateRequirement,
     CandidateStackPausedError,
@@ -52,11 +55,6 @@ from backend.core.use_cases.issue_workspace import resolve_issue_branch
 from backend.core.use_cases.upstream_delivery import (
     authorized_source_for,
     read_upstream_candidate,
-)
-from backend.core.shared.models.cross_repo_candidate import (
-    CandidateLease,
-    CandidateReport,
-    UpstreamCandidate,
 )
 
 _logger = logging.getLogger(__name__)
@@ -152,16 +150,20 @@ def _prepare_open_candidate(
         pr_number=candidate.pr_number,
         base_branch=candidate.base_branch,
     )
-    if existing is not None and candidate_lease_usable(existing, binding_context, old_report):
-        if (
-            existing.service is None or services.is_owned(existing.service)
-        ) and old_report is not None:
-            return old_report
+    if (
+        existing is not None
+        and old_report is not None
+        and candidate_lease_usable(existing, binding_context, old_report)
+        and (existing.service is None or services.is_owned(existing.service))
+    ):
+        return old_report
 
     if existing is not None:
-        if existing.service is not None:
-            services.stop(existing.service)
-        freeze_and_store(store, worktree_path, replace(existing, state="invalidated"), old_report)
+        remaining = services.stop_or_retain(existing.service)
+        frozen = replace(existing, state="invalidated", service=remaining)
+        freeze_and_store(store, worktree_path, frozen, old_report)
+        if remaining is not None:
+            raise CandidateStackPausedError("candidate_service_cleanup_unconfirmed")
 
     generation = (existing.generation if existing is not None else 0) + 1
     lease_id = uuid.uuid4().hex
@@ -197,7 +199,7 @@ def _prepare_open_candidate(
             verify_base_ancestor=False,
             run_dir=run_dir,
         )
-    except Exception as exc:  # noqa: BLE001 - 准备任何失败都冻结并拒绝共享回退。
+    except Exception as exc:
         _logger.warning("Cross-repo candidate preparation failed: %s", exc)
         store.write_lease(worktree_path, replace(provisional_lease, state="invalidated"))
         store.write_report(
@@ -302,7 +304,12 @@ def _prepare_final_environment(
             return old_report
 
     if existing is not None and existing.service is not None:
-        services.stop(existing.service)
+        remaining = services.stop_or_retain(existing.service)
+        existing = replace(existing, state="invalidated", service=remaining)
+        if remaining is not None:
+            freeze_and_store(store, worktree_path, existing, old_report)
+            raise CandidateStackPausedError("candidate_service_cleanup_unconfirmed")
+        store.write_lease(worktree_path, existing)
     if existing is not None and old_report is not None and old_report.mode == "candidate":
         freeze_and_store(
             store,
@@ -439,10 +446,11 @@ def _prepare_final_environment(
             remove_previous_run_dir(store, worktree_path, existing)
         return report
 
-    if service_handle is not None:
-        services.stop(service_handle)
+    remaining = services.stop_or_retain(service_handle)
     store.write_report(worktree_path, report)
-    store.write_lease(worktree_path, replace(provisional_lease, state="final_failed", service=None))
+    store.write_lease(
+        worktree_path, replace(provisional_lease, state="final_failed", service=remaining)
+    )
     raise CandidateStackPausedError(f"final source verification failed: {failure_reason}")
 
 
@@ -456,10 +464,9 @@ def _pause_for_unavailable_candidate(
     resolved_wt = str(context.worktree_path.resolve())
     if lease is None or not lease.matches_task(context.issue.url, branch, resolved_wt):
         return
-    if lease.service is not None:
-        context.services().stop(lease.service)
+    remaining = context.services().stop_or_retain(lease.service)
     target_state = "cancelled" if reason == "upstream_closed_unmerged" else "invalidated"
-    updated_lease = replace(lease, state=target_state, service=None)
+    updated_lease = replace(lease, state=target_state, service=remaining)
     store.write_lease(context.worktree_path, updated_lease)
     if report is not None and report.lease_id == lease.lease_id:
         store.write_report(
@@ -519,7 +526,7 @@ def prepare_cross_repo_stack_environment(
     reference = declaration.references[0]
     try:
         source, _ = authorized_source_for(reference, client.delivery_sources())
-    except Exception as exc:  # noqa: BLE001 - 授权读取失败保持暂停。
+    except Exception as exc:
         raise CandidateStackPausedError("candidate_source_unauthorized") from exc
     policy_error = candidate_source_policy_error(source)
     if policy_error:
