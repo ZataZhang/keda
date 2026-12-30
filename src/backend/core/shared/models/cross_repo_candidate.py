@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from backend.core.shared.models.agent_runner import DependencyReference
 from backend.core.shared.models.candidate_service_identity import CandidateServiceHandle
+
+CANDIDATE_ISOLATION_VERSION = "macos-v1"
 
 _CANDIDATE_CONSUMER_KINDS = ("python", "npm", "service", "cli")
 
@@ -309,6 +312,23 @@ class CandidateReport:
     elapsed_ms: int = 0
     external_requests: int = 0
     checks_passed: bool = False
+
+    def matches_isolation(self, lease: CandidateLease) -> bool:
+        """核对隔离版本、运行目录和端口，旧报告必须重建。"""
+        root = Path(self.run_dir)
+        env = self.child_environment()
+        return (
+            self.lease_id == lease.lease_id
+            and self.generation == lease.generation
+            and self.run_dir == lease.run_dir
+            and root.parent == Path(lease.worktree_path) / ".agent-runner/cross-repo-candidate/runs"
+            and root.resolve() == root
+            and env.get("KC_STACK_ISOLATION") == CANDIDATE_ISOLATION_VERSION
+            and env.get("HOME") == str(root / "home")
+            and env.get("VIRTUAL_ENV") == str(root / "venv")
+            and env.get("KC_STACK_SERVICE_URL", "")
+            == (f"http://127.0.0.1:{lease.service.port}" if lease.service else "")
+        )
 
     def child_environment(self) -> dict[str, str]:
         """返回子进程环境覆盖字典副本。

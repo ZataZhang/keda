@@ -213,7 +213,7 @@ def candidate_lease_usable(
         and report is not None
         and report.status == "ready"
         and report.mode == "candidate"
-        and report.lease_id == lease.lease_id
+        and report.matches_isolation(lease)
         and report.generation == lease.generation
         and report.head_sha == context.head_sha
         and report.config_version == context.config_version

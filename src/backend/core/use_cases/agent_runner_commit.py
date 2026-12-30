@@ -30,15 +30,6 @@ from backend.core.use_cases.agent_runner_feedback import (
     ensure_verification_passed,
     failed_verification_results,
 )
-from backend.core.use_cases.cross_repo_candidate_store import (
-    CandidateStore,
-    load_candidate_env_overrides,
-)
-from backend.core.use_cases.cross_repo_candidate_runtime import (
-    CandidateCommitCheck,
-    ensure_cross_repo_candidate_commit_ready,
-    record_candidate_commit_verification,
-)
 from backend.core.use_cases.agent_runner_git import (
     get_current_branch,
     get_head_sha,
@@ -48,6 +39,15 @@ from backend.core.use_cases.agent_runner_git import (
     run_verification,
 )
 from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
+from backend.core.use_cases.cross_repo_candidate_runtime import (
+    CandidateCommitCheck,
+    ensure_cross_repo_candidate_commit_ready,
+    record_candidate_commit_verification,
+)
+from backend.core.use_cases.cross_repo_candidate_store import (
+    CandidateStore,
+    require_candidate_env_for_verification,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -563,14 +563,23 @@ def commit_requested_changes(
             "Running configured pre-commit verification command for Issue #%d",
             issue.number,
         )
-        candidate_commit_env = load_candidate_env_overrides(worktree_path)
+        from backend.core.shared.interfaces.agent_runner import CANDIDATE_CHILD_ENV_PROFILE
+
+        candidate_commit_env = require_candidate_env_for_verification(worktree_path)
         pre_commit_results = _run_commit_gate_with_autofix_retry(
             lambda: [
                 process_runner.run(
                     ["bash", "-c" if candidate_commit_env else "-lc", pre_commit_command],
                     cwd=worktree_path,
                     check=False,
-                    **({"env_overrides": candidate_commit_env} if candidate_commit_env else {}),
+                    **(
+                        {
+                            "env_profile": CANDIDATE_CHILD_ENV_PROFILE,
+                            "env_overrides": candidate_commit_env,
+                        }
+                        if candidate_commit_env
+                        else {}
+                    ),
                 )
             ],
             worktree_path,

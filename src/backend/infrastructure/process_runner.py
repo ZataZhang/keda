@@ -11,10 +11,10 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from io import TextIOWrapper
 from pathlib import Path
-from typing import Any, Mapping, NamedTuple
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 from backend.core.shared.interfaces.agent_output_protocol import (
@@ -22,6 +22,7 @@ from backend.core.shared.interfaces.agent_output_protocol import (
     PLAIN_PROTOCOL_ID,
 )
 from backend.core.shared.interfaces.agent_runner import (
+    CANDIDATE_CHILD_ENV_PROFILE,
     E2E_CHILD_ENV_PROFILE,
     WORKFLOW_CHILD_ENV_PROFILE,
 )
@@ -48,6 +49,7 @@ from backend.infrastructure.attempt_process_registry import (
     terminate_attempts_with_prefix,
     unregister_live_attempt,
 )
+from backend.infrastructure.candidate_sandbox import CandidateSandbox
 from backend.infrastructure.child_env import (
     build_e2e_child_env,
     build_sanitized_child_env,
@@ -384,8 +386,11 @@ class SubprocessRunner:
         """
         command = with_platform_posix_shell(_with_available_own_command(command))
         started_mono: float = time.monotonic()
-        if env_profile is not None:
-            child_env: dict[str, str] = _resolve_profiled_child_env(
+        if env_profile == CANDIDATE_CHILD_ENV_PROFILE:
+            sandbox = CandidateSandbox.for_process(cwd, env_overrides or {})
+            command, child_env = sandbox.launch(command, env_overrides or {})
+        elif env_profile is not None:
+            child_env = _resolve_profiled_child_env(
                 env_profile,
                 env_allow_extra,
                 _ProfiledEnvRequirements(capture_output, timeout, output_protocol),
@@ -394,7 +399,8 @@ class SubprocessRunner:
             # 默认档也净化：env 构造收敛在本方法一处，新增 denylist 变量
             # 无需改动任何调用点。
             child_env = build_sanitized_child_env()
-        child_env = merge_child_env_overrides(child_env, env_overrides)
+        if env_profile != CANDIDATE_CHILD_ENV_PROFILE:
+            child_env = merge_child_env_overrides(child_env, env_overrides)
         if attempt_key is None and memory_worker_child_environment_active():
             attempt_key = f"memory-worker:{uuid4().hex}"
         if cancel_check is not None and not (capture_output and timeout is not None):

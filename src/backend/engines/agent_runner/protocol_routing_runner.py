@@ -14,16 +14,15 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Sequence
 
 from backend.core.shared.interfaces.agent_output_protocol import (
     PLAIN_PROTOCOL_ID,
     IAgentOutputProtocolRegistry,
     OutputRelayRequest,
 )
-from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.shared.interfaces.agent_runner import CANDIDATE_CHILD_ENV_PROFILE, IProcessRunner
 from backend.core.shared.models.agent_model_observation import AGENT_MODEL_CONFIG_SNAPSHOT_ATTR
 from backend.core.shared.models.agent_runner import CommandResult
 from backend.core.shared.models.agent_spec import (
@@ -114,6 +113,10 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
         if on_spawn is not None:
             raise ValueError("on_spawn 仅支持 plain 通用命令路径，协议中继不伪造写入进程身份。")
         protocol = self._protocol_registry.resolve(output_protocol)
+        if env_profile == CANDIDATE_CHILD_ENV_PROFILE and not type(protocol).__module__.startswith(
+            "backend.engines.agent_runner.output_protocols."
+        ):
+            raise ValueError("candidate_protocol_isolation_unsupported")
         started_mono = time.monotonic()
         result = protocol.relay(
             OutputRelayRequest(
@@ -131,6 +134,7 @@ class ProtocolRoutingProcessRunner(IProcessRunner):
                 collect_stdout=True,
                 output_sink=output_sink,
                 env_overrides=env_overrides,
+                env_profile=env_profile,
                 attempt_key=attempt_key,
                 cancel_check=cancel_check,
                 session_observer=session_observer,

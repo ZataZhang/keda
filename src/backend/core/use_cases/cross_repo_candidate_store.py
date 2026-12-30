@@ -53,7 +53,8 @@ def _write_json_atomic(path: Path, payload: dict) -> None:
     """以 UTF-8 原子写入 JSON 文件。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{id(payload)}.tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with temporary.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     temporary.replace(path)
 
 
@@ -69,7 +70,10 @@ class CandidateStore:
         Returns:
             Path: 状态根目录路径。
         """
-        return worktree_path.resolve() / CANDIDATE_STATE_RELATIVE
+        root = worktree_path.resolve() / CANDIDATE_STATE_RELATIVE
+        if root.resolve() != root or (root / "runs").is_symlink():
+            raise CandidateStackPausedError("candidate_state_redirected")
+        return root
 
     def mark_required(self, worktree_path: Path, requirement: CandidateRequirement) -> None:
         """写入必须绑定候选环境的持久标记，关闭后续验证的共享回退旁路。
@@ -201,7 +205,7 @@ def load_candidate_env_overrides(worktree_path: Path) -> dict[str, str]:
     report = store.load_report(worktree_path)
     if lease is None or report is None:
         return {}
-    if lease.lease_id != report.lease_id or lease.generation != report.generation:
+    if not report.matches_isolation(lease):
         return {}
     candidate_ready = (
         lease.state == "active"

@@ -96,6 +96,7 @@ def ensure_cross_repo_candidate_commit_ready(
     if (
         lease is None
         or report is None
+        or not report.matches_isolation(lease)
         or not lease.matches_task(issue.url, check.branch, resolved_wt)
     ):
         raise CandidateStackPausedError("lease_missing_or_task_mismatch")
@@ -106,7 +107,7 @@ def ensure_cross_repo_candidate_commit_ready(
     reference = declaration.references[0]
     try:
         source, _ = authorized_source_for(reference, client.delivery_sources())
-    except Exception as exc:  # noqa: BLE001 - 无法核实授权即暂停提交。
+    except Exception as exc:
         raise CandidateStackPausedError("commit_source_unverified") from exc
     candidate, reason = read_upstream_candidate(reference, client)
 
@@ -202,7 +203,12 @@ def record_candidate_commit_verification(
         return
     report = store.load_report(worktree_path)
     lease = store.load_lease(worktree_path, strict=False)
-    if report is None or lease is None or report.status not in ("ready", "final_verified"):
+    if (
+        report is None
+        or lease is None
+        or not report.matches_isolation(lease)
+        or report.status not in ("ready", "final_verified")
+    ):
         return
     verified_head = git_output(process_runner, ["rev-parse", "HEAD"], worktree_path)
     verified_tree = git_output(process_runner, ["rev-parse", "HEAD^{tree}"], worktree_path)
@@ -344,6 +350,7 @@ def ensure_final_source_delivery_ready(request: FinalDeliveryCheckRequest) -> No
     if (
         lease is None
         or report is None
+        or not report.matches_isolation(lease)
         or not lease.matches_task(issue.url, branch, str(worktree_path.resolve()))
         or lease.state != "merged_final"
         or report.mode != "final"

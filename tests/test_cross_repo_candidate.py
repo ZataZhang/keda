@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from dataclasses import replace
@@ -27,6 +28,7 @@ from backend.core.use_cases.agent_runner_dependencies import (
     format_dependency_marker,
     parse_dependency_marker,
 )
+from backend.core.use_cases.agent_runner_worktree_create import create_or_reuse_worktree
 from backend.core.use_cases.cross_repo_candidate_policy import (
     candidate_snapshot_error,
     diff_forbids_candidate_delivery,
@@ -45,7 +47,7 @@ from backend.core.use_cases.delivery_dependency_edit import validate_dependency_
 from backend.core.use_cases.upstream_delivery import (
     recheck_publication,
 )
-from backend.core.use_cases.agent_runner_worktree_create import create_or_reuse_worktree
+from backend.infrastructure.candidate_sandbox import CandidateSandbox
 from backend.infrastructure.candidate_service import CandidateServiceManager
 from backend.infrastructure.process_runner import SubprocessRunner
 
@@ -525,7 +527,30 @@ def test_formal_source_requires_at_least_one_verification_command() -> None:
     assert _verification_results_pass(("python verify.py",), (successful,)) is True
 
 
+def test_unavailable_sandbox_pauses_before_build(
+    alpha_git: dict, beta_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """宿主能力缺失时，真实工作树入口必须等待，禁止回退。"""
+    monkeypatch.setattr(CandidateSandbox, "available", staticmethod(lambda: False))
+    client = _FakeDeliveryClient(alpha_git, beta_repo)
+    with pytest.raises(CandidateStackPausedError, match="candidate_sandbox_unavailable"):
+        create_or_reuse_worktree(
+            beta_repo,
+            _downstream_issue(client),
+            _app_config(),
+            SubprocessRunner(),
+            github_client=client,
+        )
+    assert not list(beta_repo.rglob("lease.json"))
+
+
+_native_sandbox = pytest.mark.skipif(
+    sys.platform != "darwin", reason="构建与服务需要 macOS 原生策略"
+)
+
+
 @pytest.mark.parametrize("disabled_kind", ["python", "npm"])
+@_native_sandbox
 def test_negative_missing_candidate_never_loads_global(
     alpha_git: dict, beta_repo: Path, tmp_path: Path, disabled_kind: str
 ) -> None:
@@ -627,6 +652,7 @@ def test_negative_missing_candidate_never_loads_global(
     assert not (worktree / "node_modules").exists() or not (worktree / "node_modules").is_symlink()
 
 
+@_native_sandbox
 def test_full_lifecycle_drift_commit_gate_cancel_and_final_revalidation(
     alpha_git: dict, beta_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -645,6 +671,13 @@ def test_full_lifecycle_drift_commit_gate_cancel_and_final_revalidation(
     report_a = store.load_report(worktree)
     lease_a = store.load_lease(worktree)
     assert report_a is not None and lease_a is not None
+    assert report_a.matches_isolation(lease_a)
+    legacy = replace(
+        report_a,
+        child_env=tuple((k, v) for k, v in report_a.child_env if k != "KC_STACK_ISOLATION"),
+    )
+    assert not legacy.matches_isolation(lease_a)
+    assert not report_a.matches_isolation(replace(lease_a, service=None))
     assert {p.kind for p in report_a.consumer_proofs} == {"python", "npm", "service", "cli"}
     assert {p.marker for p in report_a.consumer_proofs} == {"A"}
     assert all(
@@ -894,6 +927,7 @@ def branch_for_issue(repo_path: Path, issue: IssueSummary) -> str:
     return resolve_issue_branch(repo_path, issue)
 
 
+@_native_sandbox
 def test_cancellation_cleans_only_owned_and_preserves_uncommitted(
     alpha_git: dict, beta_repo: Path
 ) -> None:
@@ -949,6 +983,7 @@ def test_cancellation_cleans_only_owned_and_preserves_uncommitted(
     assert wip_file.read_text(encoding="utf-8") == "unfinished downstream code\n"
 
 
+@_native_sandbox
 def test_diff_forbids_temp_paths_and_lockfiles_at_delivery(
     alpha_git: dict, beta_repo: Path
 ) -> None:

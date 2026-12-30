@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
-    WORKFLOW_CHILD_ENV_PROFILE,
+    CANDIDATE_CHILD_ENV_PROFILE,
     IProcessRunner,
 )
 from backend.core.shared.models.agent_runner import (
@@ -198,6 +198,12 @@ def run_verification(
     verification_results: list[CommandResult] = []
     for command in config.runner.verification_commands:
         if isinstance(command, BrowserE2EVerificationCommand):
+            if active_env:
+                from backend.core.use_cases.cross_repo_candidate_store import (
+                    CandidateStackPausedError,
+                )
+
+                raise CandidateStackPausedError("candidate_browser_isolation_unavailable")
             result = run_browser_e2e_verification_command(command, worktree_path, process_runner)
         elif active_env:
             result = process_runner.run(
@@ -206,7 +212,7 @@ def run_verification(
                 check=False,
                 capture_output=True,
                 timeout=600,
-                env_profile=WORKFLOW_CHILD_ENV_PROFILE,
+                env_profile=CANDIDATE_CHILD_ENV_PROFILE,
                 env_overrides=active_env,
             )
         else:

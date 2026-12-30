@@ -1,6 +1,6 @@
 """跨仓候选与正式来源的隔离构建、安装和四类消费者探针。
 
-所有构建与探针都经 ``IProcessRunner`` 的白名单 ``workflow_command`` 环境执行，
+所有构建与探针都经 ``IProcessRunner`` 的 ``candidate_sandbox`` 强制隔离执行，
 不携带 GitHub/模型/云凭据或用户 Git 配置，且强制离线构建与安装。返回的
 ``ConsumerProof`` 记录消费者实际解析到的路径、标识和制品摘要，而非配置声称值。
 """
@@ -11,15 +11,21 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import (
+    CANDIDATE_CHILD_ENV_PROFILE,
     WORKFLOW_CHILD_ENV_PROFILE,
     IProcessRunner,
 )
-from backend.core.shared.models.cross_repo_candidate import ConsumerProof
+from backend.core.shared.models.cross_repo_candidate import (
+    CANDIDATE_ISOLATION_VERSION,
+    ConsumerProof,
+)
 from backend.core.use_cases.cross_repo_candidate_policy import configured_consumer_kinds
 from backend.infrastructure.candidate_service import (
     CandidateServiceManager,
@@ -182,27 +188,29 @@ def clean_candidate_env(home_dir: Path, extra: dict[str, str] | None = None) -> 
     return env
 
 
-def _run_clean(
-    process_runner: IProcessRunner,
-    command: list[str],
-    cwd: Path,
-    env: dict[str, str],
-) -> str:
-    """在白名单环境中执行离线工具命令并返回 stdout；非零即失败。"""
-    result = process_runner.run(
-        command,
-        cwd=cwd,
-        check=False,
-        capture_output=True,
-        timeout=180,
-        env_profile=WORKFLOW_CHILD_ENV_PROFILE,
-        env_overrides=env,
-    )
-    if result.return_code != 0:
-        raise CandidateBuildError(
-            f"command_failed:{Path(command[0]).name}:{result.return_code}:{result.stderr[-300:]}"
+@dataclass(frozen=True)
+class _ToolRunner:
+    """分开绑定宿主 Git 传输与隔离构建的执行环境。"""
+
+    runner: IProcessRunner
+    profile: str
+
+    def run(self, command: list[str], cwd: Path, env: dict[str, str]) -> str:
+        """执行限时工具命令，非零即停止准备。"""
+        result = self.runner.run(
+            command,
+            cwd=cwd,
+            check=False,
+            capture_output=True,
+            timeout=180,
+            env_profile=self.profile,
+            env_overrides=env,
         )
-    return result.stdout.strip()
+        if result.return_code != 0:
+            raise CandidateBuildError(
+                f"command_failed:{Path(command[0]).name}:{result.return_code}:{result.stderr[-300:]}"
+            )
+        return result.stdout.strip()
 
 
 def checkout_verified_commit(
@@ -221,23 +229,21 @@ def checkout_verified_commit(
     Raises:
         CandidateBuildError: 远端指针与绑定提交不一致、提交不在目标 base 或检出失败。
     """
+    transport = _ToolRunner(process_runner, WORKFLOW_CHILD_ENV_PROFILE)
     git_bin = shutil.which("git") or "git"
     spec.source_dir.parent.mkdir(parents=True, exist_ok=True)
-    ls_remote_out = _run_clean(
-        process_runner,
+    ls_remote_out = transport.run(
         [git_bin, "ls-remote", spec.git_remote, f"refs/heads/{spec.ref_name}"],
         spec.source_dir.parent,
         clean_candidate_env(home_dir),
     )
     remote_tip = ls_remote_out.split()[0] if ls_remote_out.split() else ""
-    _run_clean(
-        process_runner,
+    transport.run(
         [git_bin, "clone", "--no-checkout", "--no-tags", spec.git_remote, str(spec.source_dir)],
         spec.source_dir.parent,
         clean_candidate_env(home_dir),
     )
-    _run_clean(
-        process_runner,
+    transport.run(
         [
             git_bin,
             "-C",
@@ -274,22 +280,19 @@ def checkout_verified_commit(
         )
         if branch_check.return_code != 0 or remote_tip != spec.commit_sha:
             raise CandidateBuildError("candidate_head_ref_mismatch")
-    _run_clean(
-        process_runner,
+    transport.run(
         [git_bin, "checkout", "--detach", spec.commit_sha],
         spec.source_dir,
         clean_candidate_env(home_dir),
     )
-    head_text = _run_clean(
-        process_runner,
+    head_text = transport.run(
         [git_bin, "rev-parse", "HEAD"],
         spec.source_dir,
         clean_candidate_env(home_dir),
     )
     if head_text != spec.commit_sha:
         raise CandidateBuildError("checkout_sha_mismatch")
-    tree_sha = _run_clean(
-        process_runner,
+    tree_sha = transport.run(
         [git_bin, "rev-parse", "HEAD^{tree}"],
         spec.source_dir,
         clean_candidate_env(home_dir),
@@ -350,6 +353,7 @@ def build_candidate_consumers(
     Raises:
         CandidateBuildError: 任一构建、安装、路径归属或消费探针失败。
     """
+    isolated = _ToolRunner(process_runner, CANDIDATE_CHILD_ENV_PROFILE)
     tools = resolve_build_tools()
     kinds = configured_consumer_kinds(request.source_policy)
     run_dir = request.run_dir.resolve()
@@ -363,7 +367,18 @@ def build_candidate_consumers(
     for directory in (home_dir, probe_cwd, wheel_dir, pack_dir, npm_root, cli_bin_dir):
         directory.mkdir(parents=True, exist_ok=True)
     base_env = clean_candidate_env(home_dir)
-    _run_clean(process_runner, [tools.uv, "venv", str(venv_dir)], run_dir, base_env)
+    isolated.run(
+        [
+            tools.uv,
+            "venv",
+            "--offline",
+            "--python",
+            str(Path(sys.executable).resolve()),
+            str(venv_dir),
+        ],
+        run_dir,
+        base_env,
+    )
     venv_python = str(_venv_python(venv_dir))
     uv_cache_env = clean_candidate_env(home_dir, {"UV_CACHE_DIR": str(run_dir / "uv-cache")})
 
@@ -378,8 +393,7 @@ def build_candidate_consumers(
         module_name = str(request.source_policy.get("stack_python_import", "")).strip()
         if not module_name:
             raise CandidateBuildError("python_import_unconfigured")
-        _run_clean(
-            process_runner,
+        isolated.run(
             [
                 tools.uv,
                 "build",
@@ -397,8 +411,7 @@ def build_candidate_consumers(
         if len(wheels) != 1:
             raise CandidateBuildError("wheel_output_not_unique")
         wheel_path = wheels[0]
-        _run_clean(
-            process_runner,
+        isolated.run(
             [tools.uv, "pip", "install", "--python", venv_python, "--no-index", str(wheel_path)],
             run_dir,
             uv_cache_env,
@@ -406,8 +419,7 @@ def build_candidate_consumers(
         module_probe_env = clean_candidate_env(
             home_dir, {"PYTHONPATH": "", "PYTHONNOUSERSITE": "1"}
         )
-        raw_module = _run_clean(
-            process_runner,
+        raw_module = isolated.run(
             [venv_python, "-I", "-c", _PY_MODULE_PROBE, module_name],
             probe_cwd,
             module_probe_env,
@@ -432,7 +444,9 @@ def build_candidate_consumers(
         npm_project = _safe_subdir(
             request.source_dir, str(request.source_policy.get("stack_npm_project", "."))
         )
-        package_meta = json.loads((npm_project / "package.json").read_text(encoding="utf-8"))
+        package_meta = json.loads(
+            _safe_relative_file(npm_project, "package.json").read_text(encoding="utf-8")
+        )
         package_name = str(package_meta.get("name", "")).strip()
         if not package_name or not _SAFE_NAME_RE.fullmatch(package_name):
             raise CandidateBuildError("npm_package_name_invalid")
@@ -440,8 +454,7 @@ def build_candidate_consumers(
             home_dir,
             {"npm_config_cache": str(run_dir / "npm-cache"), "PATH": base_env.get("PATH", "")},
         )
-        _run_clean(
-            process_runner,
+        isolated.run(
             [tools.npm, "pack", str(npm_project), "--pack-destination", str(pack_dir)],
             run_dir,
             npm_env,
@@ -450,8 +463,7 @@ def build_candidate_consumers(
         if len(tarballs) != 1:
             raise CandidateBuildError("npm_tarball_not_unique")
         tarball = tarballs[0]
-        _run_clean(
-            process_runner,
+        isolated.run(
             [
                 tools.npm,
                 "install",
@@ -470,9 +482,9 @@ def build_candidate_consumers(
         if not lock_path.is_file():
             raise CandidateBuildError("npm_isolated_lock_missing")
         probe_script = npm_root / "probe.cjs"
-        probe_script.write_text(_NODE_PROBE_SOURCE + "\n", encoding="utf-8")
-        raw_node = _run_clean(
-            process_runner,
+        with probe_script.open("x", encoding="utf-8") as probe:
+            probe.write(_NODE_PROBE_SOURCE + "\n")
+        raw_node = isolated.run(
             [tools.node, str(probe_script), package_name],
             probe_cwd,
             clean_candidate_env(home_dir, {"NODE_PATH": str(npm_root / "node_modules")}),
@@ -502,18 +514,20 @@ def build_candidate_consumers(
     )
     cli_bin_dir.mkdir(parents=True, exist_ok=True)
     wrapper_path = cli_bin_dir / cli_name
-    quoted_python = venv_python.replace('"', '\\"')
-    quoted_cli = str(cli_path).replace('"', '\\"')
-    wrapper_path.write_text(
-        f'#!/bin/sh\nexec "{quoted_python}" "{quoted_cli}" "$@"\n', encoding="utf-8"
-    )
-    wrapper_path.chmod(0o755)
+    if cli_bin_dir.resolve() != cli_bin_dir:
+        raise CandidateBuildError("cli_dir_redirected")
+    with wrapper_path.open("x", encoding="utf-8") as wrapper:
+        wrapper.write(
+            f'#!/bin/sh\nexec {shlex.quote(venv_python)} {shlex.quote(str(cli_path))} "$@"\n'
+        )
+        os.fchmod(wrapper.fileno(), 0o755)
 
     path_parts = [str(cli_bin_dir), str(venv_dir / "bin"), str(npm_root / "node_modules" / ".bin")]
     if base_env.get("PATH"):
         path_parts.append(base_env["PATH"])
     (run_dir / "tmp").mkdir(parents=True, exist_ok=True)
     child_env = {
+        "KC_STACK_ISOLATION": CANDIDATE_ISOLATION_VERSION,
         "TMPDIR": str(run_dir / "tmp"),
         "PATH": os.pathsep.join(path_parts),
         "VIRTUAL_ENV": str(venv_dir),
@@ -535,7 +549,7 @@ def build_candidate_consumers(
             check=False,
             capture_output=True,
             timeout=180,
-            env_profile=WORKFLOW_CHILD_ENV_PROFILE,
+            env_profile=CANDIDATE_CHILD_ENV_PROFILE,
             env_overrides=clean_candidate_env(home_dir, child_env),
         )
         cli_lines = [line.strip() for line in cli_probe.stdout.splitlines() if line.strip()]
@@ -586,28 +600,33 @@ def build_candidate_consumers(
                 health_path=health_path,
                 ready_timeout_seconds=20.0,
                 log_path=run_dir / "service.log",
+                sandbox_root=run_dir,
             )
         )
         service_url = service_handle.url
         child_env["KC_STACK_SERVICE_URL"] = service_url
-        raw_http = _run_clean(
-            process_runner,
-            [venv_python, "-I", "-c", _PY_HTTP_PROBE, f"{service_url}{health_path}"],
-            probe_cwd,
-            clean_candidate_env(home_dir, {"NO_PROXY": "127.0.0.1,localhost"}),
-        )
-        http_marker = str(json.loads(raw_http.splitlines()[-1])["marker"])
-        if not http_marker:
-            raise CandidateBuildError("service_consumer_marker_missing")
-        proofs.append(
-            ConsumerProof(
-                kind="service",
-                loaded_path=str(service_file.resolve()),
-                marker=http_marker,
-                artifact_sha256=_sha256_file(service_file),
-                detail=service_url,
+        try:
+            raw_http = isolated.run(
+                [venv_python, "-I", "-c", _PY_HTTP_PROBE, f"{service_url}{health_path}"],
+                probe_cwd,
+                clean_candidate_env(home_dir, {"KC_STACK_SERVICE_URL": service_url}),
             )
-        )
+            http_marker = str(json.loads(raw_http.splitlines()[-1])["marker"])
+            if not http_marker:
+                raise CandidateBuildError("service_consumer_marker_missing")
+            proofs.append(
+                ConsumerProof(
+                    kind="service",
+                    loaded_path=str(service_file.resolve()),
+                    marker=http_marker,
+                    artifact_sha256=_sha256_file(service_file),
+                    detail=service_url,
+                )
+            )
+
+        except Exception:
+            service_manager.stop(service_handle)
+            raise
 
     child_env["KC_STACK_CANDIDATE_MODE"] = request.mode
     return CandidateBuildOutcome(

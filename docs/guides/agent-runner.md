@@ -415,9 +415,7 @@ stack_cli_name = "candidate-cli"     # 子进程 PATH 中命令名（默认 "can
 - **回环服务**：以 `<任务venv>/bin/python <源码>/service.py --host 127.0.0.1 --port {port}` 在动态端口启动独立进程组。只接受 `127.0.0.1` 监听且 `psutil` 核对 socket 属于该进程组；`/health`（可用 `stack_service_health` 改）返回 JSON `marker`（或纯文本标识）。随后再从子进程环境真实请求一次该 URL 记录消费标识。
 - **CLI**：在任务目录生成只指向本次环境的包装脚本并把它放在子进程 `PATH` 最前（不修改全局安装或日常 `kc`/daemon）。以 `command -v` 核对实际可执行文件路径并运行 `--version` 读取标识，同时记录源脚本摘要。
 
-构建与探针都在 `workflow_command` 白名单子进程环境中运行（带 `HOME`/缓存隔离与显式超时），不携带 `GH_TOKEN` 等凭据、代理或用户 git 配置，且强制离线构建参数。runner 的验证命令与 `git add` 前提交代理也强制使用当前绑定的候选（或正式）环境子进程覆盖；若环境未就绪或被冻结则直接拒绝，绝不回落主检出或全局工具。编程 Agent 主进程仍沿用 runner 既有环境透传（生产 Agent 需要模型凭据）并叠加候选 `PATH`/`VIRTUAL_ENV`/`NODE_PATH`/`KC_STACK_SERVICE_URL` 覆盖。
-
-**安全边界说明**：以上是任务目录、依赖解析路径和环境变量隔离，不是操作系统沙箱。当前候选构建、服务、消费者和 Agent 仍以普通本机进程运行；它们没有被限制为只能访问候选源码与本次任务目录，也没有外网拒绝策略。Agent 子进程还继承 runner 环境。因此 `allow_stack`、可信仓库授权、环境变量白名单和 POSIX 进程组均不能证明候选代码无法读取宿主文件或访问网络。FR-2 的宿主文件/凭据/网络沙箱尚未实现；需要该安全边界的场景应继续等待，不要把当前候选环境当成安全沙箱。
+构建、探针、服务、Agent 和验证命令均使用操作系统隔离。当前仅支持具备隔离能力的 macOS 宿主和离线 Agent，详见[跨仓候选进程隔离](candidate-process-isolation.md)。
 
 生命周期与安全边界：
 
@@ -429,7 +427,7 @@ stack_cli_name = "candidate-cli"     # 子进程 PATH 中命令名（默认 "can
 
 服务回收的身份核对与超时处理见[回环服务进程的身份与回收](#candidate-service-identity)。
 
-平台与隐私限制：候选服务的进程组清理依赖 POSIX `os.killpg`/`setsid`，适用于 macOS 与 Linux；Windows 不支持时等待/失败关闭，不降级为共享环境执行。该进程组能力只用于进程归属与精确清理，不限制宿主文件或网络访问。候选来源必须由授权表绑定到可核实提交，fork 必须显式批准；来源授权表达的是仓库信任，不是运行时沙箱。受限 `restricted:` 别名规则与 `protect_publication` 脱敏保持不变；`stack_consumers` 外部请求数与准备耗时记录在报告中（离线构建默认 `external_requests=0`，不外推未测量的规模收益）。
+平台与隐私限制：候选服务的进程组清理依赖 POSIX `os.killpg`/`setsid`，进程组清理可用于 macOS 与 Linux。跨仓候选还需要独立的文件与网络隔离，Linux 和 Windows 目前等待。该进程组能力只用于进程归属与精确清理，不限制宿主文件或网络访问。候选来源必须由授权表绑定到可核实提交，fork 必须显式批准；来源授权表达的是仓库信任，不是运行时沙箱。受限 `restricted:` 别名规则与 `protect_publication` 脱敏保持不变；`stack_consumers` 外部请求数与准备耗时记录在报告中（离线构建默认 `external_requests=0`，不外推未测量的规模收益）。
 
 本地隔离复现（仅对临时样例仓库执行，不触碰日常账号或队列）：`tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack/scripts/` 下提供自终止脚本 `run_rv_1.py`、`run_rv_2.py`、`run_rv_3.py`，用 `uv run --no-sync python <脚本路径>` 运行；脚本内部启动真实 `kc daemon run --repo-id beta` / `kc run --repo-id beta --issue ...`，使用独立 `HOME`、注册表、本地 git 裸远端和临时传输替身，结束后自动回收本次进程与临时目录。结果记录在同目录的 `rv-1*`、`rv-2*`、`rv-3*` 文件与 `human-review-checklist.html`。
 

@@ -56,6 +56,7 @@ from backend.core.use_cases.upstream_delivery import (
     authorized_source_for,
     read_upstream_candidate,
 )
+from backend.infrastructure.candidate_sandbox import CandidateSandbox
 
 _logger = logging.getLogger(__name__)
 
@@ -95,6 +96,7 @@ def _build_source_environment(
 ) -> _PreparedSource:
     """在独占目录中检出已核实提交并构建四类消费者证明。"""
     services = context.services()
+    run_dir.mkdir(parents=True, exist_ok=False)
     branch_tip, tree_sha = checkout_verified_commit(
         GitCheckoutSpec(
             git_remote=git_remote,
@@ -279,6 +281,7 @@ def _prepare_final_environment(
         existing is not None
         and existing.state == "merged_final"
         and old_report is not None
+        and old_report.matches_isolation(existing)
         and old_report.mode == "final"
         and old_report.status == "final_verified"
         and old_report.checks_passed
@@ -378,9 +381,8 @@ def _prepare_final_environment(
             verification_log_lines.append(
                 f"--- check {index} exit={entry.return_code} ---\n{entry.stdout}\n{entry.stderr}"
             )
-        (run_dir / "final-verification.log").write_text(
-            "\n".join(verification_log_lines), encoding="utf-8"
-        )
+        with (run_dir / "final-verification.log").open("x", encoding="utf-8") as log:
+            log.write("\n".join(verification_log_lines))
         verification_ok = _verification_results_pass(
             context.config.runner.verification_commands, tuple(verification_results)
         )
@@ -522,6 +524,9 @@ def prepare_cross_repo_stack_environment(
             worktree_path=str(context.worktree_path.resolve()),
         ),
     )
+    if not CandidateSandbox.available():
+        _pause_for_unavailable_candidate(context, branch, "candidate_sandbox_unavailable")
+        raise CandidateStackPausedError("candidate_sandbox_unavailable")
     client = context.client()
     reference = declaration.references[0]
     try:

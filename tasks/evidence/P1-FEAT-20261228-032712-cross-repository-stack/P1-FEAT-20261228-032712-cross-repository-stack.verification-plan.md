@@ -29,8 +29,8 @@ git rev-list --count HEAD..main                                             # 0
 
 - 真实执行：kc CLI / daemon 完整进程、生产 `GitHubCliClient` 与 `GitHubDeliveryReader` 解析、本地 git 裸远端 fetch/clone/checkout/merge-base 祖先核对、uv 离线构建/安装 venv、npm pack/install、真实 Python/Node/HTTP 消费探针、回环 HTTP 服务与 psutil 进程归属核验、提交代理与 `recheck_publication`/`push_changes`/`create_draft_pr` 门禁。
 - 替身（PRD §7.6 明确允许）：`gh` 可执行文件替代托管 API 传输（读写场景内 JSON 状态并加锁记录每次调用到传输日志），编程 Agent 可执行文件替代模型调用（在 runner 子进程环境中真实消费四类候选并写下游文件/commit-request）。未声称验证真实 GitHub 账号或真实外部 LLM 行为。
-- 平台边界：候选隔离进程组依赖 POSIX `killpg`/`setsid`，在 macOS 实测；Windows 原生按平台约束失败关闭等待，未在 Windows 实机运行。
-- 安全隔离边界：进程组管理不构成沙箱。当前候选构建、服务、消费者和 Agent 没有宿主文件与网络隔离；macOS 可见 `sandbox-exec` 和 Docker 命令不代表本项目已将它们接入受限执行链。Linux/Windows 也没有已验证的 fail-closed 适配器。此项仍是 FR-2 验收阻塞。
+- 平台边界：在 macOS 运行原生沙箱测试，模拟隔离能力缺失，验证工作树入口在构建前等待。未实测 Linux 或 Windows。
+- 安全隔离边界：从真实 CLI 的结构化 Agent 验证任务外文件、临时凭据、外部测试地址和未授权回环连接均不可用。验证自有服务端口可用。用 tests/test_candidate_sandbox.py 补充构建、服务、孙进程、重定向和状态路径负控。
 
 ## 4. 回归、文档与证据自检命令
 

@@ -4,7 +4,7 @@
 
 > ✅ **交付前置**：P0-FEAT-20261228-032712-cross-repository-dependencies 已通过 #810 合入当前 main 祖先；§8 开工顺序已满足。
 
-> ⏸️ **验收状态**：验证阻塞 — 候选进程宿主文件/网络隔离未实现，rv-1 与完整真实验证项保持开放；runner 独立复核和 PR 呈递门禁也未决。
+> ⏸️ **验收状态**：验证阻塞 — 已补 macOS 隔离与负控，等待最终提交上的 runner 独立复核和 PR 呈递门禁。
 > 本行是 §9 Acceptance Checklist 的投影，**那里是唯一事实源**。
 
 > Part A 供需求方确认，Part B 供实施与验证。以下案例描述预期，尚未执行。
@@ -283,7 +283,7 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Behavior Acceptance
 
-- [ ] 每个消费者读到自己的候选，系统版本、另一任务和用户配置都不受影响。（rv-1.md；候选代码文件/网络隔离尚未实现）
+- [ ] 每个消费者读到自己的候选，系统版本、另一任务和用户配置都不受影响。（rv-1.md；macOS 宿主文件、凭据及网络负控已补，待独立复核）
 - [x] 旧成绩失效，候选阶段无法合并；正式来源重验通过后才恢复交付资格。（rv-2.md）
 - [x] 保留未提交工作，仅清理自有资源，恢复后仍暂停交付。（rv-3.md）
 
@@ -293,7 +293,7 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Validation Acceptance
 
-- [ ] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。（rv-1 仍缺宿主文件/网络沙箱负控；本轮其余 RV 已重采）
+- [ ] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。（三项已重采，待独立复核）
 - [ ] 独立复核最终版本。能力或环境故障记 REVIEW_INCIDENT / INCONCLUSIVE，不能算作产品失败或通过。仅 BLOCKER 触发返工，最多两轮验证。
 
 ### Delivery Readiness
@@ -331,9 +331,9 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Interpretation: 实现与验证按 §1 三条行为样例落地：两个任务并发各读 A/B 而系统 G 与用户配置不变；候选改写令旧报告冻结且候选阶段不可交付，正式 M 重验通过后才恢复交付；中断与取消后保留未提交工作、只清理自有资源并保持暂停。§1/§2 人属确认框按规则保持未勾选，未修改其范围。
 - Public behavior and contracts: 跨仓 `Sequence: stack`（单个跨仓 URL）在来源 `delivery-sources.toml` 显式 `allow_stack = true` 且配置 `stack_config_version` 时放行开放候选 PR 开发；候选只用于任务隔离环境与提交前核对，不能用于推送/建 PR/合并。`recheck_publication`、`push_changes` 与 `create_draft_pr` 统一要求上游满足合入/验收条件且工作树完成绑定实际 merge_sha 的正式环境重验（final_verified、HEAD/tree/干净树/远端 base 指针一致、diff 无候选路径与锁文件改动）。暂停统一归 `agent/waiting` 并保留 `agent/ready` 供重评；上游未合入关闭转 `cancelled`。本仓 stack 与跨仓 via-main 行为保持原样，No frontend impact。
 - Related PRD status: 前置 P0-FEAT-20261228-032712-cross-repository-dependencies 已由合入主线的 #810 提供（提交 60373861 为当前基线祖先，当前 main 无未吸收提交），§8 开工与独立 PR 顺序满足；P0 原有 via-main 契约未削弱。
-- Requirements and risks: FR-1 租约身份（来源节点/仓库、PR、base、head、配置版本）与跨仓 Stack 混合本仓必需依赖入口已补回归；FR-4 空验证列表不能产生正式复验通过。rv-1/2/3 的既有真实入口材料仍只证明它们实际覆盖的范围。FR-2 沙箱要求尚未实现：候选构建与消费者目前缺少可跨 macOS/Linux/Windows 的文件系统与网络隔离，环境变量白名单不能替代该边界；Agent 主进程继承 runner 环境。托管传输与编程 Agent 是 PRD 允许的 RV 隔离替身，未声称真实 GitHub 账号实测。
-- Validation blocker: 本轮最终代码树上 rv-1/2/3 的真实入口和负控均由 `kc evidence check` 复跑通过；`CI=1 just test` 的 6,055 项与 `uv run mkdocs build --strict` 也通过。但 FR-2 要求的候选构建/消费者/Agent 主进程宿主文件、凭据与网络隔离未落地：`clean_candidate_env` 只过滤环境变量，候选进程仍能使用 runner 用户权限读宿主文件和访问网络；macOS 有可见的 `sandbox-exec`/Docker 可执行文件不等于生产调用链已接入，Linux/Windows 也没有已验证的 fail-closed 适配。现有 rv-1 只证明任务版本/目录隔离与缺包时不回落 G，不能证明安全沙箱。独立 verifier 和 PR 呈递门禁仍由 runner 承担。保持受影响的 FR-2/rv-1 与完整真实验证项未勾；§1/§2 与 Human-Confirmed 项保留给人工。
-- Validation follow-up: 接入并验证能包住候选构建、消费者、服务与 Agent 子进程的 macOS/Linux/Windows 隔离边界，缺少或不支持时拒绝启动；以宿主文件哨兵、凭据哨兵、外网拒绝和允许回环服务的负控证明隔离，再从 §7.6 真实入口重采 rv-1/受影响 RV，复跑 `kc evidence check`、`CI=1 just test` 和 `uv run mkdocs build --strict`。runner 在最终 HEAD 执行独立 verifier 并完成 PR 呈递门禁后，按实际证据更新阻塞状态。人工仍负责 Human-Confirmed 与 §1/§2 确认。
+- Requirements and risks: FR-1 核对租约完整身份，FR-4 拒绝空复验。FR-2 在 macOS 使用系统沙箱，构建、服务、消费者、Agent、验证和提交前命令默认离线。工作树内业务文件对 Agent 可见，不能在代码中存放秘密。Linux 和 Windows 缺少隔离后端时等待。托管传输与编程 Agent 使用隔离替身，未覆盖真实托管账号和远程模型。
+- Validation blocker: 独立 verifier 须由 runner 在最终提交上执行。当前仅有执行侧结果，PR 呈递门禁未完成。保留 FR-2、rv-1 及完整验证项空框。
+- Validation follow-up: 在最终提交上复跑三项真实入口、原生隔离测试和增量 CI，由 runner 独立复核后据实更新清单与归档状态。Human-Confirmed 与 §1/§2 确认仍由人工负责。
 
 ## Change Log
 
@@ -376,3 +376,12 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Reason: 复验用于确认先前 17 项完整增量失败已收敛并重采真实入口；披露边界避免把隔离目录、环境变量白名单或进程组清理误称为安全沙箱。
 - Impact: rv-1/2/3 的已声明负控和正例在最终树通过，但 rv-1 的 FR-2 文件/网络安全边界仍无产品实现或负控；相关 Behavior/Validation Acceptance 保持未勾，PRD 横幅继续为验证阻塞。
 - Review: 执行侧可复现实验与常规验证通过；沙箱实现、独立 verifier、PR 呈递门禁和人属确认仍未完成，不据此宣称 PRD 已验收。
+
+### 2026-12-31 · 补齐候选进程隔离
+
+- Type: evidence
+- Before: 普通子进程可以读取任务外文件。仅包裹普通执行器后，真实 CLI 仍暴露结构化协议旁路。
+- After: 普通与结构化执行器均在最终启动点使用同一隔离策略。旧版租约不可复用，健康检查拒绝重定向。无隔离能力时在构建前等待。
+- Reason: 任务目录和环境净化不能限制系统调用。验证覆盖任务外合成文件、模拟凭据、未授权端口与授权服务。
+- Impact: 当前只支持 macOS 离线运行，其他系统不启动候选，普通任务不受此限制。
+- Review: 执行侧结果见证据报告，独立复核尚未执行。

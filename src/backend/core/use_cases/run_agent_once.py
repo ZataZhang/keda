@@ -198,6 +198,8 @@ _TIMEOUT_CONTINUATION_PROMPT = (
 __all__ = [
     "REPAIR_AGENT_EXECUTOR",
     "REPAIR_AGENT_SELF",
+    "RETRY_REASON_TIMEOUT_RESUME",
+    "RETRY_REASON_TRANSIENT",
     "AgentRunnerAttemptError",
     "AgentUnavailableError",
     "AttemptPhaseTimer",
@@ -224,6 +226,7 @@ __all__ = [
     "choose_agent",
     "classify_failure",
     "commit_requested_changes",
+    "consume_agent_timeout_resume_attempt",
     "create_or_reuse_worktree",
     "detect_usage_limit_root_cause",
     "drop_model_selection_for_agent",
@@ -247,6 +250,7 @@ __all__ = [
     "get_head_sha",
     "has_changes",
     "is_detached_head",
+    "is_transient_failure",
     "list_changed_paths",
     "list_git_remotes",
     "list_stageable_paths",
@@ -258,10 +262,6 @@ __all__ = [
     "resolve_repair_agent",
     "resolve_reviewer_agent",
     "resolve_supervisor_agent",
-    "RETRY_REASON_TIMEOUT_RESUME",
-    "RETRY_REASON_TRANSIENT",
-    "consume_agent_timeout_resume_attempt",
-    "is_transient_failure",
     "run_agent",
     "run_agent_with_prompt",
     "run_agent_with_prompt_resilient",
@@ -533,9 +533,12 @@ def run_agent_with_prompt(
         )
     label = f"Issue #{issue.number}: {issue.url}" if issue is not None else None
     effective_config = config or AppConfig()
+    from backend.core.use_cases.cross_repo_candidate_store import CandidateStore
+
     browser_enabled = (
         getattr(process_runner, "supports_browser_host", False)
         and not resolve_profile_spec(agent_name, profile, effective_config).read_only
+        and not CandidateStore().is_required(worktree_path)
     )
     if require_same_session and not resume_session_id:
         raise ValueError("同会话续传必须提供原会话标识。")
@@ -750,10 +753,14 @@ def run_agent_with_prompt(
                 "KC_RUN_ID": trace_context.run_id,
                 "KC_REPO_ID": trace_context.repo_id,
             }
-        from backend.core.use_cases.cross_repo_candidate_store import load_candidate_env_overrides
+        from backend.core.shared.interfaces.agent_runner import CANDIDATE_CHILD_ENV_PROFILE
+        from backend.core.use_cases.cross_repo_candidate_store import (
+            require_candidate_env_for_verification,
+        )
 
-        candidate_env_overrides = load_candidate_env_overrides(worktree_path)
+        candidate_env_overrides = require_candidate_env_for_verification(worktree_path)
         if candidate_env_overrides:
+            run_kwargs["env_profile"] = CANDIDATE_CHILD_ENV_PROFILE
             run_kwargs["env_overrides"] = {
                 **candidate_env_overrides,
                 **dict(run_kwargs.get("env_overrides") or {}),

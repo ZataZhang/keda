@@ -21,12 +21,12 @@
 
 ## 1. 最终树与代码变更摘要
 
-- 代码基线 HEAD：`4089050701b7d564c1fc58a18c7ee07d46894671`（未自行提交，提交与推送由 runner 按协议执行；提交前已复跑 `kc evidence check`、`just test` 与 `mkdocs build --strict`）。
+- 代码基线 HEAD：`0eda873fba395ba23c43e6295389c86ad845023f`，本轮结果包括该提交上的未提交改动。
 - 新增领域与策略：`src/backend/core/shared/models/cross_repo_candidate.py`、`core/use_cases/cross_repo_candidate_policy.py`、`cross_repo_candidate_store.py`。
 - 构建与生命周期编排：`cross_repo_candidate_build.py`、`cross_repo_candidate_git.py`、`cross_repo_candidate_prepare.py`、`cross_repo_candidate_gates.py`，门面 `cross_repo_candidate_runtime.py`。
-- 基础设施适配：`src/backend/infrastructure/candidate_service.py`（回环动态端口、监听归属与 pid/pgid/create_time/argv 核对后停止）、`github_delivery.py` GraphQL 字段扩展。
+- 基础设施适配：`candidate_sandbox.py`（macOS 文件、凭据与网络隔离）、`src/backend/infrastructure/candidate_service.py`（回环动态端口、监听归属与 pid/pgid/create_time/argv 核对后停止）、`github_delivery.py` GraphQL 字段扩展。
 - 门禁与入口接线：`agent_runner_dependencies.py`（跨仓 Stack 开发门禁、单候选形状、本地其他依赖照常关闭检查）、`delivery_dependency_edit.py`、`create_issue_from_prd.py`（放开受控单候选跨仓 stack 创建）、`upstream_delivery.py`（`read_upstream_candidate`、`candidate_graph_is_acyclic`、`recheck_publication` 正式来源门禁）、`agent_runner_worktree_create.py`（跨仓 Stack 不 fork 上游分支、不链接主检出 `node_modules`，调用候选准备）、`agent_runner_git.py`（验证强制使用候选/正式环境及白名单无凭据环境）、`agent_runner_commit.py`（staging 前核对、禁直发跳过验证、提交后绑定 HEAD/tree）、`run_agent_once.py`（Agent 子进程环境覆盖）、`agent_runner_publish.py`（`push_changes`/`create_draft_pr` 底层出口统一门禁）、`agent_runner_publication.py`、`agent_runner_issue_handlers.py`、`agent_runner_merge_queue.py`（rebase 前复核与 rebase 后刷新绑定）、`agent_runner_orchestration_queue_pass.py` 与 `agent_runner_orchestration_runtime.py`（候选暂停归 `agent/waiting`、定向失败任务恢复重核依赖并收敛、执行中依赖失效转 waiting）、`commit_workflow_nodes.py` 与 `agent_review.py`（候选暂停透传不触发 Fix Agent 误循环）。
-- 新增测试：`tests/test_cross_repo_candidate.py`（14 项，含真实离线 wheel/npm/回环服务/CLI 构建与消费、负控不回落 G、漂移提交门、租约篡改与同名无关进程、正式 squash M 行为变化负控、最终 diff 锁文件/候选路径负控）。
+- 新增测试：`tests/test_cross_repo_candidate.py`（含真实离线 wheel/npm/回环服务/CLI 构建与消费、负控不回落 G、漂移提交门、租约篡改与同名无关进程、正式 squash M 行为变化负控、最终 diff 锁文件/候选路径负控）。
 - 文档与 skill：`docs/guides/agent-runner.md`（新增「跨仓候选试用」小节、配置、四类契约、停用与隐私/平台边界，修正旧「跨仓不能 stack」描述）、`docs/guides/cross-repository-development.md`、`--sequence` CLI 帮助、随包 `kedacode-operator/references/create-issue.md`。
 
 ## 2. 架构核对（Architecture Acceptance，对照 §7.2）
@@ -43,7 +43,7 @@
 - 负控：任务候选环境缺包 + 系统存在同名 G 时，候选 `verify.py` 与候选 venv `python -I` 导入均非零退出，未读取 G；新进程 `recheck_publication` 拒绝，下游 PR 数 0。负控文件 `rv-1-consumers.txt` 上半段与 `rv-1-probe.json` 的 `negative_control`。
 - 正例：真实 `kc daemon run --repo-id beta`（`--concurrency 2`）同时承载任务 24（上游 issue 17 / PR 51）与任务 26（上游 issue 18 / PR 52）。两类任务 Agent 调用时间窗重叠 `overlap=True`；四类消费者在新进程中加载路径分别属于各自 `run_dir`、标识分别为 A 与 B；全局 G venv 与主检出 G 包不变，`.gitconfig` 与 `.npmrc` 字节未变；候选阶段 `downstream_pr_count=0`、无推送分支；`cleanup_candidate_owned_environment` 停掉 2 个自有服务并移除运行目录后 `load_candidate_env_overrides` 为空且预置未提交文件内容不变。原始证据见 `rv-1-consumers.txt`、`rv-1-probe.json`。
 - 性能/接管事实记录（不外推规模收益）：报告内 `elapsed_ms` 实测记录在 `rv-1-consumers.txt`，构建参数全部离线（`external_requests` 记为 0，托管读取经替身传输计数未冒充外部真实请求测量），全流程人工接管次数 0（自动夹具）。未做不同候选并发规模压测，因此不推断规模收益。
-- 安全边界：`rv-1.md` 记录本次证据的限度。当前候选构建/探针只净化环境变量，服务与 Agent 都是普通本机子进程；没有宿主文件拒绝、外网拒绝或 Agent 主进程凭据隔离负控，因此该真实入口的版本隔离正例不能证明 FR-2 沙箱要求。
+- 安全边界：macOS 下 rv-1 两个本地 Agent 读取任务外哨兵均遭拒绝，未继承临时 GH_TOKEN，连接未授权回环及外部测试地址均被拒，仍能访问各自服务。独立测试还覆盖构建、服务、结构化输出、孙进程和无隔离能力时的等待。未实测 Linux、Windows 或远程模型。
 
 ### rv-2（R2，reviewer: human）
 
@@ -61,12 +61,10 @@
 
 ## 4. 测试与构建回执
 
-- `just test`：默认入口命中与当前 HEAD/测试树匹配的既有通过标记并跳过；为避免复用旧结果，执行 `CI=1 just test` 强制本地 AST 增量档，lint 全绿，284 个关联测试文件收集 6,055 项，全部通过（15:39）。
-- 专项回归：`tests/test_cross_repo_candidate.py` 14 项通过；与依赖、orchestration、merge queue、publish、commit、worktree、review、issue update、skill 相关定向测试累计 540+ 项通过。
-- `uv run mkdocs build --strict`：通过（严格模式构建成功；仅报告仓库既有 prototypes 未加入 nav 的提示）。
-- `uv run python hooks/shared/check_architecture.py`：通过（四层方向无违规）。
-- `kc evidence check --evidence tasks/evidence/P1-FEAT-20261228-032712-cross-repository-stack`：最终代码树上 3/3 passed，三项 `stdout_assertions` 全过，单项耗时 29.1–57.0 秒，低于 300 秒门禁上限。该结果只覆盖 manifest 声明的 RV 判据，不消除上述沙箱缺口。
-- 完整 AST 增量档首次运行暴露 17 项失败；修正生命周期心跳回调注入及迁移后测试替身的绑定位置后，17 项定向复跑通过，随后完整 `CI=1 just test` 6,055 项通过。
+- `just test` 本轮 115 项通过，严格文档构建通过。
+- 本次在 macOS 上执行普通执行器、流式协议、Agent 调用、候选生命周期、服务身份与沙箱专项回归，8 个文件共 326 项通过。
+- 真实入口由 `kc evidence check` 复跑，分别见 rv-1、rv-2 和 rv-3。历史增量测试结果不作为本轮结论。
+- 独立复核仍待 runner 在最终提交执行，未代勾人审项。
 
 ## 5. Checks 核对记录（按共享 Checks 索引格式）
 
