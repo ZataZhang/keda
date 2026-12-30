@@ -224,6 +224,7 @@ def scan_backlog_prds(
     *,
     include_archived: bool = False,
     dirs: Sequence[str] | None = None,
+    delivery_client=None,
 ) -> BacklogScanResult:
     """扫描 PRD 文件并返回待办队列扫描结果。
 
@@ -235,6 +236,7 @@ def scan_backlog_prds(
         repo_path: Repository root path.
         include_archived: Whether to include ``tasks/archive/`` PRDs.
         dirs: Optional explicit directories to scan.
+        delivery_client: 仅后台扫描传入授权读取客户端。
 
     Returns:
         ``BacklogScanResult``：``prds`` 为成功解析的 ``BacklogPrd`` 列表；
@@ -301,6 +303,12 @@ def scan_backlog_prds(
             parse_dependency_marker(prd_text),
             prd_path_to_issue_number,
         )
+        if delivery_client and any(edge.to_path == "受限前置" for edge in dependencies):
+            from backend.core.use_cases.upstream_delivery import project_deliveries
+
+            dependencies = project_deliveries(
+                delivery_client, dependencies, delivery_decl, parse_dependency_marker(prd_text)
+            )
         status = "archived" if "archive" in target_dir.name else "pending"
         updated_at = datetime.fromtimestamp(md_path.stat().st_mtime, tz=UTC).isoformat(
             timespec="seconds"

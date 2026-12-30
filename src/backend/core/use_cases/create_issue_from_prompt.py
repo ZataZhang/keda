@@ -90,6 +90,7 @@ class IssueFromPromptRequest:
     issue_agent: str = "auto"
     labels_config: LabelConfig | None = None
     depends_on: tuple[int, ...] = ()
+    depends_on_delivery: tuple[str, ...] = ()
     dependency_sequence: str | None = None
     require_validation: bool = False
     generated_content_config: GeneratedContentConfig | None = None
@@ -308,20 +309,32 @@ def create_issue_from_prompt(
 
     # 无 PRD 时 --depends-on 是依赖的唯一声明来源，所以解析结果非空就物化标记
     # （PRD 路径还要看 PRD 自己声明的 gate_type，这里没有那一层）。
+    from backend.core.use_cases.upstream_delivery import cli_references, validate_sources
+
+    references = cli_references(request.depends_on_delivery)
+    validate_sources(github_client, references)
     _, resolved_issues, sequence = _resolve_dependencies("", depends_on=request.depends_on)
+    if references:
+        sequence = "via-main"
     if request.dependency_sequence is not None:
         from backend.core.shared.models.agent_runner import DependencyDeclaration
         from backend.core.use_cases.delivery_dependency_edit import validate_dependency_selection
 
         sequence = request.dependency_sequence
-        validate_dependency_selection(DependencyDeclaration(resolved_issues, sequence))
-    if resolved_issues:
+        validate_dependency_selection(
+            DependencyDeclaration(resolved_issues, sequence, references=references)
+        )
+    if resolved_issues or references:
         dependency_marker = format_dependency_marker(
+            references=references,
             issue_numbers=resolved_issues,
             sequence=sequence,
         )
         body = f"{body.rstrip()}\n\n{dependency_marker}\n"
 
+    from backend.core.use_cases.upstream_delivery import protect_publication
+
+    protect_publication(github_client, (title, body, request.prompt_text))
     issue_url = github_client.create_issue(title=title, body=body, labels=labels)
     _logger.info("Created GitHub Issue from prompt: %s", issue_url)
     return issue_url

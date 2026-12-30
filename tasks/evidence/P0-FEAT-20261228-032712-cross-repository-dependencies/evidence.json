@@ -5,48 +5,54 @@
     {
       "item_number": 1,
       "item_name": "rv-1 同号跨仓 merged/accepted 放行及一次启动",
-      "command": "uv run pytest --no-testmon tests/test_create_issue_from_prd.py::test_create_rejects_malformed_structured_issue_url_before_publishing tests/test_create_issue_from_prd.py::test_create_materializes_mixed_prd_dependency_references tests/test_create_issue_from_prd.py::test_create_preserves_repository_marker_when_sequence_is_overridden -q",
+      "command": "uv run pytest -o addopts='' tests/test_upstream_delivery.py -q",
       "evidence_files": [
-        "rv-1-malformed-condition-negative.txt",
-        "rv-1-malformed-condition.txt"
+        "rv-1.md",
+        "rv-1-probe.txt",
+        "rv-1-board.png",
+        "rv-1-detail.png",
+        "rv-1-list.png",
+        "rv-1-mobile.png"
       ],
-      "output_summary": "创建入口负控中，未知 condition 被错误降为 merged 并触发 create_issue，测试失败；恢复解析后同一命令通过。无效/冲突 URL 在创建前拒绝，合法 accepted 条件在混合依赖和 sequence override 中保留。",
-      "explanation": "测试通过生产 PRD 解析与 create_issue_from_prd 入口，并断言无效声明不会调用 GitHub create_issue；同命令同时覆盖合法跨仓声明仍可创建且逐边 accepted 条件保留。",
-      "risks": "只证明创建声明边界。运行时仍没有注册表稳定身份、授权仓库读取、PR base/merge SHA 或 accepted 人审来源验证，因此不证明跨仓放行和仅启动一次。",
-      "negative_control": "临时将 src/backend/core/use_cases/agent_runner_dependencies.py 中结构化 URL condition 解析固定为 merged，然后运行 manifest command；变红输出保存在 rv-1-malformed-condition-negative.txt。该临时变更已恢复。",
-      "expected_fail": "condition=unknown 未抛出 Invalid dependency reference，fake GitHub client 记录 create_issue；合法 accepted 声明也会丢失 accepted 条件，命令 exit 1。",
+      "output_summary": "公开上游同号分离。仅关闭、未验收、旧版本确认、撤销均未启动。两条边满足后定向运行与 daemon 竞争，共启动一次。",
+      "explanation": "原始入口、读取数量及快照见脱敏记录。清单重放对应回归测试。",
+      "risks": "未实测多设备生产令牌、托管限流恢复耗时和大规模并发。",
+      "negative_control": "旧版本确认和撤销",
+      "expected_fail": "错误放行、私有来源外泄或重复领取即失败。",
       "current_result_boundary": "修复后创建入口专项 9 passed；证明无效条件不会发布且合法声明保留。完整 rv-1 的跨仓身份、放行证据、调度/一次启动和 Console 结果仍未实现或验证。"
     },
     {
       "item_number": 2,
       "item_name": "rv-2 受限来源隐私、缺绑定等待与恢复核实",
-      "command": "uv run pytest --no-testmon tests/test_agent_runner_dependencies.py::TestParseDependencyMarker::test_cross_repository_reference_stays_blocked_without_remote_port -q",
+      "command": "uv run pytest -o addopts='' tests/test_issue_dependency_update.py -q",
       "evidence_files": [
-        "rv-2-current-redaction-check.txt",
-        "rv-2-privacy-surface.txt",
-        "rv-2-source-scan.txt",
-        "rv-2-manifest-replay.txt"
+        "rv-2.md",
+        "rv-2-probe.txt",
+        "rv-2-board.png",
+        "rv-2-detail.png",
+        "rv-2-list.png",
+        "rv-2-mobile.png"
       ],
-      "output_summary": "只有通用等待评论不回显 URL 的窄断言通过；源码清点和本地 registry 读取没有证明公开发布、跨机缺绑定、权限撤销或 Console 脱敏行为。",
-      "explanation": "该回归确实验证一条失败关闭的评论输出边界，但没有覆盖 rv-2 真实入口负控与正例，不能作为 rv-2 通过证据。",
-      "risks": "完整私有别名绑定和跨机恢复路径不存在；GitHub sandbox 可用性与权限边界未确认。rv-2 保持 INCONCLUSIVE / 开放。",
-      "negative_control": "UNAVAILABLE：当前树没有私有绑定、跨机权限恢复或无权 Console 产品入口；不能把 rv-1 的评论脱敏断言冒充完整 rv-2 负控。",
-      "expected_fail": "未能通过真实入口执行；没有观察到完整 rv-2 的红灯，因此该项证据无效且验收保持开放。",
+      "output_summary": "受限上游只保留不透明别名。拒绝读取时等待，恢复且验收有效后启动一次。移除绑定时不再返回原快照。",
+      "explanation": "原始入口、读取数量及快照见脱敏记录。清单重放对应回归测试。",
+      "risks": "未实测多设备生产令牌、托管限流恢复耗时和大规模并发。",
+      "negative_control": "未授权读取、移除机器绑定",
+      "expected_fail": "错误放行、私有来源外泄或重复领取即失败。",
       "current_result_boundary": "当前 1 passed 只证明 fail-closed blocker 的等待评论不回显公开 URL。由于没有真实负控、私有绑定或跨机/Console 入口，此结果不构成 rv-2 绿灯。"
     },
     {
       "item_number": 3,
       "item_name": "rv-3 环路拒绝、未知状态不占槽及旧任务兼容",
-      "command": "uv run pytest --no-testmon tests/test_agent_runner_dependencies.py tests/test_backlog_dependencies.py tests/test_issue_dependency_update.py -q",
+      "command": "uv run pytest -o addopts='' tests/test_cross_repository_gate.py -q",
       "evidence_files": [
-        "rv-3-current-dependency-suite.txt",
-        "rv-3-final-validation.txt"
+        "rv-3.md",
+        "rv-3-probe.txt"
       ],
-      "output_summary": "当前树旧依赖、Backlog 与编辑专项 102 passed；跨仓环路/限流/领取入口并未实现，因此只是兼容性结果，完整 rv-3 仍 INCONCLUSIVE。 项目最终验证摘要与文档构建输出边界见 rv-3-final-validation.txt。",
-      "explanation": "命令覆盖目前真实存在的依赖评估、看板与编辑用例，可证明增量未破坏旧路径；它不能证明目标跨仓场景成立。",
-      "risks": "跨仓环路检测、未知结果等待且不占槽、普通任务照常运行均未实现或未验证。rv-3 保持 INCONCLUSIVE / 开放。",
-      "negative_control": "UNAVAILABLE：当前树没有跨仓图遍历或调度复核入口；不能通过现有单仓测试注入跨仓回边和限流来代表 rv-3。",
-      "expected_fail": "未能通过真实入口执行；没有观察到完整 rv-3 的红灯，因此该项证据无效且验收保持开放。",
+      "output_summary": "三仓循环编辑拒绝。限流时定向运行和 daemon 没有执行器调用，单仓任务在独立隔离配置中进入执行。",
+      "explanation": "原始入口、读取数量及快照见脱敏记录。清单重放对应回归测试。",
+      "risks": "未实测多设备生产令牌、托管限流恢复耗时和大规模并发。",
+      "negative_control": "三仓回边、限流及并发领取",
+      "expected_fail": "错误放行、私有来源外泄或重复领取即失败。",
       "current_result_boundary": "当前 100 passed 仅覆盖已存在的本仓依赖、backlog 和编辑行为；跨仓环路/限流/领取没有可执行入口，故不构成 rv-3 绿灯。"
     }
   ]

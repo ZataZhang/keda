@@ -14,6 +14,7 @@ from backend.core.shared.interfaces.workflow import (
     WorkflowRevisionConflict,
 )
 from backend.core.shared.models.workflow import (
+    RepairPolicy,
     WorkflowDefinition,
     workflow_definition_digest,
 )
@@ -275,7 +276,7 @@ def _apply_recovery_overrides(graph: WorkflowDefinition) -> WorkflowDefinition:
         if graph.id == "diagnosis"
         else {
             "implement": {"recovery_policy", "recovery_instructions"},
-            "prd": {"implementation_instructions"},
+            "prd": {"implementation_instructions", "repair_decision"},
         }
     )
     if not isinstance(overrides, dict) or overrides.keys() - allowed.keys():
@@ -289,7 +290,9 @@ def _apply_recovery_overrides(graph: WorkflowDefinition) -> WorkflowDefinition:
             else commit_parameters(graph, f"delivery.{node_id}")
         )
         for key, value in values.items():
-            if key in {"recovery_policy", "policy"}:
+            if key == "repair_decision":
+                parameters[key] = RepairPolicy.model_validate(value).model_dump(exclude_unset=True)
+            elif key in {"recovery_policy", "policy"}:
                 if not isinstance(value, dict):
                     raise ValueError(f"{key} 必须是对象。")
                 policy_type = DiagnosisPolicy if key == "policy" else CommitRecoveryPolicy

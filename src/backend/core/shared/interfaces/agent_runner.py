@@ -540,6 +540,9 @@ class IGitHubClient(ABC):
     到之后的 daemon 轮询，不应按 Agent 失败处理。
     """
 
+    delivery_sources: Callable[[], list[dict]] | None = None
+    delivery_snapshot: Callable[[str, int], dict] | None = None
+
     def read_authorized_delivery(self, reference: DependencyReference) -> UpstreamDelivery | None:
         """按本地授权绑定实时读取指定任务的主线合入与验收证据。
 

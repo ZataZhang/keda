@@ -206,13 +206,25 @@ def test_create_issue_from_prd_rejects_existing_issue_link(tmp_path: Path, issue
     assert not create_calls
 
 
+class _RegisteredGitHub(FakeGitHubClient):
+    """隔离发布测试使用已绑定的可读仓库，尚未完成交付。"""
+
+    def read_authorized_delivery(self, reference):
+        """提供可见的无环上游。"""
+        from backend.core.shared.models.agent_runner import UpstreamDelivery
+
+        return UpstreamDelivery(
+            reference=reference, target_branch="main", merged_into="", merge_sha="", dependencies=()
+        )
+
+
 @pytest.mark.parametrize("local", ["", "#77 "])
 def test_create_preserves_repository_marker_when_sequence_is_overridden(
     tmp_path: Path, local: str
 ) -> None:
     """重写依赖策略时，发布正文必须保留并规范化跨仓条件。"""
     _init_repo(tmp_path)
-    client = FakeGitHubClient()
+    client = _RegisteredGitHub()
     marker = f"<!-- kc:depends-on {local}https://github.com/org/lib/issues/9 condition=ACCEPTED -->"
     (tmp_path / "prd.md").write_text(f"# PRD: Test\n{marker}\n", encoding="utf-8")
     request = replace(_request(tmp_path, Path("prd.md")), dependency_sequence="via-main")
@@ -224,7 +236,7 @@ def test_create_preserves_repository_marker_when_sequence_is_overridden(
 def test_create_materializes_mixed_prd_dependency_references(tmp_path: Path) -> None:
     """创建 Issue 时将结构化本仓编号和跨仓条件写入同一个 marker。"""
     _init_repo(tmp_path)
-    client = FakeGitHubClient()
+    client = _RegisteredGitHub()
     prd_text = """# PRD: Mixed dependencies
 
 ## Delivery Dependencies

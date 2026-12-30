@@ -164,24 +164,23 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
         if operation is None:
             raise ValueError(f"没有可执行的工作流能力适配器：{self._capability_id}。")
         agent_config = self._runtime.config.for_next_agent_stage()
-        if (
-            self._capability_id == "agent.lifecycle"
-            and context.node.parameters.get("role") == "implementation"
-        ):
-            agent_config = restore_workflow_implementation_preset(
-                agent_config, context.run.explicit_invocation_overrides
-            )
-        effective_config = (
-            (
+        if self._capability_id == "agent.lifecycle":
+            from backend.engines.agent_runner.workflow_repair import LifecycleRepair, is_repair_node
+
+            if context.node.parameters.get("role") == "implementation":
+                agent_config = restore_workflow_implementation_preset(
+                    agent_config, context.run.explicit_invocation_overrides
+                )
+            standalone = getattr(context.run, "issue_number", 1) is None
+            effective_config = (
                 standalone_agent_config(context, agent_config)
-                if getattr(context.run, "issue_number", 1) is None
+                if standalone
                 else self._effective_agent_config(context, agent_config)
             )
-            if self._capability_id == "agent.lifecycle"
-            else None
-        )
-        invocation_id = f"workflow:{context.execution.execution_id}:{context.attempt_index}"
-        if effective_config is not None:
+            if is_repair_node(context):
+                path = context.repository_root if standalone else self._worktree()
+                repair = LifecycleRepair(context, agent_config, self._runtime, path)
+                return repair.plan(effective_config)
             goal = workflow_goal(context.node)
             if goal is not None:
                 # 原生和托管 Goal 共用此配置，已有剩余轮数、令牌与绝对期限仍然生效。
@@ -195,8 +194,9 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
                 )
                 effective_config["goal"] = invocation.public_config()
                 execution_callable = partial(self._run_goal, context, invocation)
-            elif getattr(context.run, "issue_number", 1) is None:
-                execution_callable = lambda: run_standalone_agent(  # noqa: E731
+            elif standalone:
+                execution_callable = partial(
+                    run_standalone_agent,
                     context,
                     effective_config,
                     agent_config,
@@ -207,15 +207,16 @@ class WorkflowCapabilityAdapter(WorkflowSupervisionMixin, IWorkflowCapabilityExe
                     self._implement_with_fallback, context, effective_config, agent_config
                 )
             else:
-                execution_callable = lambda: self._run_agent(  # noqa: E731 - 延迟调用真实 Agent。
-                    context, effective_config, agent_config
+                execution_callable = partial(
+                    self._run_agent, context, effective_config, agent_config
                 )
         else:
-            execution_callable = lambda: operation(context)  # noqa: E731 - 延迟副作用执行。
+            effective_config = None
+            execution_callable = partial(operation, context)
         return WorkflowInvocationPlan(
             execute=execution_callable,
             effective_agent_config=effective_config,
-            invocation_id=invocation_id,
+            invocation_id=f"workflow:{context.execution.execution_id}:{context.attempt_index}",
             retry_transient_reads=self._capability_id == "runner.publish_pr",
             reconcile_unknown_writes=self._capability_id == "runner.publish_pr",
         )

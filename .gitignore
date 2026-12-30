@@ -107,6 +107,8 @@ tasks/evidence/**
 !tasks/evidence/P1-FEAT-20261126-214529-configurable-durable-workflows/final/*.webm
 !tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/evidence.json
 !tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-*.txt
+!tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-*.png
+!tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/human-review-checklist.html
 
 # Playwright CLI 快照产物（浏览器验证时生成，不该进版本控制或弄脏 clean-tree 门禁）
 .playwright-cli/

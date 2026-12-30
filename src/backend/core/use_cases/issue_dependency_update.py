@@ -38,6 +38,7 @@ class IssueDependencyUpdate:
     repository: RepositoryRunContext
     issue_number: int
     declaration: DependencyDeclaration
+    clear_deliveries: bool = False
 
 
 def can_update_issue_dependencies(issue: IssueSummary, repository: RepositoryRunContext) -> bool:
@@ -91,7 +92,15 @@ def update_issue_dependencies(
     repository = request.repository
     issue_number = request.issue_number
     declaration = request.declaration
-    validate_dependency_selection(declaration)
+    from backend.core.use_cases.upstream_delivery import validate_sources, format_reference
+
+    if declaration.issue_numbers or declaration.references or not request.clear_deliveries:
+        validate_dependency_selection(declaration)
+    elif declaration.has_unsupported_references or declaration.sequence != "via-main":
+        raise ValueError("Invalid replacement declaration.")
+    if declaration.references and not callable(getattr(github_client, "delivery_sources", None)):
+        validate_local_dependency_scope(declaration)
+    validate_sources(github_client, declaration.references, issue_number)
     if issue_number <= 0 or issue_number in declaration.issue_numbers:
         raise ValueError("Target Issue must be positive and cannot depend on itself.")
     issue = github_client.get_issue(issue_number)
@@ -100,7 +109,16 @@ def update_issue_dependencies(
             "Only open unstarted Issues can change dependencies; "
             "running/review or human-controlled tasks are refused."
         )
-    validate_local_dependency_scope(parse_dependency_marker(issue.body))
+    previous = parse_dependency_marker(issue.body)
+    if previous and previous.has_unsupported_references:
+        validate_local_dependency_scope(previous)
+    if previous and previous.references and not request.clear_deliveries:
+        if not declaration.references:
+            validate_local_dependency_scope(previous)
+        if not set(previous.references).issubset(declaration.references):
+            raise ValueError("Use --clear-deliveries to explicitly replace or remove upstreams.")
+    if request.clear_deliveries and not (previous and previous.references):
+        raise ValueError("No delivery references to clear.")
     for upstream_number in declaration.issue_numbers:
         github_client.get_issue(upstream_number)
     verdict = evaluate_dependencies(declaration, github_client, repository.config.labels)
@@ -113,20 +131,28 @@ def update_issue_dependencies(
             repository.repo_path, Path(prd_anchor)
         )
         previous_prd_text = prd_path.read_text(encoding="utf-8")
-        validate_local_dependency_scope(parse_dependency_marker(previous_prd_text))
+        if not declaration.references and not request.clear_deliveries:
+            validate_local_dependency_scope(parse_dependency_marker(previous_prd_text))
         revised_prd_text = replace_delivery_fields(
             previous_prd_text,
             DeliveryDependencyDeclaration(
                 depends_on_issues=declaration.issue_numbers,
+                references=declaration.references,
                 gate_type="hard",
                 sequence=declaration.sequence,
             ),
+            allow_removal=request.clear_deliveries,
         )
         revised_prd_text = (
             replace_dependency_marker(revised_prd_text, declaration)
             if "kc:depends-on" in revised_prd_text
             else revised_prd_text
         )
+    from backend.core.use_cases.upstream_delivery import protect_publication
+
+    protect_publication(
+        github_client, (replace_dependency_marker(issue.body, declaration), revised_prd_text or "")
+    )
     labels = repository.config.labels
     was_ready = labels.ready in issue.labels
     was_waiting = labels.waiting in issue.labels
@@ -198,6 +224,11 @@ def update_issue_dependencies(
     return {
         "issue_number": issue_number,
         "depends_on": list(declaration.issue_numbers),
+        **(
+            {"deliveries": [format_reference(ref) for ref in declaration.references]}
+            if declaration.references
+            else {}
+        ),
         "sequence": declaration.sequence,
         "status_label": status_label,
         "prd_path": prd_anchor,

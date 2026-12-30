@@ -99,3 +99,11 @@ Auto-repair of a failed PR is therefore a property of the workflow topology: it 
 `kc workflow control RUN_ID --action pause --execution EXECUTION_ID --attempt ATTEMPT_ID --expected-state-version VERSION --request-id REQUEST_ID`。
 支持的动作包括 steer、pause、resume、interrupt、cancel 和 fork。用 `--message` 传递指导内容。
 相同请求重试沿用原请求 ID。遇到冲突或结果未知时先回读状态，禁止把请求自动转发到新一轮。
+
+## Agent repair decisions
+
+Opt in on an `agent.lifecycle` review via `parameters.repair_decision`, e.g. `{"actions":["pass","retry","repair_self","delegate","blocked"],"delegates":["peer"]}`. Use a successful implementation as the origin. Route each enabled write result to one dedicated implementation node and its success back to review. Set finite `max_activations` on both, reserving a final review. Use regular edges without `loops`. Omit both the delegate edge and list when delegation is disabled.
+
+Use enforced read-only generate for review. Return only `KC_RESULT: approved` for pass or `KC_RESULT: failed` followed on the next line by one JSON object such as `{"action":"delegate","target":"peer","reason":"Add the missing exit instructions"}`. Only delegate accepts a target. Stay within 4096 characters. Pick from the current menu. Retry returns to the original builder. Self-repair starts a fresh writable session with the reviewer preset. Delegation requires a listed preset with write permission. For blocked, include progress, the open question and required input.
+
+Read `kc workflow run-show "$RUN_ID" --repo . --json`. Check `run.state`, frozen edges, `executions[].outputs` (repair_choice, repair_status, repair_remaining), the successor's inputs.repair_source and `attempts[].effective_agent_config`. Match actual calls and the fresh review before claiming success. Never repeat an uncertain write based on exit status. Existing runs retain their frozen policy. Built-in commit-stages v6 uses the original PRD proof or UNKNOWN with gap, next and optional action fields. Its implement retry is separate from verifier repair. v5 has no new routing authority.

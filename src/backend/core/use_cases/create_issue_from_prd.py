@@ -610,6 +610,9 @@ def create_issue_from_prd(
     # 2. 读取 PRD 并防止意外重复创建 Issue。
     # ------------------------------------------------------------------
     prd_text = absolute_prd_path.read_text(encoding="utf-8")
+    from backend.core.use_cases.upstream_delivery import protect_publication
+
+    protect_publication(github_client, (prd_text, request.title_override or ""))
     original_draft = prd_text
     snapshot = None
     receipt = None
@@ -630,7 +633,7 @@ def create_issue_from_prd(
             else find_submission(github_client, relative_prd_path, previous)
         )
         if existing is not None:
-            if request.depends_on or request.dependency_sequence:
+            if request.depends_on or request.depends_on_delivery or request.dependency_sequence:
                 raise ValueError("Use kc issue dependencies set to update an existing Issue.")
             recovered = recover_issue_prd_publication(
                 request=IssuePrdPublicationRequest(
@@ -668,6 +671,10 @@ def create_issue_from_prd(
     # ------------------------------------------------------------------
     # 4. 构建标签。
     # ------------------------------------------------------------------
+    if request.publish_to_issue_branch:
+        protect_publication(
+            github_client, (prd_text,), [request.repo_path / name for name in companions.paths]
+        )
     effective_labels_config = request.labels_config or LabelConfig()
     labels = build_issue_labels(request, effective_labels_config)
 
@@ -680,7 +687,11 @@ def create_issue_from_prd(
         explicit_dependencies and explicit_dependencies.has_unsupported_references
     ):
         raise ValueError("Invalid dependency reference in PRD marker.")
+    from backend.core.use_cases.upstream_delivery import cli_references, validate_sources
+
+    requested = cli_references(request.depends_on_delivery)
     references = merge_dependency_references(
+        requested,
         structured_dependencies.references,
         explicit_dependencies.references if explicit_dependencies else (),
     )
@@ -704,9 +715,18 @@ def create_issue_from_prd(
         current_prd_path=absolute_prd_path,
         depends_on=request.depends_on,
     )
+    if (
+        requested
+        and not request.dependency_sequence
+        and not structured_dependencies.references
+        and not (explicit_dependencies and explicit_dependencies.sequence == "stack")
+        and parse_delivery_dependencies(prd_text, infer_sequence=False).sequence != "stack"
+    ):
+        sequence = "via-main"
     if references and sequence == "stack":
         raise ValueError("Cross-repository dependencies do not support stack.")
-    if request.dependency_sequence is not None or request.depends_on:
+    validate_sources(github_client, references)
+    if request.dependency_sequence is not None or request.depends_on or requested:
         from backend.core.shared.models.agent_runner import (
             DeliveryDependencyDeclaration,
             DependencyDeclaration,
@@ -832,6 +852,7 @@ def create_issue_from_prd(
         body = generated.body
 
     # Ensure dependency marker survives AI-generated body as well.
+    protect_publication(github_client, (title, body))
     if dependency_marker and dependency_marker not in body:
         body = f"{body.rstrip()}\n\n{dependency_marker}\n"
 

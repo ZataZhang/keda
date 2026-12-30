@@ -176,6 +176,7 @@ def run_standalone_agent(
             **(parsed_output if role_name == "content_generation" else {}),
             **workflow_usage_output(agent_result),
             "response": response_text,
+            "effective_agent": effective_agent_config,
             "success": result_name == "success",
             "ready": result_name == "ready",
             "failed": result_name == "failed",

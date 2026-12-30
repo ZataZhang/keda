@@ -517,7 +517,9 @@ class TestParseDependencyMarker:
         marker = format_dependency_marker(references=(reference,))
         assert marker == (
             "<!-- kc:depends-on https://github.com/acme/alpha/issues/17 condition=accepted -->"
+            "\n<!-- kc:depends-on delivery-v1 #0 -->"
         )
+        assert parse_dependency_marker(marker.splitlines()[1]).has_unsupported_references
         declaration = parse_dependency_marker(marker)
         assert declaration is not None
         assert declaration.references == (reference,)

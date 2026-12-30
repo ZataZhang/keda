@@ -1,0 +1,62 @@
+{
+  "entry": "kc issue create tasks/pending/sample.md --repo-id beta --no-ready --no-publish-prd --json",
+  "initial_labels": [
+    "type/feature",
+    "status/backlog",
+    "source/prd"
+  ],
+  "authorized_queue": "人工步骤由隔离工单所有者模拟，随后开启 daemon",
+  "agent_calls": 0,
+  "upstream_reads": 9,
+  "prd_tree": "5a088c892f9537d16254d0479330e4bb25bf8dd2",
+  "cycle": "beta → alpha → gamma → beta，编辑退出 2，invalid_dependency_update",
+  "legacy_calls": 1,
+  "rate_limit": "本机额度退避，未等完退避期。单仓正例使用单独配置。",
+  "queries": [
+    [
+      "A",
+      17,
+      "closed"
+    ],
+    [
+      "G",
+      17,
+      "closed"
+    ],
+    [
+      "A",
+      17,
+      "cycle"
+    ],
+    [
+      "G",
+      17,
+      "cycle"
+    ],
+    [
+      "A",
+      17,
+      "cycle"
+    ],
+    [
+      "G",
+      17,
+      "cycle"
+    ],
+    [
+      "B",
+      24,
+      "cycle"
+    ],
+    [
+      "A",
+      17,
+      "limit"
+    ],
+    [
+      "A",
+      17,
+      "limit"
+    ]
+  ]
+}

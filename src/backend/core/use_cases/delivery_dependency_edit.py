@@ -30,8 +30,13 @@ def validate_dependency_selection(declaration: DependencyDeclaration) -> None:
     """
     if declaration.sequence not in ("via-main", "stack"):
         raise ValueError("Sequence must be via-main or stack.")
-    validate_local_dependency_scope(declaration)
-    if not declaration.issue_numbers or any(number <= 0 for number in declaration.issue_numbers):
+    if declaration.has_unsupported_references or (
+        declaration.references and declaration.sequence == "stack"
+    ):
+        raise ValueError("Cross-repository dependencies require via-main and valid references.")
+    if not (declaration.issue_numbers or declaration.references) or any(
+        number <= 0 for number in declaration.issue_numbers
+    ):
         raise ValueError("At least one positive upstream Issue number is required.")
     if declaration.sequence == "stack" and len(set(declaration.issue_numbers)) != 1:
         raise ValueError("Sequence: stack supports exactly one upstream Issue.")
@@ -82,11 +87,14 @@ def replace_dependency_marker(body: str, declaration: DependencyDeclaration) -> 
     return f"{body.rstrip()}\n\n{marker}\n"
 
 
-def replace_delivery_fields(prd_text: str, declaration: DeliveryDependencyDeclaration) -> str:
+def replace_delivery_fields(
+    prd_text: str, declaration: DeliveryDependencyDeclaration, *, allow_removal: bool = False
+) -> str:
     """定向更新 Delivery Dependencies 字段并保留 Notes 与其他章节。
 
     Args:
         prd_text: 原始 PRD。
+        allow_removal: 是否已明确授权移除原有跨仓引用。
         declaration: 物化后的字段；允许保留尚未解析的 PRD 引用。
 
     Returns:
@@ -95,14 +103,11 @@ def replace_delivery_fields(prd_text: str, declaration: DeliveryDependencyDeclar
     Raises:
         ValueError: 原文含多个依赖小节或依赖字段包含远端 URL。
     """
+    from backend.core.use_cases.upstream_delivery import format_reference
+
     references = [
         *(f"#{number}" for number in declaration.depends_on_issues),
-        *(
-            f"https://{reference.host}/{reference.owner}/{reference.repository}/issues/"
-            f"{reference.issue_number}"
-            + (f" condition={reference.condition}" if reference.condition != "merged" else "")
-            for reference in declaration.references
-        ),
+        *(format_reference(reference) for reference in declaration.references),
         *declaration.depends_on_prds,
     ]
     fields = (
@@ -116,7 +121,7 @@ def replace_delivery_fields(prd_text: str, declaration: DeliveryDependencyDeclar
     declared_reference_keys = {
         (reference.issue_key, reference.condition) for reference in declaration.references
     }
-    if any(
+    if not allow_removal and any(
         (reference.issue_key, reference.condition) not in declared_reference_keys
         for reference in source_declaration.references
     ):

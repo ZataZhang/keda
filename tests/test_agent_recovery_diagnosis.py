@@ -1,7 +1,7 @@
 """恢复诊断的决策边界、只读调用、预算与交接回归测试。"""
 
-from dataclasses import replace
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -600,7 +600,8 @@ def test_claim_snapshot_precedes_first_execution(request_context, monkeypatch, p
         execution_loop.run_commit_with_diagnosis(request)
     assert snapshots == [expected, expected]
     summary = str(error.value)
-    assert summary.startswith("首要缺口：缺少账号")
+    assert summary.startswith("首要缺口：verification · Dashboard not found")
+    assert "此前诊断（未复核）" in summary
     assert "上次只读诊断，待复核" not in summary
     assert all(label in summary for label in ("缺少账号", "管理员授权", "最近错误", "sample.json"))
     assert "privateToken" not in summary
@@ -703,3 +704,191 @@ def test_diagnosis_preserves_implementation_focus(request_context, monkeypatch, 
     )
     assert calls == ["codex", "claude" if action == "switch" else "codex"]
     assert "缺少菜单绑定" not in failure.attempt_results[0].detail
+
+
+def test_latest_group_survives_exhaustion(request_context, monkeypatch):
+    """最后一次核实覆盖旧目标，提示不进入持久化的审核标识。"""
+    from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+    from backend.core.use_cases.prd_findings import ReviewHistory
+
+    def denied(gap):
+        return PrdImplementationError(
+            "未通过",
+            proof="UNKNOWN "
+            + json.dumps(
+                {
+                    "id": "FR-1.entry",
+                    "gap": gap,
+                    "next": "核实 --token xyz",
+                    "related": [{"id": "FR-2", "gap": "新建归属", "next": "补测试"}],
+                }
+            ),
+        )
+
+    history = ReviewHistory()
+    initial = history.observe(denied("缺少入口").findings, passed=False)
+    latest = denied("新结果 --token xyz")
+    current = history.observe(latest.findings, passed=False)
+    assert initial["finding_ids"] == current["repeated_ids"]
+    assert "新建归属" in latest.hint and "xyz" not in latest.hint
+    assert "新建归属" not in str(current)
+    assert not history.observe((), passed=False)["resolved_ids"]
+    assert history.observe((), passed=True)["resolved_ids"] == initial["finding_ids"]
+
+    def execute(request):
+        if request.prompt_override:
+            assert "新建归属" in request.prompt_override
+            raise _failure() from latest
+        raise _failure() from denied("旧缺口")
+
+    monkeypatch.setattr(
+        diagnosis,
+        "diagnose_delivery_recovery",
+        lambda *_: diagnosis.RecoveryDecision("continue", "旧目标", "旧证据", "旧建议"),
+    )
+    with pytest.raises(diagnosis.DiagnosedRecoveryError) as caught:
+        diagnosis.execute_with_recovery_diagnosis(request_context, execute)
+    report = str(caught.value)
+    assert (
+        "新结果" in report and "2 项" in report and "旧目标" not in report and "xyz" not in report
+    )
+    from backend.core.use_cases.agent_runner_events import parse_latest_failure
+    from backend.core.use_cases.agent_runner_failure_format import format_failure_comment
+
+    comment = format_failure_comment(caught.value, caught.value.attempt_results)
+    diagnostic = parse_latest_failure([comment])
+    assert diagnostic and "新结果" in diagnostic.summary and "旧目标" not in diagnostic.summary
+
+
+@pytest.mark.parametrize(
+    "related",
+    ["bad", [None], [{"id": "FR-1", "gap": "A", "next": "B"}] * 2, [{"gap": "A", "next": "B"}] * 6],
+)
+def test_bad_findings_do_not_grant_recovery(related):
+    from backend.core.use_cases.prd_findings import parse_findings
+
+    assert not parse_findings(
+        "UNKNOWN " + json.dumps({"gap": "one", "next": "two", "related": related})
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '"action":"pass"',
+        '"action":"retry","action":"repair_self"',
+        '"action":"delegate"',
+        '"action":"other"',
+        '"action":"retry","target":"peer"',
+        '"action":"repair_self","command":"echo injected"',
+        '"related":[{"gap":"other","next":"fix","action":"delegate"}]',
+    ],
+)
+def test_invalid_review_never_becomes_legacy(extra):
+    """冲突、隐藏操作和未知字段不触发默认返工。"""
+    from backend.core.use_cases.prd_findings import parse_review
+
+    proof = 'UNKNOWN {"gap":"edit","next":"fix","reason":"known",' + extra + "}"
+    review = parse_review(proof)
+    assert review.status == "invalid" and review.decision is None and review.error
+
+
+def test_review_protocol_length_and_legacy():
+    """总长度包括动作及其依据，超长整条拒绝。"""
+    from backend.core.use_cases.prd_findings import parse_review
+
+    assert parse_review("UNKNOWN").status == "legacy"
+    assert parse_review('UNKNOWN {"gap":"edit","next":"fix"}').status == "legacy"
+    proof = 'UNKNOWN {"gap":"edit","next":"fix","action":"repair_self","reason":"x"}'
+    exact = proof[:-2] + "x" * (4096 - len(proof)) + '"}'
+    assert parse_review(exact).decision.action == "repair_self"
+    assert parse_review(exact + " ").status == "invalid"
+
+
+def test_supervisor_returns_actual_selection_and_rejects_failed_process(
+    request_context, monkeypatch
+):
+    """判定只依赖本次成功执行的身份和输出。"""
+    from backend.core.shared.models.agent_model_preset import ModelSelection
+    from backend.core.use_cases import lifecycle_agent_resolution, run_agent_once
+
+    selected = ModelSelection("codex", "fixture", "low", "local")
+    monkeypatch.setattr(
+        lifecycle_agent_resolution, "resolve_lifecycle_agent", lambda *a, **kw: "codex"
+    )
+    monkeypatch.setattr(
+        lifecycle_agent_resolution, "resolve_lifecycle_model_selection", lambda *a, **kw: selected
+    )
+    calls = []
+
+    def invoke(*args, **options):
+        calls.append((args, options))
+        return CommandResult(("fixture",), len(calls) - 1, "editor.py", "")
+
+    monkeypatch.setattr(run_agent_once, "run_agent_with_prompt", invoke)
+    reply = diagnosis.readonly_supervisor(
+        request_context, "inspect", prepare=lambda actor: actor.agent
+    )
+    assert reply == diagnosis.SupervisorReply("editor.py", "codex", selected)
+    assert calls[0][0][1] == "inspectcodex" and calls[0][1]["profile"] == "generate"
+    with pytest.raises(RuntimeError, match="异常退出"):
+        diagnosis.readonly_supervisor(request_context, "inspect")
+
+
+def test_secondary_inspection_cannot_replace_authorized_route(request_context, monkeypatch):
+    """收尾和本地复查不得借未知回复创建或替换已有授权。"""
+    from backend.core.use_cases.agent_runner_prd_claim import PrdClaim, PrdImplementationError
+    from backend.core.use_cases.delivery_node_record import capture_delivery_outputs
+
+    previous = {"repair_action": "retry", "review_round": 2}
+    with capture_delivery_outputs(previous):
+        for action in ("delegate", "repair_self"):
+            payload = {"action": action, "gap": "a", "next": "b", "reason": "known"}
+            if action == "delegate":
+                payload["target"] = "peer"
+            monkeypatch.setattr(
+                diagnosis,
+                "readonly_supervisor",
+                lambda *_: diagnosis.SupervisorReply(
+                    "UNKNOWN " + json.dumps(payload), "codex", None
+                ),
+            )
+            with pytest.raises(PrdImplementationError, match="未启用"):
+                PrdClaim(request_context, "abc:task.md").confirm_implementation(
+                    {"editor.py"}, "task.md"
+                )
+    assert previous == {"repair_action": "retry", "review_round": 2}
+
+
+def test_repair_decision_uses_only_terminal_codex_message(tmp_path):
+    """真实中继必须隔离旧消息、工具调用、标准错误与最终消息。"""
+    import sys
+    from dataclasses import replace
+    from backend.core.shared.interfaces.agent_output_protocol import OutputRelayRequest
+    from backend.core.use_cases.repair_decision import final_reply
+    from backend.engines.agent_runner.output_protocols.codex_json_lines import (
+        CodexJsonLinesOutputProtocol,
+    )
+
+    current = 'UNKNOWN {"action":"repair_self","reason":"fix","gap":"edit","next":"check"}'
+    events = [
+        {"type": "item.completed", "item": entry}
+        for entry in [
+            {"type": "agent_message", "text": "旧的 blocked"},
+            {"type": "command_execution", "command": "read file"},
+            {"type": "agent_message", "text": current},
+        ]
+    ]
+    script = (
+        "import sys\n"
+        + "".join(f"print({json.dumps(e)!r})\n" for e in events)
+        + "print('log',file=sys.stderr)"
+    )
+    response = CodexJsonLinesOutputProtocol().relay(
+        OutputRelayRequest(argv=(sys.executable, "-c", script), cwd=tmp_path, collect_stdout=True)
+    )
+    assert "read file" in response.stdout and "旧的 blocked" in response.stdout
+    assert final_reply(response) == current
+    assert not final_reply(replace(response, observed_reply=None))
+    assert not final_reply(replace(response, stdout=response.stdout + "[agent tool] read"))
+    assert final_reply(replace(response, output_protocol="plain", stdout="UNKNOWN")) == "UNKNOWN"

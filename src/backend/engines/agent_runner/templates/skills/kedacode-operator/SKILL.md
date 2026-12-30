@@ -31,6 +31,8 @@ Read the matching reference first. Route CLI requests by command. Read-only requ
 
 Use the repository guide and live `--help` for command details. `--dry-run` only previews. The old `iar` command is no longer installed. Use `kc` or `kedacode` in scripts and CI.
 
+For cross-repository gates, consult [Issue creation](references/create-issue.md) before using `--depends-on-delivery` or `--clear-deliveries`. Keep restricted identifiers local.
+
 ## Refresh the Console
 
 After a GitHub write, refresh the local card once: `kc monitor refresh --repo-id <id> --issue <number> --pr <number>`. Omit `--pr` when already known.

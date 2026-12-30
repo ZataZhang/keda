@@ -391,3 +391,20 @@ def test_local_edit_preserves_remote_gate_before_dequeue(tmp_path, upstream, loc
     assert client.get_issue(199).labels == ("agent/waiting",)
     if in_prd:
         assert prd_path.read_text(encoding="utf-8") == original
+
+
+def test_clear_deliveries_requires_explicit_consent_and_preserves_queue(tmp_path) -> None:
+    """显式删除受限边，不能悄悄把未授权的任务送入队列。"""
+    client = _StatefulGitHubClient()
+    client._issue_get_bodies[199] = (
+        "preserve\n<!-- kc:depends-on restricted:0123456789abcdef0123456789abcdef -->"
+        "\n<!-- kc:depends-on delivery-v1 #0 -->"
+    )
+    client._issue_labels[199] = ("type/feature",)
+    request = IssueDependencyUpdate(
+        _context(tmp_path), 199, DependencyDeclaration(), clear_deliveries=True
+    )
+    result = update_issue_dependencies(request, client, SubprocessRunner())
+    assert result["status_label"] is None
+    assert client.get_issue(199).body.strip() == "preserve"
+    assert "agent/ready" not in client.get_issue(199).labels

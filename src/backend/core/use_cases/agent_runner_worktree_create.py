@@ -36,6 +36,7 @@ from backend.core.use_cases.agent_runner_validation import (
 from backend.core.use_cases.agent_runner_worktree_branch import (
     _ensure_worktree_branch,
     _reconcile_worktree_with_remote_branch,
+    _sync_dependency_base,
 )
 from backend.core.use_cases.issue_prd_publication import (
     ensure_published_materials,
@@ -321,6 +322,17 @@ def create_or_reuse_worktree(
     ensure_published_materials(
         issue, worktree_path, process_runner, reuse=reuse if reuse_result is not None else None
     )
+    dependency = parse_dependency_marker(issue.body)
+    if (
+        dependency
+        and dependency.sequence == "via-main"
+        and dependency.issue_numbers
+        and published_issue_prd_branch(
+            issue_number=issue.number, issue_body=issue.body, issue_url=issue.url
+        )
+    ):
+        _sync_dependency_base(worktree_path, config, process_runner, expected_branch)
+        ensure_published_materials(issue, worktree_path, process_runner, reuse=reuse)
     bind_issue_workspace(repo_path, issue, worktree_path, branch=expected_branch)
     if config.worktree.provision_database:
         provision_worktree_database(

@@ -43,6 +43,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from backend.infrastructure.github_delivery import GitHubDeliveryReader
 from backend.core.shared.interfaces.agent_runner import (
     GitHubApiPermissionError,
     GitHubApiRateLimitError,
@@ -235,7 +236,7 @@ def _normalize_owner_repo(value: object) -> str | None:
     return "/".join(owner_repo_parts)
 
 
-class GitHubCliClient:
+class GitHubCliClient(GitHubDeliveryReader):
     """Small wrapper around the GitHub CLI.
 
     Implements the ``IGitHubClient`` interface from

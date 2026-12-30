@@ -490,7 +490,7 @@ export type BacklogPrdState =
   | "unresolved_dependency"
   | "waiting";
 
-export type BacklogDependencyKind = "prd" | "issue" | "unresolved";
+export type BacklogDependencyKind = "prd" | "issue" | "unresolved" | "delivery";
 
 export type BacklogDependency = {
   from_path: string;

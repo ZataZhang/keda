@@ -1,6 +1,6 @@
 {
   "id": "commit-stages",
-  "revision": "builtin-v5",
+  "revision": "builtin-v6",
   "trigger": "owned_worktree",
   "nodes": [
     {
@@ -25,7 +25,7 @@
           "diagnose_after": 3,
           "stalled": "The same PRD failure recurred with no worktree changes. Recheck the original requirements against the actual changes. Act on the first unresolved task within this attempt. If blocked, report the exact blocker and supporting evidence. A plan alone is not progress.",
           "prd_context": "逐项对照认领责任、授权修订和实际产出。区分待创建产物、已证实的外部依赖和未知条件，注明各自影响范围。先实现可独立验证的缺失交付物，运行真实命令读回结果，未验证部分保持开放。若外部契约决定所有实现，停止并交接。无实现证据时禁止只修清单、横幅或提交请求。交接时先写首要缺口、已完成部分和证据来源，再写未知条件、责任人与下一步，单列最近错误。",
-          "implementation": "先补齐产品实现。对照认领版本与当前源码，沿真实入口找到首个缺失行为，本轮直接实现并接入调用链，运行针对性测试后继续其余可独立推进的工作。\n外部验证受阻只影响依赖它的步骤。实现已存在时指出实际调用点并验证，避免重复开发。完成实现后再补证据，不得只更新清单、证据或提交请求。",
+          "implementation": "先补齐产品实现。对照认领版本与当前源码，沿真实入口核对成组缺口，自主规划并集中修复关联行为，逐项验证，复核旧反例，运行针对性测试后继续其余可独立推进的工作。\n外部验证受阻只影响依赖它的步骤。实现已存在时指出实际调用点并验证，避免重复开发。完成实现后再补证据，不得只更新清单、证据或提交请求。",
           "prd_delivery": "核对 PRD 交付缺口。行为未实现时先补齐产品实现，已有实现时核实对应证据后修正交付记录。",
           "evidence": "先核对缺失或失效的验收证据，按原验收条件重跑受影响的真实入口并读回结果。如发现产品行为不符，先修实现再取证。",
           "baseline": "只读核对认领时的发布修订与 Git 对象，不得用当前清单替代基线。保留无法确认的部分，继续可独立推进的实现。",
@@ -52,7 +52,8 @@
       "capability": "delivery.prd",
       "max_activations": 1000,
       "parameters": {
-        "implementation_instructions": "对照认领版本、当前清单和实际文件，区分待创建产物、已证实依赖、未知条件。逐项检查原始实现责任，不能采信勾选或横幅。纯文档任务可返回满足要求的文档路径。实现任务仅有说明、清单或证据自述时不得放行。区分缺少实现与缺少验证。"
+        "repair_decision": {"actions": ["pass", "retry", "repair_self", "blocked"]},
+        "implementation_instructions": "对照认领版本、当前清单和实际文件，区分待创建产物、已证实依赖、未知条件。逐项检查原始实现责任，不能采信勾选或横幅。纯文档任务可返回满足要求的文档路径。实现任务仅有说明、清单或证据自述时不得放行。区分缺少实现与缺少验证。集中报告有证据的关联缺口，逐项复核先前反例及影响范围；缺口未提及不等于已修复。通过前完整检查所有责任。"
       }
     },
     {

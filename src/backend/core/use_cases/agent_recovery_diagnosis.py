@@ -12,26 +12,27 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, NoReturn
 
 from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
-from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
-from backend.core.shared.models.commit_recovery import DiagnosisPolicy
-from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+from backend.core.shared.models.agent_model_preset import ModelSelection
 from backend.core.shared.models.agent_runner import AgentCommitResult, AttemptResult, FailureType
+from backend.core.shared.models.commit_recovery import DiagnosisPolicy
 from backend.core.shared.security.visible_text import redact_sensitive_values
 from backend.core.use_cases.agent_invocation import resolve_profile_spec
 from backend.core.use_cases.agent_runner_check_result import CheckActionDirective
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.agent_runner_events import sanitize_recovery_diagnostic
-from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
-from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
-from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
-from backend.core.use_cases.agent_runner_recovery_context import recovery_context
-from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
 from backend.core.use_cases.agent_runner_failure import (
     HumanActionRequiredError,
     MaxRetriesExceededError,
     RecoveryStalledError,
     can_fallback_after_recovery,
 )
+from backend.core.use_cases.agent_runner_feedback import build_recovery_prompt
+from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
+from backend.core.use_cases.agent_runner_recovery_context import recovery_context
+from backend.core.use_cases.agent_runner_validation import resolve_issue_evidence_relpath
+from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
+from backend.core.use_cases.delivery_node_record import record_delivery_outputs
+from backend.core.use_cases.worktree_dependency_context import sanitize_detail_text
 
 if TYPE_CHECKING:
     from backend.core.use_cases.agent_runner_local_commit_reuse import LocalCommitReuseRequest
@@ -426,7 +427,8 @@ def _run_readonly_diagnosis(
         )[-32000:]
     )
     try:
-        return parse_recovery_decision(readonly_supervisor(request, prompt))
+        reply = readonly_supervisor(request, prompt)
+        return parse_recovery_decision(reply.text if isinstance(reply, SupervisorReply) else reply)
     except (ClaimLeaseLost, InterruptedError):
         raise
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as diagnosis_error:
@@ -542,17 +544,25 @@ def execute_with_recovery_diagnosis(
                 phase = latest.failure_phase or latest.failure_type.value
                 evidence = f"{phase} · {detail or evidence}"
             retry_failure.attempt_results = failure.attempt_results + retry_failure.attempt_results
+            from backend.core.use_cases.agent_runner_prd_claim import PrdImplementationError
+
             goal = ""
-            if extract_prd_path(request.issue.body):
-                goal = f"首要缺口：{decision.reason[:220]}。"
-                evidence = f"此前证据：{decision.evidence[:360]}\n最近错误：{evidence[:640]}"
+            next_step = decision.next_action
+            gate = retry_failure.__cause__
+            if isinstance(gate, PrdImplementationError) and gate.findings:
+                goal = f"首要缺口：{gate.review_summary}"
+                next_step = "对照最新核实项逐一验证，再执行完整验收。"
+            elif extract_prd_path(request.issue.body):
+                goal = f"首要缺口：{' '.join(evidence.split())[:220]}。"
+                next_step = "核实本轮错误后再决定下一步。"
+                evidence = f"最近错误：{evidence[:640]}\n此前诊断（未复核）：{decision.reason[:220]} {decision.evidence[:360]} {decision.next_action[:300]}"
             if latest and latest.failure_type == FailureType.ENVIRONMENT_BLOCKED:
                 raise HumanActionRequiredError(
                     request.issue.number,
                     CheckActionDirective(
                         latest.failure_type.value,
                         goal + evidence,
-                        decision.next_action
+                        next_step
                         if goal
                         else "确认依赖或服务可用后继续原任务，先复核上次未完成的检查。",
                     ),
@@ -575,7 +585,7 @@ def execute_with_recovery_diagnosis(
                 evidence,
                 "排查验收超时，确认检查执行了业务断言并能自行退出。"
                 if timeout_line
-                else f"负责人复核：{decision.next_action[:300]}；未核实条件仍未知。"
+                else next_step[:300]
                 if goal
                 else "根据追加尝试的结果核查未通过项，先前诊断未经复核的部分仍待确认。",
             )
@@ -640,9 +650,21 @@ def _with_recovery_prompt(
     )
 
 
+@dataclass(frozen=True)
+class SupervisorReply:
+    """只读调用的正文与实际路由。"""
+
+    text: str
+    supervisor_agent: str
+    model_selection: ModelSelection | None
+
+
 def readonly_supervisor(
-    request: AgentExecutionRequest | LocalCommitReuseRequest, prompt: str
-) -> str:
+    request: AgentExecutionRequest | LocalCommitReuseRequest,
+    prompt: str,
+    *,
+    prepare: Callable[[ModelSelection], str] | None = None,
+) -> SupervisorReply:
     """复用诊断的只读执行器、模型选择与超时，调用失败由各分流保守处理。"""
     from backend.core.use_cases.lifecycle_agent_resolution import (
         resolve_lifecycle_agent,
@@ -650,7 +672,6 @@ def readonly_supervisor(
     )
     from backend.core.use_cases.run_agent_once import (
         drop_model_selection_for_agent,
-        extract_agent_response_text,
         run_agent_with_prompt,
     )
 
@@ -667,6 +688,8 @@ def readonly_supervisor(
         supervisor_agent,
         resolve_lifecycle_model_selection("supervisor", config, issue=request.issue),
     )
+    if prepare:
+        prompt += prepare(selection or ModelSelection(supervisor_agent))
     response = run_agent_with_prompt(
         supervisor_agent,
         prompt,
@@ -681,4 +704,6 @@ def readonly_supervisor(
         timeout_seconds=config.stall_supervisor.diagnosis_timeout_seconds,
         inactivity_timeout_seconds=config.stall_supervisor.diagnosis_inactivity_timeout_seconds,
     )
-    return extract_agent_response_text(response)
+    from backend.core.use_cases.repair_decision import final_reply
+
+    return SupervisorReply(final_reply(response), supervisor_agent, selection)

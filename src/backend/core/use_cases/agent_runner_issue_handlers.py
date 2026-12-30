@@ -63,6 +63,7 @@ from backend.core.use_cases.agent_runner_issue_snapshot import (
 )
 from backend.core.use_cases.agent_runner_local_commit_reuse import CheckpointNeedsContinuation
 from backend.core.use_cases.agent_runner_publication import (
+    skip_publication_for_closed_no_change as _skip_publication_for_closed_no_change,
     LocalCommitReuseRequest,
     PreVerifierDraftPublicationRequest,
     _finish_existing_commit_publication,
@@ -105,20 +106,6 @@ from backend.core.use_cases.workflow_rework import run_rework_graph
 from backend.core.use_cases.workflow_selection import WorkflowSelection
 
 _logger = logging.getLogger(__name__)
-
-
-def _skip_publication_for_closed_no_change(
-    issue: IssueSummary,
-    commit_result: AgentCommitResult,
-) -> bool:
-    """当执行循环确认 Issue 无变更收敛时跳过 PR 发布。"""
-    if not commit_result.issue_closed_without_changes:
-        return False
-    _logger.info(
-        "Issue #%d was closed during execution without changes; skipping publication.",
-        issue.number,
-    )
-    return True
 
 
 __all__ = [
@@ -243,6 +230,9 @@ def _publish_delivery(
     draft: PreVerifierDraftPublicationRequest, verified: _VerifiedDelivery, *, recovered: bool
 ) -> str:
     """所有入口都从同一工作树与档位上下文发布。"""
+    from backend.core.use_cases.upstream_delivery import recheck_publication
+
+    recheck_publication(draft.issue, draft.github_client, draft.config.labels)
     finish = (
         _finish_existing_commit_publication if recovered else _finish_implementation_publication
     )
@@ -587,7 +577,7 @@ def run_delivery_graph(
     from backend.core.use_cases.delivery_continuation import interrupted_delivery
     from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
 
-    commit_definition = load_delivery_steps("commit")
+    current_commit = load_delivery_steps("commit")
     store = create_workflow_run_store()
     previous = store.latest_issue_workflow(repo_id, issue.number) if repo_id else None
     continuation = interrupted_delivery(store, previous) if previous else None
@@ -749,6 +739,7 @@ def run_delivery_graph(
         )
 
     def commit_request() -> AgentExecutionRequest:
+        definition = continuation.child.frozen_definition if continuation else current_commit
         return AgentExecutionRequest(
             selected_agent=selected_agent,
             issue=issue,
@@ -767,7 +758,7 @@ def run_delivery_graph(
             publish_stage=publish_stage,
             repo_id=repo_id,
             resume_step=continuation.step if continuation else None,
-            commit_definition=commit_definition,
+            commit_definition=definition,
             github_client=github_client,
         )
 
@@ -781,6 +772,9 @@ def run_delivery_graph(
         assert continuation and previous
         fresh = github_client.get_issue(issue.number)
         continuation.validate_claim(fresh, config, publish_stage)
+        from backend.core.use_cases.upstream_delivery import recheck_publication
+
+        recheck_publication(fresh, github_client, config.labels)
         issue = _adopt_fresh_issue_snapshot(fresh, issue)
         worktree_path = _find_worktree_path_for_issue(repo_path, issue, config, process_runner)
         lock_path = worktree_claim_lock_path(worktree_path)

@@ -141,3 +141,34 @@ def test_resumable_review_obeys_node_budget(tmp_path: Path, extra: int) -> None:
     calls = [cmd for cmd in runner.calls if cmd[0] == "codex"]
     assert len(calls) == 1 + extra
     assert all("review-session" in command for command in calls[1:])
+
+
+@pytest.mark.parametrize("role", ["review", "implementation"])
+def test_repair_single_invocation_obeys_deadline_and_inactivity(role, tmp_path, monkeypatch):
+    """单次派发也必须受运行截止时间与节点静默超时约束。"""
+    from types import SimpleNamespace
+    from backend.engines.agent_runner import workflow_repair
+    from backend.core.shared.models.agent_model_preset import ModelSelection
+
+    node = _node({"timeout_seconds": 120, "inactivity_timeout_seconds": 8}, role)
+    context = SimpleNamespace(
+        node=node, execution=SimpleNamespace(execution_id="one"), cancel_check=None
+    )
+    runtime = SimpleNamespace(process_runner=None, issue=None)
+    adapter = workflow_repair.LifecycleRepair(context, AppConfig(), runtime, tmp_path)
+    monkeypatch.setattr(workflow_repair, "build_workflow_agent_prompt", lambda *_: "task")
+    calls = []
+
+    def capture(*args, **kwargs):
+        calls.append(kwargs)
+        return CommandResult(("fixture",), 0, "ok", "")
+
+    monkeypatch.setattr(workflow_repair, "run_node_agent", capture)
+    with bind_agent_budget(node, "one", datetime.now(UTC) + timedelta(seconds=50)):
+        adapter.invoke(ModelSelection("codex"), "generate" if role == "review" else "run", "task")
+    assert 0 < calls[0]["timeout_seconds"] <= 50
+    assert calls[0]["inactivity_timeout_seconds"] == 8
+    assert calls[0]["single_attempt"] and calls[0]["resume_session_id"] is None
+    with bind_agent_budget(node, "one", datetime.now(UTC)), pytest.raises(TimeoutError):
+        adapter.invoke(ModelSelection("codex"), "run", "task")
+    assert len(calls) == 1

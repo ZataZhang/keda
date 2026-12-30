@@ -20,7 +20,6 @@ from backend.core.use_cases.issue_workspace import issue_branch_candidates
 from backend.core.shared.markdown_code_fence import strip_code_fences
 from backend.core.shared.models.agent_runner import (
     DependencyReference,
-    UpstreamDelivery,
     DependencyBlocker,
     DependencyDeclaration,
     DependencyVerdict,
@@ -58,10 +57,10 @@ _DELIVERY_CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _DELIVERY_ISSUE_PREFIX_RE = re.compile(r"#?\d+(?=$|[\s,;，；()（）])")
 _DELIVERY_ISSUE_TOKEN_RE = re.compile(r"#?\d+")
 # 未绑定主机的 owner/repo#N 不能回退成本仓编号。
-_EXTERNAL_REF_RE = re.compile(r"://|(?i:\bgithub\.com/)|(?<![\w.-])[\w.-]+/[\w.-]+#\d+")
+_EXTERNAL_REF_RE = re.compile(r"restricted:|://|(?i:\bgithub\.com/)|(?<![\w.-])[\w.-]+/[\w.-]+#\d+")
 _CONDITION_KEY_RE = re.compile(r"(?<!\S)condition(?=$|[\s:：=])", re.IGNORECASE)
 _DELIVERY_ISSUE_URL_RE = re.compile(
-    r"https?://github\.com/(?!\.{1,2}/)(?P<owner>[A-Za-z0-9_.-]+)/"
+    r"restricted:(?P<alias>[0-9a-f]{32})(?=$|\s)|https?://github\.com/(?!\.{1,2}/)(?P<owner>[A-Za-z0-9_.-]+)/"
     r"(?!\.{1,2}/)(?P<repository>[A-Za-z0-9_.-]+)/issues/(?P<number>[1-9]\d*)(?=$|\s)",
     re.IGNORECASE | re.ASCII,
 )
@@ -415,6 +414,8 @@ def merge_dependency_references(
 
 def _parse_issue_reference(url_match: re.Match[str], condition: str) -> DependencyReference:
     """复用 PRD 和隐藏标记的编号转换与逐边条件校验。"""
+    if alias := url_match.group("alias"):
+        return DependencyReference("restricted", "local", alias.lower(), 1, condition)
     return DependencyReference(
         host="github.com",
         owner=url_match.group("owner"),
@@ -544,8 +545,12 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
     # 未闭合或含尖括号的声明不能消失，也不能跨过下一条注释吞掉其他依赖。
     markers = list(_DEPENDS_ON_MARKER_PATTERN.finditer(issue_body))
     has_unsupported_references = len(markers) != len(_DEPENDENCY_OPEN.findall(issue_body))
+    requires_delivery = False
     for match in markers:
         body = match.group("body")
+        if body.strip() == "delivery-v1 #0":
+            requires_delivery = True
+            continue
         # 条件只绑定紧邻的 URL，孤立或重复的条件不能被静默丢弃。
         tokens = re.findall(r"\S+(?:\s+condition=\S*)?", body, re.IGNORECASE)
         for token in tokens:
@@ -568,6 +573,8 @@ def parse_dependency_marker(issue_body: str) -> DependencyDeclaration | None:
                     issue_numbers.extend(int(number) for number in re.findall(r"#(\d+)", token))
                 except ValueError:
                     has_unsupported_references = True
+    if requires_delivery and not references:
+        has_unsupported_references = True
     if not issue_numbers and not references and not has_unsupported_references:
         return None
     return DependencyDeclaration(
@@ -602,19 +609,18 @@ def format_dependency_marker(
     for reference in references:
         if reference.condition not in {"merged", "accepted"}:
             raise ValueError("Dependency reference condition must be 'merged' or 'accepted'.")
-        token = (
-            f"https://{reference.host}/{reference.owner}/{reference.repository}"
-            f"/issues/{reference.issue_number}"
-        )
-        if reference.condition != "merged":
-            token += f" condition={reference.condition}"
+        from backend.core.use_cases.upstream_delivery import format_reference
+
+        token = format_reference(reference)
         parts.append(token)
     if not parts:
         return ""
     body = " ".join(parts)
     if sequence.strip().lower() == "stack":
         body += ' mode="stack"'
-    return f"<!-- kc:depends-on {body} -->"
+    # 旧版只解析 #N，保留永远无法关闭的 #0 使它安全等待。
+    legacy_pause = "\n<!-- kc:depends-on delivery-v1 #0 -->" if references else ""
+    return f"<!-- kc:depends-on {body} -->{legacy_pause}"
 
 
 # ---------------------------------------------------------------------------
@@ -730,42 +736,6 @@ def parse_latest_dependency_wait_marker(comments: list[str]) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-_MAX_DELIVERY_READS = 32
-
-
-def _verified_delivery_graph(
-    references: tuple[DependencyReference, ...], github_client: IGitHubClient
-) -> bool:
-    """按当前路径拒绝环路，单次评估复用同源快照并逐边复核条件。"""
-    active: set[tuple[str, str, str, int]] = set()
-    verified: dict[tuple[str, str, str, int], UpstreamDelivery] = {}
-
-    def visit(reference: DependencyReference) -> bool:
-        key = reference.issue_key
-        if key in active:
-            return False
-        if key in verified:
-            return verified[key].satisfies(reference)
-        if len(active) + len(verified) >= _MAX_DELIVERY_READS:
-            return False
-        delivery = github_client.read_authorized_delivery(reference)
-        if not isinstance(delivery, UpstreamDelivery) or not delivery.satisfies(reference):
-            return False
-        if not isinstance(delivery.dependencies, tuple):
-            return False
-        active.add(key)
-        if not all(visit(parent) for parent in delivery.dependencies):
-            return False
-        active.remove(key)
-        verified[key] = delivery
-        return True
-
-    try:
-        return all(visit(reference) for reference in references)
-    except Exception:  # noqa: BLE001 - 权限、限流或快照异常均停止读取，不公开来源。
-        return False
-
-
 def evaluate_dependencies(
     declaration: DependencyDeclaration,
     github_client: IGitHubClient,
@@ -792,13 +762,17 @@ def evaluate_dependencies(
     """
     blockers: list[DependencyBlocker] = []
     has_failed_or_blocked = False
-    read_delivery = getattr(github_client, "read_authorized_delivery", None)
+    from backend.core.use_cases.upstream_delivery import verified_delivery_graph
+
     if declaration.references and not declaration.has_unsupported_references:
-        if declaration.sequence != "via-main" or not callable(read_delivery):
+        if declaration.sequence != "via-main" or not any(
+            callable(getattr(github_client, port, None))
+            for port in ("delivery_sources", "read_authorized_delivery")
+        ):
             blockers.append(
                 DependencyBlocker("unsupported", "cross-repository dependency", "unsupported")
             )
-        elif not _verified_delivery_graph(declaration.references, github_client):
+        elif not verified_delivery_graph(declaration.references, github_client):
             blockers.append(
                 DependencyBlocker("restricted", "cross-repository dependency", "unverified")
             )

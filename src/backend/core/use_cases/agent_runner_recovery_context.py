@@ -55,6 +55,8 @@ def recovery_context(
         当前提交、改动路径及近期尝试的有限摘要。
     """
     facts: dict[str, object] = {"base": request.before_sha}
+    if request.diagnosis_chain and request.diagnosis_chain.reviews.seen:
+        facts["implementation_reviews"] = request.diagnosis_chain.reviews.context()
     try:
         facts["head"] = get_head_sha(request.worktree_path, request.process_runner) or None
         paths = list_changed_paths(request.worktree_path, request.process_runner)
