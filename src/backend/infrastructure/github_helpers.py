@@ -100,6 +100,7 @@ _GH_API_OPERATION_PATTERNS = (
     (re.compile(r"^issues/comments/\d+$"), "issues/comments/N"),
     (re.compile(r"^pulls$"), "pulls"),
     (re.compile(r"^pulls/\d+$"), "pulls/N"),
+    (re.compile(r"^pulls/\d+/files$"), "pulls/N/files"),
     (re.compile(r"^commits/[^/]+/(check-runs|status)$"), r"commits/COMMIT/\1"),
     (re.compile(r"^check-runs/\d+/annotations$"), "check-runs/N/annotations"),
     (re.compile(r"^collaborators/[^/]+/permission$"), "collaborators/USER/permission"),
@@ -122,20 +123,26 @@ def _gh_operation_label(command: Sequence[str]) -> str:
             else command[1]
         )
     method = "GET"
+    explicit_method = False
     endpoint = ""
     arguments = iter(command[2:])
     for argument in arguments:
         if argument in {"-X", "--method"}:
             method = next(arguments, "GET").upper()
+            explicit_method = True
         elif argument.startswith("--method="):
             method = argument.partition("=")[2].upper()
+            explicit_method = True
         elif argument.startswith("-X") and len(argument) > 2:
             method = argument[2:].upper()
+            explicit_method = True
         elif argument in _GH_API_VALUE_OPTIONS:
             next(arguments, None)
         elif not argument.startswith("-") and not endpoint:
             endpoint = argument
     endpoint = endpoint.split("?", 1)[0]
+    if endpoint == "graphql" and not explicit_method and "--input" in command:
+        method = "POST"
     repository_match = _REPO_PREFIX_PATTERN.match(endpoint)
     if repository_match:
         relative_endpoint = endpoint[repository_match.end() :]

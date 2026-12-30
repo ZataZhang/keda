@@ -38,6 +38,7 @@ class _ReadOnlyClient:
 
     def __init__(self, slug: str, *, authorized: bool = True) -> None:
         self.slug = slug
+        self.node_id = None
         self.authorized = authorized
         self.head = "a" * 40
         self.base = "b" * 40
@@ -47,27 +48,40 @@ class _ReadOnlyClient:
         self.reported_pr_issue_number = None
         self.upstream_merged = False
         self.remote_slug = slug
+        self.paths = ["fixture.txt"]
+        self.pr_state = "open"
+        self.merged = False
+        self.merge_sha = None
+        self.target_branch = "main"
         self.calls: list[str] = []
 
     def get_coordinated_merge_metadata(self, pr_number: int) -> dict:
         self.calls.append("metadata")
+        node_id = self.node_id or self.slug
         return {
             "repository": self.remote_slug,
-            "repository_node_id": self.slug,
-            "base_repository_node_id": self.slug,
-            "base_branch": "main",
+            "repository_node_id": node_id,
+            "base_repository_node_id": node_id,
+            "base_branch": self.target_branch,
             "base_sha": self.base,
             "head_sha": self.head,
             "permissions": {"push": self.authorized},
             "allow_squash_merge": True,
-            "state": "open",
-            "merged": False,
+            "state": self.pr_state,
+            "merged": self.merged,
+            "merge_sha": self.merge_sha,
             "mergeable": True,
             "mergeable_state": "clean",
             "draft": False,
             "auto_merge_present": True,
             "auto_merge": None,
+            "changed_files": len(self.paths),
         }
+
+    def get_coordinated_merge_changed_paths(self, pr_number: int, expected_count: int) -> list[str]:
+        assert expected_count == len(self.paths)
+        self.calls.append("files")
+        return list(self.paths)
 
     def get_declared_github_repository(self) -> str | None:
         """返回客户端的显式仓库配置。"""
@@ -153,9 +167,120 @@ def test_preview_reports_missing_permission_without_remote_writes(tmp_path: Path
     )
     assert not preview["execution_ready"]
     assert all(
-        set(client.calls) <= {"metadata", "issue", "pr", "comments"}
+        set(client.calls) <= {"metadata", "issue", "pr", "comments", "files"}
         for client in request.clients.values()
     )
+
+
+def test_preview_reports_forbidden_paths_and_preserves_final_gate(tmp_path: Path) -> None:
+    """托管清单命中禁改规则时明确阻塞，例外不会被误报。"""
+    request = _preview_request(tmp_path)
+    client = request.clients["beta"]
+    client.paths = [".env", ".env.example"]
+    blocked = preview_coordinated_merge(request)["members"][1]
+    assert blocked["forbidden_path_check"] == "blocked"
+    assert "PR diff includes forbidden paths (1): '.env'" in blocked["blockers"]
+    client.paths = [".env.example"]
+    clear = preview_coordinated_merge(request)["members"][1]
+    assert clear["forbidden_path_check"] == "clear"
+    assert not any("PR diff includes forbidden" in reason for reason in clear["blockers"])
+    assert "local verification and final forbidden-path scan remain required" in clear["blockers"]
+
+
+def test_preview_marks_path_check_unknown_if_head_changes_during_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """读取文件期间候选漂移时不得将旧文件清单报告为通过。"""
+    request = _preview_request(tmp_path)
+    client = request.clients["beta"]
+    read_metadata = client.get_coordinated_merge_metadata
+    calls = 0
+
+    def changing_metadata(pr_number: int) -> dict:
+        nonlocal calls
+        calls += 1
+        metadata = read_metadata(pr_number)
+        if calls == 2:
+            metadata["head_sha"] = "c" * 40
+        return metadata
+
+    monkeypatch.setattr(client, "get_coordinated_merge_metadata", changing_metadata)
+    member = preview_coordinated_merge(request)["members"][1]
+    assert member["forbidden_path_check"] == "unknown"
+    assert "PR forbidden paths could not be inspected (ValueError)" in member["blockers"]
+
+
+def test_preview_does_not_attribute_an_independent_remote_merge(tmp_path: Path) -> None:
+    """远端先行合入应显示目标及 merge SHA，不能冒认为当前草稿的结果。"""
+    request = _preview_request(tmp_path)
+    client = request.clients["beta"]
+    assert preview_coordinated_merge(request)["members"][1]["remote_observation"]["state"] == "open"
+    client.pr_state = "closed"
+    client.merged = True
+    client.merge_sha = "c" * 40
+    member = preview_coordinated_merge(request)["members"][1]
+    assert member["remote_observation"] == {
+        "state": "merged",
+        "target_branch": "main",
+        "merge_sha": "c" * 40,
+        "attribution": "unverified",
+    }
+    assert "PR is not confirmed open and unmerged" in member["blockers"]
+
+
+def test_preview_reports_remote_state_unknown_when_merge_occurs_during_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """首次读取和文件扫描后状态不同不能报告确定的合入事实。"""
+    request = _preview_request(tmp_path)
+    client = request.clients["beta"]
+    read_metadata = client.get_coordinated_merge_metadata
+    calls = 0
+
+    def changed_state(pr_number: int) -> dict:
+        nonlocal calls
+        calls += 1
+        metadata = read_metadata(pr_number)
+        if calls == 2:
+            metadata.update(state="closed", merged=True, merge_sha="c" * 40)
+        return metadata
+
+    monkeypatch.setattr(client, "get_coordinated_merge_metadata", changed_state)
+    member = preview_coordinated_merge(request)["members"][1]
+    assert member["remote_observation"]["state"] == "unknown"
+    assert "PR forbidden paths could not be inspected (ValueError)" in member["blockers"]
+
+
+def test_unavailable_scan_does_not_confirm_an_earlier_remote_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """后续读取失败时不把单次、可能已过期的观察作为已核实结果。"""
+    request = _preview_request(tmp_path)
+    client = request.clients["beta"]
+    client.pr_state = "closed"
+    client.merged = True
+    client.merge_sha = "c" * 40
+
+    def unavailable(*_args) -> list[str]:
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(client, "get_coordinated_merge_changed_paths", unavailable)
+    member = preview_coordinated_merge(request)["members"][1]
+    assert member["remote_observation"]["state"] == "unknown"
+    assert member["remote_observation"]["merge_sha"] is None
+
+
+def test_mismatched_pr_context_does_not_confirm_remote_merge(tmp_path: Path) -> None:
+    """PR 上下文和元数据版本不一致时不能确认合入观察。"""
+    request = _preview_request(tmp_path)
+    client = request.clients["beta"]
+    client.pr_state = "closed"
+    client.merged = True
+    client.merge_sha = "c" * 40
+    client.context_head = "d" * 40
+    member = preview_coordinated_merge(request)["members"][1]
+    assert member["remote_observation"]["state"] == "unknown"
+    assert "PR head/base is incomplete or changed during inspection" in member["blockers"]
 
 
 def test_preview_detects_snapshot_drift_and_changes_digest(tmp_path: Path) -> None:
@@ -185,6 +310,20 @@ def test_preview_rejects_aliases_for_the_same_remote(tmp_path: Path) -> None:
     assert (
         "multiple registry entries identify the same GitHub repository" in preview["group_blockers"]
     )
+
+
+def test_preview_rejects_distinct_slugs_with_the_same_repository_node(tmp_path: Path) -> None:
+    """不同登记名称不能靠不同 slug 掩盖相同的托管仓库节点。"""
+    request = _preview_request(tmp_path)
+    request.clients["beta"].node_id = request.clients["alpha"].slug
+    request.clients[
+        "gamma"
+    ].issue_body = "<!-- kc:depends-on https://github.com/example/beta/issues/1 -->"
+    preview = preview_coordinated_merge(request)
+    assert (
+        "multiple registry entries identify the same GitHub repository" in preview["group_blockers"]
+    )
+    assert not any("depends on member beta" in reason for reason in preview["group_blockers"])
 
 
 def test_preview_reports_unregistered_member_and_keeps_other_results(tmp_path: Path) -> None:
@@ -254,6 +393,26 @@ def test_preview_stops_before_issue_read_on_remote_identity_mismatch(tmp_path: P
         in preview["members"][1]["blockers"]
     )
     assert request.clients["beta"].calls == ["metadata"]
+
+
+def test_metadata_adapter_stops_before_pr_query_on_repository_mismatch(tmp_path: Path) -> None:
+    """真实 GitHub 客户端的仓库响应不符时，后续 PR 请求不能发出。"""
+    from backend.infrastructure.github_client import GitHubCliClient
+
+    command = ("gh", "api", "-X", "GET", "repos/example/alpha", "--hostname", "github.com")
+    response = CommandResult(
+        command,
+        0,
+        json.dumps({"full_name": "unapproved/other", "node_id": "repository-node"}),
+        "",
+    )
+    process_runner = FakeProcessRunner({command: response})
+    client = GitHubCliClient(tmp_path, CoordinatedMergeReadRunner(process_runner))
+    client.bind_coordinated_repository("example/alpha")
+
+    with pytest.raises(RuntimeError, match="unexpected repository identity"):
+        client.get_coordinated_merge_metadata(2)
+    assert process_runner.calls == [list(command)]
 
 
 def test_preview_rejects_different_issue_number_before_using_its_labels(tmp_path: Path) -> None:
@@ -326,6 +485,88 @@ def test_dependency_target_is_visible_and_changes_observation(tmp_path: Path) ->
     assert first["digest"] != second["digest"]
 
 
+def test_plan_reports_internal_hard_dependency_order_and_cycle(tmp_path: Path) -> None:
+    """计划内依赖必须拆组；环只标记真实成员，不把下游误认成环。"""
+    request = _preview_request(tmp_path)
+    request.clients[
+        "alpha"
+    ].issue_body = "<!-- kc:depends-on https://github.com/example/beta/issues/1 -->"
+    request.clients[
+        "beta"
+    ].issue_body = "<!-- kc:depends-on https://github.com/example/alpha/issues/1 -->"
+    request.clients[
+        "gamma"
+    ].issue_body = "<!-- kc:depends-on https://github.com/example/beta/issues/1 -->"
+
+    preview = preview_coordinated_merge(request)
+    assert (
+        "plan member alpha depends on member beta; split the hard dependency"
+        in preview["group_blockers"]
+    )
+    assert "plan order places alpha before its dependency beta" in preview["group_blockers"]
+    assert (
+        "plan member gamma depends on member beta; split the hard dependency"
+        in preview["group_blockers"]
+    )
+    assert "dependency cycle detected among plan members: alpha, beta" in preview["group_blockers"]
+
+    reversed_plan = replace(request.plan, members=tuple(reversed(request.plan.members)))
+    reversed_preview = preview_coordinated_merge(replace(request, plan=reversed_plan))
+    assert (
+        "dependency cycle detected among plan members: beta, alpha"
+        in reversed_preview["group_blockers"]
+    )
+    assert (
+        "plan order places beta before its dependency alpha" in reversed_preview["group_blockers"]
+    )
+
+
+def test_plan_self_dependency_and_dependency_change_affect_observation(tmp_path: Path) -> None:
+    """自环必须被拒绝；计划内目标变化必须改变只读观察摘要。"""
+    request = _preview_request(tmp_path)
+    request.clients["alpha"].issue_body = "<!-- kc:depends-on #1 -->"
+    self_cycle = preview_coordinated_merge(request)
+    assert "dependency cycle detected among plan members: alpha" in self_cycle["group_blockers"]
+    assert (
+        "plan member alpha depends on itself; correct the dependency"
+        in self_cycle["group_blockers"]
+    )
+    assert not any(
+        "alpha before its dependency alpha" in reason for reason in self_cycle["group_blockers"]
+    )
+
+    request.clients[
+        "alpha"
+    ].issue_body = "<!-- kc:depends-on https://github.com/example/beta/issues/1 -->"
+    first = preview_coordinated_merge(request)
+    request.clients[
+        "alpha"
+    ].issue_body = "<!-- kc:depends-on https://github.com/example/gamma/issues/1 -->"
+    second = preview_coordinated_merge(request)
+    assert first["digest"] != second["digest"]
+    assert (
+        "plan member alpha depends on member gamma; split the hard dependency"
+        in second["group_blockers"]
+    )
+
+
+def test_plan_does_not_match_unverified_or_restricted_dependency_identity(tmp_path: Path) -> None:
+    """身份未确认或不属于计划的依赖不可被推断或泄露为计划成员。"""
+    request = _preview_request(tmp_path)
+    request.clients["alpha"].issue_body = (
+        "<!-- kc:depends-on https://github.com/example/beta/issues/1 "
+        "https://github.com/private/secret/issues/17 -->"
+    )
+    request.clients["beta"].remote_slug = "different/repository"
+    preview = preview_coordinated_merge(request)
+    assert not any("depends on member beta" in blocker for blocker in preview["group_blockers"])
+    assert "private/secret" not in json.dumps(preview)
+    assert (
+        "cross-repository dependency and final source are not verified in this preview"
+        in preview["members"][0]["blockers"]
+    )
+
+
 def test_unrelated_pr_verifier_label_is_rejected(tmp_path: Path) -> None:
     """返回另一 PR 的 verifier 标签时，不把它当作当前 PR 的通过证据。"""
     request = _preview_request(tmp_path)
@@ -381,7 +622,21 @@ def test_cross_repository_dependency_does_not_run_final_delivery_gate(tmp_path: 
         "cross-repository dependency and final source are not verified in this preview"
         in preview["members"][1]["blockers"]
     )
-    assert set(request.clients["beta"].calls) <= {"metadata", "issue", "pr", "comments"}
+    assert set(request.clients["beta"].calls) <= {"metadata", "issue", "pr", "comments", "files"}
+
+
+def test_mixed_cross_repository_and_local_dependencies_both_block(tmp_path: Path) -> None:
+    """跨仓依赖不可核实时，同仓未关闭前置也必须继续显示。"""
+    request = _preview_request(tmp_path)
+    request.clients[
+        "beta"
+    ].issue_body = "<!-- kc:depends-on #8 https://github.com/example/alpha/issues/4 -->"
+    member = preview_coordinated_merge(request)["members"][1]
+    assert (
+        "cross-repository dependency and final source are not verified in this preview"
+        in member["blockers"]
+    )
+    assert "dependency Issue #8: OPEN" in member["blockers"]
 
 
 def test_preview_runner_pins_host_and_rejects_writes(tmp_path: Path) -> None:

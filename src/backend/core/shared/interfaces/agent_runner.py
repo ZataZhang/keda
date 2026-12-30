@@ -783,6 +783,22 @@ class IGitHubClient(ABC):
         """
         raise NotImplementedError
 
+    def get_coordinated_merge_changed_paths(self, pr_number: int, expected_count: int) -> list[str]:
+        """只读获取完整 PR 变更路径，计数不匹配或结果不完整时失败。
+
+        Args:
+            pr_number: 仓库内 PR 编号。
+            expected_count: 同次 PR 元数据返回的变更文件数量。
+
+        Returns:
+            当前路径及重命名前的路径，不包含文件内容。
+
+        Raises:
+            NotImplementedError: 托管平台不支持该读取。
+            RuntimeError: 文件清单缺失或无法证明完整。
+        """
+        raise NotImplementedError
+
     def get_declared_github_repository(self) -> str | None:
         """返回仓库本地配置中显式声明的 GitHub 身份，不从 Git remote 猜测。"""
         raise NotImplementedError

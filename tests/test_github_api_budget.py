@@ -150,6 +150,25 @@ def test_corrupt_ledger_never_blocks_calls(tmp_path: Path) -> None:
             "api POST issues/N/labels",
         ),
         (["gh", "api", "repos/acme/private-project"], "api GET repository"),
+        (["gh", "api", "graphql", "--input", "-"], "api POST graphql"),
+        (["gh", "api", "-X", "GET", "graphql", "--input", "-"], "api GET graphql"),
+        (["gh", "api", "repos/acme/private-project/pulls/987654/files"], "api GET pulls/N/files"),
+        (
+            [
+                "gh",
+                "api",
+                "-X",
+                "GET",
+                "--paginate",
+                "--slurp",
+                "repos/acme/private-project/pulls/987654/files",
+                "-F",
+                "per_page=100",
+                "--hostname",
+                "github.com",
+            ],
+            "api GET pulls/N/files",
+        ),
         (
             ["gh", "api", "repos/acme/private-project/collaborators/alice/permission"],
             "api GET collaborators/USER/permission",
@@ -237,12 +256,18 @@ def test_client_usage_file_does_not_expose_private_request_values(tmp_path: Path
     client = GitHubCliClient(tmp_path, runner, api_budget=budget)  # type: ignore[arg-type]
     for endpoint in (
         "repos/acme/private-project",
+        "repos/acme/private-project/pulls/987654/files",
         "repos/acme/private-project/collaborators/alice/permission",
         "repos/acme/private-project/commits/abc123def/check-runs",
         "repos/acme/private-project/compare/private-branch...abc123def",
         "repos/acme/private-project/unknown/synthetic-private-value",
     ):
         client._run_with_retry(["gh", "api", "-X", "GET", endpoint], cwd=tmp_path)
+    client._run_with_retry(
+        ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"],
+        cwd=tmp_path,
+        input_text='{"variables":{"id":"SYNTHETIC_SCOPE_943"}}',
+    )
     persisted = subprocess.check_output(
         [
             sys.executable,
@@ -261,10 +286,14 @@ def test_client_usage_file_does_not_expose_private_request_values(tmp_path: Path
             "private-branch",
             "abc123def",
             "synthetic-private-value",
+            "987654",
+            "SYNTHETIC_SCOPE_943",
         )
     )
     usage = next(iter(json.loads(persisted)["usage"].values()))
     assert usage["rest:api GET repository"] == 1
+    assert usage["rest:api GET pulls/N/files"] == 1
+    assert usage["graphql:api POST graphql"] == 1
     assert usage["rest:api GET collaborators/USER/permission"] == 1
     assert usage["rest:api GET commits/COMMIT/check-runs"] == 1
     assert usage["rest:api GET compare/REFS"] == 1

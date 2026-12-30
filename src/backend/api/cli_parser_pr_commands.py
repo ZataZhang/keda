@@ -46,5 +46,20 @@ def add_pr_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     plan_parser.set_defaults(command="pr coordinate plan")
     plan_parser.add_argument("--file", dest="plan_file", required=True)
+    plan_parser.add_argument(
+        "--save", action="store_true", help="Save a non-executable local draft."
+    )
     plan_parser.add_argument("--output", choices=("table", "json"), default="table")
     plan_parser.add_argument("--json", dest="as_json", action="store_true")
+    for action in ("status", "cancel"):
+        draft_parser = coordinate_subparsers.add_parser(
+            action, help=f"{action.title()} a local draft."
+        )
+        draft_parser.set_defaults(command=f"pr coordinate {action}")
+        draft_parser.add_argument("--id", dest="draft_id", required=True)
+        if action == "status":
+            draft_parser.add_argument(
+                "--refresh", action="store_true", help="Compare a fresh read-only preview."
+            )
+        draft_parser.add_argument("--output", choices=("table", "json"), default="table")
+        draft_parser.add_argument("--json", dest="as_json", action="store_true")

@@ -981,9 +981,17 @@ class GitHubCliClient(GitHubDeliveryReader):
 
     def get_coordinated_merge_metadata(self, pr_number: int) -> dict:
         """只读获取协调预览所需的远端身份与资格信息。"""
-        from backend.infrastructure.github_pr_ops import get_coordinated_merge_metadata
+        from backend.infrastructure.github_coordinated_merge import get_coordinated_merge_metadata
 
         return get_coordinated_merge_metadata(self, pr_number)
+
+    def get_coordinated_merge_changed_paths(self, pr_number: int, expected_count: int) -> list[str]:
+        """只读获取可核对完整性的协调计划 PR 路径。"""
+        from backend.infrastructure.github_coordinated_merge import (
+            get_coordinated_merge_changed_paths,
+        )
+
+        return get_coordinated_merge_changed_paths(self, pr_number, expected_count)
 
     def get_pull_request_context_by_number(
         self, pr_number: int, *, require_success: bool = False

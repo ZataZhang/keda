@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
+import json
 import subprocess
 from collections.abc import Sequence
 from dataclasses import replace
+from hashlib import sha256
 from typing import Any
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
@@ -15,7 +17,55 @@ from backend.infrastructure.github_helpers import (
     _GITHUB_AUTH_REJECTION_PATTERN,
     _RETRYABLE_GH_ERROR_PATTERNS,
 )
+from backend.infrastructure.github_delivery import _QUERY as _DELIVERY_QUERY
 from backend.infrastructure.github_quota import _core_headers
+
+# 只允许审过的查询版本；上游查询变化后需重新核对预览的只读边界。
+_DELIVERY_QUERY_DIGEST = "8d03699c0918343b16ff3903805b8252df79133c90a347eddddffe401b2655be"
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """拒绝重复键，避免客户端与托管端对查询内容产生不同解析。"""
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate keys in delivery query.")
+        result[key] = value
+    return result
+
+
+def _fixed_delivery_query(argv: list[str], payload: object) -> bool:
+    """仅接受内置交付快照查询，不开放任意 GraphQL 或外部探针。"""
+    if argv != ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"]:
+        return False
+    if not isinstance(payload, str) or len(payload) > 32768:
+        return False
+    try:
+        envelope = json.loads(payload, object_pairs_hook=_unique_json_object)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(envelope, dict) or set(envelope) != {"query", "variables"}:
+        return False
+    variables = envelope["variables"]
+    if (
+        sha256(_DELIVERY_QUERY.encode("utf-8")).hexdigest() != _DELIVERY_QUERY_DIGEST
+        or envelope["query"] != _DELIVERY_QUERY
+        or not isinstance(variables, dict)
+    ):
+        return False
+    if set(variables) != {"id", "number", "tag", "ref", "published", "tagged"}:
+        return False
+    node_id = variables["id"]
+    return bool(
+        isinstance(node_id, str)
+        and re.fullmatch(r"[A-Za-z0-9_+/=-]{1,256}", node_id)
+        and type(variables["number"]) is int
+        and 0 < variables["number"] <= 2_147_483_647
+        and variables["tag"] == ""
+        and variables["ref"] == "refs/tags/"
+        and variables["published"] is False
+        and variables["tagged"] is False
+    )
 
 
 def _safe_error(diagnostic: str) -> str:
@@ -89,6 +139,8 @@ class CoordinatedMergeReadRunner:
         if not hostnames:
             argv.extend(["--hostname", "github.com"])
 
+        delivery_query = _fixed_delivery_query(argv, kwargs.get("input_text"))
+
         explicit_methods = []
         for index, token in enumerate(argv):
             if token in ("-X", "--method"):
@@ -98,30 +150,37 @@ class CoordinatedMergeReadRunner:
             elif token.startswith("-X") and len(token) > 2:
                 explicit_methods.append(token[2:].upper())
         if (
-            any(token.lstrip("/").partition("?")[0].casefold() == "graphql" for token in argv[2:])
-            or kwargs.get("input_text") is not None
-            or any(method != "GET" for method in explicit_methods)
-            or any(token == "--input" or token.startswith("--input=") for token in argv)
-            # 自定义头可覆盖 Host 或请求方法，verbose 也会打印请求内容。
-            or any(
-                token in {"-H", "--header", "--verbose"} or token.startswith(("-H", "--header="))
-                for token in argv[2:]
-            )
-            # gh 的 typed field 可从文件或 stdin 读取内容并附到查询参数。
-            or any(
-                "=@" in token
-                and (index > 0 and argv[index - 1] in {"-F", "--field"})
-                or token.startswith(("-F", "--field="))
-                and "=@" in token
-                for index, token in enumerate(argv)
-            )
-            or (
-                not explicit_methods
-                and any(
-                    token in ("-f", "-F", "--field", "--raw-field")
-                    or token.startswith(("--field=", "--raw-field="))
-                    or (token.startswith(("-f", "-F")) and len(token) > 2)
-                    for token in argv
+            not delivery_query
+            and (
+                any(
+                    token.lstrip("/").partition("?")[0].casefold() == "graphql"
+                    for token in argv[2:]
+                )
+                or kwargs.get("input_text") is not None
+                or any(method != "GET" for method in explicit_methods)
+                or any(token == "--input" or token.startswith("--input=") for token in argv)
+                # 自定义头可覆盖 Host 或请求方法，verbose 也会打印请求内容。
+                or any(
+                    token in {"-H", "--header", "--verbose"}
+                    or token.startswith(("-H", "--header="))
+                    for token in argv[2:]
+                )
+                # gh 的 typed field 可从文件或 stdin 读取内容并附到查询参数。
+                or any(
+                    "=@" in token
+                    and (index > 0 and argv[index - 1] in {"-F", "--field"})
+                    or token.startswith(("-F", "--field="))
+                    and "=@" in token
+                    for index, token in enumerate(argv)
+                )
+                or (
+                    not explicit_methods
+                    and any(
+                        token in ("-f", "-F", "--field", "--raw-field")
+                        or token.startswith(("--field=", "--raw-field="))
+                        or (token.startswith(("-f", "-F")) and len(token) > 2)
+                        for token in argv
+                    )
                 )
             )
         ):

@@ -19,19 +19,59 @@ from backend.api.cli_typer_app import (
     pr_app,
 )
 
-coordinate_app = typer.Typer(help="Inspect a cross-repository merge plan.", no_args_is_help=True)
+coordinate_app = typer.Typer(
+    help="Inspect and save cross-repository merge drafts.", no_args_is_help=True
+)
 pr_app.add_typer(coordinate_app, name="coordinate")
 
 
 @coordinate_app.command("plan")
 def coordinated_merge_plan_command(
     plan_file: Annotated[str, typer.Option("--file", help="Local ordered JSON plan.")],
+    save: Annotated[
+        bool, typer.Option("--save", help="Save a local, non-executable draft.")
+    ] = False,
     output: OutputOption = OutputFormat.table,
     as_json: JsonOutputOption = False,
 ) -> int:
     """只读检查有序跨仓计划；不执行合并。"""
     return _run_typer_command(
-        "pr coordinate plan", plan_file=plan_file, output=_enum_value(output), as_json=as_json
+        "pr coordinate plan",
+        plan_file=plan_file,
+        save=save,
+        output=_enum_value(output),
+        as_json=as_json,
+    )
+
+
+@coordinate_app.command("status")
+def coordinated_merge_status_command(
+    draft_id: Annotated[str, typer.Option("--id", help="Local draft identifier.")],
+    refresh: Annotated[
+        bool, typer.Option("--refresh", help="Compare a fresh read-only preview.")
+    ] = False,
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """查看保存的草稿，可选只读复查远端。"""
+    return _run_typer_command(
+        "pr coordinate status",
+        draft_id=draft_id,
+        refresh=refresh,
+        output=_enum_value(output),
+        as_json=as_json,
+    )
+
+
+@coordinate_app.command("cancel")
+def coordinated_merge_cancel_command(
+    draft_id: Annotated[str, typer.Option("--id", help="Local draft identifier.")],
+    output: OutputOption = OutputFormat.table,
+    as_json: JsonOutputOption = False,
+) -> int:
+    """取消本机未执行草稿，保留其历史。"""
+    return _run_typer_command(
+        "pr coordinate cancel", draft_id=draft_id, output=_enum_value(output), as_json=as_json
     )
 
 
