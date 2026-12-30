@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from backend.core.shared.models.commit_recovery import DiagnosisPolicy
 from backend.core.shared.models.workflow import WorkflowDefinition
 from backend.core.shared.security.visible_text import redact_sensitive_values
+from backend.core.use_cases.agent_runner_check_result import CheckFailureSnapshot
 from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
 from backend.core.use_cases.prd_findings import ReviewHistory
 
@@ -28,11 +29,23 @@ class DiagnosisChain:
     stalled: int = 0
     previous: tuple[str, str] | None = None
     changed: bool | None = None
+    verification: CheckFailureSnapshot | None = None
+    verification_streak: int = 0
+
+    def observe_verification(self, snapshot: CheckFailureSnapshot | None) -> None:
+        """交付图重新进入时沿用连续失败记录，成功、未知和不同输入切断连续性。"""
+        if snapshot and snapshot == self.verification:
+            self.verification_streak += 1
+        else:
+            self.verification_streak = int(snapshot is not None)
+        self.verification = snapshot
 
     def observe(self, request: AgentExecutionRequest, phase: str) -> None:
         """仅比较本地提交、工作树内容和失败阶段，日志改写不能伪造进度。"""
         from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
 
+        if phase != "verification":
+            self.observe_verification(None)
         try:
             tree = worktree_change_fingerprint(request.worktree_path, request.process_runner)
             current = (tree, phase) if tree else None
@@ -49,6 +62,7 @@ class DiagnosisChain:
             "round": self.used,
             "worktree_or_stage_changed": self.changed,
             "stalled": self.stalled,
+            "verification_streak": self.verification_streak,
             "pr": None,
         }
         if self.policy:

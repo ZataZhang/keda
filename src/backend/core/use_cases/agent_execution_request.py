@@ -68,6 +68,7 @@ class AgentExecutionRequest:
     commit_definition: WorkflowDefinition | None = None
     prior_candidate_attempts: int = 0
     diagnosis_chain: DiagnosisChain | None = None
+    check_repair: bool = False
 
     def bind_commit_definition(self) -> AgentExecutionRequest:
         """在首次执行前读取一次提交图，诊断追加和节点绑定共享同一份定义。"""
