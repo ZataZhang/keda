@@ -463,3 +463,80 @@ def test_committed_visual_scope_without_trusted_receipts(
     )
     with outcome:
         assert ensure_final_verifier_verdict(request) is None
+
+
+@pytest.mark.parametrize(
+    ("change", "verdict", "reads"),
+    [
+        ("fixed", "PASS", 2),
+        ("still_blocked", "BLOCKER", 2),
+        ("stale", "INCONCLUSIVE", 1),
+        ("baseline", "INCONCLUSIVE", 1),
+        ("missing", "INCONCLUSIVE", 1),
+        ("old_approval", "SECURITY", 1),
+        ("no_budget", "BLOCKER", 1),
+        ("error", "REVIEW_INCIDENT", 1),
+    ],
+)
+def test_controlled_visual_repair(change: str, verdict: str, reads: int) -> None:
+    """初验发现只能派发一次，复验不得缩小范围或复用旧版本与授权。"""
+    from hashlib import sha256
+
+    from backend.core.use_cases.visual_review import (
+        VisualInput,
+        VisualReviewAttempt,
+        VisualRound,
+        review_with_visual_repair,
+    )
+
+    calls: list[int] = []
+    repairs: list[VisualRound] = []
+
+    def attempt(revision: str, phase: int) -> VisualReviewAttempt:
+        """模拟可信端分别采集与授权。"""
+        actual = revision.encode()
+        key = replace(
+            _KEY,
+            revision=revision,
+            actual_digest=sha256(actual).hexdigest(),
+            reference_digest=sha256(b"design").hexdigest(),
+        )
+        batch = VisualBatch(frozenset({key}), (VisualInput(key, actual, b"design"),))
+
+        def review(capture: VisualInput, current: int) -> VisualAssessment:
+            """按轮次提供带读取依据的独立结果。"""
+            calls.append(current)
+            return replace(
+                _BLOCKER if current == 1 or change == "still_blocked" else _PASS,
+                key=capture.key,
+                receipt=VisualReadReceipt(key.actual_digest, key.reference_digest),
+                round_number=current,
+            )
+
+        return VisualReviewAttempt(
+            batch, ApprovedVisualReviewer("required", batch.expected, phase, review)
+        )
+
+    initial = attempt("old:base", 1)
+
+    def repair(first: VisualRound) -> VisualReviewAttempt:
+        """模拟已有受控修复通道。"""
+        repairs.append(first)
+        if change == "error":
+            raise RuntimeError("repair unavailable")
+        if change == "stale":
+            return initial
+        retry = attempt("new:other" if change == "baseline" else "new:base", 2)
+        if change == "old_approval":
+            return replace(retry, reviewer=initial.reviewer)
+        if change == "missing":
+            return replace(retry, batch=replace(retry.batch, captures=()))
+        return retry
+
+    history = review_with_visual_repair(
+        "required", initial, None if change == "no_budget" else repair
+    )
+    assert history[0].assessments[0].blockers == (_FINDING,)
+    assert history[-1].decision == VisualDecision(verdict, verdict != "PASS", False)
+    assert repairs == ([] if change == "no_budget" else [history[0]])
+    assert calls == [1, 2][:reads]

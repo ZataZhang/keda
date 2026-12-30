@@ -1,7 +1,7 @@
 """汇总独立视觉审查结果，限制返工次数。"""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Literal
 
@@ -322,3 +322,95 @@ def recheck_visual_review(
     if not batch.is_complete():
         return VisualDecision("INCONCLUSIVE", mode == "required", False)
     return VisualDecision(decision.verdict, decision.blocks_delivery, False)
+
+
+@dataclass(frozen=True)
+class VisualRound:
+    """保留每轮独立结论和分项依据，不在返工记录中复制图像。"""
+
+    decision: VisualDecision
+    assessments: tuple[VisualAssessment, ...]
+
+
+@dataclass(frozen=True)
+class VisualReviewAttempt:
+    """由可信采集端和授权端分别提供本轮输入与独立审查能力。"""
+
+    batch: VisualBatch
+    reviewer: ApprovedVisualReviewer | None
+
+    def evaluate(self, mode: VisualMode, round_number: int) -> VisualRound:
+        """在现有授权检查之后记录独立适配器返回的逐状态依据。
+
+        Args:
+            mode: 首轮固定的项目模式。
+            round_number: 初验或复验轮次。
+
+        Returns:
+            本轮判定及已取得的分项记录。
+        """
+        records: list[VisualAssessment] = []
+        reviewer = self.reviewer
+        if isinstance(reviewer, ApprovedVisualReviewer):
+            original_review = reviewer.review
+
+            def record(capture: VisualInput, current_round: int) -> VisualAssessment:
+                """保留原始审查结果，避免为了生成返工说明再次发图。"""
+                assessment = original_review(capture, current_round)
+                if isinstance(assessment, VisualAssessment):
+                    records.append(assessment)
+                return assessment
+
+            reviewer = replace(reviewer, review=record)
+        decision = run_visual_review(mode, self.batch, round_number, reviewer)
+        return VisualRound(decision, tuple(records))
+
+
+def review_with_visual_repair(
+    mode: VisualMode,
+    initial: VisualReviewAttempt,
+    repair_and_recapture: Callable[[VisualRound], VisualReviewAttempt] | None,
+) -> tuple[VisualRound, ...]:
+    """仅在首轮明确阻断且仍有返工预算时，交给受控修复端一次。
+
+    Args:
+        mode: 首轮固定的项目模式。
+        initial: 已固定范围的首轮输入。
+        repair_and_recapture: 修复并重新采集和授权的入口，预算不足时传空。
+
+    Returns:
+        按时间排列的记录。末轮为最终结论，调用方不可再次派发修复。
+    """
+    first = initial.evaluate(mode, 1)
+    if not first.decision.request_repair:
+        return (first,)
+    first = replace(first, decision=replace(first.decision, request_repair=False))
+    if repair_and_recapture is None:
+        return (first,)
+    try:
+        retry = repair_and_recapture(first)
+    except Exception:  # noqa: BLE001 - 修复端异常时保留初验依据，禁止再次派发
+        return first, VisualRound(VisualDecision("REVIEW_INCIDENT", True, False), ())
+
+    # 只允许候选提交变化，基线、环境和逐状态参考图均沿用初验。
+    original = {key.state: key for key in initial.batch.expected}
+    if not isinstance(retry, VisualReviewAttempt) or not retry.batch.is_complete():
+        return first, VisualRound(VisualDecision("INCONCLUSIVE", True, False), ())
+    updated = {key.state: key for key in retry.batch.expected}
+    if original.keys() != updated.keys():
+        return first, VisualRound(VisualDecision("INCONCLUSIVE", True, False), ())
+    for state, before in original.items():
+        after = updated[state]
+        candidate, separator, context = before.revision.partition(":")
+        new_candidate, _, new_context = after.revision.partition(":")
+        if (
+            not separator
+            or not context
+            or not candidate
+            or not new_candidate
+            or candidate == new_candidate
+            or context != new_context
+            or before.reference_digest != after.reference_digest
+        ):
+            return first, VisualRound(VisualDecision("INCONCLUSIVE", True, False), ())
+    return first, retry.evaluate(mode, 2)
