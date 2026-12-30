@@ -157,8 +157,11 @@ def update_issue_dependencies(
     was_ready = labels.ready in issue.labels
     was_waiting = labels.waiting in issue.labels
     publication_metadata = parse_prd_publication_metadata(issue.body)
+    # 旧单仓任务沿用 waiting 语义。跨仓任务的等待状态本身永远不能授予执行权。
+    cross_repo = bool(declaration.references or (previous and previous.references))
     preserved_queue_ready = was_ready or (
-        was_waiting and (publication_metadata is None or publication_metadata.queue_ready)
+        was_waiting
+        and (publication_metadata.queue_ready if publication_metadata else not cross_repo)
     )
     # 先退出 ready，再复读远端状态，避免在已被认领的任务上改正文。
     github_client.edit_issue_labels(issue_number, remove=[labels.ready, labels.waiting])

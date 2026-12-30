@@ -157,3 +157,54 @@ def test_final_publication_rechecks_after_claim():
     client.comment.update(body="/kc-revoke " + _SHA)
     with pytest.raises(RuntimeError, match="paused"):
         recheck_publication(issue, client, LabelConfig())
+
+
+def test_new_gate_added_during_run_blocks_publication():
+    client = _Source()
+    original = SimpleNamespace(number=41, body="No dependencies")
+    client.get_issue = lambda n: SimpleNamespace(body=f"<!-- kc:depends-on {_PUBLIC} -->")
+    with pytest.raises(RuntimeError, match="paused"):
+        recheck_publication(original, client, LabelConfig())
+
+
+@pytest.mark.parametrize("token", [_PUBLIC, "restricted:" + "b" * 32])
+def test_nested_reference_removed_without_touching_notes(token):
+    from backend.core.use_cases.agent_runner_dependencies import parse_delivery_dependencies
+    from backend.core.use_cases.delivery_dependency_edit import replace_delivery_fields
+    from backend.core.shared.models.agent_runner import DeliveryDependencyDeclaration
+
+    prd = f"## Delivery Dependencies\n- Depends on tasks/issues:\n  - {token} condition=accepted\n- Notes: keep me\n"
+    assert parse_delivery_dependencies(prd).references == cli_references(
+        (token + " condition=accepted",)
+    )
+    updated = replace_delivery_fields(prd, DeliveryDependencyDeclaration(), allow_removal=True)
+    assert not parse_delivery_dependencies(updated).references
+    assert token not in updated and "Notes: keep me" in updated
+
+
+def test_double_edit_never_grants_ready_to_unqueued_prompt(tmp_path):
+    from backend.core.use_cases.issue_dependency_update import (
+        IssueDependencyUpdate,
+        update_issue_dependencies,
+    )
+    from backend.core.shared.models.agent_runner import DependencyDeclaration
+    from backend.infrastructure.process_runner import SubprocessRunner
+    from tests.test_issue_dependency_update import _context
+    from tests.test_issue_prd_publication import _StatefulGitHubClient
+
+    source = _Source()
+    source.issue["closed"] = False
+    client = _StatefulGitHubClient()
+    client._issue_labels[199] = ()
+    client._issue_get_bodies[199] = "No PRD"
+    client.delivery_sources = source.delivery_sources
+    client.delivery_snapshot = source.delivery_snapshot
+    request = IssueDependencyUpdate(
+        _context(tmp_path), 199, DependencyDeclaration(references=cli_references((_PUBLIC,)))
+    )
+    for _ in range(2):
+        update_issue_dependencies(request, client, SubprocessRunner())
+        assert set(client.get_issue(199).labels) == {"agent/waiting"}
+    source.issue["closed"] = True
+    update_issue_dependencies(request, client, SubprocessRunner())
+    assert "agent/ready" not in client.get_issue(199).labels

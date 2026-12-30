@@ -145,12 +145,11 @@ def replace_delivery_fields(
         if match:
             key = match.group("key").strip().lower().replace(" ", "_")
             field = _DELIVERY_FIELD_ALIASES.get(key)
-        # 列表中的 https: 也会匹配普通字段，保留 Notes 等已知字段。
+        # URL 与别名是依赖续行，Notes 等字段结束当前列表。
         continuation = skipping_dependency and not field and re.match(r"^\s+-\s+", scanned_line)
         if field == "depends_on_issues" or continuation:
-            if not match or field == "depends_on_issues":
-                skipping_dependency = True
-                continue
+            skipping_dependency = True
+            continue
         if line.strip():
             skipping_dependency = False
         if field in ("gate_type", "sequence"):

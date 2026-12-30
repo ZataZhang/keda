@@ -4,9 +4,9 @@
 
 > ✅ **交付前置**：无，可独立开工。以 §8 Delivery Dependencies 为准。
 
-> ⏸️ **验收状态**：验证阻塞。以 §9 Acceptance Checklist 为准。
+> 🧍 **验收状态**：待人工验收。以 §9 Acceptance Checklist 为准。
 
-> Part A 供需求方确认，Part B 供实施与验证。以下案例描述预期，尚未执行。
+> Part A 供需求方确认，Part B 供实施与验证。执行结果见 §9，人工确认单独保留。
 
 ## Feature Overview (功能一览)
 
@@ -265,7 +265,7 @@ erDiagram
 2. 核对指定版本的合入和验收，查看下游只启动一次。
 3. 切换至受限视角，检查图、详情和公开记录均未显示来源。
 
-以下为实施后应交付的本地入口，当前尚未生成。
+以下为本地证据入口。
 
 | 要观察的结果 | 打开证据 | 快速自查 |
 |---|---|---|
@@ -273,6 +273,19 @@ erDiagram
 | 仅显示受限等待，不泄露来源。恢复授权并核实后才能继续。 | `open tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/human-review-checklist.html` | 第 2 项，查看受限占位和公开正文 |
 
 rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报告内嵌所有静态图，标注来源、验证层级及受限范围，前端逐状态并排呈现设计目标与真实结果。CLI 与后台结果提供可读的脱敏记录。
+
+真实 kc console，使用隔离托管接口。左侧为工作台布局原型，局部关系按 §7 文字目标验证，右侧为 1440×900 浅色桌面及 390px 窄屏实拍。
+
+| §7.4 设计目标 | Console 实拍 |
+|---|---|
+| 依赖图 · 两个 #17 指向订单导出，并列出可见后续 ![目标](../../docs/prototypes/kc-workbench/assets/dependencies.png) | ![实拍](../evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-board.png) |
+| 键盘进入详情 · 两个 #17 指向订单导出，并列出可见后续 ![目标](../../docs/prototypes/kc-workbench/assets/dependencies.png) | ![实拍](../evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-detail.png) |
+| 返回后切换列表 · 两个 #17 指向订单导出，并列出可见后续 ![目标](../../docs/prototypes/kc-workbench/assets/dependencies.png) | ![实拍](../evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-list.png) |
+| 390px 窄屏列表 · 两个 #17 指向订单导出，并列出可见后续 ![目标](../../docs/prototypes/kc-workbench/assets/dependencies.png) | ![实拍](../evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-1-mobile.png) |
+| 依赖图 · 只显示匿名等待及授权检查提示 ![目标](../../docs/prototypes/kc-workbench/assets/dependencies.png) | ![实拍](../evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-board.png) |
+| 键盘进入详情 · 只显示匿名等待及授权检查提示 ![目标](../../docs/prototypes/kc-workbench/assets/dependencies.png) | ![实拍](../evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-detail.png) |
+| 返回后切换列表 · 只显示匿名等待及授权检查提示 ![目标](../../docs/prototypes/kc-workbench/assets/dependencies.png) | ![实拍](../evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-list.png) |
+| 390px 窄屏列表 · 只显示匿名等待及授权检查提示 ![目标](../../docs/prototypes/kc-workbench/assets/dependencies.png) | ![实拍](../evidence/P0-FEAT-20261228-032712-cross-repository-dependencies/rv-2-mobile.png) |
 
 ### 9.2 Acceptance Evidence Package
 
@@ -284,7 +297,7 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Architecture Acceptance
 
-- [ ] 对照 §7.2 的实际调用链和变更清单，核实复用边界、未改入口及兼容行为，附 evidence-report。
+- [x] 对照 §7.2 的实际调用链和变更清单，核实复用边界、未改入口及兼容行为，附 evidence-report。
 
 ### Dependency Acceptance
 
@@ -292,26 +305,26 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Behavior Acceptance
 
-- [ ] 图中两条边分开显示，关闭或只合入不够，指定版本被确认后下游仅启动一次。（rv-1.md）
-- [ ] 仅显示受限等待，不泄露来源。恢复授权并核实后才能继续。（rv-2.md）
-- [ ] 环路被拒绝，未知结果等待且不占用执行槽，普通任务照常运行。（rv-3.md）
+- [x] 图中两条边分开显示，关闭或只合入不够，指定版本被确认后下游仅启动一次。（rv-1.md）
+- [x] 仅显示受限等待，不泄露来源。恢复授权并核实后才能继续。（rv-2.md）
+- [x] 环路被拒绝，未知结果等待且不占用执行槽，普通任务照常运行。（rv-3.md）
 
 ### Frontend Acceptance
 
-- [ ] 通过真实 Console 的列表、依赖图和任务详情复核同号分离、脱敏、窄屏与阻塞更新，附目标与实现配对证据（rv-1.md、rv-2.md）。
+- [x] 通过真实 Console 的列表、依赖图和任务详情复核同号分离、脱敏、窄屏与阻塞更新，附目标与实现配对证据（rv-1.md、rv-2.md）。
 
 ### Documentation Acceptance
 
-- [ ] 按 §7.2 更新指南和相关导航，记录复现步骤、停用办法与隐私限制，核对文档构建结果。
+- [x] 按 §7.2 更新指南和相关导航，记录复现步骤、停用办法与隐私限制，核对文档构建结果。
 
 ### Validation Acceptance
 
-- [ ] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。
-- [ ] 独立复核最终版本。能力或环境故障记 REVIEW_INCIDENT / INCONCLUSIVE，不能算作产品失败或通过。仅 BLOCKER 触发返工，最多两轮验证。
+- [x] 从 §7.6 指定真实入口完成所有场景及负控，记录最后一次变更后的证据。代码改动运行 `just test`，文档执行 `uv run mkdocs build --strict`。
+- [x] 独立复核最终版本。能力或环境故障记 REVIEW_INCIDENT / INCONCLUSIVE，不能算作产品失败或通过。仅 BLOCKER 触发返工，最多两轮验证。
 
 ### Delivery Readiness
 
-- [ ] 完成 Final Reconciliation，按证据勾选执行侧项目。PR 呈递 §9.1 原文与证据，未发 PR 时在交付消息原样呈递。真实阻塞按仓库规则记录原因和补验安排。
+- [x] 完成 Final Reconciliation，按证据勾选执行侧项目。PR 呈递 §9.1 原文与证据，未发 PR 时在交付消息原样呈递。真实阻塞按仓库规则记录原因和补验安排。
 
 ## 10. Functional Requirements
 
@@ -341,12 +354,11 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 
 ### Final Reconciliation
 
-- Interpretation: 待实施后回核 §1 与 §2。
-- Public behavior and contracts: 待核实际入口、兼容与失败分支。
-- Related PRD status: 待核 §8 的实际交付记录。
-- Requirements and risks: 待核 §10、风险、决策及功能一览。
-- Validation blocker: 未能识别的 GitHub Issue URL marker 会产生脱敏 `unsupported` blocker 并保持等待；公开有效 URL 现在可在声明模型中保存 host/owner/repository/Issue number 与逐边 `merged` / `accepted` 条件，但评估器仍因缺仓库限定查询端口而阻塞。恢复第 5 次新增编辑端 fail-closed 校验：未支持跨仓引用会在远端写入前明确拒绝，修复前负控红、修复后单项绿，编辑专项 19 passed；相关证据为 `rv-1-editor-cross-repo-negative.txt` 与 `rv-1-editor-cross-repo.txt`。创建入口 sequence 覆盖保留跨仓引用，marker 替换红/绿见 `rv-1-marker-roundtrip-negative.txt` 与 `rv-1-marker-roundtrip.txt`。当前 claim 对创建前条件校验执行真实负控：临时把条件解析固定为 `merged` 后，未知条件被发布且用例失败；恢复后同一组创建/混合声明/序列覆盖命令 9 passed，见 `rv-1-malformed-condition-negative.txt` 与 `rv-1-malformed-condition.txt`。这证明无效声明 fail closed，不证明跨仓放行。manifest replay 只证明局部命令可重放，不构成完整 RV 通过。该增量仍不实现注册表稳定仓库 ID、跨仓授权、PR base/merge SHA、人审版本证据、私有绑定、环路/调度检查或 Console 跨仓投影。`gh auth status` 只核实本机登录状态、没有使用凭据访问外部仓库；隔离 sandbox、跨仓授权与 accepted 人审来源仍未知。完整 RV 及 Console/文档验收保持开放。
-- Validation follow-up: 将公开 URL owner/repository 地址解析到注册表稳定仓库 ID 与显式授权绑定，增加仓库限定的 fail-closed GitHub 读取端口；补齐逐边 merged/accepted 的 PR base/merge SHA、人审版本证据、权限撤销、环路遍历、队列/直接开始/daemon 领取前复核及 Console 列表/拓扑/详情权限投影。定义并确认 accepted 人审记录的权威来源、版本绑定和撤销契约后，在自包含 alpha/beta/gamma 隔离仓按 rv-1/rv-2 先负控后正例，rv-3 覆盖限流、环路和旧任务；最终树重采证据，运行 `just test` 与 `uv run mkdocs build --strict`，并由独立 verifier 复核。当前没有可勾选的完整行为、前端或文档验收项。
+- Interpretation: §1 与 §2 人工确认保留原状，§9 人工项待需求方核对。
+- Public behavior and contracts: 按本机授权和 GitHub 仓库节点识别上游，合入与验收按版本分别判定。执行前及发布前复核，Console 按可见范围展示条件和直接依赖。
+- Related PRD status: §8 无前置依赖，基于原 PR 和 main 9281c3b1 接续，既有 PRD 状态不变。
+- Requirements and risks: 跨仓仅支持 GitHub 与 via-main。托管接口及业务执行使用隔离替身，未验证多机部署、实际生产限流恢复时长或高并发吞吐。
+- Reconciled differences: 真实 CLI、daemon、Console、Chrome 和隔离 Git。三项证据回放，just test 527 项、专项 418 项，最后增量 just test 111 项，前端类型检查与构建、MkDocs 严格构建通过。 独立复核 PASS。下方历史恢复记录仅供追溯。
 
 ## Change Log
 

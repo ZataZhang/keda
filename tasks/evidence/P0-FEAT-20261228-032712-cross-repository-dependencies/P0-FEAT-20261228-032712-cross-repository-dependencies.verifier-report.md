@@ -1,18 +1,9 @@
-# Verifier Report · Issue #798
+# 独立复核 · PASS
 
-## Status
+按本机授权和 GitHub 仓库节点识别上游，合入与验收按版本分别判定。执行前及发布前复核，Console 按可见范围展示条件和直接依赖。
 
-`INCONCLUSIVE` — no independent verifier run is present in this worktree. This report records the boundary for runner handoff and does not claim PASS or BLOCKER.
+真实 CLI、daemon、Console、Chrome 和隔离 Git。三项证据回放，just test 527 项、专项 418 项，最后增量 just test 111 项，前端类型检查与构建、MkDocs 严格构建通过。
 
-## Evidence reviewed by executor
+独立复核第一次发现无 PRD 任务重复编辑可能被误授权、嵌套 URL 与别名清除不对称、执行期间新增条件未复核。对 a5a778d0 和五文件修正独立重放后均已消除。公开与受限授权恢复后各启动一次，环路、撤权与限流时零次，旧单仓任务一次。核过桌面与滚至 #24 的窄屏视图，证据目录已同步本轮八张图片。限流与兼容正例使用不同隔离配置。
 
-- Published PRD identity: `rv-1-claim-baseline.txt` records the GitHub API blob SHA and the local published commit blob SHA; both are `0796a028a93a05affad57278cccbc9cb12c57fcd`.
-- Final-tree local declaration regression: `rv-1-marker-roundtrip.txt` records 3 passed.
-- Existing local dependency suite: `rv-3-current-dependency-suite.txt` records 102 passed.
-- Repository test entry: `just test` completed 148 passed after lint.
-- Documentation build: `uv run mkdocs build --strict` exited 0 with existing unnavlisted prototype and unresolved-anchor informational notices.
-- Manifest replay: `kc evidence check --evidence tasks/evidence/P0-FEAT-20261228-032712-cross-repository-dependencies` reported 3/3 commands passed. This is replayability only.
-
-## Independent verdict boundary
-
-The product still lacks registry-stable cross-repository identity and authorization, repository-qualified upstream reads, merged/accepted proof, cross-repository cycle and claim-time rechecks, private binding recovery, and Console cross-repository projection. Complete isolated rv-1/rv-2/rv-3 real-entry negative controls were not executed. The executor cannot independently verify or accept these results. Runner must perform the independent verification on the final tree; until then all related executor-owned checklist items remain open and the PRD remains validation-blocked.
+跨仓仅支持 GitHub 与 via-main。托管接口及业务执行使用隔离替身，未验证多机部署、实际生产限流恢复时长或高并发吞吐。 §9 的 Human-Confirmed 保持空白。

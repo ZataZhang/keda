@@ -211,16 +211,18 @@ def recheck_publication(issue, client, labels) -> None:
     from backend.core.use_cases.agent_runner_dependencies import evaluate_dependencies
 
     declaration = parse_dependency_marker(issue.body)
-    if not declaration or not (declaration.references or declaration.has_unsupported_references):
-        return
     current = client.get_issue(issue.number)
+    fresh = parse_dependency_marker(current.body)
+    if not any(d and (d.references or d.has_unsupported_references) for d in (declaration, fresh)):
+        return
+    if declaration is None or fresh != declaration:
+        raise RuntimeError("Upstream delivery changed. Publication paused.")
     try:
         protect_publication(client, (current.title, current.body))
     except ValueError:
         raise RuntimeError("Restricted dependency found. Publication paused.") from None
     if (
         current.state.upper() != "OPEN"
-        or parse_dependency_marker(current.body) != declaration
         or not evaluate_dependencies(declaration, client, labels).satisfied
     ):
         raise RuntimeError("Upstream delivery changed or cannot be verified. Publication paused.")

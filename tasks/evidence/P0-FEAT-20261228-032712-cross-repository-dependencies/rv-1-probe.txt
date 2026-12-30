@@ -14,7 +14,7 @@
     "<!-- kc:depends-on delivery-v1 #0 -->"
   ],
   "initial": {
-    "scanned_at": "2026-12-30T05:40:10+00:00",
+    "scanned_at": "2026-12-30T05:45:37+00:00",
     "state": "waiting",
     "edges": [
       {
@@ -32,7 +32,7 @@
     ]
   },
   "merged": {
-    "scanned_at": "2026-12-30T05:40:18+00:00",
+    "scanned_at": "2026-12-30T05:45:47+00:00",
     "state": "waiting",
     "edges": [
       {
@@ -50,7 +50,7 @@
     ]
   },
   "accepted": {
-    "scanned_at": "2026-12-30T05:40:42+00:00",
+    "scanned_at": "2026-12-30T05:46:13+00:00",
     "state": "running",
     "edges": [
       {

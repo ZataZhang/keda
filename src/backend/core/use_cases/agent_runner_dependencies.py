@@ -51,7 +51,9 @@ _DELIVERY_DEPENDENCIES_HEADING_RE = re.compile(
 )
 _MARKDOWN_HEADING_RE = re.compile(r"^(?P<heading>#{1,6})[ \t]+")
 
-_DELIVERY_FIELD_RE = re.compile(r"^-\s+(?P<key>[A-Za-z/\s]+?)\s*:\s*(?P<value>.*?)\s*$")
+_DELIVERY_FIELD_RE = re.compile(
+    r"^-\s+(?!(?i:https?|restricted):)(?P<key>[A-Za-z/\s]+?)\s*:\s*(?P<value>.*?)\s*$"
+)
 _DELIVERY_LIST_ITEM_RE = re.compile(r"^\s+-\s+(?P<value>.*?)\s*$")
 _DELIVERY_CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _DELIVERY_ISSUE_PREFIX_RE = re.compile(r"#?\d+(?=$|[\s,;，；()（）])")
@@ -115,7 +117,7 @@ def parse_delivery_dependencies(
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if stripped.startswith("- https://") or stripped.startswith("- http://"):
+        if stripped.startswith(("- https://", "- http://", "- restricted:")):
             if current_key == "depends_on_issues":
                 field_values[current_key].append(stripped[2:].strip())
             continue
