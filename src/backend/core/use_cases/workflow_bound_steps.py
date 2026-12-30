@@ -42,6 +42,9 @@ from backend.core.use_cases.workflow_execution import (
     WorkflowOutcomeUnknownError,
 )
 from backend.core.use_cases.workflow_recovery_policy import (
+    CHILD_BINDINGS,
+    active_session_observer,
+    interruption_policy,
     local_recovery_policy,
     recovery_contract,
     recovery_policy_for_step,
@@ -55,6 +58,7 @@ class _DeliveryScope:
     run_id: str
     issue_number: int | None
     is_delivery: bool
+    continuation: DeliveryContinuation | None = None
     execution_id: str | None = None
     checkpoint_verifier: Callable[[], None] | None = None
     supervision_run_id: str | None = None
@@ -423,6 +427,12 @@ class BoundDeliverySteps:
                 scope.checkpoint_verifier = (
                     context.checkpoint_verifier if context.node.id == "verifier" else None
                 )
+            policy = interruption_policy(context.run.frozen_definition, context.node.id)
+            session_token = active_session_observer.set(
+                context.session_observer
+                if policy.strategy in {"resume", "resume_or_retry"}
+                else None
+            )
             run_token = _active_graph_run_id.set(context.run.run_id)
             try:
                 with capture_delivery_outputs(outputs):
@@ -444,6 +454,7 @@ class BoundDeliverySteps:
                 raise
             finally:
                 _active_graph_run_id.reset(run_token)
+                active_session_observer.reset(session_token)
             if isinstance(outcome, AgentCommitResult):
                 self.result = outcome
                 outcome = "closed" if outcome.issue_closed_without_changes else "verified"
@@ -482,7 +493,9 @@ def _delivery_capabilities(graph: WorkflowDefinition) -> dict[str, WorkflowCapab
             name=node.name,
             kind=node.kind,
             description=node.name,
-            recovery="reconcile_owned_worktree",
+            recovery=interruption_policy(graph, node.id).strategy
+            if any(bound == graph.id for bound, _ in CHILD_BINDINGS.values())
+            else "reconcile_owned_worktree",
             local_recovery=local_recovery_policy(node),
             parameters=agent_policy_parameters(node.kind, node.capability),
             outputs={
@@ -721,26 +734,28 @@ def execute_bound_graph(
 
         def reconnect() -> None:
             service.reopen_delivery(run)
-    elif isinstance(request, AgentExecutionRequest) and request.resume_step:
+    elif parent and parent.continuation:
         store = create_workflow_run_store()
-        step = request.resume_step
+        step = parent.continuation.step
+        parent.continuation = None
         run = store.get_run(step.run_id)
         if (
             not run
-            or not parent
-            or graph.id != "commit-stages"
+            or graph.id != run.workflow_id
             or not matches_delivery_definition(run.frozen_definition, graph)
             or run.trigger_inputs.get("parent_run_id") != parent.run_id
             or run.trigger_inputs.get("parent_execution_id") != parent.execution_id
         ):
-            raise WorkflowOutcomeUnknownError("提交子图与原节点不匹配。")
+            raise WorkflowOutcomeUnknownError("交付子图与原节点不匹配。")
 
         def reconnect() -> None:
             pending = [
                 node for node in store.list_executions(step.run_id) if node.state == "pending"
             ]
             if len(pending) != 1 or pending[0].execution_id != step.execution_id:
-                raise WorkflowOutcomeUnknownError("原提交节点已变化，停止接续。")
+                raise WorkflowOutcomeUnknownError("原子图节点已变化，停止接续。")
+    elif isinstance(request, AgentExecutionRequest) and request.resume_step:
+        raise WorkflowOutcomeUnknownError("缺少原交付入口，不能独立重放子图。")
     else:
         run = service.start_run(
             repository_id=request.repo_id or request.worktree_path.name,
@@ -751,6 +766,8 @@ def execute_bound_graph(
             current_commit=request.before_sha,
         )
     scope = parent or _DeliveryScope(run.run_id, issue_number, graph.id == "delivery")
+    if not parent and isinstance(request, DeliveryTarget):
+        scope.continuation = request.continuation
     token = _active_delivery.set(scope)
     try:
         finished = service.process_run(

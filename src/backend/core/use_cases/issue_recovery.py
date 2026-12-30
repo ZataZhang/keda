@@ -200,6 +200,7 @@ def build_recovery_plan(
     from backend.core.use_cases.delivery_continuation import (
         delivery_commit_child,
         interrupted_delivery,
+        pending_child,
     )
 
     continuation = (
@@ -296,6 +297,25 @@ def build_recovery_plan(
                 if action in {"repair_environment", "resume_check", "resume_verifier"}:
                     owner = "human"
                     reason += "；只提供建议，本计划不授权派发"
+    if (
+        run.workflow_id == "delivery"
+        and getattr(run, "selection_source", None) == "builtin_default"
+        and run.state == "needs_reconciliation"
+        and len(unresolved) == 1
+        and not diagnostic_child
+        and not linked_evidence_resume
+    ):
+        diagnostic_child = pending_child(store, run, unresolved[0])
+        if diagnostic_child:
+            diagnostic_steps = list(store.list_executions(diagnostic_child.run_id))
+            if diagnostic_steps and action == "reconcile":
+                last = diagnostic_steps[-1]
+                reason = f"{diagnostic_child.workflow_id}.{last.node_id} 中断，"
+                reason += (
+                    "后台重新认领前仍须核对原会话、工作树及远端草稿"
+                    if continuation and continuation.resumes_publication
+                    else "缺少可确认的接续依据，请核对原节点和外部操作"
+                )
     child = continuation.child if linked_evidence_resume and continuation else None
     child_observed_head = None
     child_observed_digest = None
@@ -498,9 +518,7 @@ def build_recovery_plan(
         "revision": run.revision,
         "definition_digest": run.definition_digest,
         "current_commit": (child_observed_head or observed_head or run.current_commit) or "unknown",
-        "recorded_commit": (
-            continuation.expected_head if child and continuation else run.current_commit
-        )
+        "recorded_commit": (continuation.expected_head if continuation else run.current_commit)
         or "unknown",
         "observed_commit": observed_head or "unknown",
         "observed_workspace_digest": observed_digest or "unknown",
@@ -532,9 +550,7 @@ def build_recovery_plan(
         "history": history,
         "run_id": run.run_id,
         "current_commit": (child_observed_head or observed_head or run.current_commit) or "unknown",
-        "recorded_commit": (
-            continuation.expected_head if child and continuation else run.current_commit
-        )
+        "recorded_commit": (continuation.expected_head if continuation else run.current_commit)
         or "unknown",
         "observed_commit": child_observed_head or observed_head or "unknown",
         "revision": run.revision,

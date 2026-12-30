@@ -497,7 +497,8 @@ def test_post_pr_supervisor_call_sites_pass_publish_stage() -> None:
     assert "recovered=True" in recovered
     shared = inspect.getsource(publication._finish_implementation_publication)
     assert "_should_run_post_pr_supervisor(config, publish_stage" in shared
-    assert "verified_sha=None if recovered else after_sha" in shared
+    assert "recovered=recovered or resumed" in shared
+    assert "verified_sha=None if recovered or resumed else after_sha" in shared
 
 
 # ---------------------------------------------------------------------------

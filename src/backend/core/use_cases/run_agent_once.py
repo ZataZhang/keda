@@ -759,7 +759,14 @@ def run_agent_with_prompt(
         if output_sink is not None:
             run_kwargs["output_sink"] = output_sink
         if session_observer is not None:
-            run_kwargs["session_observer"] = session_observer
+
+            def observe_session(session_id: str) -> None:
+                # 在进程退出之前留存同一会话，硬中断时也能和工作流尝试双向核对。
+                if invocation_phase == PHASE_REVIEW:
+                    _persist_session_id(session_id, continuation_session_id=resume_id)
+                session_observer(session_id)
+
+            run_kwargs["session_observer"] = observe_session
         if attempt_invocation.prompt_delivery == PROMPT_DELIVERY_STDIN:
             run_kwargs["input_text"] = attempt_prompt
         # 监督上下文每次进入都新建：attempt_key 唯一到"这一次真实进程调用"，

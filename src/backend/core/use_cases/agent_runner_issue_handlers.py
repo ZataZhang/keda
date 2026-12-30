@@ -334,9 +334,7 @@ def run_blocked_graph(
 
     selection_issue = issue
     selected_agent = choose_agent(issue, config, agent)
-    # implementation 阶段绑定的模型选择：换人（CLI --agent 显式指定 / 回退链
-    # 换候选）在 drop 里丢弃并记日志，模型 flag 绝不跨 CLI 注入；回退链条轮到
-    # 携带 preset 的候选时改按该候选预设解析（单一入口见 core helper）。
+    # 只按实际执行者和候选预设解析模型，避免跨 CLI 沿用参数。
     implementation_model_selection = resolve_implementation_model_selection(
         selected_agent,
         config,
@@ -556,9 +554,7 @@ def run_delivery_graph(
 
     selection_issue = issue
     selected_agent = choose_agent(issue, config, agent)
-    # implementation 阶段绑定的模型选择：换人（CLI --agent 显式指定 / 回退链
-    # 换候选）在 drop 里丢弃并记日志，模型 flag 绝不跨 CLI 注入；回退链条轮到
-    # 携带 preset 的候选时改按该候选预设解析（单一入口见 core helper）。
+    # 只按实际执行者和候选预设解析模型，避免跨 CLI 沿用参数。
     implementation_model_selection = resolve_implementation_model_selection(
         selected_agent,
         config,
@@ -739,7 +735,7 @@ def run_delivery_graph(
         )
 
     def commit_request() -> AgentExecutionRequest:
-        definition = continuation.child.frozen_definition if continuation else current_commit
+        source = (continuation.source or continuation.child) if continuation else None
         return AgentExecutionRequest(
             selected_agent=selected_agent,
             issue=issue,
@@ -758,7 +754,7 @@ def run_delivery_graph(
             publish_stage=publish_stage,
             repo_id=repo_id,
             resume_step=continuation.step if continuation else None,
-            commit_definition=definition,
+            commit_definition=source.frozen_definition if source else current_commit,
             github_client=github_client,
         )
 
@@ -769,6 +765,7 @@ def run_delivery_graph(
             assert_active_runner_claim_owned,
         )
 
+        nonlocal commit_result
         assert continuation and previous
         fresh = github_client.get_issue(issue.number)
         continuation.validate_claim(fresh, config, publish_stage)
@@ -782,7 +779,7 @@ def run_delivery_graph(
         locks.callback(_release_blocked_claim_lock, lock_path)
         expected_branch = resolve_issue_branch(repo_path, issue, worktree_path=worktree_path)
         before_sha = continuation.child.current_commit or ""
-        continuation.validate_workspace(commit_request())
+        receipt = continuation.validate_workspace(commit_request())
         from backend.core.use_cases.agent_runner_factory import create_console_store
         from backend.core.use_cases.workflow_invocations import trace_workflow_run
 
@@ -798,7 +795,15 @@ def run_delivery_graph(
             claim_bid.comment_id,
         )
         issue = _adopt_fresh_issue_snapshot(stage_decision.issue, issue)
-        continuation.validate_workspace(commit_request())
+        if receipt != continuation.validate_workspace(commit_request()):
+            raise WorkflowOutcomeUnknownError("认领期间现场发生变化，停止接续。")
+        if receipt:
+            from backend.core.use_cases.publication_continuation import active_publication_receipt
+
+            locks.callback(
+                active_publication_receipt.reset, active_publication_receipt.set(receipt)
+            )
+            commit_result = AgentCommitResult([], [])  # 不沿用上次进程的验证输出，强制复验。
         pre_verifier_publication = PreVerifierDraftPublicationRequest(
             issue=issue,
             worktree_path=worktree_path,

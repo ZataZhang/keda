@@ -444,14 +444,25 @@ def _reconcile_one_issue(
         evidence = replace(evidence, managed_stop=True)
     decision = decide_stale_attempt_disposition(evidence)
     if (
-        decision.disposition is StaleAttemptDisposition.REENQUEUE
+        decision.disposition in {StaleAttemptDisposition.REENQUEUE, StaleAttemptDisposition.RESUME}
         and not decision.pending_rework
         and pass_context.repo_id
         and not remote_lease_expired
     ):
-        from backend.core.use_cases.delivery_requeue import reconcile_delivery_requeue
+        from backend.core.use_cases.delivery_requeue import (
+            DeliveryRequeueProbe,
+            reconcile_delivery_requeue,
+        )
 
-        reconcile_delivery_requeue(pass_context, issue, claim, worktree_path)
+        recovery_probe = DeliveryRequeueProbe(
+            claim, worktree_path, decision.disposition == StaleAttemptDisposition.RESUME
+        )
+        if reconcile_delivery_requeue(pass_context, issue, recovery_probe):
+            decision = replace(
+                decision,
+                disposition=StaleAttemptDisposition.RESUME,
+                reason="原审核会话、已推送提交和远端草稿一致，重新认领后接续原节点。",
+            )
     dedupe_hash = _reconcile_content_hash(
         issue_number=issue.number,
         claim=claim,
