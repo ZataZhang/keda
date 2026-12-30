@@ -42,7 +42,6 @@ from backend.core.use_cases.issue_recovery import (
     _run_workspace,
     build_recovery_plan,
 )
-
 from backend.core.use_cases.workflow_recovery_policy import (
     recovery_contract,
     recovery_policy_for_step,
@@ -178,9 +177,7 @@ def local_evidence_facts(
         or step.inputs.get("publish_stage") != "normal"
         or not continuation.child.trigger_inputs.get("branch")
         or not continuation.expected_workspace_digest
-        or not matches_delivery_definition(
-            continuation.child.frozen_definition, factory.load_delivery_steps("commit")
-        )
+        or not continuation.matches_commit(factory.load_delivery_steps("commit"))
         or not matches_delivery_definition(
             continuation.root.frozen_definition, factory.load_delivery_steps("delivery")
         )

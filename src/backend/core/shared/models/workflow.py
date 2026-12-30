@@ -8,9 +8,33 @@ import re
 from dataclasses import dataclass
 from pathlib import PurePath, PureWindowsPath
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+
+
+RepairAction = Literal["pass", "retry", "repair_self", "delegate", "blocked"]
+
+
+class RepairPolicy(BaseModel):
+    """冻结定义限定的动作及候选；委派范围只接受显式预设。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    actions: list[RepairAction] = Field(min_length=1, max_length=5)
+    delegates: list[str] = Field(default_factory=list, max_length=16)
+
+    @model_validator(mode="after")
+    def validate_options(self) -> Self:
+        """拒绝重复项及没有目标的委派。"""
+        if len(set(self.actions)) != len(self.actions) or "pass" not in self.actions:
+            raise ValueError("动作不可重复且必须保留 pass")
+        if (
+            ("delegate" in self.actions) != bool(self.delegates)
+            or any(not name.strip() or name != name.strip() for name in self.delegates)
+            or len(set(self.delegates)) != len(self.delegates)
+        ):
+            raise ValueError("delegate 必须与唯一的授权预设列表同时配置")
+        return self
 
 
 class WorkflowNodeKind(StrEnum):
@@ -263,6 +287,30 @@ def matches_delivery_definition(frozen: WorkflowDefinition, current: WorkflowDef
     Returns:
         正文一致且版本来自当前或兼容的旧版编码时返回真。
     """
+    # v5 只有 PRD 选择参数缺省。仍校验完整旧正文与旧摘要，绝不把新策略补进运行。
+    if (
+        current.id == "commit-stages"
+        and current.revision == "builtin-v6"
+        and all("repair_decision" not in node.parameters for node in frozen.nodes)
+    ):
+        current = current.model_copy(
+            update={
+                "nodes": tuple(
+                    node.model_copy(
+                        update={
+                            "parameters": {
+                                key: value
+                                for key, value in node.parameters.items()
+                                if key != "repair_decision"
+                            }
+                        }
+                    )
+                    if node.capability == "delivery.prd"
+                    else node
+                    for node in current.nodes
+                )
+            }
+        )
     if frozen != current.model_copy(update={"revision": frozen.revision}):
         return False
     if frozen.revision == workflow_definition_digest(current):

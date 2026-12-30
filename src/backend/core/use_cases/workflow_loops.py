@@ -545,6 +545,12 @@ def plan_workflow_successors(context: WorkflowSuccessorContext) -> WorkflowSucce
                 update={"outputs": {**completed_execution.outputs, "error_summary": str(exc)}}
             )
             return WorkflowSuccessorPlan(stopped_execution, [], False, binding_failed=True)
+        if (
+            context.node.capability == "agent.lifecycle"
+            and "repair_choice" in context.outputs
+            and context.result in {"retry", "delegate", "repair_self"}
+        ):
+            successor_inputs["repair_source"] = context.execution.execution_id
         if is_rework_edge and successor_loop_checkpoint is not None:
             successor_inputs["loop"] = dict(successor_loop_checkpoint)
         successors.append(

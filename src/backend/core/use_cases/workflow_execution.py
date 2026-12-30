@@ -423,9 +423,9 @@ class WorkflowExecutionService:
                 previous_outputs=execution.inputs,
                 saved_inputs=execution.inputs,
             )
-            loop_input = execution.inputs.get("loop")
-            if isinstance(loop_input, dict):
-                resolved_inputs["loop"] = loop_input
+            for key, expected_type in (("loop", dict), ("repair_source", str)):
+                if isinstance(execution.inputs.get(key), expected_type):
+                    resolved_inputs[key] = execution.inputs[key]
             fingerprint = _stable_digest(resolved_inputs)
             execution = self._store.record_execution_inputs(
                 execution.execution_id,

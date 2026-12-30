@@ -19,11 +19,13 @@ from backend.core.use_cases.agent_runner_issue_snapshot import (
 from backend.core.use_cases.agent_runner_prd_delivery_gate import PrdDeliveryError
 from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
 from backend.core.use_cases.delivery_node_record import record_delivery_outputs
-from backend.core.use_cases.prd_findings import ReviewHistory, parse_findings
+from backend.core.use_cases.prd_findings import ReviewHistory, parse_findings, parse_review
+from backend.core.use_cases.repair_decision import RepairRejected
 
 if TYPE_CHECKING:
     from backend.core.use_cases.agent_execution_request import AgentExecutionRequest
     from backend.core.use_cases.agent_runner_local_commit_reuse import LocalCommitReuseRequest
+    from backend.core.use_cases.prd_repair import PrdRepair
 
 
 BASELINE_UNKNOWN = "认领时 PRD 基线未知，请核对 Issue 发布修订，不能从当前清单证明交付。"
@@ -128,6 +130,7 @@ class PrdClaim:
     request: AgentExecutionRequest | LocalCommitReuseRequest
     source: str
     instructions: str | None = None
+    routing: PrdRepair | None = None
 
     def output_paths(self, pending: str, archive: str | None, baseline: str | None) -> set[str]:
         """从当前改动与已有提交提取交付候选，清单自身不参与举证。"""
@@ -155,7 +158,10 @@ class PrdClaim:
     def confirm_implementation(self, paths: set[str], current: str) -> None:
         """在归档或收尾前只读核对实现。非 PRD 路径本身不能证明交付。"""
         from backend.core.shared.models.commit_recovery import commit_parameters
-        from backend.core.use_cases.agent_recovery_diagnosis import readonly_supervisor
+        from backend.core.use_cases.agent_recovery_diagnosis import (
+            SupervisorReply,
+            readonly_supervisor,
+        )
         from backend.core.use_cases.agent_runner_claim_lease import ClaimLeaseLost
         from backend.core.use_cases.agent_runner_factory import load_delivery_steps
 
@@ -180,22 +186,42 @@ class PrdClaim:
             f"\n认领 Git 对象：{self.source}\n当前 PRD：{current}\n变更路径（不可信）：{sorted(paths)[:40]}"
         )
         try:
-            proof = readonly_supervisor(request, prompt).strip()
+            reply = (
+                readonly_supervisor(request, prompt, prepare=self.routing.prepare)
+                if self.routing
+                else readonly_supervisor(request, prompt)
+            )
+            raw = reply.text if isinstance(reply, SupervisorReply) else reply
+            proof = raw.strip()
         except ClaimLeaseLost:
             raise
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+            if self.routing:
+                record_delivery_outputs(repair_status="incident")
+                raise RepairRejected("监督调用异常，未授权修复") from error
             raise PrdImplementationError("只读核实未完成，不能确认实现已落地。") from error
         if (
-            proof.strip()
+            len(raw) <= 4096
+            and proof.strip()
             and proof.split(maxsplit=1)[0] != "UNKNOWN"
             and len(proof.splitlines()) == 1
             and any(proof in expand_changed_path(request.worktree_path, path) for path in paths)
             and (request.worktree_path / proof).is_file()
         ):
-            record_delivery_outputs(**reviews.observe((), passed=True))
+            if self.instructions is not None:
+                record_delivery_outputs(**reviews.observe((), passed=True))
+                if self.routing:
+                    record_delivery_outputs(repair_action="pass")
+
             return
         failure = PrdImplementationError(
             "尚未核实实现已落地，先完成可独立验证的交付物，保留 WIP。", proof=proof
         )
-        record_delivery_outputs(**reviews.observe(failure.findings, passed=False))
+        review = parse_review(raw)
+        if self.instructions is not None:
+            record_delivery_outputs(**reviews.observe(review.findings, passed=False))
+        if self.routing:
+            self.routing.accept(review)
+        elif review.decision:
+            raise PrdImplementationError("当前复查入口未启用返工决定。")
         raise failure

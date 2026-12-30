@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, NoReturn
 
 from backend.core.shared.interfaces.runner_claim_guard import assert_active_runner_claim_owned
+from backend.core.shared.models.agent_model_preset import ModelSelection
 from backend.core.shared.models.agent_runner import AgentCommitResult, AttemptResult, FailureType
 from backend.core.shared.models.commit_recovery import DiagnosisPolicy
 from backend.core.shared.security.visible_text import redact_sensitive_values
@@ -426,7 +427,8 @@ def _run_readonly_diagnosis(
         )[-32000:]
     )
     try:
-        return parse_recovery_decision(readonly_supervisor(request, prompt))
+        reply = readonly_supervisor(request, prompt)
+        return parse_recovery_decision(reply.text if isinstance(reply, SupervisorReply) else reply)
     except (ClaimLeaseLost, InterruptedError):
         raise
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as diagnosis_error:
@@ -648,9 +650,21 @@ def _with_recovery_prompt(
     )
 
 
+@dataclass(frozen=True)
+class SupervisorReply:
+    """只读调用的正文与实际路由。"""
+
+    text: str
+    supervisor_agent: str
+    model_selection: ModelSelection | None
+
+
 def readonly_supervisor(
-    request: AgentExecutionRequest | LocalCommitReuseRequest, prompt: str
-) -> str:
+    request: AgentExecutionRequest | LocalCommitReuseRequest,
+    prompt: str,
+    *,
+    prepare: Callable[[ModelSelection], str] | None = None,
+) -> SupervisorReply:
     """复用诊断的只读执行器、模型选择与超时，调用失败由各分流保守处理。"""
     from backend.core.use_cases.lifecycle_agent_resolution import (
         resolve_lifecycle_agent,
@@ -658,7 +672,6 @@ def readonly_supervisor(
     )
     from backend.core.use_cases.run_agent_once import (
         drop_model_selection_for_agent,
-        extract_agent_response_text,
         run_agent_with_prompt,
     )
 
@@ -675,6 +688,8 @@ def readonly_supervisor(
         supervisor_agent,
         resolve_lifecycle_model_selection("supervisor", config, issue=request.issue),
     )
+    if prepare:
+        prompt += prepare(selection or ModelSelection(supervisor_agent))
     response = run_agent_with_prompt(
         supervisor_agent,
         prompt,
@@ -689,4 +704,6 @@ def readonly_supervisor(
         timeout_seconds=config.stall_supervisor.diagnosis_timeout_seconds,
         inactivity_timeout_seconds=config.stall_supervisor.diagnosis_inactivity_timeout_seconds,
     )
-    return extract_agent_response_text(response)
+    from backend.core.use_cases.repair_decision import final_reply
+
+    return SupervisorReply(final_reply(response), supervisor_agent, selection)

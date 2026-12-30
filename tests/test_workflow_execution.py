@@ -1777,3 +1777,65 @@ def test_named_input_uses_current_producer_and_stops_when_missing(tmp_path: Path
         )
     with pytest.raises(ValueError, match="未产生所需输出"):
         resolve_workflow_bindings({"fresh": named}, trigger_inputs={}, executions=[first, latest])
+
+
+@pytest.mark.parametrize(
+    "invalid", ["", "unbounded", "wrong-role", "no-opt-in", "no-target", "override", "no-review"]
+)
+def test_lifecycle_repair_graph_from_guide(invalid):
+    """真实指南定义能生效，移除授权、边或上限必须拒绝。"""
+    guide = (Path(__file__).parents[1] / "docs/guides/configurable-workflows.md").read_text(
+        encoding="utf-8"
+    )
+    example = guide.split("{#agent-repair}", 1)[1].split("```json", 1)[1].split("```", 1)[0]
+    definition = json.loads(example)
+    _, review, writer = definition["nodes"]
+    if invalid == "unbounded":
+        del writer["max_activations"]
+    if invalid == "wrong-role":
+        review["parameters"]["role"] = "implementation"
+    if invalid == "no-opt-in":
+        del review["parameters"]["repair_decision"]
+    if invalid == "no-target":
+        del review["parameters"]["repair_decision"]["delegates"]
+    if invalid == "override":
+        writer["parameters"]["agent"] = "codex"
+    if invalid == "no-review":
+        definition["edges"].pop()
+    graph = WorkflowDefinition.model_validate(definition)
+    if not invalid:
+        validate_workflow_definition(graph, workflow_capability_catalog())
+        return
+    with pytest.raises(WorkflowDefinitionError):
+        validate_workflow_definition(graph, workflow_capability_catalog())
+
+
+def test_repair_menu_cannot_guess_origin_or_keep_revoked_target():
+    """只看本轮已知身份，注册、旧菜单和历史身份都不能替代当前权限。"""
+    from dataclasses import replace
+    from backend.core.shared.models.agent_model_preset import AgentModelPreset, ModelSelection
+    from backend.core.shared.models.agent_runner import AppConfig
+    from backend.core.use_cases.repair_decision import (
+        RepairPolicy,
+        RepairActors,
+        RepairDecision,
+        RepairRejected,
+    )
+
+    config = AppConfig(agent_presets={"peer": AgentModelPreset("claude")})
+    actors = RepairActors(ModelSelection("not-registered"), None)
+    policy = RepairPolicy(
+        actions=["pass", "retry", "repair_self", "delegate", "blocked"], delegates=["peer"]
+    )
+    menu = actors.menu(policy, config, 1)
+    assert menu.actions == ("pass", "delegate", "blocked")
+    choice = RepairDecision("delegate", "fix", "peer")
+    assert menu.authorize(choice, config).agent == "claude"
+    revoked = replace(config, agents={})
+    with pytest.raises(RepairRejected):
+        menu.authorize(choice, revoked)
+    assert (
+        actors.menu(policy, revoked, 1).actions
+        == actors.menu(policy, config, 0).actions
+        == ("pass", "blocked")
+    )
