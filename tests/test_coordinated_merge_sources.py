@@ -14,13 +14,16 @@ import pytest
 from backend.core.shared.models.agent_runner import CommandResult, IssueSummary
 from backend.core.shared.models.readiness import ProbeObservation
 from backend.core.use_cases.agent_runner_dependencies import parse_dependency_marker
-from backend.core.use_cases.coordinated_merge_sources import verified_preview_delivery
+from backend.core.use_cases.coordinated_merge_sources import (
+    observe_preview_delivery,
+    verified_preview_delivery,
+)
 from backend.core.use_cases.upstream_delivery import verified_delivery_graph
 from backend.infrastructure.coordinated_merge_read_runner import CoordinatedMergeReadRunner
 from backend.infrastructure.github_delivery import _QUERY
 from backend.infrastructure.github_client import GitHubCliClient
 from tests.conftest import FakeProcessRunner
-from tests.test_upstream_delivery import _PUBLIC, _Source
+from tests.test_upstream_delivery import _COMBINED, _PUBLIC, _SHA, _deployment, _Source
 
 
 def _source_case() -> tuple[object, IssueSummary, _Source, list[tuple[str, int]]]:
@@ -129,8 +132,8 @@ def test_restricted_identity_and_readiness_do_not_trigger_extra_reads() -> None:
     assert calls == []
 
 
-def test_transitive_readiness_cannot_call_external_probe() -> None:
-    """传递依赖要求自定义探针时保守阻塞，不读取预览范围外的服务。"""
+def test_transitive_readiness_only_calls_authorized_probe() -> None:
+    """仅已登记的传递依赖探针可只读检查，撤销登记后不得调用。"""
     client, issue, upstream, _ = _source_case()
     upstream.issue["body"] = (
         "<!-- kc:depends-on https://github.com/org/another/issues/18 "
@@ -175,9 +178,95 @@ def test_transitive_readiness_cannot_call_external_probe() -> None:
     assert len(probe_calls) == 1
     probe_calls.clear()
     snapshots.clear()
-    assert not _verified(client, issue)
+    assert _verified(client, issue)
     assert snapshots == [("A", 17), ("B", 18)]
+    assert len(probe_calls) == 1
+    probe_calls.clear()
+    parent_source["checks"] = {}
+    assert not _verified(client, issue)
     assert probe_calls == []
+
+
+def test_preview_distinguishes_readiness_and_binds_its_observations() -> None:
+    """发布、部署及自定义检查均满足时可预览，失效与未知分别阻塞。"""
+    client, responses, calls = _deployment()
+    issue = IssueSummary(
+        number=7,
+        title="consumer",
+        url="https://github.com/org/consumer/issues/7",
+        body=f"<!-- kc:depends-on {_PUBLIC}{_COMBINED} -->",
+        labels=(),
+    )
+    client.get_issue = lambda _: issue
+    client.read_delivery_tag_pin = lambda _node, _tag: _SHA
+    declaration = parse_dependency_marker(issue.body)
+    assert declaration is not None
+    first = observe_preview_delivery(declaration, client, issue)
+    assert first.state == "verified" and first.fingerprint
+    assert calls == ["instances", "schema"]
+
+    responses["schema"] = 3
+    assert observe_preview_delivery(declaration, client, issue).state == "unmet"
+    responses["schema"] = 2
+    assert observe_preview_delivery(declaration, client, issue).fingerprint == first.fingerprint
+    client.read_delivery_tag_pin = lambda _node, _tag: None
+    assert observe_preview_delivery(declaration, client, issue).state == "unknown"
+
+    client.read_delivery_tag_pin = lambda _node, _tag: _SHA
+    client.read_delivery_probe = lambda _request: ProbeObservation(
+        time.time(), time.time() + 1, reason="temporarily unavailable"
+    )
+    assert observe_preview_delivery(declaration, client, issue).state == "unknown"
+    client, responses, calls = _deployment()
+    client.get_issue = lambda _: issue
+    client.read_delivery_tag_pin = lambda _node, _tag: _SHA
+    client.node["issue"]["updatedAt"] = "2026-02-01T00:00:00Z"
+    changed = observe_preview_delivery(declaration, client, issue)
+    assert changed.state == "verified" and changed.fingerprint != first.fingerprint
+
+
+def test_missing_readiness_fields_remain_unknown() -> None:
+    """缺少可判断的数据时显示未知，已知条件不符才显示未满足。"""
+    client, responses, _ = _deployment()
+    issue = IssueSummary(
+        number=7,
+        title="consumer",
+        url="https://github.com/org/consumer/issues/7",
+        body=f"<!-- kc:depends-on {_PUBLIC}{_COMBINED} -->",
+        labels=(),
+    )
+    client.get_issue = lambda _: issue
+    client.read_delivery_tag_pin = lambda _node, _tag: _SHA
+    declaration = parse_dependency_marker(issue.body)
+    assert declaration is not None
+
+    replicas = responses["instances"]
+    responses["instances"] = []
+    assert observe_preview_delivery(declaration, client, issue).state == "unknown"
+    responses["instances"] = replicas
+    replicas[0].pop("repository_id")
+    assert observe_preview_delivery(declaration, client, issue).state == "unknown"
+    replicas[0]["repository_id"] = "A"
+    responses["schema"] = None
+    assert observe_preview_delivery(declaration, client, issue).state == "unknown"
+    responses["schema"] = 3
+    assert observe_preview_delivery(declaration, client, issue).state == "unmet"
+
+
+def test_readonly_tag_check_never_creates_a_pin(tmp_path: Path, monkeypatch) -> None:
+    """预览只读取已有标签固定记录，不改变首次固定的时机。"""
+    from backend.infrastructure import github_delivery
+
+    monkeypatch.setattr(
+        github_delivery, "resolve_registry_config_toml_path", lambda: tmp_path / "config.toml"
+    )
+    reader = github_delivery.GitHubDeliveryReader()
+    assert reader.read_delivery_tag_pin("A", "v2.1.0") is None
+    assert not (tmp_path / "delivery-pins").exists()
+    assert reader.pin_delivery_tag("A", "v2.1.0", _SHA)
+    assert reader.read_delivery_tag_pin("A", "v2.1.0") == _SHA
+    assert not reader.pin_delivery_tag("A", "v2.1.0", "2" * 40)
+    assert reader.read_delivery_tag_pin("A", "v2.1.0") == _SHA
 
 
 def _query_payload() -> dict[str, object]:
@@ -218,6 +307,18 @@ def test_only_fixed_graphql_delivery_query_is_allowed(tmp_path: Path) -> None:
     assert process_runner.calls == []
     runner.run(command, cwd=tmp_path, input_text=json.dumps(payload))
     assert process_runner.calls == [command]
+    tagged = {
+        **payload,
+        "variables": {
+            **payload["variables"],
+            "tag": "v1.2.3",
+            "ref": "refs/tags/v1.2.3",
+            "tagged": True,
+            "published": True,
+        },
+    }
+    runner.run(command, cwd=tmp_path, input_text=json.dumps(tagged))
+    assert process_runner.calls == [command, command]
 
 
 def test_fixed_query_error_does_not_log_remote_private_text(tmp_path: Path, caplog) -> None:

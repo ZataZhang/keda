@@ -1,6 +1,8 @@
 """协调合并预览的授权、身份和只读边界。"""
 
 import json
+import os
+import subprocess
 from dataclasses import replace
 from io import StringIO
 from pathlib import Path
@@ -31,6 +33,7 @@ from backend.infrastructure.coordinated_merge_read_runner import (
     _safe_error,
 )
 from tests.conftest import FakeProcessRunner
+from backend.infrastructure.process_runner import SubprocessRunner
 
 
 class _ReadOnlyClient:
@@ -44,6 +47,11 @@ class _ReadOnlyClient:
         self.base = "b" * 40
         self.context_head = self.head
         self.issue_body = ""
+        self.issue_labels = (
+            "agent/automated-review-passed",
+            "auto-merge",
+            "validation/verifier-passed",
+        )
         self.reported_issue_number = None
         self.reported_pr_issue_number = None
         self.upstream_merged = False
@@ -62,6 +70,7 @@ class _ReadOnlyClient:
             "repository": self.remote_slug,
             "repository_node_id": node_id,
             "base_repository_node_id": node_id,
+            "head_repository_node_id": node_id,
             "base_branch": self.target_branch,
             "base_sha": self.base,
             "head_sha": self.head,
@@ -103,7 +112,7 @@ class _ReadOnlyClient:
             title="fixture",
             url=f"https://github.com/{self.slug}/issues/{reported_number}",
             body=self.issue_body if issue_number == 1 else "",
-            labels=("agent/automated-review-passed", "auto-merge", "validation/verifier-passed"),
+            labels=self.issue_labels,
         )
 
     def get_pull_request_context_by_number(self, pr_number: int, *, require_success: bool):
@@ -170,6 +179,112 @@ def test_preview_reports_missing_permission_without_remote_writes(tmp_path: Path
         set(client.calls) <= {"metadata", "issue", "pr", "comments", "files"}
         for client in request.clients.values()
     )
+
+
+def test_prd_auto_merge_preview_requires_prd_anchor_and_keeps_generic_authorization(
+    tmp_path: Path,
+) -> None:
+    """PRD 专属授权复用普通队列锚点要求，通用授权不受影响。"""
+    request = _preview_request(tmp_path)
+    client = request.clients["alpha"]
+    client.issue_labels = (
+        "agent/automated-review-passed",
+        "prd-auto-merge",
+        "validation/verifier-passed",
+    )
+
+    missing_anchor = preview_coordinated_merge(request)["members"][0]
+    assert (
+        "PRD-specific auto-merge authorization requires a PRD path anchor"
+        in missing_anchor["blockers"]
+    )
+    client.issue_body = "PRD path: `tasks/archive/fixture.md`"
+    anchored = preview_coordinated_merge(request)["members"][0]
+    assert (
+        "PRD-specific auto-merge authorization requires a PRD path anchor"
+        not in anchored["blockers"]
+    )
+
+    client.issue_labels = (
+        "agent/automated-review-passed",
+        "auto-merge",
+        "validation/verifier-passed",
+    )
+    client.issue_body = ""
+    generic_authorized = preview_coordinated_merge(request)["members"][0]
+    assert (
+        "PRD-specific auto-merge authorization requires a PRD path anchor"
+        not in generic_authorized["blockers"]
+    )
+    generic_digest = preview_coordinated_merge(request)["digest"]
+    assert generic_authorized["authorization_sources"] == ["issue-label:auto-merge"]
+
+    client.issue_labels = (
+        "agent/automated-review-passed",
+        "prd-auto-merge",
+        "validation/verifier-passed",
+    )
+    client.issue_body = "PRD path: `tasks/archive/fixture.md`"
+    scoped_authorized = preview_coordinated_merge(request)
+    assert scoped_authorized["members"][0]["authorization_sources"] == ["prd-label:prd-auto-merge"]
+    assert scoped_authorized["digest"] != generic_digest
+    assert scoped_authorized["members"][0]["prd_anchor"] == "tasks/archive/fixture.md"
+
+
+def test_prd_acceptance_snapshot_must_match_the_inspected_pr_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本地 PRD 只有与托管端检查的 head 中 blob 一致时才参与预检。"""
+    worktree = tmp_path / "prd-worktree"
+    worktree.mkdir()
+    subprocess.run(["git", "init", str(worktree)], check=True, capture_output=True)
+    prd_path = worktree / "tasks/archive/fixture.md"
+    prd_path.parent.mkdir(parents=True)
+    prd_path.write_text("# Fixture PRD\n\n- [x] accepted\n", encoding="utf-8")
+    environment = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Fixture",
+        "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+        "GIT_COMMITTER_NAME": "Fixture",
+        "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
+    for arguments in (("add", "tasks/archive/fixture.md"), ("commit", "-m", "PRD snapshot")):
+        subprocess.run(
+            ["git", *arguments],
+            cwd=worktree,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=worktree,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout.strip()
+    request = _preview_request(tmp_path)
+    client = request.clients["beta"]
+    client.head = client.context_head = head
+    client.issue_body = "PRD path: `tasks/archive/fixture.md`"
+    monkeypatch.setattr(preview_module, "local_issue_worktree_paths", lambda *_: (worktree,))
+    request = replace(request, process_runner=SubprocessRunner())
+
+    matched = preview_coordinated_merge(request)["members"][1]
+    assert matched["prd_fingerprint"]
+    assert "PRD anchor is not bound to the inspected PR head" not in matched["blockers"]
+
+    prd_path.write_text("# Fixture PRD\n\n- [ ] changed after PR head\n", encoding="utf-8")
+    drifted = preview_coordinated_merge(request)["members"][1]
+    assert drifted["prd_fingerprint"] is None
+    assert "PRD anchor is not bound to the inspected PR head" in drifted["blockers"]
 
 
 def test_preview_reports_forbidden_paths_and_preserves_final_gate(tmp_path: Path) -> None:
@@ -585,6 +700,19 @@ def test_prd_failure_preserves_observed_permission_blocker(tmp_path: Path, monke
     archive.write_text("fixture", encoding="utf-8")
     monkeypatch.setattr(preview_module, "local_issue_worktree_paths", lambda *_: (tmp_path,))
     monkeypatch.setattr(preview_module, "resolve_prd_worktree_path", lambda *_: archive)
+    show_command = (
+        "git",
+        "--no-lazy-fetch",
+        "--no-replace-objects",
+        "show",
+        f"{'a' * 40}:tasks/archive/example.md",
+    )
+    request = replace(
+        request,
+        process_runner=FakeProcessRunner(
+            {show_command: CommandResult(show_command, 0, "fixture", "")}
+        ),
+    )
 
     def raise_unreadable(_: str) -> None:
         raise OSError("unreadable")
@@ -747,6 +875,7 @@ def test_human_preview_displays_literal_markup_in_plan(tmp_path: Path, monkeypat
         parsed=SimpleNamespace(plan_file=str(plan_file)),
         runner_settings=SimpleNamespace(repositories={}),
         output_format="table",
+        process_runner=FakeProcessRunner(),
     )
     assert coordinated_cli.run_coordinated_merge_plan(context) == 0
     assert output.getvalue().count("[/]") == 2

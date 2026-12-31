@@ -40,7 +40,7 @@ from backend.core.shared.models.agent_runner import RepositoryRunContext
 from backend.core.shared.models.agent_runner_config import AppConfig
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.api import cli as _cli
-from backend.core.use_cases.agent_daemon_loops import DaemonMergeQueueStage
+from backend.core.use_cases.coordinated_merge_factory import create_coordinated_merge_queue_stage
 from backend.core.use_cases.agent_runner_factory import (
     create_machine_identity_store,
     load_fresh_agent_runner_settings,
@@ -782,8 +782,8 @@ def run_daemon_command(ctx: ParsedCommandContext) -> int:
             # 运行中重新读磁盘会在升级后谎报成新版本，掩盖「该重启了」。
             loaded_version=daemon_loaded_version,
             # 普通发布的 CI 接续与 Autopilot 合并队列共用轮询间隔。
-            merge_queue_stage=DaemonMergeQueueStage(
-                interval_seconds=ctx.runner_settings.daemon.review_interval_seconds,
+            merge_queue_stage=create_coordinated_merge_queue_stage(
+                ctx.runner_settings, ctx.runner_settings.daemon.review_interval_seconds
             ),
         )
     finally:

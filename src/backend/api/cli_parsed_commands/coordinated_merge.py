@@ -12,12 +12,19 @@ from backend.api.cli_exit_codes import ExitCode
 from backend.api.cli_output import CliError, emit
 from backend.api.cli_parsed_context import ParsedCommandContext
 from backend.core.shared.interfaces.coordinated_merge_drafts import CoordinatedMergeDraft
+from backend.core.shared.interfaces.coordinated_merge_authority import CoordinationAuthorityError
 from backend.core.use_cases.agent_runner_factory import resolve_repository_targets
+from backend.core.use_cases.coordinated_merge_execution import observe_preview_authority
 from backend.core.use_cases.coordinated_merge_factory import (
+    create_coordinated_authority,
     create_coordinated_draft_store,
     create_coordinated_preview_client,
 )
 from backend.core.use_cases.coordinated_merge_preview import (
+    COORDINATED_AUTHORITY_BLOCKER,
+    COORDINATED_CREDENTIAL_BLOCKER,
+    COORDINATED_FINAL_SCAN_BLOCKER,
+    COORDINATED_REVIEW_BLOCKER,
     CoordinatedPlanInput,
     CoordinatedPreviewRequest,
     parse_coordinated_plan,
@@ -72,9 +79,25 @@ def _collect_preview(ctx: ParsedCommandContext, plan: CoordinatedPlanInput) -> d
                 resolution_errors[member.repo_id] = (
                     f"repository could not be opened ({type(exc).__name__})"
                 )
-    return preview_coordinated_merge(
-        CoordinatedPreviewRequest(plan, repositories, clients, resolution_errors)
+    preview = preview_coordinated_merge(
+        CoordinatedPreviewRequest(
+            plan, repositories, clients, resolution_errors, process_runner=ctx.process_runner
+        )
     )
+    authority = None
+    authority_settings = getattr(ctx.runner_settings, "coordinated_merge_authority", None)
+    if authority_settings is not None and authority_settings.url:
+        try:
+            authority = create_coordinated_authority(authority_settings)
+        except CoordinationAuthorityError:
+            pass
+    observation = observe_preview_authority(preview, authority)
+    observation["scope"] = (
+        "Configured authority's current report; not an independent audit, approval or reservation."
+    )
+    preview["authority_preflight"] = observation
+    preview["approval_ready"] = observation["state"] == "verified"
+    return preview
 
 
 def run_coordinated_merge_plan(ctx: ParsedCommandContext) -> int:
@@ -97,6 +120,8 @@ def run_coordinated_merge_plan(ctx: ParsedCommandContext) -> int:
     def render_human() -> None:
         """保留成员顺序，逐项打印阻塞及不可逆影响。"""
         console.print("Coordinated merge plan (read only; no merge authorization)")
+        assessment = preview["authority_preflight"]
+        assessed_members = {member["repo_id"]: member for member in assessment.get("members", [])}
         for position, member in enumerate(preview["members"], start=1):
             console.print(
                 f"{position}. {member['repo_id']} Issue #{member['issue']} "
@@ -104,16 +129,37 @@ def run_coordinated_merge_plan(ctx: ParsedCommandContext) -> int:
                 markup=False,
             )
             for blocker in member["blockers"]:
+                if assessed_members.get(member["repo_id"]) and blocker in {
+                    COORDINATED_CREDENTIAL_BLOCKER,
+                    COORDINATED_REVIEW_BLOCKER,
+                    COORDINATED_FINAL_SCAN_BLOCKER,
+                }:
+                    continue
                 console.print(f"   blocked: {blocker}", markup=False)
+            assessed = assessed_members.get(member["repo_id"])
+            if assessed:
+                for name, state in assessed["checks"].items():
+                    console.print(f"   authority {name}: {state}", markup=False)
             console.print(
                 f"   head={member.get('head', 'unknown')} base={member.get('base_head', 'unknown')}",
                 markup=False,
             )
             console.print(f"   {_remote_observation_text(member)}", markup=False)
         for blocker in preview["group_blockers"]:
-            console.print(f"Plan blocked: {blocker}", markup=False)
+            if blocker == COORDINATED_AUTHORITY_BLOCKER:
+                console.print("Reservation: not held; explicit approval and recheck required.")
+            else:
+                console.print(f"Plan blocked: {blocker}", markup=False)
+        console.print(f"Authority preflight: {assessment['state']}", markup=False)
+        console.print(str(assessment["scope"]), markup=False)
+        if assessment.get("reason"):
+            console.print(f"   {assessment['reason']}", markup=False)
+        for name, state in assessment.get("writer_control", {}).items():
+            console.print(f"   authority {name}: {state}", markup=False)
         console.print(
-            f"Compatibility (operator statement): {preview['compatibility']}", markup=False
+            f"Compatibility (operator statement; authority {assessment.get('compatibility', 'unknown')}): "
+            f"{preview['compatibility']}",
+            markup=False,
         )
         console.print(f"Plan digest: {preview['digest']}", markup=False)
         if "draft_id" in preview:
@@ -193,6 +239,11 @@ def _emit_draft(
                 console.print(f"Plan newly blocked: {blocker}", markup=False)
             for blocker in comparison["group_blockers_cleared"]:
                 console.print(f"Plan no longer reports: {blocker}", markup=False)
+            if comparison["authority_preflight_changed"]:
+                console.print(
+                    f"Authority preflight changed: {current.get('authority_preflight', {}).get('state', 'unknown')}",
+                    markup=False,
+                )
             if not comparison["tracked_fields_changed"]:
                 console.print("No tracked observations changed.", markup=False)
         console.print(result["guidance"], markup=False)
@@ -202,6 +253,16 @@ def _emit_draft(
 
 def run_coordinated_merge_status(ctx: ParsedCommandContext) -> int:
     """读取本机草稿，并可显式比较当前只读预览。"""
+    if getattr(ctx.parsed, "previous_id", None) and not getattr(ctx.parsed, "remote", False):
+        raise CliError("--previous-id requires --remote.", code=ExitCode.USAGE)
+    if getattr(ctx.parsed, "remote", False):
+        if getattr(ctx.parsed, "refresh", False):
+            raise CliError("Use either --remote or --refresh, not both.", code=ExitCode.USAGE)
+        from backend.api.cli_parsed_commands.coordinated_merge_actions import (
+            run_coordinated_merge_action,
+        )
+
+        return run_coordinated_merge_action(ctx)
     draft = _requested_draft(ctx)
     current = None
     if getattr(ctx.parsed, "refresh", False):
@@ -212,7 +273,31 @@ def run_coordinated_merge_status(ctx: ParsedCommandContext) -> int:
 
 def run_coordinated_merge_cancel(ctx: ParsedCommandContext) -> int:
     """取消本机未执行草稿，已记录的预览和事件仍可读取。"""
+    if getattr(ctx.parsed, "remote", False):
+        from backend.api.cli_parsed_commands.coordinated_merge_actions import (
+            run_coordinated_merge_action,
+        )
+
+        return run_coordinated_merge_action(ctx)
     requested = _requested_draft(ctx)
+    authority_settings = getattr(ctx.runner_settings, "coordinated_merge_authority", None)
+    if authority_settings is not None and authority_settings.url:
+        from backend.core.shared.interfaces.coordinated_merge_authority import (
+            CoordinationAuthorityError,
+        )
+        from backend.core.use_cases.coordinated_merge_factory import create_coordinated_authority
+
+        try:
+            response = create_coordinated_authority(authority_settings).request(
+                "status", {"plan_id": requested.draft_id}
+            )
+        except CoordinationAuthorityError as exc:
+            raise CliError(str(exc), code=ExitCode.CONFLICT) from None
+        if response.get("plan_id") != requested.draft_id or response.get("state") != "not_found":
+            raise CliError(
+                "A remote plan may exist; use --remote to reconcile and cancel it first.",
+                code=ExitCode.CONFLICT,
+            )
     store = create_coordinated_draft_store(ctx.runner_settings.console.history_db_path)
     draft = store.cancel_draft(requested.draft_id)
     if draft is None:

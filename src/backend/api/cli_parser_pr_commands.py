@@ -57,9 +57,25 @@ def add_pr_commands(subparsers: argparse._SubParsersAction) -> None:
         )
         draft_parser.set_defaults(command=f"pr coordinate {action}")
         draft_parser.add_argument("--id", dest="draft_id", required=True)
+        draft_parser.add_argument(
+            "--remote", action="store_true", help="Use the configured coordination authority."
+        )
         if action == "status":
+            draft_parser.add_argument(
+                "--previous-id", help="Also show an explicitly selected earlier plan."
+            )
             draft_parser.add_argument(
                 "--refresh", action="store_true", help="Compare a fresh read-only preview."
             )
         draft_parser.add_argument("--output", choices=("table", "json"), default="table")
         draft_parser.add_argument("--json", dest="as_json", action="store_true")
+    for action in ("approve", "execute", "resume", "reconcile"):
+        action_parser = coordinate_subparsers.add_parser(
+            action, help=f"{action.title()} a coordinated plan."
+        )
+        action_parser.set_defaults(command=f"pr coordinate {action}")
+        action_parser.add_argument("--id", dest="draft_id", required=True)
+        if action == "approve":
+            action_parser.add_argument("--digest", required=True)
+        action_parser.add_argument("--output", choices=("table", "json"), default="table")
+        action_parser.add_argument("--json", dest="as_json", action="store_true")

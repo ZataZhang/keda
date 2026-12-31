@@ -94,12 +94,14 @@ class DiffCheckSpec:
         base_branch: 下游目标基础分支。
         candidate_head_sha: 试用过的候选提交号。
         state_dir: 候选运行状态目录绝对路径。
+        expected_base_sha: 只读预览时要求本地目标基线等于该提交，并禁止 fetch。
     """
 
     remote: str
     base_branch: str
     candidate_head_sha: str
     state_dir: Path
+    expected_base_sha: str | None = None
 
 
 def now_iso() -> str:
@@ -288,12 +290,13 @@ def downstream_diff_violation(
     """检查下游相对其目标基线的 diff 是否含候选路径、地址或锁文件改动。"""
     remote = spec.remote or "origin"
     base_branch = spec.base_branch
-    process_runner.run(
-        ["git", "fetch", "--no-tags", remote, base_branch],
-        cwd=worktree_path,
-        check=False,
-        capture_output=True,
-    )
+    if spec.expected_base_sha is None:
+        process_runner.run(
+            ["git", "fetch", "--no-tags", remote, base_branch],
+            cwd=worktree_path,
+            check=False,
+            capture_output=True,
+        )
     base_ref = f"refs/remotes/{remote}/{base_branch}"
     verify_ref = process_runner.run(
         ["git", "rev-parse", "--verify", "--quiet", base_ref],
@@ -301,6 +304,10 @@ def downstream_diff_violation(
         check=False,
         capture_output=True,
     )
+    if spec.expected_base_sha is not None and (
+        verify_ref.return_code != 0 or verify_ref.stdout.strip() != spec.expected_base_sha
+    ):
+        return "target_base_unverified_or_changed"
     compare_ref = base_ref if verify_ref.return_code == 0 else base_branch
     merge_base = git_output(process_runner, ["merge-base", "HEAD", compare_ref], worktree_path)
     diff_text = git_output(process_runner, ["diff", "--no-color", merge_base], worktree_path)

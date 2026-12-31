@@ -312,13 +312,14 @@ def reconcile_cross_repo_stack_pause(
 
 @dataclass(frozen=True)
 class FinalDeliveryCheckRequest:
-    """正式来源交付门禁的完整输入对象。"""
+    """正式来源交付门禁的输入；预览可指定目标基线以禁止 fetch。"""
 
     worktree_path: Path
     issue: IssueSummary
     client: IGitHubClient
     process_runner: IProcessRunner
     config: AppConfig
+    preview_base_sha: str | None = None
 
 
 def ensure_final_source_delivery_ready(request: FinalDeliveryCheckRequest) -> str | None:
@@ -409,6 +410,7 @@ def ensure_final_source_delivery_ready(request: FinalDeliveryCheckRequest) -> st
             base_branch=request.config.worktree.base_branch or request.config.git.base_branch,
             candidate_head_sha=candidate.head_sha,
             state_dir=store.state_dir(worktree_path),
+            expected_base_sha=request.preview_base_sha,
         ),
     )
     if diff_reason:

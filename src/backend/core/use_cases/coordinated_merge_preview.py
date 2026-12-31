@@ -7,7 +7,7 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 
-from backend.core.shared.interfaces.agent_runner import IGitHubClient
+from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.models.agent_runner import DependencyDeclaration, RepositoryRunContext
 from backend.core.shared.prd_checklist import parse_prd_checklist
 from backend.core.shared.security.hosted_secrets import validate_owner_repo
@@ -33,14 +33,28 @@ from backend.core.use_cases.agent_runner_validation_checklist import (
 )
 from backend.core.use_cases.agent_runner_validation_parsing import validation_required
 from backend.core.use_cases.coordinated_merge_dependencies import plan_dependency_blockers
+from backend.core.use_cases.coordinated_merge_local_stack import (
+    LocalStackObservationRequest,
+    observe_local_stack_source,
+)
 from backend.core.use_cases.coordinated_merge_remote import observed_pr_state
-from backend.core.use_cases.coordinated_merge_sources import verified_preview_delivery
+from backend.core.use_cases.coordinated_merge_sources import (
+    PreviewStackContext,
+    observe_preview_delivery,
+)
 from backend.core.use_cases.issue_workspace import (
     issue_workspace_identity,
     local_issue_worktree_paths,
 )
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
+COORDINATED_CREDENTIAL_BLOCKER = "effective credential permission for merge has not been verified"
+COORDINATED_REVIEW_BLOCKER = "review and branch-protection requirements are not fully verified"
+COORDINATED_FINAL_SCAN_BLOCKER = "local verification and final forbidden-path scan remain required"
+COORDINATED_AUTHORITY_BLOCKER = (
+    "coordination authority and reservation are not verified in this preview"
+)
+COORDINATED_NO_SOURCE_FINGERPRINT = sha256(b"no-upstream-delivery-v1").hexdigest()
 
 
 @dataclass(frozen=True)
@@ -69,6 +83,7 @@ class CoordinatedPreviewRequest:
     repositories: dict[str, RepositoryRunContext]
     clients: dict[str, IGitHubClient]
     resolution_errors: dict[str, str] = field(default_factory=dict)
+    process_runner: IProcessRunner | None = None
 
 
 def parse_coordinated_plan(raw_plan: object) -> CoordinatedPlanInput:
@@ -87,8 +102,8 @@ def parse_coordinated_plan(raw_plan: object) -> CoordinatedPlanInput:
         raise ValueError("Plan must contain only 'members' and 'compatibility'.")
     raw_members = raw_plan["members"]
     compatibility = raw_plan["compatibility"]
-    if not isinstance(raw_members, list) or len(raw_members) < 2:
-        raise ValueError("Plan must contain at least two ordered members.")
+    if not isinstance(raw_members, list) or not raw_members:
+        raise ValueError("Plan must contain at least one ordered member.")
     if not isinstance(compatibility, str) or not compatibility.strip():
         raise ValueError("Plan must explain the compatibility of intermediate versions.")
     members: list[CoordinatedMember] = []
@@ -126,10 +141,25 @@ def _preview_member(
     """收集一个成员可核对的事实；未知状态只形成阻塞，不推断通过。"""
     blockers: list[str] = []
     facts: dict[str, object] = asdict(member)
+    facts["source_fingerprint"] = COORDINATED_NO_SOURCE_FINGERPRINT
     if member.repo_id in request.resolution_errors:
         return {**facts, "blockers": [request.resolution_errors[member.repo_id]]}, None
     repository = request.repositories[member.repo_id]
     client = request.clients[member.repo_id]
+    policy = {
+        "labels": asdict(repository.config.labels),
+        "safety": asdict(repository.config.safety),
+        "autopilot": asdict(repository.config.autopilot),
+        "git": asdict(repository.config.git),
+        "validation": asdict(repository.config.validation),
+        "runner": asdict(repository.config.runner),
+    }
+    facts["local_policy_digest"] = sha256(
+        json.dumps(policy, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()
+    facts["authorization_sources"] = []
+    facts["prd_anchor"] = None
+    facts["prd_fingerprint"] = None
     identity = repository.config.repositories.get(member.repo_id)
     registered_slug = identity.github_repo if identity is not None else None
     try:
@@ -186,6 +216,25 @@ def _preview_member(
             blockers.append("Issue identity does not match the requested target")
             facts["remote_observation"] = observed_pr_state({}, member.base)
             return {**facts, "blockers": blockers}, None
+        auto_merge_label = repository.config.labels.auto_merge.strip()
+        prd_auto_merge_label = repository.config.labels.prd_auto_merge.strip()
+        facts["authorization_sources"] = sorted(
+            source
+            for source, applies in (
+                ("repository-policy", repository.config.safety.auto_merge),
+                (
+                    f"issue-label:{auto_merge_label}",
+                    bool(auto_merge_label and auto_merge_label in issue.labels),
+                ),
+                (
+                    f"prd-label:{prd_auto_merge_label}",
+                    bool(prd_auto_merge_label and prd_auto_merge_label in issue.labels),
+                ),
+            )
+            if applies
+        )
+        prd_reference = extract_prd_path(issue.body)
+        facts["prd_anchor"] = prd_reference
         pr_context = client.get_pull_request_context_by_number(member.pr, require_success=True)
         if (
             pr_context is None
@@ -228,7 +277,7 @@ def _preview_member(
     if not isinstance(permissions, dict) or permissions.get("push") is not True:
         blockers.append("GitHub repository write role is absent or unknown")
     # 仓库响应中的角色不能证明当前令牌具有 Contents 写权限。
-    blockers.append("effective credential permission for merge has not been verified")
+    blockers.append(COORDINATED_CREDENTIAL_BLOCKER)
     if metadata.get("allow_squash_merge") is not True:
         blockers.append("repository squash merge permission is absent or unknown")
     if issue.state.upper() != "OPEN" or repository.config.labels.review not in issue.labels:
@@ -245,7 +294,7 @@ def _preview_member(
         blockers.append("PR is draft or its readiness is unknown")
     if metadata.get("mergeable") is not True or metadata.get("mergeable_state") != "clean":
         blockers.append("GitHub mergeability or protection status is not clean")
-    blockers.append("review and branch-protection requirements are not fully verified")
+    blockers.append(COORDINATED_REVIEW_BLOCKER)
     if pr_context.checks_state != "SUCCESS":
         blockers.append("PR checks are not confirmed successful")
     try:
@@ -287,7 +336,7 @@ def _preview_member(
         facts["forbidden_path_check"] = "unknown"
         facts["remote_observation"] = observed_pr_state({}, member.base)
         blockers.append(f"PR forbidden paths could not be inspected ({type(exc).__name__})")
-    blockers.append("local verification and final forbidden-path scan remain required")
+    blockers.append(COORDINATED_FINAL_SCAN_BLOCKER)
     if metadata.get("auto_merge_present") is not True or metadata.get("auto_merge") is not None:
         blockers.append("GitHub native auto-merge is enabled or its state is unknown")
     if has_contract_annotation(pr_context.body) or find_unrecognized_validation_block_marker(
@@ -300,6 +349,8 @@ def _preview_member(
     ):
         blockers.append("PR validation sign-off remains incomplete")
     scoped_prd_merge = issue_carries_prd_auto_merge_label(issue, repository.config)
+    if scoped_prd_merge and prd_reference is None:
+        blockers.append("PRD-specific auto-merge authorization requires a PRD path anchor")
     if (
         not scoped_prd_merge
         and repository.config.autopilot.require_verifier_pass
@@ -325,7 +376,6 @@ def _preview_member(
     worktrees = [path for path in worktree_candidates if path.is_dir()]
     worktree = worktrees[0] if len(worktrees) == 1 else None
     try:
-        prd_reference = extract_prd_path(issue.body)
         if prd_reference:
             if worktree is not None:
                 resolve_runner_prd_reference(worktree, prd_reference)
@@ -336,11 +386,40 @@ def _preview_member(
                 blockers.append("PRD acceptance record is outside the worktree")
             elif not is_prd_archive_path(str(prd_path.relative_to(worktree))):
                 blockers.append("PRD has not been archived")
-            elif (
-                not scoped_prd_merge
-                and parse_prd_checklist(prd_path.read_text(encoding="utf-8")).human_pending_items
-            ):
-                blockers.append("PRD human acceptance remains pending")
+            else:
+                prd_text = prd_path.read_text(encoding="utf-8")
+                if request.process_runner is None or not isinstance(head_sha, str):
+                    blockers.append("PRD anchor is not bound to the inspected PR head")
+                else:
+                    relative_prd = str(prd_path.relative_to(worktree))
+                    prd_blob = request.process_runner.run(
+                        [
+                            "git",
+                            "--no-lazy-fetch",
+                            "--no-replace-objects",
+                            "show",
+                            f"{head_sha}:{relative_prd}",
+                        ],
+                        cwd=worktree,
+                        check=False,
+                        capture_output=True,
+                        timeout=20,
+                    )
+                    if prd_blob.return_code != 0 or prd_blob.stdout != prd_text:
+                        blockers.append("PRD anchor is not bound to the inspected PR head")
+                    else:
+                        facts["prd_fingerprint"] = sha256(
+                            json.dumps(
+                                [prd_reference, prd_text],
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            ).encode("utf-8")
+                        ).hexdigest()
+                        if (
+                            not scoped_prd_merge
+                            and parse_prd_checklist(prd_text).human_pending_items
+                        ):
+                            blockers.append("PRD human acceptance remains pending")
     except Exception as exc:  # noqa: BLE001 - 保留先前事实并报告 PRD 状态未知。
         blockers.append(f"PRD acceptance could not be inspected ({type(exc).__name__})")
     declaration: DependencyDeclaration | None = None
@@ -350,14 +429,27 @@ def _preview_member(
             facts["cross_repository_source"] = "unknown"
             blockers.append("cross-repository dependency is unsupported or not authorized")
         elif declaration is not None and declaration.references:
-            source_verified = verified_preview_delivery(declaration, client, issue)
-            facts["cross_repository_source"] = "verified" if source_verified else "unknown"
-            if not source_verified:
+            stack = None
+            if (
+                declaration.sequence == "stack"
+                and worktree is not None
+                and request.process_runner is not None
+                and isinstance(head_sha, str)
+                and isinstance(base_sha, str)
+                and _SHA.fullmatch(head_sha)
+                and _SHA.fullmatch(base_sha)
+            ):
+                stack = PreviewStackContext(
+                    worktree, request.process_runner, repository.config, head_sha, base_sha
+                )
+            observation = observe_preview_delivery(declaration, client, issue, stack=stack)
+            facts["cross_repository_source"] = observation.state
+            facts["source_fingerprint"] = observation.fingerprint
+            if observation.state != "verified":
                 blockers.append(
                     "cross-repository dependency and final source are not verified in this preview"
                 )
-            elif declaration.sequence == "stack":
-                blockers.append("cross-repository stack final-source verification remains required")
+                blockers.append(f"cross-repository source is {observation.state}")
         if declaration is not None and declaration.issue_numbers:
             local_only = replace(
                 declaration,
@@ -381,13 +473,69 @@ def _preview_member(
                 else:
                     blockers.append("restricted or unsupported dependency is not verified")
         if declaration is not None and declaration.sequence == "stack":
-            if declaration.issue_numbers:
-                blockers.append("local stack upstream target and final source are not verified")
+            local_states = []
+            local_fingerprints = []
             for upstream_number in declaration.issue_numbers:
                 if not is_local_stack_upstream_merged(
                     client, upstream_number, require_success=True
                 ):
                     blockers.append(f"local stack upstream Issue #{upstream_number} is not merged")
+                    local_states.append("unmet")
+                    continue
+                if (
+                    request.process_runner is None
+                    or not isinstance(head_sha, str)
+                    or not isinstance(base_sha, str)
+                    or _SHA.fullmatch(head_sha) is None
+                    or _SHA.fullmatch(base_sha) is None
+                ):
+                    local_states.append("unknown")
+                    continue
+                state, fingerprint = observe_local_stack_source(
+                    LocalStackObservationRequest(
+                        client=client,
+                        process_runner=request.process_runner,
+                        repository_path=repository.repo_path,
+                        repository=registered_slug,
+                        repository_node_id=node_id,
+                        upstream_issue=upstream_number,
+                        downstream_pr=member.pr,
+                        target_branch=member.base,
+                        candidate_head=head_sha,
+                        target_head=base_sha,
+                    )
+                )
+                local_states.append(state)
+                if fingerprint is not None:
+                    local_fingerprints.append(fingerprint)
+            if local_states:
+                state = (
+                    "unmet"
+                    if "unmet" in local_states
+                    else "unknown"
+                    if "unknown" in local_states
+                    else "verified"
+                )
+                latest_issue = client.get_issue(member.issue)
+                if (
+                    latest_issue.number != issue.number
+                    or latest_issue.url.casefold().rstrip("/") != issue.url.casefold().rstrip("/")
+                    or latest_issue.state.upper() != issue.state.upper()
+                    or parse_dependency_marker(latest_issue.body) != declaration
+                ):
+                    state = "unknown"
+                facts["local_stack_source"] = state
+                if state != "verified":
+                    facts["source_fingerprint"] = None
+                    blockers.append("local stack upstream target and final source are not verified")
+                    blockers.append(f"local stack source is {state}")
+                elif isinstance(facts["source_fingerprint"], str):
+                    facts["source_fingerprint"] = sha256(
+                        json.dumps(
+                            [facts["source_fingerprint"], local_fingerprints],
+                            separators=(",", ":"),
+                        ).encode("utf-8")
+                    ).hexdigest()
     except Exception as exc:  # noqa: BLE001 - 依赖不可核实时阻塞。
         blockers.append(f"dependency or final-source verification failed ({type(exc).__name__})")
     return {**facts, "blockers": blockers}, declaration
@@ -425,7 +573,7 @@ def preview_coordinated_merge(request: CoordinatedPreviewRequest) -> dict[str, o
     if len(set(nonempty_slugs)) != len(nonempty_slugs) or len(set(node_ids)) != len(node_ids):
         group_blockers.append("multiple registry entries identify the same GitHub repository")
     group_blockers.extend(plan_dependency_blockers(members, declarations))
-    group_blockers.append("coordinated reservation, execution and recovery are not available yet")
+    group_blockers.append(COORDINATED_AUTHORITY_BLOCKER)
     digest_input = {
         "members": members,
         "compatibility": request.plan.compatibility,

@@ -84,6 +84,7 @@ nav:
       - 效果与试用记录: checks/trials.md
   - 使用指南:
       - 跨仓库开发与交付依赖指南: guides/cross-repository-development.md
+      - 协调合并受信写入端契约: guides/coordinated-merge-authority.md
       - 跨仓候选进程隔离与候选服务超时清理: guides/candidate-process-isolation.md
       - 配置说明: guides/configuration.md
       - 部署指南: guides/deployment.md

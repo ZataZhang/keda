@@ -56,15 +56,28 @@ def _fixed_delivery_query(argv: list[str], payload: object) -> bool:
     if set(variables) != {"id", "number", "tag", "ref", "published", "tagged"}:
         return False
     node_id = variables["id"]
+    tag = variables["tag"]
+    tag_valid = (
+        isinstance(tag, str)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./+-]{0,127}", tag) is not None
+        and variables["ref"] == f"refs/tags/{tag}"
+        and variables["tagged"] is True
+        and type(variables["published"]) is bool
+    )
     return bool(
         isinstance(node_id, str)
         and re.fullmatch(r"[A-Za-z0-9_+/=-]{1,256}", node_id)
         and type(variables["number"]) is int
         and 0 < variables["number"] <= 2_147_483_647
-        and variables["tag"] == ""
-        and variables["ref"] == "refs/tags/"
-        and variables["published"] is False
-        and variables["tagged"] is False
+        and (
+            tag_valid
+            or (
+                tag == ""
+                and variables["ref"] == "refs/tags/"
+                and variables["published"] is False
+                and variables["tagged"] is False
+            )
+        )
     )
 
 

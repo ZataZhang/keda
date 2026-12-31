@@ -45,6 +45,14 @@ query Delivery($id:ID!, $number:Int!, $tag:String!, $ref:String!, $published:Boo
 """
 
 
+def _delivery_pin_path(node_id: str, tag: str) -> Path:
+    identity = json.dumps([node_id, tag]).encode("utf-8")
+    return (
+        resolve_registry_config_toml_path().with_name("delivery-pins")
+        / hashlib.sha256(identity).hexdigest()
+    )
+
+
 class GitHubDeliveryReader:
     """只在本机注册的消费方与来源之间开放单向读取。"""
 
@@ -75,8 +83,7 @@ class GitHubDeliveryReader:
         directory.mkdir(mode=0o700, exist_ok=True)
         if directory.is_symlink():
             return False
-        identity = json.dumps([node_id, tag]).encode("utf-8")
-        record = directory / hashlib.sha256(identity).hexdigest()
+        record = _delivery_pin_path(node_id, tag)
         try:
             with record.open("x", encoding="utf-8") as stream:
                 stream.write(commit_sha)
@@ -87,6 +94,17 @@ class GitHubDeliveryReader:
                 and record.read_text(encoding="utf-8") == commit_sha
             )
         return True
+
+    def read_delivery_tag_pin(self, node_id: str, tag: str) -> str | None:
+        """只读已有标签固定记录；缺失或重定向时不创建记录。"""
+        record = _delivery_pin_path(node_id, tag)
+        if record.parent.is_symlink() or record.is_symlink() or not record.is_file():
+            return None
+        try:
+            commit_sha = record.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        return commit_sha if re.fullmatch(r"[0-9a-f]{40}", commit_sha) else None
 
     def delivery_snapshot(
         self, node_id: str, number: int, tag: str = "", *, tag_only: bool = False

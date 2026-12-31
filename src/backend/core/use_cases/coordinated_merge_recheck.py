@@ -17,7 +17,13 @@ _OBSERVED_FIELDS = (
     "mergeable_state",
     "forbidden_path_check",
     "cross_repository_source",
+    "local_stack_source",
+    "source_fingerprint",
+    "authorization_sources",
+    "prd_anchor",
+    "prd_fingerprint",
     "remote_observation",
+    "local_policy_digest",
 )
 
 
@@ -68,12 +74,16 @@ def compare_coordinated_previews(
         raise ValueError("Preview group blockers are invalid.")
     group_added = [blocker for blocker in new_group if blocker not in old_group]
     group_cleared = [blocker for blocker in old_group if blocker not in new_group]
+    authority_changed = previous.get("authority_preflight") != current.get("authority_preflight")
     return {
-        "tracked_fields_changed": bool(changes or group_added or group_cleared),
+        "tracked_fields_changed": bool(
+            changes or group_added or group_cleared or authority_changed
+        ),
         "observation_digest_changed": previous.get("digest") != current.get("digest"),
+        "authority_preflight_changed": authority_changed,
         "members": changes,
         "group_blockers_added": group_added,
         "group_blockers_cleared": group_cleared,
         "current_digest": current.get("digest"),
-        "scope": "Observed fields only; compatibility, policy and merge authorization remain unverified.",
+        "scope": "Observed fields only; an authority report is not an audit, approval or reservation.",
     }

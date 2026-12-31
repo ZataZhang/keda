@@ -985,6 +985,12 @@ class GitHubCliClient(GitHubDeliveryReader):
 
         return get_coordinated_merge_metadata(self, pr_number)
 
+    def get_unique_coordinated_merged_pr(self, branch: str) -> str | None:
+        """严格确认协调计划上游分支只有一条已合入 PR。"""
+        from backend.infrastructure.github_coordinated_merge import get_unique_coordinated_merged_pr
+
+        return get_unique_coordinated_merged_pr(self, branch)
+
     def get_coordinated_merge_changed_paths(self, pr_number: int, expected_count: int) -> list[str]:
         """只读获取可核对完整性的协调计划 PR 路径。"""
         from backend.infrastructure.github_coordinated_merge import (

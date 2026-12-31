@@ -1,6 +1,33 @@
 ## 人审导航 / Human Review Navigation
 
-本次有只读预览的开发烟测，尚无完整产品验收演示。下列结果不构成 rv-1、rv-2 或 rv-3 通过。
+本次使用实际 CLI、三个隔离 bare Git 远端和托管协议替身。该结果不证明真实 GitHub 的权限、分支保护、旧客户端或原生自动合并 fencing；rv-3 的无关普通 PR 已经由真实 daemon 队列入口调用 `gh pr merge`，并从隔离 bare Git main ref 读回 merge SHA。生产协调服务未提供，Windows 和提交后的独立 verifier 尚未完成。
+
+| 要观察的结果 | 本地入口 | 实际观察 |
+|---|---|---|
+| 撤权或批准后 head 改变时首次写入前全组零合并 | `open "tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge/human-review-checklist.html"`，第 1 项；[rv-1](rv-1-read-only-preview.md) | 权限、head、端点策略和本仓 Stack 来源变化分别阻塞；受阻前目标 refs 不变。 |
+| 第二步失败、丢包后对账和续跑 | `open "tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge/human-review-checklist.html"`，第 2 项；[rv-2](rv-2-sequential-recovery.md) | alpha 保留；新 HOME 对账 beta 后续跑；请求序号为 0、1、1、2。 |
+
+主演示（真实隔离 CLI 与 Git，托管端 mock，未验证真实 GitHub）：`open "tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge/demo-coordinated-merge.mp4"`。录屏单独运行 §9.1 的三步，结果画面各保留 4.5 秒并带中文字幕；它将真实命令结果呈现在浏览器中，不是回归用例的视频。录屏时长 49.56 秒，H.264 / yuv420p；三张抽帧已检查清晰度和 mock 标记。
+
+[rv-3](rv-3-competition-cancel.md) 记录真实 daemon、两个重叠计划、取消及无关 PR 的隔离结果。普通 PR #4 的 `gh pr merge` 在租约有效时以 head 匹配更新 bare Git main；取消后 alpha 已合入历史保持不变，beta main 指向该普通 PR 的 merge SHA。原始输出见 [rv-3-ordinary-queue-merge.txt](rv-3-ordinary-queue-merge.txt)，各项命令、负控和边界列于 [evidence.json](evidence.json)。普通队列身份漂移与对账编号回退仍由各自专项复核；刷新上下文测试中 PR #11 的合并日志来自 FakeGitHubClient，未实际写入 Git。没有静态图。
+
+本次 HEAD `b5ec3cb34d327f8488221a9b6f500f12a9db188e`；非证据工作文件 SHA-256 摘要 `d43a2bdd57a241f0eebceebff5bebe86d84a37a2a0d1f47512932550e11ccbe6`，清单位于 `.agent-runner/issue-802-working-files.json`。它是文件快照而非 Git tree；runner 必须在提交后绑定最终树并重跑。HEAD 导出叠加候选文件的单项输出为 `rv-*-clean-export.txt`，不是提交后的干净检出。
+
+## 本次实现与验证边界
+
+未知操作对账若丢失编号、退回待执行或归因到另一编号，客户端立即停止；停止计划须显式续跑。真实 CLI 测试在第二次 Git 写入后丢包，注入不完整对账回包并观察停止，再读取真实隔离回执恢复而没有重发。旧实现的单元负控实际发起重复合并；旧版本真实 CLI 在同一隔离场景中因 base 已变化停止，但没有指出操作编号丢失，见 `rv-2-reconcile-cli-negative.txt`。
+
+已配置协调端的普通队列即使获得非受控答复也保持 PR 身份绑定；rebase、签核刷新、Draft 转换和检查等待后重新核对 PR 地址与目标仓库节点。未配置协调端的单仓旧路径不增加这些读取。完整普通队列的基本成功路径新增三次身份核对，每次读取仓库及 PR 两个托管端点；签核或 Draft 刷新另有核对，实际请求总数还包含额度探测。缺少可比基线耗时和人工接管次数，不推断规模收益。
+
+当前仓库只有 HTTP 客户端和隔离协议样例；客户端不能独立证明端点返回的真实权限、保护、兼容性和排他声明。未经审计的端点若错误报告满足条件，客户端可能尝试真实合并，因此不得配置此类生产端点。服务控制受控范围切换和在途写入仍是外部实现责任。
+
+批准摘要现在包含实际授权来源、PRD 锚点及候选 head 中 PRD blob 的指纹；预检会把本机 PRD 文件与 `git show <candidate-head>:<anchor>` 的只读结果比对，摘要变化会在批准刷新时拒绝。其负控/正例正在按当前树复跑；这不解除生产端点审计和托管 fencing 阻塞。
+
+最终候选专项 76 项通过；`just test` 在工作树内隔离副本通过 378 项（369.17 秒），61 个源码、测试和文档文件与原工作树逐字节一致。`just lint --reuse`、`just ci-local` 与 `uv run mkdocs build --strict` 通过。结构化证据重放 3/3 通过，各项分别 62.7、52.0、71.2 秒；声明人审 HTML 后的最终重放见 `.agent-runner/issue802-round3-evidence-check-review-page.log`。只读调用证据收集器确认 manifest、人审页和视频均会被发现。执行者自检不能代替 runner 的最终独立 verifier。
+
+新增客户端模块和 `tests/` 样例仍为未跟踪文件，原索引为空；导出副本将它们叠加到 HEAD 后运行三项命令。只读核对 `agent_runner_commit.py` 的提交代理与其专项测试表明 runner 在后续提交阶段处理未忽略的新文件；本轮未暂存，不能以此声称最终提交树已包含这些文件。证据 manifest 和视频按仓库配置由后续证据分支流程收集。
+
+以下是历史开发记录，不代表本次完整验收。
 
 ## 第三次恢复：来源核对和远端状态观察
 

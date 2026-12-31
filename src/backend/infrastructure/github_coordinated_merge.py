@@ -3,11 +3,49 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from urllib.parse import urlencode
+import re
 
 from backend.infrastructure.github_pr_ops import _request_rest_json
 
 if TYPE_CHECKING:
     from backend.infrastructure.github_pr_ops import _ClientProtocol
+
+
+def get_unique_coordinated_merged_pr(client: _ClientProtocol, branch: str) -> str | None:
+    """只在完整且唯一的同仓来源分支查询中返回已合入 PR。"""
+    owner_repo = client._get_owner_repo()
+    owner = owner_repo.split("/", 1)[0]
+    query = urlencode({"state": "closed", "head": f"{owner}:{branch}"})
+    entries = _request_rest_json(client, f"repos/{owner_repo}/pulls?{query}", per_page=True)
+    if not isinstance(entries, list) or len(entries) >= 100:
+        raise RuntimeError("Merged PR lookup is incomplete.")
+    matches = []
+    for entry in entries:
+        if not isinstance(entry, dict) or "merged_at" not in entry:
+            raise RuntimeError("Merged PR lookup is malformed.")
+        if entry["merged_at"] is None:
+            continue
+        head = entry.get("head")
+        url = entry.get("html_url")
+        if (
+            not isinstance(entry["merged_at"], str)
+            or not entry["merged_at"]
+            or not isinstance(head, dict)
+            or head.get("ref") != branch
+            or not isinstance(url, str)
+            or re.fullmatch(
+                rf"https://github\.com/{re.escape(owner_repo)}/pull/[1-9][0-9]*",
+                url.rstrip("/"),
+                flags=re.IGNORECASE,
+            )
+            is None
+        ):
+            raise RuntimeError("Merged PR identity is unknown.")
+        matches.append(url.rstrip("/"))
+    if len(matches) > 1:
+        raise RuntimeError("More than one merged PR matches the source branch.")
+    return matches[0] if matches else None
 
 
 def get_coordinated_merge_metadata(client: _ClientProtocol, pr_number: int) -> dict:
@@ -54,6 +92,9 @@ def get_coordinated_merge_metadata(client: _ClientProtocol, pr_number: int) -> d
         "base_branch": base.get("ref"),
         "base_sha": base.get("sha"),
         "head_sha": head.get("sha"),
+        "head_repository_node_id": head.get("repo", {}).get("node_id")
+        if isinstance(head.get("repo"), dict)
+        else None,
         "state": pull_request.get("state"),
         "merged": pull_request.get("merged"),
         "merge_sha": pull_request.get("merge_commit_sha"),

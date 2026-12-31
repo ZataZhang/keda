@@ -550,6 +550,7 @@ class IGitHubClient(ABC):
     delivery_snapshot: Callable[..., dict] | None = None
     read_delivery_probe: Callable[[ProbeRequest], ProbeObservation] | None = None
     pin_delivery_tag: Callable[[str, str, str], bool] | None = None
+    read_delivery_tag_pin: Callable[[str, str], str | None] | None = None
 
     def read_authorized_delivery(self, reference: DependencyReference) -> UpstreamDelivery | None:
         """按本地授权绑定实时读取指定任务的主线合入与验收证据。
@@ -781,6 +782,10 @@ class IGitHubClient(ABC):
             NotImplementedError: 托管平台尚不支持该读取。
             RuntimeError: 无法确认远端返回的身份。
         """
+        raise NotImplementedError
+
+    def get_unique_coordinated_merged_pr(self, branch: str) -> str | None:
+        """严格读取来源分支唯一已合入 PR；歧义或查询不完整时失败。"""
         raise NotImplementedError
 
     def get_coordinated_merge_changed_paths(self, pr_number: int, expected_count: int) -> list[str]:

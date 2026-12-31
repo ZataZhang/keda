@@ -47,6 +47,7 @@ from backend.api.cli_parsed_commands.coordinated_merge import (
     run_coordinated_merge_plan,
     run_coordinated_merge_status,
 )
+from backend.api.cli_parsed_commands.coordinated_merge_actions import run_coordinated_merge_action
 from backend.api.cli_parsed_commands.container import (
     run_container_auth_import_command,
     run_container_down_command,
@@ -141,6 +142,10 @@ _DISPATCH_TABLE: dict[str, callable] = {
     "pr coordinate plan": run_coordinated_merge_plan,
     "pr coordinate status": run_coordinated_merge_status,
     "pr coordinate cancel": run_coordinated_merge_cancel,
+    "pr coordinate approve": run_coordinated_merge_action,
+    "pr coordinate execute": run_coordinated_merge_action,
+    "pr coordinate resume": run_coordinated_merge_action,
+    "pr coordinate reconcile": run_coordinated_merge_action,
     "daemon": run_daemon_command,
     "recover": run_recover_command,
     "blocked-continue": run_blocked_continue_command,
