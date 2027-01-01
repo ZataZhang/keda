@@ -1,22 +1,9 @@
 #!/usr/bin/env python3
 """基于 AST 反向依赖图与专项规则的本地 / CI 纯增量测试选择与按需 Nightly 判定。
 
-用法：
-    uv run python scripts/shared/testing/test_tiers.py local-plan
-    uv run python scripts/shared/testing/test_tiers.py ci-plan
-    python3 scripts/shared/testing/test_tiers.py nightly-check
-    uv run python scripts/shared/testing/test_tiers.py policy-version
-
-设计要点：
-- 本地 `just test` / `just test-changed` 与远程 PR / `main` push 共用 `classify_change_paths`，
-  只依据 Python 标准库 `ast` 解析 import 关系与少量专项路径规则选测，不并入固定核心名单。
-- 明确免测（文档/图片、仅改 `mkdocs.yml` 顶层导航、命中前端专项模式）跳过 Python 测试；
-  工具链/工作流/脚本配置（`justfile*`、`.github/workflows/*`、`.kedacode.toml`、`hooks/*`、
-  `scripts/*`）映射到 `tests/guards/` 守卫测试；可映射改动按 AST 传递闭包一次 pytest 跑完；
-  真正的全局 Python 配置（`tests/conftest.py`、`pytest.ini`、`pyproject.toml`、`uv.lock` 等）
-  或无映射源码返回 `full`，由远程当次运行常规全量并执行成本棘轮，本地 `just test` 跑
-  `tests/guards/` 守卫兜底并提示全量交由远程 CI（或手动 `just test all`）。
-- Nightly `head_sha` 查询只依赖标准库 `urllib`，无需安装 `gh`；API 失败或无历史时保守跑全量。
+local-plan 与 ci-plan 共用路径分类和 AST 依赖闭包，policy-version 绑定测试标记。
+专项映射、免测及全量回退规则见 docs/ai-standards/testing.md。
+nightly-check 只用标准库，不能核实历史时保守跑全量。
 """
 
 from __future__ import annotations
@@ -37,7 +24,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-SELECTION_POLICY_VERSION = "ast-incremental-v4"
+SELECTION_POLICY_VERSION = "ast-incremental-v6"
 
 MODE_INCREMENTAL = "incremental"
 MODE_SKIP = "skip"
@@ -521,6 +508,8 @@ def _exemption_reason(
     """判断单路径是否属于明确免测 Python 的范围，返回空串表示非明确免测。"""
     if TEST_EXCLUDED_SUFFIX_PATTERN.search(relative_path):
         return "文档/图片/非代码后缀改动"
+    if re.fullmatch(r"docs/prototypes/(?:[^/]+\.html|prototype-registry\.js)", relative_path):
+        return "交互原型页面或注册表，由文档构建覆盖"
     if relative_path == "mkdocs.yml":
         if _is_mkdocs_nav_only_change(base_ref, repo_root):
             return "mkdocs.yml 仅修改顶层导航，由严格文档构建覆盖"
@@ -673,6 +662,20 @@ def classify_change_paths(
 
         changed_file = root / relative_path
         if changed_file.is_file() and not changed_file.is_symlink():
+            page_asset = re.fullmatch(
+                r"docs/prototypes/(?!assets/)([\w-]+)/(?:index\.html|(?:assets/)?[\w.-]+\.(?:js|css))",
+                relative_path,
+            )
+            if re.fullmatch(
+                r"docs/prototypes/assets/prototype(?:-[\w-]+)?\.(?:js|css)", relative_path
+            ) or (
+                page_asset and (root / "docs/prototypes" / page_asset[1] / "index.html").is_file()
+            ):
+                _record_tests(
+                    ["tests/guards/shared/test_prototype_assets.py"],
+                    f"{relative_path}（原型静态资源）",
+                    origin_hits,
+                )
             if relative_path in project_tests:
                 _record_tests(
                     sorted(project_tests[relative_path]),

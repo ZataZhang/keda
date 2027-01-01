@@ -60,6 +60,7 @@ AI 代理默认不会设置该变量，因此会被 hook 拦下——这是"指�
 | `shared/test_check_prd_evidence.py` | PRD 证据门禁（`scripts/shared/just/check_prd_evidence.sh`）：证据目录里的静态图必须在证据报告里用 `![](…)` 就地嵌入（`open` 命令不算呈递），失败要点名漏嵌文件；无报告、无图片、录屏均不得误伤 |
 | `shared/test_check_test_budget.py` | JUnit 统计、全量用例数趋势及增量报告只读基线的契约 |
 | `shared/test_local_core.py` | 项目快速档的名单校验、改动测试合并与错误处理 |
+| `shared/test_prototype_assets.py` | 原型入口引用的本地脚本与样式表、配套静态文件完整性，见 [测试规范](../../docs/ai-standards/testing.md) |
 | `shared/test_test_tiers.py` | AST 增量选测、纯类型和运行时导入、未知影响回退与计划内全量的判定和摘要 |
 | `shared/test_check_schema_conventions.py` | schema convention hook（`hooks/shared/check_schema_conventions.py`）：迁移脚本命名校验、分隔符与 revision 一致性 |
 | `shared/test_duplication_check_utils.py` | duplication-check 共享 git helper（`hooks/shared/duplication_check_utils.py`） |
