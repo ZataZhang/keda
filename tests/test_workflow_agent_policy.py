@@ -172,3 +172,48 @@ def test_repair_single_invocation_obeys_deadline_and_inactivity(role, tmp_path, 
     with bind_agent_budget(node, "one", datetime.now(UTC)), pytest.raises(TimeoutError):
         adapter.invoke(ModelSelection("codex"), "run", "task")
     assert len(calls) == 1
+
+
+def test_workflow_repair_review_allows_declared_read_only_generate_profile(tmp_path, monkeypatch):
+    """串行工作流审核放行声明 read_only=True 的 generate profile，仍拒绝非只读 profile。"""
+    from types import SimpleNamespace
+    from backend.core.shared.models.agent_spec import AgentProfileSpec
+    from backend.core.use_cases.repair_decision import RepairRejected
+    from backend.engines.agent_runner import workflow_repair
+
+    review_node = WorkflowNode(
+        id="review",
+        name="审核",
+        kind=WorkflowNodeKind.AGENT,
+        capability="agent.lifecycle",
+        parameters={"role": "review", "repair_decision": {"actions": ["pass", "blocked"]}},
+    )
+    graph = SimpleNamespace(nodes=(review_node,), edges=())
+    context = SimpleNamespace(
+        node=review_node,
+        execution=SimpleNamespace(execution_id="rev-1"),
+        execution_history=(),
+        inputs={},
+        run=SimpleNamespace(frozen_definition=graph),
+        attempt_index=1,
+        cancel_check=None,
+    )
+    runtime = SimpleNamespace(process_runner=None, issue=None)
+    adapter = workflow_repair.LifecycleRepair(context, AppConfig(), runtime, tmp_path)
+    monkeypatch.setattr(adapter, "review", lambda *_args: SimpleNamespace(result="pass"))
+
+    monkeypatch.setattr(
+        workflow_repair,
+        "resolve_profile_spec",
+        lambda *_: AgentProfileSpec(read_only=True, read_only_enforced=False),
+    )
+    plan = adapter.plan({"agent": "kimi"})
+    assert plan.effective_agent_config["agent"] == "kimi"
+
+    monkeypatch.setattr(
+        workflow_repair,
+        "resolve_profile_spec",
+        lambda *_: AgentProfileSpec(read_only=False, read_only_enforced=False),
+    )
+    with pytest.raises(RepairRejected, match="审核需要只读 generate profile"):
+        adapter.plan({"agent": "kimi"})

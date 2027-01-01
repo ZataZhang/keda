@@ -362,9 +362,11 @@ def test_run_commit_workflow_skips_fix_agent_when_disabled(
                 )
             )
 
-    agent_commands = [c for c in fake_runner.calls if tuple(c)[:1] == ("claude",)]
-    assert len(agent_commands) == 1
-    assert all("Fix the verification failure" not in tuple(c)[-1] for c in agent_commands)
+    run_commands = [
+        c for c in fake_runner.calls if tuple(c)[:1] == ("claude",) and "--output-format" in c
+    ]
+    assert len(run_commands) == 1
+    assert all("Fix the verification failure" not in tuple(c)[-1] for c in run_commands)
     assert "Fix Agent disabled for Issue #1" in caplog.text
     assert "Starting Fix Agent" not in caplog.text
 
@@ -410,6 +412,9 @@ def test_run_commit_workflow_recovery_uses_recovery_timeout_seconds(
                     raise RuntimeError(f"Command failed: {command}")
                 return result
             if command_tuple[:1] == ("claude",):
+                if "--output-format" not in command_tuple:
+                    # 恢复诊断走只读 generate profile，不计入 recovery 尝试。
+                    return CommandResult(command_tuple, 0, "", "")
                 self._agent_calls += 1
                 self.timeouts.append(timeout)
                 self.inactivity_timeouts.append(inactivity_timeout)
@@ -451,7 +456,9 @@ def test_run_commit_workflow_recovery_uses_recovery_timeout_seconds(
         )
 
     claude_indices = [
-        index for index, call in enumerate(fake_runner.calls) if tuple(call)[:1] == ("claude",)
+        index
+        for index, call in enumerate(fake_runner.calls)
+        if tuple(call)[:1] == ("claude",) and "--output-format" in call
     ]
     assert len(claude_indices) == 2
     assert fake_runner.timeouts[1] == 60
