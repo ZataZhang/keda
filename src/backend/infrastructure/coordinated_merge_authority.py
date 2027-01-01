@@ -9,6 +9,7 @@ import urllib.request
 
 from backend.core.shared.interfaces.coordinated_merge_authority import (
     CoordinationAuthorityError,
+    encode_coordination_message,
     unique_coordination_json_object,
 )
 from backend.infrastructure.config.coordinated_merge_settings import (
@@ -62,7 +63,7 @@ class HttpCoordinatedMergeAuthority:
         if operation not in _OPERATIONS:
             raise CoordinationAuthorityError("Unknown coordination operation.")
         try:
-            encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            encoded = encode_coordination_message(payload)
             request = urllib.request.Request(
                 f"{self._url}/v1/coordinate/{operation}",
                 data=encoded,

@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Protocol
+
+
+def encode_coordination_message(payload: dict[str, object]) -> bytes:
+    """按协调协议将请求或响应统一编码为紧凑的 UTF-8 JSON。"""
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def unique_coordination_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:

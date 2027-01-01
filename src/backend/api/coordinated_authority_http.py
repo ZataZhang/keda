@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from backend.core.shared.interfaces.coordinated_merge_authority import (
     CoordinationAuthorityError,
     ICoordinatedMergeAuthority,
+    encode_coordination_message,
     unique_coordination_json_object,
 )
 from backend.core.use_cases.coordinated_merge_assessment import COORDINATED_IDENTIFIER
@@ -76,7 +77,7 @@ class _AuthorityHandler(BaseHTTPRequestHandler):
         """不把请求地址、计划身份或凭据写入默认访问日志。"""
 
     def _reply(self, code: int, result: dict[str, object]) -> None:
-        body = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = encode_coordination_message(result)
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
