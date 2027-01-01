@@ -146,6 +146,21 @@ class TestExtractUsageEvent:
 class TestStreamUsageCollector:
     """流式收集器：累计 assistant 请求用量，兼容最后一个 result usage。"""
 
+    def test_ignores_truncated_and_wrapped_events(self) -> None:
+        collector = StreamUsageCollector()
+        event = '{"type":"result","usage":{"input_tokens":7},"session_id":"s1","model":"m1"}'
+        for invalid_line in (event[:-1], f"[{event}]"):
+            collector.observe_line(invalid_line)
+            assert collector.usage is None
+            assert collector.session_id is None
+            assert collector.reported_model is None
+
+        collector.observe_line(event)
+        assert collector.usage is not None
+        assert collector.usage.total_tokens == 7
+        assert collector.session_id == "s1"
+        assert collector.reported_model == "m1"
+
     def test_codex_turn_usage_excludes_cached_input_from_base_price(self) -> None:
         collector = StreamUsageCollector()
         for _ in range(2):

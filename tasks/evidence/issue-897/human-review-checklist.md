@@ -1,23 +1,22 @@
 # Human review checklist · Issue #897
 
-**Human decision:** accept the focused refactor or request changes. [Issue #897](https://github.com/ZataZhang/keda/issues/897)
+## Selection and review finding
 
-## Change
+CI succeeded. The installer conversion had only two independent sites. Four calls counted separate handlers twice. Both installer and desktop test files now match the base, preserving the original handlers and suite.
 
-Consolidated repeated HTTP and network error conversion in the desktop Release download and checksum paths. Added coverage for missing assets, other HTTP failures, and network failures.
+On base `c10c06e5` and the final tree, run `jscpd src/backend --min-lines 5 --min-tokens 20 --reporters json --output .agent-runner/scan` (4.1.1). Across 713 sources the reported clone count went from 902 to 901. Inspect the two baseline matches in [agent_stream_usage.py](../../../src/backend/infrastructure/agent_stream_usage.py) starting at 132/228 and 133/268. They overlap the same six complete lines at 135–140, 231–236 and 270–275 in three independent functions.
 
-## Evidence
+- `_extract_stream_usage_event`, `extract_session_id_event` and `extract_reported_model_event` now use `_parse_stream_event` for JSON decoding and object validation. Each keeps its cheap filter and field rules.
+- This shared failure boundary affects usage, resume and model attribution in a module changed by #867 and #772. The five-site CLI repository lookup candidate already delegated to one resolver and repeated argument forwarding. The stream extraction removes three implementations without coupling commands.
+- The sensitive final scan still matches the usage/session caller guards (142/235). Only one decoder remains. No public contract or navigation changed.
+- [Docs checkpoint](doc-check-record.md) remains unchanged because refactoring qualified.
 
-- [installer.py](../../../src/backend/engines/desktop_companion/installer.py) — shared error conversion used by both download paths.
-- [test_desktop_companion.py](../../../tests/test_desktop_companion.py) — conversion cases and chained cause.
-- [doc-check-record.md](doc-check-record.md) — docs scope skipped and checkpoint carried forward.
-- `uv run pytest tests/test_desktop_companion.py -q`: the first run exposed an incorrect expected `URLError` string in the new test; after correcting the expectation, 55 passed.
-- `just test`: 145 passed; lint passed on rerun. The first run stopped after ruff-format reformatted the touched files.
-- Direct jscpd scan of `installer.py`: 0 clones. Pylint duplicate-code and architecture, guideline-consistency, and max-file-lines checks passed under `just lint --reuse`.
-- `git diff --check`: passed.
+## Verification
 
-## Unverified and next action
+- [Collector regression](../../../tests/test_agent_stream_usage.py) passed before and after extraction. Truncated JSON and a wrapped object yield no observations, and the next valid event populates all three fields.
+- `uv run pytest tests/test_agent_stream_usage.py tests/test_desktop_companion.py -q` passed 121 tests. `just test` passed lint and 211 tests.
+- `just lint --reuse` hit a nodeenv version parsing error installing the jscpd hook. Running `uv run python hooks/shared/run_jscpd_duplication_check.py src/backend/infrastructure/agent_stream_usage.py` directly with jscpd 4.1.1 passed.
+- Pylint reported no candidate-touching duplicates. Its wrapper flagged a concurrent edit to this checklist during the scan. Architecture, guideline consistency and file length checks passed.
+- `git diff c10c06e5 --check` passed. No live provider session was run.
 
-Docs history was not audited because refactor had higher priority; its checkpoint remains unavailable. The jscpd pre-commit environment could not install Node `27.0.0-alpha.0.6.0` because nodeenv rejected the version string; the direct focused jscpd scan passed. No live GitHub Release download was exercised.
-
-Review the refactor and evidence, then accept or request changes. Merge the resulting PR with `Closes #897` to close the Issue.
+Review the three preserved caller filters and the collector regression, then accept or request changes.
