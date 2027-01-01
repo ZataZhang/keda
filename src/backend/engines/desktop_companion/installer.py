@@ -15,6 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import NoReturn
 
 _RELEASE_REPOSITORY = "ZataZhang/keda"
 _APP_BUNDLE_IDENTIFIER = "com.kedacode.desktop"
@@ -372,18 +373,9 @@ def _download_release_bytes(*, release_tag: str, asset_name: str) -> bytes:
         with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT_SECONDS) as response:
             return response.read()
     except urllib.error.HTTPError as error:
-        if error.code == 404:
-            raise DesktopCompanionInstallError(
-                f"Release {release_tag} does not contain {asset_name}. "
-                "Upgrade kedacode to a version with a published desktop app."
-            ) from error
-        raise DesktopCompanionInstallError(
-            f"GitHub returned HTTP {error.code} while downloading {asset_name}."
-        ) from error
+        _raise_release_download_error(error, release_tag=release_tag, asset_name=asset_name)
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise DesktopCompanionInstallError(
-            f"Could not download {asset_name} from GitHub: {error}"
-        ) from error
+        _raise_release_download_error(error, release_tag=release_tag, asset_name=asset_name)
 
 
 def _download_and_verify_release_asset(
@@ -412,24 +404,36 @@ def _download_and_verify_release_asset(
                 destination_file.write(downloaded_chunk)
                 actual_digest.update(downloaded_chunk)
     except urllib.error.HTTPError as error:
-        if error.code == 404:
-            raise DesktopCompanionInstallError(
-                f"Release {release_tag} does not contain {asset_name}. "
-                "Upgrade kedacode to a version with a published desktop app."
-            ) from error
-        raise DesktopCompanionInstallError(
-            f"GitHub returned HTTP {error.code} while downloading {asset_name}."
-        ) from error
+        _raise_release_download_error(error, release_tag=release_tag, asset_name=asset_name)
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise DesktopCompanionInstallError(
-            f"Could not download {asset_name} from GitHub: {error}"
-        ) from error
+        _raise_release_download_error(error, release_tag=release_tag, asset_name=asset_name)
 
     if actual_digest.hexdigest() != expected_digest:
         destination_path.unlink(missing_ok=True)
         raise DesktopCompanionInstallError(
             f"Checksum verification failed for {asset_name}; the app was not installed."
         )
+
+
+def _raise_release_download_error(
+    download_error: urllib.error.HTTPError | urllib.error.URLError | TimeoutError | OSError,
+    *,
+    release_tag: str,
+    asset_name: str,
+) -> NoReturn:
+    """把 Release 资产下载异常转换成安装器错误。"""
+    if isinstance(download_error, urllib.error.HTTPError):
+        if download_error.code == 404:
+            raise DesktopCompanionInstallError(
+                f"Release {release_tag} does not contain {asset_name}. "
+                "Upgrade kedacode to a version with a published desktop app."
+            ) from download_error
+        raise DesktopCompanionInstallError(
+            f"GitHub returned HTTP {download_error.code} while downloading {asset_name}."
+        ) from download_error
+    raise DesktopCompanionInstallError(
+        f"Could not download {asset_name} from GitHub: {download_error}"
+    ) from download_error
 
 
 def _expected_asset_digest(checksum_text: str, asset_name: str) -> str:

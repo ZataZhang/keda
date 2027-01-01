@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,6 +39,39 @@ from backend.engines.desktop_companion.launcher import (
 )
 
 CONSOLE_ORIGIN = "http://127.0.0.1:8313"
+
+
+@pytest.mark.parametrize(
+    ("download_error", "expected_message"),
+    [
+        (
+            urllib.error.HTTPError("https://example.test/asset", 404, "missing", {}, None),
+            "Release v1.2.3 does not contain app.dmg",
+        ),
+        (
+            urllib.error.HTTPError("https://example.test/asset", 503, "unavailable", {}, None),
+            "GitHub returned HTTP 503 while downloading app.dmg",
+        ),
+        (
+            urllib.error.URLError("offline"),
+            "Could not download app.dmg from GitHub: <urlopen error offline>",
+        ),
+    ],
+)
+def test_release_download_error_conversion(
+    download_error: Exception, expected_message: str
+) -> None:
+    """Release 下载和校验共用一致的 HTTP 与网络错误提示。"""
+    with pytest.raises(
+        installer_module.DesktopCompanionInstallError, match=expected_message
+    ) as exc:
+        installer_module._raise_release_download_error(
+            download_error,
+            release_tag="v1.2.3",
+            asset_name="app.dmg",
+        )
+
+    assert exc.value.__cause__ is download_error
 
 
 class _FakeProcess:
