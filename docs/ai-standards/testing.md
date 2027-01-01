@@ -123,6 +123,17 @@ AST 对类型导入的处理仅限于模块顶层连续导入区明确从 `typin
 - `uv run python hooks/shared/check_guidelines_consistency.py`
 - `uv run mkdocs build`
 
+### 原型静态资源选测
+
+`docs/prototypes/` 直属 HTML 和 `prototype-registry.js` 仅免 Python 测试。
+以下文件改动选中 `tests/guards/shared/test_prototype_assets.py`，与其他路径的测试取并集。
+
+- 公共资源 `assets/prototype.js`、`assets/prototype.css` 和 `assets/prototype-*.js`、`assets/prototype-*.css`。
+- 一级原型目录的 `index.html`，以及有此入口时同目录及其 `assets/` 直属的 JS、CSS。
+
+守卫检查页面中相对引用的本地脚本和样式表是否存在、资源是否非空。它不执行脚本，不替代交互验收。
+未覆盖的 JSX、构建脚本、资源删除和其他未知路径仍回退全量。混合改动不因包含原型而免测。
+
 ### 动态依赖与专项测试
 
 根目录 `.gitignore` 的变更交给守卫测试，`tasks/evidence/<任务>/evidence.json` 关联证据守卫。

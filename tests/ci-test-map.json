@@ -47,5 +47,23 @@
       "tests/test_workflow_goal_recovery.py",
       "tests/test_workflow_owned_delivery.py"
     ]
+  },
+  {
+    "paths": [
+      "docs/prototypes/assets/component-detail.js",
+      "docs/prototypes/assets/component-library.css",
+      "docs/prototypes/assets/component-library.js",
+      "docs/prototypes/assets/prd-lifecycle-observability.css",
+      "docs/prototypes/assets/prd-lifecycle-observability.js",
+      "docs/prototypes/assets/roadmap-prd-cicd-flow.css",
+      "docs/prototypes/assets/roadmap-prd-cicd-flow.js",
+      "docs/prototypes/assets/runtime-board-prototype.js",
+      "docs/prototypes/assets/runtime-board.css",
+      "docs/prototypes/assets/verifier-human-takeover.css",
+      "docs/prototypes/assets/verifier-human-takeover.js"
+    ],
+    "tests": [
+      "tests/guards/shared/test_prototype_assets.py"
+    ]
   }
 ]
