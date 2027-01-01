@@ -139,8 +139,9 @@ class LifecycleRepair:
             actor = _identity(effective)
             if writer and not original:
                 raise RepairRejected("缺少实际原执行者")
-            if not resolve_profile_spec(actor.agent, "generate", self.config).read_only_enforced:
-                raise RepairRejected("审核需要强制只读 generate profile")
+            review_profile = resolve_profile_spec(actor.agent, "generate", self.config)
+            if not (review_profile.read_only or review_profile.read_only_enforced):
+                raise RepairRejected("审核需要只读 generate profile")
             reviewer = actor
         else:
             if ctx.node.id not in writer_ids or ctx.attempt_index != 1:
