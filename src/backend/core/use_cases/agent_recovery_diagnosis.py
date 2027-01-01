@@ -689,8 +689,9 @@ def readonly_supervisor(
         issue=request.issue,
         selected_agent=getattr(request, "selected_agent", None),
     )
-    if not resolve_profile_spec(supervisor_agent, "generate", config).read_only_enforced:
-        raise ValueError("监督器 generate profile 不具备强制只读能力")
+    supervisor_profile = resolve_profile_spec(supervisor_agent, "generate", config)
+    if not (supervisor_profile.read_only or supervisor_profile.read_only_enforced):
+        raise ValueError("监督器 generate profile 不具备只读能力")
     selection = drop_model_selection_for_agent(
         supervisor_agent,
         resolve_lifecycle_model_selection("supervisor", config, issue=request.issue),

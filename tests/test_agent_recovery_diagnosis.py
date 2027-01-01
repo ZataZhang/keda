@@ -913,3 +913,38 @@ def test_repair_decision_uses_only_terminal_codex_message(tmp_path):
     assert not final_reply(replace(response, observed_reply=None))
     assert not final_reply(replace(response, stdout=response.stdout + "[agent tool] read"))
     assert final_reply(replace(response, output_protocol="plain", stdout="UNKNOWN")) == "UNKNOWN"
+
+
+def test_readonly_supervisor_allows_declared_read_only_without_enforcement(
+    request_context, monkeypatch
+):
+    """串行监督放行声明 read_only=True 的 generate profile，仍拒绝非只读 profile。"""
+    from backend.core.use_cases import lifecycle_agent_resolution, run_agent_once
+
+    monkeypatch.setattr(
+        lifecycle_agent_resolution, "resolve_lifecycle_agent", lambda *a, **kw: "kimi"
+    )
+    monkeypatch.setattr(
+        lifecycle_agent_resolution, "resolve_lifecycle_model_selection", lambda *a, **kw: None
+    )
+    monkeypatch.setattr(
+        run_agent_once,
+        "run_agent_with_prompt",
+        lambda *_args, **_kwargs: CommandResult(("kimi",), 0, "editor.py", ""),
+    )
+
+    monkeypatch.setattr(
+        diagnosis,
+        "resolve_profile_spec",
+        lambda *_: AgentProfileSpec(read_only=True, read_only_enforced=False),
+    )
+    reply = diagnosis.readonly_supervisor(request_context, "inspect")
+    assert reply == diagnosis.SupervisorReply("editor.py", "kimi", None)
+
+    monkeypatch.setattr(
+        diagnosis,
+        "resolve_profile_spec",
+        lambda *_: AgentProfileSpec(read_only=False, read_only_enforced=False),
+    )
+    with pytest.raises(ValueError, match="不具备只读能力"):
+        diagnosis.readonly_supervisor(request_context, "inspect")

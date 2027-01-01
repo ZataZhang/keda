@@ -769,3 +769,45 @@ def test_evidence_and_ignore_require_existing_guards(tmp_path: Path) -> None:
         tiers.classify_change_paths(["tasks/evidence/x/config.json"], repo_root=tmp_path).mode
         == "full"
     )
+
+
+def test_prototype_exemption_is_scoped(ast_repo: Path) -> None:
+    """只豁免原型目录直属页面和注册表，混合变更保留其他路径的选测结果。"""
+    prototypes = ["docs/prototypes/demo.html", "docs/prototypes/prototype-registry.js"]
+    assert tiers.classify_change_paths(prototypes, repo_root=ast_repo).mode == tiers.MODE_SKIP
+    direct = "tests/unit/test_base_direct.py"
+    mixed = tiers.classify_change_paths([*prototypes, direct], repo_root=ast_repo)
+    assert mixed.mode == tiers.MODE_INCREMENTAL
+    assert mixed.test_paths == (direct,)
+    for unknown in ("docs/other.html", "docs/prototypes/assets/new.html", "docs/prototypes/hub.js"):
+        fallback = tiers.classify_change_paths([*prototypes, unknown], repo_root=ast_repo)
+        assert fallback.mode == tiers.MODE_FULL
+        assert fallback.unknown_paths == (unknown,)
+
+
+def test_prototype_assets_require_guard_and_page(ast_repo: Path) -> None:
+    """原型资源必须有专项守卫，未知资源、失去入口和删除仍保守回退。"""
+    guard = "tests/guards/shared/test_prototype_assets.py"
+    page = "docs/prototypes/demo/index.html"
+    assets = [
+        "docs/prototypes/assets/prototype-registry.js",
+        "docs/prototypes/assets/prototype-chrome.css",
+        "docs/prototypes/demo/assets/chart.js",
+        "docs/prototypes/demo/style.css",
+    ]
+    _write_files(ast_repo, dict.fromkeys([page, *assets], "content"))
+    assert tiers.classify_change_paths([page, *assets], repo_root=ast_repo).mode == tiers.MODE_FULL
+    _write_files(ast_repo, {guard: "def test_assets(): pass"})
+    plan = tiers.classify_change_paths([page, *assets], repo_root=ast_repo)
+    assert plan.mode == tiers.MODE_INCREMENTAL
+    assert plan.test_paths == (guard,)
+    for unknown in ("demo/build.mjs", "demo/view.jsx", "assets/unknown.js", "demo/other.html"):
+        path = f"docs/prototypes/{unknown}"
+        _write_files(ast_repo, {path: "content"})
+        mixed = tiers.classify_change_paths([*assets, path], repo_root=ast_repo)
+        assert mixed.unknown_paths == (path,)
+        assert mixed.mode == tiers.MODE_FULL
+    (ast_repo / page).unlink()
+    assert tiers.classify_change_paths([assets[-1]], repo_root=ast_repo).mode == tiers.MODE_FULL
+    (ast_repo / assets[0]).unlink()
+    assert tiers.classify_change_paths([assets[0]], repo_root=ast_repo).mode == tiers.MODE_FULL

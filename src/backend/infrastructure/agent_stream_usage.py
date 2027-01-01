@@ -125,6 +125,16 @@ def build_token_usage(usage_payload: object) -> TokenUsage | None:
     )
 
 
+def _parse_stream_event(line: str) -> dict[str, object] | None:
+    try:
+        event_payload = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(event_payload, dict):
+        return None
+    return event_payload
+
+
 def _extract_stream_usage_event(line: str) -> tuple[str, TokenUsage] | None:
     """提取 assistant 消息、result、Codex/mcode 轮次结束或 dsh step 结束的 usage。"""
     if '"usage"' not in line or not any(
@@ -132,11 +142,8 @@ def _extract_stream_usage_event(line: str) -> tuple[str, TokenUsage] | None:
         for event_name in ('"assistant"', '"result"', '"turn.completed"', '"status"')
     ):
         return None
-    try:
-        event_payload = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(event_payload, dict):
+    event_payload = _parse_stream_event(line)
+    if event_payload is None:
         return None
     event_type = event_payload.get("type")
     if event_type == "assistant":
@@ -228,11 +235,8 @@ def extract_session_id_event(line: str) -> str | None:
         )
     ):
         return None
-    try:
-        event_payload = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(event_payload, dict):
+    event_payload = _parse_stream_event(line)
+    if event_payload is None:
         return None
     event_type = event_payload.get("type")
     raw_session_id = event_payload.get(_SESSION_ID_FIELD_NAME)
@@ -267,11 +271,8 @@ def extract_reported_model_event(line: str) -> str | None:
     # 廉价预检：模型事件的 JSON 文本必然含字段名，先排除 plain/PTY 的人类可读输出。
     if _REPORTED_MODEL_FIELD_NAME not in line:
         return None
-    try:
-        event_payload = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(event_payload, dict):
+    event_payload = _parse_stream_event(line)
+    if event_payload is None:
         return None
     raw_model = event_payload.get(_REPORTED_MODEL_FIELD_NAME)
     if not isinstance(raw_model, str):
