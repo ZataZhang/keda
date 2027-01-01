@@ -7,7 +7,10 @@ from backend.core.shared.interfaces.coordinated_merge_authority import ICoordina
 from backend.core.shared.models.coordinated_authority import CoordinatedAuthorityServerSettings
 from backend.core.shared.models.agent_runner import RepositoryRunContext
 from backend.core.use_cases.agent_runner_factory import resolve_repository_targets
-from backend.core.use_cases.coordinated_authority_local import RegisteredFinalScan
+from backend.core.use_cases.coordinated_authority_local import (
+    RegisteredFinalScan,
+    RegisteredSourceVerification,
+)
 from backend.core.use_cases.coordinated_authority_service import CoordinatedAuthorityService
 from backend.infrastructure.config.coordinated_authority_server import (
     load_coordinated_authority_server_settings,
@@ -45,8 +48,10 @@ def create_coordinated_authority_server(
 ) -> tuple[ICoordinatedMergeAuthority, str]:
     """装配受信账本、GitHub 适配器和单一认证范围。"""
     ledger, host, client_token = create_coordinated_authority_components(settings)
-    host.bind_final_scan(
-        RegisteredFinalScan(_registered_scan_target, create_authority_git_diff_reader())
+    git_reader = create_authority_git_diff_reader()
+    host.bind_final_scan(RegisteredFinalScan(_registered_scan_target, git_reader))
+    host.bind_source_verification(
+        RegisteredSourceVerification(_registered_scan_target, host, git_reader)
     )
     principal = CoordinatedPrincipal(
         settings.principal,

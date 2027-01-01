@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from backend.core.shared.interfaces.coordinated_authority_host import (
     CoordinatedPrincipal,
+    CoordinatedIssueObservation,
     ICoordinatedFinalScan,
+    ICoordinatedSourceVerification,
 )
 from backend.core.shared.interfaces.coordinated_authority_ledger import (
     COORDINATED_IDENTIFIER,
@@ -12,6 +14,7 @@ from backend.core.shared.interfaces.coordinated_authority_ledger import (
 )
 from backend.core.shared.interfaces.coordinated_merge_authority import CoordinationAuthorityError
 from backend.infrastructure.github_coordinated_protection import GitHubProtectionInspector
+from backend.infrastructure.github_coordinated_facts import GitHubCoordinatedFacts
 from backend.infrastructure.github_coordinated_review import GitHubReviewInspector
 from backend.infrastructure.github_coordinated_writer import (
     GitHubCoordinatedWriter,
@@ -35,14 +38,26 @@ class GitHubCoordinatedHost:
         self._protection = GitHubProtectionInspector(transport, writer_app_id)
         self._review = GitHubReviewInspector(transport)
         self._writer = GitHubCoordinatedWriter(transport, writer_actor_id)
+        self._facts = GitHubCoordinatedFacts(transport, writer_actor_id)
         self._policy_version = policy_version
         self._final_scan: ICoordinatedFinalScan | None = None
+        self._source_verification: ICoordinatedSourceVerification | None = None
 
     def bind_final_scan(self, final_scan: ICoordinatedFinalScan) -> None:
         """在服务启动时一次性绑定服务端登记和 Git 对象终扫。"""
         if self._final_scan is not None:
             raise ValueError("Final scan is already bound.")
         self._final_scan = final_scan
+
+    def bind_source_verification(self, verification: ICoordinatedSourceVerification) -> None:
+        """在服务启动时一次性绑定登记、Issue 和 Git 来源复核。"""
+        if self._source_verification is not None:
+            raise ValueError("Source verification is already bound.")
+        self._source_verification = verification
+
+    def read_issue(self, member: dict[str, object]) -> CoordinatedIssueObservation | None:
+        """供来源门禁以服务凭据查询固定仓库的当前 Issue。"""
+        return self._facts.read_issue(member)
 
     def assess(
         self,
@@ -69,6 +84,7 @@ class GitHubCoordinatedHost:
             protection = self._protection.inspect(member)
             review = self._review.inspect(member)
             final_scan = self._final_scan.inspect(member) if self._final_scan else None
+            source = self._source_verification.inspect(member) if self._source_verification else {}
             if type(final_scan) is not bool:
                 final_scan = None
             checks = protection["checks"]
@@ -86,7 +102,7 @@ class GitHubCoordinatedHost:
                 {
                     **member,
                     "evidence": {
-                        "effective_permission": None,
+                        "effective_permission": self._facts.effective_permission(member),
                         "review_and_protection": (
                             False
                             if "unmet" in {protection["protection_state"], review["state"]}
@@ -94,11 +110,12 @@ class GitHubCoordinatedHost:
                             if protection["protection_state"] == review["state"] == "verified"
                             else None
                         ),
-                        "local_verification": None,
+                        "local_verification": source.get("local_verification"),
                         "final_forbidden_scan": final_scan,
                     },
                     "protection_observation": protection,
                     "review_observation": review,
+                    "source_observation": source,
                 }
             )
         native_disabled = (
@@ -111,7 +128,7 @@ class GitHubCoordinatedHost:
         return {
             "plan_digest": candidate["digest"],
             "policy_version": self._policy_version,
-            "compatibility_verified": None,
+            "compatibility_verified": True if len(members) == 1 else None,
             "writer_control": {
                 "exclusive_writer": False if uncontrolled_writer else None,
                 "legacy_clients_fenced": False if uncontrolled_writer else None,

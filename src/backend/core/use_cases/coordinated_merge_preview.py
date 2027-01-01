@@ -19,6 +19,7 @@ from backend.core.use_cases.agent_runner_dependencies import (
 from backend.core.use_cases.agent_runner_events import extract_pr_branch_from_comments
 from backend.core.use_cases.agent_runner_feedback import extract_prd_path, is_prd_archive_path
 from backend.core.use_cases.agent_runner_merge_authorization import (
+    auto_merge_authorization_sources,
     can_auto_merge_issue,
     issue_carries_prd_auto_merge_label,
 )
@@ -207,23 +208,7 @@ def _preview_member(
             blockers.append("Issue identity does not match the requested target")
             facts["remote_observation"] = observed_pr_state({}, member.base)
             return {**facts, "blockers": blockers}, None
-        auto_merge_label = repository.config.labels.auto_merge.strip()
-        prd_auto_merge_label = repository.config.labels.prd_auto_merge.strip()
-        facts["authorization_sources"] = sorted(
-            source
-            for source, applies in (
-                ("repository-policy", repository.config.safety.auto_merge),
-                (
-                    f"issue-label:{auto_merge_label}",
-                    bool(auto_merge_label and auto_merge_label in issue.labels),
-                ),
-                (
-                    f"prd-label:{prd_auto_merge_label}",
-                    bool(prd_auto_merge_label and prd_auto_merge_label in issue.labels),
-                ),
-            )
-            if applies
-        )
+        facts["authorization_sources"] = auto_merge_authorization_sources(issue, repository.config)
         prd_reference = extract_prd_path(issue.body)
         facts["prd_anchor"] = prd_reference
         pr_context = client.get_pull_request_context_by_number(member.pr, require_success=True)

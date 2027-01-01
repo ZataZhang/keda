@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from backend.core.shared.interfaces.coordinated_authority_ledger import AuthorityIntent
+from backend.core.shared.models.agent_runner import IssueSummary
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,36 @@ class ICoordinatedGitDiff(Protocol):
 
     def changed_paths(self, repository: Path, base: str, head: str) -> tuple[str, ...] | None:
         """不可完整核实对象或差异时返回未知。"""
+
+    def read_blob(self, repository: Path, head: str, path: str) -> str | None:
+        """从不可变提交读取有限大小的 UTF-8 普通文件。"""
+
+    def diff_check(self, repository: Path, base: str, head: str) -> bool | None:
+        """对固定的提交差异执行只读空白检查。"""
+
+
+@dataclass(frozen=True)
+class CoordinatedIssueObservation:
+    """服务端读取的 Issue、PR 分支以及评论作者身份。"""
+
+    issue: IssueSummary
+    pr_branch: str
+    pr_body: str
+    comments: tuple[tuple[bool, str], ...]
+
+
+class ICoordinatedIssueReader(Protocol):
+    """使用协调服务的凭据独立读取当前 Issue。"""
+
+    def read_issue(self, member: dict[str, object]) -> CoordinatedIssueObservation | None:
+        """无法确认 Issue 身份或状态时返回未知。"""
+
+
+class ICoordinatedSourceVerification(Protocol):
+    """从服务端登记、Git 对象和托管状态复核来源与验证。"""
+
+    def inspect(self, member: dict[str, object]) -> dict[str, bool | None]:
+        """返回可独立证明的来源和验证事实。"""
 
 
 class ICoordinatedFinalScan(Protocol):
