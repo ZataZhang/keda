@@ -7,7 +7,10 @@ import os
 import urllib.error
 import urllib.request
 
-from backend.core.shared.interfaces.coordinated_merge_authority import CoordinationAuthorityError
+from backend.core.shared.interfaces.coordinated_merge_authority import (
+    CoordinationAuthorityError,
+    unique_coordination_json_object,
+)
 from backend.infrastructure.config.coordinated_merge_settings import (
     CoordinatedMergeAuthoritySettings,
 )
@@ -36,16 +39,6 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         """拒绝所有 HTTP 重定向。"""
         return None
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """拒绝重复 JSON 键，避免客户端与协调端解释不同。"""
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate response key.")
-        result[key] = value
-    return result
 
 
 class HttpCoordinatedMergeAuthority:
@@ -84,7 +77,9 @@ class HttpCoordinatedMergeAuthority:
                 raw_response = response.read(_MAX_RESPONSE + 1)
             if len(raw_response) > _MAX_RESPONSE:
                 raise ValueError("Response too large.")
-            result = json.loads(raw_response.decode("utf-8"), object_pairs_hook=_unique_object)
+            result = json.loads(
+                raw_response.decode("utf-8"), object_pairs_hook=unique_coordination_json_object
+            )
         except urllib.error.HTTPError as exc:
             raise CoordinationAuthorityError(
                 f"Coordination authority did not confirm the request (HTTP {exc.code}); "

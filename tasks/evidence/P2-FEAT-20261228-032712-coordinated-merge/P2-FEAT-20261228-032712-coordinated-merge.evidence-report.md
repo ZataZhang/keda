@@ -1,5 +1,43 @@
 ## 人审导航 / Human Review Navigation
 
+**最新状态（2026-12-31 超时根因修复后，同一工作树最终候选）**：`kc evidence check` 重放 `evidence.json` 三项命令结果为 **3/3 passed**（报告项耗时 75.3s / 49.5s / 27.7s，完整输出见 [rv-evidence-check-current.txt](rv-evidence-check-current.txt)）；`just test`（含全量 lint 与未跟踪新文件检查）通过 **167 项**；`uv run mkdocs build --strict` 通过。三项呈递与最新单独运行结果：
+
+| 要观察的结果 | 证据呈递（人读） | 原始输出与打开命令 | 实际观察（隔离协调端替身） |
+|---|---|---|---|
+| 只读预览不改变远端；撤权或 head 改变时首次写入前整组零合并 | [rv-1-read-only-preview.md](rv-1-read-only-preview.md) | [rv-1-current-cli.txt](rv-1-current-cli.txt)；`open "tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge/human-review-checklist.html"` 第 1 项 | 27.38s 通过；撤权与 head 漂移后三仓 main refs 不变、零 merge/acquire，负控先证 oracle 会拒绝。 |
+| 第二步失败停止；远端成功丢回包后新进程对账并只续跑未完成项 | [rv-2-sequential-recovery.md](rv-2-sequential-recovery.md) | [rv-2-current-cli.txt](rv-2-current-cli.txt)；`open "tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge/human-review-checklist.html"` 第 2 项 | 33.47s 通过；alpha 保留、第三步未提前执行；强杀后新 HOME 对账续跑，merge 请求 `[0, 1, 1, 2]`。 |
+| 同一成员不被两个执行者推进；取消保留已合入历史且普通任务继续 | [rv-3-competition-cancel.md](rv-3-competition-cancel.md)（reviewer: verifier，失败时展开） | [rv-3-current-cli.txt](rv-3-current-cli.txt) | 竞争与取消后 alpha 已合入保留，无关普通 PR #4 经 `gh pr merge` 写入 beta bare Git main。 |
+
+**上述 3/3 仍只证明客户端 + 隔离协调协议替身闭环，不是 §7.1 要求的产品协调服务端到端验收。** 产品 `GitHubCoordinatedHost` 对有效权限、本地验证、兼容性和写入独占仍返回 `unknown` 并在批准/执行时失败关闭；真实 GitHub App 凭据独占、旧客户端/原生自动合并 fencing、生产分支规则与登记 ACL 未审计，Windows 未复现。因此 Behavior Acceptance 三项、Validation Acceptance 两项和 Delivery Readiness 保持未勾选，横幅维持 `⏸️ 验证阻塞`，提交后独立 verifier 由 runner 执行。主演示录屏（真实隔离 CLI 与 Git，托管端 mock）：`open "tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge/demo-coordinated-merge.mp4"`。
+
+此前两轮记录的超时（`rv-1-gate-recovery2.txt`、`rv-2-gate-recovery2.txt` 等）根因已定位为 `execute` 每步在意图前后重复做全组预览刷新（共 7 次、约 231 次 `gh` 子进程调用）叠加测试 `gh` 替身每次调用多派生 3 个 Git 子进程，并非无法解释的负载。产品代码改为先持久化意图再做单次合并前复查（保留获取保留前预检），测试替身改为按需读取 Git ref，未修改任何 30s / 15s 超时限制。
+
+源码、测试与指南候选输入摘要（41 个文件，不含 PRD/证据，非 Git tree）为 `6ae75a678287875bc7110b7595bb02cba53086ac34b8359508eaddd4d0cf051c`，重算命令 `python3 tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge/scripts/candidate-fingerprint.py`；基线 HEAD `f982aab6ba7aa70fa30bcf34c7ae2c7e5b340add`、tree `090b78699a1b6663142f40553f49b06efbb9e19c`。runner 须将未跟踪产品模块一并纳入提交并从干净提交树重采证据与运行独立 verifier。
+
+产品协调服务的独立禁改终扫、Git 懒取与 gitlink 负控补充证据：真实 `kc` 连接产品服务装配与私有机器登记时，`.env` 候选被判 `unmet` 且 refs 不变，恢复后终扫 `verified` 而独占仍 `unknown`，见 [产品入口记录](rv-1-product-factory-current.txt) 与 [终扫专项](rv-1-final-scan-current.txt)。
+
+## 历史记录：上轮产品服务组件
+
+2026-12-31 本次恢复：产品树新增显式配置的协调服务进程、受限 HTTP、持久预留与意图账本、GitHub 条件写入及只读保护/审批检查。真实 `kc` 连接独立产品服务时，未证明的控制权与终扫阻止批准；[rv-1 产品负例](rv-1-product-authority.txt) 未证明产品端正例。[rv-2 产品组件](rv-2-product-components.txt) 覆盖部分失败、持久意图、错误操作号及隔离 Git 丢包，但尚未贯通产品三仓 CLI。[rv-3 产品账本](rv-3-product-ledger.txt) 覆盖事务争用和取消归属，普通队列托管写入仍未接入 fencing。最终候选的 `kc evidence check` 在并行复用检查和该检查结束后两次均为 **0/3**：三项均在单个 CLI 的 30 秒限制处超时（最新的 [rv-1](rv-1-gate-failure.txt)、[rv-2](rv-2-gate-failure.txt)、[rv-3](rv-3-gate-failure.txt)）；重试时机器 10 核的系统负载约 358，但超时根因未确认，早前通过不能替代本次失败。真实托管服务、凭据独占、Windows、最终提交树及 runner 独立 verifier 均未核实。
+
+当前代码、测试和指南逐字节复制到工作树内部的隔离检出，基线 `f982aab6ba7aa70fa30bcf34c7ae2c7e5b340add`；该副本 `just test` 通过 136 项，`just lint --reuse` 与 `uv run mkdocs build --strict` 通过。最终代码的 33 个源码、测试和文档文件已与副本逐字节比对。产品服务及相关来源的专项回归在工作树通过 67 项，之后新增的跨进程争用测试与账本其他测试共 11 项通过。隔离检出和工作树都不是 runner 的最终提交树，上述通过也不覆盖未完成的真实验收。
+
+本次基线 tree 为 `090b78699a1b6663142f40553f49b06efbb9e19c`；33 个改动的源码、测试和指南按路径与文件内容计算的 SHA-256 为 `7e6cb767f1fb84752ef9c37c9c2c4d133aeb61a91ecc7d333f59a5a3cfafe295`，可运行 `python3 tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge/scripts/candidate-fingerprint.py` 复核。该输入摘要不包含 PRD 或证据文件，不是候选 Git tree；最终 tree 必须由 runner 提交后重新绑定。
+
+产品组件调用边界：独立入口读取私有机器配置并由 core 装配服务；HTTP 边界调用 core 协调用例，用例经端口访问 SQLite 账本和 GitHub 适配器。GitHub 网络层仅接受固定审批查询及条件 squash 操作；真实托管请求和本地业务仓库未在本轮执行。普通队列 acquire/release 现经产品服务分发，但普通合并写入仍沿原有直接托管路径，服务尚未核验或携带该写入的租约代次；host 无法证明旧客户端 fencing 时会拒绝受管预留。架构检查和专项测试的通过只证明对应实现边界，不构成完整行为验收。
+
+2027-01-01 本轮追加产品普通队列专项：产品 core service 与 SQLite ledger 覆盖受管成员保留、竞争拒绝、原租约释放及范围外 `unmanaged`；GitHub host fencing 未知的负控确认拒绝受管保留。见 [rv-3-product-ordinary-service.txt](rv-3-product-ordinary-service.txt) 与 [rv-3-product-fencing-refusal.txt](rv-3-product-fencing-refusal.txt)。`just test` 通过 169 项，架构依赖检查通过，严格文档构建通过。该专项不能证明普通队列写入 fencing 或真实三仓产品端到端场景，rv-3 仍阻塞。
+
+## 历史记录：产品协调服务之前的来源预览修复
+
+2026-12-31 接续：在 HEAD `f982aab6` 的工作树修复了跨仓来源预览的上、下游基线混淆及深层标签续查。原反例见 `rv-1-cross-source-before.txt`，修复后真实 Git 与固定查询专项见 `rv-1-cross-source-current.txt`（71 项通过）。该阶段的三项隔离 CLI 记录不能替代上方最新候选的证据门禁；协调服务为替身。下方验证数字、HEAD 及“当前”描述均为历史记录。
+
+基线 Git tree 为 `090b78699a1b6663142f40553f49b06efbb9e19c`；`git diff --binary HEAD -- src/backend docs/guides tests` 的 SHA-256 为 `83dd91bcc20a3cf6215137f038b360c1bca37529d92454691f92fc87c1af6a4d`。后者只是本轮代码、指南和测试差异的摘要，不是最终 Git tree。
+
+本轮 `kc evidence check` 在 300 秒单项预算内报告 3/3 通过；`uv run mkdocs build --strict` 通过。为避免修改共享 Git 元数据，另在 worktree 内的独立克隆叠加当前改动运行 `just test`：lint 通过，108 项通过。该克隆不代表提交后的最终树。首次克隆验证将临时目录放入了 Git 候选范围，虽然命令返回 0，但末尾发生索引错误，因此丢弃该次结果；移入忽略目录并清除克隆内标记后重跑通过。
+
+RECOVERY-014 · PASS（限定于来源预览）：来源身份、上游目标、下游 head/tree、目标引用、工作树与报告读取中漂移分别按专项断言保持未知；来源回归及固定查询负控见 `rv-1-cross-source-current.txt`。生产协调端对权限和写入口的控制仍为 UNKNOWN。
+
 本次使用实际 CLI、三个隔离 bare Git 远端和托管协议替身。该结果不证明真实 GitHub 的权限、分支保护、旧客户端或原生自动合并 fencing；rv-3 的无关普通 PR 已经由真实 daemon 队列入口调用 `gh pr merge`，并从隔离 bare Git main ref 读回 merge SHA。生产协调服务未提供，Windows 和提交后的独立 verifier 尚未完成。
 
 | 要观察的结果 | 本地入口 | 实际观察 |

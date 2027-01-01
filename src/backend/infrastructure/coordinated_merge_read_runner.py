@@ -11,6 +11,9 @@ from hashlib import sha256
 from typing import Any
 
 from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.shared.interfaces.coordinated_merge_authority import (
+    unique_coordination_json_object,
+)
 from backend.core.shared.models.agent_runner import CommandResult
 from backend.infrastructure.github_helpers import (
     _GITHUB_API_RATE_LIMIT_PATTERN,
@@ -18,20 +21,13 @@ from backend.infrastructure.github_helpers import (
     _RETRYABLE_GH_ERROR_PATTERNS,
 )
 from backend.infrastructure.github_delivery import _QUERY as _DELIVERY_QUERY
+from backend.infrastructure.github_delivery import _BRANCH_TIP_QUERY, _TAG_OBJECT_QUERY
 from backend.infrastructure.github_quota import _core_headers
 
 # 只允许审过的查询版本；上游查询变化后需重新核对预览的只读边界。
 _DELIVERY_QUERY_DIGEST = "8d03699c0918343b16ff3903805b8252df79133c90a347eddddffe401b2655be"
-
-
-def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """拒绝重复键，避免客户端与托管端对查询内容产生不同解析。"""
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate keys in delivery query.")
-        result[key] = value
-    return result
+_TAG_OBJECT_QUERY_DIGEST = "347517f9ebec6fd5a49d597c681d719785102e5d099a5ea25bfda9e957e5a7d2"
+_BRANCH_TIP_QUERY_DIGEST = "288c3c11f3841e25ba344cf1f1932a34695406262522fd5fff21fedfe1073e96"
 
 
 def _fixed_delivery_query(argv: list[str], payload: object) -> bool:
@@ -41,16 +37,46 @@ def _fixed_delivery_query(argv: list[str], payload: object) -> bool:
     if not isinstance(payload, str) or len(payload) > 32768:
         return False
     try:
-        envelope = json.loads(payload, object_pairs_hook=_unique_json_object)
+        envelope = json.loads(payload, object_pairs_hook=unique_coordination_json_object)
     except (ValueError, TypeError):
         return False
     if not isinstance(envelope, dict) or set(envelope) != {"query", "variables"}:
         return False
     variables = envelope["variables"]
+    if not isinstance(variables, dict):
+        return False
+    query = envelope["query"]
+    if (
+        query == _TAG_OBJECT_QUERY
+        and sha256(_TAG_OBJECT_QUERY.encode("utf-8")).hexdigest() == _TAG_OBJECT_QUERY_DIGEST
+        and set(variables) == {"id", "oid"}
+    ):
+        return bool(
+            isinstance(variables["id"], str)
+            and re.fullmatch(r"[A-Za-z0-9_+/=-]{1,256}", variables["id"])
+            and isinstance(variables["oid"], str)
+            and re.fullmatch(r"[0-9a-f]{40}", variables["oid"])
+        )
+    if (
+        query == _BRANCH_TIP_QUERY
+        and sha256(_BRANCH_TIP_QUERY.encode("utf-8")).hexdigest() == _BRANCH_TIP_QUERY_DIGEST
+        and set(variables) == {"id", "ref"}
+    ):
+        ref = variables["ref"]
+        return bool(
+            isinstance(variables["id"], str)
+            and re.fullmatch(r"[A-Za-z0-9_+/=-]{1,256}", variables["id"])
+            and isinstance(ref, str)
+            and ref.startswith("refs/heads/")
+            and 11 < len(ref) <= 256
+            and all(character.isprintable() and not character.isspace() for character in ref)
+            and ".." not in ref
+            and "//" not in ref
+            and "@{" not in ref
+        )
     if (
         sha256(_DELIVERY_QUERY.encode("utf-8")).hexdigest() != _DELIVERY_QUERY_DIGEST
-        or envelope["query"] != _DELIVERY_QUERY
-        or not isinstance(variables, dict)
+        or query != _DELIVERY_QUERY
     ):
         return False
     if set(variables) != {"id", "number", "tag", "ref", "published", "tagged"}:

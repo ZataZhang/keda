@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import re
-
+from backend.core.shared.interfaces.coordinated_authority_ledger import COORDINATED_IDENTIFIER
 from backend.core.shared.interfaces.coordinated_merge_authority import (
     CoordinationAuthorityError,
     ICoordinatedMergeAuthority,
@@ -24,7 +23,6 @@ COORDINATED_MEMBER_FIELDS = (
     "prd_anchor",
     "prd_fingerprint",
 )
-COORDINATED_IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,256}\Z")
 _REQUIRED_EVIDENCE = (
     "effective_permission",
     "review_and_protection",

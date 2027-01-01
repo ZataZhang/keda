@@ -20,7 +20,7 @@ from backend.core.use_cases.coordinated_merge_sources import (
 )
 from backend.core.use_cases.upstream_delivery import verified_delivery_graph
 from backend.infrastructure.coordinated_merge_read_runner import CoordinatedMergeReadRunner
-from backend.infrastructure.github_delivery import _QUERY
+from backend.infrastructure.github_delivery import _BRANCH_TIP_QUERY, _QUERY, _TAG_OBJECT_QUERY
 from backend.infrastructure.github_client import GitHubCliClient
 from tests.conftest import FakeProcessRunner
 from tests.test_upstream_delivery import _COMBINED, _PUBLIC, _SHA, _deployment, _Source
@@ -318,6 +318,90 @@ def test_only_fixed_graphql_delivery_query_is_allowed(tmp_path: Path) -> None:
         },
     }
     runner.run(command, cwd=tmp_path, input_text=json.dumps(tagged))
+    assert process_runner.calls == [command, command]
+
+
+def test_readonly_runner_allows_only_fixed_object_and_branch_queries(tmp_path: Path) -> None:
+    """允许固定的续读与分支查询，拒绝修改查询、对象和分支参数。"""
+    process_runner = FakeProcessRunner()
+    runner = CoordinatedMergeReadRunner(process_runner)
+    command = ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"]
+    object_payload = {"query": _TAG_OBJECT_QUERY, "variables": {"id": "NODE_A", "oid": _SHA}}
+    branch_payload = {
+        "query": _BRANCH_TIP_QUERY,
+        "variables": {"id": "NODE_A", "ref": "refs/heads/release/main"},
+    }
+    for payload in (object_payload, branch_payload):
+        runner.run(command, cwd=tmp_path, input_text=json.dumps(payload))
+    for branch in ("_release", "发布/候选"):
+        unicode_branch = {
+            **branch_payload,
+            "variables": {"id": "NODE_A", "ref": f"refs/heads/{branch}"},
+        }
+        runner.run(command, cwd=tmp_path, input_text=json.dumps(unicode_branch))
+    for invalid in (
+        {**object_payload, "query": _TAG_OBJECT_QUERY + " mutation { x }"},
+        {**object_payload, "variables": {"id": "NODE_A", "oid": "../bad"}},
+        {**branch_payload, "variables": {"id": "NODE_A", "ref": "refs/heads/a/../b"}},
+        {**branch_payload, "variables": {"id": "NODE_A", "ref": "refs/tags/v1"}},
+    ):
+        with pytest.raises(ValueError):
+            runner.run(command, cwd=tmp_path, input_text=json.dumps(invalid))
+    assert process_runner.calls == [command] * 4
+
+
+def test_delivery_branch_tip_checks_identity_and_commit_type(tmp_path: Path) -> None:
+    """分支对象缺失、仓库身份错误或目标不是提交时均失败关闭。"""
+    from backend.infrastructure.github_delivery import GitHubDeliveryReader
+
+    class Reader(GitHubDeliveryReader):
+        response = {"id": "NODE_A", "ref": {"target": {"__typename": "Commit", "oid": _SHA}}}
+
+        def _delivery_query(self, query, variables):
+            assert query == _BRANCH_TIP_QUERY
+            assert variables == {"id": "NODE_A", "ref": "refs/heads/main"}
+            return self.response
+
+    reader = Reader()
+    assert reader.delivery_branch_tip("NODE_A", "main") == _SHA
+    reader.response = {"id": "OTHER", "ref": {"target": {"__typename": "Commit", "oid": _SHA}}}
+    assert reader.delivery_branch_tip("NODE_A", "main") is None
+    reader.response = {"id": "NODE_A", "ref": {"target": {"__typename": "Tag", "oid": _SHA}}}
+    assert reader.delivery_branch_tip("NODE_A", "main") is None
+
+
+def test_deep_tag_continues_through_readonly_runner(tmp_path: Path) -> None:
+    """四层之后按已取得的对象 ID 续读，不能改用任意查询。"""
+    from backend.infrastructure.github_delivery import GitHubDeliveryReader
+
+    process_runner = FakeProcessRunner()
+    runner = CoordinatedMergeReadRunner(process_runner)
+    command = ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"]
+    chain = {"__typename": "Tag", "oid": "4" * 40}
+    for digit in "321":
+        chain = {"__typename": "Tag", "oid": digit * 40, "target": chain}
+
+    class Reader(GitHubDeliveryReader):
+        def _delivery_query(self, query, variables):
+            runner.run(
+                command,
+                cwd=tmp_path,
+                input_text=json.dumps({"query": query, "variables": variables}),
+            )
+            if query == _QUERY:
+                return {"id": "NODE_A", "versionRef": {"target": chain}}
+            assert query == _TAG_OBJECT_QUERY
+            assert variables == {"id": "NODE_A", "oid": "4" * 40}
+            return {
+                "id": "NODE_A",
+                "object": {"oid": "4" * 40, "target": {"__typename": "Commit", "oid": _SHA}},
+            }
+
+    result = Reader().delivery_snapshot("NODE_A", 17, "v1", tag_only=True)
+    target = result["versionRef"]["target"]
+    for _ in range(4):
+        target = target["target"]
+    assert target == {"__typename": "Commit", "oid": _SHA}
     assert process_runner.calls == [command, command]
 
 

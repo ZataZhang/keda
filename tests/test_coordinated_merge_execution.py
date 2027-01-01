@@ -524,3 +524,55 @@ def test_authority_preview_distinguishes_refusal_unknown_and_invalid_identity() 
             return response
 
     assert observe_preview_authority(preview, WrongIdentity())["state"] == "unknown"
+
+
+def test_intent_precedes_single_recheck_and_post_intent_drift_blocks_merge() -> None:
+    """意图先持久化，随后只复查一次；意图后漂移时不发起合并。"""
+    authority = _Authority()
+    preview = _preview()
+    draft = CoordinatedMergeDraft(authority.plan_id, "draft", "", "", preview, ())
+    refresh_calls: list[int] = []
+
+    def refresh_after_intent() -> dict:
+        refresh_calls.append(len(refresh_calls) + 1)
+        observed = deepcopy(preview)
+        if len(refresh_calls) == 2:
+            observed["members"][0]["head"] = "9" * 40
+        return observed
+
+    request = CoordinatedExecutionRequest(draft, refresh_after_intent, authority)
+    approve_coordinated_plan(request, preview["digest"])
+    refresh_calls.clear()
+    authority.calls.clear()
+    with pytest.raises(ValueError, match="head"):
+        execute_coordinated_plan(request)
+    operations = [operation for operation, _ in authority.calls]
+    assert operations[0] == "status"
+    assert operations[-1] == "intent"
+    assert "merge" not in operations
+    assert len(refresh_calls) == 2
+
+    clean_authority = _Authority()
+    clean_request = _request(clean_authority)
+    approve_coordinated_plan(clean_request, clean_request.draft.preview["digest"])
+    clean_authority.calls.clear()
+    clean_refreshes: list[int] = []
+
+    def clean_refresh() -> dict:
+        clean_refreshes.append(len(clean_refreshes) + 1)
+        return deepcopy(clean_request.draft.preview)
+
+    execute_coordinated_plan(
+        CoordinatedExecutionRequest(clean_request.draft, clean_refresh, clean_authority)
+    )
+    clean_operations = [operation for operation, _ in clean_authority.calls]
+    merge_positions = [
+        position for position, operation in enumerate(clean_operations) if operation == "merge"
+    ]
+    assert len(merge_positions) == 3
+    for merge_position in merge_positions:
+        intent_position = max(
+            position for position in range(merge_position) if clean_operations[position] == "intent"
+        )
+        assert clean_operations[intent_position + 1 : merge_position] == ["assess"]
+    assert len(clean_refreshes) == 4

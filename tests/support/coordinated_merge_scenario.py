@@ -102,21 +102,38 @@ state = json.loads((root / "state.json").read_text(encoding="utf-8"))[name]
 bare = root / (name + ".git")
 def ref(branch):
     return subprocess.check_output(["git", "--git-dir", str(bare), "rev-parse", "refs/heads/" + branch], text=True).strip()
-head, base = ref("topic"), ref("main")
-merged = subprocess.run(["git", "--git-dir", str(bare), "merge-base", "--is-ancestor", head, base], capture_output=True).returncode == 0
 extra = state.get("unrelated_issue", False)
 extra_branch = "kc/example/beta/issue-3"
-extra_head = ref(extra_branch) if extra else None
+extra_head = ref(extra_branch) if extra and len(parts) > 4 and parts[3] == "commits" else None
 extra_requested = extra and (extra_branch in unquote(endpoint) or parts[3:5] == ["pulls", "4"] or (len(parts) > 4 and parts[3] == "commits" and parts[4] == extra_head))
-if extra_requested:
-    head = extra_head
-    ordinary_merge = state.get("ordinary_merge")
-    merged = (
-        subprocess.run(["git", "--git-dir", str(bare), "merge-base", "--is-ancestor", head, base], capture_output=True).returncode == 0
-        or (isinstance(ordinary_merge, dict) and ordinary_merge.get("head") == head)
-    )
+versions = None
+def pr_versions():
+    global versions
+    if versions is None:
+        head, base = ref("topic"), ref("main")
+        merged = subprocess.run(["git", "--git-dir", str(bare), "merge-base", "--is-ancestor", head, base], capture_output=True).returncode == 0
+        if extra_requested:
+            extra_current = ref(extra_branch)
+            ordinary_merge = state.get("ordinary_merge")
+            extra_merged = (
+                subprocess.run(["git", "--git-dir", str(bare), "merge-base", "--is-ancestor", extra_current, base], capture_output=True).returncode == 0
+                or (isinstance(ordinary_merge, dict) and ordinary_merge.get("head") == extra_current)
+            )
+            versions = (extra_current, base, extra_merged)
+        else:
+            versions = (head, base, merged)
+    return versions
 pr_number = 4 if extra_requested else 2
 branch = extra_branch if extra_requested else "topic"
+need_versions = (
+    (parts[3:5] in (["pulls", "2"], ["pulls", "4"]) and len(parts) == 5)
+    or (len(parts) == 4 and parts[3].startswith("pulls?state=open&head="))
+    or (len(parts) >= 4 and parts[3] == "commits")
+)
+if need_versions:
+    head, base, merged = pr_versions()
+else:
+    head = base = merged = None
 body = state.get("extra_pr_body", "") if extra_requested else ""
 if len(parts) == 3:
     result = {"full_name": slug, "node_id": slug, "permissions": {"push": state["push"]}, "allow_squash_merge": True}

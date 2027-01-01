@@ -69,8 +69,9 @@ class IsolatedAuthority:
             if name not in {"alpha", "beta", "gamma"} or member["repository"] != f"example/{name}":
                 raise ValueError("unregistered fixture member")
             state = fixture[name]
-            head = self._git(name, "rev-parse", "refs/heads/topic")
-            base = self._git(name, "rev-parse", "refs/heads/main")
+            head, base = self._git(
+                name, "rev-parse", "refs/heads/topic", "refs/heads/main"
+            ).splitlines()
             matches = (
                 member["head"] == head and member["base_head"] == base and member["base"] == "main"
             )

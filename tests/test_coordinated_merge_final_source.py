@@ -87,6 +87,9 @@ def test_final_stack_preview_uses_verified_tree_without_fetch(tmp_path: Path, mo
     client = _FakeDeliveryClient(
         {"bare": upstream, "sha_a": ancestor, "sha_b": candidate, "sha_m": merged}, worktree
     )
+    client.delivery_branch_tip = lambda node, branch: (
+        _git(upstream, "rev-parse", f"refs/heads/{branch}") if node == "NODE_ALPHA" else None
+    )
     client.merge_upstream(merged, candidate)
     issue = replace(_downstream_issue(client), labels=("agent/automated-review-passed",))
     client.downstream_issue = issue
@@ -150,10 +153,54 @@ def test_final_stack_preview_uses_verified_tree_without_fetch(tmp_path: Path, mo
     assert observed.state == "verified" and observed.fingerprint
     assert all(command[:2] != ["git", "fetch"] for command in commands)
     assert _git(upstream, "rev-parse", "refs/heads/main") == merged
+    store.write_report(worktree, replace(report, verified_tree_sha="f" * 40), archive=False)
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "unknown"
+    store.write_report(worktree, replace(report, base_head_sha="invalid"), archive=False)
+    original_branch_tip = client.delivery_branch_tip
+    client.delivery_branch_tip = lambda _node, _branch: "invalid"
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "unknown"
+    client.delivery_branch_tip = original_branch_tip
+    store.write_report(worktree, report, archive=False)
+    store.write_lease(worktree, replace(lease, source_node_id="NODE_OTHER"))
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "unknown"
+    store.write_lease(worktree, replace(lease, issue_number=issue.number + 1))
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "unknown"
+    store.write_lease(worktree, lease)
+    store.write_report(worktree, replace(report, head_sha="e" * 40), archive=False)
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "unknown"
+    store.write_report(worktree, report, archive=False)
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "verified"
+    (worktree / "unverified.txt").write_text("unverified change\n", encoding="utf-8")
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "unknown"
+    (worktree / "unverified.txt").unlink()
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "verified"
+    misleading_dir = worktree / " node_modules"
+    misleading_dir.mkdir()
+    (misleading_dir / "unverified.txt").write_text("unverified\n", encoding="utf-8")
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "unknown"
+    (misleading_dir / "unverified.txt").unlink()
+    misleading_dir.rmdir()
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "verified"
+    read_branch_tip = client.delivery_branch_tip
+    branch_reads = 0
+
+    def change_report_during_read(node, branch):
+        nonlocal branch_reads
+        branch_reads += 1
+        if branch_reads == 2:
+            store.write_report(worktree, replace(report, verified_tree_sha="e" * 40), archive=False)
+        return read_branch_tip(node, branch)
+
+    client.delivery_branch_tip = change_report_during_read
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "unknown"
+    client.delivery_branch_tip = read_branch_tip
+    store.write_report(worktree, report, archive=False)
+    assert observe_preview_delivery(declaration, client, issue, stack=context).state == "verified"
 
     class PreviewClient(_ReadOnlyClient):
         delivery_sources = client.delivery_sources
         delivery_snapshot = client.delivery_snapshot
+        delivery_branch_tip = staticmethod(client.delivery_branch_tip)
 
         def get_issue(self, number):
             return issue if number == issue.number else super().get_issue(number)
@@ -192,6 +239,8 @@ def test_final_stack_preview_uses_verified_tree_without_fetch(tmp_path: Path, mo
         ).state
         == "unknown"
     )
+    assert all("fetch" not in command and "ls-remote" not in command for command in commands)
+    assert not (worktree / ".agent-runner/cross-repo-candidate/scratch").exists()
     advanced = _git(upstream, "commit-tree", tree, "-p", merged, input_text="advanced\n")
     _git(upstream, "update-ref", "refs/heads/main", advanced, merged)
     assert observe_preview_delivery(declaration, client, issue, stack=context).state == "unknown"

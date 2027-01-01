@@ -37,6 +37,7 @@ from backend.core.use_cases.coordinated_merge_local_stack import (
     LocalStackObservationRequest,
     observe_local_stack_source,
 )
+from backend.core.use_cases.coordinated_merge_policy import coordinated_policy_digest
 from backend.core.use_cases.coordinated_merge_remote import observed_pr_state
 from backend.core.use_cases.coordinated_merge_sources import (
     PreviewStackContext,
@@ -146,17 +147,7 @@ def _preview_member(
         return {**facts, "blockers": [request.resolution_errors[member.repo_id]]}, None
     repository = request.repositories[member.repo_id]
     client = request.clients[member.repo_id]
-    policy = {
-        "labels": asdict(repository.config.labels),
-        "safety": asdict(repository.config.safety),
-        "autopilot": asdict(repository.config.autopilot),
-        "git": asdict(repository.config.git),
-        "validation": asdict(repository.config.validation),
-        "runner": asdict(repository.config.runner),
-    }
-    facts["local_policy_digest"] = sha256(
-        json.dumps(policy, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
-    ).hexdigest()
+    facts["local_policy_digest"] = coordinated_policy_digest(repository.config)
     facts["authorization_sources"] = []
     facts["prd_anchor"] = None
     facts["prd_fingerprint"] = None

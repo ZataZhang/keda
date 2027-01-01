@@ -1,5 +1,23 @@
 # rv-2 · 第二步失败和成功丢包后的显式对账恢复
 
+## 最新复跑（2026-12-31 超时根因修复后）
+
+**结果：隔离真实 CLI 场景通过（33.47s），`kc evidence check` 第 2 项通过（49.5s）。协调端为 `tests/support` 隔离协议服务，非产品协调服务或真实 GitHub。**
+
+- 原始输出：[rv-2-current-cli.txt](rv-2-current-cli.txt)；完整自检输出：[rv-evidence-check-current.txt](rv-evidence-check-current.txt)。
+- 命令：`uv run pytest --no-testmon -q -s tests/test_coordinated_merge_real_entry.py -k real_cli_recovers_failure_then_a_lost_response`（`invoke` 30s、`drop_started` 15s 限制均未修改）。
+- 负控：先将 gamma 目标 ref 提前移动，oracle 断言如预期失败（`a48ffeb8…` → `fc5e08c7…` rejected），随后恢复。
+- 第二步失败：alpha main 合入为 `77033d7d…`，beta main 保持 `3821c587…`、gamma main 保持 `a48ffeb8…`，步骤状态为 `merged / failed / pending`，merge 请求索引 `[0, 1]`。
+- 远端成功但回包丢失：beta 真实 Git ref 更新为 `5f10a2f5…` 后服务端丢回包，客户端仍在等待时被强制终止（`SIGKILL`）。新进程（独立 HOME、空本地历史库）先 `status` 看到 `unknown` 未重发，再 `reconcile` 确认 beta 已合入且 `attempt_id` 不变，gamma 仍停在 `a48ffeb8…`。
+- 显式续跑：`resume` 跳过 alpha/beta，只合并 gamma 至 `fc5e08c7…`；全程 merge 请求索引为 `[0, 1, 1, 2]`，没有自动回滚或重复合并 alpha。
+- 超时根因：此前 `resume` 到达丢包点前做了 3 次完整预览刷新（约 18–20s），超过 15s 同步点预算；去除意图后之前的重复刷新、保留意图后的单次复查后，到达丢包点显著提前。
+
+## 产品组件补充证据与历史记录
+
+产品账本与写入器组件的分步失败、持久意图、崩溃及隔离 Git 丢包对账见 [rv-2-product-components.txt](rv-2-product-components.txt)，但尚未贯通产品协调服务的三仓 CLI 正例。早期超时失败日志（`rv-2-gate-recovery2.txt`、`rv-2-real-entry-recovery2.txt` 等）保留供追溯，已被上方最新结果取代。
+
+## 原清单呈递信息（早期记录）
+
 **层级：隔离端到端与专项；托管协议、权限与保护为替身，未验证真实 GitHub。**
 
 - 执行：`uv run pytest --no-testmon -q -s tests/test_coordinated_merge_real_entry.py tests/test_coordinated_merge_execution.py -k 'recovers or regressed_reconciliation or discards_or_reassigns or stopped_plan_with_pending or allows_confirmed_unapplied'`

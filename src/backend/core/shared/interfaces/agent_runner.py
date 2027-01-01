@@ -548,6 +548,7 @@ class IGitHubClient(ABC):
 
     delivery_sources: Callable[[], list[dict]] | None = None
     delivery_snapshot: Callable[..., dict] | None = None
+    delivery_branch_tip: Callable[[str, str], str | None] | None = None
     read_delivery_probe: Callable[[ProbeRequest], ProbeObservation] | None = None
     pin_delivery_tag: Callable[[str, str, str], bool] | None = None
     read_delivery_tag_pin: Callable[[str, str], str | None] | None = None

@@ -60,3 +60,20 @@ rv-3 现通过隔离真实 CLI/daemon 入口运行普通 PR #4 至最终 `gh pr 
 候选 HEAD `b5ec3cb34d327f8488221a9b6f500f12a9db188e`，工作文件摘要 `d43a2bdd57a241f0eebceebff5bebe86d84a37a2a0d1f47512932550e11ccbe6`（非 Git tree）。旧实现对未知操作错误回退、替换编号和停止后隐式续跑的负控先失败，再验证同一操作明确未生效时可显式续跑。真实 CLI 使用隔离 Git 和协议端丢弃回包，注入只影响响应的对账错误；故障解除后核对真实回执和不重复写入。普通队列分别注入入口 PR 替换、rebase 后 PR 替换或读取失败、Draft/检查后替换及仓库节点变化，稳定身份的正例仍推进。详细命令及文件见 `evidence.json`。
 
 新增源码与测试目前未跟踪，runner 的提交阶段须负责收录并从最终提交重跑；生产服务及托管侧控制权、Windows 和独立 verifier 仍未核实。
+
+
+## 2026-12-31 执行去重与超时根因修复后的验证记录
+
+本轮核对上一轮 `kc evidence check`（1/3）失败现场后，用 `cProfile` 和进程树采样确认超时根因为 `execute_coordinated_plan` 在意图前后各做一次全组预览刷新（一次执行共 7 次 `request.refresh()`，产生 231 次 `gh` 子进程调用），而非此前猜测的纯机器负载。按 PRD §7.1「每步先持久化带唯一编号的意图，再重新检查授权、计划摘要、基线和当前 PR」的顺序，移除循环内意图持久化之前的重复 `refresh`/`_assess`，保留获取保留前的预检（`test_source_observation_change_invalidates_approval` 等用例继续验证批准前拒绝）及每次意图后的单次完整复查和策略评估。新增 `tests/test_coordinated_merge_execution.py` 测试锁定：意图持久化在合并前，意图后 `head` 漂移时只发起 `intent` 而不发起 `merge`，正常路径刷新次数为 `1 + N`。
+
+测试侧 `tests/support/coordinated_merge_scenario.py` 的 `gh` 替身改为仅对读取 PR/refs/checks 的端点计算 Git 引用与合并状态（原每次调用固定派生 3–4 个 Git 子进程）；`tests/support/coordinated_merge_authority.py` 将两次 `rev-parse` 合并为一次固定只读命令。所有用例的 30s CLI 超时、15s 丢包同步点、PRD 验收条件与负控均未修改。
+
+最后一次相关代码/测试/指南变更后的已执行验证：
+- `uv run pytest --no-testmon -q -s tests/test_coordinated_merge_real_entry.py`：13 passed（446.27s）。
+- 三条 `evidence.json` 原命令单独运行并覆盖保存：`rv-1-current-cli.txt`（27.38s）、`rv-2-current-cli.txt`（33.47s）、`rv-3-current-cli.txt`（98.45s），均含先失败的 refs 负控和通过结果。
+- `uv run kc evidence check --evidence tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge`：干净无并发复跑 **3/3 passed**（75.3s / 49.5s / 27.7s），见 `rv-evidence-check-current.txt`。
+- `just test`（含全量 lint、未跟踪文件 pre-commit 检查）：lint 通过，167 passed。`uv run mkdocs build --strict`：通过。
+- `python3 tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge/scripts/candidate-fingerprint.py`：`candidate_changed_files=41`，`candidate_files_sha256=6ae75a678287875bc7110b7595bb02cba53086ac34b8359508eaddd4d0cf051c`（非 Git tree，不含 PRD 与证据）。
+
+仍未满足原验收的部分：上述 `evidence.json` 三条命令使用 `tests/support/coordinated_merge_authority.py` 的隔离协议协调端替身，超出 §7.6 允许的「仅托管网络用本地协议替身」边界。产品协调服务端（`CoordinatedAuthorityService` + `GitHubCoordinatedHost`）尚未独立核实有效权限、本地验证、来源/兼容性及写入独占，不能批准和执行完整三仓计划；普通队列写入未绑定服务端 fencing 代次。因此 Behavior Acceptance、Validation Acceptance 及交付完成项不勾选，横幅保持 `⏸️ 验证阻塞`。runner 后续须：1) 将未跟踪产品模块与测试一并提交；2) 从干净提交树复跑 `just test`、`kc evidence check`；3) 在产品协调端正例闭环与托管侧独占审计完成后重采 §7.6；4) 运行独立 verifier；5) 将未确认项留给人审。
+补充：`just lint --reuse` 中 `pylint-duplicate-code`、`check-architecture`、`check-guidelines-consistency` 与 `check-max-file-lines` 均 Passed；`jscpd` 钩子未能开始检查代码，pre-commit 的 `nodeenv` 下载 Node 时报 `ValueError: invalid literal for int() with base 10: '0-alpha'`，属于工具/下载环境故障（REVIEW_INCIDENT / INCONCLUSIVE），不是产品或重复代码失败。`just test` 与 `uv run mkdocs build --strict` 均已独立通过。

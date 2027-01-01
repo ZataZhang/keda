@@ -9,6 +9,9 @@ from hashlib import sha256
 from typing import Callable
 from uuid import uuid4
 
+from backend.core.shared.interfaces.coordinated_authority_ledger import (
+    COORDINATED_REPOSITORY_NODE as _NODE_ID,
+)
 from backend.core.shared.interfaces.coordinated_merge_authority import (
     CoordinationAuthorityError,
     ICoordinatedMergeAuthority,
@@ -30,7 +33,6 @@ from backend.core.use_cases.coordinated_merge_preview import (
 
 _HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
-_NODE_ID = re.compile(r"[A-Za-z0-9_+/=-]{1,256}\Z")
 _DELEGATED_BLOCKERS = frozenset(
     {
         COORDINATED_CREDENTIAL_BLOCKER,
@@ -563,12 +565,6 @@ def execute_coordinated_plan(
     ):
         raise CoordinationAuthorityError("Exclusive authority was not confirmed; inspect status.")
     for index in indices:
-        pending = _recheck_pending(candidate, request.refresh(), status["steps"])
-        if (
-            index not in pending
-            or _assess(request.authority, request.draft.draft_id, candidate, pending) != policy
-        ):
-            raise ValueError("Current authorization or policy changed before a step.")
         member = candidate["members"][index]
         attempt_id = uuid4().hex
         operation = {
