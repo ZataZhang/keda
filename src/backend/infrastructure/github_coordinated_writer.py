@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Protocol
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlsplit
 
 from backend.core.shared.interfaces.coordinated_authority_ledger import (
     COORDINATED_IDENTIFIER,
@@ -20,6 +20,7 @@ from backend.core.shared.interfaces.coordinated_merge_authority import (
 )
 from backend.core.shared.models.cross_repo_candidate import is_immutable_commit_sha
 from backend.infrastructure.coordinated_merge_authority import _NoRedirect
+from backend.infrastructure.coordinated_merge_read_runner import _fixed_delivery_query
 
 _REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 _MAX_RESPONSE = 1024 * 1024
@@ -63,7 +64,7 @@ class GitHubCoordinatedTransport:
     def send(self, method: str, path: str, body: dict[str, object] | None = None) -> GitHubResponse:
         """单次发送；网络或格式未知时不包含响应正文和凭据。"""
         variables = body.get("variables") if isinstance(body, dict) else None
-        graphql = (
+        review_graphql = (
             method == "POST"
             and path == "/graphql"
             and isinstance(body, dict)
@@ -78,11 +79,31 @@ class GitHubCoordinatedTransport:
             and type(variables.get("number")) is int
             and variables["number"] > 0
         )
+        delivery_graphql = (
+            method == "POST"
+            and path == "/graphql"
+            and _fixed_delivery_query(
+                ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"],
+                json.dumps(body),
+            )
+        )
+        parsed = urlsplit(path)
+        query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+        query_fields = dict(query_pairs)
+        pull_query = (
+            re.fullmatch(r"/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pulls", parsed.path) is not None
+            and len(query_pairs) == len(query_fields)
+            and set(query_fields) == {"state", "head", "per_page"}
+            and query_fields["state"] == "closed"
+            and query_fields["per_page"] == "100"
+            and re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_./%-]+", query_fields["head"]) is not None
+            and all(token not in query_fields["head"] for token in ("..", "//", "@{"))
+        )
         rest_path = (
             path.startswith("/repos/")
-            and "?" not in path
+            and (not parsed.query or pull_query)
             and "#" not in path
-            and all(segment not in {"", ".", ".."} for segment in path[1:].split("/"))
+            and all(segment not in {"", ".", ".."} for segment in parsed.path[1:].split("/"))
         )
         read = method == "GET" and rest_path and body is None
         write = (
@@ -103,7 +124,7 @@ class GitHubCoordinatedTransport:
             )
             is not None
         )
-        if not graphql and not read and not write:
+        if not review_graphql and not delivery_graphql and not read and not write:
             raise CoordinationAuthorityError("Invalid GitHub coordination request.")
         encoded = None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
         request = urllib.request.Request(

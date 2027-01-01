@@ -393,11 +393,19 @@ rv-3 由 verifier 复核，仅失败时展开。交付时在本节和证据报�
 - Related PRD status: §8 的两个前置 PR 已合入 `main`，本分支包含其合并提交，来源及顺序见 verification-plan。
 - Delivery tree: HEAD 为 WIP 检查点后的 `f982aab6ba7aa70fa30bcf34c7ae2c7e5b340add`（tree `090b78699a1b6663142f40553f49b06efbb9e19c`）。来源修复、产品协调服务组件（含 17 个 `src/backend/` 未跟踪新文件）及 8 个未跟踪测试文件仍在工作树中，按本次执行规则未 `git add`、未提交；41 个 `src/`、`tests/`、`docs/` 候选文件的 SHA-256 输入摘要为 `6ae75a678287875bc7110b7595bb02cba53086ac34b8359508eaddd4d0cf051c`（不含 PRD/证据，不是 Git tree）。runner 提交时须包含全部未跟踪产品模块与测试，并从干净提交检出重新绑定最终树。
 - Requirements and risks: 本轮定位并修复了旧隔离 CLI 场景的超时根因（`execute`/`resume` 每步在意图前后重复做全组预览刷新，共 7 次约 231 次 `gh` 调用；叠加 `gh` 测试替身每次调用固定派生 3–4 个 Git 子进程），未放宽 30s CLI 或 15s 丢包同步点限制。最终工作树上 `test_coordinated_merge_real_entry.py` 13 项全部通过；单独重跑三条 RV 原命令分别为 27.38s、33.47s、98.45s 通过；干净无并发 `kc evidence check` 为 **3/3 passed**（75.3s / 49.5s / 27.7s）；`just test`（含全量 lint 与未跟踪文件钩子）167 项通过；`uv run mkdocs build --strict` 通过。但上述三项命令的协调端是 `tests/support/coordinated_merge_authority.py` 协议替身，超出 §7.6「仅托管网络用本地协议替身」的边界；产品协调服务（`CoordinatedAuthorityService` + `GitHubCoordinatedHost`）仍对有效权限、本地验证、兼容性和写入独占返回 `unknown`，只能完成私有登记终扫等负例，不能批准并执行完整三仓正例，普通队列写入也未绑定服务端 fencing 代次。真实 GitHub App 凭据独占、原生自动合并与旧客户端 fencing、规则集及 ACL 审计未做；Windows 未实测。
-- Validation blocker: （1）产品服务仍缺当前令牌 Contents 写权限的可信正例、多命令和 RV 验证、跨仓/Stack 正式来源及多成员中间版本兼容性的独立证据；上述局部实现不能批准可执行计划。`evidence.json` 前两项 RV 命令仍走隔离协调协议替身，不满足 §7.6 的 mock 边界，故三项行为验收及依赖它们的验证项不能勾选。（2）普通队列 GitHub 写入尚未携带服务端 fencing 代次，`ordinary_writer_control` 仍为 `unknown`。（3）GitHub App 凭据独占、旧请求清空、分支规则及登记 ACL 未经独立审计，Windows 的登记 ACL 核验未实现；隔离样例通过不构成生产排他证明。（4）独立复核最终版本为 runner 所有的门禁，保持未勾选，不代勾、不改写。`⏸️ 验证阻塞` 横幅与上述开放项一致。
+- Validation blocker: （1）产品服务仍缺当前令牌 Contents 写权限的可信正例、多命令和 RV 验证、跨仓 Stack 复验报告的可信来源及多成员中间版本兼容性的独立证据；上述局部实现不能批准可执行计划。`evidence.json` 前两项 RV 命令仍走隔离协调协议替身，不满足 §7.6 的 mock 边界，故三项行为验收及依赖它们的验证项不能勾选。（2）普通队列 GitHub 写入尚未携带服务端 fencing 代次，`ordinary_writer_control` 仍为 `unknown`。（3）GitHub App 凭据独占、旧请求清空、分支规则及登记 ACL 未经独立审计，Windows 的登记 ACL 核验未实现；隔离样例通过不构成生产排他证明。（4）独立复核最终版本为 runner 所有的门禁，保持未勾选，不代勾、不改写。`⏸️ 验证阻塞` 横幅与上述开放项一致。
 - Validation follow-up: 在 Issue #802 下继续完成产品协调端：`GitHubCoordinatedHost` 及服务端用例独立核实有效权限、本地验证、正式来源与中间版本兼容性、受管写入边界，并将普通队列实际托管写入接入协调端代次/fencing；未知或无法证明时保持拒绝。当前普通队列服务授权与范围收缩修复见 `rv-3-ordinary-auth-red.txt` / `rv-3-ordinary-auth-green.txt`，仍须纳入 §7.6 产品端真实入口与竞争取消场景。随后将 §7.6 的三项 RV 入口（及 `evidence.json` 对应命令）改为真实 `kc` 客户端调用产品协调服务进程、仅托管网络使用本地替身并写入真实隔离 Git 远端，在不放宽超时限制的前提下先负控后正例重跑并更新证据。仓库策略负责人另行审计 App 凭据独占、保护/规则集、在途写入和私有登记 ACL，并实现 Windows 登记 ACL 核验；任何部署须另行授权。runner 提交全部已修改及未跟踪文件后，从干净提交检出重跑 `just test`、`uv run mkdocs build --strict`、`kc evidence check --evidence tasks/evidence/P2-FEAT-20261228-032712-coordinated-merge`，完成「独立复核最终版本」门禁并按最终证据更新横幅与验收状态。
 - Review repair follow-up: 本轮用户禁止 `git add` 和修改工作树外文件，而 `just test` 的 `quality_effective_tree` 会执行 `git add` 并写工作树外的 Git 元数据，因此本轮未运行该入口；已单独执行本地核心测试和相关专项、格式及架构检查。runner 在自身授权流程中提交后，仍须重跑完整的项目要求与 §7.6 产品端三项验证，并重新绑定最终提交树。
 
 ## Change Log
+
+### 服务端独立复核已声明依赖
+- Type: implementation
+- Before: 服务端遇到任何依赖声明均返回未知；普通同仓依赖也未绑定来源摘要，无法独立复查客户端计划。
+- After: 服务端基于私有登记、固定托管读取与本地 Git 对象，复用预览的依赖及正式来源规则，复核普通同仓依赖、同仓 Stack 和授权的跨仓交付图，并将声明及观察摘要与计划比较；额外复核整个计划的组内硬依赖。来源、声明、策略、标签绑定或就绪读数失效均不能通过。
+- Reason: 避免客户端自报来源或沿用已漂移的批准快照；保持既有独占和其他写入门禁。
+- Impact: 跨仓 Stack 的工作树报告尚无服务端独立可信来源，继续返回未知。令牌权限、多成员兼容性、实际写者 fencing、独占审计、三项产品端完整 RV、独立 verifier 和人审均保持开放，不改变原验收条目。
+- Review: 产品 CLI 经产品 HTTP 服务、隔离 Git 和托管 API 替身的正反例及其最终树边界见 `rv-1-authority-source-repair.md` 的本轮续录。旧版证据保留为历史，不代验收。
 
 ### 服务端来源绑定的局部修复
 - Type: implementation

@@ -152,3 +152,12 @@ def test_github_transport_rejects_arbitrary_graphql_before_network() -> None:
         )
     with pytest.raises(CoordinationAuthorityError):
         transport.send("PUT", "/repos/example/alpha/branches/main/protection", {})
+    with pytest.raises(CoordinationAuthorityError):
+        transport.send(
+            "GET",
+            "/repos/example/alpha/pulls?state=closed&head=example%3Aissue-4&per_page=100&other=secret",
+        )
+    with pytest.raises(CoordinationAuthorityError):
+        transport.send(
+            "GET", "/repos/example/alpha/pulls?state=open&head=example%3Aissue-4&per_page=100"
+        )

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from time import time as _now
+
 from backend.core.shared.interfaces.coordinated_authority_host import (
     CoordinatedPrincipal,
     CoordinatedIssueObservation,
@@ -15,6 +17,7 @@ from backend.core.shared.interfaces.coordinated_authority_ledger import (
 from backend.core.shared.interfaces.coordinated_merge_authority import CoordinationAuthorityError
 from backend.infrastructure.github_coordinated_protection import GitHubProtectionInspector
 from backend.infrastructure.github_coordinated_facts import GitHubCoordinatedFacts
+from backend.infrastructure.github_coordinated_dependencies import GitHubCoordinatedDependencyReader
 from backend.infrastructure.github_coordinated_review import GitHubReviewInspector
 from backend.infrastructure.github_coordinated_writer import (
     GitHubCoordinatedWriter,
@@ -39,6 +42,7 @@ class GitHubCoordinatedHost:
         self._review = GitHubReviewInspector(transport)
         self._writer = GitHubCoordinatedWriter(transport, writer_actor_id)
         self._facts = GitHubCoordinatedFacts(transport, writer_actor_id)
+        self._transport = transport
         self._policy_version = policy_version
         self._final_scan: ICoordinatedFinalScan | None = None
         self._source_verification: ICoordinatedSourceVerification | None = None
@@ -59,6 +63,12 @@ class GitHubCoordinatedHost:
         """供来源门禁以服务凭据查询固定仓库的当前 Issue。"""
         return self._facts.read_issue(member)
 
+    def dependency_reader(self, member, repository):
+        """基于服务端登记和服务凭据构造只读依赖适配器。"""
+        return GitHubCoordinatedDependencyReader(
+            repository.repo_path, member["repository"], self._transport
+        )
+
     def assess(
         self,
         candidate: dict[str, object],
@@ -69,7 +79,17 @@ class GitHubCoordinatedHost:
         members = candidate.get("members")
         if not isinstance(members, list) or not isinstance(candidate.get("digest"), str):
             raise CoordinationAuthorityError("GitHub candidate is unavailable.")
+        if any(
+            not isinstance(member, dict)
+            or member.get("repository_node_id") not in principal.repository_nodes
+            for member in members
+        ):
+            raise CoordinationAuthorityError("GitHub candidate is outside the approved scope.")
+        plan_dependencies = (
+            self._source_verification.inspect_plan(members) if self._source_verification else None
+        )
         assessments = []
+        source_expiries = []
         native_states = []
         uncontrolled_writer = False
         for index in indices:
@@ -84,7 +104,17 @@ class GitHubCoordinatedHost:
             protection = self._protection.inspect(member)
             review = self._review.inspect(member)
             final_scan = self._final_scan.inspect(member) if self._final_scan else None
-            source = self._source_verification.inspect(member) if self._source_verification else {}
+            source, expires_at = (
+                self._source_verification.inspect_with_expiry(member)
+                if self._source_verification
+                else ({}, float("inf"))
+            )
+            source_expiries.append(expires_at)
+            if plan_dependencies is not True:
+                source = {
+                    **source,
+                    "local_verification": False if plan_dependencies is False else None,
+                }
             if type(final_scan) is not bool:
                 final_scan = None
             checks = protection["checks"]
@@ -118,6 +148,19 @@ class GitHubCoordinatedHost:
                     "source_observation": source,
                 }
             )
+        final_plan_dependencies = (
+            self._source_verification.inspect_plan(members) if self._source_verification else None
+        )
+        if final_plan_dependencies is not True:
+            for assessment in assessments:
+                observed = False if final_plan_dependencies is False else None
+                assessment["source_observation"]["local_verification"] = observed
+                assessment["evidence"]["local_verification"] = observed
+        for assessment, expires_at in zip(assessments, source_expiries, strict=True):
+            if _now() >= expires_at:
+                assessment["source_observation"]["source_verified"] = None
+                assessment["source_observation"]["local_verification"] = None
+                assessment["evidence"]["local_verification"] = None
         native_disabled = (
             False
             if False in native_states

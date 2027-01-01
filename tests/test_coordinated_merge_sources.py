@@ -179,7 +179,7 @@ def test_transitive_readiness_only_calls_authorized_probe() -> None:
     probe_calls.clear()
     snapshots.clear()
     assert _verified(client, issue)
-    assert snapshots == [("A", 17), ("B", 18)]
+    assert snapshots == [("A", 17), ("B", 18), ("A", 17), ("B", 18)]
     assert len(probe_calls) == 1
     probe_calls.clear()
     parent_source["checks"] = {}

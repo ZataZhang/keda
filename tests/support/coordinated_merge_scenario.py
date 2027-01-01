@@ -35,6 +35,11 @@ if args == ["api", "--include", "--silent", "user"]:
     print("HTTP/1.1 200 OK\nx-ratelimit-resource: core\nx-ratelimit-limit: 5000\nx-ratelimit-remaining: 4999\nx-ratelimit-reset: " + str(int(time.time()) + 3600) + "\n"); sys.exit(0)
 if args == ["api", "user"]:
     print(json.dumps({"login": "fixture"})); sys.exit(0)
+if args == ["api", "graphql", "--input", "-"]:
+    request = json.load(sys.stdin)
+    nodes = json.loads((root / "delivery-nodes.json").read_text(encoding="utf-8"))
+    node = nodes.get(request["variables"]["id"])
+    print(json.dumps({"data": {"node": node}})); sys.exit(0)
 def ordinary_allowed(pr):
     with sqlite3.connect(root / "authority.db") as connection:
         records = json.loads(connection.execute("SELECT value FROM store WHERE id=1").fetchone()[0])
@@ -141,7 +146,7 @@ elif parts[3:] == ["issues"]:
     is_review_queue = any(value == "labels=agent/automated-review-passed" for value in args)
     numbers = ([1, 3] if extra else [1]) if is_review_queue and name == "beta" else []
     result = [{"number": number, "title": "isolated", "html_url": "https://github.com/" + slug + "/issues/" + str(number), "body": "", "state": "open", "user": {"login": "fixture"}, "labels": [{"name": "agent/automated-review-passed"}, {"name": "auto-merge"}] + ([{"name": "human/awaiting-review"}] if number == 3 and not state.get("unrelated_review_removed") else [])} for number in numbers]
-elif parts[3:] == ["pulls", "7"] and name == "beta" and state.get("local_stack"):
+elif parts[3:] == ["pulls", "7"] and state.get("local_stack"):
     upstream = state["local_stack_merge"]
     result = {"number": 7, "html_url": "https://github.com/" + slug + "/pull/7", "state": "closed", "merged": True, "merge_commit_sha": upstream, "head": {"ref": "issue-4", "sha": upstream, "repo": {"node_id": slug}}, "base": {"ref": state.get("local_stack_target"), "sha": upstream, "repo": {"node_id": slug}}}
 elif parts[3:5] in (["pulls", "2"], ["pulls", "4"]) and len(parts) == 5:
@@ -150,11 +155,11 @@ elif len(parts) == 4 and parts[3].startswith("pulls?state=open&head="):
     result = [] if merged else [{"number": pr_number, "html_url": "https://github.com/" + slug + "/pull/" + str(pr_number), "body": body, "state": "open", "merged": False, "draft": False, "mergeable": True, "mergeable_state": "clean", "head": {"ref": branch, "sha": head}, "base": {"ref": "main", "sha": base, "repo": {"node_id": slug}}}]
 elif len(parts) == 4 and parts[3].startswith("pulls?state=closed&head="):
     source_branch = unquote(parts[3]).split("head=", 1)[1].split(":", 1)[1]
-    result = [{"html_url": "https://github.com/" + slug + "/pull/7", "merged_at": "2026-12-31T00:00:00Z", "head": {"ref": source_branch}}] if name == "beta" and state.get("local_stack") and source_branch in ("issue-4", "kc/example/beta/issue-4") else []
+    result = [{"html_url": "https://github.com/" + slug + "/pull/7", "merged_at": "2026-12-31T00:00:00Z", "head": {"ref": source_branch}}] if state.get("local_stack") and source_branch in ("issue-4", "kc/" + slug + "/issue-4") else []
 elif parts[3:] == ["pulls", "2", "files"]:
     result = [[{"filename": "fixture.txt", "status": "modified"}]]
 elif parts[3:5] in (["issues", "1"], ["issues", "3"], ["issues", "4"]) and len(parts) == 5:
-    number = int(parts[4]); issue_body = state.get("issue_body", "") if number == 1 else ""; result = {"number": number, "title": "isolated", "html_url": "https://github.com/" + slug + "/issues/" + str(number), "body": issue_body, "state": "open", "labels": [{"name": "agent/automated-review-passed"}, {"name": "auto-merge"}] + ([{"name": "human/awaiting-review"}] if number == 3 and not state.get("unrelated_review_removed") else [])}
+    number = int(parts[4]); issue_body = state.get("issue_body", "") if number == 1 else ""; result = {"number": number, "title": "isolated", "html_url": "https://github.com/" + slug + "/issues/" + str(number), "body": issue_body, "state": state.get("dependency_state", "open") if number == 4 else "open", "labels": [{"name": "agent/automated-review-passed"}, {"name": "auto-merge"}] + ([{"name": "human/awaiting-review"}] if number == 3 and not state.get("unrelated_review_removed") else [])}
 elif parts[3:5] in (["issues", "1"], ["issues", "3"]) and len(parts) == 6 and parts[5] == "comments":
     topic = extra_branch if parts[4] == "3" else "topic"
     result = [[{"id": 1, "body": "PR Branch: `" + topic + "`", "user": {"login": "fixture"}}]]

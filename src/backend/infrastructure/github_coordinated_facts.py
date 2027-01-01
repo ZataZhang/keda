@@ -11,6 +11,35 @@ from backend.infrastructure.github_coordinated_writer import (
 )
 
 
+def _parse_coordinated_issue(issue: object, repository: str, number: int) -> IssueSummary | None:
+    """校验服务托管端 Issue 身份和状态，拒绝缺字段或 PR 冒充。"""
+    expected_url = f"https://github.com/{repository}/issues/{number}"
+    if (
+        not isinstance(issue, dict)
+        or issue.get("number") != number
+        or not isinstance(issue.get("html_url"), str)
+        or issue["html_url"].casefold().rstrip("/") != expected_url.casefold()
+        or not isinstance(issue.get("title"), str)
+        or not isinstance(issue.get("body"), str)
+        or issue.get("state") not in {"open", "closed"}
+        or "pull_request" in issue
+        or not isinstance(issue.get("labels"), list)
+        or any(
+            not isinstance(label, dict) or not isinstance(label.get("name"), str)
+            for label in issue["labels"]
+        )
+    ):
+        return None
+    return IssueSummary(
+        number=number,
+        title=issue["title"],
+        url=issue["html_url"],
+        body=issue["body"],
+        labels=tuple(sorted(label["name"] for label in issue["labels"])),
+        state=issue["state"].upper(),
+    )
+
+
 class GitHubCoordinatedFacts:
     """仅接受当前服务凭据取得的、身份完整的 GitHub 事实。"""
 
@@ -39,23 +68,11 @@ class GitHubCoordinatedFacts:
             ):
                 return None
             issue = response.body
-            labels = issue.get("labels")
-            expected_url = f"https://github.com/{member['repository']}/issues/{number}"
+            issue_summary = _parse_coordinated_issue(issue, member["repository"], number)
             if (
-                issue.get("number") != number
-                or not isinstance(issue.get("html_url"), str)
-                or issue["html_url"].casefold().rstrip("/") != expected_url.casefold()
-                or not isinstance(issue.get("title"), str)
-                or not isinstance(issue.get("body"), str)
-                or issue.get("state") not in {"open", "closed"}
-                or "pull_request" in issue
-                or not isinstance(labels, list)
+                issue_summary is None
                 or type(issue.get("comments")) is not int
                 or not 0 <= issue["comments"] < 30
-                or any(
-                    not isinstance(label, dict) or not isinstance(label.get("name"), str)
-                    for label in labels
-                )
             ):
                 return None
             comments = self._transport.send("GET", f"{path}/issues/{number}/comments")
@@ -91,14 +108,7 @@ class GitHubCoordinatedFacts:
             ):
                 return None
             return CoordinatedIssueObservation(
-                issue=IssueSummary(
-                    number=number,
-                    title=issue["title"],
-                    url=issue["html_url"],
-                    body=issue["body"],
-                    labels=tuple(sorted(label["name"] for label in labels)),
-                    state=issue["state"].upper(),
-                ),
+                issue=issue_summary,
                 pr_branch=head["ref"],
                 pr_body=pull.body["body"],
                 comments=tuple(comment_bodies),

@@ -8,6 +8,7 @@ from backend.core.shared.models.coordinated_authority import CoordinatedAuthorit
 from backend.core.shared.models.agent_runner import RepositoryRunContext
 from backend.core.use_cases.agent_runner_factory import resolve_repository_targets
 from backend.core.use_cases.coordinated_authority_local import (
+    RegisteredDependencyReaders,
     RegisteredFinalScan,
     RegisteredSourceVerification,
 )
@@ -20,6 +21,7 @@ from backend.infrastructure.coordinated_authority_runtime import (
     create_coordinated_authority_components,
     load_authority_runner_settings,
 )
+from backend.infrastructure.process_runner import SubprocessRunner
 
 __all__ = ["create_coordinated_authority_server", "load_coordinated_authority_server_settings"]
 
@@ -51,7 +53,14 @@ def create_coordinated_authority_server(
     git_reader = create_authority_git_diff_reader()
     host.bind_final_scan(RegisteredFinalScan(_registered_scan_target, git_reader))
     host.bind_source_verification(
-        RegisteredSourceVerification(_registered_scan_target, host, git_reader)
+        RegisteredSourceVerification(
+            _registered_scan_target,
+            host,
+            git_reader,
+            dependency_readers=RegisteredDependencyReaders(
+                host.dependency_reader, SubprocessRunner()
+            ),
+        )
     )
     principal = CoordinatedPrincipal(
         settings.principal,

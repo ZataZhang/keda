@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
 
@@ -33,6 +33,7 @@ class PreviewDeliveryObservation:
 
     state: str
     fingerprint: str | None = None
+    expires_at: float = float("inf")
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,8 @@ class _ReadOnlyDeliveryClient:
     def __init__(self, client: IGitHubClient) -> None:
         self._client = client
         self.observations: list[str] = []
+        self.snapshots: list[tuple[tuple, dict, str]] = []
+        self.pins: list[tuple[str, str, str]] = []
         self.unknown = False
 
     def delivery_sources(self) -> list[dict]:
@@ -85,8 +88,17 @@ class _ReadOnlyDeliveryClient:
     def delivery_snapshot(self, *args, **kwargs) -> dict:
         """委托受限 GitHub 客户端的固定只读查询。"""
         snapshot = self._client.delivery_snapshot(*args, **kwargs)
-        self.observations.append(_digest(snapshot))
+        fingerprint = _digest(snapshot)
+        self.snapshots.append((args, kwargs, fingerprint))
+        self.observations.append(fingerprint)
         return snapshot
+
+    def snapshots_stable(self) -> bool:
+        """再次读取使用过的托管快照，检测读取期间的状态漂移。"""
+        return all(
+            _digest(self._client.delivery_snapshot(*args, **kwargs)) == fingerprint
+            for args, kwargs, fingerprint in self.snapshots
+        )
 
     def pin_delivery_tag(self, node_id: str, tag: str, commit_sha: str) -> bool:
         """只比较现有固定记录；预览不得创建新记录。"""
@@ -95,6 +107,7 @@ class _ReadOnlyDeliveryClient:
         if pinned is None:
             self.unknown = True
             return False
+        self.pins.append((node_id, tag, pinned))
         self.observations.append(_digest([node_id, tag, pinned]))
         return pinned == commit_sha
 
@@ -106,6 +119,14 @@ class _ReadOnlyDeliveryClient:
         tip = reader(node_id, branch)
         self.observations.append(_digest([node_id, branch, tip]))
         return tip
+
+    def pins_stable(self) -> bool:
+        """重新核对使用过的本地标签绑定。"""
+        read_pin = getattr(self._client, "read_delivery_tag_pin", None)
+        return not self.pins or (
+            callable(read_pin)
+            and all(read_pin(node_id, tag) == pin for node_id, tag, pin in self.pins)
+        )
 
     def read_delivery_probe(self, request):
         """仅请求本机授权表登记的只读探针。"""
@@ -257,7 +278,13 @@ def observe_preview_delivery(
             ):
                 return PreviewDeliveryObservation("unknown")
             stack_fingerprint = before
-        if not read.fresh or policy_before != delivery_policy_digest(client):
+        if (
+            not read.fresh
+            or not readonly.snapshots_stable()
+            or not readonly.pins_stable()
+            or not read.fresh
+            or policy_before != delivery_policy_digest(client)
+        ):
             return PreviewDeliveryObservation("unknown")
         fresh_issue = client.get_issue(issue.number)
         if (
@@ -265,13 +292,16 @@ def observe_preview_delivery(
             or fresh_issue.url.casefold().rstrip("/") != issue.url.casefold().rstrip("/")
             or fresh_issue.state.upper() != issue.state.upper()
             or parse_dependency_marker(fresh_issue.body) != declaration
+            or not read.fresh
         ):
             return PreviewDeliveryObservation("unknown")
         if not verified:
             state = "unknown" if readonly.unknown else (read.failure_kind or "unknown")
             return PreviewDeliveryObservation(state)
         return PreviewDeliveryObservation(
-            "verified", _digest([policy_before, readonly.observations, stack_fingerprint])
+            "verified",
+            _digest([asdict(declaration), policy_before, readonly.observations, stack_fingerprint]),
+            read.expires_at,
         )
     except Exception:  # noqa: BLE001 - 不回显受限来源，未知一律阻塞。
         return PreviewDeliveryObservation("unknown")

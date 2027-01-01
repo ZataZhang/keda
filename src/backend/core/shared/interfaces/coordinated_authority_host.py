@@ -56,6 +56,14 @@ class ICoordinatedSourceVerification(Protocol):
     def inspect(self, member: dict[str, object]) -> dict[str, bool | None]:
         """返回可独立证明的来源和验证事实。"""
 
+    def inspect_with_expiry(
+        self, member: dict[str, object]
+    ) -> tuple[dict[str, bool | None], float]:
+        """返回来源事实及其最早失效时间。"""
+
+    def inspect_plan(self, members: list[dict[str, object]]) -> bool | None:
+        """从各成员当前声明复核计划内依赖。"""
+
 
 class ICoordinatedFinalScan(Protocol):
     """协调服务依据服务端登记独立执行的禁改终扫。"""

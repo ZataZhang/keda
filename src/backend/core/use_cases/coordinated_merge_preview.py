@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
@@ -12,10 +12,6 @@ from backend.core.shared.models.agent_runner import DependencyDeclaration, Repos
 from backend.core.shared.prd_checklist import parse_prd_checklist
 from backend.core.shared.security.hosted_secrets import validate_owner_repo
 from backend.core.use_cases.agent_runner_closeout import resolve_prd_worktree_path
-from backend.core.use_cases.agent_runner_dependencies import (
-    evaluate_dependencies,
-    parse_dependency_marker,
-)
 from backend.core.use_cases.agent_runner_events import extract_pr_branch_from_comments
 from backend.core.use_cases.agent_runner_feedback import extract_prd_path, is_prd_archive_path
 from backend.core.use_cases.agent_runner_merge_authorization import (
@@ -24,7 +20,6 @@ from backend.core.use_cases.agent_runner_merge_authorization import (
     issue_carries_prd_auto_merge_label,
 )
 from backend.core.use_cases.agent_runner_issue_control import autopilot_hold_blocks
-from backend.core.use_cases.agent_runner_merge_queue_readiness import is_local_stack_upstream_merged
 from backend.core.use_cases.agent_runner_pr_body_contract import has_contract_annotation
 from backend.core.use_cases.agent_runner_publish import is_forbidden_path
 from backend.core.use_cases.agent_runner_prompt_handoffs import resolve_runner_prd_reference
@@ -33,17 +28,14 @@ from backend.core.use_cases.agent_runner_validation_checklist import (
     parse_validation_checklist_state,
 )
 from backend.core.use_cases.agent_runner_validation_parsing import validation_required
-from backend.core.use_cases.coordinated_merge_dependencies import plan_dependency_blockers
-from backend.core.use_cases.coordinated_merge_local_stack import (
-    LocalStackObservationRequest,
-    observe_local_stack_source,
+from backend.core.use_cases.coordinated_merge_dependencies import (
+    COORDINATED_NO_SOURCE_FINGERPRINT,
+    CoordinatedDependencyRequest,
+    observe_coordinated_dependencies,
+    plan_dependency_blockers,
 )
 from backend.core.use_cases.coordinated_merge_policy import coordinated_policy_digest
 from backend.core.use_cases.coordinated_merge_remote import observed_pr_state
-from backend.core.use_cases.coordinated_merge_sources import (
-    PreviewStackContext,
-    observe_preview_delivery,
-)
 from backend.core.use_cases.issue_workspace import (
     issue_workspace_identity,
     local_issue_worktree_paths,
@@ -56,7 +48,6 @@ COORDINATED_FINAL_SCAN_BLOCKER = "local verification and final forbidden-path sc
 COORDINATED_AUTHORITY_BLOCKER = (
     "coordination authority and reservation are not verified in this preview"
 )
-COORDINATED_NO_SOURCE_FINGERPRINT = sha256(b"no-upstream-delivery-v1").hexdigest()
 
 
 @dataclass(frozen=True)
@@ -400,119 +391,26 @@ def _preview_member(
         blockers.append(f"PRD acceptance could not be inspected ({type(exc).__name__})")
     declaration: DependencyDeclaration | None = None
     try:
-        declaration = parse_dependency_marker(issue.body)
-        if declaration is not None and declaration.has_unsupported_references:
-            facts["cross_repository_source"] = "unknown"
-            blockers.append("cross-repository dependency is unsupported or not authorized")
-        elif declaration is not None and declaration.references:
-            stack = None
-            if (
-                declaration.sequence == "stack"
-                and worktree is not None
-                and request.process_runner is not None
-                and isinstance(head_sha, str)
-                and isinstance(base_sha, str)
-                and _SHA.fullmatch(head_sha)
-                and _SHA.fullmatch(base_sha)
-            ):
-                stack = PreviewStackContext(
-                    worktree, request.process_runner, repository.config, head_sha, base_sha
-                )
-            observation = observe_preview_delivery(declaration, client, issue, stack=stack)
-            facts["cross_repository_source"] = observation.state
-            facts["source_fingerprint"] = observation.fingerprint
-            if observation.state != "verified":
-                blockers.append(
-                    "cross-repository dependency and final source are not verified in this preview"
-                )
-                blockers.append(f"cross-repository source is {observation.state}")
-        if declaration is not None and declaration.issue_numbers:
-            local_only = replace(
-                declaration,
-                references=(),
-                has_unsupported_references=False,
-                sequence="via-main" if declaration.references else declaration.sequence,
+        dependency_facts, dependency_blockers, declaration, _ = observe_coordinated_dependencies(
+            CoordinatedDependencyRequest(
+                issue=issue,
+                client=client,
+                config=repository.config,
+                repository_path=repository.repo_path,
+                repository=registered_slug,
+                repository_node_id=node_id,
+                pr=member.pr,
+                target_branch=member.base,
+                head=head_sha if isinstance(head_sha, str) else "",
+                base=base_sha if isinstance(base_sha, str) else "",
+                process_runner=request.process_runner,
+                stack_worktree=worktree,
             )
-            verdict = evaluate_dependencies(local_only, client, repository.config.labels)
-            for dependency_blocker in verdict.blockers:
-                if (
-                    dependency_blocker.blocker_type == "issue"
-                    and dependency_blocker.target.isdecimal()
-                ):
-                    blockers.append(
-                        f"dependency Issue #{dependency_blocker.target}: {dependency_blocker.current_state}"
-                    )
-                elif dependency_blocker.blocker_type == "branch" and re.fullmatch(
-                    r"issue-\d+", dependency_blocker.target
-                ):
-                    blockers.append(f"dependency branch {dependency_blocker.target}: not pushed")
-                else:
-                    blockers.append("restricted or unsupported dependency is not verified")
-        if declaration is not None and declaration.sequence == "stack":
-            local_states = []
-            local_fingerprints = []
-            for upstream_number in declaration.issue_numbers:
-                if not is_local_stack_upstream_merged(
-                    client, upstream_number, require_success=True
-                ):
-                    blockers.append(f"local stack upstream Issue #{upstream_number} is not merged")
-                    local_states.append("unmet")
-                    continue
-                if (
-                    request.process_runner is None
-                    or not isinstance(head_sha, str)
-                    or not isinstance(base_sha, str)
-                    or _SHA.fullmatch(head_sha) is None
-                    or _SHA.fullmatch(base_sha) is None
-                ):
-                    local_states.append("unknown")
-                    continue
-                state, fingerprint = observe_local_stack_source(
-                    LocalStackObservationRequest(
-                        client=client,
-                        process_runner=request.process_runner,
-                        repository_path=repository.repo_path,
-                        repository=registered_slug,
-                        repository_node_id=node_id,
-                        upstream_issue=upstream_number,
-                        downstream_pr=member.pr,
-                        target_branch=member.base,
-                        candidate_head=head_sha,
-                        target_head=base_sha,
-                    )
-                )
-                local_states.append(state)
-                if fingerprint is not None:
-                    local_fingerprints.append(fingerprint)
-            if local_states:
-                state = (
-                    "unmet"
-                    if "unmet" in local_states
-                    else "unknown"
-                    if "unknown" in local_states
-                    else "verified"
-                )
-                latest_issue = client.get_issue(member.issue)
-                if (
-                    latest_issue.number != issue.number
-                    or latest_issue.url.casefold().rstrip("/") != issue.url.casefold().rstrip("/")
-                    or latest_issue.state.upper() != issue.state.upper()
-                    or parse_dependency_marker(latest_issue.body) != declaration
-                ):
-                    state = "unknown"
-                facts["local_stack_source"] = state
-                if state != "verified":
-                    facts["source_fingerprint"] = None
-                    blockers.append("local stack upstream target and final source are not verified")
-                    blockers.append(f"local stack source is {state}")
-                elif isinstance(facts["source_fingerprint"], str):
-                    facts["source_fingerprint"] = sha256(
-                        json.dumps(
-                            [facts["source_fingerprint"], local_fingerprints],
-                            separators=(",", ":"),
-                        ).encode("utf-8")
-                    ).hexdigest()
+        )
+        facts.update(dependency_facts)
+        blockers.extend(dependency_blockers)
     except Exception as exc:  # noqa: BLE001 - 依赖不可核实时阻塞。
+        facts["source_fingerprint"] = None
         blockers.append(f"dependency or final-source verification failed ({type(exc).__name__})")
     return {**facts, "blockers": blockers}, declaration
 
