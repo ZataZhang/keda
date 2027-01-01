@@ -1,0 +1,38 @@
+F                                                                        [100%]失败现场已保存: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/logs/test-failures/failures-20261231-145708-79112.log
+
+=================================== FAILURES ===================================
+________ test_final_scan_does_not_let_git_config_hide_submodule_changes ________
+
+tmp_path = PosixPath('/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.agent-runner/test-tmp/pytest-of-zata/pytest-66/test_final_scan_does_not_let_g0')
+
+    def test_final_scan_does_not_let_git_config_hide_submodule_changes(tmp_path: Path) -> None:
+        """仓库 diff 配置不得隐藏禁改路径上的子模块指针变化。"""
+        repo = tmp_path / "authority.git"
+        _git(tmp_path, "init", "--bare", str(repo))
+        old_target = _commit(repo, ("old.txt",))
+        new_target = _commit(repo, ("new.txt",), old_target)
+        base_tree = _git(repo, "mktree", input_text=f"160000 commit {old_target}\t.env\n")
+        head_tree = _git(repo, "mktree", input_text=f"160000 commit {new_target}\t.env\n")
+        base = _git(repo, "commit-tree", base_tree, input_text="base\n")
+        head = _git(repo, "commit-tree", head_tree, "-p", base, input_text="head\n")
+        _git(repo, "config", "diff.ignoreSubmodules", "all")
+        config = _app_config()
+        context = RepositoryRunContext("alpha", "Alpha", repo, config)
+        member = {
+            "repo_id": "alpha",
+            "repository": "example/alpha",
+            "repository_node_id": "NODE_A",
+            "head": head,
+            "base_head": base,
+            "local_policy_digest": coordinated_policy_digest(config),
+        }
+        scanner = RegisteredFinalScan(lambda _member: context, CoordinatedGitDiffReader())
+>       assert scanner.inspect(member) is False
+E       AssertionError: assert True is False
+E        +  where True = inspect({'base_head': 'd4e3a5618a3a5eac7b7490dcda9886e0d973e2cb', 'head': '46e01e68eba39648157f3fa81b772252ce6f75ee', 'local_policy_digest': '312b73b3981c240f94ac623732489d56929d44f10efe1a933b484dbb0113b0be', 'repo_id': 'alpha', ...})
+E        +    where inspect = <backend.core.use_cases.coordinated_authority_local.RegisteredFinalScan object at 0x10bef67b0>.inspect
+
+tests/test_coordinated_authority_final_scan.py:161: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_authority_final_scan.py::test_final_scan_does_not_let_git_config_hide_submodule_changes
+1 failed in 2.08s

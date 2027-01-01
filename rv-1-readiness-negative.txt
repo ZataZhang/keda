@@ -1,0 +1,32 @@
+F                                                                        [100%]失败现场已保存: <worktree>/logs/test-failures/failures-20261231-071249-2908.log
+
+=================================== FAILURES ===================================
+_________________ test_missing_readiness_fields_remain_unknown _________________
+
+    def test_missing_readiness_fields_remain_unknown() -> None:
+        """缺少可判断的数据时显示未知，已知条件不符才显示未满足。"""
+        client, responses, _ = _deployment()
+        issue = IssueSummary(
+            number=7,
+            title="consumer",
+            url="https://github.com/org/consumer/issues/7",
+            body=f"<!-- kc:depends-on {_PUBLIC}{_COMBINED} -->",
+            labels=(),
+        )
+        client.get_issue = lambda _: issue
+        client.read_delivery_tag_pin = lambda _node, _tag: _SHA
+        declaration = parse_dependency_marker(issue.body)
+        assert declaration is not None
+    
+        replicas = responses["instances"]
+        responses["instances"] = []
+>       assert observe_preview_delivery(declaration, client, issue).state == "unknown"
+E       AssertionError: assert 'unmet' == 'unknown'
+E         
+E         - unknown
+E         + unmet
+
+tests/test_coordinated_merge_sources.py:245: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_merge_sources.py::test_missing_readiness_fields_remain_unknown
+1 failed, 12 deselected in 0.22s

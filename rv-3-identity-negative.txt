@@ -1,0 +1,87 @@
+.F.                                                                      [100%]失败现场已保存: <worktree>/logs/test-failures/failures-20261231-084102-12516.log
+
+=================================== FAILURES ===================================
+_______ test_unmanaged_queue_member_stays_bound_to_the_checked_pr[True] ________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x108dd3df0>
+tmp_path = PosixPath('<worktree>/.agent-runner/tmp/pytest-of-zata/pytest-211/test_unmanaged_queue_member_st1')
+changes_pr = True
+
+    @pytest.mark.parametrize("changes_pr", [False, True])
+    def test_unmanaged_queue_member_stays_bound_to_the_checked_pr(
+        monkeypatch, tmp_path: Path, changes_pr: bool
+    ) -> None:
+        """非受控答复不能允许普通队列改为处理未查询的另一个 PR。"""
+    
+        class ChangingGitHub(FakeGitHubClient):
+            comment_reads = 0
+    
+            def list_issue_comments(self, issue_number, *, require_success=False):
+                self.comment_reads += 1
+                branch = "new-branch" if changes_pr and self.comment_reads > 1 else "old-branch"
+                return [f"PR Branch: `{branch}`"]
+    
+            def get_coordinated_merge_metadata(self, pr_number):
+                return {
+                    "repository": "example/repo",
+                    "repository_node_id": "node-1",
+                    "base_repository_node_id": "node-1",
+                }
+    
+        class UnmanagedAuthority:
+            def request(self, operation, payload):
+                assert operation == "ordinary_acquire"
+                return {**payload, "state": "unmanaged", "repository_managed": False}
+    
+        github = ChangingGitHub()
+        issue = IssueSummary(
+            number=1,
+            title="fixture",
+            body='<!-- kc:depends-on #42 mode="stack" -->',
+            labels=(),
+            url="https://github.com/example/repo/issues/1",
+        )
+        github.set_list_issues_by_label_result([issue])
+        for branch, number in (("old-branch", 11), ("new-branch", 12)):
+            github.set_pr_context(
+                branch,
+                PullRequestContext(
+                    pr_url=f"https://github.com/example/repo/pull/{number}",
+                    branch=branch,
+                    head_sha="a" * 40,
+                    base_sha="b" * 40,
+                    number=number,
+                ),
+            )
+        monkeypatch.setattr(queue, "autopilot_hold_blocks", lambda **_: False)
+        monkeypatch.setattr(queue, "is_local_stack_upstream_merged", lambda *_: True)
+        config = AppConfig(
+            repositories={"repo": RepositoryIdentity("repo", str(tmp_path), None, "example/repo")}
+        )
+        _, outcomes = queue.process_merge_queue(
+            repo_path=tmp_path,
+            config=config,
+            github_client=github,
+            process_runner=FakeProcessRunner(),
+            supervisor_agent="auto",
+            repo_id="repo",
+            coordination_authority=UnmanagedAuthority(),
+        )
+        writes = [call for call in github.calls if call.get("method") == "set_pull_request_base"]
+        if changes_pr:
+>           assert outcomes[0].action == "skipped_coordination_hold"
+E           AssertionError: assert 'skipped_no_worktree' == 'skipped_coordination_hold'
+E             
+E             - skipped_coordination_hold
+E             + skipped_no_worktree
+
+tests/test_coordinated_merge_queue_guard.py:220: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-31 08:41:02 - backend.core.use_cases.agent_runner_merge_queue - INFO - agent_runner_merge_queue.py:536 - Stack convergence: retargeted PR #12 base to 'main'.
+2026-12-31 08:41:02 - backend.core.use_cases.agent_runner_merge_queue - WARNING - agent_runner_merge_queue.py:595 - Could not prepare worktree for Issue #1: worktree path_command produced no non-empty stdout line; raw stdout=''.
+------------------------------ Captured log call -------------------------------
+INFO     backend.core.use_cases.agent_runner_merge_queue:agent_runner_merge_queue.py:536 Stack convergence: retargeted PR #12 base to 'main'.
+WARNING  backend.core.use_cases.agent_runner_merge_queue:agent_runner_merge_queue.py:595 Could not prepare worktree for Issue #1: worktree path_command produced no non-empty stdout line; raw stdout=''.
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_merge_queue_guard.py::test_unmanaged_queue_member_stays_bound_to_the_checked_pr[True]
+1 failed, 2 passed, 6 deselected in 0.24s

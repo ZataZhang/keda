@@ -1,0 +1,102 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.13.13, pytest-9.0.2, pluggy-1.6.0 -- /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802
+configfile: pyproject.toml
+plugins: anyio-4.12.1, timeout-2.4.0, langsmith-0.6.2, testmon-2.2.0
+collecting ... collected 1 item
+
+tests/test_coordinated_authority_cli.py::test_real_cli_and_product_factory_scan_private_registered_git FAILED
+失败现场已保存: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/logs/test-failures/failures-20261231-144724-58848.log
+
+=================================== FAILURES ===================================
+________ test_real_cli_and_product_factory_scan_private_registered_git _________
+
+tmp_path = PosixPath('/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.agent-runner/test-tmp/pytest-of-zata/pytest-62/test_real_cli_and_product_fact0')
+
+    def test_real_cli_and_product_factory_scan_private_registered_git(tmp_path: Path) -> None:
+        """真实 CLI 通过产品服务从私有登记读取 Git 终扫，禁改提交不触碰目标。"""
+        if os.name == "nt":
+            pytest.skip("Windows registry ACL verification is not implemented")
+        scenario = CoordinatedScenario(tmp_path)
+        old_port = scenario.server.server_port
+        scenario.close()
+        config = tmp_path / "config.toml"
+        registry = config.read_text(encoding="utf-8")
+        for name in ("alpha", "beta", "gamma"):
+            marker = f"[agent_runner.repositories.{name}]\n"
+            registry = registry.replace(marker, marker + f'github_repo = "example/{name}"\n')
+        config.write_text(registry, encoding="utf-8")
+        config.chmod(0o600)
+        context = multiprocessing.get_context("spawn")
+        port_queue = context.Queue()
+        process = context.Process(target=_serve_registered_product, args=(str(tmp_path), port_queue))
+        process.start()
+        try:
+            port = port_queue.get(timeout=15)
+            config.write_text(
+                config.read_text(encoding="utf-8").replace(
+                    f"http://127.0.0.1:{old_port}", f"http://127.0.0.1:{port}"
+                ),
+                encoding="utf-8",
+            )
+            [fixture credential assignment redacted]
+            before = scenario.refs()
+    
+            def hosted_writes_absent() -> bool:
+                records = [
+                    json.loads(line)
+                    for line in (tmp_path / "product-host-requests.jsonl")
+                    .read_text(encoding="utf-8")
+                    .splitlines()
+                ]
+                return bool(records) and all(
+                    record["method"] == "GET"
+                    or (record["method"] == "POST" and record["path"] == "/graphql")
+                    for record in records
+                )
+    
+            bare = tmp_path / "alpha.git"
+            old_head = scenario.git(bare, "rev-parse", "refs/heads/topic")
+            base = scenario.git(bare, "rev-parse", "refs/heads/main")
+            blob = scenario.git(bare, "hash-object", "-w", "--stdin", input_text="fixture\n")
+            tree = scenario.git(bare, "mktree", input_text=f"100644 blob {blob}\t.env\n")
+            head = scenario.git(bare, "commit-tree", tree, "-p", base, "-m", "forbidden fixture")
+            scenario.git(bare, "update-ref", "refs/heads/topic", head, old_head)
+>           blocked = scenario.invoke("plan", "--file", str(scenario.plan), "--save")
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_coordinated_authority_cli.py:209: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/support/coordinated_merge_scenario.py:324: in invoke
+    return subprocess.run(
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:556: in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1222: in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:2155: in _communicate
+    self._check_timeout(endtime, orig_timeout, stdout, stderr)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <Popen: returncode: -9 args: ['/Users/zata/code/keda/.kc-worktrees/kc/zatazh...>
+endtime = 168556.152441833, orig_timeout = 30, stdout_seq = [], stderr_seq = []
+skip_check_and_raise = False
+
+    def _check_timeout(self, endtime, orig_timeout, stdout_seq, stderr_seq,
+                       skip_check_and_raise=False):
+        """Convenience for checking if a timeout has expired."""
+        if endtime is None:
+            return
+        if skip_check_and_raise or _time() > endtime:
+>           raise TimeoutExpired(
+                    self.args, orig_timeout,
+                    output=b''.join(stdout_seq) if stdout_seq else None,
+                    stderr=b''.join(stderr_seq) if stderr_seq else None)
+E           subprocess.TimeoutExpired: Command '['/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/kc', 'pr', 'coordinate', 'plan', '--file', '/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.agent-runner/test-tmp/pytest-of-zata/pytest-62/test_real_cli_and_product_fact0/plan.json', '--save', '--json']' timed out after 30 seconds
+
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1269: TimeoutExpired
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_authority_cli.py::test_real_cli_and_product_factory_scan_private_registered_git
+============================== 1 failed in 54.40s ==============================

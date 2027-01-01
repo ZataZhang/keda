@@ -1,0 +1,9 @@
+rv-3 negative-control: beta target 4c0d015dc8541c8792a1b82883fb6ba983b322d7 -> 9329177c4647ea8d11ea05906700cc55562c7bf5 rejected by oracle
+rv-3 approved digest: 715f199f1cd798c6b9c49dfe4108fa0c737ff115015dce445a40dabadca8dbce; before={'alpha': '4c0d015dc8541c8792a1b82883fb6ba983b322d7', 'beta': '4c0d015dc8541c8792a1b82883fb6ba983b322d7', 'gamma': '869ec1fa7a18c1b3258051b8592e9b5cb3db54ac'}; after cancel={'alpha': '44126ff1e9c28bb2aad4f8f28de392f4cc4beaf6', 'beta': '4c0d015dc8541c8792a1b82883fb6ba983b322d7', 'gamma': '869ec1fa7a18c1b3258051b8592e9b5cb3db54ac'}; ordinary leases=[(2, 'reserved'), (4, 'acquired'), (2, 'reserved'), (4, 'acquired'), (2, 'acquired')]; merge requests=[0, 1]
+rv-3: injected competing ref failed the oracle; overlapping cancellation kept the daemon reserved; unrelated PR advanced; cancelling the owner preserved alpha and released beta
+.rv-3 overlap: foreign cancellation preserved reservations; lost ownership fenced
+..2026-12-31 08:56:21 - backend.core.use_cases.agent_runner_merge_queue - INFO - agent_runner_merge_queue.py:536 - Stack convergence: retargeted PR #11 base to 'main'.
+2026-12-31 08:56:21 - backend.core.use_cases.agent_runner_merge_queue - WARNING - agent_runner_merge_queue.py:595 - Could not prepare worktree for Issue #1: worktree path_command produced no non-empty stdout line; raw stdout=''.
+...2026-12-31 08:56:21 - backend.core.use_cases.agent_runner_merge_queue - INFO - agent_runner_merge_queue.py:907 - Issue #1 PR #11 auto-merged into main.
+........
+14 passed, 16 deselected in 114.65s (0:01:54)

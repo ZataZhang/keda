@@ -1,0 +1,55 @@
+F失败现场已保存: <worktree>/logs/test-failures/failures-20261231-075637-75847.log
+
+=================================== FAILURES ===================================
+______ test_local_stack_preview_checks_real_upstream_target_and_ancestry _______
+
+tmp_path = PosixPath('<worktree>/.agent-runner/tmp/pytest-of-zata/pytest-166/test_local_stack_preview_check0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x108dadd90>
+
+    def test_local_stack_preview_checks_real_upstream_target_and_ancestry(
+        tmp_path: Path, monkeypatch
+    ) -> None:
+        """本仓上游合入目标与两端 Git 祖先均核实后才允许继续。"""
+        monkeypatch.setenv("GIT_OPTIONAL_LOCKS", "0")
+        monkeypatch.setattr(preview_module, "autopilot_hold_blocks", lambda **_: False)
+        repo = tmp_path / "beta"
+        repo.mkdir()
+        _git(repo, "init")
+        tree = _git(repo, "mktree", input_text="")
+        previous = _git(repo, "commit-tree", tree, input_text="before\n")
+        merged = _git(repo, "commit-tree", tree, "-p", previous, input_text="merged\n")
+        head = _git(repo, "commit-tree", tree, "-p", merged, input_text="downstream\n")
+    
+        class LocalStackClient(_ReadOnlyClient):
+            upstream_target = "main"
+            upstream_commit = merged
+    
+            def get_coordinated_merge_metadata(self, pr_number):
+                metadata = super().get_coordinated_merge_metadata(pr_number)
+                if pr_number == 4:
+                    metadata.update(
+                        state="closed", merged=True, merge_sha=self.upstream_commit,
+                        base_branch=self.upstream_target, base_sha=previous, head_sha=merged,
+                    )
+                return metadata
+    
+            def find_merged_pr_by_head(self, branch, *, require_success=False):
+                return "https://github.com/example/beta/pull/4"
+    
+        request = _preview_request(tmp_path)
+        client = LocalStackClient("example/beta")
+        client.issue_body = '<!-- kc:depends-on #4 mode="stack" -->'
+        client.head = client.context_head = head
+        client.base = merged
+        request.clients["beta"] = client
+        request = replace(request, process_runner=SubprocessRunner())
+        ready = preview_coordinated_merge(request)
+        beta = ready["members"][1]
+>       assert beta["local_stack_source"] == "verified" and beta["source_fingerprint"]
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'local_stack_source'
+
+tests/test_coordinated_merge_final_source.py:235: KeyError
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_merge_final_source.py::test_local_stack_preview_checks_real_upstream_target_and_ancestry
+1 failed, 1 deselected in 0.30s

@@ -1,0 +1,74 @@
+FAILED   item 2 (62.2s): 顺序执行、停止与新进程恢复
+  Realistic Validation item 2 failed when keda re-ran its command.
+  
+  Command: `bash -lc 'uv run pytest --no-testmon -q -s tests/test_coordinated_merge_real_entry.py -k real_cli_recovers_failure_then_a_lost_response'`
+  Exit code: 1
+  stdout:
+  ```text
+  rv-2 negative-control: gamma target c5975e685705de25254d663a004963f54a0c1eef -> cef1c35e1d7dd0902857d26c02331d3012810ed5 rejected by oracle
+  F失败现场已保存: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/logs/test-failures/failures-20261231-151314-99845.log
+  
+  =================================== FAILURES ===================================
+  _____________ test_real_cli_recovers_failure_then_a_lost_response ______________
+  
+  scenario = <tests.support.coordinated_merge_scenario.CoordinatedScenario object at 0x10d38eba0>
+  
+      def test_real_cli_recovers_failure_then_a_lost_response(scenario) -> None:
+          before = scenario.refs()
+          draft = _success(scenario.invoke("plan", "--file", str(scenario.plan), "--save"))
+          _success(scenario.invoke("approve", "--id", draft["draft_id"], "--digest", draft["digest"]))
+          scenario.state["beta"]["fail_merge"] = True
+          scenario.write_state()
+          stopped_call = scenario.invoke("execute", "--id", draft["draft_id"])
+          assert stopped_call.returncode != 0
+          stopped = json.loads(stopped_call.stdout)
+          assert [step["state"] for step in stopped["steps"]] == ["merged", "failed", "pending"]
+          first = scenario.refs()
+          assert first["alpha"] != before["alpha"] and first["beta"] == before["beta"]
+          assert first["gamma"] == before["gamma"]
+          assert [entry["index"] for entry in scenario.calls("merge")] == [0, 1]
+          gamma = scenario.root / "gamma.git"
+          gamma_head = scenario.git(gamma, "rev-parse", "refs/heads/topic")
+          scenario.git(gamma, "update-ref", "refs/heads/main", gamma_head, first["gamma"])
+          with pytest.raises(AssertionError):
+              assert scenario.refs()["gamma"] == first["gamma"]
+          print(
+              f"rv-2 negative-control: gamma target {first['gamma']} -> {gamma_head} rejected by oracle"
+          )
+          scenario.git(gamma, "update-ref", "refs/heads/main", first["gamma"], gamma_head)
+      
+          scenario.state["beta"]["fail_merge"] = False
+          scenario.state["beta"]["drop_response"] = True
+          scenario.state["hold_dropped_response"] = True
+          scenario.write_state()
+          resuming = subprocess.Popen(
+              [str(KC), "pr", "coordinate", "resume", "--id", draft["draft_id"], "--json"],
+              cwd=scenario.root,
+              env=scenario.environment,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+          )
+          try:
+  >           assert scenario.server.drop_started.wait(
+                  timeout=15
+              ), "merge did not reach the lost response"
+  E           AssertionError: merge did not reach the lost response
+  E           assert False
+  E            +  where False = wait(timeout=15)
+  E            +    where wait = <threading.Event at 0x10d411bd0: unset>.wait
+  E            +      where <threading.Event at 0x10d411bd0: unset> = <tests.support.coordinated_merge_authority.IsolatedAuthorityServer object at 0x10d38ecf0>.drop_started
+  E            +        where <tests.support.coordinated_merge_authority.IsolatedAuthorityServer object at 0x10d38ecf0> = <tests.support.coordinated_merge_scenario.CoordinatedScenario object at 0x10d38eba0>.server
+  
+  tests/test_coordinated_merge_real_entry.py:275: AssertionError
+  =========================== short test summary info ============================
+  FAILED tests/test_coordinated_merge_real_entry.py::test_real_cli_recovers_failure_then_a_lost_response
+  1 failed, 12 deselected in 59.75s
+  
+  ```
+  stderr:
+  ```text
+  
+  ```
+  
+  keda re-executes RV commands to confirm they actually pass — the agent's evidence file alone is not trusted. Fix the behavior so the command passes (or correct the command).

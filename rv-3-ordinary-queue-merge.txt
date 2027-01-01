@@ -1,0 +1,5 @@
+rv-3 negative-control: beta target aaffab40a885955f2a06fe167c2efee5949fb927 -> fb11489ec712642accb156509118de8a609999a3 rejected by oracle
+rv-3 approved digest: 4f80eb1ef8e647cb7f682c582317a466ba7558222cbbd036db74a31e5842540f; before={'alpha': 'aaffab40a885955f2a06fe167c2efee5949fb927', 'beta': 'aaffab40a885955f2a06fe167c2efee5949fb927', 'gamma': 'aaffab40a885955f2a06fe167c2efee5949fb927'}; after cancel={'alpha': 'f414ceb09699319121e8bb2d2f7aeeed546988b9', 'beta': '2f20a0a443bab2d7031dc095b61b81c21c712b81', 'gamma': 'aaffab40a885955f2a06fe167c2efee5949fb927'}; ordinary leases=[(2, 'reserved'), (4, 'acquired'), (2, 'reserved'), (2, 'acquired')]; merge requests=[0, 1]
+rv-3: injected competing ref failed the oracle; overlapping cancellation kept the daemon reserved; unrelated PR merged through the ordinary queue; cancelling the owner preserved alpha and released beta
+.
+1 passed, 12 deselected in 29.86s

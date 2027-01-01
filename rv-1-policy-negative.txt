@@ -1,0 +1,21 @@
+F                                                                        [100%]失败现场已保存: <worktree>/logs/test-failures/failures-20261231-081009-1036.log
+
+=================================== FAILURES ===================================
+_________ test_approval_rejects_authority_policy_changed_since_preview _________
+
+    def test_approval_rejects_authority_policy_changed_since_preview() -> None:
+        """批准不能静默采用预览展示后发生变化的协调端策略。"""
+        authority = _Authority()
+        request = _request(authority)
+        request.draft.preview["authority_preflight"] = {
+            "state": "verified", "policy_version": "policy-v1"
+        }
+        authority.policy = "policy-v2"
+>       with pytest.raises(ValueError, match="policy changed"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE <class 'ValueError'>
+
+tests/test_coordinated_merge_execution.py:228: Failed
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_merge_execution.py::test_approval_rejects_authority_policy_changed_since_preview
+1 failed, 13 deselected in 0.26s

@@ -1,0 +1,490 @@
+.FFFFF                                                                   [100%]失败现场已保存: <worktree>/logs/test-failures/failures-20261231-085006-70662.log
+
+=================================== FAILURES ===================================
+_______ test_queue_stops_when_refreshed_pr_context_changes[after_rebase] _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x108dbbbd0>
+tmp_path = PosixPath('<worktree>/.agent-runner/tmp/pytest-of-zata/pytest-230/test_queue_stops_when_refreshe1')
+drift_phase = 'after_rebase'
+
+    @pytest.mark.parametrize(
+        "drift_phase",
+        ["none", "after_rebase", "after_rebase_missing", "after_ready", "after_checks", "node_changed"],
+    )
+    def test_queue_stops_when_refreshed_pr_context_changes(monkeypatch, tmp_path, drift_phase):
+        """当前 PR 上下文改变或不可确认时不能合并原预留成员。"""
+        issue = IssueSummary(
+            number=1,
+            title="fixture",
+            body="",
+            labels=(),
+            url="https://github.com/example/repo/issues/1",
+        )
+        original = PullRequestContext(
+            pr_url="https://github.com/example/repo/pull/11",
+            branch="topic",
+            head_sha="a" * 40,
+            base_sha="b" * 40,
+            mergeable=True,
+            checks_state="SUCCESS",
+            number=11,
+            is_draft=drift_phase == "after_ready",
+        )
+        changed = replace(original, pr_url="https://github.com/example/repo/pull/12", number=12)
+        github = FakeGitHubClient()
+        github._issue_comments[1] = ["PR Branch: `topic`"]
+        after_rebase = (
+            None
+            if drift_phase == "after_rebase_missing"
+            else changed
+            if drift_phase == "after_rebase"
+            else original
+        )
+        contexts = iter((original, after_rebase))
+        monkeypatch.setattr(
+            github, "get_pull_request_context", lambda *_args, **_kwargs: next(contexts)
+        )
+        metadata_reads = 0
+    
+        def metadata(_pr_number):
+            nonlocal metadata_reads
+            metadata_reads += 1
+            node = "other-node" if drift_phase == "node_changed" and metadata_reads > 1 else "node-1"
+            return {
+                "repository": "example/repo",
+                "repository_node_id": node,
+                "base_repository_node_id": node,
+            }
+    
+        monkeypatch.setattr(github, "get_coordinated_merge_metadata", metadata)
+        monkeypatch.setattr(queue, "autopilot_hold_blocks", lambda **_: False)
+        monkeypatch.setattr(queue, "create_or_reuse_worktree", lambda *_args: tmp_path)
+        monkeypatch.setattr(queue, "execute_rebase", lambda **_kwargs: [])
+        monkeypatch.setattr(queue, "run_verification", lambda *_args: [])
+        monkeypatch.setattr(queue, "_diff_paths", lambda *_args: (["src/example.py"], False))
+        monkeypatch.setattr(queue, "merge_authorization_skip_action", lambda *_args: None)
+        monkeypatch.setattr(
+            queue,
+            "ensure_pull_request_ready",
+            lambda _request: replace(changed, is_draft=False),
+        )
+        latest = replace(changed if drift_phase == "after_checks" else original, is_draft=False)
+        monkeypatch.setattr(queue, "_wait_for_checks_green", lambda *_args, **_kwargs: (True, latest))
+        config = AppConfig(
+            autopilot=AutopilotConfig(require_verifier_pass=False, auto_sign_off=False),
+        )
+        outcome = queue._process_one(
+            repo_path=tmp_path,
+            config=config,
+            issue=issue,
+            github_client=github,
+            process_runner=FakeProcessRunner(),
+            supervisor_agent="auto",
+            coordination_member=OrdinaryQueueMember("example/repo", "node-1", 1, 11),
+        )
+        merges = [call for call in github.calls if call.get("method") == "merge_pull_request"]
+        if drift_phase == "none":
+            assert outcome.action == "merged" and len(merges) == 1
+        else:
+>           assert outcome.action == "skipped_coordination_hold"
+E           AssertionError: assert 'merged' == 'skipped_coordination_hold'
+E             
+E             - skipped_coordination_hold
+E             + merged
+
+tests/test_coordinated_merge_context_drift.py:97: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-31 08:50:06 - backend.core.use_cases.agent_runner_merge_queue - INFO - agent_runner_merge_queue.py:890 - Issue #1 PR #11 auto-merged into main.
+------------------------------ Captured log call -------------------------------
+INFO     backend.core.use_cases.agent_runner_merge_queue:agent_runner_merge_queue.py:890 Issue #1 PR #11 auto-merged into main.
+___ test_queue_stops_when_refreshed_pr_context_changes[after_rebase_missing] ___
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1090cead0>
+tmp_path = PosixPath('<worktree>/.agent-runner/tmp/pytest-of-zata/pytest-230/test_queue_stops_when_refreshe2')
+drift_phase = 'after_rebase_missing'
+
+    @pytest.mark.parametrize(
+        "drift_phase",
+        ["none", "after_rebase", "after_rebase_missing", "after_ready", "after_checks", "node_changed"],
+    )
+    def test_queue_stops_when_refreshed_pr_context_changes(monkeypatch, tmp_path, drift_phase):
+        """当前 PR 上下文改变或不可确认时不能合并原预留成员。"""
+        issue = IssueSummary(
+            number=1,
+            title="fixture",
+            body="",
+            labels=(),
+            url="https://github.com/example/repo/issues/1",
+        )
+        original = PullRequestContext(
+            pr_url="https://github.com/example/repo/pull/11",
+            branch="topic",
+            head_sha="a" * 40,
+            base_sha="b" * 40,
+            mergeable=True,
+            checks_state="SUCCESS",
+            number=11,
+            is_draft=drift_phase == "after_ready",
+        )
+        changed = replace(original, pr_url="https://github.com/example/repo/pull/12", number=12)
+        github = FakeGitHubClient()
+        github._issue_comments[1] = ["PR Branch: `topic`"]
+        after_rebase = (
+            None
+            if drift_phase == "after_rebase_missing"
+            else changed
+            if drift_phase == "after_rebase"
+            else original
+        )
+        contexts = iter((original, after_rebase))
+        monkeypatch.setattr(
+            github, "get_pull_request_context", lambda *_args, **_kwargs: next(contexts)
+        )
+        metadata_reads = 0
+    
+        def metadata(_pr_number):
+            nonlocal metadata_reads
+            metadata_reads += 1
+            node = "other-node" if drift_phase == "node_changed" and metadata_reads > 1 else "node-1"
+            return {
+                "repository": "example/repo",
+                "repository_node_id": node,
+                "base_repository_node_id": node,
+            }
+    
+        monkeypatch.setattr(github, "get_coordinated_merge_metadata", metadata)
+        monkeypatch.setattr(queue, "autopilot_hold_blocks", lambda **_: False)
+        monkeypatch.setattr(queue, "create_or_reuse_worktree", lambda *_args: tmp_path)
+        monkeypatch.setattr(queue, "execute_rebase", lambda **_kwargs: [])
+        monkeypatch.setattr(queue, "run_verification", lambda *_args: [])
+        monkeypatch.setattr(queue, "_diff_paths", lambda *_args: (["src/example.py"], False))
+        monkeypatch.setattr(queue, "merge_authorization_skip_action", lambda *_args: None)
+        monkeypatch.setattr(
+            queue,
+            "ensure_pull_request_ready",
+            lambda _request: replace(changed, is_draft=False),
+        )
+        latest = replace(changed if drift_phase == "after_checks" else original, is_draft=False)
+        monkeypatch.setattr(queue, "_wait_for_checks_green", lambda *_args, **_kwargs: (True, latest))
+        config = AppConfig(
+            autopilot=AutopilotConfig(require_verifier_pass=False, auto_sign_off=False),
+        )
+        outcome = queue._process_one(
+            repo_path=tmp_path,
+            config=config,
+            issue=issue,
+            github_client=github,
+            process_runner=FakeProcessRunner(),
+            supervisor_agent="auto",
+            coordination_member=OrdinaryQueueMember("example/repo", "node-1", 1, 11),
+        )
+        merges = [call for call in github.calls if call.get("method") == "merge_pull_request"]
+        if drift_phase == "none":
+            assert outcome.action == "merged" and len(merges) == 1
+        else:
+>           assert outcome.action == "skipped_coordination_hold"
+E           AssertionError: assert 'merged' == 'skipped_coordination_hold'
+E             
+E             - skipped_coordination_hold
+E             + merged
+
+tests/test_coordinated_merge_context_drift.py:97: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-31 08:50:06 - backend.core.use_cases.agent_runner_merge_queue - INFO - agent_runner_merge_queue.py:890 - Issue #1 PR #11 auto-merged into main.
+------------------------------ Captured log call -------------------------------
+INFO     backend.core.use_cases.agent_runner_merge_queue:agent_runner_merge_queue.py:890 Issue #1 PR #11 auto-merged into main.
+_______ test_queue_stops_when_refreshed_pr_context_changes[after_ready] ________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x108ff7650>
+tmp_path = PosixPath('<worktree>/.agent-runner/tmp/pytest-of-zata/pytest-230/test_queue_stops_when_refreshe3')
+drift_phase = 'after_ready'
+
+    @pytest.mark.parametrize(
+        "drift_phase",
+        ["none", "after_rebase", "after_rebase_missing", "after_ready", "after_checks", "node_changed"],
+    )
+    def test_queue_stops_when_refreshed_pr_context_changes(monkeypatch, tmp_path, drift_phase):
+        """当前 PR 上下文改变或不可确认时不能合并原预留成员。"""
+        issue = IssueSummary(
+            number=1,
+            title="fixture",
+            body="",
+            labels=(),
+            url="https://github.com/example/repo/issues/1",
+        )
+        original = PullRequestContext(
+            pr_url="https://github.com/example/repo/pull/11",
+            branch="topic",
+            head_sha="a" * 40,
+            base_sha="b" * 40,
+            mergeable=True,
+            checks_state="SUCCESS",
+            number=11,
+            is_draft=drift_phase == "after_ready",
+        )
+        changed = replace(original, pr_url="https://github.com/example/repo/pull/12", number=12)
+        github = FakeGitHubClient()
+        github._issue_comments[1] = ["PR Branch: `topic`"]
+        after_rebase = (
+            None
+            if drift_phase == "after_rebase_missing"
+            else changed
+            if drift_phase == "after_rebase"
+            else original
+        )
+        contexts = iter((original, after_rebase))
+        monkeypatch.setattr(
+            github, "get_pull_request_context", lambda *_args, **_kwargs: next(contexts)
+        )
+        metadata_reads = 0
+    
+        def metadata(_pr_number):
+            nonlocal metadata_reads
+            metadata_reads += 1
+            node = "other-node" if drift_phase == "node_changed" and metadata_reads > 1 else "node-1"
+            return {
+                "repository": "example/repo",
+                "repository_node_id": node,
+                "base_repository_node_id": node,
+            }
+    
+        monkeypatch.setattr(github, "get_coordinated_merge_metadata", metadata)
+        monkeypatch.setattr(queue, "autopilot_hold_blocks", lambda **_: False)
+        monkeypatch.setattr(queue, "create_or_reuse_worktree", lambda *_args: tmp_path)
+        monkeypatch.setattr(queue, "execute_rebase", lambda **_kwargs: [])
+        monkeypatch.setattr(queue, "run_verification", lambda *_args: [])
+        monkeypatch.setattr(queue, "_diff_paths", lambda *_args: (["src/example.py"], False))
+        monkeypatch.setattr(queue, "merge_authorization_skip_action", lambda *_args: None)
+        monkeypatch.setattr(
+            queue,
+            "ensure_pull_request_ready",
+            lambda _request: replace(changed, is_draft=False),
+        )
+        latest = replace(changed if drift_phase == "after_checks" else original, is_draft=False)
+        monkeypatch.setattr(queue, "_wait_for_checks_green", lambda *_args, **_kwargs: (True, latest))
+        config = AppConfig(
+            autopilot=AutopilotConfig(require_verifier_pass=False, auto_sign_off=False),
+        )
+        outcome = queue._process_one(
+            repo_path=tmp_path,
+            config=config,
+            issue=issue,
+            github_client=github,
+            process_runner=FakeProcessRunner(),
+            supervisor_agent="auto",
+            coordination_member=OrdinaryQueueMember("example/repo", "node-1", 1, 11),
+        )
+        merges = [call for call in github.calls if call.get("method") == "merge_pull_request"]
+        if drift_phase == "none":
+            assert outcome.action == "merged" and len(merges) == 1
+        else:
+>           assert outcome.action == "skipped_coordination_hold"
+E           AssertionError: assert 'merged' == 'skipped_coordination_hold'
+E             
+E             - skipped_coordination_hold
+E             + merged
+
+tests/test_coordinated_merge_context_drift.py:97: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-31 08:50:06 - backend.core.use_cases.agent_runner_merge_queue - INFO - agent_runner_merge_queue.py:890 - Issue #1 PR #11 auto-merged into main.
+------------------------------ Captured log call -------------------------------
+INFO     backend.core.use_cases.agent_runner_merge_queue:agent_runner_merge_queue.py:890 Issue #1 PR #11 auto-merged into main.
+_______ test_queue_stops_when_refreshed_pr_context_changes[after_checks] _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x108ff7050>
+tmp_path = PosixPath('<worktree>/.agent-runner/tmp/pytest-of-zata/pytest-230/test_queue_stops_when_refreshe4')
+drift_phase = 'after_checks'
+
+    @pytest.mark.parametrize(
+        "drift_phase",
+        ["none", "after_rebase", "after_rebase_missing", "after_ready", "after_checks", "node_changed"],
+    )
+    def test_queue_stops_when_refreshed_pr_context_changes(monkeypatch, tmp_path, drift_phase):
+        """当前 PR 上下文改变或不可确认时不能合并原预留成员。"""
+        issue = IssueSummary(
+            number=1,
+            title="fixture",
+            body="",
+            labels=(),
+            url="https://github.com/example/repo/issues/1",
+        )
+        original = PullRequestContext(
+            pr_url="https://github.com/example/repo/pull/11",
+            branch="topic",
+            head_sha="a" * 40,
+            base_sha="b" * 40,
+            mergeable=True,
+            checks_state="SUCCESS",
+            number=11,
+            is_draft=drift_phase == "after_ready",
+        )
+        changed = replace(original, pr_url="https://github.com/example/repo/pull/12", number=12)
+        github = FakeGitHubClient()
+        github._issue_comments[1] = ["PR Branch: `topic`"]
+        after_rebase = (
+            None
+            if drift_phase == "after_rebase_missing"
+            else changed
+            if drift_phase == "after_rebase"
+            else original
+        )
+        contexts = iter((original, after_rebase))
+        monkeypatch.setattr(
+            github, "get_pull_request_context", lambda *_args, **_kwargs: next(contexts)
+        )
+        metadata_reads = 0
+    
+        def metadata(_pr_number):
+            nonlocal metadata_reads
+            metadata_reads += 1
+            node = "other-node" if drift_phase == "node_changed" and metadata_reads > 1 else "node-1"
+            return {
+                "repository": "example/repo",
+                "repository_node_id": node,
+                "base_repository_node_id": node,
+            }
+    
+        monkeypatch.setattr(github, "get_coordinated_merge_metadata", metadata)
+        monkeypatch.setattr(queue, "autopilot_hold_blocks", lambda **_: False)
+        monkeypatch.setattr(queue, "create_or_reuse_worktree", lambda *_args: tmp_path)
+        monkeypatch.setattr(queue, "execute_rebase", lambda **_kwargs: [])
+        monkeypatch.setattr(queue, "run_verification", lambda *_args: [])
+        monkeypatch.setattr(queue, "_diff_paths", lambda *_args: (["src/example.py"], False))
+        monkeypatch.setattr(queue, "merge_authorization_skip_action", lambda *_args: None)
+        monkeypatch.setattr(
+            queue,
+            "ensure_pull_request_ready",
+            lambda _request: replace(changed, is_draft=False),
+        )
+        latest = replace(changed if drift_phase == "after_checks" else original, is_draft=False)
+        monkeypatch.setattr(queue, "_wait_for_checks_green", lambda *_args, **_kwargs: (True, latest))
+        config = AppConfig(
+            autopilot=AutopilotConfig(require_verifier_pass=False, auto_sign_off=False),
+        )
+        outcome = queue._process_one(
+            repo_path=tmp_path,
+            config=config,
+            issue=issue,
+            github_client=github,
+            process_runner=FakeProcessRunner(),
+            supervisor_agent="auto",
+            coordination_member=OrdinaryQueueMember("example/repo", "node-1", 1, 11),
+        )
+        merges = [call for call in github.calls if call.get("method") == "merge_pull_request"]
+        if drift_phase == "none":
+            assert outcome.action == "merged" and len(merges) == 1
+        else:
+>           assert outcome.action == "skipped_coordination_hold"
+E           AssertionError: assert 'merged' == 'skipped_coordination_hold'
+E             
+E             - skipped_coordination_hold
+E             + merged
+
+tests/test_coordinated_merge_context_drift.py:97: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-31 08:50:06 - backend.core.use_cases.agent_runner_merge_queue - INFO - agent_runner_merge_queue.py:890 - Issue #1 PR #11 auto-merged into main.
+------------------------------ Captured log call -------------------------------
+INFO     backend.core.use_cases.agent_runner_merge_queue:agent_runner_merge_queue.py:890 Issue #1 PR #11 auto-merged into main.
+_______ test_queue_stops_when_refreshed_pr_context_changes[node_changed] _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1090223f0>
+tmp_path = PosixPath('<worktree>/.agent-runner/tmp/pytest-of-zata/pytest-230/test_queue_stops_when_refreshe5')
+drift_phase = 'node_changed'
+
+    @pytest.mark.parametrize(
+        "drift_phase",
+        ["none", "after_rebase", "after_rebase_missing", "after_ready", "after_checks", "node_changed"],
+    )
+    def test_queue_stops_when_refreshed_pr_context_changes(monkeypatch, tmp_path, drift_phase):
+        """当前 PR 上下文改变或不可确认时不能合并原预留成员。"""
+        issue = IssueSummary(
+            number=1,
+            title="fixture",
+            body="",
+            labels=(),
+            url="https://github.com/example/repo/issues/1",
+        )
+        original = PullRequestContext(
+            pr_url="https://github.com/example/repo/pull/11",
+            branch="topic",
+            head_sha="a" * 40,
+            base_sha="b" * 40,
+            mergeable=True,
+            checks_state="SUCCESS",
+            number=11,
+            is_draft=drift_phase == "after_ready",
+        )
+        changed = replace(original, pr_url="https://github.com/example/repo/pull/12", number=12)
+        github = FakeGitHubClient()
+        github._issue_comments[1] = ["PR Branch: `topic`"]
+        after_rebase = (
+            None
+            if drift_phase == "after_rebase_missing"
+            else changed
+            if drift_phase == "after_rebase"
+            else original
+        )
+        contexts = iter((original, after_rebase))
+        monkeypatch.setattr(
+            github, "get_pull_request_context", lambda *_args, **_kwargs: next(contexts)
+        )
+        metadata_reads = 0
+    
+        def metadata(_pr_number):
+            nonlocal metadata_reads
+            metadata_reads += 1
+            node = "other-node" if drift_phase == "node_changed" and metadata_reads > 1 else "node-1"
+            return {
+                "repository": "example/repo",
+                "repository_node_id": node,
+                "base_repository_node_id": node,
+            }
+    
+        monkeypatch.setattr(github, "get_coordinated_merge_metadata", metadata)
+        monkeypatch.setattr(queue, "autopilot_hold_blocks", lambda **_: False)
+        monkeypatch.setattr(queue, "create_or_reuse_worktree", lambda *_args: tmp_path)
+        monkeypatch.setattr(queue, "execute_rebase", lambda **_kwargs: [])
+        monkeypatch.setattr(queue, "run_verification", lambda *_args: [])
+        monkeypatch.setattr(queue, "_diff_paths", lambda *_args: (["src/example.py"], False))
+        monkeypatch.setattr(queue, "merge_authorization_skip_action", lambda *_args: None)
+        monkeypatch.setattr(
+            queue,
+            "ensure_pull_request_ready",
+            lambda _request: replace(changed, is_draft=False),
+        )
+        latest = replace(changed if drift_phase == "after_checks" else original, is_draft=False)
+        monkeypatch.setattr(queue, "_wait_for_checks_green", lambda *_args, **_kwargs: (True, latest))
+        config = AppConfig(
+            autopilot=AutopilotConfig(require_verifier_pass=False, auto_sign_off=False),
+        )
+        outcome = queue._process_one(
+            repo_path=tmp_path,
+            config=config,
+            issue=issue,
+            github_client=github,
+            process_runner=FakeProcessRunner(),
+            supervisor_agent="auto",
+            coordination_member=OrdinaryQueueMember("example/repo", "node-1", 1, 11),
+        )
+        merges = [call for call in github.calls if call.get("method") == "merge_pull_request"]
+        if drift_phase == "none":
+            assert outcome.action == "merged" and len(merges) == 1
+        else:
+>           assert outcome.action == "skipped_coordination_hold"
+E           AssertionError: assert 'merged' == 'skipped_coordination_hold'
+E             
+E             - skipped_coordination_hold
+E             + merged
+
+tests/test_coordinated_merge_context_drift.py:97: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-31 08:50:06 - backend.core.use_cases.agent_runner_merge_queue - INFO - agent_runner_merge_queue.py:890 - Issue #1 PR #11 auto-merged into main.
+------------------------------ Captured log call -------------------------------
+INFO     backend.core.use_cases.agent_runner_merge_queue:agent_runner_merge_queue.py:890 Issue #1 PR #11 auto-merged into main.
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_merge_context_drift.py::test_queue_stops_when_refreshed_pr_context_changes[after_rebase]
+FAILED tests/test_coordinated_merge_context_drift.py::test_queue_stops_when_refreshed_pr_context_changes[after_rebase_missing]
+FAILED tests/test_coordinated_merge_context_drift.py::test_queue_stops_when_refreshed_pr_context_changes[after_ready]
+FAILED tests/test_coordinated_merge_context_drift.py::test_queue_stops_when_refreshed_pr_context_changes[after_checks]
+FAILED tests/test_coordinated_merge_context_drift.py::test_queue_stops_when_refreshed_pr_context_changes[node_changed]
+5 failed, 1 passed in 0.32s

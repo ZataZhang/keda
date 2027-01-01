@@ -1,0 +1,6 @@
+rv-2 negative-control: gamma target 8ee0c82cabeb374c669e1ade0dc10742e2b50e23 -> 6ffbfbacf710cfd3d31ad533c54aede2d087e0d9 rejected by oracle
+rv-2 approved digest: f0658674f439b9f11d670e206de42307efe8245cfa928e702230961486baab4b; before={'alpha': '8ee0c82cabeb374c669e1ade0dc10742e2b50e23', 'beta': '8ee0c82cabeb374c669e1ade0dc10742e2b50e23', 'gamma': '8ee0c82cabeb374c669e1ade0dc10742e2b50e23'}; after failure={'alpha': '68b1c76f3d2495cfbc2490140f238f59f156bbfb', 'beta': '8ee0c82cabeb374c669e1ade0dc10742e2b50e23', 'gamma': '8ee0c82cabeb374c669e1ade0dc10742e2b50e23'}; after lost response={'alpha': '68b1c76f3d2495cfbc2490140f238f59f156bbfb', 'beta': 'b40d4780f401c3091817679258fa21f8eb296dd1', 'gamma': '8ee0c82cabeb374c669e1ade0dc10742e2b50e23'}; after resume={'alpha': '68b1c76f3d2495cfbc2490140f238f59f156bbfb', 'beta': 'b40d4780f401c3091817679258fa21f8eb296dd1', 'gamma': '6ffbfbacf710cfd3d31ad533c54aede2d087e0d9'}
+rv-2: injected premature third ref failed the oracle; second-step failure stopped, the client was killed after the Git write before its lost response, then a fresh home reconciled without a local ledger; merge requests [0, 1, 1, 2]
+.rv-2 identity: rejected a regressed reconcile reply; actual receipt resumed without replay
+......
+7 passed, 28 deselected in 78.97s (0:01:18)

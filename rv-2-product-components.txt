@@ -1,0 +1,16 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.13.13, pytest-9.0.2, pluggy-1.6.0 -- /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802
+configfile: pyproject.toml
+plugins: anyio-4.12.1, timeout-2.4.0, langsmith-0.6.2, testmon-2.2.0
+collecting ... collected 6 items
+
+tests/test_coordinated_authority_service.py::test_product_service_stops_partial_failure_and_requires_resume PASSED [ 16%]
+tests/test_github_coordinated_writer.py::test_lost_host_response_reconciles_real_git_once PASSED [ 33%]
+tests/test_github_coordinated_writer.py::test_changed_base_blocks_write_and_unexpected_actor_is_not_attributed PASSED [ 50%]
+tests/test_coordinated_authority_ledger.py::test_process_crash_inside_write_keeps_intent_and_blocks_takeover PASSED [ 66%]
+tests/test_coordinated_authority_ledger.py::test_reconcile_requires_matching_attempt_and_preserves_completed_step PASSED [ 83%]
+tests/test_coordinated_authority_ledger.py::test_unproven_failure_stays_unknown PASSED [100%]
+
+============================== 6 passed in 2.81s ===============================

@@ -1,0 +1,95 @@
+===== CALL FAILED tests/test_coordinated_merge_final_source.py::test_final_stack_preview_uses_verified_tree_without_fetch =====
+tmp_path = PosixPath('/private/var/folders/n8/x_smwvn16b3b30f7wnl4s2kh0000gn/T/pytest-of-zata/pytest-2304/test_final_stack_preview_uses_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x109089d90>
+
+    def test_final_stack_preview_uses_verified_tree_without_fetch(tmp_path: Path, monkeypatch) -> None:
+        """正式报告与实际 Git 版本一致时放行，基线或上游漂移时关闭。"""
+        monkeypatch.setenv("GIT_OPTIONAL_LOCKS", "0")
+        upstream = tmp_path / "alpha.git"
+        _git(tmp_path, "init", "--bare", str(upstream))
+        tree = _git(upstream, "mktree", input_text="")
+        ancestor = _git(upstream, "commit-tree", tree, input_text="ancestor\n")
+        candidate = _git(upstream, "commit-tree", tree, "-p", ancestor, input_text="candidate\n")
+        merged = _git(upstream, "commit-tree", tree, "-p", ancestor, input_text="merged\n")
+        _git(upstream, "update-ref", "refs/heads/main", merged)
+    
+        worktree = tmp_path / "beta"
+        worktree.mkdir()
+        _git(worktree, "init")
+        (worktree / ".git/info/exclude").write_text(".agent-runner/\n", encoding="utf-8")
+        downstream_tree = _git(worktree, "mktree", input_text="")
+        downstream_head = _git(worktree, "commit-tree", downstream_tree, input_text="downstream\n")
+        _git(worktree, "update-ref", "refs/heads/main", downstream_head)
+        _git(worktree, "symbolic-ref", "HEAD", "refs/heads/main")
+        _git(worktree, "update-ref", "refs/remotes/origin/main", downstream_head)
+    
+        client = _FakeDeliveryClient(
+            {"bare": upstream, "sha_a": ancestor, "sha_b": candidate, "sha_m": merged}, worktree
+        )
+        client.merge_upstream(merged, candidate)
+        issue = replace(_downstream_issue(client), labels=("agent/automated-review-passed",))
+        client.downstream_issue = issue
+        declaration = parse_dependency_marker(issue.body)
+        assert declaration is not None
+        run_dir = worktree / ".agent-runner/cross-repo-candidate/runs/1-fixture"
+        lease = CandidateLease(
+            lease_id="lease",
+            issue_url=issue.url,
+            issue_number=issue.number,
+            branch="main",
+            worktree_path=str(worktree.resolve()),
+            source_node_id="NODE_ALPHA",
+            source_slug="org/alpha",
+            pr_number=51,
+            base_branch="main",
+            head_sha=merged,
+            config_version="stack-cfg-v1",
+            state="merged_final",
+            generation=1,
+            created_at="2026-01-01T00:00:00Z",
+            merge_sha=merged,
+            run_dir=str(run_dir),
+        )
+        report = CandidateReport(
+            mode="final",
+            status="final_verified",
+            lease_id="lease",
+            generation=1,
+            head_sha=merged,
+            merge_sha=merged,
+            base_branch="main",
+            config_version="stack-cfg-v1",
+            base_head_sha=merged,
+            verified_head_sha=downstream_head,
+            verified_tree_sha=downstream_tree,
+            created_at="2026-01-01T00:00:00Z",
+            run_dir=str(run_dir),
+            checks_passed=True,
+            child_env=(
+                ("KC_STACK_ISOLATION", CANDIDATE_ISOLATION_VERSION),
+                ("HOME", str(run_dir / "home")),
+                ("VIRTUAL_ENV", str(run_dir / "venv")),
+            ),
+        )
+        store = CandidateStore()
+        store.write_lease(worktree, lease)
+        store.write_report(worktree, report, archive=False)
+        real_runner = SubprocessRunner()
+        commands = []
+    
+        class RecordingRunner:
+            def run(self, command, **kwargs):
+                commands.append(command)
+                return real_runner.run(command, **kwargs)
+    
+        context = PreviewStackContext(
+            worktree, RecordingRunner(), _app_config(), downstream_head, downstream_head
+        )
+        observed = observe_preview_delivery(declaration, client, issue, stack=context)
+>       assert observed.state == "verified" and observed.fingerprint
+E       AssertionError: assert ('unknown' == 'verified'
+E         
+E         - verified
+E         + unknown)
+
+tests/test_coordinated_merge_final_source.py:150: AssertionError

@@ -1,0 +1,13 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.13.13, pytest-9.0.2, pluggy-1.6.0 -- /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802
+configfile: pyproject.toml
+plugins: anyio-4.12.1, timeout-2.4.0, langsmith-0.6.2, testmon-2.2.0
+collecting ... collected 1 item
+
+tests/test_coordinated_authority_cli.py::test_real_cli_and_product_factory_scan_private_registered_git negative-control: forbidden alpha head rejected; target refs unchanged
+product service: three final scans verified; exclusivity unknown; no target writes
+PASSED
+
+============================== 1 passed in 54.44s ==============================

@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "items": [
+    {
+      "item_number": 1,
+      "item_name": "只读预览与首次写入前阻塞",
+      "command": "uv run pytest --no-testmon -q -s tests/test_coordinated_merge_real_entry.py -k real_cli_revoked_permission_and_changed_head_prevent_first_merge",
+      "evidence_files": [
+        "rv-1-approval-binding.txt",
+        "rv-1-prd-anchor.md",
+        "rv-1-read-only-preview.md",
+        "rv-1-cross-source-before.txt",
+        "rv-1-cross-source-current.txt",
+        "rv-1-current-cli.txt",
+        "rv-1-product-authority.txt",
+        "rv-1-gate-first.txt",
+        "rv-1-gate-failure.txt",
+        "rv-1-final-scan-red.txt",
+        "rv-1-final-scan-current.txt",
+        "rv-1-product-factory-current.txt",
+        "rv-1-product-factory-timeout.txt",
+        "rv-1-product-factory-retry-timeout.txt",
+        "rv-1-timeout-diagnostic.txt",
+        "rv-1-submodule-red.txt",
+        "rv-1-submodule-green.txt",
+        "rv-1-product-factory-before-submodule.txt",
+        "rv-1-just-test-timeouts.txt",
+        "rv-1-real-entry-recovery2.txt",
+        "rv-1-gate-recovery2.txt",
+        "rv-1-evidence-check-current.txt"
+      ],
+      "output_summary": "最终工作树复跑：真实 CLI 隔离场景 27.38s 通过，kc evidence check 该项通过；撤权 beta、批准后改 gamma head 均零合并且目标 refs 不变，负控确认 oracle 能拒绝目标移动。",
+      "explanation": "目标 refs 与请求计数由隔离 Git 和协议服务记录；专项分别核对两个仓库的来源身份、目标引用与候选树，并检查漂移时阻塞。 产品服务另从私有注册表和实际 Git 提交独立执行禁改终扫，且以隔离 promisor 负控验证不 fetch。 子模块 gitlink 负控在修复前实际错误通过，强制检查后返回阻塞。",
+      "risks": "该命令的协调端是 tests/support 的隔离协议服务而非产品协调服务；产品服务仍对有效权限、写入排他等返回 unknown。真实 GitHub 权限与保护、最终干净提交树和独立 verifier 仍未验证。",
+      "negative_control": "真实 CLI 隔离用例先移动目标引用触发 oracle 红灯，再撤销 beta 权限并替换 gamma head，修复后重跑；另以产品服务读取竞争 App、缺少保护与未知资格。",
+      "expected_fail": "目标引用未获授权地改变、撤权或 head 漂移仍合并，或产品服务把未知资格当作批准，任一断言均失败。"
+    },
+    {
+      "item_number": 2,
+      "item_name": "顺序执行、停止与新进程恢复",
+      "command": "uv run pytest --no-testmon -q -s tests/test_coordinated_merge_real_entry.py -k real_cli_recovers_failure_then_a_lost_response",
+      "evidence_files": [
+        "rv-2-sequential-recovery.md",
+        "rv-2-cli.txt",
+        "rv-2-owner-negative.txt",
+        "rv-2-reconcile-cli-negative.txt",
+        "rv-2-current-cli.txt",
+        "rv-2-owner-current.txt",
+        "rv-2-product-components.txt",
+        "rv-2-timeout-before-retry.txt",
+        "rv-2-timeout-retry.txt",
+        "rv-2-gate-first.txt",
+        "rv-2-gate-failure.txt",
+        "rv-2-real-entry-recovery2.txt",
+        "rv-2-gate-recovery2.txt",
+        "rv-2-evidence-check-current.txt"
+      ],
+      "output_summary": "最终工作树复跑：第二步失败后 alpha 保留、beta/gamma 未动；丢包并强杀客户端后新 HOME 进程对账续跑，merge 请求序列为 [0, 1, 1, 2]，33.47s 通过；kc evidence check 该项通过。",
+      "explanation": "端到端用例通过真实 CLI 子进程、隔离协调协议端与 bare Git refs，且负控证明提前第三步写入会被 oracle 拒绝。",
+      "risks": "协调端为隔离协议替身，不是产品协调服务端到端闭环；真实托管丢包、权限及旧写者 fencing 未验证，最终提交树与独立 verifier 待 runner。",
+      "negative_control": "在隔离协议端让第二项远端合并成功后丢弃回包并终止 CLI，再用新进程运行 status 和显式 resume。",
+      "expected_fail": "若恢复重复提交第一项、把未知操作重发、提前执行第三项或报告全部成功，目标 refs 与操作编号断言失败。"
+    },
+    {
+      "item_number": 3,
+      "item_name": "成员互斥、取消与普通队列继续",
+      "command": "uv run pytest --no-testmon -q tests/test_coordinated_authority_service.py -k 'ordinary or scope_shrinks'",
+      "evidence_files": [
+        "rv-3-competition-cancel.md",
+        "rv-3-ordinary-queue-merge.txt",
+        "rv-3-overlap-negative.txt",
+        "rv-3-current-cli.txt",
+        "rv-3-product-ledger.txt",
+        "rv-3-earlier-pass.txt",
+        "rv-3-timeout.txt",
+        "rv-3-timeout-retry.txt",
+        "rv-3-gate-first.txt",
+        "rv-3-gate-failure.txt",
+        "rv-3-real-entry-recovery2.txt",
+        "rv-3-gate-recovery2.txt",
+        "rv-3-real-entry-recovery2-first.txt",
+        "rv-3-product-ordinary-service.txt",
+        "rv-3-product-fencing-refusal.txt",
+        "rv-3-evidence-check-current.txt",
+        "rv-3-ordinary-auth-red.txt",
+        "rv-3-ordinary-auth-green.txt"
+      ],
+      "output_summary": "产品服务普通队列专项 4 项通过。无执行权限的主体不能申请或释放普通成员预留；服务仓库范围缩小后，旧预留仍阻止新队列绕过，原租约持有者可显式释放。真实 GitHub host 仍报告写入 fencing unknown，不能建立生产普通队列预留。",
+      "explanation": "产品服务、SQLite 账本与真实服务层级的授权判断均参与测试。负控先移除 ordinary_acquire / ordinary_release 的 can_execute gate，测试实际失败；恢复后同一测试集通过，并覆盖缩小登记范围后的旧预留。",
+      "risks": "这证明服务端协议授权和账本预留边界，不证明普通队列的 GitHub 写入已携带 fencing 代次；GitHub App 独占、规则集/ACL、旧客户端及在途写入仍未审计。",
+      "negative_control": "临时移除 request() 中 ordinary_acquire / ordinary_release 的 can_execute gate，运行 uv run pytest --no-testmon -q tests/test_coordinated_authority_service.py -k execution_authority_for_ordinary；观察授权断言失败，再恢复 gate 并运行 manifest command。",
+      "expected_fail": "负控中读者请求落入账本竞争路径，pytest 以 1 failed 退出；若真实修复回归，绿测中的授权拒绝断言失败。",
+      "stdout_assertions": [
+        {
+          "severity": "high",
+          "pattern": " passed",
+          "must_match": true
+        },
+        {
+          "severity": "high",
+          "pattern": " failed",
+          "must_match": false
+        }
+      ]
+    }
+  ],
+  "primary_demo": {
+    "file": "demo-coordinated-merge.mp4",
+    "steps": [
+      {
+        "caption": "第 1 步：撤销 beta 授权，三仓保持零合并（mock，未验证）",
+        "result": "beta 写权限缺失；批准退出码 5，目标 refs 未变化，托管合并请求数为 0。",
+        "mock": true
+      },
+      {
+        "caption": "第 2 步：第二仓失败，第一仓保留、第三仓未执行（mock，未验证）",
+        "result": "alpha 已合入，beta 失败，gamma 待执行；beta 和 gamma 的目标未变化，合并请求序号为 [0, 1]。",
+        "mock": true
+      },
+      {
+        "caption": "第 3 步：新进程对账并显式恢复，第一仓没有重复（mock，未验证）",
+        "result": "对账后状态为 stopped，恢复后为 completed；alpha 目标保持不变，合并请求序号为 [0, 1, 1, 2]。",
+        "mock": true
+      }
+    ]
+  }
+}

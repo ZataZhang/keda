@@ -1,0 +1,133 @@
+--- test_cli_refuses_unproven_product_authority_without_remote_writes ---
+
+tmp_path = PosixPath('/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.agent-runner/test-tmp/pytest-of-zata/pytest-61/test_cli_refuses_unproven_prod0')
+
+    def test_cli_refuses_unproven_product_authority_without_remote_writes(tmp_path: Path) -> None:
+        """真实 CLI、独立产品服务和三仓 Git 对照，未知控制时不授权。"""
+        scenario = CoordinatedScenario(tmp_path)
+        old_port = scenario.server.server_port
+        scenario.close()
+        context = multiprocessing.get_context("spawn")
+        port_queue = context.Queue()
+        process = context.Process(target=_serve_product, args=(str(tmp_path), port_queue))
+        process.start()
+        try:
+            port = port_queue.get(timeout=15)
+            config = tmp_path / "config.toml"
+            config.write_text(
+                config.read_text(encoding="utf-8").replace(
+                    f"http://127.0.0.1:{old_port}", f"http://127.0.0.1:{port}"
+                ),
+                encoding="utf-8",
+            )
+            [fixture credential assignment redacted]
+            before = scenario.refs()
+>           result = scenario.invoke("plan", "--file", str(scenario.plan), "--save")
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_coordinated_authority_cli.py:131: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/support/coordinated_merge_scenario.py:324: in invoke
+    return subprocess.run(
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:556: in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1222: in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:2155: in _communicate
+    self._check_timeout(endtime, orig_timeout, stdout, stderr)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <Popen: returncode: -9 args: ['/Users/zata/code/keda/.kc-worktrees/kc/zatazh...>
+endtime = 168419.651698583, orig_timeout = 30, stdout_seq = [], stderr_seq = []
+skip_check_and_raise = False
+
+    def _check_timeout(self, endtime, orig_timeout, stdout_seq, stderr_seq,
+                       skip_check_and_raise=False):
+        """Convenience for checking if a timeout has expired."""
+        if endtime is None:
+            return
+        if skip_check_and_raise or _time() > endtime:
+>           raise TimeoutExpired(
+                    self.args, orig_timeout,
+                    output=b''.join(stdout_seq) if stdout_seq else None,
+                    stderr=b''.join(stderr_seq) if stderr_seq else None)
+E           subprocess.TimeoutExpired: Command '['/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/kc', 'pr', 'coordinate', 'plan', '--file', '/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.agent-runner/test-tmp/pytest-of-zata/pytest-61/test_cli_refuses_unproven_prod0/plan.json', '--save', '--json']' timed out after 30 seconds
+
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1269: TimeoutExpired
+
+--- test_real_cli_and_product_factory_scan_private_registered_git ---
+
+tmp_path = PosixPath('/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.agent-runner/test-tmp/pytest-of-zata/pytest-61/test_real_cli_and_product_fact0')
+
+    def test_real_cli_and_product_factory_scan_private_registered_git(tmp_path: Path) -> None:
+        """真实 CLI 通过产品服务从私有登记读取 Git 终扫，禁改提交不触碰目标。"""
+        if os.name == "nt":
+            pytest.skip("Windows registry ACL verification is not implemented")
+        scenario = CoordinatedScenario(tmp_path)
+        old_port = scenario.server.server_port
+        scenario.close()
+        config = tmp_path / "config.toml"
+        registry = config.read_text(encoding="utf-8")
+        for name in ("alpha", "beta", "gamma"):
+            marker = f"[agent_runner.repositories.{name}]\n"
+            registry = registry.replace(marker, marker + f'github_repo = "example/{name}"\n')
+        config.write_text(registry, encoding="utf-8")
+        config.chmod(0o600)
+        context = multiprocessing.get_context("spawn")
+        port_queue = context.Queue()
+        process = context.Process(target=_serve_registered_product, args=(str(tmp_path), port_queue))
+        process.start()
+        try:
+            port = port_queue.get(timeout=15)
+            config.write_text(
+                config.read_text(encoding="utf-8").replace(
+                    f"http://127.0.0.1:{old_port}", f"http://127.0.0.1:{port}"
+                ),
+                encoding="utf-8",
+            )
+            [fixture credential assignment redacted]
+            before = scenario.refs()
+            bare = tmp_path / "alpha.git"
+            old_head = scenario.git(bare, "rev-parse", "refs/heads/topic")
+            base = scenario.git(bare, "rev-parse", "refs/heads/main")
+            blob = scenario.git(bare, "hash-object", "-w", "--stdin", input_text="fixture\n")
+            tree = scenario.git(bare, "mktree", input_text=f"100644 blob {blob}\t.env\n")
+            head = scenario.git(bare, "commit-tree", tree, "-p", base, "-m", "forbidden fixture")
+            scenario.git(bare, "update-ref", "refs/heads/topic", head, old_head)
+>           blocked = scenario.invoke("plan", "--file", str(scenario.plan), "--save")
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_coordinated_authority_cli.py:187: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/support/coordinated_merge_scenario.py:324: in invoke
+    return subprocess.run(
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:556: in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1222: in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:2155: in _communicate
+    self._check_timeout(endtime, orig_timeout, stdout, stderr)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <Popen: returncode: -9 args: ['/Users/zata/code/keda/.kc-worktrees/kc/zatazh...>
+endtime = 168462.979382791, orig_timeout = 30, stdout_seq = [], stderr_seq = []
+skip_check_and_raise = False
+
+    def _check_timeout(self, endtime, orig_timeout, stdout_seq, stderr_seq,
+                       skip_check_and_raise=False):
+        """Convenience for checking if a timeout has expired."""
+        if endtime is None:
+            return
+        if skip_check_and_raise or _time() > endtime:
+>           raise TimeoutExpired(
+                    self.args, orig_timeout,
+                    output=b''.join(stdout_seq) if stdout_seq else None,
+                    stderr=b''.join(stderr_seq) if stderr_seq else None)
+E           subprocess.TimeoutExpired: Command '['/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/kc', 'pr', 'coordinate', 'plan', '--file', '/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.agent-runner/test-tmp/pytest-of-zata/pytest-61/test_real_cli_and_product_fact0/plan.json', '--save', '--json']' timed out after 30 seconds
+
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1269: TimeoutExpired
+

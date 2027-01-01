@@ -1,0 +1,20 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.13.13, pytest-9.0.2, pluggy-1.6.0 -- /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802
+configfile: pyproject.toml
+plugins: anyio-4.12.1, timeout-2.4.0, langsmith-0.6.2, testmon-2.2.0
+collecting ... collected 10 items
+
+tests/test_coordinated_authority_entry.py::test_default_disabled_creates_no_database_or_listener PASSED [ 10%]
+tests/test_coordinated_authority_entry.py::test_explicit_service_process_accepts_only_authenticated_requests PASSED [ 20%]
+tests/test_coordinated_authority_entry.py::test_bad_credentials_refuse_start_without_creating_database[missing] PASSED [ 30%]
+tests/test_coordinated_authority_entry.py::test_bad_credentials_refuse_start_without_creating_database[same] PASSED [ 40%]
+tests/test_coordinated_authority_cli.py::test_cli_refuses_unproven_product_authority_without_remote_writes PASSED [ 50%]
+tests/test_github_coordinated_protection.py::test_protection_observes_restrictions_but_does_not_claim_exclusive_control PASSED [ 60%]
+tests/test_github_coordinated_protection.py::test_competing_app_missing_protection_and_rulesets_fail_closed PASSED [ 70%]
+tests/test_github_coordinated_protection.py::test_real_host_cannot_turn_branch_protection_into_complete_authorization PASSED [ 80%]
+tests/test_github_coordinated_protection.py::test_review_observation_rejects_changed_or_incomplete_head PASSED [ 90%]
+tests/test_github_coordinated_protection.py::test_github_transport_rejects_arbitrary_graphql_before_network PASSED [100%]
+
+============================= 10 passed in 32.98s ==============================

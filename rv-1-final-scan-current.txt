@@ -1,0 +1,19 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.13.13, pytest-9.0.2, pluggy-1.6.0 -- /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802
+configfile: pyproject.toml
+plugins: anyio-4.12.1, timeout-2.4.0, langsmith-0.6.2, testmon-2.2.0
+collecting ... collected 7 items
+
+tests/test_coordinated_authority_final_scan.py::test_final_scan_reads_approved_git_objects_and_blocks_removed_forbidden_path PASSED
+tests/test_coordinated_authority_final_scan.py::test_final_scan_rechecks_registered_policy_and_path_drift PASSED
+tests/test_coordinated_authority_final_scan.py::test_missing_git_object_does_not_trigger_promisor_fetch negative-control: ordinary Git contacted the isolated promisor remote
+product scan: missing object is unknown; remote requests remain zero
+PASSED
+tests/test_coordinated_authority_final_scan.py::test_final_scan_does_not_let_git_config_hide_submodule_changes PASSED
+tests/test_coordinated_authority_final_scan.py::test_product_host_reports_real_git_final_scan_without_claiming_exclusivity PASSED
+tests/test_coordinated_authority_final_scan.py::test_service_registry_rejects_ambiguous_or_unregistered_repositories PASSED
+tests/test_coordinated_authority_final_scan.py::test_real_private_registry_is_reloaded_and_permissions_fail_closed PASSED
+
+============================== 7 passed in 7.52s ===============================

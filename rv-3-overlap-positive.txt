@@ -1,0 +1,3 @@
+rv-3 overlap: foreign cancellation preserved reservations; lost ownership fenced
+.
+1 passed, 8 deselected in 13.20s

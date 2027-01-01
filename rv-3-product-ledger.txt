@@ -1,0 +1,21 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.13.13, pytest-9.0.2, pluggy-1.6.0 -- /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802
+configfile: pyproject.toml
+plugins: anyio-4.12.1, timeout-2.4.0, langsmith-0.6.2, testmon-2.2.0
+collecting ... collected 11 items
+
+tests/test_coordinated_authority_ledger.py::test_reservation_is_atomic_across_independent_connections PASSED [  9%]
+tests/test_coordinated_authority_ledger.py::test_reservation_is_atomic_across_processes PASSED [ 18%]
+tests/test_coordinated_authority_ledger.py::test_unknown_write_survives_reopen_and_cannot_be_replayed_or_cancelled PASSED [ 27%]
+tests/test_coordinated_authority_ledger.py::test_old_generation_is_rejected_at_write_boundary PASSED [ 36%]
+tests/test_coordinated_authority_ledger.py::test_reconcile_requires_matching_attempt_and_preserves_completed_step PASSED [ 45%]
+tests/test_coordinated_authority_ledger.py::test_ordinary_release_requires_its_own_durable_lease PASSED [ 54%]
+tests/test_coordinated_authority_ledger.py::test_failed_response_requires_proof_and_explicit_resume PASSED [ 63%]
+tests/test_coordinated_authority_ledger.py::test_unproven_failure_stays_unknown PASSED [ 72%]
+tests/test_coordinated_authority_ledger.py::test_process_crash_inside_write_keeps_intent_and_blocks_takeover PASSED [ 81%]
+tests/test_coordinated_authority_ledger.py::test_cancelling_unacquired_plan_does_not_release_another_plan PASSED [ 90%]
+tests/test_coordinated_authority_ledger.py::test_foreign_database_is_not_migrated_or_overwritten PASSED [100%]
+
+============================== 11 passed in 1.52s ==============================

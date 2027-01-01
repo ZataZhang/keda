@@ -1,0 +1,50 @@
+F失败现场已保存: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/logs/test-failures/failures-20261231-151004-94910.log
+
+=================================== FAILURES ===================================
+_______ test_real_daemon_competitor_and_cancellation_preserve_other_work _______
+
+scenario = <tests.support.coordinated_merge_scenario.CoordinatedScenario object at 0x10ad06ba0>
+
+    def test_real_daemon_competitor_and_cancellation_preserve_other_work(scenario) -> None:
+        before = scenario.refs()
+        draft = _success(scenario.invoke("plan", "--file", str(scenario.plan), "--save"))
+        _success(scenario.invoke("approve", "--id", draft["draft_id"], "--digest", draft["digest"]))
+        scenario.state["beta"]["fail_merge"] = True
+        scenario.write_state()
+>       first = scenario.invoke("execute", "--id", draft["draft_id"])
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_coordinated_merge_real_entry.py:361: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/support/coordinated_merge_scenario.py:324: in invoke
+    return subprocess.run(
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:556: in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1222: in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:2155: in _communicate
+    self._check_timeout(endtime, orig_timeout, stdout, stderr)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <Popen: returncode: -9 args: ['/Users/zata/code/keda/.kc-worktrees/kc/zatazh...>
+endtime = 169917.296018625, orig_timeout = 30, stdout_seq = [], stderr_seq = []
+skip_check_and_raise = False
+
+    def _check_timeout(self, endtime, orig_timeout, stdout_seq, stderr_seq,
+                       skip_check_and_raise=False):
+        """Convenience for checking if a timeout has expired."""
+        if endtime is None:
+            return
+        if skip_check_and_raise or _time() > endtime:
+>           raise TimeoutExpired(
+                    self.args, orig_timeout,
+                    output=b''.join(stdout_seq) if stdout_seq else None,
+                    stderr=b''.join(stderr_seq) if stderr_seq else None)
+E           subprocess.TimeoutExpired: Command '['/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/kc', 'pr', 'coordinate', 'execute', '--id', '73eb64af33e04effacd5c80e4a0bde1e', '--json']' timed out after 30 seconds
+
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1269: TimeoutExpired
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_merge_real_entry.py::test_real_daemon_competitor_and_cancellation_preserve_other_work
+1 failed, 12 deselected in 55.11s

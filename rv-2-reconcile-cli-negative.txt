@@ -1,0 +1,42 @@
+F失败现场已保存: <worktree>/.agent-runner/issue802-export-ge0a5oh0/logs/test-failures/failures-20261231-084329-13961.log
+
+=================================== FAILURES ===================================
+_______ test_real_cli_rejects_regressed_reconciliation_before_new_write ________
+
+scenario = <tests.support.coordinated_merge_scenario.CoordinatedScenario object at 0x10d369940>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10cf58cb0>
+
+    def test_real_cli_rejects_regressed_reconciliation_before_new_write(scenario, monkeypatch) -> None:
+        """服务回包丢失操作编号时真实 CLI 停止，随后仍能按事实对账。"""
+        draft = _success(scenario.invoke("plan", "--file", str(scenario.plan), "--save"))
+        _success(scenario.invoke("approve", "--id", draft["draft_id"], "--digest", draft["digest"]))
+        scenario.state["beta"]["drop_response"] = True
+        scenario.write_state()
+        assert scenario.invoke("execute", "--id", draft["draft_id"]).returncode != 0
+        after_lost = scenario.refs()
+        assert [entry["index"] for entry in scenario.calls("merge")] == [0, 1]
+        scenario.state["beta"]["drop_response"] = False
+        scenario.write_state()
+    
+        original_handle = IsolatedAuthority.handle
+    
+        def regress_reply(self, operation, payload):
+            response = original_handle(self, operation, payload)
+            if operation == "reconcile":
+                response = deepcopy(response)
+                response["steps"][1]["state"] = "pending"
+                response["steps"][1].pop("attempt_id", None)
+            return response
+    
+        with monkeypatch.context() as fault:
+            fault.setattr(IsolatedAuthority, "handle", regress_reply)
+            rejected = scenario.invoke_recovery("resume", "--id", draft["draft_id"])
+>       assert rejected.returncode != 0 and "Unresolved operation" in rejected.stderr
+E       assert (5 != 0 and 'Unresolved operation' in '{\n  "error": "conflict",\n  "message": "Member beta changed: base_head",\n  "suggestion": null,\n  "retryable": false,\n  "exit_code": 5\n}\n')
+E        +  where 5 = CompletedProcess(args=['<worktree>/.agent-runner/issue802-export-...\n  "message": "Member beta changed: base_head",\n  "suggestion": null,\n  "retryable": false,\n  "exit_code": 5\n}\n').returncode
+E        +  and   '{\n  "error": "conflict",\n  "message": "Member beta changed: base_head",\n  "suggestion": null,\n  "retryable": false,\n  "exit_code": 5\n}\n' = CompletedProcess(args=['<worktree>/.agent-runner/issue802-export-...\n  "message": "Member beta changed: base_head",\n  "suggestion": null,\n  "retryable": false,\n  "exit_code": 5\n}\n').stderr
+
+tests/test_coordinated_merge_real_entry.py:341: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_merge_real_entry.py::test_real_cli_rejects_regressed_reconciliation_before_new_write
+1 failed, 12 deselected in 18.62s

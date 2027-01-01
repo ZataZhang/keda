@@ -1,0 +1,187 @@
+FF                                                                       [100%]失败现场已保存: <worktree>/logs/test-failures/failures-20261231-065528-81534.log
+
+=================================== FAILURES ===================================
+_____ test_expired_owner_is_fenced_before_another_process_resumes[acquire] _____
+
+scenario = <tests.support.coordinated_merge_scenario.CoordinatedScenario object at 0x109406cf0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10920cb90>
+interruption = 'acquire'
+
+    @pytest.mark.parametrize("interruption", ["acquire", "first-reconcile"])
+    def test_expired_owner_is_fenced_before_another_process_resumes(
+        scenario, monkeypatch, interruption: str
+    ) -> None:
+        before = scenario.refs()
+        draft = _success(scenario.invoke("plan", "--file", str(scenario.plan), "--save"))
+        approved = _success(
+            scenario.invoke("approve", "--id", draft["draft_id"], "--digest", draft["digest"])
+        )
+        scenario.state.update(drop_control_response=interruption, lease_seconds=30)
+        scenario.write_state()
+        interrupted = scenario.invoke("execute", "--id", draft["draft_id"])
+        assert interrupted.returncode != 0
+        with sqlite3.connect(scenario.root / "authority.db") as connection:
+            store = json.loads(connection.execute("SELECT value FROM store WHERE id=1").fetchone()[0])
+        old_owner = store["plans"][draft["draft_id"]]["owner"]
+        assert old_owner is not None
+        stopped_refs = scenario.refs()
+        assert stopped_refs["beta"] == before["beta"] and stopped_refs["gamma"] == before["gamma"]
+        assert (stopped_refs["alpha"] != before["alpha"]) == (interruption == "first-reconcile")
+    
+        scenario.state["drop_control_response"] = ""
+        scenario.write_state()
+        monkeypatch.setenv("FIXTURE_COORD_TOKEN", "fixture-token")
+        authority = HttpCoordinatedMergeAuthority(
+            CoordinatedMergeAuthoritySettings(
+                url=f"http://127.0.0.1:{scenario.server.server_port}",
+                authority_id="fixture-authority",
+                token_env="FIXTURE_COORD_TOKEN",
+            )
+        )
+        acquisition = {
+            "plan_id": draft["draft_id"],
+            "plan_digest": draft["digest"],
+            "approval_id": approved["approval_id"],
+            "policy_version": approved["policy_version"],
+            "owner_id": "new-process",
+            "resume": True,
+        }
+        with pytest.raises(CoordinationAuthorityError):
+            authority.request("acquire", acquisition)
+        assert scenario.refs() == stopped_refs
+    
+        scenario.state["clock_offset_seconds"] = 31
+        scenario.write_state()
+>       new_owner = authority.request("acquire", acquisition)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_coordinated_merge_real_entry.py:344: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <backend.infrastructure.coordinated_merge_authority.HttpCoordinatedMergeAuthority object at 0x1094074d0>
+operation = 'acquire'
+payload = {'approval_id': '8bca30e063a341f2a96e1669533a8aed', 'owner_id': 'new-process', 'plan_digest': 'bcaccd86b456b1fcfc0ebd013475e116cbef7f53bcdb306b2267d053a78ef0b4', 'plan_id': 'ca212c261efd4238952839bf5078a077', ...}
+
+    def request(self, operation: str, payload: dict[str, object]) -> dict[str, object]:
+        """发送一次操作；错误响应和网络异常不包含原始正文。"""
+        if operation not in _OPERATIONS:
+            raise CoordinationAuthorityError("Unknown coordination operation.")
+        try:
+            encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            request = urllib.request.Request(
+                f"{self._url}/v1/coordinate/{operation}",
+                data=encoded,
+                headers={
+                    "Authorization": f"Bearer {self._token}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+            with self._opener.open(request, timeout=20) as response:
+                raw_response = response.read(_MAX_RESPONSE + 1)
+            if len(raw_response) > _MAX_RESPONSE:
+                raise ValueError("Response too large.")
+            result = json.loads(raw_response.decode("utf-8"), object_pairs_hook=_unique_object)
+        except urllib.error.HTTPError as exc:
+>           raise CoordinationAuthorityError(
+                f"Coordination authority did not confirm the request (HTTP {exc.code}); "
+                "check status before retry."
+            ) from None
+E           backend.core.shared.interfaces.coordinated_merge_authority.CoordinationAuthorityError: Coordination authority did not confirm the request (HTTP 409); check status before retry.
+
+src/backend/infrastructure/coordinated_merge_authority.py:89: CoordinationAuthorityError
+_ test_expired_owner_is_fenced_before_another_process_resumes[first-reconcile] _
+
+scenario = <tests.support.coordinated_merge_scenario.CoordinatedScenario object at 0x10947ac10>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1094f5040>
+interruption = 'first-reconcile'
+
+    @pytest.mark.parametrize("interruption", ["acquire", "first-reconcile"])
+    def test_expired_owner_is_fenced_before_another_process_resumes(
+        scenario, monkeypatch, interruption: str
+    ) -> None:
+        before = scenario.refs()
+        draft = _success(scenario.invoke("plan", "--file", str(scenario.plan), "--save"))
+        approved = _success(
+            scenario.invoke("approve", "--id", draft["draft_id"], "--digest", draft["digest"])
+        )
+        scenario.state.update(drop_control_response=interruption, lease_seconds=30)
+        scenario.write_state()
+        interrupted = scenario.invoke("execute", "--id", draft["draft_id"])
+        assert interrupted.returncode != 0
+        with sqlite3.connect(scenario.root / "authority.db") as connection:
+            store = json.loads(connection.execute("SELECT value FROM store WHERE id=1").fetchone()[0])
+        old_owner = store["plans"][draft["draft_id"]]["owner"]
+        assert old_owner is not None
+        stopped_refs = scenario.refs()
+        assert stopped_refs["beta"] == before["beta"] and stopped_refs["gamma"] == before["gamma"]
+        assert (stopped_refs["alpha"] != before["alpha"]) == (interruption == "first-reconcile")
+    
+        scenario.state["drop_control_response"] = ""
+        scenario.write_state()
+        monkeypatch.setenv("FIXTURE_COORD_TOKEN", "fixture-token")
+        authority = HttpCoordinatedMergeAuthority(
+            CoordinatedMergeAuthoritySettings(
+                url=f"http://127.0.0.1:{scenario.server.server_port}",
+                authority_id="fixture-authority",
+                token_env="FIXTURE_COORD_TOKEN",
+            )
+        )
+        acquisition = {
+            "plan_id": draft["draft_id"],
+            "plan_digest": draft["digest"],
+            "approval_id": approved["approval_id"],
+            "policy_version": approved["policy_version"],
+            "owner_id": "new-process",
+            "resume": True,
+        }
+        with pytest.raises(CoordinationAuthorityError):
+            authority.request("acquire", acquisition)
+        assert scenario.refs() == stopped_refs
+    
+        scenario.state["clock_offset_seconds"] = 31
+        scenario.write_state()
+>       new_owner = authority.request("acquire", acquisition)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_coordinated_merge_real_entry.py:344: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <backend.infrastructure.coordinated_merge_authority.HttpCoordinatedMergeAuthority object at 0x10947b110>
+operation = 'acquire'
+payload = {'approval_id': 'f4c2cc6993944615b88f18ff97885682', 'owner_id': 'new-process', 'plan_digest': 'cc1514bb4b15971c3f85a1a5ef43491d467dd0524f0fa68037132023adcedd6b', 'plan_id': 'b0572272c6f14fc7b179f49292754f46', ...}
+
+    def request(self, operation: str, payload: dict[str, object]) -> dict[str, object]:
+        """发送一次操作；错误响应和网络异常不包含原始正文。"""
+        if operation not in _OPERATIONS:
+            raise CoordinationAuthorityError("Unknown coordination operation.")
+        try:
+            encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            request = urllib.request.Request(
+                f"{self._url}/v1/coordinate/{operation}",
+                data=encoded,
+                headers={
+                    "Authorization": f"Bearer {self._token}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+            with self._opener.open(request, timeout=20) as response:
+                raw_response = response.read(_MAX_RESPONSE + 1)
+            if len(raw_response) > _MAX_RESPONSE:
+                raise ValueError("Response too large.")
+            result = json.loads(raw_response.decode("utf-8"), object_pairs_hook=_unique_object)
+        except urllib.error.HTTPError as exc:
+>           raise CoordinationAuthorityError(
+                f"Coordination authority did not confirm the request (HTTP {exc.code}); "
+                "check status before retry."
+            ) from None
+E           backend.core.shared.interfaces.coordinated_merge_authority.CoordinationAuthorityError: Coordination authority did not confirm the request (HTTP 409); check status before retry.
+
+src/backend/infrastructure/coordinated_merge_authority.py:89: CoordinationAuthorityError
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_merge_real_entry.py::test_expired_owner_is_fenced_before_another_process_resumes[acquire]
+FAILED tests/test_coordinated_merge_real_entry.py::test_expired_owner_is_fenced_before_another_process_resumes[first-reconcile]
+2 failed, 5 deselected in 18.08s

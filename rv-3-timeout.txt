@@ -1,0 +1,48 @@
+F失败现场已保存: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/logs/test-failures/failures-20261231-132928-24272.log
+
+=================================== FAILURES ===================================
+_______ test_real_daemon_competitor_and_cancellation_preserve_other_work _______
+
+scenario = <tests.support.coordinated_merge_scenario.CoordinatedScenario object at 0x1089c6ba0>
+
+    def test_real_daemon_competitor_and_cancellation_preserve_other_work(scenario) -> None:
+        before = scenario.refs()
+        draft = _success(scenario.invoke("plan", "--file", str(scenario.plan), "--save"))
+>       _success(scenario.invoke("approve", "--id", draft["draft_id"], "--digest", draft["digest"]))
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_coordinated_merge_real_entry.py:358: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/support/coordinated_merge_scenario.py:324: in invoke
+    return subprocess.run(
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:556: in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1222: in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:2155: in _communicate
+    self._check_timeout(endtime, orig_timeout, stdout, stderr)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <Popen: returncode: -9 args: ['/Users/zata/code/keda/.kc-worktrees/kc/zatazh...>
+endtime = 163880.674554833, orig_timeout = 30
+stdout_seq = [b'{\n  "plan_id": "ce1e5ea32b2f47e08f3ab38945cec0e1",\n  "digest": "2c5299e7896d5f13f51349a6065b11a97781b36c8dc971cc4... "state": "approved",\n  "approval_id": "9b65391233f149918fb6096af1d59e12",\n  "approved_by": "fixture-operator"\n}\n']
+stderr_seq = [], skip_check_and_raise = False
+
+    def _check_timeout(self, endtime, orig_timeout, stdout_seq, stderr_seq,
+                       skip_check_and_raise=False):
+        """Convenience for checking if a timeout has expired."""
+        if endtime is None:
+            return
+        if skip_check_and_raise or _time() > endtime:
+>           raise TimeoutExpired(
+                    self.args, orig_timeout,
+                    output=b''.join(stdout_seq) if stdout_seq else None,
+                    stderr=b''.join(stderr_seq) if stderr_seq else None)
+E           subprocess.TimeoutExpired: Command '['/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/kc', 'pr', 'coordinate', 'approve', '--id', 'ce1e5ea32b2f47e08f3ab38945cec0e1', '--digest', '2c5299e7896d5f13f51349a6065b11a97781b36c8dc971cc40ef4cf45a7197e6', '--json']' timed out after 30 seconds
+
+/Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1269: TimeoutExpired
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_merge_real_entry.py::test_real_daemon_competitor_and_cancellation_preserve_other_work
+1 failed, 12 deselected in 66.81s (0:01:06)

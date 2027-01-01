@@ -1,0 +1,5 @@
+rv-1 negative-control: alpha target fac6e4bc19016179b174d7baeaab88b6fd0f7449 -> 6fdcaf9c30fdc464d5179eae2984ae3182e7e024 rejected by oracle
+rv-1 approved digest: 593dc5dd698ce2fef1724c6f91dc26badc0649e91f7e22ed1a5458c6263788aa; before={'alpha': 'fac6e4bc19016179b174d7baeaab88b6fd0f7449', 'beta': '987215cb39a42110f06230924d4eeaeea0c79606', 'gamma': '987215cb39a42110f06230924d4eeaeea0c79606'}; after={'alpha': '6fdcaf9c30fdc464d5179eae2984ae3182e7e024', 'beta': '2bcaf748f675f836c4e6da885d087631735b4225', 'gamma': '5b472348b6dbe41966f87ab2eea73aaa29fd43b6'}
+rv-1: injected target movement made the ref assertion fail; restore, revoked role and changed head stopped all merges; repaired plan merged in order
+.
+1 passed, 12 deselected in 32.87s

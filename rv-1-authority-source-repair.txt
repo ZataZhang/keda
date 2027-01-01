@@ -1,0 +1,8 @@
+initial: source and single-member compatibility verified; permission and writer unknown
+approval: refused (exit 5); bare refs unchanged
+revoked server-side Issue label: local verification unmet; bare refs unchanged
+stale CI head: review and protection unmet; bare refs unchanged
+bare refs (fresh Git processes): {"alpha": "c73318d650d460d7439e7aa6b5c5d544afa4231a", "beta": "c73318d650d460d7439e7aa6b5c5d544afa4231a", "gamma": "c73318d650d460d7439e7aa6b5c5d544afa4231a"}
+GitHub merge requests: 0
+......
+6 passed in 6.04s

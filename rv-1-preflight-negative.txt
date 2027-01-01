@@ -1,0 +1,19 @@
+F失败现场已保存: <worktree>/logs/test-failures/failures-20261231-075222-72137.log
+
+=================================== FAILURES ===================================
+_______ test_real_cli_preview_reports_authority_checks_without_approval ________
+
+scenario = <tests.support.coordinated_merge_scenario.CoordinatedScenario object at 0x1091daa50>
+
+    def test_real_cli_preview_reports_authority_checks_without_approval(scenario) -> None:
+        """只读计划区分端点资格、成员拒绝与兼容性，且不能当作批准。"""
+        before = scenario.refs()
+        ready = _success(scenario.invoke("plan", "--file", str(scenario.plan), "--save"))
+>       assert ready["authority_preflight"]["state"] == "verified"
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'authority_preflight'
+
+tests/test_coordinated_merge_real_entry.py:60: KeyError
+=========================== short test summary info ============================
+FAILED tests/test_coordinated_merge_real_entry.py::test_real_cli_preview_reports_authority_checks_without_approval
+1 failed, 9 deselected in 3.66s

@@ -1,0 +1,7 @@
+rv-1 preflight: verified, member rejection and incompatible plan; zero remote writes
+.rv-1 local stack: verified ancestry, drift rejected old approval, missing target unknown
+.rv-1 negative-control: alpha target 24fdbbc9962c4cec339edd9dfe6d3d571085fd73 -> 85c054baccbdbb88c46e2da7db9a126bf0629a81 rejected by oracle
+rv-1 approved digest: 4d5dcff8c7e27b55fc129f80229ebf52f8d920c1cf004e49866d7da4bb0dd9f8; before={'alpha': '24fdbbc9962c4cec339edd9dfe6d3d571085fd73', 'beta': '24fdbbc9962c4cec339edd9dfe6d3d571085fd73', 'gamma': '24fdbbc9962c4cec339edd9dfe6d3d571085fd73'}; after={'alpha': '85c054baccbdbb88c46e2da7db9a126bf0629a81', 'beta': '811acc53ac551bfae476acc508c0b11d5b9aed04', 'gamma': 'c5dd17c148525993e6ce9f04715f758c027307ba'}
+rv-1: injected target movement made the ref assertion fail; restore, revoked role and changed head stopped all merges; repaired plan merged in order
+.
+3 passed, 10 deselected in 105.01s (0:01:45)

@@ -1,0 +1,108 @@
+FAILED   item 1 (95.8s): 只读预览与首次写入前阻塞
+  Realistic Validation item 1 failed when keda re-ran its command.
+  
+  Command: `bash -lc 'uv run pytest --no-testmon -q -s tests/test_coordinated_merge_real_entry.py -k real_cli_revoked_permission_and_changed_head_prevent_first_merge'`
+  Exit code: 1
+  stdout:
+  ```text
+  rv-1 negative-control: alpha target 2b44d7074c7f65f7c60ce5285a7e8df4c9156f41 -> b28f13d5d8df6129975f6a14ad7b2acad1e1526a rejected by oracle
+  F失败现场已保存: /Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/logs/test-failures/failures-20261231-140838-93446.log
+  
+  =================================== FAILURES ===================================
+  ____ test_real_cli_revoked_permission_and_changed_head_prevent_first_merge _____
+  
+  scenario = <tests.support.coordinated_merge_scenario.CoordinatedScenario object at 0x10a81eba0>
+  
+      def test_real_cli_revoked_permission_and_changed_head_prevent_first_merge(scenario) -> None:
+          before = scenario.refs()
+          alpha = scenario.root / "alpha.git"
+          alpha_head = scenario.git(alpha, "rev-parse", "refs/heads/topic")
+          scenario.git(alpha, "update-ref", "refs/heads/main", alpha_head, before["alpha"])
+          with pytest.raises(AssertionError):
+              assert scenario.refs() == before
+          print(
+              f"rv-1 negative-control: alpha target {before['alpha']} -> {alpha_head} rejected by oracle"
+          )
+          scenario.git(alpha, "update-ref", "refs/heads/main", before["alpha"], alpha_head)
+          assert scenario.refs() == before
+          scenario.state["beta"]["push"] = False
+          scenario.write_state()
+          denied = _success(scenario.invoke("plan", "--file", str(scenario.plan), "--save"))
+          assert "GitHub repository write role is absent or unknown" in denied["members"][1]["blockers"]
+          rejected = scenario.invoke("approve", "--id", denied["draft_id"], "--digest", denied["digest"])
+          assert rejected.returncode != 0 and not scenario.calls("approve")
+          assert "beta" in rejected.stderr and "write role" in rejected.stderr
+          assert scenario.refs() == before
+      
+          scenario.state["beta"]["push"] = True
+          scenario.write_state()
+          draft = _success(scenario.invoke("plan", "--file", str(scenario.plan), "--save"))
+          _success(scenario.invoke("approve", "--id", draft["draft_id"], "--digest", draft["digest"]))
+          bare = scenario.root / "gamma.git"
+          old_head = scenario.git(bare, "rev-parse", "refs/heads/topic")
+          new_head = scenario._commit(bare, "changed head\n", old_head)
+          scenario.git(bare, "update-ref", "refs/heads/topic", new_head, old_head)
+          scenario.state["beta"]["push"] = False
+          scenario.write_state()
+          rejected = scenario.invoke("execute", "--id", draft["draft_id"])
+          assert rejected.returncode != 0
+          assert "beta" in rejected.stderr and "write role" in rejected.stderr
+          assert (
+              scenario.refs() == before and not scenario.calls("merge") and not scenario.calls("acquire")
+          )
+      
+          scenario.state["beta"]["push"] = True
+          scenario.write_state()
+          drifted = scenario.invoke("execute", "--id", draft["draft_id"])
+          assert drifted.returncode != 0
+          assert "gamma" in drifted.stderr and "head" in drifted.stderr
+          assert (
+              scenario.refs() == before and not scenario.calls("merge") and not scenario.calls("acquire")
+          )
+      
+          scenario.git(bare, "update-ref", "refs/heads/topic", old_head, new_head)
+  >       completed = _success(scenario.invoke("execute", "--id", draft["draft_id"]))
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  
+  tests/test_coordinated_merge_real_entry.py:221: 
+  _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+  tests/support/coordinated_merge_scenario.py:324: in invoke
+      return subprocess.run(
+  /Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:556: in run
+      stdout, stderr = process.communicate(input, timeout=timeout)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  /Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1222: in communicate
+      stdout, stderr = self._communicate(input, endtime, timeout)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  /Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:2155: in _communicate
+      self._check_timeout(endtime, orig_timeout, stdout, stderr)
+  _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+  
+  self = <Popen: returncode: -9 args: ['/Users/zata/code/keda/.kc-worktrees/kc/zatazh...>
+  endtime = 166230.808777083, orig_timeout = 30, stdout_seq = [], stderr_seq = []
+  skip_check_and_raise = False
+  
+      def _check_timeout(self, endtime, orig_timeout, stdout_seq, stderr_seq,
+                         skip_check_and_raise=False):
+          """Convenience for checking if a timeout has expired."""
+          if endtime is None:
+              return
+          if skip_check_and_raise or _time() > endtime:
+  >           raise TimeoutExpired(
+                      self.args, orig_timeout,
+                      output=b''.join(stdout_seq) if stdout_seq else None,
+                      stderr=b''.join(stderr_seq) if stderr_seq else None)
+  E           subprocess.TimeoutExpired: Command '['/Users/zata/code/keda/.kc-worktrees/kc/zatazhang/keda/issue-802/.venv/bin/kc', 'pr', 'coordinate', 'execute', '--id', '67614a49fab74313885a5d22a6b14422', '--json']' timed out after 30 seconds
+  
+  /Users/zata/.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/subprocess.py:1269: TimeoutExpired
+  =========================== short test summary info ============================
+  FAILED tests/test_coordinated_merge_real_entry.py::test_real_cli_revoked_permission_and_changed_head_prevent_first_merge
+  1 failed, 12 deselected in 92.60s (0:01:32)
+  
+  ```
+  stderr:
+  ```text
+  
+  ```
+  
+  keda re-executes RV commands to confirm they actually pass — the agent's evidence file alone is not trusted. Fix the behavior so the command passes (or correct the command).
