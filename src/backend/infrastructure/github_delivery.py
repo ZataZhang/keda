@@ -44,6 +44,17 @@ query Delivery($id:ID!, $number:Int!, $tag:String!, $ref:String!, $published:Boo
 }
 """
 
+_TAG_OBJECT_QUERY = "query($id:ID!, $oid:GitObjectID!) { node(id:$id) { ... on Repository { id object(oid:$oid) { oid ... on Tag { target { __typename oid } } } } } }"
+_BRANCH_TIP_QUERY = "query($id:ID!, $ref:String!) { node(id:$id) { ... on Repository { id ref(qualifiedName:$ref) { target { __typename oid } } } } }"
+
+
+def _delivery_pin_path(node_id: str, tag: str) -> Path:
+    identity = json.dumps([node_id, tag]).encode("utf-8")
+    return (
+        resolve_registry_config_toml_path().with_name("delivery-pins")
+        / hashlib.sha256(identity).hexdigest()
+    )
+
 
 class GitHubDeliveryReader:
     """只在本机注册的消费方与来源之间开放单向读取。"""
@@ -75,8 +86,7 @@ class GitHubDeliveryReader:
         directory.mkdir(mode=0o700, exist_ok=True)
         if directory.is_symlink():
             return False
-        identity = json.dumps([node_id, tag]).encode("utf-8")
-        record = directory / hashlib.sha256(identity).hexdigest()
+        record = _delivery_pin_path(node_id, tag)
         try:
             with record.open("x", encoding="utf-8") as stream:
                 stream.write(commit_sha)
@@ -87,6 +97,17 @@ class GitHubDeliveryReader:
                 and record.read_text(encoding="utf-8") == commit_sha
             )
         return True
+
+    def read_delivery_tag_pin(self, node_id: str, tag: str) -> str | None:
+        """只读已有标签固定记录；缺失或重定向时不创建记录。"""
+        record = _delivery_pin_path(node_id, tag)
+        if record.parent.is_symlink() or record.is_symlink() or not record.is_file():
+            return None
+        try:
+            commit_sha = record.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        return commit_sha if re.fullmatch(r"[0-9a-f]{40}", commit_sha) else None
 
     def delivery_snapshot(
         self, node_id: str, number: int, tag: str = "", *, tag_only: bool = False
@@ -113,7 +134,7 @@ class GitHubDeliveryReader:
             seen.add(oid)
             if "target" not in target:
                 parent = self._delivery_query(
-                    "query($id:ID!, $oid:GitObjectID!) { node(id:$id) { ... on Repository { id object(oid:$oid) { oid ... on Tag { target { __typename oid } } } } } }",
+                    _TAG_OBJECT_QUERY,
                     {"id": node_id, "oid": oid},
                 )
                 if parent["id"] != node_id or parent["object"]["oid"] != oid:
@@ -121,6 +142,27 @@ class GitHubDeliveryReader:
                 target["target"] = parent["object"]["target"]
             target = target.get("target")
         return node
+
+    def delivery_branch_tip(self, node_id: str, branch: str) -> str | None:
+        """按已授权的仓库节点和目标分支只读取当前提交。
+
+        Args:
+            node_id: 已授权仓库的 GitHub 节点 ID。
+            branch: 已授权来源的目标分支。
+
+        Returns:
+            分支当前提交；身份、类型或提交号无法核实时返回 None。
+        """
+        node = self._delivery_query(
+            _BRANCH_TIP_QUERY, {"id": node_id, "ref": f"refs/heads/{branch}"}
+        )
+        if not isinstance(node, dict) or node.get("id") != node_id:
+            return None
+        target = (node.get("ref") or {}).get("target") or {}
+        oid = target.get("oid")
+        if target.get("__typename") != "Commit" or not isinstance(oid, str):
+            return None
+        return oid if re.fullmatch(r"[0-9a-f]{40}", oid) and oid != "0" * 40 else None
 
     def _delivery_query(self, query: str, variables: dict) -> dict:
         payload = json.dumps({"query": query, "variables": variables})

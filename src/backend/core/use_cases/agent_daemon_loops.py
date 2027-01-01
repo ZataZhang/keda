@@ -15,6 +15,7 @@ from backend.core.shared.interfaces.agent_runner import (
     IProcessRunner,
 )
 from backend.core.shared.interfaces.github_api_budget import IGitHubApiBudget
+from backend.core.shared.interfaces.coordinated_merge_authority import ICoordinatedMergeAuthority
 from backend.core.shared.interfaces.loop_scheduler import ILoopClock, ILoopStateStore
 from backend.core.shared.interfaces.runner_console import IBacklogStore, IRunHistoryStore
 from backend.core.shared.interfaces.runner_live_view import IRunnerLiveView
@@ -38,6 +39,8 @@ class DaemonMergeQueueStage:
     """
 
     interval_seconds: int
+    coordination_authority: ICoordinatedMergeAuthority | None = None
+    coordination_required: bool = False
 
 
 @dataclass(frozen=True)

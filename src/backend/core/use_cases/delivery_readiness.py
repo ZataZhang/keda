@@ -19,6 +19,7 @@ class DeliveryRead:
     target: int | None = None
     reuse: dict | None = None
     expires_at: float = float("inf")
+    failure_kind: str = ""
 
     @property
     def fresh(self) -> bool:
@@ -62,7 +63,12 @@ def _replica_status(
         return False, "未知"
     versions = set()
     for replica in records:
-        if not isinstance(replica, dict) or (
+        if not isinstance(replica, dict) or not all(
+            isinstance(replica.get(field), str) and replica[field]
+            for field in ("repository_id", "environment", "service", "version", "commit")
+        ):
+            return False, "未知"
+        if (
             replica.get("repository_id") != source["node_id"]
             or replica.get("environment") != requirements.environment
             or replica.get("service") != policy["service"]
@@ -74,6 +80,8 @@ def _replica_status(
             or not re.fullmatch(r"v?[0-9]{1,8}(?:\.[0-9]{1,8}){0,3}", version)
         ):
             return False, "未知或不符"
+        if not re.fullmatch("[a-f0-9]{40}", replica["commit"]):
+            return False, "未知"
         versions.add(version)
         if not matches_build(
             source, requirements.version, delivery.merge_sha, replica.get("commit")
@@ -103,17 +111,27 @@ def verify_probes(
         observation = client.read_delivery_probe(ProbeRequest(policy, scope, read.reuse))
         read.expires_at = min(read.expires_at, observation.next_at)
         actual = observation.reason
+        if actual:
+            read.failure_kind = "unknown"
         if not actual:
             if not read.fresh:
                 actual = "已过期"
+                read.failure_kind = "unknown"
             elif kind == "environment":
                 matched, actual = _replica_status(observation.value, source, delivery, policy)
                 if matched:
                     continue
-            elif type(observation.value) in (int, str) and str(observation.value) == expected:
-                continue
-            else:
+                if actual in {"未知", "未知或不符"}:
+                    read.failure_kind = "unknown"
+            elif type(observation.value) in (int, str):
+                if str(observation.value) == expected:
+                    continue
                 actual = "检查字段不符"
+            else:
+                actual = "检查字段不可核实"
+                read.failure_kind = "unknown"
+        if not read.failure_kind:
+            read.failure_kind = "unmet"
         checked = (
             datetime.fromtimestamp(observation.checked_at, UTC)
             .astimezone()
@@ -129,5 +147,6 @@ def verify_probes(
             waiting_reason=f"期望 {expected} · 实际 {actual} · 查询 {checked} · 下次检查 {retry}",
         )
     if not read.fresh:
+        read.failure_kind = "unknown"
         return replace(delivery, waiting_reason="前序检查已过期，请重新检查")
     return replace(delivery, verified_readiness=requirements)

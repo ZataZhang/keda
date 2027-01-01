@@ -465,6 +465,8 @@ def _run_daemon_merge_queue_stage(
             process_runner=request.process_runner,
             supervisor_agent=request.agent,
             repo_id=context.repo_id,
+            coordination_authority=merge_stage.coordination_authority,
+            coordination_required=merge_stage.coordination_required,
         )
         if merge_exit_code != 0:
             _logger.error(

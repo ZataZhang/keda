@@ -23,7 +23,7 @@ _NOT_SENT_NETWORK_PATTERN = re.compile(
 _UNKNOWN_NETWORK_PATTERN = re.compile(
     r"(?:i/o timeout|unexpected\s+eof|\beof\b|connection reset|broken pipe|operation timed out|"
     r"read tcp[^\n]*timed out|context deadline exceeded|outcome remains unknown|"
-    r"read-only reconciliation failed)",
+    r"read-only reconciliation failed|GitHub API temporary read failure)",
     re.IGNORECASE,
 )
 _AUTH_PATTERN = re.compile(

@@ -445,12 +445,14 @@ def verified_delivery_graph(
                     return False
                 key = (source["node_id"], number)
             if key in active:
+                context.failure_kind = "unmet"
                 return False
             cache_key = (key, reference.readiness)
             if cache_key in verified:
                 cached = verified[cache_key]
                 return context.validate_only or cached.satisfies(reference)
             if len(active) + len(verified) >= _MAX_DELIVERY_READS:
+                context.failure_kind = "unknown"
                 return False
             delivery = (
                 _snapshot(reference, github_client, sources, context)
@@ -460,8 +462,11 @@ def verified_delivery_graph(
             if not isinstance(delivery, UpstreamDelivery) or not isinstance(
                 delivery.dependencies, tuple
             ):
+                context.failure_kind = "unknown"
                 return False
             if not context.validate_only and not delivery.satisfies(reference):
+                if not context.failure_kind:
+                    context.failure_kind = "unmet"
                 return False
             active.add(key)
             if not all(visit(parent) for parent in delivery.dependencies):
@@ -470,8 +475,12 @@ def verified_delivery_graph(
             verified[cache_key] = delivery
             return True
 
-        return all(visit(ref) for ref in merge_dependency_references(references)) and context.fresh
+        valid = all(visit(ref) for ref in merge_dependency_references(references))
+        if not context.fresh:
+            context.failure_kind = "unknown"
+        return valid and context.fresh
     except Exception:  # noqa: BLE001 - 远端不可达、授权撤销或无效快照时不输出受限数据。
+        context.failure_kind = "unknown"
         return False
 
 

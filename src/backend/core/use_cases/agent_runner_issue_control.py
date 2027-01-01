@@ -109,7 +109,9 @@ def resolve_issue_run_control() -> object | None:
 
         store = create_console_store()
     except Exception as exc:  # noqa: BLE001 - 接管是观测面增强，存储失败不阻断验证。
-        _logger.warning("Issue run control store unavailable (%s); takeover disabled.", exc)
+        _logger.warning(
+            "Issue run control store unavailable (%s); takeover disabled.", type(exc).__name__
+        )
         return None
     required_methods = (
         "register_issue_run",
@@ -389,11 +391,7 @@ def autopilot_hold_blocks(*, repo_id: str | None, issue_number: int) -> bool:
         return _autopilot_hold_blocks_without_repo_id(issue_number=issue_number)
     store = resolve_issue_run_control()
     if store is None:
-        _logger.warning(
-            "Issue #%d: cannot read autopilot hold for repository %s; treating as held.",
-            issue_number,
-            repo_id,
-        )
+        _logger.warning("Cannot read autopilot hold; treating as held.")
         return True
     try:
         return bool(
@@ -402,11 +400,7 @@ def autopilot_hold_blocks(*, repo_id: str | None, issue_number: int) -> bool:
             )
         )
     except Exception as exc:  # noqa: BLE001 - 读不到闸门状态时不放行。
-        _logger.warning(
-            "Issue #%d: autopilot hold check failed (%s); treating as held.",
-            issue_number,
-            exc,
-        )
+        _logger.warning("Autopilot hold check failed (%s); treating as held.", type(exc).__name__)
         return True
 
 

@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import logging
 import random
-import re
 import subprocess
 import time
 import tomllib
@@ -64,7 +63,9 @@ from backend.core.shared.models.runner_recovery_operations import (
 from backend.infrastructure.file_lock import file_lock
 from backend.infrastructure.github_helpers import (
     _GITHUB_API_RATE_LIMIT_PATTERN,
+    _GITHUB_AUTH_REJECTION_PATTERN,
     _RETRYABLE_GH_ERROR_PATTERNS,
+    _gh_operation_label,
     _github_command_write_hint,
     sanitize_github_body,
 )
@@ -145,32 +146,6 @@ _FALLBACK_RATE_LIMIT_PAUSE = timedelta(minutes=10)
 _AUTH_LOGIN_CACHE_TTL_SECONDS = 600.0
 _GITHUB_AUTH_LOGIN_CACHE: dict[str, tuple[float, str]] = {}
 
-# ``gh api`` 里消耗下一个参数作为取值的选项；识别端点路径时要跳过它们。
-_GH_API_VALUE_OPTIONS = frozenset(
-    {
-        "-X",
-        "--method",
-        "-f",
-        "-F",
-        "--field",
-        "--raw-field",
-        "-H",
-        "--header",
-        "-q",
-        "--jq",
-        "--input",
-        "-t",
-        "--template",
-        "--cache",
-        "--hostname",
-    }
-)
-_REPO_PREFIX_PATTERN = re.compile(r"^repos/[^/]+/[^/]+/")
-_GITHUB_AUTH_REJECTION_PATTERN = re.compile(
-    r"(?:http\s+(401|403)\b|non-200 OK status code:\s*(401|403)\b)",
-    re.IGNORECASE,
-)
-
 
 def _retry_delay_for_attempt(attempt_number: int, retry_deadline: float) -> float:
     """计算不超过总 deadline 的指数退避时间。"""
@@ -178,35 +153,6 @@ def _retry_delay_for_attempt(attempt_number: int, retry_deadline: float) -> floa
     base_delay_seconds = min(_GH_RETRY_DELAY_SECONDS * (2 ** (attempt_number - 1)), 12.0)
     jittered_delay_seconds = base_delay_seconds * random.uniform(0.75, 1.25)
     return min(jittered_delay_seconds, remaining_seconds)
-
-
-def _gh_operation_label(command: Sequence[str]) -> str:
-    """把 ``gh`` 命令压成不含编号与仓库名的操作标签，用于用量账本聚合。
-
-    ``gh issue create ...`` → ``issue create``；
-    ``gh api -X GET repos/o/r/issues/12/comments`` → ``api GET issues/N/comments``。
-    """
-    if len(command) < 2 or command[0] != "gh":
-        return "other"
-    if command[1] != "api":
-        return (
-            " ".join(command[1:3])
-            if len(command) > 2 and not command[2].startswith("-")
-            else command[1]
-        )
-    method = "GET"
-    endpoint = ""
-    arguments = iter(command[2:])
-    for argument in arguments:
-        if argument in {"-X", "--method"}:
-            method = next(arguments, "GET").upper()
-        elif argument in _GH_API_VALUE_OPTIONS:
-            next(arguments, None)
-        elif not argument.startswith("-") and not endpoint:
-            endpoint = argument
-    endpoint = _REPO_PREFIX_PATTERN.sub("", endpoint.split("?", 1)[0])
-    endpoint = re.sub(r"\d+", "N", endpoint)
-    return f"api {method} {endpoint}".strip()
 
 
 def _owner_repo_from_remote_url(remote_url: str) -> str | None:
@@ -567,6 +513,17 @@ class GitHubCliClient(GitHubDeliveryReader):
             "Unable to determine repository owner/name: set "
             "[agent_runner.repository].github_repo in .kedacode.toml or add a GitHub remote."
         )
+
+    def get_declared_github_repository(self) -> str | None:
+        """只返回本地配置中明确声明的 GitHub 仓库。"""
+        return self._get_owner_repo_from_repository_config()
+
+    def bind_coordinated_repository(self, repository_slug: str) -> None:
+        """将只读协调客户端的后续请求限定在已核对的仓库。"""
+        declared_slug = self._get_owner_repo_from_repository_config()
+        if declared_slug and declared_slug.casefold() != repository_slug.casefold():
+            raise ValueError("Registered and local GitHub repository identities differ.")
+        self._owner_repo_cache = repository_slug
 
     def _get_owner_repo_from_repository_config(self) -> str | None:
         """读取仓库级 KedaCode 配置中的 GitHub 仓库名。"""
@@ -1021,6 +978,26 @@ class GitHubCliClient(GitHubDeliveryReader):
     def get_pull_request_monitor_state(self, pr_number: int) -> dict:
         """用一次 REST 请求读取看板需要的 PR 字段。"""
         return get_pull_request_monitor_state(self, pr_number)
+
+    def get_coordinated_merge_metadata(self, pr_number: int) -> dict:
+        """只读获取协调预览所需的远端身份与资格信息。"""
+        from backend.infrastructure.github_coordinated_merge import get_coordinated_merge_metadata
+
+        return get_coordinated_merge_metadata(self, pr_number)
+
+    def get_unique_coordinated_merged_pr(self, branch: str) -> str | None:
+        """严格确认协调计划上游分支只有一条已合入 PR。"""
+        from backend.infrastructure.github_coordinated_merge import get_unique_coordinated_merged_pr
+
+        return get_unique_coordinated_merged_pr(self, branch)
+
+    def get_coordinated_merge_changed_paths(self, pr_number: int, expected_count: int) -> list[str]:
+        """只读获取可核对完整性的协调计划 PR 路径。"""
+        from backend.infrastructure.github_coordinated_merge import (
+            get_coordinated_merge_changed_paths,
+        )
+
+        return get_coordinated_merge_changed_paths(self, pr_number, expected_count)
 
     def get_pull_request_context_by_number(
         self, pr_number: int, *, require_success: bool = False

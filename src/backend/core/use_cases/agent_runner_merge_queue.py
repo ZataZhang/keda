@@ -30,7 +30,6 @@ from backend.core.use_cases.agent_runner_lifecycle import (
     record_lifecycle_event,
     record_lifecycle_terminal,
 )
-from backend.core.use_cases.issue_workspace import issue_branch_candidates
 
 import logging
 import os
@@ -42,6 +41,10 @@ from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.interfaces.runner_console import IRunHistoryStore
+from backend.core.shared.interfaces.coordinated_merge_authority import (
+    CoordinationAuthorityError,
+    ICoordinatedMergeAuthority,
+)
 from backend.core.shared.models.agent_runner import (
     AppConfig,
     IssueSummary,
@@ -63,6 +66,7 @@ from backend.core.use_cases.agent_runner_issue_control import (
 from backend.core.use_cases.agent_runner_merge_queue_readiness import (
     PullRequestReadinessRequest,
     ensure_pull_request_ready,
+    is_local_stack_upstream_merged,
     merge_authorization_skip_action,
 )
 from backend.core.use_cases.agent_runner_events import (
@@ -74,6 +78,13 @@ from backend.core.use_cases.agent_runner_git import (
     run_verification,
 )
 from backend.core.use_cases.agent_runner_publish import is_forbidden_path
+from backend.core.use_cases.coordinated_merge_queue_guard import (
+    OrdinaryQueueMember,
+    acquire_ordinary_queue_lease,
+    is_ordinary_queue_context_current,
+    release_ordinary_queue_lease,
+    resolve_ordinary_queue_member,
+)
 from backend.core.use_cases.agent_runner_pr_body_contract import has_contract_annotation
 from backend.core.use_cases.agent_runner_validation import (
     find_unrecognized_validation_block_marker,
@@ -314,6 +325,8 @@ def process_merge_queue(
     process_runner: IProcessRunner,
     supervisor_agent: str,
     repo_id: str | None = None,
+    coordination_authority: ICoordinatedMergeAuthority | None = None,
+    coordination_required: bool = False,
 ) -> tuple[int, list[MergeQueueOutcome]]:
     """Run the autopilot merge queue for one review pass.
 
@@ -329,6 +342,8 @@ def process_merge_queue(
         supervisor_agent: 显式指定的 supervisor agent，auto 表示按 Issue 解析。
         repo_id: Stable registry repo id (Issue #278) used to consult the
             manual-takeover ``autopilot_hold`` gate before merging.
+        coordination_authority: 已配置时，普通写入需与协调计划争取同一成员。
+        coordination_required: 即使协调端不可用也保持失败关闭。
 
     Returns:
         ``(exit_code, outcomes)`` where exit_code is 0 on full success and
@@ -357,6 +372,25 @@ def process_merge_queue(
     exit_code = 0
     outcomes: list[MergeQueueOutcome] = []
     for issue in candidates:
+        lease = None
+        member = None
+        release_safe = False
+        if coordination_required or coordination_authority is not None:
+            try:
+                if coordination_authority is None:
+                    raise CoordinationAuthorityError("Coordination authority is unavailable.")
+                member = resolve_ordinary_queue_member(config, issue, repo_id, github_client)
+                if member is None:
+                    outcomes.append(
+                        MergeQueueOutcome(issue_number=issue.number, action="skipped_no_pr")
+                    )
+                    continue
+                lease = acquire_ordinary_queue_lease(coordination_authority, member)
+            except Exception:  # noqa: BLE001 - 不明控制权必须在任何写入前停止。
+                outcomes.append(
+                    MergeQueueOutcome(issue_number=issue.number, action="skipped_coordination_hold")
+                )
+                continue
         try:
             outcome = _process_one(
                 repo_path=repo_path,
@@ -366,18 +400,43 @@ def process_merge_queue(
                 process_runner=process_runner,
                 supervisor_agent=supervisor_agent,
                 repo_id=repo_id,
+                **({"coordination_member": member} if member is not None else {}),
             )
+            # 远端写入可能仍在进行，不能仅凭失败回包释放成员。
+            release_safe = outcome.action not in {
+                "merge_failed",
+                "rebase_failed",
+                "skipped_converge_failed",
+                "waiting_for_pr_ready",
+            }
         except Exception as exc:  # noqa: BLE001 - report and continue.
             _logger.error("Merge queue crashed for Issue #%d: %s", issue.number, exc)
-            github_client.comment_issue(
-                issue.number,
-                f"## Agent Runner Merge Queue Failed\n\n```text\n{exc}\n```\n",
-            )
+            if lease is None:
+                github_client.comment_issue(
+                    issue.number,
+                    f"## Agent Runner Merge Queue Failed\n\n```text\n{exc}\n```\n",
+                )
             exit_code = 1
             outcomes.append(
                 MergeQueueOutcome(issue_number=issue.number, action="merge_queue_crash")
             )
             continue
+        finally:
+            if lease is not None and coordination_authority is not None and release_safe:
+                try:
+                    release_ordinary_queue_lease(coordination_authority, lease)
+                except CoordinationAuthorityError:
+                    _logger.error(
+                        "Coordination reservation release was not confirmed for Issue #%d.",
+                        issue.number,
+                    )
+                    exit_code = 1
+            elif lease is not None:
+                _logger.warning(
+                    "Coordination reservation retained for Issue #%d; reconcile remote writes.",
+                    issue.number,
+                )
+                exit_code = 1
         outcomes.append(outcome)
     return exit_code, outcomes
 
@@ -396,6 +455,7 @@ def _process_one(
     process_runner: IProcessRunner,
     supervisor_agent: str,
     repo_id: str | None = None,
+    coordination_member: OrdinaryQueueMember | None = None,
 ) -> MergeQueueOutcome:
     """Run the 8-step gate chain for a single Issue."""
 
@@ -437,10 +497,8 @@ def _process_one(
     if declaration is not None and declaration.sequence == "stack" and declaration.issue_numbers:
         upstream_branch = f"issue-{declaration.issue_numbers[0]}"
         try:
-            upstream_issue = github_client.get_issue(declaration.issue_numbers[0])
-            upstream_merged = any(
-                github_client.find_merged_pr_by_head(branch)
-                for branch in issue_branch_candidates(upstream_issue)
+            upstream_merged = is_local_stack_upstream_merged(
+                github_client, declaration.issue_numbers[0]
             )
         except Exception as exc:  # noqa: BLE001 - treat unknown as not merged (skip).
             _logger.warning("Merge queue could not check upstream '%s': %s", upstream_branch, exc)
@@ -464,6 +522,10 @@ def _process_one(
     pr_number = parse_pull_request_number(pr_context.pr_url)
     if pr_number is None:
         return MergeQueueOutcome(issue_number=issue.number, action="skipped_no_pr")
+    if coordination_member is not None and not is_ordinary_queue_context_current(
+        github_client, coordination_member, pr_context
+    ):
+        return MergeQueueOutcome(issue_number=issue.number, action="skipped_coordination_hold")
 
     # Stack convergence: once the upstream branch has merged, retarget the
     # downstream PR's base onto the mainline so the rebase/merge steps below act
@@ -608,6 +670,10 @@ def _process_one(
     # just removed (e.g. an upstream stack's commits after convergence), which
     # would falsely flag upstream paths as this PR's forbidden changes.
     refreshed_context = github_client.get_pull_request_context(pr_branch)
+    if coordination_member is not None and not is_ordinary_queue_context_current(
+        github_client, coordination_member, refreshed_context
+    ):
+        return MergeQueueOutcome(issue_number=issue.number, action="skipped_coordination_hold")
     if refreshed_context is not None:
         pr_context = refreshed_context
 
@@ -641,6 +707,12 @@ def _process_one(
         )
         if sign_off_updated:
             refreshed_after_sign_off = github_client.get_pull_request_context(pr_branch)
+            if coordination_member is not None and not is_ordinary_queue_context_current(
+                github_client, coordination_member, refreshed_after_sign_off
+            ):
+                return MergeQueueOutcome(
+                    issue_number=issue.number, action="skipped_coordination_hold"
+                )
             if refreshed_after_sign_off is not None:
                 pr_context = refreshed_after_sign_off
 
@@ -713,6 +785,10 @@ def _process_one(
         )
         if ready_context is None:
             return MergeQueueOutcome(issue_number=issue.number, action="waiting_for_pr_ready")
+        if coordination_member is not None and not is_ordinary_queue_context_current(
+            github_client, coordination_member, ready_context
+        ):
+            return MergeQueueOutcome(issue_number=issue.number, action="skipped_coordination_hold")
         pr_context = ready_context
 
     # 转为 Ready 后再读取 checks，避免沿用 Draft 阶段的旧状态。
@@ -726,6 +802,10 @@ def _process_one(
         return MergeQueueOutcome(issue_number=issue.number, action="waiting_for_checks")
     if latest_context is None or latest_context.is_draft is not False:
         return MergeQueueOutcome(issue_number=issue.number, action="waiting_for_pr_ready")
+    if coordination_member is not None and not is_ordinary_queue_context_current(
+        github_client, coordination_member, latest_context
+    ):
+        return MergeQueueOutcome(issue_number=issue.number, action="skipped_coordination_hold")
 
     # Step 7: checks 等待期间复核 Issue 授权、PRD 锚点和人工接管闸门。
     # PR checks can take a long time. Re-read the Issue immediately before merge so

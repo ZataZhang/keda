@@ -11,6 +11,7 @@ import logging
 from collections import deque
 from collections.abc import Sequence
 
+from backend.core.shared.dependency_graph import detect_dependency_cycles
 from backend.core.shared.interfaces.agent_runner import IGitHubClient
 from backend.core.shared.models.backlog import (
     BacklogDependencyKind,
@@ -36,48 +37,6 @@ def _is_issue_closed(
             raise
         return False
     return issue.state.upper() == "CLOSED"
-
-
-def _detect_cycles(
-    remaining: set[str],
-    upstreams: dict[str, list[str]],
-    downstreams: dict[str, list[str]],
-) -> set[str]:
-    """用迭代式 Kosaraju 区分环成员与仅被环阻塞的下游。"""
-    visited: set[str] = set()
-    finished: list[str] = []
-    for root in remaining:
-        if root in visited:
-            continue
-        visited.add(root)
-        stack = [(root, iter(upstreams[root]))]
-        while stack:
-            path, neighbors = stack[-1]
-            for neighbor in neighbors:
-                if neighbor in remaining and neighbor not in visited:
-                    visited.add(neighbor)
-                    stack.append((neighbor, iter(upstreams[neighbor])))
-                    break
-            else:
-                finished.append(path)
-                stack.pop()
-
-    # 按完成时间逆序遍历反图，每次搜索恰好得到一个强连通分量。
-    cycle_paths: set[str] = set()
-    while finished:
-        root = finished.pop()
-        if root not in visited:
-            continue
-        visited.remove(root)
-        component = [root]
-        for path in component:
-            for child in downstreams[path]:
-                if child in visited:
-                    visited.remove(child)
-                    component.append(child)
-        if len(component) > 1 or root in upstreams[root]:
-            cycle_paths.update(component)
-    return cycle_paths
 
 
 def evaluate_backlog_dependencies(
@@ -122,7 +81,7 @@ def evaluate_backlog_dependencies(
                 queue.append(child)
 
     remaining = [path for path, degree in in_degree.items() if degree]
-    cycle_paths = _detect_cycles(set(remaining), upstreams, downstreams)
+    cycle_paths = detect_dependency_cycles(set(remaining), upstreams, downstreams)
     ordered_paths.extend(remaining)
     block_reasons: dict[str, str | None] = {}
     for path in ordered_paths:

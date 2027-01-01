@@ -63,6 +63,9 @@ from backend.infrastructure.config.gitea_settings import (
     GiteaInstanceSettings,
     validate_unique_gitea_hosts,
 )
+from backend.infrastructure.config.coordinated_merge_settings import (
+    CoordinatedMergeAuthoritySettings,
+)
 
 # 冗余别名（``X as X``）是 PEP 484 的显式再导出手法：这些名字迁到了
 # agent_runner_settings / settings_sources，但仍有消费者按
@@ -397,6 +400,10 @@ class AgentRunnerSettings(BaseSettings):
     )
     # Gitea 凭据路由只由运行机器的全局配置声明；仓库本地设置会拒绝同名字段。
     gitea_instances: list[GiteaInstanceSettings] = Field(default_factory=list)
+    # 只接受机器级配置；仓库内的配置不能指定协调写入端。
+    coordinated_merge_authority: CoordinatedMergeAuthoritySettings = Field(
+        default_factory=CoordinatedMergeAuthoritySettings
+    )
     repositories: dict[str, AgentRunnerRepositorySettings] = Field(default_factory=dict)
     # agent 声明式注册表的配置覆盖层：[agent_runner.agents.<name>] 段。
     # 内置默认在 core.shared.models.agent_spec.BUILTIN_AGENT_SPECS；

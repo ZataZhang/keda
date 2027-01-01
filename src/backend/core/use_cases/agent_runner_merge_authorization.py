@@ -18,6 +18,21 @@ def issue_carries_prd_auto_merge_label(issue: IssueSummary, config: AppConfig) -
     return label is not None and label in issue.labels
 
 
+def auto_merge_authorization_sources(issue: IssueSummary, config: AppConfig) -> list[str]:
+    """列出当前生效的策略和 Issue 标签，供预览及服务端独立比对。"""
+    auto_label = config.labels.auto_merge.strip()
+    prd_label = config.labels.prd_auto_merge.strip()
+    return sorted(
+        source
+        for source, applies in (
+            ("repository-policy", config.safety.auto_merge),
+            (f"issue-label:{auto_label}", bool(auto_label and auto_label in issue.labels)),
+            (f"prd-label:{prd_label}", bool(prd_label and prd_label in issue.labels)),
+        )
+        if applies
+    )
+
+
 def can_auto_merge_issue(issue: IssueSummary, config: AppConfig) -> bool:
     """判断 Issue 是否通过全局开关或任一 Issue 级标签获得自动合并资格。
 
@@ -45,6 +60,7 @@ def can_auto_merge_issue(issue: IssueSummary, config: AppConfig) -> bool:
 
 
 __all__ = [
+    "auto_merge_authorization_sources",
     "can_auto_merge_issue",
     "configured_prd_auto_merge_label",
     "issue_carries_prd_auto_merge_label",

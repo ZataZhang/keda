@@ -548,8 +548,10 @@ class IGitHubClient(ABC):
 
     delivery_sources: Callable[[], list[dict]] | None = None
     delivery_snapshot: Callable[..., dict] | None = None
+    delivery_branch_tip: Callable[[str, str], str | None] | None = None
     read_delivery_probe: Callable[[ProbeRequest], ProbeObservation] | None = None
     pin_delivery_tag: Callable[[str, str, str], bool] | None = None
+    read_delivery_tag_pin: Callable[[str, str], str | None] | None = None
 
     def read_authorized_delivery(self, reference: DependencyReference) -> UpstreamDelivery | None:
         """按本地授权绑定实时读取指定任务的主线合入与验收证据。
@@ -766,6 +768,49 @@ class IGitHubClient(ABC):
             NotImplementedError: 客户端实现尚未支持按编号读取。
             RuntimeError: 严格读取失败或响应不完整。
         """
+        raise NotImplementedError
+
+    def get_coordinated_merge_metadata(self, pr_number: int) -> dict:
+        """读取协调合并预览所需的仓库权限和 PR 原始状态。
+
+        Args:
+            pr_number: 仓库内 PR 编号。
+
+        Returns:
+            当前仓库和 PR 的只读元数据。
+
+        Raises:
+            NotImplementedError: 托管平台尚不支持该读取。
+            RuntimeError: 无法确认远端返回的身份。
+        """
+        raise NotImplementedError
+
+    def get_unique_coordinated_merged_pr(self, branch: str) -> str | None:
+        """严格读取来源分支唯一已合入 PR；歧义或查询不完整时失败。"""
+        raise NotImplementedError
+
+    def get_coordinated_merge_changed_paths(self, pr_number: int, expected_count: int) -> list[str]:
+        """只读获取完整 PR 变更路径，计数不匹配或结果不完整时失败。
+
+        Args:
+            pr_number: 仓库内 PR 编号。
+            expected_count: 同次 PR 元数据返回的变更文件数量。
+
+        Returns:
+            当前路径及重命名前的路径，不包含文件内容。
+
+        Raises:
+            NotImplementedError: 托管平台不支持该读取。
+            RuntimeError: 文件清单缺失或无法证明完整。
+        """
+        raise NotImplementedError
+
+    def get_declared_github_repository(self) -> str | None:
+        """返回仓库本地配置中显式声明的 GitHub 身份，不从 Git remote 猜测。"""
+        raise NotImplementedError
+
+    def bind_coordinated_repository(self, repository_slug: str) -> None:
+        """将协调预览客户端绑定到已核对的登记身份。"""
         raise NotImplementedError
 
     @abstractmethod

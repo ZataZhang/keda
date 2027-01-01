@@ -241,6 +241,14 @@ def _reject_machine_only_settings(
             "[agent_runner.gitea_instances] is machine-only; register it in the local "
             "KedaCode config.toml instead."
         )
+    if (
+        isinstance(agent_runner_section, dict)
+        and "coordinated_merge_authority" in agent_runner_section
+    ):
+        raise ValueError(
+            f"Invalid KedaCode local config at {config_path}: "
+            "[agent_runner.coordinated_merge_authority] is machine-only."
+        )
 
 
 def _find_local_override_path(repo_root_path: Path) -> Path | None:
