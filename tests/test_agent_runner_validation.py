@@ -3644,3 +3644,86 @@ def test_bound_validation_snapshots_survive_repair(
     assert second.outputs["rv_failed_count"] == 0
     assert "reported_timeout_seconds" not in str(second.outputs)
     assert all("rv_items" not in step.outputs for step in steps if step.node_id != "verifier")
+
+
+def test_archive_receipt_only_reuses_exact_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实提交、运行命令和归档，额外代码修改或基线变化必须失效。"""
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "repo"
+    pending = root / "tasks/pending/demo.md"
+    pending.parent.mkdir(parents=True)
+    pending.write_text("demo", encoding="utf-8")
+    (root / ".gitignore").write_text(".iar/\n", encoding="utf-8")
+    runner = SubprocessRunner()
+
+    def git(*args: str) -> str:
+        return runner.run(["git", *args], cwd=root).stdout.strip()
+
+    git("init", "-b", "demo")
+    git("config", "user.name", "Demo")
+    git("config", "user.email", "demo@example.invalid")
+    git("add", ".")
+    git("commit", "-m", "initial")
+    original = git("rev-parse", "HEAD")
+
+    class Client:
+        base = "a" * 40
+
+        def get_pull_request_context(
+            self, branch: str, *, require_success: bool
+        ) -> PullRequestContext:
+            return PullRequestContext(
+                "https://github.com/example/repo/pull/7",
+                branch,
+                git("rev-parse", "HEAD"),
+                self.base,
+                checks_state="SUCCESS",
+                number=7,
+                source_repository_id=42,
+            )
+
+    client = Client()
+    evidence = root / ".iar/evidence"
+    _write_manifest(evidence)
+    manifest = evidence / "evidence.json"
+    command = "echo executed >> .iar/count"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8")
+        .replace("demo run", command)
+        .replace("demo serve", "true"),
+        encoding="utf-8",
+    )
+    for name in ("rv-1-run.txt", "rv-2-serve.txt"):
+        (evidence / name).write_text("actual", encoding="utf-8")
+    issue = _issue(body=_STRUCTURED_ISSUE_BODY + "\nPRD path: `tasks/pending/demo.md`")
+    config = _legacy_config(record_only_commands=(command,))
+
+    def verify() -> int:
+        ensure_validation_commands_pass(issue, root, config, runner, github_client=client)
+        return len((root / ".iar/count").read_text(encoding="utf-8").splitlines())
+
+    assert verify() == 1
+    (root / "tasks/archive").mkdir()
+    git("mv", "tasks/pending/demo.md", "tasks/archive/demo.md")
+    git("commit", "-m", "archive")
+    assert verify() == 1
+    from backend.core.use_cases.validation_archive import ArchiveComparison
+
+    comparison = ArchiveComparison.capture(root, runner, issue, client)
+    assert (
+        comparison
+        and original in comparison.summary()
+        and git("rev-parse", "HEAD") in comparison.summary()
+    )
+    client.base = "b" * 40
+    with pytest.raises(RuntimeError, match="重新验证"):
+        ArchiveComparison.capture(root, runner, issue, client).summary()
+    assert verify() == 2
+    (root / "auth.py").write_text("enabled = False", encoding="utf-8")
+    git("add", "auth.py")
+    git("commit", "-m", "auth")
+    assert verify() == 3

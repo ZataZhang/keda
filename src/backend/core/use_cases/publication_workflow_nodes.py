@@ -112,6 +112,7 @@ class PublicationWorkflowNodes:
                 resolved_verdict = persisted
         self.base_verification_request = FinalVerificationRequest(
             issue=context.issue,
+            github_client=context.github_client,
             worktree_path=context.worktree_path,
             config=context.config,
             process_runner=context.process_runner,

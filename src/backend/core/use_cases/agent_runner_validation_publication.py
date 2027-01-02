@@ -582,6 +582,8 @@ def publish_validation_evidence(
     pr_number = parse_pr_number(pr_url)
     if pr_number is None:
         raise RuntimeError(f"Cannot post validation evidence: unparsable PR URL {pr_url!r}")
+    archive_enabled = bool(config.validation.record_only_commands)
+    require_matching_head = require_matching_head or archive_enabled
     target = (
         _EvidenceTarget(pr_number, head_sha, expected_branch) if require_matching_head else None
     )
@@ -627,21 +629,41 @@ def publish_validation_evidence(
         if fingerprint is not None:
             base_sha = pr_context.base_sha
             patch_id = fingerprint
-    github_client.comment_pr(
-        pr_number,
-        build_evidence_comment(
-            upload=upload,
-            worktree_path=worktree_path,
-            config=config,
-            pr_url=pr_url,
-            head_sha=head_sha,
-            issue_body=issue.body,
-            repair_files=repair_files,
-            evidence_dir=resolve_issue_evidence_dir(worktree_path, config, issue),
-            base_sha=base_sha,
-            patch_id=patch_id,
-        ),
+    body = build_evidence_comment(
+        upload=upload,
+        worktree_path=worktree_path,
+        config=config,
+        pr_url=pr_url,
+        head_sha=head_sha,
+        issue_body=issue.body,
+        repair_files=repair_files,
+        evidence_dir=resolve_issue_evidence_dir(worktree_path, config, issue),
+        base_sha=base_sha,
+        patch_id=patch_id,
     )
+    if archive_enabled and pr_context:
+        from backend.core.use_cases.validation_archive import ArchiveComparison
+
+        records = github_client.list_issue_comment_records(
+            pr_number, body_contains="kc:validation-evidence", require_success=True
+        )
+        login = github_client.get_authenticated_login()
+        if not login:
+            raise RuntimeError("无法确认原始证据发布者。")
+        previous = [
+            record
+            for record in records
+            if record.author == login and parse_latest_evidence_marker([record.body])
+        ]
+        latest = ArchiveComparison.capture(worktree_path, process_runner, issue, github_client)
+        if not latest or latest.pr != pr_context:
+            raise RuntimeError("证据发布前 PR 状态或检查变化，需要重新验证。")
+        body += latest.summary()
+        if previous:
+            if previous[-1].body != body:
+                github_client.edit_issue_comment(previous[-1].comment_id, body)
+            return upload
+    github_client.comment_pr(pr_number, body)
     return upload
 
 

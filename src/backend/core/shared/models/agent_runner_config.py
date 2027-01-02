@@ -487,6 +487,7 @@ class ValidationConfig:
     reexecute_commands: bool = True
     reexecute_timeout_seconds: int = 300
     reexecute_cache_enabled: bool = True
+    record_only_commands: tuple[str, ...] = ()
     verifier_enabled: bool = True
     verifier_agent: str = "auto"
     verifier_timeout_seconds: int = 1800
@@ -615,6 +616,7 @@ class PullRequestContext:
     body: str = ""
     is_draft: bool | None = None
     check_evidence: str | None = None
+    source_repository_id: int | None = None
 
 
 @dataclass(frozen=True)

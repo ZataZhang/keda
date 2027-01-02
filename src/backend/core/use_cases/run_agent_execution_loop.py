@@ -93,7 +93,14 @@ def _complete_validation_before_verifier(request: AgentExecutionRequest) -> None
     args = (request.issue, request.worktree_path, request.config, request.process_runner)
     ensure_validation_evidence_ready(*args)
     emit_pre_verifier_progress(request.issue, request.repo_id)
-    ensure_validation_commands_pass(*args)
+    ensure_validation_commands_pass(
+        *args,
+        **(
+            {"github_client": request.github_client}
+            if request.config.validation.record_only_commands
+            else {}
+        ),
+    )
     if request.repo_id and request.config.runner.verification_commands:
         stage_context = resolve_validation_stage_context(
             repository_id=request.repo_id,
