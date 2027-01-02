@@ -311,12 +311,15 @@ class FakeGitHubClient(IGitHubClient):
                 self._pr_contexts[pr_branch] = replace(pr_context, is_draft=False)
                 return
 
-    def merge_pull_request(self, pr_number: int, *, method: str = "squash") -> None:
+    def merge_pull_request(
+        self, pr_number: int, *, method: str = "squash", expected_head: str | None = None
+    ) -> None:
         self.calls.append(
             {
                 "method": "merge_pull_request",
                 "pr_number": pr_number,
                 "method_kwarg": method,
+                "expected_head": expected_head,
             }
         )
         if method != "squash":

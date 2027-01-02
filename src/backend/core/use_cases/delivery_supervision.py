@@ -67,13 +67,17 @@ class DeliverySupervision:
         ):
             raise WorkflowOutcomeUnknownError("无法确认本次交付关联的监督运行，请核对 PR。")
         service = create_workflow_execution_service(self.runtime)
-        completed = service.process_run(
-            child.run_id,
-            self.runtime.repository_root,
-            force_waiting=True,
-            propagate_failure=True,
-            owner_run_id=parent.run_id,
-            explicit_resume=context.explicit_resume,
+        completed = (
+            child
+            if self.runtime.recovered_execution_id == context.execution.execution_id
+            else service.process_run(
+                child.run_id,
+                self.runtime.repository_root,
+                force_waiting=True,
+                propagate_failure=True,
+                owner_run_id=parent.run_id,
+                explicit_resume=context.explicit_resume,
+            )
         )
         outputs = {"supervision_run_id": child.run_id}
         if completed.state == WorkflowRunState.WAITING:

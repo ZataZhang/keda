@@ -374,11 +374,18 @@ def test_recheck_repair_uses_triggering_decision_after_restart(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("reuse", "expired", "conflict"),
-    [(False, False, False), (True, False, False), (False, True, False), (False, False, True)],
+    ("reuse", "expired", "conflict", "lost_receipt"),
+    [
+        (False, False, False, False),
+        (True, False, False, False),
+        (False, True, False, False),
+        (False, False, True, False),
+        (False, False, False, True),
+        (False, True, False, True),
+    ],
 )
 def test_delivery_owns_wait_and_resumes_once(
-    waiting, tmp_path, monkeypatch, reuse, expired, conflict
+    waiting, tmp_path, monkeypatch, reuse, expired, conflict, lost_receipt
 ):
     """两种发布路径都只恢复原监督子图，不再执行发布。"""
     import sqlite3
@@ -507,6 +514,38 @@ def test_delivery_owns_wait_and_resumes_once(
         connection.execute(
             "UPDATE workflow_node_executions SET resume_after='2000-01-01T00:00:00+00:00' WHERE state='waiting'"
         )
+    if lost_receipt:
+        from backend.core.use_cases import delivery_supervision, issue_recovery, recover_publish
+        from backend.core.use_cases.delivery_supervision import DeliverySupervision
+
+        advance = DeliverySupervision._advance
+
+        def stop_after_child(self, execution):
+            advance(self, execution)
+            raise SystemExit(17)
+
+        with monkeypatch.context() as crash:
+            crash.setattr(delivery_supervision.DeliverySupervision, "_advance", stop_after_child)
+            with pytest.raises(SystemExit):
+                tick()
+        assert store.get_run(child.run_id).state == ("failed" if expired else "succeeded")
+        assert store.get_run(parent.run_id).state == "running"
+        assert tick() == {601}
+        assert store.get_run(parent.run_id).state == "needs_reconciliation"
+        monkeypatch.setattr(agent_runner_factory, "create_console_store", lambda: history)
+        monkeypatch.setattr(issue_recovery.IssueRecovery, "check_owner", lambda *_: 123)
+        monkeypatch.setattr(recover_publish, "resolve_existing_worktree", lambda *_: tmp_path)
+        monkeypatch.setattr(issue_recovery, "get_current_branch", lambda *_: pr.branch)
+        monkeypatch.setattr(issue_recovery, "get_head_sha", lambda *_: pr.head_sha)
+        monkeypatch.setattr(issue_recovery, "has_changes", lambda *_: False)
+        client.set_pr_context(pr.branch, replace(pr, head_sha="e" * 40))
+        assert tick() == {601}
+        assert store.get_run(parent.run_id).state == "needs_reconciliation"
+        client.set_pr_context(pr.branch, pr)
+        assert store.claim_run(child.run_id)
+        assert tick() == {601}
+        assert store.get_run(parent.run_id).state == "needs_reconciliation"
+        store.release_run(child.run_id)
     assert tick() == {601}
     assert not tick()
     expected = "failed" if expired else "succeeded"

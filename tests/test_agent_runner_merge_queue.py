@@ -903,7 +903,10 @@ def test_archived_prd_awaiting_human_holds_until_the_human_answers(tmp_path, wor
     assert second_github_methods.count("merge_pull_request") == 1
 
 
-def test_verifier_passed_then_full_path_merges(tmp_path, worktree_path, monkeypatch) -> None:
+@pytest.mark.parametrize("lost_reply", [False, True])
+def test_verifier_passed_then_full_path_merges(
+    tmp_path, worktree_path, monkeypatch, lost_reply
+) -> None:
     """Full happy path: verifier green → tick sign-off → rebase ok → verify green
     → forbidden path clean → checks green → squash merge + audit comment."""
     cfg = _make_config(require_verifier_pass=True)
@@ -946,13 +949,38 @@ def test_verifier_passed_then_full_path_merges(tmp_path, worktree_path, monkeypa
         merge_queue_module, "_diff_paths", lambda *args, **kwargs: (["src/main.py"], False)
     )
 
-    exit_code, outcomes = process_merge_queue(
-        repo_path=tmp_path,
-        config=cfg,
-        github_client=github,
-        process_runner=runner,
-        supervisor_agent="auto",
-    )
+    from dataclasses import replace
+    from backend.core.use_cases import merge_receipt
+
+    monkeypatch.setattr(merge_receipt, "state_home", lambda: tmp_path)
+    send = github.merge_pull_request
+
+    def timeout(*args, **kwargs):
+        send(*args, **kwargs)
+        raise TimeoutError("lost response")
+
+    if lost_reply:
+        monkeypatch.setattr(github, "merge_pull_request", timeout)
+
+    def run_queue():
+        return process_merge_queue(
+            repo_path=tmp_path,
+            config=cfg,
+            github_client=github,
+            process_runner=runner,
+            supervisor_agent="auto",
+        )
+
+    exit_code, outcomes = run_queue()
+    if lost_reply:
+        assert outcomes[0].action == "needs_reconciliation"
+        assert run_queue()[1][0].action == "needs_reconciliation"
+        github._merged_prs[branch] = pr.pr_url
+        merged = replace(pr, merge_commit_sha="3" * 40, merged_base=cfg.git.base_branch)
+        github.set_pr_context(branch, replace(merged, head_sha="e" * 40))
+        assert run_queue()[1][0].action == "needs_reconciliation"
+        github.set_pr_context(branch, merged)
+        exit_code, outcomes = run_queue()
     assert exit_code == 0
     assert len(outcomes) == 1
     assert outcomes[0].action == "merged"
@@ -961,6 +989,7 @@ def test_verifier_passed_then_full_path_merges(tmp_path, worktree_path, monkeypa
     assert len(merge_calls) == 1
     assert merge_calls[0]["method_kwarg"] == "squash"
     assert merge_calls[0]["pr_number"] == 99
+    assert merge_calls[0]["expected_head"] == pr.head_sha
 
     body_updates = [c for c in github.calls if c.get("method") == "update_pull_request_body"]
     assert len(body_updates) == 1
