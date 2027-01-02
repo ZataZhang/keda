@@ -968,7 +968,11 @@ def test_executor_handoff_rechecks_identity(request_context, monkeypatch, change
         candidate = replace(candidate, issue=replace(candidate.issue, number=77321))
     if changed == "branch":
         candidate = replace(candidate, expected_branch="other")
-    handoff = diagnosis.RecoveryHandoff.from_failure(_failure())
+    decision = diagnosis.RecoveryDecision(
+        "continue", "review", "local", "检查模型名回退", target_node="implement"
+    )
+    handoff = diagnosis.RecoveryHandoff.from_failure(_failure(), decision)
     prompt = diagnosis._with_recovery_prompt(candidate, handoff).prompt_override
+    assert ("检查模型名回退" in prompt) == (changed == "same")
     assert ("input: '   ' expected grok-4.7 actual null" in prompt) == (changed == "same")
     assert "Dashboard not found" not in prompt
