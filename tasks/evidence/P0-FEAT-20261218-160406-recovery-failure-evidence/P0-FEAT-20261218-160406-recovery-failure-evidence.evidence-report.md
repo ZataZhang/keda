@@ -37,3 +37,7 @@ implementation delta: empty
 1186dac69ad4ef91318a188187eabea959a50fe3
 1186dac69ad4ef91318a188187eabea959a50fe3
 ```
+
+## 独立复核状态
+
+第二轮 REJECT。两次命令行观察都是 invoke_commit_recovery 的当轮覆盖摘要，暂存前后不等于默认和覆盖路径。独立复核要求分别证明两条路径。保留阻塞，未归档，未代签。详见同目录 verifier-report.md。
