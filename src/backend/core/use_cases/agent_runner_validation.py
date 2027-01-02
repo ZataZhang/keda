@@ -24,14 +24,23 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from backend.core.use_cases.validation_cache import (
+    _RV_REEXEC_CACHE_RELPATH,
+    _LEGACY_RV_REEXEC_CACHE_RELPATH,
+    _rv_reexec_cache_path,
+    _clean_tree_fingerprint,
+    _rv_reexec_cache_key,
+    _load_rv_reexec_cache,
+    _save_rv_reexec_cache,
+)
 from backend.core.shared.interfaces.agent_runner import (
+    IGitHubClient,
     IProcessRunner,
 )
 from backend.core.shared.models.agent_runner import (
@@ -43,8 +52,6 @@ from backend.core.shared.models.agent_runner import (
 )
 from backend.core.shared.models.repository_paths import (
     AGENT_SESSION_RECORD_DIRS,
-    LEGACY_REPOSITORY_STATE_DIR_NAME,
-    resolve_repository_state_path,
 )
 from backend.core.use_cases.agent_runner_check_result import CheckFailureSnapshot
 from backend.core.use_cases.agent_runner_evidence_format import (
@@ -66,7 +73,6 @@ from backend.core.use_cases.agent_runner_feedback import (
 )
 from backend.core.use_cases.agent_runner_git import (
     expand_changed_path,
-    has_changes,
     list_changed_paths,
 )
 from backend.core.use_cases.agent_runner_structured_evidence import (
@@ -712,93 +718,13 @@ def ensure_validation_evidence_ready(
     )
 
 
-_RV_REEXEC_CACHE_RELPATH = ".kedacode/rv_reexec_cache.json"
-_LEGACY_RV_REEXEC_CACHE_RELPATH = (
-    Path(LEGACY_REPOSITORY_STATE_DIR_NAME) / "rv_reexec_cache.json"
-).as_posix()
-"""RV 复跑缓存的 worktree 相对路径（runner 私有状态）。
-
-默认留在 ``.kedacode/``，与证据目录父目录解耦：RV 脚本每轮会清空自己产生的
-``rv-*`` 证据，缓存放进证据目录会被一并抹掉；旧 ``.iar/`` 缓存存在时继续沿用。
-``.kedacode/`` 由 init 的 ``.gitignore`` 托管块覆盖，旧 ``.iar/`` 需仓库自行在
-本地忽略（如 ``.git/info/exclude``）中保留规则。
-"""
-
-
-def _rv_reexec_cache_path(worktree_path: Path) -> Path:
-    """Absolute path of the RV re-execution cache inside ``worktree_path``."""
-    return resolve_repository_state_path(
-        worktree_path,
-        Path(_RV_REEXEC_CACHE_RELPATH),
-        Path(_LEGACY_RV_REEXEC_CACHE_RELPATH),
-    )
-
-
-def _clean_tree_fingerprint(worktree_path: Path, process_runner: IProcessRunner) -> str | None:
-    """Return ``HEAD`` 的 tree SHA(工作区干净时),否则 ``None``。
-
-    tree SHA 是已提交代码的纯内容指纹(不含提交时间/作者/message)。工作区
-    一旦脏——有未提交的已跟踪改动,或非排除的 untracked 文件——返回 ``None``,
-    让调用方照常复跑而非信任过期的通过结果;v1 只对完全已提交的状态做缓存。
-    """
-    if has_changes(worktree_path, process_runner):
-        return None
-    result = process_runner.run(
-        ["git", "rev-parse", "HEAD^{tree}"],
-        cwd=worktree_path,
-        check=False,
-    )
-    tree_sha = result.stdout.strip()
-    if result.return_code != 0 or not tree_sha:
-        return None
-    return tree_sha
-
-
-def _rv_reexec_cache_key(
-    tree_fingerprint: str,
-    item_number: int,
-    command: str,
-    oracle_digest: str,
-) -> str:
-    """Cache key 绑定"某命令在某代码树与某份 oracle 上、对某 item 已通过"。
-
-    键里含命令的哈希:在(gitignore 的)manifest 里改命令不会改 tree SHA,
-    但会改命令哈希 → 缓存未命中 → 照常复跑,不会用旧命令的结果蒙混。
-
-    键里同样含 oracle 摘要(:func:`evidence_oracle_digest`):命令字符串不变、
-    但它调用的脚本被改写时,tree SHA 与命令哈希都不变,只有摘要会变 → 缓存
-    未命中 → 照常复跑,不会用旧 oracle 的结论蒙混。
-    """
-    command_digest = hashlib.sha256(command.encode("utf-8")).hexdigest()[:16]
-    return f"{tree_fingerprint}|{item_number}|{command_digest}|{oracle_digest}"
-
-
-def _load_rv_reexec_cache(cache_path: Path) -> dict[str, str]:
-    """Load the RV re-exec cache entries; tolerate a missing/corrupt file."""
-    if not cache_path.exists():
-        return {}
-    try:
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return {}
-    entries = payload.get("entries") if isinstance(payload, dict) else None
-    return entries if isinstance(entries, dict) else {}
-
-
-def _save_rv_reexec_cache(cache_path: Path, entries: dict[str, str]) -> None:
-    """Persist the RV re-exec cache entries as json."""
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(
-        json.dumps({"version": 1, "entries": entries}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-
-
 def ensure_validation_commands_pass(
     issue: IssueSummary,
     worktree_path: Path,
     config: AppConfig,
     process_runner: IProcessRunner,
+    *,
+    github_client: IGitHubClient | None = None,
 ) -> None:
     """Re-run each structured-evidence item's command and require it to pass.
 
@@ -812,11 +738,8 @@ def ensure_validation_commands_pass(
     (:func:`run_evidence_check`):所有 item 跑完后一次性聚合全部失败,而不是
     遇到第一条就停。通过判据不变——任一项未通过仍然阻断交付。
 
-    当 ``reexecute_cache_enabled`` 开启且工作区干净时,按 ``HEAD`` 的 tree SHA
-    指纹缓存"该 item 的该命令已通过":同一份已提交代码再次进入(如
-    blocked-continue、换 agent、重新 claim)直接跳过复跑,避免重复跑 e2e。
-    工作区一旦脏(有未提交改动)即不读不写缓存、照常复跑。证据文件是否齐全
-    仍由 ``ensure_validation_evidence_ready`` 单独把关,缓存命中不绕过它。
+    缓存要求干净工作树、有效原始文件和相同输入。显式允许的记录变更由
+    ArchiveComparison 在命令前后核对；独立验证和远端检查始终单独执行。
 
     Raises:
         ValidationEvidenceError: 任一命令被 keda 复跑后未通过或超时；错误消息
@@ -852,29 +775,69 @@ def ensure_validation_commands_pass(
         if config.validation.reexecute_cache_enabled
         else None
     )
+    from backend.core.use_cases.validation_inputs import evidence_inputs, runtime_digest
+
+    runtime = runtime_digest(worktree_path, config) if tree_fingerprint else None
+    evidence_root = resolve_issue_evidence_dir(worktree_path, config, issue)
     cache_path = _rv_reexec_cache_path(worktree_path)
     cache_entries = _load_rv_reexec_cache(cache_path) if tree_fingerprint else {}
     newly_passed: dict[str, str] = {}
-    # oracle 摘要按次计算一次:同一轮内脚本内容不变,逐条重算既无必要也会让
-    # 中途被改写的脚本产生前后不一致的键。
     oracle_digest = evidence_oracle_digest(worktree_path, config, issue)
 
     def _cache_key_for_block(block: EvidenceBlock) -> str | None:
         """该 item 在当前代码树 / 命令 / oracle 上的缓存键；无指纹时为空。"""
-        if tree_fingerprint is None:
+        if tree_fingerprint is None or not runtime:
+            return None
+        inputs = evidence_inputs(issue, block, evidence_root, runtime)
+        if not inputs:
             return None
         return _rv_reexec_cache_key(
             tree_fingerprint,
             block.item_number,
             block.command,
-            oracle_digest,
+            oracle_digest + "|" + inputs,
         )
+
+    from backend.core.use_cases.validation_archive import ArchiveComparison
+
+    allowed = config.validation.record_only_commands
+    comparison = (
+        ArchiveComparison.capture(worktree_path, process_runner, issue, github_client)
+        if github_client and tree_fingerprint and runtime and allowed
+        else None
+    )
+    reused: dict[int, tuple[EvidenceBlock, str]] = {}
+    references: dict[int, tuple[str, str]] = {}
+    passed: dict[str, EvidenceBlock] = {}
 
     def _skip_cached_block(block: EvidenceBlock) -> bool:
         """缓存命中时跳过复跑（同一代码树上该命令已真实通过）。"""
         cache_key = _cache_key_for_block(block)
-        if cache_key is None or cache_key not in cache_entries:
+        if cache_key is None:
             return False
+        if block.command in allowed:
+            original = comparison.original(cache_key.partition("|")[2]) if comparison else None
+            if original is None:
+                _logger.info("场景 %s 无法确认同一 PR 的纯记录变化，重新验证。", block.item_number)
+                return False
+            references[block.item_number] = original
+            reused[block.item_number] = (block, cache_key)
+            _logger.info(
+                "场景 %s 沿用 %s 在 %s 的通过记录，当前提交 %s。",
+                block.item_number,
+                *original,
+                comparison.pr.head_sha,
+            )
+            return True
+        if cache_key not in cache_entries:
+            return False
+        reused[block.item_number] = (block, cache_key)
+        _logger.info(
+            "沿用原验证记录，场景 %s，原验证时间 %s，当前树 %s",
+            block.item_number,
+            cache_entries[cache_key],
+            tree_fingerprint,
+        )
         _logger.info(
             "Realistic Validation item %s: skipping re-execution; command "
             "already passed at tree %s.",
@@ -888,6 +851,8 @@ def ensure_validation_commands_pass(
         cache_key = _cache_key_for_block(block)
         if cache_key is not None:
             newly_passed[cache_key] = datetime.now(UTC).isoformat()
+            if comparison and block.command in allowed:
+                passed[cache_key] = block
 
     report = run_evidence_check(
         worktree_path,
@@ -916,6 +881,29 @@ def ensure_validation_commands_pass(
             failure.progress_snapshot = report.progress_snapshot(tree_fingerprint, oracle_digest)
         raise failure
 
+    if (reused or passed) and (
+        _clean_tree_fingerprint(worktree_path, process_runner) != tree_fingerprint
+        or runtime_digest(worktree_path, config) != runtime
+        or evidence_oracle_digest(worktree_path, config, issue) != oracle_digest
+        or any(_cache_key_for_block(block) != key for block, key in reused.values())
+        or any(_cache_key_for_block(block) != key for key, block in passed.items())
+        or (
+            comparison
+            and github_client
+            and ArchiveComparison.capture(worktree_path, process_runner, issue, github_client)
+            != comparison
+        )
+    ):
+        raise ValidationEvidenceError("复验期间验证输入已变化，停止发布并重新检查。")
+    if comparison and any(
+        comparison.original(reused[number][1].partition("|")[2]) != original
+        for number, original in references.items()
+    ):
+        raise ValidationEvidenceError("原验证或人审来源已变化，需要重新验证。")
+    if comparison and tree_fingerprint:
+        for key in passed:
+            comparison.remember(key.partition("|")[2], tree_fingerprint, newly_passed[key])
+        comparison.save_comparison(references)
     if newly_passed:
         cache_entries.update(newly_passed)
         _save_rv_reexec_cache(cache_path, cache_entries)

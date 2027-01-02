@@ -252,6 +252,8 @@ def _reuse_local_commit(request: LocalCommitReuseRequest) -> AgentCommitResult |
             config=config,
             process_runner=process_runner,
         )
+        if reusable_stage and current_stage_context != stage_context:
+            raise RuntimeError("复验期间代码树、base 或环境变化，拒绝沿用旧验证。")
         if current_stage_context == stage_context and reusable_stage is None:
             persist_validation_stage_success(
                 recovery_store=request.recovery_store,

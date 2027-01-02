@@ -85,8 +85,14 @@ def resolve_validation_stage_context(
     ):
         return None
 
+    from backend.core.use_cases.validation_inputs import runtime_digest
+
+    runtime = runtime_digest(worktree_path, config)
+    if not runtime or not config.validation.reexecute_cache_enabled:
+        return None
     validation_contract_json = json.dumps(
         {
+            "runtime": runtime,
             "commands": [repr(command) for command in config.runner.verification_commands],
             "validation": repr(config.validation),
         },

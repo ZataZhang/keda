@@ -571,6 +571,7 @@ class AgentRunnerValidationSettings(BaseModel):
     reexecute_commands: bool = True
     reexecute_timeout_seconds: int = 300
     reexecute_cache_enabled: bool = True
+    record_only_commands: tuple[str, ...] = ()
     verifier_enabled: bool = True
     verifier_agent: str = "auto"
     verifier_timeout_seconds: int = 1800

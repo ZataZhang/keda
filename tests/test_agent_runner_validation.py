@@ -959,8 +959,7 @@ def test_parse_checklist_state_without_block() -> None:
             "kc:realistic-validation version=1",
         ),
         (
-            "Closes #42\n\n```markdown\n<!-- iar:realistic-validation "
-            "version=1 total=1 -->\n```\n",
+            "Closes #42\n\n```markdown\n<!-- iar:realistic-validation version=1 total=1 -->\n```\n",
             None,
         ),
     ],
@@ -1516,8 +1515,10 @@ def test_repair_evidence_publishes_matching_pr_head_once(
     monkeypatch.setattr(
         validation_publication,
         "publish_validation_evidence_artifacts",
-        lambda **kwargs: artifact_uploads.append(kwargs)
-        or EvidenceUpload("evidence/issue-42", "evidence-commit", ("rv-1.txt", "old.txt")),
+        lambda **kwargs: (
+            artifact_uploads.append(kwargs)
+            or EvidenceUpload("evidence/issue-42", "evidence-commit", ("rv-1.txt", "old.txt"))
+        ),
     )
 
     upload = publish_validation_evidence(
@@ -2720,6 +2721,8 @@ def test_ensure_validation_commands_pass_caches_pass_on_clean_tree(
 ) -> None:
     """A clean-tree pass is cached so the next run skips re-execution."""
     _write_manifest(tmp_path / ".iar" / "evidence")
+    for name in ("rv-1-run.txt", "rv-2-serve.txt"):
+        (tmp_path / ".iar" / "evidence" / name).write_text("actual result", encoding="utf-8")
     responses = _clean_tree_git_responses("tree-aaa")
 
     first = FakeProcessRunner(responses=responses)
@@ -2735,6 +2738,23 @@ def test_ensure_validation_commands_pass_caches_pass_on_clean_tree(
     )
     assert ["bash", "-lc", "demo run"] not in second.raw_calls
     assert ["bash", "-lc", "demo serve"] not in second.raw_calls
+
+    (tmp_path / ".iar/evidence/rv-1-run.txt").write_text("replaced", encoding="utf-8")
+    changed = FakeProcessRunner(responses=responses)
+    ensure_validation_commands_pass(
+        _issue(body=_STRUCTURED_ISSUE_BODY), tmp_path, _legacy_config(), changed
+    )
+    assert ["bash", "-lc", "demo run"] in changed.raw_calls
+    assert ["bash", "-lc", "demo serve"] not in changed.raw_calls
+    (tmp_path / "dist").mkdir()
+    for content in (b"first", b"second"):
+        (tmp_path / "dist/demo-1.whl").write_bytes(content)
+        replaced = FakeProcessRunner(responses=responses)
+        ensure_validation_commands_pass(
+            _issue(body=_STRUCTURED_ISSUE_BODY), tmp_path, _legacy_config(), replaced
+        )
+        assert ["bash", "-lc", "demo run"] in replaced.raw_calls
+        assert ["bash", "-lc", "demo serve"] in replaced.raw_calls
 
 
 def test_ensure_validation_commands_pass_reruns_when_tree_changes(
@@ -3624,3 +3644,122 @@ def test_bound_validation_snapshots_survive_repair(
     assert second.outputs["rv_failed_count"] == 0
     assert "reported_timeout_seconds" not in str(second.outputs)
     assert all("rv_items" not in step.outputs for step in steps if step.node_id != "verifier")
+
+
+def test_archive_receipt_only_reuses_exact_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实提交、运行命令和归档，额外代码修改或基线变化必须失效。"""
+    from backend.infrastructure.process_runner import SubprocessRunner
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "repo"
+    pending = root / "tasks/pending/demo.md"
+    pending.parent.mkdir(parents=True)
+    pending.write_text("demo", encoding="utf-8")
+    review = root / "tasks/evidence/demo/human-review-checklist.md"
+    review.parent.mkdir(parents=True)
+    review.write_text("review\n", encoding="utf-8")
+    (root / ".gitignore").write_text(".iar/\n", encoding="utf-8")
+    runner = SubprocessRunner()
+
+    def git(*args: str) -> str:
+        return runner.run(["git", *args], cwd=root).stdout.strip()
+
+    git("init", "-b", "demo")
+    git("config", "user.name", "Demo")
+    git("config", "user.email", "demo@example.invalid")
+    git("add", ".")
+    git("commit", "-m", "initial")
+    original = git("rev-parse", "HEAD")
+
+    class Client:
+        base = "a" * 40
+        review_head = ""
+
+        def list_issue_comment_records(
+            self, number, *, trusted_only, body_contains, require_success
+        ):
+            from types import SimpleNamespace
+
+            assert number == 7 and trusted_only and require_success
+            return [SimpleNamespace(body=f"已核对 {self.review_head}", comment_id=9)]
+
+        def get_pull_request_context(
+            self, branch: str, *, require_success: bool
+        ) -> PullRequestContext:
+            return PullRequestContext(
+                "https://github.com/example/repo/pull/7",
+                branch,
+                git("rev-parse", "HEAD"),
+                self.base,
+                checks_state="SUCCESS",
+                number=7,
+                source_repository_id=42,
+            )
+
+    client = Client()
+    evidence = root / ".iar/evidence"
+    _write_manifest(evidence)
+    manifest = evidence / "evidence.json"
+    command = "echo executed >> .iar/count"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8")
+        .replace("demo run", command)
+        .replace("demo serve", "true"),
+        encoding="utf-8",
+    )
+    for name in ("rv-1-run.txt", "rv-2-serve.txt"):
+        (evidence / name).write_text("actual", encoding="utf-8")
+    issue = _issue(body=_STRUCTURED_ISSUE_BODY + "\nPRD path: `tasks/pending/demo.md`")
+    config = _legacy_config(record_only_commands=(command,))
+
+    def verify() -> int:
+        ensure_validation_commands_pass(issue, root, config, runner, github_client=client)
+        return len((root / ".iar/count").read_text(encoding="utf-8").splitlines())
+
+    assert verify() == 1
+    (root / "tasks/archive").mkdir()
+    git("mv", "tasks/pending/demo.md", "tasks/archive/demo.md")
+    git("commit", "-m", "archive")
+    assert verify() == 1
+    from backend.core.use_cases.validation_archive import ArchiveComparison
+
+    comparison = ArchiveComparison.capture(root, runner, issue, client)
+    assert (
+        comparison
+        and original in comparison.summary(config)
+        and git("rev-parse", "HEAD") in comparison.summary(config)
+    )
+    raw = evidence / "rv-1-run.txt"
+    raw.unlink()
+    with pytest.raises(RuntimeError, match="重新验证"):
+        comparison.summary(config)
+    foreign = root.parent / "other-evidence.txt"
+    foreign.write_text("actual", encoding="utf-8")
+    raw.symlink_to(foreign)
+    with pytest.raises(ValidationEvidenceError, match="本地原始证据"):
+        verify()
+    raw.unlink()
+    raw.write_text("actual", encoding="utf-8")
+    client.base = "b" * 40
+    with pytest.raises(RuntimeError, match="重新验证"):
+        ArchiveComparison.capture(root, runner, issue, client).summary(config)
+    assert verify() == 2
+    (root / "auth.py").write_text("enabled = False", encoding="utf-8")
+    git("add", "auth.py")
+    git("commit", "-m", "auth")
+    assert verify() == 3
+    client.review_head = git("rev-parse", "HEAD")
+    with review.open("a", encoding="utf-8") as output:
+        print("- 核对记录 https://github.com/example/repo/pull/7#issuecomment-9", file=output)
+    git("commit", "-am", "record")
+    assert verify() == 3
+    client.review_head = ""
+    with pytest.raises(RuntimeError, match="重新验证"):
+        ArchiveComparison.capture(root, runner, issue, client).summary(config)
+    assert verify() == 4
+    with review.open("a", encoding="utf-8") as output:
+        print("改变验收要求", file=output)
+    git("commit", "-am", "change expectation")
+    assert verify() == 5

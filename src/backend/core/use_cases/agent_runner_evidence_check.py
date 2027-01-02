@@ -559,12 +559,21 @@ def run_evidence_check(
     Returns:
         聚合结果；是否通过、退出码与渲染全部由调用方基于该结构决定。
     """
+    from backend.core.shared.models.repository_paths import is_local_artifact
+
     try:
         manifest = load_evidence_manifest(
             worktree_path,
             config,
             evidence_dir=request.evidence_dir,
         )
+        for block in manifest.items:
+            if block.command in config.validation.record_only_commands and any(
+                not is_local_artifact(request.evidence_dir / name) for name in block.evidence_files
+            ):
+                raise ValidationEvidenceError(
+                    f"场景 {block.item_number} 缺少独立的本地原始证据，请重新生成。"
+                )
     except ValidationEvidenceError as manifest_error:
         return EvidenceCheckReport(
             worktree_path=worktree_path,

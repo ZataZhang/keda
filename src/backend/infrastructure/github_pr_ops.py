@@ -306,7 +306,16 @@ def _build_pull_request_context(
         )
     else:
         checks_state, checks_summary, evidence = None, (), None
+    head_repo, base_repo = head.get("repo"), base.get("repo")
+    source_id = head_repo.get("id") if isinstance(head_repo, dict) else None
     return PullRequestContext(
+        source_repository_id=(
+            source_id
+            if type(source_id) is int
+            and isinstance(base_repo, dict)
+            and base_repo.get("id") == source_id
+            else None
+        ),
         pr_url=str(pr_url or ""),
         branch=str(branch or ""),
         head_sha=normalized_head_sha,

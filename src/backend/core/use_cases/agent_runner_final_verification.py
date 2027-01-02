@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from backend.core.shared.interfaces.agent_runner import IProcessRunner
+from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
 from backend.core.shared.models.publish_stage import PublishStage
 from backend.core.use_cases.agent_runner_structured_evidence import ValidationEvidenceError
@@ -48,6 +48,7 @@ class FinalVerificationRequest:
     #: 结论落闸，也用于给 HEAD 变化后的 verifier 重跑开放人工接管窗口；``None``
     #: （未带 ``--repo-id`` 的手工运行）时复核照常、落闸与接管窗口都跳过。
     repo_id: str | None = None
+    github_client: IGitHubClient | None = None
     #: 修复后定向独立复验的身份隔离与聚焦上下文；普通首验时为 ``None``。
     reverify_constraints: VerifierReverifyConstraints | None = None
     #: 同 SHA 纯证据补充或显式重验时强制执行最终复核，不因 ``final_sha == verified_sha`` 短路。
@@ -124,7 +125,15 @@ def ensure_final_verifier_verdict(request: FinalVerificationRequest) -> Validati
         request.worktree_path, request.config, request.process_runner
     )
     ensure_validation_commands_pass(
-        request.issue, request.worktree_path, request.config, request.process_runner
+        request.issue,
+        request.worktree_path,
+        request.config,
+        request.process_runner,
+        **(
+            {"github_client": request.github_client}
+            if request.config.validation.record_only_commands
+            else {}
+        ),
     )
     if request.publish_stage.skips_independent_verification:
         _logger.info(

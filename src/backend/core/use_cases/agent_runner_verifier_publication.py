@@ -126,6 +126,18 @@ def publish_verified_pr(
                     verdict_input_sha=verdict_input_sha,
                 )
             return False
+        if verification_request.config.validation.record_only_commands:
+            from backend.core.use_cases.validation_archive import ArchiveComparison
+
+            comparison = ArchiveComparison.capture(
+                verification_request.worktree_path,
+                verification_request.process_runner,
+                verification_request.issue,
+                request.github_client,
+            )
+            if not comparison or comparison.pr != pr_context:
+                raise RuntimeError("签核前 PR 身份、基线或检查状态变化，需要重新验证。")
+            comparison.summary(verification_request.config)
         dependencies.apply_verifier_verdict_to_pr(
             pr_url=request.pr_url,
             verdict=request.verdict,
@@ -136,7 +148,14 @@ def publish_verified_pr(
         after_apply = request.github_client.get_pull_request_context(
             request.branch, require_success=True
         )
-        if after_apply is None or after_apply.head_sha != verdict_input_sha:
+        if (
+            after_apply is None
+            or after_apply.head_sha != verdict_input_sha
+            or (
+                verification_request.config.validation.record_only_commands
+                and after_apply != pr_context
+            )
+        ):
             # 应用副作用窗口内 PR 被合并或 HEAD 漂移：刚写下的结论标签即刻过期。
             _remove_stale_verifier_passed_label(
                 request,
