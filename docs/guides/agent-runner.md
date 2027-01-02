@@ -2259,6 +2259,8 @@ kc daemon run --repo-id keda-main --interval 300
 
 #### 启动与停止托管 daemon（`kc registry start` / `kc registry stop`）
 
+托管 daemon 重启后，自动调度会为可接续的内置交付节点选择原执行器，并在原 Issue 工作树中向仓库锁脚本申请续锁。其他工作树的有效锁仍会阻止执行。显式改派不会被旧记录覆盖。若提交、模型配置或工作树身份与原节点不符，执行会暂停等待核对。重新入队本身不代表任务已经恢复。
+
 对于已经在 registry 中注册且已 init 的本地仓库（例如你手动 `kc init` 过的 `keda-main`），可以直接用 `start` / `stop` 管理 daemon 生命周期，无需 `reinit --start-daemons`（后者会重置 `.kedacode.toml`）：
 
 ```bash

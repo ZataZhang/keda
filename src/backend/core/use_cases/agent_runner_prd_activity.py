@@ -32,14 +32,13 @@ class PrdActivityLease:
         """记录仓库、PRD 和 Issue 身份。"""
         self._repo_path = repo_path
         self._prd_relative_path = prd_relative_path
-        self._issue_number = (
-            issue_number.number if isinstance(issue_number, IssueSummary) else issue_number
-        )
-        self._issue = issue_number if isinstance(issue_number, IssueSummary) else None
+        # GitHub 适配器也提供同结构的 Issue，只有整数入口缺少仓库身份。
+        self._issue = None if isinstance(issue_number, int) else issue_number
+        self._issue_number = issue_number if isinstance(issue_number, int) else issue_number.number
         self._branch = (
-            resolve_issue_branch(repo_path, issue_number)
-            if isinstance(issue_number, IssueSummary)
-            else f"issue-{issue_number}"
+            resolve_issue_branch(repo_path, self._issue)
+            if self._issue is not None
+            else f"issue-{self._issue_number}"
         )
         self._agent = agent
         self._stop_event = threading.Event()
