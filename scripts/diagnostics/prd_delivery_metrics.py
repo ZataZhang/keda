@@ -156,7 +156,9 @@ def report(db: sqlite3.Connection, since: str = "", repositories: tuple[str, ...
         "qualified": qualified,
         "qualified_rate": _ratio(qualified, len(group)),
         "tracked_issues": complete,
-        "observed_takeovers": sum(task.takeover for task in group),
+        "observed_takeovers": sum(task.takeover for task in group)
+        if complete and complete == len(group)
+        else None,
         "autonomous_rate": _ratio(automated, complete),
         "framework_blocked_issues": sum(task.blocked for task in group),
         "framework_blocked_rate": _ratio(

@@ -57,7 +57,7 @@ def test_frozen_rounds_with_new_failures(
 
     def review(request, prompt):
         prompts.append(prompt)
-        assert f'"remaining_rounds": {limit-len(prompts)}' in prompt
+        assert f'"remaining_rounds": {limit - len(prompts)}' in prompt
         policy["max_rounds"] = 1
         return _route_reply()
 
@@ -327,3 +327,47 @@ def test_repeated_check_across_diagnosis(request_context, diagnosis_graph, monke
     assert requests[2].resume_session_id is None
     assert "verification_streak" in requests[2].prompt_override
     assert "补齐导出路径" in requests[2].prompt_override
+
+
+@pytest.mark.parametrize(
+    "change,progress",
+    [
+        ("removed", True),
+        ("reordered", False),
+        ("renamed", False),
+        ("truncated", False),
+        ("command", False),
+    ],
+)
+def test_failure_set_requires_strict_reduction(request_context, change, progress, monkeypatch):
+    """同一工作树按实际失败项判断，单独换文案或命令不延长预算。"""
+    from backend.core.shared.models.agent_runner import CommandResult
+    from backend.core.use_cases.agent_runner_check_result import (
+        CheckFailureHistory,
+        assess_check_failure,
+    )
+    from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
+
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_commit.worktree_change_fingerprint", lambda *_: "same"
+    )
+    chain = DiagnosisChain()
+    history = CheckFailureHistory()
+    cases = {"removed": "a", "reordered": "ba", "renamed": "c", "truncated": "a", "command": "a"}[
+        change
+    ]
+    for index, names in enumerate(("ab", cases)):
+        command = ("pytest", "-x") if index and change == "command" else ("pytest",)
+        output = "".join(f"FAILED test_k.py::test_{name} - assert False\n" for name in names)
+        if not index or change != "truncated":
+            output += f"{len(names)} failed in {index}.20s"
+        assessment = assess_check_failure(
+            [CommandResult(command, 1, output, "")],
+            worktree_fingerprint="same",
+            history=history,
+            position=("verification", index),
+        )
+        chain.observe_verification(assessment.normalized, assessment.failed_cases)
+        chain.observe(request_context, "verification")
+    assert chain.fewer_failures is progress
+    assert chain.changed is progress

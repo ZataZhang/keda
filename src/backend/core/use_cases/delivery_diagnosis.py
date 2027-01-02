@@ -31,14 +31,21 @@ class DiagnosisChain:
     changed: bool | None = None
     verification: CheckFailureSnapshot | None = None
     verification_streak: int = 0
+    failed_cases: frozenset[str] | None = None
+    previous_cases: frozenset[str] | None = None
+    fewer_failures: bool = False
+    visited: set[tuple[str, str]] = field(default_factory=set)
 
-    def observe_verification(self, snapshot: CheckFailureSnapshot | None) -> None:
+    def observe_verification(
+        self, snapshot: CheckFailureSnapshot | None, failed_cases: frozenset[str] | None = None
+    ) -> None:
         """交付图重新进入时沿用连续失败记录，成功、未知和不同输入切断连续性。"""
         if snapshot and snapshot == self.verification:
             self.verification_streak += 1
         else:
             self.verification_streak = int(snapshot is not None)
         self.verification = snapshot
+        self.failed_cases = failed_cases if snapshot else None
 
     def observe(self, request: AgentExecutionRequest, phase: str) -> None:
         """仅比较本地提交、工作树内容和失败阶段，日志改写不能伪造进度。"""
@@ -53,7 +60,21 @@ class DiagnosisChain:
             raise
         except (OSError, RuntimeError, subprocess.SubprocessError):
             current = None
-        self.changed = current != self.previous if current and self.previous else None
+        # 循环切回先前阶段不产生新进展。相同命令下已确认消除的用例可独立计入。
+        self.fewer_failures = bool(
+            current
+            and self.failed_cases
+            and self.previous_cases
+            and self.failed_cases < self.previous_cases
+        )
+        self.previous_cases = self.failed_cases
+        self.changed = (
+            (current not in self.visited or self.fewer_failures)
+            if current and self.previous
+            else None
+        )
+        if current:
+            self.visited.add(current)
         self.previous = current
 
     def context(self, request: AgentExecutionRequest) -> str:
@@ -62,6 +83,7 @@ class DiagnosisChain:
             "round": self.used,
             "worktree_or_stage_changed": self.changed,
             "stalled": self.stalled,
+            "fewer_failures": self.fewer_failures,
             "verification_streak": self.verification_streak,
             "pr": None,
         }

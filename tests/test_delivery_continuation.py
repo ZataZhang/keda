@@ -518,6 +518,25 @@ def test_changed_prd_workspace_stays_protected(delivery, monkeypatch):
     assert not request.github_client.list_issue_comments(42)
 
 
+def test_interrupted_implementation_rechecks_published_materials(delivery, monkeypatch):
+    """即使已有实现会话也不能跳过准备阶段原有的发布材料核对。"""
+    store, request = delivery
+    interrupt_commit(request, "implement")
+    assert not scan(request)
+
+    def reject(issue, path, runner, *, reuse):
+        assert issue.number == 42 and path == request.worktree_path and reuse.base_ref
+        raise ValueError("published materials differ")
+
+    monkeypatch.setattr(
+        "backend.core.use_cases.issue_prd_publication.ensure_published_materials", reject
+    )
+    with pytest.raises(WorkflowOutcomeUnknownError, match="原发布材料"):
+        dispatch(request)
+    assert all(run.state == "needs_reconciliation" for run in store.list_runs())
+    assert not request.github_client.list_issue_comments(42)
+
+
 def test_changed_head_does_not_restart(delivery):
     """提交漂移时保留待核对节点，不产生新调用或认领。"""
     store, request = delivery

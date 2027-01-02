@@ -33,6 +33,7 @@ uv run python -m scripts.diagnostics.prd_delivery_metrics --db "$HOME/.kedacode/
 | 输出 | 口径 |
 |---|---|
 | qualified_rate | 有成功交付图及成功发布子图、草稿地址、最终提交与独立验证输入一致且明确绿灯或黄灯的需求数 / 全部需求数。无签字的草稿不计入 |
+| observed_takeovers | 所有需求的每次执行均有接管跟踪标记时，返回观察到人工接管的需求数。没有样本或跟踪不完整时为 `null` |
 | autonomous_rate | 具备上述证据且无验证者接管记录的需求数 / 全部运行均有新版跟踪的需求数。无法识别线下介入 |
 | tokens_per_qualified | 全组可归属调用的输入、输出及缓存读写用量总和 / 合格需求数。含失败投入。单位是 token，不能折算为账单金额 |
 | resolution_rate | 复查通过并且未复发的标识数 / 同需求内去重的标识数 |

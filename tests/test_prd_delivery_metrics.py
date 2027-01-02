@@ -80,4 +80,17 @@ def test_delivery_metrics(tmp_path):
     assert report(db)["autonomous_rate"] == 0
     assert report(db)["tokens_per_qualified"] is None
     assert report(db, repositories=("b",))["qualified"] == 0
+    assert report(db)["observed_takeovers"] == 1
+    db.execute("DELETE FROM workflow_node_executions WHERE node_id IN ('claim', 'implement')")
+    db.execute("DELETE FROM agent_invocation_events")
+    db.commit()
+    unknown = json.loads(
+        subprocess.check_output(
+            [sys.executable, "-m", "scripts.diagnostics.prd_delivery_metrics", "--db", str(path)]
+        )
+    )
+    assert unknown["tracked_issues"] == 0
+    assert unknown["observed_takeovers"] is None
+    assert unknown["autonomous_rate"] is None
+    assert unknown["tokens_per_qualified"] is None
     db.close()

@@ -306,7 +306,11 @@ def diagnose_delivery_recovery(
             decision = replace(decision, session_strategy="fresh")
         assert_active_runner_claim_owned()
         if chain.used > 1:
-            chain.stalled = 0 if chain.changed and decision.has_progress else chain.stalled + 1
+            chain.stalled = (
+                0
+                if chain.fewer_failures or (chain.changed and decision.has_progress)
+                else chain.stalled + 1
+            )
         stop = None
         if decision.action == "wait" and decision.failure_type != "environment":
             stop = "未确认临时环境故障，不执行等待。"
@@ -327,6 +331,7 @@ def diagnose_delivery_recovery(
             target_node=decision.target_node,
             has_progress=decision.has_progress,
             changed=chain.changed,
+            fewer_failures=chain.fewer_failures,
             diagnosis_round=chain.used,
             remaining_rounds=chain.policy.max_rounds - chain.used,
             stalled=chain.stalled,

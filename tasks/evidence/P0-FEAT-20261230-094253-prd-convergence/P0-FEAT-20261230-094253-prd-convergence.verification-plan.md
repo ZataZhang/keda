@@ -1,13 +1,31 @@
-# PRD 交付复查验证计划
+# 复验步骤
 
-所有操作在隔离的本地仓库进行。只读核对真实账本不改变任务状态。不得调用真实业务 API 或以测试输出签署人审。
+工作树根目录，PATH 首位为 .venv/bin，T 指向本机的 scripts 目录。先运行以下命令。不同组均从新的临时目录入口执行 kc run --repo-id demo --issue 1 --progress。独立探针重新打开数据库、Git 和执行器记录。
 
-| 验收项 | 验证入口和反例 | 关键观察 |
-|---|---|---|
-| rv-1 | 在项目虚拟环境执行 `python tests/support/workflow_delivery/goal_replay.py batch` | 实际 kc run、Git、SQLite 与本地 forge 显示成组交接，两项同轮修复后完整复查 |
-| rv-2 | 同上改为 `repeated`，另执行 test_delivery_diagnosis.py | 重复项保留，变更文案不算进展，冻结预算仍生效 |
-| rv-3 | 同一反例与 test_agent_recovery_diagnosis.py | 终止摘要和评论读回包含最新核实结果，凭据不泄漏 |
-| rv-4 | test_issue_prd_resume.py、test_workflow_owned_delivery.py，真实 Git 与 bare 远端 | 验证正常导航追加、附件篡改、落后基线、脏树、冲突、认领撤销和持久化 |
-| rv-5 | test_prd_delivery_metrics.py 和只读报告入口 | 统计同号跨仓、同仓多轮、缺失费用、无签字和签字提交漂移 |
+```sh
+python tests/support/workflow_delivery/goal_replay.py batch repeated > "$T/c-final2"
+for n in progress stalled takeover; do python "$T/take.py" "$n" > "$T/z-$n"; done
+for n in clean conflict; do python "$T/rebase4.py" "$n" > "$T/z-$n"; done
+for n in navigation tamper; do python "$T/navig.py" "$n" > "$T/x-$n"; done
+python "$T/cprobe2.py"
+python -m pytest --no-testmon -q tests/test_delivery_continuation.py tests/test_issue_prd_resume.py tests/test_delivery_diagnosis.py
+python -m pytest --no-testmon -q tests/test_prd_delivery_metrics.py
+python -m scripts.diagnostics.prd_delivery_metrics --db "$HOME/.kedacode/console.db" --repo-id keda --since 2026-12-30T00:00:00+08:00
+just test
+just lint --repo
+```
 
-验证边界包括确定性模型、隔离 forge 和测试仓库。rv-4 使用运行器的工作树准备入口，不在日常仓库执行写操作。验证失败应修复后重新运行。保留人工核对和最终独立验证。
+无变化、接管、冲突和正文变更应停止，合法导航和五次真实修复应继续。历史统计随采集时点变化。
+
+## 第二轮对照
+
+执行器与托管替身仍由本机脚本提供。目标工作树的根目录执行以下命令。
+
+```sh
+python "$T/advanced.py" progress > "$T/advanced" 2>&1
+python "$T/missing.py" repeated > "$T/missing"
+python "$T/lease2.py" receipt-lease > "$T/cleases"
+python "$T/cextra.py"
+python -m pytest --no-testmon -q tests/test_prd_delivery_metrics.py
+git diff --exit-code 1698513b HEAD -- src tests/support/workflow_delivery
+```

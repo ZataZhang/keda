@@ -1,13 +1,70 @@
-# 按需求核对指标
+# 按需求核对统计
 
-基线 3214f917，2026-12-30 本地验证。变更代码与测试路径及内容的 SHA-256 为 `67c19ba9ca7641523d73db3ace901788c73c056abb6f404bc4f716314b23e518`。
+2027-01-03，基线 fedcb6f5，代码 1698513b1d0ddf7813a65a8b8faa49dbd25538a8，树 412ea1ab49a71bb595fca954e528c3d9facc5980。隔离 macOS HOME，kc、Git 和 SQLite 使用真实进程，模型与托管端使用确定性替身。
 
-```bash
-uv run pytest --no-testmon -q tests/test_prd_delivery_metrics.py
+执行 tests/test_prd_delivery_metrics.py，从独立 SQLite 调用实际命令。两仓同号分别计数，同仓重试去重，另有一项巡检。签字匹配的合格率为 0.5，单次成本 21，删除用量证据后为 null。以下是从 2026-12-30 零时起仅限本仓的只读真实历史样本，非本次修改后的效果预测。无匹配签字，无法估计单位成本。
+
+```text
+{
+  "issues": 3,
+  "runs": {
+    "cancelled": 2,
+    "failed": 6
+  },
+  "other_delivery_runs": 17,
+  "failed_nodes": {
+    "prepare": 4,
+    "implement": 2
+  },
+  "framework_reasons": {
+    "lease_lost": 3,
+    "published_materials": 1,
+    "dependency_base": 1
+  },
+  "qualified": 0,
+  "qualified_rate": 0.0,
+  "tracked_issues": 3,
+  "observed_takeovers": 0,
+  "autonomous_rate": 0.0,
+  "framework_blocked_issues": 3,
+  "framework_blocked_rate": 1.0,
+  "finding_count": 60,
+  "resolution_rate": 0.0,
+  "repeat_rate": 0.8051948051948052,
+  "calls": 161,
+  "calls_with_usage": 153,
+  "observed_tokens": 2770475446,
+  "tokens_per_qualified": null
+}
 ```
 
-在独立进程读临时 SQLite。同仓两次认领合并计数，另一仓同号分开，巡检单列。两项中一项有匹配签字，合格率 50%，每项合格交付 21 token。
+## 删除接管跟踪和用量后的对照
 
-签字提交漂移不计入合格。加入接管后自主交付率为 0，缺用量后单项成本为 null。
+原样本有一项接管，自主率为 0。旧统计在跟踪缺失时给出接管数 0。修复后从持久化样本删除接管事件、跟踪标记与用量，再开新进程读取，签字事实仍保留，接管、自主率和单位成本均未知。
 
-模型及代码托管服务使用隔离替身。以上为实施侧记录，独立验证和人审仍待完成。
+```json
+{
+  "issues": 2,
+  "runs": {
+    "failed": 1,
+    "succeeded": 2
+  },
+  "other_delivery_runs": 1,
+  "failed_nodes": {},
+  "framework_reasons": {},
+  "qualified": 1,
+  "qualified_rate": 0.5,
+  "tracked_issues": 0,
+  "observed_takeovers": null,
+  "autonomous_rate": null,
+  "framework_blocked_issues": 0,
+  "framework_blocked_rate": null,
+  "finding_count": 2,
+  "resolution_rate": 1.0,
+  "repeat_rate": 0.3333333333333333,
+  "calls": 0,
+  "calls_with_usage": 0,
+  "observed_tokens": null,
+  "tokens_per_qualified": null
+}
+```
