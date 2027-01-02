@@ -1,6 +1,15 @@
 (() => {
   const prototypeRegistry = [
     {
+      id: 'queue-decisions', title: '任务中心 · 待我决定', project: 'keda', module: 'Agent Runner / 值守看板', system: 'Keda Console',
+      form: 'code-native', version: 'v1.0', updatedAt: '2027-01-02', availability: 'available', validationLevel: 'interactive prototype',
+      primaryFlow: '表格或分栏筛选待我决定，展开影响，预览选择并模拟提交或失效。',
+      description: '复用 Console 的任务列表和详情抽屉。仅处理示例，不写入真实任务。',
+      preview: './runner-watchboard/assets/decisions.png', entry: './runner-watchboard/decisions.html', source: './runner-watchboard/prototype.md',
+      provenance: ['decisions','decisions-preview','decisions-result','decisions-stale','decisions-split','decisions-mobile'].map(name => './runner-watchboard/assets/' + name + '.source.md'),
+      relationships: [{ id: 'runner-watchboard', label: '查看单仓恢复原型' }],
+    },
+    {
       id: 'kc-workbench', title: '任务工作台与 Console 八页', project: 'keda', module: 'Console / Dashboard', system: 'Keda Console',
       form: 'code-native', version: 'v0.16', updatedAt: '2026-12-15', availability: 'available', validationLevel: 'interactive prototype',
       primaryFlow: '浏览内置工作流的分支与回路，逐条核对节点条件，或回放任务样例。',
