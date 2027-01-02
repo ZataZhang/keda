@@ -175,6 +175,8 @@ def test_switch_keeps_used_rounds_and_new_evidence(request_context, diagnosis_gr
 
     def execute(candidate):
         agents.append(candidate.selected_agent)
+        if len(agents) > 1:
+            assert candidate.prompt_override.count("Repair GitHub Issue") == 1
         raise recovery_cases._failure()
 
     answers = iter([_route_reply("switch"), _route_reply()])
@@ -288,10 +290,15 @@ def test_repeated_check_across_diagnosis(request_context, diagnosis_graph, monke
     monkeypatch.setattr(type(request_context), "latest_implementation_session", lambda _: "old")
     monkeypatch.setattr(execution_loop, "get_head_sha", lambda *_: "before")
     monkeypatch.setattr(execution_loop, "has_changes", lambda *_: True)
-    monkeypatch.setattr(
-        "backend.core.use_cases.agent_runner_attempt_recording.worktree_change_fingerprint",
-        lambda *_: "modified" if scenario == "changed" and len(requests) == 4 else "original",
-    )
+
+    def fingerprint(*_):
+        return "modified" if scenario == "changed" and len(requests) == 4 else "original"
+
+    # 记录失败和交接前的读回必须使用相同现场。
+    for module in ("agent_runner_attempt_recording", "agent_runner_commit"):
+        monkeypatch.setattr(
+            f"backend.core.use_cases.{module}.worktree_change_fingerprint", fingerprint
+        )
 
     def verify(*_):
         checks.append(1)

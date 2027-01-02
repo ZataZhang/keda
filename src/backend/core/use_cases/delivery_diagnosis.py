@@ -31,6 +31,9 @@ class DiagnosisChain:
     changed: bool | None = None
     verification: CheckFailureSnapshot | None = None
     verification_streak: int = 0
+    # 只存于本轮内存，不能把原始返工证据写进公开评论或下一次认领。
+    check_excerpt: str | None = field(default=None, repr=False)
+    check_identity: tuple[str, int, str, str] | None = None
 
     def observe_verification(self, snapshot: CheckFailureSnapshot | None) -> None:
         """交付图重新进入时沿用连续失败记录，成功、未知和不同输入切断连续性。"""
@@ -39,6 +42,8 @@ class DiagnosisChain:
         else:
             self.verification_streak = int(snapshot is not None)
         self.verification = snapshot
+        self.check_excerpt = None
+        self.check_identity = None
 
     def observe(self, request: AgentExecutionRequest, phase: str) -> None:
         """仅比较本地提交、工作树内容和失败阶段，日志改写不能伪造进度。"""

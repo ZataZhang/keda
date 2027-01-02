@@ -1,9 +1,16 @@
-# RV-3 换版本和人工接管
+# 更换执行器、提交与人工接管
 
-隔离验证脚本在两个实际 Git 提交 `79a2409a286909d51a54d2b163e7d39a32080655` 和 `8b25cb38388654dff7ea880f5b26895333110cce` 上分别产生不同断言。第一次返工收到 `first_version_marker`，第二次收到 `second_version_marker`，未混入首轮标记。第二次返工中夹具设置 `human/taken-over`，预算上限为四次。结束后读回共 3 次调用，其中 2 次返工。另见本地 `heads` 和调用记录。
+2027-01-03，基线 fedcb6f5，代码 63b5b4627f12a941a128ec20ececc657f1be3f37，树 2863ceb41d534153bc7e22ffcceebbeb050384cc。macOS 隔离 HOME，真实 Git、SQLite、kc 和验证子进程。仅托管网络与外部模型使用确定性替身。
 
-在隔离仓库执行 `kc run --repo-id demo --issue 1`，使用真实 Git、Runner 和验证脚本。本地 GitHub 夹具与接收提示词的子进程替代外部服务。检查的是失败信息传递，未测量模型修复率。
+旧实现将整份交接提示拼到后续返工请求，导致第二版同时含有两版标记。修复后以同样场景重新运行。授权候选为 codex、claude 两个隔离进程，完整调用中第 3、5 次是只读诊断。第 4 次收到第一版断言和检查入口参数的建议。其后实际提交第二版并重新检查，第 6 次只收到第二版断言。此时外部客户端添加 human/taken-over，日志为已由人工接管，退出 1，无后续执行或 PR。若沿用旧实现，最后一行执行器记录中的 first 会为 True，双标记断言会失败。
 
-基于 `62320917` 的未提交工作树。按路径排序拼接变更的源码和测试文件，SHA-256 为 `d78effa68d440319654cc2662d75e0dd259fad958c62015aec101d69faa9d48b`。本地原始记录位于 `.agent-runner/rv/kc-rv-versions-i48aq4jg/` 下的 `received.jsonl`、`raw.log` 和 `forge-state.json`，未随文档发布。
+```text
+fswitch3 calls 6 comments 2 token/sentinel False
+heads ['dd746cb3d2ef8b8cbc8375866e583698a1ed0445', 'dd746cb3d2ef8b8cbc8375866e583698a1ed0445', 'ea1e6b1a10ea155ff3518cc691b76cec012f4f61']
+2 codex first True second False guidance False
+4 claude first True second False guidance True
+6 claude first False second True guidance True
+takeover: stopped, no PR
+```
 
-Runner 记录“已由人工接管”并以 1 退出。剩余两次返工机会未使用。
+补验确认第一版 HEAD 的 entry.py 为 version = 1，第二版为 version = 2。第四次请求实收第一版完整 HEAD、待提交 README.md、同一命令连续失败 2 次、实际 null 的断言和输入不变时不要重复原尝试的说明。已证无效的方法是保留同一实现和修改、原样复跑命令。没有从操作轨迹猜测执行者意图。独立探针逐项删除上述六个事实中的一个，每次都拒绝。最后一次请求仅含第二版断言及对应新 HEAD。

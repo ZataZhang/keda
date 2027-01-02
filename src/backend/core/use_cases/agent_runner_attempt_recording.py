@@ -283,6 +283,22 @@ def _handle_external_check_failure(
     chain = context.request.diagnosis_chain
     if chain and failure_phase == "verification":
         chain.observe_verification(assessment.normalized)
+        if (
+            isinstance(failure, VerificationFailedError)
+            and assessment.snapshot.worktree_fingerprint
+        ):
+            from backend.core.use_cases.agent_runner_feedback import (
+                failed_verification_results,
+                format_prompt_result,
+            )
+            from backend.core.use_cases.agent_runner_recovery_context import check_identity
+
+            failed = failed_verification_results(failure.verification_results)
+            if failed:
+                chain.check_identity = check_identity(
+                    context.request, assessment.snapshot.worktree_fingerprint
+                )
+                chain.check_excerpt = format_prompt_result(failed[0])[:24000]
     if assessment.directive is not None:
         if assessment.directive.block_type == "recovery_stalled":
             _record_recovery_stalled(context, assessment.directive, failure_phase)

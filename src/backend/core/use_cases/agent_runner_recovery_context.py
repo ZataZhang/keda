@@ -101,3 +101,31 @@ def recovery_context(
         + json.dumps(facts, ensure_ascii=False)
         + ("\n" + guidance if guidance else "")
     )
+
+
+def check_identity(request: AgentExecutionRequest, tree: str) -> tuple[str, int, str, str]:
+    """把临时诊断限定在原工作树、工单、分支与含未提交内容的快照内。"""
+    return (
+        str(request.worktree_path.resolve()),
+        request.issue.number,
+        request.expected_branch,
+        tree,
+    )
+
+
+def current_check_excerpt(request: AgentExecutionRequest) -> str | None:
+    """在已获准的执行器交接前重新核对现场，版本变化时不再传递旧诊断。"""
+    from backend.core.use_cases.agent_runner_commit import worktree_change_fingerprint
+
+    chain = request.diagnosis_chain
+    if not chain or not chain.check_identity:
+        return None
+    try:
+        tree = worktree_change_fingerprint(request.worktree_path, request.process_runner)
+        if tree and check_identity(request, tree) == chain.check_identity:
+            return chain.check_excerpt
+    except (ClaimLeaseLost, InterruptedError):
+        raise
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return "原检查与当前工作树的对应关系未知。请先重跑原检查，不沿用旧断言。"
