@@ -658,7 +658,7 @@ def publish_validation_evidence(
         latest = ArchiveComparison.capture(worktree_path, process_runner, issue, github_client)
         if not latest or latest.pr != pr_context:
             raise RuntimeError("证据发布前 PR 状态或检查变化，需要重新验证。")
-        body += latest.summary()
+        body += latest.summary(config)
         if previous:
             if previous[-1].body != body:
                 github_client.edit_issue_comment(previous[-1].comment_id, body)

@@ -3657,6 +3657,9 @@ def test_archive_receipt_only_reuses_exact_move(
     pending = root / "tasks/pending/demo.md"
     pending.parent.mkdir(parents=True)
     pending.write_text("demo", encoding="utf-8")
+    review = root / "tasks/evidence/demo/human-review-checklist.md"
+    review.parent.mkdir(parents=True)
+    review.write_text("review\n", encoding="utf-8")
     (root / ".gitignore").write_text(".iar/\n", encoding="utf-8")
     runner = SubprocessRunner()
 
@@ -3672,6 +3675,15 @@ def test_archive_receipt_only_reuses_exact_move(
 
     class Client:
         base = "a" * 40
+        review_head = ""
+
+        def list_issue_comment_records(
+            self, number, *, trusted_only, body_contains, require_success
+        ):
+            from types import SimpleNamespace
+
+            assert number == 7 and trusted_only and require_success
+            return [SimpleNamespace(body=f"已核对 {self.review_head}", comment_id=9)]
 
         def get_pull_request_context(
             self, branch: str, *, require_success: bool
@@ -3716,14 +3728,38 @@ def test_archive_receipt_only_reuses_exact_move(
     comparison = ArchiveComparison.capture(root, runner, issue, client)
     assert (
         comparison
-        and original in comparison.summary()
-        and git("rev-parse", "HEAD") in comparison.summary()
+        and original in comparison.summary(config)
+        and git("rev-parse", "HEAD") in comparison.summary(config)
     )
+    raw = evidence / "rv-1-run.txt"
+    raw.unlink()
+    with pytest.raises(RuntimeError, match="重新验证"):
+        comparison.summary(config)
+    foreign = root.parent / "other-evidence.txt"
+    foreign.write_text("actual", encoding="utf-8")
+    raw.symlink_to(foreign)
+    with pytest.raises(ValidationEvidenceError, match="本地原始证据"):
+        verify()
+    raw.unlink()
+    raw.write_text("actual", encoding="utf-8")
     client.base = "b" * 40
     with pytest.raises(RuntimeError, match="重新验证"):
-        ArchiveComparison.capture(root, runner, issue, client).summary()
+        ArchiveComparison.capture(root, runner, issue, client).summary(config)
     assert verify() == 2
     (root / "auth.py").write_text("enabled = False", encoding="utf-8")
     git("add", "auth.py")
     git("commit", "-m", "auth")
     assert verify() == 3
+    client.review_head = git("rev-parse", "HEAD")
+    with review.open("a", encoding="utf-8") as output:
+        print("- 核对记录 https://github.com/example/repo/pull/7#issuecomment-9", file=output)
+    git("commit", "-am", "record")
+    assert verify() == 3
+    client.review_head = ""
+    with pytest.raises(RuntimeError, match="重新验证"):
+        ArchiveComparison.capture(root, runner, issue, client).summary(config)
+    assert verify() == 4
+    with review.open("a", encoding="utf-8") as output:
+        print("改变验收要求", file=output)
+    git("commit", "-am", "change expectation")
+    assert verify() == 5

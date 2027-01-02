@@ -738,11 +738,8 @@ def ensure_validation_commands_pass(
     (:func:`run_evidence_check`):所有 item 跑完后一次性聚合全部失败,而不是
     遇到第一条就停。通过判据不变——任一项未通过仍然阻断交付。
 
-    当 ``reexecute_cache_enabled`` 开启且工作区干净时,按 ``HEAD`` 的 tree SHA
-    指纹缓存"该 item 的该命令已通过":同一份已提交代码再次进入(如
-    blocked-continue、换 agent、重新 claim)直接跳过复跑,避免重复跑 e2e。
-    工作区一旦脏(有未提交改动)即不读不写缓存、照常复跑。证据文件是否齐全
-    仍由 ``ensure_validation_evidence_ready`` 单独把关,缓存命中不绕过它。
+    缓存要求干净工作树、有效原始文件和相同输入。显式允许的记录变更由
+    ArchiveComparison 在命令前后核对；独立验证和远端检查始终单独执行。
 
     Raises:
         ValidationEvidenceError: 任一命令被 keda 复跑后未通过或超时；错误消息
@@ -785,8 +782,6 @@ def ensure_validation_commands_pass(
     cache_path = _rv_reexec_cache_path(worktree_path)
     cache_entries = _load_rv_reexec_cache(cache_path) if tree_fingerprint else {}
     newly_passed: dict[str, str] = {}
-    # oracle 摘要按次计算一次:同一轮内脚本内容不变,逐条重算既无必要也会让
-    # 中途被改写的脚本产生前后不一致的键。
     oracle_digest = evidence_oracle_digest(worktree_path, config, issue)
 
     def _cache_key_for_block(block: EvidenceBlock) -> str | None:
@@ -823,7 +818,7 @@ def ensure_validation_commands_pass(
         if block.command in allowed:
             original = comparison.original(cache_key.partition("|")[2]) if comparison else None
             if original is None:
-                _logger.info("场景 %s 无法确认同一 PR 的纯归档，重新验证。", block.item_number)
+                _logger.info("场景 %s 无法确认同一 PR 的纯记录变化，重新验证。", block.item_number)
                 return False
             references[block.item_number] = original
             reused[block.item_number] = (block, cache_key)
@@ -900,6 +895,11 @@ def ensure_validation_commands_pass(
         )
     ):
         raise ValidationEvidenceError("复验期间验证输入已变化，停止发布并重新检查。")
+    if comparison and any(
+        comparison.original(reused[number][1].partition("|")[2]) != original
+        for number, original in references.items()
+    ):
+        raise ValidationEvidenceError("原验证或人审来源已变化，需要重新验证。")
     if comparison and tree_fingerprint:
         for key in passed:
             comparison.remember(key.partition("|")[2], tree_fingerprint, newly_passed[key])

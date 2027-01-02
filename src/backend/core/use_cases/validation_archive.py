@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from backend.core.shared.interfaces.agent_runner import IGitHubClient, IProcessRunner
-from backend.core.shared.models.agent_runner import IssueSummary, PullRequestContext
+from backend.core.shared.models.agent_runner import AppConfig, IssueSummary, PullRequestContext
 from backend.core.shared.models.product_identity import state_home
 from backend.core.use_cases.agent_runner_git import get_current_branch, get_head_sha
 from backend.core.use_cases.agent_runner_prompt_handoffs import extract_prd_path
@@ -23,6 +23,7 @@ class ArchiveComparison:
     runner: IProcessRunner
     issue: IssueSummary
     pr: PullRequestContext
+    client: IGitHubClient
 
     @classmethod
     def capture(
@@ -42,7 +43,7 @@ class ArchiveComparison:
             or pr.pr_url != f"{issue.url.rsplit('/issues/', 1)[0]}/pull/{pr.number}"
         ):
             return None
-        return cls(root, runner, issue, pr)
+        return cls(root, runner, issue, pr, client)
 
     def _git(self, *args: str) -> str:
         result = self.runner.run(["git", "--no-replace-objects", *args], cwd=self.root, check=False)
@@ -69,7 +70,7 @@ class ArchiveComparison:
         path.write_text(json.dumps([self.pr.head_sha, tree, when]), encoding="utf-8")
 
     def original(self, scenario: str) -> tuple[str, str] | None:
-        """只接受唯一父提交到当前提交之间原封不动的同一 PRD 移动。"""
+        """只接受单亲提交中的原样归档或同一任务的人审记录追加。"""
         pending = extract_prd_path(self.issue.body)
         if not pending or not re.fullmatch(r"tasks/pending/[A-Za-z0-9_.-]+\.md", pending):
             return None
@@ -97,9 +98,37 @@ class ArchiveComparison:
             "HEAD",
         )
         blob = self._git("rev-parse", f"{head}:{pending}")
-        if not blob or delta != f":100644 100644 {blob} {blob} R100\t{pending}\t{archived}":
-            return None
-        return head, when
+        if blob and delta == f":100644 100644 {blob} {blob} R100\t{pending}\t{archived}":
+            return head, when
+        if self._review_append(delta, Path(pending).stem, head):
+            return head, when
+        return None
+
+    def _review_append(self, delta: str, stem: str, head: str) -> bool:
+        # 只允许追加同一 PR 上已读回的核对链接。该链接不改变任何验收状态。
+        path = f"tasks/evidence/{stem}/human-review-checklist.md"
+        change = re.fullmatch(
+            r":100644 100644 ([0-9a-f]{40}) ([0-9a-f]{40}) M\t" + re.escape(path), delta
+        )
+        reader = getattr(self.runner, "read_git_blob", None)
+        if not change or not reader or not self.pr.number:
+            return False
+        for oid in change.groups():
+            size = self._git("cat-file", "-s", oid)
+            if not size.isdigit() or not 0 < int(size) <= 256_000:
+                return False
+        prior, updated = (reader(self.root, oid) for oid in change.groups())
+        if not prior.endswith(b"\n") or not updated.startswith(prior):
+            return False
+        suffix = updated[len(prior) :]
+        records = self.client.list_issue_comment_records(
+            self.pr.number, trusted_only=True, body_contains=head, require_success=True
+        )
+        return any(
+            record.body.strip() == f"已核对 {head}"
+            and suffix == f"- 核对记录 {self.pr.pr_url}#issuecomment-{record.comment_id}\n".encode()
+            for record in records
+        )
 
     def _summary_path(self) -> Path:
         identity = repr((self.root.resolve(), self.issue.url, self.pr.head_sha))
@@ -111,7 +140,7 @@ class ArchiveComparison:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps([self._key("publication").name, references]), encoding="utf-8")
 
-    def summary(self) -> str:
+    def summary(self, config: AppConfig) -> str:
         """为当前版本附上原验证版本，不生成新的签核。"""
         path = self._summary_path()
         if not path.exists():
@@ -119,7 +148,45 @@ class ArchiveComparison:
         identity, references = json.loads(path.read_text(encoding="utf-8"))
         if identity != self._key("publication").name or self.pr.checks_state != "SUCCESS":
             raise RuntimeError("验证后 PR 身份、基线或检查状态变化，需要重新验证。")
+        if references and self._current_references(config, set(references)) != references:
+            raise RuntimeError("原始证据、核对记录或运行环境已变化，需要重新验证。")
         return "".join(
-            f"\n\n场景 {number} 仅归档，原验证 `{head}`（{when}），当前 `{self.pr.head_sha}`。"
+            f"\n\n场景 {number} 仅更新记录，原验证 `{head}`（{when}），当前 `{self.pr.head_sha}`。"
             for number, (head, when) in references.items()
         )
+
+    def _current_references(self, config: AppConfig, numbers: set[str]) -> dict[str, list[str]]:
+        from backend.core.use_cases.agent_runner_structured_evidence import load_evidence_manifest
+        from backend.core.use_cases.agent_runner_validation import (
+            evidence_oracle_digest,
+            resolve_issue_evidence_dir,
+        )
+        from backend.core.use_cases.validation_cache import (
+            _clean_tree_fingerprint,
+            _rv_reexec_cache_key,
+        )
+        from backend.core.use_cases.validation_inputs import evidence_inputs, runtime_digest
+
+        runtime = runtime_digest(self.root, config)
+        tree = _clean_tree_fingerprint(self.root, self.runner)
+        if not runtime or not tree:
+            return {}
+        directory = resolve_issue_evidence_dir(self.root, config, self.issue)
+        manifest = load_evidence_manifest(self.root, config, evidence_dir=directory)
+        oracle = evidence_oracle_digest(self.root, config, self.issue)
+        current = {}
+        for block in manifest.items:
+            number = str(block.item_number)
+            if number not in numbers:
+                continue
+            inputs = evidence_inputs(self.issue, block, directory, runtime)
+            if not inputs or block.command not in config.validation.record_only_commands:
+                return {}
+            key = _rv_reexec_cache_key(
+                tree, block.item_number, block.command, oracle + "|" + inputs
+            )
+            original = self.original(key.partition("|")[2])
+            if not original or number in current:
+                return {}
+            current[number] = list(original)
+        return current
