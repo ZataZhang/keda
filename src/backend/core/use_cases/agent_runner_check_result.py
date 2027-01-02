@@ -55,6 +55,7 @@ class CheckFailureAssessment:
     snapshot: CheckFailureSnapshot
     directive: CheckActionDirective | None
     normalized: CheckFailureSnapshot | None = None
+    failed_cases: frozenset[str] | None = None
 
 
 CheckFailureInput = subprocess.CalledProcessError | Sequence[CommandResult]
@@ -120,6 +121,22 @@ def _without_pytest_duration(output: str) -> str:
     return normalized[:start] + "<duration>" + normalized[end:]
 
 
+def _failed_cases(parts: _FailureParts) -> frozenset[str] | None:
+    """仅从有完整汇总的同一条命令取得失败用例，不记录原始参数或断言。"""
+    if len(parts) != 1:
+        return None
+    command, _, stdout, stderr = parts[0]
+    if not command or stderr.strip():
+        return None
+    summary = _PYTEST_SUMMARY.search(stdout.rstrip())
+    if not summary or "error" in summary.group():
+        return None
+    names = [match.group() for match in _PYTEST_FAILURE.finditer(stdout)]
+    if len(set(names)) != len(names) or str(len(names)) != summary.group().lstrip("= ").split()[0]:
+        return None
+    return frozenset(hashlib.sha256(repr((command, name)).encode()).hexdigest() for name in names)
+
+
 def assess_check_failure(
     failure: CheckFailureInput,
     *,
@@ -163,7 +180,7 @@ def assess_check_failure(
             failure_parts,
             reason=f"{position[0]} failed {streak} consecutive times with only pytest duration changing",
         )
-    return CheckFailureAssessment(snapshot, directive, normalized)
+    return CheckFailureAssessment(snapshot, directive, normalized, _failed_cases(failure_parts))
 
 
 def _failure_parts(
