@@ -35,3 +35,7 @@ tests/test_prd_delivery_metrics.py
 INFO    -  Documentation built in 9.97 seconds
 ✅ just lint --full flag valid: fix/kc-convergence-budget @ af8fedab
 ```
+
+## 未通过项
+
+第二轮独立复核 REJECT，接管组补验发现远端标签变更与本机发现之间仍有在途写入。详见 rv-2.md 最后一节。尚未获人工裁决，不合并、不归档。

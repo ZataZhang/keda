@@ -24,3 +24,19 @@ takeover ['exit 1', 'calls 2 checks 1', 'drafts 0'] diagnoses 0
 4ea300415e479ca3db2e944dca3a68ea50b6ebd5 4 [4, 5]
 unmerged True
 ```
+
+## 人工接管窗口的反例
+
+第二轮复核后按同样的 takeover 场景增加写入前后快照。用本地 scripts/last.py takeover 观察全部文件的 SHA-256 和修改时间，含临时提交请求。两次 Git HEAD 均为 2bb50b0d8bb9e6b24cec35e65748332aa981a889，状态均为 README.md 修改、entry.py 未跟踪。所有文件内容相同。接管标记设置后，在途执行器原样重写了临时提交请求，最后写入时间发生变化。没有新的调用、提交、推送或 PR。严格的无写入断言失败，因此保留阻塞。
+
+```text
+change ['.agent-runner/commit-request.json']
+sha256 before/after fb73575f950de643d2ace151e76f598e590ec9f2abd4fc923fcd3caa67cf0a2a
+mtime_ns before 1798908664530455199
+takeover cutoff_ns 1798908666596181000
+mtime_ns after 1798908669449599914
+exit 1
+calls 2 checks 1
+drafts 0
+AssertionError
+```
