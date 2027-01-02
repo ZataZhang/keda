@@ -16,3 +16,16 @@ just lint --repo
 ```
 
 无变化、接管、冲突和正文变更应停止，合法导航和五次真实修复应继续。历史统计随采集时点变化。
+
+## 第二轮对照
+
+执行器与托管替身仍由本机脚本提供。目标工作树的根目录执行以下命令。
+
+```sh
+python "$T/advanced.py" progress > "$T/advanced" 2>&1
+python "$T/missing.py" repeated > "$T/missing"
+python "$T/lease2.py" receipt-lease > "$T/cleases"
+python "$T/cextra.py"
+python -m pytest --no-testmon -q tests/test_prd_delivery_metrics.py
+git diff --exit-code 1698513b HEAD -- src tests/support/workflow_delivery
+```

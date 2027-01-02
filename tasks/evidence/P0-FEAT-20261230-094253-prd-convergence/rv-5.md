@@ -37,3 +37,34 @@
   "tokens_per_qualified": null
 }
 ```
+
+## 删除接管跟踪和用量后的对照
+
+原样本有一项接管，自主率为 0。旧统计在跟踪缺失时给出接管数 0。修复后从持久化样本删除接管事件、跟踪标记与用量，再开新进程读取，签字事实仍保留，接管、自主率和单位成本均未知。
+
+```json
+{
+  "issues": 2,
+  "runs": {
+    "failed": 1,
+    "succeeded": 2
+  },
+  "other_delivery_runs": 1,
+  "failed_nodes": {},
+  "framework_reasons": {},
+  "qualified": 1,
+  "qualified_rate": 0.5,
+  "tracked_issues": 0,
+  "observed_takeovers": null,
+  "autonomous_rate": null,
+  "framework_blocked_issues": 0,
+  "framework_blocked_rate": null,
+  "finding_count": 2,
+  "resolution_rate": 1.0,
+  "repeat_rate": 0.3333333333333333,
+  "calls": 0,
+  "calls_with_usage": 0,
+  "observed_tokens": null,
+  "tokens_per_qualified": null
+}
+```

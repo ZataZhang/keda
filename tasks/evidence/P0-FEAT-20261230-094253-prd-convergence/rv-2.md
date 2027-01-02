@@ -10,3 +10,17 @@ implemented=6
 stalled ['exit 1', 'calls 4 checks 3', 'drafts 0'] diagnoses 1
 takeover ['exit 1', 'calls 2 checks 1', 'drafts 0'] diagnoses 0
 ```
+
+## 真实换人与冻结额度
+
+独立运行 kc run，第一执行器用相同实现复跑后仍失败，诊断选择 switch。第二执行器切换到实现节点，诊断两次选择 continue。以下五列为候选、轮次、剩余额度、现场变化、失败集合减少。每个 Git 提交对应的实现版本和真实失败编号取自验证进程。即使有进展，额度用尽后也未继续派发。上文五轮修复走常规恢复预算，此组另测耗尽常规预算后的诊断。
+
+```text
+[('codex', 1, 2, None, False), ('claude', 2, 1, True, False), ('claude', 3, 0, True, True)]
+85fd000fd72d1d37944649367926919812667c2e 1 [1, 2, 3, 4, 5]
+85fd000fd72d1d37944649367926919812667c2e 1 [1, 2, 3, 4, 5]
+3f5291ad80e30f8d4a4ef13dbc8e09c252a56848 2 [2, 3, 4, 5]
+7095d7357e3abdfefe7fdecbbc9024b18ad33164 3 [3, 4, 5]
+4ea300415e479ca3db2e944dca3a68ea50b6ebd5 4 [4, 5]
+unmerged True
+```

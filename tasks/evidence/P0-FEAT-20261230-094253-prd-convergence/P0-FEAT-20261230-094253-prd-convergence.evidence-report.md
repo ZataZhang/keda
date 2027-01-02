@@ -16,3 +16,22 @@
 INFO    -  Documentation built in 12.28 seconds
 ✅ just lint --full flag valid: fix/kc-convergence-budget @ 1698513b
 ```
+
+## 实现树逐项复核
+
+1698513b 是运行器受验提交，4a41d859 仅变动证据。af8fedab 修复统计中没有覆盖的接管数据，已在该版本重验统计入口。下列为提交、树、两次 src 对象以及对比的全部非证据路径。验证脚本与运行器在两个版本间没有差异。
+
+```text
+af8fedabca208b6b642a4347314086a56cc341d5
+c617485bb0ff0e60fbfbb96e8692bc5a1bfe8815
+8259263dc1a0c69f2c413fa7c1ade3dfc6d42161
+8259263dc1a0c69f2c413fa7c1ade3dfc6d42161
+docs/architecture/prd-delivery-metrics.md
+scripts/diagnostics/prd_delivery_metrics.py
+tests/test_prd_delivery_metrics.py
+91 passed in 0.46s
+✅ just lint --full flag valid: fix/kc-convergence-budget @ af8fedab; skipping lint.
+90 passed in 0.41s
+INFO    -  Documentation built in 9.97 seconds
+✅ just lint --full flag valid: fix/kc-convergence-budget @ af8fedab
+```

@@ -8,3 +8,13 @@ goal_replay.py repeated 退出 1。两项重复缺口后出现新的 FR-3。独�
 repeated [(2, 0, 0, False), (2, 2, 0, False), (2, 2, 0, False), (1, 0, 0, False)]
 latest only True
 ```
+
+## 缺少最新依据
+
+在追加轮将外部评审结果换成 UNKNOWN，没有提供缺口、目标或方法。独立读取最终摘要首行，保留尚未核实的事实，不沿用旧的排查目标。检查四轮均未通过且草稿未合入。
+
+```text
+failed 首要缺口：prd_delivery · PRD delivery check failed. 尚未核实实现已落地，先完成可独立验证的交付物，保留 WIP。。诊断后追加 1 次尝试仍失败，停止自动恢复。
+reviews [False, False, False, False]
+PR [(True, None)]
+```

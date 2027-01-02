@@ -11,3 +11,14 @@ x-tamper exit 1 before 99a3c3d21ab3d79c07db95196f6dd9a3d20f12ca after 99a3c3d21a
  M guide.md
 x-navigation exit 0 before 99a3c3d21ab3d79c07db95196f6dd9a3d20f12ca after f0886a8e852d0b082ca07c91eae9bc3dbd5507bb upstream False guide published total_calls 2 PRs 1 dirty
 ```
+
+## 执行中失去租约
+
+两套 HOME 和 SQLite，原执行器在修改前被暂停 128 秒，第二个克隆在租期届满后认领。原执行器恢复时日志为 claim lease lost，退出 1。原提交与基线相同，本地干净，没有推送或创建草稿。接手者只推送一次且远端 head 与其一致。
+
+```text
+home []
+home base 64274861319855fcace33a9fdd9009f641d48ece head 64274861319855fcace33a9fdd9009f641d48ece dirty False
+second-home [('git_push', 'confirmed'), ('draft_pull_request_create', 'confirmed')]
+second-home base 64274861319855fcace33a9fdd9009f641d48ece head f37b1dc18977f3a673c7e16fd03b2b561261d4a8 dirty False
+```
