@@ -852,6 +852,10 @@ def ensure_validation_commands_pass(
         if config.validation.reexecute_cache_enabled
         else None
     )
+    from backend.core.use_cases.validation_inputs import evidence_inputs, runtime_digest
+
+    runtime = runtime_digest(worktree_path, config) if tree_fingerprint else None
+    evidence_root = resolve_issue_evidence_dir(worktree_path, config, issue)
     cache_path = _rv_reexec_cache_path(worktree_path)
     cache_entries = _load_rv_reexec_cache(cache_path) if tree_fingerprint else {}
     newly_passed: dict[str, str] = {}
@@ -861,20 +865,32 @@ def ensure_validation_commands_pass(
 
     def _cache_key_for_block(block: EvidenceBlock) -> str | None:
         """该 item 在当前代码树 / 命令 / oracle 上的缓存键；无指纹时为空。"""
-        if tree_fingerprint is None:
+        if tree_fingerprint is None or not runtime:
+            return None
+        inputs = evidence_inputs(issue, block, evidence_root, runtime)
+        if not inputs:
             return None
         return _rv_reexec_cache_key(
             tree_fingerprint,
             block.item_number,
             block.command,
-            oracle_digest,
+            oracle_digest + "|" + inputs,
         )
+
+    reused: dict[int, tuple[EvidenceBlock, str]] = {}
 
     def _skip_cached_block(block: EvidenceBlock) -> bool:
         """缓存命中时跳过复跑（同一代码树上该命令已真实通过）。"""
         cache_key = _cache_key_for_block(block)
         if cache_key is None or cache_key not in cache_entries:
             return False
+        reused[block.item_number] = (block, cache_key)
+        _logger.info(
+            "沿用原验证记录，场景 %s，原验证时间 %s，当前树 %s",
+            block.item_number,
+            cache_entries[cache_key],
+            tree_fingerprint,
+        )
         _logger.info(
             "Realistic Validation item %s: skipping re-execution; command "
             "already passed at tree %s.",
@@ -916,6 +932,13 @@ def ensure_validation_commands_pass(
             failure.progress_snapshot = report.progress_snapshot(tree_fingerprint, oracle_digest)
         raise failure
 
+    if reused and (
+        _clean_tree_fingerprint(worktree_path, process_runner) != tree_fingerprint
+        or runtime_digest(worktree_path, config) != runtime
+        or evidence_oracle_digest(worktree_path, config, issue) != oracle_digest
+        or any(_cache_key_for_block(block) != key for block, key in reused.values())
+    ):
+        raise ValidationEvidenceError("复验期间验证输入已变化，停止发布并重新检查。")
     if newly_passed:
         cache_entries.update(newly_passed)
         _save_rv_reexec_cache(cache_path, cache_entries)

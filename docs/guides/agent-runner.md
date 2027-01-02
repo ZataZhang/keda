@@ -7254,3 +7254,7 @@ node tests/visual-fixture/capture.mjs
 脚本输出临时目录。盲测时只提供其中的 `blind/`，按文件后缀把三个随机编号的候选与同状态的 `reference` 配对。先记录各组判断，再用上层 `captures.json` 中的 alias、路由、Git 提交、树、坐标和两张图的摘要核对。截图属于隔离浏览器样例，脚本不注册任务、不发送图片，也不生成模型读图回执或产品验收结论。
 
 修改 `tests/playwright-e2e/tests/visual-fixture/` 的 PR 会在 Ubuntu 的 Frontend Build 中复用 Chromium 运行样例。`sidebar-fixture` 保留原图、匿名副本和对照记录三天，不上传隔离 Git 仓库。
+
+### 验证材料的逐项核对
+
+开启 `validation.reexecute_cache_enabled` 时，复验会核对干净的代码树、当前工单要求、场景入口、断言、负控、脚本及原始文件内容。本机运行环境、验证配置和 `dist/` 下安装包的实际字节也参与比对。即使 wheel 版本不变，替换内容也会触发复验。缺失或不可读的材料不能命中缓存，补验失败仍阻断交付。命中时日志保留原验证时间。修复证据上传前后若目标分支提交变化，停止发布评论并按新基线重新验证。关闭上述开关可禁用复跑缓存。

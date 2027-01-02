@@ -585,8 +585,7 @@ def publish_validation_evidence(
     target = (
         _EvidenceTarget(pr_number, head_sha, expected_branch) if require_matching_head else None
     )
-    if target is not None:
-        target.require_match(github_client, "publication")
+    initial = target.require_match(github_client, "publication") if target else None
 
     upload = publish_validation_evidence_artifacts(
         issue=issue,
@@ -611,6 +610,10 @@ def publish_validation_evidence(
             pr_context = None
     else:
         pr_context = target.require_match(github_client, "comment")
+        if not initial or not initial.base_sha or initial.base_sha != pr_context.base_sha:
+            raise RuntimeError(
+                "PR base changed before evidence publication; revalidation required."
+            )
     if pr_context is not None and pr_context.head_sha == head_sha:
         fingerprint = compute_pr_change_fingerprint(
             PrChangeFingerprintRequest(

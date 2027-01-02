@@ -959,8 +959,7 @@ def test_parse_checklist_state_without_block() -> None:
             "kc:realistic-validation version=1",
         ),
         (
-            "Closes #42\n\n```markdown\n<!-- iar:realistic-validation "
-            "version=1 total=1 -->\n```\n",
+            "Closes #42\n\n```markdown\n<!-- iar:realistic-validation version=1 total=1 -->\n```\n",
             None,
         ),
     ],
@@ -1516,8 +1515,10 @@ def test_repair_evidence_publishes_matching_pr_head_once(
     monkeypatch.setattr(
         validation_publication,
         "publish_validation_evidence_artifacts",
-        lambda **kwargs: artifact_uploads.append(kwargs)
-        or EvidenceUpload("evidence/issue-42", "evidence-commit", ("rv-1.txt", "old.txt")),
+        lambda **kwargs: (
+            artifact_uploads.append(kwargs)
+            or EvidenceUpload("evidence/issue-42", "evidence-commit", ("rv-1.txt", "old.txt"))
+        ),
     )
 
     upload = publish_validation_evidence(
@@ -2720,6 +2721,8 @@ def test_ensure_validation_commands_pass_caches_pass_on_clean_tree(
 ) -> None:
     """A clean-tree pass is cached so the next run skips re-execution."""
     _write_manifest(tmp_path / ".iar" / "evidence")
+    for name in ("rv-1-run.txt", "rv-2-serve.txt"):
+        (tmp_path / ".iar" / "evidence" / name).write_text("actual result", encoding="utf-8")
     responses = _clean_tree_git_responses("tree-aaa")
 
     first = FakeProcessRunner(responses=responses)
@@ -2735,6 +2738,23 @@ def test_ensure_validation_commands_pass_caches_pass_on_clean_tree(
     )
     assert ["bash", "-lc", "demo run"] not in second.raw_calls
     assert ["bash", "-lc", "demo serve"] not in second.raw_calls
+
+    (tmp_path / ".iar/evidence/rv-1-run.txt").write_text("replaced", encoding="utf-8")
+    changed = FakeProcessRunner(responses=responses)
+    ensure_validation_commands_pass(
+        _issue(body=_STRUCTURED_ISSUE_BODY), tmp_path, _legacy_config(), changed
+    )
+    assert ["bash", "-lc", "demo run"] in changed.raw_calls
+    assert ["bash", "-lc", "demo serve"] not in changed.raw_calls
+    (tmp_path / "dist").mkdir()
+    for content in (b"first", b"second"):
+        (tmp_path / "dist/demo-1.whl").write_bytes(content)
+        replaced = FakeProcessRunner(responses=responses)
+        ensure_validation_commands_pass(
+            _issue(body=_STRUCTURED_ISSUE_BODY), tmp_path, _legacy_config(), replaced
+        )
+        assert ["bash", "-lc", "demo run"] in replaced.raw_calls
+        assert ["bash", "-lc", "demo serve"] in replaced.raw_calls
 
 
 def test_ensure_validation_commands_pass_reruns_when_tree_changes(
