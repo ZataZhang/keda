@@ -170,15 +170,10 @@ def run_issue_workflow(
     selection: WorkflowSelection | None = None,
     prd_target: bool = False,
 ) -> int:
-    """Process one discovered Issue end-to-end.
-
-    Extracted from :func:`run_once` so it can run either sequentially or inside
-    a thread pool. All failures are caught and recorded here; the function never
-    raises, so the caller treats the return value as this Issue's exit-code
-    contribution.
+    """串行或在线程池内执行单个工单，记录执行失败供队列汇总。
 
     Returns:
-        ``0`` on success or skip, ``1`` on a recorded failure/block.
+        成功或跳过返回 0，记录失败或阻塞返回 1。
     """
     # 同步 worker 线程可能复用；先清除上一条 Issue 的上下文认领核验。
     clear_active_runner_claim_guard()
