@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 
 from backend.core.shared.interfaces.workflow import IWorkflowRunStore
 from backend.core.shared.models.agent_runner import AppConfig, IssueSummary
@@ -33,6 +34,7 @@ from backend.core.use_cases.workflow_recovery_policy import (
     recovery_policy_for_step,
 )
 
+_CONTINUATION_STORE_INIT = Lock()
 ORPHANED_DELIVERY = "原执行进程已退出，请核对工作树及远端操作。"
 
 
@@ -475,7 +477,9 @@ def continuation_agent(repo_id: str, issue: IssueSummary, agent: str) -> str:
         return agent
     from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
 
-    store = create_workflow_run_store()
+    # 首次打开会建表并启用 WAL，仅串行化初始化，查询和执行仍可并行。
+    with _CONTINUATION_STORE_INIT:
+        store = create_workflow_run_store()
     root = store.latest_issue_workflow(repo_id, issue.number)
     if (
         not root
