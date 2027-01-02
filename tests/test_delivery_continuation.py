@@ -105,7 +105,7 @@ def interrupt_commit(
         recovery = 0
 
         def implement(**kwargs):
-            if phase == "fix" and not recovery:
+            if phase in {"fix", "prd_retry"} and not recovery:
                 save_agent_session_record(
                     request.worktree_path,
                     agent_name="codex",
@@ -137,7 +137,30 @@ def interrupt_commit(
             ("prepare", "implement", "check", "prd", "evidence", "commit", "verifier", "repair"),
             passed,
         )
-        if phase in {"fix", "fresh"}:
+        from dataclasses import asdict
+
+        from backend.core.shared.models.agent_model_preset import ModelSelection
+
+        original = asdict(ModelSelection("codex"))
+
+        def prd_retry(**kwargs):
+            nonlocal recovery
+            recovery += 1
+            record_delivery_outputs(
+                repair_status="authorized",
+                repair_action="retry",
+                repair_selected=original,
+                repair_original=original,
+                repair_reviewer=original,
+                repair_remaining=5,
+                failure_type="verification_failed",
+                recovery_failure_summary="继续核对原修改",
+            )
+            return "retry"
+
+        if phase == "prd_retry":
+            stages.update(implement=implement, prd=prd_retry)
+        elif phase in {"fix", "fresh"}:
             stages.update(implement=implement, commit=commit, verifier=verifier)
         else:
             stages[phase] = stop
@@ -146,6 +169,16 @@ def interrupt_commit(
             stages,
             request=request,
             stage_inputs=lambda node: {
+                **(
+                    {
+                        "phase": "fix",
+                        "repair_action": "retry",
+                        "repair_selected": original,
+                        "repair_remaining": 4,
+                    }
+                    if phase == "prd_retry" and node == "implement" and recovery
+                    else {}
+                ),
                 "reexecute_evidence": request.config.validation.reexecute_commands,
                 "independent_review": True,
                 "publish_stage": request.publish_stage.value,
@@ -610,7 +643,7 @@ def test_live_claim_blocks_recovery(delivery):
         store.release_run(root.run_id)
 
 
-@pytest.mark.parametrize("phase", ["fresh", "fix"])
+@pytest.mark.parametrize("phase", ["fresh", "fix", "prd_retry"])
 def test_missing_current_session_continues_original_node(delivery, monkeypatch, phase):
     """首次实现未落会话、验证退回后只有旧会话，都应复用原图而不续错对话。"""
     store, request = delivery
@@ -644,9 +677,9 @@ def test_missing_current_session_continues_original_node(delivery, monkeypatch, 
     assert "KC 新会话交接" in calls[0][-1]
     assert f"HEAD={head[:12]}" in calls[0][-1]
     assert "进程=unclosed" in calls[0][-1]
-    if phase == "fix":
+    if phase in {"fix", "prd_retry"}:
         assert f"Recovery attempt: 1/{request.config.runner.max_recovery_attempts}" in calls[0][-1]
-    assert resume.step.inputs["recovery_attempt"] == int(phase == "fix")
+    assert resume.step.inputs["recovery_attempt"] == int(phase in {"fix", "prd_retry"})
     assert (path / "unfinished.py").read_text(encoding="utf-8") == "retained"
     assert len(store.list_runs()) == 2
     assert store.get_run(root.run_id).state == "succeeded"
@@ -848,3 +881,41 @@ def test_auto_dispatch_inherits_interrupted_executor(delivery):
     assert continuation_agent("repo", changed, "auto") == "auto"
     override = replace(issue, explicit_executor_overrides=(("implementation", "kimi"),))
     assert continuation_agent("repo", override, "auto") == "auto"
+
+
+@pytest.mark.parametrize(
+    ("offset", "key", "value"),
+    [
+        (-2, "repair_status", "rejected"),
+        (-2, "repair_original", {"agent": "other"}),
+        (-1, "repair_remaining", 5),
+        (-1, "repair_action", "delegate"),
+        (-1, "repair_action", "repair_self"),
+        (-1, "repair_selected", {"agent": "other"}),
+    ],
+)
+def test_untrusted_prd_retry_never_claims(delivery, monkeypatch, offset, key, value):
+    """监督授权、返工预算或执行身份不符时，不认领、不派发。"""
+    store, request = delivery
+    bind_issue_workspace(
+        request.worktree_path, request.issue, request.worktree_path, branch=request.expected_branch
+    )
+    interrupt_commit(request, "prd_retry")
+    assert not scan(request)
+    resume = interrupted_delivery(store, store.latest_issue_workflow("repo", 42))
+    read = store.list_executions
+
+    def changed(run_id):
+        steps = list(read(run_id))
+        if run_id == resume.child.run_id:
+            field = "outputs" if offset == -2 else "inputs"
+            step = steps[offset]
+            steps[offset] = step.model_copy(update={field: {**getattr(step, field), key: value}})
+        return steps
+
+    monkeypatch.setattr(store, "list_executions", changed)
+    monkeypatch.setattr(factory, "create_workflow_run_store", lambda: store)
+    with pytest.raises(WorkflowOutcomeUnknownError):
+        dispatch(request)
+    assert not request.github_client.list_issue_comments(42)
+    assert not any(call[0] == "codex" for call in request.process_runner.calls)

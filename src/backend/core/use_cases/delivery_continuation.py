@@ -75,9 +75,10 @@ class DeliveryContinuation:
 
     def matches_commit(self, current: WorkflowDefinition) -> bool:
         """仅接受可验证的旧图，结果未明的自主写入不重新派发。"""
-        return not self.step.inputs.get("repair_action") and matches_delivery_definition(
-            self.child.frozen_definition, current
-        )
+        action = self.step.inputs.get("repair_action")
+        if action is not None and (action != "retry" or self.step.node_id != "implement"):
+            return False
+        return matches_delivery_definition(self.child.frozen_definition, current)
 
     def validate_claim(
         self, fresh: IssueSummary, config: AppConfig, publish_stage: PublishStage
@@ -131,6 +132,12 @@ class DeliveryContinuation:
             raise WorkflowOutcomeUnknownError(
                 "交付身份、分支、提交或档位已变化，保留原节点待核对。"
             )
+        if inputs.get("repair_action") is not None:
+            from backend.core.use_cases.prd_repair import restore_executor_retry
+
+            if request.resume_step != self.step:
+                raise WorkflowOutcomeUnknownError("原返工节点不匹配。")
+            restore_executor_retry(request)
         if self.resumes_publication:
             return confirm_publication(request, self.step)
         if proof in {"digest", "checked_digest"}:

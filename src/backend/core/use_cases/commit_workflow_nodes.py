@@ -59,7 +59,7 @@ from backend.core.use_cases.commit_recovery_invocation import invoke_commit_reco
 from backend.core.use_cases.cross_repo_candidate_store import CandidateStackPausedError
 from backend.core.use_cases.delivery_node_record import CommitInputs, record_delivery_outputs
 from backend.core.use_cases.invocation_node import runner_step
-from backend.core.use_cases.prd_repair import PrdRepair
+from backend.core.use_cases.prd_repair import PrdRepair, restore_executor_retry
 from backend.core.use_cases.repair_decision import RepairPolicy
 from backend.core.use_cases.run_agent_once import (
     AgentUnavailableError,
@@ -118,6 +118,8 @@ class CommitWorkflowNodes:
         self.resumed_step = request.resume_step
         self.recovered_evidence = False
         if self.resumed_step:
+            if self.resumed_step.inputs.get("repair_action") is not None:
+                self.pending_repair = restore_executor_retry(request)
             recovery = int(self.resumed_step.inputs["recovery_attempt"])
             self.state.attempt_index = recovery - int(self.resumed_step.node_id == "implement")
             if self.resumed_step.node_id == "implement":
