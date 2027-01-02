@@ -948,3 +948,27 @@ def test_readonly_supervisor_allows_declared_read_only_without_enforcement(
     )
     with pytest.raises(ValueError, match="不具备只读能力"):
         diagnosis.readonly_supervisor(request_context, "inspect")
+
+
+@pytest.mark.parametrize("changed", ["same", "tree", "branch", "issue"])
+def test_executor_handoff_rechecks_identity(request_context, monkeypatch, changed):
+    """已获准的候选只接收当前诊断，不得继承旧令牌或上一版本的失败。"""
+    from backend.core.use_cases.delivery_diagnosis import DiagnosisChain
+    from backend.core.use_cases.agent_runner_recovery_context import check_identity
+
+    chain = DiagnosisChain()
+    chain.check_identity = check_identity(request_context, "same")
+    chain.check_excerpt = "input: '   ' expected grok-4.7 actual null"
+    monkeypatch.setattr(
+        "backend.core.use_cases.agent_runner_commit.worktree_change_fingerprint",
+        lambda *_: "different" if changed == "tree" else "same",
+    )
+    candidate = replace(request_context, selected_agent="claude", diagnosis_chain=chain)
+    if changed == "issue":
+        candidate = replace(candidate, issue=replace(candidate.issue, number=77321))
+    if changed == "branch":
+        candidate = replace(candidate, expected_branch="other")
+    handoff = diagnosis.RecoveryHandoff.from_failure(_failure())
+    prompt = diagnosis._with_recovery_prompt(candidate, handoff).prompt_override
+    assert ("input: '   ' expected grok-4.7 actual null" in prompt) == (changed == "same")
+    assert "Dashboard not found" not in prompt
