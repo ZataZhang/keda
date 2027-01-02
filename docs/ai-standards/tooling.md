@@ -291,6 +291,7 @@ uv run pre-commit run --show-diff-on-failure
 
 - AI 规范源：`docs/ai-standards/*`
 - Copilot 入口：`.github/copilot-instructions.md`、`.github/instructions/*.md`
+- Cursor 入口：`.cursor/commands/cursor.md`、`.cursor/rules/*`。派生项目使用这些路径时，默认同步会保留其定制。Keda 已移除本地 Cursor 入口，模板同步脚本仍识别这些路径。
 - 跨工具入口摘要：`AGENTS.md`、`CLAUDE.md`
 
 这些文件派生项目常会自定义（改入口指向、调整规范），默认覆盖会破坏项目定制，因此只在 `just sync-template --all` 模式才作为同步候选出现。实现见 `scripts/shared/template/sync_template.sh` 的 `_is_ai_adapter_file`。

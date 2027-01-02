@@ -6,7 +6,7 @@
 
 ## What changed
 
-Removed the stale Cursor adapter entry from [docs/ai-standards/tooling.md](../../../docs/ai-standards/tooling.md). The adapter files were removed in commit `fa73f648`, but the sync guide still listed them.
+Restored both Cursor paths in [AI Adapter Sync](../../../docs/ai-standards/tooling.md#ai-adapter-sync) and clarified their use in derived projects. The script still excludes both by default. The previous stale-entry finding is withdrawn.
 
 ## Evidence
 
@@ -23,4 +23,4 @@ Removed the stale Cursor adapter entry from [docs/ai-standards/tooling.md](../..
 
 ## Unverified and next action
 
-The first-parent docs audit remains partial, with 147 commits pending from `1ec20f96` at the fixed upper bound. Continue the behavior review from that starting point; do not advance `checked_through_sha` until all commits through the proposed checkpoint are fully checked. The Issue's closing condition is to close only when all four scopes are non-actionable; this round found a docs discrepancy and does not satisfy that condition.
+The ordered review sampled behaviors in the first ten of 147 commits. Resume at the original baseline `1ec20f96` using the record's remaining scope. Keep the checkpoint unchanged until coverage is continuous. The incomplete docs audit leaves the four-scope closing condition unresolved.
