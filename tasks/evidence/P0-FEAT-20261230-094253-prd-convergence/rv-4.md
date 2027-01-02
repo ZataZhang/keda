@@ -1,13 +1,13 @@
-# 基线与发布材料
+# 接续时重新核对发布材料
 
-基线 3214f917，2026-12-30 本地验证。变更代码与测试路径及内容的 SHA-256 为 `67c19ba9ca7641523d73db3ace901788c73c056abb6f404bc4f716314b23e518`。
+2027-01-03，基线 fedcb6f5，代码 1698513b1d0ddf7813a65a8b8faa49dbd25538a8，树 412ea1ab49a71bb595fca954e528c3d9facc5980。隔离 macOS HOME，kc、Git 和 SQLite 使用真实进程，模型与托管端使用确定性替身。
 
-```bash
-uv run pytest --no-testmon -q tests/test_issue_prd_resume.py tests/test_workflow_owned_delivery.py tests/test_agent_runner_prd_activity.py
+分别从真实 bare 发布提交启动 kc。上游干净时新提交包含 upstream 且保留 guide.md，发生冲突时原提交和工作树不变。另两组在首次实现时打断进程，模拟托管端租约过期，再从原入口重启。修复前正文被改仍进入草稿，修复后原提交不动，保留改动供核查，总调用数 1 表示只有中断前调用。正常导航追加和对应文件继续，认领前后均记录 resuming PRD progress。
+
+```text
+z-clean exit 0 before abb5cf772eb029f09954a3407759ad1467e64b3c after 5fc4298d72da017546c862af996a3b887f7aead0 upstream True guide published total_calls 1 PRs 1 dirty
+z-conflict exit 1 before 6209edcd79a29bd1afc3c3db53766857b3e069e2 after 6209edcd79a29bd1afc3c3db53766857b3e069e2 upstream False guide published total_calls 0 PRs 0 dirty
+x-tamper exit 1 before 99a3c3d21ab3d79c07db95196f6dd9a3d20f12ca after 99a3c3d21ab3d79c07db95196f6dd9a3d20f12ca upstream False guide tampered total_calls 1 PRs 0 dirty M README.md
+ M guide.md
+x-navigation exit 0 before 99a3c3d21ab3d79c07db95196f6dd9a3d20f12ca after f0886a8e852d0b082ca07c91eae9bc3dbd5507bb upstream False guide published total_calls 2 PRs 1 dirty
 ```
-
-真实临时 Git 远端的上游变更被工作树准备入口吸收，原发布提交仍可核对。带自定义 YAML 标签的导航追加保留原工作树。终态认领失败保留结构化原因。
-
-缺文档、篡改插件、改旧链接、越界路径均被拒绝。脏树、认领失效及冲突未覆盖现场。此项使用准备入口，未通过完整 CLI 发起跨仓任务。
-
-模型及代码托管服务使用隔离替身。以上为实施侧记录，独立验证和人审仍待完成。
