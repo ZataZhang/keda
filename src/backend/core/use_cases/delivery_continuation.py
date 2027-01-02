@@ -132,6 +132,21 @@ class DeliveryContinuation:
             raise WorkflowOutcomeUnknownError(
                 "交付身份、分支、提交或档位已变化，保留原节点待核对。"
             )
+        if proof == "workspace":
+            # 原节点接续不会再经过准备节点，重新认领前后都须按原发布材料核对现场。
+            from backend.core.use_cases.issue_prd_publication import ensure_published_materials
+            from backend.core.use_cases.issue_prd_resume import PublicationReuse
+
+            base = request.config.worktree.base_branch or request.config.git.base_branch
+            try:
+                ensure_published_materials(
+                    request.issue,
+                    path,
+                    request.process_runner,
+                    reuse=PublicationReuse(f"refs/remotes/{request.config.git.remote}/{base}"),
+                )
+            except ValueError as exc:
+                raise WorkflowOutcomeUnknownError("原发布材料已变化，保留工作树待核对。") from exc
         if inputs.get("repair_action") is not None:
             from backend.core.use_cases.prd_repair import restore_executor_retry
 
