@@ -21,6 +21,7 @@ class MergeReceipt:
     branch: str
     head: str
     url: str
+    method: str
 
     @staticmethod
     def location(root: Path, issue_number: int) -> Path:
@@ -29,12 +30,12 @@ class MergeReceipt:
         return state_home() / "merge-receipts" / key / f"{issue_number}.json"
 
     @classmethod
-    def reserve(cls, path: Path, number: int, pr: PullRequestContext) -> bool:
+    def reserve(cls, path: Path, number: int, pr: PullRequestContext, method: str) -> bool:
         """先独占落盘再允许发送，文件残缺也不重新发起。"""
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with path.open("x", encoding="utf-8") as stream:
-                json.dump(asdict(cls(number, pr.branch, pr.head_sha, pr.pr_url)), stream)
+                json.dump(asdict(cls(number, pr.branch, pr.head_sha, pr.pr_url, method)), stream)
                 stream.flush()
                 os.fsync(stream.fileno())
         except FileExistsError:
@@ -57,6 +58,31 @@ class MergeReceipt:
                 and remote.merged_base == base
                 and client.find_merged_pr_by_head(receipt.branch, require_success=True)
                 == receipt.url
+                and receipt._confirm_operation(client)
             )
         except (ValueError, TypeError, OSError, RuntimeError):
             return False
+
+    def _confirm_operation(self, client: IGitHubClient) -> bool:
+        from backend.core.shared.models.runner_recovery import OperationState
+        from backend.core.shared.models.runner_recovery_operations import merge_intent
+        from backend.core.use_cases.active_issue_etag_poller import parse_repo_slug_from_issue_url
+
+        store = getattr(client, "recovery_store", None)
+        if store is None:
+            return True
+        slug = parse_repo_slug_from_issue_url(self.url)
+        if not slug:
+            return False
+        intent = merge_intent(slug, self.number, self.method, self.head)
+        record = store.get_operation(intent.operation_key)
+        if not record:
+            return False
+        if record.state == OperationState.CONFIRMED:
+            return True
+        return store.transition_operation(
+            intent.operation_key,
+            [OperationState.UNKNOWN, OperationState.IN_FLIGHT],
+            OperationState.CONFIRMED,
+            remote_reference=f"pr:{self.number}:merged",
+        )

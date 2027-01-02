@@ -789,7 +789,9 @@ def _process_one(
         or latest_context.pr_url != pr_context.pr_url
     ):
         return MergeQueueOutcome(issue_number=issue.number, action="skipped_pr_changed")
-    if not MergeReceipt.reserve(receipt_path, pr_number, latest_context):
+    if not MergeReceipt.reserve(
+        receipt_path, pr_number, latest_context, config.autopilot.merge_method
+    ):
         return MergeQueueOutcome(issue_number=issue.number, action="needs_reconciliation")
     try:
         github_client.merge_pull_request(

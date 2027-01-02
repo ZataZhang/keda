@@ -389,3 +389,24 @@ def draft_pr_key(intent: OperationIntent, head: str) -> str:
     ]
     encoded = json.dumps(identity, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def merge_intent(owner_repo: str, number: int, method: str, head: str | None) -> OperationIntent:
+    """让合并发送和回执读回使用同一个操作身份。
+
+    Args:
+        owner_repo: 托管端仓库全名。
+        number: 拉取请求编号。
+        method: 发送时的合并方式。
+        head: 请求绑定的提交。
+
+    Returns:
+        可重复计算的外部操作身份。
+    """
+    return build_operation_intent(
+        repository_id=owner_repo,
+        issue_number=number,
+        operation_kind="pull_request_merge",
+        target=f"repos/{owner_repo}/pulls/{number}:merge",
+        payload_text=f"{method}:{head}" if head else method,
+    )

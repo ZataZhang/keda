@@ -34,6 +34,7 @@ from backend.core.shared.models.runner_recovery_policy import classify_recovery_
 from backend.core.shared.models.runner_recovery import OperationIntent
 from backend.core.shared.models.runner_recovery_operations import (
     build_operation_intent,
+    merge_intent,
     draft_pr_key,
     execute_journaled_write,
 )
@@ -842,13 +843,7 @@ def merge_pull_request(
         return
     execute_journaled_write(
         recovery_store=recovery_store,
-        intent=build_operation_intent(
-            repository_id=owner_repo,
-            issue_number=pr_number,
-            operation_kind="pull_request_merge",
-            target=f"repos/{owner_repo}/pulls/{pr_number}:merge",
-            payload_text=f"{method}:{expected_head}" if expected_head else method,
-        ),
+        intent=merge_intent(owner_repo, pr_number, method, expected_head),
         send=send_merge,
         reconcile=reconcile_merge,
     )
