@@ -458,3 +458,34 @@ def interrupted_delivery(
     return DeliveryContinuation(
         root, entry, child, step, interruptions, expected_head, expected_workspace_digest, source
     )
+
+
+def continuation_agent(repo_id: str, issue: IssueSummary, agent: str) -> str:
+    """自动调度时沿用中断节点的执行器，显式改派仍交给原有校验处理。
+
+    Args:
+        repo_id: 当前仓库标识。
+        issue: 本轮候选工单。
+        agent: 调用方指定的执行器或 auto。
+
+    Returns:
+        原交付执行器，或未改变的调度参数。
+    """
+    if agent != "auto" or not repo_id or issue.explicit_executor_overrides:
+        return agent
+    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+
+    store = create_workflow_run_store()
+    root = store.latest_issue_workflow(repo_id, issue.number)
+    if (
+        not root
+        or root.state != "needs_reconciliation"
+        or root.trigger_inputs.get("url") != issue.url
+    ):
+        return agent
+    continuation = interrupted_delivery(store, root)
+    if not continuation:
+        return agent
+    identity = (continuation.source or continuation.child).trigger_inputs
+    recorded = identity.get("agent")
+    return recorded if isinstance(recorded, str) and recorded else agent

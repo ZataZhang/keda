@@ -355,12 +355,12 @@ def scan(request):
     )
 
 
-def dispatch(request):
+def dispatch(request, agent="codex"):
     return handlers.run_delivery_graph(
         issue=request.github_client.get_issue(42),
         repo_path=request.worktree_path,
         config=request.config,
-        agent="codex",
+        agent=agent,
         github_client=request.github_client,
         process_runner=request.process_runner,
         repo_id="repo",
@@ -448,7 +448,10 @@ def test_delivery_continues_same_activation(delivery, monkeypatch, phase, old_gr
             return stages, inputs
 
         monkeypatch.setattr(loop, "bind_commit_steps", bind)
-    assert dispatch(request) == "codex"
+    from backend.core.use_cases.delivery_continuation import continuation_agent
+
+    selected = continuation_agent("repo", request.issue, "auto")
+    assert dispatch(request, selected) == "codex"
     assert calls == [phase, "publish"]
     timeline = factory.create_console_store().workflow_steps("repo", 42, root.run_id)
     attempts_on_screen = [
@@ -826,3 +829,22 @@ def test_commit_v5_exact_frozen_digest_without_new_authorization():
     )
     prd.parameters["repair_decision"] = {"actions": ["pass", "retry"]}
     assert not matches_delivery_definition(with_workflow_revision(frozen), current)
+
+
+def test_auto_dispatch_inherits_interrupted_executor(delivery):
+    """中断后自动选择沿用原执行器，显式指定和其他工单身份不受影响。"""
+    from dataclasses import replace
+
+    from backend.core.use_cases.delivery_continuation import continuation_agent
+
+    _, request = delivery
+    issue = request.issue
+    assert continuation_agent("repo", issue, "auto") == "auto"
+    interrupt_commit(request, "implement")
+    scan(request)
+    assert continuation_agent("repo", issue, "auto") == "codex"
+    assert continuation_agent("repo", issue, "kimi") == "kimi"
+    changed = replace(issue, url="https://github.com/other/repo/issues/42")
+    assert continuation_agent("repo", changed, "auto") == "auto"
+    override = replace(issue, explicit_executor_overrides=(("implementation", "kimi"),))
+    assert continuation_agent("repo", override, "auto") == "auto"

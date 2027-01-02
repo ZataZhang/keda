@@ -205,6 +205,10 @@ def run_issue_workflow(
         )
     )
     lifecycle_prd_path = resolve_lifecycle_prd_path(issue)
+    if issue_kind == "ready" and retry_override_claim is None:
+        from backend.core.use_cases.delivery_continuation import continuation_agent
+
+        agent = continuation_agent(effective_repo_id, issue, agent)
     selected_agent = choose_agent(issue, config, agent)
     if retry_override_claim is not None:
         retry_override_claim.validate_selected_executor(selected_agent)

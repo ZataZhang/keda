@@ -215,3 +215,35 @@ def test_daemon_skips_same_refused_prd_lock_until_release(tmp_path, monkeypatch)
     assert PrdActivityLease(tmp_path, prd, 377, "demo").defer_conflicting_claim()
     lock.unlink()
     assert not lease.defer_conflicting_claim()
+
+
+def test_github_issue_reclaims_same_worktree_lock(tmp_path):
+    """从真实 GitHub 模型恢复时，在原工作树刷新锁，不从主仓库抢锁。"""
+    from backend.infrastructure.github_models import IssueSummary
+    from tests.support.agent_runner import create_commit, init_git_repo, run_git
+
+    repo = init_git_repo(tmp_path / "repo")
+    script = Path("scripts/shared/just/prd_lock.py")
+    (repo / script.parent).mkdir(parents=True)
+    shutil.copy2(Path(__file__).resolve().parents[1] / script, repo / script)
+    relative = "tasks/pending/example.md"
+    (repo / relative).parent.mkdir(parents=True)
+    (repo / relative).write_text("# Example", encoding="utf-8")
+    run_git(repo, "add", str(script), relative)
+    create_commit(repo, "seed")
+    issue = IssueSummary(42, "example", "https://github.com/org/repo/issues/42", "", ())
+    branch = "kc/org/repo/issue-42"
+    tree = repo / ".kc-worktrees" / branch
+    run_git(repo, "worktree", "add", "-b", branch, str(tree))
+    subprocess.run(["python3", str(script), "claim", relative], cwd=tree, check=True)
+    lock = repo / "tasks/evidence/example/active.lock"
+    original = json.loads(lock.read_text(encoding="utf-8"))
+    lease = PrdActivityLease(repo, relative, issue, "codex")
+    lease.start()
+    try:
+        refreshed = json.loads(lock.read_text(encoding="utf-8"))
+        assert refreshed["started_at"] == original["started_at"]
+        assert refreshed["worktree"] == str(tree.relative_to(repo).as_posix())
+    finally:
+        lease.close()
+    assert not lock.exists()
