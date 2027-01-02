@@ -591,6 +591,8 @@ class PullRequestContext:
     """供发布、监督与批次聚合使用的 Pull Request 上下文。
 
     Attributes:
+        merge_commit_sha: 已合入的提交，未核实合入时为空。
+        merged_base: 已合入的目标分支。
         pr_url: PR 页面地址。
         branch: PR head 分支名。
         head_sha: PR head 提交 SHA。
@@ -615,6 +617,8 @@ class PullRequestContext:
     body: str = ""
     is_draft: bool | None = None
     check_evidence: str | None = None
+    merge_commit_sha: str | None = None
+    merged_base: str | None = None
 
 
 @dataclass(frozen=True)

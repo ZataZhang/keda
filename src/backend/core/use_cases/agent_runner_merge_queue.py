@@ -453,6 +453,25 @@ def _process_one(
             )
             return MergeQueueOutcome(issue_number=issue.number, action="skipped_stack_pending")
 
+    from backend.core.use_cases.merge_receipt import MergeReceipt
+
+    receipt_path = MergeReceipt.location(repo_path, issue.number)
+    if receipt_path.exists():
+        if config.daemon.recovery_mode != "safe" or not MergeReceipt.confirmed(
+            receipt_path, github_client, config.git.base_branch
+        ):
+            return MergeQueueOutcome(issue_number=issue.number, action="needs_reconciliation")
+        fresh = github_client.get_issue(issue.number)
+        if is_human_controlled(fresh.labels) or autopilot_hold_blocks(
+            repo_id=repo_id, issue_number=issue.number
+        ):
+            return MergeQueueOutcome(
+                issue_number=issue.number, action="skipped_manual_takeover_hold"
+            )
+        github_client.edit_issue_labels(issue.number, remove=[config.labels.review])
+        receipt_path.unlink(missing_ok=True)
+        return MergeQueueOutcome(issue_number=issue.number, action="merged")
+
     comments = github_client.list_issue_comments(issue.number)
     pr_branch = extract_pr_branch_from_comments(comments)
     if pr_branch is None:
@@ -763,21 +782,22 @@ def _process_one(
         return MergeQueueOutcome(issue_number=issue.number, action="skipped_dependencies")
     if verified_head is not None and latest_context.head_sha != verified_head:
         return MergeQueueOutcome(issue_number=issue.number, action="skipped_stack_pending")
-    # Step 8: squash merge + audit
+    # 请求可能已被托管端受理，绝不凭网络异常重复发送或报告失败。
+    if (
+        not latest_context.head_sha
+        or latest_context.branch != pr_branch
+        or latest_context.pr_url != pr_context.pr_url
+    ):
+        return MergeQueueOutcome(issue_number=issue.number, action="skipped_pr_changed")
+    if not MergeReceipt.reserve(receipt_path, pr_number, latest_context):
+        return MergeQueueOutcome(issue_number=issue.number, action="needs_reconciliation")
     try:
         github_client.merge_pull_request(
-            pr_number,
-            method=config.autopilot.merge_method,
-            **({"expected_head": verified_head} if verified_head is not None else {}),
+            pr_number, method=config.autopilot.merge_method, expected_head=latest_context.head_sha
         )
-    except Exception as exc:  # noqa: BLE001 - runtime errors route through blocked.
-        _logger.error("Merge failed for Issue #%d PR #%d: %s", issue.number, pr_number, exc)
-        github_client.comment_issue(
-            issue.number,
-            f"## Agent Runner Merge Queue — Merge Failed\n\n```text\n{exc}\n```\n",
-        )
-        transition_issue_workflow_state(github_client, issue.number, config, config.labels.blocked)
-        return MergeQueueOutcome(issue_number=issue.number, action="merge_failed")
+    except Exception:  # noqa: BLE001 - 写入结果未知时，只能按原请求读回。
+        _logger.warning("Issue #%d PR #%d 合并回执未知，保留待核对记录。", issue.number, pr_number)
+        return MergeQueueOutcome(issue_number=issue.number, action="needs_reconciliation")
 
     head_after_merge = _safe_head_sha(worktree_path, process_runner) or pr_context.head_sha
     new_comments = github_client.list_issue_comments(issue.number)
@@ -824,6 +844,7 @@ def _process_one(
             "Could not drop %s label from Issue #%d: %s", config.labels.review, issue.number, exc
         )
 
+    receipt_path.unlink(missing_ok=True)
     _logger.info(
         "Issue #%d PR #%d auto-merged into %s.", issue.number, pr_number, config.git.base_branch
     )

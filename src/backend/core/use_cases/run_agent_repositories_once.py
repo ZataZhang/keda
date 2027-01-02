@@ -278,6 +278,15 @@ def process_resumable_workflows(
                         _has_published_direct_pr_handoff,
                     )
 
+                    if getattr(active_run, "workflow_id", None) == "delivery":
+                        from backend.core.use_cases.issue_recovery import IssueRecovery
+                        from backend.core.use_cases.supervision_receipt import SupervisionReceipt
+
+                        if may_recover_check and not may_recover_check(active_run.issue_number):
+                            continue
+                        recovery = IssueRecovery(context, github_client, process_runner)
+                        if SupervisionReceipt(recovery, workflow_store, active_run).reconcile():
+                            continue
                     handoff_issue = github_client.get_issue(active_run.issue_number)
                     if _has_published_direct_pr_handoff(github_client, handoff_issue):
                         # 只释放经过可信同轮 PR 核验的交接候选；普通未知工具写入仍留在

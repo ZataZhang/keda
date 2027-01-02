@@ -710,6 +710,48 @@ class IssueRecovery:
         )
         return PublishRecoveryResult(issue.number, "", "", "", False, detail=detail)
 
+    def verify_receipt_target(self, issue: IssueSummary, run: WorkflowRun, path: Path) -> None:
+        """只读核对本地分支和远端合入来源，禁止由旧回执发起写入。
+
+        Args:
+            issue: 锁内读取的工单。
+            run: 原监督子运行。
+            path: 已存在的工作树。
+
+        Raises:
+            RuntimeError: 无法证明提交、工作树或 PR 归属。
+        """
+        branch = resolve_issue_branch(self.context.repo_path, issue, worktree_path=path)
+        if (
+            branch != run.trigger_inputs.get("pr_branch")
+            or get_current_branch(path, self.runner) != branch
+            or get_head_sha(path, self.runner) != run.current_commit
+            or has_changes(path, self.runner)
+        ):
+            raise RuntimeError("监督工作树已变化。")
+        pr = self.client.get_pull_request_context(branch, require_success=True)
+        number = run.trigger_inputs.get("external_id")
+        if pr is None and isinstance(number, int) and run.state != "waiting":
+            pr = self.client.get_pull_request_context_by_number(number, require_success=True)
+            if (
+                not pr
+                or not pr.pr_url
+                or not pr.merge_commit_sha
+                or pr.merged_base != self.context.config.git.base_branch
+                or self.client.find_merged_pr_by_head(branch, require_success=True) != pr.pr_url
+            ):
+                raise RuntimeError("无法确认原 PR 已合入。")
+        elif issue.state.lower() != "open":
+            raise RuntimeError("原工单已关闭，未核实合入。")
+        if (
+            not pr
+            or not number
+            or pr.number != number
+            or pr.branch != branch
+            or pr.head_sha != run.current_commit
+        ):
+            raise RuntimeError("监督回执与当前 PR 不一致。")
+
     def _verify_target(
         self, issue: IssueSummary, run: WorkflowRun, path: Path, *, claimed: bool = False
     ) -> PullRequestContext:

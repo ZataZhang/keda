@@ -306,7 +306,12 @@ def _build_pull_request_context(
         )
     else:
         checks_state, checks_summary, evidence = None, (), None
+    merged_sha = raw_pr.get("merge_commit_sha") if raw_pr.get("merged_at") else None
     return PullRequestContext(
+        merge_commit_sha=merged_sha
+        if isinstance(merged_sha, str) and len(merged_sha) == 40
+        else None,
+        merged_base=base.get("ref") if merged_sha else None,
         pr_url=str(pr_url or ""),
         branch=str(branch or ""),
         head_sha=normalized_head_sha,
