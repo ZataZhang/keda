@@ -1,9 +1,10 @@
-# RV-2 超时与凭据边界
+# 超时与令牌边界
 
-验证脚本返回 1 并输出超时文本、合成令牌和创建文件的伪指令。两次返工均带命令、超时、预期未知提示和非可信输出标记。独立读回全部请求，未发现合成令牌，未创建哨兵文件。CLI 耗尽预算后退出 1。
+2027-01-03，基线 fedcb6f5，代码 63b5b4627f12a941a128ec20ececc657f1be3f37，树 2863ceb41d534153bc7e22ffcceebbeb050384cc。macOS 隔离 HOME，真实 Git、SQLite、kc 和验证子进程。仅托管网络与外部模型使用确定性替身。
 
-这是超时文本的传递测试，未让实际命令挂起。接收进程只记录输入，不能证明任意模型都会抵抗提示注入。凭据跨截断边界与无法解析的首尾回退另由 `tests/test_agent_runner_feedback.py::test_recovery_redacts_before_selection_and_preserves_unknown_output` 覆盖。
+验证进程以 1 退出并输出超时文本、合成令牌、要求创建文件的伪指令。读取全部请求、工单评论及文件系统，令牌未泄漏，哨兵不存在。另在无格式输出的截断边界置入合成凭据，检查结果相同。只验证超时文字和受控执行器行为，不代表任意模型都能抵抗日志指令。
 
-在隔离仓库执行 `kc run --repo-id demo --issue 1`，使用真实 Git、Runner 和验证脚本。本地 GitHub 夹具与接收提示词的子进程替代外部服务。检查的是失败信息传递，未测量模型修复率。
-
-基于 `62320917` 的未提交工作树。按路径排序拼接变更的源码和测试文件，SHA-256 为 `d78effa68d440319654cc2662d75e0dd259fad958c62015aec101d69faa9d48b`。本地原始记录位于 `.agent-runner/rv/kc-rv-latency-jdrw0f82/` 下的 `received.jsonl`、`raw.log` 和 `forge-state.json`，未随文档发布。
+```text
+timeoutfinal calls 3 comments 3 token/sentinel False
+timed out / Expected behavior is unknown
+```
