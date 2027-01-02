@@ -149,3 +149,74 @@ class PrdRepair:
             repair_remaining=self.remaining - 1,
         )
         return None if choice.action == "retry" else self.selected
+
+
+def restore_executor_retry(request: AgentExecutionRequest) -> PrdRepair:
+    """核对紧邻的监督授权，仅重建原执行者的同轮返工。
+
+    Args:
+        request: 已绑定原中断节点的请求。
+
+    Returns:
+        派发前仍须复查权限和工作树的返工决定。
+
+    Raises:
+        WorkflowOutcomeUnknownError: 原授权、身份、轮次或当前权限无法核实。
+    """
+    from backend.core.use_cases.agent_runner_factory import create_workflow_run_store
+    from backend.core.use_cases.workflow_execution import WorkflowOutcomeUnknownError
+
+    step = request.resume_step
+    if not step or step.node_id != "implement" or step.inputs.get("repair_action") != "retry":
+        raise WorkflowOutcomeUnknownError("仅支持原实现者继续返工。")
+    history = create_workflow_run_store().list_executions(step.run_id)
+    if len(history) < 2 or history[-1].execution_id != step.execution_id:
+        raise WorkflowOutcomeUnknownError("返工节点已被替换。")
+    review = history[-2]
+    outputs = review.outputs
+    inputs = step.inputs
+    attempt = inputs.get("recovery_attempt")
+    remaining = inputs.get("repair_remaining")
+    original = request.model_selection or ModelSelection(request.selected_agent)
+    if (
+        review.node_id != "prd"
+        or review.state != "succeeded"
+        or review.result != "retry"
+        or outputs.get("repair_status") != "authorized"
+        or outputs.get("repair_action") != "retry"
+        or outputs.get("repair_original") != asdict(original)
+        or outputs.get("repair_selected") != asdict(original)
+        or inputs.get("repair_selected") != asdict(original)
+        or original.agent != request.selected_agent
+        or inputs.get("phase") != "fix"
+        or type(attempt) is not int
+        or not 1 <= attempt <= request.recovery_limit
+        or review.inputs.get("recovery_attempt") != attempt - 1
+        or type(remaining) is not int
+        or remaining != inputs["max_recovery_attempts"] - attempt
+        or outputs.get("repair_remaining") != remaining + 1
+    ):
+        raise WorkflowOutcomeUnknownError("原返工授权、执行者或轮次不匹配。")
+    graph = request.bind_commit_definition().commit_definition
+    assert graph is not None
+    policy = next(
+        (
+            node.parameters.get("repair_decision")
+            for node in graph.nodes
+            if node.capability == "delivery.prd"
+        ),
+        None,
+    )
+    try:
+        reviewer = ModelSelection(**outputs["repair_reviewer"])
+        route = PrdRepair(request, RepairPolicy.model_validate(policy), remaining + 1)
+        route.reviewer_agent = reviewer.agent
+        route.menu = RepairActors(reviewer, original, request.issue).menu(
+            route.policy, request.config, route.remaining
+        )
+        route.decision = RepairDecision("retry", "继续中断的原轮次，先核对已有改动和验证记录。")
+        route.selected = route.menu.authorize(route.decision, request.config)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise WorkflowOutcomeUnknownError("无法重新确认原执行者的返工权限。") from exc
+    route.digest = worktree_change_fingerprint(request.worktree_path, request.process_runner)
+    return route
