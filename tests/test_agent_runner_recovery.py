@@ -96,6 +96,7 @@ def test_validation_stage_is_saved_before_pre_verifier_publication(
     tmp_path: Path,
 ) -> None:
     """RV 与仓库验证完成后，外部 Draft PR 写入前必须严格保存阶段结果。"""
+    from backend.core.shared.models.agent_runner import AppConfig, RunnerConfig
     from backend.core.use_cases import run_agent_execution_loop as execution_loop
 
     events: list[str] = []
@@ -104,7 +105,7 @@ def test_validation_stage_is_saved_before_pre_verifier_publication(
     request = SimpleNamespace(
         issue=SimpleNamespace(number=73),
         worktree_path=tmp_path,
-        config=SimpleNamespace(runner=SimpleNamespace(verification_commands=("git diff --check",))),
+        config=AppConfig(runner=RunnerConfig(verification_commands=("git diff --check",))),
         process_runner=object(),
         repo_id="rv-demo",
         github_client=SimpleNamespace(recovery_store=recovery_store),
