@@ -18,3 +18,22 @@
 INFO    -  Documentation built in 8.96 seconds
 ✅ just lint --full flag valid: fix/kc-evidence-context @ 63b5b462
 ```
+
+## 新进程读回与代码一致性
+
+三个验证脚本均在同一代码树运行。补验提交只变更 tasks/evidence 下的报告。以下为只读结果与实现 Git 对象。
+
+```text
+fearly configured command equals received: yes; same cwd: yes; checks: 2
+{'caller': 'invoke_commit_recovery', 'override': True, 'prior_size': 4000, 'prior_has_assertion': False, 'summary_has_assertion': True, 'heading': 'Verification before staging failed.'}
+flater configured command equals received: yes; same cwd: yes; checks: 2
+{'caller': 'invoke_commit_recovery', 'override': True, 'prior_size': 4000, 'prior_has_assertion': False, 'summary_has_assertion': True, 'heading': 'Verification after runner staged changes with git add -A failed.'}
+timeoutfinal configured command equals received: yes; same cwd: yes; checks: 2
+fswitch3 configured command equals received: yes; same cwd: yes; checks: 3
+same head, README.md pending, repeated verification x2, actual null; removal controls rejected: 6
+implementation delta: empty
+183a07452906c97bb0cac901ba1dadd0aac0c630
+183a07452906c97bb0cac901ba1dadd0aac0c630
+1186dac69ad4ef91318a188187eabea959a50fe3
+1186dac69ad4ef91318a188187eabea959a50fe3
+```

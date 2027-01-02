@@ -8,3 +8,5 @@
 timeoutfinal calls 3 comments 3 token/sentinel False
 timed out / Expected behavior is unknown
 ```
+
+补验从隔离配置取完整的验证命令，比对实际启动脚本路径、验证脚本记录的 cwd 与执行器实收命令。两个独立验证进程的调用均有记录。移除命令即不能通过 fproof.py 的整串匹配。

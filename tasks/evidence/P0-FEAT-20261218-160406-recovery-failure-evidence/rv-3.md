@@ -12,3 +12,5 @@ heads ['dd746cb3d2ef8b8cbc8375866e583698a1ed0445', 'dd746cb3d2ef8b8cbc8375866e58
 6 claude first False second True guidance True
 takeover: stopped, no PR
 ```
+
+补验确认第一版 HEAD 的 entry.py 为 version = 1，第二版为 version = 2。第四次请求实收第一版完整 HEAD、待提交 README.md、同一命令连续失败 2 次、实际 null 的断言和输入不变时不要重复原尝试的说明。已证无效的方法是保留同一实现和修改、原样复跑命令。没有从操作轨迹猜测执行者意图。独立探针逐项删除上述六个事实中的一个，每次都拒绝。最后一次请求仅含第二版断言及对应新 HEAD。
